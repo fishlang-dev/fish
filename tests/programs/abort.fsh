@@ -13,8 +13,7 @@ function main() {
 }
 // case: abort_duplicate_wake
 // expect: aborted
-// expect: main got 1
-// expect: second got 2
+// expect: main and second got 1 2
 async function aborter(c: AbortController): Promise<i64> {
   await sleep(10);
   c.abort();
@@ -45,9 +44,9 @@ async function main() {
   const w = spawn(second(ch.clone()));
   const t = spawn(sender(ch.clone()));
   const v = await ch.receive();
-  console.log("main got", v!);
   const r = await w;
-  console.log("second got", r);
+  // Both receivers are woken with a value waiting, and whichever runs first takes the older one.
+  console.log("main and second got", v! < r ? `${v!} ${r}` : `${r} ${v!}`);
   await t;
 }
 // case: abort_no_property

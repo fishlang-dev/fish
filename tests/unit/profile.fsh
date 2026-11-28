@@ -189,6 +189,7 @@ test("profile: --leaks --profile combined works and sibling names merge cleanly 
   try {
     const file = join(root, "main.fsh");
     const bin = join(root, "main");
+    // Each burn runs for tens of milliseconds, so the sampler lands in both on a loaded machine.
     write(
       file,
       `function leaf(n: i64): i64 {
@@ -198,12 +199,12 @@ test("profile: --leaks --profile combined works and sibling names merge cleanly 
 }
 function burn(): i64 {
   let t: i64 = 0;
-  for (let i: i64 = 0; i < 15; i++) t = (t + leaf(100000)) & 0x7fffffff;
+  for (let i: i64 = 0; i < 15; i++) t = (t + leaf(2000000)) & 0x7fffffff;
   return t;
 }
 function burn2(): i64 {
   let t: i64 = 0;
-  for (let i: i64 = 0; i < 15; i++) t = (t + leaf(100000)) & 0x7fffffff;
+  for (let i: i64 = 0; i < 15; i++) t = (t + leaf(2000000)) & 0x7fffffff;
   return t;
 }
 async function main(): Promise<void> {

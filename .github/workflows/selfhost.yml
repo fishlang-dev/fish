@@ -18,7 +18,7 @@ jobs:
       matrix:
         # Another target joins once stage0.toml has its digest and tarball, which its first stage 0
         # gives it: scripts/build.fsh says how one is made.
-        os: [macos-latest, macos-15-intel, ubuntu-latest, ubuntu-24.04-arm]
+        os: [macos-latest, macos-15-intel, ubuntu-latest, ubuntu-26.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -36,7 +36,9 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libssl-dev zlib1g-dev libbrotli-dev libsqlite3-dev zip unzip "libclang-rt-$(clang -dumpversion | cut -d. -f1)-dev"
       - name: Libraries the tests build programs with
         if: runner.os == 'macOS'
-        run: brew install brotli
+        # Apple's clang has no libFuzzer, which fishc fuzz's tests build with; Homebrew's LLVM does,
+        # and fishc fuzz looks for it where Homebrew puts it.
+        run: brew install brotli llvm
       - uses: actions/cache@v4
         with:
           path: ~/.cache/fish/stage0

@@ -1918,10 +1918,28 @@ static _Thread_local int32_t fsh_locks_held = 0;
 #ifdef FSH_LOCK_ORDER
 // How many locks lock-order checking has this thread holding.
 static _Thread_local int32_t fsh_order_depth = 0;
+// The locks this thread holds, innermost last: the word, what it held while free, its id and
+// where it was taken. Lock callbacks can't await, so they end innermost first.
+typedef struct { int32_t *word; int32_t free; int32_t id; const char *at; } fsh_order_held;
+static _Thread_local fsh_order_held *fsh_order_stack = NULL;
+static _Thread_local int32_t fsh_order_room = 0;
 #endif
 // The RwLock words this thread reads under, innermost last.
 static _Thread_local int32_t **fsh_reading = NULL;
 static _Thread_local int64_t fsh_reading_count = 0, fsh_reading_capacity = 0;
+
+// Frees the lists of what a runtime thread holds as it ends: nothing points at a thread's own
+// once it is gone, so a leak checker would count them.
+static void fsh_thread_leave(void) {
+  free(fsh_reading);
+  fsh_reading = NULL;
+  fsh_reading_capacity = 0;
+#ifdef FSH_LOCK_ORDER
+  free(fsh_order_stack);
+  fsh_order_stack = NULL;
+  fsh_order_room = 0;
+#endif
+}
 // How many Fish callbacks JS is running on this thread. A panic in one would unwind through the
 // engine's frames, leaving its lock held, so it ends the program instead, as Rust's panics that
 // would cross foreign frames do.
@@ -6180,6 +6198,7 @@ static void *fsh_work(void *arg) {
 #ifdef FSH_PROFILE
   fsh_prof_unregister(prof_slot);
 #endif
+  fsh_thread_leave();
   pthread_mutex_lock(&fsh_park);
   fsh_stopped++;
   pthread_cond_broadcast(&fsh_left);
@@ -6742,11 +6761,6 @@ static int32_t fsh_order_count = 0, fsh_order_capacity = 0;
 typedef struct { int32_t *word; int32_t id; } fsh_order_slot;
 static fsh_order_slot *fsh_order_words = NULL;
 static int64_t fsh_order_used = 0, fsh_order_size = 0;
-// The locks this thread holds, innermost last: the word, what it held while free, its id and
-// where it was taken. Lock callbacks can't await, so they end innermost first.
-typedef struct { int32_t *word; int32_t free; int32_t id; const char *at; } fsh_order_held;
-static _Thread_local fsh_order_held *fsh_order_stack = NULL;
-static _Thread_local int32_t fsh_order_room = 0;
 
 static void *fsh_order_grow(void *p, size_t n) {
   void *q = realloc(p, n);
@@ -9773,6 +9787,7 @@ static void *fsh_pool_work(void *arg) {
 #ifdef FSH_PROFILE
         fsh_prof_unregister(prof_slot);
 #endif
+        fsh_thread_leave();
         return NULL;
       }
     }

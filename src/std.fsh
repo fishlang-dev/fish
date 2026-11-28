@@ -3321,14 +3321,14 @@ async function __wsRead(conn: TcpStream, start: u8[], socket: WebSocketSender, i
       incoming.close();
       return;
     }
-    // The client's code is kept before the messages end: the handler returns once they do, on
-    // another thread, and closes with the code it finds.
+    // The client's code, or the end of sending when it went, is settled before the messages end:
+    // the handler returns once they do, on another thread, and closes with the code it finds, a
+    // 1000 that would otherwise reach a dropped client.
     if (why !== null) socket.__wsHeard(why.code);
+    else if (stop.aborted) socket.__wsEnd(1001, "");
+    else socket.__wsStop();
     incoming.close();
-    if (why === null) {
-      if (stop.aborted) socket.__wsEnd(1001, "");
-      else socket.__wsStop();
-    } else {
+    if (why !== null) {
       // The client's close is answered once the handler returns, so its replies to what came
       // before go out first, or after a second when it doesn't.
       const either = AbortSignal.any([socket.__wsReturned(), AbortSignal.timeout(1000)]);
@@ -3336,8 +3336,8 @@ async function __wsRead(conn: TcpStream, start: u8[], socket: WebSocketSender, i
       socket.__wsEnd(why.code, "");
     }
   } catch (e) {
-    incoming.close();
     socket.__wsStop();
+    incoming.close();
   }
 }
 

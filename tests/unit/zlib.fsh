@@ -9,7 +9,7 @@ import { compile, runtimeLinks, runtimeUnits } from "../../src/main.fsh";
 import { ZLIB_NATIVE } from "../../src/native.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
 import { HOST_TARGET, sanitizedTarget } from "../../src/target.fsh";
-import { built, fishc, ranFor, read, reference, removed, root, same, scratch, text } from "./support.fsh";
+import { built, fishc, onSystem, ranFor, read, reference, removed, root, same, scratch, text } from "./support.fsh";
 
 function fishHelpers(): string {
   return `
@@ -101,8 +101,9 @@ function made(path: string): string {
 
 // Runs `body` as a Fish program in a directory of its own made by `setup`, a shell command run
 // there first, and compares what it prints with what node printed for it in such a directory, as
-// recorded; gives the two directories.
-function compare(tmp: string, name: string, body: string, setup: string): [string, string] {
+// recorded, for each system when the body prints a gzip header, whose OS byte node writes as the
+// system's; gives the two directories.
+function compare(tmp: string, name: string, body: string, setup: string, header: boolean = false): [string, string] {
   const fishDir = made(join(tmp, `${name}-fish`));
   const nodeDir = made(join(tmp, `${name}-node`));
   if (setup !== "") {
@@ -118,7 +119,7 @@ function compare(tmp: string, name: string, body: string, setup: string): [strin
   const fish = spawnSync("env", ["FISH_LEAKS=1", out], { cwd: fishDir });
   const script = join(tmp, `${name}.cts`);
   write(script, `${nodeHelpers()}\n(${async ? "async " : ""}() => {${body}\n})();\n`);
-  const node = reference(`zlib-${name}`, `${nodeHelpers()}\n${body}\n${setup.replaceAll(tmp, "<tmp>")}`, () => ranFor("node", [script], nodeDir));
+  const node = reference(header ? onSystem(`zlib-${name}`) : `zlib-${name}`, `${nodeHelpers()}\n${body}\n${setup.replaceAll(tmp, "<tmp>")}`, () => ranFor("node", [script], nodeDir));
   same(text(fish.stderr), "", `${name}'s stderr`);
   same(node.stderr, "", `node's stderr for ${name}`);
   same(text(fish.stdout), node.stdout, `${name}'s output`);
@@ -149,7 +150,7 @@ test("small inputs compress to node's bytes at every level, and decompress", () 
   const bytes: u8[] = [0, 1, 2, 255];
   console.log(show(gzipSync(bytes.clone())), show(gunzipSync(gzipSync(bytes))));
   console.log(constants.Z_NO_COMPRESSION, constants.Z_BEST_SPEED, constants.Z_BEST_COMPRESSION, constants.Z_DEFAULT_COMPRESSION);
-  console.log(show(gzipSync("x", { level: constants.Z_BEST_COMPRESSION })), show(gzipSync("x", {})));`, "");
+  console.log(show(gzipSync("x", { level: constants.Z_BEST_COMPRESSION })), show(gzipSync("x", {})));`, "", true);
   removed(tmp);
 }, { timeout: 30_000 });
 
@@ -307,7 +308,7 @@ test("the promise forms give what node's promisified calls give", () => {
     await deflate("x", { level: 10 });
   } catch (e) {
     console.log(e.message, errnoOf(e), e.code);
-  }`, "");
+  }`, "", true);
   removed(tmp);
 }, { timeout: 30_000 });
 

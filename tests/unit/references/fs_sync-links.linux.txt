@@ -1,29 +1,42 @@
-script 46888c10adfd5e43520c8af09b15ab43090066a4c2a7131dcf28ae5e77d26cfc
-status 1
-stdout 0
+script 470cf9f9fa80a66d7b6a17a4ecb02ab09070a10c8b4b5220febc5c50e8f56064
+status 0
+stdout 2270
+ENOENT: no such file or directory, symlink '' -> 's4' ENOENT symlink 
+f d nowhere s5 nowhere
+true false 2 hi hi
+<dir>/f <dir>/d <dir>
+EEXIST: file already exists, symlink 'f' -> 's1' EEXIST symlink f
+EEXIST: file already exists, symlink 'f' -> 's1' EEXIST symlink f
+ENOENT: no such file or directory, symlink 'x' -> 'no/such/s' ENOENT symlink x
+ENOENT: no such file or directory, symlink 'x' -> 'no/such/s' ENOENT symlink x
+ENOTDIR: not a directory, symlink 'f' -> 'f/x' ENOTDIR symlink f
+ENOTDIR: not a directory, symlink 'f' -> 'f/x' ENOTDIR symlink f
+ENOENT: no such file or directory, symlink 'f' -> '' ENOENT symlink f
+ENOENT: no such file or directory, symlink 'f' -> '' ENOENT symlink f
+EEXIST: file already exists, link 'f' -> 'h1' EEXIST link f
+EEXIST: file already exists, link 'f' -> 'h1' EEXIST link f
+ENOENT: no such file or directory, link 'missing' -> 'h3' ENOENT link missing
+ENOENT: no such file or directory, link 'missing' -> 'h3' ENOENT link missing
+EEXIST: file already exists, link 'dl' -> 'h4' EEXIST link dl
+EPERM: operation not permitted, link 'd' -> 'h5' EPERM link d
+EPERM: operation not permitted, link 'd' -> 'h5' EPERM link d
+ENOENT: no such file or directory, link '' -> 'h6' ENOENT link 
+ENOENT: no such file or directory, link '' -> 'h6' ENOENT link 
+EINVAL: invalid argument, readlink 'f' EINVAL readlink f
+EINVAL: invalid argument, readlink 'f' EINVAL readlink f
+ENOENT: no such file or directory, readlink 'missing' ENOENT readlink missing
+ENOENT: no such file or directory, readlink 'missing' ENOENT readlink missing
+ENOENT: no such file or directory, readlink '' ENOENT readlink 
+ENOENT: no such file or directory, readlink '' ENOENT readlink 
+ENOTDIR: not a directory, readlink 'f/x' ENOTDIR readlink f/x
+ENOTDIR: not a directory, readlink 'f/x' ENOTDIR readlink f/x
+EINVAL: invalid argument, readlink 'd' EINVAL readlink d
+EINVAL: invalid argument, readlink 'd' EINVAL readlink d
+ENOENT: no such file or directory, realpath 'missing' ENOENT realpath missing
+ENOENT: no such file or directory, realpath 'dl' ENOENT realpath dl
+ENOENT: no such file or directory, realpath '' ENOENT realpath 
+ENOTDIR: not a directory, realpath 'f/x' ENOTDIR realpath f/x
+ENOENT: no such file or directory, realpath 'no/x/..' ENOENT realpath no/x/..
 
-stderr 642
-node:fs:1879
-  binding.symlink(
-          ^
-
-Error: ENOENT: no such file or directory, symlink '' -> 's4'
-    at symlinkSync (node:fs:1879:11)
-    at [eval]:5:3
-    at [eval]:35:3
-    at runScriptInThisContext (node:internal/vm:219:10)
-    at node:internal/process/execution:451:12
-    at [eval]-wrapper:6:24
-    at runScriptInContext (node:internal/process/execution:449:60)
-    at evalFunction (node:internal/process/execution:283:30)
-    at evalTypeScript (node:internal/process/execution:295:3)
-    at node:internal/main/eval_string:71:3 {
-  errno: -2,
-  code: 'ENOENT',
-  syscall: 'symlink',
-  path: '',
-  dest: 's4'
-}
-
-Node.js v24.10.0
+stderr 0
 

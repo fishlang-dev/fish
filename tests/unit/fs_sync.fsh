@@ -631,12 +631,13 @@ test("accessSync and access give what node's give", () => {
 }, { timeout: 30_000 });
 
 // The access and change times of the files a test set them on, to the nanosecond, as the system's
-// own `stat` reads them, a link's own and not its target's.
+// own `stat` reads them, a link's own and not its target's. Linux's are read as dates in UTC, since
+// uutils' stat, Ubuntu's since 25.10, prints a time before 1970 with a fraction as seconds wrongly.
 function times(dir: string): string {
-  const format = process.platform === "darwin" ? ["-f", "%Fa %Fm"] : ["-c", "%.9X %.9Y"];
+  const format = process.platform === "darwin" ? ["-f", "%Fa %Fm"] : ["-c", "%x %y"];
   let out: string[] = [];
   for (const p of ["f", "g", "d", "dl", "ln"]) {
-    const run = spawnSync("stat", [...format, join(dir, p)]);
+    const run = spawnSync("env", ["TZ=UTC0", "stat", ...format, join(dir, p)]);
     same(text(run.stderr), "", `reading ${p}'s times`);
     out.push(`${p} ${text(run.stdout).trim()}`);
   }
