@@ -31,7 +31,7 @@ function syncHot(): string {
 
 function main(): void {
   let total: i64 = 0;
-  for (let r: i64 = 0; r < 40; r++) total = (total + burn(100000)) & 0x7fffffff;
+  for (let r: i64 = 0; r < 40; r++) total = (total + burn(2000000)) & 0x7fffffff;
   console.log(total !== 0 ? "sync ok" : "zero");
 }
 `;

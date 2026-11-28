@@ -429,7 +429,7 @@ async function main() {
 async function* slow(): AsyncGenerator<string> {
   const held = "kept" + 1;
   for (let i = 0; i < 3; i++) {
-    await sleep(50);
+    await sleep(200);
     yield held + i;
   }
 }
@@ -494,7 +494,7 @@ async function nap(ms: i64): Promise<string> {
 
 async function* naps(): AsyncGenerator<string> {
   for (let i = 0; i < 2; i++) {
-    const n = await nap(40);
+    const n = await nap(200);
     yield n + "-" + i;
   }
 }
@@ -519,8 +519,8 @@ async function main() {
   for await (const v of g) console.log("rest", v);
 }
 // expect: quick
-// expect: after slept40-0
-// expect: rest slept40-1
+// expect: after slept200-0
+// expect: rest slept200-1
 // case: async_generator_dyn
 async function* letters(): AsyncGenerator<string> {
   const held = "a" + 1;
