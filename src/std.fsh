@@ -11331,7 +11331,9 @@ async function* inflated(source: TarSource, maxBytes: i64, maxEntries: i64, rati
   }
   if (!gzip) return;
   const n = packed.length as i64;
-  const cap = n === 0 || ratio > headers / n ? headers : n * ratio;
+  const most = n === 0 || ratio > headers / n ? headers : n * ratio;
+  // zlib takes a cap of 1 to 2 ** 53 - 1; limits past that mean no cap at all.
+  const cap = most > 9007199254740991 ? 9007199254740991 : most < 1 ? 1 : most;
   let unpacked: u8[] = [];
   try {
     unpacked = gunzipSync(packed, { maxOutputLength: cap });
@@ -11910,7 +11912,7 @@ export async function* entries(source: ZipSource, limits: ZipLimits = {}): Async
     if (method === 0) data = raw;
     else {
       try {
-        data = inflateRawSync(raw, { maxOutputLength: unpacked > 0 ? unpacked : 1 });
+        data = inflateRawSync(raw, { maxOutputLength: unpacked > 9007199254740991 ? 9007199254740991 : unpacked > 0 ? unpacked : 1 });
       } catch (err) {
         throw new ZipError("'" + path + "' doesn't inflate to the size its header gives: " + err.message, path);
       }
