@@ -1694,39 +1694,39 @@ function settledImports(path: string, src: string, settled: Ref<Set<string>>): s
 // Compact JSON laid out as `JSON.stringify(value, null, 2)` lays it out: each member on a line of
 // its own, two spaces deeper than its container, with empty containers kept as `{}` and `[]`.
 export function indented(json: string): string {
-  let out = "";
+  let out: string[] = [];
   let depth = 0;
   let quoted = false;
   for (let i = 0; i < json.length; i++) {
     const c = json[i]!;
     if (quoted) {
-      out += c;
+      out.push(c);
       if (c === "\\") {
-        out += json[i + 1]!;
+        out.push(json[i + 1]!);
         i++;
       } else if (c === '"') quoted = false;
       continue;
     }
     if (c === '"') {
       quoted = true;
-      out += c;
+      out.push(c);
     } else if (c === "{" || c === "[") {
       const next = json[i + 1];
       if (next === "}" || next === "]") {
-        out += c + next;
+        out.push(c + next);
         i++;
       } else {
         depth++;
-        out += `${c}\n${"  ".repeat(depth)}`;
+        out.push(`${c}\n${"  ".repeat(depth)}`);
       }
     } else if (c === "}" || c === "]") {
       depth--;
-      out += `\n${"  ".repeat(depth)}${c}`;
-    } else if (c === ",") out += `,\n${"  ".repeat(depth)}`;
-    else if (c === ":") out += ": ";
-    else out += c;
+      out.push(`\n${"  ".repeat(depth)}${c}`);
+    } else if (c === ",") out.push(`,\n${"  ".repeat(depth)}`);
+    else if (c === ":") out.push(": ");
+    else out.push(c);
   }
-  return out;
+  return out.join("");
 }
 
 // A copy of `flags`, for a session of its own.

@@ -1,7 +1,7 @@
 import type { Compilation } from "./compilation.fsh";
 import type { CompileError, Source } from "./diag.fsh";
 import { AST } from "./ast.fsh";
-import { nextId, renumberStmts, Rewrites, someNode, walk, type AnyNode } from "./nodes.fsh";
+import { nextId, renumberStmts, Rewrites, walk, type AnyNode } from "./nodes.fsh";
 import { rebuiltStmts } from "./rebuild.fsh";
 import { parse, type Pattern, type Stmt, type TypeNode } from "./parser.fsh";
 import { SIMD_MASKS, SIMD_TYPES, TYPED_ARRAY_NAMES } from "./typing.fsh";
@@ -1478,18 +1478,15 @@ class Headers {
     this.values.push(value);
   }
 
+  // In place, from the end, so a name that isn't there costs one pass and copies nothing.
   delete(this: Mut<this>, name: string) {
     const key = name.toLowerCase();
-    let names: string[] = [];
-    let values: string[] = [];
-    for (let i = 0; i < this.names.length; i++) {
-      if (this.names[i] !== key) {
-        names.push(this.names[i]);
-        values.push(this.values[i]);
+    for (let i = this.names.length as i64 - 1; i >= 0; i--) {
+      if (this.names[i as usize] === key) {
+        this.names.splice(i, 1);
+        this.values.splice(i, 1);
       }
     }
-    this.names = names;
-    this.values = values;
   }
 
   forEach(callback: (value: string, name: string) => void) {
@@ -2004,9 +2001,9 @@ class Response {
     if (stream === null) return new TextDecoder().decode(this.#body);
     this.#read.store(1);
     let pieces = stream;
-    let text = "";
-    for await (const piece of pieces) text += piece;
-    return text;
+    let parts: string[] = [];
+    for await (const piece of pieces) parts.push(piece);
+    return parts.join("");
   }
 
   // The body's bytes as they were sent; a streamed one's as text() reads it.
@@ -2099,8 +2096,9 @@ type __routerMiddleware = (req: Request, next: __routerNext) => Promise<Response
 // middleware of the routers mounted around it, outermost first, added together under one lock.
 type __routerRoutes = { methods: string[]; paths: string[][]; handlers: ServeHandler[]; prefixes: boolean[]; groups: __routerMiddleware[][] };
 // A router's routes and middleware, shared so each middleware's next can hold them, and the
-// handler notFound set, when one was.
-type __routerTable = { routes: Lock<__routerRoutes>; middleware: Lock<__routerMiddleware[]>; notFound: Lock<ServeHandler[]> };
+// handler notFound set, when one was. Each is behind a read-write lock, so requests look them up
+// at once and only adding a route or middleware waits for them.
+type __routerTable = { routes: RwLock<__routerRoutes>; middleware: RwLock<__routerMiddleware[]>; notFound: RwLock<ServeHandler[]> };
 
 // A value a route's handler gives or throws that makes its own response, as axum's trait does.
 // A Response is given as it is, a thrown string as a 500's text, and any other error a handler
@@ -2260,7 +2258,7 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
         }
         if (got.length === 0) return;
         const from = buffer.length as i64 - 3;
-        for (const b of got) buffer.push(b);
+        Http1.append(buffer, got);
         buffer = Http1.skipBlank(buffer);
         end = Http1.headEnd(buffer, from < 0 ? 0 : from);
       }
@@ -2285,7 +2283,7 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
         const got = await Http1.readBy(conn, stop, Http1.after(limits.idleTimeout));
         if (got === null) { await Http1.refuse(conn, 408); return; }
         if (got.length === 0) return;
-        for (const b of got) buffer.push(b);
+        Http1.append(buffer, got);
       }
       // The buffer becomes the body, so a large one isn't copied; what came after it is kept.
       let body = buffer;
@@ -2341,7 +2339,7 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
           await Http1.refuse(conn, 400);
           return;
         }
-        for (const b of early) buffer.push(b);
+        Http1.append(buffer, early);
         const sent = await Http1.put(conn, Http1.headText(res, "connection: Upgrade\\r\\n", false, "HTTP/1.1"), stop);
         if (sent) await upgrade(conn.clone(), buffer, stop.clone());
         return;
@@ -2356,7 +2354,7 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
         done.abort();
         const early = await watching;
         if (!open) return;
-        for (const b of early) buffer.push(b);
+        Http1.append(buffer, early);
         continue;
       }
       const stream = res.__stream();
@@ -2367,12 +2365,12 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
         done.abort();
         const early = await watching;
         if (!open) return;
-        for (const b of early) buffer.push(b);
+        Http1.append(buffer, early);
         continue;
       }
       done.abort();
       const early = await watching;
-      for (const b of early) buffer.push(b);
+      Http1.append(buffer, early);
       // A response that can't be sent as it stands, like a header value holding a line break,
       // goes out as a 500 instead.
       if (Http1.sendable(res)) await Http1.send(conn, res, method === "HEAD", close, version);
@@ -2402,7 +2400,7 @@ class Router {
     const routes: __routerRoutes = { methods: [], paths: [], handlers: handlers, prefixes: [], groups: groups };
     const middleware: __routerMiddleware[] = [];
     const missing: ServeHandler[] = [];
-    const table = shared<__routerTable>({ routes: new Lock<__routerRoutes>(routes), middleware: new Lock<__routerMiddleware[]>(middleware), notFound: new Lock<ServeHandler[]>(missing) });
+    const table = shared<__routerTable>({ routes: new RwLock<__routerRoutes>(routes), middleware: new RwLock<__routerMiddleware[]>(middleware), notFound: new RwLock<ServeHandler[]>(missing) });
     const held = table.clone();
     this.table = table;
     this.inner = Router.routing(held, 1);
@@ -2469,8 +2467,8 @@ class Router {
     let base = (prefix.startsWith("/") ? prefix : "/" + prefix).split("/");
     if (base.length > 1 && base[base.length - 1] === "") base.pop();
     const drop = base.length as i64;
-    const outer = child.table.middleware.update((all) => all.map((m) => m.clone()));
-    const t = child.table.routes.update((t) => ({ methods: t.methods.clone(), paths: t.paths.clone(), handlers: t.handlers.map((h) => h.clone()), prefixes: t.prefixes.clone(), groups: t.groups.map((g) => g.map((m) => m.clone())) }));
+    const outer = child.table.middleware.read((all) => all.map((m) => m.clone()));
+    const t = child.table.routes.read((t) => ({ methods: t.methods.clone(), paths: t.paths.clone(), handlers: t.handlers.map((h) => h.clone()), prefixes: t.prefixes.clone(), groups: t.groups.map((g) => g.map((m) => m.clone())) }));
     for (let i = 0; i < t.paths.length; i++) {
       const own = t.paths[i].clone();
       const path = own.length === 2 && own[1] === "" && drop > 1 ? base.clone() : base.concat(own.slice(1));
@@ -2546,7 +2544,7 @@ class Router {
     const path = req.path.clone();
     const method = req.method.clone();
     const have = path.split("/");
-    const found = this.table.routes.update((t) => Router.find(t, method, have, 0));
+    const found = this.table.routes.read((t) => Router.find(t, method, have, 0));
     const missed = this.table.clone();
     let handler: ServeHandler = async (r: Request) => {
       const res = await Router.missed(missed.clone(), r);
@@ -2583,7 +2581,7 @@ class Router {
       const rest = await Router.dispatch(table.clone(), r, after, 0);
       return rest;
     };
-    let chain = this.table.middleware.update((all) => all.map((m) => m.clone()));
+    let chain = this.table.middleware.read((all) => all.map((m) => m.clone()));
     while (chain.length > 0) {
       const m = chain.pop()!;
       const inner = next;
@@ -2607,7 +2605,7 @@ class Router {
     let from = start;
     while (true) {
       const at = from;
-      const found = table.routes.update((t) => Router.find(t, method, have, at));
+      const found = table.routes.read((t) => Router.find(t, method, have, at));
       if (found === null) {
         const res = await Router.missed(table.clone(), req);
         return res;
@@ -2657,14 +2655,14 @@ class Router {
   // 204 for OPTIONS there, else notFound's handler or a 404.
   private static async missed(table: shared<__routerTable>, req: Request): Promise<Response> {
     const have = req.path.split("/");
-    let allowed = table.routes.update((t) => Router.allowed(t, have));
+    let allowed = table.routes.read((t) => Router.allowed(t, have));
     if (allowed.length > 0) {
       allowed.push("OPTIONS");
       let res = req.method === "OPTIONS" ? new Response(null, { status: 204 }) : new Response("Method Not Allowed\\n", { status: 405 });
       res.headers.set("allow", allowed.join(", "));
       return res;
     }
-    let own = table.notFound.update((n) => n.map((h) => h.clone()));
+    let own = table.notFound.read((n) => n.map((h) => h.clone()));
     if (own.length === 0) return new Response("Not Found\\n", { status: 404 });
     const handler = own.pop()!;
     const res = await handler(req);
@@ -3467,6 +3465,8 @@ function __wsUtf8(bytes: Ref<u8[]>): boolean {
 }
 
 // The wire format of HTTP/1.x.
+declare function fsh_rt_bytes_append(to: MutPtr<u8[]>, from: Ptr<u8>, count: i64): void;
+
 class Http1 {
   // A connection's requests, counted while it is open so the server can wait for it at shutdown.
   static async tracked(conn: TcpStream, handler: ServeHandler, host: string, stop: AbortSignal, live: shared<{ count: Atomic<i64> }>, limits: __serveLimits): Promise<void> {
@@ -3583,6 +3583,11 @@ class Http1 {
     while ((buffer.length as i64) >= at + 2 && buffer[at as usize] === 13 && buffer[(at + 1) as usize] === 10) at += 2;
     if (at === 0) return buffer;
     return Http1.take(buffer, at, buffer.length as i64);
+  }
+
+  // more's bytes onto the end of buffer, copied at once rather than pushed one at a time.
+  static append(buffer: Mut<u8[]>, more: Ref<u8[]>): void {
+    if (more.length > 0) unsafe { fsh_rt_bytes_append(mutPtrOf(buffer), ptrOf(more[0]), more.length as i64) };
   }
 
   // The bytes from start to end, as a new array, for heads and other small pieces; a body is
@@ -4258,25 +4263,26 @@ function __traceServed(open: Mut<__traceRecord[]>, status: i64): void {
 
 // A batch as OTLP's JSON: ids in hex, times as decimal strings, each attribute by its type.
 function __traceJson(spans: Ref<__traceRecord[]>, service: string): string {
-  let out = '{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":' + JSON.stringify(service.length > 0 ? service : "unknown_service") + '}}]},"scopeSpans":[{"scope":{"name":"fish"},"spans":[';
+  let out: string[] = ['{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":' + JSON.stringify(service.length > 0 ? service : "unknown_service") + '}}]},"scopeSpans":[{"scope":{"name":"fish"},"spans":['];
   for (let i = 0; i < spans.length; i++) {
     const s: Ref<__traceRecord> = spans[i];
-    if (i > 0) out += ",";
-    out += '{"traceId":"' + __traceHex([s.hi, s.lo]) + '","spanId":"' + __traceHex([s.id]) + '",';
-    if (s.parent !== 0) out += '"parentSpanId":"' + __traceHex([s.parent]) + '",';
-    out += '"name":' + JSON.stringify(s.name) + ',"kind":' + String(s.kind) + ',"startTimeUnixNano":"' + String(s.start) + '","endTimeUnixNano":"' + String(s.end) + '","attributes":[';
+    if (i > 0) out.push(",");
+    out.push('{"traceId":"' + __traceHex([s.hi, s.lo]) + '","spanId":"' + __traceHex([s.id]) + '",');
+    if (s.parent !== 0) out.push('"parentSpanId":"' + __traceHex([s.parent]) + '",');
+    out.push('"name":' + JSON.stringify(s.name) + ',"kind":' + String(s.kind) + ',"startTimeUnixNano":"' + String(s.start) + '","endTimeUnixNano":"' + String(s.end) + '","attributes":[');
     for (let j = 0; j < s.attributes.length; j++) {
       const a: Ref<__traceAttribute> = s.attributes[j];
       const v = a.value;
-      if (j > 0) out += ",";
-      out += '{"key":' + JSON.stringify(a.key) + ',"value":';
-      if (typeof v === "string") out += '{"stringValue":' + JSON.stringify(v) + "}}";
-      else if (typeof v === "boolean") out += '{"boolValue":' + (v ? "true" : "false") + "}}";
-      else out += '{"intValue":"' + String(v) + '"}}';
+      if (j > 0) out.push(",");
+      out.push('{"key":' + JSON.stringify(a.key) + ',"value":');
+      if (typeof v === "string") out.push('{"stringValue":' + JSON.stringify(v) + "}}");
+      else if (typeof v === "boolean") out.push('{"boolValue":' + (v ? "true" : "false") + "}}");
+      else out.push('{"intValue":"' + String(v) + '"}}');
     }
-    out += "]}";
+    out.push("]}");
   }
-  return out + "]}]}]}";
+  out.push("]}]}]}");
+  return out.join("");
 }
 
 // Posts a batch to the collector over HTTP/1.1, giving up after ten seconds.
@@ -8015,18 +8021,59 @@ export function sha256(data: string | u8[]): u8[] {
 // RFC 2104's HMAC over either hash, both of which take 64-byte blocks.
 export function hmac(algorithm: "sha1" | "sha256", key: string | u8[], data: string | u8[]): u8[] {
   const which: i64 = algorithm === "sha1" ? 1 : 256;
-  let k = bytesOf(key);
-  if (k.length > 64) k = shaOf(which, k);
-  let inner: u8[] = [];
-  let outer: u8[] = [];
-  for (let i: usize = 0; i < 64; i++) {
-    const b: u8 = i < k.length ? k[i] : 0;
-    inner.push(b ^ 0x36);
-    outer.push(b ^ 0x5C);
-  }
-  for (const b of bytesOf(data)) inner.push(b);
-  for (const b of shaOf(which, inner)) outer.push(b);
-  return shaOf(which, outer);
+  const k = hmacKey(which, bytesOf(key));
+  let state = hmacStart(which, k);
+  shaFeed(state, bytesOf(data));
+  return hmacEnd(which, k, state);
+}
+
+declare function fsh_rt_sha_start(which: i64, state: MutPtr<u8>): void;
+declare function fsh_rt_sha_feed(state: MutPtr<u8>, data: Ptr<u8>, length: i64): void;
+declare function fsh_rt_sha_end(state: Ptr<u8>, out: MutPtr<u8>): void;
+
+// A hash taken in pieces, its state the runtime's 112 bytes, so input is hashed as it comes and
+// never held.
+function shaStart(which: i64): u8[] {
+  let state: u8[] = new Array(112).fill(0 as u8);
+  unsafe { fsh_rt_sha_start(which, mutPtrOf(state[0])) };
+  return state;
+}
+
+function shaFeed(state: Mut<u8[]>, data: Ref<u8[]>): void {
+  if (data.length > 0) unsafe { fsh_rt_sha_feed(mutPtrOf(state[0]), ptrOf(data[0]), data.length as i64) };
+}
+
+// The digest of what was fed so far, leaving the state as it was.
+function shaEnd(which: i64, state: Ref<u8[]>): u8[] {
+  let out: u8[] = new Array(which === 1 ? 20 : 32).fill(0 as u8);
+  unsafe { fsh_rt_sha_end(ptrOf(state[0]), mutPtrOf(out[0])) };
+  return out;
+}
+
+// The key padded to the hashes' 64-byte block, hashed first when it is longer.
+function hmacKey(which: i64, key: u8[]): u8[] {
+  let k = key.length > 64 ? shaOf(which, key) : key;
+  while (k.length < 64) k.push(0);
+  return k;
+}
+
+// The inner hash, fed the key xor ipad, ready for the message.
+function hmacStart(which: i64, k: Ref<u8[]>): u8[] {
+  let pad = k.clone();
+  for (let i: usize = 0; i < 64; i++) pad[i] = pad[i] ^ 0x36;
+  let state = shaStart(which);
+  shaFeed(state, pad);
+  return state;
+}
+
+// The outer hash, of the key xor opad and then the inner hash's digest.
+function hmacEnd(which: i64, k: Ref<u8[]>, inner: Ref<u8[]>): u8[] {
+  let pad = k.clone();
+  for (let i: usize = 0; i < 64; i++) pad[i] = pad[i] ^ 0x5C;
+  let state = shaStart(which);
+  shaFeed(state, pad);
+  shaFeed(state, shaEnd(which, inner));
+  return shaEnd(which, state);
 }
 
 // Node's one-shot crypto.hash, in the text encodings it gives; base64url is unpadded.
@@ -8039,28 +8086,31 @@ function encoded(digest: Ref<u8[]>, encoding: "hex" | "base64" | "base64url"): s
   return encoding === "base64" ? digest.toBase64() : digest.toBase64({ alphabet: "base64url", omitPadding: true });
 }
 
-// Node's createHash and createHmac: input taken in pieces, as update(a).update(b), then hashed
-// whole by digest, which gives text in one of hash's encodings.
+// Node's createHash and createHmac: input taken in pieces, as update(a).update(b), each hashed as
+// it comes, then digest gives text in one of hash's encodings.
 export class Hash {
-  #algorithm: "sha1" | "sha256";
+  #which: i64;
+  // The padded key of an HMAC.
   #key: u8[] | null;
-  #data: u8[];
+  #state: u8[];
 
   constructor(algorithm: "sha1" | "sha256", key: u8[] | null) {
-    this.#algorithm = algorithm;
-    this.#key = key;
-    this.#data = [];
+    const which: i64 = algorithm === "sha1" ? 1 : 256;
+    this.#which = which;
+    const padded = key === null ? null : hmacKey(which, key);
+    this.#state = padded === null ? shaStart(which) : hmacStart(which, padded);
+    this.#key = padded;
   }
 
   update(this: Mut<this>, data: string | u8[]): Mut<this> {
-    for (const b of bytesOf(data)) this.#data.push(b);
+    shaFeed(this.#state, bytesOf(data));
     return this;
   }
 
   digest(encoding: "hex" | "base64" | "base64url"): string {
     const key: Ref<u8[] | null> = this.#key;
-    if (key !== null) return encoded(hmac(this.#algorithm, key.clone(), this.#data.clone()), encoding);
-    return encoded(shaOf(this.#algorithm === "sha1" ? 1 : 256, this.#data.clone()), encoding);
+    if (key !== null) return encoded(hmacEnd(this.#which, key, this.#state), encoding);
+    return encoded(shaEnd(this.#which, this.#state), encoding);
   }
 }
 
@@ -13836,9 +13886,9 @@ function __htmlChild(x: Ref<string | i8 | i16 | i32 | i64 | isize | u8 | u16 | u
   if (typeof x === "string") return __htmlEscape(x);
   if (typeof x === "number") return JSON.stringify(x);
   if (x instanceof Html) return x.toString();
-  let out = "";
-  for (const h of x) out += h.toString();
-  return out;
+  let parts: string[] = [];
+  for (const h of x) parts.push(h.toString());
+  return parts.join("");
 }
 // One attribute as it is written in a tag: its name alone for true, nothing for false and null,
 // and otherwise its value escaped between double quotes.
@@ -14210,11 +14260,17 @@ export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
 /** @throws {CompileError} */
 export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stmt[] {
   // Each call takes its own copy, since the passes below change the tree, numbered as it is taken.
+  // The session keeps a copy from its second parse on, so a session that compiles once never
+  // holds one.
   let all: Stmt[] = [];
   if (compilation.session.std.cached) all = [...compilation.session.std.tree];
   else {
     compilation.session.std.parses++;
     all = parse(STD_SOURCE, { last: 0 });
+    if (compilation.session.std.parses > 1) {
+      compilation.session.std.tree = all.clone();
+      compilation.session.std.cached = true;
+    }
   }
   // The statements of each of std's sections, in the order STD_SOURCE joins them.
   let sections: Stmt[][] = [];
@@ -14267,34 +14323,33 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   const packages = written.some((s) => fromPackage(s));
   // A program's own URL, URLSearchParams or TypeError keeps its name, and std's takes one no
   // program can write.
-  let declared = new Set<string>();
-  for (const s of written) for (const n of declaredNames(s)) declared.add(n);
-  const own = new Set(HIDDEN_NAMES.filter((n) => declared.has(n)));
+  const seen = seenIn(written);
+  const own = new Set(HIDDEN_NAMES.filter((n) => seen.declared.has(n)));
   // fetch, URL and a Request the program builds read any URL, so they need the whole parser. The
   // server's requests, from a Host it checked and a target, need only its host and path rules.
   // The std:trace module's code names __traceOn, and what it wraps is sent through Http1.
-  const devHostUsed = uses(written, devHost, ["__devHost"]);
-  const httpUsed = devHostUsed || uses(written, http, [...HTTP_NAMES, "__traceOn", "__logRequest"]);
-  const fetchUsed = httpUsed && (lambdaBuild || uses(written, fetching, ["fetch"]));
-  const urlWanted = fetchUsed || uses(written, [], URL_NAMES) || (httpUsed && mentionsName(written, "Request"));
+  const devHostUsed = uses(seen, devHost, ["__devHost"]);
+  const httpUsed = devHostUsed || uses(seen, http, [...HTTP_NAMES, "__traceOn", "__logRequest"]);
+  const fetchUsed = httpUsed && (lambdaBuild || uses(seen, fetching, ["fetch"]));
+  const urlWanted = fetchUsed || uses(seen, [], URL_NAMES) || (httpUsed && seen.names.has("Request"));
   // The libraries a program gets by naming them; JsError also comes with any package.
-  const jsonUsed = uses(written, json, ["Json", "JSON"]);
-  const jsonNameUsed = uses(written, jsonName, ["Json"]);
-  const astUsed = uses(written, ast, [...astNames, "quote", "quoteType"]);
-  const jsUsed = uses(written, js, ["JsError"]) || packages;
-  const dataViewUsed = uses(written, dataView, ["DataView"]);
-  const bufferUsed = mentionsName(written, "Buffer") || mentionsName(written, "BufferEncoding");
-  const btoaUsed = uses(written, btoa, ["btoa"]);
-  const atobUsed = uses(written, atob, ["atob"]);
-  const readingUsed = (httpUsed && edgeBuild) || uses(written, reading, ["readLine", "__stdinTake", "prompt"]);
+  const jsonUsed = uses(seen, json, ["Json", "JSON"]);
+  const jsonNameUsed = uses(seen, jsonName, ["Json"]);
+  const astUsed = uses(seen, ast, [...astNames, "quote", "quoteType"]);
+  const jsUsed = uses(seen, js, ["JsError"]) || packages;
+  const dataViewUsed = uses(seen, dataView, ["DataView"]);
+  const bufferUsed = seen.names.has("Buffer") || seen.names.has("BufferEncoding");
+  const btoaUsed = uses(seen, btoa, ["btoa"]);
+  const atobUsed = uses(seen, atob, ["atob"]);
+  const readingUsed = (httpUsed && edgeBuild) || uses(seen, reading, ["readLine", "__stdinTake", "prompt"]);
   // The checker turns 'bytes.toBase64()' and 'u8.fromHex(s)' into calls of these helpers, and
   // btoa, atob and Buffer call them too.
-  const encoding = httpUsed || bufferUsed || (btoaUsed && btoa.length > 0) || (atobUsed && atob.length > 0) || mentionsEncoder(written);
-  const dated = httpUsed || uses(written, dates, ["Date"]);
-  const secure = fetchUsed || uses(written, tls, ["__tlsClient", "__tlsClientOffering"]);
-  const streamed = httpUsed || uses(written, streaming, STREAM_NAMES);
+  const encoding = httpUsed || bufferUsed || (btoaUsed && btoa.length > 0) || (atobUsed && atob.length > 0) || seen.encoder;
+  const dated = httpUsed || uses(seen, dates, ["Date"]);
+  const secure = fetchUsed || uses(seen, tls, ["__tlsClient", "__tlsClientOffering"]);
+  const streamed = httpUsed || uses(seen, streaming, STREAM_NAMES);
   // The checker turns typed arrays' constructors and methods into calls of these helpers.
-  const typing = (dataViewUsed && dataView.length > 0) || mentionsTypedArray(written);
+  const typing = (dataViewUsed && dataView.length > 0) || seen.typedArray;
   let chosen: Stmt[] = prelude;
   if (dated) chosen = chosen.concat(dates);
   if (httpUsed) chosen = chosen.concat(http).concat(tracing).concat(lambdaBuild ? lambda : edgeBuild ? edge : devBuild ? dev : sockets);
@@ -14316,15 +14371,14 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   if (typing) chosen = chosen.concat(typed);
   if (secure) chosen = chosen.concat(tls);
   if (streamed) chosen = chosen.concat(streaming);
-  if (uses(written, arenas, ["Arena"])) chosen = chosen.concat(arenas);
+  if (uses(seen, arenas, ["Arena"])) chosen = chosen.concat(arenas);
   // Response.html takes an Html, so every program that serves HTTP has it.
-  if (httpUsed || uses(written, htmls, HTML_NAMES)) chosen = chosen.concat(htmls);
+  if (httpUsed || uses(seen, htmls, HTML_NAMES)) chosen = chosen.concat(htmls);
   // The checker turns SIMD vectors' constructors and methods into calls of these helpers.
-  if (uses(written, simds, [...SIMD_TYPES.keys(), ...SIMD_MASKS.keys()])) chosen = chosen.concat(simds);
-  if (uses(written, concurrent, ["ConcurrentMap"])) chosen = chosen.concat(concurrent);
+  if (uses(seen, simds, [...SIMD_TYPES.keys(), ...SIMD_MASKS.keys()])) chosen = chosen.concat(simds);
+  if (uses(seen, concurrent, ["ConcurrentMap"])) chosen = chosen.concat(concurrent);
   // A C function the program declares already, as a std module it imports may, is declared once.
-  const foreign = foreignShapes(written);
-  if (foreign.size > 0) chosen = chosen.filter((s) => !declaredNames(s).some((n) => sameForeign(foreign, s, n)));
+  if (seen.foreign.size > 0) chosen = chosen.filter((s) => !declaredNames(s).some((n) => sameForeign(seen.foreign, s, n)));
   if (own.size > 0) renamed(chosen, { kind: "own", names: own });
   // The array iterators' generators and the promise cells take names no program can write, so
   // none hides them.
@@ -14400,25 +14454,28 @@ function renamed(statements: Mut<Stmt[]>, renaming: Ref<Renaming>): void {
   rebuiltStmts(statements, rewrites);
 }
 
-// A call of a byte encoder or decoder: 'x.toBase64', 'x.toHex', 'u8.fromBase64' or 'u8.fromHex'.
-function mentionsEncoder(statements: Ref<Stmt[]>): boolean {
-  return someNode({ of: "stmts", node: statements }, (n) => {
-    if (n.of !== "expr" || n.node.kind !== "member") return false;
-    const m = n.node;
-    return BYTE_METHODS.includes(m.name) || (BYTE_STATICS.includes(m.name) && m.object.kind === "ident" && m.object.name === "u8");
-  });
-}
+// What std's choice of libraries reads from a program, gathered in one walk: every name its
+// identifiers and type references write, whether it calls a byte encoder or decoder ('x.toBase64',
+// 'x.toHex', 'u8.fromBase64' or 'u8.fromHex') or names a typed array, its top-level names, and the
+// C functions it declares.
+type Seen = { names: Set<string>; encoder: boolean; typedArray: boolean; declared: Set<string>; foreign: Map<string, string> };
 
-// Whether a name or a type names this.
-function mentionsName(statements: Ref<Stmt[]>, name: string): boolean {
-  return someNode({ of: "stmts", node: statements }, (n) => nameOf(n) === name);
-}
-
-function mentionsTypedArray(statements: Ref<Stmt[]>): boolean {
-  return someNode({ of: "stmts", node: statements }, (n) => {
+function seenIn(written: Ref<Stmt[]>): Seen {
+  let names = new Set<string>();
+  let encoder = false;
+  walk({ of: "stmts", node: written }, (n) => {
     const name = nameOf(n);
-    return name !== undefined && TYPED_ARRAY_NAMES.has(name);
+    if (name !== undefined) names.add(name);
+    if (n.of === "expr" && n.node.kind === "member") {
+      const m = n.node;
+      if (BYTE_METHODS.includes(m.name) || (BYTE_STATICS.includes(m.name) && m.object.kind === "ident" && m.object.name === "u8")) encoder = true;
+    }
   });
+  let typedArray = false;
+  for (const t of TYPED_ARRAY_NAMES) if (names.has(t)) typedArray = true;
+  let declared = new Set<string>();
+  for (const s of written) for (const n of declaredNames(s)) declared.add(n);
+  return { names, encoder, typedArray, declared, foreign: foreignShapes(written) };
 }
 
 // The name an identifier or a type reference writes, a binding's included.
@@ -14436,17 +14493,11 @@ function fromPackage(s: Ref<Stmt>): boolean {
   return s.kind === "export" || s.kind === "declare" ? fromPackage(s.body) : "js" in s && s.js !== undefined;
 }
 
-function uses(written: Ref<Stmt[]>, library: Ref<Stmt[]>, wanted: Ref<string[]>): boolean {
-  let declared = new Set<string>();
-  for (const s of written) for (const n of declaredNames(s)) declared.add(n);
+function uses(seen: Ref<Seen>, library: Ref<Stmt[]>, wanted: Ref<string[]>): boolean {
   // A C function both declare alike is one function, as a std module and a section may each need it.
-  const foreign = foreignShapes(written);
-  for (const s of library) for (const n of declaredNames(s)) if (declared.has(n) && !sameForeign(foreign, s, n)) return false;
+  for (const s of library) for (const n of declaredNames(s)) if (seen.declared.has(n) && !sameForeign(seen.foreign, s, n)) return false;
   // A name the program declares is its own, not the library's.
-  return someNode({ of: "stmts", node: written }, (n) => {
-    const name = nameOf(n);
-    return name !== undefined && wanted.includes(name) && !declared.has(name);
-  });
+  return wanted.some((n) => seen.names.has(n) && !seen.declared.has(n));
 }
 
 // Whether a statement declares a C function, `declare function f(...): T;`.
