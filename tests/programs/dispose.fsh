@@ -2763,3 +2763,111 @@ function main() {
 // expect: dispose returned
 // expect: dispose outer
 // panic: attempt to divide by zero
+// case: dispose_moved_out_of_narrowing
+// expect: overload
+// expect: as
+// expect: bang
+// expect: dispose bang
+// expect: dispose as
+// expect: dispose overload
+// A value with a disposer moves out of an overload's narrowed result, a narrowing 'as' and a '!'.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`dispose ${this.name}`); }
+}
+function make(x: i64): Res;
+function make(x: string): string;
+function make(x: i64 | string): Res | string {
+  if (typeof x === "string") return x;
+  return new Res("overload");
+}
+function pick(u: Res | string): Res {
+  return u as Res;
+}
+function main() {
+  const a = make(1);
+  console.log(a.name);
+  const b = pick(new Res("as"));
+  console.log(b.name);
+  const u: Res | undefined = new Res("bang");
+  const c = u!;
+  console.log(c.name);
+}
+// case: dispose_moved_out_of_a_narrowed_variable_dev
+// expect: 1 2 2
+// expect: 3
+// A value with a disposer moves out of a variable narrowed by control flow, through 'as' and '!'.
+const drops = new Atomic<i64>(0);
+class Res {
+  n: i64;
+  constructor(n: i64) { this.n = n; }
+  [Symbol.dispose](this: Mut<this>): void { drops.add(1); }
+}
+function pickAs(k: i64): Res | string | i64 {
+  if (k === 0) return 0;
+  return new Res(k);
+}
+function pickBang(k: i64): Res | string | undefined {
+  if (k === 0) return "s" + "";
+  return new Res(k);
+}
+function main() {
+  let u = pickAs(1);
+  let a = 0;
+  if (typeof u !== "number") {
+    const r = u as Res;
+    a = r.n;
+  }
+  const w = pickBang(2);
+  let b = 0;
+  if (typeof w !== "string") {
+    const c = w!;
+    b = c.n;
+  }
+  console.log(a, b, drops.load());
+  {
+    const x = pickAs(3);
+    if (typeof x !== "number") { const _y = x as Res; }
+  }
+  console.log(drops.load());
+}
+// case: dispose_moved_out_of_a_narrowed_variable_release
+// mode: release
+// expect: 1 2 2
+// expect: 3
+// A value with a disposer moves out of a variable narrowed by control flow, through 'as' and '!'.
+const drops = new Atomic<i64>(0);
+class Res {
+  n: i64;
+  constructor(n: i64) { this.n = n; }
+  [Symbol.dispose](this: Mut<this>): void { drops.add(1); }
+}
+function pickAs(k: i64): Res | string | i64 {
+  if (k === 0) return 0;
+  return new Res(k);
+}
+function pickBang(k: i64): Res | string | undefined {
+  if (k === 0) return "s" + "";
+  return new Res(k);
+}
+function main() {
+  let u = pickAs(1);
+  let a = 0;
+  if (typeof u !== "number") {
+    const r = u as Res;
+    a = r.n;
+  }
+  const w = pickBang(2);
+  let b = 0;
+  if (typeof w !== "string") {
+    const c = w!;
+    b = c.n;
+  }
+  console.log(a, b, drops.load());
+  {
+    const x = pickAs(3);
+    if (typeof x !== "number") { const _y = x as Res; }
+  }
+  console.log(drops.load());
+}
