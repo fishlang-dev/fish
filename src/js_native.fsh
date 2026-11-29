@@ -528,6 +528,16 @@ int64_t fsh_rt_js_length(fsh_js *b, const char *what, const char *declared, cons
   fsh_js_leave();
   return length;
 }
+// A Fish array's buffer for a JS array of length elements of size bytes; a length no buffer can
+// hold, as a proxy's may claim, panics rather than wrapping to a short one.
+void *fsh_rt_js_array_alloc(int64_t length, int64_t size, const char *where) {
+  int64_t bytes;
+  if (length < 0 || __builtin_mul_overflow(length, size, &bytes)) {
+    fsh_panic_at(where);
+    fsh_rt_panic("capacity overflow\n");
+  }
+  return fsh_rt_array_alloc(bytes);
+}
 // Writes a property of a JS object, giving up the value's box.
 void fsh_rt_js_set(fsh_js *object, fsh_str *key, fsh_js *part, const char *where) {
   FSH_OPEN(key);

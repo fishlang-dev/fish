@@ -187,6 +187,7 @@ export const RUNTIME = [
   "declare void @fsh_rt_js_put(ptr, ptr, ptr)",
   "declare void @fsh_rt_js_object_is(ptr, ptr, ptr, ptr)",
   "declare i64 @fsh_rt_js_length(ptr, ptr, ptr, ptr)",
+  "declare ptr @fsh_rt_js_array_alloc(i64, i64, ptr)",
   "declare ptr @fsh_rt_js_as_string(ptr, ptr, ptr, ptr)",
   "declare double @fsh_rt_js_as_number(ptr, ptr, ptr, ptr)",
   "declare i32 @fsh_rt_js_as_boolean(ptr, ptr, ptr, ptr)",
