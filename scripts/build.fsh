@@ -17,7 +17,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
-import { cacheDir, hostKey, pinned, stage0Digest, tarballName, written, type Pinned } from "./stage0.fsh";
+import { cacheDir, hostKey, pinned, stage0Digest, tarballName, treeOf, unpacked, written, type Pinned } from "./stage0.fsh";
 
 // The value after `flag` in the arguments, or undefined.
 function option(args: Ref<string[]>, flag: string): string | undefined {
@@ -149,26 +149,9 @@ export async function compiled(fishc: string, src: string, out: string, leaks = 
   return true;
 }
 
-// Where stage 0's source tree is: one path on every machine, so the path stage 0 is built at, which
-// its binary holds, is the same wherever it is rebuilt, and its digest with it.
+// Where stage 0's source tree is, the pinned commit's at its fixed path.
 export function stage0Tree(p: Ref<Pinned>): string {
   return treeOf(p.commit);
-}
-
-export function treeOf(commit: string): string {
-  return `/tmp/fish-stage0/${commit}`;
-}
-
-// A commit's tree at its fixed path, unpacked when it isn't there, as after a reboot clears /tmp:
-// what a fishc built there reads as it builds is there again, with no rebuild.
-export function unpacked(commit: string, root: string): string throws IoError {
-  const tree = treeOf(commit);
-  if (!existsSync(join(tree, "src", "runtime"))) {
-    mkdirSync(tree, { recursive: true });
-    const r = spawnSync("sh", ["-c", `git -C "${root}" archive ${commit} | tar -x -C "${tree}"`]);
-    if (r.status !== 0) fail(`can't unpack ${commit}: ${new TextDecoder().decode(r.stderr)}`);
-  }
-  return tree;
 }
 
 async function main(): Promise<void> throws IoError | Error {

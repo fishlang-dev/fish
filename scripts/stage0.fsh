@@ -1,6 +1,7 @@
 // What stage 0 is: the commit stage0.toml pins and the digest its binary is checked against.
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -29,8 +30,50 @@ export function pinned(root: string): Pinned throws IoError | Error {
     else if (m[1]! === "release") p.release = m[2]!;
     else if (m[1]! === "releases") p.releases = m[2]!;
   }
-  if (p.commit === "") throw new Error("stage0.toml names no commit");
+  if (!/^[0-9a-f]{40}$/.test(p.commit)) throw new Error(`stage0.toml names '${p.commit}' as its commit, which isn't a full commit hash`);
   return p;
+}
+
+const TREES = "/tmp/fish-stage0";
+
+// Where a commit's tree is unpacked: one path on every machine, so the path a fishc is built at,
+// which its binary holds, is the same wherever it is rebuilt, and its digest with it.
+export function treeOf(commit: string): string {
+  return `${TREES}/${commit}`;
+}
+
+function uid(): i64 throws Error {
+  const r = spawnSync("id", ["-u"], { encoding: "utf8" });
+  const id = r.status === 0 ? parseInt(r.stdout.trim()) : null;
+  if (id === null) throw new Error("can't tell which user this is: 'id -u' failed");
+  return id!;
+}
+
+// /tmp is shared, so a tree there is used only when no other user could have put it or written to it.
+function owned(path: string, user: i64): void throws IoError | Error {
+  const st = lstatSync(path);
+  if (st.isSymbolicLink() || !st.isDirectory() || st.uid !== user || (st.mode & 0o022) !== 0) throw new Error(`${path} isn't a directory only this user can write, so what it holds can't be trusted; remove it and run again`);
+}
+
+// A commit's tree at its fixed path, unpacked from the repository at `root` when it isn't there,
+// as after a reboot clears /tmp: what a fishc built there reads as it builds is there again.
+export function unpacked(commit: string, root: string): string throws IoError | Error {
+  if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error(`'${commit}' isn't a full commit hash`);
+  const user = uid();
+  if (lstatSync(TREES, { throwIfNoEntry: false }) === undefined) mkdirSync(TREES, { mode: 0o700 });
+  owned(TREES, user);
+  const tree = treeOf(commit);
+  if (lstatSync(tree, { throwIfNoEntry: false }) !== undefined) owned(tree, user);
+  if (!existsSync(join(tree, "src", "runtime"))) {
+    mkdirSync(tree, { recursive: true });
+    const archive = `${tree}.tar`;
+    const made = spawnSync("git", ["-C", root, "archive", "--output", archive, commit], { encoding: "utf8" });
+    if (made.status !== 0) throw new Error(`can't archive ${commit}: ${made.stderr.trim()}`);
+    const untar = spawnSync("tar", ["-xf", archive, "-C", tree], { encoding: "utf8" });
+    rmSync(archive, { force: true });
+    if (untar.status !== 0) throw new Error(`can't unpack ${commit}: ${untar.stderr.trim()}`);
+  }
+  return tree;
 }
 
 // Where fishc keeps what it caches, as the compiler's own cacheDir finds it.

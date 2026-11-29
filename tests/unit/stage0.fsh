@@ -1,9 +1,9 @@
 // Stage 0's digest leaves out what every link makes anew, so two links of the same IR digest alike,
 // and still sees any other byte changing.
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { pinned, stage0Digest, written } from "../../scripts/stage0.fsh";
+import { pinned, stage0Digest, treeOf, unpacked, written } from "../../scripts/stage0.fsh";
 import { fishcPath, removed, root, scratch } from "./support.fsh";
 
 // Where a 64-bit Mach-O's load command `kind` starts, or -1.
@@ -80,6 +80,45 @@ function readsBack(): void throws IoError | Error {
 test("stage0.toml names a tarball for every target it has a digest for, and reads back as it is written", () => {
   try {
     readsBack();
+  } catch (e) {
+    assert(false, (e as { message: string }).message);
+  }
+}, { timeout: 30_000 });
+
+// The message `unpacked` fails with, or "" when it doesn't.
+function refusal(commit: string): string {
+  try {
+    unpacked(commit, root());
+    return "";
+  } catch (e) {
+    return (e as { message: string }).message;
+  }
+}
+
+function trusted(): void throws IoError | Error {
+  assert(refusal("HEAD; touch /tmp/fish-stage0-pwned").includes("isn't a full commit hash"), "a commit that isn't a hash was unpacked");
+  const dir = scratch("stage0-commit");
+  writeFileSync(join(dir, "stage0.toml"), "commit = \"$(id)\"\n");
+  let read = "";
+  try {
+    pinned(dir);
+  } catch (e) {
+    read = (e as { message: string }).message;
+  }
+  assert(read.includes("isn't a full commit hash"), "stage0.toml's commit was taken without being a hash");
+  removed(dir);
+  const commit = "0000000000000000000000000000000000000000";
+  const shared = treeOf(commit);
+  removed(shared);
+  mkdirSync(shared, { recursive: true });
+  chmodSync(shared, 0o777);
+  assert(refusal(commit).includes("only this user can write"), "a world-writable tree was used");
+  removed(shared);
+}
+
+test("a commit's tree is unpacked only for a full commit hash, and never into a directory another user can write", () => {
+  try {
+    trusted();
   } catch (e) {
     assert(false, (e as { message: string }).message);
   }
