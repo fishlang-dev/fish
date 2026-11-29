@@ -475,3 +475,23 @@ async function main(): Promise<void> throws IoError | ZlibError {
   await attempt("maxEntries -1", gz.clone(), { maxEntries: -1 });
   rmSync(dir, { recursive: true });
 }
+// case: tar_gzip_unlimited
+// expect: a.txt 5 hello
+// Limits as large as an i64 goes read a gzip archive as having no cap.
+import { create, entries, TarError } from "std:tar";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { ZlibError } from "node:zlib";
+import { join } from "node:path";
+
+const MAX_I64 = 9223372036854775807;
+
+async function main(): Promise<void> throws IoError | ZlibError | TarError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-tar-"));
+  mkdirSync(join(dir, "src"), { recursive: true });
+  writeFileSync(join(dir, "src", "a.txt"), "hello");
+  await create(join(dir, "x.tgz"), ["a.txt"], { cwd: join(dir, "src"), gzip: true });
+  let all = entries(join(dir, "x.tgz"), { maxBytes: MAX_I64, maxRatio: MAX_I64, maxEntries: MAX_I64 });
+  for await (const e of all) console.log(e.path, e.size, new TextDecoder().decode(e.data));
+  rmSync(dir, { recursive: true });
+}

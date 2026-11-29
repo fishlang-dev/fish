@@ -4157,7 +4157,11 @@ static int fsh_json_hex(fsh_json_in *r, int64_t i, uint32_t *out) {
 // lone one stays a lone surrogate, as a JavaScript string may hold one.
 int32_t fsh_rt_json_text(fsh_json_in *r, fsh_str **out, const char *what) {
   if (fsh_rt_json_peek(r) != '"') return fsh_json_wrong(r, what);
-  char *bytes = fsh_rt_alloc(r->n - r->at + 1);
+  // Decoding never lengthens a string, so its raw extent bounds the buffer: sizing it by the rest
+  // of the input made a document of many short strings allocate quadratically.
+  int64_t end = r->at + 1;
+  while (end < r->n && r->p[end] != '"') end += r->p[end] == '\\' ? 2 : 1;
+  char *bytes = fsh_rt_alloc((end < r->n ? end : r->n) - r->at + 1);
   int64_t length = 0, i = r->at + 1;
   for (;;) {
     if (i >= r->n) {
@@ -4462,6 +4466,9 @@ int64_t fsh_rt_unix_nanos(void) {
 void fsh_rt_random_fill(uint8_t *at, int64_t count) {
   fsh_sim_init();
   if (FSH_VIRTUAL) {
+    // Tasks on the blocking pool's threads draw from the one seeded stream too.
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lock);
     while (count > 0) {
       uint64_t w = fsh_sim_next_u64(fsh_sim_user_rng);
       int64_t n = count < 8 ? count : 8;
@@ -4469,6 +4476,7 @@ void fsh_rt_random_fill(uint8_t *at, int64_t count) {
       at += n;
       count -= n;
     }
+    pthread_mutex_unlock(&lock);
     return;
   }
 #ifdef __APPLE__
@@ -13954,7 +13962,10 @@ fsh_zlib_run *fsh_rt_zlib_run(int64_t inflating, int64_t bits, int64_t level, co
   // Concatenated gzip members are read as one; unzip does so once
   // its input starts as gzip.
   int members = bits == 31 || (bits == 47 && length >= 2 && data[0] == 0x1f && data[1] == 0x8b);
-  size_t cap = inflating ? (size_t)length * 4 + 64 : deflateBound(&s, (uLong)length);
+  // The buffer never grows past one byte more than the limit, the byte that shows it was passed.
+  size_t most = limit >= 0 ? (size_t)limit + 1 : SIZE_MAX;
+  size_t cap = inflating ? ((size_t)length > (SIZE_MAX - 64) / 4 ? SIZE_MAX : (size_t)length * 4 + 64) : deflateBound(&s, (uLong)length);
+  if (cap > most) cap = most;
   r->data = fsh_zlib_grow(NULL, cap);
   const uint8_t *next = data;
   int64_t left = length;
@@ -13966,7 +13977,7 @@ fsh_zlib_run *fsh_rt_zlib_run(int64_t inflating, int64_t bits, int64_t level, co
       left -= s.avail_in;
     }
     if ((size_t)r->length == cap) {
-      cap *= 2;
+      cap = cap > most / 2 ? most : cap * 2;
       r->data = fsh_zlib_grow(r->data, cap);
     }
     size_t room = cap - (size_t)r->length;

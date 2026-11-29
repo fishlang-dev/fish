@@ -9217,12 +9217,17 @@ function shown(n: i64): string {
 // Runs zlib over the whole of data; bits picks the format as windowBits does.
 function run(inflating: boolean, bits: i64, data: string | u8[], options: ZlibOptions): u8[] throws ZlibError {
   const input = typeof data === "string" ? new TextEncoder().encode(data) : data;
-  return checked(inflating, bits, options.level ?? -1, input, options.maxOutputLength ?? -1);
+  return checked(inflating, bits, options.level ?? -1, input, options.maxOutputLength ?? 9007199254740991);
 }
 
 function checked(inflating: boolean, bits: i64, level: i64, input: Ref<u8[]>, limit: i64): u8[] throws ZlibError {
   if (level < -1 || level > 9) {
     let e = new ZlibError("The value of \"options.level\" is out of range. It must be >= -1 and <= 9. Received " + shown(level), null, "ERR_OUT_OF_RANGE");
+    e.name = "RangeError";
+    throw e;
+  }
+  if (limit < 1 || limit > 9007199254740991) {
+    let e = new ZlibError("The value of \"options.maxOutputLength\" is out of range. It must be >= 1 and <= 9007199254740991. Received " + shown(limit), null, "ERR_OUT_OF_RANGE");
     e.name = "RangeError";
     throw e;
   }
@@ -9286,7 +9291,7 @@ export function unzipSync(data: string | u8[], options: ZlibOptions = {}): u8[] 
 async function runAsync(inflating: boolean, bits: i64, data: string | u8[], options: ZlibOptions): Promise<u8[]> throws ZlibError {
   const input = typeof data === "string" ? new TextEncoder().encode(data) : data;
   const level = options.level ?? -1;
-  const limit = options.maxOutputLength ?? -1;
+  const limit = options.maxOutputLength ?? 9007199254740991;
   return await spawnBlocking(() => checked(inflating, bits, level, input, limit));
 }
 
@@ -11326,7 +11331,9 @@ async function* inflated(source: TarSource, maxBytes: i64, maxEntries: i64, rati
   }
   if (!gzip) return;
   const n = packed.length as i64;
-  const cap = n === 0 || ratio > headers / n ? headers : n * ratio;
+  const most = n === 0 || ratio > headers / n ? headers : n * ratio;
+  // zlib takes a cap of 1 to 2 ** 53 - 1; limits past that mean no cap at all.
+  const cap = most > 9007199254740991 ? 9007199254740991 : most < 1 ? 1 : most;
   let unpacked: u8[] = [];
   try {
     unpacked = gunzipSync(packed, { maxOutputLength: cap });
@@ -11905,7 +11912,7 @@ export async function* entries(source: ZipSource, limits: ZipLimits = {}): Async
     if (method === 0) data = raw;
     else {
       try {
-        data = inflateRawSync(raw, { maxOutputLength: unpacked > 0 ? unpacked : 1 });
+        data = inflateRawSync(raw, { maxOutputLength: unpacked > 9007199254740991 ? 9007199254740991 : unpacked > 0 ? unpacked : 1 });
       } catch (err) {
         throw new ZipError("'" + path + "' doesn't inflate to the size its header gives: " + err.message, path);
       }
