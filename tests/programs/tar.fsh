@@ -321,3 +321,128 @@ async function main(): Promise<void> throws IoError | ZlibError | TarError {
   chmodSync(join(src, "ro", "b", "c"), 0o755);
   rmSync(dir, { recursive: true });
 }
+// case: tar_bounds_and_metadata
+// expect: wrapping size: this tar archive holds more than 1073741824 bytes; raise maxBytes if it is trusted
+// expect: binary size past i64: this tar archive holds more than 1073741824 bytes; raise maxBytes if it is trusted
+// expect: long names in a row: this tar archive has more than four long-name or PAX headers in a row; the archive is corrupt
+// expect: metadata bytes: this tar archive holds more than 32 bytes; raise maxBytes if it is trusted
+// expect: packed gzip: this gzip archive is larger than its limits allow; raise maxBytes or maxEntries if it is trusted
+// Headers built by hand: a size that wraps the running total, a base-256 size past i64, metadata
+// entries that must count against the limits, and a gzip archive too large to gather.
+import { list, TarError } from "std:tar";
+import { gzipSync, ZlibError } from "node:zlib";
+
+function octalField(n: i64, length: i64): u8[] {
+  let digits = n.toString(8);
+  while ((digits.length as i64) < length - 1) digits = "0" + digits;
+  let out = new TextEncoder().encode(digits);
+  out.push(0);
+  return out;
+}
+
+function header(name: string, flag: i64, size: u8[]): u8[] {
+  let block: u8[] = new Array<u8>(512).fill(0);
+  const fields: [i64, u8[]][] = [[0, new TextEncoder().encode(name)], [100, octalField(0o644, 8)], [124, size], [136, octalField(0, 12)], [257, new TextEncoder().encode("ustar")], [263, new TextEncoder().encode("00")]];
+  for (const [at, bytes] of fields) for (let i = 0; i < (bytes.length as i64); i++) block[(at + i) as usize] = bytes[i as usize]!;
+  block[156] = flag as u8;
+  for (let i = 148; i < 156; i++) block[i as usize] = 32;
+  let sum = 0;
+  for (const b of block) sum += b as i64;
+  const check = octalField(sum, 7);
+  for (let i = 0; i < 7; i++) block[(148 + i) as usize] = check[i as usize]!;
+  return block;
+}
+
+function entry(out: Mut<u8[]>, name: string, flag: i64, data: Ref<u8[]>) {
+  for (const b of header(name, flag, octalField(data.length as i64, 12))) out.push(b);
+  for (const b of data) out.push(b);
+  for (let i = data.length as i64; i % 512 !== 0; i++) out.push(0);
+}
+
+function ending(out: Mut<u8[]>) {
+  for (let i = 0; i < 1024; i++) out.push(0);
+}
+
+async function attempt(what: string, source: u8[], limits: { maxEntries?: i64; maxBytes?: i64 }): Promise<void> {
+  try {
+    const _h = await list(source, limits);
+    console.log(what + ": listed");
+  } catch (e) {
+    console.log(what + ": " + e.message);
+  }
+}
+
+async function main(): Promise<void> throws ZlibError {
+  const hello = new TextEncoder().encode("hello");
+  let wrapping: u8[] = [];
+  entry(wrapping, "a", 48, hello);
+  let huge: u8[] = [0x80, 0, 0, 0, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
+  for (const b of header("b", 48, huge)) wrapping.push(b);
+  ending(wrapping);
+  await attempt("wrapping size", wrapping, {});
+  let past: u8[] = [];
+  let over: u8[] = [0x80, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
+  for (const b of header("c", 48, over)) past.push(b);
+  ending(past);
+  await attempt("binary size past i64", past, {});
+  let names: u8[] = [];
+  for (let i = 0; i < 6; i++) entry(names, "././@LongLink", 76, new TextEncoder().encode("abc"));
+  entry(names, "a", 48, hello);
+  ending(names);
+  await attempt("long names in a row", names, {});
+  let meta: u8[] = [];
+  entry(meta, "././@LongLink", 75, new TextEncoder().encode("t".repeat(30)));
+  entry(meta, "a", 48, hello);
+  ending(meta);
+  await attempt("metadata bytes", meta, { maxBytes: 32 });
+  let noise: u8[] = [];
+  let seed = 12345;
+  for (let i = 0; i < 20000; i++) {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    noise.push((seed >> 16) as u8);
+  }
+  await attempt("packed gzip", gzipSync(noise), { maxBytes: 100, maxEntries: 1 });
+}
+// case: tar_extract_keeps_root_mode
+// expect: root mode 488
+// expect: sub mode 448
+// A directory entry naming the target itself leaves the target's mode alone; one below it still
+// gets its own.
+import { extract, TarError } from "std:tar";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+function header(name: string, mode: string): u8[] {
+  let block: u8[] = new Array<u8>(512).fill(0);
+  const fields: [i64, string][] = [[0, name], [100, mode], [124, "00000000000"], [136, "00000000000"], [257, "ustar"], [263, "00"]];
+  for (const [at, text] of fields) {
+    const bytes = new TextEncoder().encode(text);
+    for (let i = 0; i < (bytes.length as i64); i++) block[(at + i) as usize] = bytes[i as usize]!;
+  }
+  block[156] = 53;
+  for (let i = 148; i < 156; i++) block[i as usize] = 32;
+  let sum = 0;
+  for (const b of block) sum += b as i64;
+  let digits = sum.toString(8);
+  while ((digits.length as i64) < 6) digits = "0" + digits;
+  const check = new TextEncoder().encode(digits);
+  for (let i = 0; i < 6; i++) block[(148 + i) as usize] = check[i as usize]!;
+  block[154] = 0;
+  return block;
+}
+
+async function main(): Promise<void> throws IoError | TarError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-tar-"));
+  const out = join(dir, "out");
+  mkdirSync(out);
+  chmodSync(out, 0o750);
+  let bytes: u8[] = [];
+  for (const b of header("./", "0000777")) bytes.push(b);
+  for (const b of header("sub/", "0000700")) bytes.push(b);
+  for (let i = 0; i < 1024; i++) bytes.push(0);
+  const _w = await extract(bytes, out);
+  console.log("root mode", lstatSync(out).mode & 0o777);
+  console.log("sub mode", lstatSync(join(out, "sub")).mode & 0o777);
+  rmSync(dir, { recursive: true });
+}
