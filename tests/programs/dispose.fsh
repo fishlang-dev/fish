@@ -2619,3 +2619,84 @@ async function main() {
   const v = await work(1);
   console.log(v);
 }
+// case: dispose_panic_at_scope_exit_drops_the_rest
+class Res {
+  name: string;
+  parts: i64;
+  constructor(name: string, parts: i64) { this.name = name; this.parts = parts; }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`dispose ${this.name}`);
+    console.log(10 / this.parts);
+  }
+}
+function inner() {
+  const _a = new Res("a", 1);
+  const _b = new Res("b", 0);
+  console.log("body");
+}
+function main() {
+  const _outer = new Res("outer", 1);
+  inner();
+}
+// expect: body
+// expect: dispose b
+// expect: dispose a
+// expect: 10
+// expect: dispose outer
+// expect: 10
+// panic: attempt to divide by zero
+// case: dispose_panic_in_a_temporary_drops_the_locals
+class Res {
+  name: string;
+  parts: i64;
+  constructor(name: string, parts: i64) { this.name = name; this.parts = parts; }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`dispose ${this.name}`);
+    console.log(10 / this.parts);
+  }
+}
+function main() {
+  const _kept = new Res("kept", 5);
+  console.log(new Res("temporary", 0).name);
+}
+// expect: temporary
+// expect: dispose temporary
+// expect: dispose kept
+// expect: 2
+// panic: attempt to divide by zero
+// case: dispose_panic_in_a_subclass_runs_the_base
+class Base {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`dispose base ${this.name}`); }
+}
+class Sub extends Base {
+  parts: i64 = 0;
+  constructor(name: string) { super(name + "!"); }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`dispose sub ${this.name}`);
+    console.log(10 / this.parts);
+  }
+}
+function main() {
+  const _s = new Sub("s");
+  console.log("body");
+}
+// expect: body
+// expect: dispose sub s!
+// expect: dispose base s!
+// panic: attempt to divide by zero
+// case: dispose_assigned_when_its_index_panics
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name + "!"; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`dispose ${this.name}`); }
+}
+function main() {
+  let xs: Res[] = [new Res("a")];
+  const i: usize = 5;
+  xs[i] = new Res("b");
+}
+// expect: dispose b!
+// expect: dispose a!
+// panic: index out of bounds
