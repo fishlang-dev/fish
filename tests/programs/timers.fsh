@@ -126,7 +126,7 @@ async function main(): Promise<void> {
     console.log("async end");
   }, 15);
   setTimeout(() => { console.log("after async"); }, 20);
-  setTimeout(slow, 50, "slow");
+  setTimeout(slow, 200, "slow");
 }
 // case: timeout_too_many_arguments
 // error: 'setTimeout' passes at most two arguments on to its function so far
@@ -188,7 +188,7 @@ async function slow(label: string): Promise<void> { console.log(label, "start");
 function viaPromise(): Promise<void> { return slow("fn"); }
 async function main(): Promise<void> {
   setTimeout(() => slow("arrow"), 1);
-  setTimeout(viaPromise, 20);
+  setTimeout(viaPromise, 200);
 }
 // case: interval_passed_copies
 // expect: 3

@@ -38,7 +38,7 @@ function main() {
   process.exit("1");
 }
 // case: process_unknown_member
-// error: 'node:process' has no export named 'ppid'
+// error: 'std:process' has no export named 'ppid'
 import process from "node:process";
 function main() {
   console.log(process.ppid);
@@ -92,7 +92,8 @@ async function main(): Promise<void> throws IoError {
   console.log(first);
   for (let i = 0; i < 3; i++) {
     process.kill(process.pid, "SIGUSR2");
-    await sleep(30);
+    // Each delivery waits for its listener, as signals sent before one runs may arrive as one.
+    while (count.n.load() < i + 1) await sleep(1);
   }
   console.log(count.n.load());
   try {

@@ -13,8 +13,7 @@ function main() {
 }
 // case: abort_duplicate_wake
 // expect: aborted
-// expect: main got 1
-// expect: second got 2
+// expect: main and second got 1 2
 async function aborter(c: AbortController): Promise<i64> {
   await sleep(10);
   c.abort();
@@ -45,9 +44,9 @@ async function main() {
   const w = spawn(second(ch.clone()));
   const t = spawn(sender(ch.clone()));
   const v = await ch.receive();
-  console.log("main got", v!);
   const r = await w;
-  console.log("second got", r);
+  // Both receivers are woken with a value waiting, and whichever runs first takes the older one.
+  console.log("main and second got", v! < r ? `${v!} ${r}` : `${r} ${v!}`);
   await t;
 }
 // case: abort_no_property
@@ -511,4 +510,30 @@ async function main() {
     await k;
     console.log(x + y === 2);
   }
+}
+// case: abort_shutdown_waiter_at_exit
+// expect: done
+// A task waiting on process.shutdown at async runtime exit must tear down cleanly (F-2493).
+async function waiter(ch: Channel<i64>): Promise<i64> {
+  const sig = AbortSignal.any([process.shutdown, new AbortController().signal]);
+  try {
+    const _v = await ch.receive(sig);
+    return 1;
+  } catch (_e) {
+    return 0;
+  }
+}
+
+async function main() {
+  const ch = new Channel<i64>(1);
+  const _h = spawn(waiter(ch.clone()));
+  const _h2 = spawn(async () => {
+    try {
+      await sleep(10000, process.shutdown);
+    } catch (_e) {
+    }
+    return 0;
+  });
+  await yieldNow();
+  console.log("done");
 }
