@@ -309,3 +309,23 @@ async function main() {
 // case: map_unknown_method
 // error: 'Map' has no method 'getOrInsert' yet
 function main() { let m = new Map<string, i64>(); m.getOrInsert("a", 1); }
+// case: map_generic_key_instance_boolean
+// error: a 'Set' holds strings or numbers, or unions of their literals, not 'boolean'
+function makeSet<K>(): Set<K> { return new Set(); }
+function main() { let s = makeSet<boolean>(); s.add(true); console.log(s.size); }
+// case: map_generic_key_instance_i128
+// error: a 'Set' holds strings or numbers, or unions of their literals, not 'i128'
+function makeSet<K>(): Set<K> { return new Set(); }
+function main() { const s = makeSet<i128>(); console.log(s.size); }
+// case: map_generic_key_instance_object
+// error: a 'Map' is keyed by strings or numbers, or unions of their literals, not '{ a: i64 }'
+function makeMap<K>(): Map<K, i64> { return new Map(); }
+function main() { let m = makeMap<{ a: i64 }>(); m.set({ a: 1 }, 1); console.log(m.size); }
+// case: map_generic_key_instance_union
+// error: a 'Map' is keyed by strings or numbers, or unions of their literals, not 'i64 | string'
+function makeMap<K>(): Map<K, i64> { return new Map(); }
+function main() { let m = makeMap<string | i64>(); m.set("a", 1); console.log(m.size); }
+// case: map_generic_key_inferred_from_the_expected_type
+// error: a 'Set' holds strings or numbers, or unions of their literals, not 'boolean'
+function makeSet<K>(): Set<K> { return new Set(); }
+function main() { let s: Set<boolean> = makeSet(); s.add(true); console.log(s.size); }
