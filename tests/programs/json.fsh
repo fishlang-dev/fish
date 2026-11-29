@@ -639,3 +639,30 @@ function main() {
   const t: [P, i64] = [{ b: 3 }, 4];
   console.log(JSON.stringify(m), JSON.stringify(t), JSON.stringify(new C()));
 }
+// case: json_parse_bounded
+// expect: 300000 a 8000000 x
+// expect: q"\ b
+// expect: JSON nested more than 512 deep at position 2304
+// expect: JSON nested more than 512 deep at position 512
+type Tree = { kids: Tree[] };
+function nested(s: string): string {
+  try {
+    JSON.parse<Tree>(s);
+  } catch (e) {
+    return e.message;
+  }
+  return "parsed";
+}
+function main() throws JsonError {
+  const many = JSON.parse<string[]>("[" + Array.from({ length: 300000 }, () => "\"a\"").join(",") + "]");
+  const long = JSON.parse<string>("\"" + "x".repeat(8000000) + "\"");
+  console.log(many.length, many[299999], long.length, long[7999999]);
+  const escaped = JSON.parse<string[]>("[\"q\\\"\\\\\",\"b\"]");
+  console.log(escaped[0], escaped[1]);
+  console.log(nested("{\"kids\":[".repeat(100000) + "]}".repeat(100000)));
+  try {
+    JSON.parse<Json>("[".repeat(100000) + "]".repeat(100000));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
