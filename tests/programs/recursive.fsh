@@ -892,3 +892,23 @@ function main() {
   const a: A = { tag: "a", kids: [{ tag: "b", v: 7 }] };
   console.log(a.kids[0]!.v);
 }
+// case: recursive_extract_of_exclude_over_its_union_declared_first
+// expect: 7
+type S = A | B | C;
+type A = { tag: "a"; kids: Extract<Exclude<S, { tag: "c" }>, { tag: "b" }>[] };
+type B = { tag: "b"; v: i64 };
+type C = { tag: "c"; w: string };
+function main() {
+  const a: A = { tag: "a", kids: [{ tag: "b", v: 7 }] };
+  console.log(a.kids[0]!.v);
+}
+// case: recursive_extract_of_exclude_over_its_union_declared_last
+// expect: 7
+type A = { tag: "a"; kids: Extract<Exclude<S, { tag: "c" }>, { tag: "b" }>[] };
+type B = { tag: "b"; v: i64 };
+type C = { tag: "c"; w: string };
+type S = A | B | C;
+function main() {
+  const a: A = { tag: "a", kids: [{ tag: "b", v: 7 }] };
+  console.log(a.kids[0]!.v);
+}

@@ -114,7 +114,8 @@ export interface ResolverHost {
 // into the checker.
 export type Sight = { body: BodyId; scopes: Map<string, LocalId>[]; outer: usize | undefined };
 // An `Extract` or `Exclude` waiting for the alias it reads to be made, by that alias's key.
-type Waiting = { key: string; back: RecursiveType; over: Type; exclude: boolean; at: Span };
+// `from` is the waiting type it reads, when it reads another, as `Extract<Exclude<S, X>, Y>` does.
+type Waiting = { key: string; back: RecursiveType; from: RecursiveType | undefined; over: Type; exclude: boolean; at: Span };
 
 
 // The alias each written alias has resolved first. In a group of aliases that name one another,
@@ -314,11 +315,16 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     if (r.kind !== "recursive" || r.of !== "never") return undefined;
     if (this.decidedWhilePending(from, over) !== undefined) return undefined;
     let key: string | undefined = undefined;
+    let inner: RecursiveType | undefined = undefined;
     for (const [k, t] of this.host.resolverState.recursives) if (t === from && this.host.resolverState.resolving.has(k)) key = k;
+    for (const w of this.host.resolverState.waiting) if (w.back === from) {
+      key = w.key;
+      inner = w.back;
+    }
     if (key === undefined) return undefined;
     const back = this.host.tables.typing.recursiveType(`${name}<${this.host.tables.typing.show(from)}, ${this.host.tables.typing.show(over)}>`, [from, over]);
     for (const w of this.host.resolverState.waiting) if (w.back === back) return back;
-    this.host.resolverState.waiting.push({ key: key, back, over, exclude: name === "Exclude", at: { start: at.start, end: at.end } });
+    this.host.resolverState.waiting.push({ key: key, back, from: inner, over, exclude: name === "Exclude", at: { start: at.start, end: at.end } });
     return back;
   }
   // The `Extract` and `Exclude` waiting on an alias, given their types now that it is made.
@@ -331,10 +337,14 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       if (w.key === key) ready.push(w);
       else rest.push(w);
     }
+    // Popped last first, so turned back: one read inside another is settled first.
+    rest.reverse();
+    ready.reverse();
     this.host.resolverState.waiting = rest;
     for (const w of ready) {
       const at: Span = { start: w.at.start, end: w.at.end };
-      const kept = this.typeFns().utility(w.exclude ? "Exclude" : "Extract", [type, w.over], at, [{ ...at }, { ...at }]);
+      const read = w.from === undefined ? type : this.host.tables.typing.rec(w.from).of;
+      const kept = this.typeFns().utility(w.exclude ? "Exclude" : "Extract", [read, w.over], at, [{ ...at }, { ...at }]);
       this.host.tables.typing.standsFor(w.back, kept);
     }
   }
