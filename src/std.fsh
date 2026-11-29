@@ -2915,6 +2915,10 @@ function __staticFind(root: string, parts: Ref<string[]>): [string, i64, i64] | 
     if (stat[3] !== 1) return null;
     const real = pathReal(path);
     if (!real.startsWith(inside)) return null;
+    // A link inside root can name a hidden file the request's own segments never spelled.
+    for (const part of real.slice(inside.length as i64).split("/")) {
+      if (part.startsWith(".")) return null;
+    }
     return [real, stat[0], Math.floor(stat[2]) as i64];
   } catch (e) {
     return null;
@@ -5752,7 +5756,8 @@ function typedFunctions(): string {
     assert((total - byteOffset) % size === 0, "RangeError: byte length of " + name + " should be a multiple of " + String(size));
     n = (total - byteOffset) / size;
   }
-  assert(byteOffset + n * size <= total, "RangeError: Invalid typed array length: " + String(n));
+  // Divided rather than multiplied, so a huge length can't wrap past the check in a release build.
+  assert(n <= (total - byteOffset) / size, "RangeError: Invalid typed array length: " + String(n));
   let out: ${t}[] = new Array(n).fill(0 as ${t});
   if (n > 0) unsafe { fsh_rt_bytes_copy(mutPtrOf(out[0]) as MutPtr<u8>, ptrOf(buffer[byteOffset as usize]), n * size) };
   return out;
