@@ -855,3 +855,40 @@ function main() {
   const v: V = ["lit", "x" as Name, ["lit"]];
   console.log(show(v));
 }
+// case: recursive_extract_over_its_union_declared_first
+// expect: 7
+type S = A | B;
+type A = { tag: "a"; kids: Extract<S, { tag: "b" }>[] };
+type B = { tag: "b"; v: i64 };
+function main() {
+  const a: A = { tag: "a", kids: [{ tag: "b", v: 7 }] };
+  console.log(a.kids[0]!.v);
+}
+// case: recursive_extract_over_its_union_declared_last
+// expect: 7
+type A = { tag: "a"; kids: Extract<S, { tag: "b" }>[] };
+type B = { tag: "b"; v: i64 };
+type S = A | B;
+function main() {
+  const a: A = { tag: "a", kids: [{ tag: "b", v: 7 }] };
+  console.log(a.kids[0]!.v);
+}
+// case: recursive_extract_over_its_union_from_two_members
+// expect: 3 0
+type S = A | B;
+type A = { tag: "a"; bs: Extract<S, { tag: "b" }>[] };
+type B = { tag: "b"; as: Extract<S, { tag: "a" }>[]; v: i64 };
+function main() {
+  const b: B = { tag: "b", as: [], v: 3 };
+  const a: A = { tag: "a", bs: [b] };
+  console.log(a.bs[0]!.v, a.bs[0]!.as.length);
+}
+// case: recursive_exclude_over_its_union_declared_first
+// expect: 7
+type S = A | B;
+type A = { tag: "a"; kids: Exclude<S, { tag: "a" }>[] };
+type B = { tag: "b"; v: i64 };
+function main() {
+  const a: A = { tag: "a", kids: [{ tag: "b", v: 7 }] };
+  console.log(a.kids[0]!.v);
+}

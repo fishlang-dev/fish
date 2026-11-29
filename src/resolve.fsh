@@ -113,6 +113,8 @@ export interface ResolverHost {
 // in. Kept here rather than in the checker, so resolving a `typeof` reads it without reaching back
 // into the checker.
 export type Sight = { body: BodyId; scopes: Map<string, LocalId>[]; outer: usize | undefined };
+// An `Extract` or `Exclude` waiting for the alias it reads to be made, by that alias's key.
+type Waiting = { key: string; back: RecursiveType; over: Type; exclude: boolean; at: Span };
 
 
 // The alias each written alias has resolved first. In a group of aliases that name one another,
@@ -213,6 +215,9 @@ export class ResolverState {
   // Where an alias instance leads back to itself, by its key, and the alias each is made from.
   recursives = new Map<string, RecursiveType>();
   recursiveAliases = new TypeMap<RecursiveType, string>();
+  // Each `Extract` or `Exclude` read over an alias still being made, given its type once the
+  // alias is made.
+  waiting: Waiting[] = [];
   traits = new Map<usize, Map<string, InterfaceType>>();
   // Each combined interface `A & B`, by its sides.
   combined = new Map<string, InterfaceType>();
@@ -297,6 +302,42 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     }
     return settled ? true : undefined;
   }
+  // `Extract` or `Exclude` over an alias still being made, which its written members don't settle,
+  // has no members to read yet, so it stands as a recursive type given its type once the alias is
+  // made, whichever member of the alias's group was entered first.
+  private waitFor(this: Mut<this>, name: string, args: Ref<Type[]>, at: Ref<Span>): RecursiveType | undefined {
+    if (name !== "Extract" && name !== "Exclude") return undefined;
+    const from = args[0]!;
+    const over = args[1]!;
+    if (typeof from === "string") return undefined;
+    const r = this.host.tables.typing.rec(from);
+    if (r.kind !== "recursive" || r.of !== "never") return undefined;
+    if (this.decidedWhilePending(from, over) !== undefined) return undefined;
+    let key: string | undefined = undefined;
+    for (const [k, t] of this.host.resolverState.recursives) if (t === from && this.host.resolverState.resolving.has(k)) key = k;
+    if (key === undefined) return undefined;
+    const back = this.host.tables.typing.recursiveType(`${name}<${this.host.tables.typing.show(from)}, ${this.host.tables.typing.show(over)}>`, [from, over]);
+    for (const w of this.host.resolverState.waiting) if (w.back === back) return back;
+    this.host.resolverState.waiting.push({ key: key, back, over, exclude: name === "Exclude", at: { start: at.start, end: at.end } });
+    return back;
+  }
+  // The `Extract` and `Exclude` waiting on an alias, given their types now that it is made.
+  /** @throws {CompileError} */
+  private settleWaiting(this: Mut<this>, key: string, type: Type) {
+    let ready: Waiting[] = [];
+    let rest: Waiting[] = [];
+    while (this.host.resolverState.waiting.length > 0) {
+      const w = this.host.resolverState.waiting.pop()!;
+      if (w.key === key) ready.push(w);
+      else rest.push(w);
+    }
+    this.host.resolverState.waiting = rest;
+    for (const w of ready) {
+      const at: Span = { start: w.at.start, end: w.at.end };
+      const kept = this.typeFns().utility(w.exclude ? "Exclude" : "Extract", [type, w.over], at, [{ ...at }, { ...at }]);
+      this.host.tables.typing.standsFor(w.back, kept);
+    }
+  }
   typingOf(this: Mut<this>): Mut<Typing> {
     return this.host.tables.typing;
   }
@@ -354,24 +395,48 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     const name = this.host.tables.typing.rec(t).generic!.name;
     const found = this.host.decls.interfaces.get(name);
     if (found !== undefined) {
+      const made = this.madeInterface(found, args);
+      if (made !== undefined) return made;
       const named = cloneInterface(found);
       return this.interfaceOf(named, args, named);
     }
     // An inline interface is made while resolving, so it is read from a copy.
+    const made = this.madeInterface(this.host.resolverState.inline.get(name)!, args);
+    if (made !== undefined) return this.sameShape(made);
     const written = cloneInterface(this.host.resolverState.inline.get(name)!);
     const inline = this.interfaceOf(written, args, written);
     return this.sameShape(inline);
+  }
+  // The type an alias already made with these arguments, read before its declaration is copied.
+  private madeAlias(name: string, args: Ref<Type[]>): Type | undefined {
+    const a = this.host.decls.aliases.get(name);
+    if (a === undefined || a.typeParams.length !== args.length) return undefined;
+    let keys: string[] = [];
+    for (const x of args) keys.push(this.host.tables.typing.keyOf(x));
+    return this.host.resolverState.resolved.get(`${a.name}<${keys.join(",")}>`);
+  }
+  // The instance of an interface already made with these arguments, read before it is copied.
+  private madeInterface(i: Ref<Interface>, args: Ref<Type[]>): InterfaceType | undefined {
+    if (i.typeParams.length !== args.length) return undefined;
+    const owner = i.jsSource !== undefined ? i.jsSource.id : i.id;
+    let keys: string[] = [];
+    for (const a of args) keys.push(this.host.tables.typing.keyOf(a));
+    const byArgs = this.host.resolverState.traits.get(owner);
+    return byArgs === undefined ? undefined : byArgs.get(keys.join(","));
   }
   // A recursive alias's type made again with other type arguments.
   /** @throws {CompileError} */
   remakeRecursive(this: Mut<this>, t: RecursiveType, args: Type[]): RecursiveType {
     const name = this.host.resolverState.recursiveAliases.get(t);
     if (name === undefined) return t;
-    const a = cloneTypeAlias(this.host.decls.aliases.get(name)!);
     let keys: string[] = [];
     for (const x of args) keys.push(this.host.tables.typing.keyOf(x));
     const key = `${name}<${keys.join(",")}>`;
-    const of = this.aliasType(a, args, a);
+    let of = this.madeAlias(name, args);
+    if (of === undefined) {
+      const a = cloneTypeAlias(this.host.decls.aliases.get(name)!);
+      of = this.aliasType(a, args, a);
+    }
     let back = this.host.resolverState.recursives.get(key);
     if (back === undefined) {
       let shown: string[] = [];
@@ -973,6 +1038,10 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     let args: Type[] = [];
     for (let i: usize = 0; i < t.args.length; i++) if (!skipping || !lifetime![i]!) args.push(this.resolveType(t.args[i]!));
     const written = this.host.decls.aliases.get(t.name);
+    if (written !== undefined && written.js === undefined) {
+      const made = this.madeAlias(t.name, args);
+      if (made !== undefined) return made;
+    }
     const alias = written === undefined ? undefined : cloneTypeAlias(written);
     // A package's object type is a JS handle of that shape; its other aliases are what they say.
     if (alias !== undefined && alias.js !== undefined) {
@@ -999,6 +1068,13 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     if (isEnum && name === undefined) return this.host.enumType(owner);
     const found = isEnum ? this.host.enumMember(owner, name!) : undefined;
     if (found !== undefined) return found;
+    const plain = this.host.decls.interfaces.has(t.name) && this.host.decls.interfaces.get(t.name)!.js === undefined;
+    let held: Type[] = [];
+    if (plain) {
+      for (const a of args) held.push(this.host.tables.typing.heldArgument(a));
+      const made = this.madeInterface(this.host.decls.interfaces.get(t.name)!, held);
+      if (made !== undefined) return made;
+    }
     const declared = this.host.decls.interfaces.get(t.name);
     const trait = declared === undefined ? undefined : cloneInterface(declared);
     // A package's interface or class is a JS handle of its shape.
@@ -1006,11 +1082,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       const viewed = this.interfaceOf(trait, args, t);
       return this.host.tables.typing.blockType("JsValue", viewed);
     }
-    if (trait !== undefined) {
-      let held: Type[] = [];
-      for (const a of args) held.push(this.host.tables.typing.heldArgument(a));
-      return this.interfaceOf(trait, held, t);
-    }
+    if (trait !== undefined) return this.interfaceOf(trait, held, t);
     // JavaScript's typed arrays, unless the program declares its own of the name.
     const typed = typedNamed(t.name);
     if (typed !== undefined) {
@@ -1070,6 +1142,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         if (r?.kind === "object" && r.tuple !== true) return this.host.tables.typing.blockType("JsValue", made);
         return made;
       }
+      const waits = this.waitFor(t.name, args, spanOf(t));
+      if (waits !== undefined) return waits;
       return this.typeFns().utility(t.name, args, spanOf(t), argAt);
     }
     // TypeScript's iterator types, unless the program declares its own of the name: an iterator is
@@ -1349,6 +1423,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       this.host.resolverState.inline.set(name, { id: nextId(this.host.tables.ids), kind: "interface", name, typeParams, extends: [], members, start: t.start, end: t.end });
     }
     // An inline interface is made while resolving, so it is read from a copy.
+    const known = this.madeInterface(this.host.resolverState.inline.get(name)!, args);
+    if (known !== undefined) return this.sameShape(known);
     const i = cloneInterface(this.host.resolverState.inline.get(name)!);
     const made = this.interfaceOf(i, args, t);
     return this.sameShape(made);
@@ -1645,8 +1721,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       const root = this.host.resolverState.aliasRoots.get(a.name);
       const rootKey = root !== undefined ? `${root}<>` : "";
       const rootWritten = root === undefined ? undefined : this.host.decls.aliases.get(root);
-      const rootAlias = rootWritten === undefined ? undefined : cloneTypeAlias(rootWritten);
-      if (rootAlias !== undefined && rootAlias.typeParams.length === 0 && !this.host.resolverState.resolving.has(rootKey) && !this.host.resolverState.resolved.has(rootKey)) {
+      if (rootWritten !== undefined && rootWritten.typeParams.length === 0 && !this.host.resolverState.resolving.has(rootKey) && !this.host.resolverState.resolved.has(rootKey)) {
+        const rootAlias = cloneTypeAlias(rootWritten);
         this.aliasType(rootAlias, [], rootAlias);
         const nowDone = this.host.resolverState.resolved.get(key);
         if (nowDone !== undefined) return nowDone;
@@ -1708,6 +1784,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       this.remakeLowered(back, args);
     }
     this.host.resolverState.resolved.set(key, type);
+    this.settleWaiting(key, type);
     if (args.length === 0 && (this.host.resolverState.aliasRoots.has(a.name) || this.host.resolverState.groupRoots.has(a.name))) this.host.resolverState.groupTypes.set(type, a.name);
     return type;
   }
