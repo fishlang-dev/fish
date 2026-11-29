@@ -32,8 +32,7 @@ function readOr(path: string): string {
 }
 
 // A server counting its requests in its state, answering with `word` and the count. With `named`,
-// the state's type has a field more, so its shape differs. It has no idle or header timeout, as the
-// kept connection waits out a reload's build, which on a slow runner can take longer than either.
+// the state's type has a field more, so its shape differs.
 function program(port: i64, word: string, named: boolean): string {
   const state = named ? "shared<{ hits: Atomic<i64>; name: string }>" : "shared<{ hits: Atomic<i64> }>";
   const initial = named ? `shared({ hits: new Atomic(0), name: "n" })` : "shared({ hits: new Atomic(0) })";
@@ -42,7 +41,7 @@ async function main(): Promise<void> throws IoError {
   const initial: App = ${initial};
   let app = new Router().state(initial);
   app.get("/", async (_req, state) => new Response("${word} " + String(state.hits.add(1) + 1) + "\\n"));
-  await serve({ port: ${port}, hostname: "127.0.0.1", idleTimeout: 0, headerTimeout: 0 }, app.handler());
+  await serve({ port: ${port}, hostname: "127.0.0.1" }, app.handler());
 }
 `;
 }

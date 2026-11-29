@@ -14088,7 +14088,9 @@ async function __devHost(control: string): Promise<void> throws IoError {
   const port = await spawnBlocking(() => unsafe { fishdev_host_port() });
   const hostname = unsafe { fromCString(fishdev_host_hostname()) };
   const shown = hostname === "0.0.0.0" ? "localhost" : hostname.clone();
-  await serve({ hostname, port, onListen: (info: ServeInfo) => console.error("[fishc] serving on http://" + shown + ":" + String(info.port)) }, async (req: Request) => {
+  // No idle or header timeout: a connection the host keeps waits out each reload's build, which can
+  // take longer than serve's defaults.
+  await serve({ hostname, port, idleTimeout: 0, headerTimeout: 0, onListen: (info: ServeInfo) => console.error("[fishc] serving on http://" + shown + ":" + String(info.port)) }, async (req: Request) => {
     const asked = await __devAsked(req);
     const given = await spawnBlocking(() => __devCall(asked));
     try {
