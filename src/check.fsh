@@ -2619,12 +2619,13 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
         for (const [e, target] of this.tables.arenas.instanceOf(id).calls) calls.push([e.id, target]);
         for (const [site, target] of calls) {
           const had = this.tables.arenas.instanceOf(id).types.getById(site);
-          const callee = this.tables.arenas.instanceOf(target).clone();
+          const callee = this.tables.arenas.instanceOf(target);
           const gives: Type = callee.generator !== undefined ? callee.generator : callee.returns;
+          const bound: Type[] = !callee.concrete && concrete ? [...callee.bindings.values()] : [];
           // A callee no class owns, as the helper a spread collects through, may be bound to the
           // generator of an instance never compiled; it takes the compiled counterpart's.
-          if (!callee.concrete && concrete) {
-            for (const t of callee.bindings.values()) {
+          if (bound.length > 0) {
+            for (const t of bound) {
               const maker = makers.get(t);
               if (maker === undefined || swap.has(t)) continue;
               const counterpart = this.counterpart(maker);
