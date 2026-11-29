@@ -258,3 +258,18 @@ function main() throws TypeError {
     }
   }
 }
+// case: url_search_params_for_each_live
+// expect: a 1 2 1
+// expect: b 2 3 1
+// expect: c 3 3 1
+// expect: a=1&b=2&c=3
+// forEach runs over the live list, as WHATWG URL's does: the callback reads the pairs, and a
+// pair it appends is visited and kept.
+function main() {
+  const p = new URLSearchParams("a=1&b=2");
+  p.forEach((value: string, name: string) => {
+    console.log(name, value, p.size, p.get("a") ?? "none");
+    if (name === "a") p.append("c", "3");
+  });
+  console.log(p.toString());
+}

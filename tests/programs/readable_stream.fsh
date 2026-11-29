@@ -279,3 +279,215 @@ async function main(): Promise<void> throws IoError | AbortError {
   const text = await res.text();
   console.log(text + "streamed!");
 }
+// case: readable_stream_pipe_error_releases_locks
+// expect: caught broken
+// expect: false false
+// A pipe that fails lets both streams go, so either can be read or written again.
+async function main(): Promise<void> {
+  const source = new ReadableStream<i64>({
+    pull: (c: ReadableStreamDefaultController<i64>) => c.error(new Error("broken")),
+  });
+  const dest = new WritableStream<i64>({});
+  try {
+    await source.pipeTo(dest);
+  } catch (e) {
+    console.log("caught", e.message);
+  }
+  console.log(source.locked, dest.locked);
+}
+// case: readable_stream_pipe_to_locked_dest
+// expect: this WritableStream is locked to a writer; release it with 'writer.releaseLock()' first
+// expect: false true
+// A pipe into a destination a writer holds fails before it starts, leaving the source unlocked.
+async function* one(): AsyncGenerator<i64> {
+  yield 1;
+}
+
+async function main(): Promise<void> throws TypeError {
+  const source = ReadableStream.from(one());
+  const dest = new WritableStream<i64>({});
+  const _writer = dest.getWriter();
+  try {
+    await source.pipeTo(dest);
+  } catch (e) {
+    console.log(e.message);
+  }
+  console.log(source.locked, dest.locked);
+}
+// case: readable_stream_released_reader_and_writer
+// expect: this reader has released its lock, so it can't cancel the stream
+// expect: 1
+// expect: this writer has released its lock, so it can't close the stream
+// expect: this writer has released its lock, so it can't abort the stream
+// expect: got x
+// A released reader or writer can't end the stream another one now holds.
+async function* one(): AsyncGenerator<i64> {
+  yield 1;
+}
+
+async function main(): Promise<void> throws Error | TypeError {
+  const stream = ReadableStream.from(one());
+  let first = stream.getReader();
+  first.releaseLock();
+  try {
+    await first.cancel("late");
+  } catch (e) {
+    console.log(e.message);
+  }
+  let second = stream.getReader();
+  const r = await second.read();
+  if (r.done === false) console.log(r.value);
+  const dest = new WritableStream<string>({ write: (chunk: string) => console.log("got", chunk), close: () => console.log("closed"), abort: (reason: string) => console.log("aborted", reason) });
+  let writer = dest.getWriter();
+  writer.releaseLock();
+  try {
+    await writer.close();
+  } catch (e) {
+    console.log(e.message);
+  }
+  try {
+    writer.abort("late");
+  } catch (e) {
+    console.log(e.message);
+  }
+  let again = dest.getWriter();
+  await again.write("x");
+}
+// case: readable_stream_fed_from_another_task
+// expect: 0
+// expect: 1
+// expect: 2
+// expect: done
+// A source enqueuing from another task wakes the reader waiting on its empty queue, and its
+// close ends the read.
+async function main() {
+  const box = shared({ c: new Lock<ReadableStreamDefaultController<i64>[]>([]) });
+  const held = box.clone();
+  const stream = new ReadableStream<i64>({
+    start: (c: ReadableStreamDefaultController<i64>) => { held.c.update((cs) => cs.push(c)); },
+  });
+  const feeder = box.clone();
+  spawn((async () => {
+    for (let i = 0; i < 3; i++) {
+      while (feeder.c.update((cs) => cs.length === 0)) await sleep(1);
+      await sleep(5);
+      feeder.c.update((cs) => { cs[0]!.enqueue(i); });
+    }
+    feeder.c.update((cs) => { cs[0]!.close(); });
+  })());
+  for await (const x of stream) console.log(x);
+  console.log("done");
+}
+// case: readable_stream_close_after_error
+// expect: 1
+// expect: caught boom
+// expect: caught boom
+// expect: caught boom
+// A close after an error leaves the stream errored, so what was queued stays dropped and every
+// read throws the error, as WHATWG has it.
+async function main(): Promise<void> throws TypeError {
+  const box = shared({ c: new Lock<ReadableStreamDefaultController<i64>[]>([]) });
+  const held = box.clone();
+  const stream = new ReadableStream<i64>({
+    start: (c: ReadableStreamDefaultController<i64>) => {
+      c.enqueue(1);
+      c.enqueue(2);
+      c.enqueue(3);
+      held.c.update((cs) => cs.push(c));
+    },
+  });
+  let reader = stream.getReader();
+  try {
+    const r = await reader.read();
+    if (r.done === false) console.log(r.value);
+  } catch (e) {
+    console.log("caught", e.message);
+  }
+  box.c.update((cs) => {
+    cs[0]!.error(new Error("boom"));
+    cs[0]!.close();
+  });
+  for (let i = 0; i < 3; i++) {
+    try {
+      const r = await reader.read();
+      if (r.done === false) console.log("got", r.value);
+      else console.log("done");
+    } catch (e) {
+      console.log("caught", e.message);
+    }
+  }
+}
+// case: readable_stream_error_after_close_with_queue
+// expect: 1
+// expect: caught boom
+// expect: caught boom
+// expect: caught boom
+// A close only asks the stream to close once its queue is read, so an error before then still
+// errors it and drops what was queued, as WHATWG has it.
+async function main(): Promise<void> throws TypeError {
+  const box = shared({ c: new Lock<ReadableStreamDefaultController<i64>[]>([]) });
+  const held = box.clone();
+  const stream = new ReadableStream<i64>({
+    start: (c: ReadableStreamDefaultController<i64>) => {
+      c.enqueue(1);
+      c.enqueue(2);
+      c.enqueue(3);
+      held.c.update((cs) => cs.push(c));
+    },
+  });
+  let reader = stream.getReader();
+  try {
+    const r = await reader.read();
+    if (r.done === false) console.log(r.value);
+  } catch (e) {
+    console.log("caught", e.message);
+  }
+  box.c.update((cs) => {
+    cs[0]!.close();
+    cs[0]!.error(new Error("boom"));
+  });
+  for (let i = 0; i < 3; i++) {
+    try {
+      const r = await reader.read();
+      if (r.done === false) console.log("got", r.value);
+      else console.log("done");
+    } catch (e) {
+      console.log("caught", e.message);
+    }
+  }
+}
+// case: readable_stream_error_after_close_empty
+// expect: 1
+// expect: done
+// expect: done
+// A close with nothing queued closes the stream at once, so a later error changes nothing.
+async function main(): Promise<void> throws TypeError {
+  const box = shared({ c: new Lock<ReadableStreamDefaultController<i64>[]>([]) });
+  const held = box.clone();
+  const stream = new ReadableStream<i64>({
+    start: (c: ReadableStreamDefaultController<i64>) => {
+      c.enqueue(1);
+      held.c.update((cs) => cs.push(c));
+    },
+  });
+  let reader = stream.getReader();
+  try {
+    const r = await reader.read();
+    if (r.done === false) console.log(r.value);
+  } catch (e) {
+    console.log("caught", e.message);
+  }
+  box.c.update((cs) => {
+    cs[0]!.close();
+    cs[0]!.error(new Error("boom"));
+  });
+  for (let i = 0; i < 2; i++) {
+    try {
+      const r = await reader.read();
+      if (r.done === false) console.log("got", r.value);
+      else console.log("done");
+    } catch (e) {
+      console.log("caught", e.message);
+    }
+  }
+}
