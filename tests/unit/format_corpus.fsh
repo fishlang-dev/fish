@@ -219,12 +219,10 @@ function programs(file: string, units: Mut<Units>): void {
   if (open) units.sources.push(lines.join("\n"));
 }
 
-// What the native formatter takes too long on to check inside a test's time: each level of nested
-// hugged callbacks copies the documents Bun's formatter shares, so time grows with the nesting
-// depth. Each is left out until the documents are shared natively too.
+// What the native formatter takes too long on to check inside a test's time: most of it goes to
+// finding string positions by offset in a long source.
 const SLOW: [string, string][] = [
-  ["tests/programs/lock.fsh > lock_reentrant_deep", "seventeen nested callbacks never finish"],
-  ["src/codegen.fsh", "takes about 9 of the 10 seconds a test has"],
+  ["src/codegen.fsh", "takes about 8 of the 10 seconds a test has"],
 ];
 
 function slow(name: string): boolean {
@@ -235,8 +233,7 @@ function slow(name: string): boolean {
 // The programs' groups by the first letter of the file under tests/programs, one test each.
 const GROUPS: string[] = ["ab", "cd", "efg", "hijkl", "mno", "pqr", "st", "uvwxyz"];
 
-// lock.fsh is a group of its own: its deeply nested callbacks take the native formatter far longer
-// than Bun's, so it would take its letter's programs past a test's time with it.
+// lock.fsh is a group of its own, holding the corpus's most deeply nested callbacks.
 const LOCK = "tests/programs/lock.fsh";
 
 function groupOf(file: string): usize | undefined {
