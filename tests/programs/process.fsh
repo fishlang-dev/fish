@@ -92,7 +92,8 @@ async function main(): Promise<void> throws IoError {
   console.log(first);
   for (let i = 0; i < 3; i++) {
     process.kill(process.pid, "SIGUSR2");
-    await sleep(30);
+    // Each delivery waits for its listener, as signals sent before one runs may arrive as one.
+    while (count.n.load() < i + 1) await sleep(1);
   }
   console.log(count.n.load());
   try {
