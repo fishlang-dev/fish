@@ -2700,3 +2700,66 @@ function main() {
 // expect: dispose b!
 // expect: dispose a!
 // panic: index out of bounds
+// case: dispose_reassigned_over_a_panicking_value
+class Res {
+  name: string;
+  d: i64;
+  constructor(name: string, bad: boolean) { this.name = name; this.d = bad ? 0 : 1; }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`dispose ${this.name}`);
+    if (10 / this.d === 0) console.log("never");
+  }
+}
+function main() {
+  const _outer = new Res("outer", false);
+  let r = new Res("old", true);
+  r = new Res("new", false);
+  console.log(r.name);
+}
+// expect: dispose old
+// expect: dispose new
+// expect: dispose outer
+// panic: attempt to divide by zero
+// case: dispose_map_set_over_a_panicking_value
+class Res {
+  name: string;
+  d: i64;
+  constructor(name: string, bad: boolean) { this.name = name; this.d = bad ? 0 : 1; }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`dispose ${this.name}`);
+    if (10 / this.d === 0) console.log("never");
+  }
+}
+function main() {
+  const _outer = new Res("outer", false);
+  let m = new Map<string, Res>();
+  m.set("k", new Res("old", true));
+  m.set("k", new Res("new", false));
+}
+// expect: dispose old
+// expect: dispose new
+// expect: dispose outer
+// panic: attempt to divide by zero
+// case: dispose_returned_past_a_panicking_local
+class Res {
+  name: string;
+  d: i64;
+  constructor(name: string, bad: boolean) { this.name = name; this.d = bad ? 0 : 1; }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`dispose ${this.name}`);
+    if (10 / this.d === 0) console.log("never");
+  }
+}
+function make(): Res {
+  const _local = new Res("local", true);
+  return new Res("returned", false);
+}
+function main() {
+  const _outer = new Res("outer", false);
+  const r = make();
+  console.log(r.name);
+}
+// expect: dispose local
+// expect: dispose returned
+// expect: dispose outer
+// panic: attempt to divide by zero
