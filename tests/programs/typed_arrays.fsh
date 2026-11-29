@@ -172,6 +172,24 @@ function main() {
   const a = new Uint8Array(n);
   console.log(a);
 }
+// case: typed_array_buffer_length_wraps_add_release
+// mode: release
+// panic: RangeError: Invalid typed array length: 9223372036854775807
+// A length whose end past the byte offset wraps i64 is still refused in a release build.
+function main() {
+  const raw: ArrayBuffer = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+  const a = new Uint8Array(raw, 8, 9223372036854775807);
+  console.log(a.length);
+}
+// case: typed_array_buffer_length_wraps_multiply_release
+// mode: release
+// panic: RangeError: Invalid typed array length: 4611686018427387905
+// A length whose byte count wraps i64 to 4 is still refused in a release build.
+function main() {
+  const raw: ArrayBuffer = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+  const a = new Uint32Array(raw, 8, 4611686018427387905);
+  console.log(a.length);
+}
 // case: typed_array_property_write
 // error: a typed array's 'byteLength' can't be set
 function main() {
