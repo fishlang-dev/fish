@@ -10299,9 +10299,20 @@ class Codegen implements PrintHost, ComptimeHost {
     }
     // A move-only value moved out of the place `!` or a narrowing `as` reads, once its tag is
     // checked, leaves the whole place empty.
-    if (rust && ((e.kind === "nonNull" && !redundantBang(e)) || (e.kind === "as" && this.narrowsUnion(e))) && this.cur().consumes.has(e.expr.id) && this.lendable(e.expr)) {
-      this.take(e.expr);
-      return v;
+    if (rust && ((e.kind === "nonNull" && !redundantBang(e)) || (e.kind === "as" && this.narrowsUnion(e))) && this.cur().consumes.has(e.expr.id)) {
+      if (this.lendable(e.expr)) {
+        this.take(e.expr);
+        return v;
+      }
+      // A variable narrowed to part of its union is emptied at the type it is declared with.
+      const local = e.expr.kind === "ident" ? this.localAt(e.expr) : undefined;
+      if (local !== undefined) {
+        const declared = this.loc(local).type;
+        const slot = this.slot(local);
+        const line = `store ${this.llvm(declared)} zeroinitializer, ptr ${slot}`;
+        this.emit(line);
+        return v;
+      }
     }
     return e.kind === "string" ? v : this.copied(v, this.valueType(e));
   }
