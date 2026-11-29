@@ -1972,6 +1972,12 @@ class Codegen implements PrintHost, ComptimeHost {
 
   // Whether an 'as' widens to a type that isn't a number, rather than converting a number or
   // checking a union's tag.
+  // Whether an `as` picks members out of a union, checking its tag.
+  narrowsUnion(this: Mut<this>, e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>): boolean {
+    if (this.widens(e) || this.tables.numericAs.has(e)) return false;
+    return this.kindOf(this.cur().coercions.get(e.expr) ?? this.cur().types.get(e.expr)!) === "union";
+  }
+
   widens(this: Mut<this>, e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>): boolean {
     const [from, to] = [this.valueType(e.expr), this.cur().types.get(e)!];
     if (this.kindOf(from) === "union" && from !== to && !this.tables.typing.fits(from, to)) return false;
@@ -5150,9 +5156,9 @@ class Codegen implements PrintHost, ComptimeHost {
     if (channel !== undefined) {
       let handle = this.value(s.right);
       if (this.isRef(iterated)) {
+        const reference = handle;
         handle = this.temp();
-        const line = `${handle} = load ptr, ptr ${this.value(s.right)}`;
-        this.emit(line);
+        this.emit(`${handle} = load ptr, ptr ${reference}`);
       }
       this.own(held, channel);
       const line2 = `store ptr ${this.copied(handle, channel)}, ptr ${held}`;
@@ -8918,13 +8924,20 @@ class Codegen implements PrintHost, ComptimeHost {
     const t = this.llvm(element);
     const closure = this.cur().types.get(callback) as ClosureType;
     const target = this.callOf(callback)!;
+    // The callback and what the loop builds are owned by a scope of their own, so a panic part
+    // way drops them.
+    this.scopes.push({ transient: false, held: [] });
     const env = this.alloca(this.llvm(closure));
+    this.own(env, closure);
     const line = `store ${this.llvm(closure)} ${this.owned(callback)}, ptr ${env}`;
     this.emit(line);
+    const takesAcc = this.tables.typing.rec(closure).params.length > 0;
+    const accumulator = takesAcc ? this.tables.typing.rec(closure).params[0]! : init !== undefined ? this.tables.typing.widenLet(this.cur().types.get(init)!) : element;
     const result = method === "forEach" ? "void" : this.cur().types.get(e) ?? (method === "map" ? this.tables.typing.arrayType(this.tables.typing.rec(closure).returns) : method === "flatMap" ? this.tables.typing.lower(this.tables.typing.rec(closure).returns)
-      : method === "filter" ? array : method === "find" ? this.tables.typing.unionType([element, "null"]) : method === "findIndex" ? "i64" : method === "reduce" ? this.tables.typing.rec(closure).params[0]! : "boolean");
+      : method === "filter" ? array : method === "find" ? this.tables.typing.unionType([element, "null"]) : method === "findIndex" ? "i64" : method === "reduce" ? accumulator : "boolean");
     const building = method === "map" || method === "filter" || method === "flatMap";
     const out = result === "void" ? "" : this.alloca(this.llvm(result));
+    if (out !== "") this.own(out, result);
     const [lengthAt, dataAt, length, data, index] = [this.temp(), this.temp(), this.temp(), this.temp(), this.alloca("i64")];
     this.emit(`${lengthAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 1`);
     this.emit(`${dataAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 0`);
@@ -9009,25 +9022,13 @@ class Codegen implements PrintHost, ComptimeHost {
       }
     }
     if (this.tables.typing.rec(closure).params.length > (reducing ? 2 : 1)) passed.push(`i64 ${i}`);
-    if (reducing) {
-      const acc = this.temp();
-      this.emit(`${acc} = load ${this.llvm(result)}, ptr ${out}`);
-      passed.unshift(`${this.llvm(this.tables.typing.rec(closure).params[0]!)} ${this.convert(acc, result, this.tables.typing.rec(closure).params[0]!)}`);
+    // The accumulator moves into a callback that takes it, and otherwise stays until it is replaced.
+    if (reducing && takesAcc) {
+      const acc = this.unstash(out, result);
+      passed.unshift(`${this.llvm(accumulator)} ${this.convert(acc, result, accumulator)}`);
     }
     const slice2 = passed.slice(0, this.bodyAt(target).params.length as i64);
-    // A panic in the callback drops what the loop has built and what the callback captured.
-    const part = { unwound: (cg: Mut<Codegen>) => {
-      if (building) {
-        const built = cg.temp();
-        cg.emit(`${built} = load ${cg.llvm(result)}, ptr ${out}`);
-        cg.dispose(built, result);
-      }
-      if (cg.needsDrop(closure)) {
-        const unstash2 = cg.unstash(env, closure);
-        cg.dispose(unstash2, closure);
-      }
-    } };
-    const gives = this.invoke(target, env, slice2, exprKey(e), part);
+    const gives = this.invoke(target, env, slice2, exprKey(e), {});
     if (method === "map") this.appended(out, this.tables.typing.rec(closure).returns, gives!);
     else if (method === "forEach") {
       // What the callback gives is dropped; JavaScript's forEach ignores it.
@@ -9040,6 +9041,12 @@ class Codegen implements PrintHost, ComptimeHost {
       this.emit(line7);
     }
     else if (reducing) {
+      if (!takesAcc && this.needsDrop(result)) {
+        const held = this.holding(gives!, this.tables.typing.rec(closure).returns);
+        const unstash2 = this.unstash(out, result);
+        this.dispose(unstash2, result);
+        this.letGo(gives!, held);
+      }
       const line8 = `store ${this.llvm(result)} ${this.convert(gives!, this.tables.typing.rec(closure).returns, result)}, ptr ${out}`;
       this.emit(line8);
     }
@@ -9078,9 +9085,12 @@ class Codegen implements PrintHost, ComptimeHost {
       const unstash3 = this.unstash(env, closure);
       this.dispose(unstash3, closure);
     }
-    if (result === "void") return undefined;
-    const v = this.temp();
-    this.emit(`${v} = load ${this.llvm(result)}, ptr ${out}`);
+    if (result === "void") {
+      this.scopes.pop();
+      return undefined;
+    }
+    const v = this.unstash(out, result);
+    this.scopes.pop();
     if (!this.cur().types.has(e) && this.needsDrop(result)) this.pending.push({ v, type: result });
     return v;
   }
@@ -10171,7 +10181,11 @@ class Codegen implements PrintHost, ComptimeHost {
         return !this.indexes(this.valueType(e.object));
       // Unwrapping an Option made here takes what it holds.
       case "nonNull":
-        return e.narrows === undefined && !redundantBang(e) && this.valueType(e.expr) !== "null" && this.madeFresh(e.expr);
+        if (e.narrows !== undefined) return this.madeFresh(e.expr);
+        return !redundantBang(e) && this.valueType(e.expr) !== "null" && this.madeFresh(e.expr);
+      // Narrowing a union made here takes the member it holds.
+      case "as":
+        return this.narrowsUnion(e) && this.madeFresh(e.expr);
       default:
         return false;
     }
@@ -10281,6 +10295,12 @@ class Codegen implements PrintHost, ComptimeHost {
     const v = this.value(e);
     if ((whole || rust) && this.cur().consumes.has(e.id) && this.lendable(e)) {
       this.take(e);
+      return v;
+    }
+    // A move-only value moved out of the place `!` or a narrowing `as` reads, once its tag is
+    // checked, leaves the whole place empty.
+    if (rust && ((e.kind === "nonNull" && !redundantBang(e)) || (e.kind === "as" && this.narrowsUnion(e))) && this.cur().consumes.has(e.expr.id) && this.lendable(e.expr)) {
+      this.take(e.expr);
       return v;
     }
     return e.kind === "string" ? v : this.copied(v, this.valueType(e));
@@ -15263,13 +15283,16 @@ class Codegen implements PrintHost, ComptimeHost {
           return this.numberOf(held, from as UnionType, to as Numeric);
         }
         if (this.kindOf(from) === "union") {
-          const v = this.value(e.expr);
+          const taken = this.fresh(e.expr);
+          const v = this.value(e.expr, taken);
+          const held = taken && this.holding(v, from);
           const declared = this.recOf(to);
           const kept = declared?.kind === "union" ? declared.members : [to];
           const union = from as UnionType;
           const rejected = this.tables.typing.rec(union).members.filter((m) => !kept.includes(m) && !kept.includes(this.tables.typing.unfold(m)));
           const holds2 = this.conversions().holds(v, union, rejected);
           this.lowering().panicIf(holds2, `'as ${this.tables.typing.show(to)}' failed: union held another member`, { start: e.start, end: e.end });
+          this.letGo(v, held);
           return this.convert(v, union, to);
         }
         if (from === "bigint") {
@@ -15411,13 +15434,16 @@ class Codegen implements PrintHost, ComptimeHost {
         // An overload's body narrows the implementation's value to the signature's return type.
         if (e.narrows !== undefined) {
           const [from, to] = [this.valueType(e.expr), this.cur().types.get(e)!];
-          const v = this.value(e.expr);
+          const taken = this.fresh(e.expr);
+          const v = this.value(e.expr, taken);
           if (from === to) return v;
+          const held = taken && this.holding(v, from);
           const declared = this.recOf(to);
           const kept = declared?.kind === "union" ? declared.members : [to];
           const union = from as UnionType;
           const holds3 = this.conversions().holds(v, union, this.tables.typing.rec(union).members.filter((m) => !kept.includes(m)));
           this.lowering().panicIf(holds3, "the implementation returned a value this overload signature doesn't declare", { start: e.start, end: e.end });
+          this.letGo(v, held);
           return this.convert(v, union, to);
         }
         if (redundantBang(e)) return this.value(e.expr);

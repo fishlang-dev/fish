@@ -2763,3 +2763,34 @@ function main() {
 // expect: dispose returned
 // expect: dispose outer
 // panic: attempt to divide by zero
+// case: dispose_moved_out_of_narrowing
+// expect: overload
+// expect: as
+// expect: bang
+// expect: dispose bang
+// expect: dispose as
+// expect: dispose overload
+// A value with a disposer moves out of an overload's narrowed result, a narrowing 'as' and a '!'.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`dispose ${this.name}`); }
+}
+function make(x: i64): Res;
+function make(x: string): string;
+function make(x: i64 | string): Res | string {
+  if (typeof x === "string") return x;
+  return new Res("overload");
+}
+function pick(u: Res | string): Res {
+  return u as Res;
+}
+function main() {
+  const a = make(1);
+  console.log(a.name);
+  const b = pick(new Res("as"));
+  console.log(b.name);
+  const u: Res | undefined = new Res("bang");
+  const c = u!;
+  console.log(c.name);
+}

@@ -1572,3 +1572,35 @@ function main() {
   const joined = base.concat(mid, mkArr()).join(",");
   console.log(idx, has, last, hasNull, hasMixed, hasUnsafe, eqAs, hasSub, eqGeneric, eqWide, eqRecWide, eqMutRes, hasRecSib, eqRec, eqRawNode, eqLitNode, eqRecStr, eqRecLive, eqMixRec, eqMixRecLive, eqRecUnfold, eqMoveProjAs, eqMoveProj, eqUnfoldBox, eqTagAs, wideDrop, hasRecUnbox, eqUnionSG, eqUnionS, realRecStr, realRecLive, realRecNum, realRecNested, realRecAs, eqTagRecSmall, eqTagMoveAs, eqStripOpt, eqStripOptMoveU, eqStripOptMoveObj1, eqStripOptMoveObj2, eqMoveUMember1, eqMoveUMember2, eqMoveNarrowRec, eqLitGuardRec, eqLitAsGuardRec, eqLitAsRec, eqSemTagM, eqSemTagNarrow, eqSemChainU, eqSemSubOpt, eqDropFreeAlloc, rlAs, rlDirect, rlMut, disposedCount.load(), joined);
 }
+// case: reduce_callback_without_parameters
+// expect: 5 zz
+// expect: ok
+// A reduce callback that takes nothing replaces the accumulator, which is dropped, each pass.
+function main() {
+  const xs = [1, 2, 3];
+  const n = xs.reduce(() => 5, 0);
+  const s = ["a", "b"].reduceRight(() => "z" + "z", "y" + "");
+  console.log(n, s);
+  xs.reduce(() => 5, 0);
+  ["a", "b"].reduce(() => "w" + "", "v" + "");
+  console.log("ok");
+}
+// case: reduce_callback_without_parameters_panics
+// expect: caught
+// The accumulator a parameterless callback leaves in place is dropped when the callback panics.
+function boom(): string {
+  const xs: string[] = [];
+  return xs[1];
+}
+async function work(): Promise<string> {
+  await yieldNow();
+  return ["a" + ""].reduce(() => boom(), "kept" + "");
+}
+async function main() throws TaskPanic {
+  try {
+    const s = await spawn(work()).join();
+    console.log(s);
+  } catch (e) {
+    console.log("caught");
+  }
+}

@@ -721,3 +721,24 @@ async function main() { let s = new Src<string>(); s.items.push("q"); const r = 
 class Src<V> { items: V[] = []; async *each(): AsyncGenerator<V> { for (const x of this.items) yield x.clone(); } }
 async function collect<V>(s: Ref<Src<V>>): Promise<i64> { let n = 0; for await (const x of s.each()) n++; return n; }
 async function main() { let s = new Src<string>(); s.items.push("q"); const n = await collect(s); console.log(n); }
+// case: for_await_channel_reference_from_a_call
+// expect: pick
+// expect: 11
+// A 'for await' over a call giving a Channel's reference makes the call once.
+function pick(ch: Ref<Channel<i64>>): Ref<Channel<i64>> {
+  console.log("pick");
+  return ch;
+}
+async function total(ch: Ref<Channel<i64>>): Promise<i64> {
+  let sum = 0;
+  for await (const v of pick(ch)) sum += v;
+  return sum;
+}
+async function main() {
+  const ch = new Channel<i64>(4);
+  await ch.send(5);
+  await ch.send(6);
+  ch.close();
+  const t = await total(ch);
+  console.log(t);
+}
