@@ -7161,7 +7161,9 @@ export class Expressions<C extends Context> implements Union<C> {
     const at = { start: e.start, end: e.end };
     // An array of `Promise<T>` values gives a `T[]`, or for `race` a `T`.
     if (list.kind !== "array") {
-      const t = this.value(list);
+      // Lowered, so one in a generic body keeps what its type parameters stand for.
+      const read = this.value(list);
+      const t = this.ctx.tables().typing.lower(read);
       const lr = this.recOf(t);
       const element = lr !== undefined && lr.kind === "array" ? lr.element : undefined;
       const er = this.recOf(element);
@@ -11089,7 +11091,8 @@ export class Expressions<C extends Context> implements Union<C> {
     if (r.throws !== undefined) throw new CompileError("E0602", `a stored '${this.ctx.typing().show(to)}' can't throw yet, and this one can throw '${this.ctx.typing().show(r.throws)}'; await it where it is made, or catch inside the async function`, e.start, e.end);
     const blocker = this.unsent(type);
     if ((blocker !== undefined)) throw new CompileError("E0303", `a stored '${this.ctx.typing().show(to)}' may be awaited on any thread, so its future can't hold a '${this.ctx.typing().show(blocker)}'`, e.start, e.end);
-    this.ctx.tables().dynMembers.set(`${this.ctx.typing().keyOf(type)} ${this.ctx.typing().keyOf(to)}`, { methods: [], fields: [], clone: undefined });
+    // Keyed as written and lowered, as codegen finds a `Promise<T>` made in a generic body.
+    for (const at of [to, this.ctx.tables().typing.lower(to)]) this.ctx.tables().dynMembers.set(`${this.ctx.typing().keyOf(type)} ${this.ctx.typing().keyOf(at)}`, { methods: [], fields: [], clone: undefined });
     this.ctx.coercions().set(e, to);
   }
 

@@ -1866,7 +1866,8 @@ class Codegen implements PrintHost, ComptimeHost {
 
   // Two numbers of different types, as an instance's argument and a value of its bound may be,
   // equal by value: as f64 when either is a float, as JavaScript's numbers are, else as i128.
-  // ponytail: a u128 beside a signed type compares as i128, wrong past i128's range.
+  // A u128 beside a signed type compares as i128 bits, equal only when the signed one is not
+  // negative, so u128::MAX never equals -1.
   mixedNumbers(this: Mut<this>, a: string, aType: Type, b: string, bType: Type): string | undefined {
     const number = (cg: Mut<Codegen>, t: Type): [Numeric, string | undefined] | undefined => {
       const r = cg.recOf(t);
@@ -1881,7 +1882,12 @@ class Codegen implements PrintHost, ComptimeHost {
     const [l, r] = [side(this, x, a), side(this, y, b)];
     const result = this.temp();
     this.emit(`${result} = ${isFloat(common) ? "fcmp oeq" : "icmp eq"} ${this.llvm(common)} ${l}, ${r}`);
-    return result;
+    const signed = (t: Numeric) => isInteger(t) && integerInfo(t).signed;
+    if (!((x[0] === "u128" && signed(y[0])) || (y[0] === "u128" && signed(x[0])))) return result;
+    const [positive, both] = [this.temp(), this.temp()];
+    this.emit(`${positive} = icmp sge i128 ${x[0] === "u128" ? r : l}, 0`);
+    this.emit(`${both} = and i1 ${result}, ${positive}`);
+    return both;
   }
 
 
@@ -4672,7 +4678,8 @@ class Codegen implements PrintHost, ComptimeHost {
   // A stored callable's call is its one method's, on the callee itself.
   dynCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, callee: Ref<Expr>): string | undefined {
     const via = this.tables.dynCalls.get(e)!.callable;
-    if (via !== undefined) return this.dynCallOn(e, cloneExpr(via));
+    // The callee as rebuilt, which carries what checking decided of it, as a redundant `!`.
+    if (via !== undefined) return this.dynCallOn(e, via.id === callee.id ? callee : cloneExpr(via));
     return this.dynCallOn(e, callee.kind === "member" ? callee.object : callee);
   }
 

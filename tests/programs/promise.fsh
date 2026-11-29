@@ -679,3 +679,17 @@ async function main(): Promise<void> throws IoError {
   const b = await h.output;
   process.stdout.write(b);
 }
+// case: promise_all_generic_array
+async function make<T>(v: T): Promise<T> {
+  return v;
+}
+async function all<T>(vs: T[]): Promise<T[]> {
+  let ps: Promise<T>[] = [];
+  for (const v of vs) ps.push(make<T>(v.clone()));
+  return await Promise.all(ps);
+}
+async function main(): Promise<void> {
+  const out = await all<string>(["a", "b"]);
+  console.log(out.join(","));
+}
+// expect: a,b
