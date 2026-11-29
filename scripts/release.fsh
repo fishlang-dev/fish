@@ -14,7 +14,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
-import { hostKey } from "./stage0.fsh";
+import { hostKey, unpacked } from "./stage0.fsh";
 
 const ROOT = resolve(import.meta.dir, "..");
 
@@ -112,12 +112,8 @@ function fishc(): string {
 
 // Builds fishc from this checkout and packs it with the sources it reads as it runs, as
 // `bin/fishc` and `share/fishc/`, into dist/<name>.tar.gz beside its sha256.
-async function pack(name: string, commit: string): Promise<string> throws IoError {
-  const tree = `/tmp/fish-stage0/${commit}`;
-  if (!existsSync(join(tree, "src", "runtime"))) {
-    mkdirSync(tree, { recursive: true });
-    run("sh", ["-c", `git archive ${commit} | tar -x -C "${tree}"`]);
-  }
+async function pack(name: string, commit: string): Promise<string> throws IoError | Error {
+  const tree = unpacked(commit, ROOT);
   const dist = join(ROOT, "dist");
   const stage = join(dist, name);
   rmSync(stage, { recursive: true, force: true });
@@ -137,7 +133,7 @@ async function pack(name: string, commit: string): Promise<string> throws IoErro
   return tarball;
 }
 
-async function main(): Promise<void> throws IoError {
+async function main(): Promise<void> throws IoError | Error {
   const args = process.argv.slice(2);
   const date = new Date().toISOString().slice(0, 10);
   if (args.length === 1 && args[0]! === "--nightly") {
