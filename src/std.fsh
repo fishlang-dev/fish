@@ -11208,6 +11208,12 @@ export type TarLimits = { maxEntries?: i64; maxBytes?: i64; maxRatio?: i64 };
 const MAX_ENTRIES = 10000;
 const MAX_BYTES = 1073741824;
 const MAX_RATIO = 100;
+const MAX_I64 = 9223372036854775807;
+
+// a + b for sizes, held at the largest i64 rather than wrapping.
+function plus(a: i64, b: i64): i64 {
+  return a > MAX_I64 - b ? MAX_I64 : a + b;
+}
 
 // A source's bytes as chunks, read a block at a time from a path.
 async function* chunksOf(source: TarSource): AsyncGenerator<u8[]> throws IoError {
@@ -11238,7 +11244,11 @@ function text(block: Ref<u8[]>, at: i64, length: i64): string {
 function number(block: Ref<u8[]>, at: i64, length: i64): i64 {
   if (((block[at as usize]! as i64) & 0x80) !== 0) {
     let n = 0;
-    for (let i = at + 1; i < at + length; i++) n = n * 256 + (block[i as usize]! as i64);
+    for (let i = at + 1; i < at + length; i++) {
+      // Past i64, given as -1 for the caller to refuse.
+      if (n > MAX_I64 / 256) return -1;
+      n = n * 256 + (block[i as usize]! as i64);
+    }
     return n;
   }
   let n = 0;
@@ -11295,6 +11305,10 @@ async function* inflated(source: TarSource, maxBytes: i64, maxEntries: i64, rati
   let first = true;
   let packed: u8[] = [];
   let gzip = false;
+  // The headers come on top of the entries' data, up to three blocks an entry with long names.
+  const headers = maxEntries > (MAX_I64 - maxBytes) / 1536 ? MAX_I64 : maxBytes + 1536 * maxEntries;
+  // Deflate's stored blocks add a few bytes in every 64 KiB, so packed can pass unpacked slightly.
+  const packedCap = plus(headers, headers / 1024 + 1024);
   let chunks = chunksOf(source);
   for await (const chunk of chunks) {
     if (first) {
@@ -11308,11 +11322,11 @@ async function* inflated(source: TarSource, maxBytes: i64, maxEntries: i64, rati
     // ponytail: zlib in std inflates whole buffers, so a gzip archive is held packed and then
     // unpacked; a streaming inflate would hold a window instead.
     for (const b of chunk) packed.push(b);
+    if ((packed.length as i64) > packedCap) throw new TarError("this gzip archive is larger than its limits allow; raise maxBytes or maxEntries if it is trusted");
   }
   if (!gzip) return;
-  // The headers come on top of the entries' data, up to three blocks an entry with long names.
-  const headers = maxBytes + 512 * 3 * maxEntries;
-  const cap = headers < (packed.length as i64) * ratio ? headers : (packed.length as i64) * ratio;
+  const n = packed.length as i64;
+  const cap = n === 0 || ratio > headers / n ? headers : n * ratio;
   let unpacked: u8[] = [];
   try {
     unpacked = gunzipSync(packed, { maxOutputLength: cap });
@@ -11325,26 +11339,36 @@ async function* inflated(source: TarSource, maxBytes: i64, maxEntries: i64, rati
 // The archive's entries, one at a time, each read whole. Throws TarError on a corrupt header or
 // past a limit.
 export async function* entries(source: TarSource, limits: TarLimits = {}): AsyncGenerator<TarEntry> throws IoError | TarError {
-  const maxEntries = limits.maxEntries ?? MAX_ENTRIES;
-  const maxBytes = limits.maxBytes ?? MAX_BYTES;
-  let chunks = inflated(source, maxBytes, maxEntries, limits.maxRatio ?? MAX_RATIO);
-  // What has arrived and not been read, and whether the input has ended.
+  // A limit below 0 refuses as 0 does, and is held there so no sum below can overflow.
+  const maxEntries = (limits.maxEntries ?? MAX_ENTRIES) < 0 ? 0 : limits.maxEntries ?? MAX_ENTRIES;
+  const maxBytes = (limits.maxBytes ?? MAX_BYTES) < 0 ? 0 : limits.maxBytes ?? MAX_BYTES;
+  const maxRatio = (limits.maxRatio ?? MAX_RATIO) < 0 ? 0 : limits.maxRatio ?? MAX_RATIO;
+  let chunks = inflated(source, maxBytes, maxEntries, maxRatio);
+  // What has arrived, where reading has reached in it, and whether the input has ended.
   let held: u8[] = [];
+  let offset = 0;
   let ended = false;
   let count = 0;
   let total = 0;
+  // Long-name and PAX headers since the last entry; a real entry has at most one of each kind.
+  let meta = 0;
   // A GNU long name or PAX header before an entry, for that entry alone.
   let longPath = "";
   let longTarget = "";
   let paxSize = -1;
   while (true) {
-    while ((held.length as i64) < 512 && !ended) {
+    // Dropping what has been read only once it is most of held keeps the copying linear.
+    if (offset >= 65536 && offset * 2 >= (held.length as i64)) {
+      held = held.slice(offset, held.length as i64);
+      offset = 0;
+    }
+    while ((held.length as i64) - offset < 512 && !ended) {
       const step = await chunks.next();
       if (step.done === true) ended = true;
       else for (const b of step.value) held.push(b);
     }
-    const block = held.slice(0, 512);
-    held = held.slice(block.length as i64, held.length as i64);
+    const block = held.slice(offset, offset + 512);
+    offset += block.length as i64;
     if (block.length === 0 || zeros(block)) return;
     if (block.length < 512) throw new TarError("this tar archive ends inside a header");
     if (!checked(block)) throw new TarError("a tar header's checksum doesn't match; the archive is corrupt or isn't tar");
@@ -11355,17 +11379,22 @@ export async function* entries(source: TarSource, limits: TarLimits = {}): Async
     const flag = block[156]! as i64;
     let size = number(block, 124, 12);
     if (paxSize >= 0) size = paxSize;
-    if (size < 0 || total + size > maxBytes) throw new TarError("this tar archive holds more than " + String(maxBytes) + " bytes; raise maxBytes if it is trusted", path);
+    if (size < 0 || size > maxBytes - total || size > MAX_I64 - 511) throw new TarError("this tar archive holds more than " + String(maxBytes) + " bytes; raise maxBytes if it is trusted", path);
+    total += size;
     const padded = (size + 511) / 512 * 512;
-    while ((held.length as i64) < padded && !ended) {
+    while ((held.length as i64) - offset < padded && !ended) {
       const step = await chunks.next();
       if (step.done === true) ended = true;
       else for (const b of step.value) held.push(b);
     }
-    const data = held.slice(0, padded);
-    held = held.slice(data.length as i64, held.length as i64);
+    const data = held.slice(offset, plus(offset, padded));
+    offset += data.length as i64;
     if ((data.length as i64) < size) throw new TarError("this tar archive ends inside an entry's data", path);
     const body = data.slice(0, size);
+    if (flag === 76 || flag === 75 || flag === 120 || flag === 103) {
+      meta++;
+      if (meta > 4) throw new TarError("this tar archive has more than four long-name or PAX headers in a row; the archive is corrupt", path);
+    } else meta = 0;
     // 'L' and 'K' are GNU's long name and long link target; 'x' a PAX header for the next
     // entry, 'g' one for every entry, which nothing here reads.
     if (flag === 76) {
@@ -11394,7 +11423,6 @@ export async function* entries(source: TarSource, limits: TarLimits = {}): Async
     if (type === null) throw new TarError("'" + path + "' is a device, FIFO or another special entry, which isn't read", path);
     count++;
     if (count > maxEntries) throw new TarError("this tar archive holds more than " + String(maxEntries) + " entries; raise maxEntries if it is trusted", path);
-    total += size;
     const none: u8[] = [];
     yield { path, type, size: type === "file" ? size : 0, mode: number(block, 100, 8) & 0o7777, mtime: number(block, 136, 12), target, data: type === "file" ? body : none };
   }
@@ -11489,7 +11517,8 @@ export async function extract(source: TarSource, dir: string, limits: TarLimits 
       throughLinks(root, to, e.path);
       if (e.type === "directory") {
         mkdirSync(to, { recursive: true });
-        if (e.mode !== 0) dirModes.push({ to, mode: e.mode & 0o777 });
+        // An entry naming the target itself, as '.' does, leaves the target's mode as it was.
+        if (e.mode !== 0 && to !== root) dirModes.push({ to, mode: e.mode & 0o777 });
         written.push(to);
         continue;
       }
@@ -11681,7 +11710,7 @@ export async function create(file: string, paths: string[], options: TarPackOpti
 `,
   // Zip archives, read through their central directory and written deflated, as std:zip.
   zip: String.raw`
-import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, utimesSync, chmodSync, writeFileSync } from "std:fs";
+import { lstatSync, statSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, utimesSync, chmodSync, writeFileSync } from "std:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "std:path";
 import { deflateRawSync, inflateRawSync, ZlibError } from "zlib";
 import { open } from "fs/promises";
@@ -11708,10 +11737,15 @@ const MAX_ENTRIES = 10000;
 const MAX_BYTES = 1073741824;
 const MAX_RATIO = 100;
 const ALL32 = 4294967295;
+const MAX_I64 = 9223372036854775807;
 
+// A little-endian number, or -1 for one past i64, which every caller refuses.
 function le(b: Ref<u8[]>, at: i64, size: i64): i64 {
   let n = 0;
-  for (let i = size - 1; i >= 0; i--) n = n * 256 + (b[(at + i) as usize]! as i64);
+  for (let i = size - 1; i >= 0; i--) {
+    if (n > MAX_I64 / 256) return -1;
+    n = n * 256 + (b[(at + i) as usize]! as i64);
+  }
   return n;
 }
 
@@ -11739,7 +11773,7 @@ export function crc32(data: Ref<u8[]>): i64 {
 // A source's bytes, whole, refused past maxBytes.
 async function whole(source: ZipSource, maxBytes: i64): Promise<u8[]> throws IoError | ZipError {
   if (typeof source === "string") {
-    const st = lstatSync(source);
+    const st = statSync(source);
     if (st.size > maxBytes) throw new ZipError("this zip archive is larger than " + String(maxBytes) + " bytes; raise maxBytes if it is trusted");
     return readFileSync(source);
   }
@@ -11803,13 +11837,15 @@ export async function* entries(source: ZipSource, limits: ZipLimits = {}): Async
   // ZIP64 keeps the counts and offsets that overflow in a record its locator points at.
   if (end >= 20 && le(z, end - 20, 4) === 0x07064b50) {
     const at = le(z, end - 12, 8);
-    if (at + 56 > size || le(z, at, 4) !== 0x06064b50) throw new ZipError("this zip archive's ZIP64 end record is missing or corrupt");
+    if (at < 0 || at > size - 56 || le(z, at, 4) !== 0x06064b50) throw new ZipError("this zip archive's ZIP64 end record is missing or corrupt");
     count = le(z, at + 32, 8);
     cdSize = le(z, at + 40, 8);
     cdAt = le(z, at + 48, 8);
   }
   if (count > maxEntries) throw new ZipError("this zip archive holds more than " + String(maxEntries) + " entries; raise maxEntries if it is trusted");
-  if (cdAt + cdSize > size) throw new ZipError("this zip archive's central directory runs past its end");
+  if (count < 0 || cdAt < 0 || cdSize < 0 || cdAt > size - cdSize) throw new ZipError("this zip archive's central directory runs past its end");
+  // What the whole archive may unpack to, so entries sharing one body can't multiply it.
+  const expands = maxRatio <= 0 ? 0 : maxRatio > MAX_I64 / size ? MAX_I64 : size * maxRatio;
   let at = cdAt;
   let total = 0;
   for (let n = 0; n < count; n++) {
@@ -11833,31 +11869,37 @@ export async function* entries(source: ZipSource, limits: ZipLimits = {}): Async
     // extended timestamp's modification time.
     let e = at + 46 + nameLength;
     const extraEnd = e + extraLength;
+    if (extraEnd > size) throw new ZipError("this zip archive's central directory is corrupt");
     while (e + 4 <= extraEnd) {
       const id = le(z, e, 2);
       const length = le(z, e + 2, 2);
+      const fieldEnd = e + 4 + length;
+      if (fieldEnd > extraEnd) throw new ZipError("this zip archive's central directory is corrupt");
       let v = e + 4;
       if (id === 1) {
-        if (unpacked === ALL32) {
+        if (unpacked === ALL32 && v + 8 <= fieldEnd) {
           unpacked = le(z, v, 8);
           v += 8;
         }
-        if (packed === ALL32) {
+        if (packed === ALL32 && v + 8 <= fieldEnd) {
           packed = le(z, v, 8);
           v += 8;
         }
-        if (local === ALL32) local = le(z, v, 8);
+        if (local === ALL32 && v + 8 <= fieldEnd) local = le(z, v, 8);
       } else if (id === 0x5455 && length >= 5 && (le(z, v, 1) & 1) !== 0) mtime = le(z, v + 1, 4);
-      e += 4 + length;
+      e = fieldEnd;
     }
+    if (packed < 0 || unpacked < 0 || local < 0) throw new ZipError("this zip archive's central directory is corrupt");
     at = extraEnd + commentLength;
     if ((flags & 1) !== 0) throw new ZipError("'" + path + "' is encrypted, which isn't read", path);
     if (method !== 0 && method !== 8) throw new ZipError("'" + path + "' uses compression method " + String(method) + "; only stored and deflate are read", path);
-    if (total + unpacked > maxBytes) throw new ZipError("this zip archive unpacks to more than " + String(maxBytes) + " bytes; raise maxBytes if it is trusted", path);
-    if (packed > 0 && unpacked > packed * maxRatio) throw new ZipError("'" + path + "' unpacks more than " + String(maxRatio) + " bytes per byte packed; raise maxRatio if it is trusted", path);
-    if (local + 30 > size || le(z, local, 4) !== 0x04034b50) throw new ZipError("'" + path + "' has no local header where the central directory says", path);
+    if (unpacked > maxBytes - total) throw new ZipError("this zip archive unpacks to more than " + String(maxBytes) + " bytes; raise maxBytes if it is trusted", path);
+    // unpacked > packed * maxRatio, without the product; a ratio below 1 refuses anything unpacked.
+    if (packed > 0 && unpacked > 0 && (maxRatio <= 0 || (unpacked - 1) / maxRatio >= packed)) throw new ZipError("'" + path + "' unpacks more than " + String(maxRatio) + " bytes per byte packed; raise maxRatio if it is trusted", path);
+    if (unpacked > expands - total) throw new ZipError("this zip archive unpacks more than " + String(maxRatio) + " bytes per byte of the archive; raise maxRatio if it is trusted", path);
+    if (local > size - 30 || le(z, local, 4) !== 0x04034b50) throw new ZipError("'" + path + "' has no local header where the central directory says", path);
     const dataAt = local + 30 + le(z, local + 26, 2) + le(z, local + 28, 2);
-    if (dataAt + packed > size) throw new ZipError("'" + path + "' runs past the archive's end", path);
+    if (packed > size - dataAt) throw new ZipError("'" + path + "' runs past the archive's end", path);
     const raw = z.slice(dataAt, dataAt + packed);
     let data: u8[] = [];
     if (method === 0) data = raw;
@@ -11963,7 +12005,8 @@ export async function extract(source: ZipSource, dir: string, limits: ZipLimits 
       throughLinks(root, to, e.path);
       if (e.type === "directory") {
         mkdirSync(to, { recursive: true });
-        if (e.mode !== 0) dirModes.push({ to, mode: e.mode & 0o777 });
+        // An entry naming the target itself, as '.' does, leaves the target's mode as it was.
+        if (e.mode !== 0 && to !== root) dirModes.push({ to, mode: e.mode & 0o777 });
       } else {
         mkdirSync(dirname(to), { recursive: true });
         if (e.type === "symlink") {

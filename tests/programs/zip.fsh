@@ -300,3 +300,157 @@ async function main(): Promise<void> throws IoError | ZlibError | ZipError {
   chmodSync(join(src, "ro", "b", "c"), 0o755);
   rmSync(dir, { recursive: true });
 }
+// case: zip_bounds
+// expect: zip64 locator: this zip archive's ZIP64 end record is missing or corrupt
+// expect: zip64 sizes: this zip archive's central directory is corrupt
+// expect: extra past the end: this zip archive's central directory is corrupt
+// expect: overlapping entries: true
+// expect: through a symlink: this zip archive is larger than 1050 bytes; raise maxBytes if it is trusted
+// Archives built by hand: a ZIP64 locator and ZIP64 sizes past i64, an extra field running past
+// the archive, entries sharing one deflated body, and an archive reached through a symlink.
+import { crc32, list, ZipError } from "std:zip";
+import { deflateRawSync, ZlibError } from "node:zlib";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+function put(out: Mut<u8[]>, n: i64, size: i64) {
+  let left = n;
+  for (let i = 0; i < size; i++) {
+    out.push((left % 256) as u8);
+    left = left / 256;
+  }
+}
+
+function bytes(out: Mut<u8[]>, from: Ref<u8[]>) {
+  for (const b of from) out.push(b);
+}
+
+// A zip of one body under every name in names, each central entry pointing at the one local
+// header, its sizes the given ones and its extra field extra, said to be extraLength long.
+function archive(names: string[], method: i64, body: Ref<u8[]>, crc: i64, packed: i64, unpacked: i64, extra: Ref<u8[]>, extraLength: i64): u8[] {
+  let out: u8[] = [];
+  const name = new TextEncoder().encode(names[0]!);
+  put(out, 0x04034b50, 4);
+  put(out, 20, 2);
+  put(out, 0, 2);
+  put(out, method, 2);
+  put(out, 0, 2);
+  put(out, 0x21, 2);
+  put(out, crc, 4);
+  put(out, body.length as i64, 4);
+  put(out, unpacked, 4);
+  put(out, name.length as i64, 2);
+  put(out, 0, 2);
+  bytes(out, name);
+  bytes(out, body);
+  const cdAt = out.length as i64;
+  for (const n of names) {
+    const each = new TextEncoder().encode(n);
+    put(out, 0x02014b50, 4);
+    put(out, 20, 2);
+    put(out, 20, 2);
+    put(out, 0, 2);
+    put(out, method, 2);
+    put(out, 0, 2);
+    put(out, 0x21, 2);
+    put(out, crc, 4);
+    put(out, packed, 4);
+    put(out, unpacked, 4);
+    put(out, each.length as i64, 2);
+    put(out, extraLength, 2);
+    put(out, 0, 2);
+    put(out, 0, 2);
+    put(out, 0, 2);
+    put(out, 0, 4);
+    put(out, 0, 4);
+    bytes(out, each);
+    bytes(out, extra);
+  }
+  const cdSize = (out.length as i64) - cdAt;
+  put(out, 0x06054b50, 4);
+  put(out, 0, 4);
+  put(out, names.length as i64, 2);
+  put(out, names.length as i64, 2);
+  put(out, cdSize, 4);
+  put(out, cdAt, 4);
+  put(out, 0, 2);
+  return out;
+}
+
+async function attempt(what: string, source: string | u8[], limits: { maxBytes?: i64; maxRatio?: i64 }): Promise<string> {
+  try {
+    const _h = await list(source, limits);
+    return what + ": listed";
+  } catch (e) {
+    return what + ": " + e.message;
+  }
+}
+
+async function main(): Promise<void> throws IoError | ZlibError {
+  const hi = new TextEncoder().encode("hi");
+  const none: u8[] = [];
+  let located = archive(["a"], 0, hi, crc32(hi), 2, 2, none, 0);
+  // A ZIP64 locator before the end record, its record's offset all ones.
+  let end = located.slice((located.length as i64) - 22, located.length as i64);
+  let withLocator = located.slice(0, (located.length as i64) - 22);
+  put(withLocator, 0x07064b50, 4);
+  put(withLocator, 0, 4);
+  for (let i = 0; i < 8; i++) withLocator.push(0xff);
+  put(withLocator, 1, 4);
+  bytes(withLocator, end);
+  const said1 = await attempt("zip64 locator", withLocator, {});
+  console.log(said1);
+  let zip64: u8[] = [];
+  put(zip64, 1, 2);
+  put(zip64, 16, 2);
+  for (let i = 0; i < 16; i++) zip64.push(0xff);
+  const said2 = await attempt("zip64 sizes", archive(["a"], 0, hi, crc32(hi), 4294967295, 4294967295, zip64, 20), {});
+  console.log(said2);
+  const said3 = await attempt("extra past the end", archive(["a"], 0, hi, crc32(hi), 2, 2, none, 1000), {});
+  console.log(said3);
+  const zeros = new TextEncoder().encode("0".repeat(100000));
+  const deflated = deflateRawSync(zeros.clone());
+  let names: string[] = [];
+  for (let i = 0; i < 200; i++) names.push("z" + String(i));
+  const ratio = 100000 / (deflated.length as i64) + 1;
+  const overlapping = await attempt("overlapping entries", archive(names, 8, deflated, crc32(zeros), deflated.length as i64, 100000, none, 0), { maxRatio: ratio });
+  console.log("overlapping entries:", overlapping.includes("per byte of the archive"));
+  const dir = mkdtempSync(join(tmpdir(), "fish-zip-"));
+  const thousand = new TextEncoder().encode("x".repeat(1000));
+  writeFileSync(join(dir, "big.zip"), archive(["big.txt"], 0, thousand, crc32(thousand), 1000, 1000, none, 0));
+  symlinkSync("big.zip", join(dir, "link.zip"));
+  const said4 = await attempt("through a symlink", join(dir, "link.zip"), { maxBytes: 1050 });
+  console.log(said4);
+  rmSync(dir, { recursive: true });
+}
+// case: zip_ratio_below_one
+// expect: maxRatio 0: 'a.txt' unpacks more than 0 bytes per byte packed; raise maxRatio if it is trusted
+// expect: maxRatio min: 'a.txt' unpacks more than -9223372036854775808 bytes per byte packed; raise maxRatio if it is trusted
+// A ratio below 1 refuses any entry that unpacks to something, as it did before the limits were
+// checked without products.
+import { list, pack, ZipError } from "std:zip";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { ZlibError } from "node:zlib";
+import { join } from "node:path";
+
+async function attempt(what: string, source: u8[], ratio: i64): Promise<void> {
+  try {
+    const _h = await list(source, { maxRatio: ratio });
+    console.log(what + ": listed");
+  } catch (e) {
+    console.log(what + ": " + e.message);
+  }
+}
+
+async function main(): Promise<void> throws IoError | ZlibError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-zip-"));
+  writeFileSync(join(dir, "a.txt"), "hello hello hello hello hello hello hello");
+  let z: u8[] = [];
+  let chunks = pack(["a.txt"], { cwd: dir });
+  for await (const c of chunks) for (const b of c) z.push(b);
+  await attempt("maxRatio 0", z.clone(), 0);
+  await attempt("maxRatio min", z.clone(), -9223372036854775807 - 1);
+  rmSync(dir, { recursive: true });
+}
