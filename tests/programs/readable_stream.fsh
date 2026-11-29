@@ -378,3 +378,42 @@ async function main() {
   for await (const x of stream) console.log(x);
   console.log("done");
 }
+// case: readable_stream_close_after_error
+// expect: 1
+// expect: caught boom
+// expect: caught boom
+// expect: caught boom
+// A close after an error leaves the stream errored, so what was queued stays dropped and every
+// read throws the error, as WHATWG has it.
+async function main(): Promise<void> throws TypeError {
+  const box = shared({ c: new Lock<ReadableStreamDefaultController<i64>[]>([]) });
+  const held = box.clone();
+  const stream = new ReadableStream<i64>({
+    start: (c: ReadableStreamDefaultController<i64>) => {
+      c.enqueue(1);
+      c.enqueue(2);
+      c.enqueue(3);
+      held.c.update((cs) => cs.push(c));
+    },
+  });
+  let reader = stream.getReader();
+  try {
+    const r = await reader.read();
+    if (r.done === false) console.log(r.value);
+  } catch (e) {
+    console.log("caught", e.message);
+  }
+  box.c.update((cs) => {
+    cs[0]!.error(new Error("boom"));
+    cs[0]!.close();
+  });
+  for (let i = 0; i < 3; i++) {
+    try {
+      const r = await reader.read();
+      if (r.done === false) console.log("got", r.value);
+      else console.log("done");
+    } catch (e) {
+      console.log("caught", e.message);
+    }
+  }
+}

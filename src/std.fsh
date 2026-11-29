@@ -13465,7 +13465,7 @@ class ReadableStream<T> {
     this.state.source.update((s) => {
       while (s.length > 0) s.pop();
     });
-    this.state.closed.store(1);
+    this.state.closed.compareExchange(0, 1);
     const woken = this.state.wake.update((w) => w.pop());
     if (woken !== null) woken.settle(true);
     const cancel = this.state.cancel.update((c) => c.pop());
@@ -13719,19 +13719,27 @@ class ReadableStreamDefaultController<T> {
     this.__wake();
   }
 
-  // Ends the stream once what is queued has been read.
+  // Ends the stream once what is queued has been read. A stream already closed or errored
+  // stays as it is.
   close() {
-    this.state.closed.store(1);
+    this.state.closed.compareExchange(0, 1);
     this.__wake();
   }
 
-  // Ends the stream with an error, which its reader's next read throws.
+  // Ends the stream with an error, which its reader's next read throws; only an open stream
+  // errors, as WHATWG has it. The state turns errored under the failure's lock, so a reader that
+  // sees it finds the error.
   error(e: Error) {
-    this.state.failure.update((f) => f.push(e));
+    const state = this.state.clone();
+    const errored = this.state.failure.update((f) => {
+      if (state.closed.compareExchange(0, 2) !== 0) return false;
+      f.push(e);
+      return true;
+    });
+    if (!errored) return;
     this.state.items.update((xs) => {
       while (xs.length > 0) xs.pop();
     });
-    this.state.closed.store(2);
     this.__wake();
   }
 
