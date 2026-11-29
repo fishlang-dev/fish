@@ -279,7 +279,13 @@ function keyVerdict<B extends UnionContext, H extends Union<B>>(host: Mut<H>, e:
   verdicts.set(t, found);
   // Codegen sees the type lowered, which drops the marks that say a field is optional.
   const lowered = host.ctx.tables().typing.lower(t);
-  if (!verdicts.has(lowered)) verdicts.set(lowered, found);
+  if (!verdicts.has(lowered)) {
+    verdicts.set(lowered, found);
+    // A generic alias's instance lowers to the union made for its arguments, whose members are
+    // other records than the instance's, and codegen tests each of them.
+    const l = typeof lowered === "string" ? undefined : host.ctx.tables().typing.rec(lowered);
+    if (l !== undefined && l.kind === "union") for (const m of l.members) keyVerdict<B, H>(host, e, key, m, verdicts, visiting);
+  }
   return found;
 }
 
