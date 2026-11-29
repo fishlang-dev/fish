@@ -1,6 +1,6 @@
 // fishc's version and its commands: what `--version`, `fishc help` and every usage error print.
 // scripts/release.fsh sets VERSION to fish.toml's version when it cuts a release.
-export const VERSION = "0.1.3";
+export const VERSION = "0.1.4";
 
 export type Command = { name: string; summary: string; usage: string[] };
 
