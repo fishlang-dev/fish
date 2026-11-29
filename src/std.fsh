@@ -11339,9 +11339,11 @@ async function* inflated(source: TarSource, maxBytes: i64, maxEntries: i64, rati
 // The archive's entries, one at a time, each read whole. Throws TarError on a corrupt header or
 // past a limit.
 export async function* entries(source: TarSource, limits: TarLimits = {}): AsyncGenerator<TarEntry> throws IoError | TarError {
-  const maxEntries = limits.maxEntries ?? MAX_ENTRIES;
-  const maxBytes = limits.maxBytes ?? MAX_BYTES;
-  let chunks = inflated(source, maxBytes, maxEntries, limits.maxRatio ?? MAX_RATIO);
+  // A limit below 0 refuses as 0 does, and is held there so no sum below can overflow.
+  const maxEntries = (limits.maxEntries ?? MAX_ENTRIES) < 0 ? 0 : limits.maxEntries ?? MAX_ENTRIES;
+  const maxBytes = (limits.maxBytes ?? MAX_BYTES) < 0 ? 0 : limits.maxBytes ?? MAX_BYTES;
+  const maxRatio = (limits.maxRatio ?? MAX_RATIO) < 0 ? 0 : limits.maxRatio ?? MAX_RATIO;
+  let chunks = inflated(source, maxBytes, maxEntries, maxRatio);
   // What has arrived, where reading has reached in it, and whether the input has ended.
   let held: u8[] = [];
   let offset = 0;
@@ -11843,7 +11845,7 @@ export async function* entries(source: ZipSource, limits: ZipLimits = {}): Async
   if (count > maxEntries) throw new ZipError("this zip archive holds more than " + String(maxEntries) + " entries; raise maxEntries if it is trusted");
   if (count < 0 || cdAt < 0 || cdSize < 0 || cdAt > size - cdSize) throw new ZipError("this zip archive's central directory runs past its end");
   // What the whole archive may unpack to, so entries sharing one body can't multiply it.
-  const expands = maxRatio > MAX_I64 / size ? MAX_I64 : size * maxRatio;
+  const expands = maxRatio <= 0 ? 0 : maxRatio > MAX_I64 / size ? MAX_I64 : size * maxRatio;
   let at = cdAt;
   let total = 0;
   for (let n = 0; n < count; n++) {
@@ -11892,8 +11894,8 @@ export async function* entries(source: ZipSource, limits: ZipLimits = {}): Async
     if ((flags & 1) !== 0) throw new ZipError("'" + path + "' is encrypted, which isn't read", path);
     if (method !== 0 && method !== 8) throw new ZipError("'" + path + "' uses compression method " + String(method) + "; only stored and deflate are read", path);
     if (unpacked > maxBytes - total) throw new ZipError("this zip archive unpacks to more than " + String(maxBytes) + " bytes; raise maxBytes if it is trusted", path);
-    // unpacked > packed * maxRatio, without the product.
-    if (packed > 0 && (unpacked - 1) / maxRatio >= packed) throw new ZipError("'" + path + "' unpacks more than " + String(maxRatio) + " bytes per byte packed; raise maxRatio if it is trusted", path);
+    // unpacked > packed * maxRatio, without the product; a ratio below 1 refuses anything unpacked.
+    if (packed > 0 && unpacked > 0 && (maxRatio <= 0 || (unpacked - 1) / maxRatio >= packed)) throw new ZipError("'" + path + "' unpacks more than " + String(maxRatio) + " bytes per byte packed; raise maxRatio if it is trusted", path);
     if (unpacked > expands - total) throw new ZipError("this zip archive unpacks more than " + String(maxRatio) + " bytes per byte of the archive; raise maxRatio if it is trusted", path);
     if (local > size - 30 || le(z, local, 4) !== 0x04034b50) throw new ZipError("'" + path + "' has no local header where the central directory says", path);
     const dataAt = local + 30 + le(z, local + 26, 2) + le(z, local + 28, 2);

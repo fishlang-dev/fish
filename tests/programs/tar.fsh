@@ -446,3 +446,32 @@ async function main(): Promise<void> throws IoError | TarError {
   console.log("sub mode", lstatSync(join(out, "sub")).mode & 0o777);
   rmSync(dir, { recursive: true });
 }
+// case: tar_negative_limits
+// expect: maxBytes -1: this tar archive holds more than 0 bytes; raise maxBytes if it is trusted
+// expect: maxEntries -1: this tar archive holds more than 0 entries; raise maxEntries if it is trusted
+// Limits below 0 on a gzip archive refuse as 0 does rather than overflowing the limit sums.
+import { list, pack, TarError } from "std:tar";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { ZlibError } from "node:zlib";
+import { join } from "node:path";
+
+async function attempt(what: string, source: u8[], limits: { maxEntries?: i64; maxBytes?: i64 }): Promise<void> {
+  try {
+    const _h = await list(source, limits);
+    console.log(what + ": listed");
+  } catch (e) {
+    console.log(what + ": " + e.message);
+  }
+}
+
+async function main(): Promise<void> throws IoError | ZlibError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-tar-"));
+  writeFileSync(join(dir, "a.txt"), "hello hello hello");
+  let gz: u8[] = [];
+  let chunks = pack(["a.txt"], { cwd: dir, gzip: true });
+  for await (const c of chunks) for (const b of c) gz.push(b);
+  await attempt("maxBytes -1", gz.clone(), { maxBytes: -1 });
+  await attempt("maxEntries -1", gz.clone(), { maxEntries: -1 });
+  rmSync(dir, { recursive: true });
+}

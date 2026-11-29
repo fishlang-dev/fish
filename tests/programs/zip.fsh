@@ -424,3 +424,33 @@ async function main(): Promise<void> throws IoError | ZlibError {
   console.log(said4);
   rmSync(dir, { recursive: true });
 }
+// case: zip_ratio_below_one
+// expect: maxRatio 0: 'a.txt' unpacks more than 0 bytes per byte packed; raise maxRatio if it is trusted
+// expect: maxRatio min: 'a.txt' unpacks more than -9223372036854775808 bytes per byte packed; raise maxRatio if it is trusted
+// A ratio below 1 refuses any entry that unpacks to something, as it did before the limits were
+// checked without products.
+import { list, pack, ZipError } from "std:zip";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { ZlibError } from "node:zlib";
+import { join } from "node:path";
+
+async function attempt(what: string, source: u8[], ratio: i64): Promise<void> {
+  try {
+    const _h = await list(source, { maxRatio: ratio });
+    console.log(what + ": listed");
+  } catch (e) {
+    console.log(what + ": " + e.message);
+  }
+}
+
+async function main(): Promise<void> throws IoError | ZlibError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-zip-"));
+  writeFileSync(join(dir, "a.txt"), "hello hello hello hello hello hello hello");
+  let z: u8[] = [];
+  let chunks = pack(["a.txt"], { cwd: dir });
+  for await (const c of chunks) for (const b of c) z.push(b);
+  await attempt("maxRatio 0", z.clone(), 0);
+  await attempt("maxRatio min", z.clone(), -9223372036854775807 - 1);
+  rmSync(dir, { recursive: true });
+}
