@@ -456,7 +456,7 @@ export type Options = { src: string; file: string; release: boolean; panic: "unw
 const typeOwner = (t: Type): string => `type ${idOf(t)}`;
 
 // The function being emitted, set aside while another is emitted inside it.
-type Emission = { allocas: string[]; body: string[]; temps: usize; labels: usize; block: string; pending: { v: string; type: Type; slot?: string; home?: boolean }[]; scopes: Scope[]; framingOn: boolean; debuggingOn: boolean };
+type Emission = { allocas: string[]; body: string[]; temps: usize; labels: usize; block: string; pending: { v: string; type: Type; slot?: string; home?: boolean }[]; scopes: Scope[]; framingOn: boolean; debuggingOn: boolean; padding: boolean };
 
 // What a block owns and drops at its end. A scope a match or a pipe opens for itself, which
 // ends with the expression, is transient: a C string's buffer goes to the block around it.
@@ -539,6 +539,13 @@ class Codegen implements PrintHost, ComptimeHost {
   arms: NodeMap<Stmt, { slot: string; type: Type; } | undefined>;
   scopes: Scope[];
   spills: { slot: string; type: Type; v: string }[];
+  // Whether a landing pad is being emitted, where a drop that panics doesn't unwind again.
+  padding: boolean;
+  // While `drop` runs (`padSharing`), the one landing pad its drops branch to, once one needs it, and
+  // each pad that reaches it.
+  padSharing: boolean;
+  sharedPad: string;
+  sharedFrom: string[];
   handing: { v: string; type: Type }[];
   fixed: NodeMap<Expr, string>;
   texts: Map<string, string>;
@@ -735,6 +742,10 @@ class Codegen implements PrintHost, ComptimeHost {
 
     // Receivers copied into slots for owning methods, whose leftovers drop after the call.
     this.spills = [];
+    this.padding = false;
+    this.padSharing = false;
+    this.sharedPad = "";
+    this.sharedFrom = [];
 
     // What `hand` handed over inside each `delivered` that hasn't returned yet, innermost last.
     this.handing = [];
@@ -1517,7 +1528,7 @@ class Codegen implements PrintHost, ComptimeHost {
   // Sets the function being emitted aside and starts an empty one, which keeps no frame and
   // carries no debug marks.
   setAside(this: Mut<this>): Emission {
-    const saved: Emission = { allocas: this.allocas.splice(0, this.allocas.length as i64), body: this.body.splice(0, this.body.length as i64), temps: this.temps, labels: this.labels, block: this.block, pending: this.pending.splice(0, this.pending.length as i64), scopes: this.scopes.splice(0, this.scopes.length as i64), framingOn: this.framingOn, debuggingOn: this.debuggingOn };
+    const saved: Emission = { allocas: this.allocas.splice(0, this.allocas.length as i64), body: this.body.splice(0, this.body.length as i64), temps: this.temps, labels: this.labels, block: this.block, pending: this.pending.splice(0, this.pending.length as i64), scopes: this.scopes.splice(0, this.scopes.length as i64), framingOn: this.framingOn, debuggingOn: this.debuggingOn, padding: this.padding };
     this.startFresh();
     this.framingOn = false;
     this.debuggingOn = false;
@@ -1527,16 +1538,19 @@ class Codegen implements PrintHost, ComptimeHost {
   // Sets aside the instructions of the function being emitted, keeping what it has pending and
   // its scopes, while a helper with no values of its own is made.
   setAsideBody(this: Mut<this>): Emission {
-    const saved: Emission = { allocas: this.allocas.splice(0, this.allocas.length as i64), body: this.body.splice(0, this.body.length as i64), temps: this.temps, labels: this.labels, block: this.block, pending: [], scopes: [], framingOn: this.framingOn, debuggingOn: this.debuggingOn };
+    const saved: Emission = { allocas: this.allocas.splice(0, this.allocas.length as i64), body: this.body.splice(0, this.body.length as i64), temps: this.temps, labels: this.labels, block: this.block, pending: [], scopes: [], framingOn: this.framingOn, debuggingOn: this.debuggingOn, padding: this.padding };
     this.temps = 0;
     this.labels = 0;
     this.block = "entry";
     this.framingOn = false;
     this.debuggingOn = false;
+    // Its drops are plain calls: an unwind's pad would reach the scopes it keeps, which aren't its own.
+    this.padding = true;
     return saved;
   }
 
   takeUpBody(this: Mut<this>, saved: Emission): void {
+    this.padding = saved.padding;
     this.allocas = saved.allocas;
     this.body = saved.body;
     this.temps = saved.temps;
@@ -2875,8 +2889,8 @@ class Codegen implements PrintHost, ComptimeHost {
     if (v !== undefined) {
       const [slot, old] = [valueAt(this, at), this.temp()];
       this.emit(`${old} = load ${vt}, ptr ${slot}`);
-      this.dispose(old, this.tables.typing.rec(t).value);
       this.emit(`store ${vt} ${v}, ptr ${slot}`);
+      this.dispose(old, this.tables.typing.rec(t).value);
     }
     this.emit(`br label %${done}`);
     this.startBlock(fresh);
@@ -5794,17 +5808,33 @@ class Codegen implements PrintHost, ComptimeHost {
     this.emit(`${assign}invoke ${call.slice("call ".length as i64)} to label %${ok} unwind label %${pad}`);
     this.startBlock(pad);
     this.emit(`${caught} = landingpad { ptr, i32 } cleanup`);
+    // Inside `drop` every pad does the same, since what is dropped is emptied first: they share one.
+    if (this.padSharing && hooks.after === undefined && hooks.unwound === undefined) {
+      if (this.sharedPad === "") this.sharedPad = this.label();
+      this.sharedFrom.push(`[ ${caught}, %${pad} ]`);
+      this.emit(`br label %${this.sharedPad}`);
+      this.startBlock(ok);
+      return;
+    }
+    this.cleanup(caught, held, hooks);
+    this.startBlock(ok);
+  }
+
+  // A landing pad's work once it has caught the unwind: `hooks`, the statement's values `held`
+  // in their slots, every scope's variables, then the unwind goes on.
+  cleanup(this: Mut<this>, caught: string, held: Ref<{ slot: string; type: Type }[]>, hooks: Ref<Hooks>): void {
+    const padding = this.padding;
+    this.padding = true;
     hooks.after?.(this);
     hooks.unwound?.(this);
-    held.reverse();
-    for (const p of held) {
+    for (let i = held.length; i > 0; i--) {
       const v = this.temp();
-      this.emit(`${v} = load ${this.llvm(p.type)}, ptr ${p.slot}`);
-      this.dispose(v, p.type);
+      this.emit(`${v} = load ${this.llvm(held[i - 1]!.type)}, ptr ${held[i - 1]!.slot}`);
+      this.dispose(v, held[i - 1]!.type);
     }
     this.drop(0);
+    this.padding = padding;
     this.emit(`resume { ptr, i32 } ${caught}`);
-    this.startBlock(ok);
   }
 
 
@@ -6309,7 +6339,8 @@ class Codegen implements PrintHost, ComptimeHost {
   }
 
 
-  // Gives up a value: releases a reference to everything it owns.
+  // Gives up a value: releases a reference to everything it owns. Outside a landing pad, a
+  // disposer or a Rust drop that panics in it unwinds through what is live here.
   dispose(this: Mut<this>, v: string, type: Type): void {
     const r = this.recOf(type);
     if (r?.kind === "interior" && !isLock(r)) {
@@ -6338,11 +6369,32 @@ class Codegen implements PrintHost, ComptimeHost {
       this.emit(`store ptr null, ptr ${caught}`);
       this.emit(`call void ${name}(ptr ${v}, ptr ${caught})`);
       const line = `call void @fsh_rt_rust_dropped(ptr ${caught}, ptr ${this.cString(`panicked while dropping a Rust '${dropped}':\n`)})`;
+      this.disposing(line, v);
+      return;
+    }
+    // A helper made now is a function of its own, whose pads aren't the ones `drop` shares.
+    const sharing = this.padSharing;
+    this.padSharing = false;
+    const line2 = `call void ${this.helper("drop", type as Exclude<Type, string>)}(${this.glueArgument(type, v)})`;
+    this.padSharing = sharing;
+    if (this.moveOnly(type)) this.disposing(line2, v);
+    else this.emit(line2);
+  }
+
+  // A drop of `v` that may panic: outside a pad it unwinds, and a pad never drops `v` again.
+  disposing(this: Mut<this>, line: string, v: string) {
+    if (this.padding) {
       this.emit(line);
       return;
     }
-    const line2 = `call void ${this.helper("drop", type as Exclude<Type, string>)}(${this.glueArgument(type, v)})`;
-    this.emit(line2);
+    if (!this.pending.some((p) => p.v === v)) {
+      this.unwinding(line);
+      return;
+    }
+    const all = this.pending.splice(0);
+    this.pending = all.filter((p) => p.v !== v);
+    this.unwinding(line);
+    this.pending = all;
   }
 
 
@@ -6361,7 +6413,8 @@ class Codegen implements PrintHost, ComptimeHost {
   // In a drop's helper, runs the disposers of the instance `%v`, when `new` finished making it and
   // nothing has disposed it: its class's own, then each base's, each on the part it belongs to.
   // Gives the instance as they left it, whose fields the drop goes on to free. The marker is
-  // cleared first, so a disposer that panics isn't run again, and its panic still frees the fields.
+  // cleared first, so a disposer that panics isn't run again, and its panic still runs the bases'
+  // disposers and frees the fields.
   disposed(this: Mut<this>, type: ClassType): string {
     const live = this.liveAt(type);
     if (live === undefined) return "%v";
@@ -6373,22 +6426,30 @@ class Codegen implements PrintHost, ComptimeHost {
     this.emit(`br i1 ${set}, label %${run}, label %${done}`);
     this.startBlock(run);
     this.emit(`store i1 false, ptr ${marker}`);
+    // Each disposer with the part it runs on, found before any runs, so a panic's pad can reach them.
+    let chain: { own: InstanceId; part: string }[] = [];
     let part = slot;
     let c: ClassType | undefined = type;
     while (c !== undefined) {
       const own = this.tables.disposers.get(c);
-      if (own !== undefined) {
-        const hooks = { unwound: (cg: Mut<Codegen>) => {
-          const v = cg.temp();
-          cg.emit(`${v} = load ${t}, ptr ${slot}`);
-          cg.dropParts(v, type);
-        } };
-        const none: string[] = [];
-        this.invoke(own, part, none, undefined, hooks);
-      }
+      if (own !== undefined) chain.push({ own, part });
       const base = this.tables.typing.rec(c).base;
       if (base !== undefined) part = this.upcast(part, c, base);
       c = base;
+    }
+    const none: string[] = [];
+    for (let i: usize = 0; i < chain.length; i++) {
+      const own = chain[i]!.own;
+      const part = chain[i]!.part;
+      const rest = chain.slice((i + 1) as i64);
+      const hooks = { unwound: (cg: Mut<Codegen>) => {
+        const nothing: string[] = [];
+        for (const r of rest) cg.invoke(r.own, r.part, nothing);
+        const v = cg.temp();
+        cg.emit(`${v} = load ${t}, ptr ${slot}`);
+        cg.dropParts(v, type);
+      } };
+      this.invoke(own, part, none, undefined, hooks);
     }
     this.emit(`br label %${done}`);
     this.startBlock(done);
@@ -10994,10 +11055,10 @@ class Codegen implements PrintHost, ComptimeHost {
 
 
   // Releases the values made since `mark` that nothing took over, newest first.
+  // Each stays pending until its turn, so a disposer that panics still drops the older ones.
   settle(this: Mut<this>, mark: usize = this.floor) {
-    let reversed = this.pending.splice(mark as i64);
-    reversed.reverse();
-    for (const p of reversed) {
+    while (this.pending.length > mark) {
+      const p = this.pending.pop()!;
       const v = this.released(p);
       this.dispose(v, p.type);
     }
@@ -11048,7 +11109,13 @@ class Codegen implements PrintHost, ComptimeHost {
 
 
   // Drops what the scopes from `depth` inward own, innermost and newest first, emptying each.
-  drop(this: Mut<this>, depth: usize) {
+  drop(this: Mut<this>, depth: usize): void {
+    const sharing = !this.padSharing && !this.padding;
+    if (sharing) {
+      this.padSharing = true;
+      this.sharedPad = "";
+      this.sharedFrom = [];
+    }
     let reversed = this.scopes.slice(depth as i64);
     reversed.reverse();
     for (const scope of reversed) {
@@ -11061,6 +11128,19 @@ class Codegen implements PrintHost, ComptimeHost {
         this.dispose(v, type);
       }
     }
+    if (!sharing) return;
+    this.padSharing = false;
+    if (this.sharedPad === "") return;
+    const go = this.label();
+    this.emit(`br label %${go}`);
+    this.startBlock(this.sharedPad);
+    const caught = this.temp();
+    this.emit(`${caught} = phi { ptr, i32 } ${this.sharedFrom.join(", ")}`);
+    let kept: { slot: string; type: Type }[] = [];
+    for (const p of this.pending) if (this.needsDrop(p.type)) kept.push({ slot: p.slot!, type: p.type });
+    const none: Hooks = {};
+    this.cleanup(caught, kept, none);
+    this.startBlock(go);
   }
 
 
@@ -12992,11 +13072,11 @@ class Codegen implements PrintHost, ComptimeHost {
     const result = shim.returns === "void" ? undefined : this.temp();
     this.unwindingWith(call, result, hooks);
     for (const g of given) this.rustGiveUp(g);
-    this.rustPanic(caught, { start: at.start, end: at.end });
+    this.rustPanic(caught, { start: at.start, end: at.end }, hooks);
     hooks.after?.(this);
     if ((err !== undefined && err !== "")) {
       const part3 = this.inst(target).throws!;
-      this.rustErr(err, part3, at);
+      this.rustErr(err, part3, at, hooks);
     }
     if (gives === undefined) return undefined;
     const type = this.bodyAt(target).self?.constructor === true ? this.bodyAt(target).owner! : this.inst(target).returns;
@@ -13103,12 +13183,13 @@ class Codegen implements PrintHost, ComptimeHost {
 
   // A Rust `Err` the shim handed back, raised at the call: the Rust value itself, or Fish's
   // `Error` with the Rust error's text as its message.
-  rustErr(this: Mut<this>, err: string, thrown: Type, at: Ref<Expr>) {
+  rustErr(this: Mut<this>, err: string, thrown: Type, at: Ref<Expr>, hooks: Ref<Hooks>) {
     const [error, failed, bad, ok] = [this.temp(), this.temp(), this.label(), this.label()];
     this.emit(`${error} = load ptr, ptr ${err}`);
     this.emit(`${failed} = icmp ne ptr ${error}, null`);
     this.emit(`br i1 ${failed}, label %${bad}, label %${ok}`);
     this.startBlock(bad);
+    hooks.unwound?.(this);
     if (rustClassOf(this.tables.typing, thrown) !== undefined) this.raised(at, error);
     else {
       const fields = this.tables.typing.rec(thrown as ClassType).fields.map((f) => copyField(f));
@@ -13127,15 +13208,16 @@ class Codegen implements PrintHost, ComptimeHost {
   }
 
 
-  // A panic a Rust function's shim caught, raised as a Fish panic at the call.
-  rustPanic(this: Mut<this>, caught: string, at: Ref<Span>) {
+  // A panic a Rust function's shim caught, raised as a Fish panic at the call, with the call's
+  // `hooks` in its landing pad.
+  rustPanic(this: Mut<this>, caught: string, at: Ref<Span>, hooks: Ref<Hooks>) {
     const [message, failed, bad, ok] = [this.temp(), this.temp(), this.label(), this.label()];
     this.emit(`${message} = load ptr, ptr ${caught}`);
     this.emit(`${failed} = icmp ne ptr ${message}, null`);
     this.emit(`br i1 ${failed}, label %${bad}, label %${ok}`);
     this.startBlock(bad);
     const line = `call void @fsh_rt_panic_rust(ptr ${this.panicAt(at)}, ptr ${message})`;
-    this.unwinding(line);
+    this.unwindingWith(line, undefined, hooks);
     this.emit("unreachable");
     this.startBlock(ok);
   }
@@ -13281,8 +13363,11 @@ class Codegen implements PrintHost, ComptimeHost {
   // Leaves the function being emitted with a value, or with none, through any `finally`.
   leave(this: Mut<this>, v: string | undefined): void {
     const inner = this.finallies.length > 0;
-    this.drop(inner ? this.finallies[this.finallies.length - 1]!.depth : 0);
     const gives = this.cur().future !== undefined ? this.tables.typing.rec(this.cur().future!).gives : this.cur().returns;
+    // The value returned waits as pending, so a disposer panicking on the way out drops it too.
+    const held = v !== undefined && this.holding(v, gives);
+    this.drop(inner ? this.finallies[this.finallies.length - 1]!.depth : 0);
+    if (v !== undefined) this.letGo(v, held);
     if (inner) {
       const kept = v === undefined ? undefined : this.stash("return", gives, v);
       this.exit("return", { how: "return", to: "", depth: 0, slot: kept !== undefined ? kept : "", type: gives });
@@ -15864,13 +15949,17 @@ class Codegen implements PrintHost, ComptimeHost {
       const type = this.cur().types.get(target)!;
       // A Rust value goes to the setter alone: the checker refuses such an assignment's value.
       if (this.moveOnly(type)) {
+        const held = this.holding(result, type);
         const thisPointer2 = this.thisPointer(setter, target.object);
+        this.letGo(result, held);
         this.invoke(setter, thisPointer2, [`${this.llvm(type)} ${result}`]);
         return result;
       }
+      const held2 = this.holding(result, type);
       const kept = this.copied(result, type);
       if (this.needsDrop(type)) this.pending.push({ v: kept, type });
       const thisPointer3 = this.thisPointer(setter, target.object);
+      this.letGo(result, held2);
       this.invoke(setter, thisPointer3, [`${this.llvm(type)} ${result}`]);
       return kept;
     }
@@ -15879,22 +15968,43 @@ class Codegen implements PrintHost, ComptimeHost {
     if (this.isRef(type) && this.cur().coercions.has(target)) {
       // Through the reference as stored, unless an update keeps the member it was narrowed to.
       const whole = target.kind === "ident" && type === this.loc(this.resolved(target)).type;
+      const held3 = this.holding(result, this.referent(type));
       const pointer = whole ? this.temp() : this.evaluate(target);
       if (whole) {
         const line = `${pointer} = load ptr, ptr ${this.slot(this.resolved(target))}`;
         this.emit(line);
       }
+      this.letGo(result, held3);
       this.replace(pointer, this.referent(type), result);
       return result;
     }
     // An element or a field kept in a recursive type's block takes the value into a new block.
     const place = this.placeType(target);
+    const held4 = this.holding(result, type);
     const address2 = this.address(target);
+    this.letGo(result, held4);
     const chosen = place !== type && this.boxes(type, place) ? this.convert(result, type, place) : result;
     this.replace(address2, place, chosen);
     return result;
   }
 
+
+  // Keeps a value being assigned pending while its target's path runs, which may panic. Gives
+  // whether it waits, for `letGo`.
+  holding(this: Mut<this>, v: string, type: Type): boolean {
+    if (!this.needsDrop(type) || this.pending.some((p) => p.v === v)) return false;
+    this.pending.push({ v, type });
+    return true;
+  }
+
+  // Takes a value `holding` kept pending off again, once nothing before its write can panic.
+  letGo(this: Mut<this>, v: string, held: boolean) {
+    if (!held) return;
+    let at = this.pending.length;
+    while (at > 0 && this.pending[at - 1]!.v !== v) at--;
+    assert(at > 0, `internal error: '${v}', held for an assignment, left pending before its write`);
+    this.pending.splice((at - 1) as i64, 1);
+  }
 
   // Writes a value into a place, dropping the one it held.
   replace(this: Mut<this>, at: string, type: Type, v: string) {

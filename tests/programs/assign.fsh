@@ -15,3 +15,10 @@ function main() {
   print(x)
 }
 // expect: 8
+// case: assign_index_panics_drops_the_value
+function main() {
+  let xs: string[] = ["a"];
+  const i: usize = 5;
+  xs[i] = "a string too long to sit in a pointer " + `${i}`;
+}
+// panic: index out of bounds: the len is 1 but the index is 5
