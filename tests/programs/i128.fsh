@@ -117,3 +117,17 @@ function main(): void {
   console.log(x.toFixed(1));
 }
 // error: 'toFixed' on a 128-bit integer isn't supported yet; convert it with 'as f64' first
+// case: i128_u128_equals_signed
+function equals<T extends u128 | i64>(x: T, y: i64): boolean {
+  return x === y;
+}
+function main(): void {
+  const max: u128 = 340282366920938463463374607431768211455;
+  const five: u128 = 5;
+  console.log(equals(max, -1));
+  console.log(equals(five, 5));
+  console.log(equals(five, -5));
+}
+// expect: false
+// expect: true
+// expect: false
