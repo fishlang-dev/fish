@@ -188,7 +188,7 @@ async function slow(label: string): Promise<void> { console.log(label, "start");
 function viaPromise(): Promise<void> { return slow("fn"); }
 async function main(): Promise<void> {
   setTimeout(() => slow("arrow"), 1);
-  setTimeout(viaPromise, 20);
+  setTimeout(viaPromise, 200);
 }
 // case: interval_passed_copies
 // expect: 3

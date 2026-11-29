@@ -50,7 +50,10 @@ jobs:
         run: build/fishc run tests/run.fsh -- --fishc "$PWD/build/fishc"
       # Run whatever the golden programs did, so one run shows every failure. A test with no limit
       # of its own gets a minute, not ten seconds: the slowest runner takes several times as long
-      # as the machine the tests are written on.
+      # as the machine the tests are written on. The Intel runner runs two at a time, as four
+      # starve each other there until tests with limits of their own run past them.
       - name: Unit tests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cd tests/unit && FISHC="$PWD/../../build/fishc" ../../build/fishc test --release --timeout 60000
+        env:
+          JOBS: ${{ matrix.os == 'macos-15-intel' && '--jobs 2' || '' }}
+        run: cd tests/unit && FISHC="$PWD/../../build/fishc" ../../build/fishc test --release --timeout 60000 $JOBS
