@@ -13385,18 +13385,18 @@ type ReadableStreamReadResult<T> = { done: true } | { done: false; value: T };
 
 // A stream's state, shared by the stream, its reader and its controller: the generator its
 // values come from, whether a reader holds it, and for a stream made from an underlying source,
-// the values queued and not yet read, whether the source closed (1) or errored (2), the error it
-// reported, its cancel callback, and the one-shot channel a reader waiting on an empty queue is
-// woken through. Written out in place rather than named, and one level deep, since a type
+// the values queued and not yet read, its state (0 open, 1 close requested, 2 errored, 3 closed),
+// the error it reported, its cancel callback, the one-shot channel a reader waiting on an empty
+// queue is woken through, and how many enqueued values no read has taken yet. Written out in place rather than named, and one level deep, since a type
 // argument inside an alias or a shared inside a shared isn't carried into a generic class's
 // instances.
 class ReadableStream<T> {
-  private state: shared<{ source: Lock<Dyn<AsyncGenerator<T>>[]>; locked: Atomic<i64>; items: Lock<T[]>; closed: Atomic<i64>; failure: Lock<Error[]>; cancel: Lock<((reason: string) => void)[]>; wake: Lock<Channel<boolean>[]> }>;
+  private state: shared<{ source: Lock<Dyn<AsyncGenerator<T>>[]>; locked: Atomic<i64>; items: Lock<T[]>; closed: Atomic<i64>; failure: Lock<Error[]>; cancel: Lock<((reason: string) => void)[]>; wake: Lock<Channel<boolean>[]>; unread: Atomic<i64> }>;
 
   constructor(source?: UnderlyingSource<T>) {
     const generators: Dyn<AsyncGenerator<T>>[] = [];
     const cancels: ((reason: string) => void)[] = [];
-    this.state = shared<{ source: Lock<Dyn<AsyncGenerator<T>>[]>; locked: Atomic<i64>; items: Lock<T[]>; closed: Atomic<i64>; failure: Lock<Error[]>; cancel: Lock<((reason: string) => void)[]>; wake: Lock<Channel<boolean>[]> }>({ source: new Lock(generators), locked: new Atomic(0), items: new Lock<T[]>([]), closed: new Atomic(0), failure: new Lock<Error[]>([]), cancel: new Lock(cancels), wake: new Lock<Channel<boolean>[]>([]) });
+    this.state = shared<{ source: Lock<Dyn<AsyncGenerator<T>>[]>; locked: Atomic<i64>; items: Lock<T[]>; closed: Atomic<i64>; failure: Lock<Error[]>; cancel: Lock<((reason: string) => void)[]>; wake: Lock<Channel<boolean>[]>; unread: Atomic<i64> }>({ source: new Lock(generators), locked: new Atomic(0), items: new Lock<T[]>([]), closed: new Atomic(0), failure: new Lock<Error[]>([]), cancel: new Lock(cancels), wake: new Lock<Channel<boolean>[]>([]), unread: new Atomic(0) });
     if (source !== null) {
       const start = source.start;
       const pull = source.pull;
@@ -13465,7 +13465,7 @@ class ReadableStream<T> {
     this.state.source.update((s) => {
       while (s.length > 0) s.pop();
     });
-    this.state.closed.compareExchange(0, 1);
+    if (this.state.closed.compareExchange(0, 3) !== 0) this.state.closed.compareExchange(1, 3);
     const woken = this.state.wake.update((w) => w.pop());
     if (woken !== null) woken.settle(true);
     const cancel = this.state.cancel.update((c) => c.pop());
@@ -13705,9 +13705,9 @@ type UnderlyingSource<T> = { start?: (controller: ReadableStreamDefaultControlle
 // held back reads the queue's emptiness through pull being called only when nothing is queued.
 // It holds the stream's state itself, so the copy each callback is given makes no stream.
 class ReadableStreamDefaultController<T> {
-  private state: shared<{ source: Lock<Dyn<AsyncGenerator<T>>[]>; locked: Atomic<i64>; items: Lock<T[]>; closed: Atomic<i64>; failure: Lock<Error[]>; cancel: Lock<((reason: string) => void)[]>; wake: Lock<Channel<boolean>[]> }>;
+  private state: shared<{ source: Lock<Dyn<AsyncGenerator<T>>[]>; locked: Atomic<i64>; items: Lock<T[]>; closed: Atomic<i64>; failure: Lock<Error[]>; cancel: Lock<((reason: string) => void)[]>; wake: Lock<Channel<boolean>[]>; unread: Atomic<i64> }>;
 
-  constructor(state: shared<{ source: Lock<Dyn<AsyncGenerator<T>>[]>; locked: Atomic<i64>; items: Lock<T[]>; closed: Atomic<i64>; failure: Lock<Error[]>; cancel: Lock<((reason: string) => void)[]>; wake: Lock<Channel<boolean>[]> }>) {
+  constructor(state: shared<{ source: Lock<Dyn<AsyncGenerator<T>>[]>; locked: Atomic<i64>; items: Lock<T[]>; closed: Atomic<i64>; failure: Lock<Error[]>; cancel: Lock<((reason: string) => void)[]>; wake: Lock<Channel<boolean>[]>; unread: Atomic<i64> }>) {
     this.state = state;
   }
 
@@ -13715,24 +13715,26 @@ class ReadableStreamDefaultController<T> {
   // needn't declare a throw.
   enqueue(chunk: T) {
     assert(this.state.closed.load() === 0, "this ReadableStream is closed, so nothing more can be enqueued");
+    this.state.unread.add(1);
     this.state.items.update((xs) => xs.push(chunk));
     this.__wake();
   }
 
-  // Ends the stream once what is queued has been read. A stream already closed or errored
-  // stays as it is.
+  // Asks the stream to close once what is queued has been read, as WHATWG's close does: until
+  // then an error still wins. A stream already closing, closed or errored stays as it is.
   close() {
-    this.state.closed.compareExchange(0, 1);
+    if (this.state.closed.compareExchange(0, 1) === 0 && this.state.unread.load() === 0) this.state.closed.compareExchange(1, 3);
     this.__wake();
   }
 
-  // Ends the stream with an error, which its reader's next read throws; only an open stream
-  // errors, as WHATWG has it. The state turns errored under the failure's lock, so a reader that
-  // sees it finds the error.
+  // Ends the stream with an error, which its reader's next read throws; only a stream not yet
+  // closed or errored errors, as WHATWG has it. The state turns errored under the failure's
+  // lock, so a reader that sees it finds the error.
   error(e: Error) {
     const state = this.state.clone();
     const errored = this.state.failure.update((f) => {
-      if (state.closed.compareExchange(0, 2) !== 0) return false;
+      const was = state.closed.compareExchange(0, 2);
+      if (was !== 0 && (was !== 1 || state.closed.compareExchange(1, 2) !== 1)) return false;
       f.push(e);
       return true;
     });
@@ -13756,9 +13758,14 @@ class ReadableStreamDefaultController<T> {
     });
   }
 
-  // 0 while open, 1 once closed or cancelled, 2 once errored.
+  // 0 while open, 1 once close is requested, 2 once errored, 3 once closed or cancelled.
   __closed(): i64 {
     return this.state.closed.load();
+  }
+
+  // A value handed to a read: the last one left after a close request closes the stream.
+  __took() {
+    if (this.state.unread.sub(1) === 1) this.state.closed.compareExchange(1, 3);
   }
 
   __empty(): boolean {
@@ -13793,6 +13800,7 @@ async function* __streamPulled<T>(start: ((controller: ReadableStreamDefaultCont
     if (queued.length > 0) {
       // An error drops what was queued, the batch taken out included.
       if (controller.__closed() === 2) return;
+      controller.__took();
       yield queued.pop()!;
       continue;
     }

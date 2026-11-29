@@ -417,3 +417,77 @@ async function main(): Promise<void> throws TypeError {
     }
   }
 }
+// case: readable_stream_error_after_close_with_queue
+// expect: 1
+// expect: caught boom
+// expect: caught boom
+// expect: caught boom
+// A close only asks the stream to close once its queue is read, so an error before then still
+// errors it and drops what was queued, as WHATWG has it.
+async function main(): Promise<void> throws TypeError {
+  const box = shared({ c: new Lock<ReadableStreamDefaultController<i64>[]>([]) });
+  const held = box.clone();
+  const stream = new ReadableStream<i64>({
+    start: (c: ReadableStreamDefaultController<i64>) => {
+      c.enqueue(1);
+      c.enqueue(2);
+      c.enqueue(3);
+      held.c.update((cs) => cs.push(c));
+    },
+  });
+  let reader = stream.getReader();
+  try {
+    const r = await reader.read();
+    if (r.done === false) console.log(r.value);
+  } catch (e) {
+    console.log("caught", e.message);
+  }
+  box.c.update((cs) => {
+    cs[0]!.close();
+    cs[0]!.error(new Error("boom"));
+  });
+  for (let i = 0; i < 3; i++) {
+    try {
+      const r = await reader.read();
+      if (r.done === false) console.log("got", r.value);
+      else console.log("done");
+    } catch (e) {
+      console.log("caught", e.message);
+    }
+  }
+}
+// case: readable_stream_error_after_close_empty
+// expect: 1
+// expect: done
+// expect: done
+// A close with nothing queued closes the stream at once, so a later error changes nothing.
+async function main(): Promise<void> throws TypeError {
+  const box = shared({ c: new Lock<ReadableStreamDefaultController<i64>[]>([]) });
+  const held = box.clone();
+  const stream = new ReadableStream<i64>({
+    start: (c: ReadableStreamDefaultController<i64>) => {
+      c.enqueue(1);
+      held.c.update((cs) => cs.push(c));
+    },
+  });
+  let reader = stream.getReader();
+  try {
+    const r = await reader.read();
+    if (r.done === false) console.log(r.value);
+  } catch (e) {
+    console.log("caught", e.message);
+  }
+  box.c.update((cs) => {
+    cs[0]!.close();
+    cs[0]!.error(new Error("boom"));
+  });
+  for (let i = 0; i < 2; i++) {
+    try {
+      const r = await reader.read();
+      if (r.done === false) console.log("got", r.value);
+      else console.log("done");
+    } catch (e) {
+      console.log("caught", e.message);
+    }
+  }
+}
