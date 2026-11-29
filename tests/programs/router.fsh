@@ -951,3 +951,31 @@ async function main(): Promise<void> {
   const body = await res.text();
   console.log(res.status, body);
 }
+// case: router_state_disposable
+// expect: mw db
+// expect: 200 a from db
+// expect: mw db
+// expect: 404 missing from db
+// A router's state may have a disposer, as a Database does: each route and middleware is given a
+// clone of it, made through the state's own clone().
+class Conn {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  clone(): Conn { return new Conn(this.name); }
+  [Symbol.dispose]() {}
+}
+async function main(): Promise<void> {
+  let app = new Router().state(new Conn("db"));
+  app.use(async (req, conn, next) => {
+    console.log("mw", conn.name);
+    const res = await next(req);
+    return res;
+  });
+  app.get("/a", async (_req, conn) => new Response("a from " + conn.name));
+  app.notFound(async (_req, conn) => new Response("missing from " + conn.name, { status: 404 }));
+  for (const path of ["/a", "/b"]) {
+    const res = await app.handle(new Request("http://h" + path));
+    const body = await res.text();
+    console.log(res.status, body);
+  }
+}
