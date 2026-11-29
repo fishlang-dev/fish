@@ -2,7 +2,7 @@
 // name for one of std's leaves std's under a name no program can write, or leaves out the library
 // it would clash with.
 import { newCompilation } from "../../src/compilation.fsh";
-import { parse } from "../../src/parser.fsh";
+import { parse, type Stmt } from "../../src/parser.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
 import { stdFor } from "../../src/std.fsh";
 
@@ -10,21 +10,24 @@ function given(src: string): string[] {
   try {
     let compilation = newCompilation(cachedSession());
     const written = parse(src, compilation.ids);
-    const all = stdFor(compilation, written);
-    let names: string[] = [];
-    for (const s of all) {
-      if (s.kind === "function") names.push(s.name);
-      else if (s.kind === "class") {
-        // A class statement always has a name; only a class expression goes without.
-        const name = s.name;
-        if (name !== null) names.push(name);
-      }
-    }
-    return names;
+    return namesOf(stdFor(compilation, written));
   } catch (e) {
     assert(false, `${JSON.stringify(src)}: ${e.message}`);
     return [];
   }
+}
+
+function namesOf(all: Ref<Stmt[]>): string[] {
+  let names: string[] = [];
+  for (const s of all) {
+    if (s.kind === "function") names.push(s.name);
+    else if (s.kind === "class") {
+      // A class statement always has a name; only a class expression goes without.
+      const name = s.name;
+      if (name !== null) names.push(name);
+    }
+  }
+  return names;
 }
 
 function serveProgram(): string {
@@ -74,4 +77,16 @@ test("a program's own fetch, bound by let, const or a pattern, leaves std's out 
   const both = `const x = fetch;\n${serveProgram()}`;
   check(wrong, both, given(both), ["serve", "fetch"], []);
   assert(wrong.length === 0, wrong.join("\n"));
+});
+
+test("a session parses std twice at most, later compilations copying the tree it kept", () => {
+  try {
+    let compilation = newCompilation(cachedSession());
+    const written = parse(serveProgram(), compilation.ids);
+    const first = namesOf(stdFor(compilation, written)).join(",");
+    for (let i = 0; i < 3; i++) assert(namesOf(stdFor(compilation, written)).join(",") === first, `compilation ${i + 2} got another std`);
+    assert(compilation.session.std.parses === 2, `std was parsed ${compilation.session.std.parses} times`);
+  } catch (e) {
+    assert(false, e.message);
+  }
 });

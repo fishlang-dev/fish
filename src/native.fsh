@@ -2061,6 +2061,13 @@ void fsh_rt_array_extend(fsh_array *a, fsh_array *from, int64_t size) {
   fsh_rt_free(from->data);
 }
 
+// Copies count bytes from from onto the end of the byte array a, growing it as pushes do.
+void fsh_rt_bytes_append(fsh_array *a, const uint8_t *from, int64_t count) {
+  fsh_array_room(a, a->length + count, 1);
+  memcpy(a->data + a->length, from, (size_t)count);
+  a->length += count;
+}
+
 // Opens count slots at index at, moving the elements from there up; the caller fills them.
 void fsh_rt_array_open(fsh_array *a, int64_t at, int64_t count, int64_t size) {
   fsh_array_room(a, a->length + count, size);
@@ -4550,34 +4557,84 @@ static void fsh_sha256_block(uint32_t *h, const uint8_t *p) {
   h[0] += a, h[1] += b, h[2] += c, h[3] += d, h[4] += e, h[5] += f, h[6] += g, h[7] += hh;
 }
 
-// FIPS 180-4's SHA-1 (which 1, 20 bytes into out) or SHA-256 (which 256, 32 bytes) of data. Kept
-// here rather than in OpenSSL so that hashing links nothing and can't fail.
-void fsh_rt_sha(int64_t which, const uint8_t *data, int64_t length, uint8_t *out) {
-  uint32_t h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
-  int words = 8;
-  void (*block)(uint32_t *, const uint8_t *) = fsh_sha256_block;
-  if (which == 1) {
-    uint32_t h1[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
-    memcpy(h, h1, sizeof h1);
-    words = 5;
-    block = fsh_sha1_block;
+// FIPS 180-4's SHA-1 (which 1, 20 bytes out) or SHA-256 (which 256, 32 bytes), taken in pieces:
+// the state words, the bytes past the last whole block, and the length so far. Kept here rather
+// than in OpenSSL so that hashing links nothing and can't fail.
+typedef struct { uint32_t h[8]; uint8_t tail[64]; int64_t length; int64_t which; } fsh_sha_state;
+_Static_assert(sizeof(fsh_sha_state) == 112, "std's Hash holds a SHA state in 112 bytes");
+
+static void fsh_sha_start(fsh_sha_state *s, int64_t which) {
+  static const uint32_t h256[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+  static const uint32_t h1[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
+  memset(s, 0, sizeof *s);
+  if (which == 1) memcpy(s->h, h1, sizeof h1);
+  else memcpy(s->h, h256, sizeof h256);
+  s->which = which;
+}
+
+static void fsh_sha_feed(fsh_sha_state *s, const uint8_t *data, int64_t length) {
+  void (*block)(uint32_t *, const uint8_t *) = s->which == 1 ? fsh_sha1_block : fsh_sha256_block;
+  int64_t have = s->length % 64;
+  s->length += length;
+  if (have > 0) {
+    int64_t take = 64 - have < length ? 64 - have : length;
+    memcpy(s->tail + have, data, (size_t)take);
+    data += take;
+    length -= take;
+    if (have + take < 64) return;
+    block(s->h, s->tail);
   }
-  int64_t full = length / 64 * 64;
-  for (int64_t i = 0; i < full; i += 64) block(h, data + i);
+  for (; length >= 64; data += 64, length -= 64) block(s->h, data);
+  memcpy(s->tail, data, (size_t)length);
+}
+
+static void fsh_sha_end(const fsh_sha_state *s, uint8_t *out) {
+  uint32_t h[8];
+  memcpy(h, s->h, sizeof h);
+  void (*block)(uint32_t *, const uint8_t *) = s->which == 1 ? fsh_sha1_block : fsh_sha256_block;
   uint8_t tail[128] = {0};
-  int64_t rest = length - full;
-  memcpy(tail, data + full, (size_t)rest);
+  int64_t rest = s->length % 64;
+  memcpy(tail, s->tail, (size_t)rest);
   tail[rest] = 0x80;
   int64_t end = rest < 56 ? 64 : 128;
-  uint64_t bits = (uint64_t)length * 8;
+  uint64_t bits = (uint64_t)s->length * 8;
   for (int i = 0; i < 8; i++) tail[end - 1 - i] = (uint8_t)(bits >> (8 * i));
   for (int64_t i = 0; i < end; i += 64) block(h, tail + i);
+  int words = s->which == 1 ? 5 : 8;
   for (int i = 0; i < words; i++) {
     out[4 * i] = (uint8_t)(h[i] >> 24);
     out[4 * i + 1] = (uint8_t)(h[i] >> 16);
     out[4 * i + 2] = (uint8_t)(h[i] >> 8);
     out[4 * i + 3] = (uint8_t)h[i];
   }
+}
+
+void fsh_rt_sha(int64_t which, const uint8_t *data, int64_t length, uint8_t *out) {
+  fsh_sha_state s;
+  fsh_sha_start(&s, which);
+  fsh_sha_feed(&s, data, length);
+  fsh_sha_end(&s, out);
+}
+
+// The same, over a state std keeps as 112 bytes of its own, copied in and out since nothing
+// aligns those bytes for the words.
+void fsh_rt_sha_start(int64_t which, uint8_t *state) {
+  fsh_sha_state s;
+  fsh_sha_start(&s, which);
+  memcpy(state, &s, sizeof s);
+}
+
+void fsh_rt_sha_feed(uint8_t *state, const uint8_t *data, int64_t length) {
+  fsh_sha_state s;
+  memcpy(&s, state, sizeof s);
+  fsh_sha_feed(&s, data, length);
+  memcpy(state, &s, sizeof s);
+}
+
+void fsh_rt_sha_end(const uint8_t *state, uint8_t *out) {
+  fsh_sha_state s;
+  memcpy(&s, state, sizeof s);
+  fsh_sha_end(&s, out);
 }
 
 // Standard input, read on the blocking pool: a pipe, a terminal and a redirected file all read

@@ -170,3 +170,34 @@ function main() {
   console.log(createHmac("sha256", "key").update("The quick brown fox").digest("base64url"));
   console.log(createHmac("sha1", "k".repeat(100)).update("x").digest("hex"));
 }
+// case: crypto_create_hash_pieces
+// expect: true true true
+// expect: true true
+// A message of every length up to two blocks and more, split at every place, hashes as it does
+// whole, and a digest leaves the hash taking more.
+import { createHash, createHmac, hmac, sha1, sha256 } from "node:crypto";
+function main() {
+  let same = [true, true, true];
+  for (let n = 0; n < 140; n++) {
+    let data: u8[] = [];
+    for (let i = 0; i < n; i++) data.push((i * 7 + 3) as u8);
+    const one = sha256(data.clone()).toHex();
+    const two = sha1(data.clone()).toHex();
+    const mac = hmac("sha256", "key", data.clone()).toHex();
+    for (let k = 0; k <= n; k++) {
+      if (createHash("sha256").update(data.slice(0, k)).update(data.slice(k)).digest("hex") !== one) same[0] = false;
+      if (createHash("sha1").update(data.slice(0, k)).update(data.slice(k)).digest("hex") !== two) same[1] = false;
+      if (createHmac("sha256", "key").update(data.slice(0, k)).update(data.slice(k)).digest("hex") !== mac) same[2] = false;
+    }
+  }
+  console.log(same[0], same[1], same[2]);
+  let h = createHash("sha256");
+  h.update("ab");
+  const first = h.digest("hex");
+  h.update("c");
+  let m = createHmac("sha1", "k");
+  m.update("ab");
+  const mac = m.digest("hex");
+  m.update("c");
+  console.log(first === sha256("ab").toHex() && h.digest("hex") === sha256("abc").toHex(), mac === hmac("sha1", "k", "ab").toHex() && m.digest("hex") === hmac("sha1", "k", "abc").toHex());
+}
