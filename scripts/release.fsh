@@ -45,9 +45,11 @@ function lastTag(): string | undefined {
   return result.status === 0 ? result.stdout.trim() : undefined;
 }
 
-// A commit subject without its `feat:` or `fix(x):` prefix, starting with a capital.
+// A commit subject without its `feat:` or `fix(x):` prefix, starting with a capital. A decorator
+// such as @blocking is put in backticks, or GitHub's release page takes it for a user and credits
+// them as a contributor.
 function described(subject: string): string {
-  const text = subject.replace(/^[a-z]+(\([^)]*\))?!?:\s*/, "");
+  const text = subject.replace(/^[a-z]+(\([^)]*\))?!?:\s*/, "").replace(/(^|[^`\w])(@[A-Za-z_]\w*)/g, "$1`$2`");
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
