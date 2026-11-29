@@ -6538,10 +6538,29 @@ static int fsh_timer_before(fsh_timer a, fsh_timer b) {
   return a.deadline < b.deadline || (a.deadline == b.deadline && a.seq < b.seq);
 }
 
+// The timer task's wake for the next setTimeout, of which one is armed at a time: its tag, its
+// seq and its place in the heap, kept as the heap moves it, so taking it out needs no search.
+static char fsh_wake_tag;
+static uint64_t fsh_wake_seq = 0;
+static int64_t fsh_wake_at = -1;
+
+static void fsh_timer_moved(int64_t at) {
+  if (fsh_timers[at].tag == &fsh_wake_tag && fsh_timers[at].seq == fsh_wake_seq) fsh_wake_at = at;
+}
+
 static void fsh_timer_swap(int64_t a, int64_t b) {
   fsh_timer t = fsh_timers[a];
   fsh_timers[a] = fsh_timers[b];
   fsh_timers[b] = t;
+  fsh_timer_moved(a);
+  fsh_timer_moved(b);
+}
+
+// The timer at a place is leaving the heap, and the last one moves into it.
+static void fsh_timer_vacate(int64_t at) {
+  if (fsh_timers[at].tag == &fsh_wake_tag && fsh_timers[at].seq == fsh_wake_seq) fsh_wake_at = -1;
+  fsh_timers[at] = fsh_timers[--fsh_timer_count];
+  if (at < fsh_timer_count) fsh_timer_moved(at);
 }
 
 static void fsh_timer_add(int64_t deadline, fsh_task *task, struct fsh_signal *signal, void *tag) {
@@ -6552,6 +6571,10 @@ static void fsh_timer_add(int64_t deadline, fsh_task *task, struct fsh_signal *s
   }
   int64_t at = fsh_timer_count++;
   fsh_timers[at] = (fsh_timer){ deadline, ++fsh_timer_seq, task, signal, tag };
+  if (tag == &fsh_wake_tag) {
+    fsh_wake_seq = fsh_timer_seq;
+    fsh_wake_at = at;
+  }
   while (at > 0 && fsh_timer_before(fsh_timers[at], fsh_timers[(at - 1) / 2])) {
     fsh_timer_swap(at, (at - 1) / 2);
     at = (at - 1) / 2;
@@ -6563,7 +6586,7 @@ static void fsh_timer_add(int64_t deadline, fsh_task *task, struct fsh_signal *s
 
 static fsh_timer fsh_timer_take(void) {
   fsh_timer taken = fsh_timers[0];
-  fsh_timers[0] = fsh_timers[--fsh_timer_count];
+  fsh_timer_vacate(0);
   for (int64_t at = 0;;) {
     int64_t least = at, left = at * 2 + 1, right = left + 1;
     if (left < fsh_timer_count && fsh_timer_before(fsh_timers[left], fsh_timers[least])) least = left;
@@ -6577,7 +6600,8 @@ static fsh_timer fsh_timer_take(void) {
 
 // Takes the timer at a place in the heap out of it, under the timers' lock.
 static void fsh_timer_remove(int64_t at) {
-  fsh_timers[at] = fsh_timers[--fsh_timer_count];
+  fsh_timer_vacate(at);
+  if (at == fsh_timer_count) return;
   while (at > 0 && fsh_timer_before(fsh_timers[at], fsh_timers[(at - 1) / 2])) {
     fsh_timer_swap(at, (at - 1) / 2);
     at = (at - 1) / 2;
@@ -6612,6 +6636,16 @@ static void fsh_timer_cancel(fsh_task *task, void *tag, int32_t *state) {
 // ponytail: an O(n) search for the entry, a handle kept in the frame if timer heaps grow large
 void fsh_rt_sleep_cancel(fsh_task *task, void *frame) {
   fsh_timer_cancel(task, frame, frame);
+}
+
+// Takes the timer task's armed wake off the heap, if it hasn't fired, giving up its count.
+static void fsh_timer_unarm(void) {
+  pthread_mutex_lock(&fsh_timer_lock);
+  int64_t at = fsh_wake_at;
+  fsh_task *task = at >= 0 ? fsh_timers[at].task : NULL;
+  if (at >= 0) fsh_timer_remove(at);
+  pthread_mutex_unlock(&fsh_timer_lock);
+  if (task) fsh_task_release(task);
 }
 
 // What a timer does when it fires, or is dropped at shutdown: its count on the task or signal
@@ -6841,9 +6875,9 @@ int32_t fsh_rt_timeout_next(fsh_task *task, void **out) {
   if (polled) fsh_task_release(polled);
   if (arm) {
     // The later wake set before is taken out, so each earlier deadline doesn't leave one behind.
-    if (armed != INT64_MAX) fsh_timer_cancel(task, &fsh_timeouts, NULL);
+    if (armed != INT64_MAX) fsh_timer_unarm();
     __atomic_fetch_add(&task->refs, 1, __ATOMIC_RELAXED);
-    fsh_timer_add(arm, task, NULL, &fsh_timeouts);
+    fsh_timer_add(arm, task, NULL, &fsh_wake_tag);
   }
   if (result == 0) fsh_task_wait(task, "timer_loop", 0);
   return result;
@@ -8183,13 +8217,15 @@ int64_t fsh_rt_kill(int64_t pid, int64_t sig) {
 // readable or writable, once, holding a count on the task, so shutdown can give back those never
 // woken. A socket's interests are found by its descriptor in a table of pages made as they are
 // needed, and guarded by one of a set of locks picked by descriptor, so a wait or a ready event
-// touches only its own socket's and contends only with sockets sharing its lock.
+// touches only its own socket's and contends only with sockets sharing its lock. The directory of
+// pages grows to reach any descriptor; one it outgrew is kept, since a reader may still hold it.
 typedef struct { int32_t writing; fsh_task *task; } fsh_interest;
 typedef struct { fsh_interest *items; int32_t count, capacity; } fsh_interests;
 #define FSH_IO_PAGE 1024
-#define FSH_IO_PAGES 4096
 #define FSH_IO_LOCKS 64
-static fsh_interests *fsh_io_pages[FSH_IO_PAGES];
+typedef struct { int64_t size; fsh_interests *pages[]; } fsh_io_directory;
+static fsh_io_directory *fsh_io_pages = NULL;
+static pthread_mutex_t fsh_io_growing = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t fsh_io_locks[FSH_IO_LOCKS] = { [0 ... FSH_IO_LOCKS - 1] = PTHREAD_MUTEX_INITIALIZER };
 static int fsh_poller = -1;
 static int32_t fsh_io_stopping = 0;
@@ -8237,20 +8273,32 @@ static pthread_mutex_t *fsh_io_lock_of(int fd) {
   return &fsh_io_locks[(unsigned)fd % FSH_IO_LOCKS];
 }
 
-// A descriptor's interests, under its lock; with make, its page is made if it isn't yet.
+// A descriptor's interests, under its lock; with make, its page is made if it isn't yet. Pages
+// are made and the directory grown under fsh_io_growing, and a descriptor's page is made under
+// its lock, so a reader holding that lock finds it in whichever directory it loads.
 static fsh_interests *fsh_io_interests(int fd, int32_t make) {
-  if (fd < 0 || (int64_t)fd >= (int64_t)FSH_IO_PAGES * FSH_IO_PAGE) {
-    if (!make) return NULL;
-    fputs("fish: a socket's descriptor is past what the reactor can wait on\n", stderr);
-    fsh_abandoned = 1;
-    exit(101);
-  }
-  fsh_interests **at = &fsh_io_pages[fd / FSH_IO_PAGE];
-  fsh_interests *page = __atomic_load_n(at, __ATOMIC_ACQUIRE);
+  if (fd < 0) return NULL;
+  int64_t index = fd / FSH_IO_PAGE;
+  fsh_io_directory *dir = __atomic_load_n(&fsh_io_pages, __ATOMIC_ACQUIRE);
+  fsh_interests *page = dir && index < dir->size ? __atomic_load_n(&dir->pages[index], __ATOMIC_ACQUIRE) : NULL;
   if (!page && make) {
-    fsh_interests *made = calloc(FSH_IO_PAGE, sizeof(fsh_interests));
-    if (__atomic_compare_exchange_n(at, &page, made, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) page = made;
-    else free(made);
+    pthread_mutex_lock(&fsh_io_growing);
+    dir = fsh_io_pages;
+    if (!dir || index >= dir->size) {
+      int64_t size = dir ? dir->size : 64;
+      while (size <= index) size *= 2;
+      fsh_io_directory *grown = calloc(1, sizeof(fsh_io_directory) + (size_t)size * sizeof(fsh_interests *));
+      grown->size = size;
+      if (dir) memcpy(grown->pages, dir->pages, (size_t)dir->size * sizeof(fsh_interests *));
+      __atomic_store_n(&fsh_io_pages, grown, __ATOMIC_RELEASE);
+      dir = grown;
+    }
+    page = dir->pages[index];
+    if (!page) {
+      page = calloc(FSH_IO_PAGE, sizeof(fsh_interests));
+      __atomic_store_n(&dir->pages[index], page, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&fsh_io_growing);
   }
   return page ? &page[fd % FSH_IO_PAGE] : NULL;
 }
@@ -8420,9 +8468,10 @@ static void fsh_io_stop(void) {
   pthread_join(fsh_io_thread, NULL);
   // Each list is taken out under its lock first: a release may drop a socket, which looks
   // through its list.
-  for (int64_t fd = 0; fd < (int64_t)FSH_IO_PAGES * FSH_IO_PAGE; fd += FSH_IO_PAGE) {
-    if (!fsh_io_pages[fd / FSH_IO_PAGE]) continue;
-    for (int64_t at = fd; at < fd + FSH_IO_PAGE; at++) {
+  fsh_io_directory *dir = __atomic_load_n(&fsh_io_pages, __ATOMIC_ACQUIRE);
+  for (int64_t page = 0; dir && page < dir->size; page++) {
+    if (!dir->pages[page]) continue;
+    for (int64_t at = page * FSH_IO_PAGE; at < (page + 1) * FSH_IO_PAGE; at++) {
       pthread_mutex_t *lock = fsh_io_lock_of((int)at);
       pthread_mutex_lock(lock);
       fsh_interests *in = fsh_io_interests((int)at, 0);
