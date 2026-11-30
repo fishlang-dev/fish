@@ -47,9 +47,12 @@ test("edits outside bodies and signatures fall back", () => {
   sees(FILE + "function h(): void {}\n", outside);
 });
 
-test("a body that declares a type or runs comptime falls back, as does one that doesn't parse", () => {
-  const local = "fallback: a changed body declares a type, runs comptime or belongs to a decorated declaration";
+test("a body that declares a type, runs comptime or has a computed name falls back, as does one that doesn't parse", () => {
+  const local = "fallback: a changed body declares a type, runs comptime, belongs to a decorated declaration or has a computed name";
   sees(FILE.replace("return n + 1;", "type T = i64;\n  return n + 1;"), local);
   sees(FILE.replace("return n + 1;", "return n + comptime fib(1);"), local);
   sees(FILE.replace("return n + 1;", "return n +;"), "fallback: the file doesn't parse");
+  const keyed = FILE.replace("  m(): i64 {", "  [K](): i64 {");
+  const got = shown(classified(keyed, keyed.replace("return this.a;", "return this.a * 2;")));
+  assert(got === local, `want ${local}, got ${got}`);
 });

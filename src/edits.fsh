@@ -48,7 +48,7 @@ export function classified(before: string, after: string): Edit {
   for (let i: usize = 0; i < now.bodies.length; i++) {
     if (was.bodies[i] === now.bodies[i]) continue;
     if (now.members[i]!) methods = true;
-    if (!now.alone[i]! || !was.alone[i]!) return { bodies: [], signatures: [], methods: false, moves: [], changed: [], fallback: "a changed body declares a type, runs comptime or belongs to a decorated declaration" };
+    if (!now.alone[i]! || !was.alone[i]!) return { bodies: [], signatures: [], methods: false, moves: [], changed: [], fallback: "a changed body declares a type, runs comptime, belongs to a decorated declaration or has a computed name" };
     bodies.push(i);
     const l: Ref<Changed> = now.labels[i]!;
     // A function whose signature changed is read again whole.
@@ -99,7 +99,8 @@ function cutStatement(src: string, s: Ref<Stmt>, decorated: boolean, c: Mut<Cut>
       if (m.kind !== "method" && m.kind !== "constructor" && m.kind !== "get" && m.kind !== "set") continue;
       const body: Ref<Stmt[] | undefined> = m.body;
       if (body === undefined) continue;
-      from = cutBody(src, body, m.end, marked || m.decorators.length > 0, s.name !== undefined ? s.name : "default", memberKey(m), c, from);
+      // A computed name is only known once the program's keys are, so its body isn't named here.
+      from = cutBody(src, body, m.end, marked || m.decorators.length > 0 || (m.kind !== "constructor" && typeof m.name !== "string"), s.name !== undefined ? s.name : "default", memberKey(m), c, from);
     }
     return from;
   }
