@@ -964,10 +964,14 @@ void fsh_rt_str_release(fsh_str *s) {
   fsh_rt_free(s);
 }
 
+void fsh_rt_panic(const char *message);
+
 // A new block holding room for length bytes of its own, its UTF-16 length not yet known. Code
 // that fills it may leave a short string in a block; fsh_str_done makes that small.
 static fsh_str *fsh_str_new(int64_t length) {
-  fsh_str *s = fsh_rt_alloc(sizeof(fsh_str) + length);
+  int64_t size;
+  if (length < 0 || __builtin_add_overflow(length, (int64_t)sizeof(fsh_str), &size)) fsh_rt_panic("capacity overflow\n");
+  fsh_str *s = fsh_rt_alloc(size);
   s->count = 1;
   s->length = length;
   s->bytes = s->own;
@@ -1015,7 +1019,7 @@ fsh_str *fsh_rt_str_next(fsh_str *s, int64_t *at) {
 fsh_str *fsh_rt_str_join(fsh_str **parts, int64_t n) {
   int64_t length = 0, units = 0;
   for (int64_t i = 0; i < n; i++) {
-    length += fsh_len(parts[i]);
+    if (__builtin_add_overflow(length, fsh_len(parts[i]), &length)) fsh_rt_panic("capacity overflow\n");
     int64_t known = fsh_known_units(parts[i]);
     units = units < 0 || known < 0 ? -1 : units + known;
   }
@@ -2031,23 +2035,35 @@ void fsh_rt_panic(const char *message) {
 
 typedef struct { char *data; int64_t length; int64_t capacity; } fsh_array;
 
+// The bytes of count elements of size bytes, a count no buffer can hold panicking, as Rust's Vec
+// does.
+static int64_t fsh_array_bytes(int64_t count, int64_t size) {
+  int64_t bytes;
+  if (count < 0 || __builtin_mul_overflow(count, size, &bytes)) fsh_rt_panic("capacity overflow\n");
+  return bytes;
+}
+
 // Makes room for one more element of size bytes, doubling the buffer when it is full.
 void fsh_rt_array_reserve(fsh_array *a, int64_t size) {
   if (a->length < a->capacity) return;
-  int64_t capacity = a->capacity ? a->capacity * 2 : 4;
-  char *data = fsh_rt_alloc(capacity * size);
+  int64_t capacity = 4;
+  if (a->capacity && __builtin_mul_overflow(a->capacity, 2, &capacity)) fsh_rt_panic("capacity overflow\n");
+  char *data = fsh_rt_alloc(fsh_array_bytes(capacity, size));
   if (a->length) memcpy(data, a->data, a->length * size);
   fsh_rt_free(a->data);
   a->data = data;
   a->capacity = capacity;
 }
 
-// Makes room for at least need elements of size bytes, doubling the buffer as it grows.
-static void fsh_array_room(fsh_array *a, int64_t need, int64_t size) {
+// Makes room for at least more elements of size bytes past the length, doubling the buffer as it
+// grows.
+static void fsh_array_room(fsh_array *a, int64_t more, int64_t size) {
+  int64_t need;
+  if (more < 0 || __builtin_add_overflow(a->length, more, &need)) fsh_rt_panic("capacity overflow\n");
   if (need <= a->capacity) return;
   int64_t capacity = a->capacity ? a->capacity : 4;
-  while (capacity < need) capacity *= 2;
-  char *data = fsh_rt_alloc(capacity * size);
+  while (capacity < need) capacity = capacity > INT64_MAX / 2 ? need : capacity * 2;
+  char *data = fsh_rt_alloc(fsh_array_bytes(capacity, size));
   if (a->length) memcpy(data, a->data, a->length * size);
   fsh_rt_free(a->data);
   a->data = data;
@@ -2064,8 +2080,8 @@ void fsh_rt_array_grow(fsh_array *a, int64_t more, int64_t size, const char *at)
   if (a->length + more <= a->capacity) return;
   // Growing at least doubles, as pushes do, so a reserve before each push stays linear; from
   // nothing it gives exactly what was asked, as Rust's does.
-  int64_t capacity = a->capacity * 2 > a->length + more ? a->capacity * 2 : a->length + more;
-  char *data = fsh_rt_alloc(capacity * size);
+  int64_t capacity = a->capacity <= INT64_MAX / 2 && a->capacity * 2 > a->length + more ? a->capacity * 2 : a->length + more;
+  char *data = fsh_rt_alloc(fsh_array_bytes(capacity, size));
   if (a->length) memcpy(data, a->data, a->length * size);
   fsh_rt_free(a->data);
   a->data = data;
@@ -2085,7 +2101,7 @@ void fsh_rt_array_shrink(fsh_array *a, int64_t size) {
 // Moves every element of from onto the end of a, then frees from's buffer, whose elements
 // now belong to a.
 void fsh_rt_array_extend(fsh_array *a, fsh_array *from, int64_t size) {
-  fsh_array_room(a, a->length + from->length, size);
+  fsh_array_room(a, from->length, size);
   if (from->length) memcpy(a->data + a->length * size, from->data, from->length * size);
   a->length += from->length;
   fsh_rt_free(from->data);
@@ -2093,14 +2109,14 @@ void fsh_rt_array_extend(fsh_array *a, fsh_array *from, int64_t size) {
 
 // Copies count bytes from from onto the end of the byte array a, growing it as pushes do.
 void fsh_rt_bytes_append(fsh_array *a, const uint8_t *from, int64_t count) {
-  fsh_array_room(a, a->length + count, 1);
+  fsh_array_room(a, count, 1);
   memcpy(a->data + a->length, from, (size_t)count);
   a->length += count;
 }
 
 // Opens count slots at index at, moving the elements from there up; the caller fills them.
 void fsh_rt_array_open(fsh_array *a, int64_t at, int64_t count, int64_t size) {
-  fsh_array_room(a, a->length + count, size);
+  fsh_array_room(a, count, size);
   memmove(a->data + (at + count) * size, a->data + at * size, (a->length - at) * size);
   a->length += count;
 }
@@ -9857,7 +9873,7 @@ static int fsh_pipe(int fds[2]) {
 
 // Reads what a pipe has into a byte array, giving 0 at its end.
 static ssize_t fsh_drain(int fd, fsh_array *into) {
-  fsh_array_room(into, into->length + 65536, 1);
+  fsh_array_room(into, 65536, 1);
   ssize_t n = read(fd, into->data + into->length, into->capacity - into->length);
   if (n > 0) into->length += n;
   return n;
