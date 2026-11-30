@@ -618,10 +618,12 @@ export function runDefaults(): RunOptions {
   return { timeout: LIMIT, jobs: availableParallelism() as usize, sim: false, seed: 1 as u64, seeds: 1, docs: true, interpret: false };
 }
 
-// Why a passing test skipped itself, from the line `skip: <why>` it printed, if it printed one.
+// Why a passing test skipped itself, from `skip: <why>` as the last line it printed; a `skip:` line
+// earlier on is a sub-case it skipped before running the rest.
 function skipReason(output: string): string | undefined {
-  const line = output.split("\n").find((l) => l.startsWith("skip: "));
-  return line === undefined ? undefined : line.slice(6);
+  const lines = output.trimEnd().split("\n");
+  const line = lines[lines.length - 1];
+  return line.startsWith("skip: ") ? line.slice(6) : undefined;
 }
 
 // A test fails when it exits with anything but 0 or runs past the limit.
