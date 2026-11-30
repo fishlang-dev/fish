@@ -376,7 +376,7 @@ class Loader {
       if (exported || !(e instanceof CompileError)) throw e;
     }
     if (made === undefined) return;
-    let overloads = jsOverloads(cx.ids, here, g.reader.statementsOf(here), made, name, g.specifier, g.index);
+    let overloads = jsOverloads(cx.ids, here, g.reader.statementsOf(here), made, name, g.specifier, g.index, given);
     // The first signature lists the others, which are declared beside it too.
     let listed: Func[] = [];
     let group: Stmt[] = [];
