@@ -262,13 +262,18 @@ export class Lexer {
 
   // A JSX attribute's string after `after`, its `=`, as JSX reads one: up to the next same quote,
   // with no escapes and across lines, given as a string token holding the text between the quotes.
-  // Undefined when the value isn't a string, with nothing past `after` scanned.
+  // Undefined when the value isn't a string, with only whitespace and comments past `after` scanned.
   /** @throws {CompileError} */
   jsxAttribute(this: Mut<this>, after: Ref<Token>): Token | undefined {
     this.resume(after);
     const src = this.src;
-    let start = this.i;
-    for (let c = src.charAt(start as i64); c === " " || c === "\t" || c === "\r" || c === "\n"; c = src.charAt(start as i64)) start++;
+    for (;;) {
+      const c = src.charAt(this.i as i64);
+      const next = src.charAt((this.i + 1) as i64);
+      if (c !== " " && c !== "\t" && c !== "\r" && c !== "\n" && !(c === "/" && (next === "/" || next === "*"))) break;
+      this.scan();
+    }
+    const start = this.i;
     const quote = src.charAt(start as i64);
     if (quote !== '"' && quote !== "'") return undefined;
     const close = src.indexOf(quote, (start + 1) as i64);

@@ -180,3 +180,12 @@ function main() {
 function main() {
   const p = <p title="abc>text</p>;
 }
+// case: jsx_attribute_after_comments
+// expect: <p a="x" b="y" c="z" d="w">t</p>
+// Comments may stand between an attribute's '=' and its value.
+function main() {
+  const w = "w";
+  const p = <p a= /* block */ "x" b= // line
+    "y" c=/* one */ /* two */'z' d= /* braces */ {w}>t</p>;
+  console.log(p.toString());
+}
