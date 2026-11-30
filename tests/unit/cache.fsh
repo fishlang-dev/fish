@@ -5,12 +5,12 @@
 // the parent made, and fails with the child's output. Each session parses std itself, so there is no
 // parsed-tree cache to test. The slower tests take two-minute limits.
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { argv } from "node:process";
 import { CompileError, formatError } from "../../src/diag.fsh";
 import { build, buildAsync, compile, engineDir, runtimeLinks, runtimeUnits } from "../../src/main.fsh";
-import { buildSession, cachedObject, cachedObjectAsync, files, mathObjectsAsync, type Unit } from "../../src/mathlib.fsh";
+import { buildSession, cachedObject, cachedObjectAsync, files, mathObjectsAsync, objectAsync, type Unit } from "../../src/mathlib.fsh";
 import { checkKey, checkPath, readCheck, readEnvelope, writeCheck, writtenEnvelope, type Envelope } from "../../src/checkcache.fsh";
 import { newSession } from "../../src/compilation.fsh";
 import { hostTarget } from "../../src/target.fsh";
@@ -159,6 +159,74 @@ test("a failed compile leaves nothing in the cache", () => {
   assert(message.includes("clang failed building broken"), `expected a clang failure, got: ${message === "" ? "an object" : message}`);
   same(JSON.stringify(listed(join(root, "failed", "objects"))), "[]", "the cache");
 }, { timeout: 120_000 });
+
+test("an object cache that can't be written fails the build once, naming it", async () => {
+  const root = scratch("fish-cache-");
+  const objects = join(root, "objects");
+  made(objects);
+  let message = "";
+  try {
+    chmodSync(objects, 0o555);
+    const unit: Unit = { name: "small", args: ["-x", "c", "-"], stdin: "int small;", inputs: [] };
+    const _object = await objectAsync(unit, join(objects, "small.o"));
+  } catch (e) {
+    message = failure(e);
+  }
+  try {
+    chmodSync(objects, 0o755);
+  } catch (_e) {}
+  removed(root);
+  assert(message.includes(`can't write the object cache at ${objects}`), `expected the cache named, got: ${message === "" ? "an object" : message}`);
+}, { timeout: 30_000 });
+
+// `dir` made once a build has had a moment to find it missing.
+async function appearing(dir: string): Promise<string> {
+  await Bun.sleep(200);
+  made(dir);
+  return "";
+}
+
+// The cache's objects directory as a link to `target`, which is missing, so making the lock fails
+// with ENOENT until `target` is there.
+function dangling(root: string, target: string): string {
+  const objects = join(root, "objects");
+  try {
+    symlinkSync(target, objects);
+  } catch (e) {
+    assert(false, `can't link ${objects}: ${e.message}`);
+  }
+  return objects;
+}
+
+test("a lock that can't be made for a passing reason is tried again until it can", async () => {
+  const root = scratch("fish-cache-");
+  const later = join(root, "later", "objects");
+  const objects = dangling(root, later);
+  const unit: Unit = { name: "small", args: ["-x", "c", "-"], stdin: "int small;", inputs: [] };
+  let message = "";
+  try {
+    const _built = await Promise.all([objectAsync(unit, join(objects, "small.o")), appearing(later)]);
+  } catch (e) {
+    message = failure(e);
+  }
+  same(message, "", "the build");
+  assert(listed(later).includes("small.o"), `the cache holds ${JSON.stringify(listed(later))}`);
+  removed(root);
+}, { timeout: 30_000 });
+
+test("a lock that keeps failing for a passing reason fails the build, naming the error", async () => {
+  const root = scratch("fish-cache-");
+  const objects = dangling(root, join(root, "never", "objects"));
+  const unit: Unit = { name: "small", args: ["-x", "c", "-"], stdin: "int small;", inputs: [] };
+  let message = "";
+  try {
+    const _object = await objectAsync(unit, join(objects, "small.o"));
+  } catch (e) {
+    message = failure(e);
+  }
+  removed(root);
+  assert(message.includes("can't make the lock") && message.includes("no such file or directory"), `expected the error named, got: ${message === "" ? "an object" : message}`);
+}, { timeout: 30_000 });
 
 test("static and shared libraries link the cached runtime, built position-independent", () => {
   const root = scratch("fish-cache-");
