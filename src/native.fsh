@@ -5882,10 +5882,27 @@ static int fsh_final_sigma(const uint32_t *cps, int64_t n, int64_t i) {
   return j >= n || !fsh_in(fsh_cased, FSH_COUNT(fsh_cased), cps[j]);
 }
 
-// JavaScript's toUpperCase (upper) or toLowerCase, code point by code point. A code point may
-// become up to three, each at most three times its bytes, so three times the length is room.
+// JavaScript's toUpperCase (upper) or toLowerCase, code point by code point. ASCII text is
+// mapped in one byte loop, or given back when no byte changes. Otherwise a code point may become
+// up to three, each at most three times its bytes, so the work is done in three times the length
+// and the result copied out at its own size.
 fsh_str *fsh_rt_str_case(fsh_str *s, int32_t upper) {
+  fsh_str *given = s;
   FSH_OPEN(s);
+  const unsigned char *p = (const unsigned char *)s->bytes;
+  unsigned char from = upper ? 'a' : 'A';
+  int changes = 0;
+  int64_t ascii = 0;
+  for (; ascii < s->length && p[ascii] < 0x80; ascii++) changes |= (unsigned char)(p[ascii] - from) < 26;
+  if (ascii == s->length) {
+    if (!changes) {
+      fsh_rt_str_retain(given);
+      return given;
+    }
+    fsh_str *out = fsh_str_new(s->length);
+    for (int64_t i = 0; i < s->length; i++) out->own[i] = (unsigned char)(p[i] - from) < 26 ? p[i] ^ 0x20 : p[i];
+    return fsh_str_done(out);
+  }
   int64_t n;
   uint32_t *cps = fsh_code_points(s, &n);
   fsh_str *out = fsh_str_new(s->length * 3);
@@ -5896,6 +5913,10 @@ fsh_str *fsh_rt_str_case(fsh_str *s, int32_t upper) {
   int64_t specials = upper ? FSH_COUNT(fsh_upper_special) : FSH_COUNT(fsh_lower_special);
   for (int64_t i = 0; i < n; i++) {
     uint32_t c = cps[i];
+    if (c < 0x80) {
+      *at++ = c - from < 26 ? c ^ 0x20 : c;
+      continue;
+    }
     if (!upper && c == 0x3A3) {
       at = fsh_put_cp(at, fsh_final_sigma(cps, n, i) ? 0x3C2 : 0x3C3);
       continue;
@@ -5918,9 +5939,10 @@ fsh_str *fsh_rt_str_case(fsh_str *s, int32_t upper) {
     }
     for (int x = 1; x < 4 && special[k][x]; x++) at = fsh_put_cp(at, special[k][x]);
   }
-  out->length = at - out->own;
+  fsh_str *exact = fsh_str_of(out->own, at - out->own);
+  fsh_rt_free(out);
   fsh_rt_free(cps);
-  return fsh_str_done(out);
+  return exact;
 }
 
 // The async runtime: tasks polled by one worker thread per core.
@@ -9345,7 +9367,12 @@ typedef struct {
   char *root;
   char *base;
   fsh_watch_entry *entries;
-  int64_t entry_count;
+  int64_t entry_count, entry_room;
+  // No entry below this index is free.
+  int64_t free_from;
+  // On Linux, each watch number's entry index plus one, or 0.
+  int64_t *by_wd;
+  int64_t wd_room;
   int64_t last;
 } fsh_watch;
 
@@ -9374,10 +9401,13 @@ static int64_t fsh_watch_put(fsh_watch *w, uint8_t *out, int64_t size, int64_t a
 
 // An entry's watch ends with its descriptor on macOS; on Linux it is a watch number, not a
 // descriptor, and ends with the inotify descriptor or the kernel's own IN_IGNORED.
-static void fsh_watch_drop(fsh_watch_entry *e) {
+static void fsh_watch_drop(fsh_watch *w, fsh_watch_entry *e) {
 #ifdef __APPLE__
   if (e->fd >= 0) close(e->fd);
+#else
+  if (e->fd >= 0 && e->fd < w->wd_room && w->by_wd[e->fd] == e - w->entries + 1) w->by_wd[e->fd] = 0;
 #endif
+  if (e - w->entries < w->free_from) w->free_from = e - w->entries;
   free(e->rel);
   for (int64_t j = 0; j < e->count; j++) free(e->names[j]);
   free(e->names);
@@ -9387,8 +9417,9 @@ static void fsh_watch_drop(fsh_watch_entry *e) {
 }
 
 static void fsh_watch_free(fsh_watch *w) {
-  for (int64_t i = 0; i < w->entry_count; i++) fsh_watch_drop(&w->entries[i]);
+  for (int64_t i = 0; i < w->entry_count; i++) fsh_watch_drop(w, &w->entries[i]);
   free(w->entries);
+  free(w->by_wd);
   if (w->queue >= 0) close(w->queue);
   close(w->wake[0]);
   close(w->wake[1]);
@@ -9402,9 +9433,13 @@ static void fsh_watch_release(fsh_watch *w) {
 }
 
 static fsh_watch_entry *fsh_watch_slot(fsh_watch *w) {
-  for (int64_t i = 0; i < w->entry_count; i++)
-    if (w->entries[i].fd < 0 && !w->entries[i].rel) return &w->entries[i];
-  w->entries = realloc(w->entries, (size_t)(w->entry_count + 1) * sizeof *w->entries);
+  for (; w->free_from < w->entry_count; w->free_from++)
+    if (w->entries[w->free_from].fd < 0 && !w->entries[w->free_from].rel) return &w->entries[w->free_from++];
+  if (w->entry_count == w->entry_room) {
+    w->entry_room = w->entry_room ? w->entry_room * 2 : 16;
+    w->entries = realloc(w->entries, (size_t)w->entry_room * sizeof *w->entries);
+  }
+  w->free_from = w->entry_count + 1;
   fsh_watch_entry *e = &w->entries[w->entry_count++];
   memset(e, 0, sizeof *e);
   e->fd = -1;
@@ -9423,8 +9458,14 @@ static void fsh_watch_add(fsh_watch *w, const char *rel, int dir);
 
 #ifdef __APPLE__
 // kqueue reports a directory's own writes, not its files', so each file is watched by a
-// descriptor of its own, and a directory's names and inodes are kept to tell which entry came,
-// went, or was replaced by a rename over it.
+// descriptor of its own, and a directory's names and inodes are kept, sorted by name, to tell
+// which entry came, went, or was replaced by a rename over it.
+typedef struct { char *name; ino_t ino; } fsh_watch_name;
+
+static int fsh_watch_name_order(const void *a, const void *b) {
+  return strcmp(((const fsh_watch_name *)a)->name, ((const fsh_watch_name *)b)->name);
+}
+
 static void fsh_watch_scan(fsh_watch *w, const char *rel, char ***names, ino_t **inos, int64_t *count) {
   char *path = fsh_watch_join(w->root, rel);
   DIR *d = opendir(path);
@@ -9433,16 +9474,29 @@ static void fsh_watch_scan(fsh_watch *w, const char *rel, char ***names, ino_t *
   *inos = NULL;
   *count = 0;
   if (!d) return;
+  fsh_watch_name *found = NULL;
+  int64_t room = 0;
   struct dirent *de;
   while ((de = readdir(d))) {
     if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
-    *names = realloc(*names, (size_t)(*count + 1) * sizeof **names);
-    *inos = realloc(*inos, (size_t)(*count + 1) * sizeof **inos);
-    (*names)[*count] = strdup(de->d_name);
-    (*inos)[*count] = de->d_ino;
+    if (*count == room) {
+      room = room ? room * 2 : 16;
+      found = realloc(found, (size_t)room * sizeof *found);
+    }
+    found[*count].name = strdup(de->d_name);
+    found[*count].ino = de->d_ino;
     (*count)++;
   }
   closedir(d);
+  if (!*count) return;
+  qsort(found, (size_t)*count, sizeof *found, fsh_watch_name_order);
+  *names = malloc((size_t)*count * sizeof **names);
+  *inos = malloc((size_t)*count * sizeof **inos);
+  for (int64_t i = 0; i < *count; i++) {
+    (*names)[i] = found[i].name;
+    (*inos)[i] = found[i].ino;
+  }
+  free(found);
 }
 
 static void fsh_watch_child(fsh_watch *w, const char *rel, const char *name) {
@@ -9481,7 +9535,7 @@ static void fsh_watch_forget(fsh_watch *w, const char *rel) {
   size_t n = strlen(rel);
   for (int64_t i = 0; i < w->entry_count; i++) {
     char *r = w->entries[i].rel;
-    if (r && (!strcmp(r, rel) || (!strncmp(r, rel, n) && r[n] == '/'))) fsh_watch_drop(&w->entries[i]);
+    if (r && (!strcmp(r, rel) || (!strncmp(r, rel, n) && r[n] == '/'))) fsh_watch_drop(w, &w->entries[i]);
   }
 }
 
@@ -9498,23 +9552,29 @@ static int64_t fsh_watch_diff(fsh_watch *w, int64_t index, uint8_t *out, int64_t
   e->names = names;
   e->inos = inos;
   e->count = count;
-  for (int64_t i = 0; i < old_count; i++) {
-    int64_t j = 0;
-    while (j < count && strcmp(names[j], old[i])) j++;
-    if (j < count && inos[j] == old_inos[i]) continue;
-    char *child = fsh_watch_join(rel, old[i]);
-    at = fsh_watch_put(w, out, size, at, 'r', child);
-    fsh_watch_forget(w, child);
-    free(child);
-  }
-  for (int64_t j = 0; j < count; j++) {
-    int64_t i = 0;
-    while (i < old_count && strcmp(names[j], old[i])) i++;
-    if (i < old_count && inos[j] == old_inos[i]) continue;
-    char *child = fsh_watch_join(rel, names[j]);
-    if (i == old_count) at = fsh_watch_put(w, out, size, at, 'r', child);
-    free(child);
-    fsh_watch_child(w, rel, names[j]);
+  // Both snapshots are sorted by name, so one walk pairs each name with its match. What went
+  // is told first and what came after, each walk in name order.
+  for (int pass = 0; pass < 2; pass++) {
+    for (int64_t i = 0, j = 0; i < old_count || j < count;) {
+      int order = i == old_count ? 1 : j == count ? -1 : strcmp(old[i], names[j]);
+      int same = order == 0 && inos[j] == old_inos[i];
+      if (!same && pass == 0 && order <= 0) {
+        char *child = fsh_watch_join(rel, old[i]);
+        at = fsh_watch_put(w, out, size, at, 'r', child);
+        fsh_watch_forget(w, child);
+        free(child);
+      }
+      if (!same && pass == 1 && order >= 0) {
+        if (order > 0) {
+          char *child = fsh_watch_join(rel, names[j]);
+          at = fsh_watch_put(w, out, size, at, 'r', child);
+          free(child);
+        }
+        fsh_watch_child(w, rel, names[j]);
+      }
+      if (order <= 0) i++;
+      if (order >= 0) j++;
+    }
   }
   for (int64_t i = 0; i < old_count; i++) free(old[i]);
   free(old);
@@ -9571,6 +9631,15 @@ static void fsh_watch_add(fsh_watch *w, const char *rel, int dir) {
   e->fd = wd;
   e->rel = strdup(rel);
   e->dir = dir;
+  if (wd >= w->wd_room) {
+    int64_t room = w->wd_room ? w->wd_room : 16;
+    while (room <= wd) room *= 2;
+    w->by_wd = realloc(w->by_wd, (size_t)room * sizeof *w->by_wd);
+    memset(w->by_wd + w->wd_room, 0, (size_t)(room - w->wd_room) * sizeof *w->by_wd);
+    w->wd_room = room;
+  }
+  // A path whose inode is already watched gets its watch number again; the later entry wins.
+  w->by_wd[wd] = e - w->entries + 1;
   if (!dir || !w->recursive) {
     free(path);
     return;
@@ -9612,12 +9681,11 @@ static int64_t fsh_watch_take(fsh_watch *w, uint8_t *out, int64_t size, int64_t 
   for (char *p = buffer; p < buffer + got;) {
     struct inotify_event *ev = (struct inotify_event *)p;
     p += sizeof *ev + ev->len;
-    fsh_watch_entry *e = NULL;
-    for (int64_t i = 0; i < w->entry_count; i++)
-      if (w->entries[i].rel && w->entries[i].fd == ev->wd) e = &w->entries[i];
-    if (!e) continue;
+    int64_t index = ev->wd >= 0 && ev->wd < w->wd_room ? w->by_wd[ev->wd] - 1 : -1;
+    if (index < 0) continue;
+    fsh_watch_entry *e = &w->entries[index];
     if (ev->mask & IN_IGNORED) {
-      fsh_watch_drop(e);
+      fsh_watch_drop(w, e);
       continue;
     }
     char kind = ev->mask & (IN_MODIFY | IN_ATTRIB) ? 'c' : 'r';
@@ -13022,6 +13090,7 @@ typedef struct {
   int64_t n;
   int unicode;
   int32_t slots;
+  struct fsh_rx_scratch *scratch;
 } fsh_rx;
 
 static int fsh_rx_line(uint32_t c) { return c == '\n' || c == '\r' || c == 0x2028 || c == 0x2029; }
@@ -13164,28 +13233,55 @@ static void fsh_rx_add(fsh_rx *r, fsh_rx_list *l, int64_t *marks, int32_t start,
   }
 }
 
-// From the index from, or only at it when anchored, as a sticky regex is.
-static int fsh_rx_pike(fsh_rx *r, int64_t from, int anchored, int64_t *out) {
+// The Pike VM's buffers, made at a string's first search and kept for the searches after it.
+// Marks are stamped by list, and stamps keep counting across searches, so none is cleared.
+typedef struct fsh_rx_scratch {
+  fsh_rx_work *work;
+  int64_t *marks;
+  int64_t stamp;
+  int32_t *pcs[2];
+  int64_t *slots[2];
+  int64_t *start;
+} fsh_rx_scratch;
+
+static fsh_rx_scratch *fsh_rx_scratch_of(fsh_rx *r) {
+  if (r->scratch) return r->scratch;
   // Each instruction is at most one thread in a list, and is followed at most once per list,
   // so the work stack holds at most what every instruction pushes.
-  int32_t size = r->code[3];
+  int32_t size = r->code[3], count = 0;
   int64_t room = 1;
   for (int32_t pc = RX_HEADER; pc < size; pc += fsh_rx_size(r->code + pc)) {
     const int32_t *op = r->code + pc;
     room += op[0] == RX_RESET ? (op[2] - op[1]) * 2 + 1 : 2;
+    count++;
   }
-  fsh_rx_work *work = fsh_rt_alloc(room * sizeof(fsh_rx_work));
-  int64_t *marks = fsh_rt_alloc(size * sizeof(int64_t));
-  for (int32_t k = 0; k < size; k++) marks[k] = -1;
+  fsh_rx_scratch *sc = fsh_rt_alloc(sizeof(fsh_rx_scratch));
+  sc->work = fsh_rt_alloc(room * sizeof(fsh_rx_work));
+  sc->marks = fsh_rt_alloc(size * sizeof(int64_t));
+  for (int32_t k = 0; k < size; k++) sc->marks[k] = -1;
+  sc->stamp = 0;
+  for (int k = 0; k < 2; k++) {
+    sc->pcs[k] = fsh_rt_alloc(count * sizeof(int32_t));
+    sc->slots[k] = fsh_rt_alloc((int64_t)count * r->slots * sizeof(int64_t));
+  }
+  sc->start = fsh_rt_alloc(r->slots * sizeof(int64_t));
+  r->scratch = sc;
+  return sc;
+}
+
+// From the index from, or only at it when anchored, as a sticky regex is.
+static int fsh_rx_pike(fsh_rx *r, int64_t from, int anchored, int64_t *out) {
+  fsh_rx_scratch *sc = fsh_rx_scratch_of(r);
+  fsh_rx_work *work = sc->work;
+  int64_t *marks = sc->marks, *start = sc->start;
   fsh_rx_list lists[2];
   for (int k = 0; k < 2; k++) {
     lists[k].count = 0;
-    lists[k].pcs = fsh_rt_alloc(size * sizeof(int32_t));
-    lists[k].slots = fsh_rt_alloc((int64_t)size * r->slots * sizeof(int64_t));
+    lists[k].pcs = sc->pcs[k];
+    lists[k].slots = sc->slots[k];
   }
-  int64_t *start = fsh_rt_alloc(r->slots * sizeof(int64_t));
   int sticky = anchored, matched = 0;
-  int64_t stamp = 0;
+  int64_t stamp = sc->stamp;
   fsh_rx_list *now = &lists[0], *next = &lists[1];
   now->stamp = stamp++;
   for (int64_t pos = from;;) {
@@ -13215,13 +13311,7 @@ static int fsh_rx_pike(fsh_rx *r, int64_t from, int anchored, int64_t *out) {
     if (pos >= r->n) break;
     pos += width;
   }
-  for (int k = 0; k < 2; k++) {
-    fsh_rt_free(lists[k].pcs);
-    fsh_rt_free(lists[k].slots);
-  }
-  fsh_rt_free(start);
-  fsh_rt_free(marks);
-  fsh_rt_free(work);
+  sc->stamp = stamp;
   return matched;
 }
 
@@ -13436,6 +13526,22 @@ static void fsh_rx_open(fsh_rx *r, const int32_t *code, fsh_str *s) {
   r->unicode = code[2] & 1;
   r->slots = code[0] * 2 + code[1];
   r->in = fsh_rx_units(s, &r->n);
+  r->scratch = NULL;
+}
+
+static void fsh_rx_close(fsh_rx *r) {
+  fsh_rx_scratch *sc = r->scratch;
+  if (sc) {
+    for (int k = 0; k < 2; k++) {
+      fsh_rt_free(sc->pcs[k]);
+      fsh_rt_free(sc->slots[k]);
+    }
+    fsh_rt_free(sc->start);
+    fsh_rt_free(sc->marks);
+    fsh_rt_free(sc->work);
+    fsh_rt_free(sc);
+  }
+  fsh_rt_free((void *)r->in);
 }
 
 static int fsh_rx_find(fsh_rx *r, int64_t from, int anchored, int64_t *out) {
@@ -13448,7 +13554,7 @@ int fsh_rt_regex_match(const int32_t *code, fsh_str *s, int64_t *out) {
   fsh_rx r;
   fsh_rx_open(&r, code, s);
   int matched = fsh_rx_find(&r, 0, code[2] & 2, out);
-  fsh_rt_free((void *)r.in);
+  fsh_rx_close(&r);
   return matched;
 }
 
@@ -13609,7 +13715,7 @@ fsh_str *fsh_rt_regex_finish(fsh_rx_iter *it) {
   fsh_str *made = fsh_str_of(it->built ? it->built : "", it->length);
   fsh_rt_free(it->built);
   fsh_rt_free(it->out);
-  fsh_rt_free((void *)it->r.in);
+  fsh_rx_close(&it->r);
   fsh_rt_free(it);
   return made;
 }
@@ -13617,7 +13723,7 @@ fsh_str *fsh_rt_regex_finish(fsh_rx_iter *it) {
 void fsh_rt_regex_close(fsh_rx_iter *it) {
   fsh_rt_free(it->built);
   fsh_rt_free(it->out);
-  fsh_rt_free((void *)it->r.in);
+  fsh_rx_close(&it->r);
   fsh_rt_free(it);
 }
 
@@ -13651,7 +13757,8 @@ static void fsh_rx_list_push(fsh_array *out, fsh_str *part, int32_t tagged, int3
 
 // s.split(re, limit), as RegExp.prototype[Symbol.split] does it: the regex tried at each
 // position in turn, the text between matches and every group's capture put in order. A
-// capture that took no part is null in a tagged array.
+// capture that took no part is null in a tagged array. One search forward from q finds the
+// first position where a sticky match would succeed, so it stands for trying each in turn.
 void fsh_rt_regex_split(fsh_array *out, const int32_t *code, fsh_str *s, int64_t limit, int32_t tagged, int32_t null_tag, int32_t string_tag) {
   out->data = NULL;
   out->length = out->capacity = 0;
@@ -13666,10 +13773,8 @@ void fsh_rt_regex_split(fsh_array *out, const int32_t *code, fsh_str *s, int64_t
   }
   int64_t p = 0, q = 0;
   while (q < r.n) {
-    if (!fsh_rx_find(&r, q, 1, slots)) {
-      q = fsh_rx_advance(&r, q);
-      continue;
-    }
+    if (!fsh_rx_find(&r, q, 0, slots) || slots[0] >= r.n) break;
+    q = slots[0];
     int64_t e = slots[1] < r.n ? slots[1] : r.n;
     if (e == p) {
       q = fsh_rx_advance(&r, q);
@@ -13686,7 +13791,7 @@ void fsh_rt_regex_split(fsh_array *out, const int32_t *code, fsh_str *s, int64_t
   fsh_rx_list_push(out, fsh_rt_str_slice(s, p, r.n, 1), tagged, null_tag, string_tag);
 done:
   fsh_rt_free(slots);
-  fsh_rt_free((void *)r.in);
+  fsh_rx_close(&r);
 }
 
 // s.match(re) with 'g': every match's text, or no array when there is none.
