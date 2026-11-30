@@ -112,3 +112,26 @@ function f(a: i64, b = 1): i64 { return a + b; } function main() { console.log(f
 // case: default_wrong_type
 // error: a default of type '"x"' is not assignable to parameter of type 'i64'
 function f(b: i64 = "x"): i64 { return b; } function main() { f(); }
+// case: default_void_arrows
+// expect: 1
+// expect: 2
+// expect: 3
+// expect: 5
+// expect: 7
+// expect: 2
+// Expression-body arrows giving nothing, with a default or a destructured parameter, alone and
+// as callbacks.
+function g(a: i64): void { console.log(a); }
+function call(cb: (x?: i64) => void) { cb(5); }
+function callObj(cb: (o: { a: i64 }) => void) { cb({ a: 7 }); }
+function main() {
+  const f = (x = 1) => console.log(x);
+  f();
+  f(2);
+  const h = ({ a }: { a: i64 }) => g(a);
+  h({ a: 3 });
+  call((x = 4) => console.log(x));
+  callObj(({ a }) => g(a));
+  const k = (x = 1) => x + 1;
+  console.log(k());
+}

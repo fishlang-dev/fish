@@ -406,6 +406,9 @@ export type Tables = {
   // The statements binding defaults and destructured parameters, which come before a derived
   // constructor's `super(...)`.
   prologues: NodeSet<Stmt>;
+  // The expression body of an arrow those statements came before, returned at the end of the
+  // body made for it, so it may still be a call giving nothing.
+  arrowValues: NodeSet<Expr>;
 
   // Type nodes the checker makes for a type it already knows, as a rewritten call's type arguments.
   // Made while checking a generic body's definition, they name its placeholders, which each
@@ -557,6 +560,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     declaredTypes: new NodeMap<Param, Type>(),
     renamed: new NodeMap<Param, string>(),
     prologues: new NodeSet<Stmt>(),
+    arrowValues: new NodeSet<Expr>(),
     presetTypes: new NodeMap<TypeNode, Type>(),
     parsedQuotes: new NodeMap<Expr, Quote>(),
     hygienes: [],
