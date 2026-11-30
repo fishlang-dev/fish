@@ -250,9 +250,18 @@ function bundled(ir: string[], loaded: Ref<Loaded>): string[] {
   used.sort((a, b) => (a as i64) - (b as i64));
   if (used.length === 0) return ir;
   const bytes = new TextEncoder().encode(bundle(loaded.packages, used));
-  let text = "";
+  // Escaped into bytes and decoded once: a string grown a character at a time is copied each time.
+  let escaped: u8[] = [];
   const hex = "0123456789ABCDEF";
-  for (const c of bytes) text += c >= 0x20 && c < 0x7f && c !== 0x22 && c !== 0x5c ? String.fromCharCode(c as u16) : `\\${hex.charAt((c >> 4) as i64)}${hex.charAt((c & 15) as i64)}`;
+  for (const c of bytes) {
+    if (c >= 0x20 && c < 0x7f && c !== 0x22 && c !== 0x5c) escaped.push(c);
+    else {
+      escaped.push(0x5c);
+      escaped.push(hex.charCodeAt((c >> 4) as usize) as u8);
+      escaped.push(hex.charCodeAt((c & 15) as usize) as u8);
+    }
+  }
+  const text = new TextDecoder().decode(escaped);
   let out = ir;
   out.push(`@fsh.js.bundle = private unnamed_addr constant [${bytes.length + 1} x i8] c"${text}\\00"`);
   out.push("");
