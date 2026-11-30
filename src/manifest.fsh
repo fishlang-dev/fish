@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFi
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { CompileError } from "./diag.fsh";
 import type { Reads } from "./reads.fsh";
-import { parseRange } from "./semver.fsh";
+import { parseRange, parseVersion } from "./semver.fsh";
 import { validCrate } from "./rust.fsh";
 import { inherited } from "./workspace.fsh";
 
@@ -180,7 +180,11 @@ class TomlReader {
     const word = found === null ? "" : found[0]!;
     this.at += word.length;
     if (word === "true" || word === "false") return { value: word === "true", start, end: this.at };
-    if (/^[+-]?(0|[1-9]\d*)$/.test(word)) return { value: parseInt(word)!, start, end: this.at };
+    if (/^[+-]?(0|[1-9]\d*)$/.test(word)) {
+      const n = parseInt(word);
+      if (n === undefined) throw new CompileError("E0904", "this integer doesn't fit in 64 bits, as TOML requires", start, this.at);
+      return { value: n!, start, end: this.at };
+    }
     if (word === "") throw new CompileError("E0904", "expected a value after '='", start, start + 1);
     throw unread(start, "this value");
   }
@@ -302,6 +306,7 @@ export function readManifest(src: string, dir: string): Manifest {
   if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?$/.test(version.value)) {
     throw new CompileError("E0905", "a version is MAJOR.MINOR.PATCH, as in \"0.1.0\", with an optional pre-release such as \"1.0.0-beta.1\"", version.start, version.end);
   }
+  if (parseVersion(version.value) === undefined) throw new CompileError("E0905", "a version's major, minor and patch are each at most 9007199254740991, as npm reads them", version.start, version.end);
   const entry = packageFile(pkg, "entry", "src/main.fsh");
   const lib = packageFile(pkg, "lib", "src/lib.fsh");
   const edition = textIn(pkg.keys, "edition", true);

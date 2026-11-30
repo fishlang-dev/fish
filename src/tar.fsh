@@ -42,8 +42,8 @@ export function untar(bytes: Uint8Array, limit: usize): TarFile[] {
     const name = nextPath ?? (prefix !== "" ? `${prefix}/${field(bytes, at, 100)}` : field(bytes, at, 100));
     nextPath = undefined;
     nextSize = undefined;
+    if (size > bytes.length - (at + 512)) throw new Error("its archive ends partway through a file");
     const data = bytes.subarray(at + 512, at + 512 + size);
-    if (data.length !== size || !Number.isSafeInteger(size)) throw new Error("its archive ends partway through a file");
     at += 512 + blocked(size);
     if (type === "x") {
       const pax = paxRecords(data);
@@ -81,16 +81,20 @@ function paxRecords(records: Ref<Uint8Array>): { path?: string; size?: usize } {
     if (space < 0) throw new Error(unreadable);
     const digits = new TextDecoder().decode(records.subarray(at, space as usize));
     if (!/^\d+$/.test(digits)) throw new Error(unreadable);
-    const length = parseFloat(digits)! as usize;
-    if (!Number.isSafeInteger(length) || length <= (space as usize) - at || at + length > records.length) throw new Error(unreadable);
+    const written = parseFloat(digits)!;
+    if (!Number.isSafeInteger(written)) throw new Error(unreadable);
+    const length = written as usize;
+    if (length <= (space as usize) - at || length > records.length - at) throw new Error(unreadable);
     const record = new TextDecoder().decode(records.subarray((space as usize) + 1, at + length - 1));
     const equals = record.indexOf("=");
+    if (equals < 0) throw new Error(unreadable);
     const key = record.slice(0, equals);
     const value = record.slice(equals + 1);
     if (key === "path") found.path = value;
     if (key === "size") {
-      if (!/^\d+$/.test(value)) throw new Error(unreadable);
-      found.size = parseFloat(value)! as usize;
+      const size = parseFloat(value);
+      if (!/^\d+$/.test(value) || !Number.isSafeInteger(size!)) throw new Error(unreadable);
+      found.size = size! as usize;
     }
     at += length;
   }

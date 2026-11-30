@@ -189,6 +189,20 @@ test("truncated and malformed archives are refused", () => {
   same(listed(unpacked(tar([]))), "", "an empty archive");
 });
 
+// A pax header of one record, `text` with its two-digit length, before an entry named `b`.
+function paxHeader(text: string): Uint8Array {
+  return retyped(tar([file("a", `${text.length + 4} ${text}\n`), file("b", "")]), 0, "x");
+}
+
+test("pax sizes and lengths too large for the archive are refused, not wrapped", () => {
+  refusedWith(paxHeader("size=9007199254740991"), "ends partway through a file", "a size of 2^53 - 1");
+  for (const big of ["9007199254740992", "9223372036854775807", "9223372036854775808", "18446744073709551616"]) {
+    refusedWith(paxHeader(`size=${big}`), "pax header it can't read", `a size of ${big}`);
+    refusedWith(retyped(tar([file("a", `${big} path=x\n`), file("b", "")]), 0, "x"), "pax header it can't read", `a length of ${big}`);
+  }
+  refusedWith(retyped(tar([file("a", "7 path\n"), file("b", "")]), 0, "x"), "pax header it can't read", "a record with no '='");
+});
+
 test("the size limit and the entry limit hold exactly at their bounds", () => {
   const five = tar([file("a", "12"), file("b", "345")]);
   same(refusal(five.slice(), 5), "", "files summing to the limit");
