@@ -246,8 +246,8 @@ function items(checked: Ref<Checked>, members: Ref<Member[]>): string {
 // The members offered after the `.` before `offset` in `text`, the document at `path`. Code being
 // typed doesn't parse with `x.` in it, so the document is checked with the `.` and what follows it
 // up to the cursor left out, and the expression ending where the `.` was gives the type. `last`
-// holds the last completion's check and index, reused while the files it read with are the same,
-// as they are while the member's name is typed.
+// holds the last completion's check and index, reused while the open files and every file it read
+// are the same, as they are while the member's name is typed.
 /** @throws {Error | IoError} */
 export function complete(session: Session, path: string, text: string, offset: usize, open: Map<string, string>, last: Mut<Completed[]>): string {
   const none = '{"isIncomplete":false,"items":[]}';
@@ -259,7 +259,7 @@ export function complete(session: Session, path: string, text: string, offset: u
   const stripped = text.slice(0, objectEnd as i64) + text.slice(offset as i64);
   let files = open;
   files.set(path, stripped);
-  if (last.length === 0 || last[0]!.path !== path || !sameFiles(last[0]!.files, files)) {
+  if (last.length === 0 || last[0]!.path !== path || !sameFiles(last[0]!.files, files) || !unchanged(last[0]!.kept.contents, files)) {
     while (last.length > 0) last.pop();
     let looked: string[] = [];
     try {
@@ -359,6 +359,10 @@ const CAPABILITIES = {
   completionProvider: { triggerCharacters: ["."] }, documentFormattingProvider: true, codeLensProvider: { resolveProvider: false },
 };
 
+// What a document's last clean check read: its own text and every file's, by path, so a pass over
+// the open documents leaves one alone while they read the same, whether or not its check is held.
+type Settled = { text: string; contents: Map<string, string | undefined> };
+
 // A document checked cleanly: which one, the text it was checked with, the check itself, which the
 // next check of the same document starts from, and the index hover, definition and references read
 // from it, made when one first asks, in an array since it is made after the check is held.
@@ -375,6 +379,7 @@ class Server {
   shutdown: boolean;
   documents: Map<string, string>;
   held: Held[];
+  settled: Map<string, Settled>;
   completed: Completed[];
   changed: boolean;
 
@@ -382,6 +387,7 @@ class Server {
     this.shutdown = false;
     this.documents = new Map<string, string>();
     this.held = [];
+    this.settled = new Map<string, Settled>();
     this.completed = [];
     this.changed = false;
   }
@@ -411,9 +417,11 @@ class Server {
 
   // Checks the open document at `uri` and publishes what it found. Each check compiles within a
   // session of its own, since a check uses up the one it is given, and starts from the last check
-  // of this document when there is one. A document whose text and every file its check read are as
-  // they were is not checked again, since its diagnostics are already published.
-  check(this: Mut<this>, uri: string) {
+  // of this document when there is one. When `settling`, a document whose text and every file its
+  // last clean check read are as they were is not checked again, since its diagnostics are already
+  // published; that holds whether or not its check is still held, so dropping one never makes a
+  // pass over the open documents check it from scratch.
+  check(this: Mut<this>, uri: string, settling: boolean) {
     const text = this.documents.get(uri);
     if (text === undefined || !uri.startsWith("file:")) return;
     const now = text!;
@@ -421,12 +429,14 @@ class Server {
       // An open file's unsaved text, and any other's on disk.
       let open = new Map<string, string>();
       for (const [u, t] of this.documents) if (u.startsWith("file:")) open.set(resolve(fileURLToPath(u)), t);
-      const at = this.heldAt(uri);
-      if (at >= 0 && this.held[at as usize]!.text === now && unchanged(this.held[at as usize]!.kept.contents, open)) return;
+      const last = this.settled.get(uri);
+      if (settling && last !== undefined && last!.text === now && unchanged(last!.contents, open)) return;
+      this.settled.delete(uri);
       let kept = this.taken(uri);
       const found = diagnose(cachedSession(), fileURLToPath(uri), now, open, kept);
       notify("textDocument/publishDiagnostics", JSON.stringify({ uri, diagnostics: found.diagnostics }));
       if (found.kept !== undefined) {
+        this.settled.set(uri, { text: now, contents: found.kept!.contents.clone() });
         this.held.push({ uri, text: now, kept: found.kept!, index: [] });
         if (this.held.length > HELD) this.held.shift();
       }
@@ -440,7 +450,7 @@ class Server {
     if (!this.changed) return;
     this.changed = false;
     const uris = [...this.documents.keys()];
-    for (const uri of uris) this.check(uri);
+    for (const uri of uris) this.check(uri, true);
   }
 
   /** @throws {Error} */
@@ -459,6 +469,7 @@ class Server {
     else if (method === "textDocument/didClose") {
       this.documents.delete(uri);
       const _dropped = this.taken(uri);
+      this.settled.delete(uri);
       const none: Diagnostic[] = [];
       notify("textDocument/publishDiagnostics", JSON.stringify({ uri, diagnostics: none }));
       // Its importers now read it from disk.
@@ -469,7 +480,7 @@ class Server {
   // Whether the held check is of the document at `uri` as it reads now, checking it first when it
   // isn't, so a request made before the change was checked doesn't wait for the next edit.
   current(this: Mut<this>, uri: string): boolean {
-    if (!this.fresh(uri)) this.check(uri);
+    if (!this.fresh(uri)) this.check(uri, false);
     return this.fresh(uri);
   }
 

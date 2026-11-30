@@ -885,9 +885,9 @@ function spares(count: usize): string {
   return out;
 }
 
-test("each of several open documents keeps its own check, answering hover after edits to the others", () => {
+test("each of several open documents, more than the server holds checks of, answers hover after edits to the others", () => {
   const dir = scratch("fishc-lsp-");
-  const names = ["one", "two", "three"];
+  const names = ["one", "two", "three", "four", "five", "six"];
   let driver = "let s = await started(fishc, dir, 0);\n";
   for (const n of names) {
     const src = `function ${n}(v: i64): i64 {\n  return v + 1;\n}\nfunction main() {\n  const ${n}Total = ${n}(1);\n  print(${n}Total);\n}\n`;
@@ -910,3 +910,29 @@ test("each of several open documents keeps its own check, answering hover after 
   exited(r, 0);
   removed(dir);
 }, { timeout: 120_000 });
+
+test("a completion is checked again once a file it imports changes on disk", () => {
+  const dir = scratch("fishc-lsp-");
+  const lib = "export class Point {\n  x: i64;\n  constructor(x: i64) {\n    this.x = x;\n  }\n}\n";
+  const grown = lib.replace("  x: i64;\n", "  x: i64;\n  z: i64 = 0;\n");
+  const src = 'import { Point } from "./lib.fsh";\nfunction main() {\n  const p = new Point(3);\n  print(p.);\n}\n';
+  file(dir, "lib.fsh", lib);
+  file(dir, "main.fsh", src);
+  const r = run(dir, `const uri = uriOf(join(dir, "main.fsh"));
+let s = await started(fishc, dir, 0);
+await opened(s, uri, ${JSON.stringify(src)});
+const first = await asked(s, "textDocument/completion", uri, ${JSON.stringify(spot(src, "p.)", 2))});
+facts.set("before", canon(first));
+const disk = await open(join(dir, "lib.fsh"), "w");
+await disk.write(new TextEncoder().encode(${JSON.stringify(grown)}));
+await disk.close();
+await s.notify("textDocument/didSave", "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "}}");
+const after = await asked(s, "textDocument/completion", uri, ${JSON.stringify(spot(src, "p.)", 2))});
+facts.set("after", canon(after));
+const code = await finish(s);
+facts.set("exit", code);`);
+  same(fact(r, "before"), `{"isIncomplete":false,"items":[{"detail":"i64","kind":5,"label":"x"}]}`, "the members before");
+  same(fact(r, "after"), `{"isIncomplete":false,"items":[{"detail":"i64","kind":5,"label":"x"},{"detail":"i64","kind":5,"label":"z"}]}`, "the members once lib.fsh changed on disk");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 60_000 });
