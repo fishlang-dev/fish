@@ -47,6 +47,9 @@ const ROUTE_METHODS = ["get", "post", "put", "patch", "delete", "all"];
 type RouteHandler = { params: usize; body?: TypeNode; reads?: Type; answer?: TypeNode; gives?: Type; awaits: boolean; throws: boolean };
 // Stands in for an argument's mismatch message until an error needs the real one.
 const ARGUMENT_MISMATCH = "\u0000argument mismatch\u0000";
+// What `coerceAs` passes for the message it makes only when the value doesn't fit: this, then the
+// renames `coerceNow` made of the message's start, each "\u0001<from>\u0002<to>", then "\u0000".
+const MISMATCH = "\u0000mismatch";
 
 // `String.raw`'s text: the parts as written, each value between two, as a template; a literal
 // value is folded into the text, so a template of literals is a constant.
@@ -538,11 +541,11 @@ export class ExpressionsState {
   // The pairs `passesJs` is comparing, by their ids, which a type referring to itself meets again.
   passing = new Set<string>();
   // Arrows checked to own what they capture, being stored.
-  owning = new NodeSet<Expr>();
+  owning = new Set<usize>();
   // Array literals written where a tuple is expected, which are that tuple, and those passed where
   // a generic function takes a tuple, which are a tuple of their own elements' types.
   tuples = new NodeMap<Expr, ObjectType>();
-  shaped = new NodeSet<Expr>();
+  shaped = new Set<usize>();
   // Those passed where the tuple has optional or rest elements take its shape, by its type node.
   shapedBy = new NodeMap<Expr, Extract<TypeNode, { kind: "tuple" }>>();
   fixedLiterals = new NodeMap<Expr, FixedType>();
@@ -553,18 +556,18 @@ export class ExpressionsState {
   // The assignment an expression statement is, whose value nothing uses.
   statementAssign: usize | undefined = undefined;
   // Objects of index expressions already checked, which their next read takes as checked.
-  once = new NodeSet<Expr>();
+  once = new Set<usize>();
   // A typed array's `subarray` calls, each by the place it copies, which a write can't reach.
   subarrays = new NodeMap<Expr, string>();
   // Variables read as declared, whatever a check or assignment narrowed them to.
-  asDeclared = new NodeSet<Expr>();
+  asDeclared = new Set<usize>();
   // Names used as the object of a field read, an index or a method call.
-  objects = new NodeSet<Expr>();
+  objects = new Set<usize>();
   oversized: Extract<Expr, { kind: "int" }>[] = [];
   // How many \`unsafe\` blocks enclose the code being checked.
   unsafeDepth: usize;
   // Literals found to fit the type they were given, `-9223372036854775808` among them.
-  fitted = new NodeSet<Expr>();
+  fitted = new Set<usize>();
   // Powers of literals whose exponent no u32 holds, unless they became floats.
   powers: [Expr, Expr][] = [];
 
@@ -708,7 +711,7 @@ export class Expressions<C extends Context> implements Union<C> {
       if (isInteger(this.ctx.held().types.get(power)!)) throw new CompileError("E0110", "the exponent of '**' on an integer is a 'u32', which can't hold this; write the power as a float, like '2.0 ** -1'", exponent.start, exponent.end);
     }
     for (const e of [...this.ctx.exprsState.oversized]) {
-      if (this.ctx.held().types.get(e) === "i64" && !this.ctx.exprsState.fitted.has(e)) throw new CompileError("E0110", "integer literal does not fit in i64", e.start, e.end);
+      if (this.ctx.held().types.get(e) === "i64" && !this.ctx.exprsState.fitted.has(e.id)) throw new CompileError("E0110", "integer literal does not fit in i64", e.start, e.end);
     }
   }
 
@@ -802,7 +805,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (value < min || value > max) {
       throw new CompileError("E0110", `'${negated ? "-" : ""}${e.value}' doesn't fit in '${this.ctx.typing().show(to)}', which holds ${min} to ${max}`, e.start, e.end);
     }
-    this.ctx.exprsState.fitted.add(cloneExpr(e));
+    this.ctx.exprsState.fitted.add(e.id);
   }
 
   // What a closure or a generic enum's member is expected to be, from where it goes, since
@@ -863,7 +866,7 @@ export class Expressions<C extends Context> implements Union<C> {
   private expectMade(this: Mut<this>, e: Ref<Expr>, given: Type): void {
     let t = given;
     const r = this.recOf(t);
-    if (e.kind === "arrow" && r?.kind === "function") this.ctx.exprsState.expecting.set(cloneExpr(e), t as FunctionType);
+    if (e.kind === "arrow" && r?.kind === "function") this.ctx.exprsState.expecting.setId(e.id, t as FunctionType);
     // An object literal meeting a JS shape, or an Option of one, takes the types of its fields.
     if (e.kind === "object") {
       let shapes: (InterfaceType | ObjectType)[] = [];
@@ -886,7 +889,7 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     // A `new Promise`, `Promise.resolve` or `Promise.reject` meeting a `Promise<T>`, or awaited
     // where a T is wanted, takes its T from there.
-    if (makesPromise(e) && this.promiseMet(t) !== undefined) this.ctx.exprsState.wanted.set(cloneExpr(e), t);
+    if (makesPromise(e) && this.promiseMet(t) !== undefined) this.ctx.exprsState.wanted.setId(e.id, t);
     if (e.kind === "unary" && e.op === "await" && makesPromise(e.operand)) this.ctx.exprsState.awaitedAs.set(cloneExpr(e.operand), t);
     // An arrow for a union holding one callable, like an optional callback, is stored as that
     // callable.
@@ -897,14 +900,14 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     // A value written where a Dyn is wanted, as an object literal's field, is boxed into it there.
     const box = this.boxedIn(t);
-    if (e.kind !== "arrow" && box !== undefined) this.ctx.exprsState.wanted.set(cloneExpr(e), box);
+    if (e.kind !== "arrow" && box !== undefined) this.ctx.exprsState.wanted.setId(e.id, box);
     // An arrow written where a callable is stored captures by move: the callable owns it all.
     const stored = this.recOf(t);
     if (e.kind === "arrow" && stored?.kind === "dyn" && this.ctx.typing().callableOf.has(stored.of)) {
       const arg826_1 = this.ctx.typing().callableOf.get(stored.of)!;
-      this.ctx.exprsState.expecting.set(cloneExpr(e), arg826_1);
-      this.ctx.exprsState.owning.add(cloneExpr(e));
-      this.ctx.exprsState.wanted.set(cloneExpr(e), t);
+      this.ctx.exprsState.expecting.setId(e.id, arg826_1);
+      this.ctx.exprsState.owning.add(e.id);
+      this.ctx.exprsState.wanted.setId(e.id, t);
     }
     // An array literal where a union is expected is expected to be its one array, tuple or fixed
     // array member of a length the literal could have.
@@ -918,7 +921,7 @@ export class Expressions<C extends Context> implements Union<C> {
     // properties their fields'.
     if (e.kind === "array" && this.isArray(t)) {
       const element = this.ctx.typing().rec(t as ArrayType).element;
-      this.ctx.exprsState.wanted.set(cloneExpr(e), element);
+      this.ctx.exprsState.wanted.setId(e.id, element);
       for (const x of e.elements) {
         if (x === undefined) continue;
         if (x.kind === "spread") this.expect(x.value, t);
@@ -938,7 +941,7 @@ export class Expressions<C extends Context> implements Union<C> {
       const element = this.ctx.typing().rec(t as FixedType).element;
       for (const x of e.elements) if (x !== undefined) this.expect(x, element);
     }
-    if (e.kind === "call" && this.isFixed(t)) this.ctx.exprsState.wanted.set(cloneExpr(e), t);
+    if (e.kind === "call" && this.isFixed(t)) this.ctx.exprsState.wanted.setId(e.id, t);
     // A literal where a tuple is expected is that tuple, each element expected to be its own; an
     // Option or union holding one tuple expects that tuple.
     const tupled = e.kind === "array" || this.ctx.view().tupleLiterals.has(e);
@@ -974,8 +977,8 @@ export class Expressions<C extends Context> implements Union<C> {
       }
     }
     const held = this.kindOf(t);
-    if (e.kind === "new" && (held === "interior" || held === "block" || held === "map" || held === "shared")) this.ctx.exprsState.wanted.set(cloneExpr(e), t);
-    if (e.kind === "call" && e.callee.kind === "ident" && e.callee.name === "shared" && held === "shared") this.ctx.exprsState.wanted.set(cloneExpr(e), t);
+    if (e.kind === "new" && (held === "interior" || held === "block" || held === "map" || held === "shared")) this.ctx.exprsState.wanted.setId(e.id, t);
+    if (e.kind === "call" && e.callee.kind === "ident" && e.callee.name === "shared" && held === "shared") this.ctx.exprsState.wanted.setId(e.id, t);
     if (e.kind === "call") this.expectEnumBuilt(e.callee, t);
     else this.expectEnumBuilt(e, t);
   }
@@ -984,7 +987,7 @@ export class Expressions<C extends Context> implements Union<C> {
   private expectEnumBuilt(this: Mut<this>, built: Ref<Expr>, t: Type): void {
     if (built.kind !== "member" || built.object.kind !== "ident" || this.ctx.lookup(built.object.name, undefined) !== undefined) return;
     const named = this.ctx.enums().get(built.object.name);
-    if (named !== undefined && named.data !== undefined) this.ctx.exprsState.wanted.set(cloneExpr(built), t);
+    if (named !== undefined && named.data !== undefined) this.ctx.exprsState.wanted.setId(built.id, t);
   }
 
   // The elements of a tuple literal, written as an array or an object, each expected to be its own.
@@ -1242,7 +1245,7 @@ export class Expressions<C extends Context> implements Union<C> {
     for (const t of types) if (typeof t !== "string" && this.ctx.typing().kindOf(t) === "closure") closures = true;
     if (type !== types[0] && closures) throw unsupported("unions holding functions", e);
     if (this.ctx.typing().holdsRef(type)) throw new CompileError("E0801", `a match can't give a reference it binds yet; ${this.ctx.typing().holdsHandle(type, true) ? "match on a value just made to move its parts out" : "give a copy with '.clone()', or a field of it"}`, e.start, e.subject.end + 1);
-    for (const [v, t] of given) if (t !== type) this.coerce(v, t, type, `this arm's '${this.ctx.typing().show(t)}' doesn't fit the match's '${this.ctx.typing().show(type)}'`);
+    for (const [v, t] of given) if (t !== type) this.coerceAs(v, t, type, "this arm's ", " doesn't fit the match's ", "");
     return type;
   }
 
@@ -1506,7 +1509,7 @@ export class Expressions<C extends Context> implements Union<C> {
           throw new CompileError("E0607", `a number can't be matched against '${this.ctx.typing().show(type)}', which holds several number types; convert the value with 'as' first`, p.start, p.end);
         }
         if (isNumeric(t) && (numeric !== undefined) && t !== numeric) {
-          this.coerce(p.value, t, numeric, `'${this.ctx.typing().show(t)}' can't match a '${this.ctx.typing().show(numeric)}'`);
+          this.coerceAs(p.value, t, numeric, "", " can't match a ", "");
           t = numeric;
         }
         if (!comparable(this.ctx.tables().typing, type, t)) throw this.neverMatches(p, type);
@@ -2166,7 +2169,7 @@ export class Expressions<C extends Context> implements Union<C> {
       if (e.args.length !== params.length) throw new CompileError("E0504", `'${name}' takes ${params.length} argument${params.length === 1 ? "" : "s"}`, e.start, e.end);
       for (let i: usize = 0; i < e.args.length; i++) {
         const t = this.value(e.args[i]!);
-        this.coerce(e.args[i]!, t, params[i]!, `argument of type '${this.ctx.typing().show(t)}' is not assignable to parameter of type '${this.ctx.typing().show(params[i]!)}'`);
+        this.coerceAs(e.args[i]!, t, params[i]!, "argument of type ", " is not assignable to parameter of type ", "");
       }
       if (throws) {
         const error = this.ioError();
@@ -2605,7 +2608,7 @@ export class Expressions<C extends Context> implements Union<C> {
     // so it owns what it captures.
     if (!isKnown && a.kind === "arrow") {
       const params = this.ctx.view().arenas.bodyOf(target).params;
-      if (i < params.length && optionalFunction(params[i]!)) this.ctx.exprsState.owning.add(cloneExpr(a));
+      if (i < params.length && optionalFunction(params[i]!)) this.ctx.exprsState.owning.add(a.id);
     }
     // A literal for a tuple parameter is a tuple of its parts, in the parameter's shape.
     if (!isKnown && (a.kind === "array" || this.ctx.view().tupleLiterals.has(a))) {
@@ -2622,7 +2625,7 @@ export class Expressions<C extends Context> implements Union<C> {
       return;
     }
     if (written.kind !== "tuple") return;
-    this.ctx.exprsState.shaped.add(cloneExpr(a));
+    this.ctx.exprsState.shaped.add(a.id);
     let odd = false;
     for (const n of written.elements) if (n.optional || n.rest) odd = true;
     if (odd) this.ctx.exprsState.shapedBy.set(cloneExpr(a), { id: written.id, kind: "tuple", elements: cloneElements(written.elements), start: written.start, end: written.end });
@@ -2709,8 +2712,7 @@ export class Expressions<C extends Context> implements Union<C> {
       const declared = this.ctx.resolveWith(written.params[i]!.type!, joinedScope(scope, bindings));
       // An optional parameter is an Option, as a call may leave it empty.
       const want = written.params[i]!.optional ? this.ctx.tables().typing.unionType([declared, "null"]) : declared;
-      const arg2505_1 = `argument of type '${this.ctx.typing().show(argTypes[i]!)}' is not assignable to parameter of type '${this.ctx.typing().show(want)}'`;
-      this.coerce(e.args[i]!, argTypes[i]!, want, arg2505_1);
+      this.coerceAs(e.args[i]!, argTypes[i]!, want, "argument of type ", " is not assignable to parameter of type ", "");
     }
     const returns = this.ctx.resolveWith(written.returns, joinedScope(scope, bindings));
     const throws = written.throws !== undefined ? this.ctx.resolveWith(written.throws, joinedScope(scope, bindings)) : undefined;
@@ -3148,8 +3150,7 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     for (let i: usize = 0; i < e.args.length; i++) {
       const t = i === 0 && first !== undefined ? first : this.value(e.args[i]!);
-      const arg2873_1 = `argument of type '${this.ctx.typing().show(t)}' is not assignable to parameter of type '${this.ctx.typing().show(params[i]!)}'`;
-      this.coerce(e.args[i]!, t, params[i]!, arg2873_1);
+      this.coerceAs(e.args[i]!, t, params[i]!, "argument of type ", " is not assignable to parameter of type ", "");
     }
     return { type: returns, what: `'${callee.name}'` };
   }
@@ -3246,7 +3247,7 @@ export class Expressions<C extends Context> implements Union<C> {
   /** @throws {CompileError} */
   private arrayCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, array: ArrayType): { type: Type; what: string } {
     const typed = this.ctx.tables().typing.typedName(array);
-    if ((typed !== undefined) && (callee.name === "subarray" || callee.name === "set")) this.ctx.exprsState.once.add(cloneExpr(callee.object));
+    if ((typed !== undefined) && (callee.name === "subarray" || callee.name === "set")) this.ctx.exprsState.once.add(callee.object.id);
     // `subarray` is a copy, as `slice` is: a typed array owns its elements, so a write to it
     // doesn't reach the array it came from.
     // Its positions, like set's offset, may be an `i64` or a `usize`, as JavaScript code holding
@@ -3336,7 +3337,7 @@ export class Expressions<C extends Context> implements Union<C> {
       const i: Ref<Expr> = e.args[0]!;
       this.expect(i, "i64");
       const t = this.value(i);
-      this.coerce(i, t, "i64", `argument of type '${this.ctx.typing().show(t)}' is not assignable to parameter of type 'i64'`);
+      this.coerceAs(i, t, "i64", "argument of type ", " is not assignable to parameter of type ", "");
       const element = this.ctx.typing().rec(array).element;
       return { type: this.ctx.tables().typing.unionType([element, "null"]), what: "'at'" };
     }
@@ -3349,7 +3350,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (callee.name === "pop") return { type: this.ctx.tables().typing.unionType([element, "null"]), what: "'pop'" };
     this.expect(e.args[0]!, element);
     const t = this.value(e.args[0]!);
-    this.coerce(e.args[0]!, t, element, `argument of type '${this.ctx.typing().show(t)}' is not assignable to parameter of type '${this.ctx.typing().show(element)}'`);
+    this.coerceAs(e.args[0]!, t, element, "argument of type ", " is not assignable to parameter of type ", "");
     return { type: "void", what: "'push'" };
   }
 
@@ -3478,8 +3479,7 @@ export class Expressions<C extends Context> implements Union<C> {
       const target: Type = i === 0 || (i === 1 && name === "toSpliced") ? "i64" : element;
       this.expect(e.args[i]!, target);
       const given = this.value(e.args[i]!);
-      const arg3194_1 = `argument of type '${this.ctx.typing().show(given)}' is not assignable to parameter of type '${this.ctx.typing().show(target)}'`;
-      this.coerce(e.args[i]!, given, target, arg3194_1);
+      this.coerceAs(e.args[i]!, given, target, "argument of type ", " is not assignable to parameter of type ", "");
     }
     return { type: array, what: `'${name}'` };
   }
@@ -3598,7 +3598,7 @@ export class Expressions<C extends Context> implements Union<C> {
       }
     }
     const t = this.value(x);
-    this.ctx.exprsState.once.add(cloneExpr(x));
+    this.ctx.exprsState.once.add(x.id);
     return t;
   }
 
@@ -3671,8 +3671,7 @@ export class Expressions<C extends Context> implements Union<C> {
     for (let i = fixed.length; i < elements.length; i++) fixed.push({ id: nextId(this.ctx.tables().ids), kind: "null", start: e.end, end: e.end });
     for (let i: usize = 0; i < fixed.length; i++) {
       const t = this.value(fixed[i]!);
-      const arg3385_1 = `type '${this.ctx.typing().show(t)}' is not assignable to type '${this.ctx.typing().show(elements[i]!)}'`;
-      this.coerce(fixed[i]!, t, elements[i]!, arg3385_1);
+      this.coerceAs(fixed[i]!, t, elements[i]!, "type ", " is not assignable to type ", "");
     }
     // A rest tuple's further elements are an array literal of its rest type, spreads allowed.
     if (this.ctx.typing().rec(tuple).rest !== undefined) {
@@ -3681,8 +3680,7 @@ export class Expressions<C extends Context> implements Union<C> {
       const extra: Expr = last.length > 0 ? last.pop()! : { id: nextId(this.ctx.tables().ids), kind: "array", elements: beyond, start: e.start, end: e.end };
       this.expect(extra, rest);
       const t = this.value(extra);
-      const arg3409_1 = `type '${this.ctx.typing().show(t)}' is not assignable to type '${this.ctx.typing().show(rest)}'`;
-      this.coerce(extra, t, rest, arg3409_1);
+      this.coerceAs(extra, t, rest, "type ", " is not assignable to type ", "");
       fixed.push(extra);
     }
     if (e.kind === "array") {
@@ -3753,11 +3751,11 @@ export class Expressions<C extends Context> implements Union<C> {
   private untupleNow(this: Mut<this>, e: Ref<Expr>): boolean {
     if (e.kind !== "index") return false;
     // Named as the object of an index, as the index's own check would name it.
-    if (e.object.kind === "ident") this.ctx.exprsState.objects.add(cloneExpr(e.object));
+    if (e.object.kind === "ident") this.ctx.exprsState.objects.add(e.object.id);
     const through = this.value(e.object);
     // Whatever reads the object next, the index's check or the field's, takes this type, so a
     // chain of indexes is checked once, not once per level and again for each.
-    this.ctx.exprsState.once.add(cloneExpr(e.object));
+    this.ctx.exprsState.once.add(e.object.id);
     const held = this.isRefType(through) ? this.ctx.typing().rec(through).to : through;
     const r = this.recOf(held);
     const object = r?.kind === "shared" ? this.ctx.tables().typing.lower(r.of) : held;
@@ -3906,7 +3904,7 @@ export class Expressions<C extends Context> implements Union<C> {
     this.clonable(this.ctx.typing().rec(written).element, { start: e.start, end: e.end }, "FixedArray.filled");
     this.expect(e.args[0]!, this.ctx.typing().rec(written).element);
     const t = this.value(e.args[0]!);
-    this.coerce(e.args[0]!, t, this.ctx.typing().rec(written).element, `argument of type '${this.ctx.typing().show(t)}' is not assignable to parameter of type '${this.ctx.typing().show(this.ctx.typing().rec(written).element)}'`);
+    this.coerceAs(e.args[0]!, t, this.ctx.typing().rec(written).element, "argument of type ", " is not assignable to parameter of type ", "");
     // Each instance's own type, as a generic body's differ, and a statement keeps it too.
     this.ctx.tables().fixedFills.add(cloneExpr(e));
     this.ctx.types().set(e, written);
@@ -4326,7 +4324,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (rest > (name === "ArrayBuffer" ? 0 : 2)) throw new CompileError("E0504", usage, e.start, e.end);
     if (source.kind === "array" && rest === 0 && name !== "ArrayBuffer") return this.typedAs(e, cloneExpr(source), typed);
     const t = this.value(source);
-    this.ctx.exprsState.once.add(cloneExpr(source));
+    this.ctx.exprsState.once.add(source.id);
     const held = this.isRefType(t) ? this.ctx.typing().rec(t).to : t;
     if (isInteger(t) && rest === 0) {
       const length = this.arrayLength(source, false);
@@ -4373,8 +4371,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (mapped && element !== undefined && isNumeric(element) && !this.ctx.tables().typing.fits(t, typed)) {
       throw new CompileError("E0101", `'${name}.from' holds elements of type '${this.ctx.typing().show(want)}', and this function gives '${this.ctx.typing().show(element)}'; convert what it gives, as in '(x) => (...) as ${this.ctx.typing().show(want)}'${floatInto(element, want)}`, e.start, e.end);
     }
-    const arg3962_1 = `type '${this.ctx.typing().show(t)}' is not assignable to type '${this.ctx.typing().show(typed)}'`;
-    this.coerce(made, t, typed, arg3962_1);
+    this.coerceAs(made, t, typed, "type ", " is not assignable to type ", "");
     return typed;
   }
 
@@ -4385,7 +4382,7 @@ export class Expressions<C extends Context> implements Union<C> {
     const at = { start: e.start, end: e.end };
     const size = typedSize(name);
     if (this.linked(e)) throw unsupported("optional chains reading a typed array's properties", e);
-    this.ctx.exprsState.once.add(cloneExpr(e.object));
+    this.ctx.exprsState.once.add(e.object.id);
     let to: Expr;
     if (e.name === "BYTES_PER_ELEMENT") to = this.intAt(BigInt(size), at);
     else if (e.name === "byteOffset") {
@@ -4476,7 +4473,7 @@ export class Expressions<C extends Context> implements Union<C> {
       this.bufferArity(e, 1, 2, "'Buffer.from' takes a string and an optional encoding, or the bytes to copy");
       const source: Ref<Expr> = args[0]!;
       const t = this.value(source);
-      this.ctx.exprsState.once.add(cloneExpr(source));
+      this.ctx.exprsState.once.add(source.id);
       const held = this.isRefType(t) ? this.ctx.typing().rec(t).to : t;
       if (stringLike(this.ctx.tables().typing, held)) {
         const encoding = this.bufferEncoding(args.length > 1 ? args[1]! : undefined, at);
@@ -4505,7 +4502,7 @@ export class Expressions<C extends Context> implements Union<C> {
       this.bufferArity(e, 1, 2, "'Buffer.byteLength' takes a string, and an optional encoding");
       const source: Ref<Expr> = args[0]!;
       const t = this.value(source);
-      this.ctx.exprsState.once.add(cloneExpr(source));
+      this.ctx.exprsState.once.add(source.id);
       const held = this.isRefType(t) ? this.ctx.typing().rec(t).to : t;
       const encoding: Ref<Expr> | undefined = args.length > 1 ? args[1]! : undefined;
       if (encoding !== undefined && !(encoding.kind === "string" && (encoding.value === "utf8" || encoding.value === "utf-8"))) throw new CompileError("E0504", "'Buffer.byteLength' counts UTF-8 here; leave the encoding out, or take the length of 'Buffer.from(s, encoding)'", encoding.start, encoding.end);
@@ -4562,7 +4559,7 @@ export class Expressions<C extends Context> implements Union<C> {
   private bufferSearch(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): boolean {
     if ((callee.name !== "indexOf" && callee.name !== "includes") || e.args.length === 0 || e.args[0]!.kind === "spread") return false;
     const t = this.value(e.args[0]!);
-    this.ctx.exprsState.once.add(cloneExpr(e.args[0]!));
+    this.ctx.exprsState.once.add(e.args[0]!.id);
     const held = this.isRefType(t) ? this.ctx.typing().rec(t).to : t;
     return stringLike(this.ctx.tables().typing, held);
   }
@@ -4664,7 +4661,7 @@ export class Expressions<C extends Context> implements Union<C> {
     const args: Expr[] = entries.length > 0 ? [{ id: nextId(this.ctx.tables().ids), kind: "array", elements: entries, ...at }] : [];
     const map: Expr = { id: nextId(this.ctx.tables().ids), kind: "new", callee: { id: nextId(this.ctx.tables().ids), kind: "ident", name: "Map", ...at }, args, typeArgs: [], ...at };
     const made = this.become(e, map);
-    this.ctx.exprsState.wanted.set(cloneExpr(made), t);
+    this.ctx.exprsState.wanted.setId(made.id, t);
   }
 
   // `Object.keys(o)`, `Object.values(o)` and `Object.entries(o)`: o's fields are known while
@@ -4826,7 +4823,7 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     else if (!this.isArray(held)) throw new CompileError("E0119", `'...' spreads an array, a string, a generator, a Map, a Set or an iterable class, not '${this.ctx.typing().show(t)}'`, source.start, source.end);
     if (from !== undefined) {
-      this.ctx.exprsState.once.add(cloneExpr(source));
+      this.ctx.exprsState.once.add(source.id);
       const replaced = this.ctx.tables().rewrites.replace(x, { ...x, value: from });
       if (replaced.kind === "spread") {
         const array = this.value(replaced.value);
@@ -4930,7 +4927,7 @@ export class Expressions<C extends Context> implements Union<C> {
   private spreadTupleNow(this: Mut<this>, source: Ref<Expr>): ObjectType | undefined {
     if (source.kind !== "ident") return undefined;
     const t = this.value(source);
-    this.ctx.exprsState.once.add(cloneExpr(source));
+    this.ctx.exprsState.once.add(source.id);
     const held = this.heldBy(t)!;
     return this.ctx.typing().isTuple(held) && this.ctx.typing().rec(held as ObjectType).match !== true ? (held as ObjectType) : undefined;
   }
@@ -5005,8 +5002,7 @@ export class Expressions<C extends Context> implements Union<C> {
     // A value that fits the element type, a literal of a sized number too, is one.
     if (this.ctx.tables().typing.fits(t, element) || (isNumeric(this.ctx.typing().widenLet(t)) && isNumeric(element) && isFloat(this.ctx.typing().widenLet(t)) === isFloat(element))) {
       if (e.args.length > 1) this.argument(e.args[1]!, "i64");
-      const arg4498_1 = `argument of type '${this.ctx.typing().show(t)}' is not assignable to parameter of type '${this.ctx.typing().show(element)}'`;
-      this.coerce(sought, t, element, arg4498_1);
+      this.coerceAs(sought, t, element, "argument of type ", " is not assignable to parameter of type ", "");
       const gives: Type = name === "includes" ? "boolean" : "i64";
       return { type: gives, what: `'${name}'` };
     }
@@ -5021,8 +5017,7 @@ export class Expressions<C extends Context> implements Union<C> {
   private argument(this: Mut<this>, a: Ref<Expr>, want: Type): void {
     this.expect(a, want);
     const t = this.value(a);
-    const arg4493_1 = `argument of type '${this.ctx.typing().show(t)}' is not assignable to parameter of type '${this.ctx.typing().show(want)}'`;
-    this.coerce(a, t, want, arg4493_1);
+    this.coerceAs(a, t, want, "argument of type ", " is not assignable to parameter of type ", "");
   }
   // Literals, and unions of them, are written as their values.
   private joinable(t: Type): boolean {
@@ -5056,8 +5051,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (writes && !this.ctx.typing().rec(p).mutable) throw new CompileError("E1006", `'${callee.name}' needs a 'MutPtr'; a 'Ptr' only reads what it points at`, callee.start, callee.end);
     this.expect(e.args[0]!, want);
     const t = this.value(e.args[0]!);
-    const arg4525_1 = `argument of type '${this.ctx.typing().show(t)}' is not assignable to parameter of type '${this.ctx.typing().show(want)}'`;
-    this.coerce(e.args[0]!, t, want, arg4525_1);
+    this.coerceAs(e.args[0]!, t, want, "argument of type ", " is not assignable to parameter of type ", "");
     return { type: writes ? "void" : p, what: `'${callee.name}'` };
   }
 
@@ -5073,8 +5067,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (given !== undefined) this.expect(list[0]!, given);
     const t = this.value(list[0]!);
     const of = given !== undefined ? given : this.heldWidened(t);
-    const arg4541_1 = `argument of type '${this.ctx.typing().show(t)}' is not assignable to parameter of type '${this.ctx.typing().show(of)}'`;
-    this.coerce(list[0]!, t, of, arg4541_1);
+    this.coerceAs(list[0]!, t, of, "argument of type ", " is not assignable to parameter of type ", "");
     return interior(this.ctx.tables().typing, which, of, e);
   }
   // What a `new` of a holder holds: its type argument, or else what was expected of it.
@@ -5106,8 +5099,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (given !== undefined) this.expect(list[0]!, given);
     const t = this.value(list[0]!);
     const of = given !== undefined ? given : this.heldWidened(t);
-    const arg4573_1 = `argument of type '${this.ctx.typing().show(t)}' is not assignable to parameter of type '${this.ctx.typing().show(of)}'`;
-    this.coerce(list[0]!, t, of, arg4573_1);
+    this.coerceAs(list[0]!, t, of, "argument of type ", " is not assignable to parameter of type ", "");
     return counted(this.ctx.tables().typing, of, which, e);
   }
 
@@ -5129,8 +5121,7 @@ export class Expressions<C extends Context> implements Union<C> {
     for (const a of e.args) {
       this.expect(a, of);
       const given = this.value(a);
-      const arg4619_1 = `argument of type '${this.ctx.typing().show(given)}' is not assignable to parameter of type '${this.ctx.typing().show(of)}'`;
-      this.coerce(a, given, of, arg4619_1);
+      this.coerceAs(a, given, of, "argument of type ", " is not assignable to parameter of type ", "");
     }
     return { type: callee.name === "store" ? "void" : of, what: `'${callee.name}'` };
   }
@@ -5176,8 +5167,7 @@ export class Expressions<C extends Context> implements Union<C> {
     for (const a of e.args) {
       this.expect(a, of);
       const given = this.value(a);
-      const arg4665_1 = `argument of type '${this.ctx.typing().show(given)}' is not assignable to parameter of type '${this.ctx.typing().show(of)}'`;
-      this.coerce(a, given, of, arg4665_1);
+      this.coerceAs(a, given, of, "argument of type ", " is not assignable to parameter of type ", "");
     }
     return { type: callee.name === "set" ? "void" : of, what: `'${callee.name}'` };
   }
@@ -5190,8 +5180,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (list.length !== 1 || e.typeArgs.length > (which === "Channel" ? 1 : 0)) throw new CompileError("E0504", `'${which}' takes ${what}`, e.start, e.end);
     this.expect(list[0]!, "i64");
     const t = this.value(list[0]!);
-    const arg4651_1 = `argument of type '${this.ctx.typing().show(t)}' is not assignable to parameter of type 'i64'`;
-    this.coerce(list[0]!, t, "i64", arg4651_1);
+    this.coerceAs(list[0]!, t, "i64", "argument of type ", " is not assignable to parameter of type ", "");
     if (which === "Semaphore") return this.ctx.tables().typing.blockType("Semaphore");
     const expected = this.ctx.exprsState.wanted.get(e);
     const r = this.recOf(expected);
@@ -5366,7 +5355,7 @@ export class Expressions<C extends Context> implements Union<C> {
     const result = collection(this.ctx.tables().typing, key, value, set, e);
     const listed = this.entriesOf(result, set);
     const wants = this.ctx.tables().typing.arrayType(listed);
-    this.coerce(from, t, wants, `argument of type '${this.ctx.typing().show(t)}' is not assignable to parameter of type '${this.ctx.typing().show(wants)}'`);
+    this.coerceAs(from, t, wants, "argument of type ", " is not assignable to parameter of type ", "");
     return result;
   }
   // What a Map's entries are, or a Set's members, as an array gives them.
@@ -5418,8 +5407,7 @@ export class Expressions<C extends Context> implements Union<C> {
       const of = this.ctx.tables().typing.lowerKeepingBrands(held);
       this.expect(e.args[0]!, of);
       const given = this.value(e.args[0]!);
-      const arg4897_1 = `argument of type '${this.ctx.typing().show(given)}' is not assignable to parameter of type '${this.ctx.typing().show(of)}'`;
-      this.coerce(e.args[0]!, given, of, arg4897_1);
+      this.coerceAs(e.args[0]!, given, of, "argument of type ", " is not assignable to parameter of type ", "");
     }
     if (callee.name === "available") return { type: "i64", what: "'available'" };
     // std's own TLS setup, `startTls(serverName, ca, alpn)` on a stream and `listenTls(cert, key)`
@@ -5560,8 +5548,7 @@ export class Expressions<C extends Context> implements Union<C> {
   private argumentTo(this: Mut<this>, x: Ref<Expr>, to: Type): void {
     this.expect(x, to);
     const got = this.value(x);
-    const arg5008_1 = `argument of type '${this.ctx.typing().show(got)}' is not assignable to parameter of type '${this.ctx.typing().show(to)}'`;
-    this.coerce(x, got, to, arg5008_1);
+    this.coerceAs(x, got, to, "argument of type ", " is not assignable to parameter of type ", "");
   }
 
   // A `spawn` of a Promise: the task runs on any thread, so it must own all it uses.
@@ -6773,8 +6760,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (a.kind === "spread") throw new CompileError("E1005", "spreading arguments into a package's functions isn't supported yet", a.start, a.end);
     this.expect(a, param);
     const given = this.value(a);
-    const message = `argument of type '${this.ctx.typing().show(given)}' is not assignable to parameter of type '${this.ctx.typing().show(param)}'`;
-    this.coerce(a, given, param, message);
+    this.coerceAs(a, given, param, "argument of type ", " is not assignable to parameter of type ", "");
     this.givenToJs(a, given);
   }
 
@@ -6927,8 +6913,7 @@ export class Expressions<C extends Context> implements Union<C> {
       const widened = this.ctx.typing().widenLet(t);
       of = this.ctx.tables().typing.heldArgument(widened);
     }
-    const message = `argument of type '${this.ctx.typing().show(t)}' is not assignable to parameter of type '${this.ctx.typing().show(of)}'`;
-    this.coerce(e.args[0]!, t, of, message);
+    this.coerceAs(e.args[0]!, t, of, "argument of type ", " is not assignable to parameter of type ", "");
     return { type: shareable(this.ctx.tables().typing, of, e), what: "'shared'" };
   }
 
@@ -7283,8 +7268,7 @@ export class Expressions<C extends Context> implements Union<C> {
       this.expect(e.args[0]!, sends);
       const t = this.value(e.args[0]!);
       if (this.ctx.typing().holdsRef(t)) throw unsupported("references sent into generators", e.args[0]!);
-      const message = `argument of type '${this.ctx.typing().show(t)}' is not assignable to parameter of type '${this.ctx.typing().show(sends)}'`;
-      this.coerce(e.args[0]!, t, sends, message);
+      this.coerceAs(e.args[0]!, t, sends, "argument of type ", " is not assignable to parameter of type ", "");
     }
     const held = this.ctx.held().types.get(callee.object)!;
     if (this.isRefType(held)) this.ctx.coercions().set(callee.object, generator);
@@ -7310,7 +7294,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (this.linked(callee)) throw unsupported("optional chains calling generator methods", callee);
     if (e.typeArgs.length > 0) throw new CompileError("E0106", `'${name}' takes no type arguments`, e.start, e.end);
     if (this.isRefType(this.ctx.held().types.get(callee.object)!)) throw new CompileError("E0202", `'${name}' takes its generator over, and this one is borrowed; call it on a generator this code owns`, callee.object.start, callee.object.end);
-    this.ctx.exprsState.once.add(cloneExpr(callee.object));
+    this.ctx.exprsState.once.add(callee.object.id);
     const counted = name === "take" || name === "drop";
     if (name === "toArray" ? e.args.length !== 0 : name === "reduce" ? e.args.length < 1 || e.args.length > 2 : e.args.length !== 1) {
       const takes = name === "toArray" ? "no arguments" : counted ? "1 argument, a count" : name === "reduce" ? "a callback and an optional initial value" : "1 argument, a callback like 'x => ...'";
@@ -7353,7 +7337,7 @@ export class Expressions<C extends Context> implements Union<C> {
     const each = lent ? this.ctx.tables().typing.refType(yields, false) : yields;
     const init = e.args.length > 1 ? this.value(e.args[1]!) : undefined;
     const acc = !reducing ? undefined : init !== undefined ? this.ctx.typing().widenLet(init) : yields;
-    if (e.args.length > 1) this.ctx.exprsState.once.add(cloneExpr(e.args[1]!));
+    if (e.args.length > 1) this.ctx.exprsState.once.add(e.args[1]!.id);
     const params: Type[] = acc !== undefined ? [acc, each, "i64"] : [each, "i64"];
     if (callback.kind === "arrow" && callback.params.length > params.length) {
       throw new CompileError("E0506", `'${name}' passes its callback ${acc !== undefined ? "the accumulator, " : ""}the value and its index`, callback.params[params.length]!.start, callback.params[params.length]!.end);
@@ -7387,7 +7371,7 @@ export class Expressions<C extends Context> implements Union<C> {
     this.expect(callback, signature);
     const called = this.value(callback);
     const c = this.recOf(called);
-    this.ctx.exprsState.once.add(cloneExpr(callback));
+    this.ctx.exprsState.once.add(callback.id);
     if (c?.kind !== "closure") throw new CompileError("E0506", `'${name}' takes a callback like 'x => ...'`, callback.start, callback.end);
     for (let i: usize = 0; i < c.params.length; i++) {
       if (callback.kind === "arrow" && i < callback.params.length) this.passedExactly(name, params[i]!, c.params[i]!, callback.params[i]!, { start: callback.start, end: callback.end }, i + 1 !== params.length);
@@ -7619,7 +7603,7 @@ export class Expressions<C extends Context> implements Union<C> {
   /** @throws {CompileError} */
   private receiverType(this: Mut<this>, callee: Ref<Extract<Expr, { kind: "member" }>>): Type | undefined {
     if (callee.object.kind === "super" || (callee.object.kind === "ident" && (this.ctx.lookup(callee.object.name, undefined) === undefined) && (this.ctx.classes().has(callee.object.name) || (this.ctx.definedClass(callee.object.name) !== undefined) || this.ctx.enums().has(callee.object.name)))) return undefined;
-    if (callee.object.kind === "ident") this.ctx.exprsState.objects.add(cloneExpr(callee.object));
+    if (callee.object.kind === "ident") this.ctx.exprsState.objects.add(callee.object.id);
     const type = this.linked(callee) ? this.unwrapped(callee.object, callee.optional) : this.value(callee.object);
     // A method called through a reference gets the pointer itself.
     const r = this.recOf(type);
@@ -7699,8 +7683,7 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     for (let i: usize = 0; i < e.args.length; i++) {
       const type = this.value(e.args[i]!);
-      const message = `argument of type '${this.ctx.typing().show(type)}' is not assignable to parameter of type '${this.ctx.typing().show(found.params[i]!)}'`;
-      this.coerce(e.args[i]!, type, found.params[i]!, message);
+      this.coerceAs(e.args[i]!, type, found.params[i]!, "argument of type ", " is not assignable to parameter of type ", "");
     }
     // A reference an interface's method returns borrows from its receiver, as may the future a
     // `Promise<T>` describes, which in the definition is checked as one borrowing it.
@@ -7760,7 +7743,7 @@ export class Expressions<C extends Context> implements Union<C> {
     // A class's or an enum's name reads a static, not a method.
     const objectName = identName(member.object);
     if (objectName !== undefined && (this.ctx.lookup(objectName, undefined) === undefined)) return false;
-    if (objectName !== undefined) this.ctx.exprsState.objects.add(cloneExpr(member.object));
+    if (objectName !== undefined) this.ctx.exprsState.objects.add(member.object.id);
     const object = this.value(member.object);
     const r = this.recOf(object);
     const plain = r !== undefined && r.kind === "ref" ? r.to : this.plainOf(object);
@@ -7776,7 +7759,7 @@ export class Expressions<C extends Context> implements Union<C> {
       for (const x of trait.methods) if (m === undefined && x.name === member.name) m = { ...x };
     }
     if (m === undefined || m.omittable !== true) {
-      this.ctx.exprsState.once.add(cloneExpr(member.object));
+      this.ctx.exprsState.once.add(member.object.id);
       return false;
     }
     // A Dyn's table has no slot for a method no Dyn can call, so it can't say whether one is there.
@@ -8049,9 +8032,9 @@ export class Expressions<C extends Context> implements Union<C> {
     // A name that isn't a variable may be a class or an enum, which the write's own check reads.
     const name = identName(place.object);
     if (name !== undefined && (this.ctx.lookup(name, undefined) === undefined)) return undefined;
-    if (name !== undefined) this.ctx.exprsState.objects.add(cloneExpr(place.object));
+    if (name !== undefined) this.ctx.exprsState.objects.add(place.object.id);
     const t = this.value(place.object);
-    this.ctx.exprsState.once.add(cloneExpr(place.object));
+    this.ctx.exprsState.once.add(place.object.id);
     if (this.dictOf(t) === undefined) return undefined;
     const key: Expr = place.kind === "index" ? this.dictKey(place.index) : { id: nextId(this.ctx.tables().ids), kind: "string", value: place.name, start: place.start, end: place.end };
     const object = cloneExpr(place.object);
@@ -8064,7 +8047,7 @@ export class Expressions<C extends Context> implements Union<C> {
     const t = this.value(key);
     const message = `a dictionary's keys are strings, not '${this.ctx.typing().show(t)}'`;
     this.coerce(key, t, "string", message);
-    this.ctx.exprsState.once.add(cloneExpr(key));
+    this.ctx.exprsState.once.add(key.id);
     return cloneExpr(key);
   }
 
@@ -8113,7 +8096,7 @@ export class Expressions<C extends Context> implements Union<C> {
   private undictNow(this: Mut<this>, e: Ref<Expr>): boolean {
     if (e.kind !== "index") return false;
     const through = this.value(e.object);
-    this.ctx.exprsState.once.add(cloneExpr(e.object));
+    this.ctx.exprsState.once.add(e.object.id);
     if ((this.dictOf(through) === undefined)) return false;
     if (e.optional) throw unsupported("optional index expressions", e);
     if (this.ctx.exprsState.writing === e.id) throw this.dictWrite(e);
@@ -8433,6 +8416,29 @@ export class Expressions<C extends Context> implements Union<C> {
     }
   }
 
+  // `coerce` with the message `<lead>'<type>'<middle>'<to>'<tail>`, which is made only when the
+  // value doesn't fit: showing both types on every value checked was much of checking's time.
+  /** @throws {CompileError} */
+  coerceAs(this: Mut<this>, a: Ref<Expr>, type: Type, to: Type, lead: string, middle: string, tail: string): void {
+    try {
+      this.coerce(a, type, to, `${MISMATCH}\u0000`);
+    } catch (err) {
+      if (!(err instanceof CompileError)) throw err;
+      const at = err.message.indexOf(MISMATCH);
+      if (at < 0) throw err;
+      const from = at + (MISMATCH.length as i64);
+      const end = err.message.indexOf("\u0000", from);
+      let text = `${lead}'${this.ctx.typing().show(type)}'${middle}'${this.ctx.typing().show(to)}'${tail}`;
+      for (const rename of err.message.slice(from, end).split("\u0001")) {
+        if (rename === "") continue;
+        const sides = rename.split("\u0002");
+        if (text.startsWith(sides[0]!)) text = `${sides[1]!}${text.slice(sides[0]!.length as i64)}`;
+      }
+      err.message = `${err.message.slice(0, at)}${text}${err.message.slice(end + 1)}`;
+      throw err;
+    }
+  }
+
   // An argument to an inferred reference: lent where it fits as it is, and otherwise judged as
   // the owned parameter judged it, which either refuses it with its own message or converts it,
   // here into the copy the reference reads.
@@ -8476,7 +8482,7 @@ export class Expressions<C extends Context> implements Union<C> {
   }
   /** @throws {CompileError} */
   private valueNow(this: Mut<this>, e: Ref<Expr>): Type {
-    if (this.ctx.exprsState.once.delete(e)) return this.ctx.held().types.get(e)!;
+    if (this.ctx.exprsState.once.delete(e.id)) return this.ctx.held().types.get(e)!;
     const type = this.typeOf(e);
     // An abstract class's code sees `this` as the abstract class, which exists only embedded in
     // a subclass, so a value of that type, such as `this.clone()`, can't be made there.
@@ -8573,10 +8579,10 @@ export class Expressions<C extends Context> implements Union<C> {
     const param = this.lc(localId).param;
     const lr = this.recOf(type);
     const held = lr !== undefined && lr.kind === "ref" ? lr.to : type;
-    if (this.ctx.st.sharing && param && !this.ctx.exprsState.objects.has(e) && this.ctx.typing().interiorMutable(held)) {
+    if (this.ctx.st.sharing && param && !this.ctx.exprsState.objects.has(e.id) && this.ctx.typing().interiorMutable(held)) {
       throw new CompileError("E0304", this.ctx.st.counting ? `inside an Rc's 'update', use '${e.name}' only through its fields: its interior-mutable parts are borrowed where they live, and another name for it could replace them` : `inside a shared value's 'update', use '${e.name}' only through its fields: other tasks borrow its interior-mutable parts without the lock, and another name for it could replace them`, e.start, e.end);
     }
-    const read = this.ctx.exprsState.asDeclared.has(e) ? undefined : this.ctx.narrowed(localId);
+    const read = this.ctx.exprsState.asDeclared.has(e.id) ? undefined : this.ctx.narrowed(localId);
     if (read !== undefined) this.ctx.narrowRead(localId, e);
     // A JsValue narrowed by `typeof` to one kind of value is read out of JS, as a new value
     // each time; one narrowed to several stays a JsValue.
@@ -8678,7 +8684,7 @@ export class Expressions<C extends Context> implements Union<C> {
         return this.ctx.tables().typing.literalType(e.value);
       // A string's one-unit string at a `usize` index.
       case "index": {
-        if (e.object.kind === "ident") this.ctx.exprsState.objects.add(cloneExpr(e.object));
+        if (e.object.kind === "ident") this.ctx.exprsState.objects.add(e.object.id);
         // An enum's reverse mapping, `Color[0]`, has no meaning yet.
         if (e.object.kind === "ident" && (this.ctx.lookup(e.object.name, undefined) === undefined) && this.ctx.enums().has(e.object.name)) throw unsupported(EXPRESSION_FORMS.index, e);
         if (this.untuple(e) || this.undict(e)) {
@@ -8721,7 +8727,7 @@ export class Expressions<C extends Context> implements Union<C> {
       case "object": {
         const tuple = this.ctx.exprsState.tuples.get(e);
         if (tuple !== undefined) return this.tupleLiteral(e, tuple);
-        if ((this.ctx.exprsState.shaped.has(e) || this.ctx.view().pairs.has(e)) && this.ctx.view().tupleLiterals.has(e)) {
+        if ((this.ctx.exprsState.shaped.has(e.id) || this.ctx.view().pairs.has(e)) && this.ctx.view().tupleLiterals.has(e)) {
           const parts = this.partTypes(e);
           const shaped = this.shapedTuple(e, parts);
           return this.tupleLiteral(e, shaped);
@@ -8749,7 +8755,7 @@ export class Expressions<C extends Context> implements Union<C> {
         }
         const expecting = this.ctx.exprsState.expecting.get(e);
         const unsafe = this.ctx.exprsState.unsafeDepth > 0;
-        const owning = this.ctx.exprsState.owning.has(e);
+        const owning = this.ctx.exprsState.owning.has(e.id);
         return this.ctx.closure(e, expecting, unsafe, owning);
       // `as` converts between numbers as Rust's does; a boolean or an enum member converts to
       // an integer.
@@ -8828,7 +8834,7 @@ export class Expressions<C extends Context> implements Union<C> {
         // A brand's operators work on its base; a unit negated keeps its unit.
         const type = this.ctx.typing().unbranded(operand);
         // The smallest i64 is written as the negation of a literal one past the largest.
-        if (e.op === "-" && e.operand.kind === "int" && e.operand.value === I64_MAX + 1n) this.ctx.exprsState.fitted.add(cloneExpr(e.operand));
+        if (e.op === "-" && e.operand.kind === "int" && e.operand.value === I64_MAX + 1n) this.ctx.exprsState.fitted.add(e.operand.id);
         // A vector negates lane by lane, wrapping as its other operators do; a mask takes '!'.
         const lanes = this.ctx.typing().simd(type);
         if (lanes !== undefined) {
@@ -8937,7 +8943,7 @@ export class Expressions<C extends Context> implements Union<C> {
       if (found === undefined) throw new CompileError("E0502", `property '${e.name}' does not exist on enum '${e.object.name}'${didYouMean(e.name, this.ctx.enumMemberNames(e.object.name))}`, e.start, e.end);
       return found;
     }
-    if (e.object.kind === "ident") this.ctx.exprsState.objects.add(cloneExpr(e.object));
+    if (e.object.kind === "ident") this.ctx.exprsState.objects.add(e.object.id);
     const through = this.linked(e) ? this.unwrapped(e.object, e.optional) : this.value(e.object);
     const tr = this.recOf(through);
     const object = this.ctx.typing().unfold(tr?.kind === "ref" ? tr.to : through);
@@ -8967,7 +8973,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (dict) {
       if (this.linked(e)) throw unsupported("optional chains reading a dictionary", e);
       if (this.ctx.exprsState.writing === e.id) throw this.dictWrite(e);
-      this.ctx.exprsState.once.add(cloneExpr(e.object));
+      this.ctx.exprsState.once.add(e.object.id);
       const key: Expr = { id: nextId(this.ctx.tables().ids), kind: "string", value: e.name, start: e.start, end: e.end };
       const made = this.dictCall(e, e.object, "get", [key]);
       return this.typeOf(made);
@@ -9057,7 +9063,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (!this.ctx.held().calls.has(e)) this.loadThrough(e, object, through);
     const unfolded = this.ctx.tables().typing.unfolded(found.type);
     if (this.linked(e)) return this.optional(unfolded, { start: e.start, end: e.end });
-    const narrowed = this.ctx.held().calls.has(e) || this.ctx.exprsState.asDeclared.has(e) ? undefined : this.ctx.narrowedField(e);
+    const narrowed = this.ctx.held().calls.has(e) || this.ctx.exprsState.asDeclared.has(e.id) ? undefined : this.ctx.narrowedField(e);
     if (narrowed === undefined) {
       this.ctx.instance().narrowedFields?.delete(e);
       return unfolded;
@@ -9084,7 +9090,7 @@ export class Expressions<C extends Context> implements Union<C> {
         if (x === undefined) continue;
         const read = this.value(x);
         const t = this.ctx.typing().widenLet(read);
-        this.ctx.exprsState.once.add(cloneExpr(x));
+        this.ctx.exprsState.once.add(x.id);
         parts.push(t);
       }
       const pair = this.ctx.tables().typing.tupleType(parts);
@@ -9101,8 +9107,7 @@ export class Expressions<C extends Context> implements Union<C> {
         if (x === undefined) continue;
         this.expect(x, element);
         const t = this.value(x);
-        const arg8205_1 = `type '${this.ctx.typing().show(t)}' is not assignable to type '${this.ctx.typing().show(element)}'`;
-        this.coerce(x, t, element, arg8205_1);
+        this.coerceAs(x, t, element, "type ", " is not assignable to type ", "");
       }
       return this.ctx.tables().typing.arrayType(element);
     }
@@ -9114,11 +9119,11 @@ export class Expressions<C extends Context> implements Union<C> {
       for (const x of e.elements) {
         if (x === undefined) continue;
         const t = this.value(x);
-        this.coerce(x, t, this.ctx.typing().rec(inline).element, `type '${this.ctx.typing().show(t)}' is not assignable to type '${this.ctx.typing().show(this.ctx.typing().rec(inline).element)}'`);
+        this.coerceAs(x, t, this.ctx.typing().rec(inline).element, "type ", " is not assignable to type ", "");
       }
       return inline;
     }
-    if (this.ctx.exprsState.shaped.has(e) && e.elements.every((x) => x !== undefined && x.kind !== "spread")) {
+    if (this.ctx.exprsState.shaped.has(e.id) && e.elements.every((x) => x !== undefined && x.kind !== "spread")) {
       const parts = this.partTypes(e);
       const shaped = this.shapedTuple(e, parts);
       return this.tupleLiteral(e, shaped);
@@ -9160,7 +9165,7 @@ export class Expressions<C extends Context> implements Union<C> {
         continue;
       }
       const t = this.ctx.held().types.get(x)!;
-      this.coerce(x, t, element, `type '${this.ctx.typing().show(t)}' is not assignable to type '${this.ctx.typing().show(element)}', the type of the spread's elements`);
+      this.coerceAs(x, t, element, "type ", " is not assignable to type ", ", the type of the spread's elements");
     }
     return this.ctx.tables().typing.arrayType(element);
   }
@@ -9175,14 +9180,13 @@ export class Expressions<C extends Context> implements Union<C> {
     const boxed = typeof t !== "string" && ((this.ctx.typing().kindOf(t) === "closure" && callable !== undefined) || (this.ctx.typing().kindOf(t) === "future" && promise !== undefined));
     if (boxed) {
       const into = (callable ?? promise)!;
-      const arg8224_1 = `type '${this.ctx.typing().show(t)}' is not assignable to type '${this.ctx.typing().show(into)}'`;
-      this.coerce(x, t, into, arg8224_1);
+      this.coerceAs(x, t, into, "type ", " is not assignable to type ", "");
       return into;
     }
     if (typeof t !== "string" && this.ctx.typing().kindOf(t) === "closure") throw unsupported("arrays of functions", x);
     // A borrow where an owned element is wanted is read through, as one assigned to a variable is.
     if (want !== undefined && this.isRefType(t) && !this.ctx.typing().holdsRef(want)) {
-      this.coerce(x, t, want, `type '${this.ctx.typing().show(t)}' is not assignable to type '${this.ctx.typing().show(want)}'`);
+      this.coerceAs(x, t, want, "type ", " is not assignable to type ", "");
       return want;
     }
     const widened = this.ctx.typing().widenLet(t);
@@ -9229,8 +9233,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (op === "=" && paramName !== undefined && this.kindOf(target) === "param" && !this.ctx.tables().typing.fits(type, target)) {
       throw new CompileError("E0101", `'${paramName}' takes any value with the members of '${this.ctx.typing().show(target)}', which may have more, so it can't be given a '${this.ctx.typing().show(type)}'; declare 'let ${paramName}2: ${this.ctx.typing().show(target)} = ${paramName}' to hold just those`, e.start, e.end);
     }
-    const arg8273_1 = `type '${this.ctx.typing().show(type)}' is not assignable to type '${this.ctx.typing().show(target)}'`;
-    this.coerce(e.value, type, target, arg8273_1);
+    this.coerceAs(e.value, type, target, "type ", " is not assignable to type ", "");
     // A handle's property is written in JS, with the value converted.
     if (this.ctx.view().jsMembers.has(place)) {
       this.givenToJs(e.value, assigned);
@@ -9254,8 +9257,8 @@ export class Expressions<C extends Context> implements Union<C> {
     if (ruledOut(proven.no)) return this.valueAssuming(proven.yes, e.then, false);
     // An arrow chosen against nothing is stored as an optional callback, so it owns what it captures.
     const absent = (x: Ref<Expr>) => (x.kind === "ident" && x.name === "undefined") || x.kind === "null";
-    if (e.then.kind === "arrow" && absent(e.else)) this.ctx.exprsState.owning.add(cloneExpr(e.then));
-    if (e.else.kind === "arrow" && absent(e.then)) this.ctx.exprsState.owning.add(cloneExpr(e.else));
+    if (e.then.kind === "arrow" && absent(e.else)) this.ctx.exprsState.owning.add(e.then.id);
+    if (e.else.kind === "arrow" && absent(e.then)) this.ctx.exprsState.owning.add(e.else.id);
     let then = this.valueAssuming(proven.yes, e.then, false);
     let otherwise = this.valueAssuming(proven.no, e.else, false);
     [then, otherwise] = this.sameNumbers(e.then, then, e.else, otherwise);
@@ -9361,9 +9364,9 @@ export class Expressions<C extends Context> implements Union<C> {
       throw new CompileError("E0802", `'${e.left.name} in' can't be used: Fish has no run-time reflection, and a value's class is known while compiling`, e.start, e.end);
     }
     if (e.op === "in") {
-      if (e.right.kind === "ident") this.ctx.exprsState.objects.add(cloneExpr(e.right));
+      if (e.right.kind === "ident") this.ctx.exprsState.objects.add(e.right.id);
       const tested = this.value(e.right);
-      this.ctx.exprsState.once.add(cloneExpr(e.right));
+      this.ctx.exprsState.once.add(e.right.id);
       if (this.dictOf(tested) !== undefined) {
         const key = this.dictKey(e.left);
         const made = this.dictCall(e, e.right, "has", [key]);
@@ -9372,13 +9375,9 @@ export class Expressions<C extends Context> implements Union<C> {
       return keyCheck<C, Expressions<C>>(e, this);
     }
     if (!SUPPORTED_OPERATORS.has(e.op)) throw new CompileError("E0801", `operator '${e.op}' is not supported yet`, e.start, e.end);
-    if (e.op === "+") {
-      const left = this.operand(e.left);
-      const right = this.operand(e.right);
-      if (stringLike(this.ctx.tables().typing, left) || stringLike(this.ctx.tables().typing, right) || enumText(this.ctx.tables().typing, left) || enumText(this.ctx.tables().typing, right)) return this.join(e.left, left, e.right, right);
-    }
     const left = this.operand(e.left);
     const right = this.operand(e.right);
+    if (e.op === "+" && (stringLike(this.ctx.tables().typing, left) || stringLike(this.ctx.tables().typing, right) || enumText(this.ctx.tables().typing, left) || enumText(this.ctx.tables().typing, right))) return this.join(e.left, left, e.right, right);
     const [a, b] = this.sameNumbers(e.left, left, e.right, right, false);
     return binaryType(this.ctx.tables().typing, e.op, a, b, { start: e.start, end: e.end });
   }
@@ -9387,7 +9386,7 @@ export class Expressions<C extends Context> implements Union<C> {
   /** @throws {CompileError} */
   private deepOperand(this: Mut<this>, a: Ref<Expr>): void {
     const t = this.value(a);
-    this.ctx.exprsState.once.add(cloneExpr(a));
+    this.ctx.exprsState.once.add(a.id);
     if (holdsFloat(this.ctx.tables().typing, t)) throw new CompileError("E0801", "'isDeepStrictEqual' over floats isn't supported yet: Node's compares them as Object.is does, NaN equal to NaN and -0 apart from 0, unlike '==='", a.start, a.end);
   }
 
@@ -9563,8 +9562,7 @@ export class Expressions<C extends Context> implements Union<C> {
       const to = holdsNull(this.ctx.tables().typing, resolved) ? option : inner;
       this.expect(e.right, to);
       const fallback = this.value(e.right);
-      const arg8585_1 = `a default of type '${this.ctx.typing().show(fallback)}' is not assignable to parameter of type '${this.ctx.typing().show(to)}'`;
-      this.coerce(e.right, fallback, to, arg8585_1);
+      this.coerceAs(e.right, fallback, to, "a default of type ", " is not assignable to parameter of type ", "");
       return to;
     }
     const fallback = this.value(e.right);
@@ -9629,9 +9627,9 @@ export class Expressions<C extends Context> implements Union<C> {
   private jsEmptySide(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>, subject: Ref<Expr>, other: Ref<Expr>): Type | "next" | undefined {
     if (!writtenEmpty(other, this.ctx.locals())) return "next";
     const t = this.value(subject);
-    this.ctx.exprsState.once.add(cloneExpr(subject));
+    this.ctx.exprsState.once.add(subject.id);
     if (!this.ctx.typing().isPlainJs(this.isRefType(t) ? this.ctx.typing().rec(t).to : t)) return undefined;
-    this.ctx.exprsState.once.delete(subject);
+    this.ctx.exprsState.once.delete(subject.id);
     this.value(other);
     const test: [Expr, "null" | "undefined"] = [cloneExpr(subject), other.kind === "null" ? "null" : "undefined"];
     this.ctx.tables().jsEmptyTests.set(cloneExpr(e), test);
@@ -9645,13 +9643,13 @@ export class Expressions<C extends Context> implements Union<C> {
   private equality(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>): Type | undefined {
     const left = this.value(e.left);
     const right = this.value(e.right);
-    this.ctx.exprsState.once.add(cloneExpr(e.left));
-    this.ctx.exprsState.once.add(cloneExpr(e.right));
+    this.ctx.exprsState.once.add(e.left.id);
+    this.ctx.exprsState.once.add(e.right.id);
     const l = this.unfoldedThrough(left);
     const r = this.unfoldedThrough(right);
     if (!objectsMeet(this.ctx.tables().typing, l, r)) return undefined;
-    this.ctx.exprsState.once.delete(e.left);
-    this.ctx.exprsState.once.delete(e.right);
+    this.ctx.exprsState.once.delete(e.left.id);
+    this.ctx.exprsState.once.delete(e.right.id);
     for (const t of [l, r]) {
       const part = this.unequalPart(t);
       if ((part !== undefined)) throw new CompileError("E0112", `values of type '${this.ctx.typing().show(part)}' can't be compared with '${e.op}': ${this.uncomparable(part)}`, e.start, e.end);
@@ -9876,7 +9874,8 @@ export class Expressions<C extends Context> implements Union<C> {
       this.ctx.coercions().delete(inner);
       // What is lent is the operand, so a message naming the wrapper's type names the operand's.
       const named = `type '${this.ctx.typing().show(type)}'`;
-      const said = message.startsWith(named) ? `type '${this.ctx.typing().show(this.ctx.held().types.get(inner)!)}'${message.slice(named.length as i64)}` : message;
+      const lent = `type '${this.ctx.typing().show(this.ctx.held().types.get(inner)!)}'`;
+      const said = message.startsWith(MISMATCH) ? `${message.slice(0, (message.length as i64) - 1)}\u0001${named}\u0002${lent}\u0000` : message.startsWith(named) ? `${lent}${message.slice(named.length as i64)}` : message;
       this.coerce(inner, this.ctx.held().types.get(inner)!, to, said);
       const coerced = this.ctx.held().coercions.get(inner);
       this.ctx.types().set(e, coerced !== undefined ? coerced : this.ctx.held().types.get(inner)!);
@@ -10150,7 +10149,7 @@ export class Expressions<C extends Context> implements Union<C> {
     const plain = writtenEmpty(other, this.ctx.locals()) || literalValue(other) !== undefined;
     const local = side.kind === "ident" ? this.localOfId(side.id) : undefined;
     if (local === undefined || !plain || this.ctx.held().types.get(side) === local.type || this.ctx.narrowed(local.localId) === undefined) return false;
-    this.ctx.exprsState.asDeclared.add(cloneExpr(side));
+    this.ctx.exprsState.asDeclared.add(side.id);
     return true;
   }
 
@@ -10526,8 +10525,13 @@ export class Expressions<C extends Context> implements Union<C> {
       }
       if (this.ctx.typing().holdsRef(heldType)) throw unsupported("spreads of values holding references", p);
       if ((rustClassOf(this.ctx.tables().typing, heldType) !== undefined)) throw new CompileError("E1004", `a Rust '${rustClassOf(this.ctx.tables().typing, heldType)!.name}' has no fields Fish can read, so it can't be spread; call its methods for what it holds`, p.start, p.end);
-      const parts = held.kind === "class" ? this.ctx.typing().allFields(heldType as ClassType).filter((f) => (f.access ?? "public") === "public") : held.fields;
       const place = this.copiesPlace(p.value);
+      // A value made for the spread is taken apart field by field, which would skip its disposer.
+      if (!place && this.ctx.tables().typing.disposable(heldType)) {
+        const name = this.ctx.typing().show(heldType);
+        throw new CompileError("E0214", `this spread would take apart a new '${name}', but '${name}' has a '[Symbol.dispose]' method, which runs on the whole value when it is dropped; put it in a variable and spread that, which copies its fields`, p.start, p.end);
+      }
+      const parts = held.kind === "class" ? this.ctx.typing().allFields(heldType as ClassType).filter((f) => (f.access ?? "public") === "public") : held.fields;
       for (const f of parts) {
         merged.delete(f.name);
         merged.set(f.name, { name: f.name, type: f.type });
@@ -10582,15 +10586,13 @@ export class Expressions<C extends Context> implements Union<C> {
     const plain = this.ctx.tables().typing.lower(field.type);
     const already = plain === "null" || (typeof plain !== "string" && this.ctx.typing().kindOf(plain) === "union") || (boxed !== undefined && plain === this.ctx.tables().typing.lower(boxed));
     if (p.kind === "property" && boxed !== undefined && typeof boxed !== "string" && this.kindOf(boxed) === "dyn" && !already) {
-      const arg9564_1 = `type '${this.ctx.typing().show(field.type)}' is not assignable to type '${this.ctx.typing().show(boxed)}'`;
-      this.coerce(p.value, field.type, boxed, arg9564_1);
+      this.coerceAs(p.value, field.type, boxed, "type ", " is not assignable to type ", "");
       return { ...field, type: boxed };
     }
     // An arrow written for a field the object's type stores a callable in is boxed into it.
     const want = p.kind === "property" ? this.ctx.exprsState.wanted.get(p.value) : undefined;
     if (p.kind === "property" && typeof field.type !== "string" && this.ctx.typing().kindOf(field.type) === "closure" && (want !== undefined) && this.isCallable(want)) {
-      const arg9606_1 = `type '${this.ctx.typing().show(field.type)}' is not assignable to type '${this.ctx.typing().show(want)}'`;
-      this.coerce(p.value, field.type, want, arg9606_1);
+      this.coerceAs(p.value, field.type, want, "type ", " is not assignable to type ", "");
       return { ...field, type: want };
     }
     // With no type to say which, a sync arrow is stored as a callable of its own signature.
@@ -10599,8 +10601,7 @@ export class Expressions<C extends Context> implements Union<C> {
       const names = fn.params.map((_, i) => `p${i}`);
       const signature: FunctionRecord = fn.throws !== undefined ? { kind: "function", name: fn.name, names, params: fn.params.slice(), returns: fn.returns, throws: fn.throws, fields: [] } : { kind: "function", name: fn.name, names, params: fn.params.slice(), returns: fn.returns, fields: [] };
       const own = this.ctx.tables().typing.callableFrom(signature);
-      const arg9638_1 = `type '${this.ctx.typing().show(field.type)}' is not assignable to type '${this.ctx.typing().show(own)}'`;
-      this.coerce(p.value, field.type, own, arg9638_1);
+      this.coerceAs(p.value, field.type, own, "type ", " is not assignable to type ", "");
       return { ...field, type: own };
     }
     if (typeof field.type !== "string" && this.ctx.typing().kindOf(field.type) === "closure") throw unsupported("functions stored in objects", p);
@@ -10611,7 +10612,7 @@ export class Expressions<C extends Context> implements Union<C> {
   private propertyField(this: Mut<this>, p: Ref<ObjectProp>): Field {
     if (p.kind === "property") {
       // An object stores its fields, so an arrow written in one owns what it captures.
-      if (p.value.kind === "arrow") this.ctx.exprsState.owning.add(cloneExpr(p.value));
+      if (p.value.kind === "arrow") this.ctx.exprsState.owning.add(p.value.id);
       const type = this.value(p.value);
       // A value written `as const` keeps its literal type.
       if (this.writtenConst(p.value)) return { name: nameText(p.key)!, type };
@@ -10737,7 +10738,7 @@ export class Expressions<C extends Context> implements Union<C> {
   }
   /** @throws {CompileError} */
   private assignableToNow(this: Mut<this>, target: Ref<Expr>, reads: boolean): Type {
-    if ((target.kind === "member" || target.kind === "index") && target.object.kind === "ident") this.ctx.exprsState.objects.add(cloneExpr(target.object));
+    if ((target.kind === "member" || target.kind === "index") && target.object.kind === "ident") this.ctx.exprsState.objects.add(target.object.id);
     const setter = target.kind === "member" ? this.accessor(target) : undefined;
     const checking = this.ctx.checking();
     const tb = this.ctx.tables();
@@ -11389,7 +11390,7 @@ export class Expressions<C extends Context> implements Union<C> {
       const want = m.params[i]!;
       this.expect(e.args[i]!, want);
       const given = this.value(e.args[i]!);
-      this.coerce(e.args[i]!, given, want, `argument of type '${this.ctx.typing().show(given)}' is not assignable to parameter of type '${this.ctx.typing().show(want)}'`);
+      this.coerceAs(e.args[i]!, given, want, "argument of type ", " is not assignable to parameter of type ", "");
     }
     const tables = this.ctx.tables();
     tables.dynCalls.set(cloneExpr(e), { index: index as usize, mutable, owned: m.owned === true });
@@ -11447,8 +11448,7 @@ export class Expressions<C extends Context> implements Union<C> {
       const want = this.ctx.typing().rec(fn).params[i]!;
       this.expect(e.args[i]!, want);
       const given = this.value(e.args[i]!);
-      const arg10434_1 = `argument of type '${this.ctx.typing().show(given)}' is not assignable to parameter of type '${this.ctx.typing().show(want)}'`;
-      this.coerce(e.args[i]!, given, want, arg10434_1);
+      this.coerceAs(e.args[i]!, given, want, "argument of type ", " is not assignable to parameter of type ", "");
     }
     if (this.ctx.typing().holdsRef(this.ctx.typing().rec(fn).returns)) this.borrowsAt(e, [cloneExpr(callee)]);
     const tables = this.ctx.tables();

@@ -5275,7 +5275,7 @@ class BodyChecker implements Context, GuardHost {
     // A variable compared as declared, in a check it was already narrowed past, stays as narrow.
     let declared = new Set<LocalId>();
     walk({ of: "expr", node: e }, (n) => {
-      if (n.of === "expr" && n.node.kind === "ident" && this.exprsState.asDeclared.has(n.node)) declared.add(this.locals().get(n.node)!);
+      if (n.of === "expr" && n.node.kind === "ident" && this.exprsState.asDeclared.has(n.node.id)) declared.add(this.locals().get(n.node)!);
     });
     if (inside.length === 0 && declared.size === 0) return proven;
     const yes = this.keptFacts(proven.yes, inside, declared);
@@ -5345,7 +5345,7 @@ class BodyChecker implements Context, GuardHost {
       const to = this.cx.localOf(bound).type;
       this.exprs().expect(a, to);
       const t = this.exprs().value(a);
-      this.exprs().coerce(a, t, to, `argument of type '${this.cx.tables.typing.show(t)}' is not assignable to parameter of type '${this.cx.tables.typing.show(to)}'`);
+      this.exprs().coerceAs(a, t, to, "argument of type ", " is not assignable to parameter of type ", "");
     });
     this.cx.tables.selfCalls.add(cloneExpr(e));
     const id = this.instance().id;
@@ -5627,7 +5627,7 @@ class BodyChecker implements Context, GuardHost {
     // A target with only a setter can't be read for its type; its part keeps its own.
     try {
       const read = renumberExpr(cloneExpr(target), () => nextId(this.cx.tables.ids));
-      this.exprsState.asDeclared.add(cloneExpr(read));
+      this.exprsState.asDeclared.add(read.id);
       const t = this.exprs().value(read);
       return this.cx.kindOf(t) === "ref" ? undefined : t;
     } catch (err) {
@@ -6616,7 +6616,7 @@ class BodyChecker implements Context, GuardHost {
         if ((annotated !== undefined)) this.exprs().expect(d.init, annotated);
         const type = this.exprs().value(d.init);
         if (s.keyword === "let") this.exprs().readOnlySubarray(d.init);
-        if (annotated !== undefined) this.exprs().coerce(d.init, type, annotated, `type '${this.cx.tables.typing.show(type)}' is not assignable to type '${this.cx.tables.typing.show(annotated)}'`);
+        if (annotated !== undefined) this.exprs().coerceAs(d.init, type, annotated, "type ", " is not assignable to type ", "");
         const closure = this.cx.recOf(type);
         if (family !== undefined && !(closure?.kind === "closure" && closure.generic !== undefined)) throw new CompileError("E0101", `type '${this.cx.tables.typing.show(type)}' is not assignable to type '${this.cx.tables.typing.show(family)}': it takes a generic function, one that works for every type`, d.init.start, d.init.end);
         // An interface describes the value, which keeps its own concrete type.
@@ -7101,9 +7101,8 @@ class BodyChecker implements Context, GuardHost {
         const expected = this.state.declared ?? this.state.inferred;
         // A subclass's copy of a member returning `this` must give back the subclass.
         const inherits = this.f().copyOf !== undefined && selfTyped(this.f()) ? `: '${this.cx.tables.typing.show(this.f().self!.type)}' inherits this method, and its 'this' return type is the receiver's own class, so return 'this'` : "";
-        const message = `type '${this.cx.tables.typing.show(type)}' is not assignable to return type '${this.cx.tables.typing.show(expected ?? type)}'${inherits}`;
-        if (expected !== undefined && s.value !== undefined) this.exprs().coerce(s.value, type, expected, message);
-        else if (expected !== undefined && type !== expected) throw new CompileError("E0101", message, s.start, s.end);
+        if (expected !== undefined && s.value !== undefined) this.exprs().coerceAs(s.value, type, expected, "type ", " is not assignable to return type ", inherits);
+        else if (expected !== undefined && type !== expected) throw new CompileError("E0101", `type '${this.cx.tables.typing.show(type)}' is not assignable to return type '${this.cx.tables.typing.show(expected)}'${inherits}`, s.start, s.end);
         const bound = r?.kind === "param" ? this.cx.recOf(r.bound) : undefined;
         const passedOn = bound?.kind === "function" && bound.generic !== undefined;
         const family = this.state.family;
