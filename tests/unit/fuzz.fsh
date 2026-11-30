@@ -176,6 +176,46 @@ function main() {}
   }
 }, { timeout: 60_000 });
 
+test("fishc fuzz keeps a target's declared throws: that throw rejects an input, and a panic is still a crash", () => {
+  const dir = scratch("fish-fuzz-throws-");
+  try {
+    const file = join(dir, "declared.fsh");
+    write(
+      file,
+      `class Oops {
+  constructor(public why: string) {}
+}
+
+function parseTag(data: Ref<u8[]>): void throws Oops {
+  if (data.length >= 1 && data[0] === 0x78) throw new Oops("bad tag");
+}
+
+fuzz("rejects", (data) throws Oops => {
+  parseTag(data);
+});
+
+fuzz("panics", (data) throws Oops => {
+  parseTag(data);
+  if (data.length >= 1 && data[0] === 0x46) assert(false, "found F");
+});
+`,
+    );
+    const clean = fishc(dir, ["fuzz", file, "rejects", "--runs", "2000", "--no-asan"]);
+    assert(clean.code === 0, `a declared throw counted as a crash: ${clean.out}\n${clean.err}`);
+    assert(clean.out.includes("ok ") && clean.out.includes("> rejects"), `missing ok line: ${clean.out}`);
+    const rejected = join(dir, "x.bin");
+    write(rejected, "x");
+    const replayed = fishc(dir, ["fuzz", file, "rejects", "--replay", rejected, "--no-asan"]);
+    assert(replayed.code === 0, `replaying a rejected input crashed: ${replayed.out}\n${replayed.err}`);
+
+    const hit = fishc(dir, ["fuzz", file, "panics", "--artifacts", join(dir, "art"), "--max-time", "20", "--no-asan"]);
+    assert(hit.code === 1, `expected the panic found, got ${hit.code}: ${hit.out}\n${hit.err}`);
+    assert(hit.err.includes("found F"), `missing panic message: ${hit.err}`);
+  } finally {
+    removed(dir);
+  }
+}, { timeout: 60_000 });
+
 test("fishc fuzz handles dotfiles, flag isolation, empty files, and multi-target runs", () => {
   const dir = scratch("fish-fuzz-edge-");
   try {
