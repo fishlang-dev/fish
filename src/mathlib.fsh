@@ -442,14 +442,16 @@ export async function objectAsync(u: Ref<Unit>, out: string, cc = "clang"): Prom
 }
 
 // Whether this build made the lock and so compiles the object. A lock older than any compile takes
-// was left by a build that died, and is cleared for the next try.
-/** @throws {IoError} */
+// was left by a build that died, and is cleared for the next try. Only a lock that is there means
+// another build: any other failure, such as a cache that can't be written, would never clear.
+/** @throws {Error | IoError} */
 function claimed(lock: string): boolean {
   mkdirSync(dirname(lock), { recursive: true });
   try {
     closeSync(openSync(lock, "wx"));
     return true;
-  } catch (_e) {
+  } catch (e) {
+    if ((e as IoError).code !== "EEXIST") throw new Error(`can't write the object cache at ${dirname(lock)}: ${(e as IoError).message}; set FISH_CACHE_DIR to a directory you can write`);
     try {
       if ((Date.now() as f64) - statSync(lock).mtimeMs > 300_000) rmSync(lock, { force: true });
     } catch (_gone) {

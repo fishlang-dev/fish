@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { argv } from "node:process";
 import { CompileError, formatError } from "../../src/diag.fsh";
 import { build, buildAsync, compile, engineDir, runtimeLinks, runtimeUnits } from "../../src/main.fsh";
-import { buildSession, cachedObject, cachedObjectAsync, files, mathObjectsAsync, type Unit } from "../../src/mathlib.fsh";
+import { buildSession, cachedObject, cachedObjectAsync, files, mathObjectsAsync, objectAsync, type Unit } from "../../src/mathlib.fsh";
 import { checkKey, checkPath, readCheck, readEnvelope, writeCheck, writtenEnvelope, type Envelope } from "../../src/checkcache.fsh";
 import { newSession } from "../../src/compilation.fsh";
 import { hostTarget } from "../../src/target.fsh";
@@ -159,6 +159,25 @@ test("a failed compile leaves nothing in the cache", () => {
   assert(message.includes("clang failed building broken"), `expected a clang failure, got: ${message === "" ? "an object" : message}`);
   same(JSON.stringify(listed(join(root, "failed", "objects"))), "[]", "the cache");
 }, { timeout: 120_000 });
+
+test("an object cache that can't be written fails the build once, naming it", async () => {
+  const root = scratch("fish-cache-");
+  const objects = join(root, "objects");
+  made(objects);
+  let message = "";
+  try {
+    chmodSync(objects, 0o555);
+    const unit: Unit = { name: "small", args: ["-x", "c", "-"], stdin: "int small;", inputs: [] };
+    const _object = await objectAsync(unit, join(objects, "small.o"));
+  } catch (e) {
+    message = failure(e);
+  }
+  try {
+    chmodSync(objects, 0o755);
+  } catch (_e) {}
+  removed(root);
+  assert(message.includes(`can't write the object cache at ${objects}`), `expected the cache named, got: ${message === "" ? "an object" : message}`);
+}, { timeout: 30_000 });
 
 test("static and shared libraries link the cached runtime, built position-independent", () => {
   const root = scratch("fish-cache-");
