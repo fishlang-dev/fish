@@ -637,7 +637,19 @@ function main() {
 }
 `;
   sameOut(sanitized(project(root, "p0", main), main), ok("made3\n"), "the program");
-  sameOut(run(root, "p1", `import { shout } from "esm";\nfunction main() {\n  const l = new Lock("a");\n  l.update((v) => { v = shout(v); });\n}\n`), { stdout: "", stderr: "panicked at main.fsh:4:25:\ncalled into JS while holding a Lock, which a callback JS runs may wait for; call the package before 'update' or after it\nstack backtrace:\n   0: <arrow 4:12> at main.fsh:4:25\n   1: main at main.fsh:4:3\n", exitCode: 101 }, "calling under a Lock");
+  // Freeing the emitter drops the callback, whose capture is a handle released as it is freed.
+  const nested = `import { Emitter, make, relabel } from "esm";
+function main() {
+  const m = make(1);
+  const e = new Emitter();
+  e.on((s) => s + relabel(m));
+  const l = new Lock([e]);
+  l.update((xs) => { xs.pop(); });
+  console.log(relabel(make(2)));
+}
+`;
+  sameOut(sanitized(project(root, "p2", nested), nested), ok("made2\n"), "a handle released while one is freed");
+  sameOut(run(root, "p1",`import { shout } from "esm";\nfunction main() {\n  const l = new Lock("a");\n  l.update((v) => { v = shout(v); });\n}\n`), { stdout: "", stderr: "panicked at main.fsh:4:25:\ncalled into JS while holding a Lock, which a callback JS runs may wait for; call the package before 'update' or after it\nstack backtrace:\n   0: <arrow 4:12> at main.fsh:4:25\n   1: main at main.fsh:4:3\n", exitCode: 101 }, "calling under a Lock");
   removed(root);
 }, { timeout: 30_000 });
 
