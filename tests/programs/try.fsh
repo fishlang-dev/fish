@@ -1,3 +1,49 @@
+// case: try_abandoned_assignment
+// An assignment a raise abandons no longer holds its target in the catch.
+function main() {
+  let ys: i64[] = [1]
+  function g(): i64 throws i64 {
+    if (ys.length > 0) throw 3
+    return 0
+  }
+  try {
+    ys[0] = g()
+  } catch (e) {
+    ys.push(e)
+  }
+  print(ys.length)
+}
+// expect: 2
+// case: try_abandoned_call
+// A call whose argument raises lends its receiver no longer in the catch.
+function parse(n: i64): i64 throws i64 {
+  if (n > 0) throw n
+  return n
+}
+function main() {
+  let xs: i64[] = []
+  try {
+    xs.push(parse(1))
+  } catch (e) {
+    xs.push(e)
+  }
+  print(xs.length)
+}
+// expect: 1
+// case: try_abandoned_for_of
+// A loop a raise leaves no longer reads its array in the catch.
+function main() {
+  let xs: i64[] = [1, 2, 3]
+  try {
+    for (const x of xs) {
+      if (x > 1) throw x
+    }
+  } catch (e) {
+    xs.push(e)
+  }
+  print(xs.length)
+}
+// expect: 4
 // case: try_annotation
 // A catch parameter's type comes from the try.
 function f(): i64 throws i64 { return 1 }
@@ -58,6 +104,19 @@ function main() throws i64 {
 // expect: thrown 5
 // expect: relay caught -3
 // fails: Error: -30
+// case: try_enclosing_loop_lent
+// A loop around the try still reads its array in the catch.
+function main() {
+  let xs: i64[] = [1]
+  for (const x of xs) {
+    try {
+      if (x > 0) throw x
+    } catch (e) {
+      xs.push(e)
+    }
+  }
+}
+// error: cannot change 'xs' while a 'for...of' loop is reading 'xs'
 // case: try_finally
 // A finally runs however its try or catch is left: normally, after a catch, on return, break and
 // continue, nested, and when an error propagates out.
