@@ -1292,7 +1292,7 @@ function discoverFuzz(session: BuildSession, dir: string, files: Ref<string[]>):
     try {
       const targets = liftFuzz(compilation, loaded.modules, paths);
       let shown: FuzzTarget[] = [];
-      for (const t of targets) shown.push({ name: t.name, module: { file: relative(realDir, t.module.path), path: t.module.path }, index: t.index });
+      for (const t of targets) shown.push({ name: t.name, module: { file: relative(realDir, t.module.path), path: t.module.path }, index: t.index, throws: t.throws });
       return shown;
     } catch (e) {
       if (e instanceof CompileError) throw sourced(e, copyNames(compilation.names), loaded.sources);
