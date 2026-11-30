@@ -4,8 +4,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Checked } from "./check.fsh";
 import { compiledOf } from "./codegen.fsh";
 import { type Session } from "./compilation.fsh";
-import { type Kept } from "./incremental.fsh";
-import { Index, membersOf, staticsOf, type Declared, type Member, type Typed } from "./navigate.fsh";
+import { unchanged, type Kept } from "./incremental.fsh";
+import { here, Index, membersOf, staticsOf, type Declared, type Member, type Typed } from "./navigate.fsh";
 import type { Ids } from "./ids.fsh";
 import { parse, type Stmt } from "./parser.fsh";
 import { format } from "./printer.fsh";
@@ -145,18 +145,20 @@ function named(checked: Ref<Checked>, t: Type): string {
 }
 
 // A hint after each fallible call and `await` in `text` within `range`, naming what it can throw.
-// A generic body's definition and its instances share nodes, so a place is hinted once.
-export function hints(checked: Ref<Checked>, text: string, range: Ref<Range>): Hint[] {
+// A generic body's definition and its instances share nodes, so a place is hinted once. Places are
+// mapped through `sources`, so a body a kept check read again is hinted where it is written now.
+export function hints(checked: Ref<Checked>, sources: Ref<Source[]>, text: string, range: Ref<Range>): Hint[] {
   let found = new Map<usize, Hint>();
   for (const instance of compiledOf(checked)) {
     for (const [at, raised] of instance.raises.entries()) {
+      const end = here(sources, at.end);
       // Past the document's text is another file's.
-      if (at.kind === "throw" || at.end > text.length || found.has(at.end)) continue;
-      const place = position(text, at.end);
+      if (at.kind === "throw" || end > text.length || found.has(end)) continue;
+      const place = position(text, end);
       if (!before(range.start, place) || !before(place, range.end)) continue;
       let hint: Hint = { position: place, label: `throws ${named(checked, raised.from)}`, paddingLeft: true };
       if (raised.wrapper !== undefined) hint.tooltip = `becomes '${named(checked, raised.to)}' through 'From'`;
-      found.set(at.end, hint);
+      found.set(end, hint);
     }
   }
   let ends = [...found.keys()];
@@ -169,14 +171,14 @@ export function hints(checked: Ref<Checked>, text: string, range: Ref<Range>): H
 // What hovering at `offset` shows: the type of the expression there, as `name: type` for a name,
 // and where the name is declared.
 /** @throws {TypeError} */
-export function hover(checked: Ref<Checked>, index: Ref<Index>, sources: Ref<Source[]>, path: string, text: string, offset: usize): string {
+export function hover(checked: Ref<Checked>, index: Ref<Index>, path: string, text: string, offset: usize): string {
   const typed = index.typedAt(offset);
   if (typed === undefined) return "null";
   const t = named(checked, typed!.type);
   let value = "```fsh\n" + (typed!.name === undefined ? t : `${typed!.name!}: ${t}`) + "\n```";
   const decl = index.declAt(offset);
   if (decl !== undefined) {
-    const at = located(path, text, sources, decl!.start, decl!.end);
+    const at = located(path, text, index.files, decl!.start, decl!.end);
     if (at !== undefined) value += `\n\nDeclared in \`${relative(dirname(path), fileURLToPath(at!.uri))}:${at!.range.start.line + 1}\``;
   }
   const range = { start: position(text, typed!.start), end: position(text, typed!.end) };
@@ -185,14 +187,14 @@ export function hover(checked: Ref<Checked>, index: Ref<Index>, sources: Ref<Sou
 
 // The places naming the declaration at `offset`, with the declaration itself when `withDecl`;
 // std's have no file to show.
-export function references(index: Ref<Index>, sources: Ref<Source[]>, path: string, text: string, offset: usize, withDecl: boolean): Location[] {
+export function references(index: Ref<Index>, path: string, text: string, offset: usize, withDecl: boolean): Location[] {
   const decl = index.declAt(offset);
   if (decl === undefined) return [];
   let places: Declared[] = index.usesOf(decl!);
   if (withDecl) places.unshift(decl!);
   let out: Location[] = [];
   for (const p of places) {
-    const at = located(path, text, sources, p.start, p.end);
+    const at = located(path, text, index.files, p.start, p.end);
     if (at !== undefined) out.push(at!);
   }
   return out;
@@ -243,9 +245,11 @@ function items(checked: Ref<Checked>, members: Ref<Member[]>): string {
 
 // The members offered after the `.` before `offset` in `text`, the document at `path`. Code being
 // typed doesn't parse with `x.` in it, so the document is checked with the `.` and what follows it
-// up to the cursor left out, and the expression ending where the `.` was gives the type.
+// up to the cursor left out, and the expression ending where the `.` was gives the type. `last`
+// holds the last completion's check and index, reused while the open files and every file it read
+// are the same, as they are while the member's name is typed.
 /** @throws {Error | IoError} */
-export function complete(session: Session, path: string, text: string, offset: usize, open: Map<string, string>): string {
+export function complete(session: Session, path: string, text: string, offset: usize, open: Map<string, string>, last: Mut<Completed[]>): string {
   const none = '{"isIncomplete":false,"items":[]}';
   let start = offset;
   while (start > 0 && /[\w$#]/.test(text.charAt((start - 1) as i64))) start--;
@@ -255,25 +259,42 @@ export function complete(session: Session, path: string, text: string, offset: u
   const stripped = text.slice(0, objectEnd as i64) + text.slice(offset as i64);
   let files = open;
   files.set(path, stripped);
-  let looked: string[] = [];
-  try {
-    const made = new Queries(path, undefined, files, true).checked(session, looked, undefined);
-    const index = new Index(made.checked, made.loaded.modules);
-    const from = chainStart(stripped, objectEnd);
-    let found: i64 = -1;
-    for (let i: usize = 0; i < index.typed.length; i++) {
-      const t: Ref<Typed> = index.typed[i]!;
-      if (t.end !== objectEnd || t.start < from) continue;
-      if (found < 0 || t.start < index.typed[found as usize]!.start) found = i as i64;
+  if (last.length === 0 || last[0]!.path !== path || !sameFiles(last[0]!.files, files) || !unchanged(last[0]!.kept.contents, files)) {
+    while (last.length > 0) last.pop();
+    let looked: string[] = [];
+    try {
+      const made = new Queries(path, undefined, files.clone(), true).checked(session, looked, undefined);
+      const index = new Index(made.checked, made.loaded.modules, made.loaded.sources);
+      last.push({ path, files, kept: made, index });
+    } catch (e) {
+      if (e instanceof CompileError) return none;
+      throw e;
     }
-    if (found >= 0) return items(made.checked, membersOf(made.checked, index.typed[found as usize]!.type, objectEnd));
-    const name = stripped.slice(from as i64, objectEnd as i64);
-    if (/^[A-Za-z_$][\w$]*$/.test(name)) return items(made.checked, staticsOf(made.checked, name, objectEnd));
-    return none;
-  } catch (e) {
-    if (e instanceof CompileError) return none;
-    throw e;
   }
+  const done: Ref<Completed> = last[0]!;
+  const index: Ref<Index> = done.index;
+  const checked: Ref<Checked> = done.kept.checked;
+  const from = chainStart(stripped, objectEnd);
+  let found: i64 = -1;
+  for (let i: usize = 0; i < index.typed.length; i++) {
+    const t: Ref<Typed> = index.typed[i]!;
+    if (t.end !== objectEnd || t.start < from) continue;
+    if (found < 0 || t.start < index.typed[found as usize]!.start) found = i as i64;
+  }
+  if (found >= 0) return items(checked, membersOf(checked, index.typed[found as usize]!.type, objectEnd));
+  const name = stripped.slice(from as i64, objectEnd as i64);
+  if (/^[A-Za-z_$][\w$]*$/.test(name)) return items(checked, staticsOf(checked, name, objectEnd));
+  return none;
+}
+
+// The last completion's check: the document it was for, every open file's text it was checked
+// with, the stripped document's included, and what it found.
+type Completed = { path: string; files: Map<string, string>; kept: Kept; index: Index };
+
+function sameFiles(a: Ref<Map<string, string>>, b: Ref<Map<string, string>>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [k, v] of a) if (b.get(k) !== v) return false;
+  return true;
 }
 
 // The edit formatting `text` makes: the whole document replaced, or none when it is formatted
@@ -338,29 +359,36 @@ const CAPABILITIES = {
   completionProvider: { triggerCharacters: ["."] }, documentFormattingProvider: true, codeLensProvider: { resolveProvider: false },
 };
 
-// The document last checked cleanly: which one, the text it was checked with, and the check
-// itself, which the next check of the same document starts from.
-type Held = { uri: string; text: string; kept: Kept };
+// What a document's last clean check read: its own text and every file's, by path, so a pass over
+// the open documents leaves one alone while they read the same, whether or not its check is held.
+type Settled = { text: string; contents: Map<string, string | undefined> };
 
-// The server's state: the open documents' text, by URI, and the last clean check of one of them.
-// A change is checked once the input that has arrived is read, so a burst of edits read together
-// is checked once, and that check starts from the one before it.
-// `held` holds at most one, in an array because a check is an owned value a method has to take out
-// and put back. ponytail: one document's check, not one each; a table when editing two programs at
-// once proves to cost.
+// A document checked cleanly: which one, the text it was checked with, the check itself, which the
+// next check of the same document starts from, and the index hover, definition and references read
+// from it, made when one first asks, in an array since it is made after the check is held.
+type Held = { uri: string; text: string; kept: Kept; index: Index[] };
+
+// How many documents' checks are held, the least recently checked dropped first, so editing across
+// a few open files keeps each one's check incremental while memory stays bounded.
+const HELD: usize = 4;
+
+// The server's state: the open documents' text, by URI, and the last clean checks of the most
+// recently checked of them. A change is checked once the input that has arrived is read, so a
+// burst of edits read together is checked once, and that check starts from the one before it.
 class Server {
   shutdown: boolean;
   documents: Map<string, string>;
   held: Held[];
-  // What hover, definition and references read from the held check, made when one first asks.
-  index: Index[];
+  settled: Map<string, Settled>;
+  completed: Completed[];
   changed: boolean;
 
   constructor() {
     this.shutdown = false;
     this.documents = new Map<string, string>();
     this.held = [];
-    this.index = [];
+    this.settled = new Map<string, Settled>();
+    this.completed = [];
     this.changed = false;
   }
 
@@ -368,27 +396,50 @@ class Server {
     return process.exit(this.shutdown ? 0 : 1);
   }
 
+  // Where the held check of the document at `uri` is, or -1.
+  heldAt(uri: string): i64 {
+    for (let i: usize = 0; i < this.held.length; i++) if (this.held[i]!.uri === uri) return i as i64;
+    return -1;
+  }
+
+  // The held check of the document at `uri`, taken out of those held.
+  taken(this: Mut<this>, uri: string): Kept | undefined {
+    let kept: Kept | undefined = undefined;
+    let rest: Held[] = [];
+    while (this.held.length > 0) {
+      let h = this.held.shift()!;
+      if (h.uri === uri) kept = h.kept;
+      else rest.push(h);
+    }
+    this.held = rest;
+    return kept;
+  }
+
   // Checks the open document at `uri` and publishes what it found. Each check compiles within a
   // session of its own, since a check uses up the one it is given, and starts from the last check
-  // of this document when there is one.
-  check(this: Mut<this>, uri: string) {
+  // of this document when there is one. When `settling`, a document whose text and every file its
+  // last clean check read are as they were is not checked again, since its diagnostics are already
+  // published; that holds whether or not its check is still held, so dropping one never makes a
+  // pass over the open documents check it from scratch.
+  check(this: Mut<this>, uri: string, settling: boolean) {
     const text = this.documents.get(uri);
     if (text === undefined || !uri.startsWith("file:")) return;
     const now = text!;
-    // Another document's check can't stand in for this one's, so it is dropped rather than kept.
-    let kept: Kept | undefined = undefined;
-    if (this.held.length > 0) {
-      let was = this.held.shift()!;
-      if (was.uri === uri) kept = was.kept;
-    }
     try {
       // An open file's unsaved text, and any other's on disk.
       let open = new Map<string, string>();
       for (const [u, t] of this.documents) if (u.startsWith("file:")) open.set(resolve(fileURLToPath(u)), t);
+      const last = this.settled.get(uri);
+      if (settling && last !== undefined && last!.text === now && unchanged(last!.contents, open)) return;
+      this.settled.delete(uri);
+      let kept = this.taken(uri);
       const found = diagnose(cachedSession(), fileURLToPath(uri), now, open, kept);
       notify("textDocument/publishDiagnostics", JSON.stringify({ uri, diagnostics: found.diagnostics }));
-      this.index = [];
-      if (found.kept !== undefined) this.held = [{ uri, text: now, kept: found.kept! }];
+      if (found.kept !== undefined) {
+        this.settled.set(uri, { text: now, contents: found.kept!.contents.clone() });
+        this.held.push({ uri, text: now, kept: found.kept!, index: [] });
+        if (this.held.length > HELD) this.held.shift();
+      }
     } catch (e) {
       notify("window/logMessage", JSON.stringify({ type: 1, message: `fishc couldn't check ${uri}: ${(e as { message: string }).message}` }));
     }
@@ -399,7 +450,7 @@ class Server {
     if (!this.changed) return;
     this.changed = false;
     const uris = [...this.documents.keys()];
-    for (const uri of uris) this.check(uri);
+    for (const uri of uris) this.check(uri, true);
   }
 
   /** @throws {Error} */
@@ -417,10 +468,8 @@ class Server {
     } else if (method === "textDocument/didSave") this.changed = true;
     else if (method === "textDocument/didClose") {
       this.documents.delete(uri);
-      if (this.held.length > 0 && this.held[0]!.uri === uri) {
-        this.held = [];
-        this.index = [];
-      }
+      const _dropped = this.taken(uri);
+      this.settled.delete(uri);
       const none: Diagnostic[] = [];
       notify("textDocument/publishDiagnostics", JSON.stringify({ uri, diagnostics: none }));
       // Its importers now read it from disk.
@@ -431,20 +480,26 @@ class Server {
   // Whether the held check is of the document at `uri` as it reads now, checking it first when it
   // isn't, so a request made before the change was checked doesn't wait for the next edit.
   current(this: Mut<this>, uri: string): boolean {
-    if (!this.fresh(uri)) this.check(uri);
+    if (!this.fresh(uri)) this.check(uri, false);
     return this.fresh(uri);
   }
 
   fresh(uri: string): boolean {
     const written = this.documents.get(uri);
-    return this.held.length > 0 && this.held[0]!.uri === uri && written !== undefined && this.held[0]!.text === written!;
+    const at = this.heldAt(uri);
+    return at >= 0 && written !== undefined && this.held[at as usize]!.text === written!;
   }
 
-  // The held check's index, made the first time a request needs it.
-  indexed(this: Mut<this>) {
-    if (this.index.length > 0) return;
-    const made = new Index(this.held[0]!.kept.checked, this.held[0]!.kept.loaded.modules);
-    this.index.push(made);
+  // The held check of the document at `uri`, which is fresh, with its index made the first time a
+  // request needs it.
+  indexed(this: Mut<this>, uri: string): usize {
+    const at = this.heldAt(uri) as usize;
+    if (this.held[at]!.index.length === 0) {
+      const h: Ref<Held> = this.held[at]!;
+      const made = new Index(h.kept.checked, h.kept.loaded.modules, h.kept.loaded.sources);
+      this.held[at]!.index.push(made);
+    }
+    return at;
   }
 
   // Hover, definition and references, at the request's position in the held check's document.
@@ -452,24 +507,22 @@ class Server {
     const uri = params.textDocument?.uri ?? "";
     const at: Ref<Position | undefined> = params.position;
     if (at === undefined || !this.current(uri)) return method === "textDocument/references" ? "[]" : "null";
-    this.indexed();
-    const held: Ref<Held> = this.held[0]!;
-    const index: Ref<Index> = this.index[0]!;
+    const held: Ref<Held> = this.held[this.indexed(uri)]!;
+    const index: Ref<Index> = held.index[0]!;
     let path = "";
     try {
       path = fileURLToPath(uri);
-      if (method === "textDocument/hover") return hover(held.kept.checked, index, held.kept.loaded.sources, path, held.text, offsetOf(held.text, at!));
+      if (method === "textDocument/hover") return hover(held.kept.checked, index, path, held.text, offsetOf(held.text, at!));
     } catch (e) {
       return "null";
     }
     const offset = offsetOf(held.text, at!);
-    const sources: Ref<Source[]> = held.kept.loaded.sources;
     if (method === "textDocument/definition") {
       const decl = index.declAt(offset);
-      const there = decl === undefined ? undefined : located(path, held.text, sources, decl!.start, decl!.end);
+      const there = decl === undefined ? undefined : located(path, held.text, index.files, decl!.start, decl!.end);
       return there === undefined ? "null" : JSON.stringify(there!);
     }
-    return JSON.stringify(references(index, sources, path, held.text, offset, params.context?.includeDeclaration ?? true));
+    return JSON.stringify(references(index, path, held.text, offset, params.context?.includeDeclaration ?? true));
   }
 
   // Completion, formatting and code lenses, which read the document's text as it is now.
@@ -485,7 +538,7 @@ class Server {
       if (at === undefined) return "null";
       let open = new Map<string, string>();
       for (const [u, t] of this.documents) if (u.startsWith("file:")) open.set(resolve(fileURLToPath(u)), t);
-      return complete(cachedSession(), path, text!, offsetOf(text!, at!), open);
+      return complete(cachedSession(), path, text!, offsetOf(text!, at!), open, this.completed);
     } catch (e) {
       notify("window/logMessage", JSON.stringify({ type: 1, message: `fishc couldn't answer '${method}': ${(e as { message: string }).message}` }));
       return "null";
@@ -497,7 +550,8 @@ class Server {
       const uri = params.textDocument?.uri ?? "";
       const range: Ref<Range | undefined> = params.range;
       if (!this.current(uri) || range === undefined) return { result: "[]" };
-      return { result: JSON.stringify(hints(this.held[0]!.kept.checked, this.held[0]!.text, range)) };
+      const h: Ref<Held> = this.held[this.heldAt(uri) as usize]!;
+      return { result: JSON.stringify(hints(h.kept.checked, h.kept.loaded.sources, h.text, range)) };
     }
     if (method === "textDocument/hover" || method === "textDocument/definition" || method === "textDocument/references") return { result: this.navigate(method, params) };
     if (method === "textDocument/completion" || method === "textDocument/formatting" || method === "textDocument/codeLens") return { result: this.edited(method, params) };
