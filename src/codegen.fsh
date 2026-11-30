@@ -1735,7 +1735,7 @@ class Codegen implements PrintHost, ComptimeHost {
         }
         // What calling it gives and takes, which every instance sharing the code must agree on: as
         // types, since one IR shape can hold values that are dropped or dispatched differently.
-        const target = this.calledThrough(i, p.pattern.kind === "ident" ? p.pattern.name : "");
+        const target = this.calledThrough(i, p);
         parts.push(target === undefined ? "*" : `*${this.inst(target).throws === undefined ? "" : this.tables.typing.keyOf(this.inst(target).throws!)}*${this.tables.typing.keyOf(this.inst(target).returns)}(${this.bodyAt(target).params.map((q) => this.tables.typing.keyOf(this.loc(this.inst(target).locals.get(q)!).type)).join(",")})`);
       }
       let bound = [...this.inst(i).bindings];
@@ -1759,8 +1759,7 @@ class Codegen implements PrintHost, ComptimeHost {
         let code = new Map<usize, InstanceId | undefined>();
         const items = found.get(i.id)!;
         for (const k of items) {
-          const pattern: Ref<Pattern> = b.params[k]!.pattern;
-          code.set(k, this.calledThrough(i.id, pattern.kind === "ident" ? pattern.name : ""));
+          code.set(k, this.calledThrough(i.id, b.params[k]!));
         }
         out.set(i.id, { template, at: found.get(i.id)!, code });
       }
@@ -1773,8 +1772,8 @@ class Codegen implements PrintHost, ComptimeHost {
     return callbacksOnlyCalled(this.tables.arenas, this.tables.typing, i);
   }
 
-  calledThrough(i: InstanceId, name: string): InstanceId | undefined {
-    return calledThrough(this.tables.arenas, i, name);
+  calledThrough(i: InstanceId, p: Ref<Param>): InstanceId | undefined {
+    return calledThrough(this.tables.arenas, i, p);
   }
 
 

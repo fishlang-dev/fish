@@ -85,6 +85,39 @@ function main() {
   assert(runs === 2, `${runs} instances of run, whose closures drop different results`);
 });
 
+// A callback parameter is told apart from another binding of its name, so a shadowing binding
+// neither stops the sharing nor makes a parameter that is never called look only called.
+test("a binding shadowing a callback parameter is not the parameter", () => {
+  const file = program("callback_shared.fsh");
+  const parts = read(file).split(/^\/\/ case: .*$/m);
+  const names = [...read(file).matchAll(/^\/\/ case: (.*)$/gm)].map((m) => m[1]);
+  let shadowed: usize = 0;
+  for (let k: usize = 0; k < names.length; k++) {
+    if (!names[k]!.startsWith("callback_shared_shadowed_")) continue;
+    shadowed++;
+    const ir = compiled(parts[k + 1]!, file);
+    const defined = count(ir, ir.match(/^define .*@"fsh\.walk#[0-9a-z]+"\(/gm));
+    assert(defined === 1, `${names[k]}: ${defined} instances of walk`);
+  }
+  assert(shadowed === 5, `${shadowed} shadowing cases`);
+  const uncalled = compiled(`
+function run(n: i64, f: (x: i64) => i64): i64 {
+  let t = 0;
+  {
+    const f = (x: i64) => x * 2 + n;
+    t = f(n);
+  }
+  return t;
+}
+function main() {
+  const k = 5;
+  const s = "x".repeat(3);
+  console.log(run(1, (x) => x + k), run(2, (x) => x + (s.length as i64)));
+}`, file);
+  const runs = count(uncalled, uncalled.match(/^define .*@"fsh\.run#[0-9a-z]+"\(/gm));
+  assert(runs === 2, `${runs} instances of run, whose parameter is never called`);
+});
+
 // A body with no code, named `name`, owned by `owner`.
 function body(arenas: Mut<Arenas>, name: string, owner?: ClassType): BodyId {
   return arenas.addBody({ id: 0, start: 0, end: 0, name, params: [], body: [], returnType: undefined, owner }).bodyId;
