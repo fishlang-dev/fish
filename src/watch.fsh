@@ -136,15 +136,29 @@ export async function stopped(child: Ref<Subprocess>): Promise<Event> {
   return { kind: "stopped" };
 }
 
-// A change to one of `names` in `dir`, until `signal`. A watch that fails counts as a change,
-// leaving the settle's comparison of contents to decide.
+// The directories a watch failed on, each reported once however many rounds retry it.
+const UNWATCHABLE = new Lock<string[]>([]);
+const RETRY_MS = 1000;
+
+// A change to one of `names` in `dir`, until `signal`. A watch that fails (no permission, out of
+// descriptors) is said once, then counts as a change every RETRY_MS, so the settle's comparison of
+// contents polls that directory instead of the loop spinning on it.
+// ponytail: fixed one-second poll, back off if many directories fail at once
 async function changeIn(dir: string, names: string[], signal: AbortSignal): Promise<Event> {
   try {
     for await (const e of watch(dir, { signal })) {
       const name = e.filename;
       if (name === null || names.includes(basename(name))) return { kind: "change" };
     }
-  } catch (_e) {}
+  } catch (e) {
+    const first = UNWATCHABLE.update((d): boolean => {
+      if (d.includes(dir)) return false;
+      d.push(dir);
+      return true;
+    });
+    if (first) console.error(`[fishc] can't watch ${shown(dir)}: ${e.message}; checking it every second instead`);
+    await Bun.sleep(RETRY_MS);
+  }
   return { kind: "change" };
 }
 
