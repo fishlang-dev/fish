@@ -103,3 +103,13 @@ test("a range that names a -0 pre-release opts into that version's pre-releases,
   holds("1.5.0-beta", "^1.0.0-0", false, failures);
   assert(failures.length === 0, failures.join("\n"));
 });
+
+test("a version part past Number.MAX_SAFE_INTEGER is refused, as npm refuses it, however large", () => {
+  const shown = formatVersion(v("9007199254740991.0.0"));
+  assert(shown === "9007199254740991.0.0", `formatted as ${shown}`);
+  assert(parseRange("^9007199254740991") !== undefined, "^2^53-1 didn't parse as a range");
+  for (const big of ["9007199254740992", "9223372036854775807", "9223372036854775808", "18446744073709551616"]) {
+    for (const text of [`${big}.0.0`, `1.${big}.0`, `1.2.${big}`, `1.2.3-${big}`]) assert(parseVersion(text) === undefined, `'${text}' parsed as a version`);
+    for (const text of [`^${big}`, `~1.${big}`, `>=1.2.${big}`, `1.x - ${big}.0.0`]) assert(parseRange(text) === undefined, `'${text}' parsed as a range`);
+  }
+});

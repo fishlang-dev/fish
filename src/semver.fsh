@@ -9,20 +9,24 @@ export function parseVersion(text: string): Version | undefined {
   if (m === null) return undefined;
   const pre = identifiers(m[4]);
   if (pre === undefined) return undefined;
-  return { major: whole(m[1]!), minor: whole(m[2]!), patch: whole(m[3]!), pre };
+  const [major, minor, patch] = [whole(m[1]!), whole(m[2]!), whole(m[3]!)];
+  if (major === undefined || minor === undefined || patch === undefined) return undefined;
+  return { major, minor, patch, pre };
 }
 
-// A run of digits as a number; the patterns here only give it digits.
-function whole(digits: string): u64 {
-  return parseInt(digits)! as u64;
+// A run of digits as a number, undefined past what npm takes, as its semver refuses a part
+// past Number.MAX_SAFE_INTEGER; the patterns here only give it digits.
+function whole(digits: string): u64 | undefined {
+  const n = parseInt(digits);
+  return n !== undefined && Number.isSafeInteger(n!) ? (n! as u64) : undefined;
 }
 
 // A pre-release's identifiers, numbers as numbers; a number with a leading zero isn't one.
 function identifiers(text: string | undefined): (string | u64)[] | undefined {
   if (text === undefined) return [];
   const parts = text.split(".");
-  if (parts.some((p) => /^0\d/.test(p) || (/^\d+$/.test(p) && !Number.isSafeInteger(parseFloat(p)!)))) return undefined;
-  return parts.map((p): string | u64 => (/^\d+$/.test(p) ? whole(p) : p));
+  if (parts.some((p) => /^0\d/.test(p) || (/^\d+$/.test(p) && whole(p) === undefined))) return undefined;
+  return parts.map((p): string | u64 => (/^\d+$/.test(p) ? whole(p)! : p));
 }
 
 export const formatVersion = (v: Ref<Version>): string => `${v.major}.${v.minor}.${v.patch}${v.pre.length > 0 ? `-${v.pre.join(".")}` : ""}`;
@@ -63,6 +67,7 @@ function partial(text: string): Partial | undefined {
   if (text === "") return { pre: [] };
   const m = PARTIAL.exec(text);
   if (m === null) return undefined;
+  if ([m[1], m[2], m[3]].some((p) => p !== undefined && /^\d+$/.test(p) && whole(p) === undefined)) return undefined;
   const part = (p: string | undefined): u64 | undefined => (p === undefined || /^[xX*]$/.test(p) ? undefined : whole(p));
   const [major, minor, patch] = [part(m[1]), part(m[2]), part(m[3])];
   if ((major === undefined && minor !== undefined) || (minor === undefined && patch !== undefined)) return undefined;

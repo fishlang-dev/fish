@@ -180,7 +180,11 @@ class TomlReader {
     const word = found === null ? "" : found[0]!;
     this.at += word.length;
     if (word === "true" || word === "false") return { value: word === "true", start, end: this.at };
-    if (/^[+-]?(0|[1-9]\d*)$/.test(word)) return { value: parseInt(word)!, start, end: this.at };
+    if (/^[+-]?(0|[1-9]\d*)$/.test(word)) {
+      const n = parseInt(word);
+      if (n === undefined) throw new CompileError("E0904", "this integer doesn't fit in 64 bits, as TOML requires", start, this.at);
+      return { value: n!, start, end: this.at };
+    }
     if (word === "") throw new CompileError("E0904", "expected a value after '='", start, start + 1);
     throw unread(start, "this value");
   }
