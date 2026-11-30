@@ -194,10 +194,6 @@ export type Instance = {
   iterators?: NodeMap<Stmt, Expr>;
 };
 
-// A function's checked instances whose parameters at `at` hold closures the body only calls, each
-// under what its other bindings and those closures' shapes spell.
-type Lender = { at: usize[]; byKey: Map<string, InstanceId> };
-
 type Jump = Extract<Stmt, { kind: "break" | "continue" }>;
 
 // What a `break` or `continue` can name: a loop, a switch, or a labeled statement, whose
@@ -1466,9 +1462,12 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
   // Every closure's instance, and the instance each closure type calls.
   closures: InstanceId[];
   closureBodies: TypeMap<ClosureType, InstanceId>;
-  // For each function, its checked instances with parameters whose closures the body only calls,
-  // which a later instance differing only in those closures takes its check from.
-  lenders: Map<BodyId, Lender[]>;
+  // For each function, the sets of parameters whose closures its body only calls, in the order
+  // first seen; and, under `lenderKey`, the checked instance a later one differing only in those
+  // closures takes its check from. Kept apart so recording an instance writes one entry rather
+  // than copying every one recorded before.
+  lenders: Map<BodyId, usize[][]>;
+  lentBy: Map<string, InstanceId>;
   // Set by FISH_VERIFY_SHARED_CHECKS=1: an instance that would take another's check is checked
   // from the start as well, and the build stops where the two differ.
   verifyLent: boolean;
@@ -1536,7 +1535,8 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     this.nextLocal = 0;
     this.closures = [];
     this.closureBodies = new TypeMap<ClosureType, InstanceId>();
-    this.lenders = new Map<BodyId, Lender[]>();
+    this.lenders = new Map<BodyId, usize[][]>();
+    this.lentBy = new Map<string, InstanceId>();
     this.verifyLent = (process.env.FISH_VERIFY_SHARED_CHECKS ?? "") === "1";
   }
 
@@ -3900,35 +3900,34 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     at.sort((a, b) => (a < b ? -1 : 1));
     const key = this.lendKey(bindings, at);
     if (key === undefined) return;
-    let known: Lender[] = [];
-    const had = this.lenders.get(body);
-    if (had !== undefined) for (const l of had) known.push(l.clone());
     const spelled = at.join(",");
-    let found = false;
-    for (let i: usize = 0; i < known.length; i++) {
-      if (known[i]!.at.join(",") !== spelled) continue;
-      found = true;
-      if (!known[i]!.byKey.has(key)) known[i]!.byKey.set(key, id);
+    const had = this.lenders.get(body);
+    const found = had !== undefined && had!.some((l) => l.join(",") === spelled);
+    if (!found) {
+      let known: usize[][] = had !== undefined ? had!.map((l) => [...l]) : [];
+      known.push(at);
+      this.lenders.set(body, known);
     }
-    if (!found) known.push({ at, byKey: new Map<string, InstanceId>([[key, id]]) });
-    this.lenders.set(body, known);
+    const lent = lenderKey(body, spelled, key);
+    if (!this.lentBy.has(lent)) this.lentBy.set(lent, id);
   }
 
   // The checked instance `id` may take its check from, and the parameters whose closures differ.
   private lenderOf(this: Mut<this>, id: InstanceId): { from: InstanceId; at: usize[] } | undefined {
     const instance = this.tables.arenas.instanceOf(id);
     if (!instance.concrete || instance.bindings.size === 0) return undefined;
-    const known = this.lenders.get(instance.body);
+    const body = instance.body;
+    const known = this.lenders.get(body);
     if (known === undefined) return undefined;
     const bindings = new Map<string, Type>([...instance.bindings]);
     for (const l of known) {
-      const key = this.lendKey(bindings, l.at);
+      const key = this.lendKey(bindings, l);
       if (key === undefined) continue;
-      const from = l.byKey.get(key);
+      const from = this.lentBy.get(lenderKey(body, l.join(","), key));
       if (from === undefined || from === id || !this.done.has(from)) continue;
       const lender = this.tables.arenas.instanceOf(from);
       if (lender.lowered !== undefined || lender.retired === true) continue;
-      return { from, at: [...l.at] };
+      return { from, at: [...l] };
     }
     return undefined;
   }
@@ -7885,4 +7884,10 @@ function comparedInto(typing: Ref<Typing>, equalities: Ref<Tables["equalities"]>
 function closureRoot(arenas: Ref<Arenas>, i: InstanceId): InstanceId {
   const closure = bodyOf(arenas, arenas.instanceOf(i)).closure;
   return closure !== undefined ? closureRoot(arenas, closure.parent) : i;
+}
+
+// The key `Checker.lentBy` holds a lender under: a function, its set of only-called parameters,
+// and what an instance spells to that set. The first two hold no `;`, so no two keys collide.
+function lenderKey(body: BodyId, spelled: string, key: string): string {
+  return `${body};${spelled};${key}`;
 }
