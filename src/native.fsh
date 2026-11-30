@@ -10079,10 +10079,12 @@ int32_t fsh_rt_spawn_finish(int64_t handle, int64_t *numbers, fsh_array *out, fs
 // Bionic has posix_spawn_file_actions_addchdir_np only from API 34 and iOS not at all, so there a
 // child given a directory is forked and does what the file actions would, then changes directory
 // and execs. A failed exec's errno comes back through a close-on-exec pipe, as posix_spawnp
-// reports it.
+// reports it. As with posix_spawnp, the command is looked for on this process's PATH, not the
+// child's.
 #if (defined(__ANDROID__) && __ANDROID_API__ < 34) || defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)
 #define FSH_SPAWN_FORKS_FOR_DIR 1
 static int fsh_spawn_in(pid_t *pid, const char *file, const char *dir, int *pipes[3], int64_t flags, char **argv, char **envp) {
+  const char *search = getenv("PATH");
   int report[2];
   if (fsh_pipe(report) != 0) return errno;
   pid_t child = fork();
@@ -10099,9 +10101,21 @@ static int fsh_spawn_in(pid_t *pid, const char *file, const char *dir, int *pipe
       if (from < 0 || (from == fd ? fcntl(fd, F_SETFD, 0) : dup2(from, fd)) < 0) goto failed;
     }
     if ((flags & 1024) && setpgid(0, 0) != 0) goto failed;
+#ifdef __APPLE__
+    // What POSIX_SPAWN_CLOEXEC_DEFAULT does on the posix_spawnp path: the runtime marks some
+    // descriptors close-on-exec only after making them, so only the three streams reach the child.
+    for (int fd = 3, top = getdtablesize(); fd < top; fd++) if (fd != report[1]) close(fd);
+#endif
+    if (chdir(dir) != 0) goto failed;
+#ifdef __APPLE__
     extern char **environ;
     environ = envp;
-    if (chdir(dir) == 0) execvp(file, argv);
+    execvP(file, search ? search : "/usr/bin:/bin", argv);
+#else
+    // Bionic's execvpe searches the PATH of environ, still this process's, and runs with envp.
+    (void)search;
+    execvpe(file, argv, envp);
+#endif
   failed:;
     int failure = errno;
     write(report[1], &failure, sizeof failure);
