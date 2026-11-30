@@ -544,3 +544,174 @@ async function main(): Promise<void> throws IoError | ZlibError | TarError {
   }
   rmSync(dir, { recursive: true });
 }
+// case: tar_extract_hard_links_and_absolute_paths
+// expect: hard link: hello true
+// expect: link climbing: '../outside.txt' climbs out of the target, which extract refuses
+// expect: link to an absolute path: '/etc/hosts' is an absolute path, which extract refuses; an entry lands inside the target
+// expect: link through a symlink: 'b' would be written through the symlink 'hop', which extract refuses
+// expect: link to a symlink: 'b' would be written through the symlink 'hop', which extract refuses
+// expect: absolute entry: '/abs.txt' is an absolute path, which extract refuses; an entry lands inside the target
+// expect: nothing outside: true
+// Archives built by hand: a hard link extracted as one, and hard links climbing out, naming an
+// absolute path or reached through a symlink refused, as is an entry with an absolute path.
+import { extract, TarError } from "std:tar";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+function octalField(n: i64, length: i64): u8[] {
+  let digits = n.toString(8);
+  while ((digits.length as i64) < length - 1) digits = "0" + digits;
+  let out = new TextEncoder().encode(digits);
+  out.push(0);
+  return out;
+}
+
+function header(name: string, flag: i64, size: i64, target: string): u8[] {
+  let block: u8[] = new Array<u8>(512).fill(0);
+  const fields: [i64, u8[]][] = [[0, new TextEncoder().encode(name)], [100, octalField(0o644, 8)], [124, octalField(size, 12)], [136, octalField(0, 12)], [157, new TextEncoder().encode(target)], [257, new TextEncoder().encode("ustar")], [263, new TextEncoder().encode("00")]];
+  for (const [at, bytes] of fields) for (let i = 0; i < (bytes.length as i64); i++) block[(at + i) as usize] = bytes[i as usize]!;
+  block[156] = flag as u8;
+  for (let i = 148; i < 156; i++) block[i as usize] = 32;
+  let sum = 0;
+  for (const b of block) sum += b as i64;
+  const check = octalField(sum, 7);
+  for (let i = 0; i < 7; i++) block[(148 + i) as usize] = check[i as usize]!;
+  return block;
+}
+
+function file(out: Mut<u8[]>, name: string, text: string) {
+  const data = new TextEncoder().encode(text);
+  for (const b of header(name, 48, data.length as i64, "")) out.push(b);
+  for (const b of data) out.push(b);
+  for (let i = data.length as i64; i % 512 !== 0; i++) out.push(0);
+}
+
+function link(out: Mut<u8[]>, name: string, flag: i64, target: string) {
+  for (const b of header(name, flag, 0, target)) out.push(b);
+}
+
+function ending(out: Mut<u8[]>) {
+  for (let i = 0; i < 1024; i++) out.push(0);
+}
+
+async function attempt(what: string, bytes: u8[], to: string): Promise<void> {
+  try {
+    const _w = await extract(bytes, to);
+    console.log(what + ": extracted");
+  } catch (e) {
+    console.log(what + ": " + e.message);
+  }
+}
+
+async function main(): Promise<void> throws IoError | TarError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-tar-"));
+  let linked: u8[] = [];
+  file(linked, "a.txt", "hello");
+  link(linked, "b", 49, "a.txt");
+  ending(linked);
+  const out = join(dir, "t1");
+  const _w = await extract(linked, out);
+  console.log("hard link:", new TextDecoder().decode(readFileSync(join(out, "b"))), lstatSync(join(out, "b")).ino === lstatSync(join(out, "a.txt")).ino);
+  let climbing: u8[] = [];
+  link(climbing, "b", 49, "../outside.txt");
+  ending(climbing);
+  await attempt("link climbing", climbing, join(dir, "t2"));
+  let absolute: u8[] = [];
+  link(absolute, "b", 49, "/etc/hosts");
+  ending(absolute);
+  await attempt("link to an absolute path", absolute, join(dir, "t3"));
+  let through: u8[] = [];
+  file(through, "real/x.txt", "x");
+  link(through, "hop", 50, "real");
+  link(through, "b", 49, "hop/x.txt");
+  ending(through);
+  await attempt("link through a symlink", through, join(dir, "t4"));
+  let toLink: u8[] = [];
+  link(toLink, "hop", 50, "real");
+  link(toLink, "b", 49, "hop");
+  ending(toLink);
+  await attempt("link to a symlink", toLink, join(dir, "t5"));
+  let rooted: u8[] = [];
+  file(rooted, "/abs.txt", "x");
+  ending(rooted);
+  await attempt("absolute entry", rooted, join(dir, "t6"));
+  console.log("nothing outside:", !existsSync(join(dir, "outside.txt")) && !existsSync("/abs.txt"));
+  rmSync(dir, { recursive: true });
+}
+// case: tar_truncated_and_gnu_headers
+// expect: truncated header: this tar archive ends inside a header
+// expect: truncated data: this tar archive ends inside an entry's data
+// expect: gnu long names: true symlink true
+// expect: gnu binary size: bin.txt file 5 hello
+// Archives built by hand: one cut inside a header and one inside an entry's data are refused, and
+// GNU's long name and long link target headers and its base-256 size are read.
+import { entries, list, TarError } from "std:tar";
+
+function octalField(n: i64, length: i64): u8[] {
+  let digits = n.toString(8);
+  while ((digits.length as i64) < length - 1) digits = "0" + digits;
+  let out = new TextEncoder().encode(digits);
+  out.push(0);
+  return out;
+}
+
+function header(name: string, flag: i64, size: u8[], target: string): u8[] {
+  let block: u8[] = new Array<u8>(512).fill(0);
+  const fields: [i64, u8[]][] = [[0, new TextEncoder().encode(name)], [100, octalField(0o644, 8)], [124, size], [136, octalField(0, 12)], [157, new TextEncoder().encode(target)], [257, new TextEncoder().encode("ustar")], [263, new TextEncoder().encode("00")]];
+  for (const [at, bytes] of fields) for (let i = 0; i < (bytes.length as i64); i++) block[(at + i) as usize] = bytes[i as usize]!;
+  block[156] = flag as u8;
+  for (let i = 148; i < 156; i++) block[i as usize] = 32;
+  let sum = 0;
+  for (const b of block) sum += b as i64;
+  const check = octalField(sum, 7);
+  for (let i = 0; i < 7; i++) block[(148 + i) as usize] = check[i as usize]!;
+  return block;
+}
+
+function entry(out: Mut<u8[]>, name: string, flag: i64, data: Ref<u8[]>, target: string) {
+  for (const b of header(name, flag, octalField(data.length as i64, 12), target)) out.push(b);
+  for (const b of data) out.push(b);
+  for (let i = data.length as i64; i % 512 !== 0; i++) out.push(0);
+}
+
+function ending(out: Mut<u8[]>) {
+  for (let i = 0; i < 1024; i++) out.push(0);
+}
+
+async function attempt(what: string, source: u8[]): Promise<void> {
+  try {
+    const _h = await list(source);
+    console.log(what + ": listed");
+  } catch (e) {
+    console.log(what + ": " + e.message);
+  }
+}
+
+async function main(): Promise<void> throws IoError | TarError {
+  const hello = new TextEncoder().encode("hello");
+  const none: u8[] = [];
+  let whole: u8[] = [];
+  entry(whole, "a.txt", 48, hello, "");
+  await attempt("truncated header", whole.slice(0, 300));
+  let big: u8[] = [];
+  entry(big, "big.txt", 48, new TextEncoder().encode("x".repeat(5000)), "");
+  await attempt("truncated data", big.slice(0, 1200));
+  const longPath = "d".repeat(150) + "/" + "l".repeat(80);
+  const longTarget = "t".repeat(130) + "/" + "x".repeat(70);
+  let gnu: u8[] = [];
+  entry(gnu, "././@LongLink", 76, new TextEncoder().encode(longPath), "");
+  entry(gnu, "././@LongLink", 75, new TextEncoder().encode(longTarget), "");
+  entry(gnu, "short", 50, none, "cut");
+  ending(gnu);
+  const named = await list(gnu);
+  console.log("gnu long names:", named.length === 1 && named[0]!.path === longPath, named[0]!.type, named[0]!.target === longTarget);
+  let binary: u8[] = [];
+  const size: u8[] = [0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5];
+  for (const b of header("bin.txt", 48, size, "")) binary.push(b);
+  for (const b of hello) binary.push(b);
+  for (let i = 5; i < 512; i++) binary.push(0);
+  ending(binary);
+  let all = entries(binary);
+  for await (const e of all) console.log("gnu binary size:", e.path, e.type, e.size, new TextDecoder().decode(e.data));
+}

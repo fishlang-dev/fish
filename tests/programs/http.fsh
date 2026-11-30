@@ -1279,10 +1279,10 @@ async function main(): Promise<void> throws IoError {
     try {
       await conn.write(new TextEncoder().encode(flood));
     } catch (e) {}
-    await sleep(50);
+    // Checked while conn is still open, so only the flood, not a disconnect, can free the stream.
+    const said = await Promise.race([freed(gate.clone()), held()]);
+    console.log(said);
   }
-  const said = await Promise.race([freed(gate.clone()), held()]);
-  console.log(said);
 }
 // case: http_response_clone_read
 // panic: this Response's streamed body was already read, so it can't be cloned; make each copy from the text it gave
