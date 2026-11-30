@@ -166,7 +166,7 @@ function importsOf(bytes: Ref<u8[]>): string[] {
 
 test("a program built for wasm32-wasip1 runs under wasmtime", () => {
   if (!ready()) {
-    console.log("skipped: running a wasm32-wasip1 build needs wasi-libc, wasi-runtimes and wasmtime");
+    console.log("skip: running a wasm32-wasip1 build needs wasi-libc, wasi-runtimes and wasmtime");
     return;
   }
   const dir = scratch("fish-wasm-");
@@ -184,7 +184,7 @@ test("a program built for wasm32-wasip1 runs under wasmtime", () => {
 
 test("the browser loader serves every WASI call a built module imports", () => {
   if (!ready()) {
-    console.log("skipped: a browser build needs wasi-libc and wasi-runtimes");
+    console.log("skip: a browser build needs wasi-libc and wasi-runtimes");
     return;
   }
   const dir = scratch("fish-browser-");

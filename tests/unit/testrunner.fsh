@@ -297,6 +297,13 @@ test("a test calling its file's main reaches it", () => {
   removed(root);
 }, { timeout: 30_000 });
 
+test("a passing test that prints a skip line is reported and counted as skipped, a failing one still fails", () => {
+  const root = scratch("fish-test-");
+  const dir = pkg(root, "skips", [["src/main.fsh", 'function main() {}\ntest("needs a tool", () => {\n  console.log("skip: no tool on PATH");\n});\ntest("runs", () => {});\ntest("fails anyway", () => {\n  console.log("skip: no tool on PATH");\n  process.exit(2);\n});\n']]);
+  equal(fishcTest(dir, []), { code: 1, out: "skip src/main.fsh > needs a tool: no tool on PATH\nok src/main.fsh > runs\nFAIL src/main.fsh > fails anyway\nskip: no tool on PATH\n1 passed, 1 failed, 1 skipped\n", err: "" }, "fishc test");
+  removed(root);
+}, { timeout: 30_000 });
+
 test("a failing test with no output is told by its exit code or signal", () => {
   const root = scratch("fish-test-");
   const dir = pkg(root, "silent", [["src/main.fsh", `${system()}test("exits", () => {\n  process.exit(3);\n});\ntest("is killed", () => {\n  unsafe { system(cString("kill -9 $PPID")); }\n});\n`]]);
