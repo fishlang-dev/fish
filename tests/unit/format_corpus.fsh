@@ -43,6 +43,9 @@ const REFUSED: [string, string][] = [
   ["tests/programs/jsx.fsh > jsx_spread_on_element", "a spread into an HTML element's attributes"],
   ["tests/programs/jsx.fsh > jsx_never_closed", "an element never closed"],
   ["tests/programs/jsx.fsh > jsx_attribute_string_unterminated", "an attribute string never closed"],
+  ["tests/programs/nesting.fsh > nesting_too_deep", "nesting past what the compiler's stack takes"],
+  ["tests/programs/nesting.fsh > nesting_conditional_chain_too_long", "nesting past what the compiler's stack takes"],
+  ["tests/programs/nesting.fsh > nesting_else_if_chain_too_long", "nesting past what the compiler's stack takes"],
 ];
 
 // The compiler's sources, each with a test of its own below.
