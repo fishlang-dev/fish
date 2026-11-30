@@ -420,8 +420,18 @@ export async function cachedObjectAsync(session: Mut<BuildSession>, u: Unit): Pr
 /** @throws {Error | IoError} */
 export async function objectAsync(u: Ref<Unit>, out: string, cc = "clang"): Promise<string> {
   const lock = `${out}.lock`;
+  let failed = 0;
   while (!existsSync(out)) {
-    if (!claimed(lock)) {
+    let mine = false;
+    try {
+      mine = claimed(lock);
+    } catch (e) {
+      const code = (e as IoError).code;
+      if (CACHE_UNWRITABLE.includes(code)) throw new Error(`can't write the object cache at ${dirname(lock)}: ${(e as IoError).message}; set FISH_CACHE_DIR to a directory you can write`);
+      failed++;
+      if (failed >= LOCK_TRIES) throw new Error(`can't make the lock ${lock}, tried ${LOCK_TRIES} times: ${(e as IoError).message}`);
+    }
+    if (!mine) {
       // ponytail: polled, as another process holds the lock and nothing tells this one it is
       // released; a wait on the compile itself if many builds contend.
       await Bun.sleep(20);
@@ -441,17 +451,23 @@ export async function objectAsync(u: Ref<Unit>, out: string, cc = "clang"): Prom
   return out;
 }
 
+// Why a lock can't be made that no wait clears. Any other failure, such as too many open files or
+// the directory removed under it, may pass, and is tried again up to `LOCK_TRIES` times, a second
+// at the poll's pace.
+const CACHE_UNWRITABLE = ["EACCES", "EROFS", "ENOSPC", "EPERM"];
+const LOCK_TRIES = 50;
+
 // Whether this build made the lock and so compiles the object. A lock older than any compile takes
 // was left by a build that died, and is cleared for the next try. Only a lock that is there means
-// another build: any other failure, such as a cache that can't be written, would never clear.
-/** @throws {Error | IoError} */
+// another build; any other failure is thrown, the directory made again on the next try.
+/** @throws {IoError} */
 function claimed(lock: string): boolean {
   mkdirSync(dirname(lock), { recursive: true });
   try {
     closeSync(openSync(lock, "wx"));
     return true;
   } catch (e) {
-    if ((e as IoError).code !== "EEXIST") throw new Error(`can't write the object cache at ${dirname(lock)}: ${(e as IoError).message}; set FISH_CACHE_DIR to a directory you can write`);
+    if ((e as IoError).code !== "EEXIST") throw e;
     try {
       if ((Date.now() as f64) - statSync(lock).mtimeMs > 300_000) rmSync(lock, { force: true });
     } catch (_gone) {
