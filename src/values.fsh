@@ -3276,7 +3276,7 @@ export class Expressions<C extends Context> implements Union<C> {
       const same = root !== undefined && root === placeRoot(callee.object);
       const source: Expr = same ? { id: nextId(this.ctx.tables().ids), kind: "call", callee: { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(written), name: "slice", optional: false, ...at }, args: [], typeArgs: [], optional: false, ...at } : cloneExpr(written);
       this.expect(source, array);
-      const helper = `array typed set ${this.ctx.typing().show(this.ctx.typing().rec(array).element)}`;
+      const helper = `array typed set ${this.typedElement(this.ctx.typing().rec(array).element)}`;
       const offset = e.args.length > 1 ? this.arrayLength(e.args[1]!, false) : this.intAt(0n, at);
       const bytes = this.intAt(BigInt(typedSize(typed)), at);
       const call = this.typedCall(helper, [source, cloneExpr(callee.object), offset, bytes], at);
@@ -4334,7 +4334,7 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     if (this.ctx.tables().typing.typedName(held) === "ArrayBuffer" && name !== "ArrayBuffer") {
       const size = BigInt(typedSize(name));
-      const helper = `array from buffer ${this.ctx.typing().show(element)}`;
+      const helper = `array from buffer ${this.typedElement(element)}`;
       const offset = rest >= 1 ? this.arrayLength(list[1]!, false) : this.intAt(0n, at);
       const count = rest >= 2 ? this.arrayLength(list[2]!, false) : this.intAt(-1n, at);
       const bytes = this.intAt(size, at);
@@ -4393,7 +4393,7 @@ export class Expressions<C extends Context> implements Union<C> {
     } else if (e.name === "buffer") {
       const typed = this.ctx.tables().typing.typedArray(name);
       const element = this.ctx.typing().rec(typed).element;
-      const helper = `array typed buffer ${this.ctx.typing().show(element)}`;
+      const helper = `array typed buffer ${this.typedElement(element)}`;
       const bytes = this.intAt(BigInt(size), at);
       to = this.typedCall(helper, [cloneExpr(e.object), bytes], at);
     } else {
@@ -4425,6 +4425,13 @@ export class Expressions<C extends Context> implements Union<C> {
 
   private typedCall(this: Mut<this>, name: string, args: Expr[], at: Ref<Span>): Expr {
     return { id: nextId(this.ctx.tables().ids), kind: "call", callee: { id: nextId(this.ctx.tables().ids), kind: "ident", name, start: at.start, end: at.end }, args, typeArgs: [], optional: false, start: at.start, end: at.end };
+  }
+
+  // A typed array's element as std's helpers for it are named, f64 by its own name rather than
+  // as the 'number' a diagnostic shows.
+  private typedElement(element: Type): string {
+    const shown = this.ctx.typing().show(element);
+    return shown === "number" ? "f64" : shown;
   }
 
   // A zero of a typed array's element, which picks the helper's instance.

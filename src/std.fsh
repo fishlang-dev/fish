@@ -5819,7 +5819,7 @@ function __arrayTypedBuffer${name}(xs: Ref<${t}[]>, size: i64): ArrayBuffer {
 }
 function __arrayTypedSet${name}(source: Ref<${t}[]>, target: Mut<${t}[]>, offset: i64, size: i64): void {
   const n = source.length as i64;
-  assert(offset >= 0 && offset + n <= (target.length as i64), "RangeError: offset is out of bounds");
+  assert(offset >= 0 && offset <= (target.length as i64) - n, "RangeError: offset is out of bounds");
   if (n > 0) unsafe { fsh_rt_bytes_copy(mutPtrOf(target[offset as usize]) as MutPtr<u8>, ptrOf(source[0]) as Ptr<u8>, n * size) };
 }`;
   }
@@ -5846,13 +5846,14 @@ class DataView {
     const offset = byteOffset ?? 0;
     assert(offset >= 0 && offset <= total, "RangeError: Start offset " + String(offset) + " is outside the bounds of the buffer");
     const length = byteLength ?? total - offset;
-    assert(length >= 0 && offset + length <= total, "RangeError: Invalid DataView length " + String(length));
+    // Compared by subtraction, so a huge length or offset can't wrap past the check in a release build.
+    assert(length >= 0 && length <= total - offset, "RangeError: Invalid DataView length " + String(length));
     this.byteLength = length as usize;
     this.byteOffset = offset as usize;
     this.buffer = buffer;
   }
   #at(offset: i64, size: i64): i64 {
-    assert(offset >= 0 && offset + size <= (this.byteLength as i64), "RangeError: Offset is outside the bounds of the DataView");
+    assert(offset >= 0 && offset <= (this.byteLength as i64) - size, "RangeError: Offset is outside the bounds of the DataView");
     return (this.byteOffset as i64) + offset;
   }
   #read(offset: i64, size: i64, little: boolean): u64 {
