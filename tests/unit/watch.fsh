@@ -358,3 +358,35 @@ test("a second signal kills a program the watcher is still giving its grace peri
   same(left, "", "programs still running");
   removed(root);
 }, { timeout: 120_000 });
+
+async function unwatchable(w: Ref<Watcher>, lib: string): Promise<string> {
+  let f = await until(w, "one\n");
+  if (f !== "") return f;
+  f = await until(w, "[fishc] can't watch ../lib: EACCES");
+  if (f !== "") return f;
+  write(join(lib, "word.fsh"), word("word", `"two"`));
+  f = await until(w, "two\n");
+  if (f !== "") return f;
+  await sleep(2500);
+  const said = seen(w).split("can't watch").length - 1;
+  if (said !== 1) return `the failure was said ${said} times:\n${seen(w)}`;
+  return "";
+}
+
+test("fishc watch says once that a directory can't be watched, polls it, and still exits on SIGINT", async () => {
+  const root = scratch("fish-watch-");
+  const lib = dir(root, "lib", [["word.fsh", word("word", `"one"`)]]);
+  const d = dir(root, "app", [["main.fsh", sleepy(`import { word } from "../lib/word.fsh";\n`, "word()")]]);
+  // Searchable but not readable: its files open by name, the directory itself can't be watched.
+  spawnSync("chmod", ["111", lib]);
+  const w = watcher(d, ["main.fsh"], "watch");
+  const failure = await unwatchable(w, lib);
+  const quitting = performance.now();
+  const code = await ended(w, "SIGINT");
+  const took = performance.now() - quitting;
+  spawnSync("chmod", ["755", lib]);
+  assert(failure === "", failure);
+  assert(took < 3000, `quitting took ${took} ms`);
+  assert(code === 130, `the watcher exited with ${code}`);
+  removed(root);
+}, { timeout: 120_000 });
