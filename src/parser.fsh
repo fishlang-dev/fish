@@ -174,6 +174,11 @@ export type Modifier =
   | "public" | "private" | "protected" | "static" | "readonly" | "abstract"
   | "override" | "declare" | "accessor" | "async";
 
+// The deepest nesting `Cursor.enter` allows. A level of parentheses takes three, so this is 131
+// levels. fishc's own source stays under 35 and the golden programs under 80, while a dev build's
+// parser alone overflows an 8 MiB stack, the smallest fishc runs on, near 1500.
+const NESTING: usize = 400;
+
 const MODIFIERS: Modifier[] = ["public", "private", "protected", "static", "readonly", "abstract", "override", "declare", "accessor", "async"];
 
 export function isModifier(text: string): boolean {
@@ -347,6 +352,8 @@ export class Cursor {
   docs: boolean;
   // Where each node's id comes from: a copy of the caller's counter, given back when parsing ends.
   ids: Ids;
+  // How many expressions, types, patterns and statements enclose the cursor, bounded by `NESTING`.
+  depth: usize;
 
   constructor(src: string, ids: Ids, from: usize, docs: boolean) {
     this.lex = lexer(src, from);
@@ -359,6 +366,18 @@ export class Cursor {
     this.src = src;
     this.docs = docs;
     this.ids = ids;
+    this.depth = 0;
+  }
+
+  // One level deeper, refused past `NESTING` so that a deeply nested file is a compile error rather
+  // than a stack overflow. The caller steps back out with `depth--`.
+  /** @throws {CompileError} */
+  enter(this: Mut<this>): void {
+    if (this.depth >= NESTING) {
+      const t = this.peek();
+      throw new CompileError("E0001", "this is nested too deeply to compile; split it into smaller parts", t.start, t.end);
+    }
+    this.depth++;
   }
 
   // The token `offset` places ahead of the current one. Never look past a `/` where an
@@ -451,6 +470,7 @@ export class Cursor {
     const inAllowed = this.inAllowed;
     const inPipe = this.inPipe;
     const topicUsed = this.topicUsed;
+    const depth = this.depth;
     try {
       return parse(this);
     } catch (e) {
@@ -460,6 +480,7 @@ export class Cursor {
       this.inAllowed = inAllowed;
       this.inPipe = inPipe;
       this.topicUsed = topicUsed;
+      this.depth = depth;
       return undefined;
     }
   }
@@ -902,6 +923,14 @@ function body(c: Mut<Cursor>): Stmt[] {
 // Statements that end in a block need nothing after them; the rest end as in JavaScript.
 /** @throws {CompileError} */
 export function statement(c: Mut<Cursor>): Stmt {
+  c.enter();
+  const s = statementAt(c);
+  c.depth--;
+  return s;
+}
+
+/** @throws {CompileError} */
+function statementAt(c: Mut<Cursor>): Stmt {
   const start = c.peek().start;
   if (c.at("function") || (c.at("async") && isToken(c.peek(1), "function") && !c.peek(1).newlineBefore)) return func(c);
   if (c.at("{")) return { id: nextId(c.ids), kind: "block", body: block(c), start, end: c.end() };

@@ -155,7 +155,9 @@ function children(c: Mut<Cursor>, parts: Mut<Expr[]>, tag: string): void {
       continue;
     }
     if (!isToken(c.peek(1), "/")) {
+      c.enter();
       const made = element(c, parts);
+      c.depth--;
       const at: usize = c.end();
       if (made !== undefined) parts.push(helper(c, "__htmlFrom", [made], at, at));
       continue;

@@ -56,6 +56,14 @@ export function sequence(c: Mut<Cursor>): Expr {
 // One expression without a top-level comma: an argument, an element, an initializer.
 /** @throws {CompileError} */
 export function expression(c: Mut<Cursor>): Expr {
+  c.enter();
+  const e = assignment(c);
+  c.depth--;
+  return e;
+}
+
+/** @throws {CompileError} */
+function assignment(c: Mut<Cursor>): Expr {
   if (c.at("yield")) return yieldExpression(c);
   const arrow = atArrow(c) ? arrowFunction(c) : undefined;
   if (arrow !== undefined) return arrow!;
@@ -197,6 +205,14 @@ function yieldExpression(c: Mut<Cursor>): Expr {
 
 /** @throws {CompileError} */
 function binary(c: Mut<Cursor>, minPrecedence: usize = 0): Expr {
+  c.enter();
+  const e = binaryAbove(c, minPrecedence);
+  c.depth--;
+  return e;
+}
+
+/** @throws {CompileError} */
+function binaryAbove(c: Mut<Cursor>, minPrecedence: usize): Expr {
   const startsUnary = unaryOperator(c.peek().text) !== undefined && (c.peek().kind === "punct" || c.peek().kind === "ident");
   let left = unary(c);
   for (;;) {
@@ -297,6 +313,14 @@ function assertion(c: Mut<Cursor>): Expr {
 
 /** @throws {CompileError} */
 export function unary(c: Mut<Cursor>): Expr {
+  c.enter();
+  const e = prefixed(c);
+  c.depth--;
+  return e;
+}
+
+/** @throws {CompileError} */
+function prefixed(c: Mut<Cursor>): Expr {
   const t = c.token();
   // A throw expression, as the TC39 proposal has it, as in `x ?? throw err`.
   if (c.eat("throw")) {

@@ -306,7 +306,7 @@ test("a file too deeply nested to parse is counted unread, not a crash", () => {
   assert(r.files === 2, `${r.files} files`);
   assert(r.unread.files === 1, `${r.unread.files} unread`);
   const parse: Ref<RuleCount> = r.waiting[rule(r, "parse", true)]!;
-  same(parse.examples.length > 0 ? parse.examples[0]!.note ?? "" : "", "too deeply nested to read", "the note");
+  same(parse.examples.length > 0 ? parse.examples[0]!.note ?? "" : "", "this is nested too deeply to compile; split it into smaller parts", "the note");
   done(dir);
 });
 

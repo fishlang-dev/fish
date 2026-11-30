@@ -10,8 +10,12 @@ import { nextId } from "./ids.fsh";
 
 /** @throws {CompileError} */
 export function bindingPattern(c: Mut<Cursor>): Pattern {
-  if (c.at("{")) return objectPattern(c);
-  if (c.at("[")) return arrayPattern(c);
+  if (c.at("{") || c.at("[")) {
+    c.enter();
+    const p = c.at("{") ? objectPattern(c) : arrayPattern(c);
+    c.depth--;
+    return p;
+  }
   const name = c.ident();
   return { id: nextId(c.ids), kind: "ident", name: name.text, start: name.start, end: name.end };
 }
@@ -149,6 +153,14 @@ export function toPattern(c: Mut<Cursor>, e: Expr): Pattern {
 // A pattern after `case` in a `match`: alternatives separated by `|`.
 /** @throws {CompileError} */
 export function matchPattern(c: Mut<Cursor>): Pattern {
+  c.enter();
+  const p = matchPatternAt(c);
+  c.depth--;
+  return p;
+}
+
+/** @throws {CompileError} */
+function matchPatternAt(c: Mut<Cursor>): Pattern {
   const first = singlePattern(c);
   if (!c.at("|")) return first;
   const start = first.start;

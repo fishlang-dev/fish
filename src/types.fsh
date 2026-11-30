@@ -100,10 +100,12 @@ function returnType(c: Mut<Cursor>): TypeNode {
 
 /** @throws {CompileError} */
 export function type(c: Mut<Cursor>, allowConditional = true): TypeNode {
+  c.enter();
   const outer = c.conditionalAllowed;
   c.conditionalAllowed = allowConditional;
   const t = conditionalType(c);
   c.conditionalAllowed = outer;
+  c.depth--;
   return t;
 }
 
@@ -186,7 +188,9 @@ function typeOperator(c: Mut<Cursor>): TypeNode {
   const t = c.token();
   if (c.at("keyof") || c.at("readonly") || c.at("unique")) {
     c.next();
+    c.enter();
     const operand = typeOperator(c);
+    c.depth--;
     const operandEnd: usize = operand.end;
     const op: "keyof" | "readonly" | "unique" = t.text === "keyof" ? "keyof" : t.text === "readonly" ? "readonly" : "unique";
     return { id: nextId(c.ids), kind: "operator", op, type: operand, start: t.start, end: operandEnd };
