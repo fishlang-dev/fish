@@ -11345,14 +11345,15 @@ function zeros(block: Ref<u8[]>): boolean {
 // A PAX header's records, "length key=value\n" each, as their keys and values.
 function paxRecords(data: Ref<u8[]>): Map<string, string> {
   let out = new Map<string, string>();
-  const all = new TextDecoder().decode(data);
+  // A record's length counts bytes, so records are found in the bytes and decoded one by one.
+  const end = data.length as i64;
   let at = 0;
-  while (at < (all.length as i64)) {
-    const space = all.indexOf(" ", at);
+  while (at < end) {
+    const space = data.indexOf(0x20, at);
     if (space < 0) break;
-    const length = parseInt(all.slice(at, space)) ?? 0;
-    if (length <= 0) break;
-    const record = all.slice(space + 1, at + length - 1);
+    const length = parseInt(new TextDecoder().decode(data.slice(at, space))) ?? 0;
+    if (length <= space - at || at + length > end) break;
+    const record = new TextDecoder().decode(data.slice(space + 1, at + length - 1));
     const eq = record.indexOf("=");
     if (eq > 0) out.set(record.slice(0, eq), record.slice(eq + 1, record.length as i64));
     at += length;
@@ -11634,7 +11635,10 @@ export type TarPackOptions = { cwd?: string; gzip?: boolean };
 // A field of a header written as ASCII, cut to its length.
 function put(block: Mut<u8[]>, at: i64, length: i64, value: string) {
   const bytes = new TextEncoder().encode(value);
-  for (let i = 0; i < length && i < (bytes.length as i64); i++) block[(at + i) as usize] = bytes[i as usize]!;
+  // Cut where a character starts, so none is left half written.
+  let n = length < (bytes.length as i64) ? length : bytes.length as i64;
+  while (n > 0 && n < (bytes.length as i64) && ((bytes[n as usize]! as i64) & 0xc0) === 0x80) n--;
+  for (let i = 0; i < n; i++) block[(at + i) as usize] = bytes[i as usize]!;
 }
 
 function octalDigits(n: i64): string {
@@ -11668,17 +11672,19 @@ function paxRecord(key: string, value: string): string {
 // fit ustar's fields.
 function headerBlocks(path: string, flag: i64, size: i64, mode: i64, mtime: i64, target: string): u8[] {
   let out: u8[] = [];
-  const pathBytes = new TextEncoder().encode(path).length as i64;
+  const encoded = new TextEncoder().encode(path);
+  const pathBytes = encoded.length as i64;
   const targetBytes = new TextEncoder().encode(target).length as i64;
   let name = path;
   let prefix = "";
   if (pathBytes > 100) {
-    // ustar splits a long path at a slash into a prefix of up to 155 bytes and a name of 100.
+    // ustar splits a long path at a slash into a prefix of up to 155 bytes and a name of 100,
+    // counted in UTF-8 bytes; a '/' byte is never part of a multibyte character.
     let slash = -1;
-    for (let i = 0; i < (path.length as i64) && i <= 155; i++) if (path.slice(i, i + 1) === "/") slash = i;
-    if (slash > 0 && (new TextEncoder().encode(path.slice(slash + 1, path.length as i64)).length as i64) <= 100) {
-      prefix = path.slice(0, slash);
-      name = path.slice(slash + 1, path.length as i64);
+    for (let i = 0; i < pathBytes && i <= 155; i++) if (encoded[i as usize]! === 0x2f) slash = i;
+    if (slash > 0 && pathBytes - slash - 1 <= 100) {
+      prefix = new TextDecoder().decode(encoded.slice(0, slash));
+      name = new TextDecoder().decode(encoded.slice(slash + 1, pathBytes));
     }
   }
   const big = size > 8589934591;
@@ -11693,7 +11699,7 @@ function headerBlocks(path: string, flag: i64, size: i64, mode: i64, mtime: i64,
     for (const b of data) out.push(b);
     for (let i = data.length as i64; i % 512 !== 0; i++) out.push(0);
   }
-  for (const b of ustarBlock(name.slice(0, 100), prefix, flag, big ? 0 : size, mode, mtime, target.slice(0, 100))) out.push(b);
+  for (const b of ustarBlock(name, prefix, flag, big ? 0 : size, mode, mtime, target)) out.push(b);
   return out;
 }
 

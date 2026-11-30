@@ -495,3 +495,52 @@ async function main(): Promise<void> throws IoError | ZlibError | TarError {
   for await (const e of all) console.log(e.path, e.size, new TextDecoder().decode(e.data));
   rmSync(dir, { recursive: true });
 }
+// case: tar_multibyte_paths
+// expect: accents: x ok
+// expect: cjk: x ok
+// expect: emoji: x ok
+// expect: name of 100 bytes: 0 ok
+// expect: prefix of 155 bytes: 0 ok
+// expect: prefix of 156 bytes: x ok
+// expect: long cjk: x ok
+// Paths with multibyte characters, measured in UTF-8 bytes against ustar's 100-byte name and
+// 155-byte prefix: a path that fits is split into them, one that doesn't gets a PAX header, and
+// both read back the same through entries() and the system's tar. The first header's type is
+// printed: 0 for a plain ustar entry, x for a PAX header.
+import { create, list, TarError } from "std:tar";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { ZlibError } from "node:zlib";
+
+async function main(): Promise<void> throws IoError | ZlibError | TarError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-tar-"));
+  const cases: [string, string][] = [
+    ["accents", "café/" + "naïve-".repeat(20) + ".txt"],
+    ["cjk", "文件/" + "数据".repeat(20) + ".txt"],
+    ["emoji", "📦/" + "🐟".repeat(30)],
+    ["name of 100 bytes", "é".repeat(50)],
+    ["prefix of 155 bytes", "é".repeat(77) + "a/" + "ü".repeat(50)],
+    ["prefix of 156 bytes", "é".repeat(78) + "/x"],
+    ["long cjk", "数".repeat(40) + "/" + "据".repeat(40)],
+  ];
+  let n = 0;
+  for (const [what, path] of cases) {
+    n++;
+    const src = join(dir, `src${n}`);
+    mkdirSync(join(src, dirname(path)), { recursive: true });
+    writeFileSync(join(src, path), "data of " + what);
+    const archive = join(dir, `${n}.tar`);
+    await create(archive, [path], { cwd: src });
+    const type = String.fromCharCode(readFileSync(archive)[156]! as u16);
+    const headers = await list(archive);
+    const out = join(dir, `out${n}`);
+    mkdirSync(out);
+    const r = spawnSync("env", ["LC_ALL=C.UTF-8", "tar", "-xf", archive, "-C", out]);
+    const back = r.status === 0 ? readFileSync(join(out, path), "utf8") : "";
+    const ok = headers.length === 1 && headers[0]!.path === path && back === "data of " + what;
+    console.log(`${what}:`, type, ok ? "ok" : "wrong: " + headers[0]!.path + " " + new TextDecoder().decode(r.stderr));
+  }
+  rmSync(dir, { recursive: true });
+}
