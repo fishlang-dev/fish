@@ -200,10 +200,30 @@ function __propSeed(): u64 {
   const parsed = given === "" ? null : parseInt(given);
   return parsed !== null ? parsed as u64 : Date.now() as u64;
 }
-// The values a property's integers start from, which a wide or narrow type reads as its own.
-const __PROP_EDGES: i64[] = [0, 1, -1, 2, 127, -128, 255, 256, 32767, -32768, 65535, 2147483647, -2147483648, 4294967295, 9223372036854775807, -9223372036854775807 - 1];
+// The values a property's integers start from, which a wide or narrow type reads as its own. A
+// switch rather than a constant array, which every program would fill from the heap before main.
+function __propEdge(k: i64): i64 {
+  switch (k) {
+    case 1: return 1;
+    case 2: return -1;
+    case 3: return 2;
+    case 4: return 127;
+    case 5: return -128;
+    case 6: return 255;
+    case 7: return 256;
+    case 8: return 32767;
+    case 9: return -32768;
+    case 10: return 65535;
+    case 11: return 2147483647;
+    case 12: return -2147483648;
+    case 13: return 4294967295;
+    case 14: return 9223372036854775807;
+    case 15: return -9223372036854775807 - 1;
+  }
+  return 0;
+}
 function __propInteger(r: Mut<PropRandom>, size: i64): i64 {
-  if (r.below(8) === 0) return __PROP_EDGES[r.below(__PROP_EDGES.length as i64) as usize];
+  if (r.below(8) === 0) return __propEdge(r.below(16));
   const bound = size + 1;
   return r.below(2 * bound + 1) - bound;
 }
@@ -219,9 +239,22 @@ function __propShrinkInteger(v: i64): i64[] {
   }
   return out;
 }
-const __PROP_FLOATS: f64[] = [0.0, -0.0, 1.0, -1.0, 0.5, 1e300, -1e-300, 1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0];
+function __propFloatEdge(k: i64): f64 {
+  switch (k) {
+    case 1: return -0.0;
+    case 2: return 1.0;
+    case 3: return -1.0;
+    case 4: return 0.5;
+    case 5: return 1e300;
+    case 6: return -1e-300;
+    case 7: return 1.0 / 0.0;
+    case 8: return -1.0 / 0.0;
+    case 9: return 0.0 / 0.0;
+  }
+  return 0.0;
+}
 function __propFloat(r: Mut<PropRandom>, size: i64): f64 {
-  if (r.below(8) === 0) return __PROP_FLOATS[r.below(__PROP_FLOATS.length as i64) as usize];
+  if (r.below(8) === 0) return __propFloatEdge(r.below(10));
   return ((r.below(2000001) - 1000000) as f64) / 1000000.0 * ((size + 1) as f64);
 }
 function __propShrinkFloat(v: f64): f64[] {

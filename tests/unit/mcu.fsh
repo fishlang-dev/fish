@@ -181,6 +181,6 @@ test("ESP32-C3 images link, and what needs a runtime is refused", () => {
   const grows = fishc(dir, ["build", "grows.fsh", "--target", "riscv32imc-unknown-none-elf"]);
   assert(grows.code === 1 && grows.err.includes("declare a fixed arena with --arena <bytes>"), `an array with no arena: ${grows.err}`);
   const lib = fishc(dir, ["build", "grows.fsh", "--target", "riscv32imc-unknown-none-elf", "--lib"]);
-  assert(lib.code === 1 && lib.err.includes("leave out '--lib'"), `a library: ${lib.err}`);
+  assert(lib.code === 2 && lib.err.includes("leave out '--lib'"), `a library: ${lib.err}`);
   removed(dir);
 }, { timeout: 600_000 });
