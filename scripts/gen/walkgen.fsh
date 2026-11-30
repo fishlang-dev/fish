@@ -143,6 +143,21 @@ class Walkgen {
             `i += ${value}.length;`,
           ];
         }
+        // A hole takes a step of its own, so a step finds its element by index rather than by
+        // counting the defined elements before it.
+        if (ef.kind === "option" && mode === "step") {
+          const inner = this.nt.formOf(ef.inner);
+          if (inner.kind === "node") {
+            const of = JSON.stringify(method(inner.name));
+            return [
+              `if (k >= i && k < i + ${value}.length) {`,
+              `  if (${value}[k - i] === undefined) return 0;`,
+              `  return visitAt({ of: ${of}, node: ${value}[k - i]! }, steps, d + 1, each);`,
+              `}`,
+              `i += ${value}.length;`,
+            ];
+          }
+        }
         this.walkDepth += 1;
         const x = `x${this.walkDepth}`;
         const inner = this.visits(mode, f.element, x, field);
