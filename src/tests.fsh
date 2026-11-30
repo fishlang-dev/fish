@@ -618,6 +618,14 @@ export function runDefaults(): RunOptions {
   return { timeout: LIMIT, jobs: availableParallelism() as usize, sim: false, seed: 1 as u64, seeds: 1, docs: true, interpret: false };
 }
 
+// Why a passing test skipped itself, from `skip: <why>` as the last line it printed; a `skip:` line
+// earlier on is a sub-case it skipped before running the rest.
+function skipReason(output: string): string | undefined {
+  const lines = output.trimEnd().split("\n");
+  const line = lines[lines.length - 1];
+  return line.startsWith("skip: ") ? line.slice(6) : undefined;
+}
+
 // A test fails when it exits with anything but 0 or runs past the limit.
 function outcome(text: string, code: i64, late: boolean, signal: string | null, limit: usize): Outcome {
   const passed = code === 0 && !late;
@@ -627,7 +635,8 @@ function outcome(text: string, code: i64, late: boolean, signal: string | null, 
 }
 
 // Runs each of `tests` in the program `binary`, as many at once as `options.jobs`, and reports them
-// in order: `ok` or `FAIL`, the file and the name, a failed test's output, then the counts, noting
+// in order: `ok`, `FAIL` or `skip`, the file and the name, a failed test's output or a skipped test's
+// reason, then the counts, noting
 // each test's process group in `running` while it runs. A test past its own limit, or the run's, has
 // its group killed; once a test exits, the rest of its group is killed, as a child it left behind
 // would otherwise hold its output open, and the verdict is the test's own. A test `known` holds by
@@ -654,6 +663,7 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
   let next: usize = 0;
   let shown: usize = 0;
   let failed = 0;
+  let skipped = 0;
   while (true) {
     while (next < cases.length && (flight.length as i64) < width) {
       const at = next;
@@ -674,9 +684,12 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
       const c: Ref<RunCase> = cases[shown]!;
       const test: Ref<Test> = tests[c.testAt]!;
       if (!o.passed) failed++;
+      const why = o.passed ? skipReason(o.output) : undefined;
+      if (why !== undefined) skipped++;
       const seedTag = c.seed !== undefined ? ` (seed ${c.seed!})` : "";
       const way = !options.interpret ? "" : c.seed === undefined && known.has(test.index) ? " (interpreted)" : " (native)";
-      process.stdout.write(`${o.passed ? "ok" : "FAIL"} ${test.module.file} > ${test.name}${seedTag}${way}\n${o.passed ? "" : o.output}`);
+      const verdict = why !== undefined ? "skip" : o.passed ? "ok" : "FAIL";
+      process.stdout.write(`${verdict} ${test.module.file} > ${test.name}${seedTag}${way}${why !== undefined ? `: ${why}` : ""}\n${o.passed ? "" : o.output}`);
       shown++;
     }
     if (shown === cases.length) break;
@@ -705,6 +718,6 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
     const ran: Ref<Test> = tests[cases[event.at]!.testAt]!;
     done[event.at] = o.passed && ran.expect !== undefined ? printed(both[0], ran.expect!) : o;
   }
-  console.log(`${cases.length - failed} passed, ${failed} failed`);
+  console.log(`${cases.length - failed - skipped} passed, ${failed} failed${skipped > 0 ? `, ${skipped} skipped` : ""}`);
   return failed > 0 ? 1 : 0;
 }

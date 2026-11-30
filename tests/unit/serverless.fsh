@@ -87,7 +87,7 @@ function edgeBuild(): string {
 
 test("an edge module answers a request under wasmtime", () => {
   if (!wasmReady()) {
-    console.log("skipped: running an edge module needs wasi-libc, wasi-runtimes and wasmtime");
+    console.log("skip: running an edge module needs wasi-libc, wasi-runtimes and wasmtime");
     return;
   }
   const dir = edgeBuild();
@@ -114,7 +114,7 @@ test("an edge module answers a request under wasmtime", () => {
 
 test("an edge module answers a Workers-style fetch in Node", () => {
   if (process.env.FISH_TEST_NODE !== "1" || Bun.which("node") === null || !wasmReady()) {
-    console.log("skipped: the Workers-style loader runs under Node, with FISH_TEST_NODE=1, node and the WASI sysroot");
+    console.log("skip: the Workers-style loader runs under Node, with FISH_TEST_NODE=1, node and the WASI sysroot");
     return;
   }
   const dir = edgeBuild();
@@ -141,7 +141,7 @@ test("a Lambda bootstrap answers an invocation in the runtime interface emulator
   const armFirst = arm !== "" && (amd === "" || (hostTriple() ?? "").startsWith("aarch64"));
   const sysroot = armFirst ? arm : amd;
   if (sysroot === "" || !docker() || Bun.which("unzip") === null || Bun.which("curl") === null) {
-    console.log("skipped: running a Lambda bootstrap needs FISH_TEST_SYSROOT_MUSL_ARM64 or _AMD64, Docker, unzip and curl");
+    console.log("skip: running a Lambda bootstrap needs FISH_TEST_SYSROOT_MUSL_ARM64 or _AMD64, Docker, unzip and curl");
     return;
   }
   const dir = scratch("fish-lambda-");

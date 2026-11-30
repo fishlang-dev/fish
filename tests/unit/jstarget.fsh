@@ -154,7 +154,7 @@ test("a form the js target can't compile is refused at its span", () => {
 
 test("a js module prints as the native build does under Node", () => {
   if (!nodeReady()) {
-    console.log("skipped: running js modules needs FISH_TEST_NODE=1 and node");
+    console.log("skip: running js modules needs FISH_TEST_NODE=1 and node");
     return;
   }
   const dir = builtJs(PROGRAM, []);
@@ -166,7 +166,7 @@ test("a js module prints as the native build does under Node", () => {
 
 test("an i64 past the safe-integer range panics as an overflow under Node", () => {
   if (!nodeReady()) {
-    console.log("skipped: running js modules needs FISH_TEST_NODE=1 and node");
+    console.log("skip: running js modules needs FISH_TEST_NODE=1 and node");
     return;
   }
   const dir = builtJs(`function next(n: i64): i64 {
@@ -187,7 +187,7 @@ function main() {
 
 test("division by zero, an index past the end and an empty unwrap panic under Node", () => {
   if (!nodeReady()) {
-    console.log("skipped: running js modules needs FISH_TEST_NODE=1 and node");
+    console.log("skip: running js modules needs FISH_TEST_NODE=1 and node");
     return;
   }
   const cases: [string, string][] = [
@@ -206,7 +206,7 @@ test("division by zero, an index past the end and an empty unwrap panic under No
 
 test("a panic passes a catch the program wrote under Node", () => {
   if (!nodeReady()) {
-    console.log("skipped: running js modules needs FISH_TEST_NODE=1 and node");
+    console.log("skip: running js modules needs FISH_TEST_NODE=1 and node");
     return;
   }
   const dir = builtJs(`class Oops {

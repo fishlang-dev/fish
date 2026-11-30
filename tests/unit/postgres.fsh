@@ -596,11 +596,12 @@ async function main(): Promise<void> throws IoError | AbortError | TypeError | P
 // passwords and TLS from the test certificates, running `real()` with the URL plus `query` and
 // `mode`, and stopped after. Never any other server. Postgres on macOS refuses to start with no
 // locale in its environment, so it gets C when none is set. Gives the program's exit code, stderr and
-// stdout, or "" when no Postgres is installed.
+// stdout, or "" when no Postgres is installed, which the test then reports as skipped. A script that
+// printed nothing never ran, and fails the test.
 function againstReal(query: string, mode: string): string {
   const bin = pgBin();
   if (bin === "") {
-    console.log("postgres.fsh: no initdb found, in /opt/homebrew/opt/postgresql@17/bin or on PATH, so the tests against a real Postgres are skipped");
+    console.log("skip: no initdb found, in /opt/homebrew/opt/postgresql@17/bin or on PATH");
     return "";
   }
   const tmp = scratch("fish-postgres-");
@@ -619,7 +620,9 @@ env FISH_LEAKS=1 "$5" "$6" "$7" 2> "$tmp/err" > "$tmp/out"
 echo "$? $(cat "$tmp/err")$(cat "$tmp/out")"`;
   const run = spawnSync("sh", ["-c", script, "sh", tmp, bin, `${port}`, fixtures, binary, url, mode]);
   removed(tmp);
-  return text(run.stdout);
+  const got = text(run.stdout);
+  assert(got !== "", `the script running Postgres printed nothing, exiting with ${run.status ?? -1}: ${text(run.stderr)}`);
+  return got;
 }
 
 test("a real Postgres: SCRAM, typed rows, errors, a small pool shared by many tasks, a killed connection", () => {
