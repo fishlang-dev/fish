@@ -1871,6 +1871,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       const renamed = t.as !== undefined ? this.resolveIn(bound, t.as) : this.host.tables.typing.literalType(key);
       const asAt = t.as !== undefined ? spanOf(t.as) : spanOf(t);
       const names: string[] = renamed === "never" ? [] : this.typeFns().keysOf(renamed, "a mapped type's 'as' clause", asAt);
+      // A key the 'as' clause drops has no field, so its value type is never asked for.
+      if (names.length === 0) continue;
       const resolved = this.resolveIn(bound, t.type);
       const value = storable(this.host.tables.typing, resolved, spanOf(t.type));
       let from: Field | undefined = undefined;
