@@ -150,12 +150,12 @@ export function stripTests(loaded: Mut<Loaded>) {
     // Every statement is looked at before any moves, so a refusal leaves the file as it was.
     let tests: boolean[] = [];
     for (const s of m.statements) tests.push(testOf(s) !== undefined);
+    if (!tests.includes(true)) continue;
     let kept: Stmt[] = [];
-    let i: usize = 0;
-    while (m.statements.length > 0) {
-      const s = m.statements.shift()!;
+    m.statements.reverse();
+    for (let i: usize = 0; m.statements.length > 0; i++) {
+      const s = m.statements.pop()!;
       if (!tests[i]!) kept.push(s);
-      i++;
     }
     m.statements = kept;
   }
