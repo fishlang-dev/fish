@@ -24,6 +24,25 @@ function main() {
 }
 // error: 'a.n' can't be used here because 'a' was moved
 // error: note: 'a' moved here: 'b' owns it now; use 'a.clone()' to keep a copy
+// case: move_and_assign_skipped
+// The value of '&&=' may not run, so what it would assign may not be there.
+class B {
+  xs: string[]
+  n: i64
+  constructor() {
+    this.xs = ["a"]
+    this.n = 1
+  }
+}
+export function take(b: B): void {}
+function main() {
+  let s = new B()
+  let ok = false
+  take(s)
+  ok &&= (s = new B()).xs.length > 0
+  print(s.xs[0])
+}
+// error: 's.xs[0]' can't be used here because 's' was moved
 // case: move_assign_into_moved
 type Inner = { v: i64 }
 type Pair = { left: Inner; right: Inner }
@@ -248,6 +267,30 @@ function main() {
 }
 // error: 'p.y' can't be used here because 'p' was moved
 // error: note: 'p' moved here into the new object; use 'p.clone()' to keep a copy
+// case: move_logical_assign_runs
+// What '&&=' and '||=' read or assign is usable after when nothing moved it.
+class B {
+  xs: string[]
+  n: i64
+  constructor() {
+    this.xs = ["a"]
+    this.n = 1
+  }
+}
+export function take(b: B): void {}
+function main() {
+  let s = new B()
+  let ok = true
+  ok &&= s.xs.length > 0
+  ok ||= (s = new B()).n > 0
+  print(ok, s.xs[0])
+  take(s)
+  s = new B()
+  ok ||= s.n > 0
+  print(ok, s.n)
+}
+// expect: true a
+// expect: true 1
 // case: move_loop
 type Point = { x: i64 }
 
@@ -341,6 +384,105 @@ function main() {
   print(total, p.x, shade(c, one) + shade(c, one))
 }
 // expect: 30 3 4
+// case: move_optional_call_runs
+// An optional call's arguments read what is there, and moved values stay moved.
+class B {
+  xs: string[]
+  n: i64
+  constructor() {
+    this.xs = ["a"]
+    this.n = 1
+  }
+}
+export function take(b: B): void {}
+class O {
+  f(n: i64): i64 {
+    return n
+  }
+}
+function main() {
+  let s = new B()
+  const o: O | undefined = new O()
+  print(o?.f(s.n))
+  take(s)
+  s = new B()
+  print(o?.f(s.n), s.xs[0])
+}
+// expect: 1
+// expect: 1 a
+// case: move_optional_call_skipped
+// The arguments of an optional call may not run.
+class B {
+  xs: string[]
+  n: i64
+  constructor() {
+    this.xs = ["a"]
+    this.n = 1
+  }
+}
+export function take(b: B): void {}
+class O {
+  f(n: i64): i64 {
+    return n
+  }
+}
+function main() {
+  let s = new B()
+  const o: O | undefined = undefined
+  take(s)
+  o?.f((s = new B()).n)
+  print(s.xs[0])
+}
+// error: 's.xs[0]' can't be used here because 's' was moved
+// case: move_optional_chain_skipped
+// Every call after an optional link of a chain may not run.
+class B {
+  xs: string[]
+  n: i64
+  constructor() {
+    this.xs = ["a"]
+    this.n = 1
+  }
+}
+export function take(b: B): void {}
+class O {
+  f(n: i64): i64 {
+    return n
+  }
+}
+class A {
+  b: O | undefined
+  constructor() {
+    this.b = new O()
+  }
+}
+function main() {
+  let s = new B()
+  const a: A | undefined = undefined
+  take(s)
+  a?.b!.f((s = new B()).n)
+  print(s.xs[0])
+}
+// error: 's.xs[0]' can't be used here because 's' was moved
+// case: move_or_assign_skipped
+// The value of '||=' may not run, so what it would assign may not be there.
+class B {
+  xs: string[]
+  n: i64
+  constructor() {
+    this.xs = ["a"]
+    this.n = 1
+  }
+}
+export function take(b: B): void {}
+function main() {
+  let s = new B()
+  let ok = true
+  take(s)
+  ok ||= (s = new B()).xs.length > 0
+  print(s.xs[0])
+}
+// error: 's.xs[0]' can't be used here because 's' was moved
 // case: move_out_of_this
 type Inner = { v: i64 }
 

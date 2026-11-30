@@ -872,9 +872,13 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         this.callEnded(cx, e);
         return;
       }
-      case "call":
+      // What follows an optional link may not run, as the right side of `||` may not.
+      case "call": {
+        const before = optionalChain(e) ? join(this.state, null) : undefined;
         this.call(cx, e);
+        if (before !== undefined) this.state = join(before, this.state);
         return;
+      }
       // An awaited future is handed to the await, which runs it to completion.
       case "unary":
         if (e.op === "await") {
@@ -894,7 +898,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       case "tagged":
         if (e.template.kind === "template") for (const x of e.template.exprs) this.expr(cx, x, `'${PLACE}' moved here into the quote; use '${PLACE}.clone()' to keep a copy`);
         return;
-      case "index":
+      case "index": {
+        const before = optionalChain(e) ? join(this.state, null) : undefined;
         if (consume !== undefined && this.element(cx, e) && !cx.tables.typing.isCopy(cx.instance.types.get(e)!)) throw this.elementMove(cx, e, cx.instance.types.get(e)!);
         if (this.key(cx, e) === undefined) this.expr(cx, e.object);
         else {
@@ -902,14 +907,21 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           this.use(cx, e, consume);
         }
         this.expr(cx, e.index);
+        if (before !== undefined) this.state = join(before, this.state);
         return;
+      }
       case "update":
         this.expr(cx, e.operand);
         this.change(cx, e.operand);
         return;
-      case "assign":
+      // The value of `&&=`, `||=` and `??=`, and so the assignment, may not run.
+      case "assign": {
+        const short = e.op === "&&=" || e.op === "||=" || e.op === "??=";
+        const before = short ? join(this.state, null) : undefined;
         this.assignment(cx, e, e.target, consume, discarded);
+        if (before !== undefined) this.state = join(before, this.state);
         return;
+      }
       // Each arm runs from the state after the subject and any guards before it that failed,
       // and the match ends in any of theirs. A binding borrowing from the matched place holds a
       // loan of it until its arm ends; a guard holds one while it runs, since later arms still
@@ -3552,6 +3564,22 @@ function loopIds(loops: Ref<{ id: usize; end: usize }[]>): usize[] {
 // The local an id names, or nothing without one.
 function localRecord<A extends Lifetime>(arenas: Ref<Arenas, A>, id: LocalId | undefined): Ref<Local, A> | undefined {
   return id !== undefined ? arenas.localOf(id) : undefined;
+}
+
+// Whether a link of the chain `e` ends, itself included, is optional, so the links and
+// arguments after it may not run.
+function optionalChain(e: Ref<Expr>): boolean {
+  switch (e.kind) {
+    case "member":
+    case "index":
+      return e.optional || optionalChain(e.object);
+    case "call":
+      return e.optional || optionalChain(e.callee);
+    case "nonNull":
+      return optionalChain(e.expr);
+    default:
+      return false;
+  }
 }
 
 // What has moved, and what is lent, on either of two ways here. Moves and loans are never changed
