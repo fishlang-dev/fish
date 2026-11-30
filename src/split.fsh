@@ -324,13 +324,16 @@ export function split(ir: Ref<string[]>, stdSymbols: string[], ownSymbols: strin
     }
   }
   const reachedAt = performance.now();
-  // Read once for every part: each key's items, each part's own, and each declaration as written.
-  // Lists grow in place in arrays, since one taken out of a map and put back is copied.
-  let reading: Reading = { keys: new Map<string, usize>(), byKey: [], labels: new Map<string, usize>(), owned: [], declared: new Map<usize, string>() };
+  // Read once for every part: the items a later one's key hides from `byName`, each part's own, and
+  // each declaration as written. Lists grow in place in arrays, since one taken out of a map and put
+  // back is copied.
+  let reading: Reading = { keys: new Map<string, usize>(), earlier: [], labels: new Map<string, usize>(), owned: [], declared: new Map<usize, string>() };
   for (let i: usize = 0; i < all.length; i++) {
     const item: Ref<Item> = all[i]!;
-    const k = bucket(reading.keys, reading.byKey, item.key);
-    reading.byKey[k]!.push(i);
+    if (byName.get(item.key)! !== i) {
+      const k = bucket(reading.keys, reading.earlier, item.key);
+      reading.earlier[k]!.push(i);
+    }
     if (item.kind === "declare" || copied(item)) continue;
     const l = bucket(reading.labels, reading.owned, where.get(item.key) ?? "");
     reading.owned[l]!.push(i);
@@ -397,9 +400,9 @@ function bucket(index: Mut<Map<string, usize>>, lists: Mut<usize[][]>, name: str
   return lists.length - 1;
 }
 
-// What every part reads: the places of each key's items and of each part's own items, by
-// `keys` and `labels`, and each item's declaration once it was written.
-type Reading = { keys: Map<string, usize>; byKey: usize[][]; labels: Map<string, usize>; owned: usize[][]; declared: Map<usize, string> };
+// What every part reads: the places of the items sharing a key with a later one and of each part's
+// own items, by `keys` and `labels`, and each item's declaration once it was written.
+type Reading = { keys: Map<string, usize>; earlier: usize[][]; labels: Map<string, usize>; owned: usize[][]; declared: Map<usize, string> };
 
 // One part's text: what it owns and what that refers to, the rest declared.
 function part(all: Ref<Item[]>, byName: Ref<Map<string, usize>>, where: Ref<Map<string, string>>, read: Mut<Reading>, label: string): string {
@@ -418,8 +421,11 @@ function part(all: Ref<Item[]>, byName: Ref<Map<string, usize>>, where: Ref<Map<
   }
   let places: usize[] = [];
   for (const name of used) {
+    const at = byName.get(name);
+    if (at === undefined) continue;
+    places.push(at);
     const k = read.keys.get(name);
-    if (k !== undefined) for (const i of read.byKey[k]!) places.push(i);
+    if (k !== undefined) for (const i of read.earlier[k]!) places.push(i);
   }
   places.sort((a, b) => (a as i64) - (b as i64));
   let lines: string[] = [];
