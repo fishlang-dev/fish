@@ -374,3 +374,34 @@ function main() {
   for (const [k, v] of p) console.log(k, v);
   console.log(p[Symbol.iterator]().toArray().length);
 }
+
+// case: iterable_generic_class_handing_on_a_generator_of_instances
+// expect: a 1
+// expect: b 2
+class Key {
+  name: string;
+  constructor(name: string) {
+    this.name = name;
+  }
+}
+class Pairs<K, V> {
+  keys: K[] = [];
+  vals: V[] = [];
+  *entries(): IterableIterator<[K, V]> {
+    for (let i = 0; i < this.keys.length; i++) yield [this.keys[i]!.clone(), this.vals[i]!.clone()];
+  }
+  [Symbol.iterator](): IterableIterator<[K, V]> {
+    return this.entries();
+  }
+}
+function show(p: Ref<Pairs<Key, i64>>) {
+  for (const [k, v] of p) console.log(k.name, v);
+}
+function main() {
+  let p = new Pairs<Key, i64>();
+  p.keys.push(new Key("a"));
+  p.vals.push(1);
+  p.keys.push(new Key("b"));
+  p.vals.push(2);
+  show(p);
+}

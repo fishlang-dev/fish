@@ -3184,6 +3184,9 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     for (const target of targets) {
       const to = this.counterpart(target);
       const from = this.tables.arenas.instanceOf(target).generator;
+      // The counterpart's generator is made by its check, which nothing else may have asked for
+      // yet; without it a caller would see the generator of the type parameter's class.
+      if (from !== undefined && to !== target && !this.inProgress.has(to)) this.checkBody(to);
       const into = this.tables.arenas.instanceOf(to).generator;
       if (from !== undefined && into !== undefined && from !== into) made.set(from, into);
     }
@@ -3260,7 +3263,9 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
       const local = this.tables.arenas.localOf(l);
       if (local.param) params.set(l, this.tables.typing.lowerKeepingBrands(local.type));
     }
-    const brandedReturns = this.tables.typing.lowerKeepingBrands(this.tables.arenas.instanceOf(id).returns);
+    // A caller reads these returns, so they take the counterparts' generators as the lowered ones do.
+    const keptBrands = this.tables.typing.lowerKeepingBrands(this.tables.arenas.instanceOf(id).returns);
+    const brandedReturns = made.size > 0 ? this.replaced(keptBrands, made) : keptBrands;
     {
       let made = this.tables.arenas.instanceMut(id);
       made.branded = { params, returns: brandedReturns };
@@ -7826,8 +7831,8 @@ export function unreached(typing: Ref<Typing>, equalities: Ref<Tables["equalitie
     for (const [at, target] of i.calls) if (hit === undefined && dropped(arenas.instanceOf(target))) hit = { start: at.start, end: at.end, named: at.callee?.name, target, through: "" };
     for (const [at, target] of i.setters) if (hit === undefined && dropped(arenas.instanceOf(target))) hit = reachAt(at, target, "");
     if (i.dyns !== undefined) {
-      for (const [at] of i.dyns!) {
-        const table = i.dyns!.get(at)!;
+      for (const at of i.dyns.keys()) {
+        const table = i.dyns.get(at)!;
         let targets: InstanceId[] = [];
         for (const t of table.methods) if (t !== undefined) targets.push(t);
         for (const t of table.fields) if (t !== undefined) targets.push(t);
