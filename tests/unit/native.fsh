@@ -73,6 +73,7 @@ test("a size that would overflow panics instead of wrapping to a short buffer", 
   const cases: [string, string][] = [
     ["an extend", "fsh_array a = { NULL, INT64_MAX - 1, INT64_MAX - 1 }, b = { NULL, 4, 4 }; fsh_rt_array_extend(&a, &b, 8);"],
     ["an open", "fsh_array a = { NULL, INT64_MAX - 1, INT64_MAX - 1 }; fsh_rt_array_open(&a, 0, 4, 8);"],
+    ["a splice", "fsh_array a = { NULL, INT64_MAX - 1, INT64_MAX - 1 }, out; fsh_rt_array_splice(&a, INT64_MAX - 1, 0, 4, 8, &out);"],
     ["a reserve", "fsh_array a = { NULL, (int64_t)1 << 62, (int64_t)1 << 62 }; fsh_rt_array_reserve(&a, 8);"],
     ["a string block", "fsh_str_new(INT64_MAX - 8);"],
     ["a join", "fsh_str big = { -1, INT64_MAX / 2 + 1, \"\", NULL, -1, NULL }; fsh_str *parts[2] = { &big, &big }; fsh_rt_str_join(parts, 2);"],
