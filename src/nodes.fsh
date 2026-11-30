@@ -526,8 +526,9 @@ export class NodeMap<K extends Id, V> {
   constructor(entries?: [K, V][]) {
     if (entries !== undefined) {
       let a = entries!;
+      a.reverse();
       while (a.length > 0) {
-        const [node, value] = a.shift()!;
+        const [node, value] = a.pop()!;
         this.set(node, value);
       }
     }
@@ -624,7 +625,8 @@ export class NodeSet<K extends Id> {
   constructor(nodes?: K[]) {
     if (nodes !== undefined) {
       let a = nodes!;
-      while (a.length > 0) this.add(a.shift()!);
+      a.reverse();
+      while (a.length > 0) this.add(a.pop()!);
     }
   }
 

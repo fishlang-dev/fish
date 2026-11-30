@@ -62,8 +62,9 @@ export function reloaded(kept: Mut<Kept>, index: usize, text: string): { stateme
   let parsed = reparsedFile(kept.checked.tables.ids, kept.loaded, index, text);
   if (parsed.fallback !== undefined) return parsed;
   let statements: Stmt[] = [];
+  parsed.statements.reverse();
   while (parsed.statements.length > 0) {
-    const s = parsed.statements.shift()!;
+    const s = parsed.statements.pop()!;
     if (testOf(s) === undefined && fuzzOf(s) === undefined) statements.push(s);
   }
   let linked = relinkedFile(kept.checked.tables.ids, kept.loaded, index, text, statements, false);
@@ -104,8 +105,9 @@ export function spillFrom(was: Ref<[usize, usize, usize][] | undefined>, length:
 export function takenBodies(given: Stmt[], wanted: Ref<{ owner: string | undefined; name: string; whole: boolean }[]>): Replaced[] | undefined {
   let statements = given;
   let out: Replaced[] = [];
+  statements.reverse();
   while (statements.length > 0) {
-    let s = statements.shift()!;
+    let s = statements.pop()!;
     let d = s.kind === "export" ? s.body : s;
     if (d.kind === "function") {
       const named = d.name;
@@ -118,8 +120,9 @@ export function takenBodies(given: Stmt[], wanted: Ref<{ owner: string | undefin
     }
     if (d.kind !== "class" || d.name === undefined) continue;
     const owner = d.name!;
+    d.members.reverse();
     while (d.members.length > 0) {
-      let m = d.members.shift()!;
+      let m = d.members.pop()!;
       const key = memberKey(m);
       if (!wanted.some((w) => w.owner === owner && w.name === key)) continue;
       if (m.kind !== "method" && m.kind !== "get" && m.kind !== "set") return undefined;
