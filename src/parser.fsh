@@ -174,6 +174,25 @@ export type Modifier =
   | "public" | "private" | "protected" | "static" | "readonly" | "abstract"
   | "override" | "declare" | "accessor" | "async";
 
+// How deep `Cursor.enter` lets nesting go, and what each kind of level costs. The costs follow the
+// stack each level takes through every stage of a release fishc, whose compile runs on a 64 MiB
+// worker stack: the deepest form of each construct allowed uses about half of it at most
+// (parentheses and literals 206 deep, blocks and types 343, function bodies 128, callbacks 68).
+// The checker and the tree walks step through an `else if` or a `?:` with small frames, so a chain
+// costs less: 1050 `else if` branches and 2100 `?:` arms are allowed, where a release fishc
+// overflows near 1470 and 2690. A dev-built fishc's frames are about three times larger, so it
+// can still overflow below these.
+const NESTING: usize = 2100;
+export const NEST_EXPRESSION: usize = 4;
+export const NEST_BINARY: usize = 2;
+export const NEST_UNARY: usize = 4;
+export const NEST_STATEMENT: usize = 6;
+export const NEST_TYPE: usize = 6;
+export const NEST_BODY: usize = 10;
+export const NEST_OTHER: usize = 2;
+export const NEST_ELSE_IF: usize = 2;
+export const NEST_ARM: usize = 1;
+
 const MODIFIERS: Modifier[] = ["public", "private", "protected", "static", "readonly", "abstract", "override", "declare", "accessor", "async"];
 
 export function isModifier(text: string): boolean {
@@ -347,6 +366,8 @@ export class Cursor {
   docs: boolean;
   // Where each node's id comes from: a copy of the caller's counter, given back when parsing ends.
   ids: Ids;
+  // How many expressions, types, patterns and statements enclose the cursor, bounded by `NESTING`.
+  depth: usize;
 
   constructor(src: string, ids: Ids, from: usize, docs: boolean) {
     this.lex = lexer(src, from);
@@ -359,6 +380,18 @@ export class Cursor {
     this.src = src;
     this.docs = docs;
     this.ids = ids;
+    this.depth = 0;
+  }
+
+  // One level deeper, refused past `NESTING` so that a deeply nested file is a compile error rather
+  // than a stack overflow. The caller steps back out by taking `cost` off `depth`.
+  /** @throws {CompileError} */
+  enter(this: Mut<this>, cost: usize): void {
+    if (this.depth + cost > NESTING) {
+      const t = this.peek();
+      throw new CompileError("E0001", "this is nested too deeply to compile; split it into smaller parts", t.start, t.end);
+    }
+    this.depth += cost;
   }
 
   // The token `offset` places ahead of the current one. Never look past a `/` where an
@@ -451,6 +484,7 @@ export class Cursor {
     const inAllowed = this.inAllowed;
     const inPipe = this.inPipe;
     const topicUsed = this.topicUsed;
+    const depth = this.depth;
     try {
       return parse(this);
     } catch (e) {
@@ -460,6 +494,7 @@ export class Cursor {
       this.inAllowed = inAllowed;
       this.inPipe = inPipe;
       this.topicUsed = topicUsed;
+      this.depth = depth;
       return undefined;
     }
   }
@@ -873,8 +908,11 @@ export function func(c: Mut<Cursor>, anonymous = false): Func {
   const throws = written ?? doc;
   // An overload signature or a `declare function` ends where its body would start.
   let body: Stmt[] | undefined = undefined;
-  if (c.at("{")) body = block(c);
-  else endStatement(c);
+  if (c.at("{")) {
+    c.enter(NEST_BODY);
+    body = block(c);
+    c.depth -= NEST_BODY;
+  } else endStatement(c);
   let f: Func = { id: nextId(c.ids), kind: "function", name, async, generator, macro: false, typeParams, params, returnType, body, start, end: c.end() };
   if (throws !== undefined) f.throws = throws;
   return f;
@@ -902,6 +940,14 @@ function body(c: Mut<Cursor>): Stmt[] {
 // Statements that end in a block need nothing after them; the rest end as in JavaScript.
 /** @throws {CompileError} */
 export function statement(c: Mut<Cursor>): Stmt {
+  c.enter(NEST_STATEMENT);
+  const s = statementAt(c);
+  c.depth -= NEST_STATEMENT;
+  return s;
+}
+
+/** @throws {CompileError} */
+function statementAt(c: Mut<Cursor>): Stmt {
   const start = c.peek().start;
   if (c.at("function") || (c.at("async") && isToken(c.peek(1), "function") && !c.peek(1).newlineBefore)) return func(c);
   if (c.at("{")) return { id: nextId(c.ids), kind: "block", body: block(c), start, end: c.end() };
@@ -949,13 +995,31 @@ export function statement(c: Mut<Cursor>): Stmt {
 
 /** @throws {CompileError} */
 function ifStatement(c: Mut<Cursor>): Stmt {
-  const start = c.next().start;
-  c.expect("(");
-  const cond = sequence(c);
-  c.expect(")");
-  const then = body(c);
-  const otherwise = c.eat("else") ? body(c) : undefined;
-  return { id: nextId(c.ids), kind: "if", cond, then, else: otherwise, start, end: c.end() };
+  // An `else if` chain is read in a loop, so a long one doesn't recurse per branch. Later stages
+  // still walk it as nested, so each branch costs `NEST_ELSE_IF`; each `else if` is an `if` alone in
+  // its parent's `else`.
+  let starts: usize[] = [];
+  let conds: Expr[] = [];
+  let thens: Stmt[][] = [];
+  let otherwise: Stmt[] | undefined = undefined;
+  for (;;) {
+    starts.push(c.next().start);
+    c.expect("(");
+    conds.push(sequence(c));
+    c.expect(")");
+    thens.push(body(c));
+    if (!c.eat("else")) break;
+    if (!c.at("if")) {
+      otherwise = body(c);
+      break;
+    }
+    c.enter(NEST_ELSE_IF);
+  }
+  c.depth -= NEST_ELSE_IF * (starts.length - 1);
+  const end = c.end();
+  let s: Stmt = { id: nextId(c.ids), kind: "if", cond: conds.pop()!, then: thens.pop()!, else: otherwise, start: starts.pop()!, end };
+  while (conds.length > 0) s = { id: nextId(c.ids), kind: "if", cond: conds.pop()!, then: thens.pop()!, else: [s], start: starts.pop()!, end };
+  return s;
 }
 
 /** @throws {CompileError} */

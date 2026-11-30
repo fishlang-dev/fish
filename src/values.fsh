@@ -8490,7 +8490,9 @@ export class Expressions<C extends Context> implements Union<C> {
   /** @throws {CompileError} */
   private valueNow(this: Mut<this>, e: Ref<Expr>): Type {
     if (this.ctx.exprsState.once.delete(e.id)) return this.ctx.held().types.get(e)!;
-    const type = this.typeOf(e);
+    // A `?:` skips `typeOf`, whose frame is large, so a long chain of them, which recurses here
+    // per arm, uses little stack.
+    const type = e.kind === "conditional" ? this.conditionalValue(e) : this.typeOf(e);
     // An abstract class's code sees `this` as the abstract class, which exists only embedded in
     // a subclass, so a value of that type, such as `this.clone()`, can't be made there.
     const owner = this.ctx.st.owner;

@@ -2,7 +2,7 @@ import { CompileError } from "./diag.fsh";
 import { expression } from "./expressions.fsh";
 import { nextId } from "./ids.fsh";
 import { isToken } from "./lexer.fsh";
-import type { Cursor, Expr, ObjectProp } from "./parser.fsh";
+import { NEST_OTHER, type Cursor, type Expr, type ObjectProp } from "./parser.fsh";
 
 // JSX for server-side HTML. An element is turned, as it is read, into the calls that build its
 // markup, so nothing after the parser meets JSX:
@@ -155,7 +155,9 @@ function children(c: Mut<Cursor>, parts: Mut<Expr[]>, tag: string): void {
       continue;
     }
     if (!isToken(c.peek(1), "/")) {
+      c.enter(NEST_OTHER);
       const made = element(c, parts);
+      c.depth -= NEST_OTHER;
       const at: usize = c.end();
       if (made !== undefined) parts.push(helper(c, "__htmlFrom", [made], at, at));
       continue;
