@@ -10526,10 +10526,11 @@ export class Expressions<C extends Context> implements Union<C> {
       if (this.ctx.typing().holdsRef(heldType)) throw unsupported("spreads of values holding references", p);
       if ((rustClassOf(this.ctx.tables().typing, heldType) !== undefined)) throw new CompileError("E1004", `a Rust '${rustClassOf(this.ctx.tables().typing, heldType)!.name}' has no fields Fish can read, so it can't be spread; call its methods for what it holds`, p.start, p.end);
       const place = this.copiesPlace(p.value);
-      // A value made for the spread is taken apart field by field, which would skip its disposer.
-      if (!place && this.ctx.tables().typing.disposable(heldType)) {
+      // A value made for the spread is taken apart field by field, which would skip its disposer,
+      // and so is a place a `?:`, `??` or `match` gives, which the choice moves.
+      if (this.ctx.tables().typing.disposable(heldType) && !this.copiesPlace(p.value, true)) {
         const name = this.ctx.typing().show(heldType);
-        throw new CompileError("E0214", `this spread would take apart a new '${name}', but '${name}' has a '[Symbol.dispose]' method, which runs on the whole value when it is dropped; put it in a variable and spread that, which copies its fields`, p.start, p.end);
+        throw new CompileError("E0214", `this spread would take apart ${place ? `the '${name}' this choice moves` : `a new '${name}'`}, but '${name}' has a '[Symbol.dispose]' method, which runs on the whole value when it is dropped; put it in a variable and spread that, which copies its fields`, p.start, p.end);
       }
       const parts = held.kind === "class" ? this.ctx.typing().allFields(heldType as ClassType).filter((f) => (f.access ?? "public") === "public") : held.fields;
       for (const f of parts) {
@@ -10549,12 +10550,15 @@ export class Expressions<C extends Context> implements Union<C> {
   // `?:`, `??` or a `match` giving one, a match arm's block through its `return`s. A place here
   // is what codegen copies rather than takes over: any field read but a getter's, a shared
   // value's copy or one the runtime computes, through unions and optional chains too.
-  private copiesPlace(this: Mut<this>, e: Ref<Expr>): boolean {
+  // With `direct`, whether it is a place itself, not one a choice gives: a choice moves the place
+  // it gives.
+  private copiesPlace(this: Mut<this>, e: Ref<Expr>, direct: boolean = false): boolean {
     // A reference, whatever gives it, is read where its value lives; an assignment gives its
     // target's value.
     const given = this.ctx.held().types.get(e);
     if ((given !== undefined && this.isRefType(given)) || e.kind === "assign") return true;
-    if (e.kind === "nonNull" || (e.kind === "as" && this.kindOf(this.ctx.held().coercions.get(e.expr) ?? this.ctx.held().types.get(e.expr)) === "union" && !this.ctx.tables().typing.fits(this.ctx.held().coercions.get(e.expr) ?? this.ctx.held().types.get(e.expr)!, given!))) return this.copiesPlace(e.expr);
+    if (e.kind === "nonNull" || (e.kind === "as" && this.kindOf(this.ctx.held().coercions.get(e.expr) ?? this.ctx.held().types.get(e.expr)) === "union" && !this.ctx.tables().typing.fits(this.ctx.held().coercions.get(e.expr) ?? this.ctx.held().types.get(e.expr)!, given!))) return this.copiesPlace(e.expr, direct);
+    if (direct && (e.kind === "conditional" || e.kind === "match" || (e.kind === "binary" && e.op === "??"))) return false;
     if (e.kind === "conditional") return (this.ctx.held().types.has(e.then) && this.copiesPlace(e.then)) || (this.ctx.held().types.has(e.else) && this.copiesPlace(e.else));
     if (e.kind === "binary" && e.op === "??") return this.copiesPlace(e.left) || this.copiesPlace(e.right);
     if (e.kind === "match") return e.arms.some((a) => (a.body.kind === "block" ? this.armReturns(a.body).some((x) => this.copiesPlace(x)) : this.copiesPlace(a.body)));

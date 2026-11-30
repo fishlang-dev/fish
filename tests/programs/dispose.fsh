@@ -183,6 +183,79 @@ function main() {
   console.log(copy.name);
 }
 // error: error[E0214]: this spread would take apart a new 'Res'
+// case: dispose_spread_choice_refused
+class Res {
+  static readonly disposed: Atomic<i64> = new Atomic(0);
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { Res.disposed.add(1); }
+}
+function run(c: boolean): void {
+  const r = new Res("a");
+  const o = { ...(c ? r : new Res("b")) };
+  console.log(o.name);
+}
+function main() {
+  run(true);
+  run(false);
+  console.log(Res.disposed.load());
+}
+// error: error[E0214]: this spread would take apart the 'Res' this choice moves, but 'Res' has a '[Symbol.dispose]' method
+// case: dispose_spread_choice_of_places_refused
+class Res {
+  static readonly disposed: Atomic<i64> = new Atomic(0);
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { Res.disposed.add(1); }
+}
+function run(c: boolean): void {
+  const r = new Res("a");
+  const s = new Res("b");
+  const o = { ...(c ? r : s) };
+  console.log(o.name);
+}
+function main() {
+  run(true);
+  run(false);
+  console.log(Res.disposed.load());
+}
+// error: error[E0214]: this spread would take apart the 'Res' this choice moves, but 'Res' has a '[Symbol.dispose]' method
+// case: dispose_spread_nullish_refused
+class Res {
+  static readonly disposed: Atomic<i64> = new Atomic(0);
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { Res.disposed.add(1); }
+}
+function run(c: boolean): void {
+  const m: Res | undefined = c ? new Res("m") : undefined;
+  const o = { ...(m ?? new Res("b")) };
+  console.log(o.name);
+}
+function main() {
+  run(true);
+  run(false);
+  console.log(Res.disposed.load());
+}
+// error: error[E0214]: this spread would take apart the 'Res' this choice moves, but 'Res' has a '[Symbol.dispose]' method
+// case: dispose_spread_match_refused
+class Res {
+  static readonly disposed: Atomic<i64> = new Atomic(0);
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { Res.disposed.add(1); }
+}
+function run(c: boolean): void {
+  const r = new Res("a");
+  const o = { ...match (c) { case true => r, case false => new Res("b") } };
+  console.log(o.name);
+}
+function main() {
+  run(true);
+  run(false);
+  console.log(Res.disposed.load());
+}
+// error: error[E0214]: this spread would take apart the 'Res' this choice moves, but 'Res' has a '[Symbol.dispose]' method
 // case: dispose_scope_end
 class Res {
   name: string;
