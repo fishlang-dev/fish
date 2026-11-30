@@ -2960,12 +2960,11 @@ export function visitAt(n: AnyNode, steps: Mut<usize[]>, d: usize, each: (n: Any
           i += 1;
           break;
         case "array":
-          for (const x1 of n.node.elements) {
-            if (x1 !== undefined) {
-              if (i === k) return visitAt({ of: "expr", node: x1! }, steps, d + 1, each);
-              i += 1;
-            }
+          if (k >= i && k < i + n.node.elements.length) {
+            if (n.node.elements[k - i] === undefined) return 0;
+            return visitAt({ of: "expr", node: n.node.elements[k - i]! }, steps, d + 1, each);
           }
+          i += n.node.elements.length;
           break;
         case "object":
           if (k >= i && k < i + n.node.props.length) return visitAt({ of: "objectProp", node: n.node.props[k - i]! }, steps, d + 1, each);
@@ -4055,12 +4054,11 @@ export function visitAt(n: AnyNode, steps: Mut<usize[]>, d: usize, each: (n: Any
           }
           break;
         case "array":
-          for (const x1 of n.node.elements) {
-            if (x1 !== undefined) {
-              if (i === k) return visitAt({ of: "pattern", node: x1! }, steps, d + 1, each);
-              i += 1;
-            }
+          if (k >= i && k < i + n.node.elements.length) {
+            if (n.node.elements[k - i] === undefined) return 0;
+            return visitAt({ of: "pattern", node: n.node.elements[k - i]! }, steps, d + 1, each);
           }
+          i += n.node.elements.length;
           if (n.node.rest !== undefined) {
             if (i === k) return visitAt({ of: "pattern", node: n.node.rest! }, steps, d + 1, each);
             i += 1;
