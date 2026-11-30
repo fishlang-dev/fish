@@ -291,6 +291,35 @@ function main() {
 }
 // expect: true a
 // expect: true 1
+// case: move_logical_assign_target_runs
+// The target of '||=' always runs, so what its index assigns is there after.
+class B {
+  xs: string[]
+  n: i64
+  g: O | undefined
+  constructor() {
+    this.xs = ["a"]
+    this.n = 0
+    this.g = new O()
+  }
+  m(): O | undefined {
+    return new O()
+  }
+}
+export function take(b: B): void {}
+class O {
+  f(n: i64): i64 {
+    return n
+  }
+}
+function main() {
+  let s = new B()
+  let flags = [false]
+  take(s)
+  flags[(s = new B()).n as usize] ||= true
+  print(s.xs[0], flags[0])
+}
+// expect: a true
 // case: move_loop
 type Point = { x: i64 }
 
@@ -384,6 +413,90 @@ function main() {
   print(total, p.x, shade(c, one) + shade(c, one))
 }
 // expect: 30 3 4
+// case: move_optional_base_runs
+// The base of an optional chain always runs, so what it assigns is there after.
+class B {
+  xs: string[]
+  n: i64
+  g: O | undefined
+  constructor() {
+    this.xs = ["a"]
+    this.n = 0
+    this.g = new O()
+  }
+  m(): O | undefined {
+    return new O()
+  }
+}
+export function take(b: B): void {}
+class O {
+  f(n: i64): i64 {
+    return n
+  }
+}
+function main() {
+  let s = new B()
+  take(s);
+  (s = new B()).g?.f(1)
+  print(s.xs[0])
+}
+// expect: a
+// case: move_optional_base_runs_value
+// An optional chain's base runs when the chain's value is kept too.
+class B {
+  xs: string[]
+  n: i64
+  g: O | undefined
+  constructor() {
+    this.xs = ["a"]
+    this.n = 0
+    this.g = new O()
+  }
+  m(): O | undefined {
+    return new O()
+  }
+}
+export function take(b: B): void {}
+class O {
+  f(n: i64): i64 {
+    return n
+  }
+}
+function main() {
+  let s = new B()
+  take(s)
+  const k = (s = new B()).g?.f(1)
+  print(s.xs[0], k !== undefined)
+}
+// expect: a true
+// case: move_optional_call_base_runs
+// A call before the first optional link always runs, and so does what its receiver assigns.
+class B {
+  xs: string[]
+  n: i64
+  g: O | undefined
+  constructor() {
+    this.xs = ["a"]
+    this.n = 0
+    this.g = new O()
+  }
+  m(): O | undefined {
+    return new O()
+  }
+}
+export function take(b: B): void {}
+class O {
+  f(n: i64): i64 {
+    return n
+  }
+}
+function main() {
+  let s = new B()
+  take(s);
+  (s = new B()).m()?.f(1)
+  print(s.xs[0])
+}
+// expect: a
 // case: move_optional_call_runs
 // An optional call's arguments read what is there, and moved values stay moved.
 class B {
