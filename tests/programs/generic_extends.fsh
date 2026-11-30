@@ -441,3 +441,27 @@ function main() {
 }
 // expect: 1
 // expect: 2
+// case: generic_bound_after_literal_argument_nested
+// The literal is retyped through a nested object, an array of objects, and beside a spread.
+function same<K extends 1 | 2, V extends { a: { k: K } }>(k: K, v: V): K {
+  return v.a.k;
+}
+function count<K extends 1 | 2, V extends { k: K }>(k: K, vs: V[]): usize {
+  return vs.length;
+}
+function spread<K extends 1 | 2, V extends { k: K }>(k: K, v: V): K {
+  return v.k;
+}
+function main() {
+  console.log(same(1, { a: { k: 1 } }), count(1, [{ k: 1 }, { k: 1 }]), spread(1, { ...{ j: 2 }, k: 1 }));
+}
+// expect: 1 2 1
+// case: generic_bound_after_literal_argument_spread_over
+// A spread after the field gives its value, which the literal doesn't narrow.
+function spread<K extends 1 | 2, V extends { k: K }>(k: K, v: V): K {
+  return v.k;
+}
+function main() {
+  console.log(spread(1, { k: 1, ...{ k: 2 } }));
+}
+// error: does not satisfy the constraint '{ k: 1 }'

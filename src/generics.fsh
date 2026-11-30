@@ -10,8 +10,9 @@ import type { ClassNode, Expr, Id, Param, Span, TypeMember, TypeNode, TypeParam 
 import { paramName, unboxedClosure } from "./resolve.fsh";
 import { inferredRef, type Candidate } from "./ownership.fsh";
 import { perInstance, perInstanceStandIn } from "./typefns.fsh";
-import { INTERIORS, ITERATOR, TypeSet, TypeMap, digest, type Field, type RegexType, type FunctionType, type Bound, type ClassType, type InterfaceType, type ObjectType, type RefType, type Type, type VariantType, type Typing } from "./typing.fsh";
-import { NodeMap, NodeSet, forEachChild, nextId, renumberTypeNode, Rewrites, walkWhile, type AnyNode, type Ids } from "./nodes.fsh";
+import { INTERIORS, ITERATOR, TypeSet, TypeMap, digest, type RegexType, type FunctionType, type Bound, type ClassType, type InterfaceType, type ObjectType, type RefType, type Type, type VariantType, type Typing } from "./typing.fsh";
+import { NodeMap, NodeSet, forEachChild, nextId, renumberTypeNode, Rewrites, walkWhile, type AnyNode, type Ids, type SiteTable } from "./nodes.fsh";
+import { literalRetyped } from "./unions.fsh";
 import { cloneClassNode, cloneTypeNode, cloneTypeParam, rebuiltTypeNode } from "./rebuild.fsh";
 
 // Generic functions: the placeholders a generic body is checked with at its definition, the
@@ -183,28 +184,23 @@ function literalElementsArgument(typing: Mut<Typing>, f: Ref<Body>, name: string
   return undefined;
 }
 
-// So is an object literal given for `name` whose literal-valued fields the bound takes only as
-// literals, as `same(1, { k: 1 })` with `V extends { k: K }` infers `{ k: 1 }`.
-function literalFieldsArgument(typing: Mut<Typing>, f: Ref<Body>, name: string, args: Ref<Expr[]>, given: Type, bound: Type): Type | undefined {
-  if (typeof given === "string" || typeof bound === "string" || typing.rec(given).kind !== "object") return undefined;
+// So is an object or array literal given for `name`, or an array literal of them for `name[]`,
+// whose literal values the bound takes only as literals, as `same(1, { k: 1 })` with
+// `V extends { k: K }` infers `{ k: 1 }`.
+function literalFieldsArgument(typing: Mut<Typing>, f: Ref<Body>, name: string, args: Ref<Expr[]>, given: Type, bound: Type, types: Ref<SiteTable<Type>>): Type | undefined {
   for (let i: usize = 0; i < f.params.length && i < args.length; i++) {
     const e: Ref<Expr> = args[i]!;
-    if (!namesParam(f.params[i]!, name) || e.kind !== "object") continue;
-    let fields: Field[] = [];
-    let changed = false;
-    for (const field of typing.fieldsOf(given)) {
-      const prop = e.props.find((p) => p.kind === "property" && p.key === field.name);
-      const value = prop !== undefined && prop.kind === "property" ? literalValue(prop.value) : undefined;
-      const want = typing.field(bound, field.name);
-      const literal = value !== undefined ? typing.literalType(value) : undefined;
-      if (literal !== undefined && want !== undefined && typing.fits(literal, want.type)) {
-        fields.push({ ...field, type: literal });
-        changed = true;
-      } else fields.push({ ...field });
-    }
-    if (!changed) return undefined;
-    const retyped = typing.objectType(fields);
-    return typing.fits(retyped, bound) ? retyped : undefined;
+    let retyped: Type | undefined = undefined;
+    if (namesParam(f.params[i]!, name)) retyped = literalRetyped(typing, e, given, bound, types);
+    else if (namesElement(f.params[i]!, name) && e.kind === "array") {
+      for (const x of e.elements) {
+        if (x === undefined || x.kind === "spread") return undefined;
+        const t = literalRetyped(typing, x, given, bound, types);
+        if (retyped !== undefined && retyped !== t) return undefined;
+        retyped = t;
+      }
+    } else continue;
+    return retyped !== undefined && retyped !== given && typing.fits(retyped, bound) ? retyped : undefined;
   }
   return undefined;
 }
@@ -1033,7 +1029,8 @@ export class Instancing<H extends InstancingHost> {
       // So does an array of literals, which is named by its literals when the bound refuses them.
       const listed = typeArgs.length === 0 && !this.host.tables.typing.fits(bindings.get(p.name)!, bound) ? literalElementsArgument(this.host.tables.typing, f, p.name, args) : undefined;
       if (listed !== undefined) bindings.set(p.name, listed);
-      const fielded = typeArgs.length === 0 && !this.host.tables.typing.fits(bindings.get(p.name)!, bound) ? literalFieldsArgument(this.host.tables.typing, f, p.name, args, bindings.get(p.name)!, bound) : undefined;
+      const caller = this.host.checking();
+      const fielded = typeArgs.length === 0 && caller !== undefined && !this.host.tables.typing.fits(bindings.get(p.name)!, bound) ? literalFieldsArgument(this.host.tables.typing, f, p.name, args, bindings.get(p.name)!, bound, this.host.tables.arenas.instanceOf(caller).types) : undefined;
       if (fielded !== undefined) bindings.set(p.name, fielded);
       bounded.set(p.name, bindings.get(p.name)!);
       let members = this.host.members();
