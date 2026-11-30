@@ -454,3 +454,230 @@ async function main(): Promise<void> throws IoError | ZlibError {
   await attempt("maxRatio min", z.clone(), -9223372036854775807 - 1);
   rmSync(dir, { recursive: true });
 }
+// case: zip_hand_built_refusals
+// expect: absolute entry: '/abs.txt' is an absolute path, which extract refuses; an entry lands inside the target
+// expect: method: 'a' uses compression method 12; only stored and deflate are read
+// expect: fifo: 'p' is a device, FIFO or another special entry, which isn't read
+// expect: central directory: this zip archive's central directory is corrupt
+// expect: local header: 'a' has no local header where the central directory says
+// expect: stored size: 'a' unpacks to 2 bytes where its header says 5
+// expect: deflated size: true
+// expect: zip64 read: a file 2 hi
+// expect: nothing outside: true
+// Archives built by hand: an absolute entry path, an unsupported method, a FIFO, a broken central
+// directory or local header, and sizes that lie are refused; sizes and an offset kept in ZIP64's
+// extra field and end record are read.
+import { crc32, entries, extract, list, ZipError } from "std:zip";
+import { deflateRawSync, ZlibError } from "node:zlib";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const ALL32 = 4294967295;
+
+type Item = { name: string; method: i64; madeBy: i64; external: i64; body: u8[]; crc: i64; unpacked: i64 };
+
+function put(out: Mut<u8[]>, n: i64, size: i64) {
+  let left = n;
+  for (let i = 0; i < size; i++) {
+    out.push((left % 256) as u8);
+    left = left / 256;
+  }
+}
+
+function item(name: string, text: string): Item {
+  const body = new TextEncoder().encode(text);
+  return { name, method: 0, madeBy: 20, external: 0, body: body.clone(), crc: crc32(body), unpacked: body.length as i64 };
+}
+
+// Each item's local header and body, then the central directory; with zip64, every central
+// entry keeps its sizes and offset in ZIP64's extra field and the counts sit in ZIP64's end record.
+function archive(items: Ref<Item[]>, zip64: boolean): u8[] {
+  let out: u8[] = [];
+  let offsets: i64[] = [];
+  for (const it of items) {
+    offsets.push(out.length as i64);
+    const name = new TextEncoder().encode(it.name);
+    put(out, 0x04034b50, 4);
+    put(out, 20, 2);
+    put(out, 0, 2);
+    put(out, it.method, 2);
+    put(out, 0, 2);
+    put(out, 0x21, 2);
+    put(out, it.crc, 4);
+    put(out, it.body.length as i64, 4);
+    put(out, it.unpacked, 4);
+    put(out, name.length as i64, 2);
+    put(out, 0, 2);
+    for (const b of name) out.push(b);
+    for (const b of it.body) out.push(b);
+  }
+  const cdAt = out.length as i64;
+  let n = 0;
+  for (const it of items) {
+    const name = new TextEncoder().encode(it.name);
+    put(out, 0x02014b50, 4);
+    put(out, it.madeBy, 2);
+    put(out, 20, 2);
+    put(out, 0, 2);
+    put(out, it.method, 2);
+    put(out, 0, 2);
+    put(out, 0x21, 2);
+    put(out, it.crc, 4);
+    put(out, zip64 ? ALL32 : it.body.length as i64, 4);
+    put(out, zip64 ? ALL32 : it.unpacked, 4);
+    put(out, name.length as i64, 2);
+    put(out, zip64 ? 28 : 0, 2);
+    put(out, 0, 2);
+    put(out, 0, 2);
+    put(out, 0, 2);
+    put(out, it.external, 4);
+    put(out, zip64 ? ALL32 : offsets[n as usize]!, 4);
+    for (const b of name) out.push(b);
+    if (zip64) {
+      put(out, 1, 2);
+      put(out, 24, 2);
+      put(out, it.unpacked, 8);
+      put(out, it.body.length as i64, 8);
+      put(out, offsets[n as usize]!, 8);
+    }
+    n++;
+  }
+  const cdSize = (out.length as i64) - cdAt;
+  const count = items.length as i64;
+  if (zip64) {
+    const at = out.length as i64;
+    put(out, 0x06064b50, 4);
+    put(out, 44, 8);
+    put(out, 45, 2);
+    put(out, 45, 2);
+    put(out, 0, 4);
+    put(out, 0, 4);
+    put(out, count, 8);
+    put(out, count, 8);
+    put(out, cdSize, 8);
+    put(out, cdAt, 8);
+    put(out, 0x07064b50, 4);
+    put(out, 0, 4);
+    put(out, at, 8);
+    put(out, 1, 4);
+  }
+  put(out, 0x06054b50, 4);
+  put(out, 0, 4);
+  put(out, zip64 ? 65535 : count, 2);
+  put(out, zip64 ? 65535 : count, 2);
+  put(out, zip64 ? ALL32 : cdSize, 4);
+  put(out, zip64 ? ALL32 : cdAt, 4);
+  put(out, 0, 2);
+  return out;
+}
+
+async function attempt(what: string, source: u8[]): Promise<string> {
+  try {
+    const _h = await list(source);
+    return what + ": listed";
+  } catch (e) {
+    return what + ": " + e.message;
+  }
+}
+
+async function show(what: string, source: u8[]): Promise<void> {
+  const said = await attempt(what, source);
+  console.log(said);
+}
+
+async function main(): Promise<void> throws IoError | ZlibError | ZipError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-zip-"));
+  try {
+    const _w = await extract(archive([item("/abs.txt", "x")], false), join(dir, "t1"));
+    console.log("absolute entry: extracted");
+  } catch (e) {
+    console.log("absolute entry: " + e.message);
+  }
+  let method = item("a", "hi");
+  method.method = 12;
+  await show("method", archive([method], false));
+  let fifo = item("p", "");
+  fifo.madeBy = 3 * 256 + 20;
+  fifo.external = 0o010644 * 65536;
+  await show("fifo", archive([fifo], false));
+  // The central entry's signature sits right after the one local header and its 1-byte name and 2-byte body.
+  let central = archive([item("a", "hi")], false);
+  central[33] = 0;
+  await show("central directory", central);
+  let local = archive([item("a", "hi")], false);
+  local[0] = 0;
+  await show("local header", local);
+  let stored = item("a", "hi");
+  stored.unpacked = 5;
+  await show("stored size", archive([stored], false));
+  const text = new TextEncoder().encode("hello ".repeat(100));
+  let deflated = item("a", "");
+  deflated.method = 8;
+  deflated.body = deflateRawSync(text.clone());
+  deflated.crc = crc32(text);
+  deflated.unpacked = 3;
+  const said = await attempt("deflated size", archive([deflated], false));
+  console.log("deflated size:", said.includes("'a' doesn't inflate to the size its header gives"));
+  let all = entries(archive([item("a", "hi")], true));
+  for await (const e of all) console.log("zip64 read:", e.path, e.type, e.size, new TextDecoder().decode(e.data));
+  console.log("nothing outside:", !existsSync("/abs.txt"));
+  rmSync(dir, { recursive: true });
+}
+// case: zip_extract_refuses_relative_link_out
+// expect: link out: '../../outside' climbs out of the target, which extract refuses
+// expect: nothing outside: true
+// A symlink whose relative target climbs out of the target is refused and removed.
+import { extract, pack, ZipError } from "std:zip";
+import { lstatSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { ZlibError } from "node:zlib";
+import { join } from "node:path";
+
+async function main(): Promise<void> throws IoError | ZlibError | ZipError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-zip-"));
+  symlinkSync("../../outside", join(dir, "out"));
+  let bytes: u8[] = [];
+  let chunks = pack(["out"], { cwd: dir });
+  for await (const chunk of chunks) for (const b of chunk) bytes.push(b);
+  const to = join(dir, "t");
+  try {
+    const _w = await extract(bytes, to);
+    console.log("link out: extracted");
+  } catch (e) {
+    console.log("link out: " + e.message);
+  }
+  console.log("nothing outside:", lstatSync(join(to, "out"), { throwIfNoEntry: false }) === undefined);
+  rmSync(dir, { recursive: true });
+}
+// case: zip64_round_trip
+// mode: release
+// expect: entries: 65535 true
+// expect: zip64 locator: true
+// expect: unzip -t: No errors detected in compressed data
+// An archive of 65535 entries, as many as the classic end record can't count, is written with
+// ZIP64's end record and its locator, and read back through list() and the system's unzip.
+import { create, list, ZipError } from "std:zip";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { ZlibError } from "node:zlib";
+import { join } from "node:path";
+
+async function main(): Promise<void> throws IoError | ZlibError | ZipError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-zip-"));
+  writeFileSync(join(dir, "a.txt"), "a");
+  // One file named again and again, so the count needs no directory of 65535 files.
+  let paths: string[] = [];
+  for (let i = 0; i < 65535; i++) paths.push("a.txt");
+  await create(join(dir, "x.zip"), paths, { cwd: dir });
+  const headers = await list(join(dir, "x.zip"), { maxEntries: 70000 });
+  console.log("entries:", headers.length, headers[65534]!.path === "a.txt");
+  const z = readFileSync(join(dir, "x.zip"));
+  // The locator's signature, 50 4b 06 07, sits just before the classic 22-byte end record.
+  const at = (z.length as i64) - 42;
+  console.log("zip64 locator:", z[at as usize]! === 0x50 && z[(at + 1) as usize]! === 0x4b && z[(at + 2) as usize]! === 6 && z[(at + 3) as usize]! === 7);
+  const tested = new TextDecoder().decode(spawnSync("unzip", ["-t", join(dir, "x.zip")]).stdout);
+  console.log("unzip -t:", tested.includes("No errors detected in compressed data") ? "No errors detected in compressed data" : tested.slice(0, 500));
+  rmSync(dir, { recursive: true });
+}
