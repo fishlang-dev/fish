@@ -105,25 +105,30 @@ function octal(n: usize): string {
   return out;
 }
 
-function put(h: Mut<Uint8Array>, at: usize, value: string) {
-  h.set(new TextEncoder().encode(value), at);
+// `value`'s UTF-8 bytes in the `length`-byte field at `at`, cut where a character starts so
+// none is left half written.
+function put(h: Mut<Uint8Array>, at: usize, length: usize, value: string) {
+  const bytes = new TextEncoder().encode(value);
+  let n = bytes.length < length ? bytes.length : length;
+  while (n > 0 && n < bytes.length && (bytes[n]! & 0xc0) === 0x80) n--;
+  h.set(bytes.slice(0, n as i64), at);
 }
 
 function header(name: string, size: usize, mode: usize, type: string): Uint8Array {
   let h = new Uint8Array(512);
-  put(h, 0, name);
-  put(h, 100, octal(mode).padStart(7, "0") + "\0");
-  put(h, 108, octal(0).padStart(7, "0") + "\0");
-  put(h, 116, octal(0).padStart(7, "0") + "\0");
-  put(h, 124, octal(size).padStart(11, "0") + "\0");
-  put(h, 136, octal(0).padStart(11, "0") + "\0");
-  put(h, 148, "        ");
-  put(h, 156, type);
-  put(h, 257, "ustar\0");
-  put(h, 263, "00");
+  put(h, 0, 100, name);
+  put(h, 100, 8, octal(mode).padStart(7, "0") + "\0");
+  put(h, 108, 8, octal(0).padStart(7, "0") + "\0");
+  put(h, 116, 8, octal(0).padStart(7, "0") + "\0");
+  put(h, 124, 12, octal(size).padStart(11, "0") + "\0");
+  put(h, 136, 12, octal(0).padStart(11, "0") + "\0");
+  put(h, 148, 8, "        ");
+  put(h, 156, 1, type);
+  put(h, 257, 6, "ustar\0");
+  put(h, 263, 2, "00");
   let sum: usize = 0;
   for (const b of h) sum += b as usize;
-  put(h, 148, octal(sum).padStart(6, "0") + "\0 ");
+  put(h, 148, 8, octal(sum).padStart(6, "0") + "\0 ");
   return h;
 }
 
@@ -149,7 +154,7 @@ export function tar(files: { path: string; data: Uint8Array; executable: boolean
       blocks.push(header("pax", record.length, 0o644, "x"));
       blocks.push(padded(record));
     }
-    blocks.push(header(f.path.slice(0, 100), f.data.length, f.executable ? 0o755 : 0o644, "0"));
+    blocks.push(header(f.path, f.data.length, f.executable ? 0o755 : 0o644, "0"));
     blocks.push(padded(f.data));
   }
   blocks.push(new Uint8Array(1024));
