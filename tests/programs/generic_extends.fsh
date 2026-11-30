@@ -411,3 +411,22 @@ class Counter<T> {
 function main() {
   print(new Counter<i64>(1).n, new Counter<string>("s").n)
 }
+// case: generic_bound_after_literal_argument
+// A bound naming a type parameter its literal argument narrowed reads the literal.
+function same<K extends 1 | 2, V extends { k: K }>(k: K, v: V): K {
+  return v.k;
+}
+function main() {
+  console.log(same(1, { k: 2 }));
+}
+// error: type '{ k: i64 }' does not satisfy the constraint '{ k: 1 }'
+// case: generic_bound_after_literal_argument_kept
+// The same call with a value typed as the literal.
+function same<K extends 1 | 2, V extends { k: K }>(k: K, v: V): K {
+  return v.k;
+}
+function main() {
+  const v: { k: 2 } = { k: 2 };
+  console.log(same(2, v));
+}
+// expect: 2

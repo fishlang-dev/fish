@@ -470,7 +470,11 @@ function writtenMembers(node: Ref<TypeNode>, option: boolean): Ref<TypeNode[]> |
 
 // Whether a member of a union as written already covers a member of the union an argument is.
 function covers(typing: Mut<Typing>, n: Ref<TypeNode>, m: Type): boolean {
-  if (n.kind === "ref") return n.args.length === 0 && (m === "null" ? n.name === "null" || n.name === "undefined" : n.name === typing.show(m) || n.name === typing.show(typing.widenLet(m)));
+  if (n.kind === "ref") {
+    // `show` names an f64 as TypeScript does, `number`.
+    const name = n.name === "f64" ? "number" : n.name;
+    return n.args.length === 0 && (m === "null" ? name === "null" || name === "undefined" : name === typing.show(m) || name === typing.show(typing.widenLet(m)));
+  }
   if (n.kind !== "literal" || typeof m === "string") return false;
   const r = typing.rec(m);
   if (r.kind !== "literal") return false;
@@ -982,6 +986,7 @@ export class Instancing<H extends InstancingHost> {
       // So does an array of literals, which is named by its literals when the bound refuses them.
       const listed = typeArgs.length === 0 && !this.host.tables.typing.fits(bindings.get(p.name)!, bound) ? literalElementsArgument(this.host.tables.typing, f, p.name, args) : undefined;
       if (listed !== undefined) bindings.set(p.name, listed);
+      bounded.set(p.name, bindings.get(p.name)!);
       let members = this.host.members();
       checkBound(bindings.get(p.name)!, bound, members, at);
     }
@@ -1029,8 +1034,8 @@ export class Instancing<H extends InstancingHost> {
       const r = typeof given === "string" ? undefined : this.host.tables.typing.rec(given);
       const held = r?.kind === "ref" ? r.to : given;
       const ref = this.host.instancingState.lent.get(f.bodyId)!.get(i);
-      const unlocked = ref !== undefined && this.host.tables.typing.rec(ref).mutable ? this.host.tables.typing.unlocks(held, bound) : undefined;
-      if (unlocked !== undefined) throw new CompileError("E0206", `'${unlocked}' is read-only here, but '${f.name}' takes it mutably as '${this.host.tables.typing.show(bound)}', which could change it`, args[i]!.start, args[i]!.end);
+      const unlocked = ref !== undefined && this.host.tables.typing.rec(ref).mutable ? this.host.tables.typing.unlocks(held, meant) : undefined;
+      if (unlocked !== undefined) throw new CompileError("E0206", `'${unlocked}' is read-only here, but '${f.name}' takes it mutably as '${this.host.tables.typing.show(meant)}', which could change it`, args[i]!.start, args[i]!.end);
       if (r !== undefined && r.kind === "closure" && r.once !== undefined && r.once !== "" && repeats(this.host.tables.arenas.bodyOf(f.bodyId), paramName(f.params[i]!))) {
         throw new CompileError("E0210", `'${f.name}' may call '${paramName(f.params[i]!)}' more than once, but this closure moves '${r.once}' out, so it can run only once`, args[i]!.start, args[i]!.end);
       }
