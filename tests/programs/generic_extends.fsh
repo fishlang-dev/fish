@@ -430,3 +430,14 @@ function main() {
   console.log(same(2, v));
 }
 // expect: 2
+// case: generic_bound_after_literal_argument_object_literal
+// An object literal's literal field is retyped against the bound, as TypeScript infers it.
+function same<K extends 1 | 2, V extends { k: K }>(k: K, v: V): K {
+  return v.k;
+}
+function main() {
+  console.log(same(1, { k: 1 }));
+  console.log(same(2, { k: 2, extra: "x" }));
+}
+// expect: 1
+// expect: 2
