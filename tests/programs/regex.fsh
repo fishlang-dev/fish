@@ -86,6 +86,17 @@ function main() {
   let r = /abc
 }
 // error: unterminated regular expression
+// case: regex_backslash_line_end
+function main() {
+  let r = /abc\
+  let s = 1/
+}
+// error: unterminated regular expression
+// case: regex_escaped_slash
+// expect: true false
+function main() {
+  console.log(/a\/b/.test("a/b"), /a\/b/.test("ab"));
+}
 // case: regex_test
 // expect: true false true true false
 // expect: true true false
