@@ -273,3 +273,76 @@ function main() {
   const f = Uint8Array.from([1, 2], (x) => x * 2);
   console.log(f);
 }
+// case: typed_array_set_negative_offset
+// panic: RangeError: offset is out of bounds
+function main() {
+  let a = new Uint8Array(4);
+  a.set([1], -1);
+}
+// case: typed_array_set_offset_huge
+// panic: RangeError: offset is out of bounds
+// An offset whose end would overflow i64 is refused, not an overflow panic.
+function main() {
+  let a = new Uint8Array(4);
+  a.set([1, 2], 9223372036854775807);
+}
+// case: typed_array_set_offset_wraps_release
+// mode: release
+// panic: RangeError: offset is out of bounds
+// An offset whose end wraps i64 is still refused in a release build.
+function main() {
+  let a = new Uint8Array(4);
+  a.set([1, 2], 9223372036854775807);
+  console.log(a);
+}
+// case: typed_array_set_at_end_release
+// mode: release
+// expect: Uint16Array(4) [ 0, 0, 7, 8 ]
+function main() {
+  let a = new Uint16Array(4);
+  a.set([7, 8], 2);
+  console.log(a);
+}
+// case: typed_array_unaligned_offset
+// panic: RangeError: start offset of Uint32Array should be a multiple of 4
+function main() {
+  const raw: ArrayBuffer = [1, 2, 3, 4, 5, 6, 7, 8];
+  const a = new Uint32Array(raw, 2);
+  console.log(a);
+}
+// case: typed_array_negative_offset_release
+// mode: release
+// panic: RangeError: Start offset -9223372036854775808 is outside the bounds of the buffer
+function main() {
+  const raw: ArrayBuffer = [1, 2, 3, 4, 5, 6, 7, 8];
+  const a = new Uint16Array(raw, -9223372036854775808);
+  console.log(a);
+}
+// case: typed_array_offset_past_end_release
+// mode: release
+// panic: RangeError: Start offset 9223372036854775800 is outside the bounds of the buffer
+function main() {
+  const raw: ArrayBuffer = [1, 2, 3, 4, 5, 6, 7, 8];
+  const a = new Float64Array(raw, 9223372036854775800);
+  console.log(a);
+}
+// case: array_buffer_negative_length_release
+// mode: release
+// panic: RangeError: Invalid typed array length: -1
+function main() {
+  const n = -1;
+  const a = new ArrayBuffer(n);
+  console.log(a);
+}
+// case: typed_array_float64_helpers
+// expect: Float64Array(2) [ 0, 1.5 ] 16
+// expect: Float64Array(1) [ 1.5 ] Float32Array(1) [ 1.5 ]
+// A Float64Array's set, buffer and construction over an ArrayBuffer, whose helpers are named for f64.
+function main() {
+  let a = new Float64Array(2);
+  a.set([1.5], 1);
+  console.log(a, a.buffer.length);
+  const raw: ArrayBuffer = [0, 0, 0, 0, 0, 0, 0xf8, 0x3f];
+  const raw32: ArrayBuffer = [0, 0, 0xc0, 0x3f];
+  console.log(new Float64Array(raw), new Float32Array(raw32));
+}
