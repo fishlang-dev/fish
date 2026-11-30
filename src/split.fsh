@@ -169,19 +169,17 @@ function shared(found: Item[], own: Ref<Set<string>>): Item[] {
     several.push(ordered);
   }
   if (several.length === 0) return all;
-  // Who refers to each function that may go, by place in `all`.
-  let referrers = new Map<string, usize[]>();
+  // Who refers to each function that may go, by place in `all`, each list at its name's place in
+  // `referrers`, grown in place.
+  let referrers = new Map<string, usize>();
+  let lists: usize[][] = [];
   for (let i: usize = 0; i < all.length; i++) {
     const item: Ref<Item> = all[i]!;
     for (const r of item.refs) {
       if (r === item.key || !candidates.has(r)) continue;
-      const had = referrers.get(r);
-      if (had === undefined) referrers.set(r, [i]);
-      else if (had[had.length - 1]! !== i) {
-        let list: usize[] = had;
-        list.push(i);
-        referrers.set(r, list);
-      }
+      const k = bucket(referrers, lists, r);
+      const n = lists[k]!.length;
+      if (n === 0 || lists[k]![n - 1]! !== i) lists[k]!.push(i);
     }
   }
   // Each candidate's text with its own name left out, read again only once the text changed.
@@ -211,12 +209,11 @@ function shared(found: Item[], own: Ref<Set<string>>): Item[] {
       const from = all[dropped]!.key;
       const to = all[kept]!.key;
       const [spelled, respelled] = [`@${all[dropped]!.name}`, `@${all[kept]!.name}`];
-      const refer = referrers.get(from);
-      if (refer === undefined) continue;
-      const already = referrers.get(to);
-      let moved: usize[] = [];
-      if (already !== undefined) for (const r of already) moved.push(r);
-      for (const r of refer) {
+      const f = referrers.get(from);
+      if (f === undefined) continue;
+      const t = bucket(referrers, lists, to);
+      let moved = lists[t]!.splice(0);
+      for (const r of lists[f]!) {
         if (gone.has(r)) continue;
         const item: Ref<Item> = all[r]!;
         const text = item.text.replaceAll(spelled, respelled);
@@ -226,12 +223,53 @@ function shared(found: Item[], own: Ref<Set<string>>): Item[] {
         masked.delete(r);
         if (r !== kept) moved.push(r);
       }
-      referrers.set(to, moved);
+      lists[t] = moved;
     }
   }
   let left: Item[] = [];
   for (let i: usize = 0; i < all.length; i++) if (!gone.has(i)) left.push(all[i]!.clone());
   return left;
+}
+
+// `piece` with each `define` line's last `uwtable` attribute before its `{` or `personality` made
+// `uwtable(sync)`, found by scanning only the lines that start with `define`.
+export function syncUnwind(piece: string): string {
+  let out: string[] = [];
+  let done: i64 = 0;
+  let start: i64 = piece.startsWith("define ") ? 0 : nextDefine(piece, 0);
+  while (start >= 0) {
+    let end = piece.indexOf("\n", start);
+    if (end < 0) end = piece.length as i64;
+    const at = unwindAt(piece.slice(start, end));
+    if (at >= 0) {
+      const after = start + at + (" uwtable".length as i64);
+      out.push(piece.slice(done, after));
+      out.push("(sync)");
+      done = after;
+    }
+    start = nextDefine(piece, end);
+  }
+  if (out.length === 0) return piece.clone();
+  out.push(piece.slice(done));
+  return out.join("");
+}
+
+function nextDefine(piece: string, from: i64): i64 {
+  const at = piece.indexOf("\ndefine ", from);
+  return at < 0 ? -1 : at + 1;
+}
+
+// Where in a `define` line its ` uwtable` is, when ` {` or ` personality ... {` alone follow it.
+function unwindAt(line: string): i64 {
+  const word = " uwtable";
+  let at = line.lastIndexOf(word);
+  while (at >= ("define ".length as i64)) {
+    const rest = line.slice(at + (word.length as i64));
+    if (rest === " {") return at;
+    if (rest.startsWith(" personality ") && rest.length >= " personality ".length + 2 && rest.endsWith(" {")) return at;
+    at = at === 0 ? -1 : line.lastIndexOf(word, at - 1);
+  }
+  return -1;
 }
 
 // The IR split into std's part, a part for each of `groups`, and the program's. `stdSymbols` names
@@ -255,19 +293,17 @@ export function split(ir: Ref<string[]>, stdSymbols: string[], ownSymbols: strin
   // Where each key's item sits in `all`; of two items with one key, the later.
   let byName = new Map<string, usize>();
   for (let i: usize = 0; i < all.length; i++) byName.set(all[i]!.key, i);
-  // The entry glue referring to each name, by its place in `all`.
-  let referrers = new Map<string, usize[]>();
+  // The entry glue referring to each name, by its place in `all`, each list at its name's place in
+  // `referrers`, grown in place.
+  let referrers = new Map<string, usize>();
+  let glue: usize[][] = [];
   for (let i: usize = 0; i < all.length; i++) {
     const item: Ref<Item> = all[i]!;
     if (item.kind === "declare" || copied(item) || std.has(item.key) || own.has(item.key)) continue;
     for (const name of item.refs) {
-      const had = referrers.get(name);
-      if (had === undefined) referrers.set(name, [i]);
-      else {
-        let list: usize[] = had;
-        list.push(i);
-        referrers.set(name, list);
-      }
+      const k = bucket(referrers, glue, name);
+      const n = glue[k]!.length;
+      if (n === 0 || glue[k]![n - 1]! !== i) glue[k]!.push(i);
     }
   }
   let program = new Set<string>();
@@ -279,9 +315,9 @@ export function split(ir: Ref<string[]>, stdSymbols: string[], ownSymbols: strin
   }
   while (pending.length > 0) {
     const name = pending.pop()!;
-    const refer = referrers.get(name);
-    if (refer === undefined) continue;
-    for (const i of refer) {
+    const k = referrers.get(name);
+    if (k === undefined) continue;
+    for (const i of glue[k]!) {
       const k = all[i]!.key;
       if (program.has(k)) continue;
       program.add(k);

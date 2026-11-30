@@ -1,7 +1,7 @@
 // A file's part of the IR is divided once its functions' text passes a limit: each part defines
 // its share, in the IR's order, and declares what it calls of the others'.
 import { scalarUses } from "../../src/layout.fsh";
-import { split } from "../../src/split.fsh";
+import { split, syncUnwind } from "../../src/split.fsh";
 
 function ir(): string {
   const lines = [
@@ -151,4 +151,19 @@ test("a part's scalar uses count each named struct's scalars at every use", () =
   const text = ['%"<a>" = type { i64, [3 x i64] }', '%"<b>" = type { %"<a>", ptr }', "define void @f(ptr %p) {", '  %x = load %"<a>", ptr %p', '  %y = load %"<b>", ptr %p', '  store %"<b>" %y, ptr %p', "  ret void", "}", ""].join("\n");
   assert(scalarUses(text) === 14, `${scalarUses(text)}`);
   assert(scalarUses("define void @f() {\n  ret void\n}\n") === 0, "no structs");
+});
+
+test("a synchronous unwind table is asked for on each define line as the regex it replaces did", () => {
+  const pieces = [
+    'define internal void @"fsh.a"(i64 %x.arg) #0 uwtable {\nentry:\n  ret void\n}',
+    'define ptr @"fsh.b"() uwtable personality ptr @__gxx_personality_v0 {\nentry:\n  ret ptr null\n}',
+    '@g = global i64 0\ndefine void @f() uwtable {\n  ret void\n}\ndeclare void @h() uwtable\ndefine void @k() nounwind {\n  ret void\n}\ndefine void @"uwtable" () uwtable uwtable {\n  ret void\n}',
+    'define void @m() uwtable(sync) {\n  ret void\n}\n  define void @n() uwtable {\n  ret void\n}',
+    'define void @p() uwtable personality  {\n  ret void\n}\ndefine void @q() uwtable personality {\n  ret void\n}',
+    "",
+  ];
+  for (const p of pieces) {
+    const want = p.replace(/^(define [^\n]*) uwtable( personality [^\n]* \{| \{)$/gm, "$1 uwtable(sync)$2");
+    assert(syncUnwind(p) === want, `for ${p}: ${syncUnwind(p)}, not ${want}`);
+  }
 });

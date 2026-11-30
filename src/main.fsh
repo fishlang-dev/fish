@@ -55,7 +55,7 @@ import type { InstanceId } from "./arenas.fsh";
 import type { Checked, Instance } from "./check.fsh";
 import type { Type, Typing } from "./typing.fsh";
 import { rustShim, type Shim } from "./rustshim.fsh";
-import { split } from "./split.fsh";
+import { split, syncUnwind } from "./split.fsh";
 import { allocators, allocs, allocsJson, formatAllocs } from "./allocs.fsh";
 import { formatLayouts, layoutsJson, layoutsOf, probing } from "./typelayout.fsh";
 import { binaryFunctions, bloat, bloatJson, formatBloat, irFunctions, type Sized } from "./bloat.fsh";
@@ -758,7 +758,7 @@ function parts(pieces: Ref<string[]>, symbols: PartSymbols, release: boolean, ta
   // the code after it unwinds as if its frame were gone. A synchronous table says nothing at a
   // return, and a panic unwinds only from calls.
   const limit = debug ? 0 : UNIT_LENGTH;
-  const halves = withoutGlobalIsel(release, target) ? split(pieces.map((p) => p.replace(/^(define [^\n]*) uwtable( personality [^\n]* \{| \{)$/gm, "$1 uwtable(sync)$2")), symbols.std, symbols.own, symbols.byFile, limit) : split(pieces, symbols.std, symbols.own, symbols.byFile, limit);
+  const halves = withoutGlobalIsel(release, target) ? split(pieces.map((p) => syncUnwind(p)), symbols.std, symbols.own, symbols.byFile, limit) : split(pieces, symbols.std, symbols.own, symbols.byFile, limit);
   const args = [...target.compile, "-x", "ir", "-", ...optimization(release, target), "-funwind-tables"];
   let cached: Unit[] = [];
   for (let i: usize = 0; i < halves.std.length; i++) cached.push({ name: i === 0 ? "std" : `std-${i + 1}`, args: [...args], stdin: halves.std[i]!, inputs: [] });

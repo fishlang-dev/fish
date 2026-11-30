@@ -830,6 +830,9 @@ export function flatten(compilation: Mut<Compilation>, loaded: Mut<Loaded>, libr
   // Kept for a file read again into the same program, as `fishc watch` does; their bodies are
   // the program's now.
   if (!lenient) loaded.links = all;
+  // Linking a file reads the others' statements, so each kept its own; a plain build reads none
+  // again, so they go before the check holds the program beside them.
+  if (!lenient && compilation.session.plain === true) for (let i: usize = 0; i < loaded.modules.length; i++) loaded.modules[i]!.statements = [];
   return program;
 }
 
