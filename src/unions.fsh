@@ -147,6 +147,10 @@ function intoMemberAt(typing: Mut<Typing>, e: Ref<Expr>, target: Ref<Expr>, type
     }
     intoMemberAt(typing, e.object, target, types, action);
   }
+  // A redundant `!` and an element both sit inside what they are read from, so a write reaches
+  // that too.
+  if (e.kind === "nonNull") intoMemberAt(typing, e.expr, target, types, action);
+  if (e.kind === "index") intoMemberAt(typing, e.object, target, types, action);
 }
 
 function textLiteral(typing: Ref<Typing>, m: Type): boolean {

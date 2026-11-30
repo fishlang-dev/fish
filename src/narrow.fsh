@@ -250,7 +250,7 @@ function verdict(typing: Mut<Typing>, test: Ref<Test>, m: Type): Verdict {
     case "null":
       return m === "null" ? "yes" : "no";
     case "literal":
-      return is(typing, m, test.value) ? "yes" : "no";
+      return is(typing, m, test.value) ? "yes" : holds(typing, m, test.value) ? "both" : "no";
     case "field": {
       if (m === "null" && test.optional) return "no";
       // A member holding the union again has the fields of the type its block holds.
@@ -281,6 +281,15 @@ function is(typing: Ref<Typing>, t: Type, value: string | bigint | boolean): boo
   if (typeof t === "string") return false;
   const r = typing.rec(t);
   return r.kind === "literal" && r.value === value;
+}
+
+// Whether a wider type, such as the `string` a type parameter stands for, has the literal among
+// its values.
+function holds(typing: Ref<Typing>, t: Type, value: string | bigint | boolean): boolean {
+  if (typeof t === "string") return typeof value === "string" ? t === "string" : typeof value === "bigint" ? isNumeric(t) : t === "boolean";
+  const r = typing.rec(t);
+  if (r.kind === "brand") return holds(typing, r.base, value);
+  return r.kind === "pattern" && typeof value === "string";
 }
 
 // A JsValue that is a string, number or boolean is read as this Fish type where that is known.
