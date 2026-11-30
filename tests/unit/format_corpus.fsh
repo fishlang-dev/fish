@@ -15,6 +15,18 @@ import { read, root } from "./support.fsh";
 const REFUSED: [string, string][] = [
   ["tests/programs/octal_escape.fsh", "octal escapes are refused"],
   ["tests/programs/regex.fsh > regex_unterminated", "an unterminated regular expression"],
+  ["tests/programs/regex.fsh > regex_backslash_line_end", "an unterminated regular expression"],
+  ["tests/programs/numeric_literals.fsh > numeric_exponent_operator", "an exponent with no digit"],
+  ["tests/programs/numeric_literals.fsh > numeric_exponent_letter", "an exponent with no digit"],
+  ["tests/programs/numeric_literals.fsh > numeric_exponent_bare", "an exponent with no digit"],
+  ["tests/programs/numeric_literals.fsh > numeric_exponent_sign", "an exponent with no digit"],
+  ["tests/programs/numeric_literals.fsh > numeric_hex_empty", "a base prefix with no digit"],
+  ["tests/programs/numeric_literals.fsh > numeric_binary_empty", "a base prefix with no digit"],
+  ["tests/programs/numeric_literals.fsh > numeric_octal_empty", "a base prefix with no digit"],
+  ["tests/programs/numeric_literals.fsh > numeric_binary_bad_digit", "a base prefix with no digit"],
+  ["tests/programs/numeric_literals.fsh > numeric_separator_after_prefix", "a misplaced numeric separator"],
+  ["tests/programs/numeric_literals.fsh > numeric_separator_trailing", "a misplaced numeric separator"],
+  ["tests/programs/numeric_literals.fsh > numeric_separator_doubled", "a misplaced numeric separator"],
   ["tests/programs/type.fsh > type_newline_extends", "'extends' on a new line after a type"],
   ["tests/programs/throw.fsh > throw_newline", "a line break after 'throw'"],
   ["tests/programs/modules_parse_error_elsewhere/b.fsh", "a parse error in an imported file"],
@@ -30,6 +42,7 @@ const REFUSED: [string, string][] = [
   ["tests/programs/jsx.fsh > jsx_void_with_content", "an element with no content written open"],
   ["tests/programs/jsx.fsh > jsx_spread_on_element", "a spread into an HTML element's attributes"],
   ["tests/programs/jsx.fsh > jsx_never_closed", "an element never closed"],
+  ["tests/programs/jsx.fsh > jsx_attribute_string_unterminated", "an attribute string never closed"],
 ];
 
 // The compiler's sources, each with a test of its own below.

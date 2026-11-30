@@ -146,32 +146,44 @@ function template(src: string, from: usize): [string, usize, boolean, CompileErr
   }
 }
 
-// The end of the digits and underscores running from `from` in the given base.
+// The end of the digits running from `from` in the given base, with a `_` allowed only between two.
+/** @throws {CompileError} */
 function digits(src: string, from: usize, base: i64): usize {
   let end = from;
   for (; end < src.length; end++) {
     const c = src.charAt(end as i64);
+    if (c === "_") {
+      if (end > from && src.charAt((end - 1) as i64) === "_") throw new CompileError("E0002", "multiple consecutive numeric separators are not permitted", end, end + 1);
+      if (end === from) throw new CompileError("E0002", "numeric separators are not allowed here", end, end + 1);
+      continue;
+    }
     const v = hexValue(c);
-    if (c !== "_" && (v < 0 || v >= base)) break;
+    if (v < 0 || v >= base) break;
   }
+  if (end > from && src.charAt((end - 1) as i64) === "_") throw new CompileError("E0002", "numeric separators are not allowed here", end - 1, end);
   return end;
 }
 
 // The end of the number starting at `i`, and which kind of number it is.
+/** @throws {CompileError} */
 function number(src: string, i: usize): [usize, "int" | "float" | "bigint"] {
   const prefix = src.charAt(i as i64) === "0" ? src.charAt((i + 1) as i64).toLowerCase() : "";
   const base: i64 = prefix === "x" ? 16 : prefix === "o" ? 8 : prefix === "b" ? 2 : 10;
-  let end = digits(src, base === 10 ? i : i + 2, base);
+  const from = base === 10 ? i : i + 2;
+  let end = digits(src, from, base);
+  if (end === from && base !== 10) throw new CompileError("E0002", `${base === 16 ? "hexadecimal" : base === 8 ? "octal" : "binary"} digit expected`, i, end);
   let kind: "int" | "float" | "bigint" = "int";
   if (base === 10 && src.charAt(end as i64) === "." && src.charAt((end + 1) as i64) !== ".") {
     kind = "float";
     end = digits(src, end + 1, 10);
   }
   const e = src.charAt(end as i64);
-  const sign = src.charAt((end + 1) as i64);
-  if (base === 10 && (e === "e" || e === "E") && (isDigit(sign) || isDigit(src.charAt((end + 2) as i64)))) {
+  if (base === 10 && (e === "e" || e === "E")) {
     kind = "float";
-    end = digits(src, end + (sign === "+" || sign === "-" ? 2 : 1), 10);
+    const sign = src.charAt((end + 1) as i64);
+    const at = end + (sign === "+" || sign === "-" ? 2 : 1);
+    if (!isDigit(src.charAt(at as i64))) throw new CompileError("E0002", "digit expected", i, at);
+    end = digits(src, at, 10);
   }
   if (kind === "int" && src.charAt(end as i64) === "n") return [end + 1, "bigint"];
   return [end, kind];
@@ -225,7 +237,9 @@ export class Lexer {
         this.i = i;
         throw new CompileError("E0002", "unterminated regular expression", slash.start, i);
       }
-      if (c === "\\") i++;
+      // A backslash before a line break or the end of the file escapes nothing, so the regex is unterminated.
+      const escaped = src.charAt((i + 1) as i64);
+      if (c === "\\" && escaped !== "" && escaped !== "\n" && escaped !== "\r") i++;
       else if (c === "[") inClass = true;
       else if (c === "]") inClass = false;
     }
