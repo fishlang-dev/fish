@@ -1084,3 +1084,41 @@ class Node {
   patch: Partial<Node> | null = null;
 }
 function main() {}
+// case: types_indexed_empty_tuple
+// error: type 'i64' is not assignable to type 'never'
+// An empty tuple's elements are no type at all, so nothing fits them.
+type Nothing = [][number];
+function main(): void {
+  const x: Nothing = 1;
+}
+// case: types_record_param_string
+// expect: 1 0
+// A type parameter standing for 'string' gives Record a dictionary, as 'string' itself does.
+class Bag<K extends string> {
+  items: Record<K, i64> = {};
+  put(this: Mut<this>, k: K): void { this.items[k] = 1; }
+}
+function main(): void {
+  let b = new Bag<string>();
+  b.put("a");
+  console.log(b.items["a"] ?? 0, b.items["z"] ?? 0);
+}
+// case: types_indexed_param_number
+// expect: el
+// A type parameter standing for 'number' indexes an array as 'number' does.
+class Shelf<I extends number> {
+  v: string[][I] = "el";
+}
+function main(): void {
+  const s = new Shelf<number>();
+  console.log(s.v);
+}
+// case: types_mapped_as_never_value
+// expect: x 2
+// A key the 'as' clause drops to never has no field, so its value type is never computed.
+type Row = { id: i64; a: { value: string }; b: { value: i64 } };
+type Values<T> = { [K in keyof T as K extends "id" ? never : K]: T[K]["value"] };
+function main(): void {
+  const v: Values<Row> = { a: "x", b: 2 };
+  console.log(v.a, v.b);
+}

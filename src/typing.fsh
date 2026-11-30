@@ -1003,7 +1003,8 @@ export class Typing {
 
   // The type a literal's value belongs to, if Fish has it yet.
   baseOf(t: LiteralType): "i64" | "boolean" | "string" {
-    const { value } = this.rec(t);
+    const r = this.recRef(t);
+    const value = r.kind === "literal" ? r.value : "";
     return typeof value === "bigint" ? "i64" : typeof value === "boolean" ? "boolean" : "string";
   }
 
@@ -1043,13 +1044,13 @@ export class Typing {
 
   isCopy(t: Type): boolean {
     if (typeof t === "string") return true;
-    const r = this.rec(t);
+    const r = this.recRef(t);
     if (r.kind === "literal" || r.kind === "pattern" || r.kind === "brand" || r.kind === "ref" || r.kind === "pointer" || r.kind === "regex") return true;
     // A closure copies when what it captures does, and it changes nothing through it.
     if (r.kind === "closure") return r.fields.every((f) => this.isCopy(f.type) && !this.holdsMut(f.type));
     // A parameter of a generic function type holds a generic function value, which captures nothing.
     if (r.kind === "param" && r.bound !== undefined) {
-      const bound = this.rec(r.bound);
+      const bound = this.recRef(r.bound);
       if (bound.kind === "function" && bound.generic !== undefined) return true;
     }
     // One bounded by a union or primitive copies when every value of its bound does, and in an
@@ -1128,7 +1129,7 @@ export class Typing {
       // A type that holds itself, through an array of itself, is looked into once.
       if (seen.has(t)) continue;
       seen.add(t);
-      const r = this.rec(t);
+      const r = this.recRef(t);
       let parts: Type[] = [];
       if (r.kind === "ref") parts = throughRefs ? [r.to] : [];
       else if (r.kind === "param") parts = r.concrete !== undefined ? [r.concrete] : [];
@@ -1249,7 +1250,7 @@ export class Typing {
 
   // A field of an object, or of an instance or the bases it embeds.
   field(t: Exclude<Type, string>, name: string): Field | undefined {
-    const r = this.rec(t);
+    const r = this.recRef(t);
     const own = this.fieldsOf(t).find((f) => f.name === name);
     return own ?? (r.kind === "class" && r.base !== undefined ? this.field(r.base, name) : undefined);
   }
@@ -1600,7 +1601,8 @@ export class Typing {
     if (spelled === undefined) {
       const dyn = this.dynType(i);
       const dynKey = this.keys.get(dyn)!;
-      spelled = this.made<DynType>({ kind: "dyn", of: i, fields: [], shown: f.name }, dynKey);
+      spelled = this.made<DynType>({ kind: "dyn", of: i, fields: [], shown: f.name });
+      this.keys.set(spelled, dynKey);
       this.spellings.set(`${key} ${f.name}`, spelled);
     }
     return spelled;
@@ -2199,11 +2201,12 @@ export class Typing {
     return made === 0 ? stem : `${stem}.${made}`;
   }
 
-  // A new type: its record kept in the arena, and interned under `key` when it has one.
+  // A new type: its record kept in the arena, and interned under `key` when it has one. The key
+  // is kept braced, as `keyOf` gives it, so `keyOf` lends it rather than building it again.
   private made<T extends Exclude<Type, string>>(this: Mut<this>, record: RecordOf<T>, key?: string): T {
     const t = (this.arena.length + FIRST_ID) as T;
     this.arena.push(record);
-    if (key !== undefined) this.keys.set(t, key);
+    if (key !== undefined) this.keys.set(t, `{${key}}`);
     return t;
   }
 
@@ -2461,8 +2464,8 @@ export class Typing {
     if (unknown !== undefined) return unknown;
     let flattened: Type[] = [];
     for (const p of parts) {
-      const r = this.recOf(p);
-      if (r?.kind === "union") for (const m of r.members) flattened.push(m);
+      const r = typeof p === "string" ? undefined : this.recRef(p);
+      if (r !== undefined && r.kind === "union") for (const m of r.members) flattened.push(m);
       else flattened.push(p);
     }
     const allNever = flattened.every((q) => q === "never");
@@ -2476,10 +2479,12 @@ export class Typing {
     const sorted = [...new TypeSet<Type>(flat.slice())]
       .filter((t) => {
         if (typeof t === "string") return true;
-        const { kind } = this.rec(t);
+        const kind = this.kindOf(t);
         return (kind !== "literal" || !flat.includes(this.baseOf(t as LiteralType)!)) && (kind !== "pattern" || !flat.includes("string"));
       })
-      .toSorted((a, b) => (this.keyOf(a) < this.keyOf(b) ? -1 : this.keyOf(a) > this.keyOf(b) ? 1 : 0));
+      .map((t): [string, Type] => [this.keyOf(t), t])
+      .toSorted((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+      .map((p) => p[1]);
     let members: Type[] = [];
     for (const t of sorted) {
       const shape = this.shapeKey(t);
@@ -2487,6 +2492,7 @@ export class Typing {
       seen.add(shape);
       members.push(t);
     }
+    if (members.length === 0) return "never";
     if (members.length === 1) return members[0]!;
     const key = `union ${members.map((t) => this.keyOf(t)).join("|")}`;
     let t = this.unions.get(key);
@@ -2723,7 +2729,7 @@ export class Typing {
       // in the order they are written.
       const place = `${position}`;
       const short = this.declaredKey("variant", key, `${id} ${place.length}${place}`);
-      this.keys.set(t, short);
+      this.keys.set(t, `{${short}}`);
     }
     return t;
   }
@@ -3259,7 +3265,7 @@ export class Typing {
 
   // A string that is the same exactly when two types are, for keying instances.
   keyOf(t: Type): string {
-    return typeof t === "string" ? t : `{${this.keys.get(t) ?? ""}}`;
+    return typeof t === "string" ? t : this.keys.get(t) ?? "{}";
   }
 
   // A short string that is the same exactly when `keyOf` is: a number for each distinct key, in
@@ -3269,7 +3275,7 @@ export class Typing {
   // parameter made twice does, so it numbers keys and not types. Never part of what is emitted.
   keyId(this: Mut<this>, t: Type): string {
     if (typeof t === "string") return t;
-    const key = this.keys.get(t) ?? "";
+    const key = this.keyOf(t);
     const known = this.keyIds.get(key);
     if (known !== undefined) return `#${known}`;
     const made = this.keyIds.size + 1;
@@ -3330,7 +3336,7 @@ export class Typing {
   // may not take part being `string | null`, then where the match starts, the string matched, and,
   // when the pattern names groups, an object of them.
   matchType(this: Mut<this>, t: RegexType): ObjectType {
-    const key = `match ${this.keys.get(t) ?? ""}`;
+    const key = `match ${this.keyOf(t).slice(1, -1)}`;
     let found = this.interned.get(key);
     if (found === undefined) {
       const maybe = this.unionType(["string", "null"]);
@@ -3414,6 +3420,7 @@ export class Typing {
   private assumed = new Set<string>();
 
   fits(this: Mut<this>, from: Type, to: Type): boolean {
+    if (from === to && this.kindOf(to) !== "param") return true;
     // A string literal fits a pattern it matches; a pattern is a string. Both are strings once
     // lowered, so this comes first.
     const fr = this.recOf(from);

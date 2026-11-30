@@ -200,6 +200,8 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
     if (held !== undefined) return held;
     const concrete = this.concreteOf(t);
     if (concrete !== undefined) return this.indexedType(concrete, k, at, keyAt);
+    const concreteKey = this.concreteOf(k);
+    if (concreteKey !== undefined) return this.indexedType(t, concreteKey, at, keyAt);
     const r = this.recOf(t);
     if (r !== undefined && r.kind === "array") {
       if (isNumeric(k)) return r.element;
@@ -295,6 +297,8 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
   // when K is `string`.
   /** @throws {CompileError} */
   private recordType(this: Mut<this>, k: Type, v: Type, at: Ref<Span>, keyAt: Ref<Span>): Type {
+    const concrete = this.concreteOf(k);
+    if (concrete !== undefined) return this.recordType(concrete, v, at, keyAt);
     if (k === "string") return collection(this.typing(), "string", v, false, at, true);
     let fields: Field[] = [];
     for (const name of this.keysOf(k, "'Record'", keyAt)) fields.push({ name, type: v });
