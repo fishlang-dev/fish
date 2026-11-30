@@ -194,3 +194,15 @@ test("lldb resolves a .fsh breakpoint in a build timed with --timings", () => {
   assert(text(session.stdout).includes("Breakpoint 1: where = prog`main + "), `lldb said:\n${text(session.stdout)}`);
   removed(root);
 });
+
+test("-g escapes a directory name holding a newline, a tab, a quote, a backslash and non-ASCII", () => {
+  const root = scratch("fish-debuginfo-");
+  const name = "we\nird\t\"q\\é";
+  const file = place(root, name, [["main.fsh", program()]]);
+  const dir = join(root, name);
+  const ir = emitted(file, ["-g"]);
+  assert(ir.includes(`directory: "${root}/we\\0Aird\\09\\22q\\5C\\C3\\A9")`), "no escaped DIFile directory");
+  ran(fishc(dir, ["build", file, "-g", "-o", "prog"]), 0, "", "", "the -g build");
+  same(text(spawnSync(join(dir, "prog"), []).stdout), "3\n", "the program's output");
+  removed(root);
+}, { timeout: 120_000 });

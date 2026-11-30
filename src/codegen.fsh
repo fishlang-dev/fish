@@ -112,7 +112,7 @@ const TYPED_HELPERS = new Set<string>(["drop", "copy", "element.drop", "eq", "js
 // A name inside LLVM's quotes. A generic class's instance is named by its type arguments, and a
 // test or member by its name, which may hold quotes, backslashes, control bytes, or non-ASCII
 // bytes, so every byte outside printable ASCII (plus `"` and `\`) is hex-escaped as LLVM spells it.
-function quoted(name: string): string {
+export function quoted(name: string): string {
   let clean = true;
   for (let i: usize = 0; i < name.length; i++) {
     const c = name.charCodeAt(i);

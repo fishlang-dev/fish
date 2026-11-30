@@ -6,15 +6,17 @@
 
 import { resolve, basename, dirname } from "node:path";
 import { movedOffset, type Source } from "./diag.fsh";
+import { quoted as escapedName } from "./codegen.fsh";
 
 
 
 const FN = /^ {2};fsh\.fn (\d+)$/;
 const AT = /^ {2};fsh\.at (\d+)$/;
 
-// A metadata string, its quotes and backslashes escaped as LLVM spells them.
+// A metadata string, each byte outside printable ASCII, and its quotes and backslashes, escaped as
+// LLVM spells them, since a path may hold a newline.
 function quoted(text: string): string {
-  return `"${text.replaceAll("\\", "\\5C").replaceAll('"', "\\22")}"`;
+  return `"${escapedName(text)}"`;
 }
 
 // Where each line of `text` starts, then a start past its end, so every offset has a next one: a
