@@ -150,6 +150,13 @@ test("an integer TOML can't hold in 64 bits is refused where it is", () => {
   has(tomlError(`a = -9223372036854775809\n`), "doesn't fit in 64 bits", "-2^63 - 1");
 });
 
+test("a version npm can't read is refused where it is written, so it is never published", () => {
+  is(manifest(`[package]\nname = "a"\nversion = "9007199254740991.0.0-9007199254740992"\n`).version, "9007199254740991.0.0-9007199254740992", "parts at the bound and a pre-release past it");
+  for (const big of ["9007199254740992", "9223372036854775807", "9223372036854775808", "18446744073709551616"]) {
+    is(refused(`[package]\nname = "a"\nversion = "1.${big}.0"\n`), "fish.toml:3:11: error[E0905]: a version's major, minor and patch are each at most 9007199254740991, as npm reads them", `a minor of ${big}`);
+  }
+});
+
 test("TOML a manifest doesn't use is refused where it starts", () => {
   is(refused(`[package]\nname = ["a"]\n`), `fish.toml:2:8: error[E0905]: 'name' is a string, as in name = "..."`, "an array name");
   is(refused(`[package]\nname = 1.5\n`), "fish.toml:2:8: error[E0904]: this value is TOML Fish doesn't read in a manifest yet", "a float");

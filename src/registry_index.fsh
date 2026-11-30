@@ -185,6 +185,9 @@ export function versions(url: string, dir: string, name: string): IndexEntry[] {
     const written = raw.version;
     const text = written !== undefined && isString(written) ? written : "";
     const version = text !== "" ? parseVersion(text) : undefined;
+    // A part past what npm reads, as a fishc that didn't check could publish, leaves out that
+    // version alone rather than the package.
+    if (version === undefined && /^(\d{16,}\.\d+\.\d+|\d+\.\d{16,}\.\d+|\d+\.\d+\.\d{16,})(-|$)/.test(text)) continue;
     // Written exactly as it's printed, since it goes into URLs, cache paths and the lock.
     if (version === undefined || formatVersion(version) !== text) throw new Error(`${at}: its version isn't a semantic version written plainly, as in "1.2.0"`);
     if (seen.has(text)) throw new Error(`${at}: version ${text} is listed twice`);

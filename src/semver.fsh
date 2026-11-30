@@ -14,6 +14,8 @@ export function parseVersion(text: string): Version | undefined {
   return { major, minor, patch, pre };
 }
 
+const MAX_SAFE: u64 = 9007199254740991;
+
 // A run of digits as a number, undefined past what npm takes, as its semver refuses a part
 // past Number.MAX_SAFE_INTEGER; the patterns here only give it digits.
 function whole(digits: string): u64 | undefined {
@@ -21,12 +23,16 @@ function whole(digits: string): u64 | undefined {
   return n !== undefined && Number.isSafeInteger(n!) ? (n! as u64) : undefined;
 }
 
-// A pre-release's identifiers, numbers as numbers; a number with a leading zero isn't one.
+// A pre-release's identifiers, numbers as numbers; a number with a leading zero isn't one. As in
+// npm, a number from Number.MAX_SAFE_INTEGER up is kept as text, which orders it as alphanumeric.
 function identifiers(text: string | undefined): (string | u64)[] | undefined {
   if (text === undefined) return [];
   const parts = text.split(".");
-  if (parts.some((p) => /^0\d/.test(p) || (/^\d+$/.test(p) && whole(p) === undefined))) return undefined;
-  return parts.map((p): string | u64 => (/^\d+$/.test(p) ? whole(p)! : p));
+  if (parts.some((p) => /^0\d/.test(p))) return undefined;
+  return parts.map((p): string | u64 => {
+    const n = /^\d+$/.test(p) ? whole(p) : undefined;
+    return n !== undefined && n! < MAX_SAFE ? n! : p;
+  });
 }
 
 export const formatVersion = (v: Ref<Version>): string => `${v.major}.${v.minor}.${v.patch}${v.pre.length > 0 ? `-${v.pre.join(".")}` : ""}`;
@@ -112,6 +118,11 @@ function comparators(op: string, p: Partial): Comparator[] {
   }
 }
 
+// Whether a comparator's version is one npm can hold: `^`, `~`, x-ranges and hyphen ranges
+// reach a part past what was written, and npm refuses the range when that part passes
+// Number.MAX_SAFE_INTEGER.
+const fits = (c: Ref<Comparator>): boolean => c.version.major <= MAX_SAFE && c.version.minor <= MAX_SAFE && c.version.patch <= MAX_SAFE;
+
 // An npm range: sets joined by `||`, each of comparators separated by spaces or a hyphen range.
 export function parseRange(text: string): Range | undefined {
   let sets: Range = [];
@@ -124,7 +135,9 @@ export function parseRange(text: string): Range | undefined {
       if (from === undefined || to === undefined) return undefined;
       const low = comparators(">=", from);
       const high: Comparator[] = to.patch !== undefined ? [{ op: "<=" as Op, version: at(to.major!, to.minor!, to.patch, to.pre) }] : comparators("<=", to);
-      sets.push([...low, ...high]);
+      const both = [...low, ...high];
+      if (!both.every((c) => fits(c))) return undefined;
+      sets.push(both);
       continue;
     }
     let parts: Comparator[] = [];
@@ -134,6 +147,7 @@ export function parseRange(text: string): Range | undefined {
       if (p === undefined) return undefined;
       parts = parts.concat(comparators(m[1] ?? "", p));
     }
+    if (!parts.every((c) => fits(c))) return undefined;
     sets.push(parts);
   }
   return sets;
