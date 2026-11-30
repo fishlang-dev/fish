@@ -11198,6 +11198,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (found === undefined) return undefined;
     if (m.generic !== undefined) return undefined;
     const body = this.ctx.view().arenas.bodyOf(found);
+    if (body.typeParams !== undefined && body.typeParams.some((p) => !isLifetime(p))) throw new CompileError("E0211", `'${this.ctx.typing().show(type)}' can't be a '${this.ctx.typing().show(to)}': its method '${m.name}' is generic, a family of methods made one per call, and a Dyn's table holds one function per method`, e.start, e.end);
     let comptime = false;
     for (const p of body.params) if (p.comptime) comptime = true;
     if (comptime) throw new CompileError("E1102", `'${this.ctx.typing().show(type)}' can't be a '${this.ctx.typing().show(to)}': its method '${m.name}' takes a comptime parameter, so it has a version per value and no one method a Dyn could call`, e.start, e.end);
