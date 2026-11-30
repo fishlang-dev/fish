@@ -28,7 +28,7 @@ function whole(digits: string): u64 | undefined {
 function identifiers(text: string | undefined): (string | u64)[] | undefined {
   if (text === undefined) return [];
   const parts = text.split(".");
-  if (parts.some((p) => /^0\d/.test(p))) return undefined;
+  if (parts.some((p) => /^0\d+$/.test(p))) return undefined;
   return parts.map((p): string | u64 => {
     const n = /^\d+$/.test(p) ? whole(p) : undefined;
     return n !== undefined && n! < MAX_SAFE ? n! : p;

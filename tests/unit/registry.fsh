@@ -176,9 +176,10 @@ test("a missing package, a malformed line and a config without dl are refused sa
   has(versionsError(reg, "broken"), "the registry's entry for 'broken' is malformed at line 2: it isn't JSON", "a line that isn't JSON");
   has(versionsError(reg, "wrong"), "the registry's entry for 'wrong' is malformed at line 1: it names 'other'", "a line naming another package");
   has(versionsError(reg, "dep"), "the registry's entry for 'dep' is malformed at line 1: its dependency 'x' isn't a name with a version range", "a bad range");
-  const huge = index(root, "huge", [["big", [line("big", "9007199254740992.0.0"), line("big", "1.0.0"), line("big", "1.18446744073709551616.0-rc.1")]], ["short", [line("short", "1.0")]], ["zero", [line("zero", "0000000000000001.0.0")]], ["lead", [line("lead", "01234567890123456.0.0")]], ["pre", [line("pre", "1.2.10000000000000000-01")]]]);
+  const huge = index(root, "huge", [["big", [line("big", "9007199254740992.0.0"), line("big", "1.0.0"), line("big", "1.18446744073709551616.0-rc.1")]], ["short", [line("short", "1.0")]], ["zero", [line("zero", "0000000000000001.0.0")]], ["lead", [line("lead", "01234567890123456.0.0")]], ["pre", [line("pre", "1.2.10000000000000000-01")]], ["alnum", [line("alnum", "1.0.0-00a"), line("alnum", "1.0.0-01a")]]]);
   const hugeIndex = opened(huge);
   same(texts(hugeIndex, "big"), "1.0.0", "a version past what npm reads leaves out only that version");
+  same(texts(hugeIndex, "alnum"), "1.0.0-00a, 1.0.0-01a", "alphanumeric identifiers with leading zeros are kept");
   for (const pkg of ["short", "zero", "lead", "pre"]) {
     has(versionsError(hugeIndex, pkg), `the registry's entry for '${pkg}' is malformed at line 1: its version isn't a semantic version written plainly`, `the version of '${pkg}'`);
   }

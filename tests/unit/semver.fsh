@@ -125,3 +125,8 @@ test("parts past Number.MAX_SAFE_INTEGER, and ranges whose bound passes it, are 
   is(String(compare(v(`1.2.3-${max}`), v("1.2.3-9007199254740990"))), "1", "the bound against the number below it");
   assert(inRange("1.2.3-9007199254740992", "1.2.3-9007199254740992"), "1.2.3-9007199254740992 isn't in its own range");
 });
+
+test("a leading zero is refused only on a pre-release identifier of digits alone, as npm refuses it", () => {
+  for (const text of ["1.0.0-00a", "1.0.0-01a", "1.0.0-0a.00b", "1.0.0-0"]) is(formatVersion(v(text)), text, text);
+  for (const text of ["1.0.0-01", "1.0.0-a.00"]) assert(parseVersion(text) === undefined, `'${text}' parsed as a version`);
+});
