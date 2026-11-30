@@ -216,8 +216,11 @@ function split<H extends GuardHost>(host: Mut<H>, subject: Ref<Expr>, test: Test
     if (verdicts.size > 1) for (const x of r.members) members.push(x);
     else members.push(m);
   }
-  // An instance's argument a check rules out leaves the branch unreachable, as `never`.
-  const ruledOut = held !== read && p !== undefined && p.kind === "param" && p.within !== true;
+  // An instance's argument a check rules out leaves the branch unreachable, as `never`. A wider
+  // argument, such as `string` for `x === "hi"`, may still hold the literal, so it rules nothing out.
+  let wider = false;
+  if (test.kind === "literal") for (const m of members) if (holds(host.tables().typing, m, test.value)) wider = true;
+  const ruledOut = held !== read && p !== undefined && p.kind === "param" && p.within !== true && !wider;
   const yes = kept(host.tables().typing, members, test, "no", key, ref !== undefined ? ref.mutable : undefined, ruledOut);
   const no = kept(host.tables().typing, members, test, "yes", key, ref !== undefined ? ref.mutable : undefined, ruledOut);
   return positive ? { yes, no } : { yes: no, no: yes };
@@ -250,7 +253,7 @@ function verdict(typing: Mut<Typing>, test: Ref<Test>, m: Type): Verdict {
     case "null":
       return m === "null" ? "yes" : "no";
     case "literal":
-      return is(typing, m, test.value) ? "yes" : holds(typing, m, test.value) ? "both" : "no";
+      return is(typing, m, test.value) ? "yes" : "no";
     case "field": {
       if (m === "null" && test.optional) return "no";
       // A member holding the union again has the fields of the type its block holds.
