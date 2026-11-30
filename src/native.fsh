@@ -617,7 +617,12 @@ static int inotify_add_watch(int q, const char *path, uint32_t mask) { return fs
 #ifndef __wasi__
 #include <pwd.h>
 #endif
+#if __has_include(<sys/random.h>)
 #include <sys/random.h>
+#else
+// The iOS SDKs have no <sys/random.h>, though their libSystem has getentropy.
+int getentropy(void *buffer, size_t size);
+#endif
 #include <sys/ioctl.h>
 #include <ftw.h>
 #ifndef __wasi__
@@ -10071,6 +10076,63 @@ int32_t fsh_rt_spawn_finish(int64_t handle, int64_t *numbers, fsh_array *out, fs
   return 5;
 }
 
+// Bionic has posix_spawn_file_actions_addchdir_np only from API 34 and iOS not at all, so there a
+// child given a directory is forked and does what the file actions would, then changes directory
+// and execs. A failed exec's errno comes back through a close-on-exec pipe, as posix_spawnp
+// reports it. As with posix_spawnp, the command is looked for on this process's PATH, not the
+// child's.
+#if (defined(__ANDROID__) && __ANDROID_API__ < 34) || defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)
+#define FSH_SPAWN_FORKS_FOR_DIR 1
+static int fsh_spawn_in(pid_t *pid, const char *file, const char *dir, int *pipes[3], int64_t flags, char **argv, char **envp) {
+  const char *search = getenv("PATH");
+  int report[2];
+  if (fsh_pipe(report) != 0) return errno;
+  pid_t child = fork();
+  if (child < 0) {
+    int failure = errno;
+    close(report[0]);
+    close(report[1]);
+    return failure;
+  }
+  if (child == 0) {
+    for (int fd = 0; fd < 3; fd++) {
+      int mode = (flags >> (2 * fd)) & 3;
+      int from = mode == 0 ? pipes[fd][fd == 0 ? 0 : 1] : mode == 1 ? fd : open("/dev/null", (fd == 0 ? O_RDONLY : O_WRONLY) | O_CLOEXEC);
+      if (from < 0 || (from == fd ? fcntl(fd, F_SETFD, 0) : dup2(from, fd)) < 0) goto failed;
+    }
+    if ((flags & 1024) && setpgid(0, 0) != 0) goto failed;
+#ifdef __APPLE__
+    // What POSIX_SPAWN_CLOEXEC_DEFAULT does on the posix_spawnp path: the runtime marks some
+    // descriptors close-on-exec only after making them, so only the three streams reach the child.
+    for (int fd = 3, top = getdtablesize(); fd < top; fd++) if (fd != report[1]) close(fd);
+#endif
+    if (chdir(dir) != 0) goto failed;
+#ifdef __APPLE__
+    extern char **environ;
+    environ = envp;
+    execvP(file, search ? search : "/usr/bin:/bin", argv);
+#else
+    // Bionic's execvpe searches the PATH of environ, still this process's, and runs with envp.
+    (void)search;
+    execvpe(file, argv, envp);
+#endif
+  failed:;
+    int failure = errno;
+    write(report[1], &failure, sizeof failure);
+    _exit(127);
+  }
+  close(report[1]);
+  int failure = 0;
+  ssize_t got;
+  while ((got = read(report[0], &failure, sizeof failure)) < 0 && errno == EINTR) {}
+  close(report[0]);
+  if (got == sizeof failure) waitpid(child, NULL, 0);
+  else failure = 0;
+  *pid = child;
+  return failure;
+}
+#endif
+
 // spawnSync: runs a command found on PATH with its arguments, in cwd unless that is empty,
 // writing input to its stdin and reading its stdout and stderr until both close, then waiting for
 // it. Gives 1 with numbers its pid, exit status (-1 when a signal ended it) and signal (0 for
@@ -10122,7 +10184,9 @@ int32_t fsh_rt_spawn_sync(fsh_str *command, const fsh_array *args, fsh_str *cwd,
       else if (mode == 1) posix_spawn_file_actions_adddup2(&actions, fd, fd);
       else posix_spawn_file_actions_addopen(&actions, fd, "/dev/null", fd == 0 ? O_RDONLY : O_WRONLY, 0);
     }
+#ifndef FSH_SPAWN_FORKS_FOR_DIR
     if (dir) posix_spawn_file_actions_addchdir_np(&actions, dir);
+#endif
     posix_spawnattr_t attributes;
     posix_spawnattr_init(&attributes);
     short spawn_flags = 0;
@@ -10143,7 +10207,11 @@ int32_t fsh_rt_spawn_sync(fsh_str *command, const fsh_array *args, fsh_str *cwd,
       int n = dir[0] == '/' ? snprintf(whole, sizeof whole, "%s/%s", dir, file) : getcwd(here, sizeof here) ? snprintf(whole, sizeof whole, "%s/%s/%s", here, dir, file) : -1;
       if (n > 0 && (size_t)n < sizeof whole) path = whole;
     }
+#ifdef FSH_SPAWN_FORKS_FOR_DIR
+    failure = dir ? fsh_spawn_in(&pid, path, dir, pipes, flags, argv, envp) : posix_spawnp(&pid, path, &actions, &attributes, argv, envp);
+#else
     failure = posix_spawnp(&pid, path, &actions, &attributes, argv, envp);
+#endif
     posix_spawnattr_destroy(&attributes);
     posix_spawn_file_actions_destroy(&actions);
   }
