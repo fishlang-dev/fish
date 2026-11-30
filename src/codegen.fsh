@@ -1839,22 +1839,29 @@ class Codegen implements PrintHost, ComptimeHost {
     for (const [c, _name] of globals) computed.push(comptimeBody(this, c));
     // The helpers are written out in turn, as each closes the function before it.
     let saved = this.setAside();
-    for (let at: usize = 0; at < globals.length; at++) {
-      const [c, name] = globals[at]!;
-      const gives = this.inst(c).returns;
-      const line = `store ${this.llvm(gives)} ${this.bake(computed[at]!, gives)}, ptr ${name}`;
-      this.emit(line);
-    }
-    this.emit('call void @fsh_rt_constants(ptr @"fsh.constants.drop")');
-    const filler = this.helperLines('@"fsh.constants"', saved);
-    saved = this.setAside();
     for (const [c, name] of globals) {
       const v = this.temp();
       const gives = this.inst(c).returns;
       this.emit(`${v} = load ${this.llvm(gives)}, ptr ${name}`);
       this.dispose(v, gives);
     }
+    const owns = this.body.length > globals.length;
     const dropper = this.helperLines('@"fsh.constants.drop"', saved);
+    // A global starts zeroed, so a zero needs no store; when nothing is stored and nothing owned,
+    // there is no constructor, which keeps the runtime out of a program such as a bare-metal one.
+    saved = this.setAside();
+    for (let at: usize = 0; at < globals.length; at++) {
+      const [c, name] = globals[at]!;
+      const gives = this.inst(c).returns;
+      const value = this.bake(computed[at]!, gives);
+      if (value !== "0" && value !== "zeroinitializer") this.emit(`store ${this.llvm(gives)} ${value}, ptr ${name}`);
+    }
+    if (this.body.length === 0 && !owns) {
+      this.helperLines('@"fsh.constants"', saved);
+      return [];
+    }
+    this.emit('call void @fsh_rt_constants(ptr @"fsh.constants.drop")');
+    const filler = this.helperLines('@"fsh.constants"', saved);
     return [...filler, ...dropper, '@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @"fsh.constants", ptr null }]'];
   }
 
