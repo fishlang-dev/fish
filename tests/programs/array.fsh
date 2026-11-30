@@ -1086,6 +1086,10 @@ function main() {
   let us: u8[] = [3, 200, 1, 50];
   us.sort((a, b) => a - b);
   console.log(us.join(","));
+}
+// case: array_sort_unsigned_u64
+// error: a comparator's number has to be able to be negative, and 'u64' can't
+function main() {
   let vs: u64[] = [3, 2, 1];
   vs.sort((a, b) => a - b);
   console.log(vs.join(","));

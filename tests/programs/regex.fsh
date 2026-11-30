@@ -268,11 +268,15 @@ class Holder {
   re: RegExp;
   constructor(re: RegExp) { this.re = re; }
 }
-function make(): RegExp { return /(a)(b)(c)(d)(e)(f)/; }
 function main() {
   const h = new Holder(/(a)(b)(c)(d)(e)(f)/);
   const m = h.re.exec("abcdef");
   if (m !== null) console.log(m[0], m.index);
+}
+// case: regex_exec_unknown_pattern_returned
+// error: 'exec' types its match from the regex's pattern, which isn't known for a 'RegExp' kept here
+function make(): RegExp { return /(a)(b)(c)(d)(e)(f)/; }
+function main() {
   const r = make();
   const m2 = r.exec("xxabcdef");
   if (m2 !== null) console.log(m2[0], m2.index);
