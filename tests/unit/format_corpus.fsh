@@ -42,6 +42,7 @@ const REFUSED: [string, string][] = [
   ["tests/programs/jsx.fsh > jsx_void_with_content", "an element with no content written open"],
   ["tests/programs/jsx.fsh > jsx_spread_on_element", "a spread into an HTML element's attributes"],
   ["tests/programs/jsx.fsh > jsx_never_closed", "an element never closed"],
+  ["tests/programs/jsx.fsh > jsx_attribute_string_unterminated", "an attribute string never closed"],
 ];
 
 // The compiler's sources, each with a test of its own below.
