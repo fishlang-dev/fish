@@ -323,7 +323,13 @@ function visitLocalKeys(n: AnyNode, locals: Ref<Set<string>>): CompileError | un
     });
   }
   if (failure !== undefined) return failure;
-  const inner = bodied(reborrowNode(n)) ? new Set([...locals, ...declared(reborrowNode(n))]) : new Set([...locals]);
+  if (!bodied(reborrowNode(n))) {
+    forEachChild(n, (c) => {
+      if (failure === undefined) failure = visitLocalKeys(c, locals);
+    });
+    return failure;
+  }
+  const inner = new Set([...locals, ...declared(reborrowNode(n))]);
   forEachChild(n, (c) => {
     if (failure === undefined) failure = visitLocalKeys(c, inner);
   });
