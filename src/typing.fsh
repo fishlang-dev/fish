@@ -445,8 +445,9 @@ export class TypeMap<K extends Type, V> {
   constructor(entries?: (readonly [K, V])[]) {
     if (entries !== undefined) {
       let a = entries!;
+      a.reverse();
       while (a.length > 0) {
-        const [type, value] = a.shift()!;
+        const [type, value] = a.pop()!;
         this.set(type, value);
       }
     }
@@ -505,7 +506,8 @@ export class TypeSet<K extends Type> {
   constructor(types?: K[]) {
     if (types !== undefined) {
       let a = types!;
-      while (a.length > 0) this.add(a.shift()!);
+      a.reverse();
+      while (a.length > 0) this.add(a.pop()!);
     }
   }
 

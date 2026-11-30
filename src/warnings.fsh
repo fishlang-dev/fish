@@ -38,7 +38,7 @@ export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, requi
   }
   // By where the name is written, since a generic body's instances, and a body checked again,
   // each declare it anew: it is unused only when no declaration of it is used.
-  let found = new Map<usize, { warning: CompileError; used: boolean }>();
+  let found = new Map<usize, { name: string; what: string; used: boolean }>();
   for (const id of compiled) {
     const i = tables.arenas.instanceOf(id);
     const b = bodyOf(tables.arenas, i);
@@ -55,7 +55,7 @@ export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, requi
       if (at === undefined || at.kind !== "ident" || tables.generated.has(at) || tables.generated.hasId(node.id) || !warnable(at.name)) continue;
       const what = param ? "parameter" : "variable";
       const seen = found.get(at.start);
-      let entry = seen !== undefined ? seen : { warning: new CompileError("W0001", `unused ${what} '${at.name}'; if it's intentional, name it '_${at.name}'`, at.start, at.start + at.name.length), used: false };
+      let entry = seen !== undefined ? seen : { name: at.name, what, used: false };
       entry.used = entry.used || used.has(lid);
       found.set(at.start, entry);
     }
@@ -67,10 +67,7 @@ export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, requi
     if (!inStd(tables, b.start) && !tables.generated.has(b)) unreachableIn(tables, b.body, i, unreachable);
   }
   let all: CompileError[] = [];
-  for (let entries = [...found.values()]; entries.length > 0; ) {
-    const e = entries.shift()!;
-    if (!e.used) all.push(e.warning);
-  }
+  for (const [start, e] of found) if (!e.used) all.push(new CompileError("W0001", `unused ${e.what} '${e.name}'; if it's intentional, name it '_${e.name}'`, start, start + e.name.length));
   all = all.concat([...unreachable.values()]);
   all = all.concat(blockingCalls(tables, compiled));
   all.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));

@@ -56,12 +56,12 @@ export function stripFuzz(loaded: Mut<Loaded>) {
     const m: Mut<Module> = loaded.modules[at]!;
     let targets: boolean[] = [];
     for (const s of m.statements) targets.push(fuzzOf(s) !== undefined);
+    if (!targets.includes(true)) continue;
     let kept: Stmt[] = [];
-    let i: usize = 0;
-    while (m.statements.length > 0) {
-      const s = m.statements.shift()!;
+    m.statements.reverse();
+    for (let i: usize = 0; m.statements.length > 0; i++) {
+      const s = m.statements.pop()!;
       if (!targets[i]!) kept.push(s);
-      i++;
     }
     m.statements = kept;
   }
@@ -98,11 +98,10 @@ export function liftFuzz(compilation: Mut<Compilation>, modules: Mut<Module[]>, 
       symbols.push(symbol);
     }
     let statements: Stmt[] = [];
-    let i: usize = 0;
-    while (module.statements.length > 0) {
-      const s = module.statements.shift()!;
+    module.statements.reverse();
+    for (let i: usize = 0; module.statements.length > 0; i++) {
+      const s = module.statements.pop()!;
       const symbol = symbols[i];
-      i++;
       if (symbol === undefined) statements.push(s);
       else statements.push(liftedFuzz(compilation.ids, symbol, s));
     }
