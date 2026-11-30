@@ -175,3 +175,87 @@ function main() {
   each<boolean>([true, false, true, false], 1, (n) => { total += n * 10; });
   console.log(total, log.join(","));
 }
+// case: callback_shared_shadowed_by_a_block_const
+// expect: 305 309
+function walk(n: i64, f: (x: i64) => i64): i64 {
+  if (n === 0) return 0;
+  let t = 0;
+  {
+    const f = (x: i64) => x * 100;
+    t = f(n);
+  }
+  return t + f(n) + walk(n - 1, f);
+}
+function main() {
+  const k = 1;
+  const s = "ab" + "c";
+  console.log(walk(2, (x) => x + k), walk(2, (x) => x * (s.length as i64)));
+}
+// case: callback_shared_shadowed_by_an_arrow_parameter
+// expect: 11 15
+function walk(n: i64, f: (x: i64) => i64): i64 {
+  if (n === 0) return 0;
+  const doubled = [n, n + 1].map((f) => f * 2);
+  return doubled[0]! + f(n) + walk(n - 1, f);
+}
+function main() {
+  const k = 1;
+  const s = "ab" + "c";
+  console.log(walk(2, (x) => x + k), walk(2, (x) => x * (s.length as i64)));
+}
+// case: callback_shared_shadowed_by_a_catch_binding
+// expect: 2:3 one:2
+// expect: 2:6 one:3
+function risky(n: i64): i64 throws Error {
+  if (n === 1) throw new Error("one");
+  return n;
+}
+function walk(n: i64, f: (x: i64) => i64): string {
+  if (n === 0) return "";
+  let got = "";
+  try {
+    got = String(risky(n));
+  } catch (f) {
+    got = f.message;
+  }
+  const here = `${got}:${f(n)}`;
+  const rest = walk(n - 1, f);
+  return rest === "" ? here : `${here} ${rest}`;
+}
+function main() {
+  const k = 1;
+  const s = "ab" + "c";
+  console.log(walk(2, (x) => x + k));
+  console.log(walk(2, (x) => x * (s.length as i64)));
+}
+// case: callback_shared_shadowed_by_a_for_of_binding
+// expect: 28 32
+function walk(n: i64, f: (x: i64) => i64): i64 {
+  if (n === 0) return 0;
+  let t = 0;
+  for (const f of [n, 10]) t += f;
+  return t + f(n) + walk(n - 1, f);
+}
+function main() {
+  const k = 1;
+  const s = "ab" + "c";
+  console.log(walk(2, (x) => x + k), walk(2, (x) => x * (s.length as i64)));
+}
+// case: callback_shared_shadowed_by_destructuring
+// expect: 37 41
+function walk(n: i64, f: (x: i64) => i64): i64 {
+  if (n === 0) return 0;
+  const { f: g, h } = { f: n * 10, h: 1 };
+  const [f2] = [g];
+  let t = 0;
+  {
+    const { f } = { f: f2 + h };
+    t = f;
+  }
+  return t + f(n) + walk(n - 1, f);
+}
+function main() {
+  const k = 1;
+  const s = "ab" + "c";
+  console.log(walk(2, (x) => x + k), walk(2, (x) => x * (s.length as i64)));
+}
