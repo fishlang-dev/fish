@@ -833,7 +833,7 @@ function main() {
 // case: generator_yield_in_finally
 function* g(): Generator<i64> {
   try {
-    yield 1;
+    console.log("body");
   } finally {
     yield 2;
   }

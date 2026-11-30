@@ -216,11 +216,13 @@ test("a nested Fish value is checked against a recursive shape, part by part", (
   checks(uRefused(`{ v: "a", child: { v: "b" } }`), "a nested value that fits");
 });
 
+function lChecked(main: string): string {
+  return stops([["node_modules/p/index.d.ts", "export interface L { items: L[]; v: string }\nexport declare function takeL(l: L): void;\n"], ["main.fsh", `import { takeL } from "p";\n${main}`]]);
+}
+
 test("a Fish class whose type refers to itself through an array is refused, not followed forever", () => {
-  same(first(stops([
-    ["node_modules/p/index.d.ts", "export interface L { items: L[]; v: string }\nexport declare function takeL(l: L): void;\n"],
-    ["main.fsh", "import { takeL } from \"p\";\nclass K { v: string = \"a\"; items: K[] = []; }\nfunction main() { takeL(new K()); takeL({ v: \"a\", items: [{ v: \"b\", items: [] }] }); }\n"],
-  ])), "argument of type 'K' is not assignable to parameter of type 'L': property 'items' is a 'K[]', not a 'L[]'", "a class referring to itself");
+  same(first(lChecked("class K { v: string = \"a\"; items: K[] = []; }\nfunction main() { takeL(new K()); }\n")), "argument of type 'K' is not assignable to parameter of type 'L': property 'items' is a 'K[]', not a 'L[]'", "a class referring to itself");
+  checks(lChecked("function main() { takeL({ v: \"a\", items: [{ v: \"b\", items: [] }] }); }\n"), "a nested literal of the recursive shape");
 });
 
 test("a package's JSDoc @throws tags don't make its functions throw in Fish", () => {

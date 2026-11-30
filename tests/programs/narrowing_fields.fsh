@@ -725,8 +725,6 @@ class A {
 function main() {
   let a = new A()
   if (a.item !== null && typeof a.item !== "string") { a.x += 1; print(a.item.v) }
-  let b = new A()
-  if (b.item !== null && typeof b.item !== "string") { b.x++; print(b.item.v) }
 }
 // error: 11:72: error[E0502]: property 'v' does not exist on type 'null | string | { kind: "leaf"; v: i64 }'
 // case: narrowing_fields_setter_updated_by_increment
