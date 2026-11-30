@@ -182,14 +182,46 @@ export function sourceOf(src: string, file: string, offset: usize, sources: Ref<
   return { src, file, offset };
 }
 
+// Where each line of a source starts, for locating many offsets in it.
+export function lineStarts(src: string): usize[] {
+  let starts: usize[] = [0];
+  let newline = src.indexOf("\n");
+  while (newline >= 0) {
+    starts.push((newline as usize) + 1);
+    newline = src.indexOf("\n", newline + 1);
+  }
+  return starts;
+}
+
 // 1-based line and column of a source offset, plus the bounds of its line.
 export function locate(src: string, offset: usize) {
-  // At 0 there is no earlier character, and `lastIndexOf` from -1 would still find a newline at 0.
-  const lineStart = offset === 0 ? 0 : ((src.lastIndexOf("\n", (offset as i64) - 1) + 1) as usize);
-  const newline = src.indexOf("\n", offset as i64);
-  const lineEnd = newline < 0 ? src.length : newline as usize;
-  const line = src.slice(0, offset as i64).split("\n").length;
-  return { line, col: offset - lineStart + 1, lineStart, lineEnd };
+  return locateIn(src, lineStarts(src), offset);
+}
+
+// `locate` through `starts`, the source's `lineStarts`.
+export function locateIn(src: string, starts: Ref<usize[]>, offset: usize) {
+  let lo: usize = 0;
+  let hi = starts.length;
+  while (hi - lo > 1) {
+    const mid = lo + (hi - lo) / 2;
+    if (starts[mid]! <= offset) lo = mid;
+    else hi = mid;
+  }
+  const lineStart = starts[lo]!;
+  const lineEnd = lo + 1 < starts.length ? starts[lo + 1]! - 1 : src.length;
+  return { line: lo + 1, col: offset - lineStart + 1, lineStart, lineEnd };
+}
+
+// The line starts of each text offsets are located in, found once per file.
+export class Lines {
+  tables: { file: string; length: usize; starts: usize[] }[] = [];
+
+  locate(this: Mut<this>, file: string, src: string, offset: usize) {
+    let i: usize = 0;
+    while (i < this.tables.length && (this.tables[i]!.file !== file || this.tables[i]!.length !== src.length)) i++;
+    if (i === this.tables.length) this.tables.push({ file, length: src.length, starts: lineStarts(src) });
+    return locateIn(src, this.tables[i]!.starts, offset);
+  }
 }
 
 // Renders `file:line:col: error[E0201]: msg`, or another `kind` than `error`, followed by the
@@ -198,35 +230,43 @@ export function locate(src: string, offset: usize) {
 // error, a blank line apart, then a line counting them, as Rust's does. With `colour`, the
 // label and caret line are painted for a terminal.
 export function formatError(e: Ref<CompileError>, path: string, program: string, kind = "error", colour = false): string {
+  let lines = new Lines();
   if (e.errors.length > 1) {
     const summary = `${paint("error", RED, colour)}${paint(`: could not compile due to ${e.errors.length} previous errors`, BOLD, colour)}`;
-    return [...e.errors.map((x) => rendered(x, e, path, program, kind, colour)), summary].join("\n\n");
+    let out: string[] = [];
+    for (const x of e.errors) out.push(rendered(x, e, path, program, kind, colour, lines));
+    out.push(summary);
+    return out.join("\n\n");
   }
-  return rendered(e, e, path, program, kind, colour);
+  return rendered(e, e, path, program, kind, colour, lines);
 }
 
 // One error, rendered against its group's sources when it has none of its own, and with the
 // names its group's compilation made up.
-function rendered(e: Ref<CompileError>, group: Ref<CompileError>, path: string, program: string, kind: string, colour: boolean): string {
-  const lines = (kind: string, note: Ref<Note>, tone: string) => {
-    const { src, file, offset } = sourceOf(program, path, note.start, e.sources.length > 0 ? e.sources : group.sources);
-    // A position past its text would pad the caret line without end.
-    const start = Math.min(offset, src.length);
-    const { message } = note;
-    const end = note.end - (note.start - start);
-    const { line, col, lineStart, lineEnd } = locate(src, start);
-    const width = Math.max(1, Math.min(end, lineEnd) - start);
-    const pad = " ".repeat(String(line).length);
-    return [
-      `${paint(`${file}:${line}:${col}:`, BOLD, colour)} ${paint(kind, tone, colour)}: ${shown(message, group.names)}`,
-      ` ${line} | ${src.slice(lineStart as i64, lineEnd as i64)}`,
-      ` ${pad} | ${" ".repeat(col - 1)}${paint("^".repeat(width), tone, colour)}`,
-    ];
-  };
+function rendered(e: Ref<CompileError>, group: Ref<CompileError>, path: string, program: string, kind: string, colour: boolean, lines: Mut<Lines>): string {
   const head = kind === "error" || kind === "warning" ? `${kind}[${e.code}]` : kind;
   const tone = kind === "error" ? RED : kind === "warning" ? YELLOW : BOLD;
-  const out = lines(head, e, tone);
-  return (e.note === undefined ? out : out.concat(lines("note", e.note!, BOLD))).join("\n");
+  const sources: Ref<Source[]> = e.sources.length > 0 ? e.sources : group.sources;
+  const out = noteLines(head, e, tone, group, path, program, sources, colour, lines);
+  return (e.note === undefined ? out : out.concat(noteLines("note", e.note!, BOLD, group, path, program, sources, colour, lines))).join("\n");
+}
+
+// A note's location line, its source line and its caret line.
+function noteLines(kind: string, note: Ref<Note>, tone: string, group: Ref<CompileError>, path: string, program: string, sources: Ref<Source[]>, colour: boolean, lines: Mut<Lines>): string[] {
+  const { src, file, offset } = sourceOf(program, path, note.start, sources);
+  // A position past its text would pad the caret line without end.
+  const start = Math.min(offset, src.length);
+  const { message } = note;
+  // Moved by an edit, the span starts somewhere else in its text now but is as long.
+  const end = start + (note.end > note.start ? note.end - note.start : 0);
+  const { line, col, lineStart, lineEnd } = lines.locate(file, src, start);
+  const width = Math.max(1, Math.min(end, lineEnd) - start);
+  const pad = " ".repeat(String(line).length);
+  return [
+    `${paint(`${file}:${line}:${col}:`, BOLD, colour)} ${paint(kind, tone, colour)}: ${shown(message, group.names)}`,
+    ` ${line} | ${src.slice(lineStart as i64, lineEnd as i64)}`,
+    ` ${pad} | ${" ".repeat(col - 1)}${paint("^".repeat(width), tone, colour)}`,
+  ];
 }
 
 const RED = "1;31";
