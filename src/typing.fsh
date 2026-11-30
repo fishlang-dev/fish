@@ -1601,8 +1601,7 @@ export class Typing {
     if (spelled === undefined) {
       const dyn = this.dynType(i);
       const dynKey = this.keys.get(dyn)!;
-      spelled = this.made<DynType>({ kind: "dyn", of: i, fields: [], shown: f.name });
-      this.keys.set(spelled, dynKey);
+      spelled = this.made<DynType>({ kind: "dyn", of: i, fields: [], shown: f.name }, dynKey);
       this.spellings.set(`${key} ${f.name}`, spelled);
     }
     return spelled;
@@ -2201,12 +2200,11 @@ export class Typing {
     return made === 0 ? stem : `${stem}.${made}`;
   }
 
-  // A new type: its record kept in the arena, and interned under `key` when it has one. The key
-  // is kept braced, as `keyOf` gives it, so `keyOf` lends it rather than building it again.
+  // A new type: its record kept in the arena, and interned under `key` when it has one.
   private made<T extends Exclude<Type, string>>(this: Mut<this>, record: RecordOf<T>, key?: string): T {
     const t = (this.arena.length + FIRST_ID) as T;
     this.arena.push(record);
-    if (key !== undefined) this.keys.set(t, `{${key}}`);
+    if (key !== undefined) this.keys.set(t, key);
     return t;
   }
 
@@ -2729,7 +2727,7 @@ export class Typing {
       // in the order they are written.
       const place = `${position}`;
       const short = this.declaredKey("variant", key, `${id} ${place.length}${place}`);
-      this.keys.set(t, `{${short}}`);
+      this.keys.set(t, short);
     }
     return t;
   }
@@ -3265,7 +3263,7 @@ export class Typing {
 
   // A string that is the same exactly when two types are, for keying instances.
   keyOf(t: Type): string {
-    return typeof t === "string" ? t : this.keys.get(t) ?? "{}";
+    return typeof t === "string" ? t : `{${this.keys.get(t) ?? ""}}`;
   }
 
   // A short string that is the same exactly when `keyOf` is: a number for each distinct key, in
@@ -3275,7 +3273,7 @@ export class Typing {
   // parameter made twice does, so it numbers keys and not types. Never part of what is emitted.
   keyId(this: Mut<this>, t: Type): string {
     if (typeof t === "string") return t;
-    const key = this.keyOf(t);
+    const key = this.keys.get(t) ?? "";
     const known = this.keyIds.get(key);
     if (known !== undefined) return `#${known}`;
     const made = this.keyIds.size + 1;
@@ -3336,7 +3334,7 @@ export class Typing {
   // may not take part being `string | null`, then where the match starts, the string matched, and,
   // when the pattern names groups, an object of them.
   matchType(this: Mut<this>, t: RegexType): ObjectType {
-    const key = `match ${this.keyOf(t).slice(1, -1)}`;
+    const key = `match ${this.keys.get(t) ?? ""}`;
     let found = this.interned.get(key);
     if (found === undefined) {
       const maybe = this.unionType(["string", "null"]);
