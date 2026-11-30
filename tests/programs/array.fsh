@@ -777,6 +777,21 @@ function main() {
   ws.splice(0, 1);
   console.log(odd.join(), ws.join());
 }
+// case: array_splice_replace_in_place
+// expect: b1 a0,x1,c2,d3 4
+// expect: c2,d3 a0,x1,y5,z6,w7 5
+// expect: a0 v8,x1,y5,z6,w7
+// A splice giving as many elements as it removes replaces them in place; one giving more or fewer
+// moves the tail by the difference, growing the buffer past its capacity.
+function main() {
+  let ws = ["a" + 0, "b" + 1, "c" + 2, "d" + 3];
+  const one = ws.splice(1, 1, "x" + 1);
+  console.log(one.join(), ws.join(), ws.length);
+  const two = ws.splice(2, 2, "y" + 5, "z" + 6, "w" + 7);
+  console.log(two.join(), ws.join(), ws.length);
+  const head = ws.splice(0, 1, "v" + 8);
+  console.log(head.join(), ws.join());
+}
 // case: array_nested_write
 function zero(): usize { return 0; }
 function main() {

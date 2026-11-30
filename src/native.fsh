@@ -2130,6 +2130,18 @@ void fsh_rt_array_take(fsh_array *a, int64_t at, int64_t count, int64_t size, fs
   a->length -= count;
 }
 
+// Moves count elements at index at out into a new array at out and leaves room there for items
+// elements, moving the tail only by the difference; the caller fills the room.
+void fsh_rt_array_splice(fsh_array *a, int64_t at, int64_t count, int64_t items, int64_t size, fsh_array *out) {
+  out->data = count ? fsh_rt_alloc(count * size) : NULL;
+  if (count) memcpy(out->data, a->data + at * size, count * size);
+  out->length = out->capacity = count;
+  if (items == count) return;
+  if (items > count) fsh_array_room(a, items - count, size);
+  memmove(a->data + (at + items) * size, a->data + (at + count) * size, (a->length - at - count) * size);
+  a->length += items - count;
+}
+
 // Reverses the elements in place, a byte at a time.
 void fsh_rt_array_reverse(fsh_array *a, int64_t size) {
   for (int64_t i = 0, j = a->length - 1; i < j; i++, j--) {

@@ -9628,12 +9628,11 @@ class Codegen implements PrintHost, ComptimeHost {
         count = kept;
       }
       const removed = this.alloca(ARRAY);
-      this.emit(`call void @fsh_rt_array_take(ptr ${at}, i64 ${start}, i64 ${count}, i64 ${size}, ptr ${removed})`);
       const items = args.slice(2);
       if (items.length > 0) {
-        this.emit(`call void @fsh_rt_array_open(ptr ${at}, i64 ${start}, i64 ${items.length}, i64 ${size})`);
+        this.emit(`call void @fsh_rt_array_splice(ptr ${at}, i64 ${start}, i64 ${count}, i64 ${items.length}, i64 ${size}, ptr ${removed})`);
         placed(this, items, start);
-      }
+      } else this.emit(`call void @fsh_rt_array_take(ptr ${at}, i64 ${start}, i64 ${count}, i64 ${size}, ptr ${removed})`);
       const v = this.temp();
       this.emit(`${v} = load ${ARRAY}, ptr ${removed}`);
       if (!this.cur().types.has(e)) this.pending.push({ v, type: array });
