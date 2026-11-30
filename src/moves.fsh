@@ -1024,10 +1024,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           this.lendReadPlaces(cx, e.left, false, COMPARING, e.id, e.start, loanIdx);
         }
         // The right side of `&&`, `||` and `??` may not run.
-        const before = join(this.state, null);
+        const short = e.op === "&&" || e.op === "||" || e.op === "??";
+        const before = short ? join(this.state, null) : null;
         this.expr(cx, e.right, rightGiven);
         if (comparing) this.releaseCallAt(e.id);
-        if (e.op === "&&" || e.op === "||" || e.op === "??") this.state = join(before, this.state);
+        if (short) this.state = join(before, this.state);
         return;
       }
       // `x!` is x's value, handed over or read as x is.
@@ -2676,7 +2677,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // A loan lasts while one of its holders may still be used, or for its call.
   live(cx: Ref<MoveCx<T, B, I>>, loan: Ref<Loan>, at: usize): boolean {
     if (loan.guard === true) return this.guarding.has(loan.start);
-    return loan.call !== undefined || [...loan.holders].some((h) => (this.last.get(h) ?? -1) > (at as f64));
+    if (loan.call !== undefined) return true;
+    for (const h of loan.holders) if ((this.last.get(h) ?? -1) > (at as f64)) return true;
+    return false;
   }
 
   // A value can't be moved out of a field read through a reference, or a shared value every
@@ -2880,8 +2883,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   /** @throws {CompileError} */
   raising(this: Mut<this>, cx: Ref<MoveCx<T, B, I>>): void {
     if (this.frames.length === 0) return;
-    // A literal being built inside the `try` is abandoned by the error, so what its parts
-    // borrowed is free where the error is caught. One the `try` sits inside is still being built.
+    // A literal being built, a call, an assignment or a `for...of` loop inside the `try` is
+    // abandoned by the error, so what it borrowed is free where the error is caught. One the
+    // `try` sits inside is still running.
     const i = this.frames.length - 1;
     const from = this.frames[i]!.start;
     const to = this.frames[i]!.end;
@@ -2895,8 +2899,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     let abandoned: Loan[] = [];
     if (this.state !== null) {
       for (const [at, loan] of this.state.loans) {
-        const temp = loan.call === NEW_OBJECT || loan.call === NEW_ARRAY || loan.call === COMPARING || loan.call === SWITCHING;
-        if (!temp || loan.holders.size > 0) continue;
+        if (loan.call === undefined || loan.holders.size > 0) continue;
         if (loan.start < from || loan.end > to) continue;
         ats.push(at);
         abandoned.push(copyLoan(loan));
