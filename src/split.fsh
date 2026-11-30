@@ -19,7 +19,7 @@ import { atNamesIn, firstNameIn, typeNamesIn } from "./layout.fsh";
 // own copy of, both read once.
 type Item = { kind: "define" | "declare" | "global"; name: string; key: string; text: string; refs: string[]; copied: boolean };
 
-const key = (name: string) => name.replace(/^"(.*)"$/, "$1");
+const key = (name: string) => (name.length >= 2 && name.startsWith('"') && name.endsWith('"') ? name.slice(1, -1) : name);
 
 
 // The IR's items, its named structs' definitions by name, and its debug metadata, read from its
@@ -29,7 +29,7 @@ const key = (name: string) => name.replace(/^"(.*)"$/, "$1");
 function items(pieces: Ref<string[]>): { found: Item[]; types: Map<string, string>; metadata: string } {
   let found: Item[] = [];
   let types = new Map<string, string>();
-  let metadata = "";
+  let metadata: string[] = [];
   let open: string[] = [];
   for (const piece of pieces) {
     if (open.length === 0 && whole(piece)) {
@@ -46,7 +46,7 @@ function items(pieces: Ref<string[]>): { found: Item[]; types: Map<string, strin
       }
       // A comment is the C a build compiles beside the module, which it reads before splitting.
       if (line === "" || line.startsWith(";")) continue;
-      if (line.startsWith("!")) metadata += `${line}\n`;
+      if (line.startsWith("!")) metadata.push(`${line}\n`);
       else if (line.startsWith('%"<')) types.set(line.slice(0, line.indexOf(" = type ")), line);
       else if (line.startsWith("define ")) open.push(line);
       else if (line.startsWith("declare ")) found.push(item("declare", line, false));
@@ -55,7 +55,7 @@ function items(pieces: Ref<string[]>): { found: Item[]; types: Map<string, strin
     }
   }
   assert(open.length === 0, "the IR ends inside a function");
-  return { found, types, metadata };
+  return { found, types, metadata: metadata.join("") };
 }
 
 // Whether a piece is one function, from its `define` line to the line closing it and no further.
@@ -107,7 +107,15 @@ function closing(text: string, open: usize): usize {
 // The type at the start of `text`.
 const typeAt = (text: string) => ("{[<".includes(text[0]!) ? text.slice(0, (closing(text, 0) + 1) as i64) : text.split(" ")[0]!);
 
-const exposed = (item: Ref<Item>) => (item.kind === "define" ? item.text.replace(/^define internal /, "define ") : item.text.replace(/ = (internal|private) /, " = "));
+function exposed(item: Ref<Item>): string {
+  if (item.kind === "define") return item.text.startsWith("define internal ") ? `define ${item.text.slice("define internal ".length as i64)}` : item.text.clone();
+  const internal = item.text.indexOf(" = internal ");
+  const hidden = item.text.indexOf(" = private ");
+  const at = internal < 0 || (hidden >= 0 && hidden < internal) ? hidden : internal;
+  if (at < 0) return item.text.clone();
+  const word = at === hidden ? " = private " : " = internal ";
+  return `${item.text.slice(0, at)} = ${item.text.slice(at + (word.length as i64))}`;
+}
 
 // A function's symbol without what tells its instances apart: each instance's hash, and a generic
 // class's type arguments.
@@ -316,17 +324,31 @@ export function split(ir: Ref<string[]>, stdSymbols: string[], ownSymbols: strin
     }
   }
   const reachedAt = performance.now();
+  // Read once for every part: the items a later one's key hides from `byName`, each part's own, and
+  // each declaration as written. Lists grow in place in arrays, since one taken out of a map and put
+  // back is copied.
+  let reading: Reading = { keys: new Map<string, usize>(), earlier: [], labels: new Map<string, usize>(), owned: [], declared: new Map<usize, string>() };
+  for (let i: usize = 0; i < all.length; i++) {
+    const item: Ref<Item> = all[i]!;
+    if (byName.get(item.key)! !== i) {
+      const k = bucket(reading.keys, reading.earlier, item.key);
+      reading.earlier[k]!.push(i);
+    }
+    if (item.kind === "declare" || copied(item)) continue;
+    const l = bucket(reading.labels, reading.owned, where.get(item.key) ?? "");
+    reading.owned[l]!.push(i);
+  }
   let out = new Map<string, string>();
   for (const group of groups.keys()) {
-    out.set(group, typed(types, part(all, byName, where, group)));
+    out.set(group, typed(types, part(all, byName, where, reading, group)));
     const n = divided.get(group) ?? 1;
-    for (let more: i64 = 2; more <= n; more++) out.set(`${group}#${more}`, typed(types, part(all, byName, where, `${group}#${more}`)));
+    for (let more: i64 = 2; more <= n; more++) out.set(`${group}#${more}`, typed(types, part(all, byName, where, reading, `${group}#${more}`)));
   }
-  let stdParts = [typed(types, part(all, byName, where, STD))];
-  for (let more: i64 = 2; more <= (divided.get(STD) ?? 1); more++) stdParts.push(typed(types, part(all, byName, where, `${STD}#${more}`)));
-  const programPart = typed(types, part(all, byName, where, "")) + metadata;
+  let stdParts = [typed(types, part(all, byName, where, reading, STD))];
+  for (let more: i64 = 2; more <= (divided.get(STD) ?? 1); more++) stdParts.push(typed(types, part(all, byName, where, reading, `${STD}#${more}`)));
+  const programPart = typed(types, part(all, byName, where, reading, "")) + metadata;
   let rest: string[] = [];
-  for (let more: i64 = 2; more <= (divided.get("") ?? 1); more++) rest.push(typed(types, part(all, byName, where, `#${more}`)));
+  for (let more: i64 = 2; more <= (divided.get("") ?? 1); more++) rest.push(typed(types, part(all, byName, where, reading, `#${more}`)));
   const done = performance.now();
   return { std: stdParts, groups: out, program: programPart, rest, times: [["split items", read - began], ["split reach", reachedAt - read], ["split parts", done - reachedAt]] };
 }
@@ -369,11 +391,25 @@ function typed(types: Ref<Map<string, string>>, text: string): string {
   return lines.length === 0 ? text : `${lines.join("\n")}\n${text}`;
 }
 
+// Where each name's list is in `lists`, a new empty one when it has none.
+function bucket(index: Mut<Map<string, usize>>, lists: Mut<usize[][]>, name: string): usize {
+  const at = index.get(name);
+  if (at !== undefined) return at;
+  index.set(name, lists.length);
+  lists.push([]);
+  return lists.length - 1;
+}
+
+// What every part reads: the places of the items sharing a key with a later one and of each part's
+// own items, by `keys` and `labels`, and each item's declaration once it was written.
+type Reading = { keys: Map<string, usize>; earlier: usize[][]; labels: Map<string, usize>; owned: usize[][]; declared: Map<usize, string> };
+
 // One part's text: what it owns and what that refers to, the rest declared.
-function part(all: Ref<Item[]>, byName: Ref<Map<string, usize>>, where: Ref<Map<string, string>>, label: string): string {
+function part(all: Ref<Item[]>, byName: Ref<Map<string, usize>>, where: Ref<Map<string, string>>, read: Mut<Reading>, label: string): string {
   let used = new Set<string>();
   let pending: string[] = [];
-  for (const item of all) if (owns(item, where, label)) pending.push(item.key);
+  const mine = read.labels.get(label);
+  if (mine !== undefined) for (const i of read.owned[mine]!) pending.push(all[i]!.key);
   while (pending.length > 0) {
     const name = pending.pop()!;
     if (used.has(name)) continue;
@@ -383,10 +419,29 @@ function part(all: Ref<Item[]>, byName: Ref<Map<string, usize>>, where: Ref<Map<
     const item: Ref<Item> = all[at]!;
     if (owns(item, where, label) || copied(item)) for (const r of item.refs) pending.push(r);
   }
+  let places: usize[] = [];
+  for (const name of used) {
+    const at = byName.get(name);
+    if (at === undefined) continue;
+    places.push(at);
+    const k = read.keys.get(name);
+    if (k !== undefined) for (const i of read.earlier[k]!) places.push(i);
+  }
+  places.sort((a, b) => (a as i64) - (b as i64));
   let lines: string[] = [];
-  for (const item of all) {
-    if (!used.has(item.key)) continue;
-    lines.push(copied(item) || item.kind === "declare" ? item.text : owns(item, where, label) ? exposed(item) : declaration(item));
+  for (const i of places) {
+    const item: Ref<Item> = all[i]!;
+    if (copied(item) || item.kind === "declare") lines.push(item.text.clone());
+    else if (owns(item, where, label)) lines.push(exposed(item));
+    else {
+      const had = read.declared.get(i);
+      if (had !== undefined) lines.push(had);
+      else {
+        const made = declaration(item);
+        read.declared.set(i, made.clone());
+        lines.push(made);
+      }
+    }
   }
   return `${lines.join("\n")}\n`;
 }
