@@ -6288,11 +6288,19 @@ class BodyChecker implements Context, GuardHost {
     // An async arrow's future usually outlives the call making it, so it owns its captures.
     const owning = owningGiven === true || e.async;
     // The closure's body is its own copy, as the arena owns it beside the arrow.
-    const value = Array.isArray(e.body) ? undefined : cloneExpr(e.body);
+    let value: Expr | undefined = undefined;
     const bodyNodeId = nextId(this.cx.tables.ids);
     let stmts: Stmt[] = [];
-    if (value !== undefined) stmts.push({ id: nextId(this.cx.tables.ids), kind: "return", value: cloneExpr(value), start: value.start, end: value.end });
-    else for (const s of e.body as Stmt[]) stmts.push(cloneStmt(s));
+    if (!Array.isArray(e.body)) {
+      const v = cloneExpr(e.body as Expr);
+      stmts.push({ id: nextId(this.cx.tables.ids), kind: "return", value: cloneExpr(v), start: v.start, end: v.end });
+      value = v;
+    } else {
+      for (const s of e.body as Stmt[]) stmts.push(cloneStmt(s));
+      // Defaults lowered an expression body into statements ending in its return.
+      const last = stmts.at(-1);
+      if (last !== undefined && last.kind === "return" && last.value !== undefined && this.cx.tables.arrowValues.has(last.value)) value = cloneExpr(last.value);
+    }
     let params: Param[] = [];
     for (const p of e.params) params.push(cloneParam(p));
     const parent = this.instance().id;
