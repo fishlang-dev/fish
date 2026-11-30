@@ -538,7 +538,7 @@ function narrow(n: Narrow): i64 { return n.f(1); }
 function wide<W extends Wide>(w: W): i64 { return narrow(w); }
 function main() { console.log(wide(new C())); }
 // case: interface_method_generic_for_plain
-// error: method 'area' is generic, where 'Shape' declares it with no type parameters
+// error: its method 'area' is generic, a family of methods made one per call, and a Dyn's table holds one function per method
 interface Shape { area(x: i64): i64 }
 class Sq { area<T>(x: i64): i64 { return x * x; } }
 function main() {
@@ -562,3 +562,30 @@ class H { get(): i64 { return 7; } }
 function use<M extends Pick>(m: M): i64 { return m.pick(1, new H()); }
 function via<M extends Pick2>(m: M): i64 { return use(m); }
 function main() { console.log(use(new P())); console.log(via(new P())); }
+// case: interface_method_generic_uncalled
+// expect: 1
+interface Shape { area(x: i64): i64 }
+class Sq implements Shape { area<T>(x: i64): i64 { return x * x; } }
+function main() { console.log(1); }
+// case: interface_method_generic_type_argument
+// expect: 9
+interface Shape { area(x: i64): i64 }
+class Sq implements Shape { area<T>(x: i64): i64 { return x * x; } }
+function main() { console.log(new Sq().area<string>(3)); }
+// case: interface_method_generic_default_implements
+// expect: 9
+interface Shape { area(x: i64): i64 }
+class Sq implements Shape { area<T = i64>(x: i64): i64 { return x * x; } }
+function main() { console.log(new Sq().area(3)); }
+// case: interface_method_generic_default_parameter
+// expect: 16
+interface Shape { area(x: i64): i64 }
+class Sq { area<T = i64>(x: i64): i64 { return x * x; } }
+function use(s: Shape): i64 { return s.area(4); }
+function main() { console.log(use(new Sq())); }
+// case: interface_method_generic_default_bound
+// expect: 16
+interface Shape { area(x: i64): i64 }
+class Sq { area<T = i64>(x: i64): i64 { return x * x; } }
+function use<S extends Shape>(s: S): i64 { return s.area(4); }
+function main() { console.log(use(new Sq())); }

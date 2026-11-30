@@ -249,8 +249,6 @@ function check(type: Type, trait: InterfaceType, members: Mut<Members>, at: Span
       if (thrown !== undefined) parts.push(thrown);
       swap = byName(members.typing(), parts, own, m.generic.own);
       if (boundsDiffer(members, placeholders, m.generic.own, swap)) return `types of method '${m.name}' are incompatible: its type parameters' bounds differ from '${members.typingView().rec(trait).name}''s`;
-    } else if (ownTypeParams(members.arenas().bodyOf(method)).length > 0) {
-      return `method '${m.name}' is generic, where '${members.typingView().rec(trait).name}' declares it with no type parameters`;
     }
     const params = written.map((p) => members.replaced(p, swap));
     const result = members.replaced(given, swap);
