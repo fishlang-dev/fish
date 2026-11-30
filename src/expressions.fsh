@@ -1,7 +1,7 @@
 import { CompileError } from "./diag.fsh";
 import { isToken } from "./lexer.fsh";
 import {
-  accessorOf, allowingIn, block, isReserved, type AssignOp, type BinaryOp, type Cursor, type Parse, type Expr, type ObjectProp, type Stmt, type Param, type TypeNode,
+  accessorOf, allowingIn, block, isReserved, NEST_BINARY, NEST_BODY, NEST_EXPRESSION, NEST_OTHER, NEST_UNARY, type AssignOp, type BinaryOp, type Cursor, type Parse, type Expr, type ObjectProp, type Stmt, type Param, type TypeNode,
   type MatchArm, type Pattern, type TypeParam, type UnaryOp,
 } from "./parser.fsh";
 import { classNode, decoratorList } from "./declarations.fsh";
@@ -56,9 +56,9 @@ export function sequence(c: Mut<Cursor>): Expr {
 // One expression without a top-level comma: an argument, an element, an initializer.
 /** @throws {CompileError} */
 export function expression(c: Mut<Cursor>): Expr {
-  c.enter();
+  c.enter(NEST_EXPRESSION);
   const e = assignment(c);
-  c.depth--;
+  c.depth -= NEST_EXPRESSION;
   return e;
 }
 
@@ -68,6 +68,12 @@ function assignment(c: Mut<Cursor>): Expr {
   const arrow = atArrow(c) ? arrowFunction(c) : undefined;
   if (arrow !== undefined) return arrow!;
   const target = pipeline(c);
+  return assignTail(c, target);
+}
+
+// `target`, or the assignment it is the left side of.
+/** @throws {CompileError} */
+function assignTail(c: Mut<Cursor>, target: Expr): Expr {
   const found = assignOperator(c);
   if (found === undefined) return target;
   const [op, width] = found!;
@@ -96,7 +102,9 @@ function arrowFunction(c: Mut<Cursor>): Expr | undefined {
   const start = c.peek().start;
   const head = c.attempt((c) => arrowHead(c));
   if (head === undefined) return undefined;
+  c.enter(NEST_BODY);
   const body: Expr | Stmt[] = c.at("{") ? block(c) : expression(c);
+  c.depth -= NEST_BODY;
   const h = head;
   let arrow: Extract<Expr, { kind: "arrow" }> = { id: nextId(c.ids), kind: "arrow", move: h.move, async: h.async, typeParams: h.typeParams, params: h.params, returnType: h.returnType, body, start, end: c.end() };
   if (h.throws !== undefined) arrow.throws = h.throws;
@@ -139,7 +147,14 @@ function arrowHead(c: Mut<Cursor>): ArrowHead {
 // standing for the value on the left. A right side that never uses `%` is an error there too.
 /** @throws {CompileError} */
 function pipeline(c: Mut<Cursor>): Expr {
-  let value = conditional(c);
+  const first = conditional(c);
+  return pipeTail(c, first);
+}
+
+// `first`, or the pipeline it starts.
+/** @throws {CompileError} */
+function pipeTail(c: Mut<Cursor>, first: Expr): Expr {
+  let value = first;
   while (c.eat("|>")) {
     const [inPipe, topicUsed] = [c.inPipe, c.topicUsed];
     c.inPipe = true;
@@ -158,14 +173,45 @@ function pipeline(c: Mut<Cursor>): Expr {
 
 /** @throws {CompileError} */
 function conditional(c: Mut<Cursor>): Expr {
-  const cond = binary(c);
-  if (!c.eat("?")) return cond;
-  const then = allowingIn(c, true, (c) => expression(c));
-  c.expect(":");
-  const otherwise = expression(c);
-  const condStart: usize = cond.start;
-  const otherwiseEnd: usize = otherwise.end;
-  return { id: nextId(c.ids), kind: "conditional", cond, then, else: otherwise, start: condStart, end: otherwiseEnd };
+  const first = binary(c);
+  if (!c.at("?")) return first;
+  // `a ? b : c ? d : e` is read as a chain in a loop, so a long one doesn't recurse per arm, and
+  // each arm costs the least a level can, since later stages still walk it as nested. An alternate
+  // that isn't another condition ends it as `expression` would.
+  let conds = [first];
+  let thens: Expr[] = [];
+  for (;;) {
+    c.expect("?");
+    thens.push(allowingIn(c, true, (c) => expression(c)));
+    c.expect(":");
+    if (c.at("yield") || atArrow(c)) {
+      const last = expression(c);
+      return chained(c, conds, thens, last);
+    }
+    const next = binary(c);
+    if (!c.at("?")) {
+      const piped = pipeTail(c, next);
+      const last = assignTail(c, piped);
+      return chained(c, conds, thens, last);
+    }
+    c.enter(NEST_OTHER);
+    conds.push(next);
+  }
+}
+
+// The conditionals of a chain, innermost first, around its last alternate, given back the cost of
+// each arm after the first.
+function chained(c: Mut<Cursor>, conds: Mut<Expr[]>, thens: Mut<Expr[]>, last: Expr): Expr {
+  c.depth -= NEST_OTHER * (conds.length - 1);
+  let e = last;
+  while (conds.length > 0) {
+    const cond = conds.pop()!;
+    const then = thens.pop()!;
+    const condStart: usize = cond.start;
+    const end: usize = e.end;
+    e = { id: nextId(c.ids), kind: "conditional", cond, then, else: e, start: condStart, end };
+  }
+  return e;
 }
 
 const ASSIGN_OPERATORS: AssignOp[] = ["=", "+=", "-=", "*=", "/=", "%=", "**=", "&=", "|=", "^=", "&&=", "||=", "??="];
@@ -205,9 +251,9 @@ function yieldExpression(c: Mut<Cursor>): Expr {
 
 /** @throws {CompileError} */
 function binary(c: Mut<Cursor>, minPrecedence: usize = 0): Expr {
-  c.enter();
+  c.enter(NEST_BINARY);
   const e = binaryAbove(c, minPrecedence);
-  c.depth--;
+  c.depth -= NEST_BINARY;
   return e;
 }
 
@@ -313,9 +359,9 @@ function assertion(c: Mut<Cursor>): Expr {
 
 /** @throws {CompileError} */
 export function unary(c: Mut<Cursor>): Expr {
-  c.enter();
+  c.enter(NEST_UNARY);
   const e = prefixed(c);
-  c.depth--;
+  c.depth -= NEST_UNARY;
   return e;
 }
 
@@ -721,6 +767,8 @@ function functionRest(c: Mut<Cursor>) {
   const typeParams = typeParameters(c);
   const params = parameters(c);
   const returnType = returnAnnotation(c);
+  c.enter(NEST_BODY);
   const body = block(c);
+  c.depth -= NEST_BODY;
   return { typeParams, params, returnType, body };
 }

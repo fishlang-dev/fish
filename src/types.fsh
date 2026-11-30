@@ -1,7 +1,7 @@
 import type { CompileError } from "./diag.fsh";
 import { expression, primary, templateParts, unary } from "./expressions.fsh";
 import { isToken, type Token } from "./lexer.fsh";
-import { accessorOf, documentedThrows, modifierOf, type Cursor, type Parse, type Modifier, type Param, type Pattern, type PropertyName, type TupleElement, type TypeMember, type TypeNode, type TypeParam } from "./parser.fsh";
+import { accessorOf, documentedThrows, modifierOf, NEST_OTHER, NEST_TYPE, type Cursor, type Parse, type Modifier, type Param, type Pattern, type PropertyName, type TupleElement, type TypeMember, type TypeNode, type TypeParam } from "./parser.fsh";
 import { decoratorList } from "./declarations.fsh";
 import { bindingPattern } from "./patterns.fsh";
 import { nextId } from "./ids.fsh";
@@ -100,12 +100,12 @@ function returnType(c: Mut<Cursor>): TypeNode {
 
 /** @throws {CompileError} */
 export function type(c: Mut<Cursor>, allowConditional = true): TypeNode {
-  c.enter();
+  c.enter(NEST_TYPE);
   const outer = c.conditionalAllowed;
   c.conditionalAllowed = allowConditional;
   const t = conditionalType(c);
   c.conditionalAllowed = outer;
-  c.depth--;
+  c.depth -= NEST_TYPE;
   return t;
 }
 
@@ -188,9 +188,9 @@ function typeOperator(c: Mut<Cursor>): TypeNode {
   const t = c.token();
   if (c.at("keyof") || c.at("readonly") || c.at("unique")) {
     c.next();
-    c.enter();
+    c.enter(NEST_OTHER);
     const operand = typeOperator(c);
-    c.depth--;
+    c.depth -= NEST_OTHER;
     const operandEnd: usize = operand.end;
     const op: "keyof" | "readonly" | "unique" = t.text === "keyof" ? "keyof" : t.text === "readonly" ? "readonly" : "unique";
     return { id: nextId(c.ids), kind: "operator", op, type: operand, start: t.start, end: operandEnd };
