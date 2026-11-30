@@ -483,6 +483,18 @@ export class Cursor {
     return this.next();
   }
 
+  // Takes what follows the last token, an attribute's `=`, as a JSX attribute's string when it is
+  // one, in place of whatever was scanned past it as tokens.
+  /** @throws {CompileError} */
+  jsxAttribute(this: Mut<this>): Token | undefined {
+    while (this.tokens.length > this.pos) this.tokens.pop();
+    const after: Token = { ...this.tokens[this.pos - 1]! };
+    const value = this.lex.jsxAttribute(after);
+    if (value === undefined) return undefined;
+    this.tokens.push(value);
+    return this.next();
+  }
+
   // Forgets what was scanned past the punctuator at the cursor, which a failed attempt at a JSX
   // element may have read as text, so it is scanned again as tokens.
   /** @throws {CompileError} */
