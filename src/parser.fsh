@@ -177,17 +177,21 @@ export type Modifier =
 // How deep `Cursor.enter` lets nesting go, and what each kind of level costs. The costs follow the
 // stack each level takes through every stage of a release fishc, whose compile runs on a 64 MiB
 // worker stack: the deepest form of each construct allowed uses about half of it at most
-// (parentheses and literals 206 deep, blocks, types and `else if` branches 343, function bodies
-// 128, callbacks 68, a `?:` chain of 1033 arms). A dev-built fishc's frames are about three times
-// larger, so it can still overflow below these.
-const NESTING: usize = 1050;
-export const NEST_EXPRESSION: usize = 2;
-export const NEST_BINARY: usize = 1;
-export const NEST_UNARY: usize = 2;
-export const NEST_STATEMENT: usize = 3;
-export const NEST_TYPE: usize = 3;
-export const NEST_BODY: usize = 5;
-export const NEST_OTHER: usize = 1;
+// (parentheses and literals 206 deep, blocks and types 343, function bodies 128, callbacks 68).
+// The checker and the tree walks step through an `else if` or a `?:` with small frames, so a chain
+// costs less: 1050 `else if` branches and 2100 `?:` arms are allowed, where a release fishc
+// overflows near 1470 and 2690. A dev-built fishc's frames are about three times larger, so it
+// can still overflow below these.
+const NESTING: usize = 2100;
+export const NEST_EXPRESSION: usize = 4;
+export const NEST_BINARY: usize = 2;
+export const NEST_UNARY: usize = 4;
+export const NEST_STATEMENT: usize = 6;
+export const NEST_TYPE: usize = 6;
+export const NEST_BODY: usize = 10;
+export const NEST_OTHER: usize = 2;
+export const NEST_ELSE_IF: usize = 2;
+export const NEST_ARM: usize = 1;
 
 const MODIFIERS: Modifier[] = ["public", "private", "protected", "static", "readonly", "abstract", "override", "declare", "accessor", "async"];
 
@@ -991,9 +995,9 @@ function statementAt(c: Mut<Cursor>): Stmt {
 
 /** @throws {CompileError} */
 function ifStatement(c: Mut<Cursor>): Stmt {
-  // An `else if` chain is read in a loop, so a long one doesn't recurse per branch, and each branch
-  // costs what a statement does, since later stages still walk it as nested; each `else if` is an
-  // `if` alone in its parent's `else`.
+  // An `else if` chain is read in a loop, so a long one doesn't recurse per branch. Later stages
+  // still walk it as nested, so each branch costs `NEST_ELSE_IF`; each `else if` is an `if` alone in
+  // its parent's `else`.
   let starts: usize[] = [];
   let conds: Expr[] = [];
   let thens: Stmt[][] = [];
@@ -1009,9 +1013,9 @@ function ifStatement(c: Mut<Cursor>): Stmt {
       otherwise = body(c);
       break;
     }
-    c.enter(NEST_STATEMENT);
+    c.enter(NEST_ELSE_IF);
   }
-  c.depth -= NEST_STATEMENT * (starts.length - 1);
+  c.depth -= NEST_ELSE_IF * (starts.length - 1);
   const end = c.end();
   let s: Stmt = { id: nextId(c.ids), kind: "if", cond: conds.pop()!, then: thens.pop()!, else: otherwise, start: starts.pop()!, end };
   while (conds.length > 0) s = { id: nextId(c.ids), kind: "if", cond: conds.pop()!, then: thens.pop()!, else: [s], start: starts.pop()!, end };

@@ -617,7 +617,22 @@ class Walkgen {
     const eachCases = this.walkCases("each", tags, types, [`for (const x of n.node) {`, `  v({ of: "stmt", node: x });`, `}`]);
     const namedCases = this.walkCases("named", tags, types, [`for (const x of n.node) {`, `  v("", { of: "stmt", node: x });`, `}`]);
     const collectCases = this.walkCases("collect", tags, types, [`for (const x of n.node) {`, `  collectIdsNode({ of: "stmt", node: x }, seen, order, shared);`, `}`]);
-    const stepCases = this.walkCases("step", tags, types, [`if (k < n.node.length) return visitAt({ of: "stmt", node: n.node[k]! }, steps, d + 1, each);`, `break;`]);
+    // Each tag steps down in a function of its own, so a level of a deep tree takes the frame of
+    // its own tag's cases rather than every tag's.
+    let dispatch: string[] = [];
+    let listed = ``;
+    let steppers: string[] = [];
+    for (let idx: usize = 0; idx < tags.length; idx++) {
+      const tag = tags[idx]!;
+      const name = `step${tag.slice(0, 1).toUpperCase()}${tag.slice(1)}`;
+      const body = types[idx]! === "Stmt[]" ? [`if (k < node.length) return visitAt({ of: "stmt", node: node[k]! }, steps, d + 1, each);`] : this.children("step", types[idx]!, "node");
+      if (tag === "stmts") listed = `  if (n.of === "stmts") return ${name}(n.node, steps, d, k, each);`;
+      else append(dispatch, [`    case ${JSON.stringify(tag)}:`, `      return ${name}(n.node, steps, d, k, each);`]);
+      steppers.push(`function ${name}(node: Ref<${types[idx]!}>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {`);
+      if (body.length > 0 && tag !== "stmts") steppers.push(`  let i: usize = 0;`);
+      append(steppers, indented(body, "  "));
+      append(steppers, [`  return stepped(steps, d, k);`, `}`, ``]);
+    }
     const nodeIdCases = this.idCases(tags, types, "n.node.id as i64", "-1");
     const spanKeyCases = this.idCases(tags, types, "n.node.start * 1048576 + n.node.end", "0");
 
@@ -671,10 +686,16 @@ class Walkgen {
       `    steps.push(0);`,
       `  }`,
       `  const k = steps[d]!;`,
-      `  let i: usize = 0;`,
+      listed,
       `  switch (n.of) {`,
-      ...stepCases,
+      ...dispatch,
       `  }`,
+      `  return -1;`,
+      `}`,
+      ``,
+      ...steppers,
+      `// What \`visitAt\` gives at a node with no child at \`steps[d]\`.`,
+      `function stepped(steps: Mut<usize[]>, d: usize, k: usize): i32 {`,
       `  if (d + 1 === steps.length && k === 0) {`,
       `    steps.pop();`,
       `    return 0;`,

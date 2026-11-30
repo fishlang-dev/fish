@@ -6515,6 +6515,9 @@ class BodyChecker implements Context, GuardHost {
   statement(this: Mut<this>, written: Ref<Stmt>): Facts | undefined {
     const peeked = this.cx.tables.rewrites.getStmt(written.id);
     const s: Ref<Stmt> = peeked !== undefined ? peeked : written;
+    // An `if` skips `statementOf`, whose frame is large, so a long `else if` chain, which recurses
+    // here per branch, uses little stack.
+    if (s.kind === "if") return this.ifStatement(s);
     if (s.kind !== "while" && s.kind !== "doWhile" && s.kind !== "for" && s.kind !== "forOf") return this.statementOf(s);
     // A loop's condition and update are inside it, run again each time round.
     this.forgetLoop(s);
@@ -6524,6 +6527,19 @@ class BodyChecker implements Context, GuardHost {
     } finally {
       this.state.loops.pop();
     }
+  }
+
+  /** @throws {CompileError} */
+  private ifStatement(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "if" }>>): Facts | undefined {
+    this.exprs().condition(s.cond);
+    const proven = this.proves(s.cond);
+    const entry = [...this.state.facts];
+    const thenEnds = this.scopedAssuming(proven.yes, s.id, "then", s.then);
+    const elseEnds = s.else !== undefined ? this.scopedAssuming(proven.no, s.id, "else", s.else!) : new Map<string, Type>();
+    // A branch that never reaches its end leaves the other's facts for what follows.
+    const [thenLeaves, elseLeaves] = [this.leaves(s.then), s.else !== undefined ? this.leaves(s.else) : false];
+    const after = thenLeaves && !elseLeaves ? new Map<string, Type>([...proven.no]) : elseLeaves && !thenLeaves ? new Map<string, Type>([...proven.yes]) : undefined;
+    return this.joined(after, entry, [[thenLeaves, thenEnds, proven.yes], [elseLeaves, elseEnds, proven.no]]);
   }
 
   /** @throws {CompileError} */
@@ -6649,17 +6665,8 @@ class BodyChecker implements Context, GuardHost {
         if (this.cx.tables.nestedFunctions.has(d.init)) this.cx.tables.nestedBindings.add(declaredHere!);
         return undefined;
       }
-      case "if": {
-        this.exprs().condition(s.cond);
-        const proven = this.proves(s.cond);
-        const entry = [...this.state.facts];
-        const thenEnds = this.scopedAssuming(proven.yes, s.id, "then", s.then);
-        const elseEnds = s.else !== undefined ? this.scopedAssuming(proven.no, s.id, "else", s.else!) : new Map<string, Type>();
-        // A branch that never reaches its end leaves the other's facts for what follows.
-        const [thenLeaves, elseLeaves] = [this.leaves(s.then), s.else !== undefined ? this.leaves(s.else) : false];
-        const after = thenLeaves && !elseLeaves ? new Map<string, Type>([...proven.no]) : elseLeaves && !thenLeaves ? new Map<string, Type>([...proven.yes]) : undefined;
-        return this.joined(after, entry, [[thenLeaves, thenEnds, proven.yes], [elseLeaves, elseEnds, proven.no]]);
-      }
+      case "if":
+        return this.ifStatement(s);
       case "while":
         this.exprs().condition(s.cond);
         this.enterTarget({ stmt: standIn(s), kind: "loop" as const });

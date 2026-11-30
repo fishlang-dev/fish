@@ -1,7 +1,7 @@
 import { CompileError } from "./diag.fsh";
 import { isToken } from "./lexer.fsh";
 import {
-  accessorOf, allowingIn, block, isReserved, NEST_BINARY, NEST_BODY, NEST_EXPRESSION, NEST_OTHER, NEST_UNARY, type AssignOp, type BinaryOp, type Cursor, type Parse, type Expr, type ObjectProp, type Stmt, type Param, type TypeNode,
+  accessorOf, allowingIn, block, isReserved, NEST_ARM, NEST_BINARY, NEST_BODY, NEST_EXPRESSION, NEST_UNARY, type AssignOp, type BinaryOp, type Cursor, type Parse, type Expr, type ObjectProp, type Stmt, type Param, type TypeNode,
   type MatchArm, type Pattern, type TypeParam, type UnaryOp,
 } from "./parser.fsh";
 import { classNode, decoratorList } from "./declarations.fsh";
@@ -175,9 +175,9 @@ function pipeTail(c: Mut<Cursor>, first: Expr): Expr {
 function conditional(c: Mut<Cursor>): Expr {
   const first = binary(c);
   if (!c.at("?")) return first;
-  // `a ? b : c ? d : e` is read as a chain in a loop, so a long one doesn't recurse per arm, and
-  // each arm costs the least a level can, since later stages still walk it as nested. An alternate
-  // that isn't another condition ends it as `expression` would.
+  // `a ? b : c ? d : e` is read as a chain in a loop, so a long one doesn't recurse per arm. Later
+  // stages still walk it as nested, so each arm costs `NEST_ARM`. An alternate that isn't another
+  // condition ends it as `expression` would.
   let conds = [first];
   let thens: Expr[] = [];
   for (;;) {
@@ -194,7 +194,7 @@ function conditional(c: Mut<Cursor>): Expr {
       const last = assignTail(c, piped);
       return chained(c, conds, thens, last);
     }
-    c.enter(NEST_OTHER);
+    c.enter(NEST_ARM);
     conds.push(next);
   }
 }
@@ -202,7 +202,7 @@ function conditional(c: Mut<Cursor>): Expr {
 // The conditionals of a chain, innermost first, around its last alternate, given back the cost of
 // each arm after the first.
 function chained(c: Mut<Cursor>, conds: Mut<Expr[]>, thens: Mut<Expr[]>, last: Expr): Expr {
-  c.depth -= NEST_OTHER * (conds.length - 1);
+  c.depth -= NEST_ARM * (conds.length - 1);
   let e = last;
   while (conds.length > 0) {
     const cond = conds.pop()!;
