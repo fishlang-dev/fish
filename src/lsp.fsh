@@ -12,7 +12,7 @@ import { format } from "./printer.fsh";
 import { testOf } from "./tests.fsh";
 import { Queries } from "./queries.fsh";
 import { cachedSession } from "./mathlib.fsh";
-import { CompileError, copyNames, locate, shown, sourceOf, written, type Source } from "./diag.fsh";
+import { CompileError, copyNames, Lines, shown, sourceOf, written, type Source } from "./diag.fsh";
 import { STD_BASE } from "./std.fsh";
 import type { Type } from "./typing.fsh";
 
@@ -71,17 +71,18 @@ function offsetOf(src: string, at: Ref<Position>): usize {
   return Math.min(start + at.character, end);
 }
 
-function position(src: string, offset: usize): Position {
-  const { line, col } = locate(src, Math.min(offset, src.length));
+// `lines` keeps each file's line starts, so a request locating many places scans each text once.
+function position(lines: Mut<Lines>, file: string, src: string, offset: usize): Position {
+  const { line, col } = lines.locate(file, src, Math.min(offset, src.length));
   return { line: line - 1, character: col - 1 };
 }
 
 // Where a span of the program checked from `path` lies, in whichever of its files holds it; std
 // has no file an editor can open.
-function located(path: string, text: string, sources: Ref<Source[]>, start: usize, end: usize): Location | undefined {
+function located(lines: Mut<Lines>, path: string, text: string, sources: Ref<Source[]>, start: usize, end: usize): Location | undefined {
   if (start >= STD_BASE) return undefined;
   const at = sourceOf(text, path, start, sources);
-  const range = { start: position(at.src, at.offset), end: position(at.src, at.offset + (end - start)) };
+  const range = { start: position(lines, at.file, at.src, at.offset), end: position(lines, at.file, at.src, at.offset + (end - start)) };
   return { uri: pathToFileURL(resolve(dirname(path), at.file)).href, range };
 }
 
@@ -97,33 +98,35 @@ export function diagnose(session: Session, path: string, text: string, open: Map
   try {
     let made = queries.checked(session, looked, kept);
     const uri = pathToFileURL(path).href;
+    let lines = new Lines();
     let warnings: Diagnostic[] = [];
     for (const w of made.checked.warnings) {
-      const at = located(path, text, made.loaded.sources, w.start, w.end);
+      const at = located(lines, path, text, made.loaded.sources, w.start, w.end);
       if (at !== undefined && at.uri === uri) warnings.push({ range: at.range, severity: 2, code: w.code, source: "fish", message: shown(w.message, w.names) });
     }
     return { diagnostics: warnings, kept: made };
   } catch (e) {
     if (!(e instanceof CompileError)) throw e;
+    let lines = new Lines();
     let diagnostics: Diagnostic[] = [];
-    for (const x of errorsOf(e)) diagnostics.push(diagnostic(x, path, text));
+    for (const x of errorsOf(e)) diagnostics.push(diagnostic(lines, x, path, text));
     return { diagnostics };
   }
 }
 
 // An error as a diagnostic of the document at `path`; one in another file is shown at its start,
 // naming where it is.
-function diagnostic(e: Ref<CompileError>, path: string, text: string): Diagnostic {
+function diagnostic(lines: Mut<Lines>, e: Ref<CompileError>, path: string, text: string): Diagnostic {
   const uri = pathToFileURL(path).href;
-  const at = located(path, text, e.sources, e.start, e.end);
+  const at = located(lines, path, text, e.sources, e.start, e.end);
   let related: Related[] = [];
   if (e.note !== undefined) {
-    const there = located(path, text, e.sources, e.note.start, e.note.end);
+    const there = located(lines, path, text, e.sources, e.note.start, e.note.end);
     if (there !== undefined) related.push({ location: there, message: shown(e.note.message, e.names) });
   }
   if (at !== undefined && at.uri === uri) return withRelated({ range: at.range, severity: 1, code: e.code, source: "fish", message: shown(e.message, e.names) }, related);
   const elsewhere = sourceOf(text, path, e.start, e.sources);
-  const { line, col } = locate(elsewhere.src, Math.min(elsewhere.offset, elsewhere.src.length));
+  const { line, col } = lines.locate(elsewhere.file, elsewhere.src, Math.min(elsewhere.offset, elsewhere.src.length));
   if (at !== undefined) related.unshift({ location: at, message: shown(e.message, e.names) });
   return withRelated({ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, severity: 1, code: e.code, source: "fish", message: `${elsewhere.file}:${line}:${col}: ${shown(e.message, e.names)}` }, related);
 }
@@ -149,12 +152,13 @@ function named(checked: Ref<Checked>, t: Type): string {
 // mapped through `sources`, so a body a kept check read again is hinted where it is written now.
 export function hints(checked: Ref<Checked>, sources: Ref<Source[]>, text: string, range: Ref<Range>): Hint[] {
   let found = new Map<usize, Hint>();
+  let lines = new Lines();
   for (const instance of compiledOf(checked)) {
     for (const [at, raised] of instance.raises.entries()) {
       const end = here(sources, at.end);
       // Past the document's text is another file's.
       if (at.kind === "throw" || end > text.length || found.has(end)) continue;
-      const place = position(text, end);
+      const place = position(lines, "", text, end);
       if (!before(range.start, place) || !before(place, range.end)) continue;
       let hint: Hint = { position: place, label: `throws ${named(checked, raised.from)}`, paddingLeft: true };
       if (raised.wrapper !== undefined) hint.tooltip = `becomes '${named(checked, raised.to)}' through 'From'`;
@@ -177,11 +181,12 @@ export function hover(checked: Ref<Checked>, index: Ref<Index>, path: string, te
   const t = named(checked, typed!.type);
   let value = "```fsh\n" + (typed!.name === undefined ? t : `${typed!.name!}: ${t}`) + "\n```";
   const decl = index.declAt(offset);
+  let lines = new Lines();
   if (decl !== undefined) {
-    const at = located(path, text, index.files, decl!.start, decl!.end);
+    const at = located(lines, path, text, index.files, decl!.start, decl!.end);
     if (at !== undefined) value += `\n\nDeclared in \`${relative(dirname(path), fileURLToPath(at!.uri))}:${at!.range.start.line + 1}\``;
   }
-  const range = { start: position(text, typed!.start), end: position(text, typed!.end) };
+  const range = { start: position(lines, path, text, typed!.start), end: position(lines, path, text, typed!.end) };
   return JSON.stringify({ contents: { kind: "markdown", value }, range });
 }
 
@@ -192,9 +197,10 @@ export function references(index: Ref<Index>, path: string, text: string, offset
   if (decl === undefined) return [];
   let places: Declared[] = index.usesOf(decl!);
   if (withDecl) places.unshift(decl!);
+  let lines = new Lines();
   let out: Location[] = [];
   for (const p of places) {
-    const at = located(path, text, index.files, p.start, p.end);
+    const at = located(lines, path, text, index.files, p.start, p.end);
     if (at !== undefined) out.push(at!);
   }
   return out;
@@ -307,13 +313,15 @@ export function formatting(text: string): string {
     return "null";
   }
   if (formatted === text) return "[]";
-  return JSON.stringify([{ range: { start: { line: 0, character: 0 }, end: position(text, text.length) }, newText: formatted }]);
+  let lines = new Lines();
+  return JSON.stringify([{ range: { start: { line: 0, character: 0 }, end: position(lines, "", text, text.length) }, newText: formatted }]);
 }
 
 // A "Run" lens above `main` and a "Run test" lens above each test, whose commands the editor runs
 // as `fishc run` and `fishc test <name>`; a document that doesn't parse has none.
 export function lenses(path: string, text: string): string {
   let out: { range: Range; command: { title: string; command: string; arguments: string[] } }[] = [];
+  let lines = new Lines();
   let ids: Ids = { last: 0 };
   let program: Stmt[] = [];
   try {
@@ -324,14 +332,14 @@ export function lenses(path: string, text: string): string {
   for (const s of program) {
     const declared: Ref<Stmt> = s.kind === "export" ? s.body : s;
     if (declared.kind === "function" && declared.name === "main" && declared.body !== undefined) {
-      const range = { start: position(text, s.start), end: position(text, s.start) };
+      const range = { start: position(lines, path, text, s.start), end: position(lines, path, text, s.start) };
       out.push({ range, command: { title: "Run", command: "fsh.run", arguments: [path] } });
       continue;
     }
     try {
       const test = testOf(s);
       if (test !== undefined) {
-        const range = { start: position(text, s.start), end: position(text, s.start) };
+        const range = { start: position(lines, path, text, s.start), end: position(lines, path, text, s.start) };
         out.push({ range, command: { title: "Run test", command: "fsh.runTest", arguments: [path, test!.name] } });
       }
     } catch (e) {
@@ -519,7 +527,8 @@ class Server {
     const offset = offsetOf(held.text, at!);
     if (method === "textDocument/definition") {
       const decl = index.declAt(offset);
-      const there = decl === undefined ? undefined : located(path, held.text, index.files, decl!.start, decl!.end);
+      let lines = new Lines();
+      const there = decl === undefined ? undefined : located(lines, path, held.text, index.files, decl!.start, decl!.end);
       return there === undefined ? "null" : JSON.stringify(there!);
     }
     return JSON.stringify(references(index, path, held.text, offset, params.context?.includeDeclaration ?? true));

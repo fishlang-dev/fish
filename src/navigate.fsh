@@ -242,16 +242,15 @@ function named(modules: Ref<Module[]>, sources: Ref<Source[]>, first: usize, las
     let src = m.src;
     for (const f of sources) if (f.base === m.base) src = f.src;
     if (start < m.base || start > m.base + src.length) continue;
-    const text = src.slice((start - m.base) as i64, (Math.min(end, m.base + src.length) - m.base) as i64);
-    let from: i64 = 0;
-    while (true) {
-      const at = text.indexOf(name, from);
-      if (at < 0) break;
-      const before = at === 0 ? "" : text.charAt(at - 1);
-      const after = text.charAt(at + (name.length as i64));
+    // Searched in place, and never past the span: a call's target spans the callee's whole body.
+    const lo = (start - m.base) as i64;
+    const hi = (Math.min(end, m.base + src.length) - m.base) as i64;
+    for (let at = lo; at + (name.length as i64) <= hi; at++) {
+      if (!src.startsWith(name, at)) continue;
+      const before = at === lo ? "" : src.charAt(at - 1);
+      const after = at + (name.length as i64) === hi ? "" : src.charAt(at + (name.length as i64));
       const word = quoted ? (before === '"' || before === "'") : !/[\w$#]/.test(before) && !/[\w$]/.test(after);
-      if (word) return { start: start + (at as usize), end: start + (at as usize) + name.length };
-      from = at + 1;
+      if (word) return { start: m.base + (at as usize), end: m.base + (at as usize) + name.length };
     }
     break;
   }
