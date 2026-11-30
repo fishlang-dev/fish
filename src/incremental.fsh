@@ -6,6 +6,7 @@ import { memberKey, type Replaced } from "./edits.fsh";
 import type { CompileError } from "./diag.fsh";
 import type { Emitted } from "./codegen.fsh";
 import type { InstanceId } from "./arenas.fsh";
+import type { NodeSet } from "./nodes.fsh";
 import { fuzzOf } from "./fuzz.fsh";
 import { testOf } from "./tests.fsh";
 
@@ -56,7 +57,8 @@ export function textIn(open: Ref<Map<string, string>>, f: string): string | unde
 
 // The file at `index` of the kept program read again from `text`: parsed, its tests left out,
 // linked and lowered as a build does each, ready to check in place of what it held; or why it
-// can't be. Either way the kept program holds the new file now.
+// can't be. Either way the kept program holds the new file now. A kept check is never a library's,
+// as `checkedAfresh` takes nothing, so the file is linked and lowered as a program's.
 /** @throws {CompileError} */
 export function reloaded(kept: Mut<Kept>, index: usize, text: string): { statements: Stmt[]; fallback: string | undefined } {
   let parsed = reparsedFile(kept.checked.tables.ids, kept.loaded, index, text);
@@ -100,9 +102,10 @@ export function spillFrom(was: Ref<[usize, usize, usize][] | undefined>, length:
 }
 
 // The statements of each body `wanted` names, out of a file read again: a function's by its name,
-// a member's by its class's name and its key. Gives undefined when one isn't found or takes a
-// parameter with a default, whose lowering writes statements at the parameter.
-export function takenBodies(given: Stmt[], wanted: Ref<{ owner: string | undefined; name: string; whole: boolean }[]>): Replaced[] | undefined {
+// a member's by its class's name and its key. Gives undefined when one isn't found, or when a body
+// alone starts with `prologues`' statements: a default or destructured parameter's lowering writes
+// them at the parameter, outside the body's text, so they can't be moved with it.
+export function takenBodies(given: Stmt[], wanted: Ref<{ owner: string | undefined; name: string; whole: boolean }[]>, prologues: Ref<NodeSet<Stmt>>): Replaced[] | undefined {
   let statements = given;
   let out: Replaced[] = [];
   statements.reverse();
@@ -113,8 +116,9 @@ export function takenBodies(given: Stmt[], wanted: Ref<{ owner: string | undefin
       const named = d.name;
       const w = wanted.find((w) => w.owner === undefined && w.name === named);
       if (w === undefined) continue;
-      if (d.body === undefined || d.params.some((p) => p.default !== undefined)) return undefined;
+      if (d.body === undefined) return undefined;
       if (w!.whole) out.push({ owner: undefined, name: named, statements: [], func: d });
+      else if (d.body!.length > 0 && prologues.has(d.body![0]!)) return undefined;
       else out.push({ owner: undefined, name: named, statements: d.body! });
       continue;
     }
@@ -126,7 +130,7 @@ export function takenBodies(given: Stmt[], wanted: Ref<{ owner: string | undefin
       const key = memberKey(m);
       if (!wanted.some((w) => w.owner === owner && w.name === key)) continue;
       if (m.kind !== "method" && m.kind !== "get" && m.kind !== "set") return undefined;
-      if (m.body === undefined || m.params.some((p) => p.default !== undefined)) return undefined;
+      if (m.body === undefined || (m.body!.length > 0 && prologues.has(m.body![0]!))) return undefined;
       out.push({ owner, name: key, statements: m.body! });
     }
   }
