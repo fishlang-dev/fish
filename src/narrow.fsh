@@ -216,8 +216,11 @@ function split<H extends GuardHost>(host: Mut<H>, subject: Ref<Expr>, test: Test
     if (verdicts.size > 1) for (const x of r.members) members.push(x);
     else members.push(m);
   }
-  // An instance's argument a check rules out leaves the branch unreachable, as `never`.
-  const ruledOut = held !== read && p !== undefined && p.kind === "param" && p.within !== true;
+  // An instance's argument a check rules out leaves the branch unreachable, as `never`. A wider
+  // argument, such as `string` for `x === "hi"`, may still hold the literal, so it rules nothing out.
+  let wider = false;
+  if (test.kind === "literal") for (const m of members) if (holds(host.tables().typing, m, test.value)) wider = true;
+  const ruledOut = held !== read && p !== undefined && p.kind === "param" && p.within !== true && !wider;
   const yes = kept(host.tables().typing, members, test, "no", key, ref !== undefined ? ref.mutable : undefined, ruledOut);
   const no = kept(host.tables().typing, members, test, "yes", key, ref !== undefined ? ref.mutable : undefined, ruledOut);
   return positive ? { yes, no } : { yes: no, no: yes };
@@ -281,6 +284,15 @@ function is(typing: Ref<Typing>, t: Type, value: string | bigint | boolean): boo
   if (typeof t === "string") return false;
   const r = typing.rec(t);
   return r.kind === "literal" && r.value === value;
+}
+
+// Whether a wider type, such as the `string` a type parameter stands for, has the literal among
+// its values.
+function holds(typing: Ref<Typing>, t: Type, value: string | bigint | boolean): boolean {
+  if (typeof t === "string") return typeof value === "string" ? t === "string" : typeof value === "bigint" ? isNumeric(t) : t === "boolean";
+  const r = typing.rec(t);
+  if (r.kind === "brand") return holds(typing, r.base, value);
+  return r.kind === "pattern" && typeof value === "string";
 }
 
 // A JsValue that is a string, number or boolean is read as this Fish type where that is known.
