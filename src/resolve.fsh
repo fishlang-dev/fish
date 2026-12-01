@@ -329,7 +329,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
   }
   // The key of an alias a union holds while that alias is still being made, as when a member of
   // the union is entered before the union is, and its written members don't decide whether it
-  // fits `over`. Of several, the one entered first, which is made last.
+  // fits `over`; a member that is a waiting `Extract` or `Exclude` counts by the alias it waits
+  // on. Of several, the one entered first, which is made last.
   private pendingMember(this: Mut<this>, members: Ref<Type[]>, over: Type): string | undefined {
     let keys = new Set<string>();
     for (const m of members) {
@@ -337,6 +338,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       const mr = this.host.tables.typing.rec(m);
       if (mr.kind !== "recursive" || mr.of !== "never" || this.decidedWhilePending(m, over) !== undefined) continue;
       for (const [k, t] of this.host.resolverState.recursives) if (t === m) keys.add(k);
+      for (const w of this.host.resolverState.waiting) if (w.back === m) keys.add(w.key);
     }
     for (const k of this.host.resolverState.resolving) if (keys.has(k)) return k;
     return undefined;

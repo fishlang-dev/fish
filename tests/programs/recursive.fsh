@@ -992,3 +992,25 @@ function main() {
   const a: A = { tag: "a", kids: [b] };
   console.log(a.kids[0]!.v, a.kids[0]!.again[0]!.w);
 }
+// case: recursive_exclude_over_a_union_holding_a_waiting_exclude_declared_first
+// expect: 0
+type T = A | C;
+type S = B | Exclude<T, { tag: "c" }>;
+type A = { tag: "a"; kids: Exclude<S, { tag: "b" }>[] };
+type B = { tag: "b"; v: i64 };
+type C = { tag: "c"; w: i64 };
+function main() {
+  const a: A = { tag: "a", kids: [{ tag: "a", kids: [] }] };
+  console.log(a.kids[0]!.kids.length);
+}
+// case: recursive_exclude_over_a_union_holding_a_waiting_exclude_declared_last
+// expect: 0
+type A = { tag: "a"; kids: Exclude<S, { tag: "b" }>[] };
+type B = { tag: "b"; v: i64 };
+type C = { tag: "c"; w: i64 };
+type S = B | Exclude<T, { tag: "c" }>;
+type T = A | C;
+function main() {
+  const a: A = { tag: "a", kids: [{ tag: "a", kids: [] }] };
+  console.log(a.kids[0]!.kids.length);
+}
