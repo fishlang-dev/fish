@@ -10288,6 +10288,8 @@ class Codegen implements PrintHost, ComptimeHost {
   // of, which is left empty, or else a copy holding another reference to what it owns. A
   // conversion that leaves part of a value behind copies the part it keeps.
   owned(this: Mut<this>, e: Ref<Expr>): string {
+    // A `!` the types made redundant owns what its operand would: a move, a fresh value or a copy.
+    if (redundantBang(e) && !this.cur().coercions.has(e)) return this.owned(bare(e));
     if (this.handedOn(e).id !== e.id) {
       const handedOn2 = this.handedOn(e);
       return this.owned(handedOn2);
@@ -10364,28 +10366,38 @@ class Codegen implements PrintHost, ComptimeHost {
       return e.kind === "string" ? this.convert(raw, fromType, to) : this.copyInto(raw, fromType, to);
     }
     const v = this.value(e);
-    if ((whole || rust) && this.cur().consumes.has(e.id) && this.lendable(e)) {
-      this.take(e);
+    // A move through a redundant `!` is recorded on its operand, the place it reads.
+    const at = bare(e);
+    if ((whole || rust) && this.cur().consumes.has(at.id) && this.lendable(at)) {
+      this.take(at);
       return v;
     }
-    // A move-only value moved out of the place `!` or a narrowing `as` reads, once its tag is
-    // checked, leaves the whole place empty.
-    if (rust && ((e.kind === "nonNull" && !redundantBang(e)) || (e.kind === "as" && this.narrowsUnion(e))) && this.cur().consumes.has(e.expr.id)) {
-      if (this.lendable(e.expr)) {
-        this.take(e.expr);
-        return v;
-      }
-      // A variable narrowed to part of its union is emptied at the type it is declared with.
-      const local = e.expr.kind === "ident" ? this.localAt(e.expr) : undefined;
-      if (local !== undefined) {
-        const declared = this.loc(local).type;
-        const slot = this.slot(local);
-        const line = `store ${this.llvm(declared)} zeroinitializer, ptr ${slot}`;
-        this.emit(line);
-        return v;
-      }
+    // A move-only value moved out of a variable, or out of the place `!` or a narrowing `as`
+    // reads once its tag is checked, leaves the whole place empty.
+    if (rust) {
+      if (at.kind === "nonNull" && this.emptied(at.expr)) return v;
+      if (at.kind === "as" && this.narrowsUnion(at) && this.emptied(at.expr)) return v;
+      if (this.emptied(at)) return v;
     }
     return e.kind === "string" ? v : this.copied(v, this.valueType(e));
+  }
+
+
+  // Empties a place a move-only value was moved out of, if the move is recorded on it; whether
+  // it did. A variable narrowed to part of its union is emptied at the type it is declared with.
+  emptied(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (!this.cur().consumes.has(e.id)) return false;
+    if (this.lendable(e)) {
+      this.take(e);
+      return true;
+    }
+    const local = e.kind === "ident" ? this.localAt(e) : undefined;
+    if (local === undefined) return false;
+    const declared = this.loc(local).type;
+    const slot = this.slot(local);
+    const line = `store ${this.llvm(declared)} zeroinitializer, ptr ${slot}`;
+    this.emit(line);
+    return true;
   }
 
 

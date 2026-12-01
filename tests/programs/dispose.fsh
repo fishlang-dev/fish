@@ -2985,3 +2985,88 @@ function main() {
   }
   console.log(drops.load());
 }
+// case: dispose_moved_out_of_a_redundant_bang_dev
+// expect: 15 7
+// A value with a disposer moves out through a `!` its declared type or narrowing made redundant,
+// and out of a variable narrowed to a smaller union.
+const drops = new Atomic<i64>(0);
+class Res {
+  n: i64;
+  constructor(n: i64) { this.n = n; }
+  [Symbol.dispose](this: Mut<this>): void { drops.add(1); }
+}
+function pickU(k: i64): Res | undefined {
+  if (k === 0) return undefined;
+  return new Res(k);
+}
+function mk(k: i64): Res { return new Res(k); }
+function early(k: i64): i64 {
+  let u = pickU(k);
+  if (u === undefined) return 0;
+  const r = u!;
+  return r.n;
+}
+function main() {
+  let total = 0;
+  {
+    const a: Res = new Res(1);
+    const r = a!;
+    total += r.n;
+    const b = pickU(2);
+    if (typeof b !== "undefined") { const s = b!; total += s.n; }
+    const c: Res | string | undefined = new Res(3);
+    if (c !== undefined) { const t = c!; total += typeof t === "string" ? 0 : 1; }
+    total += early(4);
+    const m = mk(5)!;
+    total += m.n;
+    const d: Res | string | undefined = new Res(6);
+    if (d !== undefined) { const w = d; total += typeof w === "string" ? 0 : 1; }
+    const f: Res = new Res(7);
+    const x: Res | string = f!;
+    total += typeof x === "string" ? 0 : 1;
+  }
+  console.log(total, drops.load());
+}
+// case: dispose_moved_out_of_a_redundant_bang_release
+// mode: release
+// expect: 15 7
+// A value with a disposer moves out through a `!` its declared type or narrowing made redundant,
+// and out of a variable narrowed to a smaller union.
+const drops = new Atomic<i64>(0);
+class Res {
+  n: i64;
+  constructor(n: i64) { this.n = n; }
+  [Symbol.dispose](this: Mut<this>): void { drops.add(1); }
+}
+function pickU(k: i64): Res | undefined {
+  if (k === 0) return undefined;
+  return new Res(k);
+}
+function mk(k: i64): Res { return new Res(k); }
+function early(k: i64): i64 {
+  let u = pickU(k);
+  if (u === undefined) return 0;
+  const r = u!;
+  return r.n;
+}
+function main() {
+  let total = 0;
+  {
+    const a: Res = new Res(1);
+    const r = a!;
+    total += r.n;
+    const b = pickU(2);
+    if (typeof b !== "undefined") { const s = b!; total += s.n; }
+    const c: Res | string | undefined = new Res(3);
+    if (c !== undefined) { const t = c!; total += typeof t === "string" ? 0 : 1; }
+    total += early(4);
+    const m = mk(5)!;
+    total += m.n;
+    const d: Res | string | undefined = new Res(6);
+    if (d !== undefined) { const w = d; total += typeof w === "string" ? 0 : 1; }
+    const f: Res = new Res(7);
+    const x: Res | string = f!;
+    total += typeof x === "string" ? 0 : 1;
+  }
+  console.log(total, drops.load());
+}
