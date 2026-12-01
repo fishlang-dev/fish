@@ -710,13 +710,14 @@ function main() {
 // error: can't return a reference to a temporary or a copy
 
 // case: lifetime_unwrapped_places_still_lent
-// A plain field or element is lent where it lives, and a copy unwrapped is read in place.
+// A plain field or element is lent where it lives, and a copy unwrapped may be lent to a call.
 type L = { v: i64 };
 type H = { r: Ref<L> };
 type P = { x: L };
 function field(p: Ref<P>): H { return { r: p.x }; }
 function elem(xs: Ref<L[]>, k: usize): H { return { r: xs[k]! }; }
-function read(o: Ref<{ x?: L }>): i64 { const r: Ref<L> = o.x!; return r.v; }
+function get(r: Ref<L>): i64 { return r.v; }
+function read(o: Ref<{ x?: L }>): i64 { return get(o.x!) + get(o.x as L); }
 function bump(m: Mut<L>): void { m.v += 1; }
 function main() {
   const p: P = { x: { v: 1 } };
@@ -728,5 +729,109 @@ function main() {
   bump(zs[0]!);
   console.log(o.x!.v, zs[0]!.v);
 }
-// expect: 1 3 5
+// expect: 1 3 10
 // expect: 7 9
+
+// case: lifetime_cast_optional_field_in_object
+// 'as' out of an Option takes the same copy '!' does.
+type L = { v: i64 };
+type H = { r: Ref<L> };
+type O = { x?: L };
+function f(o: Ref<O>): H { return { r: o.x as L }; }
+function main() {
+  const o: O = { x: { v: 7 } };
+  console.log(f(o).r.v);
+}
+// error: can't return a reference to a temporary or a copy
+
+// case: lifetime_cast_optional_field_returned
+// Returned as a reference itself, or a field read through the copy.
+type L = { v: i64 };
+type M = { l: L };
+type O = { x?: M };
+function f(o: Ref<O>): Ref<L> { return (o.x as M).l; }
+function main() {
+  const o: O = { x: { l: { v: 7 } } };
+  console.log(f(o).v);
+}
+// error: can't return a reference to a temporary or a copy
+
+// case: lifetime_unwrapped_copy_kept_past_loop
+// Each pass unwraps into the same copy, so a reference to it can't be kept.
+type L = { v: i64 };
+type O = { x?: L };
+function main() {
+  const os: O[] = [{ x: { v: 1 } }, { x: { v: 2 } }, { x: { v: 3 } }];
+  let rs: Ref<L>[] = [];
+  for (const o of os) rs.push(o.x!);
+  for (const r of rs) console.log(r.v);
+}
+// error: 'rs' would keep a reference to the copy this unwraps out of an Option
+
+// case: lifetime_unwrapped_element_kept_past_loop
+type L = { v: i64 };
+function main() {
+  const xs: (L | undefined)[] = [{ v: 1 }, { v: 2 }, { v: 3 }];
+  let rs: Ref<L>[] = [];
+  for (let k: usize = 0; k < 3; k++) rs.push(xs[k]!);
+  for (const r of rs) console.log(r.v);
+}
+// error: 'rs' would keep a reference to the copy this unwraps out of an Option
+
+// case: lifetime_unwrapped_copy_kept_in_loop_body
+// A reference to the copy may be kept while that pass lasts, and in a body that runs it once.
+type L = { s: string };
+type O = { x?: L };
+function main() {
+  const o: O = { x: { s: "a" + 1 } };
+  const r: Ref<L> = o.x as L;
+  const os: O[] = [{ x: { s: "b" + 2 } }, { x: { s: "c" + 3 } }];
+  for (const p of os) {
+    const q: Ref<L> = p.x!;
+    console.log(r.s, q.s);
+  }
+}
+// expect: a1 b2
+// expect: a1 c3
+
+// case: lifetime_unwrapped_copy_kept_through_local
+// Kept through a variable of the pass, it is still kept past it.
+type L = { v: i64 };
+type O = { x?: L };
+function main() {
+  const os: O[] = [{ x: { v: 1 } }, { x: { v: 2 } }];
+  let rs: Ref<L>[] = [];
+  for (const o of os) {
+    const r: Ref<L> = o.x as L;
+    rs.push(r);
+  }
+  for (const r of rs) console.log(r.v);
+}
+// error: 'rs' would keep a reference to the copy this unwraps out of an Option
+
+// case: lifetime_narrowed_field_kept_past_loop
+// A field a check narrowed is read where it lives, so it may be kept.
+type L = { v: i64 };
+type O = { x?: L };
+function main() {
+  const os: O[] = [{ x: { v: 1 } }, { x: { v: 2 } }, { x: { v: 3 } }];
+  let rs: Ref<L>[] = [];
+  for (const o of os) if (o.x !== undefined) rs.push(o.x);
+  for (const r of rs) console.log(r.v);
+}
+// expect: 1
+// expect: 2
+// expect: 3
+
+// case: lifetime_unwrapped_copy_looped_over_per_pass
+// A loop over a copy lets go of it when it ends, before an enclosing loop makes it again.
+type Item = { params: usize[] };
+function main() {
+  const items: (Item | undefined)[] = [{ params: [1, 2] }, { params: [3] }];
+  let t: usize = 0;
+  for (const n of [0 as usize, 1 as usize]) {
+    for (const p of items[n]!.params.values()) t += p;
+  }
+  console.log(t);
+}
+// expect: 6
