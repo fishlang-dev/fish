@@ -10288,8 +10288,17 @@ class Codegen implements PrintHost, ComptimeHost {
   // of, which is left empty, or else a copy holding another reference to what it owns. A
   // conversion that leaves part of a value behind copies the part it keeps.
   owned(this: Mut<this>, e: Ref<Expr>): string {
-    // A `!` the types made redundant owns what its operand would: a move, a fresh value or a copy.
-    if (redundantBang(e) && !this.cur().coercions.has(e)) return this.owned(bare(e));
+    // A `!` the types made redundant owns what its operand would: a move, a fresh value or a copy,
+    // then a move-only one converted as the `!` is when the conversion keeps all of it.
+    if (redundantBang(e)) {
+      const to = this.cur().coercions.get(e);
+      if (to === undefined) return this.owned(bare(e));
+      const type = this.cur().types.get(e)!;
+      if (this.moveOnly(type) && !this.isRef(to) && !this.isDyn(to) && !this.tables.boxedMembers.has(e) && !this.boxes(type, to) && this.keepsAll(type, to)) {
+        const inner = this.owned(bare(e));
+        return this.convert(inner, type, to);
+      }
+    }
     if (this.handedOn(e).id !== e.id) {
       const handedOn2 = this.handedOn(e);
       return this.owned(handedOn2);
@@ -10389,6 +10398,14 @@ class Codegen implements PrintHost, ComptimeHost {
     if (!this.cur().consumes.has(e.id)) return false;
     if (this.lendable(e)) {
       this.take(e);
+      return true;
+    }
+    // So is a field narrowed to part of its union, in a place the field's own type is stored in.
+    if (e.kind === "member" && this.cur().narrowedFields?.has(e) === true && this.lendable(e.object)) {
+      const field = this.stored(e);
+      const at = this.address(e);
+      const line = `store ${this.llvm(field)} zeroinitializer, ptr ${at}`;
+      this.emit(line);
       return true;
     }
     const local = e.kind === "ident" ? this.localAt(e) : undefined;

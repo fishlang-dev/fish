@@ -2986,9 +2986,9 @@ function main() {
   console.log(drops.load());
 }
 // case: dispose_moved_out_of_a_redundant_bang_dev
-// expect: 15 7
+// expect: 40 12
 // A value with a disposer moves out through a `!` its declared type or narrowing made redundant,
-// and out of a variable narrowed to a smaller union.
+// and out of a variable or a field narrowed to a smaller union.
 const drops = new Atomic<i64>(0);
 class Res {
   n: i64;
@@ -3000,6 +3000,7 @@ function pickU(k: i64): Res | undefined {
   return new Res(k);
 }
 function mk(k: i64): Res { return new Res(k); }
+type Holder = { f: Res | string | undefined };
 function early(k: i64): i64 {
   let u = pickU(k);
   if (u === undefined) return 0;
@@ -3024,14 +3025,24 @@ function main() {
     const f: Res = new Res(7);
     const x: Res | string = f!;
     total += typeof x === "string" ? 0 : 1;
+    const y: Res | string = mk(8)!;
+    total += typeof y === "string" ? 0 : 1;
+    let o: Holder = { f: new Res(9) };
+    if (o.f !== undefined) { const g = o.f; total += typeof g === "string" ? 0 : 1; }
+    o.f = new Res(10);
+    if (typeof o.f !== "string") { const h = o.f!; total += h.n; }
+    let q: Holder = { f: new Res(11) };
+    if (q.f !== undefined) { const j = q.f!; total += typeof j === "string" ? 0 : 1; }
+    let z: Holder = { f: new Res(12) };
+    if (z.f !== undefined) { const l = z.f as Res; total += l.n; }
   }
   console.log(total, drops.load());
 }
 // case: dispose_moved_out_of_a_redundant_bang_release
 // mode: release
-// expect: 15 7
+// expect: 40 12
 // A value with a disposer moves out through a `!` its declared type or narrowing made redundant,
-// and out of a variable narrowed to a smaller union.
+// and out of a variable or a field narrowed to a smaller union.
 const drops = new Atomic<i64>(0);
 class Res {
   n: i64;
@@ -3043,6 +3054,7 @@ function pickU(k: i64): Res | undefined {
   return new Res(k);
 }
 function mk(k: i64): Res { return new Res(k); }
+type Holder = { f: Res | string | undefined };
 function early(k: i64): i64 {
   let u = pickU(k);
   if (u === undefined) return 0;
@@ -3067,6 +3079,16 @@ function main() {
     const f: Res = new Res(7);
     const x: Res | string = f!;
     total += typeof x === "string" ? 0 : 1;
+    const y: Res | string = mk(8)!;
+    total += typeof y === "string" ? 0 : 1;
+    let o: Holder = { f: new Res(9) };
+    if (o.f !== undefined) { const g = o.f; total += typeof g === "string" ? 0 : 1; }
+    o.f = new Res(10);
+    if (typeof o.f !== "string") { const h = o.f!; total += h.n; }
+    let q: Holder = { f: new Res(11) };
+    if (q.f !== undefined) { const j = q.f!; total += typeof j === "string" ? 0 : 1; }
+    let z: Holder = { f: new Res(12) };
+    if (z.f !== undefined) { const l = z.f as Res; total += l.n; }
   }
   console.log(total, drops.load());
 }
