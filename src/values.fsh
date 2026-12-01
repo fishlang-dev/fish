@@ -7871,6 +7871,8 @@ export class Expressions<C extends Context> implements Union<C> {
       // A getter's result is a temporary.
       case "member":
         return this.ctx.held().calls.has(e) ? undefined : this.copied(e.object, through);
+      case "index":
+        return this.element(e) ? this.copied(e.object, through) : undefined;
       case "nonNull":
         return this.copied(e.expr, redundantBang(e) ? through : "!");
       case "as": {
@@ -10277,6 +10279,7 @@ export class Expressions<C extends Context> implements Union<C> {
     return now !== undefined ? this.rootedNow(now) : this.rootedNow(given);
   }
   private rootedNow(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (e.kind === "nonNull" && redundantBang(e)) return this.rooted(e.expr);
     if (e.kind === "member" && !this.ctx.held().calls.has(e)) return this.rootedNow(e.object);
     if (e.kind === "index" && this.element(e)) return this.rootedNow(e.object);
     return e.kind === "this" || (e.kind === "ident" && this.ctx.lookup(e.name, undefined) !== undefined);
@@ -10290,7 +10293,9 @@ export class Expressions<C extends Context> implements Union<C> {
   // Whether lending a place to `to` points to where it lives, rather than to a copy: it holds
   // exactly that type, and isn't a variable or field narrowed to part of a union.
   /** @throws {CompileError} */
-  private inPlace(this: Mut<this>, e: Ref<Expr>, to: RefType): boolean {
+  private inPlace(this: Mut<this>, given: Ref<Expr>, to: RefType): boolean {
+    // A `!` on a field a check narrowed is that field, read as narrowed.
+    const e = bareOf(given);
     const type = this.ctx.held().types.get(e)!;
     const local = e.kind === "ident" ? this.localOfId(e.id) : undefined;
     const ref = this.recOf(type);

@@ -1070,7 +1070,8 @@ class Codegen implements PrintHost, ComptimeHost {
           const more: usize[] = (s as { await?: boolean }).await === true ? [i + 2] : [];
           for (const j of [i, i + 1, ...more]) field(this, `%loop${j}`, j);
         }
-        for (const i of this.inst(instance).frame!.awaits.values()) field(this, `%await${i}`, i);
+        const awaits2 = this.inst(instance).frame!.awaits;
+        for (const i of awaits2.values()) field(this, `%await${i}`, i);
         this.startBlock(this.resuming!.start);
         // The first `next`'s value has no `yield` to go to.
         this.dropSent();

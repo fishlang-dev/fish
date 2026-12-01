@@ -10,7 +10,7 @@ import { bindings } from "./match.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { indexText, MAP_CHANGES, restSuffix } from "./values.fsh";
 import { holdsNode } from "./check.fsh";
-import { EMBEDDED, redundantBang, type ObjectType, type RefType, type Type, type Typing, type UnionType } from "./typing.fsh";
+import { bare, EMBEDDED, redundantBang, type ObjectType, type RefType, type Type, type Typing, type UnionType } from "./typing.fsh";
 import { nextId } from "./nodes.fsh";
 import type { Id } from "./ids.fsh";
 
@@ -2445,15 +2445,18 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // nothing is concrete, each instance decides.
   throughUnion(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
     if (this.unionOnPath(cx, e)) return true;
-    const stored = this.storedType(cx, e);
+    // A `!` on a field a check narrowed is that field, read as narrowed.
+    const stored = this.storedType(cx, bare(e));
     if (stored === undefined) return false;
     const storedAs = cx.tables.typing.lower(stored);
     const readAs = cx.tables.typing.lower(cx.instance.types.get(e)!);
     return !this.sameOpened(cx, storedAs, readAs);
   }
 
-  // Whether an object a field path reads through is a union.
+  // Whether an object a field path reads through is a union, or an Option `!` takes a copy of
+  // what it holds out of.
   unionOnPath(cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
+    if (e.kind === "nonNull") return (!redundantBang(e) && !this.isRef(cx, cx.instance.types.get(e) ?? "void")) || this.unionOnPath(cx, e.expr);
     if (e.kind !== "member") return false;
     const holder = cx.instance.types.get(e.object);
     if (holder !== undefined && this.record(cx, this.deref(cx, holder))?.kind === "union") return true;

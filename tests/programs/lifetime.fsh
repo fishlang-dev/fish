@@ -657,3 +657,76 @@ function main() {
   }
 }
 // expect: 3
+
+// case: lifetime_unwrapped_optional_field_in_object
+// '!' on an optional field takes a copy of what it holds, so a reference to it can't be returned.
+type L = { v: i64 };
+type H = { r: Ref<L> };
+type O = { x?: L };
+function f(o: Ref<O>): H { return { r: o.x! }; }
+function main() {
+  const o: O = { x: { v: 7 } };
+  console.log(f(o).r.v);
+}
+// error: can't return a reference to a temporary or a copy
+
+// case: lifetime_unwrapped_optional_element_in_object
+// Nor can one to an element of an array of Options.
+type L = { v: i64 };
+type H = { r: Ref<L> };
+function f(xs: Ref<(L | undefined)[]>, k: usize): H { return { r: xs[k]! }; }
+function main() {
+  const xs: (L | undefined)[] = [{ v: 7 }];
+  console.log(f(xs, 0).r.v);
+}
+// error: can't return a reference to a temporary or a copy
+
+// case: lifetime_unwrapped_optional_field_returned
+// Returned as a reference itself, or a field read through the copy.
+type L = { v: i64 };
+type M = { l: L };
+type O = { x?: M };
+function f(o: Ref<O>): Ref<L> { return o.x!.l; }
+function main() {
+  const o: O = { x: { l: { v: 7 } } };
+  console.log(f(o).v);
+}
+// error: can't return a reference to a temporary or a copy
+
+// case: lifetime_narrowed_recursive_optional_field
+// A recursive optional field narrowed by a check is read as a copy too.
+type T = { kind: "leaf"; v: i64 } | { kind: "opt"; x?: T };
+type H = { r: Ref<T> };
+function f(t: Ref<T>, d: Ref<T>): H {
+  if (t.kind === "opt" && t.x !== undefined) return { r: t.x! };
+  return { r: d };
+}
+function main() {
+  const t: T = { kind: "opt", x: { kind: "leaf", v: 4 } };
+  const d: T = { kind: "leaf", v: 0 };
+  const h = f(t, d);
+  if (h.r.kind === "leaf") console.log(h.r.v);
+}
+// error: can't return a reference to a temporary or a copy
+
+// case: lifetime_unwrapped_places_still_lent
+// A plain field or element is lent where it lives, and a copy unwrapped is read in place.
+type L = { v: i64 };
+type H = { r: Ref<L> };
+type P = { x: L };
+function field(p: Ref<P>): H { return { r: p.x }; }
+function elem(xs: Ref<L[]>, k: usize): H { return { r: xs[k]! }; }
+function read(o: Ref<{ x?: L }>): i64 { const r: Ref<L> = o.x!; return r.v; }
+function bump(m: Mut<L>): void { m.v += 1; }
+function main() {
+  const p: P = { x: { v: 1 } };
+  const xs: L[] = [{ v: 2 }, { v: 3 }];
+  console.log(field(p).r.v, elem(xs, 1).r.v, read({ x: { v: 5 } }));
+  let o: { x?: L } = { x: { v: 6 } };
+  if (o.x !== undefined) bump(o.x!);
+  let zs: L[] = [{ v: 8 }];
+  bump(zs[0]!);
+  console.log(o.x!.v, zs[0]!.v);
+}
+// expect: 1 3 5
+// expect: 7 9
