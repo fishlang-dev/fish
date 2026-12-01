@@ -10374,9 +10374,13 @@ class Codegen implements PrintHost, ComptimeHost {
       }
       return e.kind === "string" ? this.convert(raw, fromType, to) : this.copyInto(raw, fromType, to);
     }
+    const at = bare(e);
+    if (whole && rust) {
+      const taken = this.takenFromTemporary(e, at);
+      if (taken !== undefined) return taken;
+    }
     const v = this.value(e);
     // A move through a redundant `!` is recorded on its operand, the place it reads.
-    const at = bare(e);
     if ((whole || rust) && this.cur().consumes.has(at.id) && this.lendable(at)) {
       this.take(at);
       return v;
@@ -10389,6 +10393,44 @@ class Codegen implements PrintHost, ComptimeHost {
       if (this.emptied(at)) return v;
     }
     return e.kind === "string" ? v : this.copied(v, this.valueType(e));
+  }
+
+
+  // `e`'s value when it moves a move-only field, directly or through `!` or a narrowing `as`, out
+  // of a temporary, which the move check leaves alone as no place: the temporary is made pending
+  // with that field left empty, so the rest of it drops once at the statement's end. Undefined
+  // when `at` reads no such field.
+  takenFromTemporary<A extends Lifetime>(this: Mut<this>, e: Ref<Expr>, at: Ref<Expr, A>): string | undefined {
+    const place = at.kind === "nonNull" || (at.kind === "as" && this.narrowsUnion(at)) ? bare(consumeChild(at)) : at;
+    if (place.kind !== "member") return undefined;
+    let path: usize[] = [];
+    let field: Type | undefined = undefined;
+    let root: Ref<Expr, A> = place;
+    while (root.kind === "member") {
+      const link = root;
+      if (link.kind !== "member") break;
+      if (this.cur().calls.has(link) || this.cur().copiesOut.has(link) || this.tables.computed.has(link) || this.tables.jsMembers.has(link) || this.tables.jsStatics.has(link)) return undefined;
+      const object = this.cur().types.get(link.object);
+      if (object === undefined || this.cur().coercions.has(link.object)) return undefined;
+      const kind = this.kindOf(object);
+      if (kind !== "object" && kind !== "class") return undefined;
+      const shape = object as ObjectType | ClassType;
+      path = [...this.tables.typing.fieldPath(shape, link.name), ...path];
+      if (field === undefined) field = this.tables.typing.lower(this.tables.typing.field(shape, link.name)!.type);
+      root = partOf(root);
+    }
+    if (field === undefined || !this.fresh(root) || this.known.has(root)) return undefined;
+    const type = this.cur().types.get(root)!;
+    const raw = this.evaluate(root);
+    this.pending.push({ v: raw, type });
+    this.known.set(exprKey(root), raw);
+    const v = this.value(e);
+    this.known.delete(root);
+    const left = this.temp();
+    this.emit(`${left} = insertvalue ${this.llvm(type)} ${raw}, ${this.llvm(field)} zeroinitializer, ${path.join(", ")}`);
+    const held = this.pending.findIndex((p) => p.v === raw && p.type === type);
+    if (held >= 0) this.pending[held as usize]!.v = left;
+    return v;
   }
 
 

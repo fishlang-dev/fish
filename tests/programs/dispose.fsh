@@ -3092,3 +3092,156 @@ function main() {
   }
   console.log(total, drops.load());
 }
+// case: dispose_moved_out_of_a_temporary_dev
+// expect: 2
+// expect: 3
+// expect: 3 5
+// expect: 4 6
+// expect: 105 9
+// expect: 7 11
+// expect: 215 18
+// expect: 119 23
+// expect: 111 112 25
+// Move-only fields move out of a temporary, directly, through '!' or a narrowing 'as', and nested,
+// in sync, async and generator bodies; the rest of the temporary drops once.
+const drops = new Atomic<i64>(0);
+class Res {
+  n: i64;
+  constructor(n: i64) { this.n = n; }
+  [Symbol.dispose](this: Mut<this>): void { drops.add(1); }
+}
+type O = { f: Res | string | undefined; g: Res };
+type Q = { f: Res | undefined };
+type P = { p: O; h: Res };
+class C {
+  a: Res;
+  b: Res;
+  constructor(k: i64) { this.a = new Res(k); this.b = new Res(k + 1); }
+}
+function mkO(k: i64): O { return { f: new Res(k), g: new Res(k + 100) }; }
+function mkQ(k: i64): Q { return { f: new Res(k) }; }
+function mkP(k: i64): P { return { p: mkO(k), h: new Res(k + 200) }; }
+async function mkA(k: i64): Promise<O> { return mkO(k); }
+async function run(): Promise<i64> {
+  const k = await mkA(7);
+  const r = mkQ(k.g.n).f!;
+  const s = mkP(8).p.g;
+  return r.n + s.n;
+}
+function pass(r: Res): i64 { return r.n; }
+function give(): Res { return mkO(12).g; }
+function* gen(): Generator<i64> {
+  const r = mkO(9).f as Res;
+  yield r.n;
+  const s = mkP(10).p.g;
+  yield s.n;
+}
+async function main() {
+  {
+    const _r = mkO(1).f;
+  }
+  console.log(drops.load());
+  {
+    const _r = mkO(2).f!;
+    console.log(drops.load());
+  }
+  {
+    const r = mkO(3).f as Res;
+    console.log(r.n, drops.load());
+  }
+  {
+    const r = mkQ(4).f!;
+    console.log(r.n, drops.load());
+  }
+  {
+    const r = mkP(5).p.g;
+    console.log(r.n, drops.load());
+  }
+  {
+    const r = new C(6).b;
+    console.log(r.n, drops.load());
+  }
+  const s = await run();
+  console.log(s, drops.load());
+  let sum = 0;
+  for (const x of gen()) sum += x;
+  console.log(sum, drops.load());
+  console.log(pass(mkO(11).g), give().n, drops.load());
+}
+// case: dispose_moved_out_of_a_temporary_release
+// mode: release
+// expect: 2
+// expect: 3
+// expect: 3 5
+// expect: 4 6
+// expect: 105 9
+// expect: 7 11
+// expect: 215 18
+// expect: 119 23
+// expect: 111 112 25
+// Move-only fields move out of a temporary, directly, through '!' or a narrowing 'as', and nested,
+// in sync, async and generator bodies; the rest of the temporary drops once.
+const drops = new Atomic<i64>(0);
+class Res {
+  n: i64;
+  constructor(n: i64) { this.n = n; }
+  [Symbol.dispose](this: Mut<this>): void { drops.add(1); }
+}
+type O = { f: Res | string | undefined; g: Res };
+type Q = { f: Res | undefined };
+type P = { p: O; h: Res };
+class C {
+  a: Res;
+  b: Res;
+  constructor(k: i64) { this.a = new Res(k); this.b = new Res(k + 1); }
+}
+function mkO(k: i64): O { return { f: new Res(k), g: new Res(k + 100) }; }
+function mkQ(k: i64): Q { return { f: new Res(k) }; }
+function mkP(k: i64): P { return { p: mkO(k), h: new Res(k + 200) }; }
+async function mkA(k: i64): Promise<O> { return mkO(k); }
+async function run(): Promise<i64> {
+  const k = await mkA(7);
+  const r = mkQ(k.g.n).f!;
+  const s = mkP(8).p.g;
+  return r.n + s.n;
+}
+function pass(r: Res): i64 { return r.n; }
+function give(): Res { return mkO(12).g; }
+function* gen(): Generator<i64> {
+  const r = mkO(9).f as Res;
+  yield r.n;
+  const s = mkP(10).p.g;
+  yield s.n;
+}
+async function main() {
+  {
+    const _r = mkO(1).f;
+  }
+  console.log(drops.load());
+  {
+    const _r = mkO(2).f!;
+    console.log(drops.load());
+  }
+  {
+    const r = mkO(3).f as Res;
+    console.log(r.n, drops.load());
+  }
+  {
+    const r = mkQ(4).f!;
+    console.log(r.n, drops.load());
+  }
+  {
+    const r = mkP(5).p.g;
+    console.log(r.n, drops.load());
+  }
+  {
+    const r = new C(6).b;
+    console.log(r.n, drops.load());
+  }
+  const s = await run();
+  console.log(s, drops.load());
+  let sum = 0;
+  for (const x of gen()) sum += x;
+  console.log(sum, drops.load());
+  console.log(pass(mkO(11).g), give().n, drops.load());
+}
