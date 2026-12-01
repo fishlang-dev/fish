@@ -730,18 +730,28 @@ export class Typing {
     const r = this.rec(t);
     if (r.kind === "generator") this.arena[(t as usize) - FIRST_ID] = { ...r, frame };
     else if (r.kind === "future") this.arena[(t as usize) - FIRST_ID] = { ...r, frame };
+    this.recordsChanged();
   }
 
   // Marks a class as standing for a Rust type.
   setRust(this: Mut<this>, t: ClassType, rust: RustClass): void {
     const r = this.rec(t);
     this.arena[(t as usize) - FIRST_ID] = { ...r, rust };
+    this.recordsChanged();
   }
 
   // Updates the record of a type that isn't a primitive.
   setRec<T extends Exclude<Type, string>>(this: Mut<this>, t: T, record: RecordOf<T>): void {
     this.arena[(t as usize) - FIRST_ID] = record;
     this.settled.clear();
+    this.recordsChanged();
+  }
+
+  // `isCopy` and `holdsMut` read every record a type reaches, so a change to any record forgets
+  // what they found.
+  private recordsChanged(this: Mut<this>): void {
+    this.copyKnown.set(new TypeMap<Exclude<Type, string>, boolean>());
+    this.mutKnown.set(new TypeMap<Exclude<Type, string>, boolean>());
   }
 
   // The record of a type that isn't a primitive, or undefined for a primitive or no type.
@@ -1044,8 +1054,25 @@ export class Typing {
     }, false, true);
   }
 
+  // What `isCopy` and `holdsMut` found for each type, in Cells so these read-only methods can keep
+  // it; `recordsChanged` empties them.
+  private copyKnown: Cell<TypeMap<Exclude<Type, string>, boolean>> = new Cell(new TypeMap<Exclude<Type, string>, boolean>());
+  private mutKnown: Cell<TypeMap<Exclude<Type, string>, boolean>> = new Cell(new TypeMap<Exclude<Type, string>, boolean>());
+
   isCopy(t: Type): boolean {
     if (typeof t === "string") return true;
+    let known = this.copyKnown.replace(new TypeMap<Exclude<Type, string>, boolean>());
+    const was = known.get(t);
+    this.copyKnown.set(known);
+    if (was !== undefined) return was;
+    const found = this.copies(t);
+    let after = this.copyKnown.replace(new TypeMap<Exclude<Type, string>, boolean>());
+    after.set(t, found);
+    this.copyKnown.set(after);
+    return found;
+  }
+
+  private copies(t: Exclude<Type, string>): boolean {
     const r = this.recRef(t);
     if (r.kind === "literal" || r.kind === "pattern" || r.kind === "brand" || r.kind === "ref" || r.kind === "pointer" || r.kind === "regex") return true;
     // A closure copies when what it captures does, and it changes nothing through it.
@@ -1068,8 +1095,17 @@ export class Typing {
 
   // Whether a value of `t` holds a mutable reference anywhere, which a copy would alias.
   holdsMut(t: Type): boolean {
+    if (typeof t === "string") return false;
+    let known = this.mutKnown.replace(new TypeMap<Exclude<Type, string>, boolean>());
+    const was = known.get(t);
+    this.mutKnown.set(known);
+    if (was !== undefined) return was;
     let seen = new TypeSet<Type>();
-    return this.holdsMutIn(t, seen);
+    const found = this.holdsMutIn(t, seen);
+    let after = this.mutKnown.replace(new TypeMap<Exclude<Type, string>, boolean>());
+    after.set(t, found);
+    this.mutKnown.set(after);
+    return found;
   }
 
   private holdsMutIn(t: Type, seen: Mut<TypeSet<Type>>): boolean {
@@ -2562,6 +2598,7 @@ export class Typing {
     const all = this.unionType([...this.intoUnknown, "null"]);
     const members = this.kindOf(all) === "union" ? this.rec(all as UnionType).members : [all];
     this.arena[id - FIRST_ID] = { kind: "union", members, fields: [], name: "unknown", unknown: true };
+    this.recordsChanged();
   }
 
   // Whether an `unknown` holding a `member` gives it where a `to` is read, after narrowing: as
@@ -2970,6 +3007,7 @@ export class Typing {
         this.arena[at] = r;
       }
     }
+    this.recordsChanged();
     // A type holding itself keeps its records, since `lower` gives it back as it is: its objects'
     // fields and its union's members are lowered in place, so what goes into it fits. Optional
     // markers stay, for printing to leave an empty one out.
@@ -3449,30 +3487,44 @@ export class Typing {
     }
     // In an instance, a type parameter and the concrete type it stands for are one value.
     if (from === to || this.sameLowered(from, to) || from === "never" || this.sameCallable(from, to)) return true;
-    const fr = this.recOf(from);
-    const tr = this.recOf(to);
+    // Each branch copies only the record it reads, and only once it knows the kind: every branch
+    // calls back into `fits` or `lower`, so neither record can be read in place across it.
+    const fk = this.kindOf(from);
+    const tk = this.kindOf(to);
     if (this.isUnknown(target)) return this.storesUnknown(from);
     // So does a value of a type parameter fit as what it stands for, a literal as its base type.
-    if (fr?.kind === "param" && fr.concrete !== undefined && this.fits(fr.concrete, to)) return true;
+    if (fk === "param") {
+      const concrete = this.paramTarget(from);
+      if (concrete !== from && this.fits(concrete, to)) return true;
+    }
     // A future fits the `Promise<T>` describing it, as an async function's result.
-    if (tr?.kind === "interface" && this.promised.has(to as InterfaceType) && fr?.kind === "future") return fr.throws === undefined && this.lower(fr.gives) === this.lower(this.promised.get(to as InterfaceType)!);
+    if (tk === "interface" && this.promised.has(to as InterfaceType) && fk === "future") {
+      const fr = this.rec(from as FutureType);
+      return fr.throws === undefined && this.lower(fr.gives) === this.lower(this.promised.get(to as InterfaceType)!);
+    }
     // A reference reads the value where it lives, so it fits only a reference to the same type;
     // a mutable one also lends itself as shared. Lifetimes are checked on their own.
     // A reference into a recursive type's block is one to the type it stands for.
-    if (tr?.kind === "ref") {
-      return fr?.kind === "ref" && (fr.mutable || !tr.mutable) && this.lower(this.unfold(fr.to)) === this.lower(tr.to);
+    if (tk === "ref") {
+      if (fk !== "ref") return false;
+      const fr = this.rec(from as RefType);
+      const tr = this.rec(to as RefType);
+      return (fr.mutable || !tr.mutable) && this.lower(this.unfold(fr.to)) === this.lower(tr.to);
     }
     // Any regex is a `RegExp`; all of them are the same pointer to a program.
-    if (to === ANY_REGEX) return fr !== undefined && (fr.kind === "regex" || (fr.kind === "param" && this.kindOf(fr.bound) === "regex"));
+    if (to === ANY_REGEX) return fk === "regex" || (fk === "param" && this.kindOf(this.rec(from as ParamType).bound) === "regex");
     // A `MutPtr<T>` may be used as a `Ptr<T>`, as Rust's `*mut T` coerces to `*const T`.
-    if (tr?.kind === "pointer") {
-      return fr?.kind === "pointer" && (fr.mutable || !tr.mutable) && this.lower(fr.to) === this.lower(tr.to);
+    if (tk === "pointer") {
+      if (fk !== "pointer") return false;
+      const fr = this.rec(from as PointerType);
+      const tr = this.rec(to as PointerType);
+      return (fr.mutable || !tr.mutable) && this.lower(fr.to) === this.lower(tr.to);
     }
     // A recursive type is the type it stands for. Its type holds it again, so a pair being
     // compared is taken to fit while its parts are.
     // A union holding the recursive type itself takes it as it is.
-    const held = tr?.kind === "union" && tr.members.includes(from);
-    if (!held && (fr?.kind === "recursive" || tr?.kind === "recursive")) {
+    const held = tk === "union" && this.membersOf(to).includes(from);
+    if (!held && (fk === "recursive" || tk === "recursive")) {
       const pair = `${this.keyOf(from)} ${this.keyOf(to)}`;
       if (this.assumed.has(pair)) return true;
       this.assumed.add(pair);
@@ -3484,24 +3536,30 @@ export class Typing {
     }
     // A brand fits one of the same kind whose tag its tag fits, as `Brand<usize, "A">` fits
     // `Brand<usize, string>`; its base fits only a loose one.
-    if (tr?.kind === "brand") {
-      if (fr?.kind === "brand") return fr.base === tr.base && (fr.unit === undefined) === (tr.unit === undefined) && fr.field === tr.field && (fr.loose !== true || tr.loose === true) && this.fits(fr.tag, tr.tag);
-      return tr.loose === true && (from === tr.base || (fr?.kind === "literal" && fr.owner === undefined && this.baseOf(from as LiteralType) === tr.base));
+    if (tk === "brand") {
+      const tr = this.rec(to as BrandType);
+      if (fk === "brand") {
+        const fr = this.rec(from as BrandType);
+        return fr.base === tr.base && (fr.unit === undefined) === (tr.unit === undefined) && fr.field === tr.field && (fr.loose !== true || tr.loose === true) && this.fits(fr.tag, tr.tag);
+      }
+      return tr.loose === true && (from === tr.base || (fk === "literal" && !this.enumMember(from) && this.baseOf(from as LiteralType) === tr.base));
     }
-    if (tr?.kind === "union") {
-      if (fr?.kind === "union") return fr.members.every((m) => this.fits(m, to));
-      return tr.members.some((m) => this.fits(from, m));
+    if (tk === "union") {
+      if (fk === "union") return this.membersOf(from).every((m) => this.fits(m, to));
+      return this.membersOf(to).some((m) => this.fits(from, m));
     }
     // A union fits where every member it may hold does, as an enum fits an i64.
-    if (fr?.kind === "union") return fr.members.every((m) => this.fits(m, to));
-    if (fr?.kind === "brand") return this.fits(fr.base, to);
-    if (fr?.kind === "pattern") return to === "string";
-    if (fr?.kind === "literal") return this.baseOf(from as LiteralType) === to;
+    if (fk === "union") return this.membersOf(from).every((m) => this.fits(m, to));
+    if (fk === "brand") return this.fits(this.rec(from as BrandType).base, to);
+    if (fk === "pattern") return to === "string";
+    if (fk === "literal") return this.baseOf(from as LiteralType) === to;
     // A closure fits a function type taking the same parameters, or the first of them, and
     // returning what it returns, or anything when it returns nothing.
     // A parameter of a function type fits through its signature.
-    if (tr?.kind === "function") {
-      const given = fr?.kind === "param" && fr.bound !== undefined && this.kindOf(fr.bound) === "function" ? fr.concrete ?? fr.bound : from;
+    if (tk === "function") {
+      const tr = this.rec(to as FunctionType);
+      const fp = fk === "param" ? this.rec(from as ParamType) : undefined;
+      const given = fp !== undefined && fp.bound !== undefined && this.kindOf(fp.bound) === "function" ? fp.concrete ?? fp.bound : from;
       // A stored callable fits by the function type it was written as.
       const g = this.recOf(given);
       const fn = g?.kind === "dyn" ? this.callableOf.get(g.of) : undefined;
@@ -3515,7 +3573,7 @@ export class Typing {
       return (sig?.kind === "closure" || sig?.kind === "function") && sig.params.length <= tr.params.length
         && sig.params.every((p, i) => this.sameKept(p, tr.params[i as usize]!) || this.sameCallable(p, tr.params[i as usize]!)) && (tr.returns === "void" || this.fits(sig.returns, tr.returns)) && caught;
     }
-    if (fr?.kind === "ref") return false;
+    if (fk === "ref") return false;
     // A tuple fits only a tuple of its length, element by element.
     if (this.isTuple(from) || this.isTuple(to)) {
       if (!this.isTuple(from) || !this.isTuple(to)) return false;
@@ -3526,15 +3584,29 @@ export class Typing {
       return shaped && (a.required ?? a.fields.length) >= (b.required ?? b.fields.length) && b.fields.every((f) => this.fits(this.field(from as ObjectType, f.name)!.type, f.type));
     }
     // An interface is satisfied by members, which only the checker can look up.
-    if (typeof from === "string" || tr?.kind !== "object" || fr?.kind === "interface") return false;
+    if (typeof from === "string" || tk !== "object" || fk === "interface") return false;
     // A type parameter fits through its bound's fields, as any instance of it would.
     // A value may leave out a field whose type is an Option.
-    return tr.fields.every((f) => {
+    return this.rec(to as ObjectType).fields.every((f) => {
       const found = this.field(from, f.name);
       // An optional `unknown` holds null when left out, as its `| null` is part of it.
       if (found === undefined) return this.isOption(f.type) || (f.optional !== undefined && this.isUnknown(f.type));
       return (found.access ?? "public") === "public" && this.fits(found.type, f.type);
     });
+  }
+
+  // A union's members, copied out of its record; none for any other type.
+  private membersOf(t: Type): Type[] {
+    if (typeof t === "string") return [];
+    const r = this.recRef(t);
+    return r.kind === "union" ? r.members.slice() : [];
+  }
+
+  // Whether a literal is an enum's member.
+  private enumMember(t: Type): boolean {
+    if (typeof t === "string") return false;
+    const r = this.recRef(t);
+    return r.kind === "literal" && r.owner !== undefined;
   }
 
   // A field, by its path, that a value of `from` holds read-only but `to` lets be written: lent

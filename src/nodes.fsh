@@ -618,9 +618,12 @@ export class NodeMap<K extends Id, V> {
 }
 
 // A `Set` of nodes, keyed by their ids, holding each node as a `Set` holds its members. Iterating
-// gives each node as it was first added, not a replacement lowering made for it since.
+// gives each node as it was first added, not a replacement lowering made for it since. An id
+// added by `addId` has no node: iteration passes it over, and `has`, `hasId`, `size` and `ids`
+// count it.
 export class NodeSet<K extends Id> {
   private table = new Map<usize, K>();
+  private bare: Set<usize> | undefined = undefined;
 
   constructor(nodes?: K[]) {
     if (nodes !== undefined) {
@@ -631,29 +634,41 @@ export class NodeSet<K extends Id> {
   }
 
   get size(): usize {
-    return this.table.size;
+    return this.table.size + (this.bare !== undefined ? this.bare.size : 0);
   }
 
   has(node: Ref<K>): boolean {
-    return this.table.has(idOf(node));
+    return this.hasId(idOf(node));
   }
   // Whether a node of this id is in the set, for a node of a type the set doesn't hold.
   hasId(id: usize): boolean {
-    return this.table.has(id);
+    return this.table.has(id) || (this.bare !== undefined && this.bare.has(id));
   }
 
 
   add(this: Mut<this>, node: K): Mut<this> {
-    this.table.set(idOf(node), node);
+    const id = idOf(node);
+    if (this.bare !== undefined) this.bare.delete(id);
+    this.table.set(id, node);
     return this;
   }
 
+  // A node's id, with no copy of the node kept.
+  addId(this: Mut<this>, id: usize): void {
+    if (this.table.has(id)) return;
+    if (this.bare === undefined) this.bare = new Set<usize>();
+    if (this.bare !== undefined) this.bare.add(id);
+  }
+
   delete(this: Mut<this>, node: Ref<K>): boolean {
-    return this.table.delete(idOf(node));
+    const id = idOf(node);
+    const bare = this.bare !== undefined && this.bare.delete(id);
+    return this.table.delete(id) || bare;
   }
 
   clear(this: Mut<this>): void {
     this.table.clear();
+    this.bare = undefined;
   }
 
   *values(): IterableIterator<K> {
@@ -674,8 +689,18 @@ export class NodeSet<K extends Id> {
     return out;
   }
 
+  // Every id held, those `addId` added included.
+  ids(): usize[] {
+    let out: usize[] = [];
+    for (const k of this.table.keys()) out.push(k);
+    if (this.bare !== undefined) for (const id of this.bare) out.push(id);
+    return out;
+  }
+
   copy(): NodeSet<K> {
-    return new NodeSet<K>(this.items());
+    let out = new NodeSet<K>(this.items());
+    if (this.bare !== undefined) for (const id of this.bare) out.addId(id);
+    return out;
   }
 }
 

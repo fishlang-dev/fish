@@ -916,11 +916,9 @@ function tableCounts(checked: Ref<Checked>): string {
     jumps.entries += x.jumps.size;
     for (const [k] of x.jumps.entries()) jumps.keys += k.end - k.start;
     for (const v of x.jumps.values()) jumps.values += v.end - v.start;
-    for (const [k, v] of x.borrowsFrom.entries()) {
-      borrowsFrom.entries++;
-      borrowsFrom.keys += k.end - k.start;
-      for (const e of v) borrowsFrom.values += e.end - e.start;
-    }
+    borrowsFrom.entries += x.borrowsFrom.size;
+    for (const [k] of x.borrowsFrom.entries()) borrowsFrom.keys += k.end - k.start;
+    for (const v of x.borrowsFrom.values()) for (const e of v) borrowsFrom.values += e.end - e.start;
     raises.entries += x.raises.size;
     for (const [k] of x.raises.entries()) raises.keys += k.end - k.start;
     for (const [k] of x.caught.entries()) {
@@ -931,10 +929,8 @@ function tableCounts(checked: Ref<Checked>): string {
       patterns.entries++;
       patterns.keys += k.end - k.start;
     }
-    for (const e of x.copiesOut.values()) {
-      copiesOut.entries++;
-      copiesOut.keys += e.end - e.start;
-    }
+    copiesOut.entries += x.copiesOut.size;
+    for (const e of x.copiesOut.values()) copiesOut.keys += e.end - e.start;
   }
   const mb = (n: usize) => `${((n as f64) / 1048576).toFixed(1)} MB`.padStart(12);
   const row = (name: string, c: Ref<Counted>) => `${name.padEnd(12)}${`${c.entries}`.padStart(12)}${mb(c.keys)}${mb(c.values)}\n`;
@@ -2564,7 +2560,7 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     // A value given to JS becomes a JS value as the call or write converts it.
     let given: { start: usize; end: usize; from: Type; to: Type }[] = [];
     let jsGiven = new Set<usize>();
-    for (const g of this.tables.jsGiven.values()) jsGiven.add(g.id);
+    for (const g of this.tables.jsGiven.ids()) jsGiven.add(g);
     for (const id of compiledIds) {
       const i = this.tables.arenas.instanceOf(id);
       for (const k of i.coercions.ids()) {
@@ -3152,27 +3148,27 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
   lowerTables(this: Mut<this>, id: InstanceId): void {
     this.views.set(id, this.tables.arenas.instanceOf(id).returns);
     // `JSON.stringify` and printing write a field by how it was spelled, which lowering forgets.
-    let spelled: [Expr, Type][] = [];
-    // Read from the program's tables of those calls, which keep their nodes, since an instance's
-    // types keep only each expression's site.
+    let spelled: [usize, Type][] = [];
+    // Read from the program's table of `JSON.stringify` calls, which keeps their nodes for their
+    // arguments, since an instance's types keep only each expression's site.
     const typed = this.tables.arenas.instanceOf(id);
     for (const [e, which] of this.tables.jsonCalls.entries()) {
       if (which !== "stringify" || !typed.types.has(e) || e.kind !== "call" || e.args.length === 0) continue;
       const x: Ref<Expr> = e.args[0]!;
       const type = typed.coercions.get(x) ?? typed.types.get(x);
-      if (type !== undefined) spelled.push([cloneExpr(x), type]);
+      if (type !== undefined) spelled.push([x.id, type]);
     }
-    for (const e of this.tables.printed.values()) {
-      if (!typed.types.has(e)) continue;
-      const type = typed.coercions.get(e) ?? typed.types.get(e);
-      if (type !== undefined) spelled.push([cloneExpr(e), type]);
+    for (const k of this.tables.printed.ids()) {
+      if (typed.types.getById(k) === undefined) continue;
+      const type = typed.coercions.getById(k) ?? typed.types.getById(k);
+      if (type !== undefined) spelled.push([k, type]);
     }
     if (spelled.length > 0) {
       let instance = this.tables.arenas.instanceMut(id);
       if (instance.spelled === undefined) instance.spelled = new NodeMap<Expr, Type>();
       while (spelled.length > 0) {
         const [x, type] = spelled.shift()!;
-        instance.spelled?.set(x, type);
+        instance.spelled?.setId(x, type);
       }
     }
     // A generator a member of a class made from a type parameter gives is the one its counterpart

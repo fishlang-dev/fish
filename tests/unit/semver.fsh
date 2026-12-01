@@ -119,9 +119,16 @@ test("parts past Number.MAX_SAFE_INTEGER, and ranges whose bound passes it, are 
     is(formatVersion(v(`1.2.3-${big}`)), `1.2.3-${big}`, `a pre-release of ${big}`);
     for (const text of [`^${big}`, `~1.${big}`, `>=1.2.${big}`, `1.x - ${big}.0.0`, `${big}.x`, `<=${big}`, `1.2.3 - ${big}`]) assert(parseRange(text) === undefined, `'${text}' parsed as a range`);
   }
-  // A number from the bound up is text, so it orders above numbers and among words by its characters.
+  // A number from the bound up is kept as text but still orders as a number, by its value as an f64.
   is(String(compare(v("1.2.3-9007199254740992"), v("1.2.3-5"))), "1", "past the bound against a number");
   is(String(compare(v("1.2.3-9007199254740992"), v("1.2.3-alpha"))), "-1", "past the bound against a word");
+  is(String(compare(v("1.2.3-9007199254740992"), v("1.2.3-10000000000000000"))), "-1", "past the bound against a longer number");
+  is(String(compare(v(`1.2.3-${max}`), v("1.2.3-1abc"))), "-1", "the bound against a word starting with a digit");
+  is(String(compare(v(`1.2.3-${max}`), v("1.2.3--x"))), "-1", "the bound against a word starting with a hyphen");
+  is(String(compare(v("1.2.3-9007199254740992.b"), v("1.2.3-9007199254740993.a"))), "0", "numbers equal as an f64");
+  let sorted = ["1.2.3-1abc", "1.2.3-9007199254740992", "1.2.3--x", "1.2.3-10000000000000000", "1.2.3-9007199254740991", "1.2.3-9007199254740990"].map((t) => v(t));
+  sorted.sort(compare);
+  is(sorted.map((x) => formatVersion(x)).join(" "), "1.2.3-9007199254740990 1.2.3-9007199254740991 1.2.3-9007199254740992 1.2.3-10000000000000000 1.2.3--x 1.2.3-1abc", "a sorted list");
   is(String(compare(v(`1.2.3-${max}`), v("1.2.3-9007199254740990"))), "1", "the bound against the number below it");
   assert(inRange("1.2.3-9007199254740992", "1.2.3-9007199254740992"), "1.2.3-9007199254740992 isn't in its own range");
 });

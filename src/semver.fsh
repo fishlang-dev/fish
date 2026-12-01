@@ -24,7 +24,7 @@ function whole(digits: string): u64 | undefined {
 }
 
 // A pre-release's identifiers, numbers as numbers; a number with a leading zero isn't one. As in
-// npm, a number from Number.MAX_SAFE_INTEGER up is kept as text, which orders it as alphanumeric.
+// npm, a number from Number.MAX_SAFE_INTEGER up is kept as text, though it still orders as a number.
 function identifiers(text: string | undefined): (string | u64)[] | undefined {
   if (text === undefined) return [];
   const parts = text.split(".");
@@ -50,11 +50,19 @@ export function compare(a: Ref<Version>, b: Ref<Version>): i64 {
     const x = a.pre[i]!;
     const y = b.pre[i]!;
     if (x === y) continue;
+    const [m, n] = [numeric(x), numeric(y)];
+    // npm's compareIdentifiers answers 0 for numbers equal as f64, and comparePre stops there.
+    if (m !== undefined && n !== undefined) return m! === n! ? 0 : m! < n! ? -1 : 1;
+    if (m !== undefined || n !== undefined) return m !== undefined ? -1 : 1;
     if (typeof x === "string" && typeof y === "string") return x < y ? -1 : 1;
-    if (typeof x !== "string" && typeof y !== "string") return x < y ? -1 : 1;
-    return typeof x === "string" ? 1 : -1;
   }
   return 0;
+}
+
+// An identifier's value if it's digits alone, as an f64 as npm compares it, text past the bound included.
+function numeric(p: string | u64): f64 | undefined {
+  if (typeof p !== "string") return p as f64;
+  return /^\d+$/.test(p) ? parseFloat(p)! : undefined;
 }
 
 type Op = "<" | "<=" | ">" | ">=" | "=";
