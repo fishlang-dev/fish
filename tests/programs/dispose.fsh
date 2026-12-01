@@ -3245,3 +3245,105 @@ async function main() {
   console.log(sum, drops.load());
   console.log(pass(mkO(11).g), give().n, drops.load());
 }
+// case: dispose_moved_out_of_a_temporary_partly_dev
+// expect: drop temp.f
+// expect: drop temp.h
+// expect: kept temp.g
+// expect: drop temp.g
+// expect: drop place.f
+// expect: kept place.g
+// expect: drop place.g
+// expect: drop list.r
+// expect: moved
+// expect: drop list.nr
+// expect: end
+// expect: drop place.h
+// A move into a type keeping only some of an object's fields gives up the rest, out of a temporary
+// and out of a variable, and a recursive type's block moves out of a temporary's field.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+type O = { f: Res; g: Res };
+type W = { o: O; h: Res };
+type L = { r: Res; next: L | undefined };
+function mkW(k: string): W { return { o: { f: new Res(k + ".f"), g: new Res(k + ".g") }, h: new Res(k + ".h") }; }
+function mkL(k: string): L { return { r: new Res(k + ".r"), next: { r: new Res(k + ".nr"), next: undefined } }; }
+function main() {
+  {
+    const k: { g: Res } = mkW("temp").o;
+    console.log(`kept ${k.g.name}`);
+  }
+  const w = mkW("place");
+  {
+    const k: { g: Res } = w.o;
+    console.log(`kept ${k.g.name}`);
+  }
+  {
+    const x: L | undefined = mkL("list").next;
+    console.log("moved");
+  }
+  console.log("end");
+}
+// case: dispose_moved_out_of_a_temporary_partly_release
+// mode: release
+// expect: drop temp.f
+// expect: drop temp.h
+// expect: kept temp.g
+// expect: drop temp.g
+// expect: drop place.f
+// expect: kept place.g
+// expect: drop place.g
+// expect: drop list.r
+// expect: moved
+// expect: drop list.nr
+// expect: end
+// expect: drop place.h
+// A move into a type keeping only some of an object's fields gives up the rest, out of a temporary
+// and out of a variable, and a recursive type's block moves out of a temporary's field.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+type O = { f: Res; g: Res };
+type W = { o: O; h: Res };
+type L = { r: Res; next: L | undefined };
+function mkW(k: string): W { return { o: { f: new Res(k + ".f"), g: new Res(k + ".g") }, h: new Res(k + ".h") }; }
+function mkL(k: string): L { return { r: new Res(k + ".r"), next: { r: new Res(k + ".nr"), next: undefined } }; }
+function main() {
+  {
+    const k: { g: Res } = mkW("temp").o;
+    console.log(`kept ${k.g.name}`);
+  }
+  const w = mkW("place");
+  {
+    const k: { g: Res } = w.o;
+    console.log(`kept ${k.g.name}`);
+  }
+  {
+    const x: L | undefined = mkL("list").next;
+    console.log("moved");
+  }
+  console.log("end");
+}
+// case: dispose_moved_out_of_a_disposable_temporary
+// error: can't be moved out of '(...)': 'D' has a '[Symbol.dispose]' method
+// A field can't move out of a temporary whose disposer runs on the whole of it.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D`); }
+}
+function mkD(k: string): D { return new D(k); }
+function main() {
+  const s = mkD("e").b;
+  console.log(s.name);
+}

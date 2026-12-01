@@ -848,6 +848,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           this.use(cx, e, consume);
           return;
         }
+        // A field moved out of a temporary may not leave a disposer without the whole value.
+        if (consume !== undefined && !cx.tables.typing.isCopy(cx.instance.types.get(e)!)) this.outOfTemporary(cx, e, e, cx.instance.types.get(e)!);
         this.expr(cx, e.object);
         return;
       case "arrow":
@@ -2862,6 +2864,21 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       throw withFixes(new CompileError("E0214", `'${this.text(cx, e)}' can't be moved out of '${this.text(cx, p.object)}': '${name}' has a '[Symbol.dispose]' method, which runs on the whole value when it is dropped; use '${this.text(cx, e)}.clone()', or have a method of '${name}' give it`, e.start, e.end), this.fixesForMove(cx, info));
     }
     this.movedThrough(cx, e, p.object, type);
+  }
+
+  // Whether the fields `p` reads are read out of a value a call or `new` made, refusing `e`'s move
+  // out of one whose disposer runs on the whole of it.
+  /** @throws {CompileError} */
+  outOfTemporary(this: Mut<this>, cx: Ref<MoveCx<T, B, I>>, e: Ref<Named>, p: Ref<Expr>, type: Type): boolean {
+    if (p.kind !== "member" || cx.instance.calls.has(p)) return p.kind === "call" || p.kind === "new";
+    if (!this.outOfTemporary(cx, e, p.object, type)) return false;
+    const whole = cx.instance.types.get(p.object);
+    if (whole !== undefined && cx.tables.typing.disposable(whole)) {
+      const name = cx.tables.typing.show(whole);
+      const info = this.moveFixFor(cx, e, type);
+      throw withFixes(new CompileError("E0214", `'${this.text(cx, e)}' can't be moved out of '${this.text(cx, p.object)}': '${name}' has a '[Symbol.dispose]' method, which runs on the whole value when it is dropped; use '${this.text(cx, e)}.clone()', or have a method of '${name}' give it`, e.start, e.end), this.fixesForMove(cx, info));
+    }
+    return true;
   }
 
   // An assignment to `target`, its written target with any redundant `!` taken off.

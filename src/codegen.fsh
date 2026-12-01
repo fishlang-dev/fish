@@ -10329,9 +10329,10 @@ class Codegen implements PrintHost, ComptimeHost {
     // freed.
     if (to !== undefined && !this.isRef(to) && this.unboxes(this.cur().types.get(e)!, to)) {
       const type = this.cur().types.get(e)!;
-      const v = this.known.get(e) ?? this.evaluate(e);
+      const taken = this.fresh(e) ? undefined : this.takenFromTemporary(e, bare(e), true);
+      const v = taken ?? this.known.get(e) ?? this.evaluate(e);
       const out = this.convert(v, type, to);
-      if (this.fresh(e)) this.freeBlocks(v, type);
+      if (taken !== undefined || this.fresh(e)) this.freeBlocks(v, type);
       else if (this.cur().consumes.has(e.id) && this.lendable(e)) {
         this.freeBlocks(v, type);
         const placeType2 = this.placeType(e);
@@ -10376,8 +10377,21 @@ class Codegen implements PrintHost, ComptimeHost {
     }
     const at = bare(e);
     if (whole && rust) {
-      const taken = this.takenFromTemporary(e, at);
+      const taken = this.takenFromTemporary(e, at, false);
       if (taken !== undefined) return taken;
+    }
+    // A move-only value moved into a type keeping only some of its fields gives up the rest.
+    if (!whole && rust && this.leavesFields(get2, to!)) {
+      let raw = this.takenFromTemporary(e, at, true);
+      if (raw === undefined && e.id === at.id && this.cur().consumes.has(e.id) && this.lendable(e)) {
+        raw = this.known.get(e) ?? this.evaluate(e);
+        this.take(e);
+      }
+      if (raw !== undefined) {
+        const out = this.convert(raw, get2, to!);
+        this.leaveBehind(raw, get2, to!);
+        return out;
+      }
     }
     const v = this.value(e);
     // A move through a redundant `!` is recorded on its operand, the place it reads.
@@ -10396,11 +10410,11 @@ class Codegen implements PrintHost, ComptimeHost {
   }
 
 
-  // `e`'s value when it moves a move-only field, directly or through `!` or a narrowing `as`, out
-  // of a temporary, which the move check leaves alone as no place: the temporary is made pending
-  // with that field left empty, so the rest of it drops once at the statement's end. Undefined
-  // when `at` reads no such field.
-  takenFromTemporary<A extends Lifetime>(this: Mut<this>, e: Ref<Expr>, at: Ref<Expr, A>): string | undefined {
+  // `e`'s value, converted unless `unconverted`, when it moves a field, directly or through `!` or a
+  // narrowing `as`, out of a temporary, which the move check leaves alone as no place: the
+  // temporary is made pending with that field left empty, so the rest of it drops once at the
+  // statement's end. Undefined when `at` reads no such field.
+  takenFromTemporary<A extends Lifetime>(this: Mut<this>, e: Ref<Expr>, at: Ref<Expr, A>, unconverted: boolean): string | undefined {
     const place = at.kind === "nonNull" || (at.kind === "as" && this.narrowsUnion(at)) ? bare(consumeChild(at)) : at;
     if (place.kind !== "member") return undefined;
     let path: usize[] = [];
@@ -10424,13 +10438,47 @@ class Codegen implements PrintHost, ComptimeHost {
     const raw = this.evaluate(root);
     this.pending.push({ v: raw, type });
     this.known.set(exprKey(root), raw);
-    const v = this.value(e);
+    const v = unconverted ? this.evaluate(e) : this.value(e);
     this.known.delete(root);
+    // A field held in a recursive type's block is read out of it, which leaves the block to free.
+    if (field !== this.tables.typing.lower(this.cur().types.get(place)!)) {
+      const held = this.temp();
+      this.emit(`${held} = extractvalue ${this.llvm(type)} ${raw}, ${path.join(", ")}`);
+      this.freeBlocks(held, field);
+    }
     const left = this.temp();
     this.emit(`${left} = insertvalue ${this.llvm(type)} ${raw}, ${this.llvm(field)} zeroinitializer, ${path.join(", ")}`);
     const held = this.pending.findIndex((p) => p.v === raw && p.type === type);
     if (held >= 0) this.pending[held as usize]!.v = left;
     return v;
+  }
+
+
+  // Whether converting an object into one keeping only some of its fields leaves the rest where
+  // `leaveBehind` can give them up, field by field.
+  leavesFields(this: Mut<this>, from: Type, to: Type): boolean {
+    const source = this.recOf(from);
+    const target = this.recOf(to);
+    if (source === undefined || source.kind !== "object" || target === undefined || target.kind !== "object") return false;
+    return source.fields.every((f) => {
+      const kept = this.tables.typing.field(to as ObjectType, f.name);
+      return kept === undefined || this.keepsAll(f.type, kept.type) || this.leavesFields(f.type, kept.type);
+    });
+  }
+
+  // Gives up the parts of `v` that converting it from `from` to `to` leaves behind.
+  leaveBehind(this: Mut<this>, v: string, from: Type, to: Type): void {
+    const source = this.recOf(from);
+    if (source === undefined || source.kind !== "object") return;
+    for (const f of source.fields) {
+      const kept = this.tables.typing.field(to as ObjectType, f.name);
+      if (kept !== undefined && this.keepsAll(f.type, kept.type)) continue;
+      if (kept === undefined && !this.needsDrop(f.type)) continue;
+      const part = this.temp();
+      this.emit(`${part} = extractvalue ${this.llvm(from)} ${v}, ${this.tables.typing.fieldPath(from as ObjectType, f.name).join(", ")}`);
+      if (kept === undefined) this.dispose(part, f.type);
+      else this.leaveBehind(part, f.type, kept.type);
+    }
   }
 
 
