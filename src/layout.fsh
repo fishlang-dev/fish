@@ -381,10 +381,8 @@ function hashed(text: string, base: i64, prime: i64): i64 {
 // colors of the types it reaches; undefined for a type written out where it is used. A class is
 // named by its name and type arguments, an object or union by its color.
 function nameFrom(typing: Ref<Typing>, t: Type, colors: Ref<TypeMap<Type, [i64, i64]>>): string | undefined {
-  if (typeof t === "string") return undefined;
-  const r = typing.rec(t);
-  const nameable = (r.kind === "class" && (r.base !== undefined || r.fields.length > 0) && rustClassOf(typing, t) === undefined) || (r.kind === "object" && r.fields.length > 0) || r.kind === "union";
-  if (!nameable) return undefined;
+  if (!nameable(typing, t)) return undefined;
+  const r = typing.rec(t as Exclude<Type, string>);
   const color = colorText(colors, t);
   if (r.kind !== "class") return `%"<${r.kind === "union" ? "u" : "o"}.${color}>"`;
   // A type argument is shown by its name when it has one a reader knows, else by its color.
@@ -398,6 +396,13 @@ function nameFrom(typing: Ref<Typing>, t: Type, colors: Ref<TypeMap<Type, [i64, 
   return /^[\w$.<>,:|\[\]{}=+#-]+$/.test(text) ? `%"<${text}>"` : `%"<c.${color}>"`;
 }
 
+// Whether a value of `t` is held as a named struct: a class with a field, an object with one, or a union.
+function nameable(typing: Ref<Typing>, t: Type): boolean {
+  if (typeof t === "string") return false;
+  const r = typing.rec(t);
+  return (r.kind === "class" && (r.base !== undefined || r.fields.length > 0) && rustClassOf(typing, t) === undefined) || (r.kind === "object" && r.fields.length > 0) || r.kind === "union";
+}
+
 // A color as a name writes it.
 function colorText(colors: Ref<TypeMap<Type, [i64, i64]>>, t: Type): string {
   const c = colors.get(t);
@@ -407,6 +412,8 @@ function colorText(colors: Ref<TypeMap<Type, [i64, i64]>>, t: Type): string {
 // The name of the named struct a value of `t` is held as, for a type made after `structNames`,
 // colored from the colors it kept.
 export function typeName(typing: Ref<Typing>, t: Type): string | undefined {
+  // Coloring walks everything `t` reaches, which a type with no name needn't pay for.
+  if (!nameable(typing, t)) return undefined;
   let found = new Map<string, [i64, i64]>();
   const colors = colored(typing, [t], typing.structColors, typing.structSignatures, found);
   return nameFrom(typing, t, colors);

@@ -164,7 +164,7 @@ function rechecked(kept: Kept, open: Ref<Map<string, string>>): { done: Kept | u
     for (const c of edit.changed) wanted.push(c.owner !== undefined ? { owner: uniqueIn(k.loaded, index, c.owner!), name: c.name, whole: false } : { owner: undefined, name: uniqueIn(k.loaded, index, c.name), whole: c.whole });
     let r = reloaded(k, index, now);
     if (r.fallback !== undefined) return spent(k);
-    let taken = takenBodies(r.statements, wanted);
+    let taken = takenBodies(r.statements, wanted, k.checked.tables.prologues);
     if (taken === undefined) return spent(k);
     // The entry has no source of its own until a kept check maps its positions.
     const known = k.loaded.sources.findIndex((x) => x.base === base);

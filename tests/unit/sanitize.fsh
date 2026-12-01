@@ -55,11 +55,11 @@ function unsupported(kind: string): string {
   return thrown(() => sanitizedTarget(hostTarget(), [kind]));
 }
 
-// Whether builds with `kind` can run here, saying why not when they can't.
-function can(kind: string): boolean {
+// Fails the test unless clang can build for the host with `kind`: every runner the tests run on
+// has both sanitizers' runtimes, so one going missing is a broken lookup, not a reason to skip.
+function need(kind: string): void {
   const why = unsupported(kind);
-  if (why !== "") console.log(`skipping ${kind} sanitizer builds: ${why}`);
-  return why === "";
+  assert(why === "", `clang can't build for the host with the ${kind} sanitizer: ${why}`);
 }
 
 type Ran = { code: i64; out: string; err: string };
@@ -130,7 +130,7 @@ test("each definition in the IR is marked for the sanitizer, and an unsanitized 
 // Read from builds rather than from `runtimeUnits`, so the host needs the address sanitizer's
 // runtime for this one.
 test("an instrumented runtime is cached apart from a plain one, a dev build's at -O1", () => {
-  if (!can("address")) return;
+  need("address");
   const root = scratch("fish-sanitize-");
   const file = join(root, "hello.fsh");
   write(file, `function main() { console.log("hello"); }\n`);
@@ -165,7 +165,7 @@ test("--sanitize refused where it can't apply", () => {
 }, { timeout: 120_000 });
 
 test("the address sanitizer reports a use after free at its .fsh lines", () => {
-  if (!can("address")) return;
+  need("address");
   const root = scratch("fish-sanitize-");
   const src = `declare function malloc(size: usize): MutPtr<i64>;
 declare function free(p: MutPtr<i64>): void;
@@ -196,7 +196,7 @@ function clean(got: Ref<Ran>, out: string): void {
 // A field a check narrowed is read, written and lent inside its union's payload, through a class's
 // boxed field and a parameter whose argument stores the field as a narrower type.
 test("narrowed fields run clean under the address sanitizer", () => {
-  if (!can("address")) return;
+  need("address");
   const root = scratch("fish-sanitize-");
   const src = `class Node {
   value: i64
@@ -250,7 +250,7 @@ function main() {
 // References held in Option fields and in a tagged union's members are pointers in the payload,
 // read and written through once narrowed, with nothing dropped through them.
 test("unions holding references run clean under the address sanitizer", () => {
-  if (!can("address")) return;
+  need("address");
   const root = scratch("fish-sanitize-");
   const src = `class Expr {
   text: string
@@ -292,7 +292,7 @@ function main() {
 // An array of references holds pointers it never frees through: pushed, read, written, popped
 // and looped over, with the buffer freed once and nothing its elements point at freed with it.
 test("arrays of references run clean under the address sanitizer", () => {
-  if (!can("address")) return;
+  need("address");
   const root = scratch("fish-sanitize-");
   const src = `class Expr {
   text: string
@@ -336,7 +336,7 @@ function main() {
 // The array methods copy pointers between buffers and free each buffer once: copies, joins,
 // inserts, spreads, clones and what a callback gives back, with the referents untouched.
 test("array methods over references run clean under the address sanitizer", () => {
-  if (!can("address")) return;
+  need("address");
   const root = scratch("fish-sanitize-");
   const src = `class Expr {
   text: string
@@ -417,7 +417,7 @@ function readOr(path: string): string {
 // Clang's -O0 code for AArch64 misread large aggregates passed to address-sanitized functions,
 // so fetch's init arrived empty and the request went out as a bare GET.
 test("an address-sanitized fetch sends the method, headers and body it was given", async () => {
-  if (!can("address")) return;
+  need("address");
   const root = scratch("fish-sanitize-");
   const peer = join(root, "peer");
   made(peer);
@@ -465,7 +465,7 @@ test("an address-sanitized fetch sends the method, headers and body it was given
 }, { timeout: 120_000 });
 
 test("the thread sanitizer reports two tasks racing on raw memory", () => {
-  if (!can("thread")) return;
+  need("thread");
   const root = scratch("fish-sanitize-");
   // Each task waits for the other to have started before it writes: on a busy machine with few
   // cores one worker would otherwise run them one after the other, which is no race. The wait is
@@ -504,7 +504,7 @@ async function main() {
 }, { timeout: 120_000 });
 
 test("the runtime's executor, channels, locks and blocking pool run clean under the thread sanitizer", () => {
-  if (!can("thread")) return;
+  need("thread");
   const root = scratch("fish-sanitize-");
   const src = `class Pool {
   hits: Atomic<i64> = new Atomic(0);

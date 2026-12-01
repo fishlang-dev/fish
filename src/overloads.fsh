@@ -56,23 +56,26 @@ function implThrowsClone(ids: Mut<Ids>, s: Ref<Stmt>): TypeNode | undefined {
 }
 
 /** @throws {CompileError} */
-export function lowerOverloads(ids: Mut<Ids>, program: Mut<Stmt[]>): Stmt[] {
-  let rem = program.splice(0);
+export function lowerOverloads(ids: Mut<Ids>, program: Stmt[]): Stmt[] {
+  // Reversed, so each statement is taken from the end in order.
+  let rem = program;
+  rem.reverse();
   let out: Stmt[] = [];
   let rewrites = new Rewrites();
   while (rem.length > 0) {
-    const fname = sigName(rem[0]!);
+    const top = rem.length - 1;
+    const fname = sigName(rem[top]!);
     let k: usize = 0;
     if (fname !== undefined) {
-      while (k < rem.length && sigName(rem[k]!) === fname) k++;
+      while (k < rem.length && sigName(rem[top - k]!) === fname) k++;
     }
-    if (k === 0 || k >= rem.length || fname === undefined || !isImplFor(rem[k]!, fname)) {
-      out.push(rem.shift()!);
+    if (k === 0 || k >= rem.length || fname === undefined || !isImplFor(rem[top - k]!, fname)) {
+      out.push(rem.pop()!);
       continue;
     }
     let run: Func[] = [];
-    for (let m: usize = 0; m < k; m++) run.push(takeFunc(rem.shift()!));
-    const implStmt = rem.shift()!;
+    for (let m: usize = 0; m < k; m++) run.push(takeFunc(rem.pop()!));
+    const implStmt = rem.pop()!;
     // Check async/generator before building wrappers.
     replaceStmtFunc(rewrites, implStmt, []);
     let wrappers: Func[] = [];
@@ -102,13 +105,7 @@ export function lowerOverloads(ids: Mut<Ids>, program: Mut<Stmt[]>): Stmt[] {
   }
   holdsClasses(ids, rewrites, out);
   rebuiltStmts(out, rewrites);
-  let res: Stmt[] = [];
-  for (let x = out; x.length > 0; ) {
-    const [a, b] = dup(x.shift()!);
-    program.push(a);
-    res.push(b);
-  }
-  return res;
+  return out;
 }
 
 // Every class, declared or written as an expression, has its method overloads lowered.

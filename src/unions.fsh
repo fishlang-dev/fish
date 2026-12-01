@@ -3,7 +3,7 @@ import type { Tables } from "./compilation.fsh";
 import type { InstanceId } from "./arenas.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { JS_TYPEOF, literalValue, TYPEOF, typeofTest, type Kind, type Verdict } from "./narrow.fsh";
-import type { Expr, Span } from "./parser.fsh";
+import type { Expr, ObjectProp, Span } from "./parser.fsh";
 import { TypeMap, TypeSet, isNumeric } from "./typing.fsh";
 import type { ClassType, ClosureType, Field, FunctionRecord, LiteralType, Type, Typing, UnionType } from "./typing.fsh";
 import { NodeMap, type SiteTable } from "./nodes.fsh";
@@ -35,6 +35,8 @@ export interface Union<B extends UnionContext> {
   adapt(this: Mut<this>, e: Ref<Expr>, to: Type): boolean;
   /** @throws {CompileError} */
   coerce(this: Mut<this>, e: Ref<Expr>, type: Type, to: Type, message: string): void;
+  /** @throws {CompileError} */
+  coerceAs(this: Mut<this>, e: Ref<Expr>, type: Type, to: Type, lead: string, middle: string, tail: string): void;
 }
 
 // The shape a fresh object literal takes when its literal-valued properties fit the literal
@@ -72,18 +74,21 @@ export function literalShape(typing: Mut<Typing>, e: Ref<Expr>, meets: Type, typ
     writes.push({ table: "type", node: cloneExpr(e), type: to });
     return { type: to, writes };
   }
-  // A literal with spreads takes its fields' types from them, which no literal narrows.
-  if (e.kind !== "object" || r.kind !== "object" || e.props.some((p) => p.kind === "spread")) return undefined;
+  if (e.kind !== "object" || r.kind !== "object") return undefined;
   let fields: Field[] = [];
   let writes: ShapeWrite[] = [];
   const own = types.get(e) as Exclude<Type, string>;
-  for (const p of e.props) {
+  for (let i: usize = 0; i < e.props.length; i++) {
+    const p: Ref<ObjectProp> = e.props[i]!;
+    if (p.kind === "spread") continue;
     let name = "";
     if (p.kind === "shorthand") name = p.name;
-    else if (p.kind !== "spread") {
+    else {
       const key = cloneOneOf2(p.key);
       if (typeof key === "string") name = key;
     }
+    // A field a later spread gives holds the spread's value, added with the spreads' below.
+    if (spreadOver(typing, e, i, name, types)) continue;
     const wanted = typing.field(to, name);
     if (wanted === undefined) return undefined;
     const want = wanted.type;
@@ -109,11 +114,73 @@ export function literalShape(typing: Mut<Typing>, e: Ref<Expr>, meets: Type, typ
     if (literal !== undefined && value !== undefined) writes.push({ table: "coercion", node: cloneExpr(value), type: literal });
     if (nested !== undefined) writes = writes.concat(nested.writes);
   }
+  // A spread's fields keep their types.
+  for (const f of typing.fieldsOf(own)) {
+    if (fields.some((g) => g.name === f.name)) continue;
+    const wanted = typing.field(to, f.name);
+    if (wanted === undefined || !typing.fits(f.type, wanted.type)) return undefined;
+    fields.push({ name: f.name, type: f.type });
+  }
   // An optional field left out is filled in empty when the value meets the type.
   if (r.fields.some((f) => f.optional === undefined && !fields.some((g) => g.name === f.name))) return undefined;
   const type = typing.objectType(fields);
   writes.push({ table: "type", node: cloneExpr(e), type });
   return { type, writes };
+}
+
+// Whether a spread after the `at`-th member of an object literal gives the field `name`, which
+// then holds the spread's value rather than the one written there.
+function spreadOver(typing: Mut<Typing>, e: Ref<Expr>, at: usize, name: string, types: Ref<SiteTable<Type>>): boolean {
+  if (e.kind !== "object") return false;
+  for (let i = at + 1; i < e.props.length; i++) {
+    const p: Ref<ObjectProp> = e.props[i]!;
+    if (p.kind !== "spread") continue;
+    const t = types.get(p.value);
+    if (t === undefined || typeof t === "string" || typing.field(t, name) !== undefined) return true;
+  }
+  return false;
+}
+
+// A literal's type `have` with each literal value inside it, through nested object and array
+// literals, taking its literal type where `want` takes only that and `have` doesn't fit, as
+// TypeScript infers a type argument from a literal meeting its bound. `literalShape` gives the
+// literal the same type when it meets the result.
+export function literalRetyped(typing: Mut<Typing>, e: Ref<Expr>, have: Type, want: Type, types: Ref<SiteTable<Type>>): Type {
+  const v = literalValue(e);
+  if (v !== undefined) {
+    const literal = typing.literalType(v);
+    return !typing.fits(have, want) && typing.fits(literal, want) ? literal : have;
+  }
+  if (typeof have === "string" || typeof want === "string") return have;
+  const h = typing.rec(have);
+  const w = typing.rec(want);
+  if (e.kind === "object" && h.kind === "object" && w.kind === "object") {
+    let fields: Field[] = [];
+    let changed = false;
+    for (const f of typing.fieldsOf(have)) {
+      let value: Expr | undefined = undefined;
+      for (let i: usize = 0; i < e.props.length; i++) {
+        const p: Ref<ObjectProp> = e.props[i]!;
+        if (p.kind === "property" && typeof p.key === "string" && p.key === f.name && !spreadOver(typing, e, i, f.name, types)) value = cloneExpr(p.value);
+      }
+      const wanted = typing.field(want, f.name);
+      const t = value !== undefined && wanted !== undefined ? literalRetyped(typing, value, f.type, wanted.type, types) : f.type;
+      if (t !== f.type) changed = true;
+      fields.push({ ...f, type: t });
+    }
+    return changed ? typing.objectType(fields) : have;
+  }
+  if (e.kind === "array" && h.kind === "array" && w.kind === "array") {
+    let one: Type | undefined = undefined;
+    for (const x of e.elements) {
+      if (x === undefined || x.kind === "spread") return have;
+      const t = literalRetyped(typing, x, h.element, w.element, types);
+      if (one !== undefined && one !== t) return have;
+      one = t;
+    }
+    return one !== undefined && one !== h.element ? typing.arrayType(one) : have;
+  }
+  return have;
 }
 
 // Records a literal's shape: its coercions, and the types it and its parts take.
@@ -145,6 +212,10 @@ function intoMemberAt(typing: Mut<Typing>, e: Ref<Expr>, target: Ref<Expr>, type
     }
     intoMemberAt(typing, e.object, target, types, action);
   }
+  // A redundant `!` and an element both sit inside what they are read from, so a write reaches
+  // that too.
+  if (e.kind === "nonNull") intoMemberAt(typing, e.expr, target, types, action);
+  if (e.kind === "index") intoMemberAt(typing, e.object, target, types, action);
 }
 
 function textLiteral(typing: Ref<Typing>, m: Type): boolean {
@@ -279,7 +350,13 @@ function keyVerdict<B extends UnionContext, H extends Union<B>>(host: Mut<H>, e:
   verdicts.set(t, found);
   // Codegen sees the type lowered, which drops the marks that say a field is optional.
   const lowered = host.ctx.tables().typing.lower(t);
-  if (!verdicts.has(lowered)) verdicts.set(lowered, found);
+  if (!verdicts.has(lowered)) {
+    verdicts.set(lowered, found);
+    // A generic alias's instance lowers to the union made for its arguments, whose members are
+    // other records than the instance's, and codegen tests each of them.
+    const l = typeof lowered === "string" ? undefined : host.ctx.tables().typing.rec(lowered);
+    if (l !== undefined && l.kind === "union") for (const m of l.members) keyVerdict<B, H>(host, e, key, m, verdicts, visiting);
+  }
   return found;
 }
 
@@ -316,10 +393,8 @@ export function bothSides<B extends UnionContext, H extends Union<B>>(host: Mut<
     throw new CompileError("E0101", `both sides of '?:' must have the same type, not '${host.ctx.tables().typing.show(then)}' and '${host.ctx.tables().typing.show(otherwise)}'`, e.start, e.end);
   }
   const union = host.ctx.tables().typing.unionType([then, otherwise]);
-  const intoThen = `type '${host.ctx.tables().typing.show(then)}' is not assignable to type '${host.ctx.tables().typing.show(union)}'`;
-  host.coerce(e.then, then, union, intoThen);
-  const intoElse = `type '${host.ctx.tables().typing.show(otherwise)}' is not assignable to type '${host.ctx.tables().typing.show(union)}'`;
-  host.coerce(e.else, otherwise, union, intoElse);
+  host.coerceAs(e.then, then, union, "type ", " is not assignable to type ", "");
+  host.coerceAs(e.else, otherwise, union, "type ", " is not assignable to type ", "");
   return union;
 }
 
@@ -333,10 +408,8 @@ function optionalClosure<B extends UnionContext, H extends Union<B>>(host: Mut<H
   const signature: FunctionRecord = fn.throws !== undefined ? { kind: "function", name: fn.name, names, params: fn.params.slice(), returns: fn.returns, throws: fn.throws, fields: [] } : { kind: "function", name: fn.name, names, params: fn.params.slice(), returns: fn.returns, fields: [] };
   const own = host.ctx.tables().typing.callableFrom(signature);
   const union = host.ctx.tables().typing.unionType([own, "null"]);
-  const intoThen = `type '${host.ctx.tables().typing.show(then)}' is not assignable to type '${host.ctx.tables().typing.show(union)}'`;
-  host.coerce(e.then, then, union, intoThen);
-  const intoElse = `type '${host.ctx.tables().typing.show(otherwise)}' is not assignable to type '${host.ctx.tables().typing.show(union)}'`;
-  host.coerce(e.else, otherwise, union, intoElse);
+  host.coerceAs(e.then, then, union, "type ", " is not assignable to type ", "");
+  host.coerceAs(e.else, otherwise, union, "type ", " is not assignable to type ", "");
   return union;
 }
 

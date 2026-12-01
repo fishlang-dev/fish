@@ -360,24 +360,20 @@ test("input fed to zlib in several chunks is compressed and decompressed whole",
   removed(dir);
 }, { timeout: 30_000 });
 
-// Whether clang can build for the host with the address sanitizer.
-function asan(): boolean {
+// Fails the test unless clang can build for the host with the address sanitizer, which every
+// runner the tests run on has.
+function needAsan(): void {
   try {
     sanitizedTarget(HOST_TARGET.clone(), ["address"]);
-    return true;
-  } catch (_e) {
-    return false;
+  } catch (e) {
+    assert(false, `clang can't build for the host with the address sanitizer: ${e.message}`);
   }
 }
 
 // A promise form whose future is dropped, losing a race, leaves its job running on the blocking
 // pool; the job reads its own copy of the input, so the memory reused meanwhile is never its own.
-// Skipped, saying so, where clang can't build with the address sanitizer.
 test("a promise form that loses a race finishes its job on memory of its own", () => {
-  if (!asan()) {
-    console.log("skipped: clang can't build for the host with the address sanitizer");
-    return;
-  }
+  needAsan();
   const dir = scratch("fish-zlib-");
   write(join(dir, "main.fsh"), `import { deflate, ZlibError } from "node:zlib";
 

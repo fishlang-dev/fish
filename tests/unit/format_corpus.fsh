@@ -15,6 +15,18 @@ import { read, root } from "./support.fsh";
 const REFUSED: [string, string][] = [
   ["tests/programs/octal_escape.fsh", "octal escapes are refused"],
   ["tests/programs/regex.fsh > regex_unterminated", "an unterminated regular expression"],
+  ["tests/programs/regex.fsh > regex_backslash_line_end", "an unterminated regular expression"],
+  ["tests/programs/numeric_literals.fsh > numeric_exponent_operator", "an exponent with no digit"],
+  ["tests/programs/numeric_literals.fsh > numeric_exponent_letter", "an exponent with no digit"],
+  ["tests/programs/numeric_literals.fsh > numeric_exponent_bare", "an exponent with no digit"],
+  ["tests/programs/numeric_literals.fsh > numeric_exponent_sign", "an exponent with no digit"],
+  ["tests/programs/numeric_literals.fsh > numeric_hex_empty", "a base prefix with no digit"],
+  ["tests/programs/numeric_literals.fsh > numeric_binary_empty", "a base prefix with no digit"],
+  ["tests/programs/numeric_literals.fsh > numeric_octal_empty", "a base prefix with no digit"],
+  ["tests/programs/numeric_literals.fsh > numeric_binary_bad_digit", "a base prefix with no digit"],
+  ["tests/programs/numeric_literals.fsh > numeric_separator_after_prefix", "a misplaced numeric separator"],
+  ["tests/programs/numeric_literals.fsh > numeric_separator_trailing", "a misplaced numeric separator"],
+  ["tests/programs/numeric_literals.fsh > numeric_separator_doubled", "a misplaced numeric separator"],
   ["tests/programs/type.fsh > type_newline_extends", "'extends' on a new line after a type"],
   ["tests/programs/throw.fsh > throw_newline", "a line break after 'throw'"],
   ["tests/programs/modules_parse_error_elsewhere/b.fsh", "a parse error in an imported file"],
@@ -30,6 +42,10 @@ const REFUSED: [string, string][] = [
   ["tests/programs/jsx.fsh > jsx_void_with_content", "an element with no content written open"],
   ["tests/programs/jsx.fsh > jsx_spread_on_element", "a spread into an HTML element's attributes"],
   ["tests/programs/jsx.fsh > jsx_never_closed", "an element never closed"],
+  ["tests/programs/jsx.fsh > jsx_attribute_string_unterminated", "an attribute string never closed"],
+  ["tests/programs/nesting.fsh > nesting_too_deep", "nesting past what the compiler's stack takes"],
+  ["tests/programs/nesting.fsh > nesting_conditional_chain_too_long", "nesting past what the compiler's stack takes"],
+  ["tests/programs/nesting.fsh > nesting_else_if_chain_too_long", "nesting past what the compiler's stack takes"],
 ];
 
 // The compiler's sources, each with a test of its own below.
@@ -219,12 +235,10 @@ function programs(file: string, units: Mut<Units>): void {
   if (open) units.sources.push(lines.join("\n"));
 }
 
-// What the native formatter takes too long on to check inside a test's time: each level of nested
-// hugged callbacks copies the documents Bun's formatter shares, so time grows with the nesting
-// depth. Each is left out until the documents are shared natively too.
+// What the native formatter takes too long on to check inside a test's time: most of it goes to
+// finding string positions by offset in a long source.
 const SLOW: [string, string][] = [
-  ["tests/programs/lock.fsh > lock_reentrant_deep", "seventeen nested callbacks never finish"],
-  ["src/codegen.fsh", "takes about 9 of the 10 seconds a test has"],
+  ["src/codegen.fsh", "takes about 8 of the 10 seconds a test has"],
 ];
 
 function slow(name: string): boolean {
@@ -235,8 +249,7 @@ function slow(name: string): boolean {
 // The programs' groups by the first letter of the file under tests/programs, one test each.
 const GROUPS: string[] = ["ab", "cd", "efg", "hijkl", "mno", "pqr", "st", "uvwxyz"];
 
-// lock.fsh is a group of its own: its deeply nested callbacks take the native formatter far longer
-// than Bun's, so it would take its letter's programs past a test's time with it.
+// lock.fsh is a group of its own, holding the corpus's most deeply nested callbacks.
 const LOCK = "tests/programs/lock.fsh";
 
 function groupOf(file: string): usize | undefined {

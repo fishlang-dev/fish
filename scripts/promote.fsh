@@ -9,11 +9,11 @@
 // the fixpoint out, which an hour and a half shorter run is only for trying the script.
 //   fishc run scripts/promote.fsh -- <version> [--tarball <path>] [--no-fixpoint]
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
-import { hostKey, pinned, stage0Digest, tarballName, written, type Pinned } from "./stage0.fsh";
+import { hostKey, pinned, stage0Digest, tarballName, unpacked, written, type Pinned } from "./stage0.fsh";
 
 const ROOT = resolve(import.meta.dir, "..");
 const RELEASES = "https://github.com/fishlang-dev/fish/releases/download";
@@ -53,11 +53,7 @@ async function main(): Promise<void> throws IoError | Error {
   let p: Pinned = pinned(ROOT);
   if (p.commit === commit) fail(`stage 0 is ${tag} already`);
 
-  const tree = `/tmp/fish-stage0/${commit}`;
-  if (!existsSync(join(tree, "src", "runtime"))) {
-    mkdirSync(tree, { recursive: true });
-    output("sh", ["-c", `git archive ${commit} | tar -x -C "${tree}"`]);
-  }
+  const tree = unpacked(commit, ROOT);
   const candidate = join(tree, "candidate");
   console.log(`building ${tag} at ${tree} with the stage 0 pinned now`);
   const built = await shown([fishc, "run", "scripts/build.fsh", "--", "--source", tree, "-o", candidate], ROOT);

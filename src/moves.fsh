@@ -183,6 +183,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // The guards running now, by where each starts: a guard's loan lasts only while it runs, even
   // in a state an error carried out of it.
   guarding = new Set<usize>();
+  // The bases of optional chains being walked, by node id, and the state each left behind: the
+  // links after the base may not run.
+  bases = new Set<usize>();
+  afterBase = new Map<usize, State>();
   // What each `for...of` over an array reached through a reference holds while it runs.
   loopHolders = new Map<usize, LocalId>();
   // How each match arm's block hands on what its `return`s give, as its match does.
@@ -776,6 +780,23 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // is discarded.
   /** @throws {CompileError} */
   expr(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, consume?: Consumer, discarded = false): void {
+    this.exprIn(cx, e, consume, discarded);
+    if (this.bases.has(e.id) && !this.afterBase.has(e.id)) this.afterBase.set(e.id, join(this.state, null));
+  }
+
+  // Ends a chain whose base is node `base`: the links after the base may not have run, so what
+  // the base left, or for a base read as a place, which changes nothing, the state from before
+  // the chain, is joined in. The chain that began watching the base stops.
+  chainEnd(this: Mut<this>, base: usize, before: Ref<State>, owns: boolean): void {
+    const left = this.afterBase.has(base) ? join(this.afterBase.get(base)!, null) : join(before, null);
+    this.state = join(left, this.state);
+    if (!owns) return;
+    this.bases.delete(base);
+    this.afterBase.delete(base);
+  }
+
+  /** @throws {CompileError} */
+  exprIn(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, consume?: Consumer, discarded = false): void {
     // A value lent to a reference stays where it is.
     const lentAs = this.coercions.get(e.id);
     if (lentAs !== undefined && this.isRef(cx, lentAs) && !this.isRef(cx, cx.instance.types.get(e)!)) consume = undefined;
@@ -872,9 +893,17 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         this.callEnded(cx, e);
         return;
       }
-      case "call":
+      // What follows an optional link may not run, as the right side of `||` may not.
+      case "call": {
+        const base = optionalBase(e);
+        // A chain inside another's base shares it.
+        const owns = base !== undefined && !this.bases.has(base);
+        if (owns) this.bases.add(base!);
+        const before = base !== undefined ? join(this.state, null) : null;
         this.call(cx, e);
+        if (base !== undefined) this.chainEnd(base!, before, owns);
         return;
+      }
       // An awaited future is handed to the await, which runs it to completion.
       case "unary":
         if (e.op === "await") {
@@ -894,7 +923,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       case "tagged":
         if (e.template.kind === "template") for (const x of e.template.exprs) this.expr(cx, x, `'${PLACE}' moved here into the quote; use '${PLACE}.clone()' to keep a copy`);
         return;
-      case "index":
+      case "index": {
+        const base = optionalBase(e);
+        // A chain inside another's base shares it.
+        const owns = base !== undefined && !this.bases.has(base);
+        if (owns) this.bases.add(base!);
+        const before = base !== undefined ? join(this.state, null) : null;
         if (consume !== undefined && this.element(cx, e) && !cx.tables.typing.isCopy(cx.instance.types.get(e)!)) throw this.elementMove(cx, e, cx.instance.types.get(e)!);
         if (this.key(cx, e) === undefined) this.expr(cx, e.object);
         else {
@@ -902,7 +936,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           this.use(cx, e, consume);
         }
         this.expr(cx, e.index);
+        if (base !== undefined) this.chainEnd(base!, before, owns);
         return;
+      }
       case "update":
         this.expr(cx, e.operand);
         this.change(cx, e.operand);
@@ -1024,10 +1060,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           this.lendReadPlaces(cx, e.left, false, COMPARING, e.id, e.start, loanIdx);
         }
         // The right side of `&&`, `||` and `??` may not run.
-        const before = join(this.state, null);
+        const short = e.op === "&&" || e.op === "||" || e.op === "??";
+        const before = short ? join(this.state, null) : null;
         this.expr(cx, e.right, rightGiven);
         if (comparing) this.releaseCallAt(e.id);
-        if (e.op === "&&" || e.op === "||" || e.op === "??") this.state = join(before, this.state);
+        if (short) this.state = join(before, this.state);
         return;
       }
       // `x!` is x's value, handed over or read as x is.
@@ -2676,7 +2713,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // A loan lasts while one of its holders may still be used, or for its call.
   live(cx: Ref<MoveCx<T, B, I>>, loan: Ref<Loan>, at: usize): boolean {
     if (loan.guard === true) return this.guarding.has(loan.start);
-    return loan.call !== undefined || [...loan.holders].some((h) => (this.last.get(h) ?? -1) > (at as f64));
+    if (loan.call !== undefined) return true;
+    for (const h of loan.holders) if ((this.last.get(h) ?? -1) > (at as f64)) return true;
+    return false;
   }
 
   // A value can't be moved out of a field read through a reference, or a shared value every
@@ -2710,10 +2749,13 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       return;
     }
     if (e.kind !== "assign") return;
+    // The value of `&&=`, `||=` and `??=`, and so the assignment, may not run.
+    const short = e.op === "&&=" || e.op === "||=" || e.op === "??=";
     // A whole value written through a mutable reference changes everything it points to,
     // and can't keep references there, nor be handed on as well.
     if (this.isRef(cx, cx.instance.types.get(target)!) && this.coercions.has(target.id)) {
       this.expr(cx, target);
+      const before1 = short ? join(this.state, null) : undefined;
       const shown1 = this.text(cx, target);
       this.expr(cx, e.value, `'${PLACE}' moved here into what '${shown1}' points to; use '${PLACE}.clone()' to keep a copy`);
       this.change(cx, target, e.end);
@@ -2721,11 +2763,13 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       if (consume !== undefined && !cx.tables.typing.isCopy(cx.instance.types.get(e)!)) {
         throw new CompileError("E0201", `this assignment's value can't be used: it was moved into what '${this.text(cx, target)}' points to, which only borrows it`, e.start, e.end);
       }
+      if (before1 !== undefined) this.state = join(before1, this.state);
       return;
     }
     if (e.op !== "=") this.expr(cx, target);
     // A target's indexes run before the value, as in JavaScript.
     else this.indexes(cx, target);
+    const before = short ? join(this.state, null) : undefined;
     // A place inside a variable is found before the value runs, so a nested function the
     // value calls can't replace the variable from under it.
     const nested = cx.instance.envs !== undefined && holdsNode({ of: "expr", node: e.value }, (n) => n.of === "expr" && cx.instance.envs!.has(n.node));
@@ -2757,6 +2801,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       throw new CompileError("E0201", `'${this.text(cx, target)}' is a setter, which keeps the value assigned to it, so this assignment can't also be used as a value; assign a clone`, e.start, e.end);
     }
     if (consume !== undefined && !cx.tables.typing.isCopy(cx.instance.types.get(e)!) && this.key(cx, target) !== undefined) this.use(cx, target, consume);
+    if (before !== undefined) this.state = join(before, this.state);
     return;
   }
 
@@ -2880,8 +2925,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   /** @throws {CompileError} */
   raising(this: Mut<this>, cx: Ref<MoveCx<T, B, I>>): void {
     if (this.frames.length === 0) return;
-    // A literal being built inside the `try` is abandoned by the error, so what its parts
-    // borrowed is free where the error is caught. One the `try` sits inside is still being built.
+    // A literal being built, a call, an assignment or a `for...of` loop inside the `try` is
+    // abandoned by the error, so what it borrowed is free where the error is caught. One the
+    // `try` sits inside is still running.
     const i = this.frames.length - 1;
     const from = this.frames[i]!.start;
     const to = this.frames[i]!.end;
@@ -2895,8 +2941,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     let abandoned: Loan[] = [];
     if (this.state !== null) {
       for (const [at, loan] of this.state.loans) {
-        const temp = loan.call === NEW_OBJECT || loan.call === NEW_ARRAY || loan.call === COMPARING || loan.call === SWITCHING;
-        if (!temp || loan.holders.size > 0) continue;
+        if (loan.call === undefined || loan.holders.size > 0) continue;
         if (loan.start < from || loan.end > to) continue;
         ats.push(at);
         abandoned.push(copyLoan(loan));
@@ -3549,6 +3594,26 @@ function loopIds(loops: Ref<{ id: usize; end: usize }[]>): usize[] {
 // The local an id names, or nothing without one.
 function localRecord<A extends Lifetime>(arenas: Ref<Arenas, A>, id: LocalId | undefined): Ref<Local, A> | undefined {
   return id !== undefined ? arenas.localOf(id) : undefined;
+}
+
+// The node id of what the first optional link of the chain `e` ends, itself included, reads
+// through: everything after it may not run.
+function optionalBase(e: Ref<Expr>): usize | undefined {
+  switch (e.kind) {
+    case "member":
+    case "index": {
+      const inner = optionalBase(e.object);
+      return inner !== undefined ? inner : e.optional ? e.object.id : undefined;
+    }
+    case "call": {
+      const inner = optionalBase(e.callee);
+      return inner !== undefined ? inner : e.optional ? e.callee.id : undefined;
+    }
+    case "nonNull":
+      return optionalBase(e.expr);
+    default:
+      return undefined;
+  }
 }
 
 // What has moved, and what is lent, on either of two ways here. Moves and loans are never changed

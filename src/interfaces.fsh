@@ -47,8 +47,9 @@ export function familyMismatch(f: BodyId, family: FunctionType, members: Mut<Mem
   if (written.length !== members.typingView().rec(family).params.length) return `it takes ${written.length} parameter${written.length === 1 ? "" : "s"}, where '${members.typingView().show(family)}' takes ${members.typingView().rec(family).params.length}`;
   if (members.arenas().bodyOf(f).throws !== undefined) return `it can throw, which '${members.typingView().show(family)}' doesn't say`;
   const given = members.returnOf(f, { start: at.start, end: at.end });
-  const swap = byName(members.typing(), [...written, given], own, g.own);
-  if (members.typeParamsOf(f).some((p, i) => !sameBounds(members.typing(), p, g.own[i as usize]!))) return "its type parameters' bounds differ";
+  const placeholders = members.typeParamsOf(f);
+  const swap = byName(members.typing(), [...written, given, ...placeholders], own, g.own);
+  if (boundsDiffer(members, placeholders, g.own, swap)) return "its type parameters' bounds differ";
   const params = written.map((p) => members.replaced(p, swap));
   const expected = members.typingView().rec(family).params;
   const wrong = params.findIndex((p, i) => !same(members.typing(), p, expected[i as usize]!));
@@ -76,11 +77,21 @@ function byName(typing: Mut<Typing>, types: Ref<Type[]>, names: Ref<string[]>, t
 }
 
 
-// Whether two type parameters standing for each other have the same bound.
-function sameBounds(typing: Ref<Typing>, a: Type, b: Type): boolean {
-  const x = boundOf(typing, a);
-  const y = boundOf(typing, b);
-  return x === y || (x !== undefined && y !== undefined && typing.keyOf(x) === typing.keyOf(y));
+// Whether type parameters standing for those at their places in `to` are bounded otherwise, a
+// bound naming its fellows, as `U extends Holder<T>`, read with `swap` standing them for `to`'s.
+/** @throws {CompileError} */
+function boundsDiffer(members: Mut<Members>, own: Ref<Type[]>, to: Ref<Type[]>, swap: Ref<TypeMap<Type, Type>>): boolean {
+  for (let i: usize = 0; i < own.length; i++) {
+    const x = boundOf(members.typingView(), own[i]!);
+    const y = boundOf(members.typingView(), to[i]!);
+    if (x === undefined || y === undefined) {
+      if (x !== y) return true;
+      continue;
+    }
+    const z = members.replaced(x, swap);
+    if (z !== y && members.typingView().keyOf(z) !== members.typingView().keyOf(y)) return true;
+  }
+  return false;
 }
 
 function boundOf(typing: Ref<Typing>, t: Type): Type | undefined {
@@ -197,14 +208,14 @@ function check(type: Type, trait: InterfaceType, members: Mut<Members>, at: Span
       let swap = new TypeMap<Type, Type>();
       if (m.generic !== undefined || found.generic !== undefined) {
         if (found.generic?.names.length !== m.generic?.names.length) return `types of method '${m.name}' are incompatible`;
-        let parts: Type[] = [...found.params, found.returns];
+        let parts: Type[] = [...found.params, found.returns, ...found.generic!.own];
         if (found.throws !== undefined) parts.push(found.throws);
         swap = byName(members.typing(), parts, found.generic!.names, m.generic!.own);
-        if (found.generic!.own.some((p, i) => !sameBounds(members.typing(), p, m.generic!.own[i as usize]!))) return `types of method '${m.name}' are incompatible: their type parameters' bounds differ`;
+        if (boundsDiffer(members, found.generic!.own, m.generic!.own, swap)) return `types of method '${m.name}' are incompatible: their type parameters' bounds differ`;
       }
       const params = found.params.map((p) => members.replaced(p, swap));
       const thrown = found.throws !== undefined ? members.replaced(found.throws, swap) : undefined;
-      let fit = !params.some((p, i) => !same(members.typing(), p, m.params[i as usize]!)) && params.length === m.params.length;
+      let fit = params.length === m.params.length && !params.some((p, i) => !same(members.typing(), p, m.params[i as usize]!));
       if (fit) {
         const returns = members.replaced(found.returns, swap);
         fit = returnsFit(members, { start: at.start, end: at.end }, returns, m.returns);
@@ -233,10 +244,11 @@ function check(type: Type, trait: InterfaceType, members: Mut<Members>, at: Span
     if (m.generic !== undefined) {
       const own = ownTypeParams(members.arenas().bodyOf(method));
       if (own.length !== m.generic.names.length) return `method '${m.name}' must be generic with ${m.generic.names.length} type parameter${m.generic.names.length === 1 ? "" : "s"}, as '${members.typingView().rec(trait).name}' declares it`;
-      let parts: Type[] = [...written, given];
+      const placeholders = members.typeParamsOf(method);
+      let parts: Type[] = [...written, given, ...placeholders];
       if (thrown !== undefined) parts.push(thrown);
       swap = byName(members.typing(), parts, own, m.generic.own);
-      if (members.typeParamsOf(method).some((p, i) => !sameBounds(members.typing(), p, m.generic!.own[i as usize]!))) return `types of method '${m.name}' are incompatible: its type parameters' bounds differ from '${members.typingView().rec(trait).name}''s`;
+      if (boundsDiffer(members, placeholders, m.generic.own, swap)) return `types of method '${m.name}' are incompatible: its type parameters' bounds differ from '${members.typingView().rec(trait).name}''s`;
     }
     const params = written.map((p) => members.replaced(p, swap));
     const result = members.replaced(given, swap);

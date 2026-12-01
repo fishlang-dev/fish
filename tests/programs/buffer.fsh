@@ -137,3 +137,42 @@ function main() {}
 // error: 'std:buffer' has no export named 'Blob'
 import { Blob } from "node:buffer";
 function main() {}
+// case: buffer_read_float_errors_release
+// mode: release
+// expect: ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 4. Received 5
+// expect: ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 0. Received 1
+// expect: ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 0. Received -1
+// expect: ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 4. Received 9223372036854775807
+// expect: ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 7. Received -9223372036854775807
+// expect: ERR_BUFFER_OUT_OF_BOUNDS Attempt to access memory outside buffer bounds
+function show(e: RangeError) {
+  console.log(e.code, e.message);
+}
+function main() {
+  const r = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]);
+  try { r.readFloatLE(5); } catch (e) { show(e); }
+  try { r.readDoubleBE(1); } catch (e) { show(e); }
+  try { r.readDoubleLE(-1); } catch (e) { show(e); }
+  try { r.readUInt32BE(9223372036854775807); } catch (e) { show(e); }
+  try { r.readInt8(-9223372036854775807); } catch (e) { show(e); }
+  try { Buffer.alloc(7).readDoubleLE(0); } catch (e) { show(e); }
+}
+// case: buffer_alloc_negative
+// panic: invalid array length
+function main() {
+  const n = -1;
+  console.log(Buffer.alloc(n));
+}
+// case: buffer_alloc_negative_release
+// mode: release
+// panic: invalid array length
+function main() {
+  const n = -1;
+  console.log(Buffer.alloc(n));
+}
+// case: buffer_concat_length
+// expect: <Buffer 01 02> <Buffer 01 02 03 00 00> <Buffer >
+function main() {
+  const list = [Buffer.from([1, 2]), Buffer.from([3])];
+  console.log(Buffer.concat(list, 2), Buffer.concat(list, 5), Buffer.concat(list, 0));
+}

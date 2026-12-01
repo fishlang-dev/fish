@@ -2,7 +2,7 @@ import type { CompileError } from "./diag.fsh";
 import { expression, leftHandSide, sequence } from "./expressions.fsh";
 import { isToken, type Token } from "./lexer.fsh";
 import {
-  accessorOf, block, decorated, documentedArrow, documentedThrows, isModifier, modifierOf, endStatement, func, statement, type ClassMember, type ClassNode, type Cursor, type EnumMember, type Expr, type Modifier,
+  accessorOf, block, decorated, documentedArrow, NEST_BODY, documentedThrows, isModifier, modifierOf, endStatement, func, statement, type ClassMember, type ClassNode, type Cursor, type EnumMember, type Expr, type Modifier,
   type PropertyName, type Specifier, type Stmt, type TypeNode, type TypeParam,
 } from "./parser.fsh";
 import { annotation, parameters, propertyName, returnAnnotation, throwsClause, type, typeParameters, typeReference } from "./types.fsh";
@@ -192,7 +192,12 @@ function classMember(c: Mut<Cursor>): ClassMember {
 // An overload signature or an abstract member has no body.
 /** @throws {CompileError} */
 function memberBody(c: Mut<Cursor>): Stmt[] | undefined {
-  if (c.at("{")) return block(c);
+  if (c.at("{")) {
+    c.enter(NEST_BODY);
+    const body = block(c);
+    c.depth -= NEST_BODY;
+    return body;
+  }
   endMember(c);
   return undefined;
 }

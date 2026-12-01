@@ -103,3 +103,30 @@ test("a range that names a -0 pre-release opts into that version's pre-releases,
   holds("1.5.0-beta", "^1.0.0-0", false, failures);
   assert(failures.length === 0, failures.join("\n"));
 });
+
+function is(got: string, want: string, what: string): void {
+  assert(got === want, `${what}: expected ${want}, got ${got}`);
+}
+
+// Each case as npm's semver answers it.
+test("parts past Number.MAX_SAFE_INTEGER, and ranges whose bound passes it, are refused as npm refuses them", () => {
+  const max = "9007199254740991";
+  for (const text of [`${max}.0.0`, `1.${max}.0`, `1.2.${max}`, `1.2.3-${max}`]) is(formatVersion(v(text)), text, text);
+  for (const text of [`>=1.2.${max}`, `>1.2.${max}`, `<${max}`, `1.x - ${max}.0.0`, `~${max}.0.0`, `^1.2.${max}`]) assert(parseRange(text) !== undefined, `'${text}' didn't parse as a range`);
+  for (const text of [`^${max}`, `^0.0.${max}`, `~1.${max}`, `${max}.x`, `<=${max}`, `>${max}`, `1.2.3 - ${max}`]) assert(parseRange(text) === undefined, `'${text}' parsed as a range`);
+  for (const big of ["9007199254740992", "9223372036854775807", "9223372036854775808", "18446744073709551616"]) {
+    for (const text of [`${big}.0.0`, `1.${big}.0`, `1.2.${big}`]) assert(parseVersion(text) === undefined, `'${text}' parsed as a version`);
+    is(formatVersion(v(`1.2.3-${big}`)), `1.2.3-${big}`, `a pre-release of ${big}`);
+    for (const text of [`^${big}`, `~1.${big}`, `>=1.2.${big}`, `1.x - ${big}.0.0`, `${big}.x`, `<=${big}`, `1.2.3 - ${big}`]) assert(parseRange(text) === undefined, `'${text}' parsed as a range`);
+  }
+  // A number from the bound up is text, so it orders above numbers and among words by its characters.
+  is(String(compare(v("1.2.3-9007199254740992"), v("1.2.3-5"))), "1", "past the bound against a number");
+  is(String(compare(v("1.2.3-9007199254740992"), v("1.2.3-alpha"))), "-1", "past the bound against a word");
+  is(String(compare(v(`1.2.3-${max}`), v("1.2.3-9007199254740990"))), "1", "the bound against the number below it");
+  assert(inRange("1.2.3-9007199254740992", "1.2.3-9007199254740992"), "1.2.3-9007199254740992 isn't in its own range");
+});
+
+test("a leading zero is refused only on a pre-release identifier of digits alone, as npm refuses it", () => {
+  for (const text of ["1.0.0-00a", "1.0.0-01a", "1.0.0-0a.00b", "1.0.0-0"]) is(formatVersion(v(text)), text, text);
+  for (const text of ["1.0.0-01", "1.0.0-a.00"]) assert(parseVersion(text) === undefined, `'${text}' parsed as a version`);
+});

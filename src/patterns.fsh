@@ -1,7 +1,7 @@
 import { CompileError } from "./diag.fsh";
 import { expression, primary, unary } from "./expressions.fsh";
 import { isToken } from "./lexer.fsh";
-import { isReserved, type Cursor, type Expr, type Pattern, type PatternProp } from "./parser.fsh";
+import { isReserved, NEST_OTHER, type Cursor, type Expr, type Pattern, type PatternProp } from "./parser.fsh";
 import { propertyName } from "./types.fsh";
 import { nextId } from "./ids.fsh";
 
@@ -10,8 +10,12 @@ import { nextId } from "./ids.fsh";
 
 /** @throws {CompileError} */
 export function bindingPattern(c: Mut<Cursor>): Pattern {
-  if (c.at("{")) return objectPattern(c);
-  if (c.at("[")) return arrayPattern(c);
+  if (c.at("{") || c.at("[")) {
+    c.enter(NEST_OTHER);
+    const p = c.at("{") ? objectPattern(c) : arrayPattern(c);
+    c.depth -= NEST_OTHER;
+    return p;
+  }
   const name = c.ident();
   return { id: nextId(c.ids), kind: "ident", name: name.text, start: name.start, end: name.end };
 }
@@ -149,6 +153,14 @@ export function toPattern(c: Mut<Cursor>, e: Expr): Pattern {
 // A pattern after `case` in a `match`: alternatives separated by `|`.
 /** @throws {CompileError} */
 export function matchPattern(c: Mut<Cursor>): Pattern {
+  c.enter(NEST_OTHER);
+  const p = matchPatternAt(c);
+  c.depth -= NEST_OTHER;
+  return p;
+}
+
+/** @throws {CompileError} */
+function matchPatternAt(c: Mut<Cursor>): Pattern {
   const first = singlePattern(c);
   if (!c.at("|")) return first;
   const start = first.start;

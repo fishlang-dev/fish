@@ -55,7 +55,7 @@ import type { InstanceId } from "./arenas.fsh";
 import type { Checked, Instance } from "./check.fsh";
 import type { Type, Typing } from "./typing.fsh";
 import { rustShim, type Shim } from "./rustshim.fsh";
-import { split } from "./split.fsh";
+import { split, syncUnwind } from "./split.fsh";
 import { allocators, allocs, allocsJson, formatAllocs } from "./allocs.fsh";
 import { formatLayouts, layoutsJson, layoutsOf, probing } from "./typelayout.fsh";
 import { binaryFunctions, bloat, bloatJson, formatBloat, irFunctions, type Sized } from "./bloat.fsh";
@@ -250,9 +250,18 @@ function bundled(ir: string[], loaded: Ref<Loaded>): string[] {
   used.sort((a, b) => (a as i64) - (b as i64));
   if (used.length === 0) return ir;
   const bytes = new TextEncoder().encode(bundle(loaded.packages, used));
-  let text = "";
+  // Escaped into bytes and decoded once: a string grown a character at a time is copied each time.
+  let escaped: u8[] = [];
   const hex = "0123456789ABCDEF";
-  for (const c of bytes) text += c >= 0x20 && c < 0x7f && c !== 0x22 && c !== 0x5c ? String.fromCharCode(c as u16) : `\\${hex.charAt((c >> 4) as i64)}${hex.charAt((c & 15) as i64)}`;
+  for (const c of bytes) {
+    if (c >= 0x20 && c < 0x7f && c !== 0x22 && c !== 0x5c) escaped.push(c);
+    else {
+      escaped.push(0x5c);
+      escaped.push(hex.charCodeAt((c >> 4) as usize) as u8);
+      escaped.push(hex.charCodeAt((c & 15) as usize) as u8);
+    }
+  }
+  const text = new TextDecoder().decode(escaped);
   let out = ir;
   out.push(`@fsh.js.bundle = private unnamed_addr constant [${bytes.length + 1} x i8] c"${text}\\00"`);
   out.push("");
@@ -749,7 +758,7 @@ function parts(pieces: Ref<string[]>, symbols: PartSymbols, release: boolean, ta
   // the code after it unwinds as if its frame were gone. A synchronous table says nothing at a
   // return, and a panic unwinds only from calls.
   const limit = debug ? 0 : UNIT_LENGTH;
-  const halves = withoutGlobalIsel(release, target) ? split(pieces.map((p) => p.replace(/^(define [^\n]*) uwtable( personality [^\n]* \{| \{)$/gm, "$1 uwtable(sync)$2")), symbols.std, symbols.own, symbols.byFile, limit) : split(pieces, symbols.std, symbols.own, symbols.byFile, limit);
+  const halves = withoutGlobalIsel(release, target) ? split(pieces.map((p) => syncUnwind(p)), symbols.std, symbols.own, symbols.byFile, limit) : split(pieces, symbols.std, symbols.own, symbols.byFile, limit);
   const args = [...target.compile, "-x", "ir", "-", ...optimization(release, target), "-funwind-tables"];
   let cached: Unit[] = [];
   for (let i: usize = 0; i < halves.std.length; i++) cached.push({ name: i === 0 ? "std" : `std-${i + 1}`, args: [...args], stdin: halves.std[i]!, inputs: [] });
@@ -1283,7 +1292,7 @@ function discoverFuzz(session: BuildSession, dir: string, files: Ref<string[]>):
     try {
       const targets = liftFuzz(compilation, loaded.modules, paths);
       let shown: FuzzTarget[] = [];
-      for (const t of targets) shown.push({ name: t.name, module: { file: relative(realDir, t.module.path), path: t.module.path }, index: t.index });
+      for (const t of targets) shown.push({ name: t.name, module: { file: relative(realDir, t.module.path), path: t.module.path }, index: t.index, throws: t.throws });
       return shown;
     } catch (e) {
       if (e instanceof CompileError) throw sourced(e, copyNames(compilation.names), loaded.sources);
@@ -1694,39 +1703,39 @@ function settledImports(path: string, src: string, settled: Ref<Set<string>>): s
 // Compact JSON laid out as `JSON.stringify(value, null, 2)` lays it out: each member on a line of
 // its own, two spaces deeper than its container, with empty containers kept as `{}` and `[]`.
 export function indented(json: string): string {
-  let out = "";
+  let out: string[] = [];
   let depth = 0;
   let quoted = false;
   for (let i = 0; i < json.length; i++) {
     const c = json[i]!;
     if (quoted) {
-      out += c;
+      out.push(c);
       if (c === "\\") {
-        out += json[i + 1]!;
+        out.push(json[i + 1]!);
         i++;
       } else if (c === '"') quoted = false;
       continue;
     }
     if (c === '"') {
       quoted = true;
-      out += c;
+      out.push(c);
     } else if (c === "{" || c === "[") {
       const next = json[i + 1];
       if (next === "}" || next === "]") {
-        out += c + next;
+        out.push(c + next);
         i++;
       } else {
         depth++;
-        out += `${c}\n${"  ".repeat(depth)}`;
+        out.push(`${c}\n${"  ".repeat(depth)}`);
       }
     } else if (c === "}" || c === "]") {
       depth--;
-      out += `\n${"  ".repeat(depth)}${c}`;
-    } else if (c === ",") out += `,\n${"  ".repeat(depth)}`;
-    else if (c === ":") out += ": ";
-    else out += c;
+      out.push(`\n${"  ".repeat(depth)}${c}`);
+    } else if (c === ",") out.push(`,\n${"  ".repeat(depth)}`);
+    else if (c === ":") out.push(": ");
+    else out.push(c);
   }
-  return out;
+  return out.join("");
 }
 
 // A copy of `flags`, for a session of its own.

@@ -165,6 +165,9 @@ function indexLine(line: string, at: string): IndexLine {
   }
 }
 
+// A semantic version as fish.toml has one written: no leading zeros, no `v`, no build metadata.
+const PLAIN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?$/;
+
 // A package's versions from its index file, two letters deep as crates.io keeps it, each line one
 // version; a line that isn't one is refused naming where it is.
 /** @throws {Error | IoError} */
@@ -185,6 +188,9 @@ export function versions(url: string, dir: string, name: string): IndexEntry[] {
     const written = raw.version;
     const text = written !== undefined && isString(written) ? written : "";
     const version = text !== "" ? parseVersion(text) : undefined;
+    // A version written plainly that parseVersion still refuses has a part past what npm reads, as
+    // a fishc that didn't check could publish; it leaves out that version alone, not the package.
+    if (version === undefined && PLAIN.test(text)) continue;
     // Written exactly as it's printed, since it goes into URLs, cache paths and the lock.
     if (version === undefined || formatVersion(version) !== text) throw new Error(`${at}: its version isn't a semantic version written plainly, as in "1.2.0"`);
     if (seen.has(text)) throw new Error(`${at}: version ${text} is listed twice`);
@@ -268,6 +274,8 @@ export function resolveVersions(index: Ref<Index>, roots: Ref<Map<string, Reques
       }
       const all = read.get(name)!;
       const want = locked.get(name);
+      // The index leaves such a version out, so resolving again would move off it without a word.
+      if (want !== undefined && parseVersion(want) === undefined) throw new Unresolved(`the lock pins '${name}' at ${want}, a version with a part past 9007199254740991 that npm can't read and the registry's versions leave out; run 'fishc update ${name}' to move to one that fits`, name);
       let best = all.find((e) => e.text === want && fitsAll(e, ranges));
       if (best === undefined) {
         let fitting = all.filter((e) => !e.yanked && fitsAll(e, ranges));

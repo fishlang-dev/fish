@@ -142,6 +142,120 @@ function main() {
 // expect: [ 'name' ]
 // expect: { name: 'a' }
 // expect: dispose a
+// case: dispose_spread_counted
+class Res {
+  static readonly disposed: Atomic<i64> = new Atomic(0);
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { Res.disposed.add(1); }
+}
+function run(): void {
+  const r = new Res("a");
+  const copy = { ...r, extra: 1 };
+  console.log(copy.name, copy.extra);
+}
+function main() {
+  run();
+  console.log(Res.disposed.load());
+}
+// expect: a 1
+// expect: 1
+// case: dispose_spread_new_refused
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log("dispose"); }
+}
+function main() {
+  const copy = { ...new Res("a") };
+  console.log(copy.name);
+}
+// error: 7:18: error[E0214]: this spread would take apart a new 'Res', but 'Res' has a '[Symbol.dispose]' method
+// case: dispose_spread_call_refused
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log("dispose"); }
+}
+function make(): Res { return new Res("a"); }
+function main() {
+  const copy = { ...make() };
+  console.log(copy.name);
+}
+// error: error[E0214]: this spread would take apart a new 'Res'
+// case: dispose_spread_choice_refused
+class Res {
+  static readonly disposed: Atomic<i64> = new Atomic(0);
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { Res.disposed.add(1); }
+}
+function run(c: boolean): void {
+  const r = new Res("a");
+  const o = { ...(c ? r : new Res("b")) };
+  console.log(o.name);
+}
+function main() {
+  run(true);
+  run(false);
+  console.log(Res.disposed.load());
+}
+// error: error[E0214]: this spread would take apart the 'Res' this choice moves, but 'Res' has a '[Symbol.dispose]' method
+// case: dispose_spread_choice_of_places_refused
+class Res {
+  static readonly disposed: Atomic<i64> = new Atomic(0);
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { Res.disposed.add(1); }
+}
+function run(c: boolean): void {
+  const r = new Res("a");
+  const s = new Res("b");
+  const o = { ...(c ? r : s) };
+  console.log(o.name);
+}
+function main() {
+  run(true);
+  run(false);
+  console.log(Res.disposed.load());
+}
+// error: error[E0214]: this spread would take apart the 'Res' this choice moves, but 'Res' has a '[Symbol.dispose]' method
+// case: dispose_spread_nullish_refused
+class Res {
+  static readonly disposed: Atomic<i64> = new Atomic(0);
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { Res.disposed.add(1); }
+}
+function run(c: boolean): void {
+  const m: Res | undefined = c ? new Res("m") : undefined;
+  const o = { ...(m ?? new Res("b")) };
+  console.log(o.name);
+}
+function main() {
+  run(true);
+  run(false);
+  console.log(Res.disposed.load());
+}
+// error: error[E0214]: this spread would take apart the 'Res' this choice moves, but 'Res' has a '[Symbol.dispose]' method
+// case: dispose_spread_match_refused
+class Res {
+  static readonly disposed: Atomic<i64> = new Atomic(0);
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { Res.disposed.add(1); }
+}
+function run(c: boolean): void {
+  const r = new Res("a");
+  const o = { ...match (c) { case true => r, case false => new Res("b") } };
+  console.log(o.name);
+}
+function main() {
+  run(true);
+  run(false);
+  console.log(Res.disposed.load());
+}
+// error: error[E0214]: this spread would take apart the 'Res' this choice moves, but 'Res' has a '[Symbol.dispose]' method
 // case: dispose_scope_end
 class Res {
   name: string;
@@ -2618,4 +2732,256 @@ async function main() {
   };
   const v = await work(1);
   console.log(v);
+}
+// case: dispose_panic_at_scope_exit_drops_the_rest
+class Res {
+  name: string;
+  parts: i64;
+  constructor(name: string, parts: i64) { this.name = name; this.parts = parts; }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`dispose ${this.name}`);
+    console.log(10 / this.parts);
+  }
+}
+function inner() {
+  const _a = new Res("a", 1);
+  const _b = new Res("b", 0);
+  console.log("body");
+}
+function main() {
+  const _outer = new Res("outer", 1);
+  inner();
+}
+// expect: body
+// expect: dispose b
+// expect: dispose a
+// expect: 10
+// expect: dispose outer
+// expect: 10
+// panic: attempt to divide by zero
+// case: dispose_panic_in_a_temporary_drops_the_locals
+class Res {
+  name: string;
+  parts: i64;
+  constructor(name: string, parts: i64) { this.name = name; this.parts = parts; }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`dispose ${this.name}`);
+    console.log(10 / this.parts);
+  }
+}
+function main() {
+  const _kept = new Res("kept", 5);
+  console.log(new Res("temporary", 0).name);
+}
+// expect: temporary
+// expect: dispose temporary
+// expect: dispose kept
+// expect: 2
+// panic: attempt to divide by zero
+// case: dispose_panic_in_a_subclass_runs_the_base
+class Base {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`dispose base ${this.name}`); }
+}
+class Sub extends Base {
+  parts: i64 = 0;
+  constructor(name: string) { super(name + "!"); }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`dispose sub ${this.name}`);
+    console.log(10 / this.parts);
+  }
+}
+function main() {
+  const _s = new Sub("s");
+  console.log("body");
+}
+// expect: body
+// expect: dispose sub s!
+// expect: dispose base s!
+// panic: attempt to divide by zero
+// case: dispose_assigned_when_its_index_panics
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name + "!"; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`dispose ${this.name}`); }
+}
+function main() {
+  let xs: Res[] = [new Res("a")];
+  const i: usize = 5;
+  xs[i] = new Res("b");
+}
+// expect: dispose b!
+// expect: dispose a!
+// panic: index out of bounds
+// case: dispose_reassigned_over_a_panicking_value
+class Res {
+  name: string;
+  d: i64;
+  constructor(name: string, bad: boolean) { this.name = name; this.d = bad ? 0 : 1; }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`dispose ${this.name}`);
+    if (10 / this.d === 0) console.log("never");
+  }
+}
+function main() {
+  const _outer = new Res("outer", false);
+  let r = new Res("old", true);
+  r = new Res("new", false);
+  console.log(r.name);
+}
+// expect: dispose old
+// expect: dispose new
+// expect: dispose outer
+// panic: attempt to divide by zero
+// case: dispose_map_set_over_a_panicking_value
+class Res {
+  name: string;
+  d: i64;
+  constructor(name: string, bad: boolean) { this.name = name; this.d = bad ? 0 : 1; }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`dispose ${this.name}`);
+    if (10 / this.d === 0) console.log("never");
+  }
+}
+function main() {
+  const _outer = new Res("outer", false);
+  let m = new Map<string, Res>();
+  m.set("k", new Res("old", true));
+  m.set("k", new Res("new", false));
+}
+// expect: dispose old
+// expect: dispose new
+// expect: dispose outer
+// panic: attempt to divide by zero
+// case: dispose_returned_past_a_panicking_local
+class Res {
+  name: string;
+  d: i64;
+  constructor(name: string, bad: boolean) { this.name = name; this.d = bad ? 0 : 1; }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`dispose ${this.name}`);
+    if (10 / this.d === 0) console.log("never");
+  }
+}
+function make(): Res {
+  const _local = new Res("local", true);
+  return new Res("returned", false);
+}
+function main() {
+  const _outer = new Res("outer", false);
+  const r = make();
+  console.log(r.name);
+}
+// expect: dispose local
+// expect: dispose returned
+// expect: dispose outer
+// panic: attempt to divide by zero
+// case: dispose_moved_out_of_narrowing
+// expect: overload
+// expect: as
+// expect: bang
+// expect: dispose bang
+// expect: dispose as
+// expect: dispose overload
+// A value with a disposer moves out of an overload's narrowed result, a narrowing 'as' and a '!'.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`dispose ${this.name}`); }
+}
+function make(x: i64): Res;
+function make(x: string): string;
+function make(x: i64 | string): Res | string {
+  if (typeof x === "string") return x;
+  return new Res("overload");
+}
+function pick(u: Res | string): Res {
+  return u as Res;
+}
+function main() {
+  const a = make(1);
+  console.log(a.name);
+  const b = pick(new Res("as"));
+  console.log(b.name);
+  const u: Res | undefined = new Res("bang");
+  const c = u!;
+  console.log(c.name);
+}
+// case: dispose_moved_out_of_a_narrowed_variable_dev
+// expect: 1 2 2
+// expect: 3
+// A value with a disposer moves out of a variable narrowed by control flow, through 'as' and '!'.
+const drops = new Atomic<i64>(0);
+class Res {
+  n: i64;
+  constructor(n: i64) { this.n = n; }
+  [Symbol.dispose](this: Mut<this>): void { drops.add(1); }
+}
+function pickAs(k: i64): Res | string | i64 {
+  if (k === 0) return 0;
+  return new Res(k);
+}
+function pickBang(k: i64): Res | string | undefined {
+  if (k === 0) return "s" + "";
+  return new Res(k);
+}
+function main() {
+  let u = pickAs(1);
+  let a = 0;
+  if (typeof u !== "number") {
+    const r = u as Res;
+    a = r.n;
+  }
+  const w = pickBang(2);
+  let b = 0;
+  if (typeof w !== "string") {
+    const c = w!;
+    b = c.n;
+  }
+  console.log(a, b, drops.load());
+  {
+    const x = pickAs(3);
+    if (typeof x !== "number") { const _y = x as Res; }
+  }
+  console.log(drops.load());
+}
+// case: dispose_moved_out_of_a_narrowed_variable_release
+// mode: release
+// expect: 1 2 2
+// expect: 3
+// A value with a disposer moves out of a variable narrowed by control flow, through 'as' and '!'.
+const drops = new Atomic<i64>(0);
+class Res {
+  n: i64;
+  constructor(n: i64) { this.n = n; }
+  [Symbol.dispose](this: Mut<this>): void { drops.add(1); }
+}
+function pickAs(k: i64): Res | string | i64 {
+  if (k === 0) return 0;
+  return new Res(k);
+}
+function pickBang(k: i64): Res | string | undefined {
+  if (k === 0) return "s" + "";
+  return new Res(k);
+}
+function main() {
+  let u = pickAs(1);
+  let a = 0;
+  if (typeof u !== "number") {
+    const r = u as Res;
+    a = r.n;
+  }
+  const w = pickBang(2);
+  let b = 0;
+  if (typeof w !== "string") {
+    const c = w!;
+    b = c.n;
+  }
+  console.log(a, b, drops.load());
+  {
+    const x = pickAs(3);
+    if (typeof x !== "number") { const _y = x as Res; }
+  }
+  console.log(drops.load());
 }

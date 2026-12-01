@@ -69,13 +69,22 @@ static JSContext *fsh_js_enter(void) {
     fsh_js_context = JS_NewContext(fsh_js_runtime);
     fsh_js_host(fsh_js_context);
   }
-  pthread_mutex_lock(&fsh_js_deferred_lock);
-  for (int64_t i = 0; i < fsh_js_deferred_count; i++) {
-    JS_FreeValueRT(fsh_js_runtime, fsh_js_deferred[i]->value);
-    fsh_rt_free(fsh_js_deferred[i]);
+  // The list is taken whole and freed outside its lock: freeing a value may drop a Fish callback
+  // whose captures release more values, entering the engine again on this thread.
+  for (;;) {
+    pthread_mutex_lock(&fsh_js_deferred_lock);
+    fsh_js **taken = fsh_js_deferred;
+    int64_t count = fsh_js_deferred_count;
+    fsh_js_deferred = NULL;
+    fsh_js_deferred_count = fsh_js_deferred_room = 0;
+    pthread_mutex_unlock(&fsh_js_deferred_lock);
+    for (int64_t i = 0; i < count; i++) {
+      JS_FreeValueRT(fsh_js_runtime, taken[i]->value);
+      fsh_rt_free(taken[i]);
+    }
+    free(taken);
+    if (count == 0) break;
   }
-  fsh_js_deferred_count = 0;
-  pthread_mutex_unlock(&fsh_js_deferred_lock);
   // The engine measures its stack from the thread that last entered it, and tasks move threads.
   if (fsh_js_depth++ == 0) JS_UpdateStackTop(fsh_js_runtime);
   return fsh_js_context;
@@ -527,6 +536,16 @@ int64_t fsh_rt_js_length(fsh_js *b, const char *what, const char *declared, cons
   if (JS_GetLength(cx, b->value, &length) < 0) fsh_js_throw(cx, where);
   fsh_js_leave();
   return length;
+}
+// A Fish array's buffer for a JS array of length elements of size bytes; a length no buffer can
+// hold, as a proxy's may claim, panics rather than wrapping to a short one.
+void *fsh_rt_js_array_alloc(int64_t length, int64_t size, const char *where) {
+  int64_t bytes;
+  if (length < 0 || __builtin_mul_overflow(length, size, &bytes)) {
+    fsh_panic_at(where);
+    fsh_rt_panic("capacity overflow\n");
+  }
+  return fsh_rt_array_alloc(bytes);
 }
 // Writes a property of a JS object, giving up the value's box.
 void fsh_rt_js_set(fsh_js *object, fsh_str *key, fsh_js *part, const char *where) {

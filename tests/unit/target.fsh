@@ -184,7 +184,7 @@ async function main() {
 function linuxRun(arch: string, cpu: string): void {
   const sysroot = arch === "arm64" ? process.env.FISH_TEST_SYSROOT_ARM64 : process.env.FISH_TEST_SYSROOT_AMD64;
   if (sysroot === undefined || sysroot === "" || !docker() || hostTriple() === `${cpu}-unknown-linux-gnu`) {
-    console.log(`skipped: runs a program built for ${cpu} Linux needs FISH_TEST_SYSROOT_${arch.toUpperCase()} and Docker`);
+    console.log(`skip: runs a program built for ${cpu} Linux needs FISH_TEST_SYSROOT_${arch.toUpperCase()} and Docker`);
     return;
   }
   const dir = scratch("fish-target-");
@@ -212,7 +212,7 @@ test("runs a program built for x86_64 Linux", () => {
 function staticRun(arch: string, cpu: string): void {
   const sysroot = arch === "arm64" ? process.env.FISH_TEST_SYSROOT_MUSL_ARM64 : process.env.FISH_TEST_SYSROOT_MUSL_AMD64;
   if (sysroot === undefined || sysroot === "" || !docker()) {
-    console.log(`skipped: runs a static program for ${cpu} Linux from scratch needs FISH_TEST_SYSROOT_MUSL_${arch.toUpperCase()} and Docker`);
+    console.log(`skip: runs a static program for ${cpu} Linux from scratch needs FISH_TEST_SYSROOT_MUSL_${arch.toUpperCase()} and Docker`);
     return;
   }
   const dir = scratch("fish-static-");
@@ -242,7 +242,7 @@ test("runs a static program for x86_64 Linux from scratch", () => {
 // A musl target is refused before the build without lld, so it would never reach the Dockerfile.
 test("a build with --dockerfile keeps the user's own Dockerfile", () => {
   if (Bun.which("ld.lld") === null) {
-    console.log("skipped: no ld.lld on PATH");
+    console.log("skip: no ld.lld on PATH");
     return;
   }
   const dir = scratch("fish-dockerfile-");
@@ -360,7 +360,7 @@ test("the Dockerfile goes beside the binary, never over the user's own or the bi
 
 test("--static and --dockerfile refused where they can't apply", () => {
   if (hostTriple()?.endsWith("-musl") ?? true) {
-    console.log("skipped: the host is musl or not a target");
+    console.log("skip: the host is musl or not a target");
     return;
   }
   const dir = scratch("fish-target-");

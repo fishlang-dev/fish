@@ -526,8 +526,9 @@ export class NodeMap<K extends Id, V> {
   constructor(entries?: [K, V][]) {
     if (entries !== undefined) {
       let a = entries!;
+      a.reverse();
       while (a.length > 0) {
-        const [node, value] = a.shift()!;
+        const [node, value] = a.pop()!;
         this.set(node, value);
       }
     }
@@ -624,7 +625,8 @@ export class NodeSet<K extends Id> {
   constructor(nodes?: K[]) {
     if (nodes !== undefined) {
       let a = nodes!;
-      while (a.length > 0) this.add(a.shift()!);
+      a.reverse();
+      while (a.length > 0) this.add(a.pop()!);
     }
   }
 
@@ -700,6 +702,8 @@ export class Rewrites implements Replacements {
   // Statement lists checking edited, keyed by the body they are in, their owner's id and field:
   // each copy of a generic class's body edits its own. A rebuild reads those of `rebuilding`.
   private lists = new Map<string, Stmt[]>();
+  // The keys of `lists` by body, in the order they were first recorded.
+  private listKeys = new Map<usize, string[]>();
   rebuilding: usize | undefined = undefined;
   private funcs = new Map<usize, Func>();
   private typeAliases = new Map<usize, TypeAlias>();
@@ -799,21 +803,10 @@ export class Rewrites implements Replacements {
   // through this table, and the body holds rebuilt copies of them, not the table's own.
   refresh(this: Mut<this>, body: Ref<Stmt[]>): void {
     if (!this.hasChanges) return;
-    let wanted = new Set<string>();
-    for (const id of this.stmts.keys()) wanted.add(`stmt ${id}`);
-    for (const id of this.exprs.keys()) wanted.add(`expr ${id}`);
-    for (const id of this.declarators.keys()) wanted.add(`declarator ${id}`);
-    for (const id of this.params.keys()) wanted.add(`param ${id}`);
-    for (const id of this.patterns.keys()) wanted.add(`pattern ${id}`);
-    for (const id of this.typeNodes.keys()) wanted.add(`typeNode ${id}`);
-    for (const id of this.objectProps.keys()) wanted.add(`objectProp ${id}`);
-    for (const id of this.classMembers.keys()) wanted.add(`classMember ${id}`);
-    for (const id of this.typeMembers.keys()) wanted.add(`typeMember ${id}`);
-    for (const id of this.patternProps.keys()) wanted.add(`patternProp ${id}`);
     let found: Refreshed[] = [];
     for (const s of body) {
       walk({ of: "stmt", node: s }, (n) => {
-        if (!wanted.has(`${n.of} ${nodeIdOf(n)}`)) return;
+        if (!this.holds(reborrowNode(n))) return;
         if (n.of === "stmt") found.push({ of: "stmt", node: cloneStmt(n.node) });
         else if (n.of === "expr") found.push({ of: "expr", node: cloneExpr(n.node) });
         else if (n.of === "declarator") found.push({ of: "declarator", node: cloneDeclarator(n.node) });
@@ -843,11 +836,34 @@ export class Rewrites implements Replacements {
     }
   }
 
+  // Whether the table holds a replacement for `n`.
+  private holds(n: Ref<AnyNode>): boolean {
+    const raw = nodeIdOf(n);
+    if (raw < 0) return false;
+    const id = raw as usize;
+    switch (n.of) {
+      case "stmt": return this.stmts.has(id);
+      case "expr": return this.exprs.has(id);
+      case "declarator": return this.declarators.has(id);
+      case "param": return this.params.has(id);
+      case "pattern": return this.patterns.has(id);
+      case "typeNode": return this.typeNodes.has(id);
+      case "objectProp": return this.objectProps.has(id);
+      case "classMember": return this.classMembers.has(id);
+      case "typeMember": return this.typeMembers.has(id);
+      case "patternProp": return this.patternProps.has(id);
+      default: return false;
+    }
+  }
+
   endRebuild(this: Mut<this>): void {
     // A later check of the body starts from the lists checking edited, so they are rebuilt too:
     // the body holds copies of them, not the lists themselves.
-    const prefix = this.rebuilding !== undefined ? `${this.rebuilding} ` : " ";
-    const keys = [...this.lists.keys()].filter((k) => k.startsWith(prefix));
+    let keys: string[] = [];
+    if (this.rebuilding !== undefined) {
+      const of = this.listKeys.get(this.rebuilding);
+      if (of !== undefined) keys = of.slice();
+    }
     for (const k of keys) {
       let list = this.lists.get(k)!.slice();
       rebuiltStmts(list, this);
@@ -904,6 +920,13 @@ export class Rewrites implements Replacements {
     this.made++;
     this.listAt.set(key, this.made);
     if (this.checking.length > 0 && this.loweredAt.has(body)) this.late.store(1);
+    if (!this.lists.has(key)) {
+      let keys: string[] = [];
+      const had = this.listKeys.get(body);
+      if (had !== undefined) keys = had.slice();
+      keys.push(key);
+      this.listKeys.set(body, keys);
+    }
     this.lists.set(key, list);
   }
 

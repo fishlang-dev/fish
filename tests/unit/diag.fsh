@@ -79,3 +79,12 @@ test("diagnostics import nothing, so they compile without the rest of the compil
   const source = read(join(root(), "src", "diag.fsh"));
   same(source.split("\n").filter((line) => line.startsWith("import ")).join("\n"), "", "imports");
 });
+
+test("an error a kept check moved forward renders where its text is now", () => {
+  // As `fishc watch` keeps the entry file after a line is added above it: base 0, every kept
+  // position 5 later.
+  const now = "// x\nlet a = 1\nuse(a)\n";
+  let e = new CompileError("E0201", "bad", 14, 15, { message: "moved here", start: 4, end: 5 });
+  e.sources = [{ base: 0, src: now, file: "f.fsh", moves: [[0, 17, 5]] }];
+  same(formatError(e, "f.fsh", now), ["f.fsh:3:5: error[E0201]: bad", " 3 | use(a)", "   |     ^", "f.fsh:2:5: note: moved here", " 2 | let a = 1", "   |     ^"].join("\n"), "rendered");
+});

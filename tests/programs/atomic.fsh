@@ -77,16 +77,24 @@ function main() {
 function main() {
   const a: Option<Atomic<i64>> = new Atomic(1);
   a!.add(2);
-  console.log(a!.load());
+}
+// case: atomic_boolean_through_unwrap
+// error: 'store' works on the 'Atomic' where it lives, so call it on a variable or a field; narrow the Option
+function main() {
   const b: Option<Atomic<boolean>> = new Atomic(true);
   b!.store(false);
-  console.log(b!.load());
+}
+// case: lock_through_unwrap
+// error: 'update' works on the 'Lock' where it lives, so call it on a variable or a field; narrow the Option
+function main() {
   const c: Option<Lock<i64>> = new Lock(1);
   c!.update((v) => { v += 5; });
-  console.log(c!.update((v) => v + 0));
+}
+// case: cell_through_unwrap
+// error: 'set' works on the 'Cell' where it lives, so call it on a variable or a field; narrow the Option
+function main() {
   const d: Option<Cell<i64>> = new Cell(1);
   d!.set(7);
-  console.log(d!.get());
 }
 // case: atomic_wrong_argument
 // error: is not assignable to parameter of type 'i64'

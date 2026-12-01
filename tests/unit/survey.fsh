@@ -284,9 +284,7 @@ test("a file that can't be read adds its own blocker, not its lines", () => {
   done(third);
 });
 
-test("an unreadable file or directory is skipped, and a deeply nested file is unread", () => {
-  // The deeply nested file is left out: natively it overflows the stack rather than being reported
-  // as too deeply nested, as Bun's RangeError lets it be.
+test("an unreadable file or directory is skipped", () => {
   const dir = project([["a.ts", "var a = 1;\n"], ["secret/b.ts", "var b = 1;\n"]]);
   try {
     chmodSync(join(dir, "secret"), 0o000);
@@ -299,6 +297,16 @@ test("an unreadable file or directory is skipped, and a deeply nested file is un
   } catch (e) {
     assert(false, e.message);
   }
+  done(dir);
+});
+
+test("a file too deeply nested to parse is counted unread, not a crash", () => {
+  const dir = project([["a.ts", "var a = 1;\n"], ["deep.ts", `const x = ${"(".repeat(20000)}1${")".repeat(20000)};\n`]]);
+  const r = survey(dir);
+  assert(r.files === 2, `${r.files} files`);
+  assert(r.unread.files === 1, `${r.unread.files} unread`);
+  const parse: Ref<RuleCount> = r.waiting[rule(r, "parse", true)]!;
+  same(parse.examples.length > 0 ? parse.examples[0]!.note ?? "" : "", "this is nested too deeply to compile; split it into smaller parts", "the note");
   done(dir);
 });
 

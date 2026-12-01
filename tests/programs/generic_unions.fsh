@@ -569,3 +569,25 @@ async function main(): Promise<void> {
 // expect: z1
 // expect: e2
 // expect: w3
+// case: generic_unions_written_f64_covers_number
+// A written `f64` member covers an argument's `number`, so `T` is what is left.
+function others<T>(x: T | f64): T[] {
+  let out: T[] = [];
+  if (typeof x !== "number") out.push(x);
+  return out;
+}
+function main() {
+  const v: string | number = "a";
+  const got: string[] = others(v);
+  console.log(got.length, got[0]);
+}
+// expect: 1 a
+// case: generic_unions_every_member_covered
+// An argument every written member covers still decides T, written f64 or number alike.
+function pick<T>(x: T | f64): T | f64 { return x; }
+function pickNumber<T>(x: T | number): T | number { return x; }
+function absent<T>(x: T | f64 | null): string { return "ok"; }
+function main() {
+  console.log(pick(2.5), pickNumber(1.5), absent(2.5));
+}
+// expect: 2.5 1.5 ok

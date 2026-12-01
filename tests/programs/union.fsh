@@ -131,6 +131,35 @@ function main() {
   }
 }
 // error: narrow it to one member first
+// case: union_field_change_through_bang
+class Counter { n: i64 = 0; inc(this: Mut<this>) { this.n += 1; } }
+type A = { kind: "a"; box: { c: Counter } }
+type B = { kind: "b"; box: { c: Counter }; n: i64 }
+
+function main() {
+  let u: A | B = { kind: "b", box: { c: new Counter() }, n: 1 }
+  u.box!.c.inc()
+}
+// error: can't call 'inc' on 'box' through '{ box: { c: Counter }; kind: "a" } | { box: { c: Counter }; kind: "b"; n: i64 }'; narrow it to one member first
+// case: union_field_change_through_element
+class Counter { n: i64 = 0; inc(this: Mut<this>) { this.n += 1; } }
+type A = { kind: "a"; cs: Counter[] }
+type B = { kind: "b"; cs: Counter[]; n: i64 }
+
+function main() {
+  let u: A | B = { kind: "b", cs: [new Counter()], n: 1 }
+  u.cs[0].inc()
+}
+// error: can't call 'inc' on 'cs' through
+// case: union_field_write_through_bang
+type A = { kind: "a"; box: { x: i64 } }
+type B = { kind: "b"; box: { x: i64 }; n: i64 }
+
+function main() {
+  let u: A | B = { kind: "b", box: { x: 5 }, n: 1 }
+  u.box!.x = 9
+}
+// error: can't assign to 'box' through
 // case: union_interface
 interface Shape {
   area(): i64

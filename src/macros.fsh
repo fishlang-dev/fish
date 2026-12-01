@@ -52,9 +52,13 @@ export function expandMacros(compilation: Mut<Compilation>, loaded: Mut<Loaded>,
       const at: Ref<Expr> = found[0]!.decorator;
       throw new CompileError("E1103", `macros gave declarations using macros ${ROUNDS} rounds deep; does a macro give back what it was applied to, with its decorator?`, at.start, at.end);
     }
+    if (builtinOnly(loaded, sites)) {
+      applyBuiltins(compilation, loaded, sites);
+      continue;
+    }
     // The program as linked, from copies, for checking and running the macros; an import of what
     // an expansion will make isn't there yet, and nothing the macros use may need one.
-    let { loaded: copy, of } = copied(compilation.ids, loaded);
+    let { loaded: copy, of } = copied(compilation.ids, loaded, sites);
     const program = flatten(compilation, copy, library, true);
     const macros = macroFunctions(program);
     let linkedAt = new Map<usize, usize>();
@@ -118,17 +122,65 @@ export function expandMacros(compilation: Mut<Compilation>, loaded: Mut<Loaded>,
           pins = ran.pins;
           out = ran.out;
         }
-        const made = out.length;
-        const statements: Mut<Stmt[]> = loaded.modules[site.module]!.statements;
-        // The expansion takes the decorated statement's place, its statements in order.
-        statements.splice((site.index as i64) + at, 1);
-        let j: i64 = 0;
-        while (out.length > 0) {
-          statements.splice((site.index as i64) + at + j, 0, out.shift()!);
-          j++;
-        }
-        count = count + made - 1;
+        count = count + out.length - 1;
+        placeExpansion(loaded.modules[site.module]!.statements, (site.index as i64) + at, out);
       }
+    }
+  }
+}
+
+// The expansion takes the decorated statement's place, its statements in order.
+function placeExpansion(statements: Mut<Stmt[]>, at: i64, out: Stmt[]) {
+  statements.splice(at, 1);
+  let j: i64 = 0;
+  while (out.length > 0) {
+    statements.splice(at + j, 0, out.shift()!);
+    j++;
+  }
+}
+
+// Whether a round's decorators are all the compiler's own, in a program with no macro function
+// outside std that one might name: such a round runs no macro code, so it links and checks
+// nothing first.
+function builtinOnly(loaded: Ref<Loaded>, sites: Ref<Site[]>): boolean {
+  const none = new Map<string, Func>();
+  for (const m of loaded.modules) {
+    if (m.path.startsWith("std:")) continue;
+    for (const s of m.statements) {
+      const d = declOf(s);
+      if (d.kind === "function" && d.macro) return false;
+    }
+  }
+  for (const site of sites) {
+    for (const p of placed(declOf(loaded.modules[site.module]!.statements[site.index]!))) if (!builtin(p.decorator, none)) return false;
+  }
+  return true;
+}
+
+// A round of the compiler's own decorators, applied as a round with macros applies them.
+/** @throws {CompileError | Error} */
+function applyBuiltins(compilation: Mut<Compilation>, loaded: Mut<Loaded>, sites: Ref<Site[]>) {
+  let prepared = new NodeMap<Expr, Prepared>();
+  for (const site of sites) {
+    let own = placed(declOf(loaded.modules[site.module]!.statements[site.index]!));
+    own.reverse();
+    while (own.length > 0) {
+      const d = own.pop()!;
+      prepared.set(cloneExpr(d.decorator), { linked: d.decorator, args: [], builtin: true });
+    }
+  }
+  for (let k = sites.length; k > 0; k--) {
+    const site: Ref<Site> = sites[k - 1]!;
+    let count: usize = 1;
+    for (;;) {
+      const at = nextPrepared(loaded.modules[site.module]!.statements, site.index, count, prepared);
+      if (at < 0) break;
+      const s: Ref<Stmt> = loaded.modules[site.module]!.statements[site.index + (at as usize)]!;
+      const pending = pendingOf(declOf(s));
+      if (!prepared.has(pending.decorator)) break;
+      let out = derived(compilation, declOf(s), s.kind === "export", pending);
+      count = count + out.length - 1;
+      placeExpansion(loaded.modules[site.module]!.statements, (site.index as i64) + at, out);
     }
   }
 }
@@ -357,50 +409,38 @@ function placed(d: Ref<Stmt>): Placed[] {
 }
 
 // Every file's statements copied, so linking the copy leaves the files as written, and the copy
-// of each statement, by the id of the one it copies.
-function copied(ids: Mut<Ids>, loaded: Ref<Loaded>): { loaded: Loaded; of: Map<usize, Stmt> } {
+// of each decorated statement, by the id of the one it copies. An import's target and a global
+// stay the handles the files hold, as linking reads only where each one is.
+function copied(ids: Mut<Ids>, loaded: Ref<Loaded>, sites: Ref<Site[]>): { loaded: Loaded; of: Map<usize, Stmt> } {
+  let wanted = new Set<usize>();
+  for (const site of sites) wanted.add(loaded.modules[site.module]!.statements[site.index]!.id);
   let of = new Map<usize, Stmt>();
-  let copies = new Map<usize, Module>();
+  let modules: Module[] = [];
   for (let k: usize = 0; k < loaded.modules.length; k++) {
     const m: Ref<Module> = loaded.modules[k]!;
     let fresh = renumberStmts(cloneStmts(m.statements), () => nextId(ids));
+    fresh.reverse();
     let statements: Stmt[] = [];
+    let targets = new NodeMap<Stmt, Module>();
     while (fresh.length > 0) {
-      // The copy stands in both, as one statement.
-      const [kept, seen] = dup(fresh.shift()!);
-      of.set(m.statements[statements.length]!.id, seen);
-      statements.push(kept);
-    }
-    const owner: Ref<{ name: string; dir: string; lib: string } | undefined> = m.owner;
-    const made: Module = { path: m.path, file: m.file, base: m.base, src: m.src, statements, targets: new NodeMap<Stmt, Module>(), globals: new Map<string, Module>(), whole: m.whole, owner: owner === undefined ? undefined : { name: owner.name, dir: owner.dir, lib: owner.lib }, pkg: m.pkg };
-    copies.set(k, made);
-  }
-  for (let k: usize = 0; k < loaded.modules.length; k++) {
-    const m: Ref<Module> = loaded.modules[k]!;
-    let copy = copies.get(k)!;
-    for (let i: usize = 0; i < m.statements.length; i++) {
-      const target = m.targets.get(m.statements[i]!);
-      if (target === undefined) continue;
-      const to = copies.get(moduleIndex(loaded, target));
-      if (to === undefined) continue;
-      const key = cloneStmt(copy.statements[i]!);
-      copy.targets.set(key, to);
+      const s = fresh.pop()!;
+      const written: Ref<Stmt> = m.statements[statements.length]!;
+      const target = m.targets.get(written);
+      if (target !== undefined) targets.set(cloneStmt(s), target);
+      if (wanted.has(written.id)) {
+        // The copy stands in both, as one statement.
+        const [kept, seen] = dup(s);
+        of.set(written.id, seen);
+        statements.push(kept);
+      } else statements.push(s);
     }
     let globals = new Map<string, Module>();
-    for (const [name, g] of m.globals) {
-      const to = copies.get(moduleIndex(loaded, g));
-      if (to !== undefined) globals.set(name, to);
-    }
-    copy.globals = globals;
-    copies.set(k, copy);
+    for (const name of m.globals.keys()) globals.set(name, m.globals.get(name)!);
+    const owner: Ref<{ name: string; dir: string; lib: string } | undefined> = m.owner;
+    modules.push({ path: m.path, file: m.file, base: m.base, src: m.src, statements, targets, globals, whole: m.whole, owner: owner === undefined ? undefined : { name: owner.name, dir: owner.dir, lib: owner.lib }, pkg: m.pkg });
   }
-  return { loaded: { ...loaded, modules: [...copies.values()] }, of };
-}
-
-// A file's place in the program, by its path, which names one file.
-function moduleIndex(loaded: Ref<Loaded>, m: Ref<Module>): usize {
-  for (let i: usize = 0; i < loaded.modules.length; i++) if (loaded.modules[i]!.path === m.path) return i;
-  return loaded.modules.length;
+  // Linking the copy reads its files alone.
+  return { loaded: { modules, sources: [], packages: [], rust: [] }, of };
 }
 
 // The names a file means by itself: its own declarations and its imports.

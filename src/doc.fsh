@@ -19,7 +19,14 @@ export type Doc =
   | { kind: "lineSuffix"; contents: Doc; endsLine: boolean }
   | { kind: "lineSuffixBoundary" }
   | { kind: "label"; label: string; contents: Doc }
-  | { kind: "trim" };
+  | { kind: "trim" }
+  // One document held by several parents, as Prettier's are, where a copy would grow with each
+  // level of nesting. Its breaks are propagated when it is made, and `breaks` says whether it breaks
+  // the group enclosing it.
+  | { kind: "shared"; box: SharedBox; breaks: boolean };
+
+type SharedDoc = { doc: Doc };
+type SharedBox = shared<SharedDoc>;
 
 // Each a fresh document, for code that owns what it builds, as Fish's does; the constants below are
 // the same documents for code that shares them.
@@ -50,7 +57,7 @@ export function group(contents: Doc, options: { shouldBreak?: boolean; id?: stri
 // The first state that fits is printed flat; when none does, the last is printed broken.
 // The group's contents are its first state itself, which propagating breaks reaches through it.
 export function conditionalGroup(states: Doc[], options: { shouldBreak?: boolean } = {}): Doc {
-  const [first, kept] = dup(states.shift()!);
+  const [first, kept] = share(states.shift()!);
   states.unshift(kept);
   return group(first, { shouldBreak: options.shouldBreak, expandedStates: states });
 }
@@ -93,6 +100,26 @@ function dup<T>(x: T): [T, T] {
   let m = new Map<usize, T>();
   m.set(0, x);
   return [m.get(0)!, m.get(0)!];
+}
+
+// `doc` as one document both handles hold, its breaks propagated.
+export function share(doc: Doc): [Doc, Doc] {
+  return dup(sharedDoc(doc));
+}
+
+export function sharedDoc(doc: Doc): Doc {
+  if (typeof doc === "string") return doc;
+  if (typeof doc === "object" && !Array.isArray(doc) && doc.kind === "shared") return doc;
+  let breaks: Breaks = { found: false };
+  const laid = propagateBreaks(doc, breaks);
+  const box: SharedBox = shared<SharedDoc>({ doc: laid });
+  return { kind: "shared", box, breaks: breaks.found };
+}
+
+// The document a shared one holds, or `doc` itself.
+export function unshared(doc: Ref<Doc>): Ref<Doc> {
+  if (typeof doc === "object" && !Array.isArray(doc) && doc.kind === "shared") return doc.box.doc;
+  return doc;
 }
 
 type Mode = "break" | "flat";
@@ -160,7 +187,7 @@ function propagateBreaks(doc: Doc, breaks: Mut<Breaks>): Doc {
     breaks.found = outer || d.break;
     return d;
   }
-  if (d.kind === "breakParent") {
+  if (d.kind === "breakParent" || (d.kind === "shared" && d.breaks)) {
     breaks.found = true;
     return d;
   }
@@ -278,6 +305,10 @@ function fits(mode: Mode, next: Ref<Doc>[], restDocs: Ref<Ref<Doc>[]>, restModes
     } else if (doc.kind === "indent" || doc.kind === "align" || doc.kind === "indentIfBreak" || doc.kind === "label") {
       cmdModes.push(at);
       cmds.push(doc.contents);
+      ats.push(0);
+    } else if (doc.kind === "shared") {
+      cmdModes.push(at);
+      cmds.push(doc.box.doc);
       ats.push(0);
     } else if (doc.kind === "trim") {
       left += trimEnd(out) as i64;
@@ -508,6 +539,12 @@ export function print(doc: Doc, printWidth: f64 = 80): string {
       }
     } else if (doc.kind === "label") {
       cDocs.push(doc.contents);
+      cModes.push(mode);
+      cIndents.push(ind);
+      cWidths.push(indWidth);
+      cAts.push(0);
+    } else if (doc.kind === "shared") {
+      cDocs.push(doc.box.doc);
       cModes.push(mode);
       cIndents.push(ind);
       cWidths.push(indWidth);

@@ -146,8 +146,9 @@ class Loader {
     // A Rust crate's declarations are reached by importing `rust:<crate>`, not as this file's own.
     let statements: Stmt[] = [];
     let blocks: Namespace[] = [];
+    parsed.reverse();
     while (parsed.length > 0) {
-      const s = parsed.shift()!;
+      const s = parsed.pop()!;
       if (!isRustBlock(s)) statements.push(s);
       else {
         const block = rustBlockOf(s);
@@ -180,7 +181,8 @@ class Loader {
       let warned = lowerRcEdition(cx.ids, statements, crossing);
       if (warned.length > 0) {
         let all: CompileError[] = cx.editionWarnings !== undefined ? cx.editionWarnings!.map((w) => w.clone()) : [];
-        while (warned.length > 0) all.push(warned.shift()!);
+        warned.reverse();
+        while (warned.length > 0) all.push(warned.pop()!);
         cx.editionWarnings = all;
       }
       this.modules[index]!.rc = true;
@@ -338,10 +340,15 @@ class Loader {
       this.add(cx, g, defaulted, local, false, { start: s.start, end: s.end }, "default");
       g.statements.push({ id: nextId(cx.ids), kind: "exportNamed", typeOnly: false, specifiers: [{ id: nextId(cx.ids), name: local, alias: "default", typeOnly: false, start: s.start, end: s.end }], module: undefined, start: s.start, end: s.end });
     }
+    // In rounds, so what a round adds comes after it, as a queue gives it.
     while (g.pending.length > 0) {
-      const next = g.pending.shift()!;
-      const at: Span = { start: next.declared.at.start, end: next.declared.at.end };
-      this.add(cx, g, next.declared, next.name, false, at, next.name);
+      let round = g.pending.splice(0);
+      round.reverse();
+      while (round.length > 0) {
+        const next = round.pop()!;
+        const at: Span = { start: next.declared.at.start, end: next.declared.at.end };
+        this.add(cx, g, next.declared, next.name, false, at, next.name);
+      }
     }
     const path = `pkg:${this.modules.length}`;
     const made: Module = { path, file: specifier, base: this.modules.length * (FILE_SPAN as usize), src: "", statements: g.statements, targets: noTargets(), globals: new Map<string, Module>(), whole: whole !== undefined };
@@ -369,12 +376,13 @@ class Loader {
       if (exported || !(e instanceof CompileError)) throw e;
     }
     if (made === undefined) return;
-    let overloads = jsOverloads(cx.ids, here, g.reader.statementsOf(here), made, name, g.specifier, g.index);
+    let overloads = jsOverloads(cx.ids, here, g.reader.statementsOf(here), made, name, g.specifier, g.index, given);
     // The first signature lists the others, which are declared beside it too.
     let listed: Func[] = [];
     let group: Stmt[] = [];
+    overloads.reverse();
     while (overloads.length > 0) {
-      const [one, other] = dup(overloads.shift()!);
+      const [one, other] = dup(overloads.pop()!);
       listed.push(one);
       group.push(other);
     }
@@ -384,14 +392,16 @@ class Loader {
     const base = this.declarationFile(here.file);
     // Each is shifted on its own, as the first's shift also reaches the others it lists.
     let shifted: Stmt[] = [];
-    while (group.length > 0) shifted.push(shiftSpansStmt(group.shift()!, base));
+    group.reverse();
+    while (group.length > 0) shifted.push(shiftSpansStmt(group.pop()!, base));
     const first = shifted.shift()!;
     if (exported) {
       const start = first.start;
       const end = first.end;
       g.statements.push({ id: nextId(cx.ids), kind: "export", body: first, start, end });
     } else g.statements.push(first);
-    while (shifted.length > 0) g.statements.push(shifted.shift()!);
+    shifted.reverse();
+    while (shifted.length > 0) g.statements.push(shifted.pop()!);
     for (const n of refers) {
       const found = g.reader.resolve(cx.ids, here, n);
       if (found !== undefined) g.pending.push({ declared: found, name: n });
@@ -417,8 +427,9 @@ class Loader {
     }
     shiftSpansStmts(parsed, base);
     let blocks: Namespace[] = [];
+    parsed.reverse();
     while (parsed.length > 0) {
-      const s = parsed.shift()!;
+      const s = parsed.pop()!;
       if (!isRustBlock(s)) continue;
       const block = rustBlockOf(s);
       if (block !== undefined) blocks.push(block);
@@ -447,7 +458,8 @@ class Loader {
     for (const file of fishFiles(dir, problems)) {
       // The blocks a file has are kept for the next crate, so only the matching ones are taken.
       let matching = this.blocksIn(cx, read, file).filter((b) => b.name === `rust:${crate}`);
-      while (matching.length > 0) blocks.push(matching.shift()!);
+      matching.reverse();
+      while (matching.length > 0) blocks.push(matching.pop()!);
     }
     if (blocks.length === 0) throw new CompileError("E1004", `no file of this package declares the functions of '${crate}'; declare them in one, as in 'declare module "rust:${crate}" { export function f(x: i64): i64; }'`, s.start, s.end);
     if (blocks.length > 1) throw new CompileError("E1004", `'rust:${crate}' is declared twice in this package; declare its functions in one place`, blocks[1]!.start, blocks[1]!.end);
@@ -549,7 +561,8 @@ function rustClass(ids: Mut<Ids>, rust: Mut<RustTables>, crate: string, c: Ref<E
   const at = { start: c.start, end: c.start };
   const handle: ClassMember = { id: nextId(ids), kind: "field", name: HANDLE, optional: false, definite: false, type: { id: nextId(ids), kind: "ref", name: "usize", args: [], ...at }, init: undefined, modifiers: [], decorators: [], ...at };
   let all: ClassMember[] = [handle];
-  while (members.length > 0) all.push(members.shift()!);
+  members.reverse();
+  while (members.length > 0) all.push(members.pop()!);
   const [declared, keyed] = dup<Extract<Stmt, { kind: "class" }>>({ ...c, id: nextId(ids), decorators: [], members: all });
   rust.classNodes.set(keyed, { crate, path, name: c.name });
   return declared;
@@ -806,8 +819,9 @@ export function flatten(compilation: Mut<Compilation>, loaded: Mut<Loaded>, libr
     let body = all[li]!.body.splice(0);
     renameIn(compilation.ids, body, (name) => to.get(name));
     const file = all[li]!.file;
+    body.reverse();
     while (body.length > 0) {
-      const s = body.shift()!;
+      const s = body.pop()!;
       if (firstForeign(s, foreign, file !== "" ? file : "the entry file")) program.push(s);
     }
   }
@@ -816,6 +830,9 @@ export function flatten(compilation: Mut<Compilation>, loaded: Mut<Loaded>, libr
   // Kept for a file read again into the same program, as `fishc watch` does; their bodies are
   // the program's now.
   if (!lenient) loaded.links = all;
+  // Linking a file reads the others' statements, so each kept its own; a plain build reads none
+  // again, so they go before the check holds the program beside them.
+  if (!lenient && compilation.session.plain === true) for (let i: usize = 0; i < loaded.modules.length; i++) loaded.modules[i]!.statements = [];
   return program;
 }
 
@@ -1028,8 +1045,9 @@ function apart(name: string, index: usize): string {
 function lent(m: Mut<Module>): Stmt[] {
   let taken = m.statements.splice(0);
   let out: Stmt[] = [];
+  taken.reverse();
   while (taken.length > 0) {
-    const [kept, given] = dup(taken.shift()!);
+    const [kept, given] = dup(taken.pop()!);
     m.statements.push(kept);
     out.push(given);
   }
@@ -1083,8 +1101,9 @@ function linkOf(ids: Mut<Ids>, modules: Mut<Module[]>, index: usize, indexOf: Re
   // A library gives C its entry file's exported functions, under their own names.
   let listed: Specifier[] = [];
   let spaces = new Map<string, { from: usize; explicit: boolean }>();
+  statements.reverse();
   while (statements.length > 0) {
-    let s = statements.shift()!;
+    let s = statements.pop()!;
     const target = module.targets.get(s);
     const from = target !== undefined ? indexOf.get(target.path) : undefined;
     const to: usize = from !== undefined ? from : 0;
@@ -2031,8 +2050,9 @@ class Edits implements Replacements {
     if (at !== undefined && n.kind === "call") n.args.splice(at as i64, 1);
     if (this.unencoded.has(n.id) && n.kind === "object") {
       let props = n.props.splice(0);
+      props.reverse();
       while (props.length > 0) {
-        const p = props.shift()!;
+        const p = props.pop()!;
         if (!isEncoding(p)) n.props.push(p);
       }
     }

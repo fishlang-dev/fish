@@ -320,6 +320,20 @@ async function changed(s: Mut<Server>, uri: string, version: i64, text: string):
   await s.notify("textDocument/didChange", "{\"textDocument\":{\"uri\":" + JSON.stringify(uri) + ",\"version\":" + String(version) + "},\"contentChanges\":[{\"text\":" + JSON.stringify(text) + "}]}");
 }
 
+// The result of the request 'method' at 'position' in the document at 'uri', with 'more' after it.
+async function asked(s: Mut<Server>, method: string, uri: string, position: string, more: string = ""): Promise<Json> throws IoError | JsonError {
+  const id = await s.request(method, "{\"textDocument\":{\"uri\":" + JSON.stringify(uri) + "},\"position\":" + position + more + "}");
+  const got = await s.next(answering(id));
+  return at(got, "result");
+}
+
+// The starts of the ranges of the locations in 'v', as JSON.
+function starts(v: Ref<Json>): string {
+  let out: string[] = [];
+  for (const l of items(v)) out.push(canon(at(at(l, "range"), "start")));
+  return "[" + out.join(",") + "]";
+}
+
 // Shuts the server down as the protocol asks and gives its exit code.
 async function finish(s: Mut<Server>): Promise<string> throws IoError {
   const _id = await s.request("shutdown");
@@ -705,3 +719,220 @@ facts.set("exit", code);`);
   exited(r, 0);
   removed(dir);
 }, { timeout: 20_000 });
+
+// Where `text` is first written in `src`, `by` characters in, as a position with its keys sorted.
+function spot(src: string, text: string, by: usize = 0): string {
+  const found = src.indexOf(text);
+  assert(found >= 0, `no '${text}' in the source`);
+  const lines = src.slice(0, found + (by as i64)).split("\n");
+  return `{"character":${lines[lines.length - 1]!.length},"line":${lines.length - 1}}`;
+}
+
+function navigated(): string {
+  return `class Oops {
+  code: i64 = 1;
+}
+function risky(n: i64): i64 throws Oops {
+  if (n < 0) throw new Oops();
+  return n;
+}
+function twice(n: i64): i64 {
+  return n * 2;
+}
+function main() {
+  try {
+    const total = twice(risky(4));
+    print(total);
+  } catch (e) {
+    print(e.code);
+  }
+}
+`;
+}
+
+test("hover, definition, references and hints answer at their places, and still do after a body edit moves the lines below it", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = navigated();
+  const edited = src.replace("  return n * 2;", "  const doubled = n * 2;\n  return doubled;");
+  file(dir, "nav.fsh", src);
+  const r = run(dir, `const uri = uriOf(join(dir, "nav.fsh"));
+let s = await started(fishc, dir, 0);
+await opened(s, uri, ${JSON.stringify(src)});
+const _first = await s.next(published(uri));
+const hovered = await asked(s, "textDocument/hover", uri, ${JSON.stringify(spot(src, "print(total", 7))});
+facts.set("hover", shown(at(at(hovered, "contents"), "value")));
+facts.set("hover range", canon(at(at(hovered, "range"), "start")));
+const defined = await asked(s, "textDocument/definition", uri, ${JSON.stringify(spot(src, "risky(4", 1))});
+facts.set("definition", canon(at(at(defined, "range"), "start")));
+facts.set("definition uri", shown(at(defined, "uri")));
+facts.set("uri", uri);
+const refs = await asked(s, "textDocument/references", uri, ${JSON.stringify(spot(src, "function twice", 10))}, ",\\"context\\":{\\"includeDeclaration\\":true}");
+facts.set("references", starts(refs));
+const all = "{\\"start\\":{\\"line\\":0,\\"character\\":0},\\"end\\":{\\"line\\":99,\\"character\\":0}}";
+const range = "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "},\\"range\\":" + all + "}";
+const before = await s.request("textDocument/inlayHint", range);
+let hinted: string[] = [];
+const hintedBefore = await s.next(answering(before));
+for (const h of items(at(hintedBefore, "result"))) hinted.push(canon(at(h, "position")));
+facts.set("hints", "[" + hinted.join(",") + "]");
+await changed(s, uri, 2, ${JSON.stringify(edited)});
+const _second = await s.next(published(uri));
+const inside = await asked(s, "textDocument/hover", uri, ${JSON.stringify(spot(edited, "return doubled", 8))});
+facts.set("edited hover", shown(at(at(inside, "contents"), "value")));
+const local = await asked(s, "textDocument/definition", uri, ${JSON.stringify(spot(edited, "return doubled", 8))});
+facts.set("edited local", canon(at(at(local, "range"), "start")));
+const below = await asked(s, "textDocument/hover", uri, ${JSON.stringify(spot(edited, "print(total", 7))});
+facts.set("edited below", canon(at(at(below, "range"), "start")));
+const call = await asked(s, "textDocument/definition", uri, ${JSON.stringify(spot(edited, "risky(4", 1))});
+facts.set("edited definition", canon(at(at(call, "range"), "start")));
+const refsAfter = await asked(s, "textDocument/references", uri, ${JSON.stringify(spot(edited, "function twice", 10))}, ",\\"context\\":{\\"includeDeclaration\\":true}");
+facts.set("edited references", starts(refsAfter));
+const after = await s.request("textDocument/inlayHint", range);
+let places: string[] = [];
+const hintedAfter = await s.next(answering(after));
+for (const h of items(at(hintedAfter, "result"))) places.push(canon(at(h, "position")));
+facts.set("edited hints", "[" + places.join(",") + "]");
+const code = await finish(s);
+facts.set("exit", code);`);
+  same(fact(r, "hover"), "```fsh\ntotal: i64\n```\n\nDeclared in `nav.fsh:13`", "the hover");
+  same(fact(r, "hover range"), spot(src, "total);"), "the hovered range's start");
+  same(fact(r, "definition"), spot(src, "risky(n"), "risky's definition");
+  same(fact(r, "definition uri"), fact(r, "uri"), "the definition's document");
+  same(fact(r, "references"), `[${spot(src, "twice(n")},${spot(src, "twice(risky")}]`, "twice's references");
+  same(fact(r, "hints"), `[${spot(src, "risky(4)", 8)}]`, "the hints");
+  same(fact(r, "edited hover"), "```fsh\ndoubled: i64\n```\n\nDeclared in `nav.fsh:9`", "the hover in the edited body");
+  same(fact(r, "edited local"), spot(edited, "doubled ="), "the edited body's local's definition");
+  same(fact(r, "edited below"), spot(edited, "total);"), "the hovered range below the edit");
+  same(fact(r, "edited definition"), spot(edited, "risky(n"), "risky's definition after the edit");
+  same(fact(r, "edited references"), `[${spot(edited, "twice(n")},${spot(edited, "twice(risky")}]`, "twice's references after the edit");
+  same(fact(r, "edited hints"), `[${spot(edited, "risky(4)", 8)}]`, "the hints after the edit");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 60_000 });
+
+test("completion after a '.' offers the value's members, and again as the member's name is typed", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = "class Point {\n  x: i64;\n  private secret: i64 = 0;\n  constructor(x: i64) {\n    this.x = x;\n  }\n  norm(): i64 {\n    return this.x * this.x;\n  }\n}\nfunction main() {\n  const p = new Point(3);\n  print(p.);\n}\n";
+  const typed = src.replace("print(p.)", "print(p.n)");
+  file(dir, "complete.fsh", src);
+  const r = run(dir, `const uri = uriOf(join(dir, "complete.fsh"));
+let s = await started(fishc, dir, 0);
+await opened(s, uri, ${JSON.stringify(src)});
+const first = await asked(s, "textDocument/completion", uri, ${JSON.stringify(spot(src, "p.)", 2))});
+facts.set("members", canon(first));
+await changed(s, uri, 2, ${JSON.stringify(typed)});
+const again = await asked(s, "textDocument/completion", uri, ${JSON.stringify(spot(typed, "p.n)", 3))});
+facts.set("typed", canon(again));
+const outside = await asked(s, "textDocument/completion", uri, ${JSON.stringify(spot(typed, "print(", 3))});
+facts.set("outside", canon(outside));
+const code = await finish(s);
+facts.set("exit", code);`);
+  const want = `{"isIncomplete":false,"items":[{"detail":"i64","kind":5,"label":"x"},{"kind":2,"label":"norm"}]}`;
+  same(fact(r, "members"), want, "the members after the '.'");
+  same(fact(r, "typed"), want, "the members as the name is typed");
+  same(fact(r, "outside"), `{"isIncomplete":false,"items":[]}`, "completion away from a '.'");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 60_000 });
+
+test("formatting replaces the whole document with its formatted text, and gives no edit once formatted", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = "function main(){\nprint( 1 )\n}\n";
+  const formatted = "function main() {\n  print(1);\n}\n";
+  file(dir, "format.fsh", src);
+  const r = run(dir, `const uri = uriOf(join(dir, "format.fsh"));
+const doc = "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "},\\"options\\":{\\"tabSize\\":2,\\"insertSpaces\\":true}}";
+let s = await started(fishc, dir, 0);
+await opened(s, uri, ${JSON.stringify(src)});
+const first = await s.request("textDocument/formatting", doc);
+const edits = await s.next(answering(first));
+facts.set("edits", canon(at(edits, "result")));
+await changed(s, uri, 2, ${JSON.stringify(formatted)});
+const second = await s.request("textDocument/formatting", doc);
+const none = await s.next(answering(second));
+facts.set("formatted", canon(at(none, "result")));
+const code = await finish(s);
+facts.set("exit", code);`);
+  same(fact(r, "edits"), `[{"newText":${JSON.stringify(formatted)},"range":{"end":{"character":0,"line":3},"start":{"character":0,"line":0}}}]`, "the formatting edit");
+  same(fact(r, "formatted"), "[]", "the edits once formatted");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 60_000 });
+
+test("code lenses run main and each test", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = 'function main() {\n  print(1);\n}\n\ntest("adds", () => {\n  assert(1 + 1 === 2);\n});\n';
+  file(dir, "lens.fsh", src);
+  const r = run(dir, `const uri = uriOf(join(dir, "lens.fsh"));
+let s = await started(fishc, dir, 0);
+await opened(s, uri, ${JSON.stringify(src)});
+const id = await s.request("textDocument/codeLens", "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "}}");
+let lenses: string[] = [];
+const answered = await s.next(answering(id));
+for (const l of items(at(answered, "result"))) lenses.push(canon(at(at(at(l, "range"), "start"), "line")) + " " + shown(at(at(l, "command"), "title")) + " " + shown(at(at(l, "command"), "command")) + " " + canon(item(at(at(l, "command"), "arguments"), 1)));
+facts.set("lenses", lenses.join("; "));
+const code = await finish(s);
+facts.set("exit", code);`);
+  same(fact(r, "lenses"), `0 Run fsh.run null; 4 Run test fsh.runTest "adds"`, "the lenses");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 60_000 });
+
+// `count` locals, each its own line, which an edit adds to a body.
+function spares(count: usize): string {
+  let out = "";
+  for (let i: usize = 0; i < count; i++) out += `  const _spare${i} = v;\n`;
+  return out;
+}
+
+test("each of several open documents, more than the server holds checks of, answers hover after edits to the others", () => {
+  const dir = scratch("fishc-lsp-");
+  const names = ["one", "two", "three", "four", "five", "six"];
+  let driver = "let s = await started(fishc, dir, 0);\n";
+  for (const n of names) {
+    const src = `function ${n}(v: i64): i64 {\n  return v + 1;\n}\nfunction main() {\n  const ${n}Total = ${n}(1);\n  print(${n}Total);\n}\n`;
+    file(dir, `${n}.fsh`, src);
+    driver += `await opened(s, uriOf(join(dir, "${n}.fsh")), ${JSON.stringify(src)});\nconst _${n} = await s.next(published(uriOf(join(dir, "${n}.fsh"))));\n`;
+  }
+  for (let round: usize = 0; round < 2; round++) {
+    for (const n of names) {
+      const edited = `function ${n}(v: i64): i64 {\n${spares(round + 1)}  return v + 1;\n}\nfunction main() {\n  const ${n}Total = ${n}(1);\n  print(${n}Total);\n}\n`;
+      driver += `await changed(s, uriOf(join(dir, "${n}.fsh")), ${round + 2}, ${JSON.stringify(edited)});\n`;
+      driver += `const h${n}${round} = await asked(s, "textDocument/hover", uriOf(join(dir, "${n}.fsh")), ${JSON.stringify(spot(edited, `print(${n}`, 6))});\n`;
+      driver += `facts.set("${n} ${round}", shown(at(at(h${n}${round}, "contents"), "value")));\n`;
+    }
+  }
+  driver += "const code = await finish(s);\nfacts.set(\"exit\", code);";
+  const r = run(dir, driver);
+  for (let round: usize = 0; round < 2; round++) {
+    for (const n of names) same(fact(r, `${n} ${round}`), `\`\`\`fsh\n${n}Total: i64\n\`\`\`\n\nDeclared in \`${n}.fsh:${6 + round}\``, `the hover in ${n} after edit ${round + 1}`);
+  }
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 120_000 });
+
+test("a completion is checked again once a file it imports changes on disk", () => {
+  const dir = scratch("fishc-lsp-");
+  const lib = "export class Point {\n  x: i64;\n  constructor(x: i64) {\n    this.x = x;\n  }\n}\n";
+  const grown = lib.replace("  x: i64;\n", "  x: i64;\n  z: i64 = 0;\n");
+  const src = 'import { Point } from "./lib.fsh";\nfunction main() {\n  const p = new Point(3);\n  print(p.);\n}\n';
+  file(dir, "lib.fsh", lib);
+  file(dir, "main.fsh", src);
+  const r = run(dir, `const uri = uriOf(join(dir, "main.fsh"));
+let s = await started(fishc, dir, 0);
+await opened(s, uri, ${JSON.stringify(src)});
+const first = await asked(s, "textDocument/completion", uri, ${JSON.stringify(spot(src, "p.)", 2))});
+facts.set("before", canon(first));
+const disk = await open(join(dir, "lib.fsh"), "w");
+await disk.write(new TextEncoder().encode(${JSON.stringify(grown)}));
+await disk.close();
+await s.notify("textDocument/didSave", "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "}}");
+const after = await asked(s, "textDocument/completion", uri, ${JSON.stringify(spot(src, "p.)", 2))});
+facts.set("after", canon(after));
+const code = await finish(s);
+facts.set("exit", code);`);
+  same(fact(r, "before"), `{"isIncomplete":false,"items":[{"detail":"i64","kind":5,"label":"x"}]}`, "the members before");
+  same(fact(r, "after"), `{"isIncomplete":false,"items":[{"detail":"i64","kind":5,"label":"x"},{"detail":"i64","kind":5,"label":"z"}]}`, "the members once lib.fsh changed on disk");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 60_000 });

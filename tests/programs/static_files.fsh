@@ -94,6 +94,8 @@ async function main(): Promise<void> throws IoError | AbortError {
 // expect: GET /assets/%zz 404
 // expect: GET /assets/.env 404
 // expect: GET /assets/sub/.hidden 404
+// expect: GET /assets/info 404
+// expect: GET /assets/git/config 404
 // expect: GET /assets/out 404
 // expect: GET /assets/escape/secret 404
 // expect: GET /assets/sub 404
@@ -109,7 +111,8 @@ async function main(): Promise<void> throws IoError | AbortError {
 // expect: GET /missing/a.txt 404
 // expect: POST /assets/a.txt 404
 // Nothing outside the root is served, however the path is spelled: dot segments, encoded and
-// Windows-style separators, NUL, empty segments, hidden files, symlinks leading out, a directory
+// Windows-style separators, NUL, empty segments, hidden files, symlinks leading out or to a
+// hidden file or directory, a directory
 // with no index.html, which is never listed, a file that isn't a regular one, a file named with a
 // trailing slash, an index.html linking out, or a link into a sibling whose name starts with the
 // root's. Each is a 404, so a refusal doesn't say whether the file exists. Requests are written
@@ -137,6 +140,10 @@ async function main(): Promise<void> throws IoError | AbortError {
   writeFileSync(dir + "/public/.env", "KEY=1");
   writeFileSync(dir + "/public/sub/.hidden", "hidden");
   writeFileSync(dir + "/secret", "secret");
+  spawnSync("mkdir", ["-p", dir + "/public/.git"]);
+  writeFileSync(dir + "/public/.git/config", "config");
+  spawnSync("ln", ["-s", ".env", dir + "/public/info"]);
+  spawnSync("ln", ["-s", ".git", dir + "/public/git"]);
   spawnSync("ln", ["-s", "../secret", dir + "/public/out"]);
   spawnSync("ln", ["-s", "..", dir + "/public/escape"]);
   spawnSync("mkfifo", [dir + "/public/fifo"]);
@@ -153,7 +160,7 @@ async function main(): Promise<void> throws IoError | AbortError {
   spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, app.handler()));
   while (found.port.load() === 0) await sleep(1);
   const port = found.port.load();
-  const targets = ["/assets/a.txt", "/assets/../secret", "/assets/%2e%2e/secret", "/assets/..%2fsecret", "/assets/%2E%2E%2Fsecret", "/assets/sub/..%2f..%2fsecret", "/assets/..%5csecret", "/assets/..\\secret", "/assets/a.txt%00.png", "/assets/%2fetc%2fpasswd", "/assets//etc/passwd", "/assets/%zz", "/assets/.env", "/assets/sub/.hidden", "/assets/out", "/assets/escape/secret", "/assets/sub", "/assets/", "/assets/fifo", "/assets/a.txt/", "/assets/outdex", "/assets/outdex/", "/pub/sib", "/pub/own.txt", "/ASSETS/a.txt", "/assetsx/a.txt", "/missing/a.txt"];
+  const targets = ["/assets/a.txt", "/assets/../secret", "/assets/%2e%2e/secret", "/assets/..%2fsecret", "/assets/%2E%2E%2Fsecret", "/assets/sub/..%2f..%2fsecret", "/assets/..%5csecret", "/assets/..\\secret", "/assets/a.txt%00.png", "/assets/%2fetc%2fpasswd", "/assets//etc/passwd", "/assets/%zz", "/assets/.env", "/assets/sub/.hidden", "/assets/info", "/assets/git/config", "/assets/out", "/assets/escape/secret", "/assets/sub", "/assets/", "/assets/fifo", "/assets/a.txt/", "/assets/outdex", "/assets/outdex/", "/pub/sib", "/pub/own.txt", "/ASSETS/a.txt", "/assetsx/a.txt", "/missing/a.txt"];
   for (const target of targets) {
     const status = await ask(port, "GET", target);
     console.log("GET", target, status);

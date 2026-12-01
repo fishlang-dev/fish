@@ -59,7 +59,7 @@ export function jsDeclaration(ids: Mut<Ids>, declared: Ref<Declared>, scope: Ref
 
 // The other signatures of a function declared more than once, each as a function of its own,
 // named apart; the first declared is `name`'s, which lists them, as a call tries them in order.
-export function jsOverloads(ids: Mut<Ids>, declared: Ref<Declared>, scope: Ref<Stmt[]>, made: Ref<Stmt>, name: string, specifier: string, pkg: usize): Func[] {
+export function jsOverloads(ids: Mut<Ids>, declared: Ref<Declared>, scope: Ref<Stmt[]>, made: Ref<Stmt>, name: string, specifier: string, pkg: usize, exported: string): Func[] {
   const first = unwrapped(declared.at);
   if (first.kind !== "function" || made.kind !== "function") return [];
   const firstId = first.id;
@@ -70,7 +70,7 @@ export function jsOverloads(ids: Mut<Ids>, declared: Ref<Declared>, scope: Ref<S
     if (u.id === firstId || u.kind !== "function" || u.name !== firstName) continue;
     const d = lowerTypes(copied(ids, s));
     if (d.kind !== "function") continue;
-    signatures.push({ ...d, name: `${name} signature ${signatures.length + 2}`, body: undefined, js: { module: specifier, package: pkg, name } });
+    signatures.push({ ...d, name: `${name} signature ${signatures.length + 2}`, body: undefined, js: { module: specifier, package: pkg, name: exported } });
   }
   return signatures;
 }

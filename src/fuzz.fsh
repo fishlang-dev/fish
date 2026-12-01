@@ -11,11 +11,12 @@ import { parse, type Expr, type Func, type Param, type Span, type Stmt, type Typ
 
 type Body = Extract<Expr, { kind: "arrow" | "function" }>;
 
-export type FuzzTarget = { name: string; module: { file: string; path: string }; index: usize };
+// `throws` is whether the target declares what it throws: that throw is how it rejects an input.
+export type FuzzTarget = { name: string; module: { file: string; path: string }; index: usize; throws: boolean };
 
 const SHAPE = `a fuzz target is written as 'fuzz("name", (data) => { ... })' at the top level of a file, its name a string literal and its body taking one 'u8[]' parameter`;
 
-type Found = { name: string; start: usize; end: usize };
+type Found = { name: string; start: usize; end: usize; throws: boolean };
 
 function isByteSlice(t: Ref<TypeNode>): boolean {
   if (t.kind === "array") return t.element.kind === "ref" && t.element.name === "u8" && t.element.args.length === 0;
@@ -45,7 +46,7 @@ export function fuzzOf(s: Ref<Stmt>): Found | undefined {
   if (param.pattern.kind !== "ident" || param.rest || param.optional || param.default !== undefined || param.comptime) throw new CompileError("E1106", SHAPE, param.start, param.end);
   if (param.type !== undefined && !isBytesType(param.type!)) throw new CompileError("E1106", "a fuzz target's parameter must be 'u8[]', 'Uint8Array', or a 'Ref' to one", param.start, param.end);
   if (/[\n\r]/.test(name.value)) throw new CompileError("E1106", "a fuzz target's name is one line, so it can't hold a line break", name.start, name.end);
-  return { name: name.value, start: name.start, end: name.end };
+  return { name: name.value, start: name.start, end: name.end, throws: body.kind === "arrow" && body.throws !== undefined };
 }
 
 // Leaves every file's fuzz targets out, as a normal build does before checking.
@@ -55,12 +56,12 @@ export function stripFuzz(loaded: Mut<Loaded>) {
     const m: Mut<Module> = loaded.modules[at]!;
     let targets: boolean[] = [];
     for (const s of m.statements) targets.push(fuzzOf(s) !== undefined);
+    if (!targets.includes(true)) continue;
     let kept: Stmt[] = [];
-    let i: usize = 0;
-    while (m.statements.length > 0) {
-      const s = m.statements.shift()!;
+    m.statements.reverse();
+    for (let i: usize = 0; m.statements.length > 0; i++) {
+      const s = m.statements.pop()!;
       if (!targets[i]!) kept.push(s);
-      i++;
     }
     m.statements = kept;
   }
@@ -91,17 +92,16 @@ export function liftFuzz(compilation: Mut<Compilation>, modules: Mut<Module[]>, 
       const name = found.name;
       const twin = targets.find((t) => t.name === name);
       if (twin !== undefined) throw new CompileError("E1106", `there is already a fuzz target named '${name}' in '${twin.module.file}'; give each fuzz target a name of its own`, found.start, found.end);
-      targets.push({ name, module: { file: module.file, path: module.path }, index: targets.length });
+      targets.push({ name, module: { file: module.file, path: module.path }, index: targets.length, throws: found.throws });
       const symbol = fuzzSymbol(name);
       compilation.names.madeUp.set(symbol, `the fuzz target '${name}'`);
       symbols.push(symbol);
     }
     let statements: Stmt[] = [];
-    let i: usize = 0;
-    while (module.statements.length > 0) {
-      const s = module.statements.shift()!;
+    module.statements.reverse();
+    for (let i: usize = 0; module.statements.length > 0; i++) {
+      const s = module.statements.pop()!;
       const symbol = symbols[i];
-      i++;
       if (symbol === undefined) statements.push(s);
       else statements.push(liftedFuzz(compilation.ids, symbol, s));
     }
@@ -134,6 +134,7 @@ function lifted(ids: Mut<Ids>, name: string, body: Body, at: Ref<Span>): Func {
     if (param.type === undefined) param.type = defaultParam.type;
     return { ...placed, id: nextId(ids), name, params: [param], body: b.body };
   }
+  if (b.throws !== undefined) placed.throws = b.throws;
   let param = b.params.shift()!;
   if (param.type === undefined) param.type = defaultParam.type;
   let statements: Stmt[] = [];
@@ -163,10 +164,15 @@ export function fuzzHarnessImports(dir: string, files: string[]): string {
 
 // The libFuzzer entry point calling `target`: copies libFuzzer's buffer into a fresh owned byte
 // array, runs the target, and aborts on any uncaught Error so libFuzzer saves the reproducing
-// input. Fish panics abort directly via @fsh_panic_abort = 1.
+// input. A target declaring what it throws rejects an input by throwing it, which isn't a crash.
+// Fish panics abort directly via @fsh_panic_abort = 1.
 /** @throws {CompileError} */
 export function fuzzHarnessMain(ids: Mut<Ids>, target: Ref<FuzzTarget>, modules: Ref<Module[]>): Stmt[] {
   const placeholder = "__fuzz_target";
+  const caught = target.throws ? "catch (_e) {}" : `catch (e) {
+    console.error(\`Error: \${e.message}\`);
+    unsafe { abort(); }
+  }`;
   const text = `export function LLVMFuzzerTestOneInput(data: Ptr<u8>, size: usize): i32 {
   let bytes = new Uint8Array(size);
   if (size > 0) {
@@ -174,10 +180,7 @@ export function fuzzHarnessMain(ids: Mut<Ids>, target: Ref<FuzzTarget>, modules:
   }
   try {
     ${placeholder}(bytes);
-  } catch (e) {
-    console.error(\`Error: \${e.message}\`);
-    unsafe { abort(); }
-  }
+  } ${caught}
   return 0;
 }
 `;

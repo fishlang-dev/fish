@@ -777,6 +777,21 @@ function main() {
   ws.splice(0, 1);
   console.log(odd.join(), ws.join());
 }
+// case: array_splice_replace_in_place
+// expect: b1 a0,x1,c2,d3 4
+// expect: c2,d3 a0,x1,y5,z6,w7 5
+// expect: a0 v8,x1,y5,z6,w7
+// A splice giving as many elements as it removes replaces them in place; one giving more or fewer
+// moves the tail by the difference, growing the buffer past its capacity.
+function main() {
+  let ws = ["a" + 0, "b" + 1, "c" + 2, "d" + 3];
+  const one = ws.splice(1, 1, "x" + 1);
+  console.log(one.join(), ws.join(), ws.length);
+  const two = ws.splice(2, 2, "y" + 5, "z" + 6, "w" + 7);
+  console.log(two.join(), ws.join(), ws.length);
+  const head = ws.splice(0, 1, "v" + 8);
+  console.log(head.join(), ws.join());
+}
 // case: array_nested_write
 function zero(): usize { return 0; }
 function main() {
@@ -1071,6 +1086,10 @@ function main() {
   let us: u8[] = [3, 200, 1, 50];
   us.sort((a, b) => a - b);
   console.log(us.join(","));
+}
+// case: array_sort_unsigned_u64
+// error: a comparator's number has to be able to be negative, and 'u64' can't
+function main() {
   let vs: u64[] = [3, 2, 1];
   vs.sort((a, b) => a - b);
   console.log(vs.join(","));
@@ -1571,4 +1590,36 @@ function main() {
   const mid: string[] = ["m" + 1];
   const joined = base.concat(mid, mkArr()).join(",");
   console.log(idx, has, last, hasNull, hasMixed, hasUnsafe, eqAs, hasSub, eqGeneric, eqWide, eqRecWide, eqMutRes, hasRecSib, eqRec, eqRawNode, eqLitNode, eqRecStr, eqRecLive, eqMixRec, eqMixRecLive, eqRecUnfold, eqMoveProjAs, eqMoveProj, eqUnfoldBox, eqTagAs, wideDrop, hasRecUnbox, eqUnionSG, eqUnionS, realRecStr, realRecLive, realRecNum, realRecNested, realRecAs, eqTagRecSmall, eqTagMoveAs, eqStripOpt, eqStripOptMoveU, eqStripOptMoveObj1, eqStripOptMoveObj2, eqMoveUMember1, eqMoveUMember2, eqMoveNarrowRec, eqLitGuardRec, eqLitAsGuardRec, eqLitAsRec, eqSemTagM, eqSemTagNarrow, eqSemChainU, eqSemSubOpt, eqDropFreeAlloc, rlAs, rlDirect, rlMut, disposedCount.load(), joined);
+}
+// case: reduce_callback_without_parameters
+// expect: 5 zz
+// expect: ok
+// A reduce callback that takes nothing replaces the accumulator, which is dropped, each pass.
+function main() {
+  const xs = [1, 2, 3];
+  const n = xs.reduce(() => 5, 0);
+  const s = ["a", "b"].reduceRight(() => "z" + "z", "y" + "");
+  console.log(n, s);
+  xs.reduce(() => 5, 0);
+  ["a", "b"].reduce(() => "w" + "", "v" + "");
+  console.log("ok");
+}
+// case: reduce_callback_without_parameters_panics
+// expect: caught
+// The accumulator a parameterless callback leaves in place is dropped when the callback panics.
+function boom(): string {
+  const xs: string[] = [];
+  return xs[1];
+}
+async function work(): Promise<string> {
+  await yieldNow();
+  return ["a" + ""].reduce(() => boom(), "kept" + "");
+}
+async function main() throws TaskPanic {
+  try {
+    const s = await spawn(work()).join();
+    console.log(s);
+  } catch (e) {
+    console.log("caught");
+  }
 }

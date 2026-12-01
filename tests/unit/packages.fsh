@@ -2,9 +2,6 @@
 // command line. The build under AddressSanitizer is `fishc build --sanitize address`, which
 // instruments the program, std, the runtime and the engine, and runs with FISH_LEAKS=1; a compile
 // error is the first line fishc prints, as `formatError` gives it.
-// Two tests are left out until the native fishc stops crashing on a function a declaration file
-// declares more than once, which both call: the values converted both ways under ASan, and an
-// overload's signature being the one called.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -281,12 +278,39 @@ test("a program importing a package it never reaches at run time isn't bundled",
   removed(root);
 }, { timeout: 30_000 });
 
+test("a package's functions are called with values converted both ways, under ASan with no leaks", () => {
+  const root = scratch("fish-packages-");
+  const main = `import { shout, add, maybe, kind, either, show, same } from "esm";
+function main() {
+  const n: i64 = 2;
+  const word = "h" + "i";
+  console.log(shout(word), add(1.5, 2), add(n as f64, 3));
+  console.log(maybe(), maybe("x"));
+  console.log(kind("a"), kind(1), kind(true), kind(null));
+  const yes = either(true);
+  const no = either(false);
+  console.log(yes, no, show("a"), show(2));
+  const back = same("text");
+  if (typeof back === "string") console.log(back.length);
+  shout("dropped");
+}
+`;
+  sameOut(sanitized(project(root, "p", main), main), ok("HI! 3.5 5\nnull got x\ns n b e\nyes 42 string:a number:2\n4\n"), "the program");
+  removed(root);
+});
+
 test("a JS throw, or a result that isn't what its declaration says, panics at the call", () => {
   const root = scratch("fish-packages-");
   sameOut(run(root, "p0", `import { boom } from "esm";\nfunction main() {\n  boom();\n}\n`), { stdout: "", stderr: "panicked at main.fsh:3:3:\nuncaught exception in JS: RangeError: too far\nstack backtrace:\n   0: main at main.fsh:3:3\n", exitCode: 101 }, "a throw");
   sameOut(run(root, "p1", `import { liar } from "esm";\nfunction main() {\n  console.log(liar());\n}\n`), { stdout: "", stderr: "panicked at main.fsh:3:15:\n'liar' from 'esm' gave a number, where its declaration says 'string'\nstack backtrace:\n   0: main at main.fsh:3:15\n", exitCode: 101 }, "a wrong result");
   removed(root);
 }, { timeout: 30_000 });
+
+test("an overload's signature is the one called", () => {
+  const root = scratch("fish-packages-");
+  sameOut(run(root, "p", `import { show } from "esm";\nfunction main() {\n  console.log(show(1), show("1"));\n}\n`), ok("number:1 string:1\n"), "the program");
+  removed(root);
+});
 
 test("arrays, tuples and objects are copied across, and a handle passes as itself, with no leaks", () => {
   const root = scratch("fish-packages-");
@@ -360,6 +384,25 @@ function main() {
 }
 `;
   sameOut(sanitized(project(root, "p", main), main), ok("5 200 1.5 2 x 7 true true\n1\n"), "the program");
+  removed(root);
+}, { timeout: 90_000 });
+
+test("each signature of a default export declared more than once calls the default export", () => {
+  const root = scratch("fish-packages-");
+  const files: [string, string][] = [
+    ["node_modules/deflt/package.json", "{\"name\":\"deflt\",\"type\":\"module\",\"exports\":{\".\":{\"types\":\"./index.d.ts\",\"import\":\"./index.js\"}}}"],
+    ["node_modules/deflt/index.js", "export default function format(d) { return typeof d === \"number\" ? d * 2 : \"fmt:\" + d; }\n"],
+    ["node_modules/deflt/index.d.ts", "declare function format(d: number): number;\ndeclare function format(d: string): string;\nexport default format;\n"],
+  ];
+  const main = `import fmt from "deflt";
+function main() {
+  const n: f64 = fmt(1.5);
+  const s: string = fmt("x");
+  console.log(n, s);
+}
+`;
+  const dir = project(root, "p", main, files);
+  sameOut(execute(dir, builtIn(dir, []), [], []), ok("3 fmt:x\n"), "the program");
   removed(root);
 }, { timeout: 90_000 });
 
@@ -619,7 +662,19 @@ function main() {
 }
 `;
   sameOut(sanitized(project(root, "p0", main), main), ok("made3\n"), "the program");
-  sameOut(run(root, "p1", `import { shout } from "esm";\nfunction main() {\n  const l = new Lock("a");\n  l.update((v) => { v = shout(v); });\n}\n`), { stdout: "", stderr: "panicked at main.fsh:4:25:\ncalled into JS while holding a Lock, which a callback JS runs may wait for; call the package before 'update' or after it\nstack backtrace:\n   0: <arrow 4:12> at main.fsh:4:25\n   1: main at main.fsh:4:3\n", exitCode: 101 }, "calling under a Lock");
+  // Freeing the emitter drops the callback, whose capture is a handle released as it is freed.
+  const nested = `import { Emitter, make, relabel } from "esm";
+function main() {
+  const m = make(1);
+  const e = new Emitter();
+  e.on((s) => s + relabel(m));
+  const l = new Lock([e]);
+  l.update((xs) => { xs.pop(); });
+  console.log(relabel(make(2)));
+}
+`;
+  sameOut(sanitized(project(root, "p2", nested), nested), ok("made2\n"), "a handle released while one is freed");
+  sameOut(run(root, "p1",`import { shout } from "esm";\nfunction main() {\n  const l = new Lock("a");\n  l.update((v) => { v = shout(v); });\n}\n`), { stdout: "", stderr: "panicked at main.fsh:4:25:\ncalled into JS while holding a Lock, which a callback JS runs may wait for; call the package before 'update' or after it\nstack backtrace:\n   0: <arrow 4:12> at main.fsh:4:25\n   1: main at main.fsh:4:3\n", exitCode: 101 }, "calling under a Lock");
   removed(root);
 }, { timeout: 30_000 });
 

@@ -11,7 +11,8 @@ import { paramName, unboxedClosure } from "./resolve.fsh";
 import { inferredRef, type Candidate } from "./ownership.fsh";
 import { perInstance, perInstanceStandIn } from "./typefns.fsh";
 import { INTERIORS, ITERATOR, TypeSet, TypeMap, digest, type RegexType, type FunctionType, type Bound, type ClassType, type InterfaceType, type ObjectType, type RefType, type Type, type VariantType, type Typing } from "./typing.fsh";
-import { NodeMap, NodeSet, forEachChild, nextId, renumberTypeNode, Rewrites, walkWhile, type AnyNode, type Ids } from "./nodes.fsh";
+import { NodeMap, NodeSet, forEachChild, nextId, renumberTypeNode, Rewrites, walkWhile, type AnyNode, type Ids, type SiteTable } from "./nodes.fsh";
+import { literalRetyped } from "./unions.fsh";
 import { cloneClassNode, cloneTypeNode, cloneTypeParam, rebuiltTypeNode } from "./rebuild.fsh";
 
 // Generic functions: the placeholders a generic body is checked with at its definition, the
@@ -183,6 +184,27 @@ function literalElementsArgument(typing: Mut<Typing>, f: Ref<Body>, name: string
   return undefined;
 }
 
+// So is an object or array literal given for `name`, or an array literal of them for `name[]`,
+// whose literal values the bound takes only as literals, as `same(1, { k: 1 })` with
+// `V extends { k: K }` infers `{ k: 1 }`.
+function literalFieldsArgument(typing: Mut<Typing>, f: Ref<Body>, name: string, args: Ref<Expr[]>, given: Type, bound: Type, types: Ref<SiteTable<Type>>): Type | undefined {
+  for (let i: usize = 0; i < f.params.length && i < args.length; i++) {
+    const e: Ref<Expr> = args[i]!;
+    let retyped: Type | undefined = undefined;
+    if (namesParam(f.params[i]!, name)) retyped = literalRetyped(typing, e, given, bound, types);
+    else if (namesElement(f.params[i]!, name) && e.kind === "array") {
+      for (const x of e.elements) {
+        if (x === undefined || x.kind === "spread") return undefined;
+        const t = literalRetyped(typing, x, given, bound, types);
+        if (retyped !== undefined && retyped !== t) return undefined;
+        retyped = t;
+      }
+    } else continue;
+    return retyped !== undefined && retyped !== given && typing.fits(retyped, bound) ? retyped : undefined;
+  }
+  return undefined;
+}
+
 // Whether a parameter is typed as an array of the type parameter `name`.
 function namesElement(p: Ref<Param>, name: string): boolean {
   if (p.type === undefined || p.type.kind !== "array") return false;
@@ -302,6 +324,8 @@ export function infer(tables: Mut<Tables>, declared: Ref<Declarations>, node: Re
       for (let i: usize = 0; i < members.length; i++) if (i !== open && covers(tables.typing, members[i]!, m)) covered = true;
       if (!covered) rest.push(m);
     }
+    // Where nothing else decides T, a call with every member covered takes T from them all.
+    if (rest.length === 0 && names.has(COVERED)) for (const m of given) if (!(option && m === "null")) rest.push(m);
     if (rest.length > 0) {
       const given = rest.length === 1 ? rest[0]! : tables.typing.unionType(rest);
       infer(tables, declared, members[open]!, given, names, bindings, at);
@@ -468,9 +492,16 @@ function writtenMembers(node: Ref<TypeNode>, option: boolean): Ref<TypeNode[]> |
   return undefined;
 }
 
+// Marks the names of a second inference, for type parameters the first left undecided.
+const COVERED = "#covered";
+
 // Whether a member of a union as written already covers a member of the union an argument is.
 function covers(typing: Mut<Typing>, n: Ref<TypeNode>, m: Type): boolean {
-  if (n.kind === "ref") return n.args.length === 0 && (m === "null" ? n.name === "null" || n.name === "undefined" : n.name === typing.show(m) || n.name === typing.show(typing.widenLet(m)));
+  if (n.kind === "ref") {
+    // `show` names an f64 as TypeScript does, `number`.
+    const name = n.name === "f64" ? "number" : n.name;
+    return n.args.length === 0 && (m === "null" ? name === "null" || name === "undefined" : name === typing.show(m) || name === typing.show(typing.widenLet(m)));
+  }
   if (n.kind !== "literal" || typeof m === "string") return false;
   const r = typing.rec(m);
   if (r.kind !== "literal") return false;
@@ -956,6 +987,22 @@ export class Instancing<H extends InstancingHost> {
       const d = this.host.resolveIn(seen, p.default);
       bindings.set(p.name, this.host.tables.typing.heldArgument(d));
     }
+    if (typeArgs.length === 0 && params.some((p) => !bindings.has(p.name))) {
+      let names = new Set(params.map((p) => p.name));
+      names.add(COVERED);
+      let again = new Map<string, Type>();
+      try {
+        for (let i: usize = 0; i < f.params.length && i < argTypes.length; i++) {
+          if (f.params[i]!.type === undefined) continue;
+          const given = this.iteratesAs(f.params[i]!.type!, argTypes[i]!, { start: at.start, end: at.end });
+          infer(this.host.tables, this.host.decls, f.params[i]!.type!, given, names, again, at);
+        }
+        for (const p of params) if (!bindings.has(p.name) && again.has(p.name)) bindings.set(p.name, again.get(p.name)!);
+      } catch (e) {
+        // A second inference that conflicts leaves the parameter undecided, refused below.
+        if (!(e instanceof CompileError)) throw e;
+      }
+    }
     for (const p of params) {
       const type = bindings.get(p.name);
       if (type === undefined) throw new CompileError("E0104", `can't infer a type for '${p.name}'; pass the type arguments explicitly`, at.start, at.end);
@@ -982,6 +1029,10 @@ export class Instancing<H extends InstancingHost> {
       // So does an array of literals, which is named by its literals when the bound refuses them.
       const listed = typeArgs.length === 0 && !this.host.tables.typing.fits(bindings.get(p.name)!, bound) ? literalElementsArgument(this.host.tables.typing, f, p.name, args) : undefined;
       if (listed !== undefined) bindings.set(p.name, listed);
+      const caller = this.host.checking();
+      const fielded = typeArgs.length === 0 && caller !== undefined && !this.host.tables.typing.fits(bindings.get(p.name)!, bound) ? literalFieldsArgument(this.host.tables.typing, f, p.name, args, bindings.get(p.name)!, bound, this.host.tables.arenas.instanceOf(caller).types) : undefined;
+      if (fielded !== undefined) bindings.set(p.name, fielded);
+      bounded.set(p.name, bindings.get(p.name)!);
       let members = this.host.members();
       checkBound(bindings.get(p.name)!, bound, members, at);
     }
@@ -1029,8 +1080,8 @@ export class Instancing<H extends InstancingHost> {
       const r = typeof given === "string" ? undefined : this.host.tables.typing.rec(given);
       const held = r?.kind === "ref" ? r.to : given;
       const ref = this.host.instancingState.lent.get(f.bodyId)!.get(i);
-      const unlocked = ref !== undefined && this.host.tables.typing.rec(ref).mutable ? this.host.tables.typing.unlocks(held, bound) : undefined;
-      if (unlocked !== undefined) throw new CompileError("E0206", `'${unlocked}' is read-only here, but '${f.name}' takes it mutably as '${this.host.tables.typing.show(bound)}', which could change it`, args[i]!.start, args[i]!.end);
+      const unlocked = ref !== undefined && this.host.tables.typing.rec(ref).mutable ? this.host.tables.typing.unlocks(held, meant) : undefined;
+      if (unlocked !== undefined) throw new CompileError("E0206", `'${unlocked}' is read-only here, but '${f.name}' takes it mutably as '${this.host.tables.typing.show(meant)}', which could change it`, args[i]!.start, args[i]!.end);
       if (r !== undefined && r.kind === "closure" && r.once !== undefined && r.once !== "" && repeats(this.host.tables.arenas.bodyOf(f.bodyId), paramName(f.params[i]!))) {
         throw new CompileError("E0210", `'${f.name}' may call '${paramName(f.params[i]!)}' more than once, but this closure moves '${r.once}' out, so it can run only once`, args[i]!.start, args[i]!.end);
       }

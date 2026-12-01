@@ -639,3 +639,170 @@ function main() {
   const t: [P, i64] = [{ b: 3 }, 4];
   console.log(JSON.stringify(m), JSON.stringify(t), JSON.stringify(new C()));
 }
+// case: json_parse_bounded
+// expect: 300000 a 8000000 x
+// expect: q"\ b
+// expect: JSON nested more than 512 deep at position 2304
+// expect: JSON nested more than 512 deep at position 512
+type Tree = { kids: Tree[] };
+function nested(s: string): string {
+  try {
+    JSON.parse<Tree>(s);
+  } catch (e) {
+    return e.message;
+  }
+  return "parsed";
+}
+function main() throws JsonError {
+  const many = JSON.parse<string[]>("[" + Array.from({ length: 300000 }, () => "\"a\"").join(",") + "]");
+  const long = JSON.parse<string>("\"" + "x".repeat(8000000) + "\"");
+  console.log(many.length, many[299999], long.length, long[7999999]);
+  const escaped = JSON.parse<string[]>("[\"q\\\"\\\\\",\"b\"]");
+  console.log(escaped[0], escaped[1]);
+  console.log(nested("{\"kids\":[".repeat(100000) + "]}".repeat(100000)));
+  try {
+    JSON.parse<Json>("[".repeat(100000) + "]".repeat(100000));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: json_depth_limit
+// expect: parsed JSON nested more than 512 deep at position 512
+// expect: parsed JSON nested more than 512 deep at position 512
+// expect: parsed 7 JSON nested more than 512 deep at position 516
+// expect: parsed JSON nested more than 512 deep at position 2304
+// Nesting 512 deep is read and 513 is refused, untyped, as Json, in a field nothing reads, and
+// in a recursive type whose every level opens an object and an array.
+type A = { a: i64 };
+type Tree = { kids: Tree[] };
+function untyped(n: usize): string {
+  try {
+    JSON.parse("[".repeat(n) + "]".repeat(n));
+    return "parsed";
+  } catch (e) {
+    return e.message;
+  }
+}
+function dynamic(n: usize): string {
+  try {
+    JSON.parse<Json>("[".repeat(n) + "]".repeat(n));
+    return "parsed";
+  } catch (e) {
+    return e.message;
+  }
+}
+function skipped(n: usize): string {
+  try {
+    const a = JSON.parse<A>("{\"x\":" + "[".repeat(n - 1) + "]".repeat(n - 1) + ",\"a\":7}");
+    return "parsed " + String(a.a);
+  } catch (e) {
+    return e.message;
+  }
+}
+function tree(levels: usize): string {
+  try {
+    JSON.parse<Tree>("{\"kids\":[".repeat(levels) + "]}".repeat(levels));
+    return "parsed";
+  } catch (e) {
+    return e.message;
+  }
+}
+function main() {
+  console.log(untyped(512), untyped(513));
+  console.log(dynamic(512), dynamic(513));
+  console.log(skipped(512), skipped(513));
+  console.log(tree(256), tree(257));
+}
+// case: json_parse_string_edges
+// expect: ok 1 "\ud800"
+// expect: ok 2 "\udc00x"
+// expect: ok 2 "😀"
+// expect: "Unexpected token \t in JSON at position 2"
+// expect: "Unexpected token \n in JSON at position 2"
+// expect: "Unexpected token \u0001 in JSON at position 2"
+// expect: "Unexpected token u in JSON at position 2"
+// expect: "Unexpected token u in JSON at position 2"
+// expect: "Unexpected token q in JSON at position 2"
+// Lone surrogates are kept and written back escaped; raw control characters and bad escapes are refused.
+function s(t: string): string {
+  try {
+    const v = JSON.parse<string>(t);
+    return "ok " + String(v.length) + " " + JSON.stringify(v);
+  } catch (e) {
+    return JSON.stringify(e.message);
+  }
+}
+function main() {
+  console.log(s("\"\\ud800\""));
+  console.log(s("\"\\udc00x\""));
+  console.log(s("\"\\ud83d\\ude00\""));
+  console.log(s("\"a\tb\""));
+  console.log(s("\"a\nb\""));
+  console.log(s("\"a\u0001b\""));
+  console.log(s("\"\\u12\""));
+  console.log(s("\"\\u12g4\""));
+  console.log(s("\"\\q\""));
+}
+// case: json_parse_number_edges
+// expect: Unexpected non-whitespace character after JSON at position 1
+// expect: Unexpected end of JSON input
+// expect: Unexpected end of JSON input
+// expect: Unexpected end of JSON input
+// expect: Unexpected token . in JSON at position 0
+// expect: 1e20 doesn't fit i64 at $
+// expect: ok 9223372036854775807
+// expect: 9223372036854775808 doesn't fit i64 at $
+// expect: ok -9223372036854775808
+// expect: 1.5 doesn't fit i64 at $
+// expect: ok 100
+// expect: ok Infinity
+function n(t: string): string {
+  try {
+    return "ok " + String(JSON.parse<i64>(t));
+  } catch (e) {
+    return e.message;
+  }
+}
+function main() {
+  console.log(n("01"));
+  console.log(n("-"));
+  console.log(n("1."));
+  console.log(n("1e+"));
+  console.log(n(".5"));
+  console.log(n("1e20"));
+  console.log(n("9223372036854775807"));
+  console.log(n("9223372036854775808"));
+  console.log(n("-9223372036854775808"));
+  console.log(n("1.5"));
+  console.log(n("1e2"));
+  try {
+    console.log("ok " + String(JSON.parse<f64>("1e400")));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: json_wide_integers_and_infinity
+// expect: null null null [null]
+// expect: 170141183460469231731687303715884105727 340282366920938463463374607431768211455
+// expect: true true
+// expect: -170141183460469231731687303715884105728
+// expect: 340282366920938463463374607431768211456 doesn't fit u128 at $
+// expect: -1 doesn't fit u128 at $
+function main() {
+  console.log(JSON.stringify(1.0 / 0.0), JSON.stringify(-1.0 / 0.0), JSON.stringify(0.0 / 0.0), JSON.stringify([1.0 / 0.0]));
+  const big: i128 = 170141183460469231731687303715884105727;
+  const ubig: u128 = 340282366920938463463374607431768211455;
+  console.log(JSON.stringify(big), JSON.stringify(ubig));
+  try {
+    console.log(JSON.parse<i128>(JSON.stringify(big)) === big, JSON.parse<u128>(JSON.stringify(ubig)) === ubig);
+    console.log(JSON.parse<i128>("-170141183460469231731687303715884105728"));
+    console.log(JSON.parse<u128>("340282366920938463463374607431768211456"));
+  } catch (e) {
+    console.log(e.message);
+  }
+  try {
+    console.log(JSON.parse<u128>("-1"));
+  } catch (e) {
+    console.log(e.message);
+  }
+}

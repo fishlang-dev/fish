@@ -7,7 +7,7 @@ import { quoteTree, type QuoteField, type QuoteValue } from "./walk.fsh";
 import { cloneFunc, cloneTypeMember } from "./rebuild.fsh";
 import {
   align, conditionalGroup, fill, group, ifBreak, indent, indentIfBreak, join, label, lineSuffix, newBreakParent, newHardline,
-  newLine, newLineSuffixBoundary, newLiteralline, newSoftline, print, type Doc,
+  newLine, newLineSuffixBoundary, newLiteralline, newSoftline, print, share, sharedDoc, unshared, type Doc,
 } from "./doc.fsh";
 import { attach, blockKey, follows, hasNewline, isNextLineEmpty, isPreviousLineEmpty, moveToLeading, type Attachment, type Placed, type Placement } from "./comments.fsh";
 import { lexer, type Comment, type Token } from "./lexer.fsh";
@@ -1183,7 +1183,8 @@ function stripNonNull(e: Ref<Expr>): Ref<Expr> {
   return e;
 }
 
-function labelOf(doc: Ref<Doc>): string | undefined {
+function labelOf(shown: Ref<Doc>): string | undefined {
+  const doc = unshared(shown);
   return typeof doc === "object" && !Array.isArray(doc) && doc.kind === "label" ? doc.label : undefined;
 }
 
@@ -1386,7 +1387,8 @@ function simpleProp(p: Ref<ObjectProp>, depth: i64): boolean {
 }
 
 // The text of a document made only of strings, as Prettier's cleanDoc leaves it.
-function flatText(doc: Ref<Doc>): string | undefined {
+function flatText(shown: Ref<Doc>): string | undefined {
+  const doc = unshared(shown);
   if (typeof doc === "string") return doc;
   if (!Array.isArray(doc)) return undefined;
   let parts: string[] = [];
@@ -1445,7 +1447,7 @@ function removeLines(doc: Ref<Doc>): Doc {
       }
       // The group's contents are its first state itself, as `conditionalGroup` makes them.
       let states = removeAllLines(given);
-      const [first, kept] = dup(states.shift()!);
+      const [first, kept] = share(states.shift()!);
       states.unshift(kept);
       return { kind: "group", contents: first, break: doc.break, id: doc.id, expandedStates: states, propagated: false };
     }
@@ -1467,6 +1469,8 @@ function removeLines(doc: Ref<Doc>): Doc {
       return { kind: "lineSuffixBoundary" };
     case "trim":
       return { kind: "trim" };
+    case "shared":
+      return removeLines(doc.box.doc);
   }
   return "";
 }
@@ -1562,6 +1566,8 @@ function someDoc(doc: Ref<Doc>, breaking: boolean): boolean {
       return doc.parts.some((d) => someDoc(d, breaking));
     case "ifBreak":
       return someDoc(doc.breakContents, breaking) || someDoc(doc.flatContents, breaking);
+    case "shared":
+      return someDoc(doc.box.doc, breaking);
     default:
 
       return false;
@@ -2639,9 +2645,13 @@ class Printer {
       if (cached !== undefined && cached.parent === parentId && cached.key === path.key) return cached.doc;
     }
     const inner = this.withParens(path, src, { ...opts, deferTrailing: undefined });
-    const doc = this.commented(path.node.id, inner, src, true, opts.deferTrailing === true);
-    if (!plain) return doc;
-    // Read back from the cache, the same document in JS and a copy of it in Fish.
+    const commented = this.commented(path.node.id, inner, src, true, opts.deferTrailing === true);
+    if (!plain) return commented;
+    // Read back from the cache as one document shared, as Prettier's cache gives the same object.
+    // A label stays on the outside, where the printer looks for it.
+    const doc = typeof commented === "object" && !Array.isArray(commented) && commented.kind === "label"
+      ? label(commented.label, sharedDoc(commented.contents))
+      : sharedDoc(commented);
     this.printedCache.set(path.node.id, { parent: parentId, key: path.key, doc });
     const stored = this.printedCache.get(path.node.id);
     return stored === undefined ? "" : stored.doc;
@@ -2766,10 +2776,10 @@ class Printer {
         const operand = this.expr(e.expr, "expression", path, src);
         if (e.expr.kind === "array" || e.expr.kind === "object") return group([asserted, operand]);
         // Each layout holds the same documents, as Prettier's conditionalGroup shares them.
-        const [asserted1, assertedRest] = dup(asserted);
-        const [asserted2, asserted3] = dup(assertedRest);
-        const [operand1, operandRest] = dup(operand);
-        const [operand2, operand3] = dup(operandRest);
+        const [asserted1, assertedRest] = share(asserted);
+        const [asserted2, asserted3] = share(assertedRest);
+        const [operand1, operandRest] = share(operand);
+        const [operand2, operand3] = share(operandRest);
         const broken = group([ifBreak("("), indent([newSoftline(), operand2]), newSoftline(), ifBreak(")")], { shouldBreak: true });
         return conditionalGroup([[asserted1, operand1], [asserted2, broken], [asserted3, operand3]]);
       }
@@ -2933,7 +2943,7 @@ class Printer {
     // Up to the first group, the rest indented.
     let headLength: usize = 0;
     for (let i: usize = 0; i < parts.length && headLength === 0; i++) {
-      const d: Ref<Doc> = parts[i]!;
+      const d: Ref<Doc> = unshared(parts[i]!);
       if (typeof d === "object" && !Array.isArray(d) && d.kind === "group") headLength = i + 1;
     }
     if (headLength === 0) headLength = 1;
@@ -2998,7 +3008,7 @@ class Printer {
     const joined = join([",", newLine()], printedExprs);
     const ownParens = path.key === "argument" && (pk === "return" || pk === "throw");
     if (!ownParens) return group(joined);
-    const [broken, flat] = dup(joined);
+    const [broken, flat] = share(joined);
     return group(ifBreak([indent([newSoftline(), broken]), newSoftline()], flat));
   }
 
@@ -3123,7 +3133,7 @@ class Printer {
       const first = anyBreaks(rest) ? undefined : this.huggedArg(args[0]!, path, src, { expandFirstArg: true });
       if (first === undefined) return allBroken(printedArgs, isImport);
       // The layouts share the arguments' documents, as Prettier's conditionalGroup does.
-      const [first1, first2] = dup(first);
+      const [first1, first2] = share(first);
       // Two lists of the same documents, each taken apart on its own.
       const rest1 = rest.slice();
       const rest2 = rest;
@@ -3140,7 +3150,7 @@ class Printer {
       const head = printedArgs.slice(0, -1);
       const last = anyBreaks(head) ? undefined : this.huggedArg(args[args.length - 1]!, path, src, { expandLastArg: true });
       if (last === undefined) return allBroken(printedArgs, isImport);
-      const [last1, last2] = dup(last);
+      const [last1, last2] = share(last);
       const head1 = head.slice();
       const head2 = head;
       let broken: Doc[] = ["("];
@@ -3300,7 +3310,7 @@ class Printer {
     let brokenDocs: Doc[] = [];
     links.reverse();
     while (links.length > 0) {
-      const [flat, broken] = dup(links.pop()!.printed);
+      const [flat, broken] = share(links.pop()!.printed);
       flatDocs.push(flat);
       brokenDocs.push(broken);
     }
@@ -3723,7 +3733,7 @@ class Printer {
     const close = src.indexOf("}", x.end as i64);
     let multiline = src.slice(open, close).includes("\n");
     if (!multiline) {
-      const [kept, measured] = dup(doc);
+      const [kept, measured] = share(doc);
       doc = kept;
       const flat = print(measured, INFINITY);
       if (flat.includes("\n")) multiline = true;
@@ -3764,7 +3774,7 @@ class Printer {
       const baseDoc = this.expr(base, "superClass", path, src);
       let extended: Doc = "";
       if (inAssignment) {
-        const [broken, flat] = dup(baseDoc);
+        const [broken, flat] = share(baseDoc);
         extended = ["extends ", group(ifBreak(["(", indent([newSoftline(), broken]), newSoftline(), ")"], flat))];
       } else extended = ["extends ", baseDoc];
       heritage.push(breakHeritage ? [newLine(), group(extended)] : [" ", extended]);

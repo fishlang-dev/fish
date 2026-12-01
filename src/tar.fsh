@@ -42,8 +42,8 @@ export function untar(bytes: Uint8Array, limit: usize): TarFile[] {
     const name = nextPath ?? (prefix !== "" ? `${prefix}/${field(bytes, at, 100)}` : field(bytes, at, 100));
     nextPath = undefined;
     nextSize = undefined;
+    if (size > bytes.length - (at + 512)) throw new Error("its archive ends partway through a file");
     const data = bytes.subarray(at + 512, at + 512 + size);
-    if (data.length !== size || !Number.isSafeInteger(size)) throw new Error("its archive ends partway through a file");
     at += 512 + blocked(size);
     if (type === "x") {
       const pax = paxRecords(data);
@@ -81,16 +81,20 @@ function paxRecords(records: Ref<Uint8Array>): { path?: string; size?: usize } {
     if (space < 0) throw new Error(unreadable);
     const digits = new TextDecoder().decode(records.subarray(at, space as usize));
     if (!/^\d+$/.test(digits)) throw new Error(unreadable);
-    const length = parseFloat(digits)! as usize;
-    if (!Number.isSafeInteger(length) || length <= (space as usize) - at || at + length > records.length) throw new Error(unreadable);
+    const written = parseFloat(digits)!;
+    if (!Number.isSafeInteger(written)) throw new Error(unreadable);
+    const length = written as usize;
+    if (length <= (space as usize) - at || length > records.length - at) throw new Error(unreadable);
     const record = new TextDecoder().decode(records.subarray((space as usize) + 1, at + length - 1));
     const equals = record.indexOf("=");
+    if (equals < 0) throw new Error(unreadable);
     const key = record.slice(0, equals);
     const value = record.slice(equals + 1);
     if (key === "path") found.path = value;
     if (key === "size") {
-      if (!/^\d+$/.test(value)) throw new Error(unreadable);
-      found.size = parseFloat(value)! as usize;
+      const size = parseFloat(value);
+      if (!/^\d+$/.test(value) || !Number.isSafeInteger(size!)) throw new Error(unreadable);
+      found.size = size! as usize;
     }
     at += length;
   }
@@ -105,25 +109,30 @@ function octal(n: usize): string {
   return out;
 }
 
-function put(h: Mut<Uint8Array>, at: usize, value: string) {
-  h.set(new TextEncoder().encode(value), at);
+// `value`'s UTF-8 bytes in the `length`-byte field at `at`, cut where a character starts so
+// none is left half written.
+function put(h: Mut<Uint8Array>, at: usize, length: usize, value: string) {
+  const bytes = new TextEncoder().encode(value);
+  let n = bytes.length < length ? bytes.length : length;
+  while (n > 0 && n < bytes.length && (bytes[n]! & 0xc0) === 0x80) n--;
+  h.set(bytes.slice(0, n as i64), at);
 }
 
 function header(name: string, size: usize, mode: usize, type: string): Uint8Array {
   let h = new Uint8Array(512);
-  put(h, 0, name);
-  put(h, 100, octal(mode).padStart(7, "0") + "\0");
-  put(h, 108, octal(0).padStart(7, "0") + "\0");
-  put(h, 116, octal(0).padStart(7, "0") + "\0");
-  put(h, 124, octal(size).padStart(11, "0") + "\0");
-  put(h, 136, octal(0).padStart(11, "0") + "\0");
-  put(h, 148, "        ");
-  put(h, 156, type);
-  put(h, 257, "ustar\0");
-  put(h, 263, "00");
+  put(h, 0, 100, name);
+  put(h, 100, 8, octal(mode).padStart(7, "0") + "\0");
+  put(h, 108, 8, octal(0).padStart(7, "0") + "\0");
+  put(h, 116, 8, octal(0).padStart(7, "0") + "\0");
+  put(h, 124, 12, octal(size).padStart(11, "0") + "\0");
+  put(h, 136, 12, octal(0).padStart(11, "0") + "\0");
+  put(h, 148, 8, "        ");
+  put(h, 156, 1, type);
+  put(h, 257, 6, "ustar\0");
+  put(h, 263, 2, "00");
   let sum: usize = 0;
   for (const b of h) sum += b as usize;
-  put(h, 148, octal(sum).padStart(6, "0") + "\0 ");
+  put(h, 148, 8, octal(sum).padStart(6, "0") + "\0 ");
   return h;
 }
 
@@ -149,7 +158,7 @@ export function tar(files: { path: string; data: Uint8Array; executable: boolean
       blocks.push(header("pax", record.length, 0o644, "x"));
       blocks.push(padded(record));
     }
-    blocks.push(header(f.path.slice(0, 100), f.data.length, f.executable ? 0o755 : 0o644, "0"));
+    blocks.push(header(f.path, f.data.length, f.executable ? 0o755 : 0o644, "0"));
     blocks.push(padded(f.data));
   }
   blocks.push(new Uint8Array(1024));

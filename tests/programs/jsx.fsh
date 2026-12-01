@@ -65,7 +65,7 @@ function main() {
   console.log(<p>&copy; 5 &lt; 6</p>.toString());
 }
 // case: jsx_void_elements
-// expect: <div><br><img src="a.png" alt="it's"><input disabled><span></span></div>
+// expect: <div><br><img src="a.png" alt="it&#39;s"><input disabled><span></span></div>
 // An element with no content is written closed and has no closing tag in the markup.
 function main() {
   const d = <div><br /><img src="a.png" alt="it's" /><input disabled /><span /></div>;
@@ -156,3 +156,36 @@ const b = <string>y + 1;
 const c = <A<B>>z.w;
 const d = <const>["a"];
 function f() { return <T>x; }
+// case: jsx_attribute_strings
+// expect: <p title="say &quot;hi&quot;" alt="it&#39;s" data-a="a &amp; b" data-e="© &amp; &lt;x&gt; AB" data-b="C:\new\t" data-u="café ☕" data-n="" data-k="&amp;bogus; &amp;#x110000;" data-s="spaced">x</p>
+// An attribute's string is read as JSX reads it: to the next same quote, a backslash kept as
+// written and an entity decoded, then written double-quoted and escaped.
+function main() {
+  console.log(<p title='say "hi"' alt="it's" data-a="a & b" data-e="&copy; &amp; &lt;x&gt; &#65;&#x42;" data-b="C:\new\t" data-u="café ☕" data-n="" data-k="&bogus; &#x110000;" data-s = "spaced">x</p>.toString());
+}
+// case: jsx_attribute_strings_on_components
+// expect: [say "hi" & it's] [C:\new] [©é😀 &bogus;] [] [café]
+// expect: <i title="say &quot;hi&quot; &amp; it&#39;s">C:\new</i>
+// A component's string prop is the attribute's text as JSX reads it.
+type EchoProps = { a: string; b: string; c: string; d: string; e: string };
+function Echo(props: EchoProps): Html {
+  console.log(`[${props.a}] [${props.b}] [${props.c}] [${props.d}] [${props.e}]`);
+  return <i title={props.a}>{props.b}</i>;
+}
+function main() {
+  console.log(<Echo a='say "hi" &amp; it&#39;s' b="C:\new" c="&copy;&#233;&#x1F600; &bogus;" d="" e="café" />.toString());
+}
+// case: jsx_attribute_string_unterminated
+// error: unterminated string literal
+function main() {
+  const p = <p title="abc>text</p>;
+}
+// case: jsx_attribute_after_comments
+// expect: <p a="x" b="y" c="z" d="w">t</p>
+// Comments may stand between an attribute's '=' and its value.
+function main() {
+  const w = "w";
+  const p = <p a= /* block */ "x" b= // line
+    "y" c=/* one */ /* two */'z' d= /* braces */ {w}>t</p>;
+  console.log(p.toString());
+}

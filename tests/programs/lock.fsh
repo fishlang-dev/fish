@@ -47,6 +47,44 @@ function main() {
   const lines = log.lines.update((ls) => ls.clone());
   console.log(log.count.load(), lines[0], lines[1]);
 }
+// case: lock_poisoned_wakes_sleepers
+// expect: holder index out of bounds: the len is 1 but the index is 3
+// expect: told 8
+// Tasks asleep waiting for a Lock are woken when its holder panics, and each is told.
+async function hold(s: shared<{ n: Lock<i64> }>): Promise<void> {
+  s.n.update((v) => {
+    for (let k = 0; k < 30000000; k++) v = (v * 1103515245 + k) % 2147483647;
+    const xs = [1];
+    v = xs[3];
+  });
+}
+
+async function wait(s: shared<{ n: Lock<i64> }>): Promise<i64> {
+  await sleep(20);
+  return s.n.update((v) => v + 0);
+}
+
+async function main() {
+  const s = shared({ n: new Lock(0) });
+  const h = spawn(hold(s.clone()));
+  let waiters: JoinHandle<i64>[] = [];
+  for (let i = 0; i < 8; i++) waiters.push(spawn(wait(s.clone())));
+  let told = 0;
+  for (let i = 0; i < 8; i++) {
+    const w = waiters.pop()!;
+    try {
+      await w.join();
+    } catch (e) {
+      if (e.message.includes("panicked while holding")) told++;
+    }
+  }
+  try {
+    await h.join();
+  } catch (e) {
+    console.log("holder", e.message);
+  }
+  console.log("told", told);
+}
 // case: lock_reentrant_deep
 // panic: this lock is already held by an `update` running here
 function main() {

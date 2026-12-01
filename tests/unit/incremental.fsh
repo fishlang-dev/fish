@@ -391,3 +391,65 @@ export function place(n: i64): i64 {
   const said = editedIn(uses, lib, [["export function moved(offset: i64): i64 {\n  return offset + 1;", "export function moved(at: i64): i64 {\n  return at + 1;"]]);
   assert(said.join("; ") === "kept same", said.join("; "));
 }, { timeout: 120_000 });
+
+const SHAPED = `import { scale, sum, Box } from "./lib.fsh";
+
+function main() {
+  console.log(scale(3), scale(3, 5), sum({ a: 1, b: 2 }), new Box().get(), new Box().get(4));
+}
+`;
+
+const SHAPES = `export function scale(n: i64, k: i64 = 2): i64 {
+  return n * k;
+}
+
+export function sum({ a, b }: { a: i64; b: i64 }): i64 {
+  return a + b;
+}
+
+export class Box {
+  v: i64 = 4;
+  get(k: i64 = 1): i64 {
+    return this.v * k;
+  }
+}
+`;
+
+test("an edit to a body taking a default or destructured parameter is checked afresh and matches a clean build", () => {
+  const said = editedIn(SHAPED, SHAPES, [
+    ["  return n * k;", "  const m = n * k;\n  return m + 1;"],
+    ["  const m = n * k;\n  return m + 1;", "  return n;"],
+    ["  return a + b;", "  return a * b + 1;"],
+    ["  return a * b + 1;", "  return a;"],
+    ["    return this.v * k;", "    return this.v + k;"],
+    ["    return this.v + k;", "    return this.v;"],
+    ["export function scale(n: i64, k: i64 = 2): i64 {", "export function scale(n: i64, k: i64 = 3): i64 {"],
+  ]);
+  assert(said.join("; ") === "afresh same; afresh same; afresh same; afresh same; afresh same; afresh same; kept same", said.join("; "));
+}, { timeout: 300_000 });
+
+const KEYED = `import { Box } from "./lib.fsh";
+
+function main() {
+  const b = new Box();
+  console.log(b.size(), b.other());
+}
+`;
+
+const KEYS = `const K = "size";
+const L = "other";
+
+export class Box {
+  [K](): i64 {
+    return 1;
+  }
+  [L](): i64 {
+    return 2;
+  }
+}
+`;
+
+test("an edit to a body under a computed name is checked afresh and matches a clean build", () => {
+  const said = editedIn(KEYED, KEYS, [["    return 2;", "    return 3;"], ["    return 1;", "    return 5;"]]);
+  assert(said.join("; ") === "afresh same; afresh same", said.join("; "));
+}, { timeout: 300_000 });

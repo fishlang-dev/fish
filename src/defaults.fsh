@@ -113,6 +113,7 @@ function lowered(tables: Mut<Tables>, rewrites: Mut<Rewrites>, kind: string, par
   if (Array.isArray(value)) {
     for (const s of value) firsts.push(cloneStmt(s));
   } else {
+    tables.arrowValues.add(cloneExpr(value));
     firsts.push({ id: nextId(tables.ids), kind: "return", value: cloneExpr(value), start: value.start, end: value.end });
   }
   return firsts;
