@@ -114,8 +114,9 @@ export interface ResolverHost {
 // into the checker.
 export type Sight = { body: BodyId; scopes: Map<string, LocalId>[]; outer: usize | undefined };
 // An `Extract` or `Exclude` waiting for the alias it reads to be made, by that alias's key.
-// `from` is the waiting type it reads, when it reads another, as `Extract<Exclude<S, X>, Y>` does.
-type Waiting = { key: string; back: RecursiveType; from: RecursiveType | undefined; over: Type; exclude: boolean; at: Span };
+// `read` is what it filters: that alias, another waiting type, as `Extract<Exclude<S, X>, Y>`
+// reads, or a union holding that alias as a member.
+type Waiting = { key: string; back: RecursiveType; read: Type; over: Type; exclude: boolean; at: Span };
 
 
 // The alias each written alias has resolved first. In a group of aliases that name one another,
@@ -312,24 +313,37 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     const over = args[1]!;
     if (typeof from === "string") return undefined;
     const r = this.host.tables.typing.rec(from);
-    if (r.kind !== "recursive" || r.of !== "never") return undefined;
-    if (this.decidedWhilePending(from, over) !== undefined) return undefined;
     let key: string | undefined = undefined;
-    let inner: RecursiveType | undefined = undefined;
-    for (const [k, t] of this.host.resolverState.recursives) if (t === from && this.host.resolverState.resolving.has(k)) key = k;
-    for (const w of this.host.resolverState.waiting) if (w.back === from) {
-      key = w.key;
-      inner = w.back;
+    if (r.kind === "union") key = this.pendingMember(r.members, over);
+    else {
+      if (r.kind !== "recursive" || r.of !== "never") return undefined;
+      if (this.decidedWhilePending(from, over) !== undefined) return undefined;
+      for (const [k, t] of this.host.resolverState.recursives) if (t === from && this.host.resolverState.resolving.has(k)) key = k;
+      for (const w of this.host.resolverState.waiting) if (w.back === from) key = w.key;
     }
     if (key === undefined) return undefined;
     const back = this.host.tables.typing.recursiveType(`${name}<${this.host.tables.typing.show(from)}, ${this.host.tables.typing.show(over)}>`, [from, over]);
     for (const w of this.host.resolverState.waiting) if (w.back === back) return back;
-    this.host.resolverState.waiting.push({ key: key, back, from: inner, over, exclude: name === "Exclude", at: { start: at.start, end: at.end } });
+    this.host.resolverState.waiting.push({ key: key, back, read: from, over, exclude: name === "Exclude", at: { start: at.start, end: at.end } });
     return back;
+  }
+  // The key of an alias a union holds while that alias is still being made, as when a member of
+  // the union is entered before the union is, and its written members don't decide whether it
+  // fits `over`. Of several, the one entered first, which is made last.
+  private pendingMember(this: Mut<this>, members: Ref<Type[]>, over: Type): string | undefined {
+    let keys = new Set<string>();
+    for (const m of members) {
+      if (typeof m === "string") continue;
+      const mr = this.host.tables.typing.rec(m);
+      if (mr.kind !== "recursive" || mr.of !== "never" || this.decidedWhilePending(m, over) !== undefined) continue;
+      for (const [k, t] of this.host.resolverState.recursives) if (t === m) keys.add(k);
+    }
+    for (const k of this.host.resolverState.resolving) if (keys.has(k)) return k;
+    return undefined;
   }
   // The `Extract` and `Exclude` waiting on an alias, given their types now that it is made.
   /** @throws {CompileError} */
-  private settleWaiting(this: Mut<this>, key: string, type: Type) {
+  private settleWaiting(this: Mut<this>, key: string) {
     let ready: Waiting[] = [];
     let rest: Waiting[] = [];
     while (this.host.resolverState.waiting.length > 0) {
@@ -343,7 +357,16 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     this.host.resolverState.waiting = rest;
     for (const w of ready) {
       const at: Span = { start: w.at.start, end: w.at.end };
-      const read = w.from === undefined ? type : this.host.tables.typing.rec(w.from).of;
+      const r = this.recOf(w.read);
+      const read = r?.kind === "recursive" ? r.of : w.read;
+      // What it reads may itself hold an alias still being made, entered before this one.
+      const u = this.recOf(read);
+      let later = u?.kind === "union" ? this.pendingMember(u.members, w.over) : undefined;
+      for (const o of this.host.resolverState.waiting) if (o.back === w.read) later = o.key;
+      if (later !== undefined) {
+        this.host.resolverState.waiting.push({ key: later, back: w.back, read: w.read, over: w.over, exclude: w.exclude, at });
+        continue;
+      }
       const kept = this.typeFns().utility(w.exclude ? "Exclude" : "Extract", [read, w.over], at, [{ ...at }, { ...at }]);
       this.host.tables.typing.standsFor(w.back, kept);
     }
@@ -1794,7 +1817,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       this.remakeLowered(back, args);
     }
     this.host.resolverState.resolved.set(key, type);
-    this.settleWaiting(key, type);
+    this.settleWaiting(key);
     if (args.length === 0 && (this.host.resolverState.aliasRoots.has(a.name) || this.host.resolverState.groupRoots.has(a.name))) this.host.resolverState.groupTypes.set(type, a.name);
     return type;
   }

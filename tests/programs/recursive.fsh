@@ -912,3 +912,83 @@ function main() {
   const a: A = { tag: "a", kids: [{ tag: "b", v: 7 }] };
   console.log(a.kids[0]!.v);
 }
+// case: recursive_extract_by_a_union_over_its_union_declared_first
+// error: is not assignable to type 'Extract<
+type S = A | B | C;
+type A = { tag: "a"; kids: Extract<S, { tag: "b" } | { tag: "c" }>[] };
+type B = { tag: "b"; v: i64 };
+type C = { tag: "c"; w: i64 };
+function main() {
+  const a: A = { tag: "a", kids: [{ tag: "a", kids: [] }] };
+  console.log(a.kids.length);
+}
+// case: recursive_extract_by_a_union_over_its_union_declared_last
+// error: is not assignable to type 'Extract<
+type A = { tag: "a"; kids: Extract<S, { tag: "b" } | { tag: "c" }>[] };
+type B = { tag: "b"; v: i64 };
+type C = { tag: "c"; w: i64 };
+type S = A | B | C;
+function main() {
+  const a: A = { tag: "a", kids: [{ tag: "a", kids: [] }] };
+  console.log(a.kids.length);
+}
+// case: recursive_exclude_by_a_union_over_its_union_declared_first
+// expect: 0
+type S = A | B | C;
+type A = { tag: "a"; kids: Exclude<S, { tag: "b" } | { tag: "c" }>[] };
+type B = { tag: "b"; v: i64 };
+type C = { tag: "c"; w: i64 };
+function main() {
+  const a: A = { tag: "a", kids: [{ tag: "a", kids: [] }] };
+  console.log(a.kids[0]!.kids.length);
+}
+// case: recursive_exclude_by_a_union_over_its_union_declared_last
+// expect: 0
+type A = { tag: "a"; kids: Exclude<S, { tag: "b" } | { tag: "c" }>[] };
+type B = { tag: "b"; v: i64 };
+type C = { tag: "c"; w: i64 };
+type S = A | B | C;
+function main() {
+  const a: A = { tag: "a", kids: [{ tag: "a", kids: [] }] };
+  console.log(a.kids[0]!.kids.length);
+}
+// case: recursive_extract_by_a_shape_over_its_union_declared_first
+// expect: 7 0
+type S = A | B;
+type A = { tag: "a"; kids: Extract<S, { v: i64 }>[] };
+type B = { tag: "b"; v: i64; again: Extract<S, { kids: unknown }>[] };
+function main() {
+  const a: A = { tag: "a", kids: [{ tag: "b", v: 7, again: [] }] };
+  console.log(a.kids[0]!.v, a.kids[0]!.again.length);
+}
+// case: recursive_extract_by_a_shape_over_its_union_declared_last
+// expect: 7 0
+type A = { tag: "a"; kids: Extract<S, { v: i64 }>[] };
+type B = { tag: "b"; v: i64; again: Extract<S, { kids: unknown }>[] };
+type S = A | B;
+function main() {
+  const a: A = { tag: "a", kids: [{ tag: "b", v: 7, again: [] }] };
+  console.log(a.kids[0]!.v, a.kids[0]!.again.length);
+}
+// case: recursive_extract_by_shapes_from_two_members_declared_first
+// expect: 7 2
+type S = A | B | C;
+type A = { tag: "a"; kids: Extract<S, { v: i64 }>[] };
+type B = { tag: "b"; v: i64; again: Extract<S, { w: i64 }>[] };
+type C = { tag: "c"; w: i64 };
+function main() {
+  const b: B = { tag: "b", v: 7, again: [{ tag: "c", w: 2 }] };
+  const a: A = { tag: "a", kids: [b] };
+  console.log(a.kids[0]!.v, a.kids[0]!.again[0]!.w);
+}
+// case: recursive_extract_by_shapes_from_two_members_declared_last
+// expect: 7 2
+type A = { tag: "a"; kids: Extract<S, { v: i64 }>[] };
+type B = { tag: "b"; v: i64; again: Extract<S, { w: i64 }>[] };
+type C = { tag: "c"; w: i64 };
+type S = A | B | C;
+function main() {
+  const b: B = { tag: "b", v: 7, again: [{ tag: "c", w: 2 }] };
+  const a: A = { tag: "a", kids: [b] };
+  console.log(a.kids[0]!.v, a.kids[0]!.again[0]!.w);
+}
