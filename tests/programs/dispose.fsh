@@ -4071,3 +4071,236 @@ function main() {
   const k: { b: Res } | undefined = mkEu("n");
   console.log(k!.b.name);
 }
+// case: dispose_converted_into_a_union_member_dev
+// expect: drop member.a
+// expect: kept member.b
+// expect: drop member.b
+// expect: drop place.a
+// expect: kept place.b
+// expect: drop place.b
+// expect: drop class.a
+// expect: kept class.b
+// expect: drop class.b
+// expect: drop field.b
+// expect: drop field.h
+// expect: kept field.a
+// expect: drop field.a
+// expect: drop as.b
+// expect: got as.a
+// expect: drop as.a
+// expect: drop arg.b
+// expect: got arg.a
+// expect: drop arg.a
+// expect: drop call.b
+// expect: drop call.a
+// expect: named call.a
+// expect: read read
+// expect: drop D read.a
+// expect: drop read.a
+// expect: drop D copied.a
+// expect: drop copied.a
+// expect: copied 1
+// expect: read 1
+// expect: drop D inner.a
+// expect: drop inner.a
+// expect: end
+// A value that is never copied, converted to a union whose member keeps only some of its fields, gives
+// up the rest once, as itself or as a field. An instance with a disposer read through an 'as' keeping
+// only fields that copy is dropped whole, and what is read is a copy.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+type E = { a: Res; b: Res };
+type H = { e: E; h: Res };
+class C {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+}
+class D {
+  a: Res;
+  names: string[];
+  constructor(k: string) { this.a = new Res(k + ".a"); this.names = [k]; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name}`); }
+}
+type HD = { d: D; s: string };
+function mkE(k: string): E { return { a: new Res(k + ".a"), b: new Res(k + ".b") }; }
+function mkH(k: string): H { return { e: mkE(k), h: new Res(k + ".h") }; }
+function mkD(k: string): D { return new D(k); }
+function mkHD(k: string): HD { return { d: new D(k), s: k }; }
+function id<T>(x: T): T { return x; }
+function nameOf(k: { a: Res } | undefined): string { return k === undefined ? "none" : k.a.name; }
+function main() {
+  {
+    const k: { b: Res } | undefined = mkE("member");
+    console.log(`kept ${k!.b.name}`);
+  }
+  {
+    const v = mkE("place");
+    const k: { b: Res } | undefined = v;
+    console.log(`kept ${k!.b.name}`);
+  }
+  {
+    const k: { b: Res } | undefined = new C("class");
+    console.log(`kept ${k!.b.name}`);
+  }
+  {
+    const k: { e: { a: Res } | undefined } = mkH("field");
+    console.log(`kept ${k.e!.a.name}`);
+  }
+  {
+    const x = (mkE("as") as { a: Res } | undefined)!.a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = id<{ a: Res } | undefined>(mkE("arg"))!.a;
+    console.log(`got ${x.name}`);
+  }
+  console.log(`named ${nameOf(mkE("call"))}`);
+  console.log(`read ${(mkD("read") as { names: string[] }).names[0]!}`);
+  {
+    const x = (mkD("copied") as { names: string[] }).names;
+    console.log(`copied ${x.length}`);
+  }
+  console.log(`read ${(mkHD("inner") as { d: { names: string[] } }).d.names.length}`);
+  console.log("end");
+}
+// case: dispose_converted_into_a_union_member_release
+// mode: release
+// expect: drop member.a
+// expect: kept member.b
+// expect: drop member.b
+// expect: drop place.a
+// expect: kept place.b
+// expect: drop place.b
+// expect: drop class.a
+// expect: kept class.b
+// expect: drop class.b
+// expect: drop field.b
+// expect: drop field.h
+// expect: kept field.a
+// expect: drop field.a
+// expect: drop as.b
+// expect: got as.a
+// expect: drop as.a
+// expect: drop arg.b
+// expect: got arg.a
+// expect: drop arg.a
+// expect: drop call.b
+// expect: drop call.a
+// expect: named call.a
+// expect: read read
+// expect: drop D read.a
+// expect: drop read.a
+// expect: drop D copied.a
+// expect: drop copied.a
+// expect: copied 1
+// expect: read 1
+// expect: drop D inner.a
+// expect: drop inner.a
+// expect: end
+// A value that is never copied, converted to a union whose member keeps only some of its fields, gives
+// up the rest once, as itself or as a field. An instance with a disposer read through an 'as' keeping
+// only fields that copy is dropped whole, and what is read is a copy.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+type E = { a: Res; b: Res };
+type H = { e: E; h: Res };
+class C {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+}
+class D {
+  a: Res;
+  names: string[];
+  constructor(k: string) { this.a = new Res(k + ".a"); this.names = [k]; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name}`); }
+}
+type HD = { d: D; s: string };
+function mkE(k: string): E { return { a: new Res(k + ".a"), b: new Res(k + ".b") }; }
+function mkH(k: string): H { return { e: mkE(k), h: new Res(k + ".h") }; }
+function mkD(k: string): D { return new D(k); }
+function mkHD(k: string): HD { return { d: new D(k), s: k }; }
+function id<T>(x: T): T { return x; }
+function nameOf(k: { a: Res } | undefined): string { return k === undefined ? "none" : k.a.name; }
+function main() {
+  {
+    const k: { b: Res } | undefined = mkE("member");
+    console.log(`kept ${k!.b.name}`);
+  }
+  {
+    const v = mkE("place");
+    const k: { b: Res } | undefined = v;
+    console.log(`kept ${k!.b.name}`);
+  }
+  {
+    const k: { b: Res } | undefined = new C("class");
+    console.log(`kept ${k!.b.name}`);
+  }
+  {
+    const k: { e: { a: Res } | undefined } = mkH("field");
+    console.log(`kept ${k.e!.a.name}`);
+  }
+  {
+    const x = (mkE("as") as { a: Res } | undefined)!.a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = id<{ a: Res } | undefined>(mkE("arg"))!.a;
+    console.log(`got ${x.name}`);
+  }
+  console.log(`named ${nameOf(mkE("call"))}`);
+  console.log(`read ${(mkD("read") as { names: string[] }).names[0]!}`);
+  {
+    const x = (mkD("copied") as { names: string[] }).names;
+    console.log(`copied ${x.length}`);
+  }
+  console.log(`read ${(mkHD("inner") as { d: { names: string[] } }).d.names.length}`);
+  console.log("end");
+}
+// case: dispose_converted_keeping_copies_of_a_disposable_field
+// error: can't become a '{ d: { names: string[] }; h: Res }', which would take a 'D' apart: 'D' has a '[Symbol.dispose]' method
+// A value that is taken apart can't keep copies of an instance with a disposer's fields in place of it.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  names: string[];
+  constructor(k: string) { this.a = new Res(k + ".a"); this.names = [k]; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name}`); }
+}
+type H = { d: D; h: Res };
+function mkH(k: string): H { return { d: new D(k), h: new Res(k + ".h") }; }
+function main() {
+  const k: { d: { names: string[] }; h: Res } = mkH("n");
+  console.log(k.d.names.length, k.h.name);
+}
+// case: dispose_converted_keeping_copies_of_a_disposable_field_through_as
+// error: can't become a '{ d: { names: string[] }; h: Res }', which would take a 'D' apart: 'D' has a '[Symbol.dispose]' method
+// Nor through an 'as' a field is then moved out of.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  names: string[];
+  constructor(k: string) { this.a = new Res(k + ".a"); this.names = [k]; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name}`); }
+}
+type H = { d: D; h: Res };
+function mkH(k: string): H { return { d: new D(k), h: new Res(k + ".h") }; }
+function main() {
+  const x = (mkH("n") as { d: { names: string[] }; h: Res }).h;
+  console.log(x.name);
+}

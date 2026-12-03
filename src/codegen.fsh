@@ -10469,7 +10469,8 @@ class Codegen implements PrintHost, ComptimeHost {
   // Whether converting an object, or an instance of a class with no disposer, into an object type
   // keeping only some of its fields leaves the rest where `leaveBehind` can give them up, field by
   // field.
-  leavesFields(this: Mut<this>, from: Type, to: Type): boolean {
+  leavesFields(this: Mut<this>, from: Type, into: Type): boolean {
+    const to = this.madeInto(from, into);
     const target = this.recOf(to);
     if (target === undefined || target.kind !== "object") return false;
     const fields = this.partFields(from);
@@ -10477,6 +10478,14 @@ class Codegen implements PrintHost, ComptimeHost {
       const kept = this.tables.typing.field(to as ObjectType, f.name);
       return kept === undefined || this.keepsAll(f.type, kept.type) || this.leavesFields(f.type, kept.type);
     });
+  }
+
+  // What a value is made into on its way to `to`: the member of a union it goes into, as `inject`
+  // picks it, or else `to`.
+  madeInto(this: Mut<this>, from: Type, to: Type): Type {
+    if (this.kindOf(to) !== "union" || this.kindOf(from) === "union") return to;
+    const members = this.tables.typing.membersFor(from, to as UnionType);
+    return members.length > 0 ? members[0]! : to;
   }
 
   // The fields a value can give up one by one: an object's, or those of an instance whose class
@@ -10489,7 +10498,8 @@ class Codegen implements PrintHost, ComptimeHost {
   }
 
   // Gives up the parts of `v` that converting it from `from` to `to` leaves behind.
-  leaveBehind(this: Mut<this>, v: string, from: Type, to: Type): void {
+  leaveBehind(this: Mut<this>, v: string, from: Type, into: Type): void {
+    const to = this.madeInto(from, into);
     const fields = this.partFields(from);
     if (fields === undefined) return;
     for (const f of fields) {
@@ -10505,7 +10515,8 @@ class Codegen implements PrintHost, ComptimeHost {
 
 
   // Whether a conversion `leavesFields` allows leaves anything to give up.
-  leavesAny(this: Mut<this>, from: Type, to: Type): boolean {
+  leavesAny(this: Mut<this>, from: Type, into: Type): boolean {
+    const to = this.madeInto(from, into);
     const fields = this.partFields(from);
     return fields !== undefined && fields.some((f) => {
       const kept = this.tables.typing.field(to as ObjectType, f.name);
@@ -10516,7 +10527,8 @@ class Codegen implements PrintHost, ComptimeHost {
   // Refuses handing over `e` when converting it takes a union, its own or one a field holds, to a
   // type keeping only some fields of a member that is never copied: what the member leaves is
   // reached by the union's tag, which `leaveBehind` does not read, so nothing would give it up.
-  partOfMember(this: Mut<this>, e: Ref<Expr>, from: Type, to: Type): void {
+  partOfMember(this: Mut<this>, e: Ref<Expr>, from: Type, into: Type): void {
+    const to = this.madeInto(from, into);
     if (from === to || this.isRef(to)) return;
     const target = this.recOf(to);
     const union = this.recOf(from);
@@ -15473,6 +15485,13 @@ class Codegen implements PrintHost, ComptimeHost {
         const out = this.convert(result, type, to);
         this.leaveBehind(result, type, to);
         return out;
+      }
+      // One taken into a type that copies, when it can't give up the rest field by field, is
+      // dropped whole, and what is kept is a copy.
+      if (this.moveOnly(type) && !this.moveOnly(to) && !this.isRef(to) && !this.keepsAll(type, to)) {
+        this.pending.push({ v: result, type });
+        const kept = this.convert(result, type, to);
+        return this.copied(kept, to);
       }
     }
     return to !== undefined ? this.convert(result, type, to) : result;

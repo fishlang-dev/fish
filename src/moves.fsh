@@ -2874,8 +2874,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     this.movedThrough(cx, e, p.object, type);
   }
 
-  // The instance with a disposer that converting a value from one type to another would take
-  // apart, keeping a field of it that only moves without the instance its disposer runs on.
+  // The instance with a disposer that converting a value to a type holding something never copied
+  // would take apart: its fields would be kept in place of it, so nothing would drop the whole of
+  // it, which is what its disposer runs on.
   apart(cx: Mut<MoveCx<T, B, I>>, from: Type, to: Type): Type | undefined {
     if (from === to) return undefined;
     const source = this.record(cx, from)?.kind;
@@ -2899,7 +2900,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       return undefined;
     }
     if (target !== "object" || (source !== "object" && source !== "class")) return undefined;
-    if (cx.tables.typing.disposable(from)) return cx.tables.typing.holdsMoveOnly(to) ? from : undefined;
+    if (cx.tables.typing.disposable(from)) return from;
     const fields: Field[] = [...cx.tables.typing.rec(to as ObjectType).fields];
     for (const f of fields) {
       const held = cx.tables.typing.field(from as ObjectType, f.name)?.type;
@@ -2909,10 +2910,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     return undefined;
   }
 
-  // Refuses converting `e` to a type that keeps, without it, a field of an instance with a
-  // disposer, which runs on the whole of it.
+  // Refuses converting `e` to a type that keeps fields of an instance with a disposer in place of
+  // the instance, which its disposer runs on the whole of.
   /** @throws {CompileError} */
   keptWhole(cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, to: Type): void {
+    // A type that copies takes copies, and the value it is read from is dropped whole.
+    if (!cx.tables.typing.holdsMoveOnly(to)) return;
     const from = cx.instance.types.get(e)!;
     const whole = this.apart(cx, from, to);
     if (whole === undefined) return;
