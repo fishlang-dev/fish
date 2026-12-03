@@ -10306,6 +10306,7 @@ class Codegen implements PrintHost, ComptimeHost {
     // A shared callback has no slot to empty: its closure stays the caller's to drop.
     if (this.pairOf(e) !== undefined) return this.value(e);
     const to = this.cur().coercions.get(e);
+    if (to !== undefined) this.partOfMember(e, this.cur().types.get(e)!, to);
     // A value boxed into a Dyn: the block takes it, moved out of its place or made for it, or
     // else a copy of it. One boxed into a union's Dyn then goes into the union.
     // So is a stored callable held in one that throws more.
@@ -10465,30 +10466,82 @@ class Codegen implements PrintHost, ComptimeHost {
   }
 
 
-  // Whether converting an object into one keeping only some of its fields leaves the rest where
-  // `leaveBehind` can give them up, field by field.
+  // Whether converting an object, or an instance of a class with no disposer, into an object type
+  // keeping only some of its fields leaves the rest where `leaveBehind` can give them up, field by
+  // field.
   leavesFields(this: Mut<this>, from: Type, to: Type): boolean {
-    const source = this.recOf(from);
     const target = this.recOf(to);
-    if (source === undefined || source.kind !== "object" || target === undefined || target.kind !== "object") return false;
-    return source.fields.every((f) => {
+    if (target === undefined || target.kind !== "object") return false;
+    const fields = this.partFields(from);
+    return fields !== undefined && fields.every((f) => {
       const kept = this.tables.typing.field(to as ObjectType, f.name);
       return kept === undefined || this.keepsAll(f.type, kept.type) || this.leavesFields(f.type, kept.type);
     });
   }
 
+  // The fields a value can give up one by one: an object's, or those of an instance whose class
+  // and bases have no disposer to run on the whole of it.
+  partFields(this: Mut<this>, from: Type): Field[] | undefined {
+    const source = this.recOf(from);
+    if (source === undefined) return undefined;
+    if (source.kind === "object") return source.fields;
+    return source.kind === "class" && !this.tables.typing.disposable(from) ? this.tables.typing.allFields(from as ClassType) : undefined;
+  }
+
   // Gives up the parts of `v` that converting it from `from` to `to` leaves behind.
   leaveBehind(this: Mut<this>, v: string, from: Type, to: Type): void {
-    const source = this.recOf(from);
-    if (source === undefined || source.kind !== "object") return;
-    for (const f of source.fields) {
+    const fields = this.partFields(from);
+    if (fields === undefined) return;
+    for (const f of fields) {
       const kept = this.tables.typing.field(to as ObjectType, f.name);
       if (kept !== undefined && this.keepsAll(f.type, kept.type)) continue;
       if (kept === undefined && !this.needsDrop(f.type)) continue;
       const part = this.temp();
-      this.emit(`${part} = extractvalue ${this.llvm(from)} ${v}, ${this.tables.typing.fieldPath(from as ObjectType, f.name).join(", ")}`);
+      this.emit(`${part} = extractvalue ${this.llvm(from)} ${v}, ${this.tables.typing.fieldPath(from as ObjectType | ClassType, f.name).join(", ")}`);
       if (kept === undefined) this.dispose(part, f.type);
       else this.leaveBehind(part, f.type, kept.type);
+    }
+  }
+
+
+  // Whether a conversion `leavesFields` allows leaves anything to give up.
+  leavesAny(this: Mut<this>, from: Type, to: Type): boolean {
+    const fields = this.partFields(from);
+    return fields !== undefined && fields.some((f) => {
+      const kept = this.tables.typing.field(to as ObjectType, f.name);
+      return kept === undefined ? this.needsDrop(f.type) : !this.keepsAll(f.type, kept.type) && this.leavesAny(f.type, kept.type);
+    });
+  }
+
+  // Refuses handing over `e` when converting it takes a union, its own or one a field holds, to a
+  // type keeping only some fields of a member that is never copied: what the member leaves is
+  // reached by the union's tag, which `leaveBehind` does not read, so nothing would give it up.
+  partOfMember(this: Mut<this>, e: Ref<Expr>, from: Type, to: Type): void {
+    if (from === to || this.isRef(to)) return;
+    const target = this.recOf(to);
+    const union = this.recOf(from);
+    if (union === undefined || union.kind !== "union") {
+      if (target === undefined || target.kind !== "object") return;
+      const fields = this.partFields(from);
+      if (fields === undefined) return;
+      for (const f of fields) {
+        const kept = this.tables.typing.field(to as ObjectType, f.name);
+        if (kept !== undefined) this.partOfMember(e, f.type, kept.type);
+      }
+      return;
+    }
+    const targets = target !== undefined && target.kind === "union" ? target.members : [to];
+    for (const m of union.members) {
+      const whole = this.tables.typing.unfold(m);
+      if (targets.includes(m) || !this.moveOnly(whole)) continue;
+      for (const t of targets) {
+        if (!this.moveOnly(t) || !this.tables.typing.fits(whole, t)) continue;
+        if (this.leavesFields(whole, t) && this.leavesAny(whole, t)) {
+          this.deferred(new CompileError("E0801", `converting a '${this.tables.typing.show(from)}' to a '${this.tables.typing.show(to)}', which keeps only some fields of a value that is never copied, is not supported yet; check which member it holds first, then convert that`, e.start, e.end));
+          return;
+        }
+        this.partOfMember(e, whole, t);
+      }
     }
   }
 
@@ -15413,6 +15466,15 @@ class Codegen implements PrintHost, ComptimeHost {
       return out;
     }
     if (!consume && this.fresh(e) && !this.known.has(e)) this.pending.push({ v: result, type });
+    // A temporary taken into a type keeping only some of its fields gives up the rest.
+    if (consume && to !== undefined && this.fresh(e) && !this.known.has(e)) {
+      this.partOfMember(e, type, to);
+      if (this.leavesFields(type, to)) {
+        const out = this.convert(result, type, to);
+        this.leaveBehind(result, type, to);
+        return out;
+      }
+    }
     return to !== undefined ? this.convert(result, type, to) : result;
   }
 
