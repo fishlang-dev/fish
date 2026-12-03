@@ -1070,8 +1070,7 @@ class Codegen implements PrintHost, ComptimeHost {
           const more: usize[] = (s as { await?: boolean }).await === true ? [i + 2] : [];
           for (const j of [i, i + 1, ...more]) field(this, `%loop${j}`, j);
         }
-        const awaits2 = this.inst(instance).frame!.awaits;
-        for (const i of awaits2.values()) field(this, `%await${i}`, i);
+        for (const i of this.inst(instance).frame!.awaits.values()) field(this, `%await${i}`, i);
         this.startBlock(this.resuming!.start);
         // The first `next`'s value has no `yield` to go to.
         this.dropSent();
@@ -15206,7 +15205,7 @@ class Codegen implements PrintHost, ComptimeHost {
       this.emit(`store ${this.llvm(held)} ${v}, ptr ${copy}`);
       return copy;
     }
-    if (this.lendable(object)) {
+    if (this.lendable(object, true)) {
       const address2 = this.address(object);
       const stored2 = this.stored(object);
       return this.blockOf(address2, stored2);
@@ -15327,7 +15326,7 @@ class Codegen implements PrintHost, ComptimeHost {
   // or else a slot holding a copy converted to it.
   borrowed(this: Mut<this>, e: Ref<Expr>, to: Type): string {
     let direct = false;
-    if (this.lendable(e)) {
+    if (this.lendable(e, true)) {
       const held = this.stored(e);
       direct = held === to || this.tables.typing.unfold(held) === to || this.tables.typing.lower(held) === this.tables.typing.lower(to);
     }
@@ -16168,22 +16167,132 @@ class Codegen implements PrintHost, ComptimeHost {
     const payload = this.temp();
     this.emit(`${payload} = getelementptr ${this.llvm(whole)}, ptr ${at}, i32 0, i32 1`);
     if (r.members.includes(want)) return payload;
+    const holder = this.blockHolding(r.members, want);
+    return holder !== undefined ? this.narrowedPlace(payload, holder, want) : payload;
+  }
+
+  // The member of a union keeping a `want` in its block rather than in the payload.
+  blockHolding(this: Mut<this>, members: Ref<Type[]>, want: Type): Type | undefined {
     // A member holding itself keeps its value in a block, which a field of a class points to.
-    const holder = r.members.find((m) => {
+    const holder = members.find((m) => {
       const block = this.recOf(m);
       if (block?.kind !== "recursive") return false;
       const of = this.recOf(block.of);
       return block.of === want || (of?.kind === "union" && of.members.includes(want));
     });
-    if (holder !== undefined) return this.narrowedPlace(payload, holder, want);
+    if (holder !== undefined) return holder;
     // A narrowed read is typed by records lowered afresh, laid out as the member's block is and
     // not the same records: the value is in that block all the same, not in the payload, which
     // holds the pointer to it.
-    const lowered = r.members.find((m) => {
+    return members.find((m) => {
       const block = this.recOf(m);
       return block?.kind === "recursive" && this.conversions().alike(block.of, want, new Map<string, boolean>());
     });
-    return lowered !== undefined ? this.narrowedPlace(payload, lowered, want) : payload;
+  }
+
+  // Whether a place holding a `whole` keeps a `want` as one of its members, where
+  // `narrowedPlace` finds it.
+  holdsMember(this: Mut<this>, whole: Type, want: Type): boolean {
+    const r = this.recOf(whole);
+    if (r?.kind === "recursive") return this.holdsMember(r.of, want);
+    if (r?.kind !== "union" || this.kindOf(want) === "union") return false;
+    return r.members.includes(want) || this.blockHolding(r.members, want) !== undefined;
+  }
+
+  // The type a field every member of a union holds is stored as, when each member is an object
+  // or an instance keeping it in the payload as the same type: then whichever member the union
+  // holds, the field has a place there.
+  sharedPlace(this: Mut<this>, union: Type, name: string): Type | undefined {
+    const r = this.recOf(union);
+    if (r?.kind !== "union") return undefined;
+    const members: Type[] = [...r.members];
+    let found: Type | undefined = undefined;
+    for (const m of members) {
+      const kind = this.kindOf(m);
+      if (kind !== "object" && kind !== "class") return undefined;
+      const f = this.tables.typing.field(m as ObjectType | ClassType, name);
+      if (f === undefined || (found !== undefined && this.tables.typing.lower(f.type) !== this.tables.typing.lower(found))) return undefined;
+      found = f.type;
+    }
+    return found;
+  }
+
+  // Where a field every member of `read` holds lives, in a union at `at` holding a `whole` that
+  // `read` is some members of: in the member its tag names.
+  sharedAddress(this: Mut<this>, at: string, whole: Type, read: Type, name: string): string {
+    const all = [...this.tables.typing.rec(whole as UnionType).members];
+    const members = [...this.tables.typing.rec(read as UnionType).members];
+    const tag = this.temp();
+    this.emit(`${tag} = load i32, ptr ${at}`);
+    const payload = this.temp();
+    this.emit(`${payload} = getelementptr ${this.llvm(whole)}, ptr ${at}, i32 0, i32 1`);
+    let result = "";
+    for (let i: usize = 0; i < members.length; i++) {
+      const m = members[i]! as ObjectType | ClassType;
+      const path = this.tables.typing.fieldPath(m, name).map((n) => `i32 ${n}`).join(", ");
+      const p = this.temp();
+      this.emit(`${p} = getelementptr ${this.llvm(m)}, ptr ${payload}, i32 0, ${path}`);
+      if (result === "") {
+        result = p;
+        continue;
+      }
+      const is = this.temp();
+      const index = all.indexOf(members[i]!);
+      assert(index >= 0, "internal error: a narrowed union's member isn't in the union it was narrowed from");
+      this.emit(`${is} = icmp eq i32 ${tag}, ${index}`);
+      const chosen = this.temp();
+      this.emit(`${chosen} = select i1 ${is}, ptr ${p}, ptr ${result}`);
+      result = chosen;
+    }
+    return result;
+  }
+
+  // Whether a `!` or a narrowing `as` gives one member of a place where it lives in the place,
+  // rather than a copy.
+  unwrapsInPlace(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (e.kind === "nonNull") {
+      if (redundantBang(e) || e.narrows !== undefined) return false;
+    } else if (e.kind !== "as" || !this.narrowsUnion(e)) return false;
+    const operand = consumeChild(e);
+    if (this.cur().coercions.has(operand) || !this.lendable(operand, true)) return false;
+    const held = this.stored(operand);
+    const whole = this.referent(held);
+    const want = this.cur().types.get(e)!;
+    return this.holdsMember(whole, want);
+  }
+
+  // Where the member a `!` or a narrowing `as` reads lives inside its place, once the tag says
+  // the place holds it.
+  unwrappedPlace(this: Mut<this>, e: Ref<Expr>): string {
+    const operand = consumeChild(e);
+    const held = this.stored(operand);
+    let at = this.isRef(held) ? this.evaluate(operand) : this.address(operand);
+    let whole = this.referent(held);
+    const r = this.recOf(whole);
+    if (r?.kind === "recursive") {
+      const block = this.temp();
+      this.emit(`${block} = load ptr, ptr ${at}`);
+      at = block;
+      whole = r.of;
+    }
+    const union = whole as UnionType;
+    const want = this.cur().types.get(e)!;
+    const v = this.temp();
+    this.emit(`${v} = load ${this.llvm(union)}, ptr ${at}`);
+    const span = { start: e.start, end: e.end };
+    if (e.kind === "nonNull") {
+      const none: Type[] = ["null"];
+      const empty = this.conversions().holds(v, union, none);
+      this.lowering().panicIf(empty, e.reason ?? "called `Option::unwrap()` on a `None` value", span);
+    } else {
+      const members = [...this.tables.typing.rec(union).members];
+      const kept = members.includes(want) ? want : this.blockHolding(members, want);
+      const rejected = members.filter((m) => m !== kept);
+      const other = this.conversions().holds(v, union, rejected);
+      const shown = this.tables.typing.show(want);
+      this.lowering().panicIf(other, `'as ${shown}' failed: union held another member`, span);
+    }
+    return this.narrowedPlace(at, union, want);
   }
 
 
@@ -16191,6 +16300,7 @@ class Codegen implements PrintHost, ComptimeHost {
   address(this: Mut<this>, targetGiven: Ref<Expr>): string {
     const target = bare(targetGiven);
     if (target.kind === "this") return "%this";
+    if (this.unwrapsInPlace(target)) return this.unwrappedPlace(target);
     if (target.kind === "index") return this.element(target);
     if (target.kind !== "member") {
       const local = this.resolved(target);
@@ -16204,6 +16314,16 @@ class Codegen implements PrintHost, ComptimeHost {
     if (this.kindOf(referent2) === "shared") return this.sharedField(target)[2];
     const holder = this.stored(target.object);
     const object = this.tables.typing.unfold(this.referent(holder)) as ObjectType | ClassType;
+    // A reference narrowed to some members of its union still points at the whole union.
+    const local = target.object.kind === "ident" ? this.localAt(target.object) : undefined;
+    const declared = local !== undefined ? this.loc(local).type : undefined;
+    if (local !== undefined && declared !== undefined && this.isRef(declared) && this.kindOf(object) === "union") {
+      const at = this.temp();
+      const slot = this.slot(local);
+      this.emit(`${at} = load ptr, ptr ${slot}`);
+      const whole = this.tables.typing.unfold(this.referent(declared));
+      return this.sharedAddress(at, whole, object, target.name);
+    }
     // Through a reference, the field is inside what it points to, and in a recursive type's
     // block, inside the block. A reference to a recursive member, as a narrowed `Mut` gives,
     // points at the place holding the block, not at the block.
@@ -16213,6 +16333,7 @@ class Codegen implements PrintHost, ComptimeHost {
       this.emit(`${block} = load ptr, ptr ${base}`);
       base = block;
     }
+    if (this.kindOf(object) === "union") return this.sharedAddress(base, object, object, target.name);
     const result = this.temp();
     const path = this.tables.typing.fieldPath(object, target.name).map((i) => `i32 ${i}`).join(", ");
     this.emit(`${result} = getelementptr ${this.llvm(object)}, ptr ${base}, i32 0, ${path}`);
@@ -16239,7 +16360,9 @@ class Codegen implements PrintHost, ComptimeHost {
 
   // Whether an expression names somewhere a value lives: a variable, `this`, or a field of one,
   // but not a variable narrowed to part of a union, an enum's member or a union's shared field.
-  lendable(this: Mut<this>, eGiven: Ref<Expr>): boolean {
+  // `unwrapping` counts what a `!` or a narrowing `as` reads out of such a place, as a reference
+  // to it does; a move out of one empties the place it reads instead.
+  lendable(this: Mut<this>, eGiven: Ref<Expr>, unwrapping = false): boolean {
     let e: Ref<Expr> = eGiven;
     let through = false;
     for (e = bare(e); e.kind === "member" && !this.cur().calls.has(e); e = bare(partOf(e))) {
@@ -16260,9 +16383,10 @@ class Codegen implements PrintHost, ComptimeHost {
       // A shared value's interior-mutable field lives in its block, wherever the handle is.
       const kind = this.kindOf(object);
       if (kind === "shared") return !this.cur().copiesOut.has(at);
-      if (kind !== "object" && kind !== "class") return false;
+      if (kind !== "object" && kind !== "class" && !(unwrapping && object !== undefined && this.sharedPlace(object, at.name) !== undefined)) return false;
     }
     if (e.kind === "this") return true;
+    if (unwrapping && this.unwrapsInPlace(e)) return true;
     // A field of what a call's reference points at lives there, as one through a variable does.
     if (through && e.kind === "call" && this.isRef(this.cur().types.get(e)!)) return true;
     // An array's element lives in its buffer, wherever the array itself is.
@@ -16287,6 +16411,8 @@ class Codegen implements PrintHost, ComptimeHost {
     // A shared value's field is stored in its block's value.
     const shared = this.recOf(holder);
     const object = shared?.kind === "shared" ? shared.of : holder;
+    const common = this.sharedPlace(object, e.name);
+    if (common !== undefined) return common;
     return this.inPayload(e) ? this.cur().types.get(e)! : this.tables.typing.field(object as ObjectType | ClassType, e.name)!.type;
   }
 
