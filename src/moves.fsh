@@ -123,6 +123,9 @@ const SYNTHETIC: usize = 1_000_000_000_000;
 const FOREVER: f64 = 1e300;
 // The place a temporary or a copy stands for: a reference into one can't be returned.
 const TEMPORARY = "temporary";
+// Prefix for the slot a reference into a copy of what an Option or union holds points at, by
+// where the copy is made.
+const COPY = "copy ";
 // Prefix for a fresh match subject's synthetic place: a borrowing binding of it can't outlive the match.
 const MATCH_TEMP = "match ";
 
@@ -909,6 +912,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         if (e.op === "await") {
           // The future runs across suspensions, after this statement's temporaries are gone.
           this.awaited(cx, e.operand);
+          this.suspended(cx, e, "await");
           this.expr(cx, e.operand, `'${PLACE}' moved here: awaiting a Promise runs it to completion, after which it is gone`);
           // An awaited async call raises what it throws here, where the await finishes it.
           if (cx.instance.raises.has(e)) this.raising(cx);
@@ -1094,6 +1098,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       // A yielded value is handed to whoever called `next()`.
       case "yield":
         if (e.value !== undefined) this.expr(cx, e.value, `'${PLACE}' moved here: yielding it hands it on; use '${PLACE}.clone()' to keep a copy`);
+        this.suspended(cx, e, "yield");
         this.stillBorrowed(cx, e);
         return;
       // A pipe over a value hands it to the topic, new each time the pipe runs.
@@ -1692,7 +1697,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // own mutable loan does not self-conflict while later operands or case tests still cannot
   // mutate or move the underlying place.
   lendBorrowDirect(this: Mut<this>, place: string, at: Ref<Spot>, callName: string, callAt: usize, ownerStart: usize, idx: Mut<{ n: usize }>): void {
-    if (this.state === null || place === TEMPORARY || place.startsWith(MATCH_TEMP) || place.startsWith("param ")) return;
+    if (this.state === null || place === TEMPORARY || place.startsWith(MATCH_TEMP) || place.startsWith(COPY) || place.startsWith("param ")) return;
     const k = partKey(ownerStart, idx.n);
     idx.n++;
     this.state.loans.set(k, { place, mutable: false, start: at.start, end: at.end, holders: new Set<LocalId>(), call: callName, callAt });
@@ -2165,7 +2170,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           const shared = this.isRef(cx, result) && this.takenShared(cx, e, s);
           this.lend(cx, place, mutable && !shared, at, holder);
           this.inherit(cx, holder, s);
-          if (this.throughUnion(cx, s)) this.temporary(cx, holder, s);
+          if (this.throughUnion(cx, s)) this.keptCopy(cx, holder, s);
         } else this.temporary(cx, holder, s);
       }
       return;
@@ -2225,7 +2230,40 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // source borrowed too, so it can't be told apart from the original while held.
     this.lendTo(cx, holder, outer);
     this.inherit(cx, holder, e);
-    if (!this.inPlace(cx, e, to) && !(this.sameReferent(cx, e, to) && this.heldThrough(cx, holder, outer, e))) this.temporary(cx, holder, e);
+    if (!this.inPlace(cx, e, to) && !(this.sameReferent(cx, e, to) && this.heldThrough(cx, holder, outer, e))) this.keptCopy(cx, holder, e);
+  }
+
+  // A holder of a reference to a temporary or a copy holds that. A copy of what a place's
+  // Option or union holds lives in a slot each run of its expression fills again, which a
+  // suspended frame doesn't keep: a reference into it is held as a loan on that slot, which may
+  // not be made again, or cross an `await` or `yield`, while the reference is still used. A
+  // `for...of` loop over such a copy holds it only while the loop runs.
+  /** @throws {CompileError} */
+  keptCopy(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, holder: LocalId, e: Ref<Expr>): void {
+    const id = cx.tables.arenas.localOf(holder).id;
+    const copy = this.key(cx, e) !== undefined && this.throughUnion(cx, e) && !(id >= SYNTHETIC && id < SYNTHETIC * 2);
+    if (copy && this.state !== null) {
+      const key = (e.start as f64) + 0.75;
+      const had = this.state.loans.get(key);
+      if (had !== undefined && this.live(cx, had, e.start)) {
+        let name = cx.tables.arenas.localOf(holder).name;
+        for (const h of had.holders) if ((this.last.get(h) ?? -1) > (e.start as f64)) name = cx.tables.arenas.localOf(h).name;
+        throw new CompileError("E0204", `'${name}' would keep a reference to the copy this reads out of an Option or a union while an earlier run's is still used, and the copy is made anew in one place each run; check it with '!== undefined' and borrow the narrowed place, or keep an owned copy`, e.start, e.end);
+      }
+      this.state.loans.set(key, { place: `${COPY}${e.start}`, mutable: false, start: e.start, end: e.end, holders: new Set<LocalId>([holder]) });
+    }
+    this.temporary(cx, holder, e);
+  }
+
+  // A suspended frame doesn't keep the slots copies are made in, so no reference into one may be
+  // used after an `await` or a `yield`.
+  /** @throws {CompileError} */
+  suspended(cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>, what: string): void {
+    if (this.state === null) return;
+    for (const loan of this.state.loans.values()) {
+      if (!loan.place.startsWith(COPY) || !this.live(cx, loan, e.end)) continue;
+      throw new CompileError("E0204", `a reference to the copy this reads out of an Option or a union is used after the '${what}' below, which doesn't keep the copy; check it with '!== undefined' and borrow the narrowed place, or keep an owned copy`, loan.start, loan.end);
+    }
   }
 
   // A holder of a field or element read through a reference a call gives holds what that call's
@@ -2445,19 +2483,104 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // nothing is concrete, each instance decides.
   throughUnion(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
     if (this.unionOnPath(cx, e)) return true;
-    const stored = this.storedType(cx, e);
+    // A `!` on a field a check narrowed is that field, read as narrowed.
+    const value = this.bangOnValue(cx, e);
+    const stored = this.storedType(cx, value && e.kind === "nonNull" ? e.expr : e);
     if (stored === undefined) return false;
     const storedAs = cx.tables.typing.lower(stored);
     const readAs = cx.tables.typing.lower(cx.instance.types.get(e)!);
-    return !this.sameOpened(cx, storedAs, readAs);
+    if (this.sameOpened(cx, storedAs, readAs)) return false;
+    // A field a check narrowed to one member is read where its union's payload holds it.
+    const field = (value && e.kind === "nonNull" ? e.expr : e).kind === "member";
+    const read = cx.instance.types.get(e)!;
+    return !field || !this.holdsMember(cx, stored, read);
   }
 
-  // Whether an object a field path reads through is a union.
-  unionOnPath(cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
+  // Whether an object a field path reads through is a union, or a `!` or `as` copies what an
+  // Option or union holds out of it.
+  unionOnPath(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
+    if (e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies" || e.kind === "unsafe") return this.unwrapsCopy(cx, e) || this.unionOnPath(cx, e.expr);
     if (e.kind !== "member") return false;
     const holder = cx.instance.types.get(e.object);
-    if (holder !== undefined && this.record(cx, this.deref(cx, holder))?.kind === "union") return true;
+    // A field every member holds in the payload is read where the member the union holds keeps it.
+    const union = holder !== undefined ? this.deref(cx, holder) : undefined;
+    if (union !== undefined && this.record(cx, union)?.kind === "union" && (!this.sharedPlace(cx, union, e.name) || !this.readAsStored(cx, e.object))) return true;
     return this.unionOnPath(cx, e.object);
+  }
+
+  // Whether every member of a union is an object or an instance holding a field as one type.
+  sharedPlace(cx: Mut<MoveCx<T, B, I>>, union: Type, name: string): boolean {
+    const r = this.record(cx, union);
+    if (r?.kind !== "union") return false;
+    const members: Type[] = [...r.members];
+    let found: Type | undefined = undefined;
+    for (const m of members) {
+      if (typeof m === "string" || (cx.tables.typing.kindOf(m) !== "object" && cx.tables.typing.kindOf(m) !== "class")) return false;
+      const f = cx.tables.typing.field(m, name);
+      if (f === undefined || (found !== undefined && f.type !== found)) return false;
+      found = f.type;
+    }
+    return found !== undefined;
+  }
+
+  // Whether a place is read as the type it is stored as, rather than narrowed to some members of
+  // its union, which reads a copy laid out as the narrower union.
+  readAsStored(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
+    const local = e.kind === "ident" ? this.localAt(cx, e) : undefined;
+    const stored = local !== undefined ? cx.tables.arenas.localOf(local).type : this.storedType(cx, e);
+    const read = cx.instance.types.get(e);
+    if (stored === undefined || read === undefined) return false;
+    // A reference narrowed to some members still points at the whole union, as codegen reads it.
+    if (!this.isUnion(cx, this.deref(cx, read)) || (local !== undefined && this.isRef(cx, stored))) return true;
+    const readAs = cx.tables.typing.lower(cx.tables.typing.unfold(this.deref(cx, read)));
+    return readAs === cx.tables.typing.lower(cx.tables.typing.unfold(this.deref(cx, stored)));
+  }
+
+  // Whether a `!` that isn't redundant, or an `as` narrowing a union, copies what it gives out
+  // of the place it reads. It reads in place one member of a place that isn't converted or
+  // narrowed to several members, as codegen lays the member out in the union's payload.
+  unwrapsCopy(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
+    if (e.kind === "nonNull" && !this.bangOnValue(cx, e)) return this.unwrapCopies(cx, e, e.expr);
+    if (e.kind === "as" && narrowsUnion(cx.tables.typing, cx.instance, this.coercions, e)) return this.unwrapCopies(cx, e, e.expr);
+    return false;
+  }
+  unwrapCopies(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, operand: Ref<Expr>): boolean {
+    const given = cx.instance.types.get(e);
+    if (given === undefined || this.isRef(cx, given)) return false;
+    const read = cx.instance.types.get(operand);
+    const local = operand.kind === "ident" ? this.localAt(cx, operand) : undefined;
+    const stored = local !== undefined ? cx.tables.arenas.localOf(local).type : this.storedType(cx, operand);
+    if (this.coercions.get(operand.id) !== undefined || read === undefined || stored === undefined) return true;
+    const whole = cx.tables.typing.lower(cx.tables.typing.unfold(this.deref(cx, stored)));
+    if (this.isUnion(cx, this.deref(cx, read)) && cx.tables.typing.lower(this.deref(cx, read)) !== whole) return true;
+    const held = this.deref(cx, stored);
+    return !this.holdsMember(cx, held, given);
+  }
+
+  // Whether a place stored as a `whole` union keeps a `given` as one of its members, where
+  // codegen finds it in the payload or in a member's block.
+  holdsMember(cx: Mut<MoveCx<T, B, I>>, whole: Type, given: Type): boolean {
+    const lowered = cx.tables.typing.lower(cx.tables.typing.unfold(whole));
+    const r = this.record(cx, lowered);
+    if (r?.kind !== "union" || this.isUnion(cx, given)) return false;
+    const want = cx.tables.typing.lower(cx.tables.typing.unfold(given));
+    const members: Type[] = [...r.members];
+    for (const m of members) {
+      const opened = cx.tables.typing.lower(cx.tables.typing.unfold(m));
+      if (opened === want) return true;
+      const of = this.record(cx, opened);
+      if (of?.kind === "union" && of.members.some((n) => n === want)) return true;
+    }
+    return false;
+  }
+
+  // Whether a `!` meets a value that can't be empty, so it is that value: read from the types,
+  // since a statement checked as a copy may not carry the checker's redundant mark.
+  bangOnValue(cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
+    if (e.kind !== "nonNull") return false;
+    if (redundantBang(e)) return true;
+    const given = cx.instance.types.get(e.expr);
+    return given === undefined || !cx.tables.typing.isOption(this.deref(cx, given));
   }
 
   // The type a place is stored as, where an instance knows it: a field read through a type
@@ -2498,7 +2621,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const type = this.coercions.get(e.id) ?? cx.instance.types.get(e)!;
     if (!cx.tables.typing.holdsRef(type)) return;
     for (const place of this.pointsInto(cx, e)) {
-      if (place === TEMPORARY || place.startsWith(MATCH_TEMP)) {
+      if (place === TEMPORARY || place.startsWith(MATCH_TEMP) || place.startsWith(COPY)) {
         throw new CompileError("E0204", `can't ${verb} a reference to a temporary or a copy, which is gone once the function returns; ${instead}`, e.start, e.end);
       }
       let param: usize | undefined = undefined;

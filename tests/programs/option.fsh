@@ -370,3 +370,23 @@ function main() {
 }
 // expect: 7
 // expect: 0
+// case: option_unwrap_element_lend
+// So would lending an element of an array of Options through '!'.
+type L = { v: i64 };
+function bump(m: Mut<L>): void { m.v += 1; }
+function main() {
+  let xs: (L | undefined)[] = [{ v: 7 }];
+  bump(xs[0]!);
+  console.log(xs[0]!.v);
+}
+// error: can't lend this mutably through '!', which would lend a copy
+// case: option_unwrap_narrowed_recursive_lend
+// And lending a narrowed recursive optional field, which is read as a copy.
+type T = { kind: "leaf"; v: i64 } | { kind: "opt"; x?: T };
+function bump(m: Mut<T>): void { if (m.kind === "leaf") m.v += 1; }
+function main() {
+  let t: T = { kind: "opt", x: { kind: "leaf", v: 4 } };
+  if (t.kind === "opt" && t.x !== undefined) bump(t.x!);
+  if (t.kind === "opt" && t.x !== undefined && t.x.kind === "leaf") console.log(t.x.v);
+}
+// error: can be lent mutably
