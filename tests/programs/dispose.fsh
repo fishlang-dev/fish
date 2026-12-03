@@ -4993,3 +4993,218 @@ function main() {
   const x = made(() => ({ d: { a: new Res("n.a"), b: new Res("n.b"), c: new Res("n.c") }, h: new Res("n.h") }));
   console.log(x.a.name);
 }
+// case: dispose_field_copied_out_of_a_disposable_through_an_unwrap_or_a_cast_dev
+// expect: drop Conn 2 k1.r
+// expect: drop k1.r
+// expect: k1 2 7
+// expect: drop Conn 2 k2.r
+// expect: drop k2.r
+// expect: k2 2 7
+// expect: drop Conn 2 k3.r
+// expect: drop k3.r
+// expect: k3 2 7
+// expect: drop Conn 2 k4.r
+// expect: drop k4.r
+// expect: k4 2 7
+// expect: drop Conn 2 k5.r
+// expect: drop k5.r
+// expect: k5 2 7
+// expect: drop Conn 2 k6.r
+// expect: drop k6.r
+// expect: k6 2 7
+// expect: drop Conn 2 k7.r
+// expect: drop k7.r
+// expect: k7 2 7
+// expect: drop Conn 2 k8.r
+// expect: drop k8.r
+// expect: k8 2 7
+// expect: drop Conn 2 k9.r
+// expect: drop k9.r
+// expect: 2
+// expect: drop Conn 2 k10.r
+// expect: drop k10.r
+// expect: 2
+// expect: drop Pool 1 k11.r
+// expect: drop k11.r
+// expect: k11 1 9
+// expect: drop Pool 1 k12.r
+// expect: drop k12.r
+// expect: 1
+// expect: end
+// A field read through a '!', a cast or a check that narrowed it, and a field of what one gives, is a copy where what it holds copies: the instance with a disposer it is read out of stays whole, and its disposer runs once.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Pool {
+  spare: Addr | undefined;
+  r: Res;
+  constructor(k: string) { this.spare = { hosts: [k], port: 9 }; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Pool ${this.spare!.hosts.length} ${this.r.name}`); }
+}
+function flag(): boolean { return true; }
+function key(): string { return flag() ? "k" : "j"; }
+function none(): Addr { return { hosts: [], port: 0 }; }
+function optional<T extends { d?: Addr }>(v: T): Addr { return v.d!; }
+function unset<T extends { d: Addr | undefined }>(v: T): Addr { return v.d!; }
+function checked<T extends { d: Addr | undefined }>(v: T): Addr {
+  if (v.d !== undefined) return v.d;
+  return none();
+}
+function whole<T extends { d: Addr }>(v: T | undefined): Addr { return v!.d; }
+function named<T extends { d?: Addr }>(v: T): Addr {
+  const x = v.d!;
+  return x;
+}
+function cast<T extends { d: Addr }>(v: T): Addr { return (v as T).d; }
+function kept<T extends { d: Addr }>(v: T): Addr { return (v satisfies T).d; }
+function either<T extends { d?: Addr }>(v: T): Addr | Res { return v.d!; }
+function hosts<T extends { d?: Addr }>(v: T): string[] { return v.d!.hosts; }
+function first<T extends Addr>(v: T | undefined): string[] { return v!.hosts; }
+function spare<T extends { spare: Addr | undefined }>(p: T): Addr { return p.spare!; }
+function spares(p: Pool): string[] { return p.spare!.hosts; }
+function show(a: Addr): void { console.log(a.hosts[0], a.hosts.length, a.port); }
+function main() {
+  const k = key();
+  const a: { d?: Conn; h: string } = { d: new Conn(k + "1"), h: k };
+  show(optional(a));
+  const b: { d: Conn | undefined; h: string } = { d: new Conn(k + "2"), h: k };
+  show(unset(b));
+  const c: { d: Conn | undefined; h: string } = { d: new Conn(k + "3"), h: k };
+  show(checked(c));
+  const d: { d: Conn; h: string } | undefined = { d: new Conn(k + "4"), h: k };
+  show(whole(d));
+  const e: { d?: Conn; h: string } = { d: new Conn(k + "5"), h: k };
+  show(named(e));
+  const f: { d: Conn; h: string } = { d: new Conn(k + "6"), h: k };
+  show(cast(f));
+  const g: { d: Conn; h: string } = { d: new Conn(k + "7"), h: k };
+  show(kept(g));
+  const h: { d?: Conn; h: string } = { d: new Conn(k + "8"), h: k };
+  const x = either(h);
+  if (!(x instanceof Res)) show(x);
+  const i: { d?: Conn; h: string } = { d: new Conn(k + "9"), h: k };
+  console.log(hosts(i).length);
+  const j: Conn | undefined = new Conn(k + "10");
+  console.log(first(j).length);
+  show(spare(new Pool(k + "11")));
+  console.log(spares(new Pool(k + "12")).length);
+  console.log("end");
+}
+// case: dispose_field_copied_out_of_a_disposable_through_an_unwrap_or_a_cast_release
+// mode: release
+// expect: drop Conn 2 k1.r
+// expect: drop k1.r
+// expect: k1 2 7
+// expect: drop Conn 2 k2.r
+// expect: drop k2.r
+// expect: k2 2 7
+// expect: drop Conn 2 k3.r
+// expect: drop k3.r
+// expect: k3 2 7
+// expect: drop Conn 2 k4.r
+// expect: drop k4.r
+// expect: k4 2 7
+// expect: drop Conn 2 k5.r
+// expect: drop k5.r
+// expect: k5 2 7
+// expect: drop Conn 2 k6.r
+// expect: drop k6.r
+// expect: k6 2 7
+// expect: drop Conn 2 k7.r
+// expect: drop k7.r
+// expect: k7 2 7
+// expect: drop Conn 2 k8.r
+// expect: drop k8.r
+// expect: k8 2 7
+// expect: drop Conn 2 k9.r
+// expect: drop k9.r
+// expect: 2
+// expect: drop Conn 2 k10.r
+// expect: drop k10.r
+// expect: 2
+// expect: drop Pool 1 k11.r
+// expect: drop k11.r
+// expect: k11 1 9
+// expect: drop Pool 1 k12.r
+// expect: drop k12.r
+// expect: 1
+// expect: end
+// A field read through a '!', a cast or a check that narrowed it, and a field of what one gives, is a copy where what it holds copies: the instance with a disposer it is read out of stays whole, and its disposer runs once.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Pool {
+  spare: Addr | undefined;
+  r: Res;
+  constructor(k: string) { this.spare = { hosts: [k], port: 9 }; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Pool ${this.spare!.hosts.length} ${this.r.name}`); }
+}
+function flag(): boolean { return true; }
+function key(): string { return flag() ? "k" : "j"; }
+function none(): Addr { return { hosts: [], port: 0 }; }
+function optional<T extends { d?: Addr }>(v: T): Addr { return v.d!; }
+function unset<T extends { d: Addr | undefined }>(v: T): Addr { return v.d!; }
+function checked<T extends { d: Addr | undefined }>(v: T): Addr {
+  if (v.d !== undefined) return v.d;
+  return none();
+}
+function whole<T extends { d: Addr }>(v: T | undefined): Addr { return v!.d; }
+function named<T extends { d?: Addr }>(v: T): Addr {
+  const x = v.d!;
+  return x;
+}
+function cast<T extends { d: Addr }>(v: T): Addr { return (v as T).d; }
+function kept<T extends { d: Addr }>(v: T): Addr { return (v satisfies T).d; }
+function either<T extends { d?: Addr }>(v: T): Addr | Res { return v.d!; }
+function hosts<T extends { d?: Addr }>(v: T): string[] { return v.d!.hosts; }
+function first<T extends Addr>(v: T | undefined): string[] { return v!.hosts; }
+function spare<T extends { spare: Addr | undefined }>(p: T): Addr { return p.spare!; }
+function spares(p: Pool): string[] { return p.spare!.hosts; }
+function show(a: Addr): void { console.log(a.hosts[0], a.hosts.length, a.port); }
+function main() {
+  const k = key();
+  const a: { d?: Conn; h: string } = { d: new Conn(k + "1"), h: k };
+  show(optional(a));
+  const b: { d: Conn | undefined; h: string } = { d: new Conn(k + "2"), h: k };
+  show(unset(b));
+  const c: { d: Conn | undefined; h: string } = { d: new Conn(k + "3"), h: k };
+  show(checked(c));
+  const d: { d: Conn; h: string } | undefined = { d: new Conn(k + "4"), h: k };
+  show(whole(d));
+  const e: { d?: Conn; h: string } = { d: new Conn(k + "5"), h: k };
+  show(named(e));
+  const f: { d: Conn; h: string } = { d: new Conn(k + "6"), h: k };
+  show(cast(f));
+  const g: { d: Conn; h: string } = { d: new Conn(k + "7"), h: k };
+  show(kept(g));
+  const h: { d?: Conn; h: string } = { d: new Conn(k + "8"), h: k };
+  const x = either(h);
+  if (!(x instanceof Res)) show(x);
+  const i: { d?: Conn; h: string } = { d: new Conn(k + "9"), h: k };
+  console.log(hosts(i).length);
+  const j: Conn | undefined = new Conn(k + "10");
+  console.log(first(j).length);
+  show(spare(new Pool(k + "11")));
+  console.log(spares(new Pool(k + "12")).length);
+  console.log("end");
+}

@@ -10,7 +10,7 @@ import { bindings } from "./match.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { indexText, MAP_CHANGES, restSuffix } from "./values.fsh";
 import { holdsNode } from "./check.fsh";
-import { EMBEDDED, readsFrom, redundantBang, type ClassType, type Field, type ObjectType, type RefType, type Type, type Typing, type UnionType } from "./typing.fsh";
+import { EMBEDDED, bare, readsFrom, redundantBang, type ClassType, type Field, type ObjectType, type RefType, type Type, type Typing, type UnionType } from "./typing.fsh";
 import { nextId } from "./nodes.fsh";
 import type { Id } from "./ids.fsh";
 
@@ -206,6 +206,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // whose values are moved out, by node id.
   movedOut = new Set<LocalId>();
   consumed = new Set<usize>();
+  // The operands of a `!` or a narrowing `as` whose value is a copy, by node id.
+  copiedOperands = new Set<usize>();
   // Whether the body stores a value holding references into `this`.
   keepsInThis = false;
   // Active fresh `match` expressions whose temporary subject is dropped when the match ends.
@@ -1089,11 +1091,13 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           return;
         }
         this.outOfBorrow(cx, e.expr, e, consume);
+        this.unwrapped(cx, e, e.expr);
         this.expr(cx, e.expr, consume);
         return;
       case "as":
         if (narrowsUnion(cx.tables.typing, cx.instance, this.coercions, e)) {
           this.outOfBorrow(cx, e.expr, e, consume);
+          this.unwrapped(cx, e, e.expr);
           this.expr(cx, e.expr, consume);
           return;
         }
@@ -1871,7 +1875,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       throw withFixes(new CompileError("E0202", this.hinted(cx, type, `'${this.text(cx, e)}' can't be moved out of '${name}', which only borrows it; use '${this.text(cx, e)}.clone()'`), e.start, e.end), this.fixesForMove(cx, moveInfo));
     }
     // Nor out of a reference a field holds, or a shared value every clone of it uses.
-    this.movedThrough(cx, e, e, type);
+    const copies = !cx.tables.typing.holdsMoveOnly(type) && !this.empties(cx, e);
+    this.movedThrough(cx, e, e, type, copies);
     if (place.startsWith("this") && cx.f.self?.owned !== true) {
       throw withFixes(new CompileError("E0202", this.hinted(cx, type, `'${this.text(cx, e)}' can't be moved out of 'this', since it is only borrowed here; use '${this.text(cx, e)}.clone()'`), e.start, e.end), this.fixesForMove(cx, moveInfo));
     }
@@ -2903,13 +2908,14 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   // A value can't be moved out of a field read through a reference, or a shared value every
   // clone of it uses, anywhere along the path `p` reads it through, which `readsFrom` follows past
-  // a `!` or a wrapper to the field it reads.
+  // a `!` or a wrapper to the field it reads. A read that `copies` leaves its place whole, so it
+  // is held only to what the body's own types say of the fields it is read through.
   /** @throws {CompileError} */
-  movedThrough(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Named>, p: Ref<Named>, type: Type): void {
+  movedThrough(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Named>, p: Ref<Named>, type: Type, copies: boolean): void {
     if (p.kind === "shorthand") return;
     if (p.kind !== "member") {
       const from = readsFrom(p);
-      if (from.id !== p.id) this.movedThrough(cx, e, from, type);
+      if (!copies && from.id !== p.id) this.movedThrough(cx, e, from, type, copies);
       return;
     }
     const read = cx.instance.types.get(p.object);
@@ -2922,15 +2928,15 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       throw withFixes(new CompileError("E0202", this.hinted(cx, type, `'${this.text(cx, e)}' can't be moved out of '${this.text(cx, p)}', which only borrows it; use '${this.text(cx, e)}.clone()'`), e.start, e.end), this.fixesForMove(cx, info));
     }
     // Nor out of an instance with a disposer, which runs on the whole of it.
-    const at = this.actual(cx, p.object);
+    const at = copies ? read : this.actual(cx, p.object);
     const written = at !== undefined ? this.deref(cx, at) : undefined;
-    const whole = written !== undefined ? cx.tables.typing.lower(written) : undefined;
+    const whole = written === undefined || copies ? written : cx.tables.typing.lower(written);
     if (whole !== undefined && cx.tables.typing.disposable(whole)) {
       const name = cx.tables.typing.show(whole);
       const info = this.moveFixFor(cx, e, type);
       throw withFixes(new CompileError("E0214", `'${this.text(cx, e)}' can't be moved out of '${this.text(cx, p.object)}': '${name}'${this.standingFor(cx, written!, at !== read, p.object)} has a '[Symbol.dispose]' method, which runs on the whole value when it is dropped; use '${this.text(cx, e)}.clone()', or have a method of '${name}' give it`, e.start, e.end), this.fixesForMove(cx, info));
     }
-    this.movedThrough(cx, e, p.object, type);
+    this.movedThrough(cx, e, p.object, type, copies);
   }
 
   // What a refusal adds when the type it names is one only this instance has there: what a type
@@ -2997,7 +3003,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // A read that copies leaves the value it is read from whole. One that moves empties a place,
     // and takes what is never copied out of a value held in no variable, the rest of which is then
     // dropped without it. Anything else read out of such a value is a copy of part of it.
-    if (written !== read && !cx.tables.typing.isCopy(read) && (cx.tables.typing.holdsMoveOnly(read) || this.key(cx, e) !== undefined)) {
+    const moves = !cx.tables.typing.isCopy(read) && !this.copiedOperands.has(e.id) && (cx.tables.typing.holdsMoveOnly(read) || this.empties(cx, e));
+    if (written !== read && moves) {
       this.takenApart(cx, e, written, read);
       const from = cx.tables.typing.lower(written);
       const into = cx.tables.typing.lower(read);
@@ -3006,8 +3013,38 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         throw new CompileError("E0801", `moving '${this.text(cx, e)}', a '${cx.tables.typing.show(from)}' in a call of '${cx.f.name}', as a '${cx.tables.typing.show(read)}' is not supported yet, since nothing would drop its '${left}'; move the fields that are needed out of it instead`, e.start, e.end);
       }
     }
-    // A type that copies takes copies, and the value it is read from is dropped whole.
-    if (to !== undefined && cx.tables.typing.holdsMoveOnly(to)) this.takenApart(cx, e, written, to);
+    // A type that copies takes copies, and the value it is read from is dropped whole. So is one
+    // a copy of part of it goes into.
+    if (to !== undefined && cx.tables.typing.holdsMoveOnly(to) && (moves || written === read)) this.takenApart(cx, e, written, to);
+  }
+
+  // A `!` or a narrowing `as` gives a copy of what its operand holds, unless that is never copied:
+  // the operand's place then keeps its value, however the operand is read.
+  unwrapped(this: Mut<this>, cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>, operand: Ref<Expr>): void {
+    const given = cx.instance.types.get(e);
+    if (given !== undefined && !cx.tables.typing.holdsMoveOnly(given)) this.copiedOperands.add(operand.id);
+  }
+
+  // Whether a read that moves empties the place it names. It is a copy, as codegen reads it, when
+  // a `!` or a narrowing `as` gives it or reads it, when it is a field of what a `!` or a cast
+  // gives, and when a check narrowed a field on its path that is stored as another type than the
+  // check saw.
+  empties(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Named>): boolean {
+    if (e.kind === "shorthand") return true;
+    if (this.copiedOperands.has(e.id) || this.key(cx, e) === undefined) return false;
+    // A wrapper that hands its operand's value on reads as its operand does.
+    let at: Ref<Expr> = bare(e);
+    while (at.kind === "satisfies" || at.kind === "unsafe" || (at.kind === "as" && !narrowsUnion(cx.tables.typing, cx.instance, this.coercions, at))) at = bare(readsFrom(at));
+    if (at.kind === "nonNull" || at.kind === "as") return false;
+    while (at.kind === "member") {
+      if (cx.instance.narrowedFields?.has(at) === true) {
+        const read = cx.instance.types.get(at);
+        if (this.actual(cx, at) !== read) return false;
+      }
+      at = bare(readsFrom(at));
+      if (at.kind === "nonNull" || at.kind === "as" || at.kind === "satisfies" || at.kind === "unsafe") return false;
+    }
+    return true;
   }
 
   // The field converting a value to a type with fewer fields leaves out, where it holds something
