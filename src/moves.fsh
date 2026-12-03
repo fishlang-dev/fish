@@ -2994,9 +2994,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const read = cx.instance.types.get(e);
     if (read === undefined) return;
     const written = this.actual(cx, e) ?? read;
-    // A read that copies leaves the value it is read from whole; any other moves it, and what the
-    // type read has no field for would stay behind in a place nothing drops any more.
-    if (written !== read && !cx.tables.typing.isCopy(read)) {
+    // A read that copies leaves the value it is read from whole. One that moves empties a place,
+    // and takes what is never copied out of a value held in no variable, the rest of which is then
+    // dropped without it. Anything else read out of such a value is a copy of part of it.
+    if (written !== read && !cx.tables.typing.isCopy(read) && (cx.tables.typing.holdsMoveOnly(read) || this.key(cx, e) !== undefined)) {
       this.takenApart(cx, e, written, read);
       const from = cx.tables.typing.lower(written);
       const into = cx.tables.typing.lower(read);
@@ -3009,8 +3010,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (to !== undefined && cx.tables.typing.holdsMoveOnly(to)) this.takenApart(cx, e, written, to);
   }
 
-  // The field converting a value to a type with fewer fields leaves out, where it owns something
-  // to drop. It follows the conversion as `apart` does.
+  // The field converting a value to a type with fewer fields leaves out, where it holds something
+  // never copied, which the conversion would leave with nothing to drop it. Plain data left
+  // behind is dropped where the value was. It follows the conversion as `apart` does.
   leftBehind(cx: Mut<MoveCx<T, B, I>>, from: Type, to: Type): string | undefined {
     if (from === to) return undefined;
     const source = this.record(cx, from);
@@ -3035,21 +3037,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const fields: Field[] = source.kind === "class" ? cx.tables.typing.allFields(from as ClassType) : [...source.fields];
     for (const f of fields) {
       const kept = cx.tables.typing.field(to as ObjectType, f.name)?.type;
-      if (kept === undefined && !this.ownsNothing(cx, f.type)) return f.name;
+      if (kept === undefined && cx.tables.typing.holdsMoveOnly(f.type)) return f.name;
       const found = kept !== undefined ? this.leftBehind(cx, f.type, kept) : undefined;
       if (found !== undefined) return found;
     }
     return undefined;
-  }
-
-  // Whether dropping a value of the type gives nothing back: a number, a boolean, a literal, or
-  // an object or one of several types holding only those.
-  ownsNothing(cx: Ref<MoveCx<T, B, I>>, t: Type): boolean {
-    if (typeof t === "string") return t !== "string" && t !== "bigint";
-    const r = cx.tables.typing.rec(t);
-    if (r.kind === "literal") return true;
-    if (r.kind === "union") return r.members.every((m) => this.ownsNothing(cx, m));
-    return r.kind === "object" && r.fields.every((f) => this.ownsNothing(cx, f.type));
   }
 
   /** @throws {CompileError} */

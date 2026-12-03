@@ -10593,6 +10593,10 @@ class Codegen implements PrintHost, ComptimeHost {
       const held = this.temp();
       this.emit(`${held} = load ${this.llvm(place)}, ptr ${at}`);
       this.freeBlocks(held, place);
+      // A field read through a type parameter has its bound's type, which may have no field for
+      // some of what the place holds: that part stays behind, and is dropped here.
+      const read = this.cur().types.get(e)!;
+      if (this.leavesFields(place, read)) this.leaveBehind(held, place, read);
     }
     this.emit(`store ${this.llvm(place)} zeroinitializer, ptr ${at}`);
   }

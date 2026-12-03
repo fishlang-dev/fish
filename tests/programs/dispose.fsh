@@ -4898,3 +4898,98 @@ function main() {
   const x = open(new Box({ a: new Res("n.a"), b: new Res("n.b") }));
   console.log(x.name);
 }
+// case: dispose_disposable_field_of_a_type_argument_made_in_place_read_as_plain_data
+// expect: drop D m.a
+// expect: drop m.a
+// expect: drop m.h
+// expect: 2
+// expect: drop D p.a
+// expect: drop p.a
+// expect: drop p.h
+// expect: p-again
+// expect: end
+// Reading a value made in place as a type that copies takes copies, and the value is then dropped whole: its disposer runs once.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  names: string[];
+  constructor(k: string) { this.a = new Res(k + ".a"); this.names = [k, k + "-again"]; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name}`); }
+}
+function made<T extends { d: { names: string[] }; h: Res }>(make: () => T): { names: string[] } { return make().d; }
+function passed<T extends { d: { names: string[] }; h: Res }>(v: T): { names: string[] } { return pass(v).d; }
+function pass<T>(v: T): T { return v; }
+function hold(k: string): { d: D; h: Res } { return { d: new D(k), h: new Res(k + ".h") }; }
+function main() {
+  const x = made(() => hold("m"));
+  console.log(x.names.length);
+  const y = passed(hold("p"));
+  console.log(y.names[1]);
+  console.log("end");
+}
+// case: dispose_field_of_a_type_argument_read_in_part_leaving_plain_data
+// expect: drop p.h
+// expect: p.a
+// expect: read
+// expect: drop k.a
+// expect: drop k.h
+// expect: k.a
+// expect: end
+// expect: drop p.a
+// The part read moves out of the variable; the strings and the array the bound has no field for are dropped with what is left of it.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+function flag(): boolean { return true; }
+function key(): string { return flag() ? "alexander" : "bonifatius"; }
+function part<T extends { d: { a: Res }; h: Res }>(v: T): { a: Res } { return v.d; }
+function kept<T extends { d: { a: Res }; h: Res }>(v: T): string {
+  const d = v.d;
+  console.log("read");
+  return d.a.name;
+}
+function main() {
+  const k = key();
+  const x = part({ d: { a: new Res("p.a"), note: k + "-note", tags: [k + "-tag", k + "-other"] }, h: new Res("p.h") });
+  console.log(x.a.name);
+  console.log(kept({ d: { a: new Res("k.a"), note: k + "-note", tags: [k + "-tag"] }, h: new Res("k.h") }));
+  console.log("end");
+}
+// case: dispose_disposable_field_of_a_type_argument_read_as_plain_data
+// error: 'v.d', a 'D' in a call of 'names', can't become a '{ names: string[] }', which would take a 'D' apart: 'D' has a '[Symbol.dispose]' method
+// Moving the field out of a variable would leave nothing for the disposer to run on.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  names: string[];
+  constructor(k: string) { this.a = new Res(k + ".a"); this.names = [k, k + "-again"]; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name}`); }
+}
+function names<T extends { d: { names: string[] }; h: Res }>(v: T): { names: string[] } { return v.d; }
+function main() {
+  const x = names({ d: new D("n"), h: new Res("n.h") });
+  console.log(x.names.length);
+}
+// case: dispose_field_of_a_type_argument_made_in_place_read_whole_leaving_a_field
+// error: moving '(...).d', a '{ a: Res; b: Res; c: Res }' in a call of 'made', as a '{ a: Res; b: Res }' is not supported yet, since nothing would drop its 'c'
+// What is never copied is taken out of the value made in place, so the rest of it is dropped without that: a field the bound does not name would be left where nothing drops it.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+function made<T extends { d: { a: Res; b: Res }; h: Res }>(make: () => T): { a: Res; b: Res } { return make().d; }
+function main() {
+  const x = made(() => ({ d: { a: new Res("n.a"), b: new Res("n.b"), c: new Res("n.c") }, h: new Res("n.h") }));
+  console.log(x.a.name);
+}

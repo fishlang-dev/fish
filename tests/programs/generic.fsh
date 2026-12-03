@@ -1434,3 +1434,196 @@ function main() {
   console.log(again(1, m.clone()));
   console.log(i.all({ name: "y", extra: 3 }, m));
 }
+// case: generic_field_of_a_type_argument_read_whole_leaving_plain_data_dev
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-user
+// expect: alexander-at
+// expect: alexander-paired
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: end
+// A field read whole through a type parameter has its bound's type: what the argument's field holds beyond it is plain data, dropped where the value was, whether the value is a variable or made in place.
+type Named = { name: string };
+class Point {
+  x: f64;
+  y: f64;
+  constructor(x: f64, y: f64) { this.x = x; this.y = y; }
+}
+class User {
+  name: string;
+  email: string;
+  constructor(k: string) { this.name = k + "-user"; this.email = k + "@example.org"; }
+}
+class Admin extends User {
+  notes: string[];
+  constructor(k: string) { super(k); this.notes = [k + "-note"]; }
+}
+class Holder<T extends { user: { name: string } }> {
+  v: T;
+  constructor(v: T) { this.v = v; }
+  name(): string { return this.v.user.name; }
+  user(this: Own<this>): Named { return this.v.user; }
+  spare(this: Own<this>): Named { return this.v.user; }
+}
+function flag(): boolean { return true; }
+function key(): string { return flag() ? "alexander" : "bonifatius"; }
+function rich(k: string): { user: { name: string; email: string; tags: string[] }; n: i64 } {
+  return { user: { name: k + "-the-first", email: k + "@example.org", tags: [k + "-tag"] }, n: 1 };
+}
+function whole<T extends { user: { name: string } }>(v: T): Named { return v.user; }
+function local<T extends { user: { name: string } }>(v: T): string {
+  const u = v.user;
+  return u.name;
+}
+function taken<T extends { user: { name: string } }>(v: T): string {
+  const { user } = v;
+  return user.name;
+}
+function stored<T extends { user: { name: string } }>(v: T): string {
+  let u: Named = { name: key() + "-before" };
+  u = v.user;
+  return u.name;
+}
+function listed<T extends { user: { name: string } }>(v: T): Named[] { return [v.user]; }
+function later<T extends { user: { name: string } }>(v: T): string {
+  const f = (): Named => v.user;
+  return f().name;
+}
+function maybe<T extends { user: { name: string } }>(v: T, all: boolean): Named {
+  if (all) return v.user;
+  return { name: v.user.name };
+}
+function first<T extends { pair: [{ name: string }, i64] }>(v: T): Named { return v.pair[0]; }
+function made<T extends { user: { name: string } }>(make: () => T): Named { return make().user; }
+function pass<T>(v: T): T { return v; }
+function passed<T extends { user: { name: string } }>(v: T): Named { return pass(v).user; }
+function popped<T extends { user: { name: string } }>(vs: T[]): Named { return vs.pop()!.user; }
+function main() {
+  const k = key();
+  console.log(whole(rich(k)).name);
+  console.log(local(rich(k)));
+  console.log(taken(rich(k)));
+  console.log(stored(rich(k)));
+  console.log(listed(rich(k))[0].name);
+  console.log(later(rich(k)));
+  console.log(maybe(rich(k), true).name);
+  console.log(maybe(rich(k), false).name);
+  console.log(whole({ user: new Admin(k) }).name);
+  console.log(whole({ user: { name: k + "-at", at: new Point(1.5, 2.5), since: new Date(0), kind: "guest" } }).name);
+  const pair: [{ name: string; email: string }, i64] = [{ name: k + "-paired", email: k + "@example.org" }, 2];
+  console.log(first({ pair }).name);
+  console.log(made(() => rich(k)).name);
+  console.log(passed(rich(k)).name);
+  console.log(popped([rich(k)]).name);
+  const h = new Holder(rich(k));
+  console.log(h.name());
+  console.log(new Holder(rich(k)).user().name);
+  console.log("end");
+}
+// case: generic_field_of_a_type_argument_read_whole_leaving_plain_data_release
+// mode: release
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-user
+// expect: alexander-at
+// expect: alexander-paired
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: end
+// A field read whole through a type parameter has its bound's type: what the argument's field holds beyond it is plain data, dropped where the value was, whether the value is a variable or made in place.
+type Named = { name: string };
+class Point {
+  x: f64;
+  y: f64;
+  constructor(x: f64, y: f64) { this.x = x; this.y = y; }
+}
+class User {
+  name: string;
+  email: string;
+  constructor(k: string) { this.name = k + "-user"; this.email = k + "@example.org"; }
+}
+class Admin extends User {
+  notes: string[];
+  constructor(k: string) { super(k); this.notes = [k + "-note"]; }
+}
+class Holder<T extends { user: { name: string } }> {
+  v: T;
+  constructor(v: T) { this.v = v; }
+  name(): string { return this.v.user.name; }
+  user(this: Own<this>): Named { return this.v.user; }
+  spare(this: Own<this>): Named { return this.v.user; }
+}
+function flag(): boolean { return true; }
+function key(): string { return flag() ? "alexander" : "bonifatius"; }
+function rich(k: string): { user: { name: string; email: string; tags: string[] }; n: i64 } {
+  return { user: { name: k + "-the-first", email: k + "@example.org", tags: [k + "-tag"] }, n: 1 };
+}
+function whole<T extends { user: { name: string } }>(v: T): Named { return v.user; }
+function local<T extends { user: { name: string } }>(v: T): string {
+  const u = v.user;
+  return u.name;
+}
+function taken<T extends { user: { name: string } }>(v: T): string {
+  const { user } = v;
+  return user.name;
+}
+function stored<T extends { user: { name: string } }>(v: T): string {
+  let u: Named = { name: key() + "-before" };
+  u = v.user;
+  return u.name;
+}
+function listed<T extends { user: { name: string } }>(v: T): Named[] { return [v.user]; }
+function later<T extends { user: { name: string } }>(v: T): string {
+  const f = (): Named => v.user;
+  return f().name;
+}
+function maybe<T extends { user: { name: string } }>(v: T, all: boolean): Named {
+  if (all) return v.user;
+  return { name: v.user.name };
+}
+function first<T extends { pair: [{ name: string }, i64] }>(v: T): Named { return v.pair[0]; }
+function made<T extends { user: { name: string } }>(make: () => T): Named { return make().user; }
+function pass<T>(v: T): T { return v; }
+function passed<T extends { user: { name: string } }>(v: T): Named { return pass(v).user; }
+function popped<T extends { user: { name: string } }>(vs: T[]): Named { return vs.pop()!.user; }
+function main() {
+  const k = key();
+  console.log(whole(rich(k)).name);
+  console.log(local(rich(k)));
+  console.log(taken(rich(k)));
+  console.log(stored(rich(k)));
+  console.log(listed(rich(k))[0].name);
+  console.log(later(rich(k)));
+  console.log(maybe(rich(k), true).name);
+  console.log(maybe(rich(k), false).name);
+  console.log(whole({ user: new Admin(k) }).name);
+  console.log(whole({ user: { name: k + "-at", at: new Point(1.5, 2.5), since: new Date(0), kind: "guest" } }).name);
+  const pair: [{ name: string; email: string }, i64] = [{ name: k + "-paired", email: k + "@example.org" }, 2];
+  console.log(first({ pair }).name);
+  console.log(made(() => rich(k)).name);
+  console.log(passed(rich(k)).name);
+  console.log(popped([rich(k)]).name);
+  const h = new Holder(rich(k));
+  console.log(h.name());
+  console.log(new Holder(rich(k)).user().name);
+  console.log("end");
+}
