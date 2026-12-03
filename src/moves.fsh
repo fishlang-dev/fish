@@ -10,7 +10,7 @@ import { bindings } from "./match.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { indexText, MAP_CHANGES, restSuffix } from "./values.fsh";
 import { holdsNode } from "./check.fsh";
-import { EMBEDDED, redundantBang, type ObjectType, type RefType, type Type, type Typing, type UnionType } from "./typing.fsh";
+import { EMBEDDED, readsFrom, redundantBang, type Field, type ObjectType, type RefType, type Type, type Typing, type UnionType } from "./typing.fsh";
 import { nextId } from "./nodes.fsh";
 import type { Id } from "./ids.fsh";
 
@@ -803,6 +803,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // A value lent to a reference stays where it is.
     const lentAs = this.coercions.get(e.id);
     if (lentAs !== undefined && this.isRef(cx, lentAs) && !this.isRef(cx, cx.instance.types.get(e)!)) consume = undefined;
+    else if (lentAs !== undefined && consume !== undefined) this.keptWhole(cx, e, lentAs);
     switch (e.kind) {
       case "int":
       case "bool":
@@ -834,6 +835,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         return;
       case "member":
         if (!cx.instance.types.has(e.object)) return;
+        // A field read through `?.` may be no field at all, so there is nothing a move leaves empty.
+        if (consume !== undefined && optionalBase(e) !== undefined && cx.tables.typing.holdsMoveOnly(cx.instance.types.get(e)!) && !(cx.instance.calls.has(e) || cx.instance.copiesOut.has(e) || cx.tables.computed.has(e))) {
+          throw new CompileError("E0801", `moving '${this.text(cx, e)}' out through '?.' is not supported yet, since what it holds is never copied; check for 'undefined' first, then move the field`, e.start, e.end);
+        }
         if (this.key(cx, e) !== undefined) {
           this.assignedUnder(cx, e.object);
           // A tuple's length looks at its optional elements and its rest, so none may have moved.
@@ -848,6 +853,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           this.use(cx, e, consume);
           return;
         }
+        // A field that only moves may not leave a temporary whose disposer runs on the whole of it;
+        // any other field is copied out of one.
+        if (consume !== undefined && cx.tables.typing.holdsMoveOnly(cx.instance.types.get(e)!)) this.outOfTemporary(cx, e, e, cx.instance.types.get(e)!);
         this.expr(cx, e.object);
         return;
       case "arrow":
@@ -1086,6 +1094,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           this.expr(cx, e.expr, consume);
           return;
         }
+        // An `as` takes what its operand makes, handed on or not.
+        if (consume === undefined && this.coercions.has(e.expr.id) && this.key(cx, e.expr) === undefined && !projectsAway(cx.instance, e.expr)) this.keptWhole(cx, e.expr, this.coercions.get(e.expr.id)!);
         this.expr(cx, e.expr, consume, discarded);
         return;
       case "satisfies":
@@ -2862,6 +2872,73 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       throw withFixes(new CompileError("E0214", `'${this.text(cx, e)}' can't be moved out of '${this.text(cx, p.object)}': '${name}' has a '[Symbol.dispose]' method, which runs on the whole value when it is dropped; use '${this.text(cx, e)}.clone()', or have a method of '${name}' give it`, e.start, e.end), this.fixesForMove(cx, info));
     }
     this.movedThrough(cx, e, p.object, type);
+  }
+
+  // The instance with a disposer that converting a value to a type holding something never copied
+  // would take apart: its fields would be kept in place of it, so nothing would drop the whole of
+  // it, which is what its disposer runs on.
+  apart(cx: Mut<MoveCx<T, B, I>>, from: Type, to: Type): Type | undefined {
+    if (from === to) return undefined;
+    const source = this.record(cx, from)?.kind;
+    const target = this.record(cx, to)?.kind;
+    // A union's member goes to the member of the other union it is, or to one it fits.
+    if (source === "union") {
+      const members: Type[] = [...cx.tables.typing.rec(from as UnionType).members];
+      for (const m of members) {
+        const found = this.apart(cx, m, to);
+        if (found !== undefined) return found;
+      }
+      return undefined;
+    }
+    if (target === "union") {
+      const members: Type[] = [...cx.tables.typing.rec(to as UnionType).members];
+      if (members.includes(from)) return undefined;
+      for (const t of members) {
+        const found = cx.tables.typing.fits(from, t) ? this.apart(cx, from, t) : undefined;
+        if (found !== undefined) return found;
+      }
+      return undefined;
+    }
+    if (target !== "object" || (source !== "object" && source !== "class")) return undefined;
+    if (cx.tables.typing.disposable(from)) return from;
+    const fields: Field[] = [...cx.tables.typing.rec(to as ObjectType).fields];
+    for (const f of fields) {
+      const held = cx.tables.typing.field(from as ObjectType, f.name)?.type;
+      const found = held !== undefined ? this.apart(cx, held, f.type) : undefined;
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  }
+
+  // Refuses converting `e` to a type that keeps fields of an instance with a disposer in place of
+  // the instance, which its disposer runs on the whole of.
+  /** @throws {CompileError} */
+  keptWhole(cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, to: Type): void {
+    // A type that copies takes copies, and the value it is read from is dropped whole.
+    if (!cx.tables.typing.holdsMoveOnly(to)) return;
+    const from = cx.instance.types.get(e)!;
+    const whole = this.apart(cx, from, to);
+    if (whole === undefined) return;
+    const name = cx.tables.typing.show(whole);
+    throw new CompileError("E0214", `'${this.text(cx, e)}' can't become a '${cx.tables.typing.show(to)}', which would take a '${name}' apart: '${name}' has a '[Symbol.dispose]' method, which runs on the whole value when it is dropped; have a method of '${name}' give what is needed`, e.start, e.end);
+  }
+
+  // Refuses moving `e`, a field read out of a value held in no variable, when a value along the
+  // path it is read through has a disposer, which runs on the whole of it. `p` is how far along
+  // the path, which `readsFrom` follows link by link, the search has come.
+  /** @throws {CompileError} */
+  outOfTemporary(this: Mut<this>, cx: Ref<MoveCx<T, B, I>>, e: Ref<Named>, p: Ref<Expr>, type: Type): void {
+    // A getter's, a method's or a computed member's value is made where it is read.
+    if (p.kind === "member" && (cx.instance.calls.has(p) || cx.instance.copiesOut.has(p) || cx.tables.computed.has(p))) return;
+    const from = readsFrom(p);
+    if (from.id === p.id) return;
+    const whole = cx.instance.types.get(from);
+    if (whole !== undefined && cx.tables.typing.disposable(whole)) {
+      const name = cx.tables.typing.show(whole);
+      const info = this.moveFixFor(cx, e, type);
+      throw withFixes(new CompileError("E0214", `'${this.text(cx, e)}' can't be moved out of '${this.text(cx, from)}': '${name}' has a '[Symbol.dispose]' method, which runs on the whole value when it is dropped; use '${this.text(cx, e)}.clone()', or have a method of '${name}' give it`, e.start, e.end), this.fixesForMove(cx, info));
+    }
+    this.outOfTemporary(cx, e, from, type);
   }
 
   // An assignment to `target`, its written target with any redundant `!` taken off.
