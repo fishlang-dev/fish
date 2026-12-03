@@ -1722,7 +1722,7 @@ class Codegen implements PrintHost, ComptimeHost {
       if (at.size === 0) continue;
       found.set(i, new Set([...at]));
       const b = this.bodyAt(i);
-      let parts = [`${b.name}@${b.start}`, this.tables.typing.keyOf(this.inst(i).returns), this.inst(i).throws === undefined ? "" : this.tables.typing.keyOf(this.inst(i).throws!)];
+      let parts = [`${b.name}@${b.start}`, this.tables.typing.keyId(this.inst(i).returns), this.inst(i).throws === undefined ? "" : this.tables.typing.keyId(this.inst(i).throws!)];
       let kAt: usize = 0;
       for (const p of b.params) {
         const k = kAt;
@@ -1730,19 +1730,19 @@ class Codegen implements PrintHost, ComptimeHost {
         const get2 = this.inst(i).locals.get(p)!;
         const local = this.loc(get2);
         if (!at.has(k as usize)) {
-          parts.push(this.tables.typing.keyOf(local.type));
+          parts.push(this.tables.typing.keyId(local.type));
           continue;
         }
         // What calling it gives and takes, which every instance sharing the code must agree on: as
         // types, since one IR shape can hold values that are dropped or dispatched differently.
         const target = this.calledThrough(i, p);
-        parts.push(target === undefined ? "*" : `*${this.inst(target).throws === undefined ? "" : this.tables.typing.keyOf(this.inst(target).throws!)}*${this.tables.typing.keyOf(this.inst(target).returns)}(${this.bodyAt(target).params.map((q) => this.tables.typing.keyOf(this.loc(this.inst(target).locals.get(q)!).type)).join(",")})`);
+        parts.push(target === undefined ? "*" : `*${this.inst(target).throws === undefined ? "" : this.tables.typing.keyId(this.inst(target).throws!)}*${this.tables.typing.keyId(this.inst(target).returns)}(${this.bodyAt(target).params.map((q) => this.tables.typing.keyId(this.loc(this.inst(target).locals.get(q)!).type)).join(",")})`);
       }
       let bound = [...this.inst(i).bindings];
       bound.sort(([a], [b]) => (a < b ? -1 : 1));
       for (const [name, t] of bound) {
         if (name.startsWith("#") && at.has(parseInt(name.slice(1))! as usize)) continue;
-        parts.push(`${name}=${this.tables.typing.keyOf(t)}`);
+        parts.push(`${name}=${this.tables.typing.keyId(t)}`);
       }
       const key = parts.join("|");
       if (!groups.has(key)) groups.set(key, []);
@@ -3505,7 +3505,7 @@ class Codegen implements PrintHost, ComptimeHost {
   // awaiting the Promise and resolving the JS promise with its value made a JS value, and the
   // drop of a frame never finished. The frame holds the Promise and the settling functions.
   jsSettler(this: Mut<this>, type: DynType, at: Ref<Span>): [string, string] {
-    const key = `${this.tables.typing.keyOf(type)} ${at.start}`;
+    const key = `${this.tables.typing.keyId(type)} ${at.start}`;
     const made = this.settlers.get(key);
     if (made !== undefined) return made;
     const line = `${this.tables.typing.described(type)} ${this.siteName(at)}`;
@@ -3575,7 +3575,7 @@ class Codegen implements PrintHost, ComptimeHost {
   // as its parameters say, the callable called, and what it gives made a JS value. Called with a
   // count below zero, as JS's garbage collector drops the function, it drops the callable.
   jsCallback(this: Mut<this>, type: DynType, at: Ref<Span>): string {
-    const key = `${this.tables.typing.keyOf(type)} ${at.start}`;
+    const key = `${this.tables.typing.keyId(type)} ${at.start}`;
     const made = this.callbacks.get(key);
     if ((made !== undefined && made !== "")) return made;
     const line = `${this.tables.typing.described(type)} ${this.siteName(at)}`;
@@ -4229,7 +4229,7 @@ class Codegen implements PrintHost, ComptimeHost {
   // shared Dyn's copy and clone count the block again and its drop gives a count up. Any other
   // Dyn's copy is its clone, so state it holds in an Atomic or a Lock is never split in two.
   vtable(this: Mut<this>, type: Type, to: DynType): string {
-    const key = `${this.tables.typing.keyOf(type)} ${this.tables.typing.keyOf(to)}`;
+    const key = `${this.tables.typing.keyId(type)} ${this.tables.typing.keyId(to)}`;
     const made = this.vtables.get(key);
     if ((made !== undefined && made !== "")) return made;
     const line = `${this.tables.typing.described(type)} as ${this.tables.typing.described(to)}`;
@@ -5890,10 +5890,10 @@ class Codegen implements PrintHost, ComptimeHost {
   // What a landing pad here drops: the statement's values `held`, then every scope's variables.
   liveKey(held: Ref<{ slot: string; type: Type }[]>): string {
     let parts: string[] = [];
-    for (const h of held) parts.push(`${h.slot} ${this.tables.typing.keyOf(h.type)}`);
+    for (const h of held) parts.push(`${h.slot} ${this.tables.typing.keyId(h.type)}`);
     for (const scope of this.scopes) {
       parts.push("|");
-      for (const h of scope.held) parts.push(`${h.slot} ${this.tables.typing.keyOf(h.type)}`);
+      for (const h of scope.held) parts.push(`${h.slot} ${this.tables.typing.keyId(h.type)}`);
     }
     return parts.join(",");
   }
@@ -9447,11 +9447,11 @@ class Codegen implements PrintHost, ComptimeHost {
   // The default order for an element type: numbers by value, strings by UTF-16 code units.
   order(this: Mut<this>, element: Type): string {
     const t = this.tables.typing.lower(element);
-    const known = this.orders.get(this.tables.typing.keyOf(t));
+    const known = this.orders.get(this.tables.typing.keyId(t));
     if ((known !== undefined && known !== "")) return known;
     const described2 = this.tables.typing.described(t);
-    const name = `@fsh.sort.order.${this.stableId("sort.order", described2, this.tables.typing.keyOf(t))}`;
-    this.orders.set(this.tables.typing.keyOf(t), name);
+    const name = `@fsh.sort.order.${this.stableId("sort.order", described2, this.tables.typing.keyId(t))}`;
+    this.orders.set(this.tables.typing.keyId(t), name);
     this.thunk(name, "i32", (cg) => {
       const [a, b] = [cg.temp(), cg.temp()];
       cg.emit(`${a} = load ${cg.llvm(t)}, ptr %a`);
