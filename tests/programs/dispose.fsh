@@ -4507,3 +4507,394 @@ function main() {
   const x = h.e!.a;
   console.log(x.name);
 }
+// case: dispose_generic_body_taking_a_field_of_a_type_argument_apart_dev
+// expect: drop object.b
+// expect: drop h1
+// expect: got object.a
+// expect: drop object.a
+// expect: drop wide.b
+// expect: drop wide.c
+// expect: drop h2
+// expect: got wide.a
+// expect: drop wide.a
+// expect: drop h3
+// expect: kept class.a class.b
+// expect: drop class.a
+// expect: drop class.b
+// expect: drop h4
+// expect: kept count.a count.b
+// expect: drop count.a
+// expect: drop count.b
+// expect: drop local.b
+// expect: drop h5
+// expect: got local.a
+// expect: drop local.a
+// expect: drop D whole.a whole.b
+// expect: drop whole.a
+// expect: drop whole.b
+// expect: drop h6
+// expect: read whole.a h6
+// expect: end
+// A generic body that moves a field out of a field of its type parameter, or reads that field
+// whole, compiles for a type argument holding an object or an instance with no disposer there,
+// and drops the rest once; one that only reads compiles for one holding an instance with a disposer.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+type E = { a: Res; b: Res };
+class C {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function mkE(k: string): E { return { a: new Res(k + ".a"), b: new Res(k + ".b") }; }
+function inner<T extends { d: { a: Res; b: Res }; h: Res }>(v: T): Res { return v.d.a; }
+function whole<T extends { d: { a: Res; b: Res }; h: Res }>(v: T): { a: Res; b: Res } { return v.d; }
+function local<T extends { d: { a: Res; b: Res }; h: Res }>(v: T): Res {
+  const d = v.d;
+  return d.a;
+}
+function named<T extends { d: { a: Res; b: Res }; h: Res }>(v: T): string { return v.d.a.name + " " + v.h.name; }
+function main() {
+  {
+    const x = inner({ d: mkE("object"), h: new Res("h1") });
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = inner({ d: { a: new Res("wide.a"), b: new Res("wide.b"), c: new Res("wide.c") }, h: new Res("h2") });
+    console.log(`got ${x.name}`);
+  }
+  {
+    const k = whole({ d: new C("class"), h: new Res("h3") });
+    console.log(`kept ${k.a.name} ${k.b.name}`);
+  }
+  {
+    const k = whole({ d: { a: new Res("count.a"), b: new Res("count.b"), n: 1 }, h: new Res("h4") });
+    console.log(`kept ${k.a.name} ${k.b.name}`);
+  }
+  {
+    const x = local({ d: mkE("local"), h: new Res("h5") });
+    console.log(`got ${x.name}`);
+  }
+  console.log(`read ${named({ d: new D("whole"), h: new Res("h6") })}`);
+  console.log("end");
+}
+// case: dispose_generic_body_taking_a_field_of_a_type_argument_apart_release
+// mode: release
+// expect: drop object.b
+// expect: drop h1
+// expect: got object.a
+// expect: drop object.a
+// expect: drop wide.b
+// expect: drop wide.c
+// expect: drop h2
+// expect: got wide.a
+// expect: drop wide.a
+// expect: drop h3
+// expect: kept class.a class.b
+// expect: drop class.a
+// expect: drop class.b
+// expect: drop h4
+// expect: kept count.a count.b
+// expect: drop count.a
+// expect: drop count.b
+// expect: drop local.b
+// expect: drop h5
+// expect: got local.a
+// expect: drop local.a
+// expect: drop D whole.a whole.b
+// expect: drop whole.a
+// expect: drop whole.b
+// expect: drop h6
+// expect: read whole.a h6
+// expect: end
+// A generic body that moves a field out of a field of its type parameter, or reads that field
+// whole, compiles for a type argument holding an object or an instance with no disposer there,
+// and drops the rest once; one that only reads compiles for one holding an instance with a disposer.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+type E = { a: Res; b: Res };
+class C {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function mkE(k: string): E { return { a: new Res(k + ".a"), b: new Res(k + ".b") }; }
+function inner<T extends { d: { a: Res; b: Res }; h: Res }>(v: T): Res { return v.d.a; }
+function whole<T extends { d: { a: Res; b: Res }; h: Res }>(v: T): { a: Res; b: Res } { return v.d; }
+function local<T extends { d: { a: Res; b: Res }; h: Res }>(v: T): Res {
+  const d = v.d;
+  return d.a;
+}
+function named<T extends { d: { a: Res; b: Res }; h: Res }>(v: T): string { return v.d.a.name + " " + v.h.name; }
+function main() {
+  {
+    const x = inner({ d: mkE("object"), h: new Res("h1") });
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = inner({ d: { a: new Res("wide.a"), b: new Res("wide.b"), c: new Res("wide.c") }, h: new Res("h2") });
+    console.log(`got ${x.name}`);
+  }
+  {
+    const k = whole({ d: new C("class"), h: new Res("h3") });
+    console.log(`kept ${k.a.name} ${k.b.name}`);
+  }
+  {
+    const k = whole({ d: { a: new Res("count.a"), b: new Res("count.b"), n: 1 }, h: new Res("h4") });
+    console.log(`kept ${k.a.name} ${k.b.name}`);
+  }
+  {
+    const x = local({ d: mkE("local"), h: new Res("h5") });
+    console.log(`got ${x.name}`);
+  }
+  console.log(`read ${named({ d: new D("whole"), h: new Res("h6") })}`);
+  console.log("end");
+}
+// case: dispose_moved_out_of_a_disposable_field_of_a_type_argument
+// error: 'v.d.a' can't be moved out of 'v.d': 'D', which 'v.d' is in a call of 'inner', has a '[Symbol.dispose]' method
+// Nor out of an instance with a disposer that a field of the type argument holds, where the bound has an object type.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function inner<T extends { d: { a: Res; b: Res }; h: Res }>(v: T): Res { return v.d.a; }
+function main() {
+  const x = inner({ d: new D("n"), h: new Res("h") });
+  console.log(x.name);
+}
+// case: dispose_moved_out_of_a_disposable_field_of_a_type_argument_made_in_place
+// error: can't be moved out of '(...).d': 'D', which '(...).d' is in a call of 'inner', has a '[Symbol.dispose]' method
+// Nor out of such a field of one a call in the body makes.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function inner<T extends { d: { a: Res; b: Res }; h: Res }>(make: () => T): Res { return make().d.a; }
+function main() {
+  const x = inner(() => ({ d: new D("n"), h: new Res("h") }));
+  console.log(x.name);
+}
+// case: dispose_converted_out_of_a_disposable_field_of_a_type_argument
+// error: 'v.d', a 'D' in a call of 'whole', can't become a '{ a: Res; b: Res }', which would take a 'D' apart
+// Reading such a field whole would keep its fields in place of the instance, so that is refused too.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function whole<T extends { d: { a: Res; b: Res }; h: Res }>(v: T): { a: Res; b: Res } { return v.d; }
+function main() {
+  const k = whole({ d: new D("n"), h: new Res("h") });
+  console.log(k.a.name);
+}
+// case: dispose_local_bound_to_a_disposable_field_of_a_type_argument
+// error: 'v.d', a 'D' in a call of 'local', can't become a '{ a: Res; b: Res }', which would take a 'D' apart
+// So no local holds one under the bound's type.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function local<T extends { d: { a: Res; b: Res }; h: Res }>(v: T): Res {
+  const d = v.d;
+  return d.a;
+}
+function main() {
+  const x = local({ d: new D("n"), h: new Res("h") });
+  console.log(x.name);
+}
+// case: dispose_destructured_out_of_a_disposable_field_of_a_type_argument
+// error: 'v.d.a' can't be moved out of 'v.d': 'D', which 'v.d' is in a call of 'inner', has a '[Symbol.dispose]' method
+// Nor does a pattern take one apart.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function inner<T extends { d: { a: Res; b: Res }; h: Res }>(v: T): Res {
+  const { d: { a } } = v;
+  return a;
+}
+function main() {
+  const x = inner({ d: new D("n"), h: new Res("h") });
+  console.log(x.name);
+}
+// case: dispose_moved_out_of_a_disposable_field_of_an_object_typed_parameter
+// error: 'v.d.a' can't be moved out of 'v.d': 'D', which 'v.d' is in a call of 'inner', has a '[Symbol.dispose]' method
+// A parameter with an object type is a type parameter in all but name.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function inner(v: { d: { a: Res; b: Res }; h: Res }): Res { return v.d.a; }
+function make(): { d: D; h: Res } { return { d: new D("n"), h: new Res("h") }; }
+function main() {
+  const x = inner(make());
+  console.log(x.name);
+}
+// case: dispose_moved_out_of_a_disposable_field_in_a_generic_class
+// error: 'this.v.d.a' can't be moved out of 'this.v.d': 'D', which 'this.v.d' is in a call of
+// Nor does a generic class's method.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+class Holder<T extends { d: { a: Res; b: Res } }> {
+  v: T;
+  constructor(v: T) { this.v = v; }
+  take(this: Own<this>): Res { return this.v.d.a; }
+}
+function main() {
+  const x = new Holder({ d: new D("n") }).take();
+  console.log(x.name);
+}
+// case: dispose_moved_out_of_a_disposable_element_of_a_tuple_type_argument
+// error: 't[0].a' can't be moved out of 't[0]': 'D', which 't[0]' is in a call of 'inner', has a '[Symbol.dispose]' method
+// A tuple's element is read through the bound as a field is.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function inner<T extends [{ a: Res; b: Res }, i64]>(t: T): Res { return t[0].a; }
+function main() {
+  const t: [D, i64] = [new D("n"), 1];
+  const x = inner(t);
+  console.log(x.name);
+}
+// case: dispose_moved_out_of_a_disposable_optional_field_of_a_type_argument
+// error: 'v.d.a' can't be moved out of 'v.d': 'D', which 'v.d' is in a call of 'inner', has a '[Symbol.dispose]' method
+// A check that the field is there narrows the bound's type, not what the field holds.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function inner<T extends { d: { a: Res; b: Res } | undefined; h: Res }>(v: T): Res {
+  if (v.d !== undefined) return v.d.a;
+  return v.h;
+}
+function main() {
+  const d: D | undefined = new D("n");
+  const x = inner({ d, h: new Res("h") });
+  console.log(x.name);
+}
+// case: dispose_field_of_a_type_argument_read_whole_leaving_a_field
+// error: moving 'v.d', a '{ a: Res; b: Res; c: Res }' in a call of 'whole', as a '{ a: Res; b: Res }' is not supported yet, since nothing would drop its 'c'
+// A field of the type argument holding more than the bound names can't be read whole yet: what the bound's type has no field for would be left where nothing drops it.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function whole<T extends { d: { a: Res; b: Res }; h: Res }>(v: T): { a: Res; b: Res } { return v.d; }
+function main() {
+  const k = whole({ d: { a: new Res("n.a"), b: new Res("n.b"), c: new Res("n.c") }, h: new Res("h") });
+  console.log(k.a.name);
+}
+// case: dispose_moved_out_of_a_generic_class_with_a_disposer
+// error: 'b.v.a' can't be moved out of 'b': 'Box<T>' has a '[Symbol.dispose]' method
+// A generic class with a disposer of its own is named as written: no type parameter stands for it.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+class Box<T extends { a: Res; b: Res }> {
+  v: T;
+  constructor(v: T) { this.v = v; }
+  [Symbol.dispose](this: Mut<this>): void { console.log("drop Box " + this.v.a.name); }
+}
+function open<T extends { a: Res; b: Res }>(b: Box<T>): Res { return b.v.a; }
+function main() {
+  const x = open(new Box({ a: new Res("n.a"), b: new Res("n.b") }));
+  console.log(x.name);
+}
