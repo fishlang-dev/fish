@@ -16,7 +16,7 @@ import { ARRAY, DYN, atNamesIn, compound, Conversions, llvmOf, nameAt, structNam
 import { made, type PatternInfo } from "./match.fsh";
 import { dispatchOf, HASHED_ARMS, i32Text, type Dispatch } from "./perfect.fsh";
 import { STD_BASE } from "./std.fsh";
-import { EMBEDDED, LIVE, idOf, type RecordOf, type Typing, type ArrayRecord, type FixedRecord, TypeMap, TypeSet, isLock, literalText, copyField, type ClassRecord, copyMethod, type InterfaceType, type ClosureType, type FixedType, type RefType, integerInfo, SLEEP, YIELD_NOW, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type InteriorType, type PointerType, type SharedType, type BlockType, type DynType, type Method, type Field, digest, fullDigest, isFloat, isInteger, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type UnionType, type RecursiveType, type LiteralType, type VariantType, isNumeric } from "./typing.fsh";
+import { EMBEDDED, LIVE, idOf, type RecordOf, type Typing, type ArrayRecord, type FixedRecord, TypeMap, TypeSet, isLock, literalText, copyField, type ClassRecord, copyMethod, type InterfaceType, type ClosureType, type FixedType, type RefType, integerInfo, SLEEP, YIELD_NOW, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type InteriorType, type PointerType, type SharedType, type BlockType, type DynType, type Method, type Field, digest, fullDigest, isFloat, isInteger, readsFrom, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type UnionType, type RecursiveType, type LiteralType, type VariantType, isNumeric } from "./typing.fsh";
 import { NodeMap, walk, walkWhile, type AnyNode, type NodeSet } from "./nodes.fsh";
 import { assignedNames, closureAssigned } from "./flow.fsh";
 import { callbacksOnlyCalled, calledThrough } from "./callbacks.fsh";
@@ -10306,6 +10306,7 @@ class Codegen implements PrintHost, ComptimeHost {
     // A shared callback has no slot to empty: its closure stays the caller's to drop.
     if (this.pairOf(e) !== undefined) return this.value(e);
     const to = this.cur().coercions.get(e);
+    if (to !== undefined) this.partOfMember(e, this.cur().types.get(e)!, to);
     // A value boxed into a Dyn: the block takes it, moved out of its place or made for it, or
     // else a copy of it. One boxed into a union's Dyn then goes into the union.
     // So is a stored callable held in one that throws more.
@@ -10329,9 +10330,10 @@ class Codegen implements PrintHost, ComptimeHost {
     // freed.
     if (to !== undefined && !this.isRef(to) && this.unboxes(this.cur().types.get(e)!, to)) {
       const type = this.cur().types.get(e)!;
-      const v = this.known.get(e) ?? this.evaluate(e);
+      const taken = this.fresh(e) ? undefined : this.takenFromTemporary(e, bare(e), true);
+      const v = taken ?? this.known.get(e) ?? this.evaluate(e);
       const out = this.convert(v, type, to);
-      if (this.fresh(e)) this.freeBlocks(v, type);
+      if (taken !== undefined || this.fresh(e)) this.freeBlocks(v, type);
       else if (this.cur().consumes.has(e.id) && this.lendable(e)) {
         this.freeBlocks(v, type);
         const placeType2 = this.placeType(e);
@@ -10374,9 +10376,28 @@ class Codegen implements PrintHost, ComptimeHost {
       }
       return e.kind === "string" ? this.convert(raw, fromType, to) : this.copyInto(raw, fromType, to);
     }
+    const at = bare(e);
+    if (whole && rust) {
+      const taken = this.takenFromTemporary(e, at, false);
+      if (taken !== undefined) return taken;
+    }
+    // A move-only value moved into a type keeping only some of its fields gives up the rest.
+    if (!whole && rust && this.leavesFields(get2, to!)) {
+      let raw = this.takenFromTemporary(e, at, true);
+      // The place left empty is the one `e` is, or the one its `!` or narrowing `as` reads.
+      const from = at.kind === "nonNull" || (at.kind === "as" && this.narrowsUnion(at)) ? readsFrom(at) : at;
+      if (raw === undefined && this.cur().consumes.has(from.id) && this.lendable(from)) {
+        raw = this.known.get(e) ?? this.evaluate(e);
+        this.take(from);
+      }
+      if (raw !== undefined) {
+        const out = this.convert(raw, get2, to!);
+        this.leaveBehind(raw, get2, to!);
+        return out;
+      }
+    }
     const v = this.value(e);
     // A move through a redundant `!` is recorded on its operand, the place it reads.
-    const at = bare(e);
     if ((whole || rust) && this.cur().consumes.has(at.id) && this.lendable(at)) {
       this.take(at);
       return v;
@@ -10389,6 +10410,151 @@ class Codegen implements PrintHost, ComptimeHost {
       if (this.emptied(at)) return v;
     }
     return e.kind === "string" ? v : this.copied(v, this.valueType(e));
+  }
+
+
+  // `e`'s value, converted unless `unconverted`, when it moves a field, directly or through `!` or a
+  // narrowing `as`, out of a temporary, which the move check leaves alone as no place: the
+  // temporary is made pending with that field left empty, so the rest of it drops once at the
+  // statement's end. The path from the field to the temporary is followed as the move check
+  // follows it, by `readsFrom`, and nothing is taken out of a value with a disposer, which the move
+  // check refuses. Undefined when `at` reads no such field.
+  takenFromTemporary<A extends Lifetime>(this: Mut<this>, e: Ref<Expr>, at: Ref<Expr, A>, unconverted: boolean): string | undefined {
+    const place = at.kind === "nonNull" || (at.kind === "as" && this.narrowsUnion(at)) ? bare(readsFrom(at)) : at;
+    if (place.kind !== "member") return undefined;
+    let path: usize[] = [];
+    let field: Type | undefined = undefined;
+    let root: Ref<Expr, A> = place;
+    while (root.kind === "member") {
+      const link = root;
+      if (link.kind !== "member") break;
+      // A getter's or a computed member's value is made where it is read, as a call's is.
+      if (this.cur().calls.has(link) || this.cur().copiesOut.has(link) || this.tables.computed.has(link) || this.tables.jsMembers.has(link) || this.tables.jsStatics.has(link)) break;
+      const object = this.cur().types.get(link.object);
+      if (object === undefined || this.tables.typing.disposable(object)) return undefined;
+      const kind = this.kindOf(object);
+      if (kind !== "object" && kind !== "class") return undefined;
+      const shape = object as ObjectType | ClassType;
+      path = [...this.tables.typing.fieldPath(shape, link.name), ...path];
+      if (field === undefined) field = this.tables.typing.lower(this.tables.typing.field(shape, link.name)!.type);
+      // A redundant `!` or a wrapper converting nothing reads the value its operand is, unless it
+      // is itself the temporary.
+      root = readsFrom(root);
+      while (!this.cur().coercions.has(root) && !this.fresh(root) && (redundantBang(root) || this.wraps(root)) && this.cur().types.get(readsFrom(root)) === object) root = readsFrom(root);
+      if (this.cur().coercions.has(root)) return undefined;
+    }
+    if (field === undefined || this.known.has(root)) return undefined;
+    const type = this.cur().types.get(root)!;
+    // A `!` or a narrowing `as` on the way takes what it gives out of the temporary first.
+    const raw = this.fresh(root) ? this.evaluate(root) : this.takenFromTemporary(root, root, true);
+    if (raw === undefined) return undefined;
+    this.pending.push({ v: raw, type });
+    this.known.set(exprKey(root), raw);
+    const v = unconverted ? this.evaluate(e) : this.value(e);
+    this.known.delete(root);
+    // A field held in a recursive type's block is read out of it, which leaves the block to free.
+    if (field !== this.tables.typing.lower(this.cur().types.get(place)!)) {
+      const held = this.temp();
+      this.emit(`${held} = extractvalue ${this.llvm(type)} ${raw}, ${path.join(", ")}`);
+      this.freeBlocks(held, field);
+    }
+    const left = this.temp();
+    this.emit(`${left} = insertvalue ${this.llvm(type)} ${raw}, ${this.llvm(field)} zeroinitializer, ${path.join(", ")}`);
+    const held = this.pending.findIndex((p) => p.v === raw && p.type === type);
+    if (held >= 0) this.pending[held as usize]!.v = left;
+    return v;
+  }
+
+
+  // Whether converting an object, or an instance of a class with no disposer, into an object type
+  // keeping only some of its fields leaves the rest where `leaveBehind` can give them up, field by
+  // field.
+  leavesFields(this: Mut<this>, from: Type, into: Type): boolean {
+    const to = this.madeInto(from, into);
+    const target = this.recOf(to);
+    if (target === undefined || target.kind !== "object") return false;
+    const fields = this.partFields(from);
+    return fields !== undefined && fields.every((f) => {
+      const kept = this.tables.typing.field(to as ObjectType, f.name);
+      return kept === undefined || this.keepsAll(f.type, kept.type) || this.leavesFields(f.type, kept.type);
+    });
+  }
+
+  // What a value is made into on its way to `to`: the member of a union it goes into, as `inject`
+  // picks it, or else `to`.
+  madeInto(this: Mut<this>, from: Type, to: Type): Type {
+    if (this.kindOf(to) !== "union" || this.kindOf(from) === "union") return to;
+    const members = this.tables.typing.membersFor(from, to as UnionType);
+    return members.length > 0 ? members[0]! : to;
+  }
+
+  // The fields a value can give up one by one: an object's, or those of an instance whose class
+  // and bases have no disposer to run on the whole of it.
+  partFields(this: Mut<this>, from: Type): Field[] | undefined {
+    const source = this.recOf(from);
+    if (source === undefined) return undefined;
+    if (source.kind === "object") return source.fields;
+    return source.kind === "class" && !this.tables.typing.disposable(from) ? this.tables.typing.allFields(from as ClassType) : undefined;
+  }
+
+  // Gives up the parts of `v` that converting it from `from` to `to` leaves behind.
+  leaveBehind(this: Mut<this>, v: string, from: Type, into: Type): void {
+    const to = this.madeInto(from, into);
+    const fields = this.partFields(from);
+    if (fields === undefined) return;
+    for (const f of fields) {
+      const kept = this.tables.typing.field(to as ObjectType, f.name);
+      if (kept !== undefined && this.keepsAll(f.type, kept.type)) continue;
+      if (kept === undefined && !this.needsDrop(f.type)) continue;
+      const part = this.temp();
+      this.emit(`${part} = extractvalue ${this.llvm(from)} ${v}, ${this.tables.typing.fieldPath(from as ObjectType | ClassType, f.name).join(", ")}`);
+      if (kept === undefined) this.dispose(part, f.type);
+      else this.leaveBehind(part, f.type, kept.type);
+    }
+  }
+
+
+  // Whether a conversion `leavesFields` allows leaves anything to give up.
+  leavesAny(this: Mut<this>, from: Type, into: Type): boolean {
+    const to = this.madeInto(from, into);
+    const fields = this.partFields(from);
+    return fields !== undefined && fields.some((f) => {
+      const kept = this.tables.typing.field(to as ObjectType, f.name);
+      return kept === undefined ? this.needsDrop(f.type) : !this.keepsAll(f.type, kept.type) && this.leavesAny(f.type, kept.type);
+    });
+  }
+
+  // Refuses handing over `e` when converting it takes a union, its own or one a field holds, to a
+  // type keeping only some fields of a member that is never copied: what the member leaves is
+  // reached by the union's tag, which `leaveBehind` does not read, so nothing would give it up.
+  partOfMember(this: Mut<this>, e: Ref<Expr>, from: Type, into: Type): void {
+    const to = this.madeInto(from, into);
+    if (from === to || this.isRef(to)) return;
+    const target = this.recOf(to);
+    const union = this.recOf(from);
+    if (union === undefined || union.kind !== "union") {
+      if (target === undefined || target.kind !== "object") return;
+      const fields = this.partFields(from);
+      if (fields === undefined) return;
+      for (const f of fields) {
+        const kept = this.tables.typing.field(to as ObjectType, f.name);
+        if (kept !== undefined) this.partOfMember(e, f.type, kept.type);
+      }
+      return;
+    }
+    const targets = target !== undefined && target.kind === "union" ? target.members : [to];
+    for (const m of union.members) {
+      const whole = this.tables.typing.unfold(m);
+      if (targets.includes(m) || !this.moveOnly(whole)) continue;
+      for (const t of targets) {
+        if (!this.moveOnly(t) || !this.tables.typing.fits(whole, t)) continue;
+        if (this.leavesFields(whole, t) && this.leavesAny(whole, t)) {
+          this.deferred(new CompileError("E0801", `converting a '${this.tables.typing.show(from)}' to a '${this.tables.typing.show(to)}', which keeps only some fields of a value that is never copied, is not supported yet; check which member it holds first, then convert that`, e.start, e.end));
+          return;
+        }
+        this.partOfMember(e, whole, t);
+      }
+    }
   }
 
 
@@ -15312,6 +15478,22 @@ class Codegen implements PrintHost, ComptimeHost {
       return out;
     }
     if (!consume && this.fresh(e) && !this.known.has(e)) this.pending.push({ v: result, type });
+    // A temporary taken into a type keeping only some of its fields gives up the rest.
+    if (consume && to !== undefined && this.fresh(e) && !this.known.has(e)) {
+      this.partOfMember(e, type, to);
+      if (this.leavesFields(type, to)) {
+        const out = this.convert(result, type, to);
+        this.leaveBehind(result, type, to);
+        return out;
+      }
+      // One taken into a type that copies, when it can't give up the rest field by field, is
+      // dropped whole, and what is kept is a copy.
+      if (this.moveOnly(type) && !this.moveOnly(to) && !this.isRef(to) && !this.keepsAll(type, to)) {
+        this.pending.push({ v: result, type });
+        const kept = this.convert(result, type, to);
+        return this.copied(kept, to);
+      }
+    }
     return to !== undefined ? this.convert(result, type, to) : result;
   }
 

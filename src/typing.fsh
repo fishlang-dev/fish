@@ -345,6 +345,18 @@ export function bare<A extends Lifetime>(e: Ref<Expr, A>): Ref<Expr, A> {
   return e;
 }
 
+// What a field read, a `!` or an `as`, `satisfies` or `unsafe` wrapper reads its value out of, one
+// link along a field path toward the value the path starts at, which is given back as it is. The
+// move check and codegen both follow a path a field is moved along by these links.
+export function readsFrom<A extends Lifetime>(e: Ref<Expr, A>): Ref<Expr, A> {
+  if (e.kind === "member") return e.object;
+  if (e.kind === "nonNull") return e.expr;
+  if (e.kind === "as") return e.expr;
+  if (e.kind === "satisfies") return e.expr;
+  if (e.kind === "unsafe") return e.expr;
+  return e;
+}
+
 // A tuple's element types, in order, from its fields.
 export function tupleElements(fields: Field[]): Type[] {
   return fields.filter((f) => /^\d+$/.test(f.name)).toSorted((a, b) => Number(a.name)! - Number(b.name)!).map((f) => f.type);

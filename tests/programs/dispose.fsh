@@ -3092,3 +3092,1215 @@ function main() {
   }
   console.log(total, drops.load());
 }
+// case: dispose_moved_out_of_a_temporary_dev
+// expect: 2
+// expect: 3
+// expect: 3 5
+// expect: 4 6
+// expect: 105 9
+// expect: 7 11
+// expect: 215 18
+// expect: 119 23
+// expect: 111 112 25
+// Move-only fields move out of a temporary, directly, through '!' or a narrowing 'as', and nested,
+// in sync, async and generator bodies; the rest of the temporary drops once.
+const drops = new Atomic<i64>(0);
+class Res {
+  n: i64;
+  constructor(n: i64) { this.n = n; }
+  [Symbol.dispose](this: Mut<this>): void { drops.add(1); }
+}
+type O = { f: Res | string | undefined; g: Res };
+type Q = { f: Res | undefined };
+type P = { p: O; h: Res };
+class C {
+  a: Res;
+  b: Res;
+  constructor(k: i64) { this.a = new Res(k); this.b = new Res(k + 1); }
+}
+function mkO(k: i64): O { return { f: new Res(k), g: new Res(k + 100) }; }
+function mkQ(k: i64): Q { return { f: new Res(k) }; }
+function mkP(k: i64): P { return { p: mkO(k), h: new Res(k + 200) }; }
+async function mkA(k: i64): Promise<O> { return mkO(k); }
+async function run(): Promise<i64> {
+  const k = await mkA(7);
+  const r = mkQ(k.g.n).f!;
+  const s = mkP(8).p.g;
+  return r.n + s.n;
+}
+function pass(r: Res): i64 { return r.n; }
+function give(): Res { return mkO(12).g; }
+function* gen(): Generator<i64> {
+  const r = mkO(9).f as Res;
+  yield r.n;
+  const s = mkP(10).p.g;
+  yield s.n;
+}
+async function main() {
+  {
+    const _r = mkO(1).f;
+  }
+  console.log(drops.load());
+  {
+    const _r = mkO(2).f!;
+    console.log(drops.load());
+  }
+  {
+    const r = mkO(3).f as Res;
+    console.log(r.n, drops.load());
+  }
+  {
+    const r = mkQ(4).f!;
+    console.log(r.n, drops.load());
+  }
+  {
+    const r = mkP(5).p.g;
+    console.log(r.n, drops.load());
+  }
+  {
+    const r = new C(6).b;
+    console.log(r.n, drops.load());
+  }
+  const s = await run();
+  console.log(s, drops.load());
+  let sum = 0;
+  for (const x of gen()) sum += x;
+  console.log(sum, drops.load());
+  console.log(pass(mkO(11).g), give().n, drops.load());
+}
+// case: dispose_moved_out_of_a_temporary_release
+// mode: release
+// expect: 2
+// expect: 3
+// expect: 3 5
+// expect: 4 6
+// expect: 105 9
+// expect: 7 11
+// expect: 215 18
+// expect: 119 23
+// expect: 111 112 25
+// Move-only fields move out of a temporary, directly, through '!' or a narrowing 'as', and nested,
+// in sync, async and generator bodies; the rest of the temporary drops once.
+const drops = new Atomic<i64>(0);
+class Res {
+  n: i64;
+  constructor(n: i64) { this.n = n; }
+  [Symbol.dispose](this: Mut<this>): void { drops.add(1); }
+}
+type O = { f: Res | string | undefined; g: Res };
+type Q = { f: Res | undefined };
+type P = { p: O; h: Res };
+class C {
+  a: Res;
+  b: Res;
+  constructor(k: i64) { this.a = new Res(k); this.b = new Res(k + 1); }
+}
+function mkO(k: i64): O { return { f: new Res(k), g: new Res(k + 100) }; }
+function mkQ(k: i64): Q { return { f: new Res(k) }; }
+function mkP(k: i64): P { return { p: mkO(k), h: new Res(k + 200) }; }
+async function mkA(k: i64): Promise<O> { return mkO(k); }
+async function run(): Promise<i64> {
+  const k = await mkA(7);
+  const r = mkQ(k.g.n).f!;
+  const s = mkP(8).p.g;
+  return r.n + s.n;
+}
+function pass(r: Res): i64 { return r.n; }
+function give(): Res { return mkO(12).g; }
+function* gen(): Generator<i64> {
+  const r = mkO(9).f as Res;
+  yield r.n;
+  const s = mkP(10).p.g;
+  yield s.n;
+}
+async function main() {
+  {
+    const _r = mkO(1).f;
+  }
+  console.log(drops.load());
+  {
+    const _r = mkO(2).f!;
+    console.log(drops.load());
+  }
+  {
+    const r = mkO(3).f as Res;
+    console.log(r.n, drops.load());
+  }
+  {
+    const r = mkQ(4).f!;
+    console.log(r.n, drops.load());
+  }
+  {
+    const r = mkP(5).p.g;
+    console.log(r.n, drops.load());
+  }
+  {
+    const r = new C(6).b;
+    console.log(r.n, drops.load());
+  }
+  const s = await run();
+  console.log(s, drops.load());
+  let sum = 0;
+  for (const x of gen()) sum += x;
+  console.log(sum, drops.load());
+  console.log(pass(mkO(11).g), give().n, drops.load());
+}
+// case: dispose_moved_out_of_a_temporary_partly_dev
+// expect: drop temp.f
+// expect: drop temp.h
+// expect: kept temp.g
+// expect: drop temp.g
+// expect: drop place.f
+// expect: kept place.g
+// expect: drop place.g
+// expect: drop list.r
+// expect: moved
+// expect: drop list.nr
+// expect: end
+// expect: drop place.h
+// A move into a type keeping only some of an object's fields gives up the rest, out of a temporary
+// and out of a variable, and a recursive type's block moves out of a temporary's field.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+type O = { f: Res; g: Res };
+type W = { o: O; h: Res };
+type L = { r: Res; next: L | undefined };
+function mkW(k: string): W { return { o: { f: new Res(k + ".f"), g: new Res(k + ".g") }, h: new Res(k + ".h") }; }
+function mkL(k: string): L { return { r: new Res(k + ".r"), next: { r: new Res(k + ".nr"), next: undefined } }; }
+function main() {
+  {
+    const k: { g: Res } = mkW("temp").o;
+    console.log(`kept ${k.g.name}`);
+  }
+  const w = mkW("place");
+  {
+    const k: { g: Res } = w.o;
+    console.log(`kept ${k.g.name}`);
+  }
+  {
+    const x: L | undefined = mkL("list").next;
+    console.log("moved");
+  }
+  console.log("end");
+}
+// case: dispose_moved_out_of_a_temporary_partly_release
+// mode: release
+// expect: drop temp.f
+// expect: drop temp.h
+// expect: kept temp.g
+// expect: drop temp.g
+// expect: drop place.f
+// expect: kept place.g
+// expect: drop place.g
+// expect: drop list.r
+// expect: moved
+// expect: drop list.nr
+// expect: end
+// expect: drop place.h
+// A move into a type keeping only some of an object's fields gives up the rest, out of a temporary
+// and out of a variable, and a recursive type's block moves out of a temporary's field.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+type O = { f: Res; g: Res };
+type W = { o: O; h: Res };
+type L = { r: Res; next: L | undefined };
+function mkW(k: string): W { return { o: { f: new Res(k + ".f"), g: new Res(k + ".g") }, h: new Res(k + ".h") }; }
+function mkL(k: string): L { return { r: new Res(k + ".r"), next: { r: new Res(k + ".nr"), next: undefined } }; }
+function main() {
+  {
+    const k: { g: Res } = mkW("temp").o;
+    console.log(`kept ${k.g.name}`);
+  }
+  const w = mkW("place");
+  {
+    const k: { g: Res } = w.o;
+    console.log(`kept ${k.g.name}`);
+  }
+  {
+    const x: L | undefined = mkL("list").next;
+    console.log("moved");
+  }
+  console.log("end");
+}
+// case: dispose_moved_out_of_a_disposable_temporary
+// error: can't be moved out of '(...)': 'D' has a '[Symbol.dispose]' method
+// A field can't move out of a temporary whose disposer runs on the whole of it.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D`); }
+}
+function mkD(k: string): D { return new D(k); }
+function main() {
+  const s = mkD("e").b;
+  console.log(s.name);
+}
+// case: dispose_moved_out_of_a_temporary_through_wrappers_dev
+// expect: drop bang.b
+// expect: got bang.a
+// expect: drop bang.a
+// expect: drop as.b
+// expect: got as.a
+// expect: drop as.a
+// expect: drop inner.b
+// expect: drop inner.h
+// expect: got inner.a
+// expect: drop inner.a
+// expect: drop sat.b
+// expect: drop sat.h
+// expect: got sat.a
+// expect: drop sat.a
+// expect: drop opt.b
+// expect: drop opt.h
+// expect: got opt.a
+// expect: drop opt.a
+// expect: drop nar.b
+// expect: drop nar.h
+// expect: got nar.a
+// expect: drop nar.a
+// expect: drop deep.b
+// expect: drop deep.h
+// expect: drop deep.t
+// expect: got deep.a
+// expect: drop deep.a
+// expect: drop part.a
+// expect: drop part.h
+// expect: kept part.b
+// expect: drop part.b
+// expect: drop place.a
+// expect: kept place.b
+// expect: drop place.b
+// expect: drop cast.a
+// expect: kept cast.b
+// expect: drop cast.b
+// expect: drop getter.b
+// expect: got getter.a
+// expect: drop getter.a
+// expect: drop D copy.a
+// expect: drop copy.a
+// expect: copied 1
+// expect: end
+// expect: drop cast.h
+// expect: drop place.h
+// A move-only field moves out of a temporary through a '!' or a wrapper that converts nothing, through
+// a '!' or a narrowing 'as' partway along the path, and out of a getter's value; a partial move through
+// '!' or 'as' gives up what it leaves; a field that copies is copied out of a temporary with a disposer.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+type E = { a: Res; b: Res };
+type H = { e: E; h: Res };
+type Hu = { e: E | undefined; h: Res };
+type Deep = { u: Hu | undefined; t: Res };
+class D {
+  a: Res;
+  names: string[];
+  constructor(k: string) { this.a = new Res(k + ".a"); this.names = [k]; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name}`); }
+}
+class G {
+  k: string;
+  constructor(k: string) { this.k = k; }
+  get made(): E { return mkE(this.k); }
+}
+function mkE(k: string): E { return { a: new Res(k + ".a"), b: new Res(k + ".b") }; }
+function mkH(k: string): H { return { e: mkE(k), h: new Res(k + ".h") }; }
+function mkHu(k: string): Hu { return { e: mkE(k), h: new Res(k + ".h") }; }
+function mkDeep(k: string): Deep { return { u: mkHu(k), t: new Res(k + ".t") }; }
+function main() {
+  {
+    const x = mkE("bang")!.a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = (mkE("as") as E).a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = mkH("inner")!.e!.a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = (mkH("sat").e satisfies E).a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = mkHu("opt").e!.a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = (mkHu("nar").e as E).a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = mkDeep("deep").u!.e!.a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const k: { b: Res } = mkHu("part").e!;
+    console.log(`kept ${k.b.name}`);
+  }
+  const v = mkHu("place");
+  {
+    const k: { b: Res } = v.e!;
+    console.log(`kept ${k.b.name}`);
+  }
+  const w = mkHu("cast");
+  {
+    const k: { b: Res } = w.e as E;
+    console.log(`kept ${k.b.name}`);
+  }
+  {
+    const x = new G("getter").made.a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const names = new D("copy").names;
+    console.log(`copied ${names.length}`);
+  }
+  console.log("end");
+}
+// case: dispose_moved_out_of_a_temporary_through_wrappers_release
+// mode: release
+// expect: drop bang.b
+// expect: got bang.a
+// expect: drop bang.a
+// expect: drop as.b
+// expect: got as.a
+// expect: drop as.a
+// expect: drop inner.b
+// expect: drop inner.h
+// expect: got inner.a
+// expect: drop inner.a
+// expect: drop sat.b
+// expect: drop sat.h
+// expect: got sat.a
+// expect: drop sat.a
+// expect: drop opt.b
+// expect: drop opt.h
+// expect: got opt.a
+// expect: drop opt.a
+// expect: drop nar.b
+// expect: drop nar.h
+// expect: got nar.a
+// expect: drop nar.a
+// expect: drop deep.b
+// expect: drop deep.h
+// expect: drop deep.t
+// expect: got deep.a
+// expect: drop deep.a
+// expect: drop part.a
+// expect: drop part.h
+// expect: kept part.b
+// expect: drop part.b
+// expect: drop place.a
+// expect: kept place.b
+// expect: drop place.b
+// expect: drop cast.a
+// expect: kept cast.b
+// expect: drop cast.b
+// expect: drop getter.b
+// expect: got getter.a
+// expect: drop getter.a
+// expect: drop D copy.a
+// expect: drop copy.a
+// expect: copied 1
+// expect: end
+// expect: drop cast.h
+// expect: drop place.h
+// A move-only field moves out of a temporary through a '!' or a wrapper that converts nothing, through
+// a '!' or a narrowing 'as' partway along the path, and out of a getter's value; a partial move through
+// '!' or 'as' gives up what it leaves; a field that copies is copied out of a temporary with a disposer.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+type E = { a: Res; b: Res };
+type H = { e: E; h: Res };
+type Hu = { e: E | undefined; h: Res };
+type Deep = { u: Hu | undefined; t: Res };
+class D {
+  a: Res;
+  names: string[];
+  constructor(k: string) { this.a = new Res(k + ".a"); this.names = [k]; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name}`); }
+}
+class G {
+  k: string;
+  constructor(k: string) { this.k = k; }
+  get made(): E { return mkE(this.k); }
+}
+function mkE(k: string): E { return { a: new Res(k + ".a"), b: new Res(k + ".b") }; }
+function mkH(k: string): H { return { e: mkE(k), h: new Res(k + ".h") }; }
+function mkHu(k: string): Hu { return { e: mkE(k), h: new Res(k + ".h") }; }
+function mkDeep(k: string): Deep { return { u: mkHu(k), t: new Res(k + ".t") }; }
+function main() {
+  {
+    const x = mkE("bang")!.a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = (mkE("as") as E).a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = mkH("inner")!.e!.a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = (mkH("sat").e satisfies E).a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = mkHu("opt").e!.a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = (mkHu("nar").e as E).a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = mkDeep("deep").u!.e!.a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const k: { b: Res } = mkHu("part").e!;
+    console.log(`kept ${k.b.name}`);
+  }
+  const v = mkHu("place");
+  {
+    const k: { b: Res } = v.e!;
+    console.log(`kept ${k.b.name}`);
+  }
+  const w = mkHu("cast");
+  {
+    const k: { b: Res } = w.e as E;
+    console.log(`kept ${k.b.name}`);
+  }
+  {
+    const x = new G("getter").made.a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const names = new D("copy").names;
+    console.log(`copied ${names.length}`);
+  }
+  console.log("end");
+}
+// case: dispose_moved_out_of_an_unwrapped_disposable_temporary
+// error: can't be moved out of '(...)!': 'D' has a '[Symbol.dispose]' method
+// A field can't move out of a temporary with a disposer that '!' unwraps.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function mkD(k: string): D | undefined { return new D(k); }
+function main() {
+  const x = mkD("n")!.a;
+  console.log(x.name);
+}
+// case: dispose_moved_out_of_a_narrowed_disposable_temporary
+// error: can't be moved out of '(...)': 'D' has a '[Symbol.dispose]' method
+// A field can't move out of a temporary with a disposer that 'as' narrows a union to.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function mkD(k: string): D | undefined { return new D(k); }
+function main() {
+  const x = (mkD("n") as D).a;
+  console.log(x.name);
+}
+// case: dispose_moved_out_of_a_disposable_temporary_through_as
+// error: can't be moved out of '(...)': 'D' has a '[Symbol.dispose]' method
+// A field can't move out of a temporary with a disposer through an 'as' that converts nothing.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function mkD(k: string): D { return new D(k); }
+function main() {
+  const x = (mkD("n") as D).a;
+  console.log(x.name);
+}
+// case: dispose_moved_out_of_a_disposable_temporary_through_a_redundant_bang
+// error: can't be moved out of '(...)!': 'D' has a '[Symbol.dispose]' method
+// A field can't move out of a temporary with a disposer through a '!' that unwraps nothing.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function mkD(k: string): D { return new D(k); }
+function main() {
+  const x = mkD("n")!.a;
+  console.log(x.name);
+}
+// case: dispose_moved_out_of_a_disposable_field_of_a_temporary_through_a_bang
+// error: can't be moved out of '(...).d!': 'D' has a '[Symbol.dispose]' method
+// A field can't move out of a temporary's field with a disposer, read through '!'.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+type H = { d: D; h: Res };
+function mkH(k: string): H { return { d: new D(k + ".d"), h: new Res(k + ".h") }; }
+function main() {
+  const x = mkH("n").d!.a;
+  console.log(x.name);
+}
+// case: dispose_moved_out_of_a_disposable_conditional
+// error: can't be moved out of '(...)': 'D' has a '[Symbol.dispose]' method
+// A field can't move out of a value with a disposer that a conditional gives.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function mkD(k: string): D { return new D(k); }
+function main() {
+  const first = "n".length > 0;
+  const x = (first ? mkD("n") : mkD("m")).a;
+  console.log(x.name);
+}
+// case: dispose_moved_through_an_optional_chain
+// error: moving 'o.r' out through '?.' is not supported yet
+// A value that is never copied can't move out through '?.', off a variable or a temporary.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+type O = { r: Res; s: string };
+function mkO(k: string): O | undefined { return { r: new Res(k), s: k }; }
+function main() {
+  const o = mkO("place");
+  const s = o?.s;
+  const t = mkO("temp")?.s;
+  console.log(s ?? "none", t ?? "none");
+  const r = o?.r;
+  console.log(r?.name ?? "none");
+}
+// case: dispose_converted_keeping_some_fields_dev
+// expect: drop typed.a
+// expect: kept typed.b
+// expect: drop typed.b
+// expect: drop as.b
+// expect: kept as.a
+// expect: drop as.a
+// expect: drop field.b
+// expect: got field.a
+// expect: drop field.a
+// expect: drop arg.b
+// expect: got arg.a
+// expect: drop arg.a
+// expect: drop nested.b
+// expect: drop nested.h
+// expect: kept nested.a
+// expect: drop nested.a
+// expect: drop class.a
+// expect: kept class.b
+// expect: drop class.b
+// expect: drop place.a
+// expect: kept place.b
+// expect: drop place.b
+// expect: drop base.a
+// expect: drop base.b
+// expect: kept base.c
+// expect: drop base.c
+// expect: drop narrowed.a
+// expect: kept narrowed.b
+// expect: drop narrowed.b
+// expect: drop call.a
+// expect: drop call.b
+// expect: named call.a
+// expect: end
+// A value that is never copied, converted to a type keeping only some of its fields, gives up the rest
+// once: an object or an instance of a class with no disposer, made in place or held in a variable,
+// through a declared type, an 'as', an argument's type, a field's type, and a narrowed union.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+type E = { a: Res; b: Res };
+type H = { e: E; h: Res };
+class C {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+}
+class C2 extends C {
+  c: Res;
+  constructor(k: string) { super(k); this.c = new Res(k + ".c"); }
+}
+function mkE(k: string): E { return { a: new Res(k + ".a"), b: new Res(k + ".b") }; }
+function mkH(k: string): H { return { e: mkE(k), h: new Res(k + ".h") }; }
+function mkC(k: string): C { return new C(k); }
+function mkEu(k: string): E | undefined { return mkE(k); }
+function id<T>(x: T): T { return x; }
+function nameOf(k: { a: Res }): string { return k.a.name; }
+function main() {
+  {
+    const k: { b: Res } = mkE("typed");
+    console.log(`kept ${k.b.name}`);
+  }
+  {
+    const k = mkE("as") as { a: Res };
+    console.log(`kept ${k.a.name}`);
+  }
+  {
+    const x = (mkE("field") as { a: Res }).a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = id<{ a: Res }>(mkE("arg")).a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const k: { e: { a: Res } } = mkH("nested");
+    console.log(`kept ${k.e.a.name}`);
+  }
+  {
+    const k: { b: Res } = mkC("class");
+    console.log(`kept ${k.b.name}`);
+  }
+  {
+    const c = mkC("place");
+    const k: { b: Res } = c;
+    console.log(`kept ${k.b.name}`);
+  }
+  {
+    const k: { c: Res } = new C2("base");
+    console.log(`kept ${k.c.name}`);
+  }
+  const v = mkEu("narrowed");
+  if (v !== undefined) {
+    const k: { b: Res } = v;
+    console.log(`kept ${k.b.name}`);
+  }
+  console.log(`named ${nameOf(mkE("call"))}`);
+  console.log("end");
+}
+// case: dispose_converted_keeping_some_fields_release
+// mode: release
+// expect: drop typed.a
+// expect: kept typed.b
+// expect: drop typed.b
+// expect: drop as.b
+// expect: kept as.a
+// expect: drop as.a
+// expect: drop field.b
+// expect: got field.a
+// expect: drop field.a
+// expect: drop arg.b
+// expect: got arg.a
+// expect: drop arg.a
+// expect: drop nested.b
+// expect: drop nested.h
+// expect: kept nested.a
+// expect: drop nested.a
+// expect: drop class.a
+// expect: kept class.b
+// expect: drop class.b
+// expect: drop place.a
+// expect: kept place.b
+// expect: drop place.b
+// expect: drop base.a
+// expect: drop base.b
+// expect: kept base.c
+// expect: drop base.c
+// expect: drop narrowed.a
+// expect: kept narrowed.b
+// expect: drop narrowed.b
+// expect: drop call.a
+// expect: drop call.b
+// expect: named call.a
+// expect: end
+// A value that is never copied, converted to a type keeping only some of its fields, gives up the rest
+// once: an object or an instance of a class with no disposer, made in place or held in a variable,
+// through a declared type, an 'as', an argument's type, a field's type, and a narrowed union.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+type E = { a: Res; b: Res };
+type H = { e: E; h: Res };
+class C {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+}
+class C2 extends C {
+  c: Res;
+  constructor(k: string) { super(k); this.c = new Res(k + ".c"); }
+}
+function mkE(k: string): E { return { a: new Res(k + ".a"), b: new Res(k + ".b") }; }
+function mkH(k: string): H { return { e: mkE(k), h: new Res(k + ".h") }; }
+function mkC(k: string): C { return new C(k); }
+function mkEu(k: string): E | undefined { return mkE(k); }
+function id<T>(x: T): T { return x; }
+function nameOf(k: { a: Res }): string { return k.a.name; }
+function main() {
+  {
+    const k: { b: Res } = mkE("typed");
+    console.log(`kept ${k.b.name}`);
+  }
+  {
+    const k = mkE("as") as { a: Res };
+    console.log(`kept ${k.a.name}`);
+  }
+  {
+    const x = (mkE("field") as { a: Res }).a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = id<{ a: Res }>(mkE("arg")).a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const k: { e: { a: Res } } = mkH("nested");
+    console.log(`kept ${k.e.a.name}`);
+  }
+  {
+    const k: { b: Res } = mkC("class");
+    console.log(`kept ${k.b.name}`);
+  }
+  {
+    const c = mkC("place");
+    const k: { b: Res } = c;
+    console.log(`kept ${k.b.name}`);
+  }
+  {
+    const k: { c: Res } = new C2("base");
+    console.log(`kept ${k.c.name}`);
+  }
+  const v = mkEu("narrowed");
+  if (v !== undefined) {
+    const k: { b: Res } = v;
+    console.log(`kept ${k.b.name}`);
+  }
+  console.log(`named ${nameOf(mkE("call"))}`);
+  console.log("end");
+}
+// case: dispose_converted_out_of_a_disposable_temporary
+// error: '(...)' can't become a '{ a: Res }', which would take a 'D' apart: 'D' has a '[Symbol.dispose]' method
+// An instance with a disposer can't become a type keeping, without it, a field of it that is never copied.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name}`); }
+}
+function main() {
+  const k: { a: Res } = new D("n");
+  console.log(k.a.name);
+}
+// case: dispose_converted_out_of_a_disposable_variable
+// error: 'd' can't become a '{ a: Res }', which would take a 'D' apart: 'D' has a '[Symbol.dispose]' method
+// Nor can one held in a variable.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name}`); }
+}
+function main() {
+  const d = new D("n");
+  const k: { a: Res } = d;
+  console.log(k.a.name);
+}
+// case: dispose_converted_out_of_a_disposable_through_as
+// error: can't become a '{ a: Res }', which would take a 'D' apart: 'D' has a '[Symbol.dispose]' method
+// Nor through an 'as' whose value is only read.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name}`); }
+}
+function main() {
+  console.log((new D("n") as { a: Res }).a.name);
+}
+// case: dispose_converted_out_of_a_disposable_argument
+// error: can't become a '{ a: Res }', which would take a 'D' apart: 'D' has a '[Symbol.dispose]' method
+// Nor as an argument.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name}`); }
+}
+function id<T>(x: T): T { return x; }
+function main() {
+  const x = id<{ a: Res }>(new D("n")).a;
+  console.log(x.name);
+}
+// case: dispose_converted_out_of_a_disposable_field
+// error: can't become a '{ d: { a: Res } }', which would take a 'D' apart: 'D' has a '[Symbol.dispose]' method
+// Nor can a value holding one in a field.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name}`); }
+}
+type H = { d: D; h: Res };
+function mkH(k: string): H { return { d: new D(k), h: new Res(k + ".h") }; }
+function main() {
+  const k: { d: { a: Res } } = mkH("n");
+  console.log(k.d.a.name);
+}
+// case: dispose_converted_out_of_a_disposable_in_a_union
+// error: which would take a 'D' apart: 'D' has a '[Symbol.dispose]' method
+// Nor can a union holding one.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name}`); }
+}
+function mkDu(k: string): D | undefined { return new D(k); }
+function main() {
+  const k: { a: Res } | undefined = mkDu("n");
+  console.log(k!.a.name);
+}
+// case: dispose_converted_out_of_a_union_keeping_some_fields
+// error: which keeps only some fields of a value that is never copied, is not supported yet; check which member it holds first
+// A union's member that is never copied can't yet become a type keeping only some of its fields.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name}`); }
+}
+type E = { a: Res; b: Res };
+function mkEu(k: string): E | undefined { return { a: new Res(k + ".a"), b: new Res(k + ".b") }; }
+function main() {
+  const k: { b: Res } | undefined = mkEu("n");
+  console.log(k!.b.name);
+}
+// case: dispose_converted_into_a_union_member_dev
+// expect: drop member.a
+// expect: kept member.b
+// expect: drop member.b
+// expect: drop place.a
+// expect: kept place.b
+// expect: drop place.b
+// expect: drop class.a
+// expect: kept class.b
+// expect: drop class.b
+// expect: drop field.b
+// expect: drop field.h
+// expect: kept field.a
+// expect: drop field.a
+// expect: drop as.b
+// expect: got as.a
+// expect: drop as.a
+// expect: drop arg.b
+// expect: got arg.a
+// expect: drop arg.a
+// expect: drop call.b
+// expect: drop call.a
+// expect: named call.a
+// expect: read read
+// expect: drop D read.a
+// expect: drop read.a
+// expect: drop D copied.a
+// expect: drop copied.a
+// expect: copied 1
+// expect: read 1
+// expect: drop D inner.a
+// expect: drop inner.a
+// expect: end
+// A value that is never copied, converted to a union whose member keeps only some of its fields, gives
+// up the rest once, as itself or as a field. An instance with a disposer read through an 'as' keeping
+// only fields that copy is dropped whole, and what is read is a copy.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+type E = { a: Res; b: Res };
+type H = { e: E; h: Res };
+class C {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+}
+class D {
+  a: Res;
+  names: string[];
+  constructor(k: string) { this.a = new Res(k + ".a"); this.names = [k]; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name}`); }
+}
+type HD = { d: D; s: string };
+function mkE(k: string): E { return { a: new Res(k + ".a"), b: new Res(k + ".b") }; }
+function mkH(k: string): H { return { e: mkE(k), h: new Res(k + ".h") }; }
+function mkD(k: string): D { return new D(k); }
+function mkHD(k: string): HD { return { d: new D(k), s: k }; }
+function id<T>(x: T): T { return x; }
+function nameOf(k: { a: Res } | undefined): string { return k === undefined ? "none" : k.a.name; }
+function main() {
+  {
+    const k: { b: Res } | undefined = mkE("member");
+    console.log(`kept ${k!.b.name}`);
+  }
+  {
+    const v = mkE("place");
+    const k: { b: Res } | undefined = v;
+    console.log(`kept ${k!.b.name}`);
+  }
+  {
+    const k: { b: Res } | undefined = new C("class");
+    console.log(`kept ${k!.b.name}`);
+  }
+  {
+    const k: { e: { a: Res } | undefined } = mkH("field");
+    console.log(`kept ${k.e!.a.name}`);
+  }
+  {
+    const x = (mkE("as") as { a: Res } | undefined)!.a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = id<{ a: Res } | undefined>(mkE("arg"))!.a;
+    console.log(`got ${x.name}`);
+  }
+  console.log(`named ${nameOf(mkE("call"))}`);
+  console.log(`read ${(mkD("read") as { names: string[] }).names[0]!}`);
+  {
+    const x = (mkD("copied") as { names: string[] }).names;
+    console.log(`copied ${x.length}`);
+  }
+  console.log(`read ${(mkHD("inner") as { d: { names: string[] } }).d.names.length}`);
+  console.log("end");
+}
+// case: dispose_converted_into_a_union_member_release
+// mode: release
+// expect: drop member.a
+// expect: kept member.b
+// expect: drop member.b
+// expect: drop place.a
+// expect: kept place.b
+// expect: drop place.b
+// expect: drop class.a
+// expect: kept class.b
+// expect: drop class.b
+// expect: drop field.b
+// expect: drop field.h
+// expect: kept field.a
+// expect: drop field.a
+// expect: drop as.b
+// expect: got as.a
+// expect: drop as.a
+// expect: drop arg.b
+// expect: got arg.a
+// expect: drop arg.a
+// expect: drop call.b
+// expect: drop call.a
+// expect: named call.a
+// expect: read read
+// expect: drop D read.a
+// expect: drop read.a
+// expect: drop D copied.a
+// expect: drop copied.a
+// expect: copied 1
+// expect: read 1
+// expect: drop D inner.a
+// expect: drop inner.a
+// expect: end
+// A value that is never copied, converted to a union whose member keeps only some of its fields, gives
+// up the rest once, as itself or as a field. An instance with a disposer read through an 'as' keeping
+// only fields that copy is dropped whole, and what is read is a copy.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+type E = { a: Res; b: Res };
+type H = { e: E; h: Res };
+class C {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+}
+class D {
+  a: Res;
+  names: string[];
+  constructor(k: string) { this.a = new Res(k + ".a"); this.names = [k]; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name}`); }
+}
+type HD = { d: D; s: string };
+function mkE(k: string): E { return { a: new Res(k + ".a"), b: new Res(k + ".b") }; }
+function mkH(k: string): H { return { e: mkE(k), h: new Res(k + ".h") }; }
+function mkD(k: string): D { return new D(k); }
+function mkHD(k: string): HD { return { d: new D(k), s: k }; }
+function id<T>(x: T): T { return x; }
+function nameOf(k: { a: Res } | undefined): string { return k === undefined ? "none" : k.a.name; }
+function main() {
+  {
+    const k: { b: Res } | undefined = mkE("member");
+    console.log(`kept ${k!.b.name}`);
+  }
+  {
+    const v = mkE("place");
+    const k: { b: Res } | undefined = v;
+    console.log(`kept ${k!.b.name}`);
+  }
+  {
+    const k: { b: Res } | undefined = new C("class");
+    console.log(`kept ${k!.b.name}`);
+  }
+  {
+    const k: { e: { a: Res } | undefined } = mkH("field");
+    console.log(`kept ${k.e!.a.name}`);
+  }
+  {
+    const x = (mkE("as") as { a: Res } | undefined)!.a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = id<{ a: Res } | undefined>(mkE("arg"))!.a;
+    console.log(`got ${x.name}`);
+  }
+  console.log(`named ${nameOf(mkE("call"))}`);
+  console.log(`read ${(mkD("read") as { names: string[] }).names[0]!}`);
+  {
+    const x = (mkD("copied") as { names: string[] }).names;
+    console.log(`copied ${x.length}`);
+  }
+  console.log(`read ${(mkHD("inner") as { d: { names: string[] } }).d.names.length}`);
+  console.log("end");
+}
+// case: dispose_converted_keeping_copies_of_a_disposable_field
+// error: can't become a '{ d: { names: string[] }; h: Res }', which would take a 'D' apart: 'D' has a '[Symbol.dispose]' method
+// A value that is taken apart can't keep copies of an instance with a disposer's fields in place of it.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  names: string[];
+  constructor(k: string) { this.a = new Res(k + ".a"); this.names = [k]; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name}`); }
+}
+type H = { d: D; h: Res };
+function mkH(k: string): H { return { d: new D(k), h: new Res(k + ".h") }; }
+function main() {
+  const k: { d: { names: string[] }; h: Res } = mkH("n");
+  console.log(k.d.names.length, k.h.name);
+}
+// case: dispose_converted_keeping_copies_of_a_disposable_field_through_as
+// error: can't become a '{ d: { names: string[] }; h: Res }', which would take a 'D' apart: 'D' has a '[Symbol.dispose]' method
+// Nor through an 'as' a field is then moved out of.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  names: string[];
+  constructor(k: string) { this.a = new Res(k + ".a"); this.names = [k]; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name}`); }
+}
+type H = { d: D; h: Res };
+function mkH(k: string): H { return { d: new D(k), h: new Res(k + ".h") }; }
+function main() {
+  const x = (mkH("n") as { d: { names: string[] }; h: Res }).h;
+  console.log(x.name);
+}
