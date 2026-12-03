@@ -696,6 +696,17 @@ export function familyHeld(where: string): string {
   return `${where} can't hold a generic function type: that would box it in a Dyn, whose table holds one function, and a generic function is a family made one per call; give it one type, as '(x: i64) => i64', or take it as a parameter`;
 }
 
+// The number a kept key holds from the mark at `at`, and where the mark closing it is.
+function numberAt(key: string, at: usize): [usize, usize] {
+  let n: usize = 0;
+  let end = at + 1;
+  for (let c = key.charCodeAt(end); c >= 48 && c <= 57; c = key.charCodeAt(end)) {
+    n = n * 10 + ((c - 48) as usize);
+    end += 1;
+  }
+  return [n, end];
+}
+
 // One program's types: the tables its types are interned in, so `===` is identity within it, and
 // the operations over them. Each compilation makes its own, so no type of one meets another's.
 // The first type id a record has; 1 to 20 are the primitives'.
@@ -1363,10 +1374,10 @@ export class Typing {
 
   private brands = new Map<string, BrandType>();
   brandType(this: Mut<this>, base: Type, tag: Type, how: BrandHow = {}): BrandType {
-    const key = `brand ${this.keyOf(base)} ${this.keyOf(tag)} ${how.loose !== undefined ? "?" : ""}${how.field ?? ""} ${how.unit !== undefined ? JSON.stringify(how.unit) : ""}`;
+    const key = `brand ${this.part(base)} ${this.part(tag)} ${how.loose !== undefined ? "?" : ""}${how.field !== undefined ? this.quoted(how.field) : ""} ${how.unit !== undefined ? JSON.stringify(how.unit) : ""}`;
     let t = this.brands.get(key);
     if (t === undefined) {
-      t = this.made<BrandType>({ kind: "brand", base, tag, ...how, fields: [] }, key);
+      t = this.made<BrandType>({ kind: "brand", base, tag, ...how, fields: [] }, key, true);
       this.brands.set(key, t);
     }
     return t;
@@ -1428,10 +1439,10 @@ export class Typing {
   private interiors = new Map<string, InteriorType>();
 
   interiorType(this: Mut<this>, which: InteriorRecord["which"], of: Type): InteriorType {
-    const key = `${which} ${this.keyOf(of)}`;
+    const key = `${which} ${this.part(of)}`;
     let t = this.interiors.get(key);
     if (t === undefined) {
-      t = this.made<InteriorType>({ kind: "interior", which, of, fields: [] }, key);
+      t = this.made<InteriorType>({ kind: "interior", which, of, fields: [] }, key, true);
       this.interiors.set(key, t);
     }
     return t;
@@ -1440,10 +1451,10 @@ export class Typing {
   private shareds = new Map<string, SharedType>();
 
   sharedType(this: Mut<this>, of: Type, which: SharedRecord["which"] = "shared"): SharedType {
-    const key = `${which} ${this.keyOf(of)}`;
+    const key = `${which} ${this.part(of)}`;
     let t = this.shareds.get(key);
     if (t === undefined) {
-      t = this.made<SharedType>({ kind: "shared", which, of, fields: [] }, key);
+      t = this.made<SharedType>({ kind: "shared", which, of, fields: [] }, key, true);
       this.shareds.set(key, t);
     }
     return t;
@@ -1454,8 +1465,8 @@ export class Typing {
   dynType(this: Mut<this>, of: InterfaceType): DynType {
     let t = this.dyns.get(of);
     if (t === undefined) {
-      const key = `dyn ${this.keyOf(of)}`;
-      t = this.made<DynType>({ kind: "dyn", of, fields: [] }, key);
+      const key = `dyn ${this.part(of)}`;
+      t = this.made<DynType>({ kind: "dyn", of, fields: [] }, key, true);
       this.dyns.set(of, t);
     }
     return t;
@@ -1622,7 +1633,7 @@ export class Typing {
     const throws = f.throws !== undefined ? this.lower(f.throws) : undefined;
     // Keyed by types alone, as parameter names don't make another function type, so
     // `Box<(n: i64) => i64>` and `Box<(m: i64) => i64>` are one class; the first spelling met is shown.
-    const key = `${params.map((t) => this.keyOf(t)).join(", ")} => ${this.keyOf(returns)}${throws !== undefined ? ` throws ${this.keyOf(throws)}` : ""}`;
+    const key = `${params.map((t) => this.part(t)).join(", ")} => ${this.part(returns)}${throws !== undefined ? ` throws ${this.part(throws)}` : ""}`;
     let i = this.callables.get(key);
     if (i === undefined) {
       i = this.interfaceType(f.name);
@@ -1638,8 +1649,7 @@ export class Typing {
     let spelled = this.spellings.get(`${key} ${f.name}`);
     if (spelled === undefined) {
       const dyn = this.dynType(i);
-      const dynKey = this.keys.get(dyn)!;
-      spelled = this.made<DynType>({ kind: "dyn", of: i, fields: [], shown: f.name }, dynKey);
+      spelled = this.made<DynType>({ kind: "dyn", of: i, fields: [], shown: f.name }, this.keyText(dyn), true);
       this.spellings.set(`${key} ${f.name}`, spelled);
     }
     return spelled;
@@ -1784,10 +1794,10 @@ export class Typing {
   }
 
   blockType(this: Mut<this>, which: BlockRecord["which"], of: Type = "void"): BlockType {
-    const key = `${which} ${this.keyOf(of)}`;
+    const key = `${which} ${this.part(of)}`;
     let t = this.blocks.get(key);
     if (t === undefined) {
-      t = this.made<BlockType>({ kind: "block", which, of, fields: [] }, key);
+      t = this.made<BlockType>({ kind: "block", which, of, fields: [] }, key, true);
       this.blocks.set(key, t);
     }
     return t;
@@ -1827,7 +1837,7 @@ export class Typing {
     // An async generator's `next()` throws what the generator does.
     const generator = method === "next" ? this.recOf(of) : undefined;
     const throws = given ?? (generator?.kind === "generator" ? generator.throws : undefined);
-    const key = `${method} ${this.keyOf(of)} ${throws !== undefined ? this.keyOf(throws) : ""} ${signal}`;
+    const key = `${method} ${this.part(of)} ${throws !== undefined ? this.part(throws) : ""} ${signal}`;
     let t = this.leaves.get(key);
     if (t === undefined) {
       let frame: Field[] = [{ name: "state", type: "i32" }, ...this.leafFrame(method, of)];
@@ -1838,7 +1848,7 @@ export class Typing {
       const gives: Type = method === "acquire" ? this.blockType("Permit") : method === "receive" || method === "timerNext" ? this.unionType([of, "null"]) : method === "bind" ? (of === "void" ? this.blockType("TcpListener") : of)
         : method === "connect" || method === "accept" ? (of === "void" ? this.blockType("TcpStream") : of) : method === "read" || method === "readFile" ? this.arrayType("u8") : method === "jsAwait" ? of
         : method === "next" ? this.nextResult(this.rec(of as GeneratorType).yields) : method === "receiveFrom" ? (of === "void" ? this.datagram() : this.arrayType("u8")) : "void";
-      t = this.made<FutureType>({ kind: "future", name: method, gives, throws, fields: [], params: [], frame, concrete: true }, `leaf ${key}`);
+      t = this.made<FutureType>({ kind: "future", name: method, gives, throws, fields: [], params: [], frame, concrete: true }, `leaf ${key}`, true);
       this.leaves.set(key, t);
       this.leafOf.set(t, { method, of, signal });
     }
@@ -1848,10 +1858,10 @@ export class Typing {
   private handles = new Map<string, HandleType>();
 
   handleType(this: Mut<this>, gives: Type, throws: Type | undefined): HandleType {
-    const key = `handle ${this.keyOf(gives)} ${throws !== undefined ? this.keyOf(throws) : ""}`;
+    const key = `handle ${this.part(gives)} ${throws !== undefined ? this.part(throws) : ""}`;
     let t = this.handles.get(key);
     if (t === undefined) {
-      t = this.made<HandleType>({ kind: "handle", gives, throws, fields: [] }, key);
+      t = this.made<HandleType>({ kind: "handle", gives, throws, fields: [] }, key, true);
       this.handles.set(key, t);
     }
     return t;
@@ -1859,12 +1869,12 @@ export class Typing {
 
   // What `handle.join()` gives: the task's handle, awaited as throwing a TaskPanic too.
   joinedType(this: Mut<this>, base: HandleType, panic: Type): HandleType {
-    const key = `joined ${this.keyOf(base)} ${this.keyOf(panic)}`;
+    const key = `joined ${this.part(base)} ${this.part(panic)}`;
     let t = this.handles.get(key);
     if (t === undefined) {
       const { gives, throws } = this.rec(base);
       const allThrows = throws !== undefined ? this.unionType([throws, panic]) : panic;
-      t = this.made<HandleType>({ kind: "handle", gives, throws: allThrows, fields: [], joined: { base, panic } }, key);
+      t = this.made<HandleType>({ kind: "handle", gives, throws: allThrows, fields: [], joined: { base, panic } }, key, true);
       this.handles.set(key, t);
     }
     return t;
@@ -1906,7 +1916,7 @@ export class Typing {
       const r = this.rec(f);
       if (r.kind === "future") for (const p of r.params) params.push({ ...p });
     }
-    const key = this.declaredKey("future", `Promise.${c.kind} ${c.futures.map((f) => this.keyOf(f)).join(",")}`);
+    const key = this.declaredKey("future", `Promise.${c.kind} ${c.futures.map((f) => this.part(f)).join(",")}`, "", true);
     const t = this.made<FutureType>({ kind: "future", name: `Promise.${c.kind}`, gives, throws, fields: [], params, frame, concrete: true }, key);
     this.combinedOf.set(t, c);
     return t;
@@ -1965,7 +1975,7 @@ export class Typing {
     for (const p of r.params) params.push({ ...p });
     const scope = this.blockType("TaskScope");
     const frame: Field[] = [{ name: "state", type: "i32" }, { name: "body", type: body }, { name: "scope", type: scope }, { name: "value", type: gives === "void" ? "null" : gives }, { name: "error", type: throws ?? "null" }];
-    const key = this.declaredKey("future", `taskGroup ${this.keyOf(body)}`);
+    const key = this.declaredKey("future", `taskGroup ${this.part(body)}`, "", true);
     const t = this.made<FutureType>({ kind: "future", name: "taskGroup", gives, throws, fields: [], params, frame, concrete }, key);
     this.groups.set(body, t);
     this.groupOf.set(t, { body, at });
@@ -1977,7 +1987,7 @@ export class Typing {
 
   // `Promise<T>`: any future giving a `T` once awaited, as TypeScript's type of an async result is.
   promiseInterface(this: Mut<this>, t: Type): InterfaceType {
-    const key = this.keyOf(t);
+    const key = this.part(t);
     let found = this.promises.get(key);
     if (found === undefined) {
       const shown = this.show(t);
@@ -1994,7 +2004,7 @@ export class Typing {
   borrowing = new TypeSet<InterfaceType>();
 
   lentPromise(this: Mut<this>, t: Type): DynType {
-    const key = this.keyOf(t);
+    const key = this.part(t);
     let found = this.lent.get(key);
     if (found === undefined) {
       const shown = this.show(t);
@@ -2033,7 +2043,8 @@ export class Typing {
 
   // One per alias instance a program's types lead back to; the checker keeps them by instance.
   recursiveType(this: Mut<this>, name: string, args: Type[]): RecursiveType {
-    const key = this.declaredKey("recursive", `${name}<${args.map((a) => this.keyOf(a)).join(",")}>`);
+    const from = `${this.written(name)}<${args.map((a) => this.part(a)).join(",")}>`;
+    const key = this.declaredKey("recursive", from, "", true);
     const t = this.made<RecursiveType>({ kind: "recursive", name, args, of: "never", fields: [] }, key);
     return t;
   }
@@ -2191,10 +2202,10 @@ export class Typing {
   private pointers = new Map<string, PointerType>();
 
   pointerType(this: Mut<this>, to: Type, mutable: boolean): PointerType {
-    const key = `${mutable ? "mutptr" : "ptr"} ${this.keyOf(to)}`;
+    const key = `${mutable ? "mutptr" : "ptr"} ${this.part(to)}`;
     let t = this.pointers.get(key);
     if (t === undefined) {
-      t = this.made<PointerType>({ kind: "pointer", to, mutable, fields: [] }, key);
+      t = this.made<PointerType>({ kind: "pointer", to, mutable, fields: [] }, key, true);
       this.pointers.set(key, t);
     }
     return t;
@@ -2220,8 +2231,17 @@ export class Typing {
     for (const t of this.unions.values()) out.push(t);
     return out;
   }
-  private keys = new TypeMap<Exclude<Type, string>, string>();
+  // A key spelled out holds the key of every type inside it, hundreds of kilobytes for a union of
+  // the tree's nodes, and nearly every type holds one. So each distinct key has a number, from 1 in
+  // the order they are made, and a key is kept with the number of each key inside it in that
+  // key's place; `keyOf` spells it out when one is asked for. Two types may share a key and so a
+  // number, as a type parameter made twice does.
   private keyIds = new Map<string, usize>();
+  private keyTexts: string[] = [];
+  // Whether each number's key holds numbers to spell out, which text taken as written never does.
+  private keyParts: boolean[] = [];
+  private keyNumbers = new TypeMap<Exclude<Type, string>, usize>();
+  private memberOrders = new Map<string, Type[]>();
   // How many types of each kind have been made from what a key's digest stands for.
   private declared = new Map<string, usize>();
 
@@ -2231,19 +2251,103 @@ export class Typing {
   // were made before it, which the order bodies are checked in decides. `first` goes before the
   // digest: a class's or an interface's name, so a union of classes is kept, and shown, in the order
   // of their names, and an enum variant's place.
-  private declaredKey(this: Mut<this>, kind: string, from: string, first = ""): string {
-    const stem = first === "" ? `${kind} ${fullDigest(from)}` : `${kind} ${first} ${fullDigest(from)}`;
+  // `parts` says `from` was built with `part` and `written`, to be spelled out for the digest.
+  private declaredKey(this: Mut<this>, kind: string, from: string, first = "", parts = false): string {
+    const digest = parts ? this.digested(from) : fullDigest(from);
+    const stem = first === "" ? `${kind} ${digest}` : `${kind} ${first} ${digest}`;
     const made = this.declared.get(stem) ?? 0;
     this.declared.set(stem, made + 1);
     return made === 0 ? stem : `${stem}.${made}`;
   }
 
+  // The digest of text built of parts once spelled out, kept by the text as built: a function type
+  // is made anew wherever its signature is written, and spelling a signature out reads the key of
+  // every type in it.
+  private digests = new Map<string, string>();
+  private digested(this: Mut<this>, from: string): string {
+    const known = this.digests.get(from);
+    if (known !== undefined) return known;
+    let out: string[] = [];
+    this.spellParts(from, out);
+    const digest = fullDigest(out.join(""));
+    this.digests.set(from, digest);
+    return digest;
+  }
+
   // A new type: its record kept in the arena, and interned under `key` when it has one.
-  private made<T extends Exclude<Type, string>>(this: Mut<this>, record: RecordOf<T>, key?: string): T {
+  // `parts` says the key was built with `part` and `quoted`, so it holds numbers to spell out.
+  private made<T extends Exclude<Type, string>>(this: Mut<this>, record: RecordOf<T>, key?: string, parts = false): T {
     const t = (this.arena.length + FIRST_ID) as T;
     this.arena.push(record);
-    if (key !== undefined) this.keys.set(t, key);
+    if (key !== undefined) {
+      const n = this.numbered(key, parts);
+      this.keyNumbers.set(t, n);
+    }
     return t;
+  }
+
+  // The number of a key, or of text a key holds in place of itself; 0 is the empty key, which a
+  // type made with none has. Text taken as written that holds a mark is numbered apart from a key
+  // built of parts that reads the same.
+  private numbered(this: Mut<this>, key: string, parts: boolean): usize {
+    if (key === "") return 0;
+    const named = !parts && key.includes("\u0001") ? `\u0000${key}` : key;
+    const known = this.keyIds.get(named);
+    if (known !== undefined) return known;
+    this.keyTexts.push(key);
+    this.keyParts.push(parts);
+    this.keyIds.set(named, this.keyTexts.length);
+    return this.keyTexts.length;
+  }
+
+  // What a key holds in place of the key of `t`: its number between two marks no key part has,
+  // since a field's name is quoted with its control characters escaped and the rest are words and
+  // numbers. A primitive is its name.
+  private part(t: Type): string {
+    return typeof t === "string" ? t : `\u0001${this.keyNumbers.get(t) ?? 0}\u0002`;
+  }
+
+  // What a key holds in place of text that may hold anything, which is spelled out as it is.
+  private quoted(this: Mut<this>, text: string): string {
+    return `\u0001${this.numbered(text, false)}\u0003`;
+  }
+
+  // A name as text built of parts holds it: itself, or quoted when it holds a mark.
+  private written(this: Mut<this>, text: string): string {
+    return text.includes("\u0001") ? this.quoted(text) : text;
+  }
+
+  // A type's key as it is kept.
+  private keyText(t: Exclude<Type, string>): string {
+    const n = this.keyNumbers.get(t) ?? 0;
+    return n === 0 ? "" : this.keyTexts[n - 1]!;
+  }
+
+  // Adds the key numbered `n` to `out` spelled out, each number in it replaced by its own key
+  // spelled out, in braces where it stands for a type.
+  private spell(n: usize, out: Mut<string[]>): void {
+    if (n === 0) return;
+    if (this.keyParts[n - 1]!) this.spellParts(this.keyTexts[n - 1]!, out);
+    else out.push(this.keyTexts[n - 1]!);
+  }
+
+  // Adds text built with `part` and `quoted` to `out`, each number in it spelled out.
+  private spellParts(key: string, out: Mut<string[]>): void {
+    let from: i64 = 0;
+    while (true) {
+      const at = key.indexOf("\u0001", from);
+      if (at < 0) {
+        if (from < (key.length as i64)) out.push(key.slice(from));
+        return;
+      }
+      if (at > from) out.push(key.slice(from, at));
+      const [inner, end] = numberAt(key, at as usize);
+      const type = key.charCodeAt(end) === 2;
+      if (type) out.push("{");
+      this.spell(inner, out);
+      if (type) out.push("}");
+      from = (end + 1) as i64;
+    }
   }
 
   // The record of the type with id `id`, if this program has one.
@@ -2253,7 +2357,8 @@ export class Typing {
 
   // A class's key is unique to its declaration, since two programs may reuse a class name.
   classType(this: Mut<this>, name: string, generic?: ClassRecord["generic"]): ClassType {
-    const key = this.declaredKey("class", generic === undefined ? name : `${name} ${generic.name}<${generic.args.map((a) => this.keyOf(a)).join(",")}>`, generic === undefined ? name : generic.name);
+    const from = generic === undefined ? name : `${this.written(name)} ${this.written(generic.name)}<${generic.args.map((a) => this.part(a)).join(",")}>`;
+    const key = this.declaredKey("class", from, generic === undefined ? name : generic.name, generic !== undefined);
     const t = this.made<ClassType>({ kind: "class", name, fields: [], generic }, key);
     return t;
   }
@@ -2294,7 +2399,7 @@ export class Typing {
   // `Generator<T>`: anything whose `next()` gives `T`s, as TypeScript's type of a generator is.
   // `Generator<T, void, N>` is one whose `next(x)` takes `N`s too.
   generatorInterface(this: Mut<this>, t: Type, sends?: Type): InterfaceType {
-    const key = sends === undefined ? this.keyOf(t) : `${this.keyOf(t)} sends ${this.keyOf(sends)}`;
+    const key = sends === undefined ? this.part(t) : `${this.part(t)} sends ${this.part(sends)}`;
     let found = this.generators.get(key);
     if (found === undefined) {
       const shown = sends === undefined ? `Generator<${this.show(t)}>` : `Generator<${this.show(t)}, void, ${this.show(sends)}>`;
@@ -2338,7 +2443,7 @@ export class Typing {
 
   // `AsyncGenerator<T>`: anything whose awaited `next()` gives `T`s.
   asyncGeneratorInterface(this: Mut<this>, t: Type): InterfaceType {
-    const key = `async ${this.keyOf(t)}`;
+    const key = `async ${this.part(t)}`;
     let found = this.generators.get(key);
     if (found === undefined) {
       const shown = this.show(t);
@@ -2388,7 +2493,7 @@ export class Typing {
   // `Iterable<T>`: anything `for...of` reads `T`s from. Its one method is a class's way to be one;
   // an array, a Map, a Set, a string and a generator are ones too.
   iterableInterface(this: Mut<this>, t: Type): InterfaceType {
-    const key = `iterable ${this.keyOf(t)}`;
+    const key = `iterable ${this.part(t)}`;
     let found = this.generators.get(key);
     if (found === undefined) {
       const shown = this.show(t);
@@ -2432,7 +2537,8 @@ export class Typing {
 
   functionType(this: Mut<this>, names: string[], params: Type[], returns: Type, throws?: Type): FunctionType {
     const name = this.signatureName(names, params, returns, throws);
-    const key = this.declaredKey("function", `${name} ${this.signatureKey(params, returns, throws)}`);
+    const from = `${this.written(name)} ${this.signatureKey(params, returns, throws)}`;
+    const key = this.declaredKey("function", from, "", true);
     const rec: FunctionRecord = throws !== undefined ? { kind: "function", name, names, params, returns, throws, fields: [] } : { kind: "function", name, names, params, returns, fields: [] };
     const t = this.made<FunctionType>(rec, key);
     return t;
@@ -2440,7 +2546,7 @@ export class Typing {
 
   // What a signature's types are, as keys: its name shows them, and types may show alike.
   private signatureKey(params: Ref<Type[]>, returns: Type, throws: Type | undefined): string {
-    return `${params.map((p) => this.keyOf(p)).join(",")} => ${this.keyOf(returns)}${throws !== undefined ? ` throws ${this.keyOf(throws)}` : ""}`;
+    return `${params.map((p) => this.part(p)).join(",")} => ${this.part(returns)}${throws !== undefined ? ` throws ${this.part(throws)}` : ""}`;
   }
 
   private signatureName(this: Mut<this>, names: Ref<string[]>, params: Ref<Type[]>, returns: Type, throws: Type | undefined) {
@@ -2449,8 +2555,10 @@ export class Typing {
 
   closureType(this: Mut<this>, names: string[], params: Type[], returns: Type, fields: Field[], once: string | undefined, concrete: boolean, throws?: Type): ClosureType {
     const name = this.signatureName(names, params, returns, throws);
-    const captured = fields.map((f) => `${f.name}:${this.keyOf(f.type)}`).join(",");
-    const key = this.declaredKey("closure", `${name} ${this.signatureKey(params, returns, throws)} {${captured}} ${once ?? ""} ${concrete}`);
+    let captured: string[] = [];
+    for (const f of fields) captured.push(`${this.written(f.name)}:${this.part(f.type)}`);
+    const from = `${this.written(name)} ${this.signatureKey(params, returns, throws)} {${captured.join(",")}} ${this.written(once ?? "")} ${concrete}`;
+    const key = this.declaredKey("closure", from, "", true);
     const rec: ClosureRecord = throws !== undefined ? { kind: "closure", name, params, returns, throws, fields, once, concrete } : { kind: "closure", name, params, returns, fields, once, concrete };
     const t = this.made<ClosureType>(rec, key);
     return t;
@@ -2512,15 +2620,19 @@ export class Typing {
     // Members of one value shape, like `{ a?: T }` and `{ a: T | null }`, are one member, spelled
     // as whichever sorts first.
     let seen = new Set<string>();
-    const sorted = [...new TypeSet<Type>(flat.slice())]
-      .filter((t) => {
-        if (typeof t === "string") return true;
-        const kind = this.kindOf(t);
-        return (kind !== "literal" || !flat.includes(this.baseOf(t as LiteralType)!)) && (kind !== "pattern" || !flat.includes("string"));
-      })
-      .map((t): [string, Type] => [this.keyOf(t), t])
-      .toSorted((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
-      .map((p) => p[1]);
+    const picked = [...new TypeSet<Type>(flat.slice())].filter((t) => {
+      if (typeof t === "string") return true;
+      const kind = this.kindOf(t);
+      return (kind !== "literal" || !flat.includes(this.baseOf(t as LiteralType)!)) && (kind !== "pattern" || !flat.includes("string"));
+    });
+    // The order three or more members come to is kept by their ids as asked for: a narrowed
+    // union of the tree's nodes is asked for again at every test of a node's kind.
+    const asked = picked.length < 3 ? "" : picked.map((t) => `${idOf(t)}`).join(" ");
+    let sorted = picked.length < 3 ? undefined : this.memberOrders.get(asked);
+    if (sorted === undefined) {
+      sorted = picked.toSorted((a, b) => this.keyOrder(a, b));
+      if (picked.length >= 3) this.memberOrders.set(asked, [...sorted]);
+    }
     let members: Type[] = [];
     for (const t of sorted) {
       const shape = this.shapeKey(t);
@@ -2530,10 +2642,10 @@ export class Typing {
     }
     if (members.length === 0) return "never";
     if (members.length === 1) return members[0]!;
-    const key = `union ${members.map((t) => this.keyOf(t)).join("|")}`;
+    const key = `union ${members.map((t) => this.part(t)).join("|")}`;
     let t = this.unions.get(key);
     if (t === undefined) {
-      t = this.made<UnionType>({ kind: "union", members, fields: [], name }, key);
+      t = this.made<UnionType>({ kind: "union", members, fields: [], name }, key, true);
       this.unions.set(key, t);
     }
     return t;
@@ -2613,17 +2725,18 @@ export class Typing {
   private intoUnknown = new TypeSet<Type>();
 
   typeParameter(this: Mut<this>, name: string, bound: Bound | undefined, within?: Type): ParamType {
-    const key = this.declaredKey("param", `${name} ${bound !== undefined ? this.keyOf(bound) : ""} ${within !== undefined ? this.keyOf(within) : ""}`);
+    const from = `${this.written(name)} ${bound !== undefined ? this.part(bound) : ""} ${within !== undefined ? this.part(within) : ""}`;
+    const key = this.declaredKey("param", from, "", true);
     const rec: ParamRecord = within === undefined ? { kind: "param", name, bound, fields: [] } : { kind: "param", name, bound, fields: [], concrete: within, within: true };
     const t = this.made<ParamType>(rec, key);
     return t;
   }
 
   refType(this: Mut<this>, to: Type, mutable: boolean, life?: string): RefType {
-    const key = `${mutable ? "mut" : "ref"} ${this.keyOf(to)}${life !== undefined ? ` ${life}` : ""}`;
+    const key = `${mutable ? "mut" : "ref"} ${this.part(to)}${life !== undefined ? ` ${life}` : ""}`;
     let t = this.refs.get(key);
     if (t === undefined) {
-      t = this.made<RefType>({ kind: "ref", to, mutable, fields: [], life }, key);
+      t = this.made<RefType>({ kind: "ref", to, mutable, fields: [], life }, key, true);
       this.refs.set(key, t);
     }
     return t;
@@ -2632,10 +2745,10 @@ export class Typing {
   private refs = new Map<string, RefType>();
 
   fixedType(this: Mut<this>, element: Type, size: usize, simd = false): FixedType {
-    const key = `${simd ? "simd" : "fixed"} ${size} ${this.keyOf(element)}`;
+    const key = `${simd ? "simd" : "fixed"} ${size} ${this.part(element)}`;
     let t = this.fixeds.get(key);
     if (t === undefined) {
-      t = this.made<FixedType>(simd ? { kind: "fixed", element, size, fields: [], simd: true } : { kind: "fixed", element, size, fields: [] }, key);
+      t = this.made<FixedType>(simd ? { kind: "fixed", element, size, fields: [], simd: true } : { kind: "fixed", element, size, fields: [] }, key, true);
       this.fixeds.set(key, t);
     }
     return t;
@@ -2656,11 +2769,11 @@ export class Typing {
       const known = this.plainArrays.get(element);
       if (known !== undefined) return known;
     }
-    const key = `[${this.keyOf(element)}]${typed !== undefined ? typed : ""}`;
+    const key = `[${this.part(element)}]${typed !== undefined ? typed : ""}`;
     let t = this.arrays.get(key);
     if (t === undefined) {
       const rec: ArrayRecord = typed !== undefined ? { kind: "array", element, fields: [], typed } : { kind: "array", element, fields: [] };
-      t = this.made<ArrayType>(rec, key);
+      t = this.made<ArrayType>(rec, key, true);
       this.arrays.set(key, t);
     }
     if (typed === undefined) this.plainArrays.set(element, t);
@@ -2695,7 +2808,7 @@ export class Typing {
       for (const map of [...this.maps.values()]) {
         let m = this.rec(map);
         if (m.value !== back) continue;
-        const mapKey = `${m.set ? "Set" : m.dict === true ? "Dict" : "Map"}<${this.keyOf(m.key)},${this.keyOf(of)}>`;
+        const mapKey = `${m.set ? "Set" : m.dict === true ? "Dict" : "Map"}<${this.part(m.key)},${this.part(of)}>`;
         m.value = of;
         this.setRec(map, m);
         this.maps.set(mapKey, map);
@@ -2706,23 +2819,23 @@ export class Typing {
     // type inline too, and is the one written with the type.
     if (typeof of !== "string") {
       for (const which of ["shared", "Rc", "Weak"] as const) {
-        const held = this.shareds.get(`${which} ${this.keyOf(back)}`);
+        const held = this.shareds.get(`${which} ${this.part(back)}`);
         if (held === undefined) continue;
         let hr = this.rec(held);
         hr.of = of;
         this.setRec(held, hr);
-        this.shareds.set(`${which} ${this.keyOf(of)}`, held);
+        this.shareds.set(`${which} ${this.part(of)}`, held);
         this.ties.set(of, back);
       }
     }
-    const array = this.arrays.get(`[${this.keyOf(back)}]`);
+    const array = this.arrays.get(`[${this.part(back)}]`);
     // A type that is itself an array, as `type T = T[]`, has no other part to hold, so its
     // elements stay blocks.
     if (array === undefined || typeof of === "string" || r?.kind === "array") return;
     let ar = this.rec(array);
     ar.element = of;
     this.setRec(array, ar);
-    this.arrays.set(`[${this.keyOf(of)}]`, array);
+    this.arrays.set(`[${this.part(of)}]`, array);
     this.ties.set(of, back);
     // Its members stay as they are too, so one narrowed to is still a member of it.
     if (r?.kind === "union") for (const m of r.members) if (typeof m !== "string" && this.kindOf(m) === "object") this.members.set(m, back);
@@ -2739,11 +2852,11 @@ export class Typing {
   }
 
   mapType(this: Mut<this>, key: Type, value: Type, set = false, dict?: true): MapType {
-    const id = `${set ? "Set" : dict === true ? "Dict" : "Map"}<${this.keyOf(key)},${this.keyOf(value)}>`;
+    const id = `${set ? "Set" : dict === true ? "Dict" : "Map"}<${this.part(key)},${this.part(value)}>`;
     let t = this.maps.get(id);
     if (t === undefined) {
       const rec: MapRecord = dict !== undefined ? { kind: "map", key, value, set, dict, fields: [] } : { kind: "map", key, value, set, fields: [] };
-      t = this.made<MapType>(rec, id);
+      t = this.made<MapType>(rec, id, true);
       this.maps.set(id, t);
     }
     return t;
@@ -2754,19 +2867,19 @@ export class Typing {
   // The variant `member` of an enum declaration (by its unique id) with these type arguments,
   // `position` its place among the enum's members.
   variantType(this: Mut<this>, enumName: string, id: usize, member: string, args: Type[], payload: Type[], position: usize): VariantType {
-    const key = `variant ${id} ${member} <${args.map((t) => this.keyOf(t)).join(",")}>`;
+    const key = `variant ${id} ${member} <${args.map((t) => this.part(t)).join(",")}>`;
     let t = this.variants.get(key);
     if (t === undefined) {
       const shown = args.length > 0 ? `${enumName}<${args.map((t) => this.show(t)).join(", ")}>` : enumName;
-      t = this.made<VariantType>({ kind: "variant", name: `${shown}.${member}`, member, enum: enumName, fields: payload.map((type, i): Field => ({ name: String(i), type })), args });
-      this.variants.set(key, t);
-      this.variantIds.set(t, id);
       // A short key of its own, so an enum nested in itself doesn't double its key each level. It
       // starts with the member's place, its digit count first, so an enum's union keeps its members
       // in the order they are written.
       const place = `${position}`;
-      const short = this.declaredKey("variant", key, `${id} ${place.length}${place}`);
-      this.keys.set(t, short);
+      const from = `variant ${id} ${this.written(member)} <${args.map((t) => this.part(t)).join(",")}>`;
+      const short = this.declaredKey("variant", from, `${id} ${place.length}${place}`, true);
+      t = this.made<VariantType>({ kind: "variant", name: `${shown}.${member}`, member, enum: enumName, fields: payload.map((type, i): Field => ({ name: String(i), type })), args }, short);
+      this.variants.set(key, t);
+      this.variantIds.set(t, id);
     }
     return t;
   }
@@ -2827,10 +2940,13 @@ export class Typing {
   // A type parameter as an instance sees it: standing for `concrete`, which has no type
   // parameter in it.
   wrapped(this: Mut<this>, name: string, bound: Bound | undefined, concrete: Type): ParamType {
-    const key = `param ${name} ${bound !== undefined ? this.keyOf(bound) : ""} as ${this.keyOf(concrete)}`;
+    // The name is often a shown type as long as a key, the same text for every instance: the key
+    // holds its number, and every record the one copy kept under that number.
+    const shown = this.numbered(name, false);
+    const key = `param \u0001${shown}\u0003 ${bound !== undefined ? this.part(bound) : ""} as ${this.part(concrete)}`;
     let t = this.wrappers.get(key);
     if (t === undefined) {
-      t = this.made<ParamType>({ kind: "param", name, bound, fields: [], concrete }, key);
+      t = this.made<ParamType>({ kind: "param", name: shown === 0 ? "" : this.keyTexts[shown - 1]!, bound, fields: [], concrete }, key, true);
       this.wrappers.set(key, t);
     }
     return t;
@@ -3296,7 +3412,7 @@ export class Typing {
   private instanceVariant(this: Mut<this>, v: VariantType, args: Type[]): VariantType {
     const id = this.variantIds.get(v);
     if (id !== undefined) {
-      const key = `variant ${id} ${this.rec(v).member} <${args.map((a) => this.keyOf(a)).join(",")}>`;
+      const key = `variant ${id} ${this.rec(v).member} <${args.map((a) => this.part(a)).join(",")}>`;
       const found = this.variants.get(key);
       if (found !== undefined) return found;
     }
@@ -3312,36 +3428,111 @@ export class Typing {
     return t;
   }
 
-  // A string that is the same exactly when two types are, for keying instances.
-  keyOf(t: Type): string {
-    return typeof t === "string" ? t : `{${this.keys.get(t) ?? ""}}`;
+  // Which of two types' keys sorts first once spelled out, -1 or 1, and 0 for two of one key: the
+  // order a union keeps its members in. A primitive's key is its name and any other's starts with
+  // a brace, which sorts after every name.
+  private keyOrder(a: Type, b: Type): i64 {
+    if (typeof a === "string") {
+      if (typeof b !== "string") return -1;
+      const named: string = a;
+      const other: string = b;
+      return named < other ? -1 : named > other ? 1 : 0;
+    }
+    if (typeof b === "string") return 1;
+    const x = this.keyNumbers.get(a) ?? 0;
+    const y = this.keyNumbers.get(b) ?? 0;
+    if (x === y) return 0;
+    const read = this.keptOrder(x, y, true);
+    if (read !== 0) return read;
+    const spelledA = this.keyOf(a);
+    const spelledB = this.keyOf(b);
+    return spelledA < spelledB ? -1 : spelledA > spelledB ? 1 : 0;
   }
 
-  // A short string that is the same exactly when `keyOf` is: a number for each distinct key, in
-  // the order they are first asked for. A key spells a type's whole structure out, tens of
-  // kilobytes for a union of objects, so a key made of several types' keys, held once for every
-  // instance found by it, is made of these. Two types may share a key and not an id, as a type
-  // parameter made twice does, so it numbers keys and not types. Never part of what is emitted.
-  keyId(this: Mut<this>, t: Type): string {
+  // Which of the keys numbered `a` and `b` sorts first once spelled out, read from the keys as
+  // they are kept, or 0 where only spelling them out tells. Both are read while they hold the same
+  // text and the same numbers, which spell alike, to the first place they differ: two characters
+  // settle it, two numbers are settled by their own keys, and a type's number spells a brace
+  // first. `closed` says a brace follows each, which settles a key ending where the other goes on.
+  private keptOrder(a: usize, b: usize, closed: boolean): i64 {
+    if (a === 0 || b === 0) return 0;
+    const x = this.keyTexts[a - 1]!;
+    const y = this.keyTexts[b - 1]!;
+    const xParts = this.keyParts[a - 1]!;
+    const yParts = this.keyParts[b - 1]!;
+    const xLength = x.length;
+    const yLength = y.length;
+    let i: usize = 0;
+    let j: usize = 0;
+    while (i < xLength && j < yLength) {
+      const c = x.charCodeAt(i);
+      const d = y.charCodeAt(j);
+      const cNumber = xParts && c === 1;
+      const dNumber = yParts && d === 1;
+      if (!cNumber && !dNumber) {
+        if (c !== d) return c < d ? -1 : 1;
+        i += 1;
+        j += 1;
+        continue;
+      }
+      if (cNumber && dNumber) {
+        const [n, nEnd] = numberAt(x, i);
+        const [m, mEnd] = numberAt(y, j);
+        const type = x.charCodeAt(nEnd) === 2;
+        if (type !== (y.charCodeAt(mEnd) === 2)) return 0;
+        if (n !== m) return this.keptOrder(n, m, type);
+        i = nEnd + 1;
+        j = mEnd + 1;
+        continue;
+      }
+      // A type's number against a character: the number spells a brace first.
+      const end = cNumber ? numberAt(x, i)[1] : numberAt(y, j)[1];
+      if ((cNumber ? x : y).charCodeAt(end) !== 2) return 0;
+      const other = cNumber ? d : c;
+      if (other === 123) return 0;
+      return (123 < other) === cNumber ? -1 : 1;
+    }
+    const xEnded = i === xLength;
+    if (!closed || xEnded === (j === yLength)) return 0;
+    // The brace closing the key that ended against what the other goes on with.
+    const longer = xEnded ? y : x;
+    const at = xEnded ? j : i;
+    let next = longer.charCodeAt(at);
+    if ((xEnded ? yParts : xParts) && next === 1) {
+      if (longer.charCodeAt(numberAt(longer, at)[1]) !== 2) return 0;
+      next = 123;
+    }
+    if (next === 125) return 0;
+    return (125 < next) === xEnded ? -1 : 1;
+  }
+
+  // A string that is the same exactly when two types are, spelled out afresh each time it is
+  // asked for, tens of kilobytes for a union of objects: `keyId` is the one to key a table by, and
+  // this the one for text that is emitted.
+  keyOf(t: Type): string {
     if (typeof t === "string") return t;
-    const key = this.keys.get(t) ?? "";
-    const known = this.keyIds.get(key);
-    if (known !== undefined) return `#${known}`;
-    const made = this.keyIds.size + 1;
-    this.keyIds.set(key, made);
-    return `#${made}`;
+    let out: string[] = ["{"];
+    this.spell(this.keyNumbers.get(t) ?? 0, out);
+    out.push("}");
+    return out.join("");
+  }
+
+  // A short string that is the same exactly when `keyOf` is: the number of the type's key. It
+  // follows the order types are made in, so it is never part of what is emitted.
+  keyId(t: Type): string {
+    return typeof t === "string" ? t : `#${this.keyNumbers.get(t) ?? 0}`;
   }
 
   // `[A, B]`: laid out as an object of fields `0` and `1`, but a type of its own.
   // A readonly one, `readonly [A, B]`, has every position a readonly field.
   tupleType(this: Mut<this>, elements: Type[], required: usize = elements.length, rest?: Type, readonly = false): ObjectType {
-    const key = `${readonly ? "readonly " : ""}tuple ${elements.map((t) => this.keyOf(t)).join(",")}${required < elements.length ? `?${required}` : ""}${rest === undefined ? "" : `...${this.keyOf(rest)}`}`;
+    const key = `${readonly ? "readonly " : ""}tuple ${elements.map((t) => this.part(t)).join(",")}${required < elements.length ? `?${required}` : ""}${rest === undefined ? "" : `...${this.part(rest)}`}`;
     let t = this.interned.get(key);
     if (t === undefined) {
       let fields: Field[] = elements.map((type, i): Field => (readonly ? { name: String(i), type, readonly: true } : { name: String(i), type }));
       if (rest !== undefined) fields.push(readonly ? { name: "...", type: this.arrayType(rest), readonly: true } : { name: "...", type: this.arrayType(rest) });
       const shape = this.objectType(fields);
-      t = this.made<ObjectType>({ kind: "object", fields: this.rec(shape).fields.map((f) => ({ ...f })), tuple: true, shape }, key);
+      t = this.made<ObjectType>({ kind: "object", fields: this.rec(shape).fields.map((f) => ({ ...f })), tuple: true, shape }, key, true);
       if (required < elements.length || rest !== undefined) {
         let tr = this.rec(t);
         if (required < elements.length) tr.required = required;
@@ -3385,7 +3576,7 @@ export class Typing {
   // may not take part being `string | null`, then where the match starts, the string matched, and,
   // when the pattern names groups, an object of them.
   matchType(this: Mut<this>, t: RegexType): ObjectType {
-    const key = `match ${this.keys.get(t) ?? ""}`;
+    const key = `match ${this.keyText(t)}`;
     let found = this.interned.get(key);
     if (found === undefined) {
       const maybe = this.unionType(["string", "null"]);
@@ -3414,11 +3605,11 @@ export class Typing {
   objectType(this: Mut<this>, fields: Field[]): ObjectType {
     const sorted = fields.toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     // A nested key is braced, so `{ a: { x }; y }` and `{ a: { x; y } }` get different keys.
-    const key = sorted.map((f) => `${f.readonly === true ? "readonly " : ""}${JSON.stringify(f.name)}${f.optional !== undefined ? `?${f.optional}` : ""}:${this.keyOf(f.type)}`).join(",");
+    const key = sorted.map((f) => `${f.readonly === true ? "readonly " : ""}${JSON.stringify(f.name)}${f.optional !== undefined ? `?${f.optional}` : ""}:${this.part(f.type)}`).join(",");
     let t = this.interned.get(key);
     if (t === undefined) {
       // Its fields are its own, so no other type holds one of them.
-      t = this.made<ObjectType>({ kind: "object", fields: sorted.map((f) => ({ ...f })) }, key);
+      t = this.made<ObjectType>({ kind: "object", fields: sorted.map((f) => ({ ...f })) }, key, true);
       this.interned.set(key, t);
     }
     return t;
@@ -3426,14 +3617,21 @@ export class Typing {
 
   // A key that is the same exactly when two types' values have one shape: like `keyOf`, but
   // blind to which fields are marked optional, so `{ a?: T }` and `{ a: T | null }` share one.
+  // It is kept short as keys are, a key's number standing where the key would be spelled, so it
+  // is for comparing and for keying tables, and never shown. An object's shape reads as the key
+  // of an object with those fields and none optional, so it is that key's number: a type holding
+  // itself, whose shape is its key, has the shape of an object written like it.
   shapeKey(this: Mut<this>, t: Type): string {
     if (typeof t === "string") return t;
-    if (this.ties.has(t)) return this.keyOf(t);
+    if (this.ties.has(t)) return this.part(t);
     let found = this.shapeKeys.get(t);
     if (found === undefined) {
       const r = this.rec(t);
       if (r.kind === "object" && r.tuple === true) found = `${this.readonlyTuple(t as ObjectType) ? "readonly " : ""}[${this.elementsOf(t as ObjectType).map((t) => this.shapeKey(t)).join(",")}${r.required === undefined ? "" : `?${r.required}`}${r.rest === undefined ? "" : `...${this.shapeKey(r.rest)}`}]`;
-      else if (r.kind === "object") found = `{${r.fields.map((f) => `${f.readonly === true ? "readonly " : ""}${JSON.stringify(f.name)}:${this.shapeKey(f.type)}`).join(",")}}`;
+      else if (r.kind === "object") {
+        const fields = r.fields.map((f) => `${f.readonly === true ? "readonly " : ""}${JSON.stringify(f.name)}:${this.shapeKey(f.type)}`).join(",");
+        found = `\u0001${this.numbered(fields, true)}\u0002`;
+      }
       else if (r.kind === "array") found = `${this.shapeKey(r.element)}[]`;
       else if (r.kind === "fixed") found = r.simd === true ? simdName(r.element, r.size) : `FixedArray<${this.shapeKey(r.element)},${r.size}>`;
       else if (r.kind === "map") found = r.set ? `Set<${this.shapeKey(r.key)}>` : `${r.dict === true ? "Dict" : "Map"}<${this.shapeKey(r.key)},${this.shapeKey(r.value)}>`;
@@ -3442,7 +3640,7 @@ export class Typing {
       // A type parameter standing for a concrete type has that type's shape.
       else if (r.kind === "param" && r.concrete !== undefined) return this.shapeKey(r.concrete);
       else if (r.kind === "class" && r.generic !== undefined) found = `${r.generic.name}<${r.generic.args.map((t) => this.shapeKey(t)).join(",")}>`;
-      else found = this.keyOf(t);
+      else found = this.part(t);
       this.shapeKeys.set(t, found);
     }
     return found;
@@ -3704,7 +3902,7 @@ export class Typing {
     let rest: Type[] = [];
     for (const m of r.members) if (m !== "null") rest.push(m);
     if (rest.length === 1) return this.show(rest[0]!);
-    const made = this.unions.get(`union ${rest.map((m) => this.keyOf(m)).join("|")}`);
+    const made = this.unions.get(`union ${rest.map((m) => this.part(m)).join("|")}`);
     if (made !== undefined) return this.show(made);
     return rest.map((m) => this.show(m)).join(" | ");
   }
