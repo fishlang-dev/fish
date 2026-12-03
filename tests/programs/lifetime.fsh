@@ -56,12 +56,16 @@ function idi(k: Ref<i64>): Ref<i64> {
   return k
 }
 
-function bad(u: Ref<A | B>): Ref<i64> {
+// A field every member holds is lent where the member the union holds keeps it.
+function shared(u: Ref<A | B>): Ref<i64> {
   return idi(u.x)
 }
 
-function main() {}
-// error: can't return a reference to a temporary or a copy
+function main() {
+  const us: (A | B)[] = [{ kind: "a", x: 1 }, { kind: "b", x: 2, y: 3 }]
+  print(shared(us[0]), shared(us[1]))
+}
+// expect: 1 2
 // case: lifetime_field_end
 // A field is lent where it lives when the argument stores it as exactly the type borrowed,
 // even when an object on the way there is stored wider.
@@ -657,3 +661,344 @@ function main() {
   }
 }
 // expect: 3
+
+// case: lifetime_unwrapped_optional_field_in_object
+// '!' on an optional field reads what it holds where it lives, so a reference to it may be returned.
+type L = { v: i64 };
+type H = { r: Ref<L> };
+type O = { x?: L };
+function f(o: Ref<O>): H { return { r: o.x! }; }
+function main() {
+  const o: O = { x: { v: 7 } };
+  console.log(f(o).r.v);
+}
+// expect: 7
+
+// case: lifetime_unwrapped_optional_element_in_object
+// So may one to an element of an array of Options.
+type L = { v: i64 };
+type H = { r: Ref<L> };
+function f(xs: Ref<(L | undefined)[]>, k: usize): H { return { r: xs[k]! }; }
+function main() {
+  const xs: (L | undefined)[] = [undefined, { v: 7 }];
+  console.log(f(xs, 1).r.v);
+}
+// expect: 7
+
+// case: lifetime_unwrapped_optional_field_returned
+// Returned as a reference itself, or a field read through the copy.
+type L = { v: i64 };
+type M = { l: L };
+type O = { x?: M };
+function f(o: Ref<O>): Ref<L> { return o.x!.l; }
+function main() {
+  const o: O = { x: { l: { v: 7 } } };
+  console.log(f(o).v);
+}
+// expect: 7
+
+// case: lifetime_narrowed_recursive_optional_field
+// A recursive optional field narrowed by a check is read as a copy too.
+type T = { kind: "leaf"; v: i64 } | { kind: "opt"; x?: T };
+type H = { r: Ref<T> };
+function f(t: Ref<T>, d: Ref<T>): H {
+  if (t.kind === "opt" && t.x !== undefined) return { r: t.x! };
+  return { r: d };
+}
+function main() {
+  const t: T = { kind: "opt", x: { kind: "leaf", v: 4 } };
+  const d: T = { kind: "leaf", v: 0 };
+  const h = f(t, d);
+  if (h.r.kind === "leaf") console.log(h.r.v);
+}
+// error: can't return a reference to a temporary or a copy
+
+// case: lifetime_unwrapped_places_still_lent
+// A plain field or element is lent where it lives, and a copy unwrapped may be lent to a call.
+type L = { v: i64 };
+type H = { r: Ref<L> };
+type P = { x: L };
+function field(p: Ref<P>): H { return { r: p.x }; }
+function elem(xs: Ref<L[]>, k: usize): H { return { r: xs[k]! }; }
+function get(r: Ref<L>): i64 { return r.v; }
+function read(o: Ref<{ x?: L }>): i64 { return get(o.x!) + get(o.x as L); }
+function bump(m: Mut<L>): void { m.v += 1; }
+function main() {
+  const p: P = { x: { v: 1 } };
+  const xs: L[] = [{ v: 2 }, { v: 3 }];
+  console.log(field(p).r.v, elem(xs, 1).r.v, read({ x: { v: 5 } }));
+  let o: { x?: L } = { x: { v: 6 } };
+  if (o.x !== undefined) bump(o.x!);
+  let zs: L[] = [{ v: 8 }];
+  bump(zs[0]!);
+  console.log(o.x!.v, zs[0]!.v);
+}
+// expect: 1 3 10
+// expect: 7 9
+
+// case: lifetime_cast_optional_field_in_object
+// 'as' out of an Option reads in place as '!' does.
+type L = { v: i64 };
+type H = { r: Ref<L> };
+type O = { x?: L };
+function f(o: Ref<O>): H { return { r: o.x as L }; }
+function main() {
+  const o: O = { x: { v: 7 } };
+  console.log(f(o).r.v);
+}
+// expect: 7
+
+// case: lifetime_cast_optional_field_returned
+// Returned as a reference itself, or a field read through the copy.
+type L = { v: i64 };
+type M = { l: L };
+type O = { x?: M };
+function f(o: Ref<O>): Ref<L> { return (o.x as M).l; }
+function main() {
+  const o: O = { x: { l: { v: 7 } } };
+  console.log(f(o).v);
+}
+// expect: 7
+
+// case: lifetime_unwrapped_kept_past_loop
+// Each pass unwraps a different Option where it lives, so references to them may be kept.
+type L = { v: i64 };
+type O = { x?: L };
+function main() {
+  const os: O[] = [{ x: { v: 1 } }, { x: { v: 2 } }, { x: { v: 3 } }];
+  let rs: Ref<L>[] = [];
+  for (const o of os) rs.push(o.x!);
+  for (const r of rs) console.log(r.v);
+}
+// expect: 1
+// expect: 2
+// expect: 3
+
+// case: lifetime_unwrapped_element_kept_past_loop
+type L = { v: i64 };
+function main() {
+  const xs: (L | undefined)[] = [{ v: 1 }, { v: 2 }, { v: 3 }];
+  let rs: Ref<L>[] = [];
+  for (let k: usize = 0; k < 3; k++) rs.push(xs[k]!);
+  for (const r of rs) console.log(r.v);
+}
+// expect: 1
+// expect: 2
+// expect: 3
+
+// case: lifetime_unwrapped_kept_in_loop_body
+// A reference through '!' or 'as' kept while one pass lasts, or across the passes.
+type L = { s: string };
+type O = { x?: L };
+function main() {
+  const o: O = { x: { s: "a" + 1 } };
+  const r: Ref<L> = o.x as L;
+  const os: O[] = [{ x: { s: "b" + 2 } }, { x: { s: "c" + 3 } }];
+  for (const p of os) {
+    const q: Ref<L> = p.x!;
+    console.log(r.s, q.s);
+  }
+}
+// expect: a1 b2
+// expect: a1 c3
+
+// case: lifetime_unwrapped_kept_through_local
+// Or kept through a variable of the pass.
+type L = { v: i64 };
+type O = { x?: L };
+function main() {
+  const os: O[] = [{ x: { v: 1 } }, { x: { v: 2 } }];
+  let rs: Ref<L>[] = [];
+  for (const o of os) {
+    const r: Ref<L> = o.x as L;
+    rs.push(r);
+  }
+  for (const r of rs) console.log(r.v);
+}
+// expect: 1
+// expect: 2
+
+// case: lifetime_narrowed_field_kept_past_loop
+// A field a check narrowed is read where it lives, so it may be kept.
+type L = { v: i64 };
+type O = { x?: L };
+function main() {
+  const os: O[] = [{ x: { v: 1 } }, { x: { v: 2 } }, { x: { v: 3 } }];
+  let rs: Ref<L>[] = [];
+  for (const o of os) if (o.x !== undefined) rs.push(o.x);
+  for (const r of rs) console.log(r.v);
+}
+// expect: 1
+// expect: 2
+// expect: 3
+
+// case: lifetime_unwrapped_looped_over_per_pass
+// A loop over what '!' reads in an enclosing loop's pass.
+type Item = { params: usize[] };
+function main() {
+  const items: (Item | undefined)[] = [{ params: [1, 2] }, { params: [3] }];
+  let t: usize = 0;
+  for (const n of [0 as usize, 1 as usize]) {
+    for (const p of items[n]!.params.values()) t += p;
+  }
+  console.log(t);
+}
+// expect: 6
+
+// case: lifetime_unwrapped_kept_by_reassigned_holder
+// A holder given a new value that keeps its earlier references keeps each pass's own Option.
+type L = { s: string };
+type O = { x?: L };
+function main() {
+  const os: O[] = [{ x: { s: "a" + 1 } }, { x: { s: "b" + 2 } }, { x: { s: "c" + 3 } }];
+  let rs: Ref<L>[] = [];
+  for (const o of os) rs = [...rs, o.x!];
+  let ts: Ref<L>[] = [];
+  for (const o of os) ts = [o.x as L, ...ts];
+  let pair: [Ref<L>, Ref<L>] = [os[0].x!, os[0].x!];
+  for (const o of os) pair = [o.x!, pair[0]];
+  console.log(rs[0].s, rs[1].s, rs[2].s, ts[0].s, ts[2].s, pair[0].s, pair[1].s);
+}
+// expect: a1 b2 c3 c3 a1 c3 b2
+
+// case: lifetime_unwrapped_kept_across_await
+// A reference through '!' or 'as' kept across an await or a yield points where the Option lives.
+type L = { s: string; v: i64 };
+type O = { x?: L };
+async function f(os: Ref<O[]>): Promise<void> {
+  const r: Ref<L> = os[0].x!;
+  const t: Ref<L> = os[1].x as L;
+  await yieldNow();
+  console.log(r.s, r.v, t.s);
+}
+function* gen(os: Ref<O[]>): Generator<i64> {
+  const r: Ref<L> = os[1].x!;
+  yield 0;
+  yield r.v;
+}
+async function main() {
+  const os: O[] = [{ x: { s: "a" + 1, v: 7 } }, { x: { s: "b" + 2, v: 8 } }];
+  await f(os);
+  for (const n of gen(os)) console.log(n);
+}
+// expect: a1 7 b2
+// expect: 0
+// expect: 8
+
+// case: lifetime_unwrapped_empty_panics
+// '!' on an empty Option panics before anything is lent.
+type L = { v: i64 };
+type O = { x?: L };
+function f(o: Ref<O>): Ref<L> { return o.x!; }
+function main() {
+  const o: O = {};
+  console.log(f(o).v);
+}
+// panic: called `Option::unwrap()` on a `None` value
+
+// case: lifetime_unwrapped_place_stays_borrowed
+// What '!' lends keeps the Option it reads borrowed.
+type L = { v: i64 };
+type O = { x?: L };
+function main() {
+  let o: O = { x: { v: 1 } };
+  const r: Ref<L> = o.x!;
+  o.x = undefined;
+  console.log(r.v);
+}
+// error: cannot change 'o.x' while 'r' borrows 'o.x'
+
+// case: lifetime_union_shared_field_kept
+// A field every member of a union holds is read where the member the union holds keeps it, so a
+// reference to it may be kept past a loop's pass or an await.
+type L = { s: string };
+type U = { k: "a"; l: L } | { k: "b"; w: i64; l: L };
+function first(u: Ref<U>): Ref<L> { return u.l; }
+async function later(u: Ref<U>): Promise<void> {
+  const r: Ref<L> = u.l;
+  await yieldNow();
+  console.log(r.s);
+}
+async function main() {
+  const us: U[] = [{ k: "a", l: { s: "x" + 1 } }, { k: "b", w: 5, l: { s: "y" + 2 } }, { k: "a", l: { s: "z" + 3 } }];
+  let rs: Ref<L>[] = [];
+  for (const u of us) rs.push(u.l);
+  for (let i: usize = 0; i < 3; i++) {
+    const r: Ref<L> = us[i].l;
+    rs.push(r);
+  }
+  console.log(rs[0].s, rs[1].s, rs[2].s, rs[3].s, rs[4].s, rs[5].s, first(us[1]).s);
+  await later(us[1]);
+}
+// expect: x1 y2 z3 x1 y2 z3 y2
+// expect: y2
+
+// case: lifetime_recursive_unwrapped_kept
+// A recursive Option's member is read in its block, through '!' or 'as'.
+type L = { v: i64; next?: L };
+function main() {
+  const l: L = { v: 1, next: { v: 2, next: { v: 3 } } };
+  let rs: Ref<L>[] = [];
+  rs.push(l.next!);
+  rs.push(l.next!.next!);
+  rs.push(l.next as L);
+  console.log(rs[0].v, rs[1].v, rs[2].v);
+}
+// expect: 2 3 2
+
+// case: lifetime_union_option_copy_kept_past_loop
+// An Option of a union unwraps into a copy laid out as the narrower union, which each pass makes
+// again in one place, so a reference to it can't be kept past the pass.
+type T = { k: "a"; v: i64 } | { k: "b"; v: i64; w: i64 };
+type O = { x?: T };
+function main() {
+  const os: O[] = [{ x: { k: "a", v: 1 } }, { x: { k: "b", v: 2, w: 0 } }];
+  let rs: Ref<T>[] = [];
+  for (const o of os) rs.push(o.x!);
+  for (const r of rs) console.log(r.v);
+}
+// error: 'rs' would keep a reference to the copy this reads out of an Option or a union
+
+// case: lifetime_union_option_copy_kept_in_pass
+// Used within the pass that made it, it may be kept.
+type T = { k: "a"; v: i64 } | { k: "b"; v: i64; w: i64 };
+type O = { x?: T };
+function show(t: Ref<T>): void { console.log(t.v); }
+function main() {
+  const os: O[] = [{ x: { k: "a", v: 1 } }, { x: { k: "b", v: 2, w: 0 } }];
+  for (const o of os) {
+    const r: Ref<T> = o.x!;
+    show(r);
+  }
+}
+// expect: 1
+// expect: 2
+
+// case: lifetime_union_option_copy_across_await
+// A suspended frame doesn't keep the copy.
+type T = { k: "a"; v: i64 } | { k: "b"; v: i64; w: i64 };
+type O = { x?: T };
+async function f(o: Ref<O>): Promise<void> {
+  const r: Ref<T> = o.x!;
+  await yieldNow();
+  console.log(r.v);
+}
+async function main() {
+  const o: O = { x: { k: "a", v: 7 } };
+  await f(o);
+}
+// error: is used after the 'await' below, which doesn't keep the copy
+
+// case: lifetime_union_option_copy_across_yield
+type T = { k: "a"; v: i64 } | { k: "b"; v: i64; w: i64 };
+type O = { x?: T };
+function* gen(o: Ref<O>): Generator<i64> {
+  const r: Ref<T> = o.x!;
+  yield 0;
+  yield r.v;
+}
+function main() {
+  const o: O = { x: { k: "a", v: 7 } };
+  for (const n of gen(o)) console.log(n);
+}
+// error: is used after the 'yield' below, which doesn't keep the copy
