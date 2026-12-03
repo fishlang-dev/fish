@@ -16,7 +16,7 @@ import { ARRAY, DYN, atNamesIn, compound, Conversions, llvmOf, nameAt, structNam
 import { made, type PatternInfo } from "./match.fsh";
 import { dispatchOf, HASHED_ARMS, i32Text, type Dispatch } from "./perfect.fsh";
 import { STD_BASE } from "./std.fsh";
-import { EMBEDDED, LIVE, idOf, type RecordOf, type Typing, type ArrayRecord, type FixedRecord, TypeMap, TypeSet, isLock, literalText, copyField, type ClassRecord, copyMethod, type InterfaceType, type ClosureType, type FixedType, type RefType, integerInfo, SLEEP, YIELD_NOW, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type InteriorType, type PointerType, type SharedType, type BlockType, type DynType, type Method, type Field, digest, fullDigest, isFloat, isInteger, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type UnionType, type RecursiveType, type LiteralType, type VariantType, isNumeric } from "./typing.fsh";
+import { EMBEDDED, LIVE, idOf, type RecordOf, type Typing, type ArrayRecord, type FixedRecord, TypeMap, TypeSet, isLock, literalText, copyField, type ClassRecord, copyMethod, type InterfaceType, type ClosureType, type FixedType, type RefType, integerInfo, SLEEP, YIELD_NOW, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type InteriorType, type PointerType, type SharedType, type BlockType, type DynType, type Method, type Field, digest, fullDigest, isFloat, isInteger, readsFrom, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type UnionType, type RecursiveType, type LiteralType, type VariantType, isNumeric } from "./typing.fsh";
 import { NodeMap, walk, walkWhile, type AnyNode, type NodeSet } from "./nodes.fsh";
 import { assignedNames, closureAssigned } from "./flow.fsh";
 import { callbacksOnlyCalled, calledThrough } from "./callbacks.fsh";
@@ -10383,9 +10383,11 @@ class Codegen implements PrintHost, ComptimeHost {
     // A move-only value moved into a type keeping only some of its fields gives up the rest.
     if (!whole && rust && this.leavesFields(get2, to!)) {
       let raw = this.takenFromTemporary(e, at, true);
-      if (raw === undefined && e.id === at.id && this.cur().consumes.has(e.id) && this.lendable(e)) {
+      // The place left empty is the one `e` is, or the one its `!` or narrowing `as` reads.
+      const from = at.kind === "nonNull" || (at.kind === "as" && this.narrowsUnion(at)) ? readsFrom(at) : at;
+      if (raw === undefined && this.cur().consumes.has(from.id) && this.lendable(from)) {
         raw = this.known.get(e) ?? this.evaluate(e);
-        this.take(e);
+        this.take(from);
       }
       if (raw !== undefined) {
         const out = this.convert(raw, get2, to!);
@@ -10413,9 +10415,11 @@ class Codegen implements PrintHost, ComptimeHost {
   // `e`'s value, converted unless `unconverted`, when it moves a field, directly or through `!` or a
   // narrowing `as`, out of a temporary, which the move check leaves alone as no place: the
   // temporary is made pending with that field left empty, so the rest of it drops once at the
-  // statement's end. Undefined when `at` reads no such field.
+  // statement's end. The path from the field to the temporary is followed as the move check
+  // follows it, by `readsFrom`, and nothing is taken out of a value with a disposer, which the move
+  // check refuses. Undefined when `at` reads no such field.
   takenFromTemporary<A extends Lifetime>(this: Mut<this>, e: Ref<Expr>, at: Ref<Expr, A>, unconverted: boolean): string | undefined {
-    const place = at.kind === "nonNull" || (at.kind === "as" && this.narrowsUnion(at)) ? bare(consumeChild(at)) : at;
+    const place = at.kind === "nonNull" || (at.kind === "as" && this.narrowsUnion(at)) ? bare(readsFrom(at)) : at;
     if (place.kind !== "member") return undefined;
     let path: usize[] = [];
     let field: Type | undefined = undefined;
@@ -10423,19 +10427,26 @@ class Codegen implements PrintHost, ComptimeHost {
     while (root.kind === "member") {
       const link = root;
       if (link.kind !== "member") break;
-      if (this.cur().calls.has(link) || this.cur().copiesOut.has(link) || this.tables.computed.has(link) || this.tables.jsMembers.has(link) || this.tables.jsStatics.has(link)) return undefined;
+      // A getter's or a computed member's value is made where it is read, as a call's is.
+      if (this.cur().calls.has(link) || this.cur().copiesOut.has(link) || this.tables.computed.has(link) || this.tables.jsMembers.has(link) || this.tables.jsStatics.has(link)) break;
       const object = this.cur().types.get(link.object);
-      if (object === undefined || this.cur().coercions.has(link.object)) return undefined;
+      if (object === undefined || this.tables.typing.disposable(object)) return undefined;
       const kind = this.kindOf(object);
       if (kind !== "object" && kind !== "class") return undefined;
       const shape = object as ObjectType | ClassType;
       path = [...this.tables.typing.fieldPath(shape, link.name), ...path];
       if (field === undefined) field = this.tables.typing.lower(this.tables.typing.field(shape, link.name)!.type);
-      root = partOf(root);
+      // A redundant `!` or a wrapper converting nothing reads the value its operand is, unless it
+      // is itself the temporary.
+      root = readsFrom(root);
+      while (!this.cur().coercions.has(root) && !this.fresh(root) && (redundantBang(root) || this.wraps(root)) && this.cur().types.get(readsFrom(root)) === object) root = readsFrom(root);
+      if (this.cur().coercions.has(root)) return undefined;
     }
-    if (field === undefined || !this.fresh(root) || this.known.has(root)) return undefined;
+    if (field === undefined || this.known.has(root)) return undefined;
     const type = this.cur().types.get(root)!;
-    const raw = this.evaluate(root);
+    // A `!` or a narrowing `as` on the way takes what it gives out of the temporary first.
+    const raw = this.fresh(root) ? this.evaluate(root) : this.takenFromTemporary(root, root, true);
+    if (raw === undefined) return undefined;
     this.pending.push({ v: raw, type });
     this.known.set(exprKey(root), raw);
     const v = unconverted ? this.evaluate(e) : this.value(e);

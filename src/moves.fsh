@@ -10,7 +10,7 @@ import { bindings } from "./match.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { indexText, MAP_CHANGES, restSuffix } from "./values.fsh";
 import { holdsNode } from "./check.fsh";
-import { EMBEDDED, redundantBang, type ObjectType, type RefType, type Type, type Typing, type UnionType } from "./typing.fsh";
+import { EMBEDDED, readsFrom, redundantBang, type ObjectType, type RefType, type Type, type Typing, type UnionType } from "./typing.fsh";
 import { nextId } from "./nodes.fsh";
 import type { Id } from "./ids.fsh";
 
@@ -834,6 +834,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         return;
       case "member":
         if (!cx.instance.types.has(e.object)) return;
+        // A field read through `?.` may be no field at all, so there is nothing a move leaves empty.
+        if (consume !== undefined && optionalBase(e) !== undefined && cx.tables.typing.holdsMoveOnly(cx.instance.types.get(e)!) && !(cx.instance.calls.has(e) || cx.instance.copiesOut.has(e) || cx.tables.computed.has(e))) {
+          throw new CompileError("E0801", `moving '${this.text(cx, e)}' out through '?.' is not supported yet, since what it holds is never copied; check for 'undefined' first, then move the field`, e.start, e.end);
+        }
         if (this.key(cx, e) !== undefined) {
           this.assignedUnder(cx, e.object);
           // A tuple's length looks at its optional elements and its rest, so none may have moved.
@@ -848,8 +852,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           this.use(cx, e, consume);
           return;
         }
-        // A field moved out of a temporary may not leave a disposer without the whole value.
-        if (consume !== undefined && !cx.tables.typing.isCopy(cx.instance.types.get(e)!)) this.outOfTemporary(cx, e, e, cx.instance.types.get(e)!);
+        // A field that only moves may not leave a temporary whose disposer runs on the whole of it;
+        // any other field is copied out of one.
+        if (consume !== undefined && cx.tables.typing.holdsMoveOnly(cx.instance.types.get(e)!)) this.outOfTemporary(cx, e, e, cx.instance.types.get(e)!);
         this.expr(cx, e.object);
         return;
       case "arrow":
@@ -2866,19 +2871,22 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     this.movedThrough(cx, e, p.object, type);
   }
 
-  // Whether the fields `p` reads are read out of a value a call or `new` made, refusing `e`'s move
-  // out of one whose disposer runs on the whole of it.
+  // Refuses moving `e`, a field read out of a value held in no variable, when a value along the
+  // path it is read through has a disposer, which runs on the whole of it. `p` is how far along
+  // the path, which `readsFrom` follows link by link, the search has come.
   /** @throws {CompileError} */
-  outOfTemporary(this: Mut<this>, cx: Ref<MoveCx<T, B, I>>, e: Ref<Named>, p: Ref<Expr>, type: Type): boolean {
-    if (p.kind !== "member" || cx.instance.calls.has(p)) return p.kind === "call" || p.kind === "new";
-    if (!this.outOfTemporary(cx, e, p.object, type)) return false;
-    const whole = cx.instance.types.get(p.object);
+  outOfTemporary(this: Mut<this>, cx: Ref<MoveCx<T, B, I>>, e: Ref<Named>, p: Ref<Expr>, type: Type): void {
+    // A getter's, a method's or a computed member's value is made where it is read.
+    if (p.kind === "member" && (cx.instance.calls.has(p) || cx.instance.copiesOut.has(p) || cx.tables.computed.has(p))) return;
+    const from = readsFrom(p);
+    if (from.id === p.id) return;
+    const whole = cx.instance.types.get(from);
     if (whole !== undefined && cx.tables.typing.disposable(whole)) {
       const name = cx.tables.typing.show(whole);
       const info = this.moveFixFor(cx, e, type);
-      throw withFixes(new CompileError("E0214", `'${this.text(cx, e)}' can't be moved out of '${this.text(cx, p.object)}': '${name}' has a '[Symbol.dispose]' method, which runs on the whole value when it is dropped; use '${this.text(cx, e)}.clone()', or have a method of '${name}' give it`, e.start, e.end), this.fixesForMove(cx, info));
+      throw withFixes(new CompileError("E0214", `'${this.text(cx, e)}' can't be moved out of '${this.text(cx, from)}': '${name}' has a '[Symbol.dispose]' method, which runs on the whole value when it is dropped; use '${this.text(cx, e)}.clone()', or have a method of '${name}' give it`, e.start, e.end), this.fixesForMove(cx, info));
     }
-    return true;
+    this.outOfTemporary(cx, e, from, type);
   }
 
   // An assignment to `target`, its written target with any redundant `!` taken off.

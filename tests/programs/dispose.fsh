@@ -3347,3 +3347,392 @@ function main() {
   const s = mkD("e").b;
   console.log(s.name);
 }
+// case: dispose_moved_out_of_a_temporary_through_wrappers_dev
+// expect: drop bang.b
+// expect: got bang.a
+// expect: drop bang.a
+// expect: drop as.b
+// expect: got as.a
+// expect: drop as.a
+// expect: drop inner.b
+// expect: drop inner.h
+// expect: got inner.a
+// expect: drop inner.a
+// expect: drop sat.b
+// expect: drop sat.h
+// expect: got sat.a
+// expect: drop sat.a
+// expect: drop opt.b
+// expect: drop opt.h
+// expect: got opt.a
+// expect: drop opt.a
+// expect: drop nar.b
+// expect: drop nar.h
+// expect: got nar.a
+// expect: drop nar.a
+// expect: drop deep.b
+// expect: drop deep.h
+// expect: drop deep.t
+// expect: got deep.a
+// expect: drop deep.a
+// expect: drop part.a
+// expect: drop part.h
+// expect: kept part.b
+// expect: drop part.b
+// expect: drop place.a
+// expect: kept place.b
+// expect: drop place.b
+// expect: drop cast.a
+// expect: kept cast.b
+// expect: drop cast.b
+// expect: drop getter.b
+// expect: got getter.a
+// expect: drop getter.a
+// expect: drop D copy.a
+// expect: drop copy.a
+// expect: copied 1
+// expect: end
+// expect: drop cast.h
+// expect: drop place.h
+// A move-only field moves out of a temporary through a '!' or a wrapper that converts nothing, through
+// a '!' or a narrowing 'as' partway along the path, and out of a getter's value; a partial move through
+// '!' or 'as' gives up what it leaves; a field that copies is copied out of a temporary with a disposer.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+type E = { a: Res; b: Res };
+type H = { e: E; h: Res };
+type Hu = { e: E | undefined; h: Res };
+type Deep = { u: Hu | undefined; t: Res };
+class D {
+  a: Res;
+  names: string[];
+  constructor(k: string) { this.a = new Res(k + ".a"); this.names = [k]; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name}`); }
+}
+class G {
+  k: string;
+  constructor(k: string) { this.k = k; }
+  get made(): E { return mkE(this.k); }
+}
+function mkE(k: string): E { return { a: new Res(k + ".a"), b: new Res(k + ".b") }; }
+function mkH(k: string): H { return { e: mkE(k), h: new Res(k + ".h") }; }
+function mkHu(k: string): Hu { return { e: mkE(k), h: new Res(k + ".h") }; }
+function mkDeep(k: string): Deep { return { u: mkHu(k), t: new Res(k + ".t") }; }
+function main() {
+  {
+    const x = mkE("bang")!.a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = (mkE("as") as E).a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = mkH("inner")!.e!.a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = (mkH("sat").e satisfies E).a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = mkHu("opt").e!.a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = (mkHu("nar").e as E).a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = mkDeep("deep").u!.e!.a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const k: { b: Res } = mkHu("part").e!;
+    console.log(`kept ${k.b.name}`);
+  }
+  const v = mkHu("place");
+  {
+    const k: { b: Res } = v.e!;
+    console.log(`kept ${k.b.name}`);
+  }
+  const w = mkHu("cast");
+  {
+    const k: { b: Res } = w.e as E;
+    console.log(`kept ${k.b.name}`);
+  }
+  {
+    const x = new G("getter").made.a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const names = new D("copy").names;
+    console.log(`copied ${names.length}`);
+  }
+  console.log("end");
+}
+// case: dispose_moved_out_of_a_temporary_through_wrappers_release
+// mode: release
+// expect: drop bang.b
+// expect: got bang.a
+// expect: drop bang.a
+// expect: drop as.b
+// expect: got as.a
+// expect: drop as.a
+// expect: drop inner.b
+// expect: drop inner.h
+// expect: got inner.a
+// expect: drop inner.a
+// expect: drop sat.b
+// expect: drop sat.h
+// expect: got sat.a
+// expect: drop sat.a
+// expect: drop opt.b
+// expect: drop opt.h
+// expect: got opt.a
+// expect: drop opt.a
+// expect: drop nar.b
+// expect: drop nar.h
+// expect: got nar.a
+// expect: drop nar.a
+// expect: drop deep.b
+// expect: drop deep.h
+// expect: drop deep.t
+// expect: got deep.a
+// expect: drop deep.a
+// expect: drop part.a
+// expect: drop part.h
+// expect: kept part.b
+// expect: drop part.b
+// expect: drop place.a
+// expect: kept place.b
+// expect: drop place.b
+// expect: drop cast.a
+// expect: kept cast.b
+// expect: drop cast.b
+// expect: drop getter.b
+// expect: got getter.a
+// expect: drop getter.a
+// expect: drop D copy.a
+// expect: drop copy.a
+// expect: copied 1
+// expect: end
+// expect: drop cast.h
+// expect: drop place.h
+// A move-only field moves out of a temporary through a '!' or a wrapper that converts nothing, through
+// a '!' or a narrowing 'as' partway along the path, and out of a getter's value; a partial move through
+// '!' or 'as' gives up what it leaves; a field that copies is copied out of a temporary with a disposer.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+type E = { a: Res; b: Res };
+type H = { e: E; h: Res };
+type Hu = { e: E | undefined; h: Res };
+type Deep = { u: Hu | undefined; t: Res };
+class D {
+  a: Res;
+  names: string[];
+  constructor(k: string) { this.a = new Res(k + ".a"); this.names = [k]; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name}`); }
+}
+class G {
+  k: string;
+  constructor(k: string) { this.k = k; }
+  get made(): E { return mkE(this.k); }
+}
+function mkE(k: string): E { return { a: new Res(k + ".a"), b: new Res(k + ".b") }; }
+function mkH(k: string): H { return { e: mkE(k), h: new Res(k + ".h") }; }
+function mkHu(k: string): Hu { return { e: mkE(k), h: new Res(k + ".h") }; }
+function mkDeep(k: string): Deep { return { u: mkHu(k), t: new Res(k + ".t") }; }
+function main() {
+  {
+    const x = mkE("bang")!.a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = (mkE("as") as E).a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = mkH("inner")!.e!.a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = (mkH("sat").e satisfies E).a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = mkHu("opt").e!.a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = (mkHu("nar").e as E).a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = mkDeep("deep").u!.e!.a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const k: { b: Res } = mkHu("part").e!;
+    console.log(`kept ${k.b.name}`);
+  }
+  const v = mkHu("place");
+  {
+    const k: { b: Res } = v.e!;
+    console.log(`kept ${k.b.name}`);
+  }
+  const w = mkHu("cast");
+  {
+    const k: { b: Res } = w.e as E;
+    console.log(`kept ${k.b.name}`);
+  }
+  {
+    const x = new G("getter").made.a;
+    console.log(`got ${x.name}`);
+  }
+  {
+    const names = new D("copy").names;
+    console.log(`copied ${names.length}`);
+  }
+  console.log("end");
+}
+// case: dispose_moved_out_of_an_unwrapped_disposable_temporary
+// error: can't be moved out of '(...)!': 'D' has a '[Symbol.dispose]' method
+// A field can't move out of a temporary with a disposer that '!' unwraps.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function mkD(k: string): D | undefined { return new D(k); }
+function main() {
+  const x = mkD("n")!.a;
+  console.log(x.name);
+}
+// case: dispose_moved_out_of_a_narrowed_disposable_temporary
+// error: can't be moved out of '(...)': 'D' has a '[Symbol.dispose]' method
+// A field can't move out of a temporary with a disposer that 'as' narrows a union to.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function mkD(k: string): D | undefined { return new D(k); }
+function main() {
+  const x = (mkD("n") as D).a;
+  console.log(x.name);
+}
+// case: dispose_moved_out_of_a_disposable_temporary_through_as
+// error: can't be moved out of '(...)': 'D' has a '[Symbol.dispose]' method
+// A field can't move out of a temporary with a disposer through an 'as' that converts nothing.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function mkD(k: string): D { return new D(k); }
+function main() {
+  const x = (mkD("n") as D).a;
+  console.log(x.name);
+}
+// case: dispose_moved_out_of_a_disposable_temporary_through_a_redundant_bang
+// error: can't be moved out of '(...)!': 'D' has a '[Symbol.dispose]' method
+// A field can't move out of a temporary with a disposer through a '!' that unwraps nothing.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function mkD(k: string): D { return new D(k); }
+function main() {
+  const x = mkD("n")!.a;
+  console.log(x.name);
+}
+// case: dispose_moved_out_of_a_disposable_field_of_a_temporary_through_a_bang
+// error: can't be moved out of '(...).d!': 'D' has a '[Symbol.dispose]' method
+// A field can't move out of a temporary's field with a disposer, read through '!'.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+type H = { d: D; h: Res };
+function mkH(k: string): H { return { d: new D(k + ".d"), h: new Res(k + ".h") }; }
+function main() {
+  const x = mkH("n").d!.a;
+  console.log(x.name);
+}
+// case: dispose_moved_out_of_a_disposable_conditional
+// error: can't be moved out of '(...)': 'D' has a '[Symbol.dispose]' method
+// A field can't move out of a value with a disposer that a conditional gives.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function mkD(k: string): D { return new D(k); }
+function main() {
+  const first = "n".length > 0;
+  const x = (first ? mkD("n") : mkD("m")).a;
+  console.log(x.name);
+}
+// case: dispose_moved_through_an_optional_chain
+// error: moving 'o.r' out through '?.' is not supported yet
+// A value that is never copied can't move out through '?.', off a variable or a temporary.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+type O = { r: Res; s: string };
+function mkO(k: string): O | undefined { return { r: new Res(k), s: k }; }
+function main() {
+  const o = mkO("place");
+  const s = o?.s;
+  const t = mkO("temp")?.s;
+  console.log(s ?? "none", t ?? "none");
+  const r = o?.r;
+  console.log(r?.name ?? "none");
+}
