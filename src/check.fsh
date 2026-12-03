@@ -3853,10 +3853,10 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     if (written.closure === undefined || written.async === true || written.generator === true) return undefined;
     const r = this.tables.typing.rec(closure as ClosureType);
     let takes: string[] = [];
-    for (const p of r.params) takes.push(this.tables.typing.keyOf(p));
-    const throws = r.throws === undefined ? "" : this.tables.typing.keyOf(r.throws!);
+    for (const p of r.params) takes.push(this.tables.typing.keyId(p));
+    const throws = r.throws === undefined ? "" : this.tables.typing.keyId(r.throws!);
     const borrows = `${this.tables.typing.isCopy(closure) ? "copy" : "own"},${this.tables.typing.holdsRef(closure) ? "ref" : ""},${this.tables.typing.holdsMut(closure) ? "mut" : ""}`;
-    return `(${takes.join(",")})${this.tables.typing.keyOf(r.returns)}!${throws}|${r.once !== undefined ? "once" : ""}|${borrows}`;
+    return `(${takes.join(",")})${this.tables.typing.keyId(r.returns)}!${throws}|${r.once !== undefined ? "once" : ""}|${borrows}`;
   }
 
   // What an instance's bindings spell to a lender whose only-called parameters are `at`: the
@@ -3869,7 +3869,7 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
       const t = bindings.get(name)!;
       const k = name.startsWith("#") ? (parseInt(name.slice(1)) ?? -1) : -1;
       if (k < 0 || !at.includes(k as usize)) {
-        parts.push(`${name}=${this.tables.typing.keyOf(t)}`);
+        parts.push(`${name}=${this.tables.typing.keyId(t)}`);
         continue;
       }
       const shape = this.callbackShape(t);

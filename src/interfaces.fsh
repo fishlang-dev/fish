@@ -89,7 +89,7 @@ function boundsDiffer(members: Mut<Members>, own: Ref<Type[]>, to: Ref<Type[]>, 
       continue;
     }
     const z = members.replaced(x, swap);
-    if (z !== y && members.typingView().keyOf(z) !== members.typingView().keyOf(y)) return true;
+    if (z !== y && members.typingView().keyId(z) !== members.typingView().keyId(y)) return true;
   }
   return false;
 }
@@ -108,7 +108,7 @@ function boundOf(typing: Ref<Typing>, t: Type): Type | undefined {
 export function unsatisfied(type: Type, trait: InterfaceType, members: Mut<Members>, at: Span): string | undefined {
   // An interface can name itself, as a builder's methods return the builder, so a pair already
   // being checked is taken as satisfied rather than checked again forever.
-  const key = `${members.typingView().keyOf(type)} ${members.typingView().keyOf(trait)}`;
+  const key = `${members.typingView().keyId(type)} ${members.typingView().keyId(trait)}`;
   if (members.assuming().has(key)) return undefined;
   members.assuming().add(key);
   try {

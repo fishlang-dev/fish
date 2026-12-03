@@ -2077,7 +2077,7 @@ export class Typing {
   private instanceRecursive(this: Mut<this>, t: RecursiveType, args: Type[]): RecursiveType {
     const name = this.recursiveNames.get(t);
     if (name === undefined) return t;
-    const key = `${name}<${args.map((a) => this.keyOf(a)).join(",")}>`;
+    const key = `${name}<${args.map((a) => this.keyId(a)).join(",")}>`;
     const found = this.recursiveInstances.get(key);
     if (found !== undefined) return found;
     this.needed.push({ kind: "recursive", t, args });
@@ -3403,7 +3403,7 @@ export class Typing {
   }
   private instanceClass(this: Mut<this>, c: ClassType, args: Type[]): ClassType {
     const name = this.rec(c).generic!.name;
-    const key = `${name}<${args.map((a) => this.keyOf(a)).join(",")}>`;
+    const key = `${name}<${args.map((a) => this.keyId(a)).join(",")}>`;
     const found = this.classInstances.get(key);
     if (found !== undefined) return found;
     this.needed.push({ kind: "class", c, args });
@@ -3421,7 +3421,7 @@ export class Typing {
   }
   private instanceInterface(this: Mut<this>, t: InterfaceType, args: Type[]): InterfaceType {
     const name = this.rec(t).generic!.name;
-    const key = `${name}<${args.map((a) => this.keyOf(a)).join(",")}>`;
+    const key = `${name}<${args.map((a) => this.keyId(a)).join(",")}>`;
     const found = this.interfaceInstances.get(key);
     if (found !== undefined) return found;
     this.needed.push({ kind: "interface", t, args });
@@ -3723,7 +3723,7 @@ export class Typing {
     // A union holding the recursive type itself takes it as it is.
     const held = tk === "union" && this.membersOf(to).includes(from);
     if (!held && (fk === "recursive" || tk === "recursive")) {
-      const pair = `${this.keyOf(from)} ${this.keyOf(to)}`;
+      const pair = `${this.keyId(from)} ${this.keyId(to)}`;
       if (this.assumed.has(pair)) return true;
       this.assumed.add(pair);
       try {

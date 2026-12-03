@@ -1655,10 +1655,8 @@ export class GenericClasses<H extends GenericClassesHost> {
     byKey.set(key, id);
     this.host.genericClassesState.instancesOf.set(template.id, byKey);
     const type = this.host.tables.arenas.classOf(id).type;
-    // The type model finds a class's instance by its type arguments' own keys, written out.
-    let spelled: string[] = [];
-    for (const t of args) spelled.push(this.host.tables.typing.keyOf(t));
-    this.host.tables.typing.noteClassInstance(template.name, spelled.join(","), type);
+    // The type model finds a class's instance by the same key.
+    this.host.tables.typing.noteClassInstance(template.name, key, type);
     let shapeSet = this.host.genericClassesState.shapesOf.get(template.id)!;
     shapeSet.add(shape);
     this.host.genericClassesState.shapesOf.set(template.id, shapeSet);
