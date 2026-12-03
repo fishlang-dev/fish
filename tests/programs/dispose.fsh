@@ -4304,3 +4304,206 @@ function main() {
   const x = (mkH("n") as { d: { names: string[] }; h: Res }).h;
   console.log(x.name);
 }
+// case: dispose_generic_body_taking_a_type_argument_apart_dev
+// expect: drop object.b
+// expect: got object.a
+// expect: drop object.a
+// expect: drop class.b
+// expect: got class.a
+// expect: drop class.a
+// expect: drop made.b
+// expect: got made.a
+// expect: drop made.a
+// expect: drop narrowed.b
+// expect: kept narrowed.a
+// expect: drop narrowed.a
+// expect: drop D whole.a whole.b
+// expect: drop whole.a
+// expect: drop whole.b
+// expect: read whole.a whole.b
+// expect: end
+// A generic body that moves a field out of its type parameter, or converts it to fewer fields,
+// compiles for a type argument with no disposer and drops the rest once; one that only reads
+// compiles for a type argument with a disposer too.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+type E = { a: Res; b: Res };
+class C {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function mkE(k: string): E { return { a: new Res(k + ".a"), b: new Res(k + ".b") }; }
+function first<T extends { a: Res; b: Res }>(v: T): Res { return v.a; }
+function made<T extends { a: Res; b: Res }>(make: () => T): Res { return make().a; }
+function narrowed<T extends { a: Res; b: Res }>(v: T): { a: Res } { return v; }
+function named<T extends { a: Res; b: Res }>(v: T): string { return v.a.name + " " + v.b.name; }
+function main() {
+  {
+    const x = first(mkE("object"));
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = first(new C("class"));
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = made(() => mkE("made"));
+    console.log(`got ${x.name}`);
+  }
+  {
+    const k = narrowed(new C("narrowed"));
+    console.log(`kept ${k.a.name}`);
+  }
+  console.log(`read ${named(new D("whole"))}`);
+  console.log("end");
+}
+// case: dispose_generic_body_taking_a_type_argument_apart_release
+// mode: release
+// expect: drop object.b
+// expect: got object.a
+// expect: drop object.a
+// expect: drop class.b
+// expect: got class.a
+// expect: drop class.a
+// expect: drop made.b
+// expect: got made.a
+// expect: drop made.a
+// expect: drop narrowed.b
+// expect: kept narrowed.a
+// expect: drop narrowed.a
+// expect: drop D whole.a whole.b
+// expect: drop whole.a
+// expect: drop whole.b
+// expect: read whole.a whole.b
+// expect: end
+// A generic body that moves a field out of its type parameter, or converts it to fewer fields,
+// compiles for a type argument with no disposer and drops the rest once; one that only reads
+// compiles for a type argument with a disposer too.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+type E = { a: Res; b: Res };
+class C {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function mkE(k: string): E { return { a: new Res(k + ".a"), b: new Res(k + ".b") }; }
+function first<T extends { a: Res; b: Res }>(v: T): Res { return v.a; }
+function made<T extends { a: Res; b: Res }>(make: () => T): Res { return make().a; }
+function narrowed<T extends { a: Res; b: Res }>(v: T): { a: Res } { return v; }
+function named<T extends { a: Res; b: Res }>(v: T): string { return v.a.name + " " + v.b.name; }
+function main() {
+  {
+    const x = first(mkE("object"));
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = first(new C("class"));
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = made(() => mkE("made"));
+    console.log(`got ${x.name}`);
+  }
+  {
+    const k = narrowed(new C("narrowed"));
+    console.log(`kept ${k.a.name}`);
+  }
+  console.log(`read ${named(new D("whole"))}`);
+  console.log("end");
+}
+// case: dispose_moved_out_of_a_disposable_type_argument
+// error: 'v.a' can't be moved out of 'v': 'D', which 'T' stands for in a call of 'first', has a '[Symbol.dispose]' method
+// A generic body can't move a field out of its type parameter when a type argument has a disposer.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function first<T extends { a: Res; b: Res }>(v: T): Res { return v.a; }
+function main() {
+  const x = first(new D("n"));
+  console.log(x.name);
+}
+// case: dispose_moved_out_of_a_disposable_type_argument_made_in_place
+// error: can't be moved out of '(...)': 'D', which 'T' stands for in a call of 'first', has a '[Symbol.dispose]' method
+// Nor out of one a call in the body makes.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function first<T extends { a: Res; b: Res }>(make: () => T): Res { return make().a; }
+function main() {
+  const x = first(() => new D("n"));
+  console.log(x.name);
+}
+// case: dispose_converted_out_of_a_disposable_type_argument
+// error: 'v', a 'D' in a call of 'narrowed', can't become a '{ a: Res }', which would take a 'D' apart
+// Nor convert it to a type keeping one of its fields.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function narrowed<T extends { a: Res; b: Res }>(v: T): { a: Res } { return v; }
+function main() {
+  const k = narrowed(new D("n"));
+  console.log(k.a.name);
+}
+// case: dispose_moved_out_of_a_disposable_through_a_redundant_bang_on_a_field
+// error: 'h.e!.a' can't be moved out of 'h': 'H' has a '[Symbol.dispose]' method
+// A redundant '!' on the way to a field doesn't hide the instance with a disposer the field is read out of.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+type E = { a: Res; b: Res };
+class H {
+  e: E;
+  constructor(k: string) { this.e = { a: new Res(k + ".a"), b: new Res(k + ".b") }; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop H ${this.e.a.name}`); }
+}
+function main() {
+  const h = new H("n");
+  const x = h.e!.a;
+  console.log(x.name);
+}
