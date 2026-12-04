@@ -12,10 +12,8 @@ import { bare, isLock, isNumeric, redundantBang, type ArrayType, type ClassType,
 
 // A field read through a type parameter in a holder stored as one of several types, where the
 // bound's one layout does not say where the field is.
-export function heldAsSeveral(name: string, at: Ref<Expr>, assigning: boolean): CompileError {
-  const what = assigning ? "assigning to" : "reaching";
-  const instead = `${assigning ? "assign to" : "read"} it where the value has its own type, not a type parameter's`;
-  return new CompileError("E0801", `${what} the field '${name}' through a type parameter, in a value held as one of several types, is not supported yet; ${instead}`, at.start, at.end);
+export function heldAsSeveral(name: string, at: Ref<Expr>): CompileError {
+  return new CompileError("E0801", `reaching the field '${name}' through a type parameter, in a value held as one of several types, is not supported yet; use it where the value has its own type, not a type parameter's`, at.start, at.end);
 }
 
 // The first field a `Places` could not place. The move check leaves it be: codegen asks about the
@@ -359,7 +357,7 @@ export class Places<I extends Instance> {
   fieldIn(this: Mut<this>, holder: Type, name: string, at: Ref<Expr>): Type | undefined {
     const own = typeof holder === "string" ? undefined : this.typing.field(holder, name);
     if (own !== undefined) return own.type;
-    if (this.faults.first === undefined) this.faults.first = heldAsSeveral(name, at, false);
+    if (this.faults.first === undefined) this.faults.first = heldAsSeveral(name, at);
     return undefined;
   }
 

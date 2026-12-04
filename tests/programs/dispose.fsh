@@ -5890,7 +5890,7 @@ function main() {
 }
 
 // case: dispose_field_below_type_parameter_in_holder_of_several_types
-// error: reaching the field 'd' through a type parameter, in a value held as one of several types, is not supported yet; read it where the value has its own type, not a type parameter's
+// error: reaching the field 'd' through a type parameter, in a value held as one of several types, is not supported yet; use it where the value has its own type, not a type parameter's
 type Addr = { hosts: string[]; port: i64 };
 type Named = { d: { name: string; hosts: string[]; port: i64 }; x: string };
 type Plain = { d: Addr; y: i64 };
@@ -5933,7 +5933,7 @@ function main() {
 }
 
 // case: dispose_field_assigned_below_type_parameter_in_checked_holder
-// error: assigning to the field 'd' through a type parameter, in a value held as one of several types, is not supported yet; assign to it where the value has its own type, not a type parameter's
+// error: reaching the field 'd' through a type parameter, in a value held as one of several types, is not supported yet; use it where the value has its own type, not a type parameter's
 type Addr = { hosts: string[]; port: i64 };
 type Inner = { d: Addr | undefined; k: string };
 type Outer = { w: Inner | undefined; t: string };

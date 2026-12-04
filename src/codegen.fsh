@@ -16452,7 +16452,7 @@ class Codegen implements PrintHost, ComptimeHost {
     const holder = this.stored(target.object);
     const object = this.tables.typing.unfold(this.referent(holder)) as ObjectType | ClassType;
     if (this.kindOf(object) === "union" && !this.allHold(object, target.name)) {
-      this.deferred(heldAsSeveral(target.name, target, true));
+      this.deferred(heldAsSeveral(target.name, target));
       return "null";
     }
     // A reference narrowed to some members of its union still points at the whole union.
