@@ -5208,3 +5208,629 @@ function main() {
   console.log(spares(new Pool(k + "12")).length);
   console.log("end");
 }
+// case: dispose_narrowed_field_moved_out_of_a_disposable_type_argument
+// error: 'v.d' can't be moved out of 'v': 'Link', which 'T' stands for in a call of 'pick', has a '[Symbol.dispose]' method
+// A check that ruled the class out leaves the field's other member where the union holds it, so handing it on would empty a field of an instance whose disposer has yet to run.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Link {
+  d: Conn | Addr;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "-2"], port: 5 }; }
+  held(): usize { return this.d instanceof Conn ? 0 : this.d.hosts.length; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Link ${this.t} ${this.held()}`); }
+}
+function none(): Addr { return { hosts: [], port: 0 }; }
+function pick<T extends { d: Conn | Addr }>(v: T): Addr {
+  if (v.d instanceof Conn) return none();
+  return v.d;
+}
+function main() {
+  console.log(pick(new Link("n")).hosts.length);
+}
+// case: dispose_narrowed_field_moved_out_of_a_disposable_object_typed_parameter
+// error: 'v.d' can't be moved out of 'v': 'Link', which '{ d: { hosts: string[]; port: i64 } | Conn }' stands for in a call of 'pick', has a '[Symbol.dispose]' method
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Link {
+  d: Conn | Addr;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "-2"], port: 5 }; }
+  held(): usize { return this.d instanceof Conn ? 0 : this.d.hosts.length; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Link ${this.t} ${this.held()}`); }
+}
+function none(): Addr { return { hosts: [], port: 0 }; }
+function pick(v: { d: Conn | Addr }): Addr {
+  if (v.d instanceof Conn) return none();
+  return v.d;
+}
+function main() {
+  console.log(pick(new Link("n")).hosts.length);
+}
+// case: dispose_narrowed_field_of_a_disposable_type_argument_bound_to_a_local
+// error: 'v.d' can't be moved out of 'v': 'Link', which 'T' stands for in a call of 'pick', has a '[Symbol.dispose]' method
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Link {
+  d: Conn | Addr;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "-2"], port: 5 }; }
+  held(): usize { return this.d instanceof Conn ? 0 : this.d.hosts.length; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Link ${this.t} ${this.held()}`); }
+}
+function none(): Addr { return { hosts: [], port: 0 }; }
+function pick<T extends { d: Conn | Addr }>(v: T): Addr {
+  if (!(v.d instanceof Conn)) {
+    const x = v.d;
+    return x;
+  }
+  return none();
+}
+function main() {
+  console.log(pick(new Link("n")).hosts.length);
+}
+// case: dispose_narrowed_field_moved_out_of_a_disposable_type_argument_in_a_conditional
+// error: 'v.d' can't be moved out of 'v': 'Link', which 'T' stands for in a call of 'pick', has a '[Symbol.dispose]' method
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Link {
+  d: Conn | Addr;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "-2"], port: 5 }; }
+  held(): usize { return this.d instanceof Conn ? 0 : this.d.hosts.length; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Link ${this.t} ${this.held()}`); }
+}
+function none(): Addr { return { hosts: [], port: 0 }; }
+function pick<T extends { d: Conn | Addr }>(v: T): Addr { return v.d instanceof Conn ? none() : v.d; }
+function main() {
+  console.log(pick(new Link("n")).hosts.length);
+}
+// case: dispose_field_of_a_narrowed_field_moved_out_of_a_disposable_type_argument
+// error: 'v.d.hosts' can't be moved out of 'v': 'Link', which 'T' stands for in a call of 'listed', has a '[Symbol.dispose]' method
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Link {
+  d: Conn | Addr;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "-2"], port: 5 }; }
+  held(): usize { return this.d instanceof Conn ? 0 : this.d.hosts.length; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Link ${this.t} ${this.held()}`); }
+}
+function none(): Addr { return { hosts: [], port: 0 }; }
+function listed<T extends { d: Conn | Addr }>(v: T): string[] {
+  if (v.d instanceof Conn) return [];
+  const hosts = v.d.hosts;
+  return hosts;
+}
+function main() {
+  console.log(listed(new Link("n")).length);
+}
+// case: dispose_narrowed_field_of_a_disposable_type_argument_destructured
+// error: 'v.d.hosts' can't be moved out of 'v': 'Link', which 'T' stands for in a call of 'pick', has a '[Symbol.dispose]' method
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Link {
+  d: Conn | Addr;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "-2"], port: 5 }; }
+  held(): usize { return this.d instanceof Conn ? 0 : this.d.hosts.length; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Link ${this.t} ${this.held()}`); }
+}
+function none(): Addr { return { hosts: [], port: 0 }; }
+function pick<T extends { d: Conn | Addr }>(v: T): Addr {
+  if (v.d instanceof Conn) return none();
+  const { hosts, port } = v.d;
+  return { hosts, port };
+}
+function main() {
+  console.log(pick(new Link("n")).hosts.length);
+}
+// case: dispose_narrowed_field_of_a_disposable_type_argument_moved_into_an_array
+// error: 'v.d' can't be moved out of 'v': 'Link', which 'T' stands for in a call of 'listed', has a '[Symbol.dispose]' method
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Link {
+  d: Conn | Addr;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "-2"], port: 5 }; }
+  held(): usize { return this.d instanceof Conn ? 0 : this.d.hosts.length; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Link ${this.t} ${this.held()}`); }
+}
+function none(): Addr { return { hosts: [], port: 0 }; }
+function listed<T extends { d: Conn | Addr }>(v: T): Addr[] {
+  if (v.d instanceof Conn) return [];
+  return [v.d];
+}
+function main() {
+  console.log(listed(new Link("n")).length);
+}
+// case: dispose_narrowed_field_moved_out_of_a_disposable_field_of_a_type_argument
+// error: 'v.w.d' can't be moved out of 'v.w': 'Link', which 'v.w' is in a call of 'pick', has a '[Symbol.dispose]' method
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Link {
+  d: Conn | Addr;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "-2"], port: 5 }; }
+  held(): usize { return this.d instanceof Conn ? 0 : this.d.hosts.length; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Link ${this.t} ${this.held()}`); }
+}
+function none(): Addr { return { hosts: [], port: 0 }; }
+function pick<T extends { w: { d: Conn | Addr } }>(v: T): Addr {
+  if (v.w.d instanceof Conn) return none();
+  return v.w.d;
+}
+function main() {
+  console.log(pick({ w: new Link("n"), k: 1 }).hosts.length);
+}
+// case: dispose_narrowed_field_moved_out_of_a_disposable_in_a_generic_class
+// error: 'this.v.d' can't be moved out of 'this.v': 'Link', which 'T' stands for in a call of 'Box<Link>.open', has a '[Symbol.dispose]' method
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Link {
+  d: Conn | Addr;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "-2"], port: 5 }; }
+  held(): usize { return this.d instanceof Conn ? 0 : this.d.hosts.length; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Link ${this.t} ${this.held()}`); }
+}
+function none(): Addr { return { hosts: [], port: 0 }; }
+class Box<T extends { d: Conn | Addr }> {
+  v: T;
+  constructor(v: T) { this.v = v; }
+  open(this: Own<this>): Addr {
+    if (this.v.d instanceof Conn) return none();
+    return this.v.d;
+  }
+}
+function main() {
+  const b = new Box(new Link("n"));
+  console.log(b.open().hosts.length);
+}
+// case: dispose_field_copied_out_of_a_disposable_through_a_wrapped_unwrap_dev
+// expect: drop Conn 2 k1.r
+// expect: drop k1.r
+// expect: k1 2 7
+// expect: drop Conn 2 k2.r
+// expect: drop k2.r
+// expect: k2 2 7
+// expect: drop Conn 2 k3.r
+// expect: drop k3.r
+// expect: k3 2 7
+// expect: drop Conn 2 k4.r
+// expect: drop k4.r
+// expect: k4 2 7
+// expect: drop Pool k5 2
+// expect: drop Conn 2 k5.d.r
+// expect: drop k5.d.r
+// expect: k5.d 2 7
+// expect: drop Pool k6 2
+// expect: drop Conn 2 k6.d.r
+// expect: drop k6.d.r
+// expect: k6.d 2 7
+// expect: drop Pool k7 2
+// expect: drop Conn 2 k7.d.r
+// expect: drop k7.d.r
+// expect: k7.d 2 7
+// expect: drop Pool k8 2
+// expect: drop Conn 2 k8.d.r
+// expect: drop k8.d.r
+// expect: k8.d 2 7
+// expect: drop Spare k9 2
+// expect: k9 2 9
+// expect: drop Spare k10 2
+// expect: k10 2 9
+// expect: drop Spare k11 2
+// expect: k11 2 9
+// expect: drop Spare k12 2
+// expect: k12 2 9
+// expect: end
+// A '!' or a narrowing 'as' gives a copy of what it unwraps however many 'satisfies' or widening 'as' stand between it and the field, so the instance with a disposer the field is read out of stays whole and its disposer runs once.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Pool {
+  d: Conn | undefined;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = new Conn(t + ".d"); }
+  held(): usize { return this.d === undefined ? 0 : this.d.hosts.length; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Pool ${this.t} ${this.held()}`); }
+}
+class Spare {
+  d: Addr | undefined;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "-2"], port: 9 }; }
+  held(): usize { return this.d === undefined ? 0 : this.d.hosts.length; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Spare ${this.t} ${this.held()}`); }
+}
+function flag(): boolean { return true; }
+function key(): string { return flag() ? "k" : "j"; }
+function none(): Addr { return { hosts: [], port: 0 }; }
+function show(a: Addr): void { console.log(a.hosts[0], a.hosts.length, a.port); }
+function kept<T extends { d?: Addr }>(v: T): Addr { return (v.d satisfies Addr | undefined)!; }
+function cast<T extends { d?: Addr }>(v: T): Addr { return (v.d as Addr | undefined)!; }
+function picked<T extends { d?: Addr }>(v: T): Addr { return (v.d satisfies Addr | undefined) as Addr; }
+function named<T extends { d?: Addr }>(v: T): Addr {
+  const x = (v.d satisfies Addr | undefined)!;
+  return x;
+}
+function keptSet<T extends { d: Addr | undefined }>(v: T): Addr { return (v.d satisfies Addr | undefined)!; }
+function castSet<T extends { d: Addr | undefined }>(v: T): Addr { return (v.d as Addr | undefined)!; }
+function pickedSet<T extends { d: Addr | undefined }>(v: T): Addr { return (v.d satisfies Addr | undefined) as Addr; }
+function namedSet<T extends { d: Addr | undefined }>(v: T): Addr {
+  const x = (v.d satisfies Addr | undefined)!;
+  return x;
+}
+function main() {
+  const k = key();
+  const a: { d?: Conn; h: string } = { d: new Conn(k + "1"), h: k };
+  show(kept(a));
+  const b: { d?: Conn; h: string } = { d: new Conn(k + "2"), h: k };
+  show(cast(b));
+  const c: { d?: Conn; h: string } = { d: new Conn(k + "3"), h: k };
+  show(picked(c));
+  const d: { d?: Conn; h: string } = { d: new Conn(k + "4"), h: k };
+  show(named(d));
+  show(keptSet(new Pool(k + "5")));
+  show(castSet(new Pool(k + "6")));
+  show(pickedSet(new Pool(k + "7")));
+  show(namedSet(new Pool(k + "8")));
+  show(keptSet(new Spare(k + "9")));
+  show(castSet(new Spare(k + "10")));
+  show(pickedSet(new Spare(k + "11")));
+  show(namedSet(new Spare(k + "12")));
+  console.log("end");
+}
+// case: dispose_field_copied_out_of_a_disposable_through_a_wrapped_unwrap_release
+// mode: release
+// expect: drop Conn 2 k1.r
+// expect: drop k1.r
+// expect: k1 2 7
+// expect: drop Conn 2 k2.r
+// expect: drop k2.r
+// expect: k2 2 7
+// expect: drop Conn 2 k3.r
+// expect: drop k3.r
+// expect: k3 2 7
+// expect: drop Conn 2 k4.r
+// expect: drop k4.r
+// expect: k4 2 7
+// expect: drop Pool k5 2
+// expect: drop Conn 2 k5.d.r
+// expect: drop k5.d.r
+// expect: k5.d 2 7
+// expect: drop Pool k6 2
+// expect: drop Conn 2 k6.d.r
+// expect: drop k6.d.r
+// expect: k6.d 2 7
+// expect: drop Pool k7 2
+// expect: drop Conn 2 k7.d.r
+// expect: drop k7.d.r
+// expect: k7.d 2 7
+// expect: drop Pool k8 2
+// expect: drop Conn 2 k8.d.r
+// expect: drop k8.d.r
+// expect: k8.d 2 7
+// expect: drop Spare k9 2
+// expect: k9 2 9
+// expect: drop Spare k10 2
+// expect: k10 2 9
+// expect: drop Spare k11 2
+// expect: k11 2 9
+// expect: drop Spare k12 2
+// expect: k12 2 9
+// expect: end
+// A '!' or a narrowing 'as' gives a copy of what it unwraps however many 'satisfies' or widening 'as' stand between it and the field, so the instance with a disposer the field is read out of stays whole and its disposer runs once.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Pool {
+  d: Conn | undefined;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = new Conn(t + ".d"); }
+  held(): usize { return this.d === undefined ? 0 : this.d.hosts.length; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Pool ${this.t} ${this.held()}`); }
+}
+class Spare {
+  d: Addr | undefined;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "-2"], port: 9 }; }
+  held(): usize { return this.d === undefined ? 0 : this.d.hosts.length; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Spare ${this.t} ${this.held()}`); }
+}
+function flag(): boolean { return true; }
+function key(): string { return flag() ? "k" : "j"; }
+function none(): Addr { return { hosts: [], port: 0 }; }
+function show(a: Addr): void { console.log(a.hosts[0], a.hosts.length, a.port); }
+function kept<T extends { d?: Addr }>(v: T): Addr { return (v.d satisfies Addr | undefined)!; }
+function cast<T extends { d?: Addr }>(v: T): Addr { return (v.d as Addr | undefined)!; }
+function picked<T extends { d?: Addr }>(v: T): Addr { return (v.d satisfies Addr | undefined) as Addr; }
+function named<T extends { d?: Addr }>(v: T): Addr {
+  const x = (v.d satisfies Addr | undefined)!;
+  return x;
+}
+function keptSet<T extends { d: Addr | undefined }>(v: T): Addr { return (v.d satisfies Addr | undefined)!; }
+function castSet<T extends { d: Addr | undefined }>(v: T): Addr { return (v.d as Addr | undefined)!; }
+function pickedSet<T extends { d: Addr | undefined }>(v: T): Addr { return (v.d satisfies Addr | undefined) as Addr; }
+function namedSet<T extends { d: Addr | undefined }>(v: T): Addr {
+  const x = (v.d satisfies Addr | undefined)!;
+  return x;
+}
+function main() {
+  const k = key();
+  const a: { d?: Conn; h: string } = { d: new Conn(k + "1"), h: k };
+  show(kept(a));
+  const b: { d?: Conn; h: string } = { d: new Conn(k + "2"), h: k };
+  show(cast(b));
+  const c: { d?: Conn; h: string } = { d: new Conn(k + "3"), h: k };
+  show(picked(c));
+  const d: { d?: Conn; h: string } = { d: new Conn(k + "4"), h: k };
+  show(named(d));
+  show(keptSet(new Pool(k + "5")));
+  show(castSet(new Pool(k + "6")));
+  show(pickedSet(new Pool(k + "7")));
+  show(namedSet(new Pool(k + "8")));
+  show(keptSet(new Spare(k + "9")));
+  show(castSet(new Spare(k + "10")));
+  show(pickedSet(new Spare(k + "11")));
+  show(namedSet(new Spare(k + "12")));
+  console.log("end");
+}
+// case: dispose_checked_field_copied_out_of_a_disposable_storing_it_as_one_member_dev
+// expect: drop Route k1 2
+// expect: k1 2 9
+// expect: drop Route k2 2
+// expect: k2 2 9
+// expect: drop Route k3 2
+// expect: k3 2 9
+// expect: drop Route k4 2
+// expect: 2
+// expect: drop Route k5 2
+// expect: k5 2 9
+// expect: drop Route k6 2
+// expect: k6 2 9
+// expect: end
+// A field checked against a union its bound gives it, in an instance that stores it as one member alone, is read out as a copy, so the instance stays whole for its disposer.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Route {
+  d: Addr;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "-2"], port: 9 }; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Route ${this.t} ${this.d.hosts.length}`); }
+}
+function flag(): boolean { return true; }
+function key(): string { return flag() ? "k" : "j"; }
+function none(): Addr { return { hosts: [], port: 0 }; }
+function show(a: Addr): void { console.log(a.hosts[0], a.hosts.length, a.port); }
+function checked<T extends { d: Addr | undefined }>(v: T): Addr {
+  if (v.d !== undefined) return v.d;
+  return none();
+}
+function optional<T extends { d?: Addr }>(v: T): Addr {
+  if (v.d !== undefined) return v.d;
+  return none();
+}
+function chosen<T extends { d: Addr | undefined }>(v: T): Addr { return v.d !== undefined ? v.d : none(); }
+function hosts<T extends { d: Addr | undefined }>(v: T): string[] {
+  if (v.d !== undefined) return v.d.hosts;
+  return [];
+}
+function typed<T extends { d: Addr | string }>(v: T): Addr {
+  if (typeof v.d !== "string") return v.d;
+  return none();
+}
+function implicit(v: { d: Addr | undefined }): Addr {
+  if (v.d !== undefined) return v.d;
+  return none();
+}
+function main() {
+  const k = key();
+  show(checked(new Route(k + "1")));
+  show(optional(new Route(k + "2")));
+  show(chosen(new Route(k + "3")));
+  console.log(hosts(new Route(k + "4")).length);
+  show(typed(new Route(k + "5")));
+  show(implicit(new Route(k + "6")));
+  console.log("end");
+}
+// case: dispose_checked_field_copied_out_of_a_disposable_storing_it_as_one_member_release
+// mode: release
+// expect: drop Route k1 2
+// expect: k1 2 9
+// expect: drop Route k2 2
+// expect: k2 2 9
+// expect: drop Route k3 2
+// expect: k3 2 9
+// expect: drop Route k4 2
+// expect: 2
+// expect: drop Route k5 2
+// expect: k5 2 9
+// expect: drop Route k6 2
+// expect: k6 2 9
+// expect: end
+// A field checked against a union its bound gives it, in an instance that stores it as one member alone, is read out as a copy, so the instance stays whole for its disposer.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Route {
+  d: Addr;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "-2"], port: 9 }; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Route ${this.t} ${this.d.hosts.length}`); }
+}
+function flag(): boolean { return true; }
+function key(): string { return flag() ? "k" : "j"; }
+function none(): Addr { return { hosts: [], port: 0 }; }
+function show(a: Addr): void { console.log(a.hosts[0], a.hosts.length, a.port); }
+function checked<T extends { d: Addr | undefined }>(v: T): Addr {
+  if (v.d !== undefined) return v.d;
+  return none();
+}
+function optional<T extends { d?: Addr }>(v: T): Addr {
+  if (v.d !== undefined) return v.d;
+  return none();
+}
+function chosen<T extends { d: Addr | undefined }>(v: T): Addr { return v.d !== undefined ? v.d : none(); }
+function hosts<T extends { d: Addr | undefined }>(v: T): string[] {
+  if (v.d !== undefined) return v.d.hosts;
+  return [];
+}
+function typed<T extends { d: Addr | string }>(v: T): Addr {
+  if (typeof v.d !== "string") return v.d;
+  return none();
+}
+function implicit(v: { d: Addr | undefined }): Addr {
+  if (v.d !== undefined) return v.d;
+  return none();
+}
+function main() {
+  const k = key();
+  show(checked(new Route(k + "1")));
+  show(optional(new Route(k + "2")));
+  show(chosen(new Route(k + "3")));
+  console.log(hosts(new Route(k + "4")).length);
+  show(typed(new Route(k + "5")));
+  show(implicit(new Route(k + "6")));
+  console.log("end");
+}

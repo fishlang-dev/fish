@@ -10,8 +10,9 @@ import { bindings } from "./match.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { indexText, MAP_CHANGES, restSuffix } from "./values.fsh";
 import { holdsNode } from "./check.fsh";
-import { EMBEDDED, bare, readsFrom, redundantBang, type ClassType, type Field, type ObjectType, type RefType, type Type, type Typing, type UnionType } from "./typing.fsh";
+import { EMBEDDED, readsFrom, redundantBang, type ClassType, type Field, type ObjectType, type RefType, type Type, type Typing, type UnionType } from "./typing.fsh";
 import { nextId } from "./nodes.fsh";
+import { Places } from "./places.fsh";
 import type { Id } from "./ids.fsh";
 
 // Moves and borrows: a value that isn't Copy has one owner, so passing, assigning, storing or
@@ -206,8 +207,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // whose values are moved out, by node id.
   movedOut = new Set<LocalId>();
   consumed = new Set<usize>();
-  // The operands of a `!` or a narrowing `as` whose value is a copy, by node id.
-  copiedOperands = new Set<usize>();
+  // What handing a value over does to each expression it is read through, by node id: the place
+  // it leaves empty, and those it copies out of, which stay whole.
+  emptying = new Set<usize>();
+  copied = new Set<usize>();
   // Whether the body stores a value holding references into `this`.
   keepsInThis = false;
   // Active fresh `match` expressions whose temporary subject is dropped when the match ends.
@@ -805,7 +808,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // A value lent to a reference stays where it is.
     const lentAs = this.coercions.get(e.id);
     if (lentAs !== undefined && this.isRef(cx, lentAs) && !this.isRef(cx, cx.instance.types.get(e)!)) consume = undefined;
-    else if (consume !== undefined && (lentAs !== undefined || readsFrom(e).id !== e.id)) this.keptWhole(cx, e, lentAs);
+    if (consume !== undefined) {
+      this.handing(cx, e);
+      if (lentAs !== undefined || readsFrom(e).id !== e.id) this.keptWhole(cx, e, lentAs);
+    }
     switch (e.kind) {
       case "int":
       case "bool":
@@ -1091,13 +1097,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           return;
         }
         this.outOfBorrow(cx, e.expr, e, consume);
-        this.unwrapped(cx, e, e.expr);
         this.expr(cx, e.expr, consume);
         return;
       case "as":
         if (narrowsUnion(cx.tables.typing, cx.instance, this.coercions, e)) {
           this.outOfBorrow(cx, e.expr, e, consume);
-          this.unwrapped(cx, e, e.expr);
           this.expr(cx, e.expr, consume);
           return;
         }
@@ -1875,14 +1879,16 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       throw withFixes(new CompileError("E0202", this.hinted(cx, type, `'${this.text(cx, e)}' can't be moved out of '${name}', which only borrows it; use '${this.text(cx, e)}.clone()'`), e.start, e.end), this.fixesForMove(cx, moveInfo));
     }
     // Nor out of a reference a field holds, or a shared value every clone of it uses.
-    const copies = !cx.tables.typing.holdsMoveOnly(type) && !this.empties(cx, e);
+    const low = cx.tables.typing.lower(type);
+    const copies = e.kind !== "shorthand" && (this.copied.has(e.id) || (!this.emptying.has(e.id) && !cx.tables.typing.holdsMoveOnly(low)));
     this.movedThrough(cx, e, e, type, copies);
     if (place.startsWith("this") && cx.f.self?.owned !== true) {
       throw withFixes(new CompileError("E0202", this.hinted(cx, type, `'${this.text(cx, e)}' can't be moved out of 'this', since it is only borrowed here; use '${this.text(cx, e)}.clone()'`), e.start, e.end), this.fixesForMove(cx, moveInfo));
     }
     // A closure moving out what it captures holds it, and can run only once.
     if (rootId !== undefined && cx.instance.captures !== undefined && cx.instance.captures.has(rootId)) this.movedOut.add(rootId);
-    this.consumed.add(e.id);
+    // Only a move recorded here empties a place: codegen copies what is read out of any other.
+    if (!copies) this.consumed.add(e.id);
     const note = this.hinted(cx, type, consume!.replaceAll(PLACE, this.text(cx, e)));
     if (cx.tables.session.borrows !== undefined) cx.tables.session.borrows.push({ kind: "move", start: e.start, end: e.end, text: note });
     if (this.state !== null) this.state.moves.set(place, { start: e.start, end: e.end, note, passes: copyPasses(this.passes), fix: moveInfo });
@@ -2641,7 +2647,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const concrete = typeof held === "string" ? held : cx.tables.typing.lower(held);
     const kind = this.record(cx, concrete)?.kind;
     const found = kind === "object" || kind === "class" ? cx.tables.typing.field(concrete as ObjectType, e.name)?.type : undefined;
-    return found === undefined || read === undefined ? read : this.narrowedTo(cx, found, read);
+    if (found === undefined || read === undefined) return read;
+    // A check that saw the type the field is stored as left the one member it is read as.
+    if (this.places(cx).inPayload(e)) return read;
+    return this.narrowedTo(cx, found, read);
   }
 
   isParam(cx: Ref<MoveCx<T, B, I>>, t: Type): boolean {
@@ -3003,7 +3012,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // A read that copies leaves the value it is read from whole. One that moves empties a place,
     // and takes what is never copied out of a value held in no variable, the rest of which is then
     // dropped without it. Anything else read out of such a value is a copy of part of it.
-    const moves = !cx.tables.typing.isCopy(read) && !this.copiedOperands.has(e.id) && (cx.tables.typing.holdsMoveOnly(read) || this.empties(cx, e));
+    const low = cx.tables.typing.lower(read);
+    const moves = !cx.tables.typing.isCopy(read) && (this.emptying.has(e.id) || (!this.copied.has(e.id) && cx.tables.typing.holdsMoveOnly(low)));
     if (written !== read && moves) {
       this.takenApart(cx, e, written, read);
       const from = cx.tables.typing.lower(written);
@@ -3018,33 +3028,37 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (to !== undefined && cx.tables.typing.holdsMoveOnly(to) && (moves || written === read)) this.takenApart(cx, e, written, to);
   }
 
-  // A `!` or a narrowing `as` gives a copy of what its operand holds, unless that is never copied:
-  // the operand's place then keeps its value, however the operand is read.
-  unwrapped(this: Mut<this>, cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>, operand: Ref<Expr>): void {
-    const given = cx.instance.types.get(e);
-    if (given !== undefined && !cx.tables.typing.holdsMoveOnly(given)) this.copiedOperands.add(operand.id);
+  // This body's places, read as codegen reads them once the instance's types are lowered.
+  places(cx: Mut<MoveCx<T, B, I>>): Places<I> {
+    return new Places(cx.tables.typing, cx.tables.arenas, cx.instance, cx.tables.boxedMembers, false);
   }
 
-  // Whether a read that moves empties the place it names. It is a copy, as codegen reads it, when
-  // a `!` or a narrowing `as` gives it or reads it, when it is a field of what a `!` or a cast
-  // gives, and when a check narrowed a field on its path that is stored as another type than the
-  // check saw.
-  empties(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Named>): boolean {
-    if (e.kind === "shorthand") return true;
-    if (this.copiedOperands.has(e.id) || this.key(cx, e) === undefined) return false;
-    // A wrapper that hands its operand's value on reads as its operand does.
-    let at: Ref<Expr> = bare(e);
-    while (at.kind === "satisfies" || at.kind === "unsafe" || (at.kind === "as" && !narrowsUnion(cx.tables.typing, cx.instance, this.coercions, at))) at = bare(readsFrom(at));
-    if (at.kind === "nonNull" || at.kind === "as") return false;
-    while (at.kind === "member") {
-      if (cx.instance.narrowedFields?.has(at) === true) {
-        const read = cx.instance.types.get(at);
-        if (this.actual(cx, at) !== read) return false;
-      }
-      at = bare(readsFrom(at));
-      if (at.kind === "nonNull" || at.kind === "as" || at.kind === "satisfies" || at.kind === "unsafe") return false;
+  // Records what handing `e` over does to each expression its value is read through, down to the
+  // place it names. A value that is never copied moves out of them all. Any other moves only out
+  // of the place `movedOutOf` gives, which codegen asks too before it empties one, and is a copy
+  // of what every other holds: of what a `!` or a narrowing `as` unwraps, of a field a check
+  // narrowed that is stored as another type than the check saw, and of what is converted to a
+  // type keeping only part of it. The expressions under `e` are marked here, so each is asked
+  // about once, as part of what it is handed over in.
+  handing(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): void {
+    if (this.copied.has(e.id) || this.emptying.has(e.id)) return;
+    const read = cx.instance.types.get(e);
+    if (read === undefined) return;
+    const wrapper = e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies" || e.kind === "unsafe";
+    // A value copied bit for bit moves nothing, unless it is read out of something that would.
+    if (cx.tables.typing.isCopy(read) && !wrapper) return;
+    const low = cx.tables.typing.lower(read);
+    if (cx.tables.typing.holdsMoveOnly(low)) return;
+    const found = cx.tables.typing.isCopy(read) ? undefined : this.places(cx).movedOutOf(e);
+    // Only a place this check follows has a move recorded on it.
+    const from = found !== undefined && this.key(cx, found) !== undefined ? found.id : undefined;
+    let at: Ref<Expr> = e;
+    while (true) {
+      if (at.id === from) this.emptying.add(at.id);
+      else this.copied.add(at.id);
+      if (at.kind !== "nonNull" && at.kind !== "as" && at.kind !== "satisfies" && at.kind !== "unsafe") return;
+      at = readsFrom(at);
     }
-    return true;
   }
 
   // The field converting a value to a type with fewer fields leaves out, where it holds something

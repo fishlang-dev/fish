@@ -1,0 +1,360 @@
+import type { Arenas } from "./arenas.fsh";
+import type { Instance } from "./check.fsh";
+import type { NodeMap } from "./nodes.fsh";
+import type { Expr } from "./parser.fsh";
+import { rustClassOf } from "./rust.fsh";
+import { bare, isLock, isNumeric, redundantBang, type ArrayType, type ClassType, type DynType, type Field, type FixedType, type ObjectType, type Type, type Typing } from "./typing.fsh";
+
+// Where values live, and what handing one over does to the place it is read from. The move check
+// and codegen both ask here, so the place the move check takes a value to be moved out of is the
+// one codegen leaves empty, and a read the move check takes for a copy is one codegen copies.
+
+// A union's members, or the one type that isn't one.
+export function membersOf(typing: Ref<Typing>, t: Type): Type[] {
+  if (typeof t === "string") return [t];
+  const r = typing.rec(t);
+  return r.kind === "union" ? [...r.members] : [t];
+}
+
+// What `as`, `satisfies` or `unsafe` wraps.
+export function innerOf<A extends Lifetime>(e: Ref<Expr, A>): Ref<Expr, A> {
+  if (e.kind === "as") return e.expr;
+  if (e.kind === "satisfies") return e.expr;
+  if (e.kind === "unsafe") return e.expr;
+  return e;
+}
+
+// The object a member or index expression reads from.
+export function partOf<A extends Lifetime>(e: Ref<Expr, A>): Ref<Expr, A> {
+  if (e.kind === "member") return e.object;
+  if (e.kind === "index") return e.object;
+  return e;
+}
+
+// The parts of an aggregate value, each with its index: an instance's embedded base, then its
+// fields; an object's or a closure's fields.
+export function partsOf(typing: Ref<Typing>, type: Exclude<Type, string>): [Type, usize][] {
+  const r = typing.rec(type);
+  // A lock is its word, then what it holds.
+  if (r.kind === "interior") return isLock(r) ? [[r.of, 1]] : [];
+  if (r.kind !== "object" && r.kind !== "class" && r.kind !== "closure" && r.kind !== "variant" && r.kind !== "generator" && r.kind !== "future") return [];
+  let out: [Type, usize][] = r.kind === "class" && r.base !== undefined ? [[r.base, 0]] : [];
+  const offset = out.length;
+  const held = r.kind === "generator" || r.kind === "future" ? r.frame : r.fields;
+  for (let i: usize = 0; i < held.length; i++) out.push([held[i]!.type, i + offset]);
+  return out;
+}
+
+// Whether a value of the type owns memory it gives back when dropped: a string, or anything
+// holding one by value.
+export function needsDrop(typing: Ref<Typing>, type: Type | undefined): boolean {
+  if (type === "string" || type === "bigint" || (type !== undefined && rustClassOf(typing, type) !== undefined)) return true;
+  if (type === undefined || typeof type === "string") return false;
+  const r = typing.rec(type);
+  if (r.kind === "handle") return true;
+  if (r.kind === "union") return r.members.some((m) => needsDrop(typing, m));
+  if (r.kind === "array" || r.kind === "map" || r.kind === "shared" || r.kind === "block" || r.kind === "dyn" || r.kind === "recursive") return true;
+  if (r.kind === "fixed") return r.size > 0 && needsDrop(typing, r.element);
+  if (r.kind === "interior" && !isLock(r)) return needsDrop(typing, r.of);
+  // An instance with a disposer runs it when dropped, whatever its fields own.
+  if (r.kind === "class" && r.disposes === true) return true;
+  return partsOf(typing, type).some(([t]) => needsDrop(typing, t));
+}
+
+// Whether converting a value reads some of it out of a recursive type's block.
+export function unboxes(typing: Mut<Typing>, from: Type, to: Type): boolean {
+  if (from === to) return false;
+  const fromAll = membersOf(typing, from);
+  // A recursive type's block holds its unfolded members as they are, so a value boxed into one
+  // keeps the blocks its members own.
+  const held = typing.kindOf(to) === "recursive" ? typing.unfolded(to) : to;
+  const toAll = membersOf(typing, held);
+  return fromAll.some((m) => typing.kindOf(m) === "recursive" && !toAll.includes(m));
+}
+
+// Whether converting a value moves some of it into a recursive type's block.
+export function boxes(typing: Ref<Typing>, from: Type, to: Type): boolean {
+  if (from === to) return false;
+  const pointed = typing.recOf(from);
+  const fromAll = membersOf(typing, pointed?.kind === "ref" ? pointed.to : from);
+  const toAll = membersOf(typing, to);
+  return toAll.some((m) => typing.kindOf(m) === "recursive") && fromAll.some((m) => !toAll.includes(m));
+}
+
+// Whether converting a value from one type to another keeps all it owns: putting it in a
+// union, taking a union's member out, or moving it to a union holding all its members.
+export function keepsAll(typing: Mut<Typing>, from: Type, to: Type): boolean {
+  if (!needsDrop(typing, from) || typing.kindOf(to) === "dyn" || typing.lower(from) === typing.lower(to)) return true;
+  const fromAll = membersOf(typing, from);
+  // Until every body is checked an `unknown` has no members to look among. It will hold each
+  // type stored in it as it is, but a literal as its base type and an enum's member as its enum.
+  if (typing.kindOf(to) === "unknown") {
+    return fromAll.every((m) => {
+      const r = typing.recOf(m);
+      return r?.kind !== "literal" && !(r?.kind === "variant" && r.of !== undefined);
+    });
+  }
+  const toAll = membersOf(typing, to);
+  if (fromAll.every((m) => toAll.includes(m)) || fromAll.includes(to)) return true;
+  for (const m of fromAll) {
+    let kept = false;
+    for (const t of toAll) {
+      if (!keepsPart(typing, m, t)) continue;
+      kept = true;
+      break;
+    }
+    if (!kept) return false;
+  }
+  return true;
+}
+
+// Whether a member converts to another keeping all it owns: moved into a recursive type's
+// block, or an object whose fields each do.
+export function keepsPart(typing: Mut<Typing>, from: Type, to: Type): boolean {
+  const target = typing.recOf(to);
+  if (target !== undefined && target.kind === "dyn") return true;
+  if (target !== undefined && target.kind === "recursive") return keepsAll(typing, from, target.of);
+  const source = typing.recOf(from);
+  if (source === undefined || source.kind !== "object" || target === undefined || target.kind !== "object") return false;
+  const fields: Field[] = [...source.fields];
+  for (const f of fields) {
+    const kept = typing.field(to as ObjectType, f.name);
+    if (kept !== undefined ? !keepsAll(typing, f.type, kept.type) : needsDrop(typing, f.type)) return false;
+  }
+  return true;
+}
+
+// The type a field every member of a union holds is stored as, when each member is an object
+// or an instance keeping it in the payload as the same type: then whichever member the union
+// holds, the field has a place there.
+export function sharedPlace(typing: Mut<Typing>, union: Type, name: string): Type | undefined {
+  const r = typing.recOf(union);
+  if (r?.kind !== "union") return undefined;
+  const members: Type[] = [...r.members];
+  let found: Type | undefined = undefined;
+  for (const m of members) {
+    const kind = typing.kindOf(m);
+    if (kind !== "object" && kind !== "class") return undefined;
+    const f = typing.field(m as ObjectType | ClassType, name);
+    if (f === undefined || (found !== undefined && typing.lower(f.type) !== typing.lower(found))) return undefined;
+    found = f.type;
+  }
+  return found;
+}
+
+// One body's places, read from its instance's tables. Made where it is asked.
+export class Places<I extends Instance> {
+  typing: Mut<Typing>;
+  arenas: Ref<Arenas>;
+  instance: Ref<I>;
+  // The values the program boxes into a Dyn where they stand.
+  boxed: Ref<NodeMap<Expr, DynType>>;
+  // Whether the instance's tables hold each type parameter as the type it stands for, as they do
+  // once its body is checked. The move check runs before that, and reads each type lowered.
+  concrete: boolean;
+
+  constructor(typing: Mut<Typing>, arenas: Ref<Arenas>, instance: Ref<I>, boxed: Ref<NodeMap<Expr, DynType>>, concrete: boolean) {
+    this.typing = typing;
+    this.arenas = arenas;
+    this.instance = instance;
+    this.boxed = boxed;
+    this.concrete = concrete;
+  }
+
+  seen(this: Mut<this>, t: Type): Type {
+    return this.concrete ? t : this.typing.lower(t);
+  }
+
+  typeOf(this: Mut<this>, e: Ref<Expr>): Type {
+    return this.seen(this.instance.types.get(e)!);
+  }
+
+  // The type an expression is converted to where it stands, when it is.
+  convertedTo(this: Mut<this>, e: Ref<Expr>): Type | undefined {
+    const to = this.instance.coercions.get(e);
+    return to !== undefined ? this.seen(to) : undefined;
+  }
+
+  // The type of an expression's value: its own, or what it is converted to.
+  valueType(this: Mut<this>, e: Ref<Expr>): Type {
+    return this.convertedTo(e) ?? this.typeOf(e);
+  }
+
+  // What a reference points to, or the type itself.
+  referent(t: Type): Type {
+    const r = this.typing.recOf(t);
+    return r?.kind === "ref" ? r.to : t;
+  }
+
+  // Whether indexing a value reads an element: an array's, or a fixed array's, through a
+  // reference too.
+  indexes(t: Type): boolean {
+    const kind = this.typing.kindOf(this.referent(t));
+    return kind === "array" || kind === "fixed";
+  }
+
+  // Whether a stored callable is boxed again, into one that throws more.
+  relays(this: Mut<this>, from: Type, to: DynType): boolean {
+    const r = this.typing.recOf(from);
+    return r?.kind === "dyn" && this.typing.callableOf.has(r.of) && this.typing.callableOf.has(this.typing.rec(to).of) && !this.typing.sameCallable(from, to);
+  }
+
+  // Whether an `as` widens to a type that isn't a number, rather than converting a number or
+  // checking a union's tag.
+  widens(this: Mut<this>, e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>): boolean {
+    const [from, to] = [this.valueType(e.expr), this.typeOf(e)];
+    if (this.typing.kindOf(from) === "union" && from !== to && !this.typing.fits(from, to)) return false;
+    return !isNumeric(to) && to !== "bigint" && this.typing.kindOf(to) !== "pointer";
+  }
+
+  // A wrapper whose value is its operand's, made for the statement exactly when the operand's is.
+  wraps(this: Mut<this>, e: Ref<Expr>): boolean {
+    return e.kind === "satisfies" || e.kind === "unsafe" || (e.kind === "as" && this.widens(e));
+  }
+
+  // What a wrapper with no conversion of its own hands on, so it owns what its operand owns.
+  handedOn<A extends Lifetime>(this: Mut<this>, given: Ref<Expr, A>): Ref<Expr, A> {
+    let e: Ref<Expr, A> = given;
+    while (this.wraps(e) && !this.instance.coercions.has(e)) e = innerOf(e);
+    return e;
+  }
+
+  // The expression whose value handing `given` over hands over: `given` without the wrappers
+  // that convert nothing and the `!`s the types made redundant, down to the first converted
+  // where it stands.
+  handedOver<A extends Lifetime>(this: Mut<this>, given: Ref<Expr, A>): Ref<Expr, A> {
+    let e: Ref<Expr, A> = given;
+    while (true) {
+      if (redundantBang(e) && !this.instance.coercions.has(e)) {
+        e = bare(e);
+        continue;
+      }
+      if (!this.wraps(e) || this.instance.coercions.has(e)) return e;
+      e = innerOf(e);
+    }
+  }
+
+  // The place handing over a value that may be copied leaves empty, once the move check has
+  // recorded the move on it, or undefined when what is handed over is a copy and the place it is
+  // read from stays whole. The value moves when it is read straight from a place, through
+  // nothing but what `handedOver` takes off, and is converted to nothing that leaves part of it
+  // behind: a `!` or an `as` that picks one member out of a union gives a copy of it, and so does
+  // a conversion to a type keeping only some of its fields. A value never copied is not asked
+  // about here: it moves out of wherever it is read from.
+  movedOutOf<A extends Lifetime>(this: Mut<this>, given: Ref<Expr, A>): Ref<Expr, A> | undefined {
+    const e = this.handedOver(given);
+    const at = bare(e);
+    const to = this.convertedTo(e);
+    if (to !== undefined) {
+      const type = this.typeOf(e);
+      const dyn = this.boxed.get(e) ?? (this.typing.kindOf(to) === "dyn" ? (to as DynType) : undefined);
+      const lent = this.typing.kindOf(to) === "ref";
+      // A value boxed into a Dyn, or moved into or out of a recursive type's block, is taken out
+      // of the place the converted expression itself names.
+      const blocked = (dyn !== undefined && (this.typing.kindOf(type) !== "dyn" || this.relays(type, dyn))) || (!lent && unboxes(this.typing, type, to)) || boxes(this.typing, type, to);
+      if (blocked) return at.id === e.id && this.lendable(e, false, false) ? e : undefined;
+      if (!keepsAll(this.typing, type, to)) return undefined;
+      // A value owning nothing is read as it is into a type that is never copied, or one held in
+      // blocks.
+      const from = this.referent(type);
+      if (!needsDrop(this.typing, from) && (this.typing.holdsMoveOnly(to) || this.typing.holdsPart(to, (t) => this.typing.kindOf(t) === "recursive"))) return undefined;
+      // So is the value of a redundant `!` converted into a type that is never copied.
+      if (at.id !== e.id && !lent && this.typing.holdsMoveOnly(to)) return undefined;
+    }
+    return this.lendable(at, false, false) ? at : undefined;
+  }
+
+  // The expression a path of fields starts at.
+  root<A extends Lifetime>(given: Ref<Expr, A>): Ref<Expr, A> {
+    let e: Ref<Expr, A> = bare(given);
+    while (e.kind === "member" && !this.instance.calls.has(e)) e = bare(partOf(e));
+    return e;
+  }
+
+  // Whether an expression names somewhere a value lives: a variable, `this`, or a field of one,
+  // but not a variable narrowed to part of a union, an enum's member or a union's shared field.
+  // `unwrapping` counts what a `!` or a narrowing `as` reads out of such a place, as a reference
+  // to it does, and `unwraps` is whether the expression the path starts at is such a read giving
+  // its member where it lives; a move out of one empties the place it reads instead.
+  lendable(this: Mut<this>, given: Ref<Expr>, unwrapping: boolean, unwraps: boolean): boolean {
+    let e: Ref<Expr> = given;
+    let through = false;
+    for (e = bare(e); e.kind === "member" && !this.instance.calls.has(e); e = bare(partOf(e))) {
+      const at = e;
+      if (at.kind !== "member") break;
+      through = true;
+      // A field narrowed to several members is read as a copy, laid out as the narrower union.
+      if (this.instance.narrowedFields?.has(at) === true && !this.inPayload(at)) return false;
+      // A string's or an array's `length` is computed, not a field.
+      // A recursive member's fields live in its block, which is a place too.
+      let object: Type | undefined = undefined;
+      if (this.instance.types.has(at.object)) {
+        const held = this.typeOf(at.object);
+        object = this.typing.unfold(this.referent(held));
+      }
+      // A shared value's interior-mutable field lives in its block, wherever the handle is.
+      const kind = this.typing.kindOf(object);
+      if (kind === "shared") return !this.instance.copiesOut.has(at);
+      if (kind !== "object" && kind !== "class" && !(unwrapping && object !== undefined && sharedPlace(this.typing, object, at.name) !== undefined)) return false;
+    }
+    if (e.kind === "this") return true;
+    if (unwraps) return true;
+    // A field of what a call's reference points at lives there, as one through a variable does.
+    if (through && e.kind === "call") {
+      const given2 = this.typeOf(e);
+      if (this.typing.kindOf(given2) === "ref") return true;
+    }
+    // An array's element lives in its buffer, wherever the array itself is.
+    if (e.kind === "index") {
+      const indexed = this.valueType(partOf(e));
+      return this.indexes(indexed);
+    }
+    // A JsValue read out of JS lives nowhere until the read makes it.
+    if (this.instance.copiesOut.has(e)) return false;
+    const local = e.kind === "ident" ? this.instance.locals.get(e) : undefined;
+    if (local === undefined) return false;
+    const type = this.instance.types.has(e) ? this.typeOf(e) : undefined;
+    const declared = this.seen(this.arenas.localOf(local).type);
+    return type === declared || this.typing.kindOf(type) !== "union";
+  }
+
+  // A field read a check narrowed to one member, whose place is inside its union's payload,
+  // where it is stored as it is read.
+  inPayload(this: Mut<this>, e: Ref<Expr>): boolean {
+    const declared = this.instance.narrowedFields?.get(e);
+    if (declared === undefined || e.kind !== "member") return false;
+    const read = this.typeOf(e);
+    if (this.typing.kindOf(read) === "union") return false;
+    const within = this.stored(e.object);
+    const holder = this.typing.unfold(this.referent(within)) as ObjectType | ClassType;
+    const field = this.typing.unfolded(this.typing.field(holder, e.name)!.type);
+    const held = this.typing.lower(field);
+    return held === this.typing.lower(declared);
+  }
+
+  // The type a place holds its value as: a field's or an element's own, or the variable's.
+  placeType(this: Mut<this>, e: Ref<Expr>): Type {
+    if (e.kind === "member") return this.stored(e);
+    if (e.kind === "index") {
+      const object = this.valueType(e.object);
+      if (this.indexes(object)) return this.typing.rec(this.referent(object) as ArrayType | FixedType).element;
+    }
+    return this.typeOf(e);
+  }
+
+  // The type a place is stored as. Read through a type parameter's bound, a field may have a
+  // wider type than the one it is stored with.
+  stored(this: Mut<this>, given: Ref<Expr>): Type {
+    const e = bare(given);
+    if (e.kind === "index") return this.placeType(e);
+    if (e.kind !== "member" || this.instance.calls.has(e)) return this.typeOf(e);
+    const within = this.stored(e.object);
+    const holder = this.typing.unfold(this.referent(within));
+    // A shared value's field is stored in its block's value.
+    const shared = this.typing.recOf(holder);
+    const object = shared?.kind === "shared" ? shared.of : holder;
+    const common = sharedPlace(this.typing, object, e.name);
+    if (common !== undefined) return common;
+    return this.inPayload(e) ? this.typeOf(e) : this.typing.field(object as ObjectType | ClassType, e.name)!.type;
+  }
+}
