@@ -18,6 +18,7 @@ import { dispatchOf, HASHED_ARMS, i32Text, type Dispatch } from "./perfect.fsh";
 import { STD_BASE } from "./std.fsh";
 import { EMBEDDED, LIVE, idOf, type RecordOf, type Typing, type ArrayRecord, type FixedRecord, TypeMap, TypeSet, isLock, literalText, copyField, type ClassRecord, copyMethod, type InterfaceType, type ClosureType, type FixedType, type RefType, integerInfo, SLEEP, YIELD_NOW, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type InteriorType, type PointerType, type SharedType, type BlockType, type DynType, type Method, type Field, digest, fullDigest, isFloat, isInteger, readsFrom, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type UnionType, type RecursiveType, type LiteralType, type VariantType, isNumeric } from "./typing.fsh";
 import { NodeMap, walk, walkWhile, type AnyNode, type NodeSet } from "./nodes.fsh";
+import { boxes, heldAsSeveral, innerOf, keepsAll, keepsPart, membersOf, needsDrop, partOf, partsOf, PlaceFaults, Places, sharedPlace, unboxes } from "./places.fsh";
 import { assignedNames, closureAssigned } from "./flow.fsh";
 import { callbacksOnlyCalled, calledThrough } from "./callbacks.fsh";
 import { fileEnd, fileStart, partEnd, partStart, type Started, type Tables } from "./compilation.fsh";
@@ -235,20 +236,6 @@ export const symbolIn = (arenas: Ref<Arenas>, i: Ref<Instance>, names: Ref<Map<I
 type JsonField = { name: string; type: Type; path: usize[]; omit?: boolean };
 
 // A node standing for another as a key of a table, which reads only its id.
-// A union's members, or the one type that isn't one.
-function membersOf(typing: Ref<Typing>, t: Type): Type[] {
-  if (typeof t === "string") return [t];
-  const r = typing.rec(t);
-  return r.kind === "union" ? [...r.members] : [t];
-}
-
-// What `as`, `satisfies` or `unsafe` wraps.
-function innerOf<A extends Lifetime>(e: Ref<Expr, A>): Ref<Expr, A> {
-  if (e.kind === "as") return e.expr;
-  if (e.kind === "satisfies") return e.expr;
-  if (e.kind === "unsafe") return e.expr;
-  return e;
-}
 
 function consumeChild<A extends Lifetime>(e: Ref<Expr, A>): Ref<Expr, A> {
   if (e.kind === "as") return e.expr;
@@ -313,11 +300,6 @@ function plain<A extends Lifetime>(v: Ref<Value, A>): Ref<Value, A> {
   return isMember(v) ? plain(v.value) : v;
 }
 
-function partOf<A extends Lifetime>(e: Ref<Expr, A>): Ref<Expr, A> {
-  if (e.kind === "member") return e.object;
-  if (e.kind === "index") return e.object;
-  return e;
-}
 
 function sharedPrefix(which: string): string {
   return which === "shared" ? "shared" : which === "Rc" ? "rc" : "weak";
@@ -526,6 +508,7 @@ class Codegen implements PrintHost, ComptimeHost {
   // The first error found while lowering an instance, raised once the instance is lowered, so
   // nothing between it and the error's source has to be able to throw.
   fault: CompileError | undefined;
+  placeFaults: PlaceFaults;
   tables: Tables;
   instances: InstanceId[];
   names: Map<InstanceId, string>;
@@ -668,6 +651,7 @@ class Codegen implements PrintHost, ComptimeHost {
     const none: string[] = [];
     this.failed = options.failed ?? none;
     this.fault = undefined;
+    this.placeFaults = new PlaceFaults();
 
     this.instances = checked.instances;
 
@@ -1525,7 +1509,7 @@ class Codegen implements PrintHost, ComptimeHost {
   }
 
   relays(this: Mut<this>, from: Type, to: DynType): boolean {
-    return this.isDyn(from) && this.tables.typing.callableOf.has(this.tables.typing.rec(from).of) && this.tables.typing.callableOf.has(this.tables.typing.rec(to).of) && !this.tables.typing.sameCallable(from, to);
+    return this.places().relays(from, to);
   }
 
   // What a reference points to, or the type itself.
@@ -1627,6 +1611,11 @@ class Codegen implements PrintHost, ComptimeHost {
   // Conversions between the ways two types hold one value, and tests of which a union holds.
   conversions(this: Mut<this>): Conversions<Codegen> {
     return new Conversions(this);
+  }
+
+  // The places of the function being emitted, as the move check read them.
+  places(this: Mut<this>): Places<Instance> {
+    return new Places(this.tables.typing, this.tables.arenas, this.tables.arenas.instanceOf(this.current)!, this.tables.boxedMembers, true, this.placeFaults);
   }
 
   printer(this: Mut<this>, stream: 1 | 2): Printer<Codegen> {
@@ -1913,6 +1902,10 @@ class Codegen implements PrintHost, ComptimeHost {
   }
   /** @throws {CompileError} */
   raise(this: Mut<this>) {
+    if (this.fault === undefined && this.placeFaults.first !== undefined) {
+      this.fault = new CompileError(this.placeFaults.first.code, this.placeFaults.first.message, this.placeFaults.first.start, this.placeFaults.first.end);
+    }
+    this.placeFaults.first = undefined;
     if (this.fault === undefined) return;
     const e = new CompileError(this.fault.code, this.fault.message, this.fault.start, this.fault.end, this.fault.note === undefined ? undefined : { ...this.fault.note });
     this.fault = undefined;
@@ -2021,9 +2014,7 @@ class Codegen implements PrintHost, ComptimeHost {
   }
 
   widens(this: Mut<this>, e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>): boolean {
-    const [from, to] = [this.valueType(e.expr), this.cur().types.get(e)!];
-    if (this.kindOf(from) === "union" && from !== to && !this.tables.typing.fits(from, to)) return false;
-    return !isNumeric(to) && to !== "bigint" && this.kindOf(to) !== "pointer";
+    return this.places().widens(e);
   }
 
 
@@ -6356,17 +6347,7 @@ class Codegen implements PrintHost, ComptimeHost {
   // Whether a value of the type owns memory it gives back when dropped: a string, or anything
   // holding one by value.
   needsDrop(type: Type | undefined): boolean {
-    if (type === "string" || type === "bigint" || (type !== undefined && rustClassOf(this.tables.typing, type) !== undefined)) return true;
-    if (type === undefined || typeof type === "string") return false;
-    const r = this.tables.typing.rec(type);
-    if (r.kind === "handle") return true;
-    if (r.kind === "union") return r.members.some(((type) => this.needsDrop(type)));
-    if (r.kind === "array" || r.kind === "map" || r.kind === "shared" || r.kind === "block" || r.kind === "dyn" || r.kind === "recursive") return true;
-    if (r.kind === "fixed") return r.size > 0 && this.needsDrop(r.element);
-    if (r.kind === "interior" && !isLock(r)) return this.needsDrop(r.of);
-    // An instance with a disposer runs it when dropped, whatever its fields own.
-    if (r.kind === "class" && r.disposes === true) return true;
-    return this.parts(type).some(([t]) => this.needsDrop(t));
+    return needsDrop(this.tables.typing, type);
   }
 
   // Where an instance with a disposer keeps the marker `new` sets, through any bases, or nothing
@@ -6379,15 +6360,7 @@ class Codegen implements PrintHost, ComptimeHost {
   // The parts of an aggregate value, each with its index: an instance's embedded base, then its
   // fields; an object's or a closure's fields.
   parts(type: Exclude<Type, string>): [Type, usize][] {
-    const r = this.tables.typing.rec(type);
-    // A lock is its word, then what it holds.
-    if (r.kind === "interior") return isLock(r) ? [[r.of, 1]] : [];
-    if (r.kind !== "object" && r.kind !== "class" && r.kind !== "closure" && r.kind !== "variant" && r.kind !== "generator" && r.kind !== "future") return [];
-    let out: [Type, usize][] = r.kind === "class" && r.base !== undefined ? [[r.base, 0]] : [];
-    const offset = out.length;
-    const held = r.kind === "generator" || r.kind === "future" ? r.frame : r.fields;
-    for (let i: usize = 0; i < held.length; i++) out.push([held[i]!.type, i + offset]);
-    return out;
+    return partsOf(this.tables.typing, type);
   }
 
 
@@ -10272,15 +10245,13 @@ class Codegen implements PrintHost, ComptimeHost {
 
   // What a wrapper with no conversion of its own hands on, so it owns what its operand owns.
   handedOn<A extends Lifetime>(this: Mut<this>, eGiven: Ref<Expr, A>): Ref<Expr, A> {
-    let e: Ref<Expr, A> = eGiven;
-    while (this.wraps(e) && !this.cur().coercions.has(e)) e = innerOf(e);
-    return e;
+    return this.places().handedOn(eGiven);
   }
 
 
   // A wrapper whose value is its operand's, made for the statement exactly when the operand's is.
   wraps(this: Mut<this>, e: Ref<Expr>): e is Extract<Expr, { kind: "as" | "satisfies" | "unsafe" }> {
-    return e.kind === "satisfies" || e.kind === "unsafe" || (e.kind === "as" && this.widens(e));
+    return this.places().wraps(e);
   }
 
 
@@ -10288,20 +10259,19 @@ class Codegen implements PrintHost, ComptimeHost {
   // of, which is left empty, or else a copy holding another reference to what it owns. A
   // conversion that leaves part of a value behind copies the part it keeps.
   owned(this: Mut<this>, e: Ref<Expr>): string {
-    // A `!` the types made redundant owns what its operand would: a move, a fresh value or a copy,
-    // then a move-only one converted as the `!` is when the conversion keeps all of it.
+    // A wrapper converting nothing, and a `!` the types made redundant, owns what its operand
+    // would: a move, a fresh value or a copy.
+    const handed = this.places().handedOver(e);
+    if (handed.id !== e.id) return this.owned(handed);
+    // A redundant `!` converted where it stands owns that, then a move-only one converted as the
+    // `!` is when the conversion keeps all of it.
     if (redundantBang(e)) {
-      const to = this.cur().coercions.get(e);
-      if (to === undefined) return this.owned(bare(e));
+      const to = this.cur().coercions.get(e)!;
       const type = this.cur().types.get(e)!;
       if (this.moveOnly(type) && !this.isRef(to) && !this.isDyn(to) && !this.tables.boxedMembers.has(e) && !this.boxes(type, to) && this.keepsAll(type, to)) {
         const inner = this.owned(bare(e));
         return this.convert(inner, type, to);
       }
-    }
-    if (this.handedOn(e).id !== e.id) {
-      const handedOn2 = this.handedOn(e);
-      return this.owned(handedOn2);
     }
     // A shared callback has no slot to empty: its closure stays the caller's to drop.
     if (this.pairOf(e) !== undefined) return this.value(e);
@@ -10314,7 +10284,7 @@ class Codegen implements PrintHost, ComptimeHost {
     if (to !== undefined && dyn !== undefined && (!this.isDyn(this.cur().types.get(e)!) || this.relays(this.cur().types.get(e)!, dyn))) {
       const type = this.cur().types.get(e)!;
       let v = this.known.get(e) ?? this.evaluate(e);
-      if (this.cur().consumes.has(e.id) && this.lendable(e)) {
+      if (this.movesOut(e, e)) {
         const chosen = e.kind === "member" ? this.stored(e) : type;
         const line = `store ${this.llvm(chosen)} zeroinitializer, ptr ${this.address(e)}`;
         this.emit(line);
@@ -10334,7 +10304,7 @@ class Codegen implements PrintHost, ComptimeHost {
       const v = taken ?? this.known.get(e) ?? this.evaluate(e);
       const out = this.convert(v, type, to);
       if (taken !== undefined || this.fresh(e)) this.freeBlocks(v, type);
-      else if (this.cur().consumes.has(e.id) && this.lendable(e)) {
+      else if (this.movesOut(e, e)) {
         this.freeBlocks(v, type);
         const placeType2 = this.placeType(e);
         const line2 = `store ${this.llvm(placeType2)} zeroinitializer, ptr ${this.address(e)}`;
@@ -10346,7 +10316,7 @@ class Codegen implements PrintHost, ComptimeHost {
     if (to !== undefined && this.boxes(this.cur().types.get(e)!, to)) {
       const type = this.cur().types.get(e)!;
       let v = this.known.get(e) ?? this.evaluate(e);
-      if (this.cur().consumes.has(e.id) && this.lendable(e)) this.take(e);
+      if (this.movesOut(e, e)) this.take(e);
       else if (!this.fresh(e)) v = this.copied(v, type);
       return this.convert(v, type, to);
     }
@@ -10365,7 +10335,7 @@ class Codegen implements PrintHost, ComptimeHost {
     // into `Res | string`, `Plain` into closed `unknown`, or `{ a: string; extra: string }` into
     // `{ a: string; r?: Res } | Res`) is copied via `copyInto` at its non-move-only source parts
     // rather than calling `copied` on the move-only target.
-    if (to !== undefined && !this.isRef(to) && !this.moveOnly(fromType) && this.moveOnly(to) && !((whole || rust) && this.cur().consumes.has(e.id) && this.lendable(e))) {
+    if (to !== undefined && !this.isRef(to) && !this.moveOnly(fromType) && this.moveOnly(to) && !((whole || rust) && this.movesOut(e, e))) {
       let raw = this.known.get(e) ?? this.evaluate(e);
       if (get2 === "never") return "undef";
       if (this.fresh(e) && !this.known.has(e)) this.pending.push({ v: raw, type: get2 });
@@ -10398,7 +10368,7 @@ class Codegen implements PrintHost, ComptimeHost {
     }
     const v = this.value(e);
     // A move through a redundant `!` is recorded on its operand, the place it reads.
-    if ((whole || rust) && this.cur().consumes.has(at.id) && this.lendable(at)) {
+    if ((whole || rust) && this.movesOut(e, at)) {
       this.take(at);
       return v;
     }
@@ -10410,6 +10380,18 @@ class Codegen implements PrintHost, ComptimeHost {
       if (this.emptied(at)) return v;
     }
     return e.kind === "string" ? v : this.copied(v, this.valueType(e));
+  }
+
+
+  // Whether handing over `e` moves its value out of the place `at`, a move the move check
+  // recorded there. A value that is never copied moves out of anywhere it lives. Any other moves
+  // only out of the place `movedOutOf` gives, which the move check asked before it took the place
+  // to be left empty, and is copied out of every other.
+  movesOut(this: Mut<this>, e: Ref<Expr>, at: Ref<Expr>): boolean {
+    if (!this.cur().consumes.has(at.id)) return false;
+    if (this.moveOnly(this.cur().types.get(e)!)) return this.lendable(at);
+    const from = this.places().movedOutOf(e);
+    return from !== undefined && from.id === at.id;
   }
 
 
@@ -10593,6 +10575,10 @@ class Codegen implements PrintHost, ComptimeHost {
       const held = this.temp();
       this.emit(`${held} = load ${this.llvm(place)}, ptr ${at}`);
       this.freeBlocks(held, place);
+      // A field read through a type parameter has its bound's type, which may have no field for
+      // some of what the place holds: that part stays behind, and is dropped here.
+      const read = this.cur().types.get(e)!;
+      if (this.leavesFields(place, read)) this.leaveBehind(held, place, read);
     }
     this.emit(`store ${this.llvm(place)} zeroinitializer, ptr ${at}`);
   }
@@ -10609,12 +10595,7 @@ class Codegen implements PrintHost, ComptimeHost {
 
   // The type a place holds its value as: a field's or an element's own, or the variable's.
   placeType(this: Mut<this>, e: Ref<Expr>): Type {
-    if (e.kind === "member") return this.stored(e);
-    if (e.kind === "index" && this.indexes(this.valueType(e.object))) {
-      const object = this.valueType(e.object);
-      return this.tables.typing.rec(this.referent(object) as ArrayType | FixedType).element;
-    }
-    return this.cur().types.get(e)!;
+    return this.places().placeType(e);
   }
 
 
@@ -10648,50 +10629,27 @@ class Codegen implements PrintHost, ComptimeHost {
 
   // Whether converting a value reads some of it out of a recursive type's block.
   unboxes(this: Mut<this>, from: Type, to: Type): boolean {
-    if (from === to) return false;
-    const fromAll = membersOf(this.tables.typing, from);
-    // A recursive type's block holds its unfolded members as they are, so a value boxed into one
-    // keeps the blocks its members own.
-    const held = this.kindOf(to) === "recursive" ? this.tables.typing.unfolded(to) : to;
-    const toAll = membersOf(this.tables.typing, held);
-    return fromAll.some((m) => this.kindOf(m) === "recursive" && !toAll.includes(m));
+    return unboxes(this.tables.typing, from, to);
   }
 
 
   // Whether converting a value moves some of it into a recursive type's block.
   boxes(from: Type, to: Type): boolean {
-    if (from === to) return false;
-    const fromAll = membersOf(this.tables.typing, this.referent(from));
-    const toAll = membersOf(this.tables.typing, to);
-    return toAll.some((m) => this.kindOf(m) === "recursive") && fromAll.some((m) => !toAll.includes(m));
+    return boxes(this.tables.typing, from, to);
   }
 
 
   // Whether converting a value from one type to another keeps all it owns: putting it in a
   // union, taking a union's member out, or moving it to a union holding all its members.
   keepsAll(this: Mut<this>, from: Type, to: Type): boolean {
-    const members = (cg: Mut<Codegen>, t: Type) => {
-      const r = cg.recOf(t);
-      return r?.kind === "union" ? r.members : [t];
-    };
-    // Types that lower to the same one convert as they are, as `convert` takes them.
-    if (!this.needsDrop(from) || this.isDyn(to) || this.tables.typing.lower(from) === this.tables.typing.lower(to) || members(this, from).every((m) => members(this, to).includes(m)) || members(this, from).includes(to)) return true;
-    return members(this, from).every((m) => members(this, to).some((t) => this.keepsPart(m, t)));
+    return keepsAll(this.tables.typing, from, to);
   }
 
 
   // Whether a member converts to another keeping all it owns: moved into a recursive type's
   // block, or an object whose fields each do.
   keepsPart(this: Mut<this>, from: Type, to: Type): boolean {
-    const target = this.recOf(to);
-    if (target !== undefined && target.kind === "dyn") return true;
-    if (target !== undefined && target.kind === "recursive") return this.keepsAll(from, target.of);
-    const source = this.recOf(from);
-    if (source === undefined || source.kind !== "object" || target === undefined || target.kind !== "object") return false;
-    return source.fields.every((f) => {
-      const kept = this.tables.typing.field(to as ObjectType, f.name);
-      return kept !== undefined ? this.keepsAll(f.type, kept.type) : !this.needsDrop(f.type);
-    });
+    return keepsPart(this.tables.typing, from, to);
   }
 
 
@@ -16385,18 +16343,15 @@ class Codegen implements PrintHost, ComptimeHost {
   // or an instance keeping it in the payload as the same type: then whichever member the union
   // holds, the field has a place there.
   sharedPlace(this: Mut<this>, union: Type, name: string): Type | undefined {
-    const r = this.recOf(union);
-    if (r?.kind !== "union") return undefined;
-    const members: Type[] = [...r.members];
-    let found: Type | undefined = undefined;
-    for (const m of members) {
+    return sharedPlace(this.tables.typing, union, name);
+  }
+
+  // Whether every member of a union is an object or an instance with the field.
+  allHold(this: Mut<this>, union: Type, name: string): boolean {
+    return membersOf(this.tables.typing, union).every((m) => {
       const kind = this.kindOf(m);
-      if (kind !== "object" && kind !== "class") return undefined;
-      const f = this.tables.typing.field(m as ObjectType | ClassType, name);
-      if (f === undefined || (found !== undefined && this.tables.typing.lower(f.type) !== this.tables.typing.lower(found))) return undefined;
-      found = f.type;
-    }
-    return found;
+      return (kind === "object" || kind === "class") && this.tables.typing.field(m as ObjectType | ClassType, name) !== undefined;
+    });
   }
 
   // Where a field every member of `read` holds lives, in a union at `at` holding a `whole` that
@@ -16496,6 +16451,10 @@ class Codegen implements PrintHost, ComptimeHost {
     if (this.kindOf(referent2) === "shared") return this.sharedField(target)[2];
     const holder = this.stored(target.object);
     const object = this.tables.typing.unfold(this.referent(holder)) as ObjectType | ClassType;
+    if (this.kindOf(object) === "union" && !this.allHold(object, target.name)) {
+      this.deferred(heldAsSeveral(target.name, target));
+      return "null";
+    }
     // A reference narrowed to some members of its union still points at the whole union.
     const local = target.object.kind === "ident" ? this.localAt(target.object) : undefined;
     const declared = local !== undefined ? this.loc(local).type : undefined;
@@ -16530,13 +16489,7 @@ class Codegen implements PrintHost, ComptimeHost {
   // A field read a check narrowed to one member, whose place is inside its union's payload,
   // where it is stored as it is read.
   inPayload(this: Mut<this>, e: Ref<Expr>): boolean {
-    const declared = this.cur().narrowedFields?.get(e);
-    if (declared === undefined || e.kind !== "member" || this.kindOf(this.cur().types.get(e)) === "union") return false;
-    const stored2 = this.stored(e.object);
-    const referent2 = this.referent(stored2);
-    const holder = this.tables.typing.unfold(referent2) as ObjectType | ClassType;
-    const unfolded2 = this.tables.typing.unfolded(this.tables.typing.field(holder, e.name)!.type);
-    return this.tables.typing.lower(unfolded2) === this.tables.typing.lower(declared);
+    return this.places().inPayload(e);
   }
 
 
@@ -16545,57 +16498,16 @@ class Codegen implements PrintHost, ComptimeHost {
   // `unwrapping` counts what a `!` or a narrowing `as` reads out of such a place, as a reference
   // to it does; a move out of one empties the place it reads instead.
   lendable(this: Mut<this>, eGiven: Ref<Expr>, unwrapping = false): boolean {
-    let e: Ref<Expr> = eGiven;
-    let through = false;
-    for (e = bare(e); e.kind === "member" && !this.cur().calls.has(e); e = bare(partOf(e))) {
-      const at = e;
-      if (at.kind !== "member") break;
-      through = true;
-      // A field narrowed to several members is read as a copy, laid out as the narrower union.
-      if (this.cur().narrowedFields?.has(at) === true && !this.inPayload(at)) return false;
-      // A string's or an array's `length` is computed, not a field.
-      // A recursive member's fields live in its block, which is a place too.
-      let object: Type | undefined;
-      if (this.cur().types.has(at.object)) {
-        const get2 = this.cur().types.get(at.object)!;
-        object = this.tables.typing.unfold(this.referent(get2));
-      } else {
-        object = undefined;
-      }
-      // A shared value's interior-mutable field lives in its block, wherever the handle is.
-      const kind = this.kindOf(object);
-      if (kind === "shared") return !this.cur().copiesOut.has(at);
-      if (kind !== "object" && kind !== "class" && !(unwrapping && object !== undefined && this.sharedPlace(object, at.name) !== undefined)) return false;
-    }
-    if (e.kind === "this") return true;
-    if (unwrapping && this.unwrapsInPlace(e)) return true;
-    // A field of what a call's reference points at lives there, as one through a variable does.
-    if (through && e.kind === "call" && this.isRef(this.cur().types.get(e)!)) return true;
-    // An array's element lives in its buffer, wherever the array itself is.
-    if (e.kind === "index") return this.indexes(this.valueType(partOf(e)));
-    // A JsValue read out of JS lives nowhere until the read makes it.
-    if (this.cur().copiesOut.has(e)) return false;
-    const local = e.kind === "ident" ? this.localAt(e) : undefined;
-    const type = this.cur().types.get(e);
-    return local !== undefined && (type === this.loc(local).type || this.kindOf(type) !== "union");
+    const root = this.places().root(eGiven);
+    const unwraps = unwrapping && this.unwrapsInPlace(root);
+    return this.places().lendable(eGiven, unwrapping, unwraps);
   }
 
 
   // The type a place is stored as. Read through a type parameter's bound, a field may have a
   // wider type than the one it is stored with.
   stored(this: Mut<this>, eGiven: Ref<Expr>): Type {
-    const e = bare(eGiven);
-    if (e.kind === "index" && this.indexes(this.valueType(e.object))) return this.placeType(e);
-    if (e.kind !== "member" || this.cur().calls.has(e)) return this.cur().types.get(e)!;
-    const stored2 = this.stored(e.object);
-    const referent2 = this.referent(stored2);
-    const holder = this.tables.typing.unfold(referent2);
-    // A shared value's field is stored in its block's value.
-    const shared = this.recOf(holder);
-    const object = shared?.kind === "shared" ? shared.of : holder;
-    const common = this.sharedPlace(object, e.name);
-    if (common !== undefined) return common;
-    return this.inPayload(e) ? this.cur().types.get(e)! : this.tables.typing.field(object as ObjectType | ClassType, e.name)!.type;
+    return this.places().stored(eGiven);
   }
 
 

@@ -4304,3 +4304,1648 @@ function main() {
   const x = (mkH("n") as { d: { names: string[] }; h: Res }).h;
   console.log(x.name);
 }
+// case: dispose_generic_body_taking_a_type_argument_apart_dev
+// expect: drop object.b
+// expect: got object.a
+// expect: drop object.a
+// expect: drop class.b
+// expect: got class.a
+// expect: drop class.a
+// expect: drop made.b
+// expect: got made.a
+// expect: drop made.a
+// expect: drop narrowed.b
+// expect: kept narrowed.a
+// expect: drop narrowed.a
+// expect: drop D whole.a whole.b
+// expect: drop whole.a
+// expect: drop whole.b
+// expect: read whole.a whole.b
+// expect: end
+// A generic body that moves a field out of its type parameter, or converts it to fewer fields,
+// compiles for a type argument with no disposer and drops the rest once; one that only reads
+// compiles for a type argument with a disposer too.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+type E = { a: Res; b: Res };
+class C {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function mkE(k: string): E { return { a: new Res(k + ".a"), b: new Res(k + ".b") }; }
+function first<T extends { a: Res; b: Res }>(v: T): Res { return v.a; }
+function made<T extends { a: Res; b: Res }>(make: () => T): Res { return make().a; }
+function narrowed<T extends { a: Res; b: Res }>(v: T): { a: Res } { return v; }
+function named<T extends { a: Res; b: Res }>(v: T): string { return v.a.name + " " + v.b.name; }
+function main() {
+  {
+    const x = first(mkE("object"));
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = first(new C("class"));
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = made(() => mkE("made"));
+    console.log(`got ${x.name}`);
+  }
+  {
+    const k = narrowed(new C("narrowed"));
+    console.log(`kept ${k.a.name}`);
+  }
+  console.log(`read ${named(new D("whole"))}`);
+  console.log("end");
+}
+// case: dispose_generic_body_taking_a_type_argument_apart_release
+// mode: release
+// expect: drop object.b
+// expect: got object.a
+// expect: drop object.a
+// expect: drop class.b
+// expect: got class.a
+// expect: drop class.a
+// expect: drop made.b
+// expect: got made.a
+// expect: drop made.a
+// expect: drop narrowed.b
+// expect: kept narrowed.a
+// expect: drop narrowed.a
+// expect: drop D whole.a whole.b
+// expect: drop whole.a
+// expect: drop whole.b
+// expect: read whole.a whole.b
+// expect: end
+// A generic body that moves a field out of its type parameter, or converts it to fewer fields,
+// compiles for a type argument with no disposer and drops the rest once; one that only reads
+// compiles for a type argument with a disposer too.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+type E = { a: Res; b: Res };
+class C {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function mkE(k: string): E { return { a: new Res(k + ".a"), b: new Res(k + ".b") }; }
+function first<T extends { a: Res; b: Res }>(v: T): Res { return v.a; }
+function made<T extends { a: Res; b: Res }>(make: () => T): Res { return make().a; }
+function narrowed<T extends { a: Res; b: Res }>(v: T): { a: Res } { return v; }
+function named<T extends { a: Res; b: Res }>(v: T): string { return v.a.name + " " + v.b.name; }
+function main() {
+  {
+    const x = first(mkE("object"));
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = first(new C("class"));
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = made(() => mkE("made"));
+    console.log(`got ${x.name}`);
+  }
+  {
+    const k = narrowed(new C("narrowed"));
+    console.log(`kept ${k.a.name}`);
+  }
+  console.log(`read ${named(new D("whole"))}`);
+  console.log("end");
+}
+// case: dispose_moved_out_of_a_disposable_type_argument
+// error: 'v.a' can't be moved out of 'v': 'D', which 'T' stands for in a call of 'first', has a '[Symbol.dispose]' method
+// A generic body can't move a field out of its type parameter when a type argument has a disposer.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function first<T extends { a: Res; b: Res }>(v: T): Res { return v.a; }
+function main() {
+  const x = first(new D("n"));
+  console.log(x.name);
+}
+// case: dispose_moved_out_of_a_disposable_type_argument_made_in_place
+// error: can't be moved out of '(...)': 'D', which 'T' stands for in a call of 'first', has a '[Symbol.dispose]' method
+// Nor out of one a call in the body makes.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function first<T extends { a: Res; b: Res }>(make: () => T): Res { return make().a; }
+function main() {
+  const x = first(() => new D("n"));
+  console.log(x.name);
+}
+// case: dispose_converted_out_of_a_disposable_type_argument
+// error: 'v', a 'D' in a call of 'narrowed', can't become a '{ a: Res }', which would take a 'D' apart
+// Nor convert it to a type keeping one of its fields.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function narrowed<T extends { a: Res; b: Res }>(v: T): { a: Res } { return v; }
+function main() {
+  const k = narrowed(new D("n"));
+  console.log(k.a.name);
+}
+// case: dispose_moved_out_of_a_disposable_through_a_redundant_bang_on_a_field
+// error: 'h.e!.a' can't be moved out of 'h': 'H' has a '[Symbol.dispose]' method
+// A redundant '!' on the way to a field doesn't hide the instance with a disposer the field is read out of.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+type E = { a: Res; b: Res };
+class H {
+  e: E;
+  constructor(k: string) { this.e = { a: new Res(k + ".a"), b: new Res(k + ".b") }; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop H ${this.e.a.name}`); }
+}
+function main() {
+  const h = new H("n");
+  const x = h.e!.a;
+  console.log(x.name);
+}
+// case: dispose_generic_body_taking_a_field_of_a_type_argument_apart_dev
+// expect: drop object.b
+// expect: drop h1
+// expect: got object.a
+// expect: drop object.a
+// expect: drop wide.b
+// expect: drop wide.c
+// expect: drop h2
+// expect: got wide.a
+// expect: drop wide.a
+// expect: drop h3
+// expect: kept class.a class.b
+// expect: drop class.a
+// expect: drop class.b
+// expect: drop h4
+// expect: kept count.a count.b
+// expect: drop count.a
+// expect: drop count.b
+// expect: drop local.b
+// expect: drop h5
+// expect: got local.a
+// expect: drop local.a
+// expect: drop D whole.a whole.b
+// expect: drop whole.a
+// expect: drop whole.b
+// expect: drop h6
+// expect: read whole.a h6
+// expect: end
+// A generic body that moves a field out of a field of its type parameter, or reads that field
+// whole, compiles for a type argument holding an object or an instance with no disposer there,
+// and drops the rest once; one that only reads compiles for one holding an instance with a disposer.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+type E = { a: Res; b: Res };
+class C {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function mkE(k: string): E { return { a: new Res(k + ".a"), b: new Res(k + ".b") }; }
+function inner<T extends { d: { a: Res; b: Res }; h: Res }>(v: T): Res { return v.d.a; }
+function whole<T extends { d: { a: Res; b: Res }; h: Res }>(v: T): { a: Res; b: Res } { return v.d; }
+function local<T extends { d: { a: Res; b: Res }; h: Res }>(v: T): Res {
+  const d = v.d;
+  return d.a;
+}
+function named<T extends { d: { a: Res; b: Res }; h: Res }>(v: T): string { return v.d.a.name + " " + v.h.name; }
+function main() {
+  {
+    const x = inner({ d: mkE("object"), h: new Res("h1") });
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = inner({ d: { a: new Res("wide.a"), b: new Res("wide.b"), c: new Res("wide.c") }, h: new Res("h2") });
+    console.log(`got ${x.name}`);
+  }
+  {
+    const k = whole({ d: new C("class"), h: new Res("h3") });
+    console.log(`kept ${k.a.name} ${k.b.name}`);
+  }
+  {
+    const k = whole({ d: { a: new Res("count.a"), b: new Res("count.b"), n: 1 }, h: new Res("h4") });
+    console.log(`kept ${k.a.name} ${k.b.name}`);
+  }
+  {
+    const x = local({ d: mkE("local"), h: new Res("h5") });
+    console.log(`got ${x.name}`);
+  }
+  console.log(`read ${named({ d: new D("whole"), h: new Res("h6") })}`);
+  console.log("end");
+}
+// case: dispose_generic_body_taking_a_field_of_a_type_argument_apart_release
+// mode: release
+// expect: drop object.b
+// expect: drop h1
+// expect: got object.a
+// expect: drop object.a
+// expect: drop wide.b
+// expect: drop wide.c
+// expect: drop h2
+// expect: got wide.a
+// expect: drop wide.a
+// expect: drop h3
+// expect: kept class.a class.b
+// expect: drop class.a
+// expect: drop class.b
+// expect: drop h4
+// expect: kept count.a count.b
+// expect: drop count.a
+// expect: drop count.b
+// expect: drop local.b
+// expect: drop h5
+// expect: got local.a
+// expect: drop local.a
+// expect: drop D whole.a whole.b
+// expect: drop whole.a
+// expect: drop whole.b
+// expect: drop h6
+// expect: read whole.a h6
+// expect: end
+// A generic body that moves a field out of a field of its type parameter, or reads that field
+// whole, compiles for a type argument holding an object or an instance with no disposer there,
+// and drops the rest once; one that only reads compiles for one holding an instance with a disposer.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+type E = { a: Res; b: Res };
+class C {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function mkE(k: string): E { return { a: new Res(k + ".a"), b: new Res(k + ".b") }; }
+function inner<T extends { d: { a: Res; b: Res }; h: Res }>(v: T): Res { return v.d.a; }
+function whole<T extends { d: { a: Res; b: Res }; h: Res }>(v: T): { a: Res; b: Res } { return v.d; }
+function local<T extends { d: { a: Res; b: Res }; h: Res }>(v: T): Res {
+  const d = v.d;
+  return d.a;
+}
+function named<T extends { d: { a: Res; b: Res }; h: Res }>(v: T): string { return v.d.a.name + " " + v.h.name; }
+function main() {
+  {
+    const x = inner({ d: mkE("object"), h: new Res("h1") });
+    console.log(`got ${x.name}`);
+  }
+  {
+    const x = inner({ d: { a: new Res("wide.a"), b: new Res("wide.b"), c: new Res("wide.c") }, h: new Res("h2") });
+    console.log(`got ${x.name}`);
+  }
+  {
+    const k = whole({ d: new C("class"), h: new Res("h3") });
+    console.log(`kept ${k.a.name} ${k.b.name}`);
+  }
+  {
+    const k = whole({ d: { a: new Res("count.a"), b: new Res("count.b"), n: 1 }, h: new Res("h4") });
+    console.log(`kept ${k.a.name} ${k.b.name}`);
+  }
+  {
+    const x = local({ d: mkE("local"), h: new Res("h5") });
+    console.log(`got ${x.name}`);
+  }
+  console.log(`read ${named({ d: new D("whole"), h: new Res("h6") })}`);
+  console.log("end");
+}
+// case: dispose_moved_out_of_a_disposable_field_of_a_type_argument
+// error: 'v.d.a' can't be moved out of 'v.d': 'D', which 'v.d' is in a call of 'inner', has a '[Symbol.dispose]' method
+// Nor out of an instance with a disposer that a field of the type argument holds, where the bound has an object type.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function inner<T extends { d: { a: Res; b: Res }; h: Res }>(v: T): Res { return v.d.a; }
+function main() {
+  const x = inner({ d: new D("n"), h: new Res("h") });
+  console.log(x.name);
+}
+// case: dispose_moved_out_of_a_disposable_field_of_a_type_argument_made_in_place
+// error: can't be moved out of '(...).d': 'D', which '(...).d' is in a call of 'inner', has a '[Symbol.dispose]' method
+// Nor out of such a field of one a call in the body makes.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function inner<T extends { d: { a: Res; b: Res }; h: Res }>(make: () => T): Res { return make().d.a; }
+function main() {
+  const x = inner(() => ({ d: new D("n"), h: new Res("h") }));
+  console.log(x.name);
+}
+// case: dispose_converted_out_of_a_disposable_field_of_a_type_argument
+// error: 'v.d', a 'D' in a call of 'whole', can't become a '{ a: Res; b: Res }', which would take a 'D' apart
+// Reading such a field whole would keep its fields in place of the instance, so that is refused too.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function whole<T extends { d: { a: Res; b: Res }; h: Res }>(v: T): { a: Res; b: Res } { return v.d; }
+function main() {
+  const k = whole({ d: new D("n"), h: new Res("h") });
+  console.log(k.a.name);
+}
+// case: dispose_local_bound_to_a_disposable_field_of_a_type_argument
+// error: 'v.d', a 'D' in a call of 'local', can't become a '{ a: Res; b: Res }', which would take a 'D' apart
+// So no local holds one under the bound's type.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function local<T extends { d: { a: Res; b: Res }; h: Res }>(v: T): Res {
+  const d = v.d;
+  return d.a;
+}
+function main() {
+  const x = local({ d: new D("n"), h: new Res("h") });
+  console.log(x.name);
+}
+// case: dispose_destructured_out_of_a_disposable_field_of_a_type_argument
+// error: 'v.d.a' can't be moved out of 'v.d': 'D', which 'v.d' is in a call of 'inner', has a '[Symbol.dispose]' method
+// Nor does a pattern take one apart.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function inner<T extends { d: { a: Res; b: Res }; h: Res }>(v: T): Res {
+  const { d: { a } } = v;
+  return a;
+}
+function main() {
+  const x = inner({ d: new D("n"), h: new Res("h") });
+  console.log(x.name);
+}
+// case: dispose_moved_out_of_a_disposable_field_of_an_object_typed_parameter
+// error: 'v.d.a' can't be moved out of 'v.d': 'D', which 'v.d' is in a call of 'inner', has a '[Symbol.dispose]' method
+// A parameter with an object type is a type parameter in all but name.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function inner(v: { d: { a: Res; b: Res }; h: Res }): Res { return v.d.a; }
+function make(): { d: D; h: Res } { return { d: new D("n"), h: new Res("h") }; }
+function main() {
+  const x = inner(make());
+  console.log(x.name);
+}
+// case: dispose_moved_out_of_a_disposable_field_in_a_generic_class
+// error: 'this.v.d.a' can't be moved out of 'this.v.d': 'D', which 'this.v.d' is in a call of
+// Nor does a generic class's method.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+class Holder<T extends { d: { a: Res; b: Res } }> {
+  v: T;
+  constructor(v: T) { this.v = v; }
+  take(this: Own<this>): Res { return this.v.d.a; }
+}
+function main() {
+  const x = new Holder({ d: new D("n") }).take();
+  console.log(x.name);
+}
+// case: dispose_moved_out_of_a_disposable_element_of_a_tuple_type_argument
+// error: 't[0].a' can't be moved out of 't[0]': 'D', which 't[0]' is in a call of 'inner', has a '[Symbol.dispose]' method
+// A tuple's element is read through the bound as a field is.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function inner<T extends [{ a: Res; b: Res }, i64]>(t: T): Res { return t[0].a; }
+function main() {
+  const t: [D, i64] = [new D("n"), 1];
+  const x = inner(t);
+  console.log(x.name);
+}
+// case: dispose_moved_out_of_a_disposable_optional_field_of_a_type_argument
+// error: 'v.d.a' can't be moved out of 'v.d': 'D', which 'v.d' is in a call of 'inner', has a '[Symbol.dispose]' method
+// A check that the field is there narrows the bound's type, not what the field holds.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function inner<T extends { d: { a: Res; b: Res } | undefined; h: Res }>(v: T): Res {
+  if (v.d !== undefined) return v.d.a;
+  return v.h;
+}
+function main() {
+  const d: D | undefined = new D("n");
+  const x = inner({ d, h: new Res("h") });
+  console.log(x.name);
+}
+// case: dispose_field_of_a_type_argument_read_whole_leaving_a_field
+// error: moving 'v.d', a '{ a: Res; b: Res; c: Res }' in a call of 'whole', as a '{ a: Res; b: Res }' is not supported yet, since nothing would drop its 'c'
+// A field of the type argument holding more than the bound names can't be read whole yet: what the bound's type has no field for would be left where nothing drops it.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+function whole<T extends { d: { a: Res; b: Res }; h: Res }>(v: T): { a: Res; b: Res } { return v.d; }
+function main() {
+  const k = whole({ d: { a: new Res("n.a"), b: new Res("n.b"), c: new Res("n.c") }, h: new Res("h") });
+  console.log(k.a.name);
+}
+// case: dispose_moved_out_of_a_generic_class_with_a_disposer
+// error: 'b.v.a' can't be moved out of 'b': 'Box<T>' has a '[Symbol.dispose]' method
+// A generic class with a disposer of its own is named as written: no type parameter stands for it.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  b: Res;
+  constructor(k: string) { this.a = new Res(k + ".a"); this.b = new Res(k + ".b"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name} ${this.b.name}`); }
+}
+class Box<T extends { a: Res; b: Res }> {
+  v: T;
+  constructor(v: T) { this.v = v; }
+  [Symbol.dispose](this: Mut<this>): void { console.log("drop Box " + this.v.a.name); }
+}
+function open<T extends { a: Res; b: Res }>(b: Box<T>): Res { return b.v.a; }
+function main() {
+  const x = open(new Box({ a: new Res("n.a"), b: new Res("n.b") }));
+  console.log(x.name);
+}
+// case: dispose_disposable_field_of_a_type_argument_made_in_place_read_as_plain_data
+// expect: drop D m.a
+// expect: drop m.a
+// expect: drop m.h
+// expect: 2
+// expect: drop D p.a
+// expect: drop p.a
+// expect: drop p.h
+// expect: p-again
+// expect: end
+// Reading a value made in place as a type that copies takes copies, and the value is then dropped whole: its disposer runs once.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  names: string[];
+  constructor(k: string) { this.a = new Res(k + ".a"); this.names = [k, k + "-again"]; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name}`); }
+}
+function made<T extends { d: { names: string[] }; h: Res }>(make: () => T): { names: string[] } { return make().d; }
+function passed<T extends { d: { names: string[] }; h: Res }>(v: T): { names: string[] } { return pass(v).d; }
+function pass<T>(v: T): T { return v; }
+function hold(k: string): { d: D; h: Res } { return { d: new D(k), h: new Res(k + ".h") }; }
+function main() {
+  const x = made(() => hold("m"));
+  console.log(x.names.length);
+  const y = passed(hold("p"));
+  console.log(y.names[1]);
+  console.log("end");
+}
+// case: dispose_field_of_a_type_argument_read_in_part_leaving_plain_data
+// expect: drop p.h
+// expect: p.a
+// expect: read
+// expect: drop k.a
+// expect: drop k.h
+// expect: k.a
+// expect: end
+// expect: drop p.a
+// The part read moves out of the variable; the strings and the array the bound has no field for are dropped with what is left of it.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+function flag(): boolean { return true; }
+function key(): string { return flag() ? "alexander" : "bonifatius"; }
+function part<T extends { d: { a: Res }; h: Res }>(v: T): { a: Res } { return v.d; }
+function kept<T extends { d: { a: Res }; h: Res }>(v: T): string {
+  const d = v.d;
+  console.log("read");
+  return d.a.name;
+}
+function main() {
+  const k = key();
+  const x = part({ d: { a: new Res("p.a"), note: k + "-note", tags: [k + "-tag", k + "-other"] }, h: new Res("p.h") });
+  console.log(x.a.name);
+  console.log(kept({ d: { a: new Res("k.a"), note: k + "-note", tags: [k + "-tag"] }, h: new Res("k.h") }));
+  console.log("end");
+}
+// case: dispose_disposable_field_of_a_type_argument_read_as_plain_data
+// error: 'v.d', a 'D' in a call of 'names', can't become a '{ names: string[] }', which would take a 'D' apart: 'D' has a '[Symbol.dispose]' method
+// Moving the field out of a variable would leave nothing for the disposer to run on.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class D {
+  a: Res;
+  names: string[];
+  constructor(k: string) { this.a = new Res(k + ".a"); this.names = [k, k + "-again"]; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop D ${this.a.name}`); }
+}
+function names<T extends { d: { names: string[] }; h: Res }>(v: T): { names: string[] } { return v.d; }
+function main() {
+  const x = names({ d: new D("n"), h: new Res("n.h") });
+  console.log(x.names.length);
+}
+// case: dispose_field_of_a_type_argument_made_in_place_read_whole_leaving_a_field
+// error: moving '(...).d', a '{ a: Res; b: Res; c: Res }' in a call of 'made', as a '{ a: Res; b: Res }' is not supported yet, since nothing would drop its 'c'
+// What is never copied is taken out of the value made in place, so the rest of it is dropped without that: a field the bound does not name would be left where nothing drops it.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+function made<T extends { d: { a: Res; b: Res }; h: Res }>(make: () => T): { a: Res; b: Res } { return make().d; }
+function main() {
+  const x = made(() => ({ d: { a: new Res("n.a"), b: new Res("n.b"), c: new Res("n.c") }, h: new Res("n.h") }));
+  console.log(x.a.name);
+}
+// case: dispose_field_copied_out_of_a_disposable_through_an_unwrap_or_a_cast_dev
+// expect: drop Conn 2 k1.r
+// expect: drop k1.r
+// expect: k1 2 7
+// expect: drop Conn 2 k2.r
+// expect: drop k2.r
+// expect: k2 2 7
+// expect: drop Conn 2 k3.r
+// expect: drop k3.r
+// expect: k3 2 7
+// expect: drop Conn 2 k4.r
+// expect: drop k4.r
+// expect: k4 2 7
+// expect: drop Conn 2 k5.r
+// expect: drop k5.r
+// expect: k5 2 7
+// expect: drop Conn 2 k6.r
+// expect: drop k6.r
+// expect: k6 2 7
+// expect: drop Conn 2 k7.r
+// expect: drop k7.r
+// expect: k7 2 7
+// expect: drop Conn 2 k8.r
+// expect: drop k8.r
+// expect: k8 2 7
+// expect: drop Conn 2 k9.r
+// expect: drop k9.r
+// expect: 2
+// expect: drop Conn 2 k10.r
+// expect: drop k10.r
+// expect: 2
+// expect: drop Pool 1 k11.r
+// expect: drop k11.r
+// expect: k11 1 9
+// expect: drop Pool 1 k12.r
+// expect: drop k12.r
+// expect: 1
+// expect: end
+// A field read through a '!', a cast or a check that narrowed it, and a field of what one gives, is a copy where what it holds copies: the instance with a disposer it is read out of stays whole, and its disposer runs once.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Pool {
+  spare: Addr | undefined;
+  r: Res;
+  constructor(k: string) { this.spare = { hosts: [k], port: 9 }; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Pool ${this.spare!.hosts.length} ${this.r.name}`); }
+}
+function flag(): boolean { return true; }
+function key(): string { return flag() ? "k" : "j"; }
+function none(): Addr { return { hosts: [], port: 0 }; }
+function optional<T extends { d?: Addr }>(v: T): Addr { return v.d!; }
+function unset<T extends { d: Addr | undefined }>(v: T): Addr { return v.d!; }
+function checked<T extends { d: Addr | undefined }>(v: T): Addr {
+  if (v.d !== undefined) return v.d;
+  return none();
+}
+function whole<T extends { d: Addr }>(v: T | undefined): Addr { return v!.d; }
+function named<T extends { d?: Addr }>(v: T): Addr {
+  const x = v.d!;
+  return x;
+}
+function cast<T extends { d: Addr }>(v: T): Addr { return (v as T).d; }
+function kept<T extends { d: Addr }>(v: T): Addr { return (v satisfies T).d; }
+function either<T extends { d?: Addr }>(v: T): Addr | Res { return v.d!; }
+function hosts<T extends { d?: Addr }>(v: T): string[] { return v.d!.hosts; }
+function first<T extends Addr>(v: T | undefined): string[] { return v!.hosts; }
+function spare<T extends { spare: Addr | undefined }>(p: T): Addr { return p.spare!; }
+function spares(p: Pool): string[] { return p.spare!.hosts; }
+function show(a: Addr): void { console.log(a.hosts[0], a.hosts.length, a.port); }
+function main() {
+  const k = key();
+  const a: { d?: Conn; h: string } = { d: new Conn(k + "1"), h: k };
+  show(optional(a));
+  const b: { d: Conn | undefined; h: string } = { d: new Conn(k + "2"), h: k };
+  show(unset(b));
+  const c: { d: Conn | undefined; h: string } = { d: new Conn(k + "3"), h: k };
+  show(checked(c));
+  const d: { d: Conn; h: string } | undefined = { d: new Conn(k + "4"), h: k };
+  show(whole(d));
+  const e: { d?: Conn; h: string } = { d: new Conn(k + "5"), h: k };
+  show(named(e));
+  const f: { d: Conn; h: string } = { d: new Conn(k + "6"), h: k };
+  show(cast(f));
+  const g: { d: Conn; h: string } = { d: new Conn(k + "7"), h: k };
+  show(kept(g));
+  const h: { d?: Conn; h: string } = { d: new Conn(k + "8"), h: k };
+  const x = either(h);
+  if (!(x instanceof Res)) show(x);
+  const i: { d?: Conn; h: string } = { d: new Conn(k + "9"), h: k };
+  console.log(hosts(i).length);
+  const j: Conn | undefined = new Conn(k + "10");
+  console.log(first(j).length);
+  show(spare(new Pool(k + "11")));
+  console.log(spares(new Pool(k + "12")).length);
+  console.log("end");
+}
+// case: dispose_field_copied_out_of_a_disposable_through_an_unwrap_or_a_cast_release
+// mode: release
+// expect: drop Conn 2 k1.r
+// expect: drop k1.r
+// expect: k1 2 7
+// expect: drop Conn 2 k2.r
+// expect: drop k2.r
+// expect: k2 2 7
+// expect: drop Conn 2 k3.r
+// expect: drop k3.r
+// expect: k3 2 7
+// expect: drop Conn 2 k4.r
+// expect: drop k4.r
+// expect: k4 2 7
+// expect: drop Conn 2 k5.r
+// expect: drop k5.r
+// expect: k5 2 7
+// expect: drop Conn 2 k6.r
+// expect: drop k6.r
+// expect: k6 2 7
+// expect: drop Conn 2 k7.r
+// expect: drop k7.r
+// expect: k7 2 7
+// expect: drop Conn 2 k8.r
+// expect: drop k8.r
+// expect: k8 2 7
+// expect: drop Conn 2 k9.r
+// expect: drop k9.r
+// expect: 2
+// expect: drop Conn 2 k10.r
+// expect: drop k10.r
+// expect: 2
+// expect: drop Pool 1 k11.r
+// expect: drop k11.r
+// expect: k11 1 9
+// expect: drop Pool 1 k12.r
+// expect: drop k12.r
+// expect: 1
+// expect: end
+// A field read through a '!', a cast or a check that narrowed it, and a field of what one gives, is a copy where what it holds copies: the instance with a disposer it is read out of stays whole, and its disposer runs once.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Pool {
+  spare: Addr | undefined;
+  r: Res;
+  constructor(k: string) { this.spare = { hosts: [k], port: 9 }; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Pool ${this.spare!.hosts.length} ${this.r.name}`); }
+}
+function flag(): boolean { return true; }
+function key(): string { return flag() ? "k" : "j"; }
+function none(): Addr { return { hosts: [], port: 0 }; }
+function optional<T extends { d?: Addr }>(v: T): Addr { return v.d!; }
+function unset<T extends { d: Addr | undefined }>(v: T): Addr { return v.d!; }
+function checked<T extends { d: Addr | undefined }>(v: T): Addr {
+  if (v.d !== undefined) return v.d;
+  return none();
+}
+function whole<T extends { d: Addr }>(v: T | undefined): Addr { return v!.d; }
+function named<T extends { d?: Addr }>(v: T): Addr {
+  const x = v.d!;
+  return x;
+}
+function cast<T extends { d: Addr }>(v: T): Addr { return (v as T).d; }
+function kept<T extends { d: Addr }>(v: T): Addr { return (v satisfies T).d; }
+function either<T extends { d?: Addr }>(v: T): Addr | Res { return v.d!; }
+function hosts<T extends { d?: Addr }>(v: T): string[] { return v.d!.hosts; }
+function first<T extends Addr>(v: T | undefined): string[] { return v!.hosts; }
+function spare<T extends { spare: Addr | undefined }>(p: T): Addr { return p.spare!; }
+function spares(p: Pool): string[] { return p.spare!.hosts; }
+function show(a: Addr): void { console.log(a.hosts[0], a.hosts.length, a.port); }
+function main() {
+  const k = key();
+  const a: { d?: Conn; h: string } = { d: new Conn(k + "1"), h: k };
+  show(optional(a));
+  const b: { d: Conn | undefined; h: string } = { d: new Conn(k + "2"), h: k };
+  show(unset(b));
+  const c: { d: Conn | undefined; h: string } = { d: new Conn(k + "3"), h: k };
+  show(checked(c));
+  const d: { d: Conn; h: string } | undefined = { d: new Conn(k + "4"), h: k };
+  show(whole(d));
+  const e: { d?: Conn; h: string } = { d: new Conn(k + "5"), h: k };
+  show(named(e));
+  const f: { d: Conn; h: string } = { d: new Conn(k + "6"), h: k };
+  show(cast(f));
+  const g: { d: Conn; h: string } = { d: new Conn(k + "7"), h: k };
+  show(kept(g));
+  const h: { d?: Conn; h: string } = { d: new Conn(k + "8"), h: k };
+  const x = either(h);
+  if (!(x instanceof Res)) show(x);
+  const i: { d?: Conn; h: string } = { d: new Conn(k + "9"), h: k };
+  console.log(hosts(i).length);
+  const j: Conn | undefined = new Conn(k + "10");
+  console.log(first(j).length);
+  show(spare(new Pool(k + "11")));
+  console.log(spares(new Pool(k + "12")).length);
+  console.log("end");
+}
+// case: dispose_narrowed_field_moved_out_of_a_disposable_type_argument
+// error: 'v.d' can't be moved out of 'v': 'Link', which 'T' stands for in a call of 'pick', has a '[Symbol.dispose]' method
+// A check that ruled the class out leaves the field's other member where the union holds it, so handing it on would empty a field of an instance whose disposer has yet to run.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Link {
+  d: Conn | Addr;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "-2"], port: 5 }; }
+  held(): usize { return this.d instanceof Conn ? 0 : this.d.hosts.length; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Link ${this.t} ${this.held()}`); }
+}
+function none(): Addr { return { hosts: [], port: 0 }; }
+function pick<T extends { d: Conn | Addr }>(v: T): Addr {
+  if (v.d instanceof Conn) return none();
+  return v.d;
+}
+function main() {
+  console.log(pick(new Link("n")).hosts.length);
+}
+// case: dispose_narrowed_field_moved_out_of_a_disposable_object_typed_parameter
+// error: 'v.d' can't be moved out of 'v': 'Link', which '{ d: { hosts: string[]; port: i64 } | Conn }' stands for in a call of 'pick', has a '[Symbol.dispose]' method
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Link {
+  d: Conn | Addr;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "-2"], port: 5 }; }
+  held(): usize { return this.d instanceof Conn ? 0 : this.d.hosts.length; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Link ${this.t} ${this.held()}`); }
+}
+function none(): Addr { return { hosts: [], port: 0 }; }
+function pick(v: { d: Conn | Addr }): Addr {
+  if (v.d instanceof Conn) return none();
+  return v.d;
+}
+function main() {
+  console.log(pick(new Link("n")).hosts.length);
+}
+// case: dispose_narrowed_field_of_a_disposable_type_argument_bound_to_a_local
+// error: 'v.d' can't be moved out of 'v': 'Link', which 'T' stands for in a call of 'pick', has a '[Symbol.dispose]' method
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Link {
+  d: Conn | Addr;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "-2"], port: 5 }; }
+  held(): usize { return this.d instanceof Conn ? 0 : this.d.hosts.length; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Link ${this.t} ${this.held()}`); }
+}
+function none(): Addr { return { hosts: [], port: 0 }; }
+function pick<T extends { d: Conn | Addr }>(v: T): Addr {
+  if (!(v.d instanceof Conn)) {
+    const x = v.d;
+    return x;
+  }
+  return none();
+}
+function main() {
+  console.log(pick(new Link("n")).hosts.length);
+}
+// case: dispose_narrowed_field_moved_out_of_a_disposable_type_argument_in_a_conditional
+// error: 'v.d' can't be moved out of 'v': 'Link', which 'T' stands for in a call of 'pick', has a '[Symbol.dispose]' method
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Link {
+  d: Conn | Addr;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "-2"], port: 5 }; }
+  held(): usize { return this.d instanceof Conn ? 0 : this.d.hosts.length; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Link ${this.t} ${this.held()}`); }
+}
+function none(): Addr { return { hosts: [], port: 0 }; }
+function pick<T extends { d: Conn | Addr }>(v: T): Addr { return v.d instanceof Conn ? none() : v.d; }
+function main() {
+  console.log(pick(new Link("n")).hosts.length);
+}
+// case: dispose_field_of_a_narrowed_field_moved_out_of_a_disposable_type_argument
+// error: 'v.d.hosts' can't be moved out of 'v': 'Link', which 'T' stands for in a call of 'listed', has a '[Symbol.dispose]' method
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Link {
+  d: Conn | Addr;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "-2"], port: 5 }; }
+  held(): usize { return this.d instanceof Conn ? 0 : this.d.hosts.length; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Link ${this.t} ${this.held()}`); }
+}
+function none(): Addr { return { hosts: [], port: 0 }; }
+function listed<T extends { d: Conn | Addr }>(v: T): string[] {
+  if (v.d instanceof Conn) return [];
+  const hosts = v.d.hosts;
+  return hosts;
+}
+function main() {
+  console.log(listed(new Link("n")).length);
+}
+// case: dispose_narrowed_field_of_a_disposable_type_argument_destructured
+// error: 'v.d.hosts' can't be moved out of 'v': 'Link', which 'T' stands for in a call of 'pick', has a '[Symbol.dispose]' method
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Link {
+  d: Conn | Addr;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "-2"], port: 5 }; }
+  held(): usize { return this.d instanceof Conn ? 0 : this.d.hosts.length; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Link ${this.t} ${this.held()}`); }
+}
+function none(): Addr { return { hosts: [], port: 0 }; }
+function pick<T extends { d: Conn | Addr }>(v: T): Addr {
+  if (v.d instanceof Conn) return none();
+  const { hosts, port } = v.d;
+  return { hosts, port };
+}
+function main() {
+  console.log(pick(new Link("n")).hosts.length);
+}
+// case: dispose_narrowed_field_of_a_disposable_type_argument_moved_into_an_array
+// error: 'v.d' can't be moved out of 'v': 'Link', which 'T' stands for in a call of 'listed', has a '[Symbol.dispose]' method
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Link {
+  d: Conn | Addr;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "-2"], port: 5 }; }
+  held(): usize { return this.d instanceof Conn ? 0 : this.d.hosts.length; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Link ${this.t} ${this.held()}`); }
+}
+function none(): Addr { return { hosts: [], port: 0 }; }
+function listed<T extends { d: Conn | Addr }>(v: T): Addr[] {
+  if (v.d instanceof Conn) return [];
+  return [v.d];
+}
+function main() {
+  console.log(listed(new Link("n")).length);
+}
+// case: dispose_narrowed_field_moved_out_of_a_disposable_field_of_a_type_argument
+// error: 'v.w.d' can't be moved out of 'v.w': 'Link', which 'v.w' is in a call of 'pick', has a '[Symbol.dispose]' method
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Link {
+  d: Conn | Addr;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "-2"], port: 5 }; }
+  held(): usize { return this.d instanceof Conn ? 0 : this.d.hosts.length; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Link ${this.t} ${this.held()}`); }
+}
+function none(): Addr { return { hosts: [], port: 0 }; }
+function pick<T extends { w: { d: Conn | Addr } }>(v: T): Addr {
+  if (v.w.d instanceof Conn) return none();
+  return v.w.d;
+}
+function main() {
+  console.log(pick({ w: new Link("n"), k: 1 }).hosts.length);
+}
+// case: dispose_narrowed_field_moved_out_of_a_disposable_in_a_generic_class
+// error: 'this.v.d' can't be moved out of 'this.v': 'Link', which 'T' stands for in a call of 'Box<Link>.open', has a '[Symbol.dispose]' method
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Link {
+  d: Conn | Addr;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "-2"], port: 5 }; }
+  held(): usize { return this.d instanceof Conn ? 0 : this.d.hosts.length; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Link ${this.t} ${this.held()}`); }
+}
+function none(): Addr { return { hosts: [], port: 0 }; }
+class Box<T extends { d: Conn | Addr }> {
+  v: T;
+  constructor(v: T) { this.v = v; }
+  open(this: Own<this>): Addr {
+    if (this.v.d instanceof Conn) return none();
+    return this.v.d;
+  }
+}
+function main() {
+  const b = new Box(new Link("n"));
+  console.log(b.open().hosts.length);
+}
+// case: dispose_field_copied_out_of_a_disposable_through_a_wrapped_unwrap_dev
+// expect: drop Conn 2 k1.r
+// expect: drop k1.r
+// expect: k1 2 7
+// expect: drop Conn 2 k2.r
+// expect: drop k2.r
+// expect: k2 2 7
+// expect: drop Conn 2 k3.r
+// expect: drop k3.r
+// expect: k3 2 7
+// expect: drop Conn 2 k4.r
+// expect: drop k4.r
+// expect: k4 2 7
+// expect: drop Pool k5 2
+// expect: drop Conn 2 k5.d.r
+// expect: drop k5.d.r
+// expect: k5.d 2 7
+// expect: drop Pool k6 2
+// expect: drop Conn 2 k6.d.r
+// expect: drop k6.d.r
+// expect: k6.d 2 7
+// expect: drop Pool k7 2
+// expect: drop Conn 2 k7.d.r
+// expect: drop k7.d.r
+// expect: k7.d 2 7
+// expect: drop Pool k8 2
+// expect: drop Conn 2 k8.d.r
+// expect: drop k8.d.r
+// expect: k8.d 2 7
+// expect: drop Spare k9 2
+// expect: k9 2 9
+// expect: drop Spare k10 2
+// expect: k10 2 9
+// expect: drop Spare k11 2
+// expect: k11 2 9
+// expect: drop Spare k12 2
+// expect: k12 2 9
+// expect: end
+// A '!' or a narrowing 'as' gives a copy of what it unwraps however many 'satisfies' or widening 'as' stand between it and the field, so the instance with a disposer the field is read out of stays whole and its disposer runs once.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Pool {
+  d: Conn | undefined;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = new Conn(t + ".d"); }
+  held(): usize { return this.d === undefined ? 0 : this.d.hosts.length; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Pool ${this.t} ${this.held()}`); }
+}
+class Spare {
+  d: Addr | undefined;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "-2"], port: 9 }; }
+  held(): usize { return this.d === undefined ? 0 : this.d.hosts.length; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Spare ${this.t} ${this.held()}`); }
+}
+function flag(): boolean { return true; }
+function key(): string { return flag() ? "k" : "j"; }
+function none(): Addr { return { hosts: [], port: 0 }; }
+function show(a: Addr): void { console.log(a.hosts[0], a.hosts.length, a.port); }
+function kept<T extends { d?: Addr }>(v: T): Addr { return (v.d satisfies Addr | undefined)!; }
+function cast<T extends { d?: Addr }>(v: T): Addr { return (v.d as Addr | undefined)!; }
+function picked<T extends { d?: Addr }>(v: T): Addr { return (v.d satisfies Addr | undefined) as Addr; }
+function named<T extends { d?: Addr }>(v: T): Addr {
+  const x = (v.d satisfies Addr | undefined)!;
+  return x;
+}
+function keptSet<T extends { d: Addr | undefined }>(v: T): Addr { return (v.d satisfies Addr | undefined)!; }
+function castSet<T extends { d: Addr | undefined }>(v: T): Addr { return (v.d as Addr | undefined)!; }
+function pickedSet<T extends { d: Addr | undefined }>(v: T): Addr { return (v.d satisfies Addr | undefined) as Addr; }
+function namedSet<T extends { d: Addr | undefined }>(v: T): Addr {
+  const x = (v.d satisfies Addr | undefined)!;
+  return x;
+}
+function main() {
+  const k = key();
+  const a: { d?: Conn; h: string } = { d: new Conn(k + "1"), h: k };
+  show(kept(a));
+  const b: { d?: Conn; h: string } = { d: new Conn(k + "2"), h: k };
+  show(cast(b));
+  const c: { d?: Conn; h: string } = { d: new Conn(k + "3"), h: k };
+  show(picked(c));
+  const d: { d?: Conn; h: string } = { d: new Conn(k + "4"), h: k };
+  show(named(d));
+  show(keptSet(new Pool(k + "5")));
+  show(castSet(new Pool(k + "6")));
+  show(pickedSet(new Pool(k + "7")));
+  show(namedSet(new Pool(k + "8")));
+  show(keptSet(new Spare(k + "9")));
+  show(castSet(new Spare(k + "10")));
+  show(pickedSet(new Spare(k + "11")));
+  show(namedSet(new Spare(k + "12")));
+  console.log("end");
+}
+// case: dispose_field_copied_out_of_a_disposable_through_a_wrapped_unwrap_release
+// mode: release
+// expect: drop Conn 2 k1.r
+// expect: drop k1.r
+// expect: k1 2 7
+// expect: drop Conn 2 k2.r
+// expect: drop k2.r
+// expect: k2 2 7
+// expect: drop Conn 2 k3.r
+// expect: drop k3.r
+// expect: k3 2 7
+// expect: drop Conn 2 k4.r
+// expect: drop k4.r
+// expect: k4 2 7
+// expect: drop Pool k5 2
+// expect: drop Conn 2 k5.d.r
+// expect: drop k5.d.r
+// expect: k5.d 2 7
+// expect: drop Pool k6 2
+// expect: drop Conn 2 k6.d.r
+// expect: drop k6.d.r
+// expect: k6.d 2 7
+// expect: drop Pool k7 2
+// expect: drop Conn 2 k7.d.r
+// expect: drop k7.d.r
+// expect: k7.d 2 7
+// expect: drop Pool k8 2
+// expect: drop Conn 2 k8.d.r
+// expect: drop k8.d.r
+// expect: k8.d 2 7
+// expect: drop Spare k9 2
+// expect: k9 2 9
+// expect: drop Spare k10 2
+// expect: k10 2 9
+// expect: drop Spare k11 2
+// expect: k11 2 9
+// expect: drop Spare k12 2
+// expect: k12 2 9
+// expect: end
+// A '!' or a narrowing 'as' gives a copy of what it unwraps however many 'satisfies' or widening 'as' stand between it and the field, so the instance with a disposer the field is read out of stays whole and its disposer runs once.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Pool {
+  d: Conn | undefined;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = new Conn(t + ".d"); }
+  held(): usize { return this.d === undefined ? 0 : this.d.hosts.length; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Pool ${this.t} ${this.held()}`); }
+}
+class Spare {
+  d: Addr | undefined;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "-2"], port: 9 }; }
+  held(): usize { return this.d === undefined ? 0 : this.d.hosts.length; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Spare ${this.t} ${this.held()}`); }
+}
+function flag(): boolean { return true; }
+function key(): string { return flag() ? "k" : "j"; }
+function none(): Addr { return { hosts: [], port: 0 }; }
+function show(a: Addr): void { console.log(a.hosts[0], a.hosts.length, a.port); }
+function kept<T extends { d?: Addr }>(v: T): Addr { return (v.d satisfies Addr | undefined)!; }
+function cast<T extends { d?: Addr }>(v: T): Addr { return (v.d as Addr | undefined)!; }
+function picked<T extends { d?: Addr }>(v: T): Addr { return (v.d satisfies Addr | undefined) as Addr; }
+function named<T extends { d?: Addr }>(v: T): Addr {
+  const x = (v.d satisfies Addr | undefined)!;
+  return x;
+}
+function keptSet<T extends { d: Addr | undefined }>(v: T): Addr { return (v.d satisfies Addr | undefined)!; }
+function castSet<T extends { d: Addr | undefined }>(v: T): Addr { return (v.d as Addr | undefined)!; }
+function pickedSet<T extends { d: Addr | undefined }>(v: T): Addr { return (v.d satisfies Addr | undefined) as Addr; }
+function namedSet<T extends { d: Addr | undefined }>(v: T): Addr {
+  const x = (v.d satisfies Addr | undefined)!;
+  return x;
+}
+function main() {
+  const k = key();
+  const a: { d?: Conn; h: string } = { d: new Conn(k + "1"), h: k };
+  show(kept(a));
+  const b: { d?: Conn; h: string } = { d: new Conn(k + "2"), h: k };
+  show(cast(b));
+  const c: { d?: Conn; h: string } = { d: new Conn(k + "3"), h: k };
+  show(picked(c));
+  const d: { d?: Conn; h: string } = { d: new Conn(k + "4"), h: k };
+  show(named(d));
+  show(keptSet(new Pool(k + "5")));
+  show(castSet(new Pool(k + "6")));
+  show(pickedSet(new Pool(k + "7")));
+  show(namedSet(new Pool(k + "8")));
+  show(keptSet(new Spare(k + "9")));
+  show(castSet(new Spare(k + "10")));
+  show(pickedSet(new Spare(k + "11")));
+  show(namedSet(new Spare(k + "12")));
+  console.log("end");
+}
+// case: dispose_checked_field_copied_out_of_a_disposable_storing_it_as_one_member_dev
+// expect: drop Route k1 2
+// expect: k1 2 9
+// expect: drop Route k2 2
+// expect: k2 2 9
+// expect: drop Route k3 2
+// expect: k3 2 9
+// expect: drop Route k4 2
+// expect: 2
+// expect: drop Route k5 2
+// expect: k5 2 9
+// expect: drop Route k6 2
+// expect: k6 2 9
+// expect: end
+// A field checked against a union its bound gives it, in an instance that stores it as one member alone, is read out as a copy, so the instance stays whole for its disposer.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Route {
+  d: Addr;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "-2"], port: 9 }; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Route ${this.t} ${this.d.hosts.length}`); }
+}
+function flag(): boolean { return true; }
+function key(): string { return flag() ? "k" : "j"; }
+function none(): Addr { return { hosts: [], port: 0 }; }
+function show(a: Addr): void { console.log(a.hosts[0], a.hosts.length, a.port); }
+function checked<T extends { d: Addr | undefined }>(v: T): Addr {
+  if (v.d !== undefined) return v.d;
+  return none();
+}
+function optional<T extends { d?: Addr }>(v: T): Addr {
+  if (v.d !== undefined) return v.d;
+  return none();
+}
+function chosen<T extends { d: Addr | undefined }>(v: T): Addr { return v.d !== undefined ? v.d : none(); }
+function hosts<T extends { d: Addr | undefined }>(v: T): string[] {
+  if (v.d !== undefined) return v.d.hosts;
+  return [];
+}
+function typed<T extends { d: Addr | string }>(v: T): Addr {
+  if (typeof v.d !== "string") return v.d;
+  return none();
+}
+function implicit(v: { d: Addr | undefined }): Addr {
+  if (v.d !== undefined) return v.d;
+  return none();
+}
+function main() {
+  const k = key();
+  show(checked(new Route(k + "1")));
+  show(optional(new Route(k + "2")));
+  show(chosen(new Route(k + "3")));
+  console.log(hosts(new Route(k + "4")).length);
+  show(typed(new Route(k + "5")));
+  show(implicit(new Route(k + "6")));
+  console.log("end");
+}
+// case: dispose_checked_field_copied_out_of_a_disposable_storing_it_as_one_member_release
+// mode: release
+// expect: drop Route k1 2
+// expect: k1 2 9
+// expect: drop Route k2 2
+// expect: k2 2 9
+// expect: drop Route k3 2
+// expect: k3 2 9
+// expect: drop Route k4 2
+// expect: 2
+// expect: drop Route k5 2
+// expect: k5 2 9
+// expect: drop Route k6 2
+// expect: k6 2 9
+// expect: end
+// A field checked against a union its bound gives it, in an instance that stores it as one member alone, is read out as a copy, so the instance stays whole for its disposer.
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class Conn {
+  port: i64;
+  hosts: string[];
+  r: Res;
+  constructor(k: string) { this.port = 7; this.hosts = [k, k + "-2"]; this.r = new Res(k + ".r"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Conn ${this.hosts.length} ${this.r.name}`); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Route {
+  d: Addr;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "-2"], port: 9 }; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Route ${this.t} ${this.d.hosts.length}`); }
+}
+function flag(): boolean { return true; }
+function key(): string { return flag() ? "k" : "j"; }
+function none(): Addr { return { hosts: [], port: 0 }; }
+function show(a: Addr): void { console.log(a.hosts[0], a.hosts.length, a.port); }
+function checked<T extends { d: Addr | undefined }>(v: T): Addr {
+  if (v.d !== undefined) return v.d;
+  return none();
+}
+function optional<T extends { d?: Addr }>(v: T): Addr {
+  if (v.d !== undefined) return v.d;
+  return none();
+}
+function chosen<T extends { d: Addr | undefined }>(v: T): Addr { return v.d !== undefined ? v.d : none(); }
+function hosts<T extends { d: Addr | undefined }>(v: T): string[] {
+  if (v.d !== undefined) return v.d.hosts;
+  return [];
+}
+function typed<T extends { d: Addr | string }>(v: T): Addr {
+  if (typeof v.d !== "string") return v.d;
+  return none();
+}
+function implicit(v: { d: Addr | undefined }): Addr {
+  if (v.d !== undefined) return v.d;
+  return none();
+}
+function main() {
+  const k = key();
+  show(checked(new Route(k + "1")));
+  show(optional(new Route(k + "2")));
+  show(chosen(new Route(k + "3")));
+  console.log(hosts(new Route(k + "4")).length);
+  show(typed(new Route(k + "5")));
+  show(implicit(new Route(k + "6")));
+  console.log("end");
+}
+
+// case: dispose_checked_field_of_checked_holder_below_type_parameter
+// error: reaching the field 'd' through a type parameter, in a value held as one of several types, is not supported yet
+type Inner = { d: string[] | i64; k: string };
+type Outer = { w: Inner | undefined; t: string };
+function key(): string { return "al"; }
+function names<T extends { w: { d: string[] | i64 } | undefined }>(v: T): string[] {
+  if (v.w === undefined) return [];
+  if (typeof v.w.d !== "number") return v.w.d;
+  return [];
+}
+function main() {
+  const k = key();
+  const full: Outer = { w: { d: [k, k + "2"], k }, t: k };
+  const empty: Outer = { w: undefined, t: k };
+  console.log(names(full).length);
+  console.log(names(empty).length);
+  console.log("end");
+}
+
+// case: dispose_checked_field_of_union_of_disposables_below_type_parameter
+// error: reaching the field 'd' through a type parameter, in a value held as one of several types, is not supported yet
+class Conn {
+  id: i64;
+  constructor() { this.id = 7; }
+  [Symbol.dispose](this: Mut<this>): void { console.log("drop Conn"); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Route {
+  d: Conn | Addr;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "2"], port: 5 }; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Route ${this.t} ${this.d instanceof Conn ? 0 : this.d.hosts.length}`); }
+}
+class Fixed {
+  d: Addr;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t], port: 5 }; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Fixed ${this.t} ${this.d.hosts.length}`); }
+}
+function key(): string { return "al"; }
+function none(): Addr { return { hosts: [], port: 0 }; }
+function addr<T extends { d: Conn | Addr }>(v: T): Addr {
+  if (v.d instanceof Conn) return none();
+  return v.d;
+}
+function pick(first: boolean): Route | Fixed {
+  return first ? new Route(key()) : new Fixed(key());
+}
+function main() {
+  console.log(addr(pick(true)).hosts.length);
+  console.log(addr(pick(false)).hosts.length);
+  console.log("end");
+}
+
+// case: dispose_field_below_type_parameter_in_holder_of_several_types
+// error: reaching the field 'd' through a type parameter, in a value held as one of several types, is not supported yet; use it where the value has its own type, not a type parameter's
+type Addr = { hosts: string[]; port: i64 };
+type Named = { d: { name: string; hosts: string[]; port: i64 }; x: string };
+type Plain = { d: Addr; y: i64 };
+type Holder = { w: Named | Plain; t: string };
+function port<T extends { w: { d: Addr } }>(v: T): i64 {
+  return v.w.d.port;
+}
+function main() {
+  const h: Holder = { w: { d: { hosts: ["a"], port: 6 }, y: 3 }, t: "t" };
+  console.log(port(h));
+}
+
+// case: dispose_field_moved_below_type_parameter_out_of_union_of_disposables
+// error: reaching the field 'd' through a type parameter, in a value held as one of several types, is not supported yet
+class Conn {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class First {
+  d: Conn | undefined;
+  constructor() { this.d = new Conn("first"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop First ${this.d === undefined ? "emptied" : "whole"}`); }
+}
+class Second {
+  d: Conn | undefined;
+  constructor() { this.d = new Conn("second"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Second ${this.d === undefined ? "emptied" : "whole"}`); }
+}
+function conn<T extends { d: Conn | undefined }>(v: T): Conn {
+  if (v.d !== undefined) return v.d;
+  return new Conn("none");
+}
+function pick(first: boolean): First | Second {
+  return first ? new First() : new Second();
+}
+function main() {
+  console.log(conn(pick(true)).name);
+  console.log(conn(pick(false)).name);
+}
+
+// case: dispose_field_assigned_below_type_parameter_in_checked_holder
+// error: reaching the field 'd' through a type parameter, in a value held as one of several types, is not supported yet; use it where the value has its own type, not a type parameter's
+type Addr = { hosts: string[]; port: i64 };
+type Inner = { d: Addr | undefined; k: string };
+type Outer = { w: Inner | undefined; t: string };
+function clear<T extends { w: { d: Addr | undefined } | undefined }>(v: Mut<T>): boolean {
+  if (v.w === undefined) return false;
+  if (v.w.d !== undefined) {
+    v.w.d = undefined;
+    return true;
+  }
+  return false;
+}
+function main() {
+  let o: Outer = { w: { d: { hosts: ["a"], port: 5 }, k: "k" }, t: "t" };
+  console.log(clear(o));
+}
