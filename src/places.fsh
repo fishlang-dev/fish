@@ -14,7 +14,7 @@ import { bare, isLock, isNumeric, redundantBang, type ArrayType, type ClassType,
 // bound's one layout does not say where the field is.
 export function heldAsSeveral(name: string, at: Ref<Expr>, assigning: boolean): CompileError {
   const what = assigning ? "assigning to" : "reaching";
-  const instead = assigning ? "assign to it where the value has its own type, not a type parameter's" : "pass the function a value of one of those types";
+  const instead = `${assigning ? "assign to" : "read"} it where the value has its own type, not a type parameter's`;
   return new CompileError("E0801", `${what} the field '${name}' through a type parameter, in a value held as one of several types, is not supported yet; ${instead}`, at.start, at.end);
 }
 
@@ -353,28 +353,16 @@ export class Places<I extends Instance> {
     return this.typing.lower(held) === this.typing.lower(declared);
   }
 
-  // The type a holder stores a field as. A holder a check narrowed out of a union is still stored
-  // as that union, so the field is the one its only member with that field has. Where several
-  // members have it, which one's is read is known only as the program runs: that is recorded as
-  // a fault, and nothing is given.
+  // The type a holder stores a field as. A holder stored as a union with no field of that name
+  // has no one place for it, whichever member a check narrowed it to: that is recorded as a fault,
+  // and nothing is given.
   fieldIn(this: Mut<this>, holder: Type, name: string, at: Ref<Expr>): Type | undefined {
     const own = typeof holder === "string" ? undefined : this.typing.field(holder, name);
     if (own !== undefined) return own.type;
-    let found: Type | undefined = undefined;
-    let several = false;
-    for (const m of membersOf(this.typing, holder)) {
-      const member = this.typing.unfold(m);
-      const kind = this.typing.kindOf(member);
-      if (kind !== "object" && kind !== "class") continue;
-      const field = this.typing.field(member as ObjectType | ClassType, name);
-      if (field === undefined) continue;
-      if (found !== undefined) several = true;
-      found = field.type;
-    }
-    if (found !== undefined && !several) return found;
     if (this.faults.first === undefined) this.faults.first = heldAsSeveral(name, at, false);
     return undefined;
   }
+
 
   // The type a place holds its value as: a field's or an element's own, or the variable's.
   placeType(this: Mut<this>, e: Ref<Expr>): Type {

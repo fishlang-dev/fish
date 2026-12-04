@@ -152,6 +152,7 @@ export function checkMoves<T extends Tables, B extends Body, I extends Instance>
   let cx = new MoveCx<T, B, I>(tables, f, instance);
   let checker = new MoveChecker<T, B, I>(cx, origins);
   checker.run(cx);
+  if (checker.placeFaults.first !== undefined) throw checker.placeFaults.first;
   return { captures: checker.movedOut, consumes: checker.consumed, keeps: checker.keepsInThis };
 }
 
