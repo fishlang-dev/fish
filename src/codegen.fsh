@@ -18,7 +18,7 @@ import { dispatchOf, HASHED_ARMS, i32Text, type Dispatch } from "./perfect.fsh";
 import { STD_BASE } from "./std.fsh";
 import { EMBEDDED, LIVE, idOf, type RecordOf, type Typing, type ArrayRecord, type FixedRecord, TypeMap, TypeSet, isLock, literalText, copyField, type ClassRecord, copyMethod, type InterfaceType, type ClosureType, type FixedType, type RefType, integerInfo, SLEEP, YIELD_NOW, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type InteriorType, type PointerType, type SharedType, type BlockType, type DynType, type Method, type Field, digest, fullDigest, isFloat, isInteger, readsFrom, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type UnionType, type RecursiveType, type LiteralType, type VariantType, isNumeric } from "./typing.fsh";
 import { NodeMap, walk, walkWhile, type AnyNode, type NodeSet } from "./nodes.fsh";
-import { boxes, innerOf, keepsAll, keepsPart, needsDrop, partOf, partsOf, Places, sharedPlace, unboxes } from "./places.fsh";
+import { boxes, heldAsSeveral, innerOf, keepsAll, keepsPart, membersOf, needsDrop, partOf, partsOf, PlaceFaults, Places, sharedPlace, unboxes } from "./places.fsh";
 import { assignedNames, closureAssigned } from "./flow.fsh";
 import { callbacksOnlyCalled, calledThrough } from "./callbacks.fsh";
 import { fileEnd, fileStart, partEnd, partStart, type Started, type Tables } from "./compilation.fsh";
@@ -508,6 +508,7 @@ class Codegen implements PrintHost, ComptimeHost {
   // The first error found while lowering an instance, raised once the instance is lowered, so
   // nothing between it and the error's source has to be able to throw.
   fault: CompileError | undefined;
+  placeFaults: PlaceFaults;
   tables: Tables;
   instances: InstanceId[];
   names: Map<InstanceId, string>;
@@ -650,6 +651,7 @@ class Codegen implements PrintHost, ComptimeHost {
     const none: string[] = [];
     this.failed = options.failed ?? none;
     this.fault = undefined;
+    this.placeFaults = new PlaceFaults();
 
     this.instances = checked.instances;
 
@@ -1613,7 +1615,7 @@ class Codegen implements PrintHost, ComptimeHost {
 
   // The places of the function being emitted, as the move check read them.
   places(this: Mut<this>): Places<Instance> {
-    return new Places(this.tables.typing, this.tables.arenas, this.tables.arenas.instanceOf(this.current)!, this.tables.boxedMembers, true);
+    return new Places(this.tables.typing, this.tables.arenas, this.tables.arenas.instanceOf(this.current)!, this.tables.boxedMembers, true, this.placeFaults);
   }
 
   printer(this: Mut<this>, stream: 1 | 2): Printer<Codegen> {
@@ -1900,6 +1902,10 @@ class Codegen implements PrintHost, ComptimeHost {
   }
   /** @throws {CompileError} */
   raise(this: Mut<this>) {
+    if (this.fault === undefined && this.placeFaults.first !== undefined) {
+      this.fault = new CompileError(this.placeFaults.first.code, this.placeFaults.first.message, this.placeFaults.first.start, this.placeFaults.first.end);
+    }
+    this.placeFaults.first = undefined;
     if (this.fault === undefined) return;
     const e = new CompileError(this.fault.code, this.fault.message, this.fault.start, this.fault.end, this.fault.note === undefined ? undefined : { ...this.fault.note });
     this.fault = undefined;
@@ -16340,6 +16346,14 @@ class Codegen implements PrintHost, ComptimeHost {
     return sharedPlace(this.tables.typing, union, name);
   }
 
+  // Whether every member of a union is an object or an instance with the field.
+  allHold(this: Mut<this>, union: Type, name: string): boolean {
+    return membersOf(this.tables.typing, union).every((m) => {
+      const kind = this.kindOf(m);
+      return (kind === "object" || kind === "class") && this.tables.typing.field(m as ObjectType | ClassType, name) !== undefined;
+    });
+  }
+
   // Where a field every member of `read` holds lives, in a union at `at` holding a `whole` that
   // `read` is some members of: in the member its tag names.
   sharedAddress(this: Mut<this>, at: string, whole: Type, read: Type, name: string): string {
@@ -16437,6 +16451,10 @@ class Codegen implements PrintHost, ComptimeHost {
     if (this.kindOf(referent2) === "shared") return this.sharedField(target)[2];
     const holder = this.stored(target.object);
     const object = this.tables.typing.unfold(this.referent(holder)) as ObjectType | ClassType;
+    if (this.kindOf(object) === "union" && !this.allHold(object, target.name)) {
+      this.deferred(heldAsSeveral(target.name, target, true));
+      return "null";
+    }
     // A reference narrowed to some members of its union still points at the whole union.
     const local = target.object.kind === "ident" ? this.localAt(target.object) : undefined;
     const declared = local !== undefined ? this.loc(local).type : undefined;

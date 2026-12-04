@@ -5894,3 +5894,64 @@ function main() {
   console.log(addr(pick(false)).hosts.length);
   console.log("end");
 }
+
+// case: dispose_field_below_type_parameter_in_holder_of_several_types
+// error: reaching the field 'd' through a type parameter, in a value held as one of several types, is not supported yet; pass the function a value of one of those types
+type Addr = { hosts: string[]; port: i64 };
+type Named = { d: { name: string; hosts: string[]; port: i64 }; x: string };
+type Plain = { d: Addr; y: i64 };
+type Holder = { w: Named | Plain; t: string };
+function port<T extends { w: { d: Addr } }>(v: T): i64 {
+  return v.w.d.port;
+}
+function main() {
+  const h: Holder = { w: { d: { hosts: ["a"], port: 6 }, y: 3 }, t: "t" };
+  console.log(port(h));
+}
+
+// case: dispose_field_moved_below_type_parameter_out_of_union_of_disposables
+// error: reaching the field 'd' through a type parameter, in a value held as one of several types, is not supported yet
+class Conn {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop ${this.name}`); }
+}
+class First {
+  d: Conn | undefined;
+  constructor() { this.d = new Conn("first"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop First ${this.d === undefined ? "emptied" : "whole"}`); }
+}
+class Second {
+  d: Conn | undefined;
+  constructor() { this.d = new Conn("second"); }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Second ${this.d === undefined ? "emptied" : "whole"}`); }
+}
+function conn<T extends { d: Conn | undefined }>(v: T): Conn {
+  if (v.d !== undefined) return v.d;
+  return new Conn("none");
+}
+function pick(first: boolean): First | Second {
+  return first ? new First() : new Second();
+}
+function main() {
+  console.log(conn(pick(true)).name);
+  console.log(conn(pick(false)).name);
+}
+
+// case: dispose_field_assigned_below_type_parameter_in_checked_holder
+// error: assigning to the field 'd' through a type parameter, in a value held as one of several types, is not supported yet; assign to it where the value has its own type, not a type parameter's
+type Addr = { hosts: string[]; port: i64 };
+type Inner = { d: Addr | undefined; k: string };
+type Outer = { w: Inner | undefined; t: string };
+function clear<T extends { w: { d: Addr | undefined } | undefined }>(v: Mut<T>): boolean {
+  if (v.w === undefined) return false;
+  if (v.w.d !== undefined) {
+    v.w.d = undefined;
+    return true;
+  }
+  return false;
+}
+function main() {
+  let o: Outer = { w: { d: { hosts: ["a"], port: 5 }, k: "k" }, t: "t" };
+  console.log(clear(o));
+}

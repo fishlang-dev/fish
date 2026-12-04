@@ -1,5 +1,6 @@
 import type { Arenas } from "./arenas.fsh";
 import type { Instance } from "./check.fsh";
+import { CompileError } from "./diag.fsh";
 import type { NodeMap } from "./nodes.fsh";
 import type { Expr } from "./parser.fsh";
 import { rustClassOf } from "./rust.fsh";
@@ -8,6 +9,24 @@ import { bare, isLock, isNumeric, redundantBang, type ArrayType, type ClassType,
 // Where values live, and what handing one over does to the place it is read from. The move check
 // and codegen both ask here, so the place the move check takes a value to be moved out of is the
 // one codegen leaves empty, and a read the move check takes for a copy is one codegen copies.
+
+// A field read through a type parameter in a holder stored as one of several types, where the
+// bound's one layout does not say where the field is.
+export function heldAsSeveral(name: string, at: Ref<Expr>, assigning: boolean): CompileError {
+  const what = assigning ? "assigning to" : "reaching";
+  const instead = assigning ? "assign to it where the value has its own type, not a type parameter's" : "pass the function a value of one of those types";
+  return new CompileError("E0801", `${what} the field '${name}' through a type parameter, in a value held as one of several types, is not supported yet; ${instead}`, at.start, at.end);
+}
+
+// The first field a `Places` could not place. The move check leaves it be: codegen asks about the
+// same field, and reports it once the body is compiled.
+export class PlaceFaults {
+  first: CompileError | undefined;
+
+  constructor() {
+    this.first = undefined;
+  }
+}
 
 // A union's members, or the one type that isn't one.
 export function membersOf(typing: Ref<Typing>, t: Type): Type[] {
@@ -152,8 +171,10 @@ export class Places<I extends Instance> {
   // Whether the instance's tables hold each type parameter as the type it stands for, as they do
   // once its body is checked. The move check runs before that, and reads each type lowered.
   concrete: boolean;
+  faults: Mut<PlaceFaults>;
 
-  constructor(typing: Mut<Typing>, arenas: Ref<Arenas>, instance: Ref<I>, boxed: Ref<NodeMap<Expr, DynType>>, concrete: boolean) {
+  constructor(typing: Mut<Typing>, arenas: Ref<Arenas>, instance: Ref<I>, boxed: Ref<NodeMap<Expr, DynType>>, concrete: boolean, faults: Mut<PlaceFaults>) {
+    this.faults = faults;
     this.typing = typing;
     this.arenas = arenas;
     this.instance = instance;
@@ -326,26 +347,33 @@ export class Places<I extends Instance> {
     const read = this.typeOf(e);
     if (this.typing.kindOf(read) === "union") return false;
     const within = this.stored(e.object);
-    const field = this.fieldIn(this.typing.unfold(this.referent(within)), e.name);
+    const field = this.fieldIn(this.typing.unfold(this.referent(within)), e.name, e);
     if (field === undefined) return false;
     const held = this.typing.unfolded(field);
     return this.typing.lower(held) === this.typing.lower(declared);
   }
 
-  // The type a holder stores a field as. A holder a check narrowed is still stored as its union,
-  // so the field is the one its members with that field agree on, and nothing where they differ.
-  fieldIn(holder: Type, name: string): Type | undefined {
+  // The type a holder stores a field as. A holder a check narrowed out of a union is still stored
+  // as that union, so the field is the one its only member with that field has. Where several
+  // members have it, which one's is read is known only as the program runs: that is recorded as
+  // a fault, and nothing is given.
+  fieldIn(this: Mut<this>, holder: Type, name: string, at: Ref<Expr>): Type | undefined {
+    const own = typeof holder === "string" ? undefined : this.typing.field(holder, name);
+    if (own !== undefined) return own.type;
     let found: Type | undefined = undefined;
+    let several = false;
     for (const m of membersOf(this.typing, holder)) {
       const member = this.typing.unfold(m);
       const kind = this.typing.kindOf(member);
       if (kind !== "object" && kind !== "class") continue;
-      const type = this.typing.field(member as ObjectType | ClassType, name)?.type;
-      if (type === undefined) continue;
-      if (found !== undefined && found !== type) return undefined;
-      found = type;
+      const field = this.typing.field(member as ObjectType | ClassType, name);
+      if (field === undefined) continue;
+      if (found !== undefined) several = true;
+      found = field.type;
     }
-    return found;
+    if (found !== undefined && !several) return found;
+    if (this.faults.first === undefined) this.faults.first = heldAsSeveral(name, at, false);
+    return undefined;
   }
 
   // The type a place holds its value as: a field's or an element's own, or the variable's.
@@ -372,6 +400,6 @@ export class Places<I extends Instance> {
     const common = sharedPlace(this.typing, object, e.name);
     if (common !== undefined) return common;
     if (this.inPayload(e)) return this.typeOf(e);
-    return this.fieldIn(object, e.name) ?? this.typeOf(e);
+    return this.fieldIn(object, e.name, e) ?? this.typeOf(e);
   }
 }

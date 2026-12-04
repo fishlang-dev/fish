@@ -12,7 +12,7 @@ import { indexText, MAP_CHANGES, restSuffix } from "./values.fsh";
 import { holdsNode } from "./check.fsh";
 import { EMBEDDED, readsFrom, redundantBang, type ClassType, type Field, type ObjectType, type RefType, type Type, type Typing, type UnionType } from "./typing.fsh";
 import { nextId } from "./nodes.fsh";
-import { Places } from "./places.fsh";
+import { PlaceFaults, Places } from "./places.fsh";
 import type { Id } from "./ids.fsh";
 
 // Moves and borrows: a value that isn't Copy has one owner, so passing, assigning, storing or
@@ -180,6 +180,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   state: State = { moves: new Map<string, Move>(), loans: new Map<f64, Loan>() };
   // The states `break` leaves to each statement, and `continue` takes back to each loop.
   exits = new Map<usize, State>();
+  placeFaults = new PlaceFaults();
   // The catches and finallies enclosing the code being checked, innermost last: what the ways
   // into each had in common, and for a finally, its try and which ways out pass through it.
   frames: Frame[] = [];
@@ -3029,8 +3030,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   }
 
   // This body's places, read as codegen reads them once the instance's types are lowered.
-  places(cx: Mut<MoveCx<T, B, I>>): Places<I> {
-    return new Places(cx.tables.typing, cx.tables.arenas, cx.instance, cx.tables.boxedMembers, false);
+  places(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>): Places<I> {
+    return new Places(cx.tables.typing, cx.tables.arenas, cx.instance, cx.tables.boxedMembers, false, this.placeFaults);
   }
 
   // Records what handing `e` over does to each expression its value is read through, down to the
