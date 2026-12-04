@@ -6283,7 +6283,7 @@ export class Expressions<C extends Context> implements Union<C> {
   private passesJs(this: Mut<this>, from: Type, to: Type): boolean {
     // A pair met again while it is compared: a handle referring to itself fits, as in
     // `with(o: R): R`; a Fish value referring to itself has no value JS could take yet.
-    const key = `${this.ctx.typing().keyOf(from)} ${this.ctx.typing().keyOf(to)}`;
+    const key = `${this.ctx.typing().keyId(from)} ${this.ctx.typing().keyId(to)}`;
     if (this.ctx.exprsState.passing.has(key)) {
       return this.handleHeld(from);
     }
@@ -11033,7 +11033,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (this.relaying(low, to)) {
       if (this.isRefType(this.ctx.held().types.get(e)!)) throw withFixes(new CompileError("E0202", "can't move a value out of a reference to it into a Dyn, since the reference only borrows it; use '.clone()' to hand over a copy", e.start, e.end), this.cloneExprFix(e, low));
       const lowTo = this.ctx.tables().typing.lower(to);
-      this.ctx.tables().dynMembers.set(`${this.ctx.typing().keyOf(low)} ${this.ctx.typing().keyOf(lowTo)}`, { methods: [], fields: [], clone: "copy" });
+      this.ctx.tables().dynMembers.set(`${this.ctx.typing().keyId(low)} ${this.ctx.typing().keyId(lowTo)}`, { methods: [], fields: [], clone: "copy" });
       this.ctx.coercions().set(e, to);
       return;
     }
@@ -11064,7 +11064,7 @@ export class Expressions<C extends Context> implements Union<C> {
       const table = this.dynTable(e, held, lowTo as DynType);
       const lowAfter = this.ctx.tables().typing.lower(to);
       const kept: DynTable = { methods: table.methods.slice(), fields: table.fields.slice(), clone: table.clone };
-      this.ctx.tables().dynMembers.set(`${this.ctx.typing().keyOf(held)} ${this.ctx.typing().keyOf(lowAfter)}`, kept);
+      this.ctx.tables().dynMembers.set(`${this.ctx.typing().keyId(held)} ${this.ctx.typing().keyId(lowAfter)}`, kept);
       this.ctx.dynOf(e, table);
     }
     this.ctx.coercions().set(e, to);
@@ -11108,7 +11108,7 @@ export class Expressions<C extends Context> implements Union<C> {
     const blocker = this.unsent(type);
     if ((blocker !== undefined)) throw new CompileError("E0303", `a stored '${this.ctx.typing().show(to)}' may be awaited on any thread, so its future can't hold a '${this.ctx.typing().show(blocker)}'`, e.start, e.end);
     // Keyed as written and lowered, as codegen finds a `Promise<T>` made in a generic body.
-    for (const at of [to, this.ctx.tables().typing.lower(to)]) this.ctx.tables().dynMembers.set(`${this.ctx.typing().keyOf(type)} ${this.ctx.typing().keyOf(at)}`, { methods: [], fields: [], clone: undefined });
+    for (const at of [to, this.ctx.tables().typing.lower(to)]) this.ctx.tables().dynMembers.set(`${this.ctx.typing().keyId(type)} ${this.ctx.typing().keyId(at)}`, { methods: [], fields: [], clone: undefined });
     this.ctx.coercions().set(e, to);
   }
 
@@ -11170,7 +11170,7 @@ export class Expressions<C extends Context> implements Union<C> {
       const next = this.ctx.tables().typing.leafFuture("next", type as GeneratorType);
       const result = this.ctx.tables().typing.nextResult(r.yields);
       const lent = this.ctx.tables().typing.lentPromise(result);
-      const arg10148_1 = `${this.ctx.typing().keyOf(next)} ${this.ctx.typing().keyOf(lent)}`;
+      const arg10148_1 = `${this.ctx.typing().keyId(next)} ${this.ctx.typing().keyId(lent)}`;
       const tables = this.ctx.tables();
       tables.dynMembers.set(arg10148_1, { methods: [], fields: [], clone: undefined });
       return { methods: [undefined], fields: [], clone: undefined };
@@ -11367,7 +11367,7 @@ export class Expressions<C extends Context> implements Union<C> {
       throw new CompileError("E0602", `'${named}' can throw '${this.ctx.typing().show(fr.throws)}', and a Promise given through a Dyn or a stored function can't throw yet`, at.start, at.end);
     }
     const boxed = lent ? this.ctx.tables().typing.lentPromise(gives) : this.ctx.tables().typing.stored(returns);
-    const arg10341_1 = `${this.ctx.typing().keyOf(made)} ${this.ctx.typing().keyOf(boxed)}`;
+    const arg10341_1 = `${this.ctx.typing().keyId(made)} ${this.ctx.typing().keyId(boxed)}`;
     const tables = this.ctx.tables();
     tables.dynMembers.set(arg10341_1, { methods: [], fields: [], clone: undefined });
   }
