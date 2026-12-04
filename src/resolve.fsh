@@ -447,7 +447,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     const a = this.host.decls.aliases.get(name);
     if (a === undefined || a.typeParams.length !== args.length) return undefined;
     let keys: string[] = [];
-    for (const x of args) keys.push(this.host.tables.typing.keyOf(x));
+    for (const x of args) keys.push(this.host.tables.typing.keyId(x));
     return this.host.resolverState.resolved.get(`${a.name}<${keys.join(",")}>`);
   }
   // The instance of an interface already made with these arguments, read before it is copied.
@@ -455,7 +455,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     if (i.typeParams.length !== args.length) return undefined;
     const owner = i.jsSource !== undefined ? i.jsSource.id : i.id;
     let keys: string[] = [];
-    for (const a of args) keys.push(this.host.tables.typing.keyOf(a));
+    for (const a of args) keys.push(this.host.tables.typing.keyId(a));
     const byArgs = this.host.resolverState.traits.get(owner);
     return byArgs === undefined ? undefined : byArgs.get(keys.join(","));
   }
@@ -465,7 +465,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     const name = this.host.resolverState.recursiveAliases.get(t);
     if (name === undefined) return t;
     let keys: string[] = [];
-    for (const x of args) keys.push(this.host.tables.typing.keyOf(x));
+    for (const x of args) keys.push(this.host.tables.typing.keyId(x));
     const key = `${name}<${keys.join(",")}>`;
     let of = this.madeAlias(name, args);
     if (of === undefined) {
@@ -556,7 +556,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       throw new CompileError("E0707", `enum '${data.name}' takes ${n} type argument${n === 1 ? "" : "s"}`, at.start, at.end);
     }
     let keys: string[] = [];
-    for (const t of args) keys.push(this.host.tables.typing.keyOf(t));
+    for (const t of args) keys.push(this.host.tables.typing.keyId(t));
     const key = keys.join(",");
     const made = this.host.resolverState.enumInstances.get(`${data.id} ${key}`);
     if (made !== undefined) return copyInstance(made);
@@ -1369,7 +1369,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     for (const s of sides) if (this.host.tables.typing.kindOf(s as Exclude<Type, string>) !== "object") allObjects = false;
     if (allObjects) return fields;
     let keys: string[] = [];
-    for (const s of sides) keys.push(this.host.tables.typing.keyOf(s));
+    for (const s of sides) keys.push(this.host.tables.typing.keyId(s));
     const key = keys.join(" & ");
     const known = this.host.resolverState.combined.get(key);
     if (known !== undefined) return known;
@@ -1525,7 +1525,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     const owner = i.jsSource !== undefined ? i.jsSource.id : i.id;
     if (!this.host.resolverState.traits.has(owner)) this.host.resolverState.traits.set(owner, new Map<string, InterfaceType>());
     let keys: string[] = [];
-    for (const a of args) keys.push(this.host.tables.typing.keyOf(a));
+    for (const a of args) keys.push(this.host.tables.typing.keyId(a));
     const key = keys.join(",");
     const found = this.host.resolverState.traits.get(owner)!.get(key);
     if (found !== undefined) return found;
@@ -1742,7 +1742,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       throw new CompileError("E0106", `type '${a.name}' expects ${a.typeParams.length} type argument${a.typeParams.length === 1 ? "" : "s"}, but got ${args.length}`, at.start, at.end);
     }
     let keys: string[] = [];
-    for (const x of args) keys.push(this.host.tables.typing.keyOf(x));
+    for (const x of args) keys.push(this.host.tables.typing.keyId(x));
     const key = `${a.name}<${keys.join(",")}>`;
     const done = this.host.resolverState.resolved.get(key);
     if (done !== undefined) return done;
