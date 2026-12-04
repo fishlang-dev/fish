@@ -326,10 +326,26 @@ export class Places<I extends Instance> {
     const read = this.typeOf(e);
     if (this.typing.kindOf(read) === "union") return false;
     const within = this.stored(e.object);
-    const holder = this.typing.unfold(this.referent(within)) as ObjectType | ClassType;
-    const field = this.typing.unfolded(this.typing.field(holder, e.name)!.type);
-    const held = this.typing.lower(field);
-    return held === this.typing.lower(declared);
+    const field = this.fieldIn(this.typing.unfold(this.referent(within)), e.name);
+    if (field === undefined) return false;
+    const held = this.typing.unfolded(field);
+    return this.typing.lower(held) === this.typing.lower(declared);
+  }
+
+  // The type a holder stores a field as. A holder a check narrowed is still stored as its union,
+  // so the field is the one its members with that field agree on, and nothing where they differ.
+  fieldIn(holder: Type, name: string): Type | undefined {
+    let found: Type | undefined = undefined;
+    for (const m of membersOf(this.typing, holder)) {
+      const member = this.typing.unfold(m);
+      const kind = this.typing.kindOf(member);
+      if (kind !== "object" && kind !== "class") continue;
+      const type = this.typing.field(member as ObjectType | ClassType, name)?.type;
+      if (type === undefined) continue;
+      if (found !== undefined && found !== type) return undefined;
+      found = type;
+    }
+    return found;
   }
 
   // The type a place holds its value as: a field's or an element's own, or the variable's.
@@ -355,6 +371,7 @@ export class Places<I extends Instance> {
     const object = shared?.kind === "shared" ? shared.of : holder;
     const common = sharedPlace(this.typing, object, e.name);
     if (common !== undefined) return common;
-    return this.inPayload(e) ? this.typeOf(e) : this.typing.field(object as ObjectType | ClassType, e.name)!.type;
+    if (this.inPayload(e)) return this.typeOf(e);
+    return this.fieldIn(object, e.name) ?? this.typeOf(e);
   }
 }

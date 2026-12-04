@@ -5834,3 +5834,63 @@ function main() {
   show(implicit(new Route(k + "6")));
   console.log("end");
 }
+
+// case: dispose_checked_field_of_checked_holder_below_type_parameter
+// expect: 2
+// expect: 0
+// expect: end
+type Inner = { d: string[] | i64; k: string };
+type Outer = { w: Inner | undefined; t: string };
+function key(): string { return "al"; }
+function names<T extends { w: { d: string[] | i64 } | undefined }>(v: T): string[] {
+  if (v.w === undefined) return [];
+  if (typeof v.w.d !== "number") return v.w.d;
+  return [];
+}
+function main() {
+  const k = key();
+  const full: Outer = { w: { d: [k, k + "2"], k }, t: k };
+  const empty: Outer = { w: undefined, t: k };
+  console.log(names(full).length);
+  console.log(names(empty).length);
+  console.log("end");
+}
+
+// case: dispose_checked_field_of_union_of_disposables_below_type_parameter
+// expect: drop Route al 2
+// expect: 2
+// expect: drop Fixed al 1
+// expect: 1
+// expect: end
+class Conn {
+  id: i64;
+  constructor() { this.id = 7; }
+  [Symbol.dispose](this: Mut<this>): void { console.log("drop Conn"); }
+}
+type Addr = { hosts: string[]; port: i64 };
+class Route {
+  d: Conn | Addr;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t, t + "2"], port: 5 }; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Route ${this.t} ${this.d instanceof Conn ? 0 : this.d.hosts.length}`); }
+}
+class Fixed {
+  d: Addr;
+  t: string;
+  constructor(t: string) { this.t = t; this.d = { hosts: [t], port: 5 }; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`drop Fixed ${this.t} ${this.d.hosts.length}`); }
+}
+function key(): string { return "al"; }
+function none(): Addr { return { hosts: [], port: 0 }; }
+function addr<T extends { d: Conn | Addr }>(v: T): Addr {
+  if (v.d instanceof Conn) return none();
+  return v.d;
+}
+function pick(first: boolean): Route | Fixed {
+  return first ? new Route(key()) : new Fixed(key());
+}
+function main() {
+  console.log(addr(pick(true)).hosts.length);
+  console.log(addr(pick(false)).hosts.length);
+  console.log("end");
+}
