@@ -16,6 +16,7 @@ import { ARRAY, DYN, atNamesIn, compound, Conversions, llvmOf, nameAt, structNam
 import { made, type PatternInfo } from "./match.fsh";
 import { dispatchOf, HASHED_ARMS, i32Text, type Dispatch } from "./perfect.fsh";
 import { STD_BASE } from "./std.fsh";
+import { infoOf, openapiOf } from "./openapi.fsh";
 import { EMBEDDED, LIVE, idOf, type RecordOf, type Typing, type ArrayRecord, type FixedRecord, TypeMap, TypeSet, isLock, literalText, copyField, type ClassRecord, copyMethod, type InterfaceType, type ClosureType, type FixedType, type RefType, integerInfo, SLEEP, YIELD_NOW, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type InteriorType, type PointerType, type SharedType, type BlockType, type DynType, type Method, type Field, digest, fullDigest, isFloat, isInteger, readsFrom, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type UnionType, type RecursiveType, type LiteralType, type VariantType, isNumeric } from "./typing.fsh";
 import { NodeMap, walk, walkWhile, type AnyNode, type NodeSet } from "./nodes.fsh";
 import { boxes, heldAsSeveral, innerOf, keepsAll, keepsPart, membersOf, needsDrop, partOf, partsOf, PlaceFaults, Places, sharedPlace, unboxes } from "./places.fsh";
@@ -11702,6 +11703,10 @@ class Codegen implements PrintHost, ComptimeHost {
   run(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string | undefined {
     // std's __devKeep is a function the checker resolves like any other, so this comes first.
     if (e.callee.kind === "ident" && e.callee.name === "__devKeep" && this.tables.session.build?.dev === true) return this.devKept(e);
+    if (e.callee.kind === "ident" && e.callee.name === "__openapiDocument" && e.start >= STD_BASE) {
+      const info = infoOf(this.file);
+      return this.text(openapiOf(this.tables, info.title, info.version).document);
+    }
     const target = this.callOf(e);
     const pair = (target !== undefined ? this.pairOf(e.callee) : undefined);
     if (pair !== undefined && target !== undefined) {
