@@ -2407,12 +2407,17 @@ function bindFile(header: string, out: string | undefined, flags: string[]): nev
   return process.exit(0);
 }
 
+// What `fishc openapi`'s flags ask of its document.
+type OpenapiFlags = { pretty: boolean; strict: boolean; title?: string; version?: string };
+
 // `fishc openapi`: prints the OpenAPI document of the routes `file`'s program adds to std's
 // routers, or writes it to `out`, and names on stderr each route the document leaves out. Its
-// title and version are the package's, or the file's name and 0.0.0 for a file in no package.
+// title and version are the package's, or the file's name and 0.0.0 for a file in no package,
+// unless `asked` gives them. The document is compact JSON unless `asked.pretty`; with
+// `asked.strict`, a route left out makes it exit 1 once the document is written.
 // With `client`, `fishc client`: the TypeScript client of the same routes in its place.
 /** @throws {Error | IoError} */
-function openapiFile(file: string, out: string | undefined, client = false): never {
+function openapiFile(file: string, out: string | undefined, client = false, asked: OpenapiFlags = { pretty: true, strict: false }): never {
   let src = "";
   try {
     src = readFileSync(file, "utf8");
@@ -2445,8 +2450,8 @@ function openapiFile(file: string, out: string | undefined, client = false): nev
       text = made.code.trimEnd();
       left = made.left;
     } else {
-      const made = openapiOf(kept.checked.tables, title, version);
-      text = indented(made.document);
+      const made = openapiOf(kept.checked.tables, asked.title ?? title, asked.version ?? version);
+      text = asked.pretty ? indented(made.document) : made.document;
       left = made.left;
     }
     for (const l of left) {
@@ -2455,6 +2460,10 @@ function openapiFile(file: string, out: string | undefined, client = false): nev
     }
     if (out === undefined) console.log(text);
     else writeFileSync(out!, `${text}\n`);
+    if (asked.strict && left.length > 0) {
+      console.error(`fishc openapi: --strict: ${left.length} route${left.length === 1 ? " is" : "s are"} left out of the document`);
+      process.exit(1);
+    }
   } catch (e) {
     if (e instanceof CompileError) console.error(painted(e, file, src));
     else console.error((e as { message: string }).message);
@@ -2978,6 +2987,9 @@ async function main(): Promise<void> {
           types: { type: "boolean" },
           json: { type: "boolean" },
           pretty: { type: "boolean" },
+          strict: { type: "boolean" },
+          title: { type: "string" },
+          version: { type: "string" },
           rank: { type: "boolean" },
           self: { type: "string" },
           plan: { type: "string" },
@@ -3119,8 +3131,8 @@ async function main(): Promise<void> {
     process.exit(docSite(file, values.out));
   }
   if (command === "openapi") {
-    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "out")) fail(usageOf("openapi"));
-    openapiFile(named!, values.out);
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "out" && k !== "pretty" && k !== "title" && k !== "version" && k !== "strict")) fail(usageOf("openapi"));
+    openapiFile(named!, values.out, false, { pretty: values.pretty === true, strict: values.strict === true, title: values.title, version: values.version });
   }
   if (command === "bloat") {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "top" && k !== "json")) fail("usage: fishc bloat <file.fsh> [--release] [--top <n>] [--json]\n       fishc bloat <binary> [--top <n>] [--json]");
