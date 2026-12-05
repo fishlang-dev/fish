@@ -10,7 +10,7 @@ import { demangled, helperName, namesFrom, namesText, plainName } from "./demang
 import { buildFor, fileCosts, formatFiles, formatMemory, formatTimings, formatUsage, FRONT_END, NATIVE_STAGES, newCompilation, newSession, newTimings, objectsNote, partEnd, partStart, stageEnd, stageStart, STOP_STAGES, stopAfter, type BuildFlag, type Compilation, type Peaks, type Reading, type Session, type Tables, type Timings } from "./compilation.fsh";
 import { expanded, sourced } from "./analysis.fsh";
 import { cachedSession } from "./mathlib.fsh";
-import { CompileError, copyNames, formatError, movedOffset, type BorrowEvent, type Names, type Source } from "./diag.fsh";
+import { CompileError, copyNames, formatError, movedOffset, type Names, type Source } from "./diag.fsh";
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
 import { resolvePackages } from "./dependencies.fsh";
 import { workspaceAbove, workspaceOf, type Member, type Workspace } from "./workspace.fsh";
@@ -38,13 +38,13 @@ import { commandNamed, helpOf, overview, usageOf, VERSION } from "./commands.fsh
 import { documented, indexPage, modulePage, pageName, type Documented } from "./docs.fsh";
 import { displayFixPath, fixProgram } from "./fix.fsh";
 import { formatReproducer, fuzzHarnessImports, fuzzHarnessMain, liftFuzz, shellQuote, type FuzzTarget } from "./fuzz.fsh";
-import { serveLsp } from "./lsp.fsh";
+import { explainChecked, serveLsp } from "./lsp.fsh";
 import { directive, fix, migrations, REJECTS, type Imported } from "./migrate.fsh";
 import { dependencies, hideMains, harnessImports, harnessMain, liftTests, runDefaults, runTests, stopTests, testFunctions, testNamesIn, type Outcome, type RunOptions, type Test } from "./tests.fsh";
 import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
 import { compare, formatComparison, formatReport, readReport, sources, survey, type Report as SurveyReport } from "./survey.fsh";
 import { explain } from "./codes.fsh";
-import { explainBorrows, functionsIn } from "./explain.fsh";
+import { functionsIn } from "./explain.fsh";
 import { openapiOf, type LeftOut } from "./openapi.fsh";
 import { clientOf, typesOf } from "./client.fsh";
 import { bindHeader } from "./bindc.fsh";
@@ -2303,9 +2303,6 @@ function throughWorkspace(command: string | undefined, chosen: string | undefine
   process.exit(code);
 }
 
-// The errors that are what `fishc explain-borrows` shows rather than what stops it.
-const OWNERSHIP = new Set(["E0201", "E0202", "E0203", "E0204", "E0205"]);
-
 // `fishc explain-borrows`: prints `file` with its moves, loans and ownership errors under the
 // lines they are on, or just the function `only` names. Any other error is printed as
 // `fishc check` prints it.
@@ -2326,30 +2323,17 @@ function explainFile(file: string, only: string | undefined): never {
     else console.error(painted(e, file, src));
     process.exit(1);
   }
-  // A check read back from the cache would log nothing.
-  let session = sessionWith(false, false, true);
-  session.borrows = [];
-  // Only this file's are kept: another file's offsets start past any this file's text reaches.
-  let events: BorrowEvent[] = [];
-  let errors: CompileError[] = [];
   try {
-    const made = checkedFile(session, file);
-    if (made.session.borrows !== undefined) for (const b of made.session.borrows) if (b.end <= src.length) events.push({ ...b });
-  } catch (e) {
-    if (!(e instanceof CompileError)) {
-      console.error((e as { message: string }).message);
+    const made = explainChecked(sessionWith(false, false, true), file, file, src, new Map<string, string>(), range);
+    if (made.error !== undefined) {
+      console.error(painted(made.error!, file, src));
       process.exit(1);
-    } else {
-      if (e.errors.length > 0) for (const x of e.errors) errors.push(x.clone());
-      else errors.push(e.clone());
-      if (errors.some((x) => !OWNERSHIP.has(x.code) || x.end > src.length)) {
-        console.error(painted(e, file, src));
-        process.exit(1);
-      }
-      for (const b of e.borrows) if (b.end <= src.length) events.push({ ...b });
     }
+    console.log(made.text);
+  } catch (e) {
+    console.error((e as { message: string }).message);
+    process.exit(1);
   }
-  console.log(explainBorrows(src, file, events, errors, range));
   return process.exit(0);
 }
 

@@ -1,9 +1,10 @@
 // `fishc lsp`: the Language Server Protocol's JSON-RPC over stdin and stdout.
-import { dirname, relative, resolve } from "node:path";
+import { basename, dirname, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Checked } from "./check.fsh";
 import { compiledOf } from "./codegen.fsh";
 import { type Session } from "./compilation.fsh";
+import { explainBorrows, functionsIn } from "./explain.fsh";
 import { unchanged, type Kept } from "./incremental.fsh";
 import { here, Index, membersOf, staticsOf, type Declared, type Member, type Typed } from "./navigate.fsh";
 import type { Ids } from "./ids.fsh";
@@ -12,13 +13,13 @@ import { format } from "./printer.fsh";
 import { testOf } from "./tests.fsh";
 import { Queries } from "./queries.fsh";
 import { cachedSession } from "./mathlib.fsh";
-import { CompileError, copyNames, Lines, shown, sourceOf, written, type Source } from "./diag.fsh";
+import { CompileError, copyNames, formatError, Lines, shown, sourceOf, written, type BorrowEvent, type Source } from "./diag.fsh";
 import { STD_BASE } from "./std.fsh";
 import type { Type } from "./typing.fsh";
 
 // The parameters of the methods served, each of which names a document; the methods that take
 // none name nothing.
-type Params = { textDocument?: { uri: string; text?: string }; contentChanges?: { text: string }[]; range?: Range; position?: Position; context?: { includeDeclaration?: boolean } };
+type Params = { textDocument?: { uri: string; text?: string }; contentChanges?: { text: string }[]; range?: Range; position?: Position; context?: { includeDeclaration?: boolean }; name?: string };
 type Message = { id?: i64 | string | null; method?: string; params?: Params };
 
 type Position = { line: usize; character: usize };
@@ -352,7 +353,43 @@ export function lenses(path: string, text: string): string {
       continue;
     }
   }
+  // Every function gets an "Explain borrows" lens; the editor shows them only when asked to.
+  for (const f of functionsIn(program)) {
+    const range = { start: position(lines, path, text, f.start), end: position(lines, path, text, f.start) };
+    out.push({ range, command: { title: "Explain borrows", command: "fsh.explainBorrows", arguments: [path, f.name] } });
+  }
   return JSON.stringify(out);
+}
+
+// The errors that are what an explanation shows rather than what stops it.
+const OWNERSHIP = new Set(["E0201", "E0202", "E0203", "E0204", "E0205"]);
+
+// `file`, whose text is `src`, checked with `open` holding open files' unsaved text, and explained
+// as `explainBorrows` writes it under the name `shownAs`, or just `only`'s lines; `error` is set
+// instead when the check stopped on anything but an ownership error in this file. `fishc
+// explain-borrows` and the `fish/explainBorrows` request both explain through it. A check read back
+// from the cache would log nothing, so it checks afresh, and keeps only this file's events: another
+// file's offsets start past any this file's text reaches.
+/** @throws {Error | IoError} */
+export function explainChecked(session: Session, file: string, shownAs: string, src: string, open: Map<string, string>, only?: { start: usize; end: usize }): { text: string; error?: CompileError } {
+  let logging = session;
+  logging.checkCache = false;
+  logging.borrows = [];
+  let events: BorrowEvent[] = [];
+  let errors: CompileError[] = [];
+  try {
+    let looked: string[] = [];
+    const kept = new Queries(file, undefined, open).checked(logging, looked, undefined);
+    const logged: Ref<BorrowEvent[] | undefined> = kept.checked.tables.session.borrows;
+    if (logged !== undefined) for (const b of logged) if (b.end <= src.length) events.push({ ...b });
+  } catch (e) {
+    if (!(e instanceof CompileError)) throw e;
+    if (e.errors.length > 0) for (const x of e.errors) errors.push(x.clone());
+    else errors.push(e.clone());
+    if (errors.some((x) => !OWNERSHIP.has(x.code) || x.end > src.length)) return { text: "", error: e };
+    for (const b of e.borrows) if (b.end <= src.length) events.push({ ...b });
+  }
+  return { text: explainBorrows(src, shownAs, events, errors, only) };
 }
 
 // A message framed as LSP sends one.
@@ -560,6 +597,34 @@ class Server {
     }
   }
 
+  // `fish/explainBorrows`: the open document as it reads now, with where ownership moves and lends
+  // values under its lines, or just the lines of the function `name` names, as `{ text }`. Any
+  // other error the check stops on is the text instead, written as `fishc check` writes it.
+  explained(this: Mut<this>, params: Ref<Params>): Reply {
+    const uri = params.textDocument?.uri ?? "";
+    const text = this.documents.get(uri);
+    if (text === undefined || !uri.startsWith("file:")) return { code: -32602, message: `'${uri}' isn't an open document` };
+    let path = "";
+    try {
+      path = resolve(fileURLToPath(uri));
+      let range: { start: usize; end: usize } | undefined = undefined;
+      const name = params.name;
+      if (name !== undefined) {
+        const functions = functionsIn(parse(text!, { last: 0 }));
+        const found = functions.find((f) => f.name === name!);
+        if (found === undefined) return { code: -32602, message: `'${basename(path)}' has no function '${name!}'; it has ${functions.length === 0 ? "none" : functions.map((f) => f.name).join(", ")}` };
+        range = { start: found!.start, end: found!.end };
+      }
+      let open = new Map<string, string>();
+      for (const [u, t] of this.documents) if (u.startsWith("file:")) open.set(resolve(fileURLToPath(u)), t);
+      const made = explainChecked(cachedSession(), path, basename(path), text!, open, range);
+      return { result: JSON.stringify({ text: made.error !== undefined ? formatError(made.error!, basename(path), text!) : made.text }) };
+    } catch (e) {
+      if (e instanceof CompileError) return { result: JSON.stringify({ text: formatError(e, basename(path), text!) }) };
+      return { code: -32603, message: `fishc couldn't explain the borrows of '${uri}': ${(e as { message: string }).message}` };
+    }
+  }
+
   request(this: Mut<this>, method: string, params: Ref<Params>): Reply {
     if (method === "textDocument/inlayHint") {
       const uri = params.textDocument?.uri ?? "";
@@ -570,6 +635,7 @@ class Server {
     }
     if (method === "textDocument/hover" || method === "textDocument/definition" || method === "textDocument/references") return { result: this.navigate(method, params) };
     if (method === "textDocument/completion" || method === "textDocument/formatting" || method === "textDocument/codeLens") return { result: this.edited(method, params) };
+    if (method === "fish/explainBorrows") return this.explained(params);
     if (method === "initialize") return { result: JSON.stringify({ capabilities: CAPABILITIES, serverInfo: { name: "fishc" } }) };
     if (method === "shutdown") {
       this.shutdown = true;

@@ -896,7 +896,47 @@ for (const l of items(at(answered, "result"))) lenses.push(canon(at(at(at(l, "ra
 facts.set("lenses", lenses.join("; "));
 const code = await finish(s);
 facts.set("exit", code);`);
-  same(fact(r, "lenses"), `0 Run fsh.run null; 4 Run test fsh.runTest "adds"`, "the lenses");
+  same(fact(r, "lenses"), `0 Run fsh.run null; 4 Run test fsh.runTest "adds"; 0 Explain borrows fsh.explainBorrows "main"`, "the lenses");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 60_000 });
+
+test("fish/explainBorrows explains a document's unsaved text, or one function in it, and gives another error as fishc check writes it", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = "class P { n: i64; constructor(n: i64) { this.n = n; } }\nfunction take(p: P): void { console.log(p.n); }\nfunction moved(): void {\n  const a = new P(1);\n  take(a);\n  console.log(a.n);\n}\nfunction main() {\n  moved();\n}\n";
+  const bad = 'function main() { const x: i64 = "no"; }\n';
+  file(dir, "explain.fsh", "function main() {}\n");
+  file(dir, "bad.fsh", bad);
+  const r = run(dir, `const uri = uriOf(join(dir, "explain.fsh"));
+const badUri = uriOf(join(dir, "bad.fsh"));
+const doc = (u: string, name: string) => "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(u) + "}" + (name === "" ? "" : ",\\"name\\":" + JSON.stringify(name)) + "}";
+let s = await started(fishc, dir, 0);
+await opened(s, uri, ${JSON.stringify(src)});
+await opened(s, badUri, ${JSON.stringify(bad)});
+const one = await s.request("fish/explainBorrows", doc(uri, "moved"));
+facts.set("moved", shown(at(at(await s.next(answering(one)), "result"), "text")));
+const all = await s.request("fish/explainBorrows", doc(uri, ""));
+facts.set("whole", shown(at(at(await s.next(answering(all)), "result"), "text")));
+const gone = await s.request("fish/explainBorrows", doc(uri, "gone"));
+facts.set("gone", canon(at(at(await s.next(answering(gone)), "error"), "code")));
+const other = await s.request("fish/explainBorrows", doc(badUri, ""));
+facts.set("other", shown(at(at(await s.next(answering(other)), "result"), "text")));
+const code = await finish(s);
+facts.set("exit", code);`);
+  const note = "'a' moved here: passing it to 'take' hands it over, as if 'take' kept it; pass 'a.clone()' to keep a copy";
+  const moved = ` 3 | function moved(): void {
+ 4 |   const a = new P(1);
+ 5 |   take(a);
+   |        ^ ${note}
+ 6 |   console.log(a.n);
+   |               ^^^ error[E0201]: 'a.n' can't be used here because 'a' was moved
+   |                   line 5: ${note}
+   |                   the rest of this function isn't analysed past this error
+ 7 | }`;
+  same(fact(r, "moved"), moved, "one function, from the unsaved text");
+  assert(fact(r, "whole").includes(" 1 | class P") && fact(r, "whole").includes("error[E0201]") && fact(r, "whole").includes("10 | }"), `the whole document: ${fact(r, "whole")}`);
+  same(fact(r, "gone"), "-32602", "a function the document lacks");
+  assert(fact(r, "other").includes("error[E0101]") && fact(r, "other").includes("bad.fsh:1:34:"), `another error: ${fact(r, "other")}`);
   exited(r, 0);
   removed(dir);
 }, { timeout: 60_000 });
