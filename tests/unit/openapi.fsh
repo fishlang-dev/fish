@@ -232,3 +232,41 @@ test("fishc openapi prints a compile error as fishc check does, and its usage fo
   ran(fishc(dir, ["openapi", "main.fsh", "--release"]), 2, "", "usage: fishc openapi <file.fsh> [-o <out>]\n", "a flag it doesn't take");
   removed(dir);
 }, { timeout: 120_000 });
+
+const TYPES = `export class User {
+  name: string;
+  age: i64;
+  constructor(name: string, age: i64) {
+    this.name = name;
+    this.age = age;
+  }
+}
+export type Page<T> = { items: T[]; next?: string };
+function main() {}
+`;
+
+const USER = `{"type":"object","properties":{"age":{"type":"integer"},"name":{"type":"string"}},"required":["age","name"]}`;
+const DRAFT = `"$schema":"https://json-schema.org/draft/2020-12/schema"`;
+
+test("fishc schema prints a type's standalone JSON Schema, its classes under $defs", () => {
+  const dir = project([["main.fsh", TYPES]]);
+  const user = `{${DRAFT},"title":"User","$ref":"#/$defs/User","$defs":{"User":${USER}}}`;
+  ran(fishc(dir, ["schema", "main.fsh", "User"]), 0, `${user}\n`, "", "a class");
+  const page = `{${DRAFT},"title":"Page<User>","type":"object","properties":{"items":{"type":"array","items":{"$ref":"#/$defs/User"}},"next":{"type":"string"}},"required":["items"],"$defs":{"User":${USER}}}`;
+  ran(fishc(dir, ["schema", "main.fsh", "Page<User>"]), 0, `${page}\n`, "", "a generic alias given its argument");
+  ran(fishc(dir, ["schema", "main.fsh", "i64"]), 0, `{${DRAFT},"title":"i64","type":"integer"}\n`, "", "a primitive");
+  ran(fishc(dir, ["schema", "main.fsh", "User", "--pretty"]), 0, `${indented(user)}\n`, "", "--pretty");
+  ran(fishc(dir, ["schema", "main.fsh", "User", "--pretty", "-o", "user.json"]), 0, "", "", "-o");
+  same(read(join(dir, "user.json")), `${indented(user)}\n`, "the file -o wrote");
+  removed(dir);
+}, { timeout: 120_000 });
+
+test("fishc schema refuses a generic type with no arguments, a type it can't find, and wrong usage", () => {
+  const dir = project([["main.fsh", TYPES]]);
+  ran(fishc(dir, ["schema", "main.fsh", "Page"]), 2, "", "fishc schema: 'Page' is generic, so it has no schema until its type arguments are given; name it with them, as in 'Page<string>'\n", "a generic alias");
+  const missing = fishc(dir, ["schema", "main.fsh", "Nope"]);
+  assert(missing.code === 1 && missing.out === "" && missing.err.includes("error[E0105]: cannot find type 'Nope'"), `a type the file lacks:\ncode ${missing.code}\nstderr:\n${missing.err}`);
+  ran(fishc(dir, ["schema", "main.fsh"]), 2, "", "usage: fishc schema <file.fsh> <TypeName> [--pretty] [-o <out>]\n", "no type");
+  ran(fishc(dir, ["schema", "main.fsh", "User", "--release"]), 2, "", "usage: fishc schema <file.fsh> <TypeName> [--pretty] [-o <out>]\n", "a flag it doesn't take");
+  removed(dir);
+}, { timeout: 120_000 });

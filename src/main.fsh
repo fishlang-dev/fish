@@ -45,7 +45,7 @@ import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
 import { compare, formatComparison, formatReport, readReport, sources, survey, type Report as SurveyReport } from "./survey.fsh";
 import { explain } from "./codes.fsh";
 import { explainBorrows, functionsIn } from "./explain.fsh";
-import { openapiOf, type LeftOut } from "./openapi.fsh";
+import { jsonSchemaOf, openapiOf, type LeftOut } from "./openapi.fsh";
 import { clientOf, typesOf } from "./client.fsh";
 import { bindHeader } from "./bindc.fsh";
 import { heapDiffFiles } from "./heap.fsh";
@@ -57,7 +57,7 @@ import type { Type, Typing } from "./typing.fsh";
 import { rustShim, type Shim } from "./rustshim.fsh";
 import { split, syncUnwind } from "./split.fsh";
 import { allocators, allocs, allocsJson, formatAllocs } from "./allocs.fsh";
-import { formatLayouts, layoutsJson, layoutsOf, probing } from "./typelayout.fsh";
+import { formatLayouts, laidOutCheck, layoutsJson, layoutsOf, probedType, probing } from "./typelayout.fsh";
 import { binaryFunctions, bloat, bloatJson, formatBloat, irFunctions, type Sized } from "./bloat.fsh";
 import { withDebugInfo } from "./debuginfo.fsh";
 import { jsModule, type JsModule } from "./jsgen.fsh";
@@ -2551,6 +2551,32 @@ function layoutTypes(file: string, named: string, json: boolean): never {
   return process.exit(0);
 }
 
+// `fishc schema`: the JSON Schema of the type `named` stands for in `file`, resolved as an
+// annotation at the file's end would resolve it, printed or written to `out`.
+function schemaFile(file: string, named: string, pretty: boolean, out: string | undefined): never {
+  if (!file.endsWith(".fsh")) fail(`fishc schema: '${file}' isn't a .fsh file`);
+  if (!existsSync(file)) fail(`fishc schema: '${file}' doesn't exist`);
+  if (named.trim() === "") fail("fishc schema: name a type, as in fishc schema main.fsh User or 'Page<User>'");
+  let src = "";
+  try {
+    src = readFileSync(file, "utf8");
+    const checked = laidOutCheck(file, probing(src, named));
+    const t = probedType(checked);
+    if (t === undefined) fail(`fishc schema: '${named}' is an interface, which says what values do rather than what JSON holds; name a type or class`);
+    const document = jsonSchemaOf(checked.tables.typing, t!, named);
+    const text = pretty ? indented(document) : document;
+    if (out === undefined) console.log(text);
+    else writeFileSync(out!, `${text}\n`);
+  } catch (e) {
+    // A generic type has a schema only for each choice of its type arguments.
+    if (e instanceof CompileError && e.code === "E0106" && e.message.endsWith("but got 0") && /^[A-Za-z_$][\w$]*$/.test(named)) fail(`fishc schema: '${named}' is generic, so it has no schema until its type arguments are given; name it with them, as in '${named}<string>'`);
+    if (e instanceof CompileError) console.error(painted(e, file, probing(src, named)));
+    else console.error(`fishc schema: ${(e as { message: string }).message}`);
+    process.exit(1);
+  }
+  return process.exit(0);
+}
+
 // A directory `fishc survey` can read, holding TypeScript.
 /** @throws {IoError} */
 function checkProject(dir: string, fish: boolean = false) {
@@ -2911,6 +2937,7 @@ async function main(): Promise<void> {
           arena: { type: "string" },
           types: { type: "boolean" },
           json: { type: "boolean" },
+          pretty: { type: "boolean" },
           rank: { type: "boolean" },
           self: { type: "string" },
           plan: { type: "string" },
@@ -3064,6 +3091,10 @@ async function main(): Promise<void> {
   if (command === "demangle") {
     if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "names")) fail("usage: fishc demangle [<binary>] [--names <file.fshnames>]");
     demangleReport(named, values.names);
+  }
+  if (command === "schema") {
+    if (positionals.length !== 3 || flags.some((k) => k !== "panic" && k !== "pretty" && k !== "out")) fail(usageOf("schema"));
+    schemaFile(named!, positionals[2]!, values.pretty === true, values.out);
   }
   if (command === "layout") {
     if (positionals.length !== 3 || flags.some((k) => k !== "panic" && k !== "json")) fail("usage: fishc layout <file.fsh> <type> [--json]");
