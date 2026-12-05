@@ -29,7 +29,7 @@ import type { Instance, Local } from "./check.fsh";
 import { isEmpty, literalValue, typeofTest, type Facts, type Guard } from "./narrow.fsh";
 import { bothSides, comparable, holdsArgument, objectsMeet, instanceofCheck, intoMember, intoUnion, keyCheck, applyShape, literalShape, typeofComparison, unionComparison, unionField, type Union } from "./unions.fsh";
 import { forEachChild, nextId, NodeMap, NodeSet, reborrowNode, renumberExpr, respanExpr, Rewrites, someNode, walk, walkWhile, type AnyNode, type Ids, type SiteTable } from "./nodes.fsh";
-import { cloneExpr, cloneJsName, cloneObjectProp, cloneParam, clonePattern, cloneTypeMember, cloneTypeNode, cloneTypeParam, idOfExpr, idOfObjectProp, rebuiltExpr, withIdExpr } from "./rebuild.fsh";
+import { cloneExpr, cloneJsName, cloneObjectProp, cloneParam, clonePattern, cloneStmt, cloneTypeMember, cloneTypeNode, cloneTypeParam, idOfExpr, idOfObjectProp, rebuiltExpr, withIdExpr } from "./rebuild.fsh";
 import { SIMD_MASKS, SIMD_TYPES, simdTypeNamed, typedNamed } from "./typing.fsh";
 
 // Expression checking inside one function body: every value gets a type, every name its
@@ -5974,19 +5974,28 @@ export class Expressions<C extends Context> implements Union<C> {
     const record = !this.ctx.view().routes.has(e);
     const router = callee.object.kind === "ident" ? this.ctx.lookup(callee.object.name, undefined) : undefined;
     const first: Ref<Expr> = e.args[0]!;
-    const handler: Ref<Expr> = e.args[e.args.length - 1]!;
+    const given: Ref<Expr> = e.args[e.args.length - 1]!;
     if (mounted) {
-      const child = handler.kind === "ident" ? this.ctx.lookup(handler.name, undefined) : undefined;
+      const child = given.kind === "ident" ? this.ctx.lookup(given.name, undefined) : undefined;
       if (record) this.ctx.tables().routes.set(cloneExpr(e), { mount: true, path: first.kind === "string" ? first.value : undefined, router, child });
       return undefined;
     }
+    const where: Ref<Expr> = e.args[e.args.length - 2]!;
+    const reading = where.kind === "string" ? this.paramsRead(given, where.value) : undefined;
+    const rewrote = reading !== undefined;
+    const handler: Expr = reading ?? cloneExpr(given);
     const at: Span = { start: handler.start, end: handler.end };
     const typed = this.typedHandler(handler, skip);
     const into = typed !== undefined && typed.gives !== undefined && typed.gives !== "void" && this.intoResponse(typed.gives!, at.start, at.end);
     const verb = added ? callee.name : first.kind === "string" ? first.value.toLowerCase() : undefined;
-    const where: Ref<Expr> = e.args[e.args.length - 2]!;
     if (record) this.ctx.tables().routes.set(cloneExpr(e), { mount: false, method: verb === undefined ? undefined : verb.toUpperCase(), path: where.kind === "string" ? where.value : undefined, router, body: typed?.reads, response: into ? undefined : typed?.gives });
-    if (typed === undefined) return undefined;
+    if (typed === undefined) {
+      if (!rewrote) return undefined;
+      let plain: Expr[] = [];
+      for (let i: usize = 0; i + 1 < e.args.length; i++) plain.push(cloneExpr(e.args[i]!));
+      plain.push(handler);
+      return plain;
+    }
     const takes = state === undefined ? "the request" : "the request, the router's state";
     if (typed.params > skip + 1) throw new CompileError("E0511", `a route's handler takes ${takes} and, to have its body read as JSON, a parameter of the body's type, not ${typed.params} parameters`, at.start, at.end);
     if (typed.params > skip && typed.reads === undefined) throw new CompileError("E0511", `a route's handler's parameter after ${takes} is its body, read as JSON, so it needs the body's type written, as in 'body: NewUser'`, at.start, at.end);
@@ -6046,6 +6055,52 @@ export class Expressions<C extends Context> implements Union<C> {
     for (let i: usize = 0; i + 1 < e.args.length; i++) args.push(cloneExpr(e.args[i]!));
     args.push(wrapped);
     return args;
+  }
+
+  // A handler arrow reading `.params` of its request, added at a path written as a literal, made
+  // to read the path's :params instead: its body first binds them, typed by std's RouteParams of
+  // the path, under a name no program can write, and each `req.params` reads that binding. A
+  // function inside that takes a parameter of the request's name is left as it is.
+  /** @throws {CompileError} */
+  private paramsRead(this: Mut<this>, handler: Ref<Expr>, path: string): Expr | undefined throws CompileError {
+    if (handler.kind !== "arrow" || handler.params.length === 0) return undefined;
+    const first: Ref<Pattern> = handler.params[0]!.pattern;
+    if (first.kind !== "ident") return undefined;
+    const req = first.name;
+    const root = handler.id;
+    let reads: Expr[] = [];
+    walkWhile({ of: "expr", node: handler }, (n) => {
+      if (n.of !== "expr") return true;
+      const x = n.node;
+      if ((x.kind === "arrow" || x.kind === "function") && x.id !== root) return !x.params.some((q) => q.pattern.kind === "ident" && q.pattern.name === req);
+      if (x.kind === "member" && x.name === "params" && !x.optional && x.object.kind === "ident" && x.object.name === req) reads.push(cloneExpr(x));
+      return true;
+    });
+    if (reads.length === 0) return undefined;
+    let names: string[] = [];
+    for (const s of path.split("/")) if (s.startsWith(":") && !names.includes(s.slice(1))) names.push(s.slice(1));
+    const props = names.map((n) => `${JSON.stringify(n)}: ${req}.param(${JSON.stringify(n)})`).join(", ");
+    const text = `(() => { const fsh_params: RouteParams<${JSON.stringify(path)}> = { ${props} }; return fsh_value; })`;
+    const at: Span = { start: handler.start, end: handler.end };
+    const tb = this.ctx.tables();
+    const parsed = respanExpr(parseExpression(text, tb.ids), at);
+    let named: Pattern[] = [];
+    walk({ of: "expr", node: parsed }, (n) => {
+      if (n.of === "pattern" && n.node.kind === "ident" && n.node.name === "fsh_params") named.push(clonePattern(n.node));
+    });
+    let hidden = new Rewrites();
+    for (const p of named) if (p.kind === "ident") hidden.replacePattern(p, { ...p, name: "route params" });
+    const made = rebuiltExpr(parsed, hidden);
+    let rewrites = new Rewrites();
+    for (const r of reads) rewrites.replace({ id: idOfExpr(r) }, { id: nextId(this.ctx.tables().ids), kind: "ident", name: "route params", start: r.start, end: r.end });
+    const rewritten = rebuiltExpr(cloneExpr(handler), rewrites);
+    if (made.kind !== "arrow" || rewritten.kind !== "arrow" || !Array.isArray(made.body)) return undefined;
+    const bind = cloneStmt(made.body[0]!);
+    const ret = cloneStmt(made.body[1]!);
+    let body: Stmt[] = [bind];
+    if (Array.isArray(rewritten.body)) for (const s of rewritten.body) body.push(cloneStmt(s));
+    else if (ret.kind === "return") body.push({ ...ret, value: cloneExpr(rewritten.body) });
+    return { ...rewritten, body };
   }
 
   // A handler arrow written with no return type gives a Response, as the router's own handler

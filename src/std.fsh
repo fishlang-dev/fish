@@ -2420,6 +2420,11 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
 // routed only for other methods gets a 405 with Allow, or a 204 for OPTIONS, and a request no
 // route matches gets a 404 or what notFound's handler gives.
 // ponytail: each request walks every route in order; a tree of segments would scale further.
+// The :name segments of a route's path, each a string, as a handler at that path reads them
+// through req.params.
+type RouteParams<P> = { [K in __RouteParamNames<P>]: string };
+type __RouteParamNames<S> = S extends \`\${infer A}/\${infer B}\` ? __RouteParamNames<A> | __RouteParamNames<B> : S extends \`:\${infer N}\` ? N : never;
+
 class Router {
   private table: shared<__routerTable>;
   // The innermost next, which runs the routes. Holding a Dyn also keeps a Router from being
@@ -5624,7 +5629,7 @@ const HIDDEN_NAMES = [...URL_NAMES, "TypeError", "Date", "RangeError", "Html"];
 // std's top-level names for its own code: a program can't use them as std means them, so no
 // suggestion offers them.
 export const STD_INTERNAL = new Set(["Http1", "HttpHead", "serveConnection", "Http2", "Http2Hpack", "Http2Stream"]);
-const HTTP_NAMES = ["fetch", "serve", "Router", "StateRouter", "IntoResponse", "ServerWebSocket", "WebSocketSender", "WebSocketOptions", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit"];
+const HTTP_NAMES = ["fetch", "serve", "Router", "StateRouter", "RouteParams", "IntoResponse", "ServerWebSocket", "WebSocketSender", "WebSocketOptions", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit"];
 
 // The std source sits past every program's files in offsets, so a position says which it is in.
 export const STD_BASE: usize = 2 ** 40;

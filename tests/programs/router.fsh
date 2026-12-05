@@ -979,3 +979,70 @@ async function main(): Promise<void> {
     console.log(res.status, body);
   }
 }
+// case: router_params_typed
+// expect: user 7
+// expect: post 3 of ann
+// expect: 42 /n/42
+// expect: /files/x
+// A route's req.params has a string field for each :name in its literal path.
+async function body(app: Ref<Router>, path: string): Promise<string> {
+  const res = await app.handle(new Request("http://h" + path));
+  return await res.text();
+}
+async function main(): Promise<void> {
+  let app = new Router();
+  app.get("/users/:id", async (req) => new Response("user " + req.params.id));
+  app.get("/users/:user/posts/:post", async (req) => {
+    const { post } = req.params;
+    const p = req.params;
+    return new Response(`post ${post} of ${p.user}`);
+  });
+  app.route("GET", "/n/:n", async (req) => {
+    const n = parseInt(req.params.n);
+    return new Response(`${n} ${req.path}`);
+  });
+  app.get("/files/:name", async (req) => new Response(req.path));
+  console.log(await body(app, "/users/7"));
+  console.log(await body(app, "/users/ann/posts/3"));
+  console.log(await body(app, "/n/42"));
+  console.log(await body(app, "/files/x"));
+}
+// case: router_params_state_and_typed
+// expect: 200 [{"id":"9","name":"ann"}]
+// expect: hits 1 for 5
+// A typed handler and a StateRouter's handler read req.params as a plain one does.
+type User = { id: string; name: string };
+type NewUser = { name: string };
+type App = shared<{ hits: Atomic<i64> }>;
+async function main(): Promise<void> {
+  const initial: App = shared({ hits: new Atomic(0) });
+  let app = new Router().state(initial);
+  app.put("/users/:id", async (req, _state, body: NewUser): Promise<User> => ({ id: req.params.id, name: body.name }));
+  app.get("/hits/:at", async (req, state) => new Response(`hits ${state.hits.add(1) + 1} for ${req.params.at}`));
+  const res = await app.handle(new Request("http://h/users/9", { method: "PUT", body: "{\"name\":\"ann\"}" }));
+  console.log(res.status, "[" + (await res.text()) + "]");
+  const hit = await app.handle(new Request("http://h/hits/5"));
+  console.log(await hit.text());
+}
+// case: router_params_named_type
+// expect: a b
+// expect: {}
+// std's RouteParams names a path's params as a type of its own.
+function main() {
+  const p: RouteParams<"/x/:a/y/:b"> = { a: "a", b: "b" };
+  const none: RouteParams<"/x"> = {};
+  console.log(p.a, p.b);
+  console.log(none);
+}
+// case: router_params_misspelled
+// error: 'idd'
+async function main(): Promise<void> {
+  let app = new Router();
+  app.get("/users/:id", async (req) => new Response(req.params.idd));
+}
+// case: router_params_none
+// error: 'id'
+async function main(): Promise<void> {
+  let app = new Router();
+  app.get("/users", async (req) => new Response(req.params.id));
+}
