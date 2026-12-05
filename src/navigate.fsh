@@ -10,6 +10,7 @@ import type { Module } from "./modules.fsh";
 import type { Callee, Site } from "./nodes.fsh";
 import type { Expr, Stmt } from "./parser.fsh";
 import { TypeMap, type ClassType, type Type, type Typing } from "./typing.fsh";
+import { builtinMembers } from "./values.fsh";
 
 // A declaration, by where its name is written.
 export type Declared = { start: usize; end: usize };
@@ -281,8 +282,22 @@ function declares(s: Ref<Stmt>, name: string): boolean {
 export type Member = { name: string; kind: "field" | "method" | "property"; type?: Type };
 
 // The members a value of type `t` offers after `.` at `offset`. A private or `#` member is offered
-// only inside its own class, where using it compiles, and std's `__` names never are.
-export function membersOf(checked: Ref<Checked>, t: Type, offset: usize): Member[] {
+// only inside its own class, where using it compiles, and std's `__` names never are. A string's,
+// an array's, a Map's or a Set's are the checker's own; reading them interns types, hence `Mut`.
+export function membersOf(checked: Mut<Checked>, t: Type, offset: usize): Member[] {
+  const builtin = builtinMembers(checked.tables.typing, t);
+  if (builtin !== undefined) {
+    let out: Member[] = [];
+    for (const p of builtin!.properties) {
+      let m: Member = { name: p, kind: "property" };
+      if (p === "length" || p === "capacity" || p === "size") m.type = "usize";
+      out.push(m);
+    }
+    let methods = builtin!.methods.clone();
+    methods.sort();
+    for (const name of methods) out.push({ name, kind: "method" });
+    return out;
+  }
   const typing: Ref<Typing> = checked.tables.typing;
   let at: Type = t;
   const r = typing.recOf(at);

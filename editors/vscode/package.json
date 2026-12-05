@@ -61,6 +61,11 @@
           "type": "string",
           "default": "fishc",
           "description": "The fishc executable the language server and tasks run. A change applies after reloading the window."
+        },
+        "fsh.explainBorrows.codeLens": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show an \"Explain borrows\" code lens above each function, opening where ownership moves and lends values in that function beside the code."
         }
       }
     },
@@ -117,10 +122,32 @@
         "editor.defaultFormatter": "fishlang.fish-lang",
         "editor.formatOnSave": true
       }
+    },
+    "commands": [
+      {
+        "command": "fsh.explainBorrows",
+        "title": "Explain Borrows",
+        "category": "Fish"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "fsh.explainBorrows",
+          "when": "editorLangId == fsh"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "fsh.explainBorrows",
+          "when": "editorLangId == fsh",
+          "group": "navigation@90"
+        }
+      ]
     }
   },
   "scripts": {
-    "test:grammar": "vscode-tmgrammar-test -c package.json -g test/grammar/TypeScript.tmLanguage.json 'test/grammar/*.fsh'",
+    "test:grammar": "vscode-tmgrammar-test -g test/grammar/TypeScript.tmLanguage.json 'test/grammar/*.fsh'",
     "package": "vsce package --skip-license"
   },
   "dependencies": {
