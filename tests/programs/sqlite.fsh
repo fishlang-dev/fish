@@ -362,3 +362,106 @@ async function main(): Promise<void> throws SqliteError | RowError {
   const rows = await db.query<{ n: i64 }>("select 1 as n");
   console.log(rows);
 }
+// case: sqlite_open_options
+// expect: SqliteError 14 unable to open database file
+// expect: delete
+// expect: 1
+// expect: SqliteError 8 attempt to write a readonly database
+// expect: wal
+// expect: 2
+// expect: SqliteError 21 busyTimeout can't be negative; give 0 to fail at once on a lock
+// A read-only connection neither makes its file nor writes to it, wal switches the file's journal
+// to a write-ahead log, and a negative timeout is refused before anything opens.
+import { Database, OpenOptions, RowError, SqliteError } from "sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+async function opening(path: string, options: OpenOptions): Promise<void> {
+  try {
+    const _db = await Database.open(path, options);
+    console.log("opened");
+  } catch (e) {
+    console.log(e.name, e.code, e.message);
+  }
+}
+
+async function journal(db: Ref<Database>): Promise<void> throws SqliteError | RowError {
+  const mode = await db.queryOne<{ journal_mode: string }>("pragma journal_mode");
+  if (mode !== null) console.log(mode.journal_mode);
+}
+
+async function main(): Promise<void> throws SqliteError | RowError | IoError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-sqlite-"));
+  const path = join(dir, "options.db");
+  await opening(path, { readonly: true });
+  {
+    const db = await Database.open(path);
+    await db.run("create table t (x integer)");
+    await db.run("insert into t values (1)");
+    await journal(db);
+  }
+  {
+    const db = await Database.open(path, { readonly: true });
+    const rows = await db.query<{ x: i64 }>("select x from t");
+    console.log(rows.length);
+    try {
+      await db.run("insert into t values (2)");
+    } catch (e) {
+      console.log(e.name, e.code, e.message);
+    }
+  }
+  {
+    const db = await Database.open(path, { wal: true, busyTimeout: 100 });
+    await journal(db);
+    await db.run("insert into t values (2)");
+    const rows = await db.query<{ x: i64 }>("select x from t");
+    console.log(rows.length);
+  }
+  await opening(":memory:", { busyTimeout: -1 });
+  rmSync(dir, { recursive: true });
+}
+// case: sqlite_exec
+// expect: [ { x: 1 }, { x: 2 } ]
+// expect: [ { y: 'one' } ]
+// expect: SqliteError 1 no such table: nowhere
+// expect: [ { n: 3 } ]
+// expect: SqliteError 1 the SQL can't hold a NUL character
+// expect: SqliteError 21 the database is closed; open it again with Database.open
+// exec runs a whole script, dropping any rows, and stops at the first statement that fails with
+// those before it kept.
+import { Database, RowError, SqliteError } from "sqlite";
+
+async function main(): Promise<void> throws SqliteError | RowError {
+  const db = await Database.open(":memory:");
+  await db.exec(`
+    create table a (x integer);
+    create table b (y text);
+    insert into a values (1), (2);
+    insert into b values ('one');
+    select * from a; -- its rows are dropped
+  `);
+  await db.exec("");
+  const a = await db.query<{ x: i64 }>("select x from a order by x");
+  console.log(a);
+  const b = await db.query<{ y: string }>("select y from b");
+  console.log(b);
+  try {
+    await db.exec("insert into a values (3); insert into nowhere values (4); insert into a values (5)");
+  } catch (e) {
+    console.log(e.name, e.code, e.message);
+  }
+  const n = await db.query<{ n: i64 }>("select count(*) as n from a");
+  console.log(n);
+  try {
+    await db.exec("select 1;\0 drop table a");
+  } catch (e) {
+    console.log(e.name, e.code, e.message);
+  }
+  await db.close();
+  try {
+    await db.exec("select 1");
+  } catch (e) {
+    console.log(e.name, e.code, e.message);
+  }
+}

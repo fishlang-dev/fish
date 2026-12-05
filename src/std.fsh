@@ -10952,7 +10952,8 @@ function asInteger(reply: RedisReply): i64 throws RedisError {
   // type, as the postgres module reads them.
   sqlite: String.raw`import type { CompiledQuery } from "std:query";
 declare function fsh_rt_sqlite_database(): i64;
-declare function fsh_rt_sqlite_open(db: i64, path: Ptr<u8>): i64;
+declare function fsh_rt_sqlite_open(db: i64, path: Ptr<u8>, readonly: i64, timeout: i64, wal: i64): i64;
+declare function fsh_rt_sqlite_exec(statement: i64, sql: Ptr<u8>): i64;
 declare function fsh_rt_sqlite_error(db: i64): Ptr<u8>;
 declare function fsh_rt_sqlite_retain(db: i64): void;
 declare function fsh_rt_sqlite_release(db: i64): void;
@@ -10997,6 +10998,11 @@ export class RowError extends Error {
     this.name = "RowError";
   }
 }
+
+// How Database.open connects: readonly opens without writing or making the file, busyTimeout is how
+// many milliseconds a call waits for a lock another connection holds (5000 when not given), and
+// wal puts the database in write-ahead-log mode.
+export type OpenOptions = { readonly?: boolean; busyTimeout?: i64; wal?: boolean };
 
 // What a statement that reads no rows did: how many rows it inserted, updated or deleted, and the
 // rowid of the connection's last insert.
@@ -11112,11 +11118,25 @@ function compile(db: i64, statement: i64, sql: string): void throws SqliteError 
   if (failed !== null) throw failed;
 }
 
-function connect(db: i64, path: string): void throws SqliteError {
+function connect(db: i64, path: string, readonly: boolean, timeout: i64, wal: boolean): void throws SqliteError {
   const name = terminated(path);
-  const code = unsafe { fsh_rt_sqlite_open(db, ptrOf(name[0])) };
+  const code = unsafe { fsh_rt_sqlite_open(db, ptrOf(name[0]), readonly ? 1 : 0, timeout, wal ? 1 : 0) };
   const failed = code !== 0 ? failure(db, code) : null;
   unsafe { fsh_rt_sqlite_release(db) };
+  if (failed !== null) throw failed;
+}
+
+// Runs a script of statements on a statement handle of its own, which holds the connection's lock
+// and is freed after.
+function script(db: i64, statement: i64, sql: string): void throws SqliteError {
+  let code = unsafe { fsh_rt_sqlite_lock(statement) };
+  if (code === 0) {
+    const text = terminated(sql);
+    code = unsafe { fsh_rt_sqlite_exec(statement, ptrOf(text[0])) };
+  }
+  const failed = code !== 0 ? failure(db, code) : null;
+  unsafe { fsh_rt_sqlite_unlock(statement, 1) };
+  unsafe { fsh_rt_sqlite_statement_release(statement) };
   if (failed !== null) throw failed;
 }
 
@@ -11178,14 +11198,29 @@ export class Database {
     this.handle = handle;
   }
 
-  // The database in the file at path, made when it isn't there, or one in memory for ":memory:".
-  static async open(path: string): Promise<Database> throws SqliteError {
+  // The database in the file at path, made when it isn't there unless readonly, or one in memory
+  // for ":memory:".
+  static async open(path: string, options: OpenOptions = {}): Promise<Database> throws SqliteError {
     if (path.includes("\0")) throw new SqliteError("a database's path can't hold a NUL character", 14);
+    const timeout = options.busyTimeout ?? 5000;
+    if (timeout < 0) throw new SqliteError("busyTimeout can't be negative; give 0 to fail at once on a lock", 21);
+    const readonly = options.readonly === true;
+    const wal = options.wal === true;
     const handle = unsafe { fsh_rt_sqlite_database() };
     const db = new Database(handle);
     unsafe { fsh_rt_sqlite_retain(handle) };
-    await spawnBlocking(() => connect(handle, path));
+    await spawnBlocking(() => connect(handle, path, readonly, timeout, wal));
     return db;
+  }
+
+  // Runs every statement in sql in order, stopping at the first that fails; those before it stay
+  // done, and rows any of them give are dropped.
+  async exec(this: Ref<this>, sql: string): Promise<void> throws SqliteError {
+    // SQLite reads a script up to a NUL, which would drop what follows unsaid.
+    if (sql.includes("\0")) throw new SqliteError("the SQL can't hold a NUL character", 1);
+    const db = this.handle;
+    const statement = unsafe { fsh_rt_sqlite_statement(db) };
+    await spawnBlocking(() => script(db, statement, sql));
   }
 
   // The rows sql gives, each read by column name into a T.
