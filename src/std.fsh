@@ -4093,8 +4093,8 @@ type __traceSettings = { endpoint: string; service: string; delay: i64; armed: b
 // Where an endpoint's spans are posted.
 type __traceTarget = { host: string; port: i64; authority: string; path: string };
 
-// 0 until the settings are first read, then 1 while tracing is off and 2 while it is on, so a
-// span site in a program that doesn't trace costs one load.
+// 0 until the settings are first read, then 1 while tracing is off, 2 while spans go to a collector
+// and 3 while they are printed, so a span site in a program that doesn't trace costs one load.
 const __traceMode = new Atomic(0);
 // The delay is the OpenTelemetry batch processor's default, five seconds.
 const __traceHeld = new Lock<__traceSettings>({ endpoint: "", service: "", delay: 5000, armed: false, timer: 0, spans: [] });
@@ -4226,30 +4226,33 @@ function __traceTargetOf(endpoint: string): __traceTarget | null {
   return { host: host, port: port, authority: authority, path: base + "/v1/traces" };
 }
 
-// Takes the settings, tracing on when they name an endpoint spans can be posted to. The first
-// read of the environment gives way to a configureTracing that got there before it.
-function __traceApply(endpoint: string, service: string, delay: i64, first: boolean): void {
-  const usable = endpoint.length === 0 || __traceTargetOf(endpoint) !== null;
+// Takes the settings, tracing on when they name an endpoint spans can be posted to, or the console
+// exporter, as OTEL_TRACES_EXPORTER does: "console" prints spans, "none" turns tracing off and
+// anything else is "otlp". The first read of the environment gives way to a configureTracing that
+// got there before it.
+function __traceApply(endpoint: string, service: string, delay: i64, exporter: string, first: boolean): void {
+  const otlp = exporter !== "console" && exporter !== "none";
+  const usable = !otlp || endpoint.length === 0 || __traceTargetOf(endpoint) !== null;
   if (!usable) console.error("tracing is off: its endpoint '" + endpoint + "' isn't an http:// URL of a collector; give one like 'http://localhost:4318' in OTEL_EXPORTER_OTLP_ENDPOINT or configureTracing's 'endpoint'");
   __traceHeld.update((s) => {
     if (first && __traceMode.load() !== 0) return;
-    s.endpoint = usable ? endpoint : "";
+    s.endpoint = usable && otlp ? endpoint : "";
     s.service = service;
     if (delay >= 0) s.delay = delay;
-    __traceMode.store(s.endpoint.length > 0 ? 2 : 1);
+    __traceMode.store(exporter === "console" ? 3 : s.endpoint.length > 0 ? 2 : 1);
   });
 }
 
-function __traceConfigure(endpoint: string | null, service: string | null, delay: i64 | null): void {
-  __traceApply(endpoint ?? __traceEnv("OTEL_EXPORTER_OTLP_ENDPOINT"), service ?? __traceEnv("OTEL_SERVICE_NAME"), delay ?? -1, false);
+function __traceConfigure(endpoint: string | null, service: string | null, delay: i64 | null, exporter: string | null): void {
+  __traceApply(endpoint ?? __traceEnv("OTEL_EXPORTER_OTLP_ENDPOINT"), service ?? __traceEnv("OTEL_SERVICE_NAME"), delay ?? -1, exporter ?? __traceEnv("OTEL_TRACES_EXPORTER"), false);
 }
 
 // Whether tracing is on. The environment is read once, the first time anything asks.
 function __traceOn(): boolean {
   const mode = __traceMode.load();
-  if (mode !== 0) return mode === 2;
-  __traceApply(__traceEnv("OTEL_EXPORTER_OTLP_ENDPOINT"), __traceEnv("OTEL_SERVICE_NAME"), -1, true);
-  return __traceMode.load() === 2;
+  if (mode !== 0) return mode >= 2;
+  __traceApply(__traceEnv("OTEL_EXPORTER_OTLP_ENDPOINT"), __traceEnv("OTEL_SERVICE_NAME"), -1, __traceEnv("OTEL_TRACES_EXPORTER"), true);
+  return __traceMode.load() >= 2;
 }
 
 // Begins a span under a parent context, a new trace when that names no span, and makes it the
@@ -4264,12 +4267,17 @@ function __traceBegin(name: string, kind: i64, parent: Ref<i64[]>): __traceRecor
   return record;
 }
 
-// Ends a span: it joins the batch, and a timer is set to send the batch when none is waiting.
-// A span of a trace its caller didn't sample is not exported.
+// Ends a span: it joins the batch, and a timer is set to send the batch when none is waiting, or
+// it is printed when spans go to the console. A span of a trace its caller didn't sample is not
+// exported.
 function __traceFinish(record: __traceRecord): void {
   if ((record.flags & 1) === 0) return;
   let done = record;
   done.end = __traceNow();
+  if (__traceMode.load() === 3) {
+    console.error(__traceLine(done));
+    return;
+  }
   const delay = __traceHeld.update((s) => {
     // ponytail: a batch holds 2048 spans, the OpenTelemetry queue's default, and drops the rest;
     // send early when it fills if a busy server loses spans between timers.
@@ -4310,6 +4318,23 @@ function __traceServed(open: Mut<__traceRecord[]>, status: i64): void {
   let done = record;
   done.attributes.push({ key: "http.response.status_code", value: status });
   __traceFinish(done);
+}
+
+// A finished span as one line for the console exporter: its trace id, its id, its parent's or
+// "root", its name, how long it took in milliseconds, its attributes, and its error when it failed.
+function __traceLine(s: Ref<__traceRecord>): string {
+  const took = s.end - s.start;
+  let out = "span " + __traceHex([s.hi, s.lo]) + " " + __traceHex([s.id]) + " <- " + (s.parent === 0 ? "root" : __traceHex([s.parent])) + " " + JSON.stringify(s.name) + " " + String(took / 1000000) + "." + String((took / 1000) % 1000).padStart(3, "0") + "ms";
+  for (let j = 0; j < s.attributes.length; j++) {
+    const a: Ref<__traceAttribute> = s.attributes[j];
+    const v = a.value;
+    out += " " + a.key + "=";
+    if (typeof v === "string") out += JSON.stringify(v);
+    else if (typeof v === "boolean") out += v ? "true" : "false";
+    else out += String(v);
+  }
+  if (s.status === 2) out += " error=" + JSON.stringify(s.message);
+  return out;
 }
 
 // A batch as OTLP's JSON: ids in hex, times as decimal strings, each attribute by its type.
@@ -12721,8 +12746,10 @@ function entry(level: i64, message: string, fields: string): void {
 // endpoint is the collector's base URL, as OTEL_EXPORTER_OTLP_ENDPOINT is, and "" turns tracing
 // off whatever the environment says; serviceName is the service the spans are from; batchDelay
 // is the milliseconds finished spans wait to be sent together. What isn't given is read from
-// the environment, or left as it is for batchDelay.
-export type TracingOptions = { endpoint?: string; serviceName?: string; batchDelay?: i64 };
+// the environment, or left as it is for batchDelay. exporter is OTEL_TRACES_EXPORTER's choice:
+// "console" prints each span to stderr as it ends, for local development without a collector,
+// "none" turns tracing off, and "otlp" sends spans to the endpoint.
+export type TracingOptions = { endpoint?: string; serviceName?: string; batchDelay?: i64; exporter?: "otlp" | "console" | "none" };
 
 // One timed piece of work in a trace. It ends at end(), or where its scope does when it is
 // bound with 'using', and is then sent to the collector with the batch it joins.
@@ -12779,7 +12806,7 @@ export function span(name: string): Span {
 
 // Sets where spans go, in place of what the environment says.
 export function configureTracing(options: TracingOptions): void {
-  __traceConfigure(options.endpoint, options.serviceName, options.batchDelay);
+  __traceConfigure(options.endpoint, options.serviceName, options.batchDelay, options.exporter);
 }
 
 // Sends the spans that have ended so far, without waiting for their batch's timer. A program

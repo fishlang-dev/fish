@@ -780,3 +780,77 @@ async function main(): Promise<void> throws PostgresError | IoError | AbortError
   work.end();
   await flushTraces();
 }
+// case: trace_console
+// expect: OTEL_TRACES_EXPORTER=console:
+// expect: "GET" <- "inner", same trace: true, timed: true, failed: true, http.request.method="GET" url.full="http://127.0.0.1:1/" server.address="127.0.0.1" server.port=1
+// expect: "inner" <- "outer", same trace: true, timed: true, failed: false, rows=2 who="ann" hit=true
+// expect: "outer" <- root, same trace: true, timed: true, failed: false
+// expect: configureTracing({ exporter: "console" }):
+// expect: "GET" <- "inner", same trace: true, timed: true, failed: true, http.request.method="GET" url.full="http://127.0.0.1:1/" server.address="127.0.0.1" server.port=1
+// expect: "inner" <- "outer", same trace: true, timed: true, failed: false, rows=2 who="ann" hit=true
+// expect: "outer" <- root, same trace: true, timed: true, failed: false
+// The console exporter prints each span to stderr as it ends, one line each: trace id, span id,
+// parent, name, duration, attributes and error. The program runs itself twice, chosen by the
+// environment and by configureTracing, and prints the lines it got back with the ids as names.
+import { span, configureTracing } from "std:trace";
+import { spawnSync } from "node:child_process";
+
+async function traced(): Promise<void> {
+  let outer = span("outer");
+  let inner = span("inner");
+  inner.set("rows", 2);
+  inner.set("who", "ann");
+  inner.set("hit", true);
+  try {
+    const _res = await fetch("http://127.0.0.1:1/");
+  } catch (_e) {}
+  inner.end();
+  outer.end();
+}
+
+// The child's span lines, each id given as the name of its span.
+function described(stderr: string): string {
+  const lines = stderr.trimEnd().split("\n");
+  let names = new Map<string, string>();
+  let trace = "";
+  for (const line of lines) {
+    const parts = line.split(" ");
+    if (parts.length < 7 || parts[0] !== "span") continue;
+    names.set(parts[2].clone(), parts[5].clone());
+    trace = parts[1].clone();
+  }
+  let out = "";
+  for (const line of lines) {
+    const parts = line.split(" ");
+    if (parts.length < 7 || parts[0] !== "span") {
+      out += "not a span line: " + line + "\n";
+      continue;
+    }
+    const failed = line.includes(" error=");
+    const plain = failed ? line.slice(0, line.indexOf(" error=")) : line.clone();
+    const words = plain.split(" ");
+    const found = names.get(parts[4].clone());
+    const parent = parts[4] === "root" ? "root" : found === null ? "?" : found.clone();
+    out += parts[5].clone() + " <- " + parent + ", same trace: " + String(parts[1] === trace) + ", timed: " + String(/^[0-9]+\.[0-9]{3}ms$/.test(parts[6].clone())) + ", failed: " + String(failed);
+    if (words.length > 7) out += ", " + words.slice(7).join(" ");
+    out += "\n";
+  }
+  return out;
+}
+
+async function main(): Promise<void> {
+  let args = process.argv;
+  if (args.length > 2) {
+    if (args[2] === "code") configureTracing({ exporter: "console" });
+    await traced();
+    return;
+  }
+  const self = process.execPath;
+  const runs: [string, string][] = [["OTEL_TRACES_EXPORTER=console:", "OTEL_TRACES_EXPORTER=console exec \"$0\" env"], ["configureTracing({ exporter: \"console\" }):", "exec \"$0\" code"]];
+  for (const [what, command] of runs) {
+    const me = self.clone();
+    const stderr = await spawnBlocking(() => new TextDecoder().decode(spawnSync("sh", ["-c", command, me]).stderr));
+    console.log(what);
+    console.log(described(stderr).trimEnd());
+  }
+}
