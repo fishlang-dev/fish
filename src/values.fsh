@@ -14,7 +14,7 @@ import { channel, collection, fields, COUNTED_UNLOCKED, counted, interior, share
 import { infer, substituted } from "./generics.fsh";
 import { ASYNC_DISPOSE, DISPOSE, EMBEDDED, ITERATOR, LIVE, MAP_METHODS, SET_METHODS, TypeMap, tupleElements, type ParamRecord, type FunctionRecord, type FutureType, type ParamType, type InteriorRecord, TypeSet, SLEEP, YIELD_NOW, integerInfo, isFloat, isInteger, isNumeric, redundantBang, bare as bareOf, type Bang, range, type DynType, type HandleType, type BlockType, type SharedType, INTERIORS, type InteriorType, type InterfaceType, type Method, type Typing, TYPED_ARRAYS, isTypedName, typedSize, type TypedName } from "./typing.fsh";
 import type { DynRecord, Access, ArrayType, FixedType, MapType, GeneratorType, LiteralType, PointerType, VariantType, Bound, Integer, Numeric, UnionType, ClassType, ClosureType, Field, FunctionType, ObjectType, RefType, RegexType, Type } from "./typing.fsh";
-import type { EnumInfo, EnumInstance } from "./enums.fsh";
+import { reverseMapping, type EnumInfo, type EnumInstance } from "./enums.fsh";
 import { EXPRESSION_FORMS, IMPORT_META_MEMBERS, unsupported } from "./unsupported.fsh";
 import { isAsyncDisposeKey, isDisposeKey, isIteratorKey, keyParts, leafOf, unknownKey } from "./keys.fsh";
 import { compile as compileRegex, parsePattern, RegexSyntaxError } from "./regex.fsh";
@@ -8092,6 +8092,34 @@ export class Expressions<C extends Context> implements Union<C> {
     return new CompileError("E0801", `a dictionary's entry is read as an Option, so it isn't updated in place; read it, then write it back, as in '${this.placeText(place)} = (${this.placeText(place)} ?? 0) + 1'`, place.start, place.end);
   }
 
+  // `Color[n]`, an enum's reverse mapping: the name of the member whose value is n, or nothing
+  // when no member has it. As in TypeScript, a later member of the same value wins and string
+  // members have no reverse mapping. It is checked as a `match` on n, so n is read once.
+  /** @throws {CompileError} */
+  private enumReverse(this: Mut<this>, e: Ref<Extract<Expr, { kind: "index" }>>, name: string): Type {
+    if (e.optional) throw unsupported("optional index expressions", e);
+    if (this.ctx.enums().get(name)!.data !== undefined) throw new CompileError("E0502", `enum '${name}' holds data, so it has no reverse mapping; match on its value to name its member`, e.start, e.end);
+    this.ctx.enumMemberNames(name);
+    const members = new Map<string, LiteralType>([...this.ctx.enums().get(name)!.members]);
+    const { values, names } = reverseMapping(this.ctx.typing(), members);
+    if (values.length === 0) throw new CompileError("E0502", `enum '${name}' has only string members, so it has no reverse mapping`, e.start, e.end);
+    const at = { start: e.start, end: e.end };
+    let arms: MatchArm[] = [];
+    for (let i: usize = 0; i < values.length; i++) {
+      const value = values[i]!;
+      const member = names[i]!;
+      const int: Expr = { id: nextId(this.ctx.tables().ids), kind: "int", value: value < 0n ? -value : value, ...at };
+      const literal: Expr = value < 0n ? { id: nextId(this.ctx.tables().ids), kind: "unary", op: "-", operand: int, ...at } : int;
+      const text: Expr = { id: nextId(this.ctx.tables().ids), kind: "string", value: `${member}`, ...at };
+      const body: Expr = { id: nextId(this.ctx.tables().ids), kind: "as", expr: text, type: { id: nextId(this.ctx.tables().ids), kind: "ref", name: "string", args: [], ...at }, ...at };
+      arms.push({ id: nextId(this.ctx.tables().ids), pattern: { id: nextId(this.ctx.tables().ids), kind: "literal", value: literal, ...at }, guard: undefined, body, ...at });
+    }
+    arms.push({ id: nextId(this.ctx.tables().ids), pattern: { id: nextId(this.ctx.tables().ids), kind: "wildcard", ...at }, guard: undefined, body: { id: nextId(this.ctx.tables().ids), kind: "null", ...at }, ...at });
+    const read: Expr = { id: nextId(this.ctx.tables().ids), kind: "match", subject: cloneExpr(e.index), arms, ...at };
+    const made = this.become(e, read);
+    return this.typeOf(made);
+  }
+
   // `o[k]` on a dictionary reads the entry under k as an Option, as the Map's `get` does.
   /** @throws {CompileError} */
   private undict(this: Mut<this>, given: Ref<Expr>): boolean {
@@ -8693,8 +8721,7 @@ export class Expressions<C extends Context> implements Union<C> {
       // A string's one-unit string at a `usize` index.
       case "index": {
         if (e.object.kind === "ident") this.ctx.exprsState.objects.add(e.object.id);
-        // An enum's reverse mapping, `Color[0]`, has no meaning yet.
-        if (e.object.kind === "ident" && (this.ctx.lookup(e.object.name, undefined) === undefined) && this.ctx.enums().has(e.object.name)) throw unsupported(EXPRESSION_FORMS.index, e);
+        if (e.object.kind === "ident" && (this.ctx.lookup(e.object.name, undefined) === undefined) && this.ctx.enums().has(e.object.name)) return this.enumReverse(e, e.object.name);
         if (this.untuple(e) || this.undict(e)) {
           const now = this.ctx.tables().rewrites.rewritten(e);
           if (now !== undefined) return this.typeOf(now);

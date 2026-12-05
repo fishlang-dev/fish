@@ -587,12 +587,55 @@ function main() {}
 // case: enum_reverse
 enum Color {
   Red,
+  Green = 5,
+  Blue,
+  Teal = 5,
+  Cold = -2,
+  Named = "named",
+}
+
+let reads = 0
+
+function at(n: i64): i64 {
+  reads++
+  return n
 }
 
 function main() {
-  print(Color[0])
+  print(Color[0], Color[6], Color[5], Color[-2], Color[1])
+  let n: Option<string> = Color[at(6)]
+  print(n ?? "none", reads)
+  n = "other"
+  print(n)
+  const i: u8 = 0
+  print(Color[i] ?? "none", Color[Color.Blue] ?? "none")
+  const name: string = Color[0] ?? "none"
+  print(name.length)
 }
-// error: indexed access expressions are not supported yet
+// expect: Red Blue Teal Cold null
+// expect: Blue 1
+// expect: other
+// expect: Red Blue
+// expect: 3
+// case: enum_reverse_strings
+enum Dir {
+  Up = "UP",
+}
+
+function main() {
+  print(Dir[0])
+}
+// error: enum 'Dir' has only string members, so it has no reverse mapping
+// case: enum_reverse_data
+enum Shape {
+  Dot,
+  Line(i64),
+}
+
+function main() {
+  print(Shape[0])
+}
+// error: enum 'Shape' holds data, so it has no reverse mapping
 // case: enum_type_argument_count
 enum Maybe<T> {
   Some(T),
