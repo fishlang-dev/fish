@@ -441,7 +441,7 @@ async function main(): Promise<void> {
 // expect:     tries: int 2
 // expect:     stale: bool false
 // expect:   event exception at a time in the span: true
-// expect:     exception.type: string RangeError
+// expect:     exception.type: string TypeError
 // expect:     exception.message: string row 7 is locked
 // expect: settled: status 1
 // expect:   event started at a time in the span: true
@@ -471,9 +471,9 @@ function described(text: string): string {
     for (const r of sent.resourceSpans) {
       for (const scope of r.scopeSpans) {
         for (const s of scope.spans) {
-          const status = s.status;
+          const status = s.status.clone();
           out += s.name + ": " + (status === null ? "no status" : "status " + String(status.code) + (status.message === null ? "" : " " + JSON.stringify(status.message)));
-          const events = s.events;
+          const events = s.events.clone();
           if (events === null) out += ", no events";
           out += "\n";
           if (events !== null) {
@@ -501,8 +501,8 @@ async function collect(got: shared<{ port: Atomic<i64> }>): Promise<void> throws
   });
 }
 
-function lookup(row: i64): void throws RangeError {
-  throw new RangeError("row " + String(row) + " is locked");
+function lookup(row: i64): void throws TypeError {
+  throw new TypeError("row " + String(row) + " is locked");
 }
 
 async function main(): Promise<void> {
