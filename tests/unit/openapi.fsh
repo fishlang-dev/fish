@@ -3,6 +3,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { analyze, indented } from "../../src/main.fsh";
+import { breakingChanges } from "../../src/breaking.fsh";
 import { openapiOf } from "../../src/openapi.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
 import { fishc, ran, read, removed, same, scratch } from "./support.fsh";
@@ -178,6 +179,32 @@ test("an openapi document puts a mounted router's routes under its prefixes, a r
 app.get(computed, async (_req) => new Response("x")): its path isn't written as a string
 other.get("/x", async (_req) => new Response("x")): its router is mounted under a prefix that isn't written as a string, or in a router that isn't held in a local variable`, "the routes left out");
 }, { timeout: 60_000 });
+
+const BEFORE = `{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{"/users":{"get":{"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"array","items":{"$ref":"#/components/schemas/User"}}}}}}},"post":{"requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/NewUser"}}}},"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"$ref":"#/components/schemas/User"}}}}}}},"/users/{id}":{"delete":{"responses":{"204":{"description":"No Content"}}}},"/ping":{"put":{"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"boolean"}}}}}}}},"components":{"schemas":{"NewUser":{"type":"object","properties":{"age":{"type":"number"},"count":{"type":"integer"},"name":{"type":"string"},"role":{"enum":["admin","user"]}},"required":["name"]},"User":{"type":"object","properties":{"email":{"type":"string"},"id":{"type":"integer"},"name":{"type":"string"},"next":{"anyOf":[{"$ref":"#/components/schemas/User"},{"type":"null"}]}},"required":["email","id","name","next"]}}}}`;
+
+test("an openapi diff reports what breaks a client: removed routes and response fields, newly required and narrowed request fields", () => {
+  const after = BEFORE.replace(`,"/users/{id}":{"delete":{"responses":{"204":{"description":"No Content"}}}}`, "")
+    .replace(`"age":{"type":"number"},"count":{"type":"integer"}`, `"age":{"type":"integer"},"count":{"type":"number"},"email":{"type":"string"}`)
+    .replace(`"role":{"enum":["admin","user"]}},"required":["name"]`, `"role":{"enum":["admin"]}},"required":["email","name"]`)
+    .replace(`"properties":{"email":{"type":"string"},"id"`, `"properties":{"id"`)
+    .replace(`"required":["email","id","name","next"]`, `"required":["id","name","next"]`)
+    .replace(`"/ping":{"put":{"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"boolean"}}}}}}}`, `"/ping":{"put":{"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"string"}}}},"responses":{"204":{"description":"No Content"}}}}`);
+  try {
+    same(breakingChanges(BEFORE, after).join("\n"), [
+      "removed route: DELETE /users/{id}",
+      "newly required request body: PUT /ping",
+      "removed response body: PUT /ping",
+      "removed response field: GET /users response[].email",
+      "narrowed request type: POST /users body.age accepted number, now integer",
+      "narrowed request type: POST /users body.role accepted \"admin\" | \"user\", now \"admin\"",
+      "newly required request field: POST /users body.email",
+      "removed response field: POST /users response.email",
+    ].join("\n"), "the breaking changes");
+    same(breakingChanges(BEFORE, BEFORE).join("\n"), "", "the same document");
+  } catch (e) {
+    assert(false, `a document doesn't read: ${e.message}`);
+  }
+});
 
 const SERVICE = `type NewUser = { name: string };
 type User = { id: i64; name: string };
