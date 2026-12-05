@@ -433,3 +433,114 @@ async function main(): Promise<void> {
   const r = new Response("x");
   console.log(r.status, process.env.FISH_GOLDEN_UNSET ?? "unset", randomUUID().length === 36);
 }
+// case: trace_fetch
+// expect: /ok gave 200, traceparent in outer's trace: true, sampled: true
+// expect: /fail gave 500
+// expect: refused: io
+// expect: service.name: golden
+// expect: GET <- outer, kind 3, sent as traceparent: true
+// expect:   http.request.method: string GET
+// expect:   url.full: string http://127.0.0.1:PORT/ok
+// expect:   server.address: string 127.0.0.1
+// expect:   server.port: int PORT
+// expect:   http.response.status_code: int 200
+// expect: GET <- outer, kind 3, sent as traceparent: true
+// expect:   http.request.method: string GET
+// expect:   url.full: string http://127.0.0.1:PORT/fail
+// expect:   server.address: string 127.0.0.1
+// expect:   server.port: int PORT
+// expect:   http.response.status_code: int 500
+// expect:   error.type: string 500
+// expect:   status: 2, with a message: false
+// expect: GET <- outer, kind 3, sent as traceparent: false
+// expect:   http.request.method: string GET
+// expect:   url.full: string http://127.0.0.1:1/
+// expect:   server.address: string 127.0.0.1
+// expect:   server.port: int 1
+// expect:   status: 2, with a message: true
+// expect: outer <- nothing, kind 1, sent as traceparent: false
+// fetch opens a client span under the current one and sends a traceparent naming it; a 5xx and a
+// connection refused fail the span. One server with trace: false answers the fetches, echoing the
+// traceparent it got, and stands in for the collector.
+import { span, configureTracing, flushTraces } from "std:trace";
+
+type Sent = { resourceSpans: { resource: { attributes: { key: string; value: AnyValue }[] }; scopeSpans: { spans: { traceId: string; spanId: string; parentSpanId?: string; name: string; kind: i64; attributes: { key: string; value: AnyValue }[]; status?: { code: i64; message: string } }[] }[] }[] };
+type AnyValue = { stringValue?: string; intValue?: string; boolValue?: boolean };
+type Got = shared<{ port: Atomic<i64>; parents: Lock<string[]> }>;
+
+function typed(v: Ref<AnyValue>): string {
+  const text = v.stringValue;
+  if (text !== null) return "string " + text;
+  const int = v.intValue;
+  if (int !== null) return "int " + int;
+  const bool = v.boolValue;
+  return bool !== null ? "bool " + String(bool) : "?";
+}
+
+// A batch as lines: each span, its parent in the batch, whether a traceparent the server got
+// named it, its attributes with the server's port as PORT, and its status when it has one.
+function described(text: string, parents: Ref<string[]>, port: string): string {
+  let out = "";
+  try {
+    const sent = JSON.parse<Sent>(text);
+    for (const r of sent.resourceSpans) {
+      for (const a of r.resource.attributes) out += a.key + ": " + typed(a.value).slice(7) + "\n";
+      for (const scope of r.scopeSpans) {
+        for (const s of scope.spans) {
+          let parent = s.parentSpanId === null ? "nothing" : "a span not in the batch";
+          for (const other of scope.spans) if (s.parentSpanId === other.spanId) parent = other.name;
+          out += s.name + " <- " + parent + ", kind " + String(s.kind) + ", sent as traceparent: " + String(parents.includes(s.spanId.clone())) + "\n";
+          for (const a of s.attributes) out += "  " + a.key + ": " + typed(a.value).replaceAll(port, "PORT") + "\n";
+          const status = s.status.clone();
+          if (status !== null) out += "  status: " + String(status.code) + ", with a message: " + String(status.message.length > 0) + "\n";
+        }
+      }
+    }
+  } catch (e) {
+    out += "not the JSON expected: " + text + "\n";
+  }
+  return out;
+}
+
+async function answer(got: Got): Promise<void> throws IoError {
+  const seen = got.clone();
+  const kept = got.clone();
+  await serve({ port: 0, hostname: "127.0.0.1", trace: false, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+    if (req.path === "/v1/traces") {
+      const body = await req.text();
+      const parents = kept.parents.update((p) => p.clone());
+      console.log(described(body, parents, String(kept.port.load())).trimEnd());
+      return new Response("{}");
+    }
+    const given = req.headers.get("traceparent") ?? "";
+    const id = given.slice(36, 52);
+    kept.parents.update((p) => { p.push(id); });
+    return new Response(given, { status: req.path === "/fail" ? 500 : 200 });
+  });
+}
+
+async function main(): Promise<void> {
+  const got: Got = shared({ port: new Atomic(0), parents: new Lock<string[]>([]) });
+  spawn(answer(got.clone()));
+  while (got.port.load() === 0) await sleep(1);
+  const base = "http://127.0.0.1:" + String(got.port.load());
+  configureTracing({ endpoint: base, serviceName: "golden", batchDelay: 2000 });
+  let outer = span("outer");
+  try {
+    const ok = await fetch(base + "/ok");
+    const tp = await ok.text();
+    console.log("/ok gave " + String(ok.status) + ", traceparent in outer's trace: " + String(tp.slice(3, 35) === outer.traceId) + ", sampled: " + String(tp.endsWith("-01")));
+    const fail = await fetch(base + "/fail");
+    console.log("/fail gave " + String(fail.status));
+  } catch (e) {
+    console.log("failed: " + e.message);
+  }
+  try {
+    const _res = await fetch("http://127.0.0.1:1/");
+    console.log("refused: connected");
+  } catch (e) {
+    console.log("refused: " + (e instanceof IoError ? "io" : "other"));
+  }
+  outer.end();
+  await flushTraces();
+}

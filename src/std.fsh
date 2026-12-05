@@ -4086,8 +4086,9 @@ declare function fsh_rt_trace_env(name: Ptr<u8>): Ptr<u8>;
 
 type __traceAttribute = { key: string; value: string | i64 | boolean };
 // A span as it is exported: its trace id's two halves, its own id and its parent's, 0 for a
-// root, and flags whose low bit says the trace is sampled. Times are Unix nanoseconds.
-type __traceRecord = { name: string; hi: i64; lo: i64; id: i64; parent: i64; flags: i64; kind: i64; start: i64; end: i64; attributes: __traceAttribute[] };
+// root, and flags whose low bit says the trace is sampled. Times are Unix nanoseconds. status is
+// OTLP's code, 0 for unset and 2 for an error, which message explains.
+type __traceRecord = { name: string; hi: i64; lo: i64; id: i64; parent: i64; flags: i64; kind: i64; start: i64; end: i64; attributes: __traceAttribute[]; status: i64; message: string };
 type __traceSettings = { endpoint: string; service: string; delay: i64; armed: boolean; timer: i64; spans: __traceRecord[] };
 // Where an endpoint's spans are posted.
 type __traceTarget = { host: string; port: i64; authority: string; path: string };
@@ -4258,7 +4259,7 @@ function __traceBegin(name: string, kind: i64, parent: Ref<i64[]>): __traceRecor
   const root = parent[2] === 0;
   // An id of 0 stands for no span.
   const id = fresh[2] === 0 ? 1 : fresh[2];
-  const record: __traceRecord = { name: name, hi: root ? fresh[0] : parent[0], lo: root ? fresh[1] : parent[1], id: id, parent: parent[2], flags: root ? 1 : parent[3], kind: kind, start: __traceNow(), end: 0, attributes: [] };
+  const record: __traceRecord = { name: name, hi: root ? fresh[0] : parent[0], lo: root ? fresh[1] : parent[1], id: id, parent: parent[2], flags: root ? 1 : parent[3], kind: kind, start: __traceNow(), end: 0, attributes: [], status: 0, message: "" };
   __traceEnter([record.hi, record.lo, record.id, record.flags]);
   return record;
 }
@@ -4329,7 +4330,9 @@ function __traceJson(spans: Ref<__traceRecord[]>, service: string): string {
       else if (typeof v === "boolean") out.push('{"boolValue":' + (v ? "true" : "false") + "}}");
       else out.push('{"intValue":"' + String(v) + '"}}');
     }
-    out.push("]}");
+    out.push("]");
+    if (s.status !== 0) out.push(',"status":{"code":' + String(s.status) + ',"message":' + JSON.stringify(s.message) + "}");
+    out.push("}");
   }
   out.push("]}]}]}");
   return out.join("");
@@ -4363,6 +4366,82 @@ async function __traceSend(): Promise<void> {
 }
 `;
 
+// The spans fetch opens, in a program that traces: one that serves or imports std:trace. Each
+// hook has a stub of the same name in TRACE_NONE, which every other program gets instead.
+const TRACE_SPANS = String.raw`
+// A span a hook opened, while it is open: empty when none was.
+type __traceOpen = __traceRecord[];
+
+// Opens a span of the kind under the current span, or none when there is no current span: work
+// outside a trace starts none. The current span stays current: what the span covers opens none of
+// its own.
+function __traceChild(name: string, kind: i64): __traceOpen {
+  if (!__traceOn()) return [];
+  const prior = __traceWords();
+  if (prior[2] === 0) return [];
+  const record = __traceBegin(name, kind, prior);
+  __traceEnter(prior);
+  return [record];
+}
+
+function __traceSet(open: Mut<__traceOpen>, key: string, value: string | i64 | boolean): void {
+  if (open.length > 0) open[0].attributes.push({ key: key, value: value });
+}
+
+// Ends the span, failed with the message unless that is null.
+function __traceDone(open: Mut<__traceOpen>, failure: string | null): void {
+  const record = open.pop();
+  if (record === null) return;
+  let done = record;
+  if (failure !== null) {
+    done.status = 2;
+    done.message = failure;
+  }
+  __traceFinish(done);
+}
+
+// fetch's client span, named by its method as OpenTelemetry's HTTP conventions name one.
+function __traceFetch(method: string, url: string, host: string, port: i64): __traceOpen {
+  let open = __traceChild(method.clone(), 3);
+  __traceSet(open, "http.request.method", method);
+  __traceSet(open, "url.full", url);
+  __traceSet(open, "server.address", host);
+  __traceSet(open, "server.port", port);
+  return open;
+}
+
+// The traceparent header naming the span, so the server called continues its trace, or "".
+function __traceHeader(open: Ref<__traceOpen>): string {
+  if (open.length === 0) return "";
+  const r: Ref<__traceRecord> = open[0];
+  return "00-" + __traceHex([r.hi, r.lo]) + "-" + __traceHex([r.id]) + "-0" + String(r.flags & 1);
+}
+
+// Ends fetch's span with the response's status; a 4xx or 5xx is a failed request.
+function __traceFetched(open: Mut<__traceOpen>, status: i64): void {
+  __traceSet(open, "http.response.status_code", status);
+  if (status >= 400) __traceSet(open, "error.type", String(status));
+  __traceDone(open, status >= 400 ? "" : null);
+}
+`;
+
+// TRACE_SPANS's hooks in a program that never traces, so its fetch carries no tracing code.
+const TRACE_NONE = String.raw`
+type __traceOpen = boolean[];
+
+function __traceFetch(_method: string, _url: string, _host: string, _port: i64): __traceOpen {
+  return [];
+}
+
+function __traceHeader(_open: Ref<__traceOpen>): string {
+  return "";
+}
+
+function __traceFetched(_open: Mut<__traceOpen>, _status: i64): void {}
+
+function __traceDone(_open: Mut<__traceOpen>, _failure: string | null): void {}
+`;
+
 // fetch, whose URLs the URL library's parser reads.
 const FETCH = `
 // Fetches a URL over HTTP/1.1, or HTTPS, one connection per request, as the Fetch API does,
@@ -4373,8 +4452,23 @@ async function fetch(input: string | Request | URL, init?: RequestInit): Promise
   const ca = init !== null ? init.tls?.ca ?? "" : "";
   let req = __urlFetchRequest(input, init);
   await req.__drain();
-  const signal = req.signal.clone();
   const to = __urlFetchAddress(req.url);
+  let traced = __traceFetch(req.method.clone(), to.url.clone(), to.host.clone(), to.port);
+  const parent = __traceHeader(traced);
+  if (parent.length > 0) req.headers.set("traceparent", parent);
+  try {
+    const res = await __fetchOver(req, to, unix, ca);
+    __traceFetched(traced, res.status);
+    return res;
+  } catch (e) {
+    __traceDone(traced, e.message);
+    throw e;
+  }
+}
+
+// fetch's exchange, once its request is whole and its URL read.
+async function __fetchOver(req: Request, to: { host: string; port: i64; secure: boolean; authority: string; path: string; url: string }, unix: string | null, ca: string): Promise<Response> throws IoError | AbortError {
+  const signal = req.signal.clone();
   const sent = Http1.requestBytes(req, to.authority, to.path);
   let conn: TcpStream;
   if (unix !== null) conn = await TcpStream.unix(unix, signal.clone());
@@ -12629,7 +12723,7 @@ export class Span {
 // Begins a span under the current one, a new trace when there is none, and makes it current
 // for this task and the tasks it spawns. With tracing off it records nothing.
 export function span(name: string): Span {
-  if (!__traceOn()) return new Span({ name: "", hi: 0, lo: 0, id: 0, parent: 0, flags: 0, kind: 0, start: 0, end: 0, attributes: [] }, [], false);
+  if (!__traceOn()) return new Span({ name: "", hi: 0, lo: 0, id: 0, parent: 0, flags: 0, kind: 0, start: 0, end: 0, attributes: [], status: 0, message: "" }, [], false);
   const prior = __traceWords();
   return new Span(__traceBegin(name, 1, prior), prior, true);
 }
@@ -14308,7 +14402,7 @@ async function __devHost(control: string): Promise<void> throws IoError {
 }
 `;
 
-export const STD_SOURCE = PRELUDE + HTTP + TRACE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + STDIN + TLS + STREAMS + ARENA + HTML + SIMD + CONCURRENT + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST;
+export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + STDIN + TLS + STREAMS + ARENA + HTML + SIMD + CONCURRENT + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -14332,7 +14426,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // The statements of each of std's sections, in the order STD_SOURCE joins them.
   let sections: Stmt[][] = [];
   let from: usize = 0;
-  for (const text of [PRELUDE, HTTP, TRACE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, STDIN, TLS, STREAMS, ARENA, HTML, SIMD, CONCURRENT, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST]) {
+  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, STDIN, TLS, STREAMS, ARENA, HTML, SIMD, CONCURRENT, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST]) {
     const start = from;
     from += text.length;
     sections.push(all.filter((s) => s.start >= start && s.start < from));
@@ -14340,6 +14434,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   let prelude = sections.shift()!;
   let http = sections.shift()!;
   let tracing = sections.shift()!;
+  let spans = sections.shift()!;
+  let noSpans = sections.shift()!;
   let fetching = sections.shift()!;
   let served = sections.shift()!;
   let core = sections.shift()!;
@@ -14388,6 +14484,9 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   const devHostUsed = uses(seen, devHost, ["__devHost"]);
   const httpUsed = devHostUsed || uses(seen, http, [...HTTP_NAMES, "__traceOn", "__logRequest"]);
   const fetchUsed = httpUsed && (lambdaBuild || uses(seen, fetching, ["fetch"]));
+  // Only a program that serves or imports std:trace can have a span open, so only it gets the
+  // hooks that record spans; every other one gets their stubs.
+  const traced = httpUsed && (devHostUsed || uses(seen, http, ["serve", "__traceOn"]));
   const urlWanted = fetchUsed || uses(seen, [], URL_NAMES) || (httpUsed && seen.names.has("Request"));
   // The libraries a program gets by naming them; JsError also comes with any package.
   const jsonUsed = uses(seen, json, ["Json", "JSON"]);
@@ -14411,7 +14510,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   if (dated) chosen = chosen.concat(dates);
   if (httpUsed) chosen = chosen.concat(http).concat(tracing).concat(lambdaBuild ? lambda : edgeBuild ? edge : devBuild ? dev : sockets);
   if (devHostUsed) chosen = chosen.concat(devHost);
-  if (fetchUsed) chosen = chosen.concat(fetching);
+  if (fetchUsed) chosen = chosen.concat(fetching).concat(traced ? spans : noSpans);
   if (httpUsed && !urlWanted) chosen = chosen.concat(served);
   if (httpUsed || urlWanted) chosen = chosen.concat(core);
   if (urlWanted) chosen = chosen.concat(url);
