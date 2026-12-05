@@ -255,7 +255,24 @@ test("fishc openapi prints a compile error as fishc check does, and its usage fo
   const checked = fishc(dir, ["check", "main.fsh"]);
   assert(bad.code === 1 && bad.out === "" && bad.err.includes("error[E0"), `a program that doesn't check:\ncode ${bad.code}\nstdout:\n${bad.out}\nstderr:\n${bad.err}`);
   same(bad.err, checked.err, "the error as fishc check prints it");
-  ran(fishc(dir, ["openapi"]), 2, "", "usage: fishc openapi <file.fsh> [-o <out>]\n", "no file");
-  ran(fishc(dir, ["openapi", "main.fsh", "--release"]), 2, "", "usage: fishc openapi <file.fsh> [-o <out>]\n", "a flag it doesn't take");
+  ran(fishc(dir, ["openapi"]), 2, "", "usage: fishc openapi <file.fsh> [-o <out>] [--diff <baseline.json>]\n", "no file");
+  ran(fishc(dir, ["openapi", "main.fsh", "--release"]), 2, "", "usage: fishc openapi <file.fsh> [-o <out>] [--diff <baseline.json>]\n", "a flag it doesn't take");
+  removed(dir);
+}, { timeout: 120_000 });
+
+test("fishc openapi --diff passes a program against its own saved document and fails one whose contract broke", () => {
+  const dir = project([["main.fsh", SERVICE], ["base.json", SERVICE_DOCUMENT]]);
+  const left = fishc(dir, ["openapi", "main.fsh"]).err;
+  ran(fishc(dir, ["openapi", "main.fsh", "--diff", "base.json"]), 0, "no breaking changes from base.json\n", left, "the same contract");
+  try {
+    writeFileSync(join(dir, "main.fsh"), SERVICE.replace("type NewUser = { name: string };", "type NewUser = { name: string; email: string };").replace("type User = { id: i64; name: string };", "type User = { id: i64 };").replace("name: body.name", ""));
+  } catch (e) {
+    assert(false, `can't edit the program: ${e.message}`);
+  }
+  const broke = fishc(dir, ["openapi", "main.fsh", "--diff", "base.json", "-o", "next.json"]);
+  same(`${broke.code}\n${broke.out}`, "1\nnewly required request field: POST /users body.email\nremoved response field: POST /users response.name\n", "a broken contract");
+  assert(read(join(dir, "next.json")).includes(`"email"`), "-o still writes the document");
+  const missing = fishc(dir, ["openapi", "main.fsh", "--diff", "nope.json"]);
+  assert(missing.code === 2 && missing.err.includes("can't read 'nope.json'"), `a missing baseline:\n${missing.err}`);
   removed(dir);
 }, { timeout: 120_000 });
