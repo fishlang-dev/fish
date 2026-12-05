@@ -9288,6 +9288,7 @@ export class Expressions<C extends Context> implements Union<C> {
   private assignValue(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>): Type {
     if (this.staticWrite(e)) throw new CompileError("E0705", "a static setter gives no value, so an assignment to it can only be a statement of its own", e.start, e.end);
     const op = assignedWith(e.op);
+    if (e.op === "??=") throw new CompileError("E0801", "a '??=' assignment gives no value to use yet, so write it as a statement of its own", e.start, e.end);
     if (op === undefined) throw new CompileError("E0801", `operator '${e.op}' is not supported yet`, e.start, e.end);
     const entry = this.dictEntry(e.target);
     if (entry !== undefined) {
@@ -12350,7 +12351,8 @@ function propertyHolds(p: Ref<ObjectProp>, value: string | bigint | boolean): bo
   return p.kind === "property" && literalValue(p.value) === value;
 }
 
-// The operator a compound assignment applies, `=` for a plain one; `??=` has none yet.
+// The operator a compound assignment applies, `=` for a plain one; `??=` has none, being
+// lowered to an `if` as a statement and refused as a value.
 function assignedWith(op: AssignOp): BinaryOp | "=" | undefined {
   switch (op) {
     case "=": return "=";

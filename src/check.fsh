@@ -6547,12 +6547,28 @@ class BodyChecker implements Context, GuardHost {
     return this.joined(after, entry, [[thenLeaves, thenEnds, proven.yes], [elseLeaves, elseEnds, proven.no]]);
   }
 
+  // `x ??= y` as a statement is `if (x === null) x = y;`, so `y` runs only when `x` is empty and
+  // `x` is left in place otherwise. The place is written twice, so finding it must do nothing.
+  /** @throws {CompileError} */
+  nullishAssign(this: Mut<this>, s: Ref<Stmt>, e: Ref<Extract<Expr, { kind: "assign" }>>): Stmt {
+    if (!quietPlace(e.target)) throw new CompileError("E0801", "'??=' can only assign to a variable, or a field or element reached through variables, for now; read the rest into a 'const' first", e.target.start, e.target.end);
+    const { start, end } = e;
+    const read = renumberExpr(cloneExpr(e.target), () => nextId(this.cx.tables.ids));
+    const cond: Expr = { id: nextId(this.cx.tables.ids), kind: "binary", op: "===", left: read, right: { id: nextId(this.cx.tables.ids), kind: "null", start, end }, start, end };
+    const write: Stmt = { id: nextId(this.cx.tables.ids), kind: "expr", expr: { id: nextId(this.cx.tables.ids), kind: "assign", op: "=", target: cloneExpr(e.target), value: cloneExpr(e.value), start, end }, start, end };
+    return this.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "if", cond, then: [write], else: undefined, start: s.start, end: s.end });
+  }
+
   /** @throws {CompileError} */
   statementOf(this: Mut<this>, s: Ref<Stmt>): Facts | undefined {
     const declaration = unsupportedDeclaration(s);
     if ((declaration !== undefined)) throw declaration;
     switch (s.kind) {
       case "expr":
+        if (s.expr.kind === "assign" && s.expr.op === "??=") {
+          const lowered = this.nullishAssign(s, s.expr);
+          return this.statement(lowered);
+        }
         this.state.whole = s.expr.id;
         // `yield* g` gives each value `g` gives, as `for (const % of g) yield %;` does.
         if (s.expr.kind === "yield" && s.expr.delegate && this.state.generatorType !== undefined && s.expr.value !== undefined) {
@@ -7919,4 +7935,14 @@ function closureRoot(arenas: Ref<Arenas>, i: InstanceId): InstanceId {
 // and what an instance spells to that set. The first two hold no `;`, so no two keys collide.
 function lenderKey(body: BodyId, spelled: string, key: string): string {
   return `${body};${spelled};${key}`;
+}
+
+// Whether reading a place runs nothing: a variable, `this`, or fields and elements of one at an
+// index that is a variable or a literal.
+function quietPlace(x: Ref<Expr>): boolean {
+  if (x.kind === "ident" || x.kind === "this") return true;
+  if (x.kind === "member") return !x.optional && quietPlace(x.object);
+  if (x.kind !== "index" || x.optional) return false;
+  const i: Ref<Expr> = x.index;
+  return (i.kind === "ident" || i.kind === "int" || i.kind === "string") && quietPlace(x.object);
 }
