@@ -1,6 +1,7 @@
 // `fishc repl`: how a line is sorted and assembled, in process through the compiler's repl module,
 // and whole sessions through the fishc binary with the lines on its standard input.
-import { readdirSync } from "node:fs";
+import { readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { command, complete, entries, isMain, program, thrownBy, type ReplState } from "../../src/repl.fsh";
 import { fishc, removed, same, scratch } from "./support.fsh";
 
@@ -126,3 +127,41 @@ test("the repl declares the error a line throws, and reports it when it escapes"
   same(got.out, "2\n", "the answer after the throw");
   assert(got.err.includes("/no/such/file"), `the escaped error is printed:\n${got.err}`);
 });
+
+test("the repl's commands print a type, show, save, reset and load the session, and list themselves", () => {
+  const files = scratch("repl-files");
+  const saved = join(files, "saved.fsh");
+  const lib = join(files, "lib.fsh");
+  try {
+    writeFileSync(lib, "function triple(x: i64): i64 {\n  return x * 3;\n}\nfunction main(): void {\n  console.log(triple(2));\n}\n");
+  } catch (e) {
+    assert(false, `can't write the file to load: ${e.message}`);
+  }
+  const got = answers([
+    "function shout(): i64 { console.log(\"ran\"); return 1; }",
+    "const a = 2",
+    "let n = 1.5",
+    "let loud = shout()",
+    ".type a + 1",
+    ".type n * 2.0",
+    ".type `${a}`",
+    ".type console.log(1)",
+    ".type missing",
+    ".state",
+    `.save ${saved}`,
+    ".reset",
+    ".state",
+    `.load ${lib}`,
+    "triple(4)",
+    ".nope",
+    ".help",
+  ]);
+  const state = "function shout(): i64 { console.log(\"ran\"); return 1; }\nconst a = 2;\nlet n = 1.5;\nlet loud = shout();\n";
+  assert(got.out.startsWith(`i64\nnumber\nstring\nvoid\n${state}12\n`), `the answers:\n${got.out}`);
+  assert(got.out.includes(".type <expr>") && got.out.includes(".save <file>"), `the help lists the commands:\n${got.out}`);
+  assert(got.err.includes("missing"), `the unknown name is reported:\n${got.err}`);
+  assert(got.err.includes("'.nope' is not a repl command"), `the unknown command is reported:\n${got.err}`);
+  const run = fishc(files, ["run", saved]);
+  removed(files);
+  assert(run.code === 0 && run.out === "ran\n", `the saved session runs:\n${run.out}\n${run.err}`);
+}, { timeout: 120_000 });
