@@ -104,11 +104,58 @@ function main() {
 function main() {
   const p = <p>a<br>b</p>;
 }
-// case: jsx_spread_on_element
-// error: '{...}' spreads an object into a component's props; an HTML element's attributes are each written out
+// case: jsx_spread_attributes
+// expect: <button type="submit" class="primary" disabled id="b1">Go</button>
+// expect: <button class="primary" type="button" id="b2">Go</button>
+// A spread on an HTML element writes each field as an attribute. Of two attributes with one name
+// the one written last wins, in the place the name was first written.
+type ButtonAttrs = { class: string; disabled: boolean; type: string };
 function main() {
-  const attrs = { id: "a" };
+  const attrs: ButtonAttrs = { class: "primary", disabled: true, type: "submit" };
+  console.log(<button type="button" {...attrs} id="b1">Go</button>.toString());
+  const id = "b2";
+  console.log(<button {...attrs} type="button" disabled={false} id={id}>Go</button>.toString());
+}
+// case: jsx_spread_optional_and_instance
+// expect: <a href="/home" tabindex="2">x</a>
+// expect: <a href="/home" tabindex="2" title="Home &amp; away">x</a>
+// expect: <div><img src="a.png" alt="it&#39;s"></div>
+// An optional field left out writes nothing, and a class instance writes its public fields.
+type LinkAttrs = { href: string; title?: string; tabindex: i64 };
+class Picture {
+  src: string;
+  alt: string;
+  private cached: boolean;
+  constructor(src: string, alt: string) {
+    this.src = src;
+    this.alt = alt;
+    this.cached = false;
+  }
+}
+function main() {
+  const plain: LinkAttrs = { href: "/home", tabindex: 2 };
+  console.log(<a {...plain}>x</a>.toString());
+  const titled: LinkAttrs = { href: "/home", title: "Home & away", tabindex: 2 };
+  console.log(<a {...titled}>x</a>.toString());
+  const picture = new Picture("a.png", "it's");
+  console.log(<div><img {...picture} /></div>.toString());
+}
+// case: jsx_spread_unsupported_field
+// error: the field 'onClick' of
+// A field with no attribute form, such as a function, is an error naming it.
+type Handlers = { id: string; onClick: () => void };
+function main() {
+  const attrs: Handlers = { id: "a", onClick: () => {} };
   const p = <p {...attrs}>text</p>;
+}
+// case: jsx_spread_not_a_place
+// error: a spread on an HTML element reads a variable or a field; store this value in a 'const' first
+type Attrs = { id: string };
+function make(): Attrs {
+  return { id: "a" };
+}
+function main() {
+  const p = <p {...make()}>text</p>;
 }
 // case: jsx_boolean_child
 // error: E0101
