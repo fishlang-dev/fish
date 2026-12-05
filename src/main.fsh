@@ -34,7 +34,7 @@ import { browserFiles, loader } from "./wasi.fsh";
 import { zipped } from "./serverless.fsh";
 import { fishFiles, formatPaths, formatStdin, rewrite } from "./fmt.fsh";
 import { EXERCISES, exerciseText, FOLDER } from "./learn.fsh";
-import { commandNamed, helpOf, overview, usageOf, VERSION } from "./commands.fsh";
+import { commandNamed, completionScript, helpOf, overview, usageOf, VERSION } from "./commands.fsh";
 import { documented, indexPage, modulePage, pageName, type Documented } from "./docs.fsh";
 import { displayFixPath, fixProgram } from "./fix.fsh";
 import { formatReproducer, fuzzHarnessImports, fuzzHarnessMain, liftFuzz, shellQuote, type FuzzTarget } from "./fuzz.fsh";
@@ -3022,6 +3022,12 @@ async function main(): Promise<void> {
     const text = explain(named!);
     if (text === undefined) fail(`fishc explain: '${named ?? ""}' isn't an error code; a code looks like E0201 or W0001, as an error shows it`);
     console.log(text);
+    process.exit(0);
+  }
+  if (command === "completions") {
+    const script = named === undefined ? undefined : completionScript(named!);
+    if (positionals.length !== 2 || script === undefined || flags.some((k) => k !== "panic")) fail(usageOf("completions"));
+    process.stdout.write(script!);
     process.exit(0);
   }
   if (command === "explain-borrows") {
