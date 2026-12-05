@@ -335,7 +335,8 @@ export function lenses(path: string, text: string): string {
     if (declared.kind === "function" && declared.name === "main" && declared.body !== undefined) {
       const range = { start: position(lines, path, text, s.start), end: position(lines, path, text, s.start) };
       out.push({ range, command: { title: "Run", command: "fsh.run", arguments: [path] } });
-      out.push({ range, command: { title: "Debug", command: "fsh.debug", arguments: [path] } });
+      const again = { start: position(lines, path, text, s.start), end: position(lines, path, text, s.start) };
+      out.push({ range: again, command: { title: "Debug", command: "fsh.debug", arguments: [path] } });
       continue;
     }
     try {
@@ -343,7 +344,8 @@ export function lenses(path: string, text: string): string {
       if (test !== undefined) {
         const range = { start: position(lines, path, text, s.start), end: position(lines, path, text, s.start) };
         out.push({ range, command: { title: "Run test", command: "fsh.runTest", arguments: [path, test!.name] } });
-        out.push({ range, command: { title: "Debug test", command: "fsh.debugTest", arguments: [path, test!.name] } });
+        const again = { start: position(lines, path, text, s.start), end: position(lines, path, text, s.start) };
+        out.push({ range: again, command: { title: "Debug test", command: "fsh.debugTest", arguments: [path, test!.name] } });
       }
     } catch (e) {
       continue;
