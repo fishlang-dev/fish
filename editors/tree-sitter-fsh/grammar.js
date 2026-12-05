@@ -31,6 +31,10 @@ module.exports = grammar(TypeScript, {
     [$.primary_expression, $.arrow_function, $.method_definition],
     [$.call_expression, $.binary_expression, $.instantiation_expression, $.throw_expression],
     [$.import, $.import_type],
+    [$.jsx_opening_element, $.type_parameter],
+    [$.jsx_namespace_name, $.primary_type],
+    [$.jsx_opening_element, $.generic_type],
+    [$.jsx_opening_element, $.primary_type, $.type_parameter],
   ]),
 
   rules: {
@@ -142,12 +146,15 @@ module.exports = grammar(TypeScript, {
 
     _loose_escape: _ => token.immediate(prec(-1, seq('\\', /[xu]/))),
 
+    // JSX elements and fragments, which TypeScript's `.ts` grammar leaves to `.tsx`; Fish reads
+    // both an element and a `<T>x` assertion, the element when it closes.
     expression: ($, previous) => choice(
       previous,
       $.pipe_expression,
       $.comptime_expression,
       $.unsafe_expression,
       $.throw_expression,
+      $._jsx_element,
     ),
 
     primary_expression: ($, previous) => choice(
