@@ -3,7 +3,8 @@
 Support for Fish Lang (`.fsh`) files:
 
 - **Highlighting** from TypeScript's grammar, with Fish's own forms marked: `match`, `|>` and `%`,
-  `comptime`, `unsafe`, `macro function`, `throws`, `move`, and the sized number and borrow types.
+  `comptime`, `unsafe`, `macro function`, `throws`, `move`, the sized number and borrow types, and
+  server-side JSX elements and fragments, whose text is never read as keywords.
 - **The fishc language server** (`fishc lsp`): errors and warnings as you type, hints on calls
   that can throw, hover types, go to definition, find all references, member completion after
   `.`, and formatting, on save by default (`editor.formatOnSave` under `[fsh]` turns it off).

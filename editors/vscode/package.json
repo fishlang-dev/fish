@@ -120,7 +120,7 @@
     }
   },
   "scripts": {
-    "test:grammar": "vscode-tmgrammar-test -c package.json -g test/grammar/TypeScript.tmLanguage.json 'test/grammar/*.fsh'",
+    "test:grammar": "vscode-tmgrammar-test -g test/grammar/TypeScript.tmLanguage.json 'test/grammar/*.fsh'",
     "package": "vsce package --skip-license"
   },
   "dependencies": {
