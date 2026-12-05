@@ -14063,6 +14063,68 @@ class ConcurrentMap<K, V> {
   }
 }
 `;
+const SUPERVISE = String.raw`
+// When 'supervise' starts its task again: "on-failure" after a run panicked, "always" after a run
+// ended either way, "never" not at all.
+type SupervisePolicy = "always" | "on-failure" | "never";
+// 'backoff' is the wait before each restart in milliseconds: a number waits that long every time,
+// '{ initial, max }' doubles from 'initial' up to 'max'. 'maxRestarts' counts over the
+// supervisor's whole life. 'signal' stops it starting runs; a run that should stop too takes the
+// signal itself.
+type SuperviseOptions = { restart?: SupervisePolicy; maxRestarts?: i64; backoff?: i64 | { initial: i64; max: i64 }; signal?: AbortSignal };
+// Runs what 'task' makes, each run a task of its own so a panic ends only that run, and makes a
+// fresh run to restart it. A run keeps nothing from the last: what survives lives in a shared<T>
+// the closure clones into each run. A failed run it won't restart is thrown as its TaskPanic,
+// unless the signal stopped it.
+async function supervise(task: () => Promise<void>, options: SuperviseOptions = {}): Promise<void> throws TaskPanic {
+  let restart: SupervisePolicy = "on-failure";
+  const policy = options.restart;
+  if (policy !== null) restart = policy;
+  const signal = options.signal;
+  let delay: i64 = 0;
+  let cap: i64 = 0;
+  const backoff = options.backoff;
+  if (backoff !== null) {
+    if (typeof backoff === "number") {
+      delay = backoff;
+      cap = backoff;
+    } else {
+      delay = backoff.initial;
+      cap = backoff.max;
+    }
+  }
+  let restarts: i64 = 0;
+  while (true) {
+    let failure: TaskPanic | null = null;
+    try {
+      await spawn(task()).join();
+    } catch (e) {
+      failure = e;
+    }
+    const again = failure !== null ? restart !== "never" : restart === "always";
+    const max = options.maxRestarts;
+    const spent = max !== null && restarts >= max;
+    const stopped = signal !== null && signal.aborted;
+    if (!again || spent || stopped) {
+      if (failure !== null && !stopped) throw failure;
+      return;
+    }
+    restarts++;
+    if (delay > 0) {
+      if (signal !== null) {
+        try {
+          await sleep(delay, signal.clone());
+        } catch (e) {
+          return;
+        }
+      } else {
+        await sleep(delay);
+      }
+      delay = delay * 2 > cap ? cap : delay * 2;
+    }
+  }
+}
+`;
 // How serve runs for a build target with a server of its own, one of three: a socket's, as here,
 // AWS Lambda's runtime API, or an edge module's one request.
 const PLATFORM_SOCKET = String.raw`
@@ -14296,7 +14358,7 @@ async function __devHost(control: string): Promise<void> throws IoError {
 }
 `;
 
-export const STD_SOURCE = PRELUDE + HTTP + TRACE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + STDIN + TLS + STREAMS + ARENA + HTML + SIMD + CONCURRENT + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST;
+export const STD_SOURCE = PRELUDE + HTTP + TRACE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + STDIN + TLS + STREAMS + ARENA + HTML + SIMD + CONCURRENT + SUPERVISE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -14320,7 +14382,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // The statements of each of std's sections, in the order STD_SOURCE joins them.
   let sections: Stmt[][] = [];
   let from: usize = 0;
-  for (const text of [PRELUDE, HTTP, TRACE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, STDIN, TLS, STREAMS, ARENA, HTML, SIMD, CONCURRENT, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST]) {
+  for (const text of [PRELUDE, HTTP, TRACE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, STDIN, TLS, STREAMS, ARENA, HTML, SIMD, CONCURRENT, SUPERVISE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST]) {
     const start = from;
     from += text.length;
     sections.push(all.filter((s) => s.start >= start && s.start < from));
@@ -14350,6 +14412,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   let htmls = sections.shift()!;
   let simds = sections.shift()!;
   let concurrent = sections.shift()!;
+  let supervising = sections.shift()!;
   let sockets = sections.shift()!;
   let lambda = sections.shift()!;
   let edge = sections.shift()!;
@@ -14422,6 +14485,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // The checker turns SIMD vectors' constructors and methods into calls of these helpers.
   if (uses(seen, simds, [...SIMD_TYPES.keys(), ...SIMD_MASKS.keys()])) chosen = chosen.concat(simds);
   if (uses(seen, concurrent, ["ConcurrentMap"])) chosen = chosen.concat(concurrent);
+  if (uses(seen, supervising, ["supervise"])) chosen = chosen.concat(supervising);
   // A C function the program declares already, as a std module it imports may, is declared once.
   if (seen.foreign.size > 0) chosen = chosen.filter((s) => !declaredNames(s).some((n) => sameForeign(seen.foreign, s, n)));
   if (own.size > 0) renamed(chosen, { kind: "own", names: own });
