@@ -1,6 +1,6 @@
 // DWARF line tables for a `-g` build, added to codegen's IR after the fact. Codegen marks each of
-// the program's own functions with `;fsh.fn <offset>` as its first line, and each change of the
-// source it is lowering with `;fsh.at <offset>`, offsets into the program's sources. Each marked
+// the program's own functions with `;fsh.fn <start> <end>` as its first line, and each change of the
+// source it is lowering with `;fsh.at <start> <end>`, offsets into the program's sources. Each marked
 // function gets a `DISubprogram`, and each of its instructions the `DILocation` of the last mark
 // before it, so debuggers step through `.fsh` lines. Nothing else in the module is touched.
 
@@ -10,8 +10,10 @@ import { quoted as escapedName } from "./codegen.fsh";
 
 
 
-const FN = /^ {2};fsh\.fn (\d+)$/;
-const AT = /^ {2};fsh\.at (\d+)$/;
+const FN = /^ {2};fsh\.fn (\d+) \d+$/;
+const AT = /^ {2};fsh\.at (\d+) \d+$/;
+// A condition's branch, marked for coverage, says nothing to a line table.
+const BRANCH = /^ {2};fsh\.br /;
 
 // A metadata string, each byte outside printable ASCII, and its quotes and backslashes, escaped as
 // LLVM spells them, since a path may hold a newline.
@@ -28,19 +30,31 @@ function lineStarts(text: string): usize[] {
   return starts;
 }
 
+// The program's files by where their offsets start, the entry's first, each with where its lines start.
+export type Placing = { base: usize; file: string; starts: usize[]; source: Source }[];
+
+export function placing(src: string, file: string, sources: Ref<Source[]>): Placing {
+  let regions: Placing = [{ base: 0, file, starts: lineStarts(src), source: { base: 0, src: "", file } }];
+  for (const s of sources) regions.push({ base: s.base, file: s.file, starts: lineStarts(s.src), source: s.moves !== undefined ? { base: s.base, src: "", file: s.file, moves: [...s.moves!] } : { base: s.base, src: "", file: s.file } });
+  return regions;
+}
+
+// `file`, and 1-based `line` and `col`, of an offset into the program, and the length of its line.
+export function placed(regions: Ref<Placing>, offset: usize): { file: string; line: usize; col: usize; width: usize } {
+  const after = regions.findIndex((r) => r.base > offset);
+  const region = after < 0 ? regions.at(-1)! : regions.at(after - 1)!;
+  const at = movedOffset(region.source, offset - region.base);
+  const next = region.starts.findIndex((start) => start > at);
+  const width = region.starts.at(next)! - region.starts.at(next - 1)! - 1;
+  return { file: region.file, line: next as usize, col: at - region.starts.at(next - 1)! + 1, width };
+}
+
 // `ir` with the line tables its marks call for, and the marks gone. `optimized` for a release build.
 export function withDebugInfo(ir: string, src: string, file: string, sources: Source[], optimized: boolean): string {
-  // The entry's source, then each other file's in order of where its offsets start.
-  type Region = { base: usize; file: string; starts: usize[]; source: Source };
-  let regions: Region[] = [{ base: 0, file, starts: lineStarts(src), source: { base: 0, src: "", file } }];
-  for (const s of sources) regions.push({ base: s.base, file: s.file, starts: lineStarts(s.src), source: s.moves !== undefined ? { base: s.base, src: "", file: s.file, moves: [...s.moves!] } : { base: s.base, src: "", file: s.file } });
-  // `file`, `line` and `col` of an offset into the program.
+  const regions = placing(src, file, sources);
   const place = (offset: usize): { file: string; line: usize; col: usize } => {
-    const after = regions.findIndex((r) => r.base > offset);
-    const region = after < 0 ? regions.at(-1)! : regions.at(after - 1)!;
-    const at = movedOffset(region.source, offset - region.base);
-    const next = region.starts.findIndex((start) => start > at);
-    return { file: region.file, line: next as usize, col: at - region.starts.at(next - 1)! + 1 };
+    const at = placed(regions, offset);
+    return { file: at.file, line: at.line, col: at.col };
   };
   const fileText = (path: string): string => `!DIFile(filename: ${quoted(basename(path))}, directory: ${quoted(dirname(path))})`;
   // The unit, its module flags, the one signature every subprogram has, and the entry's file.
@@ -98,6 +112,8 @@ export function withDebugInfo(ir: string, src: string, file: string, sources: So
     } else if (subprogram === "" || !line.startsWith("  ")) {
       if (line === "}") subprogram = "";
       result.push(line);
+    } else if (BRANCH.test(line)) {
+      continue;
     } else {
       const moved = AT.exec(line);
       if (moved === null) result.push(`${line}, !dbg ${here}`);
