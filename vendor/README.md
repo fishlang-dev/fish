@@ -29,6 +29,17 @@ from the CORE-MATH project. LLVM libc has no double versions of these.
 - Licence: MIT (`core-math/LICENSE`; each file also carries its own notice)
 - Contents: `src/binary64/<function>/<function>.c`, unmodified.
 
+## zlib
+
+zlib 1.3.1, compiled into the runtime of a program built for a wasm target that uses gzip or
+deflate. The WASI sysroot has no libz, so these targets build it from source; every other target
+links the system's `-lz`.
+
+- Source: https://github.com/madler/zlib/tree/51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf (tag v1.3.1)
+- Licence: zlib (`zlib/LICENSE`)
+- Contents: `LICENSE`, `zlib.h`, `zconf.h`, `gzguts.h`, and the sources and headers of `adler32`,
+  `crc32`, `deflate`, `inffast`, `inflate`, `inftrees`, `trees` and `zutil`, unmodified.
+
 ## Updating
 
 Fetch the same paths at a newer commit, re-apply the local change if upstream hasn't fixed

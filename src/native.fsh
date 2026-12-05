@@ -14502,7 +14502,8 @@ fsh_zlib_run *fsh_rt_zlib_run(int64_t inflating, int64_t bits, int64_t level, co
   // its input starts as gzip.
   int members = bits == 31 || (bits == 47 && length >= 2 && data[0] == 0x1f && data[1] == 0x8b);
   // The buffer never grows past one byte more than the limit, the byte that shows it was passed.
-  size_t most = limit >= 0 ? (size_t)limit + 1 : SIZE_MAX;
+  // A limit past what size_t holds, as std's default 2^53 - 1 is on wasm32, is no limit.
+  size_t most = limit >= 0 && (uint64_t)limit < SIZE_MAX ? (size_t)limit + 1 : SIZE_MAX;
   size_t cap = inflating ? ((size_t)length > (SIZE_MAX - 64) / 4 ? SIZE_MAX : (size_t)length * 4 + 64) : deflateBound(&s, (uLong)length);
   if (cap > most) cap = most;
   r->data = fsh_zlib_grow(NULL, cap);

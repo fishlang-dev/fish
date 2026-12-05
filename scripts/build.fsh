@@ -143,7 +143,7 @@ async function ran(label: string, cmd: string[], cwd: string): Promise<i64> thro
 export async function compiled(fishc: string, src: string, out: string, leaks = false): Promise<boolean> throws IoError {
   const started = Date.now();
   const flags = leaks ? ["--release", "--leaks"] : ["--release"];
-  const code = await ran(`building ${out} from ${src}, about 25 minutes on a fast machine`, [fishc, "build", "main.fsh", ...flags, "-o", out], src);
+  const code = await ran(`building ${out} from ${src}, about 5 minutes on a fast machine`, [fishc, "build", "main.fsh", ...flags, "-o", out], src);
   if (code !== 0) return false;
   console.log(`built ${out} in ${(Date.now() - started) / 1000}s`);
   return true;

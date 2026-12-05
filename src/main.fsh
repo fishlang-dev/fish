@@ -1902,6 +1902,16 @@ export function engineSources(): string[] {
   return sources;
 }
 
+// zlib compiled from source for the wasm targets, whose sysroot has no libz to link.
+function zlibDir(): string {
+  return join(sourceRoot(), "vendor", "zlib");
+}
+
+/** @throws {IoError} */
+function addZlibUnits(units: Mut<Unit[]>, flags: Ref<string[]>): void {
+  for (const f of ["adler32", "crc32", "deflate", "inflate", "inffast", "inftrees", "trees", "zutil"]) units.push({ name: `zlib-${f}`, args: ["-x", "c", join(zlibDir(), `${f}.c`), ...flags, "-w"], inputs: files(zlibDir()) });
+}
+
 // Whether the IR calls into the JS engine: an instruction, not a declaration or a string's bytes.
 // The lines of the IR holding `name`. A program's IR runs to hundreds of megabytes and these names
 // are rare, so a regex is run over each line found rather than over the whole text.
@@ -1953,7 +1963,7 @@ export const callsSqlite = (ir: Ref<string[]>) => linesWith(ir, "fsh_rt_sqlite_"
 // into one calling the brotli runtime, and the system's SQLite into one calling the SQLite runtime.
 export function runtimeLinks(ir: Ref<string[]>, target: Ref<Target>): string[] {
   let libraries: string[] = [];
-  if (callsZlib(ir)) libraries.push("-lz");
+  if (callsZlib(ir) && !isWasm(target.triple)) libraries.push("-lz");
   // runtimeUnits has already refused a build when libbrotlienc is missing.
   const brotli = callsBrotli(ir) ? findBrotli(target) : undefined;
   if (brotli !== undefined && "link" in brotli) for (const flag of brotli.link) libraries.push(flag);
@@ -1982,7 +1992,11 @@ export function runtimeUnits(ir: Ref<string[]>, release: boolean, pic = false, t
   const tlsFlags = openssl !== undefined && "compile" in openssl ? openssl.compile : [...none];
   const runtime: Unit = { name, args: ["-x", "c", "-", ...flags, ...tlsFlags, ...(leaks ? ["-DFSH_LEAK_SITES"] : none), ...(profile === true ? ["-DFSH_PROFILE"] : profile === "heap" ? ["-DFSH_HEAP_PROFILE"] : none)], stdin: source, inputs: js ? files(engineDir()) : none };
   const engine: Unit[] = js ? engineSources().map((source): Unit => ({ name: basename(source, ".c"), args: ["-x", "c", source, ...flags], inputs: files(engineDir()) })) : [];
-  const zlib: Unit[] = callsZlib(ir) ? [{ name: "zlib", args: ["-x", "c", "-", ...flags], stdin: ZLIB_NATIVE, inputs: [] }] : [];
+  const vendoredZlib = callsZlib(ir) && isWasm(target.triple);
+  const zlibFlags: string[] = vendoredZlib ? ["-I", zlibDir()] : [];
+  const zlibInputs: string[] = vendoredZlib ? files(zlibDir()) : [];
+  let zlib: Unit[] = callsZlib(ir) ? [{ name: "zlib", args: ["-x", "c", "-", ...flags, ...zlibFlags], stdin: ZLIB_NATIVE, inputs: zlibInputs }] : [];
+  if (vendoredZlib) addZlibUnits(zlib, flags);
   const brotlienc = callsBrotli(ir) ? findBrotli(target) : undefined;
   if (brotlienc !== undefined && "missing" in brotlienc) throw new IoError(brotlienc.missing);
   const brotli: Unit[] = brotlienc !== undefined && "compile" in brotlienc ? [{ name: "brotli", args: ["-x", "c", "-", ...flags, ...brotlienc.compile], stdin: BROTLI_NATIVE, inputs: [] }] : [];

@@ -23,5 +23,6 @@ benchmarks/http/rust/target/
 # The playground compiler scripts/playground.fsh builds, and the programs its server keeps
 playground/public/fishc.wasm
 playground/public/fishc.js
+playground/public/fishc.wasm.fshnames
 shares/
 study.db

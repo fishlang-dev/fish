@@ -182,6 +182,40 @@ test("a program built for wasm32-wasip1 runs under wasmtime", () => {
   removed(dir);
 });
 
+// A field laid out after a pointer, read from a union holding its object, sits where wasm32's
+// 4-byte pointers put it; and gzip runs on the zlib built from vendor/zlib.
+const UNION_AND_ZLIB = `import { gunzipSync, gzipSync, ZlibError } from "node:zlib";
+type F = { kind: "f"; name: string; macro: boolean; signature?: true; blocking?: true; id: usize; start: usize; end: usize };
+type L = { kind: "l"; names: string[]; start: usize; end: usize };
+type S = F | L;
+function make(start: usize): F {
+  return { kind: "f", name: "f", macro: false, id: 7, start, end: start + 10 };
+}
+function stmt(start: usize): S {
+  return make(start);
+}
+function main(): void throws ZlibError {
+  const all: S[] = [{ kind: "l", names: [], start: 0, end: 11 }, stmt(29), stmt(50)];
+  console.log(all.map((s) => \`\${s.kind}@\${s.start}-\${s.end}\`).join(" "));
+  const packed = gzipSync("fish ".repeat(100));
+  console.log(packed.length < 100, new TextDecoder().decode(gunzipSync(packed)).length);
+}
+`;
+
+test("a wasm32-wasip1 build reads union fields as wasm32 lays them out and links its own zlib", () => {
+  if (!ready()) {
+    console.log("skip: running a wasm32-wasip1 build needs wasi-libc, wasi-runtimes and wasmtime");
+    return;
+  }
+  const dir = scratch("fish-wasm-");
+  write(join(dir, "main.fsh"), UNION_AND_ZLIB);
+  const built = fishc(dir, ["build", "main.fsh", "--target", "wasm32-wasip1", "--release"]);
+  same(built.err, "", "the build's stderr");
+  const run = spawnSync("wasmtime", ["run", "main.wasm"], { cwd: dir });
+  same(text(run.stdout), "l@0-11 f@29-39 f@50-60\ntrue 500\n", "the program's output");
+  removed(dir);
+});
+
 test("the browser loader serves every WASI call a built module imports", () => {
   if (!ready()) {
     console.log("skip: a browser build needs wasi-libc and wasi-runtimes");

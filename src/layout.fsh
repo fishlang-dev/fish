@@ -4,6 +4,7 @@ import { category, ofKind, typeofTest, type Kind, type Verdict } from "./narrow.
 import type { Expr } from "./parser.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { byteSize, placedParts, sizeOf, words } from "./sizes.fsh";
+import { isWasm } from "./target.fsh";
 import type { Tables } from "./compilation.fsh";
 import { idOf, integerInfo, isInteger, isLock, isNumeric, literalText, TypeMap, type ArrayType, type ClassType, type Field, type LiteralType, type ObjectType, type Type, type UnionType, type Typing } from "./typing.fsh";
 
@@ -1665,7 +1666,9 @@ export class Conversions<H extends Slots> {
   leaves(this: Mut<this>, t: Type): Leaf[] {
     const known = this.host.leaves.get(t);
     if (known !== undefined) return known.clone();
-    const found = leavesOf(this.host.tables.typing, t);
+    // Leaves sit at offsets laid out for 64-bit pointers, which wasm32's are not, so there a value
+    // always goes into and out of a union through a slot, laid out as LLVM lays it out.
+    const found = isWasm(this.host.tables.session.build?.triple ?? "") ? [UNSPLIT.clone()] : leavesOf(this.host.tables.typing, t);
     this.host.leaves.set(t, found.clone());
     return found;
   }
