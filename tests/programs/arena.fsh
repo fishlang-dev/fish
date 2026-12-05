@@ -135,3 +135,62 @@ function main() {
   const c = new Counter();
   c.bump();
 }
+// case: arena_reset
+// expect: made 3
+// expect: drop c after b
+// expect: drop b after a
+// expect: drop a after nothing
+// expect: after reset 0
+// expect: same room: true
+// expect: d 2
+// expect: drop e after d
+// expect: drop d after nothing
+// reset drops every value newest first, as the arena's own drop does, and alloc fills the room the
+// first chunk had again rather than reserving more.
+class Res<A extends Lifetime> {
+  name: string;
+  before: Ref<Res<A>, A> | null;
+  constructor(name: string, before: Ref<Res<A>, A> | null) { this.name = name; this.before = before; }
+  [Symbol.dispose]() { console.log("drop", this.name, "after", this.before === null ? "nothing" : this.before.name); }
+}
+function main() {
+  let arena = new Arena<Res>();
+  const a = arena.alloc(new Res("a", null));
+  const was = unsafe { ptrOf(a) as usize };
+  const b = arena.alloc(new Res("b", a));
+  arena.alloc(new Res("c", b));
+  console.log("made", arena.length);
+  arena.reset();
+  console.log("after reset", arena.length);
+  const d = arena.alloc(new Res("d", null));
+  console.log("same room:", unsafe { ptrOf(d) as usize } === was);
+  arena.alloc(new Res("e", d));
+  console.log(d.name, arena.length);
+}
+// case: arena_reset_refills
+// expect: 2000 0 2000
+// expect: first n1999
+// A reset arena fills every chunk it kept, then grows past them as before.
+function main() {
+  let arena = new Arena<string>();
+  for (let i = 0; i < 2000; i++) arena.alloc("n" + i);
+  const before = arena.length;
+  arena.reset();
+  const after = arena.length;
+  for (let i = 0; i < 2000; i++) arena.alloc("n" + i);
+  console.log(before, after, arena.length);
+  arena.reset();
+  const first = arena.alloc("first");
+  for (let i = 1; i < 2000; i++) arena.alloc("n" + i);
+  const last = arena.alloc("n1999");
+  console.log(first, last);
+}
+// case: arena_reset_while_lent
+// error: while 's' borrows 'arena'
+// A reference alloc gave can't be used after a reset, which would drop what it points at.
+function main() {
+  let arena = new Arena<string>();
+  const s = arena.alloc("a");
+  arena.reset();
+  console.log(s);
+}
