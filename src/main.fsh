@@ -45,6 +45,7 @@ import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
 import { compare, formatComparison, formatReport, readReport, sources, survey, type Report as SurveyReport } from "./survey.fsh";
 import { explain } from "./codes.fsh";
 import { functionsIn } from "./explain.fsh";
+import { breakingChanges } from "./breaking.fsh";
 import { openapiOf, type LeftOut } from "./openapi.fsh";
 import { clientOf, typesOf } from "./client.fsh";
 import { bindHeader } from "./bindc.fsh";
@@ -2424,14 +2425,24 @@ function bindFile(header: string, out: string | undefined, flags: string[]): nev
 // `fishc openapi`: prints the OpenAPI document of the routes `file`'s program adds to std's
 // routers, or writes it to `out`, and names on stderr each route the document leaves out. Its
 // title and version are the package's, or the file's name and 0.0.0 for a file in no package.
-// With `client`, `fishc client`: the TypeScript client of the same routes in its place.
+// With `client`, `fishc client`: the TypeScript client of the same routes in its place. With
+// `baseline`, the changes from that saved document that break its clients are printed in place of
+// the document, and any makes the exit code 1.
 /** @throws {Error | IoError} */
-function openapiFile(file: string, out: string | undefined, client = false): never {
+function openapiFile(file: string, out: string | undefined, client = false, baseline?: string): never {
   let src = "";
   try {
     src = readFileSync(file, "utf8");
   } catch (e) {
     fail(`fishc ${client ? "client" : "openapi"}: can't read '${file}': ${(e as { message: string }).message}`);
+  }
+  let saved = "";
+  if (baseline !== undefined) {
+    try {
+      saved = readFileSync(baseline!, "utf8");
+    } catch (e) {
+      fail(`fishc openapi: can't read '${baseline!}': ${(e as { message: string }).message}`);
+    }
   }
   let title = basename(file);
   let version = "0.0.0";
@@ -2454,6 +2465,7 @@ function openapiFile(file: string, out: string | undefined, client = false): nev
     const kept = queries.checked(sessionWith(false, false, true), looked, undefined);
     let text = "";
     let left: LeftOut[] = [];
+    let changes: string[] = [];
     if (client) {
       const made = clientOf(kept.checked.tables, basename(file));
       text = made.code.trimEnd();
@@ -2462,13 +2474,26 @@ function openapiFile(file: string, out: string | undefined, client = false): nev
       const made = openapiOf(kept.checked.tables, title, version);
       text = indented(made.document);
       left = made.left;
+      if (baseline !== undefined) {
+        try {
+          changes = breakingChanges(saved, made.document);
+        } catch (e) {
+          fail(`fishc openapi: '${baseline!}' isn't JSON: ${(e as { message: string }).message}`);
+        }
+      }
     }
     for (const l of left) {
       const skipped = sourced(new CompileError("W0003", `this route is left out of the ${client ? "client" : "document"}: ${l.why}`, l.start, l.end), undefined, kept.loaded.sources);
       console.error(painted(skipped, file, src, "warning"));
     }
-    if (out === undefined) console.log(text);
-    else writeFileSync(out!, `${text}\n`);
+    if (out !== undefined) writeFileSync(out!, `${text}\n`);
+    if (baseline === undefined) {
+      if (out === undefined) console.log(text);
+    } else if (changes.length === 0) console.log(`no breaking changes from ${baseline!}`);
+    else {
+      for (const c of changes) console.log(c);
+      process.exit(1);
+    }
   } catch (e) {
     if (e instanceof CompileError) console.error(painted(e, file, src));
     else console.error((e as { message: string }).message);
@@ -2969,6 +2994,7 @@ async function main(): Promise<void> {
           self: { type: "string" },
           plan: { type: "string" },
           compare: { type: "string" },
+          diff: { type: "string" },
           locked: { type: "boolean" },
           "dry-run": { type: "boolean" },
           "allow-dirty": { type: "boolean" },
@@ -3098,8 +3124,8 @@ async function main(): Promise<void> {
     process.exit(docSite(file, values.out));
   }
   if (command === "openapi") {
-    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "out")) fail(usageOf("openapi"));
-    openapiFile(named!, values.out);
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "out" && k !== "diff")) fail(usageOf("openapi"));
+    openapiFile(named!, values.out, false, values.diff);
   }
   if (command === "bloat") {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "top" && k !== "json")) fail("usage: fishc bloat <file.fsh> [--release] [--top <n>] [--json]\n       fishc bloat <binary> [--top <n>] [--json]");
