@@ -44,7 +44,7 @@ import { dependencies, hideMains, harnessImports, harnessMain, liftTests, runDef
 import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
 import { compare, formatComparison, formatReport, readReport, sources, survey, type Report as SurveyReport } from "./survey.fsh";
 import { explain } from "./codes.fsh";
-import { explainBorrows, functionsIn } from "./explain.fsh";
+import { explainBorrows, explainJson, functionsIn, lineRange } from "./explain.fsh";
 import { jsonSchemaOf, openapiOf, type LeftOut } from "./openapi.fsh";
 import { clientOf, typesOf } from "./client.fsh";
 import { bindHeader } from "./bindc.fsh";
@@ -2310,11 +2310,19 @@ const OWNERSHIP = new Set(["E0201", "E0202", "E0203", "E0204", "E0205"]);
 // lines they are on, or just the function `only` names. Any other error is printed as
 // `fishc check` prints it.
 /** @throws {Error | IoError} */
-function explainFile(file: string, only: string | undefined): never {
+function explainFile(file: string, only: string | undefined, lines: string | undefined, json: boolean): never {
   let src = "";
   let range: { start: usize; end: usize } | undefined = undefined;
   try {
     src = readFileSync(file, "utf8");
+    if (lines !== undefined) {
+      const parts = /^(\d+)(?:-(\d+))?$/.exec(lines!);
+      if (parts === null) fail(`fishc explain-borrows: '--line ${lines!}' isn't a line or a range of lines; give one as in --line 12 or --line 3-7`);
+      const first = (parseInt(parts![1]!) ?? 0) as usize;
+      const found = lineRange(src, first, parts![2] === undefined ? first : (parseInt(parts![2]!) ?? 0) as usize);
+      if (typeof found === "string") fail(`fishc explain-borrows: ${found}`);
+      else range = found;
+    }
     if (only !== undefined) {
       const functions = functionsIn(parse(src, { last: 0 }));
       const found = functions.find((f) => f.name === only);
@@ -2349,7 +2357,7 @@ function explainFile(file: string, only: string | undefined): never {
       for (const b of e.borrows) if (b.end <= src.length) events.push({ ...b });
     }
   }
-  console.log(explainBorrows(src, file, events, errors, range));
+  console.log(json ? explainJson(src, file, events, errors, range) : explainBorrows(src, file, events, errors, range));
   return process.exit(0);
 }
 
@@ -2966,6 +2974,7 @@ async function main(): Promise<void> {
           watch: { type: "boolean" },
           interpret: { type: "boolean" },
           fn: { type: "string" },
+          line: { type: "string" },
           top: { type: "string" },
           names: { type: "string" },
           linker: { type: "string" },
@@ -3058,8 +3067,9 @@ async function main(): Promise<void> {
     process.exit(0);
   }
   if (command === "explain-borrows") {
-    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "fn")) fail(usageOf("explain-borrows"));
-    explainFile(named!, values.fn);
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "fn" && k !== "line" && k !== "json")) fail(usageOf("explain-borrows"));
+    if (values.fn !== undefined && values.line !== undefined) fail("fishc explain-borrows: give '--fn' or '--line', not both");
+    explainFile(named!, values.fn, values.line, values.json === true);
   }
   if (command === "learn") {
     const sub = positionals.length > 1 ? positionals[1] : undefined;
