@@ -4366,7 +4366,7 @@ async function __traceSend(): Promise<void> {
 }
 `;
 
-// The spans fetch opens, in a program that traces: one that serves or imports std:trace. Each
+// The spans fetch and std:postgres and std:sqlite's queries open, in a program that traces: one that serves or imports std:trace. Each
 // hook has a stub of the same name in TRACE_NONE, which every other program gets instead.
 const TRACE_SPANS = String.raw`
 // A span a hook opened, while it is open: empty when none was.
@@ -4417,6 +4417,19 @@ function __traceHeader(open: Ref<__traceOpen>): string {
   return "00-" + __traceHex([r.hi, r.lo]) + "-" + __traceHex([r.id]) + "-0" + String(r.flags & 1);
 }
 
+// A query's client span, named by its statement's first word, the operation, as OpenTelemetry's
+// database conventions name one when nothing finer is known.
+function __traceQuery(system: string, sql: string): __traceOpen {
+  if (!__traceOn()) return [];
+  const text = sql.trim();
+  let end: usize = 0;
+  while (end < text.length && (text.charCodeAt(end) as i64) > 32) end++;
+  let open = __traceChild(end > 0 ? text.slice(0, end as i64).toUpperCase() : system.clone(), 3);
+  __traceSet(open, "db.system", system);
+  __traceSet(open, "db.query.text", sql);
+  return open;
+}
+
 // Ends fetch's span with the response's status; a 4xx or 5xx is a failed request.
 function __traceFetched(open: Mut<__traceOpen>, status: i64): void {
   __traceSet(open, "http.response.status_code", status);
@@ -4425,7 +4438,8 @@ function __traceFetched(open: Mut<__traceOpen>, status: i64): void {
 }
 `;
 
-// TRACE_SPANS's hooks in a program that never traces, so its fetch carries no tracing code.
+// TRACE_SPANS's hooks in a program that never traces, so its fetch and queries carry no tracing
+// code.
 const TRACE_NONE = String.raw`
 type __traceOpen = boolean[];
 
@@ -4438,6 +4452,10 @@ function __traceHeader(_open: Ref<__traceOpen>): string {
 }
 
 function __traceFetched(_open: Mut<__traceOpen>, _status: i64): void {}
+
+function __traceQuery(_system: string, _sql: string): __traceOpen {
+  return [];
+}
 
 function __traceDone(_open: Mut<__traceOpen>, _failure: string | null): void {}
 `;
@@ -10442,6 +10460,18 @@ export class Pool {
   }
 
   private async run(this: Ref<this>, sql: string, params: Ref<SqlValue[]>): Promise<Outcome> throws PostgresError | IoError | AbortError {
+    let traced = __traceQuery("postgresql", sql.clone());
+    try {
+      const out = await this.exchange(sql, params);
+      __traceDone(traced, null);
+      return out;
+    } catch (e) {
+      __traceDone(traced, e.message);
+      throw e;
+    }
+  }
+
+  private async exchange(this: Ref<this>, sql: string, params: Ref<SqlValue[]>): Promise<Outcome> throws PostgresError | IoError | AbortError {
     const state = this.state.clone();
     const _permit = await state.gate.acquire();
     const idle = state.idle.update((cs) => cs.pop());
@@ -11244,13 +11274,30 @@ function finalize(statement: i64): void {
 // Runs sql once, on a statement of its own that the job finalizes and frees.
 async function once(db: i64, sql: string, params: SqlValue[], wanted: i64): Promise<Outcome> throws SqliteError {
   const statement = unsafe { fsh_rt_sqlite_statement(db) };
-  return await spawnBlocking(() => work(db, statement, sql, params, wanted));
+  let traced = __traceQuery("sqlite", sql.clone());
+  try {
+    const out = await spawnBlocking(() => work(db, statement, sql, params, wanted));
+    __traceDone(traced, null);
+    return out;
+  } catch (e) {
+    __traceDone(traced, e.message);
+    throw e;
+  }
 }
 
-// Runs a prepared statement again, the job holding a count of it while it runs.
-async function again(db: i64, statement: i64, params: SqlValue[], wanted: i64): Promise<Outcome> throws SqliteError {
+// Runs a prepared statement again, the job holding a count of it while it runs. sql is its text,
+// for its span.
+async function again(db: i64, statement: i64, sql: string, params: SqlValue[], wanted: i64): Promise<Outcome> throws SqliteError {
   unsafe { fsh_rt_sqlite_statement_retain(statement) };
-  return await spawnBlocking(() => work(db, statement, null, params, wanted));
+  let traced = __traceQuery("sqlite", sql);
+  try {
+    const out = await spawnBlocking(() => work(db, statement, null, params, wanted));
+    __traceDone(traced, null);
+    return out;
+  } catch (e) {
+    __traceDone(traced, e.message);
+    throw e;
+  }
 }
 
 function rowsAs<T>(rows: Ref<string[]>): T[] throws RowError {
@@ -11329,7 +11376,7 @@ export class Database {
   async prepare(this: Ref<this>, sql: string): Promise<Statement> throws SqliteError {
     const db = this.handle;
     const statement = unsafe { fsh_rt_sqlite_statement(db) };
-    const made = new Statement(new Prepared(db, statement));
+    const made = new Statement(new Prepared(db, statement), sql.clone());
     unsafe { fsh_rt_sqlite_statement_retain(statement) };
     await spawnBlocking(() => compile(db, statement, sql));
     return made;
@@ -11356,28 +11403,30 @@ export class Database {
 export class Statement {
   private db: i64;
   private handle: i64;
+  private sql: string;
 
-  constructor(from: Prepared) {
+  constructor(from: Prepared, sql: string) {
     this.db = from.db;
     this.handle = from.statement;
+    this.sql = sql;
   }
 
   // Every row the statement gives with params, each read by column name into a T.
   async all<T>(this: Ref<this>, params: SqlValue[] = []): Promise<T[]> throws SqliteError | RowError {
-    const out = await again(this.db, this.handle, params, -1);
+    const out = await again(this.db, this.handle, this.sql.clone(), params, -1);
     return rowsAs<T>(out.rows);
   }
 
   // The first row the statement gives with params as a T, or null when it gives none.
   async get<T>(this: Ref<this>, params: SqlValue[] = []): Promise<T | null> throws SqliteError | RowError {
-    const out = await again(this.db, this.handle, params, 1);
+    const out = await again(this.db, this.handle, this.sql.clone(), params, 1);
     let rows = rowsAs<T>(out.rows);
     return rows.pop();
   }
 
   // Runs the statement with params for what it changes; rows it gives are dropped.
   async run(this: Ref<this>, params: SqlValue[] = []): Promise<RunResult> throws SqliteError {
-    const out = await again(this.db, this.handle, params, 0);
+    const out = await again(this.db, this.handle, this.sql.clone(), params, 0);
     return { changes: out.changes, lastInsertRowid: out.lastInsertRowid };
   }
 
@@ -14510,7 +14559,9 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   if (dated) chosen = chosen.concat(dates);
   if (httpUsed) chosen = chosen.concat(http).concat(tracing).concat(lambdaBuild ? lambda : edgeBuild ? edge : devBuild ? dev : sockets);
   if (devHostUsed) chosen = chosen.concat(devHost);
-  if (fetchUsed) chosen = chosen.concat(fetching).concat(traced ? spans : noSpans);
+  if (fetchUsed) chosen = chosen.concat(fetching);
+  // std:postgres and std:sqlite's code calls __traceQuery.
+  if (fetchUsed || seen.names.has("__traceQuery")) chosen = chosen.concat(traced ? spans : noSpans);
   if (httpUsed && !urlWanted) chosen = chosen.concat(served);
   if (httpUsed || urlWanted) chosen = chosen.concat(core);
   if (urlWanted) chosen = chosen.concat(url);
