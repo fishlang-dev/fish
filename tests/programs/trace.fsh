@@ -433,3 +433,115 @@ async function main(): Promise<void> {
   const r = new Response("x");
   console.log(r.status, process.env.FISH_GOLDEN_UNSET ?? "unset", randomUUID().length === 36);
 }
+// case: trace_status_events
+// expect: plain: no status, no events
+// expect: failed: status 2 "row 7 is locked"
+// expect:   event cache miss at a time in the span: true
+// expect:     key: string user:1
+// expect:     tries: int 2
+// expect:     stale: bool false
+// expect:   event exception at a time in the span: true
+// expect:     exception.type: string RangeError
+// expect:     exception.message: string row 7 is locked
+// expect: settled: status 1
+// expect:   event started at a time in the span: true
+// A span's status and events go out with it: a status only once one is set, "ok" final and with
+// no message, and an error recorded as OpenTelemetry's exception event. Nothing set after a span
+// ends is kept.
+import { span, configureTracing, flushTraces } from "std:trace";
+
+type Value = { stringValue?: string; intValue?: string; boolValue?: boolean };
+type Attribute = { key: string; value: Value };
+type Event = { timeUnixNano: string; name: string; attributes: Attribute[] };
+type Sent = { resourceSpans: { scopeSpans: { spans: { name: string; startTimeUnixNano: string; endTimeUnixNano: string; events?: Event[]; status?: { code: i64; message?: string } }[] }[] }[] };
+
+function typed(v: Ref<Value>): string {
+  const text = v.stringValue;
+  if (text !== null) return "string " + text;
+  const int = v.intValue;
+  if (int !== null) return "int " + int;
+  const bool = v.boolValue;
+  return bool !== null ? "bool " + String(bool) : "?";
+}
+
+function described(text: string): string {
+  let out = "";
+  try {
+    const sent = JSON.parse<Sent>(text);
+    for (const r of sent.resourceSpans) {
+      for (const scope of r.scopeSpans) {
+        for (const s of scope.spans) {
+          const status = s.status;
+          out += s.name + ": " + (status === null ? "no status" : "status " + String(status.code) + (status.message === null ? "" : " " + JSON.stringify(status.message)));
+          const events = s.events;
+          if (events === null) out += ", no events";
+          out += "\n";
+          if (events !== null) {
+            for (const e of events) {
+              const within = e.timeUnixNano >= s.startTimeUnixNano && e.timeUnixNano <= s.endTimeUnixNano;
+              out += "  event " + e.name + " at a time in the span: " + String(within) + "\n";
+              for (const a of e.attributes) out += "    " + a.key + ": " + typed(a.value) + "\n";
+            }
+          }
+        }
+      }
+    }
+  } catch (e) {
+    out += "not the JSON expected: " + text + "\n";
+  }
+  return out;
+}
+
+async function collect(got: shared<{ port: Atomic<i64> }>): Promise<void> throws IoError {
+  const seen = got.clone();
+  await serve({ port: 0, hostname: "127.0.0.1", trace: false, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+    const body = await req.text();
+    console.log(described(body).trimEnd());
+    return new Response("{}");
+  });
+}
+
+function lookup(row: i64): void throws RangeError {
+  throw new RangeError("row " + String(row) + " is locked");
+}
+
+async function main(): Promise<void> {
+  const got = shared({ port: new Atomic(0) });
+  spawn(collect(got.clone()));
+  while (got.port.load() === 0) await sleep(1);
+  configureTracing({ endpoint: "http://127.0.0.1:" + String(got.port.load()), serviceName: "golden", batchDelay: 2000 });
+  let plain = span("plain");
+  plain.end();
+  let failed = span("failed");
+  failed.addEvent("cache miss", { key: "user:1", tries: 2, stale: false });
+  try {
+    lookup(7);
+  } catch (e) {
+    failed.recordError(e);
+    failed.setStatus("error", e.message);
+  }
+  failed.end();
+  failed.setStatus("ok");
+  failed.addEvent("dropped");
+  let settled = span("settled");
+  settled.addEvent("started");
+  settled.setStatus("ok", "kept only with an error");
+  settled.setStatus("error", "too late, ok is final");
+  settled.end();
+  await flushTraces();
+}
+// case: trace_status_events_off
+// expect: nothing to send
+// With tracing off a span's status, events and errors are dropped where they are given.
+import { span, configureTracing, flushTraces } from "std:trace";
+
+async function main(): Promise<void> {
+  configureTracing({ endpoint: "" });
+  let s = span("unseen");
+  s.setStatus("error", "never sent");
+  s.addEvent("never sent", { n: 1 });
+  s.recordError(new TypeError("never sent"));
+  s.end();
+  await flushTraces();
+  console.log("nothing to send");
+}

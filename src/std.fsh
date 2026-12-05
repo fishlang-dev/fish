@@ -4068,9 +4068,11 @@ declare function fsh_rt_trace_ids(out: MutPtr<i64>, count: i64): void;
 declare function fsh_rt_trace_env(name: Ptr<u8>): Ptr<u8>;
 
 type __traceAttribute = { key: string; value: string | i64 | boolean };
+type __traceEvent = { name: string; time: i64; attributes: __traceAttribute[] };
 // A span as it is exported: its trace id's two halves, its own id and its parent's, 0 for a
-// root, and flags whose low bit says the trace is sampled. Times are Unix nanoseconds.
-type __traceRecord = { name: string; hi: i64; lo: i64; id: i64; parent: i64; flags: i64; kind: i64; start: i64; end: i64; attributes: __traceAttribute[] };
+// root, and flags whose low bit says the trace is sampled. Times are Unix nanoseconds. status is
+// OTLP's code, 0 unset, 1 ok and 2 error, and message goes with an error.
+type __traceRecord = { name: string; hi: i64; lo: i64; id: i64; parent: i64; flags: i64; kind: i64; start: i64; end: i64; attributes: __traceAttribute[]; events: __traceEvent[]; status: i64; message: string };
 type __traceSettings = { endpoint: string; service: string; delay: i64; armed: boolean; timer: i64; spans: __traceRecord[] };
 // Where an endpoint's spans are posted.
 type __traceTarget = { host: string; port: i64; authority: string; path: string };
@@ -4241,7 +4243,7 @@ function __traceBegin(name: string, kind: i64, parent: Ref<i64[]>): __traceRecor
   const root = parent[2] === 0;
   // An id of 0 stands for no span.
   const id = fresh[2] === 0 ? 1 : fresh[2];
-  const record: __traceRecord = { name: name, hi: root ? fresh[0] : parent[0], lo: root ? fresh[1] : parent[1], id: id, parent: parent[2], flags: root ? 1 : parent[3], kind: kind, start: __traceNow(), end: 0, attributes: [] };
+  const record: __traceRecord = { name: name, hi: root ? fresh[0] : parent[0], lo: root ? fresh[1] : parent[1], id: id, parent: parent[2], flags: root ? 1 : parent[3], kind: kind, start: __traceNow(), end: 0, attributes: [], events: [], status: 0, message: "" };
   __traceEnter([record.hi, record.lo, record.id, record.flags]);
   return record;
 }
@@ -4294,7 +4296,23 @@ function __traceServed(open: Mut<__traceRecord[]>, status: i64): void {
   __traceFinish(done);
 }
 
-// A batch as OTLP's JSON: ids in hex, times as decimal strings, each attribute by its type.
+// Attributes as OTLP's JSON, each value under the name of its type.
+function __traceAttributesJson(out: Mut<string[]>, attributes: Ref<__traceAttribute[]>): void {
+  out.push('"attributes":[');
+  for (let j = 0; j < attributes.length; j++) {
+    const a: Ref<__traceAttribute> = attributes[j];
+    const v = a.value;
+    if (j > 0) out.push(",");
+    out.push('{"key":' + JSON.stringify(a.key) + ',"value":');
+    if (typeof v === "string") out.push('{"stringValue":' + JSON.stringify(v) + "}}");
+    else if (typeof v === "boolean") out.push('{"boolValue":' + (v ? "true" : "false") + "}}");
+    else out.push('{"intValue":"' + String(v) + '"}}');
+  }
+  out.push("]");
+}
+
+// A batch as OTLP's JSON: ids in hex, times as decimal strings, each attribute by its type, and
+// events and a status only where a span has them.
 function __traceJson(spans: Ref<__traceRecord[]>, service: string): string {
   let out: string[] = ['{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":' + JSON.stringify(service.length > 0 ? service : "unknown_service") + '}}]},"scopeSpans":[{"scope":{"name":"fish"},"spans":['];
   for (let i = 0; i < spans.length; i++) {
@@ -4302,17 +4320,21 @@ function __traceJson(spans: Ref<__traceRecord[]>, service: string): string {
     if (i > 0) out.push(",");
     out.push('{"traceId":"' + __traceHex([s.hi, s.lo]) + '","spanId":"' + __traceHex([s.id]) + '",');
     if (s.parent !== 0) out.push('"parentSpanId":"' + __traceHex([s.parent]) + '",');
-    out.push('"name":' + JSON.stringify(s.name) + ',"kind":' + String(s.kind) + ',"startTimeUnixNano":"' + String(s.start) + '","endTimeUnixNano":"' + String(s.end) + '","attributes":[');
-    for (let j = 0; j < s.attributes.length; j++) {
-      const a: Ref<__traceAttribute> = s.attributes[j];
-      const v = a.value;
-      if (j > 0) out.push(",");
-      out.push('{"key":' + JSON.stringify(a.key) + ',"value":');
-      if (typeof v === "string") out.push('{"stringValue":' + JSON.stringify(v) + "}}");
-      else if (typeof v === "boolean") out.push('{"boolValue":' + (v ? "true" : "false") + "}}");
-      else out.push('{"intValue":"' + String(v) + '"}}');
+    out.push('"name":' + JSON.stringify(s.name) + ',"kind":' + String(s.kind) + ',"startTimeUnixNano":"' + String(s.start) + '","endTimeUnixNano":"' + String(s.end) + '",');
+    __traceAttributesJson(out, s.attributes);
+    if (s.events.length > 0) {
+      out.push(',"events":[');
+      for (let j = 0; j < s.events.length; j++) {
+        const e: Ref<__traceEvent> = s.events[j];
+        if (j > 0) out.push(",");
+        out.push('{"timeUnixNano":"' + String(e.time) + '","name":' + JSON.stringify(e.name) + ",");
+        __traceAttributesJson(out, e.attributes);
+        out.push("}");
+      }
+      out.push("]");
     }
-    out.push("]}");
+    if (s.status !== 0) out.push(',"status":{"code":' + String(s.status) + (s.message.length > 0 ? ',"message":' + JSON.stringify(s.message) : "") + "}");
+    out.push("}");
   }
   out.push("]}]}]}");
   return out.join("");
@@ -12632,6 +12654,30 @@ export class Span {
     if (this.#open) this.#record.attributes.push({ key: key, value: value });
   }
 
+  // Sets how the work went: "error", with what went wrong, or "ok". As OpenTelemetry has it, "ok"
+  // is final, and a message is kept only with "error".
+  setStatus(this: Mut<this>, code: "ok" | "error", message: string = ""): void {
+    if (!this.#open || this.#record.status === 1) return;
+    this.#record.status = code === "ok" ? 1 : 2;
+    this.#record.message = code === "error" ? message : "";
+  }
+
+  // Records something that happened at this moment of the span, with attributes of its own.
+  addEvent(this: Mut<this>, name: string, attributes: Record<string, string | i64 | boolean> = {}): void {
+    if (!this.#open) return;
+    let list: __traceAttribute[] = [];
+    for (const [key, value] of Object.entries(attributes)) list.push({ key: key, value: value });
+    this.#record.events.push({ name: name, time: __traceNow(), attributes: list });
+  }
+
+  // Records an error as OpenTelemetry's "exception" event, with its name and message. The status
+  // is left as it is, since the error may have been handled; setStatus("error") says it wasn't.
+  recordError<E extends { name: string; message: string }>(this: Mut<this>, err: Ref<E>): void {
+    if (!this.#open) return;
+    const list: __traceAttribute[] = [{ key: "exception.type", value: err.name.clone() }, { key: "exception.message", value: err.message.clone() }];
+    this.#record.events.push({ name: "exception", time: __traceNow(), attributes: list });
+  }
+
   // Ends the span, once: its parent is the current span again.
   end(this: Mut<this>): void {
     if (!this.#open) return;
@@ -12647,7 +12693,7 @@ export class Span {
 // Begins a span under the current one, a new trace when there is none, and makes it current
 // for this task and the tasks it spawns. With tracing off it records nothing.
 export function span(name: string): Span {
-  if (!__traceOn()) return new Span({ name: "", hi: 0, lo: 0, id: 0, parent: 0, flags: 0, kind: 0, start: 0, end: 0, attributes: [] }, [], false);
+  if (!__traceOn()) return new Span({ name: "", hi: 0, lo: 0, id: 0, parent: 0, flags: 0, kind: 0, start: 0, end: 0, attributes: [], events: [], status: 0, message: "" }, [], false);
   const prior = __traceWords();
   return new Span(__traceBegin(name, 1, prior), prior, true);
 }
