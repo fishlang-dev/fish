@@ -277,20 +277,26 @@ export function complete(session: Session, path: string, text: string, offset: u
       throw e;
     }
   }
-  const done: Ref<Completed> = last[0]!;
-  const index: Ref<Index> = done.index;
-  const checked: Ref<Checked> = done.kept.checked;
   const from = chainStart(stripped, objectEnd);
+  const object = typeEnding(last[0]!.index, from, objectEnd);
+  if (object !== undefined) {
+    const members = membersOf(last[0]!.kept.checked, object!, objectEnd);
+    return items(last[0]!.kept.checked, members);
+  }
+  const name = stripped.slice(from as i64, objectEnd as i64);
+  if (/^[A-Za-z_$][\w$]*$/.test(name)) return items(last[0]!.kept.checked, staticsOf(last[0]!.kept.checked, name, objectEnd));
+  return none;
+}
+
+// The type of the widest expression from `from` on that ends at `end`.
+function typeEnding(index: Ref<Index>, from: usize, end: usize): Type | undefined {
   let found: i64 = -1;
   for (let i: usize = 0; i < index.typed.length; i++) {
     const t: Ref<Typed> = index.typed[i]!;
-    if (t.end !== objectEnd || t.start < from) continue;
+    if (t.end !== end || t.start < from) continue;
     if (found < 0 || t.start < index.typed[found as usize]!.start) found = i as i64;
   }
-  if (found >= 0) return items(checked, membersOf(checked, index.typed[found as usize]!.type, objectEnd));
-  const name = stripped.slice(from as i64, objectEnd as i64);
-  if (/^[A-Za-z_$][\w$]*$/.test(name)) return items(checked, staticsOf(checked, name, objectEnd));
-  return none;
+  return found < 0 ? undefined : index.typed[found as usize]!.type;
 }
 
 // The last completion's check: the document it was for, every open file's text it was checked

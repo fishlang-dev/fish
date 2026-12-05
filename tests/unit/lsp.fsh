@@ -835,6 +835,29 @@ facts.set("exit", code);`);
   removed(dir);
 }, { timeout: 60_000 });
 
+test("completion after a string's, an array's, a Map's or a Set's '.' offers what the checker accepts on it", () => {
+  const dir = scratch("fishc-lsp-");
+  const holders = ['const v = "hi";', "const v: i64[] = [1, 2];", "const v = new Map<string, i64>();", "const v = new Set<i64>();"];
+  let driver = "let s = await started(fishc, dir, 0);\n";
+  for (let i: usize = 0; i < holders.length; i++) {
+    const src = `function main() {\n  ${holders[i]!}\n  const _u = v.;\n}\n`;
+    file(dir, `b${i}.fsh`, src);
+    driver += `await opened(s, uriOf(join(dir, "b${i}.fsh")), ${JSON.stringify(src)});\n`;
+    driver += `const r${i} = await asked(s, "textDocument/completion", uriOf(join(dir, "b${i}.fsh")), ${JSON.stringify(spot(src, "v.;", 2))});\n`;
+    driver += `let n${i}: string[] = [];\nfor (const x of items(at(r${i}, "items"))) n${i}.push(shown(at(x, "label")) + ":" + shown(at(x, "kind")));\nfacts.set("b${i}", n${i}.join(" "));\n`;
+  }
+  driver += "const code = await finish(s);\nfacts.set(\"exit\", code);";
+  const r = run(dir, driver);
+  const methods = (names: string) => names.split(" ").map((n) => `${n}:2`).join(" ");
+  same(fact(r, "b0"), `length:10 ${methods("at charAt charCodeAt codePointAt concat endsWith includes indexOf lastIndexOf match matchAll padEnd padStart repeat replace replaceAll search slice split startsWith substring toLowerCase toUpperCase trim trimEnd trimStart")}`, "a string's members");
+  const array = fact(r, "b1");
+  assert(array.startsWith("length:10 capacity:10 ") && array.includes(" push:2") && array.includes(" toSorted:2") && !array.includes("toHex"), `an i64[]'s members: ${array}`);
+  same(fact(r, "b2"), `size:10 ${methods("clear delete entries forEach get has keys set update values")}`, "a Map's members");
+  same(fact(r, "b3"), `size:10 ${methods("add clear delete entries forEach has keys values")}`, "a Set's members");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 60_000 });
+
 test("formatting replaces the whole document with its formatted text, and gives no edit once formatted", () => {
   const dir = scratch("fishc-lsp-");
   const src = "function main(){\nprint( 1 )\n}\n";
