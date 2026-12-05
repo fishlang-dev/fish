@@ -49,7 +49,7 @@ import { openapiOf, type LeftOut } from "./openapi.fsh";
 import { clientOf, typesOf } from "./client.fsh";
 import { bindHeader } from "./bindc.fsh";
 import { heapDiffFiles } from "./heap.fsh";
-import { complete, entries, program, REPL_VALUE, shown, thrownBy, type Entry, type ReplState } from "./repl.fsh";
+import { command, COMMANDS, complete, entries, isMain, program, REPL_VALUE, shown, thrownBy, type Entry, type ReplState } from "./repl.fsh";
 import { comptimeBody, comptimeTest } from "./comptime.fsh";
 import type { InstanceId } from "./arenas.fsh";
 import type { Checked, Instance } from "./check.fsh";
@@ -2055,14 +2055,24 @@ class ReplHost {
 
 // The repl's file checked, and each top-level const in `names` computed as a build computes it,
 // so one that can't be computed while compiling fails here; gives the last as `console.log`
-// prints it, when that is certain.
+// prints it, when that is certain. With `typeOf`, gives instead the type of the binding named
+// REPL_VALUE, as a diagnostic shows it.
 /** @throws {CompileError | Error | IoError} */
-function replComputed(session: Session, file: string, names: Ref<string[]>): string | undefined {
+function replComputed(session: Session, file: string, names: Ref<string[]>, typeOf = false): string | undefined {
   let looked: string[] = [];
   let queries = new Queries(file, undefined, new Map<string, string>());
   const kept = queries.checked(session, looked, undefined);
   let { checked } = kept;
   let host = new ReplHost(checked.tables);
+  if (typeOf) {
+    for (let i: usize = 1; i <= host.tables.arenas.instanceCount(); i++) {
+      for (const [_node, local] of host.tables.arenas.instanceOf(i as InstanceId).locals.entries()) {
+        const l = host.tables.arenas.localOf(local);
+        if (l.name === REPL_VALUE) return host.tables.typing.show(l.type);
+      }
+    }
+    return undefined;
+  }
   let found: InstanceId[] = [];
   for (const name of names) {
     for (let i: usize = 1; i <= host.tables.arenas.instanceCount(); i++) {
@@ -2095,8 +2105,9 @@ type Repl = { locked: boolean; timed: boolean; checking: boolean; file: string; 
 
 // Checks `above` at the top level, or checks or runs `before`, the line and `after` in `main`
 // after the kept bindings, adding to what `main` declares each error the check says it throws.
-// Gives "void" for a line that was to be printed and has no value.
-function replTried(repl: Ref<Repl>, state: Mut<ReplState>, above: string, before: string, line: string, after: string, awaits: boolean, run: boolean): "done" | "void" | "failed" {
+// Gives "void" for a line that was to be printed and has no value. With `typeOf`, a check prints
+// the type of the binding named REPL_VALUE.
+function replTried(repl: Ref<Repl>, state: Mut<ReplState>, above: string, before: string, line: string, after: string, awaits: boolean, run: boolean, typeOf = false): "done" | "void" | "failed" {
   for (let attempt = 0; attempt < 8; attempt++) {
     const made = program(state, above, before + line + after, true, awaits);
     try {
@@ -2105,7 +2116,10 @@ function replTried(repl: Ref<Repl>, state: Mut<ReplState>, above: string, before
         let looked: string[] = [];
         built(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, repl.binary, false, "unwind", [], hostTarget(), false, false, looked);
         Bun.spawnSync([repl.binary], { stdin: "ignore", stdout: "inherit", stderr: "inherit" });
-      } else replComputed(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, []);
+      } else {
+        const typed = replComputed(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, [], typeOf);
+        if (typed !== undefined) console.log(typed);
+      }
       return "done";
     } catch (e) {
       if (!(e instanceof CompileError)) {
@@ -2171,6 +2185,57 @@ function replEntry(repl: Ref<Repl>, state: Mut<ReplState>, entry: Ref<Entry>): b
   return replTried(repl, state, "", "", entry.text, ";", entry.awaits, true) === "done";
 }
 
+// Answers one of the repl's own commands.
+function replCommand(repl: Ref<Repl>, state: Mut<ReplState>, name: string, argument: string): void {
+  if (name === "help") {
+    for (const c of COMMANDS) console.log(`${c.usage.padEnd(14)}${c.does}`);
+    return;
+  }
+  if (name === "state") {
+    for (const t of state.top) console.log(t);
+    for (const b of state.bindings) console.log(b);
+    return;
+  }
+  if (name === "reset") {
+    state.top = [];
+    state.bindings = [];
+    state.awaits = false;
+    state.throws = [];
+    return;
+  }
+  if (name !== "type" && name !== "load" && name !== "save") {
+    console.error(`'.${name}' is not a repl command; .help lists them`);
+    return;
+  }
+  if (argument === "") {
+    console.error(`.${name} needs ${name === "type" ? "an expression" : "a file"}`);
+    return;
+  }
+  if (name === "save") {
+    try {
+      writeFileSync(argument, program(state, "", "", true, state.awaits).source);
+    } catch (e) {
+      console.error((e as { message: string }).message);
+    }
+    return;
+  }
+  let text = argument;
+  try {
+    if (name === "load") text = readFileSync(argument, "utf8");
+    const list = entries(text);
+    if (name === "load") {
+      for (const entry of list) if (!isMain(entry) && !replEntry(repl, state, entry)) return;
+    } else if (list.length !== 1 || list[0]!.kind !== "expression") console.error(".type takes one expression");
+    else {
+      // A `let`, so the type widens as a binding's would.
+      const shownType = replTried(repl, state, "", `let ${REPL_VALUE} = `, list[0]!.text, ";", list[0]!.awaits, false, true);
+      if (shownType === "void") console.log("void");
+    }
+  } catch (e) {
+    console.error(e instanceof CompileError ? painted(e, name === "load" ? argument : "repl", text) : (e as { message: string }).message);
+  }
+}
+
 // `fishc repl`: reads lines until input ends or `.exit`, keeping declarations and bindings.
 /** @throws {IoError} */
 function runRepl(locked: boolean, timed: boolean, checking: boolean): never {
@@ -2197,6 +2262,11 @@ function runRepl(locked: boolean, timed: boolean, checking: boolean): never {
         text += "\n" + more;
       }
       if (text.trim() === ".exit") break;
+      const asked = command(text);
+      if (asked !== undefined) {
+        replCommand(repl, state, asked.name, asked.argument);
+        continue;
+      }
       try {
         for (const entry of entries(text)) if (!replEntry(repl, state, entry)) break;
       } catch (e) {
