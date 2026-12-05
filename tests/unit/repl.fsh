@@ -1,7 +1,7 @@
 // `fishc repl`: how a line is sorted and assembled, in process through the compiler's repl module,
 // and whole sessions through the fishc binary with the lines on its standard input.
 import { readdirSync } from "node:fs";
-import { complete, entries, program, thrownBy, type ReplState } from "../../src/repl.fsh";
+import { command, complete, entries, isMain, program, thrownBy, type ReplState } from "../../src/repl.fsh";
 import { fishc, removed, same, scratch } from "./support.fsh";
 
 // What a session printed, with each prompt taken out so the answers stand alone.
@@ -49,6 +49,25 @@ test("the repl's program for a line holds the kept declarations, then main with 
   const top = program(kept, "const b = 2;", "", false, true);
   same(top.source, "function f(): i64 { return 1; }\nconst b = 2;\nasync function main(): Promise<void> throws IoError {\n\n}\n", "a line at the top level");
   same(top.source.slice(top.at as i64, (top.at as i64) + 7), "const b", "where the top-level line starts");
+});
+
+test("the repl tells its own commands from Fish, and a file's main from its other declarations", () => {
+  const shown = (text: string): string => {
+    const c = command(text);
+    return c === undefined ? "fish" : `${c.name}|${c.argument}`;
+  };
+  same(shown(".type  [1, 2].map((x) => x) "), "type|[1, 2].map((x) => x)", "a command and its argument");
+  same(shown(".state"), "state|", "a command alone");
+  same(shown(".type(1)"), "type|(1)", "an argument with no space");
+  same(shown(".5 + 1"), "fish", "a number");
+  same(shown("a.b"), "fish", "a member read");
+  let mains: string[] = [];
+  try {
+    for (const e of entries("function main(): void {}\nasync function main() {}\nfunction mainly() {}\nconst main = 1;")) mains.push(String(isMain(e)));
+  } catch (e) {
+    assert(false, `the file doesn't parse: ${e.message}`);
+  }
+  same(mains.join(","), "true,true,false,false", "which statements are main");
 });
 
 test("the repl reads the errors main must declare from the check's message", () => {
