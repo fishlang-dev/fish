@@ -40,7 +40,6 @@ const REFUSED: [string, string][] = [
   ["tests/programs/string_raw.fsh > string_raw_invalid_escape_import", "an invalid escape outside String.raw"],
   ["tests/programs/jsx.fsh > jsx_closing_tag", "a closing tag for another element"],
   ["tests/programs/jsx.fsh > jsx_void_with_content", "an element with no content written open"],
-  ["tests/programs/jsx.fsh > jsx_spread_on_element", "a spread into an HTML element's attributes"],
   ["tests/programs/jsx.fsh > jsx_never_closed", "an element never closed"],
   ["tests/programs/jsx.fsh > jsx_attribute_string_unterminated", "an attribute string never closed"],
   ["tests/programs/nesting.fsh > nesting_too_deep", "nesting past what the compiler's stack takes"],
