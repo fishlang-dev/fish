@@ -128,7 +128,7 @@ export function quoted(name: string): string {
 
 // Bytes as the inside of an LLVM `c"..."` string: printable ASCII as itself, the rest escaped.
 // Gathered and joined once, since a literal can be the hundreds of KB of the runtime's source.
-function escaped(bytes: Ref<u8[]>): string {
+export function escaped(bytes: Ref<u8[]>): string {
   let parts: string[] = [];
   for (const b of bytes) {
     const plain = b >= 0x20 && b < 0x7f && b !== 0x22 && b !== 0x5c;
@@ -434,7 +434,8 @@ const rustGiven = (typing: Ref<Typing>, arenas: Ref<Arenas>, i: Ref<Instance>): 
 // `sources` holds the program's files other than the entry, for panic locations.
 // `harness`: the entry file is `fishc test`'s generated harness, whose functions keep no frame.
 // `leaks`: a `--leaks` build, whose frames name each allocation's site, so it keeps them in release.
-// `debug`: a `-g` build, whose own functions carry the marks `withDebugInfo` turns into line tables.
+// `debug`: a `-g` build, whose own functions carry the marks `withDebugInfo` turns into line tables,
+// or with `coverage`, the marks `withCoverage` turns into counters, outside codegen.
 // A group of instances compiled as one: `template`'s code, the parameters it takes as a closure's
 // address and code, and the closure body each of this instance's calls of them runs.
 type Share = { template: InstanceId; at: Set<usize>; code: Map<usize, InstanceId | undefined> };
@@ -458,7 +459,7 @@ export const pointerSymbol = (symbol: string): string => `${symbol.slice(0, -1)}
 // `prior` is what the last build's codegen made, and `rechecked` the instances checked again since,
 // which `fishc watch` gives so a function nothing changed takes its last define; `keep` asks for
 // what this build made, for the next.
-export type Options = { src: string; file: string; release: boolean; panic: "unwind" | "abort"; library?: boolean; fuzz?: boolean; sources?: Source[]; harness?: boolean; leaks?: boolean; profile?: boolean | "heap"; debug?: boolean; failed?: string[]; prior?: Emitted; rechecked?: Set<InstanceId>; keep?: boolean };
+export type Options = { src: string; file: string; release: boolean; panic: "unwind" | "abort"; library?: boolean; fuzz?: boolean; sources?: Source[]; harness?: boolean; leaks?: boolean; profile?: boolean | "heap"; debug?: boolean; coverage?: boolean; failed?: string[]; prior?: Emitted; rechecked?: Set<InstanceId>; keep?: boolean };
 
 // The owner a generated symbol is made for, when that is a type.
 const typeOwner = (t: Type): string => `type ${idOf(t)}`;
@@ -1016,7 +1017,7 @@ class Codegen implements PrintHost, ComptimeHost {
       this.site = undefined;
       this.debuggingOn = this.debug && this.bodyAt(instance).start < STD_BASE && !BUILT_IN.test(from);
       this.marked = undefined;
-      if (this.debuggingOn) this.allocas.push(`  ;fsh.fn ${this.bodyAt(instance).start}`);
+      if (this.debuggingOn) this.allocas.push(`  ;fsh.fn ${this.bodyAt(instance).start} ${this.bodyAt(instance).end}`);
       const generator = this.inst(instance).generator;
       const machine: GeneratorType | FutureType | undefined = generator !== undefined ? generator : this.inst(instance).future;
       this.resuming = (machine !== undefined ? { type: machine, frame: this.llvm(machine), resumes: [], start: this.label(), done: this.label() } : undefined);
@@ -2399,9 +2400,16 @@ class Codegen implements PrintHost, ComptimeHost {
   }
 
 
+  // A branch on `e`, a condition the program wrote. Marked in a `-g` build, so coverage counts
+  // which way it went.
+  branchOn(this: Mut<this>, e: Ref<Expr>, cond: string, yes: string, no: string): void {
+    if (this.debuggingOn) this.body.push(`  ;fsh.br ${e.start} ${e.end}`);
+    this.emit(`br i1 ${cond}, label %${yes}, label %${no}`);
+  }
+
   emit(this: Mut<this>, line: string) {
     if (this.debuggingOn && this.site !== undefined && (this.marked === undefined || this.site.start !== this.marked.start || this.site.end !== this.marked.end)) {
-      this.body.push(`  ;fsh.at ${this.site.start}`);
+      this.body.push(`  ;fsh.at ${this.site.start} ${this.site.end}`);
       this.marked = { start: this.site.start, end: this.site.end };
     }
     const called = this.framingOn && this.site !== undefined ? calleeOf(line) : undefined;
@@ -5428,7 +5436,7 @@ class Codegen implements PrintHost, ComptimeHost {
         const then = this.label();
         const otherwise = s.else !== undefined ? this.label() : undefined;
         const end = this.label();
-        this.emit(`br i1 ${cond}, label %${then}, label %${otherwise ?? end}`);
+        this.branchOn(s.cond, cond, then, otherwise ?? end);
         this.startBlock(then);
         this.scoped(s.then);
         this.emit(`br label %${end}`);
@@ -5449,7 +5457,7 @@ class Codegen implements PrintHost, ComptimeHost {
         this.startBlock(test);
         const cond = this.value(s.cond);
         this.settle();
-        this.emit(`br i1 ${cond}, label %${loop}, label %${end}`);
+        this.branchOn(s.cond, cond, loop, end);
         this.startBlock(loop);
         this.exits.set(stmtKey(s), { exit: end, next: test, depth: this.scopes.length });
         this.scoped(s.body);
@@ -5468,7 +5476,8 @@ class Codegen implements PrintHost, ComptimeHost {
         this.startBlock(test);
         const cond = s.test !== undefined ? this.value(s.test) : undefined;
         this.settle();
-        this.emit((cond !== undefined && cond !== "") ? `br i1 ${cond}, label %${loop}, label %${end}` : `br label %${loop}`);
+        if (s.test !== undefined && cond !== undefined && cond !== "") this.branchOn(s.test, cond, loop, end);
+        else this.emit(`br label %${loop}`);
         this.startBlock(loop);
         this.exits.set(stmtKey(s), { exit: end, next, depth: this.scopes.length });
         this.scoped(s.body);
@@ -5597,7 +5606,7 @@ class Codegen implements PrintHost, ComptimeHost {
         this.startBlock(test);
         const cond = this.value(s.cond);
         this.settle();
-        this.emit(`br i1 ${cond}, label %${loop}, label %${end}`);
+        this.branchOn(s.cond, cond, loop, end);
         this.startBlock(end);
         return;
       }
@@ -15964,7 +15973,7 @@ class Codegen implements PrintHost, ComptimeHost {
           return v;
         };
         const [then, otherwise, end] = [this.label(), this.label(), this.label()];
-        this.emit(`br i1 ${cond}, label %${then}, label %${otherwise}`);
+        this.branchOn(e.cond, cond, then, otherwise);
         this.startBlock(then);
         const a = side(this, e.then);
         const thenEnd = this.block;
@@ -15987,7 +15996,7 @@ class Codegen implements PrintHost, ComptimeHost {
         if (this.tables.presenceTests.has(e)) return this.presence(e);
         if (e.op === "&&" || e.op === "||") {
           const operand6 = this.value(e.left);
-          return this.logical(e.op, operand6, (cg) => cg.value(e.right));
+          return this.logical(e.op, operand6, (cg) => cg.value(e.right), { start: e.left.start, end: e.left.end });
         }
         if (e.op === "??") {
           const lowered = this.tables.typing.lower(this.valueType(e.left));
@@ -16554,10 +16563,12 @@ class Codegen implements PrintHost, ComptimeHost {
   }
 
 
-  logical(this: Mut<this>, op: "&&" | "||", a: string, right: (cg: Mut<Codegen>) => string): string {
+  // `left`, when given, is the condition the program wrote, marked as `branchOn` marks one.
+  logical(this: Mut<this>, op: "&&" | "||", a: string, right: (cg: Mut<Codegen>) => string, left?: Span): string {
     const from = this.block;
     const rhs = this.label();
     const end = this.label();
+    if (left !== undefined && this.debuggingOn) this.body.push(`  ;fsh.br ${left!.start} ${left!.end}`);
     this.emit(op === "&&" ? `br i1 ${a}, label %${rhs}, label %${end}` : `br i1 ${a}, label %${end}, label %${rhs}`);
     this.startBlock(rhs);
     const mark = this.pending.length;

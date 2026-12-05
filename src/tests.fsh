@@ -1,7 +1,8 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import type { Subprocess } from "bun";
-import { relative } from "node:path";
+import { dirname, join, relative } from "node:path";
+import type { Reporter } from "./coverage.fsh";
 import type { Compilation } from "./compilation.fsh";
 import { CompileError } from "./diag.fsh";
 import { examplesIn, exampleTest, type Example } from "./docs.fsh";
@@ -518,8 +519,12 @@ export const LIMIT: usize = 10_000;
 // deterministic simulation mode is enabled with its starting seed and seed count.
 // `propSeed`, given with `--seed` and no `--sim`, is the seed every property draws its inputs from.
 // `docs` runs the examples in doc comments as tests too. With `interpret`, tests are tried in the
-// comptime interpreter before their native build.
-export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean };
+// comptime interpreter before their native build. With `coverage`, each test's run leaves its
+// counts beside the build, where `profilesOf` says, and the run reports them that way.
+export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean; coverage?: Reporter };
+
+// Where the tests of a coverage build at `binary` leave their counts, one file per process.
+export const profilesOf = (binary: string): string => join(dirname(binary), "profiles");
 
 export type Outcome = { passed: boolean; output: string };
 
@@ -549,13 +554,15 @@ type Event = { kind: "exit"; at: usize; code: i64 } | { kind: "timeout"; at: usi
 
 // Starts `test` in a process group of its own, noted in `running`, its output read as it runs.
 /** @throws {IoError} */
-function started(running: Mut<Set<i32>>, binary: string, test: Ref<Test>, cwd: string, at: usize, timeout: usize, seed: u64 | undefined, propSeed: u64 | undefined): Running {
+function started(running: Mut<Set<i32>>, binary: string, test: Ref<Test>, cwd: string, at: usize, timeout: usize, seed: u64 | undefined, propSeed: u64 | undefined, counted: boolean): Running {
   const child = (() => {
-    if (seed === undefined && propSeed === undefined) return Bun.spawn([binary, String(test.index)], { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
+    if (seed === undefined && propSeed === undefined && !counted) return Bun.spawn([binary, String(test.index)], { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
     let env: { [name: string]: string } = {};
     for (const [k, v] of Object.entries(process.env)) env[k] = v;
     if (seed !== undefined) env["FISH_SIM_SEED"] = String(seed!);
     if (propSeed !== undefined) env["FISH_PROP_SEED"] = String(propSeed!);
+    // Clang's profile runtime writes the counts where this says, `%p` its process id.
+    if (counted) env["LLVM_PROFILE_FILE"] = join(profilesOf(binary), "%p.profraw");
     return Bun.spawn([binary, String(test.index)], { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
   })();
   const group = child.pid as i32;
@@ -672,7 +679,7 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
       if (done[at] !== undefined) continue;
       try {
         // Started before the push, so `flight` is lent to it only once nothing can throw.
-        const r = started(running, binary, tests[c.testAt]!, cwd, at, options.timeout, c.seed, options.propSeed);
+        const r = started(running, binary, tests[c.testAt]!, cwd, at, options.timeout, c.seed, options.propSeed, options.coverage !== undefined);
         flight.push(r);
       } catch (e) {
         done[at] = { passed: false, output: `the test couldn't be run: ${e instanceof Error ? e.message : (e as IoError).message}\n` };

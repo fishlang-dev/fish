@@ -471,19 +471,20 @@ export function withFlags(target: Target, flags: string[]): Target {
   return { ...target, compile: [...target.compile, ...flags] };
 }
 
-// The llvm-profdata of the clang that builds, else the one on PATH, else Xcode's on macOS.
-function profileTool(): string | undefined {
+// The LLVM tool `name`, such as llvm-profdata, of the clang that builds, else the one on PATH, else
+// Xcode's on macOS.
+export function llvmTool(name: string): string | undefined {
   try {
-    const beside = new TextDecoder().decode(Bun.spawnSync(["clang", "-print-prog-name=llvm-profdata"]).stdout).trim();
+    const beside = new TextDecoder().decode(Bun.spawnSync(["clang", `-print-prog-name=${name}`]).stdout).trim();
     if (beside.startsWith("/") && existsSync(beside)) return beside;
   } catch (_e) {
     // clang's own answer is only the first place looked.
   }
-  const onPath = Bun.which("llvm-profdata");
+  const onPath = Bun.which(name);
   if (onPath !== null) return onPath;
   if (process.platform !== "darwin") return undefined;
   try {
-    const found = Bun.spawnSync(["xcrun", "-f", "llvm-profdata"]);
+    const found = Bun.spawnSync(["xcrun", "-f", name]);
     const path = new TextDecoder().decode(found.stdout).trim();
     return found.exitCode === 0 && path !== "" ? path : undefined;
   } catch (_e) {
@@ -497,7 +498,7 @@ function profileTool(): string | undefined {
 /** @throws {Error | IoError} */
 export function pgoUse(profiles: Ref<string[]>): string[] {
   for (const p of profiles) if (!existsSync(p)) throw new Error(`fishc build: the profile '${p}' doesn't exist; build with '--pgo-instrument', run the program it writes, and pass the default.profraw the run leaves`);
-  const tool = profileTool();
+  const tool = llvmTool("llvm-profdata");
   if (tool === undefined) throw new Error("fishc build: '--pgo' merges profiles with llvm-profdata, which wasn't found beside clang or on PATH; install LLVM (apt install llvm on Debian and Ubuntu, or Xcode's command line tools on macOS) and put its bin directory on PATH");
   const dir = join(cacheDir(), "pgo");
   mkdirSync(dir, { recursive: true });
