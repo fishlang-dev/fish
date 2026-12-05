@@ -204,21 +204,40 @@ function project(files: Ref<[string, string][]>): string {
   return dir;
 }
 
+// The warning `fishc openapi` gives for SERVICE's route with a computed path.
+function serviceLeftOut(): string {
+  const call = `app.get(path, async (_req) => new Response("x"))`;
+  return `main.fsh:7:3: warning[W0003]: this route is left out of the document: its path isn't written as a string\n 7 |   ${call};\n   |   ${"^".repeat(call.length)}\n`;
+}
+
 test("fishc openapi prints a program's document, names a route it leaves out, and -o writes the same text", () => {
   const dir = project([["main.fsh", SERVICE]]);
-  const call = `app.get(path, async (_req) => new Response("x"))`;
-  const left = `main.fsh:7:3: warning[W0003]: this route is left out of the document: its path isn't written as a string\n 7 |   ${call};\n   |   ${"^".repeat(call.length)}\n`;
+  const left = serviceLeftOut();
+  ran(fishc(dir, ["openapi", "main.fsh"]), 0, `${SERVICE_DOCUMENT}\n`, left, "the compact document on stdout");
   const document = `${indented(SERVICE_DOCUMENT)}\n`;
-  ran(fishc(dir, ["openapi", "main.fsh"]), 0, document, left, "the document on stdout");
-  ran(fishc(dir, ["openapi", "main.fsh", "-o", "api.json"]), 0, "", left, "the document written to a file");
+  ran(fishc(dir, ["openapi", "main.fsh", "--pretty"]), 0, document, left, "--pretty");
+  ran(fishc(dir, ["openapi", "main.fsh", "--pretty", "-o", "api.json"]), 0, "", left, "the document written to a file");
   same(read(join(dir, "api.json")), document, "the file -o wrote");
   removed(dir);
+}, { timeout: 120_000 });
+
+test("fishc openapi --strict exits 1 when a route is left out, after writing the document", () => {
+  const dir = project([["main.fsh", SERVICE]]);
+  ran(fishc(dir, ["openapi", "main.fsh", "--strict", "-o", "api.json"]), 1, "", `${serviceLeftOut()}fishc openapi: --strict: 1 route is left out of the document\n`, "--strict with a route left out");
+  same(read(join(dir, "api.json")), `${SERVICE_DOCUMENT}\n`, "the file --strict still wrote");
+  removed(dir);
+  const typed = project([["main.fsh", SERVICE.replace(`  const path = "/computed";\n  app.get(path, async (_req) => new Response("x"));\n`, "")]]);
+  const kept = fishc(typed, ["openapi", "main.fsh", "--strict"]);
+  assert(kept.code === 0 && kept.err === "", `--strict with every route described:\ncode ${kept.code}\nstderr:\n${kept.err}`);
+  removed(typed);
 }, { timeout: 120_000 });
 
 test("fishc openapi takes its title and version from the package's manifest", () => {
   const dir = project([["fish.toml", `[package]\nname = "shop"\nversion = "1.2.0"\nentry = "main.fsh"\n`], ["main.fsh", SERVICE]]);
   const got = fishc(dir, ["openapi", "main.fsh"]);
-  same(got.out, `${indented(SERVICE_DOCUMENT.replace(`"title":"main.fsh","version":"0.0.0"`, `"title":"shop","version":"1.2.0"`))}\n`, "the document of a package's entry");
+  same(got.out, `${SERVICE_DOCUMENT.replace(`"title":"main.fsh","version":"0.0.0"`, `"title":"shop","version":"1.2.0"`)}\n`, "the document of a package's entry");
+  const named = fishc(dir, ["openapi", "main.fsh", "--title", "Shop API", "--version", "2.0.0"]);
+  same(named.out, `${SERVICE_DOCUMENT.replace(`"title":"main.fsh","version":"0.0.0"`, `"title":"Shop API","version":"2.0.0"`)}\n`, "--title and --version over the manifest's");
   removed(dir);
 }, { timeout: 120_000 });
 
@@ -228,8 +247,8 @@ test("fishc openapi prints a compile error as fishc check does, and its usage fo
   const checked = fishc(dir, ["check", "main.fsh"]);
   assert(bad.code === 1 && bad.out === "" && bad.err.includes("error[E0"), `a program that doesn't check:\ncode ${bad.code}\nstdout:\n${bad.out}\nstderr:\n${bad.err}`);
   same(bad.err, checked.err, "the error as fishc check prints it");
-  ran(fishc(dir, ["openapi"]), 2, "", "usage: fishc openapi <file.fsh> [-o <out>]\n", "no file");
-  ran(fishc(dir, ["openapi", "main.fsh", "--release"]), 2, "", "usage: fishc openapi <file.fsh> [-o <out>]\n", "a flag it doesn't take");
+  ran(fishc(dir, ["openapi"]), 2, "", "usage: fishc openapi <file.fsh> [--pretty] [--title <title>] [--version <version>] [--strict] [-o <out>]\n", "no file");
+  ran(fishc(dir, ["openapi", "main.fsh", "--release"]), 2, "", "usage: fishc openapi <file.fsh> [--pretty] [--title <title>] [--version <version>] [--strict] [-o <out>]\n", "a flag it doesn't take");
   removed(dir);
 }, { timeout: 120_000 });
 
