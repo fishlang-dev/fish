@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vscode = require('vscode');
 const { LanguageClient } = require('vscode-languageclient/node');
+const { debugging } = require('./debug.js');
 
 let client;
 
@@ -66,7 +67,7 @@ function lensCommands() {
 }
 
 function activate(context) {
-  context.subscriptions.push(vscode.tasks.registerTaskProvider('fishc', tasks), ...lensCommands());
+  context.subscriptions.push(vscode.tasks.registerTaskProvider('fishc', tasks), ...lensCommands(), ...debugging(fishc, packageDir));
   client = new LanguageClient(
     'fsh',
     'Fish Lang',

@@ -974,7 +974,7 @@ export type BuiltTests = { tests: Test[]; ran: Map<usize, Outcome> };
 // `wanted`, or all of them, first run in the comptime interpreter, and the program is linked only
 // when one of them does what comptime code can't.
 /** @throws {CompileError | Error | IoError | JsonError} */
-export function buildTests(session: BuildSession, dir: string, files: Ref<string[]>, out: string, release = false, interpret = false, wanted: string | undefined = undefined, docs = false): BuiltTests {
+export function buildTests(session: BuildSession, dir: string, files: Ref<string[]>, out: string, release = false, interpret = false, wanted: string | undefined = undefined, docs = false, debug = false): BuiltTests {
   // The harness is read as the manifest's path, which every package has and no `.fsh` file is, so
   // the files' names are written from the package's directory.
   const entry = join(dir, MANIFEST);
@@ -1011,13 +1011,13 @@ export function buildTests(session: BuildSession, dir: string, files: Ref<string
     if (tests.every((t) => ran.has(t.index) || (wanted !== undefined && !t.name.includes(wanted)))) return { tests, ran };
   }
   const sources = [...loaded.sources];
-  const made = generated(checked, loaded, { src, file: entry, release, panic: "unwind", sources, harness: true });
+  const made = generated(checked, loaded, { src, file: entry, release, panic: "unwind", sources, harness: true, debug });
   const shim = rustShim(made.loaded.rust, made.checked);
   const host = hostTarget();
-  const halves = parts(made.ir, partSymbols(made.ir, made.checked, release), release, host);
+  const halves = parts(made.ir, partSymbols(made.ir, made.checked, release, debug), release, host, debug);
   let building = together(made.checked.tables.session, caches);
   let none = new Map<string, string[]>();
-  linked(building, nativesOf(made.ir, release, host, false), halves, out, release, [], shim, host, false, false, none);
+  linked(building, nativesOf(made.ir, release, host, false), halves, out, release, [], shim, host, false, debug, none);
   return { tests, ran };
 }
 
@@ -1118,6 +1118,38 @@ async function testFiles(session: BuildSession, dir: string, out: string, files:
   } catch (e) {
     if (!(e instanceof CompileError)) throw e;
     // The harness's own text is generated, and an error in it would be the compiler's.
+    console.error(painted(e, relative(process.cwd(), join(dir, MANIFEST)), ""));
+    return 1;
+  }
+}
+
+// `fishc test -g -o <out>`: the tests `arg` picks built at `out` with debug info and not run, each
+// printed as its index and name, the index being the argument the harness runs that test by, which
+// is how a debugger launches one.
+/** @throws {Error | IoError | JsonError} */
+function debugTests(session: BuildSession, dir: string, arg: string | undefined, out: string, release: boolean): i64 {
+  let problems: string[] = [];
+  const all = fishFiles(dir, problems);
+  for (const message of problems) console.error(message.replace(/^fishc fmt/, "fishc test"));
+  const picked = testFilesFor(all, arg);
+  if (typeof picked === "string") {
+    console.error(picked);
+    return 1;
+  }
+  const wanted = picked.filter;
+  try {
+    const built = buildTests(session, dir, picked.files, resolve(out), release, false, wanted, false, true);
+    let shown = 0;
+    for (const t of built.tests) {
+      if (wanted !== undefined && !t.name.includes(wanted)) continue;
+      console.log(`${t.index} ${t.name}`);
+      shown++;
+    }
+    if (shown > 0) return 0;
+    console.error(built.tests.length === 0 ? "fishc test: no tests found" : `fishc test: no test's name contains '${wanted ?? ""}'`);
+    return 1;
+  } catch (e) {
+    if (!(e instanceof CompileError)) throw e;
     console.error(painted(e, relative(process.cwd(), join(dir, MANIFEST)), ""));
     return 1;
   }
@@ -3250,7 +3282,10 @@ async function main(): Promise<void> {
   if (command === "test") {
     // Tests are built to unwind, so `--panic=abort` is refused rather than ignored.
     const usage = usageOf("test");
-    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret") || values.panic !== "unwind" || (values.watch === true && values.interpret === true)) fail(usage);
+    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "debug" && k !== "out") || values.panic !== "unwind" || (values.watch === true && values.interpret === true)) fail(usage);
+    // A debug build is made for a debugger to run, so it takes only where it goes and the release flag.
+    const debugging = values.debug === true || values.out !== undefined;
+    if (debugging && (values.debug !== true || values.out === undefined || flags.some((k) => k !== "panic" && k !== "release" && k !== "debug" && k !== "out" && k !== "flag"))) fail(usage);
     let options = runDefaults();
     if (values["no-doc"] === true) options.docs = false;
     if (values.timeout !== undefined) options.timeout = wholeNumber(values.timeout) ?? fail(`fishc test: --timeout takes a whole number of milliseconds above 0, not '${values.timeout}'`);
@@ -3269,6 +3304,7 @@ async function main(): Promise<void> {
       options.propSeed = parseSimSeed(values.seed) ?? fail(`fishc test: --seed takes an unsigned 64-bit integer, not '${values.seed}'`);
     }
     const found = findManifest(process.cwd()) ?? fail(`fishc test: no ${MANIFEST} here or in any directory above; tests run inside a package`);
+    if (debugging) process.exit(debugTests(sessionFor(), dirname(found!), file, values.out!, values.release === true));
     if (values.watch === true) {
       const watched = await watchTests(sessionFor, dirname(found!), file, values.release === true, options);
       process.exit(watched);

@@ -317,8 +317,9 @@ export function formatting(text: string): string {
   return JSON.stringify([{ range: { start: { line: 0, character: 0 }, end: position(lines, "", text, text.length) }, newText: formatted }]);
 }
 
-// A "Run" lens above `main` and a "Run test" lens above each test, whose commands the editor runs
-// as `fishc run` and `fishc test <name>`; a document that doesn't parse has none.
+// "Run" and "Debug" lenses above `main` and "Run test" and "Debug test" above each test, whose
+// commands the editor runs as `fishc run` and `fishc test <name>`, or builds with `-g` and starts
+// a debugger on; a document that doesn't parse has none.
 export function lenses(path: string, text: string): string {
   let out: { range: Range; command: { title: string; command: string; arguments: string[] } }[] = [];
   let lines = new Lines();
@@ -334,6 +335,8 @@ export function lenses(path: string, text: string): string {
     if (declared.kind === "function" && declared.name === "main" && declared.body !== undefined) {
       const range = { start: position(lines, path, text, s.start), end: position(lines, path, text, s.start) };
       out.push({ range, command: { title: "Run", command: "fsh.run", arguments: [path] } });
+      const again = { start: position(lines, path, text, s.start), end: position(lines, path, text, s.start) };
+      out.push({ range: again, command: { title: "Debug", command: "fsh.debug", arguments: [path] } });
       continue;
     }
     try {
@@ -341,6 +344,8 @@ export function lenses(path: string, text: string): string {
       if (test !== undefined) {
         const range = { start: position(lines, path, text, s.start), end: position(lines, path, text, s.start) };
         out.push({ range, command: { title: "Run test", command: "fsh.runTest", arguments: [path, test!.name] } });
+        const again = { start: position(lines, path, text, s.start), end: position(lines, path, text, s.start) };
+        out.push({ range: again, command: { title: "Debug test", command: "fsh.debugTest", arguments: [path, test!.name] } });
       }
     } catch (e) {
       continue;
