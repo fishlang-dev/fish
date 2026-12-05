@@ -2531,6 +2531,10 @@ class Router {
 
   // Serves the files under root at the paths below prefix, for GET and HEAD. A path that isn't
   // a readable regular file inside root, after symlinks are resolved, is answered 404.
+  // Serves at path the OpenAPI document of the program's routes, as fishc openapi writes it,
+  // made while the program is compiled, so it describes the handlers this binary holds.
+  openapi(this: Mut<this>, path: string) { this.add("GET", path, async (_req: Request) => __routerOpenapi()); }
+
   static(this: Mut<this>, prefix: string, root: string) {
     let split = (prefix.startsWith("/") ? prefix : "/" + prefix).split("/");
     if (split.length > 1 && split[split.length - 1] === "") split.pop();
@@ -2817,6 +2821,8 @@ class StateRouter<S> {
 
   static(this: Mut<this>, prefix: string, root: string) { this.router.static(prefix, root); }
 
+  openapi(this: Mut<this>, path: string) { this.router.openapi(path); }
+
   async handle(req: Request): Promise<Response> {
     const res = await this.router.handle(req);
     return res;
@@ -2860,6 +2866,17 @@ function __routerJson<T>(data: Ref<T>): Response {
 
 function __routerInto(value: IntoResponse): Response {
   return value.intoResponse();
+}
+
+function __routerOpenapi(): Response {
+  let res = new Response(__openapiDocument());
+  res.headers.set("content-type", "application/json");
+  return res;
+}
+
+// The program's OpenAPI document; codegen writes the text in place of each call.
+function __openapiDocument(): string {
+  return "{}";
 }
 
 function __routerGiven(res: Response): Response {
