@@ -2,38 +2,38 @@ import type { Expr, Pattern, Stmt } from "./parser.fsh";
 import { forEachChild, NodeSet, walk, walkWhile, type AnyNode } from "./nodes.fsh";
 
 // Whether control never reaches the end of these statements. A loop whose condition is
-// always true never finishes unless a `break` leaves it.
-export function alwaysReturns(stmts: Ref<Stmt[]>, broken: Ref<NodeSet<Stmt>>, continued: Ref<NodeSet<Stmt>>): boolean {
-  return stmts.some((s) => alwaysReturnsStmt(s, broken, continued));
+// always true never finishes unless a `break` leaves it, and an exhaustive switch always runs a case.
+export function alwaysReturns(stmts: Ref<Stmt[]>, broken: Ref<NodeSet<Stmt>>, continued: Ref<NodeSet<Stmt>>, exhaustive: Ref<NodeSet<Stmt>>): boolean {
+  return stmts.some((s) => alwaysReturnsStmt(s, broken, continued, exhaustive));
 }
 
-function alwaysReturnsStmt(s: Ref<Stmt>, broken: Ref<NodeSet<Stmt>>, continued: Ref<NodeSet<Stmt>>): boolean {
+function alwaysReturnsStmt(s: Ref<Stmt>, broken: Ref<NodeSet<Stmt>>, continued: Ref<NodeSet<Stmt>>, exhaustive: Ref<NodeSet<Stmt>>): boolean {
   switch (s.kind) {
     case "return":
     case "throw":
       return true;
     case "if":
-      return s.else !== undefined && alwaysReturns(s.then, broken, continued) && alwaysReturns(s.else, broken, continued);
+      return s.else !== undefined && alwaysReturns(s.then, broken, continued, exhaustive) && alwaysReturns(s.else, broken, continued, exhaustive);
     case "block":
-      return alwaysReturns(s.body, broken, continued);
+      return alwaysReturns(s.body, broken, continued, exhaustive);
     case "unsafe":
-      return alwaysReturns(s.body, broken, continued);
+      return alwaysReturns(s.body, broken, continued, exhaustive);
     // Either the block finishes or an error sends control to the catch, so both must leave.
     case "try":
-      return (alwaysReturns(s.block, broken, continued) && (s.handler === undefined || alwaysReturns(s.handler, broken, continued)))
-        || (s.finalizer !== undefined && alwaysReturns(s.finalizer, broken, continued));
+      return (alwaysReturns(s.block, broken, continued, exhaustive) && (s.handler === undefined || alwaysReturns(s.handler, broken, continued, exhaustive)))
+        || (s.finalizer !== undefined && alwaysReturns(s.finalizer, broken, continued, exhaustive));
     case "labeled":
-      return !broken.has(s) && alwaysReturnsStmt(s.body, broken, continued);
+      return !broken.has(s) && alwaysReturnsStmt(s.body, broken, continued, exhaustive);
     case "while":
       return isTrue(s.cond) && !broken.has(s);
     case "for":
       return (s.test === undefined || isTrue(s.test)) && !broken.has(s);
     case "doWhile":
       // A `continue` skips the rest of the body to test the condition.
-      return !broken.has(s) && (isTrue(s.cond) || (alwaysReturns(s.body, broken, continued) && !continued.has(s)));
+      return !broken.has(s) && (isTrue(s.cond) || (alwaysReturns(s.body, broken, continued, exhaustive) && !continued.has(s)));
     case "switch":
       // Every case falls through to the last body, so it decides, provided some case runs.
-      return s.cases.some((c) => c.test === undefined) && !broken.has(s) && alwaysReturns(s.cases[s.cases.length - 1]!.body, broken, continued);
+      return (s.cases.some((c) => c.test === undefined) || exhaustive.has(s)) && !broken.has(s) && alwaysReturns(s.cases[s.cases.length - 1]!.body, broken, continued, exhaustive);
     default:
       return false;
   }

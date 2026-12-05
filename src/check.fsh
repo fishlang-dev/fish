@@ -16,7 +16,7 @@ import { cloneDeclarator, cloneExpr, cloneInterface, cloneObjectProp, cloneParam
 type Arrow = Extract<Expr, { kind: "arrow" }>;
 import { alwaysReturns, assignedNames, assignsOwn, assignsOwnIn, closureAssigned, fieldRootsIn, patternNames } from "./flow.fsh";
 import { declareEnum, enumMemberNames, enumMemberOf, enumType, settleEnum, type EnumHost, type EnumInfo, type EnumInstance } from "./enums.fsh";
-import { bindingKey, covers, either, guard, isPath, presentKey, type Facts, type Guard, type GuardHost } from "./narrow.fsh";
+import { bindingKey, caseKey, covered, covers, either, guard, isPath, meet, presentKey, type Facts, type Guard, type GuardHost } from "./narrow.fsh";
 import { comparable, numberMembers, objectsMeet } from "./unions.fsh";
 import { CLASS_ASKER, comptimeName, infer, GenericClasses, GenericClassesState, Instancing, InstancingState, perInstanceBody, typeParamsOf, type GenericClassesHost, type InstancingHost } from "./generics.fsh";
 import { unsatisfied, type Members, type Refused } from "./interfaces.fsh";
@@ -1395,11 +1395,11 @@ export function recheckKept(checked: Checked, parts: CheckerParts, bodies: Repla
 }
 
 // What a checker holds besides its tables: what the next check of the same program starts from.
-export type CheckerParts = { library: boolean; takenInC: Set<string>; macros: boolean; module: boolean; program: Stmt[]; funcs: BodyId[]; macroBodies: Set<BodyId>; typedArrows: { body: BodyId; type: TypeNode; arrow: Span & { throws?: TypeNode }; name: string }[]; classes: Map<string, ClassId>; templates: Map<string, ClassNode & { name: string }>; decls: Declarations; enums: Map<string, EnumInfo>; byName: Map<string, BodyId>; main: BodyId | undefined; assuming: Set<string>; registryState: RegistryState; genericClassesState: GenericClassesState; resolverState: ResolverState; beingChecked: InstanceId | undefined; done: Set<InstanceId>; rustTypes: Map<string, string>; views: Map<InstanceId, Type>; demands: NodeMap<Stmt, Integer>; candidates: Map<LocalId, Stmt>; demanded: usize; instancingState: InstancingState; querying: Set<string>; placeholders: NodeMap<Expr, Type>; broken: NodeSet<Stmt>; continued: NodeSet<Stmt>; inProgress: Set<InstanceId>; nextLocal: usize; closures: InstanceId[]; closureBodies: TypeMap<ClosureType, InstanceId>; errors: CompileError[]; unending: boolean; claimErrors: CompileError[]; refused: Refused[]; tryCallees: [CompileError, BodyId[]][]; failed: Map<BodyId, CompileError>; declaredClasses: Set<ClassId> };
+export type CheckerParts = { library: boolean; takenInC: Set<string>; macros: boolean; module: boolean; program: Stmt[]; funcs: BodyId[]; macroBodies: Set<BodyId>; typedArrows: { body: BodyId; type: TypeNode; arrow: Span & { throws?: TypeNode }; name: string }[]; classes: Map<string, ClassId>; templates: Map<string, ClassNode & { name: string }>; decls: Declarations; enums: Map<string, EnumInfo>; byName: Map<string, BodyId>; main: BodyId | undefined; assuming: Set<string>; registryState: RegistryState; genericClassesState: GenericClassesState; resolverState: ResolverState; beingChecked: InstanceId | undefined; done: Set<InstanceId>; rustTypes: Map<string, string>; views: Map<InstanceId, Type>; demands: NodeMap<Stmt, Integer>; candidates: Map<LocalId, Stmt>; demanded: usize; instancingState: InstancingState; querying: Set<string>; placeholders: NodeMap<Expr, Type>; broken: NodeSet<Stmt>; continued: NodeSet<Stmt>; exhaustive: NodeSet<Stmt>; inProgress: Set<InstanceId>; nextLocal: usize; closures: InstanceId[]; closureBodies: TypeMap<ClosureType, InstanceId>; errors: CompileError[]; unending: boolean; claimErrors: CompileError[]; refused: Refused[]; tryCallees: [CompileError, BodyId[]][]; failed: Map<BodyId, CompileError>; declaredClasses: Set<ClassId> };
 
 // A finished checker taken apart into its tables, which codegen takes, and the rest.
 function checkerApart(c: Checker): { tables: Tables; parts: CheckerParts } {
-  return { tables: c.tables, parts: { library: c.library, takenInC: c.takenInC, macros: c.macros, module: c.module, program: c.program, funcs: c.funcs, macroBodies: c.macroBodies, typedArrows: c.typedArrows, classes: c.classes, templates: c.templates, decls: c.decls, enums: c.enums, byName: c.byName, main: c.main, assuming: c.assuming, registryState: c.registryState, genericClassesState: c.genericClassesState, resolverState: c.resolverState, beingChecked: c.beingChecked, done: c.done, rustTypes: c.rustTypes, views: c.views, demands: c.demands, candidates: c.candidates, demanded: c.demanded, instancingState: c.instancingState, querying: c.querying, placeholders: c.placeholders, broken: c.broken, continued: c.continued, inProgress: c.inProgress, nextLocal: c.nextLocal, closures: c.closures, closureBodies: c.closureBodies, errors: c.errors, unending: c.unending, claimErrors: c.claimErrors, refused: c.refused, tryCallees: c.tryCallees, failed: c.failed, declaredClasses: c.declaredClasses } };
+  return { tables: c.tables, parts: { library: c.library, takenInC: c.takenInC, macros: c.macros, module: c.module, program: c.program, funcs: c.funcs, macroBodies: c.macroBodies, typedArrows: c.typedArrows, classes: c.classes, templates: c.templates, decls: c.decls, enums: c.enums, byName: c.byName, main: c.main, assuming: c.assuming, registryState: c.registryState, genericClassesState: c.genericClassesState, resolverState: c.resolverState, beingChecked: c.beingChecked, done: c.done, rustTypes: c.rustTypes, views: c.views, demands: c.demands, candidates: c.candidates, demanded: c.demanded, instancingState: c.instancingState, querying: c.querying, placeholders: c.placeholders, broken: c.broken, continued: c.continued, exhaustive: c.exhaustive, inProgress: c.inProgress, nextLocal: c.nextLocal, closures: c.closures, closureBodies: c.closureBodies, errors: c.errors, unending: c.unending, claimErrors: c.claimErrors, refused: c.refused, tryCallees: c.tryCallees, failed: c.failed, declaredClasses: c.declaredClasses } };
 }
 
 class Checker implements RegistryHost, GenericClassesHost, InstancingHost, ResolverHost, EnumHost {
@@ -1453,6 +1453,8 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
   // The targets some `break` leaves, and the loops some `continue` repeats.
   broken: NodeSet<Stmt>;
   continued: NodeSet<Stmt>;
+  // The switches whose cases cover every value of what they test.
+  exhaustive: NodeSet<Stmt>;
   inProgress: Set<InstanceId>;
   nextLocal: usize;
   // Every closure's instance, and the instance each closure type calls.
@@ -1527,6 +1529,7 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     this.perInstanceSeen = false;
     this.broken = new NodeSet<Stmt>();
     this.continued = new NodeSet<Stmt>();
+    this.exhaustive = new NodeSet<Stmt>();
     this.inProgress = new Set<InstanceId>();
     this.nextLocal = 0;
     this.closures = [];
@@ -1560,6 +1563,7 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     c.placeholders = p.placeholders;
     c.broken = p.broken;
     c.continued = p.continued;
+    c.exhaustive = p.exhaustive;
     c.inProgress = p.inProgress;
     c.nextLocal = p.nextLocal;
     c.closures = p.closures;
@@ -4776,7 +4780,7 @@ class BodyChecker implements Context, GuardHost {
     this.enterTarget({ stmt: standIn(arm), kind: "arm" as const, wanted, gives });
     this.statement(arm);
     const done = this.leaveTarget();
-    if (wanted && !alwaysReturns(arm.body, this.cx.broken, this.cx.continued)) {
+    if (wanted && !alwaysReturns(arm.body, this.cx.broken, this.cx.continued, this.cx.exhaustive)) {
       throw new CompileError("E0601", "this arm can reach its end without giving a value; give one with 'return', as in an arrow's block", arm.end - 1, arm.end);
     }
     return done.gives!;
@@ -4986,7 +4990,7 @@ class BodyChecker implements Context, GuardHost {
     const params = this.state.params.slice();
     // An array method's callback may give back any of what it is handed.
     const origins: Origin[] = this.f().closure !== undefined && this.f().closure!.givesRefs === true ? everything : ref !== undefined ? this.cx.originsOf(signature, params, ref) : this.cx.tables.typing.holdsRef(type) ? this.cx.heldOrigins(signature) ?? everything : [];
-    if (gives !== "void" && this.state.generatorType === undefined && !alwaysReturns(this.f().body, this.cx.broken, this.cx.continued)) {
+    if (gives !== "void" && this.state.generatorType === undefined && !alwaysReturns(this.f().body, this.cx.broken, this.cx.continued, this.cx.exhaustive)) {
       const at = this.returnSpan();
       throw new CompileError("E0601", "not all code paths return a value", at.start, at.end);
     }
@@ -6939,9 +6943,15 @@ class BodyChecker implements Context, GuardHost {
         // A case narrows a union for its body, and so do the cases that fall through into it.
         // `falling` is what holds for a body the previous one falls into, or null when it leaves.
         let falling: Facts | null = null;
+        // What holds where every case before failed, which a `default` assumes, and the values
+        // the cases list, which cover the discriminant's type when the switch is exhaustive.
+        let rest: Facts | undefined = undefined;
+        let keys = new Set<string>();
         for (const c of s.cases) {
           const before = new Set(this.innerLocals());
           let test = c.test !== undefined ? this.exprs().value(c.test) : undefined;
+          const key = c.test !== undefined ? caseKey(this.cx.tables.typing, c.test, test) : undefined;
+          if (key !== undefined) keys.add(key);
           // A literal case takes the discriminant's type, or its union's one number type.
           // A brand's cases are its base's values, as `===` compares them.
           const numbers = union !== undefined ? numberMembers(this.cx.tables.typing, union) : [this.cx.tables.typing.unbranded(type)];
@@ -6956,8 +6966,10 @@ class BodyChecker implements Context, GuardHost {
           let tested: Facts = new Map<string, Type>();
           if (c.test !== undefined) {
             const compared: Expr = { id: nextId(this.cx.tables.ids), kind: "binary", op: "===", left: cloneExpr(s.discriminant), right: cloneExpr(c.test), start: c.start, end: c.end };
-            tested = this.proves(compared).yes;
-          }
+            const proven = this.proves(compared);
+            tested = proven.yes;
+            rest = rest === undefined ? proven.no : meet(this.cx.tables.typing, rest, proven.no);
+          } else if (rest !== undefined) tested = new Map<string, Type>([...rest]);
           const reaching: Facts = falling !== null ? either(this.cx.tables.typing, falling, tested) : tested;
           const mark = this.state.changed.length;
           this.assumeFacts(new Map<string, Type>([...reaching]));
@@ -6970,6 +6982,7 @@ class BodyChecker implements Context, GuardHost {
           for (const local of this.innerLocals()) if (!before.has(local)) this.state.caseOnly.add(local);
           falling = this.leaves(c.body) ? null : new Map<string, Type>([...this.current(reaching, mark)].filter(([l]) => !ends.has(l)));
         }
+        if (defaults.length === 0 && covered(this.cx.tables.typing, type, keys)) this.cx.exhaustive.add(standIn(s));
         this.leaveTarget();
         this.popScope();
         return undefined;
@@ -7260,7 +7273,7 @@ class BodyChecker implements Context, GuardHost {
 
   leaves(stmts: Ref<Stmt[]>): boolean {
     const last = stmts.at(-1);
-    if (alwaysReturns(stmts, this.cx.broken, this.cx.continued) || last?.kind === "break" || last?.kind === "continue") return true;
+    if (alwaysReturns(stmts, this.cx.broken, this.cx.continued, this.cx.exhaustive) || last?.kind === "break" || last?.kind === "continue") return true;
     // A list checked before ends with the scope an `await using` declaration opened, and what
     // awaits its disposer after it: it leaves when the scope's own statements do.
     if (stmts.length < 2 || last === undefined || !endsAwaited(last)) return false;

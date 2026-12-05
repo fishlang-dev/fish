@@ -237,3 +237,109 @@ function main() {
   }
   console.log(u);
 }
+// case: switch_exhaustive_return
+// A switch whose cases cover every member of a union always runs one, so it counts as returning.
+type Shape = { kind: "circle"; r: i64 } | { kind: "square"; s: i64 }
+function area(x: Shape): i64 {
+  switch (x.kind) {
+    case "circle":
+      return x.r * 3
+    case "square":
+      return x.s * x.s
+  }
+}
+function name(s: "a" | "b"): string {
+  switch (s) {
+    case "a":
+    case "b":
+      return "letter"
+  }
+}
+enum Color { Red, Green }
+function hex(c: Color): string {
+  switch (c) {
+    case Color.Red:
+      return "f00"
+    case Color.Green:
+      return "0f0"
+  }
+}
+function yes(b: boolean): i64 {
+  switch (b) {
+    case true:
+      return 1
+    case false:
+      return 0
+  }
+}
+function main() {
+  print(area({ kind: "circle", r: 2 }))
+  print(area({ kind: "square", s: 3 }))
+  print(name("b"))
+  print(hex(Color.Green))
+  print(yes(false))
+}
+// expect: 6
+// expect: 9
+// expect: letter
+// expect: 0f0
+// expect: 0
+// case: switch_exhaustive_missing_member
+function name(s: "a" | "b" | "c"): string {
+  switch (s) {
+    case "a":
+      return "A"
+    case "b":
+      return "B"
+  }
+}
+function main() {
+  print(name("a"))
+}
+// error: not all code paths return a value
+// case: switch_exhaustive_break
+function name(s: "a" | "b"): string {
+  switch (s) {
+    case "a":
+      return "A"
+    case "b":
+      break
+  }
+}
+function main() {
+  print(name("a"))
+}
+// error: not all code paths return a value
+// case: switch_default_never
+// A default after cases covering every member is reached by nothing, so the value there is never.
+function name(s: "a" | "b"): string {
+  switch (s) {
+    case "a":
+      return "A"
+    case "b":
+      return "B"
+    default:
+      const unseen: never = s
+      return unseen
+  }
+}
+function main() {
+  print(name("b"))
+}
+// expect: B
+// case: switch_default_never_missing
+function name(s: "a" | "b" | "c"): string {
+  switch (s) {
+    case "a":
+      return "A"
+    case "b":
+      return "B"
+    default:
+      const unseen: never = s
+      return unseen
+  }
+}
+function main() {
+  print(name("b"))
+}
+// error: type '"c"' is not assignable to type 'never'

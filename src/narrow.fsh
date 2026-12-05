@@ -216,11 +216,13 @@ function split<H extends GuardHost>(host: Mut<H>, subject: Ref<Expr>, test: Test
     if (verdicts.size > 1) for (const x of r.members) members.push(x);
     else members.push(m);
   }
-  // An instance's argument a check rules out leaves the branch unreachable, as `never`. A wider
-  // argument, such as `string` for `x === "hi"`, may still hold the literal, so it rules nothing out.
+  // A check that rules out every member leaves the branch unreachable, as `never`. A wider
+  // member, such as `string` for `x === "hi"`, may still hold the literal, so it rules nothing out,
+  // and neither does a check on a type parameter a generic definition has yet to fill in.
   let wider = false;
   if (test.kind === "literal") for (const m of members) if (holds(host.tables().typing, m, test.value)) wider = true;
-  const ruledOut = held !== read && p !== undefined && p.kind === "param" && p.within !== true && !wider;
+  const open = p !== undefined && p.kind === "param" && (held === read || p.within === true);
+  const ruledOut = !open && !wider;
   const yes = kept(host.tables().typing, members, test, "no", key, ref !== undefined ? ref.mutable : undefined, ruledOut);
   const no = kept(host.tables().typing, members, test, "yes", key, ref !== undefined ? ref.mutable : undefined, ruledOut);
   return positive ? { yes, no } : { yes: no, no: yes };
@@ -274,6 +276,51 @@ function verdict(typing: Mut<Typing>, test: Ref<Test>, m: Type): Verdict {
 
 function nothing(): Guard {
   return { yes: new Map(), no: new Map() };
+}
+
+// What holds where two checks both failed: a variable each narrowed keeps the members both left.
+export function meet(typing: Mut<Typing>, x: Ref<Facts>, y: Ref<Facts>): Facts {
+  let out: Facts = new Map([...x, ...y]);
+  for (const [key, t] of x) {
+    const other = y.get(key);
+    // Either fact alone holds; a reference's members are left as the first check gave them.
+    if (other === undefined || typing.recOf(t)?.kind === "ref" || typing.recOf(other)?.kind === "ref") {
+      if (other !== undefined) out.set(key, t);
+      continue;
+    }
+    const theirs = membersOf(typing, other);
+    const left = membersOf(typing, t).filter((m) => theirs.includes(m));
+    out.set(key, left.length === 0 ? "never" : typing.unionType(left));
+  }
+  return out;
+}
+
+function membersOf(typing: Ref<Typing>, t: Type): Type[] {
+  if (t === "never") return [];
+  const r = typing.recOf(t);
+  return r !== undefined && r.kind === "union" ? r.members.slice() : [t];
+}
+
+// How a switch case's value is told apart from the others, if it is a literal or `null`.
+export function caseKey(typing: Ref<Typing>, test: Ref<Expr>, type: Type | undefined): string | undefined {
+  if (test.kind === "null") return "null";
+  const value = literalValue(test);
+  if (value !== undefined) return valueKey(value);
+  const r = type !== undefined ? typing.recOf(type) : undefined;
+  return r !== undefined && r.kind === "literal" ? valueKey(r.value) : undefined;
+}
+
+const valueKey = (v: string | bigint | boolean): string => typeof v === "string" ? `s${v}` : typeof v === "bigint" ? `n${v}` : v ? "true" : "false";
+
+// Whether cases with these keys cover every value of `t`: each member a literal, `boolean` or `null`.
+export function covered(typing: Ref<Typing>, t: Type, keys: Ref<Set<string>>): boolean {
+  if (t === "never") return false;
+  return membersOf(typing, t).every((m) => {
+    if (m === "null") return keys.has("null");
+    if (m === "boolean") return keys.has("true") && keys.has("false");
+    const r = typing.recOf(m);
+    return r !== undefined && r.kind === "literal" && keys.has(valueKey(r.value));
+  });
 }
 
 function both(x: Ref<Facts>, y: Ref<Facts>): Facts {
