@@ -45,7 +45,7 @@ export const COMMANDS: Command[] = [
   { name: "demangle", summary: "rewrite the compiler's symbols in a tool's output as Fish names", usage: ["fishc demangle [<binary>] [--names <file.fshnames>]"] },
   { name: "heap", summary: "compare two heap profiles", usage: ["fishc heap diff <before.pb> <after.pb>"] },
   { name: "parse", summary: "print a file's syntax tree", usage: ["fishc parse <file.fsh>"] },
-  { name: "lsp", summary: "serve the language server over stdio", usage: ["fishc lsp"] },
+  { name: "lsp", summary: "serve the language server over stdio", usage: ["fishc lsp [--log <path>]"] },
   { name: "daemon", summary: "keep builds warm in the background for later builds and checks", usage: ["fishc daemon"] },
   { name: "completions", summary: "print a shell's completion script for fishc", usage: ["fishc completions bash|zsh|fish"] },
   { name: "help", summary: "list the commands, or show one's usage", usage: ["fishc help [<command>]"] },

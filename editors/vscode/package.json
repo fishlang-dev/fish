@@ -66,6 +66,21 @@
           "default": "fishc",
           "description": "The fishc executable the language server and tasks run. A change applies after reloading the window."
         },
+        "fsh.inlayHints.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the language server's inlay hints, which mark calls that can throw."
+        },
+        "fsh.codeLens.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the language server's code lenses: Run, Run test, Debug and Explain borrows."
+        },
+        "fsh.lsp.logPath": {
+          "type": "string",
+          "default": "",
+          "description": "A file the language server appends its JSON-RPC traffic and errors to, each line timestamped, as `fishc lsp --log <path>` does. Empty records nothing."
+        },
         "fsh.explainBorrows.codeLens": {
           "type": "boolean",
           "default": false,
