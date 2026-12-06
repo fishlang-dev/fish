@@ -194,14 +194,17 @@ function main() {
   console.log(format(fmt, 1, 2, 3));
 }
 // case: util_equal_floats
-// error: 'isDeepStrictEqual' over floats isn't supported yet
+// expect: true true false false
+// Floats compare as Object.is does: NaN equal to NaN, and -0 apart from 0.
 import { isDeepStrictEqual } from "node:util";
 function main() {
   const a = [0.5];
-  console.log(isDeepStrictEqual(a, [0.5]));
+  const nan = 0.0 / 0.0;
+  console.log(isDeepStrictEqual(a, [0.5]), isDeepStrictEqual({ x: [nan] }, { x: [nan] }), isDeepStrictEqual([-0.0], [0.0]), [nan] === [nan]);
 }
 // case: util_equal_floats_generic
-// error: 'isDeepStrictEqual' over floats isn't supported yet
+// expect: true
+// expect: false
 import { isDeepStrictEqual } from "node:util";
 function same<T>(a: T, b: T): boolean {
   return isDeepStrictEqual(a, b);
