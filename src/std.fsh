@@ -52,6 +52,18 @@ function __arrayCollect<T>(g: Generator<T>): T[] {
   for (const x of g) out.push(x);
   return out;
 }
+// What 'Array.from' and a spread make of an 'Iterable' parameter, looped over as 'for...of' loops
+// over it: the parameter itself, or through a reference to it, each value cloned.
+function __arrayFromIterable<T>(xs: Iterable<T>): T[] {
+  let out: T[] = [];
+  for (const x of xs) out.push(x);
+  return out;
+}
+function __arrayFromIterableRef<T>(xs: Ref<Iterable<T>>): T[] {
+  let out: T[] = [];
+  for (const x of xs) out.push(x.clone());
+  return out;
+}
 function* __iterMap<T, U>(g: Generator<T>, f: (value: T, index: i64) => U): Generator<U> {
   let i = 0;
   for (const x of g) {
@@ -6021,7 +6033,7 @@ class URLSearchParams {
 }
 `;
 
-const BYTE_METHODS = ["toBase64", "toHex"];
+const BYTE_METHODS = ["toBase64", "toHex", "setFromBase64", "setFromHex"];
 const BYTE_STATICS = ["fromBase64", "fromHex"];
 const URL_NAMES = ["URL", "URLSearchParams"];
 const STREAM_NAMES = ["ReadableStream", "WritableStream", "ReadableStreamDefaultReader", "WritableStreamDefaultWriter", "ReadableStreamDefaultController", "ReadableStreamReadResult", "UnderlyingSource", "UnderlyingSink"];
@@ -6126,23 +6138,32 @@ function __arrayBase64Chunk(out: Mut<u8[]>, v: i64, count: i64, strict: boolean)
 }
 // u8.fromBase64(s, options), TC39's FromBase64 with no length limit.
 function __arrayFromBase64(s: string, options?: { alphabet?: "base64" | "base64url"; lastChunkHandling?: "loose" | "strict" | "stop-before-partial" }): u8[] throws TypeError {
+  let out: u8[] = [];
+  out.reserve((s.length as i64) / 4 * 3);
+  __arrayBase64Into(out, s, options, -1);
+  return out;
+}
+// TC39's FromBase64 into out, at most max bytes when max isn't -1: whole chunks only, stopping
+// before one that wouldn't fit. Gives how much of s it read.
+function __arrayBase64Into(out: Mut<u8[]>, s: string, options: { alphabet?: "base64" | "base64url"; lastChunkHandling?: "loose" | "strict" | "stop-before-partial" } | null, max: i64): i64 throws TypeError {
   const url = options?.alphabet === "base64url";
   const handling = options?.lastChunkHandling ?? "loose";
+  if (max === 0) return 0;
   const text = new TextEncoder().encode(s);
   const n = text.length as i64;
-  let out: u8[] = [];
-  out.reserve(n / 4 * 3);
   let v: i64 = 0;
   let count: i64 = 0;
   let i: i64 = 0;
+  let read: i64 = 0;
   while (true) {
     while (i < n && __arrayBase64Space(text[i as usize] as i64)) i++;
     if (i === n) {
-      if (count === 0 || handling === "stop-before-partial") return out;
+      if (count === 0) return n;
+      if (handling === "stop-before-partial") return read;
       if (handling === "strict") throw new TypeError("base64 input ends in a chunk without its padding; pad it with '=', or decode with lastChunkHandling: \\"loose\\"");
       if (count === 1) throw new TypeError("base64 input ends in a lone character, which holds no whole byte; check it isn't cut short");
       __arrayBase64Chunk(out, v, count, false);
-      return out;
+      return n;
     }
     const c = text[i as usize] as i64;
     i++;
@@ -6151,7 +6172,7 @@ function __arrayFromBase64(s: string, options?: { alphabet?: "base64" | "base64u
       while (i < n && __arrayBase64Space(text[i as usize] as i64)) i++;
       if (count === 2) {
         if (i === n) {
-          if (handling === "stop-before-partial") return out;
+          if (handling === "stop-before-partial") return read;
           throw new TypeError("base64 padding after two characters is '=='; add the second '='");
         }
         if (text[i as usize] === 61) {
@@ -6161,24 +6182,59 @@ function __arrayFromBase64(s: string, options?: { alphabet?: "base64" | "base64u
       }
       if (i < n) throw new TypeError("base64 input goes on after its padding; '=' only ends it");
       __arrayBase64Chunk(out, v, count, handling === "strict");
-      return out;
+      return n;
     }
     const d = __arrayBase64Value(c, url);
     if (d < 0) throw new TypeError(url ? "base64url input holds a character outside A-Z, a-z, 0-9, '-' and '_'; decode standard base64 without alphabet: \\"base64url\\"" : "base64 input holds a character outside A-Z, a-z, 0-9, '+' and '/'; decode base64url with alphabet: \\"base64url\\"");
+    // A chunk that would end past max isn't started: its bytes couldn't all be written.
+    const room = max - (out.length as i64);
+    if (max >= 0 && ((room === 1 && count === 2) || (room === 2 && count === 3))) return read;
     v = (v << 6) | d;
     count++;
     if (count === 4) {
       __arrayBase64Chunk(out, v, 4, false);
       v = 0;
       count = 0;
+      read = i;
+      if (max >= 0 && (out.length as i64) === max) return read;
     }
   }
+}
+// bytes.setFromBase64(s, options): TC39's SetFromBase64, the bytes decoded before an error kept.
+function __arraySetFromBase64(target: Mut<u8[]>, s: string, options?: { alphabet?: "base64" | "base64url"; lastChunkHandling?: "loose" | "strict" | "stop-before-partial" }): { read: i64; written: i64 } throws TypeError {
+  let out: u8[] = [];
+  let read: i64 = 0;
+  try {
+    read = __arrayBase64Into(out, s, options, target.length as i64);
+  } catch (e) {
+    for (let i: usize = 0; i < out.length; i++) target[i] = out[i];
+    throw e;
+  }
+  for (let i: usize = 0; i < out.length; i++) target[i] = out[i];
+  return { read, written: out.length as i64 };
 }
 function __arrayHexValue(c: i64): i64 {
   if (c >= 48 && c <= 57) return c - 48;
   if (c >= 97 && c <= 102) return c - 87;
   if (c >= 65 && c <= 70) return c - 55;
   return -1;
+}
+// bytes.setFromHex(s): TC39's SetFromHex, as many whole bytes as fit, those before an error kept.
+function __arraySetFromHex(target: Mut<u8[]>, s: string): { read: i64; written: i64 } throws TypeError {
+  if (s.length % 2 !== 0) throw new TypeError("hex input has an odd number of digits; each byte is two");
+  const text = new TextEncoder().encode(s);
+  let read: usize = 0;
+  let written: usize = 0;
+  // A character past ASCII is never a digit, so the error comes before a pair runs off the end.
+  while (read < text.length && written < target.length) {
+    const high = __arrayHexValue(text[read] as i64);
+    const low = __arrayHexValue(text[read + 1] as i64);
+    if (high < 0 || low < 0) throw new TypeError("hex input holds a character outside 0-9, a-f and A-F");
+    target[written] = (high * 16 + low) as u8;
+    written += 1;
+    read += 2;
+  }
+  return { read: read as i64, written: written as i64 };
 }
 // u8.fromHex(s): two digits a byte, in either case.
 function __arrayFromHex(s: string): u8[] throws TypeError {
@@ -15457,7 +15513,7 @@ function seenIn(written: Ref<Stmt[]>): Seen {
     if (name !== undefined) names.add(name);
     if (n.of === "expr" && n.node.kind === "member") {
       const m = n.node;
-      if (BYTE_METHODS.includes(m.name) || (BYTE_STATICS.includes(m.name) && m.object.kind === "ident" && m.object.name === "u8")) encoder = true;
+      if (BYTE_METHODS.includes(m.name) || (BYTE_STATICS.includes(m.name) && m.object.kind === "ident" && (m.object.name === "u8" || m.object.name === "Uint8Array"))) encoder = true;
     }
   });
   let typedArray = false;
