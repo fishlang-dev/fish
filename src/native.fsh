@@ -13630,19 +13630,30 @@ static int fsh_rx_find(fsh_rx *r, int64_t from, int anchored, int64_t *out) {
 
 // Matches a regex against s, writing each group's start and end, in code units or -1, to out,
 // which holds two words per group, the whole match first.
-int fsh_rt_regex_match(const int32_t *code, fsh_str *s, int64_t *out) {
+// Matching starts at code unit 'from', as JavaScript's does at lastIndex: a position below 0
+// counts as 0, and one past the end matches nothing.
+int fsh_rt_regex_match_at(const int32_t *code, fsh_str *s, int64_t from, int64_t *out) {
   fsh_rx r;
   fsh_rx_open(&r, code, s);
-  int matched = fsh_rx_find(&r, 0, code[2] & 2, out);
+  if (from < 0) from = 0;
+  int matched = from <= r.n && fsh_rx_find(&r, from, code[2] & 2, out);
   fsh_rx_close(&r);
   return matched;
 }
 
-int fsh_rt_regex_test(const int32_t *code, fsh_str *s) {
+int fsh_rt_regex_match(const int32_t *code, fsh_str *s, int64_t *out) {
+  return fsh_rt_regex_match_at(code, s, 0, out);
+}
+
+int fsh_rt_regex_test_at(const int32_t *code, fsh_str *s, int64_t from) {
   int64_t *out = fsh_rt_alloc(code[0] * 2 * sizeof(int64_t));
-  int matched = fsh_rt_regex_match(code, s, out);
+  int matched = fsh_rt_regex_match_at(code, s, from, out);
   fsh_rt_free(out);
   return matched;
+}
+
+int fsh_rt_regex_test(const int32_t *code, fsh_str *s) {
+  return fsh_rt_regex_test_at(code, s, 0);
 }
 
 // Where the next search goes after an empty match at i: one character on, a surrogate pair
@@ -14042,7 +14053,10 @@ static const fsh_tls_ops fsh_tls_calls;
 
 // A listener's new connection, which handshakes as the server inside its first read or write.
 static int fsh_tls_accepted(fsh_socket *listener, fsh_socket *conn) {
-  SSL *ssl = SSL_new(((fsh_tls *)listener->tls)->ctx);
+  fsh_tls *l = listener->tls;
+  pthread_mutex_lock(&l->lock);
+  SSL *ssl = SSL_new(l->ctx);
+  pthread_mutex_unlock(&l->lock);
   if (!ssl) return 0;
   SSL_set_fd(ssl, conn->fd);
   SSL_set_accept_state(ssl);
@@ -14227,38 +14241,121 @@ fsh_str *fsh_rt_tls_protocol(fsh_socket *s) {
   return fsh_tls_said(text);
 }
 
+// A server context for the PEM certificate chain in cert and its private key in key, or NULL with
+// why it can't be made in *why.
+static SSL_CTX *fsh_tls_server(fsh_str *cert, fsh_str *key, const char **why) {
+  SSL_CTX *ctx = fsh_tls_context(1);
+  if (!ctx) {
+    *why = "can't set up TLS";
+    return NULL;
+  }
+  *why = NULL;
+  BIO *bio = fsh_tls_bio(cert);
+  X509 *leaf = PEM_read_bio_X509(bio, NULL, NULL, NULL);
+  if (!leaf || !SSL_CTX_use_certificate(ctx, leaf)) *why = "the TLS 'cert' holds no PEM certificate";
+  X509_free(leaf);
+  X509 *more;
+  while (!*why && (more = PEM_read_bio_X509(bio, NULL, NULL, NULL))) {
+    if (!SSL_CTX_add0_chain_cert(ctx, more)) X509_free(more);
+  }
+  BIO_free(bio);
+  if (!*why) {
+    bio = fsh_tls_bio(key);
+    EVP_PKEY *pkey = PEM_read_bio_PrivateKey(bio, NULL, NULL, NULL);
+    BIO_free(bio);
+    if (!pkey || !SSL_CTX_use_PrivateKey(ctx, pkey)) *why = "the TLS 'key' holds no PEM private key";
+    else if (!SSL_CTX_check_private_key(ctx)) *why = "the TLS 'key' isn't the private key of the 'cert' certificate";
+    EVP_PKEY_free(pkey);
+  }
+  ERR_clear_error();
+  if (*why) {
+    SSL_CTX_free(ctx);
+    return NULL;
+  }
+  SSL_CTX_set_alpn_select_cb(ctx, fsh_tls_alpn_select, NULL);
+  return ctx;
+}
+
+// A certificate name as Node's X509Certificate gives it: an attribute a line, with control
+// characters escaped, so none holds the separator fsh_rt_tls_session puts between fields.
+static void fsh_tls_name(BIO *out, X509_NAME *name) {
+  X509_NAME_print_ex(out, name, 0, (XN_FLAG_SEP_MULTILINE | XN_FLAG_FN_SN | ASN1_STRFLGS_ESC_2253 | ASN1_STRFLGS_ESC_CTRL | ASN1_STRFLGS_UTF8_CONVERT) & ~ASN1_STRFLGS_ESC_MSB);
+}
+
+// What a stream's TLS session agreed, once its handshake is done, as fields each ended by a \001
+// byte: the version, the cipher suite and the ALPN protocol, then, when the peer sent a
+// certificate, its subject, issuer, start and end of validity and SHA-256 fingerprint. Otherwise
+// why it can't, with no \001 in it.
+fsh_str *fsh_rt_tls_session(fsh_socket *s) {
+  fsh_tls *t = s->tls;
+  if (!t || !t->ssl) return fsh_tls_said("the stream doesn't speak TLS");
+  BIO *out = BIO_new(BIO_s_mem());
+  if (!out) return fsh_tls_said("can't read the TLS session");
+  pthread_mutex_lock(&t->lock);
+  if (!SSL_is_init_finished(t->ssl)) {
+    pthread_mutex_unlock(&t->lock);
+    BIO_free(out);
+    return fsh_tls_said("the TLS handshake hasn't finished; it runs in the stream's first read or write");
+  }
+  const unsigned char *alpn = NULL;
+  unsigned int n = 0;
+  SSL_get0_alpn_selected(t->ssl, &alpn, &n);
+  BIO_printf(out, "%s\001%s\001", SSL_get_version(t->ssl), SSL_get_cipher_name(t->ssl));
+  if (alpn && n > 0) BIO_write(out, alpn, (int)n);
+  BIO_write(out, "\001", 1);
+  X509 *peer = SSL_get0_peer_certificate(t->ssl);
+  if (peer) {
+    unsigned char md[EVP_MAX_MD_SIZE];
+    unsigned int length = 0;
+    fsh_tls_name(out, X509_get_subject_name(peer));
+    BIO_write(out, "\001", 1);
+    fsh_tls_name(out, X509_get_issuer_name(peer));
+    BIO_write(out, "\001", 1);
+    ASN1_TIME_print(out, X509_get0_notBefore(peer));
+    BIO_write(out, "\001", 1);
+    ASN1_TIME_print(out, X509_get0_notAfter(peer));
+    BIO_write(out, "\001", 1);
+    if (X509_digest(peer, EVP_sha256(), md, &length)) {
+      for (unsigned int i = 0; i < length; i++) BIO_printf(out, i == 0 ? "%02X" : ":%02X", md[i]);
+    }
+    BIO_write(out, "\001", 1);
+  }
+  pthread_mutex_unlock(&t->lock);
+  BIO_write(out, "", 1);
+  char *text = NULL;
+  BIO_get_mem_data(out, &text);
+  fsh_str *said = fsh_tls_said(text);
+  BIO_free(out);
+  ERR_clear_error();
+  return said;
+}
+
 // Has a listener's connections speak TLS as the server, with the PEM certificate chain in cert
 // and its private key in key. Gives why it can't, or an empty string.
 fsh_str *fsh_rt_tls_listen(fsh_socket *listener, fsh_str *cert, fsh_str *key) {
   if (listener->sim) return fsh_tls_said("TLS is not supported in simulation mode (FISH_SIM_SEED)");
-  SSL_CTX *ctx = fsh_tls_context(1);
-  if (!ctx) return fsh_tls_said("can't set up TLS");
-  const char *why = NULL;
-  BIO *bio = fsh_tls_bio(cert);
-  X509 *leaf = PEM_read_bio_X509(bio, NULL, NULL, NULL);
-  if (!leaf || !SSL_CTX_use_certificate(ctx, leaf)) why = "the TLS 'cert' holds no PEM certificate";
-  X509_free(leaf);
-  X509 *more;
-  while (!why && (more = PEM_read_bio_X509(bio, NULL, NULL, NULL))) {
-    if (!SSL_CTX_add0_chain_cert(ctx, more)) X509_free(more);
-  }
-  BIO_free(bio);
-  if (!why) {
-    bio = fsh_tls_bio(key);
-    EVP_PKEY *pkey = PEM_read_bio_PrivateKey(bio, NULL, NULL, NULL);
-    BIO_free(bio);
-    if (!pkey || !SSL_CTX_use_PrivateKey(ctx, pkey)) why = "the TLS 'key' holds no PEM private key";
-    else if (!SSL_CTX_check_private_key(ctx)) why = "the TLS 'key' isn't the private key of the 'cert' certificate";
-    EVP_PKEY_free(pkey);
-  }
-  ERR_clear_error();
-  if (why) {
-    SSL_CTX_free(ctx);
-    return fsh_tls_said(why);
-  }
-  SSL_CTX_set_alpn_select_cb(ctx, fsh_tls_alpn_select, NULL);
+  const char *why;
+  SSL_CTX *ctx = fsh_tls_server(cert, key, &why);
+  if (!ctx) return fsh_tls_said(why);
   listener->tls = fsh_tls_new(ctx, NULL);
   listener->tls_ops = &fsh_tls_calls;
+  return fsh_tls_said("");
+}
+
+// Swaps a TLS listener's context for one made from a new certificate chain and key, once they're
+// checked, so connections accepted from then on use them. Each open connection's SSL object holds
+// its own reference to the context it was made from, so freeing the old one here drops none.
+fsh_str *fsh_rt_tls_reload(fsh_socket *listener, fsh_str *cert, fsh_str *key) {
+  fsh_tls *t = listener->tls;
+  if (!t || t->ssl) return fsh_tls_said("the listener doesn't speak TLS");
+  const char *why;
+  SSL_CTX *ctx = fsh_tls_server(cert, key, &why);
+  if (!ctx) return fsh_tls_said(why);
+  pthread_mutex_lock(&t->lock);
+  SSL_CTX *old = t->ctx;
+  t->ctx = ctx;
+  pthread_mutex_unlock(&t->lock);
+  SSL_CTX_free(old);
   return fsh_tls_said("");
 }
 
@@ -14421,6 +14518,14 @@ fsh_str *fsh_rt_tls_protocol(fsh_socket *s) {
 }
 
 fsh_str *fsh_rt_tls_listen(fsh_socket *listener, fsh_str *cert, fsh_str *key) {
+  return fsh_rt_str_from_cstring(${said});
+}
+
+fsh_str *fsh_rt_tls_reload(fsh_socket *listener, fsh_str *cert, fsh_str *key) {
+  return fsh_rt_str_from_cstring(${said});
+}
+
+fsh_str *fsh_rt_tls_session(fsh_socket *s) {
   return fsh_rt_str_from_cstring(${said});
 }
 

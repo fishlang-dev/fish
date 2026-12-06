@@ -117,12 +117,14 @@ function cargoBuild(cargo: string, dir: string): { lib: string; links?: string[]
 type CargoMessage = { reason?: string; target?: { name?: string }; filenames?: string[] };
 
 // The shim's Cargo.toml: a static library depending on each crate as the package lists it, with
-// paths taken from the package.
-function manifest(crates: Ref<RustCrate[]>): string {
+// paths taken from the package. A renamed crate keeps its alias as the key, so the shim's calls
+// name it as the package's declarations do.
+export function manifest(crates: Ref<RustCrate[]>): string {
   let lines = new Map<string, string>();
   for (const c of crates) {
     const d: Ref<RustDependency> = c.dependency;
     let fields: string[] = [];
+    if (d.package !== undefined) fields.push(`package = ${JSON.stringify(d.package)}`);
     if (d.version !== undefined) fields.push(`version = ${JSON.stringify(d.version)}`);
     if (d.path !== undefined) fields.push(`path = ${JSON.stringify(resolve(c.dir, d.path))}`);
     if (d.git !== undefined) fields.push(`git = ${JSON.stringify(d.git)}`);

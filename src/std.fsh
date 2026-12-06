@@ -2113,11 +2113,13 @@ function __sseLine(value: string): string {
 type ServeInfo = { hostname: string; port: i64 };
 // Body sizes are in bytes and timeouts in milliseconds; a timeout of 0 is none.
 // unix is a socket path to serve on in place of a port, removed when serve stops. tls has the
-// server speak HTTPS with a PEM certificate chain and its private key. trace: false
+// server speak HTTPS with a PEM certificate chain and its private key; listener serves on a TLS
+// listener from tls.listen in place of all three, so a clone of it can reload the certificate
+// while it serves. trace: false
 // keeps the server's requests out of the program's traces, when tracing is on. restart: true has
 // SIGUSR2 start the program again, handing it the listener: once it listens, this one stops
 // accepting and drains, and if it fails to, this one keeps serving.
-type ServeOptions = { port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; headerTimeout?: i64; idleTimeout?: i64; trace?: boolean; restart?: boolean };
+type ServeOptions = { port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; headerTimeout?: i64; idleTimeout?: i64; trace?: boolean; restart?: boolean };
 type ServeHandler = (req: Request) => Promise<Response>;
 // What serve's options settle for each connection, under a name no program can write.
 type __serveLimits = { maxBodySize: i64; headerTimeout: i64; idleTimeout: i64; secure: boolean; trace: boolean };
@@ -2148,6 +2150,8 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
   }
   const unix = options.unix;
   if (unix !== null && (options.port !== null || options.hostname !== null)) throw new IoError("serve takes either a 'unix' socket path or a 'port' and 'hostname', not both");
+  const ready = options.listener;
+  if (ready !== null && (unix !== null || options.port !== null || options.hostname !== null || options.tls !== null)) throw new IoError("serve takes a 'listener' in place of 'port', 'hostname', 'unix' and 'tls', not beside them");
   let hostname = "0.0.0.0";
   const h = options.hostname;
   if (h !== null) hostname = h;
@@ -2159,7 +2163,7 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
     maxBodySize: Http1.option(options.maxBodySize, 134217728, "maxBodySize", "bytes"),
     headerTimeout: Http1.option(options.headerTimeout, 60000, "headerTimeout", "milliseconds, or 0 for no timeout"),
     idleTimeout: Http1.option(options.idleTimeout, 10000, "idleTimeout", "milliseconds, or 0 for no timeout"),
-    secure: options.tls !== null,
+    secure: options.tls !== null || ready !== null,
     trace: options.trace !== false,
   };
   const restart = options.restart === true;
@@ -2171,15 +2175,21 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
   const stop = AbortSignal.any([given ?? shutdownSignal(), restarted.signal]);
   const live = shared({ count: new Atomic(0) });
   {
-    // The listener closes as this block ends, so no one new waits while connections drain.
-    let listener: TcpListener;
-    if (unix !== null) listener = await TcpListener.unix(unix);
-    else listener = await TcpListener.bind(hostname, port);
+    // The listener closes as this block ends, so no one new waits while connections drain, unless
+    // the program holds a clone of the one it gave.
     // Each connection's handshake runs in its first read, in its own task and within the limits.
-    const tls = options.tls;
-    if (tls !== null) {
-      const why = listener.listenTls(tls.cert, tls.key);
-      if (why.length > 0) throw new IoError("serve can't use its tls option: " + why);
+    let listener: TlsListener;
+    if (ready !== null) listener = ready;
+    else {
+      let made: TcpListener;
+      if (unix !== null) made = await TcpListener.unix(unix);
+      else made = await TcpListener.bind(hostname, port);
+      const tls = options.tls;
+      if (tls !== null) {
+        const why = made.listenTls(tls.cert, tls.key);
+        if (why.length > 0) throw new IoError("serve can't use its tls option: " + why);
+      }
+      listener = new TlsListener(shared({ listener: made }));
     }
     const bound = listener.port;
     const listen = options.onListen;
@@ -2192,7 +2202,7 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
     const host = unix !== null ? "localhost" : (hostname.includes(":") ? "[" + hostname + "]" : hostname) + ":" + String(bound);
     while (true) {
       try {
-        const conn = await listener.accept(stop);
+        const conn = await listener.accept(stop.clone());
         live.count.add(1);
         spawn(Http1.tracked(conn, boxed.clone(), host, stop.clone(), live.clone(), limits.clone()));
       } catch (e) {
@@ -5567,6 +5577,160 @@ class URL {
     return "?" + q;
   }
   get hash(): string { return this.url.fragment.length > 0 ? "#" + this.url.fragment : ""; }
+
+  // The setters follow the URL Standard's: each parses its value as the basic parser does from
+  // that part's state with a state override, and a value it refuses leaves the URL as it was.
+  // The standard has href throw for one that isn't a URL, but an accessor can't throw.
+  set href(value: string) {
+    const parsed = __urlParse(value, null);
+    if (typeof parsed === "string") return;
+    this.searchParams.__urlReset(parsed.query.clone());
+    this.url = parsed;
+  }
+
+  set protocol(value: string) {
+    let points = __urlSetterPoints(value);
+    points.push(58);
+    if (!__urlAlpha(points[0])) return;
+    let scheme: i64[] = [];
+    for (const c of points) {
+      if (c === 58) break;
+      if (!__urlAlpha(c) && !__urlDigit(c) && c !== 43 && c !== 45 && c !== 46) return;
+      scheme.push(__urlAlpha(c) ? c | 32 : c);
+    }
+    const next = __urlString(scheme);
+    if (__urlSpecial(next) !== __urlSpecial(this.url.scheme)) return;
+    if (next === "file" && (this.url.username.length > 0 || this.url.password.length > 0 || this.url.port >= 0)) return;
+    if (this.url.scheme === "file" && this.url.host.length === 0) return;
+    if (this.url.port === __urlDefaultPort(next)) this.url.port = -1;
+    this.url.scheme = next;
+  }
+
+  set username(value: string) {
+    if (!this.holdsCredentials()) return;
+    this.url.username = __urlEncoded(value, "userinfo");
+  }
+
+  set password(value: string) {
+    if (!this.holdsCredentials()) return;
+    this.url.password = __urlEncoded(value, "userinfo");
+  }
+
+  set host(value: string) { this.setHost(value, true); }
+  set hostname(value: string) { this.setHost(value, false); }
+
+  set port(value: string) {
+    if (!this.holdsCredentials()) return;
+    if (value.length === 0) {
+      this.url.port = -1;
+      return;
+    }
+    this.setPort(__urlSetterPoints(value), 0);
+  }
+
+  set pathname(value: string) {
+    if (this.url.opaque) return;
+    const special = __urlSpecial(this.url.scheme);
+    // With a state override '?' and '#' don't end the path, so they are escaped as the path
+    // percent-encode set escapes them.
+    let input: i64[] = [];
+    for (const c of __urlSetterPoints(value)) {
+      if (c === 63 || c === 35) {
+        input.push(37);
+        input.push(c === 63 ? 51 : 50);
+        input.push(c === 63 ? 70 : 51);
+      } else input.push(c);
+    }
+    const path: string[] = [];
+    this.url.path = path;
+    if (input.length === 0 && !special) {
+      if (!this.url.hasHost) this.url.path.push("");
+      return;
+    }
+    const first = __urlAt(input, 0);
+    const begun: u8[] = [];
+    __urlReadPath(input, first === 47 || (special && first === 92) ? 1 : 0, this.url, begun, special);
+  }
+
+  set search(value: string) {
+    if (value.length === 0) {
+      this.url.query = "";
+      this.url.hasQuery = false;
+      this.searchParams.__urlReset("");
+      return;
+    }
+    const set = __urlSpecial(this.url.scheme) ? "specialQuery" : "query";
+    let out: u8[] = [];
+    for (const c of __urlSetterPoints(value.startsWith("?") ? value.slice(1) : value)) __urlPut(out, c, set);
+    this.url.query = __urlText(out);
+    this.url.hasQuery = true;
+    this.searchParams.__urlReset(this.url.query.clone());
+  }
+
+  set hash(value: string) {
+    if (value.length === 0) {
+      this.url.fragment = "";
+      this.url.hasFragment = false;
+      return;
+    }
+    let out: u8[] = [];
+    for (const c of __urlSetterPoints(value.startsWith("#") ? value.slice(1) : value)) __urlPut(out, c, "fragment");
+    this.url.fragment = __urlText(out);
+    this.url.hasFragment = true;
+  }
+
+  // Whether the URL can have a user name, password and port: a host that isn't empty, outside file.
+  private holdsCredentials(): boolean {
+    return this.url.hasHost && this.url.host.length > 0 && this.url.scheme !== "file";
+  }
+
+  // The host state with a state override, then for host the port state: a host and port set,
+  // unless the value is refused before them.
+  private setHost(this: Mut<this>, value: string, withPort: boolean) {
+    if (this.url.opaque) return;
+    const points = __urlSetterPoints(value);
+    const special = __urlSpecial(this.url.scheme);
+    const file = this.url.scheme === "file";
+    const n = points.length as i64;
+    let end: i64 = 0;
+    let colon = false;
+    let brackets = false;
+    while (end < n) {
+      const c = points[end as usize];
+      if (c === 47 || c === 63 || c === 35 || (special && c === 92)) break;
+      if (c === 58 && !brackets && !file) {
+        colon = true;
+        break;
+      }
+      if (c === 91) brackets = true;
+      else if (c === 93) brackets = false;
+      end++;
+    }
+    if (colon && !withPort) return;
+    if (end === 0 && !file) {
+      if (special || colon) return;
+      if (this.url.username.length > 0 || this.url.password.length > 0 || this.url.port >= 0) return;
+    }
+    const host = __urlHostOf(points.slice(0, end), special);
+    if (host.error.length > 0) return;
+    this.url.host = file && host.host === "localhost" ? "" : host.host;
+    this.url.hasHost = true;
+    if (colon) this.setPort(points, end + 1);
+  }
+
+  // The port state with a state override over points from start: the digits there, up to the
+  // first that isn't one, unless there are none or they pass 65535.
+  private setPort(this: Mut<this>, points: Ref<i64[]>, start: i64) {
+    let port: i64 = -1;
+    for (let i = start; i < (points.length as i64); i++) {
+      const d = points[i as usize];
+      if (!__urlDigit(d)) break;
+      port = (port < 0 ? 0 : port) * 10 + (d - 48);
+      if (port > 65535) return;
+    }
+    if (port >= 0) this.url.port = port === __urlDefaultPort(this.url.scheme) ? -1 : port;
+  }
+
   toString(): string { return this.href; }
   toJSON(): string { return this.href; }
 
@@ -5590,6 +5754,34 @@ function __urlFormDecode(text: string): string {
   return __urlText(__urlPercentDecode(bytes));
 }
 
+// A setter's value as the parser reads it: its tabs and newlines dropped.
+function __urlSetterPoints(value: string): i64[] {
+  let out: i64[] = [];
+  for (const c of __urlPoints(value)) {
+    if (c !== 9 && c !== 10 && c !== 13) out.push(c);
+  }
+  return out;
+}
+
+// A string with each code point in a percent-encode set escaped.
+function __urlEncoded(value: string, set: string): string {
+  let out: u8[] = [];
+  for (const c of __urlPoints(value)) __urlPut(out, c, set);
+  return __urlText(out);
+}
+
+// An application/x-www-form-urlencoded string's names and values, each name then its value.
+function __urlFormPairs(text: string): string[] {
+  let pairs: string[] = [];
+  for (const pair of text.split("&")) {
+    if (pair.length === 0) continue;
+    const eq = pair.indexOf("=");
+    pairs.push(__urlFormDecode(eq >= 0 ? pair.slice(0, eq) : pair));
+    pairs.push(eq >= 0 ? __urlFormDecode(pair.slice(eq + 1)) : "");
+  }
+  return pairs;
+}
+
 // Whether a sorts before b by UTF-16 code units, as JavaScript compares strings.
 function __urlBefore(a: string, b: string): boolean {
   const n = a.length < b.length ? a.length : b.length;
@@ -5609,25 +5801,38 @@ class URLSearchParams {
   // Whether the pairs have changed, which makes them the query of the URL they belong to.
   __urlChanged: Cell<boolean> = new Cell<boolean>(false);
 
-  constructor(init?: string | [string, string][]) {
+  constructor(init?: string | [string, string][] | URLSearchParams | Record<string, string>) {
     let pairs: string[] = [];
     if (init !== null) {
-      if (typeof init === "string") {
-        const text = init.startsWith("?") ? init.slice(1) : init;
-        for (const pair of text.split("&")) {
-          if (pair.length === 0) continue;
-          const eq = pair.indexOf("=");
-          pairs.push(__urlFormDecode(eq >= 0 ? pair.slice(0, eq) : pair));
-          pairs.push(eq >= 0 ? __urlFormDecode(pair.slice(eq + 1)) : "");
+      if (typeof init === "string") pairs = __urlFormPairs(init.startsWith("?") ? init.slice(1) : init);
+      else if (init instanceof URLSearchParams) {
+        for (const [name, value] of init.entries()) {
+          pairs.push(name);
+          pairs.push(value);
+        }
+      } else if (Array.isArray(init)) {
+        for (const [name, value] of init) {
+          pairs.push(name);
+          pairs.push(value);
         }
       } else {
-        for (const [name, value] of init) {
+        for (const [name, value] of Object.entries(init)) {
           pairs.push(name);
           pairs.push(value);
         }
       }
     }
     this.pairs.set(pairs);
+  }
+
+  *[Symbol.iterator](): Generator<[string, string]> {
+    for (const [name, value] of this.entries()) yield [name, value];
+  }
+
+  // Takes the pairs of a query set on the URL these belong to, which stand until they change.
+  __urlReset(query: string) {
+    this.pairs.set(__urlFormPairs(query));
+    this.__urlChanged.set(false);
   }
 
   get size(): i64 {
@@ -6304,9 +6509,7 @@ class Date {
   #time: i64;
 
   constructor(ms?: i64) {
-    const time = ms ?? Date.now();
-    assert(time >= -8640000000000000 && time <= 8640000000000000, "a Date holds a time within 8640000000000000 milliseconds of 1970-01-01, so " + String(time) + " can't be one");
-    this.#time = time;
+    this.#time = __dateClip(ms ?? Date.now());
   }
 
   getTime(): i64 { return this.#time; }
@@ -6321,6 +6524,58 @@ class Date {
   getUTCMinutes(): i64 { return __dateCivil(this.#time)[5]; }
   getUTCSeconds(): i64 { return __dateCivil(this.#time)[6]; }
   getUTCMilliseconds(): i64 { return __dateCivil(this.#time)[7]; }
+
+  // The time of a UTC date and time, a month past 11 or a day past the month's end carried into
+  // the next, as JavaScript's Date.UTC counts them; a year from 0 to 99 is one in the 1900s.
+  static UTC(year: i64, monthIndex: i64, day?: i64, hours?: i64, minutes?: i64, seconds?: i64, ms?: i64): i64 {
+    return __dateClip(__dateMake(year >= 0 && year <= 99 ? 1900 + year : year, monthIndex, day ?? 1, hours ?? 0, minutes ?? 0, seconds ?? 0, ms ?? 0));
+  }
+
+  // The setters change the date in place and give its new time, as JavaScript's do; a part not
+  // given keeps its value.
+  setTime(this: Mut<this>, ms: i64): i64 {
+    this.#time = __dateClip(ms);
+    return this.#time;
+  }
+
+  setUTCFullYear(this: Mut<this>, year: i64, month?: i64, day?: i64): i64 {
+    const c = __dateCivil(this.#time);
+    return this.setParts(year, month ?? c[1], day ?? c[2], c[4], c[5], c[6], c[7]);
+  }
+
+  setUTCMonth(this: Mut<this>, month: i64, day?: i64): i64 {
+    const c = __dateCivil(this.#time);
+    return this.setParts(c[0], month, day ?? c[2], c[4], c[5], c[6], c[7]);
+  }
+
+  setUTCDate(this: Mut<this>, day: i64): i64 {
+    const c = __dateCivil(this.#time);
+    return this.setParts(c[0], c[1], day, c[4], c[5], c[6], c[7]);
+  }
+
+  setUTCHours(this: Mut<this>, hours: i64, minutes?: i64, seconds?: i64, ms?: i64): i64 {
+    const c = __dateCivil(this.#time);
+    return this.setParts(c[0], c[1], c[2], hours, minutes ?? c[5], seconds ?? c[6], ms ?? c[7]);
+  }
+
+  setUTCMinutes(this: Mut<this>, minutes: i64, seconds?: i64, ms?: i64): i64 {
+    const c = __dateCivil(this.#time);
+    return this.setParts(c[0], c[1], c[2], c[4], minutes, seconds ?? c[6], ms ?? c[7]);
+  }
+
+  setUTCSeconds(this: Mut<this>, seconds: i64, ms?: i64): i64 {
+    const c = __dateCivil(this.#time);
+    return this.setParts(c[0], c[1], c[2], c[4], c[5], seconds, ms ?? c[7]);
+  }
+
+  setUTCMilliseconds(this: Mut<this>, ms: i64): i64 {
+    const c = __dateCivil(this.#time);
+    return this.setParts(c[0], c[1], c[2], c[4], c[5], c[6], ms);
+  }
+
+  private setParts(this: Mut<this>, year: i64, month: i64, day: i64, hours: i64, minutes: i64, seconds: i64, ms: i64): i64 {
+    return this.setTime(__dateMake(year, month, day, hours, minutes, seconds, ms));
+  }
 
   // Years outside 0000 to 9999 take a sign and six digits, as ECMAScript's expanded years do.
   toISOString(): string {
@@ -6339,6 +6594,26 @@ class Date {
     const y = c[0];
     return "Sun,Mon,Tue,Wed,Thu,Fri,Sat".split(",")[c[3] as usize] + ", " + __datePad(c[2], 2) + " " + "Jan,Feb,Mar,Apr,May,Jun,Jul,Aug,Sep,Oct,Nov,Dec".split(",")[c[1] as usize] + " " + (y < 0 ? "-" : "") + __datePad(y < 0 ? -y : y, 4) + " " + __datePad(c[4], 2) + ":" + __datePad(c[5], 2) + ":" + __datePad(c[6], 2) + " GMT";
   }
+}
+
+// ECMAScript's MakeDate(MakeDay(year, month, day), MakeTime(...)) in integers: the month carried
+// into the year, then the day and each time part added however far past its range it is.
+function __dateMake(year: i64, month: i64, day: i64, hours: i64, minutes: i64, seconds: i64, ms: i64): i64 {
+  const m = ((month % 12) + 12) % 12;
+  let y = year + (month - m) / 12;
+  // Howard Hinnant's days_from_civil: the day count from 1970-01-01 of the month's first day.
+  if (m < 2) y -= 1;
+  const era = (y >= 0 ? y : y - 399) / 400;
+  const yoe = y - era * 400;
+  const doy = (153 * (m >= 2 ? m - 2 : m + 10) + 2) / 5;
+  const days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468 + day - 1;
+  return days * 86400000 + hours * 3600000 + minutes * 60000 + seconds * 1000 + ms;
+}
+
+// A time a Date can hold, or a panic where JavaScript would make an Invalid Date.
+function __dateClip(time: i64): i64 {
+  assert(time >= -8640000000000000 && time <= 8640000000000000, "a Date holds a time within 8640000000000000 milliseconds of 1970-01-01, so " + String(time) + " can't be one");
+  return time;
 }
 
 function __datePad(n: i64, width: usize): string {
@@ -6472,6 +6747,53 @@ async function __tlsClientOffering(conn: Ref<TcpStream>, serverName: string, ca:
   if (why.length > 0) throw new IoError(why);
   await conn.write([], signal);
   return conn.protocol();
+}
+
+// A TCP listener whose connections speak TLS as the server, from tls.listen, or serve's own. Its
+// clones share it, so one can reload the certificate while another accepts.
+class TlsListener {
+  #held: shared<{ listener: TcpListener }>;
+
+  constructor(held: shared<{ listener: TcpListener }>) {
+    this.#held = held;
+  }
+
+  get port(): i64 {
+    return this.#held.listener.port;
+  }
+
+  // A connection, whose handshake runs in its first read or write.
+  async accept(signal?: AbortSignal): Promise<TcpStream> throws IoError | AbortError {
+    const given = signal;
+    if (given !== null) return await this.#held.listener.accept(given);
+    return await this.#held.listener.accept();
+  }
+
+  // Checks the PEM certificate chain and its private key, then has every connection accepted from
+  // now on use them. Open connections keep the certificate they began with.
+  reload(cert: string, key: string): void throws IoError {
+    const why = this.#held.listener.reloadTls(cert, key);
+    if (why.length > 0) throw new IoError("can't reload the TLS certificate: " + why);
+  }
+
+  clone(): TlsListener {
+    return new TlsListener(this.#held.clone());
+  }
+}
+
+// What a TLS stream's session agreed, in fsh_rt_tls_session's fields.
+function __tlsSession(conn: Ref<TcpStream>): string[] throws IoError {
+  const said = conn.tlsSession();
+  const fields = said.split("\x01");
+  if (fields.length < 4) throw new IoError("tls.sessionInfo can't read the session: " + said);
+  return fields;
+}
+
+async function __tlsListen(host: string, port: i64, cert: string, key: string): Promise<TlsListener> throws IoError {
+  const listener = await TcpListener.bind(host, port);
+  const why = listener.listenTls(cert, key);
+  if (why.length > 0) throw new IoError("tls.listen can't use its certificate: " + why);
+  return new TlsListener(shared({ listener }));
 }
 `;
 
@@ -9942,6 +10264,34 @@ export async function connect(host: string, port: i64, options: ConnectOptions =
   const conn = await TcpStream.connect(host, port, signal.clone());
   await __tlsClient(conn, options.serverName ?? host, options.ca ?? "", signal);
   return conn;
+}
+
+// The peer's certificate: its subject and issuer as Node's X509Certificate gives them, an
+// attribute a line, as "CN=localhost"; its validity as OpenSSL prints times, as
+// "Nov  1 22:21:09 2026 GMT"; and the SHA-256 of its DER as colon-separated uppercase hex.
+export type PeerCertificate = { subject: string; issuer: string; validFrom: string; validTo: string; fingerprint256: string };
+
+// version is as "TLSv1.3" and cipher OpenSSL's name for the suite. alpnProtocol is null when ALPN
+// chose none, and peerCertificate when the peer sent none, as a client a server doesn't ask
+// for one doesn't.
+export type SessionInfo = { version: string; cipher: string; alpnProtocol: string | null; peerCertificate: PeerCertificate | null };
+
+// What a TLS stream's session agreed, once its handshake has run: tls.connect's has, and an
+// accepted connection's runs in its first read or write.
+export function sessionInfo(conn: Ref<TcpStream>): SessionInfo throws IoError {
+  const fields = __tlsSession(conn);
+  const alpn = fields[2].clone();
+  let peer: PeerCertificate | null = null;
+  if (fields.length >= 8) peer = { subject: fields[3].clone(), issuer: fields[4].clone(), validFrom: fields[5].clone(), validTo: fields[6].clone(), fingerprint256: fields[7].clone() };
+  return { version: fields[0].clone(), cipher: fields[1].clone(), alpnProtocol: alpn.length > 0 ? alpn : null, peerCertificate: peer };
+}
+
+// cert is a PEM certificate chain and key its private key.
+export type ListenOptions = { cert: string; key: string };
+
+// A TLS server's listener on host and port; port 0 takes any free port.
+export async function listen(host: string, port: i64, options: ListenOptions): Promise<TlsListener> throws IoError {
+  return await __tlsListen(host, port, options.cert, options.key);
 }
 `,
   // Postgres over its wire protocol: a pool of connections, statements with parameters sent apart from
@@ -14682,7 +15032,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // btoa, atob and Buffer call them too.
   const encoding = httpUsed || bufferUsed || (btoaUsed && btoa.length > 0) || (atobUsed && atob.length > 0) || seen.encoder;
   const dated = httpUsed || uses(seen, dates, ["Date"]);
-  const secure = fetchUsed || uses(seen, tls, ["__tlsClient", "__tlsClientOffering"]);
+  // serve takes a TlsListener.
+  const secure = fetchUsed || httpUsed || uses(seen, tls, ["__tlsClient", "__tlsClientOffering", "__tlsListen", "__tlsSession", "TlsListener"]);
   const streamed = httpUsed || uses(seen, streaming, STREAM_NAMES);
   // The checker turns typed arrays' constructors and methods into calls of these helpers.
   const typing = (dataViewUsed && dataView.length > 0) || seen.typedArray;

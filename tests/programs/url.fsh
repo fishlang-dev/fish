@@ -273,3 +273,123 @@ function main() {
   });
   console.log(p.toString());
 }
+// case: url_search_params_inputs
+// expect: a 1
+// expect: b x y
+// expect: a=1&b=x+y a=1&b=x+y&c=3
+// expect: k=v z=9
+// expect: [ [ 'a', '1' ], [ 'b', 'x y' ], [ 'c', '3' ] ]
+// URLSearchParams takes a record, written in place or held, and other params, and iterates its pairs.
+function main() {
+  const p = new URLSearchParams({ a: "1", b: "x y" });
+  for (const [name, value] of p) console.log(name, value);
+  let q = new URLSearchParams(p.clone());
+  q.append("c", "3");
+  console.log(p.toString(), q.toString());
+  const held: Record<string, string> = { z: "9" };
+  console.log(new URLSearchParams({ k: "v" }).toString(), new URLSearchParams(held).toString());
+  console.log([...q]);
+}
+// case: url_setters
+// expect: https://user:pw@example.com:8080/a/b?x=1#top
+// expect: ws: 8080
+// expect: ws://a%20b:p%40ss@example.com:8080/a/b?x=1#top
+// expect: other.org:9000 other.org 9000
+// expect: other.org:9000
+// expect: new.net:443 3
+// expect: 12
+// expect: 12
+// expect: x.io
+// expect: /c%20d/%3Fe%23f
+// expect: /
+// expect: #sec%20tion
+// expect: ws://a%20b:p%40ss@x.io/
+// Each part of a URL written through its setter, as WHATWG URL writes it: a value a setter
+// refuses, such as a special scheme's change to a non-special one, leaves the URL as it was.
+function main() throws TypeError {
+  let u = new URL("http://user:pw@example.com:8080/a/b?x=1#top");
+  u.protocol = "https";
+  console.log(u.href);
+  u.protocol = "foo";
+  u.protocol = "ws:junk";
+  console.log(u.protocol, u.port);
+  u.username = "a b";
+  u.password = "p@ss";
+  console.log(u.href);
+  u.host = "other.org:9000/ignored";
+  console.log(u.host, u.hostname, u.port);
+  u.hostname = "h.net:1";
+  console.log(u.host);
+  u.hostname = "NEW.net";
+  u.port = "443";
+  console.log(u.host, u.port.length);
+  u.port = "12ab";
+  console.log(u.port);
+  u.port = "99999";
+  console.log(u.port);
+  u.port = "";
+  u.host = "x.io:70000";
+  console.log(u.host);
+  u.pathname = "c d/?e#f";
+  console.log(u.pathname);
+  u.pathname = "";
+  console.log(u.pathname);
+  u.search = "";
+  u.hash = "#sec tion";
+  console.log(u.hash);
+  u.hash = "";
+  console.log(u.href);
+}
+// case: url_setters_query
+// expect: ?q=a%20b&r=2 a b
+// expect: ?q=a+b&r=2&s=3
+// expect: http://h/p 0
+// expect: http://fresh.dev/p?k=v#h v
+// expect: http://fresh.dev/p?k=v#h
+// Setting search or href gives the params the new query's pairs, and changing them again
+// makes them the query.
+function main() throws TypeError {
+  let u = new URL("http://h/p?x=1");
+  u.search = "?q=a b&r=2";
+  console.log(u.search, u.searchParams.get("q") ?? "");
+  u.searchParams.append("s", "3");
+  console.log(u.search);
+  u.search = "";
+  console.log(u.href, u.searchParams.size);
+  u.href = "http://fresh.dev/p?k=v#h";
+  console.log(u.href, u.searchParams.get("k") ?? "");
+  u.href = "not a url";
+  console.log(u.href);
+}
+// case: url_setters_other_schemes
+// expect: mailto:a@b.c
+// expect: file:///tmp/x
+// expect: file://srv/tmp/x
+// expect: http://srv/tmp/x
+// expect: foo:///p
+// expect: foo://
+// expect: foo:///q
+// An opaque path takes no path or host; a file URL no port or user, and localhost as no host;
+// a non-special URL's host can be empty.
+function main() throws TypeError {
+  let m = new URL("mailto:a@b.c");
+  m.pathname = "x";
+  m.host = "h";
+  console.log(m.href);
+  let f = new URL("file:///tmp/x");
+  f.host = "localhost";
+  console.log(f.href);
+  f.host = "srv";
+  console.log(f.href);
+  f.port = "8";
+  f.username = "u";
+  f.protocol = "http";
+  console.log(f.href);
+  let n = new URL("foo://h/p");
+  n.host = "";
+  console.log(n.href);
+  n.pathname = "";
+  console.log(n.href);
+  n.pathname = "q";
+  console.log(n.href);
+}

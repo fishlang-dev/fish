@@ -87,7 +87,9 @@ export async function stop(child: Ref<Subprocess>, grace: i64 = GRACE_MS): Promi
 // and gives whether it built and the files it read. `done` runs once before exiting.
 // One build: whether it built, the files it read or looked for, and what it keeps for the next.
 export type Rebuilt = { built: boolean; loaded: string[]; kept: Kept | undefined };
-export type Watching = { entry: string; binary: string; args: string[]; manifest?: string; build: (kept: Kept | undefined) => Rebuilt; done: () => void };
+// `extra` are files the program doesn't import that restart it too, `settle` the settle delay, and
+// `clear` clears the terminal before each rebuild.
+export type Watching = { entry: string; binary: string; args: string[]; manifest?: string; extra: string[]; settle: i64; clear: boolean; build: (kept: Kept | undefined) => Rebuilt; done: () => void };
 
 // Each signal the watcher was sent, a second of the same kind apart from the first. Controllers
 // rather than counters, since a listener owns what it captures and can't change it.
@@ -183,6 +185,7 @@ async function start(w: Ref<Watching>, files: string[], note: (text: string) => 
   // A build that failed may not have reached every import, so the files watched only grow then.
   let wanted: string[] = result.built ? [] : files;
   for (const f of result.loaded) wanted.push(f);
+  for (const f of w.extra) wanted.push(f);
   wanted.push(w.entry);
   const watched = watchedFiles(wanted, w.manifest);
   let contents = new Map<string, string | undefined>();
@@ -268,7 +271,7 @@ export async function nextChanges(before: Ref<Map<string, string | undefined>>, 
 export async function watchProgram(w: Watching): Promise<never> {
   const s = listening();
   const note = (text: string) => console.error(`[fishc] ${text}`);
-  let first = await start(w, watchedFiles([w.entry], w.manifest), note, undefined);
+  let first = await start(w, watchedFiles([w.entry, ...w.extra], w.manifest), note, undefined);
   let files = first.files;
   let contents = first.contents;
   let child = first.child;
@@ -278,13 +281,13 @@ export async function watchProgram(w: Watching): Promise<never> {
   while (true) {
     // Fish drops the waits that lose a race, so each round watches afresh, and nothing is watched
     // while a program stops or builds; a save made meanwhile is found here.
-    if (due === undefined && changed(contents) !== undefined) due = Date.now() + SETTLE_MS;
+    if (due === undefined && changed(contents) !== undefined) due = Date.now() + w.settle;
     const round = new AbortController();
     const ending = round.signal;
     const event = await Promise.race([changes(files, s, round), settled(due, s, ending), exited(child, s, ending), signalled(s, 1, ending)]);
     round.abort();
     if (event.kind === "signal") await quit(w, s, child, false);
-    if (event.kind === "change") due = Date.now() + SETTLE_MS;
+    if (event.kind === "change") due = Date.now() + w.settle;
     if (event.kind === "exited") {
       note(`${shown(w.entry)} exited with code ${event.code}; waiting for changes`);
       child = undefined;
@@ -293,6 +296,8 @@ export async function watchProgram(w: Watching): Promise<never> {
     due = undefined;
     const file = changed(contents);
     if (file === undefined) continue;
+    // Erases the screen and its scrollback, then homes the cursor, as `cargo watch -c` does.
+    if (w.clear) process.stdout.write("\x1b[2J\x1b[3J\x1b[H");
     note(`restarting: ${shown(file)} changed`);
     let interrupted = false;
     if (child !== undefined) {

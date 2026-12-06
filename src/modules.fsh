@@ -484,7 +484,7 @@ function samePackage(dir: string, fish: Ref<FishPackage[]>, file: string): boole
 
 function copiedDependency(d: Ref<RustDependency>): RustDependency {
   const features: Ref<string[] | undefined> = d.features;
-  return { name: d.name, start: d.start, end: d.end, version: d.version, features: features !== undefined ? features.slice() : undefined, defaultFeatures: d.defaultFeatures, path: d.path, git: d.git, rev: d.rev, tag: d.tag, branch: d.branch };
+  return { name: d.name, start: d.start, end: d.end, package: d.package, version: d.version, features: features !== undefined ? features.slice() : undefined, defaultFeatures: d.defaultFeatures, path: d.path, git: d.git, rev: d.rev, tag: d.tag, branch: d.branch };
 }
 
 // What an importer holds of the module it names: where it is, with none of its statements or of

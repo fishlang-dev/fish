@@ -160,8 +160,8 @@ function blockArity(which: string, name: string, std: boolean): usize | undefine
   if (which === "AbortController") return name === "abort" ? 0 : undefined;
   if (which === "AbortSignal") return name === "throwIfAborted" ? 0 : undefined;
   if (which === "TaskGroup") return name === "spawn" ? 1 : undefined;
-  if (which === "TcpListener" || which === "UnixListener") return name === "accept" ? 0 : name === "listenTls" && std ? 2 : undefined;
-  if (which === "TcpStream" || which === "UnixStream") return name === "read" || name === "write" ? 1 : name === "startTls" && std ? 3 : name === "protocol" && std ? 0 : undefined;
+  if (which === "TcpListener" || which === "UnixListener") return name === "accept" ? 0 : (name === "listenTls" || name === "reloadTls") && std ? 2 : undefined;
+  if (which === "TcpStream" || which === "UnixStream") return name === "read" || name === "write" ? 1 : name === "startTls" && std ? 3 : (name === "protocol" || name === "tlsSession") && std ? 0 : undefined;
   return undefined;
 }
 
@@ -4040,25 +4040,35 @@ export class Expressions<C extends Context> implements Union<C> {
 
   // `re.test(s)` and `re.exec(s)`. A regex keeps no `lastIndex`, so on a `g` or `y` regex they
   // would loop forever where JavaScript moves on; `matchAll` goes through every match instead.
+  // `re.testAt(s, i)` and `re.execAt(s, i)` match from i as JavaScript's do from `lastIndex`,
+  // anchored there under `y`, with the position passed in rather than kept.
   /** @throws {CompileError} */
   private regexCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: RegexType, generic: boolean): { type: Type; what: string } {
     const what = `'${callee.name}'`;
-    if (callee.name !== "test" && callee.name !== "exec") throw new CompileError("E0508", `'RegExp' has no method '${callee.name}' in Fish; it has 'test' and 'exec', and strings take regexes in 'replace', 'split', 'match' and 'matchAll'`, callee.start, callee.end);
+    const at = callee.name === "testAt" || callee.name === "execAt";
+    if (callee.name !== "test" && callee.name !== "exec" && !at) throw new CompileError("E0508", `'RegExp' has no method '${callee.name}' in Fish; it has 'test', 'exec', 'testAt' and 'execAt', and strings take regexes in 'replace', 'split', 'match' and 'matchAll'`, callee.start, callee.end);
     if (callee.optional || e.optional) throw new CompileError("E0505", `a regex is always there, so ${what} is called without '?.'`, e.start, e.end);
-    if (/[gy]/.test(this.ctx.typing().rec(t).flags)) {
-      throw new CompileError("E0508", `a Fish regex keeps no 'lastIndex', so ${what} on a regex with the '${this.ctx.typing().rec(t).flags.includes("g") ? "g" : "y"}' flag would start at 0 every time; ${callee.name === "exec" ? "use 'matchAll' to go through every match, or" : ""} drop the flag`, e.start, e.end);
+    const flags = this.ctx.typing().rec(t).flags;
+    if (at && flags.includes("g")) throw new CompileError("E0508", `${what} matches once from the position it is given, so it takes a regex without the 'g' flag; use 'matchAll' to go through every match`, e.start, e.end);
+    if (!at && /[gy]/.test(flags)) {
+      throw new CompileError("E0508", `a Fish regex keeps no 'lastIndex', so ${what} on a regex with the '${flags.includes("g") ? "g" : "y"}' flag would start at 0 every time; ${callee.name === "exec" ? "use 'matchAll' to go through every match, or" : ""} drop the flag${flags.includes("g") ? "" : `, or call '${callee.name}At' with the position to match at`}`, e.start, e.end);
     }
-    if (e.args.length !== 1) throw new CompileError("E0504", `${what} takes the string to match`, e.start, e.end);
+    if (e.args.length !== (at ? 2 : 1)) throw new CompileError("E0504", at ? `${what} takes the string to match and the position to match from` : `${what} takes the string to match`, e.start, e.end);
     const s = this.read(e.args[0]!);
     if (!stringLike(this.ctx.tables().typing, s)) throw new CompileError("E0504", `${what} matches a string, not '${this.ctx.typing().show(s)}'`, e.args[0]!.start, e.args[0]!.end);
     if (s !== "string") this.coerce(e.args[0]!, s, "string", "");
+    if (at) {
+      const i = this.value(e.args[1]!);
+      if (i !== "i64" && !this.adapt(e.args[1]!, "i64")) throw new CompileError("E0504", `a position is an 'i64', not '${this.ctx.typing().show(i)}'`, e.args[1]!.start, e.args[1]!.end);
+    }
     const arg3675_1 = this.ctx.held().types.get(callee.object)!;
     this.loaded(callee.object, arg3675_1);
-    if (callee.name === "exec" && (this.ctx.typing().rec(t).any !== undefined) && !generic) {
-      throw new CompileError("E0508", "'exec' types its match from the regex's pattern, which isn't known for a 'RegExp' kept here; call it where the regex is written, or pass the regex as a parameter", e.start, e.end);
+    const exec = callee.name === "exec" || callee.name === "execAt";
+    if (exec && (this.ctx.typing().rec(t).any !== undefined) && !generic) {
+      throw new CompileError("E0508", `${what} types its match from the regex's pattern, which isn't known for a 'RegExp' kept here; call it where the regex is written, or pass the regex as a parameter`, e.start, e.end);
     }
-    this.ctx.tables().regexCalls.setId(e.id, callee.name === "test" ? "test" : "exec");
-    if (callee.name === "test") return { type: "boolean", what };
+    this.ctx.tables().regexCalls.setId(e.id, callee.name === "testAt" ? "testAt" : callee.name === "execAt" ? "execAt" : callee.name === "test" ? "test" : "exec");
+    if (!exec) return { type: "boolean", what };
     const match = this.ctx.tables().typing.matchType(t);
     return { type: this.ctx.tables().typing.unionType([match, "null"]), what };
   }
@@ -4104,7 +4114,7 @@ export class Expressions<C extends Context> implements Union<C> {
   }
 
   // `Date.now()` and `performance.now()`, unless a name of the program's hides `Date` or
-  // `performance`; their other members aren't there yet. std's Date class, under its own name or
+  // `performance`; their other members, but `Date.UTC`, aren't there yet. std's Date class, under its own name or
   // the one it takes beside a program's own Date, is the clock's owner rather than a hiding name.
   /** @throws {CompileError} */
   private clockOf(this: Mut<this>, callee: Ref<Expr>): "Date.now" | "performance.now" | undefined {
@@ -4114,6 +4124,8 @@ export class Expressions<C extends Context> implements Union<C> {
     const declared = this.ctx.classes().get(owner);
     const hidden = declared !== undefined && !(owner === "Date" && this.ctx.view().arenas.classOf(declared).node.start >= STD_BASE);
     if ((owner !== "Date" && owner !== "performance") || (!std && ((this.ctx.lookup(owner, undefined) !== undefined) || hidden || this.ctx.byName().has(owner) || this.ctx.byName().has(`const ${owner}`) || this.ctx.enums().has(owner)))) return undefined;
+    // std's Date has UTC as a static method of its own.
+    if (owner === "Date" && callee.name === "UTC") return undefined;
     if (owner === "Date" && callee.name === "parse") throw new CompileError("E0801", "'Date.parse' isn't supported yet, as reading dates from strings isn't; give 'new Date(ms)' milliseconds since the epoch", callee.start, callee.end);
     if (callee.name !== "now") throw new CompileError("E0801", `'${owner}.${callee.name}' isn't supported yet; '${owner}.now()' is`, callee.start, callee.end);
     return owner === "Date" ? "Date.now" : "performance.now";
@@ -5510,9 +5522,11 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     if (callee.name === "available") return { type: "i64", what: "'available'" };
     // std's own TLS setup, `startTls(serverName, ca, alpn)` on a stream and `listenTls(cert, key)`
-    // on a listener, giving why it failed, or an empty string; `protocol()` gives what ALPN chose.
-    if (callee.name === "protocol") return { type: "string", what: "'protocol'" };
-    if (callee.name === "startTls" || callee.name === "listenTls") {
+    // and `reloadTls(cert, key)` on a listener, giving why it failed, or an empty string;
+    // `protocol()` gives what ALPN chose, and `tlsSession()` what the session agreed, as
+    // `fsh_rt_tls_session` lays it out.
+    if (callee.name === "protocol" || callee.name === "tlsSession") return { type: "string", what: `'${callee.name}'` };
+    if (callee.name === "startTls" || callee.name === "listenTls" || callee.name === "reloadTls") {
       for (const arg of e.args) {
         this.expect(arg, "string");
         const given = this.value(arg);
@@ -8095,12 +8109,23 @@ export class Expressions<C extends Context> implements Union<C> {
     return this.dictOf(t) ?? this.optionalDict(t);
   }
 
-  // The dictionary an Option of one holds.
+  // The one dictionary in a union whose other members no object literal can be, as an Option of
+  // a dictionary or `string | [string, string][] | Record<string, string>`.
   private optionalDict(this: Mut<this>, t: Type | undefined): MapType | undefined {
     const r = this.recOf(t);
-    if (r === undefined || r.kind !== "union" || r.members.length !== 2 || !r.members.includes("null")) return undefined;
-    const held = r.members[0] !== "null" ? r.members[0]! : r.members[1]!;
-    return this.dictOf(held);
+    if (r === undefined || r.kind !== "union") return undefined;
+    let found: MapType | undefined = undefined;
+    for (const m of r.members) {
+      const dict = this.dictOf(m);
+      if (dict !== undefined) {
+        if (found !== undefined) return undefined;
+        found = dict;
+        continue;
+      }
+      const kind = this.recOf(m)?.kind;
+      if (kind !== undefined && kind !== "array" && kind !== "fixed" && kind !== "class" && kind !== "map") return undefined;
+    }
+    return found;
   }
 
   // The dictionary a value is, or a reference to one is.
