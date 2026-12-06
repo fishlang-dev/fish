@@ -4672,10 +4672,11 @@ export class Expressions<C extends Context> implements Union<C> {
   /** @throws {CompileError} */
   private objectStatic(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
     const name = callee.name;
-    if (name !== "keys" && name !== "values" && name !== "entries" && name !== "is") throw new CompileError("E0502", `'Object' has no '${name}' yet; it has 'keys', 'values', 'entries' and 'is'`, callee.start, callee.end);
+    if (name !== "keys" && name !== "values" && name !== "entries" && name !== "is" && name !== "hasOwn") throw new CompileError("E0502", `'Object' has no '${name}' yet; it has 'keys', 'values', 'entries', 'is' and 'hasOwn'`, callee.start, callee.end);
     if (callee.optional || e.optional) throw new CompileError("E0505", `'Object' is always there, so 'Object.${name}' is called without '?.'`, e.start, e.end);
     if (e.typeArgs.length > 0) throw new CompileError("E0106", `'Object.${name}' takes no type arguments`, e.start, e.end);
     if (name === "is") return this.objectIs(e);
+    if (name === "hasOwn") return this.objectHasOwn(e);
     if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw new CompileError("E0504", `'Object.${name}' takes the object to read`, e.start, e.end);
     return this.objectStaticOf(e, name, e.args[0]!);
   }
@@ -4695,6 +4696,19 @@ export class Expressions<C extends Context> implements Union<C> {
       this.identityless(equality.right);
     }
     return { type, what: "'Object.is'" };
+  }
+
+  // `Object.hasOwn(o, key)` is `key in o`: a dictionary's `has`, or, on an object or a class
+  // instance, the key known while compiling, an optional field having it when it holds a value.
+  // Unlike `in`, a class's methods and accessors aren't its own.
+  /** @throws {CompileError} */
+  private objectHasOwn(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    if (e.args.length !== 2) throw new CompileError("E0504", "'Object.hasOwn' takes the object and the key to look for", e.start, e.end);
+    this.refuseSpread(e.args);
+    const test: Expr = { id: 0, kind: "binary", op: "in", left: cloneExpr(e.args[1]!), right: cloneExpr(e.args[0]!), start: e.start, end: e.end };
+    const made = this.ctx.tables().rewrites.replace(e, test);
+    this.ctx.tables().ownKeyTests.addId(made.id);
+    return { type: this.value(made), what: "'Object.hasOwn'" };
   }
 
   /** @throws {CompileError} */

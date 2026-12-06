@@ -338,7 +338,7 @@ function keyVerdict<B extends UnionContext, H extends Union<B>>(host: Mut<H>, e:
     // A string key never names a `#` member. A class's declared field is always its own
     // property in JavaScript, even an optional one left unset.
     const field = key.startsWith("#") ? undefined : host.ctx.tables().typing.field(t as Exclude<Type, string>, key);
-    const method = !key.startsWith("#") && r.kind === "class" && host.declares(t as ClassType, key);
+    const method = !key.startsWith("#") && r.kind === "class" && !host.ctx.tables().ownKeyTests.has(e) && host.declares(t as ClassType, key);
     found = field !== undefined && field.optional !== undefined && r.kind === "object" ? "both" : field !== undefined || method ? "yes" : "no";
   } else if (r !== undefined && r.kind === "dyn") {
     throw new CompileError("E0109", `a '${host.ctx.tables().typing.show(t)}' keeps no record of its value's class, so 'in' can't test it; add a method to the interface that says`, e.start, e.end);

@@ -394,6 +394,9 @@ export type Tables = {
   kindTests: NodeMap<Expr, Kind>;
   // Each `"x" in v` test, with whether each member type `v` was seen holding has key `x`.
   keyTests: NodeMap<Expr, TypeMap<Type, Verdict>>;
+  // The key tests made of `Object.hasOwn` calls, which a class's methods and accessors fail, as
+  // they live on its prototype.
+  ownKeyTests: NodeSet<Expr>;
 
   // Each lowered parameter: its name as written, and whether its default is `null`.
   defaulted: NodeMap<Param, { name: string; empty: boolean }>;
@@ -556,6 +559,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     expanding: new Set<string>(),
     kindTests: new NodeMap<Expr, Kind>(),
     keyTests: new NodeMap<Expr, TypeMap<Type, Verdict>>(),
+    ownKeyTests: new NodeSet<Expr>(),
     defaulted: new NodeMap<Param, { name: string; empty: boolean }>(),
     fallbacks: new NodeMap<Expr, TypeNode>(),
     declaredTypes: new NodeMap<Param, Type>(),

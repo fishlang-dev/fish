@@ -201,3 +201,37 @@ function main() {
 }
 // expect: P Q
 // expect: false false
+
+// case: object_has_own
+type Cat = { meow: i64; lives?: i64 }
+
+class Duck {
+  name = "duck"
+  quack(): string {
+    return "quack"
+  }
+  get loud(): boolean {
+    return true
+  }
+}
+
+function main() {
+  const c: Cat = { meow: 5 }
+  const d: Cat = { meow: 1, lives: 9 }
+  print(Object.hasOwn(c, "meow"), Object.hasOwn(c, "lives"), Object.hasOwn(d, "lives"), Object.hasOwn(c, "bark"))
+  const duck = new Duck()
+  print(Object.hasOwn(duck, "name"), Object.hasOwn(duck, "quack"), Object.hasOwn(duck, "loud"), "quack" in duck)
+  let scores: Record<string, i64> = { ann: 3 }
+  const who = "bo"
+  scores[who] = 4
+  print(Object.hasOwn(scores, "ann"), Object.hasOwn(scores, who), Object.hasOwn(scores, "cy"))
+}
+// expect: true false true false
+// expect: true false false true
+// expect: true true false
+
+// case: object_has_own_arguments
+// error: 'Object.hasOwn' takes the object and the key to look for
+function main() {
+  print(Object.hasOwn({ a: 1 }))
+}
