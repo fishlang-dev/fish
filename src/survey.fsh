@@ -242,7 +242,7 @@ type Equivalent = { name: string; planned: boolean };
 const STD = (name: string): Equivalent => ({ name, planned: false });
 const PLANNED = (title: string): Equivalent => ({ name: title, planned: true });
 const BUILTINS = new Map<string, Equivalent>([
-  ["net", STD("TcpListener, TcpStream, UnixListener and UnixStream")], ["worker_threads", STD("spawn and spawnBlocking")], ["string_decoder", STD("TextDecoder, with fatal")],
+  ["net", STD("TcpListener, TcpStream, UnixListener and UnixStream")], ["worker_threads", STD("spawn and spawnBlocking")], ["string_decoder", STD("TextDecoder, with fatal, ignoreBOM and stream")],
   ["timers/promises", STD("sleep")],
   // `fetch` and `serve` are the client and the server, but importing `http` itself needs its shim.
   ["http", PLANNED("node:http server shim")], ["console", PLANNED("The rest of console")],

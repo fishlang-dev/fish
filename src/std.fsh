@@ -487,21 +487,89 @@ class ParseArgsError {
   constructor(code: string, message: string) { this.code = code; this.message = message; }
 }
 class TextEncoder { encode(input: string): u8[] { return utf8Encode(input); } }
+// A streaming decode's state: the bytes of a character the last chunk stopped inside, whether the
+// last call streamed, and whether the stream has given a character yet, after which a BOM is text.
+type __DecodeState = { held: u8[]; streaming: boolean; started: boolean };
+// How many bytes at the end begin a character the input stops inside, as WHATWG's decoder waits
+// for: a lead byte and the continuations its range allows so far.
+function __utf8Held(bytes: Ref<u8[]>): usize {
+  const n = bytes.length;
+  for (let back: usize = 1; back <= 3 && back <= n; back++) {
+    const lead = bytes[n - back];
+    if ((lead & 0xC0) === 0x80) continue;
+    const need: usize = lead >= 0xC2 && lead <= 0xDF ? 2 : lead >= 0xE0 && lead <= 0xEF ? 3 : lead >= 0xF0 && lead <= 0xF4 ? 4 : 0;
+    if (need <= back) return 0;
+    if (back >= 2) {
+      const second = bytes[n - back + 1];
+      const low: u8 = lead === 0xE0 ? 0xA0 : lead === 0xF0 ? 0x90 : 0x80;
+      const high: u8 = lead === 0xED ? 0x9F : lead === 0xF4 ? 0x8F : 0xBF;
+      if (second < low || second > high) return 0;
+    }
+    return back;
+  }
+  return 0;
+}
 class TextDecoder {
-  constructor(_label?: "utf-8" | "utf8", _options?: { fatal?: false }) {}
-  decode(input: Ref<u8[]>): string { return utf8Decode(input); }
+  #ignoreBOM: boolean;
+  // A Lock, since decode changes it while the decoder is lent read-only, as a const one is.
+  #stream: Lock<__DecodeState>;
+  constructor(_label?: "utf-8" | "utf8", options?: { fatal?: false; ignoreBOM?: boolean }) {
+    this.#ignoreBOM = options === null ? false : options.ignoreBOM ?? false;
+    const start: __DecodeState = { held: [], streaming: false, started: false };
+    this.#stream = new Lock(start);
+  }
+  get encoding(): string { return "utf-8"; }
+  get fatal(): boolean { return false; }
+  get ignoreBOM(): boolean { return this.#ignoreBOM; }
+  decode(input: Ref<u8[]>, options?: { stream?: boolean }): string {
+    return this.__decodeIn(input, options === null ? false : options.stream ?? false, false) ?? "";
+  }
+  // The text of the held bytes and the input, or null when fatal and they aren't UTF-8.
+  __decodeIn(input: Ref<u8[]>, stream: boolean, fatal: boolean): string | null {
+    const prior = this.#stream.update((s): __DecodeState => {
+      const was: __DecodeState = s.streaming ? { held: s.held.clone(), streaming: true, started: s.started } : { held: [], streaming: false, started: false };
+      s.held = [];
+      s.streaming = stream;
+      return was;
+    });
+    if (!stream && prior.held.length === 0 && !prior.started && !this.#ignoreBOM && !fatal) return utf8Decode(input);
+    let bytes = prior.held.clone();
+    for (const b of input) bytes.push(b);
+    const held = stream ? __utf8Held(bytes) : 0;
+    let rest: u8[] = [];
+    for (let i = bytes.length - held; i < bytes.length; i++) rest.push(bytes[i]);
+    for (let i: usize = 0; i < held; i++) bytes.pop();
+    const started = prior.started || bytes.length > 0;
+    this.#stream.update((s) => {
+      for (const b of rest) s.held.push(b);
+      s.started = started;
+    });
+    const bom = bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF;
+    const text = utf8Decode(bytes);
+    // Only input that isn't UTF-8 changes on its way back to bytes.
+    if (fatal) {
+      const back = new TextEncoder().encode(text);
+      const skip: usize = bom ? 3 : 0;
+      let same = back.length + skip === bytes.length;
+      for (let i: usize = 0; same && i < back.length; i++) same = back[i] === bytes[i + skip];
+      if (!same) return null;
+    }
+    return bom && (this.#ignoreBOM || prior.started) ? "\\uFEFF" + text : text;
+  }
 }
 // What the loader makes 'new TextDecoder(label, { fatal: true })', whose decode throws rather than
-// give U+FFFD. Only input that isn't UTF-8 changes on its way back to bytes.
+// give U+FFFD.
 class __FatalTextDecoder {
-  constructor(_label?: "utf-8" | "utf8", _options?: { fatal: true }) {}
-  decode(input: Ref<u8[]>): string throws TypeError {
-    const text = new TextDecoder().decode(input);
-    const back = new TextEncoder().encode(text);
-    const bom: usize = input.length >= 3 && input[0] === 0xEF && input[1] === 0xBB && input[2] === 0xBF ? 3 : 0;
-    let same = back.length + bom === input.length;
-    for (let i: usize = 0; same && i < back.length; i++) same = back[i] === input[i + bom];
-    if (!same) throw new TypeError("The encoded data was not valid for encoding utf-8");
+  #inner: TextDecoder;
+  constructor(_label?: "utf-8" | "utf8", options?: { fatal: true; ignoreBOM?: boolean }) {
+    this.#inner = new TextDecoder("utf-8", { ignoreBOM: options === null ? false : options.ignoreBOM ?? false });
+  }
+  get encoding(): string { return "utf-8"; }
+  get fatal(): boolean { return true; }
+  get ignoreBOM(): boolean { return this.#inner.ignoreBOM; }
+  decode(input: Ref<u8[]>, options?: { stream?: boolean }): string throws TypeError {
+    const text = this.#inner.__decodeIn(input, options === null ? false : options.stream ?? false, true);
+    if (text === null) throw new TypeError("The encoded data was not valid for encoding utf-8");
     return text;
   }
 }
