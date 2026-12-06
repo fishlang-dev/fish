@@ -2394,6 +2394,11 @@ export class Typing {
     return this.objectType([{ name: "bytes", type: bytes }, { name: "host", type: "string" }, { name: "port", type: "i64" }]);
   }
 
+  // What a socket's `localAddr()` and `peerAddr()` give, named as `sendTo` takes an address.
+  address(this: Mut<this>): ObjectType {
+    return this.objectType([{ name: "host", type: "string" }, { name: "port", type: "i64" }]);
+  }
+
   // What `next()` gives: the next value, or that the generator has finished.
   nextResult(this: Mut<this>, t: Type): Type {
     const falseType = this.literalType(false);

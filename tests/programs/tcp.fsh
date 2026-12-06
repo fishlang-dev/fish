@@ -537,3 +537,32 @@ async function main(): Promise<void> throws IoError {
   const how = ["out"][0];
   c.shutdown(how);
 }
+// case: tcp_addresses
+// expect: listener 127.0.0.1 true
+// expect: client local 127.0.0.1, peer is the listener true
+// expect: server peer is the client true, local is the listener true
+// expect: ipv6 ::1 true
+// localAddr and peerAddr give a socket's own address and its peer's as { host, port }, IPv6 hosts
+// unbracketed.
+async function main(): Promise<void> throws IoError {
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const at = listener.localAddr();
+  console.log("listener", at.host, at.port === listener.port);
+  const c = await TcpStream.connect("127.0.0.1", listener.port);
+  const server = await listener.accept();
+  const mine = c.localAddr();
+  const theirs = c.peerAddr();
+  console.log("client local " + mine.host + ", peer is the listener", theirs.port === listener.port);
+  const seen = server.peerAddr();
+  const own = server.localAddr();
+  console.log("server peer is the client", seen.port === mine.port && seen.host === mine.host, "local is the listener", own.port === listener.port);
+  const six = await TcpListener.bind("::1", 0);
+  const sixAt = six.localAddr();
+  console.log("ipv6", sixAt.host, sixAt.port === six.port);
+}
+// case: tcp_listener_no_peer
+// error: 'TcpListener' has no method 'peerAddr'
+async function main(): Promise<void> throws IoError {
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const a = listener.peerAddr();
+}
