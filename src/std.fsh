@@ -15226,7 +15226,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
 }
 
 // The names std gives a program a library under where they would clash: the prelude's helpers,
-// declared and called as `__arrayFilled`, become `array filled`; std's classes a program declares
+// declared and called as `__arrayFilled`, become `array filled`, as do such fields and methods of
+// std's classes, which no program can then reach; std's classes a program declares
 // its own of become `std URL`; and the JSON value alias takes its unwritable name, shown as `Json`.
 type Renaming = { kind: "helpers" } | { kind: "own"; names: Set<string> } | { kind: "json" };
 
@@ -15234,7 +15235,7 @@ type Renaming = { kind: "helpers" } | { kind: "own"; names: Set<string> } | { ki
 function renameOf(renaming: Ref<Renaming>, kind: string, name: string): string | undefined {
   if (renaming.kind === "json") return (kind === "ref" || kind === "typeAlias") && name === "JsonValue" ? JSON_VALUE_NAME : undefined;
   if (renaming.kind === "own") return (kind === "class" || kind === "ident" || kind === "ref") && renaming.names.has(name) ? `std ${name}` : undefined;
-  const helper = kind === "function" || kind === "ident" || kind === "typeAlias" || kind === "ref" || kind === "field" || kind === "member";
+  const helper = kind === "function" || kind === "ident" || kind === "typeAlias" || kind === "ref" || kind === "field" || kind === "method" || kind === "member";
   if (!helper || !/^__(array|iter|promise|timer|timeout|router|url|date|number)/.test(name)) return undefined;
   let out = "";
   for (const c of name.slice(2)) out += c >= "A" && c <= "Z" ? ` ${c.toLowerCase()}` : c;
@@ -15284,7 +15285,7 @@ function renamed(statements: Mut<Stmt[]>, renaming: Ref<Renaming>): void {
       }
     } else if (n.of === "classMember") {
       const m = n.node;
-      if (m.kind === "field" && typeof m.name === "string") {
+      if ((m.kind === "field" || m.kind === "method") && typeof m.name === "string") {
         const name = renameOf(renaming, m.kind, m.name);
         if (name !== undefined) rewrites.replaceClassMember(m, { ...m, name });
       }
