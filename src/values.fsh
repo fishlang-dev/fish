@@ -18,7 +18,7 @@ import type { EnumInfo, EnumInstance } from "./enums.fsh";
 import { EXPRESSION_FORMS, IMPORT_META_MEMBERS, unsupported } from "./unsupported.fsh";
 import { isAsyncDisposeKey, isDisposeKey, isIteratorKey, keyParts, leafOf, unknownKey } from "./keys.fsh";
 import { compile as compileRegex, parsePattern, RegexSyntaxError } from "./regex.fsh";
-import { BUFFER_ENCODINGS, BUFFER_READS, BUFFER_REFUSED, BUFFER_STATICS, JSON_VALUE_NAME, STD_BASE } from "./std.fsh";
+import { BUFFER_ENCODINGS, BUFFER_READS, BUFFER_REFUSED, BUFFER_STATICS, BUFFER_WRITES, JSON_VALUE_NAME, STD_BASE } from "./std.fsh";
 import { parseArgsArgs, typedParseArgs, writtenFields } from "./parseargs.fsh";
 import { parseExpression } from "./parser.fsh";
 import { inferredRef } from "./ownership.fsh";
@@ -3226,8 +3226,8 @@ export class Expressions<C extends Context> implements Union<C> {
       this.ctx.exprsState.subarrays.setId(made.id, from);
       return this.callMade(made);
     }
-    if (typed === "Buffer" && (BUFFER_METHODS.has(callee.name) || BUFFER_WIDTHS.has(callee.name) || this.bufferSearch(e, callee))) return this.bufferCall(e, callee);
-    if (typed === "Buffer" && BUFFER_REFUSED.has(callee.name)) throw new CompileError("E0801", `'buf.${callee.name}' isn't supported yet; a Buffer has toString, equals, compare and the read methods, and the methods of a Uint8Array`, callee.start, callee.end);
+    if (typed === "Buffer" && (BUFFER_METHODS.has(callee.name) || BUFFER_WIDTHS.has(callee.name) || BUFFER_WRITE_WIDTHS.has(callee.name) || this.bufferSearch(e, callee))) return this.bufferCall(e, callee);
+    if (typed === "Buffer" && BUFFER_REFUSED.has(callee.name)) throw new CompileError("E0801", `'buf.${callee.name}' isn't supported yet; a Buffer has toString, equals, compare, write, copy, the swaps and the read and write methods, and the methods of a Uint8Array`, callee.start, callee.end);
     if (SUBARRAY_WRITES.has(callee.name)) this.readOnlySubarray(callee.object);
     // `set(source, offset?)` copies the source's elements in at the offset. The source comes
     // first, so one made from the target, as in `a.set(a.subarray(0, 3), 1)`, is made before the
@@ -4519,6 +4519,25 @@ export class Expressions<C extends Context> implements Union<C> {
       const offset = args.length > 0 ? this.arrayLength(args[0]!, false) : this.intAt(0n, at);
       const little: Expr = { id: nextId(this.ctx.tables().ids), kind: "bool", value: callee.name.endsWith("LE"), ...at };
       call = this.typedCall(`array buffer read ${read}`, [object, offset, little], at);
+    } else if (BUFFER_WRITE_WIDTHS.get(callee.name) !== undefined) {
+      const width = BUFFER_WRITE_WIDTHS.get(callee.name)!;
+      if (args.length < 1 || args.length > 2) throw new CompileError("E0504", `'${callee.name}' takes the value to write and an optional offset`, e.start, e.end);
+      const offset = args.length > 1 ? this.arrayLength(args[1]!, false) : this.intAt(0n, at);
+      const little: Expr = { id: nextId(this.ctx.tables().ids), kind: "bool", value: callee.name.endsWith("LE"), ...at };
+      // A 64-bit write takes a bigint as Node's does; the others any number, made the helper's.
+      const value = width === "u64" || width === "i64" ? cloneExpr(args[0]!) : this.numberAs(args[0]!, width === "f32" || width === "f64" ? "f64" : "i64");
+      call = this.typedCall(`array buffer write ${width}`, [object, value, offset, little], at);
+    } else if (callee.name === "write") {
+      call = this.bufferWrite(e, object, at);
+    } else if (callee.name === "copy") {
+      if (args.length < 1 || args.length > 4) throw new CompileError("E0504", "'copy' takes the Buffer to copy into, and an optional target start, source start and source end", e.start, e.end);
+      const targetStart = args.length > 1 ? this.arrayLength(args[1]!, false) : this.intAt(0n, at);
+      const sourceStart = args.length > 2 ? this.arrayLength(args[2]!, false) : this.intAt(0n, at);
+      const sourceEnd = args.length > 3 ? this.arrayLength(args[3]!, false) : this.intAt(9223372036854775807n, at);
+      call = this.typedCall("array buffer copy", [object, cloneExpr(args[0]!), targetStart, sourceStart, sourceEnd], at);
+    } else if (callee.name === "swap16" || callee.name === "swap32" || callee.name === "swap64") {
+      if (args.length > 0) throw new CompileError("E0504", `'${callee.name}' takes no arguments`, e.start, e.end);
+      call = this.typedCall(`array buffer ${callee.name}`, [object], at);
     } else if (callee.name === "indexOf" || callee.name === "includes") {
       if (args.length > 2) throw new CompileError("E0504", `'${callee.name}' takes the text to find and an optional offset`, e.start, e.end);
       const from = args.length > 1 ? this.arrayLength(args[1]!, false) : this.intAt(0n, at);
@@ -4535,6 +4554,38 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     const made = this.become(e, call);
     return this.callMade(made);
+  }
+
+  // A number given to std as an 'i64' or an 'f64', which every sized number converts to.
+  private numberAs(this: Mut<this>, a: Ref<Expr>, to: "i64" | "f64"): Expr {
+    const type: TypeNode = { id: nextId(this.ctx.tables().ids), kind: "ref", name: to, args: [], start: a.start, end: a.end };
+    const made: Expr = { id: nextId(this.ctx.tables().ids), kind: "as", expr: cloneExpr(a), type, start: a.start, end: a.end };
+    this.ctx.tables().numericAs.addId(made.id);
+    return made;
+  }
+
+  // `buf.write(s, offset?, length?, encoding?)`, the encoding also taken second or third as Node
+  // takes it, told apart by being a string.
+  /** @throws {CompileError} */
+  private bufferWrite(this: Mut<this>, e: Ref<Call>, object: Expr, at: Ref<Span>): Expr {
+    const args: Ref<Expr[]> = e.args;
+    const usage = "'write' takes a string, then an optional offset, length and encoding";
+    if (args.length < 1 || args.length > 4) throw new CompileError("E0504", usage, e.start, e.end);
+    let numbers: Expr[] = [];
+    let encodingAt: usize = 0;
+    for (let i: usize = 1; i < args.length; i++) {
+      const t = this.value(args[i]!);
+      this.ctx.exprsState.once.add(args[i]!.id);
+      const held = this.isRefType(t) ? this.ctx.typing().rec(t).to : t;
+      if (stringLike(this.ctx.tables().typing, held) || i === 3) {
+        if (i + 1 !== args.length) throw new CompileError("E0504", usage, args[i]!.start, args[i]!.end);
+        encodingAt = i;
+      } else numbers.push(this.arrayLength(args[i]!, false));
+    }
+    const offset = numbers.length > 0 ? cloneExpr(numbers[0]!) : this.intAt(0n, at);
+    const length = numbers.length > 1 ? cloneExpr(numbers[1]!) : this.intAt(-1n, at);
+    const encoding = this.bufferEncoding(encodingAt > 0 ? args[encodingAt]! : undefined, at);
+    return this.typedCall("array buffer write text", [object, cloneExpr(args[0]!), offset, length, encoding], at);
   }
 
   // Whether a Buffer's `indexOf` or `includes` looks for text, as Node's do, rather than a byte.
@@ -12193,8 +12244,9 @@ function floatInto(from: Type, to: Type): string {
 // The array methods that change their array, which a subarray's copy can't take.
 const SUBARRAY_WRITES = new Set(["push", "pop", "sort", "shift", "unshift", "splice", "reverse", "fill", "copyWithin", "set", "reserve", "shrinkToFit"]);
 // Node's Buffer methods std has besides its reads.
-const BUFFER_METHODS = new Set(["toString", "equals", "compare"]);
+const BUFFER_METHODS = new Set(["toString", "equals", "compare", "write", "copy", "swap16", "swap32", "swap64"]);
 const BUFFER_WIDTHS = new Map<string, string>(Object.entries(BUFFER_READS));
+const BUFFER_WRITE_WIDTHS = new Map<string, string>(Object.entries(BUFFER_WRITES));
 const TYPED_MEMBERS = new Set(["byteLength", "byteOffset", "buffer", "BYTES_PER_ELEMENT"]);
 // The methods an array of references refuses: what each gives back, or is given to keep, would
 // borrow nothing.

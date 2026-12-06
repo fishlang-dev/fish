@@ -393,7 +393,7 @@ test("the curve picks the feature freeing the most lines first, and frees a file
 
 test("a project using Buffer ports, but for the Buffer members std lacks, found by name", () => {
   const dir = project([
-    ["a.ts", 'import { Buffer } from "node:buffer";\nexport function pack(a: Uint8Array): Buffer {\n  const head = Buffer.alloc(4);\n  head.writeUInt32BE(a.length, 0);\n  return Buffer.concat([head, Buffer.from(a)]);\n}\n'],
+    ["a.ts", 'import { Buffer } from "node:buffer";\nexport function pack(a: Uint8Array): Buffer {\n  const head = Buffer.alloc(4);\n  head.writeUIntBE(a.length, 0, 4);\n  return Buffer.concat([head, Buffer.from(a)]);\n}\n'],
     ["b.ts", "export const one = 1;\n"],
   ]);
   const r = ranked([dir]);
