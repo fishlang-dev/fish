@@ -1723,7 +1723,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       r.methods.push(method);
       this.host.tables.typing.setRec(t, r);
     } else {
-      const f = this.member(m);
+      const f = m.kind === "get" || m.kind === "set" ? this.member(getterAsField(m)) : this.member(m);
       if (this.host.tables.typing.holdsPattern(f.type)) throw unsupported("template literal pattern types in interface fields", m);
       const name = f.name;
       this.noteMember(i, t, inherited, name, m, false, false);
@@ -2264,6 +2264,16 @@ function primitiveNamed(name: string): Type {
 // Whether a parameter is a method's `this`.
 function isThisParam(p: Ref<Param>): boolean {
   return p.pattern.kind === "ident" && p.pattern.name === "this";
+}
+
+// An interface's `get x(): T` is the readonly property `x: T`, which a class getter or a public
+// field satisfies and `Dyn` reads through the getter; a setter has no meaning there yet.
+/** @throws {CompileError} */
+function getterAsField(m: Ref<Extract<TypeMember, { kind: "get" | "set" }>>): TypeMember {
+  if (m.kind === "set") throw unsupported("setters in interfaces", m);
+  if (typeof m.name !== "string") throw symbolKey(m.name);
+  if (m.returns === undefined) throw new CompileError("E0104", `getter '${m.name}' implicitly returns 'any'; add a return type`, m.start, m.end);
+  return { id: m.id, kind: "property", name: m.name, optional: false, readonly: true, type: cloneTypeNode(m.returns), start: m.start, end: m.end };
 }
 
 // The name a member is written with, when it is a string.
