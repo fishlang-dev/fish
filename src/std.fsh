@@ -14295,6 +14295,10 @@ type ReadableStreamReadResult<T> = { done: true } | { done: false; value: T };
 // argument inside an alias or a shared inside a shared isn't carried into a generic class's
 // instances.
 class ReadableStream<T> {
+  // For a branch tee() made, the error its source failed with, which a read of the branch throws
+  // too: kept beside the state, not in it, so the branch's generator holds no handle to its own
+  // stream.
+  private teeFailure: shared<{ failed: Lock<string[]> }>[] = [];
   private state: shared<{ source: Lock<Dyn<AsyncGenerator<T>>[]>; locked: Atomic<i64>; items: Lock<T[]>; closed: Atomic<i64>; failure: Lock<Error[]>; cancel: Lock<((reason: string) => void)[]>; wake: Lock<Channel<boolean>[]>; unread: Atomic<i64> }>;
 
   constructor(source?: UnderlyingSource<T>) {
@@ -14341,6 +14345,7 @@ class ReadableStream<T> {
   __handle(): ReadableStream<T> {
     let stream = new ReadableStream<T>();
     stream.state = this.state.clone();
+    stream.teeFailure = this.teeFailure.clone();
     return stream;
   }
 
@@ -14362,6 +14367,10 @@ class ReadableStream<T> {
   __failed(): void throws Error {
     const failed = this.state.failure.update((f) => f.length > 0 ? f[0]!.message : null);
     if (failed !== null) throw new Error(failed);
+    for (const t of this.teeFailure) {
+      const upstream = t.failed.update((f) => f.length > 0 ? f[0]!.clone() : null);
+      if (upstream !== null) throw new Error(upstream);
+    }
   }
 
   // Drops the stream's generator unread and runs its source's cancel, once.
@@ -14396,6 +14405,21 @@ class ReadableStream<T> {
     await __streamPipe<T>(this, dest);
   }
 
+  // Two streams that each give every value this one gives, so one can be hashed, logged or cached
+  // while the other is forwarded. This stream is locked to them. A value read through one branch
+  // is cloned into the other's queue until that branch reads it, so a branch read slowly, or not
+  // at all, holds what the other has read past; an error this stream fails with reaches both.
+  tee(): [ReadableStream<T>, ReadableStream<T>] throws TypeError {
+    this.__lock();
+    const tee = shared<{ left: Lock<T[]>; right: Lock<T[]>; gate: Semaphore }>({ left: new Lock<T[]>([]), right: new Lock<T[]>([]), gate: new Semaphore(1) });
+    const failure = shared<{ failed: Lock<string[]> }>({ failed: new Lock<string[]>([]) });
+    let a = ReadableStream.from<T>(__streamBranch<T>(this.__handle(), tee.clone(), failure.clone(), 0));
+    a.teeFailure.push(failure.clone());
+    let b = ReadableStream.from<T>(__streamBranch<T>(this.__handle(), tee, failure.clone(), 1));
+    b.teeFailure.push(failure);
+    return [a, b];
+  }
+
   // The pair's readable side, with this stream piped into its writable side once it is read.
   pipeThrough<U>(pair: { writable: WritableStream<T>; readable: ReadableStream<U> }): ReadableStream<U> {
     const writable = pair.writable;
@@ -14418,6 +14442,49 @@ async function __streamPiped<T>(from: ReadableStream<T>, to: WritableStream<T>):
   try {
     await __streamPipe<T>(from, to);
   } catch (_e) {}
+}
+
+// The value a tee's branch has queued for it, if any.
+function __streamTaken<T>(tee: Ref<shared<{ left: Lock<T[]>; right: Lock<T[]>; gate: Semaphore }>>, side: i64): T | null {
+  if (side === 0) return tee.left.update((q) => q.shift());
+  return tee.right.update((q) => q.shift());
+}
+
+// A tee branch's next value, read from the source by one branch at a time: what the other branch
+// queued for it while it waited for its turn, or the source's next, cloned into the other's queue.
+async function __streamTeeRead<T>(source: Ref<ReadableStream<T>>, tee: Ref<shared<{ left: Lock<T[]>; right: Lock<T[]>; gate: Semaphore }>>, side: i64): Promise<ReadableStreamReadResult<T>> throws Error {
+  const _turn = await tee.gate.acquire();
+  const queued = __streamTaken<T>(tee, side);
+  if (queued !== null) return { done: false, value: queued };
+  const r = await __streamRead<T>(source);
+  if (r.done === true) return r;
+  const copy = r.value.clone();
+  if (side === 0) tee.right.update((q) => q.push(copy));
+  else tee.left.update((q) => q.push(copy));
+  return r;
+}
+
+// One of a tee's branches. A generator a stream holds can't throw, so the source's error is kept
+// where both branches' reads look for it, and the branch ends.
+async function* __streamBranch<T>(source: ReadableStream<T>, tee: shared<{ left: Lock<T[]>; right: Lock<T[]>; gate: Semaphore }>, failure: shared<{ failed: Lock<string[]> }>, side: i64): AsyncGenerator<T> {
+  while (true) {
+    const queued = __streamTaken<T>(tee, side);
+    if (queued !== null) {
+      yield queued;
+      continue;
+    }
+    try {
+      const r = await __streamTeeRead<T>(source, tee, side);
+      if (r.done === true) return;
+      yield r.value;
+    } catch (e) {
+      const message = e.message.clone();
+      failure.failed.update((f) => {
+        if (f.length === 0) f.push(message);
+      });
+      return;
+    }
+  }
 }
 
 // Generic code awaits these free functions rather than a stream's async methods, which
