@@ -22,7 +22,7 @@ export const COMMANDS: Command[] = [
   { name: "repl", summary: "try lines of Fish one at a time", usage: ["fishc repl"] },
   { name: "new", summary: "make a package in a new directory", usage: ["fishc new <name>"] },
   { name: "init", summary: "make a package in this directory", usage: ["fishc init [<name>]"] },
-  { name: "add", summary: "add a dependency from the registry", usage: ["fishc add <name>[@<range>] [-p <member>]"] },
+  { name: "add", summary: "add a dependency from the registry, a path or git", usage: ["fishc add <name>[@<range>] [-p <member>]", "fishc add [<name>] --path <dir> [-p <member>]", "fishc add [<name>] --git <url> [--rev <commit>] [-p <member>]"] },
   { name: "update", summary: "move dependencies to the newest versions their ranges allow", usage: ["fishc update [<name>]"] },
   { name: "publish", summary: "pack a package and submit it to the registry", usage: ["fishc publish [-p <member>] [--dry-run] [--allow-dirty] [--submit [--fork <url>] [--yes]]"] },
   { name: "fmt", summary: "format Fish source", usage: ["fishc fmt [<path>...] [-p <member>] [--check]", "fishc fmt - [--check]"] },
