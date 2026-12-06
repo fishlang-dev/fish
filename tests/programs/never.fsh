@@ -61,3 +61,12 @@ function f(s: "a" | "b" | "c"): i64 {
 }
 function main() { print(f("a")) }
 // error: type '"c"' is not assignable to type 'never'
+// case: never_assert_message
+function f(s: "a" | "b"): i64 {
+  if (s === "a") return 1
+  if (s === "b") return 2
+  assert(false, s)
+  return 0
+}
+function main() { print(f("b")) }
+// expect: 2

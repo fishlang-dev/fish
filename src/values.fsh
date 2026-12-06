@@ -4129,8 +4129,9 @@ export class Expressions<C extends Context> implements Union<C> {
     this.condition(e.args[0]!);
     if (e.args.length > 1) {
       const t = this.read(e.args[1]!);
-      if (!stringLike(this.ctx.tables().typing, t)) throw new CompileError("E0504", `an assertion's message is a string, not '${this.ctx.typing().show(t)}'`, e.args[1]!.start, e.args[1]!.end);
-      if (t !== "string") this.coerce(e.args[1]!, t, "string", "");
+      // A message read where narrowing left nothing (a value narrowed to never) is code that can't run.
+      if (t !== "never" && !stringLike(this.ctx.tables().typing, t)) throw new CompileError("E0504", `an assertion's message is a string, not '${this.ctx.typing().show(t)}'`, e.args[1]!.start, e.args[1]!.end);
+      if (t !== "string" && t !== "never") this.coerce(e.args[1]!, t, "string", "");
     }
     const tb = this.ctx.tables();
     tb.asserts.setId(e.id, textAt(tb.files, { start: e.args[0]!.start, end: e.args[0]!.end }));
