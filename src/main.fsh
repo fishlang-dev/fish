@@ -10,7 +10,7 @@ import { demangled, helperName, namesFrom, namesText, plainName } from "./demang
 import { buildFor, fileCosts, formatFiles, formatMemory, formatTimings, formatUsage, FRONT_END, NATIVE_STAGES, newCompilation, newSession, newTimings, objectsNote, partEnd, partStart, stageEnd, stageStart, STOP_STAGES, stopAfter, type BuildFlag, type Compilation, type Peaks, type Reading, type Session, type Tables, type Timings } from "./compilation.fsh";
 import { expanded, sourced } from "./analysis.fsh";
 import { cachedSession } from "./mathlib.fsh";
-import { CompileError, copyNames, formatError, movedOffset, type Names, type Source } from "./diag.fsh";
+import { CompileError, copyNames, formatError, locate, movedOffset, type Names, type Source } from "./diag.fsh";
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
 import { resolvePackages } from "./dependencies.fsh";
 import { workspaceAbove, workspaceOf, type Member, type Workspace } from "./workspace.fsh";
@@ -39,7 +39,7 @@ import { documented, indexPage, modulePage, pageName, type Documented } from "./
 import { displayFixPath, fixProgram } from "./fix.fsh";
 import { formatReproducer, fuzzHarnessImports, fuzzHarnessMain, liftFuzz, shellQuote, type FuzzTarget } from "./fuzz.fsh";
 import { explainChecked, serveLsp } from "./lsp.fsh";
-import { directive, fix, migrations, REJECTS, type Imported } from "./migrate.fsh";
+import { directive, fix, migrations, REJECTS, RULES, type Imported } from "./migrate.fsh";
 import { dependencies, hideMains, harnessImports, harnessMain, liftTests, runDefaults, runTests, stopTests, testFunctions, testNamesIn, type Outcome, type RunOptions, type Test } from "./tests.fsh";
 import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
 import { compare, formatComparison, formatReport, readReport, sources, survey, type Report as SurveyReport } from "./survey.fsh";
@@ -1582,10 +1582,18 @@ async function runFuzz(session: BuildSession, dir: string, files: Ref<string[]>,
 // error is, then the count. A file named itself that is native is said to have nothing to lint.
 // With `fixing`, each file's auto fixes are written first, a `.ts` file moving to its `.fsh` name,
 // and what is left is reported. Gives the exit code: 1 when anything is to change or couldn't be
-// read or written, else 0.
+// read or written, else 0. `rules`, when given, are the only rules reported and fixed, and a `.ts`
+// file moves only when A10, whose fix that is, is among them. With `json`, the hits are printed as
+// one JSON object and every other line goes to stderr.
 /** @throws {IoError} */
-function lintPaths(paths: string[], fixing: boolean): i64 {
+function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined, json: boolean): i64 {
   let code = 0;
+  const say = (line: string) => {
+    if (json) console.error(line);
+    else console.log(line);
+  };
+  const renaming = rules === undefined || rules.includes("A10");
+  let reported: { file: string; rule: string; action: string; message: string; start: usize; end: usize; line: usize; column: usize; endLine: usize; endColumn: usize }[] = [];
   const problem = (message: string) => {
     console.error(message.replace(/^fishc fmt/, "fishc lint"));
     code = 1;
@@ -1620,7 +1628,7 @@ function lintPaths(paths: string[], fixing: boolean): i64 {
   // The `.ts` files named that move to their `.fsh` names under `--fix`, settled before any file is
   // written: each parses, its fixes apply, and no file has its `.fsh` name. Imports are renamed
   // against these and the `.fsh` files already there, and only then.
-  let settled = new Set(files.filter((f) => f.named && f.path.endsWith(".ts") && !f.path.endsWith(".d.ts") && !existsSync(`${f.path.slice(0, -3)}.fsh`) && fixes(f.path)).map((f) => resolve(f.path)));
+  let settled = new Set(files.filter((f) => renaming && f.named && f.path.endsWith(".ts") && !f.path.endsWith(".d.ts") && !existsSync(`${f.path.slice(0, -3)}.fsh`) && fixes(f.path)).map((f) => resolve(f.path)));
   // The files written with an import of each settled file's `.fsh` name.
   let importers = new Map<string, string[]>();
   const noFiles: string[] = [];
@@ -1634,7 +1642,7 @@ function lintPaths(paths: string[], fixing: boolean): i64 {
     let src = "";
     try {
       if (named && path.endsWith(".d.ts")) {
-        console.log(`fishc lint: '${shown}' is a declaration file, which describes JavaScript rather than holding code to port, so it isn't linted`);
+        say(`fishc lint: '${shown}' is a declaration file, which describes JavaScript rather than holding code to port, so it isn't linted`);
         continue;
       }
       src = readFileSync(path, "utf8");
@@ -1649,18 +1657,18 @@ function lintPaths(paths: string[], fixing: boolean): i64 {
       }
       if (edition === "broken") continue;
       if (edition === "native" || edition === "rc") {
-        if (named) console.log(`fishc lint: '${shown}' is in the ${edition} edition, so there's nothing to lint`);
+        if (named) say(`fishc lint: '${shown}' is in the ${edition} edition, so there's nothing to lint`);
         continue;
       }
       let parsing: Ids = { last: 0 };
       parse(src, parsing);
       if (fixing) {
-        const to = typescript ? `${path.slice(0, -3)}.fsh` : undefined;
+        const to = typescript && renaming ? `${path.slice(0, -3)}.fsh` : undefined;
         if (to !== undefined && existsSync(to)) {
           problem(`fishc lint: '${shown}' isn't fixed, since '${fromHere(to)}', its Fish name, already exists`);
           continue;
         }
-        const { text, fixed } = fixedText(src, shown, importsOf(path, settled));
+        const { text, fixed } = fixedText(src, shown, importsOf(path, settled), rules);
         if (text === undefined) {
           unfixable = true;
           continue;
@@ -1677,19 +1685,28 @@ function lintPaths(paths: string[], fixing: boolean): i64 {
           }
         }
         for (const target of settledImports(path, src, settled)) importers.set(target, [...(importers.get(target) ?? [...noFiles]), to !== undefined ? fromHere(to) : shown]);
-        if (fixed > 0) console.log(`fixed ${fixed} in ${shown}`);
+        if (fixed > 0) say(`fixed ${fixed} in ${shown}`);
         if (to !== undefined) {
           at = to;
           shown = fromHere(to);
-          console.log(`renamed ${fromHere(path)} to ${shown}`);
+          say(`renamed ${fromHere(path)} to ${shown}`);
         }
         src = text;
       }
       let numbering: Ids = { last: 0 };
-      let found = migrations(parseWithComments(src, numbering), src, importsOf(path, settled));
+      let found = migrations(parseWithComments(src, numbering), src, importsOf(path, settled)).filter((h) => rules === undefined || rules.includes(h.rule));
       found.sort((a, b) => (a.start !== b.start ? (a.start as i64) - (b.start as i64) : (a.end as i64) - (b.end as i64)));
-      if (at.endsWith(".ts")) found.unshift({ rule: "A10", action: "auto", start: 0, end: 0, message: `the file becomes '${basename(at, ".ts")}.fsh', its Fish name; 'fishc lint --fix' renames it` });
-      for (const hit of found) console.log(formatError(new CompileError("E0802", hit.message ?? REJECTS[hit.rule]!, hit.start, hit.end), shown, src, `${hit.action} ${hit.rule}`));
+      if (at.endsWith(".ts") && renaming) found.unshift({ rule: "A10", action: "auto", start: 0, end: 0, message: `the file becomes '${basename(at, ".ts")}.fsh', its Fish name; 'fishc lint --fix' renames it` });
+      for (const hit of found) {
+        const message = hit.message ?? REJECTS[hit.rule]!;
+        if (!json) {
+          console.log(formatError(new CompileError("E0802", message, hit.start, hit.end), shown, src, `${hit.action} ${hit.rule}`));
+          continue;
+        }
+        const from = locate(src, hit.start);
+        const until = locate(src, hit.end);
+        reported.push({ file: shown, rule: hit.rule, action: hit.action, message, start: hit.start, end: hit.end, line: from.line, column: from.col, endLine: until.line, endColumn: until.col });
+      }
       hits += found.length;
       if (found.length > 0) changed++;
     } catch (e) {
@@ -1698,7 +1715,8 @@ function lintPaths(paths: string[], fixing: boolean): i64 {
       else problem(formatError(e, shown, src));
     }
   }
-  console.log(`${hits} to change in ${changed} file${changed === 1 ? "" : "s"}`);
+  if (json) console.log(indented(JSON.stringify({ hits: reported, files: changed })));
+  else console.log(`${hits} to change in ${changed} file${changed === 1 ? "" : "s"}`);
   return hits > 0 || unfixable ? 1 : code;
 }
 
@@ -1913,9 +1931,9 @@ function fixes(path: string): boolean {
 
 // The file's text with its auto fixes, or undefined, said, when a fix left text that doesn't
 // parse, which would be the lint's mistake.
-function fixedText(src: string, shown: string, fsh: Imported): { text?: string; fixed: usize } {
+function fixedText(src: string, shown: string, fsh: Imported, rules: Ref<string[] | undefined>): { text?: string; fixed: usize } {
   try {
-    return fix(src, (specifier) => fsh(specifier));
+    return fix(src, (specifier) => fsh(specifier), rules === undefined ? undefined : [...rules]);
   } catch (e) {
     console.error(`fishc lint: '${shown}' was left as it was, because a fix gave text that doesn't parse (${(e as { message: string }).message}); please report it`);
     return { fixed: 0 };
@@ -3091,6 +3109,7 @@ async function main(): Promise<void> {
           "timings-json": { type: "string" },
           "no-check-cache": { type: "boolean" },
           sanitize: { type: "string", multiple: true },
+          rule: { type: "string", multiple: true },
           "pgo-instrument": { type: "boolean" },
           pgo: { type: "string", multiple: true },
           timeout: { type: "string" },
@@ -3302,12 +3321,15 @@ async function main(): Promise<void> {
   }
   if (command === "lint") {
     let paths = positionals.slice(1);
-    if (flags.some((k) => k !== "panic" && k !== "fix") || values.panic !== "unwind") fail(usageOf("lint"));
+    if (flags.some((k) => k !== "panic" && k !== "fix" && k !== "rule" && k !== "json") || values.panic !== "unwind") fail(usageOf("lint"));
+    const rules = values.rule === undefined ? undefined : [...values.rule];
+    const unknown = rules === undefined ? undefined : rules.find((r) => !RULES.includes(r));
+    if (unknown !== undefined) fail(`fishc lint: '${unknown}' isn't a rule; the rules are ${RULES.join(", ")}`);
     if (paths.length === 0) {
       const found = findManifest(process.cwd()) ?? fail(`fishc lint: no ${MANIFEST} here or in any directory above; name the files to lint, or run it inside a package`);
       paths.push(dirname(found!));
     }
-    process.exit(lintPaths(paths, values.fix === true));
+    process.exit(lintPaths(paths, values.fix === true, rules, values.json === true));
   }
   if (command === "fix") {
     const usage = usageOf("fix");

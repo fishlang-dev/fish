@@ -26,7 +26,7 @@ export const COMMANDS: Command[] = [
   { name: "update", summary: "move dependencies to the newest versions their ranges allow", usage: ["fishc update [<name>]"] },
   { name: "publish", summary: "pack a package and submit it to the registry", usage: ["fishc publish [-p <member>] [--dry-run] [--allow-dirty] [--submit [--fork <url>] [--yes]]"] },
   { name: "fmt", summary: "format Fish source", usage: ["fishc fmt [<path>...] [-p <member>] [--check]", "fishc fmt - [--check]"] },
-  { name: "lint", summary: "report TypeScript habits that mean something else in Fish", usage: ["fishc lint [<path>...] [--fix]"] },
+  { name: "lint", summary: "report TypeScript habits that mean something else in Fish", usage: ["fishc lint [<path>...] [--fix] [--rule <id>]... [--json]"] },
   { name: "fix", summary: "apply the fixes the compiler suggests for borrow, move and mutability errors", usage: ["fishc fix [<file.fsh>] [--dry-run] [--check]"] },
   { name: "test", summary: "run a package's test blocks", usage: ["fishc test [<file> | <filter>] [-p <member>] [--release] [--timeout <ms>] [--jobs <n>] [--no-doc] [--seed <n>] [--sim [--seed <n>] [--seeds <count>]] [--watch | --interpret]", "fishc test [<file> | <filter>] -g -o <out> [--release]"] },
   { name: "fuzz", summary: "run a package's fuzz blocks", usage: ["fishc fuzz [<file.fsh>] [<filter>] [--runs <n>] [--max-time <sec>] [--corpus <dir>] [--artifacts <dir>] [--replay <file>] [--no-asan] [--list]"] },
