@@ -157,11 +157,11 @@ test("libbrotlienc for another target is looked for only in its sysroot", () => 
   } catch (e) {
     assert(false, e.message);
   }
-  same(shown(findBrotli(musl(["-target", "x86_64-unknown-linux-musl"]))), "missing: fishc build: std:compress needs libbrotlienc built for x86_64-unknown-linux-musl, and no sysroot was given; install brotli's headers and libraries into a sysroot for that target and build the program again", "with no sysroot");
+  same(shown(findBrotli(musl(["-target", "x86_64-unknown-linux-musl"]))), "missing: fishc build: brotli, in std:compress and std:zlib, needs libbrotlienc and libbrotlidec built for x86_64-unknown-linux-musl, and no sysroot was given; install brotli's headers and libraries into a sysroot for that target and build the program again", "with no sysroot");
   const empty = findBrotli(musl(["-target", "x86_64-unknown-linux-musl", "--sysroot", sysroot]));
   assert("missing" in empty, `found in an empty sysroot: ${shown(empty)}`);
   write(join(sysroot, "usr", "include", "brotli", "encode.h"), "");
-  same(shown(findBrotli(musl(["-target", "x86_64-unknown-linux-musl", "--sysroot", sysroot]))), `compile: [] link: ["-lbrotlienc","-lbrotlicommon"]`, "with the headers in the sysroot");
+  same(shown(findBrotli(musl(["-target", "x86_64-unknown-linux-musl", "--sysroot", sysroot]))), `compile: [] link: ["-lbrotlienc","-lbrotlidec","-lbrotlicommon"]`, "with the headers in the sysroot");
   removed(tmp);
 }, { timeout: 60_000 });
 

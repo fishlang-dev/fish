@@ -121,3 +121,46 @@ function main() throws ZlibError {
     console.log(e.name, e.code, e.message);
   }
 }
+// case: zlib_brotli
+// expect: true true
+// expect: quality 1: true
+// expect: empty: true 0
+// expect: promises: true
+// expect: unexpected end of file Z_BUF_ERROR
+// expect: RangeError ERR_BROTLI_INVALID_PARAM 9 is not a valid Brotli parameter
+// expect: RangeError ERR_BUFFER_TOO_LARGE Cannot create a Buffer larger than 100 bytes
+// expect: Initialization failed ERR_ZLIB_INITIALIZATION_FAILED
+import { brotliCompress, brotliCompressSync, brotliDecompress, brotliDecompressSync, constants, ZlibError } from "node:zlib";
+async function main() throws ZlibError {
+  const text = "fish swim in schools ".repeat(200);
+  const packed = brotliCompressSync(text);
+  const back = new TextDecoder().decode(brotliDecompressSync(packed.clone()));
+  console.log(packed.length < 100, back === text);
+  const fast = brotliCompressSync(text, { params: { [constants.BROTLI_PARAM_QUALITY]: 1, [constants.BROTLI_PARAM_MODE]: constants.BROTLI_MODE_TEXT } });
+  console.log("quality 1:", new TextDecoder().decode(brotliDecompressSync(fast)) === text);
+  const empty = brotliCompressSync("");
+  console.log("empty:", empty.length > 0, brotliDecompressSync(empty).length);
+  const later = await brotliCompress(text);
+  const again = await brotliDecompress(later);
+  console.log("promises:", new TextDecoder().decode(again) === text);
+  try {
+    brotliDecompressSync(packed.slice(0, 10));
+  } catch (e) {
+    console.log(e.message, e.code);
+  }
+  try {
+    brotliCompressSync(text, { params: { "9": 1 } });
+  } catch (e) {
+    console.log(e.name, e.code, e.message);
+  }
+  try {
+    brotliDecompressSync(packed.clone(), { maxOutputLength: 100 });
+  } catch (e) {
+    console.log(e.name, e.code, e.message);
+  }
+  try {
+    brotliDecompressSync(packed, { params: { [constants.BROTLI_PARAM_NDIRECT]: 1 } });
+  } catch (e) {
+    console.log(e.message, e.code);
+  }
+}
