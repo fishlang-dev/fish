@@ -4087,6 +4087,15 @@ class Codegen implements PrintHost, ComptimeHost {
       this.emit(`${has} = icmp ne i32 ${made}, 0`);
       return has;
     }
+    // `stream.shutdown(how)`, "write" when not given; a string naming no half panics.
+    if (callee.name === "shutdown") {
+      const how = e.args.length > 0 ? this.value(e.args[0]!) : this.text("write");
+      const [known, bad] = [this.temp(), this.temp()];
+      this.emit(`${known} = call i32 @fsh_rt_socket_shutdown(ptr ${handle}, ptr ${how})`);
+      this.emit(`${bad} = icmp eq i32 ${known}, 0`);
+      this.lowering().panicIf(bad, "a stream's 'shutdown' takes 'read', 'write' or 'both'", { start: e.start, end: e.end });
+      return undefined;
+    }
     // `group.spawn(p)`: the future's frame moves into a new task of the group, with the glue
     // that gives the group the error it throws.
     if (callee.name === "spawn" && this.tables.typing.rec(t).which === "TaskGroup") {

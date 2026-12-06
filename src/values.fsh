@@ -5468,6 +5468,7 @@ export class Expressions<C extends Context> implements Union<C> {
   private blockCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: BlockType): { type: Type; what: string } {
     const which = this.ctx.typing().rec(t).which;
     if (which === "JsValue") return this.jsMethodCall(e, callee, t);
+    if (callee.name === "shutdown" && (which === "TcpStream" || which === "UnixStream")) return this.shutdownCall(e, callee);
     if (which === "UdpSocket") return this.udpCall(e, callee);
     if (which === "TaskGroup" && callee.name === "spawn") return this.groupSpawn(e, callee);
     // A wait may also take an AbortSignal, as its last argument.
@@ -5477,7 +5478,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (count === undefined) {
       const has = which === "Semaphore" ? "it has 'acquire' and 'available'" : which === "Channel" ? "it has 'send', 'receive', 'close' and 'clone'"
         : which === "AbortController" ? "it has 'abort' and 'signal'" : which === "AbortSignal" ? "it has 'throwIfAborted' and 'aborted'" : which === "TaskGroup" ? "it has 'spawn' and 'signal'"
-        : which === "TcpListener" ? "it has 'accept' and 'port'" : which === "UnixListener" ? "it has 'accept', and dropping it stops listening but leaves its socket file" : which === "TcpStream" || which === "UnixStream" ? "it has 'read', 'write' and 'clone', and dropping it closes it" : "dropping it gives its slot back";
+        : which === "TcpListener" ? "it has 'accept' and 'port'" : which === "UnixListener" ? "it has 'accept', and dropping it stops listening but leaves its socket file" : which === "TcpStream" || which === "UnixStream" ? "it has 'read', 'write', 'shutdown' and 'clone', and dropping it closes it" : "dropping it gives its slot back";
       throw new CompileError("E0502", `'${this.ctx.typing().show(t)}' has no method '${callee.name}'; ${has}`, callee.start, callee.end);
     }
     if (this.linked(callee)) throw unsupported(`optional chains calling '${which}' methods`, callee);
@@ -5537,6 +5538,24 @@ export class Expressions<C extends Context> implements Union<C> {
   // A UdpSocket's `sendTo(bytes, host, port)`, `receiveFrom()`, `connect(host, port)`, `send(bytes)`
   // and `receive()`. Each but connect, which never waits, may take an AbortSignal last.
   /** @throws {CompileError} */
+  // A stream's `shutdown(how?)`: its "write" half by default, as Node's end() half-closes, or its
+  // "read" half or "both", the stream itself staying open, as Rust's TcpStream::shutdown does. A
+  // literal names a half or is refused here; any other string is checked when it runs.
+  /** @throws {CompileError} */
+  private shutdownCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
+    if (this.linked(callee)) throw unsupported("optional chains calling 'shutdown'", callee);
+    if (e.args.length > 1) throw new CompileError("E0504", "'shutdown' takes which half to close, \"read\", \"write\" or \"both\", or nothing for \"write\"", e.start, e.end);
+    if (e.args.length === 1) {
+      const arg = e.args[0]!;
+      if (arg.kind === "string" && arg.value !== "read" && arg.value !== "write" && arg.value !== "both") throw new CompileError("E0504", `'shutdown' closes "read", "write" or "both", not "${arg.value}"`, arg.start, arg.end);
+      this.expect(arg, "string");
+      const given = this.value(arg);
+      const said = `'shutdown' takes "read", "write" or "both", not '${this.ctx.typing().show(given)}'`;
+      this.coerce(arg, given, "string", said);
+    }
+    return { type: "void", what: "'shutdown'" };
+  }
+
   private udpCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
     const name = callee.name;
     const what = `'${name}'`;
