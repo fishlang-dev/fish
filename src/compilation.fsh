@@ -276,8 +276,9 @@ export type Tables = {
   awaitedNow: NodeSet<Expr>;
   // std:util's `inspect` calls.
   inspectCalls: NodeSet<Expr>;
-  // The `isDeepStrictEqual` calls checked as the `===` they were turned into.
-  deepEqualities: NodeSet<Expr>;
+  // The `isDeepStrictEqual` and `Object.is` calls checked as the `===` they were turned into,
+  // which compares floats as SameValue does.
+  sameValues: NodeSet<Expr>;
   // The calls `spawnBlocking` makes of a function it was given other than as an arrow.
   blockingRuns: NodeSet<Expr>;
   // Where each function `spawnBlocking` runs starts, which the closures made of it share: they
@@ -502,7 +503,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     groupCalls: new NodeSet<Expr>(),
     awaitedNow: new NodeSet<Expr>(),
     inspectCalls: new NodeSet<Expr>(),
-    deepEqualities: new NodeSet<Expr>(),
+    sameValues: new NodeSet<Expr>(),
     blockingRuns: new NodeSet<Expr>(),
     blockingTasks: new Set<usize>(),
     parsedArgs: new NodeSet<Expr>(),

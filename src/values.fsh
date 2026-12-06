@@ -96,40 +96,6 @@ export function isPrint(callee: Ref<Expr>): boolean {
 // Where a print writes: stdout, or stderr for `console.error` and `console.warn`.
 export const printStream = (callee: Ref<Expr>): 1 | 2 => (callee.kind === "member" && callee.name !== "log" ? 2 : 1);
 
-// Whether a value of the type can hold a float anywhere inside it.
-function holdsFloat(typing: Ref<Typing>, start: Type): boolean {
-  let seen = new TypeSet<Type>();
-  let stack: Type[] = [start];
-  while (stack.length > 0) {
-    const t = stack.pop()!;
-    if (typeof t === "string") {
-      if (isFloat(t)) return true;
-    } else if (!seen.has(t)) {
-      heldTypes(typing, t, stack);
-      seen.add(t);
-    }
-  }
-  return false;
-}
-
-// What `holdsFloat` looks into from a type: what it holds, and its fields.
-function heldTypes(typing: Ref<Typing>, t: Exclude<Type, string>, stack: Mut<Type[]>): void {
-  const r = typing.rec(t);
-  if (r.kind === "ref" || r.kind === "pointer") stack.push(r.to);
-  else if (r.kind === "interior" || r.kind === "shared" || r.kind === "block" || r.kind === "dyn" || r.kind === "recursive") stack.push(r.of);
-  else if (r.kind === "param" && r.concrete !== undefined) stack.push(r.concrete);
-  else if (r.kind === "array" || r.kind === "fixed") stack.push(r.element);
-  else if (r.kind === "map") {
-    stack.push(r.key);
-    stack.push(r.value);
-  }
-  else if (r.kind === "class" && r.base !== undefined) stack.push(r.base);
-  else if (r.kind === "brand") stack.push(r.base);
-  else if (r.kind === "union") for (const m of r.members) stack.push(m);
-  for (const f of typing.fieldsOf(t)) stack.push(f.type);
-}
-
-
 // The name a place is read through: `a` for `a`, `a.b` and `a[i]`, and `this` for `this.x`.
 function placeRoot(x: Ref<Expr>): string | undefined {
   if (x.kind === "ident") return x.name;
@@ -2365,7 +2331,7 @@ export class Expressions<C extends Context> implements Union<C> {
       const right: Ref<Expr> = e.args[1]!;
       const compared: Expr = { id: 0, kind: "binary", op: "===", left: cloneExpr(left), right: cloneExpr(right), start: e.start, end: e.end };
       const equality = this.ctx.tables().rewrites.replace(e, compared);
-      this.ctx.tables().deepEqualities.addId(equality.id);
+      this.ctx.tables().sameValues.addId(equality.id);
       return { type: this.value(equality), what: "'isDeepStrictEqual'" };
     }
     if (target !== undefined && this.ctx.macroBody(target.bodyId)) throw new CompileError("E0503", `'${target.name}' is a macro, applied to a declaration as '@${target.name}'; it isn't called as a function`, e.start, e.end);
@@ -4690,12 +4656,40 @@ export class Expressions<C extends Context> implements Union<C> {
   /** @throws {CompileError} */
   private objectStatic(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
     const name = callee.name;
-    if (name !== "keys" && name !== "values" && name !== "entries") throw new CompileError("E0502", `'Object' has no '${name}' yet; it has 'keys', 'values' and 'entries'`, callee.start, callee.end);
+    if (name !== "keys" && name !== "values" && name !== "entries" && name !== "is") throw new CompileError("E0502", `'Object' has no '${name}' yet; it has 'keys', 'values', 'entries' and 'is'`, callee.start, callee.end);
     if (callee.optional || e.optional) throw new CompileError("E0505", `'Object' is always there, so 'Object.${name}' is called without '?.'`, e.start, e.end);
     if (e.typeArgs.length > 0) throw new CompileError("E0106", `'Object.${name}' takes no type arguments`, e.start, e.end);
+    if (name === "is") return this.objectIs(e);
     if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw new CompileError("E0504", `'Object.${name}' takes the object to read`, e.start, e.end);
     return this.objectStaticOf(e, name, e.args[0]!);
   }
+  // `Object.is(a, b)`: the `===` Fish's values already have, but with floats compared as SameValue
+  // does, NaN equal to NaN and -0 apart from 0. JavaScript's compares objects by identity, which
+  // Fish values don't have, so they are refused rather than compared by value.
+  /** @throws {CompileError} */
+  private objectIs(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    if (e.args.length !== 2) throw new CompileError("E0504", "'Object.is' takes 2 arguments", e.start, e.end);
+    this.refuseSpread(e.args);
+    const compared: Expr = { id: 0, kind: "binary", op: "===", left: cloneExpr(e.args[0]!), right: cloneExpr(e.args[1]!), start: e.start, end: e.end };
+    const equality = this.ctx.tables().rewrites.replace(e, compared);
+    this.ctx.tables().sameValues.addId(equality.id);
+    const type = this.value(equality);
+    if (equality.kind === "binary") {
+      this.identityless(equality.left);
+      this.identityless(equality.right);
+    }
+    return { type, what: "'Object.is'" };
+  }
+
+  /** @throws {CompileError} */
+  private identityless(this: Mut<this>, side: Ref<Expr>): void {
+    const t = this.ctx.tables().typing.lower(this.ctx.held().types.get(side) ?? "null");
+    const kind = this.kindOf(t);
+    if (kind === "object" || kind === "class" || kind === "array" || kind === "fixed" || kind === "recursive" || kind === "variant") {
+      throw new CompileError("E0504", `'Object.is' compares by identity, which Fish's values don't have; compare '${this.ctx.typing().show(t)}' by value with '==='`, side.start, side.end);
+    }
+  }
+
   /** @throws {CompileError} */
   private objectStaticOf(this: Mut<this>, e: Ref<Call>, name: string, o: Ref<Expr>): { type: Type; what: string } {
     const probe = this.spannedCopy(o);
@@ -9437,11 +9431,6 @@ export class Expressions<C extends Context> implements Union<C> {
   /** @throws {CompileError} */
   private binaryValue(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>): Type {
     if (this.presence(e)) return "boolean";
-    // Each instance of an isDeepStrictEqual checks its own operands' types.
-    if (this.ctx.view().deepEqualities.has(e)) {
-      this.deepOperand(e.left);
-      this.deepOperand(e.right);
-    }
     // The migration lint rewrites loose equality to strict, so native code never uses it.
     if (e.op === "==" || e.op === "!=") throw new CompileError("E0802", `'${e.op}' is not supported; use '${e.op}='`, e.start, e.end);
     if (e.op === "&&" || e.op === "||") {
@@ -9488,14 +9477,6 @@ export class Expressions<C extends Context> implements Union<C> {
     if (e.op === "+" && (stringLike(this.ctx.tables().typing, left) || stringLike(this.ctx.tables().typing, right) || enumText(this.ctx.tables().typing, left) || enumText(this.ctx.tables().typing, right))) return this.join(e.left, left, e.right, right);
     const [a, b] = this.sameNumbers(e.left, left, e.right, right, false);
     return binaryType(this.ctx.tables().typing, e.op, a, b, { start: e.start, end: e.end });
-  }
-
-  // An operand of an isDeepStrictEqual, whose instance checks it isn't a float.
-  /** @throws {CompileError} */
-  private deepOperand(this: Mut<this>, a: Ref<Expr>): void {
-    const t = this.value(a);
-    this.ctx.exprsState.once.add(a.id);
-    if (holdsFloat(this.ctx.tables().typing, t)) throw new CompileError("E0801", "'isDeepStrictEqual' over floats isn't supported yet: Node's compares them as Object.is does, NaN equal to NaN and -0 apart from 0, unlike '==='", a.start, a.end);
   }
 
   // A field read through a reference loads what it points to.
