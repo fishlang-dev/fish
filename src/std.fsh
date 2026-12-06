@@ -12165,7 +12165,9 @@ export type ZipHeader = { path: string; type: ZipEntryType; size: i64; mode: i64
 export type ZipEntry = { path: string; type: ZipEntryType; size: i64; mode: i64; mtime: i64; target: string; data: u8[] };
 export type ZipSource = string | u8[] | ReadableStream<u8[]>;
 export type ZipLimits = { maxEntries?: i64; maxBytes?: i64; maxRatio?: i64 };
-export type ZipPackOptions = { cwd?: string; level?: i64 };
+// As std:tar's, with level the deflate level, 0 to 9.
+export type ZipPackOptions = { cwd?: string; level?: i64; filter?: (path: string) => boolean };
+export type ZipPackEntry = { path: string; data: u8[]; mode?: i64; mtime?: i64 };
 
 const MAX_ENTRIES = 10000;
 const MAX_BYTES = 1073741824;
@@ -12617,133 +12619,181 @@ function dosParts(seconds: i64): [i64, i64] {
 
 type __zipRecord = { name: u8[]; method: i64; crc: i64; packed: i64; unpacked: i64; date: i64; time: i64; mtime: i64; external: i64; offset: i64 };
 
+// One entry's local header and data, deflated at level when that is smaller, and its record for
+// the central directory; kind is its file type bits, and offset where its header starts.
+function entryBytes(path: string, raw: Ref<u8[]>, kind: i64, mode: i64, mtime: i64, level: i64, offset: i64): [u8[], __zipRecord] throws ZlibError {
+  const name = new TextEncoder().encode(path);
+  const crc = crc32(raw);
+  const unpacked = raw.length as i64;
+  let method = 0;
+  let deflated: u8[] = [];
+  if (kind === 0o100000 && unpacked > 0) {
+  deflated = deflateRawSync(raw.clone(), { level });
+  if ((deflated.length as i64) < unpacked) method = 8;
+  }
+  const packed = method === 8 ? deflated.length as i64 : unpacked;
+  const [date, time] = dosParts(mtime);
+  const external = (kind | (mode & 0o7777)) * 65536 + (kind === 0o040000 ? 16 : 0);
+  const big = unpacked >= ALL32 || packed >= ALL32;
+  let out: u8[] = [];
+  put(out, 0x04034b50, 4);
+  put(out, big ? 45 : 20, 2);
+  // Bit 11 marks names as UTF-8.
+  put(out, 0x0800, 2);
+  put(out, method, 2);
+  put(out, time, 2);
+  put(out, date, 2);
+  put(out, crc, 4);
+  put(out, big ? ALL32 : packed, 4);
+  put(out, big ? ALL32 : unpacked, 4);
+  put(out, name.length as i64, 2);
+  put(out, big ? 29 : 9, 2);
+  for (const b of name) out.push(b);
+  if (big) {
+    put(out, 1, 2);
+    put(out, 16, 2);
+    put(out, unpacked, 8);
+    put(out, packed, 8);
+  }
+  // The extended timestamp: its modification time to the second.
+  put(out, 0x5455, 2);
+  put(out, 5, 2);
+  out.push(1);
+  put(out, mtime, 4);
+  if (method === 8) for (const b of deflated) out.push(b);
+  else for (const b of raw) out.push(b);
+  return [out, { name, method, crc, packed, unpacked, date, time, mtime, external, offset }];
+}
+
+// The central directory of the records, and the end records after it, offset being where it starts.
+function central(records: Ref<__zipRecord[]>, offset: i64): u8[] {
+  let out: u8[] = [];
+  for (const r of records) {
+    const wide = r.unpacked >= ALL32 || r.packed >= ALL32 || r.offset >= ALL32;
+    put(out, 0x02014b50, 4);
+    // Made by Unix, so readers take the mode from the external attributes.
+    put(out, 3 * 256 + (wide ? 45 : 20), 2);
+    put(out, wide ? 45 : 20, 2);
+    put(out, 0x0800, 2);
+    put(out, r.method, 2);
+    put(out, r.time, 2);
+    put(out, r.date, 2);
+    put(out, r.crc, 4);
+    put(out, wide ? ALL32 : r.packed, 4);
+    put(out, wide ? ALL32 : r.unpacked, 4);
+    put(out, r.name.length as i64, 2);
+    put(out, wide ? 37 : 9, 2);
+    put(out, 0, 2);
+    put(out, 0, 2);
+    put(out, 0, 2);
+    put(out, r.external, 4);
+    put(out, wide ? ALL32 : r.offset, 4);
+    for (const b of r.name) out.push(b);
+    if (wide) {
+      put(out, 1, 2);
+      put(out, 24, 2);
+      put(out, r.unpacked, 8);
+      put(out, r.packed, 8);
+      put(out, r.offset, 8);
+    }
+    put(out, 0x5455, 2);
+    put(out, 5, 2);
+    out.push(1);
+    put(out, r.mtime, 4);
+  }
+  const count = records.length as i64;
+  const cdSize = out.length as i64;
+  if (count >= 65535 || offset >= ALL32 || cdSize >= ALL32) {
+    // ZIP64's end record, then its locator, before the classic record pointing past them.
+    const at = offset + cdSize;
+    put(out, 0x06064b50, 4);
+    put(out, 44, 8);
+    put(out, 3 * 256 + 45, 2);
+    put(out, 45, 2);
+    put(out, 0, 4);
+    put(out, 0, 4);
+    put(out, count, 8);
+    put(out, count, 8);
+    put(out, cdSize, 8);
+    put(out, offset, 8);
+    put(out, 0x07064b50, 4);
+    put(out, 0, 4);
+    put(out, at, 8);
+    put(out, 1, 4);
+  }
+  put(out, 0x06054b50, 4);
+  put(out, 0, 2);
+  put(out, 0, 2);
+  put(out, count >= 65535 ? 65535 : count, 2);
+  put(out, count >= 65535 ? 65535 : count, 2);
+  put(out, cdSize >= ALL32 ? ALL32 : cdSize, 4);
+  put(out, offset >= ALL32 ? ALL32 : offset, 4);
+  put(out, 0, 2);
+  return out;
+}
+
 // A zip archive of the paths, each relative to cwd, and everything under each directory, as its
 // chunks, each file deflated at level unless storing it is smaller.
 export async function* pack(paths: string[], options: ZipPackOptions = {}): AsyncGenerator<u8[]> throws IoError | ZlibError {
   const cwd = options.cwd ?? ".";
   const level = options.level ?? 6;
+  const filter = options.filter;
   let records: __zipRecord[] = [];
   let offset = 0;
   for (const given of paths) {
     let found: string[] = [];
     walked(cwd, given, found);
+    let dropped: string[] = [];
     for (const path of found) {
+      if (dropped.some((d) => path.startsWith(d + "/"))) continue;
+      if (filter !== null && !filter(path)) {
+        dropped.push(path);
+        continue;
+      }
       const full = join(cwd, path);
       const st = lstatSync(full);
       const mtime = Math.floor(st.mtimeMs / 1000.0) as i64;
       const directory = st.isDirectory();
       const link = st.isSymbolicLink();
       if (!directory && !link && !st.isFile()) continue;
-      const name = new TextEncoder().encode(directory && !path.endsWith("/") ? path + "/" : path);
-      let data: u8[] = link ? new TextEncoder().encode(readlinkSync(full)) : directory ? [] : readFileSync(full);
-      const crc = crc32(data);
-      const unpacked = data.length as i64;
-      let method = 0;
-      if (!directory && !link && unpacked > 0) {
-        const deflated = deflateRawSync(data.clone(), { level });
-        if ((deflated.length as i64) < unpacked) {
-          data = deflated;
-          method = 8;
-        }
-      }
-      const [date, time] = dosParts(mtime);
+      const none: u8[] = [];
+      const data = link ? new TextEncoder().encode(readlinkSync(full)) : directory ? none : readFileSync(full);
       const kind = directory ? 0o040000 : link ? 0o120000 : 0o100000;
-      const external = (kind | (st.mode & 0o7777)) * 65536 + (directory ? 16 : 0);
-      const big = unpacked >= ALL32 || (data.length as i64) >= ALL32;
-      let out: u8[] = [];
-      put(out, 0x04034b50, 4);
-      put(out, big ? 45 : 20, 2);
-      // Bit 11 marks names as UTF-8.
-      put(out, 0x0800, 2);
-      put(out, method, 2);
-      put(out, time, 2);
-      put(out, date, 2);
-      put(out, crc, 4);
-      put(out, big ? ALL32 : data.length as i64, 4);
-      put(out, big ? ALL32 : unpacked, 4);
-      put(out, name.length as i64, 2);
-      put(out, big ? 29 : 9, 2);
-      for (const b of name) out.push(b);
-      if (big) {
-        put(out, 1, 2);
-        put(out, 16, 2);
-        put(out, unpacked, 8);
-        put(out, data.length as i64, 8);
-      }
-      // The extended timestamp: its modification time to the second.
-      put(out, 0x5455, 2);
-      put(out, 5, 2);
-      out.push(1);
-      put(out, mtime, 4);
-      for (const b of data) out.push(b);
-      records.push({ name, method, crc, packed: data.length as i64, unpacked, date, time, mtime, external, offset });
+      const [out, record] = entryBytes(directory && !path.endsWith("/") ? path + "/" : path, data, kind, st.mode, mtime, level, offset);
+      records.push(record);
       offset += out.length as i64;
       yield out;
     }
   }
-  let central: u8[] = [];
-  for (const r of records) {
-    const wide = r.unpacked >= ALL32 || r.packed >= ALL32 || r.offset >= ALL32;
-    put(central, 0x02014b50, 4);
-    // Made by Unix, so readers take the mode from the external attributes.
-    put(central, 3 * 256 + (wide ? 45 : 20), 2);
-    put(central, wide ? 45 : 20, 2);
-    put(central, 0x0800, 2);
-    put(central, r.method, 2);
-    put(central, r.time, 2);
-    put(central, r.date, 2);
-    put(central, r.crc, 4);
-    put(central, wide ? ALL32 : r.packed, 4);
-    put(central, wide ? ALL32 : r.unpacked, 4);
-    put(central, r.name.length as i64, 2);
-    put(central, wide ? 37 : 9, 2);
-    put(central, 0, 2);
-    put(central, 0, 2);
-    put(central, 0, 2);
-    put(central, r.external, 4);
-    put(central, wide ? ALL32 : r.offset, 4);
-    for (const b of r.name) central.push(b);
-    if (wide) {
-      put(central, 1, 2);
-      put(central, 24, 2);
-      put(central, r.unpacked, 8);
-      put(central, r.packed, 8);
-      put(central, r.offset, 8);
+  yield central(records, offset);
+}
+
+// An archive of entries made in memory, in their order, as its bytes: each a file, or a directory
+// when its path ends in '/', with mode 0o644 or 0o755 for a directory and time 0 unless given, so
+// the same entries make the same archive. cwd isn't read.
+export function packEntries(items: ZipPackEntry[], options: ZipPackOptions = {}): u8[] throws ZlibError {
+  const level = options.level ?? 6;
+  const filter = options.filter;
+  let out: u8[] = [];
+  let records: __zipRecord[] = [];
+  let dropped: string[] = [];
+  for (const e of items) {
+    const directory = e.path.endsWith("/");
+    if (dropped.some((d) => e.path.startsWith(d))) continue;
+    if (filter !== null && !filter(e.path)) {
+      if (directory) dropped.push(e.path);
+      continue;
     }
-    put(central, 0x5455, 2);
-    put(central, 5, 2);
-    central.push(1);
-    put(central, r.mtime, 4);
+    const mode = e.mode ?? (directory ? 0o755 : 0o644);
+    const mtime = e.mtime ?? 0;
+    const none: u8[] = [];
+    const [bytes, record] = entryBytes(e.path, directory ? none : e.data, directory ? 0o040000 : 0o100000, mode, mtime, level, out.length as i64);
+    records.push(record);
+    for (const b of bytes) out.push(b);
   }
-  const count = records.length as i64;
-  const cdSize = central.length as i64;
-  if (count >= 65535 || offset >= ALL32 || cdSize >= ALL32) {
-    // ZIP64's end record, then its locator, before the classic record pointing past them.
-    const at = offset + cdSize;
-    put(central, 0x06064b50, 4);
-    put(central, 44, 8);
-    put(central, 3 * 256 + 45, 2);
-    put(central, 45, 2);
-    put(central, 0, 4);
-    put(central, 0, 4);
-    put(central, count, 8);
-    put(central, count, 8);
-    put(central, cdSize, 8);
-    put(central, offset, 8);
-    put(central, 0x07064b50, 4);
-    put(central, 0, 4);
-    put(central, at, 8);
-    put(central, 1, 4);
-  }
-  put(central, 0x06054b50, 4);
-  put(central, 0, 2);
-  put(central, 0, 2);
-  put(central, count >= 65535 ? 65535 : count, 2);
-  put(central, count >= 65535 ? 65535 : count, 2);
-  put(central, cdSize >= ALL32 ? ALL32 : cdSize, 4);
-  put(central, offset >= ALL32 ? ALL32 : offset, 4);
-  put(central, 0, 2);
-  yield central;
+  const end = central(records, out.length as i64);
+  for (const b of end) out.push(b);
+  return out;
 }
 
 // The archive pack makes, written to file.
