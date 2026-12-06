@@ -9,6 +9,8 @@ import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } f
 import { dirname, join } from "node:path";
 import { argv } from "node:process";
 import { rustSymbol, trusted } from "../../src/rust.fsh";
+import { manifest as cargoToml } from "../../src/rustshim.fsh";
+import type { RustCrate } from "../../src/modules.fsh";
 import { fishcPath, ran, removed, root as repo, same, scratch, text, type Ran } from "./support.fsh";
 
 function fixture(): string {
@@ -1187,3 +1189,9 @@ test("a Rust value Fish holds can't borrow the receiver or a lent Rust value, an
   sameOut(checked(dir), 0, "3 3 3\n", "", "the program");
   removed(root);
 }, { timeout: 120_000 });
+
+test("a renamed crate is listed under its alias with Cargo's package key", () => {
+  const crates: RustCrate[] = [{ dependency: { name: "json", package: "serde_json", version: "1", start: 0, end: 0 }, dir: "/p" }];
+  const toml = cargoToml(crates);
+  assert(toml.includes(`\n"json" = { package = "serde_json", version = "1" }\n`), toml);
+});
