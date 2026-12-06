@@ -72,6 +72,7 @@ export function literalValue(e: Ref<Expr>): string | bigint | boolean | undefine
 // empty, being a literal, or having a field of a literal.
 type Test =
   | { kind: "fits"; type: Type }
+  | { kind: "pattern"; type: Type }
   | { kind: "keyed"; verdicts: TypeMap<Type, Verdict> }
   | { kind: "of"; of: Kind }
   | { kind: "instance"; of: Type | undefined }
@@ -108,6 +109,10 @@ export function guard<H extends GuardHost>(host: Mut<H>, written: Ref<Expr>): Gu
     host.predicateNarrows(e, proved.index, proved.type, facts.yes.size > 0, facts.no.size > 0);
     return facts;
   }
+  // `s matches T` leaves s's members that are a T, a plain string becoming one, and when false the
+  // members that aren't.
+  const pattern = host.tables().patternTests.get(e);
+  if (pattern !== undefined && (e.kind === "call" || e.kind === "matches")) return split(host, e.kind === "call" ? e.args[0]! : e.expr, { kind: "pattern", type: pattern }, true);
   if (e.kind === "unary" && e.op === "!") {
     const inner = guard(host, e.operand);
     return { yes: inner.no, no: inner.yes };
@@ -232,7 +237,12 @@ function split<H extends GuardHost>(host: Mut<H>, subject: Ref<Expr>, test: Test
 // point at one member inside the union, but to several only through a shared copy.
 function kept(typing: Mut<Typing>, members: Ref<Type[]>, test: Ref<Test>, drop: Verdict, key: string, mutable: boolean | undefined, ruledOut: boolean): Facts {
   let left: Type[] = [];
-  for (const m of members) if (verdict(typing, test, m) !== drop) left.push(m);
+  for (const m of members) {
+    const v = verdict(typing, test, m);
+    if (v === drop) continue;
+    // A string that may match a pattern is a T where it does.
+    left.push(test.kind === "pattern" && drop === "no" && v === "both" ? test.type : m);
+  }
   if (left.length === 0) return ruledOut ? new Map([[key, "never"]]) : new Map();
   const single = left.length === 1;
   const union = typing.unionType(left);
@@ -244,6 +254,9 @@ function verdict(typing: Mut<Typing>, test: Ref<Test>, m: Type): Verdict {
   switch (test.kind) {
     case "fits":
       return typing.fits(m, test.type) ? "yes" : "no";
+    case "pattern":
+      if (typing.fits(m, test.type)) return "yes";
+      return typing.kindOf(m) !== "literal" && typing.lower(m) === "string" ? "both" : "no";
     case "keyed":
       return test.verdicts.get(m) ?? "both";
     case "of":

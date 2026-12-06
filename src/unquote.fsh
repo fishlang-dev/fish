@@ -211,6 +211,8 @@ export function unquoteExpr(ids: Mut<Ids>, v: Ref<Value>): Expr {
       return unquoteExpr_as(ids, v);
     case "satisfies":
       return unquoteExpr_satisfies(ids, v);
+    case "matches":
+      return unquoteExpr_matches(ids, v);
     case "assertion":
       return unquoteExpr_assertion(ids, v);
   }
@@ -666,6 +668,8 @@ function unquoteUnion3(ids: Mut<Ids>, v: Ref<Value>): Expr | Extract<Stmt, { kin
       return unquoteExpr_as(ids, v);
     case "satisfies":
       return unquoteExpr_satisfies(ids, v);
+    case "matches":
+      return unquoteExpr_matches(ids, v);
     case "assertion":
       return unquoteExpr_assertion(ids, v);
     case "block":
@@ -972,6 +976,11 @@ function unquoteExpr_as(ids: Mut<Ids>, v: Ref<Value>): Extract<Expr, { kind: "as
 /** @throws {Error} */
 function unquoteExpr_satisfies(ids: Mut<Ids>, v: Ref<Value>): Extract<Expr, { kind: "as" | "satisfies" }> {
   return { kind: "satisfies", start: count(field(v, "start")), end: count(field(v, "end")), expr: unquoteExpr(ids, field(v, "expr")), type: unquoteTypeNode(ids, field(v, "type")), id: nextId(ids) };
+}
+
+/** @throws {Error} */
+function unquoteExpr_matches(ids: Mut<Ids>, v: Ref<Value>): Extract<Expr, { kind: "matches" }> {
+  return { kind: "matches", start: count(field(v, "start")), end: count(field(v, "end")), expr: unquoteExpr(ids, field(v, "expr")), type: unquoteTypeNode(ids, field(v, "type")), id: nextId(ids) };
 }
 
 /** @throws {Error} */

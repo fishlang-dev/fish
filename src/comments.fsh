@@ -1133,7 +1133,7 @@ function handleAsExpression(a: Mut<Attacher>, c: Ref<Context>): boolean {
   const p = c.p;
   const f = c.f;
   const k = kindAt(a.tree, e);
-  if (k !== "as" && k !== "satisfies") return false;
+  if (k !== "as" && k !== "satisfies" && k !== "matches") return false;
   const src = a.tree.src;
   const onExpr = p >= 0 && p === one(a.tree, e, "expr");
   // After the `as` itself, a comment leads the type, so formatting again doesn't move it.

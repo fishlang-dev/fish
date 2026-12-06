@@ -204,6 +204,7 @@ function showExpr(e: Ref<Expr>, src: string): string {
       return `(yield${e.delegate ? "*" : ""}${e.value !== undefined ? ` ${showExpr(e.value, src)}` : ""})`;
     case "as":
     case "satisfies":
+    case "matches":
       return `(${showExpr(e.expr, src)} ${e.kind} ${show(e.type, src)})`;
     case "assertion":
       return `(<${show(e.type, src)}>${showExpr(e.expr, src)})`;
@@ -689,6 +690,9 @@ const EXPRESSIONS: [string, string][] = [
   ["a as T > b", "((a as T) > b)"],
   ["a && b as T", "(a && (b as T))"],
   ["x satisfies Config", "(x satisfies Config)"],
+  ["a && s matches Px", "(a && (s matches Px))"],
+  ["!(s matches Px)", "(!(s matches Px))"],
+  ["matches(x)", "matches(x)"],
   ["<T>x.y", "(<T>x.y)"],
   ["<T>x + 1", "((<T>x) + 1)"],
   ["<A<B>>x", "(<A<B>>x)"],
