@@ -6781,6 +6781,14 @@ class TlsListener {
   }
 }
 
+// What a TLS stream's session agreed, in fsh_rt_tls_session's fields.
+function __tlsSession(conn: Ref<TcpStream>): string[] throws IoError {
+  const said = conn.tlsSession();
+  const fields = said.split("\x01");
+  if (fields.length < 4) throw new IoError("tls.sessionInfo can't read the session: " + said);
+  return fields;
+}
+
 async function __tlsListen(host: string, port: i64, cert: string, key: string): Promise<TlsListener> throws IoError {
   const listener = await TcpListener.bind(host, port);
   const why = listener.listenTls(cert, key);
@@ -10256,6 +10264,26 @@ export async function connect(host: string, port: i64, options: ConnectOptions =
   const conn = await TcpStream.connect(host, port, signal.clone());
   await __tlsClient(conn, options.serverName ?? host, options.ca ?? "", signal);
   return conn;
+}
+
+// The peer's certificate: its subject and issuer as Node's X509Certificate gives them, an
+// attribute a line, as "CN=localhost"; its validity as OpenSSL prints times, as
+// "Nov  1 22:21:09 2026 GMT"; and the SHA-256 of its DER as colon-separated uppercase hex.
+export type PeerCertificate = { subject: string; issuer: string; validFrom: string; validTo: string; fingerprint256: string };
+
+// version is as "TLSv1.3" and cipher OpenSSL's name for the suite. alpnProtocol is null when ALPN
+// chose none, and peerCertificate when the peer sent none, as a client a server doesn't ask
+// for one doesn't.
+export type SessionInfo = { version: string; cipher: string; alpnProtocol: string | null; peerCertificate: PeerCertificate | null };
+
+// What a TLS stream's session agreed, once its handshake has run: tls.connect's has, and an
+// accepted connection's runs in its first read or write.
+export function sessionInfo(conn: Ref<TcpStream>): SessionInfo throws IoError {
+  const fields = __tlsSession(conn);
+  const alpn = fields[2].clone();
+  let peer: PeerCertificate | null = null;
+  if (fields.length >= 8) peer = { subject: fields[3].clone(), issuer: fields[4].clone(), validFrom: fields[5].clone(), validTo: fields[6].clone(), fingerprint256: fields[7].clone() };
+  return { version: fields[0].clone(), cipher: fields[1].clone(), alpnProtocol: alpn.length > 0 ? alpn : null, peerCertificate: peer };
 }
 
 // cert is a PEM certificate chain and key its private key.
@@ -15005,7 +15033,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   const encoding = httpUsed || bufferUsed || (btoaUsed && btoa.length > 0) || (atobUsed && atob.length > 0) || seen.encoder;
   const dated = httpUsed || uses(seen, dates, ["Date"]);
   // serve takes a TlsListener.
-  const secure = fetchUsed || httpUsed || uses(seen, tls, ["__tlsClient", "__tlsClientOffering", "__tlsListen", "TlsListener"]);
+  const secure = fetchUsed || httpUsed || uses(seen, tls, ["__tlsClient", "__tlsClientOffering", "__tlsListen", "__tlsSession", "TlsListener"]);
   const streamed = httpUsed || uses(seen, streaming, STREAM_NAMES);
   // The checker turns typed arrays' constructors and methods into calls of these helpers.
   const typing = (dataViewUsed && dataView.length > 0) || seen.typedArray;
