@@ -16,7 +16,7 @@ import { ARRAY, DYN, atNamesIn, compound, Conversions, llvmOf, nameAt, structNam
 import { made, type PatternInfo } from "./match.fsh";
 import { dispatchOf, HASHED_ARMS, i32Text, type Dispatch } from "./perfect.fsh";
 import { STD_BASE } from "./std.fsh";
-import { EMBEDDED, LIVE, idOf, type RecordOf, type Typing, type ArrayRecord, type FixedRecord, TypeMap, TypeSet, isLock, literalText, copyField, type ClassRecord, copyMethod, type InterfaceType, type ClosureType, type FixedType, type RefType, integerInfo, SLEEP, YIELD_NOW, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type InteriorType, type PointerType, type SharedType, type BlockType, type DynType, type Method, type Field, digest, fullDigest, isFloat, isInteger, readsFrom, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type UnionType, type RecursiveType, type LiteralType, type VariantType, isNumeric } from "./typing.fsh";
+import { EMBEDDED, LIVE, idOf, type RecordOf, type Typing, type ArrayRecord, type FixedRecord, TypeMap, TypeSet, isLock, literalText, copyField, type ClassRecord, copyMethod, type InterfaceType, type ClosureType, type FixedType, type RefType, integerInfo, SLEEP, YIELD_NOW, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type InteriorType, type PointerType, type SharedType, type BlockType, type DynType, type Method, type Field, digest, fullDigest, isFloat, isInteger, readsFrom, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type UnionType, type RecursiveType, type LiteralType, type VariantType, isNumeric, type BrandType, type Refinement, refinementWants } from "./typing.fsh";
 import { NodeMap, walk, walkWhile, type AnyNode, type NodeSet } from "./nodes.fsh";
 import { boxes, heldAsSeveral, innerOf, keepsAll, keepsPart, membersOf, needsDrop, partOf, partsOf, PlaceFaults, Places, sharedPlace, unboxes } from "./places.fsh";
 import { assignedNames, closureAssigned } from "./flow.fsh";
@@ -2016,6 +2016,27 @@ class Codegen implements PrintHost, ComptimeHost {
 
   widens(this: Mut<this>, e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>): boolean {
     return this.places().widens(e);
+  }
+
+
+  // `x as B & Range<1, 100>` and the like: x made its base, then checked, panicking when it doesn't
+  // hold to the refinement.
+  refinedAs(this: Mut<this>, e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>, refined: Type): string {
+    const b = this.tables.typing.rec(refined as Exclude<Type, string> as BrandType);
+    const from = this.cur().coercions.get(e.expr) ?? this.cur().types.get(e.expr)!;
+    let v: string;
+    if (from === "bigint") {
+      const big = this.value(e.expr);
+      v = this.bigTo(big, b.base);
+    } else if (isNumeric(from) && isNumeric(b.base)) {
+      const n = this.value(e.expr);
+      v = this.cast(n, from, b.base as Numeric);
+    } else v = this.value(e.expr, true);
+    const holds = this.refinementHolds(v, b.base, b.refine!);
+    const fails = this.temp();
+    this.emit(`${fails} = xor i1 ${holds}, true`);
+    this.lowering().panicIf(fails, `'as ${this.tables.typing.show(refined)}' failed: the value is not ${refinementWants(b.refine!, b.base)}`, { start: e.start, end: e.end });
+    return v;
   }
 
 
@@ -8082,7 +8103,7 @@ class Codegen implements PrintHost, ComptimeHost {
   // `JSON.parse<T>(s)`: s read as a T. A failure, or text left after the value, throws a
   // JsonError holding the reader's message.
   parseJsonCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
-    const type = this.cur().types.get(e)!;
+    const type = this.cur().spelled?.get(e) ?? this.cur().types.get(e)!;
     const s = this.value(e.args[0]!);
     const r = this.temp();
     this.emit(`${r} = call ptr @fsh_rt_json_in(ptr ${s})`);
@@ -8113,14 +8134,17 @@ class Codegen implements PrintHost, ComptimeHost {
 
   // Reads a value of a type through the function made for it, which reports whether it could.
   jsonRead(this: Mut<this>, r: string, type: Type): [ok: string, v: string] {
-    const t = this.tables.typing.lower(type);
+    const low = this.tables.typing.lower(type);
+    // A type holding refinements is read as written, so each is checked; it is laid out lowered.
+    const kept = this.tables.typing.holdsBrand(type) ? this.tables.typing.lowerKeepingBrands(type) : low;
+    const t = kept !== low && this.readsRefined(kept, new TypeSet<Type>()) ? kept : low;
     let name = this.jsonReaders.get(t);
     if ((name === undefined || name === "")) {
       const described2 = this.tables.typing.described(t);
       name = `@fsh.json.read.${this.stableId("json.read", described2, typeOwner(t))}`;
       this.jsonReaders.set(t, name);
       const saved = this.setAside();
-      const line = `store ${this.llvm(t)} ${this.readParts("%r", t)}, ptr %out`;
+      const line = `store ${this.llvm(low)} ${this.readParts("%r", t)}, ptr %out`;
       this.emit(line);
       this.emit("ret i1 true");
       this.out.push(`define internal i1 ${name}(ptr %r, ptr %out) {`);
@@ -8131,10 +8155,75 @@ class Codegen implements PrintHost, ComptimeHost {
       this.out.push("");
       this.takeUp(saved);
     }
-    const [slot, ok, v] = [this.alloca(this.llvm(t)), this.temp(), this.temp()];
+    const [slot, ok, v] = [this.alloca(this.llvm(low)), this.temp(), this.temp()];
     this.emit(`${ok} = call i1 ${name}(ptr ${r}, ptr ${slot})`);
-    this.emit(`${v} = load ${this.llvm(t)}, ptr ${slot}`);
+    this.emit(`${v} = load ${this.llvm(low)}, ptr ${slot}`);
     return [ok, v];
+  }
+
+  // Whether reading `t` checks a refinement: one it is, or one its fields or elements hold.
+  readsRefined(this: Mut<this>, t: Type, seen: Mut<TypeSet<Type>>): boolean {
+    if (typeof t === "string" || seen.has(t)) return false;
+    seen.add(t);
+    const r = this.tables.typing.rec(t);
+    if (r.kind === "brand") return r.refine !== undefined;
+    if (r.kind === "array" && r.typed === undefined) return this.readsRefined(r.element, seen);
+    if (r.kind === "object" && r.tuple !== true && r.match !== true) return r.fields.some((f) => this.readsRefined(f.type, seen));
+    return false;
+  }
+
+  // A refinement's value: its base, read, then checked; the error names what it holds, where the
+  // value starts.
+  readRefined(this: Mut<this>, r: string, t: BrandType): string {
+    const b = this.tables.typing.rec(t);
+    if (b.refine === undefined) return this.readParts(r, b.base);
+    const mark = this.alloca("[3 x i64]");
+    this.emit(`call void @fsh_rt_json_save(ptr ${r}, ptr ${mark})`);
+    const v = this.readParts(r, b.base);
+    const holds = this.refinementHolds(v, b.base, b.refine);
+    const what = refinementWants(b.refine, b.base);
+    this.jsonGuard(holds, "i1", (cg) => {
+      if (b.base === "string") cg.emit(`call void @fsh_rt_str_release(ptr ${v})`);
+      cg.emit(`call void @fsh_rt_json_restore(ptr ${r}, ptr ${mark})`);
+      const ignored = cg.temp();
+      const text = cg.cString(what);
+      cg.emit(`${ignored} = call i32 @fsh_rt_json_unlike(ptr ${r}, ptr ${text})`);
+    });
+    return v;
+  }
+
+  // An i1 telling whether `v`, of a refinement's base, holds to it.
+  refinementHolds(this: Mut<this>, v: string, base: Type, refine: Ref<Refinement>): string {
+    let tests: string[] = [];
+    const test = (cg: Mut<Codegen>, line: string) => {
+      const x = cg.temp();
+      cg.emit(`${x} = ${line}`);
+      tests.push(x);
+    };
+    if (refine.range !== undefined) {
+      const type = this.llvm(base);
+      if (isFloat(base)) {
+        test(this, `fcmp oge ${type} ${v}, ${floatConstant(refine.range.min as f64, base as "f32" | "f64")}`);
+        test(this, `fcmp ole ${type} ${v}, ${floatConstant(refine.range.max as f64, base as "f32" | "f64")}`);
+      } else {
+        const signed = integerInfo(base as Integer).signed;
+        test(this, `icmp ${signed ? "sge" : "uge"} ${type} ${v}, ${refine.range.min}`);
+        test(this, `icmp ${signed ? "sle" : "ule"} ${type} ${v}, ${refine.range.max}`);
+      }
+    }
+    if (refine.minLength !== undefined || refine.maxLength !== undefined) {
+      const n = this.temp();
+      this.emit(`${n} = call i64 @fsh_rt_str_units(ptr ${v})`);
+      if (refine.minLength !== undefined) test(this, `icmp sge i64 ${n}, ${refine.minLength}`);
+      if (refine.maxLength !== undefined) test(this, `icmp sle i64 ${n}, ${refine.maxLength}`);
+    }
+    let holds = tests[0]!;
+    for (const x of tests.slice(1)) {
+      const both = this.temp();
+      this.emit(`${both} = and i1 ${holds}, ${x}`);
+      holds = both;
+    }
+    return holds;
   }
 
 
@@ -8217,6 +8306,7 @@ class Codegen implements PrintHost, ComptimeHost {
       return narrow;
     }
     const c = this.tables.typing.rec(t as Exclude<Type, string>);
+    if (c.kind === "brand") return this.readRefined(r, t as Exclude<Type, string> as BrandType);
     if (c.kind === "recursive") {
       const [ok, v] = this.jsonRead(r, c.of);
       this.jsonGuard(ok, "i1", noUndo);
@@ -8273,7 +8363,8 @@ class Codegen implements PrintHost, ComptimeHost {
       earlier(cg);
       const held = cg.temp();
       cg.emit(`${held} = load ${ARRAY}, ptr ${array}`);
-      cg.dispose(held, t);
+      const low = cg.tables.typing.lower(t);
+      cg.dispose(held, low);
     };
     if (!opened) {
       const started = this.temp();
@@ -8308,7 +8399,8 @@ class Codegen implements PrintHost, ComptimeHost {
     const [read, v] = this.jsonRead(r, this.tables.typing.rec(t).element);
     this.jsonGuard(read, "i1", undo);
     this.emit(`call void @fsh_rt_json_back(ptr ${r}, i64 ${mark})`);
-    this.appended(array, this.tables.typing.rec(t).element, v);
+    const element = this.tables.typing.lower(this.tables.typing.rec(t).element);
+    this.appended(array, element, v);
     const next = this.temp();
     this.emit(`${next} = add i64 ${i}, 1`);
     this.emit(`store i64 ${next}, ptr ${index}`);
@@ -8542,7 +8634,8 @@ class Codegen implements PrintHost, ComptimeHost {
       this.emit(line8);
       const made = this.temp();
       const lower10 = this.tables.typing.lower(f.type);
-      const line9 = `${made} = insertvalue ${this.llvm(t)} ${agg}, ${this.llvm(lower10)} ${v}, ${f.path.join(", ")}`;
+      const whole = this.tables.typing.lower(t);
+      const line9 = `${made} = insertvalue ${this.llvm(whole)} ${agg}, ${this.llvm(lower10)} ${v}, ${f.path.join(", ")}`;
       this.emit(line9);
       agg = made;
     }
@@ -15535,6 +15628,8 @@ class Codegen implements PrintHost, ComptimeHost {
       case "satisfies":
         return this.value(e.expr, true);
       case "as": {
+        const refined = this.tables.refinedAs.has(e) ? this.cur().spelled?.get(e) : undefined;
+        if (refined !== undefined) return this.refinedAs(e, refined);
         const [from, to] = [this.cur().coercions.get(e.expr) ?? this.cur().types.get(e.expr)!, this.cur().types.get(e)!];
         // A widening 'as' is its operand, converted by the coercion the checker gave it.
         if (this.widens(e)) return this.value(e.expr, true);

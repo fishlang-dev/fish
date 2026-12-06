@@ -215,6 +215,8 @@ export type Tables = {
   // The `as f64` a `Number` predicate writes around its argument, which converts whichever number
   // a union of numbers holds rather than requiring an `f64`.
   numericAs: NodeSet<Expr>;
+  // Each `as` making a refinement from a value only known while the program runs, which checks it.
+  refinedAs: NodeSet<Expr>;
   timerMains: NodeSet<Declared>;
   // A nested function's calls of itself, which run with the calling closure's own captures.
   selfCalls: NodeSet<Expr>;
@@ -480,6 +482,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     wrappedIn: new NodeMap<Stmt, Stmt>(),
     unusedDefaults: new NodeSet<Expr>(),
     numericAs: new NodeSet<Expr>(),
+    refinedAs: new NodeSet<Expr>(),
     timerMains: new NodeSet<Declared>(),
     selfCalls: new NodeSet<Expr>(),
     substituted: new NodeSet<Expr>(),
