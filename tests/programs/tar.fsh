@@ -768,3 +768,33 @@ async function main(): Promise<void> throws IoError | ZlibError | Error | TarErr
   console.log("too short:", none.length);
   rmSync(dir, { recursive: true });
 }
+// case: tar_read_entry
+// expect: read: bye
+// expect: gzip: hello
+// expect: missing: true
+// expect: directory: 0
+// readEntry gives one entry's data, from a path or the bytes of a gzip archive, and undefined for
+// a path the archive doesn't hold.
+import { create, readEntry, TarError } from "std:tar";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { ZlibError } from "node:zlib";
+import { join } from "node:path";
+
+async function main(): Promise<void> throws IoError | ZlibError | Error | TarError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-tar-read-"));
+  mkdirSync(join(dir, "src", "sub"), { recursive: true });
+  writeFileSync(join(dir, "src", "a.txt"), "hello");
+  writeFileSync(join(dir, "src", "sub", "b.txt"), "bye");
+  await create(join(dir, "x.tar"), ["a.txt", "sub"], { cwd: join(dir, "src") });
+  await create(join(dir, "x.tgz"), ["a.txt", "sub"], { cwd: join(dir, "src"), gzip: true });
+  const b = await readEntry(join(dir, "x.tar"), "sub/b.txt");
+  console.log("read:", b !== undefined ? new TextDecoder().decode(b) : "missing");
+  const a = await readEntry(readFileSync(join(dir, "x.tgz")), "a.txt");
+  console.log("gzip:", a !== undefined ? new TextDecoder().decode(a) : "missing");
+  const missing = await readEntry(join(dir, "x.tar"), "nope.txt");
+  console.log("missing:", missing === undefined);
+  const d = await readEntry(join(dir, "x.tar"), "sub/");
+  console.log("directory:", d !== undefined ? String(d.length) : "missing");
+  rmSync(dir, { recursive: true });
+}

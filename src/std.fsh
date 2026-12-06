@@ -11910,6 +11910,14 @@ export async function list(source: TarSource, limits: TarLimits = {}): Promise<T
   return out;
 }
 
+// The data of the entry at path, as entries() gives it, read up to that entry, or undefined when
+// the archive has no entry there.
+export async function readEntry(source: TarSource, path: string, limits: TarLimits = {}): Promise<u8[] | undefined> throws IoError | TarError {
+  let all = entries(source, limits);
+  for await (const e of all) if (e.path === path) return e.data;
+  return undefined;
+}
+
 // Where an entry's path lands under root, refusing an absolute path or one that climbs out.
 function landing(root: string, path: string): string throws TarError {
   if (isAbsolute(path)) throw new TarError("'" + path + "' is an absolute path, which extract refuses; an entry lands inside the target", path);
@@ -12209,7 +12217,7 @@ export async function create(file: string, paths: string[], options: TarPackOpti
 `,
   // Zip archives, read through their central directory and written deflated, as std:zip.
   zip: String.raw`
-import { lstatSync, statSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, utimesSync, chmodSync, writeFileSync } from "std:fs";
+import { closeSync, lstatSync, openSync, readSync, statSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, utimesSync, chmodSync, writeFileSync } from "std:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "std:path";
 import { deflateRawSync, inflateRawSync, ZlibError } from "zlib";
 import { open } from "fs/promises";
@@ -12313,42 +12321,89 @@ function dosTime(date: i64, time: i64): i64 {
   return days * 86400 + (time >> 11) * 3600 + ((time >> 5) & 63) * 60 + (time & 31) * 2;
 }
 
-// The archive's entries from its central directory, each read and checked whole. Throws
-// ZipError on a corrupt archive, an entry it can't read, or past a limit.
-export async function* entries(source: ZipSource, limits: ZipLimits = {}): AsyncGenerator<ZipEntry> throws IoError | ZipError {
-  const maxEntries = limits.maxEntries ?? MAX_ENTRIES;
-  const maxBytes = limits.maxBytes ?? MAX_BYTES;
-  const maxRatio = limits.maxRatio ?? MAX_RATIO;
-  const z = await whole(source, maxBytes);
-  const size = z.length as i64;
-  // The end of central directory record is the last 22 bytes, before a comment of up to 65535.
+// An archive read a range at a time, from its bytes or, for list and readEntry given a path, from
+// its file, so they read the central directory and what they unpack rather than every byte.
+class __ZipReader {
+  fd: i64;
+  bytes: u8[];
+  size: i64;
+  constructor(fd: i64, bytes: u8[], size: i64) {
+    this.fd = fd;
+    this.bytes = bytes;
+    this.size = size;
+  }
+  // Up to n bytes from at, fewer only past the end.
+  read(at: i64, n: i64): u8[] throws IoError {
+    if (this.fd < 0) return this.bytes.slice(at, at + n);
+    let out: u8[] = new Array<u8>(n).fill(0);
+    let got = 0;
+    while (got < n) {
+      const k = readSync(this.fd, out, got, n - got, at + got);
+      if (k === 0) break;
+      got += k;
+    }
+    return out.slice(0, got);
+  }
+  close(): void throws IoError {
+    if (this.fd >= 0) closeSync(this.fd);
+  }
+}
+
+// A reader of the source: its file left open for a path, its bytes otherwise.
+async function opened(source: ZipSource, maxBytes: i64): Promise<__ZipReader> throws IoError | ZipError {
+  const none: u8[] = [];
+  if (typeof source === "string") {
+    const size = statSync(source).size;
+    return new __ZipReader(openSync(source, "r"), none, size);
+  }
+  const bytes = await whole(source, maxBytes);
+  const size = bytes.length as i64;
+  return new __ZipReader(-1, bytes, size);
+}
+
+// An entry as the central directory gives it, its data not yet read.
+type __zipItem = { path: string; type: ZipEntryType; method: i64; crc: i64; packed: i64; unpacked: i64; mode: i64; mtime: i64; local: i64 };
+
+// The entries the central directory lists, each refused as entries() would refuse it short of
+// reading its data. With all, the limits on what every entry unpacks to in total apply too.
+function directory(r: Ref<__ZipReader>, maxEntries: i64, maxBytes: i64, maxRatio: i64, all: boolean): __zipItem[] throws IoError | ZipError {
+  const size = r.size;
+  // The end of central directory record is the last 22 bytes, before a comment of up to 65535,
+  // and a ZIP64 locator may sit in the 20 bytes before it.
+  const tailAt = size > 22 + 65535 + 20 ? size - 22 - 65535 - 20 : 0;
+  const tail = r.read(tailAt, size - tailAt);
+  const tailSize = tail.length as i64;
   let end = -1;
-  for (let at = size - 22; at >= 0 && at >= size - 22 - 65535; at--) {
-    if (le(z, at, 4) === 0x06054b50) {
+  for (let at = tailSize - 22; at >= 0 && at >= tailSize - 22 - 65535; at--) {
+    if (le(tail, at, 4) === 0x06054b50) {
       end = at;
       break;
     }
   }
   if (end < 0) throw new ZipError("this isn't a zip archive: it has no end of central directory record");
-  let count = le(z, end + 10, 2);
-  let cdSize = le(z, end + 12, 4);
-  let cdAt = le(z, end + 16, 4);
+  let count = le(tail, end + 10, 2);
+  let cdSize = le(tail, end + 12, 4);
+  let cdAt = le(tail, end + 16, 4);
   // ZIP64 keeps the counts and offsets that overflow in a record its locator points at.
-  if (end >= 20 && le(z, end - 20, 4) === 0x07064b50) {
-    const at = le(z, end - 12, 8);
-    if (at < 0 || at > size - 56 || le(z, at, 4) !== 0x06064b50) throw new ZipError("this zip archive's ZIP64 end record is missing or corrupt");
-    count = le(z, at + 32, 8);
-    cdSize = le(z, at + 40, 8);
-    cdAt = le(z, at + 48, 8);
+  if (end >= 20 && le(tail, end - 20, 4) === 0x07064b50) {
+    const at = le(tail, end - 12, 8);
+    const none: u8[] = [];
+    const record = at < 0 || at > size - 56 ? none : r.read(at, 56);
+    if ((record.length as i64) < 56 || le(record, 0, 4) !== 0x06064b50) throw new ZipError("this zip archive's ZIP64 end record is missing or corrupt");
+    count = le(record, 32, 8);
+    cdSize = le(record, 40, 8);
+    cdAt = le(record, 48, 8);
   }
   if (count > maxEntries) throw new ZipError("this zip archive holds more than " + String(maxEntries) + " entries; raise maxEntries if it is trusted");
   if (count < 0 || cdAt < 0 || cdSize < 0 || cdAt > size - cdSize) throw new ZipError("this zip archive's central directory runs past its end");
   // What the whole archive may unpack to, so entries sharing one body can't multiply it.
   const expands = maxRatio <= 0 ? 0 : maxRatio > MAX_I64 / size ? MAX_I64 : size * maxRatio;
-  let at = cdAt;
+  const z = r.read(cdAt, cdSize);
+  let at = 0;
   let total = 0;
+  let out: __zipItem[] = [];
   for (let n = 0; n < count; n++) {
-    if (at + 46 > size || le(z, at, 4) !== 0x02014b50) throw new ZipError("this zip archive's central directory is corrupt");
+    if (at + 46 > cdSize || le(z, at, 4) !== 0x02014b50) throw new ZipError("this zip archive's central directory is corrupt");
     const madeBy = le(z, at + 4, 2);
     const flags = le(z, at + 8, 2);
     const method = le(z, at + 10, 2);
@@ -12368,7 +12423,7 @@ export async function* entries(source: ZipSource, limits: ZipLimits = {}): Async
     // extended timestamp's modification time.
     let e = at + 46 + nameLength;
     const extraEnd = e + extraLength;
-    if (extraEnd > size) throw new ZipError("this zip archive's central directory is corrupt");
+    if (extraEnd > cdSize) throw new ZipError("this zip archive's central directory is corrupt");
     while (e + 4 <= extraEnd) {
       const id = le(z, e, 2);
       const length = le(z, e + 2, 2);
@@ -12392,43 +12447,102 @@ export async function* entries(source: ZipSource, limits: ZipLimits = {}): Async
     at = extraEnd + commentLength;
     if ((flags & 1) !== 0) throw new ZipError("'" + path + "' is encrypted, which isn't read", path);
     if (method !== 0 && method !== 8) throw new ZipError("'" + path + "' uses compression method " + String(method) + "; only stored and deflate are read", path);
-    if (unpacked > maxBytes - total) throw new ZipError("this zip archive unpacks to more than " + String(maxBytes) + " bytes; raise maxBytes if it is trusted", path);
+    if (method === 0 && packed !== unpacked) throw new ZipError("'" + path + "' unpacks to " + String(packed) + " bytes where its header says " + String(unpacked), path);
+    if (unpacked > maxBytes - (all ? total : 0)) throw new ZipError("this zip archive unpacks to more than " + String(maxBytes) + " bytes; raise maxBytes if it is trusted", path);
     // unpacked > packed * maxRatio, without the product; a ratio below 1 refuses anything unpacked.
     if (packed > 0 && unpacked > 0 && (maxRatio <= 0 || (unpacked - 1) / maxRatio >= packed)) throw new ZipError("'" + path + "' unpacks more than " + String(maxRatio) + " bytes per byte packed; raise maxRatio if it is trusted", path);
-    if (unpacked > expands - total) throw new ZipError("this zip archive unpacks more than " + String(maxRatio) + " bytes per byte of the archive; raise maxRatio if it is trusted", path);
-    if (local > size - 30 || le(z, local, 4) !== 0x04034b50) throw new ZipError("'" + path + "' has no local header where the central directory says", path);
-    const dataAt = local + 30 + le(z, local + 26, 2) + le(z, local + 28, 2);
-    if (packed > size - dataAt) throw new ZipError("'" + path + "' runs past the archive's end", path);
-    const raw = z.slice(dataAt, dataAt + packed);
-    let data: u8[] = [];
-    if (method === 0) data = raw;
-    else {
-      try {
-        data = inflateRawSync(raw, { maxOutputLength: unpacked > 9007199254740991 ? 9007199254740991 : unpacked > 0 ? unpacked : 1 });
-      } catch (err) {
-        throw new ZipError("'" + path + "' doesn't inflate to the size its header gives: " + err.message, path);
-      }
-    }
-    if ((data.length as i64) !== unpacked) throw new ZipError("'" + path + "' unpacks to " + String(data.length) + " bytes where its header says " + String(unpacked), path);
-    if (crc32(data) !== crc) throw new ZipError("'" + path + "' fails its CRC-32 check; the archive is corrupt", path);
+    if (all && unpacked > expands - total) throw new ZipError("this zip archive unpacks more than " + String(maxRatio) + " bytes per byte of the archive; raise maxRatio if it is trusted", path);
     total += unpacked;
     // A Unix maker keeps the mode in the external attributes' top half.
     const mode = (madeBy >> 8) === 3 ? external >> 16 : 0;
     const kind = mode & 0o170000;
     const type: ZipEntryType = path.endsWith("/") || kind === 0o040000 ? "directory" : kind === 0o120000 ? "symlink" : "file";
     if (kind !== 0 && kind !== 0o100000 && kind !== 0o040000 && kind !== 0o120000) throw new ZipError("'" + path + "' is a device, FIFO or another special entry, which isn't read", path);
-    const target = type === "symlink" ? new TextDecoder().decode(data) : "";
+    out.push({ path, type, method, crc, packed, unpacked, mode: mode & 0o7777, mtime, local });
+  }
+  return out;
+}
+
+// An entry's data, read from past its local header, unpacked and checked against its size and
+// CRC-32.
+function unpack(r: Ref<__ZipReader>, item: Ref<__zipItem>): u8[] throws IoError | ZipError {
+  const size = r.size;
+  const path = item.path;
+  const none: u8[] = [];
+  const head = item.local > size - 30 ? none : r.read(item.local, 30);
+  if ((head.length as i64) < 30 || le(head, 0, 4) !== 0x04034b50) throw new ZipError("'" + path + "' has no local header where the central directory says", path);
+  const dataAt = item.local + 30 + le(head, 26, 2) + le(head, 28, 2);
+  if (item.packed > size - dataAt) throw new ZipError("'" + path + "' runs past the archive's end", path);
+  const raw = r.read(dataAt, item.packed);
+  let data: u8[] = [];
+  if (item.method === 0) data = raw;
+  else {
+    const unpacked = item.unpacked;
+    try {
+      data = inflateRawSync(raw, { maxOutputLength: unpacked > 9007199254740991 ? 9007199254740991 : unpacked > 0 ? unpacked : 1 });
+    } catch (err) {
+      throw new ZipError("'" + path + "' doesn't inflate to the size its header gives: " + err.message, path);
+    }
+  }
+  if ((data.length as i64) !== item.unpacked) throw new ZipError("'" + path + "' unpacks to " + String(data.length) + " bytes where its header says " + String(item.unpacked), path);
+  if (crc32(data) !== item.crc) throw new ZipError("'" + path + "' fails its CRC-32 check; the archive is corrupt", path);
+  return data;
+}
+
+// The archive's entries from its central directory, each read and checked whole. Throws
+// ZipError on a corrupt archive, an entry it can't read, or past a limit.
+export async function* entries(source: ZipSource, limits: ZipLimits = {}): AsyncGenerator<ZipEntry> throws IoError | ZipError {
+  const maxBytes = limits.maxBytes ?? MAX_BYTES;
+  const bytes = await whole(source, maxBytes);
+  const size = bytes.length as i64;
+  const r = new __ZipReader(-1, bytes, size);
+  const items = directory(r, limits.maxEntries ?? MAX_ENTRIES, maxBytes, limits.maxRatio ?? MAX_RATIO, true);
+  for (const item of items) {
+    const data = unpack(r, item);
+    const target = item.type === "symlink" ? new TextDecoder().decode(data) : "";
     const none: u8[] = [];
-    yield { path, type, size: type === "file" ? unpacked : 0, mode: mode & 0o7777, mtime, target, data: type === "file" ? data : none };
+    yield { path: item.path, type: item.type, size: item.type === "file" ? item.unpacked : 0, mode: item.mode, mtime: item.mtime, target, data: item.type === "file" ? data : none };
   }
 }
 
-// The headers of the archive's entries.
+// The headers of the archive's entries, from its central directory: only a symlink's data, its
+// target, is unpacked, and given a path only the directory is read from the file.
 export async function list(source: ZipSource, limits: ZipLimits = {}): Promise<ZipHeader[]> throws IoError | ZipError {
+  let r = await opened(source, limits.maxBytes ?? MAX_BYTES);
   let out: ZipHeader[] = [];
-  let all = entries(source, limits);
-  for await (const e of all) out.push({ path: e.path, type: e.type, size: e.size, mode: e.mode, mtime: e.mtime, target: e.target });
+  try {
+    const items = directory(r, limits.maxEntries ?? MAX_ENTRIES, limits.maxBytes ?? MAX_BYTES, limits.maxRatio ?? MAX_RATIO, true);
+    for (const item of items) {
+      const target = item.type === "symlink" ? new TextDecoder().decode(unpack(r, item)) : "";
+      out.push({ path: item.path, type: item.type, size: item.type === "file" ? item.unpacked : 0, mode: item.mode, mtime: item.mtime, target });
+    }
+  } catch (e) {
+    r.close();
+    throw e;
+  }
+  r.close();
   return out;
+}
+
+// The data of the entry at path, as entries() gives it, found in the central directory and
+// unpacked alone, or undefined when the archive has no entry there. maxBytes bounds that entry.
+export async function readEntry(source: ZipSource, path: string, limits: ZipLimits = {}): Promise<u8[] | undefined> throws IoError | ZipError {
+  let r = await opened(source, limits.maxBytes ?? MAX_BYTES);
+  let found: u8[] | undefined = undefined;
+  try {
+    const items = directory(r, limits.maxEntries ?? MAX_ENTRIES, limits.maxBytes ?? MAX_BYTES, limits.maxRatio ?? MAX_RATIO, false);
+    for (const item of items) {
+      if (item.path !== path) continue;
+      const none: u8[] = [];
+      found = item.type === "file" ? unpack(r, item) : none;
+      break;
+    }
+  } catch (e) {
+    r.close();
+    throw e;
+  }
+  r.close();
+  return found;
 }
 
 function landing(root: string, path: string): string throws ZipError {
