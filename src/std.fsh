@@ -10096,7 +10096,8 @@ export class RowError extends Error {
 }
 
 // What a URL asks for; ca is PEM certificates to trust in place of the system's, from sslrootcert.
-type Config = { host: string; port: i64; user: string; password: string; database: string; tls: boolean; ca: string; max: i64 };
+// connectTimeout and idleTimeout are seconds, 0 for none; applicationName is "" when not given.
+type Config = { host: string; port: i64; user: string; password: string; database: string; tls: boolean; ca: string; max: i64; connectTimeout: i64; applicationName: string; idleTimeout: i64 };
 
 // One message from the server: its type byte and its body.
 type Message = { kind: u8; body: u8[] };
@@ -10201,6 +10202,10 @@ class Conn {
   start: i64 = 0;
   // The transaction status of the last ReadyForQuery: idle, in a transaction, or in a failed one.
   status: u8 = 73;
+  // When it last went back to the pool's idle ones, in milliseconds since the epoch.
+  idleSince: i64 = 0;
+  // While it is being opened, the signal connect_timeout aborts, which its reads stop at.
+  opening: AbortSignal[] = [];
 
   constructor(stream: TcpStream) {
     this.stream = stream;
@@ -10218,7 +10223,9 @@ class Conn {
           this.buffer.splice(0, this.start);
           this.start = 0;
         }
-        const got = await this.stream.read(65536);
+        let got: u8[] = [];
+        if (this.opening.length > 0) got = await this.stream.read(65536, this.opening[0]!.clone());
+        else got = await this.stream.read(65536);
         if (got.length === 0) throw new IoError("the Postgres server closed the connection");
         for (const b of got) this.buffer.push(b);
       }
@@ -10242,17 +10249,31 @@ class Conn {
     return held >= 1 + length;
   }
 
+  // A connection made and authenticated, within connect_timeout's seconds when the URL gives them.
   static async open(config: Ref<Config>): Promise<Conn> throws PostgresError | IoError | AbortError {
-    const stream = await TcpStream.connect(config.host, config.port);
+    if (config.connectTimeout <= 0) return await Conn.opened(config, new AbortController().signal);
+    try {
+      return await Conn.opened(config, AbortSignal.timeout(config.connectTimeout * 1000));
+    } catch (e) {
+      if (!(e instanceof AbortError)) throw e;
+      let late = new IoError("the Postgres server didn't finish connecting within connect_timeout's " + String(config.connectTimeout) + (config.connectTimeout === 1 ? " second" : " seconds"));
+      late.code = "ETIMEDOUT";
+      throw late;
+    }
+  }
+
+  static async opened(config: Ref<Config>, signal: AbortSignal): Promise<Conn> throws PostgresError | IoError | AbortError {
+    const stream = await TcpStream.connect(config.host, config.port, signal.clone());
     if (config.tls) {
       let request: u8[] = [];
       put32(request, 80877103);
       await stream.write(framed(0, request));
       const answer = await stream.read(1);
       if (answer.length === 0 || answer[0] !== 83) throw new IoError("the Postgres server doesn't take TLS connections, which sslmode=require asks for");
-      await __tlsClient(stream, config.host, config.ca, new AbortController().signal);
+      await __tlsClient(stream, config.host, config.ca, signal.clone());
     }
     let conn = new Conn(stream);
+    conn.opening.push(signal);
     let start: u8[] = [];
     put32(start, 196608);
     putCString(start, "user");
@@ -10261,6 +10282,10 @@ class Conn {
     putCString(start, config.database);
     putCString(start, "client_encoding");
     putCString(start, "UTF8");
+    if (config.applicationName.length > 0) {
+      putCString(start, "application_name");
+      putCString(start, config.applicationName);
+    }
     start.push(0);
     await conn.send(framed(0, start));
     await conn.authenticate(config);
@@ -10269,6 +10294,7 @@ class Conn {
       if (m.kind === 90) {
         wellFormed(m.body.length === 1);
         conn.status = m.body[0];
+        conn.opening.pop();
         return conn;
       }
       if (m.kind === 69) throw serverError(m.body);
@@ -10296,6 +10322,15 @@ class Conn {
         return;
       } else throw new IoError("the Postgres server asked for an authentication method Fish doesn't support (code " + String(code) + ")");
     }
+  }
+
+  // Tells the server the connection is ending, as libpq's PQfinish does; dropping it then closes the
+  // socket. A server already gone is no failure here.
+  async terminate(this: Ref<this>): Promise<void> {
+    const none: u8[] = [];
+    try {
+      await this.send(framed(88, none));
+    } catch (_e) {}
   }
 
   async password(this: Ref<this>, text: string): Promise<void> throws IoError | AbortError {
@@ -10556,7 +10591,8 @@ function decoded(text: string): string {
 }
 
 // A postgres:// URL read as what to connect to and how: user, password, host, port and database,
-// then sslmode, sslrootcert and max, the pool's size, from its query.
+// then sslmode, sslrootcert, max, the pool's size, connect_timeout, application_name and
+// idle_timeout from its query.
 function config(url: string): Config throws TypeError | IoError {
   let u = new URL("postgres://localhost");
   try {
@@ -10577,15 +10613,33 @@ function config(url: string): Config throws TypeError | IoError {
   const maxText = u.searchParams.get("max") ?? "10";
   const max = parseInt(maxText) ?? 0;
   if (max < 1) throw new TypeError("max, the pool's size, is a whole number of at least 1, not '" + maxText + "'");
+  const connectTimeout = seconds(u.searchParams.get("connect_timeout"), "connect_timeout, how long connecting may take");
+  const idleTimeout = seconds(u.searchParams.get("idle_timeout"), "idle_timeout, how long an unused connection is kept");
+  const applicationName = u.searchParams.get("application_name") ?? "";
   const host = u.hostname.startsWith("[") ? u.hostname.slice(1, (u.hostname.length as i64) - 1) : u.hostname;
-  return { host: host.length === 0 ? "localhost" : host, port: port, user: user, password: password, database: database.length === 0 ? user : database, tls: sslmode !== "disable", ca: ca, max: max };
+  return { host: host.length === 0 ? "localhost" : host, port: port, user: user, password: password, database: database.length === 0 ? user : database, tls: sslmode !== "disable", ca: ca, max: max, connectTimeout: connectTimeout, applicationName: applicationName, idleTimeout: idleTimeout };
 }
 
-type Shared = { gate: Semaphore; idle: Lock<Conn[]> };
+// A URL option's whole number of seconds, 0 when it isn't given; 0 means no limit, as libpq reads it.
+function seconds(text: string | null, what: string): i64 throws TypeError {
+  if (text === null) return 0;
+  const n = /^[0-9]+$/.test(text) ? parseInt(text) : null;
+  if (n === null) throw new TypeError(what + ", is a whole number of seconds, not '" + text + "'");
+  return n;
+}
+
+type Shared = { gate: Semaphore; idle: Lock<Conn[]>; closed: Atomic<boolean> };
+
+// Ends every idle connection of a pool.
+async function drain(state: Ref<shared<Shared>>): Promise<void> {
+  const conns = state.idle.update((cs) => cs.splice(0, cs.length as i64));
+  for (const c of conns) await c.terminate();
+}
 
 // Connections to one server, at most max of them, each running one statement at a time. A caller
 // takes an idle one or opens one, and waits in turn when all max are busy; a connection that breaks
-// is dropped, and the next caller opens a new one. Clones share the connections.
+// is dropped, and the next caller opens a new one. Clones share the connections. A connection idle
+// longer than the URL's idle_timeout is ended when the pool next looks for one, not on a timer.
 export class Pool {
   private config: Config;
   private state: shared<Shared>;
@@ -10599,10 +10653,23 @@ export class Pool {
   // password fails here.
   static async connect(url: string): Promise<Pool> throws PostgresError | IoError | AbortError | TypeError {
     const c = config(url);
-    const conn = await Conn.open(c);
+    let conn = await Conn.open(c);
+    conn.idleSince = Date.now();
     const idle: Conn[] = [conn];
     const gate = new Semaphore(c.max);
-    return new Pool(c, shared<Shared>({ gate: gate, idle: new Lock<Conn[]>(idle) }));
+    return new Pool(c, shared<Shared>({ gate: gate, idle: new Lock<Conn[]>(idle), closed: new Atomic(false) }));
+  }
+
+  // Ends the pool for every clone: its idle connections are told so and closed now, and one busy
+  // with a statement once that statement is done. A call after this throws.
+  async close(this: Ref<this>): Promise<void> {
+    this.state.closed.store(true);
+    await drain(this.state);
+  }
+
+  // What 'await using' a pool awaits at the end of its scope: close().
+  async [Symbol.asyncDispose](this: Mut<this>): Promise<void> {
+    await this.close();
   }
 
   // The rows sql gives, each read by column name into a T.
@@ -10646,16 +10713,28 @@ export class Pool {
   private async exchange(this: Ref<this>, sql: string, params: Ref<SqlValue[]>): Promise<Outcome> throws PostgresError | IoError | AbortError {
     const state = this.state.clone();
     const _permit = await state.gate.acquire();
-    const idle = state.idle.update((cs) => cs.pop());
+    if (state.closed.load()) throw new IoError("the pool is closed; connect a new one with Pool.connect");
+    let found: Conn | null = null;
+    while (found === null) {
+      const idle = state.idle.update((cs) => cs.pop());
+      if (idle === null) break;
+      if (this.config.idleTimeout > 0 && Date.now() - idle.idleSince > this.config.idleTimeout * 1000) await idle.terminate();
+      else found = idle;
+    }
     let conn: Conn;
-    if (idle === null) conn = await Conn.open(this.config);
-    else conn = idle;
+    if (found === null) conn = await Conn.open(this.config);
+    else conn = found;
     const result = await conn.run(sql, params);
     // The server answered, so the connection is whole: it goes back once it is idle again. A
     // transaction the statement began, or one it failed, is rolled back, since the pool's next
     // statement may run on another connection.
     if (conn.status !== 73) await conn.rollback();
-    if (conn.status === 73) state.idle.update((cs) => cs.push(conn));
+    if (conn.status === 73) {
+      conn.idleSince = Date.now();
+      state.idle.update((cs) => cs.push(conn));
+      // A pool closed while this ran may have drained before the connection came back.
+      if (state.closed.load()) await drain(state);
+    }
     if (result instanceof PostgresError) throw result;
     return result;
   }
