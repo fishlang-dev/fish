@@ -6838,12 +6838,13 @@ export class Expressions<C extends Context> implements Union<C> {
   }
 
   // The overload a call takes: the first, in the order declared, whose parameters its arguments
-  // pass for, as TypeScript picks one. A generic one is taken on the count of its arguments.
+  // pass for, as TypeScript picks one. A generic one is taken on the count of its arguments. A
+  // tuple spread from a variable is its elements by now; an array's spread passes for a rest
+  // parameter by its element type.
   /** @throws {CompileError} */
   private overload(this: Mut<this>, e: Ref<Call>, impl: Ref<Body>): Body {
-    for (const a of e.args) if (a.kind === "spread") throw new CompileError("E0801", `spreading arguments into the overloaded '${impl.name}' isn't supported yet; pass them one by one`, a.start, a.end);
     let given: (Type | undefined)[] = [];
-    for (const a of e.args) given.push(a.kind === "arrow" ? undefined : this.tried(a));
+    for (const a of e.args) given.push(a.kind === "arrow" ? undefined : a.kind === "spread" ? this.spreadElement(a.value) : this.tried(a));
     const ids = impl.overloads!.slice();
     for (const id of ids) if (this.overloadFits(e, id, given)) return { ...this.ctx.view().arenas.bodyOf(id) };
     let shown: string[] = [];
@@ -6867,7 +6868,14 @@ export class Expressions<C extends Context> implements Union<C> {
       shown.push(`(${parts.join(", ")}): ${returns}`);
     }
     let args: string[] = [];
-    for (const t of given) args.push(t === undefined ? "a function" : this.ctx.typing().show(t));
+    for (let i: usize = 0; i < given.length; i++) {
+      const t = given[i];
+      if (e.args[i]!.kind === "spread" && t !== undefined) {
+        const array = this.ctx.tables().typing.arrayType(t);
+        args.push(`...${this.ctx.typing().show(array)}`);
+      } else if (e.args[i]!.kind === "spread") args.push("a spread");
+      else args.push(t === undefined ? "a function" : this.ctx.typing().show(t));
+    }
     throw new CompileError("E0507", `no overload of '${impl.name}' takes (${args.join(", ")}); its overloads are ${shown.join(", ")}`, e.start, e.end);
   }
 
@@ -6879,6 +6887,8 @@ export class Expressions<C extends Context> implements Union<C> {
     for (const p of params) if (!p.optional && !p.rest) required++;
     const restLast = params.length > 0 && params[params.length - 1]!.rest;
     if (e.args.length < required || (e.args.length > params.length && !restLast)) return false;
+    // A spread fills the rest parameter, so it comes no earlier than it.
+    for (let i: usize = 0; i < e.args.length; i++) if (e.args[i]!.kind === "spread" && (!restLast || i + 1 < params.length)) return false;
     const types = this.signatureTypes(id);
     if (types === undefined) return true;
     for (let i: usize = 0; i < e.args.length; i++) {
@@ -6902,6 +6912,14 @@ export class Expressions<C extends Context> implements Union<C> {
     if (kept.length === 0 && this.ctx.tables().typing.fits(to, from)) throw new CompileError("E0410", `it returns '${this.ctx.typing().show(to)}', narrower than the implementation's '${this.ctx.typing().show(from)}', which isn't a union whose members it could be narrowed to; give the implementation a union return type, as in '${this.ctx.typing().show(to)} | ...'`, node.start, node.end);
     if (kept.length === 0) throw new CompileError("E0410", `this overload signature is not compatible with its implementation, which returns '${this.ctx.typing().show(from)}', never a '${this.ctx.typing().show(to)}'`, node.start, node.end);
     return kept.length === 1 ? kept[0]! : this.ctx.tables().typing.unionType(kept);
+  }
+
+  // The element type of an array spread as an argument, or nothing when it isn't an array.
+  /** @throws {CompileError} */
+  private spreadElement(this: Mut<this>, a: Ref<Expr>): Type | undefined {
+    const t = this.tried(a);
+    const held = this.heldBy(t);
+    return held !== undefined && this.isArray(held) ? this.ctx.typing().rec(held).element : undefined;
   }
 
   // An argument's type before it meets a parameter, or nothing when it needs one to be typed.
