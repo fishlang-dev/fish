@@ -987,3 +987,27 @@ const M = new Map<string, i64>([["a", 1]]);
 function main() {
   M.set("b", 2);
 }
+// case: comptime_pipe
+// expect: 12 [ 2, 4, 6 ] 7 hi! 1
+// Pipes run while compiling: in a top-level const, a comptime function's body and a comptime
+// block, over a value and over a place.
+function double(n: i64): i64 { return n * 2; }
+function add(a: i64, b: i64): i64 { return a + b; }
+function shout(s: string): string { return s + "!"; }
+function scaled(xs: i64[]): i64[] {
+  let out: i64[] = [];
+  for (const x of xs) out.push(x |> double(%));
+  return out;
+}
+const TWELVE = 3 |> add(%, %) |> double(%);
+const SCALED = scaled([1, 2, 3]);
+const SEVEN = comptime (double(3) |> add(%, 1));
+const LOUD = "hi" |> shout(%);
+function main() {
+  comptime {
+    const n = 4;
+    if ((n |> add(%, %)) !== 8) throw new IoError("pipe");
+  }
+  const one = comptime ([1, 2] |> %.length - 1);
+  console.log(TWELVE, SCALED, SEVEN, LOUD, one);
+}
