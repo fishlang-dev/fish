@@ -11703,7 +11703,7 @@ class Codegen implements PrintHost, ComptimeHost {
   run(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string | undefined {
     // std's __devKeep is a function the checker resolves like any other, so this comes first.
     if (e.callee.kind === "ident" && e.callee.name === "__devKeep" && this.tables.session.build?.dev === true) return this.devKept(e);
-    if (e.callee.kind === "ident" && e.callee.name === "__openapiDocument" && e.start >= STD_BASE) {
+    if (e.callee.kind === "ident" && e.callee.name === "__openapiText" && e.start >= STD_BASE) {
       const info = infoOf(this.file);
       return this.text(openapiOf(this.tables, info.title, info.version).document);
     }

@@ -68,7 +68,7 @@ import { cachedScript, keepScript, scriptBuildPath } from "./scripts.fsh";
 import { type Kept } from "./incremental.fsh";
 import { checkedProgram, checkedSource, Queries } from "./queries.fsh";
 import { fileAt } from "./program.fsh";
-import { STD_BASE } from "./std.fsh";
+import { programMade, STD_BASE } from "./std.fsh";
 import { serveDaemon, viaDaemon, type DaemonRequest, type Served } from "./daemon.fsh";
 import { compilerDigest } from "./checkcache.fsh";
 
@@ -786,7 +786,7 @@ function partSymbols(pieces: Ref<string[]>, checked: Ref<Checked>, release: bool
     // A function taking large values through pointers has a body under a second name, which goes
     // with it; a name no function has is never asked for.
     const symbols = [symbolIn(arenas, i, names), pointerSymbol(symbolIn(arenas, i, names))];
-    if (body.start >= STD_BASE) {
+    if (body.start >= STD_BASE && !programMade(body.name)) {
       for (const symbol of symbols) std.push(symbol);
       continue;
     }
