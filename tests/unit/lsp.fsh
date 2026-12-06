@@ -5,7 +5,7 @@
 // per line, a name, a tab and a JSON string. Objects in a fact are written with their keys sorted,
 // so the expected JSON below is written that way too.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { compiledOf } from "../../src/codegen.fsh";
 import { newCompilation } from "../../src/compilation.fsh";
@@ -281,11 +281,13 @@ class Server {
 }
 
 // 'fishc lsp' started in 'dir', reading one named pipe and writing the other.
-async function server(fishc: string, dir: string, n: i64): Promise<Server> throws IoError {
+// With 'log', the server records its traffic there, as 'fishc lsp --log' does.
+async function server(fishc: string, dir: string, n: i64, log: string = ""): Promise<Server> throws IoError {
   const [inPipe, outPipe] = [join(dir, "lsp-in-" + String(n)), join(dir, "lsp-out-" + String(n))];
   const pipes = [inPipe.clone(), outPipe.clone()];
   const _made = await spawnBlocking(() => spawnSync("mkfifo", pipes));
-  const child = Bun.spawn(["sh", "-c", "exec \"$1\" lsp < \"$2\" > \"$3\"", "sh", fishc, inPipe, outPipe], { stdout: "ignore", stderr: "ignore" });
+  const logging = log === "" ? "" : " --log \"$4\"";
+  const child = Bun.spawn(["sh", "-c", "exec \"$1\" lsp" + logging + " < \"$2\" > \"$3\"", "sh", fishc, inPipe, outPipe, log], { stdout: "ignore", stderr: "ignore" });
   const toServer = await open(inPipe, "w");
   const fromServer = await open(outPipe, "r");
   return new Server(child, toServer, fromServer);
@@ -1003,3 +1005,57 @@ facts.set("exit", code);`);
   exited(r, 0);
   removed(dir);
 }, { timeout: 60_000 });
+
+function readOr(path: string): string {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (_e) {
+    return "";
+  }
+}
+
+test("the client's options and settings turn hints and lenses off and on, and --log records the traffic", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = "function main() {\n  print(1);\n}\n";
+  file(dir, "toggle.fsh", src);
+  const log = join(dir, "lsp.log");
+  const r = run(dir, `const uri = uriOf(join(dir, "toggle.fsh"));
+let s = await server(fishc, dir, 0, ${JSON.stringify(log)});
+const init = await s.request("initialize", "{\\"capabilities\\":{\\"workspace\\":{\\"codeLens\\":{\\"refreshSupport\\":true}}},\\"initializationOptions\\":{\\"inlayHints\\":false,\\"codeLens\\":false}}");
+const _init = await s.next(answering(init));
+await s.notify("initialized");
+await opened(s, uri, ${JSON.stringify(src)});
+const doc = "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "}";
+const hints = await s.request("textDocument/inlayHint", doc + ",\\"range\\":{\\"start\\":{\\"line\\":0,\\"character\\":0},\\"end\\":{\\"line\\":3,\\"character\\":0}}}");
+const hinted = await s.next(answering(hints));
+facts.set("hints", canon(at(hinted, "result")));
+const off = await s.request("textDocument/codeLens", doc + "}");
+const offReply = await s.next(answering(off));
+facts.set("off", canon(at(offReply, "result")));
+await s.notify("workspace/didChangeConfiguration", "{\\"settings\\":{\\"fsh\\":{\\"codeLens\\":{\\"enabled\\":true}}}}");
+const refresh = await s.next((m) => at(m, "method") === "workspace/codeLens/refresh");
+facts.set("refresh", canon(at(refresh, "id")));
+const on = await s.request("textDocument/codeLens", doc + "}");
+const onReply = await s.next(answering(on));
+facts.set("on", String(items(at(onReply, "result")).length));
+const code = await finish(s);
+facts.set("exit", code);`);
+  same(fact(r, "hints"), "[]", "the hints while turned off");
+  same(fact(r, "off"), "[]", "the lenses while turned off");
+  same(fact(r, "refresh"), `"fishc-1"`, "the refresh request's id");
+  same(fact(r, "on"), "3", "the lenses once turned on");
+  exited(r, 0);
+  const lines = readOr(log).split("\n").filter((l) => l !== "");
+  assert(lines.length > 0 && lines.every((l) => /^\[\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\] (<-|->|!!) /.test(l)), `the log's lines:\n${lines.join("\n")}`);
+  assert(lines.some((l) => l.includes(`] <- {"jsonrpc":"2.0","id":1,"method":"initialize"`)), `no initialize received in:\n${lines.join("\n")}`);
+  assert(lines.some((l) => l.includes(`] -> {"jsonrpc":"2.0","id":1,"result":`)), `no initialize result sent in:\n${lines.join("\n")}`);
+  removed(dir);
+}, { timeout: 60_000 });
+
+test("fishc lsp --log refuses a log it can't open", () => {
+  const dir = scratch("fishc-lsp-");
+  const ran = spawnSync(fishcPath(), ["lsp", "--log", join(dir, "missing", "lsp.log")]);
+  same(ran.status ?? -1, 2, "the exit code");
+  assert(text(ran.stderr).includes("fishc can't write the log"), text(ran.stderr));
+  removed(dir);
+});

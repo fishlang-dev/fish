@@ -3045,6 +3045,10 @@ async function main(): Promise<void> {
     await serveLsp();
     return;
   }
+  if (Bun.argv.length === 5 && Bun.argv[2] === "lsp" && Bun.argv[3] === "--log") {
+    await serveLsp(Bun.argv[4]);
+    return;
+  }
   // `fishc script.fsh args...`, as a `#!/usr/bin/env fishc` line runs it: every argument after the
   // file is the script's, so none of them is read as fishc's own flag.
   if (Bun.argv.length > 2 && Bun.argv[2]!.endsWith(".fsh") && existsSync(Bun.argv[2]!)) process.exit(runScript(Bun.argv[2]!, Bun.argv.slice(3)));
