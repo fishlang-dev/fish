@@ -176,7 +176,13 @@ function compared<H extends GuardHost>(host: Mut<H>, subject: Ref<Expr>, other: 
   // `x === "up"` leaves x's member for that literal. `x.kind === "up"` leaves the members
   // whose `kind` is that literal, and any whose `kind` might be; a field of an object or a class
   // is a path that narrows itself. Through `?.`, an empty object has no `kind` to match.
-  if (subject.kind === "ident" || (subject.kind === "member" && host.pathKey(subject) !== undefined)) return split(host, subject, { kind: "literal", value }, positive);
+  if (subject.kind === "ident") return split(host, subject, { kind: "literal", value }, positive);
+  if (subject.kind === "member" && host.pathKey(subject) !== undefined) {
+    // A path's object narrowed to its last member is still ruled out by a check its field fails.
+    const own = split(host, subject, { kind: "literal", value }, positive);
+    const whole = split(host, subject.object, { kind: "field", name: subject.name, optional: subject.optional, value }, positive);
+    return { yes: both(own.yes, unreachable(whole.yes)), no: both(own.no, unreachable(whole.no)) };
+  }
   if (subject.kind === "member") return split(host, subject.object, { kind: "field", name: subject.name, optional: subject.optional, value }, positive);
   return undefined;
 }
@@ -285,6 +291,11 @@ function verdict(typing: Mut<Typing>, test: Ref<Test>, m: Type): Verdict {
     }
   }
   return "both";
+}
+
+// The facts that leave a variable `never`, and only those.
+function unreachable(facts: Ref<Facts>): Facts {
+  return new Map([...facts].filter(([, t]) => t === "never"));
 }
 
 function nothing(): Guard {
