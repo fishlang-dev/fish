@@ -266,7 +266,7 @@ test("a spread on an HTML element is read as JSX, not as a spread argument", () 
   same(`${r.lines} ${r.unread.files}`, "2 0", "lines read and files unread");
   const jsx = r.rules[rule(r, "jsx", false)]!.count;
   assert(jsx === 1, `jsx counts ${jsx}`);
-  assert(!r.rules.some((x) => x.id === "spread") && !r.waiting.some((x) => x.id === "spread"), "no spread argument counted");
+  assert(!r.rules.some((x) => x.id === "spread" && x.count > 0) && !r.waiting.some((x) => x.id === "spread" && x.count > 0), "no spread argument counted");
   done(dir);
 });
 

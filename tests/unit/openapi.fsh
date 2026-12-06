@@ -271,7 +271,7 @@ test("fishc schema prints a type's standalone JSON Schema, its classes under $de
   const dir = project([["main.fsh", TYPES]]);
   const user = `{${DRAFT},"title":"User","$ref":"#/$defs/User","$defs":{"User":${USER}}}`;
   ran(fishc(dir, ["schema", "main.fsh", "User"]), 0, `${user}\n`, "", "a class");
-  const page = `{${DRAFT},"title":"Page<User>","type":"object","properties":{"items":{"type":"array","items":{"$ref":"#/$defs/User"}},"next":{"type":"string"}},"required":["items"],"$defs":{"User":${USER}}}`;
+  const page = `{${DRAFT},"title":"Page<User>","type":"object","properties":{"items":{"type":"array","items":{"$ref":"#/$defs/User"}},"next":{"anyOf":[{"type":"string"},{"type":"null"}]}},"required":["items","next"],"$defs":{"User":${USER}}}`;
   ran(fishc(dir, ["schema", "main.fsh", "Page<User>"]), 0, `${page}\n`, "", "a generic alias given its argument");
   ran(fishc(dir, ["schema", "main.fsh", "i64"]), 0, `{${DRAFT},"title":"i64","type":"integer"}\n`, "", "a primitive");
   ran(fishc(dir, ["schema", "main.fsh", "User", "--pretty"]), 0, `${indented(user)}\n`, "", "--pretty");

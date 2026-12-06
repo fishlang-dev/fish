@@ -88,7 +88,8 @@ export function flagsOf(name: string): string[] {
     let spaced = "";
     for (const ch of line) spaced += ch === "[" || ch === "]" || ch === "|" || ch === "=" ? " " : ch;
     for (const word of spaced.split(" ")) {
-      if (word.startsWith("-") && word !== "-" && word !== "--" && !out.includes(word)) out.push(word);
+      // A flag starts with a letter after its dashes; `-<end>` in `<start>[-<end>]` is part of a value.
+      if (/^--?[a-z]/i.test(word) && !out.includes(word)) out.push(word);
     }
   }
   return out;
