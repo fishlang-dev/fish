@@ -7728,13 +7728,15 @@ export class Expressions<C extends Context> implements Union<C> {
   }
 
   // A string read where a string's property or method is used: a literal becomes its string,
-  // and a reference is read through. In an optional chain, the chain reads the Option.
+  // and a reference is read through. In an optional chain the chain reads the Option, and what
+  // it holds, a string literal or a union of them, is read as a string.
   /** @throws {CompileError} */
   private text(this: Mut<this>, object: Ref<Expr>, type: Type, chained: boolean): void {
-    if (chained && type !== "string") throw unsupported("optional chains on string literal types", object);
     const held = this.ctx.held().types.get(object);
     if (held !== undefined && this.isRefType(held)) this.ctx.coercions().set(object, "string");
-    else if (type !== "string" && !chained) this.coerce(object, type, "string", "");
+    else if (type === "string") return;
+    else if (chained && held !== undefined && this.ctx.typing().isOption(held)) this.ctx.coercions().set(object, "string");
+    else this.coerce(object, type, "string", "");
   }
 
   // A member of a data-carrying enum: a variant, read on its own only when it holds nothing.
