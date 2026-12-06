@@ -191,10 +191,32 @@ function f(x: i64): string;
 function f(x: i64): string { return ""; }
 function main() { const g = f; }
 // case: overload_spread
-// error: spreading arguments into the overloaded 'f' isn't supported yet; pass them one by one
+// expect: 3
+// expect: 7
+// expect: 7
+// expect: a
+// Spread arguments meet overloads: an array passes for the rest parameter by its element type,
+// and a tuple from a variable is its elements before an overload is chosen.
 function f(...xs: i64[]): i64;
-function f(...xs: i64[]): i64 { return 0; }
-function main() { const xs = [1, 2]; f(...xs); }
+function f(...xs: i64[]): i64 { let t = 0; for (const x of xs) t += x; return t; }
+function g(x: i64, y: i64): string;
+function g(x: string): string;
+function g(x: i64 | string, y?: i64): string { return typeof x === "string" ? x : `${x + (y ?? 0)}`; }
+function main() {
+  const xs = [1, 2];
+  console.log(f(...xs));
+  console.log(f(4, ...xs));
+  const p: [i64, i64] = [3, 4];
+  console.log(g(...p));
+  const one: [string] = ["a"];
+  console.log(g(...one));
+}
+// case: overload_spread_no_rest
+// error: no overload of 'g' takes (...i64[]); its overloads are (x: i64): string, (x: string): string
+function g(x: i64): string;
+function g(x: string): string;
+function g(x: i64 | string): string { return ""; }
+function main() { const xs = [1]; g(...xs); }
 // case: overload_async
 // error: overloads of async functions and generators are not supported yet
 async function f(x: i64): Promise<string>;
