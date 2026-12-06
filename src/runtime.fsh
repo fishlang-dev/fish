@@ -198,6 +198,7 @@ export const RUNTIME = [
   "declare ptr @fsh_rt_tls_client(ptr, ptr, ptr, ptr)",
   "declare ptr @fsh_rt_tls_protocol(ptr)",
   "declare ptr @fsh_rt_tls_listen(ptr, ptr, ptr)",
+  "declare ptr @fsh_rt_tls_reload(ptr, ptr, ptr)",
   "declare i32 @fsh_rt_unix_connect(ptr, ptr, ptr, ptr, ptr)",
   "declare void @fsh_rt_unix_unlink(ptr)",
   "declare i32 @fsh_rt_udp_bind(ptr, i64, ptr, ptr)",

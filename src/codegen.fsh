@@ -4134,9 +4134,9 @@ class Codegen implements PrintHost, ComptimeHost {
       this.startBlock(done);
       return undefined;
     }
-    if (callee.name === "startTls" || callee.name === "listenTls" || callee.name === "protocol") {
+    if (callee.name === "startTls" || callee.name === "listenTls" || callee.name === "reloadTls" || callee.name === "protocol") {
       const made = this.temp();
-      const named = callee.name === "startTls" ? "client" : callee.name === "listenTls" ? "listen" : "protocol";
+      const named = callee.name === "startTls" ? "client" : callee.name === "listenTls" ? "listen" : callee.name === "reloadTls" ? "reload" : "protocol";
       const args = e.args.map((a) => `, ptr ${this.value(a)}`).join("");
       const line4 = `${made} = call ptr @fsh_rt_tls_${named}(ptr ${handle}${args})`;
       this.emit(line4);
