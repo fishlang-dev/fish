@@ -8569,6 +8569,8 @@ typedef struct fsh_tls_ops {
   // Gives a listener's new connection its TLS state, or 0 when it can't.
   int (*accepted)(fsh_socket *listener, fsh_socket *conn);
   void (*release)(fsh_socket *s);
+  // Sends close_notify ahead of the write half's FIN, when it can without waiting.
+  void (*shutdown)(fsh_socket *s);
 } fsh_tls_ops;
 
 // Linux marks a new socket close-on-exec as it makes it, so a child spawned on another thread
@@ -10494,6 +10496,8 @@ typedef struct fsh_sim_sock {
   int32_t closed;
   int32_t peer_eof;
   int32_t peer_reset;
+  // Whether the stream's write half was shut down, after which writing fails as on a real socket.
+  int32_t wr_shut;
   int32_t connect_state; // 0 connected, 1 connecting, 2 failed
   int connect_errno;
   char host[64];
@@ -11178,6 +11182,41 @@ int32_t fsh_rt_tcp_bind(fsh_str *host, int64_t port, fsh_socket **out, fsh_str *
   return 1;
 }
 
+// A simulated stream's half-close: shutting the write half sends the peer its end of stream, as a
+// close does, and shutting the read half makes reads see the end.
+static void fsh_sim_shutdown(fsh_sim_sock *s, int mode) {
+  if (s->kind != 1 || s->closed) return;
+  if (mode != SHUT_WR) {
+    s->peer_eof = 1;
+    fsh_sim_wake_all(&s->waiters);
+  }
+  if (mode == SHUT_RD || s->wr_shut) return;
+  s->wr_shut = 1;
+  if (s->peer && !s->peer->closed && !fsh_sim_stopping) {
+    int64_t at = fsh_sim_next_deliver_at(s);
+    fsh_sim_sock_retain(s->peer);
+    fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_EOF, 0, s->peer, NULL, NULL, 0 });
+  }
+}
+
+// 'stream.shutdown(how)': the read half, the write half or both closed while the stream stays
+// open, a TLS stream sending close_notify first; 0 for a how that is none of "read", "write" and
+// "both". A peer already gone is no failure, as the half ends closed either way.
+int32_t fsh_rt_socket_shutdown(fsh_socket *s, fsh_str *how) {
+  char *c = fsh_rt_str_cstring(how);
+  int mode = !c ? -1 : strcmp(c, "read") == 0 ? SHUT_RD : strcmp(c, "write") == 0 ? SHUT_WR : strcmp(c, "both") == 0 ? SHUT_RDWR : -1;
+  fsh_rt_free(c);
+  if (mode < 0) return 0;
+  if (s->sim) {
+    fsh_sim_shutdown(s->sim, mode);
+    return 1;
+  }
+  if (s->fd < 0) return 1;
+  if (mode != SHUT_RD && s->tls && s->tls_ops) s->tls_ops->shutdown(s);
+  shutdown(s->fd, mode);
+  return 1;
+}
+
 int64_t fsh_rt_tcp_port(fsh_socket *s) {
   if (s->sim) return (int64_t)s->sim->port;
   struct sockaddr_storage at;
@@ -11321,7 +11360,7 @@ int32_t fsh_rt_tcp_write(fsh_socket *s, fsh_array *bytes, int64_t *written, fsh_
       errno = ECONNRESET;
       return fsh_io_failed(message, "can't write", "write");
     }
-    if (!st->peer || st->peer->closed) {
+    if (!st->peer || st->peer->closed || st->wr_shut) {
       errno = EPIPE;
       return fsh_io_failed(message, "can't write", "write");
     }
@@ -14068,7 +14107,20 @@ static void fsh_tls_release(fsh_socket *s) {
   s->tls = NULL;
 }
 
-static const fsh_tls_ops fsh_tls_calls = { fsh_tls_read, fsh_tls_write, fsh_tls_accepted, fsh_tls_release };
+// A half-close's close_notify, sent once the handshake is done; one that would wait is dropped,
+// as release drops it, and the FIN that follows still ends the stream.
+static void fsh_tls_shutdown(fsh_socket *s) {
+  fsh_tls *t = s->tls;
+  sigset_t before;
+  pthread_mutex_lock(&t->lock);
+  FSH_TLS_QUIET(before);
+  if (t->ssl && SSL_is_init_finished(t->ssl)) SSL_shutdown(t->ssl);
+  ERR_clear_error();
+  FSH_TLS_LOUD(before);
+  pthread_mutex_unlock(&t->lock);
+}
+
+static const fsh_tls_ops fsh_tls_calls = { fsh_tls_read, fsh_tls_write, fsh_tls_accepted, fsh_tls_release, fsh_tls_shutdown };
 
 static SSL_CTX *fsh_tls_context(int server) {
   SSL_CTX *ctx = SSL_CTX_new(server ? TLS_server_method() : TLS_client_method());
