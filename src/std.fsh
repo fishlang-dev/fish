@@ -1570,6 +1570,23 @@ class CookieMap {
     for (const [name, value] of this.#cookies) callback(value, name);
   }
 
+  // Name and value pairs, names alone and values alone, in the order the cookies were read or set.
+  *entries(): Generator<[string, string]> {
+    for (const [name, value] of this.#cookies) yield [name, value];
+  }
+
+  *keys(): Generator<string> {
+    for (const name of this.#cookies.keys()) yield name;
+  }
+
+  *values(): Generator<string> {
+    for (const value of this.#cookies.values()) yield value;
+  }
+
+  *[Symbol.iterator](): Generator<[string, string]> {
+    yield* this.entries();
+  }
+
   // Sets a cookie, by default with path '/' and SameSite=Lax. A name must be an HTTP
   // token and a path or domain printable ASCII without ';'; the value is percent-encoded as
   // encodeURIComponent does, so nothing in it can end the cookie or the header.
@@ -1620,6 +1637,10 @@ class RequestCookies {
   has(name: string): boolean { return this.#cookies.has(name); }
   get size(): i64 { return this.#cookies.size; }
   forEach(callback: (value: string, name: string) => void) { this.#cookies.forEach(callback); }
+  *entries(): Generator<[string, string]> { yield* this.#cookies.entries(); }
+  *keys(): Generator<string> { yield* this.#cookies.keys(); }
+  *values(): Generator<string> { yield* this.#cookies.values(); }
+  *[Symbol.iterator](): Generator<[string, string]> { yield* this.#cookies.entries(); }
 }
 
 // A Set-Cookie header's value: the cookie, then its attributes in the order Bun writes them.
