@@ -3586,32 +3586,50 @@ export class Typing {
 
   // What `re.exec(s)` gives when it matches: the whole match and each capture, a capture that
   // may not take part being `string | null`, then where the match starts, the string matched, and,
-  // when the pattern names groups, an object of them.
+  // when the pattern names groups, an object of them. Under the `d` flag `indices` holds the
+  // same shape again with each part's UTF-16 `[start, end]` in place of its text.
   matchType(this: Mut<this>, t: RegexType): ObjectType {
     const key = `match ${this.keyText(t)}`;
     let found = this.interned.get(key);
     if (found === undefined) {
-      const maybe = this.unionType(["string", "null"]);
-      const { captures } = this.rec(t);
-      const names = [...new Set(captures.flatMap((c): string[] => (c.name === undefined ? [] : [c.name])))];
-      // A name shared by groups in different alternatives holds whichever took part.
-      const named = names.map((name): Field => {
-        const groups = captures.filter((c) => c.name === name);
-        return { name, type: groups.length === 1 && !groups[0]!.optional ? "string" as Type : maybe };
-      });
-      const groupsField: Field[] = named.length > 0 ? [{ name: "groups", type: this.objectType(named) }] : [];
-      const fields: Field[] = [
-        { name: "0", type: "string" },
-        ...captures.map((c, i) => ({ name: String(i + 1), type: c.optional ? maybe : "string" as Type })),
+      let fields: Field[] = [
+        ...this.matchParts(t, "string"),
         { name: "index", type: "i64" },
         { name: "input", type: "string" },
-        ...groupsField,
       ];
+      if (this.rec(t).flags.includes("d")) {
+        const pair = this.tupleType(["i64", "i64"]);
+        const parts = this.matchParts(t, pair);
+        const indicesShape = this.objectType(parts);
+        const indicesKey = `indices ${this.keyText(t)}`;
+        const indices = this.made<ObjectType>({ kind: "object", fields: this.rec(indicesShape).fields.map((f) => ({ ...f })), tuple: true, match: true, shape: indicesShape }, indicesKey);
+        this.interned.set(indicesKey, indices);
+        fields.push({ name: "indices", type: indices });
+      }
       const shape = this.objectType(fields);
       found = this.made<ObjectType>({ kind: "object", fields: this.rec(shape).fields.map((f) => ({ ...f })), tuple: true, match: true, shape }, key);
       this.interned.set(key, found);
     }
     return found;
+  }
+
+  // A match's numbered parts and, when the pattern names groups, its `groups`, each part a
+  // `part`, or `part | null` where its group may not take part.
+  private matchParts(this: Mut<this>, t: RegexType, part: Type): Field[] {
+    const maybe = this.unionType([part, "null"]);
+    const { captures } = this.rec(t);
+    const names = [...new Set(captures.flatMap((c): string[] => (c.name === undefined ? [] : [c.name])))];
+    // A name shared by groups in different alternatives holds whichever took part.
+    const named = names.map((name): Field => {
+      const groups = captures.filter((c) => c.name === name);
+      return { name, type: groups.length === 1 && !groups[0]!.optional ? part : maybe };
+    });
+    const groupsField: Field[] = named.length > 0 ? [{ name: "groups", type: this.objectType(named) }] : [];
+    return [
+      { name: "0", type: part },
+      ...captures.map((c, i): Field => ({ name: String(i + 1), type: c.optional ? maybe : part })),
+      ...groupsField,
+    ];
   }
 
   objectType(this: Mut<this>, fields: Field[]): ObjectType {
@@ -3888,7 +3906,7 @@ export class Typing {
     if (r.kind === "recursive" && this.describing) return `recursive ${r.name}`;
     if (r.kind === "handle") return `${r.joined !== undefined ? "Promise" : "JoinHandle"}<${this.show(r.gives)}>${r.throws !== undefined ? ` throws ${this.show(r.throws)}` : ""}`;
     if (r.kind !== "object") return r.name;
-    if (r.match === true && !this.describing) return "RegExpExecArray";
+    if (r.match === true && !this.describing) return r.fields.some((f) => f.name === "index") ? "RegExpExecArray" : "RegExpIndicesArray";
     if (r.tuple === true && r.match !== true) {
       const req = r.required ?? r.fields.length;
       const elems = this.elementsOf(t as ObjectType).map((e, i) => {
