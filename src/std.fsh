@@ -3184,6 +3184,19 @@ class ServerWebSocket {
     await this.#socket.flush();
   }
 
+  // The bytes queued and not yet written, frame heads included, as Bun counts them: a handler
+  // can hold off sending while a slow client lets this grow.
+  get bufferedAmount(): i64 { return this.#socket.bufferedAmount; }
+
+  // Whether nothing more will be sent: a close was queued, or the connection ended or broke.
+  get closed(): boolean { return this.#socket.closed; }
+
+  // Queues a ping carrying a string's UTF-8 or the bytes, at most 125 of them. The client's pong
+  // is read like any frame, so it keeps an idle connection from timing out.
+  ping(payload?: string | u8[]) {
+    this.#socket.ping(payload);
+  }
+
   // A handle other tasks can send on and close with, kept as long as they like; once the
   // connection closes, what they send is dropped.
   sender(): WebSocketSender {
@@ -3219,6 +3232,17 @@ class WebSocketSender {
 
   async flush(): Promise<void> {
     await __wsFlush(this.#state.clone());
+  }
+
+  get bufferedAmount(): i64 { return this.#state.out.update((o) => o.bytes.length as i64); }
+
+  get closed(): boolean { return this.#state.ending.signal.aborted || this.#state.out.update((o) => o.closing); }
+
+  ping(payload?: string | u8[]) {
+    let bytes: u8[] = [];
+    if (payload !== null) bytes = __httpBody(payload);
+    assert(bytes.length <= 125, "a WebSocket ping carries at most 125 bytes");
+    __wsQueue(this.#state.clone(), 9, bytes);
   }
 
   // A close the client or the server's own rules call for, with a code a program can't send.
