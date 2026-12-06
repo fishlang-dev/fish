@@ -11217,6 +11217,30 @@ int32_t fsh_rt_socket_shutdown(fsh_socket *s, fsh_str *how) {
   return 1;
 }
 
+// 'localAddr()' and 'peerAddr()': the socket's own address or its peer's, the host unbracketed
+// as receiveFrom gives one, or 5 with the reason, as for a UDP socket never connected or a
+// stream whose peer reset it. A socket on a path has neither, so it gives "" and port 0.
+int32_t fsh_rt_socket_addr(fsh_socket *s, int32_t peer, fsh_str **host, int64_t *port, fsh_str **error) {
+  if (s->sim) {
+    *host = fsh_rt_str_from_cstring(peer ? s->sim->peer_host : s->sim->host);
+    *port = peer ? s->sim->peer_port : s->sim->port;
+    return 1;
+  }
+  struct sockaddr_storage at;
+  socklen_t size = sizeof at;
+  int failed = peer ? getpeername(s->fd, (struct sockaddr *)&at, &size) : getsockname(s->fd, (struct sockaddr *)&at, &size);
+  if (failed < 0) return fsh_io_failed(error, peer ? "can't read the peer's address" : "can't read the socket's address", peer ? "getpeername" : "getsockname");
+  char text[INET6_ADDRSTRLEN] = "";
+  int v6 = at.ss_family == AF_INET6;
+  *port = 0;
+  if (v6 || at.ss_family == AF_INET) {
+    inet_ntop(at.ss_family, v6 ? (void *)&((struct sockaddr_in6 *)&at)->sin6_addr : (void *)&((struct sockaddr_in *)&at)->sin_addr, text, sizeof text);
+    *port = ntohs(v6 ? ((struct sockaddr_in6 *)&at)->sin6_port : ((struct sockaddr_in *)&at)->sin_port);
+  }
+  *host = fsh_rt_str_from_cstring(text);
+  return 1;
+}
+
 int64_t fsh_rt_tcp_port(fsh_socket *s) {
   if (s->sim) return (int64_t)s->sim->port;
   struct sockaddr_storage at;
