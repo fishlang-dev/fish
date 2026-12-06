@@ -2873,20 +2873,25 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     if (explicit > 0 || f.params.some((p) => p.comptime)) {
       throw new CompileError("E0801", `'typeof' of the generic function '${f.name}' isn't supported yet: it has a type per instance, and none is chosen here`, at.start, at.end);
     }
-    if (f.generator === true) throw unsupported("generator functions in 'typeof' types", at);
     const def = this.instancing().definition(f);
     const defId = def.id;
     const bindings = copyScope(def.bindings);
-    // An async function's written `Promise<T>` is its type; any other interface result, or one
-    // left to inference, is worked out from the body.
+    // An async function's written `Promise<T>` and a generator's written `Generator<T>` are their
+    // types; any other interface result, or one left to inference, is worked out from the body.
     const declared = this.instancing().returnTypeOf(f, copyScope(bindings));
     let result: Type;
-    if (declared !== undefined && (f.async === true || !this.isInterface(declared))) result = declared;
+    if (declared !== undefined && (f.async === true || f.generator === true || !this.isInterface(declared))) result = declared;
     else {
       this.unlaid(f.name, at);
       const returns = this.returnOf(defId, at);
-      const future = this.recOf(returns);
-      result = f.async === true && future !== undefined && future.kind === "future" ? this.tables.typing.promiseInterface(future.gives) : returns;
+      const made = this.recOf(returns);
+      if (made !== undefined && made.kind === "generator") {
+        // A generator's own type is its frame; what it is to a caller is the interface it gives.
+        const yields = made.yields;
+        const sends = made.sends;
+        if (made.async === true) result = this.tables.typing.asyncGeneratorInterface(yields);
+        else result = sends === undefined ? this.tables.typing.generatorInterface(yields) : this.tables.typing.generatorInterface(yields, sends);
+      } else result = f.async === true && made !== undefined && made.kind === "future" ? this.tables.typing.promiseInterface(made.gives) : returns;
     }
     const open = openParam(this.tables.typing, result, true);
     if (open !== undefined) {
