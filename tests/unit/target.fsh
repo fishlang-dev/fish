@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { copyTarget, dockerfile, dockerfilePath, HOST_TARGET, hostTarget, hostTriple, linkerFlags, resolveTarget, runsOnMusl, staticTarget, type Target } from "../../src/target.fsh";
+import { copyTarget, dockerfile, dockerfilePath, type Container, HOST_TARGET, hostTarget, hostTriple, linkerFlags, resolveTarget, runsOnMusl, staticTarget, type Target } from "../../src/target.fsh";
 import { fishcPath, removed, same, scratch, text } from "./support.fsh";
 
 const mac = "aarch64-apple-darwin";
@@ -219,7 +219,7 @@ function staticRun(arch: string, cpu: string): void {
   write(join(dir, "main.fsh"), program());
   const built = spawnSync(fishcPath(), ["build", join(dir, "main.fsh"), "-o", join(dir, "app"), "--target", `${cpu}-unknown-linux-musl`, "--sysroot", sysroot, "--static", "--dockerfile"]);
   same(text(built.stderr), "", "the build's stderr");
-  same(readText(join(dir, "Dockerfile")), 'FROM scratch\nCOPY ["app","/app"]\nENTRYPOINT ["/app"]\n', "the Dockerfile");
+  same(readText(join(dir, "Dockerfile")), 'FROM scratch\nCOPY ["app","/app"]\nUSER 65532:65532\nENTRYPOINT ["/app"]\n', "the Dockerfile");
   const image = `fish-static-test-${arch}`;
   assert(spawnSync("docker", ["build", "-q", "--platform", `linux/${arch}`, "-t", image, dir]).status === 0, "docker build failed");
   const run = spawnSync("docker", ["run", "--rm", "--platform", `linux/${arch}`, image]);
@@ -302,24 +302,28 @@ test("--static links only musl targets statically", () => {
   throwsWith(() => staticTarget(hostTarget(), linux), "pass --target x86_64-unknown-linux-musl");
 });
 
-function dockerfileRefusal(name: string): string {
+function plainImage(): Container {
+  return { expose: [], certs: false };
+}
+
+function dockerfileRefusal(name: string, container: Container): string {
   try {
-    const _d = dockerfile(name);
+    const _d = dockerfile(name, container);
     return "";
   } catch (e) {
     return e.message;
   }
 }
 
-test("a Dockerfile holding only the binary", () => {
+test("a Dockerfile holding only the binary, run as an unprivileged user", () => {
   try {
-    same(dockerfile("dist/api"), 'FROM scratch\nCOPY ["api","/api"]\nENTRYPOINT ["/api"]\n', "dist/api");
-    same(dockerfile("my app"), 'FROM scratch\nCOPY ["my app","/my app"]\nENTRYPOINT ["/my app"]\n', "my app");
+    same(dockerfile("dist/api", plainImage()), 'FROM scratch\nCOPY ["api","/api"]\nUSER 65532:65532\nENTRYPOINT ["/api"]\n', "dist/api");
+    same(dockerfile("my app", plainImage()), 'FROM scratch\nCOPY ["my app","/my app"]\nUSER 65532:65532\nENTRYPOINT ["/my app"]\n', "my app");
   } catch (e) {
     assert(false, e.message);
   }
   for (const name of ["a$b", "a*", "a?", "a[1]", "a\\b", 'a"b', "it's"]) {
-    const got = dockerfileRefusal(name);
+    const got = dockerfileRefusal(name, plainImage());
     const want = `fishc build: a Dockerfile reads $, *, ?, [, quotes and \\ in '${name}' specially, so '--dockerfile' can't copy it; choose another name with -o`;
     assert(got.includes(want), `${name}: expected ${want}, got: ${got}`);
   }
@@ -327,7 +331,7 @@ test("a Dockerfile holding only the binary", () => {
 
 function pathRefusal(binary: string): string {
   try {
-    const _p = dockerfilePath(binary);
+    const _p = dockerfilePath(binary, plainImage());
     return "";
   } catch (e) {
     return e instanceof Error ? e.message : (e as IoError).message;
@@ -338,11 +342,16 @@ test("the Dockerfile goes beside the binary, never over the user's own or the bi
   const dir = scratch("fish-dockerfile-");
   const binary = join(dir, "dist", "api");
   try {
-    same(dockerfilePath(binary), join(dir, "dist", "Dockerfile"), "with no Dockerfile");
+    same(dockerfilePath(binary, plainImage()), join(dir, "dist", "Dockerfile"), "with no Dockerfile");
     mkdirSync(join(dir, "dist"));
-    const own = dockerfile(binary);
+    const own = dockerfile(binary, plainImage());
     writeFileSync(join(dir, "dist", "Dockerfile"), own);
-    same(dockerfilePath(binary), join(dir, "dist", "Dockerfile"), "over its own");
+    same(dockerfilePath(binary, plainImage()), join(dir, "dist", "Dockerfile"), "over its own");
+    // One written with other options, or by a fishc that wrote no user, is its own too.
+    writeFileSync(join(dir, "dist", "Dockerfile"), dockerfile(binary, { expose: ["8080", "53/udp"], certs: true }));
+    same(dockerfilePath(binary, plainImage()), join(dir, "dist", "Dockerfile"), "over its own with ports and certificates");
+    writeFileSync(join(dir, "dist", "Dockerfile"), 'FROM scratch\nCOPY ["api","/api"]\nENTRYPOINT ["/api"]\n');
+    same(dockerfilePath(binary, plainImage()), join(dir, "dist", "Dockerfile"), "over an earlier fishc's");
     writeFileSync(join(dir, "dist", "Dockerfile"), "FROM node\n");
   } catch (e) {
     assert(false, e instanceof Error ? e.message : (e as IoError).message);
@@ -382,5 +391,47 @@ test("--static and --dockerfile refused where they can't apply", () => {
   }
   assert(!existsSync(join(dir, "main")), "a binary was written");
   assert(!existsSync(join(dir, "Dockerfile")), "a Dockerfile was written");
+  removed(dir);
+});
+
+test("--expose adds a port per flag, and a binary linking TLS gets a CA bundle stage", () => {
+  try {
+    same(
+      dockerfile("dist/api", { expose: ["8080", "9090/tcp", "53/udp"], certs: true }),
+      [
+        "FROM alpine:3 AS certs",
+        "RUN apk add --no-cache ca-certificates",
+        "FROM scratch",
+        "COPY --from=certs /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt",
+        "ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt",
+        'COPY ["api","/api"]',
+        "USER 65532:65532",
+        "EXPOSE 8080",
+        "EXPOSE 9090/tcp",
+        "EXPOSE 53/udp",
+        'ENTRYPOINT ["/api"]',
+        "",
+      ].join("\n"),
+      "ports and certificates",
+    );
+  } catch (e) {
+    assert(false, e.message);
+  }
+  for (const port of ["0", "65536", "http", "80/sctp", "-1", "8080 "]) {
+    const got = dockerfileRefusal("api", { expose: [port], certs: false });
+    const want = `fishc build: '--expose ${port}' isn't a port; give a number from 1 to 65535, with '/tcp' or '/udp' after it if you like`;
+    assert(got.includes(want), `${port}: expected ${want}, got: ${got}`);
+  }
+});
+
+test("--expose and --ca-certs need --dockerfile", () => {
+  const dir = scratch("fish-dockerfile-");
+  write(join(dir, "main.fsh"), 'function main() {\n  console.log("app");\n}\n');
+  for (const flags of [["--expose", "8080"], ["--ca-certs"]]) {
+    const what = flags.join(" ");
+    const built = spawnSync(fishcPath(), ["build", join(dir, "main.fsh"), "-o", join(dir, "app"), ...flags]);
+    same(text(built.stderr), "fishc build: '--expose' and '--ca-certs' shape the image '--dockerfile' writes; add '--dockerfile'\n", `${what}'s stderr`);
+    assert(built.status === 2, `${what}: exit code ${built.status ?? -1}`);
+  }
   removed(dir);
 });

@@ -518,8 +518,9 @@ export const LIMIT: usize = 10_000;
 // deterministic simulation mode is enabled with its starting seed and seed count.
 // `propSeed`, given with `--seed` and no `--sim`, is the seed every property draws its inputs from.
 // `docs` runs the examples in doc comments as tests too. With `interpret`, tests are tried in the
-// comptime interpreter before their native build.
-export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean };
+// comptime interpreter before their native build. With `showOutput`, a passing test's output is shown
+// too, each test started natively says how long it ran, and the counts how long the run took.
+export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean; showOutput: boolean };
 
 export type Outcome = { passed: boolean; output: string };
 
@@ -541,8 +542,8 @@ function ended(running: Mut<Set<i32>>, group: i32) {
 }
 
 // A test running now: its place in the run, its child and the child's process group, its output
-// as it is read, its limit, when it runs past it, and whether it has.
-type Running = { at: usize; child: Subprocess; group: i32; output: Promise<[string, string]>; limit: usize; deadline: f64; late: boolean };
+// as it is read, its limit, when it started and when it runs past it, and whether it has.
+type Running = { at: usize; child: Subprocess; group: i32; output: Promise<[string, string]>; limit: usize; began: f64; deadline: f64; late: boolean };
 
 // What a round of waiting saw first: the test at `at` exiting, or running past the limit.
 type Event = { kind: "exit"; at: usize; code: i64 } | { kind: "timeout"; at: usize };
@@ -562,7 +563,8 @@ function started(running: Mut<Set<i32>>, binary: string, test: Ref<Test>, cwd: s
   running.add(group);
   const output: Promise<[string, string]> = outputOf(new Response(child.stdout), new Response(child.stderr));
   const limit = test.timeout ?? timeout;
-  return { at, child, group, output, limit, deadline: performance.now() + (limit as f64), late: false };
+  const began = performance.now();
+  return { at, child, group, output, limit, began, deadline: began + (limit as f64), late: false };
 }
 
 async function outputOf(stdout: Response, stderr: Response): Promise<[string, string]> {
@@ -615,7 +617,7 @@ function shownLimit(ms: usize): string {
 
 // The run's defaults: the standard limit, and a test per core.
 export function runDefaults(): RunOptions {
-  return { timeout: LIMIT, jobs: availableParallelism() as usize, sim: false, seed: 1 as u64, seeds: 1, docs: true, interpret: false };
+  return { timeout: LIMIT, jobs: availableParallelism() as usize, sim: false, seed: 1 as u64, seeds: 1, docs: true, interpret: false, showOutput: false };
 }
 
 // Why a passing test skipped itself, from `skip: <why>` as the last line it printed; a `skip:` line
@@ -643,6 +645,7 @@ function outcome(text: string, code: i64, late: boolean, signal: string | null, 
 // its index already ran in the interpreter and isn't started, outside simulation; with
 // `options.interpret` each line says which way its test ran. Gives the exit code, 1 when any failed.
 export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Ref<Test[]>, cwd: string, options: Ref<RunOptions>, known: Ref<Map<usize, Outcome>>): Promise<i64> {
+  const begun = performance.now();
   let cases: RunCase[] = [];
   if (options.sim) {
     for (let ti: usize = 0; ti < tests.length; ti++) {
@@ -656,7 +659,10 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
   const width = Math.min(options.jobs as i64, cases.length as i64);
   let flight: Running[] = [];
   let done: (Outcome | undefined)[] = [];
+  // How long each test started natively ran, in milliseconds.
+  let took: (f64 | undefined)[] = [];
   for (let at: usize = 0; at < cases.length; at++) {
+    took.push(undefined);
     const o = cases[at]!.seed === undefined ? known.get(tests[cases[at]!.testAt]!.index) : undefined;
     done.push(o === undefined ? undefined : { passed: o.passed, output: o.output });
   }
@@ -689,7 +695,10 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
       const seedTag = c.seed !== undefined ? ` (seed ${c.seed!})` : "";
       const way = !options.interpret ? "" : c.seed === undefined && known.has(test.index) ? " (interpreted)" : " (native)";
       const verdict = why !== undefined ? "skip" : o.passed ? "ok" : "FAIL";
-      process.stdout.write(`${verdict} ${test.module.file} > ${test.name}${seedTag}${way}${why !== undefined ? `: ${why}` : ""}\n${o.passed ? "" : o.output}`);
+      const ms = took[shown];
+      const timing = !options.showOutput || ms === undefined ? "" : ` (${Math.round(ms) as i64} ms)`;
+      const output = !o.passed ? o.output : !options.showOutput || o.output === "" ? "" : o.output.endsWith("\n") ? o.output : `${o.output}\n`;
+      process.stdout.write(`${verdict} ${test.module.file} > ${test.name}${seedTag}${way}${timing}${why !== undefined ? `: ${why}` : ""}\n${output}`);
       shown++;
     }
     if (shown === cases.length) break;
@@ -712,12 +721,14 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
     flight = still;
     if (exited === undefined) continue;
     ended(running, exited.group);
+    took[event.at] = performance.now() - exited.began;
     const both = await exited.output;
     const signal = exited.child.signalCode;
     const o = outcome(both[0] + both[1], event.code, exited.late, signal === null ? null : `${signal}`, exited.limit);
     const ran: Ref<Test> = tests[cases[event.at]!.testAt]!;
     done[event.at] = o.passed && ran.expect !== undefined ? printed(both[0], ran.expect!) : o;
   }
-  console.log(`${cases.length - failed - skipped} passed, ${failed} failed${skipped > 0 ? `, ${skipped} skipped` : ""}`);
+  const total = options.showOutput ? ` in ${Math.round(performance.now() - begun) as i64} ms` : "";
+  console.log(`${cases.length - failed - skipped} passed, ${failed} failed${skipped > 0 ? `, ${skipped} skipped` : ""}${total}`);
   return failed > 0 ? 1 : 0;
 }
