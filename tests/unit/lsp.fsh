@@ -882,7 +882,7 @@ facts.set("exit", code);`);
   removed(dir);
 }, { timeout: 60_000 });
 
-test("code lenses run main and each test", () => {
+test("code lenses run and debug main and each test", () => {
   const dir = scratch("fishc-lsp-");
   const src = 'function main() {\n  print(1);\n}\n\ntest("adds", () => {\n  assert(1 + 1 === 2);\n});\n';
   file(dir, "lens.fsh", src);
@@ -896,7 +896,7 @@ for (const l of items(at(answered, "result"))) lenses.push(canon(at(at(at(l, "ra
 facts.set("lenses", lenses.join("; "));
 const code = await finish(s);
 facts.set("exit", code);`);
-  same(fact(r, "lenses"), `0 Run fsh.run null; 4 Run test fsh.runTest "adds"; 0 Explain borrows fsh.explainBorrows "main"`, "the lenses");
+  same(fact(r, "lenses"), `0 Run fsh.run null; 0 Debug fsh.debug null; 4 Run test fsh.runTest "adds"; 4 Debug test fsh.debugTest "adds"; 0 Explain borrows fsh.explainBorrows "main"`, "the lenses");
   exited(r, 0);
   removed(dir);
 }, { timeout: 60_000 });

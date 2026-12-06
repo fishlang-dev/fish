@@ -432,3 +432,26 @@ export function openapiOf(
   }
   return { document: `{${top.join(",")}}`, left: found.left };
 }
+
+// A standalone JSON Schema 2020-12 document for `t`, titled `title`, as compact JSON: the types
+// `schemaOf` keeps by name go under `$defs`, in name order.
+export function jsonSchemaOf(typing: Ref<Typing>, t: Type, title: string): string {
+  let components = new Map<string, string>();
+  const root = inDefs(schemaOf(typing, t, components));
+  let top = [member("$schema", `"https://json-schema.org/draft/2020-12/schema"`), member("title", JSON.stringify(title))];
+  if (root !== "{}") top.push(root.slice(1, -1));
+  if (components.size > 0) {
+    let names = [...components.keys()];
+    names.sort();
+    let defs: string[] = [];
+    for (const n of names) defs.push(member(n, inDefs(components.get(n)!)));
+    top.push(member("$defs", `{${defs.join(",")}}`));
+  }
+  return `{${top.join(",")}}`;
+}
+
+// `schema`'s references pointed at `$defs` rather than an OpenAPI document's components. An
+// unescaped `{"$ref":"` only begins a reference: inside a JSON string its quotes are escaped.
+function inDefs(schema: string): string {
+  return schema.replaceAll(`{"$ref":"#/components/schemas/`, `{"$ref":"#/$defs/`);
+}

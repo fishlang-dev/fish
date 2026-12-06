@@ -28,14 +28,15 @@ export const COMMANDS: Command[] = [
   { name: "fmt", summary: "format Fish source", usage: ["fishc fmt [<path>...] [-p <member>] [--check]", "fishc fmt - [--check]"] },
   { name: "lint", summary: "report TypeScript habits that mean something else in Fish", usage: ["fishc lint [<path>...] [--fix]"] },
   { name: "fix", summary: "apply the fixes the compiler suggests for borrow, move and mutability errors", usage: ["fishc fix [<file.fsh>] [--dry-run] [--check]"] },
-  { name: "test", summary: "run a package's test blocks", usage: ["fishc test [<file> | <filter>] [-p <member>] [--release] [--timeout <ms>] [--jobs <n>] [--no-doc] [--seed <n>] [--sim [--seed <n>] [--seeds <count>]] [--watch | --interpret]"] },
+  { name: "test", summary: "run a package's test blocks", usage: ["fishc test [<file> | <filter>] [-p <member>] [--release] [--timeout <ms>] [--jobs <n>] [--no-doc] [--seed <n>] [--sim [--seed <n>] [--seeds <count>]] [--watch | --interpret]", "fishc test [<file> | <filter>] -g -o <out> [--release]"] },
   { name: "fuzz", summary: "run a package's fuzz blocks", usage: ["fishc fuzz [<file.fsh>] [<filter>] [--runs <n>] [--max-time <sec>] [--corpus <dir>] [--artifacts <dir>] [--replay <file>] [--no-asan] [--list]"] },
   { name: "survey", summary: "grade how much of a TypeScript project ports to Fish", usage: ["fishc survey <dir> [--compare <old.json>] [--json]", "fishc survey --rank <dir>... [--self <dir>] [--plan <build-plan.md>] [--json]"] },
   { name: "explain", summary: "explain an error code", usage: ["fishc explain <code>"] },
-  { name: "explain-borrows", summary: "show where ownership moves and lends values, line by line", usage: ["fishc explain-borrows <file.fsh> [--fn <name>]"] },
+  { name: "explain-borrows", summary: "show where ownership moves and lends values, line by line", usage: ["fishc explain-borrows <file.fsh> [--fn <name> | --line <start>[-<end>]] [--json]"] },
   { name: "learn", summary: "work through the exercises that teach Fish", usage: ["fishc learn [hint] [--check]"] },
   { name: "doc", summary: "write HTML documentation for a package", usage: ["fishc doc [<file.fsh>] [-o <dir>]"] },
-  { name: "openapi", summary: "write the OpenAPI document of a program's routes", usage: ["fishc openapi <file.fsh> [-o <out>] [--diff <baseline.json>]"] },
+  { name: "openapi", summary: "write the OpenAPI document of a program's routes", usage: ["fishc openapi <file.fsh> [--pretty] [--title <title>] [--version <version>] [--strict] [-o <out>] [--diff <baseline.json>]"] },
+  { name: "schema", summary: "write the JSON Schema of a type", usage: ["fishc schema <file.fsh> <TypeName> [--pretty] [-o <out>]"] },
   { name: "client", summary: "write a TypeScript client for a program's routes", usage: ["fishc client <file.fsh> [-o <out.ts>]", "fishc client --types <file.fsh> [-o <out.d.ts>]"] },
   { name: "bind", summary: "write Fish declarations for a C header", usage: ["fishc bind c <header.h> [-o <out.fsh>] [-- <clang flags>...]"] },
   { name: "bloat", summary: "list a program's functions and generic instances by code size", usage: ["fishc bloat <file.fsh> [--release] [--top <n>] [--json]", "fishc bloat <binary> [--top <n>] [--json]"] },
@@ -46,6 +47,7 @@ export const COMMANDS: Command[] = [
   { name: "parse", summary: "print a file's syntax tree", usage: ["fishc parse <file.fsh>"] },
   { name: "lsp", summary: "serve the language server over stdio", usage: ["fishc lsp"] },
   { name: "daemon", summary: "keep builds warm in the background for later builds and checks", usage: ["fishc daemon"] },
+  { name: "completions", summary: "print a shell's completion script for fishc", usage: ["fishc completions bash|zsh|fish"] },
   { name: "help", summary: "list the commands, or show one's usage", usage: ["fishc help [<command>]"] },
 ];
 
@@ -75,4 +77,101 @@ export function overview(): string {
   let out = `fishc ${VERSION}, the Fish compiler\n\nusage: fishc <command> [<args>...]\n       fishc <file.fsh> [<args>...]\n\ncommands:\n`;
   for (const c of COMMANDS) out += `  ${c.name.padEnd(width)}  ${c.summary}\n`;
   return `${out}\nrun 'fishc help <command>' for a command's usage`;
+}
+
+// Every flag a command's usage lines write, once each in the order written: `[--x[=y]]`,
+// `[--a | --b <v>]` and `--k=a|b` give `--x`, `--a`, `--b` and `--k`. `-` and `--` aren't flags.
+export function flagsOf(name: string): string[] {
+  let out: string[] = [];
+  const lines = commandNamed(name)!.usage;
+  for (const line of lines) {
+    let spaced = "";
+    for (const ch of line) spaced += ch === "[" || ch === "]" || ch === "|" || ch === "=" ? " " : ch;
+    for (const word of spaced.split(" ")) {
+      // A flag starts with a letter after its dashes; `-<end>` in `<start>[-<end>]` is part of a value.
+      if (/^--?[a-z]/i.test(word) && !out.includes(word)) out.push(word);
+    }
+  }
+  return out;
+}
+
+// `s` inside single quotes in any of the three shells.
+function quoted(s: string): string {
+  return `'${s.replaceAll("'", "'\\''")}'`;
+}
+
+// What `fishc completions <shell>` prints, or undefined for a shell it has no script for.
+export function completionScript(shell: string): string | undefined {
+  const names = COMMANDS.map((c) => c.name).join(" ");
+  if (shell === "bash") {
+    let cases = "";
+    for (const c of COMMANDS) cases += `    ${c.name}) flags=${quoted(flagsOf(c.name).join(" "))} ;;\n`;
+    return `# fishc completions for bash: source this file, or save it as fishc in bash-completion's completions directory.
+_fishc() {
+  local cur="\${COMP_WORDS[COMP_CWORD]}" flags=""
+  if [ "$COMP_CWORD" -eq 1 ] || { [ "$COMP_CWORD" -eq 2 ] && [ "\${COMP_WORDS[1]}" = help ]; }; then
+    COMPREPLY=($(compgen -W ${quoted(names)} -- "$cur"))
+    [ "$COMP_CWORD" -eq 1 ] && COMPREPLY+=($(compgen -f -X '!*.fsh' -- "$cur") $(compgen -d -- "$cur"))
+    return
+  fi
+  case "\${COMP_WORDS[1]}" in
+${cases}  esac
+  if [[ "$cur" == -* ]]; then
+    COMPREPLY=($(compgen -W "$flags" -- "$cur"))
+  else
+    COMPREPLY=($(compgen -f -X '!*.fsh' -- "$cur") $(compgen -d -- "$cur"))
+  fi
+}
+complete -o filenames -F _fishc fishc
+`;
+  }
+  if (shell === "zsh") {
+    let described = "";
+    let cases = "";
+    for (const c of COMMANDS) {
+      described += `    ${quoted(`${c.name}:${c.summary}`)}\n`;
+      cases += `    ${c.name}) flags=(${flagsOf(c.name).map(quoted).join(" ")}) ;;\n`;
+    }
+    return `#compdef fishc
+# fishc completions for zsh: save this file as _fishc in a directory on $fpath.
+_fishc() {
+  local -a commands flags
+  commands=(
+${described}  )
+  if (( CURRENT == 2 )); then
+    _describe command commands
+    _files -g '*.fsh'
+    return
+  fi
+  if [[ $words[2] == help ]] && (( CURRENT == 3 )); then
+    _describe command commands
+    return
+  fi
+  case $words[2] in
+${cases}  esac
+  if [[ $PREFIX == -* ]]; then
+    compadd -a flags
+  else
+    _files -g '*.fsh'
+  fi
+}
+if [[ $funcstack[1] == _fishc ]]; then _fishc "$@"; else compdef _fishc fishc; fi
+`;
+  }
+  if (shell === "fish") {
+    let out = `# fishc completions for fish: save this file as fishc.fish in ~/.config/fish/completions.
+complete -c fishc -f
+complete -c fishc -k -a '(__fish_complete_suffix .fsh)'
+`;
+    for (const c of COMMANDS) out += `complete -c fishc -n __fish_use_subcommand -a ${c.name} -d ${quoted(c.summary)}\n`;
+    out += `complete -c fishc -n '__fish_seen_subcommand_from help' -a ${quoted(names)}\n`;
+    for (const c of COMMANDS) {
+      for (const flag of flagsOf(c.name)) {
+        const option = flag.startsWith("--") ? `-l ${flag.slice(2)}` : `-s ${flag.slice(1)}`;
+        out += `complete -c fishc -n '__fish_seen_subcommand_from ${c.name}' ${option}\n`;
+      }
+    }
+    return out;
+  }
+  return undefined;
 }

@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vscode = require('vscode');
 const { LanguageClient } = require('vscode-languageclient/node');
+const { debugging } = require('./debug.js');
 
 let client;
 
@@ -117,6 +118,7 @@ function activate(context) {
     ...lensCommands(),
     vscode.workspace.registerTextDocumentContentProvider(SCHEME, explanationsProvider),
     vscode.commands.registerCommand('fsh.explainBorrows', explainBorrows),
+    ...debugging(fishc, packageDir),
   );
   client = new LanguageClient(
     'fsh',

@@ -4,7 +4,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Checked } from "./check.fsh";
 import { compiledOf } from "./codegen.fsh";
 import { type Session } from "./compilation.fsh";
-import { explainBorrows, functionsIn } from "./explain.fsh";
+import { explainBorrows, explainJson, functionsIn } from "./explain.fsh";
 import { unchanged, type Kept } from "./incremental.fsh";
 import { here, Index, membersOf, staticsOf, type Declared, type Member, type Typed } from "./navigate.fsh";
 import type { Ids } from "./ids.fsh";
@@ -324,8 +324,9 @@ export function formatting(text: string): string {
   return JSON.stringify([{ range: { start: { line: 0, character: 0 }, end: position(lines, "", text, text.length) }, newText: formatted }]);
 }
 
-// A "Run" lens above `main` and a "Run test" lens above each test, whose commands the editor runs
-// as `fishc run` and `fishc test <name>`; a document that doesn't parse has none.
+// "Run" and "Debug" lenses above `main` and "Run test" and "Debug test" above each test, whose
+// commands the editor runs as `fishc run` and `fishc test <name>`, or builds with `-g` and starts
+// a debugger on; a document that doesn't parse has none.
 export function lenses(path: string, text: string): string {
   let out: { range: Range; command: { title: string; command: string; arguments: string[] } }[] = [];
   let lines = new Lines();
@@ -341,6 +342,8 @@ export function lenses(path: string, text: string): string {
     if (declared.kind === "function" && declared.name === "main" && declared.body !== undefined) {
       const range = { start: position(lines, path, text, s.start), end: position(lines, path, text, s.start) };
       out.push({ range, command: { title: "Run", command: "fsh.run", arguments: [path] } });
+      const again = { start: position(lines, path, text, s.start), end: position(lines, path, text, s.start) };
+      out.push({ range: again, command: { title: "Debug", command: "fsh.debug", arguments: [path] } });
       continue;
     }
     try {
@@ -348,6 +351,8 @@ export function lenses(path: string, text: string): string {
       if (test !== undefined) {
         const range = { start: position(lines, path, text, s.start), end: position(lines, path, text, s.start) };
         out.push({ range, command: { title: "Run test", command: "fsh.runTest", arguments: [path, test!.name] } });
+        const again = { start: position(lines, path, text, s.start), end: position(lines, path, text, s.start) };
+        out.push({ range: again, command: { title: "Debug test", command: "fsh.debugTest", arguments: [path, test!.name] } });
       }
     } catch (e) {
       continue;
@@ -365,13 +370,13 @@ export function lenses(path: string, text: string): string {
 const OWNERSHIP = new Set(["E0201", "E0202", "E0203", "E0204", "E0205"]);
 
 // `file`, whose text is `src`, checked with `open` holding open files' unsaved text, and explained
-// as `explainBorrows` writes it under the name `shownAs`, or just `only`'s lines; `error` is set
-// instead when the check stopped on anything but an ownership error in this file. `fishc
-// explain-borrows` and the `fish/explainBorrows` request both explain through it. A check read back
-// from the cache would log nothing, so it checks afresh, and keeps only this file's events: another
-// file's offsets start past any this file's text reaches.
+// as `explainBorrows` writes it, or as `explainJson` does with `json`, under the name `shownAs`, or
+// just `only`'s lines; `error` is set instead when the check stopped on anything but an ownership
+// error in this file. `fishc explain-borrows` and the `fish/explainBorrows` request both explain
+// through it. A check read back from the cache would log nothing, so it checks afresh, and keeps
+// only this file's events: another file's offsets start past any this file's text reaches.
 /** @throws {Error | IoError} */
-export function explainChecked(session: Session, file: string, shownAs: string, src: string, open: Map<string, string>, only?: { start: usize; end: usize }): { text: string; error?: CompileError } {
+export function explainChecked(session: Session, file: string, shownAs: string, src: string, open: Map<string, string>, only?: { start: usize; end: usize }, json = false): { text: string; error?: CompileError } {
   let logging = session;
   logging.checkCache = false;
   logging.borrows = [];
@@ -389,7 +394,7 @@ export function explainChecked(session: Session, file: string, shownAs: string, 
     if (errors.some((x) => !OWNERSHIP.has(x.code) || x.end > src.length)) return { text: "", error: e };
     for (const b of e.borrows) if (b.end <= src.length) events.push({ ...b });
   }
-  return { text: explainBorrows(src, shownAs, events, errors, only) };
+  return { text: json ? explainJson(src, shownAs, events, errors, only) : explainBorrows(src, shownAs, events, errors, only) };
 }
 
 // A message framed as LSP sends one.

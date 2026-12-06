@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { indented } from "../../src/main.fsh";
-import { COMMANDS, helpOf, overview, usageOf, VERSION } from "../../src/commands.fsh";
+import { COMMANDS, completionScript, flagsOf, helpOf, overview, usageOf, VERSION } from "../../src/commands.fsh";
 import { fishcPath, ran, ranFor, read, reference, removed, same, scratch, text, type Ran } from "./support.fsh";
 
 // Runs the native fishc with `args` in `cwd`, without the variables that decide whether output is
@@ -364,3 +364,49 @@ test("fishc help lists the commands, and help, --help and -h show one's usage", 
   ran(fishcIn(root, ["check", "--release", "x.fsh"]), 2, "", `${usageOf("check")}\n`, "check with a flag it doesn't take");
   removed(root);
 }, { timeout: 120_000 });
+
+// What bash's completion offers for `words` typed so far in `cwd`, the last word being completed.
+function bashOffers(script: string, cwd: string, words: string[]): string {
+  const typed = words.map((w) => `'${w}'`).join(" ");
+  const run = spawnSync("bash", ["-c", `source ${script}; COMP_WORDS=(fishc ${typed}); COMP_CWORD=${words.length}; _fishc; printf '%s\\n' "\${COMPREPLY[@]}" | sort`], { cwd });
+  return text(run.stdout);
+}
+
+test("completions read each command's flags from its usage lines", () => {
+  same(flagsOf("explain-borrows").join(" "), "--fn --line --json", "explain-borrows");
+  same(flagsOf("fmt").join(" "), "-p --check", "fmt, whose '-' reads stdin");
+  same(flagsOf("run").slice(0, 3).join(" "), "--release -g --leaks", "run, whose '--' passes the program's arguments");
+  same(flagsOf("test").join(" "), "-p --release --timeout --jobs --no-doc --seed --sim --seeds --watch --interpret -g -o", "test");
+  assert(flagsOf("build").includes("--panic") && flagsOf("build").includes("--pgo-instrument") && flagsOf("build").includes("--mobile"), `build: ${flagsOf("build").join(" ")}`);
+  assert(completionScript("powershell") === undefined, "a shell with no script");
+}, { timeout: 30_000 });
+
+test("fishc completions prints bash's script, which completes commands, flags and .fsh files", () => {
+  const root = scratch("fish-cli-");
+  const at = dir(root, "complete", [["app.fsh", ""], ["notes.txt", ""], ["lib/x.fsh", ""]]);
+  const script = fishcIn(at, ["completions", "bash"]);
+  ran(script, 0, completionScript("bash")!, "", "fishc completions bash");
+  const file = join(dir(root, "script", [["fishc.bash", script.out]]), "fishc.bash");
+  same(bashOffers(file, at, ["ex"]), "explain\nexplain-borrows\n", "commands");
+  same(bashOffers(file, at, ["a"]), "add\nallocs\napp.fsh\n", "commands and scripts");
+  same(bashOffers(file, at, ["help", "comp"]), "completions\n", "help's command");
+  same(bashOffers(file, at, ["explain-borrows", "app.fsh", "--"]), "--fn\n--json\n--line\n", "explain-borrows' flags");
+  same(bashOffers(file, at, ["build", "--rel"]), "--release\n", "build's flags");
+  same(bashOffers(file, at, ["check", ""]), "app.fsh\nlib\n", "files to check");
+  ran(fishcIn(at, ["completions", "nope"]), 2, "", `${usageOf("completions")}\n`, "a shell with no script");
+  ran(fishcIn(at, ["completions"]), 2, "", `${usageOf("completions")}\n`, "no shell");
+  removed(root);
+}, { timeout: 30_000 });
+
+test("fishc completions prints zsh's and fish's scripts, naming every command", () => {
+  const root = scratch("fish-cli-");
+  for (const shell of ["zsh", "fish"]) {
+    const got = fishcIn(root, ["completions", shell]);
+    ran(got, 0, completionScript(shell)!, "", `fishc completions ${shell}`);
+    for (const c of COMMANDS) assert(got.out.includes(` ${c.name}`), `${shell} leaves out ${c.name}`);
+    const parsed = spawnSync(shell, ["-n", join(dir(root, shell, [[`fishc.${shell}`, got.out]]), `fishc.${shell}`)]);
+    // A shell that isn't installed can't parse the script; the script is still the table's.
+    if (parsed.error === null) same(text(parsed.stderr), "", `${shell} -n`);
+  }
+  removed(root);
+}, { timeout: 30_000 });

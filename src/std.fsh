@@ -4091,10 +4091,11 @@ declare function fsh_rt_trace_ids(out: MutPtr<i64>, count: i64): void;
 declare function fsh_rt_trace_env(name: Ptr<u8>): Ptr<u8>;
 
 type __traceAttribute = { key: string; value: string | i64 | boolean };
+type __traceEvent = { name: string; time: i64; attributes: __traceAttribute[] };
 // A span as it is exported: its trace id's two halves, its own id and its parent's, 0 for a
 // root, and flags whose low bit says the trace is sampled. Times are Unix nanoseconds. status is
-// OTLP's code, 0 for unset and 2 for an error, which message explains.
-type __traceRecord = { name: string; hi: i64; lo: i64; id: i64; parent: i64; flags: i64; kind: i64; start: i64; end: i64; attributes: __traceAttribute[]; status: i64; message: string };
+// OTLP's code, 0 unset, 1 ok and 2 error, and message goes with an error.
+type __traceRecord = { name: string; hi: i64; lo: i64; id: i64; parent: i64; flags: i64; kind: i64; start: i64; end: i64; attributes: __traceAttribute[]; events: __traceEvent[]; status: i64; message: string };
 type __traceSettings = { endpoint: string; service: string; delay: i64; armed: boolean; timer: i64; spans: __traceRecord[] };
 // Where an endpoint's spans are posted.
 type __traceTarget = { host: string; port: i64; authority: string; path: string };
@@ -4268,7 +4269,7 @@ function __traceBegin(name: string, kind: i64, parent: Ref<i64[]>): __traceRecor
   const root = parent[2] === 0;
   // An id of 0 stands for no span.
   const id = fresh[2] === 0 ? 1 : fresh[2];
-  const record: __traceRecord = { name: name, hi: root ? fresh[0] : parent[0], lo: root ? fresh[1] : parent[1], id: id, parent: parent[2], flags: root ? 1 : parent[3], kind: kind, start: __traceNow(), end: 0, attributes: [], status: 0, message: "" };
+  const record: __traceRecord = { name: name, hi: root ? fresh[0] : parent[0], lo: root ? fresh[1] : parent[1], id: id, parent: parent[2], flags: root ? 1 : parent[3], kind: kind, start: __traceNow(), end: 0, attributes: [], events: [], status: 0, message: "" };
   __traceEnter([record.hi, record.lo, record.id, record.flags]);
   return record;
 }
@@ -4326,6 +4327,23 @@ function __traceServed(open: Mut<__traceRecord[]>, status: i64): void {
   __traceFinish(done);
 }
 
+// Attributes as OTLP's JSON, each value under the name of its type.
+function __traceAttributesJson(out: Mut<string[]>, attributes: Ref<__traceAttribute[]>): void {
+  out.push('"attributes":[');
+  for (let j = 0; j < attributes.length; j++) {
+    const a: Ref<__traceAttribute> = attributes[j];
+    const v = a.value;
+    if (j > 0) out.push(",");
+    out.push('{"key":' + JSON.stringify(a.key) + ',"value":');
+    if (typeof v === "string") out.push('{"stringValue":' + JSON.stringify(v) + "}}");
+    else if (typeof v === "boolean") out.push('{"boolValue":' + (v ? "true" : "false") + "}}");
+    else out.push('{"intValue":"' + String(v) + '"}}');
+  }
+  out.push("]");
+}
+
+// A batch as OTLP's JSON: ids in hex, times as decimal strings, each attribute by its type, and
+// events and a status only where a span has them.
 // A finished span as one line for the console exporter: its trace id, its id, its parent's or
 // "root", its name, how long it took in milliseconds, its attributes, and its error when it failed.
 function __traceLine(s: Ref<__traceRecord>): string {
@@ -4351,18 +4369,20 @@ function __traceJson(spans: Ref<__traceRecord[]>, service: string): string {
     if (i > 0) out.push(",");
     out.push('{"traceId":"' + __traceHex([s.hi, s.lo]) + '","spanId":"' + __traceHex([s.id]) + '",');
     if (s.parent !== 0) out.push('"parentSpanId":"' + __traceHex([s.parent]) + '",');
-    out.push('"name":' + JSON.stringify(s.name) + ',"kind":' + String(s.kind) + ',"startTimeUnixNano":"' + String(s.start) + '","endTimeUnixNano":"' + String(s.end) + '","attributes":[');
-    for (let j = 0; j < s.attributes.length; j++) {
-      const a: Ref<__traceAttribute> = s.attributes[j];
-      const v = a.value;
-      if (j > 0) out.push(",");
-      out.push('{"key":' + JSON.stringify(a.key) + ',"value":');
-      if (typeof v === "string") out.push('{"stringValue":' + JSON.stringify(v) + "}}");
-      else if (typeof v === "boolean") out.push('{"boolValue":' + (v ? "true" : "false") + "}}");
-      else out.push('{"intValue":"' + String(v) + '"}}');
+    out.push('"name":' + JSON.stringify(s.name) + ',"kind":' + String(s.kind) + ',"startTimeUnixNano":"' + String(s.start) + '","endTimeUnixNano":"' + String(s.end) + '",');
+    __traceAttributesJson(out, s.attributes);
+    if (s.events.length > 0) {
+      out.push(',"events":[');
+      for (let j = 0; j < s.events.length; j++) {
+        const e: Ref<__traceEvent> = s.events[j];
+        if (j > 0) out.push(",");
+        out.push('{"timeUnixNano":"' + String(e.time) + '","name":' + JSON.stringify(e.name) + ",");
+        __traceAttributesJson(out, e.attributes);
+        out.push("}");
+      }
+      out.push("]");
     }
-    out.push("]");
-    if (s.status !== 0) out.push(',"status":{"code":' + String(s.status) + ',"message":' + JSON.stringify(s.message) + "}");
+    if (s.status !== 0) out.push(',"status":{"code":' + String(s.status) + (s.status === 2 ? ',"message":' + JSON.stringify(s.message) : "") + "}");
     out.push("}");
   }
   out.push("]}]}]}");
@@ -11129,7 +11149,8 @@ function asInteger(reply: RedisReply): i64 throws RedisError {
   // type, as the postgres module reads them.
   sqlite: String.raw`import type { CompiledQuery } from "std:query";
 declare function fsh_rt_sqlite_database(): i64;
-declare function fsh_rt_sqlite_open(db: i64, path: Ptr<u8>): i64;
+declare function fsh_rt_sqlite_open(db: i64, path: Ptr<u8>, readonly: i64, timeout: i64, wal: i64): i64;
+declare function fsh_rt_sqlite_exec(statement: i64, sql: Ptr<u8>): i64;
 declare function fsh_rt_sqlite_error(db: i64): Ptr<u8>;
 declare function fsh_rt_sqlite_retain(db: i64): void;
 declare function fsh_rt_sqlite_release(db: i64): void;
@@ -11174,6 +11195,11 @@ export class RowError extends Error {
     this.name = "RowError";
   }
 }
+
+// How Database.open connects: readonly opens without writing or making the file, busyTimeout is how
+// many milliseconds a call waits for a lock another connection holds (5000 when not given), and
+// wal puts the database in write-ahead-log mode.
+export type OpenOptions = { readonly?: boolean; busyTimeout?: i64; wal?: boolean };
 
 // What a statement that reads no rows did: how many rows it inserted, updated or deleted, and the
 // rowid of the connection's last insert.
@@ -11289,11 +11315,25 @@ function compile(db: i64, statement: i64, sql: string): void throws SqliteError 
   if (failed !== null) throw failed;
 }
 
-function connect(db: i64, path: string): void throws SqliteError {
+function connect(db: i64, path: string, readonly: boolean, timeout: i64, wal: boolean): void throws SqliteError {
   const name = terminated(path);
-  const code = unsafe { fsh_rt_sqlite_open(db, ptrOf(name[0])) };
+  const code = unsafe { fsh_rt_sqlite_open(db, ptrOf(name[0]), readonly ? 1 : 0, timeout, wal ? 1 : 0) };
   const failed = code !== 0 ? failure(db, code) : null;
   unsafe { fsh_rt_sqlite_release(db) };
+  if (failed !== null) throw failed;
+}
+
+// Runs a script of statements on a statement handle of its own, which holds the connection's lock
+// and is freed after.
+function script(db: i64, statement: i64, sql: string): void throws SqliteError {
+  let code = unsafe { fsh_rt_sqlite_lock(statement) };
+  if (code === 0) {
+    const text = terminated(sql);
+    code = unsafe { fsh_rt_sqlite_exec(statement, ptrOf(text[0])) };
+  }
+  const failed = code !== 0 ? failure(db, code) : null;
+  unsafe { fsh_rt_sqlite_unlock(statement, 1) };
+  unsafe { fsh_rt_sqlite_statement_release(statement) };
   if (failed !== null) throw failed;
 }
 
@@ -11372,14 +11412,29 @@ export class Database {
     this.handle = handle;
   }
 
-  // The database in the file at path, made when it isn't there, or one in memory for ":memory:".
-  static async open(path: string): Promise<Database> throws SqliteError {
+  // The database in the file at path, made when it isn't there unless readonly, or one in memory
+  // for ":memory:".
+  static async open(path: string, options: OpenOptions = {}): Promise<Database> throws SqliteError {
     if (path.includes("\0")) throw new SqliteError("a database's path can't hold a NUL character", 14);
+    const timeout = options.busyTimeout ?? 5000;
+    if (timeout < 0) throw new SqliteError("busyTimeout can't be negative; give 0 to fail at once on a lock", 21);
+    const readonly = options.readonly === true;
+    const wal = options.wal === true;
     const handle = unsafe { fsh_rt_sqlite_database() };
     const db = new Database(handle);
     unsafe { fsh_rt_sqlite_retain(handle) };
-    await spawnBlocking(() => connect(handle, path));
+    await spawnBlocking(() => connect(handle, path, readonly, timeout, wal));
     return db;
+  }
+
+  // Runs every statement in sql in order, stopping at the first that fails; those before it stay
+  // done, and rows any of them give are dropped.
+  async exec(this: Ref<this>, sql: string): Promise<void> throws SqliteError {
+    // SQLite reads a script up to a NUL, which would drop what follows unsaid.
+    if (sql.includes("\0")) throw new SqliteError("the SQL can't hold a NUL character", 1);
+    const db = this.handle;
+    const statement = unsafe { fsh_rt_sqlite_statement(db) };
+    await spawnBlocking(() => script(db, statement, sql));
   }
 
   // The rows sql gives, each read by column name into a T.
@@ -12795,6 +12850,30 @@ export class Span {
     if (this.#open) this.#record.attributes.push({ key: key, value: value });
   }
 
+  // Sets how the work went: "error", with what went wrong, or "ok". As OpenTelemetry has it, "ok"
+  // is final, and a message is kept only with "error".
+  setStatus(this: Mut<this>, code: "ok" | "error", message: string = ""): void {
+    if (!this.#open || this.#record.status === 1) return;
+    this.#record.status = code === "ok" ? 1 : 2;
+    this.#record.message = code === "error" ? message : "";
+  }
+
+  // Records something that happened at this moment of the span, with attributes of its own.
+  addEvent(this: Mut<this>, name: string, attributes: Record<string, string | i64 | boolean> = {}): void {
+    if (!this.#open) return;
+    let list: __traceAttribute[] = [];
+    for (const [key, value] of Object.entries(attributes)) list.push({ key: key, value: value });
+    this.#record.events.push({ name: name, time: __traceNow(), attributes: list });
+  }
+
+  // Records an error as OpenTelemetry's "exception" event, with its name and message. The status
+  // is left as it is, since the error may have been handled; setStatus("error") says it wasn't.
+  recordError<E extends { name: string; message: string }>(this: Mut<this>, err: Ref<E>): void {
+    if (!this.#open) return;
+    const list: __traceAttribute[] = [{ key: "exception.type", value: err.name.clone() }, { key: "exception.message", value: err.message.clone() }];
+    this.#record.events.push({ name: "exception", time: __traceNow(), attributes: list });
+  }
+
   // Ends the span, once: its parent is the current span again.
   end(this: Mut<this>): void {
     if (!this.#open) return;
@@ -12810,7 +12889,7 @@ export class Span {
 // Begins a span under the current one, a new trace when there is none, and makes it current
 // for this task and the tasks it spawns. With tracing off it records nothing.
 export function span(name: string): Span {
-  if (!__traceOn()) return new Span({ name: "", hi: 0, lo: 0, id: 0, parent: 0, flags: 0, kind: 0, start: 0, end: 0, attributes: [], status: 0, message: "" }, [], false);
+  if (!__traceOn()) return new Span({ name: "", hi: 0, lo: 0, id: 0, parent: 0, flags: 0, kind: 0, start: 0, end: 0, attributes: [], events: [], status: 0, message: "" }, [], false);
   const prior = __traceWords();
   return new Span(__traceBegin(name, 1, prior), prior, true);
 }
@@ -14146,17 +14225,31 @@ const ARENA = String.raw`
 class Arena<T> {
   private chunks: T[][] = [];
   private count: Cell<usize> = new Cell<usize>(0);
+  // The chunk alloc fills. Those after it are empty, kept by reset for alloc to fill again.
+  private filling: usize = 0;
   get length(): usize { return this.count.get(); }
   alloc(this: Cell<this>, value: T): Mut<T> {
-    const full = this.chunks.length === 0 || this.chunks[this.chunks.length - 1].length === this.chunks[this.chunks.length - 1].capacity;
-    if (full) {
+    if (this.chunks.length > 0 && this.chunks[this.filling].length === this.chunks[this.filling].capacity) this.filling += 1;
+    if (this.filling === this.chunks.length) {
       let chunk: T[] = [];
       chunk.reserve(this.chunks.length < 9 ? 8 << (this.chunks.length as i64) : 4096);
       this.chunks.push(chunk);
     }
     this.count.set(this.count.get() + 1);
-    this.chunks[this.chunks.length - 1].push(value);
-    return this.chunks[this.chunks.length - 1][this.chunks[this.chunks.length - 1].length - 1];
+    this.chunks[this.filling].push(value);
+    return this.chunks[this.filling][this.chunks[this.filling].length - 1];
+  }
+  // Drops every value, newest first as the arena's own drop does, and keeps the chunks' room for
+  // what is allocated next. Taking the arena mutably is what proves no reference alloc gave is
+  // still in use.
+  reset(this: Mut<this>): void {
+    let i = this.chunks.length;
+    while (i > 0) {
+      i -= 1;
+      while (this.chunks[i].length > 0) this.chunks[i].pop();
+    }
+    this.count.set(0);
+    this.filling = 0;
   }
   // Newest first, as a function's variables are dropped. A value holds references only to values
   // added before it, since none can be stored through the reference alloc gave, so whatever a

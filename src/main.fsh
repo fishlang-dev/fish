@@ -34,7 +34,7 @@ import { browserFiles, loader } from "./wasi.fsh";
 import { zipped } from "./serverless.fsh";
 import { fishFiles, formatPaths, formatStdin, rewrite } from "./fmt.fsh";
 import { EXERCISES, exerciseText, FOLDER } from "./learn.fsh";
-import { commandNamed, helpOf, overview, usageOf, VERSION } from "./commands.fsh";
+import { commandNamed, completionScript, helpOf, overview, usageOf, VERSION } from "./commands.fsh";
 import { documented, indexPage, modulePage, pageName, type Documented } from "./docs.fsh";
 import { displayFixPath, fixProgram } from "./fix.fsh";
 import { formatReproducer, fuzzHarnessImports, fuzzHarnessMain, liftFuzz, shellQuote, type FuzzTarget } from "./fuzz.fsh";
@@ -44,9 +44,9 @@ import { dependencies, hideMains, harnessImports, harnessMain, liftTests, runDef
 import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
 import { compare, formatComparison, formatReport, readReport, sources, survey, type Report as SurveyReport } from "./survey.fsh";
 import { explain } from "./codes.fsh";
-import { functionsIn } from "./explain.fsh";
+import { functionsIn, lineRange } from "./explain.fsh";
 import { breakingChanges } from "./breaking.fsh";
-import { openapiOf, type LeftOut } from "./openapi.fsh";
+import { jsonSchemaOf, openapiOf, type LeftOut } from "./openapi.fsh";
 import { clientOf, typesOf } from "./client.fsh";
 import { bindHeader } from "./bindc.fsh";
 import { heapDiffFiles } from "./heap.fsh";
@@ -58,7 +58,7 @@ import type { Type, Typing } from "./typing.fsh";
 import { rustShim, type Shim } from "./rustshim.fsh";
 import { split, syncUnwind } from "./split.fsh";
 import { allocators, allocs, allocsJson, formatAllocs } from "./allocs.fsh";
-import { formatLayouts, layoutsJson, layoutsOf, probing } from "./typelayout.fsh";
+import { formatLayouts, laidOutCheck, layoutsJson, layoutsOf, probedType, probing } from "./typelayout.fsh";
 import { binaryFunctions, bloat, bloatJson, formatBloat, irFunctions, type Sized } from "./bloat.fsh";
 import { withDebugInfo } from "./debuginfo.fsh";
 import { jsModule, type JsModule } from "./jsgen.fsh";
@@ -975,7 +975,7 @@ export type BuiltTests = { tests: Test[]; ran: Map<usize, Outcome> };
 // `wanted`, or all of them, first run in the comptime interpreter, and the program is linked only
 // when one of them does what comptime code can't.
 /** @throws {CompileError | Error | IoError | JsonError} */
-export function buildTests(session: BuildSession, dir: string, files: Ref<string[]>, out: string, release = false, interpret = false, wanted: string | undefined = undefined, docs = false): BuiltTests {
+export function buildTests(session: BuildSession, dir: string, files: Ref<string[]>, out: string, release = false, interpret = false, wanted: string | undefined = undefined, docs = false, debug = false): BuiltTests {
   // The harness is read as the manifest's path, which every package has and no `.fsh` file is, so
   // the files' names are written from the package's directory.
   const entry = join(dir, MANIFEST);
@@ -1012,13 +1012,13 @@ export function buildTests(session: BuildSession, dir: string, files: Ref<string
     if (tests.every((t) => ran.has(t.index) || (wanted !== undefined && !t.name.includes(wanted)))) return { tests, ran };
   }
   const sources = [...loaded.sources];
-  const made = generated(checked, loaded, { src, file: entry, release, panic: "unwind", sources, harness: true });
+  const made = generated(checked, loaded, { src, file: entry, release, panic: "unwind", sources, harness: true, debug });
   const shim = rustShim(made.loaded.rust, made.checked);
   const host = hostTarget();
-  const halves = parts(made.ir, partSymbols(made.ir, made.checked, release), release, host);
+  const halves = parts(made.ir, partSymbols(made.ir, made.checked, release, debug), release, host, debug);
   let building = together(made.checked.tables.session, caches);
   let none = new Map<string, string[]>();
-  linked(building, nativesOf(made.ir, release, host, false), halves, out, release, [], shim, host, false, false, none);
+  linked(building, nativesOf(made.ir, release, host, false), halves, out, release, [], shim, host, false, debug, none);
   return { tests, ran };
 }
 
@@ -1119,6 +1119,38 @@ async function testFiles(session: BuildSession, dir: string, out: string, files:
   } catch (e) {
     if (!(e instanceof CompileError)) throw e;
     // The harness's own text is generated, and an error in it would be the compiler's.
+    console.error(painted(e, relative(process.cwd(), join(dir, MANIFEST)), ""));
+    return 1;
+  }
+}
+
+// `fishc test -g -o <out>`: the tests `arg` picks built at `out` with debug info and not run, each
+// printed as its index and name, the index being the argument the harness runs that test by, which
+// is how a debugger launches one.
+/** @throws {Error | IoError | JsonError} */
+function debugTests(session: BuildSession, dir: string, arg: string | undefined, out: string, release: boolean): i64 {
+  let problems: string[] = [];
+  const all = fishFiles(dir, problems);
+  for (const message of problems) console.error(message.replace(/^fishc fmt/, "fishc test"));
+  const picked = testFilesFor(all, arg);
+  if (typeof picked === "string") {
+    console.error(picked);
+    return 1;
+  }
+  const wanted = picked.filter;
+  try {
+    const built = buildTests(session, dir, picked.files, resolve(out), release, false, wanted, false, true);
+    let shown = 0;
+    for (const t of built.tests) {
+      if (wanted !== undefined && !t.name.includes(wanted)) continue;
+      console.log(`${t.index} ${t.name}`);
+      shown++;
+    }
+    if (shown > 0) return 0;
+    console.error(built.tests.length === 0 ? "fishc test: no tests found" : `fishc test: no test's name contains '${wanted ?? ""}'`);
+    return 1;
+  } catch (e) {
+    if (!(e instanceof CompileError)) throw e;
     console.error(painted(e, relative(process.cwd(), join(dir, MANIFEST)), ""));
     return 1;
   }
@@ -2378,11 +2410,19 @@ function throughWorkspace(command: string | undefined, chosen: string | undefine
 // lines they are on, or just the function `only` names. Any other error is printed as
 // `fishc check` prints it.
 /** @throws {Error | IoError} */
-function explainFile(file: string, only: string | undefined): never {
+function explainFile(file: string, only: string | undefined, lines: string | undefined, json: boolean): never {
   let src = "";
   let range: { start: usize; end: usize } | undefined = undefined;
   try {
     src = readFileSync(file, "utf8");
+    if (lines !== undefined) {
+      const parts = /^(\d+)(?:-(\d+))?$/.exec(lines!);
+      if (parts === null) fail(`fishc explain-borrows: '--line ${lines!}' isn't a line or a range of lines; give one as in --line 12 or --line 3-7`);
+      const first = (parseInt(parts![1]!) ?? 0) as usize;
+      const found = lineRange(src, first, parts![2] === undefined ? first : (parseInt(parts![2]!) ?? 0) as usize);
+      if (typeof found === "string") fail(`fishc explain-borrows: ${found}`);
+      else range = found;
+    }
     if (only !== undefined) {
       const functions = functionsIn(parse(src, { last: 0 }));
       const found = functions.find((f) => f.name === only);
@@ -2395,7 +2435,7 @@ function explainFile(file: string, only: string | undefined): never {
     process.exit(1);
   }
   try {
-    const made = explainChecked(sessionWith(false, false, true), file, file, src, new Map<string, string>(), range);
+    const made = explainChecked(sessionWith(false, false, true), file, file, src, new Map<string, string>(), range, json);
     if (made.error !== undefined) {
       console.error(painted(made.error!, file, src));
       process.exit(1);
@@ -2422,14 +2462,19 @@ function bindFile(header: string, out: string | undefined, flags: string[]): nev
   return process.exit(0);
 }
 
+// What `fishc openapi`'s flags ask of its document.
+type OpenapiFlags = { pretty: boolean; strict: boolean; title?: string; version?: string };
+
 // `fishc openapi`: prints the OpenAPI document of the routes `file`'s program adds to std's
 // routers, or writes it to `out`, and names on stderr each route the document leaves out. Its
-// title and version are the package's, or the file's name and 0.0.0 for a file in no package.
+// title and version are the package's, or the file's name and 0.0.0 for a file in no package,
+// unless `asked` gives them. The document is compact JSON unless `asked.pretty`; with
+// `asked.strict`, a route left out makes it exit 1 once the document is written.
 // With `client`, `fishc client`: the TypeScript client of the same routes in its place. With
 // `baseline`, the changes from that saved document that break its clients are printed in place of
 // the document, and any makes the exit code 1.
 /** @throws {Error | IoError} */
-function openapiFile(file: string, out: string | undefined, client = false, baseline?: string): never {
+function openapiFile(file: string, out: string | undefined, client = false, asked: OpenapiFlags = { pretty: true, strict: false }, baseline?: string): never {
   let src = "";
   try {
     src = readFileSync(file, "utf8");
@@ -2471,8 +2516,8 @@ function openapiFile(file: string, out: string | undefined, client = false, base
       text = made.code.trimEnd();
       left = made.left;
     } else {
-      const made = openapiOf(kept.checked.tables, title, version);
-      text = indented(made.document);
+      const made = openapiOf(kept.checked.tables, asked.title ?? title, asked.version ?? version);
+      text = asked.pretty ? indented(made.document) : made.document;
       left = made.left;
       if (baseline !== undefined) {
         try {
@@ -2492,6 +2537,10 @@ function openapiFile(file: string, out: string | undefined, client = false, base
     } else if (changes.length === 0) console.log(`no breaking changes from ${baseline!}`);
     else {
       for (const c of changes) console.log(c);
+      process.exit(1);
+    }
+    if (asked.strict && left.length > 0) {
+      console.error(`fishc openapi: --strict: ${left.length} route${left.length === 1 ? " is" : "s are"} left out of the document`);
       process.exit(1);
     }
   } catch (e) {
@@ -2625,6 +2674,32 @@ function layoutTypes(file: string, named: string, json: boolean): never {
     // An error in the type named is shown under the line the probe gives it.
     if (e instanceof CompileError) console.error(painted(e, file, probing(src, named)));
     else console.error(`fishc layout: ${(e as { message: string }).message}`);
+    process.exit(1);
+  }
+  return process.exit(0);
+}
+
+// `fishc schema`: the JSON Schema of the type `named` stands for in `file`, resolved as an
+// annotation at the file's end would resolve it, printed or written to `out`.
+function schemaFile(file: string, named: string, pretty: boolean, out: string | undefined): never {
+  if (!file.endsWith(".fsh")) fail(`fishc schema: '${file}' isn't a .fsh file`);
+  if (!existsSync(file)) fail(`fishc schema: '${file}' doesn't exist`);
+  if (named.trim() === "") fail("fishc schema: name a type, as in fishc schema main.fsh User or 'Page<User>'");
+  let src = "";
+  try {
+    src = readFileSync(file, "utf8");
+    const checked = laidOutCheck(file, probing(src, named));
+    const t = probedType(checked);
+    if (t === undefined) fail(`fishc schema: '${named}' is an interface, which says what values do rather than what JSON holds; name a type or class`);
+    const document = jsonSchemaOf(checked.tables.typing, t!, named);
+    const text = pretty ? indented(document) : document;
+    if (out === undefined) console.log(text);
+    else writeFileSync(out!, `${text}\n`);
+  } catch (e) {
+    // A generic type has a schema only for each choice of its type arguments.
+    if (e instanceof CompileError && e.code === "E0106" && e.message.endsWith("but got 0") && /^[A-Za-z_$][\w$]*$/.test(named)) fail(`fishc schema: '${named}' is generic, so it has no schema until its type arguments are given; name it with them, as in '${named}<string>'`);
+    if (e instanceof CompileError) console.error(painted(e, file, probing(src, named)));
+    else console.error(`fishc schema: ${(e as { message: string }).message}`);
     process.exit(1);
   }
   return process.exit(0);
@@ -2990,6 +3065,10 @@ async function main(): Promise<void> {
           arena: { type: "string" },
           types: { type: "boolean" },
           json: { type: "boolean" },
+          pretty: { type: "boolean" },
+          strict: { type: "boolean" },
+          title: { type: "string" },
+          version: { type: "string" },
           rank: { type: "boolean" },
           self: { type: "string" },
           plan: { type: "string" },
@@ -3019,6 +3098,7 @@ async function main(): Promise<void> {
           watch: { type: "boolean" },
           interpret: { type: "boolean" },
           fn: { type: "string" },
+          line: { type: "string" },
           top: { type: "string" },
           names: { type: "string" },
           linker: { type: "string" },
@@ -3104,9 +3184,16 @@ async function main(): Promise<void> {
     console.log(text);
     process.exit(0);
   }
+  if (command === "completions") {
+    const script = named === undefined ? undefined : completionScript(named!);
+    if (positionals.length !== 2 || script === undefined || flags.some((k) => k !== "panic")) fail(usageOf("completions"));
+    process.stdout.write(script!);
+    process.exit(0);
+  }
   if (command === "explain-borrows") {
-    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "fn")) fail(usageOf("explain-borrows"));
-    explainFile(named!, values.fn);
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "fn" && k !== "line" && k !== "json")) fail(usageOf("explain-borrows"));
+    if (values.fn !== undefined && values.line !== undefined) fail("fishc explain-borrows: give '--fn' or '--line', not both");
+    explainFile(named!, values.fn, values.line, values.json === true);
   }
   if (command === "learn") {
     const sub = positionals.length > 1 ? positionals[1] : undefined;
@@ -3124,8 +3211,8 @@ async function main(): Promise<void> {
     process.exit(docSite(file, values.out));
   }
   if (command === "openapi") {
-    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "out" && k !== "diff")) fail(usageOf("openapi"));
-    openapiFile(named!, values.out, false, values.diff);
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "out" && k !== "pretty" && k !== "title" && k !== "version" && k !== "strict" && k !== "diff")) fail(usageOf("openapi"));
+    openapiFile(named!, values.out, false, { pretty: values.pretty === true, strict: values.strict === true, title: values.title, version: values.version }, values.diff);
   }
   if (command === "bloat") {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "top" && k !== "json")) fail("usage: fishc bloat <file.fsh> [--release] [--top <n>] [--json]\n       fishc bloat <binary> [--top <n>] [--json]");
@@ -3138,6 +3225,10 @@ async function main(): Promise<void> {
   if (command === "demangle") {
     if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "names")) fail("usage: fishc demangle [<binary>] [--names <file.fshnames>]");
     demangleReport(named, values.names);
+  }
+  if (command === "schema") {
+    if (positionals.length !== 3 || flags.some((k) => k !== "panic" && k !== "pretty" && k !== "out")) fail(usageOf("schema"));
+    schemaFile(named!, positionals[2]!, values.pretty === true, values.out);
   }
   if (command === "layout") {
     if (positionals.length !== 3 || flags.some((k) => k !== "panic" && k !== "json")) fail("usage: fishc layout <file.fsh> <type> [--json]");
@@ -3293,7 +3384,10 @@ async function main(): Promise<void> {
   if (command === "test") {
     // Tests are built to unwind, so `--panic=abort` is refused rather than ignored.
     const usage = usageOf("test");
-    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret") || values.panic !== "unwind" || (values.watch === true && values.interpret === true)) fail(usage);
+    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "debug" && k !== "out") || values.panic !== "unwind" || (values.watch === true && values.interpret === true)) fail(usage);
+    // A debug build is made for a debugger to run, so it takes only where it goes and the release flag.
+    const debugging = values.debug === true || values.out !== undefined;
+    if (debugging && (values.debug !== true || values.out === undefined || flags.some((k) => k !== "panic" && k !== "release" && k !== "debug" && k !== "out" && k !== "flag"))) fail(usage);
     let options = runDefaults();
     if (values["no-doc"] === true) options.docs = false;
     if (values.timeout !== undefined) options.timeout = wholeNumber(values.timeout) ?? fail(`fishc test: --timeout takes a whole number of milliseconds above 0, not '${values.timeout}'`);
@@ -3312,6 +3406,7 @@ async function main(): Promise<void> {
       options.propSeed = parseSimSeed(values.seed) ?? fail(`fishc test: --seed takes an unsigned 64-bit integer, not '${values.seed}'`);
     }
     const found = findManifest(process.cwd()) ?? fail(`fishc test: no ${MANIFEST} here or in any directory above; tests run inside a package`);
+    if (debugging) process.exit(debugTests(sessionFor(), dirname(found!), file, values.out!, values.release === true));
     if (values.watch === true) {
       const watched = await watchTests(sessionFor, dirname(found!), file, values.release === true, options);
       process.exit(watched);

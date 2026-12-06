@@ -46,7 +46,7 @@ export const probing = (src: string, named: string): string => `${src}\nfunction
 
 // The program in `src` checked, its unions measured and its structs named as codegen names them.
 /** @throws {CompileError | Error | IoError} */
-function laidOutCheck(file: string, src: string): Checked {
+export function laidOutCheck(file: string, src: string): Checked {
   let looked: string[] = [];
   let session = cachedSession();
   session.plain = true;
@@ -62,7 +62,7 @@ function laidOutCheck(file: string, src: string): Checked {
 }
 
 // The type the probe's array holds, from its concrete instance: none when the type is an interface.
-function probedType(checked: Ref<Checked>): Type | undefined {
+export function probedType(checked: Ref<Checked>): Type | undefined {
   const arenas: Ref<Arenas> = checked.tables.arenas;
   for (let i: usize = 1; i <= arenas.instanceCount(); i++) {
     const inst = arenas.instanceOf(i as InstanceId);

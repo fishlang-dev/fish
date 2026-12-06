@@ -11,6 +11,13 @@ Support for Fish Lang (`.fsh`) files:
 - **Code lenses**: **Run** above `main` and **Run test** above each `test(...)`, run as fishc tasks.
   A test runs as `fishc test <name>` in its package, which also runs any test whose name contains
   that name.
+- **Debugging**: **Debug** above `main` and **Debug test** above each `test(...)`, F5 on an open
+  `.fsh` file, or a `fsh` launch configuration (`program`, and `test` to debug one test). The
+  program is built with `fishc build -g`, a test's package with `fishc test <name> -g -o <out>`,
+  and launched under [CodeLLDB](https://marketplace.visualstudio.com/items?itemName=vadimcn.vscode-lldb)
+  when it is installed, otherwise under the C/C++ extension's debugger (lldb on macOS, gdb
+  elsewhere). Breakpoints and stepping are in the `.fsh` source, through the DWARF line tables `-g`
+  writes. One of the two debugger extensions must be installed.
 - **Explain Borrows** (command palette or the editor's context menu): the file, as it reads with
   unsaved edits, with where each value moves, who borrows it until when, and each ownership error,
   line by line, in a read-only pane beside it, as `fishc explain-borrows` prints it. Turn on

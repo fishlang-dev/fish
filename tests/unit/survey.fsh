@@ -260,6 +260,16 @@ test("JSX is read, and counted as a rewrite to guide", () => {
   done(dir);
 });
 
+test("a spread on an HTML element is read as JSX, not as a spread argument", () => {
+  const dir = project([["button.tsx", "const props = { id: 'a' };\nconst b = <button type=\"button\" {...props} />;\n"]]);
+  const r = survey(dir);
+  same(`${r.lines} ${r.unread.files}`, "2 0", "lines read and files unread");
+  const jsx = r.rules[rule(r, "jsx", false)]!.count;
+  assert(jsx === 1, `jsx counts ${jsx}`);
+  assert(!r.rules.some((x) => x.id === "spread" && x.count > 0) && !r.waiting.some((x) => x.id === "spread" && x.count > 0), "no spread argument counted");
+  done(dir);
+});
+
 test("a file that can't be read adds its own blocker, not its lines", () => {
   const dir = project([["ok.ts", "delete o.k;\n"], ["bad.ts", "let x!: number;\nconst = ;\n"], ["view.tsx", "const v = <div>;\n"]]);
   const r = survey(dir);
