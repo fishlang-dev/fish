@@ -11946,7 +11946,21 @@ class Codegen implements PrintHost, ComptimeHost {
       // The group a `taskGroup` call hands its closure.
       if (e.callee.kind === "ident" && e.callee.name === "task group") {
         const made = this.temp();
-        this.emit(`${made} = call ptr @fsh_rt_group_new()`);
+        if (e.args.length === 0) {
+          this.emit(`${made} = call ptr @fsh_rt_group_new(i64 0)`);
+          return made;
+        }
+        const n = this.value(e.args[0]!);
+        const [small, fail, ok] = [this.temp(), this.label(), this.label()];
+        this.emit(`${small} = icmp slt i64 ${n}, 1`);
+        this.emit(`br i1 ${small}, label %${fail}, label %${ok}`);
+        this.startBlock(fail);
+        const at = this.where({ start: e.args[0]!.start, end: e.args[0]!.end });
+        const reason = this.cString(`panicked at ${at}:\nmaxConcurrent must be at least 1\n`);
+        this.unwinding(`call void @fsh_rt_panic(ptr ${reason})`);
+        this.emit("unreachable");
+        this.startBlock(ok);
+        this.emit(`${made} = call ptr @fsh_rt_group_new(i64 ${n})`);
         return made;
       }
       // `taskGroup(...)`: its closure's future moves into the group's, with the awaiter's handle

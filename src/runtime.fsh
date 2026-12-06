@@ -245,7 +245,7 @@ export const RUNTIME = [
   "declare void @fsh_rt_semaphore_leave(ptr, ptr, ptr)",
   "declare void @fsh_rt_channel_leave(ptr, ptr, ptr)",
   "declare ptr @fsh_rt_spawn(ptr, ptr, ptr, ptr, i64, i64, ptr, ptr)",
-  "declare ptr @fsh_rt_group_new()",
+  "declare ptr @fsh_rt_group_new(i64)",
   "declare void @fsh_rt_group_scope(ptr, i64, ptr)",
   "declare ptr @fsh_rt_group_signal(ptr)",
   "declare void @fsh_rt_group_abort(ptr)",
