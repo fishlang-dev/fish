@@ -53,6 +53,9 @@ export type Action = "auto" | "guided" | "reject";
 export type Edit = { start: usize; end: usize; text: string };
 export type Hit = { rule: string; action: Action; start: usize; end: usize; edits?: Edit[]; message?: string };
 
+// Every rule's id, as `fishc lint --rule` takes it.
+export const RULES = ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10", "G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11", "G12", "R1", "R2", "R3", "R5", "R6", "R7"];
+
 // The comment the lint leaves after each ownership type it inserts, for a person to confirm.
 export const MARKER = "/* fish: review */";
 
@@ -73,11 +76,12 @@ const byStart = (a: Ref<Hit>, b: Ref<Hit>): i64 => (a.start < b.start ? -1 : a.s
 
 // Applies the auto rules' edits to `src` in rounds: each round takes the hits whose edits overlap
 // none taken before them, and the next round finds what is left, up to five rounds. `fsh` says
-// whether a relative `.ts` import's `.fsh` file is there, or will be. Gives the text and how many
+// whether a relative `.ts` import's `.fsh` file is there, or will be, and `rules`, when given, the
+// only rules whose edits apply. Gives the text and how many
 // hits were fixed. Throws a CompileError when `src` doesn't parse, or when the fixes give text
 // that doesn't, which would be the lint's mistake.
 /** @throws {CompileError} */
-export function fix(src: string, fsh?: Imported): { text: string; fixed: usize } {
+export function fix(src: string, fsh?: Imported, rules?: string[]): { text: string; fixed: usize } {
   let text = src;
   let fixed: usize = 0;
   let edited = false;
@@ -88,7 +92,7 @@ export function fix(src: string, fsh?: Imported): { text: string; fixed: usize }
     const parsed = parseWithComments(text, ids);
     const f = fileOf(parsed.program, text, parsed.tokens);
     for (const m of tsImports(f)) if (!answers.has(m)) answers.set(m, answerOf(fsh === undefined ? "rename" : fsh(m)));
-    let fixable = hitsIn(f, parsed, text, answers).filter((h) => h.edits !== undefined && h.edits.length > 0);
+    let fixable = hitsIn(f, parsed, text, answers).filter((h) => h.edits !== undefined && h.edits.length > 0 && (rules === undefined || rules.includes(h.rule)));
     fixable.sort(byStart);
     let taken: Edit[] = [];
     let count: usize = 0;

@@ -2480,6 +2480,20 @@ class Router {
     for (const h of handler) this.add(a, b, h.clone());
   }
 
+  // Every route in the order it was added, a mounted router's at its path under the prefix. As
+  // Hono's app.routes, a route for every method is "ALL"; a static route is a prefix.
+  routes(): { method: string; path: string; prefix: boolean }[] {
+    return this.table.routes.read((t) => {
+      let out: { method: string; path: string; prefix: boolean }[] = [];
+      for (let i = 0; i < t.paths.length; i++) {
+        const path = t.paths[i].join("/");
+        const method: string = t.methods[i] === "" ? "ALL" : t.methods[i].clone();
+        out.push({ method: method, path: path === "" ? "/" : path, prefix: t.prefixes[i] });
+      }
+      return out;
+    });
+  }
+
   // A path without a leading '/' gets one.
   private add(this: Mut<this>, method: string, path: string, handler: ServeHandler) {
     const upper = method.toUpperCase();
@@ -2535,13 +2549,14 @@ class Router {
   // made while the program is compiled, so it describes the handlers this binary holds.
   openapi(this: Mut<this>, path: string) { this.add("GET", path, async (_req: Request) => __routerOpenapi()); }
 
-  static(this: Mut<this>, prefix: string, root: string) {
+  static(this: Mut<this>, prefix: string, root: string, options?: StaticOptions) {
+    const settings = __staticOptionsOf(options);
     let split = (prefix.startsWith("/") ? prefix : "/" + prefix).split("/");
     if (split.length > 1 && split[split.length - 1] === "") split.pop();
     const skip = split.length;
     const none: __routerMiddleware[] = [];
     const handler: ServeHandler = async (req: Request) => {
-      const res = await __staticResponse(req, skip, root.clone());
+      const res = await __staticResponse(req, skip, root.clone(), settings.clone());
       return res;
     };
     this.table.routes.update((t) => {
@@ -2819,9 +2834,11 @@ class StateRouter<S> {
   // A plain router's routes under a prefix, as Router.route mounts one.
   mount(this: Mut<this>, prefix: string, child: Router) { this.router.route(prefix, child); }
 
-  static(this: Mut<this>, prefix: string, root: string) { this.router.static(prefix, root); }
+  static(this: Mut<this>, prefix: string, root: string, options?: StaticOptions) { this.router.static(prefix, root, options); }
 
   openapi(this: Mut<this>, path: string) { this.router.openapi(path); }
+
+  routes(): { method: string; path: string; prefix: boolean }[] { return this.router.routes(); }
 
   async handle(req: Request): Promise<Response> {
     const res = await this.router.handle(req);
@@ -2900,34 +2917,62 @@ function __routerFailed<E>(_error: E): Response {
   return res;
 }
 
+// What Router.static takes beside its prefix and root: the Cache-Control its files are served
+// with, the file a directory gives in place of index.html, and the file below root a path no file
+// answers gets instead of a 404, as a single-page app serves its index.html for every route.
+type StaticOptions = { cacheControl?: string; index?: string; fallback?: string };
+type __staticOptions = { cacheControl: string | null; index: string; fallback: string | null };
+
+function __staticOptionsOf(options: StaticOptions | null): __staticOptions {
+  let settings: __staticOptions = { cacheControl: null, index: "index.html", fallback: null };
+  if (options === null) return settings;
+  settings.cacheControl = options.cacheControl;
+  const index = options.index;
+  if (index !== null) settings.index = index;
+  settings.fallback = options.fallback;
+  return settings;
+}
+
 // The response Router.static gives a request: the file below root its path names past the
-// route's skip segments, a directory's index.html, or a 404 for anything else. Each segment is
-// percent-decoded before it is checked, so an encoded slash, dot or NUL is refused like a plain one.
-async function __staticResponse(req: Request, skip: usize, root: string): Promise<Response> {
-  const segments = req.path.split("/");
-  let parts: string[] = [];
-  for (let i = skip; i < segments.length; i++) {
-    const part = __urlDecodeStrict(segments[i]);
-    if (part === null) return __staticMissing();
-    // A trailing slash is kept, so it names only a directory; an empty segment anywhere else is
-    // refused.
-    if (part === "" && i + 1 === segments.length) {
-      parts.push(part);
-      continue;
-    }
-    // A leading dot refuses '.', '..' and hidden files such as '.env'.
-    if (part === "" || part.startsWith(".") || part.includes("/") || part.includes("\\\\") || part.includes("\\0")) return __staticMissing();
-    parts.push(part);
+// route's skip segments, a directory's index file, the fallback file, or a 404 for anything else.
+// A 304 answers an If-None-Match naming the file's ETag or, with none, an If-Modified-Since no
+// earlier than its modification, as RFC 9110 orders them.
+async function __staticResponse(req: Request, skip: usize, root: string, options: __staticOptions): Promise<Response> {
+  const parts = __staticParts(req.path, skip);
+  let found: [string, i64, i64] | null = null;
+  if (parts !== null) {
+    const wanted: string[] = parts;
+    const index = options.index.clone();
+    const kept = root.clone();
+    found = await spawnBlocking(() => __staticFind(kept, wanted, index));
   }
-  const found = await spawnBlocking(() => __staticFind(root, parts));
-  if (found === null) return __staticMissing();
-  const [path, size, mtime] = found;
+  const fallback = options.fallback;
+  if (found === null && fallback !== null) {
+    let named: string[] = [];
+    for (const part of fallback.split("/")) {
+      if (part !== "") named.push(part);
+    }
+    const index = options.index.clone();
+    found = await spawnBlocking(() => __staticFind(root, named, index));
+  }
+  // A let that was assigned isn't narrowed, so the null check is on a constant.
+  const hit = found;
+  if (hit === null) return __staticMissing();
+  const [path, size, mtime] = hit;
   const tag = "W/\\"" + __staticHex(size) + "-" + __staticHex(mtime) + "\\"";
   let headers = new Headers();
   headers.set("etag", tag);
   headers.set("last-modified", new Date(mtime).toUTCString());
+  const cache = options.cacheControl;
+  if (cache !== null) headers.set("cache-control", cache);
   const asked = req.headers.get("if-none-match");
   if (asked !== null && __staticMatches(asked, tag)) return new Response(null, { status: 304, headers: headers });
+  const since = req.headers.get("if-modified-since");
+  if (asked === null && since !== null) {
+    const at = __staticDate(since);
+    // Last-Modified is in whole seconds, so the file's time is compared at that precision.
+    if (at !== null && mtime - ((mtime % 1000) + 1000) % 1000 <= at) return new Response(null, { status: 304, headers: headers });
+  }
   headers.set("content-type", __staticType(path));
   try {
     const bytes = await fileRead(path);
@@ -2935,6 +2980,53 @@ async function __staticResponse(req: Request, skip: usize, root: string): Promis
   } catch (e) {
     return __staticMissing();
   }
+}
+
+// The segments of a path past skip, each percent-decoded before it is checked, so an encoded
+// slash, dot or NUL is refused like a plain one; null when one is refused.
+function __staticParts(path: string, skip: usize): string[] | null {
+  const segments = path.split("/");
+  let parts: string[] = [];
+  for (let i = skip; i < segments.length; i++) {
+    const part = __urlDecodeStrict(segments[i]);
+    if (part === null) return null;
+    // A trailing slash is kept, so it names only a directory; an empty segment anywhere else is
+    // refused.
+    if (part === "" && i + 1 === segments.length) {
+      parts.push(part);
+      continue;
+    }
+    // A leading dot refuses '.', '..' and hidden files such as '.env'.
+    if (part === "" || part.startsWith(".") || part.includes("/") || part.includes("\\\\") || part.includes("\\0")) return null;
+    parts.push(part);
+  }
+  return parts;
+}
+
+// The time an IMF-fixdate, as HTTP writes dates, names in milliseconds, or null for other text.
+// ponytail: RFC 850 and asctime dates, which RFC 9110 asks recipients to read too, count as no
+// date, so a client sending one gets the whole file; parse them here if one turns up.
+function __staticDate(text: string): i64 | null {
+  const p = text.trim().split(" ");
+  if (p.length !== 6 || p[5] !== "GMT") return null;
+  const month = "Jan,Feb,Mar,Apr,May,Jun,Jul,Aug,Sep,Oct,Nov,Dec".split(",").indexOf(p[2]) as i64;
+  const clock = p[4].split(":");
+  if (month < 0 || clock.length !== 3 || p[1].length !== 2 || p[3].length !== 4) return null;
+  const day = Http1.digits(p[1]);
+  const year = Http1.digits(p[3]);
+  const hour = Http1.digits(clock[0]);
+  const minute = Http1.digits(clock[1]);
+  const second = Http1.digits(clock[2]);
+  if (day < 1 || day > 31 || year < 1 || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 60) return null;
+  // Howard Hinnant's days_from_civil, with March as the year's first month.
+  const y = month < 2 ? year - 1 : year;
+  const era = y / 400;
+  const yoe = y - era * 400;
+  const mp = month < 2 ? month + 10 : month - 2;
+  const doy = (153 * mp + 2) / 5 + day - 1;
+  const doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  const days = era * 146097 + doe - 719468;
+  return (((days * 24 + hour) * 60 + minute) * 60 + second) * 1000;
 }
 
 function __staticMissing(): Response {
@@ -2953,17 +3045,17 @@ function __staticHex(n: i64): string {
 }
 
 // The real path, size and modification time in milliseconds of the regular file root and parts
-// name, or of the index.html of the directory they name, or null when there is none inside root.
+// name, or of the index file of the directory they name, or null when there is none inside root.
 // ponytail: the file is checked, then opened by its real path; a symlink swapped in between could
 // still be followed, which opening each segment with O_NOFOLLOW would close.
-function __staticFind(root: string, parts: Ref<string[]>): [string, i64, i64] | null {
+function __staticFind(root: string, parts: Ref<string[]>, index: string): [string, i64, i64] | null {
   try {
     const base = pathReal(root);
     const inside = base.endsWith("/") ? base : base + "/";
     let path = inside + parts.join("/");
     let stat = pathStat(path, true);
     if (stat[3] === 2) {
-      path = (path.endsWith("/") ? path : path + "/") + "index.html";
+      path = (path.endsWith("/") ? path : path + "/") + index;
       stat = pathStat(path, true);
     }
     if (stat[3] !== 1) return null;
@@ -3092,6 +3184,19 @@ class ServerWebSocket {
     await this.#socket.flush();
   }
 
+  // The bytes queued and not yet written, frame heads included, as Bun counts them: a handler
+  // can hold off sending while a slow client lets this grow.
+  get bufferedAmount(): i64 { return this.#socket.bufferedAmount; }
+
+  // Whether nothing more will be sent: a close was queued, or the connection ended or broke.
+  get closed(): boolean { return this.#socket.closed; }
+
+  // Queues a ping carrying a string's UTF-8 or the bytes, at most 125 of them. The client's pong
+  // is read like any frame, so it keeps an idle connection from timing out.
+  ping(payload?: string | u8[]) {
+    this.#socket.ping(payload);
+  }
+
   // A handle other tasks can send on and close with, kept as long as they like; once the
   // connection closes, what they send is dropped.
   sender(): WebSocketSender {
@@ -3127,6 +3232,17 @@ class WebSocketSender {
 
   async flush(): Promise<void> {
     await __wsFlush(this.#state.clone());
+  }
+
+  get bufferedAmount(): i64 { return this.#state.out.update((o) => o.bytes.length as i64); }
+
+  get closed(): boolean { return this.#state.ending.signal.aborted || this.#state.out.update((o) => o.closing); }
+
+  ping(payload?: string | u8[]) {
+    let bytes: u8[] = [];
+    if (payload !== null) bytes = __httpBody(payload);
+    assert(bytes.length <= 125, "a WebSocket ping carries at most 125 bytes");
+    __wsQueue(this.#state.clone(), 9, bytes);
   }
 
   // A close the client or the server's own rules call for, with a code a program can't send.
@@ -14190,6 +14306,19 @@ class Html {
   private text: string;
   constructor(text: string) { this.text = text; }
   toString(): string { return this.text; }
+  // Markup the program trusts, taken as it is: the explicit way past escaping.
+  static raw(trusted: string): Html { return new Html(trusted); }
+  // Plain text as markup, escaped as a string in an element is.
+  static escape(text: string): Html { return new Html(__htmlEscape(text)); }
+  // The fragments in order, none escaped again; a string separator is text, so it is escaped,
+  // and an Html one is markup already.
+  static join(parts: Ref<Html[]>, sep?: string | Html): Html {
+    let between = "";
+    if (sep !== null) between = typeof sep === "string" ? __htmlEscape(sep) : sep.toString();
+    let texts: string[] = [];
+    for (const h of parts) texts.push(h.toString());
+    return new Html(texts.join(between));
+  }
 }
 function __htmlEscape(s: string): string {
   return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("\"", "&quot;").replaceAll("'", "&#39;");
