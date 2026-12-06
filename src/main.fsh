@@ -62,7 +62,7 @@ import { formatLayouts, laidOutCheck, layoutsJson, layoutsOf, probedType, probin
 import { binaryFunctions, bloat, bloatJson, formatBloat, irFunctions, type Sized } from "./bloat.fsh";
 import { withDebugInfo } from "./debuginfo.fsh";
 import { jsModule, type JsModule } from "./jsgen.fsh";
-import { listening, nextChanges, received, snapshot, watchedFiles, watchProgram, type Rebuilt } from "./watch.fsh";
+import { listening, nextChanges, received, SETTLE_MS, snapshot, watchedFiles, watchProgram, type Rebuilt } from "./watch.fsh";
 import { develop, HANDLERS_C, HOST_C, hostSource, stateShapes, type Handlers } from "./dev.fsh";
 import { cachedScript, keepScript, scriptBuildPath } from "./scripts.fsh";
 import { type Kept } from "./incremental.fsh";
@@ -1065,6 +1065,37 @@ async function testPackage(session: BuildSession, dir: string, filter: string | 
 }
 
 // A whole number above 0 written in decimal, as `--timeout` and `--jobs` take, or undefined.
+// `fishc watch --watch <path>` as `--watch-path=<path>`, since `fishc test --watch` is a switch and
+// one option can't be both. Only arguments before `--` are fishc's, and the command is the first
+// that isn't a flag or `-p`'s member.
+function watchPaths(given: string[]): string[] {
+  let command: string | undefined = undefined;
+  for (let i: usize = 0; i < given.length && command === undefined; i++) {
+    const a = given[i]!;
+    if (a === "-p" || a === "--package") i++;
+    else if (a === "--") break;
+    else if (!a.startsWith("-")) command = a;
+  }
+  if (command !== "watch") return given;
+  let out: string[] = [];
+  let i: usize = 0;
+  while (i < given.length) {
+    const a = given[i]!;
+    if (a === "--") {
+      for (const rest of given.slice(i as i64)) out.push(rest);
+      break;
+    }
+    if (a === "--watch" && i + 1 < given.length) {
+      out.push(`--watch-path=${given[i + 1]!}`);
+      i += 2;
+      continue;
+    }
+    out.push(a.startsWith("--watch=") ? `--watch-path=${a.slice(8)}` : a);
+    i++;
+  }
+  return out;
+}
+
 function wholeNumber(text: string): usize | undefined {
   if (!/^[1-9][0-9]{0,8}$/.test(text)) return undefined;
   return (Number(text) ?? 0) as usize;
@@ -3040,7 +3071,7 @@ async function main(): Promise<void> {
   }
   // A bare `--lib` builds the default kind, a static library; `--release=size` is a release build
   // tuned for size.
-  const given = Bun.argv.slice(2);
+  const given = watchPaths(Bun.argv.slice(2));
   const releaseProfile = given.find((a) => a.startsWith("--release=") && a !== "--release=size");
   if (releaseProfile !== undefined) fail(`fishc: '${releaseProfile}' isn't a release profile; give '--release' or '--release=size'`);
   const { values, positionals } = (() => {
@@ -3096,6 +3127,9 @@ async function main(): Promise<void> {
           timeout: { type: "string" },
           jobs: { type: "string" },
           watch: { type: "boolean" },
+          "watch-path": { type: "string", multiple: true },
+          clear: { type: "boolean" },
+          debounce: { type: "string" },
           interpret: { type: "boolean" },
           fn: { type: "string" },
           line: { type: "string" },
@@ -3570,6 +3604,13 @@ async function main(): Promise<void> {
   if (values.leaks === true && values["heap-profile"] === true) fail(`fishc ${command ?? ""}: '--leaks' and '--heap-profile' each keep a header on every block; build with one of them`);
   const profile: Profiling = values.profile === true ? true : values["heap-profile"] === true ? "heap" : false;
   if ((values["pgo-instrument"] === true || values.pgo !== undefined) && command !== "build") fail(`fishc ${command ?? ""}: profile-guided optimization is a build's; build with 'fishc build --pgo-instrument', run the binary it writes, then 'fishc build --release --pgo default.profraw'`);
+  const paths: Ref<string[] | undefined> = values["watch-path"];
+  const watching = values.clear === true || values.debounce !== undefined || paths !== undefined;
+  if (watching && (command !== "watch" || values.check === true)) fail(`fishc ${command ?? ""}: '--clear', '--debounce' and '--watch <path>' are 'fishc watch' flags for rebuilding a program; 'fishc watch --check' and other commands take none of them`);
+  const debounce = values.debounce;
+  if (debounce !== undefined && !/^[0-9]{1,9}$/.test(debounce)) fail(`fishc watch: '--debounce' takes the settle delay in milliseconds, a whole number, not '${debounce}'`);
+  const extra: string[] = paths !== undefined ? paths.slice() : [];
+  for (const p of extra) if (existsSync(p) && statSync(p).isDirectory()) fail(`fishc watch: '--watch ${p}' names a directory; name each file to watch`);
   if (values.sanitize !== undefined && command !== "build") fail(`fishc ${command ?? ""}: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread', then run the binary it writes`);
   let target = file;
   let out = values.out;
@@ -3654,6 +3695,9 @@ async function main(): Promise<void> {
       binary,
       args: programArgs,
       manifest,
+      extra,
+      settle: debounce === undefined ? SETTLE_MS : ((Number(debounce) ?? 0) as i64),
+      clear: values.clear === true,
       build: (kept) => rebuilt(rebuild, kept),
       done: () => {
         try {
