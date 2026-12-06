@@ -295,7 +295,7 @@ function checkerReaches(): string[] {
   return [
     "arenas", "ast", "callbacks", "check", "classes", "compilation", "comptime", "declarations", "defaults", "diag", "edits", "enums", "expressions", "flow", "generics", "ids",
     "interfaces", "jsx", "keys", "lexer", "locals", "match", "moves", "narrow", "nodes", "operators", "overloads", "ownership", "parseargs", "parser", "patterns", "places", "program",
-    "quote", "reads", "rebuild", "regex", "registry", "resolve", "rust", "sizes", "std", "suggest", "typefns", "types", "typing", "unions", "unsupported", "values",
+    "quote", "reads", "rebuild", "regex", "registry", "resolve", "rust", "sizes", "sql", "std", "suggest", "typefns", "types", "typing", "unions", "unsupported", "values",
     "walk", "warnings",
   ];
 }

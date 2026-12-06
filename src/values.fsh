@@ -2421,7 +2421,7 @@ export class Expressions<C extends Context> implements Union<C> {
       if (given === undefined || this.recOf(given)?.kind === "param") continue;
       const wanted = this.sqlValueType(shape.params[i]!.type, shape.params[i]!.nullable);
       const fits = this.ctx.tables().typing.fits(given!, wanted) || (shape.params[i]!.type === "real" && this.ctx.tables().typing.fits(given!, "i64"));
-      if (!fits) throw new CompileError("E1109", `this value is a '${this.ctx.typing().show(given!)}', and the query takes a '${this.ctx.typing().show(wanted)}' here, ${shape.params[i]!.why}`, v!.start, v!.end);
+      if (!fits) throw new CompileError("E1109", `this value is a '${this.ctx.typing().show(this.ctx.typing().widenLet(given!))}', and the query takes a '${this.ctx.typing().show(wanted)}' here, ${shape.params[i]!.why}`, v!.start, v!.end);
     }
     if (e.typeArgs.length === 0) return;
     const written = { start: e.typeArgs[0]!.start, end: e.typeArgs[0]!.end };
@@ -4129,8 +4129,9 @@ export class Expressions<C extends Context> implements Union<C> {
     this.condition(e.args[0]!);
     if (e.args.length > 1) {
       const t = this.read(e.args[1]!);
-      if (!stringLike(this.ctx.tables().typing, t)) throw new CompileError("E0504", `an assertion's message is a string, not '${this.ctx.typing().show(t)}'`, e.args[1]!.start, e.args[1]!.end);
-      if (t !== "string") this.coerce(e.args[1]!, t, "string", "");
+      // A message read where narrowing left nothing (a value narrowed to never) is code that can't run.
+      if (t !== "never" && !stringLike(this.ctx.tables().typing, t)) throw new CompileError("E0504", `an assertion's message is a string, not '${this.ctx.typing().show(t)}'`, e.args[1]!.start, e.args[1]!.end);
+      if (t !== "string" && t !== "never") this.coerce(e.args[1]!, t, "string", "");
     }
     const tb = this.ctx.tables();
     tb.asserts.setId(e.id, textAt(tb.files, { start: e.args[0]!.start, end: e.args[0]!.end }));
@@ -12440,17 +12441,14 @@ function callNode(e: Ref<Call>): Call {
 }
 
 function templateWith(e: Ref<Expr>, exprs: Expr[]): Expr {
-  let made = cloneExpr(e);
-  if (made.kind === "template") made.exprs = exprs;
+  if (e.kind !== "template") return cloneExpr(e);
+  const made: Extract<Expr, { kind: "template" }> = { ...e, exprs };
   return made;
 }
 
 function binaryWith(e: Ref<Expr>, left: Expr, right: Expr): Expr {
-  let made = cloneExpr(e);
-  if (made.kind === "binary") {
-    made.left = left;
-    made.right = right;
-  }
+  if (e.kind !== "binary") return cloneExpr(e);
+  const made: Extract<Expr, { kind: "binary" }> = { ...e, left, right };
   return made;
 }
 
