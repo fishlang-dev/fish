@@ -14931,6 +14931,12 @@ int64_t fsh_rt_sqlite_parameters(int64_t handle) {
   return sqlite3_bind_parameter_count(fsh_sqlite_stmt_of(handle)->stmt);
 }
 
+// A parameter's name as the SQL writes it, ":id" or "$id", or "" for one written as ?.
+const char *fsh_rt_sqlite_parameter_name(int64_t handle, int64_t at) {
+  const char *name = sqlite3_bind_parameter_name(fsh_sqlite_stmt_of(handle)->stmt, (int)at);
+  return name ? name : "";
+}
+
 int64_t fsh_rt_sqlite_bind_null(int64_t handle, int64_t at) {
   return sqlite3_bind_null(fsh_sqlite_stmt_of(handle)->stmt, (int)at) & 0xff;
 }
