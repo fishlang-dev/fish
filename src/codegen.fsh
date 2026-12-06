@@ -1883,7 +1883,7 @@ class Codegen implements PrintHost, ComptimeHost {
       if (cg.tables.typing.tiedBy(t) !== undefined) return t;
       let parts: Type[] = [];
       if (r.kind === "union") parts = [...r.members];
-      else if (r.kind === "array") parts = [r.element];
+      else if (r.kind === "array" || r.kind === "fixed") parts = [r.element];
       else if (r.kind === "object" || r.kind === "variant") parts = r.fields.map((f) => f.type);
       else if (r.kind === "class") {
         if (r.base !== undefined) parts.push(r.base);
@@ -1900,7 +1900,7 @@ class Codegen implements PrintHost, ComptimeHost {
     const part = fault(this, type);
     if (part === undefined) return;
     const inside = part === type ? "" : ` (in '${this.tables.typing.show(type)}')`;
-    const what = this.isRef(type) ? "a top-level const is already computed while compiling; read it without 'comptime'" : `'${this.tables.typing.show(part)}'${inside} can't be computed while compiling: comptime makes numbers, booleans, strings, and arrays, Maps, Sets, objects, instances, unions and enums of them`;
+    const what = this.isRef(type) ? "a top-level const is already computed while compiling; read it without 'comptime'" : `'${this.tables.typing.show(part)}'${inside} can't be computed while compiling: comptime makes numbers, booleans, strings, and arrays, fixed arrays, Maps, Sets, objects, instances, unions and enums of them`;
     this.deferred(new CompileError("E1102", what, at.start, at.end));
   }
   deferred(this: Mut<this>, e: CompileError) {
@@ -16803,6 +16803,18 @@ class Codegen implements PrintHost, ComptimeHost {
         this.emit(line4);
       }
       return this.built(data, n, n);
+    }
+    if (typeof v === "object" && v.kind === "array" && r?.kind === "fixed") {
+      let made = "zeroinitializer";
+      let slot: usize = 0;
+      for (const item of v.items) {
+        const next = this.temp();
+        const baked = this.bake(item, r.element);
+        this.emit(`${next} = insertvalue ${this.llvm(type)} ${made}, ${this.llvm(r.element)} ${baked}, ${slot}`);
+        made = next;
+        slot++;
+      }
+      return made;
     }
     if (typeof v === "object" && r !== undefined && (r.kind === "object" || r.kind === "class" || r.kind === "variant")) {
       let made = "zeroinitializer";

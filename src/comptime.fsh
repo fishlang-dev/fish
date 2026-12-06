@@ -932,16 +932,18 @@ class Interpreter<H extends ComptimeHost> {
   // An expression's value; a member or call in an optional chain that met an empty Option
   // gives short(), which ends the chain as an empty Option.
   /** @throws {CompileError | Jump | Stop | Thrown} */
-  private link(this: Mut<this>, f: usize, e: Ref<Expr>, keep = false): Value | Short {
+  private link(this: Mut<this>, f: usize, e: Ref<Expr>, keep = false, lent = false): Value | Short {
     this.step(e);
     // A place lent to a `Mut`: the place itself, which reads and writes go through.
     const [own, target] = [this.inst(f).types.get(e), this.inst(f).coercions.get(e) ?? this.inst(f).types.get(e)];
-    // A fixed array copies where an array shares, which comptime values don't follow yet.
-    const held = deref(this.host.tables.typing, own);
-    if (held !== undefined && typeof held !== "string" && this.host.tables.typing.kindOf(held) === "fixed") this.unsupported("a FixedArray", e);
     if (mutable(this.host.tables.typing, target) && !mutable(this.host.tables.typing, own) && (e.kind === "ident" || e.kind === "member" || e.kind === "index" || e.kind === "this")) return this.place(f, e);
     const v = this.raw(f, e);
-    return isShort(v) || (keep && isPlace(v)) ? v : this.typed(f, e, v);
+    if (isShort(v) || (keep && isPlace(v))) return v;
+    // A fixed array is copied where it is read, as it is at run time, so writing the copy leaves
+    // the place it came from as it was. One only read from, by an index or its length, isn't.
+    const held = deref(this.host.tables.typing, own);
+    const copied = !lent && held !== undefined && typeof held !== "string" && this.host.tables.typing.kindOf(held) === "fixed";
+    return this.typed(f, e, copied && !isPlace(v) ? copyValue(v) : v);
   }
 
   // A value as the type it meets: a `Mut` stays a place, anything else reads through one; a float
@@ -1137,7 +1139,7 @@ class Interpreter<H extends ComptimeHost> {
       case "member":
         return this.member(f, e, type);
       case "index": {
-        const object = this.link(f, e.object);
+        const object = this.link(f, e.object, false, true);
         if (isShort(object)) return short();
         const at = this.place(f, e, object);
         return this.read(at);
@@ -1220,7 +1222,7 @@ class Interpreter<H extends ComptimeHost> {
       if (e.optional && this.readValue(self) === null) return short();
       return this.call(getter, [], self, e);
     }
-    const linked = this.link(f, e.object);
+    const linked = this.link(f, e.object, false, true);
     if (isShort(linked)) return short();
     const object = this.unwrap(linked);
     if (object === null && e.optional) return short();
@@ -1274,6 +1276,13 @@ class Interpreter<H extends ComptimeHost> {
       if (this.expr(f, e.args[0]!) === true) return undefined;
       const said = e.args.length > 1 ? display(this.valueOf(f, e.args[1]!), undefined) : `assertion failed: ${this.host.tables.asserts.get(e) ?? ""}`;
       throw new Stop(said, span(e), true, true);
+    }
+    // `FixedArray.filled<T, N>(v)`: N copies of `v`.
+    if (this.host.tables.fixedFills.has(e) && r?.kind === "fixed") {
+      const fill = this.expr(f, e.args[0]!);
+      let items: Value[] = [];
+      for (let i: usize = 0; i < r.size; i++) items.push(copyValue(fill));
+      return { kind: "array", items };
     }
     const target = this.calledAt(f, e);
     if (target !== undefined && (callee.kind === "super" || (callee.kind === "member" && callee.object.kind === "super"))) {
@@ -1740,10 +1749,8 @@ class Interpreter<H extends ComptimeHost> {
   }
 
   // Whether an expression names where a value lives, so its place can be taken without reading
-  // it first. A FixedArray's isn't, so reading it refuses it.
+  // it first.
   private placeable(f: usize, e: Ref<Expr>): boolean {
-    const held = deref(this.host.tables.typing, this.inst(f).types.get(e));
-    if (held !== undefined && typeof held !== "string" && this.host.tables.typing.kindOf(held) === "fixed") return false;
     switch (e.kind) {
       case "nonNull":
         return redundantBang(e) && this.placeable(f, e.expr);
@@ -2410,7 +2417,7 @@ function retag(typing: Mut<Typing>, value: Value, from: Type | undefined, to: Ty
       v.fields.set(f.name, retag(typing, copyValue(held), was, f.type));
     }
   }
-  if (isItems(v) && toKind === "array") {
+  if (isItems(v) && (toKind === "array" || toKind === "fixed")) {
     const element = elementOf(typing, from);
     const into = elementOf(typing, to);
     let items: Value[] = [];
@@ -2420,11 +2427,11 @@ function retag(typing: Mut<Typing>, value: Value, from: Type | undefined, to: Ty
   return v;
 }
 
-// An array type's element.
+// An array's or fixed array's element.
 function elementOf(typing: Ref<Typing>, t: Type | undefined): Type | undefined {
   if (t === undefined || typeof t === "string") return undefined;
   const r = typing.rec(t);
-  return r.kind === "array" ? r.element : undefined;
+  return r.kind === "array" || r.kind === "fixed" ? r.element : undefined;
 }
 
 // A literal type as its base type, which `===` compares by.
@@ -2636,7 +2643,7 @@ export function memberOf(typing: Mut<Typing>, value: Ref<Value>, union: UnionTyp
   if (isMember(value)) return memberOf(typing, payload(value), union);
   const v = value;
   if (v === null) return "null";
-  if (isItems(v)) return firstOfKind(typing, m, "array");
+  if (isItems(v)) return firstOfKind(typing, m, m.some((t) => kindOf(typing, t) === "array") ? "array" : "fixed");
   if (v !== null && typeof v === "object" && v.kind === "interior") return firstOfKind(typing, m, "interior");
   if (isTable(v)) return m.includes(v.type) ? v.type : firstOfKind(typing, m, "map");
   if (isRecord(v)) {
