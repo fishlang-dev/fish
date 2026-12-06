@@ -4158,11 +4158,19 @@ class Codegen implements PrintHost, ComptimeHost {
       return result;
     }
     if (this.tables.typing.rec(t).which === "UdpSocket" && UDP_OPTIONS.includes(callee.name)) return this.udpOption(e, callee, handle);
+    if (callee.name === "addPermits") {
+      const slots = this.value(e.args[0]!);
+      this.slotsChecked(slots, e);
+      this.emit(`call void @fsh_rt_semaphore_add(ptr ${handle}, i64 ${slots})`);
+      return undefined;
+    }
     const future = this.cur().types.get(e) as FutureType;
     if (this.tables.typing.rec(t).which === "UdpSocket") return this.udpFrame(e, handle, future);
-    // What a send, read or write carries: the value going in, the most bytes, or the bytes.
-    const carried = ["send", "read", "write"].includes(callee.name) ? this.tables.typing.rec(future).frame[2]!.type : undefined;
-    const given = carried === undefined ? undefined : carried === "i64" ? this.value(e.args[0]!) : this.owned(e.args[0]!);
+    // What an acquire, send, read or write carries: the slots, the value going in, the most
+    // bytes, or the bytes.
+    const carried = ["acquire", "acquireMany", "send", "read", "write"].includes(callee.name) ? this.tables.typing.rec(future).frame[2]!.type : undefined;
+    const given = callee.name === "acquire" ? "1" : carried === undefined ? undefined : carried === "i64" ? this.value(e.args[0]!) : this.owned(e.args[0]!);
+    if (callee.name === "acquireMany") this.slotsChecked(given!, e);
     let frame = this.temp();
     const line5 = `${frame} = insertvalue ${this.llvm(future)} zeroinitializer, ptr ${this.copied(handle, t)}, 1`;
     this.emit(line5);
@@ -4174,6 +4182,13 @@ class Codegen implements PrintHost, ComptimeHost {
     return this.signalled(e, future, frame);
   }
 
+
+  // A semaphore's slots, which can't be negative.
+  slotsChecked(this: Mut<this>, slots: string, e: Ref<Extract<Expr, { kind: "call" }>>): void {
+    const negative = this.temp();
+    this.emit(`${negative} = icmp slt i64 ${slots}, 0`);
+    this.lowering().panicIf(negative, "a semaphore's number of slots can't be negative", { start: e.start, end: e.end });
+  }
 
   // A UdpSocket's option, set at once: a flag or the TTL as an i64, or a group and an interface,
   // empty for the system's choice. A failure raises the IoError the runtime gave the parts of.
@@ -14864,7 +14879,9 @@ class Codegen implements PrintHost, ComptimeHost {
         this.emit(`${outcome} = call i32 @fsh_rt_sleep(ptr ${at}, ptr %cx)`);
       } else if (leaf.method === "acquire") {
         const [permit, made] = [this.alloca("ptr"), this.temp()];
-        this.emit(`${outcome} = call i32 @fsh_rt_semaphore_acquire(ptr ${handle}, ptr %cx, ptr ${permit}, ptr ${at})`);
+        const [slotsAt, slots] = this.taskField(inner, at, 2);
+        this.emit(`${slots} = load i64, ptr ${slotsAt}`);
+        this.emit(`${outcome} = call i32 @fsh_rt_semaphore_acquire(ptr ${handle}, i64 ${slots}, ptr %cx, ptr ${permit}, ptr ${at})`);
         this.emit(`${made} = load ptr, ptr ${permit}`);
         given = made;
       } else if (leaf.method === "send") {

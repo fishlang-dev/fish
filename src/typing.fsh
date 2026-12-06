@@ -1821,7 +1821,7 @@ export class Typing {
   private leafFrame(this: Mut<this>, method: Leaf, of: Type): Field[] {
     switch (method) {
       case "sleep": return [{ name: "deadline", type: "i64" }];
-      case "acquire": return [{ name: "block", type: this.blockType("Semaphore") }];
+      case "acquire": return [{ name: "block", type: this.blockType("Semaphore") }, { name: "slots", type: "i64" }];
       case "send": return [{ name: "block", type: this.blockType("Channel", of) }, { name: "value", type: of }];
       case "receive": return [{ name: "block", type: this.blockType("Channel", of) }];
       case "bind": return [{ name: "host", type: "string" }, { name: "port", type: "i64" }];

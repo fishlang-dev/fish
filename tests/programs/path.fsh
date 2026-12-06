@@ -14,10 +14,10 @@ function main() {
   console.log(path.normalize("/a//b/"));
 }
 // case: path_unknown_member
-// error: 'std:path' has no export named 'matchesGlob'
+// error: 'std:path' has no export named 'globSync'
 import path from "node:path";
 function main() {
-  console.log(path.matchesGlob("/a", "*"));
+  console.log(path.globSync("*"));
 }
 // case: path_parse
 // expect: ||||||
@@ -55,4 +55,15 @@ function main() {
 import { isAbsolute } from "node:path";
 function main() {
   console.log(isAbsolute(""), isAbsolute("/a"), isAbsolute("a/b"), isAbsolute("//"));
+}
+// case: path_matches_glob
+// expect: true true false false true true false true false true false true true false true true true true true true true true true true true true true false false false true true false true false true false true true false true true true false true true true true true
+// matchesGlob reads a glob as Node's does, with no filesystem: '*' and '?' within a name, '**'
+// across names, classes and braces, and no wildcard matching a name that starts with a dot.
+import { matchesGlob } from "node:path";
+function main() {
+  const cases: [string, string][] = [["a/b/c.js", "**/*.js"], ["c.js", "**/*.js"], ["a/.b/c.js", "**/*.js"], [".c.js", "*.js"], [".c.js", ".*.js"], ["a/b", "a/*"], ["a/b/c", "a/*"], ["a/b/c", "a/**"], ["a", "a/**"], ["abc", "a?c"], ["ac", "a?c"], ["a.js", "*.{js,ts}"], ["a.ts", "*.{js,ts}"], ["a.md", "*.{js,ts}"], ["src/x/y.ts", "src/**/*.{js,{ts,tsx}}"], ["b", "[abc]"], ["d", "[!abc]"], ["d", "[^abc]"], ["m", "[a-z]"], ["]", "[]]"], ["[", "["], ["a/b", "a\\b"], ["x.", "x.*"], ["a/b/c/d.txt", "a/**/d.txt"], ["a/d.txt", "a/**/d.txt"], ["", ""], ["a", "*"], [".", "*"], ["..", "*"], ["a/./b", "a/*/b"], ["abc", "*b*"], ["a{b", "a{b"], ["ab", "a{b}"], ["a.js", "{a,b}.js"], ["c.js", "{a,b}.js"], ["foo/bar", "foo/bar"], ["foo/bar", "foo/baz"], ["a/", "a/**"], ["a/b/", "a/**"], ["a/.x", "a/**"], ["a//b", "a/**/b"], ["x/y", "**"], ["", "**"], [".x", "**"], ["a/b/c", "**/c"], ["ab", "[a-]b"], ["-b", "[a-]b"], ["a.b", "a[.]b"], ["Ab", "[A-Z]b"]];
+  let out: string[] = [];
+  for (const [path, glob] of cases) out.push(String(matchesGlob(path, glob)));
+  console.log(out.join(" "));
 }
