@@ -1240,13 +1240,14 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
   private refined(this: Mut<this>, nodes: Ref<TypeNode[]>, sides: Ref<Type[]>): Type | undefined {
     let refine: Refinement = {};
     let base: [Type, Span] | undefined = undefined;
+    let second: Span | undefined = undefined;
     let found = false;
     for (let i: usize = 0; i < sides.length; i++) {
       const r = this.recOf(sides[i]!);
       const at = spanOf(nodes[i]!);
       if (r?.kind !== "brand" || r.refine === undefined || r.base !== "never") {
-        if (base !== undefined) throw new CompileError("E0116", "a refinement refines one type, like 'i64 & Range<1, 100>'", at.start, at.end);
-        base = [sides[i]!, at];
+        if (base === undefined) base = [sides[i]!, at];
+        else if (second === undefined) second = at;
         continue;
       }
       found = true;
@@ -1257,6 +1258,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       if (r.refine.maxLength !== undefined) refine.maxLength = r.refine.maxLength;
     }
     if (!found) return undefined;
+    if (second !== undefined) throw new CompileError("E0116", "a refinement refines one type, like 'i64 & Range<1, 100>'", second.start, second.end);
     const whole = spanOf(nodes[0]!);
     if (base === undefined) throw new CompileError("E0116", "a refinement refines a type, like 'i64 & Range<1, 100>'", whole.start, whole.end);
     const [of, at] = base;

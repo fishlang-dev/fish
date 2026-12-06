@@ -232,6 +232,9 @@ function split<H extends GuardHost>(host: Mut<H>, subject: Ref<Expr>, test: Test
   // and neither does a check on a type parameter a generic definition has yet to fill in.
   let wider = false;
   if (test.kind === "literal") for (const m of members) if (holds(host.tables().typing, m, test.value)) wider = true;
+  // A predicate's type narrower than a member, as `Func` is than a declaration that may have no
+  // body, may be what the member holds.
+  if (test.kind === "fits") for (const m of members) if (host.tables().typing.fits(test.type, m)) wider = true;
   const open = p !== undefined && p.kind === "param" && (held === read || p.within === true);
   const ruledOut = !open && !wider;
   const yes = kept(host.tables().typing, members, test, "no", key, ref !== undefined ? ref.mutable : undefined, ruledOut);
