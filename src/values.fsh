@@ -8071,12 +8071,23 @@ export class Expressions<C extends Context> implements Union<C> {
     return { type: this.typeOf(made), what: "this expression" };
   }
 
-  // The dictionary an Option of one holds.
+  // The one dictionary in a union whose other members no object literal can be, as an Option of
+  // a dictionary or `string | [string, string][] | Record<string, string>`.
   private optionalDict(this: Mut<this>, t: Type | undefined): MapType | undefined {
     const r = this.recOf(t);
-    if (r === undefined || r.kind !== "union" || r.members.length !== 2 || !r.members.includes("null")) return undefined;
-    const held = r.members[0] !== "null" ? r.members[0]! : r.members[1]!;
-    return this.dictOf(held);
+    if (r === undefined || r.kind !== "union") return undefined;
+    let found: MapType | undefined = undefined;
+    for (const m of r.members) {
+      const dict = this.dictOf(m);
+      if (dict !== undefined) {
+        if (found !== undefined) return undefined;
+        found = dict;
+        continue;
+      }
+      const kind = this.recOf(m)?.kind;
+      if (kind !== undefined && kind !== "array" && kind !== "fixed" && kind !== "class" && kind !== "map") return undefined;
+    }
+    return found;
   }
 
   // The dictionary a value is, or a reference to one is.

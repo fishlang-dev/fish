@@ -5567,6 +5567,160 @@ class URL {
     return "?" + q;
   }
   get hash(): string { return this.url.fragment.length > 0 ? "#" + this.url.fragment : ""; }
+
+  // The setters follow the URL Standard's: each parses its value as the basic parser does from
+  // that part's state with a state override, and a value it refuses leaves the URL as it was.
+  // The standard has href throw for one that isn't a URL, but an accessor can't throw.
+  set href(value: string) {
+    const parsed = __urlParse(value, null);
+    if (typeof parsed === "string") return;
+    this.searchParams.__urlReset(parsed.query.clone());
+    this.url = parsed;
+  }
+
+  set protocol(value: string) {
+    let points = __urlSetterPoints(value);
+    points.push(58);
+    if (!__urlAlpha(points[0])) return;
+    let scheme: i64[] = [];
+    for (const c of points) {
+      if (c === 58) break;
+      if (!__urlAlpha(c) && !__urlDigit(c) && c !== 43 && c !== 45 && c !== 46) return;
+      scheme.push(__urlAlpha(c) ? c | 32 : c);
+    }
+    const next = __urlString(scheme);
+    if (__urlSpecial(next) !== __urlSpecial(this.url.scheme)) return;
+    if (next === "file" && (this.url.username.length > 0 || this.url.password.length > 0 || this.url.port >= 0)) return;
+    if (this.url.scheme === "file" && this.url.host.length === 0) return;
+    if (this.url.port === __urlDefaultPort(next)) this.url.port = -1;
+    this.url.scheme = next;
+  }
+
+  set username(value: string) {
+    if (!this.holdsCredentials()) return;
+    this.url.username = __urlEncoded(value, "userinfo");
+  }
+
+  set password(value: string) {
+    if (!this.holdsCredentials()) return;
+    this.url.password = __urlEncoded(value, "userinfo");
+  }
+
+  set host(value: string) { this.setHost(value, true); }
+  set hostname(value: string) { this.setHost(value, false); }
+
+  set port(value: string) {
+    if (!this.holdsCredentials()) return;
+    if (value.length === 0) {
+      this.url.port = -1;
+      return;
+    }
+    this.setPort(__urlSetterPoints(value), 0);
+  }
+
+  set pathname(value: string) {
+    if (this.url.opaque) return;
+    const special = __urlSpecial(this.url.scheme);
+    // With a state override '?' and '#' don't end the path, so they are escaped as the path
+    // percent-encode set escapes them.
+    let input: i64[] = [];
+    for (const c of __urlSetterPoints(value)) {
+      if (c === 63 || c === 35) {
+        input.push(37);
+        input.push(c === 63 ? 51 : 50);
+        input.push(c === 63 ? 70 : 51);
+      } else input.push(c);
+    }
+    const path: string[] = [];
+    this.url.path = path;
+    if (input.length === 0 && !special) {
+      if (!this.url.hasHost) this.url.path.push("");
+      return;
+    }
+    const first = __urlAt(input, 0);
+    const begun: u8[] = [];
+    __urlReadPath(input, first === 47 || (special && first === 92) ? 1 : 0, this.url, begun, special);
+  }
+
+  set search(value: string) {
+    if (value.length === 0) {
+      this.url.query = "";
+      this.url.hasQuery = false;
+      this.searchParams.__urlReset("");
+      return;
+    }
+    const set = __urlSpecial(this.url.scheme) ? "specialQuery" : "query";
+    let out: u8[] = [];
+    for (const c of __urlSetterPoints(value.startsWith("?") ? value.slice(1) : value)) __urlPut(out, c, set);
+    this.url.query = __urlText(out);
+    this.url.hasQuery = true;
+    this.searchParams.__urlReset(this.url.query.clone());
+  }
+
+  set hash(value: string) {
+    if (value.length === 0) {
+      this.url.fragment = "";
+      this.url.hasFragment = false;
+      return;
+    }
+    let out: u8[] = [];
+    for (const c of __urlSetterPoints(value.startsWith("#") ? value.slice(1) : value)) __urlPut(out, c, "fragment");
+    this.url.fragment = __urlText(out);
+    this.url.hasFragment = true;
+  }
+
+  // Whether the URL can have a user name, password and port: a host that isn't empty, outside file.
+  private holdsCredentials(): boolean {
+    return this.url.hasHost && this.url.host.length > 0 && this.url.scheme !== "file";
+  }
+
+  // The host state with a state override, then for host the port state: a host and port set,
+  // unless the value is refused before them.
+  private setHost(this: Mut<this>, value: string, withPort: boolean) {
+    if (this.url.opaque) return;
+    const points = __urlSetterPoints(value);
+    const special = __urlSpecial(this.url.scheme);
+    const file = this.url.scheme === "file";
+    const n = points.length as i64;
+    let end: i64 = 0;
+    let colon = false;
+    let brackets = false;
+    while (end < n) {
+      const c = points[end as usize];
+      if (c === 47 || c === 63 || c === 35 || (special && c === 92)) break;
+      if (c === 58 && !brackets && !file) {
+        colon = true;
+        break;
+      }
+      if (c === 91) brackets = true;
+      else if (c === 93) brackets = false;
+      end++;
+    }
+    if (colon && !withPort) return;
+    if (end === 0 && !file) {
+      if (special || colon) return;
+      if (this.url.username.length > 0 || this.url.password.length > 0 || this.url.port >= 0) return;
+    }
+    const host = __urlHostOf(points.slice(0, end), special);
+    if (host.error.length > 0) return;
+    this.url.host = file && host.host === "localhost" ? "" : host.host;
+    this.url.hasHost = true;
+    if (colon) this.setPort(points, end + 1);
+  }
+
+  // The port state with a state override over points from start: the digits there, up to the
+  // first that isn't one, unless there are none or they pass 65535.
+  private setPort(this: Mut<this>, points: Ref<i64[]>, start: i64) {
+    let port: i64 = -1;
+    for (let i = start; i < (points.length as i64); i++) {
+      const d = points[i as usize];
+      if (!__urlDigit(d)) break;
+      port = (port < 0 ? 0 : port) * 10 + (d - 48);
+      if (port > 65535) return;
+    }
+    if (port >= 0) this.url.port = port === __urlDefaultPort(this.url.scheme) ? -1 : port;
+  }
+
   toString(): string { return this.href; }
   toJSON(): string { return this.href; }
 
@@ -5590,6 +5744,34 @@ function __urlFormDecode(text: string): string {
   return __urlText(__urlPercentDecode(bytes));
 }
 
+// A setter's value as the parser reads it: its tabs and newlines dropped.
+function __urlSetterPoints(value: string): i64[] {
+  let out: i64[] = [];
+  for (const c of __urlPoints(value)) {
+    if (c !== 9 && c !== 10 && c !== 13) out.push(c);
+  }
+  return out;
+}
+
+// A string with each code point in a percent-encode set escaped.
+function __urlEncoded(value: string, set: string): string {
+  let out: u8[] = [];
+  for (const c of __urlPoints(value)) __urlPut(out, c, set);
+  return __urlText(out);
+}
+
+// An application/x-www-form-urlencoded string's names and values, each name then its value.
+function __urlFormPairs(text: string): string[] {
+  let pairs: string[] = [];
+  for (const pair of text.split("&")) {
+    if (pair.length === 0) continue;
+    const eq = pair.indexOf("=");
+    pairs.push(__urlFormDecode(eq >= 0 ? pair.slice(0, eq) : pair));
+    pairs.push(eq >= 0 ? __urlFormDecode(pair.slice(eq + 1)) : "");
+  }
+  return pairs;
+}
+
 // Whether a sorts before b by UTF-16 code units, as JavaScript compares strings.
 function __urlBefore(a: string, b: string): boolean {
   const n = a.length < b.length ? a.length : b.length;
@@ -5609,25 +5791,38 @@ class URLSearchParams {
   // Whether the pairs have changed, which makes them the query of the URL they belong to.
   __urlChanged: Cell<boolean> = new Cell<boolean>(false);
 
-  constructor(init?: string | [string, string][]) {
+  constructor(init?: string | [string, string][] | URLSearchParams | Record<string, string>) {
     let pairs: string[] = [];
     if (init !== null) {
-      if (typeof init === "string") {
-        const text = init.startsWith("?") ? init.slice(1) : init;
-        for (const pair of text.split("&")) {
-          if (pair.length === 0) continue;
-          const eq = pair.indexOf("=");
-          pairs.push(__urlFormDecode(eq >= 0 ? pair.slice(0, eq) : pair));
-          pairs.push(eq >= 0 ? __urlFormDecode(pair.slice(eq + 1)) : "");
+      if (typeof init === "string") pairs = __urlFormPairs(init.startsWith("?") ? init.slice(1) : init);
+      else if (init instanceof URLSearchParams) {
+        for (const [name, value] of init.entries()) {
+          pairs.push(name);
+          pairs.push(value);
+        }
+      } else if (Array.isArray(init)) {
+        for (const [name, value] of init) {
+          pairs.push(name);
+          pairs.push(value);
         }
       } else {
-        for (const [name, value] of init) {
+        for (const [name, value] of Object.entries(init)) {
           pairs.push(name);
           pairs.push(value);
         }
       }
     }
     this.pairs.set(pairs);
+  }
+
+  *[Symbol.iterator](): Generator<[string, string]> {
+    for (const [name, value] of this.entries()) yield [name, value];
+  }
+
+  // Takes the pairs of a query set on the URL these belong to, which stand until they change.
+  __urlReset(query: string) {
+    this.pairs.set(__urlFormPairs(query));
+    this.__urlChanged.set(false);
   }
 
   get size(): i64 {
