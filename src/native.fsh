@@ -14948,14 +14948,15 @@ int64_t fsh_rt_sqlite_lock(int64_t handle) {
   return SQLITE_OK;
 }
 
-// Ends a run: a statement made for it alone is finalized, and any other reset, so that one
-// stopped at its first row holds no lock on the database's file.
+// Ends a run: a statement made for it alone is finalized (1), and any other reset (0), so that one
+// stopped at its first row holds no lock on the database's file. An iteration between chunks keeps
+// its place (2), and its read lock on the file with it.
 void fsh_rt_sqlite_unlock(int64_t handle, int64_t finalize) {
   fsh_sqlite_stmt *s = fsh_sqlite_stmt_of(handle);
-  if (finalize) {
+  if (finalize == 1) {
     sqlite3_finalize(s->stmt);
     s->stmt = NULL;
-  } else if (s->stmt) sqlite3_reset(s->stmt);
+  } else if (finalize == 0 && s->stmt) sqlite3_reset(s->stmt);
   pthread_mutex_unlock(&s->db->lock);
 }
 
