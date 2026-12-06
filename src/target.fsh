@@ -263,7 +263,7 @@ export function dockerfilePath(binary: string): string {
   return at;
 }
 
-export const SANITIZERS = ["address", "thread"];
+export const SANITIZERS = ["address", "thread", "undefined"];
 
 // The directory where clang keeps its runtime libraries for `triple`, sanitizers' among them.
 /** @throws {Error | IoError} */
@@ -363,13 +363,15 @@ export function fuzzerTarget(asan = true): Target {
 export function sanitizedTarget(target: Target, kinds: string[], given?: string, runtimeDir?: RuntimeDir): Target {
   const unknown = kinds.find((k) => !SANITIZERS.includes(k));
   if (unknown !== undefined) throw new Error(`fishc build: unknown sanitizer '${unknown}'; use one of ${SANITIZERS.join(", ")}`);
-  if (kinds.length > 1) throw new Error("fishc build: --sanitize takes one sanitizer at a time; address and thread can't instrument the same build");
+  if (kinds.length > 1) throw new Error(`fishc build: --sanitize takes one sanitizer at a time; ${kinds.join(" and ")} can't instrument the same build`);
   const kind = kinds[0]!;
   const triple = target.triple !== "" ? target.triple : given ?? hostTriple();
   if (target.link.includes("-static")) throw new Error(`fishc build: --sanitize=${kind} links clang's sanitizer runtime, which a --static build can't; leave out one of them`);
   const cpu = triple === undefined ? undefined : triple.split("-")[0];
-  const lib = kind === "address" ? "asan" : "tsan";
-  const names = triple !== undefined && triple.includes("-apple-") ? [`libclang_rt.${lib}_osx_dynamic.dylib`] : [`libclang_rt.${lib}.a`, `libclang_rt.${lib}-${cpu ?? ""}.a`];
+  const lib = kind === "address" ? "asan" : kind === "thread" ? "tsan" : "ubsan";
+  // Linux keeps UBSan's runtime as the standalone one, the other being for linking into ASan's.
+  const linuxLib = kind === "undefined" ? "ubsan_standalone" : lib;
+  const names = triple !== undefined && triple.includes("-apple-") ? [`libclang_rt.${lib}_osx_dynamic.dylib`] : [`libclang_rt.${linuxLib}.a`, `libclang_rt.${linuxLib}-${cpu ?? ""}.a`];
   let found = false;
   if (triple !== undefined && !musl(triple)) {
     const dir = runtimeDir === undefined ? clangRuntimeDir(triple) : runtimeDir(triple);
@@ -383,9 +385,11 @@ export function sanitizedTarget(target: Target, kinds: string[], given?: string,
 // Clang's front end marks each function a sanitizer should instrument, and Fish's IR carries no
 // such marks, so each definition in `ir` is given one for `target`'s sanitizer. Each is kept out of
 // line too: a function inlined into one with no debug info, such as a task's poll, loses its
-// lines, and a report would name no .fsh line for it.
+// lines, and a report would name no .fsh line for it. UBSan's checks are put in by clang's front end
+// as it reads C, so IR handed to clang gets none, and only the C units, the runtime and any C a
+// program links, are checked under it.
 export function instrumented(ir: string, target: Ref<Target>): string {
-  if (target.sanitize === undefined) return ir;
+  if (target.sanitize === undefined || target.sanitize === "undefined") return ir;
   const attribute = `${target.sanitize === "address" ? "sanitize_address" : "sanitize_thread"} noinline`;
   return ir.replace(/^(define [^\n]*\))( uwtable| \{$)/gm, `$1 ${attribute}$2`);
 }
