@@ -594,17 +594,17 @@ enum Color {
   Named = "named",
 }
 
-let reads = 0
+const reads = new Atomic(0)
 
 function at(n: i64): i64 {
-  reads++
+  reads.add(1)
   return n
 }
 
 function main() {
   print(Color[0], Color[6], Color[5], Color[-2], Color[1])
   let n: Option<string> = Color[at(6)]
-  print(n ?? "none", reads)
+  print(n ?? "none", reads.load())
   n = "other"
   print(n)
   const i: u8 = 0
