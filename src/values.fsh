@@ -900,6 +900,11 @@ export class Expressions<C extends Context> implements Union<C> {
       if (fixed.length === 1) t = fixed[0]!;
     }
     if (e.kind === "array" && this.isFixed(t)) {
+      const expanded = this.fixedSpreads(e);
+      if (expanded !== undefined) {
+        this.expect(expanded, t);
+        return;
+      }
       this.ctx.exprsState.fixedLiterals.setId(e.id, t as FixedType);
       const element = this.ctx.typing().rec(t as FixedType).element;
       for (const x of e.elements) if (x !== undefined) this.expect(x, element);
@@ -1065,6 +1070,38 @@ export class Expressions<C extends Context> implements Union<C> {
       if (!some) return false;
     }
     return true;
+  }
+
+  // A fixed array literal's spreads, `[...a, x]`, as the elements each spread fixed array or
+  // fixed-length tuple has, read from its variable, so the literal's length is known while
+  // compiling and checked against the fixed array's.
+  /** @throws {CompileError} */
+  private fixedSpreads(this: Mut<this>, e: Ref<Extract<Expr, { kind: "array" }>>): Expr | undefined {
+    if (!e.elements.some((x) => x !== undefined && x.kind === "spread")) return undefined;
+    let elements: Elements = [];
+    for (const x of e.elements) {
+      if (x === undefined || x.kind !== "spread") {
+        elements.push(x === undefined ? undefined : cloneExpr(x));
+        continue;
+      }
+      if (x.value.kind !== "ident") throw new CompileError("E0408", "a fixed array or tuple spreads into a fixed array from a variable, since each element reads it again; name it first, as in 'const t = pair(); [...t]'", x.start, x.end);
+      const t = this.value(x.value);
+      this.ctx.exprsState.once.add(x.value.id);
+      const held = this.heldBy(t)!;
+      const at = { start: x.start, end: x.end };
+      if (this.isFixed(held)) {
+        for (let i: usize = 0; i < this.ctx.typing().rec(held).size; i++) {
+          const object = withIdExpr(cloneExpr(x.value), nextId(this.ctx.tables().ids), 0);
+          elements.push({ id: nextId(this.ctx.tables().ids), kind: "index", object, index: { id: nextId(this.ctx.tables().ids), kind: "int", value: BigInt(i), ...at }, optional: false, ...at });
+        }
+        continue;
+      }
+      const tuple = this.ctx.typing().isTuple(held) ? this.ctx.typing().rec(held as ObjectType) : undefined;
+      if (tuple === undefined || tuple.rest !== undefined || tuple.required !== undefined) throw new CompileError("E0117", `a fixed array literal's length is known while compiling, so it spreads only a fixed array or a tuple of fixed length, not '${this.ctx.typing().show(t)}'`, x.value.start, x.value.end);
+      const count = this.ctx.typing().elementsOf(held as ObjectType).length;
+      for (let n: usize = 0; n < count; n++) elements.push(this.tupleElement(x.value, `${n}`, at));
+    }
+    return this.ctx.tables().rewrites.replace(e, { id: e.id, kind: "array", elements, start: e.start, end: e.end });
   }
 
   // Whether an array literal's length suits `t`: any array's, or a tuple's or fixed array's count.
