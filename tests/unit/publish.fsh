@@ -339,6 +339,30 @@ test("a lib or import git doesn't track, and a dirty link or deleted file, are r
   removed(root);
 }, { timeout: 60_000 });
 
+test("include and exclude in fish.toml choose the files packed, never fish.toml, and the lib and its imports must stay", () => {
+  const root = scratch("fish-publish-");
+  const toml = `[package]\nname = "picked"\nversion = "1.0.0"\ninclude = ["src", "README.md"]\nexclude = ["src/**/*.test.fsh"]\n`;
+  const dir = pkg(root, "picked", [["src/lib.fsh", `import { g } from "./util/g";\nexport function f(): i64 { return g(); }\n`], ["src/util/g.fsh", "export function g(): i64 { return 1; }\n"], ["src/util/g.test.fsh", ""], ["README.md", "hi\n"], ["docs/guide.md", "guide\n"]], toml);
+  spawnSync("ln", ["-s", "/etc/hosts", join(dir, "hosts")]);
+  gitIn(dir, ["add", "."]);
+  gitIn(dir, ["commit", "-q", "-m", "link"]);
+  write(join(dir, "docs/guide.md"), "changed\n");
+  const packed = fishc(root, dir, ["publish", "--dry-run"]);
+  assert(packed.code === 0, `the dry run exited with ${packed.code}: ${packed.err}`);
+  assert(/^packed picked 1\.0\.0: 4 files, \d+ KiB, sha256 [0-9a-f]{64}\n  README\.md\n  fish\.toml\n  src\/lib\.fsh\n  src\/util\/g\.fsh\n/.test(packed.out), `the dry run printed:\n${packed.out}`);
+  const noimport = pkg(root, "excluded-import", [["src/lib.fsh", `import { g } from "./g";\nexport function f(): i64 { return g(); }\n`], ["src/g.fsh", "export function g(): i64 { return 1; }\n"]], `[package]\nname = "excluded-import"\nversion = "1.0.0"\nexclude = ["src/g.fsh"]\n`);
+  same(fishc(root, noimport, ["publish", "--dry-run"]).err, "fishc publish: 'src/lib.fsh' imports './g', which the archive doesn't hold; if the manifest's include or exclude leaves it out, change them; if git doesn't track it, add and commit it", "an excluded import");
+  const nolib = pkg(root, "excluded-lib", [["src/lib.fsh", ""]], `[package]\nname = "excluded-lib"\nversion = "1.0.0"\ninclude = ["README.md"]\n`);
+  same(fishc(root, nolib, ["publish", "--dry-run"]).err, "fishc publish: the archive would leave out the lib 'src/lib.fsh'; if the manifest's include or exclude leaves it out, change them; if git doesn't track it, add and commit it", "an excluded lib");
+  const notList = pkg(root, "not-list", [["src/lib.fsh", ""]], `[package]\nname = "not-list"\nversion = "1.0.0"\nexclude = "docs"\n`);
+  const said = fishc(root, notList, ["publish", "--dry-run"]).err.split("\n")[0]!;
+  assert(said.includes("error[E0905]: 'exclude' is a list of globs relative to the package"), `a glob that isn't a list: ${said}`);
+  const outside = pkg(root, "outside", [["src/lib.fsh", ""]], `[package]\nname = "outside"\nversion = "1.0.0"\ninclude = ["../x"]\n`);
+  const reached = fishc(root, outside, ["publish", "--dry-run"]).err.split("\n")[0]!;
+  assert(reached.includes("'../x' reaches outside the package"), `a glob reaching out: ${reached}`);
+  removed(root);
+}, { timeout: 60_000 });
+
 test("--submit to a GitHub index asks before forking, and pushes the same release again after the index moves", () => {
   const root = scratch("fish-publish-");
   const indexDir = emptyIndex(root, "gh-index", "file:///nowhere/{name}/{version}.tar.gz");

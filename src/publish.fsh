@@ -14,15 +14,16 @@ import { resolveSpecifier, specifierOf } from "./modules.fsh";
 import { parse, type Span, type Stmt } from "./parser.fsh";
 import { walkWhile, type Ids } from "./nodes.fsh";
 import { cacheDir } from "./mathlib.fsh";
+import { listed as globbed } from "./reads.fsh";
 import { openIndex, registryUrl, resolveVersions, sparseBase, versions, type IndexEntry, type Request, type Unresolved } from "./registry_index.fsh";
 
 // A package packed for the registry: its manifest, the archive's bytes and sha256, where it was
 // written, and the files it holds.
 export type Packed = { manifest: Manifest; bytes: Uint8Array; sha256: string; file: string; files: string[]; unsafe: UnsafeUse[] };
 
-// Packs the package whose manifest is `file`: the files git tracks in its directory, checked as a
-// build would check them once they come back from the registry. Refused while tracked files have
-// changes, unless `dirty` allows it.
+// Packs the package whose manifest is `file`: the files git tracks in its directory that its
+// include and exclude keep, checked as a build would check them once they come back from the
+// registry. Refused while those files have changes, unless `dirty` allows it.
 /** @throws {CompileError | Error | IoError | ZlibError} */
 export function pack(file: string, dirty = false): Packed {
   let manifest = loadManifest(file, "lib");
@@ -32,8 +33,8 @@ export function pack(file: string, dirty = false): Packed {
   if (outside !== undefined) throw new Error(`'${outside.name}' is a path or git dependency, and a published package depends only on the registry; give it a version range`);
   if (git(dir, "rev-parse", "--show-toplevel").exitCode !== 0) throw new Error(`the package at ${dir} isn't in a git repository; publishing packs the files git tracks`);
   const changed = text(git(dir, "status", "--porcelain=v1", "-z", "--untracked-files=no", "--", ".").stdout);
-  if (changed !== "" && !dirty) {
-    const names = changed.split("\0").filter((l) => l !== "").map((l) => l.slice(3));
+  const names = changed.split("\0").filter((l) => l !== "").map((l) => l.slice(3)).filter((n) => kept(manifest, n));
+  if (names.length > 0 && !dirty) {
     throw new Error(`these tracked files have changes not yet committed: ${names.join(", ")}; commit them, or publish with --allow-dirty`);
   }
   const listed = git(dir, "ls-files", "-s", "-z", "--", ".");
@@ -45,6 +46,7 @@ export function pack(file: string, dirty = false): Packed {
     const meta = parts[0]!;
     const path = parts[1]!;
     const mode = meta.split(" ")[0]!;
+    if (!kept(manifest, path)) continue;
     if (mode === "120000") throw new Error(`'${path}' is a symbolic link, which a package can't hold`);
     if (mode === "160000") throw new Error(`'${path}' is a git submodule, which a package can't hold`);
     // With --allow-dirty the bytes come from the working tree, which may no longer match the index.
@@ -76,7 +78,7 @@ export function pack(file: string, dirty = false): Packed {
   if (unpacked.name !== manifest.name || unpacked.version !== manifest.version) throw new Error("the archive's fish.toml doesn't match the package's");
   // The index line and the unsafe check read the dependencies as the archive declares them.
   manifest.dependencies = [...unpacked.dependencies];
-  readsBack(back, normalize(manifest.lib));
+  readsBack(back, normalize(manifest.lib), manifest.include !== undefined || manifest.exclude !== undefined);
   const out = join(dir, "target", "publish");
   mkdirSync(out, { recursive: true });
   const archive = join(out, `${manifest.name}-${manifest.version}.tar.gz`);
@@ -146,6 +148,23 @@ function entryEdit(src: string, raw: Ref<Dependency>, range: string, capabilitie
   return { start: raw.start, end, text: `[dependencies.${raw.name}]\nversion = "${range}"\n${granted !== "" ? `${granted}\n` : ""}${end < src.length ? "\n" : ""}` };
 }
 
+// Whether the manifest's include and exclude keep a package-relative path: fish.toml always, and
+// otherwise a path an include glob lists, when there are any, that no exclude glob lists. A glob
+// naming a directory keeps or drops everything under it.
+function kept(manifest: Ref<Manifest>, path: string): boolean {
+  if (path === MANIFEST) return true;
+  if (manifest.include !== undefined && !under(manifest.include!, path)) return false;
+  return manifest.exclude === undefined || !under(manifest.exclude!, path);
+}
+
+// Whether a glob lists the path or a directory holding it.
+function under(globs: Ref<string[]>, path: string): boolean {
+  const trimmed = globs.map((g) => (g.endsWith("/") ? g.slice(0, -1) : g));
+  const parts = path.split("/");
+  for (let n: usize = 1; n <= parts.length; n++) if (globbed(trimmed, parts.slice(0, n as i64).join("/"))) return true;
+  return false;
+}
+
 // What a process wrote, as text.
 function text(bytes: Uint8Array): string {
   return new TextDecoder().decode(bytes);
@@ -158,10 +177,12 @@ function sameBytes(a: Ref<Uint8Array>, b: Ref<Uint8Array>): boolean {
 }
 
 // Refuses an archive missing its lib, or a file the lib reaches through relative imports, as
-// happens when git doesn't track one: unpacked by itself, it wouldn't build.
+// happens when git doesn't track one or the manifest's include or exclude leaves it out: unpacked
+// by itself, it wouldn't build. `filtered` says the manifest has include or exclude globs.
 /** @throws {CompileError | Error | IoError} */
-function readsBack(files: Ref<TarFile[]>, lib: string) {
-  if (!files.some((f) => f.path === lib)) throw new Error(`git doesn't track the lib '${lib}', so the archive would leave it out; add and commit it`);
+function readsBack(files: Ref<TarFile[]>, lib: string, filtered: boolean) {
+  const fix = filtered ? "if the manifest's include or exclude leaves it out, change them; if git doesn't track it, add and commit it" : "if git doesn't track it, add and commit it";
+  if (!files.some((f) => f.path === lib)) throw new Error(filtered ? `the archive would leave out the lib '${lib}'; ${fix}` : `git doesn't track the lib '${lib}', so the archive would leave it out; add and commit it`);
   const at = mkdtempSync(join(tmpdir(), "fish-publish-"));
   try {
     for (const f of files) {
@@ -169,7 +190,7 @@ function readsBack(files: Ref<TarFile[]>, lib: string) {
       writeFileSync(join(at, f.path), f.data.slice());
     }
     let seen = new Set<string>();
-    visitUnpacked(at, join(at, lib), seen);
+    visitUnpacked(at, join(at, lib), seen, fix);
   } finally {
     rmSync(at, { recursive: true, force: true });
   }
@@ -178,7 +199,7 @@ function readsBack(files: Ref<TarFile[]>, lib: string) {
 // Refuses `file`, unpacked under `at`, when it doesn't parse or imports through a relative path a
 // file the archive doesn't hold, then looks at each file it imports that way.
 /** @throws {CompileError | Error | IoError} */
-function visitUnpacked(at: string, file: string, seen: Mut<Set<string>>): void {
+function visitUnpacked(at: string, file: string, seen: Mut<Set<string>>, fix: string): void {
   if (seen.has(file)) return;
   seen.add(file);
   let program: Stmt[] = [];
@@ -201,8 +222,8 @@ function visitUnpacked(at: string, file: string, seen: Mut<Set<string>>): void {
     } catch (e) {
       if (!(e instanceof CompileError)) throw e;
     }
-    if (found === undefined || !found.startsWith(at + sep)) throw new Error(`'${relative(at, file)}' imports '${specifier}', which the archive doesn't hold; if git doesn't track it, add and commit it`);
-    visitUnpacked(at, found, seen);
+    if (found === undefined || !found.startsWith(at + sep)) throw new Error(`'${relative(at, file)}' imports '${specifier}', which the archive doesn't hold; ${fix}`);
+    visitUnpacked(at, found, seen, fix);
   }
 }
 
