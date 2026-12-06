@@ -3310,9 +3310,12 @@ fsh_str *fsh_rt_to_fixed(double x, int64_t f) {
   return s;
 }
 
-fsh_str *fsh_rt_int_to_fixed(int64_t v, int32_t is_signed, int64_t f) {
-  char text[24];
-  int n = is_signed ? snprintf(text, sizeof text, "%lld", (long long)v) : snprintf(text, sizeof text, "%llu", (unsigned long long)v);
+static int fsh_digits128(unsigned __int128 magnitude, int negative, char *out);
+
+fsh_str *fsh_rt_int_to_fixed(__int128 v, int32_t is_signed, int64_t f) {
+  char text[41];
+  int negative = is_signed && v < 0;
+  int n = fsh_digits128(negative ? -(unsigned __int128)v : (unsigned __int128)v, negative, text);
   fsh_str *s = fsh_str_new(n + (f > 0 ? f + 1 : 0));
   memcpy(s->own, text, n);
   if (f > 0) {
