@@ -214,6 +214,21 @@ test("a git dependency pinned to a commit is fetched into the cache once, and re
   removed(root);
 }, { timeout: 120_000 });
 
+test("--offline builds a git dependency from the cache alone, and refuses a commit it would have to fetch", () => {
+  const root = scratch("fish-deps-");
+  const cache = join(root, "cache");
+  const [repo, commit] = repository(root, "off/words", [["fish.toml", manifest("words")], ["src/lib.fsh", `export function word(): string { return "cached"; }\n`]]);
+  const app = files(root, "off/app", [["fish.toml", manifest("app", `words = { git = "file://${repo}", rev = "${commit}" }\n`)], ["src/main.fsh", `import { word } from "words";\nfunction main() { console.log(word()); }\n`]]);
+  same(buildIn(app, cache, [], ["--offline"]).err, `fish.toml:5:1: error[E0906]: 'file://${repo}' at '${commit}' isn't in the cache, and --offline keeps fishc from fetching it; build once without --offline to fetch it`, "an uncached commit");
+  built(buildIn(app, cache), "the online build");
+  removed(repo);
+  built(buildIn(app, cache, [], ["--offline"]), "the offline build");
+  same(ran(join(app, "target", "debug", "app")), "cached\n", "the program");
+  built(fishc(app, ["check", "--offline"], [`FISH_CACHE_DIR=${cache}`]), "fishc check --offline");
+  built(fishc(app, ["run", "--offline"], [`FISH_CACHE_DIR=${cache}`]), "fishc run --offline");
+  removed(root);
+}, { timeout: 120_000 });
+
 test("fish.lock records every package, keeps itself when nothing changed, checks git files, and --locked holds it", () => {
   const root = scratch("fish-deps-");
   const cache = join(root, "lock-cache");
