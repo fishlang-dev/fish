@@ -7504,8 +7504,8 @@ void *fsh_rt_rc_upgrade(int64_t *block) {
 
 // Waits on a semaphore, a channel or a signal, oldest first, each holding a count on its task. A
 // task waits once for each of its futures waiting, which the tag tells apart: the future's frame,
-// or for a signal its waiting flag.
-typedef struct fsh_waiter { fsh_task *task; void *tag; struct fsh_waiter *prev, *next; } fsh_waiter;
+// or for a signal its waiting flag. A semaphore's waiter also has how many slots it waits for.
+typedef struct fsh_waiter { fsh_task *task; void *tag; struct fsh_waiter *prev, *next; int64_t need; } fsh_waiter;
 
 // A line of waiters, oldest first, and an index of them by task and tag, so joining it, leaving
 // it and taking the oldest each cost the same however long it is.
@@ -7610,21 +7610,63 @@ int64_t fsh_rt_semaphore_available(fsh_semaphore *s) {
   return free;
 }
 
-// A Permit's block: its own count, so copies the compiler makes share one slot, and its
-// semaphore, on which it holds a count.
-typedef struct { int64_t count; fsh_semaphore *semaphore; } fsh_permit;
+// A Permit's block: its own count, so copies the compiler makes share its slots, its semaphore,
+// on which it holds a count, and how many slots it holds.
+typedef struct { int64_t count; fsh_semaphore *semaphore; int64_t slots; } fsh_permit;
 
-// Polls 'acquire()': takes a slot, giving a new Permit through out, or waits.
-int32_t fsh_rt_semaphore_acquire(fsh_semaphore *s, fsh_task *task, fsh_permit **out, void *tag) {
+// With the lock held: takes off the line, oldest first, each waiter the free slots cover, counting
+// what each waits for against them and passing over one they don't, for fsh_semaphore_wake to
+// wake once the lock is released. A waiter that asks for more than is free lets those behind it
+// that fit go first, so no slot sits free while a waiter it covers sleeps.
+static fsh_task **fsh_semaphore_due(fsh_semaphore *s) {
+  int64_t left = s->permits, n = 0;
+  for (fsh_waiter *w = s->waiting.head; w; w = w->next) {
+    if (w->need <= left) {
+      left -= w->need;
+      n++;
+    }
+  }
+  if (n == 0) return NULL;
+  fsh_task **due = fsh_rt_alloc((n + 1) * sizeof *due);
+  left = s->permits;
+  n = 0;
+  for (fsh_waiter *w = s->waiting.head, *next; w; w = next) {
+    next = w->next;
+    if (w->need <= left) {
+      left -= w->need;
+      due[n++] = fsh_waiter_out(&s->waiting, w, NULL);
+    }
+  }
+  due[n] = NULL;
+  return due;
+}
+
+static void fsh_semaphore_wake(fsh_task **due) {
+  if (!due) return;
+  for (fsh_task **t = due; *t; t++) fsh_wake_waiter(*t);
+  fsh_rt_free(due);
+}
+
+// Polls 'acquire()' and 'acquireMany(slots)': takes the slots together, giving a new Permit
+// through out, or waits.
+int32_t fsh_rt_semaphore_acquire(fsh_semaphore *s, int64_t slots, fsh_task *task, fsh_permit **out, void *tag) {
   pthread_mutex_lock(&s->lock);
-  int32_t taken = s->permits > 0;
-  // One taking a slot while still in line, woken for another of its task's futures, leaves the
+  int32_t taken = s->permits >= slots;
+  // One taking its slots while still in line, woken for another of its task's futures, leaves the
   // line, so a later wake goes to a waiter still there.
   fsh_task *mine = taken ? fsh_unwait(&s->waiting, task, tag) : NULL;
-  if (taken) s->permits--;
-  else fsh_wait_on(&s->waiting, task, tag);
+  fsh_task **due = NULL;
+  if (taken) s->permits -= slots;
+  else {
+    fsh_wait_on(&s->waiting, task, tag);
+    fsh_slot *slot = fsh_index_find(&s->waiting.index, (uintptr_t)task, (uintptr_t)tag);
+    if (slot) ((fsh_waiter *)slot->value)->need = slots;
+    // Woken for slots another took first, it passes the wake on to waiters the free slots cover.
+    due = fsh_semaphore_due(s);
+  }
   pthread_mutex_unlock(&s->lock);
   if (mine) fsh_task_release(mine);
+  fsh_semaphore_wake(due);
   if (!taken) {
     fsh_task_wait(task, "semaphore", 0);
     return 0;
@@ -7633,31 +7675,38 @@ int32_t fsh_rt_semaphore_acquire(fsh_semaphore *s, fsh_task *task, fsh_permit **
   fsh_permit *p = fsh_rt_alloc(sizeof(fsh_permit));
   p->count = 1;
   p->semaphore = s;
+  p->slots = slots;
   *out = p;
   return 1;
 }
 
 // An aborted 'acquire' leaves the waiters. One a release already woke passes that wake on, so
-// the slot it would have taken isn't left with nobody coming for it.
+// the slots it would have taken aren't left with nobody coming for them.
 void fsh_rt_semaphore_leave(fsh_semaphore *s, fsh_task *task, void *tag) {
   pthread_mutex_lock(&s->lock);
   fsh_task *mine = fsh_unwait(&s->waiting, task, tag);
-  fsh_task *next = !mine && s->permits > 0 ? fsh_next_waiter(&s->waiting) : NULL;
+  fsh_task **due = !mine ? fsh_semaphore_due(s) : NULL;
   pthread_mutex_unlock(&s->lock);
   if (mine) fsh_task_release(mine);
-  fsh_wake_waiter(next);
+  fsh_semaphore_wake(due);
 }
 
-// Drops a count on a Permit; the last gives its slot back, waking the oldest waiter.
+// 'addPermits(slots)': more slots, waking the waiters they cover.
+void fsh_rt_semaphore_add(fsh_semaphore *s, int64_t slots) {
+  pthread_mutex_lock(&s->lock);
+  s->permits += slots;
+  fsh_task **due = fsh_semaphore_due(s);
+  pthread_mutex_unlock(&s->lock);
+  fsh_semaphore_wake(due);
+}
+
+// Drops a count on a Permit; the last gives its slots back, waking the waiters they cover.
 void fsh_rt_permit_drop(fsh_permit *p) {
   if (!p || __atomic_sub_fetch(&p->count, 1, __ATOMIC_ACQ_REL) > 0) return;
   fsh_semaphore *s = p->semaphore;
+  int64_t slots = p->slots;
   fsh_rt_free(p);
-  pthread_mutex_lock(&s->lock);
-  s->permits++;
-  fsh_task *next = fsh_next_waiter(&s->waiting);
-  pthread_mutex_unlock(&s->lock);
-  fsh_wake_waiter(next);
+  fsh_rt_semaphore_add(s, slots);
   fsh_rt_semaphore_release(s);
 }
 
