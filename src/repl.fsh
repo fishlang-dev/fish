@@ -19,8 +19,35 @@ export type ReplState = { top: string[]; bindings: string[]; awaits: boolean; th
 // at the top level.
 export type Entry = { kind: "declaration" | "binding" | "expression" | "statement"; text: string; constant: boolean; awaits: boolean; names: string[] };
 
-// The name a line's expression is given as a top-level const, so the checker computes it.
+// The name a line's expression is given as a top-level const, so the checker computes it, and as
+// the binding whose type `.type` prints.
 export const REPL_VALUE = "__replValue";
+
+// The repl's own commands, as `.help` lists them.
+export const COMMANDS: { usage: string; does: string }[] = [
+  { usage: ".type <expr>", does: "print an expression's type without running it" },
+  { usage: ".state", does: "print the kept declarations and bindings" },
+  { usage: ".reset", does: "forget every kept declaration and binding" },
+  { usage: ".load <file>", does: "answer a .fsh file's statements as if typed, leaving out its main" },
+  { usage: ".save <file>", does: "write the session out as a runnable .fsh file" },
+  { usage: ".help", does: "list these commands" },
+  { usage: ".exit", does: "leave the repl" },
+];
+
+// A line naming one of the repl's own commands, split into the name and what follows it, or
+// nothing when the line is Fish. A `.` before a digit starts a number, as in `.5 + 1`.
+export function command(text: string): { name: string; argument: string } | undefined {
+  const t = text.trim();
+  if (!/^\.[A-Za-z]/.test(t)) return undefined;
+  let end: i64 = 1;
+  while (end < (t.length as i64) && /[A-Za-z]/.test(t.slice(end, end + 1))) end++;
+  return { name: t.slice(1, end), argument: t.slice(end).trim() };
+}
+
+// Whether a loaded file's statement is its `main`, which the session's own `main` would clash with.
+export function isMain(entry: Ref<Entry>): boolean {
+  return entry.kind === "declaration" && /^(export\s+)?(async\s+)?function\s+main\s*[(<]/.test(entry.text);
+}
 
 // Whether what was typed can be a whole line: no bracket, string, template or comment is left
 // open. A regex holding a bracket or a quote can read as open, which an empty line ends.

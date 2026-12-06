@@ -433,3 +433,424 @@ async function main(): Promise<void> {
   const r = new Response("x");
   console.log(r.status, process.env.FISH_GOLDEN_UNSET ?? "unset", randomUUID().length === 36);
 }
+// case: trace_fetch
+// expect: /ok gave 200, traceparent in outer's trace: true, sampled: true
+// expect: /fail gave 500
+// expect: refused: io
+// expect: service.name: golden
+// expect: GET <- outer, kind 3, sent as traceparent: true
+// expect:   http.request.method: string GET
+// expect:   url.full: string http://127.0.0.1:PORT/ok
+// expect:   server.address: string 127.0.0.1
+// expect:   server.port: int PORT
+// expect:   http.response.status_code: int 200
+// expect: GET <- outer, kind 3, sent as traceparent: true
+// expect:   http.request.method: string GET
+// expect:   url.full: string http://127.0.0.1:PORT/fail
+// expect:   server.address: string 127.0.0.1
+// expect:   server.port: int PORT
+// expect:   http.response.status_code: int 500
+// expect:   error.type: string 500
+// expect:   status: 2, with a message: false
+// expect: GET <- outer, kind 3, sent as traceparent: false
+// expect:   http.request.method: string GET
+// expect:   url.full: string http://127.0.0.1:1/
+// expect:   server.address: string 127.0.0.1
+// expect:   server.port: int 1
+// expect:   status: 2, with a message: true
+// expect: outer <- nothing, kind 1, sent as traceparent: false
+// fetch opens a client span under the current one and sends a traceparent naming it; a 5xx and a
+// connection refused fail the span. One server with trace: false answers the fetches, echoing the
+// traceparent it got, and stands in for the collector.
+import { span, configureTracing, flushTraces } from "std:trace";
+
+type Sent = { resourceSpans: { resource: { attributes: { key: string; value: AnyValue }[] }; scopeSpans: { spans: { traceId: string; spanId: string; parentSpanId?: string; name: string; kind: i64; attributes: { key: string; value: AnyValue }[]; status?: { code: i64; message: string } }[] }[] }[] };
+type AnyValue = { stringValue?: string; intValue?: string; boolValue?: boolean };
+type Got = shared<{ port: Atomic<i64>; parents: Lock<string[]> }>;
+
+function typed(v: Ref<AnyValue>): string {
+  const text = v.stringValue;
+  if (text !== null) return "string " + text;
+  const int = v.intValue;
+  if (int !== null) return "int " + int;
+  const bool = v.boolValue;
+  return bool !== null ? "bool " + String(bool) : "?";
+}
+
+// A batch as lines: each span, its parent in the batch, whether a traceparent the server got
+// named it, its attributes with the server's port as PORT, and its status when it has one.
+function described(text: string, parents: Ref<string[]>, port: string): string {
+  let out = "";
+  try {
+    const sent = JSON.parse<Sent>(text);
+    for (const r of sent.resourceSpans) {
+      for (const a of r.resource.attributes) out += a.key + ": " + typed(a.value).slice(7) + "\n";
+      for (const scope of r.scopeSpans) {
+        for (const s of scope.spans) {
+          let parent = s.parentSpanId === null ? "nothing" : "a span not in the batch";
+          for (const other of scope.spans) if (s.parentSpanId === other.spanId) parent = other.name;
+          out += s.name + " <- " + parent + ", kind " + String(s.kind) + ", sent as traceparent: " + String(parents.includes(s.spanId.clone())) + "\n";
+          for (const a of s.attributes) out += "  " + a.key + ": " + typed(a.value).replaceAll(port, "PORT") + "\n";
+          const status = s.status.clone();
+          if (status !== null) out += "  status: " + String(status.code) + ", with a message: " + String(status.message.length > 0) + "\n";
+        }
+      }
+    }
+  } catch (e) {
+    out += "not the JSON expected: " + text + "\n";
+  }
+  return out;
+}
+
+async function answer(got: Got): Promise<void> throws IoError {
+  const seen = got.clone();
+  const kept = got.clone();
+  await serve({ port: 0, hostname: "127.0.0.1", trace: false, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+    if (req.path === "/v1/traces") {
+      const body = await req.text();
+      const parents = kept.parents.update((p) => p.clone());
+      console.log(described(body, parents, String(kept.port.load())).trimEnd());
+      return new Response("{}");
+    }
+    const given = req.headers.get("traceparent") ?? "";
+    const id = given.slice(36, 52);
+    kept.parents.update((p) => { p.push(id); });
+    return new Response(given, { status: req.path === "/fail" ? 500 : 200 });
+  });
+}
+
+async function main(): Promise<void> {
+  const got: Got = shared({ port: new Atomic(0), parents: new Lock<string[]>([]) });
+  spawn(answer(got.clone()));
+  while (got.port.load() === 0) await sleep(1);
+  const base = "http://127.0.0.1:" + String(got.port.load());
+  configureTracing({ endpoint: base, serviceName: "golden", batchDelay: 2000 });
+  let outer = span("outer");
+  try {
+    const ok = await fetch(base + "/ok");
+    const tp = await ok.text();
+    console.log("/ok gave " + String(ok.status) + ", traceparent in outer's trace: " + String(tp.slice(3, 35) === outer.traceId) + ", sampled: " + String(tp.endsWith("-01")));
+    const fail = await fetch(base + "/fail");
+    console.log("/fail gave " + String(fail.status));
+  } catch (e) {
+    console.log("failed: " + e.message);
+  }
+  try {
+    const _res = await fetch("http://127.0.0.1:1/");
+    console.log("refused: connected");
+  } catch (e) {
+    console.log("refused: " + (e instanceof IoError ? "io" : "other"));
+  }
+  outer.end();
+  await flushTraces();
+}
+// case: trace_sqlite
+// expect: rows 1, prepared 1, missing: SqliteError
+// expect: service.name: golden
+// expect: INSERT <- work, kind 3
+// expect:   db.system: string sqlite
+// expect:   db.query.text: string insert into t values (?)
+// expect: SELECT <- work, kind 3
+// expect:   db.system: string sqlite
+// expect:   db.query.text: string select n from t
+// expect: SELECT <- work, kind 3
+// expect:   db.system: string sqlite
+// expect:   db.query.text: string select n from t where n = ?
+// expect: SELECT <- work, kind 3
+// expect:   db.system: string sqlite
+// expect:   db.query.text: string select n from missing
+// expect:   status: 2, with a message: true
+// expect: work <- nothing, kind 1
+// std:sqlite's queries and prepared statements open client spans under the current span, with
+// their parameterized text; a failed one has an error status, and one outside any span has none.
+import { span, configureTracing, flushTraces } from "std:trace";
+import { Database, SqliteError, RowError } from "std:sqlite";
+
+type Sent = { resourceSpans: { resource: { attributes: { key: string; value: AnyValue }[] }; scopeSpans: { spans: { spanId: string; parentSpanId?: string; name: string; kind: i64; attributes: { key: string; value: AnyValue }[]; status?: { code: i64; message: string } }[] }[] }[] };
+type AnyValue = { stringValue?: string; intValue?: string; boolValue?: boolean };
+
+function typed(v: Ref<AnyValue>): string {
+  const text = v.stringValue;
+  if (text !== null) return "string " + text;
+  const int = v.intValue;
+  if (int !== null) return "int " + int;
+  const bool = v.boolValue;
+  return bool !== null ? "bool " + String(bool) : "?";
+}
+
+function described(text: string): string {
+  let out = "";
+  try {
+    const sent = JSON.parse<Sent>(text);
+    for (const r of sent.resourceSpans) {
+      for (const a of r.resource.attributes) out += a.key + ": " + typed(a.value).slice(7) + "\n";
+      for (const scope of r.scopeSpans) {
+        for (const s of scope.spans) {
+          let parent = s.parentSpanId === null ? "nothing" : "a span not in the batch";
+          for (const other of scope.spans) if (s.parentSpanId === other.spanId) parent = other.name;
+          out += s.name + " <- " + parent + ", kind " + String(s.kind) + "\n";
+          for (const a of s.attributes) out += "  " + a.key + ": " + typed(a.value) + "\n";
+          const status = s.status.clone();
+          if (status !== null) out += "  status: " + String(status.code) + ", with a message: " + String(status.message.length > 0) + "\n";
+        }
+      }
+    }
+  } catch (e) {
+    out += "not the JSON expected: " + text + "\n";
+  }
+  return out;
+}
+
+async function collect(got: shared<{ port: Atomic<i64> }>): Promise<void> throws IoError {
+  const seen = got.clone();
+  await serve({ port: 0, hostname: "127.0.0.1", trace: false, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+    const body = await req.text();
+    console.log(described(body).trimEnd());
+    return new Response("{}");
+  });
+}
+
+async function main(): Promise<void> throws SqliteError | RowError {
+  const got = shared({ port: new Atomic(0) });
+  spawn(collect(got.clone()));
+  while (got.port.load() === 0) await sleep(1);
+  configureTracing({ endpoint: "http://127.0.0.1:" + String(got.port.load()), serviceName: "golden", batchDelay: 2000 });
+  const db = await Database.open(":memory:");
+  await db.run("create table t (n integer)");
+  let work = span("work");
+  await db.run("insert into t values (?)", [1]);
+  const rows = await db.query<{ n: i64 }>("select n from t");
+  const st = await db.prepare("select n from t where n = ?");
+  const one = await st.get<{ n: i64 }>([1]);
+  let missing = "none";
+  try {
+    const _rows = await db.query<{ n: i64 }>("select n from missing");
+  } catch (e) {
+    missing = e instanceof SqliteError ? "SqliteError" : "other";
+  }
+  console.log("rows " + String(rows.length) + ", prepared " + String(one !== null ? one.n : 0) + ", missing: " + missing);
+  work.end();
+  await flushTraces();
+}
+// case: trace_postgres
+// expect: inserted 1, missing: PostgresError 42P01
+// expect: service.name: golden
+// expect: INSERT <- work, kind 3
+// expect:   db.system: string postgresql
+// expect:   db.query.text: string insert into t values ($1)
+// expect: SELECT <- work, kind 3
+// expect:   db.system: string postgresql
+// expect:   db.query.text: string select n from missing
+// expect:   status: 2, with a message: true
+// expect: work <- nothing, kind 1
+// std:postgres's queries open client spans too. A stand-in server speaking just enough of
+// Postgres's protocol answers: trust authentication, then each statement's Sync with a command tag,
+// or with an error for a statement naming the missing table.
+import { span, configureTracing, flushTraces } from "std:trace";
+import { Pool, PostgresError } from "std:postgres";
+
+type Sent = { resourceSpans: { resource: { attributes: { key: string; value: AnyValue }[] }; scopeSpans: { spans: { spanId: string; parentSpanId?: string; name: string; kind: i64; attributes: { key: string; value: AnyValue }[]; status?: { code: i64; message: string } }[] }[] }[] };
+type AnyValue = { stringValue?: string; intValue?: string; boolValue?: boolean };
+
+function typed(v: Ref<AnyValue>): string {
+  const text = v.stringValue;
+  if (text !== null) return "string " + text;
+  const int = v.intValue;
+  if (int !== null) return "int " + int;
+  const bool = v.boolValue;
+  return bool !== null ? "bool " + String(bool) : "?";
+}
+
+function described(text: string): string {
+  let out = "";
+  try {
+    const sent = JSON.parse<Sent>(text);
+    for (const r of sent.resourceSpans) {
+      for (const a of r.resource.attributes) out += a.key + ": " + typed(a.value).slice(7) + "\n";
+      for (const scope of r.scopeSpans) {
+        for (const s of scope.spans) {
+          let parent = s.parentSpanId === null ? "nothing" : "a span not in the batch";
+          for (const other of scope.spans) if (s.parentSpanId === other.spanId) parent = other.name;
+          out += s.name + " <- " + parent + ", kind " + String(s.kind) + "\n";
+          for (const a of s.attributes) out += "  " + a.key + ": " + typed(a.value) + "\n";
+          const status = s.status.clone();
+          if (status !== null) out += "  status: " + String(status.code) + ", with a message: " + String(status.message.length > 0) + "\n";
+        }
+      }
+    }
+  } catch (e) {
+    out += "not the JSON expected: " + text + "\n";
+  }
+  return out;
+}
+
+async function collect(got: shared<{ port: Atomic<i64> }>): Promise<void> throws IoError {
+  const seen = got.clone();
+  await serve({ port: 0, hostname: "127.0.0.1", trace: false, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+    const body = await req.text();
+    console.log(described(body).trimEnd());
+    return new Response("{}");
+  });
+}
+
+// A message as Postgres frames one: its kind, then its length counting itself, then its body.
+function message(kind: u8, body: u8[]): u8[] {
+  const n = (body.length as i64) + 4;
+  let out: u8[] = [kind, ((n >> 24) & 255) as u8, ((n >> 16) & 255) as u8, ((n >> 8) & 255) as u8, (n & 255) as u8];
+  for (const b of body) out.push(b);
+  return out;
+}
+
+function cstring(s: string): u8[] {
+  let out = new TextEncoder().encode(s);
+  out.push(0);
+  return out;
+}
+
+function length(b: Ref<u8[]>, at: usize): usize {
+  return (((b[at] as i64) << 24) | ((b[at + 1] as i64) << 16) | ((b[at + 2] as i64) << 8) | (b[at + 3] as i64)) as usize;
+}
+
+async function postgres(listener: TcpListener): Promise<void> {
+  try {
+    const conn = await listener.accept(AbortSignal.timeout(10000));
+    let got: u8[] = [];
+    let started = false;
+    let failing = false;
+    while (true) {
+      const more = await conn.read(65536);
+      if (more.length === 0) return;
+      for (const b of more) got.push(b);
+      let at: usize = 0;
+      let reply: u8[] = [];
+      while (true) {
+        if (!started) {
+          if (got.length < 4 || got.length < length(got, 0)) break;
+          at = length(got, 0);
+          started = true;
+          for (const b of message(82, [0, 0, 0, 0])) reply.push(b);
+          for (const b of message(90, [73])) reply.push(b);
+          continue;
+        }
+        if (got.length < at + 5 || got.length < at + 1 + length(got, at + 1)) break;
+        const kind = got[at];
+        const end = at + 1 + length(got, at + 1);
+        if (kind === 80) failing = new TextDecoder().decode(got.slice((at + 5) as i64, end as i64)).includes("missing");
+        if (kind === 83) {
+          if (failing) {
+            let fields: u8[] = [83];
+            for (const b of cstring("ERROR")) fields.push(b);
+            fields.push(67);
+            for (const b of cstring("42P01")) fields.push(b);
+            fields.push(77);
+            for (const b of cstring("relation \"missing\" does not exist")) fields.push(b);
+            fields.push(0);
+            for (const b of message(69, fields)) reply.push(b);
+          } else for (const b of message(67, cstring("INSERT 0 1"))) reply.push(b);
+          for (const b of message(90, [73])) reply.push(b);
+        }
+        at = end;
+      }
+      got.splice(0, at as i64);
+      if (reply.length > 0) await conn.write(reply);
+    }
+  } catch (e) {
+    console.log("the stand-in server failed: " + e.message);
+  }
+}
+
+async function main(): Promise<void> throws PostgresError | IoError | AbortError | TypeError {
+  const got = shared({ port: new Atomic(0) });
+  spawn(collect(got.clone()));
+  while (got.port.load() === 0) await sleep(1);
+  configureTracing({ endpoint: "http://127.0.0.1:" + String(got.port.load()), serviceName: "golden", batchDelay: 2000 });
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const url = "postgres://golden@127.0.0.1:" + String(listener.port) + "/golden";
+  spawn(postgres(listener));
+  const pool = await Pool.connect(url);
+  let work = span("work");
+  const inserted = await pool.execute("insert into t values ($1)", [1]);
+  let missing = "none";
+  try {
+    const _rows = await pool.query<{ n: i64 }>("select n from missing");
+  } catch (e) {
+    missing = e instanceof PostgresError ? "PostgresError " + e.code : "other " + e.message;
+  }
+  console.log("inserted " + String(inserted) + ", missing: " + missing);
+  work.end();
+  await flushTraces();
+}
+// case: trace_console
+// expect: OTEL_TRACES_EXPORTER=console:
+// expect: "GET" <- "inner", same trace: true, timed: true, failed: true, http.request.method="GET" url.full="http://127.0.0.1:1/" server.address="127.0.0.1" server.port=1
+// expect: "inner" <- "outer", same trace: true, timed: true, failed: false, rows=2 who="ann" hit=true
+// expect: "outer" <- root, same trace: true, timed: true, failed: false
+// expect: configureTracing({ exporter: "console" }):
+// expect: "GET" <- "inner", same trace: true, timed: true, failed: true, http.request.method="GET" url.full="http://127.0.0.1:1/" server.address="127.0.0.1" server.port=1
+// expect: "inner" <- "outer", same trace: true, timed: true, failed: false, rows=2 who="ann" hit=true
+// expect: "outer" <- root, same trace: true, timed: true, failed: false
+// The console exporter prints each span to stderr as it ends, one line each: trace id, span id,
+// parent, name, duration, attributes and error. The program runs itself twice, chosen by the
+// environment and by configureTracing, and prints the lines it got back with the ids as names.
+import { span, configureTracing } from "std:trace";
+import { spawnSync } from "node:child_process";
+
+async function traced(): Promise<void> {
+  let outer = span("outer");
+  let inner = span("inner");
+  inner.set("rows", 2);
+  inner.set("who", "ann");
+  inner.set("hit", true);
+  try {
+    const _res = await fetch("http://127.0.0.1:1/");
+  } catch (_e) {}
+  inner.end();
+  outer.end();
+}
+
+// The child's span lines, each id given as the name of its span.
+function described(stderr: string): string {
+  const lines = stderr.trimEnd().split("\n");
+  let names = new Map<string, string>();
+  let trace = "";
+  for (const line of lines) {
+    const parts = line.split(" ");
+    if (parts.length < 7 || parts[0] !== "span") continue;
+    names.set(parts[2].clone(), parts[5].clone());
+    trace = parts[1].clone();
+  }
+  let out = "";
+  for (const line of lines) {
+    const parts = line.split(" ");
+    if (parts.length < 7 || parts[0] !== "span") {
+      out += "not a span line: " + line + "\n";
+      continue;
+    }
+    const failed = line.includes(" error=");
+    const plain = failed ? line.slice(0, line.indexOf(" error=")) : line.clone();
+    const words = plain.split(" ");
+    const found = names.get(parts[4].clone());
+    const parent = parts[4] === "root" ? "root" : found === null ? "?" : found.clone();
+    out += parts[5].clone() + " <- " + parent + ", same trace: " + String(parts[1] === trace) + ", timed: " + String(/^[0-9]+\.[0-9]{3}ms$/.test(parts[6].clone())) + ", failed: " + String(failed);
+    if (words.length > 7) out += ", " + words.slice(7).join(" ");
+    out += "\n";
+  }
+  return out;
+}
+
+async function main(): Promise<void> {
+  let args = process.argv;
+  if (args.length > 2) {
+    if (args[2] === "code") configureTracing({ exporter: "console" });
+    await traced();
+    return;
+  }
+  const self = process.execPath;
+  const runs: [string, string][] = [["OTEL_TRACES_EXPORTER=console:", "OTEL_TRACES_EXPORTER=console exec \"$0\" env"], ["configureTracing({ exporter: \"console\" }):", "exec \"$0\" code"]];
+  for (const [what, command] of runs) {
+    const me = self.clone();
+    const stderr = await spawnBlocking(() => new TextDecoder().decode(spawnSync("sh", ["-c", command, me]).stderr));
+    console.log(what);
+    console.log(described(stderr).trimEnd());
+  }
+}

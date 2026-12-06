@@ -2204,6 +2204,10 @@
         {
           "type": "SYMBOL",
           "name": "throw_expression"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "_jsx_element"
         }
       ]
     },
@@ -12799,6 +12803,23 @@
     [
       "import",
       "import_type"
+    ],
+    [
+      "jsx_opening_element",
+      "type_parameter"
+    ],
+    [
+      "jsx_namespace_name",
+      "primary_type"
+    ],
+    [
+      "jsx_opening_element",
+      "generic_type"
+    ],
+    [
+      "jsx_opening_element",
+      "primary_type",
+      "type_parameter"
     ]
   ],
   "precedences": [
