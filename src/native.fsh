@@ -14042,7 +14042,10 @@ static const fsh_tls_ops fsh_tls_calls;
 
 // A listener's new connection, which handshakes as the server inside its first read or write.
 static int fsh_tls_accepted(fsh_socket *listener, fsh_socket *conn) {
-  SSL *ssl = SSL_new(((fsh_tls *)listener->tls)->ctx);
+  fsh_tls *l = listener->tls;
+  pthread_mutex_lock(&l->lock);
+  SSL *ssl = SSL_new(l->ctx);
+  pthread_mutex_unlock(&l->lock);
   if (!ssl) return 0;
   SSL_set_fd(ssl, conn->fd);
   SSL_set_accept_state(ssl);
@@ -14227,38 +14230,67 @@ fsh_str *fsh_rt_tls_protocol(fsh_socket *s) {
   return fsh_tls_said(text);
 }
 
+// A server context for the PEM certificate chain in cert and its private key in key, or NULL with
+// why it can't be made in *why.
+static SSL_CTX *fsh_tls_server(fsh_str *cert, fsh_str *key, const char **why) {
+  SSL_CTX *ctx = fsh_tls_context(1);
+  if (!ctx) {
+    *why = "can't set up TLS";
+    return NULL;
+  }
+  *why = NULL;
+  BIO *bio = fsh_tls_bio(cert);
+  X509 *leaf = PEM_read_bio_X509(bio, NULL, NULL, NULL);
+  if (!leaf || !SSL_CTX_use_certificate(ctx, leaf)) *why = "the TLS 'cert' holds no PEM certificate";
+  X509_free(leaf);
+  X509 *more;
+  while (!*why && (more = PEM_read_bio_X509(bio, NULL, NULL, NULL))) {
+    if (!SSL_CTX_add0_chain_cert(ctx, more)) X509_free(more);
+  }
+  BIO_free(bio);
+  if (!*why) {
+    bio = fsh_tls_bio(key);
+    EVP_PKEY *pkey = PEM_read_bio_PrivateKey(bio, NULL, NULL, NULL);
+    BIO_free(bio);
+    if (!pkey || !SSL_CTX_use_PrivateKey(ctx, pkey)) *why = "the TLS 'key' holds no PEM private key";
+    else if (!SSL_CTX_check_private_key(ctx)) *why = "the TLS 'key' isn't the private key of the 'cert' certificate";
+    EVP_PKEY_free(pkey);
+  }
+  ERR_clear_error();
+  if (*why) {
+    SSL_CTX_free(ctx);
+    return NULL;
+  }
+  SSL_CTX_set_alpn_select_cb(ctx, fsh_tls_alpn_select, NULL);
+  return ctx;
+}
+
 // Has a listener's connections speak TLS as the server, with the PEM certificate chain in cert
 // and its private key in key. Gives why it can't, or an empty string.
 fsh_str *fsh_rt_tls_listen(fsh_socket *listener, fsh_str *cert, fsh_str *key) {
   if (listener->sim) return fsh_tls_said("TLS is not supported in simulation mode (FISH_SIM_SEED)");
-  SSL_CTX *ctx = fsh_tls_context(1);
-  if (!ctx) return fsh_tls_said("can't set up TLS");
-  const char *why = NULL;
-  BIO *bio = fsh_tls_bio(cert);
-  X509 *leaf = PEM_read_bio_X509(bio, NULL, NULL, NULL);
-  if (!leaf || !SSL_CTX_use_certificate(ctx, leaf)) why = "the TLS 'cert' holds no PEM certificate";
-  X509_free(leaf);
-  X509 *more;
-  while (!why && (more = PEM_read_bio_X509(bio, NULL, NULL, NULL))) {
-    if (!SSL_CTX_add0_chain_cert(ctx, more)) X509_free(more);
-  }
-  BIO_free(bio);
-  if (!why) {
-    bio = fsh_tls_bio(key);
-    EVP_PKEY *pkey = PEM_read_bio_PrivateKey(bio, NULL, NULL, NULL);
-    BIO_free(bio);
-    if (!pkey || !SSL_CTX_use_PrivateKey(ctx, pkey)) why = "the TLS 'key' holds no PEM private key";
-    else if (!SSL_CTX_check_private_key(ctx)) why = "the TLS 'key' isn't the private key of the 'cert' certificate";
-    EVP_PKEY_free(pkey);
-  }
-  ERR_clear_error();
-  if (why) {
-    SSL_CTX_free(ctx);
-    return fsh_tls_said(why);
-  }
-  SSL_CTX_set_alpn_select_cb(ctx, fsh_tls_alpn_select, NULL);
+  const char *why;
+  SSL_CTX *ctx = fsh_tls_server(cert, key, &why);
+  if (!ctx) return fsh_tls_said(why);
   listener->tls = fsh_tls_new(ctx, NULL);
   listener->tls_ops = &fsh_tls_calls;
+  return fsh_tls_said("");
+}
+
+// Swaps a TLS listener's context for one made from a new certificate chain and key, once they're
+// checked, so connections accepted from then on use them. Each open connection's SSL object holds
+// its own reference to the context it was made from, so freeing the old one here drops none.
+fsh_str *fsh_rt_tls_reload(fsh_socket *listener, fsh_str *cert, fsh_str *key) {
+  fsh_tls *t = listener->tls;
+  if (!t || t->ssl) return fsh_tls_said("the listener doesn't speak TLS");
+  const char *why;
+  SSL_CTX *ctx = fsh_tls_server(cert, key, &why);
+  if (!ctx) return fsh_tls_said(why);
+  pthread_mutex_lock(&t->lock);
+  SSL_CTX *old = t->ctx;
+  t->ctx = ctx;
+  pthread_mutex_unlock(&t->lock);
+  SSL_CTX_free(old);
   return fsh_tls_said("");
 }
 
