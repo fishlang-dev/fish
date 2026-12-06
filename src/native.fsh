@@ -3310,9 +3310,12 @@ fsh_str *fsh_rt_to_fixed(double x, int64_t f) {
   return s;
 }
 
-fsh_str *fsh_rt_int_to_fixed(int64_t v, int32_t is_signed, int64_t f) {
-  char text[24];
-  int n = is_signed ? snprintf(text, sizeof text, "%lld", (long long)v) : snprintf(text, sizeof text, "%llu", (unsigned long long)v);
+static int fsh_digits128(unsigned __int128 magnitude, int negative, char *out);
+
+fsh_str *fsh_rt_int_to_fixed(__int128 v, int32_t is_signed, int64_t f) {
+  char text[41];
+  int negative = is_signed && v < 0;
+  int n = fsh_digits128(negative ? -(unsigned __int128)v : (unsigned __int128)v, negative, text);
   fsh_str *s = fsh_str_new(n + (f > 0 ? f + 1 : 0));
   memcpy(s->own, text, n);
   if (f > 0) {
@@ -3789,6 +3792,34 @@ fsh_big *fsh_rt_big_bitwise(const fsh_big *a, const fsh_big *b, int32_t op) {
   if (negative) {
     for (int64_t i = 0; i < width; i++) r->limbs[i] = ~r->limbs[i];
     for (int64_t i = 0; i < width; i++) if (++r->limbs[i]) break;
+  }
+  return fsh_big_trim(r, negative);
+}
+
+// BigInt.asUintN and BigInt.asIntN: the low 'bits' bits of a's two's complement, read as unsigned
+// or, when 'is_signed', with the top one as the sign. A count outside 0 to 2^53 - 1 is
+// JavaScript's RangeError.
+fsh_big *fsh_rt_big_as_n(fsh_big *a, int64_t bits, int32_t is_signed, const char *where) {
+  if (bits < 0 || bits > 9007199254740991LL) fsh_big_panic(where, "Invalid value: not (convertible to) a safe integer\n");
+  if (bits == 0) return fsh_big_new(0);
+  // A value that already fits is itself, however many bits are asked for.
+  if ((is_signed || !a->negative) && fsh_big_bits(a) < (uint64_t)bits + (is_signed ? 0 : 1)) {
+    fsh_rt_big_retain(a);
+    return a;
+  }
+  if ((uint64_t)bits > FSH_BIG_MOST_BITS) fsh_big_too_big(where);
+  int64_t width = (bits + 31) / 32;
+  uint32_t top = bits % 32 ? ((uint32_t)1 << (bits % 32)) - 1 : UINT32_MAX;
+  fsh_big *r = fsh_big_new(width);
+  fsh_big_twos(a, r->limbs, width);
+  r->limbs[width - 1] &= top;
+  int negative = 0;
+  if (is_signed && (r->limbs[width - 1] >> ((bits - 1) % 32)) & 1) {
+    // With the sign bit set the value is r - 2^bits, whose magnitude is r negated in 'bits' bits.
+    for (int64_t i = 0; i < width; i++) r->limbs[i] = ~r->limbs[i];
+    for (int64_t i = 0; i < width; i++) if (++r->limbs[i]) break;
+    r->limbs[width - 1] &= top;
+    negative = 1;
   }
   return fsh_big_trim(r, negative);
 }
@@ -7476,8 +7507,8 @@ void *fsh_rt_rc_upgrade(int64_t *block) {
 
 // Waits on a semaphore, a channel or a signal, oldest first, each holding a count on its task. A
 // task waits once for each of its futures waiting, which the tag tells apart: the future's frame,
-// or for a signal its waiting flag.
-typedef struct fsh_waiter { fsh_task *task; void *tag; struct fsh_waiter *prev, *next; } fsh_waiter;
+// or for a signal its waiting flag. A semaphore's waiter also has how many slots it waits for.
+typedef struct fsh_waiter { fsh_task *task; void *tag; struct fsh_waiter *prev, *next; int64_t need; } fsh_waiter;
 
 // A line of waiters, oldest first, and an index of them by task and tag, so joining it, leaving
 // it and taking the oldest each cost the same however long it is.
@@ -7582,21 +7613,63 @@ int64_t fsh_rt_semaphore_available(fsh_semaphore *s) {
   return free;
 }
 
-// A Permit's block: its own count, so copies the compiler makes share one slot, and its
-// semaphore, on which it holds a count.
-typedef struct { int64_t count; fsh_semaphore *semaphore; } fsh_permit;
+// A Permit's block: its own count, so copies the compiler makes share its slots, its semaphore,
+// on which it holds a count, and how many slots it holds.
+typedef struct { int64_t count; fsh_semaphore *semaphore; int64_t slots; } fsh_permit;
 
-// Polls 'acquire()': takes a slot, giving a new Permit through out, or waits.
-int32_t fsh_rt_semaphore_acquire(fsh_semaphore *s, fsh_task *task, fsh_permit **out, void *tag) {
+// With the lock held: takes off the line, oldest first, each waiter the free slots cover, counting
+// what each waits for against them and passing over one they don't, for fsh_semaphore_wake to
+// wake once the lock is released. A waiter that asks for more than is free lets those behind it
+// that fit go first, so no slot sits free while a waiter it covers sleeps.
+static fsh_task **fsh_semaphore_due(fsh_semaphore *s) {
+  int64_t left = s->permits, n = 0;
+  for (fsh_waiter *w = s->waiting.head; w; w = w->next) {
+    if (w->need <= left) {
+      left -= w->need;
+      n++;
+    }
+  }
+  if (n == 0) return NULL;
+  fsh_task **due = fsh_rt_alloc((n + 1) * sizeof *due);
+  left = s->permits;
+  n = 0;
+  for (fsh_waiter *w = s->waiting.head, *next; w; w = next) {
+    next = w->next;
+    if (w->need <= left) {
+      left -= w->need;
+      due[n++] = fsh_waiter_out(&s->waiting, w, NULL);
+    }
+  }
+  due[n] = NULL;
+  return due;
+}
+
+static void fsh_semaphore_wake(fsh_task **due) {
+  if (!due) return;
+  for (fsh_task **t = due; *t; t++) fsh_wake_waiter(*t);
+  fsh_rt_free(due);
+}
+
+// Polls 'acquire()' and 'acquireMany(slots)': takes the slots together, giving a new Permit
+// through out, or waits.
+int32_t fsh_rt_semaphore_acquire(fsh_semaphore *s, int64_t slots, fsh_task *task, fsh_permit **out, void *tag) {
   pthread_mutex_lock(&s->lock);
-  int32_t taken = s->permits > 0;
-  // One taking a slot while still in line, woken for another of its task's futures, leaves the
+  int32_t taken = s->permits >= slots;
+  // One taking its slots while still in line, woken for another of its task's futures, leaves the
   // line, so a later wake goes to a waiter still there.
   fsh_task *mine = taken ? fsh_unwait(&s->waiting, task, tag) : NULL;
-  if (taken) s->permits--;
-  else fsh_wait_on(&s->waiting, task, tag);
+  fsh_task **due = NULL;
+  if (taken) s->permits -= slots;
+  else {
+    fsh_wait_on(&s->waiting, task, tag);
+    fsh_slot *slot = fsh_index_find(&s->waiting.index, (uintptr_t)task, (uintptr_t)tag);
+    if (slot) ((fsh_waiter *)slot->value)->need = slots;
+    // Woken for slots another took first, it passes the wake on to waiters the free slots cover.
+    due = fsh_semaphore_due(s);
+  }
   pthread_mutex_unlock(&s->lock);
   if (mine) fsh_task_release(mine);
+  fsh_semaphore_wake(due);
   if (!taken) {
     fsh_task_wait(task, "semaphore", 0);
     return 0;
@@ -7605,31 +7678,38 @@ int32_t fsh_rt_semaphore_acquire(fsh_semaphore *s, fsh_task *task, fsh_permit **
   fsh_permit *p = fsh_rt_alloc(sizeof(fsh_permit));
   p->count = 1;
   p->semaphore = s;
+  p->slots = slots;
   *out = p;
   return 1;
 }
 
 // An aborted 'acquire' leaves the waiters. One a release already woke passes that wake on, so
-// the slot it would have taken isn't left with nobody coming for it.
+// the slots it would have taken aren't left with nobody coming for them.
 void fsh_rt_semaphore_leave(fsh_semaphore *s, fsh_task *task, void *tag) {
   pthread_mutex_lock(&s->lock);
   fsh_task *mine = fsh_unwait(&s->waiting, task, tag);
-  fsh_task *next = !mine && s->permits > 0 ? fsh_next_waiter(&s->waiting) : NULL;
+  fsh_task **due = !mine ? fsh_semaphore_due(s) : NULL;
   pthread_mutex_unlock(&s->lock);
   if (mine) fsh_task_release(mine);
-  fsh_wake_waiter(next);
+  fsh_semaphore_wake(due);
 }
 
-// Drops a count on a Permit; the last gives its slot back, waking the oldest waiter.
+// 'addPermits(slots)': more slots, waking the waiters they cover.
+void fsh_rt_semaphore_add(fsh_semaphore *s, int64_t slots) {
+  pthread_mutex_lock(&s->lock);
+  s->permits += slots;
+  fsh_task **due = fsh_semaphore_due(s);
+  pthread_mutex_unlock(&s->lock);
+  fsh_semaphore_wake(due);
+}
+
+// Drops a count on a Permit; the last gives its slots back, waking the waiters they cover.
 void fsh_rt_permit_drop(fsh_permit *p) {
   if (!p || __atomic_sub_fetch(&p->count, 1, __ATOMIC_ACQ_REL) > 0) return;
   fsh_semaphore *s = p->semaphore;
+  int64_t slots = p->slots;
   fsh_rt_free(p);
-  pthread_mutex_lock(&s->lock);
-  s->permits++;
-  fsh_task *next = fsh_next_waiter(&s->waiting);
-  pthread_mutex_unlock(&s->lock);
-  fsh_wake_waiter(next);
+  fsh_rt_semaphore_add(s, slots);
   fsh_rt_semaphore_release(s);
 }
 
@@ -9293,7 +9373,9 @@ int64_t fsh_rt_fd_open_flag(int64_t which) {
   return which >= 0 && which < (int64_t)(sizeof flags / sizeof flags[0]) ? flags[which] : 0;
 }
 
-// ftruncateSync, fchmodSync, fsyncSync and closeSync on a bare descriptor, by which: 0, or -errno.
+// ftruncateSync, fchmodSync, fsyncSync, closeSync and fdatasyncSync on a bare descriptor, by
+// which: 0, or -errno. macOS declares no fdatasync, so it syncs the whole file there, as fsyncSync
+// does.
 // close's EINTR has still closed it, as libuv takes it.
 int64_t fsh_rt_fd_call(int64_t which, int64_t fd, int64_t value) {
   int r;
@@ -9301,6 +9383,11 @@ int64_t fsh_rt_fd_call(int64_t which, int64_t fd, int64_t value) {
     case 0: do r = ftruncate((int)fd, (off_t)value); while (r < 0 && errno == EINTR); break;
     case 1: do r = fchmod((int)fd, (mode_t)value); while (r < 0 && errno == EINTR); break;
     case 2: r = fsync((int)fd); break;
+#ifdef __APPLE__
+    case 4: r = fsync((int)fd); break;
+#else
+    case 4: r = fdatasync((int)fd); break;
+#endif
     default: r = close((int)fd); if (r < 0 && errno == EINTR) r = 0; break;
   }
   return r < 0 ? -errno : 0;
@@ -9930,6 +10017,256 @@ const char *fsh_rt_signal_name(int64_t number) {
   };
   for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) if (names[i].number == number) return names[i].name;
   return NULL;
+}
+
+// os.constants.errno: the error names Node lists, each with this platform's number, in Node's
+// order; a name the platform lacks is left out.
+static const struct { int number; const char *name; } fsh_errno_names[] = {
+#ifdef E2BIG
+  { E2BIG, "E2BIG" },
+#endif
+#ifdef EACCES
+  { EACCES, "EACCES" },
+#endif
+#ifdef EADDRINUSE
+  { EADDRINUSE, "EADDRINUSE" },
+#endif
+#ifdef EADDRNOTAVAIL
+  { EADDRNOTAVAIL, "EADDRNOTAVAIL" },
+#endif
+#ifdef EAFNOSUPPORT
+  { EAFNOSUPPORT, "EAFNOSUPPORT" },
+#endif
+#ifdef EAGAIN
+  { EAGAIN, "EAGAIN" },
+#endif
+#ifdef EALREADY
+  { EALREADY, "EALREADY" },
+#endif
+#ifdef EBADF
+  { EBADF, "EBADF" },
+#endif
+#ifdef EBADMSG
+  { EBADMSG, "EBADMSG" },
+#endif
+#ifdef EBUSY
+  { EBUSY, "EBUSY" },
+#endif
+#ifdef ECANCELED
+  { ECANCELED, "ECANCELED" },
+#endif
+#ifdef ECHILD
+  { ECHILD, "ECHILD" },
+#endif
+#ifdef ECONNABORTED
+  { ECONNABORTED, "ECONNABORTED" },
+#endif
+#ifdef ECONNREFUSED
+  { ECONNREFUSED, "ECONNREFUSED" },
+#endif
+#ifdef ECONNRESET
+  { ECONNRESET, "ECONNRESET" },
+#endif
+#ifdef EDEADLK
+  { EDEADLK, "EDEADLK" },
+#endif
+#ifdef EDESTADDRREQ
+  { EDESTADDRREQ, "EDESTADDRREQ" },
+#endif
+#ifdef EDOM
+  { EDOM, "EDOM" },
+#endif
+#ifdef EDQUOT
+  { EDQUOT, "EDQUOT" },
+#endif
+#ifdef EEXIST
+  { EEXIST, "EEXIST" },
+#endif
+#ifdef EFAULT
+  { EFAULT, "EFAULT" },
+#endif
+#ifdef EFBIG
+  { EFBIG, "EFBIG" },
+#endif
+#ifdef EHOSTUNREACH
+  { EHOSTUNREACH, "EHOSTUNREACH" },
+#endif
+#ifdef EIDRM
+  { EIDRM, "EIDRM" },
+#endif
+#ifdef EILSEQ
+  { EILSEQ, "EILSEQ" },
+#endif
+#ifdef EINPROGRESS
+  { EINPROGRESS, "EINPROGRESS" },
+#endif
+#ifdef EINTR
+  { EINTR, "EINTR" },
+#endif
+#ifdef EINVAL
+  { EINVAL, "EINVAL" },
+#endif
+#ifdef EIO
+  { EIO, "EIO" },
+#endif
+#ifdef EISCONN
+  { EISCONN, "EISCONN" },
+#endif
+#ifdef EISDIR
+  { EISDIR, "EISDIR" },
+#endif
+#ifdef ELOOP
+  { ELOOP, "ELOOP" },
+#endif
+#ifdef EMFILE
+  { EMFILE, "EMFILE" },
+#endif
+#ifdef EMLINK
+  { EMLINK, "EMLINK" },
+#endif
+#ifdef EMSGSIZE
+  { EMSGSIZE, "EMSGSIZE" },
+#endif
+#ifdef EMULTIHOP
+  { EMULTIHOP, "EMULTIHOP" },
+#endif
+#ifdef ENAMETOOLONG
+  { ENAMETOOLONG, "ENAMETOOLONG" },
+#endif
+#ifdef ENETDOWN
+  { ENETDOWN, "ENETDOWN" },
+#endif
+#ifdef ENETRESET
+  { ENETRESET, "ENETRESET" },
+#endif
+#ifdef ENETUNREACH
+  { ENETUNREACH, "ENETUNREACH" },
+#endif
+#ifdef ENFILE
+  { ENFILE, "ENFILE" },
+#endif
+#ifdef ENOBUFS
+  { ENOBUFS, "ENOBUFS" },
+#endif
+#ifdef ENODATA
+  { ENODATA, "ENODATA" },
+#endif
+#ifdef ENODEV
+  { ENODEV, "ENODEV" },
+#endif
+#ifdef ENOENT
+  { ENOENT, "ENOENT" },
+#endif
+#ifdef ENOEXEC
+  { ENOEXEC, "ENOEXEC" },
+#endif
+#ifdef ENOLCK
+  { ENOLCK, "ENOLCK" },
+#endif
+#ifdef ENOLINK
+  { ENOLINK, "ENOLINK" },
+#endif
+#ifdef ENOMEM
+  { ENOMEM, "ENOMEM" },
+#endif
+#ifdef ENOMSG
+  { ENOMSG, "ENOMSG" },
+#endif
+#ifdef ENOPROTOOPT
+  { ENOPROTOOPT, "ENOPROTOOPT" },
+#endif
+#ifdef ENOSPC
+  { ENOSPC, "ENOSPC" },
+#endif
+#ifdef ENOSR
+  { ENOSR, "ENOSR" },
+#endif
+#ifdef ENOSTR
+  { ENOSTR, "ENOSTR" },
+#endif
+#ifdef ENOSYS
+  { ENOSYS, "ENOSYS" },
+#endif
+#ifdef ENOTCONN
+  { ENOTCONN, "ENOTCONN" },
+#endif
+#ifdef ENOTDIR
+  { ENOTDIR, "ENOTDIR" },
+#endif
+#ifdef ENOTEMPTY
+  { ENOTEMPTY, "ENOTEMPTY" },
+#endif
+#ifdef ENOTSOCK
+  { ENOTSOCK, "ENOTSOCK" },
+#endif
+#ifdef ENOTSUP
+  { ENOTSUP, "ENOTSUP" },
+#endif
+#ifdef ENOTTY
+  { ENOTTY, "ENOTTY" },
+#endif
+#ifdef ENXIO
+  { ENXIO, "ENXIO" },
+#endif
+#ifdef EOPNOTSUPP
+  { EOPNOTSUPP, "EOPNOTSUPP" },
+#endif
+#ifdef EOVERFLOW
+  { EOVERFLOW, "EOVERFLOW" },
+#endif
+#ifdef EPERM
+  { EPERM, "EPERM" },
+#endif
+#ifdef EPIPE
+  { EPIPE, "EPIPE" },
+#endif
+#ifdef EPROTO
+  { EPROTO, "EPROTO" },
+#endif
+#ifdef EPROTONOSUPPORT
+  { EPROTONOSUPPORT, "EPROTONOSUPPORT" },
+#endif
+#ifdef EPROTOTYPE
+  { EPROTOTYPE, "EPROTOTYPE" },
+#endif
+#ifdef ERANGE
+  { ERANGE, "ERANGE" },
+#endif
+#ifdef EROFS
+  { EROFS, "EROFS" },
+#endif
+#ifdef ESPIPE
+  { ESPIPE, "ESPIPE" },
+#endif
+#ifdef ESRCH
+  { ESRCH, "ESRCH" },
+#endif
+#ifdef ESTALE
+  { ESTALE, "ESTALE" },
+#endif
+#ifdef ETIME
+  { ETIME, "ETIME" },
+#endif
+#ifdef ETIMEDOUT
+  { ETIMEDOUT, "ETIMEDOUT" },
+#endif
+#ifdef ETXTBSY
+  { ETXTBSY, "ETXTBSY" },
+#endif
+#ifdef EWOULDBLOCK
+  { EWOULDBLOCK, "EWOULDBLOCK" },
+#endif
+#ifdef EXDEV
+  { EXDEV, "EXDEV" },
+#endif
+};
+
+const char *fsh_rt_errno_name(int64_t index) {
+  return index >= 0 && (size_t)index < sizeof fsh_errno_names / sizeof fsh_errno_names[0] ? fsh_errno_names[index].name : NULL;
+}
+
+int64_t fsh_rt_errno_number(int64_t index) {
+  return fsh_errno_names[index].number;
 }
 
 // A close-on-exec pipe whose ends are above 2: were this process's stdin, stdout or stderr closed,
@@ -11734,6 +12071,83 @@ int32_t fsh_rt_udp_connect(fsh_socket *s, fsh_str *host, int64_t port, fsh_str *
   if (!fsh_udp_address(s, host, port, &at, "connect", message)) return 5;
   if (connect(s->fd, (struct sockaddr *)&at, FSH_ADDRESS_SIZE(&at)) < 0) return fsh_io_failed(message, "can't connect", "connect");
   return 1;
+}
+
+#if !defined(_WIN32) && !defined(__wasi__)
+#include <net/if.h>
+#endif
+#ifndef IPV6_JOIN_GROUP
+#define IPV6_JOIN_GROUP IPV6_ADD_MEMBERSHIP
+#define IPV6_LEAVE_GROUP IPV6_DROP_MEMBERSHIP
+#endif
+
+// A multicast group's join (3) or leave (4), on iface, an interface's IPv4 address for an IPv4
+// group and its name for an IPv6 one, or the system's choice when empty.
+static int32_t fsh_udp_membership(fsh_socket *s, int32_t which, const char *group, const char *iface, fsh_str **message) {
+  const char *doing = which == 3 ? "can't join the multicast group" : "can't leave the multicast group";
+  struct in_addr v4;
+  struct in6_addr v6;
+  if (inet_pton(AF_INET, group, &v4) == 1) {
+    struct ip_mreq m;
+    memset(&m, 0, sizeof m);
+    m.imr_multiaddr = v4;
+    m.imr_interface.s_addr = htonl(INADDR_ANY);
+    if (iface[0] && inet_pton(AF_INET, iface, &m.imr_interface) != 1) return fsh_io_parts(message, "an IPv4 group's interface is given by its IPv4 address, like \"192.168.1.2\"", "EINVAL", "setsockopt", NULL);
+    if (setsockopt(s->fd, IPPROTO_IP, which == 3 ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP, (const void *)&m, sizeof m) < 0) return fsh_io_failed(message, doing, "setsockopt");
+    return 1;
+  }
+  if (inet_pton(AF_INET6, group, &v6) == 1) {
+    struct ipv6_mreq m;
+    memset(&m, 0, sizeof m);
+    m.ipv6mr_multiaddr = v6;
+#if defined(_WIN32) || defined(__wasi__)
+    m.ipv6mr_interface = (unsigned)strtoul(iface, NULL, 10);
+#else
+    m.ipv6mr_interface = iface[0] ? if_nametoindex(iface) : 0;
+#endif
+    if (iface[0] && m.ipv6mr_interface == 0) {
+      char text[200];
+      snprintf(text, sizeof text, "no network interface is named '%.100s'", iface);
+      return fsh_io_parts(message, text, "ENODEV", "setsockopt", NULL);
+    }
+    if (setsockopt(s->fd, IPPROTO_IPV6, which == 3 ? IPV6_JOIN_GROUP : IPV6_LEAVE_GROUP, (const void *)&m, sizeof m) < 0) return fsh_io_failed(message, doing, "setsockopt");
+    return 1;
+  }
+  return fsh_io_parts(message, "a multicast group is an IPv4 or IPv6 address, like \"239.1.2.3\" or \"ff02::1\"", "EINVAL", "setsockopt", NULL);
+}
+
+// A UdpSocket's options, set at once: 'setBroadcast(on)' (0), 'setMulticastTtl(hops)' (1),
+// 'setMulticastLoop(on)' (2), with value; 'joinMulticast(group, iface)' (3) and
+// 'leaveMulticast(group, iface)' (4). Each is set at the level the socket's own family takes,
+// IPv6 for one bound to "::". 1 when set, or 5 with the reason.
+int32_t fsh_rt_udp_option(fsh_socket *s, int32_t which, int64_t value, fsh_str *group, fsh_str *iface, fsh_str **message) {
+  int on = value != 0;
+#ifdef SO_BROADCAST
+  if (which == 0) return setsockopt(s->fd, SOL_SOCKET, SO_BROADCAST, (const void *)&on, sizeof on) == 0 ? 1 : fsh_io_failed(message, "can't set broadcast", "setsockopt");
+#else
+  if (which == 0) return fsh_io_parts(message, "this system has no broadcast sockets", "ENOSYS", "setsockopt", NULL);
+#endif
+  if (which == 1 || which == 2) {
+    if (which == 1 && (value < 0 || value > 255)) return fsh_io_parts(message, "a multicast TTL is from 0 to 255", "EINVAL", "setsockopt", NULL);
+    struct sockaddr_storage own;
+    socklen_t size = sizeof own;
+    if (getsockname(s->fd, (struct sockaddr *)&own, &size) < 0) return fsh_io_failed(message, "can't read the socket's address", "getsockname");
+    int set;
+    if (own.ss_family == AF_INET6) {
+      int n = which == 1 ? (int)value : on;
+      set = setsockopt(s->fd, IPPROTO_IPV6, which == 1 ? IPV6_MULTICAST_HOPS : IPV6_MULTICAST_LOOP, (const void *)&n, sizeof n);
+    } else {
+      // BSD takes these as a byte, and Linux takes a byte too.
+      unsigned char n = (unsigned char)(which == 1 ? value : on);
+      set = setsockopt(s->fd, IPPROTO_IP, which == 1 ? IP_MULTICAST_TTL : IP_MULTICAST_LOOP, (const void *)&n, sizeof n);
+    }
+    return set == 0 ? 1 : fsh_io_failed(message, which == 1 ? "can't set the multicast TTL" : "can't set multicast loopback", "setsockopt");
+  }
+  char *g = fsh_rt_str_cstring(group), *i = fsh_rt_str_cstring(iface);
+  int32_t done = g && i ? fsh_udp_membership(s, which, g, i, message) : fsh_io_parts(message, "a multicast group or interface holds a NUL byte", "EINVAL", "setsockopt", NULL);
+  fsh_rt_free(g);
+  fsh_rt_free(i);
+  return done;
 }
 
 // Polls 'sendTo(bytes, host, port)', or 'send(bytes)' to the connected peer when host is NULL. A
@@ -13630,19 +14044,30 @@ static int fsh_rx_find(fsh_rx *r, int64_t from, int anchored, int64_t *out) {
 
 // Matches a regex against s, writing each group's start and end, in code units or -1, to out,
 // which holds two words per group, the whole match first.
-int fsh_rt_regex_match(const int32_t *code, fsh_str *s, int64_t *out) {
+// Matching starts at code unit 'from', as JavaScript's does at lastIndex: a position below 0
+// counts as 0, and one past the end matches nothing.
+int fsh_rt_regex_match_at(const int32_t *code, fsh_str *s, int64_t from, int64_t *out) {
   fsh_rx r;
   fsh_rx_open(&r, code, s);
-  int matched = fsh_rx_find(&r, 0, code[2] & 2, out);
+  if (from < 0) from = 0;
+  int matched = from <= r.n && fsh_rx_find(&r, from, code[2] & 2, out);
   fsh_rx_close(&r);
   return matched;
 }
 
-int fsh_rt_regex_test(const int32_t *code, fsh_str *s) {
+int fsh_rt_regex_match(const int32_t *code, fsh_str *s, int64_t *out) {
+  return fsh_rt_regex_match_at(code, s, 0, out);
+}
+
+int fsh_rt_regex_test_at(const int32_t *code, fsh_str *s, int64_t from) {
   int64_t *out = fsh_rt_alloc(code[0] * 2 * sizeof(int64_t));
-  int matched = fsh_rt_regex_match(code, s, out);
+  int matched = fsh_rt_regex_match_at(code, s, from, out);
   fsh_rt_free(out);
   return matched;
+}
+
+int fsh_rt_regex_test(const int32_t *code, fsh_str *s) {
+  return fsh_rt_regex_test_at(code, s, 0);
 }
 
 // Where the next search goes after an empty match at i: one character on, a surrogate pair
@@ -14042,7 +14467,10 @@ static const fsh_tls_ops fsh_tls_calls;
 
 // A listener's new connection, which handshakes as the server inside its first read or write.
 static int fsh_tls_accepted(fsh_socket *listener, fsh_socket *conn) {
-  SSL *ssl = SSL_new(((fsh_tls *)listener->tls)->ctx);
+  fsh_tls *l = listener->tls;
+  pthread_mutex_lock(&l->lock);
+  SSL *ssl = SSL_new(l->ctx);
+  pthread_mutex_unlock(&l->lock);
   if (!ssl) return 0;
   SSL_set_fd(ssl, conn->fd);
   SSL_set_accept_state(ssl);
@@ -14227,38 +14655,121 @@ fsh_str *fsh_rt_tls_protocol(fsh_socket *s) {
   return fsh_tls_said(text);
 }
 
+// A server context for the PEM certificate chain in cert and its private key in key, or NULL with
+// why it can't be made in *why.
+static SSL_CTX *fsh_tls_server(fsh_str *cert, fsh_str *key, const char **why) {
+  SSL_CTX *ctx = fsh_tls_context(1);
+  if (!ctx) {
+    *why = "can't set up TLS";
+    return NULL;
+  }
+  *why = NULL;
+  BIO *bio = fsh_tls_bio(cert);
+  X509 *leaf = PEM_read_bio_X509(bio, NULL, NULL, NULL);
+  if (!leaf || !SSL_CTX_use_certificate(ctx, leaf)) *why = "the TLS 'cert' holds no PEM certificate";
+  X509_free(leaf);
+  X509 *more;
+  while (!*why && (more = PEM_read_bio_X509(bio, NULL, NULL, NULL))) {
+    if (!SSL_CTX_add0_chain_cert(ctx, more)) X509_free(more);
+  }
+  BIO_free(bio);
+  if (!*why) {
+    bio = fsh_tls_bio(key);
+    EVP_PKEY *pkey = PEM_read_bio_PrivateKey(bio, NULL, NULL, NULL);
+    BIO_free(bio);
+    if (!pkey || !SSL_CTX_use_PrivateKey(ctx, pkey)) *why = "the TLS 'key' holds no PEM private key";
+    else if (!SSL_CTX_check_private_key(ctx)) *why = "the TLS 'key' isn't the private key of the 'cert' certificate";
+    EVP_PKEY_free(pkey);
+  }
+  ERR_clear_error();
+  if (*why) {
+    SSL_CTX_free(ctx);
+    return NULL;
+  }
+  SSL_CTX_set_alpn_select_cb(ctx, fsh_tls_alpn_select, NULL);
+  return ctx;
+}
+
+// A certificate name as Node's X509Certificate gives it: an attribute a line, with control
+// characters escaped, so none holds the separator fsh_rt_tls_session puts between fields.
+static void fsh_tls_name(BIO *out, X509_NAME *name) {
+  X509_NAME_print_ex(out, name, 0, (XN_FLAG_SEP_MULTILINE | XN_FLAG_FN_SN | ASN1_STRFLGS_ESC_2253 | ASN1_STRFLGS_ESC_CTRL | ASN1_STRFLGS_UTF8_CONVERT) & ~ASN1_STRFLGS_ESC_MSB);
+}
+
+// What a stream's TLS session agreed, once its handshake is done, as fields each ended by a \001
+// byte: the version, the cipher suite and the ALPN protocol, then, when the peer sent a
+// certificate, its subject, issuer, start and end of validity and SHA-256 fingerprint. Otherwise
+// why it can't, with no \001 in it.
+fsh_str *fsh_rt_tls_session(fsh_socket *s) {
+  fsh_tls *t = s->tls;
+  if (!t || !t->ssl) return fsh_tls_said("the stream doesn't speak TLS");
+  BIO *out = BIO_new(BIO_s_mem());
+  if (!out) return fsh_tls_said("can't read the TLS session");
+  pthread_mutex_lock(&t->lock);
+  if (!SSL_is_init_finished(t->ssl)) {
+    pthread_mutex_unlock(&t->lock);
+    BIO_free(out);
+    return fsh_tls_said("the TLS handshake hasn't finished; it runs in the stream's first read or write");
+  }
+  const unsigned char *alpn = NULL;
+  unsigned int n = 0;
+  SSL_get0_alpn_selected(t->ssl, &alpn, &n);
+  BIO_printf(out, "%s\001%s\001", SSL_get_version(t->ssl), SSL_get_cipher_name(t->ssl));
+  if (alpn && n > 0) BIO_write(out, alpn, (int)n);
+  BIO_write(out, "\001", 1);
+  X509 *peer = SSL_get0_peer_certificate(t->ssl);
+  if (peer) {
+    unsigned char md[EVP_MAX_MD_SIZE];
+    unsigned int length = 0;
+    fsh_tls_name(out, X509_get_subject_name(peer));
+    BIO_write(out, "\001", 1);
+    fsh_tls_name(out, X509_get_issuer_name(peer));
+    BIO_write(out, "\001", 1);
+    ASN1_TIME_print(out, X509_get0_notBefore(peer));
+    BIO_write(out, "\001", 1);
+    ASN1_TIME_print(out, X509_get0_notAfter(peer));
+    BIO_write(out, "\001", 1);
+    if (X509_digest(peer, EVP_sha256(), md, &length)) {
+      for (unsigned int i = 0; i < length; i++) BIO_printf(out, i == 0 ? "%02X" : ":%02X", md[i]);
+    }
+    BIO_write(out, "\001", 1);
+  }
+  pthread_mutex_unlock(&t->lock);
+  BIO_write(out, "", 1);
+  char *text = NULL;
+  BIO_get_mem_data(out, &text);
+  fsh_str *said = fsh_tls_said(text);
+  BIO_free(out);
+  ERR_clear_error();
+  return said;
+}
+
 // Has a listener's connections speak TLS as the server, with the PEM certificate chain in cert
 // and its private key in key. Gives why it can't, or an empty string.
 fsh_str *fsh_rt_tls_listen(fsh_socket *listener, fsh_str *cert, fsh_str *key) {
   if (listener->sim) return fsh_tls_said("TLS is not supported in simulation mode (FISH_SIM_SEED)");
-  SSL_CTX *ctx = fsh_tls_context(1);
-  if (!ctx) return fsh_tls_said("can't set up TLS");
-  const char *why = NULL;
-  BIO *bio = fsh_tls_bio(cert);
-  X509 *leaf = PEM_read_bio_X509(bio, NULL, NULL, NULL);
-  if (!leaf || !SSL_CTX_use_certificate(ctx, leaf)) why = "the TLS 'cert' holds no PEM certificate";
-  X509_free(leaf);
-  X509 *more;
-  while (!why && (more = PEM_read_bio_X509(bio, NULL, NULL, NULL))) {
-    if (!SSL_CTX_add0_chain_cert(ctx, more)) X509_free(more);
-  }
-  BIO_free(bio);
-  if (!why) {
-    bio = fsh_tls_bio(key);
-    EVP_PKEY *pkey = PEM_read_bio_PrivateKey(bio, NULL, NULL, NULL);
-    BIO_free(bio);
-    if (!pkey || !SSL_CTX_use_PrivateKey(ctx, pkey)) why = "the TLS 'key' holds no PEM private key";
-    else if (!SSL_CTX_check_private_key(ctx)) why = "the TLS 'key' isn't the private key of the 'cert' certificate";
-    EVP_PKEY_free(pkey);
-  }
-  ERR_clear_error();
-  if (why) {
-    SSL_CTX_free(ctx);
-    return fsh_tls_said(why);
-  }
-  SSL_CTX_set_alpn_select_cb(ctx, fsh_tls_alpn_select, NULL);
+  const char *why;
+  SSL_CTX *ctx = fsh_tls_server(cert, key, &why);
+  if (!ctx) return fsh_tls_said(why);
   listener->tls = fsh_tls_new(ctx, NULL);
   listener->tls_ops = &fsh_tls_calls;
+  return fsh_tls_said("");
+}
+
+// Swaps a TLS listener's context for one made from a new certificate chain and key, once they're
+// checked, so connections accepted from then on use them. Each open connection's SSL object holds
+// its own reference to the context it was made from, so freeing the old one here drops none.
+fsh_str *fsh_rt_tls_reload(fsh_socket *listener, fsh_str *cert, fsh_str *key) {
+  fsh_tls *t = listener->tls;
+  if (!t || t->ssl) return fsh_tls_said("the listener doesn't speak TLS");
+  const char *why;
+  SSL_CTX *ctx = fsh_tls_server(cert, key, &why);
+  if (!ctx) return fsh_tls_said(why);
+  pthread_mutex_lock(&t->lock);
+  SSL_CTX *old = t->ctx;
+  t->ctx = ctx;
+  pthread_mutex_unlock(&t->lock);
+  SSL_CTX_free(old);
   return fsh_tls_said("");
 }
 
@@ -14424,6 +14935,14 @@ fsh_str *fsh_rt_tls_listen(fsh_socket *listener, fsh_str *cert, fsh_str *key) {
   return fsh_rt_str_from_cstring(${said});
 }
 
+fsh_str *fsh_rt_tls_reload(fsh_socket *listener, fsh_str *cert, fsh_str *key) {
+  return fsh_rt_str_from_cstring(${said});
+}
+
+fsh_str *fsh_rt_tls_session(fsh_socket *s) {
+  return fsh_rt_str_from_cstring(${said});
+}
+
 int64_t fsh_rt_crypto_digest(int64_t which, const uint8_t *key, int64_t key_length, const uint8_t *data, int64_t length, int64_t rounds, uint8_t *out) {
   return 0;
 }
@@ -14488,16 +15007,27 @@ static fsh_zlib_run *fsh_zlib_fail(z_stream *s, fsh_zlib_run *r, int err, const 
 }
 
 // Deflates or inflates data whole. windowBits picks the format: 15 zlib, 31 gzip, -15 raw, and
-// 47 either zlib or gzip when inflating, as unzip does. result is [failed, errno, length].
-// limit, unless it is -1, is the most output a run may give: past it the run stops with result[0] 2.
-fsh_zlib_run *fsh_rt_zlib_run(int64_t inflating, int64_t bits, int64_t level, const uint8_t *data, int64_t length, int64_t limit, int64_t *result) {
+// 47 either zlib or gzip when inflating, as unzip does, each with a smaller window as asked.
+// result is [failed, errno, length]. limit, unless it is -1, is the most output a run may give:
+// past it the run stops with result[0] 2. A dictionary of length 0 is none.
+fsh_zlib_run *fsh_rt_zlib_run(int64_t inflating, int64_t bits, int64_t level, int64_t memory, int64_t strategy, const uint8_t *dictionary, int64_t words, const uint8_t *data, int64_t length, int64_t limit, int64_t *result) {
   fsh_zlib_run *r = fsh_zlib_grow(NULL, sizeof *r);
   r->data = NULL;
   r->length = 0;
   z_stream s;
   memset(&s, 0, sizeof s);
-  int err = inflating ? inflateInit2(&s, (int)bits) : deflateInit2(&s, (int)level, Z_DEFLATED, (int)bits, 8, Z_DEFAULT_STRATEGY);
+  int err = inflating ? inflateInit2(&s, (int)bits) : deflateInit2(&s, (int)level, Z_DEFLATED, (int)bits, (int)memory, (int)strategy);
   if (err != Z_OK) return fsh_zlib_fail(&s, r, err, "Init error", result);
+  // As node does: deflate and raw inflate take the dictionary up front, a zlib stream asks for it
+  // with Z_NEED_DICT, and gzip has no place for one.
+  if (words > 0 && bits < 16 && (!inflating || bits < 0)) {
+    err = inflating ? inflateSetDictionary(&s, dictionary, (uInt)words) : deflateSetDictionary(&s, dictionary, (uInt)words);
+    if (err != Z_OK) {
+      fsh_zlib_fail(&s, r, err, "Failed to set dictionary", result);
+      if (inflating) inflateEnd(&s); else deflateEnd(&s);
+      return r;
+    }
+  }
   // Concatenated gzip members are read as one; unzip does so once
   // its input starts as gzip.
   int members = bits == 31 || (bits == 47 && length >= 2 && data[0] == 0x1f && data[1] == 0x8b);
@@ -14541,6 +15071,14 @@ fsh_zlib_run *fsh_rt_zlib_run(int64_t inflating, int64_t bits, int64_t level, co
       if (!inflating || !members || (s.avail_in == 0 && left == 0) || (s.avail_in > 0 ? *s.next_in : *next) == 0) break;
       inflateReset(&s);
       continue;
+    }
+    // inflateSetDictionary fails with Z_DATA_ERROR, as bad input does; node reports it as
+    // Z_NEED_DICT to tell the two apart.
+    if (err == Z_NEED_DICT && words > 0) {
+      if (inflateSetDictionary(&s, dictionary, (uInt)words) == Z_OK) continue;
+      fsh_zlib_fail(&s, r, Z_NEED_DICT, "Bad dictionary", result);
+      inflateEnd(&s);
+      return r;
     }
     if (err == Z_OK || err == Z_BUF_ERROR) {
       if (s.avail_out == 0 || (s.avail_in == 0 && left > 0)) continue;
@@ -14618,10 +15156,26 @@ void fsh_rt_zlib_close(z_stream *s) {
 }
 `;
 
+// The brotli half where libbrotli wasn't found: std:zlib's brotli functions are compiled into every
+// program importing it, so only a call of one says how to install it.
+export function brotliStub(why: string): string {
+  const said = JSON.stringify(why + "\n");
+  return String.raw`
+#include <stdint.h>
+void fsh_rt_panic(const char *message);
+void *fsh_rt_brotli_open(int64_t quality) { fsh_rt_panic(${said}); return 0; }
+void *fsh_rt_brotli_push(void *s, const uint8_t *data, int64_t length, int64_t finish, int64_t *result) { fsh_rt_panic(${said}); return 0; }
+void fsh_rt_brotli_take(void *r, uint8_t *out) { fsh_rt_panic(${said}); }
+void fsh_rt_brotli_close(void *s) {}
+void *fsh_rt_brotli_run(int64_t decoding, const int64_t *params, int64_t count, const uint8_t *data, int64_t length, int64_t limit, int64_t *result) { fsh_rt_panic(${said}); return 0; }
+`;
+}
+
 // The brotli half of the runtime, a unit of its own compiled into a program, with libbrotlienc
-// linked, only when its IR calls it. An encoder is kept open across a body's chunks, as the
+// and libbrotlidec linked, only when its IR calls it. An encoder is kept open across a body's chunks, as the
 // zlib half's deflate streams are, and each chunk's output is copied out as a zlib run's is.
 export const BROTLI_NATIVE = String.raw`
+#include <brotli/decode.h>
 #include <brotli/encode.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -14687,6 +15241,89 @@ void fsh_rt_brotli_take(fsh_brotli_run *r, uint8_t *out) {
 
 void fsh_rt_brotli_close(BrotliEncoderState *s) {
   BrotliEncoderDestroyInstance(s);
+}
+
+// Compresses, or with decoding decompresses, data whole. params holds a value for each parameter
+// id, -1 for one not given. result is [failed, errno, length]: failed is 1 for a decoder error,
+// whose name the run holds, 2 for output past limit, 3 for input that ends early, and 4 for a
+// parameter the coder refused.
+fsh_brotli_run *fsh_rt_brotli_run(int64_t decoding, const int64_t *params, int64_t count, const uint8_t *data, int64_t length, int64_t limit, int64_t *result) {
+  fsh_brotli_run *r = fsh_brotli_grow(NULL, sizeof *r);
+  r->data = NULL;
+  r->length = 0;
+  result[0] = 0;
+  result[1] = 0;
+  result[2] = 0;
+  BrotliEncoderState *enc = decoding ? NULL : BrotliEncoderCreateInstance(NULL, NULL, NULL);
+  BrotliDecoderState *dec = decoding ? BrotliDecoderCreateInstance(NULL, NULL, NULL) : NULL;
+  if (!enc && !dec) {
+    fputs("out of memory\n", stderr);
+    exit(101);
+  }
+  for (int64_t i = 0; i < count; i++) {
+    if (params[i] < 0) continue;
+    int set = decoding ? BrotliDecoderSetParameter(dec, (BrotliDecoderParameter)i, (uint32_t)params[i]) : BrotliEncoderSetParameter(enc, (BrotliEncoderParameter)i, (uint32_t)params[i]);
+    if (!set) {
+      result[0] = 4;
+      goto done;
+    }
+  }
+  // The buffer never grows past one byte more than the limit, the byte that shows it was passed.
+  size_t most = limit >= 0 && (uint64_t)limit < SIZE_MAX ? (size_t)limit + 1 : SIZE_MAX;
+  size_t cap = decoding ? (size_t)length * 4 + 64 : BrotliEncoderMaxCompressedSize((size_t)length) + 64;
+  if (cap > most) cap = most;
+  r->data = fsh_brotli_grow(NULL, cap);
+  size_t in = (size_t)length;
+  const uint8_t *next = data;
+  for (;;) {
+    if ((size_t)r->length == cap) {
+      cap = cap > most / 2 ? most : cap * 2;
+      r->data = fsh_brotli_grow(r->data, cap);
+    }
+    size_t room = cap - (size_t)r->length;
+    uint8_t *at = r->data + r->length;
+    int finished;
+    if (decoding) {
+      BrotliDecoderResult got = BrotliDecoderDecompressStream(dec, &in, &next, &room, &at, NULL);
+      r->length = at - r->data;
+      if (got == BROTLI_DECODER_RESULT_ERROR) {
+        BrotliDecoderErrorCode code = BrotliDecoderGetErrorCode(dec);
+        const char *name = BrotliDecoderErrorString(code);
+        size_t n = strlen(name);
+        r->data = fsh_brotli_grow(r->data, n);
+        memcpy(r->data, name, n);
+        r->length = (int64_t)n;
+        result[0] = 1;
+        result[1] = (int64_t)code;
+        goto done;
+      }
+      if (got == BROTLI_DECODER_RESULT_NEEDS_MORE_INPUT) {
+        r->length = 0;
+        result[0] = 3;
+        goto done;
+      }
+      finished = got == BROTLI_DECODER_RESULT_SUCCESS;
+    } else {
+      if (!BrotliEncoderCompressStream(enc, BROTLI_OPERATION_FINISH, &in, &next, &room, &at, NULL)) {
+        r->length = 0;
+        result[0] = 4;
+        goto done;
+      }
+      r->length = at - r->data;
+      finished = BrotliEncoderIsFinished(enc);
+    }
+    if (limit >= 0 && r->length > limit) {
+      r->length = 0;
+      result[0] = 2;
+      goto done;
+    }
+    if (finished) break;
+  }
+done:
+  if (enc) BrotliEncoderDestroyInstance(enc);
+  if (dec) BrotliDecoderDestroyInstance(dec);
+  result[2] = r->length;
+  return r;
 }
 `;
 

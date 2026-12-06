@@ -276,8 +276,9 @@ export type Tables = {
   awaitedNow: NodeSet<Expr>;
   // std:util's `inspect` calls.
   inspectCalls: NodeSet<Expr>;
-  // The `isDeepStrictEqual` calls checked as the `===` they were turned into.
-  deepEqualities: NodeSet<Expr>;
+  // The `isDeepStrictEqual` and `Object.is` calls checked as the `===` they were turned into,
+  // which compares floats as SameValue does.
+  sameValues: NodeSet<Expr>;
   // The calls `spawnBlocking` makes of a function it was given other than as an arrow.
   blockingRuns: NodeSet<Expr>;
   // Where each function `spawnBlocking` runs starts, which the closures made of it share: they
@@ -302,7 +303,7 @@ export type Tables = {
   asserts: NodeMap<Expr, string>;
   regexStringCalls: NodeMap<Expr, string>;
   // The regex method calls, by method.
-  regexCalls: NodeMap<Expr, "test" | "exec">;
+  regexCalls: NodeMap<Expr, "test" | "exec" | "testAt" | "execAt">;
   // The `new RegExp(...)` expressions, which are regexes known while compiling.
   regexNews: NodeSet<Expr>;
   // The `toFixed` calls.
@@ -393,6 +394,11 @@ export type Tables = {
   kindTests: NodeMap<Expr, Kind>;
   // Each `"x" in v` test, with whether each member type `v` was seen holding has key `x`.
   keyTests: NodeMap<Expr, TypeMap<Type, Verdict>>;
+  // The key tests made of `Object.hasOwn` calls, which a class's methods and accessors fail, as
+  // they live on its prototype.
+  ownKeyTests: NodeSet<Expr>;
+  // `BigInt.asIntN` and `BigInt.asUintN` calls.
+  bigWraps: NodeSet<Expr>;
 
   // Each lowered parameter: its name as written, and whether its default is `null`.
   defaulted: NodeMap<Param, { name: string; empty: boolean }>;
@@ -502,7 +508,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     groupCalls: new NodeSet<Expr>(),
     awaitedNow: new NodeSet<Expr>(),
     inspectCalls: new NodeSet<Expr>(),
-    deepEqualities: new NodeSet<Expr>(),
+    sameValues: new NodeSet<Expr>(),
     blockingRuns: new NodeSet<Expr>(),
     blockingTasks: new Set<usize>(),
     parsedArgs: new NodeSet<Expr>(),
@@ -513,7 +519,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     parses: new NodeMap<Expr, "parseInt" | "parseFloat" | "Number">(),
     asserts: new NodeMap<Expr, string>(),
     regexStringCalls: new NodeMap<Expr, string>(),
-    regexCalls: new NodeMap<Expr, "test" | "exec">(),
+    regexCalls: new NodeMap<Expr, "test" | "exec" | "testAt" | "execAt">(),
     regexNews: new NodeSet<Expr>(),
     fixedPrints: new NodeSet<Expr>(),
     maths: new NodeSet<Expr>(),
@@ -555,6 +561,8 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     expanding: new Set<string>(),
     kindTests: new NodeMap<Expr, Kind>(),
     keyTests: new NodeMap<Expr, TypeMap<Type, Verdict>>(),
+    ownKeyTests: new NodeSet<Expr>(),
+    bigWraps: new NodeSet<Expr>(),
     defaulted: new NodeMap<Param, { name: string; empty: boolean }>(),
     fallbacks: new NodeMap<Expr, TypeNode>(),
     declaredTypes: new NodeMap<Param, Type>(),

@@ -148,8 +148,27 @@ function main() {
   console.log(px, py, ps.length);
 }
 // case: destructure_tuple_rest
-// error: rest elements in tuple patterns are not supported yet
-function main() { const t: [i64, i64, i64] = [1, 2, 3]; const [a, ...r] = t; }
+// expect: 1 [ 'b', true ] 2
+// expect: a 2 []
+// expect: x 7
+// expect: [ 'b', true ]
+// A fixed-length tuple's rest is a tuple of the elements after the names, typed as one.
+function tail(t: [i64, string, boolean]): [string, boolean] {
+  const [first, ...rest] = t;
+  return rest;
+}
+function main() {
+  const triple: [i64, string, boolean] = [1, "b", true];
+  const [first, ...rest] = triple;
+  console.log(first, rest, rest.length);
+  const pair: [string, i64] = ["a", 2];
+  const [s, n, ...none] = pair;
+  console.log(s, n, none);
+  const nested: [string, i64, i64] = ["x", 3, 4];
+  const [label, ...[count, more]] = nested;
+  console.log(label, count + more);
+  console.log(tail(triple));
+}
 // case: destructuring_assignment
 // expect: b2 a1
 // expect: p1 2

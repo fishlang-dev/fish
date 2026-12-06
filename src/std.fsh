@@ -11,6 +11,10 @@ import { SIMD_MASKS, SIMD_TYPES, TYPED_ARRAY_NAMES } from "./typing.fsh";
 
 const PRELUDE = `
 type TemplateStringsArray = string[];
+// The checker writes a Cell's 'cell.update(f)' as 'cell.set(__cellUpdate(cell.get(), f))'.
+function __cellUpdate<T>(value: T, update: (value: T) => T): T {
+  return update(value);
+}
 function* __arrayEntries<T>(xs: Ref<T[]>): Generator<[i64, T]> {
   let i = 0;
   for (const x of xs) {
@@ -50,6 +54,18 @@ function __arrayChars(s: string): string[] {
 function __arrayCollect<T>(g: Generator<T>): T[] {
   let out: T[] = [];
   for (const x of g) out.push(x);
+  return out;
+}
+// What 'Array.from' and a spread make of an 'Iterable' parameter, looped over as 'for...of' loops
+// over it: the parameter itself, or through a reference to it, each value cloned.
+function __arrayFromIterable<T>(xs: Iterable<T>): T[] {
+  let out: T[] = [];
+  for (const x of xs) out.push(x);
+  return out;
+}
+function __arrayFromIterableRef<T>(xs: Ref<Iterable<T>>): T[] {
+  let out: T[] = [];
+  for (const x of xs) out.push(x.clone());
   return out;
 }
 function* __iterMap<T, U>(g: Generator<T>, f: (value: T, index: i64) => U): Generator<U> {
@@ -471,21 +487,92 @@ class ParseArgsError {
   constructor(code: string, message: string) { this.code = code; this.message = message; }
 }
 class TextEncoder { encode(input: string): u8[] { return utf8Encode(input); } }
+// A streaming decode's state: the bytes of a character the last chunk stopped inside, whether the
+// last call streamed, and whether the stream has given a character yet, after which a BOM is text.
+type __DecodeState = { held: u8[]; streaming: boolean; started: boolean };
+// How many bytes at the end begin a character the input stops inside, as WHATWG's decoder waits
+// for: a lead byte and the continuations its range allows so far.
+function __utf8Held(bytes: Ref<u8[]>): usize {
+  const n = bytes.length;
+  for (let back: usize = 1; back <= 3 && back <= n; back++) {
+    const lead = bytes[n - back];
+    if ((lead & 0xC0) === 0x80) continue;
+    const need: usize = lead >= 0xC2 && lead <= 0xDF ? 2 : lead >= 0xE0 && lead <= 0xEF ? 3 : lead >= 0xF0 && lead <= 0xF4 ? 4 : 0;
+    if (need <= back) return 0;
+    if (back >= 2) {
+      const second = bytes[n - back + 1];
+      const low: u8 = lead === 0xE0 ? 0xA0 : lead === 0xF0 ? 0x90 : 0x80;
+      const high: u8 = lead === 0xED ? 0x9F : lead === 0xF4 ? 0x8F : 0xBF;
+      if (second < low || second > high) return 0;
+    }
+    return back;
+  }
+  return 0;
+}
 class TextDecoder {
-  constructor(_label?: "utf-8" | "utf8", _options?: { fatal?: false }) {}
-  decode(input: Ref<u8[]>): string { return utf8Decode(input); }
+  #ignoreBOM: boolean;
+  // A Lock, since decode changes it while the decoder is lent read-only, as a const one is.
+  #stream: Lock<__DecodeState>;
+  constructor(_label?: "utf-8" | "utf8", options?: { fatal?: false; ignoreBOM?: boolean }) {
+    this.#ignoreBOM = options === null ? false : options.ignoreBOM ?? false;
+    const start: __DecodeState = { held: [], streaming: false, started: false };
+    this.#stream = new Lock(start);
+  }
+  get encoding(): string { return "utf-8"; }
+  get fatal(): boolean { return false; }
+  get ignoreBOM(): boolean { return this.#ignoreBOM; }
+  decode(input: Ref<u8[]>, options?: { stream?: boolean }): string {
+    return this.__decodeIn(input, options === null ? false : options.stream ?? false, false) ?? "";
+  }
+  // The text of the held bytes and the input, or null when fatal and they aren't UTF-8.
+  __decodeIn(input: Ref<u8[]>, stream: boolean, fatal: boolean): string | null {
+    const prior = this.#stream.update((s): __DecodeState => {
+      const was: __DecodeState = s.streaming ? { held: s.held.clone(), streaming: true, started: s.started } : { held: [], streaming: false, started: false };
+      s.held = [];
+      s.streaming = stream;
+      return was;
+    });
+    if (!stream && prior.held.length === 0 && !prior.started && !this.#ignoreBOM && !fatal) return utf8Decode(input);
+    let bytes = prior.held.clone();
+    for (const b of input) bytes.push(b);
+    const held = stream ? __utf8Held(bytes) : 0;
+    let rest: u8[] = [];
+    for (let i = bytes.length - held; i < bytes.length; i++) rest.push(bytes[i]);
+    for (let i: usize = 0; i < held; i++) bytes.pop();
+    const started = prior.started || bytes.length > 0;
+    this.#stream.update((s) => {
+      for (const b of rest) s.held.push(b);
+      s.started = started;
+    });
+    const bom = bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF;
+    const text = this.__utf8(bytes);
+    // Only input that isn't UTF-8 changes on its way back to bytes.
+    if (fatal) {
+      const back = new TextEncoder().encode(text);
+      const skip: usize = bom ? 3 : 0;
+      let same = back.length + skip === bytes.length;
+      for (let i: usize = 0; same && i < back.length; i++) same = back[i] === bytes[i + skip];
+      if (!same) return null;
+    }
+    return bom && (this.#ignoreBOM || prior.started) ? "\\uFEFF" + text : text;
+  }
+
+  // The intrinsic reads its bytes through a reference, as decode's own input arrives.
+  __utf8(bytes: Ref<u8[]>): string { return utf8Decode(bytes); }
 }
 // What the loader makes 'new TextDecoder(label, { fatal: true })', whose decode throws rather than
-// give U+FFFD. Only input that isn't UTF-8 changes on its way back to bytes.
+// give U+FFFD.
 class __FatalTextDecoder {
-  constructor(_label?: "utf-8" | "utf8", _options?: { fatal: true }) {}
-  decode(input: Ref<u8[]>): string throws TypeError {
-    const text = new TextDecoder().decode(input);
-    const back = new TextEncoder().encode(text);
-    const bom: usize = input.length >= 3 && input[0] === 0xEF && input[1] === 0xBB && input[2] === 0xBF ? 3 : 0;
-    let same = back.length + bom === input.length;
-    for (let i: usize = 0; same && i < back.length; i++) same = back[i] === input[i + bom];
-    if (!same) throw new TypeError("The encoded data was not valid for encoding utf-8");
+  #inner: TextDecoder;
+  constructor(_label?: "utf-8" | "utf8", options?: { fatal: true; ignoreBOM?: boolean }) {
+    this.#inner = new TextDecoder("utf-8", { ignoreBOM: options === null ? false : options.ignoreBOM ?? false });
+  }
+  get encoding(): string { return "utf-8"; }
+  get fatal(): boolean { return true; }
+  get ignoreBOM(): boolean { return this.#inner.ignoreBOM; }
+  decode(input: Ref<u8[]>, options?: { stream?: boolean }): string throws TypeError {
+    const text = this.#inner.__decodeIn(input, options === null ? false : options.stream ?? false, true);
+    if (text === null) throw new TypeError("The encoded data was not valid for encoding utf-8");
     return text;
   }
 }
@@ -1570,6 +1657,23 @@ class CookieMap {
     for (const [name, value] of this.#cookies) callback(value, name);
   }
 
+  // Name and value pairs, names alone and values alone, in the order the cookies were read or set.
+  *entries(): Generator<[string, string]> {
+    for (const [name, value] of this.#cookies) yield [name, value];
+  }
+
+  *keys(): Generator<string> {
+    for (const name of this.#cookies.keys()) yield name;
+  }
+
+  *values(): Generator<string> {
+    for (const value of this.#cookies.values()) yield value;
+  }
+
+  *[Symbol.iterator](): Generator<[string, string]> {
+    yield* this.entries();
+  }
+
   // Sets a cookie, by default with path '/' and SameSite=Lax. A name must be an HTTP
   // token and a path or domain printable ASCII without ';'; the value is percent-encoded as
   // encodeURIComponent does, so nothing in it can end the cookie or the header.
@@ -1620,6 +1724,10 @@ class RequestCookies {
   has(name: string): boolean { return this.#cookies.has(name); }
   get size(): i64 { return this.#cookies.size; }
   forEach(callback: (value: string, name: string) => void) { this.#cookies.forEach(callback); }
+  *entries(): Generator<[string, string]> { yield* this.#cookies.entries(); }
+  *keys(): Generator<string> { yield* this.#cookies.keys(); }
+  *values(): Generator<string> { yield* this.#cookies.values(); }
+  *[Symbol.iterator](): Generator<[string, string]> { yield* this.#cookies.entries(); }
 }
 
 // A Set-Cookie header's value: the cookie, then its attributes in the order Bun writes them.
@@ -2113,11 +2221,13 @@ function __sseLine(value: string): string {
 type ServeInfo = { hostname: string; port: i64 };
 // Body sizes are in bytes and timeouts in milliseconds; a timeout of 0 is none.
 // unix is a socket path to serve on in place of a port, removed when serve stops. tls has the
-// server speak HTTPS with a PEM certificate chain and its private key. trace: false
+// server speak HTTPS with a PEM certificate chain and its private key; listener serves on a TLS
+// listener from tls.listen in place of all three, so a clone of it can reload the certificate
+// while it serves. trace: false
 // keeps the server's requests out of the program's traces, when tracing is on. restart: true has
 // SIGUSR2 start the program again, handing it the listener: once it listens, this one stops
 // accepting and drains, and if it fails to, this one keeps serving.
-type ServeOptions = { port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; headerTimeout?: i64; idleTimeout?: i64; trace?: boolean; restart?: boolean };
+type ServeOptions = { port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; headerTimeout?: i64; idleTimeout?: i64; trace?: boolean; restart?: boolean };
 type ServeHandler = (req: Request) => Promise<Response>;
 // What serve's options settle for each connection, under a name no program can write.
 type __serveLimits = { maxBodySize: i64; headerTimeout: i64; idleTimeout: i64; secure: boolean; trace: boolean };
@@ -2148,6 +2258,8 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
   }
   const unix = options.unix;
   if (unix !== null && (options.port !== null || options.hostname !== null)) throw new IoError("serve takes either a 'unix' socket path or a 'port' and 'hostname', not both");
+  const ready = options.listener;
+  if (ready !== null && (unix !== null || options.port !== null || options.hostname !== null || options.tls !== null)) throw new IoError("serve takes a 'listener' in place of 'port', 'hostname', 'unix' and 'tls', not beside them");
   let hostname = "0.0.0.0";
   const h = options.hostname;
   if (h !== null) hostname = h;
@@ -2159,7 +2271,7 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
     maxBodySize: Http1.option(options.maxBodySize, 134217728, "maxBodySize", "bytes"),
     headerTimeout: Http1.option(options.headerTimeout, 60000, "headerTimeout", "milliseconds, or 0 for no timeout"),
     idleTimeout: Http1.option(options.idleTimeout, 10000, "idleTimeout", "milliseconds, or 0 for no timeout"),
-    secure: options.tls !== null,
+    secure: options.tls !== null || ready !== null,
     trace: options.trace !== false,
   };
   const restart = options.restart === true;
@@ -2171,15 +2283,21 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
   const stop = AbortSignal.any([given ?? shutdownSignal(), restarted.signal]);
   const live = shared({ count: new Atomic(0) });
   {
-    // The listener closes as this block ends, so no one new waits while connections drain.
-    let listener: TcpListener;
-    if (unix !== null) listener = await TcpListener.unix(unix);
-    else listener = await TcpListener.bind(hostname, port);
+    // The listener closes as this block ends, so no one new waits while connections drain, unless
+    // the program holds a clone of the one it gave.
     // Each connection's handshake runs in its first read, in its own task and within the limits.
-    const tls = options.tls;
-    if (tls !== null) {
-      const why = listener.listenTls(tls.cert, tls.key);
-      if (why.length > 0) throw new IoError("serve can't use its tls option: " + why);
+    let listener: TlsListener;
+    if (ready !== null) listener = ready;
+    else {
+      let made: TcpListener;
+      if (unix !== null) made = await TcpListener.unix(unix);
+      else made = await TcpListener.bind(hostname, port);
+      const tls = options.tls;
+      if (tls !== null) {
+        const why = made.listenTls(tls.cert, tls.key);
+        if (why.length > 0) throw new IoError("serve can't use its tls option: " + why);
+      }
+      listener = new TlsListener(shared({ listener: made }));
     }
     const bound = listener.port;
     const listen = options.onListen;
@@ -2192,7 +2310,7 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
     const host = unix !== null ? "localhost" : (hostname.includes(":") ? "[" + hostname + "]" : hostname) + ":" + String(bound);
     while (true) {
       try {
-        const conn = await listener.accept(stop);
+        const conn = await listener.accept(stop.clone());
         live.count.add(1);
         spawn(Http1.tracked(conn, boxed.clone(), host, stop.clone(), live.clone(), limits.clone()));
       } catch (e) {
@@ -5567,6 +5685,160 @@ class URL {
     return "?" + q;
   }
   get hash(): string { return this.url.fragment.length > 0 ? "#" + this.url.fragment : ""; }
+
+  // The setters follow the URL Standard's: each parses its value as the basic parser does from
+  // that part's state with a state override, and a value it refuses leaves the URL as it was.
+  // The standard has href throw for one that isn't a URL, but an accessor can't throw.
+  set href(value: string) {
+    const parsed = __urlParse(value, null);
+    if (typeof parsed === "string") return;
+    this.searchParams.__urlReset(parsed.query.clone());
+    this.url = parsed;
+  }
+
+  set protocol(value: string) {
+    let points = __urlSetterPoints(value);
+    points.push(58);
+    if (!__urlAlpha(points[0])) return;
+    let scheme: i64[] = [];
+    for (const c of points) {
+      if (c === 58) break;
+      if (!__urlAlpha(c) && !__urlDigit(c) && c !== 43 && c !== 45 && c !== 46) return;
+      scheme.push(__urlAlpha(c) ? c | 32 : c);
+    }
+    const next = __urlString(scheme);
+    if (__urlSpecial(next) !== __urlSpecial(this.url.scheme)) return;
+    if (next === "file" && (this.url.username.length > 0 || this.url.password.length > 0 || this.url.port >= 0)) return;
+    if (this.url.scheme === "file" && this.url.host.length === 0) return;
+    if (this.url.port === __urlDefaultPort(next)) this.url.port = -1;
+    this.url.scheme = next;
+  }
+
+  set username(value: string) {
+    if (!this.holdsCredentials()) return;
+    this.url.username = __urlEncoded(value, "userinfo");
+  }
+
+  set password(value: string) {
+    if (!this.holdsCredentials()) return;
+    this.url.password = __urlEncoded(value, "userinfo");
+  }
+
+  set host(value: string) { this.setHost(value, true); }
+  set hostname(value: string) { this.setHost(value, false); }
+
+  set port(value: string) {
+    if (!this.holdsCredentials()) return;
+    if (value.length === 0) {
+      this.url.port = -1;
+      return;
+    }
+    this.setPort(__urlSetterPoints(value), 0);
+  }
+
+  set pathname(value: string) {
+    if (this.url.opaque) return;
+    const special = __urlSpecial(this.url.scheme);
+    // With a state override '?' and '#' don't end the path, so they are escaped as the path
+    // percent-encode set escapes them.
+    let input: i64[] = [];
+    for (const c of __urlSetterPoints(value)) {
+      if (c === 63 || c === 35) {
+        input.push(37);
+        input.push(c === 63 ? 51 : 50);
+        input.push(c === 63 ? 70 : 51);
+      } else input.push(c);
+    }
+    const path: string[] = [];
+    this.url.path = path;
+    if (input.length === 0 && !special) {
+      if (!this.url.hasHost) this.url.path.push("");
+      return;
+    }
+    const first = __urlAt(input, 0);
+    const begun: u8[] = [];
+    __urlReadPath(input, first === 47 || (special && first === 92) ? 1 : 0, this.url, begun, special);
+  }
+
+  set search(value: string) {
+    if (value.length === 0) {
+      this.url.query = "";
+      this.url.hasQuery = false;
+      this.searchParams.__urlReset("");
+      return;
+    }
+    const set = __urlSpecial(this.url.scheme) ? "specialQuery" : "query";
+    let out: u8[] = [];
+    for (const c of __urlSetterPoints(value.startsWith("?") ? value.slice(1) : value)) __urlPut(out, c, set);
+    this.url.query = __urlText(out);
+    this.url.hasQuery = true;
+    this.searchParams.__urlReset(this.url.query.clone());
+  }
+
+  set hash(value: string) {
+    if (value.length === 0) {
+      this.url.fragment = "";
+      this.url.hasFragment = false;
+      return;
+    }
+    let out: u8[] = [];
+    for (const c of __urlSetterPoints(value.startsWith("#") ? value.slice(1) : value)) __urlPut(out, c, "fragment");
+    this.url.fragment = __urlText(out);
+    this.url.hasFragment = true;
+  }
+
+  // Whether the URL can have a user name, password and port: a host that isn't empty, outside file.
+  private holdsCredentials(): boolean {
+    return this.url.hasHost && this.url.host.length > 0 && this.url.scheme !== "file";
+  }
+
+  // The host state with a state override, then for host the port state: a host and port set,
+  // unless the value is refused before them.
+  private setHost(this: Mut<this>, value: string, withPort: boolean) {
+    if (this.url.opaque) return;
+    const points = __urlSetterPoints(value);
+    const special = __urlSpecial(this.url.scheme);
+    const file = this.url.scheme === "file";
+    const n = points.length as i64;
+    let end: i64 = 0;
+    let colon = false;
+    let brackets = false;
+    while (end < n) {
+      const c = points[end as usize];
+      if (c === 47 || c === 63 || c === 35 || (special && c === 92)) break;
+      if (c === 58 && !brackets && !file) {
+        colon = true;
+        break;
+      }
+      if (c === 91) brackets = true;
+      else if (c === 93) brackets = false;
+      end++;
+    }
+    if (colon && !withPort) return;
+    if (end === 0 && !file) {
+      if (special || colon) return;
+      if (this.url.username.length > 0 || this.url.password.length > 0 || this.url.port >= 0) return;
+    }
+    const host = __urlHostOf(points.slice(0, end), special);
+    if (host.error.length > 0) return;
+    this.url.host = file && host.host === "localhost" ? "" : host.host;
+    this.url.hasHost = true;
+    if (colon) this.setPort(points, end + 1);
+  }
+
+  // The port state with a state override over points from start: the digits there, up to the
+  // first that isn't one, unless there are none or they pass 65535.
+  private setPort(this: Mut<this>, points: Ref<i64[]>, start: i64) {
+    let port: i64 = -1;
+    for (let i = start; i < (points.length as i64); i++) {
+      const d = points[i as usize];
+      if (!__urlDigit(d)) break;
+      port = (port < 0 ? 0 : port) * 10 + (d - 48);
+      if (port > 65535) return;
+    }
+    if (port >= 0) this.url.port = port === __urlDefaultPort(this.url.scheme) ? -1 : port;
+  }
+
   toString(): string { return this.href; }
   toJSON(): string { return this.href; }
 
@@ -5590,6 +5862,34 @@ function __urlFormDecode(text: string): string {
   return __urlText(__urlPercentDecode(bytes));
 }
 
+// A setter's value as the parser reads it: its tabs and newlines dropped.
+function __urlSetterPoints(value: string): i64[] {
+  let out: i64[] = [];
+  for (const c of __urlPoints(value)) {
+    if (c !== 9 && c !== 10 && c !== 13) out.push(c);
+  }
+  return out;
+}
+
+// A string with each code point in a percent-encode set escaped.
+function __urlEncoded(value: string, set: string): string {
+  let out: u8[] = [];
+  for (const c of __urlPoints(value)) __urlPut(out, c, set);
+  return __urlText(out);
+}
+
+// An application/x-www-form-urlencoded string's names and values, each name then its value.
+function __urlFormPairs(text: string): string[] {
+  let pairs: string[] = [];
+  for (const pair of text.split("&")) {
+    if (pair.length === 0) continue;
+    const eq = pair.indexOf("=");
+    pairs.push(__urlFormDecode(eq >= 0 ? pair.slice(0, eq) : pair));
+    pairs.push(eq >= 0 ? __urlFormDecode(pair.slice(eq + 1)) : "");
+  }
+  return pairs;
+}
+
 // Whether a sorts before b by UTF-16 code units, as JavaScript compares strings.
 function __urlBefore(a: string, b: string): boolean {
   const n = a.length < b.length ? a.length : b.length;
@@ -5609,25 +5909,38 @@ class URLSearchParams {
   // Whether the pairs have changed, which makes them the query of the URL they belong to.
   __urlChanged: Cell<boolean> = new Cell<boolean>(false);
 
-  constructor(init?: string | [string, string][]) {
+  constructor(init?: string | [string, string][] | URLSearchParams | Record<string, string>) {
     let pairs: string[] = [];
     if (init !== null) {
-      if (typeof init === "string") {
-        const text = init.startsWith("?") ? init.slice(1) : init;
-        for (const pair of text.split("&")) {
-          if (pair.length === 0) continue;
-          const eq = pair.indexOf("=");
-          pairs.push(__urlFormDecode(eq >= 0 ? pair.slice(0, eq) : pair));
-          pairs.push(eq >= 0 ? __urlFormDecode(pair.slice(eq + 1)) : "");
+      if (typeof init === "string") pairs = __urlFormPairs(init.startsWith("?") ? init.slice(1) : init);
+      else if (init instanceof URLSearchParams) {
+        for (const [name, value] of init.entries()) {
+          pairs.push(name);
+          pairs.push(value);
+        }
+      } else if (Array.isArray(init)) {
+        for (const [name, value] of init) {
+          pairs.push(name);
+          pairs.push(value);
         }
       } else {
-        for (const [name, value] of init) {
+        for (const [name, value] of Object.entries(init)) {
           pairs.push(name);
           pairs.push(value);
         }
       }
     }
     this.pairs.set(pairs);
+  }
+
+  *[Symbol.iterator](): Generator<[string, string]> {
+    for (const [name, value] of this.entries()) yield [name, value];
+  }
+
+  // Takes the pairs of a query set on the URL these belong to, which stand until they change.
+  __urlReset(query: string) {
+    this.pairs.set(__urlFormPairs(query));
+    this.__urlChanged.set(false);
   }
 
   get size(): i64 {
@@ -5795,7 +6108,7 @@ class URLSearchParams {
 }
 `;
 
-const BYTE_METHODS = ["toBase64", "toHex"];
+const BYTE_METHODS = ["toBase64", "toHex", "setFromBase64", "setFromHex"];
 const BYTE_STATICS = ["fromBase64", "fromHex"];
 const URL_NAMES = ["URL", "URLSearchParams"];
 const STREAM_NAMES = ["ReadableStream", "WritableStream", "ReadableStreamDefaultReader", "WritableStreamDefaultWriter", "ReadableStreamDefaultController", "ReadableStreamReadResult", "UnderlyingSource", "UnderlyingSink"];
@@ -5900,23 +6213,32 @@ function __arrayBase64Chunk(out: Mut<u8[]>, v: i64, count: i64, strict: boolean)
 }
 // u8.fromBase64(s, options), TC39's FromBase64 with no length limit.
 function __arrayFromBase64(s: string, options?: { alphabet?: "base64" | "base64url"; lastChunkHandling?: "loose" | "strict" | "stop-before-partial" }): u8[] throws TypeError {
+  let out: u8[] = [];
+  out.reserve((s.length as i64) / 4 * 3);
+  __arrayBase64Into(out, s, options, -1);
+  return out;
+}
+// TC39's FromBase64 into out, at most max bytes when max isn't -1: whole chunks only, stopping
+// before one that wouldn't fit. Gives how much of s it read.
+function __arrayBase64Into(out: Mut<u8[]>, s: string, options: { alphabet?: "base64" | "base64url"; lastChunkHandling?: "loose" | "strict" | "stop-before-partial" } | null, max: i64): i64 throws TypeError {
   const url = options?.alphabet === "base64url";
   const handling = options?.lastChunkHandling ?? "loose";
+  if (max === 0) return 0;
   const text = new TextEncoder().encode(s);
   const n = text.length as i64;
-  let out: u8[] = [];
-  out.reserve(n / 4 * 3);
   let v: i64 = 0;
   let count: i64 = 0;
   let i: i64 = 0;
+  let read: i64 = 0;
   while (true) {
     while (i < n && __arrayBase64Space(text[i as usize] as i64)) i++;
     if (i === n) {
-      if (count === 0 || handling === "stop-before-partial") return out;
+      if (count === 0) return n;
+      if (handling === "stop-before-partial") return read;
       if (handling === "strict") throw new TypeError("base64 input ends in a chunk without its padding; pad it with '=', or decode with lastChunkHandling: \\"loose\\"");
       if (count === 1) throw new TypeError("base64 input ends in a lone character, which holds no whole byte; check it isn't cut short");
       __arrayBase64Chunk(out, v, count, false);
-      return out;
+      return n;
     }
     const c = text[i as usize] as i64;
     i++;
@@ -5925,7 +6247,7 @@ function __arrayFromBase64(s: string, options?: { alphabet?: "base64" | "base64u
       while (i < n && __arrayBase64Space(text[i as usize] as i64)) i++;
       if (count === 2) {
         if (i === n) {
-          if (handling === "stop-before-partial") return out;
+          if (handling === "stop-before-partial") return read;
           throw new TypeError("base64 padding after two characters is '=='; add the second '='");
         }
         if (text[i as usize] === 61) {
@@ -5935,24 +6257,59 @@ function __arrayFromBase64(s: string, options?: { alphabet?: "base64" | "base64u
       }
       if (i < n) throw new TypeError("base64 input goes on after its padding; '=' only ends it");
       __arrayBase64Chunk(out, v, count, handling === "strict");
-      return out;
+      return n;
     }
     const d = __arrayBase64Value(c, url);
     if (d < 0) throw new TypeError(url ? "base64url input holds a character outside A-Z, a-z, 0-9, '-' and '_'; decode standard base64 without alphabet: \\"base64url\\"" : "base64 input holds a character outside A-Z, a-z, 0-9, '+' and '/'; decode base64url with alphabet: \\"base64url\\"");
+    // A chunk that would end past max isn't started: its bytes couldn't all be written.
+    const room = max - (out.length as i64);
+    if (max >= 0 && ((room === 1 && count === 2) || (room === 2 && count === 3))) return read;
     v = (v << 6) | d;
     count++;
     if (count === 4) {
       __arrayBase64Chunk(out, v, 4, false);
       v = 0;
       count = 0;
+      read = i;
+      if (max >= 0 && (out.length as i64) === max) return read;
     }
   }
+}
+// bytes.setFromBase64(s, options): TC39's SetFromBase64, the bytes decoded before an error kept.
+function __arraySetFromBase64(target: Mut<u8[]>, s: string, options?: { alphabet?: "base64" | "base64url"; lastChunkHandling?: "loose" | "strict" | "stop-before-partial" }): { read: i64; written: i64 } throws TypeError {
+  let out: u8[] = [];
+  let read: i64 = 0;
+  try {
+    read = __arrayBase64Into(out, s, options, target.length as i64);
+  } catch (e) {
+    for (let i: usize = 0; i < out.length; i++) target[i] = out[i];
+    throw e;
+  }
+  for (let i: usize = 0; i < out.length; i++) target[i] = out[i];
+  return { read, written: out.length as i64 };
 }
 function __arrayHexValue(c: i64): i64 {
   if (c >= 48 && c <= 57) return c - 48;
   if (c >= 97 && c <= 102) return c - 87;
   if (c >= 65 && c <= 70) return c - 55;
   return -1;
+}
+// bytes.setFromHex(s): TC39's SetFromHex, as many whole bytes as fit, those before an error kept.
+function __arraySetFromHex(target: Mut<u8[]>, s: string): { read: i64; written: i64 } throws TypeError {
+  if (s.length % 2 !== 0) throw new TypeError("hex input has an odd number of digits; each byte is two");
+  const text = new TextEncoder().encode(s);
+  let read: usize = 0;
+  let written: usize = 0;
+  // A character past ASCII is never a digit, so the error comes before a pair runs off the end.
+  while (read < text.length && written < target.length) {
+    const high = __arrayHexValue(text[read] as i64);
+    const low = __arrayHexValue(text[read + 1] as i64);
+    if (high < 0 || low < 0) throw new TypeError("hex input holds a character outside 0-9, a-f and A-F");
+    target[written] = (high * 16 + low) as u8;
+    written += 1;
+    read += 2;
+  }
+  return { read: read as i64, written: written as i64 };
 }
 // u8.fromHex(s): two digits a byte, in either case.
 function __arrayFromHex(s: string): u8[] throws TypeError {
@@ -6103,12 +6460,18 @@ export const BUFFER_READS: Record<string, string> = {
   readBigUInt64LE: "u64", readBigUInt64BE: "u64", readBigUint64LE: "u64", readBigUint64BE: "u64", readBigInt64LE: "i64", readBigInt64BE: "i64",
   readFloatLE: "f32", readFloatBE: "f32", readDoubleLE: "f64", readDoubleBE: "f64",
 };
+export const BUFFER_WRITES: Record<string, string> = {
+  writeUInt8: "u8", writeUint8: "u8", writeInt8: "i8",
+  writeUInt16LE: "u16", writeUInt16BE: "u16", writeUint16LE: "u16", writeUint16BE: "u16", writeInt16LE: "i16", writeInt16BE: "i16",
+  writeUInt32LE: "u32", writeUInt32BE: "u32", writeUint32LE: "u32", writeUint32BE: "u32", writeInt32LE: "i32", writeInt32BE: "i32",
+  writeBigUInt64LE: "u64", writeBigUInt64BE: "u64", writeBigUint64LE: "u64", writeBigUint64BE: "u64", writeBigInt64LE: "i64", writeBigInt64BE: "i64",
+  writeFloatLE: "f32", writeFloatBE: "f32", writeDoubleLE: "f64", writeDoubleBE: "f64",
+};
 export const BUFFER_ENCODINGS = ["utf8", "utf-8", "hex", "base64", "base64url", "latin1", "binary", "ascii"];
 // Node's Buffer methods a Uint8Array lacks and std doesn't have yet, refused by name.
 export const BUFFER_REFUSED = new Set([
-  "writeUInt8", "writeUint8", "writeInt8", "writeUInt16LE", "writeUInt16BE", "writeUint16LE", "writeUint16BE", "writeInt16LE", "writeInt16BE", "writeUInt32LE", "writeUInt32BE", "writeUint32LE", "writeUint32BE", "writeInt32LE", "writeInt32BE", "writeBigUInt64LE", "writeBigUInt64BE", "writeBigUint64LE", "writeBigUint64BE", "writeBigInt64LE", "writeBigInt64BE", "writeFloatLE", "writeFloatBE", "writeDoubleLE", "writeDoubleBE",
   "readUIntLE", "readUIntBE", "readIntLE", "readIntBE", "writeUIntLE", "writeUIntBE", "writeIntLE", "writeIntBE",
-  "write", "copy", "toJSON", "swap16", "swap32", "swap64", "toLocaleString", "inspect",
+  "toJSON", "toLocaleString", "inspect",
 ]);
 // Node's Buffer, a Uint8Array whose methods the checker turns into calls of these, in a program
 // that names it. Text is built as bytes and decoded once, since appending to a string copies it.
@@ -6233,7 +6596,8 @@ function __arrayBufferIndexOf(bytes: Ref<u8[]>, s: string, from: i64): i64 {
 function __arrayBufferIncludes(bytes: Ref<u8[]>, s: string, from: i64): boolean {
   return __arrayBufferIndexOf(bytes, s, from) >= 0;
 }
-function __arrayBufferRead(bytes: Ref<u8[]>, offset: i64, size: i64, little: boolean): u64 throws RangeError {
+// Where size bytes from offset fall in bytes, or the RangeError Node throws.
+function __arrayBufferAt(bytes: Ref<u8[]>, offset: i64, size: i64): void throws RangeError {
   const last = (bytes.length as i64) - size;
   if (last < 0) {
     let e = new RangeError("Attempt to access memory outside buffer bounds");
@@ -6245,6 +6609,9 @@ function __arrayBufferRead(bytes: Ref<u8[]>, offset: i64, size: i64, little: boo
     e.code = "ERR_OUT_OF_RANGE";
     throw e;
   }
+}
+function __arrayBufferRead(bytes: Ref<u8[]>, offset: i64, size: i64, little: boolean): u64 throws RangeError {
+  __arrayBufferAt(bytes, offset, size);
   let v: u64 = 0;
   for (let i = 0; i < size; i++) v = (v << 8) | (bytes[(offset + (little ? size - 1 - i : i)) as usize] as u64);
   return v;
@@ -6268,7 +6635,110 @@ function __arrayBufferReadF64(b: Ref<u8[]>, o: i64, little: boolean): f64 throws
   let x: f64 = 0;
   unsafe { fsh_rt_bytes_copy(mutPtrOf(x) as MutPtr<u8>, ptrOf(bits) as Ptr<u8>, 8) };
   return x;
+}function __arrayBufferValueRange(value: string, min: string, max: string): RangeError {
+  let e = new RangeError("The value of \"value\" is out of range. It must be >= " + min + " and <= " + max + ". Received " + value);
+  e.code = "ERR_OUT_OF_RANGE";
+  return e;
 }
+// Writes v's low size bytes at offset, in the order asked, and gives the offset past them.
+function __arrayBufferWrite(bytes: Mut<u8[]>, v: u64, offset: i64, size: i64, little: boolean): i64 throws RangeError {
+  __arrayBufferAt(bytes, offset, size);
+  let rest = v;
+  for (let i = 0; i < size; i++) {
+    bytes[(offset + (little ? i : size - 1 - i)) as usize] = (rest & 255) as u8;
+    rest = rest >> 8;
+  }
+  return offset + size;
+}
+// An integer of size bytes, checked against the range Node checks it against.
+function __arrayBufferWriteInt(bytes: Mut<u8[]>, value: i64, offset: i64, size: i64, little: boolean, signed: boolean): i64 throws RangeError {
+  const bits = size * 8;
+  const min: i64 = signed ? -(1 << (bits - 1)) : 0;
+  const max: i64 = signed ? (1 << (bits - 1)) - 1 : (1 << bits) - 1;
+  if (value < min || value > max) throw __arrayBufferValueRange(String(value), String(min), String(max));
+  return __arrayBufferWrite(bytes, (value & ((1 << bits) - 1)) as u64, offset, size, little);
+}
+function __arrayBufferWriteU8(b: Mut<u8[]>, v: i64, o: i64, little: boolean): i64 throws RangeError { return __arrayBufferWriteInt(b, v, o, 1, little, false); }
+function __arrayBufferWriteI8(b: Mut<u8[]>, v: i64, o: i64, little: boolean): i64 throws RangeError { return __arrayBufferWriteInt(b, v, o, 1, little, true); }
+function __arrayBufferWriteU16(b: Mut<u8[]>, v: i64, o: i64, little: boolean): i64 throws RangeError { return __arrayBufferWriteInt(b, v, o, 2, little, false); }
+function __arrayBufferWriteI16(b: Mut<u8[]>, v: i64, o: i64, little: boolean): i64 throws RangeError { return __arrayBufferWriteInt(b, v, o, 2, little, true); }
+function __arrayBufferWriteU32(b: Mut<u8[]>, v: i64, o: i64, little: boolean): i64 throws RangeError { return __arrayBufferWriteInt(b, v, o, 4, little, false); }
+function __arrayBufferWriteI32(b: Mut<u8[]>, v: i64, o: i64, little: boolean): i64 throws RangeError { return __arrayBufferWriteInt(b, v, o, 4, little, true); }
+function __arrayBufferWriteU64(b: Mut<u8[]>, v: bigint, o: i64, little: boolean): i64 throws RangeError {
+  if (v < 0n || v > 18446744073709551615n) throw __arrayBufferValueRange(String(v) + "n", "0n", "2n ** 64n - 1n");
+  return __arrayBufferWrite(b, v as u64, o, 8, little);
+}
+function __arrayBufferWriteI64(b: Mut<u8[]>, v: bigint, o: i64, little: boolean): i64 throws RangeError {
+  if (v < -9223372036854775808n || v > 9223372036854775807n) throw __arrayBufferValueRange(String(v) + "n", "-(2n ** 63n)", "2n ** 63n - 1n");
+  return __arrayBufferWrite(b, (v + 18446744073709551616n) % 18446744073709551616n as u64, o, 8, little);
+}
+function __arrayBufferWriteF32(b: Mut<u8[]>, v: f64, o: i64, little: boolean): i64 throws RangeError {
+  const x = v as f32;
+  let bits: u32 = 0;
+  unsafe { fsh_rt_bytes_copy(mutPtrOf(bits) as MutPtr<u8>, ptrOf(x) as Ptr<u8>, 4) };
+  return __arrayBufferWrite(b, bits as u64, o, 4, little);
+}
+function __arrayBufferWriteF64(b: Mut<u8[]>, v: f64, o: i64, little: boolean): i64 throws RangeError {
+  let bits: u64 = 0;
+  unsafe { fsh_rt_bytes_copy(mutPtrOf(bits) as MutPtr<u8>, ptrOf(v) as Ptr<u8>, 8) };
+  return __arrayBufferWrite(b, bits, o, 8, little);
+}
+// buf.write(s, offset, length, encoding): as many of s's bytes as fit from offset, a UTF-8
+// character that doesn't fit whole left out, as Node leaves it; the count written.
+function __arrayBufferWriteText(b: Mut<u8[]>, s: string, offset: i64, length: i64, encoding: BufferEncoding): i64 throws RangeError {
+  const size = b.length as i64;
+  if (offset < 0 || offset > size) {
+    let e = new RangeError("The value of \"offset\" is out of range. It must be >= 0 && <= " + String(size) + ". Received " + String(offset));
+    e.code = "ERR_OUT_OF_RANGE";
+    throw e;
+  }
+  const bytes = __arrayBufferFrom(s, encoding);
+  let n = bytes.length as i64;
+  if (n > size - offset) n = size - offset;
+  if (length >= 0 && n > length) n = length;
+  if ((encoding === "utf8" || encoding === "utf-8") && n < (bytes.length as i64)) {
+    while (n > 0 && (bytes[n as usize] & 0xC0) === 0x80) n--;
+  }
+  for (let i: i64 = 0; i < n; i++) b[(offset + i) as usize] = bytes[i as usize];
+  return n;
+}
+// buf.copy(target, targetStart, sourceStart, sourceEnd): the bytes that fit copied into target,
+// and their count.
+function __arrayBufferCopy(source: Ref<u8[]>, target: Mut<u8[]>, targetStart: i64, sourceStart: i64, sourceEnd: i64): i64 throws RangeError {
+  const size = source.length as i64;
+  const name = targetStart < 0 ? "targetStart" : sourceStart < 0 || sourceStart > size ? "sourceStart" : sourceEnd < 0 ? "sourceEnd" : "";
+  if (name.length > 0) {
+    const bad = name === "targetStart" ? targetStart : name === "sourceStart" ? sourceStart : sourceEnd;
+    let e = new RangeError("The value of \"" + name + "\" is out of range. It must be >= 0" + (name === "sourceStart" ? " && <= " + String(size) : "") + ". Received " + String(bad));
+    e.code = "ERR_OUT_OF_RANGE";
+    throw e;
+  }
+  const end = sourceEnd > size ? size : sourceEnd;
+  const room = (target.length as i64) - targetStart;
+  if (room <= 0 || sourceStart >= end) return 0;
+  const n = end - sourceStart < room ? end - sourceStart : room;
+  for (let i: i64 = 0; i < n; i++) target[(targetStart + i) as usize] = source[(sourceStart + i) as usize];
+  return n;
+}
+// buf.swap16(), swap32() and swap64(): each group of size bytes reversed in place.
+function __arrayBufferSwap(b: Mut<u8[]>, size: i64): void throws RangeError {
+  const n = b.length as i64;
+  if (n % size !== 0) {
+    let e = new RangeError("Buffer size must be a multiple of " + String(size * 8) + "-bits");
+    e.code = "ERR_INVALID_BUFFER_SIZE";
+    throw e;
+  }
+  for (let at: i64 = 0; at < n; at += size) {
+    for (let i: i64 = 0; i < size / 2; i++) {
+      const x = b[(at + i) as usize];
+      b[(at + i) as usize] = b[(at + size - 1 - i) as usize];
+      b[(at + size - 1 - i) as usize] = x;
+    }
+  }
+}
+function __arrayBufferSwap16(b: Mut<u8[]>): void throws RangeError { __arrayBufferSwap(b, 2); }
+function __arrayBufferSwap32(b: Mut<u8[]>): void throws RangeError { __arrayBufferSwap(b, 4); }
+function __arrayBufferSwap64(b: Mut<u8[]>): void throws RangeError { __arrayBufferSwap(b, 8); }
 `;
 
 // btoa and atob, each in a program that names it and doesn't declare it, so a program's own
@@ -6304,9 +6774,7 @@ class Date {
   #time: i64;
 
   constructor(ms?: i64) {
-    const time = ms ?? Date.now();
-    assert(time >= -8640000000000000 && time <= 8640000000000000, "a Date holds a time within 8640000000000000 milliseconds of 1970-01-01, so " + String(time) + " can't be one");
-    this.#time = time;
+    this.#time = __dateClip(ms ?? Date.now());
   }
 
   getTime(): i64 { return this.#time; }
@@ -6321,6 +6789,58 @@ class Date {
   getUTCMinutes(): i64 { return __dateCivil(this.#time)[5]; }
   getUTCSeconds(): i64 { return __dateCivil(this.#time)[6]; }
   getUTCMilliseconds(): i64 { return __dateCivil(this.#time)[7]; }
+
+  // The time of a UTC date and time, a month past 11 or a day past the month's end carried into
+  // the next, as JavaScript's Date.UTC counts them; a year from 0 to 99 is one in the 1900s.
+  static UTC(year: i64, monthIndex: i64, day?: i64, hours?: i64, minutes?: i64, seconds?: i64, ms?: i64): i64 {
+    return __dateClip(__dateMake(year >= 0 && year <= 99 ? 1900 + year : year, monthIndex, day ?? 1, hours ?? 0, minutes ?? 0, seconds ?? 0, ms ?? 0));
+  }
+
+  // The setters change the date in place and give its new time, as JavaScript's do; a part not
+  // given keeps its value.
+  setTime(this: Mut<this>, ms: i64): i64 {
+    this.#time = __dateClip(ms);
+    return this.#time;
+  }
+
+  setUTCFullYear(this: Mut<this>, year: i64, month?: i64, day?: i64): i64 {
+    const c = __dateCivil(this.#time);
+    return this.setParts(year, month ?? c[1], day ?? c[2], c[4], c[5], c[6], c[7]);
+  }
+
+  setUTCMonth(this: Mut<this>, month: i64, day?: i64): i64 {
+    const c = __dateCivil(this.#time);
+    return this.setParts(c[0], month, day ?? c[2], c[4], c[5], c[6], c[7]);
+  }
+
+  setUTCDate(this: Mut<this>, day: i64): i64 {
+    const c = __dateCivil(this.#time);
+    return this.setParts(c[0], c[1], day, c[4], c[5], c[6], c[7]);
+  }
+
+  setUTCHours(this: Mut<this>, hours: i64, minutes?: i64, seconds?: i64, ms?: i64): i64 {
+    const c = __dateCivil(this.#time);
+    return this.setParts(c[0], c[1], c[2], hours, minutes ?? c[5], seconds ?? c[6], ms ?? c[7]);
+  }
+
+  setUTCMinutes(this: Mut<this>, minutes: i64, seconds?: i64, ms?: i64): i64 {
+    const c = __dateCivil(this.#time);
+    return this.setParts(c[0], c[1], c[2], c[4], minutes, seconds ?? c[6], ms ?? c[7]);
+  }
+
+  setUTCSeconds(this: Mut<this>, seconds: i64, ms?: i64): i64 {
+    const c = __dateCivil(this.#time);
+    return this.setParts(c[0], c[1], c[2], c[4], c[5], seconds, ms ?? c[7]);
+  }
+
+  setUTCMilliseconds(this: Mut<this>, ms: i64): i64 {
+    const c = __dateCivil(this.#time);
+    return this.setParts(c[0], c[1], c[2], c[4], c[5], c[6], ms);
+  }
+
+  private setParts(this: Mut<this>, year: i64, month: i64, day: i64, hours: i64, minutes: i64, seconds: i64, ms: i64): i64 {
+    return this.setTime(__dateMake(year, month, day, hours, minutes, seconds, ms));
+  }
 
   // Years outside 0000 to 9999 take a sign and six digits, as ECMAScript's expanded years do.
   toISOString(): string {
@@ -6339,6 +6859,26 @@ class Date {
     const y = c[0];
     return "Sun,Mon,Tue,Wed,Thu,Fri,Sat".split(",")[c[3] as usize] + ", " + __datePad(c[2], 2) + " " + "Jan,Feb,Mar,Apr,May,Jun,Jul,Aug,Sep,Oct,Nov,Dec".split(",")[c[1] as usize] + " " + (y < 0 ? "-" : "") + __datePad(y < 0 ? -y : y, 4) + " " + __datePad(c[4], 2) + ":" + __datePad(c[5], 2) + ":" + __datePad(c[6], 2) + " GMT";
   }
+}
+
+// ECMAScript's MakeDate(MakeDay(year, month, day), MakeTime(...)) in integers: the month carried
+// into the year, then the day and each time part added however far past its range it is.
+function __dateMake(year: i64, month: i64, day: i64, hours: i64, minutes: i64, seconds: i64, ms: i64): i64 {
+  const m = ((month % 12) + 12) % 12;
+  let y = year + (month - m) / 12;
+  // Howard Hinnant's days_from_civil: the day count from 1970-01-01 of the month's first day.
+  if (m < 2) y -= 1;
+  const era = (y >= 0 ? y : y - 399) / 400;
+  const yoe = y - era * 400;
+  const doy = (153 * (m >= 2 ? m - 2 : m + 10) + 2) / 5;
+  const days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468 + day - 1;
+  return days * 86400000 + hours * 3600000 + minutes * 60000 + seconds * 1000 + ms;
+}
+
+// A time a Date can hold, or a panic where JavaScript would make an Invalid Date.
+function __dateClip(time: i64): i64 {
+  assert(time >= -8640000000000000 && time <= 8640000000000000, "a Date holds a time within 8640000000000000 milliseconds of 1970-01-01, so " + String(time) + " can't be one");
+  return time;
 }
 
 function __datePad(n: i64, width: usize): string {
@@ -6473,6 +7013,53 @@ async function __tlsClientOffering(conn: Ref<TcpStream>, serverName: string, ca:
   await conn.write([], signal);
   return conn.protocol();
 }
+
+// A TCP listener whose connections speak TLS as the server, from tls.listen, or serve's own. Its
+// clones share it, so one can reload the certificate while another accepts.
+class TlsListener {
+  #held: shared<{ listener: TcpListener }>;
+
+  constructor(held: shared<{ listener: TcpListener }>) {
+    this.#held = held;
+  }
+
+  get port(): i64 {
+    return this.#held.listener.port;
+  }
+
+  // A connection, whose handshake runs in its first read or write.
+  async accept(signal?: AbortSignal): Promise<TcpStream> throws IoError | AbortError {
+    const given = signal;
+    if (given !== null) return await this.#held.listener.accept(given);
+    return await this.#held.listener.accept();
+  }
+
+  // Checks the PEM certificate chain and its private key, then has every connection accepted from
+  // now on use them. Open connections keep the certificate they began with.
+  reload(cert: string, key: string): void throws IoError {
+    const why = this.#held.listener.reloadTls(cert, key);
+    if (why.length > 0) throw new IoError("can't reload the TLS certificate: " + why);
+  }
+
+  clone(): TlsListener {
+    return new TlsListener(this.#held.clone());
+  }
+}
+
+// What a TLS stream's session agreed, in fsh_rt_tls_session's fields.
+function __tlsSession(conn: Ref<TcpStream>): string[] throws IoError {
+  const said = conn.tlsSession();
+  const fields = said.split("\x01");
+  if (fields.length < 4) throw new IoError("tls.sessionInfo can't read the session: " + said);
+  return fields;
+}
+
+async function __tlsListen(host: string, port: i64, cert: string, key: string): Promise<TlsListener> throws IoError {
+  const listener = await TcpListener.bind(host, port);
+  const why = listener.listenTls(cert, key);
+  if (why.length > 0) throw new IoError("tls.listen can't use its certificate: " + why);
+  return new TlsListener(shared({ listener }));
+}
 `;
 
 // The std modules a program reaches by a Node specifier, as `node:os` or `os`, or by naming one
@@ -6534,6 +7121,39 @@ export class Dirent {
   isFile(): boolean { return this.kind === 1; }
   isDirectory(): boolean { return this.kind === 2; }
   isSymbolicLink(): boolean { return this.kind === 3; }
+}
+
+// A directory's entries, and with recursive those of every directory below it, breadth first as
+// Node walks them, never into a link to a directory. Each entry's parentPath is the directory it
+// was read from.
+@blocking
+function direntsIn(path: string, recursive: boolean): Dirent[] throws IoError {
+  let entries: Dirent[] = [];
+  let dirs: string[] = [path];
+  let next: usize = 0;
+  while (next < dirs.length) {
+    const dir = dirs[next]!.clone();
+    next++;
+    for (const name of dirRead(dir)) {
+      // An entry removed since the directory was read has no kind, as one of an unknown type has none.
+      let kind: i64 = 0;
+      try {
+        kind = pathStat(dir + "/" + name, false)[3];
+      } catch {}
+      if (recursive && kind === 2) dirs.push(dir + "/" + name);
+      entries.push(new Dirent(name, dir, kind));
+    }
+  }
+  return entries;
+}
+
+// A directory's names, and with recursive the paths below it relative to it, as Node gives them.
+@blocking
+function namesIn(path: string, recursive: boolean): string[] throws IoError {
+  if (!recursive) return dirRead(path);
+  let names: string[] = [];
+  for (const e of direntsIn(path, true)) names.push(e.parentPath === path ? e.name : e.parentPath.slice((path.length as i64) + 1) + "/" + e.name);
+  return names;
 }
 
 declare function fsh_rt_errno_words(number: i64, code: MutPtr<u8>, codeSize: i64, text: MutPtr<u8>, textSize: i64): void;
@@ -6743,6 +7363,13 @@ export function fsyncSync(fd: i64): void throws IoError {
   checkFd(fd);
   const r = unsafe { fsh_rt_fd_call(2, fd, 0) };
   if (r < 0) throw failed(r, "fsync", null);
+}
+
+@blocking
+export function fdatasyncSync(fd: i64): void throws IoError {
+  checkFd(fd);
+  const r = unsafe { fsh_rt_fd_call(4, fd, 0) };
+  if (r < 0) throw failed(r, "fdatasync", null);
 }
 `;
 
@@ -8132,6 +8759,9 @@ declare function fsh_rt_os_tmpdir(): Ptr<u8>;
 declare function fsh_rt_os_homedir(): Ptr<u8>;
 declare function fsh_rt_os_platform(): Ptr<u8>;
 declare function fsh_rt_os_parallelism(): i64;
+declare function fsh_rt_errno_name(index: i64): Ptr<u8>;
+declare function fsh_rt_errno_number(index: i64): i64;
+declare function getloadavg(loadavg: MutPtr<f64>, count: i32): i32;
 
 export function hostname(): string {
   return unsafe { fromCString(fsh_rt_os_hostname()) };
@@ -8141,12 +8771,14 @@ export function tmpdir(): string {
   return unsafe { fromCString(fsh_rt_os_tmpdir()) };
 }
 
-// os.constants, of which Fish has signals: each signal's number by name, as this platform numbers
-// them.
+// os.constants, of which Fish has signals and errno: each signal's and error's number by name, as
+// this platform numbers them.
 class OsConstants {
   signals: Record<string, i64>;
-  constructor(signals: Record<string, i64>) {
+  errno: Record<string, i64>;
+  constructor(signals: Record<string, i64>, errno: Record<string, i64>) {
     this.signals = signals;
+    this.errno = errno;
   }
 }
 
@@ -8156,7 +8788,11 @@ function osConstants(): OsConstants {
     const name = unsafe { fsh_rt_signal_name(n).isNull() ? "" : fromCString(fsh_rt_signal_name(n)) };
     if (name !== "") signals[name] = n;
   }
-  return new OsConstants(signals);
+  let errno: Record<string, i64> = {};
+  for (let i: i64 = 0; unsafe { !fsh_rt_errno_name(i).isNull() }; i++) {
+    errno[unsafe { fromCString(fsh_rt_errno_name(i)) }] = unsafe { fsh_rt_errno_number(i) };
+  }
+  return new OsConstants(signals, errno);
 }
 
 export { osConstants as constants };
@@ -8171,6 +8807,20 @@ export function platform(): string {
 
 export function availableParallelism(): i64 {
   return unsafe { fsh_rt_os_parallelism() };
+}
+
+export const devNull = "/dev/null";
+
+// Every target Fish builds for is little-endian.
+export function endianness(): "BE" | "LE" {
+  return "LE";
+}
+
+// The 1, 5 and 15 minute load averages, all 0 where the system gives none.
+export function loadavg(): f64[] {
+  let out: f64[] = [0, 0, 0];
+  if (unsafe { getloadavg(mutPtrOf(out[0]), 3) } < 0) return [0, 0, 0];
+  return out;
 }
 `,
   // Web Crypto's random functions, and Node's randomBytes, from the OS's secure random source. A
@@ -8306,19 +8956,17 @@ function encoded(digest: Ref<u8[]>, encoding: "hex" | "base64" | "base64url"): s
 }
 
 // Node's createHash and createHmac: input taken in pieces, as update(a).update(b), each hashed as
-// it comes, then digest gives text in one of hash's encodings.
+// it comes, then digest gives the raw bytes, or text in one of hash's encodings.
 export class Hash {
   #which: i64;
   // The padded key of an HMAC.
   #key: u8[] | null;
   #state: u8[];
 
-  constructor(algorithm: "sha1" | "sha256", key: u8[] | null) {
-    const which: i64 = algorithm === "sha1" ? 1 : 256;
+  constructor(which: i64, key: u8[] | null, state: u8[]) {
     this.#which = which;
-    const padded = key === null ? null : hmacKey(which, key);
-    this.#state = padded === null ? shaStart(which) : hmacStart(which, padded);
-    this.#key = padded;
+    this.#key = key;
+    this.#state = state;
   }
 
   update(this: Mut<this>, data: string | u8[]): Mut<this> {
@@ -8326,19 +8974,33 @@ export class Hash {
     return this;
   }
 
-  digest(encoding: "hex" | "base64" | "base64url"): string {
+  digest(): Buffer;
+  digest(encoding: "hex" | "base64" | "base64url"): string;
+  digest(encoding?: "hex" | "base64" | "base64url"): Buffer | string {
     const key: Ref<u8[] | null> = this.#key;
-    if (key !== null) return encoded(hmacEnd(this.#which, key, this.#state), encoding);
-    return encoded(shaEnd(this.#which, this.#state), encoding);
+    const bytes = key !== null ? hmacEnd(this.#which, key, this.#state) : shaEnd(this.#which, this.#state);
+    const e = encoding;
+    if (e === null) return bytes;
+    return encoded(bytes, e);
+  }
+
+  // A hash fed what this one has been, going on apart from it, as Node's hash.copy() does. An
+  // HMAC's copy keeps its key.
+  copy(): Hash {
+    return new Hash(this.#which, this.#key.clone(), this.#state.clone());
   }
 }
 
 export function createHash(algorithm: "sha1" | "sha256"): Hash {
-  return new Hash(algorithm, null);
+  const which: i64 = algorithm === "sha1" ? 1 : 256;
+  return new Hash(which, null, shaStart(which));
 }
 
 export function createHmac(algorithm: "sha1" | "sha256", key: string | u8[]): Hash {
-  return new Hash(algorithm, bytesOf(key));
+  const which: i64 = algorithm === "sha1" ? 1 : 256;
+  const padded = hmacKey(which, bytesOf(key));
+  const state = hmacStart(which, padded);
+  return new Hash(which, padded, state);
 }
 `,
   // The checker gives these their meaning, as each takes values of any type; a rest parameter
@@ -8643,6 +9305,11 @@ function __typedArgs<V>(usage: string, run: () => V throws ParseArgsError): V {
   unsafe { fsh_rt_exit(2) };
   // The C call never returns.
   while (true) {}
+}
+
+// Node's own pattern for CSI sequences, OSC ones ended by BEL, ESC \ or ST, and single-ESC ones.
+export function stripVTControlCharacters(str: string): string {
+  return str.replace(/[\u001B\u009B][[\]()#;?]*(?:(?:(?:(?:;[-a-zA-Z\d\/\#&.:=?%@~_]+)*|[a-zA-Z\d]+(?:;[-a-zA-Z\d\/\#&.:=?%@~_]*)*)?(?:\u0007|\u001B\\|\u009C))|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-ntqry=><~]))/g, "");
 }
 
 `,
@@ -8974,11 +9641,130 @@ export function format(pathObject: FormatInputPathObject): string {
   if (size(dir) === 0) return base;
   return dir === root ? dir + base : dir + "/" + base;
 }
+
+// Node's path.matchesGlob: whether a path matches a glob, read as minimatch reads it for Node,
+// with no filesystem access. '*' and '?' stay inside a segment, '**' as a whole segment stands
+// for any run of segments, '[...]' is a class ('!' or '^' negating it), '{a,b}' alternatives,
+// and '\' is a separator, not an escape. A wildcard matches no name starting with '.', nor '.'
+// or '..', unless the pattern writes the dot. Names compare case-sensitively on every platform.
+export function matchesGlob(path: string, pattern: string): boolean {
+  const names = path.split("/");
+  for (const one of expandBraces(pattern.replaceAll("\\", "/"))) {
+    if (globSegments(one.split("/"), 0, names, 0)) return true;
+  }
+  return false;
+}
+
+// A pattern's brace alternatives, each written out: 'a{b,c{d,e}}' is 'ab', 'acd' and 'ace'. A
+// brace with no comma at its level, or never closed, is kept as written.
+function expandBraces(pattern: string): string[] {
+  let depth: i64 = 0;
+  let open: i64 = -1;
+  let commas: i64[] = [];
+  for (let i: i64 = 0; i < size(pattern); i++) {
+    const c = at(pattern, i);
+    if (c === 123) {
+      if (depth === 0) {
+        open = i;
+        commas = [];
+      }
+      depth++;
+    } else if (c === 44 && depth === 1) commas.push(i);
+    else if (c === 125 && depth > 0) {
+      depth--;
+      if (depth === 0 && commas.length > 0) {
+        const head = pattern.slice(0, open);
+        const tail = pattern.slice(i + 1);
+        let out: string[] = [];
+        let from = open + 1;
+        commas.push(i);
+        for (const comma of commas) {
+          for (const rest of expandBraces(head + pattern.slice(from, comma) + tail)) out.push(rest);
+          from = comma + 1;
+        }
+        return out;
+      }
+    }
+  }
+  return [pattern];
+}
+
+// Whether names from n match the pattern's segments from g, a '**' taking any run of names that
+// don't start with a dot.
+function globSegments(globs: Ref<string[]>, g: usize, names: Ref<string[]>, n: usize): boolean {
+  if (g === globs.length) return n === names.length;
+  if (globs[g] === "**") {
+    // A last '**' takes the rest, but only when there is some.
+    if (g + 1 === globs.length && n === names.length) return false;
+    for (let k = n; k <= names.length; k++) {
+      if (globSegments(globs, g + 1, names, k)) return true;
+      if (k < names.length && names[k].startsWith(".")) return false;
+    }
+    return false;
+  }
+  return n < names.length && globName(globs[g], names[n]) && globSegments(globs, g + 1, names, n + 1);
+}
+
+// Whether one name matches one segment's pattern.
+function globName(glob: string, name: string): boolean {
+  if (at(name, 0) === 46 && at(glob, 0) !== 46) return glob === name;
+  if ((name === "." || name === "..") && glob !== name) return false;
+  return globFrom(glob, 0, name, 0);
+}
+
+function globFrom(glob: string, g: i64, name: string, n: i64): boolean {
+  if (g === size(glob)) return n === size(name);
+  const c = at(glob, g);
+  if (c === 42) {
+    let next = g;
+    while (at(glob, next) === 42) next++;
+    for (let k = n; k <= size(name); k++) if (globFrom(glob, next, name, k)) return true;
+    return false;
+  }
+  if (n === size(name)) return false;
+  if (c === 63) return globFrom(glob, g + 1, name, n + 1);
+  if (c === 91) {
+    const end = classEnd(glob, g);
+    if (end > 0) return classHas(glob, g + 1, end, at(name, n)) && globFrom(glob, end + 1, name, n + 1);
+  }
+  return c === at(name, n) && globFrom(glob, g + 1, name, n + 1);
+}
+
+// Where the class opened at g closes, or -1 when it doesn't and its '[' is literal. A ']' first in
+// the class, after any '!' or '^', is a member.
+function classEnd(glob: string, g: i64): i64 {
+  let i = g + 1;
+  if (at(glob, i) === 33 || at(glob, i) === 94) i++;
+  if (at(glob, i) === 93) i++;
+  while (i < size(glob) && at(glob, i) !== 93) i++;
+  return i < size(glob) ? i : -1;
+}
+
+// Whether the class between from and end holds the unit c, its ranges included.
+function classHas(glob: string, from: i64, end: i64, c: i64): boolean {
+  let i = from;
+  const negated = at(glob, i) === 33 || at(glob, i) === 94;
+  if (negated) i++;
+  let found = false;
+  let first = true;
+  while (i < end) {
+    const low = at(glob, i);
+    if (at(glob, i + 1) === 45 && i + 2 < end) {
+      if (c >= low && c <= at(glob, i + 2)) found = true;
+      i += 3;
+    } else {
+      if (c === low && (low !== 93 || first)) found = true;
+      i++;
+    }
+    first = false;
+  }
+  return found !== negated;
+}
 `,
   // Files read and written on the runtime's blocking pool. A call naming an encoding, as
   // readFile(path, "utf8"), is linked to readFileText, which gives a string.
   "fs/promises": String.raw`
-import { chmodSync } from "std:fs";
+import { chmodSync, cpSync } from "std:fs";
 
 export async function readFile(path: string): Promise<u8[]> throws IoError {
   return await fileRead(path);
@@ -8992,6 +9778,23 @@ export async function readFileText(path: string): Promise<string> throws IoError
 export async function writeFile(path: string, data: string | u8[]): Promise<void> throws IoError {
   const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
   await fileWrite(path, bytes);
+}
+
+// A call naming withFileTypes: true, as readdir(path, { withFileTypes: true }), is linked to
+// readdirEntries, which gives Dirents.
+export async function readdir(path: string, options: { withFileTypes?: boolean; recursive?: boolean } = {}): Promise<string[]> throws IoError {
+  const recursive = options.recursive ?? false;
+  return await spawnBlocking(() => namesIn(path, recursive));
+}
+
+// cpSync on the blocking pool.
+export async function cp(src: string, dest: string, options: { recursive?: boolean; force?: boolean; errorOnExist?: boolean; preserveTimestamps?: boolean } = {}): Promise<void> throws IoError {
+  await spawnBlocking(() => cpSync(src, dest, options));
+}
+
+export async function readdirEntries(path: string, options: { withFileTypes?: boolean; recursive?: boolean } = {}): Promise<Dirent[]> throws IoError {
+  const recursive = options.recursive ?? false;
+  return await spawnBlocking(() => direntsIn(path, recursive));
 }
 
 ${FILES.replaceAll("export ", "")}
@@ -9015,6 +9818,45 @@ function begin(held: Ref<__FileDescriptor>, syscall: string): i64 throws IoError
   const fd = unsafe { fsh_rt_fd_begin(held) };
   if (fd < 0) throw closed(syscall);
   return fd;
+}
+
+// How much one of a handle's whole-file reads takes at a time.
+const CHUNK: i64 = 65536;
+
+// The next chunk from the file's own position, read on the blocking pool; empty at its end.
+async function chunkOf(held: __FileDescriptor): Promise<u8[]> throws IoError {
+  return await spawnBlocking(() => {
+    const fd = begin(held, "read");
+    let chunk: u8[] = new Array(CHUNK).fill(0 as u8);
+    try {
+      const got = readInto(fd, chunk, 0, CHUNK, -1);
+      return chunk.slice(0, got);
+    } finally {
+      unsafe { fsh_rt_fd_end(held) };
+    }
+  });
+}
+
+// readableWebStream's chunks. A read failing part way panics, since a stream's generator can't
+// throw yet.
+async function* streamedChunks(held: __FileDescriptor): AsyncGenerator<u8[]> {
+  while (true) {
+    let chunk: u8[] = [];
+    try {
+      chunk = await chunkOf(held.clone());
+    } catch (e) {
+      assert(false, "reading a FileHandle's stream failed: " + e.message);
+    }
+    if (chunk.length === 0) return;
+    yield chunk;
+  }
+}
+
+// A line's text without its "\r" before the "\n", as readline's crlfDelay gives it.
+function lineOf(bytes: Ref<u8[]>): string {
+  const n = bytes.length as i64;
+  const end = n > 0 && bytes[(n - 1) as usize] === (13 as u8) ? n - 1 : n;
+  return new TextDecoder().decode(bytes.slice(0, end));
 }
 
 // An open file, from open(). Its calls run on the blocking pool; dropped without close, it still
@@ -9118,6 +9960,78 @@ export class FileHandle {
         unsafe { fsh_rt_fd_end(held) };
       }
     });
+  }
+
+  async datasync(): Promise<void> throws IoError {
+    this.#open("fdatasync");
+    const held = this.#held.clone();
+    await spawnBlocking(() => {
+      const fd = begin(held, "fdatasync");
+      try {
+        fdatasyncSync(fd);
+      } finally {
+        unsafe { fsh_rt_fd_end(held) };
+      }
+    });
+  }
+
+  // The rest of the file from its own position, as bytes. No encoding is taken, since an async
+  // method can't be overloaded yet to give a string for one: decode the bytes with TextDecoder.
+  async readFile(): Promise<u8[]> throws IoError {
+    this.#open("read");
+    const held = this.#held.clone();
+    let all: u8[] = [];
+    while (true) {
+      const chunk = await chunkOf(held.clone());
+      if (chunk.length === 0) return all;
+      for (const b of chunk) all.push(b);
+    }
+  }
+
+  // All of data, a string as UTF-8, written from the file's own position in as many writes as
+  // that takes.
+  async writeFile(data: string | u8[]): Promise<void> throws IoError {
+    this.#open("write");
+    const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+    const held = this.#held.clone();
+    await spawnBlocking(() => {
+      const fd = begin(held, "write");
+      try {
+        const total = bytes.length as i64;
+        let done: i64 = 0;
+        while (done < total) done += writeSync(fd, bytes, done, total - done, null);
+      } finally {
+        unsafe { fsh_rt_fd_end(held) };
+      }
+    });
+  }
+
+  // The rest of the file from its own position as a stream of chunks, which leaves the handle
+  // open when it ends.
+  readableWebStream(): ReadableStream<u8[]> throws IoError {
+    this.#open("read");
+    return ReadableStream.from(streamedChunks(this.#held.clone()));
+  }
+
+  // Each line of the rest of the file without its "\n" or "\r\n", a last line with no newline
+  // included, as readline gives them.
+  async *readLines(this: Ref<this>): AsyncGenerator<string> throws IoError {
+    this.#open("read");
+    const held = this.#held.clone();
+    let pending: u8[] = [];
+    while (true) {
+      const chunk = await chunkOf(held.clone());
+      if (chunk.length === 0) break;
+      for (const b of chunk) {
+        if (b !== (10 as u8)) {
+          pending.push(b);
+          continue;
+        }
+        yield lineOf(pending);
+        pending = [];
+      }
+    }
+    if (pending.length > 0) yield lineOf(pending);
   }
 
   async chmod(mode: i64): Promise<void> throws IoError {
@@ -9250,6 +10164,8 @@ async function watchAborted(signal: AbortSignal): Promise<string | null> {
 }
 `,
   fs: String.raw`
+import { dirname, isAbsolute, resolve } from "std:path";
+
 // A descriptor is read to its end from where it is. Standard input goes through readLine's
 // buffer, so what a line read took is still read here.
 @blocking
@@ -9301,22 +10217,13 @@ export function lstatSync(path: string, options?: { throwIfNoEntry?: boolean }):
 }
 
 export function readdirSync(path: string): string[] throws IoError;
-export function readdirSync(path: string, options: { withFileTypes?: false }): string[] throws IoError;
-export function readdirSync(path: string, options: { withFileTypes: true }): Dirent[] throws IoError;
+export function readdirSync(path: string, options: { withFileTypes?: false; recursive?: boolean }): string[] throws IoError;
+export function readdirSync(path: string, options: { withFileTypes: true; recursive?: boolean }): Dirent[] throws IoError;
 @blocking
-export function readdirSync(path: string, options?: { withFileTypes?: boolean }): string[] | Dirent[] throws IoError {
-  const names = dirRead(path);
-  if (!(options?.withFileTypes ?? false)) return names;
-  let entries: Dirent[] = [];
-  for (const name of names) {
-    // An entry removed since the directory was read has no kind, as one of an unknown type has none.
-    let kind: i64 = 0;
-    try {
-      kind = pathStat(path + "/" + name, false)[3];
-    } catch {}
-    entries.push(new Dirent(name, path, kind));
-  }
-  return entries;
+export function readdirSync(path: string, options?: { withFileTypes?: boolean; recursive?: boolean }): string[] | Dirent[] throws IoError {
+  const recursive = options?.recursive ?? false;
+  if (options?.withFileTypes ?? false) return direntsIn(path, recursive);
+  return namesIn(path, recursive);
 }
 
 @blocking
@@ -9451,12 +10358,72 @@ export function linkSync(existingPath: string, newPath: string): void throws IoE
 export function readlinkSync(path: string): string throws IoError {
   return pathReadLink(path);
 }
+
+export type CopySyncOptions = { recursive?: boolean; force?: boolean; errorOnExist?: boolean; preserveTimestamps?: boolean };
+
+// An error cp gives, worded as Node words it: what went wrong, the system's code and why.
+function cpError(code: string, what: string, errno: string, why: string, path: string): IoError {
+  let e = new IoError(what + ": cp returned " + errno + " (" + why + ") " + path);
+  e.code = code;
+  e.syscall = "cp";
+  return e;
+}
+
+// Copies src to dest as Node's cpSync does: a directory only with recursive, merging into one
+// already there; over an existing file only with force, the default, errorOnExist throwing where
+// it is off; a link as a link, a relative target resolved against src's directory. A directory
+// is never copied into itself, compared by resolved path.
+@blocking
+export function cpSync(src: string, dest: string, options: CopySyncOptions = {}): void throws IoError {
+  const from = resolve(src);
+  const to = resolve(dest);
+  if (from === to) throw cpError("ERR_FS_CP_EINVAL", "Invalid src or dest", "EINVAL", "src and dest cannot be the same", dest);
+  const stat = lstatSync(src);
+  if (stat.isDirectory()) {
+    if (!(options.recursive ?? false)) throw cpError("ERR_FS_EISDIR", "Recursive option is required to copy a directory", "EISDIR", src + " is a directory (not copied)", src);
+    if (to.startsWith(from.endsWith("/") ? from : from + "/")) throw cpError("ERR_FS_CP_EINVAL", "Invalid src or dest", "EINVAL", "cannot copy " + src + " to a subdirectory of self " + dest, dest);
+  }
+  copyEntry(src, dest, options.force ?? true, options.errorOnExist ?? false, options.preserveTimestamps ?? false);
+}
+
+// One entry of a copy, a directory's own entries after it. A directory made here takes src's
+// mode once it is filled, as Node's does.
+@blocking
+function copyEntry(src: string, dest: string, force: boolean, errorOnExist: boolean, preserve: boolean): void throws IoError {
+  const s = lstatSync(src);
+  const d = lstatSync(dest, { throwIfNoEntry: false });
+  if (s.isDirectory()) {
+    if (d !== undefined && !d.isDirectory()) throw cpError("ERR_FS_CP_DIR_TO_NON_DIR", "Cannot overwrite non-directory with directory", "ENOTDIR", "cannot overwrite non-directory " + dest + " with directory " + src, dest);
+    if (d === undefined) mkdirSync(dest);
+    for (const name of readdirSync(src)) copyEntry(src + "/" + name, dest + "/" + name, force, errorOnExist, preserve);
+    if (d === undefined) chmodSync(dest, s.mode & 0o7777);
+    return;
+  }
+  if (d !== undefined) {
+    if (d.isDirectory()) throw cpError("ERR_FS_CP_NON_DIR_TO_DIR", "Cannot overwrite directory with non-directory", "EISDIR", "cannot overwrite directory " + dest + " with non-directory " + src, dest);
+    if (!force) {
+      if (errorOnExist) throw cpError("ERR_FS_CP_EEXIST", "Target already exists", "EEXIST", dest + " already exists", dest);
+      return;
+    }
+    if (s.isSymbolicLink() || d.isSymbolicLink()) unlinkSync(dest);
+  }
+  if (s.isSymbolicLink()) {
+    const target = readlinkSync(src);
+    symlinkSync(isAbsolute(target) ? target : resolve(dirname(src), target), dest);
+    return;
+  }
+  if (!s.isFile()) throw cpError("ERR_FS_CP_UNKNOWN", "Cannot copy an unknown file type", "EINVAL", "cannot copy an unknown file type " + dest, dest);
+  copyFileSync(src, dest);
+  if (preserve) utimesSync(dest, s.atimeMs / 1000, s.mtimeMs / 1000);
+}
 `,
   // Whole-buffer compression and decompression over the system zlib, which links into a program
   // only when it calls these. The async forms run the sync ones on the blocking pool.
   zlib: String.raw`
-declare function fsh_rt_zlib_run(inflating: i64, bits: i64, level: i64, data: Ptr<u8>, length: i64, limit: i64, result: MutPtr<i64>): Ptr<u8>;
+declare function fsh_rt_zlib_run(inflating: i64, bits: i64, level: i64, memLevel: i64, strategy: i64, dictionary: Ptr<u8>, words: i64, data: Ptr<u8>, length: i64, limit: i64, result: MutPtr<i64>): Ptr<u8>;
 declare function fsh_rt_zlib_take(run: Ptr<u8>, out: MutPtr<u8>): void;
+declare function fsh_rt_brotli_run(decoding: i64, params: Ptr<i64>, count: i64, data: Ptr<u8>, length: i64, limit: i64, result: MutPtr<i64>): Ptr<u8>;
+declare function fsh_rt_brotli_take(run: Ptr<u8>, out: MutPtr<u8>): void;
 
 // What a compression or decompression throws, carrying zlib's: the message, zlib's
 // error number and its name. A level out of range is a RangeError, with no errno.
@@ -9471,9 +10438,27 @@ export class ZlibError extends Error {
 }
 
 // maxOutputLength caps what a call may give, refusing it past the cap.
-export type ZlibOptions = { level?: i64; maxOutputLength?: i64 };
+export type ZlibOptions = { level?: i64; maxOutputLength?: i64; windowBits?: i64; memLevel?: i64; strategy?: i64; dictionary?: u8[] };
 
-export const constants = { Z_NO_COMPRESSION: 0, Z_BEST_SPEED: 1, Z_BEST_COMPRESSION: 9, Z_DEFAULT_COMPRESSION: -1 };
+// params sets brotli's parameters by id, as in { [constants.BROTLI_PARAM_QUALITY]: 4 }.
+export type BrotliOptions = { params?: { [param: string]: i64 }; maxOutputLength?: i64 };
+
+// Literal types, so a BROTLI_PARAM_* id can be a computed key.
+export const constants = {
+  Z_NO_COMPRESSION: 0, Z_BEST_SPEED: 1, Z_BEST_COMPRESSION: 9, Z_DEFAULT_COMPRESSION: -1,
+  Z_FILTERED: 1, Z_HUFFMAN_ONLY: 2, Z_RLE: 3, Z_FIXED: 4, Z_DEFAULT_STRATEGY: 0,
+  BROTLI_PARAM_MODE: 0, BROTLI_PARAM_QUALITY: 1, BROTLI_PARAM_LGWIN: 2, BROTLI_PARAM_LGBLOCK: 3,
+  BROTLI_PARAM_DISABLE_LITERAL_CONTEXT_MODELING: 4, BROTLI_PARAM_SIZE_HINT: 5, BROTLI_PARAM_LARGE_WINDOW: 6,
+  BROTLI_PARAM_NPOSTFIX: 7, BROTLI_PARAM_NDIRECT: 8,
+  BROTLI_DECODER_PARAM_DISABLE_RING_BUFFER_REALLOCATION: 0, BROTLI_DECODER_PARAM_LARGE_WINDOW: 1,
+  BROTLI_MODE_GENERIC: 0, BROTLI_MODE_TEXT: 1, BROTLI_MODE_FONT: 2, BROTLI_DEFAULT_MODE: 0,
+  BROTLI_MIN_QUALITY: 0, BROTLI_MAX_QUALITY: 11, BROTLI_DEFAULT_QUALITY: 11,
+  BROTLI_MIN_WINDOW_BITS: 10, BROTLI_MAX_WINDOW_BITS: 24, BROTLI_LARGE_MAX_WINDOW_BITS: 30, BROTLI_DEFAULT_WINDOW: 22,
+  BROTLI_MIN_INPUT_BLOCK_BITS: 16, BROTLI_MAX_INPUT_BLOCK_BITS: 24,
+} as const;
+
+// A call's options as zlib takes them, bits holding the format and the window together.
+type Tuning = { bits: i64; level: i64; memLevel: i64; strategy: i64; limit: i64 };
 
 function codeOf(errno: i64): string {
   switch (errno) {
@@ -9498,37 +10483,58 @@ function shown(n: i64): string {
   return text.slice(0, i) + grouped;
 }
 
-// Runs zlib over the whole of data; bits picks the format as windowBits does.
-function run(inflating: boolean, bits: i64, data: string | u8[], options: ZlibOptions): u8[] throws ZlibError {
-  const input = typeof data === "string" ? new TextEncoder().encode(data) : data;
-  return checked(inflating, bits, options.level ?? -1, input, options.maxOutputLength ?? 9007199254740991);
+function tooLarge(limit: i64): ZlibError {
+  let e = new ZlibError("Cannot create a Buffer larger than " + String(limit) + " bytes", null, "ERR_BUFFER_TOO_LARGE");
+  e.name = "RangeError";
+  return e;
 }
 
-function checked(inflating: boolean, bits: i64, level: i64, input: Ref<u8[]>, limit: i64): u8[] throws ZlibError {
-  if (level < -1 || level > 9) {
-    let e = new ZlibError("The value of \"options.level\" is out of range. It must be >= -1 and <= 9. Received " + shown(level), null, "ERR_OUT_OF_RANGE");
-    e.name = "RangeError";
-    throw e;
+function outOfRange(name: string, least: i64, most: i64, given: i64): ZlibError {
+  let e = new ZlibError("The value of \"options." + name + "\" is out of range. It must be >= " + String(least) + " and <= " + String(most) + ". Received " + shown(given), null, "ERR_OUT_OF_RANGE");
+  e.name = "RangeError";
+  return e;
+}
+
+// The options checked in node's order; bits picks the format as windowBits does.
+function tuned(inflating: boolean, bits: i64, options: Ref<ZlibOptions>): Tuning throws ZlibError {
+  const level = options.level ?? -1;
+  const memLevel = options.memLevel ?? 8;
+  const strategy = options.strategy ?? 0;
+  const limit = options.maxOutputLength ?? 9007199254740991;
+  let size = options.windowBits ?? 15;
+  // Inflating zlib or gzip, 0 takes the window from the stream's header. Gzip's deflate refuses 8.
+  if (!(inflating && bits > 0 && size === 0)) {
+    const least = !inflating && bits === 31 ? 9 : 8;
+    if (size < least || size > 15) throw outOfRange("windowBits", least, 15, size);
   }
-  if (limit < 1 || limit > 9007199254740991) {
-    let e = new ZlibError("The value of \"options.maxOutputLength\" is out of range. It must be >= 1 and <= 9007199254740991. Received " + shown(limit), null, "ERR_OUT_OF_RANGE");
-    e.name = "RangeError";
-    throw e;
-  }
-  // A pointer is taken to an element, so empty input is passed as one byte of length 0.
+  if (level < -1 || level > 9) throw outOfRange("level", -1, 9, level);
+  if (memLevel < 1 || memLevel > 9) throw outOfRange("memLevel", 1, 9, memLevel);
+  if (strategy < 0 || strategy > 4) throw outOfRange("strategy", 0, 4, strategy);
+  if (limit < 1 || limit > 9007199254740991) throw outOfRange("maxOutputLength", 1, 9007199254740991, limit);
+  // zlib refuses a raw deflate window of 8, which node widens to 9.
+  if (!inflating && bits < 0 && size === 8) size = 9;
+  const format = bits === 31 ? size + 16 : bits === 47 ? size + 32 : bits < 0 ? -size : size;
+  return { bits: format, level, memLevel, strategy, limit };
+}
+
+// Runs zlib over the whole of data.
+function run(inflating: boolean, bits: i64, data: string | u8[], options: ZlibOptions): u8[] throws ZlibError {
+  const input = typeof data === "string" ? new TextEncoder().encode(data) : data;
+  const tuning = tuned(inflating, bits, options);
+  const dictionary: u8[] = options.dictionary !== undefined ? options.dictionary.clone() : [];
+  return checked(inflating, tuning, input, dictionary);
+}
+
+function checked(inflating: boolean, tuning: Ref<Tuning>, input: Ref<u8[]>, dictionary: Ref<u8[]>): u8[] throws ZlibError {
+  const limit = tuning.limit;
+  // A pointer is taken to an element, so an empty array is passed as one byte of length 0.
   const none: u8[] = [0 as u8];
   let result: i64[] = [0, 0, 0];
-  const done = input.length === 0
-    ? unsafe { fsh_rt_zlib_run(inflating ? 1 : 0, bits, level, ptrOf(none[0]), 0, limit, mutPtrOf(result[0])) }
-    : unsafe { fsh_rt_zlib_run(inflating ? 1 : 0, bits, level, ptrOf(input[0]), input.length as i64, limit, mutPtrOf(result[0])) };
+  const done = unsafe { fsh_rt_zlib_run(inflating ? 1 : 0, tuning.bits, tuning.level, tuning.memLevel, tuning.strategy, dictionary.length === 0 ? ptrOf(none[0]) : ptrOf(dictionary[0]), dictionary.length as i64, input.length === 0 ? ptrOf(none[0]) : ptrOf(input[0]), input.length as i64, limit, mutPtrOf(result[0])) };
   let out: u8[] = new Array(result[2] === 0 ? 1 : result[2]).fill(0 as u8);
   unsafe { fsh_rt_zlib_take(done, mutPtrOf(out[0])) };
   if (result[2] === 0) out = [];
-  if (result[0] === 2) {
-    let e = new ZlibError("Cannot create a Buffer larger than " + String(limit) + " bytes", null, "ERR_BUFFER_TOO_LARGE");
-    e.name = "RangeError";
-    throw e;
-  }
+  if (result[0] === 2) throw tooLarge(limit);
   if (result[0] !== 0) throw new ZlibError(new TextDecoder().decode(out), result[1], codeOf(result[1]));
   return out;
 }
@@ -9574,9 +10580,9 @@ export function unzipSync(data: string | u8[], options: ZlibOptions = {}): u8[] 
 // an array it captured frees it twice.
 async function runAsync(inflating: boolean, bits: i64, data: string | u8[], options: ZlibOptions): Promise<u8[]> throws ZlibError {
   const input = typeof data === "string" ? new TextEncoder().encode(data) : data;
-  const level = options.level ?? -1;
-  const limit = options.maxOutputLength ?? 9007199254740991;
-  return await spawnBlocking(() => checked(inflating, bits, level, input, limit));
+  const tuning = tuned(inflating, bits, options);
+  const dictionary: u8[] = options.dictionary !== undefined ? options.dictionary.clone() : [];
+  return await spawnBlocking(() => checked(inflating, tuning, input, dictionary));
 }
 
 export async function gzip(data: string | u8[], options: ZlibOptions = {}): Promise<u8[]> throws ZlibError {
@@ -9606,9 +10612,75 @@ export async function inflateRaw(data: string | u8[], options: ZlibOptions = {})
 export async function unzip(data: string | u8[], options: ZlibOptions = {}): Promise<u8[]> throws ZlibError {
   return await runAsync(true, 47, data, options);
 }
+
+const BROTLI_IDS = ["0", "1", "2", "3", "4", "5", "6", "7", "8"];
+
+// Each parameter's value by id, -1 for one not given, checked as node checks them.
+function brotliParams(options: Ref<BrotliOptions>): i64[] throws ZlibError {
+  let params: i64[] = new Array(BROTLI_IDS.length).fill(-1);
+  if (options.params !== undefined) {
+    for (const [key, value] of Object.entries(options.params)) {
+      const id = BROTLI_IDS.indexOf(key);
+      if (id < 0) {
+        let e = new ZlibError(key + " is not a valid Brotli parameter", null, "ERR_BROTLI_INVALID_PARAM");
+        e.name = "RangeError";
+        throw e;
+      }
+      params[id as usize] = value;
+    }
+  }
+  const limit = options.maxOutputLength ?? 9007199254740991;
+  if (limit < 1 || limit > 9007199254740991) throw outOfRange("maxOutputLength", 1, 9007199254740991, limit);
+  return params;
+}
+
+function brotliRun(decoding: boolean, input: Ref<u8[]>, params: Ref<i64[]>, limit: i64): u8[] throws ZlibError {
+  const none: u8[] = [0 as u8];
+  let result: i64[] = [0, 0, 0];
+  const done = unsafe { fsh_rt_brotli_run(decoding ? 1 : 0, ptrOf(params[0]), params.length as i64, input.length === 0 ? ptrOf(none[0]) : ptrOf(input[0]), input.length as i64, limit, mutPtrOf(result[0])) };
+  let out: u8[] = new Array(result[2] === 0 ? 1 : result[2]).fill(0 as u8);
+  unsafe { fsh_rt_brotli_take(done, mutPtrOf(out[0])) };
+  if (result[2] === 0) out = [];
+  if (result[0] === 1) throw new ZlibError("Decompression failed", result[1], "ERR_" + new TextDecoder().decode(out));
+  if (result[0] === 2) throw tooLarge(limit);
+  if (result[0] === 3) throw new ZlibError("unexpected end of file", -5, "Z_BUF_ERROR");
+  if (result[0] === 4) throw new ZlibError("Initialization failed", null, "ERR_ZLIB_INITIALIZATION_FAILED");
+  return out;
+}
+
+function brotli(decoding: boolean, data: string | u8[], options: BrotliOptions): u8[] throws ZlibError {
+  const input = typeof data === "string" ? new TextEncoder().encode(data) : data;
+  const params = brotliParams(options);
+  return brotliRun(decoding, input, params, options.maxOutputLength ?? 9007199254740991);
+}
+
+async function brotliAsync(decoding: boolean, data: string | u8[], options: BrotliOptions): Promise<u8[]> throws ZlibError {
+  const input = typeof data === "string" ? new TextEncoder().encode(data) : data;
+  const params = brotliParams(options);
+  const limit = options.maxOutputLength ?? 9007199254740991;
+  return await spawnBlocking(() => brotliRun(decoding, input, params, limit));
+}
+
+@blocking
+export function brotliCompressSync(data: string | u8[], options: BrotliOptions = {}): u8[] throws ZlibError {
+  return brotli(false, data, options);
+}
+
+@blocking
+export function brotliDecompressSync(data: string | u8[], options: BrotliOptions = {}): u8[] throws ZlibError {
+  return brotli(true, data, options);
+}
+
+export async function brotliCompress(data: string | u8[], options: BrotliOptions = {}): Promise<u8[]> throws ZlibError {
+  return await brotliAsync(false, data, options);
+}
+
+export async function brotliDecompress(data: string | u8[], options: BrotliOptions = {}): Promise<u8[]> throws ZlibError {
+  return await brotliAsync(true, data, options);
+}
 `,
   // Response compression for a Router, imported as std:compress: br, gzip or deflate as a
-  // request's Accept-Encoding prefers, over the system zlib and libbrotlienc.
+  // request's Accept-Encoding prefers, over the system zlib and libbrotli.
   compress: String.raw`
 declare function fsh_rt_zlib_open(bits: i64, level: i64): Ptr<u8>;
 declare function fsh_rt_zlib_push(stream: Ptr<u8>, data: Ptr<u8>, length: i64, finish: i64, result: MutPtr<i64>): Ptr<u8>;
@@ -9942,6 +11014,34 @@ export async function connect(host: string, port: i64, options: ConnectOptions =
   const conn = await TcpStream.connect(host, port, signal.clone());
   await __tlsClient(conn, options.serverName ?? host, options.ca ?? "", signal);
   return conn;
+}
+
+// The peer's certificate: its subject and issuer as Node's X509Certificate gives them, an
+// attribute a line, as "CN=localhost"; its validity as OpenSSL prints times, as
+// "Nov  1 22:21:09 2026 GMT"; and the SHA-256 of its DER as colon-separated uppercase hex.
+export type PeerCertificate = { subject: string; issuer: string; validFrom: string; validTo: string; fingerprint256: string };
+
+// version is as "TLSv1.3" and cipher OpenSSL's name for the suite. alpnProtocol is null when ALPN
+// chose none, and peerCertificate when the peer sent none, as a client a server doesn't ask
+// for one doesn't.
+export type SessionInfo = { version: string; cipher: string; alpnProtocol: string | null; peerCertificate: PeerCertificate | null };
+
+// What a TLS stream's session agreed, once its handshake has run: tls.connect's has, and an
+// accepted connection's runs in its first read or write.
+export function sessionInfo(conn: Ref<TcpStream>): SessionInfo throws IoError {
+  const fields = __tlsSession(conn);
+  const alpn = fields[2].clone();
+  let peer: PeerCertificate | null = null;
+  if (fields.length >= 8) peer = { subject: fields[3].clone(), issuer: fields[4].clone(), validFrom: fields[5].clone(), validTo: fields[6].clone(), fingerprint256: fields[7].clone() };
+  return { version: fields[0].clone(), cipher: fields[1].clone(), alpnProtocol: alpn.length > 0 ? alpn : null, peerCertificate: peer };
+}
+
+// cert is a PEM certificate chain and key its private key.
+export type ListenOptions = { cert: string; key: string };
+
+// A TLS server's listener on host and port; port 0 takes any free port.
+export async function listen(host: string, port: i64, options: ListenOptions): Promise<TlsListener> throws IoError {
+  return await __tlsListen(host, port, options.cert, options.key);
 }
 `,
   // Postgres over its wire protocol: a pool of connections, statements with parameters sent apart from
@@ -14182,7 +15282,7 @@ async function* __streamPulled<T>(start: ((controller: ReadableStreamDefaultCont
 `;
 
 // Html and what a JSX element is read as, for a program that writes one, names Html, or serves HTTP.
-const HTML_NAMES = ["Html", "__htmlOf", "__htmlFrom", "__htmlChild", "__htmlAttr"];
+const HTML_NAMES = ["Html", "__htmlOf", "__htmlFrom", "__htmlChild", "__htmlAttr", "__htmlClass", "__htmlStyle"];
 const HTML = String.raw`
 // Markup that is escaped already, which is what a JSX element gives. Made from a string it takes
 // the text as markup and escapes nothing, so that is for markup a program trusts.
@@ -14190,6 +15290,8 @@ class Html {
   private text: string;
   constructor(text: string) { this.text = text; }
   toString(): string { return this.text; }
+  // A whole page: its root element after the doctype that keeps a browser out of quirks mode.
+  static doctype(root: Html): Html { return new Html("<!DOCTYPE html>" + root.toString()); }
 }
 function __htmlEscape(s: string): string {
   return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("\"", "&quot;").replaceAll("'", "&#39;");
@@ -14213,6 +15315,36 @@ function __htmlAttr(name: string, value: Ref<string | i8 | i16 | i32 | i64 | isi
   if (value === null || value === false) return "";
   if (value === true) return " " + name;
   return " " + name + "=\"" + __htmlEscape(typeof value === "string" ? value : JSON.stringify(value)) + "\"";
+}
+// A class attribute: a string as it is, or an array's strings that aren't empty joined by spaces,
+// its false and null left out, and nothing when that leaves no name.
+function __htmlClass(value: Ref<string | (string | boolean | null)[] | null>): string {
+  if (value === null) return "";
+  if (typeof value === "string") return " class=\"" + __htmlEscape(value) + "\"";
+  let names: string[] = [];
+  for (const x of value) {
+    if (typeof x === "string" && x.length > 0) names.push(x);
+  }
+  return names.length === 0 ? "" : " class=\"" + __htmlEscape(names.join(" ")) + "\"";
+}
+// A style attribute: a string as it is, or a record's entries as CSS declarations, a camelCase
+// name written as CSS writes it, as React writes them, and an empty value left out.
+function __htmlStyle(value: Ref<string | Record<string, string> | null>): string {
+  if (value === null) return "";
+  if (typeof value === "string") return " style=\"" + __htmlEscape(value) + "\"";
+  let parts: string[] = [];
+  for (const [name, v] of Object.entries(value)) {
+    if (v.length > 0) parts.push(__htmlCssName(name) + ":" + v);
+  }
+  return parts.length === 0 ? "" : " style=\"" + __htmlEscape(parts.join(";")) + "\"";
+}
+// backgroundColor as background-color and msTransform as -ms-transform; a custom property's
+// name, starting with '--', is kept as written.
+function __htmlCssName(name: string): string {
+  if (name.startsWith("--")) return name;
+  let out = "";
+  for (const ch of name) out = out + (ch >= "A" && ch <= "Z" ? "-" + ch.toLowerCase() : ch);
+  return out.startsWith("ms-") ? "-" + out : out;
 }
 `;
 
@@ -14253,9 +15385,8 @@ class Arena<T> {
   }
   // Newest first, as a function's variables are dropped. A value holds references only to values
   // added before it, since none can be stored through the reference alloc gave, so whatever a
-  // value's own disposer reads is still there. Quoted, since the prelude's computed names are
-  // never lowered and this is the name a '[Symbol.dispose]' method is lowered to.
-  "[Symbol.dispose]"(this: Mut<this>) {
+  // value's own disposer reads is still there.
+  [Symbol.dispose](this: Mut<this>) {
     while (this.chunks.length > 0) {
       while (this.chunks[this.chunks.length - 1].length > 0) this.chunks[this.chunks.length - 1].pop();
       this.chunks.pop();
@@ -14682,7 +15813,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // btoa, atob and Buffer call them too.
   const encoding = httpUsed || bufferUsed || (btoaUsed && btoa.length > 0) || (atobUsed && atob.length > 0) || seen.encoder;
   const dated = httpUsed || uses(seen, dates, ["Date"]);
-  const secure = fetchUsed || uses(seen, tls, ["__tlsClient", "__tlsClientOffering"]);
+  // serve takes a TlsListener.
+  const secure = fetchUsed || httpUsed || uses(seen, tls, ["__tlsClient", "__tlsClientOffering", "__tlsListen", "__tlsSession", "TlsListener"]);
   const streamed = httpUsed || uses(seen, streaming, STREAM_NAMES);
   // The checker turns typed arrays' constructors and methods into calls of these helpers.
   const typing = (dataViewUsed && dataView.length > 0) || seen.typedArray;
@@ -14725,7 +15857,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
 }
 
 // The names std gives a program a library under where they would clash: the prelude's helpers,
-// declared and called as `__arrayFilled`, become `array filled`; std's classes a program declares
+// declared and called as `__arrayFilled`, become `array filled`, as do such fields and methods of
+// std's classes, which no program can then reach; std's classes a program declares
 // its own of become `std URL`; and the JSON value alias takes its unwritable name, shown as `Json`.
 type Renaming = { kind: "helpers" } | { kind: "own"; names: Set<string> } | { kind: "json" };
 
@@ -14733,8 +15866,8 @@ type Renaming = { kind: "helpers" } | { kind: "own"; names: Set<string> } | { ki
 function renameOf(renaming: Ref<Renaming>, kind: string, name: string): string | undefined {
   if (renaming.kind === "json") return (kind === "ref" || kind === "typeAlias") && name === "JsonValue" ? JSON_VALUE_NAME : undefined;
   if (renaming.kind === "own") return (kind === "class" || kind === "ident" || kind === "ref") && renaming.names.has(name) ? `std ${name}` : undefined;
-  const helper = kind === "function" || kind === "ident" || kind === "typeAlias" || kind === "ref" || kind === "field" || kind === "member";
-  if (!helper || !/^__(array|iter|promise|timer|timeout|router|url|date|number)/.test(name)) return undefined;
+  const helper = kind === "function" || kind === "ident" || kind === "typeAlias" || kind === "ref" || kind === "field" || kind === "method" || kind === "member";
+  if (!helper || !/^__(array|iter|promise|timer|timeout|router|url|date|number|cell)/.test(name)) return undefined;
   let out = "";
   for (const c of name.slice(2)) out += c >= "A" && c <= "Z" ? ` ${c.toLowerCase()}` : c;
   return out;
@@ -14786,6 +15919,9 @@ function renamed(statements: Mut<Stmt[]>, renaming: Ref<Renaming>): void {
       if (m.kind === "field" && typeof m.name === "string") {
         const name = renameOf(renaming, m.kind, m.name);
         if (name !== undefined) rewrites.replaceClassMember(m, { ...m, name });
+      } else if (m.kind === "method" && typeof m.name === "string") {
+        const name = renameOf(renaming, m.kind, m.name);
+        if (name !== undefined) rewrites.replaceClassMember(m, { ...m, name });
       }
     }
   });
@@ -14806,7 +15942,7 @@ function seenIn(written: Ref<Stmt[]>): Seen {
     if (name !== undefined) names.add(name);
     if (n.of === "expr" && n.node.kind === "member") {
       const m = n.node;
-      if (BYTE_METHODS.includes(m.name) || (BYTE_STATICS.includes(m.name) && m.object.kind === "ident" && m.object.name === "u8")) encoder = true;
+      if (BYTE_METHODS.includes(m.name) || (BYTE_STATICS.includes(m.name) && m.object.kind === "ident" && (m.object.name === "u8" || m.object.name === "Uint8Array"))) encoder = true;
     }
   });
   let typedArray = false;

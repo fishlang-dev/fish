@@ -5,7 +5,7 @@ import { cloneExpr, cloneStmt } from "./rebuild.fsh";
 import { bodyOf, type Arenas, type InstanceId, type LocalId } from "./arenas.fsh";
 import { emptyTables, selfOf, type Checked, type Instance, type JumpTarget, type Local, type Type } from "./check.fsh";
 import { crossed as rustCrossing, dropSymbol, rustClassOf, trusted, type Crossing } from "./rust.fsh";
-import { formatPlan, printStream, integerMethod, MATH_CONSTANTS, MATH_FLOAT, REGEX_FLAGS, regexStringType, type DynTable } from "./values.fsh";
+import { formatPlan, printStream, integerMethod, MATH_CONSTANTS, MATH_FLOAT, REGEX_FLAGS, regexStringType, UDP_OPTIONS, type DynTable } from "./values.fsh";
 import { compile as compileRegex, parsePattern, type RegexSyntaxError, type RegexTables } from "./regex.fsh";
 import { Lowering } from "./arithmetic.fsh";
 import { CompileError, locate, sourceOf, type Source } from "./diag.fsh";
@@ -569,6 +569,9 @@ class Codegen implements PrintHost, ComptimeHost {
   glue: { drop: TypeMap<Type, string>; copy: TypeMap<Type, string>; };
   glueByShape: Map<string, string>;
   comparers: TypeMap<Type, string>;
+  sameComparers: TypeMap<Type, string>;
+  // Set while an `Object.is` or `isDeepStrictEqual` compares: floats compare as SameValue does.
+  sameValue: boolean;
   jsonWriters: TypeMap<Type, string>;
   jsonReaders: TypeMap<Type, string>;
   inspectors: TypeMap<Type, string>;
@@ -784,6 +787,8 @@ class Codegen implements PrintHost, ComptimeHost {
 
     // The function comparing two values of each compound type, made once.
     this.comparers = new TypeMap<Type, string>();
+    this.sameComparers = new TypeMap<Type, string>();
+    this.sameValue = false;
 
     this.jsonWriters = new TypeMap<Type, string>();
 
@@ -1878,7 +1883,7 @@ class Codegen implements PrintHost, ComptimeHost {
       if (cg.tables.typing.tiedBy(t) !== undefined) return t;
       let parts: Type[] = [];
       if (r.kind === "union") parts = [...r.members];
-      else if (r.kind === "array") parts = [r.element];
+      else if (r.kind === "array" || r.kind === "fixed") parts = [r.element];
       else if (r.kind === "object" || r.kind === "variant") parts = r.fields.map((f) => f.type);
       else if (r.kind === "class") {
         if (r.base !== undefined) parts.push(r.base);
@@ -1895,7 +1900,7 @@ class Codegen implements PrintHost, ComptimeHost {
     const part = fault(this, type);
     if (part === undefined) return;
     const inside = part === type ? "" : ` (in '${this.tables.typing.show(type)}')`;
-    const what = this.isRef(type) ? "a top-level const is already computed while compiling; read it without 'comptime'" : `'${this.tables.typing.show(part)}'${inside} can't be computed while compiling: comptime makes numbers, booleans, strings, and arrays, Maps, Sets, objects, instances, unions and enums of them`;
+    const what = this.isRef(type) ? "a top-level const is already computed while compiling; read it without 'comptime'" : `'${this.tables.typing.show(part)}'${inside} can't be computed while compiling: comptime makes numbers, booleans, strings, and arrays, fixed arrays, Maps, Sets, objects, instances, unions and enums of them`;
     this.deferred(new CompileError("E1102", what, at.start, at.end));
   }
   deferred(this: Mut<this>, e: CompileError) {
@@ -2137,15 +2142,16 @@ class Codegen implements PrintHost, ComptimeHost {
       const wide = type === "f32" ? op(this, `fpext float ${x} to double`) : x;
       this.emit(`${result} = call ptr @fsh_rt_to_fixed(double ${wide}, i64 ${digits})`);
     } else {
+      // Widened to 128 bits, so every integer prints exactly, a 128-bit one included.
       const { signed, bits } = integerInfo(type as Integer);
       let wide: string;
-      if (bits === 64) {
+      if (bits === 128) {
         wide = x;
       } else {
-        const line2 = `${signed ? "sext" : "zext"} ${this.llvm(type)} ${x} to i64`;
+        const line2 = `${signed ? "sext" : "zext"} ${this.llvm(type)} ${x} to i128`;
         wide = op(this, line2);
       }
-      this.emit(`${result} = call ptr @fsh_rt_int_to_fixed(i64 ${wide}, i32 ${signed ? 1 : 0}, i64 ${digits})`);
+      this.emit(`${result} = call ptr @fsh_rt_int_to_fixed(i128 ${wide}, i32 ${signed ? 1 : 0}, i64 ${digits})`);
     }
     if (!this.cur().types.has(e)) this.pending.push({ v: result, type: "string" });
     return result;
@@ -4134,9 +4140,9 @@ class Codegen implements PrintHost, ComptimeHost {
       this.startBlock(done);
       return undefined;
     }
-    if (callee.name === "startTls" || callee.name === "listenTls" || callee.name === "protocol") {
+    if (callee.name === "startTls" || callee.name === "listenTls" || callee.name === "reloadTls" || callee.name === "protocol" || callee.name === "tlsSession") {
       const made = this.temp();
-      const named = callee.name === "startTls" ? "client" : callee.name === "listenTls" ? "listen" : "protocol";
+      const named = callee.name === "startTls" ? "client" : callee.name === "listenTls" ? "listen" : callee.name === "reloadTls" ? "reload" : callee.name === "tlsSession" ? "session" : "protocol";
       const args = e.args.map((a) => `, ptr ${this.value(a)}`).join("");
       const line4 = `${made} = call ptr @fsh_rt_tls_${named}(ptr ${handle}${args})`;
       this.emit(line4);
@@ -4152,11 +4158,20 @@ class Codegen implements PrintHost, ComptimeHost {
       this.emit(`${result} = call i64 @fsh_rt_semaphore_available(ptr ${handle})`);
       return result;
     }
+    if (this.tables.typing.rec(t).which === "UdpSocket" && UDP_OPTIONS.includes(callee.name)) return this.udpOption(e, callee, handle);
+    if (callee.name === "addPermits") {
+      const slots = this.value(e.args[0]!);
+      this.slotsChecked(slots, e);
+      this.emit(`call void @fsh_rt_semaphore_add(ptr ${handle}, i64 ${slots})`);
+      return undefined;
+    }
     const future = this.cur().types.get(e) as FutureType;
     if (this.tables.typing.rec(t).which === "UdpSocket") return this.udpFrame(e, handle, future);
-    // What a send, read or write carries: the value going in, the most bytes, or the bytes.
-    const carried = ["send", "read", "write"].includes(callee.name) ? this.tables.typing.rec(future).frame[2]!.type : undefined;
-    const given = carried === undefined ? undefined : carried === "i64" ? this.value(e.args[0]!) : this.owned(e.args[0]!);
+    // What an acquire, send, read or write carries: the slots, the value going in, the most
+    // bytes, or the bytes.
+    const carried = ["acquire", "acquireMany", "send", "read", "write"].includes(callee.name) ? this.tables.typing.rec(future).frame[2]!.type : undefined;
+    const given = callee.name === "acquire" ? "1" : carried === undefined ? undefined : carried === "i64" ? this.value(e.args[0]!) : this.owned(e.args[0]!);
+    if (callee.name === "acquireMany") this.slotsChecked(given!, e);
     let frame = this.temp();
     const line5 = `${frame} = insertvalue ${this.llvm(future)} zeroinitializer, ptr ${this.copied(handle, t)}, 1`;
     this.emit(line5);
@@ -4168,6 +4183,42 @@ class Codegen implements PrintHost, ComptimeHost {
     return this.signalled(e, future, frame);
   }
 
+
+  // A semaphore's slots, which can't be negative.
+  slotsChecked(this: Mut<this>, slots: string, e: Ref<Extract<Expr, { kind: "call" }>>): void {
+    const negative = this.temp();
+    this.emit(`${negative} = icmp slt i64 ${slots}, 0`);
+    this.lowering().panicIf(negative, "a semaphore's number of slots can't be negative", { start: e.start, end: e.end });
+  }
+
+  // A UdpSocket's option, set at once: a flag or the TTL as an i64, or a group and an interface,
+  // empty for the system's choice. A failure raises the IoError the runtime gave the parts of.
+  udpOption(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, callee: Ref<Extract<Expr, { kind: "member" }>>, handle: string): string | undefined {
+    const which = UDP_OPTIONS.indexOf(callee.name);
+    const group = callee.name === "joinMulticast" || callee.name === "leaveMulticast";
+    let value = "0";
+    if (!group) {
+      value = this.value(e.args[0]!);
+      if (callee.name !== "setMulticastTtl") {
+        const wide = this.temp();
+        this.emit(`${wide} = zext i1 ${value} to i64`);
+        value = wide;
+      }
+    }
+    const address = group ? this.value(e.args[0]!) : "null";
+    const iface = !group ? "null" : e.args.length > 1 ? this.value(e.args[1]!) : this.text("");
+    const [parts, status, failed, bad, good] = [this.alloca("[4 x ptr]"), this.temp(), this.temp(), this.label(), this.label()];
+    this.emit(`store [4 x ptr] zeroinitializer, ptr ${parts}`);
+    this.emit(`${status} = call i32 @fsh_rt_udp_option(ptr ${handle}, i32 ${which}, i64 ${value}, ptr ${address}, ptr ${iface}, ptr ${parts})`);
+    this.emit(`${failed} = icmp ne i32 ${status}, 1`);
+    this.emit(`br i1 ${failed}, label %${bad}, label %${good}`);
+    this.startBlock(bad);
+    const part = this.cur().raises.get(e)!.from as ClassType;
+    const ioError2 = this.ioError(parts, part);
+    this.raised(e, ioError2);
+    this.startBlock(good);
+    return undefined;
+  }
 
   // A UdpSocket's wait: a count on the socket, then what its leaf's frame carries in order, the
   // bytes and address of a send, a connect's address, or nothing for a receive.
@@ -4973,6 +5024,15 @@ class Codegen implements PrintHost, ComptimeHost {
   // A Cell's method: a plain load or store where it lives, which only one thread can reach.
   cellCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: InteriorType, at: string): string | undefined {
     const ty = this.llvm(this.tables.typing.rec(t).of);
+    // Both are read before either is written, so a Cell swapped with itself keeps its value.
+    if (callee.name === "swap") {
+      const [other, mine, theirs] = [this.value(e.args[0]!), this.temp(), this.temp()];
+      this.emit(`${mine} = load ${ty}, ptr ${at}`);
+      this.emit(`${theirs} = load ${ty}, ptr ${other}`);
+      this.emit(`store ${ty} ${theirs}, ptr ${at}`);
+      this.emit(`store ${ty} ${mine}, ptr ${other}`);
+      return undefined;
+    }
     // The argument runs first: it may use the same Cell.
     const given = callee.name === "get" ? undefined : this.owned(e.args[0]!);
     const old = this.temp();
@@ -6694,14 +6754,72 @@ class Codegen implements PrintHost, ComptimeHost {
   }
 
 
+  // A binary operator's result from its operands' values: a comparison, or arithmetic.
+  compareOperands(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>, condition: string | undefined, a: string, b: string): string {
+    // A literal, as a literal type argument is, compares by value, and two types of different
+    // bases, as an instance's argument and a value of its bound may have, are never equal.
+    const [lt, rt] = [this.tables.typing.lower(this.valueType(e.left)), this.tables.typing.lower(this.valueType(e.right))];
+    if ((e.op === "===" || e.op === "!==") && (lt !== rt || this.kindOf(lt) === "literal")) {
+      const same = this.mixedNumbers(a, lt, b, rt) ?? this.conversions().equals(a, lt, b, rt);
+      if (e.op === "===") return same;
+      const differ = this.temp();
+      this.emit(`${differ} = xor i1 ${same}, true`);
+      return differ;
+    }
+    // An operand keeps a literal type only when both are the same string literal.
+    const type = this.cur().coercions.get(e.left) ?? this.cur().types.get(e.left)!;
+    if ((condition === undefined || condition === "")) return this.numeric(e.op, a, b, { start: e.start, end: e.end }, type);
+    // Empty values are always equal.
+    if (type === "null") return String(e.op === "===");
+    // Raw pointers compare by address.
+    if (this.kindOf(type) === "pointer") {
+      const same = this.temp();
+      this.emit(`${same} = icmp ${condition} ptr ${a}, ${b}`);
+      return same;
+    }
+    // Values holding objects, arrays or instances compare part by part.
+    if (compound(this.tables.typing, type)) {
+      const same = this.deepEquals(a, b, type);
+      if (e.op === "===") return same;
+      const differ = this.temp();
+      this.emit(`${differ} = xor i1 ${same}, true`);
+      return differ;
+    }
+    const result = this.temp();
+    if (isFloat(type) && this.sameValue && (e.op === "===" || e.op === "!==")) {
+      const same = this.conversions().sameFloat(a, b, type);
+      if (e.op === "===") return same;
+      this.emit(`${result} = xor i1 ${same}, true`);
+      return result;
+    }
+    if (isFloat(type)) {
+      this.emit(`${result} = fcmp ${FLOAT_COMPARISON.get(e.op)!} ${this.llvm(type)} ${a}, ${b}`);
+      return result;
+    }
+    // Strings and bigints compare by the runtime's order: below, equal or above zero.
+    if (type === "string" || type === "bigint") {
+      const order = this.temp();
+      this.emit(`${order} = call i32 @fsh_rt_${type === "string" ? "str" : "big"}_compare(ptr ${a}, ptr ${b})`);
+      this.emit(`${result} = icmp ${condition} i32 ${order}, 0`);
+      return result;
+    }
+    // An ordering of unsigned numbers compares them as unsigned.
+    const unsigned = isInteger(type) && !integerInfo(type).signed && condition.startsWith("s");
+    this.emit(`${result} = icmp ${unsigned ? `u${condition.slice(1)}` : condition} ${this.llvm(type)} ${a}, ${b}`);
+    return result;
+  }
+
+
   // Whether two values of one compound type are equal, part by part, through the function made
   // for the type, which a type holding itself calls again.
   deepEquals(this: Mut<this>, a: string, b: string, type: Type): string {
-    let name = this.comparers.get(type);
+    let name = this.sameValue ? this.sameComparers.get(type) : this.comparers.get(type);
     if ((name === undefined || name === "")) {
       const described2 = this.tables.typing.described(type);
-      name = `@fsh.eq.${this.stableId("eq", described2, typeOwner(type))}`;
-      this.comparers.set(type, name);
+      const kind = this.sameValue ? "same" : "eq";
+      name = `@fsh.${kind}.${this.stableId(kind, described2, typeOwner(type))}`;
+      if (this.sameValue) this.sameComparers.set(type, name);
+      else this.comparers.set(type, name);
       const saved = this.setAside();
       const t = this.llvm(type);
       const line = `ret i1 ${this.compareParts("%a", "%b", type as Exclude<Type, string>)}`;
@@ -11888,12 +12006,13 @@ class Codegen implements PrintHost, ComptimeHost {
       if (this.tables.asserts.has(e)) return this.assertCall(e);
       if (this.tables.fixedPrints.has(e)) return this.toFixed(e);
       if (this.tables.integerCalls.has(e)) return this.integerMethodCall(e);
-      if (this.tables.regexCalls.get(e) === "exec") return this.regexExec(e);
+      if (this.tables.regexCalls.get(e) === "exec" || this.tables.regexCalls.get(e) === "execAt") return this.regexExec(e);
       if (this.tables.regexStringCalls.has(e)) return this.regexString(e, this.tables.regexStringCalls.get(e)!);
-      if (this.tables.regexCalls.get(e) === "test") {
+      if (this.tables.regexCalls.get(e) === "test" || this.tables.regexCalls.get(e) === "testAt") {
         const re = this.value((e.callee as Extract<Expr, { kind: "member" }>).object);
         const [found, yes] = [this.temp(), this.temp()];
-        const line7 = `${found} = call i32 @fsh_rt_regex_test(ptr ${re}, ptr ${this.value(e.args[0]!)})`;
+        const text = this.value(e.args[0]!);
+        const line7 = e.args.length > 1 ? `${found} = call i32 @fsh_rt_regex_test_at(ptr ${re}, ptr ${text}, i64 ${this.value(e.args[1]!)})` : `${found} = call i32 @fsh_rt_regex_test(ptr ${re}, ptr ${text})`;
         this.emit(line7);
         this.emit(`${yes} = icmp ne i32 ${found}, 0`);
         return yes;
@@ -12068,6 +12187,20 @@ class Codegen implements PrintHost, ComptimeHost {
         this.emit(line18);
         this.emit(`${result} = icmp eq ptr ${a}, ${b}`);
         return result;
+      }
+      if (e.callee.kind === "member" && this.tables.bigWraps.has(e)) {
+        const bits = this.value(e.args[0]!);
+        let big = this.value(e.args[1]!);
+        if (this.isRef(this.valueType(e.args[1]!))) {
+          const at = big;
+          big = this.temp();
+          this.emit(`${big} = load ptr, ptr ${at}`);
+        }
+        const made = this.temp();
+        const line = `call ptr @fsh_rt_big_as_n(ptr ${big}, i64 ${bits}, i32 ${e.callee.name === "asIntN" ? 1 : 0}, ptr ${this.panicAt({ start: e.start, end: e.end })})`;
+        this.unwinding(line, made);
+        if (!this.cur().types.has(e)) this.pending.push({ v: made, type: "bigint" });
+        return made;
       }
       if (e.callee.kind === "member" && this.kindOf(this.valueType(e.callee.object)) === "pointer") return this.pointerCall(e, e.callee);
       if (e.callee.kind === "member" && this.kindOf(this.referent(this.valueType(e.callee.object))) === "interior") return this.atomicCall(e, e.callee);
@@ -14756,7 +14889,9 @@ class Codegen implements PrintHost, ComptimeHost {
         this.emit(`${outcome} = call i32 @fsh_rt_sleep(ptr ${at}, ptr %cx)`);
       } else if (leaf.method === "acquire") {
         const [permit, made] = [this.alloca("ptr"), this.temp()];
-        this.emit(`${outcome} = call i32 @fsh_rt_semaphore_acquire(ptr ${handle}, ptr %cx, ptr ${permit}, ptr ${at})`);
+        const [slotsAt, slots] = this.taskField(inner, at, 2);
+        this.emit(`${slots} = load i64, ptr ${slotsAt}`);
+        this.emit(`${outcome} = call i32 @fsh_rt_semaphore_acquire(ptr ${handle}, i64 ${slots}, ptr %cx, ptr ${permit}, ptr ${at})`);
         this.emit(`${made} = load ptr, ptr ${permit}`);
         given = made;
       } else if (leaf.method === "send") {
@@ -16028,55 +16163,18 @@ class Codegen implements PrintHost, ComptimeHost {
           return same;
         }
         const first = (cg: Mut<Codegen>, x: Ref<Expr>) => (x.id === e.left.id ? cg.operandBefore(x, e.right) : cg.value(x));
+        const saved = this.sameValue;
+        if (this.tables.sameValues.has(e)) this.sameValue = true;
         const tested = this.conversions().test(e, true);
-        if ((tested !== undefined && tested !== "")) return tested;
+        if ((tested !== undefined && tested !== "")) {
+          this.sameValue = saved;
+          return tested;
+        }
         const condition = COMPARISON.get(e.op);
         const [a, b] = [first(this, e.left), this.value(e.right)];
-        // A literal, as a literal type argument is, compares by value, and two types of different
-        // bases, as an instance's argument and a value of its bound may have, are never equal.
-        const [lt, rt] = [this.tables.typing.lower(this.valueType(e.left)), this.tables.typing.lower(this.valueType(e.right))];
-        if ((e.op === "===" || e.op === "!==") && (lt !== rt || this.kindOf(lt) === "literal")) {
-          const same = this.mixedNumbers(a, lt, b, rt) ?? this.conversions().equals(a, lt, b, rt);
-          if (e.op === "===") return same;
-          const differ = this.temp();
-          this.emit(`${differ} = xor i1 ${same}, true`);
-          return differ;
-        }
-        // An operand keeps a literal type only when both are the same string literal.
-        const type = this.cur().coercions.get(e.left) ?? this.cur().types.get(e.left)!;
-        if ((condition === undefined || condition === "")) return this.numeric(e.op, a, b, { start: e.start, end: e.end }, type);
-        // Empty values are always equal.
-        if (type === "null") return String(e.op === "===");
-        // Raw pointers compare by address.
-        if (this.kindOf(type) === "pointer") {
-          const same = this.temp();
-          this.emit(`${same} = icmp ${condition} ptr ${a}, ${b}`);
-          return same;
-        }
-        // Values holding objects, arrays or instances compare part by part.
-        if (compound(this.tables.typing, type)) {
-          const same = this.deepEquals(a, b, type);
-          if (e.op === "===") return same;
-          const differ = this.temp();
-          this.emit(`${differ} = xor i1 ${same}, true`);
-          return differ;
-        }
-        const result = this.temp();
-        if (isFloat(type)) {
-          this.emit(`${result} = fcmp ${FLOAT_COMPARISON.get(e.op)!} ${this.llvm(type)} ${a}, ${b}`);
-          return result;
-        }
-        // Strings and bigints compare by the runtime's order: below, equal or above zero.
-        if (type === "string" || type === "bigint") {
-          const order = this.temp();
-          this.emit(`${order} = call i32 @fsh_rt_${type === "string" ? "str" : "big"}_compare(ptr ${a}, ptr ${b})`);
-          this.emit(`${result} = icmp ${condition} i32 ${order}, 0`);
-          return result;
-        }
-        // An ordering of unsigned numbers compares them as unsigned.
-        const unsigned = isInteger(type) && !integerInfo(type).signed && condition.startsWith("s");
-        this.emit(`${result} = icmp ${unsigned ? `u${condition.slice(1)}` : condition} ${this.llvm(type)} ${a}, ${b}`);
-        return result;
+        const same = this.compareOperands(e, condition, a, b);
+        this.sameValue = saved;
+        return same;
       }
       // A quote is made only while compiling; one reached when the program runs panics.
       case "tagged": {
@@ -16707,6 +16805,18 @@ class Codegen implements PrintHost, ComptimeHost {
       }
       return this.built(data, n, n);
     }
+    if (typeof v === "object" && v.kind === "array" && r?.kind === "fixed") {
+      let made = "zeroinitializer";
+      let slot: usize = 0;
+      for (const item of v.items) {
+        const next = this.temp();
+        const baked = this.bake(item, r.element);
+        this.emit(`${next} = insertvalue ${this.llvm(type)} ${made}, ${this.llvm(r.element)} ${baked}, ${slot}`);
+        made = next;
+        slot++;
+      }
+      return made;
+    }
     if (typeof v === "object" && r !== undefined && (r.kind === "object" || r.kind === "class" || r.kind === "variant")) {
       let made = "zeroinitializer";
       let slot: usize = 0;
@@ -16748,18 +16858,19 @@ class Codegen implements PrintHost, ComptimeHost {
     }
     const re = this.value(object);
     const operand = this.value(e.args[0]!);
-    const result = this.execOf(regexT, option, re, operand);
+    const from = e.args.length > 1 ? this.value(e.args[1]!) : "0";
+    const result = this.execOf(regexT, option, re, operand, from);
     if (!this.cur().types.has(e)) this.pending.push({ v: result, type: option });
     return result;
   }
 
 
-  // The first match of a regex in s, or null.
-  execOf(this: Mut<this>, regexT: RegexType, option: UnionType, re: string, s: string): string {
+  // The first match of a regex in s from the code unit `from` on, or null.
+  execOf(this: Mut<this>, regexT: RegexType, option: UnionType, re: string, s: string, from: string = "0"): string {
     const match = this.tables.typing.rec(option).members.find((m) => m !== "null") as ObjectType;
     const groups = this.tables.typing.rec(regexT).captures.length + 1;
     const [out, found, yes] = [this.alloca(`[${groups * 2} x i64]`), this.temp(), this.temp()];
-    this.emit(`${found} = call i32 @fsh_rt_regex_match(ptr ${re}, ptr ${s}, ptr ${out})`);
+    this.emit(from === "0" ? `${found} = call i32 @fsh_rt_regex_match(ptr ${re}, ptr ${s}, ptr ${out})` : `${found} = call i32 @fsh_rt_regex_match_at(ptr ${re}, ptr ${s}, i64 ${from}, ptr ${out})`);
     this.emit(`${yes} = icmp ne i32 ${found}, 0`);
     const [made, none, done] = [this.label(), this.label(), this.label()];
     this.emit(`br i1 ${yes}, label %${made}, label %${none}`);
@@ -16779,21 +16890,33 @@ class Codegen implements PrintHost, ComptimeHost {
 
 
   // A match built from the starts and ends the runtime wrote at `slots`: slices of s, with null
-  // for a group that took no part.
-  matchValue(this: Mut<this>, regexT: RegexType, match: ObjectType, s: string, slots: string): string {
+  // for a group that took no part. Its `indices` is built the same way with each part a
+  // `[start, end]` pair.
+  matchValue(this: Mut<this>, regexT: RegexType, match: ObjectType, s: string, slots: string, part: Type = "string"): string {
     const at = (cg: Mut<Codegen>, k: usize) => {
       const [p, v] = [cg.temp(), cg.temp()];
       cg.emit(`${p} = getelementptr i64, ptr ${slots}, i64 ${k}`);
       cg.emit(`${v} = load i64, ptr ${p}`);
       return v;
     };
-    // A group's text, or null when it took no part; one of a name's groups that took part.
+    // A group's text, or its start and end as a pair.
+    const piece = (cg: Mut<Codegen>, i: usize, start: string) => {
+      const end = at(cg, i * 2 + 1);
+      if (part !== "string") {
+        const [first, pair] = [cg.temp(), cg.temp()];
+        cg.emit(`${first} = insertvalue ${cg.llvm(part)} undef, i64 ${start}, 0`);
+        cg.emit(`${pair} = insertvalue ${cg.llvm(part)} ${first}, i64 ${end}, 1`);
+        return pair;
+      }
+      const v = cg.temp();
+      cg.emit(`${v} = call ptr @fsh_rt_str_slice(ptr ${s}, i64 ${start}, i64 ${end}, i32 2)`);
+      return v;
+    };
+    // A group's part, or null when it took no part; one of a name's groups that took part.
     const capture = (cg: Mut<Codegen>, indexes: usize[], type: Type) => {
-      if (type === "string") {
-        const v = cg.temp();
-        const line = `${v} = call ptr @fsh_rt_str_slice(ptr ${s}, i64 ${at(cg, indexes[0]! * 2)}, i64 ${at(cg, indexes[0]! * 2 + 1)}, i32 2)`;
-        cg.emit(line);
-        return v;
+      if (type === part) {
+        const start = at(cg, indexes[0]! * 2);
+        return piece(cg, indexes[0]!, start);
       }
       let result = cg.convert("zeroinitializer", "null", type);
       for (const i of indexes) {
@@ -16802,10 +16925,8 @@ class Codegen implements PrintHost, ComptimeHost {
         cg.emit(`${took} = icmp sge i64 ${start}, 0`);
         cg.emit(`br i1 ${took}, label %${yes}, label %${next}`);
         cg.startBlock(yes);
-        const text = cg.temp();
-        const line2 = `${text} = call ptr @fsh_rt_str_slice(ptr ${s}, i64 ${start}, i64 ${at(cg, i * 2 + 1)}, i32 2)`;
-        cg.emit(line2);
-        const some = cg.convert(text, "string", type);
+        const text = piece(cg, i, start);
+        const some = cg.convert(text, part, type);
         const filled = cg.block;
         cg.emit(`br label %${next}`);
         cg.startBlock(next);
@@ -16825,6 +16946,10 @@ class Codegen implements PrintHost, ComptimeHost {
       if (/^\d+$/.test(f.name)) v = capture(this, [parseInt(f.name)! as usize], f.type);
       else if (f.name === "index") v = at(this, 0);
       else if (f.name === "input") v = this.copied(s, "string");
+      else if (f.name === "indices") {
+        const pair = this.tables.typing.tupleType(["i64", "i64"]);
+        v = this.matchValue(regexT, f.type as ObjectType, s, slots, pair);
+      }
       else {
         const named = f.type as ObjectType;
         let inner = "undef";

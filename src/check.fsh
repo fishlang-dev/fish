@@ -333,6 +333,13 @@ function usingInHead(s: Ref<Extract<Stmt, { kind: "let" }>>): CompileError {
   return new CompileError("E0411", `'${s.keyword}' can't be declared in a 'for' head; declare it in the loop's body, where it is disposed at the end of each pass`, s.start, s.start + s.keyword.length);
 }
 
+// A pattern of names, holes and renames only, which a loop takes apart part by part.
+function namesOnly(p: Ref<Extract<Pattern, { kind: "array" | "object" }>>): boolean {
+  if (p.rest !== undefined) return false;
+  if (p.kind === "array") return p.elements.every((x) => x === undefined || x.kind === "ident");
+  return p.props.every((q) => q.value.kind === "ident");
+}
+
 // A loop's `let`, which is what its left side is once a loop's pattern is lowered.
 /** @throws {CompileError} */
 function loopLet(left: Ref<Stmt | Pattern>): Ref<Extract<Stmt, { kind: "let" }>> {
@@ -1048,6 +1055,8 @@ function lowered(tables: Mut<Tables>, given: Stmt[], library: boolean): Stmt[] {
   lowerDefaults(tables, written);
   if (!library) timersRunAsync(tables.ids, written, tables.timerMains);
   let std = stdFor(tables, written);
+  // std's classes name their iterators with `[Symbol.iterator]`, as a program's do.
+  lowerKeys(std);
   let program = [...lowerOverloads(tables.ids, std), ...written];
   separatePrivateNames(program);
   return program;
@@ -2866,20 +2875,25 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     if (explicit > 0 || f.params.some((p) => p.comptime)) {
       throw new CompileError("E0801", `'typeof' of the generic function '${f.name}' isn't supported yet: it has a type per instance, and none is chosen here`, at.start, at.end);
     }
-    if (f.generator === true) throw unsupported("generator functions in 'typeof' types", at);
     const def = this.instancing().definition(f);
     const defId = def.id;
     const bindings = copyScope(def.bindings);
-    // An async function's written `Promise<T>` is its type; any other interface result, or one
-    // left to inference, is worked out from the body.
+    // An async function's written `Promise<T>` and a generator's written `Generator<T>` are their
+    // types; any other interface result, or one left to inference, is worked out from the body.
     const declared = this.instancing().returnTypeOf(f, copyScope(bindings));
     let result: Type;
-    if (declared !== undefined && (f.async === true || !this.isInterface(declared))) result = declared;
+    if (declared !== undefined && (f.async === true || f.generator === true || !this.isInterface(declared))) result = declared;
     else {
       this.unlaid(f.name, at);
       const returns = this.returnOf(defId, at);
-      const future = this.recOf(returns);
-      result = f.async === true && future !== undefined && future.kind === "future" ? this.tables.typing.promiseInterface(future.gives) : returns;
+      const made = this.recOf(returns);
+      if (made !== undefined && made.kind === "generator") {
+        // A generator's own type is its frame; what it is to a caller is the interface it gives.
+        const yields = made.yields;
+        const sends = made.sends;
+        if (made.async === true) result = this.tables.typing.asyncGeneratorInterface(yields);
+        else result = sends === undefined ? this.tables.typing.generatorInterface(yields) : this.tables.typing.generatorInterface(yields, sends);
+      } else result = f.async === true && made !== undefined && made.kind === "future" ? this.tables.typing.promiseInterface(made.gives) : returns;
     }
     const open = openParam(this.tables.typing, result, true);
     if (open !== undefined) {
@@ -5944,7 +5958,7 @@ class BodyChecker implements Context, GuardHost {
       // A rest tuple's `...rest` takes its array where its fixed elements end, or a copy of the
       // part after the names taken from it, as an array pattern's rest is, when they copy.
       const later = (pattern.elements.length as i64) - (elements.length as i64);
-      if (pattern.rest !== undefined && (many === undefined || later < 0 || (later > 0 && !this.cx.tables.typing.isCopy(many)))) throw unsupported(many === undefined ? "rest elements in tuple patterns" : later < 0 ? "rest patterns that don't start where a tuple's rest elements do" : "rest patterns after names taken from rest elements whose type doesn't copy", pattern.rest!);
+      if (pattern.rest !== undefined && many !== undefined && (later < 0 || (later > 0 && !this.cx.tables.typing.isCopy(many)))) throw unsupported(later < 0 ? "rest patterns that don't start where a tuple's rest elements do" : "rest patterns after names taken from rest elements whose type doesn't copy", pattern.rest!);
       for (let i: usize = 0; i < pattern.elements.length; i++) {
         if (pattern.elements[i] === undefined) continue;
         const p: Ref<Pattern> = pattern.elements[i]!;
@@ -5966,7 +5980,17 @@ class BodyChecker implements Context, GuardHost {
         const intId = nextId(this.cx.tables.ids);
         this.addPart(parts, p, { id: indexId, kind: "index", object, index: { id: intId, kind: "int", value: BigInt(i), ...at }, optional: false, ...at }, i < elements.length ? elements[i]! : many!);
       }
-      if (pattern.rest !== undefined) {
+      // A fixed-length tuple's rest is a tuple of the elements after the names, as an object's
+      // rest is an object of the fields not named.
+      if (pattern.rest !== undefined && many === undefined) {
+        const rest: Ref<Pattern> = pattern.rest!;
+        const at = { start: rest.start, end: rest.end };
+        let left = arrayExprOf(nextId(this.cx.tables.ids), at);
+        for (let i = pattern.elements.length; i < elements.length; i++) {
+          left.elements.push({ id: nextId(this.cx.tables.ids), kind: "index", object: this.partFrom(source, indexes, held, at), index: { id: nextId(this.cx.tables.ids), kind: "int", value: BigInt(i), ...at }, optional: false, ...at });
+        }
+        parts.push([clonePattern(rest), left, this.cx.tables.typing.tupleType(elements.slice(pattern.elements.length as i64))]);
+      } else if (pattern.rest !== undefined) {
         const rest: Ref<Pattern> = pattern.rest!;
         const at = { start: rest.start, end: rest.end };
         const array: Expr = { id: nextId(this.cx.tables.ids), kind: "member", object: this.partFrom(source, indexes, held, at), name: "...", optional: false, ...at };
@@ -6000,12 +6024,14 @@ class BodyChecker implements Context, GuardHost {
     } else throw new CompileError("E0003", `'[ ... ]' destructures a tuple, like '[i64, string]', or an array, not '${this.cx.tables.typing.show(destructuring)}'`, pattern.start, pattern.end);
     let lets: Stmt[] = [];
     while (parts.length > 0) {
-      const [target, partInit] = parts.shift()!;
+      const [target, partInit, partType] = parts.shift()!;
       const at = { start: target.start, end: target.end };
       // A part of a borrowed value is borrowed too, as a loop's pattern's parts are; an array's
       // parts copy.
       const lent = borrowed && target.kind === "ident" && (partInit.kind === "member" || (partInit.kind === "index" && this.cx.tables.typing.isTuple(whole)));
-      const declarator: Declarator = { id: nextId(this.cx.tables.ids), target, type: undefined, init: partInit, ...at };
+      // Only a tuple's rest is made as an array literal, which its type keeps a tuple.
+      const annotated = partInit.kind === "array" ? this.tuplePreset(partType, at) : undefined;
+      const declarator: Declarator = { id: nextId(this.cx.tables.ids), target, type: annotated, init: partInit, ...at };
       if (lent) this.cx.tables.loopParts.add({ ...declarator });
       lets.push(letOf(nextId(this.cx.tables.ids), s.keyword, declarator, at));
     }
@@ -6133,7 +6159,7 @@ class BodyChecker implements Context, GuardHost {
 
   /** @throws {CompileError} */
   loopPattern(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, d: Ref<Declarator>, pattern: Ref<Extract<Pattern, { kind: "array" | "object" }>>): Stmt {
-    if (pattern.rest !== undefined) throw unsupported("rest patterns", pattern.rest!);
+    if (!namesOnly(pattern)) return this.loopDestructure(s, d, pattern);
     // Each name the pattern binds, and how its part is read from the element: by position, or
     // by key.
     let parts: { id: usize; name: string; at: Span; index: usize | undefined; key: string; read: Span }[] = [];
@@ -6176,6 +6202,22 @@ class BodyChecker implements Context, GuardHost {
     lets.push(body);
     const declared = this.cx.tables.rewrites.replaceStmt(left, { ...left, declarations: [target] }) as Extract<Stmt, { kind: "let" }>;
     return this.cx.tables.rewrites.replaceStmt(s, { ...s, left: declared, body: lets });
+  }
+
+  // A loop pattern with a rest, a default or a nested pattern: the element goes to a variable
+  // named for the pattern, destructured at the top of the body as a declaration of it is.
+  /** @throws {CompileError} */
+  private loopDestructure(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, d: Ref<Declarator>, pattern: Ref<Extract<Pattern, { kind: "array" | "object" }>>): Stmt {
+    const held = patternText(pattern);
+    const at = { start: pattern.start, end: pattern.end };
+    const left = loopLet(s.left);
+    const whole: Expr = { id: nextId(this.cx.tables.ids), kind: "ident", name: held, ...at };
+    const parts: Declarator = { id: nextId(this.cx.tables.ids), target: clonePattern(pattern), type: undefined, init: whole, ...at };
+    const target: Declarator = this.cx.tables.rewrites.replaceDeclarator(d, { ...d, target: { id: nextId(this.cx.tables.ids), kind: "ident", name: held, ...at } });
+    // The loop's own body is a block inside the parts' scope, so it may declare their names.
+    const body: Stmt = { id: nextId(this.cx.tables.ids), kind: "block", body: s.body.slice(), start: s.body.length > 0 ? s.body[0]!.start : s.end, end: s.end };
+    const declared = this.cx.tables.rewrites.replaceStmt(left, { ...left, declarations: [target] }) as Extract<Stmt, { kind: "let" }>;
+    return this.cx.tables.rewrites.replaceStmt(s, { ...s, left: declared, body: [letOf(nextId(this.cx.tables.ids), left.keyword, parts, at), body] });
   }
 
   // A name a loop's pattern binds: its part of the element, borrowed when the element is.
@@ -7006,6 +7048,18 @@ class BodyChecker implements Context, GuardHost {
         this.thrownAt(cloneStmt(s), { start: s.start, end: s.end }, s.value);
         return undefined;
       case "try": {
+        // A destructured catch parameter is a variable named for its pattern, destructured at the
+        // top of the handler as a declaration of it is.
+        if (s.param !== undefined && (s.param.kind === "array" || s.param.kind === "object") && s.handler !== undefined) {
+          const held = patternText(s.param);
+          const at = { start: s.param.start, end: s.param.end };
+          const whole: Expr = { id: nextId(this.cx.tables.ids), kind: "ident", name: held, ...at };
+          const parts: Declarator = { id: nextId(this.cx.tables.ids), target: clonePattern(s.param), type: undefined, init: whole, ...at };
+          let handler: Stmt[] = [letOf(nextId(this.cx.tables.ids), "let", parts, at)];
+          for (const x of s.handler!) handler.push(cloneStmt(x));
+          const lowered = this.cx.tables.rewrites.replaceStmt(s, { ...s, param: { id: nextId(this.cx.tables.ids), kind: "ident", name: held, ...at }, handler });
+          return this.statement(lowered);
+        }
         // Without a catch, what the block raises goes on out, after the `finally`.
         if (s.handler === undefined) {
           this.state.finalizing++;

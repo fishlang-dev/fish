@@ -873,7 +873,7 @@ class JsEmitter {
     if (t.fileCalls.has(e) || t.syncFileCalls.has(e)) throw this.refused("file reads and writes", at);
     if (t.joinCalls.has(e) || t.groupCalls.has(e) || t.blockingRuns.has(e)) throw this.refused("threads and task groups", at);
     if (t.inspectCalls.has(e)) throw this.refused("'inspect' calls", at);
-    if (t.deepEqualities.has(e)) throw this.refused("deep equality checks", at);
+    if (t.sameValues.has(e)) throw this.refused("'isDeepStrictEqual' and 'Object.is'", at);
   }
 
   /** @throws {CompileError} */
