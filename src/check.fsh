@@ -5956,7 +5956,7 @@ class BodyChecker implements Context, GuardHost {
       // A rest tuple's `...rest` takes its array where its fixed elements end, or a copy of the
       // part after the names taken from it, as an array pattern's rest is, when they copy.
       const later = (pattern.elements.length as i64) - (elements.length as i64);
-      if (pattern.rest !== undefined && (many === undefined || later < 0 || (later > 0 && !this.cx.tables.typing.isCopy(many)))) throw unsupported(many === undefined ? "rest elements in tuple patterns" : later < 0 ? "rest patterns that don't start where a tuple's rest elements do" : "rest patterns after names taken from rest elements whose type doesn't copy", pattern.rest!);
+      if (pattern.rest !== undefined && many !== undefined && (later < 0 || (later > 0 && !this.cx.tables.typing.isCopy(many)))) throw unsupported(later < 0 ? "rest patterns that don't start where a tuple's rest elements do" : "rest patterns after names taken from rest elements whose type doesn't copy", pattern.rest!);
       for (let i: usize = 0; i < pattern.elements.length; i++) {
         if (pattern.elements[i] === undefined) continue;
         const p: Ref<Pattern> = pattern.elements[i]!;
@@ -5978,7 +5978,17 @@ class BodyChecker implements Context, GuardHost {
         const intId = nextId(this.cx.tables.ids);
         this.addPart(parts, p, { id: indexId, kind: "index", object, index: { id: intId, kind: "int", value: BigInt(i), ...at }, optional: false, ...at }, i < elements.length ? elements[i]! : many!);
       }
-      if (pattern.rest !== undefined) {
+      // A fixed-length tuple's rest is a tuple of the elements after the names, as an object's
+      // rest is an object of the fields not named.
+      if (pattern.rest !== undefined && many === undefined) {
+        const rest: Ref<Pattern> = pattern.rest!;
+        const at = { start: rest.start, end: rest.end };
+        let left = arrayExprOf(nextId(this.cx.tables.ids), at);
+        for (let i = pattern.elements.length; i < elements.length; i++) {
+          left.elements.push({ id: nextId(this.cx.tables.ids), kind: "index", object: this.partFrom(source, indexes, held, at), index: { id: nextId(this.cx.tables.ids), kind: "int", value: BigInt(i), ...at }, optional: false, ...at });
+        }
+        parts.push([clonePattern(rest), left, this.cx.tables.typing.tupleType(elements.slice(pattern.elements.length as i64))]);
+      } else if (pattern.rest !== undefined) {
         const rest: Ref<Pattern> = pattern.rest!;
         const at = { start: rest.start, end: rest.end };
         const array: Expr = { id: nextId(this.cx.tables.ids), kind: "member", object: this.partFrom(source, indexes, held, at), name: "...", optional: false, ...at };
@@ -6012,12 +6022,14 @@ class BodyChecker implements Context, GuardHost {
     } else throw new CompileError("E0003", `'[ ... ]' destructures a tuple, like '[i64, string]', or an array, not '${this.cx.tables.typing.show(destructuring)}'`, pattern.start, pattern.end);
     let lets: Stmt[] = [];
     while (parts.length > 0) {
-      const [target, partInit] = parts.shift()!;
+      const [target, partInit, partType] = parts.shift()!;
       const at = { start: target.start, end: target.end };
       // A part of a borrowed value is borrowed too, as a loop's pattern's parts are; an array's
       // parts copy.
       const lent = borrowed && target.kind === "ident" && (partInit.kind === "member" || (partInit.kind === "index" && this.cx.tables.typing.isTuple(whole)));
-      const declarator: Declarator = { id: nextId(this.cx.tables.ids), target, type: undefined, init: partInit, ...at };
+      // Only a tuple's rest is made as an array literal, which its type keeps a tuple.
+      const annotated = partInit.kind === "array" ? this.tuplePreset(partType, at) : undefined;
+      const declarator: Declarator = { id: nextId(this.cx.tables.ids), target, type: annotated, init: partInit, ...at };
       if (lent) this.cx.tables.loopParts.add({ ...declarator });
       lets.push(letOf(nextId(this.cx.tables.ids), s.keyword, declarator, at));
     }
