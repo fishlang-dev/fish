@@ -9,7 +9,7 @@
 // expect: 0 0 31 * * 2024-01-31T00:00:00.000Z 2024-03-31T00:00:00.000Z 2024-05-31T00:00:00.000Z
 // expect: * * * * * 2024-01-01T00:01:00.000Z 2024-01-01T00:02:00.000Z 2024-01-01T00:03:00.000Z
 // expect: 0 0 * * sun 2024-01-07T00:00:00.000Z 2024-01-14T00:00:00.000Z 2024-01-21T00:00:00.000Z
-function show(expression: string) {
+function show(expression: string): void throws TypeError {
   // 2024-01-01T00:00:30Z, a Monday.
   let t: i64 = 1704067230000;
   let out = expression.replaceAll("\t", " ");
@@ -20,7 +20,7 @@ function show(expression: string) {
   }
   console.log(out);
 }
-function main() {
+function main(): void throws TypeError {
   for (const e of ["*/5 * * * *", "0 9 * * MON-FRI", "30 2 29 2 *", "0 0 1,15 * 0", "0 12 * JAN,mar 7", "15 10-12/2 * * *", "5/20 * * * *", "0 0 31 * *", "* * * * *", "0\t0 * * sun"]) show(e);
 }
 // case: schedule_invalid
@@ -69,7 +69,7 @@ async function main() {
 async function job(signal: AbortSignal) {
   console.log("ran");
 }
-async function main() {
+async function main(): Promise<void> throws TypeError {
   const c = new AbortController();
   c.abort();
   try {
