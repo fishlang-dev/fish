@@ -4519,6 +4519,22 @@ int64_t fsh_rt_date_now(void) {
   return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
+// The host's local time minus UTC, in seconds, at a Unix time in seconds. Worked out from
+// localtime_r's fields rather than tm_gmtoff, which Windows lacks.
+int64_t fsh_rt_utc_offset(int64_t at) {
+  time_t t = (time_t)at;
+  struct tm l;
+  if (!localtime_r(&t, &l)) return 0;
+  // Howard Hinnant's days_from_civil.
+  int64_t m = l.tm_mon + 1;
+  int64_t y = (int64_t)l.tm_year + 1900 - (m <= 2);
+  int64_t era = (y >= 0 ? y : y - 399) / 400;
+  int64_t yoe = y - era * 400;
+  int64_t doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + l.tm_mday - 1;
+  int64_t days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+  return days * 86400 + l.tm_hour * 3600 + l.tm_min * 60 + l.tm_sec - at;
+}
+
 // The wall clock's nanoseconds since the Unix epoch, as OTLP writes a span's times.
 int64_t fsh_rt_unix_nanos(void) {
   fsh_sim_init();
