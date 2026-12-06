@@ -898,7 +898,8 @@ async function first(g: Ticks): Promise<i64> {
   return r.done === false ? r.value : -1;
 }
 async function main() {
-  console.log(sum(counted(3)), sumWritten(written()), await first(ticks()));
+  const t = await first(ticks());
+  console.log(sum(counted(3)), sumWritten(written()), t);
 }
 // case: types_typeof_implicit
 // expect: 8080 ok

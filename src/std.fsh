@@ -545,7 +545,7 @@ class TextDecoder {
       s.started = started;
     });
     const bom = bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF;
-    const text = utf8Decode(bytes);
+    const text = this.__utf8(bytes);
     // Only input that isn't UTF-8 changes on its way back to bytes.
     if (fatal) {
       const back = new TextEncoder().encode(text);
@@ -556,6 +556,9 @@ class TextDecoder {
     }
     return bom && (this.#ignoreBOM || prior.started) ? "\\uFEFF" + text : text;
   }
+
+  // The intrinsic reads its bytes through a reference, as decode's own input arrives.
+  __utf8(bytes: Ref<u8[]>): string { return utf8Decode(bytes); }
 }
 // What the loader makes 'new TextDecoder(label, { fatal: true })', whose decode throws rather than
 // give U+FFFD.
@@ -15382,9 +15385,8 @@ class Arena<T> {
   }
   // Newest first, as a function's variables are dropped. A value holds references only to values
   // added before it, since none can be stored through the reference alloc gave, so whatever a
-  // value's own disposer reads is still there. Quoted, since the prelude's computed names are
-  // never lowered and this is the name a '[Symbol.dispose]' method is lowered to.
-  "[Symbol.dispose]"(this: Mut<this>) {
+  // value's own disposer reads is still there.
+  [Symbol.dispose](this: Mut<this>) {
     while (this.chunks.length > 0) {
       while (this.chunks[this.chunks.length - 1].length > 0) this.chunks[this.chunks.length - 1].pop();
       this.chunks.pop();

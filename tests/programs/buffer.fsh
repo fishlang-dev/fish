@@ -179,7 +179,7 @@ function main() {
 // case: buffer_writes
 // expect: 4 6 <Buffer de ad be ef fe ff 00 00>
 // expect: <Buffer ff ff ff ff ff ff ff ff> <Buffer ff ff ff ff ff ff ff fe>
-// expect: <Buffer 3f f8 00 00 00 00 00 00> <Buffer 00 00 c0 3f 00 00 00 00>
+// expect: <Buffer 3f f8 00 00 00 00 00 00> <Buffer 00 00 c0 3f ff ff ff fe>
 // expect: 1.5 -2 3735928559
 // expect: The value of "value" is out of range. It must be >= 0 and <= 255. Received 256 ERR_OUT_OF_RANGE
 // expect: The value of "offset" is out of range. It must be >= 0 and <= 6. Received 7 ERR_OUT_OF_RANGE

@@ -12122,7 +12122,11 @@ static int32_t fsh_udp_membership(fsh_socket *s, int32_t which, const char *grou
 // IPv6 for one bound to "::". 1 when set, or 5 with the reason.
 int32_t fsh_rt_udp_option(fsh_socket *s, int32_t which, int64_t value, fsh_str *group, fsh_str *iface, fsh_str **message) {
   int on = value != 0;
+#ifdef SO_BROADCAST
   if (which == 0) return setsockopt(s->fd, SOL_SOCKET, SO_BROADCAST, (const void *)&on, sizeof on) == 0 ? 1 : fsh_io_failed(message, "can't set broadcast", "setsockopt");
+#else
+  if (which == 0) return fsh_io_parts(message, "this system has no broadcast sockets", "ENOSYS", "setsockopt", NULL);
+#endif
   if (which == 1 || which == 2) {
     if (which == 1 && (value < 0 || value > 255)) return fsh_io_parts(message, "a multicast TTL is from 0 to 255", "EINVAL", "setsockopt", NULL);
     struct sockaddr_storage own;
@@ -15151,6 +15155,21 @@ void fsh_rt_zlib_close(z_stream *s) {
   free(s);
 }
 `;
+
+// The brotli half where libbrotli wasn't found: std:zlib's brotli functions are compiled into every
+// program importing it, so only a call of one says how to install it.
+export function brotliStub(why: string): string {
+  const said = JSON.stringify(why + "\n");
+  return String.raw`
+#include <stdint.h>
+void fsh_rt_panic(const char *message);
+void *fsh_rt_brotli_open(int64_t quality) { fsh_rt_panic(${said}); return 0; }
+void *fsh_rt_brotli_push(void *s, const uint8_t *data, int64_t length, int64_t finish, int64_t *result) { fsh_rt_panic(${said}); return 0; }
+void fsh_rt_brotli_take(void *r, uint8_t *out) { fsh_rt_panic(${said}); }
+void fsh_rt_brotli_close(void *s) {}
+void *fsh_rt_brotli_run(int64_t decoding, const int64_t *params, int64_t count, const uint8_t *data, int64_t length, int64_t limit, int64_t *result) { fsh_rt_panic(${said}); return 0; }
+`;
+}
 
 // The brotli half of the runtime, a unit of its own compiled into a program, with libbrotlienc
 // and libbrotlidec linked, only when its IR calls it. An encoder is kept open across a body's chunks, as the

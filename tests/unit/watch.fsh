@@ -392,7 +392,7 @@ test("fishc watch says once that a directory can't be watched, polls it, and sti
 }, { timeout: 120_000 });
 
 function reading(file: string): string {
-  return `import { readFileSync } from "node:fs";\nasync function main() {\n  console.error(readFileSync(${JSON.stringify(file)}, "utf8").trim());\n  await sleep(600000);\n}\n`;
+  return `import { readFileSync } from "node:fs";\nasync function main(): Promise<void> throws IoError {\n  console.error(readFileSync(${JSON.stringify(file)}, "utf8").trim());\n  await sleep(600000);\n}\n`;
 }
 
 async function edited(w: Ref<Watcher>, d: string): Promise<string> {
@@ -423,9 +423,9 @@ test("fishc watch --watch restarts on a file the program only reads, clearing th
 
 test("fishc watch refuses a debounce that isn't a whole number, and the flags on other commands", () => {
   const bad = spawnSync(fishcPath(), ["watch", "main.fsh", "--debounce", "soon"]);
-  same(bad.status ?? -1, 2, "the exit code");
+  same(String(bad.status ?? -1), "2", "the exit code");
   assert(text(bad.stderr).includes("'--debounce' takes the settle delay in milliseconds, a whole number, not 'soon'"), text(bad.stderr));
   const elsewhere = spawnSync(fishcPath(), ["build", "main.fsh", "--clear"]);
-  same(elsewhere.status ?? -1, 2, "the exit code");
+  same(String(elsewhere.status ?? -1), "2", "the exit code");
   assert(text(elsewhere.stderr).includes("are 'fishc watch' flags"), text(elsewhere.stderr));
 }, { timeout: 120_000 });

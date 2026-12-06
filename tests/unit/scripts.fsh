@@ -57,8 +57,12 @@ test("the golden runner lists its slowest programs with --slowest, and takes --f
 test("the differential script runs programs in parallel under --jobs and prints a JSON summary with --json", () => {
   const dir = scratch("fish-bun-");
   // A stand-in for Bun that prints what each program expects, so every program compared is the same.
-  writeFileSync(join(dir, "bun"), `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 9.9.9; exit 0; fi\nsed -n 's|^// expect: ||p' "$2"\n`);
-  chmodSync(join(dir, "bun"), 0o755);
+  try {
+    writeFileSync(join(dir, "bun"), `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 9.9.9; exit 0; fi\nsed -n 's|^// expect: ||p' "$2"\n`);
+    chmodSync(join(dir, "bun"), 0o755);
+  } catch (e) {
+    assert(false, `the stand-in Bun: ${e.message}`);
+  }
   const run = spawnSync("env", [`PATH=${dir}:${process.env.PATH ?? ""}`, fishcPath(), "run", join(repo(), "scripts", "differential.fsh"), "--", "--jobs", "2", "--json", "fs_cp"], { cwd: repo() });
   const out = text(run.stdout);
   removed(dir);
