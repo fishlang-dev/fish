@@ -13630,19 +13630,30 @@ static int fsh_rx_find(fsh_rx *r, int64_t from, int anchored, int64_t *out) {
 
 // Matches a regex against s, writing each group's start and end, in code units or -1, to out,
 // which holds two words per group, the whole match first.
-int fsh_rt_regex_match(const int32_t *code, fsh_str *s, int64_t *out) {
+// Matching starts at code unit 'from', as JavaScript's does at lastIndex: a position below 0
+// counts as 0, and one past the end matches nothing.
+int fsh_rt_regex_match_at(const int32_t *code, fsh_str *s, int64_t from, int64_t *out) {
   fsh_rx r;
   fsh_rx_open(&r, code, s);
-  int matched = fsh_rx_find(&r, 0, code[2] & 2, out);
+  if (from < 0) from = 0;
+  int matched = from <= r.n && fsh_rx_find(&r, from, code[2] & 2, out);
   fsh_rx_close(&r);
   return matched;
 }
 
-int fsh_rt_regex_test(const int32_t *code, fsh_str *s) {
+int fsh_rt_regex_match(const int32_t *code, fsh_str *s, int64_t *out) {
+  return fsh_rt_regex_match_at(code, s, 0, out);
+}
+
+int fsh_rt_regex_test_at(const int32_t *code, fsh_str *s, int64_t from) {
   int64_t *out = fsh_rt_alloc(code[0] * 2 * sizeof(int64_t));
-  int matched = fsh_rt_regex_match(code, s, out);
+  int matched = fsh_rt_regex_match_at(code, s, from, out);
   fsh_rt_free(out);
   return matched;
+}
+
+int fsh_rt_regex_test(const int32_t *code, fsh_str *s) {
+  return fsh_rt_regex_test_at(code, s, 0);
 }
 
 // Where the next search goes after an empty match at i: one character on, a surrogate pair

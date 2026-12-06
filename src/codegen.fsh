@@ -11888,12 +11888,13 @@ class Codegen implements PrintHost, ComptimeHost {
       if (this.tables.asserts.has(e)) return this.assertCall(e);
       if (this.tables.fixedPrints.has(e)) return this.toFixed(e);
       if (this.tables.integerCalls.has(e)) return this.integerMethodCall(e);
-      if (this.tables.regexCalls.get(e) === "exec") return this.regexExec(e);
+      if (this.tables.regexCalls.get(e) === "exec" || this.tables.regexCalls.get(e) === "execAt") return this.regexExec(e);
       if (this.tables.regexStringCalls.has(e)) return this.regexString(e, this.tables.regexStringCalls.get(e)!);
-      if (this.tables.regexCalls.get(e) === "test") {
+      if (this.tables.regexCalls.get(e) === "test" || this.tables.regexCalls.get(e) === "testAt") {
         const re = this.value((e.callee as Extract<Expr, { kind: "member" }>).object);
         const [found, yes] = [this.temp(), this.temp()];
-        const line7 = `${found} = call i32 @fsh_rt_regex_test(ptr ${re}, ptr ${this.value(e.args[0]!)})`;
+        const text = this.value(e.args[0]!);
+        const line7 = e.args.length > 1 ? `${found} = call i32 @fsh_rt_regex_test_at(ptr ${re}, ptr ${text}, i64 ${this.value(e.args[1]!)})` : `${found} = call i32 @fsh_rt_regex_test(ptr ${re}, ptr ${text})`;
         this.emit(line7);
         this.emit(`${yes} = icmp ne i32 ${found}, 0`);
         return yes;
@@ -16748,18 +16749,19 @@ class Codegen implements PrintHost, ComptimeHost {
     }
     const re = this.value(object);
     const operand = this.value(e.args[0]!);
-    const result = this.execOf(regexT, option, re, operand);
+    const from = e.args.length > 1 ? this.value(e.args[1]!) : "0";
+    const result = this.execOf(regexT, option, re, operand, from);
     if (!this.cur().types.has(e)) this.pending.push({ v: result, type: option });
     return result;
   }
 
 
-  // The first match of a regex in s, or null.
-  execOf(this: Mut<this>, regexT: RegexType, option: UnionType, re: string, s: string): string {
+  // The first match of a regex in s from the code unit `from` on, or null.
+  execOf(this: Mut<this>, regexT: RegexType, option: UnionType, re: string, s: string, from: string = "0"): string {
     const match = this.tables.typing.rec(option).members.find((m) => m !== "null") as ObjectType;
     const groups = this.tables.typing.rec(regexT).captures.length + 1;
     const [out, found, yes] = [this.alloca(`[${groups * 2} x i64]`), this.temp(), this.temp()];
-    this.emit(`${found} = call i32 @fsh_rt_regex_match(ptr ${re}, ptr ${s}, ptr ${out})`);
+    this.emit(from === "0" ? `${found} = call i32 @fsh_rt_regex_match(ptr ${re}, ptr ${s}, ptr ${out})` : `${found} = call i32 @fsh_rt_regex_match_at(ptr ${re}, ptr ${s}, i64 ${from}, ptr ${out})`);
     this.emit(`${yes} = icmp ne i32 ${found}, 0`);
     const [made, none, done] = [this.label(), this.label(), this.label()];
     this.emit(`br i1 ${yes}, label %${made}, label %${none}`);
