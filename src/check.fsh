@@ -2887,8 +2887,10 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
       const made = this.recOf(returns);
       if (made !== undefined && made.kind === "generator") {
         // A generator's own type is its frame; what it is to a caller is the interface it gives.
-        const [yields, sends] = [made.yields, made.sends];
-        result = made.async === true ? this.tables.typing.asyncGeneratorInterface(yields) : this.tables.typing.generatorInterface(yields, sends);
+        const yields = made.yields;
+        const sends = made.sends;
+        if (made.async === true) result = this.tables.typing.asyncGeneratorInterface(yields);
+        else result = sends === undefined ? this.tables.typing.generatorInterface(yields) : this.tables.typing.generatorInterface(yields, sends);
       } else result = f.async === true && made !== undefined && made.kind === "future" ? this.tables.typing.promiseInterface(made.gives) : returns;
     }
     const open = openParam(this.tables.typing, result, true);
