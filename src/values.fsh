@@ -2131,7 +2131,14 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     if (callee.kind === "ident" && callee.name === "taskGroup" && !this.ctx.byName().has("taskGroup") && (this.ctx.lookup("taskGroup", undefined) === undefined)) return this.taskGroup(e);
     // The group a `taskGroup` call hands its closure.
-    if (callee.kind === "ident" && callee.name === "task group") return { type: this.ctx.tables().typing.blockType("TaskGroup"), what: "'taskGroup'" };
+    if (callee.kind === "ident" && callee.name === "task group") {
+      if (e.args.length === 1) {
+        this.expect(e.args[0]!, "i64");
+        const n = this.value(e.args[0]!);
+        this.coerce(e.args[0]!, n, "i64", `'maxConcurrent' is an 'i64', not '${this.ctx.typing().show(n)}'`);
+      }
+      return { type: this.ctx.tables().typing.blockType("TaskGroup"), what: "'taskGroup'" };
+    }
     // `sleep(ms)`: a future done once that many milliseconds have passed, holding no thread.
     if (callee.kind === "ident" && callee.name === "sleep" && (!this.ctx.byName().has("sleep") || inStd)) {
       if (e.args.length !== 1 && e.args.length !== 2) throw new CompileError("E0504", "'sleep' takes how many milliseconds to wait, like 'sleep(250)', and may take an AbortSignal", e.start, e.end);
@@ -5655,15 +5662,17 @@ export class Expressions<C extends Context> implements Union<C> {
     const example = "as in 'await taskGroup(async (group) => { group.spawn(work()); })'";
     if (!this.ctx.st.async) throw new CompileError("E0301", "'taskGroup' can only be used inside an 'async' function, where the runtime is running", e.callee.start, e.callee.end);
     if (!this.ctx.view().awaitedNow.has(e)) throw new CompileError("E0305", `'taskGroup' is awaited where it is called, ${example}`, e.start, e.end);
-    if (e.args.length !== 1) throw new CompileError("E0305", `'taskGroup' takes one async arrow function, ${example}`, e.start, e.end);
-    const given: Ref<Expr> = e.args[0]!;
+    if (e.args.length !== 1 && e.args.length !== 2) throw new CompileError("E0305", `'taskGroup' takes one async arrow function, after '{ maxConcurrent: n }' when its tasks are limited, ${example}`, e.start, e.end);
+    const given: Ref<Expr> = e.args[e.args.length - 1]!;
+    const limit = e.args.length === 2 ? this.groupLimit(e.args[0]!) : undefined;
     if (given.kind !== "arrow" || !given.async || given.params.length !== 1) throw new CompileError("E0305", `'taskGroup' takes an async arrow function written in place, which takes the group, ${example}`, given.start, given.end);
     const group = this.ctx.tables().typing.blockType("TaskGroup");
     const signature = this.ctx.tables().typing.functionType(["group"], [group], "void");
     this.ctx.tables().typing.groupCallbacks.add(signature);
     this.ctx.tables().typing.openThrows.add(signature);
     const made: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: "task group", start: given.start, end: given.start };
-    const fresh: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee: made, typeArgs: [], args: [], optional: false, start: given.start, end: given.start };
+    const limited: Expr[] = limit === undefined ? [] : [limit];
+    const fresh: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee: made, typeArgs: [], args: limited, optional: false, start: given.start, end: given.start };
     const run: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee: cloneExpr(given), typeArgs: [], args: [fresh], optional: false, start: given.start, end: given.end };
     this.expect(given, signature);
     const later = this.ctx.tables();
@@ -5673,6 +5682,17 @@ export class Expressions<C extends Context> implements Union<C> {
     if (r?.kind !== "future") throw new CompileError("E0305", `'taskGroup' takes an async arrow function written in place, which takes the group, ${example}`, given.start, given.end);
     this.ctx.tables().groupCalls.addId(replaced.id);
     return { type: this.ctx.tables().typing.groupFuture(t as FutureType, { start: e.start, end: e.end }), what: "'taskGroup'" };
+  }
+
+  // The `n` of `taskGroup({ maxConcurrent: n }, ...)`, the argument the group is made with.
+  /** @throws {CompileError} */
+  private groupLimit(this: Mut<this>, options: Ref<Expr>): Expr {
+    const message = "'taskGroup' takes its options as '{ maxConcurrent: n }' written in place, as in 'await taskGroup({ maxConcurrent: 4 }, async (group) => { ... })'";
+    if (options.kind !== "object" || options.props.length !== 1) throw new CompileError("E0305", message, options.start, options.end);
+    const p: Ref<ObjectProp> = options.props[0]!;
+    if (p.kind === "property" && p.key === "maxConcurrent") return cloneExpr(p.value);
+    if (p.kind === "shorthand" && p.name === "maxConcurrent" && p.default === undefined) return { id: nextId(this.ctx.tables().ids), kind: "ident", name: p.name, start: p.start, end: p.end };
+    throw new CompileError("E0305", message, p.start, p.end);
   }
 
   // `group.spawn(p)`: the Promise runs as a task the group waits for. What it throws surfaces
