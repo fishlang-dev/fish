@@ -569,6 +569,9 @@ class Codegen implements PrintHost, ComptimeHost {
   glue: { drop: TypeMap<Type, string>; copy: TypeMap<Type, string>; };
   glueByShape: Map<string, string>;
   comparers: TypeMap<Type, string>;
+  sameComparers: TypeMap<Type, string>;
+  // Set while an `Object.is` or `isDeepStrictEqual` compares: floats compare as SameValue does.
+  sameValue: boolean;
   jsonWriters: TypeMap<Type, string>;
   jsonReaders: TypeMap<Type, string>;
   inspectors: TypeMap<Type, string>;
@@ -784,6 +787,8 @@ class Codegen implements PrintHost, ComptimeHost {
 
     // The function comparing two values of each compound type, made once.
     this.comparers = new TypeMap<Type, string>();
+    this.sameComparers = new TypeMap<Type, string>();
+    this.sameValue = false;
 
     this.jsonWriters = new TypeMap<Type, string>();
 
@@ -6694,14 +6699,72 @@ class Codegen implements PrintHost, ComptimeHost {
   }
 
 
+  // A binary operator's result from its operands' values: a comparison, or arithmetic.
+  compareOperands(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>, condition: string | undefined, a: string, b: string): string {
+    // A literal, as a literal type argument is, compares by value, and two types of different
+    // bases, as an instance's argument and a value of its bound may have, are never equal.
+    const [lt, rt] = [this.tables.typing.lower(this.valueType(e.left)), this.tables.typing.lower(this.valueType(e.right))];
+    if ((e.op === "===" || e.op === "!==") && (lt !== rt || this.kindOf(lt) === "literal")) {
+      const same = this.mixedNumbers(a, lt, b, rt) ?? this.conversions().equals(a, lt, b, rt);
+      if (e.op === "===") return same;
+      const differ = this.temp();
+      this.emit(`${differ} = xor i1 ${same}, true`);
+      return differ;
+    }
+    // An operand keeps a literal type only when both are the same string literal.
+    const type = this.cur().coercions.get(e.left) ?? this.cur().types.get(e.left)!;
+    if ((condition === undefined || condition === "")) return this.numeric(e.op, a, b, { start: e.start, end: e.end }, type);
+    // Empty values are always equal.
+    if (type === "null") return String(e.op === "===");
+    // Raw pointers compare by address.
+    if (this.kindOf(type) === "pointer") {
+      const same = this.temp();
+      this.emit(`${same} = icmp ${condition} ptr ${a}, ${b}`);
+      return same;
+    }
+    // Values holding objects, arrays or instances compare part by part.
+    if (compound(this.tables.typing, type)) {
+      const same = this.deepEquals(a, b, type);
+      if (e.op === "===") return same;
+      const differ = this.temp();
+      this.emit(`${differ} = xor i1 ${same}, true`);
+      return differ;
+    }
+    const result = this.temp();
+    if (isFloat(type) && this.sameValue && (e.op === "===" || e.op === "!==")) {
+      const same = this.conversions().sameFloat(a, b, type);
+      if (e.op === "===") return same;
+      this.emit(`${result} = xor i1 ${same}, true`);
+      return result;
+    }
+    if (isFloat(type)) {
+      this.emit(`${result} = fcmp ${FLOAT_COMPARISON.get(e.op)!} ${this.llvm(type)} ${a}, ${b}`);
+      return result;
+    }
+    // Strings and bigints compare by the runtime's order: below, equal or above zero.
+    if (type === "string" || type === "bigint") {
+      const order = this.temp();
+      this.emit(`${order} = call i32 @fsh_rt_${type === "string" ? "str" : "big"}_compare(ptr ${a}, ptr ${b})`);
+      this.emit(`${result} = icmp ${condition} i32 ${order}, 0`);
+      return result;
+    }
+    // An ordering of unsigned numbers compares them as unsigned.
+    const unsigned = isInteger(type) && !integerInfo(type).signed && condition.startsWith("s");
+    this.emit(`${result} = icmp ${unsigned ? `u${condition.slice(1)}` : condition} ${this.llvm(type)} ${a}, ${b}`);
+    return result;
+  }
+
+
   // Whether two values of one compound type are equal, part by part, through the function made
   // for the type, which a type holding itself calls again.
   deepEquals(this: Mut<this>, a: string, b: string, type: Type): string {
-    let name = this.comparers.get(type);
+    let name = this.sameValue ? this.sameComparers.get(type) : this.comparers.get(type);
     if ((name === undefined || name === "")) {
       const described2 = this.tables.typing.described(type);
-      name = `@fsh.eq.${this.stableId("eq", described2, typeOwner(type))}`;
-      this.comparers.set(type, name);
+      const kind = this.sameValue ? "same" : "eq";
+      name = `@fsh.${kind}.${this.stableId(kind, described2, typeOwner(type))}`;
+      if (this.sameValue) this.sameComparers.set(type, name);
+      else this.comparers.set(type, name);
       const saved = this.setAside();
       const t = this.llvm(type);
       const line = `ret i1 ${this.compareParts("%a", "%b", type as Exclude<Type, string>)}`;
@@ -16033,51 +16096,14 @@ class Codegen implements PrintHost, ComptimeHost {
         if ((tested !== undefined && tested !== "")) return tested;
         const condition = COMPARISON.get(e.op);
         const [a, b] = [first(this, e.left), this.value(e.right)];
-        // A literal, as a literal type argument is, compares by value, and two types of different
-        // bases, as an instance's argument and a value of its bound may have, are never equal.
-        const [lt, rt] = [this.tables.typing.lower(this.valueType(e.left)), this.tables.typing.lower(this.valueType(e.right))];
-        if ((e.op === "===" || e.op === "!==") && (lt !== rt || this.kindOf(lt) === "literal")) {
-          const same = this.mixedNumbers(a, lt, b, rt) ?? this.conversions().equals(a, lt, b, rt);
-          if (e.op === "===") return same;
-          const differ = this.temp();
-          this.emit(`${differ} = xor i1 ${same}, true`);
-          return differ;
-        }
-        // An operand keeps a literal type only when both are the same string literal.
-        const type = this.cur().coercions.get(e.left) ?? this.cur().types.get(e.left)!;
-        if ((condition === undefined || condition === "")) return this.numeric(e.op, a, b, { start: e.start, end: e.end }, type);
-        // Empty values are always equal.
-        if (type === "null") return String(e.op === "===");
-        // Raw pointers compare by address.
-        if (this.kindOf(type) === "pointer") {
-          const same = this.temp();
-          this.emit(`${same} = icmp ${condition} ptr ${a}, ${b}`);
+        if (this.tables.sameValues.has(e)) {
+          const saved = this.sameValue;
+          this.sameValue = true;
+          const same = this.compareOperands(e, condition, a, b);
+          this.sameValue = saved;
           return same;
         }
-        // Values holding objects, arrays or instances compare part by part.
-        if (compound(this.tables.typing, type)) {
-          const same = this.deepEquals(a, b, type);
-          if (e.op === "===") return same;
-          const differ = this.temp();
-          this.emit(`${differ} = xor i1 ${same}, true`);
-          return differ;
-        }
-        const result = this.temp();
-        if (isFloat(type)) {
-          this.emit(`${result} = fcmp ${FLOAT_COMPARISON.get(e.op)!} ${this.llvm(type)} ${a}, ${b}`);
-          return result;
-        }
-        // Strings and bigints compare by the runtime's order: below, equal or above zero.
-        if (type === "string" || type === "bigint") {
-          const order = this.temp();
-          this.emit(`${order} = call i32 @fsh_rt_${type === "string" ? "str" : "big"}_compare(ptr ${a}, ptr ${b})`);
-          this.emit(`${result} = icmp ${condition} i32 ${order}, 0`);
-          return result;
-        }
-        // An ordering of unsigned numbers compares them as unsigned.
-        const unsigned = isInteger(type) && !integerInfo(type).signed && condition.startsWith("s");
-        this.emit(`${result} = icmp ${unsigned ? `u${condition.slice(1)}` : condition} ${this.llvm(type)} ${a}, ${b}`);
-        return result;
+        return this.compareOperands(e, condition, a, b);
       }
       // A quote is made only while compiling; one reached when the program runs panics.
       case "tagged": {
