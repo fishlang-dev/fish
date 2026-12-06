@@ -4110,7 +4110,7 @@ export class Expressions<C extends Context> implements Union<C> {
   }
 
   // `Date.now()` and `performance.now()`, unless a name of the program's hides `Date` or
-  // `performance`; their other members aren't there yet. std's Date class, under its own name or
+  // `performance`; their other members, but `Date.UTC`, aren't there yet. std's Date class, under its own name or
   // the one it takes beside a program's own Date, is the clock's owner rather than a hiding name.
   /** @throws {CompileError} */
   private clockOf(this: Mut<this>, callee: Ref<Expr>): "Date.now" | "performance.now" | undefined {
@@ -4120,6 +4120,8 @@ export class Expressions<C extends Context> implements Union<C> {
     const declared = this.ctx.classes().get(owner);
     const hidden = declared !== undefined && !(owner === "Date" && this.ctx.view().arenas.classOf(declared).node.start >= STD_BASE);
     if ((owner !== "Date" && owner !== "performance") || (!std && ((this.ctx.lookup(owner, undefined) !== undefined) || hidden || this.ctx.byName().has(owner) || this.ctx.byName().has(`const ${owner}`) || this.ctx.enums().has(owner)))) return undefined;
+    // std's Date has UTC as a static method of its own.
+    if (owner === "Date" && callee.name === "UTC") return undefined;
     if (owner === "Date" && callee.name === "parse") throw new CompileError("E0801", "'Date.parse' isn't supported yet, as reading dates from strings isn't; give 'new Date(ms)' milliseconds since the epoch", callee.start, callee.end);
     if (callee.name !== "now") throw new CompileError("E0801", `'${owner}.${callee.name}' isn't supported yet; '${owner}.now()' is`, callee.start, callee.end);
     return owner === "Date" ? "Date.now" : "performance.now";
