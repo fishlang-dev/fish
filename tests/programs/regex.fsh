@@ -435,3 +435,35 @@ function first(text: string): string {
 function main() {
   console.log(first("\nfatal: bad\nx"), first(""));
 }
+// case: regex_match_indices
+// expect: 3 13 3 7 11-13
+// expect: none none 5 7
+// expect: 1 4 3 4
+// expect: 1 2
+// expect: 3 5
+function main() {
+  const date = /(?<year>\d{4})-(?<month>\d\d)(?:-(?<day>\d\d))?/d;
+  const m = date.exec("on 2024-10-24 and");
+  if (m !== null) {
+    const [start, end] = m.indices[0];
+    const year = m.indices.groups.year;
+    const day = m.indices[3];
+    console.log(start, end, year[0], year[1], day === null ? "none" : `${day[0]}-${day[1]}`);
+  }
+  const n = date.exec("2024-10");
+  if (n !== null) {
+    const day = n.indices.groups.day;
+    const third = n.indices[3];
+    const month = n.indices[2];
+    console.log(day === null ? "none" : "some", third === null ? "none" : "some", month[0], month[1]);
+  }
+  const u = /😀(.)/du.exec("a😀b");
+  if (u !== null) console.log(u.indices[0][0], u.indices[0][1], u.indices[1][0], u.indices[1][1]);
+  for (const x of "a1b22".matchAll(/\d+/dg)) console.log(x.indices[0][0], x.indices[0][1]);
+}
+// case: regex_match_indices_without_d
+// error: property 'indices' does not exist
+function main() {
+  const m = /a/.exec("a");
+  if (m !== null) console.log(m.indices);
+}
