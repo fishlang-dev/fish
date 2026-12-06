@@ -405,6 +405,18 @@ test("a build calling Rust without cargo on PATH says how to get it", () => {
   removed(root);
 }, { timeout: 120_000 });
 
+test("--offline keeps cargo to the crates it has, and says so when one is missing", () => {
+  const root = scratch("fish-rust-");
+  const dir = pkg(root, [["src/main.fsh", mainFsh()]]);
+  clean(fishc(dir, ["build", "--offline"]), "the offline build of a path crate");
+  same(built(dir), "42 2.5 1.5 true false -128 15 2 42\n", "the program");
+  const missing = pkg(root, [["src/main.fsh", mainFsh()]], `demo = { path = "rust/demo" }\nfish-no-such-crate = "1"`);
+  const run = spawnSync("env", ["-u", "FISH_CACHE_DIR", `XDG_CACHE_HOME=${join(missing, "cache")}`, `CARGO_HOME=${join(root, "cargo-home")}`, fishcPath(), "build", "--offline"], { cwd: missing });
+  assert(run.status === 1, `the build exited with ${run.status ?? -1}`);
+  has(text(run.stderr), "--offline keeps cargo to the crates it has already downloaded; build once without --offline to fetch the rest", "the error");
+  removed(root);
+}, { timeout: 120_000 });
+
 test("two builds of one shim at once both succeed", () => {
   const root = scratch("fish-rust-");
   const dir = pkg(root, [["src/main.fsh", mainFsh()]]);

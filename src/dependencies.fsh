@@ -44,6 +44,8 @@ class Resolver {
   wanted: Wanted[] = [];
   // Where fish.lock is: the workspace's root, or the package's own directory.
   lockDir: string = "";
+  // `--offline`: what isn't in the cache is refused rather than fetched.
+  offline = false;
 
   add(this: Mut<this>, pkg: Package): usize {
     const at = this.packages.length;
@@ -76,7 +78,7 @@ class Resolver {
       let git: { url: string; commit: string } | undefined = undefined;
       if ("path" in dep) dir = located(here, dep, blame);
       else if ("git" in dep) {
-        const [d, g] = fetched(dep, blame);
+        const [d, g] = fetched(dep, blame, this.offline);
         dir = d;
         git = g;
       } else throw new Error(`'${dep.name}' from the workspace reached resolution unreplaced`);
@@ -142,10 +144,11 @@ class Resolver {
     let pinned = new Map<string, string>();
     for (const [name, l] of lockedHere) pinned.set(name, l.version);
     // The lock and the cache answer a build on their own whenever they can, so it needs no network.
-    const offline = update !== undefined ? undefined : fromLock(url, roots, lockedHere);
+    const cached = update !== undefined ? undefined : fromLock(url, roots, lockedHere);
+    if (cached === undefined && this.offline) throw blamed(first, new Error(`${LOCKFILE} and the cache don't hold every registry package this build needs, and --offline keeps fishc from reading the registry; build once without --offline to fetch them`), undefined);
     let chosen: Chosen[] = [];
     let index: Index | undefined = undefined;
-    if (offline !== undefined) chosen = offline;
+    if (cached !== undefined) chosen = cached;
     else {
       try {
         // What the lock can't answer is asked of the index as it is now, not as it was last cloned.
@@ -238,6 +241,7 @@ export function resolvePackages(entry: string, locking: Ref<Locking>): Package[]
   const file = findManifest(dirname(resolve(entry)));
   if (file === undefined) return undefined;
   let r = new Resolver();
+  r.offline = locking.offline === true;
   const manifest = loadManifest(file);
   const name = manifest.name;
   const dir = realpathSync(dirname(file));
@@ -644,11 +648,12 @@ function located(from: string, dep: Ref<Extract<Dependency, { path: string }>>, 
 // each repository and commit in a directory of its own. The commit it resolved to is kept beside
 // that directory, outside what the repository put in it.
 /** @throws {CompileError | IoError} */
-function fetched(dep: Ref<Extract<Dependency, { git: string }>>, blame: Ref<Blame>): [string, { url: string; commit: string }] {
+function fetched(dep: Ref<Extract<Dependency, { git: string }>>, blame: Ref<Blame>, offline: boolean): [string, { url: string; commit: string }] {
   const repo = join(cacheDir(), "git", `${dep.git.replace(/^[a-z+]+:\/\//, "").replace(/[^A-Za-z0-9._-]+/g, "-").slice(-60)}-${createHash("sha256").update(dep.git).digest("hex").slice(0, 12)}`);
   const dir = join(repo, dep.rev);
   const marker = `${dir}.commit`;
   if (!existsSync(marker) || !existsSync(dir)) {
+    if (offline) throw failure(blame, `'${dep.git}' at '${dep.rev}' isn't in the cache, and --offline keeps fishc from fetching it; build once without --offline to fetch it`);
     if (Bun.which("git") === null) throw failure(blame, `fetching '${dep.git}' needs the git command, which isn't on PATH; install git`);
     mkdirSync(repo, { recursive: true });
     const work = mkdtempSync(join(repo, ".fetch-"));

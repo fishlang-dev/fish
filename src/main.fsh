@@ -3096,6 +3096,7 @@ async function main(): Promise<void> {
           compare: { type: "string" },
           diff: { type: "string" },
           locked: { type: "boolean" },
+          offline: { type: "boolean" },
           "dry-run": { type: "boolean" },
           "allow-dirty": { type: "boolean" },
           submit: { type: "boolean" },
@@ -3168,7 +3169,12 @@ async function main(): Promise<void> {
   const checking = values["no-check-cache"] === true;
   const json = values["timings-json"];
   const buildFlags = buildFlagsOf(values.flag === undefined ? [] : [...values.flag]);
-  const sessionFor = (): BuildSession => sessionWith(locked, timed, checking, json, values.backend, flagsCopy(buildFlags));
+  const offline = values.offline === true;
+  const sessionFor = (): BuildSession => {
+    let made = sessionWith(locked, timed, checking, json, values.backend, flagsCopy(buildFlags));
+    made.locking.offline = offline;
+    return made;
+  };
   // `fishc run` and `fishc watch` take the program's arguments after the file, or all of them with no file.
   const command = positionals.length > 0 ? positionals[0] : undefined;
   if (command === "daemon" && positionals.length === 1) await serveDaemon(daemonBuild);
@@ -3410,10 +3416,10 @@ async function main(): Promise<void> {
   if (command === "test") {
     // Tests are built to unwind, so `--panic=abort` is refused rather than ignored.
     const usage = usageOf("test");
-    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "debug" && k !== "out" && k !== "show-output") || values.panic !== "unwind" || (values.watch === true && values.interpret === true)) fail(usage);
+    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "debug" && k !== "out" && k !== "show-output" && k !== "offline") || values.panic !== "unwind" || (values.watch === true && values.interpret === true)) fail(usage);
     // A debug build is made for a debugger to run, so it takes only where it goes and the release flag.
     const debugging = values.debug === true || values.out !== undefined;
-    if (debugging && (values.debug !== true || values.out === undefined || flags.some((k) => k !== "panic" && k !== "release" && k !== "debug" && k !== "out" && k !== "flag"))) fail(usage);
+    if (debugging && (values.debug !== true || values.out === undefined || flags.some((k) => k !== "panic" && k !== "release" && k !== "debug" && k !== "out" && k !== "flag" && k !== "offline"))) fail(usage);
     let options = runDefaults();
     if (values["no-doc"] === true) options.docs = false;
     if (values.timeout !== undefined) options.timeout = wholeNumber(values.timeout) ?? fail(`fishc test: --timeout takes a whole number of milliseconds above 0, not '${values.timeout}'`);

@@ -363,6 +363,22 @@ test("fish.lock pins registry versions, a locked build needs no index, and a cha
   removed(root);
 }, { timeout: 30_000 });
 
+test("--offline builds from fish.lock and the cache, and refuses what they don't hold", () => {
+  const root = scratch("fish-registry-");
+  const url = publish(root, "reg-o", "num", "1.0.0", `export function n(): i64 { return 7; }\n`);
+  const cache = join(root, "cache-o");
+  const dir = app(root, "o", [["num", "^1.0.0"]], `import { n } from "num";`, "n()");
+  const refusal = "fish.toml:5:1: error[E0906]: fish.lock and the cache don't hold every registry package this build needs, and --offline keeps fishc from reading the registry; build once without --offline to fetch them";
+  same(build(dir, url, cache, ["--offline"]).err, refusal, "a build with no lock");
+  assert(!existsSync(join(cache, "index")), "the offline build read the index");
+  built(build(dir, url, cache), "the online build");
+  removed(join(root, "reg-o"));
+  built(build(dir, url, cache, ["--offline"]), "the offline build");
+  same(ran(join(dir, "target", "debug", "app")), "7\n", "the program");
+  same(build(dir, url, join(root, "empty-cache"), ["--offline"]).err, refusal, "a lock with nothing cached");
+  removed(root);
+}, { timeout: 30_000 });
+
 test("fishc add names a dependency at its latest version, keeping the rest of fish.toml as it was", () => {
   const root = scratch("fish-registry-");
   publish(root, "reg-d", "http", "1.2.0", "");
