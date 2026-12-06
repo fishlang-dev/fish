@@ -65,7 +65,7 @@ const RULES: Rule[] = [
   { id: "bunModules", action: "unsupported", title: "imports of Bun's own modules such as bun:test", feature: "Bun's own modules" },
   { id: "untypedPackages", action: "unsupported", title: "imports of installed npm packages with no TypeScript declarations", feature: "Calling JsValues" },
   { id: "nodeBuiltins", action: "unsupported", title: "imports of Node built-in modules such as node:fs", feature: "Node built-ins" },
-  { id: "destructuring", action: "guided", title: "destructuring Fish can't take as written: computed keys known only at run time, a default on a whole destructured parameter, or nesting, defaults and rest in a loop head; name the parts, or destructure in the body" },
+  { id: "destructuring", action: "guided", title: "destructuring Fish can't take as written: computed keys known only at run time, or a default on a whole destructured parameter; name the parts, or destructure in the body" },
   { id: "localCaptures", action: "guided", title: "a class or enum declared inside a function that uses the function's variables: pass them to its constructor" },
   { id: "destructuringAssignment", action: "guided", title: "a destructuring assignment used as a value or as a for update: write it as a statement of its own" },
   { id: "defaults", action: "guided", title: "a default Fish can't take as written: before a required parameter, on a parameter that may be null, or neither typed nor a literal; move it last, use '?' and default in the body, or write the type" },
@@ -821,14 +821,8 @@ function patternKey(k: Ref<PropertyName>): boolean {
   return k.kind === "string" || k.kind === "int" || k.kind === "float" || k.kind === "template" || k.kind === "ident";
 }
 
-// A pattern of names, holes and renames only, with no defaults, rest or nesting.
-function plainPattern(p: Ref<Pattern>): boolean {
-  if (p.kind === "array") return p.rest === undefined && p.elements.every((x) => x === undefined || x.kind === "ident");
-  return p.kind === "object" && p.rest === undefined && p.props.every((q) => patternKey(q.key) && q.value.kind === "ident");
-}
-
-// A pattern Fish destructures in a declaration or a parameter: names, renames, defaults, holes,
-// nesting and rest, with keys known while compiling.
+// A pattern Fish destructures in a declaration, a loop's head or a parameter: names, renames,
+// defaults, holes, nesting and rest, with keys known while compiling.
 function fishPattern(p: Ref<Pattern>): boolean {
   switch (p.kind) {
     case "ident":
@@ -853,8 +847,7 @@ function fishPattern(p: Ref<Pattern>): boolean {
 function letRules(st: Ref<Extract<Stmt, { kind: "let" }>>, s: Mut<Scan>, ambient: boolean, head: boolean) {
   // A declaration under `declare` describes a value defined elsewhere, so it has no initializer.
   if (!head && !ambient && st.declarations.some((d) => d.init === undefined && d.type === undefined)) note(s, "declarators", st.start);
-  // A loop head's plain pattern, of names, holes and renames, is one Fish takes apart.
-  if (st.declarations.some((d) => d.target.kind !== "ident" && !(head ? plainPattern(d.target) : fishPattern(d.target)))) note(s, "destructuring", st.start);
+  if (st.declarations.some((d) => d.target.kind !== "ident" && !fishPattern(d.target))) note(s, "destructuring", st.start);
 }
 
 // Whether a top-level statement, seen through one `export` or `declare`, names something Bun, so

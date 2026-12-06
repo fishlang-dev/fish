@@ -333,6 +333,13 @@ function usingInHead(s: Ref<Extract<Stmt, { kind: "let" }>>): CompileError {
   return new CompileError("E0411", `'${s.keyword}' can't be declared in a 'for' head; declare it in the loop's body, where it is disposed at the end of each pass`, s.start, s.start + s.keyword.length);
 }
 
+// A pattern of names, holes and renames only, which a loop takes apart part by part.
+function namesOnly(p: Ref<Extract<Pattern, { kind: "array" | "object" }>>): boolean {
+  if (p.rest !== undefined) return false;
+  if (p.kind === "array") return p.elements.every((x) => x === undefined || x.kind === "ident");
+  return p.props.every((q) => q.value.kind === "ident");
+}
+
 // A loop's `let`, which is what its left side is once a loop's pattern is lowered.
 /** @throws {CompileError} */
 function loopLet(left: Ref<Stmt | Pattern>): Ref<Extract<Stmt, { kind: "let" }>> {
@@ -6133,7 +6140,7 @@ class BodyChecker implements Context, GuardHost {
 
   /** @throws {CompileError} */
   loopPattern(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, d: Ref<Declarator>, pattern: Ref<Extract<Pattern, { kind: "array" | "object" }>>): Stmt {
-    if (pattern.rest !== undefined) throw unsupported("rest patterns", pattern.rest!);
+    if (!namesOnly(pattern)) return this.loopDestructure(s, d, pattern);
     // Each name the pattern binds, and how its part is read from the element: by position, or
     // by key.
     let parts: { id: usize; name: string; at: Span; index: usize | undefined; key: string; read: Span }[] = [];
@@ -6176,6 +6183,22 @@ class BodyChecker implements Context, GuardHost {
     lets.push(body);
     const declared = this.cx.tables.rewrites.replaceStmt(left, { ...left, declarations: [target] }) as Extract<Stmt, { kind: "let" }>;
     return this.cx.tables.rewrites.replaceStmt(s, { ...s, left: declared, body: lets });
+  }
+
+  // A loop pattern with a rest, a default or a nested pattern: the element goes to a variable
+  // named for the pattern, destructured at the top of the body as a declaration of it is.
+  /** @throws {CompileError} */
+  private loopDestructure(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, d: Ref<Declarator>, pattern: Ref<Extract<Pattern, { kind: "array" | "object" }>>): Stmt {
+    const held = patternText(pattern);
+    const at = { start: pattern.start, end: pattern.end };
+    const left = loopLet(s.left);
+    const whole: Expr = { id: nextId(this.cx.tables.ids), kind: "ident", name: held, ...at };
+    const parts: Declarator = { id: nextId(this.cx.tables.ids), target: clonePattern(pattern), type: undefined, init: whole, ...at };
+    const target: Declarator = this.cx.tables.rewrites.replaceDeclarator(d, { ...d, target: { id: nextId(this.cx.tables.ids), kind: "ident", name: held, ...at } });
+    // The loop's own body is a block inside the parts' scope, so it may declare their names.
+    const body: Stmt = { id: nextId(this.cx.tables.ids), kind: "block", body: s.body.slice(), start: s.body.length > 0 ? s.body[0]!.start : s.end, end: s.end };
+    const declared = this.cx.tables.rewrites.replaceStmt(left, { ...left, declarations: [target] }) as Extract<Stmt, { kind: "let" }>;
+    return this.cx.tables.rewrites.replaceStmt(s, { ...s, left: declared, body: [letOf(nextId(this.cx.tables.ids), left.keyword, parts, at), body] });
   }
 
   // A name a loop's pattern binds: its part of the element, borrowed when the element is.

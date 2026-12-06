@@ -66,8 +66,17 @@ function main() {
 // error: only tuples, like '[i64, string]', can be destructured so far, not 'i64[]'
 function main() { const grid: i64[][] = [[1, 2]]; for (const [a, b] of grid) console.log(a, b); }
 // case: for_of_pattern_default
-// error: defaults in destructuring patterns are not supported yet
-function main() { const ps = [{ x: 1 }]; for (const { x = 5 } of ps) console.log(x); }
+// expect: 1
+// expect: 5 0
+// expect: 3 4
+// A default in a loop's pattern is taken when its part is null.
+type P = { x: i64; y?: i64 };
+function main() {
+  const ps = [{ x: 1 }];
+  for (const { x = 5 } of ps) console.log(x);
+  const qs: P[] = [{ x: 5 }, { x: 3, y: 4 }];
+  for (const { x, y = 0 } of qs) console.log(x, y);
+}
 // case: for_of_pattern_generic
 // expect: a1
 // expect: b2
@@ -98,8 +107,38 @@ function main() {
 // error: property 'z' does not exist on type '{ x: i64 }'
 function main() { const ps = [{ x: 1 }]; for (const { z } of ps) console.log(z); }
 // case: for_of_pattern_nested
-// error: nested destructuring patterns are not supported yet
-function main() { const ps: [[i64, i64], i64][] = [[[1, 2], 3]]; for (const [[a, b], c] of ps) console.log(a); }
+// expect: 1 2 3
+// expect: 7 a
+// Nested patterns in a loop's head, each destructured in turn.
+type Item = { pos: { x: i64; y: string } };
+function main() {
+  const ps: [[i64, i64], i64][] = [[[1, 2], 3]];
+  for (const [[a, b], c] of ps) console.log(a, b, c);
+  const items: Item[] = [{ pos: { x: 7, y: "a" } }];
+  for (const { pos: { x, y: label } } of items) console.log(x, label);
+}
+// case: for_of_pattern_rest
+// expect: 1 [ 2, 3 ]
+// expect: 4 []
+// expect: 1 { n: 2, s: 'x' }
+// Rest patterns in a loop's head: the array's remaining elements, and the object's other fields.
+function main() {
+  const grid: i64[][] = [[1, 2, 3], [4]];
+  for (const [first, ...more] of grid) console.log(first, more);
+  const rows = [{ id: 1, n: 2, s: "x" }];
+  for (const { id, ...rest } of rows) console.log(id, rest);
+}
+// case: for_await_pattern_rest
+// expect: a [ 2, 3 ]
+// expect: b []
+// 'for await' takes the same patterns.
+async function* rows(): AsyncGenerator<[string, i64[]]> {
+  yield ["a", [2, 3]];
+  yield ["b", []];
+}
+async function main() {
+  for await (const [name, [...xs]] of rows()) console.log(name, xs);
+}
 // case: for_of_pattern_rebind
 // expect: 5
 // expect: 5
