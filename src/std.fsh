@@ -9957,8 +9957,10 @@ declare function fsh_rt_signal_name(n: i64): Ptr<u8>;
 declare function write(fd: i32, data: Ptr<u8>, length: usize): isize;
 
 // A "utf8" encoding is read from the call's literal, which then gives text; an options value held
-// elsewhere can't ask for text, its encoding only null.
-export type SpawnSyncOptions = { cwd?: string; input?: string | u8[]; encoding?: "buffer" | null };
+// elsewhere can't ask for text, its encoding only null. stdio sets all three streams, as Node's
+// string form does: piped, this process's own, or /dev/null; input still pipes stdin. A child still
+// running timeout milliseconds after it started is sent SIGTERM, and the call fails with ETIMEDOUT.
+export type SpawnSyncOptions = { cwd?: string; input?: string | u8[]; encoding?: "buffer" | null; timeout?: i64; stdio?: "pipe" | "inherit" | "ignore" };
 
 export class SpawnSyncReturns<T> {
   pid: i64;
@@ -9979,11 +9981,25 @@ export class SpawnSyncReturns<T> {
 
 @blocking
 export function spawnSync(command: string, args: string[] = [], options: SpawnSyncOptions = {}): SpawnSyncReturns<u8[]> {
+  const given = options.input !== null;
   const input = options.input ?? "";
   const bytes = typeof input === "string" ? new TextEncoder().encode(input) : input;
+  // Two bits a stream, stdin first: 0 piped, 1 inherited, 2 /dev/null.
+  const mode = options.stdio === "inherit" ? 1 : options.stdio === "ignore" ? 2 : 0;
+  let flags = mode * 21;
+  if (given) flags = flags - mode;
+  const timeout = options.timeout ?? 0;
+  if (timeout > 0) flags = flags + timeout * 4096;
   try {
-    const [pid, status, signo, stdout, stderr] = processSpawn(command, args, options.cwd ?? "", bytes, 0, []);
+    const [pid, status, signo, stdout, stderr] = processSpawn(command, args, options.cwd ?? "", bytes, flags, []);
     const name = signo === 0 ? null : unsafe { fsh_rt_signal_name(signo).isNull() ? "SIG" + signo : fromCString(fsh_rt_signal_name(signo)) };
+    if (status === -2) {
+      let late = new IoError("spawnSync " + command + " ETIMEDOUT");
+      late.code = "ETIMEDOUT";
+      late.syscall = "spawnSync " + command;
+      late.path = command.clone();
+      return new SpawnSyncReturns<u8[]>(pid, null, name, stdout, stderr, late);
+    }
     return new SpawnSyncReturns<u8[]>(pid, status < 0 ? null : status, name, stdout, stderr, null);
   } catch (e) {
     return new SpawnSyncReturns<u8[]>(0, null, null, [], [], e);
