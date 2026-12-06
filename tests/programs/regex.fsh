@@ -467,3 +467,35 @@ function main() {
   const m = /a/.exec("a");
   if (m !== null) console.log(m.indices);
 }
+// case: regex_exec_at
+// expect: 3 b2 2
+// expect: null
+// expect: 0 a1
+// expect: null 2
+// expect: true false false
+// expect: 1 😀
+function main() {
+  const re = /([a-z])(\d)/;
+  const m = re.execAt("a1 b2", 1);
+  if (m !== null) console.log(m.index, m[0], m[2]);
+  console.log(re.execAt("a1 b2", 6) === null ? "null" : "match");
+  const n = re.execAt("a1 b2", -3);
+  if (n !== null) console.log(n.index, n[0]);
+  const sticky = /\d/y;
+  const x = sticky.execAt("a1", 0);
+  const y = sticky.execAt("ab12", 2);
+  console.log(x === null ? "null" : "match", y === null ? -1 : y.index);
+  console.log(sticky.testAt("a1", 1), sticky.testAt("a1", 0), /a/.testAt("a", 1));
+  const u = /./u.execAt("a😀", 1);
+  if (u !== null) console.log(u.index, u[0]);
+}
+// case: regex_exec_at_global
+// error: 'execAt' matches once from the position it is given, so it takes a regex without the 'g' flag
+function main() {
+  console.log(/a/g.execAt("a", 0) === null);
+}
+// case: regex_test_sticky_suggests_at
+// error: drop the flag, or call 'testAt' with the position to match at
+function main() {
+  console.log(/a/y.test("a"));
+}

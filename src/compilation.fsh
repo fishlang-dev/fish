@@ -302,7 +302,7 @@ export type Tables = {
   asserts: NodeMap<Expr, string>;
   regexStringCalls: NodeMap<Expr, string>;
   // The regex method calls, by method.
-  regexCalls: NodeMap<Expr, "test" | "exec">;
+  regexCalls: NodeMap<Expr, "test" | "exec" | "testAt" | "execAt">;
   // The `new RegExp(...)` expressions, which are regexes known while compiling.
   regexNews: NodeSet<Expr>;
   // The `toFixed` calls.
@@ -513,7 +513,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     parses: new NodeMap<Expr, "parseInt" | "parseFloat" | "Number">(),
     asserts: new NodeMap<Expr, string>(),
     regexStringCalls: new NodeMap<Expr, string>(),
-    regexCalls: new NodeMap<Expr, "test" | "exec">(),
+    regexCalls: new NodeMap<Expr, "test" | "exec" | "testAt" | "execAt">(),
     regexNews: new NodeSet<Expr>(),
     fixedPrints: new NodeSet<Expr>(),
     maths: new NodeSet<Expr>(),

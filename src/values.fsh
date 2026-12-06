@@ -4046,25 +4046,35 @@ export class Expressions<C extends Context> implements Union<C> {
 
   // `re.test(s)` and `re.exec(s)`. A regex keeps no `lastIndex`, so on a `g` or `y` regex they
   // would loop forever where JavaScript moves on; `matchAll` goes through every match instead.
+  // `re.testAt(s, i)` and `re.execAt(s, i)` match from i as JavaScript's do from `lastIndex`,
+  // anchored there under `y`, with the position passed in rather than kept.
   /** @throws {CompileError} */
   private regexCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: RegexType, generic: boolean): { type: Type; what: string } {
     const what = `'${callee.name}'`;
-    if (callee.name !== "test" && callee.name !== "exec") throw new CompileError("E0508", `'RegExp' has no method '${callee.name}' in Fish; it has 'test' and 'exec', and strings take regexes in 'replace', 'split', 'match' and 'matchAll'`, callee.start, callee.end);
+    const at = callee.name === "testAt" || callee.name === "execAt";
+    if (callee.name !== "test" && callee.name !== "exec" && !at) throw new CompileError("E0508", `'RegExp' has no method '${callee.name}' in Fish; it has 'test', 'exec', 'testAt' and 'execAt', and strings take regexes in 'replace', 'split', 'match' and 'matchAll'`, callee.start, callee.end);
     if (callee.optional || e.optional) throw new CompileError("E0505", `a regex is always there, so ${what} is called without '?.'`, e.start, e.end);
-    if (/[gy]/.test(this.ctx.typing().rec(t).flags)) {
-      throw new CompileError("E0508", `a Fish regex keeps no 'lastIndex', so ${what} on a regex with the '${this.ctx.typing().rec(t).flags.includes("g") ? "g" : "y"}' flag would start at 0 every time; ${callee.name === "exec" ? "use 'matchAll' to go through every match, or" : ""} drop the flag`, e.start, e.end);
+    const flags = this.ctx.typing().rec(t).flags;
+    if (at && flags.includes("g")) throw new CompileError("E0508", `${what} matches once from the position it is given, so it takes a regex without the 'g' flag; use 'matchAll' to go through every match`, e.start, e.end);
+    if (!at && /[gy]/.test(flags)) {
+      throw new CompileError("E0508", `a Fish regex keeps no 'lastIndex', so ${what} on a regex with the '${flags.includes("g") ? "g" : "y"}' flag would start at 0 every time; ${callee.name === "exec" ? "use 'matchAll' to go through every match, or" : ""} drop the flag${flags.includes("g") ? "" : `, or call '${callee.name}At' with the position to match at`}`, e.start, e.end);
     }
-    if (e.args.length !== 1) throw new CompileError("E0504", `${what} takes the string to match`, e.start, e.end);
+    if (e.args.length !== (at ? 2 : 1)) throw new CompileError("E0504", at ? `${what} takes the string to match and the position to match from` : `${what} takes the string to match`, e.start, e.end);
     const s = this.read(e.args[0]!);
     if (!stringLike(this.ctx.tables().typing, s)) throw new CompileError("E0504", `${what} matches a string, not '${this.ctx.typing().show(s)}'`, e.args[0]!.start, e.args[0]!.end);
     if (s !== "string") this.coerce(e.args[0]!, s, "string", "");
+    if (at) {
+      const i = this.value(e.args[1]!);
+      if (i !== "i64" && !this.adapt(e.args[1]!, "i64")) throw new CompileError("E0504", `a position is an 'i64', not '${this.ctx.typing().show(i)}'`, e.args[1]!.start, e.args[1]!.end);
+    }
     const arg3675_1 = this.ctx.held().types.get(callee.object)!;
     this.loaded(callee.object, arg3675_1);
-    if (callee.name === "exec" && (this.ctx.typing().rec(t).any !== undefined) && !generic) {
-      throw new CompileError("E0508", "'exec' types its match from the regex's pattern, which isn't known for a 'RegExp' kept here; call it where the regex is written, or pass the regex as a parameter", e.start, e.end);
+    const exec = callee.name === "exec" || callee.name === "execAt";
+    if (exec && (this.ctx.typing().rec(t).any !== undefined) && !generic) {
+      throw new CompileError("E0508", `${what} types its match from the regex's pattern, which isn't known for a 'RegExp' kept here; call it where the regex is written, or pass the regex as a parameter`, e.start, e.end);
     }
-    this.ctx.tables().regexCalls.setId(e.id, callee.name === "test" ? "test" : "exec");
-    if (callee.name === "test") return { type: "boolean", what };
+    this.ctx.tables().regexCalls.setId(e.id, callee.name === "testAt" ? "testAt" : callee.name === "execAt" ? "execAt" : callee.name === "test" ? "test" : "exec");
+    if (!exec) return { type: "boolean", what };
     const match = this.ctx.tables().typing.matchType(t);
     return { type: this.ctx.tables().typing.unionType([match, "null"]), what };
   }

@@ -218,6 +218,8 @@ export const RUNTIME = [
   "declare ptr @fsh_rt_int_radix(i128, i32, i64)",
   "declare i32 @fsh_rt_regex_test(ptr, ptr)",
   "declare i32 @fsh_rt_regex_match(ptr, ptr, ptr)",
+  "declare i32 @fsh_rt_regex_test_at(ptr, ptr, i64)",
+  "declare i32 @fsh_rt_regex_match_at(ptr, ptr, i64, ptr)",
   "declare i64 @fsh_rt_regex_search(ptr, ptr)",
   "declare i32 @fsh_rt_regex_match_all(ptr, ptr, ptr)",
   "declare void @fsh_rt_regex_split(ptr, ptr, ptr, i64, i32, i32, i32)",
