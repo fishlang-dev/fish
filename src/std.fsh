@@ -52,6 +52,18 @@ function __arrayCollect<T>(g: Generator<T>): T[] {
   for (const x of g) out.push(x);
   return out;
 }
+// What 'Array.from' and a spread make of an 'Iterable' parameter, looped over as 'for...of' loops
+// over it: the parameter itself, or through a reference to it, each value cloned.
+function __arrayFromIterable<T>(xs: Iterable<T>): T[] {
+  let out: T[] = [];
+  for (const x of xs) out.push(x);
+  return out;
+}
+function __arrayFromIterableRef<T>(xs: Ref<Iterable<T>>): T[] {
+  let out: T[] = [];
+  for (const x of xs) out.push(x.clone());
+  return out;
+}
 function* __iterMap<T, U>(g: Generator<T>, f: (value: T, index: i64) => U): Generator<U> {
   let i = 0;
   for (const x of g) {

@@ -4666,7 +4666,6 @@ export class Expressions<C extends Context> implements Union<C> {
     } else {
       const t = this.value(source);
       const held = this.isRefType(t) ? this.ctx.typing().rec(t).to : t;
-      if (this.ctx.typing().iterableElement(held) !== undefined) throw unsupported("'Array.from' over an 'Iterable' parameter", source);
       const inner = this.embeddedIterated(source, held);
       if (inner !== undefined) {
         const id = nextId(this.ctx.tables().ids);
@@ -4678,7 +4677,8 @@ export class Expressions<C extends Context> implements Union<C> {
         const replaced = this.ctx.tables().rewrites.replace(e, { ...e, args });
         return this.callMade(replaced);
       }
-      if (this.isArray(held)) made = mapping ? cloneExpr(source) : { id: nextId(this.ctx.tables().ids), kind: "call", callee: { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(source), name: "slice", optional: false, ...at }, args: [], typeArgs: [], optional: false, ...at };
+      if (this.ctx.typing().iterableElement(held) !== undefined) made = this.typedCall(this.isRefType(t) ? "array from iterable ref" : "array from iterable", [cloneExpr(source)], at);
+      else if (this.isArray(held)) made = mapping ? cloneExpr(source) : { id: nextId(this.ctx.tables().ids), kind: "call", callee: { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(source), name: "slice", optional: false, ...at }, args: [], typeArgs: [], optional: false, ...at };
       else if (stringLike(this.ctx.tables().typing, held)) made = this.typedCall("array chars", [cloneExpr(source)], at);
       else if (this.ctx.typing().yieldsOf(held) !== undefined) made = this.typedCall("array collect", [cloneExpr(source)], at);
       // Asked twice, as the ids each asking makes are kept in step with the code before.
@@ -5008,13 +5008,15 @@ export class Expressions<C extends Context> implements Union<C> {
     const at = { start: source.start, end: source.end };
     let from: Expr | undefined = undefined;
     if ((this.dictOf(held) !== undefined)) throw this.notIterable(at);
-    if (this.ctx.typing().iterableElement(held) !== undefined) throw unsupported("spreads of an 'Iterable' parameter", source);
     const inner = this.embeddedIterated(source, held);
     if (inner !== undefined) {
       const replaced = this.ctx.tables().rewrites.replace(x, { ...x, value: inner });
       if (replaced.kind === "spread") return this.spreadElements(replaced);
     }
-    if (stringLike(this.ctx.tables().typing, held)) {
+    if (this.ctx.typing().iterableElement(held) !== undefined) {
+      const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: this.isRefType(t) ? "array from iterable ref" : "array from iterable", ...at };
+      from = this.callOf(callee, [cloneExpr(source)], at);
+    } else if (stringLike(this.ctx.tables().typing, held)) {
       const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: "array chars", ...at };
       from = this.callOf(callee, [cloneExpr(source)], at);
     } else if (this.ctx.typing().yieldsOf(held) !== undefined) {
