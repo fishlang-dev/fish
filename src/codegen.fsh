@@ -5,7 +5,7 @@ import { cloneExpr, cloneStmt } from "./rebuild.fsh";
 import { bodyOf, type Arenas, type InstanceId, type LocalId } from "./arenas.fsh";
 import { emptyTables, selfOf, type Checked, type Instance, type JumpTarget, type Local, type Type } from "./check.fsh";
 import { crossed as rustCrossing, dropSymbol, rustClassOf, trusted, type Crossing } from "./rust.fsh";
-import { formatPlan, printStream, integerMethod, MATH_CONSTANTS, MATH_FLOAT, REGEX_FLAGS, regexStringType, type DynTable } from "./values.fsh";
+import { formatPlan, printStream, integerMethod, MATH_CONSTANTS, MATH_FLOAT, REGEX_FLAGS, regexStringType, UDP_OPTIONS, type DynTable } from "./values.fsh";
 import { compile as compileRegex, parsePattern, type RegexSyntaxError, type RegexTables } from "./regex.fsh";
 import { Lowering } from "./arithmetic.fsh";
 import { CompileError, locate, sourceOf, type Source } from "./diag.fsh";
@@ -4157,6 +4157,7 @@ class Codegen implements PrintHost, ComptimeHost {
       this.emit(`${result} = call i64 @fsh_rt_semaphore_available(ptr ${handle})`);
       return result;
     }
+    if (this.tables.typing.rec(t).which === "UdpSocket" && UDP_OPTIONS.includes(callee.name)) return this.udpOption(e, callee, handle);
     const future = this.cur().types.get(e) as FutureType;
     if (this.tables.typing.rec(t).which === "UdpSocket") return this.udpFrame(e, handle, future);
     // What a send, read or write carries: the value going in, the most bytes, or the bytes.
@@ -4173,6 +4174,35 @@ class Codegen implements PrintHost, ComptimeHost {
     return this.signalled(e, future, frame);
   }
 
+
+  // A UdpSocket's option, set at once: a flag or the TTL as an i64, or a group and an interface,
+  // empty for the system's choice. A failure raises the IoError the runtime gave the parts of.
+  udpOption(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, callee: Ref<Extract<Expr, { kind: "member" }>>, handle: string): string | undefined {
+    const which = UDP_OPTIONS.indexOf(callee.name);
+    const group = callee.name === "joinMulticast" || callee.name === "leaveMulticast";
+    let value = "0";
+    if (!group) {
+      value = this.value(e.args[0]!);
+      if (callee.name !== "setMulticastTtl") {
+        const wide = this.temp();
+        this.emit(`${wide} = zext i1 ${value} to i64`);
+        value = wide;
+      }
+    }
+    const address = group ? this.value(e.args[0]!) : "null";
+    const iface = !group ? "null" : e.args.length > 1 ? this.value(e.args[1]!) : this.text("");
+    const [parts, status, failed, bad, good] = [this.alloca("[4 x ptr]"), this.temp(), this.temp(), this.label(), this.label()];
+    this.emit(`store [4 x ptr] zeroinitializer, ptr ${parts}`);
+    this.emit(`${status} = call i32 @fsh_rt_udp_option(ptr ${handle}, i32 ${which}, i64 ${value}, ptr ${address}, ptr ${iface}, ptr ${parts})`);
+    this.emit(`${failed} = icmp ne i32 ${status}, 1`);
+    this.emit(`br i1 ${failed}, label %${bad}, label %${good}`);
+    this.startBlock(bad);
+    const part = this.cur().raises.get(e)!.from as ClassType;
+    const ioError2 = this.ioError(parts, part);
+    this.raised(e, ioError2);
+    this.startBlock(good);
+    return undefined;
+  }
 
   // A UdpSocket's wait: a count on the socket, then what its leaf's frame carries in order, the
   // bytes and address of a send, a connect's address, or nothing for a receive.

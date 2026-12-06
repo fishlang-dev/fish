@@ -131,6 +131,9 @@ function blockArity(which: string, name: string, std: boolean): usize | undefine
   return undefined;
 }
 
+// A UdpSocket's socket options, in the order fsh_rt_udp_option numbers them.
+export const UDP_OPTIONS = ["setBroadcast", "setMulticastTtl", "setMulticastLoop", "joinMulticast", "leaveMulticast"];
+
 // Whether a type holds an Atomic, a Lock, a Semaphore or a JoinHandle, whose state a copy splits.
 function holdsPinned(typing: Ref<Typing>, t: Type): boolean {
   return typing.holdsPart(t, (u) => {
@@ -5578,8 +5581,9 @@ export class Expressions<C extends Context> implements Union<C> {
   private udpCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
     const name = callee.name;
     const what = `'${name}'`;
+    if (UDP_OPTIONS.includes(name)) return this.udpOption(e, callee);
     const count: usize | undefined = name === "sendTo" ? 3 : name === "connect" ? 2 : name === "send" ? 1 : name === "receiveFrom" || name === "receive" ? 0 : undefined;
-    if (count === undefined) throw new CompileError("E0502", `'UdpSocket' has no method '${name}'; it has 'sendTo', 'receiveFrom', 'connect', 'send', 'receive', 'clone' and 'port', and dropping it closes it`, callee.start, callee.end);
+    if (count === undefined) throw new CompileError("E0502", `'UdpSocket' has no method '${name}'; it has 'sendTo', 'receiveFrom', 'connect', 'send', 'receive', 'setBroadcast', 'setMulticastTtl', 'setMulticastLoop', 'joinMulticast', 'leaveMulticast', 'clone' and 'port', and dropping it closes it`, callee.start, callee.end);
     if (this.linked(callee)) throw unsupported("optional chains calling 'UdpSocket' methods", callee);
     const signalled = name !== "connect" && e.args.length === count + 1;
     const usage = name === "sendTo" ? "the bytes, a host address and a port, like 'sendTo(bytes, \"127.0.0.1\", 8080)'" : name === "connect" ? "a host address and a port, like 'connect(\"127.0.0.1\", 8080)'" : name === "send" ? "the bytes to send" : "no arguments";
@@ -5608,6 +5612,29 @@ export class Expressions<C extends Context> implements Union<C> {
     const gives = name === "receive" ? this.ctx.tables().typing.arrayType("u8") : "void";
     const error = this.socketError(signalled);
     return { type: this.ctx.tables().typing.leafFuture(method, gives, error, signalled), what };
+  }
+
+  // A UdpSocket's options, set at once, each throwing an IoError the system gives:
+  // `setBroadcast(on)`, `setMulticastTtl(hops)`, `setMulticastLoop(on)`, and
+  // `joinMulticast(group, iface?)` and `leaveMulticast(group, iface?)`.
+  /** @throws {CompileError} */
+  private udpOption(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
+    const name = callee.name;
+    const what = `'${name}'`;
+    if (this.linked(callee)) throw unsupported("optional chains calling 'UdpSocket' methods", callee);
+    const group = name === "joinMulticast" || name === "leaveMulticast";
+    const want: Type = group ? "string" : name === "setMulticastTtl" ? "i64" : "boolean";
+    const usage = group ? `a multicast group's address and may take the interface to use, like '${name}("239.1.2.3")'` : name === "setMulticastTtl" ? "a TTL from 0 to 255 as an 'i64'" : "a 'boolean'";
+    if (group ? e.args.length < 1 || e.args.length > 2 : e.args.length !== 1) throw new CompileError("E0504", `${what} takes ${usage}`, e.start, e.end);
+    for (const arg of e.args) {
+      this.expect(arg, want);
+      const given = this.value(arg);
+      const message = `${what} takes ${usage}, not '${this.ctx.typing().show(given)}'`;
+      this.coerce(arg, given, want, message);
+    }
+    const error = this.ioError();
+    this.ctx.raise(e, error, what);
+    return { type: "void", what };
   }
 
   // `AbortSignal.timeout(ms)`: a new signal that aborts itself after ms milliseconds. And
