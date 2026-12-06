@@ -9688,7 +9688,7 @@ function classHas(glob: string, from: i64, end: i64, c: i64): boolean {
   // Files read and written on the runtime's blocking pool. A call naming an encoding, as
   // readFile(path, "utf8"), is linked to readFileText, which gives a string.
   "fs/promises": String.raw`
-import { chmodSync } from "std:fs";
+import { chmodSync, cpSync } from "std:fs";
 
 export async function readFile(path: string): Promise<u8[]> throws IoError {
   return await fileRead(path);
@@ -9709,6 +9709,11 @@ export async function writeFile(path: string, data: string | u8[]): Promise<void
 export async function readdir(path: string, options: { withFileTypes?: boolean; recursive?: boolean } = {}): Promise<string[]> throws IoError {
   const recursive = options.recursive ?? false;
   return await spawnBlocking(() => namesIn(path, recursive));
+}
+
+// cpSync on the blocking pool.
+export async function cp(src: string, dest: string, options: { recursive?: boolean; force?: boolean; errorOnExist?: boolean; preserveTimestamps?: boolean } = {}): Promise<void> throws IoError {
+  await spawnBlocking(() => cpSync(src, dest, options));
 }
 
 export async function readdirEntries(path: string, options: { withFileTypes?: boolean; recursive?: boolean } = {}): Promise<Dirent[]> throws IoError {
@@ -10083,6 +10088,8 @@ async function watchAborted(signal: AbortSignal): Promise<string | null> {
 }
 `,
   fs: String.raw`
+import { dirname, isAbsolute, resolve } from "std:path";
+
 // A descriptor is read to its end from where it is. Standard input goes through readLine's
 // buffer, so what a line read took is still read here.
 @blocking
@@ -10274,6 +10281,64 @@ export function linkSync(existingPath: string, newPath: string): void throws IoE
 @blocking
 export function readlinkSync(path: string): string throws IoError {
   return pathReadLink(path);
+}
+
+export type CopySyncOptions = { recursive?: boolean; force?: boolean; errorOnExist?: boolean; preserveTimestamps?: boolean };
+
+// An error cp gives, worded as Node words it: what went wrong, the system's code and why.
+function cpError(code: string, what: string, errno: string, why: string, path: string): IoError {
+  let e = new IoError(what + ": cp returned " + errno + " (" + why + ") " + path);
+  e.code = code;
+  e.syscall = "cp";
+  return e;
+}
+
+// Copies src to dest as Node's cpSync does: a directory only with recursive, merging into one
+// already there; over an existing file only with force, the default, errorOnExist throwing where
+// it is off; a link as a link, a relative target resolved against src's directory. A directory
+// is never copied into itself, compared by resolved path.
+@blocking
+export function cpSync(src: string, dest: string, options: CopySyncOptions = {}): void throws IoError {
+  const from = resolve(src);
+  const to = resolve(dest);
+  if (from === to) throw cpError("ERR_FS_CP_EINVAL", "Invalid src or dest", "EINVAL", "src and dest cannot be the same", dest);
+  const stat = lstatSync(src);
+  if (stat.isDirectory()) {
+    if (!(options.recursive ?? false)) throw cpError("ERR_FS_EISDIR", "Recursive option is required to copy a directory", "EISDIR", src + " is a directory (not copied)", src);
+    if (to.startsWith(from.endsWith("/") ? from : from + "/")) throw cpError("ERR_FS_CP_EINVAL", "Invalid src or dest", "EINVAL", "cannot copy " + src + " to a subdirectory of self " + dest, dest);
+  }
+  copyEntry(src, dest, options.force ?? true, options.errorOnExist ?? false, options.preserveTimestamps ?? false);
+}
+
+// One entry of a copy, a directory's own entries after it. A directory made here takes src's
+// mode once it is filled, as Node's does.
+@blocking
+function copyEntry(src: string, dest: string, force: boolean, errorOnExist: boolean, preserve: boolean): void throws IoError {
+  const s = lstatSync(src);
+  const d = lstatSync(dest, { throwIfNoEntry: false });
+  if (s.isDirectory()) {
+    if (d !== undefined && !d.isDirectory()) throw cpError("ERR_FS_CP_DIR_TO_NON_DIR", "Cannot overwrite non-directory with directory", "ENOTDIR", "cannot overwrite non-directory " + dest + " with directory " + src, dest);
+    if (d === undefined) mkdirSync(dest);
+    for (const name of readdirSync(src)) copyEntry(src + "/" + name, dest + "/" + name, force, errorOnExist, preserve);
+    if (d === undefined) chmodSync(dest, s.mode & 0o7777);
+    return;
+  }
+  if (d !== undefined) {
+    if (d.isDirectory()) throw cpError("ERR_FS_CP_NON_DIR_TO_DIR", "Cannot overwrite directory with non-directory", "EISDIR", "cannot overwrite directory " + dest + " with non-directory " + src, dest);
+    if (!force) {
+      if (errorOnExist) throw cpError("ERR_FS_CP_EEXIST", "Target already exists", "EEXIST", dest + " already exists", dest);
+      return;
+    }
+    if (s.isSymbolicLink() || d.isSymbolicLink()) unlinkSync(dest);
+  }
+  if (s.isSymbolicLink()) {
+    const target = readlinkSync(src);
+    symlinkSync(isAbsolute(target) ? target : resolve(dirname(src), target), dest);
+    return;
+  }
+  if (!s.isFile()) throw cpError("ERR_FS_CP_UNKNOWN", "Cannot copy an unknown file type", "EINVAL", "cannot copy an unknown file type " + dest, dest);
+  copyFileSync(src, dest);
+  if (preserve) utimesSync(dest, s.atimeMs / 1000, s.mtimeMs / 1000);
 }
 `,
   // Whole-buffer compression and decompression over the system zlib, which links into a program
