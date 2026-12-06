@@ -277,6 +277,7 @@ export const RUNTIME = [
   "declare ptr @fsh_rt_big_shift(ptr, ptr, i32, ptr)",
   "declare ptr @fsh_rt_big_bitwise(ptr, ptr, i32)",
   "declare ptr @fsh_rt_big_not(ptr)",
+  "declare ptr @fsh_rt_big_as_n(ptr, i64, i32, ptr)",
   "declare ptr @fsh_rt_big_text(ptr, i64)",
   "declare ptr @fsh_rt_big_to_string(ptr, i64, ptr)",
   "declare i128 @fsh_rt_big_low(ptr)",
