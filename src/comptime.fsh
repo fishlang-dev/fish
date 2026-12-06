@@ -1148,8 +1148,15 @@ class Interpreter<H extends ComptimeHost> {
         return this.match(f, e);
       case "throw":
         throw new Thrown(this.expr(f, e.value), span(e));
-      case "pipe":
-        return this.unsupported("'|>'", e);
+      // A pipe over a place was rewritten to its body; any other binds its value to `%`, a
+      // local the checker keys by the pipe, for its body to read.
+      case "pipe": {
+        const local = this.inst(f).locals.get(e);
+        if (local === undefined) return this.unsupported("'|>'", e);
+        const topic = this.expr(f, e.value);
+        this.frames[f]!.locals.set(local, topic);
+        return this.expr(f, e.body);
+      }
       default:
         return this.unsupported(`a '${e.kind}' expression`, e);
     }
