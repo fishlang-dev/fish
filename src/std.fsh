@@ -2113,11 +2113,13 @@ function __sseLine(value: string): string {
 type ServeInfo = { hostname: string; port: i64 };
 // Body sizes are in bytes and timeouts in milliseconds; a timeout of 0 is none.
 // unix is a socket path to serve on in place of a port, removed when serve stops. tls has the
-// server speak HTTPS with a PEM certificate chain and its private key. trace: false
+// server speak HTTPS with a PEM certificate chain and its private key; listener serves on a TLS
+// listener from tls.listen in place of all three, so a clone of it can reload the certificate
+// while it serves. trace: false
 // keeps the server's requests out of the program's traces, when tracing is on. restart: true has
 // SIGUSR2 start the program again, handing it the listener: once it listens, this one stops
 // accepting and drains, and if it fails to, this one keeps serving.
-type ServeOptions = { port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; headerTimeout?: i64; idleTimeout?: i64; trace?: boolean; restart?: boolean };
+type ServeOptions = { port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; headerTimeout?: i64; idleTimeout?: i64; trace?: boolean; restart?: boolean };
 type ServeHandler = (req: Request) => Promise<Response>;
 // What serve's options settle for each connection, under a name no program can write.
 type __serveLimits = { maxBodySize: i64; headerTimeout: i64; idleTimeout: i64; secure: boolean; trace: boolean };
@@ -2148,6 +2150,8 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
   }
   const unix = options.unix;
   if (unix !== null && (options.port !== null || options.hostname !== null)) throw new IoError("serve takes either a 'unix' socket path or a 'port' and 'hostname', not both");
+  const ready = options.listener;
+  if (ready !== null && (unix !== null || options.port !== null || options.hostname !== null || options.tls !== null)) throw new IoError("serve takes a 'listener' in place of 'port', 'hostname', 'unix' and 'tls', not beside them");
   let hostname = "0.0.0.0";
   const h = options.hostname;
   if (h !== null) hostname = h;
@@ -2159,7 +2163,7 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
     maxBodySize: Http1.option(options.maxBodySize, 134217728, "maxBodySize", "bytes"),
     headerTimeout: Http1.option(options.headerTimeout, 60000, "headerTimeout", "milliseconds, or 0 for no timeout"),
     idleTimeout: Http1.option(options.idleTimeout, 10000, "idleTimeout", "milliseconds, or 0 for no timeout"),
-    secure: options.tls !== null,
+    secure: options.tls !== null || ready !== null,
     trace: options.trace !== false,
   };
   const restart = options.restart === true;
@@ -2171,15 +2175,21 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
   const stop = AbortSignal.any([given ?? shutdownSignal(), restarted.signal]);
   const live = shared({ count: new Atomic(0) });
   {
-    // The listener closes as this block ends, so no one new waits while connections drain.
-    let listener: TcpListener;
-    if (unix !== null) listener = await TcpListener.unix(unix);
-    else listener = await TcpListener.bind(hostname, port);
+    // The listener closes as this block ends, so no one new waits while connections drain, unless
+    // the program holds a clone of the one it gave.
     // Each connection's handshake runs in its first read, in its own task and within the limits.
-    const tls = options.tls;
-    if (tls !== null) {
-      const why = listener.listenTls(tls.cert, tls.key);
-      if (why.length > 0) throw new IoError("serve can't use its tls option: " + why);
+    let listener: TlsListener;
+    if (ready !== null) listener = ready;
+    else {
+      let made: TcpListener;
+      if (unix !== null) made = await TcpListener.unix(unix);
+      else made = await TcpListener.bind(hostname, port);
+      const tls = options.tls;
+      if (tls !== null) {
+        const why = made.listenTls(tls.cert, tls.key);
+        if (why.length > 0) throw new IoError("serve can't use its tls option: " + why);
+      }
+      listener = new TlsListener(shared({ listener: made }));
     }
     const bound = listener.port;
     const listen = options.onListen;
@@ -2192,7 +2202,7 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
     const host = unix !== null ? "localhost" : (hostname.includes(":") ? "[" + hostname + "]" : hostname) + ":" + String(bound);
     while (true) {
       try {
-        const conn = await listener.accept(stop);
+        const conn = await listener.accept(stop.clone());
         live.count.add(1);
         spawn(Http1.tracked(conn, boxed.clone(), host, stop.clone(), live.clone(), limits.clone()));
       } catch (e) {
@@ -6473,6 +6483,45 @@ async function __tlsClientOffering(conn: Ref<TcpStream>, serverName: string, ca:
   await conn.write([], signal);
   return conn.protocol();
 }
+
+// A TCP listener whose connections speak TLS as the server, from tls.listen, or serve's own. Its
+// clones share it, so one can reload the certificate while another accepts.
+class TlsListener {
+  #held: shared<{ listener: TcpListener }>;
+
+  constructor(held: shared<{ listener: TcpListener }>) {
+    this.#held = held;
+  }
+
+  get port(): i64 {
+    return this.#held.listener.port;
+  }
+
+  // A connection, whose handshake runs in its first read or write.
+  async accept(signal?: AbortSignal): Promise<TcpStream> throws IoError | AbortError {
+    const given = signal;
+    if (given !== null) return await this.#held.listener.accept(given);
+    return await this.#held.listener.accept();
+  }
+
+  // Checks the PEM certificate chain and its private key, then has every connection accepted from
+  // now on use them. Open connections keep the certificate they began with.
+  reload(cert: string, key: string): void throws IoError {
+    const why = this.#held.listener.reloadTls(cert, key);
+    if (why.length > 0) throw new IoError("can't reload the TLS certificate: " + why);
+  }
+
+  clone(): TlsListener {
+    return new TlsListener(this.#held.clone());
+  }
+}
+
+async function __tlsListen(host: string, port: i64, cert: string, key: string): Promise<TlsListener> throws IoError {
+  const listener = await TcpListener.bind(host, port);
+  const why = listener.listenTls(cert, key);
+  if (why.length > 0) throw new IoError("tls.listen can't use its certificate: " + why);
+  return new TlsListener(shared({ listener }));
+}
 `;
 
 // The std modules a program reaches by a Node specifier, as `node:os` or `os`, or by naming one
@@ -9942,6 +9991,14 @@ export async function connect(host: string, port: i64, options: ConnectOptions =
   const conn = await TcpStream.connect(host, port, signal.clone());
   await __tlsClient(conn, options.serverName ?? host, options.ca ?? "", signal);
   return conn;
+}
+
+// cert is a PEM certificate chain and key its private key.
+export type ListenOptions = { cert: string; key: string };
+
+// A TLS server's listener on host and port; port 0 takes any free port.
+export async function listen(host: string, port: i64, options: ListenOptions): Promise<TlsListener> throws IoError {
+  return await __tlsListen(host, port, options.cert, options.key);
 }
 `,
   // Postgres over its wire protocol: a pool of connections, statements with parameters sent apart from
@@ -14682,7 +14739,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // btoa, atob and Buffer call them too.
   const encoding = httpUsed || bufferUsed || (btoaUsed && btoa.length > 0) || (atobUsed && atob.length > 0) || seen.encoder;
   const dated = httpUsed || uses(seen, dates, ["Date"]);
-  const secure = fetchUsed || uses(seen, tls, ["__tlsClient", "__tlsClientOffering"]);
+  // serve takes a TlsListener.
+  const secure = fetchUsed || httpUsed || uses(seen, tls, ["__tlsClient", "__tlsClientOffering", "__tlsListen", "TlsListener"]);
   const streamed = httpUsed || uses(seen, streaming, STREAM_NAMES);
   // The checker turns typed arrays' constructors and methods into calls of these helpers.
   const typing = (dataViewUsed && dataView.length > 0) || seen.typedArray;
