@@ -31,7 +31,7 @@ import { isEmpty, literalValue, typeofTest, type Facts, type Guard } from "./nar
 import { bothSides, comparable, holdsArgument, objectsMeet, instanceofCheck, intoMember, intoUnion, keyCheck, applyShape, literalShape, typeofComparison, unionComparison, unionField, type Union } from "./unions.fsh";
 import { forEachChild, nextId, NodeMap, NodeSet, reborrowNode, renumberExpr, respanExpr, Rewrites, someNode, walk, walkWhile, type AnyNode, type Ids, type SiteTable } from "./nodes.fsh";
 import { cloneExpr, cloneJsName, cloneObjectProp, cloneParam, clonePattern, cloneStmt, cloneTypeMember, cloneTypeNode, cloneTypeParam, idOfExpr, idOfObjectProp, rebuiltExpr, withIdExpr } from "./rebuild.fsh";
-import { SIMD_MASKS, SIMD_TYPES, simdTypeNamed, typedNamed } from "./typing.fsh";
+import { SIMD_MASKS, SIMD_TYPES, simdTypeNamed, typedNamed, refinementHolds, refinementWants, type BrandType } from "./typing.fsh";
 
 // Expression checking inside one function body: every value gets a type, every name its
 // binding, and every value meeting a narrower declared type its coercion.
@@ -10131,6 +10131,12 @@ export class Expressions<C extends Context> implements Union<C> {
       const field = shape !== undefined ? this.missingField(type, shape) : undefined;
       throw new CompileError("E0101", field !== undefined && field !== "" ? `${message}: ${field}` : message, e.start, e.end);
     }
+    // A literal meets a refinement as its base, once its value is checked.
+    const refining = this.recOf(to);
+    if (refining?.kind === "brand" && refining.refine !== undefined && this.refinedLiteral(e, to)) {
+      this.coerce(e, type, refining.base, message);
+      return;
+    }
     if (this.adapt(e, to)) return;
     type = this.adaptFields(e, type, to);
     if (type === to) return;
@@ -11963,6 +11969,11 @@ export class Expressions<C extends Context> implements Union<C> {
     const fb = this.ctx.typing().unbranded(from);
     const tb = this.ctx.typing().unbranded(to);
     if (fb !== from || tb !== to) {
+      // A refinement checks a literal while compiling, and any other value as the program runs.
+      const refined = this.recOf(to);
+      if (refined?.kind === "brand" && refined.refine !== undefined && from !== to) {
+        if (!this.refinedLiteral(e.expr, to)) this.ctx.tables().refinedAs.addId(e.id);
+      }
       if (tb !== to && this.adapt(e.expr, tb)) return to;
       if (isNumeric(fb) && isNumeric(tb)) return to;
       if (fb === tb || this.ctx.tables().typing.fits(fb, tb)) {
@@ -11987,6 +11998,24 @@ export class Expressions<C extends Context> implements Union<C> {
       if (!(from === "boolean" && isInteger(to))) throw new CompileError("E0111", `'${this.ctx.typing().show(from)}' can't be converted to '${this.ctx.typing().show(to)}' with 'as', since neither fits the other`, e.start, e.end);
     }
     return to;
+  }
+
+  // Whether `e` is a literal, which is checked against the refinement `to` while compiling.
+  /** @throws {CompileError} */
+  private refinedLiteral(this: Mut<this>, e: Ref<Expr>, to: Type): boolean {
+    const r = this.ctx.typing().rec(to as BrandType);
+    const negated = e.kind === "unary" && e.op === "-";
+    const of: Ref<Expr> = e.kind === "unary" && e.op === "-" ? e.operand : e;
+    let value: bigint | f64 | string;
+    if (of.kind === "int") value = negated ? -of.value : of.value;
+    else if (of.kind === "float") value = negated ? -of.value : of.value;
+    else if (of.kind === "string" && !negated) value = of.value;
+    else return false;
+    if (!refinementHolds(r.refine!, value)) {
+      const shown = typeof value === "string" ? JSON.stringify(value) : typeof value === "bigint" ? value.toString() : String(value);
+      throw new CompileError("E0101", `${shown} is not ${refinementWants(r.refine!, r.base)}, which '${this.ctx.typing().show(to)}' holds`, e.start, e.end);
+    }
+    return true;
   }
 
   // Whether `as` narrows a union to members it holds, which a check of its tag tells apart.

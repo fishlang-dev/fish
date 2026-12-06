@@ -3157,10 +3157,18 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     // arguments, since an instance's types keep only each expression's site.
     const typed = this.tables.arenas.instanceOf(id);
     for (const [e, which] of this.tables.jsonCalls.entries()) {
+      // `JSON.parse<T>` checks the refinements T holds as it reads.
+      const read = which === "parse" ? typed.types.get(e) : undefined;
+      if (read !== undefined && this.tables.typing.holdsBrand(read)) spelled.push([e.id, this.tables.typing.lowerKeepingBrands(read)]);
       if (which !== "stringify" || !typed.types.has(e) || e.kind !== "call" || e.args.length === 0) continue;
       const x: Ref<Expr> = e.args[0]!;
       const type = typed.coercions.get(x) ?? typed.types.get(x);
       if (type !== undefined) spelled.push([x.id, type]);
+    }
+    // An `as` checking a refinement while the program runs names the refinement it checks.
+    for (const k of this.tables.refinedAs.ids()) {
+      const made = typed.types.getById(k);
+      if (made !== undefined) spelled.push([k, this.tables.typing.lowerKeepingBrands(made)]);
     }
     for (const k of this.tables.printed.ids()) {
       if (typed.types.getById(k) === undefined) continue;
