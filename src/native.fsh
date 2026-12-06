@@ -14265,6 +14265,60 @@ static SSL_CTX *fsh_tls_server(fsh_str *cert, fsh_str *key, const char **why) {
   return ctx;
 }
 
+// A certificate name as Node's X509Certificate gives it: an attribute a line, with control
+// characters escaped, so none holds the separator fsh_rt_tls_session puts between fields.
+static void fsh_tls_name(BIO *out, X509_NAME *name) {
+  X509_NAME_print_ex(out, name, 0, (XN_FLAG_SEP_MULTILINE | XN_FLAG_FN_SN | ASN1_STRFLGS_ESC_2253 | ASN1_STRFLGS_ESC_CTRL | ASN1_STRFLGS_UTF8_CONVERT) & ~ASN1_STRFLGS_ESC_MSB);
+}
+
+// What a stream's TLS session agreed, once its handshake is done, as fields each ended by a \001
+// byte: the version, the cipher suite and the ALPN protocol, then, when the peer sent a
+// certificate, its subject, issuer, start and end of validity and SHA-256 fingerprint. Otherwise
+// why it can't, with no \001 in it.
+fsh_str *fsh_rt_tls_session(fsh_socket *s) {
+  fsh_tls *t = s->tls;
+  if (!t || !t->ssl) return fsh_tls_said("the stream doesn't speak TLS");
+  BIO *out = BIO_new(BIO_s_mem());
+  if (!out) return fsh_tls_said("can't read the TLS session");
+  pthread_mutex_lock(&t->lock);
+  if (!SSL_is_init_finished(t->ssl)) {
+    pthread_mutex_unlock(&t->lock);
+    BIO_free(out);
+    return fsh_tls_said("the TLS handshake hasn't finished; it runs in the stream's first read or write");
+  }
+  const unsigned char *alpn = NULL;
+  unsigned int n = 0;
+  SSL_get0_alpn_selected(t->ssl, &alpn, &n);
+  BIO_printf(out, "%s\001%s\001", SSL_get_version(t->ssl), SSL_get_cipher_name(t->ssl));
+  if (alpn && n > 0) BIO_write(out, alpn, (int)n);
+  BIO_write(out, "\001", 1);
+  X509 *peer = SSL_get0_peer_certificate(t->ssl);
+  if (peer) {
+    unsigned char md[EVP_MAX_MD_SIZE];
+    unsigned int length = 0;
+    fsh_tls_name(out, X509_get_subject_name(peer));
+    BIO_write(out, "\001", 1);
+    fsh_tls_name(out, X509_get_issuer_name(peer));
+    BIO_write(out, "\001", 1);
+    ASN1_TIME_print(out, X509_get0_notBefore(peer));
+    BIO_write(out, "\001", 1);
+    ASN1_TIME_print(out, X509_get0_notAfter(peer));
+    BIO_write(out, "\001", 1);
+    if (X509_digest(peer, EVP_sha256(), md, &length)) {
+      for (unsigned int i = 0; i < length; i++) BIO_printf(out, i == 0 ? "%02X" : ":%02X", md[i]);
+    }
+    BIO_write(out, "\001", 1);
+  }
+  pthread_mutex_unlock(&t->lock);
+  BIO_write(out, "", 1);
+  char *text = NULL;
+  BIO_get_mem_data(out, &text);
+  fsh_str *said = fsh_tls_said(text);
+  BIO_free(out);
+  ERR_clear_error();
+  return said;
+}
+
 // Has a listener's connections speak TLS as the server, with the PEM certificate chain in cert
 // and its private key in key. Gives why it can't, or an empty string.
 fsh_str *fsh_rt_tls_listen(fsh_socket *listener, fsh_str *cert, fsh_str *key) {
@@ -14453,6 +14507,14 @@ fsh_str *fsh_rt_tls_protocol(fsh_socket *s) {
 }
 
 fsh_str *fsh_rt_tls_listen(fsh_socket *listener, fsh_str *cert, fsh_str *key) {
+  return fsh_rt_str_from_cstring(${said});
+}
+
+fsh_str *fsh_rt_tls_reload(fsh_socket *listener, fsh_str *cert, fsh_str *key) {
+  return fsh_rt_str_from_cstring(${said});
+}
+
+fsh_str *fsh_rt_tls_session(fsh_socket *s) {
   return fsh_rt_str_from_cstring(${said});
 }
 

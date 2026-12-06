@@ -161,7 +161,7 @@ function blockArity(which: string, name: string, std: boolean): usize | undefine
   if (which === "AbortSignal") return name === "throwIfAborted" ? 0 : undefined;
   if (which === "TaskGroup") return name === "spawn" ? 1 : undefined;
   if (which === "TcpListener" || which === "UnixListener") return name === "accept" ? 0 : (name === "listenTls" || name === "reloadTls") && std ? 2 : undefined;
-  if (which === "TcpStream" || which === "UnixStream") return name === "read" || name === "write" ? 1 : name === "startTls" && std ? 3 : name === "protocol" && std ? 0 : undefined;
+  if (which === "TcpStream" || which === "UnixStream") return name === "read" || name === "write" ? 1 : name === "startTls" && std ? 3 : (name === "protocol" || name === "tlsSession") && std ? 0 : undefined;
   return undefined;
 }
 
@@ -5495,8 +5495,9 @@ export class Expressions<C extends Context> implements Union<C> {
     if (callee.name === "available") return { type: "i64", what: "'available'" };
     // std's own TLS setup, `startTls(serverName, ca, alpn)` on a stream and `listenTls(cert, key)`
     // and `reloadTls(cert, key)` on a listener, giving why it failed, or an empty string;
-    // `protocol()` gives what ALPN chose.
-    if (callee.name === "protocol") return { type: "string", what: "'protocol'" };
+    // `protocol()` gives what ALPN chose, and `tlsSession()` what the session agreed, as
+    // `fsh_rt_tls_session` lays it out.
+    if (callee.name === "protocol" || callee.name === "tlsSession") return { type: "string", what: `'${callee.name}'` };
     if (callee.name === "startTls" || callee.name === "listenTls" || callee.name === "reloadTls") {
       for (const arg of e.args) {
         this.expect(arg, "string");
