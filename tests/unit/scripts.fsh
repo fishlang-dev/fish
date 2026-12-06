@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { scriptDir } from "../../src/scripts.fsh";
-import { fishcPath, removed, same, scratch, text } from "./support.fsh";
+import { fishcPath, removed, root as repo, same, scratch, text } from "./support.fsh";
 
 // Runs `file` itself with `args`, with the tested fishc first on PATH for its `#!` line.
 function executed(file: string, args: string[]): { code: i64; out: string; err: string } {
@@ -46,3 +46,10 @@ function scriptRuns(root: string, script: string): string {
   assert(broken.status === 1 && text(broken.stderr).includes("error[E0101]"), `a script that doesn't compile: ${text(broken.stderr)}`);
   return scriptDir(script);
 }
+
+test("the golden runner lists its slowest programs with --slowest, and takes --fail-fast and --no-retry", () => {
+  const run = spawnSync(fishcPath(), ["run", join(repo(), "tests", "run.fsh"), "--", "--fishc", fishcPath(), "--jobs", "1", "--fail-fast", "--no-retry", "--slowest", "1", "fs_readdir_file_types_missing"], { cwd: repo() });
+  const out = text(run.stdout);
+  same(String(run.status ?? -1), "0", `the exit code, with stdout:\n${out}${text(run.stderr)}`);
+  assert(/^slowest 1:\n  \d+\.\ds fs\.fsh > fs_readdir_file_types_missing\n\n1 pass, 0 fail, 1 programs in \d+s\n$/.test(out), out);
+}, { timeout: 300_000 });
