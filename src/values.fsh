@@ -8277,10 +8277,16 @@ export class Expressions<C extends Context> implements Union<C> {
     const { values, names } = reverseMapping(this.ctx.typing(), members);
     if (values.length === 0) throw new CompileError("E0502", `enum '${name}' has only string members, so it has no reverse mapping`, e.start, e.end);
     const at = { start: e.start, end: e.end };
+    // A value the index's type can't hold, such as a negative one for a 'u8', never matches,
+    // and as a pattern it would not fit the subject.
+    const indexType = this.value(e.index);
+    this.ctx.exprsState.once.add(e.index.id);
+    const bounds = isInteger(indexType) ? range(indexType) : undefined;
     let arms: MatchArm[] = [];
     for (let i: usize = 0; i < values.length; i++) {
       const value = values[i]!;
       const member = names[i]!;
+      if (bounds !== undefined && (value < bounds[0] || value > bounds[1])) continue;
       const int: Expr = { id: nextId(this.ctx.tables().ids), kind: "int", value: value < 0n ? -value : value, ...at };
       const literal: Expr = value < 0n ? { id: nextId(this.ctx.tables().ids), kind: "unary", op: "-", operand: int, ...at } : int;
       const text: Expr = { id: nextId(this.ctx.tables().ids), kind: "string", value: `${member}`, ...at };
@@ -11047,6 +11053,11 @@ export class Expressions<C extends Context> implements Union<C> {
         }
         const hr = this.recOf(holder);
         const through = hr?.kind === "dyn" || (hr?.kind === "ref" && this.kindOf(hr.to) === "dyn");
+        // An interface's getter declares a property only read through a Dyn, as in TypeScript.
+        const dyn = hr?.kind === "dyn" ? hr : hr?.kind === "ref" ? this.recOf(hr.to) : undefined;
+        const of = dyn?.kind === "dyn" ? this.recOf(dyn.of) : undefined;
+        const declared = of?.kind === "interface" ? of.fields.find((f) => f.name === named) : undefined;
+        if (declared?.readonly === true) throw new CompileError("E0208", `cannot assign to '${declared.name}' because it is a read-only property`, target.start, target.end);
         throw new CompileError(through ? "E0211" : "E0208", through ? "writing a field through a Dyn isn't supported yet; change it through a method" : `'${named ?? "undefined"}' is read-only: the runtime keeps it`, target.start, target.end);
       }
       // A whole value assigned to a mutable reference is written through it, to what it was

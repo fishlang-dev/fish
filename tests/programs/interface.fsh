@@ -680,7 +680,7 @@ function main() {
 // error: getter 'area' implicitly returns 'any'; add a return type
 interface Shape { get area() }
 function main() {}
-// case: interface_setter
+// case: interface_setter_member
 // error: setters in interfaces are not supported yet
 interface Shape { set area(value: f64) }
 function main() {}
