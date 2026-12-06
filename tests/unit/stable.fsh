@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { bodyOf } from "../../src/arenas.fsh";
 import { compiledOf } from "../../src/codegen.fsh";
 import { analyze, compile } from "../../src/main.fsh";
-import { STD_BASE } from "../../src/std.fsh";
+import { programMade, STD_BASE } from "../../src/std.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
 
 function base(): string {
@@ -85,7 +85,7 @@ function compiled(src: string, file: string): Compiled {
     for (const i of compiledOf(checked)) {
       const b = bodyOf(checked.tables.arenas, i);
       if (b.foreign === true) continue;
-      if (b.start >= STD_BASE) out.std.push(quoted(i.symbol));
+      if (b.start >= STD_BASE && !programMade(b.name)) out.std.push(quoted(i.symbol));
       else out.own.push(quoted(i.symbol));
     }
     out.ir = compile(cachedSession(), src, file);

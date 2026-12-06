@@ -2874,8 +2874,14 @@ function __routerOpenapi(): Response {
   return res;
 }
 
-// The program's OpenAPI document; codegen writes the text in place of each call.
+// The program's OpenAPI document. Its text differs per program, so the build counts this function
+// as the program's own, keeping std's part the same whatever the routes are.
 function __openapiDocument(): string {
+  return __openapiText();
+}
+
+// Codegen writes the document's text in place of this call.
+function __openapiText(): string {
   return "{}";
 }
 
@@ -5779,6 +5785,11 @@ const HIDDEN_NAMES = [...URL_NAMES, "TypeError", "Date", "RangeError", "Html"];
 // suggestion offers them.
 export const STD_INTERNAL = new Set(["Http1", "HttpHead", "serveConnection", "Http2", "Http2Hpack", "Http2Stream"]);
 const HTTP_NAMES = ["fetch", "serve", "Router", "StateRouter", "IntoResponse", "ServerWebSocket", "WebSocketSender", "WebSocketOptions", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit"];
+
+// The one std function whose body differs per program: it goes with the program's own code.
+export function programMade(name: string): boolean {
+  return name === "__openapiDocument";
+}
 
 // The std source sits past every program's files in offsets, so a position says which it is in.
 export const STD_BASE: usize = 2 ** 40;
