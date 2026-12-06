@@ -4979,6 +4979,13 @@ class BodyChecker implements Context, GuardHost {
       this.cx.tables.typing.setRec(future, r);
     }
     const type: Type = generatorType !== undefined ? generatorType : future !== undefined ? future : gives;
+    // A Promise given out of a lock's callback would use its borrow of the locked value after the
+    // lock is released: the borrow would be held across the await that runs it.
+    const locked = this.st.locked;
+    if (locked !== undefined && this.cx.tables.typing.kindOf(type) === "future" && this.cx.tables.typing.holdsRef(type)) {
+      const at = this.returnSpan(true);
+      throw new CompileError("E0304", `'${locked}' lends what it holds only while its callback runs, so the callback can't give a Promise that uses it: the Promise would run after the ${this.st.counting ? "value is released" : "lock is released"}; copy what the work needs out in '${locked}' and await outside it, then call 'update' again to write the result back`, at.start, at.end);
+    }
     if (this.f().closure !== undefined && this.f().closure!.givesRefs !== true && this.cx.tables.typing.holdsRef(type)) throw unsupported("closures returning references", this.returnSpan(true));
     if (this.f().closure === undefined) this.cx.lifetimes(this.f());
     // A returned value holding references may point into any parameter, or `this`.
