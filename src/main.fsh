@@ -10,7 +10,7 @@ import { demangled, helperName, namesFrom, namesText, plainName } from "./demang
 import { buildFor, fileCosts, formatFiles, formatMemory, formatTimings, formatUsage, FRONT_END, NATIVE_STAGES, newCompilation, newSession, newTimings, objectsNote, partEnd, partStart, stageEnd, stageStart, STOP_STAGES, stopAfter, type BuildFlag, type Compilation, type Peaks, type Reading, type Session, type Tables, type Timings } from "./compilation.fsh";
 import { expanded, sourced } from "./analysis.fsh";
 import { cachedSession } from "./mathlib.fsh";
-import { CompileError, copyNames, formatError, movedOffset, type BorrowEvent, type Names, type Source } from "./diag.fsh";
+import { CompileError, copyNames, formatError, movedOffset, type Names, type Source } from "./diag.fsh";
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
 import { resolvePackages } from "./dependencies.fsh";
 import { workspaceAbove, workspaceOf, type Member, type Workspace } from "./workspace.fsh";
@@ -38,18 +38,19 @@ import { commandNamed, completionScript, helpOf, overview, usageOf, VERSION } fr
 import { documented, indexPage, modulePage, pageName, type Documented } from "./docs.fsh";
 import { displayFixPath, fixProgram } from "./fix.fsh";
 import { formatReproducer, fuzzHarnessImports, fuzzHarnessMain, liftFuzz, shellQuote, type FuzzTarget } from "./fuzz.fsh";
-import { serveLsp } from "./lsp.fsh";
+import { explainChecked, serveLsp } from "./lsp.fsh";
 import { directive, fix, migrations, REJECTS, type Imported } from "./migrate.fsh";
 import { dependencies, hideMains, harnessImports, harnessMain, liftTests, runDefaults, runTests, stopTests, testFunctions, testNamesIn, type Outcome, type RunOptions, type Test } from "./tests.fsh";
 import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
 import { compare, formatComparison, formatReport, readReport, sources, survey, type Report as SurveyReport } from "./survey.fsh";
 import { explain } from "./codes.fsh";
-import { explainBorrows, explainJson, functionsIn, lineRange } from "./explain.fsh";
+import { functionsIn, lineRange } from "./explain.fsh";
+import { breakingChanges } from "./breaking.fsh";
 import { jsonSchemaOf, openapiOf, type LeftOut } from "./openapi.fsh";
 import { clientOf, typesOf } from "./client.fsh";
 import { bindHeader } from "./bindc.fsh";
 import { heapDiffFiles } from "./heap.fsh";
-import { complete, entries, program, REPL_VALUE, shown, thrownBy, type Entry, type ReplState } from "./repl.fsh";
+import { command, COMMANDS, complete, entries, isMain, program, REPL_VALUE, shown, thrownBy, type Entry, type ReplState } from "./repl.fsh";
 import { comptimeBody, comptimeTest } from "./comptime.fsh";
 import type { InstanceId } from "./arenas.fsh";
 import type { Checked, Instance } from "./check.fsh";
@@ -67,7 +68,7 @@ import { cachedScript, keepScript, scriptBuildPath } from "./scripts.fsh";
 import { type Kept } from "./incremental.fsh";
 import { checkedProgram, checkedSource, Queries } from "./queries.fsh";
 import { fileAt } from "./program.fsh";
-import { STD_BASE } from "./std.fsh";
+import { programMade, STD_BASE } from "./std.fsh";
 import { serveDaemon, viaDaemon, type DaemonRequest, type Served } from "./daemon.fsh";
 import { compilerDigest } from "./checkcache.fsh";
 
@@ -785,7 +786,7 @@ function partSymbols(pieces: Ref<string[]>, checked: Ref<Checked>, release: bool
     // A function taking large values through pointers has a body under a second name, which goes
     // with it; a name no function has is never asked for.
     const symbols = [symbolIn(arenas, i, names), pointerSymbol(symbolIn(arenas, i, names))];
-    if (body.start >= STD_BASE) {
+    if (body.start >= STD_BASE && !programMade(body.name)) {
       for (const symbol of symbols) std.push(symbol);
       continue;
     }
@@ -2087,14 +2088,24 @@ class ReplHost {
 
 // The repl's file checked, and each top-level const in `names` computed as a build computes it,
 // so one that can't be computed while compiling fails here; gives the last as `console.log`
-// prints it, when that is certain.
+// prints it, when that is certain. With `typeOf`, gives instead the type of the binding named
+// REPL_VALUE, as a diagnostic shows it.
 /** @throws {CompileError | Error | IoError} */
-function replComputed(session: Session, file: string, names: Ref<string[]>): string | undefined {
+function replComputed(session: Session, file: string, names: Ref<string[]>, typeOf = false): string | undefined {
   let looked: string[] = [];
   let queries = new Queries(file, undefined, new Map<string, string>());
   const kept = queries.checked(session, looked, undefined);
   let { checked } = kept;
   let host = new ReplHost(checked.tables);
+  if (typeOf) {
+    for (let i: usize = 1; i <= host.tables.arenas.instanceCount(); i++) {
+      for (const [_node, local] of host.tables.arenas.instanceOf(i as InstanceId).locals.entries()) {
+        const l = host.tables.arenas.localOf(local);
+        if (l.name === REPL_VALUE) return host.tables.typing.show(l.type);
+      }
+    }
+    return undefined;
+  }
   let found: InstanceId[] = [];
   for (const name of names) {
     for (let i: usize = 1; i <= host.tables.arenas.instanceCount(); i++) {
@@ -2127,8 +2138,9 @@ type Repl = { locked: boolean; timed: boolean; checking: boolean; file: string; 
 
 // Checks `above` at the top level, or checks or runs `before`, the line and `after` in `main`
 // after the kept bindings, adding to what `main` declares each error the check says it throws.
-// Gives "void" for a line that was to be printed and has no value.
-function replTried(repl: Ref<Repl>, state: Mut<ReplState>, above: string, before: string, line: string, after: string, awaits: boolean, run: boolean): "done" | "void" | "failed" {
+// Gives "void" for a line that was to be printed and has no value. With `typeOf`, a check prints
+// the type of the binding named REPL_VALUE.
+function replTried(repl: Ref<Repl>, state: Mut<ReplState>, above: string, before: string, line: string, after: string, awaits: boolean, run: boolean, typeOf = false): "done" | "void" | "failed" {
   for (let attempt = 0; attempt < 8; attempt++) {
     const made = program(state, above, before + line + after, true, awaits);
     try {
@@ -2137,7 +2149,10 @@ function replTried(repl: Ref<Repl>, state: Mut<ReplState>, above: string, before
         let looked: string[] = [];
         built(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, repl.binary, false, "unwind", [], hostTarget(), false, false, looked);
         Bun.spawnSync([repl.binary], { stdin: "ignore", stdout: "inherit", stderr: "inherit" });
-      } else replComputed(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, []);
+      } else {
+        const typed = replComputed(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, [], typeOf);
+        if (typed !== undefined) console.log(typed);
+      }
       return "done";
     } catch (e) {
       if (!(e instanceof CompileError)) {
@@ -2203,6 +2218,57 @@ function replEntry(repl: Ref<Repl>, state: Mut<ReplState>, entry: Ref<Entry>): b
   return replTried(repl, state, "", "", entry.text, ";", entry.awaits, true) === "done";
 }
 
+// Answers one of the repl's own commands.
+function replCommand(repl: Ref<Repl>, state: Mut<ReplState>, name: string, argument: string): void {
+  if (name === "help") {
+    for (const c of COMMANDS) console.log(`${c.usage.padEnd(14)}${c.does}`);
+    return;
+  }
+  if (name === "state") {
+    for (const t of state.top) console.log(t);
+    for (const b of state.bindings) console.log(b);
+    return;
+  }
+  if (name === "reset") {
+    state.top = [];
+    state.bindings = [];
+    state.awaits = false;
+    state.throws = [];
+    return;
+  }
+  if (name !== "type" && name !== "load" && name !== "save") {
+    console.error(`'.${name}' is not a repl command; .help lists them`);
+    return;
+  }
+  if (argument === "") {
+    console.error(`.${name} needs ${name === "type" ? "an expression" : "a file"}`);
+    return;
+  }
+  if (name === "save") {
+    try {
+      writeFileSync(argument, program(state, "", "", true, state.awaits).source);
+    } catch (e) {
+      console.error((e as { message: string }).message);
+    }
+    return;
+  }
+  let text = argument;
+  try {
+    if (name === "load") text = readFileSync(argument, "utf8");
+    const list = entries(text);
+    if (name === "load") {
+      for (const entry of list) if (!isMain(entry) && !replEntry(repl, state, entry)) return;
+    } else if (list.length !== 1 || list[0]!.kind !== "expression") console.error(".type takes one expression");
+    else {
+      // A `let`, so the type widens as a binding's would.
+      const shownType = replTried(repl, state, "", `let ${REPL_VALUE} = `, list[0]!.text, ";", list[0]!.awaits, false, true);
+      if (shownType === "void") console.log("void");
+    }
+  } catch (e) {
+    console.error(e instanceof CompileError ? painted(e, name === "load" ? argument : "repl", text) : (e as { message: string }).message);
+  }
+}
+
 // `fishc repl`: reads lines until input ends or `.exit`, keeping declarations and bindings.
 /** @throws {IoError} */
 function runRepl(locked: boolean, timed: boolean, checking: boolean): never {
@@ -2229,6 +2295,11 @@ function runRepl(locked: boolean, timed: boolean, checking: boolean): never {
         text += "\n" + more;
       }
       if (text.trim() === ".exit") break;
+      const asked = command(text);
+      if (asked !== undefined) {
+        replCommand(repl, state, asked.name, asked.argument);
+        continue;
+      }
       try {
         for (const entry of entries(text)) if (!replEntry(repl, state, entry)) break;
       } catch (e) {
@@ -2335,9 +2406,6 @@ function throughWorkspace(command: string | undefined, chosen: string | undefine
   process.exit(code);
 }
 
-// The errors that are what `fishc explain-borrows` shows rather than what stops it.
-const OWNERSHIP = new Set(["E0201", "E0202", "E0203", "E0204", "E0205"]);
-
 // `fishc explain-borrows`: prints `file` with its moves, loans and ownership errors under the
 // lines they are on, or just the function `only` names. Any other error is printed as
 // `fishc check` prints it.
@@ -2366,30 +2434,17 @@ function explainFile(file: string, only: string | undefined, lines: string | und
     else console.error(painted(e, file, src));
     process.exit(1);
   }
-  // A check read back from the cache would log nothing.
-  let session = sessionWith(false, false, true);
-  session.borrows = [];
-  // Only this file's are kept: another file's offsets start past any this file's text reaches.
-  let events: BorrowEvent[] = [];
-  let errors: CompileError[] = [];
   try {
-    const made = checkedFile(session, file);
-    if (made.session.borrows !== undefined) for (const b of made.session.borrows) if (b.end <= src.length) events.push({ ...b });
-  } catch (e) {
-    if (!(e instanceof CompileError)) {
-      console.error((e as { message: string }).message);
+    const made = explainChecked(sessionWith(false, false, true), file, file, src, new Map<string, string>(), range, json);
+    if (made.error !== undefined) {
+      console.error(painted(made.error!, file, src));
       process.exit(1);
-    } else {
-      if (e.errors.length > 0) for (const x of e.errors) errors.push(x.clone());
-      else errors.push(e.clone());
-      if (errors.some((x) => !OWNERSHIP.has(x.code) || x.end > src.length)) {
-        console.error(painted(e, file, src));
-        process.exit(1);
-      }
-      for (const b of e.borrows) if (b.end <= src.length) events.push({ ...b });
     }
+    console.log(made.text);
+  } catch (e) {
+    console.error((e as { message: string }).message);
+    process.exit(1);
   }
-  console.log(json ? explainJson(src, file, events, errors, range) : explainBorrows(src, file, events, errors, range));
   return process.exit(0);
 }
 
@@ -2415,14 +2470,24 @@ type OpenapiFlags = { pretty: boolean; strict: boolean; title?: string; version?
 // title and version are the package's, or the file's name and 0.0.0 for a file in no package,
 // unless `asked` gives them. The document is compact JSON unless `asked.pretty`; with
 // `asked.strict`, a route left out makes it exit 1 once the document is written.
-// With `client`, `fishc client`: the TypeScript client of the same routes in its place.
+// With `client`, `fishc client`: the TypeScript client of the same routes in its place. With
+// `baseline`, the changes from that saved document that break its clients are printed in place of
+// the document, and any makes the exit code 1.
 /** @throws {Error | IoError} */
-function openapiFile(file: string, out: string | undefined, client = false, asked: OpenapiFlags = { pretty: true, strict: false }): never {
+function openapiFile(file: string, out: string | undefined, client = false, asked: OpenapiFlags = { pretty: true, strict: false }, baseline?: string): never {
   let src = "";
   try {
     src = readFileSync(file, "utf8");
   } catch (e) {
     fail(`fishc ${client ? "client" : "openapi"}: can't read '${file}': ${(e as { message: string }).message}`);
+  }
+  let saved = "";
+  if (baseline !== undefined) {
+    try {
+      saved = readFileSync(baseline!, "utf8");
+    } catch (e) {
+      fail(`fishc openapi: can't read '${baseline!}': ${(e as { message: string }).message}`);
+    }
   }
   let title = basename(file);
   let version = "0.0.0";
@@ -2445,6 +2510,7 @@ function openapiFile(file: string, out: string | undefined, client = false, aske
     const kept = queries.checked(sessionWith(false, false, true), looked, undefined);
     let text = "";
     let left: LeftOut[] = [];
+    let changes: string[] = [];
     if (client) {
       const made = clientOf(kept.checked.tables, basename(file));
       text = made.code.trimEnd();
@@ -2453,13 +2519,26 @@ function openapiFile(file: string, out: string | undefined, client = false, aske
       const made = openapiOf(kept.checked.tables, asked.title ?? title, asked.version ?? version);
       text = asked.pretty ? indented(made.document) : made.document;
       left = made.left;
+      if (baseline !== undefined) {
+        try {
+          changes = breakingChanges(saved, made.document);
+        } catch (e) {
+          fail(`fishc openapi: '${baseline!}' isn't JSON: ${(e as { message: string }).message}`);
+        }
+      }
     }
     for (const l of left) {
       const skipped = sourced(new CompileError("W0003", `this route is left out of the ${client ? "client" : "document"}: ${l.why}`, l.start, l.end), undefined, kept.loaded.sources);
       console.error(painted(skipped, file, src, "warning"));
     }
-    if (out === undefined) console.log(text);
-    else writeFileSync(out!, `${text}\n`);
+    if (out !== undefined) writeFileSync(out!, `${text}\n`);
+    if (baseline === undefined) {
+      if (out === undefined) console.log(text);
+    } else if (changes.length === 0) console.log(`no breaking changes from ${baseline!}`);
+    else {
+      for (const c of changes) console.log(c);
+      process.exit(1);
+    }
     if (asked.strict && left.length > 0) {
       console.error(`fishc openapi: --strict: ${left.length} route${left.length === 1 ? " is" : "s are"} left out of the document`);
       process.exit(1);
@@ -2994,6 +3073,7 @@ async function main(): Promise<void> {
           self: { type: "string" },
           plan: { type: "string" },
           compare: { type: "string" },
+          diff: { type: "string" },
           locked: { type: "boolean" },
           "dry-run": { type: "boolean" },
           "allow-dirty": { type: "boolean" },
@@ -3131,8 +3211,8 @@ async function main(): Promise<void> {
     process.exit(docSite(file, values.out));
   }
   if (command === "openapi") {
-    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "out" && k !== "pretty" && k !== "title" && k !== "version" && k !== "strict")) fail(usageOf("openapi"));
-    openapiFile(named!, values.out, false, { pretty: values.pretty === true, strict: values.strict === true, title: values.title, version: values.version });
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "out" && k !== "pretty" && k !== "title" && k !== "version" && k !== "strict" && k !== "diff")) fail(usageOf("openapi"));
+    openapiFile(named!, values.out, false, { pretty: values.pretty === true, strict: values.strict === true, title: values.title, version: values.version }, values.diff);
   }
   if (command === "bloat") {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "top" && k !== "json")) fail("usage: fishc bloat <file.fsh> [--release] [--top <n>] [--json]\n       fishc bloat <binary> [--top <n>] [--json]");

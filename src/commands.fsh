@@ -35,7 +35,7 @@ export const COMMANDS: Command[] = [
   { name: "explain-borrows", summary: "show where ownership moves and lends values, line by line", usage: ["fishc explain-borrows <file.fsh> [--fn <name> | --line <start>[-<end>]] [--json]"] },
   { name: "learn", summary: "work through the exercises that teach Fish", usage: ["fishc learn [hint] [--check]"] },
   { name: "doc", summary: "write HTML documentation for a package", usage: ["fishc doc [<file.fsh>] [-o <dir>]"] },
-  { name: "openapi", summary: "write the OpenAPI document of a program's routes", usage: ["fishc openapi <file.fsh> [--pretty] [--title <title>] [--version <version>] [--strict] [-o <out>]"] },
+  { name: "openapi", summary: "write the OpenAPI document of a program's routes", usage: ["fishc openapi <file.fsh> [--pretty] [--title <title>] [--version <version>] [--strict] [-o <out>] [--diff <baseline.json>]"] },
   { name: "schema", summary: "write the JSON Schema of a type", usage: ["fishc schema <file.fsh> <TypeName> [--pretty] [-o <out>]"] },
   { name: "client", summary: "write a TypeScript client for a program's routes", usage: ["fishc client <file.fsh> [-o <out.ts>]", "fishc client --types <file.fsh> [-o <out.d.ts>]"] },
   { name: "bind", summary: "write Fish declarations for a C header", usage: ["fishc bind c <header.h> [-o <out.fsh>] [-- <clang flags>...]"] },

@@ -66,13 +66,65 @@ function lensCommands() {
   ];
 }
 
+// The read-only documents `fsh.explainBorrows` opens beside the code, by URI: what the server's
+// `fish/explainBorrows` request gave for a file, or for one function in it.
+const SCHEME = 'fsh-borrows';
+const explanations = new Map();
+const explained = new vscode.EventEmitter();
+const explanationsProvider = {
+  onDidChange: explained.event,
+  provideTextDocumentContent: (uri) => explanations.get(uri.toString()) ?? '',
+};
+
+// Shows where ownership moves and lends values in `file`, or in the active .fsh editor's file, or
+// just in the function `name`, in a read-only pane beside the code. Run again, it shows the file
+// as it reads then, unsaved edits included.
+async function explainBorrows(file, name) {
+  const editor = vscode.window.activeTextEditor;
+  const document = typeof file === 'string'
+    ? vscode.workspace.textDocuments.find((d) => d.uri.fsPath === file)
+    : editor?.document.languageId === 'fsh' ? editor.document : undefined;
+  if (!document) {
+    vscode.window.showErrorMessage('Open a .fsh file to explain its borrows.');
+    return;
+  }
+  const params = typeof name === 'string' ? { textDocument: { uri: document.uri.toString() }, name } : { textDocument: { uri: document.uri.toString() } };
+  let text;
+  try {
+    ({ text } = await client.sendRequest('fish/explainBorrows', params));
+  } catch (e) {
+    vscode.window.showErrorMessage(`fishc couldn't explain the borrows: ${e.message}`);
+    return;
+  }
+  const title = `${path.basename(document.uri.fsPath)}${typeof name === 'string' ? ` ${name}` : ''} borrows`;
+  const shown = vscode.Uri.from({ scheme: SCHEME, path: `/${title}`, query: document.uri.toString() });
+  explanations.set(shown.toString(), text);
+  explained.fire(shown);
+  const pane = await vscode.workspace.openTextDocument(shown);
+  await vscode.window.showTextDocument(pane, { viewColumn: vscode.ViewColumn.Beside, preview: true, preserveFocus: true });
+}
+
+// The server gives an "Explain borrows" lens above every function; they show only when
+// `fsh.explainBorrows.codeLens` is on.
+async function codeLenses(document, token, next) {
+  const lenses = await next(document, token);
+  if (vscode.workspace.getConfiguration('fsh').get('explainBorrows.codeLens')) return lenses;
+  return lenses?.filter((l) => l.command?.command !== 'fsh.explainBorrows');
+}
+
 function activate(context) {
-  context.subscriptions.push(vscode.tasks.registerTaskProvider('fishc', tasks), ...lensCommands(), ...debugging(fishc, packageDir));
+  context.subscriptions.push(
+    vscode.tasks.registerTaskProvider('fishc', tasks),
+    ...lensCommands(),
+    vscode.workspace.registerTextDocumentContentProvider(SCHEME, explanationsProvider),
+    vscode.commands.registerCommand('fsh.explainBorrows', explainBorrows),
+    ...debugging(fishc, packageDir),
+  );
   client = new LanguageClient(
     'fsh',
     'Fish Lang',
     { command: fishc(), args: ['lsp'] },
-    { documentSelector: [{ language: 'fsh' }] },
+    { documentSelector: [{ language: 'fsh' }], middleware: { provideCodeLenses: codeLenses } },
   );
   return client.start();
 }

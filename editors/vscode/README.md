@@ -3,10 +3,11 @@
 Support for Fish Lang (`.fsh`) files:
 
 - **Highlighting** from TypeScript's grammar, with Fish's own forms marked: `match`, `|>` and `%`,
-  `comptime`, `unsafe`, `macro function`, `throws`, `move`, and the sized number and borrow types.
+  `comptime`, `unsafe`, `macro function`, `throws`, `move`, the sized number and borrow types, and
+  server-side JSX elements and fragments, whose text is never read as keywords.
 - **The fishc language server** (`fishc lsp`): errors and warnings as you type, hints on calls
   that can throw, hover types, go to definition, find all references, member completion after
-  `.`, and formatting, on save by default (`editor.formatOnSave` under `[fsh]` turns it off).
+  `.`, a string's, an array's, a Map's and a Set's built-in members included, and formatting, on save by default (`editor.formatOnSave` under `[fsh]` turns it off).
 - **Code lenses**: **Run** above `main` and **Run test** above each `test(...)`, run as fishc tasks.
   A test runs as `fishc test <name>` in its package, which also runs any test whose name contains
   that name.
@@ -17,6 +18,12 @@ Support for Fish Lang (`.fsh`) files:
   when it is installed, otherwise under the C/C++ extension's debugger (lldb on macOS, gdb
   elsewhere). Breakpoints and stepping are in the `.fsh` source, through the DWARF line tables `-g`
   writes. One of the two debugger extensions must be installed.
+- **Explain Borrows** (command palette or the editor's context menu): the file, as it reads with
+  unsaved edits, with where each value moves, who borrows it until when, and each ownership error,
+  line by line, in a read-only pane beside it, as `fishc explain-borrows` prints it. Turn on
+  `fsh.explainBorrows.codeLens` for an **Explain borrows** lens above each function, which shows
+  just that function. The server answers it as the custom request `fish/explainBorrows`, given
+  `{ textDocument: { uri }, name? }` and giving `{ text }`.
 - **Tasks**: `fishc build`, `fishc run` and `fishc check` on the open file, from **Run Task**, with
   errors and warnings linked to their source.
 

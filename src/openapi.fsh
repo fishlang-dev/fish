@@ -2,7 +2,9 @@
 // says its types has its body and what it answers with described as the JSON those types read
 // and write; one that doesn't is listed with a response nothing describes. The document is built
 // as compact JSON text, its members in a fixed order, so the same program gives the same text.
+import { basename, dirname, resolve } from "node:path";
 import type { LocalId } from "./arenas.fsh";
+import { findManifest, loadManifest } from "./manifest.fsh";
 import type { Route, Tables } from "./compilation.fsh";
 import {
   copyField,
@@ -373,6 +375,19 @@ export function operationsOf(tables: Ref<Tables>): {
     }
   }
   return { operations, left };
+}
+
+// The title and version the document of the program at `file` carries: its package's name and
+// version, or the file's name and 0.0.0 for a file in no package or one whose manifest doesn't read.
+export function infoOf(file: string): { title: string; version: string } {
+  const manifest = findManifest(dirname(resolve(file)));
+  if (manifest !== undefined) {
+    try {
+      const pkg = loadManifest(manifest!);
+      return { title: pkg.name, version: pkg.version };
+    } catch (_e) {}
+  }
+  return { title: basename(file), version: "0.0.0" };
 }
 
 // The document of the routes `tables` holds, as compact JSON, and the routes it leaves out: its

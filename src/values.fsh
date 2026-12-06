@@ -12131,6 +12131,24 @@ const REF_ARRAY_REFUSED = new Set(["entries", "values"]);
 const MUT_ARRAY_ALLOWED = new Set(["push", "pop", "shift", "unshift"]);
 const ARRAY_METHODS = new Set(["push", "pop", "sort", "at", ...Object.keys(ITERATORS), ...Object.keys(BYTE_METHODS), ...CALLBACK_METHODS, ...READING_METHODS, ...COPYING_METHODS, ...CHANGING_METHODS]);
 
+// The properties and methods a string, an array, or a Map or Set has, read from the sets the
+// checks above accept, so the language server's member completion can't offer what doesn't
+// compile; undefined for any other type. A reference is seen through.
+export function builtinMembers(typing: Mut<Typing>, t: Type): { properties: string[]; methods: string[] } | undefined {
+  const r = typing.recOf(t);
+  const at = typing.unfold(r?.kind === "ref" ? r.to : t);
+  if (stringLike(typing, at)) return { properties: ["length"], methods: [...new Set([...Object.keys(stringMethods(typing)), "concat", ...REGEX_METHODS])] };
+  if (typeof at === "string") return undefined;
+  const rec = typing.rec(at);
+  if (rec.kind === "fixed") return { properties: ["length"], methods: [] };
+  if (rec.kind === "array") {
+    const bytes = rec.element === "u8";
+    return { properties: rec.typed !== undefined ? ["length", "capacity", ...TYPED_MEMBERS] : ["length", "capacity"], methods: [...ARRAY_METHODS].filter((m) => bytes || BYTE_METHODS[m] === undefined) };
+  }
+  if (rec.kind === "map" && rec.dict === undefined) return { properties: ["size"], methods: [...(rec.set ? SET_METHODS : MAP_METHODS)] };
+  return undefined;
+}
+
 // Whether `name` is a member of the Map or Set a class embeds.
 function collectionMember(c: Ref<ClassInfo>, name: string): boolean {
   return name === "size" || (c.embedded === "Set" ? SET_METHODS : MAP_METHODS).has(name);

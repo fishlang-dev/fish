@@ -2531,6 +2531,10 @@ class Router {
 
   // Serves the files under root at the paths below prefix, for GET and HEAD. A path that isn't
   // a readable regular file inside root, after symlinks are resolved, is answered 404.
+  // Serves at path the OpenAPI document of the program's routes, as fishc openapi writes it,
+  // made while the program is compiled, so it describes the handlers this binary holds.
+  openapi(this: Mut<this>, path: string) { this.add("GET", path, async (_req: Request) => __routerOpenapi()); }
+
   static(this: Mut<this>, prefix: string, root: string) {
     let split = (prefix.startsWith("/") ? prefix : "/" + prefix).split("/");
     if (split.length > 1 && split[split.length - 1] === "") split.pop();
@@ -2817,6 +2821,8 @@ class StateRouter<S> {
 
   static(this: Mut<this>, prefix: string, root: string) { this.router.static(prefix, root); }
 
+  openapi(this: Mut<this>, path: string) { this.router.openapi(path); }
+
   async handle(req: Request): Promise<Response> {
     const res = await this.router.handle(req);
     return res;
@@ -2860,6 +2866,23 @@ function __routerJson<T>(data: Ref<T>): Response {
 
 function __routerInto(value: IntoResponse): Response {
   return value.intoResponse();
+}
+
+function __routerOpenapi(): Response {
+  let res = new Response(__openapiDocument());
+  res.headers.set("content-type", "application/json");
+  return res;
+}
+
+// The program's OpenAPI document. Its text differs per program, so the build counts this function
+// as the program's own, keeping std's part the same whatever the routes are.
+function __openapiDocument(): string {
+  return __openapiText();
+}
+
+// Codegen writes the document's text in place of this call.
+function __openapiText(): string {
+  return "{}";
 }
 
 function __routerGiven(res: Response): Response {
@@ -4077,8 +4100,8 @@ type __traceSettings = { endpoint: string; service: string; delay: i64; armed: b
 // Where an endpoint's spans are posted.
 type __traceTarget = { host: string; port: i64; authority: string; path: string };
 
-// 0 until the settings are first read, then 1 while tracing is off and 2 while it is on, so a
-// span site in a program that doesn't trace costs one load.
+// 0 until the settings are first read, then 1 while tracing is off, 2 while spans go to a collector
+// and 3 while they are printed, so a span site in a program that doesn't trace costs one load.
 const __traceMode = new Atomic(0);
 // The delay is the OpenTelemetry batch processor's default, five seconds.
 const __traceHeld = new Lock<__traceSettings>({ endpoint: "", service: "", delay: 5000, armed: false, timer: 0, spans: [] });
@@ -4210,30 +4233,33 @@ function __traceTargetOf(endpoint: string): __traceTarget | null {
   return { host: host, port: port, authority: authority, path: base + "/v1/traces" };
 }
 
-// Takes the settings, tracing on when they name an endpoint spans can be posted to. The first
-// read of the environment gives way to a configureTracing that got there before it.
-function __traceApply(endpoint: string, service: string, delay: i64, first: boolean): void {
-  const usable = endpoint.length === 0 || __traceTargetOf(endpoint) !== null;
+// Takes the settings, tracing on when they name an endpoint spans can be posted to, or the console
+// exporter, as OTEL_TRACES_EXPORTER does: "console" prints spans, "none" turns tracing off and
+// anything else is "otlp". The first read of the environment gives way to a configureTracing that
+// got there before it.
+function __traceApply(endpoint: string, service: string, delay: i64, exporter: string, first: boolean): void {
+  const otlp = exporter !== "console" && exporter !== "none";
+  const usable = !otlp || endpoint.length === 0 || __traceTargetOf(endpoint) !== null;
   if (!usable) console.error("tracing is off: its endpoint '" + endpoint + "' isn't an http:// URL of a collector; give one like 'http://localhost:4318' in OTEL_EXPORTER_OTLP_ENDPOINT or configureTracing's 'endpoint'");
   __traceHeld.update((s) => {
     if (first && __traceMode.load() !== 0) return;
-    s.endpoint = usable ? endpoint : "";
+    s.endpoint = usable && otlp ? endpoint : "";
     s.service = service;
     if (delay >= 0) s.delay = delay;
-    __traceMode.store(s.endpoint.length > 0 ? 2 : 1);
+    __traceMode.store(exporter === "console" ? 3 : s.endpoint.length > 0 ? 2 : 1);
   });
 }
 
-function __traceConfigure(endpoint: string | null, service: string | null, delay: i64 | null): void {
-  __traceApply(endpoint ?? __traceEnv("OTEL_EXPORTER_OTLP_ENDPOINT"), service ?? __traceEnv("OTEL_SERVICE_NAME"), delay ?? -1, false);
+function __traceConfigure(endpoint: string | null, service: string | null, delay: i64 | null, exporter: string | null): void {
+  __traceApply(endpoint ?? __traceEnv("OTEL_EXPORTER_OTLP_ENDPOINT"), service ?? __traceEnv("OTEL_SERVICE_NAME"), delay ?? -1, exporter ?? __traceEnv("OTEL_TRACES_EXPORTER"), false);
 }
 
 // Whether tracing is on. The environment is read once, the first time anything asks.
 function __traceOn(): boolean {
   const mode = __traceMode.load();
-  if (mode !== 0) return mode === 2;
-  __traceApply(__traceEnv("OTEL_EXPORTER_OTLP_ENDPOINT"), __traceEnv("OTEL_SERVICE_NAME"), -1, true);
-  return __traceMode.load() === 2;
+  if (mode !== 0) return mode >= 2;
+  __traceApply(__traceEnv("OTEL_EXPORTER_OTLP_ENDPOINT"), __traceEnv("OTEL_SERVICE_NAME"), -1, __traceEnv("OTEL_TRACES_EXPORTER"), true);
+  return __traceMode.load() >= 2;
 }
 
 // Begins a span under a parent context, a new trace when that names no span, and makes it the
@@ -4248,12 +4274,17 @@ function __traceBegin(name: string, kind: i64, parent: Ref<i64[]>): __traceRecor
   return record;
 }
 
-// Ends a span: it joins the batch, and a timer is set to send the batch when none is waiting.
-// A span of a trace its caller didn't sample is not exported.
+// Ends a span: it joins the batch, and a timer is set to send the batch when none is waiting, or
+// it is printed when spans go to the console. A span of a trace its caller didn't sample is not
+// exported.
 function __traceFinish(record: __traceRecord): void {
   if ((record.flags & 1) === 0) return;
   let done = record;
   done.end = __traceNow();
+  if (__traceMode.load() === 3) {
+    console.error(__traceLine(done));
+    return;
+  }
   const delay = __traceHeld.update((s) => {
     // ponytail: a batch holds 2048 spans, the OpenTelemetry queue's default, and drops the rest;
     // send early when it fills if a busy server loses spans between timers.
@@ -4313,6 +4344,24 @@ function __traceAttributesJson(out: Mut<string[]>, attributes: Ref<__traceAttrib
 
 // A batch as OTLP's JSON: ids in hex, times as decimal strings, each attribute by its type, and
 // events and a status only where a span has them.
+// A finished span as one line for the console exporter: its trace id, its id, its parent's or
+// "root", its name, how long it took in milliseconds, its attributes, and its error when it failed.
+function __traceLine(s: Ref<__traceRecord>): string {
+  const took = s.end - s.start;
+  let out = "span " + __traceHex([s.hi, s.lo]) + " " + __traceHex([s.id]) + " <- " + (s.parent === 0 ? "root" : __traceHex([s.parent])) + " " + JSON.stringify(s.name) + " " + String(took / 1000000) + "." + String((took / 1000) % 1000).padStart(3, "0") + "ms";
+  for (let j = 0; j < s.attributes.length; j++) {
+    const a: Ref<__traceAttribute> = s.attributes[j];
+    const v = a.value;
+    out += " " + a.key + "=";
+    if (typeof v === "string") out += JSON.stringify(v);
+    else if (typeof v === "boolean") out += v ? "true" : "false";
+    else out += String(v);
+  }
+  if (s.status === 2) out += " error=" + JSON.stringify(s.message);
+  return out;
+}
+
+// A batch as OTLP's JSON: ids in hex, times as decimal strings, each attribute by its type.
 function __traceJson(spans: Ref<__traceRecord[]>, service: string): string {
   let out: string[] = ['{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":' + JSON.stringify(service.length > 0 ? service : "unknown_service") + '}}]},"scopeSpans":[{"scope":{"name":"fish"},"spans":['];
   for (let i = 0; i < spans.length; i++) {
@@ -4333,7 +4382,7 @@ function __traceJson(spans: Ref<__traceRecord[]>, service: string): string {
       }
       out.push("]");
     }
-    if (s.status !== 0) out.push(',"status":{"code":' + String(s.status) + (s.message.length > 0 ? ',"message":' + JSON.stringify(s.message) : "") + "}");
+    if (s.status !== 0) out.push(',"status":{"code":' + String(s.status) + (s.status === 2 ? ',"message":' + JSON.stringify(s.message) : "") + "}");
     out.push("}");
   }
   out.push("]}]}]}");
@@ -4368,6 +4417,100 @@ async function __traceSend(): Promise<void> {
 }
 `;
 
+// The spans fetch and std:postgres and std:sqlite's queries open, in a program that traces: one that serves or imports std:trace. Each
+// hook has a stub of the same name in TRACE_NONE, which every other program gets instead.
+const TRACE_SPANS = String.raw`
+// A span a hook opened, while it is open: empty when none was.
+type __traceOpen = __traceRecord[];
+
+// Opens a span of the kind under the current span, or none when there is no current span: work
+// outside a trace starts none. The current span stays current: what the span covers opens none of
+// its own.
+function __traceChild(name: string, kind: i64): __traceOpen {
+  if (!__traceOn()) return [];
+  const prior = __traceWords();
+  if (prior[2] === 0) return [];
+  const record = __traceBegin(name, kind, prior);
+  __traceEnter(prior);
+  return [record];
+}
+
+function __traceSet(open: Mut<__traceOpen>, key: string, value: string | i64 | boolean): void {
+  if (open.length > 0) open[0].attributes.push({ key: key, value: value });
+}
+
+// Ends the span, failed with the message unless that is null.
+function __traceDone(open: Mut<__traceOpen>, failure: string | null): void {
+  const record = open.pop();
+  if (record === null) return;
+  let done = record;
+  if (failure !== null) {
+    done.status = 2;
+    done.message = failure;
+  }
+  __traceFinish(done);
+}
+
+// fetch's client span, named by its method as OpenTelemetry's HTTP conventions name one.
+function __traceFetch(method: string, url: string, host: string, port: i64): __traceOpen {
+  let open = __traceChild(method.clone(), 3);
+  __traceSet(open, "http.request.method", method);
+  __traceSet(open, "url.full", url);
+  __traceSet(open, "server.address", host);
+  __traceSet(open, "server.port", port);
+  return open;
+}
+
+// The traceparent header naming the span, so the server called continues its trace, or "".
+function __traceHeader(open: Ref<__traceOpen>): string {
+  if (open.length === 0) return "";
+  const r: Ref<__traceRecord> = open[0];
+  return "00-" + __traceHex([r.hi, r.lo]) + "-" + __traceHex([r.id]) + "-0" + String(r.flags & 1);
+}
+
+// A query's client span, named by its statement's first word, the operation, as OpenTelemetry's
+// database conventions name one when nothing finer is known.
+function __traceQuery(system: string, sql: string): __traceOpen {
+  if (!__traceOn()) return [];
+  const text = sql.trim();
+  let end: usize = 0;
+  while (end < text.length && (text.charCodeAt(end) as i64) > 32) end++;
+  let open = __traceChild(end > 0 ? text.slice(0, end as i64).toUpperCase() : system.clone(), 3);
+  __traceSet(open, "db.system", system);
+  __traceSet(open, "db.query.text", sql);
+  return open;
+}
+
+// Ends fetch's span with the response's status; a 4xx or 5xx is a failed request.
+function __traceFetched(open: Mut<__traceOpen>, status: i64): void {
+  __traceSet(open, "http.response.status_code", status);
+  if (status >= 400) __traceSet(open, "error.type", String(status));
+  __traceDone(open, status >= 400 ? "" : null);
+}
+`;
+
+// TRACE_SPANS's hooks in a program that never traces, so its fetch and queries carry no tracing
+// code.
+const TRACE_NONE = String.raw`
+type __traceOpen = boolean[];
+
+function __traceFetch(_method: string, _url: string, _host: string, _port: i64): __traceOpen {
+  return [];
+}
+
+function __traceHeader(_open: Ref<__traceOpen>): string {
+  return "";
+}
+
+function __traceFetched(_open: Mut<__traceOpen>, _status: i64): void {}
+
+function __traceQuery(_system: string, _sql: string): __traceOpen {
+  return [];
+}
+
+function __traceDone(_open: Mut<__traceOpen>, _failure: string | null): void {}
+`;
+
 // fetch, whose URLs the URL library's parser reads.
 const FETCH = `
 // Fetches a URL over HTTP/1.1, or HTTPS, one connection per request, as the Fetch API does,
@@ -4378,8 +4521,23 @@ async function fetch(input: string | Request | URL, init?: RequestInit): Promise
   const ca = init !== null ? init.tls?.ca ?? "" : "";
   let req = __urlFetchRequest(input, init);
   await req.__drain();
-  const signal = req.signal.clone();
   const to = __urlFetchAddress(req.url);
+  let traced = __traceFetch(req.method.clone(), to.url.clone(), to.host.clone(), to.port);
+  const parent = __traceHeader(traced);
+  if (parent.length > 0) req.headers.set("traceparent", parent);
+  try {
+    const res = await __fetchOver(req, to, unix, ca);
+    __traceFetched(traced, res.status);
+    return res;
+  } catch (e) {
+    __traceDone(traced, e.message);
+    throw e;
+  }
+}
+
+// fetch's exchange, once its request is whole and its URL read.
+async function __fetchOver(req: Request, to: { host: string; port: i64; secure: boolean; authority: string; path: string; url: string }, unix: string | null, ca: string): Promise<Response> throws IoError | AbortError {
+  const signal = req.signal.clone();
   const sent = Http1.requestBytes(req, to.authority, to.path);
   let conn: TcpStream;
   if (unix !== null) conn = await TcpStream.unix(unix, signal.clone());
@@ -5647,6 +5805,11 @@ const HIDDEN_NAMES = [...URL_NAMES, "TypeError", "Date", "RangeError", "Html"];
 // suggestion offers them.
 export const STD_INTERNAL = new Set(["Http1", "HttpHead", "serveConnection", "Http2", "Http2Hpack", "Http2Stream"]);
 const HTTP_NAMES = ["fetch", "serve", "Router", "StateRouter", "IntoResponse", "ServerWebSocket", "WebSocketSender", "WebSocketOptions", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit"];
+
+// The one std function whose body differs per program: it goes with the program's own code.
+export function programMade(name: string): boolean {
+  return name === "__openapiDocument";
+}
 
 // The std source sits past every program's files in offsets, so a position says which it is in.
 export const STD_BASE: usize = 2 ** 40;
@@ -10353,6 +10516,18 @@ export class Pool {
   }
 
   private async run(this: Ref<this>, sql: string, params: Ref<SqlValue[]>): Promise<Outcome> throws PostgresError | IoError | AbortError {
+    let traced = __traceQuery("postgresql", sql.clone());
+    try {
+      const out = await this.exchange(sql, params);
+      __traceDone(traced, null);
+      return out;
+    } catch (e) {
+      __traceDone(traced, e.message);
+      throw e;
+    }
+  }
+
+  private async exchange(this: Ref<this>, sql: string, params: Ref<SqlValue[]>): Promise<Outcome> throws PostgresError | IoError | AbortError {
     const state = this.state.clone();
     const _permit = await state.gate.acquire();
     const idle = state.idle.update((cs) => cs.pop());
@@ -11175,13 +11350,30 @@ function finalize(statement: i64): void {
 // Runs sql once, on a statement of its own that the job finalizes and frees.
 async function once(db: i64, sql: string, params: SqlValue[], wanted: i64): Promise<Outcome> throws SqliteError {
   const statement = unsafe { fsh_rt_sqlite_statement(db) };
-  return await spawnBlocking(() => work(db, statement, sql, params, wanted));
+  let traced = __traceQuery("sqlite", sql.clone());
+  try {
+    const out = await spawnBlocking(() => work(db, statement, sql, params, wanted));
+    __traceDone(traced, null);
+    return out;
+  } catch (e) {
+    __traceDone(traced, e.message);
+    throw e;
+  }
 }
 
-// Runs a prepared statement again, the job holding a count of it while it runs.
-async function again(db: i64, statement: i64, params: SqlValue[], wanted: i64): Promise<Outcome> throws SqliteError {
+// Runs a prepared statement again, the job holding a count of it while it runs. sql is its text,
+// for its span.
+async function again(db: i64, statement: i64, sql: string, params: SqlValue[], wanted: i64): Promise<Outcome> throws SqliteError {
   unsafe { fsh_rt_sqlite_statement_retain(statement) };
-  return await spawnBlocking(() => work(db, statement, null, params, wanted));
+  let traced = __traceQuery("sqlite", sql);
+  try {
+    const out = await spawnBlocking(() => work(db, statement, null, params, wanted));
+    __traceDone(traced, null);
+    return out;
+  } catch (e) {
+    __traceDone(traced, e.message);
+    throw e;
+  }
 }
 
 function rowsAs<T>(rows: Ref<string[]>): T[] throws RowError {
@@ -11275,7 +11467,7 @@ export class Database {
   async prepare(this: Ref<this>, sql: string): Promise<Statement> throws SqliteError {
     const db = this.handle;
     const statement = unsafe { fsh_rt_sqlite_statement(db) };
-    const made = new Statement(new Prepared(db, statement));
+    const made = new Statement(new Prepared(db, statement), sql.clone());
     unsafe { fsh_rt_sqlite_statement_retain(statement) };
     await spawnBlocking(() => compile(db, statement, sql));
     return made;
@@ -11302,28 +11494,30 @@ export class Database {
 export class Statement {
   private db: i64;
   private handle: i64;
+  private sql: string;
 
-  constructor(from: Prepared) {
+  constructor(from: Prepared, sql: string) {
     this.db = from.db;
     this.handle = from.statement;
+    this.sql = sql;
   }
 
   // Every row the statement gives with params, each read by column name into a T.
   async all<T>(this: Ref<this>, params: SqlValue[] = []): Promise<T[]> throws SqliteError | RowError {
-    const out = await again(this.db, this.handle, params, -1);
+    const out = await again(this.db, this.handle, this.sql.clone(), params, -1);
     return rowsAs<T>(out.rows);
   }
 
   // The first row the statement gives with params as a T, or null when it gives none.
   async get<T>(this: Ref<this>, params: SqlValue[] = []): Promise<T | null> throws SqliteError | RowError {
-    const out = await again(this.db, this.handle, params, 1);
+    const out = await again(this.db, this.handle, this.sql.clone(), params, 1);
     let rows = rowsAs<T>(out.rows);
     return rows.pop();
   }
 
   // Runs the statement with params for what it changes; rows it gives are dropped.
   async run(this: Ref<this>, params: SqlValue[] = []): Promise<RunResult> throws SqliteError {
-    const out = await again(this.db, this.handle, params, 0);
+    const out = await again(this.db, this.handle, this.sql.clone(), params, 0);
     return { changes: out.changes, lastInsertRowid: out.lastInsertRowid };
   }
 
@@ -12618,8 +12812,10 @@ function entry(level: i64, message: string, fields: string): void {
 // endpoint is the collector's base URL, as OTEL_EXPORTER_OTLP_ENDPOINT is, and "" turns tracing
 // off whatever the environment says; serviceName is the service the spans are from; batchDelay
 // is the milliseconds finished spans wait to be sent together. What isn't given is read from
-// the environment, or left as it is for batchDelay.
-export type TracingOptions = { endpoint?: string; serviceName?: string; batchDelay?: i64 };
+// the environment, or left as it is for batchDelay. exporter is OTEL_TRACES_EXPORTER's choice:
+// "console" prints each span to stderr as it ends, for local development without a collector,
+// "none" turns tracing off, and "otlp" sends spans to the endpoint.
+export type TracingOptions = { endpoint?: string; serviceName?: string; batchDelay?: i64; exporter?: "otlp" | "console" | "none" };
 
 // One timed piece of work in a trace. It ends at end(), or where its scope does when it is
 // bound with 'using', and is then sent to the collector with the batch it joins.
@@ -12700,7 +12896,7 @@ export function span(name: string): Span {
 
 // Sets where spans go, in place of what the environment says.
 export function configureTracing(options: TracingOptions): void {
-  __traceConfigure(options.endpoint, options.serviceName, options.batchDelay);
+  __traceConfigure(options.endpoint, options.serviceName, options.batchDelay, options.exporter);
 }
 
 // Sends the spans that have ended so far, without waiting for their batch's timer. A program
@@ -14386,7 +14582,7 @@ async function __devHost(control: string): Promise<void> throws IoError {
 }
 `;
 
-export const STD_SOURCE = PRELUDE + HTTP + TRACE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + STDIN + TLS + STREAMS + ARENA + HTML + SIMD + CONCURRENT + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST;
+export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + STDIN + TLS + STREAMS + ARENA + HTML + SIMD + CONCURRENT + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -14410,7 +14606,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // The statements of each of std's sections, in the order STD_SOURCE joins them.
   let sections: Stmt[][] = [];
   let from: usize = 0;
-  for (const text of [PRELUDE, HTTP, TRACE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, STDIN, TLS, STREAMS, ARENA, HTML, SIMD, CONCURRENT, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST]) {
+  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, STDIN, TLS, STREAMS, ARENA, HTML, SIMD, CONCURRENT, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST]) {
     const start = from;
     from += text.length;
     sections.push(all.filter((s) => s.start >= start && s.start < from));
@@ -14418,6 +14614,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   let prelude = sections.shift()!;
   let http = sections.shift()!;
   let tracing = sections.shift()!;
+  let spans = sections.shift()!;
+  let noSpans = sections.shift()!;
   let fetching = sections.shift()!;
   let served = sections.shift()!;
   let core = sections.shift()!;
@@ -14466,6 +14664,9 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   const devHostUsed = uses(seen, devHost, ["__devHost"]);
   const httpUsed = devHostUsed || uses(seen, http, [...HTTP_NAMES, "__traceOn", "__logRequest"]);
   const fetchUsed = httpUsed && (lambdaBuild || uses(seen, fetching, ["fetch"]));
+  // Only a program that serves or imports std:trace can have a span open, so only it gets the
+  // hooks that record spans; every other one gets their stubs.
+  const traced = httpUsed && (devHostUsed || uses(seen, http, ["serve", "__traceOn"]));
   const urlWanted = fetchUsed || uses(seen, [], URL_NAMES) || (httpUsed && seen.names.has("Request"));
   // The libraries a program gets by naming them; JsError also comes with any package.
   const jsonUsed = uses(seen, json, ["Json", "JSON"]);
@@ -14490,6 +14691,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   if (httpUsed) chosen = chosen.concat(http).concat(tracing).concat(lambdaBuild ? lambda : edgeBuild ? edge : devBuild ? dev : sockets);
   if (devHostUsed) chosen = chosen.concat(devHost);
   if (fetchUsed) chosen = chosen.concat(fetching);
+  // std:postgres and std:sqlite's code calls __traceQuery.
+  if (fetchUsed || seen.names.has("__traceQuery")) chosen = chosen.concat(traced ? spans : noSpans);
   if (httpUsed && !urlWanted) chosen = chosen.concat(served);
   if (httpUsed || urlWanted) chosen = chosen.concat(core);
   if (urlWanted) chosen = chosen.concat(url);

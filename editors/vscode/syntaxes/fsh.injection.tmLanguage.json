@@ -1,8 +1,11 @@
 {
   "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
   "scopeName": "fsh.injection",
-  "injectionSelector": "L:source.fsh -comment -string",
+  "injectionSelector": "L:source.fsh -comment -string -(meta.jsx.children.fsh -meta.embedded.expression.fsh)",
   "patterns": [
+    {
+      "include": "#jsx"
+    },
     {
       "include": "#pipe"
     },
@@ -88,6 +91,236 @@
     "builtins": {
       "match": "(?<![.$\\w])(?:Ref|Mut|Dyn|Option|Some|None|Rc|shared|Lock|Atomic|Cell|FixedArray)(?=\\s*[<(])|(?<![.$\\w])None(?![\\w$])",
       "name": "support.class.builtin.fsh"
+    },
+    "jsx": {
+      "comment": "A server-side JSX element or fragment where an expression starts. As Fish's parser reads it: a lower-case name that is no type of the language's is an element; any other name is one when attributes or `/>` follow, or its closing tag is on the same line, so `<T>x` and `<T>(x: T) => x` stay TypeScript's. Inside an element, children need no expression start",
+      "patterns": [
+        {
+          "include": "#jsx-fragment"
+        },
+        {
+          "include": "#jsx-element"
+        }
+      ]
+    },
+    "jsx-fragment": {
+      "begin": "(?:(?<=^|[^._$\\w]return|[^._$\\w]yield|[^._$\\w]await|[^._$\\w]throw|[^._$\\w]default|[=(,:?&|!\\[{};>]|=>)\\s*)(<)(>)",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.tag.begin.fsh"
+        },
+        "2": {
+          "name": "punctuation.definition.tag.end.fsh"
+        }
+      },
+      "end": "(</)(>)",
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.definition.tag.begin.fsh"
+        },
+        "2": {
+          "name": "punctuation.definition.tag.end.fsh"
+        }
+      },
+      "name": "meta.tag.jsx.fsh",
+      "contentName": "meta.jsx.children.fsh",
+      "patterns": [
+        {
+          "include": "#jsx-children"
+        }
+      ]
+    },
+    "jsx-element": {
+      "begin": "(?:(?<=^|[^._$\\w]return|[^._$\\w]yield|[^._$\\w]await|[^._$\\w]throw|[^._$\\w]default|[=(,:?&|!\\[{};>]|=>)\\s*)(<)(?:(?!(?:string|number|boolean|bigint|any|unknown|never|void|object|symbol|undefined|null|i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64|const|this|readonly|keyof|typeof|unique|infer|new|abstract|asserts|import)(?![\\w$-]))([a-z][\\w$-]*(?::[\\w$-]+)?)(?=[\\s/>])|([A-Z_$][\\w$]*(?:\\.[\\w$]+)*)(?=\\s*/>|\\s+(?!extends\\b)[A-Za-z_$][\\w$-]*\\s*(?:=|/?>|\\s+[A-Za-z_${])|\\s*>.*</\\3\\s*>))",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.tag.begin.fsh"
+        },
+        "2": {
+          "name": "entity.name.tag.fsh"
+        },
+        "3": {
+          "name": "support.class.component.fsh"
+        }
+      },
+      "end": "(/>)|(</)\\s*(\\2\\3)\\s*(>)",
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.definition.tag.end.fsh"
+        },
+        "2": {
+          "name": "punctuation.definition.tag.begin.fsh"
+        },
+        "3": {
+          "name": "entity.name.tag.fsh"
+        },
+        "4": {
+          "name": "punctuation.definition.tag.end.fsh"
+        }
+      },
+      "name": "meta.tag.jsx.fsh",
+      "patterns": [
+        {
+          "begin": "(>)",
+          "beginCaptures": {
+            "1": {
+              "name": "punctuation.definition.tag.end.fsh"
+            }
+          },
+          "end": "(?=</)",
+          "contentName": "meta.jsx.children.fsh",
+          "patterns": [
+            {
+              "include": "#jsx-children"
+            }
+          ]
+        },
+        {
+          "include": "#jsx-attributes"
+        }
+      ]
+    },
+    "jsx-attributes": {
+      "patterns": [
+        {
+          "match": "[A-Za-z_$][\\w$-]*(?::[\\w$-]+)?",
+          "name": "entity.other.attribute-name.fsh"
+        },
+        {
+          "match": "=",
+          "name": "keyword.operator.assignment.fsh"
+        },
+        {
+          "begin": "\"",
+          "end": "\"",
+          "name": "string.quoted.double.fsh"
+        },
+        {
+          "begin": "'",
+          "end": "'",
+          "name": "string.quoted.single.fsh"
+        },
+        {
+          "include": "#jsx-braces"
+        }
+      ]
+    },
+    "jsx-braces": {
+      "begin": "\\{",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.embedded.begin.fsh"
+        }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.embedded.end.fsh"
+        }
+      },
+      "name": "meta.embedded.expression.fsh",
+      "patterns": [
+        {
+          "include": "source.ts#expression"
+        }
+      ]
+    },
+    "jsx-entity": {
+      "match": "&(?:[a-zA-Z][a-zA-Z0-9]*|#\\d+|#x[0-9a-fA-F]+);",
+      "name": "constant.character.entity.fsh"
+    },
+    "jsx-child-element": {
+      "begin": "(<)(?:(?!(?:string|number|boolean|bigint|any|unknown|never|void|object|symbol|undefined|null|i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64|const|this|readonly|keyof|typeof|unique|infer|new|abstract|asserts|import)(?![\\w$-]))([a-z][\\w$-]*(?::[\\w$-]+)?)(?=[\\s/>])|([A-Z_$][\\w$]*(?:\\.[\\w$]+)*)(?=\\s*/>|\\s+(?!extends\\b)[A-Za-z_$][\\w$-]*\\s*(?:=|/?>|\\s+[A-Za-z_${])|\\s*>.*</\\3\\s*>))",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.tag.begin.fsh"
+        },
+        "2": {
+          "name": "entity.name.tag.fsh"
+        },
+        "3": {
+          "name": "support.class.component.fsh"
+        }
+      },
+      "end": "(/>)|(</)\\s*(\\2\\3)\\s*(>)",
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.definition.tag.end.fsh"
+        },
+        "2": {
+          "name": "punctuation.definition.tag.begin.fsh"
+        },
+        "3": {
+          "name": "entity.name.tag.fsh"
+        },
+        "4": {
+          "name": "punctuation.definition.tag.end.fsh"
+        }
+      },
+      "name": "meta.tag.jsx.fsh",
+      "patterns": [
+        {
+          "begin": "(>)",
+          "beginCaptures": {
+            "1": {
+              "name": "punctuation.definition.tag.end.fsh"
+            }
+          },
+          "end": "(?=</)",
+          "contentName": "meta.jsx.children.fsh",
+          "patterns": [
+            {
+              "include": "#jsx-children"
+            }
+          ]
+        },
+        {
+          "include": "#jsx-attributes"
+        }
+      ]
+    },
+    "jsx-child-fragment": {
+      "begin": "(<)(>)",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.tag.begin.fsh"
+        },
+        "2": {
+          "name": "punctuation.definition.tag.end.fsh"
+        }
+      },
+      "end": "(</)(>)",
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.definition.tag.begin.fsh"
+        },
+        "2": {
+          "name": "punctuation.definition.tag.end.fsh"
+        }
+      },
+      "name": "meta.tag.jsx.fsh",
+      "contentName": "meta.jsx.children.fsh",
+      "patterns": [
+        {
+          "include": "#jsx-children"
+        }
+      ]
+    },
+    "jsx-children": {
+      "patterns": [
+        {
+          "include": "#jsx-child-fragment"
+        },
+        {
+          "include": "#jsx-child-element"
+        },
+        {
+          "include": "#jsx-braces"
+        },
+        {
+          "include": "#jsx-entity"
+        }
+      ]
     }
   }
 }
