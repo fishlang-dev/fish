@@ -3144,6 +3144,12 @@ export class Typing {
     return out;
   }
 
+  // A class's fields as written, brands kept, for those whose layout lowered a brand.
+  fieldsAsWritten(c: ClassType): Field[] {
+    return this.writtenFields.get(c) ?? this.rec(c).fields;
+  }
+  private writtenFields = new TypeMap<ClassType, Field[]>();
+
   layOutForCodegen(this: Mut<this>): void {
     for (let at: usize = 0; at < this.arena.length; at++) {
       let r = copyRecord(this.arena[at]!);
@@ -3159,6 +3165,7 @@ export class Typing {
         // A class's fields holding brands too, so a union of brands of one base is laid out as
         // that base, as the values written to it are. The others keep their optional markers,
         // which printing reads.
+        if (r.fields.some((f) => this.holdsBrand(f.type))) this.writtenFields.set((at + FIRST_ID) as ClassType, r.fields.map(copyField));
         r.fields = r.fields.map((f): Field => ({ ...f, type: this.holdsBrand(f.type) ? this.lower(f.type) : f.type }));
         this.arena[at] = r;
       } else if (r.kind === "closure" && r.generic === undefined) {

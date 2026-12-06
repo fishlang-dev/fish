@@ -195,3 +195,24 @@ function f(t: T): string {
 function main() {
   console.log(f(5 as A), f(50 as B), f("none"));
 }
+
+// case: predicate_narrower_than_field
+type F = { kind: "function"; macro: boolean; body: i64[] | undefined }
+type G = F & { body: i64[] }
+type C = { kind: "class"; name: string }
+type S = { kind: "declare"; body: F | C } | { kind: "export"; body: F | C } | { kind: "let" }
+
+function has(f: Ref<F>): f is G { return f.body !== undefined; }
+
+function go(s: S): i64 {
+  if (s.kind === "export" && s.body.kind === "function" && has(s.body)) {
+    if (s.body.macro) return 2;
+    return 3;
+  }
+  return 0;
+}
+
+function main() {
+  console.log(go({ kind: "export", body: { kind: "function", macro: true, body: [1] } }))
+}
+// expect: 2

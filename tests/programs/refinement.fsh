@@ -45,6 +45,7 @@ function main() {
 // case: refinement_json
 type User = { name: string & MinLength<1> & MaxLength<8>; age: i64 & Range<0, 150> }
 
+@derive(Json)
 class Order {
   constructor(public qty: u32 & Range<1, 10>, public tags: (string & MaxLength<3>)[]) {}
 }

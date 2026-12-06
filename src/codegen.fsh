@@ -7086,11 +7086,12 @@ class Codegen implements PrintHost, ComptimeHost {
   }
 
 
-  jsonFields(c: ClassType): JsonField[] {
+  // Read, a field keeps the refinements it was written with, so each is checked.
+  jsonFields(c: ClassType, read: boolean = false): JsonField[] {
     const base = this.tables.typing.rec(c).base;
     let out: JsonField[] = [];
-    if (base !== undefined) for (const f of this.jsonFields(base)) out.push({ name: f.name, type: f.type, path: [0, ...f.path], omit: f.omit });
-    const own = this.ownJsonFields(c, base !== undefined ? 1 : 0);
+    if (base !== undefined) for (const f of this.jsonFields(base, read)) out.push({ name: f.name, type: f.type, path: [0, ...f.path], omit: f.omit });
+    const own = this.ownJsonFields(c, base !== undefined ? 1 : 0, read);
     for (const f of own) out.push({ name: f.name, type: f.type, path: [...f.path], omit: f.omit });
     return out;
   }
@@ -7108,9 +7109,9 @@ class Codegen implements PrintHost, ComptimeHost {
   }
 
 
-  ownJsonFields(c: ClassType, offset: usize): JsonField[] {
+  ownJsonFields(c: ClassType, offset: usize, read: boolean): JsonField[] {
     let out: JsonField[] = [];
-    const fields = this.tables.typing.rec(c).fields;
+    const fields = read ? this.tables.typing.fieldsAsWritten(c) : this.tables.typing.rec(c).fields;
     for (let i: usize = 0; i < fields.length; i++) {
       const f: Ref<Field> = fields[i]!;
       if (!f.name.startsWith("#")) out.push({ name: f.name, type: f.type, path: [offset + i], omit: f.optional !== undefined });
@@ -8318,7 +8319,7 @@ class Codegen implements PrintHost, ComptimeHost {
     if (c.kind === "variant") return this.readVariant(r, t as Exclude<Type, string> as VariantType);
     if (c.kind === "object" && this.tables.typing.isTuple(t)) return this.readTuple(r, t as Exclude<Type, string> as ObjectType);
     let fields: JsonField[] = [];
-    if (c.kind === "class") fields = this.jsonFields(t as Exclude<Type, string> as ClassType);
+    if (c.kind === "class") fields = this.jsonFields(t as Exclude<Type, string> as ClassType, true);
     else for (let i: usize = 0; i < c.fields.length; i++) fields.push({ name: c.fields[i]!.name, type: c.fields[i]!.type, path: [i] });
     return this.readObject(r, t as Exclude<Type, string>, fields);
   }
