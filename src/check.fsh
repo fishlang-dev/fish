@@ -1055,6 +1055,8 @@ function lowered(tables: Mut<Tables>, given: Stmt[], library: boolean): Stmt[] {
   lowerDefaults(tables, written);
   if (!library) timersRunAsync(tables.ids, written, tables.timerMains);
   let std = stdFor(tables, written);
+  // std's classes name their iterators with `[Symbol.iterator]`, as a program's do.
+  lowerKeys(std);
   let program = [...lowerOverloads(tables.ids, std), ...written];
   separatePrivateNames(program);
   return program;

@@ -4768,7 +4768,7 @@ export class Expressions<C extends Context> implements Union<C> {
   /** @throws {CompileError} */
   private dictPropKey(this: Mut<this>, key: Ref<PropertyName>, at: Ref<Span>): Expr {
     const name = keyText(key);
-    if (typeof key !== "string") return this.dictKey(key);
+    if (typeof key !== "string") return this.dictKey(key, true);
     return { id: nextId(this.ctx.tables().ids), kind: "string", value: name, start: at.start, end: at.end };
   }
 
@@ -8384,8 +8384,14 @@ export class Expressions<C extends Context> implements Union<C> {
 
   // A dictionary's key, checked to be a string where it is written.
   /** @throws {CompileError} */
-  private dictKey(this: Mut<this>, key: Ref<Expr>): Expr {
+  private dictKey(this: Mut<this>, key: Ref<Expr>, literal = false): Expr {
     const t = this.value(key);
+    // In a literal, a key a number constant names is its name, as `{ [c.QUALITY]: 4 }` writes it.
+    const r = this.recOf(t);
+    if (literal && r?.kind === "literal" && typeof r.value !== "string" && typeof r.value !== "boolean") {
+      this.ctx.exprsState.once.add(key.id);
+      return { id: nextId(this.ctx.tables().ids), kind: "string", value: literalKey(r.value), start: key.start, end: key.end };
+    }
     const message = `a dictionary's keys are strings, not '${this.ctx.typing().show(t)}'`;
     this.coerce(key, t, "string", message);
     this.ctx.exprsState.once.add(key.id);

@@ -249,7 +249,7 @@ async function main(): Promise<void> throws IoError {
   console.log("v6: set");
 }
 // case: udp_option_arguments
-// error: 'setMulticastTtl' takes a TTL from 0 to 255 as an 'i64', not 'true'
+// error: 'setMulticastTtl' takes a TTL from 0 to 255 as an 'i64', not 'boolean'
 async function main(): Promise<void> throws IoError {
   const a = await UdpSocket.bind("127.0.0.1", 0);
   a.setMulticastTtl(true);

@@ -1001,14 +1001,16 @@ function scaled(xs: i64[]): i64[] {
 }
 const TWELVE = 3 |> add(%, %) |> double(%);
 const SCALED = scaled([1, 2, 3]);
-const SEVEN = comptime (double(3) |> add(%, 1));
+function seven(): i64 { return double(3) |> add(%, 1); }
+const SEVEN = comptime seven();
 const LOUD = "hi" |> shout(%);
+function fewer(): usize { return [1, 2] |> %.length - 1; }
 function main() {
   comptime {
     const n = 4;
     if ((n |> add(%, %)) !== 8) throw new IoError("pipe");
   }
-  const one = comptime ([1, 2] |> %.length - 1);
+  const one = comptime fewer();
   console.log(TWELVE, SCALED, SEVEN, LOUD, one);
 }
 // case: comptime_fixed_array
@@ -1036,6 +1038,6 @@ const SQUARES = squares();
 const SEVENS: FixedArray<i64, 3> = FixedArray.filled<i64, 3>(7);
 const COPIED = copied();
 function main() {
-  const sum = comptime (total(squares()));
+  const sum = comptime total(squares());
   console.log(sum, SQUARES[3], SQUARES[2], SQUARES[0], SQUARES.length, SEVENS[0], SEVENS[2], COPIED);
 }

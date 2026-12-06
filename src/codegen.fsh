@@ -12188,6 +12188,20 @@ class Codegen implements PrintHost, ComptimeHost {
         this.emit(`${result} = icmp eq ptr ${a}, ${b}`);
         return result;
       }
+      if (e.callee.kind === "member" && this.tables.bigWraps.has(e)) {
+        const bits = this.value(e.args[0]!);
+        let big = this.value(e.args[1]!);
+        if (this.isRef(this.valueType(e.args[1]!))) {
+          const at = big;
+          big = this.temp();
+          this.emit(`${big} = load ptr, ptr ${at}`);
+        }
+        const made = this.temp();
+        const line = `call ptr @fsh_rt_big_as_n(ptr ${big}, i64 ${bits}, i32 ${e.callee.name === "asIntN" ? 1 : 0}, ptr ${this.panicAt({ start: e.start, end: e.end })})`;
+        this.unwinding(line, made);
+        if (!this.cur().types.has(e)) this.pending.push({ v: made, type: "bigint" });
+        return made;
+      }
       if (e.callee.kind === "member" && this.kindOf(this.valueType(e.callee.object)) === "pointer") return this.pointerCall(e, e.callee);
       if (e.callee.kind === "member" && this.kindOf(this.referent(this.valueType(e.callee.object))) === "interior") return this.atomicCall(e, e.callee);
       if (e.callee.kind === "member" && e.callee.name !== "clone" && this.kindOf(this.referent(this.valueType(e.callee.object))) === "block") return this.blockCall(e, e.callee);
@@ -12203,20 +12217,6 @@ class Codegen implements PrintHost, ComptimeHost {
         this.emit(line20);
         const interiorType2 = this.tables.typing.interiorType("Lock", this.tables.typing.rec(t).of);
         return this.lockUpdate(e, interiorType2, lock, this.tables.typing.rec(t).which === "Rc");
-      }
-      if (e.callee.kind === "member" && this.tables.bigWraps.has(e)) {
-        const bits = this.value(e.args[0]!);
-        let big = this.value(e.args[1]!);
-        if (this.isRef(this.valueType(e.args[1]!))) {
-          const at = big;
-          big = this.temp();
-          this.emit(`${big} = load ptr, ptr ${at}`);
-        }
-        const made = this.temp();
-        const line = `call ptr @fsh_rt_big_as_n(ptr ${big}, i64 ${bits}, i32 ${e.callee.name === "asIntN" ? 1 : 0}, ptr ${this.panicAt({ start: e.start, end: e.end })})`;
-        this.unwinding(line, made);
-        if (!this.cur().types.has(e)) this.pending.push({ v: made, type: "bigint" });
-        return made;
       }
       // `BigInt(x)`: a new bigint of an integer, extended to 128 bits by its sign.
       if (e.callee.kind === "ident" && e.callee.name === "BigInt" && !this.cur().calls.has(e)) {
@@ -16163,18 +16163,18 @@ class Codegen implements PrintHost, ComptimeHost {
           return same;
         }
         const first = (cg: Mut<Codegen>, x: Ref<Expr>) => (x.id === e.left.id ? cg.operandBefore(x, e.right) : cg.value(x));
+        const saved = this.sameValue;
+        if (this.tables.sameValues.has(e)) this.sameValue = true;
         const tested = this.conversions().test(e, true);
-        if ((tested !== undefined && tested !== "")) return tested;
+        if ((tested !== undefined && tested !== "")) {
+          this.sameValue = saved;
+          return tested;
+        }
         const condition = COMPARISON.get(e.op);
         const [a, b] = [first(this, e.left), this.value(e.right)];
-        if (this.tables.sameValues.has(e)) {
-          const saved = this.sameValue;
-          this.sameValue = true;
-          const same = this.compareOperands(e, condition, a, b);
-          this.sameValue = saved;
-          return same;
-        }
-        return this.compareOperands(e, condition, a, b);
+        const same = this.compareOperands(e, condition, a, b);
+        this.sameValue = saved;
+        return same;
       }
       // A quote is made only while compiling; one reached when the program runs panics.
       case "tagged": {
