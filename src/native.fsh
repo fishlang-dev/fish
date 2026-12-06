@@ -10010,9 +10010,18 @@ typedef struct {
 // it: numbers gets its pid, exit status (-1 when a signal ended it) and signal (0 for none). Gives
 // 0, or the errno that stopped it. With at_exit, reading also stops once the child itself has
 // exited, taking what its pipes already hold: a process it left running in
-// the background may hold the pipes open long after.
-static int fsh_child_wait(pid_t pid, int in_fd, int out_fd, int err_fd, const uint8_t *input, int64_t length, int64_t *numbers, fsh_array *out, fsh_array *err, int at_exit) {
+// the background may hold the pipes open long after. With a timeout in milliseconds, a child still
+// running then is sent SIGTERM and read as at_exit reads, and its exit status is given as -2.
+static int64_t fsh_child_ms(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static int fsh_child_wait(pid_t pid, int in_fd, int out_fd, int err_fd, const uint8_t *input, int64_t length, int64_t *numbers, fsh_array *out, fsh_array *err, int at_exit, int64_t timeout) {
   int failure = 0;
+  int64_t deadline = timeout > 0 ? fsh_child_ms() + timeout : 0;
+  int timed_out = 0;
   int in[2] = { -1, in_fd }, outp[2] = { out_fd, -1 }, errp[2] = { err_fd, -1 };
   // A child that exits before reading all its input mustn't end this process with SIGPIPE: the
   // signal is held back on this thread while writing and a pending one taken.
@@ -10029,7 +10038,16 @@ static int fsh_child_wait(pid_t pid, int in_fd, int out_fd, int err_fd, const ui
   int status = 0, reaped = 0;
   while (in[1] >= 0 || outp[0] >= 0 || errp[0] >= 0) {
     struct pollfd fds[3] = { { in[1], POLLOUT, 0 }, { outp[0], POLLIN, 0 }, { errp[0], POLLIN, 0 } };
-    if (poll(fds, 3, at_exit ? 50 : -1) < 0) {
+    int wait = at_exit ? 50 : -1;
+    if (deadline && !timed_out) {
+      int64_t left = deadline - fsh_child_ms();
+      if (left <= 0) {
+        kill(pid, SIGTERM);
+        timed_out = at_exit = 1;
+        wait = 50;
+      } else if (wait < 0 || left < wait) wait = left > INT_MAX ? INT_MAX : (int)left;
+    }
+    if (poll(fds, 3, wait) < 0) {
       if (errno == EINTR) continue;
       // Closed, a child blocked writing ends with SIGPIPE rather than waiting forever.
       failure = errno;
@@ -10082,12 +10100,25 @@ static int fsh_child_wait(pid_t pid, int in_fd, int out_fd, int err_fd, const ui
     sigwait(&pipe_only, &taken);
   }
   pthread_sigmask(SIG_SETMASK, &before, NULL);
+  // No pipe left to wait on, as when every stream is inherited: the deadline is kept by polling.
+  while (!reaped && deadline && !timed_out) {
+    pid_t w = waitpid(pid, &status, WNOHANG);
+    if (w == pid) reaped = 1;
+    else if (w < 0 && errno != EINTR) break;
+    else {
+      int64_t left = deadline - fsh_child_ms();
+      if (left <= 0) {
+        kill(pid, SIGTERM);
+        timed_out = 1;
+      } else poll(NULL, 0, left < 10 ? (int)left : 10);
+    }
+  }
   int waited = pid;
   if (!reaped) while ((waited = waitpid(pid, &status, 0)) < 0 && errno == EINTR) {}
   // ECHILD, when the program has set SIGCHLD to be ignored: how it ended is lost.
   if (waited < 0) failure = errno;
   numbers[0] = pid;
-  numbers[1] = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+  numbers[1] = timed_out ? -2 : WIFEXITED(status) ? WEXITSTATUS(status) : -1;
   numbers[2] = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
   return failure;
 }
@@ -10098,7 +10129,7 @@ int32_t fsh_rt_spawn_finish(int64_t handle, int64_t *numbers, fsh_array *out, fs
   out->data = err->data = NULL;
   out->length = out->capacity = err->length = err->capacity = 0;
   fsh_child *child = (fsh_child *)(intptr_t)handle;
-  int failure = fsh_child_wait(child->pid, child->in, child->out, child->err, child->input, child->length, numbers, out, err, 1);
+  int failure = fsh_child_wait(child->pid, child->in, child->out, child->err, child->input, child->length, numbers, out, err, 1, 0);
   fsh_rt_free(child->input);
   fsh_rt_free(child);
   if (!failure) return 1;
@@ -10174,7 +10205,7 @@ static int fsh_spawn_in(pid_t *pid, const char *file, const char *dir, int *pipe
 // bits per stream from stdin up, 0 piped, 1 inherited and 2 /dev/null; bit 6 has env, "K=V"
 // strings, replace the environment; bit 7 words a failure as Bun does; bit 8 has args begin with
 // argv[0]; bit 9 only starts the child, giving its pid and a handle that fsh_rt_spawn_finish takes;
-// bit 10 starts it in a process group of its own.
+// bit 10 starts it in a process group of its own. The bits from 12 up are a timeout in milliseconds.
 int32_t fsh_rt_spawn_sync(fsh_str *command, const fsh_array *args, fsh_str *cwd, const fsh_array *input, int64_t flags, const fsh_array *env, int64_t *numbers, fsh_array *out, fsh_array *err, fsh_str **error) {
   out->data = err->data = NULL;
   out->length = out->capacity = err->length = err->capacity = 0;
@@ -10271,7 +10302,7 @@ int32_t fsh_rt_spawn_sync(fsh_str *command, const fsh_array *args, fsh_str *cwd,
       numbers[0] = pid;
       numbers[1] = (int64_t)(intptr_t)child;
       numbers[2] = 0;
-    } else failure = fsh_child_wait(pid, in[1], outp[0], errp[0], input->data, input->length, numbers, out, err, 0);
+    } else failure = fsh_child_wait(pid, in[1], outp[0], errp[0], input->data, input->length, numbers, out, err, 0, flags >> 12);
   }
   if (failure) {
     const char *name = !skip && argv[0] ? argv[0] : file ? file : "";
