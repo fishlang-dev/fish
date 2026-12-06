@@ -5535,9 +5535,6 @@ export class Expressions<C extends Context> implements Union<C> {
     return { type: this.ctx.tables().typing.leafFuture(waited, of, error, signalled), what: `'${callee.name}'` };
   }
 
-  // A UdpSocket's `sendTo(bytes, host, port)`, `receiveFrom()`, `connect(host, port)`, `send(bytes)`
-  // and `receive()`. Each but connect, which never waits, may take an AbortSignal last.
-  /** @throws {CompileError} */
   // A stream's `shutdown(how?)`: its "write" half by default, as Node's end() half-closes, or its
   // "read" half or "both", the stream itself staying open, as Rust's TcpStream::shutdown does. A
   // literal names a half or is refused here; any other string is checked when it runs.
@@ -5546,7 +5543,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (this.linked(callee)) throw unsupported("optional chains calling 'shutdown'", callee);
     if (e.args.length > 1) throw new CompileError("E0504", "'shutdown' takes which half to close, \"read\", \"write\" or \"both\", or nothing for \"write\"", e.start, e.end);
     if (e.args.length === 1) {
-      const arg = e.args[0]!;
+      const arg: Ref<Expr> = e.args[0]!;
       if (arg.kind === "string" && arg.value !== "read" && arg.value !== "write" && arg.value !== "both") throw new CompileError("E0504", `'shutdown' closes "read", "write" or "both", not "${arg.value}"`, arg.start, arg.end);
       this.expect(arg, "string");
       const given = this.value(arg);
@@ -5556,6 +5553,9 @@ export class Expressions<C extends Context> implements Union<C> {
     return { type: "void", what: "'shutdown'" };
   }
 
+  // A UdpSocket's `sendTo(bytes, host, port)`, `receiveFrom()`, `connect(host, port)`, `send(bytes)`
+  // and `receive()`. Each but connect, which never waits, may take an AbortSignal last.
+  /** @throws {CompileError} */
   private udpCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
     const name = callee.name;
     const what = `'${name}'`;
