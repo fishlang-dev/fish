@@ -65,3 +65,12 @@ test("the differential script runs programs in parallel under --jobs and prints 
   same(String(run.status ?? -1), "0", `the exit code, with stdout:\n${out}${text(run.stderr)}`);
   assert(/^\{"bun":"9\.9\.9","differListed":0,"notCompared":0,"notTypeScript":0,"same":2,"seconds":\d+,"stale":\[\],"unexpected":\[\]\}\n$/.test(out), out);
 }, { timeout: 300_000 });
+
+test("the build script refuses a sanitizer other than address or thread before it touches stage 0", () => {
+  const dir = scratch("fish-build-");
+  const run = spawnSync(fishcPath(), ["run", join(repo(), "scripts", "build.fsh"), "--", "--sanitize", "memory", "-o", join(dir, "fishc")], { cwd: repo() });
+  const err = text(run.stderr);
+  removed(dir);
+  same(String(run.status ?? -1), "1", `the exit code, with stderr:\n${err}`);
+  assert(err.includes("build: --sanitize takes address or thread, not 'memory'\n"), err);
+}, { timeout: 120_000 });

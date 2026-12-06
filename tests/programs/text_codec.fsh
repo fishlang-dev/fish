@@ -58,3 +58,48 @@ function main() {
   const fatal = true;
   console.log(new TextDecoder("utf-8", { fatal }).decode([104]));
 }
+// case: text_decoder_stream
+// expect: "A" "" "€B" ""
+// expect: "A" "�"
+// expect: "x" BOM+"x" BOM+"x" "x"
+// expect: "" "y"
+// expect: BOM+"x" true false utf-8 false
+// expect: "��" "" "😀" "€"
+function show(s: string): string {
+  return s.startsWith("\uFEFF") ? "BOM+" + JSON.stringify(s.slice(1)) : JSON.stringify(s);
+}
+function main() {
+  const d = new TextDecoder();
+  const a: u8[] = [0x41, 0xE2];
+  const b: u8[] = [0x82];
+  const c: u8[] = [0xAC, 0x42];
+  const none: u8[] = [];
+  console.log(show(d.decode(a, { stream: true })), show(d.decode(b, { stream: true })), show(d.decode(c, { stream: true })), show(d.decode(none)));
+  console.log(show(d.decode(a, { stream: true })), show(d.decode(none)));
+  const bom: u8[] = [0xEF, 0xBB, 0xBF, 0x78];
+  const bomHalf: u8[] = [0xEF, 0xBB];
+  const bomRest: u8[] = [0xBF, 0x79];
+  console.log(show(d.decode(bom, { stream: true })), show(d.decode(bom, { stream: true })), show(d.decode(bom)), show(d.decode(bom)));
+  console.log(show(d.decode(bomHalf, { stream: true })), show(d.decode(bomRest)));
+  const keep = new TextDecoder("utf-8", { ignoreBOM: true });
+  console.log(show(keep.decode(bom)), keep.ignoreBOM, d.ignoreBOM, d.encoding, d.fatal);
+  const bad: u8[] = [0xE0, 0x80];
+  const four: u8[] = [0xF0, 0x9F, 0x98];
+  const fourEnd: u8[] = [0x80];
+  const euro: u8[] = [0xE2, 0x82, 0xAC];
+  console.log(show(d.decode(bad, { stream: true })), show(d.decode(four, { stream: true })), show(d.decode(fourEnd, { stream: true })), show(d.decode(euro)));
+}
+// case: text_decoder_fatal_stream
+// expect: A true true utf-8
+// expect: TypeError: The encoded data was not valid for encoding utf-8
+// expect: 2 x
+function main() throws TypeError {
+  const f = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  console.log(f.decode([0x41, 0xE2], { stream: true }), f.fatal, f.ignoreBOM, f.encoding);
+  try {
+    f.decode([]);
+  } catch (e) {
+    console.log(`${e.name}: ${e.message}`);
+  }
+  console.log(f.decode([0xEF, 0xBB, 0xBF, 0x78]).length, new TextDecoder("utf-8", { fatal: true }).decode([0xEF, 0xBB, 0xBF, 0x78]));
+}

@@ -12,7 +12,10 @@
 // stage0.toml for this machine, building nothing.
 // `--source <tree>` builds the src of another tree, as a release builds its tagged commit's.
 // `--leaks` builds fishc with `--leaks`, for scripts/memsites.fsh to read what it holds.
+// `--sanitize address|thread` builds it under that sanitizer, and `--debug` as an unoptimized
+// build with debug info in place of the release build, to reproduce a compiler crash under either.
 //   fishc run scripts/build.fsh -- [-o <fishc>] [--stage0 <fishc>|<tarball>] [--record] [--source <tree>] [--leaks]
+//                                  [--sanitize address|thread] [--debug]
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -135,14 +138,26 @@ async function ran(label: string, cmd: string[], cwd: string): Promise<i64> thro
   }
 }
 
-// fishc built by `fishc` from the source in `src` into `out`, as a release build. A fishc finds
-// vendor and the runtime's sources from where its source was when it was built, so `src` is a
-// directory that stays: the repository's src, or that of a commit's tree at its fixed path. With
-// `leaks`, a
-// `--leaks` build, whose fishc reports at exit what it still holds, by allocation site.
-export async function compiled(fishc: string, src: string, out: string, leaks = false): Promise<boolean> throws IoError {
+// The flags stage 0's `fishc build` takes for the build `args` ask for: a release build, or with
+// `--debug` a dev build with debug info, plus `--leaks` and `--sanitize <kind>` as given.
+function buildFlags(args: Ref<string[]>): string[] {
+  let flags = args.includes("--debug") ? ["-g"] : ["--release"];
+  if (args.includes("--leaks")) flags.push("--leaks");
+  if (args.includes("--sanitize")) {
+    const kind = option(args, "--sanitize") ?? "";
+    if (kind !== "address" && kind !== "thread") fail(`--sanitize takes address or thread, not '${kind}'`);
+    flags.push("--sanitize");
+    flags.push(kind);
+  }
+  return flags;
+}
+
+// fishc built by `fishc` from the source in `src` into `out`, with `flags` (a release build by
+// default). A fishc finds vendor and the runtime's sources from where its source was when it was
+// built, so `src` is a directory that stays: the repository's src, or that of a commit's tree at
+// its fixed path. A `--leaks` build's fishc reports at exit what it still holds, by allocation site.
+export async function compiled(fishc: string, src: string, out: string, flags: string[] = ["--release"]): Promise<boolean> throws IoError {
   const started = Date.now();
-  const flags = leaks ? ["--release", "--leaks"] : ["--release"];
   const code = await ran(`building ${out} from ${src}, about 5 minutes on a fast machine`, [fishc, "build", "main.fsh", ...flags, "-o", out], src);
   if (code !== 0) return false;
   console.log(`built ${out} in ${(Date.now() - started) / 1000}s`);
@@ -156,6 +171,7 @@ export function stage0Tree(p: Ref<Pinned>): string {
 
 async function main(): Promise<void> throws IoError | Error {
   const args = process.argv.slice(2);
+  const flags = buildFlags(args);
   const root = join(import.meta.dir, "..");
   const out = resolve(option(args, "-o") ?? join(root, "build", "fishc"));
   const given = option(args, "--stage0");
@@ -179,6 +195,6 @@ async function main(): Promise<void> throws IoError | Error {
   unpacked(p.commit, root);
   mkdirSync(dirname(out), { recursive: true });
   const tree = option(args, "--source");
-  const built = await compiled(stage0, join(tree === undefined ? root : resolve(tree!), "src"), out, args.includes("--leaks"));
+  const built = await compiled(stage0, join(tree === undefined ? root : resolve(tree!), "src"), out, flags);
   if (!built) fail(`stage 0 couldn't build ${out}`);
 }

@@ -2142,15 +2142,16 @@ class Codegen implements PrintHost, ComptimeHost {
       const wide = type === "f32" ? op(this, `fpext float ${x} to double`) : x;
       this.emit(`${result} = call ptr @fsh_rt_to_fixed(double ${wide}, i64 ${digits})`);
     } else {
+      // Widened to 128 bits, so every integer prints exactly, a 128-bit one included.
       const { signed, bits } = integerInfo(type as Integer);
       let wide: string;
-      if (bits === 64) {
+      if (bits === 128) {
         wide = x;
       } else {
-        const line2 = `${signed ? "sext" : "zext"} ${this.llvm(type)} ${x} to i64`;
+        const line2 = `${signed ? "sext" : "zext"} ${this.llvm(type)} ${x} to i128`;
         wide = op(this, line2);
       }
-      this.emit(`${result} = call ptr @fsh_rt_int_to_fixed(i64 ${wide}, i32 ${signed ? 1 : 0}, i64 ${digits})`);
+      this.emit(`${result} = call ptr @fsh_rt_int_to_fixed(i128 ${wide}, i32 ${signed ? 1 : 0}, i64 ${digits})`);
     }
     if (!this.cur().types.has(e)) this.pending.push({ v: result, type: "string" });
     return result;

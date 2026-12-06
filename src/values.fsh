@@ -1973,11 +1973,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (callee.kind === "member" && callee.name !== "clone" && recv?.kind === "dyn") return this.dynCall(e, callee, receiver as DynType);
     if (callee.kind === "ident" && callee.name === "shared" && (this.ctx.lookup(callee.name, undefined) === undefined) && !this.ctx.byName().has("shared")) return this.sharedNew(e);
     if (callee.kind === "member" && callee.name === "toString" && receiver !== undefined && isNumeric(this.ctx.tables().typing.lower(receiver))) return this.numberText(e);
-    if (callee.kind === "member" && callee.name === "toFixed" && receiver !== undefined && isNumeric(this.ctx.tables().typing.lower(receiver))) {
-      const n = this.ctx.tables().typing.lower(receiver);
-      if (isInteger(n) && integerInfo(n).bits === 128) throw new CompileError("E0801", `'toFixed' on a 128-bit integer isn't supported yet; convert it with 'as f64' first`, callee.start, callee.end);
-      return this.toFixed(e);
-    }
+    if (callee.kind === "member" && callee.name === "toFixed" && receiver !== undefined && isNumeric(this.ctx.tables().typing.lower(receiver))) return this.toFixed(e);
     if (callee.kind === "member" && receiver !== undefined) {
       const lowered = this.ctx.tables().typing.lower(receiver);
       if (isInteger(lowered) && integerMethod(callee.name) !== undefined) return this.integerCall(e, callee, lowered as Integer);
@@ -7746,13 +7742,15 @@ export class Expressions<C extends Context> implements Union<C> {
   }
 
   // A string read where a string's property or method is used: a literal becomes its string,
-  // and a reference is read through. In an optional chain, the chain reads the Option.
+  // and a reference is read through. In an optional chain the chain reads the Option, and what
+  // it holds, a string literal or a union of them, is read as a string.
   /** @throws {CompileError} */
   private text(this: Mut<this>, object: Ref<Expr>, type: Type, chained: boolean): void {
-    if (chained && type !== "string") throw unsupported("optional chains on string literal types", object);
     const held = this.ctx.held().types.get(object);
     if (held !== undefined && this.isRefType(held)) this.ctx.coercions().set(object, "string");
-    else if (type !== "string" && !chained) this.coerce(object, type, "string", "");
+    else if (type === "string") return;
+    else if (chained && held !== undefined && this.ctx.typing().isOption(held)) this.ctx.coercions().set(object, "string");
+    else this.coerce(object, type, "string", "");
   }
 
   // A member of a data-carrying enum: a variant, read on its own only when it holds nothing.
