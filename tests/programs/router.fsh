@@ -998,14 +998,14 @@ async function main(): Promise<void> {
     return new Response(`post ${post} of ${p.user}`);
   });
   app.route("GET", "/n/:n", async (req) => {
-    const n = parseInt(req.params.n);
+    const n = parseInt(req.params.n) ?? 0;
     return new Response(`${n} ${req.path}`);
   });
   app.get("/files/:name", async (req) => new Response(req.path));
-  console.log(await body(app, "/users/7"));
-  console.log(await body(app, "/users/ann/posts/3"));
-  console.log(await body(app, "/n/42"));
-  console.log(await body(app, "/files/x"));
+  for (const path of ["/users/7", "/users/ann/posts/3", "/n/42", "/files/x"]) {
+    const text = await body(app, path);
+    console.log(text);
+  }
 }
 // case: router_params_state_and_typed
 // expect: 200 [{"id":"9","name":"ann"}]
@@ -1020,9 +1020,11 @@ async function main(): Promise<void> {
   app.put("/users/:id", async (req, _state, body: NewUser): Promise<User> => ({ id: req.params.id, name: body.name }));
   app.get("/hits/:at", async (req, state) => new Response(`hits ${state.hits.add(1) + 1} for ${req.params.at}`));
   const res = await app.handle(new Request("http://h/users/9", { method: "PUT", body: "{\"name\":\"ann\"}" }));
-  console.log(res.status, "[" + (await res.text()) + "]");
+  const text = await res.text();
+  console.log(res.status, "[" + text + "]");
   const hit = await app.handle(new Request("http://h/hits/5"));
-  console.log(await hit.text());
+  const hits = await hit.text();
+  console.log(hits);
 }
 // case: router_params_named_type
 // expect: a b

@@ -14164,7 +14164,9 @@ type SuperviseOptions = { restart?: SupervisePolicy; maxRestarts?: i64; backoff?
 // fresh run to restart it. A run keeps nothing from the last: what survives lives in a shared<T>
 // the closure clones into each run. A failed run it won't restart is thrown as its TaskPanic,
 // unless the signal stopped it.
-async function supervise(task: () => Promise<void>, options: SuperviseOptions = {}): Promise<void> throws TaskPanic {
+async function supervise(task: () => Promise<void>, given?: SuperviseOptions): Promise<void> throws TaskPanic {
+  let options: SuperviseOptions = {};
+  if (given !== null) options = given;
   let restart: SupervisePolicy = "on-failure";
   const policy = options.restart;
   if (policy !== null) restart = policy;
@@ -14185,7 +14187,7 @@ async function supervise(task: () => Promise<void>, options: SuperviseOptions = 
   while (true) {
     let failure: TaskPanic | null = null;
     try {
-      await spawn(task()).join();
+      await spawn(__superviseRun(task())).join();
     } catch (e) {
       failure = e;
     }
@@ -14212,6 +14214,10 @@ async function supervise(task: () => Promise<void>, options: SuperviseOptions = 
     }
   }
 }
+
+async function __superviseRun(run: Promise<void>): Promise<void> {
+  await run;
+}
 `;
 const SCHEDULE = String.raw`
 declare function fsh_rt_utc_offset(at: i64): i64;
@@ -14228,11 +14234,13 @@ type __Cron = { minutes: boolean[]; hours: boolean[]; days: boolean[]; months: b
 // the first SIGINT or SIGTERM, stops it. Each run is awaited before the next time is found, so
 // runs never overlap and a time a long run covers is skipped. A run takes the signal, and one in
 // progress when it stops is awaited.
-async function schedule(expression: string, job: (signal: AbortSignal) => Promise<void>, options: ScheduleOptions = {}): Promise<void> throws TypeError {
+async function schedule(expression: string, job: (signal: AbortSignal) => Promise<void>, given?: ScheduleOptions): Promise<void> throws TypeError {
+  let options: ScheduleOptions = {};
+  if (given !== null) options = given;
   const cron = __cronParse(expression);
   const local = options.timezone === "local";
-  const given = options.signal;
-  const stop = given ?? shutdownSignal();
+  const signal = options.signal;
+  const stop = signal ?? shutdownSignal();
   // The time last run, so a sleep that wakes a little early can't run the same minute twice.
   let last: i64 = 0;
   while (!stop.aborted) {

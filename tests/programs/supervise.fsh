@@ -11,9 +11,9 @@ async function work(state: shared<Count>) {
   });
   console.log("run", n);
   const xs = [n];
-  if (n < 3) console.log(xs[n]);
+  if (n < 3) console.log(xs[n as usize]);
 }
-async function main() {
+async function main(): Promise<void> throws TaskPanic {
   const state = shared<Count>({ runs: 0 });
   await supervise(() => work(state.clone()), { maxRestarts: 5 });
   console.log("done after", state.update((s) => s.runs), "runs");
@@ -50,7 +50,7 @@ async function tick(state: shared<Count>) {
   });
   console.log("ended", n);
 }
-async function main() {
+async function main(): Promise<void> throws TaskPanic {
   const state = shared<Count>({ runs: 0 });
   await supervise(() => tick(state.clone()), { restart: "always", maxRestarts: 2, backoff: 1 });
 }
@@ -60,7 +60,7 @@ async function main() {
 async function fine() {
   console.log("ran once");
 }
-async function main() {
+async function main(): Promise<void> throws TaskPanic {
   await supervise(() => fine());
   console.log("after");
 }
