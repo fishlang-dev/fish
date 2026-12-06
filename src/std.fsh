@@ -6988,6 +6988,13 @@ export function fsyncSync(fd: i64): void throws IoError {
   const r = unsafe { fsh_rt_fd_call(2, fd, 0) };
   if (r < 0) throw failed(r, "fsync", null);
 }
+
+@blocking
+export function fdatasyncSync(fd: i64): void throws IoError {
+  checkFd(fd);
+  const r = unsafe { fsh_rt_fd_call(4, fd, 0) };
+  if (r < 0) throw failed(r, "fdatasync", null);
+}
 `;
 
 // std:query, as a template rather than String.raw, since its column types are template literal types.
@@ -9261,6 +9268,45 @@ function begin(held: Ref<__FileDescriptor>, syscall: string): i64 throws IoError
   return fd;
 }
 
+// How much one of a handle's whole-file reads takes at a time.
+const CHUNK: i64 = 65536;
+
+// The next chunk from the file's own position, read on the blocking pool; empty at its end.
+async function chunkOf(held: __FileDescriptor): Promise<u8[]> throws IoError {
+  return await spawnBlocking(() => {
+    const fd = begin(held, "read");
+    let chunk: u8[] = new Array(CHUNK).fill(0 as u8);
+    try {
+      const got = readInto(fd, chunk, 0, CHUNK, -1);
+      return chunk.slice(0, got);
+    } finally {
+      unsafe { fsh_rt_fd_end(held) };
+    }
+  });
+}
+
+// readableWebStream's chunks. A read failing part way panics, since a stream's generator can't
+// throw yet.
+async function* streamedChunks(held: __FileDescriptor): AsyncGenerator<u8[]> {
+  while (true) {
+    let chunk: u8[] = [];
+    try {
+      chunk = await chunkOf(held.clone());
+    } catch (e) {
+      assert(false, "reading a FileHandle's stream failed: " + e.message);
+    }
+    if (chunk.length === 0) return;
+    yield chunk;
+  }
+}
+
+// A line's text without its "\r" before the "\n", as readline's crlfDelay gives it.
+function lineOf(bytes: Ref<u8[]>): string {
+  const n = bytes.length as i64;
+  const end = n > 0 && bytes[(n - 1) as usize] === (13 as u8) ? n - 1 : n;
+  return new TextDecoder().decode(bytes.slice(0, end));
+}
+
 // An open file, from open(). Its calls run on the blocking pool; dropped without close, it still
 // closes its file. Its descriptor is the handle's: closing it with closeSync, rather than through
 // close(), leaves the handle to close whatever file reuses the number.
@@ -9362,6 +9408,78 @@ export class FileHandle {
         unsafe { fsh_rt_fd_end(held) };
       }
     });
+  }
+
+  async datasync(): Promise<void> throws IoError {
+    this.#open("fdatasync");
+    const held = this.#held.clone();
+    await spawnBlocking(() => {
+      const fd = begin(held, "fdatasync");
+      try {
+        fdatasyncSync(fd);
+      } finally {
+        unsafe { fsh_rt_fd_end(held) };
+      }
+    });
+  }
+
+  // The rest of the file from its own position, as bytes. No encoding is taken, since an async
+  // method can't be overloaded yet to give a string for one: decode the bytes with TextDecoder.
+  async readFile(): Promise<u8[]> throws IoError {
+    this.#open("read");
+    const held = this.#held.clone();
+    let all: u8[] = [];
+    while (true) {
+      const chunk = await chunkOf(held.clone());
+      if (chunk.length === 0) return all;
+      for (const b of chunk) all.push(b);
+    }
+  }
+
+  // All of data, a string as UTF-8, written from the file's own position in as many writes as
+  // that takes.
+  async writeFile(data: string | u8[]): Promise<void> throws IoError {
+    this.#open("write");
+    const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+    const held = this.#held.clone();
+    await spawnBlocking(() => {
+      const fd = begin(held, "write");
+      try {
+        const total = bytes.length as i64;
+        let done: i64 = 0;
+        while (done < total) done += writeSync(fd, bytes, done, total - done, null);
+      } finally {
+        unsafe { fsh_rt_fd_end(held) };
+      }
+    });
+  }
+
+  // The rest of the file from its own position as a stream of chunks, which leaves the handle
+  // open when it ends.
+  readableWebStream(): ReadableStream<u8[]> throws IoError {
+    this.#open("read");
+    return ReadableStream.from(streamedChunks(this.#held.clone()));
+  }
+
+  // Each line of the rest of the file without its "\n" or "\r\n", a last line with no newline
+  // included, as readline gives them.
+  async *readLines(this: Ref<this>): AsyncGenerator<string> throws IoError {
+    this.#open("read");
+    const held = this.#held.clone();
+    let pending: u8[] = [];
+    while (true) {
+      const chunk = await chunkOf(held.clone());
+      if (chunk.length === 0) break;
+      for (const b of chunk) {
+        if (b !== (10 as u8)) {
+          pending.push(b);
+          continue;
+        }
+        yield lineOf(pending);
+        pending = [];
+      }
+    }
+    if (pending.length > 0) yield lineOf(pending);
   }
 
   async chmod(mode: i64): Promise<void> throws IoError {

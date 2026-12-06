@@ -9293,7 +9293,9 @@ int64_t fsh_rt_fd_open_flag(int64_t which) {
   return which >= 0 && which < (int64_t)(sizeof flags / sizeof flags[0]) ? flags[which] : 0;
 }
 
-// ftruncateSync, fchmodSync, fsyncSync and closeSync on a bare descriptor, by which: 0, or -errno.
+// ftruncateSync, fchmodSync, fsyncSync, closeSync and fdatasyncSync on a bare descriptor, by
+// which: 0, or -errno. macOS declares no fdatasync, so it syncs the whole file there, as fsyncSync
+// does.
 // close's EINTR has still closed it, as libuv takes it.
 int64_t fsh_rt_fd_call(int64_t which, int64_t fd, int64_t value) {
   int r;
@@ -9301,6 +9303,11 @@ int64_t fsh_rt_fd_call(int64_t which, int64_t fd, int64_t value) {
     case 0: do r = ftruncate((int)fd, (off_t)value); while (r < 0 && errno == EINTR); break;
     case 1: do r = fchmod((int)fd, (mode_t)value); while (r < 0 && errno == EINTR); break;
     case 2: r = fsync((int)fd); break;
+#ifdef __APPLE__
+    case 4: r = fsync((int)fd); break;
+#else
+    case 4: r = fdatasync((int)fd); break;
+#endif
     default: r = close((int)fd); if (r < 0 && errno == EINTR) r = 0; break;
   }
   return r < 0 ? -errno : 0;
