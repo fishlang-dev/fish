@@ -40,6 +40,9 @@ export function withDebugInfo(ir: string, src: string, file: string, sources: So
     const region = after < 0 ? regions.at(-1)! : regions.at(after - 1)!;
     const at = movedOffset(region.source, offset - region.base);
     const next = region.starts.findIndex((start) => start > at);
+    // Code the compiler made, such as the test harness, can sit past its region's text: line 0
+    // is DWARF's "no source line".
+    if (next < 0) return { file: region.file, line: 0, col: 0 };
     return { file: region.file, line: next as usize, col: at - region.starts.at(next - 1)! + 1 };
   };
   const fileText = (path: string): string => `!DIFile(filename: ${quoted(basename(path))}, directory: ${quoted(dirname(path))})`;

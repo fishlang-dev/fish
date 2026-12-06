@@ -373,10 +373,10 @@ function bashOffers(script: string, cwd: string, words: string[]): string {
 }
 
 test("completions read each command's flags from its usage lines", () => {
-  same(flagsOf("explain-borrows").join(" "), "--fn", "explain-borrows");
+  same(flagsOf("explain-borrows").join(" "), "--fn --line --json", "explain-borrows");
   same(flagsOf("fmt").join(" "), "-p --check", "fmt, whose '-' reads stdin");
   same(flagsOf("run").slice(0, 3).join(" "), "--release -g --leaks", "run, whose '--' passes the program's arguments");
-  same(flagsOf("test").join(" "), "-p --release --timeout --jobs --no-doc --seed --sim --seeds --watch --interpret", "test");
+  same(flagsOf("test").join(" "), "-p --release --timeout --jobs --no-doc --seed --sim --seeds --watch --interpret -g -o", "test");
   assert(flagsOf("build").includes("--panic") && flagsOf("build").includes("--pgo-instrument") && flagsOf("build").includes("--mobile"), `build: ${flagsOf("build").join(" ")}`);
   assert(completionScript("powershell") === undefined, "a shell with no script");
 }, { timeout: 30_000 });
@@ -386,12 +386,11 @@ test("fishc completions prints bash's script, which completes commands, flags an
   const at = dir(root, "complete", [["app.fsh", ""], ["notes.txt", ""], ["lib/x.fsh", ""]]);
   const script = fishcIn(at, ["completions", "bash"]);
   ran(script, 0, completionScript("bash")!, "", "fishc completions bash");
-  writeFileSync(join(root, "fishc.bash"), script.out);
-  const file = join(root, "fishc.bash");
+  const file = join(dir(root, "script", [["fishc.bash", script.out]]), "fishc.bash");
   same(bashOffers(file, at, ["ex"]), "explain\nexplain-borrows\n", "commands");
   same(bashOffers(file, at, ["a"]), "add\nallocs\napp.fsh\n", "commands and scripts");
   same(bashOffers(file, at, ["help", "comp"]), "completions\n", "help's command");
-  same(bashOffers(file, at, ["explain-borrows", "app.fsh", "--"]), "--fn\n", "explain-borrows' flags");
+  same(bashOffers(file, at, ["explain-borrows", "app.fsh", "--"]), "--fn\n--json\n--line\n", "explain-borrows' flags");
   same(bashOffers(file, at, ["build", "--rel"]), "--release\n", "build's flags");
   same(bashOffers(file, at, ["check", ""]), "app.fsh\nlib\n", "files to check");
   ran(fishcIn(at, ["completions", "nope"]), 2, "", `${usageOf("completions")}\n`, "a shell with no script");
@@ -405,8 +404,7 @@ test("fishc completions prints zsh's and fish's scripts, naming every command", 
     const got = fishcIn(root, ["completions", shell]);
     ran(got, 0, completionScript(shell)!, "", `fishc completions ${shell}`);
     for (const c of COMMANDS) assert(got.out.includes(` ${c.name}`), `${shell} leaves out ${c.name}`);
-    writeFileSync(join(root, `fishc.${shell}`), got.out);
-    const parsed = spawnSync(shell, ["-n", join(root, `fishc.${shell}`)]);
+    const parsed = spawnSync(shell, ["-n", join(dir(root, shell, [[`fishc.${shell}`, got.out]]), `fishc.${shell}`)]);
     // A shell that isn't installed can't parse the script; the script is still the table's.
     if (parsed.error === null) same(text(parsed.stderr), "", `${shell} -n`);
   }
