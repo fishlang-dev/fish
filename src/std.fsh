@@ -12373,19 +12373,35 @@ function checkLinkTarget(root: string, to: string, path: string, target: string,
   return left;
 }
 
+// As std:tar's: the limits, plus strip, the leading path parts dropped from every entry before it
+// is checked and written, and filter, given each entry's path as archived and its header.
+export type ZipExtractOptions = { maxEntries?: i64; maxBytes?: i64; maxRatio?: i64; strip?: i64; filter?: (path: string, header: ZipHeader) => boolean };
+
+function stripped(path: string, strip: i64): string {
+  if (strip <= 0) return path;
+  const parts = path.split("/");
+  if ((parts.length as i64) <= strip) return "";
+  return parts.slice(strip, parts.length as i64).join("/");
+}
+
 // Writes the archive's entries under dir and gives the paths written, refusing as std:tar's
 // extract does anything that would land outside dir.
-export async function extract(source: ZipSource, dir: string, limits: ZipLimits = {}): Promise<string[]> throws IoError | ZipError {
+export async function extract(source: ZipSource, dir: string, options: ZipExtractOptions = {}): Promise<string[]> throws IoError | ZipError {
   const root = resolve(dir);
   mkdirSync(root, { recursive: true });
   let written: string[] = [];
   let links: { to: string; path: string; target: string }[] = [];
   let dirModes: { to: string; mode: i64 }[] = [];
-  let all = entries(source, limits);
+  const strip = options.strip ?? 0;
+  let all = entries(source, { maxEntries: options.maxEntries ?? MAX_ENTRIES, maxBytes: options.maxBytes ?? MAX_BYTES, maxRatio: options.maxRatio ?? MAX_RATIO });
+  const filter = options.filter;
   try {
     for await (const e of all) {
-      const to = landing(root, e.path);
-      throughLinks(root, to, e.path);
+      if (filter !== null && !filter(e.path, { path: e.path, type: e.type, size: e.size, mode: e.mode, mtime: e.mtime, target: e.target })) continue;
+      const path = stripped(e.path, strip);
+      if (path === "") continue;
+      const to = landing(root, path);
+      throughLinks(root, to, path);
       if (e.type === "directory") {
         mkdirSync(to, { recursive: true });
         // An entry naming the target itself, as '.' does, leaves the target's mode as it was.
@@ -12393,9 +12409,9 @@ export async function extract(source: ZipSource, dir: string, limits: ZipLimits 
       } else {
         mkdirSync(dirname(to), { recursive: true });
         if (e.type === "symlink") {
-          checkLinkEntry(root, to, e.path, e.target);
+          checkLinkEntry(root, to, path, e.target);
           symlinkSync(e.target, to);
-          links.push({ to, path: e.path, target: e.target });
+          links.push({ to, path, target: e.target });
         } else {
           writeFileSync(to, e.data);
           chmodSync(to, e.mode !== 0 ? e.mode & 0o777 : 0o644);

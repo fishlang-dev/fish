@@ -681,3 +681,57 @@ async function main(): Promise<void> throws IoError | ZlibError | ZipError {
   console.log("unzip -t:", tested.includes("No errors detected in compressed data") ? "No errors detected in compressed data" : tested.slice(0, 500));
   rmSync(dir, { recursive: true });
 }
+// case: zip_extract_strip_and_filter
+// expect: written: a.txt | sub | sub/b.txt
+// expect: a.txt hello
+// expect: notes.md false
+// expect: climbing: '../evil.txt' climbs out of the target, which extract refuses
+// expect: unstripped: true
+// expect: too short: 0
+// strip drops the archive's top folder, filter sees each path as archived, and a path strip
+// makes climb out is refused, where unstripped it lands inside.
+import { extract, pack, ZipError, type ZipHeader } from "std:zip";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { ZlibError } from "node:zlib";
+import { join, relative } from "node:path";
+
+async function archive(paths: string[], cwd: string): Promise<u8[]> throws IoError | ZlibError {
+  let out: u8[] = [];
+  let chunks = pack(paths, { cwd });
+  for await (const chunk of chunks) for (const b of chunk) out.push(b);
+  return out;
+}
+
+async function main(): Promise<void> throws IoError | ZlibError | Error | ZipError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-zip-strip-"));
+  const src = join(dir, "src");
+  mkdirSync(join(src, "pkg", "sub"), { recursive: true });
+  writeFileSync(join(src, "pkg", "a.txt"), "hello");
+  writeFileSync(join(src, "pkg", "notes.md"), "skip");
+  writeFileSync(join(src, "pkg", "sub", "b.txt"), "bye");
+  const bytes = await archive(["pkg"], src);
+  const out = join(dir, "out");
+  const written = await extract(bytes.clone(), out, { strip: 1, filter: (path: string, header: ZipHeader) => path.startsWith("pkg/") && !header.path.endsWith(".md") });
+  let shown: string[] = [];
+  for (const w of written) shown.push(relative(out, w));
+  shown.sort();
+  console.log("written:", shown.join(" | "));
+  console.log("a.txt", new TextDecoder().decode(readFileSync(join(out, "a.txt"))));
+  console.log("notes.md", existsSync(join(out, "notes.md")));
+  const inner = join(dir, "a", "inner");
+  mkdirSync(inner, { recursive: true });
+  writeFileSync(join(inner, "evil.txt"), "x");
+  const climbing = await archive(["x/../evil.txt"], inner);
+  try {
+    const _w = await extract(climbing.clone(), join(dir, "t1"), { strip: 1 });
+    console.log("climbing: extracted");
+  } catch (e) {
+    console.log("climbing: " + e.message);
+  }
+  const _u = await extract(climbing, join(dir, "t2"));
+  console.log("unstripped:", existsSync(join(dir, "t2", "evil.txt")));
+  const none = await extract(bytes, join(dir, "t3"), { strip: 5 });
+  console.log("too short:", none.length);
+  rmSync(dir, { recursive: true });
+}
