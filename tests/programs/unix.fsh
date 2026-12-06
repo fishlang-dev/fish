@@ -136,3 +136,25 @@ function main() {
 async function main(): Promise<void> throws IoError {
   const l = await TcpListener.unix("/tmp/x.sock");
 }
+// case: unix_half_close
+// expect: server got ping, then end 0
+// expect: client got pong
+// A Unix stream half-closes as a TCP one does.
+import { mkdtempSync, rmSync } from "node:fs";
+
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync("/tmp/fish-unix-half-");
+  const path = dir + "/s.sock";
+  const listener: UnixListener = await UnixListener.bind(path);
+  const c: UnixStream = await UnixStream.connect(path);
+  const server = await listener.accept();
+  await c.write(new TextEncoder().encode("ping"));
+  c.shutdown("write");
+  const ping = await server.read(10);
+  const end = await server.read(10);
+  console.log("server got " + new TextDecoder().decode(ping) + ", then end", end.length);
+  await server.write(new TextEncoder().encode("pong"));
+  const pong = await c.read(10);
+  console.log("client got", new TextDecoder().decode(pong));
+  rmSync(dir, { recursive: true });
+}

@@ -186,7 +186,7 @@ async function main(): Promise<void> throws IoError {
   }
 }
 // case: udp_unknown_method
-// error: 'UdpSocket' has no method 'recv'; it has 'sendTo', 'receiveFrom', 'connect', 'send', 'receive', 'clone' and 'port', and dropping it closes it
+// error: 'UdpSocket' has no method 'recv'; it has 'sendTo', 'receiveFrom', 'connect', 'send', 'receive', 'clone', 'localAddr', 'peerAddr' and 'port', and dropping it closes it
 async function main(): Promise<void> throws IoError {
   const a = await UdpSocket.bind("127.0.0.1", 0);
   const got = await a.recv();
@@ -207,4 +207,24 @@ async function main(): Promise<void> throws IoError {
 // error: 'UdpSocket.bind' works only when 'main' is an async function, whose runtime waits on sockets
 function main() {
   const s = UdpSocket.bind("127.0.0.1", 0);
+}
+// case: udp_addresses
+// expect: local 127.0.0.1 true
+// expect: unconnected: can't read the peer's address
+// expect: peer 127.0.0.1 true
+// A UDP socket's own address, and its peer's once connected; one never connected has none.
+async function main(): Promise<void> throws IoError {
+  const a = await UdpSocket.bind("127.0.0.1", 0);
+  const b = await UdpSocket.bind("127.0.0.1", 0);
+  const local = a.localAddr();
+  console.log("local", local.host, local.port === a.port);
+  try {
+    const none = a.peerAddr();
+    console.log("peer", none.host);
+  } catch (e) {
+    console.log("unconnected:", e.message.split(":")[0]);
+  }
+  await a.connect("127.0.0.1", b.port);
+  const peer = a.peerAddr();
+  console.log("peer", peer.host, peer.port === b.port);
 }

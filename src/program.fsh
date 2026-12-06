@@ -28,5 +28,7 @@ export function textAt(files: Ref<Compilation["files"]>, at: Ref<Span>): string 
 }
 
 // Whether a build may change `fish.lock`, as `fishc build --locked` says it may not, for CI;
-// and which registry packages `fishc update` moves past their locked versions, "all" for every one.
-export type Locking = { locked: boolean; update?: Set<string> | "all" };
+// whether it may reach the network, which `--offline` forbids, leaving the lock and the caches;
+// whether the lock is only worked out and not written, as `fishc update --dry-run` asks; and which
+// registry packages `fishc update` moves past their locked versions, "all" for every one.
+export type Locking = { locked: boolean; offline?: boolean; dryRun?: boolean; update?: Set<string> | "all" };

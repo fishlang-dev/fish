@@ -241,29 +241,71 @@ export function staticTarget(target: Target, given?: string): Target {
   return { ...target, link: [...target.link, "-static"] };
 }
 
-// A container image holding only the static binary at `binary`, built from the directory it's in.
-// COPY reads `$` as a variable, `*`, `?` and `[` as a pattern, and removes quotes and backslashes,
-// even in its JSON form.
+// What a `--dockerfile` image holds beside the binary: the ports it exposes, each `<port>` or
+// `<port>/tcp|udp`, and whether it carries CA certificates, which a binary linking TLS needs to
+// verify servers.
+export type Container = { expose: string[]; certs: boolean };
+
+const CERTS = "/etc/ssl/certs/ca-certificates.crt";
+
+// A container image holding only the static binary at `binary`, built from the directory it's in,
+// running as the unprivileged user distroless images name 65532. With `certs`, a first stage
+// installs Alpine's CA bundle and the image copies it where OpenSSL is told to look. COPY reads
+// `$` as a variable, `*`, `?` and `[` as a pattern, and removes quotes and backslashes, even in its
+// JSON form.
 /** @throws {Error} */
-export function dockerfile(binary: string): string {
+export function dockerfile(binary: string, container: Ref<Container>): string {
   const name = basename(binary);
   if (/[$*?[\\"']/.test(name)) throw new Error(`fishc build: a Dockerfile reads $, *, ?, [, quotes and \\ in '${name}' specially, so '--dockerfile' can't copy it; choose another name with -o`);
-  return `FROM scratch\nCOPY ${JSON.stringify([name, `/${name}`])}\nENTRYPOINT ${JSON.stringify([`/${name}`])}\n`;
+  let lines: string[] = [];
+  if (container.certs) {
+    lines.push("FROM alpine:3 AS certs");
+    lines.push("RUN apk add --no-cache ca-certificates");
+  }
+  lines.push("FROM scratch");
+  if (container.certs) {
+    lines.push(`COPY --from=certs ${CERTS} ${CERTS}`);
+    lines.push(`ENV SSL_CERT_FILE=${CERTS}`);
+  }
+  lines.push(`COPY ${JSON.stringify([name, `/${name}`])}`);
+  lines.push("USER 65532:65532");
+  for (const port of container.expose) {
+    const m = /^(\d{1,5})(\/(tcp|udp))?$/.exec(port);
+    const n = m === null ? 0 : Number(m[1]!) ?? 0;
+    if (n < 1 || n > 65535) throw new Error(`fishc build: '--expose ${port}' isn't a port; give a number from 1 to 65535, with '/tcp' or '/udp' after it if you like`);
+    lines.push(`EXPOSE ${port}`);
+  }
+  lines.push(`ENTRYPOINT ${JSON.stringify([`/${name}`])}`);
+  return `${lines.join("\n")}\n`;
 }
 
 // Where `--dockerfile` writes for `binary`, beside it. A Dockerfile already there is replaced only
-// when it is the one this would write, so a rebuild works and the user's own is kept.
+// when `--dockerfile` wrote it, for this binary with any options or as fishc once wrote it without
+// a user and ports, so a rebuild works and the user's own is kept.
 /** @throws {Error | IoError} */
-export function dockerfilePath(binary: string): string {
-  const text = dockerfile(binary);
+export function dockerfilePath(binary: string, container: Ref<Container>): string {
+  const name = basename(binary);
+  const _checked = dockerfile(binary, container);
   const at = join(dirname(binary), "Dockerfile");
   // Compared without case, as macOS's file system names files.
-  if (basename(binary).toLowerCase() === "dockerfile") throw new Error(`fishc build: '--dockerfile' writes ${at}, which is the binary's own name; choose another name with -o`);
-  if (existsSync(at) && readFileSync(at, "utf8") !== text) throw new Error(`fishc build: '--dockerfile' would replace ${at}, which holds something else; move it, or build into another directory with -o`);
+  if (name.toLowerCase() === "dockerfile") throw new Error(`fishc build: '--dockerfile' writes ${at}, which is the binary's own name; choose another name with -o`);
+  if (!existsSync(at)) return at;
+  const text = readFileSync(at, "utf8");
+  let expose: string[] = [];
+  for (const line of text.split("\n")) if (line.startsWith("EXPOSE ")) expose.push(line.slice(7));
+  const earlier: Container = { expose, certs: text.startsWith("FROM alpine:3 AS certs\n") };
+  const legacy = `FROM scratch\nCOPY ${JSON.stringify([name, `/${name}`])}\nENTRYPOINT ${JSON.stringify([`/${name}`])}\n`;
+  let ours = text === legacy;
+  try {
+    ours = ours || dockerfile(binary, earlier) === text;
+  } catch (_e) {
+    // An EXPOSE line no build would write: someone else's file.
+  }
+  if (!ours) throw new Error(`fishc build: '--dockerfile' would replace ${at}, which holds something else; move it, or build into another directory with -o`);
   return at;
 }
 
-export const SANITIZERS = ["address", "thread"];
+export const SANITIZERS = ["address", "thread", "undefined"];
 
 // The directory where clang keeps its runtime libraries for `triple`, sanitizers' among them.
 /** @throws {Error | IoError} */
@@ -363,13 +405,15 @@ export function fuzzerTarget(asan = true): Target {
 export function sanitizedTarget(target: Target, kinds: string[], given?: string, runtimeDir?: RuntimeDir): Target {
   const unknown = kinds.find((k) => !SANITIZERS.includes(k));
   if (unknown !== undefined) throw new Error(`fishc build: unknown sanitizer '${unknown}'; use one of ${SANITIZERS.join(", ")}`);
-  if (kinds.length > 1) throw new Error("fishc build: --sanitize takes one sanitizer at a time; address and thread can't instrument the same build");
+  if (kinds.length > 1) throw new Error(`fishc build: --sanitize takes one sanitizer at a time; ${kinds.join(" and ")} can't instrument the same build`);
   const kind = kinds[0]!;
   const triple = target.triple !== "" ? target.triple : given ?? hostTriple();
   if (target.link.includes("-static")) throw new Error(`fishc build: --sanitize=${kind} links clang's sanitizer runtime, which a --static build can't; leave out one of them`);
   const cpu = triple === undefined ? undefined : triple.split("-")[0];
-  const lib = kind === "address" ? "asan" : "tsan";
-  const names = triple !== undefined && triple.includes("-apple-") ? [`libclang_rt.${lib}_osx_dynamic.dylib`] : [`libclang_rt.${lib}.a`, `libclang_rt.${lib}-${cpu ?? ""}.a`];
+  const lib = kind === "address" ? "asan" : kind === "thread" ? "tsan" : "ubsan";
+  // Linux keeps UBSan's runtime as the standalone one, the other being for linking into ASan's.
+  const linuxLib = kind === "undefined" ? "ubsan_standalone" : lib;
+  const names = triple !== undefined && triple.includes("-apple-") ? [`libclang_rt.${lib}_osx_dynamic.dylib`] : [`libclang_rt.${linuxLib}.a`, `libclang_rt.${linuxLib}-${cpu ?? ""}.a`];
   let found = false;
   if (triple !== undefined && !musl(triple)) {
     const dir = runtimeDir === undefined ? clangRuntimeDir(triple) : runtimeDir(triple);
@@ -383,9 +427,11 @@ export function sanitizedTarget(target: Target, kinds: string[], given?: string,
 // Clang's front end marks each function a sanitizer should instrument, and Fish's IR carries no
 // such marks, so each definition in `ir` is given one for `target`'s sanitizer. Each is kept out of
 // line too: a function inlined into one with no debug info, such as a task's poll, loses its
-// lines, and a report would name no .fsh line for it.
+// lines, and a report would name no .fsh line for it. UBSan's checks are put in by clang's front end
+// as it reads C, so IR handed to clang gets none, and only the C units, the runtime and any C a
+// program links, are checked under it.
 export function instrumented(ir: string, target: Ref<Target>): string {
-  if (target.sanitize === undefined) return ir;
+  if (target.sanitize === undefined || target.sanitize === "undefined") return ir;
   const attribute = `${target.sanitize === "address" ? "sanitize_address" : "sanitize_thread"} noinline`;
   return ir.replace(/^(define [^\n]*\))( uwtable| \{$)/gm, `$1 ${attribute}$2`);
 }

@@ -4087,6 +4087,37 @@ class Codegen implements PrintHost, ComptimeHost {
       this.emit(`${has} = icmp ne i32 ${made}, 0`);
       return has;
     }
+    // `localAddr()` and `peerAddr()`: the runtime's host and port as `{ host, port }`, fields in
+    // name order, or the IoError its parts make.
+    if (callee.name === "localAddr" || callee.name === "peerAddr") {
+      const [hostAt, portAt, parts, status] = [this.alloca("ptr"), this.alloca("i64"), this.alloca("[4 x ptr]"), this.temp()];
+      this.emit(`${status} = call i32 @fsh_rt_socket_addr(ptr ${handle}, i32 ${callee.name === "peerAddr" ? 1 : 0}, ptr ${hostAt}, ptr ${portAt}, ptr ${parts})`);
+      const [failed, bad, good] = [this.temp(), this.label(), this.label()];
+      this.emit(`${failed} = icmp ne i32 ${status}, 1`);
+      this.emit(`br i1 ${failed}, label %${bad}, label %${good}`);
+      this.startBlock(bad);
+      const io = this.cur().raises.get(e)!.from as ClassType;
+      const thrown = this.ioError(parts, io);
+      this.raised(e, thrown);
+      this.startBlock(good);
+      const address = this.tables.typing.address();
+      const [host, port, withHost, withPort] = [this.temp(), this.temp(), this.temp(), this.temp()];
+      this.emit(`${host} = load ptr, ptr ${hostAt}`);
+      this.emit(`${port} = load i64, ptr ${portAt}`);
+      this.emit(`${withHost} = insertvalue ${this.llvm(address)} undef, ptr ${host}, 0`);
+      this.emit(`${withPort} = insertvalue ${this.llvm(address)} ${withHost}, i64 ${port}, 1`);
+      if (!this.cur().types.has(e)) this.pending.push({ v: withPort, type: address });
+      return withPort;
+    }
+    // `stream.shutdown(how)`, "write" when not given; a string naming no half panics.
+    if (callee.name === "shutdown") {
+      const how = e.args.length > 0 ? this.value(e.args[0]!) : this.text("write");
+      const [known, bad] = [this.temp(), this.temp()];
+      this.emit(`${known} = call i32 @fsh_rt_socket_shutdown(ptr ${handle}, ptr ${how})`);
+      this.emit(`${bad} = icmp eq i32 ${known}, 0`);
+      this.lowering().panicIf(bad, "a stream's 'shutdown' takes 'read', 'write' or 'both'", { start: e.start, end: e.end });
+      return undefined;
+    }
     // `group.spawn(p)`: the future's frame moves into a new task of the group, with the glue
     // that gives the group the error it throws.
     if (callee.name === "spawn" && this.tables.typing.rec(t).which === "TaskGroup") {
@@ -11915,7 +11946,21 @@ class Codegen implements PrintHost, ComptimeHost {
       // The group a `taskGroup` call hands its closure.
       if (e.callee.kind === "ident" && e.callee.name === "task group") {
         const made = this.temp();
-        this.emit(`${made} = call ptr @fsh_rt_group_new()`);
+        if (e.args.length === 0) {
+          this.emit(`${made} = call ptr @fsh_rt_group_new(i64 0)`);
+          return made;
+        }
+        const n = this.value(e.args[0]!);
+        const [small, fail, ok] = [this.temp(), this.label(), this.label()];
+        this.emit(`${small} = icmp slt i64 ${n}, 1`);
+        this.emit(`br i1 ${small}, label %${fail}, label %${ok}`);
+        this.startBlock(fail);
+        const at = this.where({ start: e.args[0]!.start, end: e.args[0]!.end });
+        const reason = this.cString(`panicked at ${at}:\nmaxConcurrent must be at least 1\n`);
+        this.unwinding(`call void @fsh_rt_panic(ptr ${reason})`);
+        this.emit("unreachable");
+        this.startBlock(ok);
+        this.emit(`${made} = call ptr @fsh_rt_group_new(i64 ${n})`);
         return made;
       }
       // `taskGroup(...)`: its closure's future moves into the group's, with the awaiter's handle

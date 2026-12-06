@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { argv } from "node:process";
+import { lockChanges } from "../../src/dependencies.fsh";
 import { readManifest } from "../../src/manifest.fsh";
 import { DEFAULT_REGISTRY, openIndex, registryUrl, resolveVersions, Index, type Request } from "../../src/registry_index.fsh";
 import { formatVersion } from "../../src/semver.fsh";
@@ -363,6 +364,22 @@ test("fish.lock pins registry versions, a locked build needs no index, and a cha
   removed(root);
 }, { timeout: 30_000 });
 
+test("--offline builds from fish.lock and the cache, and refuses what they don't hold", () => {
+  const root = scratch("fish-registry-");
+  const url = publish(root, "reg-o", "num", "1.0.0", `export function n(): i64 { return 7; }\n`);
+  const cache = join(root, "cache-o");
+  const dir = app(root, "o", [["num", "^1.0.0"]], `import { n } from "num";`, "n()");
+  const refusal = "fish.toml:5:1: error[E0906]: fish.lock and the cache don't hold every registry package this build needs, and --offline keeps fishc from reading the registry; build once without --offline to fetch them";
+  same(build(dir, url, cache, ["--offline"]).err, refusal, "a build with no lock");
+  assert(!existsSync(join(cache, "index")), "the offline build read the index");
+  built(build(dir, url, cache), "the online build");
+  removed(join(root, "reg-o"));
+  built(build(dir, url, cache, ["--offline"]), "the offline build");
+  same(ran(join(dir, "target", "debug", "app")), "7\n", "the program");
+  same(build(dir, url, join(root, "empty-cache"), ["--offline"]).err, refusal, "a lock with nothing cached");
+  removed(root);
+}, { timeout: 30_000 });
+
 test("fishc add names a dependency at its latest version, keeping the rest of fish.toml as it was", () => {
   const root = scratch("fish-registry-");
   publish(root, "reg-d", "http", "1.2.0", "");
@@ -397,17 +414,36 @@ test("fishc update moves locked versions to the newest that fit, all of them or 
   publish(root, "reg-e", "aa", "1.1.0", `export function a(): i64 { return 11; }\n`);
   publish(root, "reg-e", "bb", "1.1.0", `export function b(): i64 { return 11; }\n`);
   const lockFile = join(dir, "fish.lock");
+  const before = read(lockFile);
+  const dry = fishc(dir, url, cache, ["update", "--dry-run"]);
+  assert(dry.code === 0 && dry.out === "updated aa 1.0.0 -> 1.1.0\nupdated bb 1.0.0 -> 1.1.0\n--dry-run: fish.lock left as it was\n" && dry.err === "", `fishc update --dry-run: ${dry.code} ${dry.out} ${dry.err}`);
+  same(read(lockFile), before, "the lock after --dry-run");
   const one = fishc(dir, url, cache, ["update", "aa"]);
-  assert(one.code === 0, `fishc update aa exited with ${one.code}: ${one.err}`);
+  assert(one.code === 0 && one.out === "updated aa 1.0.0 -> 1.1.0\nupdated fish.lock\n", `fishc update aa: ${one.code} ${one.out} ${one.err}`);
   const lock = read(lockFile);
   assert(lock.includes(`name = "aa"\nversion = "1.1.0"`) && lock.includes(`name = "bb"\nversion = "1.0.0"`), `the lock after updating aa:\n${lock}`);
   const all = fishc(dir, url, cache, ["update"]);
-  assert(all.code === 0 && all.out === "updated fish.lock\n" && all.err === "", `fishc update: ${all.code} ${all.out} ${all.err}`);
+  assert(all.code === 0 && all.out === "updated bb 1.0.0 -> 1.1.0\nupdated fish.lock\n" && all.err === "", `fishc update: ${all.code} ${all.out} ${all.err}`);
   has(read(lockFile), `name = "bb"\nversion = "1.1.0"`, "the lock after updating all");
+  same(fishc(dir, url, cache, ["update"]).out, "fish.lock is up to date\n", "an update with nothing newer");
   built(build(dir, url, cache), "the build after updating");
   same(ran(join(dir, "target", "debug", "app")), "22\n", "the program");
   removed(root);
 }, { timeout: 30_000 });
+
+test("lock changes are listed by name: updated, added and removed, a path package by its source", () => {
+  const head = "version = 1\n";
+  const entry = (name: string, rest: string): string => `\n[[package]]\nname = "${name}"\n${rest}\n`;
+  const before = head + entry("aa", `version = "1.0.0"\nsource = "registry+x"`) + entry("gone", `version = "2.0.0"\nsource = "registry+x"`) + entry("same", `version = "1.0.0"\nsource = "registry+x"`);
+  const after = head + entry("aa", `version = "1.2.0"\nsource = "registry+x"`) + entry("local", `source = "path+../local"`) + entry("same", `version = "1.0.0"\nsource = "registry+x"`);
+  try {
+    same(lockChanges("fish.lock", before, after).join("\n"), "updated aa 1.0.0 -> 1.2.0\nremoved gone 2.0.0\nadded local path+../local", "the changes");
+    same(lockChanges("fish.lock", undefined, after).length.toString(), "3", "from no lock");
+    same(lockChanges("fish.lock", before, "").join("\n"), "removed aa 1.0.0\nremoved gone 2.0.0\nremoved same 1.0.0", "to an empty lock");
+  } catch (e) {
+    assert(false, `lockChanges refused: ${e.message}`);
+  }
+});
 
 // A package published with a fish.toml of its own, unlike `publish`'s.
 function publishWith(root: string, reg: string, name: string, version: string, toml: string, files: [string, string][], listedDeps: [string, string][] = []): string {

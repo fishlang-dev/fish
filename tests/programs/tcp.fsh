@@ -478,3 +478,91 @@ async function main(): Promise<void> {
     console.log(e.code, e.syscall, e.path);
   }
 }
+// case: tcp_half_close
+// expect: server got ping, then end 0
+// expect: client got pong
+// expect: write after shutdown: can't write: Broken pipe
+// expect: client end 0
+// shutdown() closes the write half: the server reads to the end of what was sent and still
+// answers, the client reads it, and a write on the closed half fails. shutdown("both") then ends
+// the client's reads.
+async function main(): Promise<void> throws IoError {
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const c = await TcpStream.connect("127.0.0.1", listener.port);
+  const server = await listener.accept();
+  await c.write(new TextEncoder().encode("ping"));
+  c.shutdown();
+  const ping = await server.read(10);
+  const end = await server.read(10);
+  console.log("server got " + new TextDecoder().decode(ping) + ", then end", end.length);
+  await server.write(new TextEncoder().encode("pong"));
+  const pong = await c.read(10);
+  console.log("client got", new TextDecoder().decode(pong));
+  try {
+    await c.write(new TextEncoder().encode("late"));
+    console.log("wrote late");
+  } catch (e) {
+    console.log("write after shutdown:", e.message);
+  }
+  c.shutdown("both");
+  const after = await c.read(10);
+  console.log("client end", after.length);
+}
+// case: tcp_shutdown_read
+// expect: read end 0
+// expect: server got hello
+// shutdown("read") ends the stream's own reads while its writes still go out.
+async function main(): Promise<void> throws IoError {
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const c = await TcpStream.connect("127.0.0.1", listener.port);
+  const server = await listener.accept();
+  c.shutdown("read");
+  const got = await c.read(10);
+  console.log("read end", got.length);
+  await c.write(new TextEncoder().encode("hello"));
+  const hello = await server.read(10);
+  console.log("server got", new TextDecoder().decode(hello));
+}
+// case: tcp_shutdown_unknown_half
+// error: 'shutdown' closes "read", "write" or "both", not "out"
+async function main(): Promise<void> throws IoError {
+  const c = await TcpStream.connect("127.0.0.1", 1);
+  c.shutdown("out");
+}
+// case: tcp_shutdown_unknown_half_at_run_time
+// panic: a stream's 'shutdown' takes 'read', 'write' or 'both'
+async function main(): Promise<void> throws IoError {
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const c = await TcpStream.connect("127.0.0.1", listener.port);
+  const how = ["out"][0];
+  c.shutdown(how);
+}
+// case: tcp_addresses
+// expect: listener 127.0.0.1 true
+// expect: client local 127.0.0.1, peer is the listener true
+// expect: server peer is the client true local is the listener true
+// expect: ipv6 ::1 true
+// localAddr and peerAddr give a socket's own address and its peer's as { host, port }, IPv6 hosts
+// unbracketed.
+async function main(): Promise<void> throws IoError {
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const at = listener.localAddr();
+  console.log("listener", at.host, at.port === listener.port);
+  const c = await TcpStream.connect("127.0.0.1", listener.port);
+  const server = await listener.accept();
+  const mine = c.localAddr();
+  const theirs = c.peerAddr();
+  console.log("client local " + mine.host + ", peer is the listener", theirs.port === listener.port);
+  const seen = server.peerAddr();
+  const own = server.localAddr();
+  console.log("server peer is the client", seen.port === mine.port && seen.host === mine.host, "local is the listener", own.port === listener.port);
+  const six = await TcpListener.bind("::1", 0);
+  const sixAt = six.localAddr();
+  console.log("ipv6", sixAt.host, sixAt.port === six.port);
+}
+// case: tcp_listener_no_peer
+// error: 'TcpListener' has no method 'peerAddr'
+async function main(): Promise<void> throws IoError {
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const a = listener.peerAddr();
+}
