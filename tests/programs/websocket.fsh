@@ -43,6 +43,40 @@ async function main(): Promise<void> {
   });
   console.log("ok");
 }
+// case: websocket_backpressure
+// expect: ok
+// A handler and a sender read how much is queued and whether the connection is closed, and ping
+// with nothing, text or bytes.
+async function watch(sender: WebSocketSender): Promise<void> {
+  while (!sender.closed) {
+    if (sender.bufferedAmount < 1024) sender.ping();
+    await sleep(1000);
+  }
+}
+async function main(): Promise<void> {
+  let app = new Router();
+  app.ws("/", async (ws, _req) => {
+    spawn(watch(ws.sender()));
+    for await (const m of ws) {
+      const queued: i64 = ws.bufferedAmount;
+      if (queued > 65536) await ws.flush();
+      ws.ping("beat");
+      const bytes: u8[] = [1, 2];
+      ws.ping(bytes);
+      if (!ws.closed) ws.send(m);
+    }
+  });
+  console.log("ok");
+}
+// case: websocket_ping_number
+// error: argument of type 'i64' is not assignable
+async function main(): Promise<void> {
+  let app = new Router();
+  app.ws("/", async (ws, _req) => {
+    const n: i64 = 3;
+    ws.ping(n);
+  });
+}
 // case: websocket_send_number
 // error: argument of type 'usize' is not assignable to parameter of type 'string | u8[]'
 async function main(): Promise<void> {

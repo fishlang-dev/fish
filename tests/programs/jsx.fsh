@@ -236,3 +236,25 @@ function main() {
     "y" c=/* one */ /* two */'z' d= /* braces */ {w}>t</p>;
   console.log(p.toString());
 }
+// case: jsx_html_helpers
+// expect: <b>trusted</b>
+// expect: a &lt; b &amp; &quot;c&quot;
+// expect: <i>x</i><i>y</i>
+// expect: <i>x</i> &amp; <i>y</i>
+// expect: <i>x</i><br><i>y</i>
+// expect: <p>1 &lt; 2</p>
+// expect: []
+// Html.raw takes markup as it is, Html.escape escapes text, and Html.join joins fragments without
+// escaping them again, escaping only a string separator.
+function main() {
+  console.log(Html.raw("<b>trusted</b>").toString());
+  console.log(Html.escape("a < b & \"c\"").toString());
+  const parts = [<i>x</i>, <i>{"y"}</i>];
+  console.log(Html.join(parts).toString());
+  console.log(Html.join(parts, " & ").toString());
+  console.log(Html.join(parts, Html.raw("<br>")).toString());
+  const safe = Html.escape("1 < 2");
+  console.log(<p>{safe}</p>.toString());
+  const none: Html[] = [];
+  console.log("[" + Html.join(none, ", ").toString() + "]");
+}

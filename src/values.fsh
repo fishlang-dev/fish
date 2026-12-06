@@ -5468,6 +5468,8 @@ export class Expressions<C extends Context> implements Union<C> {
   private blockCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: BlockType): { type: Type; what: string } {
     const which = this.ctx.typing().rec(t).which;
     if (which === "JsValue") return this.jsMethodCall(e, callee, t);
+    if (callee.name === "shutdown" && (which === "TcpStream" || which === "UnixStream")) return this.shutdownCall(e, callee);
+    if ((callee.name === "localAddr" && (which === "TcpListener" || which === "TcpStream" || which === "UdpSocket")) || (callee.name === "peerAddr" && (which === "TcpStream" || which === "UdpSocket"))) return this.addressCall(e, callee);
     if (which === "UdpSocket") return this.udpCall(e, callee);
     if (which === "TaskGroup" && callee.name === "spawn") return this.groupSpawn(e, callee);
     // A wait may also take an AbortSignal, as its last argument.
@@ -5477,7 +5479,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (count === undefined) {
       const has = which === "Semaphore" ? "it has 'acquire' and 'available'" : which === "Channel" ? "it has 'send', 'receive', 'close' and 'clone'"
         : which === "AbortController" ? "it has 'abort' and 'signal'" : which === "AbortSignal" ? "it has 'throwIfAborted' and 'aborted'" : which === "TaskGroup" ? "it has 'spawn' and 'signal'"
-        : which === "TcpListener" ? "it has 'accept' and 'port'" : which === "UnixListener" ? "it has 'accept', and dropping it stops listening but leaves its socket file" : which === "TcpStream" || which === "UnixStream" ? "it has 'read', 'write' and 'clone', and dropping it closes it" : "dropping it gives its slot back";
+        : which === "TcpListener" ? "it has 'accept', 'localAddr' and 'port'" : which === "UnixListener" ? "it has 'accept', and dropping it stops listening but leaves its socket file" : which === "TcpStream" || which === "UnixStream" ? "it has 'read', 'write', 'shutdown', 'clone'" + (which === "TcpStream" ? ", 'localAddr' and 'peerAddr'" : "") + ", and dropping it closes it" : "dropping it gives its slot back";
       throw new CompileError("E0502", `'${this.ctx.typing().show(t)}' has no method '${callee.name}'; ${has}`, callee.start, callee.end);
     }
     if (this.linked(callee)) throw unsupported(`optional chains calling '${which}' methods`, callee);
@@ -5534,6 +5536,37 @@ export class Expressions<C extends Context> implements Union<C> {
     return { type: this.ctx.tables().typing.leafFuture(waited, of, error, signalled), what: `'${callee.name}'` };
   }
 
+  // A stream's `shutdown(how?)`: its "write" half by default, as Node's end() half-closes, or its
+  // "read" half or "both", the stream itself staying open, as Rust's TcpStream::shutdown does. A
+  // literal names a half or is refused here; any other string is checked when it runs.
+  /** @throws {CompileError} */
+  private shutdownCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
+    if (this.linked(callee)) throw unsupported("optional chains calling 'shutdown'", callee);
+    if (e.args.length > 1) throw new CompileError("E0504", "'shutdown' takes which half to close, \"read\", \"write\" or \"both\", or nothing for \"write\"", e.start, e.end);
+    if (e.args.length === 1) {
+      const arg: Ref<Expr> = e.args[0]!;
+      if (arg.kind === "string" && arg.value !== "read" && arg.value !== "write" && arg.value !== "both") throw new CompileError("E0504", `'shutdown' closes "read", "write" or "both", not "${arg.value}"`, arg.start, arg.end);
+      this.expect(arg, "string");
+      const given = this.value(arg);
+      const said = `'shutdown' takes "read", "write" or "both", not '${this.ctx.typing().show(given)}'`;
+      this.coerce(arg, given, "string", said);
+    }
+    return { type: "void", what: "'shutdown'" };
+  }
+
+  // `localAddr()` on a listener, a stream or a UDP socket, and `peerAddr()` on a stream or a
+  // connected UDP socket: the address as `{ host, port }`, or an IoError when the system has
+  // none to give, as Rust's local_addr and peer_addr give an Err.
+  /** @throws {CompileError} */
+  private addressCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
+    const what = `'${callee.name}'`;
+    if (this.linked(callee)) throw unsupported(`optional chains calling ${what}`, callee);
+    if (e.args.length !== 0) throw new CompileError("E0504", `${what} takes no arguments`, e.start, e.end);
+    const error = this.ioError();
+    this.ctx.raise(e, error, what);
+    return { type: this.ctx.tables().typing.address(), what };
+  }
+
   // A UdpSocket's `sendTo(bytes, host, port)`, `receiveFrom()`, `connect(host, port)`, `send(bytes)`
   // and `receive()`. Each but connect, which never waits, may take an AbortSignal last.
   /** @throws {CompileError} */
@@ -5541,7 +5574,7 @@ export class Expressions<C extends Context> implements Union<C> {
     const name = callee.name;
     const what = `'${name}'`;
     const count: usize | undefined = name === "sendTo" ? 3 : name === "connect" ? 2 : name === "send" ? 1 : name === "receiveFrom" || name === "receive" ? 0 : undefined;
-    if (count === undefined) throw new CompileError("E0502", `'UdpSocket' has no method '${name}'; it has 'sendTo', 'receiveFrom', 'connect', 'send', 'receive', 'clone' and 'port', and dropping it closes it`, callee.start, callee.end);
+    if (count === undefined) throw new CompileError("E0502", `'UdpSocket' has no method '${name}'; it has 'sendTo', 'receiveFrom', 'connect', 'send', 'receive', 'clone', 'localAddr', 'peerAddr' and 'port', and dropping it closes it`, callee.start, callee.end);
     if (this.linked(callee)) throw unsupported("optional chains calling 'UdpSocket' methods", callee);
     const signalled = name !== "connect" && e.args.length === count + 1;
     const usage = name === "sendTo" ? "the bytes, a host address and a port, like 'sendTo(bytes, \"127.0.0.1\", 8080)'" : name === "connect" ? "a host address and a port, like 'connect(\"127.0.0.1\", 8080)'" : name === "send" ? "the bytes to send" : "no arguments";
