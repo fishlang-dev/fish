@@ -11,8 +11,10 @@ import { NEST_OTHER, type Cursor, type Expr, type ObjectProp } from "./parser.fs
 // Markup written out is joined into string literals here, so only what a program computes is
 // built when it runs. Std's `Html` holds markup already escaped: `__htmlChild` escapes a string
 // and passes an `Html` through, and `__htmlAttr` writes one attribute, or nothing for `false`
-// and `null`. A name starting with a capital, or holding a dot, is a component: a function
-// called with its attributes as one object, its children as that object's `children`.
+// and `null`; `__htmlClass` and `__htmlStyle` write `class` and `style`, which also take an array
+// of names and a record of declarations. A name starting with a capital, or holding a dot, is a
+// component: a function called with its attributes as one object, its children as that
+// object's `children`.
 
 // The elements that have no content and no closing tag.
 const VOID = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"];
@@ -186,7 +188,10 @@ function attributes(c: Mut<Cursor>, parts: Mut<Expr[]>, listed: Mut<Expr[]>): vo
     else {
       const from: usize = named.start;
       const to: usize = value.end;
-      parts.push(helper(c, "__htmlAttr", [named, value], from, to));
+      // `class` also takes an array of names and `style` a record of declarations.
+      if (text === "class") parts.push(helper(c, "__htmlClass", [value], from, to));
+      else if (text === "style") parts.push(helper(c, "__htmlStyle", [value], from, to));
+      else parts.push(helper(c, "__htmlAttr", [named, value], from, to));
     }
   }
 }
