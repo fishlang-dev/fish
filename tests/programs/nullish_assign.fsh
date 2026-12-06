@@ -25,7 +25,7 @@ class Point {
 class Cache {
   hit: Point | null = null
   name: string | null = "kept"
-  fill(): i64 {
+  fill(this: Mut<this>): i64 {
     this.hit ??= new Point(1, 2)
     this.hit ??= new Point(3, 4)
     this.name ??= "replaced"
@@ -33,14 +33,14 @@ class Cache {
   }
 }
 function main() {
-  const c = new Cache()
+  let c = new Cache()
   print(c.fill(), c.name)
   let o: { n: i64 | null } = { n: null }
   o.n ??= 5
   o.n ??= 6
   print(o.n)
   let list: (i64 | null)[] = [null, 2]
-  const i = 0
+  const i: usize = 0
   list[i] ??= 7
   list[1] ??= 8
   print(list[0], list[1])
