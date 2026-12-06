@@ -1,4 +1,5 @@
-import type { Declarations, Tables } from "./compilation.fsh";
+import type { Declarations, SqlSchemaFile, Tables } from "./compilation.fsh";
+import { checkQuery, parseSchema, type SqlType } from "./sql.fsh";
 import { stdModuleAt, textAt } from "./program.fsh";
 import { rustClassOf, type RustClass } from "./rust.fsh";
 import { abstractIn, cloneSignature, copyFor, inherited, inheritedId, selfTyped, shownName, isLifetime, type Body, type ClassInfo } from "./classes.fsh";
@@ -2377,11 +2378,81 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     if (target.foreign === true && target.rust === undefined) this.needsUnsafe(`calling the C function '${target.name}'`, { start: callee.start, end: callee.end }, "the compiler can't check what C code does");
     if (target.js !== undefined) this.ctx.tables().jsCalls.set(cloneExpr(e), { ...target.js });
+    const query = target.name.replace(/-fsh\d+$/, "") === "sql" && stdModuleAt(this.ctx.tables().files, target.start) === "std:query";
+    if (query && !this.ctx.view().tagCalls.has(e)) throw new CompileError("E1109", "std:query's 'sql' is written as a tagged template, as in sql`select ...`, so its text is checked while compiling", e.start, e.end);
     if (target.params.length > 0 && target.params[target.params.length - 1]!.rest && !this.ctx.view().tagCalls.has(e)) {
       const packed = this.packRest(e, e.args, target.params);
       if (packed !== undefined && packed.kind === "call") return this.calleeArgs(packed, target.bodyId);
     } else this.refuseSpread(e.args);
-    return this.calleeArgs(e, target.bodyId);
+    const made = this.calleeArgs(e, target.bodyId);
+    if (query) this.sqlChecked(cloneExpr(e));
+    return made;
+  }
+
+  // A std:query `sql` template checked against the schema fish.toml names: its text, each value's
+  // type against what the query does with it, and each field of the row type against the column
+  // of its name.
+  /** @throws {CompileError} */
+  private sqlChecked(this: Mut<this>, e: Expr): void {
+    if (e.kind !== "call") return;
+    const strings: Ref<Expr> = e.args[0]!;
+    const values: Ref<Expr> = e.args[1]!;
+    if (strings.kind !== "array" || values.kind !== "array") return;
+    const at: Span = { start: strings.start, end: strings.end };
+    const file = this.schemaFile();
+    if (file === undefined) throw new CompileError("E1109", "a sql template is checked against the tables in the file fish.toml names under [sql], and this package names none; add [sql] schema = \"schema.sql\"", at.start, at.end);
+    if (file!.text === undefined) throw new CompileError("E1109", `the schema '${file!.written}' that fish.toml names under [sql] can't be read`, at.start, at.end);
+    const tables = parseSchema(file!.text!, file!.written, at);
+    let parts: string[] = [];
+    for (const s of strings.elements) if (s !== undefined && s.kind === "string") parts.push(s.value);
+    let spans: Span[] = [];
+    for (const v of values.elements) if (v !== undefined) spans.push({ start: v.start, end: v.end });
+    const shape = checkQuery(tables, parts, at, spans);
+    for (let i: usize = 0; i < values.elements.length && i < shape.params.length; i++) {
+      const v: Ref<Expr | undefined> = values.elements[i]!;
+      if (v === undefined) continue;
+      const given = this.ctx.types().get(v!);
+      if (given === undefined || this.recOf(given)?.kind === "param") continue;
+      const wanted = this.sqlValueType(shape.params[i]!.type, shape.params[i]!.nullable);
+      const fits = this.ctx.tables().typing.fits(given!, wanted) || (shape.params[i]!.type === "real" && this.ctx.tables().typing.fits(given!, "i64"));
+      if (!fits) throw new CompileError("E1109", `this value is a '${this.ctx.typing().show(given!)}', and the query takes a '${this.ctx.typing().show(wanted)}' here, ${shape.params[i]!.why}`, v!.start, v!.end);
+    }
+    if (e.typeArgs.length === 0) return;
+    const written = { start: e.typeArgs[0]!.start, end: e.typeArgs[0]!.end };
+    const row = this.ctx.resolveType(e.typeArgs[0]!);
+    const lowered = this.ctx.tables().typing.lower(row);
+    const r = this.recOf(lowered);
+    if (r?.kind === "param") return;
+    if (r === undefined || r.kind !== "object" || r.tuple === true) throw new CompileError("E1109", `a sql template's row type is an object type with a field per column, not '${this.ctx.typing().show(row)}'`, written.start, written.end);
+    let fields: { name: string; type: Type; optional: boolean }[] = [];
+    for (const f of r.fields) fields.push({ name: f.name, type: f.type, optional: f.optional !== undefined });
+    let names: string[] = [];
+    for (const c of shape.columns) names.push(c.name);
+    for (const f of fields) {
+      const found = names.indexOf(f.name);
+      if (found < 0) {
+        if (f.optional) continue;
+        throw new CompileError("E1109", `the row type's field '${f.name}' isn't a column the query gives; ${names.length === 0 ? "it gives no rows: add RETURNING" : `it gives ${names.join(", ")}`}`, written.start, written.end);
+      }
+      const column = this.sqlValueType(shape.columns[found as usize]!.type, shape.columns[found as usize]!.nullable);
+      if (!this.ctx.tables().typing.fits(column, f.type)) throw new CompileError("E1109", `the column '${f.name}' is a '${this.ctx.typing().show(column)}', which the row type's field '${f.name}: ${this.ctx.typing().show(f.type)}' can't hold; type it '${this.ctx.typing().show(column)}'`, written.start, written.end);
+    }
+  }
+
+  // The schema fish.toml names under [sql], as written and its text.
+  private schemaFile(this: Mut<this>): { written: string; text?: string } | undefined {
+    const named: Ref<SqlSchemaFile | undefined> = this.ctx.tables().sql;
+    if (named === undefined) return undefined;
+    return { written: named!.written, text: named!.text };
+  }
+
+  // The Fish type a column of `type` gives, and a value for one takes.
+  private sqlValueType(this: Mut<this>, type: SqlType, nullable: boolean): Type {
+    let base: Type = "i64";
+    if (type === "real") base = "f64";
+    else if (type === "text") base = "string";
+    else if (type === "blob") base = this.ctx.tables().typing.arrayType("u8");
+    return nullable ? this.ctx.tables().typing.unionType([base, "null"]) : base;
   }
 
   /** @throws {CompileError} */
