@@ -6992,6 +6992,39 @@ export class Dirent {
   isSymbolicLink(): boolean { return this.kind === 3; }
 }
 
+// A directory's entries, and with recursive those of every directory below it, breadth first as
+// Node walks them, never into a link to a directory. Each entry's parentPath is the directory it
+// was read from.
+@blocking
+function direntsIn(path: string, recursive: boolean): Dirent[] throws IoError {
+  let entries: Dirent[] = [];
+  let dirs: string[] = [path];
+  let next: usize = 0;
+  while (next < dirs.length) {
+    const dir = dirs[next]!.clone();
+    next++;
+    for (const name of dirRead(dir)) {
+      // An entry removed since the directory was read has no kind, as one of an unknown type has none.
+      let kind: i64 = 0;
+      try {
+        kind = pathStat(dir + "/" + name, false)[3];
+      } catch {}
+      if (recursive && kind === 2) dirs.push(dir + "/" + name);
+      entries.push(new Dirent(name, dir, kind));
+    }
+  }
+  return entries;
+}
+
+// A directory's names, and with recursive the paths below it relative to it, as Node gives them.
+@blocking
+function namesIn(path: string, recursive: boolean): string[] throws IoError {
+  if (!recursive) return dirRead(path);
+  let names: string[] = [];
+  for (const e of direntsIn(path, true)) names.push(e.parentPath === path ? e.name : e.parentPath.slice((path.length as i64) + 1) + "/" + e.name);
+  return names;
+}
+
 declare function fsh_rt_errno_words(number: i64, code: MutPtr<u8>, codeSize: i64, text: MutPtr<u8>, textSize: i64): void;
 declare function fsh_rt_fd_flags(flags: Ptr<u8>): i64;
 declare function fsh_rt_fd_open(path: Ptr<u8>, flags: i64, mode: i64): i64;
@@ -9469,6 +9502,18 @@ export async function writeFile(path: string, data: string | u8[]): Promise<void
   await fileWrite(path, bytes);
 }
 
+// A call naming withFileTypes: true, as readdir(path, { withFileTypes: true }), is linked to
+// readdirEntries, which gives Dirents.
+export async function readdir(path: string, options: { withFileTypes?: boolean; recursive?: boolean } = {}): Promise<string[]> throws IoError {
+  const recursive = options.recursive ?? false;
+  return await spawnBlocking(() => namesIn(path, recursive));
+}
+
+export async function readdirEntries(path: string, options: { withFileTypes?: boolean; recursive?: boolean } = {}): Promise<Dirent[]> throws IoError {
+  const recursive = options.recursive ?? false;
+  return await spawnBlocking(() => direntsIn(path, recursive));
+}
+
 ${FILES.replaceAll("export ", "")}
 declare function fsh_rt_fd_hold(fd: i64): __FileDescriptor;
 declare function fsh_rt_fd_of(held: Ref<__FileDescriptor>): i64;
@@ -9887,22 +9932,13 @@ export function lstatSync(path: string, options?: { throwIfNoEntry?: boolean }):
 }
 
 export function readdirSync(path: string): string[] throws IoError;
-export function readdirSync(path: string, options: { withFileTypes?: false }): string[] throws IoError;
-export function readdirSync(path: string, options: { withFileTypes: true }): Dirent[] throws IoError;
+export function readdirSync(path: string, options: { withFileTypes?: false; recursive?: boolean }): string[] throws IoError;
+export function readdirSync(path: string, options: { withFileTypes: true; recursive?: boolean }): Dirent[] throws IoError;
 @blocking
-export function readdirSync(path: string, options?: { withFileTypes?: boolean }): string[] | Dirent[] throws IoError {
-  const names = dirRead(path);
-  if (!(options?.withFileTypes ?? false)) return names;
-  let entries: Dirent[] = [];
-  for (const name of names) {
-    // An entry removed since the directory was read has no kind, as one of an unknown type has none.
-    let kind: i64 = 0;
-    try {
-      kind = pathStat(path + "/" + name, false)[3];
-    } catch {}
-    entries.push(new Dirent(name, path, kind));
-  }
-  return entries;
+export function readdirSync(path: string, options?: { withFileTypes?: boolean; recursive?: boolean }): string[] | Dirent[] throws IoError {
+  const recursive = options?.recursive ?? false;
+  if (options?.withFileTypes ?? false) return direntsIn(path, recursive);
+  return namesIn(path, recursive);
 }
 
 @blocking
