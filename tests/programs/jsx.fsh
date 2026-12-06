@@ -236,3 +236,29 @@ function main() {
     "y" c=/* one */ /* two */'z' d= /* braces */ {w}>t</p>;
   console.log(p.toString());
 }
+// case: jsx_class_and_style
+// expect: <div class="card active &lt;x&gt;" style="background-color:red;-ms-transform:none;--gap:4px;font-family:&quot;A&quot; &amp; B">x</div>
+// expect: <p class="plain" style="color:blue">y</p>
+// expect: <p>z</p>
+// `class` takes an array of names, false and null left out, and `style` a record of
+// declarations, camelCase names written as CSS names, both escaped; a string is taken as written.
+function main() {
+  const active = true;
+  const hidden = false;
+  const font = "\"A\" & B";
+  const div = <div class={["card", active ? "active" : null, hidden ? "hidden" : false, "", "<x>"]} style={{ backgroundColor: "red", msTransform: "none", "--gap": "4px", color: "", fontFamily: font }}>x</div>;
+  console.log(div.toString());
+  const cls = "plain";
+  const css = "color:blue";
+  console.log(<p class={cls} style={css}>y</p>.toString());
+  const none: (string | boolean | null)[] = [false, null];
+  const empty: Record<string, string> = {};
+  console.log(<p class={none} style={empty}>z</p>.toString());
+}
+// case: jsx_doctype
+// expect: <!DOCTYPE html><html><body><h1>Hi</h1></body></html>
+// Html.doctype puts the HTML doctype before a page's root element.
+function main() {
+  const page = Html.doctype(<html><body><h1>Hi</h1></body></html>);
+  console.log(page.toString());
+}

@@ -14504,7 +14504,7 @@ async function* __streamPulled<T>(start: ((controller: ReadableStreamDefaultCont
 `;
 
 // Html and what a JSX element is read as, for a program that writes one, names Html, or serves HTTP.
-const HTML_NAMES = ["Html", "__htmlOf", "__htmlFrom", "__htmlChild", "__htmlAttr"];
+const HTML_NAMES = ["Html", "__htmlOf", "__htmlFrom", "__htmlChild", "__htmlAttr", "__htmlClass", "__htmlStyle"];
 const HTML = String.raw`
 // Markup that is escaped already, which is what a JSX element gives. Made from a string it takes
 // the text as markup and escapes nothing, so that is for markup a program trusts.
@@ -14512,6 +14512,8 @@ class Html {
   private text: string;
   constructor(text: string) { this.text = text; }
   toString(): string { return this.text; }
+  // A whole page: its root element after the doctype that keeps a browser out of quirks mode.
+  static doctype(root: Html): Html { return new Html("<!DOCTYPE html>" + root.toString()); }
 }
 function __htmlEscape(s: string): string {
   return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("\"", "&quot;").replaceAll("'", "&#39;");
@@ -14535,6 +14537,36 @@ function __htmlAttr(name: string, value: Ref<string | i8 | i16 | i32 | i64 | isi
   if (value === null || value === false) return "";
   if (value === true) return " " + name;
   return " " + name + "=\"" + __htmlEscape(typeof value === "string" ? value : JSON.stringify(value)) + "\"";
+}
+// A class attribute: a string as it is, or an array's strings that aren't empty joined by spaces,
+// its false and null left out, and nothing when that leaves no name.
+function __htmlClass(value: Ref<string | (string | boolean | null)[] | null>): string {
+  if (value === null) return "";
+  if (typeof value === "string") return " class=\"" + __htmlEscape(value) + "\"";
+  let names: string[] = [];
+  for (const x of value) {
+    if (typeof x === "string" && x.length > 0) names.push(x);
+  }
+  return names.length === 0 ? "" : " class=\"" + __htmlEscape(names.join(" ")) + "\"";
+}
+// A style attribute: a string as it is, or a record's entries as CSS declarations, a camelCase
+// name written as CSS writes it, as React writes them, and an empty value left out.
+function __htmlStyle(value: Ref<string | Record<string, string> | null>): string {
+  if (value === null) return "";
+  if (typeof value === "string") return " style=\"" + __htmlEscape(value) + "\"";
+  let parts: string[] = [];
+  for (const [name, v] of Object.entries(value)) {
+    if (v.length > 0) parts.push(__htmlCssName(name) + ":" + v);
+  }
+  return parts.length === 0 ? "" : " style=\"" + __htmlEscape(parts.join(";")) + "\"";
+}
+// backgroundColor as background-color and msTransform as -ms-transform; a custom property's
+// name, starting with '--', is kept as written.
+function __htmlCssName(name: string): string {
+  if (name.startsWith("--")) return name;
+  let out = "";
+  for (const ch of name) out = out + (ch >= "A" && ch <= "Z" ? "-" + ch.toLowerCase() : ch);
+  return out.startsWith("ms-") ? "-" + out : out;
 }
 `;
 
