@@ -2421,7 +2421,7 @@ export class Expressions<C extends Context> implements Union<C> {
       if (given === undefined || this.recOf(given)?.kind === "param") continue;
       const wanted = this.sqlValueType(shape.params[i]!.type, shape.params[i]!.nullable);
       const fits = this.ctx.tables().typing.fits(given!, wanted) || (shape.params[i]!.type === "real" && this.ctx.tables().typing.fits(given!, "i64"));
-      if (!fits) throw new CompileError("E1109", `this value is a '${this.ctx.typing().show(given!)}', and the query takes a '${this.ctx.typing().show(wanted)}' here, ${shape.params[i]!.why}`, v!.start, v!.end);
+      if (!fits) throw new CompileError("E1109", `this value is a '${this.ctx.typing().show(this.ctx.typing().widenLet(given!))}', and the query takes a '${this.ctx.typing().show(wanted)}' here, ${shape.params[i]!.why}`, v!.start, v!.end);
     }
     if (e.typeArgs.length === 0) return;
     const written = { start: e.typeArgs[0]!.start, end: e.typeArgs[0]!.end };
@@ -12441,17 +12441,14 @@ function callNode(e: Ref<Call>): Call {
 }
 
 function templateWith(e: Ref<Expr>, exprs: Expr[]): Expr {
-  let made = cloneExpr(e);
-  if (made.kind === "template") made.exprs = exprs;
+  if (e.kind !== "template") return cloneExpr(e);
+  const made: Extract<Expr, { kind: "template" }> = { ...e, exprs };
   return made;
 }
 
 function binaryWith(e: Ref<Expr>, left: Expr, right: Expr): Expr {
-  let made = cloneExpr(e);
-  if (made.kind === "binary") {
-    made.left = left;
-    made.right = right;
-  }
+  if (e.kind !== "binary") return cloneExpr(e);
+  const made: Extract<Expr, { kind: "binary" }> = { ...e, left, right };
   return made;
 }
 
