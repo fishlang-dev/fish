@@ -9203,6 +9203,11 @@ function __typedArgs<V>(usage: string, run: () => V throws ParseArgsError): V {
   while (true) {}
 }
 
+// Node's own pattern for CSI sequences, OSC ones ended by BEL, ESC \ or ST, and single-ESC ones.
+export function stripVTControlCharacters(str: string): string {
+  return str.replace(/[\u001B\u009B][[\]()#;?]*(?:(?:(?:(?:;[-a-zA-Z\d\/\#&.:=?%@~_]+)*|[a-zA-Z\d]+(?:;[-a-zA-Z\d\/\#&.:=?%@~_]*)*)?(?:\u0007|\u001B\\|\u009C))|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-ntqry=><~]))/g, "");
+}
+
 `,
   // A port of Node's path.posix for the functions Fish has.
   path: String.raw`
