@@ -13977,6 +13977,80 @@ class Arena<T> {
   }
 }
 `;
+const PATTERN = `
+// What 's matches T' and 'parsePattern<T>(s)' become calls of. Each alternative of T is its pieces in
+// quasis and its holes in holes, ended by an empty one; a hole is string, number, or an integer
+// type's least and greatest values.
+function __patternMatches(s: string, quasis: string[], holes: string[]): boolean {
+  let q: usize = 0;
+  let h: usize = 0;
+  while (h < holes.length) {
+    let kinds: string[] = [];
+    while (holes[h] !== "") {
+      kinds.push(holes[h]);
+      h++;
+    }
+    h++;
+    if (__patternFits(s, quasis, q, kinds)) return true;
+    q += kinds.length + 1;
+  }
+  return false;
+}
+
+function __patternParse(s: string, quasis: string[], holes: string[]): string | null {
+  return __patternMatches(s, quasis, holes) ? s : null;
+}
+
+// Whether s is one alternative's string, its pieces from quasis[q], matched as TypeScript does:
+// each hole but the last takes text up to the next piece's first occurrence (one character before
+// another hole), the last what is left before the final piece.
+function __patternFits(s: string, quasis: Ref<string[]>, q: usize, kinds: Ref<string[]>): boolean {
+  const last = kinds.length;
+  const head = quasis[q];
+  if (last === 0) return s === head;
+  const tail = quasis[q + last];
+  if (!s.startsWith(head) || !s.endsWith(tail) || s.length < head.length + tail.length) return false;
+  const end = (s.length - tail.length) as i64;
+  let pos = head.length as i64;
+  for (let i: usize = 0; i < last; i++) {
+    let at = end;
+    if (i + 1 < last) {
+      const next = quasis[q + i + 1];
+      at = next === "" ? (pos < end ? pos + 1 : -1) : s.indexOf(next, pos);
+      if (at < 0 || at + (next.length as i64) > end) return false;
+    }
+    if (!__patternHole(s.slice(pos, at), kinds[i])) return false;
+    if (i + 1 < last) pos = at + (quasis[q + i + 1].length as i64);
+  }
+  return true;
+}
+
+// Whether a hole takes text: any for a string, what JavaScript reads as a finite number for a
+// float, and for an integer what one in its range prints as, so '-0' and '01' aren't integers.
+function __patternHole(text: string, hole: string): boolean {
+  if (hole === "string") return true;
+  if (hole === "number") {
+    if (text.trim() === "") return false;
+    const num = Number(text);
+    return num !== null && num - num === 0;
+  }
+  if (!/^-?(0|[1-9][0-9]*)$/.test(text) || text === "-0") return false;
+  const space = hole.indexOf(" ");
+  return __patternAtMost(hole.slice(0, space), text) && __patternAtMost(text, hole.slice(space + 1));
+}
+
+// Whether the integer a is at most b, both written as an integer prints: with no leading zeros, a
+// longer one is further from zero, and one as long compares as its text does.
+function __patternAtMost(a: string, b: string): boolean {
+  const an = a.startsWith("-");
+  const bn = b.startsWith("-");
+  if (an !== bn) return an;
+  const x = an ? a.slice(1) : a;
+  const y = bn ? b.slice(1) : b;
+  if (x.length !== y.length) return an ? x.length > y.length : x.length < y.length;
+  return an ? x >= y : x <= y;
+}
+`;
 const SIMD = `
 // SIMD vectors' load and store, which the checker turns f32x4.load(a, i) and v.store(a, i)
 // into, so the array is borrowed as by any function. The rest are LLVM vector instructions.
@@ -14498,7 +14572,7 @@ async function __devHost(control: string): Promise<void> throws IoError {
 }
 `;
 
-export const STD_SOURCE = PRELUDE + HTTP + TRACE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + STDIN + TLS + STREAMS + ARENA + HTML + SIMD + CONCURRENT + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST;
+export const STD_SOURCE = PRELUDE + HTTP + TRACE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + STDIN + TLS + STREAMS + ARENA + HTML + PATTERN + SIMD + CONCURRENT + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -14522,7 +14596,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // The statements of each of std's sections, in the order STD_SOURCE joins them.
   let sections: Stmt[][] = [];
   let from: usize = 0;
-  for (const text of [PRELUDE, HTTP, TRACE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, STDIN, TLS, STREAMS, ARENA, HTML, SIMD, CONCURRENT, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST]) {
+  for (const text of [PRELUDE, HTTP, TRACE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, STDIN, TLS, STREAMS, ARENA, HTML, PATTERN, SIMD, CONCURRENT, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST]) {
     const start = from;
     from += text.length;
     sections.push(all.filter((s) => s.start >= start && s.start < from));
@@ -14550,6 +14624,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   let streaming = sections.shift()!;
   let arenas = sections.shift()!;
   let htmls = sections.shift()!;
+  let patterns = sections.shift()!;
   let simds = sections.shift()!;
   let concurrent = sections.shift()!;
   let supervising = sections.shift()!;
@@ -14625,6 +14700,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   if (uses(seen, arenas, ["Arena"])) chosen = chosen.concat(arenas);
   // Response.html takes an Html, so every program that serves HTTP has it.
   if (httpUsed || uses(seen, htmls, HTML_NAMES)) chosen = chosen.concat(htmls);
+  // The checker turns 's matches T' and 'parsePattern<T>(s)' into calls of these helpers.
+  if (seen.pattern || uses(seen, patterns, ["parsePattern"])) chosen = chosen.concat(patterns);
   // The checker turns SIMD vectors' constructors and methods into calls of these helpers.
   if (uses(seen, simds, [...SIMD_TYPES.keys(), ...SIMD_MASKS.keys()])) chosen = chosen.concat(simds);
   if (uses(seen, concurrent, ["ConcurrentMap"])) chosen = chosen.concat(concurrent);
@@ -14711,14 +14788,16 @@ function renamed(statements: Mut<Stmt[]>, renaming: Ref<Renaming>): void {
 // identifiers and type references write, whether it calls a byte encoder or decoder ('x.toBase64',
 // 'x.toHex', 'u8.fromBase64' or 'u8.fromHex') or names a typed array, its top-level names, and the
 // C functions it declares.
-type Seen = { names: Set<string>; encoder: boolean; typedArray: boolean; declared: Set<string>; foreign: Map<string, string> };
+type Seen = { names: Set<string>; encoder: boolean; pattern: boolean; typedArray: boolean; declared: Set<string>; foreign: Map<string, string> };
 
 function seenIn(written: Ref<Stmt[]>): Seen {
   let names = new Set<string>();
   let encoder = false;
+  let pattern = false;
   walk({ of: "stmts", node: written }, (n) => {
     const name = nameOf(n);
     if (name !== undefined) names.add(name);
+    if (n.of === "expr" && n.node.kind === "matches") pattern = true;
     if (n.of === "expr" && n.node.kind === "member") {
       const m = n.node;
       if (BYTE_METHODS.includes(m.name) || (BYTE_STATICS.includes(m.name) && m.object.kind === "ident" && m.object.name === "u8")) encoder = true;
@@ -14728,7 +14807,7 @@ function seenIn(written: Ref<Stmt[]>): Seen {
   for (const t of TYPED_ARRAY_NAMES) if (names.has(t)) typedArray = true;
   let declared = new Set<string>();
   for (const s of written) for (const n of declaredNames(s)) declared.add(n);
-  return { names, encoder, typedArray, declared, foreign: foreignShapes(written) };
+  return { names, encoder, pattern, typedArray, declared, foreign: foreignShapes(written) };
 }
 
 // The name an identifier or a type reference writes, a binding's included.

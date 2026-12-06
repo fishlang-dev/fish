@@ -391,6 +391,8 @@ export type Tables = {
   // The `instanceof Map`, `instanceof Set` and `instanceof Array` tests and the `Array.isArray`
   // calls, by the kind each tests a value for.
   kindTests: NodeMap<Expr, Kind>;
+  // Each `s matches T`, by the type T it narrows `s` to when true.
+  patternTests: NodeMap<Expr, Type>;
   // Each `"x" in v` test, with whether each member type `v` was seen holding has key `x`.
   keyTests: NodeMap<Expr, TypeMap<Type, Verdict>>;
 
@@ -554,6 +556,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     classScopes: new NodeMap<TypeParam, Map<string, Type>>(),
     expanding: new Set<string>(),
     kindTests: new NodeMap<Expr, Kind>(),
+    patternTests: new NodeMap<Expr, Type>(),
     keyTests: new NodeMap<Expr, TypeMap<Type, Verdict>>(),
     defaulted: new NodeMap<Param, { name: string; empty: boolean }>(),
     fallbacks: new NodeMap<Expr, TypeNode>(),

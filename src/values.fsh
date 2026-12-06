@@ -12,7 +12,7 @@ import type { AssignOp, BinaryOp, Expr, Func, Id, Interface, MatchArm, ObjectPro
 import { bindings, literalOf, made, missing, objectFields, uncovered, type PatternInfo, type PatternTest, type Shape } from "./match.fsh";
 import { channel, collection, fields, COUNTED_UNLOCKED, counted, interior, shareable, tagStrings } from "./resolve.fsh";
 import { infer, substituted } from "./generics.fsh";
-import { ASYNC_DISPOSE, DISPOSE, EMBEDDED, ITERATOR, LIVE, MAP_METHODS, SET_METHODS, TypeMap, tupleElements, type ParamRecord, type FunctionRecord, type FutureType, type ParamType, type InteriorRecord, TypeSet, SLEEP, YIELD_NOW, integerInfo, isFloat, isInteger, isNumeric, redundantBang, bare as bareOf, type Bang, range, type DynType, type HandleType, type BlockType, type SharedType, INTERIORS, type InteriorType, type InterfaceType, type Method, type Typing, TYPED_ARRAYS, isTypedName, typedSize, type TypedName } from "./typing.fsh";
+import { ASYNC_DISPOSE, DISPOSE, EMBEDDED, ITERATOR, LIVE, MAP_METHODS, SET_METHODS, TypeMap, tupleElements, type ParamRecord, type FunctionRecord, type FutureType, type ParamType, type InteriorRecord, TypeSet, SLEEP, YIELD_NOW, integerInfo, isFloat, isInteger, isNumeric, redundantBang, bare as bareOf, type Bang, range, type DynType, type HandleType, type BlockType, type SharedType, INTERIORS, type InteriorType, type InterfaceType, type Method, type Typing, TYPED_ARRAYS, isTypedName, typedSize, type TypedName, type Hole } from "./typing.fsh";
 import type { DynRecord, Access, ArrayType, FixedType, MapType, GeneratorType, LiteralType, PointerType, VariantType, Bound, Integer, Numeric, UnionType, ClassType, ClosureType, Field, FunctionType, ObjectType, RefType, RegexType, Type } from "./typing.fsh";
 import { reverseMapping, type EnumInfo, type EnumInstance } from "./enums.fsh";
 import { EXPRESSION_FORMS, IMPORT_META_MEMBERS, unsupported } from "./unsupported.fsh";
@@ -1829,6 +1829,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "FixedArray" && (this.ctx.lookup("FixedArray", undefined) === undefined) && !this.ctx.classes().has("FixedArray")) return this.filled(e, callee);
     const simdNamed = callee.kind === "ident" ? callee.name : callee.kind === "member" && callee.object.kind === "ident" ? callee.object.name : undefined;
     if (simdNamed !== undefined && (SIMD_TYPES.has(simdNamed) || SIMD_MASKS.has(simdNamed)) && (this.ctx.lookup(simdNamed, undefined) === undefined) && !this.ctx.classes().has(simdNamed) && !this.ctx.byName().has(simdNamed)) return this.simdStatic(e, callee, simdNamed);
+    if (callee.kind === "ident" && callee.name === "parsePattern" && (this.ctx.lookup("parsePattern", undefined) === undefined) && !this.ctx.byName().has("parsePattern")) return this.parsePattern(e);
     if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "Array" && (this.ctx.lookup("Array", undefined) === undefined) && !this.ctx.classes().has("Array")) return this.arrayStatic(e, callee);
     if (callee.kind === "member" && callee.object.kind === "ident") {
       const typed = typedNamed(callee.object.name);
@@ -3817,6 +3818,47 @@ export class Expressions<C extends Context> implements Union<C> {
       for (const p of e.props) out.push(p.kind === "property" ? cloneExpr(p.value) : undefined);
     }
     return out;
+  }
+
+  // `parsePattern<T>(s)`: `s` as a T when it is one of a template literal type's strings, and
+  // null when it isn't. A call of std's parser, whose `string | null` is held as a `T | null` is.
+  /** @throws {CompileError} */
+  private parsePattern(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    if (e.typeArgs.length !== 1 || e.args.length !== 1) throw new CompileError("E0504", "'parsePattern' takes the type to parse as and the string, as in 'parsePattern<`${number}px`>(s)'", e.start, e.end);
+    const wanted = this.ctx.resolveType(e.typeArgs[0]!);
+    const made = this.patternCall(e, e.args[0]!, e.typeArgs[0]!, wanted, "__patternParse");
+    if (made.kind === "call") this.callNamed(made);
+    return { type: this.ctx.tables().typing.unionType([wanted, "null"]), what: "'parsePattern'" };
+  }
+
+  // A call of std's `helper` with `subject` and the strings `wanted` takes, each alternative written
+  // as its pieces in `quasis` and its holes in `holes`, ended by an empty one. A hole is `string`,
+  // `number` for a float, or an integer type's least and greatest values.
+  /** @throws {CompileError} */
+  private patternCall(this: Mut<this>, e: Ref<Expr>, subject: Ref<Expr>, written: Ref<TypeNode>, wanted: Type, helper: string): Expr {
+    let alternatives: Type[] = [];
+    const r = this.ctx.typing().recOf(wanted);
+    if (r !== undefined && r.kind === "union") for (const m of r.members) alternatives.push(m);
+    else alternatives.push(wanted);
+    let quasis: string[] = [];
+    let holes: string[] = [];
+    for (const m of alternatives) {
+      const a = this.ctx.typing().recOf(m);
+      if (a !== undefined && a.kind === "literal" && typeof a.value === "string" && a.owner === undefined) quasis.push(a.value);
+      else if (a !== undefined && a.kind === "pattern") {
+        for (const q of a.quasis) quasis.push(q);
+        for (const h of a.holes) holes.push(holeText(h));
+      } else throw new CompileError("E0101", `'matches' and 'parsePattern' test a string against a template literal type like \`\${number}px\` or string literals, not '${this.ctx.typing().show(wanted)}'`, written.start, written.end);
+      holes.push("");
+    }
+    let tables = this.ctx.tables();
+    let quasiArray: Extract<Expr, { kind: "array" }> = { id: nextId(tables.ids), kind: "array", elements: [], start: written.start, end: written.end };
+    for (const q of quasis) quasiArray.elements.push({ id: nextId(tables.ids), kind: "string", value: q, start: written.start, end: written.end });
+    let holeArray: Extract<Expr, { kind: "array" }> = { id: nextId(tables.ids), kind: "array", elements: [], start: written.start, end: written.end };
+    for (const h of holes) holeArray.elements.push({ id: nextId(tables.ids), kind: "string", value: h, start: written.start, end: written.end });
+    const callee: Expr = { id: nextId(tables.ids), kind: "ident", name: helper, start: e.start, end: e.end };
+    const args: Expr[] = [cloneExpr(subject), quasiArray, holeArray];
+    return tables.rewrites.replace({ id: idOfExpr(e) }, { id: idOfExpr(e), kind: "call", callee, typeArgs: [], args, optional: false, start: e.start, end: e.end });
   }
 
   // A SIMD type's constructor, `f32x4(a, b, c, d)`, and its statics `splat(x)` and `load(a, i)`;
@@ -8752,6 +8794,14 @@ export class Expressions<C extends Context> implements Union<C> {
       }
       case "regex":
         return this.regexLiteral(e.pattern, e.flags, e);
+      // `s matches T` becomes a call of std's matcher, which a condition narrows `s` to T through.
+      case "matches": {
+        const wanted = this.ctx.resolveType(e.type);
+        const made = this.patternCall(e, e.expr, e.type, wanted, "__patternMatches");
+        this.ctx.tables().patternTests.setId(e.id, wanted);
+        this.value(made);
+        return "boolean";
+      }
       case "destructure":
         throw new CompileError("E0004", "a destructuring assignment can only be a statement of its own, as in '[a, b] = [b, a];', since its value can't be used here", e.start, e.end);
       case "null":
@@ -12260,6 +12310,17 @@ function infoOf(type: Type, test: PatternTest): PatternInfo {
       return { type, kind: "array", element: test.element, items: test.items };
   }
   return { type, kind: "any" };
+}
+
+// How std's matcher reads a template literal type's hole: any text, a float's or an integer's
+// within its type's range, written as its least and greatest values.
+function holeText(h: Hole): string {
+  if (h === "string") return "string";
+  if (isFloat(h)) return "number";
+  const { bits, signed } = integerInfo(h);
+  const least = signed ? -(1n << BigInt(bits - 1)) : 0n;
+  const greatest = signed ? (1n << BigInt(bits - 1)) - 1n : (1n << BigInt(bits)) - 1n;
+  return `${least} ${greatest}`;
 }
 
 // A copy of a call, for one made from it.
