@@ -7029,6 +7029,18 @@ class BodyChecker implements Context, GuardHost {
         this.thrownAt(cloneStmt(s), { start: s.start, end: s.end }, s.value);
         return undefined;
       case "try": {
+        // A destructured catch parameter is a variable named for its pattern, destructured at the
+        // top of the handler as a declaration of it is.
+        if (s.param !== undefined && (s.param.kind === "array" || s.param.kind === "object") && s.handler !== undefined) {
+          const held = patternText(s.param);
+          const at = { start: s.param.start, end: s.param.end };
+          const whole: Expr = { id: nextId(this.cx.tables.ids), kind: "ident", name: held, ...at };
+          const parts: Declarator = { id: nextId(this.cx.tables.ids), target: clonePattern(s.param), type: undefined, init: whole, ...at };
+          let handler: Stmt[] = [letOf(nextId(this.cx.tables.ids), "let", parts, at)];
+          for (const x of s.handler!) handler.push(cloneStmt(x));
+          const lowered = this.cx.tables.rewrites.replaceStmt(s, { ...s, param: { id: nextId(this.cx.tables.ids), kind: "ident", name: held, ...at }, handler });
+          return this.statement(lowered);
+        }
         // Without a catch, what the block raises goes on out, after the `finally`.
         if (s.handler === undefined) {
           this.state.finalizing++;
