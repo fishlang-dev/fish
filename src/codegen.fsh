@@ -11915,7 +11915,7 @@ class Codegen implements PrintHost, ComptimeHost {
       // The group a `taskGroup` call hands its closure.
       if (e.callee.kind === "ident" && e.callee.name === "task group") {
         const made = this.temp();
-        this.emit(`${made} = call ptr @fsh_rt_group_new()`);
+        this.emit(`${made} = call ptr @fsh_rt_group_new(i64 0)`);
         return made;
       }
       // `taskGroup(...)`: its closure's future moves into the group's, with the awaiter's handle

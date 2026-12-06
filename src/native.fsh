@@ -7936,7 +7936,8 @@ void fsh_rt_signal_abort(fsh_signal *s) {
 // through, and every task spawned into it: its count, its lock, how many of its tasks aren't
 // done, the task awaiting them, its signal, the first error a task threw, kept as the type the
 // await throws until the awaiter takes it, the first panic's reason, and whether the await is
-// over, after which dropping the awaiter's handle aborts nothing.
+// over, after which dropping the awaiter's handle aborts nothing. With a limit, at most max of
+// its tasks run at once: a spawn past it waits in queue, in order, counted live but not running.
 //
 // Lock order: a group's lock is the innermost there is. Nothing else is locked and nothing is
 // called while it is held: fsh_run gives its task's list's lock back before a task's end takes it, and
@@ -7944,12 +7945,16 @@ void fsh_rt_signal_abort(fsh_signal *s) {
 typedef struct fsh_group {
   int64_t count; pthread_mutex_t lock; int64_t live; fsh_task *waiter; fsh_signal *signal;
   int32_t errored, over; fsh_str *panic; void *error; int64_t error_size; fsh_drop_fn drop_error;
+  int64_t max, running, first, queued, room; fsh_task **queue;
 } fsh_group;
 
-// A new group with one count, its closure's.
-fsh_group *fsh_rt_group_new(void) {
+// A new group with one count, its closure's, running at most max tasks at once, or any number at 0.
+fsh_group *fsh_rt_group_new(int64_t max) {
   fsh_group *g = fsh_rt_alloc(sizeof(fsh_group));
   g->count = 1;
+  g->max = max;
+  g->running = g->first = g->queued = g->room = 0;
+  g->queue = NULL;
   pthread_mutex_init(&g->lock, NULL);
   g->live = 0;
   g->waiter = NULL;
@@ -7990,6 +7995,7 @@ void fsh_rt_group_release(fsh_group *g) {
   fsh_rt_str_release(g->panic);
   if (g->waiter) fsh_task_release(g->waiter);
   fsh_rt_signal_release(g->signal);
+  fsh_rt_free(g->queue);
   pthread_mutex_destroy(&g->lock);
   fsh_rt_free(g);
 }
@@ -8016,10 +8022,30 @@ void fsh_rt_group_spawn(fsh_group *g, fsh_poll_fn poll, fsh_drop_fn drop, fsh_dr
   __atomic_fetch_add(&g->count, 1, __ATOMIC_RELAXED);
   t->group = g;
   t->fail = fail;
+  int32_t start = 1;
   pthread_mutex_lock(&g->lock);
   g->live++;
+  if (g->max > 0 && g->running >= g->max) {
+    start = 0;
+    if (g->first + g->queued == g->room) {
+      if (g->first > 0) {
+        memmove(g->queue, g->queue + g->first, g->queued * sizeof(fsh_task *));
+        g->first = 0;
+      }
+      if (g->queued == g->room) {
+        g->room = g->room ? g->room * 2 : 8;
+        fsh_task **grown = fsh_rt_alloc(g->room * sizeof(fsh_task *));
+        if (g->queued) memcpy(grown, g->queue, g->queued * sizeof(fsh_task *));
+        fsh_rt_free(g->queue);
+        g->queue = grown;
+      }
+    }
+    g->queue[g->first + g->queued++] = t;
+  } else {
+    g->running++;
+  }
   pthread_mutex_unlock(&g->lock);
-  fsh_schedule(t);
+  if (start) fsh_schedule(t);
 }
 
 // A task of a group is done. The first to throw gives the group its error and the first to
@@ -8045,10 +8071,18 @@ static void fsh_group_done(fsh_group *g, fsh_task *t, int32_t result) {
     }
     fsh_rt_signal_abort(g->signal);
   }
+  fsh_task *next = NULL;
   pthread_mutex_lock(&g->lock);
+  if (g->queued > 0) {
+    next = g->queue[g->first++];
+    if (--g->queued == 0) g->first = 0;
+  } else {
+    g->running--;
+  }
   fsh_task *waiter = --g->live == 0 ? g->waiter : NULL;
   if (waiter) g->waiter = NULL;
   pthread_mutex_unlock(&g->lock);
+  if (next) fsh_schedule(next);
   fsh_wake_waiter(waiter);
 }
 
