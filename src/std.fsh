@@ -11943,7 +11943,12 @@ export async function extract(source: TarSource, dir: string, options: TarExtrac
   return written;
 }
 
-export type TarPackOptions = { cwd?: string; gzip?: boolean };
+// What pack reads paths relative to, whether the archive is gzipped, and filter, given each path
+// pack and packEntries would add, which adds only those it returns true for, and nothing under a
+// directory it returns false for.
+export type TarPackOptions = { cwd?: string; gzip?: boolean; filter?: (path: string) => boolean };
+// A file made in memory for packEntries, or a directory when its path ends in '/'.
+export type TarPackEntry = { path: string; data: u8[]; mode?: i64; mtime?: i64 };
 
 // A field of a header written as ASCII, cut to its length.
 function put(block: Mut<u8[]>, at: i64, length: i64, value: string) {
@@ -12055,12 +12060,19 @@ function walked(cwd: string, path: string, out: Mut<string[]>): void throws IoEr
 export async function* pack(paths: string[], options: TarPackOptions = {}): AsyncGenerator<u8[]> throws IoError | ZlibError {
   const cwd = options.cwd ?? ".";
   const gzip = options.gzip === true;
+  const filter = options.filter;
   // ponytail: zlib in std deflates whole buffers, so a gzipped archive is gathered first.
   let gathered: u8[] = [];
   for (const given of paths) {
     let found: string[] = [];
     walked(cwd, given, found);
+    let dropped: string[] = [];
     for (const path of found) {
+      if (dropped.some((d) => path.startsWith(d + "/"))) continue;
+      if (filter !== null && !filter(path)) {
+        dropped.push(path);
+        continue;
+      }
       const full = join(cwd, path);
       const st = lstatSync(full);
       const mtime = Math.floor(st.mtimeMs / 1000.0) as i64;
@@ -12070,10 +12082,8 @@ export async function* pack(paths: string[], options: TarPackOptions = {}): Asyn
         if (gzip) for (const b of out) gathered.push(b);
         else yield out;
       } else if (st.isFile()) {
-        let data = readFileSync(full);
-        let out = headerBlocks(path, 48, data.length as i64, mode, mtime, "");
-        for (const b of data) out.push(b);
-        for (let i = data.length as i64; i % 512 !== 0; i++) out.push(0);
+        const data = readFileSync(full);
+        const out = fileBlocks(path, data, mode, mtime);
         if (gzip) for (const b of out) gathered.push(b);
         else yield out;
       }
@@ -12087,6 +12097,39 @@ export async function* pack(paths: string[], options: TarPackOptions = {}): Asyn
   }
   for (const b of end) gathered.push(b);
   yield gzipSync(gathered);
+}
+
+// A file's header, its data and the zeros padding it to a block.
+function fileBlocks(path: string, data: Ref<u8[]>, mode: i64, mtime: i64): u8[] {
+  let out = headerBlocks(path, 48, data.length as i64, mode, mtime, "");
+  for (const b of data) out.push(b);
+  for (let i = data.length as i64; i % 512 !== 0; i++) out.push(0);
+  return out;
+}
+
+// An archive of entries made in memory, in their order, as its bytes: each a file, or a directory
+// when its path ends in '/', with mode 0o644 or 0o755 for a directory and time 0 unless given, so
+// the same entries make the same archive. cwd isn't read.
+export function packEntries(items: TarPackEntry[], options: TarPackOptions = {}): u8[] throws ZlibError {
+  const gzip = options.gzip === true;
+  const filter = options.filter;
+  let out: u8[] = [];
+  let dropped: string[] = [];
+  for (const e of items) {
+    const directory = e.path.endsWith("/");
+    if (dropped.some((d) => e.path.startsWith(d))) continue;
+    if (filter !== null && !filter(e.path)) {
+      if (directory) dropped.push(e.path);
+      continue;
+    }
+    const mode = (e.mode ?? (directory ? 0o755 : 0o644)) & 0o7777;
+    const mtime = e.mtime ?? 0;
+    const blocks = directory ? headerBlocks(e.path, 53, 0, mode, mtime, "") : fileBlocks(e.path, e.data, mode, mtime);
+    for (const b of blocks) out.push(b);
+  }
+  // Two zero blocks end an archive.
+  for (let i = 0; i < 1024; i++) out.push(0);
+  return gzip ? gzipSync(out) : out;
 }
 
 // The archive pack makes, written to file.

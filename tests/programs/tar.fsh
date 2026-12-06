@@ -798,3 +798,67 @@ async function main(): Promise<void> throws IoError | ZlibError | Error | TarErr
   console.log("directory:", d !== undefined ? String(d.length) : "missing");
   rmSync(dir, { recursive: true });
 }
+// case: tar_pack_filter_and_entries
+// expect: filtered: pkg/ | pkg/a.txt | pkg/sub/ | pkg/sub/b.txt
+// expect: entries: x/ directory 0 493 0 | x/a.txt file 2 493 1700000000 hi | x/c.txt file 3 420 0 bye
+// expect: system: x/|x/a.txt|x/c.txt
+// expect: gzip: x/ | x/a.txt | x/c.txt
+// expect: same bytes: true
+// pack's filter drops a file and a whole directory, and packEntries builds archives from entries
+// made in memory, filtered, plain and gzipped, that entries() and the system's tar read back.
+import { entries, list, pack, packEntries, TarError, type TarHeader } from "std:tar";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { ZlibError } from "node:zlib";
+import { join } from "node:path";
+
+function shown(headers: Ref<TarHeader[]>): string {
+  let parts: string[] = [];
+  for (const h of headers) parts.push(h.path);
+  parts.sort();
+  return parts.join(" | ");
+}
+
+function made(): { path: string; data: u8[]; mode?: i64; mtime?: i64 }[] {
+  const none: u8[] = [];
+  return [
+    { path: "x/", data: none.clone() },
+    { path: "x/a.txt", data: new TextEncoder().encode("hi"), mode: 0o755, mtime: 1700000000 },
+    { path: "x/b.md", data: new TextEncoder().encode("no") },
+    { path: "skip/", data: none.clone() },
+    { path: "skip/in.txt", data: new TextEncoder().encode("no") },
+    { path: "x/c.txt", data: new TextEncoder().encode("bye") },
+  ];
+}
+
+async function main(): Promise<void> throws IoError | ZlibError | Error | TarError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-tar-entries-"));
+  const src = join(dir, "src");
+  mkdirSync(join(src, "pkg", "sub"), { recursive: true });
+  mkdirSync(join(src, "pkg", "skip"), { recursive: true });
+  writeFileSync(join(src, "pkg", "a.txt"), "hello");
+  writeFileSync(join(src, "pkg", "notes.md"), "no");
+  writeFileSync(join(src, "pkg", "sub", "b.txt"), "bye");
+  writeFileSync(join(src, "pkg", "skip", "in.txt"), "no");
+  let packed: u8[] = [];
+  let chunks = pack(["pkg"], { cwd: src, filter: (path: string) => !path.endsWith(".md") && path !== "pkg/skip" });
+  for await (const chunk of chunks) for (const b of chunk) packed.push(b);
+  const filtered = await list(packed);
+  console.log("filtered:", shown(filtered));
+  const bytes = packEntries(made(), { filter: (path: string) => !path.endsWith(".md") && path !== "skip/" });
+  let parts: string[] = [];
+  let all = entries(bytes.clone());
+  for await (const e of all) parts.push(e.path + " " + e.type + " " + String(e.size) + " " + String(e.mode) + " " + String(e.mtime) + (e.type === "file" ? " " + new TextDecoder().decode(e.data) : ""));
+  console.log("entries:", parts.join(" | "));
+  writeFileSync(join(dir, "x.tar"), bytes.clone());
+  const t = spawnSync("tar", ["-tf", join(dir, "x.tar")]);
+  console.log("system:", new TextDecoder().decode(t.stdout).trim().split("\n").join("|"));
+  const gz = await list(packEntries(made(), { gzip: true, filter: (path: string) => !path.endsWith(".md") && !path.startsWith("skip") }));
+  console.log("gzip:", shown(gz));
+  const again = packEntries(made(), { filter: (path: string) => !path.endsWith(".md") && path !== "skip/" });
+  let same = again.length === bytes.length;
+  for (let i = 0; same && i < (bytes.length as i64); i++) same = again[i as usize]! === bytes[i as usize]!;
+  console.log("same bytes:", same);
+  rmSync(dir, { recursive: true });
+}
