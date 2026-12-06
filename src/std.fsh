@@ -11,6 +11,10 @@ import { SIMD_MASKS, SIMD_TYPES, TYPED_ARRAY_NAMES } from "./typing.fsh";
 
 const PRELUDE = `
 type TemplateStringsArray = string[];
+// The checker writes a Cell's 'cell.update(f)' as 'cell.set(__cellUpdate(cell.get(), f))'.
+function __cellUpdate<T>(value: T, update: (value: T) => T): T {
+  return update(value);
+}
 function* __arrayEntries<T>(xs: Ref<T[]>): Generator<[i64, T]> {
   let i = 0;
   for (const x of xs) {
@@ -7048,6 +7052,39 @@ export class Dirent {
   isSymbolicLink(): boolean { return this.kind === 3; }
 }
 
+// A directory's entries, and with recursive those of every directory below it, breadth first as
+// Node walks them, never into a link to a directory. Each entry's parentPath is the directory it
+// was read from.
+@blocking
+function direntsIn(path: string, recursive: boolean): Dirent[] throws IoError {
+  let entries: Dirent[] = [];
+  let dirs: string[] = [path];
+  let next: usize = 0;
+  while (next < dirs.length) {
+    const dir = dirs[next]!.clone();
+    next++;
+    for (const name of dirRead(dir)) {
+      // An entry removed since the directory was read has no kind, as one of an unknown type has none.
+      let kind: i64 = 0;
+      try {
+        kind = pathStat(dir + "/" + name, false)[3];
+      } catch {}
+      if (recursive && kind === 2) dirs.push(dir + "/" + name);
+      entries.push(new Dirent(name, dir, kind));
+    }
+  }
+  return entries;
+}
+
+// A directory's names, and with recursive the paths below it relative to it, as Node gives them.
+@blocking
+function namesIn(path: string, recursive: boolean): string[] throws IoError {
+  if (!recursive) return dirRead(path);
+  let names: string[] = [];
+  for (const e of direntsIn(path, true)) names.push(e.parentPath === path ? e.name : e.parentPath.slice((path.length as i64) + 1) + "/" + e.name);
+  return names;
+}
+
 declare function fsh_rt_errno_words(number: i64, code: MutPtr<u8>, codeSize: i64, text: MutPtr<u8>, textSize: i64): void;
 declare function fsh_rt_fd_flags(flags: Ptr<u8>): i64;
 declare function fsh_rt_fd_open(path: Ptr<u8>, flags: i64, mode: i64): i64;
@@ -8651,6 +8688,9 @@ declare function fsh_rt_os_tmpdir(): Ptr<u8>;
 declare function fsh_rt_os_homedir(): Ptr<u8>;
 declare function fsh_rt_os_platform(): Ptr<u8>;
 declare function fsh_rt_os_parallelism(): i64;
+declare function fsh_rt_errno_name(index: i64): Ptr<u8>;
+declare function fsh_rt_errno_number(index: i64): i64;
+declare function getloadavg(loadavg: MutPtr<f64>, count: i32): i32;
 
 export function hostname(): string {
   return unsafe { fromCString(fsh_rt_os_hostname()) };
@@ -8660,12 +8700,14 @@ export function tmpdir(): string {
   return unsafe { fromCString(fsh_rt_os_tmpdir()) };
 }
 
-// os.constants, of which Fish has signals: each signal's number by name, as this platform numbers
-// them.
+// os.constants, of which Fish has signals and errno: each signal's and error's number by name, as
+// this platform numbers them.
 class OsConstants {
   signals: Record<string, i64>;
-  constructor(signals: Record<string, i64>) {
+  errno: Record<string, i64>;
+  constructor(signals: Record<string, i64>, errno: Record<string, i64>) {
     this.signals = signals;
+    this.errno = errno;
   }
 }
 
@@ -8675,7 +8717,11 @@ function osConstants(): OsConstants {
     const name = unsafe { fsh_rt_signal_name(n).isNull() ? "" : fromCString(fsh_rt_signal_name(n)) };
     if (name !== "") signals[name] = n;
   }
-  return new OsConstants(signals);
+  let errno: Record<string, i64> = {};
+  for (let i: i64 = 0; unsafe { !fsh_rt_errno_name(i).isNull() }; i++) {
+    errno[unsafe { fromCString(fsh_rt_errno_name(i)) }] = unsafe { fsh_rt_errno_number(i) };
+  }
+  return new OsConstants(signals, errno);
 }
 
 export { osConstants as constants };
@@ -8690,6 +8736,20 @@ export function platform(): string {
 
 export function availableParallelism(): i64 {
   return unsafe { fsh_rt_os_parallelism() };
+}
+
+export const devNull = "/dev/null";
+
+// Every target Fish builds for is little-endian.
+export function endianness(): "BE" | "LE" {
+  return "LE";
+}
+
+// The 1, 5 and 15 minute load averages, all 0 where the system gives none.
+export function loadavg(): f64[] {
+  let out: f64[] = [0, 0, 0];
+  if (unsafe { getloadavg(mutPtrOf(out[0]), 3) } < 0) return [0, 0, 0];
+  return out;
 }
 `,
   // Web Crypto's random functions, and Node's randomBytes, from the OS's secure random source. A
@@ -9644,6 +9704,18 @@ export async function writeFile(path: string, data: string | u8[]): Promise<void
   await fileWrite(path, bytes);
 }
 
+// A call naming withFileTypes: true, as readdir(path, { withFileTypes: true }), is linked to
+// readdirEntries, which gives Dirents.
+export async function readdir(path: string, options: { withFileTypes?: boolean; recursive?: boolean } = {}): Promise<string[]> throws IoError {
+  const recursive = options.recursive ?? false;
+  return await spawnBlocking(() => namesIn(path, recursive));
+}
+
+export async function readdirEntries(path: string, options: { withFileTypes?: boolean; recursive?: boolean } = {}): Promise<Dirent[]> throws IoError {
+  const recursive = options.recursive ?? false;
+  return await spawnBlocking(() => direntsIn(path, recursive));
+}
+
 ${FILES.replaceAll("export ", "")}
 declare function fsh_rt_fd_hold(fd: i64): __FileDescriptor;
 declare function fsh_rt_fd_of(held: Ref<__FileDescriptor>): i64;
@@ -10062,22 +10134,13 @@ export function lstatSync(path: string, options?: { throwIfNoEntry?: boolean }):
 }
 
 export function readdirSync(path: string): string[] throws IoError;
-export function readdirSync(path: string, options: { withFileTypes?: false }): string[] throws IoError;
-export function readdirSync(path: string, options: { withFileTypes: true }): Dirent[] throws IoError;
+export function readdirSync(path: string, options: { withFileTypes?: false; recursive?: boolean }): string[] throws IoError;
+export function readdirSync(path: string, options: { withFileTypes: true; recursive?: boolean }): Dirent[] throws IoError;
 @blocking
-export function readdirSync(path: string, options?: { withFileTypes?: boolean }): string[] | Dirent[] throws IoError {
-  const names = dirRead(path);
-  if (!(options?.withFileTypes ?? false)) return names;
-  let entries: Dirent[] = [];
-  for (const name of names) {
-    // An entry removed since the directory was read has no kind, as one of an unknown type has none.
-    let kind: i64 = 0;
-    try {
-      kind = pathStat(path + "/" + name, false)[3];
-    } catch {}
-    entries.push(new Dirent(name, path, kind));
-  }
-  return entries;
+export function readdirSync(path: string, options?: { withFileTypes?: boolean; recursive?: boolean }): string[] | Dirent[] throws IoError {
+  const recursive = options?.recursive ?? false;
+  if (options?.withFileTypes ?? false) return direntsIn(path, recursive);
+  return namesIn(path, recursive);
 }
 
 @blocking
@@ -15557,7 +15620,7 @@ function renameOf(renaming: Ref<Renaming>, kind: string, name: string): string |
   if (renaming.kind === "json") return (kind === "ref" || kind === "typeAlias") && name === "JsonValue" ? JSON_VALUE_NAME : undefined;
   if (renaming.kind === "own") return (kind === "class" || kind === "ident" || kind === "ref") && renaming.names.has(name) ? `std ${name}` : undefined;
   const helper = kind === "function" || kind === "ident" || kind === "typeAlias" || kind === "ref" || kind === "field" || kind === "method" || kind === "member";
-  if (!helper || !/^__(array|iter|promise|timer|timeout|router|url|date|number)/.test(name)) return undefined;
+  if (!helper || !/^__(array|iter|promise|timer|timeout|router|url|date|number|cell)/.test(name)) return undefined;
   let out = "";
   for (const c of name.slice(2)) out += c >= "A" && c <= "Z" ? ` ${c.toLowerCase()}` : c;
   return out;

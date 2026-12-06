@@ -5023,6 +5023,15 @@ class Codegen implements PrintHost, ComptimeHost {
   // A Cell's method: a plain load or store where it lives, which only one thread can reach.
   cellCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: InteriorType, at: string): string | undefined {
     const ty = this.llvm(this.tables.typing.rec(t).of);
+    // Both are read before either is written, so a Cell swapped with itself keeps its value.
+    if (callee.name === "swap") {
+      const [other, mine, theirs] = [this.value(e.args[0]!), this.temp(), this.temp()];
+      this.emit(`${mine} = load ${ty}, ptr ${at}`);
+      this.emit(`${theirs} = load ${ty}, ptr ${other}`);
+      this.emit(`store ${ty} ${theirs}, ptr ${at}`);
+      this.emit(`store ${ty} ${mine}, ptr ${other}`);
+      return undefined;
+    }
     // The argument runs first: it may use the same Cell.
     const given = callee.name === "get" ? undefined : this.owned(e.args[0]!);
     const old = this.temp();

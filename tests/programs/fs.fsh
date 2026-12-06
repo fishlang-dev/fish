@@ -22,10 +22,10 @@ async function main(): Promise<void> {
   }
 }
 // case: fs_unknown_member
-// error: 'std:fs/promises' has no export named 'readdir'
+// error: 'std:fs/promises' has no export named 'opendir'
 import * as fs from "node:fs/promises";
 async function main(): Promise<void> {
-  fs.readdir(".");
+  fs.opendir(".");
 }
 // case: fs_encoding_shadowed
 // expect: x:utf8
@@ -104,6 +104,43 @@ function main(): void throws IoError {
   names.sort();
   console.log(names.join(","), readdirSync(dir, { withFileTypes: false }).length);
   rmSync(dir, { recursive: true });
+}
+// case: fs_readdir_recursive
+// expect: a,a/b,a/b/c.txt,a/x.txt,link,top.txt
+// expect: a/b/c.txt true
+// expect: link false true
+// expect: 6 a,a/b,a/b/c.txt,a/x.txt,link,top.txt
+// expect: 6 true
+// A recursive read gives paths relative to the directory, and walks into no link to a directory.
+import { mkdtempSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import * as fsp from "node:fs/promises";
+import { readdir } from "node:fs/promises";
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync("/tmp/fish-readdir-");
+  mkdirSync(dir + "/a/b", { recursive: true });
+  writeFileSync(dir + "/a/b/c.txt", "c");
+  writeFileSync(dir + "/a/x.txt", "x");
+  writeFileSync(dir + "/top.txt", "t");
+  symlinkSync("a", dir + "/link");
+  let names = readdirSync(dir, { recursive: true });
+  names.sort();
+  console.log(names.join(","));
+  const entries = readdirSync(dir, { withFileTypes: true, recursive: true });
+  for (const e of entries) if (e.name === "c.txt") console.log(e.parentPath.slice((dir.length as i64) + 1) + "/" + e.name, e.isFile());
+  for (const e of entries) if (e.name === "link") console.log(e.name, e.isDirectory(), e.isSymbolicLink());
+  let viaPromise = await readdir(dir, { recursive: true });
+  viaPromise.sort();
+  console.log(viaPromise.length, viaPromise.join(","));
+  const typed = await fsp.readdir(dir, { withFileTypes: true, recursive: true });
+  console.log(typed.length, typed.some((e) => e.name === "b" && e.isDirectory()));
+  rmSync(dir, { recursive: true });
+}
+// case: fs_readdir_file_types_not_literal
+// error: 'readdir' takes withFileTypes as a literal, true or false
+import { readdir } from "node:fs/promises";
+async function main(): Promise<void> throws IoError {
+  const typed = process.argv.length > 5;
+  const _names = await readdir(".", { withFileTypes: typed });
 }
 // case: fs_readdir_file_types_missing
 // expect: ENOENT

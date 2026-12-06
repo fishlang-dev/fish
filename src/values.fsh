@@ -5405,19 +5405,43 @@ export class Expressions<C extends Context> implements Union<C> {
   // the old one, and `replace` puts one in and gives the old one back.
   /** @throws {CompileError} */
   private cellCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: InteriorType): { type: Type; what: string } {
-    const takes: usize | undefined = callee.name === "get" ? 0 : callee.name === "set" || callee.name === "replace" ? 1 : undefined;
-    if (takes === undefined) throw new CompileError("E0502", `'Cell' has no method '${callee.name}'; it has 'get', 'set' and 'replace'`, callee.start, callee.end);
+    const takes: usize | undefined = callee.name === "get" ? 0 : callee.name === "set" || callee.name === "replace" || callee.name === "update" || callee.name === "swap" ? 1 : undefined;
+    if (takes === undefined) throw new CompileError("E0502", `'Cell' has no method '${callee.name}'; it has 'get', 'set', 'replace', 'update' and 'swap'`, callee.start, callee.end);
     if (this.linked(callee)) throw unsupported("optional chains calling 'Cell' methods", callee);
     if (e.args.length !== takes) throw new CompileError("E0504", `'${callee.name}' takes ${takes === 1 ? "1 argument" : "no arguments"}`, e.start, e.end);
     const arg4652_1 = this.ctx.typing().rec(t).of;
     const of = this.ctx.tables().typing.lowerKeepingBrands(arg4652_1);
     if (callee.name === "get" && !this.ctx.typing().isCopy(of)) throw new CompileError("E0504", `'get' copies what a Cell holds, which a '${this.ctx.typing().show(of)}' can't be; use 'replace' to take it out and put another in`, callee.start, callee.end);
+    if (callee.name === "update") return this.cellUpdate(e, callee, of);
+    // `swap(other)` exchanges what two Cells of one type hold, both only lent, so a Cell swapped
+    // with itself is left as it was.
+    if (callee.name === "swap") {
+      const lent = this.ctx.tables().typing.refType(t, false);
+      const given = this.value(e.args[0]!);
+      const message = `'swap' takes another '${this.ctx.typing().show(t)}' to exchange values with, not '${this.ctx.typing().show(given)}'`;
+      this.coerce(e.args[0]!, given, lent, message);
+      return { type: "void", what: "'swap'" };
+    }
     for (const a of e.args) {
       this.expect(a, of);
       const given = this.value(a);
       this.coerceAs(a, given, of, "argument of type ", " is not assignable to parameter of type ", "");
     }
     return { type: callee.name === "set" ? "void" : of, what: `'${callee.name}'` };
+  }
+
+  // `cell.update(f)`, for a Cell of a Copy type: written as `cell.set(__cellUpdate(cell.get(), f))`,
+  // so f is checked as a callback taking and giving what the Cell holds. The receiver is read
+  // twice, as a place.
+  /** @throws {CompileError} */
+  private cellUpdate(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, of: Type): { type: Type; what: string } {
+    if (!this.ctx.typing().isCopy(of)) throw new CompileError("E0504", `'update' passes its callback a copy of what the Cell holds, which a '${this.ctx.typing().show(of)}' can't be; use 'replace' to take it out and put another in`, callee.start, callee.end);
+    const at = { start: e.start, end: e.end };
+    const read: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee: { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(callee.object), name: "get", optional: false, ...at }, args: [], typeArgs: [], optional: false, ...at };
+    const updated = this.typedCall("cell update", [read, cloneExpr(e.args[0]!)], at);
+    const set: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee: { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(callee.object), name: "set", optional: false, ...at }, args: [updated], typeArgs: [], optional: false, ...at };
+    const made = this.become(e, set);
+    return this.callMade(made);
   }
 
   // `new Semaphore(n)` with n slots, and `new Channel<T>(capacity)`, of its type argument or the
