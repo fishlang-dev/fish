@@ -25,7 +25,7 @@ import { mobileOf, typeName, type Mobile } from "./mobile.fsh";
 import { bareMetalRefusal, boardSource, linkerScript } from "./mcu.fsh";
 import { bundle } from "./bundle.fsh";
 import { JS_NATIVE } from "./js_native.fsh";
-import { BROTLI_NATIVE, NATIVE, SQLITE_NATIVE, TLS_NATIVE, tlsStub, ZLIB_NATIVE } from "./native.fsh";
+import { BROTLI_NATIVE, brotliStub, NATIVE, SQLITE_NATIVE, TLS_NATIVE, tlsStub, ZLIB_NATIVE } from "./native.fsh";
 import { objectOf } from "./macho.fsh";
 import { cachedObjects, files, MATH_RUNTIME, NATIVE_UNIT, mathObjects, mathObjectsAsync, mathUnits, objectAsync, objectPath, sourceRoot, type BuildSession, type Unit } from "./mathlib.fsh";
 import { RUNTIME } from "./runtime.fsh";
@@ -2028,7 +2028,7 @@ export const callsSqlite = (ir: Ref<string[]>) => linesWith(ir, "fsh_rt_sqlite_"
 export function runtimeLinks(ir: Ref<string[]>, target: Ref<Target>): string[] {
   let libraries: string[] = [];
   if (callsZlib(ir) && !isWasm(target.triple)) libraries.push("-lz");
-  // runtimeUnits has already refused a build when brotli is missing.
+  // Where brotli is missing, runtimeUnits gives stubs that say so when called.
   const brotli = callsBrotli(ir) ? findBrotli(target) : undefined;
   if (brotli !== undefined && "link" in brotli) for (const flag of brotli.link) libraries.push(flag);
   if (callsSqlite(ir)) libraries.push("-lsqlite3");
@@ -2062,8 +2062,7 @@ export function runtimeUnits(ir: Ref<string[]>, release: boolean, pic = false, t
   let zlib: Unit[] = callsZlib(ir) ? [{ name: "zlib", args: ["-x", "c", "-", ...flags, ...zlibFlags], stdin: ZLIB_NATIVE, inputs: zlibInputs }] : [];
   if (vendoredZlib) addZlibUnits(zlib, flags);
   const brotlienc = callsBrotli(ir) ? findBrotli(target) : undefined;
-  if (brotlienc !== undefined && "missing" in brotlienc) throw new IoError(brotlienc.missing);
-  const brotli: Unit[] = brotlienc !== undefined && "compile" in brotlienc ? [{ name: "brotli", args: ["-x", "c", "-", ...flags, ...brotlienc.compile], stdin: BROTLI_NATIVE, inputs: [] }] : [];
+  const brotli: Unit[] = brotlienc === undefined ? [] : "compile" in brotlienc ? [{ name: "brotli", args: ["-x", "c", "-", ...flags, ...brotlienc.compile], stdin: BROTLI_NATIVE, inputs: [] }] : [{ name: "brotli-missing", args: ["-x", "c", "-", ...flags], stdin: brotliStub(brotlienc.missing), inputs: [] }];
   const sqlite: Unit[] = callsSqlite(ir) ? [{ name: "sqlite", args: ["-x", "c", "-", ...flags], stdin: SQLITE_NATIVE, inputs: [] }] : [];
   const shim = cShimLines(ir);
   const c: Unit[] = shim.length > 0 ? [{ name: "cshim", args: ["-x", "c", "-", ...flags, "-w", "-fno-builtin"], stdin: ["#include <stddef.h>", "#include <stdint.h>", ...shim, ""].join("\n"), inputs: [] }] : [];

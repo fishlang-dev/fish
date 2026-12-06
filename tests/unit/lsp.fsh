@@ -1055,7 +1055,7 @@ facts.set("exit", code);`);
 test("fishc lsp --log refuses a log it can't open", () => {
   const dir = scratch("fishc-lsp-");
   const ran = spawnSync(fishcPath(), ["lsp", "--log", join(dir, "missing", "lsp.log")]);
-  same(ran.status ?? -1, 2, "the exit code");
+  same(String(ran.status ?? -1), "2", "the exit code");
   assert(text(ran.stderr).includes("fishc can't write the log"), text(ran.stderr));
   removed(dir);
 });
