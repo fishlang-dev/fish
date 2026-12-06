@@ -8628,19 +8628,17 @@ function encoded(digest: Ref<u8[]>, encoding: "hex" | "base64" | "base64url"): s
 }
 
 // Node's createHash and createHmac: input taken in pieces, as update(a).update(b), each hashed as
-// it comes, then digest gives text in one of hash's encodings.
+// it comes, then digest gives the raw bytes, or text in one of hash's encodings.
 export class Hash {
   #which: i64;
   // The padded key of an HMAC.
   #key: u8[] | null;
   #state: u8[];
 
-  constructor(algorithm: "sha1" | "sha256", key: u8[] | null) {
-    const which: i64 = algorithm === "sha1" ? 1 : 256;
+  constructor(which: i64, key: u8[] | null, state: u8[]) {
     this.#which = which;
-    const padded = key === null ? null : hmacKey(which, key);
-    this.#state = padded === null ? shaStart(which) : hmacStart(which, padded);
-    this.#key = padded;
+    this.#key = key;
+    this.#state = state;
   }
 
   update(this: Mut<this>, data: string | u8[]): Mut<this> {
@@ -8648,19 +8646,33 @@ export class Hash {
     return this;
   }
 
-  digest(encoding: "hex" | "base64" | "base64url"): string {
+  digest(): Buffer;
+  digest(encoding: "hex" | "base64" | "base64url"): string;
+  digest(encoding?: "hex" | "base64" | "base64url"): Buffer | string {
     const key: Ref<u8[] | null> = this.#key;
-    if (key !== null) return encoded(hmacEnd(this.#which, key, this.#state), encoding);
-    return encoded(shaEnd(this.#which, this.#state), encoding);
+    const bytes = key !== null ? hmacEnd(this.#which, key, this.#state) : shaEnd(this.#which, this.#state);
+    const e = encoding;
+    if (e === null) return bytes;
+    return encoded(bytes, e);
+  }
+
+  // A hash fed what this one has been, going on apart from it, as Node's hash.copy() does. An
+  // HMAC's copy keeps its key.
+  copy(): Hash {
+    return new Hash(this.#which, this.#key.clone(), this.#state.clone());
   }
 }
 
 export function createHash(algorithm: "sha1" | "sha256"): Hash {
-  return new Hash(algorithm, null);
+  const which: i64 = algorithm === "sha1" ? 1 : 256;
+  return new Hash(which, null, shaStart(which));
 }
 
 export function createHmac(algorithm: "sha1" | "sha256", key: string | u8[]): Hash {
-  return new Hash(algorithm, bytesOf(key));
+  const which: i64 = algorithm === "sha1" ? 1 : 256;
+  const padded = hmacKey(which, bytesOf(key));
+  const state = hmacStart(which, padded);
+  return new Hash(which, padded, state);
 }
 `,
   // The checker gives these their meaning, as each takes values of any type; a rest parameter
