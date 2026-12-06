@@ -235,6 +235,49 @@ async function main(): Promise<void> throws IoError {
   await fh.close();
   rmSync(dir, { recursive: true });
 }
+// case: fs_handle_whole_file_methods
+// expect: 11 hello world
+// expect: rest: world
+// expect: lines: one|two||three
+// expect: stream: 15 0
+// A handle's whole-file reads start at its own position, and a line keeps no "\r\n".
+import { open } from "node:fs/promises";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-handle-"));
+  const file = join(dir, "data.txt");
+  const w = await open(file, "w");
+  await w.writeFile("hello world");
+  await w.datasync();
+  await w.close();
+  const r = await open(file);
+  const all = await r.readFile();
+  console.log(all.length, new TextDecoder().decode(all));
+  await r.close();
+  const p = await open(file);
+  let head: u8[] = new Array(6).fill(0 as u8);
+  const _got = await p.read(head, 0, 6, null);
+  const rest = await p.readFile();
+  console.log("rest:", new TextDecoder().decode(rest));
+  await p.close();
+  writeFileSync(file, "one\r\ntwo\n\nthree");
+  const l = await open(file);
+  let lines: string[] = [];
+  for await (const line of l.readLines()) lines.push(line);
+  console.log("lines:", lines.join("|"));
+  await l.close();
+  const s = await open(file);
+  let size = 0;
+  let empty = 0;
+  for await (const chunk of s.readableWebStream()) size += chunk.length as i64;
+  for await (const chunk of s.readableWebStream()) empty += chunk.length as i64;
+  console.log("stream:", size, empty);
+  await s.close();
+  rmSync(dir, { recursive: true });
+}
 // case: fs_detached_pool_job_at_shutdown
 // expect: exiting
 // Detached async file pool jobs in flight at shutdown must not UAF fsh_injected.ring (F-2493).
