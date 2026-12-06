@@ -845,12 +845,12 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
   same(features(second), '[["Terminal detection and styled text"],["Jest-style test API","The rest of console","node:http server shim"],[]]', "re-exports and other built-ins");
   assert(scanFiles(second)[2]!.findings.length === 0, "c.ts has findings");
   done(second);
-  // zlib's whole-buffer calls are std's; brotli's aren't yet.
+  // zlib's whole-buffer calls are std's, brotli's included.
   const zlib = project([
     ["a.ts", 'import { gzipSync, gunzipSync, deflateSync, inflateSync, deflateRawSync, inflateRawSync, unzipSync, gzip, unzip } from "node:zlib";\n'],
     ["b.ts", 'import { gzipSync, brotliCompressSync } from "zlib";\n'],
   ]);
-  same(features(zlib), '[[],["Node built-ins"]]', "zlib");
+  same(features(zlib), "[[],[]]", "zlib");
   done(zlib);
   // The global URL and URLSearchParams are std's, but Fish's url module has only the file URL
   // functions, so importing URL from it is refused, and querystring has no std module.
