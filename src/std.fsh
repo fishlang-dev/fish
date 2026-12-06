@@ -7052,6 +7052,39 @@ export class Dirent {
   isSymbolicLink(): boolean { return this.kind === 3; }
 }
 
+// A directory's entries, and with recursive those of every directory below it, breadth first as
+// Node walks them, never into a link to a directory. Each entry's parentPath is the directory it
+// was read from.
+@blocking
+function direntsIn(path: string, recursive: boolean): Dirent[] throws IoError {
+  let entries: Dirent[] = [];
+  let dirs: string[] = [path];
+  let next: usize = 0;
+  while (next < dirs.length) {
+    const dir = dirs[next]!.clone();
+    next++;
+    for (const name of dirRead(dir)) {
+      // An entry removed since the directory was read has no kind, as one of an unknown type has none.
+      let kind: i64 = 0;
+      try {
+        kind = pathStat(dir + "/" + name, false)[3];
+      } catch {}
+      if (recursive && kind === 2) dirs.push(dir + "/" + name);
+      entries.push(new Dirent(name, dir, kind));
+    }
+  }
+  return entries;
+}
+
+// A directory's names, and with recursive the paths below it relative to it, as Node gives them.
+@blocking
+function namesIn(path: string, recursive: boolean): string[] throws IoError {
+  if (!recursive) return dirRead(path);
+  let names: string[] = [];
+  for (const e of direntsIn(path, true)) names.push(e.parentPath === path ? e.name : e.parentPath.slice((path.length as i64) + 1) + "/" + e.name);
+  return names;
+}
+
 declare function fsh_rt_errno_words(number: i64, code: MutPtr<u8>, codeSize: i64, text: MutPtr<u8>, textSize: i64): void;
 declare function fsh_rt_fd_flags(flags: Ptr<u8>): i64;
 declare function fsh_rt_fd_open(path: Ptr<u8>, flags: i64, mode: i64): i64;
@@ -9676,6 +9709,18 @@ export async function writeFile(path: string, data: string | u8[]): Promise<void
   await fileWrite(path, bytes);
 }
 
+// A call naming withFileTypes: true, as readdir(path, { withFileTypes: true }), is linked to
+// readdirEntries, which gives Dirents.
+export async function readdir(path: string, options: { withFileTypes?: boolean; recursive?: boolean } = {}): Promise<string[]> throws IoError {
+  const recursive = options.recursive ?? false;
+  return await spawnBlocking(() => namesIn(path, recursive));
+}
+
+export async function readdirEntries(path: string, options: { withFileTypes?: boolean; recursive?: boolean } = {}): Promise<Dirent[]> throws IoError {
+  const recursive = options.recursive ?? false;
+  return await spawnBlocking(() => direntsIn(path, recursive));
+}
+
 ${FILES.replaceAll("export ", "")}
 declare function fsh_rt_fd_hold(fd: i64): __FileDescriptor;
 declare function fsh_rt_fd_of(held: Ref<__FileDescriptor>): i64;
@@ -10094,22 +10139,13 @@ export function lstatSync(path: string, options?: { throwIfNoEntry?: boolean }):
 }
 
 export function readdirSync(path: string): string[] throws IoError;
-export function readdirSync(path: string, options: { withFileTypes?: false }): string[] throws IoError;
-export function readdirSync(path: string, options: { withFileTypes: true }): Dirent[] throws IoError;
+export function readdirSync(path: string, options: { withFileTypes?: false; recursive?: boolean }): string[] throws IoError;
+export function readdirSync(path: string, options: { withFileTypes: true; recursive?: boolean }): Dirent[] throws IoError;
 @blocking
-export function readdirSync(path: string, options?: { withFileTypes?: boolean }): string[] | Dirent[] throws IoError {
-  const names = dirRead(path);
-  if (!(options?.withFileTypes ?? false)) return names;
-  let entries: Dirent[] = [];
-  for (const name of names) {
-    // An entry removed since the directory was read has no kind, as one of an unknown type has none.
-    let kind: i64 = 0;
-    try {
-      kind = pathStat(path + "/" + name, false)[3];
-    } catch {}
-    entries.push(new Dirent(name, path, kind));
-  }
-  return entries;
+export function readdirSync(path: string, options?: { withFileTypes?: boolean; recursive?: boolean }): string[] | Dirent[] throws IoError {
+  const recursive = options?.recursive ?? false;
+  if (options?.withFileTypes ?? false) return direntsIn(path, recursive);
+  return namesIn(path, recursive);
 }
 
 @blocking
@@ -10248,7 +10284,7 @@ export function readlinkSync(path: string): string throws IoError {
   // Whole-buffer compression and decompression over the system zlib, which links into a program
   // only when it calls these. The async forms run the sync ones on the blocking pool.
   zlib: String.raw`
-declare function fsh_rt_zlib_run(inflating: i64, bits: i64, level: i64, data: Ptr<u8>, length: i64, limit: i64, result: MutPtr<i64>): Ptr<u8>;
+declare function fsh_rt_zlib_run(inflating: i64, bits: i64, level: i64, memLevel: i64, strategy: i64, dictionary: Ptr<u8>, words: i64, data: Ptr<u8>, length: i64, limit: i64, result: MutPtr<i64>): Ptr<u8>;
 declare function fsh_rt_zlib_take(run: Ptr<u8>, out: MutPtr<u8>): void;
 
 // What a compression or decompression throws, carrying zlib's: the message, zlib's
@@ -10264,9 +10300,12 @@ export class ZlibError extends Error {
 }
 
 // maxOutputLength caps what a call may give, refusing it past the cap.
-export type ZlibOptions = { level?: i64; maxOutputLength?: i64 };
+export type ZlibOptions = { level?: i64; maxOutputLength?: i64; windowBits?: i64; memLevel?: i64; strategy?: i64; dictionary?: u8[] };
 
-export const constants = { Z_NO_COMPRESSION: 0, Z_BEST_SPEED: 1, Z_BEST_COMPRESSION: 9, Z_DEFAULT_COMPRESSION: -1 };
+export const constants = { Z_NO_COMPRESSION: 0, Z_BEST_SPEED: 1, Z_BEST_COMPRESSION: 9, Z_DEFAULT_COMPRESSION: -1, Z_FILTERED: 1, Z_HUFFMAN_ONLY: 2, Z_RLE: 3, Z_FIXED: 4, Z_DEFAULT_STRATEGY: 0 };
+
+// A call's options as zlib takes them, bits holding the format and the window together.
+type Tuning = { bits: i64; level: i64; memLevel: i64; strategy: i64; limit: i64 };
 
 function codeOf(errno: i64): string {
   switch (errno) {
@@ -10291,29 +10330,48 @@ function shown(n: i64): string {
   return text.slice(0, i) + grouped;
 }
 
-// Runs zlib over the whole of data; bits picks the format as windowBits does.
-function run(inflating: boolean, bits: i64, data: string | u8[], options: ZlibOptions): u8[] throws ZlibError {
-  const input = typeof data === "string" ? new TextEncoder().encode(data) : data;
-  return checked(inflating, bits, options.level ?? -1, input, options.maxOutputLength ?? 9007199254740991);
+function outOfRange(name: string, least: i64, most: i64, given: i64): ZlibError {
+  let e = new ZlibError("The value of \"options." + name + "\" is out of range. It must be >= " + String(least) + " and <= " + String(most) + ". Received " + shown(given), null, "ERR_OUT_OF_RANGE");
+  e.name = "RangeError";
+  return e;
 }
 
-function checked(inflating: boolean, bits: i64, level: i64, input: Ref<u8[]>, limit: i64): u8[] throws ZlibError {
-  if (level < -1 || level > 9) {
-    let e = new ZlibError("The value of \"options.level\" is out of range. It must be >= -1 and <= 9. Received " + shown(level), null, "ERR_OUT_OF_RANGE");
-    e.name = "RangeError";
-    throw e;
+// The options checked in node's order; bits picks the format as windowBits does.
+function tuned(inflating: boolean, bits: i64, options: Ref<ZlibOptions>): Tuning throws ZlibError {
+  const level = options.level ?? -1;
+  const memLevel = options.memLevel ?? 8;
+  const strategy = options.strategy ?? 0;
+  const limit = options.maxOutputLength ?? 9007199254740991;
+  let size = options.windowBits ?? 15;
+  // Inflating zlib or gzip, 0 takes the window from the stream's header. Gzip's deflate refuses 8.
+  if (!(inflating && bits > 0 && size === 0)) {
+    const least = !inflating && bits === 31 ? 9 : 8;
+    if (size < least || size > 15) throw outOfRange("windowBits", least, 15, size);
   }
-  if (limit < 1 || limit > 9007199254740991) {
-    let e = new ZlibError("The value of \"options.maxOutputLength\" is out of range. It must be >= 1 and <= 9007199254740991. Received " + shown(limit), null, "ERR_OUT_OF_RANGE");
-    e.name = "RangeError";
-    throw e;
-  }
-  // A pointer is taken to an element, so empty input is passed as one byte of length 0.
+  if (level < -1 || level > 9) throw outOfRange("level", -1, 9, level);
+  if (memLevel < 1 || memLevel > 9) throw outOfRange("memLevel", 1, 9, memLevel);
+  if (strategy < 0 || strategy > 4) throw outOfRange("strategy", 0, 4, strategy);
+  if (limit < 1 || limit > 9007199254740991) throw outOfRange("maxOutputLength", 1, 9007199254740991, limit);
+  // zlib refuses a raw deflate window of 8, which node widens to 9.
+  if (!inflating && bits < 0 && size === 8) size = 9;
+  const format = bits === 31 ? size + 16 : bits === 47 ? size + 32 : bits < 0 ? -size : size;
+  return { bits: format, level, memLevel, strategy, limit };
+}
+
+// Runs zlib over the whole of data.
+function run(inflating: boolean, bits: i64, data: string | u8[], options: ZlibOptions): u8[] throws ZlibError {
+  const input = typeof data === "string" ? new TextEncoder().encode(data) : data;
+  const tuning = tuned(inflating, bits, options);
+  const dictionary: u8[] = options.dictionary !== undefined ? options.dictionary.clone() : [];
+  return checked(inflating, tuning, input, dictionary);
+}
+
+function checked(inflating: boolean, tuning: Ref<Tuning>, input: Ref<u8[]>, dictionary: Ref<u8[]>): u8[] throws ZlibError {
+  const limit = tuning.limit;
+  // A pointer is taken to an element, so an empty array is passed as one byte of length 0.
   const none: u8[] = [0 as u8];
   let result: i64[] = [0, 0, 0];
-  const done = input.length === 0
-    ? unsafe { fsh_rt_zlib_run(inflating ? 1 : 0, bits, level, ptrOf(none[0]), 0, limit, mutPtrOf(result[0])) }
-    : unsafe { fsh_rt_zlib_run(inflating ? 1 : 0, bits, level, ptrOf(input[0]), input.length as i64, limit, mutPtrOf(result[0])) };
+  const done = unsafe { fsh_rt_zlib_run(inflating ? 1 : 0, tuning.bits, tuning.level, tuning.memLevel, tuning.strategy, dictionary.length === 0 ? ptrOf(none[0]) : ptrOf(dictionary[0]), dictionary.length as i64, input.length === 0 ? ptrOf(none[0]) : ptrOf(input[0]), input.length as i64, limit, mutPtrOf(result[0])) };
   let out: u8[] = new Array(result[2] === 0 ? 1 : result[2]).fill(0 as u8);
   unsafe { fsh_rt_zlib_take(done, mutPtrOf(out[0])) };
   if (result[2] === 0) out = [];
@@ -10367,9 +10425,9 @@ export function unzipSync(data: string | u8[], options: ZlibOptions = {}): u8[] 
 // an array it captured frees it twice.
 async function runAsync(inflating: boolean, bits: i64, data: string | u8[], options: ZlibOptions): Promise<u8[]> throws ZlibError {
   const input = typeof data === "string" ? new TextEncoder().encode(data) : data;
-  const level = options.level ?? -1;
-  const limit = options.maxOutputLength ?? 9007199254740991;
-  return await spawnBlocking(() => checked(inflating, bits, level, input, limit));
+  const tuning = tuned(inflating, bits, options);
+  const dictionary: u8[] = options.dictionary !== undefined ? options.dictionary.clone() : [];
+  return await spawnBlocking(() => checked(inflating, tuning, input, dictionary));
 }
 
 export async function gzip(data: string | u8[], options: ZlibOptions = {}): Promise<u8[]> throws ZlibError {

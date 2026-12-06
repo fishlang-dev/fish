@@ -1011,3 +1011,31 @@ function main() {
   const one = comptime ([1, 2] |> %.length - 1);
   console.log(TWELVE, SCALED, SEVEN, LOUD, one);
 }
+// case: comptime_fixed_array
+// expect: 14 9 4 0 4 7 7 11
+// FixedArray in comptime: made by a literal and by filled, written, indexed, looped over, copied
+// by value and returned to the program as a lookup table.
+function squares(): FixedArray<i64, 4> {
+  let t: FixedArray<i64, 4> = [0, 1, 2, 3];
+  t[2] = 4;
+  t[3] = 9;
+  return t;
+}
+function total(t: FixedArray<i64, 4>): i64 {
+  let s = 0;
+  for (const x of t) s += x;
+  return s;
+}
+function copied(): i64 {
+  let a: FixedArray<i64, 2> = [1, 2];
+  const b = a;
+  a[0] = 10;
+  return a[0] + b[0];
+}
+const SQUARES = squares();
+const SEVENS: FixedArray<i64, 3> = FixedArray.filled<i64, 3>(7);
+const COPIED = copied();
+function main() {
+  const sum = comptime (total(squares()));
+  console.log(sum, SQUARES[3], SQUARES[2], SQUARES[0], SQUARES.length, SEVENS[0], SEVENS[2], COPIED);
+}
