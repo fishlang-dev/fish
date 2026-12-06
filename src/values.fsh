@@ -3273,12 +3273,19 @@ export class Expressions<C extends Context> implements Union<C> {
       const inner = this.ctx.tables().rewrites.replace(e, by);
       return this.callMade(inner);
     }
-    // `toBase64(options?)` and `toHex()` on bytes call the prelude's encoders, which borrow them.
+    // `toBase64(options?)` and `toHex()` on bytes call the prelude's encoders, which borrow them,
+    // and `setFromBase64(s, options?)` and `setFromHex(s)` its decoders, which change them.
     if (Object.keys(BYTE_METHODS).includes(callee.name)) {
       const bytes = this.ctx.typing().rec(array).element;
       if (this.ctx.tables().typing.lower(bytes) !== "u8") throw new CompileError("E0504", `'${callee.name}' encodes bytes, a 'u8[]', not '${this.ctx.typing().show(array)}'`, callee.start, callee.end);
-      const most: usize = callee.name === "toBase64" ? 1 : 0;
-      if (e.args.length > most) throw new CompileError("E0504", most === 0 ? `'${callee.name}' takes no arguments` : "'toBase64' takes an optional options object, as in '{ alphabet: \"base64url\", omitPadding: true }'", e.start, e.end);
+      const most: usize = callee.name === "toBase64" || callee.name === "setFromHex" ? 1 : callee.name === "setFromBase64" ? 2 : 0;
+      const least: usize = callee.name.startsWith("set") ? 1 : 0;
+      if (e.args.length > most || e.args.length < least) {
+        const usage = callee.name === "toBase64" ? "'toBase64' takes an optional options object, as in '{ alphabet: \"base64url\", omitPadding: true }'"
+          : callee.name === "setFromBase64" ? "'setFromBase64' takes a string and an optional options object, as in '{ alphabet: \"base64url\" }'"
+          : callee.name === "setFromHex" ? "'setFromHex' takes one string of hex digits" : `'${callee.name}' takes no arguments`;
+        throw new CompileError("E0504", usage, e.start, e.end);
+      }
       const helper: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: BYTE_METHODS[callee.name]!, start: callee.start, end: callee.end };
       const none: TypeNode[] = [];
       let args: Expr[] = [cloneExpr(callee.object)];
@@ -4426,6 +4433,17 @@ export class Expressions<C extends Context> implements Union<C> {
     const typed = this.ctx.tables().typing.typedArray(name);
     const at = { start: e.start, end: e.end };
     if (e.typeArgs.length > 0) throw new CompileError("E0106", `'${name}.${callee.name}' takes no type arguments`, e.start, e.end);
+    // `Uint8Array.fromBase64(s, options?)` and `Uint8Array.fromHex(s)`, as `u8`'s are, giving a
+    // Uint8Array.
+    if (name === "Uint8Array" && BYTE_DECODERS[callee.name] !== undefined) {
+      const most: usize = callee.name === "fromBase64" ? 2 : 1;
+      if (e.args.length < 1 || e.args.length > most) throw new CompileError("E0504", most === 1 ? "'Uint8Array.fromHex' takes one string of hex digits" : "'Uint8Array.fromBase64' takes a string and an optional options object, as in '{ alphabet: \"base64url\" }'", e.start, e.end);
+      this.refuseSpread(e.args);
+      let args: Expr[] = [];
+      for (const a of e.args) args.push(cloneExpr(a));
+      const call = this.typedCall(BYTE_DECODERS[callee.name]!, args, at);
+      return { type: this.typedAs(e, call, typed), what: `'Uint8Array.${callee.name}'` };
+    }
     if (name === "ArrayBuffer" || (callee.name !== "from" && callee.name !== "of")) throw new CompileError("E0502", `'${name}' has no static '${callee.name}'${name === "ArrayBuffer" ? "" : `; make one with 'new ${name}(...)', '${name}.from(xs)' or '${name}.of(...)'`}`, callee.start, callee.end);
     this.refuseSpread(e.args);
     if (callee.name === "of") {
@@ -12249,7 +12267,7 @@ const ITERATORS: Record<string, string> = { entries: "array entries", keys: "arr
 // `u8`'s statics decoding text into bytes, and the prelude function each calls.
 const BYTE_DECODERS: Record<string, string> = { fromBase64: "array from base64", fromHex: "array from hex" };
 // The methods encoding a `u8[]` as text, and the prelude function each calls.
-const BYTE_METHODS: Record<string, string> = { toBase64: "array to base64", toHex: "array to hex" };
+const BYTE_METHODS: Record<string, string> = { toBase64: "array to base64", toHex: "array to hex", setFromBase64: "array set from base64", setFromHex: "array set from hex" };
 // How many arguments each of a Map's and a Set's methods takes, and those changing it.
 const MAP_ARGUMENTS: Record<string, usize> = { set: 2, add: 1, get: 1, has: 1, delete: 1, clear: 0, update: 2, keys: 0, values: 0, entries: 0, forEach: 1 };
 export const MAP_CHANGES = new Set(["set", "add", "delete", "clear", "update"]);
@@ -12260,7 +12278,7 @@ function floatInto(from: Type, to: Type): string {
 }
 
 // The array methods that change their array, which a subarray's copy can't take.
-const SUBARRAY_WRITES = new Set(["push", "pop", "sort", "shift", "unshift", "splice", "reverse", "fill", "copyWithin", "set", "reserve", "shrinkToFit"]);
+const SUBARRAY_WRITES = new Set(["push", "pop", "sort", "shift", "unshift", "splice", "reverse", "fill", "copyWithin", "set", "setFromBase64", "setFromHex", "reserve", "shrinkToFit"]);
 // Node's Buffer methods std has besides its reads.
 const BUFFER_METHODS = new Set(["toString", "equals", "compare", "write", "copy", "swap16", "swap32", "swap64"]);
 const BUFFER_WIDTHS = new Map<string, string>(Object.entries(BUFFER_READS));
