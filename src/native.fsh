@@ -3793,6 +3793,34 @@ fsh_big *fsh_rt_big_bitwise(const fsh_big *a, const fsh_big *b, int32_t op) {
   return fsh_big_trim(r, negative);
 }
 
+// BigInt.asUintN and BigInt.asIntN: the low 'bits' bits of a's two's complement, read as unsigned
+// or, when 'is_signed', with the top one as the sign. A count outside 0 to 2^53 - 1 is
+// JavaScript's RangeError.
+fsh_big *fsh_rt_big_as_n(fsh_big *a, int64_t bits, int32_t is_signed, const char *where) {
+  if (bits < 0 || bits > 9007199254740991LL) fsh_big_panic(where, "Invalid value: not (convertible to) a safe integer\n");
+  if (bits == 0) return fsh_big_new(0);
+  // A value that already fits is itself, however many bits are asked for.
+  if ((is_signed || !a->negative) && fsh_big_bits(a) < (uint64_t)bits + (is_signed ? 0 : 1)) {
+    fsh_rt_big_retain(a);
+    return a;
+  }
+  if ((uint64_t)bits > FSH_BIG_MOST_BITS) fsh_big_too_big(where);
+  int64_t width = (bits + 31) / 32;
+  uint32_t top = bits % 32 ? ((uint32_t)1 << (bits % 32)) - 1 : UINT32_MAX;
+  fsh_big *r = fsh_big_new(width);
+  fsh_big_twos(a, r->limbs, width);
+  r->limbs[width - 1] &= top;
+  int negative = 0;
+  if (is_signed && (r->limbs[width - 1] >> ((bits - 1) % 32)) & 1) {
+    // With the sign bit set the value is r - 2^bits, whose magnitude is r negated in 'bits' bits.
+    for (int64_t i = 0; i < width; i++) r->limbs[i] = ~r->limbs[i];
+    for (int64_t i = 0; i < width; i++) if (++r->limbs[i]) break;
+    r->limbs[width - 1] &= top;
+    negative = 1;
+  }
+  return fsh_big_trim(r, negative);
+}
+
 // ~a is -a - 1.
 fsh_big *fsh_rt_big_not(const fsh_big *a) {
   fsh_big *one = fsh_rt_big_from_u128(1, 0), *r = fsh_big_add(one, a, 0);

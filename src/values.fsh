@@ -1812,6 +1812,7 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     if (callee.kind === "ident" && callee.name === "__htmlAttrs" && (this.ctx.lookup("__htmlAttrs", undefined) === undefined) && !this.ctx.byName().has("__htmlAttrs")) return this.htmlAttrs(e);
     if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "Object" && (this.ctx.lookup("Object", undefined) === undefined) && !this.ctx.classes().has("Object") && !this.ctx.byName().has("Object") && !this.ctx.byName().has("const Object") && !this.ctx.enums().has("Object")) return this.objectStatic(e, callee);
+    if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "BigInt" && (callee.name === "asIntN" || callee.name === "asUintN") && (this.ctx.lookup("BigInt", undefined) === undefined) && !this.ctx.classes().has("BigInt") && !this.ctx.byName().has("BigInt") && !this.ctx.byName().has("const BigInt")) return this.bigWrap(e, callee);
     if (callee.kind === "member" && this.isString(callee.object)) return this.stringStatic(e, callee);
     if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "Rc" && (this.ctx.lookup("Rc", undefined) === undefined) && !this.ctx.classes().has("Rc") && !this.ctx.byName().has("Rc")) return this.ptrEq(e, callee);
     if (callee.kind === "member" && this.isNumberGlobal(callee.object) && NUMBER_PREDICATES[callee.name] !== undefined) return this.numberPredicate(e, callee);
@@ -4734,6 +4735,23 @@ export class Expressions<C extends Context> implements Union<C> {
     if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw new CompileError("E0504", `'Object.${name}' takes the object to read`, e.start, e.end);
     return this.objectStaticOf(e, name, e.args[0]!);
   }
+  // `BigInt.asIntN(bits, n)` and `BigInt.asUintN(bits, n)`: n wrapped to a signed or unsigned
+  // integer of that many bits, still a bigint.
+  /** @throws {CompileError} */
+  private bigWrap(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
+    const what = `'BigInt.${callee.name}'`;
+    if (callee.optional || e.optional) throw new CompileError("E0505", `'BigInt' is always there, so ${what} is called without '?.'`, e.start, e.end);
+    if (e.typeArgs.length > 0) throw new CompileError("E0106", `${what} takes no type arguments`, e.start, e.end);
+    if (e.args.length !== 2) throw new CompileError("E0504", `${what} takes a bit count and a bigint`, e.start, e.end);
+    this.refuseSpread(e.args);
+    const bits = this.value(e.args[0]!);
+    if (bits !== "i64" && !this.adapt(e.args[0]!, "i64")) throw new CompileError("E0504", `a bit count is an 'i64', not '${this.ctx.typing().show(bits)}'`, e.args[0]!.start, e.args[0]!.end);
+    const n = this.operand(e.args[1]!);
+    if (n !== "bigint") throw new CompileError("E0504", `${what} wraps a bigint, not '${this.ctx.typing().show(n)}'${isInteger(n) ? "; make one with 'BigInt(x)'" : ""}`, e.args[1]!.start, e.args[1]!.end);
+    this.ctx.tables().bigWraps.addId(e.id);
+    return { type: "bigint", what };
+  }
+
   // `Object.is(a, b)`: the `===` Fish's values already have, but with floats compared as SameValue
   // does, NaN equal to NaN and -0 apart from 0. JavaScript's compares objects by identity, which
   // Fish values don't have, so they are refused rather than compared by value.

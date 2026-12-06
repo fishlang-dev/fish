@@ -12179,6 +12179,20 @@ class Codegen implements PrintHost, ComptimeHost {
         const interiorType2 = this.tables.typing.interiorType("Lock", this.tables.typing.rec(t).of);
         return this.lockUpdate(e, interiorType2, lock, this.tables.typing.rec(t).which === "Rc");
       }
+      if (e.callee.kind === "member" && this.tables.bigWraps.has(e)) {
+        const bits = this.value(e.args[0]!);
+        let big = this.value(e.args[1]!);
+        if (this.isRef(this.valueType(e.args[1]!))) {
+          const at = big;
+          big = this.temp();
+          this.emit(`${big} = load ptr, ptr ${at}`);
+        }
+        const made = this.temp();
+        const line = `call ptr @fsh_rt_big_as_n(ptr ${big}, i64 ${bits}, i32 ${e.callee.name === "asIntN" ? 1 : 0}, ptr ${this.panicAt({ start: e.start, end: e.end })})`;
+        this.unwinding(line, made);
+        if (!this.cur().types.has(e)) this.pending.push({ v: made, type: "bigint" });
+        return made;
+      }
       // `BigInt(x)`: a new bigint of an integer, extended to 128 bits by its sign.
       if (e.callee.kind === "ident" && e.callee.name === "BigInt" && !this.cur().calls.has(e)) {
         const from = this.valueType(e.args[0]!);
