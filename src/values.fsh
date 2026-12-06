@@ -1973,11 +1973,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (callee.kind === "member" && callee.name !== "clone" && recv?.kind === "dyn") return this.dynCall(e, callee, receiver as DynType);
     if (callee.kind === "ident" && callee.name === "shared" && (this.ctx.lookup(callee.name, undefined) === undefined) && !this.ctx.byName().has("shared")) return this.sharedNew(e);
     if (callee.kind === "member" && callee.name === "toString" && receiver !== undefined && isNumeric(this.ctx.tables().typing.lower(receiver))) return this.numberText(e);
-    if (callee.kind === "member" && callee.name === "toFixed" && receiver !== undefined && isNumeric(this.ctx.tables().typing.lower(receiver))) {
-      const n = this.ctx.tables().typing.lower(receiver);
-      if (isInteger(n) && integerInfo(n).bits === 128) throw new CompileError("E0801", `'toFixed' on a 128-bit integer isn't supported yet; convert it with 'as f64' first`, callee.start, callee.end);
-      return this.toFixed(e);
-    }
+    if (callee.kind === "member" && callee.name === "toFixed" && receiver !== undefined && isNumeric(this.ctx.tables().typing.lower(receiver))) return this.toFixed(e);
     if (callee.kind === "member" && receiver !== undefined) {
       const lowered = this.ctx.tables().typing.lower(receiver);
       if (isInteger(lowered) && integerMethod(callee.name) !== undefined) return this.integerCall(e, callee, lowered as Integer);

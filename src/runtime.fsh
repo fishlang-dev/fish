@@ -233,7 +233,7 @@ export const RUNTIME = [
   "declare void @fsh_rt_regex_put_pattern(ptr, ptr)",
   "declare ptr @fsh_rt_regex_finish(ptr)",
   "declare void @fsh_rt_regex_close(ptr)",
-  "declare ptr @fsh_rt_int_to_fixed(i64, i32, i64)",
+  "declare ptr @fsh_rt_int_to_fixed(i128, i32, i64)",
   "declare ptr @fsh_rt_http_date()",
   "declare i64 @fsh_rt_now_ms()",
   "declare i64 @fsh_rt_key_hash(i64, i32)",
