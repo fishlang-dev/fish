@@ -29,7 +29,7 @@ import { BROTLI_NATIVE, NATIVE, SQLITE_NATIVE, TLS_NATIVE, tlsStub, ZLIB_NATIVE 
 import { objectOf } from "./macho.fsh";
 import { cachedObjects, files, MATH_RUNTIME, NATIVE_UNIT, mathObjects, mathObjectsAsync, mathUnits, objectAsync, objectPath, sourceRoot, type BuildSession, type Unit } from "./mathlib.fsh";
 import { RUNTIME } from "./runtime.fsh";
-import { copyTarget, dockerfile, isBareMetal, dockerfilePath, findBrotli, findFuzzerClang, findOpenSsl, fuzzerTarget, hostTarget, hostTriple, forTarget, instrumented, isLambda, isWasm, isWindows, linkerFlags, PGO_INSTRUMENT, pgoUse, resolveTarget, sanitizedTarget, sizeTarget, staticTarget, threading, withFlags, type Target } from "./target.fsh";
+import { copyTarget, dockerfile, isBareMetal, dockerfilePath, findBrotli, findFuzzerClang, findOpenSsl, fuzzerTarget, hostTarget, hostTriple, forTarget, instrumented, isLambda, isWasm, isWindows, linkerFlags, PGO_INSTRUMENT, pgoUse, resolveTarget, sanitizedTarget, sizeTarget, staticTarget, threading, withFlags, type Container, type Target } from "./target.fsh";
 import { browserFiles, loader } from "./wasi.fsh";
 import { zipped } from "./serverless.fsh";
 import { fishFiles, formatPaths, formatStdin, rewrite } from "./fmt.fsh";
@@ -502,14 +502,14 @@ export function build(session: BuildSession, file: string, out: string, release 
 // `build`, giving the session back, with its caches and the build's timings. `looked` is given the
 // files the program was read from, or looked for, even when it doesn't build.
 /** @throws {CompileError | Error | IoError | JsonError} */
-function built(session: BuildSession, file: string, out: string, release: boolean, panic: Panic, links: string[], target: Target, leaks: boolean, debug: boolean, looked: Mut<string[]>, profile: Profiling = false): { warnings: CompileError[]; session: BuildSession } {
+function built(session: BuildSession, file: string, out: string, release: boolean, panic: Panic, links: string[], target: Target, leaks: boolean, debug: boolean, looked: Mut<string[]>, profile: Profiling = false): { warnings: CompileError[]; session: BuildSession; tls: boolean } {
   let { core, caches } = apart(session);
   core.build = buildFor(core.build, target.triple, release);
   let ready = readied(core, caches, file, release, panic, leaks, debug, looked, target, profile);
   let known = new Map<string, string[]>();
   linked(ready.building, ready.natives, ready.split, out, release, links, ready.shim, target, leaks, debug, known);
   writeFileSync(`${out}.fshnames`, ready.names);
-  return { warnings: ready.warnings, session: ready.building };
+  return { warnings: ready.warnings, session: ready.building, tls: ready.natives.tls };
 }
 
 // A build up to its IR and how clang takes it, which is all linking reads. A function of its own
@@ -806,11 +806,12 @@ function partSymbols(pieces: Ref<string[]>, checked: Ref<Checked>, release: bool
 
 // The runtime's units a program's IR needs and the libraries they link, read before the IR is
 // dropped.
-type Natives = { units: Unit[]; links: string[] };
+// `tls` is whether the program calls the OpenSSL half of the runtime.
+type Natives = { units: Unit[]; links: string[]; tls: boolean };
 
 /** @throws {IoError} */
 function nativesOf(ir: Ref<string[]>, release: boolean, target: Ref<Target>, leaks: boolean, profile: Profiling = false): Natives {
-  return { units: runtimeUnits(ir, release, false, copyTarget(target), leaks, profile), links: runtimeLinks(ir, target) };
+  return { units: runtimeUnits(ir, release, false, copyTarget(target), leaks, profile), links: runtimeLinks(ir, target), tls: callsTls(ir) };
 }
 
 // Builds the program, split into `halves`, into the executable `out`.
@@ -3078,6 +3079,8 @@ async function main(): Promise<void> {
           sysroot: { type: "string" },
           static: { type: "boolean" },
           dockerfile: { type: "boolean" },
+          expose: { type: "string", multiple: true },
+          "ca-certs": { type: "boolean" },
           addon: { type: "boolean" },
           mobile: { type: "string" },
           arena: { type: "string" },
@@ -3749,6 +3752,7 @@ async function main(): Promise<void> {
   if (profiles.length > 0 && !release) fail("fishc build: '--pgo' optimizes a release build; add '--release'");
   if ((instrumenting || profiles.length > 0) && (llvm || lib !== undefined || sanitize !== undefined)) fail(`fishc build: '${pgo}' applies to an executable clang builds, so it doesn't go with '--emit-llvm', '--lib' or '--sanitize'`);
   if (size && (llvm || lib !== undefined || sanitize !== undefined)) fail("fishc build: '--release=size' tunes an executable clang links, so it doesn't go with '--emit-llvm', '--lib' or '--sanitize'");
+  if ((values.expose !== undefined || values["ca-certs"] === true) && values.dockerfile !== true) fail("fishc build: '--expose' and '--ca-certs' shape the image '--dockerfile' writes; add '--dockerfile'");
   if (values.dockerfile === true && values.static !== true) fail("fishc build: '--dockerfile' writes an image holding only the binary, which needs it built with '--static'");
   if (values.target === "js") {
     if (llvm || values.static === true || values.dockerfile === true || sanitize !== undefined || instrumenting || profiles.length > 0 || leaks || profile !== false || links.length > 0 || values.sysroot !== undefined || values.debug === true || values.timings === true) {
@@ -3819,7 +3823,9 @@ async function main(): Promise<void> {
       // A Lambda function's executable is built as bootstrap, then zipped where the build was asked to write.
       const scratch = lambda ? mkdtempSync(join(tmpdir(), "fishc-lambda-")) : undefined;
       const binary = page !== undefined ? page.module : scratch !== undefined ? join(scratch, "bootstrap") : named;
-      const image = values.dockerfile === true ? dockerfilePath(binary) : undefined;
+      const ports: string[] = values.expose === undefined ? [] : [...values.expose];
+      let container: Container = { expose: ports, certs: values["ca-certs"] === true };
+      const image = values.dockerfile === true ? dockerfilePath(binary, container) : undefined;
       try {
         let warnings: CompileError[] = [];
         if (lib !== undefined) warnings = buildLibrary(sessionFor(), target!, binary, lib, release, panic, [...links], copyTarget(platform), debug);
@@ -3832,13 +3838,14 @@ async function main(): Promise<void> {
           const made = built(session, target!, binary, release || instrumenting, panicking, [...links], copyTarget(platform), leaks, debug, looked, profile);
           reportTimings(made.session, [...FRONT_END, "codegen", "instrument", "split", ...NATIVE_STAGES], start);
           warnings = made.warnings;
+          if (made.tls) container.certs = true;
         }
         if (page !== undefined) writeFileSync(page.loader, loader(basename(page.module), values.target === "edge"));
         if (scratch !== undefined) {
           writeFileSync(named, zipped("bootstrap", readFileSync(binary)));
           rmSync(scratch, { recursive: true, force: true });
         }
-        if (image !== undefined) writeFileSync(image, dockerfile(binary));
+        if (image !== undefined) writeFileSync(image, dockerfile(binary, container));
         for (const w of warnings) console.error(painted(w, target!, readFileSync(target!, "utf8"), "warning"));
       } catch (e) {
         // A missing header or library for another target is most often a missing or partial sysroot.
