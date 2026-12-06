@@ -2480,6 +2480,20 @@ class Router {
     for (const h of handler) this.add(a, b, h.clone());
   }
 
+  // Every route in the order it was added, a mounted router's at its path under the prefix. As
+  // Hono's app.routes, a route for every method is "ALL"; a static route is a prefix.
+  routes(): { method: string; path: string; prefix: boolean }[] {
+    return this.table.routes.read((t) => {
+      let out: { method: string; path: string; prefix: boolean }[] = [];
+      for (let i = 0; i < t.paths.length; i++) {
+        const path = t.paths[i].join("/");
+        const method: string = t.methods[i] === "" ? "ALL" : t.methods[i].clone();
+        out.push({ method: method, path: path === "" ? "/" : path, prefix: t.prefixes[i] });
+      }
+      return out;
+    });
+  }
+
   // A path without a leading '/' gets one.
   private add(this: Mut<this>, method: string, path: string, handler: ServeHandler) {
     const upper = method.toUpperCase();
@@ -2822,6 +2836,8 @@ class StateRouter<S> {
   static(this: Mut<this>, prefix: string, root: string) { this.router.static(prefix, root); }
 
   openapi(this: Mut<this>, path: string) { this.router.openapi(path); }
+
+  routes(): { method: string; path: string; prefix: boolean }[] { return this.router.routes(); }
 
   async handle(req: Request): Promise<Response> {
     const res = await this.router.handle(req);
