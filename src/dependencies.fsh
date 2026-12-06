@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { CompileError } from "./diag.fsh";
@@ -644,36 +645,49 @@ function located(from: string, dep: Ref<Extract<Dependency, { path: string }>>, 
   return realpathSync(dir);
 }
 
-// A git dependency's files at its commit, fetched once into the cache and read from there after,
-// each repository and commit in a directory of its own. The commit it resolved to is kept beside
-// that directory, outside what the repository put in it.
+// A git dependency's files at its commit, as `fetchGit` gives them, its failures shown at its entry.
 /** @throws {CompileError | IoError} */
 function fetched(dep: Ref<Extract<Dependency, { git: string }>>, blame: Ref<Blame>, offline: boolean): [string, { url: string; commit: string }] {
-  const repo = join(cacheDir(), "git", `${dep.git.replace(/^[a-z+]+:\/\//, "").replace(/[^A-Za-z0-9._-]+/g, "-").slice(-60)}-${createHash("sha256").update(dep.git).digest("hex").slice(0, 12)}`);
-  const dir = join(repo, dep.rev);
+  try {
+    const [dir, commit] = fetchGit(dep.git, dep.rev, offline);
+    return [dir, { url: dep.git, commit }];
+  } catch (e) {
+    if (e instanceof Error) throw failure(blame, e.message);
+    throw e;
+  }
+}
+
+// A git repository's files at `rev`, a commit or the start of its hash, and the full commit:
+// fetched once into the cache and read from there after, each repository and commit in a
+// directory of its own. The commit it resolved to is kept beside that directory, outside what the
+// repository put in it. `offline` refuses a fetch rather than making one.
+/** @throws {Error | IoError} */
+export function fetchGit(url: string, rev: string, offline: boolean): [string, string] {
+  const repo = join(cacheDir(), "git", `${url.replace(/^[a-z+]+:\/\//, "").replace(/[^A-Za-z0-9._-]+/g, "-").slice(-60)}-${createHash("sha256").update(url).digest("hex").slice(0, 12)}`);
+  const dir = join(repo, rev);
   const marker = `${dir}.commit`;
   if (!existsSync(marker) || !existsSync(dir)) {
-    if (offline) throw failure(blame, `'${dep.git}' at '${dep.rev}' isn't in the cache, and --offline keeps fishc from fetching it; build once without --offline to fetch it`);
-    if (Bun.which("git") === null) throw failure(blame, `fetching '${dep.git}' needs the git command, which isn't on PATH; install git`);
+    if (offline) throw new Error(`'${url}' at '${rev}' isn't in the cache, and --offline keeps fishc from fetching it; build once without --offline to fetch it`);
+    if (Bun.which("git") === null) throw new Error(`fetching '${url}' needs the git command, which isn't on PATH; install git`);
     mkdirSync(repo, { recursive: true });
     const work = mkdtempSync(join(repo, ".fetch-"));
     const text = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
     try {
-      const clone = run(work, "clone", "--quiet", "--no-checkout", "--", dep.git, ".");
-      if (clone.exitCode !== 0) throw failure(blame, `can't fetch '${dep.git}': ${firstLine(text(clone.stderr))}`);
+      const clone = run(work, "clone", "--quiet", "--no-checkout", "--", url, ".");
+      if (clone.exitCode !== 0) throw new Error(`can't fetch '${url}': ${firstLine(text(clone.stderr))}`);
       // The commit whose hash starts with rev, never a branch or tag that happens to be named like it.
-      const objects = text(run(work, "rev-parse", "--disambiguate=" + dep.rev).stdout).split("\n").filter((o) => o !== "");
+      const objects = text(run(work, "rev-parse", "--disambiguate=" + rev).stdout).split("\n").filter((o) => o !== "");
       let commits: string[] = [];
       for (const o of objects) if (text(run(work, "cat-file", "-t", o).stdout).trim() === "commit") commits.push(o);
-      if (commits.length === 0) throw failure(blame, `'${dep.git}' has no commit '${dep.rev}'`);
-      if (commits.length > 1) throw failure(blame, `'${dep.rev}' starts the hashes of ${commits.length} commits of '${dep.git}'; give more of its digits`);
+      if (commits.length === 0) throw new Error(`'${url}' has no commit '${rev}'`);
+      if (commits.length > 1) throw new Error(`'${rev}' starts the hashes of ${commits.length} commits of '${url}'; give more of its digits`);
       const commit = commits[0]!;
       // `^{commit}` makes the full hash an object name, so a branch named like it can't stand in.
-      if (run(work, "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", `${commit}^{commit}`).exitCode !== 0) throw failure(blame, `can't check out '${dep.rev}' of '${dep.git}'`);
-      if (text(run(work, "rev-parse", "HEAD").stdout).trim() !== commit) throw failure(blame, `checking out '${dep.rev}' of '${dep.git}' gave another commit`);
+      if (run(work, "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", `${commit}^{commit}`).exitCode !== 0) throw new Error(`can't check out '${rev}' of '${url}'`);
+      if (text(run(work, "rev-parse", "HEAD").stdout).trim() !== commit) throw new Error(`checking out '${rev}' of '${url}' gave another commit`);
       rmSync(join(work, ".git"), { recursive: true, force: true });
       const link = firstLink(work);
-      if (link !== undefined) throw failure(blame, `'${dep.git}' holds a symbolic link at '${link}'; a package from git can't, since a link reaches files its commit doesn't pin`);
+      if (link !== undefined) throw new Error(`'${url}' holds a symbolic link at '${link}'; a package from git can't, since a link reaches files its commit doesn't pin`);
       // The commit is recorded first and the files moved into place whole, so a build sees both
       // only once the fetch is done; another build that fetched the same commit first has
       // already put the same files there.
@@ -690,8 +704,48 @@ function fetched(dep: Ref<Extract<Dependency, { git: string }>>, blame: Ref<Blam
     }
   }
   const commit = readFileSync(marker, "utf8").trim();
-  if (!/^[0-9a-f]{40}$/.test(commit)) throw failure(blame, `the cached copy of '${dep.git}' is damaged; delete ${dir} to fetch it again`);
-  return [realpathSync(dir), { url: dep.git, commit }];
+  if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error(`the cached copy of '${url}' is damaged; delete ${dir} to fetch it again`);
+  return [realpathSync(dir), commit];
+}
+
+// The `[dependencies]` line `fishc add --path` or `--git` writes into the package at `into`, and
+// the name it adds: the package's own, which `name`, when given, must be. `path` is from the
+// working directory and is written from `into`; `git` is pinned to the full commit `rev` starts,
+// or to the repository's HEAD when no `rev` is given, fetched as a build would fetch it.
+/** @throws {CompileError | Error | IoError} */
+export function localDependency(into: string, name: string | undefined, path: string | undefined, git: string | undefined, rev: string | undefined): { name: string; line: string } {
+  let dir = "";
+  let source = "";
+  let shown = "";
+  if (path !== undefined) {
+    dir = resolve(path);
+    shown = path;
+    if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new Error(`can't find the directory '${path}'`);
+    if (!existsSync(join(dir, MANIFEST))) throw new Error(`'${path}' has no ${MANIFEST}, so it isn't a Fish package`);
+    if (realpathSync(dir) === realpathSync(into)) throw new Error(`'${path}' is this package, and a package can't depend on itself`);
+    const near = relative(into, dir);
+    source = `path = ${JSON.stringify(near !== "" ? near : ".")}`;
+  } else if (git !== undefined) {
+    shown = git;
+    if (git.startsWith("-")) throw new Error("a git URL can't start with '-'");
+    if (rev !== undefined && !/^[0-9a-f]{7,40}$/.test(rev)) throw new Error(`'${rev}' isn't a commit; --rev takes a commit's hash, 7 to 40 lowercase hex digits, since branches and tags move`);
+    let pinned = rev ?? "";
+    if (rev === undefined) {
+      if (Bun.which("git") === null) throw new Error(`fetching '${git}' needs the git command, which isn't on PATH; install git`);
+      const head = run(tmpdir(), "ls-remote", "--", git, "HEAD");
+      const said = new TextDecoder().decode(head.stdout).trim().split(/\s+/)[0];
+      if (head.exitCode !== 0) throw new Error(`can't fetch '${git}': ${firstLine(new TextDecoder().decode(head.stderr))}`);
+      if (!/^[0-9a-f]{40}$/.test(said)) throw new Error(`'${git}' has no HEAD commit; give one with --rev`);
+      pinned = said;
+    }
+    const [fetchedDir, commit] = fetchGit(git, pinned, false);
+    dir = fetchedDir;
+    if (!existsSync(join(dir, MANIFEST))) throw new Error(`'${git}' has no ${MANIFEST} at its top, so it isn't a Fish package`);
+    source = `git = ${JSON.stringify(git)}, rev = "${commit}"`;
+  } else throw new Error("a local dependency comes from --path or --git");
+  const own = loadManifest(join(dir, MANIFEST), "lib").name;
+  if (name !== undefined && name !== own) throw new Error(`the package at '${shown}' is named '${own}' in its ${MANIFEST}, not '${name}'; add it by that name`);
+  return { name: own, line: `${own} = { ${source} }` };
 }
 
 // The package holding `file`: the one whose directory holds it most closely, so a package nested

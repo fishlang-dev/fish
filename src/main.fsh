@@ -12,7 +12,7 @@ import { expanded, sourced } from "./analysis.fsh";
 import { cachedSession } from "./mathlib.fsh";
 import { CompileError, copyNames, formatError, locate, movedOffset, type Names, type Source } from "./diag.fsh";
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
-import { resolvePackages } from "./dependencies.fsh";
+import { localDependency, resolvePackages } from "./dependencies.fsh";
 import { workspaceAbove, workspaceOf, type Member, type Workspace } from "./workspace.fsh";
 import { pack, prepare, submit, unsafeDependencies, upload } from "./publish.fsh";
 import { openIndex, registryUrl, sparseBase, useRegistry } from "./registry_index.fsh";
@@ -3097,6 +3097,9 @@ async function main(): Promise<void> {
           diff: { type: "string" },
           locked: { type: "boolean" },
           offline: { type: "boolean" },
+          path: { type: "string" },
+          git: { type: "string" },
+          rev: { type: "string" },
           "dry-run": { type: "boolean" },
           "allow-dirty": { type: "boolean" },
           submit: { type: "boolean" },
@@ -3529,7 +3532,13 @@ async function main(): Promise<void> {
   }
   if (command === "add" || command === "update") {
     const usage = usageOf(command!);
-    if (positionals.length > 2 || (command === "add" && file === undefined) || flags.some((k) => k !== "panic")) fail(usage);
+    // --path and --git add a local or git package, named by its own fish.toml when no name is given.
+    const local = command === "add" && (values.path !== undefined || values.git !== undefined);
+    const localFlags = ["path", "git", "rev"];
+    if (positionals.length > 2 || (command === "add" && file === undefined && !local) || flags.some((k) => k !== "panic" && !(command === "add" && localFlags.includes(k)))) fail(usage);
+    if (values.rev !== undefined && values.git === undefined) fail(`fishc add: '--rev' pins a git dependency; give it with '--git <url>'`);
+    if (values.path !== undefined && values.git !== undefined) fail(`fishc add: a dependency comes from one place; give '--path' or '--git', not both`);
+    if (local && file !== undefined && file!.includes("@")) fail(`fishc add: a version range picks from the registry; a dependency from '--path' or '--git' takes none`);
     const found = findManifest(process.cwd()) ?? fail(`fishc ${command ?? ""}: no ${MANIFEST} here or in any directory above; make a package with 'fishc new <name>' or 'fishc init'`);
     try {
       // A workspace's root with no package of its own adds to a member, and updates the lock all of
@@ -3539,7 +3548,15 @@ async function main(): Promise<void> {
       if (bare && command === "add") fail(`fishc add: the workspace's root holds no package; add to a member with -p <name>`);
       if (bare && around!.members.length === 0) fail(`fishc update: the workspace has no members`);
       const manifest = loadManifest(bare ? join(around!.members[0]!.dir, MANIFEST) : found);
-      if (command === "add") {
+      if (local) {
+        if (file !== undefined && !validName(file!)) fail(`fishc add: '${file!}' isn't a package name: ${NAME_RULE}`);
+        const added = localDependency(manifest.dir, file, values.path, values.git, values.rev);
+        if (manifest.dependencies.some((d) => d.name === added.name)) fail(`fishc add: '${added.name}' is already a dependency in ${MANIFEST}`);
+        const edited = withDependency(readFileSync(found, "utf8"), added.line);
+        if (!readManifest(edited, manifest.dir).dependencies.some((d) => d.name === added.name)) fail(`fishc add: couldn't add '${added.name}' to ${MANIFEST}; add it by hand`);
+        writeFileSync(found, edited);
+        console.log(`added ${added.line}`);
+      } else if (command === "add") {
         const at = file!.indexOf("@");
         const name = at >= 0 ? file!.slice(0, at) : file!;
         const range = at >= 0 ? file!.slice(at + 1) : undefined;
