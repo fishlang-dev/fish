@@ -12,7 +12,7 @@ import { expanded, sourced } from "./analysis.fsh";
 import { cachedSession } from "./mathlib.fsh";
 import { CompileError, copyNames, formatError, locate, movedOffset, type Names, type Source } from "./diag.fsh";
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
-import { localDependency, resolvePackages } from "./dependencies.fsh";
+import { localDependency, updateLock } from "./dependencies.fsh";
 import { workspaceAbove, workspaceOf, type Member, type Workspace } from "./workspace.fsh";
 import { pack, prepare, submit, unsafeDependencies, upload } from "./publish.fsh";
 import { openIndex, registryUrl, sparseBase, useRegistry } from "./registry_index.fsh";
@@ -3535,7 +3535,7 @@ async function main(): Promise<void> {
     // --path and --git add a local or git package, named by its own fish.toml when no name is given.
     const local = command === "add" && (values.path !== undefined || values.git !== undefined);
     const localFlags = ["path", "git", "rev"];
-    if (positionals.length > 2 || (command === "add" && file === undefined && !local) || flags.some((k) => k !== "panic" && !(command === "add" && localFlags.includes(k)))) fail(usage);
+    if (positionals.length > 2 || (command === "add" && file === undefined && !local) || flags.some((k) => k !== "panic" && !(command === "add" && localFlags.includes(k)) && !(command === "update" && k === "dry-run"))) fail(usage);
     if (values.rev !== undefined && values.git === undefined) fail(`fishc add: '--rev' pins a git dependency; give it with '--git <url>'`);
     if (values.path !== undefined && values.git !== undefined) fail(`fishc add: a dependency comes from one place; give '--path' or '--git', not both`);
     if (local && file !== undefined && file!.includes("@")) fail(`fishc add: a version range picks from the registry; a dependency from '--path' or '--git' takes none`);
@@ -3580,9 +3580,14 @@ async function main(): Promise<void> {
         if (file !== undefined && !bare && !manifest.dependencies.some((d) => d.name === file && "version" in d)) fail(`fishc update: '${file}' isn't a dependency from the registry in ${MANIFEST}`);
         let updating = cachedSession();
         updating.locking.update = file !== undefined ? new Set([file]) : "all";
-        resolvePackages(join(manifest.dir, manifest.entry), updating.locking);
+        updating.locking.dryRun = values["dry-run"] === true;
+        const changes = updateLock(join(manifest.dir, manifest.entry), updating.locking);
+        for (const c of changes) console.log(c);
         const shared = workspaceOf(manifest.dir);
-        console.log(`updated ${fromHere(join(shared !== undefined ? shared!.dir : manifest.dir, "fish.lock"))}`);
+        const lockShown = fromHere(join(shared !== undefined ? shared!.dir : manifest.dir, "fish.lock"));
+        if (changes.length === 0) console.log(`${lockShown} is up to date`);
+        else if (values["dry-run"] === true) console.log(`--dry-run: ${lockShown} left as it was`);
+        else console.log(`updated ${lockShown}`);
       }
     } catch (e) {
       if (e instanceof CompileError) {

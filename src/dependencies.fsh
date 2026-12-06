@@ -239,6 +239,20 @@ class Resolver {
 // lockfile may change.
 /** @throws {CompileError | Error | IoError} */
 export function resolvePackages(entry: string, locking: Ref<Locking>): Package[] | undefined {
+  const r = resolved(entry, locking);
+  return r === undefined ? undefined : r.packages;
+}
+
+// What `fishc update` changes in `fish.lock`, a line for each package, as `lockChanges` writes them.
+/** @throws {CompileError | Error | IoError} */
+export function updateLock(entry: string, locking: Ref<Locking>): string[] {
+  const r = resolved(entry, locking);
+  return r === undefined ? [] : lockChanges(r.lock.file, r.lock.had, r.lock.text);
+}
+
+// The packages, as resolvePackages gives them, and the lock as it was and as it is now.
+/** @throws {CompileError | Error | IoError} */
+function resolved(entry: string, locking: Ref<Locking>): { packages: Package[]; lock: Written } | undefined {
   const file = findManifest(dirname(resolve(entry)));
   if (file === undefined) return undefined;
   let r = new Resolver();
@@ -288,8 +302,8 @@ export function resolvePackages(entry: string, locking: Ref<Locking>): Package[]
     const end = table !== undefined && !Array.isArray(table) ? table.end : 1;
     throw inManifest(new CompileError("E0906", `the dependency '${p.manifest.name}' lists Rust crates under [rust-dependencies]; only the package being built may list them for now`, start, end), manifestFile, src);
   }
-  lock(locking, all, lockDir, own);
-  return packages;
+  const written = lock(locking, all, lockDir, own);
+  return { packages, lock: written };
 }
 
 // The packages the first one reaches through its dependencies, itself first, in the order given:
@@ -329,14 +343,18 @@ function trueAt(t: Ref<Table>, key: string): boolean {
 
 type LockEntry = { name: string; source: string; checksum: string | undefined; version: string | undefined; unsafe: boolean };
 
+// A lockfile's path, its text before a build, if it had one, and its text after.
+type Written = { file: string; had: string | undefined; text: string };
+
 // Writes `fish.lock` in `rootDir`, the workspace's root or the package's own directory, when what
 // it resolves to has changed, after checking that each git package's files still hash to what the
 // lock recorded. The packages in `own`, the one built and its workspace's members, aren't locked.
+// Gives the lock as it was and as it is, written or, under `dryRun`, as it would be.
 /** @throws {CompileError | IoError} */
-function lock(locking: Ref<Locking>, packages: Ref<Package[]>, rootDir: string, own: Ref<Set<string>>): void {
+function lock(locking: Ref<Locking>, packages: Ref<Package[]>, rootDir: string, own: Ref<Set<string>>): Written {
   const file = join(rootDir, LOCKFILE);
   const had = existsSync(file) ? readFileSync(file, "utf8") : undefined;
-  if (packages.every((p) => own.has(p.dir)) && had === undefined) return;
+  if (packages.every((p) => own.has(p.dir)) && had === undefined) return { file, had, text: "" };
   const recorded = had === undefined ? new Map<string, Table>() : locked(file, had);
   let entries: LockEntry[] = [];
   for (let i: usize = 0; i < packages.length; i++) {
@@ -365,12 +383,45 @@ function lock(locking: Ref<Locking>, packages: Ref<Package[]>, rootDir: string, 
     lines.push(`\n[[package]]\nname = "${e.name}"${version}\nsource = ${JSON.stringify(e.source)}${sum}${e.unsafe ? "\nunsafe = true" : ""}`);
   }
   const text = lines.join("\n") + "\n";
-  if (text === had) return;
+  if (text === had || locking.dryRun === true) return { file, had, text };
   if (locking.locked) throw inManifest(new CompileError("E0906", `${LOCKFILE} is out of date with ${MANIFEST}, and --locked keeps it as it is; build without --locked to update it, then commit it`, 0, 1), had === undefined ? join(rootDir, MANIFEST) : file, had);
   // Written beside it and moved over it, so a build reading it never sees half a lock.
   const next = `${file}.${randomUUID()}.tmp`;
   writeFileSync(next, text);
   renameSync(next, file);
+  return { file, had, text };
+}
+
+// What changed between two texts of a lockfile, a line per package by name: `updated <name> <old>
+// -> <new>`, `added <name> <version>` or `removed <name> <version>`. A registry package is shown by
+// its version, a path or git one, which has none, by its source. A missing or empty lock has none.
+/** @throws {CompileError | IoError} */
+export function lockChanges(file: string, had: string | undefined, text: string): string[] {
+  const before = shownVersions(file, had);
+  const after = shownVersions(file, text);
+  let names = new Set<string>();
+  for (const n of before.keys()) names.add(n);
+  for (const n of after.keys()) names.add(n);
+  let sorted = [...names];
+  sorted.sort();
+  let out: string[] = [];
+  for (const n of sorted) {
+    const was = before.get(n);
+    const now = after.get(n);
+    if (was !== undefined && now !== undefined && was !== now) out.push(`updated ${n} ${was} -> ${now}`);
+    else if (was === undefined && now !== undefined) out.push(`added ${n} ${now}`);
+    else if (was !== undefined && now === undefined) out.push(`removed ${n} ${was}`);
+  }
+  return out;
+}
+
+// Each package a lockfile's text records, by name, shown by its version or else its source.
+/** @throws {CompileError | IoError} */
+function shownVersions(file: string, src: string | undefined): Map<string, string> {
+  let shown = new Map<string, string>();
+  if (src === undefined || src === "") return shown;
+  for (const [name, t] of locked(file, src)) shown.set(name, stringAt(t, "version") ?? stringAt(t, "source") ?? "");
+  return shown;
 }
 
 // An error at the program's own request for the package it is about, or its first one.
