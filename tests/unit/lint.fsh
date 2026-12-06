@@ -390,7 +390,7 @@ test("--json prints the hits as one JSON object, and every other line on stderr"
   try {
     const got = JSON.parse<{ hits: JsonHit[]; files: usize }>(run.out);
     assert(got.files === 1 && got.hits.length === 1, `stdout: ${run.out}`);
-    const h = got.hits[0]!;
+    const h = got.hits[0]!.clone();
     same(`${h.file} ${h.rule} ${h.action} ${h.start}-${h.end} ${h.line}:${h.column}-${h.endLine}:${h.endColumn}`, "src/main.fsh R3 reject 17-27 2:3-2:13", "the hit");
     same(h.message, reject("R3"), "the message");
   } catch (e) {
