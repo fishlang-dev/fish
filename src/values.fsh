@@ -4609,20 +4609,20 @@ export class Expressions<C extends Context> implements Union<C> {
     const usage = "'write' takes a string, then an optional offset, length and encoding";
     if (args.length < 1 || args.length > 4) throw new CompileError("E0504", usage, e.start, e.end);
     let numbers: Expr[] = [];
-    let encoding: Ref<Expr> | undefined = undefined;
+    let encodingAt: usize = 0;
     for (let i: usize = 1; i < args.length; i++) {
-      const a: Ref<Expr> = args[i]!;
-      const t = this.value(a);
-      this.ctx.exprsState.once.add(a.id);
+      const t = this.value(args[i]!);
+      this.ctx.exprsState.once.add(args[i]!.id);
       const held = this.isRefType(t) ? this.ctx.typing().rec(t).to : t;
       if (stringLike(this.ctx.tables().typing, held) || i === 3) {
-        if (i + 1 !== args.length) throw new CompileError("E0504", usage, a.start, a.end);
-        encoding = a;
-      } else numbers.push(this.arrayLength(a, false));
+        if (i + 1 !== args.length) throw new CompileError("E0504", usage, args[i]!.start, args[i]!.end);
+        encodingAt = i;
+      } else numbers.push(this.arrayLength(args[i]!, false));
     }
-    const offset = numbers.length > 0 ? numbers[0]! : this.intAt(0n, at);
-    const length = numbers.length > 1 ? numbers[1]! : this.intAt(-1n, at);
-    return this.typedCall("array buffer write text", [object, cloneExpr(args[0]!), offset, length, this.bufferEncoding(encoding, at)], at);
+    const offset = numbers.length > 0 ? cloneExpr(numbers[0]!) : this.intAt(0n, at);
+    const length = numbers.length > 1 ? cloneExpr(numbers[1]!) : this.intAt(-1n, at);
+    const encoding = this.bufferEncoding(encodingAt > 0 ? args[encodingAt]! : undefined, at);
+    return this.typedCall("array buffer write text", [object, cloneExpr(args[0]!), offset, length, encoding], at);
   }
 
   // Whether a Buffer's `indexOf` or `includes` looks for text, as Node's do, rather than a byte.
