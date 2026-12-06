@@ -106,3 +106,73 @@ async function main() {
   await sleep(60);
   console.log("main done");
 }
+// case: semaphore_many
+// expect: took 3, left 1
+// expect: released: 4
+// expect: held: 0
+// expect: waiter took 3, left 1
+// expect: after: 4
+// expect: added: 6
+// expect: zero: 6
+// expect: aborted: 6
+// expect: small first, left 0
+// expect: then 5 together, left 1
+// acquireMany takes its slots together under one Permit, which gives them all back; a waiter for
+// more than is free waits for enough, while one behind it that fits goes first; addPermits adds
+// slots and wakes the waiters they cover.
+async function taker(s: shared<{ gate: Semaphore }>, slots: i64): Promise<i64> {
+  const permit = await s.gate.acquireMany(slots);
+  return s.gate.available();
+}
+
+async function main() {
+  const sem = new Semaphore(4);
+  {
+    const permit = await sem.acquireMany(3);
+    console.log("took 3, left", sem.available());
+  }
+  console.log("released:", sem.available());
+  const state = shared({ gate: new Semaphore(4) });
+  let waiter: JoinHandle<i64>;
+  {
+    const held = await state.gate.acquireMany(4);
+    waiter = spawn(taker(state.clone(), 3));
+    await sleep(10);
+    console.log("held:", state.gate.available());
+  }
+  const left = await waiter;
+  console.log("waiter took 3, left", left);
+  console.log("after:", state.gate.available());
+  state.gate.addPermits(2);
+  console.log("added:", state.gate.available());
+  const none = await state.gate.acquireMany(0);
+  console.log("zero:", state.gate.available());
+  try {
+    const _p = await state.gate.acquireMany(10, AbortSignal.timeout(20));
+  } catch (e) {
+    console.log("aborted:", state.gate.available());
+  }
+  let big: JoinHandle<i64>;
+  {
+    const five = await state.gate.acquireMany(5);
+    let small: JoinHandle<i64>;
+    {
+      const one = await state.gate.acquireMany(1);
+      big = spawn(taker(state.clone(), 5));
+      await sleep(10);
+      small = spawn(taker(state.clone(), 1));
+      await sleep(10);
+    }
+    const first = await small;
+    console.log("small first, left", first);
+  }
+  const second = await big;
+  console.log("then 5 together, left", second);
+}
+// case: semaphore_many_negative
+// panic: a semaphore's number of slots can't be negative
+async function main() {
+  const sem = new Semaphore(2);
+  const n = -1;
+  const _p = await sem.acquireMany(n);
+}

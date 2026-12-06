@@ -121,7 +121,7 @@ function namedPlace(x: Ref<Expr>): boolean {
 // How many arguments a std block's method takes, before any AbortSignal, when it has the method;
 // some are the std's own, which only its code calls.
 function blockArity(which: string, name: string, std: boolean): usize | undefined {
-  if (which === "Semaphore") return name === "acquire" || name === "available" ? 0 : undefined;
+  if (which === "Semaphore") return name === "acquire" || name === "available" ? 0 : name === "acquireMany" || name === "addPermits" ? 1 : undefined;
   if (which === "Channel") return name === "send" || (name === "settle" && std) ? 1 : name === "receive" || name === "close" ? 0 : undefined;
   if (which === "AbortController") return name === "abort" ? 0 : undefined;
   if (which === "AbortSignal") return name === "throwIfAborted" ? 0 : undefined;
@@ -5598,10 +5598,10 @@ export class Expressions<C extends Context> implements Union<C> {
     if (which === "TaskGroup" && callee.name === "spawn") return this.groupSpawn(e, callee);
     // A wait may also take an AbortSignal, as its last argument.
     const sockets = callee.name === "accept" || callee.name === "read" || callee.name === "write";
-    const waits = callee.name === "acquire" || callee.name === "send" || callee.name === "receive" || sockets;
+    const waits = callee.name === "acquire" || callee.name === "acquireMany" || callee.name === "send" || callee.name === "receive" || sockets;
     const count = blockArity(which, callee.name, e.start >= STD_BASE);
     if (count === undefined) {
-      const has = which === "Semaphore" ? "it has 'acquire' and 'available'" : which === "Channel" ? "it has 'send', 'receive', 'close' and 'clone'"
+      const has = which === "Semaphore" ? "it has 'acquire', 'acquireMany', 'addPermits' and 'available'" : which === "Channel" ? "it has 'send', 'receive', 'close' and 'clone'"
         : which === "AbortController" ? "it has 'abort' and 'signal'" : which === "AbortSignal" ? "it has 'throwIfAborted' and 'aborted'" : which === "TaskGroup" ? "it has 'spawn' and 'signal'"
         : which === "TcpListener" ? "it has 'accept' and 'port'" : which === "UnixListener" ? "it has 'accept', and dropping it stops listening but leaves its socket file" : which === "TcpStream" || which === "UnixStream" ? "it has 'read', 'write' and 'clone', and dropping it closes it" : "dropping it gives its slot back";
       throw new CompileError("E0502", `'${this.ctx.typing().show(t)}' has no method '${callee.name}'; ${has}`, callee.start, callee.end);
@@ -5619,6 +5619,15 @@ export class Expressions<C extends Context> implements Union<C> {
       this.coerceAs(e.args[0]!, given, of, "argument of type ", " is not assignable to parameter of type ", "");
     }
     if (callee.name === "available") return { type: "i64", what: "'available'" };
+    // `acquireMany(slots)` waits for that many slots at once, under one Permit, and
+    // `addPermits(slots)` adds slots.
+    if (callee.name === "acquireMany" || callee.name === "addPermits") {
+      this.expect(e.args[0]!, "i64");
+      const given = this.value(e.args[0]!);
+      const message = `'${callee.name}' takes a number of slots as an 'i64', not '${this.ctx.typing().show(given)}'`;
+      this.coerce(e.args[0]!, given, "i64", message);
+      if (callee.name === "addPermits") return { type: "void", what: "'addPermits'" };
+    }
     // std's own TLS setup, `startTls(serverName, ca, alpn)` on a stream and `listenTls(cert, key)`
     // and `reloadTls(cert, key)` on a listener, giving why it failed, or an empty string;
     // `protocol()` gives what ALPN chose, and `tlsSession()` what the session agreed, as
@@ -5655,7 +5664,7 @@ export class Expressions<C extends Context> implements Union<C> {
       return { type: "void", what: "'throwIfAborted'" };
     }
     if (callee.name === "close" || callee.name === "settle") return { type: "void", what: `'${callee.name}'` };
-    const waited: "acquire" | "send" | "receive" = callee.name === "acquire" ? "acquire" : callee.name === "send" ? "send" : "receive";
+    const waited: "acquire" | "send" | "receive" = callee.name === "acquire" || callee.name === "acquireMany" ? "acquire" : callee.name === "send" ? "send" : "receive";
     const held = this.ctx.typing().rec(t).of;
     const of = this.ctx.tables().typing.lowerKeepingBrands(held);
     const error = signalled ? this.abortError() : undefined;
