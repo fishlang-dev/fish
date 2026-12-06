@@ -109,10 +109,10 @@ function main() {
   console.log(Buffer.from("hi", encoding));
 }
 // case: buffer_refused_method
-// error: 'buf.writeUInt32BE' isn't supported yet; a Buffer has toString, equals, compare and the read methods, and the methods of a Uint8Array
+// error: 'buf.writeUIntBE' isn't supported yet; a Buffer has toString, equals, compare, write, copy, the swaps and the read and write methods, and the methods of a Uint8Array
 function main() {
   let b = Buffer.alloc(4);
-  b.writeUInt32BE(1, 0);
+  b.writeUIntBE(1, 0, 4);
 }
 // case: buffer_refused_static
 // error: 'Buffer.isBuffer' isn't supported yet; Buffer has from, alloc, allocUnsafe, concat, byteLength, compare
@@ -175,4 +175,81 @@ function main() {
 function main() {
   const list = [Buffer.from([1, 2]), Buffer.from([3])];
   console.log(Buffer.concat(list, 2), Buffer.concat(list, 5), Buffer.concat(list, 0));
+}
+// case: buffer_writes
+// expect: 4 6 <Buffer de ad be ef fe ff 00 00>
+// expect: <Buffer ff ff ff ff ff ff ff ff> <Buffer ff ff ff ff ff ff ff fe>
+// expect: <Buffer 3f f8 00 00 00 00 00 00> <Buffer 00 00 c0 3f 00 00 00 00>
+// expect: 1.5 -2 3735928559
+// expect: The value of "value" is out of range. It must be >= 0 and <= 255. Received 256 ERR_OUT_OF_RANGE
+// expect: The value of "offset" is out of range. It must be >= 0 and <= 6. Received 7 ERR_OUT_OF_RANGE
+// The fixed-width writes put a value at an offset in either byte order and give the offset past
+// it, refusing a value out of range or an offset past the end with Node's RangeError.
+function main(): void throws RangeError {
+  let b = Buffer.alloc(8);
+  const big = b.writeUInt32BE(0xdeadbeef);
+  const small = b.writeInt16LE(-2, 4);
+  console.log(big, small, b);
+  b.writeBigUInt64LE(18446744073709551615n, 0);
+  let c = Buffer.alloc(8);
+  c.writeBigInt64BE(-2n);
+  console.log(b, c);
+  b.writeDoubleBE(1.5, 0);
+  c.writeFloatLE(1.5, 0);
+  console.log(b, c);
+  console.log(c.readFloatLE(0), Buffer.from([0xfe, 0xff]).readInt16LE(0), Buffer.from([0xde, 0xad, 0xbe, 0xef]).readUInt32BE());
+  try {
+    b.writeUInt8(256);
+  } catch (e) {
+    console.log(e.message, e.code);
+  }
+  try {
+    b.writeUint16BE(1, 7);
+  } catch (e) {
+    console.log(e.message, e.code);
+  }
+}
+// case: buffer_write_copy_swap
+// expect: 3 <Buffer 00 00 61 c3 a9>
+// expect: 1 <Buffer ff 00 61 c3 a9>
+// expect: 2 <Buffer 68 69 00 00 00>
+// expect: 2
+// expect: 2 <Buffer 09 ff 00>
+// expect: 0 1
+// expect: <Buffer 02 01 04 03> <Buffer 04 03 02 01>
+// expect: Buffer size must be a multiple of 64-bits ERR_INVALID_BUFFER_SIZE
+// write puts as much of a string as fits, never part of a character; copy as many bytes as fit;
+// the swaps reverse each group of bytes in place.
+function main(): void throws RangeError {
+  let t = Buffer.alloc(5);
+  const text = t.write("aéb", 2);
+  console.log(text, t);
+  const hex = t.write("ffee", 0, 1, "hex");
+  console.log(hex, t);
+  let u = Buffer.alloc(5);
+  const hi = u.write("hi");
+  console.log(hi, u);
+  console.log(u.write("hé", "latin1"));
+  let dst = Buffer.from([9, 9, 9]);
+  const copied = t.copy(dst, 1);
+  console.log(copied, dst);
+  const none = t.copy(dst, 3);
+  const last = t.copy(dst, 0, 4);
+  console.log(none, last);
+  let s = Buffer.from([1, 2, 3, 4]);
+  s.swap16();
+  let w = Buffer.from([1, 2, 3, 4]);
+  w.swap32();
+  console.log(s, w);
+  try {
+    w.swap64();
+  } catch (e) {
+    console.log(e.message, e.code);
+  }
+}
+// case: buffer_write_needs_mut
+// error: cannot
+function main(): void throws RangeError {
+  const b = Buffer.alloc(2);
+  b.writeUInt8(1);
 }

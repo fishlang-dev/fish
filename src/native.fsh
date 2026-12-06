@@ -11743,6 +11743,79 @@ int32_t fsh_rt_udp_connect(fsh_socket *s, fsh_str *host, int64_t port, fsh_str *
   return 1;
 }
 
+#if !defined(_WIN32) && !defined(__wasi__)
+#include <net/if.h>
+#endif
+#ifndef IPV6_JOIN_GROUP
+#define IPV6_JOIN_GROUP IPV6_ADD_MEMBERSHIP
+#define IPV6_LEAVE_GROUP IPV6_DROP_MEMBERSHIP
+#endif
+
+// A multicast group's join (3) or leave (4), on iface, an interface's IPv4 address for an IPv4
+// group and its name for an IPv6 one, or the system's choice when empty.
+static int32_t fsh_udp_membership(fsh_socket *s, int32_t which, const char *group, const char *iface, fsh_str **message) {
+  const char *doing = which == 3 ? "can't join the multicast group" : "can't leave the multicast group";
+  struct in_addr v4;
+  struct in6_addr v6;
+  if (inet_pton(AF_INET, group, &v4) == 1) {
+    struct ip_mreq m;
+    memset(&m, 0, sizeof m);
+    m.imr_multiaddr = v4;
+    m.imr_interface.s_addr = htonl(INADDR_ANY);
+    if (iface[0] && inet_pton(AF_INET, iface, &m.imr_interface) != 1) return fsh_io_parts(message, "an IPv4 group's interface is given by its IPv4 address, like \"192.168.1.2\"", "EINVAL", "setsockopt", NULL);
+    if (setsockopt(s->fd, IPPROTO_IP, which == 3 ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP, (const void *)&m, sizeof m) < 0) return fsh_io_failed(message, doing, "setsockopt");
+    return 1;
+  }
+  if (inet_pton(AF_INET6, group, &v6) == 1) {
+    struct ipv6_mreq m;
+    memset(&m, 0, sizeof m);
+    m.ipv6mr_multiaddr = v6;
+#if defined(_WIN32) || defined(__wasi__)
+    m.ipv6mr_interface = (unsigned)strtoul(iface, NULL, 10);
+#else
+    m.ipv6mr_interface = iface[0] ? if_nametoindex(iface) : 0;
+#endif
+    if (iface[0] && m.ipv6mr_interface == 0) {
+      char text[200];
+      snprintf(text, sizeof text, "no network interface is named '%.100s'", iface);
+      return fsh_io_parts(message, text, "ENODEV", "setsockopt", NULL);
+    }
+    if (setsockopt(s->fd, IPPROTO_IPV6, which == 3 ? IPV6_JOIN_GROUP : IPV6_LEAVE_GROUP, (const void *)&m, sizeof m) < 0) return fsh_io_failed(message, doing, "setsockopt");
+    return 1;
+  }
+  return fsh_io_parts(message, "a multicast group is an IPv4 or IPv6 address, like \"239.1.2.3\" or \"ff02::1\"", "EINVAL", "setsockopt", NULL);
+}
+
+// A UdpSocket's options, set at once: 'setBroadcast(on)' (0), 'setMulticastTtl(hops)' (1),
+// 'setMulticastLoop(on)' (2), with value; 'joinMulticast(group, iface)' (3) and
+// 'leaveMulticast(group, iface)' (4). Each is set at the level the socket's own family takes,
+// IPv6 for one bound to "::". 1 when set, or 5 with the reason.
+int32_t fsh_rt_udp_option(fsh_socket *s, int32_t which, int64_t value, fsh_str *group, fsh_str *iface, fsh_str **message) {
+  int on = value != 0;
+  if (which == 0) return setsockopt(s->fd, SOL_SOCKET, SO_BROADCAST, (const void *)&on, sizeof on) == 0 ? 1 : fsh_io_failed(message, "can't set broadcast", "setsockopt");
+  if (which == 1 || which == 2) {
+    if (which == 1 && (value < 0 || value > 255)) return fsh_io_parts(message, "a multicast TTL is from 0 to 255", "EINVAL", "setsockopt", NULL);
+    struct sockaddr_storage own;
+    socklen_t size = sizeof own;
+    if (getsockname(s->fd, (struct sockaddr *)&own, &size) < 0) return fsh_io_failed(message, "can't read the socket's address", "getsockname");
+    int set;
+    if (own.ss_family == AF_INET6) {
+      int n = which == 1 ? (int)value : on;
+      set = setsockopt(s->fd, IPPROTO_IPV6, which == 1 ? IPV6_MULTICAST_HOPS : IPV6_MULTICAST_LOOP, (const void *)&n, sizeof n);
+    } else {
+      // BSD takes these as a byte, and Linux takes a byte too.
+      unsigned char n = (unsigned char)(which == 1 ? value : on);
+      set = setsockopt(s->fd, IPPROTO_IP, which == 1 ? IP_MULTICAST_TTL : IP_MULTICAST_LOOP, (const void *)&n, sizeof n);
+    }
+    return set == 0 ? 1 : fsh_io_failed(message, which == 1 ? "can't set the multicast TTL" : "can't set multicast loopback", "setsockopt");
+  }
+  char *g = fsh_rt_str_cstring(group), *i = fsh_rt_str_cstring(iface);
+  int32_t done = g && i ? fsh_udp_membership(s, which, g, i, message) : fsh_io_parts(message, "a multicast group or interface holds a NUL byte", "EINVAL", "setsockopt", NULL);
+  fsh_rt_free(g);
+  fsh_rt_free(i);
+  return done;
+}
+
 // Polls 'sendTo(bytes, host, port)', or 'send(bytes)' to the connected peer when host is NULL. A
 // datagram goes whole or not at all, so there is no partial send to resume.
 int32_t fsh_rt_udp_send(fsh_socket *s, fsh_array *bytes, fsh_str *host, int64_t port, fsh_task *task, fsh_str **message) {

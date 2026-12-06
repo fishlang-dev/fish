@@ -253,9 +253,9 @@ const BUILTINS = new Map<string, Equivalent>([
   ["https", PLANNED("node:http server shim")], ["tls", PLANNED("node:tls")], ["http2", PLANNED("node:http server shim")], ["child_process", STD("std:child_process, for spawnSync, execFileSync and execSync")],
   ["events", PLANNED("EventTarget and EventEmitter")], ["url", STD("std:url, for fileURLToPath and pathToFileURL")], ["querystring", PLANNED("node:querystring")],
   ["os", STD("std:os, for hostname, tmpdir, homedir, platform and availableParallelism")], ["zlib", STD("std:zlib, for gzipSync, gunzipSync, deflateSync, inflateSync, deflateRawSync, inflateRawSync and unzipSync, and those seven as promises")], ["stream", STD("ReadableStream and WritableStream, as globals")],
-  ["buffer", STD("Buffer, for from, alloc, allocUnsafe, concat, byteLength, compare, equals, toString, indexOf and includes of text, and the read methods")], ["assert", STD("std:assert, for the default export and ok")], ["timers", STD("the setTimeout and setInterval globals")],
+  ["buffer", STD("Buffer, for from, alloc, allocUnsafe, concat, byteLength, compare, equals, toString, indexOf and includes of text, write, copy, swap16, swap32 and swap64, and the fixed-width read and write methods")], ["assert", STD("std:assert, for the default export and ok")], ["timers", STD("the setTimeout and setInterval globals")],
   // `dns` isn't here: connect and fetch look host names up, but no plan item gives `dns.lookup`.
-  // `buffer` is the Buffer global; its methods std lacks, such as `writeUInt32BE`, are found by name.
+  // `buffer` is the Buffer global; its methods std lacks, such as `readUIntBE`, are found by name.
   // `crypto` is more than std's random functions and one-shot hashes: an import of only those is portable.
   ["readline", STD("the readLine global and std:stdin, for lines, text and bytes")], ["dgram", STD("UdpSocket")],
   ["process", STD("std:process, for argv, env, exit, platform, arch, execPath, cwd, chdir, pid, on, once, kill, signals, stdout.write and stderr.write")], ["perf_hooks", STD("the global performance, for now()")],

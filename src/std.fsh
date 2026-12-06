@@ -6308,12 +6308,18 @@ export const BUFFER_READS: Record<string, string> = {
   readBigUInt64LE: "u64", readBigUInt64BE: "u64", readBigUint64LE: "u64", readBigUint64BE: "u64", readBigInt64LE: "i64", readBigInt64BE: "i64",
   readFloatLE: "f32", readFloatBE: "f32", readDoubleLE: "f64", readDoubleBE: "f64",
 };
+export const BUFFER_WRITES: Record<string, string> = {
+  writeUInt8: "u8", writeUint8: "u8", writeInt8: "i8",
+  writeUInt16LE: "u16", writeUInt16BE: "u16", writeUint16LE: "u16", writeUint16BE: "u16", writeInt16LE: "i16", writeInt16BE: "i16",
+  writeUInt32LE: "u32", writeUInt32BE: "u32", writeUint32LE: "u32", writeUint32BE: "u32", writeInt32LE: "i32", writeInt32BE: "i32",
+  writeBigUInt64LE: "u64", writeBigUInt64BE: "u64", writeBigUint64LE: "u64", writeBigUint64BE: "u64", writeBigInt64LE: "i64", writeBigInt64BE: "i64",
+  writeFloatLE: "f32", writeFloatBE: "f32", writeDoubleLE: "f64", writeDoubleBE: "f64",
+};
 export const BUFFER_ENCODINGS = ["utf8", "utf-8", "hex", "base64", "base64url", "latin1", "binary", "ascii"];
 // Node's Buffer methods a Uint8Array lacks and std doesn't have yet, refused by name.
 export const BUFFER_REFUSED = new Set([
-  "writeUInt8", "writeUint8", "writeInt8", "writeUInt16LE", "writeUInt16BE", "writeUint16LE", "writeUint16BE", "writeInt16LE", "writeInt16BE", "writeUInt32LE", "writeUInt32BE", "writeUint32LE", "writeUint32BE", "writeInt32LE", "writeInt32BE", "writeBigUInt64LE", "writeBigUInt64BE", "writeBigUint64LE", "writeBigUint64BE", "writeBigInt64LE", "writeBigInt64BE", "writeFloatLE", "writeFloatBE", "writeDoubleLE", "writeDoubleBE",
   "readUIntLE", "readUIntBE", "readIntLE", "readIntBE", "writeUIntLE", "writeUIntBE", "writeIntLE", "writeIntBE",
-  "write", "copy", "toJSON", "swap16", "swap32", "swap64", "toLocaleString", "inspect",
+  "toJSON", "toLocaleString", "inspect",
 ]);
 // Node's Buffer, a Uint8Array whose methods the checker turns into calls of these, in a program
 // that names it. Text is built as bytes and decoded once, since appending to a string copies it.
@@ -6438,7 +6444,8 @@ function __arrayBufferIndexOf(bytes: Ref<u8[]>, s: string, from: i64): i64 {
 function __arrayBufferIncludes(bytes: Ref<u8[]>, s: string, from: i64): boolean {
   return __arrayBufferIndexOf(bytes, s, from) >= 0;
 }
-function __arrayBufferRead(bytes: Ref<u8[]>, offset: i64, size: i64, little: boolean): u64 throws RangeError {
+// Where size bytes from offset fall in bytes, or the RangeError Node throws.
+function __arrayBufferAt(bytes: Ref<u8[]>, offset: i64, size: i64): void throws RangeError {
   const last = (bytes.length as i64) - size;
   if (last < 0) {
     let e = new RangeError("Attempt to access memory outside buffer bounds");
@@ -6450,6 +6457,9 @@ function __arrayBufferRead(bytes: Ref<u8[]>, offset: i64, size: i64, little: boo
     e.code = "ERR_OUT_OF_RANGE";
     throw e;
   }
+}
+function __arrayBufferRead(bytes: Ref<u8[]>, offset: i64, size: i64, little: boolean): u64 throws RangeError {
+  __arrayBufferAt(bytes, offset, size);
   let v: u64 = 0;
   for (let i = 0; i < size; i++) v = (v << 8) | (bytes[(offset + (little ? size - 1 - i : i)) as usize] as u64);
   return v;
@@ -6473,7 +6483,110 @@ function __arrayBufferReadF64(b: Ref<u8[]>, o: i64, little: boolean): f64 throws
   let x: f64 = 0;
   unsafe { fsh_rt_bytes_copy(mutPtrOf(x) as MutPtr<u8>, ptrOf(bits) as Ptr<u8>, 8) };
   return x;
+}function __arrayBufferValueRange(value: string, min: string, max: string): RangeError {
+  let e = new RangeError("The value of \"value\" is out of range. It must be >= " + min + " and <= " + max + ". Received " + value);
+  e.code = "ERR_OUT_OF_RANGE";
+  return e;
 }
+// Writes v's low size bytes at offset, in the order asked, and gives the offset past them.
+function __arrayBufferWrite(bytes: Mut<u8[]>, v: u64, offset: i64, size: i64, little: boolean): i64 throws RangeError {
+  __arrayBufferAt(bytes, offset, size);
+  let rest = v;
+  for (let i = 0; i < size; i++) {
+    bytes[(offset + (little ? i : size - 1 - i)) as usize] = (rest & 255) as u8;
+    rest = rest >> 8;
+  }
+  return offset + size;
+}
+// An integer of size bytes, checked against the range Node checks it against.
+function __arrayBufferWriteInt(bytes: Mut<u8[]>, value: i64, offset: i64, size: i64, little: boolean, signed: boolean): i64 throws RangeError {
+  const bits = size * 8;
+  const min: i64 = signed ? -(1 << (bits - 1)) : 0;
+  const max: i64 = signed ? (1 << (bits - 1)) - 1 : (1 << bits) - 1;
+  if (value < min || value > max) throw __arrayBufferValueRange(String(value), String(min), String(max));
+  return __arrayBufferWrite(bytes, (value & ((1 << bits) - 1)) as u64, offset, size, little);
+}
+function __arrayBufferWriteU8(b: Mut<u8[]>, v: i64, o: i64, little: boolean): i64 throws RangeError { return __arrayBufferWriteInt(b, v, o, 1, little, false); }
+function __arrayBufferWriteI8(b: Mut<u8[]>, v: i64, o: i64, little: boolean): i64 throws RangeError { return __arrayBufferWriteInt(b, v, o, 1, little, true); }
+function __arrayBufferWriteU16(b: Mut<u8[]>, v: i64, o: i64, little: boolean): i64 throws RangeError { return __arrayBufferWriteInt(b, v, o, 2, little, false); }
+function __arrayBufferWriteI16(b: Mut<u8[]>, v: i64, o: i64, little: boolean): i64 throws RangeError { return __arrayBufferWriteInt(b, v, o, 2, little, true); }
+function __arrayBufferWriteU32(b: Mut<u8[]>, v: i64, o: i64, little: boolean): i64 throws RangeError { return __arrayBufferWriteInt(b, v, o, 4, little, false); }
+function __arrayBufferWriteI32(b: Mut<u8[]>, v: i64, o: i64, little: boolean): i64 throws RangeError { return __arrayBufferWriteInt(b, v, o, 4, little, true); }
+function __arrayBufferWriteU64(b: Mut<u8[]>, v: bigint, o: i64, little: boolean): i64 throws RangeError {
+  if (v < 0n || v > 18446744073709551615n) throw __arrayBufferValueRange(String(v) + "n", "0n", "2n ** 64n - 1n");
+  return __arrayBufferWrite(b, v as u64, o, 8, little);
+}
+function __arrayBufferWriteI64(b: Mut<u8[]>, v: bigint, o: i64, little: boolean): i64 throws RangeError {
+  if (v < -9223372036854775808n || v > 9223372036854775807n) throw __arrayBufferValueRange(String(v) + "n", "-(2n ** 63n)", "2n ** 63n - 1n");
+  return __arrayBufferWrite(b, (v + 18446744073709551616n) % 18446744073709551616n as u64, o, 8, little);
+}
+function __arrayBufferWriteF32(b: Mut<u8[]>, v: f64, o: i64, little: boolean): i64 throws RangeError {
+  const x = v as f32;
+  let bits: u32 = 0;
+  unsafe { fsh_rt_bytes_copy(mutPtrOf(bits) as MutPtr<u8>, ptrOf(x) as Ptr<u8>, 4) };
+  return __arrayBufferWrite(b, bits as u64, o, 4, little);
+}
+function __arrayBufferWriteF64(b: Mut<u8[]>, v: f64, o: i64, little: boolean): i64 throws RangeError {
+  let bits: u64 = 0;
+  unsafe { fsh_rt_bytes_copy(mutPtrOf(bits) as MutPtr<u8>, ptrOf(v) as Ptr<u8>, 8) };
+  return __arrayBufferWrite(b, bits, o, 8, little);
+}
+// buf.write(s, offset, length, encoding): as many of s's bytes as fit from offset, a UTF-8
+// character that doesn't fit whole left out, as Node leaves it; the count written.
+function __arrayBufferWriteText(b: Mut<u8[]>, s: string, offset: i64, length: i64, encoding: BufferEncoding): i64 throws RangeError {
+  const size = b.length as i64;
+  if (offset < 0 || offset > size) {
+    let e = new RangeError("The value of \"offset\" is out of range. It must be >= 0 && <= " + String(size) + ". Received " + String(offset));
+    e.code = "ERR_OUT_OF_RANGE";
+    throw e;
+  }
+  const bytes = __arrayBufferFrom(s, encoding);
+  let n = bytes.length as i64;
+  if (n > size - offset) n = size - offset;
+  if (length >= 0 && n > length) n = length;
+  if ((encoding === "utf8" || encoding === "utf-8") && n < (bytes.length as i64)) {
+    while (n > 0 && (bytes[n as usize] & 0xC0) === 0x80) n--;
+  }
+  for (let i: i64 = 0; i < n; i++) b[(offset + i) as usize] = bytes[i as usize];
+  return n;
+}
+// buf.copy(target, targetStart, sourceStart, sourceEnd): the bytes that fit copied into target,
+// and their count.
+function __arrayBufferCopy(source: Ref<u8[]>, target: Mut<u8[]>, targetStart: i64, sourceStart: i64, sourceEnd: i64): i64 throws RangeError {
+  const size = source.length as i64;
+  const name = targetStart < 0 ? "targetStart" : sourceStart < 0 || sourceStart > size ? "sourceStart" : sourceEnd < 0 ? "sourceEnd" : "";
+  if (name.length > 0) {
+    const bad = name === "targetStart" ? targetStart : name === "sourceStart" ? sourceStart : sourceEnd;
+    let e = new RangeError("The value of \"" + name + "\" is out of range. It must be >= 0" + (name === "sourceStart" ? " && <= " + String(size) : "") + ". Received " + String(bad));
+    e.code = "ERR_OUT_OF_RANGE";
+    throw e;
+  }
+  const end = sourceEnd > size ? size : sourceEnd;
+  const room = (target.length as i64) - targetStart;
+  if (room <= 0 || sourceStart >= end) return 0;
+  const n = end - sourceStart < room ? end - sourceStart : room;
+  for (let i: i64 = 0; i < n; i++) target[(targetStart + i) as usize] = source[(sourceStart + i) as usize];
+  return n;
+}
+// buf.swap16(), swap32() and swap64(): each group of size bytes reversed in place.
+function __arrayBufferSwap(b: Mut<u8[]>, size: i64): void throws RangeError {
+  const n = b.length as i64;
+  if (n % size !== 0) {
+    let e = new RangeError("Buffer size must be a multiple of " + String(size * 8) + "-bits");
+    e.code = "ERR_INVALID_BUFFER_SIZE";
+    throw e;
+  }
+  for (let at: i64 = 0; at < n; at += size) {
+    for (let i: i64 = 0; i < size / 2; i++) {
+      const x = b[(at + i) as usize];
+      b[(at + i) as usize] = b[(at + size - 1 - i) as usize];
+      b[(at + size - 1 - i) as usize] = x;
+    }
+  }
+}
+function __arrayBufferSwap16(b: Mut<u8[]>): void throws RangeError { __arrayBufferSwap(b, 2); }
+function __arrayBufferSwap32(b: Mut<u8[]>): void throws RangeError { __arrayBufferSwap(b, 4); }
+function __arrayBufferSwap64(b: Mut<u8[]>): void throws RangeError { __arrayBufferSwap(b, 8); }
 `;
 
 // btoa and atob, each in a program that names it and doesn't declare it, so a program's own
@@ -8635,19 +8748,17 @@ function encoded(digest: Ref<u8[]>, encoding: "hex" | "base64" | "base64url"): s
 }
 
 // Node's createHash and createHmac: input taken in pieces, as update(a).update(b), each hashed as
-// it comes, then digest gives text in one of hash's encodings.
+// it comes, then digest gives the raw bytes, or text in one of hash's encodings.
 export class Hash {
   #which: i64;
   // The padded key of an HMAC.
   #key: u8[] | null;
   #state: u8[];
 
-  constructor(algorithm: "sha1" | "sha256", key: u8[] | null) {
-    const which: i64 = algorithm === "sha1" ? 1 : 256;
+  constructor(which: i64, key: u8[] | null, state: u8[]) {
     this.#which = which;
-    const padded = key === null ? null : hmacKey(which, key);
-    this.#state = padded === null ? shaStart(which) : hmacStart(which, padded);
-    this.#key = padded;
+    this.#key = key;
+    this.#state = state;
   }
 
   update(this: Mut<this>, data: string | u8[]): Mut<this> {
@@ -8655,19 +8766,33 @@ export class Hash {
     return this;
   }
 
-  digest(encoding: "hex" | "base64" | "base64url"): string {
+  digest(): Buffer;
+  digest(encoding: "hex" | "base64" | "base64url"): string;
+  digest(encoding?: "hex" | "base64" | "base64url"): Buffer | string {
     const key: Ref<u8[] | null> = this.#key;
-    if (key !== null) return encoded(hmacEnd(this.#which, key, this.#state), encoding);
-    return encoded(shaEnd(this.#which, this.#state), encoding);
+    const bytes = key !== null ? hmacEnd(this.#which, key, this.#state) : shaEnd(this.#which, this.#state);
+    const e = encoding;
+    if (e === null) return bytes;
+    return encoded(bytes, e);
+  }
+
+  // A hash fed what this one has been, going on apart from it, as Node's hash.copy() does. An
+  // HMAC's copy keeps its key.
+  copy(): Hash {
+    return new Hash(this.#which, this.#key.clone(), this.#state.clone());
   }
 }
 
 export function createHash(algorithm: "sha1" | "sha256"): Hash {
-  return new Hash(algorithm, null);
+  const which: i64 = algorithm === "sha1" ? 1 : 256;
+  return new Hash(which, null, shaStart(which));
 }
 
 export function createHmac(algorithm: "sha1" | "sha256", key: string | u8[]): Hash {
-  return new Hash(algorithm, bytesOf(key));
+  const which: i64 = algorithm === "sha1" ? 1 : 256;
+  const padded = hmacKey(which, bytesOf(key));
+  const state = hmacStart(which, padded);
+  return new Hash(which, padded, state);
 }
 `,
   // The checker gives these their meaning, as each takes values of any type; a rest parameter
@@ -15226,7 +15351,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
 }
 
 // The names std gives a program a library under where they would clash: the prelude's helpers,
-// declared and called as `__arrayFilled`, become `array filled`; std's classes a program declares
+// declared and called as `__arrayFilled`, become `array filled`, as do such fields and methods of
+// std's classes, which no program can then reach; std's classes a program declares
 // its own of become `std URL`; and the JSON value alias takes its unwritable name, shown as `Json`.
 type Renaming = { kind: "helpers" } | { kind: "own"; names: Set<string> } | { kind: "json" };
 
@@ -15234,7 +15360,7 @@ type Renaming = { kind: "helpers" } | { kind: "own"; names: Set<string> } | { ki
 function renameOf(renaming: Ref<Renaming>, kind: string, name: string): string | undefined {
   if (renaming.kind === "json") return (kind === "ref" || kind === "typeAlias") && name === "JsonValue" ? JSON_VALUE_NAME : undefined;
   if (renaming.kind === "own") return (kind === "class" || kind === "ident" || kind === "ref") && renaming.names.has(name) ? `std ${name}` : undefined;
-  const helper = kind === "function" || kind === "ident" || kind === "typeAlias" || kind === "ref" || kind === "field" || kind === "member";
+  const helper = kind === "function" || kind === "ident" || kind === "typeAlias" || kind === "ref" || kind === "field" || kind === "method" || kind === "member";
   if (!helper || !/^__(array|iter|promise|timer|timeout|router|url|date|number)/.test(name)) return undefined;
   let out = "";
   for (const c of name.slice(2)) out += c >= "A" && c <= "Z" ? ` ${c.toLowerCase()}` : c;
@@ -15285,6 +15411,9 @@ function renamed(statements: Mut<Stmt[]>, renaming: Ref<Renaming>): void {
     } else if (n.of === "classMember") {
       const m = n.node;
       if (m.kind === "field" && typeof m.name === "string") {
+        const name = renameOf(renaming, m.kind, m.name);
+        if (name !== undefined) rewrites.replaceClassMember(m, { ...m, name });
+      } else if (m.kind === "method" && typeof m.name === "string") {
         const name = renameOf(renaming, m.kind, m.name);
         if (name !== undefined) rewrites.replaceClassMember(m, { ...m, name });
       }

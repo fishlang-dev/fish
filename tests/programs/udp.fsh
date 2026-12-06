@@ -186,7 +186,7 @@ async function main(): Promise<void> throws IoError {
   }
 }
 // case: udp_unknown_method
-// error: 'UdpSocket' has no method 'recv'; it has 'sendTo', 'receiveFrom', 'connect', 'send', 'receive', 'clone' and 'port', and dropping it closes it
+// error: 'UdpSocket' has no method 'recv'; it has 'sendTo', 'receiveFrom', 'connect', 'send', 'receive', 'setBroadcast', 'setMulticastTtl', 'setMulticastLoop', 'joinMulticast', 'leaveMulticast', 'clone' and 'port', and dropping it closes it
 async function main(): Promise<void> throws IoError {
   const a = await UdpSocket.bind("127.0.0.1", 0);
   const got = await a.recv();
@@ -207,4 +207,50 @@ async function main(): Promise<void> throws IoError {
 // error: 'UdpSocket.bind' works only when 'main' is an async function, whose runtime waits on sockets
 function main() {
   const s = UdpSocket.bind("127.0.0.1", 0);
+}
+// case: udp_options
+// expect: broadcast: set
+// expect: bad ttl: EINVAL setsockopt a multicast TTL is from 0 to 255
+// expect: multicast: set
+// expect: joined and left: set
+// expect: bad group: EINVAL a multicast group is an IPv4 or IPv6 address, like "239.1.2.3" or "ff02::1"
+// expect: bad interface: EINVAL an IPv4 group's interface is given by its IPv4 address, like "192.168.1.2"
+// expect: v6: set
+// Socket options set at once, over IPv4 and IPv6, and the IoErrors of values they can't take.
+async function main(): Promise<void> throws IoError {
+  const a = await UdpSocket.bind("0.0.0.0", 0);
+  a.setBroadcast(true);
+  a.setBroadcast(false);
+  console.log("broadcast: set");
+  try {
+    a.setMulticastTtl(256);
+  } catch (e) {
+    console.log("bad ttl: " + e.code, e.syscall, e.message);
+  }
+  a.setMulticastTtl(4);
+  a.setMulticastLoop(false);
+  console.log("multicast: set");
+  a.joinMulticast("239.255.42.99");
+  a.leaveMulticast("239.255.42.99", "0.0.0.0");
+  console.log("joined and left: set");
+  try {
+    a.joinMulticast("not a group");
+  } catch (e) {
+    console.log("bad group: " + e.code, e.message);
+  }
+  try {
+    a.joinMulticast("239.255.42.99", "eth0");
+  } catch (e) {
+    console.log("bad interface: " + e.code, e.message);
+  }
+  const b = await UdpSocket.bind("::1", 0);
+  b.setMulticastTtl(1);
+  b.setMulticastLoop(true);
+  console.log("v6: set");
+}
+// case: udp_option_arguments
+// error: 'setMulticastTtl' takes a TTL from 0 to 255 as an 'i64', not 'true'
+async function main(): Promise<void> throws IoError {
+  const a = await UdpSocket.bind("127.0.0.1", 0);
+  a.setMulticastTtl(true);
 }
