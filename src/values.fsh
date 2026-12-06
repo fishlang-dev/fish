@@ -785,10 +785,10 @@ export class Expressions<C extends Context> implements Union<C> {
     else this.expectKeyed(given, t);
   }
 
-  // An object literal's computed keys are known first.
+  // An object literal's computed keys are known first, but a dictionary's are read as it runs.
   /** @throws {CompileError} */
   private expectKeyed(this: Mut<this>, e: Ref<Expr>, t: Type): void {
-    if (e.kind === "object" && this.computesKeys(e)) {
+    if (e.kind === "object" && this.computesKeys(e) && this.literalDict(t) === undefined) {
       const keyed = this.keyed(e);
       this.expectNow(keyed, t);
     } else this.expectNow(e, t);
@@ -803,15 +803,9 @@ export class Expressions<C extends Context> implements Union<C> {
       t = this.ctx.tables().typing.unfolded(to);
     }
     if (e.kind === "object") {
-      const dict = this.dictOf(t);
+      const dict = this.literalDict(t);
       if (dict !== undefined) {
         this.dictLiteral(e, dict);
-        return;
-      }
-      // An optional field's dictionary, too.
-      const optional = this.optionalDict(t);
-      if (optional !== undefined) {
-        this.dictLiteral(e, optional);
         return;
       }
     }
@@ -4631,16 +4625,20 @@ export class Expressions<C extends Context> implements Union<C> {
     return this.callMade(replaced);
   }
 
-  // An object literal meeting a dictionary: the Map it is, made from its entries in order.
+  // An object literal meeting a dictionary: the Map it is, made from its entries in order. A
+  // spread dictionary's entries go in where it is written, and a key written again keeps its first
+  // place with its last value, as a JavaScript object's does.
   /** @throws {CompileError} */
   private dictLiteral(this: Mut<this>, e: Ref<Extract<Expr, { kind: "object" }>>, t: MapType) {
     const at = { start: e.start, end: e.end };
     let entries: Elements = [];
     for (const p of e.props) {
-      if (p.kind === "spread") throw unsupported("spreads into a dictionary", p);
+      if (p.kind === "spread") {
+        entries.push({ id: nextId(this.ctx.tables().ids), kind: "spread", value: this.dictSpread(p.value), start: p.start, end: p.end });
+        continue;
+      }
       if (p.kind !== "property" && p.kind !== "shorthand") throw unsupported("methods and accessors in a dictionary", p);
-      if (p.kind === "property" && typeof p.key !== "string") throw unsupported("computed keys in a dictionary", p);
-      const key: Expr = { id: nextId(this.ctx.tables().ids), kind: "string", value: propName(p), start: p.start, end: p.end };
+      const key: Expr = p.kind === "property" ? this.dictPropKey(p.key, { start: p.start, end: p.end }) : { id: nextId(this.ctx.tables().ids), kind: "string", value: propName(p), start: p.start, end: p.end };
       const value: Expr = p.kind === "property" ? cloneExpr(p.value) : { id: nextId(this.ctx.tables().ids), kind: "ident", name: p.name, start: p.start, end: p.end };
       entries.push({ id: nextId(this.ctx.tables().ids), kind: "array", elements: [key, value], start: p.start, end: p.end });
     }
@@ -4648,6 +4646,24 @@ export class Expressions<C extends Context> implements Union<C> {
     const map: Expr = { id: nextId(this.ctx.tables().ids), kind: "new", callee: { id: nextId(this.ctx.tables().ids), kind: "ident", name: "Map", ...at }, args, typeArgs: [], ...at };
     const made = this.become(e, map);
     this.ctx.exprsState.wanted.setId(made.id, t);
+  }
+
+  // `...d` in a dictionary literal: d's entries, read without taking d.
+  /** @throws {CompileError} */
+  private dictSpread(this: Mut<this>, from: Ref<Expr>): Expr {
+    if (from.kind === "ident") this.ctx.exprsState.objects.add(from.id);
+    const t = this.value(from);
+    this.ctx.exprsState.once.add(from.id);
+    if (this.dictOf(t) === undefined) throw new CompileError("E0119", `only a dictionary spreads into a dictionary, not '${this.ctx.typing().show(t)}'`, from.start, from.end);
+    return this.dictMethod(from, "entries", [], { start: from.start, end: from.end });
+  }
+
+  // A dictionary literal's key: a name as the string it is, a computed one checked to be a string.
+  /** @throws {CompileError} */
+  private dictPropKey(this: Mut<this>, key: Ref<PropertyName>, at: Ref<Span>): Expr {
+    const name = keyText(key);
+    if (typeof key !== "string") return this.dictKey(key);
+    return { id: nextId(this.ctx.tables().ids), kind: "string", value: name, start: at.start, end: at.end };
   }
 
   // `Object.keys(o)`, `Object.values(o)` and `Object.entries(o)`: o's fields are known while
@@ -8077,6 +8093,14 @@ export class Expressions<C extends Context> implements Union<C> {
   private callMade(this: Mut<this>, made: Ref<Expr>): { type: Type; what: string } {
     if (made.kind === "call") return this.call(made);
     return { type: this.typeOf(made), what: "this expression" };
+  }
+
+  // The dictionary an object literal written where `t` is expected makes: t's own, or an
+  // optional field's.
+  private literalDict(this: Mut<this>, given: Type): MapType | undefined {
+    let t = this.ctx.tables().typing.unfolded(given);
+    if (this.isRefType(t)) t = this.ctx.tables().typing.unfolded(this.ctx.typing().rec(t).to);
+    return this.dictOf(t) ?? this.optionalDict(t);
   }
 
   // The one dictionary in a union whose other members no object literal can be, as an Option of
