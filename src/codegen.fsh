@@ -16779,21 +16779,33 @@ class Codegen implements PrintHost, ComptimeHost {
 
 
   // A match built from the starts and ends the runtime wrote at `slots`: slices of s, with null
-  // for a group that took no part.
-  matchValue(this: Mut<this>, regexT: RegexType, match: ObjectType, s: string, slots: string): string {
+  // for a group that took no part. Its `indices` is built the same way with each part a
+  // `[start, end]` pair.
+  matchValue(this: Mut<this>, regexT: RegexType, match: ObjectType, s: string, slots: string, part: Type = "string"): string {
     const at = (cg: Mut<Codegen>, k: usize) => {
       const [p, v] = [cg.temp(), cg.temp()];
       cg.emit(`${p} = getelementptr i64, ptr ${slots}, i64 ${k}`);
       cg.emit(`${v} = load i64, ptr ${p}`);
       return v;
     };
-    // A group's text, or null when it took no part; one of a name's groups that took part.
+    // A group's text, or its start and end as a pair.
+    const piece = (cg: Mut<Codegen>, i: usize, start: string) => {
+      const end = at(cg, i * 2 + 1);
+      if (part !== "string") {
+        const [first, pair] = [cg.temp(), cg.temp()];
+        cg.emit(`${first} = insertvalue ${cg.llvm(part)} undef, i64 ${start}, 0`);
+        cg.emit(`${pair} = insertvalue ${cg.llvm(part)} ${first}, i64 ${end}, 1`);
+        return pair;
+      }
+      const v = cg.temp();
+      cg.emit(`${v} = call ptr @fsh_rt_str_slice(ptr ${s}, i64 ${start}, i64 ${end}, i32 2)`);
+      return v;
+    };
+    // A group's part, or null when it took no part; one of a name's groups that took part.
     const capture = (cg: Mut<Codegen>, indexes: usize[], type: Type) => {
-      if (type === "string") {
-        const v = cg.temp();
-        const line = `${v} = call ptr @fsh_rt_str_slice(ptr ${s}, i64 ${at(cg, indexes[0]! * 2)}, i64 ${at(cg, indexes[0]! * 2 + 1)}, i32 2)`;
-        cg.emit(line);
-        return v;
+      if (type === part) {
+        const start = at(cg, indexes[0]! * 2);
+        return piece(cg, indexes[0]!, start);
       }
       let result = cg.convert("zeroinitializer", "null", type);
       for (const i of indexes) {
@@ -16802,10 +16814,8 @@ class Codegen implements PrintHost, ComptimeHost {
         cg.emit(`${took} = icmp sge i64 ${start}, 0`);
         cg.emit(`br i1 ${took}, label %${yes}, label %${next}`);
         cg.startBlock(yes);
-        const text = cg.temp();
-        const line2 = `${text} = call ptr @fsh_rt_str_slice(ptr ${s}, i64 ${start}, i64 ${at(cg, i * 2 + 1)}, i32 2)`;
-        cg.emit(line2);
-        const some = cg.convert(text, "string", type);
+        const text = piece(cg, i, start);
+        const some = cg.convert(text, part, type);
         const filled = cg.block;
         cg.emit(`br label %${next}`);
         cg.startBlock(next);
@@ -16825,6 +16835,10 @@ class Codegen implements PrintHost, ComptimeHost {
       if (/^\d+$/.test(f.name)) v = capture(this, [parseInt(f.name)! as usize], f.type);
       else if (f.name === "index") v = at(this, 0);
       else if (f.name === "input") v = this.copied(s, "string");
+      else if (f.name === "indices") {
+        const pair = this.tables.typing.tupleType(["i64", "i64"]);
+        v = this.matchValue(regexT, f.type as ObjectType, s, slots, pair);
+      }
       else {
         const named = f.type as ObjectType;
         let inner = "undef";
