@@ -2267,6 +2267,11 @@ export class Expressions<C extends Context> implements Union<C> {
     if (callee.kind === "ident" && callee.name === "String" && (!this.ctx.byName().has("String") || inStd)) {
       if (e.args.length !== 1) throw new CompileError("E0504", "'String' takes 1 argument", e.start, e.end);
       const given = this.operand(e.args[0]!);
+      if (this.displays(given)) {
+        const shown = this.displayed(e.args[0]!, given);
+        const made = this.ctx.tables().rewrites.replace(e, shown);
+        return this.callMade(made);
+      }
       this.joined(e.args[0]!, given, "'String'");
       return { type: "string", what: "'String'" };
     }
@@ -8807,9 +8812,16 @@ export class Expressions<C extends Context> implements Union<C> {
       // Text alone is a literal; with substitutions, a new string.
       case "template":
         if (e.exprs.length === 0) return this.ctx.tables().typing.literalType(e.quasis[0]!);
-        for (const x of e.exprs) {
-          const t = this.operand(x);
-          this.joined(x, t, "a template");
+        {
+          let types: Type[] = [];
+          for (const x of e.exprs) types.push(this.operand(x));
+          if (types.some((t) => this.displays(t))) {
+            let exprs: Expr[] = [];
+            for (let i: usize = 0; i < e.exprs.length; i++) exprs.push(this.displayed(e.exprs[i]!, types[i]!));
+            const made = this.ctx.tables().rewrites.replace(e, templateWith(e, exprs));
+            return this.value(made);
+          }
+          for (let i: usize = 0; i < e.exprs.length; i++) this.joined(e.exprs[i]!, types[i]!, "a template");
         }
         return "string";
       case "member":
@@ -9468,6 +9480,11 @@ export class Expressions<C extends Context> implements Union<C> {
     if (!SUPPORTED_OPERATORS.has(e.op)) throw new CompileError("E0801", `operator '${e.op}' is not supported yet`, e.start, e.end);
     const left = this.operand(e.left);
     const right = this.operand(e.right);
+    if (e.op === "+" && (this.displays(left) || this.displays(right)) && (stringLike(this.ctx.tables().typing, left) || stringLike(this.ctx.tables().typing, right))) {
+      const shown = binaryWith(e, this.displayed(e.left, left), this.displayed(e.right, right));
+      const made = this.ctx.tables().rewrites.replace(e, shown);
+      return this.value(made);
+    }
     if (e.op === "+" && (stringLike(this.ctx.tables().typing, left) || stringLike(this.ctx.tables().typing, right) || enumText(this.ctx.tables().typing, left) || enumText(this.ctx.tables().typing, right))) return this.join(e.left, left, e.right, right);
     const [a, b] = this.sameNumbers(e.left, left, e.right, right, false);
     return binaryType(this.ctx.tables().typing, e.op, a, b, { start: e.start, end: e.end });
@@ -9883,6 +9900,23 @@ export class Expressions<C extends Context> implements Union<C> {
     unformattableFormat(args[0]!, args.length);
   }
 
+  // A class instance written into a string is what its `toString()` gives, as in JavaScript.
+  /** @throws {CompileError} */
+  private displays(this: Mut<this>, t: Type): boolean {
+    return this.kindOf(t) === "class" && this.declares(t as ClassType, "toString");
+  }
+
+  // An operand already checked, as written into a string: itself, or its `toString()` call when
+  // it is an instance with one. Either way its own check is kept for the next read of it.
+  /** @throws {CompileError} */
+  private displayed(this: Mut<this>, x: Ref<Expr>, t: Type): Expr {
+    this.ctx.exprsState.once.add(x.id);
+    if (!this.displays(t)) return cloneExpr(x);
+    const at = { start: x.start, end: x.end };
+    const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(x), name: "toString", optional: false, ...at };
+    return { id: nextId(this.ctx.tables().ids), kind: "call", callee, typeArgs: [], args: [], optional: false, ...at };
+  }
+
   // A value written into a string: text, or a number or boolean written as JavaScript would.
   /** @throws {CompileError} */
   private joined(this: Mut<this>, given: Ref<Expr>, type: Type, into: string): void {
@@ -9903,7 +9937,8 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     // A value of no type is in code an instance never reaches.
     if (isNumeric(type) || type === "boolean" || type === "bigint" || type === "never") return;
-    throw new CompileError("E0510", `${into} works with strings, numbers and booleans, not '${this.ctx.typing().show(type)}'`, e.start, e.end);
+    const hint = this.kindOf(type) === "class" ? `; give '${this.ctx.typing().show(type)}' a 'toString(): string' method to write it` : "";
+    throw new CompileError("E0510", `${into} works with strings, numbers and booleans, not '${this.ctx.typing().show(type)}'${hint}`, e.start, e.end);
   }
 
   // Two operands of different number types meet as one when either is only literals. String
@@ -12230,6 +12265,21 @@ function infoOf(type: Type, test: PatternTest): PatternInfo {
 // A copy of a call, for one made from it.
 function callNode(e: Ref<Call>): Call {
   return { ...e };
+}
+
+function templateWith(e: Ref<Expr>, exprs: Expr[]): Expr {
+  let made = cloneExpr(e);
+  if (made.kind === "template") made.exprs = exprs;
+  return made;
+}
+
+function binaryWith(e: Ref<Expr>, left: Expr, right: Expr): Expr {
+  let made = cloneExpr(e);
+  if (made.kind === "binary") {
+    made.left = left;
+    made.right = right;
+  }
+  return made;
 }
 
 function newNode(e: Ref<Extract<Expr, { kind: "new" }>>): Extract<Expr, { kind: "new" }> {
