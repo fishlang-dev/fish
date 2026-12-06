@@ -4,13 +4,13 @@
 // the bodies that changed. `fishc build`, `fishc check` and `fishc watch` all drive it; the
 // language server holds one per program, and the cache on disk reads and writes one here.
 import { listedFiles } from "./reads.fsh";
-import { readsOf } from "./manifest.fsh";
+import { readsOf, sqlSchemaOf } from "./manifest.fsh";
 import { readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import type { InstanceId } from "./arenas.fsh";
 import { expanded, sourced } from "./analysis.fsh";
 import { checkKeeping, recheckKept, type Checked, type CheckerParts } from "./check.fsh";
-import { newCompilation, partEnd, partStart, stageEnd, stageStart, stopAfter, type Compilation, type Session } from "./compilation.fsh";
+import { newCompilation, partEnd, partStart, stageEnd, stageStart, stopAfter, type Compilation, type Session, type SqlSchemaFile } from "./compilation.fsh";
 import { checkKey, checkPath, compilerDigest, readCheck, writeCheck, type Envelope } from "./checkcache.fsh";
 import { CompileError, copyNames, type Source } from "./diag.fsh";
 import { classified, type Changed, type Edit, type Replaced } from "./edits.fsh";
@@ -93,6 +93,8 @@ function checkedAfresh(session: Session, file: string, looked: Mut<string[]>, ma
   if (compilation.reads !== undefined) {
     for (const path of listedFiles(compilation.reads!)) contents.set(path, textIn(open, path));
   }
+  // So does the schema `sql` templates are checked against.
+  if (compilation.sql !== undefined) contents.set(compilation.sql!.path, textIn(open, compilation.sql!.path));
   // std:build's text is made from the build's target and flags rather than read, so it keys too.
   let entry = file;
   for (const m of loaded.modules) if (m.path === "std:build") entry = `${file}\0${m.src}`;
@@ -267,6 +269,16 @@ export function checkedLoaded(compilation: Compilation, loaded: Loaded, taken: S
   return { checked, loaded: modules, parts };
 }
 
+// The schema the package holding `file` names under `[sql] schema`, its text from the open
+// documents before the disk.
+function schemaFile(file: string, held: Ref<Map<string, string>>): SqlSchemaFile | undefined {
+  let named = sqlSchemaOf(file);
+  if (named === undefined) return undefined;
+  const open = held.get(named!.path);
+  if (open !== undefined) named!.text = open;
+  return named;
+}
+
 // The program's files loaded, timed as the parse stage.
 /** @throws {CompileError | Error | IoError} */
 function loadedFrom(compilation: Mut<Compilation>, file: string, src: string, looked: Mut<string[]>, open: Ref<Map<string, string>>): Loaded {
@@ -276,6 +288,7 @@ function loadedFrom(compilation: Mut<Compilation>, file: string, src: string, lo
   let held = new Map<string, string>();
   for (const [path, text] of open) held.set(path, text);
   compilation.reads = readsOf(file);
+  compilation.sql = schemaFile(file, held);
   try {
     return load(compilation, file, src, move (path): string | undefined => {
       let out = held.get(resolve(path));

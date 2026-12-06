@@ -19,7 +19,9 @@ export type Dependency = { name: string; start: usize; end: usize; capabilities?
 // `rustDependencies` is the `[rust-dependencies]` table, when the manifest has one.
 // `capabilities` is what the package says it uses of what a dependency must be granted.
 // `reads`: the globs `[comptime] reads` lists, the package's files comptime may read.
-export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; dir: string };
+// `sqlSchema`: the file of CREATE TABLE statements `[sql] schema` names, relative to the package,
+// which std:query's `sql` templates are checked against.
+export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; sqlSchema?: string; dir: string };
 // A Rust crate the package's `declare module "rust:<crate>"` declarations call, in Cargo's terms.
 export type RustDependency = {
   name: string; start: usize; end: usize; version?: string; features?: string[]; defaultFeatures?: boolean; path?: string; git?: string; rev?: string; tag?: string; branch?: string;
@@ -280,7 +282,7 @@ export function parseToml(src: string): Map<string, Table | Table[]> {
 /** @throws {CompileError} */
 export function readManifest(src: string, dir: string): Manifest {
   const tables = parseToml(src);
-  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["workspace", ["members"]]]);
+  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["workspace", ["members"]]]);
   for (const [name, found] of tables) {
     // A workspace's dependencies are read with the workspace, which a package needn't be.
     if (name === "workspace.dependencies" || name.startsWith("workspace.dependencies.")) continue;
@@ -289,7 +291,7 @@ export function readManifest(src: string, dir: string): Manifest {
       continue;
     }
     const keys = known.get(name);
-    const missing = `a manifest has no table [${name}]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [workspace] and [workspace.dependencies]`;
+    const missing = `a manifest has no table [${name}]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [workspace] and [workspace.dependencies]`;
     if (Array.isArray(found)) throw new CompileError("E0905", missing, found[0]!.start, found[0]!.end);
     if (keys === undefined) throw new CompileError("E0905", missing, found.start, found.end);
     for (const { key } of found.keys.values()) {
@@ -343,7 +345,20 @@ export function readManifest(src: string, dir: string): Manifest {
   const reads = readsList(section);
   let made: Manifest = { name: name.value, version: version.value, entry, lib, edition: chosen, capabilities, dependencies, rustDependencies, registry, dir };
   if (reads !== undefined) made.reads = reads;
+  const schema = schemaPath(tables.get("sql"));
+  if (schema !== undefined) made.sqlSchema = schema;
   return made;
+}
+
+// `[sql] schema = "schema.sql"`: a file inside the package, named relative to it.
+/** @throws {CompileError} */
+function schemaPath(table: Ref<Table | Table[] | undefined>): string | undefined {
+  if (table === undefined || Array.isArray(table)) return undefined;
+  const found = textIn(table.keys, "schema", true);
+  if (found === undefined) return undefined;
+  const path = found.value;
+  if (path === "" || path.startsWith("/") || /^[A-Za-z]:/.test(path) || path.split("/").includes("..")) throw new CompileError("E0905", `'${path}' isn't a file inside the package; name the schema relative to the directory holding fish.toml, with no '..'`, found.start, found.end);
+  return path;
 }
 
 // `[comptime] reads = ["assets/*.txt", ...]`: globs relative to the package's directory, none
@@ -556,6 +571,29 @@ export function readsOf(entry: string): Reads | undefined {
     return globs !== undefined && globs!.length > 0 ? { dir, globs: [...globs!] } : undefined;
   } catch (_e) {
     return undefined;
+  }
+}
+
+// The schema file the package holding `entry` names under `[sql] schema`: as written, as an
+// absolute path, and its text when it can be read. Undefined when there is no manifest or it
+// names none.
+export function sqlSchemaOf(entry: string): { written: string; path: string; text?: string } | undefined {
+  let written: string | undefined = undefined;
+  let dir = "";
+  try {
+    const manifest = findManifest(dirname(resolve(entry)));
+    if (manifest === undefined) return undefined;
+    dir = dirname(manifest!);
+    written = readManifest(readFileSync(manifest!, "utf8"), dir).sqlSchema;
+  } catch (_e) {
+    return undefined;
+  }
+  if (written === undefined) return undefined;
+  const path = join(dir, written!);
+  try {
+    return { written: written!, path, text: readFileSync(path, "utf8") };
+  } catch (_e) {
+    return { written: written!, path };
   }
 }
 

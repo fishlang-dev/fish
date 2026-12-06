@@ -6596,6 +6596,20 @@ export class CompiledQuery<O> {
   }
 }
 
+// A query written as SQL, its text checked while compiling against the tables the CREATE TABLE
+// statements in the file fish.toml's [sql] schema names, and its rows against O. Each value goes
+// in as a parameter, numbered as both Postgres and SQLite read it, and never as text.
+export function sql<O = {}>(comptime strings: TemplateStringsArray, ...values: QueryValue[]): CompiledQuery<O> {
+  return new CompiledQuery<O>(comptime numbered(strings), values);
+}
+
+// The template's texts with a numbered placeholder for each value between them.
+function numbered(parts: string[]): string {
+  let text = parts[0];
+  for (let i = 1; i < parts.length; i++) text += "$" + i + parts[i];
+  return text;
+}
+
 type Condition = { column: string; op: string; value: QueryValue };
 type Join = { kind: string; table: string; left: string; right: string };
 type Order = { column: string; direction: string };
