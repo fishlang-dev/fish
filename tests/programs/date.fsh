@@ -146,3 +146,47 @@ function main() {
   console.log(maybe);
   console.log([new Date(0), new Date(1), new Date(2), new Date(3)]);
 }
+// case: date_utc
+// expect: 1709164800000 915148800000 1735689600000 1704067199999 -1 946598400000
+// expect: -62198755200000 8640000000000000
+// expect: 2024-02-29T12:30:00.000Z
+// Date.UTC carries a month or day past its range into the next, and reads years 0 to 99 as 1900s.
+function main() {
+  console.log(Date.UTC(2024, 1, 29), Date.UTC(99, 0), Date.UTC(2024, 12, 1), Date.UTC(2024, -1, 31, 23, 59, 59, 999), Date.UTC(1970, 0, 1, 0, 0, 0, -1), Date.UTC(2000, 0, 0));
+  console.log(Date.UTC(-1, 0), Date.UTC(275760, 8, 13));
+  console.log(new Date(Date.UTC(2024, 1, 29, 12, 30)).toISOString());
+}
+// case: date_utc_out_of_range
+// panic: so 8640000000000001 can't be one
+function main() {
+  console.log(Date.UTC(275760, 8, 13, 0, 0, 0, 1));
+}
+// case: date_utc_setters
+// expect: 1592179200000 2020-06-15T00:00:00.000Z
+// expect: 2021-02-15T00:00:00.000Z
+// expect: 2021-01-31T00:00:00.000Z
+// expect: 2021-02-01T02:02:02.001Z
+// expect: 2021-02-01T01:59:02.001Z
+// expect: 2021-02-01T01:59:30.999Z 86400000 1970-01-02T00:00:00.000Z
+// The UTC setters change a Date in place and give its new time, carrying a part past its range.
+function main() {
+  let d = new Date(0);
+  console.log(d.setUTCFullYear(2020, 5, 15), d.toISOString());
+  d.setUTCMonth(13);
+  console.log(d.toISOString());
+  d.setUTCDate(0);
+  console.log(d.toISOString());
+  d.setUTCHours(25, 61, 61, 1001);
+  console.log(d.toISOString());
+  d.setUTCMinutes(-1);
+  console.log(d.toISOString());
+  d.setUTCSeconds(30, 5);
+  d.setUTCMilliseconds(999);
+  console.log(d.toISOString(), d.setTime(86400000), d.toISOString());
+}
+// case: date_setter_needs_mut
+// error: cannot call 'setUTCDate' on 'd' because it is a constant
+function main() {
+  const d = new Date(0);
+  d.setUTCDate(2);
+}
