@@ -14206,6 +14206,19 @@ class Html {
   private text: string;
   constructor(text: string) { this.text = text; }
   toString(): string { return this.text; }
+  // Markup the program trusts, taken as it is: the explicit way past escaping.
+  static raw(trusted: string): Html { return new Html(trusted); }
+  // Plain text as markup, escaped as a string in an element is.
+  static escape(text: string): Html { return new Html(__htmlEscape(text)); }
+  // The fragments in order, none escaped again; a string separator is text, so it is escaped,
+  // and an Html one is markup already.
+  static join(parts: Ref<Html[]>, sep?: string | Html): Html {
+    let between = "";
+    if (sep !== null) between = typeof sep === "string" ? __htmlEscape(sep) : sep.toString();
+    let texts: string[] = [];
+    for (const h of parts) texts.push(h.toString());
+    return new Html(texts.join(between));
+  }
 }
 function __htmlEscape(s: string): string {
   return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("\"", "&quot;").replaceAll("'", "&#39;");
