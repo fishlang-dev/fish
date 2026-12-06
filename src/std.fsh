@@ -11859,20 +11859,40 @@ function checkLinkTarget(root: string, to: string, path: string, target: string,
   return left;
 }
 
+// The limits, plus strip, the leading path parts dropped from every entry before it is checked
+// and written, and filter, given each entry's path as archived and its header, which writes only
+// the entries it returns true for.
+export type TarExtractOptions = { maxEntries?: i64; maxBytes?: i64; maxRatio?: i64; strip?: i64; filter?: (path: string, header: TarHeader) => boolean };
+
+// path without its first strip parts, as node-tar's strip gives it, or "" when nothing is left.
+function stripped(path: string, strip: i64): string {
+  if (strip <= 0) return path;
+  const parts = path.split("/");
+  if ((parts.length as i64) <= strip) return "";
+  return parts.slice(strip, parts.length as i64).join("/");
+}
+
 // Writes the archive's entries under dir, made if it isn't there, and gives the paths written.
 // Nothing lands outside dir: absolute paths, climbing paths, links pointing out and paths
 // through symlinks are refused with TarError, as are devices and FIFOs.
-export async function extract(source: TarSource, dir: string, limits: TarLimits = {}): Promise<string[]> throws IoError | TarError {
+export async function extract(source: TarSource, dir: string, options: TarExtractOptions = {}): Promise<string[]> throws IoError | TarError {
   const root = resolve(dir);
   mkdirSync(root, { recursive: true });
   let written: string[] = [];
   let links: { to: string; path: string; target: string }[] = [];
   let dirModes: { to: string; mode: i64 }[] = [];
-  let all = entries(source, limits);
+  const strip = options.strip ?? 0;
+  let all = entries(source, { maxEntries: options.maxEntries ?? MAX_ENTRIES, maxBytes: options.maxBytes ?? MAX_BYTES, maxRatio: options.maxRatio ?? MAX_RATIO });
+  const filter = options.filter;
   try {
     for await (const e of all) {
-      const to = landing(root, e.path);
-      throughLinks(root, to, e.path);
+      if (filter !== null && !filter(e.path, { path: e.path, type: e.type, size: e.size, mode: e.mode, mtime: e.mtime, target: e.target })) continue;
+      const path = stripped(e.path, strip);
+      // A hard link's target is a path in the archive too, so it loses the same parts.
+      const linked = e.type === "link" ? stripped(e.target, strip) : "";
+      if (path === "" || (e.type === "link" && linked === "")) continue;
+      const to = landing(root, path);
+      throughLinks(root, to, path);
       if (e.type === "directory") {
         mkdirSync(to, { recursive: true });
         // An entry naming the target itself, as '.' does, leaves the target's mode as it was.
@@ -11882,12 +11902,12 @@ export async function extract(source: TarSource, dir: string, limits: TarLimits 
       }
       mkdirSync(dirname(to), { recursive: true });
       if (e.type === "symlink") {
-        checkLinkEntry(root, to, e.path, e.target);
+        checkLinkEntry(root, to, path, e.target);
         symlinkSync(e.target, to);
-        links.push({ to, path: e.path, target: e.target });
+        links.push({ to, path, target: e.target });
       } else if (e.type === "link") {
-        const from = landing(root, e.target);
-        throughLinks(root, from, e.path);
+        const from = landing(root, linked);
+        throughLinks(root, from, path);
         linkSync(from, to);
       } else {
         writeFileSync(to, e.data);
