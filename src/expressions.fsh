@@ -264,11 +264,15 @@ function binaryAbove(c: Mut<Cursor>, minPrecedence: usize): Expr {
   for (;;) {
     const found = binaryOperator(c);
     if (atTypeOperator(c) && minPrecedence < precedence("<")) {
-      const kind: "as" | "satisfies" = c.next().text === "as" ? "as" : "satisfies";
+      const word = c.next().text;
       const t = type(c);
       const leftStart: usize = left.start;
       const tEnd: usize = t.end;
-      left = { id: nextId(c.ids), kind, expr: left, type: t, start: leftStart, end: tEnd };
+      if (word === "matches") left = { id: nextId(c.ids), kind: "matches", expr: left, type: t, start: leftStart, end: tEnd };
+      else {
+        const kind: "as" | "satisfies" = word === "as" ? "as" : "satisfies";
+        left = { id: nextId(c.ids), kind, expr: left, type: t, start: leftStart, end: tEnd };
+      }
       continue;
     }
     if (found === undefined) return left;
@@ -297,10 +301,11 @@ function atComptime(c: Mut<Cursor>): boolean {
   return next.kind === "ident" && !["in", "instanceof", "as", "satisfies"].includes(next.text);
 }
 
-// `as` and `satisfies` bind like relational operators, and only on the same line.
+// `as`, `satisfies` and `matches` bind like relational operators, and only on the same line, where
+// TypeScript gives a name after an expression no meaning.
 /** @throws {CompileError} */
 function atTypeOperator(c: Mut<Cursor>): boolean {
-  return (c.at("as") || c.at("satisfies")) && !c.peek().newlineBefore;
+  return (c.at("as") || c.at("satisfies") || c.at("matches")) && !c.peek().newlineBefore;
 }
 
 // The operator at the cursor and how many tokens it spans. The lexer emits `>` alone so that

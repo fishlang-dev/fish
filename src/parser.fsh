@@ -97,6 +97,8 @@ export type Expr = Span & Id & (
   | { kind: "yield"; value: Expr | undefined; delegate: boolean }
   // `as const` is an `as` whose type is a ref named "const".
   | { kind: "as" | "satisfies"; expr: Expr; type: TypeNode }
+  // `s matches T`: whether the string is one of a template literal type's, narrowing it to T.
+  | { kind: "matches"; expr: Expr; type: TypeNode }
   // `<T>x`
   | { kind: "assertion"; type: TypeNode; expr: Expr }
 );

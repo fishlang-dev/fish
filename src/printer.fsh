@@ -587,7 +587,7 @@ function startsExprBody(body: Ref<Expr>, id: usize): boolean {
 // Whether an expression of form `f` takes parentheses as a spread's operand.
 function spreadParens(f: Form): boolean {
   switch (f) {
-    case "binary": case "logical": case "as": case "satisfies": case "assertion": case "sequence": case "yield": case "throw":
+    case "binary": case "logical": case "as": case "satisfies": case "matches": case "assertion": case "sequence": case "yield": case "throw":
     case "await": case "assign": case "conditional":
       return true;
     default:
@@ -837,7 +837,7 @@ function simpleUnion(types: Ref<TypeNode[]>): boolean {
 type Form = Expr["kind"] | "await" | "logical";
 
 // What a `throw` expression's operand, parsed at unary precedence, can't be without parentheses.
-const belowUnary = new Set<Form>(["binary", "logical", "conditional", "assign", "arrow", "as", "satisfies", "yield", "sequence", "throw"]);
+const belowUnary = new Set<Form>(["binary", "logical", "conditional", "assign", "arrow", "as", "satisfies", "matches", "yield", "sequence", "throw"]);
 
 function form(e: Ref<Expr>): Form {
   if (e.kind === "unary" && e.op === "await") return "await";
@@ -887,7 +887,7 @@ function isMember(e: Ref<Expr>): boolean {
 }
 
 function isAsLike(e: Ref<Expr>): boolean {
-  return e.kind === "as" || e.kind === "satisfies";
+  return e.kind === "as" || e.kind === "satisfies" || e.kind === "matches";
 }
 
 // What `path`'s parent is, when it is an expression: its kind, its form, how many arguments it
@@ -986,7 +986,7 @@ function unaryParens(e: Ref<Expr>, key: string, p: Ref<Expr>): boolean {
 function binaryishParens(e: Ref<Expr>, key: string, p: Ref<Expr>): boolean {
   const pf = form(p);
   switch (pf) {
-    case "as": case "satisfies":
+    case "as": case "satisfies": case "matches":
       return !isAsLike(e);
     case "conditional":
       return isAsLike(e) || isPipe(e) || (e.kind === "binary" && e.op === "??");
@@ -1022,7 +1022,7 @@ function binaryishParens(e: Ref<Expr>, key: string, p: Ref<Expr>): boolean {
 
 function awaitParens(key: string, p: Ref<Expr>): boolean {
   switch (form(p)) {
-    case "tagged": case "unary": case "logical": case "spread": case "as": case "satisfies": case "nonNull": case "binary":
+    case "tagged": case "unary": case "logical": case "spread": case "as": case "satisfies": case "matches": case "nonNull": case "binary":
       return true;
     case "member": case "index":
       return key === "object";
@@ -1084,7 +1084,7 @@ function leftmostId(e: Ref<Expr>): i64 {
       return e.prefix ? -1 : leftmostId(e.operand);
     case "sequence":
       return leftmostId(e.exprs[0]!);
-    case "nonNull": case "as": case "satisfies":
+    case "nonNull": case "as": case "satisfies": case "matches":
       return leftmostId(e.expr);
     case "pipe":
       return leftmostId(e.value);
@@ -1114,7 +1114,7 @@ function leftmostKind(e: Ref<Expr>): string {
       return e.prefix ? "" : leftmostKind(e.operand);
     case "sequence":
       return leftmostKind(e.exprs[0]!);
-    case "nonNull": case "as": case "satisfies":
+    case "nonNull": case "as": case "satisfies": case "matches":
       return leftmostKind(e.expr);
     case "pipe":
       return leftmostKind(e.value);
@@ -1146,7 +1146,7 @@ function extraIndentFrom(chain: Ref<Path>, moved: boolean): boolean {
   if ((pk === "nonNull" && chain.key === "expression") || (pk === "call" && chain.key === "callee") || ((pk === "member" || pk === "index") && chain.key === "object")) {
     return extraIndentFrom(up, true);
   }
-  if ((pk === "new" && chain.key === "callee") || ((pk === "as" || pk === "satisfies") && chain.key === "expression")) {
+  if ((pk === "new" && chain.key === "callee") || ((pk === "as" || pk === "satisfies" || pk === "matches") && chain.key === "expression")) {
     const v: Ref<Up | undefined> = up.parent;
     return v !== undefined && valueKey(v.at) === up.key;
   }
@@ -1283,7 +1283,7 @@ function functionArguments(args: Ref<Expr[]>): boolean {
 
 // Prettier's isHopefullyShortCallArgument.
 function hopefullyShortArgument(e: Ref<Expr>): boolean {
-  if (e.kind === "as" || e.kind === "satisfies") return simpleCast(e.type, 2) && simpleArgument(e.expr, 1);
+  if (e.kind === "as" || e.kind === "satisfies" || e.kind === "matches") return simpleCast(e.type, 2) && simpleArgument(e.expr, 1);
   if (argCount(e) > 1) return false;
   if (e.kind === "binary" && !isPipe(e)) return simpleArgument(e.left, 1) && simpleArgument(e.right, 1);
   return e.kind === "regex" || simpleArgument(e);
@@ -1516,7 +1516,7 @@ function leftKey(e: Ref<Expr>): string {
       return e.prefix ? "" : "argument";
     case "sequence":
       return "expressions";
-    case "nonNull": case "as": case "satisfies":
+    case "nonNull": case "as": case "satisfies": case "matches":
       return "expression";
     default:
       return "";
@@ -1539,6 +1539,7 @@ function leftOf(e: Ref<Expr>): Ref<Expr> {
     case "nonNull": return e.expr;
     case "as": return e.expr;
     case "satisfies": return e.expr;
+    case "matches": return e.expr;
     default: return e;
   }
 }
@@ -2764,7 +2765,7 @@ class Printer {
       case "conditional":
         return this.conditional(e, path, src);
       case "as":
-      case "satisfies": {
+      case "satisfies": case "matches": {
         // `as` and `satisfies` must stay on their operand's line.
         const parts: Doc[] = [this.printed(exprAt(e.expr, "expression", path), src, { deferTrailing: true }), " ", e.kind, " ", this.type(e.type, "typeAnnotation", path, src)];
         const p = parentExpr(path);
@@ -2842,7 +2843,7 @@ class Printer {
         return pf === "update" || binaryishParens(e, key, p);
       case "logical":
       case "as":
-      case "satisfies":
+      case "satisfies": case "matches":
       case "assertion":
         return binaryishParens(e, key, p);
       case "sequence":
@@ -2857,7 +2858,7 @@ class Printer {
       case "conditional":
         switch (pf) {
           case "tagged": case "unary": case "spread": case "binary": case "logical": case "await":
-          case "assertion": case "as": case "satisfies": case "nonNull":
+          case "assertion": case "as": case "satisfies": case "matches": case "nonNull":
             return true;
           case "call": case "new":
             return key === "callee";
@@ -2881,7 +2882,7 @@ class Printer {
         return key === "callee" && pf === "new";
       case "arrow":
         switch (pf) {
-          case "binary": case "as": case "satisfies": case "nonNull": case "tagged": case "unary": case "logical": case "await": case "assertion":
+          case "binary": case "as": case "satisfies": case "matches": case "nonNull": case "tagged": case "unary": case "logical": case "await": case "assertion":
             return true;
           case "call": case "new":
             return key === "callee";
@@ -3191,7 +3192,7 @@ class Printer {
         return e.props.length > 0;
       case "array":
         return e.elements.length > 0;
-      case "as": case "satisfies": case "assertion":
+      case "as": case "satisfies": case "matches": case "assertion":
         return this.couldExpandArg(e.expr);
       case "function":
         return true;

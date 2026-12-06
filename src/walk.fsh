@@ -332,6 +332,10 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
           v({ of: "expr", node: n.node.expr });
           v({ of: "typeNode", node: n.node.type });
           break;
+        case "matches":
+          v({ of: "expr", node: n.node.expr });
+          v({ of: "typeNode", node: n.node.type });
+          break;
         case "assertion":
           v({ of: "typeNode", node: n.node.type });
           v({ of: "expr", node: n.node.expr });
@@ -1283,6 +1287,9 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
         case "satisfies":
           v({ of: "expr", node: n.node.body });
           break;
+        case "matches":
+          v({ of: "expr", node: n.node.body });
+          break;
         case "assertion":
           v({ of: "expr", node: n.node.body });
           break;
@@ -1704,6 +1711,10 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
           v("type", { of: "typeNode", node: n.node.type });
           break;
         case "satisfies":
+          v("expr", { of: "expr", node: n.node.expr });
+          v("type", { of: "typeNode", node: n.node.type });
+          break;
+        case "matches":
           v("expr", { of: "expr", node: n.node.expr });
           v("type", { of: "typeNode", node: n.node.type });
           break;
@@ -2658,6 +2669,9 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
         case "satisfies":
           v("body", { of: "expr", node: n.node.body });
           break;
+        case "matches":
+          v("body", { of: "expr", node: n.node.body });
+          break;
         case "assertion":
           v("body", { of: "expr", node: n.node.body });
           break;
@@ -3188,6 +3202,12 @@ function stepExpr(node: Ref<Expr>, steps: Mut<usize[]>, d: usize, k: usize, each
       i += 1;
       break;
     case "satisfies":
+      if (i === k) return visitAt({ of: "expr", node: node.expr }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "typeNode", node: node.type }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "matches":
       if (i === k) return visitAt({ of: "expr", node: node.expr }, steps, d + 1, each);
       i += 1;
       if (i === k) return visitAt({ of: "typeNode", node: node.type }, steps, d + 1, each);
@@ -4347,6 +4367,10 @@ function stepMatchArm(node: Ref<MatchArm>, steps: Mut<usize[]>, d: usize, k: usi
       if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
       i += 1;
       break;
+    case "matches":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
     case "assertion":
       if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
       i += 1;
@@ -4666,6 +4690,8 @@ export function nodeIdOf(n: Ref<AnyNode>): i64 {
           return n.node.id as i64;
         case "satisfies":
           return n.node.id as i64;
+        case "matches":
+          return n.node.id as i64;
         default:
           return n.node.id as i64;
       }
@@ -4972,6 +4998,8 @@ export function nodeSpanKey(n: Ref<AnyNode>): usize {
         case "as":
           return n.node.start * 1048576 + n.node.end;
         case "satisfies":
+          return n.node.start * 1048576 + n.node.end;
+        case "matches":
           return n.node.start * 1048576 + n.node.end;
         default:
           return n.node.start * 1048576 + n.node.end;
@@ -5439,6 +5467,10 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
           collectIdsNode({ of: "typeNode", node: n.node.type }, seen, order, shared);
           break;
         case "satisfies":
+          collectIdsNode({ of: "expr", node: n.node.expr }, seen, order, shared);
+          collectIdsNode({ of: "typeNode", node: n.node.type }, seen, order, shared);
+          break;
+        case "matches":
           collectIdsNode({ of: "expr", node: n.node.expr }, seen, order, shared);
           collectIdsNode({ of: "typeNode", node: n.node.type }, seen, order, shared);
           break;
@@ -6393,6 +6425,9 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
         case "satisfies":
           collectIdsNode({ of: "expr", node: n.node.body }, seen, order, shared);
           break;
+        case "matches":
+          collectIdsNode({ of: "expr", node: n.node.body }, seen, order, shared);
+          break;
         case "assertion":
           collectIdsNode({ of: "expr", node: n.node.body }, seen, order, shared);
           break;
@@ -6737,6 +6772,8 @@ function fieldsOfExpr(n: Ref<Expr>): QuoteField[] {
       return fieldsOfExpr_as(n);
     case "satisfies":
       return fieldsOfExpr_satisfies(n);
+    case "matches":
+      return fieldsOfExpr_matches(n);
     case "assertion":
       return fieldsOfExpr_assertion(n);
   }
@@ -8006,6 +8043,17 @@ function fieldsOfExpr_as(n: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>): Q
 }
 
 function fieldsOfExpr_satisfies(n: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  out.push({ name: "expr", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.expr) } });
+  out.push({ name: "type", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.type) } });
+  return out;
+}
+
+function fieldsOfExpr_matches(n: Ref<Extract<Expr, { kind: "matches" }>>): QuoteField[] {
   let out: QuoteField[] = [];
   out.push({ name: "kind", value: { kind: "text", value: n.kind } });
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
@@ -9555,6 +9603,8 @@ function oneOf4(n: Ref<Expr | Extract<Stmt, { kind: "block" }>>): QuoteValue {
     case "as":
       return { kind: "node", of: "expr", fields: fieldsOfExpr(n) };
     case "satisfies":
+      return { kind: "node", of: "expr", fields: fieldsOfExpr(n) };
+    case "matches":
       return { kind: "node", of: "expr", fields: fieldsOfExpr(n) };
     case "assertion":
       return { kind: "node", of: "expr", fields: fieldsOfExpr(n) };
