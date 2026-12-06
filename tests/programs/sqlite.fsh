@@ -539,3 +539,63 @@ async function main(): Promise<void> throws SqliteError {
     else console.log("sqlite", e.message);
   }
 }
+// case: sqlite_named_params
+// expect: 1 1
+// expect: 1 2
+// expect: [ { name: 'tea', price: 2.5 } ]
+// expect: { name: 'cake', price: 4 }
+// expect: 2
+// expect: tea cake
+// expect: 1
+// :name, $name and @name parameters take their values from a Map keyed by the name, in every call
+// that takes parameters, a name written twice binding both places.
+import { Database, RowError, SqliteError, type SqlValue } from "sqlite";
+
+type Item = { name: string; price: f64 };
+
+async function main(): Promise<void> throws SqliteError | RowError {
+  const db = await Database.open(":memory:");
+  await db.run("create table items (id integer primary key, name text, price real)");
+  const insert = await db.prepare("insert into items (name, price) values (:name, $price)");
+  const tea = await insert.run(new Map<string, SqlValue>([["name", "tea"], ["price", 2.5]]));
+  console.log(tea.changes, tea.lastInsertRowid);
+  const cake = await db.run("insert into items (name, price) values (@name, :price)", new Map<string, SqlValue>([["price", 4.0], ["name", "cake"]]));
+  console.log(cake.changes, cake.lastInsertRowid);
+  const cheap = await db.query<Item>("select name, price from items where price < :most", new Map<string, SqlValue>([["most", 3.0]]));
+  console.log(cheap);
+  const one = await db.queryOne<Item>("select name, price from items where name = :name", new Map<string, SqlValue>([["name", "cake"]]));
+  console.log(one);
+  const both = await db.prepare("select name from items where price >= :least or name = :least order by id");
+  const all = await both.all<{ name: string }>(new Map<string, SqlValue>([["least", 0]]));
+  console.log(all.length);
+  let names: string[] = [];
+  for await (const row of both.iterate<{ name: string }>(new Map<string, SqlValue>([["least", 0]]))) names.push(row.name);
+  console.log(names.join(" "));
+  const got = await both.get<{ name: string }>(new Map<string, SqlValue>([["least", 3]]));
+  if (got !== null) console.log(got.name === "cake" ? 1 : 0);
+}
+// case: sqlite_named_params_refused
+// expect: 25 no value is given for the statement's parameter :price; the Map needs the key 'price'
+// expect: 25 the statement has no parameter named 'colour'; a Map's keys are the names written after ':', '$' or '@'
+// expect: 25 parameter 1 has no name for a Map to give it a value by; write it as :name or $name, or pass the values in an array
+// expect: 0
+// A Map must give every named parameter a value and nothing else, and can't fill a ? parameter.
+import { Database, SqliteError, type SqlValue } from "sqlite";
+
+async function attempt(db: Ref<Database>, sql: string, params: Map<string, SqlValue>): Promise<void> {
+  try {
+    await db.run(sql, params);
+  } catch (e) {
+    console.log(e.code, e.message);
+  }
+}
+
+async function main(): Promise<void> throws SqliteError {
+  const db = await Database.open(":memory:");
+  await db.run("create table items (name text, price real)");
+  await attempt(db, "insert into items values (:name, :price)", new Map<string, SqlValue>([["name", "tea"]]));
+  await attempt(db, "insert into items values (:name, 1)", new Map<string, SqlValue>([["name", "tea"], ["colour", "green"]]));
+  await attempt(db, "insert into items values (?, 1)", new Map<string, SqlValue>([["name", "tea"]]));
+  const left = await db.query<{ c: i64 }>("select count(*) as c from items");
+  console.log(left[0].c);
+}
