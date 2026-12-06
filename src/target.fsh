@@ -430,7 +430,7 @@ export function findOpenSsl(target: Ref<Target>): OpenSsl {
   return { missing: `TLS needs OpenSSL, which wasn't found when this program was built; ${INSTALL}` };
 }
 
-const BROTLI = ["-lbrotlienc", "-lbrotlicommon"];
+const BROTLI = ["-lbrotlienc", "-lbrotlidec", "-lbrotlicommon"];
 
 // libbrotlienc for `target`, which std:compress's brotli runtime is compiled and linked with:
 // found as OpenSSL is, through pkg-config, Homebrew's prefix or the system's headers, and only in
@@ -441,15 +441,16 @@ export function findBrotli(target: Ref<Target>): OpenSsl {
   if (sysroot !== undefined || target.compile.includes("-target")) {
     if (sysroot !== undefined && existsSync(join(sysroot, "usr", "include", "brotli", "encode.h"))) return { compile: [], link: [...BROTLI] };
     const where = sysroot === undefined ? "no sysroot was given" : `the sysroot ${sysroot} has no brotli headers`;
-    return { missing: `fishc build: std:compress needs libbrotlienc built for ${target.triple}, and ${where}; install brotli's headers and libraries into a sysroot for that target and build the program again` };
+    return { missing: `fishc build: brotli, in std:compress and std:zlib, needs libbrotlienc and libbrotlidec built for ${target.triple}, and ${where}; install brotli's headers and libraries into a sysroot for that target and build the program again` };
   }
   const flags = pkgConfigFlags("libbrotlienc");
-  if (flags !== undefined) return { compile: flags.filter((f) => f.startsWith("-I")), link: flags.filter((f) => !f.startsWith("-I")) };
+  const decoder = pkgConfigFlags("libbrotlidec");
+  if (flags !== undefined && decoder !== undefined) return { compile: flags.filter((f) => f.startsWith("-I")), link: [...flags, ...decoder].filter((f) => !f.startsWith("-I")) };
   for (const dir of ["/opt/homebrew/opt/brotli", "/usr/local/opt/brotli"]) {
     if (existsSync(join(dir, "include", "brotli", "encode.h"))) return { compile: ["-I", join(dir, "include")], link: ["-L", join(dir, "lib"), ...BROTLI] };
   }
   if (existsSync("/usr/include/brotli/encode.h")) return { compile: [], link: [...BROTLI] };
-  return { missing: "fishc build: std:compress needs libbrotlienc, which wasn't found; install brotli (brew install brotli on macOS, apt install libbrotli-dev on Debian and Ubuntu, apk add brotli-dev on Alpine) and build the program again" };
+  return { missing: "fishc build: brotli, in std:compress and std:zlib, needs libbrotlienc and libbrotlidec, which weren't found; install brotli (brew install brotli on macOS, apt install libbrotli-dev on Debian and Ubuntu, apk add brotli-dev on Alpine) and build the program again" };
 }
 
 // The flags of a build instrumented for profile-guided optimization: running it writes

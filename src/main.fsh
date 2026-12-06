@@ -2016,7 +2016,7 @@ export const callsTls = (ir: Ref<string[]>) => [...linesWith(ir, "fsh_rt_tls_"),
 // Whether the IR calls into the zlib half of the runtime, as the zlib module does.
 export const callsZlib = (ir: Ref<string[]>) => linesWith(ir, "fsh_rt_zlib_").some((l) => /^\s+(?:%\S+ = )?(?:call|invoke) [^"\n]*@"?fsh_rt_zlib_/.test(l));
 
-// Whether the IR calls into the brotli half of the runtime, as the compress module does.
+// Whether the IR calls into the brotli half of the runtime, as the compress and zlib modules do.
 export const callsBrotli = (ir: Ref<string[]>) => linesWith(ir, "fsh_rt_brotli_").some((l) => /^\s+(?:%\S+ = )?(?:call|invoke) [^"\n]*@"?fsh_rt_brotli_/.test(l));
 
 // Whether the IR calls into the SQLite half of the runtime, as the sqlite module does.
@@ -2024,11 +2024,11 @@ export const callsSqlite = (ir: Ref<string[]>) => linesWith(ir, "fsh_rt_sqlite_"
 
 // What links OpenSSL into a program calling the TLS runtime, when it was found, without which the
 // runtime's TLS calls say how to install it, zlib into one calling the zlib runtime, libbrotlienc
-// into one calling the brotli runtime, and the system's SQLite into one calling the SQLite runtime.
+// and libbrotlidec into one calling the brotli runtime, and the system's SQLite into one calling the SQLite runtime.
 export function runtimeLinks(ir: Ref<string[]>, target: Ref<Target>): string[] {
   let libraries: string[] = [];
   if (callsZlib(ir) && !isWasm(target.triple)) libraries.push("-lz");
-  // runtimeUnits has already refused a build when libbrotlienc is missing.
+  // runtimeUnits has already refused a build when brotli is missing.
   const brotli = callsBrotli(ir) ? findBrotli(target) : undefined;
   if (brotli !== undefined && "link" in brotli) for (const flag of brotli.link) libraries.push(flag);
   if (callsSqlite(ir)) libraries.push("-lsqlite3");
