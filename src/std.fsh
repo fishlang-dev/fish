@@ -9505,6 +9505,125 @@ export function format(pathObject: FormatInputPathObject): string {
   if (size(dir) === 0) return base;
   return dir === root ? dir + base : dir + "/" + base;
 }
+
+// Node's path.matchesGlob: whether a path matches a glob, read as minimatch reads it for Node,
+// with no filesystem access. '*' and '?' stay inside a segment, '**' as a whole segment stands
+// for any run of segments, '[...]' is a class ('!' or '^' negating it), '{a,b}' alternatives,
+// and '\' is a separator, not an escape. A wildcard matches no name starting with '.', nor '.'
+// or '..', unless the pattern writes the dot. Names compare case-sensitively on every platform.
+export function matchesGlob(path: string, pattern: string): boolean {
+  const names = path.split("/");
+  for (const one of expandBraces(pattern.replaceAll("\\", "/"))) {
+    if (globSegments(one.split("/"), 0, names, 0)) return true;
+  }
+  return false;
+}
+
+// A pattern's brace alternatives, each written out: 'a{b,c{d,e}}' is 'ab', 'acd' and 'ace'. A
+// brace with no comma at its level, or never closed, is kept as written.
+function expandBraces(pattern: string): string[] {
+  let depth: i64 = 0;
+  let open: i64 = -1;
+  let commas: i64[] = [];
+  for (let i: i64 = 0; i < size(pattern); i++) {
+    const c = at(pattern, i);
+    if (c === 123) {
+      if (depth === 0) {
+        open = i;
+        commas = [];
+      }
+      depth++;
+    } else if (c === 44 && depth === 1) commas.push(i);
+    else if (c === 125 && depth > 0) {
+      depth--;
+      if (depth === 0 && commas.length > 0) {
+        const head = pattern.slice(0, open);
+        const tail = pattern.slice(i + 1);
+        let out: string[] = [];
+        let from = open + 1;
+        commas.push(i);
+        for (const comma of commas) {
+          for (const rest of expandBraces(head + pattern.slice(from, comma) + tail)) out.push(rest);
+          from = comma + 1;
+        }
+        return out;
+      }
+    }
+  }
+  return [pattern];
+}
+
+// Whether names from n match the pattern's segments from g, a '**' taking any run of names that
+// don't start with a dot.
+function globSegments(globs: Ref<string[]>, g: usize, names: Ref<string[]>, n: usize): boolean {
+  if (g === globs.length) return n === names.length;
+  if (globs[g] === "**") {
+    // A last '**' takes the rest, but only when there is some.
+    if (g + 1 === globs.length && n === names.length) return false;
+    for (let k = n; k <= names.length; k++) {
+      if (globSegments(globs, g + 1, names, k)) return true;
+      if (k < names.length && names[k].startsWith(".")) return false;
+    }
+    return false;
+  }
+  return n < names.length && globName(globs[g], names[n]) && globSegments(globs, g + 1, names, n + 1);
+}
+
+// Whether one name matches one segment's pattern.
+function globName(glob: string, name: string): boolean {
+  if (at(name, 0) === 46 && at(glob, 0) !== 46) return glob === name;
+  if ((name === "." || name === "..") && glob !== name) return false;
+  return globFrom(glob, 0, name, 0);
+}
+
+function globFrom(glob: string, g: i64, name: string, n: i64): boolean {
+  if (g === size(glob)) return n === size(name);
+  const c = at(glob, g);
+  if (c === 42) {
+    let next = g;
+    while (at(glob, next) === 42) next++;
+    for (let k = n; k <= size(name); k++) if (globFrom(glob, next, name, k)) return true;
+    return false;
+  }
+  if (n === size(name)) return false;
+  if (c === 63) return globFrom(glob, g + 1, name, n + 1);
+  if (c === 91) {
+    const end = classEnd(glob, g);
+    if (end > 0) return classHas(glob, g + 1, end, at(name, n)) && globFrom(glob, end + 1, name, n + 1);
+  }
+  return c === at(name, n) && globFrom(glob, g + 1, name, n + 1);
+}
+
+// Where the class opened at g closes, or -1 when it doesn't and its '[' is literal. A ']' first in
+// the class, after any '!' or '^', is a member.
+function classEnd(glob: string, g: i64): i64 {
+  let i = g + 1;
+  if (at(glob, i) === 33 || at(glob, i) === 94) i++;
+  if (at(glob, i) === 93) i++;
+  while (i < size(glob) && at(glob, i) !== 93) i++;
+  return i < size(glob) ? i : -1;
+}
+
+// Whether the class between from and end holds the unit c, its ranges included.
+function classHas(glob: string, from: i64, end: i64, c: i64): boolean {
+  let i = from;
+  const negated = at(glob, i) === 33 || at(glob, i) === 94;
+  if (negated) i++;
+  let found = false;
+  let first = true;
+  while (i < end) {
+    const low = at(glob, i);
+    if (at(glob, i + 1) === 45 && i + 2 < end) {
+      if (c >= low && c <= at(glob, i + 2)) found = true;
+      i += 3;
+    } else {
+      if (c === low && (low !== 93 || first)) found = true;
+      i++;
+    }
+    first = false;
+  }
+  return found !== negated;
+}
 `,
   // Files read and written on the runtime's blocking pool. A call naming an encoding, as
   // readFile(path, "utf8"), is linked to readFileText, which gives a string.
