@@ -53,3 +53,15 @@ test("the golden runner lists its slowest programs with --slowest, and takes --f
   same(String(run.status ?? -1), "0", `the exit code, with stdout:\n${out}${text(run.stderr)}`);
   assert(/^slowest 1:\n  \d+\.\ds fs\.fsh > fs_readdir_file_types_missing\n\n1 pass, 0 fail, 1 programs in \d+s\n$/.test(out), out);
 }, { timeout: 300_000 });
+
+test("the differential script runs programs in parallel under --jobs and prints a JSON summary with --json", () => {
+  const dir = scratch("fish-bun-");
+  // A stand-in for Bun that prints what each program expects, so every program compared is the same.
+  writeFileSync(join(dir, "bun"), `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 9.9.9; exit 0; fi\nsed -n 's|^// expect: ||p' "$2"\n`);
+  chmodSync(join(dir, "bun"), 0o755);
+  const run = spawnSync("env", [`PATH=${dir}:${process.env.PATH ?? ""}`, fishcPath(), "run", join(repo(), "scripts", "differential.fsh"), "--", "--jobs", "2", "--json", "fs_cp"], { cwd: repo() });
+  const out = text(run.stdout);
+  removed(dir);
+  same(String(run.status ?? -1), "0", `the exit code, with stdout:\n${out}${text(run.stderr)}`);
+  assert(/^\{"bun":"9\.9\.9","differListed":0,"notCompared":0,"notTypeScript":0,"same":2,"seconds":\d+,"stale":\[\],"unexpected":\[\]\}\n$/.test(out), out);
+}, { timeout: 300_000 });
