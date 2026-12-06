@@ -11728,14 +11728,14 @@ export class Database {
     return rowsAs<T>(out.rows);
   }
 
-  // The first row sql gives as a T, or null when it gives none.
   // The rows a query std:query compiled gives, typed by what it selected.
   async executeQuery<T>(this: Ref<this>, q: Ref<CompiledQuery<T>>): Promise<T[]> throws SqliteError | RowError {
-    let params: SqlParams = [];
+    let params: SqlValue[] = [];
     for (const p of q.parameters) params.push(p.clone());
     return await this.query<T>(q.sql, params);
   }
 
+  // The first row sql gives as a T, or null when it gives none.
   async queryOne<T>(this: Ref<this>, sql: string, params: SqlParams = []): Promise<T | null> throws SqliteError | RowError {
     const out = await once(this.handle, sql, params, 1);
     let rows = rowsAs<T>(out.rows);

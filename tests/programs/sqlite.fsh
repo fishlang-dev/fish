@@ -466,8 +466,8 @@ async function main(): Promise<void> throws SqliteError | RowError {
   }
 }
 // case: sqlite_iterate
-// expect: 200 rows, sum 19900
 // expect: 200 rows read whole meanwhile
+// expect: 200 rows, sum 19900
 // expect: 1 logged
 // Rows come a chunk at a time across chunk boundaries, and the connection and the same Statement
 // stay usable between them without moving the iteration's place.
@@ -580,7 +580,7 @@ async function main(): Promise<void> throws SqliteError | RowError {
 // expect: 25 parameter 1 has no name for a Map to give it a value by; write it as :name or $name, or pass the values in an array
 // expect: 0
 // A Map must give every named parameter a value and nothing else, and can't fill a ? parameter.
-import { Database, SqliteError, type SqlValue } from "sqlite";
+import { Database, RowError, SqliteError, type SqlValue } from "sqlite";
 
 async function attempt(db: Ref<Database>, sql: string, params: Map<string, SqlValue>): Promise<void> {
   try {
@@ -590,7 +590,7 @@ async function attempt(db: Ref<Database>, sql: string, params: Map<string, SqlVa
   }
 }
 
-async function main(): Promise<void> throws SqliteError {
+async function main(): Promise<void> throws SqliteError | RowError {
   const db = await Database.open(":memory:");
   await db.run("create table items (name text, price real)");
   await attempt(db, "insert into items values (:name, :price)", new Map<string, SqlValue>([["name", "tea"]]));

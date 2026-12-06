@@ -540,7 +540,7 @@ async function main(): Promise<void> throws IoError {
 // case: tcp_addresses
 // expect: listener 127.0.0.1 true
 // expect: client local 127.0.0.1, peer is the listener true
-// expect: server peer is the client true, local is the listener true
+// expect: server peer is the client true local is the listener true
 // expect: ipv6 ::1 true
 // localAddr and peerAddr give a socket's own address and its peer's as { host, port }, IPv6 hosts
 // unbracketed.

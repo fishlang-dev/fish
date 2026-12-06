@@ -286,7 +286,7 @@ async function get(app: Ref<Router>, path: string, name: string, value: string):
   return res;
 }
 
-async function main(): Promise<void> {
+async function main(): Promise<void> throws IoError | AbortError {
   const dir = mkdtempSync("/tmp/fish-static-options-");
   spawnSync("mkdir", ["-p", dir + "/public/docs", dir + "/home"]);
   writeFileSync(dir + "/public/a.txt", "hello");
