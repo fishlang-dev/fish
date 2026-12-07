@@ -226,7 +226,7 @@ async function main(): Promise<void> throws IoError | AbortError {
 // expect: no colon|HTTP/1.1 400 Bad Request|true
 // expect: space before colon|HTTP/1.1 400 Bad Request|true
 // expect: bad length|HTTP/1.1 400 Bad Request|true
-// expect: chunked|HTTP/1.1 501 Not Implemented|true
+// expect: coding|HTTP/1.1 501 Not Implemented|true
 // expect: still serving|HTTP/1.1 200 OK|false
 // Requests the server won't serve get their status and a closed connection; others go on.
 async function ask(port: i64, raw: string): Promise<string> throws IoError {
@@ -259,7 +259,7 @@ async function main(): Promise<void> throws IoError {
   await check(port, "no colon", "GET / HTTP/1.1\r\nHost\r\n\r\n");
   await check(port, "space before colon", "GET / HTTP/1.1\r\nHost : x\r\n\r\n");
   await check(port, "bad length", "POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 12x\r\n\r\n");
-  await check(port, "chunked", "POST / HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n");
+  await check(port, "coding", "POST / HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: gzip, chunked\r\n\r\n");
   const conn = await TcpStream.connect("127.0.0.1", port);
   await conn.write(new TextEncoder().encode("GET / HTTP/1.1\r\nHost: h\r\n\r\n"));
   const got = await conn.read(4096);
@@ -618,7 +618,8 @@ async function main(): Promise<void> throws IoError {
   console.log("slow response|" + lines[0] + "|" + lines[lines.length - 1]);
   const rest = await readAll(idle);
   if (rest.length === 0) console.log("idle connection closed");
-  await server;
+  const running = await server;
+  await running.finished;
   console.log("serve returned");
 }
 // case: http_stop_partial
@@ -638,7 +639,8 @@ async function main(): Promise<void> throws IoError {
   await conn.write(new TextEncoder().encode("POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 100\r\n\r\nabc"));
   await sleep(20);
   ctl.abort();
-  await server;
+  const running = await server;
+  await running.finished;
   console.log("serve returned");
   const got = await conn.read(64);
   if (got.length === 0) console.log("client closed");
@@ -752,7 +754,8 @@ async function main(): Promise<void> throws IoError {
   const quiet = await readAll(idle);
   console.log("idle|" + quiet);
   ctl.abort();
-  await server;
+  const running = await server;
+  await running.finished;
   console.log("serve returned, file gone", !existsSync(path));
   rmSync(dir, { recursive: true });
 }
@@ -1099,7 +1102,8 @@ async function main(): Promise<void> throws IoError {
   const rest = await readAll(conn);
   const all = first + rest;
   console.log("stopped|" + String(all.includes("data: beat")) + "|" + String(all.endsWith("\r\n0\r\n\r\n")));
-  await server;
+  const running = await server;
+  await running.finished;
   console.log("serve returned");
 }
 // case: http_response_clone
@@ -1109,7 +1113,7 @@ async function main(): Promise<void> throws IoError {
 // expect:   statusText: '',
 // expect:   headers: Headers {
 // expect:     names: [ 'content-type' ],
-// expect:     values: [ 'text/plain;charset=UTF-8' ]
+// expect:     __values: [ 'text/plain;charset=UTF-8' ]
 // expect:   },
 // expect:   url: '',
 // expect:   cookies: CookieMap {}
@@ -1562,4 +1566,160 @@ async function main(): Promise<void> throws IoError {
   } catch (e) {
     console.log(e.message);
   }
+}
+// case: http_chunked
+// expect: two chunks|true|2
+// expect: empty|HTTP/1.1 200 OK|[]
+// expect: continue|true|true
+// expect: upper hex|HTTP/1.1 200 OK|[0123456789]
+// expect: at the limit|HTTP/1.1 200 OK|[helloworld]
+// expect: over the limit|HTTP/1.1 413 Content Too Large|true
+// expect: both lengths|HTTP/1.1 400 Bad Request|true
+// expect: http/1.0|HTTP/1.1 400 Bad Request|true
+// expect: chunked not last|HTTP/1.1 400 Bad Request|true
+// expect: other coding|HTTP/1.1 501 Not Implemented|true
+// expect: bad size|HTTP/1.1 400 Bad Request|true
+// expect: bare LF|HTTP/1.1 400 Bad Request|true
+// expect: no CR LF after data|HTTP/1.1 400 Bad Request|true
+// A chunked request body is decoded for the handler, its extensions and trailers dropped and the
+// next request on the connection kept; framing that could be read two ways is refused, and
+// maxBodySize limits the decoded size.
+async function ask(port: i64, raw: string): Promise<string> throws IoError | AbortError {
+  const conn = await TcpStream.connect("127.0.0.1", port);
+  await conn.write(new TextEncoder().encode(raw));
+  let all: u8[] = [];
+  while (true) {
+    const got = await conn.read(4096, AbortSignal.timeout(5000));
+    if (got.length === 0) break;
+    for (const b of got) all.push(b);
+  }
+  return new TextDecoder().decode(all);
+}
+
+async function listen(limit: i64): Promise<i64> {
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", maxBodySize: limit, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+    const body = await req.text();
+    return new Response("[" + body + "]");
+  }));
+  while (found.port.load() === 0) await sleep(1);
+  return found.port.load();
+}
+
+async function body(port: i64, label: string, raw: string): Promise<void> throws IoError | AbortError {
+  const text = await ask(port, raw);
+  console.log(label + "|" + text.split("\r\n")[0] + "|" + text.split("\r\n\r\n")[1]);
+}
+
+async function refused(port: i64, label: string, raw: string): Promise<void> throws IoError | AbortError {
+  const text = await ask(port, raw);
+  console.log(label + "|" + text.split("\r\n")[0] + "|" + String(text.includes("connection: close")));
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const port = await listen(10);
+  const start = "POST / HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n";
+  const two = await ask(port, start + "\r\n5;ext=1\r\nhello\r\n5\r\nworld\r\n0\r\nx-trailer: 1\r\n\r\nGET /next HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n");
+  console.log("two chunks|" + String(two.includes("[helloworld]")) + "|" + String(two.split("HTTP/1.1 200 OK").length - 1));
+  await body(port, "empty", start + "Connection: close\r\n\r\n0\r\n\r\n");
+  const go = await ask(port, start + "Connection: close\r\nExpect: 100-continue\r\n\r\n2\r\nhi\r\n0\r\n\r\n");
+  console.log("continue|" + String(go.startsWith("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK")) + "|" + String(go.endsWith("[hi]")));
+  await body(port, "upper hex", start + "Connection: close\r\n\r\nA\r\n0123456789\r\n0\r\n\r\n");
+  await body(port, "at the limit", start + "Connection: close\r\n\r\n5\r\nhello\r\n5\r\nworld\r\n0\r\n\r\n");
+  await refused(port, "over the limit", start + "\r\n5\r\nhello\r\n6\r\nworld!\r\n0\r\n\r\n");
+  await refused(port, "both lengths", start + "Content-Length: 7\r\n\r\n2\r\nhi\r\n0\r\n\r\n");
+  await refused(port, "http/1.0", "POST / HTTP/1.0\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n");
+  await refused(port, "chunked not last", "POST / HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked, gzip\r\n\r\n");
+  await refused(port, "other coding", "POST / HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: gzip, chunked\r\n\r\n");
+  await refused(port, "bad size", start + "\r\nzz\r\nhi\r\n0\r\n\r\n");
+  await refused(port, "bare LF", start + "\r\n2;x\nab\r\nhi\r\n0\r\n\r\n");
+  await refused(port, "no CR LF after data", start + "\r\n2\r\nhiX\r\n0\r\n\r\n");
+}
+// case: http_server_handle
+// expect: listening true
+// expect: answered|HTTP/1.1 200 OK|hi
+// expect: first finished
+// expect: second finished
+// expect: refused after stop true
+// expect: finished again
+// serve gives the running server once it listens: its port, port 0 included, stop() to stop it,
+// and finished, which any number of tasks may await and which settles once it has stopped.
+async function ask(port: i64): Promise<string> throws IoError | AbortError {
+  const conn = await TcpStream.connect("127.0.0.1", port);
+  await conn.write(new TextEncoder().encode("GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"));
+  let all: u8[] = [];
+  while (true) {
+    const got = await conn.read(4096, AbortSignal.timeout(5000));
+    if (got.length === 0) break;
+    for (const b of got) all.push(b);
+  }
+  return new TextDecoder().decode(all);
+}
+
+async function waiter(done: Promise<void>, label: string): Promise<string> {
+  await done;
+  return label;
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const server = await serve({ port: 0, hostname: "127.0.0.1" }, async (req: Request) => new Response("hi"));
+  console.log("listening " + String(server.port > 0));
+  const text = await ask(server.port);
+  console.log("answered|" + text.split("\r\n")[0] + "|" + text.split("\r\n\r\n")[1]);
+  const first = spawn(waiter(server.finished, "first finished"));
+  const second = spawn(waiter(server.finished, "second finished"));
+  await sleep(20);
+  server.stop();
+  const one = await first;
+  console.log(one);
+  const two = await second;
+  console.log(two);
+  let refused = false;
+  try {
+    await TcpStream.connect("127.0.0.1", server.port);
+  } catch (e) {
+    refused = true;
+  }
+  console.log("refused after stop " + String(refused));
+  await server.finished;
+  console.log("finished again");
+}
+// case: http_headers_iteration
+// expect: a-first: 1, 2
+// expect: content-type: text/plain
+// expect: set-cookie: a=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT
+// expect: set-cookie: b=2
+// expect: z-last: z
+// expect: keys a-first,content-type,set-cookie,set-cookie,z-last
+// expect: values 1, 2|text/plain|a=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT|b=2|z
+// expect: forEach keeps the order added: z-last content-type a-first set-cookie set-cookie a-first
+// expect: getSetCookie 2 b=2
+// expect: none 0 0
+// Headers iterate as the Fetch standard has them: names lowercase and sorted, a repeated name's
+// values joined with ", ", and Set-Cookie's values one pair each, as getSetCookie gives them.
+async function main(): Promise<void> {
+  let h = new Headers();
+  h.append("Z-Last", "z");
+  h.append("Content-Type", "text/plain");
+  h.append("a-first", "1");
+  h.append("Set-Cookie", "a=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT");
+  h.append("set-cookie", "b=2");
+  h.append("A-First", "2");
+  for (const [name, value] of h) console.log(name + ": " + value);
+  let keys: string[] = [];
+  for (const key of h.keys()) keys.push(key);
+  console.log("keys " + keys.join(","));
+  let values: string[] = [];
+  for (const value of h.values()) values.push(value);
+  console.log("values " + values.join("|"));
+  let added: string[] = [];
+  h.forEach((_value: string, name: string) => { added.push(name); });
+  console.log("forEach keeps the order added: " + added.join(" "));
+  const cookies = h.getSetCookie();
+  console.log("getSetCookie " + String(cookies.length) + " " + cookies[1]);
+  const empty = new Headers();
+  let n: i64 = 0;
+  for (const _entry of empty.entries()) n++;
+  console.log("none " + String(n) + " " + String(empty.getSetCookie().length));
 }

@@ -47,6 +47,8 @@ function codesGiven(): Site[] {
       const callee: Ref<Expr> = n.node.callee;
       if (callee.kind !== "ident" || callee.name !== "CompileError") return;
       const first: Ref<Expr> | undefined = n.node.args !== undefined ? n.node.args[0] : undefined;
+      // A comptime note is a CompileError for its rendering only, with no code to explain.
+      if (first !== undefined && first.kind === "ident" && first.name === "NOTE") return;
       found.push({ site: `${f}:${text.slice(0, n.node.start as i64).split("\n").length}`, codes: codesIn(first) });
     });
   }

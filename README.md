@@ -71,8 +71,8 @@ Working today:
 - `fishc lsp` and a VS Code extension, with hover, go to definition, references, completion and
   formatting
 
-Designed but not built yet: `Lazy<T>`, `Arena<T>`, the `@route` registry, lazy iterators over
-arrays (`arr.iter()`), and operator-overloading traits.
+Designed but not built yet: the `@route` registry, lazy iterators over arrays (`arr.iter()`), and
+operator-overloading traits.
 
 ## Installing
 
@@ -86,6 +86,49 @@ hello world to check it works. Releases are built for macOS and Linux, on x86-64
 needs clang 15 or newer (`xcode-select --install` on macOS). `FISHC_VERSION=0.1.0` picks a release,
 and `FISHC_NO_MODIFY_PATH=1` leaves your startup file alone. To uninstall, `rm -rf ~/.fishc
 ~/.local/bin/fishc`.
+
+## Quickstart
+
+Check that the machine is ready, then make a package and run it:
+
+```sh
+fishc doctor          # clang, the linker and each target, with how to fix what's missing
+fishc new hello
+cd hello
+fishc run             # prints: Hello from hello!
+```
+
+`fishc new` writes `fish.toml` and `src/main.fsh`. A program starts at `main`:
+
+```ts
+function main() {
+  const names = ["ada", "grace"]
+  for (const name of names) console.log(`hello, ${name}`)
+}
+```
+
+A small HTTP server, with `Router`, `Request`, `Response` and `serve` from std:
+
+```ts
+async function main(): Promise<void> throws IoError {
+  let app = new Router()
+  app.get("/", async (_req) => new Response("hello from Fish\n"))
+  app.get("/hello/:name", async (req) => new Response(`hello, ${req.param("name")}\n`))
+  const server = await serve({ port: 8080 }, app.handler())
+  await server.finished
+}
+```
+
+```sh
+fishc build server.fsh -o server --release
+./server &
+curl localhost:8080/hello/ada    # hello, ada
+```
+
+`examples/` holds small programs to start from, each a package of its own that the unit tests
+build and run: `hello`, `wordcount` (standard input), `search` (arguments and files) and `greeter`
+(an HTTP service). The [design doc](https://claude.ai/code/artifact/f1446df3-4947-4955-8ef3-ea443fe6a719) is the source of
+truth for the language: what each feature means and why.
 
 ## Building fishc
 

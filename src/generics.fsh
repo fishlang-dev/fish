@@ -39,8 +39,9 @@ export function placeholders<R extends BoundResolver>(r: Mut<R>, params: Ref<Typ
   let scope = new Map<string, Type>();
   let defaulted = false;
   for (const p of params) {
-    if (p.modifiers.includes("const")) throw new CompileError("E0801", "'const' type parameters are not supported yet", p.start, p.end);
-    if (p.modifiers.length > 0 && !variance) throw new CompileError("E0106", `'${p.modifiers[0]}' can only be written on a type parameter of a class, an interface or a type alias`, p.start, p.end);
+    if (p.modifiers.includes("const") && variance) throw new CompileError("E0801", "'const' type parameters of classes, interfaces and type aliases aren't supported; write 'const' on a function's or a method's type parameter", p.start, p.end);
+    const variant = p.modifiers.find((m) => m !== "const");
+    if (variant !== undefined && !variance) throw new CompileError("E0106", `'${variant}' can only be written on a type parameter of a class, an interface or a type alias`, p.start, p.end);
     if (p.default !== undefined) defaulted = true;
     else if (defaulted) throw new CompileError("E0106", `required type parameter '${p.name}' can't follow one with a default`, p.start, p.end);
     let bound: ObjectType | InterfaceType | undefined = undefined;
@@ -68,7 +69,18 @@ export function placeholders<R extends BoundResolver>(r: Mut<R>, params: Ref<Typ
         scope.set(p.name, unbound !== undefined ? unbound : r.tables.typing.typeParameter(p.name, undefined, undefined));
         continue;
       }
-      if (kind === "interface" || kind === "object") bound = t as ObjectType | InterfaceType;
+      // `T extends Conn & Closeable`: each instance checks its argument is the class, which gives
+      // the layout; the body uses what the interface declares.
+      if (kind === "class" && p.constraint.kind === "intersection") {
+        let sides: Type[] = [];
+        for (const n of p.constraint.types) {
+          const side = r.resolveIn(seen, n);
+          const k = typeof side === "string" ? undefined : r.tables.typing.kindOf(side);
+          if (k === "interface" || k === "object") sides.push(side);
+        }
+        if (sides.length !== 1) throw unsupported("bounds intersecting a class with more than one interface or object type", p.constraint);
+        bound = sides[0]! as ObjectType | InterfaceType;
+      } else if (kind === "interface" || kind === "object") bound = t as ObjectType | InterfaceType;
       else if (valueBound(r.tables.typing, t)) within = t;
       else throw new CompileError("E0107", `a type parameter's bound must be an interface, an object type, or a union, primitive, literal or brand type, not '${r.tables.typing.show(t)}'`, p.constraint.start, p.constraint.end);
     }
@@ -1406,7 +1418,7 @@ export class Instancing<H extends InstancingHost> {
       // A tuple's elements are inferred like any other type's parts, so it is no bound of its own.
       // A package's function or object parameter is a callback JS keeps or a JS object, its type
       // the same for every call, not a bound.
-      if (f.accessor !== true && ((t.kind === "interface" && !(f.js !== undefined && this.host.tables.typing.promiseElement(type) !== undefined)) || (t.kind === "function" && f.js === undefined) || (t.kind === "regex" && t.any === true) || (t.kind === "object" && t.tuple !== true && this.host.instancingState.concreteness.concrete(this.host.tables.typing, type) && f.js === undefined))) {
+      if (f.accessor !== true && ((t.kind === "interface" && !(f.js !== undefined && this.host.tables.typing.promiseElement(type) !== undefined)) || (t.kind === "function" && f.js === undefined && f.foreign !== true) || (t.kind === "regex" && t.any === true) || (t.kind === "object" && t.tuple !== true && this.host.instancingState.concreteness.concrete(this.host.tables.typing, type) && f.js === undefined))) {
         found.set(i, type as FunctionType | InterfaceType | ObjectType | RegexType);
         if (written !== type) borrows.set(i, written as RefType);
       }

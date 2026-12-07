@@ -2,7 +2,7 @@ import { memberKey, type Replaced } from "./edits.fsh";
 import { didYouMean } from "./suggest.fsh";
 import { cloneBody, cloneSignature, declareClass, extend, inherited, instanceCopy, isLifetime, selfTyped, separatePrivateNames, shownName, type Body, type ClassInfo } from "./classes.fsh";
 import { crossingOf, rustClassOf } from "./rust.fsh";
-import { fileEnd, fileStart, newDeclarations, newTables, timingEnd, timingStart, type Compilation, type Declarations, type Tables } from "./compilation.fsh";
+import { fileEnd, fileStart, newDeclarations, newTables, timingEnd, tookNotes, timingStart, type Compilation, type Declarations, type Tables } from "./compilation.fsh";
 import { copyNames, CompileError, compileErrors, named, withFixes, type Fix } from "./diag.fsh";
 import { warnings } from "./warnings.fsh";
 import { STD_BASE, STD_INTERNAL, stdFor } from "./std.fsh";
@@ -25,7 +25,7 @@ import { Registry, RegistryState, type RegistryHost } from "./registry.fsh";
 import { addAlias, traitAlias, paramName, Resolver, ResolverState, tagStrings, typeName, type ResolverHost } from "./resolve.fsh";
 import { openParam, perInstance, PER_INSTANCE } from "./typefns.fsh";
 import { lowerDefaults, writtenName } from "./defaults.fsh";
-import { ASYNC_DISPOSE, DISPOSE, LIVE, idOf, TypeSet, TypeMap, ANY_REGEX, type InterfaceType, type UnionType, type ObjectType, YIELD_NOW, type FutureType, type Field, type GeneratorType, isInteger, isNumeric, type ClassType, type ClosureType, type FunctionType, type Integer, type RefType, type Type, type Typing, type VariantType, type Bound, type LiteralType } from "./typing.fsh";
+import { ASYNC_DISPOSE, cEnumMembers, DISPOSE, LIVE, idOf, TypeSet, TypeMap, ANY_REGEX, type InterfaceType, type UnionType, type ObjectType, YIELD_NOW, type FutureType, type Field, type GeneratorType, isInteger, isNumeric, type ClassType, type ClosureType, type FunctionType, type Integer, type RefType, type Type, type Typing, type VariantType, type Bound, type LiteralType } from "./typing.fsh";
 import { unsupported, unsupportedDeclaration } from "./unsupported.fsh";
 import { hoistLocals, lowerObjectMethods, OBJECT_CLASS } from "./locals.fsh";
 import { localKeys, lowerKeys, lowerKeysWith, numberKey, topKeys } from "./keys.fsh";
@@ -759,10 +759,18 @@ function lowerFunctionExpressions(tables: Mut<Tables>, program: Mut<Stmt[]>) {
   let rewrites = new Rewrites();
   let failure: CompileError | undefined = undefined;
   let held = new Map<usize, string>();
+  // A top-level const's arrow is a function of the program's already, calling itself by name.
+  let top = new Set<usize>();
+  for (const s of program) if (s.kind === "let") top.add(s.id);
   walk({ of: "stmts", node: program }, (n) => {
     if (failure !== undefined) return;
     if (n.of === "stmt" && n.node.kind === "let" && n.node.keyword === "const") {
-      for (const d of n.node.declarations) if (d.target.kind === "ident" && d.init !== undefined && d.init.kind === "function") held.set(d.init.id, d.target.name);
+      for (const d of n.node.declarations) {
+        if (d.target.kind !== "ident" || d.init === undefined) continue;
+        if (d.init.kind === "function") held.set(d.init.id, d.target.name);
+        // A const's arrow calling itself is a nested function of that name, as one declared is.
+        else if (d.init.kind === "arrow" && !d.init.async && !top.has(n.node.id) && callsItself(d.init, d.target.name)) tables.nestedFunctions.set(cloneExpr(d.init), d.target.name);
+      }
       return;
     }
     if (n.of !== "expr" || n.node.kind !== "function") return;
@@ -797,6 +805,17 @@ function lowerFunctionExpressions(tables: Mut<Tables>, program: Mut<Stmt[]>) {
   });
   if (failure !== undefined) throw failure!;
   rebuiltStmts(program, rewrites);
+}
+
+// Whether an arrow's body names `name`, which its parameters don't take.
+function callsItself(arrow: Ref<Expr>, name: string): boolean {
+  if (arrow.kind !== "arrow") return false;
+  for (const p of arrow.params) if (patternNames(p.pattern).includes(name)) return false;
+  let named = false;
+  walk({ of: "expr", node: arrow }, (n) => {
+    if (n.of === "expr" && n.node.kind === "ident" && n.node.name === name) named = true;
+  });
+  return named;
 }
 
 // The first `this` a function's body reads as its own, outside the functions, classes and
@@ -1150,13 +1169,36 @@ function declareTop(tables: Mut<Tables>, program: Ref<Stmt[]>, decls: Mut<Declar
         }
         continue;
       }
+      // `declare const x: T;` and `declare let x: T;` name C globals, read and written inside
+      // `unsafe`.
+      if (s.kind === "declare" && s.body.kind === "let") {
+        for (const d of s.body.declarations) {
+          if (d.target.kind !== "ident") throw new CompileError("E1002", "a C global is declared by its name, as in 'declare let counter: i64;'", d.target.start, d.target.end);
+          if (d.type === undefined) throw new CompileError("E1002", `the C global '${d.target.name}' needs its type written`, d.start, d.end);
+          if (d.init !== undefined) throw new CompileError("E1002", `the C global '${d.target.name}' has the value C gives it; drop the '='`, d.init!.start, d.init!.end);
+          tables.cGlobals.set(d.target.name, { type: cloneTypeNode(d.type!), mutable: s.body.keyword !== "const" });
+        }
+        continue;
+      }
       // `declare function f(...): T;` names a C function, called inside `unsafe`.
       if (s.kind === "declare" && s.body.kind === "function" && !hasBody(s.body)) {
-        const rest = s.body.params.find((p) => p.rest);
-        if (rest !== undefined) throw unsupported("variadic C functions", rest);
+        // `...args: CVarArgs` last makes it variadic, its fixed parameters the ones before.
+        const rest = s.body.params.findIndex((p) => p.rest);
+        let params = s.body.params.map((p) => cloneParam(p));
+        if (rest >= 0) {
+          const p: Ref<Param> = s.body.params[rest as usize]!;
+          let varargs = false;
+          if (p.type !== undefined) {
+            const written: Ref<TypeNode> = p.type!;
+            varargs = written.kind === "ref" && written.name === "CVarArgs" && written.args.length === 0;
+          }
+          if (!varargs || rest !== (params.length as i64) - 1) throw new CompileError("E1002", "a C function's variadic arguments are written last, as '...args: CVarArgs'", p.start, p.end);
+          params.pop();
+        }
         const madeId = nextId(tables.ids);
-        const declared = addBodyTo(tables, { ...s.body, id: madeId, body: [] });
+        const declared = addBodyTo(tables, { ...s.body, params, id: madeId, body: [] });
         markForeign(tables, declared, undefined);
+        if (rest >= 0) markVariadic(tables, declared);
         top.funcs.push(declared);
         continue;
       }
@@ -1279,6 +1321,11 @@ function markForeign(tables: Mut<Tables>, id: BodyId, rust: Body["rust"]): void 
   let record = tables.arenas.bodyMut(id);
   record.foreign = true;
   if (rust !== undefined) record.rust = rust;
+}
+
+function markVariadic(tables: Mut<Tables>, id: BodyId): void {
+  let record = tables.arenas.bodyMut(id);
+  record.variadic = true;
 }
 
 function markExported(tables: Mut<Tables>, id: BodyId): void {
@@ -2220,6 +2267,15 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     return this.valueTypeOf(name, at, shadowed);
   }
 
+  /** @throws {CompileError} */
+  constructorParams(this: Mut<this>, name: string, at: Span): Type[] | undefined {
+    if (this.templates.has(name)) throw new CompileError("E0801", `'ConstructorParameters' of the generic class '${name}' isn't supported yet: its parameters' types depend on type arguments, and none are chosen here`, at.start, at.end);
+    const id = this.classes.get(name);
+    if (id === undefined) return undefined;
+    const ctor = this.tables.arenas.classOf(id).constructor;
+    return this.instancing().declaredParams(cloneSignature(this.tables.arenas.bodyOf(ctor)));
+  }
+
   // An interface is met by shape, as a conditional type's `extends` asks of it.
   /** @throws {CompileError} */
   conforms(this: Mut<this>, from: Type, to: Type, at: Span): boolean {
@@ -2629,6 +2685,7 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     this.tables.typing.layOutForCodegen();
     let found = warnings(this.tables, compiledIds, (b) => required.has(b.bodyId), this.broken, this.continued, this.exhaustive);
     if (this.tables.editionWarnings !== undefined) for (const w of this.tables.editionWarnings!) found.push(w.clone());
+    tookNotes(this.tables, found);
     return { instances: compiledIds, warnings: found };
   }
 
@@ -2841,7 +2898,7 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
   // whose result is checked from its body when it isn't written.
   /** @throws {CompileError} */
   valueTypeOf(this: Mut<this>, name: string, at: Span, shadowed: boolean): Type {
-    if (shadowed) throw new CompileError("E0801", `'typeof' of the local '${name}' isn't supported yet; 'typeof' in a type names a top-level function or const`, at.start, at.end);
+    if (shadowed) throw new CompileError("E0801", `'typeof' of the parameter '${name}' isn't supported yet; name the parameter's type itself`, at.start, at.end);
     if (this.classes.has(name)) throw new CompileError("E0801", `'typeof' of the class '${name}' isn't supported yet, since classes aren't values in Fish; name the class itself as the type`, at.start, at.end);
     const constant = this.byName.get(`const ${name}`);
     const f = constant !== undefined ? constant : this.byName.get(name);
@@ -3404,19 +3461,30 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     if (f.name === "main" || f.name.startsWith("fsh_") || /^_[A-Z_]/.test(f.name) || this.takenInC.has(f.name)) {
       throw new CompileError("E1003", `a library can't export '${f.name}' to C, since C's library or the Fish runtime already uses that name`, f.start, f.end);
     }
+    let params: [Type, usize, usize][] = [];
     for (const p of f.params) {
       if (this.tables.defaulted.has(p)) throw new CompileError("E1003", "an exported function's parameter can't have a default in a library, since C callers pass every argument", p.start, p.end);
-      const t = this.tables.arenas.localOf(instance.locals.get(p)!).type;
-      if (!this.crossesToLibrary(t)) throw new CompileError("E1003", `an exported function's parameter can't be a '${this.tables.typing.show(t)}' in a library; C takes numbers, booleans and raw pointers like 'Ptr<u8>'`, p.start, p.end);
+      params.push([this.tables.arenas.localOf(instance.locals.get(p)!).type, p.start, p.end]);
     }
-    if (instance.returns !== "void" && !this.crossesToLibrary(instance.returns)) {
-      const at = f.returnType !== undefined ? { start: f.returnType.start, end: f.returnType.end } : { start: f.start, end: f.end };
-      throw new CompileError("E1003", `an exported function can't return a '${this.tables.typing.show(instance.returns)}' in a library; C gives numbers, booleans and raw pointers`, at.start, at.end);
+    const returns = instance.returns;
+    const at = f.returnType !== undefined ? { start: f.returnType.start, end: f.returnType.end } : { start: f.start, end: f.end };
+    for (const [t, start, end] of params) {
+      if (!this.crossesToLibrary(t, start)) throw new CompileError("E1003", `an exported function's parameter can't be a '${this.tables.typing.show(t)}' in a library; C takes numbers, booleans, raw pointers like 'Ptr<u8>', '@c' classes and enums of integers`, start, end);
+    }
+    if (returns !== "void" && !this.crossesToLibrary(returns, at.start)) {
+      throw new CompileError("E1003", `an exported function can't return a '${this.tables.typing.show(returns)}' in a library; C gives numbers, booleans, raw pointers, '@c' classes and enums of integers`, at.start, at.end);
     }
   }
 
-  private crossesToLibrary(t: Type): boolean {
-    return isNumeric(t) || t === "boolean" || this.kindOf(t) === "pointer";
+  // A `@c` struct or a C-like enum is declared in the header by its name, so the name must be one
+  // C can write.
+  /** @throws {CompileError} */
+  private crossesToLibrary(this: Mut<this>, t: Type, at: usize): boolean throws CompileError {
+    const members = cEnumMembers(this.tables.typing, t);
+    if (!this.crossesToC(t, at) && members === undefined) return false;
+    if (members === undefined && this.recOf(t)?.kind !== "class") return true;
+    const name = members !== undefined ? this.tables.typing.rec(members[0]!).owner?.enum ?? "" : this.tables.typing.rec(t as ClassType).name;
+    return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !C_KEYWORDS.has(name);
   }
 
   // A C function's signature, which must cross to C as it is: numbers, booleans and raw
@@ -3440,6 +3508,10 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     for (let i: usize = 0; i < f.params.length; i++) {
       const p: Ref<Param> = f.params[i]!;
       if (p.rest || p.optional || p.default !== undefined) throw unsupported("rest, optional and default parameters on C functions", p);
+      if (this.kindOf(params[i]!) === "function") {
+        this.cCallbackType(params[i] as FunctionType, p);
+        continue;
+      }
       if (!this.crossesToC(params[i]!, f.start)) throw new CompileError("E1002", `a C function's parameter can't be a '${this.tables.typing.show(params[i]!)}'; C takes numbers, booleans, raw pointers like 'Ptr<u8>' and '@c' structs`, p.start, p.end);
     }
     {
@@ -3448,11 +3520,24 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     }
     const returns = this.resolver().resolveType(f.returnType);
     if (returns !== "void" && !this.crossesToC(returns, f.start)) throw new CompileError("E1002", `a C function can't return a '${this.tables.typing.show(returns)}'; C gives numbers, booleans, raw pointers and '@c' structs`, f.returnType.start, f.returnType.end);
+    // A struct crosses through a shim in C, which can't pass on what '...' gathered.
+    if (f.variadic === true && [returns, ...params].some((t) => this.recOf(t)?.kind === "class")) throw new CompileError("E1002", "a variadic C function can't take or give a '@c' struct; pass a pointer to it", f.start, f.end);
     {
       let record = this.tables.arenas.instanceMut(id);
       record.returns = returns;
     }
     this.done.add(id);
+  }
+
+  // A C function pointer's type: a plain function taking and giving what crosses to C as it is,
+  // which a call is given a top-level Fish function for.
+  /** @throws {CompileError} */
+  private cCallbackType(this: Mut<this>, t: FunctionType, at: Ref<Span>): void {
+    const r = this.tables.typing.rec(t);
+    const scalar = (x: Type) => isNumeric(x) || x === "boolean" || this.kindOf(x) === "pointer";
+    if (r.generic !== undefined || r.throws !== undefined || !r.params.every((x) => scalar(x)) || (r.returns !== "void" && !scalar(r.returns))) {
+      throw new CompileError("E1002", `a C function pointer takes and gives numbers, booleans and raw pointers, and doesn't throw, unlike '${this.tables.typing.show(t)}'`, at.start, at.end);
+    }
   }
 
   // Whether a value crosses to C as it is: a number, a boolean or a raw pointer. std's FileHandle
@@ -4309,9 +4394,10 @@ class BodyState {
   // A function returning a generic function type returns the one generic function it gives.
   family: FunctionType | undefined;
   inferred: Type | undefined;
-  // How many statements with a `finally` enclose the code being checked: a generator dropped
-  // at a `yield` there would never run the `finally`.
+  // How many statements with a `finally` enclose the code being checked, and how many of their
+  // `finally` blocks.
   finalizing: usize;
+  finalizers: usize;
   // The `await using` bindings whose scopes enclose the code being checked, innermost last.
   awaited: Awaited[];
   // This body's sight in the resolver's state, which holds the scopes its bindings are declared in.
@@ -4391,6 +4477,7 @@ class BodyState {
     this.family = undefined;
     this.inferred = undefined;
     this.finalizing = 0;
+    this.finalizers = 0;
     this.awaited = [];
     this.sight = 0;
     this.targets = [];
@@ -4593,6 +4680,7 @@ class BodyChecker implements Context, GuardHost {
     this.st.awaitable = new NodeSet<Expr>();
     this.st.yieldable = new NodeSet<Expr>();
     this.state.finalizing = 0;
+    this.state.finalizers = 0;
     this.state.awaited = [];
     const outerSight = this.state.outer !== undefined ? this.state.outer.sight : undefined;
     const sightOf = this.f().bodyId;
@@ -7152,7 +7240,9 @@ class BodyChecker implements Context, GuardHost {
         if (s.handler === undefined) {
           this.state.finalizing++;
           this.scoped(s.id, "block", s.block);
+          this.state.finalizers++;
           this.scoped(s.id, "finalizer", s.finalizer!);
+          this.state.finalizers--;
           this.state.finalizing--;
           return undefined;
         }
@@ -7202,7 +7292,9 @@ class BodyChecker implements Context, GuardHost {
         this.statements(s.id, "handler", s.handler!);
         this.popScope();
         if (s.finalizer !== undefined) {
+          this.state.finalizers++;
           this.scoped(s.id, "finalizer", s.finalizer);
+          this.state.finalizers--;
           this.state.finalizing--;
         }
         return undefined;
@@ -7254,7 +7346,10 @@ class BodyChecker implements Context, GuardHost {
         // A closure returned is boxed into the callable the function declares.
         // A generic function value is returned as it is, capturing nothing.
         const r = this.cx.recOf(type);
-        if (r?.kind === "closure" && r.generic === undefined && this.cx.kindOf(this.state.declared) !== "dyn") {
+        // A field initializer's body is checked only for the type it gives, which the field holds
+        // as the callable an arrow's signature describes.
+        const fieldArrow = this.f().owner !== undefined && this.f().name.endsWith(" initializer");
+        if (r?.kind === "closure" && r.generic === undefined && this.cx.kindOf(this.state.declared) !== "dyn" && !fieldArrow) {
           if (this.f().comptime === "const") throw new CompileError("E0801", "a top-level const holding a function is supported when its value is an arrow written in place, as in 'const f = (x: i64) => ...'; declare the function with 'function', or call it by its own name", s.value!.start, s.value!.end);
           throw unsupported("functions returned without a function return type", s.value!);
         }
@@ -7316,7 +7411,7 @@ class BodyChecker implements Context, GuardHost {
       throw new CompileError("E0606", `this 'yield' gives what 'next(x)' sends, so declare what that is, as in 'Generator<${(this.state.yielded !== undefined) ? this.cx.tables.typing.show(this.state.yielded) : "T"}, void, string>'`, e.start, e.end);
     }
     if (this.state.targets.some((t) => t.kind === "arm")) throw unsupported("'yield' inside match arms", e);
-    if (this.state.finalizing > 0) throw unsupported("'yield' statements in a 'try' with a 'finally'", e);
+    if (this.state.finalizers > 0) throw unsupported("'yield' statements in a 'finally'", e);
     if (e.delegate) throw unsupported("'yield*'", e);
     if ((e.value === undefined)) throw new CompileError("E0606", "a generator's 'yield' gives a value, like 'yield x;'", e.start, e.end);
     const yielded = this.state.yielded;
@@ -8040,6 +8135,7 @@ export function unreached(typing: Ref<Typing>, equalities: Ref<Tables["equalitie
         let targets: InstanceId[] = [];
         for (const t of table.methods) if (t !== undefined) targets.push(t);
         for (const t of table.fields) if (t !== undefined) targets.push(t);
+        if (table.setters !== undefined) for (const t of table.setters) if (t !== undefined) targets.push(t);
         if (table.clone !== undefined && table.clone !== "copy") targets.push(table.clone);
         for (const t of targets) if (hit === undefined && dropped(arenas.instanceOf(t))) hit = reachAt(at, t, " through a 'Dyn'");
       }

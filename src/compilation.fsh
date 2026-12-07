@@ -67,6 +67,8 @@ export type Counts = { enums: usize; expansions: usize; constants: usize; checks
 // `checkCache`: false where a run must check rather than read a check from the cache directory.
 // `borrows`: when present, the move checker adds each move and loan it makes here, for a run
 // that shows them; no check reads it.
+// `comptimeSteps`, `comptimeDepth`: the limits `--comptime-steps` and `--comptime-depth` give comptime
+// code in place of the interpreter's own.
 
 export type Session = {
   locking: Locking;
@@ -79,6 +81,8 @@ export type Session = {
   // the tables of instances that are never compiled as each one's check ends.
   plain?: boolean;
   borrows?: BorrowEvent[];
+  comptimeSteps?: i64;
+  comptimeDepth?: i64;
   // What `std:build` tells a program: the target, whether the build is a release one, and each
   // `--flag`; undefined is a dev build for the host with no flags.
   build?: BuildInfo;
@@ -87,15 +91,17 @@ export type Session = {
 // A `--flag name` or `--flag name=value` given to a build.
 export type BuildFlag = { name: string; value: string | null };
 // `triple` is the one `--target` gave, or empty for the host. `dev` is `fishc dev`'s build of a
-// program's handlers, whose serve answers through the host that loads them.
-export type BuildInfo = { triple: string; release: boolean; flags: BuildFlag[]; dev?: boolean };
+// program's handlers, whose serve answers through the host that loads them. `overflowChecks` keeps
+// a release build's arithmetic overflow panics, as `--overflow-checks` asks.
+export type BuildInfo = { triple: string; release: boolean; flags: BuildFlag[]; dev?: boolean; overflowChecks?: boolean };
 
 // The build `given` describes, made a release one or not, and for `triple` when one is given.
 export function buildFor(given: Ref<BuildInfo | undefined>, triple: string | undefined, release: boolean, dev?: boolean): BuildInfo {
   let flags: BuildFlag[] = [];
   if (given !== undefined) for (const f of given.flags) flags.push({ name: f.name, value: f.value });
   const handlers = dev ?? (given !== undefined && given.dev === true);
-  return { triple: triple ?? (given !== undefined ? given.triple : ""), release, flags, dev: handlers };
+  const checks = given !== undefined && given.overflowChecks === true;
+  return { triple: triple ?? (given !== undefined ? given.triple : ""), release, flags, dev: handlers, overflowChecks: checks };
 }
 
 export function newSession(): Session {
@@ -123,7 +129,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
     fileNames = copied;
   }
   return {
-    session: { locking: { locked: false }, engineHook: c.session.engineHook, std: { tree: [], cached: false, parses: 0 }, build: c.session.build === undefined ? undefined : buildFor(c.session.build, undefined, c.session.build!.release) },
+    session: { locking: { locked: false }, engineHook: c.session.engineHook, std: { tree: [], cached: false, parses: 0 }, build: c.session.build === undefined ? undefined : buildFor(c.session.build, undefined, c.session.build!.release), comptimeSteps: c.session.comptimeSteps, comptimeDepth: c.session.comptimeDepth },
     ids: { last: c.ids.last },
     rewrites: new Rewrites(),
     names: copyNames(c.names),
@@ -165,6 +171,8 @@ export type Tables = {
   fileNames?: Compilation["fileNames"];
   published?: Compilation["published"];
   editionWarnings?: Compilation["editionWarnings"];
+  // What comptime code printed, as notes, until the check or codegen that ran it reports them.
+  comptimeNotes: CompileError[];
   looked: string[];
   reads?: Reads;
   sql?: SqlSchemaFile;
@@ -228,6 +236,12 @@ export type Tables = {
   timerMains: NodeSet<Declared>;
   // A nested function's calls of itself, which run with the calling closure's own captures.
   selfCalls: NodeSet<Expr>;
+  // Each top-level function named as a C function pointer, by the argument naming it.
+  cCallbacks: NodeMap<Expr, InstanceId>;
+  // The C globals `declare const` and `declare let` name, by name, and each name read or written
+  // as one.
+  cGlobals: Map<string, { type: TypeNode; mutable: boolean }>;
+  cGlobalUses: NodeSet<Expr>;
 
   // The member reads a pipe wrote in for its topic. A generic body is checked once, so whether one
   // is a stored field or a getter's is only known for each instance.
@@ -275,6 +289,9 @@ export type Tables = {
   printCalls: NodeSet<Expr>;
   // `handle.join()` calls, which take the handle over and give it back awaitable as a TaskPanic.
   joinCalls: NodeSet<Expr>;
+  // `handle.abort()` calls and `handle.isFinished` reads.
+  abortCalls: NodeSet<Expr>;
+  finishedReads: NodeSet<Expr>;
   // std:util's `format` calls.
   formatCalls: NodeSet<Expr>;
   // The timer calls written in a program, rewritten into the std's own, and the async arrows
@@ -327,6 +344,8 @@ export type Tables = {
   maths: NodeSet<Expr>;
   // The calls of the integer methods named for how they overflow, as `checkedAdd`.
   integerCalls: NodeSet<Expr>;
+  // The `u8.from(x)` and `u8.saturate(x)` calls, converting between integer types by range.
+  integerConversions: NodeSet<Expr>;
   // The calls a tagged template became, the only calls yet that fill a rest parameter.
   tagCalls: NodeSet<Expr>;
   // The `equals` each class's `===` calls.
@@ -462,6 +481,11 @@ export type Tables = {
 /** @throws {CompileError} */
 export type Timed<T> = () => T;
 
+// Moves the notes comptime code printed into `into`, after what it holds.
+export function tookNotes(tables: Mut<Tables>, into: Mut<CompileError[]>) {
+  while (tables.comptimeNotes.length > 0) into.push(tables.comptimeNotes.shift()!);
+}
+
 export function newTables({ session, names, enumInits, fileNames, published, editionWarnings, looked, reads, sql, css, typing, arenas, upcasts, ids, rewrites, counts, regex, files, rust, generated }: Compilation): Tables {
   return {
     session,
@@ -475,6 +499,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     sql,
     css,
     cssUsed: new Set<string>(),
+    comptimeNotes: [],
     typing,
     arenas,
     upcasts,
@@ -501,6 +526,9 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     refinedAs: new NodeSet<Expr>(),
     timerMains: new NodeSet<Declared>(),
     selfCalls: new NodeSet<Expr>(),
+    cCallbacks: new NodeMap<Expr, InstanceId>(),
+    cGlobals: new Map<string, { type: TypeNode; mutable: boolean }>(),
+    cGlobalUses: new NodeSet<Expr>(),
     substituted: new NodeSet<Expr>(),
     ofElements: new NodeMap<Expr, TypeNode>(),
     objectReads: new NodeMap<Expr, { name: "keys" | "values" | "entries"; object: Expr }>(),
@@ -521,6 +549,8 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     syncFileCalls: new NodeMap<Expr, string>(),
     printCalls: new NodeSet<Expr>(),
     joinCalls: new NodeSet<Expr>(),
+    abortCalls: new NodeSet<Expr>(),
+    finishedReads: new NodeSet<Expr>(),
     formatCalls: new NodeSet<Expr>(),
     timerSets: new NodeSet<Expr>(),
     timerWrappers: new NodeSet<Expr>(),
@@ -545,6 +575,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     fixedPrints: new NodeSet<Expr>(),
     maths: new NodeSet<Expr>(),
     integerCalls: new NodeSet<Expr>(),
+    integerConversions: new NodeSet<Expr>(),
     tagCalls: new NodeSet<Expr>(),
     equalities: new TypeMap<ClassType, InstanceId>(),
     disposers: new TypeMap<ClassType, InstanceId>(),

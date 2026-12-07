@@ -4519,6 +4519,73 @@ int64_t fsh_rt_os_parallelism(void) {
   return n > 0 ? n : 1;
 }
 
+// A stack overflow is reported as Rust reports one and ends the program as a panic does, with
+// 101, where it would otherwise die of a bare SIGSEGV. Each thread that runs a program's code
+// keeps an alternate stack for the handler, since the fault leaves none on its own, and the low
+// end of its stack; a fault below that end is the overflow, and any other gets the action that
+// was there before, and repeats as it would have.
+#if defined(_WIN32) || defined(__wasi__)
+static void fsh_stack_guard(const char *name) {}
+#else
+static _Thread_local uintptr_t fsh_stack_low = 0;
+static _Thread_local const char *fsh_stack_name = NULL;
+static struct sigaction fsh_stack_segv, fsh_stack_bus;
+static pthread_once_t fsh_stack_once = PTHREAD_ONCE_INIT;
+
+static void fsh_stack_fault(int sig, siginfo_t *info, void *context) {
+  uintptr_t at = (uintptr_t)info->si_addr;
+  // A frame larger than the guard page faults further below it, so the reach is generous.
+  if (fsh_stack_low != 0 && at < fsh_stack_low + 4096 && at + (64 << 20) > fsh_stack_low) {
+    fflush(stdout);
+    char message[160];
+    int n = snprintf(message, sizeof message, "\nthread '%s' has overflowed its stack\nfatal runtime error: stack overflow\n", fsh_stack_name);
+    ssize_t written = write(2, message, n > 0 && n < (int)sizeof message ? (size_t)n : 0);
+    (void)written;
+    _exit(101);
+  }
+  sigaction(sig, sig == SIGBUS ? &fsh_stack_bus : &fsh_stack_segv, NULL);
+}
+
+static void fsh_stack_start(void) {
+  struct sigaction caught;
+  memset(&caught, 0, sizeof caught);
+  caught.sa_sigaction = fsh_stack_fault;
+  sigemptyset(&caught.sa_mask);
+  caught.sa_flags = SA_SIGINFO | SA_ONSTACK;
+  sigaction(SIGSEGV, &caught, &fsh_stack_segv);
+  // macOS reports a guard page fault as SIGBUS.
+  sigaction(SIGBUS, &caught, &fsh_stack_bus);
+}
+
+static void fsh_stack_guard(const char *name) {
+  // A sanitizer reports overflows itself, and frees each thread's alternate stack as its own.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+  (void)name;
+  return;
+#endif
+#endif
+  pthread_once(&fsh_stack_once, fsh_stack_start);
+  stack_t alt;
+  alt.ss_size = 64 << 10;
+  alt.ss_sp = malloc(alt.ss_size);
+  alt.ss_flags = 0;
+  if (!alt.ss_sp || sigaltstack(&alt, NULL) != 0) return;
+#ifdef __APPLE__
+  pthread_t self = pthread_self();
+  fsh_stack_low = (uintptr_t)pthread_get_stackaddr_np(self) - pthread_get_stacksize_np(self);
+#else
+  pthread_attr_t attr;
+  void *low;
+  size_t size;
+  if (pthread_getattr_np(pthread_self(), &attr) != 0) return;
+  if (pthread_attr_getstack(&attr, &low, &size) == 0) fsh_stack_low = (uintptr_t)low;
+  pthread_attr_destroy(&attr);
+#endif
+  fsh_stack_name = name;
+}
+#endif
+
 // The program's arguments, kept from main for process.argv, which holds the runtime's
 // path, the script's, then the arguments; a Fish program is both, so its path comes twice.
 static int32_t fsh_argc = 0;
@@ -4526,6 +4593,7 @@ static char **fsh_argv = NULL;
 static char fsh_exe[PATH_MAX];
 
 void fsh_rt_args(int32_t argc, char **argv) {
+  fsh_stack_guard("main");
   fsh_argc = argc;
   fsh_argv = argv;
   char found[PATH_MAX];
@@ -6070,6 +6138,8 @@ struct fsh_task {
   int32_t outcome;
   // Polled on the blocking pool rather than by a worker: a spawnBlocking call's task.
   int32_t blocking;
+  // Set by its JoinHandle's abort(): its next poll drops its frame instead, and it ends with 4.
+  int32_t aborted;
   int64_t refs;
   fsh_poll_fn poll;
   fsh_drop_fn drop;
@@ -6361,7 +6431,7 @@ static void fsh_run(fsh_task *t) {
   // A blocking-pool poll may wait on I/O, so only a worker's polls are timed.
   int32_t timed = t->budget && !t->blocking;
   int64_t began = timed ? fsh_now() : 0;
-  int32_t result = t->poll(t, t->memory);
+  int32_t result = __atomic_load_n(&t->aborted, __ATOMIC_ACQUIRE) ? 4 : t->poll(t, t->memory);
   fsh_budget_now = budget;
   fsh_rt_frames = frames;
   fsh_spawned_at = spawned;
@@ -6381,6 +6451,7 @@ static void fsh_run(fsh_task *t) {
     t->drop(t->memory);
     t->panic = fsh_rt_str_from_cstring(fsh_reason);
   }
+  if (result == 4) t->drop(t->memory);
   if (result == 0) {
     int32_t running = FSH_RUNNING;
     if (__atomic_compare_exchange_n(&t->state, &running, FSH_IDLE, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
@@ -6453,6 +6524,7 @@ static fsh_task *fsh_search(int64_t me) {
 }
 
 static void *fsh_work(void *arg) {
+  fsh_stack_guard("worker");
   fsh_worker = (int64_t)arg;
   int32_t searching = 0;
 #ifdef FSH_PROFILE
@@ -6509,6 +6581,7 @@ static fsh_task *fsh_task_new(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn dr
   t->drop_output = drop_output;
   t->outcome = 0;
   t->blocking = blocking;
+  t->aborted = 0;
   t->refs = 2;
   t->joiner = NULL;
   t->panic = NULL;
@@ -6611,6 +6684,18 @@ int32_t fsh_rt_join(fsh_task *t, fsh_task *waiter, void *out, const char *at, fs
       fsh_rt_str_retain(t->panic);
       *why = t->panic;
       return 3;
+    }
+    // An aborted task fails its join() as a TaskPanic would, and a plain await panics.
+    if (outcome == 4 && why) {
+      *why = fsh_rt_str_from_cstring("the task was aborted");
+      return 3;
+    }
+    if (outcome == 4) {
+      const char reason[] = "a task this awaited was aborted";
+      fsh_panic_at(at);
+      fputs(reason, stderr);
+      fsh_panic_reason(reason, sizeof reason - 1);
+      fsh_rt_panic("\nawait 'handle.join()' to catch it as a TaskPanic instead\n");
     }
     if (outcome == 3) {
       char reason[1100];
@@ -9691,7 +9776,8 @@ static void fsh_maps_start(void) {
   memset(&caught, 0, sizeof caught);
   caught.sa_sigaction = fsh_maps_fault;
   sigemptyset(&caught.sa_mask);
-  caught.sa_flags = SA_SIGINFO;
+  // On the alternate stack, so a stack overflow still reaches the overflow report it hands on to.
+  caught.sa_flags = SA_SIGINFO | SA_ONSTACK;
   sigaction(SIGBUS, &caught, &fsh_maps_bus);
   sigaction(SIGSEGV, &caught, &fsh_maps_segv);
 }
@@ -10978,6 +11064,7 @@ static void fsh_pool_run(fsh_file_job *job) {
 
 static void *fsh_pool_work(void *arg) {
   (void)arg;
+  fsh_stack_guard("blocking");
 #ifdef FSH_PROFILE
   int prof_slot = fsh_prof_register();
 #endif
@@ -12702,6 +12789,20 @@ int32_t fsh_rt_udp_receive(fsh_socket *s, fsh_task *task, fsh_array *out, fsh_st
 // Another reference to a JoinHandle's task, where the compiler copies one it then drops.
 void fsh_rt_handle_retain(fsh_task *t) {
   if (t) __atomic_fetch_add(&t->refs, 1, __ATOMIC_RELAXED);
+}
+
+// 'handle.abort()': the task is dropped where it waits, at its next poll, which a wake brings on
+// now unless it is being polled, and ends aborted; a finished task is left as it is. As tokio's
+// abort, a task can't be stopped in the middle of a poll, nor a blocking one once it runs.
+void fsh_rt_task_abort(fsh_task *t) {
+  if (!t) return;
+  __atomic_store_n(&t->aborted, 1, __ATOMIC_RELEASE);
+  fsh_rt_wake(t);
+}
+
+// 'handle.isFinished': whether the task is done, however it ended.
+int32_t fsh_rt_task_finished(fsh_task *t) {
+  return t && __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == FSH_DONE;
 }
 
 // Drops a JoinHandle: its task runs on, detached, until it is done or the runtime stops.

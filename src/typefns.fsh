@@ -98,6 +98,8 @@ export const UTILITIES = new Map<string, [usize, string, usize[], boolean]>([
   ["Extract", [2, 'Extract<"a" | "b", "a">', [0, 1], true]],
   ["NonNullable", [1, "NonNullable<string | null>", [0], false]],
   ["ReturnType", [1, "ReturnType<typeof f>", [0], false]],
+  ["Parameters", [1, "Parameters<typeof f>", [0], false]],
+  ["ConstructorParameters", [1, "ConstructorParameters<typeof Point>", [0], false]],
   ["Awaited", [1, "Awaited<Promise<i64>>", [0], false]],
   ["Uppercase", [1, 'Uppercase<"a">', [0], false]],
   ["Lowercase", [1, 'Lowercase<"A">', [0], false]],
@@ -307,6 +309,8 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
       case "Extract": return this.extractType(first, args[1]!, at);
       case "NonNullable": return this.nonNullableType(first);
       case "ReturnType": return this.returnType(first, at);
+      case "Parameters": return this.parametersType(first, at);
+      case "ConstructorParameters": throw new CompileError("E0114", `'ConstructorParameters' takes a class named with 'typeof', like 'ConstructorParameters<typeof Point>', not '${this.typing().show(first)}'`, at.start, at.end);
       case "Awaited": return this.awaitedType(first);
       default: return this.intrinsic(name, first, at);
     }
@@ -470,6 +474,26 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
     const r = this.recOf(f);
     if (r !== undefined && (r.kind === "function" || r.kind === "closure")) return r.returns;
     throw new CompileError("E0114", `'ReturnType' takes a function type, like 'ReturnType<() => i64>' or 'ReturnType<typeof f>', not '${this.typing().show(f)}'`, at.start, at.end);
+  }
+
+  // `Parameters<F>`: the tuple of F's parameter types.
+  /** @throws {CompileError} */
+  private parametersType(this: Mut<this>, f: Type, at: Ref<Span>): Type {
+    const concrete = this.concreteOf(f);
+    if (concrete !== undefined) return this.parametersType(concrete, at);
+    const r = this.recOf(f);
+    if (r === undefined || (r.kind !== "function" && r.kind !== "closure")) throw new CompileError("E0114", `'Parameters' takes a function type, like 'Parameters<(a: i64) => void>' or 'Parameters<typeof f>', not '${this.typing().show(f)}'`, at.start, at.end);
+    let params: Type[] = [];
+    for (const p of r.params) params.push(p);
+    return this.parameterTuple(params, "Parameters", at);
+  }
+
+  // A function's parameter types as a tuple. A borrowed parameter would put a borrow of the
+  // caller's value in the tuple, which has no lifetime to name it by.
+  /** @throws {CompileError} */
+  parameterTuple(this: Mut<this>, params: Type[], what: string, at: Ref<Span>): Type {
+    for (const p of params) if (this.typing().holdsRef(p)) throw new CompileError("E0114", `'${what}' of a function taking '${this.typing().show(p)}' would make a tuple holding a borrow, which isn't supported yet`, at.start, at.end);
+    return this.typing().tupleType(params);
   }
 
   // `Awaited<T>`: what awaiting a T gives, through promises of promises; any other type is itself.
