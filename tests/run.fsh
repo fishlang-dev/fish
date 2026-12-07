@@ -18,6 +18,9 @@
 //   // mode: release    build with --release
 //   // mode: abort      build with --panic=abort: a panic aborts (SIGABRT) instead of exiting 101
 //   // mode: parse      only parse; passing means it parsed
+//   // mode: llvm       build with --emit-llvm and run nothing; the IR is checked by:
+//   // ir: <text>       text that must appear in the emitted IR
+//   // ir-not: <text>   text that must not appear in it
 //   // link: <name>     link the C library <name>, as `--link <name>` does
 //   // flag: <flag>     build with `--flag <flag>`, a name or name=value std:build reads
 //   // stdin: "<text>"  what the program reads on stdin, a JSON string; several are joined
@@ -97,9 +100,10 @@ async function outcome(fishc: string, tmp: string, p: Program, wine: string): Pr
   const buildEnv = environment("NO_COLOR");
   try {
     let args = [fishc];
+    const llvm = p.src.includes("// mode: llvm");
     if (p.src.includes("// mode: parse")) args = [fishc, "parse", basename(p.file)];
     else {
-      args = [fishc, "build", basename(p.file), "-o", join(tmp, binaryName(p.name) + (wine === "" ? "" : ".exe"))];
+      args = llvm ? [fishc, "build", basename(p.file), "--emit-llvm"] : [fishc, "build", basename(p.file), "-o", join(tmp, binaryName(p.name) + (wine === "" ? "" : ".exe"))];
       if (wine !== "") for (const a of ["--target", "x86_64-w64-windows-gnu", "--sysroot", wine]) args.push(a);
       if (p.src.includes("// mode: release")) args.push("--release");
       if (p.src.includes("// mode: abort")) args.push("--panic=abort");
@@ -118,6 +122,7 @@ async function outcome(fishc: string, tmp: string, p: Program, wine: string): Pr
       return { ...empty, failed: true, printed: text === "" ? `fishc exited with ${built.signal === "" ? String(built.exitCode) : built.signal}` : text };
     }
     if (p.src.includes("// mode: parse")) return empty;
+    if (llvm) return { ...empty, stdout: built.stdout, warnings: warningsOf(built.stderr) };
     const input = directive(p.src, "stdin");
     let joined = "";
     for (const i of input) joined += JSON.parse<string>(i);
@@ -150,6 +155,16 @@ function inOrder(text: string, parts: Ref<string[]>): boolean {
   return true;
 }
 
+// A `mode: llvm` program only builds, so what it states about running has nothing to check.
+const RUN_DIRECTIVES = ["expect", "panic", "fails", "stderr", "stdin", "args", "env", "exit"];
+
+function irVerdict(src: string, ir: string): string {
+  for (const key of RUN_DIRECTIVES) if (directive(src, key).length > 0) return `'// ${key}:' states what running gives, but a 'mode: llvm' program isn't run`;
+  for (const text of directive(src, "ir")) if (!ir.includes(text)) return `expected the IR to contain '${text}'`;
+  for (const text of directive(src, "ir-not")) if (ir.includes(text)) return `expected the IR not to contain '${text}'`;
+  return "";
+}
+
 // Why a program's outcome doesn't meet what its comments state, or "" when it does.
 function verdict(p: Program, run: Outcome): string {
   const src = p.src;
@@ -173,6 +188,7 @@ function verdict(p: Program, run: Outcome): string {
   const all = run.warnings.join("\n");
   for (const text of warned) if (!all.includes(text)) return `expected a warning containing '${text}', got:\n${all}`;
   if (warned.length > 0) for (const w of run.warnings) if (!warned.some((text) => w.includes(text))) return `an unexpected warning:\n${w}`;
+  if (src.includes("// mode: llvm")) return irVerdict(src, run.stdout);
   if (run.timedOut) return `it ran past ${limit(p.label) / 1000} seconds and was killed`;
   let expected = "";
   for (const line of directive(src, "expect")) expected += line + "\n";
