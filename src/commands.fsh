@@ -30,7 +30,7 @@ export const COMMANDS: Command[] = [
   { name: "fix", summary: "apply the fixes the compiler suggests for borrow, move and mutability errors", usage: ["fishc fix [<file.fsh>] [--dry-run] [--check]"] },
   { name: "test", summary: "run a package's test blocks", usage: ["fishc test [<file> | <filter>] [-p <member>] [--release] [--offline] [--timeout <ms>] [--jobs <n>] [--no-doc] [--seed <n>] [--sim [--seed <n>] [--seeds <count>]] [--show-output] [--comptime-steps <n>] [--comptime-depth <n>] [--watch | --interpret | --coverage [--coverage-reporter text|lcov]]", "fishc test [<file> | <filter>] -g -o <out> [--release]"] },
   { name: "fuzz", summary: "run a package's fuzz blocks", usage: ["fishc fuzz [<file.fsh>] [<filter>] [--runs <n>] [--max-time <sec>] [--corpus <dir>] [--artifacts <dir>] [--replay <file>] [--no-asan] [--list]"] },
-  { name: "survey", summary: "grade how much of a TypeScript project ports to Fish", usage: ["fishc survey <dir> [--compare <old.json>] [--json]", "fishc survey --rank <dir>... [--self <dir>] [--plan <build-plan.md>] [--json]"] },
+  { name: "survey", summary: "grade how much of a TypeScript project ports to Fish", usage: ["fishc survey <dir> [--compare <old.json>] [--format text|md|json] [--json]", "fishc survey --rank <dir>... [--self <dir>] [--plan <build-plan.md>] [--json]"] },
   { name: "explain", summary: "explain an error code", usage: ["fishc explain <code>"] },
   { name: "explain-borrows", summary: "show where ownership moves and lends values, line by line", usage: ["fishc explain-borrows <file.fsh> [--fn <name> | --line <start>[-<end>]] [--json | --html]"] },
   { name: "learn", summary: "work through the exercises that teach Fish", usage: ["fishc learn [hint] [--check]"] },

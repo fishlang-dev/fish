@@ -42,7 +42,7 @@ import { explainChecked, serveLsp } from "./lsp.fsh";
 import { directive, fix, migrations, REJECTS, RULES, type Imported } from "./migrate.fsh";
 import { dependencies, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, stopTests, testFunctions, testNamesIn, type Outcome, type RunOptions, type Test } from "./tests.fsh";
 import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
-import { compare, formatComparison, formatReport, readReport, sources, survey, type Report as SurveyReport } from "./survey.fsh";
+import { compare, formatComparison, formatComparisonMarkdown, formatReport, formatReportMarkdown, readReport, sources, survey, type Report as SurveyReport } from "./survey.fsh";
 import { explain } from "./codes.fsh";
 import { functionsIn, lineRange } from "./explain.fsh";
 import { breakingChanges } from "./breaking.fsh";
@@ -3276,6 +3276,7 @@ async function main(): Promise<void> {
           arena: { type: "string" },
           types: { type: "boolean" },
           json: { type: "boolean" },
+          format: { type: "string" },
           html: { type: "boolean" },
           pretty: { type: "boolean" },
           strict: { type: "boolean" },
@@ -3505,6 +3506,10 @@ async function main(): Promise<void> {
     const extra = values.self !== undefined || values.plan !== undefined;
     if (dirs.length === 0 || (values.rank !== true && (dirs.length > 1 || extra))) fail(usage);
     if (values.rank === true && values.compare !== undefined) fail("fishc survey: --compare compares one project's survey; rankings can't be compared yet");
+    const format = values.format ?? (values.json === true ? "json" : "text");
+    if (format !== "text" && format !== "md" && format !== "json") fail(`fishc survey: '${format}' isn't a format; give text, md or json`);
+    if (values.json === true && format !== "json") fail("fishc survey: --json and --format md ask for different formats; give one");
+    if (values.rank === true && format === "md") fail("fishc survey: rankings print as text or json, not md");
     for (const dir of dirs) checkProject(dir);
     if (values.self !== undefined) checkProject(values.self, true);
     // A directory given twice, or inside another given, would count its files twice.
@@ -3520,7 +3525,7 @@ async function main(): Promise<void> {
       }
       const planned = plan !== undefined;
       const ranking = rank(dirs, values.self, plan);
-      console.log(values.json === true ? indented(JSON.stringify(ranking)) : formatRanking(ranking, planned));
+      console.log(format === "json" ? indented(JSON.stringify(ranking)) : formatRanking(ranking, planned));
     } else if (values.compare !== undefined) {
       let then: SurveyReport | undefined = undefined;
       try {
@@ -3533,10 +3538,10 @@ async function main(): Promise<void> {
         fail(`fishc survey: the baseline '${values.compare}' can't be compared: ${(e as { message: string }).message}`);
       }
       const c = compare(then!, survey(file!));
-      console.log(values.json === true ? indented(JSON.stringify(c)) : formatComparison(c));
+      console.log(format === "json" ? indented(JSON.stringify(c)) : format === "md" ? formatComparisonMarkdown(c) : formatComparison(c));
     } else {
       const report = survey(file!);
-      console.log(values.json === true ? indented(JSON.stringify(report)) : formatReport(report));
+      console.log(format === "json" ? indented(JSON.stringify(report)) : format === "md" ? formatReportMarkdown(report) : formatReport(report));
     }
     process.exit(0);
   }

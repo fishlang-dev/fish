@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { dependencies, type Dependencies } from "../../src/deps.fsh";
 import { formatRanking, rank, readPlan, stepsOf, type Curve, type Plan, type Ranking, type Step, type Unit } from "../../src/rank.fsh";
-import { compare, featureOf, featuresOf, formatComparison, formatReport, grade, readReport, scanFiles, survey, type Builtin, type Comparison, type Report, type RuleCount } from "../../src/survey.fsh";
+import { compare, featureOf, featuresOf, formatComparison, formatComparisonMarkdown, formatReport, formatReportMarkdown, grade, readReport, scanFiles, survey, type Builtin, type Comparison, type Report, type RuleCount } from "../../src/survey.fsh";
 import { fishc, root, same, type Ran } from "./support.fsh";
 
 function sample(): string {
@@ -355,6 +355,48 @@ test("fishc survey prints the grade, the rewrites and what Fish still needs, wit
   assert(out.includes("top rewrites"), out);
   assert(out.includes("waiting on Fish"), out);
   assert(/e\.g\. src\/broken\.ts:1:7 \(expected/.test(out), out);
+});
+
+test("the Markdown report has the grade, a counts table and a table per list, its cells escaped", () => {
+  const dir = project([["a.ts", "var a = 1;\nconst b = a == 1;\n"], ["v.ts", "const v = <div>|</div>;\n"]]);
+  const text = formatReportMarkdown(survey(dir));
+  assert(text.startsWith("### fishc survey: 2 files, "), text);
+  assert(/\*\*(Grade [A-F]|No grade)\*\*/.test(text), text);
+  assert(text.includes("| construct | count |\n| --- | ---: |\n| rejected | 0 |"), text);
+  assert(text.includes("| unread, not in the score | 1 file (1 line) |"), text);
+  assert(text.includes("#### Waiting on Fish\n\n| count | construct | first seen |\n| ---: | --- | --- |\n"), text);
+  assert(!text.includes("<div>") && !text.includes("#### Top rewrites"), text);
+  for (const line of text.split("\n")) if (line.startsWith("|")) assert(line.endsWith(" |") || line.endsWith("|"), line);
+  done(dir);
+});
+
+test("the Markdown comparison has a then and now table and the rules that moved", () => {
+  const dir = project([["a.ts", "var a = 1;\n"]]);
+  const then = survey(dir);
+  try {
+    writeFileSync(join(dir, "a.ts"), "var a = 1;\nconsole.table(a);\nconsole.debug(a);\n");
+  } catch (e) {
+    assert(false, e.message);
+  }
+  const text = formatComparisonMarkdown(compare(then, survey(dir)));
+  assert(text.includes("|  | then | now | change |\n| --- | ---: | ---: | ---: |"), text);
+  assert(text.includes("| lines | 1 | 3 | +2 |"), text);
+  assert(text.includes("#### Waiting on Fish, changed"), text);
+  assert(formatComparisonMarkdown(compare(then, then)).includes("No rule's count changed."), "unchanged");
+  done(dir);
+});
+
+test("fishc survey --format md prints Markdown, and refuses unknown or clashing formats", () => {
+  const md = cli(["survey", sample(), "--format", "md"]);
+  assert(md.code === 0 && md.out.startsWith("### fishc survey: 3 files"), `${md.code}: ${md.out}${md.err}`);
+  same(cli(["survey", sample(), "--format", "json"]).out, cli(["survey", sample(), "--json"]).out, "--format json");
+  same(cli(["survey", sample(), "--format", "text"]).out, cli(["survey", sample()]).out, "--format text");
+  const unknown = cli(["survey", sample(), "--format", "html"]);
+  assert(unknown.code !== 0 && unknown.err.includes("'html' isn't a format; give text, md or json"), unknown.err);
+  const both = cli(["survey", sample(), "--format", "md", "--json"]);
+  assert(both.code !== 0 && both.err.includes("ask for different formats"), both.err);
+  const ranked = cli(["survey", "--rank", sample(), "--format", "md"]);
+  assert(ranked.code !== 0 && ranked.err.includes("rankings print as text or json"), ranked.err);
 });
 
 test("fishc survey refuses a missing directory, a file, and a directory with no TypeScript", () => {
