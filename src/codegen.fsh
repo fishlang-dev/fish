@@ -4209,6 +4209,7 @@ class Codegen implements PrintHost, ComptimeHost {
       if (!this.cur().types.has(e)) this.pending.push({ v: made, type: "string" });
       return made;
     }
+    if (callee.name === "tryAcquire" || callee.name === "trySend" || callee.name === "tryReceive") return this.blockTry(e, callee, t, handle);
     if (callee.name === "available" || callee.name === "close") {
       const result = this.temp();
       if (callee.name === "close") {
@@ -4241,6 +4242,37 @@ class Codegen implements PrintHost, ComptimeHost {
       frame = next;
     }
     return this.signalled(e, future, frame);
+  }
+
+
+  // A try that never waits: 'tryAcquire' a Permit or null, 'tryReceive' the oldest value or null,
+  // and 'trySend' null once the value is in, or the value back from its slot.
+  blockTry(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: BlockType, handle: string): string {
+    const option = this.cur().types.get(e)!;
+    const none = this.convert("zeroinitializer", "null", option);
+    const [got, result] = [this.temp(), this.temp()];
+    if (callee.name === "tryAcquire") {
+      const permit = this.temp();
+      this.emit(`${permit} = call ptr @fsh_rt_semaphore_try_acquire(ptr ${handle})`);
+      this.emit(`${got} = icmp ne ptr ${permit}, null`);
+      const permitType = this.tables.typing.blockType("Permit");
+      const some = this.convert(permit, permitType, option);
+      this.emit(`${result} = select i1 ${got}, ${this.llvm(option)} ${some}, ${this.llvm(option)} ${none}`);
+      return result;
+    }
+    const of = this.tables.typing.lower(this.tables.typing.rec(t).of);
+    const [slot, outcome, read] = [this.alloca(this.llvm(of)), this.temp(), this.temp()];
+    if (callee.name === "trySend") {
+      const line = `store ${this.llvm(of)} ${this.owned(e.args[0]!)}, ptr ${slot}`;
+      this.emit(line);
+    }
+    this.emit(`${outcome} = call i32 @fsh_rt_channel_${callee.name === "trySend" ? "try_send" : "try_receive"}(ptr ${handle}, ptr ${slot})`);
+    this.emit(`${got} = icmp ne i32 ${outcome}, 0`);
+    this.emit(`${read} = load ${this.llvm(of)}, ptr ${slot}`);
+    const some = this.convert(read, of, option);
+    const [first, second] = callee.name === "trySend" ? [none, some] : [some, none];
+    this.emit(`${result} = select i1 ${got}, ${this.llvm(option)} ${first}, ${this.llvm(option)} ${second}`);
+    return result;
   }
 
 
@@ -5066,6 +5098,7 @@ class Codegen implements PrintHost, ComptimeHost {
     } else {
       leftovers = undefined;
     }
+    if (e.callee.kind === "member" && e.callee.name === "tryLock") return this.lockTry(e, t, at, env, leftovers);
     const reading = e.callee.kind === "member" && e.callee.name === "read";
     if (rc) this.borrowRc(at, { start: e.start, end: e.end }, reading);
     else this.takeLock(at, { start: e.start, end: e.end }, this.tables.typing.rec(t).which === "Lock" ? "fsh_rt_lock" : reading ? "fsh_rt_read_lock" : "fsh_rt_write_lock");
@@ -5078,6 +5111,43 @@ class Codegen implements PrintHost, ComptimeHost {
     const returns = this.inst(target).returns;
     if ((result !== undefined && result !== "") && !this.cur().types.has(e) && this.needsDrop(returns)) this.pending.push({ v: result, type: returns });
     return result;
+  }
+
+
+  // 'tryLock': the callback runs as in 'update' when the word is free now. When another thread or
+  // an 'update' running here holds it, the callback is dropped uncalled and gives false or null.
+  lockTry(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, t: InteriorType, at: string, env: string, leftovers: ((cg: Mut<Codegen>) => void) | undefined): string {
+    const span = { start: e.start, end: e.end };
+    const lock = this.tables.typing.rec(t).which === "Lock";
+    const gives = this.cur().types.get(e)!;
+    const [taken, poisoned, free, inside, got] = [this.temp(), this.temp(), this.temp(), this.temp(), this.temp()];
+    const [run, busy, done] = [this.label(), this.label(), this.label()];
+    const slot = this.alloca(this.llvm(gives));
+    const site = this.panicAt(span);
+    this.emit(`${taken} = call i32 @fsh_rt_try_${lock ? "lock" : "write_lock"}(ptr ${at}, ptr ${site})`);
+    this.emit(`${poisoned} = icmp eq i32 ${taken}, 2`);
+    this.lowering().panicIf(poisoned, "a task panicked while holding this lock, so the value it guards may be half changed", span);
+    this.emit(`${free} = icmp eq i32 ${taken}, 0`);
+    this.emit(`br i1 ${free}, label %${run}, label %${busy}`);
+    // The busy side comes first: it drops the callback's captures, which the call then takes.
+    this.startBlock(busy);
+    if (leftovers !== undefined) leftovers(this);
+    const none = gives === "boolean" ? "false" : this.convert("zeroinitializer", "null", gives);
+    this.emit(`store ${this.llvm(gives)} ${none}, ptr ${slot}`);
+    this.emit(`br label %${done}`);
+    this.startBlock(run);
+    this.emit(`${inside} = getelementptr ${this.llvm(t)}, ptr ${at}, i32 0, i32 1`);
+    const target = this.callOf(e.args[0]!)!;
+    const chosen: string[] = this.bodyAt(target).params.length > 0 ? [`ptr ${inside}`] : [];
+    const result = this.invoke(target, env, chosen, exprKey(e), { after: leftovers });
+    this.emit(`call void @fsh_rt_unlock(ptr ${at})`);
+    const returns = this.inst(target).returns;
+    const ran = gives === "boolean" ? "true" : this.convert(result!, returns, gives);
+    this.emit(`store ${this.llvm(gives)} ${ran}, ptr ${slot}`);
+    this.emit(`br label %${done}`);
+    this.startBlock(done);
+    this.emit(`${got} = load ${this.llvm(gives)}, ptr ${slot}`);
+    return got;
   }
 
 

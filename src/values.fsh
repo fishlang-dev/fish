@@ -122,8 +122,8 @@ function namedPlace(x: Ref<Expr>): boolean {
 // How many arguments a std block's method takes, before any AbortSignal, when it has the method;
 // some are the std's own, which only its code calls.
 function blockArity(which: string, name: string, std: boolean): usize | undefined {
-  if (which === "Semaphore") return name === "acquire" || name === "available" ? 0 : name === "acquireMany" || name === "addPermits" ? 1 : undefined;
-  if (which === "Channel") return name === "send" || (name === "settle" && std) ? 1 : name === "receive" || name === "close" ? 0 : undefined;
+  if (which === "Semaphore") return name === "acquire" || name === "available" || name === "tryAcquire" ? 0 : name === "acquireMany" || name === "addPermits" ? 1 : undefined;
+  if (which === "Channel") return name === "send" || name === "trySend" || (name === "settle" && std) ? 1 : name === "receive" || name === "tryReceive" || name === "close" ? 0 : undefined;
   if (which === "AbortController") return name === "abort" ? 0 : undefined;
   if (which === "AbortSignal") return name === "throwIfAborted" ? 0 : undefined;
   if (which === "TaskGroup") return name === "spawn" ? 1 : undefined;
@@ -5788,7 +5788,7 @@ export class Expressions<C extends Context> implements Union<C> {
     const waits = callee.name === "acquire" || callee.name === "acquireMany" || callee.name === "send" || callee.name === "receive" || sockets;
     const count = blockArity(which, callee.name, e.start >= STD_BASE);
     if (count === undefined) {
-      const has = which === "Semaphore" ? "it has 'acquire', 'acquireMany', 'addPermits' and 'available'" : which === "Channel" ? "it has 'send', 'receive', 'close' and 'clone'"
+      const has = which === "Semaphore" ? "it has 'acquire', 'acquireMany', 'tryAcquire', 'addPermits' and 'available'" : which === "Channel" ? "it has 'send', 'receive', 'trySend', 'tryReceive', 'close' and 'clone'"
         : which === "AbortController" ? "it has 'abort' and 'signal'" : which === "AbortSignal" ? "it has 'throwIfAborted' and 'aborted'" : which === "TaskGroup" ? "it has 'spawn' and 'signal'"
         : which === "TcpListener" ? "it has 'accept', 'localAddr' and 'port'" : which === "UnixListener" ? "it has 'accept', and dropping it stops listening but leaves its socket file" : which === "TcpStream" || which === "UnixStream" ? "it has 'read', 'write', 'shutdown', 'clone'" + (which === "TcpStream" ? ", 'localAddr' and 'peerAddr'" : "") + ", and dropping it closes it" : "dropping it gives its slot back";
       throw new CompileError("E0502", `'${this.ctx.typing().show(t)}' has no method '${callee.name}'; ${has}`, callee.start, callee.end);
@@ -5798,7 +5798,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (e.args.length !== count && !signalled) throw new CompileError("E0504", `'${callee.name}' takes ${count === 1 ? "1 argument" : "no arguments"}${waits ? ", and may take an AbortSignal" : ""}`, e.start, e.end);
     if (signalled) this.signalArgument(e.args[e.args.length - 1]!, `'${callee.name}'`);
     // The std's own non-waiting send, which a promise's resolve and reject make.
-    if (callee.name === "send" || callee.name === "settle") {
+    if (callee.name === "send" || callee.name === "trySend" || callee.name === "settle") {
       const held = this.ctx.typing().rec(t).of;
       const of = this.ctx.tables().typing.lowerKeepingBrands(held);
       this.expect(e.args[0]!, of);
@@ -5806,6 +5806,17 @@ export class Expressions<C extends Context> implements Union<C> {
       this.coerceAs(e.args[0]!, given, of, "argument of type ", " is not assignable to parameter of type ", "");
     }
     if (callee.name === "available") return { type: "i64", what: "'available'" };
+    // The tries never wait: 'tryAcquire' gives a Permit or null when no slot is free,
+    // 'tryReceive' a value or null when none is waiting, and 'trySend' null once the value is in,
+    // or the value back when the channel is full or closed, as Tokio's try_send gives it back.
+    if (callee.name === "tryAcquire") {
+      const permit = this.ctx.tables().typing.blockType("Permit");
+      return { type: this.ctx.tables().typing.unionType([permit, "null"]), what: "'tryAcquire'" };
+    }
+    if (callee.name === "trySend" || callee.name === "tryReceive") {
+      const of = this.ctx.tables().typing.lowerKeepingBrands(this.ctx.typing().rec(t).of);
+      return { type: this.ctx.tables().typing.unionType([of, "null"]), what: `'${callee.name}'` };
+    }
     // `acquireMany(slots)` waits for that many slots at once, under one Permit, and
     // `addPermits(slots)` adds slots.
     if (callee.name === "acquireMany" || callee.name === "addPermits") {
@@ -7617,8 +7628,9 @@ export class Expressions<C extends Context> implements Union<C> {
   private lockCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: InteriorType, sharing = false, counting = false): { type: Type; what: string } {
     const method = callee.name;
     const which = this.ctx.typing().rec(t).which;
-    if (method !== "update" && !(method === "read" && which === "RwLock")) {
-      const has = which === "RwLock" ? "'read' runs a callback with a read-only view of what it holds, and 'update' with a mutable one" : "'update' runs a callback with what it holds";
+    const trying = method === "tryLock" && !sharing;
+    if (method !== "update" && !(method === "read" && which === "RwLock") && !trying) {
+      const has = which === "RwLock" ? "'read' runs a callback with a read-only view of what it holds, 'update' with a mutable one, and 'tryLock' as 'update' does unless it would wait" : "'update' runs a callback with what it holds, and 'tryLock' does unless it would wait";
       throw new CompileError("E0502", `'${which}' has no method '${method}'; ${has}`, callee.start, callee.end);
     }
     if (this.linked(callee)) throw unsupported(`optional chains calling '${which}' methods`, callee);
@@ -7626,13 +7638,23 @@ export class Expressions<C extends Context> implements Union<C> {
     if (e.args[0]!.kind !== "arrow") throw unsupported(`callbacks passed to '${method}' by name; write the arrow function in place`, e.args[0]!);
     const of = this.ctx.typing().rec(t).of;
     const kept = this.ctx.tables().typing.lowerKeepingBrands(of);
-    const held = this.ctx.tables().typing.refType(kept, method === "update");
+    const held = this.ctx.tables().typing.refType(kept, method !== "read");
     const signature = this.ctx.tables().typing.functionType(["value"], [held], "void");
     this.ctx.tables().typing.lockCallbacks.set(signature, method);
     if (sharing) this.ctx.tables().typing.sharedCallbacks.add(signature);
     if (counting) this.ctx.tables().typing.rcCallbacks.add(signature);
     this.expect(e.args[0]!, signature);
-    return this.lockCallback(method, held, e.args[0]!);
+    const ran = this.lockCallback(method, held, e.args[0]!);
+    return trying ? this.lockTried(ran.type, e.args[0]!) : ran;
+  }
+
+  // What 'tryLock' gives: null when the lock is held, as Rust's try_lock gives WouldBlock, or else
+  // what its callback gave, or for a callback giving nothing, whether it ran.
+  /** @throws {CompileError} */
+  private lockTried(this: Mut<this>, returns: Type, callback: Ref<Expr>): { type: Type; what: string } {
+    if (returns === "void") return { type: "boolean", what: "'tryLock'" };
+    if (returns === "null" || this.ctx.typing().isOption(returns)) throw new CompileError("E0504", `'tryLock' gives null when the lock is held, so its callback can't give '${this.ctx.typing().show(returns)}', which a null from it would look the same as; wrap it, as in '{ value: ... }'`, callback.start, callback.end);
+    return { type: this.ctx.tables().typing.unionType([returns, "null"]), what: "'tryLock'" };
   }
 
   // A lock's callback, passed a borrow of what the lock holds.
