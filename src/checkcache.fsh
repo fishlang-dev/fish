@@ -121,9 +121,9 @@ const OUTPUT_MAGIC = "fshout";
 
 // The key of a build's output: its check's key and every flag that changes the IR, the split or the
 // runtime units chosen from it.
-export function outputKey(check: string, triple: string, sanitize: string | undefined, release: boolean, panic: string, leaks: boolean, debug: boolean, profile: string): string {
+export function outputKey(check: string, triple: string, sanitize: string | undefined, release: boolean, panic: string, leaks: boolean, debug: boolean, profile: string, overflowChecks = false): string {
   let hash = createHash("sha256");
-  hash.update(`${OUTPUT_FORMAT}\0${check}\0${triple}\0${sanitize ?? ""}\0${release}\0${panic}\0${leaks}\0${debug}\0${profile}`);
+  hash.update(`${OUTPUT_FORMAT}\0${check}\0${triple}\0${sanitize ?? ""}\0${release}\0${panic}\0${leaks}\0${debug}\0${profile}\0${overflowChecks}`);
   return hash.digest("hex");
 }
 

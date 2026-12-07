@@ -16,7 +16,9 @@ export interface Builder {
   mayPanic(this: Mut<this>, call: string): void;
   // An expression's `file:line:col`, for panic messages.
   where(at: Ref<Span>): string;
-  release: boolean;
+  // Whether arithmetic wraps rather than panicking on overflow: a release build's, unless it keeps
+  // its overflow checks.
+  overflowWraps: boolean;
   // Each overflow-checking intrinsic the lowered code calls, which the module declares.
   intrinsics: Set<string>;
 }
@@ -71,7 +73,7 @@ export class Lowering<H extends Builder> {
     const { bits, signed } = integerInfo(type);
     const ty = `i${bits}`;
     let amount = b;
-    if (this.host.release) {
+    if (this.host.overflowWraps) {
       amount = this.host.temp();
       this.host.emit(`${amount} = and ${ty} ${b}, ${bits - 1}`);
     } else {
@@ -88,7 +90,7 @@ export class Lowering<H extends Builder> {
   arithmetic(this: Mut<this>, op: ArithmeticOp, a: string, b: string, at: Ref<Span>, type: Integer, verb?: string): string {
     if (op === "/" || op === "%") return this.division(op, a, b, at, type);
     const [wrapping, checked, opVerb] = arithmeticOf(op);
-    if (this.host.release) {
+    if (this.host.overflowWraps) {
       const result = this.host.temp();
       this.host.emit(`${result} = ${wrapping} i${integerInfo(type).bits} ${a}, ${b}`);
       return result;

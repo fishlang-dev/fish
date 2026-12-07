@@ -87,9 +87,10 @@ test("curl reaches a Fish HTTPS server, trusting the test CA", () => {
 async function main(): Promise<void> throws IoError {
   const dir = process.argv[2];
   const keys = { cert: readFileSync(dir + "/server.pem", "utf8"), key: readFileSync(dir + "/server-key.pem", "utf8") };
-  await serve({ port: parseInt(process.argv[3]) ?? 0, hostname: "127.0.0.1", tls: keys }, async (req: Request) => {
+  const server = await serve({ port: parseInt(process.argv[3]) ?? 0, hostname: "127.0.0.1", tls: keys }, async (req: Request) => {
     return new Response("fish " + req.url);
   });
+  await server.finished;
 }
 `);
   // A port free a moment ago, since the server's stdout is buffered until it exits.

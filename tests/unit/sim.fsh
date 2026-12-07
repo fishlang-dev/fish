@@ -321,7 +321,8 @@ async function main(): Promise<void> throws Error | IoError | AbortError {
   console.log("dropped", dropped);
 
   ctl.abort();
-  await srv;
+  const running = await srv;
+  await running.finished;
 }
 `,
     );

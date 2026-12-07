@@ -691,10 +691,15 @@ function main() {
   console.log(comptime f());
 }
 // case: comptime_print
-// error: printing can't run while compiling: comptime code only computes values
-// Comptime code computes values: printing is refused.
-function say(): i64 { console.log("hi"); return 1; }
-function main() { console.log(comptime say()); }
+// note: hi
+// note: n = 3 [ 1, 2 ] { a: "x" } true
+// note: table ready
+// expect: 1 4
+// Comptime code's console.log is a note the build prints at the call; nothing prints at run time.
+function say(): i64 { console.log("hi"); console.log("n =", 3, [1, 2], { a: "x" }, true); return 1; }
+function table(): i64 { console.log("table ready"); return 4; }
+const SIZE = table();
+function main() { console.log(comptime say(), SIZE); }
 // case: comptime_runtime_local
 // error: 'k' is only known when the program runs, so comptime code can't read it
 // Comptime code can't read a run-time variable.
@@ -1040,4 +1045,115 @@ const COPIED = copied();
 function main() {
   const sum = comptime total(squares());
   console.log(sum, SQUARES[3], SQUARES[2], SQUARES[0], SQUARES.length, SEVENS[0], SEVENS[2], COPIED);
+}
+// case: comptime_reflection
+// expect: Point i64[] number { x: i64; y: i64 } Box<string>
+// expect: x:i64 y:i64
+// expect: id:i64 name:string age:i64
+// expect: Red,Green,Blue
+// expect: Circle,Rect,Dot
+// expect: value:string
+// Comptime code reads a type's name, its public fields and an enum's members as data.
+import { fieldsOf, typeName, variantsOf, type FieldInfo } from "std:comptime";
+type Coord = { y: i64; x: i64 };
+class Point { x: i64 = 0; y: i64 = 0; }
+class Named { id: i64 = 0; name: string = ""; #secret: i64 = 1; private hidden: i64 = 2; }
+class Person extends Named { age: i64 = 0; }
+class Box<T> { value: T; constructor(value: T) { this.value = value; } }
+enum Color { Red, Green, Blue }
+enum Shape { Circle(f64), Rect(f64, f64), Dot }
+function listed(fields: FieldInfo[]): string {
+  return fields.map((f) => `${f.name}:${f.type}`).join(" ");
+}
+function boxFields<T>(): string {
+  return comptime listed(fieldsOf<Box<T>>());
+}
+const COORD_FIELDS = fieldsOf<Coord>();
+function main() {
+  console.log(comptime typeName<Point>(), comptime typeName<i64[]>(), comptime typeName<f64>(), comptime typeName<Coord>(), comptime typeName<Box<string>>());
+  console.log(listed(COORD_FIELDS));
+  console.log(comptime listed(fieldsOf<Person>()));
+  console.log((comptime variantsOf<Color>()).join(","));
+  console.log((comptime variantsOf<Shape>()).join(","));
+  console.log(boxFields<string>());
+}
+// case: comptime_reflection_no_fields
+// error: 'fieldsOf' takes an object or class type, and 'i64' has no fields
+// fieldsOf refuses a type with no fields.
+import { fieldsOf } from "std:comptime";
+function main() { console.log((comptime fieldsOf<i64>()).length); }
+// case: comptime_reflection_not_enum
+// error: 'variantsOf' takes an enum, and 'string' isn't one
+// variantsOf refuses a type that isn't an enum.
+import { variantsOf } from "std:comptime";
+function main() { console.log((comptime variantsOf<string>()).length); }
+// case: comptime_reflection_run_time
+// panic: typeName runs only while compiling
+// Reflection is comptime data: calling it when the program runs panics.
+import { typeName } from "std:comptime";
+function main() { console.log(typeName<i64>()); }
+// case: comptime_generators
+// expect: 45 10 0,2,4 1,2,3,10,20 6
+// Comptime code iterates generators: for...of over a call, spread, yield* and a return ending one.
+function* range(from: i64, to: i64): Generator<i64> {
+  for (let i = from; i < to; i++) yield i;
+}
+function* evens(limit: i64): Generator<i64> {
+  let n = 0;
+  while (true) {
+    if (n > limit) return;
+    yield n;
+    n += 2;
+  }
+}
+function* joined(): Generator<i64> {
+  yield* range(1, 4);
+  yield 10;
+  yield 20;
+}
+function total(): i64 {
+  let sum = 0;
+  for (const x of range(0, 10)) sum += x;
+  return sum;
+}
+function count(): i64 {
+  let n = 0;
+  for (const _x of range(0, 10)) n++;
+  return n;
+}
+function listed(): string {
+  let out: string[] = [];
+  for (const x of evens(4)) out.push(`${x}`);
+  return out.join(",");
+}
+function all(): string {
+  const xs = [...joined()];
+  let out: string[] = [];
+  for (const x of xs) out.push(`${x}`);
+  return out.join(",");
+}
+class Bag {
+  items: i64[] = [1, 2, 3];
+  *each(): Generator<i64> {
+    for (const x of this.items) yield x;
+  }
+}
+function bagged(): i64 {
+  const b = new Bag();
+  let s = 0;
+  for (const x of b.each()) s += x;
+  return s;
+}
+const TOTAL = total();
+function main() {
+  console.log(TOTAL, comptime count(), comptime listed(), comptime all(), comptime bagged());
+}
+// case: comptime_generator_kept
+// error: a generator run while compiling can't be kept for the program
+// What comptime gives the program can't be a generator: comptime has already run it.
+function* range(from: i64, to: i64): Generator<i64> {
+  for (let i = from; i < to; i++) yield i;
+}
+function main() {
+  for (const x of comptime range(0, 3)) console.log(x);
 }

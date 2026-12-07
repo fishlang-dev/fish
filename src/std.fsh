@@ -1066,7 +1066,7 @@ class Http2 {
       return;
     }
     let block: u8[] = [];
-    for (let i: usize = 0; i < trailers.names.length; i++) if (!Http2.connectionField(trailers.names[i])) Http2.putField(block, trailers.names[i], trailers.values[i]);
+    for (let i: usize = 0; i < trailers.names.length; i++) if (!Http2.connectionField(trailers.names[i])) Http2.putField(block, trailers.names[i], trailers.__values[i]);
     await Http2.queue(out, Http2.headers(id, block, true, state.frame.load()), gone);
   }
 
@@ -1102,7 +1102,7 @@ class Http2 {
     Http2.putStatus(block, res.status);
     for (let i: usize = 0; i < res.headers.names.length; i++) {
       const name = res.headers.names[i];
-      if (!Http2.connectionField(name) && name !== "content-length" && name !== "date") Http2.putField(block, name, res.headers.values[i]);
+      if (!Http2.connectionField(name) && name !== "content-length" && name !== "date") Http2.putField(block, name, res.headers.__values[i]);
     }
     for (const line of res.cookies.toSetCookieHeaders()) Http2.putField(block, "set-cookie", line);
     if (!streamed && res.status !== 204 && res.status !== 304) Http2.putField(block, "content-length", String(res.__bytes().length as i64));
@@ -1451,9 +1451,9 @@ class Http2 {
     Http2.putField(block, ":path", path);
     for (let i: usize = 0; i < headers.names.length; i++) {
       const name = headers.names[i];
-      if (!Http1.isToken(name) || Http1.hasBreak(headers.values[i])) throw new IoError("can't send the request: header '" + name + "' holds a line break or isn't a header name");
-      const te = name === "te" && headers.values[i] !== "trailers";
-      if (!Http2.connectionField(name) && name !== "content-length" && !te) Http2.putField(block, name, headers.values[i]);
+      if (!Http1.isToken(name) || Http1.hasBreak(headers.__values[i])) throw new IoError("can't send the request: header '" + name + "' holds a line break or isn't a header name");
+      const te = name === "te" && headers.__values[i] !== "trailers";
+      if (!Http2.connectionField(name) && name !== "content-length" && !te) Http2.putField(block, name, headers.__values[i]);
     }
     if (!headers.has("accept")) Http2.putField(block, "accept", "*/*");
     if (!headers.has("user-agent")) Http2.putField(block, "user-agent", "fish");
@@ -1569,7 +1569,7 @@ class Http2 {
 const HTTP = HTTP2 + `
 class Headers {
   names: string[] = [];
-  values: string[] = [];
+  __values: string[] = [];
 
   get(name: string): string | null {
     const key = name.toLowerCase();
@@ -1577,7 +1577,7 @@ class Headers {
     let any = false;
     for (let i = 0; i < this.names.length; i++) {
       if (this.names[i] === key) {
-        found = any ? found + ", " + this.values[i] : this.values[i];
+        found = any ? found + ", " + this.__values[i] : this.__values[i];
         any = true;
       }
     }
@@ -1600,7 +1600,7 @@ class Headers {
 
   append(this: Mut<this>, name: string, value: string) {
     this.names.push(name.toLowerCase());
-    this.values.push(value);
+    this.__values.push(value);
   }
 
   // In place, from the end, so a name that isn't there costs one pass and copies nothing.
@@ -1609,13 +1609,49 @@ class Headers {
     for (let i = this.names.length as i64 - 1; i >= 0; i--) {
       if (this.names[i as usize] === key) {
         this.names.splice(i, 1);
-        this.values.splice(i, 1);
+        this.__values.splice(i, 1);
       }
     }
   }
 
   forEach(callback: (value: string, name: string) => void) {
-    for (let i = 0; i < this.names.length; i++) callback(this.values[i], this.names[i]);
+    for (let i = 0; i < this.names.length; i++) callback(this.__values[i], this.names[i]);
+  }
+
+  // Each Set-Cookie value on its own, in the order they were added, since joining them with commas
+  // would break the dates their Expires attributes hold.
+  getSetCookie(): string[] {
+    let out: string[] = [];
+    for (let i = 0; i < this.names.length; i++) if (this.names[i] === "set-cookie") out.push(this.__values[i]);
+    return out;
+  }
+
+  // The pairs as the Fetch standard iterates them: names sorted, each name's values joined with
+  // ", " as get gives them, except Set-Cookie's, which stay one pair each.
+  // ponytail: sorts and joins on each call, quadratic in the number of headers, which is small.
+  *entries(): Generator<[string, string]> {
+    let sorted: string[] = [];
+    for (const name of this.names) if (!sorted.includes(name)) sorted.push(name);
+    sorted.sort();
+    for (const name of sorted) {
+      if (name === "set-cookie") {
+        for (const value of this.getSetCookie()) yield [name, value];
+      } else {
+        yield [name, this.get(name)!];
+      }
+    }
+  }
+
+  *keys(): Generator<string> {
+    for (const [name, _value] of this.entries()) yield name;
+  }
+
+  *values(): Generator<string> {
+    for (const [_name, value] of this.entries()) yield value;
+  }
+
+  *[Symbol.iterator](): Generator<[string, string]> {
+    yield* this.entries();
   }
 }
 
@@ -2128,7 +2164,7 @@ class Request {
   get cookies(): RequestCookies {
     let all: string[] = [];
     for (let i = 0; i < this.headers.names.length; i++) {
-      if (this.headers.names[i] === "cookie") all.push(this.headers.values[i]);
+      if (this.headers.names[i] === "cookie") all.push(this.headers.__values[i]);
     }
     return new RequestCookies(all.join("; "));
   }
@@ -2465,11 +2501,45 @@ interface IntoResponse {
   intoResponse(): Response;
 }
 
-// Serves HTTP/1.1 on hostname and port, or a socket path, each connection on a task of its own.
-async function serve(options: ServeOptions, handler: (req: Request) => Promise<Response>): Promise<void> throws IoError {
+// A running server, as serve gives it once it listens. Dropping it leaves the server running.
+class HttpServer {
+  port: i64;
+  #stopper: AbortController;
+  #ended: Channel<boolean>;
+
+  constructor(port: i64, stopper: AbortController, ended: Channel<boolean>) {
+    this.port = port;
+    this.#stopper = stopper;
+    this.#ended = ended;
+  }
+
+  // Stops the server as a shutdown signal would: nothing new is accepted, requests in flight are
+  // answered and idle connections close. It returns at once; finished settles once that is done.
+  stop(): void {
+    this.#stopper.abort();
+  }
+
+  // Settles once the server has stopped and its last connection has ended; each read is a promise
+  // of its own, so any number of tasks can await it.
+  get finished(): Promise<void> {
+    return __serveFinished(this.#ended.clone());
+  }
+}
+
+// ended is closed, never sent on, so every clone's receive gives null once the server has ended.
+async function __serveFinished(ended: Channel<boolean>): Promise<void> {
+  await ended.receive();
+}
+
+// Serves HTTP/1.1 on hostname and port, or a socket path, each connection on a task of its own,
+// and gives the running server once it listens.
+async function serve(options: ServeOptions, handler: (req: Request) => Promise<Response>): Promise<HttpServer> throws IoError {
   if (__platformServes()) {
+    // A platform's own server runs to its end here, so its handle is already finished.
     await __platformServe(options, handler);
-    return;
+    const over = new Channel<boolean>(1);
+    over.close();
+    return new HttpServer(options.port ?? 0, new AbortController(), over);
   }
   const unix = options.unix;
   if (unix !== null && (options.port !== null || options.hostname !== null)) throw new IoError("serve takes either a 'unix' socket path or a 'port' and 'hostname', not both");
@@ -2511,37 +2581,47 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
   // has a new process listening.
   const given = options.signal;
   const restarted = new AbortController();
-  const stop = AbortSignal.any([given ?? shutdownSignal(), restarted.signal]);
+  const stopper = new AbortController();
+  const stop = AbortSignal.any([given ?? shutdownSignal(), restarted.signal, stopper.signal]);
+  // Each connection's handshake runs in its first read, in its own task and within the limits.
+  let listener: TlsListener;
+  if (ready !== null) listener = ready;
+  else {
+    let made: TcpListener;
+    if (unix !== null) made = await TcpListener.unix(unix);
+    else made = await TcpListener.bind(hostname, port);
+    const tls = options.tls;
+    if (tls !== null) {
+      const why = made.listenTls(tls.cert, tls.key);
+      if (why.length > 0) throw new IoError("serve can't use its tls option: " + why);
+    }
+    listener = new TlsListener(shared({ listener: made }));
+  }
+  const bound = listener.port;
+  const listen = options.onListen;
+  if (listen !== null) listen({ hostname: unix ?? hostname, port: bound });
+  unsafe { fsh_rt_restart_ready() };
+  if (restart) spawn(__serveRestarts(bound, restarted, stop.clone()));
+  const boxed: ServeHandler = handler;
+  // A request with no Host header gets the server's address, an IPv6 one bracketed as in a URL,
+  // or localhost, as curl sends over a socket.
+  const host = unix !== null ? "localhost" : (hostname.includes(":") ? "[" + hostname + "]" : hostname) + ":" + String(bound);
+  const ended = new Channel<boolean>(1);
+  spawn(__serveAccept(listener, boxed, host, stop, limits, unix, ended.clone()));
+  return new HttpServer(bound, stopper, ended);
+}
+
+// serve's accept loop, until its stop signal, then the drain: ended closes once the last
+// connection has ended and the last requests' spans are sent.
+async function __serveAccept(listener: TlsListener, boxed: ServeHandler, host: string, stop: AbortSignal, limits: __serveLimits, unix: string | null, ended: Channel<boolean>): Promise<void> {
   const live = shared({ count: new Atomic(0) });
   {
     // The listener closes as this block ends, so no one new waits while connections drain, unless
     // the program holds a clone of the one it gave.
-    // Each connection's handshake runs in its first read, in its own task and within the limits.
-    let listener: TlsListener;
-    if (ready !== null) listener = ready;
-    else {
-      let made: TcpListener;
-      if (unix !== null) made = await TcpListener.unix(unix);
-      else made = await TcpListener.bind(hostname, port);
-      const tls = options.tls;
-      if (tls !== null) {
-        const why = made.listenTls(tls.cert, tls.key);
-        if (why.length > 0) throw new IoError("serve can't use its tls option: " + why);
-      }
-      listener = new TlsListener(shared({ listener: made }));
-    }
-    const bound = listener.port;
-    const listen = options.onListen;
-    if (listen !== null) listen({ hostname: unix ?? hostname, port: bound });
-    unsafe { fsh_rt_restart_ready() };
-    if (restart) spawn(__serveRestarts(bound, restarted, stop.clone()));
-    const boxed: ServeHandler = handler;
-    // A request with no Host header gets the server's address, an IPv6 one bracketed as in a URL,
-    // or localhost, as curl sends over a socket.
-    const host = unix !== null ? "localhost" : (hostname.includes(":") ? "[" + hostname + "]" : hostname) + ":" + String(bound);
+    const open = listener;
     while (true) {
       try {
-        const conn = await listener.accept(stop.clone());
+        const conn = await open.accept(stop.clone());
         live.count.add(1);
         spawn(Http1.tracked(conn, boxed.clone(), host, stop.clone(), live.clone(), limits.clone()));
       } catch (e) {
@@ -2554,8 +2634,9 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
   if (unix !== null) unixUnlink(unix);
   // ponytail: polls until the last connection ends; a wait group would wake at once.
   while (live.count.load() > 0) await sleep(10);
-  // The last requests' spans go out before serve returns, since the program may end right after.
+  // The last requests' spans go out before finished settles, since the program may end right after.
   if (limits.trace && __traceOn()) await __traceSend();
+  ended.close();
 }
 
 declare function fsh_rt_budget_new(maxBytes: i64, maxTasks: i64, maxCpuMs: i64): i64;
@@ -2728,8 +2809,10 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       const head = Http1.parseHead(new TextDecoder().decode(Http1.take(buffer, 0, end)));
       if (head === null) { await Http1.refuse(conn, 400); return; }
       buffer = Http1.take(buffer, end + 4, buffer.length as i64);
-      if (head.headers.has("transfer-encoding")) { await Http1.refuse(conn, 501); return; }
-      const length = Http1.contentLength(head.headers);
+      const coding = head.headers.get("transfer-encoding");
+      const refusal = coding === null ? 0 : Http1.codingRefusal(coding, head);
+      if (refusal > 0) { await Http1.refuse(conn, refusal); return; }
+      const length = coding === null ? Http1.contentLength(head.headers) : 0;
       if (length < 0) { await Http1.refuse(conn, 400); return; }
       if (length > limits.maxBodySize) { await Http1.refuse(conn, 413); return; }
       // The Host header names the server and nothing else, and HTTP/1.1 requires one.
@@ -2738,18 +2821,25 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       if (named !== null) authority = named;
       if ((named === null && head.version === "HTTP/1.1") || !Http1.isHost(authority)) { await Http1.refuse(conn, 400); return; }
       const expect = head.headers.get("expect");
-      if (length > 0 && head.version === "HTTP/1.1" && expect !== null && expect.toLowerCase() === "100-continue") {
+      if ((length > 0 || coding !== null) && head.version === "HTTP/1.1" && expect !== null && expect.toLowerCase() === "100-continue") {
         await conn.write(new TextEncoder().encode("HTTP/1.1 100 Continue\\r\\n\\r\\n"), AbortSignal.timeout(30000));
       }
-      while ((buffer.length as i64) < length) {
-        const got = await Http1.readBy(conn, stop, Http1.after(limits.idleTimeout));
-        if (got === null) { await Http1.refuse(conn, 408); return; }
-        if (got.length === 0) return;
-        Http1.append(buffer, got);
+      let body: u8[] = [];
+      if (coding !== null) {
+        const read = await Http1.unchunk(conn, buffer, body, stop, limits);
+        if (read > 0) await Http1.refuse(conn, read);
+        if (read !== 0) return;
+      } else {
+        while ((buffer.length as i64) < length) {
+          const got = await Http1.readBy(conn, stop, Http1.after(limits.idleTimeout));
+          if (got === null) { await Http1.refuse(conn, 408); return; }
+          if (got.length === 0) return;
+          Http1.append(buffer, got);
+        }
+        // The buffer becomes the body, so a large one isn't copied; what came after it is kept.
+        body = buffer;
+        buffer = body.splice(length);
       }
-      // The buffer becomes the body, so a large one isn't copied; what came after it is kept.
-      let body = buffer;
-      buffer = body.splice(length);
       const keep = Http1.keepAlive(head);
       const method = head.method;
       const version = head.version;
@@ -4442,6 +4532,73 @@ class Http1 {
       }
       if (buffer[(at + size) as usize] !== 13 || buffer[(at + size + 1) as usize] !== 10) throw new IoError("the response's chunk of " + String(size) + " bytes isn't followed by CR LF");
       for (let i = at as usize; i < ((at + size) as usize); i++) body.push(buffer[i]);
+      at = at + size + 2;
+    }
+  }
+
+  // The status a request's Transfer-Encoding is refused with, or 0 for chunked alone, which the
+  // server decodes. As RFC 9112 asks, framing two headers could each claim, or an HTTP/1.0 one,
+  // or one whose last coding isn't chunked, can't be read safely; a coding before chunked is one
+  // the server doesn't implement.
+  static codingRefusal(coding: string, head: Ref<HttpHead>): i64 {
+    if (head.headers.has("content-length") || head.version === "HTTP/1.0") return 400;
+    const codings = coding.split(",");
+    if (codings[codings.length - 1].trim().toLowerCase() !== "chunked") return 400;
+    return codings.length === 1 ? 0 : 501;
+  }
+
+  // A chunked request body decoded onto body: 0 once it and its trailers, which are dropped, are
+  // read, leaving what follows in buffer; -1 when the connection ends or the server stops; or the
+  // status to refuse it with. maxBodySize limits the decoded size, checked before a chunk is read.
+  static async unchunk(conn: Ref<TcpStream>, buffer: Mut<u8[]>, body: Mut<u8[]>, stop: Ref<AbortSignal>, limits: Ref<__serveLimits>): Promise<i64> throws IoError {
+    let at: i64 = 0;
+    // How many bytes of trailers were read, or -1 before the last chunk.
+    let trailers: i64 = -1;
+    while (true) {
+      // What was decoded is dropped, so a large body isn't held twice.
+      if (at > 65536) {
+        buffer.splice(0, at);
+        at = 0;
+      }
+      // A size line may take 1 KiB, and the trailers 16 KiB in all.
+      const most: i64 = trailers < 0 ? 1024 : 16384 - trailers;
+      let line = Http1.lineEnd(buffer, at);
+      while (line < 0) {
+        if ((buffer.length as i64) - at > most) return trailers < 0 ? 400 : 431;
+        const from = buffer.length as i64 - 1;
+        const got = await Http2.fill(conn, buffer, buffer.length as i64 + 1, stop, Http1.after(limits.idleTimeout));
+        if (got !== 1) return got === 0 ? -1 : 408;
+        line = Http1.lineEnd(buffer, from < at ? at : from);
+      }
+      if (line - at > most) return trailers < 0 ? 400 : 431;
+      if (trailers >= 0) {
+        const last = line === at;
+        trailers += line + 2 - at;
+        at = line + 2;
+        if (last) {
+          buffer.splice(0, at);
+          return 0;
+        }
+        continue;
+      }
+      let sizeText = new TextDecoder().decode(Http1.take(buffer, at, line));
+      if (Http1.hasBreak(sizeText)) return 400;
+      const ext = sizeText.indexOf(";");
+      if (ext >= 0) sizeText = sizeText.slice(0, ext);
+      const size = Http1.hex(sizeText.trim());
+      if (size < 0) return 400;
+      at = line + 2;
+      if (size === 0) {
+        trailers = 0;
+        continue;
+      }
+      if ((body.length as i64) + size > limits.maxBodySize) return 413;
+      while ((buffer.length as i64) < at + size + 2) {
+        const got = await Http2.fill(conn, buffer, buffer.length as i64 + 1, stop, Http1.after(limits.idleTimeout));
+        if (got !== 1) return got === 0 ? -1 : 408;
+      }
+      if (buffer[(at + size) as usize] !== 13 || buffer[(at + size + 1) as usize] !== 10) return 400;
+      unsafe { fsh_rt_bytes_append(mutPtrOf(body), ptrOf(buffer[at as usize]), size) };
       at = at + size + 2;
     }
   }
@@ -6654,7 +6811,7 @@ const HIDDEN_NAMES = [...URL_NAMES, "TypeError", "Date", "RangeError", "Html", "
 // std's top-level names for its own code: a program can't use them as std means them, so no
 // suggestion offers them.
 export const STD_INTERNAL = new Set(["Http1", "HttpHead", "serveConnection", "Http2", "Http2Hpack", "Http2Stream"]);
-const HTTP_NAMES = ["fetch", "serve", "Router", "StateRouter", "RouteParams", "IntoResponse", "ServerWebSocket", "WebSocketSender", "WebSocketOptions", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit", "FormData", "File", "FormDataEntryValue"];
+const HTTP_NAMES = ["fetch", "serve", "HttpServer", "Router", "StateRouter", "RouteParams", "IntoResponse", "ServerWebSocket", "WebSocketSender", "WebSocketOptions", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit", "FormData", "File", "FormDataEntryValue"];
 
 // The one std function whose body differs per program: it goes with the program's own code.
 export function programMade(name: string): boolean {
@@ -14654,7 +14811,8 @@ export async function create(file: string, paths: string[], options: ZipPackOpti
   // Spans in a program's own code, imported as std:trace. Their state is std's own, which serve
   // shares, so what is here only wraps it.
   // Files of the package read while compiling, imported as std:comptime. fish.toml lists which,
-  // as globs under [comptime] reads; comptime runs these, and a program running one panics.
+  // as globs under [comptime] reads; and what a type is, as data. Comptime runs these, and a
+  // program running one panics.
   comptime: String.raw`
 // The file at the path, relative to the directory holding fish.toml, as UTF-8 text.
 export function readText(path: string): string {
@@ -14665,6 +14823,28 @@ export function readText(path: string): string {
 // The file at the path, relative to the directory holding fish.toml, as its bytes.
 export function readBytes(path: string): u8[] {
   assert(false, "readBytes runs only while compiling: call it in a comptime block or expression, or a top-level const");
+  return [];
+}
+
+// A public field of an object or class type: its name, and its type as a diagnostic shows it.
+export type FieldInfo = { name: string; type: string };
+
+// The type's name, as a diagnostic shows it.
+export function typeName<T>(): string {
+  assert(false, "typeName runs only while compiling: call it in a comptime block or expression, or a top-level const");
+  return "";
+}
+
+// The public fields of an object or class type: an object's by name, a class's bases' first,
+// then its own as declared.
+export function fieldsOf<T>(): FieldInfo[] {
+  assert(false, "fieldsOf runs only while compiling: call it in a comptime block or expression, or a top-level const");
+  return [];
+}
+
+// The names of an enum's members, as declared.
+export function variantsOf<E>(): string[] {
+  assert(false, "variantsOf runs only while compiling: call it in a comptime block or expression, or a top-level const");
   return [];
 }
 `,
@@ -15868,7 +16048,8 @@ export type BunServeOptions = { port?: i64; hostname?: string; unix?: string; tl
 async function serving(options: BunServeOptions): Promise<void> throws IoError {
   const unix = options.unix;
   const port = unix === null ? options.port ?? 3000 : options.port;
-  await serve({ port, hostname: options.hostname, unix, tls: options.tls, signal: options.signal }, options.fetch);
+  const server = await serve({ port, hostname: options.hostname, unix, tls: options.tls, signal: options.signal }, options.fetch);
+  await server.finished;
 }
 
 export { sleeping as sleep, serving as serve, spawning as spawn };
@@ -17278,7 +17459,7 @@ async function __lambdaReply(res: Response): Promise<string> {
   let cookies = "";
   for (let i: usize = 0; i < res.headers.names.length; i++) {
     const name = res.headers.names[i]!;
-    const value = res.headers.values[i]!;
+    const value = res.headers.__values[i]!;
     if (name === "set-cookie") cookies += (cookies.length > 0 ? "," : "") + JSON.stringify(value);
     else headers += (headers.length > 0 ? "," : "") + JSON.stringify(name) + ":" + JSON.stringify(value);
   }
@@ -17325,7 +17506,7 @@ async function __edgeReply(res: Response): Promise<string> {
   let out = '{"status":' + String(res.status) + ',"headers":[';
   for (let i: usize = 0; i < res.headers.names.length; i++) {
     if (i > 0) out += ",";
-    out += "[" + JSON.stringify(res.headers.names[i]!) + "," + JSON.stringify(res.headers.values[i]!) + "]";
+    out += "[" + JSON.stringify(res.headers.names[i]!) + "," + JSON.stringify(res.headers.__values[i]!) + "]";
   }
   return out + '],"body":' + JSON.stringify(bytes.toBase64()) + "}";
 }
@@ -17375,7 +17556,7 @@ async function __devReply(res: Response): Promise<string> {
   let out = '{"status":' + String(res.status) + ',"headers":[';
   for (let i: usize = 0; i < res.headers.names.length; i++) {
     if (i > 0) out += ",";
-    out += "[" + JSON.stringify(res.headers.names[i]!) + "," + JSON.stringify(res.headers.values[i]!) + "]";
+    out += "[" + JSON.stringify(res.headers.names[i]!) + "," + JSON.stringify(res.headers.__values[i]!) + "]";
   }
   return out + '],"body":' + JSON.stringify(bytes.toBase64()) + "}";
 }
@@ -17426,7 +17607,7 @@ async function __devAsked(req: Request): Promise<string> {
   let out = '{"method":' + JSON.stringify(req.method) + ',"url":' + JSON.stringify(req.url) + ',"headers":[';
   for (let i: usize = 0; i < req.headers.names.length; i++) {
     if (i > 0) out += ",";
-    out += "[" + JSON.stringify(req.headers.names[i]!) + "," + JSON.stringify(req.headers.values[i]!) + "]";
+    out += "[" + JSON.stringify(req.headers.names[i]!) + "," + JSON.stringify(req.headers.__values[i]!) + "]";
   }
   return out + '],"body":' + JSON.stringify(bytes.toBase64()) + "}";
 }
@@ -17453,7 +17634,7 @@ async function __devHost(control: string): Promise<void> throws IoError {
   const shown = hostname === "0.0.0.0" ? "localhost" : hostname.clone();
   // No idle or header timeout: a connection the host keeps waits out each reload's build, which can
   // take longer than serve's defaults.
-  await serve({ hostname, port, idleTimeout: 0, headerTimeout: 0, onListen: (info: ServeInfo) => console.error("[fishc] serving on http://" + shown + ":" + String(info.port)) }, async (req: Request) => {
+  const server = await serve({ hostname, port, idleTimeout: 0, headerTimeout: 0, onListen: (info: ServeInfo) => console.error("[fishc] serving on http://" + shown + ":" + String(info.port)) }, async (req: Request) => {
     const asked = await __devAsked(req);
     const given = await spawnBlocking(() => __devCall(asked));
     try {
@@ -17462,6 +17643,7 @@ async function __devHost(control: string): Promise<void> throws IoError {
       return new Response("fishc dev: the handlers gave a reply the host couldn't read\n", { status: 502 });
     }
   });
+  await server.finished;
 }
 `;
 
