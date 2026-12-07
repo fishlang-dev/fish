@@ -56,6 +56,26 @@ function main() {
 function main() {
   const re = /\p{Nope}/u;
 }
+// case: regex_property_scripts_and_categories
+// expect: true true true false true
+// expect: ١٢٣ true true true false
+// expect: L1_ L2 true false true
+function main() {
+  console.log(/^\p{Script=Cyrillic}+$/u.test("привет"), /\p{sc=Hira}/u.test("ひらがな"), /\p{scx=Hira}/u.test("ー"), /\p{sc=Hira}/u.test("ー"), /\p{Script_Extensions=Latin}/u.test("a"));
+  const digits = /\p{gc=Nd}+/u.exec("abc ١٢٣ x");
+  console.log(digits === null ? "none" : digits[0], /\p{General_Category=Currency_Symbol}/u.test("€"), /^\P{Lu}+$/u.test("abc"), /\p{Emoji_Presentation}/u.test("😀"), /\p{Extended_Pictographic}/u.test("a"));
+  console.log("a1_ b2".replace(/\p{Alpha}/gu, "L"), /[\p{Ll}&&\p{sc=Grek}]/v.test("α"), /[\p{Ll}&&\p{sc=Grek}]/v.test("Α"), /\p{Lu}/iu.test("a"));
+}
+// case: regex_property_loose_name
+// error: invalid regular expression: invalid property expression
+function main() {
+  const re = /\p{script=Latin}/u;
+}
+// case: regex_property_katakana_or_hiragana
+// error: invalid regular expression: invalid property expression
+function main() {
+  const re = /\p{sc=Hrkt}/u;
+}
 // case: regex
 // mode: parse
 function f() {
