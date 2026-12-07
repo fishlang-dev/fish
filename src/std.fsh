@@ -1066,7 +1066,7 @@ class Http2 {
       return;
     }
     let block: u8[] = [];
-    for (let i: usize = 0; i < trailers.names.length; i++) if (!Http2.connectionField(trailers.names[i])) Http2.putField(block, trailers.names[i], trailers.values[i]);
+    for (let i: usize = 0; i < trailers.names.length; i++) if (!Http2.connectionField(trailers.names[i])) Http2.putField(block, trailers.names[i], trailers.__values[i]);
     await Http2.queue(out, Http2.headers(id, block, true, state.frame.load()), gone);
   }
 
@@ -1102,7 +1102,7 @@ class Http2 {
     Http2.putStatus(block, res.status);
     for (let i: usize = 0; i < res.headers.names.length; i++) {
       const name = res.headers.names[i];
-      if (!Http2.connectionField(name) && name !== "content-length" && name !== "date") Http2.putField(block, name, res.headers.values[i]);
+      if (!Http2.connectionField(name) && name !== "content-length" && name !== "date") Http2.putField(block, name, res.headers.__values[i]);
     }
     for (const line of res.cookies.toSetCookieHeaders()) Http2.putField(block, "set-cookie", line);
     if (!streamed && res.status !== 204 && res.status !== 304) Http2.putField(block, "content-length", String(res.__bytes().length as i64));
@@ -1451,9 +1451,9 @@ class Http2 {
     Http2.putField(block, ":path", path);
     for (let i: usize = 0; i < headers.names.length; i++) {
       const name = headers.names[i];
-      if (!Http1.isToken(name) || Http1.hasBreak(headers.values[i])) throw new IoError("can't send the request: header '" + name + "' holds a line break or isn't a header name");
-      const te = name === "te" && headers.values[i] !== "trailers";
-      if (!Http2.connectionField(name) && name !== "content-length" && !te) Http2.putField(block, name, headers.values[i]);
+      if (!Http1.isToken(name) || Http1.hasBreak(headers.__values[i])) throw new IoError("can't send the request: header '" + name + "' holds a line break or isn't a header name");
+      const te = name === "te" && headers.__values[i] !== "trailers";
+      if (!Http2.connectionField(name) && name !== "content-length" && !te) Http2.putField(block, name, headers.__values[i]);
     }
     if (!headers.has("accept")) Http2.putField(block, "accept", "*/*");
     if (!headers.has("user-agent")) Http2.putField(block, "user-agent", "fish");
@@ -1569,7 +1569,7 @@ class Http2 {
 const HTTP = HTTP2 + `
 class Headers {
   names: string[] = [];
-  values: string[] = [];
+  __values: string[] = [];
 
   get(name: string): string | null {
     const key = name.toLowerCase();
@@ -1577,7 +1577,7 @@ class Headers {
     let any = false;
     for (let i = 0; i < this.names.length; i++) {
       if (this.names[i] === key) {
-        found = any ? found + ", " + this.values[i] : this.values[i];
+        found = any ? found + ", " + this.__values[i] : this.__values[i];
         any = true;
       }
     }
@@ -1600,7 +1600,7 @@ class Headers {
 
   append(this: Mut<this>, name: string, value: string) {
     this.names.push(name.toLowerCase());
-    this.values.push(value);
+    this.__values.push(value);
   }
 
   // In place, from the end, so a name that isn't there costs one pass and copies nothing.
@@ -1609,13 +1609,49 @@ class Headers {
     for (let i = this.names.length as i64 - 1; i >= 0; i--) {
       if (this.names[i as usize] === key) {
         this.names.splice(i, 1);
-        this.values.splice(i, 1);
+        this.__values.splice(i, 1);
       }
     }
   }
 
   forEach(callback: (value: string, name: string) => void) {
-    for (let i = 0; i < this.names.length; i++) callback(this.values[i], this.names[i]);
+    for (let i = 0; i < this.names.length; i++) callback(this.__values[i], this.names[i]);
+  }
+
+  // Each Set-Cookie value on its own, in the order they were added, since joining them with commas
+  // would break the dates their Expires attributes hold.
+  getSetCookie(): string[] {
+    let out: string[] = [];
+    for (let i = 0; i < this.names.length; i++) if (this.names[i] === "set-cookie") out.push(this.__values[i]);
+    return out;
+  }
+
+  // The pairs as the Fetch standard iterates them: names sorted, each name's values joined with
+  // ", " as get gives them, except Set-Cookie's, which stay one pair each.
+  // ponytail: sorts and joins on each call, quadratic in the number of headers, which is small.
+  *entries(): Generator<[string, string]> {
+    let sorted: string[] = [];
+    for (const name of this.names) if (!sorted.includes(name)) sorted.push(name);
+    sorted.sort();
+    for (const name of sorted) {
+      if (name === "set-cookie") {
+        for (const value of this.getSetCookie()) yield [name, value];
+      } else {
+        yield [name, this.get(name)!];
+      }
+    }
+  }
+
+  *keys(): Generator<string> {
+    for (const [name, _value] of this.entries()) yield name;
+  }
+
+  *values(): Generator<string> {
+    for (const [_name, value] of this.entries()) yield value;
+  }
+
+  *[Symbol.iterator](): Generator<[string, string]> {
+    yield* this.entries();
   }
 }
 
@@ -2128,7 +2164,7 @@ class Request {
   get cookies(): RequestCookies {
     let all: string[] = [];
     for (let i = 0; i < this.headers.names.length; i++) {
-      if (this.headers.names[i] === "cookie") all.push(this.headers.values[i]);
+      if (this.headers.names[i] === "cookie") all.push(this.headers.__values[i]);
     }
     return new RequestCookies(all.join("; "));
   }
@@ -17400,7 +17436,7 @@ async function __lambdaReply(res: Response): Promise<string> {
   let cookies = "";
   for (let i: usize = 0; i < res.headers.names.length; i++) {
     const name = res.headers.names[i]!;
-    const value = res.headers.values[i]!;
+    const value = res.headers.__values[i]!;
     if (name === "set-cookie") cookies += (cookies.length > 0 ? "," : "") + JSON.stringify(value);
     else headers += (headers.length > 0 ? "," : "") + JSON.stringify(name) + ":" + JSON.stringify(value);
   }
@@ -17447,7 +17483,7 @@ async function __edgeReply(res: Response): Promise<string> {
   let out = '{"status":' + String(res.status) + ',"headers":[';
   for (let i: usize = 0; i < res.headers.names.length; i++) {
     if (i > 0) out += ",";
-    out += "[" + JSON.stringify(res.headers.names[i]!) + "," + JSON.stringify(res.headers.values[i]!) + "]";
+    out += "[" + JSON.stringify(res.headers.names[i]!) + "," + JSON.stringify(res.headers.__values[i]!) + "]";
   }
   return out + '],"body":' + JSON.stringify(bytes.toBase64()) + "}";
 }
@@ -17497,7 +17533,7 @@ async function __devReply(res: Response): Promise<string> {
   let out = '{"status":' + String(res.status) + ',"headers":[';
   for (let i: usize = 0; i < res.headers.names.length; i++) {
     if (i > 0) out += ",";
-    out += "[" + JSON.stringify(res.headers.names[i]!) + "," + JSON.stringify(res.headers.values[i]!) + "]";
+    out += "[" + JSON.stringify(res.headers.names[i]!) + "," + JSON.stringify(res.headers.__values[i]!) + "]";
   }
   return out + '],"body":' + JSON.stringify(bytes.toBase64()) + "}";
 }
@@ -17548,7 +17584,7 @@ async function __devAsked(req: Request): Promise<string> {
   let out = '{"method":' + JSON.stringify(req.method) + ',"url":' + JSON.stringify(req.url) + ',"headers":[';
   for (let i: usize = 0; i < req.headers.names.length; i++) {
     if (i > 0) out += ",";
-    out += "[" + JSON.stringify(req.headers.names[i]!) + "," + JSON.stringify(req.headers.values[i]!) + "]";
+    out += "[" + JSON.stringify(req.headers.names[i]!) + "," + JSON.stringify(req.headers.__values[i]!) + "]";
   }
   return out + '],"body":' + JSON.stringify(bytes.toBase64()) + "}";
 }
