@@ -524,8 +524,9 @@ export const LIMIT: usize = 10_000;
 // `coverage`, each test's run leaves its counts beside the build, where `profilesOf` says, and the
 // run reports them that way. `shard`, from `--shard <index>/<count>`, picks the slice of the test
 // files the run builds. `repeat`, from `--repeat <n>`, runs each test that many times, a test
-// failing in some runs and passing in others reported as flaky.
-export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean; showOutput: boolean; coverage?: Reporter; repeat: usize; shard?: { index: usize; count: usize } };
+// failing in some runs and passing in others reported as flaky. `failed`, from `--failed`, runs only
+// the tests that failed when they last ran, as the package's test cache keeps them.
+export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean; showOutput: boolean; coverage?: Reporter; repeat: usize; failed: boolean; shard?: { index: usize; count: usize } };
 
 // Where the tests of a coverage build at `binary` leave their counts, one file per process.
 export const profilesOf = (binary: string): string => join(dirname(binary), "profiles");
@@ -627,7 +628,7 @@ function shownLimit(ms: usize): string {
 
 // The run's defaults: the standard limit, and a test per core.
 export function runDefaults(): RunOptions {
-  return { timeout: LIMIT, jobs: availableParallelism() as usize, sim: false, seed: 1 as u64, seeds: 1, docs: true, interpret: false, showOutput: false, repeat: 1 };
+  return { timeout: LIMIT, jobs: availableParallelism() as usize, sim: false, seed: 1 as u64, seeds: 1, docs: true, interpret: false, showOutput: false, repeat: 1, failed: false };
 }
 
 // Why a passing test skipped itself, from `skip: <why>` as the last line it printed; a `skip:` line
@@ -655,8 +656,9 @@ function outcome(text: string, code: i64, late: boolean, signal: string | null, 
 // would otherwise hold its output open, and the verdict is the test's own. A test `known` holds by
 // its index already ran in the interpreter and isn't started, outside simulation; with
 // `options.interpret` each line says which way its test ran. `times` gets how long each file's tests
-// started natively ran together, by the file's path. Gives the exit code, 1 when any failed.
-export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Ref<Test[]>, cwd: string, options: Ref<RunOptions>, known: Ref<Map<usize, Outcome>>, times: Mut<Map<string, f64>>): Promise<i64> {
+// started natively ran together, by the file's path, and `failing` the index of each test that failed
+// in any run. Gives the exit code, 1 when any failed.
+export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Ref<Test[]>, cwd: string, options: Ref<RunOptions>, known: Ref<Map<usize, Outcome>>, times: Mut<Map<string, f64>>, failing: Mut<Set<usize>>): Promise<i64> {
   const begun = performance.now();
   let cases: RunCase[] = [];
   if (options.sim) {
@@ -710,6 +712,7 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
         if (fails === 0) first = o.output;
         fails++;
       }
+      if (fails > 0) failing.add(test.index);
       const why = fails === 0 ? skipReason(done[shown]!.output) : undefined;
       if (why !== undefined) skipped++;
       else if (fails === per) failed++;
@@ -724,7 +727,10 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
       if (o === undefined) break;
       const c: Ref<RunCase> = cases[shown]!;
       const test: Ref<Test> = tests[c.testAt]!;
-      if (!o.passed) failed++;
+      if (!o.passed) {
+        failed++;
+        failing.add(test.index);
+      }
       const why = o.passed ? skipReason(o.output) : undefined;
       if (why !== undefined) skipped++;
       const seedTag = c.seed !== undefined ? ` (seed ${c.seed!})` : "";

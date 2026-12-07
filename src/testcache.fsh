@@ -8,8 +8,11 @@ import { cacheDir, partial } from "./mathlib.fsh";
 // relative to its package.
 type FileTime = { file: string; ms: f64 };
 
-// The package's test cache as stored.
-type Stored = { times: FileTime[] };
+// A test by its file, relative to its package, and its name.
+export type TestKey = { file: string; name: string };
+
+// The package's test cache as stored: file times, and the tests that failed when they last ran.
+type Stored = { times: FileTime[]; failed?: TestKey[] };
 
 // Where the package at `dir` keeps its test cache, named by the package's real path.
 /** @throws {IoError} */
@@ -27,6 +30,30 @@ function stored(dir: string): Stored {
   }
 }
 
+// Writes `kept` as the package's cache, through a rename so a run reading never sees half a file.
+// A failure to write is ignored: the cache only ever saves work.
+function write(dir: string, kept: Ref<Stored>) {
+  try {
+    const path = cachePath(dir);
+    const temp = partial(path);
+    writeFileSync(temp, JSON.stringify(kept));
+    renameSync(temp, path);
+  } catch (_e) {}
+}
+
+// The tests that failed when they last ran, in the order they were reported.
+export function readFailed(dir: string): TestKey[] {
+  const kept = stored(dir);
+  return kept.failed === undefined ? [] : kept.failed!.clone();
+}
+
+// Stores `failed` as the tests that failed when they last ran.
+export function keepFailed(dir: string, failed: Ref<TestKey[]>) {
+  let kept = stored(dir);
+  kept.failed = failed.clone();
+  write(dir, kept);
+}
+
 // Each file's stored time, by its path relative to the package; none when the cache is missing
 // or unreadable, which only costs a balanced shard.
 export function readTimes(dir: string): Map<string, f64> {
@@ -36,21 +63,16 @@ export function readTimes(dir: string): Map<string, f64> {
   return times;
 }
 
-// Stores `ran`'s times over those kept, through a rename so a run reading never sees half a file.
-// A failure to write is ignored: the cache only ever balances shards.
+// Stores `ran`'s times over those kept.
 export function keepTimes(dir: string, ran: Ref<Map<string, f64>>) {
   if (ran.size === 0) return;
   let times = readTimes(dir);
   for (const [file, ms] of ran) times.set(file, ms);
-  let kept: Stored = { times: [] };
+  let kept = stored(dir);
+  kept.times = [];
   for (const [file, ms] of times) kept.times.push({ file, ms });
   kept.times.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
-  try {
-    const path = cachePath(dir);
-    const temp = partial(path);
-    writeFileSync(temp, JSON.stringify(kept));
-    renameSync(temp, path);
-  } catch (_e) {}
+  write(dir, kept);
 }
 
 // `<i>/<n>` as `--shard` takes it, `i` from 1 to `n`, or undefined.
