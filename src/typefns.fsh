@@ -185,6 +185,11 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
   keyofType(this: Mut<this>, t: Type, at: Ref<Span>): Type {
     const held = standIn(this.typing(), [t], "'keyof'", at, false, this.host.isDeferring());
     if (held !== undefined) return held;
+    const concrete = this.concreteOf(t);
+    if (concrete !== undefined) return this.keyofType(concrete, at);
+    // A dictionary's keys are known only when the program runs, so they are any string.
+    const r = this.recOf(t);
+    if (r !== undefined && r.kind === "map" && r.dict === true) return "string";
     const fields = this.fieldsOf(t, "'keyof'", at);
     if (fields.length === 0) throw new CompileError("E0114", `'${this.typing().show(t)}' has no public fields, so 'keyof' of it has no keys`, at.start, at.end);
     let keys: Type[] = [];
@@ -206,6 +211,20 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
     if (r !== undefined && r.kind === "array") {
       if (isNumeric(k)) return r.element;
       throw new CompileError("E0114", `an array type is indexed by 'number', which gives its element type, here '${this.typing().show(r.element)}'`, keyAt.start, keyAt.end);
+    }
+    if (r !== undefined && r.kind === "fixed") {
+      if (isNumeric(k)) return r.element;
+      throw new CompileError("E0114", `a 'FixedArray' type is indexed by 'number', which gives its element type, here '${this.typing().show(r.element)}'`, keyAt.start, keyAt.end);
+    }
+    // A dictionary gives its value type for any string key, a literal one included.
+    if (r !== undefined && r.kind === "map" && r.dict === true) {
+      let named = true;
+      for (const m of this.membersOf(k)) {
+        const mr = this.recOf(m);
+        if (m !== "string" && (mr === undefined || mr.kind !== "literal" || typeof mr.value !== "string")) named = false;
+      }
+      if (named) return r.value;
+      throw new CompileError("E0114", `a dictionary type is indexed by 'string' or string literals, which give its value type, here '${this.typing().show(r.value)}'`, keyAt.start, keyAt.end);
     }
     // A tuple's `T[number]` is the union of its elements, and `T[0]` its first.
     if (r !== undefined && r.kind === "object" && r.tuple === true) {
