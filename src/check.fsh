@@ -1,4 +1,5 @@
 import { memberKey, type Replaced } from "./edits.fsh";
+import { didYouMean } from "./suggest.fsh";
 import { cloneBody, cloneSignature, declareClass, extend, inherited, instanceCopy, isLifetime, selfTyped, separatePrivateNames, shownName, type Body, type ClassInfo } from "./classes.fsh";
 import { crossingOf, rustClassOf } from "./rust.fsh";
 import { fileEnd, fileStart, newDeclarations, newTables, timingEnd, timingStart, type Compilation, type Declarations, type Tables } from "./compilation.fsh";
@@ -3137,7 +3138,8 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     }
     if (missing.length > 0) {
       const life = missing.shift()!;
-      throw new CompileError("E0209", `cannot find lifetime '${life.name}'; declare it as '<${life.name} extends Lifetime>'`, life.start, life.end);
+      const hint = didYouMean(life.name, declared);
+      throw new CompileError("E0209", `cannot find lifetime '${life.name}'${hint !== "" ? hint : `; declare it as '<${life.name} extends Lifetime>'`}`, life.start, life.end);
     }
   }
 
@@ -5569,7 +5571,7 @@ class BodyChecker implements Context, GuardHost {
         const part = parts.get(typeof prop.key === "string" ? prop.key : "");
         if (part !== undefined) this.destructureWrite(out, prop.value, cloneExpr(part));
         else if (prop.value.kind === "default") this.destructureWrite(out, prop.value.target, cloneExpr(prop.value.value));
-        else throw new CompileError("E0003", `the object on the right has no property '${keyText(prop.key)}' for this target`, prop.start, prop.end);
+        else throw new CompileError("E0003", `the object on the right has no property '${keyText(prop.key)}' for this target${typeof prop.key === "string" ? didYouMean(prop.key, [...parts.keys()]) : ""}`, prop.start, prop.end);
       }
       return;
     }
@@ -5949,7 +5951,7 @@ class BodyChecker implements Context, GuardHost {
         const found = members.map((m) => this.cx.tables.typing.field(m as ClassType | ObjectType, key));
         const method = w?.kind === "interface" && w.methods.some((m) => m.name === key);
         if (method) throw new CompileError("E0003", `'{ ... }' can't take method '${key}' out of '${this.cx.tables.typing.show(whole)}'; call it on the value, as in 'x.${key}()'`, p.start, p.end);
-        if (found.some((f) => f === undefined)) throw new CompileError("E0502", `property '${key}' does not exist on type '${this.cx.tables.typing.show(whole)}'`, p.start, p.end);
+        if (found.some((f) => f === undefined)) throw new CompileError("E0502", `property '${key}' does not exist on type '${this.cx.tables.typing.show(whole)}'${didYouMean(key, this.sharedFields(members))}`, p.start, p.end);
         taken.add(key);
         const object = this.partFrom(source, indexes, held, { start: p.start, end: p.end });
         const fieldType = this.cx.tables.typing.unionType(found.map((f) => f!.type));
@@ -7346,7 +7348,11 @@ class BodyChecker implements Context, GuardHost {
       const message = s.kind === "break" ? "'break' can only be used inside a loop or 'switch'" : "'continue' can only be used inside a loop";
       throw new CompileError("E0604", message, s.start, s.end);
     }
-    if ((target === undefined)) throw new CompileError("E0604", `cannot find label '${s.label}'`, s.start, s.end);
+    if ((target === undefined)) {
+      let labels: string[] = [];
+      for (const t of this.state.targets) if (t.label !== undefined) labels.push(t.label!);
+      throw new CompileError("E0604", `cannot find label '${s.label}'${didYouMean(s.label, labels)}`, s.start, s.end);
+    }
     if (s.kind === "break") return cloneStmt(target.stmt);
     if ((target.loop === undefined)) throw new CompileError("E0604", "'continue' can only jump to a label on a loop", s.start, s.end);
     return cloneStmt(target.loop);
@@ -7358,6 +7364,19 @@ class BodyChecker implements Context, GuardHost {
   // marks by giving it the type `never`.
   private ruledOut(): boolean {
     return this.state.facts.some((m) => [...m.values()].includes("never"));
+  }
+
+  // The fields every one of these object, class or interface types has, which a destructuring
+  // typo may have meant.
+  sharedFields(members: Ref<Type[]>): string[] {
+    let out: string[] = [];
+    if (members.length === 0) return out;
+    const first = members[0]!;
+    if (typeof first === "string") return out;
+    for (const f of this.cx.tables.typing.fieldsOf(first)) {
+      if (members.every((m) => typeof m !== "string" && this.cx.tables.typing.field(m as ClassType | ObjectType, f.name) !== undefined)) out.push(f.name);
+    }
+    return out;
   }
 
   leaves(stmts: Ref<Stmt[]>): boolean {
