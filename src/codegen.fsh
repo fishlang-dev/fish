@@ -13,7 +13,7 @@ import { comptimeBlock, comptimeBody, comptimeParameter, comptimeValue, isMember
 import { Printer, RUNTIME, type PrintHost } from "./runtime.fsh";
 import type { ArithmeticOp, AssignOp, BinaryOp, Expr, JsName, MatchArm, ObjectProp, Param, Pattern, Span, Stmt, SwitchCase } from "./parser.fsh";
 import { ARRAY, DYN, atNamesIn, compound, Conversions, llvmOf, nameAt, structNames, textOf, typeDefinitions, type Leaf } from "./layout.fsh";
-import { made, type PatternInfo } from "./match.fsh";
+import { bindings, made, type PatternInfo } from "./match.fsh";
 import { dispatchOf, HASHED_ARMS, i32Text, type Dispatch } from "./perfect.fsh";
 import { STD_BASE } from "./std.fsh";
 import { stdModuleAt } from "./program.fsh";
@@ -5753,6 +5753,10 @@ class Codegen implements PrintHost, ComptimeHost {
         }
         return;
       case "if": {
+        if (s.cond.kind === "matchesPattern" && bindings(s.cond.pattern).length > 0) {
+          this.ifMatches(s, s.cond);
+          return;
+        }
         const cond = this.value(s.cond);
         this.settle();
         const then = this.label();
@@ -6356,6 +6360,57 @@ class Codegen implements PrintHost, ComptimeHost {
     const v = this.temp();
     this.emit(`${v} = load ${this.llvm(result)}, ptr ${slot}`);
     return v;
+  }
+
+
+  // `x matches P` as a value: whether the pattern matches. A value just made is owned while it
+  // is tested, and dropped after.
+  lowerMatches(this: Mut<this>, e: Ref<Extract<Expr, { kind: "matchesPattern" }>>): string {
+    this.scopes.push({ transient: true, held: [] });
+    const type = this.valueType(e.expr);
+    let subject: string;
+    if (this.fresh(e.expr)) {
+      subject = this.value(e.expr, true);
+      const at = this.alloca(this.llvm(type));
+      this.own(at, type);
+      this.emit(`store ${this.llvm(type)} ${subject}, ptr ${at}`);
+    } else subject = this.value(e.expr);
+    const [slot, done, result] = [this.alloca("i1"), this.label(), this.temp()];
+    this.emit(`store i1 false, ptr ${slot}`);
+    this.tested(e.pattern, subject, done);
+    this.emit(`store i1 true, ptr ${slot}`);
+    this.emit(`br label %${done}`);
+    this.startBlock(done);
+    this.emit(`${result} = load i1, ptr ${slot}`);
+    this.drop(this.scopes.length - 1);
+    this.scopes.pop();
+    return result;
+  }
+
+
+  // `if (x matches P) A else B` with names in P: the place is tested where it lives, and the
+  // names point into it while A runs, as a match arm's do.
+  ifMatches(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "if" }>>, e: Ref<Extract<Expr, { kind: "matchesPattern" }>>): void {
+    const subject = this.value(e.expr);
+    const type = this.valueType(e.expr);
+    const at = this.lendable(e.expr) && !this.cur().coercions.has(e.expr) && this.stored(e.expr) === type ? this.address(e.expr) : undefined;
+    const [then, end] = [this.label(), this.label()];
+    const otherwise = s.else !== undefined ? this.label() : end;
+    this.tested(e.pattern, subject, otherwise);
+    this.emit(`br label %${then}`);
+    this.startBlock(then);
+    this.scopes.push({ transient: true, held: [] });
+    this.bindAll(e.pattern, subject, at, false);
+    this.scoped(s.then);
+    this.drop(this.scopes.length - 1);
+    this.scopes.pop();
+    this.emit(`br label %${end}`);
+    if (s.else !== undefined) {
+      this.startBlock(otherwise);
+      this.scoped(s.else);
+      this.emit(`br label %${end}`);
+    }
+    this.startBlock(end);
   }
 
 
@@ -16700,6 +16755,8 @@ class Codegen implements PrintHost, ComptimeHost {
         return this.yielded(e, true);
       case "match":
         return this.lowerMatch(e, true)!;
+      case "matchesPattern":
+        return this.lowerMatches(e);
       case "unsafe":
         return this.value(e.expr, true);
       case "pipe":

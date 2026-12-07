@@ -429,6 +429,26 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     this.dropped(cx, gone, list[list.length - 1]!.end);
   }
 
+  // The names a `matches` test binds, each new as a match arm's are, and each borrowing one
+  // holding a loan of the place tested.
+  /** @throws {CompileError} */
+  testBound(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Extract<Expr, { kind: "matchesPattern" }>>): LocalId[] {
+    const place = this.key(cx, e.expr);
+    let bound: LocalId[] = [];
+    for (const b of bindings(e.pattern)) {
+      const local = cx.instance.locals.getById(b.id);
+      if (local !== undefined) bound.push(local);
+    }
+    for (const local of bound) this.revive(cx, String(cx.tables.arenas.localOf(local).id));
+    for (const holder of bound) {
+      if (!this.isRef(cx, cx.tables.arenas.localOf(holder).type)) continue;
+      const key = -(cx.tables.arenas.localOf(holder).id as f64) - 1_000_000;
+      if (place !== undefined && this.state !== null) this.state.loans.set(key, { place, mutable: false, start: e.expr.start, end: e.expr.end, holders: new Set([holder]) });
+      this.inherit(cx, holder, e.expr);
+    }
+    return bound;
+  }
+
   // Checks that no borrow of a variable that has gone out of scope by `end` is still held by a
   // variable from outside, and used after. A variable that is itself a reference only copies a
   // pointer to what it borrows, whose own loans are checked where that ends.
@@ -505,7 +525,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       case "if": {
         this.expr(cx, s.cond);
         const before = join(this.state, null);
+        // A `matches` test's names borrow from the place it tests while the consequent runs.
+        const bound: LocalId[] = s.cond.kind === "matchesPattern" ? this.testBound(cx, s.cond) : [];
         this.statements(cx, s.then);
+        this.dropped(cx, bound, s.end);
+        for (const holder of bound) this.release(cx, holder);
         const then = join(this.state, null);
         this.state = before;
         if (s.else !== undefined) this.statements(cx, s.else);
@@ -1114,6 +1138,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       case "satisfies":
       case "unsafe":
         this.expr(cx, e.expr, consume, discarded);
+        return;
+      // A `matches` test reads its subject in place, as a match does; names it binds are taken by
+      // the `if` it conditions.
+      case "matchesPattern":
+        this.expr(cx, e.expr);
         return;
       // Comptime code runs while compiling, so it moves and borrows nothing at run time.
       case "comptime":
@@ -3937,6 +3966,7 @@ function exprUses(tables: Ref<Tables>, instance: Ref<Instance>, st: Mut<LastUseS
     case "as":
     case "satisfies":
     case "unsafe":
+    case "matchesPattern":
       exprUses(tables, instance, st, e.expr, call);
       return;
     case "binary":

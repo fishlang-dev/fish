@@ -510,6 +510,10 @@ export function rebuiltExpr(n: Expr, r: Ref<Replacements>): Expr {
       m.expr = rebuiltExpr(m.expr, r);
       m.type = rebuiltTypeNode(m.type, r);
       break;
+    case "matchesPattern":
+      m.expr = rebuiltExpr(m.expr, r);
+      m.pattern = rebuiltPattern(m.pattern, r);
+      break;
     case "assertion":
       m.type = rebuiltTypeNode(m.type, r);
       m.expr = rebuiltExpr(m.expr, r);
@@ -2115,6 +2119,8 @@ export function rebuiltOneOf3(n: Expr | Extract<Stmt, { kind: "block" }>, r: Ref
       return rebuiltExpr(n, r) as Expr | Extract<Stmt, { kind: "block" }>;
     case "matches":
       return rebuiltExpr(n, r) as Expr | Extract<Stmt, { kind: "block" }>;
+    case "matchesPattern":
+      return rebuiltExpr(n, r) as Expr | Extract<Stmt, { kind: "block" }>;
     case "assertion":
       return rebuiltExpr(n, r) as Expr | Extract<Stmt, { kind: "block" }>;
     case "block":
@@ -2821,6 +2827,16 @@ export function withIdExpr(n: Expr, id: usize, by: i64, at?: [usize, usize]): Ex
         n.end = ((n.end as i64) + by) as usize;
       }
       return n;
+    case "matchesPattern":
+      n.id = id;
+      if (at !== undefined) {
+        n.start = at[0];
+        n.end = at[1];
+      } else if (by !== 0) {
+        n.start = ((n.start as i64) + by) as usize;
+        n.end = ((n.end as i64) + by) as usize;
+      }
+      return n;
     case "assertion":
       n.id = id;
       if (at !== undefined) {
@@ -2926,6 +2942,8 @@ export function idOfExpr(n: Ref<Expr>): usize {
       return n.id;
     case "matches":
       return n.id;
+    case "matchesPattern":
+      return n.id;
     default:
       return n.id;
   }
@@ -3020,6 +3038,8 @@ export function markExpr(n: Ref<Expr>): [usize, usize] {
     case "satisfies":
       return [n.id, n.start * 1048576 + n.end];
     case "matches":
+      return [n.id, n.start * 1048576 + n.end];
+    case "matchesPattern":
       return [n.id, n.start * 1048576 + n.end];
     default:
       return [n.id, n.start * 1048576 + n.end];
@@ -4454,6 +4474,8 @@ export function cloneExpr(n: Ref<Expr>): Expr {
       return { kind: "satisfies" as const, start: n.start, end: n.end, id: n.id, expr: cloneExpr(n.expr), type: cloneTypeNode(n.type) };
     case "matches":
       return { kind: "matches" as const, start: n.start, end: n.end, id: n.id, expr: cloneExpr(n.expr), type: cloneTypeNode(n.type) };
+    case "matchesPattern":
+      return { kind: "matchesPattern" as const, start: n.start, end: n.end, id: n.id, expr: cloneExpr(n.expr), pattern: clonePattern(n.pattern) };
     case "assertion":
       return { kind: "assertion" as const, start: n.start, end: n.end, id: n.id, type: cloneTypeNode(n.type), expr: cloneExpr(n.expr) };
     default:
@@ -4897,6 +4919,8 @@ export function cloneOneOf3(n: Ref<Expr | Extract<Stmt, { kind: "block" }>>): Ex
       return { kind: "satisfies" as const, start: n.start, end: n.end, id: n.id, expr: cloneExpr(n.expr), type: cloneTypeNode(n.type) };
     case "matches":
       return { kind: "matches" as const, start: n.start, end: n.end, id: n.id, expr: cloneExpr(n.expr), type: cloneTypeNode(n.type) };
+    case "matchesPattern":
+      return { kind: "matchesPattern" as const, start: n.start, end: n.end, id: n.id, expr: cloneExpr(n.expr), pattern: clonePattern(n.pattern) };
     case "assertion":
       return { kind: "assertion" as const, start: n.start, end: n.end, id: n.id, type: cloneTypeNode(n.type), expr: cloneExpr(n.expr) };
     case "block":

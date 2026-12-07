@@ -8,7 +8,7 @@ import { STD_BASE, STD_INTERNAL, stdFor } from "./std.fsh";
 import { FILE_SPAN, stdModuleAt } from "./program.fsh";
 import { comptimeArgument, comptimeBody, stringsType, untagged, type Value } from "./comptime.fsh";
 import type { ClassMember, ClassNode, Declarator, Expr, Func as Declared, Id, Interface, ObjectProp, Param, Pattern, PatternProp, PropertyName, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
-import { lowerPattern, type PatternInfo } from "./match.fsh";
+import { bindings, lowerPattern, type PatternInfo } from "./match.fsh";
 import { inferable, inferModes, lendable, modesText, plainParam, slotKey, type Candidate, type Mode, type Slot } from "./ownership.fsh";
 import { awaitsBefore } from "./awaits.fsh";
 import { nextId, nodeIdOf, NodeMap, NodeSet, renumberExpr, Rewrites, SiteTable, walk, walkWhile, type AnyNode, type Ids, type Site } from "./nodes.fsh";
@@ -6657,10 +6657,17 @@ class BodyChecker implements Context, GuardHost {
 
   /** @throws {CompileError} */
   private ifStatement(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "if" }>>): Facts | undefined {
+    // A `matches` test's names live in a scope around the consequent alone.
+    const binds = s.cond.kind === "matchesPattern" && bindings(s.cond.pattern).length > 0;
+    if (binds) {
+      this.exprsState.bindingTest = s.cond.id;
+      this.pushScope(new Map<string, LocalId>());
+    }
     this.exprs().condition(s.cond);
     const proven = this.proves(s.cond);
     const entry = [...this.state.facts];
     const thenEnds = this.scopedAssuming(proven.yes, s.id, "then", s.then);
+    if (binds) this.popScope();
     const elseEnds = s.else !== undefined ? this.scopedAssuming(proven.no, s.id, "else", s.else!) : new Map<string, Type>();
     // A branch that never reaches its end leaves the other's facts for what follows.
     const [thenLeaves, elseLeaves] = [this.leaves(s.then), s.else !== undefined ? this.leaves(s.else) : false];

@@ -14,7 +14,7 @@ import { integerMethod } from "./values.fsh";
 import type { Expr, Param, Pattern, Span, Stmt } from "./parser.fsh";
 import { timingEnd, timingStart, type Started, type Tables } from "./compilation.fsh";
 import { integerInfo, range, redundantBang, type LiteralType, isFloat, isInteger, type ClassType, type Integer, type MapType, type ObjectType, type Type, type UnionType, type VariantType, type Typing } from "./typing.fsh";
-import { templateBounds } from "./match.fsh";
+import { bindings, templateBounds } from "./match.fsh";
 
 // Comptime: Fish code run while compiling, by interpreting the checked program. What it computes
 // is baked into the binary. It is pure computation: anything that would reach outside the
@@ -812,6 +812,14 @@ class Interpreter<H extends ComptimeHost> {
       case "return":
         throw new Return(s.value !== undefined ? this.expr(f, s.value) : undefined);
       case "if":
+        if (s.cond.kind === "matchesPattern" && bindings(s.cond.pattern).length > 0) {
+          const subject = this.expr(f, s.cond.expr);
+          if (this.tests(f, s.cond.pattern, copyValue(subject))) {
+            this.bind(f, s.cond.pattern, subject);
+            this.statements(f, s.then);
+          } else if (s.else !== undefined) this.statements(f, s.else);
+          return;
+        }
         if (this.valueOf(f, s.cond) === true) this.statements(f, s.then);
         else if (s.else !== undefined) this.statements(f, s.else);
         return;
@@ -1150,6 +1158,9 @@ class Interpreter<H extends ComptimeHost> {
         return this.callExpr(f, e, type);
       case "match":
         return this.match(f, e);
+      case "matchesPattern":
+        const tested = this.expr(f, e.expr);
+        return this.tests(f, e.pattern, tested);
       case "throw":
         throw new Thrown(this.expr(f, e.value), span(e));
       // A pipe over a place was rewritten to its body; any other binds its value to `%`, a
