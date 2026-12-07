@@ -16,6 +16,7 @@ import { Queries } from "./queries.fsh";
 import { cachedSession } from "./mathlib.fsh";
 import { CompileError, copyNames, formatError, Lines, shown, sourceOf, written, type BorrowEvent, type Source } from "./diag.fsh";
 import { STD_BASE } from "./std.fsh";
+import { formatLayouts, layoutsOf } from "./typelayout.fsh";
 import type { Type } from "./typing.fsh";
 
 // The parameters of the methods served, each of which names a document; the methods that take
@@ -181,20 +182,49 @@ export function hints(checked: Ref<Checked>, sources: Ref<Source[]>, text: strin
   return out;
 }
 
+// The layout of the type `shown` names in the document, as `fishc layout` prints it, in a block
+// to append to a hover; empty when it names no type with a layout, such as a type parameter.
+// It checks the document again, so it runs only when a hover asks.
+function layoutBlock(path: string, text: string, shown: string): string {
+  try {
+    return "\n\n```text\n" + formatLayouts(layoutsOf(path, text, shown)) + "```";
+  } catch (e) {
+    return "";
+  }
+}
+
+// The name written at `offset`, and where it starts; none after a `.`, where it is a member.
+function wordAt(text: string, offset: usize): { word: string; start: usize } | undefined {
+  let start = offset;
+  while (start > 0 && /[\w$]/.test(text.charAt((start - 1) as i64))) start--;
+  let end = offset;
+  while (end < text.length && /[\w$]/.test(text.charAt(end as i64))) end++;
+  if (end === start || /\d/.test(text.charAt(start as i64)) || (start > 0 && text.charAt((start - 1) as i64) === ".")) return undefined;
+  return { word: text.slice(start as i64, end as i64), start };
+}
+
 // What hovering at `offset` shows: the type of the expression there, as `name: type` for a name,
-// and where the name is declared.
+// where the name is declared and how its type is laid out; or, on a type's name, its layout.
 /** @throws {TypeError} */
 export function hover(checked: Ref<Checked>, index: Ref<Index>, path: string, text: string, offset: usize): string {
   const typed = index.typedAt(offset);
-  if (typed === undefined) return "null";
+  let lines = new Lines();
+  if (typed === undefined) {
+    const w = wordAt(text, offset);
+    if (w === undefined) return "null";
+    const block = layoutBlock(path, text, w!.word);
+    if (block === "") return "null";
+    const range = { start: position(lines, path, text, w!.start), end: position(lines, path, text, w!.start + w!.word.length) };
+    return JSON.stringify({ contents: { kind: "markdown", value: "```fsh\ntype " + w!.word + "\n```" + block }, range });
+  }
   const t = named(checked, typed!.type);
   let value = "```fsh\n" + (typed!.name === undefined ? t : `${typed!.name!}: ${t}`) + "\n```";
   const decl = index.declAt(offset);
-  let lines = new Lines();
   if (decl !== undefined) {
     const at = located(lines, path, text, index.files, decl!.start, decl!.end);
     if (at !== undefined) value += `\n\nDeclared in \`${relative(dirname(path), fileURLToPath(at!.uri))}:${at!.range.start.line + 1}\``;
   }
+  value += layoutBlock(path, text, t);
   const range = { start: position(lines, path, text, typed!.start), end: position(lines, path, text, typed!.end) };
   return JSON.stringify({ contents: { kind: "markdown", value }, range });
 }
