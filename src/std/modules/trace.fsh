@@ -1,0 +1,96 @@
+
+// endpoint is the collector's base URL, as OTEL_EXPORTER_OTLP_ENDPOINT is, and "" turns tracing
+// off whatever the environment says; serviceName is the service the spans are from; batchDelay
+// is the milliseconds finished spans wait to be sent together. What isn't given is read from
+// the environment, or left as it is for batchDelay. exporter is OTEL_TRACES_EXPORTER's choice:
+// "console" prints each span to stderr as it ends, for local development without a collector,
+// "none" turns tracing off, and "otlp" sends spans to the endpoint.
+export type TracingOptions = { endpoint?: string; serviceName?: string; batchDelay?: i64; exporter?: "otlp" | "console" | "none" };
+
+// One timed piece of work in a trace. It ends at end(), or where its scope does when it is
+// bound with 'using', and is then sent to the collector with the batch it joins.
+export class Span {
+  #record: __traceRecord;
+  // The context this span took over, to put back when it ends.
+  #prior: i64[];
+  #open: boolean;
+
+  constructor(record: __traceRecord, prior: i64[], open: boolean) {
+    this.#record = record;
+    this.#prior = prior;
+    this.#open = open;
+  }
+
+  // The ids as OTLP writes them, in lowercase hex, or "" where there is none: every id of a
+  // span made while tracing is off, and a root span's parent.
+  get traceId(): string {
+    return this.#record.id === 0 ? "" : __traceHex([this.#record.hi, this.#record.lo]);
+  }
+
+  get spanId(): string {
+    return this.#record.id === 0 ? "" : __traceHex([this.#record.id]);
+  }
+
+  get parentSpanId(): string {
+    return this.#record.parent === 0 ? "" : __traceHex([this.#record.parent]);
+  }
+
+  // Adds an attribute; one set after the span ended is dropped.
+  set(this: Mut<this>, key: string, value: string | i64 | boolean): void {
+    if (this.#open) this.#record.attributes.push({ key: key, value: value });
+  }
+
+  // Sets how the work went: "error", with what went wrong, or "ok". As OpenTelemetry has it, "ok"
+  // is final, and a message is kept only with "error".
+  setStatus(this: Mut<this>, code: "ok" | "error", message: string = ""): void {
+    if (!this.#open || this.#record.status === 1) return;
+    this.#record.status = code === "ok" ? 1 : 2;
+    this.#record.message = code === "error" ? message : "";
+  }
+
+  // Records something that happened at this moment of the span, with attributes of its own.
+  addEvent(this: Mut<this>, name: string, attributes: Record<string, string | i64 | boolean> = {}): void {
+    if (!this.#open) return;
+    let list: __traceAttribute[] = [];
+    for (const [key, value] of Object.entries(attributes)) list.push({ key: key, value: value });
+    this.#record.events.push({ name: name, time: __traceNow(), attributes: list });
+  }
+
+  // Records an error as OpenTelemetry's "exception" event, with its name and message. The status
+  // is left as it is, since the error may have been handled; setStatus("error") says it wasn't.
+  recordError<E extends { name: string; message: string }>(this: Mut<this>, err: Ref<E>): void {
+    if (!this.#open) return;
+    const list: __traceAttribute[] = [{ key: "exception.type", value: err.name.clone() }, { key: "exception.message", value: err.message.clone() }];
+    this.#record.events.push({ name: "exception", time: __traceNow(), attributes: list });
+  }
+
+  // Ends the span, once: its parent is the current span again.
+  end(this: Mut<this>): void {
+    if (!this.#open) return;
+    this.#open = false;
+    __traceEnd(this.#record.clone(), this.#prior);
+  }
+
+  [Symbol.dispose](this: Mut<this>): void {
+    this.end();
+  }
+}
+
+// Begins a span under the current one, a new trace when there is none, and makes it current
+// for this task and the tasks it spawns. With tracing off it records nothing.
+export function span(name: string): Span {
+  if (!__traceOn()) return new Span({ name: "", hi: 0, lo: 0, id: 0, parent: 0, flags: 0, kind: 0, start: 0, end: 0, attributes: [], events: [], status: 0, message: "" }, [], false);
+  const prior = __traceWords();
+  return new Span(__traceBegin(name, 1, prior), prior, true);
+}
+
+// Sets where spans go, in place of what the environment says.
+export function configureTracing(options: TracingOptions): void {
+  __traceConfigure(options.endpoint, options.serviceName, options.batchDelay, options.exporter);
+}
+
+// Sends the spans that have ended so far, without waiting for their batch's timer. A program
+// about to return awaits this, or it runs on until the timer has sent them.
+export async function flushTraces(): Promise<void> {
+  await __traceSend();
+}

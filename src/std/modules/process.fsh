@@ -1,0 +1,243 @@
+
+declare function fsh_rt_argc(): i64;
+declare function fsh_rt_arg(i: i64): Ptr<u8>;
+declare function fsh_rt_getenv(name: Ptr<u8>): Ptr<u8>;
+declare function fsh_rt_exit(code: i64): void;
+declare function fsh_rt_os_platform(): Ptr<u8>;
+declare function fsh_rt_os_arch(): Ptr<u8>;
+declare function fsh_rt_signal_name(n: i64): Ptr<u8>;
+declare function fsh_rt_signal_listen(n: i64): i64;
+declare function fsh_rt_signal_count(n: i64): i64;
+declare function fsh_rt_timeout_unref(id: i64): void;
+declare function fsh_rt_kill(pid: i64, signal: i64): i64;
+declare function getpid(): i32;
+declare function fsh_rt_env_count(): i64;
+declare function fsh_rt_env_at(i: i64): Ptr<u8>;
+
+export function argv(): string[] {
+  let all: string[] = [];
+  const n = unsafe { fsh_rt_argc() };
+  for (let i: i64 = 0; i < n; i++) all.push(unsafe { fromCString(fsh_rt_arg(i)) });
+  return all;
+}
+
+export function env(name: string): string | null {
+  const value = unsafe { fsh_rt_getenv(cString(name)) };
+  if (unsafe { value.isNull() }) return null;
+  return unsafe { fromCString(value) };
+}
+
+// As Node names them: "darwin" or "linux", and "arm64" or "x64", for the target built for.
+export function platform(): string {
+  return unsafe { fromCString(fsh_rt_os_platform()) };
+}
+
+export function arch(): string {
+  return unsafe { fromCString(fsh_rt_os_arch()) };
+}
+
+// The running program's absolute path, which process.argv also starts with.
+export function execPath(): string {
+  return unsafe { fromCString(fsh_rt_arg(0)) };
+}
+
+declare function fsh_rt_cwd(): Ptr<u8>;
+declare function fsh_rt_chdir(path: Ptr<u8>): i64;
+declare function fsh_rt_errno_words(number: i64, code: MutPtr<u8>, codeSize: i64, text: MutPtr<u8>, textSize: i64): void;
+
+export function cwd(): string {
+  return unsafe { fromCString(fsh_rt_cwd()) };
+}
+
+// The working directory of every task and thread at once, as it is one per process. The
+// error names the directory left and the one asked for, with path the one left.
+export function chdir(directory: string): void throws IoError {
+  const from = cwd();
+  const result = unsafe { fsh_rt_chdir(cString(directory)) };
+  if (result === 0) return;
+  let code: u8[] = new Array(32).fill(0 as u8);
+  let text: u8[] = new Array(200).fill(0 as u8);
+  unsafe { fsh_rt_errno_words(-result, mutPtrOf(code[0]), 32, mutPtrOf(text[0]), 200) };
+  const name = unsafe { fromCString(ptrOf(code[0])) };
+  let e = new IoError(name + ": " + unsafe { fromCString(ptrOf(text[0])) } + ", chdir '" + from + "' -> '" + directory + "'");
+  e.code = name;
+  e.syscall = "chdir";
+  e.path = from;
+  throw e;
+}
+
+// The whole environment, as Object.entries(process.env) and Object.keys(process.env) give it,
+// which the loader turns into calls of these. An entry with no '=', or no name before it, isn't
+// a variable.
+export function __envEntries(): [string, string][] {
+  let all: [string, string][] = [];
+  const n = unsafe { fsh_rt_env_count() };
+  for (let i: i64 = 0; i < n; i++) {
+    const entry = unsafe { fromCString(fsh_rt_env_at(i)) };
+    const at = entry.indexOf("=");
+    if (at > 0) all.push([entry.slice(0, at), entry.slice(at + 1)]);
+  }
+  return all;
+}
+
+export function __envKeys(): string[] {
+  let keys: string[] = [];
+  for (const [k, _v] of __envEntries()) keys.push(k);
+  return keys;
+}
+
+// A signal's number from its name, as "SIGHUP", or a number given as it is.
+function signalNumberOf(signal: string | i64): i64 {
+  if (typeof signal !== "string") return signal;
+  for (let n: i64 = 1; n < 65; n++) {
+    const named = unsafe { fsh_rt_signal_name(n).isNull() ? "" : fromCString(fsh_rt_signal_name(n)) };
+    if (named === signal) return n;
+  }
+  assert(false, "Unknown signal: " + signal);
+  return 0;
+}
+
+// Counts a signal from now on, giving how many had arrived already.
+function listened(n: i64): i64 {
+  const before = unsafe { fsh_rt_signal_listen(n) };
+  assert(before >= 0, "the signal " + String(n) + " can't be listened for");
+  return before;
+}
+
+// Node's process.on: listener runs on every delivery of the signal from now on, which no longer
+// ends the program. It doesn't keep the program running. The listener is optional only so that
+// an arrow written for it is stored, owning what it captures; none listens for nothing.
+// ponytail: deliveries are seen by a 10 ms interval; wake it from the signal's thread if latency matters
+export function on(signal: string | i64, listener?: () => void): void {
+  if (listener === undefined) return;
+  const run: () => void = listener;
+  const n = signalNumberOf(signal);
+  const state = shared({ seen: new Atomic(listened(n)) });
+  const id = setInterval(() => {
+    const now = unsafe { fsh_rt_signal_count(n) };
+    while (state.seen.load() < now) {
+      state.seen.add(1);
+      run();
+    }
+  }, 10);
+  unsafe { fsh_rt_timeout_unref(id) };
+}
+
+// Node's process.once: listener runs on the next delivery only.
+export function once(signal: string | i64, listener?: () => void): void {
+  if (listener === undefined) return;
+  const run: () => void = listener;
+  const n = signalNumberOf(signal);
+  const seen = listened(n);
+  const state = shared({ id: new Atomic(-1), done: new Atomic(false) });
+  const held = state.clone();
+  const id = setInterval(() => {
+    if (held.done.load() || unsafe { fsh_rt_signal_count(n) } <= seen) return;
+    held.done.store(true);
+    clearInterval(held.id.load());
+    run();
+  }, 10);
+  state.id.store(id);
+  unsafe { fsh_rt_timeout_unref(id) };
+}
+
+// Each delivery of the signals named, by name, as they arrive. Listening starts at the call, not
+// at the first next(), so a signal sent between the two isn't lost to its default action.
+export function signals(...names: string[]): AsyncGenerator<string> {
+  let numbers: i64[] = [];
+  let seen: i64[] = [];
+  for (const name of names) {
+    const n = signalNumberOf(name);
+    numbers.push(n);
+    seen.push(listened(n));
+  }
+  return deliveries(names, numbers, seen);
+}
+
+async function* deliveries(names: string[], numbers: i64[], seen: i64[]): AsyncGenerator<string> {
+  while (true) {
+    for (let i: usize = 0; i < numbers.length; i++) {
+      const now = unsafe { fsh_rt_signal_count(numbers[i]) };
+      while (seen[i] < now) {
+        seen[i] = seen[i] + 1;
+        yield names[i];
+      }
+    }
+    await sleep(10);
+  }
+}
+
+export function pid(): i64 {
+  return unsafe { getpid() } as i64;
+}
+
+declare function fsh_rt_stream_write(stream: i32, bytes: Ptr<u8>, length: i64): void;
+declare function isatty(fd: i32): i32;
+
+// process.stdout and process.stderr, of which Fish has isTTY and write: the chunk as it is, with no
+// newline added, giving true.
+export class WriteStream {
+  fd: i32;
+  constructor(fd: i32) {
+    this.fd = fd;
+  }
+
+  get isTTY(): boolean {
+    let tty: i32 = 0;
+    unsafe {
+      tty = isatty(this.fd);
+    }
+    return tty === 1;
+  }
+
+  write(chunk: string | u8[]): boolean {
+    if (typeof chunk === "string") streamWrite(this.fd, new TextEncoder().encode(chunk));
+    else streamWrite(this.fd, chunk);
+    return true;
+  }
+}
+
+function streamWrite(fd: i32, bytes: Ref<u8[]>): void {
+  if (bytes.length > 0) unsafe { fsh_rt_stream_write(fd, ptrOf(bytes[0]), bytes.length as i64) };
+}
+
+export function stdout(): WriteStream {
+  return new WriteStream(1);
+}
+
+// process.stdin, of which Fish has its chunks as for await reads them: the bytes standard input
+// has given since the last chunk, each read on the blocking pool.
+export async function* stdin(): AsyncGenerator<u8[]> {
+  while (true) {
+    const chunk = await spawnBlocking(() => __stdinTake(2));
+    if (chunk === null) return;
+    yield chunk;
+  }
+}
+
+export function stderr(): WriteStream {
+  return new WriteStream(2);
+}
+
+// Node's process.kill: sends the signal, SIGTERM unless named; a failure is "kill() failed: <code>: <reason>".
+export function kill(pid: i64, signal: string | i64 = "SIGTERM"): boolean throws IoError {
+  const failed = unsafe { fsh_rt_kill(pid, signalNumberOf(signal)) };
+  if (failed === 0) return true;
+  const code = failed === 3 ? "ESRCH" : failed === 1 ? "EPERM" : failed === 22 ? "EINVAL" : "E" + String(failed);
+  const text = failed === 3 ? "No such process" : failed === 1 ? "Operation not permitted" : "Invalid argument";
+  let e = new IoError("kill() failed: " + code + ": " + text);
+  e.code = code;
+  e.syscall = "kill";
+  throw e;
+}
+
+// Aborted by the first SIGINT or SIGTERM; a second exits at once with 130 or 143.
+export function shutdown(): AbortSignal {
+  return shutdownSignal();
+}
+
+export function exit(code: i64 = 0): never {
+  unsafe { fsh_rt_exit(code) };
+  // The C call never returns.
+  while (true) {}
+}
