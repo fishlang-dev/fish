@@ -13467,7 +13467,10 @@ class Codegen implements PrintHost, ComptimeHost {
   invoke(this: Mut<this>, target: InstanceId, pointer: string | undefined, args: Ref<string[]>, at?: Expr, given?: Hooks, via?: string, lending: boolean[] = []): string | undefined {
     let hooks: Hooks = given !== undefined ? given : {};
     const type = this.inst(target).returns;
-    if (this.bodyAt(target).rust !== undefined) return this.rustInvoke(target, pointer, args, at!, hooks);
+    if (this.bodyAt(target).rust !== undefined) {
+      if (at !== undefined) return this.rustInvoke(target, pointer, args, at, hooks);
+      return this.rustInvoke(target, pointer, args, undefined, hooks);
+    }
     if (this.bodyAt(target).foreign === true && shimmed(this.tables.typing, this.inst(target))) return this.shimInvoke(target, args, hooks);
     const values = (pointer !== undefined && pointer !== "") ? [`ptr ${pointer}`, ...args] : args;
     // A narrow value crosses to C widened, both ways.
@@ -13591,7 +13594,8 @@ class Codegen implements PrintHost, ComptimeHost {
   // A call of a Rust function's shim: the handle a method works on, read from where it is held,
   // then each argument as it crosses, owned strings and arrays given up once Rust has made its
   // own of them; what it gives made into a Fish value; and a panic in it raised at the call.
-  rustInvoke(this: Mut<this>, target: InstanceId, pointer: string | undefined, args: Ref<string[]>, at: Ref<Expr>, hooks: Ref<Hooks>): string | undefined {
+  // With no call, as from a Dyn's slot, a panic is placed at the method's declaration.
+  rustInvoke(this: Mut<this>, target: InstanceId, pointer: string | undefined, args: Ref<string[]>, at: Ref<Expr> | undefined, hooks: Ref<Hooks>): string | undefined {
     let passed: string[] = [];
     let given: RustGiven[] = [];
     if ((pointer !== undefined && pointer !== "") && this.bodyAt(target).self !== undefined && !this.bodyAt(target).self!.constructor) {
@@ -13625,11 +13629,12 @@ class Codegen implements PrintHost, ComptimeHost {
     const result = shim.returns === "void" ? undefined : this.temp();
     this.unwindingWith(call, result, hooks);
     for (const g of given) this.rustGiveUp(g);
-    this.rustPanic(caught, { start: at.start, end: at.end }, hooks);
+    const where = at !== undefined ? { start: at.start, end: at.end } : { start: this.bodyAt(target).start, end: this.bodyAt(target).end };
+    this.rustPanic(caught, where, hooks);
     hooks.after?.(this);
     if ((err !== undefined && err !== "")) {
       const part3 = this.inst(target).throws!;
-      this.rustErr(err, part3, at, hooks);
+      this.rustErr(err, part3, at!, hooks);
     }
     if (gives === undefined) return undefined;
     const type = this.bodyAt(target).self?.constructor === true ? this.bodyAt(target).owner! : this.inst(target).returns;

@@ -549,7 +549,6 @@ test("what a Rust handle can't do is refused where it is written", () => {
   }
   const declared: [string, string][] = [
     [`  export class A extends B {}`, "rust.fsh:2:26: error[E1004]: a Rust type's class can't extend another"],
-    [`  export class A implements I {}`, "rust.fsh:2:29: error[E1004]: a Rust type's class can't implement an interface yet"],
     [`  export class A {\n    x: i64;\n  }`, "rust.fsh:3:5: error[E1004]: a Rust type's class declares a constructor, static functions and methods, without bodies; Rust fields aren't read from Fish"],
     [`  export class A {\n    get(): i64 {\n      return 1;\n    }\n  }`, "rust.fsh:3:5: error[E1004]: a Rust type's members are declared without bodies; the crate has them"],
     [`  @rust.other export class A {}`, `rust.fsh:2:4: error[E1004]: a Rust type takes only '@rust("path::to::Type")'`],
@@ -725,11 +724,55 @@ test("no class extends a Rust type", () => {
   removed(root);
 }, { timeout: 120_000 });
 
-test("a static and a method naming one Rust function are refused, and so is a Dyn of a Rust type", () => {
+test("a static and a method naming one Rust function are refused", () => {
   const root = scratch("fish-rust-");
   const twice = pkg(root, [["src/rust.fsh", `declare module "rust:demo" {\n  export class Counter {\n    constructor(start: i64);\n    @rust("zero") again(): Counter;\n    static zero(): Counter;\n  }\n}\n`], ["src/main.fsh", `import { Counter } from "rust:demo";\nfunction main() {}\n`]]);
   same(refused(twice), "rust.fsh:5:5: error[E1004]: 'demo::Counter::zero' is declared elsewhere as (&self): Counter; declare it with the same types", "a static and a method");
-  same(refused(handles(root, `interface Getter {\n  get(): i64;\n}\nfunction main() {\n  const d: Dyn<Getter> = new Counter(4);\n}\n`)), "src/main.fsh:6:26: error[E1004]: a Rust 'Counter' can't become a 'Dyn<Getter>' yet; call its methods on it, or take it as a generic parameter", "a Dyn");
+  removed(root);
+}, { timeout: 120_000 });
+
+// Declarations whose Rust types implement `Getter`, which src/getter.fsh declares and the block's
+// file imports, and `Named`, which the block's file declares itself, exported when `exported`;
+// with `bare`, a type claiming `Getter` without its method.
+function implementing(exported: boolean, bare: boolean, main: string): [string, string][] {
+  const named = `${exported ? "export " : ""}interface Named {\n  get(): i64;\n}\n`;
+  const extra = bare ? `  export class Bare implements Getter {\n    static make(): Bare;\n  }\n` : "";
+  return [
+    ["src/getter.fsh", `export interface Getter {\n  get(): i64;\n}\n`],
+    ["src/rust.fsh", `import type { Getter } from "./getter.fsh";\n${named}declare module "rust:demo" {\n  export class Counter implements Getter, Named {\n    constructor(start: i64);\n    get(): i64;\n  }\n${extra}}\n`],
+    ["src/main.fsh", main],
+  ];
+}
+
+test("a Rust type implements a Fish interface, checked by shape and called through a bound and a Dyn", () => {
+  const root = scratch("fish-rust-");
+  const dir = pkg(root, implementing(true, false, `import { Counter } from "rust:demo";
+import type { Getter } from "./getter.fsh";
+
+function read<T extends Getter>(g: Ref<T>): i64 {
+  return g.get();
+}
+
+function main() {
+  const c = new Counter(5);
+  console.log(read(c));
+  const d: Dyn<Getter> = new Counter(7);
+  console.log(d.get());
+}
+`));
+  clean(fishc(dir, ["build"]), "the build");
+  same(built(dir), "5\n7\n", "the program");
+  const broken = pkg(root, implementing(true, true, `import { Counter, Bare } from "rust:demo";\nfunction main() {\n  Bare.make();\n}\n`));
+  has(refused(broken), "class 'Bare' incorrectly implements 'Getter'", "a Rust type missing a method");
+  const hidden = pkg(root, implementing(false, false, `import { Counter } from "rust:demo";\nfunction main() {\n  console.log(new Counter(1).get());\n}\n`));
+  has(refused(hidden), "it declares 'Named' without exporting it", "an interface the block's file doesn't export");
+  removed(root);
+}, { timeout: 120_000 });
+
+test("a Rust method that throws isn't called through a Dyn yet", () => {
+  const root = scratch("fish-rust-");
+  const dir = pkg(root, [["src/rust.fsh", `export interface Checks {\n  check(n: i64): i64 throws Error;\n}\ndeclare module "rust:demo" {\n  export class Counter implements Checks {\n    constructor(start: i64);\n    check(n: i64): i64 throws Error;\n  }\n}\n`], ["src/main.fsh", `import { Counter } from "rust:demo";\nimport type { Checks } from "./rust.fsh";\nfunction main() {\n  const d: Dyn<Checks> = new Counter(1);\n}\n`]]);
+  has(refused(dir), "its Rust method 'check' throws, which a Dyn can't call through yet", "a throwing method");
   removed(root);
 }, { timeout: 120_000 });
 

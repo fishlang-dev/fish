@@ -50,6 +50,14 @@ function segmentsMatch(globs: Ref<string[]>, g: usize, names: Ref<string[]>, n: 
   return n < names.length && nameMatches(globs[g]!, names[n]!) && segmentsMatch(globs, g + 1, names, n + 1);
 }
 
+// Whether a glob lists the path or a directory holding it, a trailing '/' on a glob ignored.
+export function covers(globs: Ref<string[]>, path: string): boolean {
+  const trimmed = globs.map((g) => (g.endsWith("/") ? g.slice(0, -1) : g));
+  const parts = path.split("/");
+  for (let n: usize = 1; n <= parts.length; n++) if (listed(trimmed, parts.slice(0, n as i64).join("/"))) return true;
+  return false;
+}
+
 // Whether a package-relative, `/`-separated path is one the globs list.
 export function listed(globs: Ref<string[]>, path: string): boolean {
   for (const g of globs) if (globMatches(g, path)) return true;

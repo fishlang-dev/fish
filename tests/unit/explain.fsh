@@ -3,7 +3,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CompileError, type BorrowEvent } from "../../src/diag.fsh";
-import { explainBorrows, explainJson, lineRange } from "../../src/explain.fsh";
+import { explainBorrows, explainHtml, explainJson, lineRange } from "../../src/explain.fsh";
 import { analyze } from "../../src/main.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
 import { fishc, ran, removed, same, scratch } from "./support.fsh";
@@ -150,6 +150,24 @@ test("explain-borrows --json gives each event once, in source order, with its pl
   same(explainJson(SHOWN, "t.fsh", shownEvents(), [], { start: 0, end: at("{", 1) }), `{"version":1,"file":"t.fsh","events":[]}`, "a range with nothing in it");
 });
 
+test("explain-borrows --html lays each loan in a lane of its own, dots moves and conflicts, and draws the note's arrow", () => {
+  const error = new CompileError("E0201", "'a' was moved, so <it> can't be used here", at("    a,", 4), at("    a,", 5), { message: MOVED, start: at("take(a)", 5), end: at("take(a)", 6) });
+  const page = explainHtml(SHOWN, "t.fsh", shownEvents(), [error]);
+  const has = (part: string, what: string) => assert(page.includes(part), `${what}: expected the page to contain\n${part}\n--- got\n${page}`);
+  assert(page.startsWith("<!DOCTYPE html>"), "a page");
+  has(`<rect class="bar shared" data-e="0" x="46" y="43" width="6" height="74" rx="3"><title>'b' is lent to 'r' until line 6</title></rect>`, "the shared loan's bar, lines 3 to 6");
+  has(`<rect class="bar mut" data-e="2" x="58" y="63" width="6" height="54" rx="3">`, "the mutable loan's bar in the second lane");
+  has(`<circle class="dot move" data-e="1" cx="30" cy="50" r="4">`, "the move's dot");
+  has(`<circle class="dot conflict" data-e="3" cx="30" cy="90" r="6">`, "the conflict's dot");
+  has(`<path class="arrow" data-e="3" d="M 24 50 C 2 50, 2 90, 22 90" marker-end="url(#head)">`, "the arrow from the note to the conflict");
+  has(`take(<span class="hl move" data-e="1">a</span>); const r = <span class="hl shared" data-e="0">b</span>;`, "line 3's spans");
+  has(`<span class="hl mut" data-e="2">    </span><span class="hl mut conflict" data-e="2 3">a</span><span class="hl mut" data-e="2">,</span>`, "overlapping spans on line 5");
+  has(`so &lt;it&gt; can't`, "a message escaped");
+  has(`<svg width="76" height="140"`, "two lanes beside seven lines");
+  const ranged = explainHtml(SHOWN, "t.fsh", shownEvents(), [], { start: 0, end: at("{", 1) });
+  assert(ranged.includes("<p>nothing moves or is lent in lines 1 to 1 of t.fsh</p>") && !ranged.includes("<rect"), `a range with nothing in it: ${ranged}`);
+});
+
 test("explain-borrows' line ranges cover whole lines, and refuse lines the file doesn't have", () => {
   const one = lineRange(SHOWN, 3, 3);
   assert(typeof one !== "string" && one.start === at("  take") && one.end === at("  console") - 1, "line 3");
@@ -267,8 +285,8 @@ test("fishc explain-borrows leaves other errors to be printed as fishc check pri
 test("fishc explain-borrows with nothing to show, or no file, says so", () => {
   const dir = fixture(`function main() { console.log(1); }\n`);
   ran(fishc(dir, ["explain-borrows", "main.fsh"]), 0, "nothing moves or is lent in main.fsh\n", "", "a file with no moves");
-  ran(fishc(dir, ["explain-borrows"]), 2, "", "usage: fishc explain-borrows <file.fsh> [--fn <name> | --line <start>[-<end>]] [--json]\n", "no file");
-  ran(fishc(dir, ["explain-borrows", "main.fsh", "--release"]), 2, "", "usage: fishc explain-borrows <file.fsh> [--fn <name> | --line <start>[-<end>]] [--json]\n", "a flag it doesn't take");
+  ran(fishc(dir, ["explain-borrows"]), 2, "", "usage: fishc explain-borrows <file.fsh> [--fn <name> | --line <start>[-<end>]] [--json | --html]\n", "no file");
+  ran(fishc(dir, ["explain-borrows", "main.fsh", "--release"]), 2, "", "usage: fishc explain-borrows <file.fsh> [--fn <name> | --line <start>[-<end>]] [--json | --html]\n", "a flag it doesn't take");
   removed(dir);
 }, { timeout: 60_000 });
 
@@ -283,5 +301,8 @@ test("fishc explain-borrows --line prints a range of lines, and --json the same 
   ran(fishc(dir, ["explain-borrows", "main.fsh", "--line", "40"]), 2, "", "fishc explain-borrows: line 40 is past the end of the file, which has 17 lines\n", "a line past the end");
   ran(fishc(dir, ["explain-borrows", "main.fsh", "--line", "3-x"]), 2, "", "fishc explain-borrows: '--line 3-x' isn't a line or a range of lines; give one as in --line 12 or --line 3-7\n", "a range that isn't one");
   ran(fishc(dir, ["explain-borrows", "main.fsh", "--fn", "lent", "--line", "3"]), 2, "", "fishc explain-borrows: give '--fn' or '--line', not both\n", "both");
+  const page = fishc(dir, ["explain-borrows", "main.fsh", "--fn", "lent", "--html"]);
+  assert(page.code === 0 && page.out.startsWith("<!DOCTYPE html>") && page.out.includes(`<rect class="bar shared"`) && page.out.includes(`<circle class="dot conflict"`), `--html exited with ${page.code}: ${page.err}${page.out}`);
+  ran(fishc(dir, ["explain-borrows", "main.fsh", "--json", "--html"]), 2, "", "fishc explain-borrows: give '--json' or '--html', not both\n", "--json and --html");
   removed(dir);
 }, { timeout: 60_000 });

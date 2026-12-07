@@ -137,7 +137,7 @@ test("a manifest missing what it needs, or holding what it doesn't have, is refu
   is(refused(`[package]\nnmae = "a"\n`), "fish.toml:2:1: error[E0905]: [package] has no key 'nmae'; it has name, version, entry, lib, edition, capabilities, include, exclude", "a misspelled key");
   is(refused(`[package]\nname = "a"\nversion = "1.0.0"\nedition = "ts"\n`), `fish.toml:4:11: error[E0905]: 'ts' isn't an edition; it is "native", the default, "rc" for reference-counted objects, or "ts-compat" for TypeScript not yet migrated`, "an unknown edition");
   is(refused(`name = "a"\n`), "fish.toml:1:1: error[E0905]: 'name' belongs in a table, such as [package]", "a key outside a table");
-  is(refused(`[package]\nname = "a"\nversion = "1.0.0"\n[dev]\n`), "fish.toml:4:1: error[E0905]: a manifest has no table [dev]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [jsx], [workspace] and [workspace.dependencies]", "an unknown table");
+  is(refused(`[package]\nname = "a"\nversion = "1.0.0"\n[dev]\n`), "fish.toml:4:1: error[E0905]: a manifest has no table [dev]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [workspace] and [workspace.dependencies]", "an unknown table");
   is(refused(`[package]\nname = "a"\nname = "b"\n`), "fish.toml:3:1: error[E0904]: 'name' is given twice", "a key twice");
   is(refused(`[package]\nname = "a"\n[package]\n`), "fish.toml:3:1: error[E0904]: the table [package] is given twice", "a table twice");
 });
@@ -162,9 +162,10 @@ test("TOML a manifest doesn't use is refused where it starts", () => {
   is(refused(`[package]\nname = ["a"]\n`), `fish.toml:2:8: error[E0905]: 'name' is a string, as in name = "..."`, "an array name");
   is(refused(`[package]\nname = 1.5\n`), "fish.toml:2:8: error[E0904]: this value is TOML Fish doesn't read in a manifest yet", "a float");
   is(refused(`[package]\nname = """a"""\n`), "fish.toml:2:8: error[E0904]: a multi-line string is TOML Fish doesn't read in a manifest yet", "a multi-line string");
-  is(refused(`[package]\na.b = 1\n`), "fish.toml:2:2: error[E0904]: a dotted key is TOML Fish doesn't read in a manifest yet", "a dotted key");
+  has(refused(`[package]\na.b = 1\n`), "fish.toml:2:1: error[E0905]: a manifest has no table [package.a]", "a dotted key making a table a manifest hasn't");
+  is(refused(`[package]\nname = { a.b = 1 }\n`), "fish.toml:2:11: error[E0904]: a dotted key is TOML Fish doesn't read in a manifest yet", "a dotted key in an inline table");
   has(refused(`[package.x]\n`), "fish.toml:1:1: error[E0905]: a manifest has no table [package.x]", "a dotted table other than a dependency's");
-  is(refused(`[[package]]\n`), "fish.toml:1:1: error[E0905]: a manifest has no table [package]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [jsx], [workspace] and [workspace.dependencies]", "an array of packages");
+  is(refused(`[[package]]\n`), "fish.toml:1:1: error[E0905]: a manifest has no table [package]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [workspace] and [workspace.dependencies]", "an array of packages");
   is(refused(`[package]\nname = "a\n`), "fish.toml:2:8: error[E0904]: this string isn't closed on its line", "an open string");
   is(refused(`[package]\nname = "a" b\n`), "fish.toml:2:12: error[E0904]: expected the end of the line here", "trailing text");
   is(refused(`[package]\nname "a"\n`), "fish.toml:2:6: error[E0904]: expected '=' after the key", "no '='");
@@ -190,7 +191,7 @@ test("dependencies come from a path or a git commit, and lib names what a packag
   is(m.lib, "src/api.fsh", "the lib");
   is(deps(m), `[{"name":"util","path":"../util"},{"git":"https://example.com/http.git","name":"http","rev":"3f2a9c1"}]`, "the dependencies");
   const pkg = `[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\n`;
-  is(refused(pkg + `util = "1.0"\n`), `fish.toml:5:8: error[E0905]: a dependency is a table naming where it comes from, as in { version = "^1.2.0" }, { path = "../util" } or { git = "https://...", rev = "<commit>" }`, "a string dependency");
+  is(refused(pkg + `util = 1\n`), `fish.toml:5:8: error[E0905]: a dependency is a version range, as in "^1.2.0", or a table naming where it comes from, as in { path = "../util" } or { git = "https://...", rev = "<commit>" }`, "a number dependency");
   has(refused(pkg + `Util = { path = "x" }\n`), "fish.toml:5:1: error[E0905]: 'Util' isn't a package name", "an upper-case dependency");
   is(refused(pkg + `util = { pth = "x" }\n`), "fish.toml:5:10: error[E0905]: a dependency has no key 'pth'; it has version, path, or git and rev, workspace, and capabilities", "a misspelled key");
   is(refused(pkg + `util = { path = "x", git = "y", rev = "abcdef1" }\n`), "fish.toml:5:8: error[E0905]: a dependency comes from one place: the registry by version, a path, or git", "two places");
@@ -204,9 +205,40 @@ test("dependencies come from a path or a git commit, and lib names what a packag
 test("a registry dependency names an npm-style version range", () => {
   const pkg = `[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\n`;
   is(deps(manifest(pkg + `http = { version = "^1.2.0" }\nlog = { version = ">=1.0.0 <2.0.0 || 3.x" }\n`)), `[{"name":"http","version":"^1.2.0"},{"name":"log","version":">=1.0.0 <2.0.0 || 3.x"}]`, "the dependencies");
+  is(deps(manifest(pkg + `http = "^1.2.0"\nlog = { version = "~2.0.0" }\n`)), `[{"name":"http","version":"^1.2.0"},{"name":"log","version":"~2.0.0"}]`, "the string shorthand");
+  is(refused(pkg + `http = "latest"\n`), `fish.toml:5:8: error[E0905]: 'latest' isn't a version range; write one as package.json does, as in "^1.2.0" or ">=1.0.0 <2.0.0"`, "a shorthand that isn't a range");
+  is(refused(pkg + `Http = "^1.0.0"\n`).split(":").slice(0, 4).join(":"), "fish.toml:5:1: error[E0905]", "a shorthand's name is checked");
   is(refused(pkg + `http = { version = "latest" }\n`), `fish.toml:5:20: error[E0905]: 'latest' isn't a version range; write one as package.json does, as in "^1.2.0" or ">=1.0.0 <2.0.0"`, "latest");
   is(refused(pkg + `http = { version = "^1.0.0", path = "../http" }\n`), "fish.toml:5:8: error[E0905]: a dependency comes from one place: the registry by version, a path, or git", "a version and a path");
   is(refused(pkg + `http = { version = "^1.0.0", rev = "abcdef1" }\n`), "fish.toml:5:36: error[E0905]: rev pins a git dependency; a registry one is chosen by its version range", "a version and a rev");
+});
+
+test("dotted keys and [a.b] headers name tables as TOML has them, and a table given twice is refused", () => {
+  const tables = toml(`site.name = "x"\n[a]\nb.c = 1\nb.d.e = "q"\nf = true\n[ a . g ]\nh = 2\n[a.b.z]\ny = 3\n`);
+  is(key(table(tables, "site"), "name"), `"x"`, "a dotted key at the top");
+  is(values(table(tables, "a.b")), "[1]", "[a.b] made by b.c");
+  is(key(table(tables, "a.b.d"), "e"), `"q"`, "[a.b.d] made by b.d.e");
+  is(key(table(tables, "a"), "f"), "true", "a plain key beside them");
+  is(key(table(tables, "a.g"), "h"), "2", "a header with space around its dot");
+  is(key(table(tables, "a.b.z"), "y"), "3", "a header below a dotted table");
+  has(tomlError(`[a]\nb.c = 1\n[a.b]\n`), "the table [a.b] is given by dotted keys already", "a header for a dotted table");
+  has(tomlError(`[a.b]\nc = 1\n[a]\nb.d = 2\n`), "[a.b] is a table of its own; give its keys under it", "dotted keys into a header's table");
+  has(tomlError(`[a.b.c]\n[a]\nb = 1\n`), "'b' is a table already, [a.b]; give it in one place", "a value where a table is");
+  has(tomlError(`[a]\nb = 1\n[a.b]\n`), "'b' is given under [a] already; give it in one place", "a header where a value is");
+  has(tomlError(`b = 1\n[b.c]\n`), "'b' is given at the top already; give it in one place", "a header below a top-level value");
+  has(tomlError(`a.b = 1\na.b.c = 2\n`), "'b' has a value already, so it can't hold keys", "a value then a table");
+  has(tomlError(`a.b = 1\na.b = 2\n`), "'b' is given twice", "a dotted key twice");
+  has(tomlError(`a = { x = 1 }\na.y = 2\n`), "'a' has a value already, so it can't hold keys", "an inline table extended");
+  has(tomlError(`[[p]]\nq.r = 1\n`), "a dotted key in an array of tables is TOML Fish doesn't read", "a dotted key in an array of tables");
+});
+
+test("a dependency is given by dotted keys or a [dependencies.x] header, in one place", () => {
+  const pkg = `[package]\nname = "app"\nversion = "0.1.0"\n`;
+  is(deps(manifest(pkg + `[dependencies]\nutil.path = "../util"\nhttp.version = "^1.0.0"\nhttp.capabilities = ["net"]\n[dependencies.log]\nversion = "2.x"\n`)), `[{"name":"util","path":"../util"},{"name":"http","version":"^1.0.0"},{"name":"log","version":"2.x"}]`, "dotted and header dependencies");
+  is(deps(manifest(`dependencies.util.path = "../util"\n` + pkg)), `[{"name":"util","path":"../util"}]`, "a dependency dotted from the top");
+  is(refused(pkg + `[dependencies]\nutil.path = "../u"\nutil = { path = "../u" }\n`), "fish.toml:6:1: error[E0904]: 'util' is a table already, [dependencies.util]; give it in one place", "dotted then inline");
+  is(refused(pkg + `[dependencies.util]\npath = "../u"\n[dependencies]\nutil.git = "x"\n`), "fish.toml:7:1: error[E0904]: [dependencies.util] is a table of its own; give its keys under it", "a header then dotted keys");
+  is(refused(pkg + `[dependencies]\nutil.pth = "../u"\n`), "fish.toml:5:6: error[E0905]: a dependency has no key 'pth'; it has version, path, or git and rev, workspace, and capabilities", "a misspelled dotted key");
 });
 
 test("arrays are read over several lines, with comments and a trailing comma", () => {
@@ -272,7 +304,7 @@ test("a package states its capabilities, and a dependency is granted them inline
   has(refused(pkg + `capabilities = "net"\n`), "fish.toml:4:16: error[E0905]: 'capabilities' is a list of", "a string");
   is(refused(pkg + `capabilities = ["fs", "fs"]\n`), "fish.toml:4:23: error[E0905]: 'fs' is listed twice", "a capability twice");
   has(refused(pkg + `[dependencies]\nu = { path = "../u", capabilities = ["disk"] }\n`), "fish.toml:5:38: error[E0905]: 'disk' isn't a capability", "an unknown grant");
-  is(refused(pkg + `[dependencies]\nu = { path = "../u" }\n[dependencies.u]\npath = "../u"\n`), "fish.toml:6:1: error[E0905]: 'u' is listed under [dependencies] already; give it in one place", "a dependency twice");
+  is(refused(pkg + `[dependencies]\nu = { path = "../u" }\n[dependencies.u]\npath = "../u"\n`), "fish.toml:6:1: error[E0904]: 'u' is given under [dependencies] already; give it in one place", "a dependency twice");
   is(refused(pkg + `[dependencies.u]\npth = "../u"\n`), "fish.toml:5:1: error[E0905]: a dependency has no key 'pth'; it has version, path, or git and rev, workspace, and capabilities", "a misspelled key in a dependency's table");
 });
 
