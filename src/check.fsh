@@ -6755,6 +6755,10 @@ class BodyChecker implements Context, GuardHost {
       // A nested function is a closure under its name, lending what it uses per call.
       case "function": {
         if (s.body === undefined) throw unsupported("nested functions without a body", s);
+        // An overloaded nested function is made apart from the body around it, as a generic one
+        // is, so its calls choose among its signatures' functions as a top-level one's do.
+        if (s.overloadNames !== undefined) return this.lift(s, s.name, { ...s, body: s.body.slice() });
+        if (s.signature === true) return this.liftSignature(s, { ...s, body: s.body.slice() });
         if (s.typeParams.some((p) => !isLifetime(p)) && !s.generator && !s.macro) return this.lift(s, s.name, { ...s, body: s.body.slice() });
         if (s.typeParams.length > 0) throw unsupported("generic nested functions", s);
         if (s.generator) throw unsupported("nested generator functions", s);
@@ -7437,7 +7441,26 @@ class BodyChecker implements Context, GuardHost {
   // function of its own, instantiated per call, so it can use nothing of the body around it.
   /** @throws {CompileError} */
   lift(this: Mut<this>, s: Ref<Stmt>, name: string, fn: Func): undefined {
-    this.lifted(cloneStmt(s), name, fn, `'${name}'`);
+    this.lifted(cloneStmt(s), name, fn, `'${name}'`, undefined);
+    const empty = this.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "empty", start: s.start, end: s.end });
+    return this.statement(empty) as undefined;
+  }
+
+  // A nested overload signature's function, lifted after its implementation, which it calls under
+  // the name that was lifted to, and listed among the implementation's overloads.
+  /** @throws {CompileError} */
+  liftSignature(this: Mut<this>, s: Ref<Stmt>, fn: Func): undefined {
+    const name = fn.name.slice(0, fn.name.lastIndexOf(" overload "));
+    // Lowering puts the implementation right before its signatures' functions.
+    const local = this.lookup(name, undefined)!;
+    const implementation = this.cx.localOf(local).generic!;
+    const target = this.cx.tables.arenas.bodyOf(implementation).name;
+    const symbol = this.lifted(cloneStmt(s), fn.name, fn, `'${name}'`, { name, symbol: target });
+    const id = this.cx.byName.get(symbol)!;
+    let body = this.cx.tables.arenas.bodyMut(implementation);
+    let ids: BodyId[] = body.overloads !== undefined ? body.overloads!.slice() : [];
+    if (!ids.includes(id)) ids.push(id);
+    body.overloads = ids;
     const empty = this.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "empty", start: s.start, end: s.end });
     return this.statement(empty) as undefined;
   }
@@ -7447,7 +7470,7 @@ class BodyChecker implements Context, GuardHost {
   /** @throws {CompileError} */
   liftArrow(this: Mut<this>, e: Ref<Extract<Expr, { kind: "arrow" }>>): Expr {
     const made = arrowFunction(this.cx.tables.ids, "", { ...e }, e);
-    const symbol = this.lifted(cloneExpr(e), "", made, "this arrow");
+    const symbol = this.lifted(cloneExpr(e), "", made, "this arrow", undefined);
     return this.cx.tables.rewrites.replace(e, { id: 0, kind: "ident", name: symbol, start: e.start, end: e.end });
   }
 
@@ -7457,19 +7480,22 @@ class BodyChecker implements Context, GuardHost {
     return scope === undefined ? [] : [...scope.keys()];
   }
 
-  // Lifts a generic function out of the body around it, once per place it is written. `who`
-  // names it in messages.
+  // Lifts a generic or overloaded function out of the body around it, once per place it is
+  // written. `who` names it in messages. An overload signature's function calls `implementation`
+  // by the name it was lifted to.
   /** @throws {CompileError} */
-  lifted(this: Mut<this>, key: Stmt | Expr, name: string, fn: Func, who: string): string {
+  lifted(this: Mut<this>, key: Stmt | Expr, name: string, fn: Func, who: string, implementation: { name: string; symbol: string } | undefined): string {
+    const overloaded = fn.overloadNames !== undefined || fn.signature === true;
+    const kind = overloaded ? "overloaded" : "generic";
     if (holdsNode({ of: "stmts", node: fn.body }, (n) => n.of === "expr" && n.node.kind === "this")) {
-      throw new CompileError("E0409", `${who} is generic, so it is made anew for each call and can't use 'this'; pass what it needs as a parameter`, fn.start, fn.end);
+      throw new CompileError("E0409", `${who} is ${overloaded ? "overloaded, so it is made apart from the function around it" : "generic, so it is made anew for each call"} and can't use 'this'; pass what it needs as a parameter`, fn.start, fn.end);
     }
     // It is checked apart from the body around it, so a name that body declares anywhere,
     // before or after, a sibling generic function or a type parameter included, would mean
     // something else inside it.
     const around = new Set([...declaredIn(this.f()), ...this.scopeNames(), ...this.scopeList().flatMap((s) => [...s.keys()])]);
     for (const n of freeNames(fn.params, fn.body)) {
-      if (n !== name && (around.has(n) || this.lookup(n, undefined) !== undefined)) throw new CompileError("E0409", `${who} is generic, so it is made apart from the function around it and can't use '${n}' from there; pass it as a parameter, or declare it at the top level`, fn.start, fn.end);
+      if (n !== name && n !== implementation?.name && (around.has(n) || this.lookup(n, undefined) !== undefined)) throw new CompileError("E0409", `${who} is ${kind}, so it is made apart from the function around it and can't use '${n}' from there; pass it as a parameter, or declare it at the top level`, fn.start, fn.end);
     }
     const outer = (n: AnyNode) => {
       if (n.of !== "typeNode" || n.node.kind !== "ref") return false;
@@ -7477,7 +7503,7 @@ class BodyChecker implements Context, GuardHost {
       return around.has(name) && !fn.typeParams.some((p) => p.name === name);
     };
     const typed = fn.params.some((p) => holdsNode({ of: "param", node: p }, outer)) || (fn.returnType !== undefined && holdsNode({ of: "typeNode", node: fn.returnType }, outer)) || holdsNode({ of: "stmts", node: fn.body }, outer);
-    if (typed) throw new CompileError("E0409", `${who} is generic, so it is made apart from the function around it and can't use its types; declare it at the top level`, fn.start, fn.end);
+    if (typed) throw new CompileError("E0409", `${who} is ${kind}, so it is made apart from the function around it and can't use its types; declare it at the top level`, fn.start, fn.end);
     const known = this.cx.tables.liftedFunctions.get(key);
     if (known !== undefined) return known.symbol;
     const id = nextId(this.cx.tables.ids);
@@ -7488,7 +7514,9 @@ class BodyChecker implements Context, GuardHost {
     if (this.cx.byName.has(symbol)) symbol = `${symbol}@${fn.start}`;
     // Its calls of itself call what it was lifted to.
     walk({ of: "stmts", node: fn.body }, (n) => {
-      if (n.of === "expr" && n.node.kind === "call" && n.node.callee.kind === "ident" && n.node.callee.name === name) this.cx.tables.rewrites.replace(n.node.callee, { ...n.node.callee, name: symbol });
+      if (n.of !== "expr" || n.node.kind !== "call" || n.node.callee.kind !== "ident") return;
+      if (n.node.callee.name === name) this.cx.tables.rewrites.replace(n.node.callee, { ...n.node.callee, name: symbol });
+      else if (implementation !== undefined && n.node.callee.name === implementation!.name) this.cx.tables.rewrites.replace(n.node.callee, { ...n.node.callee, name: `${implementation!.symbol}` });
     });
     this.cx.tables.liftedFunctions.set(key, { name, symbol });
     const added = this.cx.addBody({ ...fn, id, name: symbol });

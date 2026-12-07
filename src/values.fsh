@@ -7099,7 +7099,7 @@ export class Expressions<C extends Context> implements Union<C> {
       } else if (e.args[i]!.kind === "spread") args.push("a spread");
       else args.push(t === undefined ? "a function" : this.ctx.typing().show(t));
     }
-    throw new CompileError("E0507", `no overload of '${impl.name}' takes (${args.join(", ")}); its overloads are ${shown.join(", ")}`, e.start, e.end);
+    throw new CompileError("E0507", `no overload of '${writtenAs(impl.name)}' takes (${args.join(", ")}); its overloads are ${shown.join(", ")}`, e.start, e.end);
   }
 
   // Whether an overload's parameters take a call's arguments.
@@ -13144,4 +13144,11 @@ function socketNamed(name: string): "TcpListener" | "TcpStream" | "UnixListener"
   if (name === "UnixStream") return "UnixStream";
   if (name === "UdpSocket") return "UdpSocket";
   return undefined;
+}
+
+// A function lifted out of the body around it is named `<body>.<name>+<offset>`; a message names
+// it as written.
+function writtenAs(symbol: string): string {
+  const plus = symbol.lastIndexOf("+");
+  return plus < 0 ? symbol : symbol.slice(symbol.lastIndexOf(".", plus) + 1, plus);
 }
