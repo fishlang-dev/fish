@@ -2258,6 +2258,10 @@ export class Expressions<C extends Context> implements Union<C> {
       const type: Type = callee.name === "utf8Encode" ? this.ctx.tables().typing.arrayType("u8") : "string";
       return { type, what: `'${callee.name}'` };
     }
+    // `lazy(() => ...)` makes a top-level const; anywhere else, a value is simply computed in place.
+    if (callee.kind === "ident" && callee.name === "lazy" && this.ctx.lookup("lazy", undefined) === undefined && !this.ctx.byName().has("lazy") && !this.ctx.byName().has("const lazy") && !this.ctx.byName().has("lazy lazy")) {
+      throw new CompileError("E0801", "'lazy' makes a top-level const initialised on its first use, as in 'const config = lazy(() => load())'", e.start, e.end);
+    }
     // `sizeOf<T>()` and `alignOf<T>()`: T's size and alignment in bytes as laid out, which codegen
     // bakes in. The type measured is kept as the callee's, where codegen and comptime read it.
     if (callee.kind === "ident" && (callee.name === "sizeOf" || callee.name === "alignOf") && this.ctx.lookup(callee.name, undefined) === undefined && !this.ctx.byName().has(callee.name) && !this.ctx.byName().has(`const ${callee.name}`)) {
@@ -9255,6 +9259,16 @@ export class Expressions<C extends Context> implements Union<C> {
       else this.ctx.tables().jsUses.push(cloneExpr(e));
       return type;
     }
+    // A lazy const: its value, made by the first read while the program runs, read where it
+    // lives through a reference, or copied when it is a copy type.
+    const lazily = this.bodyNamed(`lazy ${e.name}`);
+    if (lazily !== undefined) {
+      const instance = this.ctx.instanceOf(lazily.bodyId, undefined);
+      this.ctx.calls().set(e, instance);
+      const type = this.ctx.returnOf(instance, e);
+      if (this.ctx.tables().arenas.instanceOf(instance).throws !== undefined) throw new CompileError("E0801", `'${e.name}' is made by an initializer that can throw, which a read can't; catch the error inside the initializer`, e.start, e.end);
+      return this.ctx.typing().isCopy(type) ? type : this.ctx.tables().typing.refType(type, false);
+    }
     // A top-level const: its value, computed while compiling. An aggregate is read where it
     // lives, through a reference, as a const can't change.
     const constant = this.bodyNamed(`const ${e.name}`);
@@ -11450,6 +11464,9 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     // A top-level const, or a part of one, was computed while compiling and never changes.
     const root = rootName(target);
+    if (root !== undefined && (this.ctx.lookup(root, undefined) === undefined) && this.ctx.byName().has(`lazy ${root}`)) {
+      throw new CompileError("E0207", `'${root}' is a lazy top-level const, made once on its first use, so it never changes after; a global that changes is a const holding an Atomic or a Lock`, target.start, target.end);
+    }
     if (root !== undefined && (this.ctx.lookup(root, undefined) === undefined) && this.ctx.byName().has(`const ${root}`)) {
       throw new CompileError("E0207", `'${root}' is a top-level const, computed while compiling, so it never changes; a global that changes is a const holding an Atomic or a Lock`, target.start, target.end);
     }
