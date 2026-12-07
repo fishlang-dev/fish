@@ -137,6 +137,8 @@ const ATOMIC_UPDATES = new Set(["add", "sub", "max", "min", "and", "or", "xor"])
 
 // A UdpSocket's socket options, in the order fsh_rt_udp_option numbers them.
 export const UDP_OPTIONS = ["setBroadcast", "setMulticastTtl", "setMulticastLoop", "joinMulticast", "leaveMulticast"];
+// A TcpStream's socket options, in the order fsh_rt_tcp_option numbers them.
+export const TCP_OPTIONS = ["setNoDelay", "setKeepAlive", "setReadTimeout", "setWriteTimeout"];
 
 // Whether a type holds an Atomic, a Lock, a Semaphore or a JoinHandle, whose state a copy splits.
 function holdsPinned(typing: Ref<Typing>, t: Type): boolean {
@@ -5801,6 +5803,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (callee.name === "shutdown" && (which === "TcpStream" || which === "UnixStream")) return this.shutdownCall(e, callee);
     if ((callee.name === "localAddr" && (which === "TcpListener" || which === "TcpStream" || which === "UdpSocket")) || (callee.name === "peerAddr" && (which === "TcpStream" || which === "UdpSocket"))) return this.addressCall(e, callee);
     if (which === "UdpSocket") return this.udpCall(e, callee);
+    if (which === "TcpStream" && TCP_OPTIONS.includes(callee.name)) return this.tcpOption(e, callee);
     if (which === "TaskGroup" && callee.name === "spawn") return this.groupSpawn(e, callee);
     // A wait may also take an AbortSignal, as its last argument.
     const sockets = callee.name === "accept" || callee.name === "read" || callee.name === "write";
@@ -5809,7 +5812,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (count === undefined) {
       const has = which === "Semaphore" ? "it has 'acquire', 'acquireMany', 'tryAcquire', 'addPermits' and 'available'" : which === "Channel" ? "it has 'send', 'receive', 'trySend', 'tryReceive', 'close' and 'clone'"
         : which === "AbortController" ? "it has 'abort' and 'signal'" : which === "AbortSignal" ? "it has 'throwIfAborted' and 'aborted'" : which === "TaskGroup" ? "it has 'spawn' and 'signal'"
-        : which === "TcpListener" ? "it has 'accept', 'localAddr' and 'port'" : which === "UnixListener" ? "it has 'accept', and dropping it stops listening but leaves its socket file" : which === "TcpStream" || which === "UnixStream" ? "it has 'read', 'write', 'shutdown', 'clone'" + (which === "TcpStream" ? ", 'localAddr' and 'peerAddr'" : "") + ", and dropping it closes it" : "dropping it gives its slot back";
+        : which === "TcpListener" ? "it has 'accept', 'localAddr' and 'port'" : which === "UnixListener" ? "it has 'accept', and dropping it stops listening but leaves its socket file" : which === "TcpStream" || which === "UnixStream" ? "it has 'read', 'write', 'shutdown', 'clone'" + (which === "TcpStream" ? ", 'localAddr', 'peerAddr', 'setNoDelay', 'setKeepAlive', 'setReadTimeout' and 'setWriteTimeout'" : "") + ", and dropping it closes it" : "dropping it gives its slot back";
       throw new CompileError("E0502", `'${this.ctx.typing().show(t)}' has no method '${callee.name}'; ${has}`, callee.start, callee.end);
     }
     if (this.linked(callee)) throw unsupported(`optional chains calling '${which}' methods`, callee);
@@ -5971,6 +5974,32 @@ export class Expressions<C extends Context> implements Union<C> {
     const usage = group ? `a multicast group's address and may take the interface to use, like '${name}("239.1.2.3")'` : name === "setMulticastTtl" ? "a TTL from 0 to 255 as an 'i64'" : "a 'boolean'";
     if (group ? e.args.length < 1 || e.args.length > 2 : e.args.length !== 1) throw new CompileError("E0504", `${what} takes ${usage}`, e.start, e.end);
     for (const arg of e.args) {
+      this.expect(arg, want);
+      const given = this.value(arg);
+      const message = `${what} takes ${usage}, not '${this.ctx.typing().show(given)}'`;
+      this.coerce(arg, given, want, message);
+    }
+    const error = this.ioError();
+    this.ctx.raise(e, error, what);
+    return { type: "void", what };
+  }
+
+  // A TcpStream's option, set at once, as Node's net.Socket takes them: `setNoDelay(on = true)`,
+  // `setKeepAlive(on = false, initialDelay = 0)` with the delay in milliseconds, and
+  // `setReadTimeout(ms)` and `setWriteTimeout(ms)`, 0 for none, after which a read or write waiting
+  // that long fails with an IoError, as Rust's set_read_timeout makes it. A failure raises an IoError.
+  /** @throws {CompileError} */
+  private tcpOption(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
+    const name = callee.name;
+    const what = `'${name}'`;
+    if (this.linked(callee)) throw unsupported("optional chains calling 'TcpStream' methods", callee);
+    const timeout = name === "setReadTimeout" || name === "setWriteTimeout";
+    const wants: Type[] = timeout ? ["i64"] : name === "setKeepAlive" ? ["boolean", "i64"] : ["boolean"];
+    const usage = timeout ? "the milliseconds a wait may take as an 'i64', or 0 for no limit" : name === "setKeepAlive" ? "whether to send keepalive probes and may take the milliseconds before the first, like 'setKeepAlive(true, 60000)'" : "whether to send small writes at once, like 'setNoDelay(true)', or nothing for true";
+    if (e.args.length > wants.length || (timeout && e.args.length === 0)) throw new CompileError("E0504", `${what} takes ${usage}`, e.start, e.end);
+    for (let i: usize = 0; i < e.args.length; i++) {
+      const arg: Ref<Expr> = e.args[i]!;
+      const want = wants[i]!;
       this.expect(arg, want);
       const given = this.value(arg);
       const message = `${what} takes ${usage}, not '${this.ctx.typing().show(given)}'`;

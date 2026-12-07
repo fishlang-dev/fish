@@ -886,7 +886,7 @@ test("the report lists each Node built-in with its files and what replaces it", 
     "dgram 1 UdpSocket false",
     "events 1 EventTarget and EventEmitter true",
     "http 1 node:http server shim true",
-    "net 1 TcpListener, TcpStream, UnixListener and UnixStream false",
+    "net 1 TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream false",
     "vm 1",
   ], "the built-ins");
   const text = formatReport(r);
@@ -895,7 +895,7 @@ test("the report lists each Node built-in with its files and what replaces it", 
     "  dgram               1 file   in std: UdpSocket",
     "  http                1 file   planned: node:http server shim",
     "  vm                  1 file   nothing planned",
-    "  net                 1 file   in std: TcpListener, TcpStream, UnixListener and UnixStream",
+    "  net                 1 file   in std: TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream",
   ]) assert(text.includes(line), `missing ${line} in:\n${text}`);
   const out = cli(["survey", dir, "--json"]).out;
   try {
