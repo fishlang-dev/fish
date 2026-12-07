@@ -373,7 +373,7 @@ function bashOffers(script: string, cwd: string, words: string[]): string {
 }
 
 test("completions read each command's flags from its usage lines", () => {
-  same(flagsOf("explain-borrows").join(" "), "--fn --line --json", "explain-borrows");
+  same(flagsOf("explain-borrows").join(" "), "--fn --line --json --html", "explain-borrows");
   same(flagsOf("fmt").join(" "), "-p --check", "fmt, whose '-' reads stdin");
   same(flagsOf("run").slice(0, 3).join(" "), "--release -g --offline", "run, whose '--' passes the program's arguments");
   same(flagsOf("test").join(" "), "-p --release --offline --timeout --jobs --no-doc --seed --sim --seeds --show-output --watch --interpret --coverage --coverage-reporter -g -o", "test");
@@ -390,7 +390,7 @@ test("fishc completions prints bash's script, which completes commands, flags an
   same(bashOffers(file, at, ["ex"]), "explain\nexplain-borrows\n", "commands");
   same(bashOffers(file, at, ["a"]), "add\nallocs\napp.fsh\n", "commands and scripts");
   same(bashOffers(file, at, ["help", "comp"]), "completions\n", "help's command");
-  same(bashOffers(file, at, ["explain-borrows", "app.fsh", "--"]), "--fn\n--json\n--line\n", "explain-borrows' flags");
+  same(bashOffers(file, at, ["explain-borrows", "app.fsh", "--"]), "--fn\n--html\n--json\n--line\n", "explain-borrows' flags");
   same(bashOffers(file, at, ["build", "--rel"]), "--release\n", "build's flags");
   same(bashOffers(file, at, ["check", ""]), "app.fsh\nlib\n", "files to check");
   ran(fishcIn(at, ["completions", "nope"]), 2, "", `${usageOf("completions")}\n`, "a shell with no script");
