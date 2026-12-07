@@ -58,3 +58,20 @@ test("the first two arguments are the binary's absolute path", () => {
   same(text(run.stdout), `${path}\n${path}\n`, "the output");
   removed(dir);
 }, { timeout: 30_000 });
+
+test("main's i32 result is the exit code", () => {
+  const dir = scratch("fish-process-");
+  const programs: [string, string, i64][] = [
+    ["plain", "function main(): i32 {\n  console.log(\"plain\");\n  return 3;\n}\n", 3],
+    ["throwing", "class Oops extends Error {}\nfunction main(): i32 throws Oops {\n  if (process.argv.length > 9) throw new Oops(\"no\");\n  console.log(\"throwing\");\n  return 4;\n}\n", 4],
+    ["async", "async function main(): Promise<i32> {\n  console.log(\"async\");\n  return 5;\n}\n", 5],
+    ["thrown", "class Oops extends Error {}\nasync function main(): Promise<i32> throws Oops {\n  if (process.argv.length < 9) throw new Oops(\"thrown\");\n  return 6;\n}\n", 1],
+  ];
+  for (const [name, source, code] of programs) {
+    const out = built(dir, name, source);
+    const run = spawnSync(out, []);
+    same(String(run.status ?? -1), String(code), `${name}'s exit code`);
+    if (code !== 1) same(text(run.stdout), `${name}\n`, `${name}'s output`);
+  }
+  removed(dir);
+}, { timeout: 60_000 });
