@@ -25,6 +25,9 @@ import { FILE_SPAN } from "./program.fsh";
 // What one program is checked with: everything a check of it needs that is not the check itself.
 // A kept check is passed in and handed back rather than held here, since it is an owned value
 // whose every move is a copy of the checker's tables; whoever generates from one keeps it.
+// A program loaded and keyed, not yet checked.
+export type Prepared = { compilation: Compilation; loaded: Loaded; contents: Map<string, string | undefined>; key: string };
+
 export class Queries {
   entry: string;
   manifest: string | undefined;
@@ -48,6 +51,18 @@ export class Queries {
   /** @throws {CompileError | Error | IoError} */
   checked(this: Ref<this>, session: Session, looked: Mut<string[]>, kept: Kept | undefined): Kept {
     return checkedFrom(session, this.entry, looked, kept, this.manifest, this.open, this.editing);
+  }
+
+  // The program loaded and keyed, for a build to look for its output before it checks.
+  /** @throws {CompileError | Error | IoError} */
+  prepared(this: Ref<this>, session: Session, looked: Mut<string[]>): Prepared {
+    return preparedFrom(session, this.entry, looked, this.manifest, this.open, this.editing);
+  }
+
+  // What `prepared` loaded, checked afresh.
+  /** @throws {CompileError | Error | IoError} */
+  checkedPrepared(this: Ref<this>, prepared: Prepared): Kept {
+    return checkedPrepared(prepared, this.editing);
   }
 }
 
@@ -82,6 +97,13 @@ function checkedFrom(session: Session, file: string, looked: Mut<string[]>, kept
 // The program loaded and checked afresh, with what to keep of it.
 /** @throws {CompileError | Error | IoError} */
 function checkedAfresh(session: Session, file: string, looked: Mut<string[]>, manifest: string | undefined, open: Ref<Map<string, string>>, editing: boolean): Kept {
+  return checkedPrepared(preparedFrom(session, file, looked, manifest, open, editing), editing);
+}
+
+// The program loaded, with every file it read and the key they give its check: "" when the cache
+// is off. A build looks for its output under that key before deciding to check at all.
+/** @throws {CompileError | Error | IoError} */
+function preparedFrom(session: Session, file: string, looked: Mut<string[]>, manifest: string | undefined, open: Ref<Map<string, string>>, editing: boolean): Prepared {
   const manifestText = manifest !== undefined ? textIn(open, manifest!) : undefined;
   const src = textIn(open, file);
   let compilation = newCompilation(session);
@@ -99,6 +121,13 @@ function checkedAfresh(session: Session, file: string, looked: Mut<string[]>, ma
   let entry = file;
   for (const m of loaded.modules) if (m.path === "std:build") entry = `${file}\0${m.src}`;
   const key = cached(compilation.session) ? checkKey(compilerDigest(), entry, editing, false, contents) : "";
+  return { compilation, loaded, contents, key };
+}
+
+// The program `prepared` loaded, checked.
+/** @throws {CompileError | Error | IoError} */
+function checkedPrepared(prepared: Prepared, editing: boolean): Kept {
+  let { compilation, loaded, contents, key } = prepared;
   // The check on disk is looked for before this one is made, since restoring it is what the cache
   // is for. Until it carries the state, a hit is only noted and the check still runs.
   const found = key !== "" ? readCheck(checkPath(key), key) : undefined;
