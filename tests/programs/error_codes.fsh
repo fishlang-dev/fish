@@ -33,11 +33,10 @@ function main() {
   console.log(totl);
 }
 // case: code_unsupported
-// error: error[E0801]: namespaces are not supported yet
-namespace Util {
-  export const two = 2;
+// error: error[E0801]: 'debugger' statements are not supported yet
+function main() {
+  debugger;
 }
-function main() {}
 // case: code_left_out
 // error: error[E0802]: 'var' is not supported; use 'let' or 'const'
 function main() {

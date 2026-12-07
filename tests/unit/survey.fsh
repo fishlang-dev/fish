@@ -135,7 +135,7 @@ test("using declarations over a class with a disposer parse, so their file isn't
 test("the reject rules are counted through the migration detector, R5 to R7 too", () => {
   countsAre('function f() {\n  eval("1");\n  const g = new Function("x");\n  A.prototype.m = g;\n  Object.defineProperty(o, "k", {});\n  delete o.k;\n}\n', ["R1: 2", "R2: 2", "R3: 1"]);
   countsAre('function f() {\n  return arguments.length;\n}\nconst s = Symbol("s");\n', ["R5: 1", "R6: 1"]);
-  countsAre("interface I { a: number }\ninterface I { b: number }\nclass C {}\nnamespace C { export const x = 1; }\n", ["R7: 2", "namespaces: 1"]);
+  countsAre("interface I { a: number }\ninterface I { b: number }\nclass C {}\nnamespace C { export const x = 1; }\n", ["R7: 2"]);
 });
 
 test("A1, A3 and A8 are counted through the migration detector, as before, fixable or not", () => {

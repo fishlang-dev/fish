@@ -81,7 +81,7 @@ const RULES: Rule[] = [
   { id: "regexState", action: "guided", title: "exec or test on a g or y regex, and lastIndex: a Fish regex keeps no state; use matchAll, execAt or testAt with the position, or drop the flag" },
   { id: "forIn", action: "unsupported", title: "for...in loops assigning a variable declared outside them; declare it in the loop's head", feature: "for...in" },
   { id: "decorators", action: "unsupported", title: "decorators, which Fish runs as macros, so a framework's decorators need a Fish macro of the same name" },
-  { id: "namespaces", action: "unsupported", title: "namespaces and module declarations", feature: "Namespaces" },
+  { id: "namespaces", action: "unsupported", title: "module declarations and global augmentations", feature: "Namespaces" },
   { id: "genericFunctionsHeld", action: "unsupported", title: "generic function types held in class fields, arrays or unions, which would box a family of functions" },
   { id: "classForms", action: "unsupported", title: "abstract fields, and '#x in obj' checks" },
   { id: "tagged", action: "guided", title: "tagged templates: a Fish tag takes its strings as 'comptime strings: TemplateStringsArray', so its code over them runs while compiling" },
@@ -659,7 +659,8 @@ function stmtRules(st: Ref<Stmt>, s: Mut<Scan>, depth: usize, ambient: boolean) 
       if (st.left.kind !== "let" || st.left.keyword === "var") note(s, "forIn", st.start);
       break;
     case "namespace":
-      note(s, "namespaces", st.start);
+      // A namespace with a block is a scope of its own; a module's or global augmentation isn't.
+      if (st.quoted || st.global || st.body === undefined) note(s, "namespaces", st.start);
       break;
     case "expr":
       if (st.expr.kind === "destructure" || (st.expr.kind === "assign" && st.expr.op === "??=")) s.statements.add(st.expr.id);

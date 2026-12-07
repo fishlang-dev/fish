@@ -830,15 +830,12 @@ function main() {
 In TypeScript, the form is valid.
 
 To fix it, rewrite it with what the message suggests. Running 'fishc survey' over a TypeScript project lists the forms it uses that Fish doesn't support yet.`,
-      example: `namespace Util {
-  export const two = 2;
-}
-function main() {
+      example: `function main() {
+  debugger;
   console.log(1);
 }`,
-      fixed: `const two = 2;
-function main() {
-  console.log(two);
+      fixed: `function main() {
+  console.log(1);
 }`,
     },
   },

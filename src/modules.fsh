@@ -15,6 +15,7 @@ import { HANDLE, RUST_NAME, rustSymbol, type RustTables } from "./rust.fsh";
 import { ENGINE_HOOK, STD, STD_MODULES, STD_ONLY, STD_VALUES, stdModule, stdModuleNames } from "./std.fsh";
 import { editionOf, refuseCompat } from "./migrate.fsh";
 import { lowerRcEdition } from "./refcounted.fsh";
+import { copied, importNamespaces, lowerNamespaces, memberPath, shownPath, type Spaces as Namespaces } from "./namespaces.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { dup, forEachChild, nextId, someNode, nodeIdOf, NodeMap, Rewrites, shiftSpansStmt, shiftSpansStmts, walk, walkWhile, type AnyNode, type Ids } from "./nodes.fsh";
 import { cloneClassMember, cloneExpr, cloneStmt, rebuiltStmts, type Replacements } from "./rebuild.fsh";
@@ -32,10 +33,12 @@ import { buildFacts, buildModule } from "./target.fsh";
 // `owner`: on a Fish package's lib, the package, whose other files' exports are private to it.
 // `pkg`: the directory of the Fish package a file belongs to, when the program has a fish.toml.
 // `rc`: the file is in the reference-counted edition, and was lowered as it loaded.
+// `spaces`: the namespaces the file exports, by path; `spaced`: the file declares or imports
+// namespaces, which loading lowered.
 // The module each import and re-export names, by the statement; named apart so the type can hold
 // the module type it is part of.
 export type Targets = NodeMap<Stmt, Module>;
-export type Module = { path: string; file: string; base: usize; src: string; statements: Stmt[]; targets: Targets; globals: Map<string, Module>; whole?: boolean; owner?: { name: string; dir: string; lib: string }; pkg?: string; rc?: true };
+export type Module = { path: string; file: string; base: usize; src: string; statements: Stmt[]; targets: Targets; globals: Map<string, Module>; whole?: boolean; owner?: { name: string; dir: string; lib: string }; pkg?: string; rc?: true; spaces?: Namespaces; spaced?: true };
 // `packages`: each package specifier the program imports, by the directory its import resolves
 // from, its index naming it in the bundle.
 export type Package = { specifier: string; dir: string; at: Span };
@@ -147,6 +150,8 @@ class Loader {
     if (base > 0) shiftSpansStmts(parsed, base);
     if (!std) lowerImportMeta(cx.ids, parsed, key, this.modules.length === 0);
     if (!std) foldBuildConditions(cx.ids, parsed, cx.session.build);
+    const lowered = std ? undefined : lowerNamespaces(cx.ids, parsed);
+    if (lowered !== undefined) for (const [path, space] of lowered.spaces) for (const m of space.members) cx.names.madeUp.set(memberPath(path, m), `'${shownPath(memberPath(path, m))}'`);
     // A Rust crate's declarations are reached by importing `rust:<crate>`, not as this file's own.
     let statements: Stmt[] = [];
     let blocks: Namespace[] = [];
@@ -164,7 +169,11 @@ class Loader {
     const pkg = this.fish !== undefined && !std ? packageOf(this.fish, key)?.dir : undefined;
     // The module is known before its imports are, so a cycle of imports finds it; its imports
     // and globals are filled in once they are loaded.
-    const made: Module = { path: key, file, base, src: text, statements: [], targets: noTargets(), globals: new Map<string, Module>(), pkg };
+    let made: Module = { path: key, file, base, src: text, statements: [], targets: noTargets(), globals: new Map<string, Module>(), pkg };
+    if (lowered !== undefined) {
+      made.spaces = lowered.exported;
+      made.spaced = true;
+    }
     const index = this.modules.length;
     this.byPath.set(key, handleOf(made));
     this.modules.push(made);
@@ -176,6 +185,7 @@ class Loader {
       // The map holds a copy of the statement it is keyed by, as only its id is read.
       targets.set(cloneStmt(s), target);
     }
+    if (!std && importNamespaces(cx.ids, statements, (s) => this.spacesOf(targets, s))) this.modules[index]!.spaced = true;
     let globals = new Map<string, Module>();
     for (const name of globalsIn(statements)) {
       const global = this.std(cx, read, name);
@@ -196,6 +206,14 @@ class Loader {
     this.modules[index]!.targets = targets;
     this.modules[index]!.globals = globals;
     return handleOf(this.modules[index]!);
+  }
+
+  // The namespaces the file an import names exports.
+  spacesOf(this: Ref<this>, targets: Ref<Targets>, s: Ref<Stmt>): Namespaces | undefined {
+    const target = targets.get(s);
+    if (target === undefined) return undefined;
+    const m = this.modules.find((m) => m.path === target.path);
+    return m === undefined || m.spaces === undefined ? undefined : copied(m.spaces!);
   }
 
   // The module an import or re-export in the file at `path`, known as `key`, names.
@@ -934,6 +952,7 @@ export function reparsedFile(ids: Mut<Ids>, loaded: Ref<Loaded>, index: usize, t
   lowerImportMeta(ids, parsed, m.path, index === 0);
   if (parsed.some((s) => isRustBlock(s))) return { statements: [], fallback: "the file declares Rust" };
   if (m.rc === true) return { statements: [], fallback: "the file is in the reference-counted edition" };
+  if (m.spaced === true || parsed.some((s) => s.kind === "namespace" || (s.kind === "export" && s.body.kind === "namespace"))) return { statements: [], fallback: "the file declares or imports namespaces" };
   // What a macro made of the file is in the program, which the file as written isn't.
   if (parsed.some((s) => decorated(s))) return { statements: [], fallback: "the file has decorators or macros" };
   const known = m.targets.ids();
@@ -1273,13 +1292,13 @@ function unnamed(f: Ref<Func>): boolean {
 // head's bindings and a catch clause's name in its handler. `visit` returns true when it has
 // handled a node and its children; only names `matters` cares about are tracked. A walk records
 // the first error it finds, and stops there.
-interface Scoping {
+export interface Scoping {
   matters(name: string): boolean;
   visit(this: Mut<this>, n: Ref<AnyNode>, hidden: Ref<Set<string>>): boolean;
   stopped(): boolean;
 }
 
-function scopedWalk(w: Mut<Scoping>, n: AnyNode, hidden: Ref<Set<string>>): void {
+export function scopedWalk(w: Mut<Scoping>, n: AnyNode, hidden: Ref<Set<string>>): void {
   if (w.stopped()) return;
   if (n.of === "stmts") {
     let declared: string[] = [];
@@ -2022,7 +2041,7 @@ function bindingsIn(n: AnyNode, found: Mut<string[]>): void {
 }
 
 // The top-level names a declaration introduces.
-function namesOf(s: Ref<Stmt>): string[] {
+export function namesOf(s: Ref<Stmt>): string[] {
   switch (s.kind) {
     case "function": case "enum": case "typeAlias": case "interface":
       return [s.name];
