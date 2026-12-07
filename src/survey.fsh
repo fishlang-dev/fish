@@ -89,11 +89,14 @@ const RULES: Rule[] = [
   { id: "bunGlobals", action: "unsupported", title: "Bun members besides file, stdin, write, env, argv, sleep, sleepSync, which, spawn, spawnSync, serve and version" },
   { id: "importMeta", action: "unsupported", title: "import.meta besides its path, file, dir, url, main, dirname and filename members" },
   { id: "timerForms", action: "unsupported", title: "setImmediate, unref on a timer, and more than two arguments passed on to a timer's function" },
-  { id: "console", action: "unsupported", title: "console methods besides log, error and warn", feature: "The rest of console" },
+  { id: "console", action: "unsupported", title: "console methods besides log, error, warn, debug, info, time, timeEnd, count, group, groupEnd, assert and trace" },
   { id: "json", action: "unsupported", title: "JSON.parse revivers, and JSON.stringify's replacer and indent arguments" },
   { id: "nestedFunctions", action: "unsupported", title: "generic or generator function declarations inside a function" },
   { id: "generatorExpressions", action: "unsupported", title: "generator function expressions, as in 'function* () {}': declare the generator at the top level" },
 ];
+
+// The console methods Fish has.
+const CONSOLE_METHODS = new Set(["log", "error", "warn", "debug", "info", "time", "timeEnd", "count", "group", "groupEnd", "assert", "trace"]);
 
 // A rejected construct has no Fish equivalent and needs a redesign; a guided one, a rewrite.
 function weight(a: Action): usize {
@@ -604,7 +607,7 @@ function callRules(e: Ref<Extract<Expr, { kind: "call" }>>, s: Mut<Scan>) {
   if (callee.kind !== "member") return;
   const name = callee.name;
   if (name === "unref") note(s, "timerForms", at);
-  if (named(callee.object, "console") && name !== "log" && name !== "error" && name !== "warn") note(s, "console", at);
+  if (named(callee.object, "console") && !CONSOLE_METHODS.has(name)) note(s, "console", at);
   // Fish's parse takes no reviver, and its stringify one value.
   if (named(callee.object, "JSON") && (name === "parse" || name === "stringify") && e.args.length > 1) note(s, "json", at);
   // Object.entries(process.env) and Object.keys(process.env) read the whole environment.

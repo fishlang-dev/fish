@@ -176,7 +176,7 @@ test("forms that look alike are told apart", () => {
   same(`${featureOf("nodeBuiltins", "tls") ?? "undefined"}, ${featureOf("nodeBuiltins", "https") ?? "undefined"}`, "node:tls, node:http server shim", "featureOf");
   countsAre('import path from "path";\nimport { sep } from "path";\nexport function f(x: string) {\n  return path.join(x, sep) + path.toNamespacedPath(x);\n}\n', ["nodeBuiltins: 1"]);
   countsAre('import path from "node:path";\nexport const b = path.isAbsolute(x) ? path.format(path.parse(x)) : x;\n', []);
-  countsAre("function f() {\n  console.error(1);\n  console.warn(2);\n  console.info(3);\n  const t = Date.now() + performance.now();\n}\n", ["console: 1"]);
+  countsAre("function f() {\n  console.error(1);\n  console.warn(2);\n  console.info(3);\n  console.time();\n  console.group();\n  console.table(4);\n  const t = Date.now() + performance.now();\n}\n", ["console: 1"]);
   countsAre("function f() {\n  const a = process.argv[2];\n  const h = process.env.HOME;\n  process.exit(1);\n}\n", []);
   countsAre('function f() {\n  process.env.X = "y";\n  delete process.env.Y;\n  const p = process.ppid;\n}\n', ["process: 3", "R3: 1"]);
   countsAre('function f() {\n  process.stdout.write("a");\n  process.stderr.write("b");\n  const t = process.stdout.isTTY;\n  const o = process.stdout;\n}\n', ["process: 2"]);
@@ -370,7 +370,7 @@ test("fishc survey refuses a missing directory, a file, and a directory with no 
 });
 
 function big(): string {
-  return "const xs = console.debug(f, 1);\n".repeat(10);
+  return "const xs = new WeakMap();\n".repeat(10);
 }
 
 function steps(r: Ref<Ranking>): string[] {
@@ -382,7 +382,7 @@ test("the curve picks the feature freeing the most lines first, and frees a file
   const two = project([["d.ts", "function main(): void {}\n"]]);
   const r = ranked([one, two]);
   same(`${r.curve.start.files} ${r.curve.start.lines} ${r.curve.start.share}`, "1 1 7.1", "the start");
-  list(steps(r), ["The rest of console 1 10 78.5", "for...in 1 1 85.7", "Namespaces 1 2 100"], "the steps");
+  list(steps(r), ["WeakMap and WeakSet over Rc 1 10 78.5", "for...in 1 1 85.7", "Namespaces 1 2 100"], "the steps");
   const second: Ref<{ rules: string[]; files: usize; lines: usize }> = r.curve.steps[1]!;
   same(`${second.rules.join(",")} ${second.files} ${second.lines}`, "forIn 2 3", "the second step");
   same(r.repos.map((x) => `${x.files}`).join(", "), "3, 1", "the repos' files");
@@ -413,7 +413,7 @@ test("unread files are left out of the steps but not the shares, and the self cu
   const self = project([["s.ts", "for (k in o) {}\n"]]);
   const r = ranked([repo], self);
   same(`${r.repos[0]!.unread.files} ${r.repos[0]!.unread.lines}`, "2 3", "unread");
-  list(r.curve.steps.map((s) => `${s.feature} ${s.portable.share}`), ["The rest of console 76.9"], "the steps");
+  list(r.curve.steps.map((s) => `${s.feature} ${s.portable.share}`), ["WeakMap and WeakSet over Rc 76.9"], "the steps");
   list(r.curve.unread.map((u) => `${u.feature} ${u.files} ${u.lines}`), ["parser gaps 2 3"], "unread");
   assert(formatRanking(r).includes("also waiting, in files Fish couldn't read"), formatRanking(r));
   list(selfSteps(r), ["for...in 100"], "the self steps");
@@ -468,9 +468,9 @@ function planShown(s: Ref<Step>): string {
 }
 
 test("a plan names each feature's item and whether it is done", () => {
-  const dir = project([["a.ts", big() + "for (k in o) {}\nnamespace N {}\n"], ["plan.md", "## Plan\n\n- [ ] 7. **The rest of console** - console.debug\n  - [x] 9b. **for...in** - keys\n"]]);
+  const dir = project([["a.ts", big() + "for (k in o) {}\nnamespace N {}\n"], ["plan.md", "## Plan\n\n- [ ] 7. **WeakMap and WeakSet over Rc** - weak\n  - [x] 9b. **for...in** - keys\n"]]);
   const r = ranked([dir], undefined, planOf(join(dir, "plan.md")));
-  list(sorted(r.curve.steps.map((s) => planShown(s))), sorted(["The rest of console: 7 false", "for...in: 9b true", "Namespaces: null"]), "the plan items");
+  list(sorted(r.curve.steps.map((s) => planShown(s))), sorted(["WeakMap and WeakSet over Rc: 7 false", "for...in: 9b true", "Namespaces: null"]), "the plan items");
   assert(formatRanking(r, true).includes("(plan item 9b, done)"), formatRanking(r, true));
   done(dir);
   const crlf = project([["plan.md", "- [ ] 1. **`for...in`** - keys\r\n- [x]  2.  **Regex**\r\n- [ ] 3. **Regex**\r\n"]]);
@@ -496,7 +496,7 @@ test("fishc survey --rank prints and gives JSON, and refuses what it can't read"
   const a = project([["a.ts", big()]]);
   const s = project([["s.ts", "const o = { ...p };\n"]]);
   const text = cli(["survey", "--rank", a, "--self", s]).out;
-  assert(text.includes("1. The rest of console"), text);
+  assert(text.includes("1. WeakMap and WeakSet over Rc"), text);
   assert(text.includes(`self-hosting (${s})`), text);
   const json = cli(["survey", "--rank", a, "--json"]).out;
   try {
@@ -528,17 +528,17 @@ test("fishc survey --rank prints and gives JSON, and refuses what it can't read"
 });
 
 test("a comparison lists the rules that moved, the furthest first, a new rule from nothing", () => {
-  const dir = project([["a.ts", "var a = 1;\nvar b = 2;\nconst xs = console.debug(f, 1);\n"]]);
+  const dir = project([["a.ts", "var a = 1;\nvar b = 2;\nconst xs = console.table(f, 1);\n"]]);
   try {
     const then = readReport(JSON.stringify(survey(dir)));
-    writeFileSync(join(dir, "a.ts"), "const a = 1;\nconst xs = console.debug(f, 1) && console.debug(g, 2) && console.debug(h, 3);\ndelete o.k;\n");
+    writeFileSync(join(dir, "a.ts"), "const a = 1;\nconst xs = console.table(f, 1) && console.table(g, 2) && console.table(h, 3);\ndelete o.k;\n");
     const c = compare(then, survey(dir));
     list(c.rules.map((m) => `${m.id} ${m.then} ${m.now} ${m.change}`), ["A1 2 0 -2", "console 1 3 2", "G7 0 1 1", "R3 0 1 1"], "the rules");
     assert(c.then.counts.reject === 0, `then rejects ${c.then.counts.reject}`);
     assert(c.now.counts.reject === 1, `now rejects ${c.now.counts.reject}`);
     const text = formatComparison(c);
     assert(text.includes("rejected  0 -> 1 (+1)"), text);
-    assert(text.includes("      +2  console methods besides log, error and warn (1 -> 3)"), text);
+    assert(text.includes("      +2  console methods besides log, error, warn, debug, info, time, timeEnd, count, group, groupEnd, assert and trace (1 -> 3)"), text);
     assert(text.indexOf("rewrites that changed") < text.indexOf("waiting on Fish, changed"), text);
     assert(formatComparison(compare(then, then)).includes("no rule's count changed"), formatComparison(compare(then, then)));
   } catch (e) {
