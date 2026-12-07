@@ -305,9 +305,30 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
     return this.typing().objectType(fields);
   }
 
-  // `Partial<T>`: every field optional.
+  // The tuple t is, or a type parameter given one; a regex match's tuple, with fields beside its
+  // elements, maps as an object.
+  private tupleOf(this: Mut<this>, t: Type): ObjectType | undefined {
+    const concrete = this.concreteOf(t);
+    if (concrete !== undefined) return this.tupleOf(concrete);
+    const r = this.recOf(t);
+    return r !== undefined && r.kind === "object" && r.tuple === true && r.match !== true ? t as ObjectType : undefined;
+  }
+
+  // `Partial<T>`: every field optional. A tuple's elements become optional ones, each holding the
+  // empty value, as `Partial<[A, B]>` is `[A?, B?]`.
   /** @throws {CompileError} */
   private partialType(this: Mut<this>, t: Type, at: Ref<Span>): Type {
+    const tuple = this.tupleOf(t);
+    if (tuple !== undefined) {
+      const { rest } = this.typing().rec(tuple);
+      const elements = this.typing().elementsOf(tuple);
+      if (rest !== undefined && elements.length > 0) throw new CompileError("E0114", `'Partial' of '${this.typing().show(t)}' would make a tuple with both optional and rest elements, which aren't supported yet`, at.start, at.end);
+      let optional: Type[] = [];
+      for (const e of elements) optional.push(this.typing().unionType([e, "null"]));
+      const many = rest === undefined ? undefined : this.typing().unionType([rest, "null"]);
+      const readonly = this.typing().readonlyTuple(tuple);
+      return this.typing().tupleType(optional, 0, many, readonly);
+    }
     let fields: Field[] = [];
     for (const f of this.fieldsOf(t, "'Partial'", at)) {
       if (f.optional !== undefined) {
@@ -322,9 +343,19 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
     return this.typing().objectType(fields);
   }
 
-  // `Required<T>`: no field optional, each without the empty value `?` added to it.
+  // `Required<T>`: no field optional, each without the empty value `?` added to it. A tuple's
+  // optional elements become required ones, without the empty value.
   /** @throws {CompileError} */
   private requiredType(this: Mut<this>, t: Type, at: Ref<Span>): Type {
+    const tuple = this.tupleOf(t);
+    if (tuple !== undefined) {
+      const { required, rest } = this.typing().rec(tuple);
+      let elements = this.typing().elementsOf(tuple);
+      if (required !== undefined) for (let k: usize = required; k < elements.length; k++) elements[k] = this.typing().withoutNull(elements[k]!);
+      const count = elements.length;
+      const readonly = this.typing().readonlyTuple(tuple);
+      return this.typing().tupleType(elements, count, rest, readonly);
+    }
     let fields: Field[] = [];
     for (const f of this.fieldsOf(t, "'Required'", at)) {
       let kept: Field = { name: f.name, type: f.optional === "added" ? this.typing().withoutNull(f.type) : f.type };
@@ -335,9 +366,16 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
     return this.typing().objectType(fields);
   }
 
-  // `Readonly<T>`: every field read-only.
+  // `Readonly<T>`: every field read-only; a tuple stays a tuple, `readonly [A, B]`.
   /** @throws {CompileError} */
   private readonlyType(this: Mut<this>, t: Type, at: Ref<Span>): Type {
+    const tuple = this.tupleOf(t);
+    if (tuple !== undefined) {
+      const { required, rest } = this.typing().rec(tuple);
+      const elements = this.typing().elementsOf(tuple);
+      const count = required ?? elements.length;
+      return this.typing().tupleType(elements, count, rest, true);
+    }
     let fields: Field[] = [];
     for (const f of this.fieldsOf(t, "'Readonly'", at)) {
       let kept = copyField(f);
