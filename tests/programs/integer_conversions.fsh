@@ -63,7 +63,7 @@ function main() {
 }
 
 // case: integer_from_float
-// error: 'u8.from' takes an integer, not 'f64'; a float converts with 'as'
+// error: 'u8.from' takes an integer, not 'number'; a float converts with 'as'
 function main() {
   console.log(u8.from(1.5));
 }

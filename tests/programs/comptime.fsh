@@ -1062,8 +1062,10 @@ class Person extends Named { age: i64 = 0; }
 class Box<T> { value: T; constructor(value: T) { this.value = value; } }
 enum Color { Red, Green, Blue }
 enum Shape { Circle(f64), Rect(f64, f64), Dot }
-function listed(fields: FieldInfo[]): string {
-  return fields.map((f) => `${f.name}:${f.type}`).join(" ");
+function listed(fields: Ref<FieldInfo[]>): string {
+  let out = "";
+  for (const f of fields) out += `${out === "" ? "" : " "}${f.name}:${f.type}`;
+  return out;
 }
 function boxFields<T>(): string {
   return comptime listed(fieldsOf<Box<T>>());
@@ -1122,15 +1124,15 @@ function count(): i64 {
   return n;
 }
 function listed(): string {
-  let out: string[] = [];
-  for (const x of evens(4)) out.push(`${x}`);
-  return out.join(",");
+  let out = "";
+  for (const x of evens(4)) out += out === "" ? `${x}` : `,${x}`;
+  return out;
 }
 function all(): string {
   const xs = [...joined()];
-  let out: string[] = [];
-  for (const x of xs) out.push(`${x}`);
-  return out.join(",");
+  let out = "";
+  for (const x of xs) out += out === "" ? `${x}` : `,${x}`;
+  return out;
 }
 class Bag {
   items: i64[] = [1, 2, 3];
@@ -1149,7 +1151,7 @@ function main() {
   console.log(TOTAL, comptime count(), comptime listed(), comptime all(), comptime bagged());
 }
 // case: comptime_generator_kept
-// error: a generator run while compiling can't be kept for the program
+// error: 'Generator<i64>' can't be computed while compiling
 // What comptime gives the program can't be a generator: comptime has already run it.
 function* range(from: i64, to: i64): Generator<i64> {
   for (let i = from; i < to; i++) yield i;

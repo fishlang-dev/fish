@@ -7346,7 +7346,10 @@ class BodyChecker implements Context, GuardHost {
         // A closure returned is boxed into the callable the function declares.
         // A generic function value is returned as it is, capturing nothing.
         const r = this.cx.recOf(type);
-        if (r?.kind === "closure" && r.generic === undefined && this.cx.kindOf(this.state.declared) !== "dyn") {
+        // A field initializer's body is checked only for the type it gives, which the field holds
+        // as the callable an arrow's signature describes.
+        const fieldArrow = this.f().owner !== undefined && this.f().name.endsWith(" initializer");
+        if (r?.kind === "closure" && r.generic === undefined && this.cx.kindOf(this.state.declared) !== "dyn" && !fieldArrow) {
           if (this.f().comptime === "const") throw new CompileError("E0801", "a top-level const holding a function is supported when its value is an arrow written in place, as in 'const f = (x: i64) => ...'; declare the function with 'function', or call it by its own name", s.value!.start, s.value!.end);
           throw unsupported("functions returned without a function return type", s.value!);
         }
@@ -8132,6 +8135,7 @@ export function unreached(typing: Ref<Typing>, equalities: Ref<Tables["equalitie
         let targets: InstanceId[] = [];
         for (const t of table.methods) if (t !== undefined) targets.push(t);
         for (const t of table.fields) if (t !== undefined) targets.push(t);
+        if (table.setters !== undefined) for (const t of table.setters) if (t !== undefined) targets.push(t);
         if (table.clone !== undefined && table.clone !== "copy") targets.push(table.clone);
         for (const t of targets) if (hit === undefined && dropped(arenas.instanceOf(t))) hit = reachAt(at, t, " through a 'Dyn'");
       }

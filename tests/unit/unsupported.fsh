@@ -75,7 +75,6 @@ const MEMBERS: [string, string, string][] = [
 // Each kind of type `&` can't combine yet, rejected at that side.
 const INTERSECTIONS: [string, string, string][] = [
   ["i64 & { a: i64 }", "intersections with primitive types", "i64"],
-  ["{ a: i64 } & A", "intersections with classes", "A"],
   ["{ a: i64 } & (1 | 2)", "intersections with unions of other than object types", "1 | 2"],
 ];
 

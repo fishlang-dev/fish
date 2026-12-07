@@ -296,7 +296,7 @@ test("a library is written with a pkg-config file and a CMake config that C buil
   const cmake = readText(join(dir, "mathyConfig.cmake"));
   assert(cmake.includes("add_library(mathy::mathy STATIC IMPORTED)") && cmake.includes('IMPORTED_LOCATION "${CMAKE_CURRENT_LIST_DIR}/libmathy.a"'), `mathyConfig.cmake:\n${cmake}`);
   if (Bun.which("pkg-config") !== null) {
-    const flags = spawnSync("pkg-config", ["--cflags", "--libs", "mathy"], { env: { PATH: process.env.PATH ?? "", PKG_CONFIG_PATH: dir } });
+    const flags = spawnSync("sh", ["-c", `PKG_CONFIG_PATH='${dir}' pkg-config --cflags --libs mathy`]);
     assert(flags.status === 0, `pkg-config failed:\n${text(flags.stderr)}`);
     const clang = spawnSync("clang", [join(dir, "main.c"), ...text(flags.stdout).trim().split(" "), "-o", join(dir, "prog")]);
     assert(clang.status === 0, `clang with pkg-config's flags failed:\n${text(clang.stderr)}`);
@@ -371,13 +371,14 @@ int main(int argc, char **argv) {
     assert(header.includes(want), `shapes.h lacks ${want}:\n${header}`);
   }
   assert(header.indexOf("struct Point {") < header.indexOf("struct Box {"), `Point after Box:\n${header}`);
-  for (const [file, compiler] of [["main.c", "clang"], ["main.cpp", "clang++"]]) {
+  const builds: [string, string][] = [["main.c", "clang"], ["main.cpp", "clang++"]];
+  for (const [file, compiler] of builds) {
     if (file === "main.cpp") write(join(dir, file), readText(join(dir, "main.c")).replace("Box b = { { 1, 0 }, { 3, 4 }, 0 };", "Box b = { { 1, 0 }, { 3, 4 }, nullptr };"));
     const built = spawnSync(compiler, ["-Wall", "-Werror", join(dir, file), join(dir, "libshapes.a"), "-lm", "-o", join(dir, "prog")]);
     assert(built.status === 0, `${compiler} failed:\n${text(built.stderr)}`);
     same(run(dir, []).out, "11 12 16 1 5 -3 0\n", `the program built by ${compiler}`);
   }
   const bad = run(dir, ["bad"]);
-  assert(bad.signal === "SIGABRT", `an enum value with no member: ${bad.code} ${bad.signal ?? ""}\n${bad.err}`);
+  assert(bad.signal === "SIGABRT", `an enum value with no member: ${bad.code ?? -1} ${bad.signal ?? ""}\n${bad.err}`);
   removed(dir);
 });

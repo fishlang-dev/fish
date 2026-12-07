@@ -114,7 +114,8 @@ async function main(): Promise<void> throws IoError {
   let app = new Router()
   app.get("/", async (_req) => new Response("hello from Fish\n"))
   app.get("/hello/:name", async (req) => new Response(`hello, ${req.param("name")}\n`))
-  await serve({ port: 8080 }, app.handler())
+  const server = await serve({ port: 8080 }, app.handler())
+  await server.finished
 }
 ```
 

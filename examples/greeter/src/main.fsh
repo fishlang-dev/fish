@@ -5,5 +5,6 @@ async function main(): Promise<void> throws IoError {
   let app = new Router();
   app.get("/hello/:name", async (req) => new Response(`hello, ${req.param("name")}\n`));
   app.get("/health", async (_req) => Response.json({ ok: true }));
-  await serve({ port, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { console.error(`listening on http://127.0.0.1:${info.port}`); } }, app.handler());
+  const server = await serve({ port, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { console.error(`listening on http://127.0.0.1:${info.port}`); } }, app.handler());
+  await server.finished;
 }

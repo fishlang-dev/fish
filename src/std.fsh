@@ -4566,7 +4566,8 @@ class Http1 {
       while (line < 0) {
         if ((buffer.length as i64) - at > most) return trailers < 0 ? 400 : 431;
         const from = buffer.length as i64 - 1;
-        const got = await Http2.fill(conn, buffer, buffer.length as i64 + 1, stop, Http1.after(limits.idleTimeout));
+        const wanted = buffer.length as i64 + 1;
+        const got = await Http2.fill(conn, buffer, wanted, stop, Http1.after(limits.idleTimeout));
         if (got !== 1) return got === 0 ? -1 : 408;
         line = Http1.lineEnd(buffer, from < at ? at : from);
       }
@@ -4594,7 +4595,8 @@ class Http1 {
       }
       if ((body.length as i64) + size > limits.maxBodySize) return 413;
       while ((buffer.length as i64) < at + size + 2) {
-        const got = await Http2.fill(conn, buffer, buffer.length as i64 + 1, stop, Http1.after(limits.idleTimeout));
+        const wanted = buffer.length as i64 + 1;
+        const got = await Http2.fill(conn, buffer, wanted, stop, Http1.after(limits.idleTimeout));
         if (got !== 1) return got === 0 ? -1 : 408;
       }
       if (buffer[(at + size) as usize] !== 13 || buffer[(at + size + 1) as usize] !== 10) return 400;
