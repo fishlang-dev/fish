@@ -71,8 +71,12 @@ async function ask(port: i64, raw: string): Promise<string> throws IoError | Abo
   return new TextDecoder().decode(all);
 }
 
+async function leaf(): Promise<i64> {
+  return 1;
+}
+
 async function work(more: boolean): Promise<i64> {
-  if (more) await spawn(work(false));
+  if (more) await spawn(leaf());
   return 1;
 }
 

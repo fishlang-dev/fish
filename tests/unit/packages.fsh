@@ -337,7 +337,7 @@ test("a package's method declared with several signatures takes the first its ar
   const root = scratch("fish-packages-");
   sameOut(run(root, "p", `import { Store, lookup } from "esm";\nfunction main() {\n  const s = new Store();\n  const l = lookup();\n  console.log(s.get("a"), s.get(2), l.get("b"), l.get(3), Store.of(1), Store.of("x"));\n}\n`), ok("key a at 2 key b at 3 n s\n"), "the program");
   const none = refusal(root, "q", `import { Store } from "esm";\nfunction main() {\n  console.log(new Store().get(true));\n}\n`);
-  assert(none.startsWith("main.fsh:3:15: error[E0507]: no signature of 'get' of 'Store' takes (boolean); it takes (string), (f64, "), `a call no signature takes: ${none}`);
+  assert(none.startsWith("main.fsh:3:15: error[E0507]: no signature of 'get' of 'Store' takes (boolean); it takes (string), (number, "), `a call no signature takes: ${none}`);
   removed(root);
 }, { timeout: 30_000 });
 

@@ -47,7 +47,7 @@ async function listening(err: string): Promise<i64> {
   while (performance.now() < deadline) {
     const seen = readOr(err);
     const at = seen.indexOf(said);
-    if (at >= 0 && seen.indexOf("\n", at) > at) return parseInt(seen.slice(at + said.length, seen.indexOf("\n", at))) ?? 0;
+    if (at >= 0 && seen.indexOf("\n", at) > at) return parseInt(seen.slice(at + (said.length as i64), seen.indexOf("\n", at))) ?? 0;
     await sleep(100);
   }
   return 0;
@@ -63,7 +63,7 @@ async function answers(port: i64): Promise<string> {
   }
 }
 
-async function asked(base: string): Promise<string> throws IoError | TypeError | JsonError {
+async function asked(base: string): Promise<string> throws IoError | TypeError | JsonError | AbortError {
   let out: string[] = [];
   const requests: [string, string, string | undefined][] = [
     ["GET", "/users/5", undefined],
@@ -76,12 +76,16 @@ async function asked(base: string): Promise<string> throws IoError | TypeError |
     ["GET", "/nowhere", undefined],
   ];
   for (const [method, path, body] of requests) {
-    const res = body === undefined ? await fetch(base + path, { method }) : await fetch(base + path, { method, body });
+    let res: Response;
+    if (body === undefined) res = await fetch(base + path, { method });
+    else res = await fetch(base + path, { method, body });
     const allow = res.headers.get("allow");
-    out.push(`${res.status} ${(await res.text()).trimEnd()}${allow === null ? "" : ` [allow: ${allow}]`}`);
+    const text = await res.text();
+    out.push(`${res.status} ${text.trimEnd()}${allow === null ? "" : ` [allow: ${allow}]`}`);
   }
   const made = await fetch(base + "/users", { method: "POST", body: `{"name":"xy"}` });
-  const user = JSON.parse<{ id: i64; name: string; role?: string }>(await made.text());
+  const madeText = await made.text();
+  const user = JSON.parse<{ id: i64; name: string; role?: string }>(madeText);
   out.push(`${made.status} ${user.id >= 1 && user.id <= 9} ${user.name.startsWith("string-")}`);
   return out.join("\n");
 }
@@ -98,7 +102,8 @@ test("fishc mock validates requests against a document and answers the same requ
     assert(false, `can't run fishc: ${e.message}`);
   }
   const port = await listening(err);
-  const got = port === 0 ? `never listened:\n${readOr(err)}` : await answers(port);
+  let got = `never listened:\n${readOr(err)}`;
+  if (port !== 0) got = await answers(port);
   if (child !== null) child!.kill("SIGTERM");
   spawnSync("pkill", ["-9", "-f", root]);
   const lines = got.split("\n");

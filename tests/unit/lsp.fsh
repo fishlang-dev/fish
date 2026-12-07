@@ -604,8 +604,8 @@ facts.set("a", uriOf(join(dir, "typerefs/a.fsh")));
 `;
   const asks: [string, string][] = [["alias", "Shape;"], ["extends", "Base implements"], ["implements", "Shape {"], ["annotation", "Id = 7"], ["imported", "Shape, Base, type"], ["param", "Base[]"]];
   for (const [name, text] of asks) {
-    driver += `const ${name} = await asked(s, "textDocument/definition", uri, ${JSON.stringify(spot(src, text, 1))});
-facts.set("${name}", canon(${name}));
+    driver += `const ${name}At = await asked(s, "textDocument/definition", uri, ${JSON.stringify(spot(src, text, 1))});
+facts.set("${name}", canon(${name}At));
 `;
   }
   driver += `const aliased = await asked(s, "textDocument/references", uri, ${JSON.stringify(spot(src, "Alias =", 1))}, ${JSON.stringify(refs)});
@@ -884,9 +884,9 @@ test("an enum's members and a class's static fields are completed, defined and r
 let s = await started(fishc, dir, 0);
 await opened(s, uri, ${JSON.stringify(src)});
 const _first = await s.next(published(uri));
-const members = await asked(s, "textDocument/completion", uri, ${JSON.stringify(spot(src, "Color.Green;", 7))});
+const members = await asked(s, "textDocument/completion", uri, ${JSON.stringify(spot(src, "Color.Green;", 11))});
 facts.set("members", canon(members));
-const statics = await asked(s, "textDocument/completion", uri, ${JSON.stringify(spot(src, "Counter.limit,", 9))});
+const statics = await asked(s, "textDocument/completion", uri, ${JSON.stringify(spot(src, "Counter.limit,", 13))});
 facts.set("statics", canon(statics));
 const member = await asked(s, "textDocument/definition", uri, ${JSON.stringify(spot(src, "Color.Red,", 7))});
 facts.set("member", canon(at(at(member, "range"), "start")));

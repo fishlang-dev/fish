@@ -123,7 +123,18 @@ function holdsNested(ids: Mut<Ids>, rewrites: Mut<Rewrites>, program: Ref<Stmt[]
   let failed: CompileError | undefined = undefined;
   walkWhile({ of: "stmts", node: program }, (item) => {
     try {
-      if (item.of === "stmts") lowerRuns(ids, rewrites, item.node);
+      // The walk passes through statement lists without giving them, so each is reached from
+      // the node holding it.
+      if (item.of === "stmt") {
+        const st = item.node;
+        if (st.kind === "function" && st.body !== undefined) lowerRuns(ids, rewrites, st.body!);
+        else if (st.kind === "block") lowerRuns(ids, rewrites, st.body);
+        else if (st.kind === "namespace" && st.body !== undefined) lowerRuns(ids, rewrites, st.body!);
+      } else if (item.of === "expr") {
+        const ex = item.node;
+        if (ex.kind === "function") lowerRuns(ids, rewrites, ex.body);
+        else if (ex.kind === "arrow" && Array.isArray(ex.body)) lowerRuns(ids, rewrites, ex.body);
+      }
       return true;
     } catch (e) {
       if (e instanceof CompileError) failed = e;

@@ -117,7 +117,6 @@ async function drained(socket: Ref<TcpStream>, ms: i64): Promise<[string, u8[]]>
     if (e instanceof AbortError) return ["timeout", all];
     return ["error", all];
   }
-  return ["end", all];
 }
 
 async function main(): Promise<void> {

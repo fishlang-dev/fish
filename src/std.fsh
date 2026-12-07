@@ -3829,7 +3829,7 @@ class Http1 {
   // The response a request that went over its budget gets in place of its handler's.
   static overBudget(over: i64): Response {
     const name = over === 1 ? "maxRequestBytes" : over === 2 ? "maxRequestTasks" : "maxRequestCpuMs";
-    return new Response("request budget exceeded: " + name + "\n", { status: Http1.budgetStatus(over) });
+    return new Response("request budget exceeded: " + name + "\\n", { status: Http1.budgetStatus(over) });
   }
 
   // The deadline ms from now, or 0, no deadline, for a timeout of 0.
@@ -16218,7 +16218,7 @@ class BinaryError {
 class BinaryCursor {
   at: i64;
   end: i64;
-  constructor(at: i64 = 0, end: i64 = -1) {
+  constructor(at: i64, end: i64) {
     this.at = at;
     this.end = end;
   }
@@ -16318,7 +16318,7 @@ function __binFramed(out: Mut<u8[]>): void {
 // The length of the frame at the front of buffer, or -1 while it isn't all there.
 function __binFrame(buffer: Ref<u8[]>, maxBytes: i64): i64 throws BinaryError {
   if (buffer.length < 4) return -1;
-  let at = new BinaryCursor();
+  let at = new BinaryCursor(0, -1);
   const n = __binReadUint(buffer, at, 4, false) as i64;
   if (n > maxBytes) throw new BinaryError("a frame of " + String(n) + " bytes is over the limit of " + String(maxBytes));
   return (buffer.length as i64) - 4 < n ? -1 : n;
