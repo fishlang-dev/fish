@@ -2848,6 +2848,15 @@ export class Expressions<C extends Context> implements Union<C> {
   /** @throws {CompileError} */
   private namedFunction(this: Mut<this>, callback: Ref<Expr>): Expr | undefined {
     if (callback.kind === "instantiation") return this.instantiationArrow(callback);
+    if (callback.kind === "member") {
+      const object: Ref<Expr> = callback.object;
+      const onThis = object.kind === "this";
+      const held = object.kind === "ident" ? `${object.name}` : "";
+      const name = `${callback.name}`;
+      const method = onThis || held !== "" ? this.methodNamed(onThis, held, name) : undefined;
+      if (method === undefined) return undefined;
+      return this.methodValue(callback.id, { start: callback.start, end: callback.end }, { start: object.start, end: object.end }, onThis, held, name, method);
+    }
     if (callback.kind !== "ident") return undefined;
     const local = this.ctx.lookup(callback.name, undefined);
     if (local !== undefined) {
@@ -3100,6 +3109,49 @@ export class Expressions<C extends Context> implements Union<C> {
     const written = e.name;
     // A generic one given as a callback is the instance the callback's types make.
     if (genericIn(this.ctx.view().arenas.bodyOf(fId))) return this.instanceArrow(e);
+    const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: written, start: e.start, end: e.end };
+    return this.callingArrow(e.id, { start: e.start, end: e.end }, written, [written], fId, callee);
+  }
+
+  // A method named as a value, `c.get` or `this.handle`, is the closure calling it on that
+  // receiver, which it borrows as any closure does. The receiver is `this` or a variable, so the
+  // closure reads the same one each time.
+  /** @throws {CompileError} */
+  private methodValue(this: Mut<this>, id: usize, at: Span, from: Span, onThis: boolean, held: string, name: string, mId: BodyId): Expr {
+    if (genericIn(this.ctx.view().arenas.bodyOf(mId))) throw unsupported("generic methods used as values", at);
+    const receiver: Expr = onThis ? { id: nextId(this.ctx.tables().ids), kind: "this", start: from.start, end: from.end } : { id: nextId(this.ctx.tables().ids), kind: "ident", name: held, start: from.start, end: from.end };
+    const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: receiver, name, optional: false, start: at.start, end: at.end };
+    const avoid = onThis ? [name] : [name, held];
+    return this.callingArrow(id, at, onThis ? `this.${name}` : `${held}.${name}`, avoid, mId, callee)!;
+  }
+
+  // The method `name` read on `this`, or on the variable `held`, names: one of the class of its
+  // instance, which has no field of that name.
+  /** @throws {CompileError} */
+  private methodNamed(this: Mut<this>, onThis: boolean, held: string, name: string): BodyId | undefined {
+    let t: Type | undefined = undefined;
+    if (onThis) t = this.ctx.st.self?.type;
+    else {
+      const local = this.ctx.lookup(held, undefined);
+      if (local !== undefined) {
+        const written = this.lc(local).type;
+        t = this.ctx.tables().typing.lower(written);
+      }
+    }
+    if (t === undefined || typeof t === "string") return undefined;
+    const r = this.recOf(t);
+    const plain = r?.kind === "ref" ? r.to : t;
+    if (typeof plain === "string" || this.recOf(plain)?.kind !== "class") return undefined;
+    if (this.ctx.typing().field(plain, name) !== undefined) return undefined;
+    const classId = this.ctx.classOf(plain as ClassType);
+    return this.inheritedIn(classId, "methods", name)?.bodyId;
+  }
+
+  // The closure calling `callee` with the parameters of the function `fId`, in place of the node
+  // `id` at `e`; `written` is how the function is named in messages, and `avoid` the names its
+  // parameters can't take.
+  /** @throws {CompileError} */
+  private callingArrow(this: Mut<this>, id: usize, e: Span, written: string, avoid: Ref<string[]>, fId: BodyId, callee: Expr): Expr | undefined {
     const f = this.ctx.view().arenas.bodyOf(fId);
     if (f.foreign === true) throw unsupported(`${f.rust !== undefined ? "Rust" : "C"} functions used as values`, e);
     // A package's function Fish couldn't type is refused where it is used as a value too.
@@ -3131,7 +3183,7 @@ export class Expressions<C extends Context> implements Union<C> {
     let optional: boolean[] = [];
     let i: usize = 0;
     for (const p of declared.params) {
-      names.push(p.pattern.kind === "ident" && p.pattern.name !== written && p.pattern.name !== declared.name ? p.pattern.name : `${written}-arg${i}`);
+      names.push(p.pattern.kind === "ident" && !avoid.includes(p.pattern.name) && p.pattern.name !== declared.name ? p.pattern.name : `${avoid[0]!}-arg${i}`);
       optional.push(p.optional);
       i++;
     }
@@ -3149,9 +3201,9 @@ export class Expressions<C extends Context> implements Union<C> {
     let args: Expr[] = [];
     for (const n of names) args.push({ id: nextId(this.ctx.tables().ids), kind: "ident", name: n, start: at.start, end: at.end });
     const callId = nextId(this.ctx.tables().ids);
-    const call: Expr = { id: callId, kind: "call", callee: { id: nextId(this.ctx.tables().ids), kind: "ident", name: written, start: at.start, end: at.end }, typeArgs: [], args, optional: false, start: at.start, end: at.end };
+    const call: Expr = { id: callId, kind: "call", callee, typeArgs: [], args, optional: false, start: at.start, end: at.end };
     const tables = this.ctx.tables();
-    const arrow = tables.rewrites.replace(e, { id: 0, kind: "arrow", move: false, async: false, typeParams: [], params, returnType: undefined, body: call, start: at.start, end: at.end });
+    const arrow = tables.rewrites.replaceAt(id, { id: 0, kind: "arrow", move: false, async: false, typeParams: [], params, returnType: undefined, body: call, start: at.start, end: at.end });
     this.ctx.tables().madeArrows.addId(arrow.id);
     return arrow;
   }
@@ -9899,7 +9951,14 @@ export class Expressions<C extends Context> implements Union<C> {
       if (this.ctx.typing().holdsRef(returns)) this.borrowsAt(e, [cloneExpr(e.object)]);
       return this.linked(e) ? this.optional(returns, { start: e.start, end: e.end }) : returns;
     }
-    if (found === undefined && classId !== undefined && this.inheritedIn(classId, "methods", e.name) !== undefined) throw new CompileError("E0801", "methods can't be used as values yet; call it", e.start, e.end);
+    const method = found === undefined && classId !== undefined ? this.inheritedIn(classId, "methods", e.name)?.bodyId : undefined;
+    if (method !== undefined) {
+      const object: Ref<Expr> = e.object;
+      const held = object.kind === "ident" ? `${object.name}` : "";
+      if (object.kind !== "this" && held === "") throw new CompileError("E0801", `a method used as a value needs its object in a variable; write 'const o = ...' first, then use 'o.${e.name}'`, e.start, e.end);
+      const made = this.methodValue(e.id, { start: e.start, end: e.end }, { start: object.start, end: object.end }, object.kind === "this", held, `${e.name}`, method);
+      return this.typeOf(made);
+    }
     if (found === undefined && classId !== undefined && this.inheritedIn(classId, "setters", e.name) !== undefined) throw new CompileError("E0208", `property '${e.name}' has a setter but no getter`, e.start, e.end);
     if (found === undefined) throw new CompileError("E0502", `property '${shownName(e.name)}' does not exist on type '${this.ctx.typing().show(object)}'${didYouMean(e.name, this.memberNames(object))}`, e.start, e.end);
     if (orKind === "class") {
