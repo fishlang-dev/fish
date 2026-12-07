@@ -415,6 +415,23 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     }
     return false;
   }
+  // The local a name is in a scope in sight of a type written at `at`, before any parameter of
+  // the same name; undefined for a parameter, or a name no body declares.
+  localInSight(name: string, at: Ref<Span>): LocalId | undefined {
+    let i = this.host.resolverState.sight;
+    while (i !== undefined) {
+      const s: Ref<Sight> = this.host.resolverState.sights[i]!;
+      const f = this.host.tables.arenas.bodyOf(s.body);
+      if (!(at.start >= f.start && at.end <= f.end)) return undefined;
+      for (let k = s.scopes.length; k > 0; k--) {
+        const found = s.scopes[k - 1]!.get(name);
+        if (found !== undefined) return found;
+      }
+      for (const p of f.params) if (p.pattern.kind === "ident" && p.pattern.name === name) return undefined;
+      i = s.outer;
+    }
+    return undefined;
+  }
   /** @throws {CompileError} */
   withSight<T>(this: Mut<this>, names: usize | undefined, f: InScope<T>): T {
     const outer = this.enterSight(names);
@@ -961,9 +978,11 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       const count = elements.length;
       return this.host.tables.typing.tupleType(elements, required ?? count, restOf);
     }
-    // `typeof f` or `typeof X`: a top-level function's or const's type.
+    // `typeof x`: a variable's type, the one in sight first, else a top-level function's or const's.
     if (t.kind === "query") {
-      if (t.target.kind !== "ref" || t.target.args.length > 0 || t.target.name.includes(".")) throw unsupported("'typeof' types other than of a top-level function or const", t);
+      if (t.target.kind !== "ref" || t.target.args.length > 0 || t.target.name.includes(".")) throw unsupported("'typeof' types other than of a variable, a top-level function or const", t);
+      const local = this.localInSight(t.target.name, t);
+      if (local !== undefined) return this.host.tables.typing.widenLet(this.host.tables.arenas.localOf(local).type);
       const shadowed = this.inSight(t.target.name, t);
       return this.host.valueType(t.target.name, spanOf(t), shadowed);
     }
