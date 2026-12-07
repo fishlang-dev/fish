@@ -33,7 +33,10 @@ export type PatternTest =
   | { kind: "range"; member: Type; low: bigint; high: bigint }
   // A string with these pieces around its holes: each hole but the last ends where the next
   // piece is first found, and the last ends where the final piece starts the string's end.
-  | { kind: "template"; quasis: string[]; holes: Pattern[] };
+  | { kind: "template"; quasis: string[]; holes: Pattern[] }
+  // The members of a union that are a written type, `held`, as one value of type `inner`, which
+  // `arg`, a name or `_`, binds.
+  | { kind: "typed"; held: Type[]; inner: Type; arg: Pattern };
 export type PatternInfo = { type: Type } & PatternTest;
 
 export type LiteralValue = string | bigint | boolean | f64 | null;
@@ -67,6 +70,7 @@ export function lowerPattern(typing: Mut<Typing>, info: PatternInfo): PatternInf
   if (info.kind === "literal") return { ...info, type };
   if (info.kind === "or") return { ...info, type };
   if (info.kind === "range") return { ...info, type };
+  if (info.kind === "typed") return { ...info, type, held: info.held.map((t) => typing.lower(t)), inner: typing.lower(info.inner), arg: clonePattern(info.arg) };
   if (info.kind === "template") return { ...info, type, holes: info.holes.map((h) => clonePattern(h)) };
   if (info.kind === "none") return { kind: "none", type };
   return { kind: "any", type };
@@ -198,6 +202,8 @@ export function bindings(p: Ref<Pattern>): Extract<Pattern, { kind: "ident" }>[]
       return p.elements.flatMap((e): Extract<Pattern, { kind: "ident" }>[] => (e !== undefined ? bindings(e) : []));
     case "template":
       return p.holes.flatMap((h) => bindings(h));
+    case "typed":
+      return bindings(p.target);
     default:
       return [];
   }
@@ -389,6 +395,8 @@ function specialize(typing: Ref<Typing>, ids: Mut<Ids>, p: Pattern, c: Ref<Case>
       return c.kind === "literal" && ((found.member !== undefined && c.type === found.member) || typing.rec(c.type).value === found.value) ? [] : undefined;
     case "range":
       return c.kind === "range" && found.low <= c.low && c.high <= found.high ? [] : undefined;
+    case "typed":
+      return typedCovers(typing, found.held, c) ? wild : undefined;
     case "none":
       return c.kind === "none" ? [] : undefined;
     case "some":
@@ -405,6 +413,29 @@ function specialize(typing: Ref<Typing>, ids: Mut<Ids>, p: Pattern, c: Ref<Case>
     }
     default:
       return undefined;
+  }
+}
+
+// Whether a type pattern's members take in every value of a case.
+function typedCovers(typing: Ref<Typing>, held: Ref<Type[]>, c: Ref<Case>): boolean {
+  switch (c.kind) {
+    case "literal": {
+      const r = typing.rec(c.type);
+      if (held.includes(c.type) || (r.owner?.of !== undefined && held.includes(r.owner!.of!))) return true;
+      return (typeof r.value === "boolean" && held.includes("boolean")) || (typeof r.value === "string" && held.includes("string"));
+    }
+    case "none":
+      return held.includes("null");
+    case "variant":
+      return held.includes(c.variant);
+    case "object":
+      return held.includes(c.type);
+    case "open":
+      return held.includes(c.type);
+    case "range":
+      return held.some((h) => isInteger(h));
+    default:
+      return false;
   }
 }
 

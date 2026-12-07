@@ -256,6 +256,9 @@ export type Pattern = Span & Id & (
   // `` `get ${path}` ``: a string with these pieces around its holes, each hole a name binding
   // the text there, or `_`.
   | { kind: "template"; quasis: string[]; holes: Pattern[] }
+  // `n: i64` or `_: string`: the members of a union that are the written type, `target` binding
+  // the value as that type.
+  | { kind: "typed"; target: Pattern; type: TypeNode }
   // `Some(v)`, or a dotted name such as `ApiError.NotFound`; `args` is undefined without
   // parentheses. A bare name such as `None` stays an `ident`: binding or variant is the
   // checker's call.

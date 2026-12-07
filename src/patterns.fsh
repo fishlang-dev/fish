@@ -2,7 +2,7 @@ import { CompileError } from "./diag.fsh";
 import { expression, primary } from "./expressions.fsh";
 import { isToken } from "./lexer.fsh";
 import { isReserved, NEST_OTHER, type Cursor, type Expr, type Pattern, type PatternProp } from "./parser.fsh";
-import { propertyName } from "./types.fsh";
+import { propertyName, type } from "./types.fsh";
 import { nextId } from "./ids.fsh";
 
 // Destructuring patterns: binding patterns in declarations and parameters, and assignment
@@ -194,7 +194,8 @@ function singlePattern(c: Mut<Cursor>): Pattern {
     return { id: nextId(c.ids), kind: "range", low: value, high: top, start: valueStart, end: c.end() };
   }
   if (c.at("_") && !isToken(c.peek(1), ".") && !isToken(c.peek(1), "(")) {
-    return { id: nextId(c.ids), kind: "wildcard", start: t.start, end: c.next().end };
+    const wild: Pattern = { id: nextId(c.ids), kind: "wildcard", start: t.start, end: c.next().end };
+    return typed(c, wild);
   }
   let name = c.ident().text;
   let dotted = false;
@@ -206,8 +207,20 @@ function singlePattern(c: Mut<Cursor>): Pattern {
     dotted = true;
   }
   const args = c.eat("(") ? c.list((c) => matchPattern(c), ")") : undefined;
-  if (args === undefined && !dotted) return { id: nextId(c.ids), kind: "ident", name, start: t.start, end: c.end() };
+  if (args === undefined && !dotted) {
+    const named: Pattern = { id: nextId(c.ids), kind: "ident", name, start: t.start, end: c.end() };
+    return typed(c, named);
+  }
   return { id: nextId(c.ids), kind: "variant", name, args, start: t.start, end: c.end() };
+}
+
+// A name or `_` followed by `: T` tests for that type.
+/** @throws {CompileError} */
+function typed(c: Mut<Cursor>, target: Pattern): Pattern {
+  if (!c.eat(":")) return target;
+  const start: usize = target.start;
+  const written = type(c);
+  return { id: nextId(c.ids), kind: "typed", target, type: written, start, end: c.end() };
 }
 
 // A template's holes are names or `_`, which are read here as the patterns they are.

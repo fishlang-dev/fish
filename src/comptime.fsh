@@ -1871,6 +1871,8 @@ class Interpreter<H extends ComptimeHost> {
       }
       case "template":
         return typeof v === "string" && templateBounds(v, info.quasis) !== undefined;
+      case "typed":
+        return !union || tag === undefined || info.held.includes(tag);
       case "array": {
         const items = this.subPatterns(f, p);
         if (!isItems(v) || v.items.length !== items.length) return false;
@@ -1891,6 +1893,7 @@ class Interpreter<H extends ComptimeHost> {
     if (info.kind === "array") for (const a of info.items) out.push(clonePattern(a));
     if (info.kind === "or") for (const a of info.alternatives) out.push(clonePattern(a));
     if (info.kind === "template") for (const h of info.holes) out.push(clonePattern(h));
+    if (info.kind === "typed") out.push(clonePattern(info.arg));
     if (info.kind === "some") out.push(clonePattern(info.arg));
     return out;
   }
@@ -1909,7 +1912,7 @@ class Interpreter<H extends ComptimeHost> {
     }
     const subs = this.subPatterns(f, p);
     const v = this.unwrap(value);
-    if (kind === "some") {
+    if (kind === "some" || kind === "typed") {
       this.bind(f, subs[0]!, v);
       return;
     }

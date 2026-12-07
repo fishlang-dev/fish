@@ -1998,3 +1998,78 @@ function main() {
   console.log(f(new Circle(1.0)));
 }
 // error: a class pattern takes the fields it tests as one object pattern
+// case: match_type_patterns
+function show(v: i64 | string | boolean): string {
+  return match (v) {
+    case n: i64 => "number " + (n + 1),
+    case s: string => "text " + s.length,
+    case _: boolean => "flag",
+  };
+}
+
+function maybe(v: string | f64 | null): string {
+  return match (v) {
+    case null => "none",
+    case x: f64 => "float " + x,
+    case s: string => s,
+  };
+}
+
+function wide(v: Ref<i64 | string | boolean>): string {
+  return match (v) {
+    case x: i64 | boolean => "scalar",
+    case s: string => "text " + s,
+  };
+}
+
+function main() {
+  console.log(show(41), show("abc"), show(true));
+  console.log(maybe(null), maybe(1.5), maybe("hi"));
+  const a: i64 | string | boolean = false;
+  const b: i64 | string | boolean = "s";
+  console.log(wide(a), wide(b));
+}
+// expect: number 42 text 3 flag
+// expect: none float 1.5 hi
+// expect: scalar text s
+// case: match_type_patterns_owned
+function names(xs: (string | i64)[]): string[] {
+  let out: string[] = [];
+  for (const x of xs) {
+    const name = match (x) {
+      case s: string => s,
+      case n: i64 => `#${n}`,
+    };
+    out.push(name);
+  }
+  return out;
+}
+
+function main() {
+  console.log(names(["a", 2, "c"]).join(","));
+}
+// expect: a,#2,c
+// case: match_type_patterns_missing
+function f(v: i64 | string | boolean): string {
+  return match (v) {
+    case n: i64 => "number",
+    case s: string => "text",
+  };
+}
+
+function main() {
+  console.log(f(1));
+}
+// error: this match doesn't cover true; add 'case true =>', or 'case _ =>' for the rest
+// case: match_type_patterns_never
+function f(v: i64 | string): string {
+  return match (v) {
+    case b: boolean => "flag",
+    case _ => "other",
+  };
+}
+
+function main() {
+  console.log(f(1));
+}
+// error: this pattern can never match a
