@@ -48,6 +48,7 @@ export const COMMANDS: Command[] = [
   { name: "parse", summary: "print a file's syntax tree", usage: ["fishc parse <file.fsh>"] },
   { name: "lsp", summary: "serve the language server over stdio", usage: ["fishc lsp [--log <path>]"] },
   { name: "daemon", summary: "keep builds warm in the background for later builds and checks", usage: ["fishc daemon"] },
+  { name: "doctor", summary: "check that clang, the linker and each target are ready to build with", usage: ["fishc doctor [--sysroot <dir>]"] },
   { name: "completions", summary: "print a shell's completion script for fishc", usage: ["fishc completions bash|zsh|fish"] },
   { name: "help", summary: "list the commands, or show one's usage", usage: ["fishc help [<command>]"] },
 ];
