@@ -6828,7 +6828,12 @@ static void fsh_timer_unarm(void) {
 // is given up either way.
 static void fsh_timer_fire(fsh_timer t, int32_t fire) {
   if (t.signal) {
-    if (fire) fsh_rt_signal_abort(t.signal);
+    if (fire) {
+      // As JavaScript's TimeoutError words it.
+      fsh_str *why = fsh_rt_str_from_cstring("The operation was aborted due to timeout");
+      fsh_rt_signal_abort_with(t.signal, why);
+      fsh_rt_str_release(why);
+    }
     fsh_rt_signal_release(t.signal);
     return;
   }
@@ -8205,6 +8210,8 @@ typedef struct { struct fsh_signal *signal; int64_t source; } fsh_dep;
 typedef struct fsh_signal {
   int64_t count; pthread_mutex_t lock; int32_t aborted; fsh_waiters waiting;
   fsh_dep *deps; int64_t ndeps, capdeps; struct fsh_signal **sources; int64_t *places; int64_t nsources;
+  // Why it aborted, as abort(reason) gave it or a source passed it on: NULL for the default.
+  fsh_str *reason;
 } fsh_signal;
 
 fsh_signal *fsh_rt_signal_new(void) {
@@ -8217,6 +8224,7 @@ fsh_signal *fsh_rt_signal_new(void) {
   s->sources = NULL;
   s->places = NULL;
   s->ndeps = s->capdeps = s->nsources = 0;
+  s->reason = NULL;
   return s;
 }
 
@@ -8259,6 +8267,7 @@ void fsh_rt_signal_release(fsh_signal *s) {
     }
     fsh_rt_free(s->sources);
     fsh_rt_free(s->places);
+    if (s->reason) fsh_rt_str_release(s->reason);
     fsh_waiters_free(&s->waiting);
     pthread_mutex_destroy(&s->lock);
     fsh_rt_free(s);
@@ -8320,7 +8329,13 @@ fsh_signal *fsh_rt_signal_any(fsh_signal **from, int64_t n) {
     s->places[i] = -1;
     s->sources[s->nsources++] = f;
     pthread_mutex_lock(&f->lock);
-    if (__atomic_load_n(&f->aborted, __ATOMIC_ACQUIRE)) __atomic_store_n(&s->aborted, 1, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&f->aborted, __ATOMIC_ACQUIRE)) {
+      if (!__atomic_load_n(&s->aborted, __ATOMIC_ACQUIRE) && f->reason) {
+        fsh_rt_str_retain(f->reason);
+        s->reason = f->reason;
+      }
+      __atomic_store_n(&s->aborted, 1, __ATOMIC_RELEASE);
+    }
     else if (!__atomic_load_n(&s->aborted, __ATOMIC_ACQUIRE)) {
       if (f->ndeps == f->capdeps) {
         f->capdeps = f->capdeps ? f->capdeps * 2 : 4;
@@ -8340,8 +8355,16 @@ fsh_signal *fsh_rt_signal_any(fsh_signal **from, int64_t n) {
 // Aborts once, waking every task waiting on the signal to see it, then its dependents the same
 // way. Each signal on the stack holds a count of the loop's own; a dependent whose count already
 // reached zero is being freed, so it is passed over, not revived.
-void fsh_rt_signal_abort(fsh_signal *s) {
+// abort(reason): the first abort's reason is kept, NULL giving the default; a dependent takes its
+// source's.
+void fsh_rt_signal_abort_with(fsh_signal *s, fsh_str *reason) {
   __atomic_fetch_add(&s->count, 1, __ATOMIC_RELAXED);
+  pthread_mutex_lock(&s->lock);
+  if (!s->aborted && !s->reason && reason) {
+    fsh_rt_str_retain(reason);
+    s->reason = reason;
+  }
+  pthread_mutex_unlock(&s->lock);
   fsh_signal_stack todo = { NULL, 0, 0 };
   fsh_signal_push(&todo, s);
   while (todo.n > 0) {
@@ -8353,7 +8376,14 @@ void fsh_rt_signal_abort(fsh_signal *s) {
       fsh_signal *d = s->deps[i].signal;
       int64_t c = __atomic_load_n(&d->count, __ATOMIC_ACQUIRE);
       while (c > 0 && !__atomic_compare_exchange_n(&d->count, &c, c + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {}
-      if (c > 0) fsh_signal_push(&todo, d);
+      if (c <= 0) continue;
+      pthread_mutex_lock(&d->lock);
+      if (!d->aborted && !d->reason && s->reason) {
+        fsh_rt_str_retain(s->reason);
+        d->reason = s->reason;
+      }
+      pthread_mutex_unlock(&d->lock);
+      fsh_signal_push(&todo, d);
     }
     fsh_rt_free(s->deps);
     s->deps = NULL;
@@ -8363,6 +8393,28 @@ void fsh_rt_signal_abort(fsh_signal *s) {
     fsh_rt_signal_release(s);
   }
   fsh_rt_free(todo.at);
+}
+
+void fsh_rt_signal_abort(fsh_signal *s) {
+  fsh_rt_signal_abort_with(s, NULL);
+}
+
+// signal.reason: NULL until it aborts, then its reason, or JavaScript's default wording.
+fsh_str *fsh_rt_signal_reason(fsh_signal *s) {
+  pthread_mutex_lock(&s->lock);
+  fsh_str *reason = s->aborted ? s->reason : NULL;
+  int aborted = s->aborted;
+  if (reason) fsh_rt_str_retain(reason);
+  pthread_mutex_unlock(&s->lock);
+  if (!aborted || reason) return reason;
+  return fsh_rt_str_from_cstring("This operation was aborted");
+}
+
+// AbortSignal.abort(reason): a signal aborted already.
+fsh_signal *fsh_rt_signal_aborted_new(fsh_str *reason) {
+  fsh_signal *s = fsh_rt_signal_new();
+  fsh_rt_signal_abort_with(s, reason);
+  return s;
 }
 
 // A task group's block, shared by the 'taskGroup' call awaiting it, the handle its closure spawns
