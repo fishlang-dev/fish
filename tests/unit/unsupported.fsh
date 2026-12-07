@@ -47,7 +47,7 @@ const TYPES: [string, string][] = [
   ["ReadonlyArray<i64>", "'ReadonlyArray' types"],
   ["readonly i64", "'readonly' types"],
   ["unique symbol", "'unique' types"],
-  ["typeof x.y", "'typeof' types other than of a top-level function or const"],
+  ["typeof x.y", "'typeof' types other than of a variable, a top-level function or const"],
   ["new () => i64", "constructor types"],
   ["import('m').A", "import types"],
 ];

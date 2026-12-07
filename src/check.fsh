@@ -2860,7 +2860,7 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
   // whose result is checked from its body when it isn't written.
   /** @throws {CompileError} */
   valueTypeOf(this: Mut<this>, name: string, at: Span, shadowed: boolean): Type {
-    if (shadowed) throw new CompileError("E0801", `'typeof' of the local '${name}' isn't supported yet; 'typeof' in a type names a top-level function or const`, at.start, at.end);
+    if (shadowed) throw new CompileError("E0801", `'typeof' of the parameter '${name}' isn't supported yet; name the parameter's type itself`, at.start, at.end);
     if (this.classes.has(name)) throw new CompileError("E0801", `'typeof' of the class '${name}' isn't supported yet, since classes aren't values in Fish; name the class itself as the type`, at.start, at.end);
     const constant = this.byName.get(`const ${name}`);
     const f = constant !== undefined ? constant : this.byName.get(name);

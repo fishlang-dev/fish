@@ -858,12 +858,12 @@ class Holder { w: i64 = 7; v: Awaited<ReturnType<typeof make>>; constructor() { 
 async function make(): Promise<i64> { const h = new Holder(); return h.w; }
 async function main() { const h = new Holder(); const m = await make(); console.log(h.v, m); }
 // case: types_typeof_cast
-// error: 'typeof' of the local 'LIMIT' isn't supported yet
+// expect: s t
 // A cast inside a body sees its locals.
 const LIMIT: i64 = 5;
-function main() { const LIMIT = "t"; const v = 3 as typeof LIMIT; console.log(v, LIMIT); }
+function main() { const LIMIT = "t"; const v = "s" as typeof LIMIT; console.log(v, LIMIT); }
 // case: types_typeof_closure
-// error: 'typeof' of the local 'LIMIT' isn't supported yet
+// expect: s t
 // A closure's parameter annotation sees the locals around it.
 const LIMIT: i64 = 5;
 function main() { const LIMIT = "t"; const g = (x: typeof LIMIT) => x; console.log(g("s"), LIMIT); }
@@ -917,10 +917,10 @@ class Holder { w: i64 = 7; v: ReturnType<typeof make>; constructor() { this.v = 
 function make() { const h = new Holder(); return h.w; }
 function main() {}
 // case: types_typeof_local
-// error: 'typeof' of the local 'LIMIT' isn't supported yet
-// A local shadowing a top-level const isn't what 'typeof' names, so it is refused, not mistaken.
+// expect: u text
+// A local shadowing a top-level const is what 'typeof' names there.
 const LIMIT: i64 = 5;
-function main() { const LIMIT = "text"; const x: typeof LIMIT = 3; console.log(x, LIMIT); }
+function main() { const LIMIT = "text"; const x: typeof LIMIT = "u"; console.log(x, LIMIT); }
 // case: types_typeof_missing
 // error: 'typeof' in a type names a top-level function or const, and there is none named 'nope'
 type R = typeof nope;
@@ -940,7 +940,7 @@ class B<T> { v: T; k: typeof LIMIT; constructor(v: T) { this.v = v; this.k = 9; 
 class C { k: i64 = 3 as typeof LIMIT; constructor(LIMIT: string) { } }
 function main() { const LIMIT = "t"; const b = new B<string>("s"); const c = new C("z"); console.log(b.k, LIMIT, c.k); }
 // case: types_typeof_param
-// error: 'typeof' of the local 'LIMIT' isn't supported yet
+// error: 'typeof' of the parameter 'LIMIT' isn't supported yet
 // A parameter shadows a top-level name in its function's own signature.
 const LIMIT: i64 = 5;
 function f(LIMIT: string): typeof LIMIT { return 1; }
