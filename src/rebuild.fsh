@@ -1549,6 +1549,10 @@ export function rebuiltPattern(n: Pattern, r: Ref<Replacements>): Pattern {
     case "literal":
       m.value = rebuiltExpr(m.value, r);
       break;
+    case "range":
+      m.low = rebuiltExpr(m.low, r);
+      m.high = rebuiltExpr(m.high, r);
+      break;
     case "variant":
       if (m.args !== undefined) {
         let o5 = m.args!;
@@ -1978,6 +1982,8 @@ export function rebuiltOneOf1(n: Stmt | Pattern, r: Ref<Replacements>): Stmt | P
     case "wildcard":
       return rebuiltPattern(n, r) as Stmt | Pattern;
     case "literal":
+      return rebuiltPattern(n, r) as Stmt | Pattern;
+    case "range":
       return rebuiltPattern(n, r) as Stmt | Pattern;
     case "variant":
       return rebuiltPattern(n, r) as Stmt | Pattern;
@@ -3965,6 +3971,16 @@ export function withIdPattern(n: Pattern, id: usize, by: i64, at?: [usize, usize
         n.end = ((n.end as i64) + by) as usize;
       }
       return n;
+    case "range":
+      n.id = id;
+      if (at !== undefined) {
+        n.start = at[0];
+        n.end = at[1];
+      } else if (by !== 0) {
+        n.start = ((n.start as i64) + by) as usize;
+        n.end = ((n.end as i64) + by) as usize;
+      }
+      return n;
     case "variant":
       n.id = id;
       if (at !== undefined) {
@@ -4006,6 +4022,8 @@ export function idOfPattern(n: Ref<Pattern>): usize {
       return n.id;
     case "literal":
       return n.id;
+    case "range":
+      return n.id;
     case "variant":
       return n.id;
     default:
@@ -4028,6 +4046,8 @@ export function markPattern(n: Ref<Pattern>): [usize, usize] {
     case "wildcard":
       return [n.id, n.start * 1048576 + n.end];
     case "literal":
+      return [n.id, n.start * 1048576 + n.end];
+    case "range":
       return [n.id, n.start * 1048576 + n.end];
     case "variant":
       return [n.id, n.start * 1048576 + n.end];
@@ -4540,6 +4560,8 @@ export function clonePattern(n: Ref<Pattern>): Pattern {
       return { kind: "wildcard" as const, start: n.start, end: n.end, id: n.id };
     case "literal":
       return { kind: "literal" as const, start: n.start, end: n.end, id: n.id, value: cloneExpr(n.value) };
+    case "range":
+      return { kind: "range" as const, start: n.start, end: n.end, id: n.id, low: cloneExpr(n.low), high: cloneExpr(n.high) };
     case "variant":
       return { kind: "variant" as const, start: n.start, end: n.end, id: n.id, name: n.name, args: n.args !== undefined ? n.args!.map((x1) => clonePattern(x1)) : undefined };
     case "or":
@@ -4688,6 +4710,8 @@ export function cloneOneOf1(n: Ref<Stmt | Pattern>): Stmt | Pattern {
       return { kind: "wildcard" as const, start: n.start, end: n.end, id: n.id };
     case "literal":
       return { kind: "literal" as const, start: n.start, end: n.end, id: n.id, value: cloneExpr(n.value) };
+    case "range":
+      return { kind: "range" as const, start: n.start, end: n.end, id: n.id, low: cloneExpr(n.low), high: cloneExpr(n.high) };
     case "variant":
       return { kind: "variant" as const, start: n.start, end: n.end, id: n.id, name: n.name, args: n.args !== undefined ? n.args!.map((x1) => clonePattern(x1)) : undefined };
     case "or":

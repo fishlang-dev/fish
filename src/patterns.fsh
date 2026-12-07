@@ -1,5 +1,5 @@
 import { CompileError } from "./diag.fsh";
-import { expression, primary, unary } from "./expressions.fsh";
+import { expression, primary } from "./expressions.fsh";
 import { isToken } from "./lexer.fsh";
 import { isReserved, NEST_OTHER, type Cursor, type Expr, type Pattern, type PatternProp } from "./parser.fsh";
 import { propertyName } from "./types.fsh";
@@ -180,15 +180,17 @@ function singlePattern(c: Mut<Cursor>): Pattern {
   }
   if (c.at("{")) return matchObject(c);
   if (c.at("[")) return matchArray(c);
-  const numeric = (kind: string) => ["int", "float", "bigint"].includes(kind);
-  if (t.kind === "string" || numeric(t.kind) || c.at("true") || c.at("false") || c.at("null")) {
-    return { id: nextId(c.ids), kind: "literal", value: primary(c), start: t.start, end: t.end };
-  }
-  if (c.at("-") && numeric(c.peek(1).kind)) {
-    const value = unary(c);
+  const literal = literalValue(c);
+  if (literal !== undefined) {
+    const value = literal!;
     const valueStart: usize = value.start;
     const valueEnd: usize = value.end;
-    return { id: nextId(c.ids), kind: "literal", value, start: valueStart, end: valueEnd };
+    if (!atRange(c)) return { id: nextId(c.ids), kind: "literal", value, start: valueStart, end: valueEnd };
+    c.pos += 3;
+    const high = literalValue(c);
+    if (high === undefined) throw c.error("expected a literal after '..='");
+    const top: Expr = high!;
+    return { id: nextId(c.ids), kind: "range", low: value, high: top, start: valueStart, end: c.end() };
   }
   if (c.at("_") && !isToken(c.peek(1), ".") && !isToken(c.peek(1), "(")) {
     return { id: nextId(c.ids), kind: "wildcard", start: t.start, end: c.next().end };
@@ -205,6 +207,30 @@ function singlePattern(c: Mut<Cursor>): Pattern {
   const args = c.eat("(") ? c.list((c) => matchPattern(c), ")") : undefined;
   if (args === undefined && !dotted) return { id: nextId(c.ids), kind: "ident", name, start: t.start, end: c.end() };
   return { id: nextId(c.ids), kind: "variant", name, args, start: t.start, end: c.end() };
+}
+
+// A literal a pattern can test against: a string, number, bigint, boolean or null, or a negated
+// number.
+/** @throws {CompileError} */
+function literalValue(c: Mut<Cursor>): Expr | undefined {
+  const t = c.token();
+  const numeric = (kind: string) => ["int", "float", "bigint"].includes(kind);
+  if (t.kind === "string" || numeric(t.kind) || c.at("true") || c.at("false") || c.at("null")) return primary(c);
+  if (!c.at("-") || !numeric(c.peek(1).kind)) return undefined;
+  // Read as a prefix and an atom, never a postfix chain, so a range's `..=` stays its own.
+  const minus = c.next();
+  const operand = primary(c);
+  const operandEnd: usize = operand.end;
+  return { id: nextId(c.ids), kind: "unary", op: "-", operand, start: minus.start, end: operandEnd };
+}
+
+// `..=`, which the lexer gives as `.`, `.` and `=` with nothing between them.
+/** @throws {CompileError} */
+function atRange(c: Mut<Cursor>): boolean {
+  const a = c.token();
+  const b = c.token(1);
+  const e = c.token(2);
+  return isToken(a, ".") && isToken(b, ".") && isToken(e, "=") && a.end === b.start && b.end === e.start;
 }
 
 /** @throws {CompileError} */

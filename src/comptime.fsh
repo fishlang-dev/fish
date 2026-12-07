@@ -1862,6 +1862,12 @@ class Interpreter<H extends ComptimeHost> {
         for (let i: usize = 0; i < keys.length; i++) if (!this.tests(f, subs[i]!, copyValue(v.fields.get(keys[i]!)))) return false;
         return true;
       }
+      case "range": {
+        if (typeof v === "bigint") return info.low <= v && v <= info.high;
+        if (typeof v !== "string" || [...v].length !== 1) return false;
+        const point = BigInt(v.codePointAt(0)!);
+        return info.low <= point && point <= info.high;
+      }
       case "array": {
         const items = this.subPatterns(f, p);
         if (!isItems(v) || v.items.length !== items.length) return false;
