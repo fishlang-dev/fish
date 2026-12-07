@@ -57,8 +57,9 @@ export type Counts = { enums: usize; expansions: usize; constants: usize; checks
 // objects reads are on `mathlib.fsh`'s `BuildSession`, out of the checker's reach.
 // `locking`: whether the lockfile may be rewritten, and which dependencies `fishc update` moves.
 // `engineHook`: whether programs may import `std:engine`, which only the compiler's own tests do.
-// `std`: std's statements when `cached`, each read a fresh copy, without which each compilation
-// parses std's source; and how many times std was parsed rather than loaded.
+// `std`: by section of std, how many times it was parsed (`times`) and, from its second parse on,
+// its statements (`kept`), each compilation taking a fresh copy; and how many times any section
+// was parsed rather than copied (`parses`); `last` numbers the nodes of every parse of std.
 // `timings`: each build stage's time, kept only when `--timings` asks.
 // `failed`: when present, codegen goes on past a function it fails on, declaring it in place of
 // its code and adding `symbol: message` here, so one build lists every failure.
@@ -69,7 +70,7 @@ export type Counts = { enums: usize; expansions: usize; constants: usize; checks
 export type Session = {
   locking: Locking;
   engineHook: boolean;
-  std: { tree: Stmt[]; cached: boolean; parses: usize };
+  std: { kept: Stmt[][]; times: usize[]; parses: usize; last: usize };
   timings?: Timings;
   failed?: string[];
   checkCache?: boolean;
@@ -97,7 +98,7 @@ export function buildFor(given: Ref<BuildInfo | undefined>, triple: string | und
 }
 
 export function newSession(): Session {
-  return { locking: { locked: false }, engineHook: false, std: { tree: [], cached: false, parses: 0 } };
+  return { locking: { locked: false }, engineHook: false, std: { kept: [], times: [], parses: 0, last: 0 } };
 }
 
 export function newCompilation(session: Session): Compilation {
@@ -121,7 +122,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
     fileNames = copied;
   }
   return {
-    session: { locking: { locked: false }, engineHook: c.session.engineHook, std: { tree: [], cached: false, parses: 0 }, build: c.session.build === undefined ? undefined : buildFor(c.session.build, undefined, c.session.build!.release) },
+    session: { locking: { locked: false }, engineHook: c.session.engineHook, std: { kept: [], times: [], parses: 0, last: 0 }, build: c.session.build === undefined ? undefined : buildFor(c.session.build, undefined, c.session.build!.release) },
     ids: { last: c.ids.last },
     rewrites: new Rewrites(),
     names: copyNames(c.names),

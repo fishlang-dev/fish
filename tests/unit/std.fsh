@@ -79,13 +79,15 @@ test("a program's own fetch, bound by let, const or a pattern, leaves std's out 
   assert(wrong.length === 0, wrong.join("\n"));
 });
 
-test("a session parses std twice at most, later compilations copying the tree it kept", () => {
+test("a session parses each of std's sections twice at most, later compilations copying the trees it kept", () => {
   try {
     let compilation = newCompilation(cachedSession());
     const written = parse(serveProgram(), compilation.ids);
     const first = namesOf(stdFor(compilation, written)).join(",");
+    const once = compilation.session.std.parses;
+    assert(once > 0, "std wasn't parsed");
     for (let i = 0; i < 3; i++) assert(namesOf(stdFor(compilation, written)).join(",") === first, `compilation ${i + 2} got another std`);
-    assert(compilation.session.std.parses === 2, `std was parsed ${compilation.session.std.parses} times`);
+    assert(compilation.session.std.parses === 2 * once, `std's sections were parsed ${compilation.session.std.parses} times, ${once} in the first compilation`);
   } catch (e) {
     assert(false, e.message);
   }
