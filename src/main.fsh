@@ -50,7 +50,7 @@ import { jsonSchemaOf, openapiOf, type LeftOut } from "./openapi.fsh";
 import { clientOf, typesOf } from "./client.fsh";
 import { bindHeader } from "./bindc.fsh";
 import { heapDiffFiles } from "./heap.fsh";
-import { command, COMMANDS, complete, entries, isMain, program, REPL_VALUE, shown, thrownBy, type Entry, type ReplState } from "./repl.fsh";
+import { command, COMMANDS, complete, entries, isMain, program, REPL_VALUE, shown, thrownBy, without, type Entry, type ReplState } from "./repl.fsh";
 import { LineReader } from "./lineedit.fsh";
 import { comptimeBody, comptimeTest } from "./comptime.fsh";
 import type { InstanceId } from "./arenas.fsh";
@@ -2240,27 +2240,16 @@ function replTried(repl: Ref<Repl>, state: Mut<ReplState>, above: string, before
   return "failed";
 }
 
-// Answers one statement of a line; false when it failed, which drops the rest of the line.
+// Answers one statement of a line; false when it failed, which drops the rest of the line. A
+// declaration or binding replaces the kept lines declaring the same names once it checks.
 function replEntry(repl: Ref<Repl>, state: Mut<ReplState>, entry: Ref<Entry>): boolean {
-  if (entry.kind === "declaration") {
-    if (replTried(repl, state, entry.text, "", "", "", false, false) !== "done") return false;
-    state.top.push(entry.text);
-    return true;
-  }
-  if (entry.kind === "binding") {
-    // A const that can be computed while compiling stands at the top level, where the functions
-    // declared after it see it; any other binding runs again inside main before each later line.
-    if (entry.constant && !entry.awaits && entry.names.length > 0) {
-      try {
-        writeFileSync(repl.file, program(state, entry.text, "", true, false).source);
-        replComputed(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, entry.names);
-        state.top.push(entry.text);
-        return true;
-      } catch (_e) {}
-    }
-    if (replTried(repl, state, "", "", entry.text, "", entry.awaits, false) !== "done") return false;
-    state.bindings.push(entry.text);
-    if (entry.awaits) state.awaits = true;
+  if (entry.kind === "declaration" || entry.kind === "binding") {
+    let trial = without(state, entry.names);
+    if (!replKept(repl, trial, entry)) return false;
+    state.top = trial.top;
+    state.bindings = trial.bindings;
+    state.awaits = trial.awaits;
+    state.throws = trial.throws;
     return true;
   }
   if (entry.kind === "statement") return replTried(repl, state, "", "", entry.text, "", entry.awaits, true) === "done";
@@ -2282,6 +2271,29 @@ function replEntry(repl: Ref<Repl>, state: Mut<ReplState>, entry: Ref<Entry>): b
   const printed = replTried(repl, state, "", before, entry.text, after, entry.awaits, true);
   if (printed !== "void") return printed === "done";
   return replTried(repl, state, "", "", entry.text, ";", entry.awaits, true) === "done";
+}
+
+// Keeps a declaration or binding in `state` once it checks there.
+function replKept(repl: Ref<Repl>, state: Mut<ReplState>, entry: Ref<Entry>): boolean {
+  if (entry.kind === "declaration") {
+    if (replTried(repl, state, entry.text, "", "", "", false, false) !== "done") return false;
+    state.top.push(entry.text);
+    return true;
+  }
+  // A const that can be computed while compiling stands at the top level, where the functions
+  // declared after it see it; any other binding runs again inside main before each later line.
+  if (entry.constant && !entry.awaits && entry.names.length > 0) {
+    try {
+      writeFileSync(repl.file, program(state, entry.text, "", true, false).source);
+      replComputed(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, entry.names);
+      state.top.push(entry.text);
+      return true;
+    } catch (_e) {}
+  }
+  if (replTried(repl, state, "", "", entry.text, "", entry.awaits, false) !== "done") return false;
+  state.bindings.push(entry.text);
+  if (entry.awaits) state.awaits = true;
+  return true;
 }
 
 // Answers one of the repl's own commands.
