@@ -3,6 +3,7 @@
 import { readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { command, complete, entries, isMain, program, thrownBy, type ReplState } from "../../src/repl.fsh";
+import { keyOf, press, remembered, rendered, type Editing } from "../../src/lineedit.fsh";
 import { fishc, removed, same, scratch } from "./support.fsh";
 
 // What a session printed, with each prompt taken out so the answers stand alone.
@@ -165,3 +166,42 @@ test("the repl's commands print a type, show, save, reset and load the session, 
   removed(files);
   assert(run.code === 0 && run.out === "ran\n", `the saved session runs:\n${run.out}\n${run.err}`);
 }, { timeout: 120_000 });
+
+// The line `keys` leave, with a `|` at the cursor, and what the last key did.
+function typed(history: string[], keys: string[]): string {
+  let e: Editing = { chars: [], cursor: 0, shown: history.length, draft: [] };
+  let did = "";
+  for (const k of keys) did = press(e, history, k);
+  return `${e.chars.slice(0, e.cursor as i64).join("")}|${e.chars.slice(e.cursor as i64).join("")} ${did}`;
+}
+
+test("the repl's line editor reads keys from a terminal's bytes", () => {
+  const shown = (bytes: u8[]): string => {
+    const k = keyOf(bytes);
+    return k === undefined ? "more" : `${k.key}:${k.used}`;
+  };
+  same([shown([97]), shown([27, 91, 65]), shown([27, 91, 68]), shown([27, 91, 51, 126]), shown([27, 79, 72]), shown([27, 91]), shown([27]), shown([27, 120]), shown([1]), shown([5]), shown([21]), shown([23]), shown([127]), shown([13]), shown([0xc3, 0xa9]), shown([0xe2, 0x82]), shown([27, 91, 50, 48, 48, 126])].join(" "), "a:1 up:3 left:3 delete:4 home:3 more more none:1 home:1 end:1 ctrl-u:1 ctrl-w:1 backspace:1 enter:1 é:2 more none:6", "keys");
+});
+
+test("the repl's line editor moves, deletes and walks the history as a shell's does", () => {
+  same(typed([], ["a", "b", "c", "left", "left", "x"]), "ax|bc edit", "inserting before the cursor");
+  same(typed([], ["a", "b", "c", "home", "delete", "end", "backspace"]), "b| edit", "home, delete, end and backspace");
+  same(typed([], ["l", "e", "t", " ", "x", " ", " ", "ctrl-w"]), "let | edit", "Ctrl-W deleting the word before the cursor");
+  same(typed([], ["a", "b", "c", "left", "ctrl-u"]), "|c edit", "Ctrl-U deleting to the line's start");
+  same(typed(["one", "two"], ["n", "e", "w", "up"]), "two| edit", "up showing the newest entry");
+  same(typed(["one", "two"], ["n", "e", "w", "up", "up", "up", "down", "down"]), "new| edit", "down coming back to the draft");
+  same(typed(["one"], ["up", "!", "enter"]), "one!| done", "an entry edited and entered");
+  same(typed([], ["ctrl-d"]), "| end", "Ctrl-D on an empty line ending input");
+  same(typed([], ["a", "ctrl-c"]), "a| cancel", "Ctrl-C dropping a line");
+  same(rendered("fish>", { chars: ["a", "b", "c"], cursor: 1, shown: 0, draft: [] }), "\rfish> abc\x1b[K\x1b[2D", "the line drawn");
+});
+
+test("the repl keeps each new line in its history once, and the newest thousand", () => {
+  same(remembered(["a"], "a").join(","), "a", "a repeated line");
+  same(remembered(["a"], "  ").join(","), "a", "a blank line");
+  same(remembered(["a"], "b").join(","), "a,b", "a new line");
+  let many: string[] = [];
+  for (let i = 0; i < 1000; i++) many.push(`${i}`);
+  const kept = remembered(many, "new");
+  same(`${kept.length} ${kept[0]} ${kept[999]}`, "1000 1 new", "the oldest dropped");
+});
