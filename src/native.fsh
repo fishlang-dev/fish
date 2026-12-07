@@ -16344,7 +16344,7 @@ static uint32_t fsh_uni_compose_pair(uint32_t a, uint32_t b) {
 }
 
 // form: 0 NFC, 1 NFD, 2 NFKC, 3 NFKD.
-static void fsh_uni_normalize(fsh_uni_points *out, const uint32_t *in, int64_t n, int32_t form) {
+static void fsh_uni_normalized(fsh_uni_points *out, const uint32_t *in, int64_t n, int32_t form) {
   int compat = form >= 2, compose = form % 2 == 0;
   for (int64_t i = 0; i < n; i++) fsh_uni_decompose(out, in[i], compat);
   // Canonical ordering: each run of non-starters sorted by class, stably.
@@ -16382,7 +16382,7 @@ fsh_str *fsh_uni_normalize(fsh_str *s, int32_t form) {
   int64_t n;
   uint32_t *in = fsh_rt_str_points(s, &n);
   fsh_uni_points out = { NULL, 0, 0 };
-  fsh_uni_normalize(&out, in, n, form);
+  fsh_uni_normalized(&out, in, n, form);
   fsh_str *made = fsh_rt_str_from_points(out.at, out.n, "");
   fsh_rt_free(in);
   fsh_rt_free(out.at);
