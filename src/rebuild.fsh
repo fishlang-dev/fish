@@ -1553,29 +1553,40 @@ export function rebuiltPattern(n: Pattern, r: Ref<Replacements>): Pattern {
       m.low = rebuiltExpr(m.low, r);
       m.high = rebuiltExpr(m.high, r);
       break;
+    case "template":
+      if (m.holes.length > 0) {
+        let i6 = m.holes.splice(0);
+        i6.reverse();
+        while (i6.length > 0) {
+          let e6 = i6.pop()!;
+          e6 = rebuiltPattern(e6, r);
+          m.holes.push(e6);
+        }
+      }
+      break;
     case "variant":
       if (m.args !== undefined) {
-        let o5 = m.args!;
-        if (o5.length > 0) {
-          let i6 = o5.splice(0);
-          i6.reverse();
-          while (i6.length > 0) {
-            let e6 = i6.pop()!;
-            e6 = rebuiltPattern(e6, r);
-            o5.push(e6);
+        let o7 = m.args!;
+        if (o7.length > 0) {
+          let i8 = o7.splice(0);
+          i8.reverse();
+          while (i8.length > 0) {
+            let e8 = i8.pop()!;
+            e8 = rebuiltPattern(e8, r);
+            o7.push(e8);
           }
         }
-        m.args = o5;
+        m.args = o7;
       }
       break;
     case "or":
       if (m.patterns.length > 0) {
-        let i7 = m.patterns.splice(0);
-        i7.reverse();
-        while (i7.length > 0) {
-          let e7 = i7.pop()!;
-          e7 = rebuiltPattern(e7, r);
-          m.patterns.push(e7);
+        let i9 = m.patterns.splice(0);
+        i9.reverse();
+        while (i9.length > 0) {
+          let e9 = i9.pop()!;
+          e9 = rebuiltPattern(e9, r);
+          m.patterns.push(e9);
         }
       }
       break;
@@ -1984,6 +1995,8 @@ export function rebuiltOneOf1(n: Stmt | Pattern, r: Ref<Replacements>): Stmt | P
     case "literal":
       return rebuiltPattern(n, r) as Stmt | Pattern;
     case "range":
+      return rebuiltPattern(n, r) as Stmt | Pattern;
+    case "template":
       return rebuiltPattern(n, r) as Stmt | Pattern;
     case "variant":
       return rebuiltPattern(n, r) as Stmt | Pattern;
@@ -3981,6 +3994,16 @@ export function withIdPattern(n: Pattern, id: usize, by: i64, at?: [usize, usize
         n.end = ((n.end as i64) + by) as usize;
       }
       return n;
+    case "template":
+      n.id = id;
+      if (at !== undefined) {
+        n.start = at[0];
+        n.end = at[1];
+      } else if (by !== 0) {
+        n.start = ((n.start as i64) + by) as usize;
+        n.end = ((n.end as i64) + by) as usize;
+      }
+      return n;
     case "variant":
       n.id = id;
       if (at !== undefined) {
@@ -4024,6 +4047,8 @@ export function idOfPattern(n: Ref<Pattern>): usize {
       return n.id;
     case "range":
       return n.id;
+    case "template":
+      return n.id;
     case "variant":
       return n.id;
     default:
@@ -4048,6 +4073,8 @@ export function markPattern(n: Ref<Pattern>): [usize, usize] {
     case "literal":
       return [n.id, n.start * 1048576 + n.end];
     case "range":
+      return [n.id, n.start * 1048576 + n.end];
+    case "template":
       return [n.id, n.start * 1048576 + n.end];
     case "variant":
       return [n.id, n.start * 1048576 + n.end];
@@ -4562,6 +4589,8 @@ export function clonePattern(n: Ref<Pattern>): Pattern {
       return { kind: "literal" as const, start: n.start, end: n.end, id: n.id, value: cloneExpr(n.value) };
     case "range":
       return { kind: "range" as const, start: n.start, end: n.end, id: n.id, low: cloneExpr(n.low), high: cloneExpr(n.high) };
+    case "template":
+      return { kind: "template" as const, start: n.start, end: n.end, id: n.id, quasis: [...n.quasis], holes: n.holes.map((x1) => clonePattern(x1)) };
     case "variant":
       return { kind: "variant" as const, start: n.start, end: n.end, id: n.id, name: n.name, args: n.args !== undefined ? n.args!.map((x1) => clonePattern(x1)) : undefined };
     case "or":
@@ -4712,6 +4741,8 @@ export function cloneOneOf1(n: Ref<Stmt | Pattern>): Stmt | Pattern {
       return { kind: "literal" as const, start: n.start, end: n.end, id: n.id, value: cloneExpr(n.value) };
     case "range":
       return { kind: "range" as const, start: n.start, end: n.end, id: n.id, low: cloneExpr(n.low), high: cloneExpr(n.high) };
+    case "template":
+      return { kind: "template" as const, start: n.start, end: n.end, id: n.id, quasis: [...n.quasis], holes: n.holes.map((x1) => clonePattern(x1)) };
     case "variant":
       return { kind: "variant" as const, start: n.start, end: n.end, id: n.id, name: n.name, args: n.args !== undefined ? n.args!.map((x1) => clonePattern(x1)) : undefined };
     case "or":

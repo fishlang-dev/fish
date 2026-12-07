@@ -6470,6 +6470,15 @@ class Codegen implements PrintHost, ComptimeHost {
         pass(this, within);
         return;
       }
+      case "template": {
+        if (union !== undefined) {
+          const holds5 = this.conversions().holds(v, union, ["string"]);
+          pass(this, holds5);
+        }
+        const text = union !== undefined ? this.convert(v, info.type, "string") : v;
+        this.templateScan(text, info.quasis, no);
+        return;
+      }
       case "array": {
         const [length, data, same] = [this.temp(), this.temp(), this.temp()];
         this.emit(`${length} = extractvalue ${ARRAY} ${v}, 1`);
@@ -6568,6 +6577,20 @@ class Codegen implements PrintHost, ComptimeHost {
       }
       return;
     }
+    if (info.kind === "template") {
+      const text = info.type !== "string" ? this.convert(v, info.type, "string") : v;
+      const bounds = this.templateScan(text, info.quasis, undefined);
+      for (let k: usize = 0; k < info.holes.length; k++) {
+        const hole: Ref<Pattern> = info.holes[k]!;
+        if (hole.kind !== "ident") continue;
+        // The text is a string of its own, which the binding takes.
+        const [part, slot] = [this.temp(), this.alloca("ptr")];
+        this.emit(`${part} = call ptr @fsh_rt_str_slice(ptr ${text}, i64 ${bounds[k]![0]}, i64 ${bounds[k]![1]}, i32 1)`);
+        this.emit(`store ptr ${part}, ptr ${slot}`);
+        this.bindAll(hole, part, slot, true);
+      }
+      return;
+    }
     if (info.kind === "array") {
       const data = this.temp();
       this.emit(`${data} = extractvalue ${ARRAY} ${v}, 0`);
@@ -6598,6 +6621,65 @@ class Codegen implements PrintHost, ComptimeHost {
         this.bindAll(info.arg, convert2, undefined, false);
       }
     }
+  }
+
+
+  // Where each hole of a template pattern starts and ends in `text`, as `templateBounds` finds
+  // them; with `no`, each test that fails goes there.
+  templateScan(this: Mut<this>, text: string, quasis: Ref<string[]>, no: string | undefined): [string, string][] {
+    const check = (cg: Mut<Codegen>, condition: string) => {
+      if (no === undefined) return;
+      const ok = cg.label();
+      cg.emit(`br i1 ${condition}, label %${ok}, label %${no}`);
+      cg.startBlock(ok);
+    };
+    const flag = (cg: Mut<Codegen>, call: string) => {
+      const [raw, set] = [cg.temp(), cg.temp()];
+      cg.emit(`${raw} = call i32 ${call}`);
+      cg.emit(`${set} = icmp ne i32 ${raw}, 0`);
+      return set;
+    };
+    const length = this.units(text);
+    const first = quasis[0]!;
+    if (first !== "") {
+      const call = `@fsh_rt_str_starts_with(ptr ${text}, ptr ${this.text(first)}, i64 0)`;
+      const starts = flag(this, call);
+      check(this, starts);
+    }
+    const holes = quasis.length - 1;
+    let out: [string, string][] = [];
+    if (holes === 0) {
+      const same = this.temp();
+      this.emit(`${same} = icmp eq i64 ${length}, ${first.length}`);
+      check(this, same);
+      return out;
+    }
+    let at = `${first.length}`;
+    for (let k: usize = 0; k < holes; k++) {
+      const next = quasis[k + 1]!;
+      if (k + 1 === holes) {
+        const [end, after] = [this.temp(), this.temp()];
+        this.emit(`${end} = sub i64 ${length}, ${next.length}`);
+        this.emit(`${after} = icmp sge i64 ${end}, ${at}`);
+        check(this, after);
+        if (next !== "") {
+          const call = `@fsh_rt_str_ends_with(ptr ${text}, ptr ${this.text(next)}, i64 ${length})`;
+          const ends = flag(this, call);
+          check(this, ends);
+        }
+        out.push([at, end]);
+      } else {
+        const [found, seen, past] = [this.temp(), this.temp(), this.temp()];
+        const piece = this.text(next);
+        this.emit(`${found} = call i64 @fsh_rt_str_index_of(ptr ${text}, ptr ${piece}, i64 ${at})`);
+        this.emit(`${seen} = icmp sge i64 ${found}, 0`);
+        check(this, seen);
+        this.emit(`${past} = add i64 ${found}, ${next.length}`);
+        out.push([at, found]);
+        at = past;
+      }
+    }
+    return out;
   }
 
 

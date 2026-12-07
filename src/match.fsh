@@ -30,7 +30,10 @@ export type PatternTest =
   | { kind: "array"; element: Type; items: Pattern[] }
   // A `member`, an integer type or `string`, from `low` to `high`, both included: the integer, or
   // the code point of a string of one character.
-  | { kind: "range"; member: Type; low: bigint; high: bigint };
+  | { kind: "range"; member: Type; low: bigint; high: bigint }
+  // A string with these pieces around its holes: each hole but the last ends where the next
+  // piece is first found, and the last ends where the final piece starts the string's end.
+  | { kind: "template"; quasis: string[]; holes: Pattern[] };
 export type PatternInfo = { type: Type } & PatternTest;
 
 export type LiteralValue = string | bigint | boolean | f64 | null;
@@ -64,6 +67,7 @@ export function lowerPattern(typing: Mut<Typing>, info: PatternInfo): PatternInf
   if (info.kind === "literal") return { ...info, type };
   if (info.kind === "or") return { ...info, type };
   if (info.kind === "range") return { ...info, type };
+  if (info.kind === "template") return { ...info, type, holes: info.holes.map((h) => clonePattern(h)) };
   if (info.kind === "none") return { kind: "none", type };
   return { kind: "any", type };
 }
@@ -192,9 +196,36 @@ export function bindings(p: Ref<Pattern>): Extract<Pattern, { kind: "ident" }>[]
       return p.props.flatMap((prop) => bindings(prop.value));
     case "array":
       return p.elements.flatMap((e): Extract<Pattern, { kind: "ident" }>[] => (e !== undefined ? bindings(e) : []));
+    case "template":
+      return p.holes.flatMap((h) => bindings(h));
     default:
       return [];
   }
+}
+
+// Where each hole of a template pattern starts and ends in `s`, in UTF-16 units, or undefined
+// when `s` doesn't match. Codegen emits the same steps.
+export function templateBounds(s: string, quasis: Ref<string[]>): [i64, i64][] | undefined {
+  const first = quasis[0]!;
+  if (!s.startsWith(first)) return undefined;
+  const holes = quasis.length - 1;
+  if (holes === 0) return s.length === first.length ? [] : undefined;
+  let out: [i64, i64][] = [];
+  let at: i64 = first.length as i64;
+  for (let k: usize = 0; k < holes; k++) {
+    const next = quasis[k + 1]!;
+    if (k + 1 === holes) {
+      const end: i64 = (s.length as i64) - (next.length as i64);
+      if (!s.endsWith(next) || end < at) return undefined;
+      out.push([at, end]);
+    } else {
+      const found = s.indexOf(next, at);
+      if (found < 0) return undefined;
+      out.push([at, found]);
+      at = found + (next.length as i64);
+    }
+  }
+  return out;
 }
 
 // The kinds of value a type has, for coverage: each literal, the empty value, each variant, or
