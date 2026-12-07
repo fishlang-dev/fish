@@ -226,7 +226,7 @@ async function main(): Promise<void> throws IoError | AbortError {
 // expect: no colon|HTTP/1.1 400 Bad Request|true
 // expect: space before colon|HTTP/1.1 400 Bad Request|true
 // expect: bad length|HTTP/1.1 400 Bad Request|true
-// expect: chunked|HTTP/1.1 501 Not Implemented|true
+// expect: coding|HTTP/1.1 501 Not Implemented|true
 // expect: still serving|HTTP/1.1 200 OK|false
 // Requests the server won't serve get their status and a closed connection; others go on.
 async function ask(port: i64, raw: string): Promise<string> throws IoError {
@@ -259,7 +259,7 @@ async function main(): Promise<void> throws IoError {
   await check(port, "no colon", "GET / HTTP/1.1\r\nHost\r\n\r\n");
   await check(port, "space before colon", "GET / HTTP/1.1\r\nHost : x\r\n\r\n");
   await check(port, "bad length", "POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 12x\r\n\r\n");
-  await check(port, "chunked", "POST / HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n");
+  await check(port, "coding", "POST / HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: gzip, chunked\r\n\r\n");
   const conn = await TcpStream.connect("127.0.0.1", port);
   await conn.write(new TextEncoder().encode("GET / HTTP/1.1\r\nHost: h\r\n\r\n"));
   const got = await conn.read(4096);
@@ -1562,4 +1562,73 @@ async function main(): Promise<void> throws IoError {
   } catch (e) {
     console.log(e.message);
   }
+}
+// case: http_chunked
+// expect: two chunks|true|2
+// expect: empty|HTTP/1.1 200 OK|[]
+// expect: continue|true|true
+// expect: upper hex|HTTP/1.1 200 OK|[0123456789]
+// expect: at the limit|HTTP/1.1 200 OK|[helloworld]
+// expect: over the limit|HTTP/1.1 413 Content Too Large|true
+// expect: both lengths|HTTP/1.1 400 Bad Request|true
+// expect: http/1.0|HTTP/1.1 400 Bad Request|true
+// expect: chunked not last|HTTP/1.1 400 Bad Request|true
+// expect: other coding|HTTP/1.1 501 Not Implemented|true
+// expect: bad size|HTTP/1.1 400 Bad Request|true
+// expect: bare LF|HTTP/1.1 400 Bad Request|true
+// expect: no CR LF after data|HTTP/1.1 400 Bad Request|true
+// A chunked request body is decoded for the handler, its extensions and trailers dropped and the
+// next request on the connection kept; framing that could be read two ways is refused, and
+// maxBodySize limits the decoded size.
+async function ask(port: i64, raw: string): Promise<string> throws IoError | AbortError {
+  const conn = await TcpStream.connect("127.0.0.1", port);
+  await conn.write(new TextEncoder().encode(raw));
+  let all: u8[] = [];
+  while (true) {
+    const got = await conn.read(4096, AbortSignal.timeout(5000));
+    if (got.length === 0) break;
+    for (const b of got) all.push(b);
+  }
+  return new TextDecoder().decode(all);
+}
+
+async function listen(limit: i64): Promise<i64> {
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", maxBodySize: limit, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+    const body = await req.text();
+    return new Response("[" + body + "]");
+  }));
+  while (found.port.load() === 0) await sleep(1);
+  return found.port.load();
+}
+
+async function body(port: i64, label: string, raw: string): Promise<void> throws IoError | AbortError {
+  const text = await ask(port, raw);
+  console.log(label + "|" + text.split("\r\n")[0] + "|" + text.split("\r\n\r\n")[1]);
+}
+
+async function refused(port: i64, label: string, raw: string): Promise<void> throws IoError | AbortError {
+  const text = await ask(port, raw);
+  console.log(label + "|" + text.split("\r\n")[0] + "|" + String(text.includes("connection: close")));
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const port = await listen(10);
+  const start = "POST / HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n";
+  const two = await ask(port, start + "\r\n5;ext=1\r\nhello\r\n5\r\nworld\r\n0\r\nx-trailer: 1\r\n\r\nGET /next HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n");
+  console.log("two chunks|" + String(two.includes("[helloworld]")) + "|" + String(two.split("HTTP/1.1 200 OK").length - 1));
+  await body(port, "empty", start + "Connection: close\r\n\r\n0\r\n\r\n");
+  const go = await ask(port, start + "Connection: close\r\nExpect: 100-continue\r\n\r\n2\r\nhi\r\n0\r\n\r\n");
+  console.log("continue|" + String(go.startsWith("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK")) + "|" + String(go.endsWith("[hi]")));
+  await body(port, "upper hex", start + "Connection: close\r\n\r\nA\r\n0123456789\r\n0\r\n\r\n");
+  await body(port, "at the limit", start + "Connection: close\r\n\r\n5\r\nhello\r\n5\r\nworld\r\n0\r\n\r\n");
+  await refused(port, "over the limit", start + "\r\n5\r\nhello\r\n6\r\nworld!\r\n0\r\n\r\n");
+  await refused(port, "both lengths", start + "Content-Length: 7\r\n\r\n2\r\nhi\r\n0\r\n\r\n");
+  await refused(port, "http/1.0", "POST / HTTP/1.0\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n");
+  await refused(port, "chunked not last", "POST / HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked, gzip\r\n\r\n");
+  await refused(port, "other coding", "POST / HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: gzip, chunked\r\n\r\n");
+  await refused(port, "bad size", start + "\r\nzz\r\nhi\r\n0\r\n\r\n");
+  await refused(port, "bare LF", start + "\r\n2;x\nab\r\nhi\r\n0\r\n\r\n");
+  await refused(port, "no CR LF after data", start + "\r\n2\r\nhiX\r\n0\r\n\r\n");
 }
