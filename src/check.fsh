@@ -1,4 +1,5 @@
 import { memberKey, type Replaced } from "./edits.fsh";
+import { didYouMean } from "./suggest.fsh";
 import { cloneBody, cloneSignature, declareClass, extend, inherited, instanceCopy, isLifetime, selfTyped, separatePrivateNames, shownName, type Body, type ClassInfo } from "./classes.fsh";
 import { crossingOf, rustClassOf } from "./rust.fsh";
 import { fileEnd, fileStart, newDeclarations, newTables, timingEnd, timingStart, type Compilation, type Declarations, type Tables } from "./compilation.fsh";
@@ -2626,7 +2627,7 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     this.tables.typing.closeUnknown();
     this.unknownJson();
     this.tables.typing.layOutForCodegen();
-    let found = warnings(this.tables, compiledIds, (b) => required.has(b.bodyId));
+    let found = warnings(this.tables, compiledIds, (b) => required.has(b.bodyId), this.broken, this.continued, this.exhaustive);
     if (this.tables.editionWarnings !== undefined) for (const w of this.tables.editionWarnings!) found.push(w.clone());
     return { instances: compiledIds, warnings: found };
   }
@@ -3165,7 +3166,8 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     }
     if (missing.length > 0) {
       const life = missing.shift()!;
-      throw new CompileError("E0209", `cannot find lifetime '${life.name}'; declare it as '<${life.name} extends Lifetime>'`, life.start, life.end);
+      const hint = didYouMean(life.name, declared);
+      throw new CompileError("E0209", `cannot find lifetime '${life.name}'${hint !== "" ? hint : `; declare it as '<${life.name} extends Lifetime>'`}`, life.start, life.end);
     }
   }
 
@@ -5607,7 +5609,7 @@ class BodyChecker implements Context, GuardHost {
         const part = parts.get(typeof prop.key === "string" ? prop.key : "");
         if (part !== undefined) this.destructureWrite(out, prop.value, cloneExpr(part));
         else if (prop.value.kind === "default") this.destructureWrite(out, prop.value.target, cloneExpr(prop.value.value));
-        else throw new CompileError("E0003", `the object on the right has no property '${keyText(prop.key)}' for this target`, prop.start, prop.end);
+        else throw new CompileError("E0003", `the object on the right has no property '${keyText(prop.key)}' for this target${typeof prop.key === "string" ? didYouMean(prop.key, [...parts.keys()]) : ""}`, prop.start, prop.end);
       }
       return;
     }
@@ -5987,7 +5989,7 @@ class BodyChecker implements Context, GuardHost {
         const found = members.map((m) => this.cx.tables.typing.field(m as ClassType | ObjectType, key));
         const method = w?.kind === "interface" && w.methods.some((m) => m.name === key);
         if (method) throw new CompileError("E0003", `'{ ... }' can't take method '${key}' out of '${this.cx.tables.typing.show(whole)}'; call it on the value, as in 'x.${key}()'`, p.start, p.end);
-        if (found.some((f) => f === undefined)) throw new CompileError("E0502", `property '${key}' does not exist on type '${this.cx.tables.typing.show(whole)}'`, p.start, p.end);
+        if (found.some((f) => f === undefined)) throw new CompileError("E0502", `property '${key}' does not exist on type '${this.cx.tables.typing.show(whole)}'${didYouMean(key, this.sharedFields(members))}`, p.start, p.end);
         taken.add(key);
         const object = this.partFrom(source, indexes, held, { start: p.start, end: p.end });
         const fieldType = this.cx.tables.typing.unionType(found.map((f) => f!.type));
@@ -6736,7 +6738,7 @@ class BodyChecker implements Context, GuardHost {
         if (isUsing(s.keyword)) this.usingDeclared(s, d);
         if (d.init?.kind === "arrow" && d.target.kind === "ident" && s.keyword === "const" && d.init.typeParams.some((p) => !isLifetime(p))) {
           const fn = arrowFunction(this.cx.tables.ids, d.target.name, { ...d.init }, d);
-          return this.lift(s, d.target.name, fn);
+          return this.lift(s, d.target.name, fn, false);
         }
         if (d.target.kind === "array" || d.target.kind === "object") return this.destructured(s, d, d.target);
         if (this.cx.tables.loopParts.has(d)) return this.loopPart(s, d);
@@ -6793,7 +6795,11 @@ class BodyChecker implements Context, GuardHost {
       // A nested function is a closure under its name, lending what it uses per call.
       case "function": {
         if (s.body === undefined) throw unsupported("nested functions without a body", s);
-        if (s.typeParams.some((p) => !isLifetime(p)) && !s.generator && !s.macro) return this.lift(s, s.name, { ...s, body: s.body.slice() });
+        // An overloaded nested function is made apart from the body around it, as a generic one
+        // is, so its calls choose among its signatures' functions as a top-level one's do.
+        if (s.overloadNames !== undefined) return this.lift(s, s.name, { ...s, body: s.body.slice() }, true);
+        if (s.signature === true) return this.liftSignature(s, { ...s, body: s.body.slice() });
+        if (s.typeParams.some((p) => !isLifetime(p)) && !s.generator && !s.macro) return this.lift(s, s.name, { ...s, body: s.body.slice() }, false);
         if (s.typeParams.length > 0) throw unsupported("generic nested functions", s);
         if (s.generator) throw unsupported("nested generator functions", s);
         if (s.macro) throw unsupported("nested macros", s);
@@ -7388,7 +7394,11 @@ class BodyChecker implements Context, GuardHost {
       const message = s.kind === "break" ? "'break' can only be used inside a loop or 'switch'" : "'continue' can only be used inside a loop";
       throw new CompileError("E0604", message, s.start, s.end);
     }
-    if ((target === undefined)) throw new CompileError("E0604", `cannot find label '${s.label}'`, s.start, s.end);
+    if ((target === undefined)) {
+      let labels: string[] = [];
+      for (const t of this.state.targets) if (t.label !== undefined) labels.push(t.label!);
+      throw new CompileError("E0604", `cannot find label '${s.label}'${didYouMean(s.label, labels)}`, s.start, s.end);
+    }
     if (s.kind === "break") return cloneStmt(target.stmt);
     if ((target.loop === undefined)) throw new CompileError("E0604", "'continue' can only jump to a label on a loop", s.start, s.end);
     return cloneStmt(target.loop);
@@ -7400,6 +7410,19 @@ class BodyChecker implements Context, GuardHost {
   // marks by giving it the type `never`.
   private ruledOut(): boolean {
     return this.state.facts.some((m) => [...m.values()].includes("never"));
+  }
+
+  // The fields every one of these object, class or interface types has, which a destructuring
+  // typo may have meant.
+  sharedFields(members: Ref<Type[]>): string[] {
+    let out: string[] = [];
+    if (members.length === 0) return out;
+    const first = members[0]!;
+    if (typeof first === "string") return out;
+    for (const f of this.cx.tables.typing.fieldsOf(first)) {
+      if (members.every((m) => typeof m !== "string" && this.cx.tables.typing.field(m as ClassType | ObjectType, f.name) !== undefined)) out.push(f.name);
+    }
+    return out;
   }
 
   leaves(stmts: Ref<Stmt[]>): boolean {
@@ -7482,8 +7505,33 @@ class BodyChecker implements Context, GuardHost {
   // A generic function written in a body, or a generic arrow a const holds, is a generic
   // function of its own, instantiated per call, so it can use nothing of the body around it.
   /** @throws {CompileError} */
-  lift(this: Mut<this>, s: Ref<Stmt>, name: string, fn: Func): undefined {
-    this.lifted(cloneStmt(s), name, fn, `'${name}'`);
+  lift(this: Mut<this>, s: Ref<Stmt>, name: string, fn: Func, overloaded: boolean): undefined {
+    this.lifted(cloneStmt(s), name, fn, `'${name}'`, overloaded, undefined, undefined);
+    const empty = this.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "empty", start: s.start, end: s.end });
+    return this.statement(empty) as undefined;
+  }
+
+  // A nested overload signature's function, lifted after its implementation, which it calls under
+  // the name that was lifted to, and listed among the implementation's overloads.
+  /** @throws {CompileError} */
+  liftSignature(this: Mut<this>, s: Ref<Stmt>, fn: Func): undefined {
+    const name = fn.name.slice(0, fn.name.lastIndexOf(" overload "));
+    // Lowering puts the implementation right before its signatures' functions.
+    const local = this.lookup(name, undefined)!;
+    const implementation = this.cx.localOf(local).generic!;
+    const target = this.cx.tables.arenas.bodyOf(implementation).name;
+    const symbol = this.lifted(cloneStmt(s), fn.name, fn, `'${name}'`, true, name, target);
+    const id = this.cx.byName.get(symbol)!;
+    const had = this.cx.tables.arenas.bodyOf(implementation).overloads;
+    let ids: BodyId[] = had !== undefined ? had!.slice() : [];
+    if (!ids.includes(id)) ids.push(id);
+    // In the order the signatures are written, which messages list and calls try them in, whatever
+    // order the statements were checked in.
+    let starts = new Map<BodyId, i64>();
+    for (const b of ids) starts.set(b, this.cx.tables.arenas.bodyOf(b).start as i64);
+    ids.sort((a, b) => starts.get(a)! - starts.get(b)!);
+    let body = this.cx.tables.arenas.bodyMut(implementation);
+    body.overloads = ids;
     const empty = this.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "empty", start: s.start, end: s.end });
     return this.statement(empty) as undefined;
   }
@@ -7493,7 +7541,7 @@ class BodyChecker implements Context, GuardHost {
   /** @throws {CompileError} */
   liftArrow(this: Mut<this>, e: Ref<Extract<Expr, { kind: "arrow" }>>): Expr {
     const made = arrowFunction(this.cx.tables.ids, "", { ...e }, e);
-    const symbol = this.lifted(cloneExpr(e), "", made, "this arrow");
+    const symbol = this.lifted(cloneExpr(e), "", made, "this arrow", false, undefined, undefined);
     return this.cx.tables.rewrites.replace(e, { id: 0, kind: "ident", name: symbol, start: e.start, end: e.end });
   }
 
@@ -7503,19 +7551,23 @@ class BodyChecker implements Context, GuardHost {
     return scope === undefined ? [] : [...scope.keys()];
   }
 
-  // Lifts a generic function out of the body around it, once per place it is written. `who`
-  // names it in messages.
+  // Lifts a generic or overloaded function out of the body around it, once per place it is
+  // written. `who` names it in messages. An overload signature's function calls its
+  // implementation, `implName`, by `implSymbol`, the name that was lifted to. Whether it is
+  // overloaded comes from the caller: `fn` is an implicit type parameter, and an argument made by
+  // spreading a statement has no `overloadNames` or `signature` field to read here.
   /** @throws {CompileError} */
-  lifted(this: Mut<this>, key: Stmt | Expr, name: string, fn: Func, who: string): string {
+  lifted(this: Mut<this>, key: Stmt | Expr, name: string, fn: Func, who: string, overloaded: boolean, implName: string | undefined, implSymbol: string | undefined): string {
+    const kind = overloaded ? "overloaded" : "generic";
     if (holdsNode({ of: "stmts", node: fn.body }, (n) => n.of === "expr" && n.node.kind === "this")) {
-      throw new CompileError("E0409", `${who} is generic, so it is made anew for each call and can't use 'this'; pass what it needs as a parameter`, fn.start, fn.end);
+      throw new CompileError("E0409", `${who} is ${overloaded ? "overloaded, so it is made apart from the function around it" : "generic, so it is made anew for each call"} and can't use 'this'; pass what it needs as a parameter`, fn.start, fn.end);
     }
     // It is checked apart from the body around it, so a name that body declares anywhere,
     // before or after, a sibling generic function or a type parameter included, would mean
     // something else inside it.
     const around = new Set([...declaredIn(this.f()), ...this.scopeNames(), ...this.scopeList().flatMap((s) => [...s.keys()])]);
     for (const n of freeNames(fn.params, fn.body)) {
-      if (n !== name && (around.has(n) || this.lookup(n, undefined) !== undefined)) throw new CompileError("E0409", `${who} is generic, so it is made apart from the function around it and can't use '${n}' from there; pass it as a parameter, or declare it at the top level`, fn.start, fn.end);
+      if (n !== name && n !== implName && (around.has(n) || this.lookup(n, undefined) !== undefined)) throw new CompileError("E0409", `${who} is ${kind}, so it is made apart from the function around it and can't use '${n}' from there; pass it as a parameter, or declare it at the top level`, fn.start, fn.end);
     }
     const outer = (n: AnyNode) => {
       if (n.of !== "typeNode" || n.node.kind !== "ref") return false;
@@ -7523,7 +7575,7 @@ class BodyChecker implements Context, GuardHost {
       return around.has(name) && !fn.typeParams.some((p) => p.name === name);
     };
     const typed = fn.params.some((p) => holdsNode({ of: "param", node: p }, outer)) || (fn.returnType !== undefined && holdsNode({ of: "typeNode", node: fn.returnType }, outer)) || holdsNode({ of: "stmts", node: fn.body }, outer);
-    if (typed) throw new CompileError("E0409", `${who} is generic, so it is made apart from the function around it and can't use its types; declare it at the top level`, fn.start, fn.end);
+    if (typed) throw new CompileError("E0409", `${who} is ${kind}, so it is made apart from the function around it and can't use its types; declare it at the top level`, fn.start, fn.end);
     const known = this.cx.tables.liftedFunctions.get(key);
     if (known !== undefined) return known.symbol;
     const id = nextId(this.cx.tables.ids);
@@ -7533,8 +7585,13 @@ class BodyChecker implements Context, GuardHost {
     let symbol = `${enclosing.name}.${name !== "" ? name : "arrow"}+${fn.start - enclosing.start}`;
     if (this.cx.byName.has(symbol)) symbol = `${symbol}@${fn.start}`;
     // Its calls of itself call what it was lifted to.
+    // Plain strings, not the optional parameters: a closure reading those leaves this method's
+    // generic instance partly untyped, and codegen then fails on it.
+    const implFrom = implName ?? "";
+    const implTo = implSymbol ?? "";
     walk({ of: "stmts", node: fn.body }, (n) => {
       if (n.of === "expr" && n.node.kind === "call" && n.node.callee.kind === "ident" && n.node.callee.name === name) this.cx.tables.rewrites.replace(n.node.callee, { ...n.node.callee, name: symbol });
+      if (implTo !== "" && n.of === "expr" && n.node.kind === "call" && n.node.callee.kind === "ident" && n.node.callee.name === implFrom) this.cx.tables.rewrites.replace(n.node.callee, { ...n.node.callee, name: implTo });
     });
     this.cx.tables.liftedFunctions.set(key, { name, symbol });
     const added = this.cx.addBody({ ...fn, id, name: symbol });

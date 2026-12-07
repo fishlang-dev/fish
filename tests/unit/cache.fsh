@@ -429,7 +429,10 @@ test("a dev build keeps std's object across edits to the program's own code", ()
   }
   const aggregate = base.replace("console.log(res.status, body);", "console.log(res.status, body, new AggregateError([1, 2]).errors.length);");
   same(built(aggregate), "200 user 7 2\n", "the program using more of std");
-  assert(stdObjects(cache).length === first.length + 1, `std's objects after using more of it: ${JSON.stringify(stdObjects(cache))}`);
+  // std's parts are filled in order up to a size, so what more of std adds can push the start of
+  // the part after it along too, but not every part is made again.
+  const after = stdObjects(cache);
+  assert(after.length > first.length && after.length - first.length < first.length, `std's objects after using more of it: ${JSON.stringify(after)}`);
   removed(root);
 }, { timeout: 120_000 });
 

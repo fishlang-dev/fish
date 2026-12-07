@@ -1,8 +1,10 @@
-// DWARF line tables for a `-g` build, added to codegen's IR after the fact. Codegen marks each of
-// the program's own functions with `;fsh.fn <start> <end>` as its first line, and each change of the
-// source it is lowering with `;fsh.at <start> <end>`, offsets into the program's sources. Each marked
-// function gets a `DISubprogram`, and each of its instructions the `DILocation` of the last mark
-// before it, so debuggers step through `.fsh` lines. Nothing else in the module is touched.
+// DWARF debug info for a `-g` build, added to codegen's IR after the fact. Codegen marks each of
+// the program's own functions with `;fsh.fn <start> <end>` as its first line, each change of the
+// source it is lowering with `;fsh.at <start> <end>`, offsets into the program's sources, and each
+// parameter and local slot with `;fsh.var`. Each marked function gets a `DISubprogram`, each of its
+// instructions the `DILocation` of the last mark before it, and each variable a `DILocalVariable`
+// declared on its slot, so debuggers step through `.fsh` lines and show values. Nothing else in the
+// module is touched.
 
 import { resolve, basename, dirname, relative } from "node:path";
 import { movedOffset, type Source } from "./diag.fsh";
@@ -12,6 +14,8 @@ import { quoted as escapedName } from "./codegen.fsh";
 
 const FN = /^ {2};fsh\.fn (\d+) \d+$/;
 const AT = /^ {2};fsh\.at (\d+) \d+$/;
+// Where a variable is declared or `-`, its parameter number or 0, its slot, its name and its type.
+const VAR = /^ {2};fsh\.var (-|\d+) (\d+) (%[-\w$.]+|%"[^"]*") "([^"]*)" (.*)$/;
 // A condition's branch, marked for coverage, says nothing to a line table.
 const BRANCH = /^ {2};fsh\.br /;
 
@@ -73,7 +77,7 @@ export function withDebugInfo(ir: string, src: string, file: string, sources: So
   const fileText = (path: string): string => `!DIFile(filename: ${quoted(basename(path))}, directory: ${quoted(fromHere(dirname(path)))})`;
   // The unit, its module flags, the one signature every subprogram has, and the entry's file.
   let meta: string[] = [
-    `distinct !DICompileUnit(language: DW_LANG_C, file: !4, producer: "fishc", isOptimized: ${optimized}, runtimeVersion: 0, emissionKind: LineTablesOnly)`,
+    `distinct !DICompileUnit(language: DW_LANG_C, file: !4, producer: "fishc", isOptimized: ${optimized}, runtimeVersion: 0, emissionKind: FullDebug)`,
     '!{i32 7, !"Dwarf Version", i32 4}',
     '!{i32 2, !"Debug Info Version", i32 3}',
     "!DISubroutineType(types: !{})",
@@ -96,6 +100,8 @@ export function withDebugInfo(ir: string, src: string, file: string, sources: So
   // is marked. In a marked function, `subprogram` is its node, `home` its file and `here` the
   // location its next instruction gets.
   let [header, label, subprogram, home, here] = ["", "", "", "", ""];
+  let fnLine: usize = 0;
+  let declared = false;
   let locations = new Map<string, string>();
   const at = (line: usize, col: usize, scope: string): string => {
     const key = `${scope}:${line}:${col}`;
@@ -116,8 +122,9 @@ export function withDebugInfo(ir: string, src: string, file: string, sources: So
         // Codegen escapes a quote in a symbol, so the first `"(` ends its name.
         const name = header.slice(header.indexOf('@"fsh.') + 6, header.indexOf('"('));
         const scope = fileNode(start.file);
-        subprogram = node(`distinct !DISubprogram(name: "${name}", linkageName: "fsh.${name}", scope: ${scope}, file: ${scope}, line: ${start.line}, type: ${signature}, scopeLine: ${start.line}, spFlags: DISPFlagDefinition${optimized ? " | DISPFlagOptimized" : ""}, unit: ${unit})`);
+        subprogram = node(`distinct !DISubprogram(name: "${name}", scope: ${scope}, file: ${scope}, line: ${start.line}, type: ${signature}, scopeLine: ${start.line}, spFlags: DISPFlagDefinition${optimized ? " | DISPFlagOptimized" : ""}, unit: ${unit})`);
         home = start.file;
+        fnLine = start.line;
         here = at(start.line, start.col, subprogram);
         result.push(header.replace(/ \{$/, ` !dbg ${subprogram} {`));
         result.push(label);
@@ -125,9 +132,18 @@ export function withDebugInfo(ir: string, src: string, file: string, sources: So
       [header, label] = ["", ""];
     } else if (subprogram === "" || !line.startsWith("  ")) {
       if (line === "}") subprogram = "";
-      result.push(line);
+      if (!VAR.test(line)) result.push(line);
     } else if (BRANCH.test(line)) {
       continue;
+    } else if (VAR.test(line)) {
+      const v = VAR.exec(line)!;
+      // A variable declared in another file, as a default value's can be, gets its function's line.
+      const where = v[1]! === "-" ? undefined : place(Number(v[1]!)! as usize);
+      const declaredAt = where !== undefined && where.file === home ? where.line : fnLine;
+      const arg = v[2]! === "0" ? "" : `arg: ${v[2]!}, `;
+      const variable = node(`!DILocalVariable(name: "${v[4]!}", ${arg}scope: ${subprogram}, file: ${fileNode(home)}, line: ${declaredAt}, type: ${v[5]!})`);
+      result.push(`  call void @llvm.dbg.declare(metadata ptr ${v[3]!}, metadata ${variable}, metadata !DIExpression()), !dbg ${here}`);
+      declared = true;
     } else {
       const moved = AT.exec(line);
       if (moved === null) result.push(`${line}, !dbg ${here}`);
@@ -140,5 +156,6 @@ export function withDebugInfo(ir: string, src: string, file: string, sources: So
     }
   }
   const numbered = meta.map((text, n) => `!${n} = ${text}\n`).join("");
+  if (declared) result.push("declare void @llvm.dbg.declare(metadata, metadata, metadata)");
   return `${result.join("\n")}\n!llvm.dbg.cu = !{${unit}}\n!llvm.module.flags = ${flags}\n${numbered}`;
 }

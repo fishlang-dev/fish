@@ -299,6 +299,17 @@ export class AstValues implements Builder<Value> {
     return retag(typing, copyValue(this.holes[i]), this.types[i], into);
   }
 
+  spliceList(typing: Mut<Typing>, i: usize, into: Type): Value[] {
+    let out: Value[] = [];
+    const held = copyValue(this.holes[i]);
+    if (!isItems(held)) return out;
+    const t = this.types[i];
+    const r = t !== undefined && typeof t !== "string" ? typing.rec(t) : undefined;
+    const element = r !== undefined && r.kind === "array" ? r.element : undefined;
+    for (const x of held.items) out.push(retag(typing, copyValue(x), element, into));
+    return out;
+  }
+
   // A splice where a name goes: the name of the identifier it is.
   /** @throws {CompileError} */
   name(i: usize): Value {
@@ -1000,21 +1011,33 @@ class Interpreter<H extends ComptimeHost> {
         let scope = new Map<string, string>();
         let spans = new Set<string>();
         for (const v of values) {
-          const bound = this.quoteEntry(this.host.tables.quoteScopes, v);
-          if (bound !== undefined) for (const [k, x] of bound) scope.set(k, x);
-          const made = this.quoteEntry(this.host.tables.quotedSpans, v);
-          if (made !== undefined) for (const x of made) spans.add(x);
+          for (const part of quotesIn(v)) {
+            const bound = this.quoteEntry(this.host.tables.quoteScopes, part);
+            if (bound !== undefined) for (const [k, x] of bound) scope.set(k, x);
+            const made = this.quoteEntry(this.host.tables.quotedSpans, part);
+            if (made !== undefined) for (const x of made) spans.add(x);
+          }
         }
         spans.add(`${e.start}:${e.end}`);
         let free: Free = new Map<string, string>();
         let frees: (Free | undefined)[] = [];
         let within: Set<string>[] = [];
         for (const v of values) {
-          const q = quoteOf(v);
-          const inner = q === undefined ? undefined : this.host.tables.quoteFrees.get(q);
-          frees.push(inner === undefined ? undefined : copyNames(inner));
-          const made = q === undefined ? undefined : this.host.tables.quotedSpans.get(q);
-          within.push(made === undefined ? new Set<string>() : copyStrings(made));
+          let inner: Free = new Map<string, string>();
+          let leaves = false;
+          let made = new Set<string>();
+          for (const part of quotesIn(v)) {
+            const q = quoteOf(part);
+            const own = q === undefined ? undefined : this.host.tables.quoteFrees.get(q);
+            if (own !== undefined) {
+              leaves = true;
+              for (const [k, x] of own) inner.set(k, x);
+            }
+            const spans = q === undefined ? undefined : this.host.tables.quotedSpans.get(q);
+            if (spans !== undefined) for (const x of spans) made.add(x);
+          }
+          frees.push(leaves ? inner : undefined);
+          within.push(made);
         }
         let made: Value;
         try {
@@ -2686,6 +2709,13 @@ function firstOfKind(typing: Ref<Typing>, members: Ref<Type[]>, kind: string): T
 }
 
 // The number naming a quote's value in the quote tables, when it is one or a clone of one.
+// The quotes a splice's value holds: itself, or each statement of an array spliced into a list of
+// statements, which share their bindings with the quote around them as one quote does.
+function quotesIn(v: Ref<Value>): Value[] {
+  if (isItems(v) && v.quote === undefined) return copyValues(v.items);
+  return [copyValue(v)];
+}
+
 function quoteOf(v: Ref<Value>): usize | undefined {
   if (isMember(v)) return quoteOf(payload(v));
   if (isRecord(v)) return v.quote;

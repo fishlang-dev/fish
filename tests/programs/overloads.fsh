@@ -332,3 +332,52 @@ function f(x: string): i64;
 function f(x: i64 | string): i64 | string { return x; }
 const K: string = f(1);
 function main() { console.log(K); }
+// case: overload_nested
+// expect: 3
+// expect: x!
+// expect: 3
+// expect: flag count
+// Overloads in a function's body, and in a block inside it, chosen as a top-level function's are.
+function main() {
+  function pick(x: i64): i64;
+  function pick(x: string): string;
+  function pick(x: i64 | string): i64 | string {
+    if (typeof x === "string") return x + "!";
+    return x + 1;
+  }
+  function count(x: i64): i64;
+  function count(x: string): i64;
+  function count(x: i64 | string): i64 {
+    if (typeof x === "string") return count(x.length as i64);
+    return x;
+  }
+  const n: i64 = pick(2);
+  const s: string = pick("x");
+  console.log(n);
+  console.log(s);
+  console.log(count("abc"));
+  {
+    function label(x: boolean): string;
+    function label(x: i64): string;
+    function label(x: boolean | i64): string {
+      return typeof x === "boolean" ? "flag" : "count";
+    }
+    console.log(label(true), label(3));
+  }
+}
+// case: overload_nested_no_match
+// error: no overload of 'f' takes (boolean); its overloads are (x: i64): string, (x: string): string
+function main() {
+  function f(x: i64): string;
+  function f(x: string): string;
+  function f(x: i64 | string): string { return "a"; }
+  console.log(f(true));
+}
+// case: overload_nested_capture
+// error: 'f' is overloaded, so it is made apart from the function around it and can't use 'k' from there; pass it as a parameter, or declare it at the top level
+function main() {
+  const k = 1;
+  function f(x: i64): i64;
+  function f(x: i64 | string): i64 { return k; }
+  console.log(f(1));
+}

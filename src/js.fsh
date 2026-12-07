@@ -11,13 +11,14 @@ export type { JsName };
 const LOWERED = new Map<string, string>([["number", "f64"], ["any", "JsValue"], ["unknown", "JsValue"], ["object", "JsValue"]]);
 
 function kindShown(kind: string): string {
-  return kind === "enum" ? "an enum" : kind === "namespace" ? "a namespace" : "a declaration";
+  return kind === "namespace" ? "a namespace" : "a declaration";
 }
 
 // The declaration a name stands for, as a statement of the program: a copy of it under that name,
 // its types lowered to Fish's and marked as JS. A function stays one, a const becomes a function
-// read as a value, an interface or an object type alias a JS handle's shape, and a class the
-// shape of its instances with its constructors and statics. Its spans stay those of its file.
+// read as a value, an interface or an object type alias a JS handle's shape, a class the shape of
+// its instances with its constructors and statics, and an enum, `declare` or `const` alike, a Fish
+// enum, whose members cross as the numbers or strings they are. Its spans stay those of its file.
 /** @throws {CompileError} */
 export function jsDeclaration(ids: Mut<Ids>, declared: Ref<Declared>, scope: Ref<Stmt[]>, name: string, specifier: string, pkg: usize, at: Ref<Span>, exported: string = name): Stmt {
   const d = lowerTypes(copied(ids, declared.at));
@@ -48,6 +49,8 @@ export function jsDeclaration(ids: Mut<Ids>, declared: Ref<Declared>, scope: Ref
     }
     case "typeAlias":
       return { ...d, name, js };
+    case "enum":
+      return { ...d, name };
     case "class": {
       const shape: Interface = { ...classShape(ids, d, name, js), jsSource: cloneStmt(declared.at) };
       return shape;
@@ -101,7 +104,8 @@ function untyped(ids: Mut<Ids>, at: Ref<Span>): TypeNode {
 }
 
 // An interface's members as a shape's: an accessor a property, read-only unless it has a setter;
-// a method declared with several signatures by its first; one marked optional as any other.
+// a method declared with several signatures by each, in order, as a call tries them; one marked
+// optional as any other.
 // ponytail: an absent optional method throws in JS when called; `?.()` on handles would check
 function shapeMembers(ids: Mut<Ids>, members: TypeMember[]): TypeMember[] {
   let setters = new Set<string>();
@@ -110,13 +114,15 @@ function shapeMembers(ids: Mut<Ids>, members: TypeMember[]): TypeMember[] {
     if (m.kind === "set" && name !== undefined) setters.add(name);
   }
   let seen = new Set<string>();
+  let methods = new Set<string>();
   let out: TypeMember[] = [];
   while (members.length > 0) {
     const m = members.shift()!;
     const name = memberName(m);
     if (m.kind === "set") continue;
-    if (name !== undefined && seen.has(name)) continue;
+    if (name !== undefined && seen.has(name) && !(m.kind === "method" && methods.has(name))) continue;
     if (name !== undefined) seen.add(name);
+    if (name !== undefined && m.kind === "method") methods.add(name);
     if (m.kind === "get") {
       const span = { start: m.start, end: m.end };
       const type = m.returns ?? untyped(ids, span);
@@ -127,8 +133,10 @@ function shapeMembers(ids: Mut<Ids>, members: TypeMember[]): TypeMember[] {
   return out;
 }
 
-function hasMember(members: Ref<TypeMember[]>, name: string): boolean {
-  return members.some((x) => memberName(x) === name);
+// Whether a member of that name is there; with `method`, one other than a method, as another
+// signature of a method adds to it.
+function hasMember(members: Ref<TypeMember[]>, name: string, method: boolean): boolean {
+  return members.some((x) => memberName(x) === name && !(method && x.kind === "method"));
 }
 
 // A class as the shape of its instances: its public fields, accessors and methods; its
@@ -147,7 +155,8 @@ function classShape(ids: Mut<Ids>, c: Ref<ClassNode>, name: string, js: JsName):
     const hidden = m.modifiers.includes("private") || m.modifiers.includes("protected") || (named !== undefined && named.startsWith("#"));
     if (hidden) continue;
     const isStatic = m.modifiers.includes("static");
-    const known = named !== undefined && (isStatic ? hasMember(statics, named) : hasMember(members, named));
+    const method = m.kind === "method";
+    const known = named !== undefined && (isStatic ? hasMember(statics, named, method) : hasMember(members, named, method));
     let made: TypeMember | undefined = undefined;
     if (m.kind === "constructor") constructors.push(m.params.map((p) => cloneParam(p)));
     else if (m.kind === "field") made = { id: nextId(ids), kind: "property", name: nameCopy(m.name), optional: m.optional, readonly: m.modifiers.includes("readonly"), type: m.type !== undefined ? cloneTypeNode(m.type) : untyped(ids, m), start: m.start, end: m.end };

@@ -22,8 +22,9 @@ import { NodeMap, walk, walkWhile, type AnyNode, type NodeSet } from "./nodes.fs
 import { boxes, heldAsSeveral, innerOf, keepsAll, keepsPart, membersOf, needsDrop, partOf, partsOf, PlaceFaults, Places, sharedPlace, unboxes } from "./places.fsh";
 import { assignedNames, closureAssigned } from "./flow.fsh";
 import { callbacksOnlyCalled, calledThrough } from "./callbacks.fsh";
-import { fileEnd, fileStart, partEnd, partStart, type Started, type Tables } from "./compilation.fsh";
-import { allWords, byteSize, sizeOf } from "./sizes.fsh";
+import { fileEnd, fileStart, partEnd, partStart, type SqlSchemaFile, type Started, type Tables } from "./compilation.fsh";
+import { readStylesheet, shaken } from "./css.fsh";
+import { allWords, byteSize, placedParts, sizeOf } from "./sizes.fsh";
 import { isWasm } from "./target.fsh";
 import type { Kind, Verdict } from "./narrow.fsh";
 
@@ -125,6 +126,25 @@ export function quoted(name: string): string {
   }
   if (clean) return name;
   return escaped(wtf8(name));
+}
+
+// A type as DWARF describes it to a debugger, written inline: numbers and booleans as base types,
+// objects and class instances as structures of their fields, `depth` deep, since a class may hold
+// itself; anything else as a structure of its size and name alone.
+export function debugType(typing: Ref<Typing>, t: Type, depth: usize): string {
+  const [bytes, align] = sizeOf(typing, t);
+  const name = `"${quoted(typing.show(t))}"`;
+  // A scalar is a typedef of its base type: lldb names a C unit's base types by their encoding and
+  // size, as `long` or `bool`, but shows a typedef's own name.
+  if (isInteger(t)) return `!DIDerivedType(tag: DW_TAG_typedef, name: ${name}, baseType: !DIBasicType(name: ${name}, size: ${bytes * 8}, encoding: ${integerInfo(t).signed ? "DW_ATE_signed" : "DW_ATE_unsigned"}))`;
+  if (t === "f32" || t === "f64") return `!DIDerivedType(tag: DW_TAG_typedef, name: ${name}, baseType: !DIBasicType(name: ${name}, size: ${bytes * 8}, encoding: DW_ATE_float))`;
+  if (t === "boolean") return `!DIDerivedType(tag: DW_TAG_typedef, name: ${name}, baseType: !DIBasicType(name: ${name}, size: 8, encoding: DW_ATE_boolean))`;
+  const kind = typeof t === "string" ? undefined : typing.kindOf(t);
+  let members: string[] = [];
+  if ((kind === "object" || kind === "class") && depth < 3) {
+    for (const p of placedParts(typing, t)) members.push(`!DIDerivedType(tag: DW_TAG_member, name: "${quoted(p.name)}", baseType: ${debugType(typing, p.type, depth + 1)}, size: ${p.size * 8}, offset: ${p.offset * 8})`);
+  }
+  return `!DICompositeType(tag: DW_TAG_structure_type, name: ${name}, size: ${bytes * 8}, align: ${align * 8}, elements: !{${members.join(", ")}})`;
 }
 
 // Bytes as the inside of an LLVM `c"..."` string: printable ASCII as itself, the rest escaped.
@@ -1092,8 +1112,9 @@ class Codegen implements PrintHost, ComptimeHost {
         if (pointed !== "") {
           const slot = this.slot(local);
           this.framed.add(slot);
+          this.declareVariable(local, (k as usize) + 1);
         }
-        this.reserve(local);
+        this.reserve(local, (k as usize) + 1);
         const slot2 = this.slot(local);
         const part3 = this.loc(local).type;
         // A lent one is the caller's to release.
@@ -5657,14 +5678,26 @@ class Codegen implements PrintHost, ComptimeHost {
 
 
   // A variable's slot: an alloca, or in a generator, the frame's field, reached on entry.
-  reserve(this: Mut<this>, local: LocalId) {
+  reserve(this: Mut<this>, local: LocalId, arg: usize = 0) {
     const slot2 = this.slot(local);
     if (!this.framed.has(slot2)) {
       const slot3 = this.slot(local);
       const part = this.loc(local).type;
       const line = `  ${slot3} = alloca ${this.llvm(part)}`;
       this.allocas.push(line);
+      this.declareVariable(local, arg);
     }
+  }
+
+  // In a `-g` build, the mark `withDebugInfo` turns into a variable a debugger can show: where it
+  // is declared, or `-` for the function's start, its parameter number or 0, its slot, its name
+  // and its type.
+  declareVariable(this: Mut<this>, local: LocalId, arg: usize) {
+    if (!this.debuggingOn) return;
+    const name = this.loc(local).name === "%" ? "topic" : this.loc(local).name;
+    const shown = debugType(this.tables.typing, this.loc(local).type, 0);
+    const mark = `  ;fsh.var ${this.site === undefined ? "-" : `${this.site!.start}`} ${arg} ${this.slot(local)} "${quoted(name)}" ${shown}`;
+    this.allocas.push(mark);
   }
 
 
@@ -12480,6 +12513,17 @@ class Codegen implements PrintHost, ComptimeHost {
         }
         return made;
       }
+      if (e.callee.kind === "ident" && e.callee.name === "__htmlStylesheet" && !this.cur().calls.has(e)) {
+        const sheet = this.stylesheet();
+        return this.text(sheet);
+      }
+      if (e.callee.kind === "ident" && e.callee.name === "__budgetSignal" && !this.cur().calls.has(e)) {
+        const budget = this.value(e.args[0]!);
+        const made = this.temp();
+        this.emit(`${made} = call ptr @fsh_rt_budget_signal(i64 ${budget})`);
+        if (!this.cur().types.has(e)) this.pending.push({ v: made, type: this.tables.typing.blockType("AbortSignal") });
+        return made;
+      }
       if (e.callee.kind === "ident" && e.callee.name === "unixUnlink" && !this.cur().calls.has(e)) {
         const line13 = `call void @fsh_rt_unix_unlink(ptr ${this.value(e.args[0]!)})`;
         this.emit(line13);
@@ -13640,7 +13684,10 @@ class Codegen implements PrintHost, ComptimeHost {
   invoke(this: Mut<this>, target: InstanceId, pointer: string | undefined, args: Ref<string[]>, at?: Expr, given?: Hooks, via?: string, lending: boolean[] = []): string | undefined {
     let hooks: Hooks = given !== undefined ? given : {};
     const type = this.inst(target).returns;
-    if (this.bodyAt(target).rust !== undefined) return this.rustInvoke(target, pointer, args, at!, hooks);
+    if (this.bodyAt(target).rust !== undefined) {
+      if (at !== undefined) return this.rustInvoke(target, pointer, args, at, hooks);
+      return this.rustInvoke(target, pointer, args, undefined, hooks);
+    }
     if (this.bodyAt(target).foreign === true && shimmed(this.tables.typing, this.inst(target))) return this.shimInvoke(target, args, hooks);
     const values = (pointer !== undefined && pointer !== "") ? [`ptr ${pointer}`, ...args] : args;
     // A narrow value crosses to C widened, both ways.
@@ -13764,7 +13811,8 @@ class Codegen implements PrintHost, ComptimeHost {
   // A call of a Rust function's shim: the handle a method works on, read from where it is held,
   // then each argument as it crosses, owned strings and arrays given up once Rust has made its
   // own of them; what it gives made into a Fish value; and a panic in it raised at the call.
-  rustInvoke(this: Mut<this>, target: InstanceId, pointer: string | undefined, args: Ref<string[]>, at: Ref<Expr>, hooks: Ref<Hooks>): string | undefined {
+  // With no call, as from a Dyn's slot, a panic is placed at the method's declaration.
+  rustInvoke(this: Mut<this>, target: InstanceId, pointer: string | undefined, args: Ref<string[]>, at: Ref<Expr> | undefined, hooks: Ref<Hooks>): string | undefined {
     let passed: string[] = [];
     let given: RustGiven[] = [];
     if ((pointer !== undefined && pointer !== "") && this.bodyAt(target).self !== undefined && !this.bodyAt(target).self!.constructor) {
@@ -13798,11 +13846,12 @@ class Codegen implements PrintHost, ComptimeHost {
     const result = shim.returns === "void" ? undefined : this.temp();
     this.unwindingWith(call, result, hooks);
     for (const g of given) this.rustGiveUp(g);
-    this.rustPanic(caught, { start: at.start, end: at.end }, hooks);
+    const where = at !== undefined ? { start: at.start, end: at.end } : { start: this.bodyAt(target).start, end: this.bodyAt(target).end };
+    this.rustPanic(caught, where, hooks);
     hooks.after?.(this);
     if ((err !== undefined && err !== "")) {
       const part3 = this.inst(target).throws!;
-      this.rustErr(err, part3, at, hooks);
+      this.rustErr(err, part3, at!, hooks);
     }
     if (gives === undefined) return undefined;
     const type = this.bodyAt(target).self?.constructor === true ? this.bodyAt(target).owner! : this.inst(target).returns;
@@ -17518,6 +17567,19 @@ class Codegen implements PrintHost, ComptimeHost {
     return name;
   }
 
+
+  // The stylesheet fish.toml names under [jsx], keeping the rules the program's JSX classes reach,
+  // or nothing when it names none.
+  // A stylesheet no class was checked against, so never read, and that can't be read is kept whole.
+  stylesheet(this: Mut<this>): string {
+    const file: Ref<SqlSchemaFile | undefined> = this.tables.css;
+    if (file === undefined || file!.text === undefined) return "";
+    try {
+      return shaken(readStylesheet(file!.text!, file!.written, { start: 0, end: 0 }), this.tables.cssUsed);
+    } catch (_e) {
+      return file!.text!;
+    }
+  }
 
   text(this: Mut<this>, value: string): string {
     const made = this.texts.get(value);

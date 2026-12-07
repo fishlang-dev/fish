@@ -2437,11 +2437,15 @@ type ServeInfo = { hostname: string; port: i64 };
 // accepting and drains, and if it fails to, this one keeps serving. trustProxy lists the
 // proxies, by address or CIDR range, whose X-Forwarded-For sets req.remoteAddr. server names
 // the server in a Server header on every response a handler makes that doesn't set its own.
-type ServeOptions = { port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; headerTimeout?: i64; idleTimeout?: i64; trace?: boolean; restart?: boolean; trustProxy?: string[]; server?: string };
+// limits caps what one HTTP/1 request's handler and the tasks it spawns may allocate, spawn
+// besides the handler and spend polling: going over aborts req.signal and answers 503, or 429
+// for tasks, in place of the handler's response.
+type ServeOptions = { port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; headerTimeout?: i64; idleTimeout?: i64; trace?: boolean; restart?: boolean; trustProxy?: string[]; server?: string; limits?: { maxRequestBytes?: i64; maxRequestTasks?: i64; maxRequestCpuMs?: i64 } };
 type ServeHandler = (req: Request) => Promise<Response>;
 // What serve's options settle for each connection, under a name no program can write.
-// peer is the connection's peer address, set as each connection starts.
-type __serveLimits = { maxBodySize: i64; headerTimeout: i64; idleTimeout: i64; secure: boolean; trace: boolean; trustProxy: __ipRange[]; peer: string; server: string };
+// peer is the connection's peer address, set as each connection starts. A request budget's
+// limits are 0 for none.
+type __serveLimits = { maxBodySize: i64; headerTimeout: i64; idleTimeout: i64; secure: boolean; trace: boolean; trustProxy: __ipRange[]; peer: string; server: string; requestBytes: i64; requestTasks: i64; requestCpuMs: i64 };
 // A router's internal names take forms no program can write, so a program's own never hides
 // the HTTP library.
 type __routerNext = (req: Request) => Promise<Response>;
@@ -2477,6 +2481,15 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
   let port: i64 = 8000;
   const p = options.port;
   if (p !== null) port = p;
+  let requestBytes: i64 = 0;
+  let requestTasks: i64 = 0;
+  let requestCpuMs: i64 = 0;
+  const asked = options.limits;
+  if (asked !== null) {
+    requestBytes = Http1.limit(asked.maxRequestBytes, "maxRequestBytes", "bytes");
+    requestTasks = Http1.limit(asked.maxRequestTasks, "maxRequestTasks", "tasks");
+    requestCpuMs = Http1.limit(asked.maxRequestCpuMs, "maxRequestCpuMs", "milliseconds");
+  }
   // A 128 MiB body limit, a 10 second idle timeout, and a minute for a request's head.
   const limits: __serveLimits = {
     maxBodySize: Http1.option(options.maxBodySize, 134217728, "maxBodySize", "bytes"),
@@ -2487,6 +2500,9 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
     trustProxy: __ipRanges(options.trustProxy),
     peer: "",
     server: options.server ?? "",
+    requestBytes: requestBytes,
+    requestTasks: requestTasks,
+    requestCpuMs: requestCpuMs,
   };
   if (Http1.hasBreak(limits.server)) throw new IoError("serve's server option holds a line break, which can't go in a header");
   const restart = options.restart === true;
@@ -2542,6 +2558,10 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
   if (limits.trace && __traceOn()) await __traceSend();
 }
 
+declare function fsh_rt_budget_new(maxBytes: i64, maxTasks: i64, maxCpuMs: i64): i64;
+declare function fsh_rt_budget_enter(budget: i64): void;
+declare function fsh_rt_budget_over(budget: i64): i64;
+declare function fsh_rt_budget_release(budget: i64): void;
 declare function fsh_rt_restart_ready(): void;
 declare function fsh_rt_restart_spawn(port: i64): i64;
 declare function fsh_rt_restart_wait(fd: i64, ms: i64): i64;
@@ -2736,9 +2756,12 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       // RFC 9110 has Range read for a GET alone.
       const range = method === "GET" ? head.headers.get("range") : null;
       const ifRange = head.headers.get("if-range");
-      // While the handler runs, a watcher aborts the request's signal if the client goes away.
+      // While the handler runs, a watcher aborts the request's signal if the client goes away, and
+      // under serve's limits, so does the request's budget going over.
       const client = new AbortController();
-      const signal = client.signal;
+      const budgeted = limits.requestBytes > 0 || limits.requestTasks > 0 || limits.requestCpuMs > 0;
+      const budget: i64 = budgeted ? unsafe { fsh_rt_budget_new(limits.requestBytes, limits.requestTasks, limits.requestCpuMs) } : 0;
+      const signal = budgeted ? AbortSignal.any([client.signal, __budgetSignal(budget)]) : client.signal;
       const done = new AbortController();
       const watching = spawn(Http1.watch(conn.clone(), client, done.signal));
       // The body is set after, not passed in init, which would copy it.
@@ -2755,18 +2778,25 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       }
       // The handler runs as a task of its own, so a panic in it ends only that task: its client
       // gets a bare 500 and the connection closes, and the server goes on serving.
+      // The budget is entered only while the handler's task is made, which so holds it and hands
+      // it to every task it spawns; the budget's own count is released once the handler answers.
       let res: Response;
       try {
+        if (budgeted) unsafe { fsh_rt_budget_enter(budget) };
         const running = spawn(Http1.handle(handler.clone(), req));
+        if (budgeted) unsafe { fsh_rt_budget_enter(0) };
         if (traced.length > 0) __traceEnter(outer);
         res = await running.join();
       } catch (e) {
-        __traceServed(traced, 500);
+        const spent = Http1.budgetSpent(budget);
+        __traceServed(traced, spent > 0 ? Http1.budgetStatus(spent) : 500);
         done.abort();
         await watching;
-        await Http1.send(conn, new Response("", { status: 500 }), false, true, version);
+        await Http1.send(conn, spent > 0 ? Http1.overBudget(spent) : new Response("", { status: 500 }), false, true, version);
         return;
       }
+      const spent = Http1.budgetSpent(budget);
+      if (spent > 0) res = Http1.overBudget(spent);
       Http1.identify(res, limits.server);
       Http1.ranged(res, range, ifRange);
       // The span ends here, before the response is written, so one place ends it however the
@@ -2793,7 +2823,7 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
         return;
       }
       const said = res.headers.get("connection");
-      const close = !keep || stop.aborted || (said !== null && Http1.hasToken(said, "close"));
+      const close = !keep || stop.aborted || spent > 0 || (said !== null && Http1.hasToken(said, "close"));
       // A streamed body is taken out of the response; one that won't be sent is dropped unstarted.
       const byteStream = res.__byteStream();
       if (byteStream !== null && Http1.sendable(res) && res.status !== 204 && res.status !== 304) {
@@ -4078,6 +4108,32 @@ class Http1 {
     return given;
   }
 
+  // A request limit's value, 0 when it isn't given; serve refuses one that isn't positive.
+  static limit(given: i64 | null, name: string, unit: string): i64 throws IoError {
+    if (given === null) return 0;
+    if (given <= 0) throw new IoError("serve's limits." + name + " is " + String(given) + ", but it must be positive; give it in " + unit);
+    return given;
+  }
+
+  // Which of a request budget's limits went over, 0 none, 1 bytes, 2 tasks, 3 CPU, releasing the
+  // count serve holds on it; a budget of 0 is none.
+  static budgetSpent(budget: i64): i64 {
+    if (budget === 0) return 0;
+    const over = unsafe { fsh_rt_budget_over(budget) };
+    unsafe { fsh_rt_budget_release(budget) };
+    return over;
+  }
+
+  static budgetStatus(over: i64): i64 {
+    return over === 2 ? 429 : 503;
+  }
+
+  // The response a request that went over its budget gets in place of its handler's.
+  static overBudget(over: i64): Response {
+    const name = over === 1 ? "maxRequestBytes" : over === 2 ? "maxRequestTasks" : "maxRequestCpuMs";
+    return new Response("request budget exceeded: " + name + "\\n", { status: Http1.budgetStatus(over) });
+  }
+
   // The deadline ms from now, or 0, no deadline, for a timeout of 0.
   static after(ms: i64): i64 {
     return ms === 0 ? 0 : nowMs() + ms;
@@ -4667,6 +4723,7 @@ class Http1 {
       case 413 => "Content Too Large",
       case 416 => "Range Not Satisfiable",
       case 426 => "Upgrade Required",
+      case 429 => "Too Many Requests",
       case 431 => "Request Header Fields Too Large",
       case 500 => "Internal Server Error",
       case 501 => "Not Implemented",
@@ -14936,6 +14993,102 @@ export async function flushTraces(): Promise<void> {
   await __traceSend();
 }
 `,
+  // Files mapped into memory read-only, imported as std:mmap.
+  mmap: String.raw`import { closeSync, fstatSync, openSync } from "std:fs";
+
+declare function fsh_rt_mmap_map(fd: i64, length: i64): i64;
+declare function fsh_rt_mmap_unmap(at: i64, length: i64): void;
+declare function fsh_rt_errno_words(number: i64, code: MutPtr<u8>, codeSize: i64, text: MutPtr<u8>, textSize: i64): void;
+
+// What a mapped view's elements may be: a number, a '@c' struct, or a fixed array of those, for
+// which any bytes are a valid value. The checker holds every type argument bounded by it to that.
+export interface PlainData {}
+
+// A file mapped read-only. Its views borrow the map, so none outlives the mapping, which goes when
+// the map does. A file another process shrinks while it is mapped panics at the first read past
+// its new end, rather than reading pages that are gone.
+export class Mmap<T extends PlainData = u8> {
+  // Array headers pointing into the mapping, written in open and zeroed before the mapping goes,
+  // so their own drops free nothing.
+  #items: T[] = [];
+  #bytes: u8[] = [];
+  #at: i64 = 0;
+  #length: i64 = 0;
+
+  // The file's length in bytes, as mapped.
+  get length(): i64 {
+    return this.#length;
+  }
+
+  // Maps the whole file at path. items() views it from byteOffset as records of T, leaving out a
+  // partial record at the end; byteOffset is a multiple of T's size, which keeps every record
+  // aligned in a page-aligned mapping.
+  static open<T extends PlainData = u8>(path: string, byteOffset: i64 = 0): Mmap<T> throws IoError {
+    const fd = openSync(path, "r");
+    let made = new Mmap<T>();
+    try {
+      made.#length = fstatSync(fd).size;
+      if (made.#length > 0) {
+        const at = unsafe { fsh_rt_mmap_map(fd, made.#length) };
+        if (at < 0) throw mapFailed(at, path);
+        made.#at = at;
+      }
+    } catch (e) {
+      closeSync(fd);
+      throw e;
+    }
+    closeSync(fd);
+    const size = unsafe { nullPtr<T>().offset(1) as usize } as i64;
+    assert(byteOffset >= 0 && byteOffset <= made.#length, "RangeError: Start offset " + String(byteOffset) + " is outside the bounds of the mapped file");
+    assert(byteOffset % size === 0, "RangeError: start offset of a mapped view should be a multiple of its element's size, " + String(size));
+    unsafe {
+      viewAt(mutPtrOf(made.#bytes) as MutPtr<i64>, made.#at, made.#length);
+      viewAt(mutPtrOf(made.#items) as MutPtr<i64>, made.#at + byteOffset, (made.#length - byteOffset) / size);
+    }
+    return made;
+  }
+
+  // The file's bytes, read in place.
+  bytes(): Ref<u8[]> {
+    return this.#bytes;
+  }
+
+  // The file's records from the offset it was opened at, read in place.
+  items(): Ref<T[]> {
+    return this.#items;
+  }
+
+  [Symbol.dispose](this: Mut<this>) {
+    unsafe {
+      viewAt(mutPtrOf(this.#bytes) as MutPtr<i64>, 0, 0);
+      viewAt(mutPtrOf(this.#items) as MutPtr<i64>, 0, 0);
+      if (this.#at !== 0) fsh_rt_mmap_unmap(this.#at, this.#length);
+    }
+  }
+}
+
+// Points the array header at header to count elements at address at, as its own data.
+function viewAt(header: MutPtr<i64>, at: i64, count: i64): void {
+  unsafe {
+    header.write(at);
+    header.offset(1).write(count);
+    header.offset(2).write(count);
+  }
+}
+
+// As std:fs's failed: the code and words of the -errno mmap gave.
+function mapFailed(result: i64, path: string): IoError {
+  let code: u8[] = new Array(32).fill(0 as u8);
+  let text: u8[] = new Array(200).fill(0 as u8);
+  unsafe { fsh_rt_errno_words(-result, mutPtrOf(code[0]), 32, mutPtrOf(text[0]), 200) };
+  const name = unsafe { fromCString(ptrOf(code[0])) };
+  let e = new IoError(name + ": " + unsafe { fromCString(ptrOf(text[0])) } + ", mmap '" + path + "'");
+  e.code = name;
+  e.syscall = "mmap";
+  e.path = path;
+  return e;
+}
+`,
   // Live snapshot of active async tasks, imported as std:inspect.
   inspect: String.raw`
 declare function fsh_rt_tasks_json(): Ptr<u8>;
@@ -15740,7 +15893,7 @@ export function evaluate(module: string): JsValue {
 `;
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "query", "s3", "log", "durable", "mcu", "comptime"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "query", "s3", "log", "durable", "mcu", "comptime", "mmap"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
@@ -16294,6 +16447,9 @@ class Html {
   static raw(trusted: string): Html { return new Html(trusted); }
   // Plain text as markup, escaped as a string in an element is.
   static escape(text: string): Html { return new Html(__htmlEscape(text)); }
+  // The stylesheet fish.toml names under [jsx], with only the rules the program's JSX classes
+  // reach, made while compiling; nothing when it names none.
+  static stylesheet(): string { return __htmlStylesheet(); }
   // The fragments in order, none escaped again; a string separator is text, so it is escaped,
   // and an Html one is markup already.
   static join(parts: Ref<Html[]>, sep?: string | Html): Html {
@@ -16403,6 +16559,128 @@ class Arena<T> {
       this.chunks.pop();
     }
   }
+}
+`;
+// What a class deriving Binary reads and writes its fields with, for a program that has one.
+const BINARY = String.raw`
+// What a derived Binary codec's reads throw: a buffer too short, a byte no boolean has, text that
+// isn't UTF-8, or bytes left over, each at its offset.
+class BinaryError {
+  name: string = "BinaryError";
+  message: string;
+  constructor(message: string) {
+    this.message = message;
+  }
+}
+
+// Where a derived decoder reads next, and where it must stop: -1 is the buffer's end.
+class BinaryCursor {
+  at: i64;
+  end: i64;
+  constructor(at: i64, end: i64) {
+    this.at = at;
+    this.end = end;
+  }
+}
+
+// The offset of the next n bytes, which the cursor moves past.
+function __binTake(bytes: Ref<u8[]>, at: Mut<BinaryCursor>, n: i64): i64 throws BinaryError {
+  const end = at.end < 0 ? (bytes.length as i64) : at.end;
+  if (n > end - at.at) throw new BinaryError("needs " + String(n) + " bytes at offset " + String(at.at) + ", but " + String(end - at.at) + " are left");
+  const start = at.at;
+  at.at = start + n;
+  return start;
+}
+
+function __binWriteUint(out: Mut<u8[]>, v: u64, size: i64, little: boolean): void {
+  for (let i = 0; i < size; i++) out.push(((v >> ((8 * (little ? i : size - 1 - i)) as u64)) & 255) as u8);
+}
+
+function __binReadUint(bytes: Ref<u8[]>, at: Mut<BinaryCursor>, size: i64, little: boolean): u64 throws BinaryError {
+  const start = __binTake(bytes, at, size);
+  let v: u64 = 0;
+  for (let i = 0; i < size; i++) v = (v << 8) | (bytes[(start + (little ? size - 1 - i : i)) as usize] as u64);
+  return v;
+}
+
+function __binWriteF64(out: Mut<u8[]>, value: f64, little: boolean): void {
+  __binWriteUint(out, unsafe { (ptrOf(value) as Ptr<u64>).read() }, 8, little);
+}
+
+function __binReadF64(bytes: Ref<u8[]>, at: Mut<BinaryCursor>, little: boolean): f64 throws BinaryError {
+  const bits = __binReadUint(bytes, at, 8, little);
+  return unsafe { (ptrOf(bits) as Ptr<f64>).read() };
+}
+
+function __binWriteF32(out: Mut<u8[]>, value: f32, little: boolean): void {
+  __binWriteUint(out, unsafe { (ptrOf(value) as Ptr<u32>).read() } as u64, 4, little);
+}
+
+function __binReadF32(bytes: Ref<u8[]>, at: Mut<BinaryCursor>, little: boolean): f32 throws BinaryError {
+  const bits = __binReadUint(bytes, at, 4, little) as u32;
+  return unsafe { (ptrOf(bits) as Ptr<f32>).read() };
+}
+
+function __binReadBool(bytes: Ref<u8[]>, at: Mut<BinaryCursor>): boolean throws BinaryError {
+  const v = __binReadUint(bytes, at, 1, false);
+  if (v > 1) throw new BinaryError("a boolean is 0 or 1, not " + String(v) + ", at offset " + String(at.at - 1));
+  return v === 1;
+}
+
+// A length as its prefix of size bytes, which must hold it.
+function __binWriteLength(out: Mut<u8[]>, n: usize, size: i64, little: boolean): void {
+  assert(size >= 8 || (n as u64) < ((1 as u64) << ((8 * size) as u64)), "BinaryError: a length of " + String(n) + " doesn't fit a " + String(size) + "-byte prefix");
+  __binWriteUint(out, n as u64, size, little);
+}
+
+function __binReadLength(bytes: Ref<u8[]>, at: Mut<BinaryCursor>, size: i64, little: boolean): i64 throws BinaryError {
+  return __binReadUint(bytes, at, size, little) as i64;
+}
+
+function __binWriteBytes(out: Mut<u8[]>, b: Ref<u8[]>, size: i64, little: boolean): void {
+  __binWriteLength(out, b.length, size, little);
+  for (const x of b) out.push(x);
+}
+
+function __binReadBytes(bytes: Ref<u8[]>, at: Mut<BinaryCursor>, size: i64, little: boolean): u8[] throws BinaryError {
+  const n = __binReadLength(bytes, at, size, little);
+  const start = __binTake(bytes, at, n);
+  return bytes.slice(start, start + n);
+}
+
+function __binWriteString(out: Mut<u8[]>, s: Ref<string>, size: i64, little: boolean): void {
+  const b = new TextEncoder().encode(s);
+  __binWriteBytes(out, b, size, little);
+}
+
+function __binReadString(bytes: Ref<u8[]>, at: Mut<BinaryCursor>, size: i64, little: boolean): string throws BinaryError {
+  const from = at.at;
+  const b = __binReadBytes(bytes, at, size, little);
+  const s = new TextDecoder().__decodeIn(b, false, true);
+  if (s === null) throw new BinaryError("the string at offset " + String(from) + " isn't UTF-8");
+  return s;
+}
+
+// Throws unless the cursor stopped at its end.
+function __binDone(bytes: Ref<u8[]>, at: Ref<BinaryCursor>): void throws BinaryError {
+  const end = at.end < 0 ? (bytes.length as i64) : at.end;
+  if (at.at !== end) throw new BinaryError(String(end - at.at) + " bytes are left over at offset " + String(at.at));
+}
+
+// out's payload after its first 4 bytes, framed by writing its length there.
+function __binFramed(out: Mut<u8[]>): void {
+  const n = (out.length - 4) as u64;
+  assert(n < (1 as u64) << 32, "BinaryError: a frame of " + String(n) + " bytes doesn't fit its 4-byte length");
+  for (let i: usize = 0; i < 4; i++) out[i] = ((n >> ((8 * (3 - i)) as u64)) & 255) as u8;
+}
+
+// The length of the frame at the front of buffer, or -1 while it isn't all there.
+function __binFrame(buffer: Ref<u8[]>, maxBytes: i64): i64 throws BinaryError {
+  if (buffer.length < 4) return -1;
+  let at = new BinaryCursor(0, -1);
+  const n = __binReadUint(buffer, at, 4, false) as i64;
+  if (n > maxBytes) throw new BinaryError("a frame of " + String(n) + " bytes is over the limit of " + String(maxBytes));
+  return (buffer.length as i64) - 4 < n ? -1 : n;
 }
 `;
 const PATTERN = `
@@ -17187,7 +17465,7 @@ async function __devHost(control: string): Promise<void> throws IoError {
 }
 `;
 
-export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + STDIN + TLS + STREAMS + ARENA + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST;
+export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -17211,7 +17489,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // The statements of each of std's sections, in the order STD_SOURCE joins them.
   let sections: Stmt[][] = [];
   let from: usize = 0;
-  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, STDIN, TLS, STREAMS, ARENA, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST]) {
+  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST]) {
     const start = from;
     from += text.length;
     sections.push(all.filter((s) => s.start >= start && s.start < from));
@@ -17240,6 +17518,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   let tls = sections.shift()!;
   let streaming = sections.shift()!;
   let arenas = sections.shift()!;
+  let binaries = sections.shift()!;
   let htmls = sections.shift()!;
   let patterns = sections.shift()!;
   let simds = sections.shift()!;
@@ -17324,6 +17603,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   if (secure) chosen = chosen.concat(tls);
   if (streamed) chosen = chosen.concat(streaming);
   if (uses(seen, arenas, ["Arena"])) chosen = chosen.concat(arenas);
+  // A class deriving Binary names these in the members the derive writes.
+  if (uses(seen, binaries, ["BinaryCursor", "BinaryError"])) chosen = chosen.concat(binaries);
   // Response.html takes an Html, so every program that serves HTTP has it.
   if (httpUsed || uses(seen, htmls, HTML_NAMES)) chosen = chosen.concat(htmls);
   // The checker turns 's matches T' and 'parsePattern<T>(s)' into calls of these helpers.

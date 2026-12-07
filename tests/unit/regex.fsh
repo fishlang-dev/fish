@@ -9,6 +9,8 @@ import { join } from "node:path";
 import { CompileError, formatError } from "../../src/diag.fsh";
 import { build } from "../../src/main.fsh";
 import { compile, parsePattern, type RegexTables } from "../../src/regex.fsh";
+import { UNICODE_PROPERTIES, UNICODE_PROPERTIES_VERSION } from "../../src/uniprops.fsh";
+import { propertyScript, type Recorded } from "../../scripts/proptables.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
 import { ranFor, reference, same } from "./support.fsh";
 
@@ -89,6 +91,49 @@ const FLAGS: string[] = ["", "u", "v", "i", "iu", "gm", "s", "y", "uv", "gg", "d
 function lenient(p: string, f: string): boolean {
   return (/[uv]/.test(f) && /\\[^\x00-\x7f]/.test(p)) || (f.includes("v") && /\[[^\]]*[^\[\]]\[[^\]]*\]--/.test(p));
 }
+
+test("property escapes match what JavaScript's do", () => {
+  const asked = reference("regex-properties", propertyScript(), () => ranFor("bun", ["-e", propertyScript()]));
+  same(asked.stderr, "", "recording the properties");
+  let recorded: Recorded = { unicode: "", properties: [] };
+  try {
+    recorded = JSON.parse<Recorded>(asked.stdout);
+  } catch (e) {
+    assert(false, `the recorded properties don't parse: ${e.message}`);
+  }
+  same(recorded.unicode, UNICODE_PROPERTIES_VERSION, "the Unicode version the properties were recorded at");
+  let t = tables();
+  let wrong: string[] = [];
+  for (const p of recorded.properties) {
+    const want = JSON.stringify(p.ranges);
+    for (const name of p.names) {
+      const body = p.kind === "binary" ? name : `${p.kind}=${name}`;
+      let got = "refused";
+      try {
+        const tree = parsePattern(`\\p{${body}}`, "u", t).tree;
+        if (tree.kind === "set") got = JSON.stringify(tree.ranges);
+      } catch (_e) {}
+      if (got !== want) wrong.push(`\\p{${body}}`);
+    }
+  }
+  assert(UNICODE_PROPERTIES.length > 0 && wrong.length === 0, `property escapes differ from the recorded ones; regenerate them with \`fishc run scripts/uniprops.fsh\`: ${wrong.slice(0, 10).join(", ")}`);
+  for (const body of ["Lu", "Uppercase_Letter", "General_Category=Lu", "gc=Uppercase_Letter", "Script=Latin", "Script_Extensions=Latn", "Alpha", "Any"]) {
+    try {
+      parsePattern(`\\p{${body}}`, "u", t);
+    } catch (_e) {
+      assert(false, `\\p{${body}} is refused`);
+    }
+  }
+  for (const body of ["lu", "Script", "General_Category", "Lu=Lu", "Alphabetic=Yes", "sc=Hrkt", "Script=", "ascii"]) {
+    let refused = false;
+    try {
+      parsePattern(`\\p{${body}}`, "u", t);
+    } catch (_e) {
+      refused = true;
+    }
+    assert(refused, `\\p{${body}} is accepted`);
+  }
+});
 
 test("regex syntax is accepted and refused as JavaScript does", () => {
   let seed: i64 = 12345;

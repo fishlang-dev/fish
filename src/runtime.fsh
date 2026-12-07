@@ -158,6 +158,7 @@ export const RUNTIME = [
   "declare ptr @fsh_rt_signal_timeout(i64)",
   "declare ptr @fsh_rt_signal_any(ptr, i64)",
   "declare ptr @fsh_rt_signal_shutdown()",
+  "declare ptr @fsh_rt_budget_signal(i64)",
   "declare void @fsh_rt_socket_release(ptr)",
   "declare void @fsh_rt_js_release(ptr)",
   "declare void @fsh_rt_fd_release(ptr)",

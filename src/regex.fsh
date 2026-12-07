@@ -2,6 +2,7 @@
 // early errors, including Annex B's leniencies for patterns without `u` or `v`. Without those
 // flags a pattern is a sequence of UTF-16 code units, as JavaScript reads it; with them, of code
 // points.
+import { UNICODE_PROPERTIES } from "./uniprops.fsh";
 
 // Inclusive ranges of code units or code points, sorted and merged.
 export type Ranges = [u32, u32][];
@@ -83,51 +84,76 @@ function intersect(a: Ref<Ranges>, b: Ref<Ranges>): Ranges {
 // The properties of strings `v` allows, which match emoji sequences rather than characters.
 const STRING_PROPERTIES = new Set(["Basic_Emoji", "Emoji_Keycap_Sequence", "RGI_Emoji", "RGI_Emoji_Flag_Sequence", "RGI_Emoji_Modifier_Sequence", "RGI_Emoji_Tag_Sequence", "RGI_Emoji_ZWJ_Sequence"]);
 
-// What property escapes match and which characters fold together, worked out from the engine
-// running the compiler, each by a scan of every character, so the caller keeps them between
-// patterns. `folds` is keyed by 'u' for Unicode's case folding and '' for the other.
+// What property escapes match and which characters fold together, each worked out once, so the
+// caller keeps them between patterns. `folds` is keyed by 'u' for Unicode's case folding and '' for
+// the other.
 export type RegexTables = { properties: Map<string, Ranges>; folds: Map<string, u32[][]> };
 
-// What a property escape matches, worked out from the engine running the compiler, which knows
-// Unicode's tables.
+// The digits `encodeRanges` writes: the low 32 end a number, the high 32 carry five more bits.
+const RANGE_DIGITS = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ+/";
+
+function rangeNumber(n: u32): string {
+  let out = RANGE_DIGITS[(n % 32) as usize]!;
+  for (let v = n / 32; v > 0; v = v / 32) out = RANGE_DIGITS[(32 + (v % 32)) as usize]! + out;
+  return out;
+}
+
+// Ranges as text: each range's gap from the end of the one before, then its length less one.
+export function encodeRanges(ranges: Ref<Ranges>): string {
+  let out = "";
+  let next: u32 = 0;
+  for (const [lo, hi] of ranges) {
+    out += rangeNumber(lo - next) + rangeNumber(hi - lo);
+    next = hi + 1;
+  }
+  return out;
+}
+
+export function decodeRanges(text: string): Ranges {
+  let out: Ranges = [];
+  let next: u32 = 0;
+  let lo: u32 | undefined = undefined;
+  let n: u32 = 0;
+  for (let i: usize = 0; i < text.length; i++) {
+    const d = RANGE_DIGITS.indexOf(text[i]!) as u32;
+    n = n * 32 + (d % 32);
+    if (d >= 32) continue;
+    if (lo === undefined) lo = next + n;
+    else {
+      out.push([lo, lo + n]);
+      next = lo + n + 1;
+      lo = undefined;
+    }
+    n = 0;
+  }
+  return out;
+}
+
+// The property names `\p{Name=Value}` takes, by the kind of value each names.
+const PROPERTY_KINDS = new Map<string, string>([["General_Category", "gc"], ["gc", "gc"], ["Script", "sc"], ["sc", "sc"], ["Script_Extensions", "scx"], ["scx", "scx"]]);
+
+function propertyRow(kind: string, name: string): string | undefined {
+  for (const row of UNICODE_PROPERTIES) if (row[0]! === kind && row.slice(2).includes(name)) return row[1]!;
+  return undefined;
+}
+
+// What a property escape matches, as ECMAScript names them: a General_Category value or binary
+// property alone, or `gc`, `sc` or `scx` with a value, every name matched exactly.
 /** @throws {RegexSyntaxError} */
 function property(tables: Mut<RegexTables>, body: string, sets: boolean): Ranges {
   if (sets && STRING_PROPERTIES.has(body)) return fail("properties of strings are not supported yet");
-  let found = tables.properties.get(body);
-  if (found === undefined) {
-    let test: RegExp;
-    switch (body) {
-      case "L":
-      case "Letter":
-        test = /^\p{L}$/u;
-        break;
-      case "Lu":
-      case "Uppercase_Letter":
-        test = /^\p{Lu}$/u;
-        break;
-      case "ID_Start":
-        test = /^\p{ID_Start}$/u;
-        break;
-      case "ID_Continue":
-        test = /^\p{ID_Continue}$/u;
-        break;
-      case "Script=Greek":
-        test = /^\p{Script=Greek}$/u;
-        break;
-      default:
-        return fail("invalid property expression");
+  if (!tables.properties.has(body)) {
+    const eq = body.indexOf("=");
+    let row: string | undefined = undefined;
+    if (eq < 0) row = propertyRow("gc", body) ?? propertyRow("binary", body);
+    else {
+      const kind = PROPERTY_KINDS.get(body.slice(0, eq));
+      const value = body.slice(eq + 1);
+      // A script whose extensions are only itself has no scx row of its own.
+      if (kind !== undefined) row = propertyRow(kind, value) ?? (kind === "scx" ? propertyRow("sc", value) : undefined);
     }
-    let ranges: Ranges = [];
-    let start: i64 = -1;
-    for (let c: u32 = 0; c <= 0x110000; c++) {
-      const yes = c < 0x110000 && test.test(String.fromCodePoint(c));
-      if (yes && start < 0) start = c as i64;
-      if (!yes && start >= 0) {
-        ranges.push([start as u32, c - 1]);
-        start = -1;
-      }
-    }
-    tables.properties.set(body, ranges);
+    if (row === undefined) return fail("invalid property expression");
+    tables.properties.set(body, decodeRanges(row));
   }
   return tables.properties.get(body)!;
 }
