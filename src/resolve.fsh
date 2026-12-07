@@ -1742,6 +1742,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     let declared = false;
     const record5 = this.host.tables.typing.rec(t);
     for (const m of record5.methods) if (m.name === name) declared = true;
+    // A package's method declared with several signatures keeps each, as a call tries them.
+    if (i.js !== undefined && method && declared && !field) return;
     if (field || declared) {
       if (method && declared) throw new CompileError("E0402", `'${name}' is declared twice in interface '${i.name}'; method overloads in interfaces aren't supported yet, so give each signature its own name`, at.start, at.end);
       throw new CompileError("E0402", `duplicate member '${name}' in interface '${i.name}'`, at.start, at.end);

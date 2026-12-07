@@ -63,6 +63,8 @@ export function sn(b) { return b ? ["a"] : [1, 2]; }
 export function at() { return ["t", 9]; }
 export function ov(b) { return { a: b ? "s" : 1 }; }
 export function nested(k) { return k === "n" ? null : { inner: k === "i" ? null : { v: 1 } }; }
+export class Store { get(k) { return (typeof k === "number" ? "at " : "key ") + k; } static of(v) { return typeof v === "number" ? "n" : "s"; } }
+export function lookup() { return new Store(); }
 let made = 0;
 export class Box {
   constructor(size, name) { this.size = size; this.id = (name ?? "box") + (++made); }
@@ -126,6 +128,14 @@ export declare function at(): string[] | [string, number];
 export declare function ov(b: boolean): { a: string } | { a: number };
 export declare function nested(k: string): { inner: { v: number } | null } | null;
 export interface Labeled { label: string }
+export interface Lookup { get(key: string): string; get(index: number): string; }
+export declare function lookup(): Lookup;
+export declare class Store {
+  get(key: string): string;
+  get(index: number, wrap?: boolean): string;
+  static of(v: string): string;
+  static of(v: number): string;
+}
 export declare class Box {
   constructor(size: number, name?: string);
   size: number;
@@ -311,6 +321,14 @@ test("an overload's signature is the one called", () => {
   sameOut(run(root, "p", `import { show } from "esm";\nfunction main() {\n  console.log(show(1), show("1"));\n}\n`), ok("number:1 string:1\n"), "the program");
   removed(root);
 });
+
+test("a package's method declared with several signatures takes the first its arguments fit", () => {
+  const root = scratch("fish-packages-");
+  sameOut(run(root, "p", `import { Store, lookup } from "esm";\nfunction main() {\n  const s = new Store();\n  const l = lookup();\n  console.log(s.get("a"), s.get(2), l.get("b"), l.get(3), Store.of(1), Store.of("x"));\n}\n`), ok("key a at 2 key b at 3 n s\n"), "the program");
+  const none = refusal(root, "q", `import { Store } from "esm";\nfunction main() {\n  console.log(new Store().get(true));\n}\n`);
+  assert(none.startsWith("main.fsh:3:15: error[E0507]: no signature of 'get' of 'Store' takes (boolean); it takes (string), (f64, "), `a call no signature takes: ${none}`);
+  removed(root);
+}, { timeout: 30_000 });
 
 test("arrays, tuples and objects are copied across, and a handle passes as itself, with no leaks", () => {
   const root = scratch("fish-packages-");
