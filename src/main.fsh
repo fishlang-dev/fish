@@ -10,7 +10,7 @@ import { demangled, helperName, namesFrom, namesText, plainName } from "./demang
 import { buildFor, fileCosts, formatFiles, formatMemory, formatTimings, formatUsage, FRONT_END, NATIVE_STAGES, newCompilation, newSession, newTimings, objectsNote, partEnd, partStart, stageEnd, stageStart, STOP_STAGES, stopAfter, type BuildFlag, type Compilation, type Peaks, type Reading, type Session, type Tables, type Timings } from "./compilation.fsh";
 import { expanded, sourced } from "./analysis.fsh";
 import { cachedSession } from "./mathlib.fsh";
-import { CompileError, copyNames, formatError, locate, movedOffset, type Names, type Source } from "./diag.fsh";
+import { CompileError, copyNames, diagnosticsJson, formatError, locate, movedOffset, type Names, type Source } from "./diag.fsh";
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
 import { localDependency, updateLock } from "./dependencies.fsh";
 import { workspaceAbove, workspaceOf, type Member, type Workspace } from "./workspace.fsh";
@@ -29,7 +29,7 @@ import { BROTLI_NATIVE, brotliStub, NATIVE, SQLITE_NATIVE, TLS_NATIVE, tlsStub, 
 import { objectOf } from "./macho.fsh";
 import { cachedObjects, files, MATH_RUNTIME, NATIVE_UNIT, mathObjects, mathObjectsAsync, mathUnits, objectAsync, objectPath, sourceRoot, type BuildSession, type Unit } from "./mathlib.fsh";
 import { RUNTIME } from "./runtime.fsh";
-import { copyTarget, dockerfile, isBareMetal, dockerfilePath, findBrotli, findFuzzerClang, findOpenSsl, fuzzerTarget, hostTarget, hostTriple, forTarget, instrumented, isLambda, isWasm, isWindows, linkerFlags, PGO_INSTRUMENT, pgoUse, resolveTarget, sanitizedTarget, sizeTarget, staticTarget, threading, withFlags, type Container, type Target } from "./target.fsh";
+import { copyTarget, dockerfile, isBareMetal, dockerfilePath, findBrotli, findFuzzerClang, findOpenSsl, fuzzerTarget, hostTarget, hostTriple, forTarget, instrumented, isLambda, isWasm, isWindows, linkerFlags, PGO_INSTRUMENT, reproducibleFlags, pgoUse, resolveTarget, sanitizedTarget, sizeTarget, staticTarget, threading, withFlags, type Container, type Target } from "./target.fsh";
 import { browserFiles, loader } from "./wasi.fsh";
 import { zipped } from "./serverless.fsh";
 import { type Excluded, fishFiles, formatPaths, formatStdin, rewrite } from "./fmt.fsh";
@@ -74,6 +74,7 @@ import { fileAt } from "./program.fsh";
 import { programMade, STD_BASE } from "./std.fsh";
 import { serveDaemon, viaDaemon, type DaemonRequest, type Served } from "./daemon.fsh";
 import { compilerDigest } from "./checkcache.fsh";
+import { sbomOf } from "./sbom.fsh";
 
 export type Panic = "unwind" | "abort";
 
@@ -327,7 +328,8 @@ export function buildLibrary(session: BuildSession, file: string, out: string, k
       const extension = darwin ? "dylib" : "so";
       const glued = glue === undefined ? [...none] : ["-x", "c", glue!, "-x", "none", ...(darwin ? ["-undefined", "dynamic_lookup"] : none)];
       const written = glue === undefined ? join(dirname(out), `lib${name}.${extension}`) : out;
-      run([target.cc ?? "clang", ...target.compile, ...target.link, ...linkerFlags(target), "-shared", "-fPIC", "-pthread", "-x", "ir", "-", "-x", "none", ...objects, ...glued, "-funwind-tables", "-o", written, optimize, ...g, "-lm", ...links.map((l) => `-l${l}`), ...runtimeLinks(pieces, target), ...(shim !== undefined ? [shim.lib, ...shim.links] : none)], ir);
+      const chosen = linkerFlags(target);
+      run([target.cc ?? "clang", ...target.compile, ...target.link, ...chosen, ...reproducibleFlags(target, chosen), "-shared", "-fPIC", "-pthread", "-x", "ir", "-", "-x", "none", ...objects, ...glued, "-funwind-tables", "-o", written, optimize, ...g, "-lm", ...links.map((l) => `-l${l}`), ...runtimeLinks(pieces, target), ...(shim !== undefined ? [shim.lib, ...shim.links] : none)], ir);
     } else {
       run([target.cc ?? "clang", ...target.compile, "-c", "-fPIC", "-x", "ir", "-", "-o", fish, optimize, ...g], ir);
       if (glue !== undefined) {
@@ -337,9 +339,12 @@ export function buildLibrary(session: BuildSession, file: string, out: string, k
       }
       const archive = shim !== undefined ? join(dir, "fish.a") : join(dirname(out), `lib${name}.a`);
       if (target.ar !== "ar" && Bun.which(target.ar) === null) throw new Error(`fishc build: a static library for ${target.triple} is archived with llvm-ar, which isn't on PATH; install LLVM and put its bin directory on PATH, or build with --lib=shared`);
-      run([target.ar, "rcs", archive, fish, ...objects]);
+      // Apple's ar and libtool stamp members with their files' times unless ZERO_AR_DATE is set;
+      // GNU ar and llvm-ar leave them out with `D`, which Apple's ar refuses.
+      const apple = process.platform === "darwin" && target.ar === "ar";
+      run(apple ? ["env", "ZERO_AR_DATE=1", "ar", "rcs", archive, fish, ...objects] : [target.ar, "rcsD", archive, fish, ...objects]);
       // The shim's archive is merged in, so the library is still one file to link.
-      if (shim !== undefined && process.platform === "darwin") run(["libtool", "-static", "-o", join(dirname(out), `lib${name}.a`), archive, shim.lib]);
+      if (shim !== undefined && process.platform === "darwin") run(["env", "ZERO_AR_DATE=1", "libtool", "-static", "-o", join(dirname(out), `lib${name}.a`), archive, shim.lib]);
       else if (shim !== undefined) run(["ar", "-M"], `CREATE ${join(dirname(out), `lib${name}.a`)}\nADDLIB ${archive}\nADDLIB ${shim.lib}\nSAVE\nEND\n`);
     }
     let exported: Ref<Instance>[] = [];
@@ -695,6 +700,29 @@ function refuseForeignRust(target: Ref<Target>) {
   if (target.compile.includes("-target")) throw new Error(`fishc build: Rust crates can't be built for ${target.triple} yet; build on a ${target.triple} machine, or without --target`);
 }
 
+// The flags `--emit-asm` and `--emit-obj` go with: they compile the program's IR alone, as
+// `--emit-llvm` prints it, so nothing that links or instruments applies.
+const EMIT_FLAGS = ["emit-asm", "emit-obj", "out", "release", "debug", "panic", "target", "sysroot", "locked", "offline", "flag"];
+
+// `fishc build --emit-asm` or `--emit-obj`: the program's IR compiled by clang for `triple`, or
+// this machine, into the assembly or object file `written`. Gives the exit code.
+/** @throws {Error | IoError} */
+function emitFile(sessionFor: () => BuildSession, file: string, written: string, asm: boolean, release: boolean, debug: boolean, panic: Panic, triple: string | undefined, sysroot: string | undefined): i64 {
+  try {
+    const platform = resolveTarget(triple, sysroot);
+    let looked: string[] = [];
+    const made = compiledIn(newCompilation(plain(sessionFor())), readFileSync(file, "utf8"), file, release, panic, false, false, debug, looked);
+    const g: string[] = debug ? ["-g"] : [];
+    clang([platform.cc ?? "clang", ...platform.compile, asm ? "-S" : "-c", "-x", "ir", "-", "-o", written, "-funwind-tables", ...optimization(release, platform), ...g], made.ir.join("\n"));
+    for (const w of made.checked.warnings) console.error(painted(w, file, readFileSync(file, "utf8"), "warning"));
+    return 0;
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, file, readFileSync(file, "utf8")));
+    else console.error((e as { message: string }).message);
+    return 1;
+  }
+}
+
 // Writes IR in pieces to stdout as its text, joined by newlines a megabyte or so at a time, so the
 // whole text is never made at once.
 function writePieces(pieces: Ref<string[]>): void {
@@ -845,11 +873,12 @@ function linked(session: Mut<BuildSession>, natives: Ref<Natives>, halves: Ref<{
     stageEnd(session, "link", linking);
     return;
   }
-  if (session.timings === undefined) {
-    clang([...clangArgs(out, release, links, objects, shim, copyTarget(target), ["-x", "ir", "-"], cc), ...tls, ...g], halves.program);
+  if (session.timings === undefined && !debug) {
+    clang([...clangArgs(out, release, links, objects, shim, copyTarget(target), ["-x", "ir", "-"], cc), ...tls], halves.program);
     return;
   }
   // Timed, the program is compiled and linked by two clang calls, so each is measured on its own.
+  // A `-g` build is too, so the object macOS's debug map names has a name of fishc's choosing.
   const dir = mkdtempSync(join(tmpdir(), "fishc-"));
   try {
     const object = join(dir, "program.o");
@@ -857,11 +886,14 @@ function linked(session: Mut<BuildSession>, natives: Ref<Natives>, halves: Ref<{
     clang([cc, ...target.compile, "-c", "-x", "ir", "-", "-o", object, "-funwind-tables", ...optimization(release, target), ...g], halves.program);
     stageEnd(session, "compile", compiling);
     const linking = stageStart(session);
-    clang([...clangArgs(out, release, links, objects, shim, copyTarget(target), [object], cc), ...tls, ...g]);
-    // On macOS the debug info stays in the object, deleted below; clang gathers it into a .dSYM
-    // only when it compiles and links in one call, so it is gathered here.
+    // On macOS the debug info stays in the object, deleted below, and the binary's debug map names
+    // it: as `program.o`, so the scratch directory's name doesn't make each build differ. Clang
+    // gathers the info into a .dSYM only when it compiles and links in one call, so it is gathered
+    // here, from the scratch directory.
     const darwin = target.triple === "" ? process.platform === "darwin" : target.triple.includes("-apple-");
-    if (debug && darwin) clang(["dsymutil", out]);
+    const prefix: string[] = debug && darwin ? [`-Wl,-oso_prefix,${dir}/`] : [];
+    clang([...clangArgs(out, release, links, objects, shim, copyTarget(target), [object], cc), ...tls, ...g, ...prefix]);
+    if (debug && darwin) clang(["dsymutil", `--oso-prepend-path=${dir}`, out]);
     stageEnd(session, "link", linking);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -2136,7 +2168,8 @@ function withoutGlobalIsel(release: boolean, target: Ref<Target>): boolean {
 /** @throws {Error} */
 function clangArgs(out: string, release: boolean, links: string[], objects: string[], shim?: Shim, target: Target = hostTarget(), program: string[] = ["-x", "ir", "-"], cc = "clang"): string[] {
   const none: string[] = [];
-  return [cc, ...target.compile, ...target.link, ...linkerFlags(target), ...program, "-x", "none", ...objects, "-funwind-tables", ...threading(target), "-o", out, ...optimization(release, target), "-lm", ...links.map((l) => `-l${l}`), ...(shim !== undefined ? [shim.lib, ...shim.links] : none)];
+  const chosen = linkerFlags(target);
+  return [cc, ...target.compile, ...target.link, ...chosen, ...reproducibleFlags(target, chosen), ...program, "-x", "none", ...objects, "-funwind-tables", ...threading(target), "-o", out, ...optimization(release, target), "-lm", ...links.map((l) => `-l${l}`), ...(shim !== undefined ? [shim.lib, ...shim.links] : none)];
 }
 
 // What runs comptime code over a checked program, every function of which is checked: the repl's
@@ -3172,6 +3205,9 @@ async function main(): Promise<void> {
         options: {
           out: { type: "string", short: "o" },
           "emit-llvm": { type: "boolean" },
+          "emit-asm": { type: "boolean" },
+          "emit-obj": { type: "boolean" },
+          sbom: { type: "boolean" },
           release: { type: "boolean" },
           "release-size": { type: "boolean" },
           panic: { type: "string", default: "unwind" },
@@ -3314,7 +3350,7 @@ async function main(): Promise<void> {
       parse(src, { last: 0 });
     } catch (err) {
       if (!(err instanceof CompileError)) fail(`fishc parse: can't read '${named!}': ${(err as { message: string }).message}`);
-      else console.error(formatError(err, named!, src));
+      else console.error(painted(err, named!, src));
       process.exit(1);
     }
     process.exit(0);
@@ -3786,11 +3822,28 @@ async function main(): Promise<void> {
       if (values["emit-llvm"] !== true && command !== "check" && values.check !== true) mkdirSync(dirname(out), { recursive: true });
     } catch (e) {
       if (!(e instanceof CompileError)) throw e;
-      console.error(painted(e, relative(process.cwd(), found!), readFileSync(found!, "utf8")));
+      if (command === "build" && values.json === true) console.log(diagnosticsJson([e], "error", relative(process.cwd(), found!), readFileSync(found!, "utf8")));
+      else console.error(painted(e, relative(process.cwd(), found!), readFileSync(found!, "utf8")));
       process.exit(1);
     }
   }
   const llvm = values["emit-llvm"] === true;
+  const asJson = values.json === true;
+  if (asJson && command === "build" && (llvm || values.mobile !== undefined || values.addon === true || values.target === "js")) fail("fishc build: '--json' prints a build's errors and warnings as JSON on stdout, which '--emit-llvm' prints IR to and js, mobile and addon builds don't report through yet; leave it out");
+  if (values.sbom === true && (command !== "build" || llvm || values.mobile !== undefined || values.addon === true || values.target === "js")) fail("fishc build: '--sbom' writes a bill of materials beside the binary or library a build links; leave it out of other builds and commands");
+  const asm = values["emit-asm"] === true;
+  if (command === "build" && (asm || values["emit-obj"] === true)) {
+    const triple = values.target;
+    const special = triple !== undefined && (isWasm(triple) || isBareMetal(triple) || isLambda(triple) || isWindows(triple) || triple === "js");
+    if (target === undefined || (asm && values["emit-obj"] === true) || special || (panicName !== "unwind" && panicName !== "abort") || !flags.every((k) => EMIT_FLAGS.includes(k))) {
+      fail("fishc build: '--emit-asm' and '--emit-obj' each write one file compiled from the program's IR, for this machine or a --target of macOS or Linux; give one of them, with no more than -o, --release, -g, --panic, --target, --sysroot, --locked, --offline and --flag");
+    }
+    // Beside the binary the build would write: `<name>.s` or `<name>.o`.
+    const written = values.out ?? `${out ?? basename(target!, ".fsh")}.${asm ? "s" : "o"}`;
+    const fromEnv = process.env.FISH_SYSROOT ?? "";
+    const sysroot = values.sysroot ?? (triple !== undefined && triple !== hostTriple() && fromEnv !== "" ? fromEnv : undefined);
+    process.exit(emitFile(sessionFor, target!, written, asm, release, values.debug === true, panic, triple, sysroot));
+  }
   const fuzzFlag = values.runs !== undefined || values["max-time"] !== undefined || values.corpus !== undefined || values.artifacts !== undefined || values.replay !== undefined || values["no-asan"] === true || values.list === true || values.sim === true || values.seed !== undefined || values.seeds !== undefined;
   // A plain build or check goes to a running `fishc daemon`, which builds from what it kept.
   const plainFlags = ["out", "release", "panic", "link", "debug", "leaks", "locked"];
@@ -3901,7 +3954,7 @@ async function main(): Promise<void> {
     if (file === undefined || lib !== undefined || llvm || values.static === true || values.target !== undefined || values.sanitize !== undefined || values["pgo-instrument"] === true || values.pgo !== undefined || leaks || profile !== false || links.length > 0) fail(usageOf("build"));
     process.exit(buildAddon(sessionFor(), file!, values.out, release, values.debug === true));
   }
-  if (command !== "build" || target === undefined || values.fix === true || values.json === true || values.rank === true || values.self !== undefined || values.plan !== undefined || values.compare !== undefined || fuzzFlag || (panicName !== "unwind" && panicName !== "abort") || links.some((l) => l.trim() === "") || (libName !== undefined && libName !== "static" && libName !== "shared")) {
+  if (command !== "build" || target === undefined || values.fix === true || values.rank === true || values.self !== undefined || values.plan !== undefined || values.compare !== undefined || fuzzFlag || (panicName !== "unwind" && panicName !== "abort") || links.some((l) => l.trim() === "") || (libName !== undefined && libName !== "static" && libName !== "shared")) {
     if (command !== undefined && command!.endsWith(".fsh")) fail(`fishc: can't find '${command!}'`);
     if (command !== undefined && commandNamed(command!) === undefined) fail(`fishc: '${command!}' isn't a command; run 'fishc help' for the list`);
     fail(command === undefined ? overview() : usageOf(command!));
@@ -4022,7 +4075,9 @@ async function main(): Promise<void> {
           rmSync(scratch, { recursive: true, force: true });
         }
         if (image !== undefined) writeFileSync(image, dockerfile(binary, container));
-        for (const w of warnings) console.error(painted(w, target!, readFileSync(target!, "utf8"), "warning"));
+        if (values.sbom === true) writeFileSync(`${named}.cdx.json`, `${indented(sbomOf(target!, process.env.SOURCE_DATE_EPOCH))}\n`);
+        if (asJson) console.log(diagnosticsJson(warnings, "warning", target!, readFileSync(target!, "utf8")));
+        else for (const w of warnings) console.error(painted(w, target!, readFileSync(target!, "utf8"), "warning"));
       } catch (e) {
         // A missing header or library for another target is most often a missing or partial sysroot.
         if (e instanceof Error && platform.compile.includes("-target") && e.message.startsWith("clang failed")) throw new Error(`${e.message}\nfishc build: building for ${platform.triple} needs its headers and libraries; check that --sysroot or FISH_SYSROOT names a complete sysroot for it`);
@@ -4030,7 +4085,8 @@ async function main(): Promise<void> {
       }
     }
   } catch (e) {
-    if (e instanceof CompileError) console.error(painted(e, target!, readFileSync(target!, "utf8")));
+    if (e instanceof CompileError && asJson) console.log(diagnosticsJson([e], "error", target!, readFileSync(target!, "utf8")));
+    else if (e instanceof CompileError) console.error(painted(e, target!, readFileSync(target!, "utf8")));
     else console.error((e as { message: string }).message);
     process.exit(1);
   }

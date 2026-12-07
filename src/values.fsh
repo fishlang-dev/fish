@@ -123,8 +123,8 @@ function namedPlace(x: Ref<Expr>): boolean {
 // How many arguments a std block's method takes, before any AbortSignal, when it has the method;
 // some are the std's own, which only its code calls.
 function blockArity(which: string, name: string, std: boolean): usize | undefined {
-  if (which === "Semaphore") return name === "acquire" || name === "available" ? 0 : name === "acquireMany" || name === "addPermits" ? 1 : undefined;
-  if (which === "Channel") return name === "send" || (name === "settle" && std) ? 1 : name === "receive" || name === "close" ? 0 : undefined;
+  if (which === "Semaphore") return name === "acquire" || name === "available" || name === "tryAcquire" ? 0 : name === "acquireMany" || name === "addPermits" ? 1 : undefined;
+  if (which === "Channel") return name === "send" || name === "trySend" || (name === "settle" && std) ? 1 : name === "receive" || name === "tryReceive" || name === "close" ? 0 : undefined;
   if (which === "AbortController") return name === "abort" ? 0 : undefined;
   if (which === "AbortSignal") return name === "throwIfAborted" ? 0 : undefined;
   if (which === "TaskGroup") return name === "spawn" ? 1 : undefined;
@@ -133,8 +133,14 @@ function blockArity(which: string, name: string, std: boolean): usize | undefine
   return undefined;
 }
 
+// An Atomic's read-modify-write methods besides 'exchange', each giving the value it held before.
+const ATOMIC_UPDATES = new Set(["add", "sub", "max", "min", "and", "or", "xor"]);
+
 // A UdpSocket's socket options, in the order fsh_rt_udp_option numbers them.
+const TRIES = ["tryAcquire", "trySend", "tryReceive", "tryLock"];
 export const UDP_OPTIONS = ["setBroadcast", "setMulticastTtl", "setMulticastLoop", "joinMulticast", "leaveMulticast"];
+// A TcpStream's socket options, in the order fsh_rt_tcp_option numbers them.
+export const TCP_OPTIONS = ["setNoDelay", "setKeepAlive", "setReadTimeout", "setWriteTimeout"];
 
 // Whether a type holds an Atomic, a Lock, a Semaphore or a JoinHandle, whose state a copy splits.
 function holdsPinned(typing: Ref<Typing>, t: Type): boolean {
@@ -1173,6 +1179,8 @@ export class Expressions<C extends Context> implements Union<C> {
       const { type } = this.call(e);
       // A parse read only to check the text still makes its value, which is then dropped.
       if (this.ctx.view().jsonCalls.get(e) === "parse") this.ctx.types().set(e, type);
+      // A try's lowering reads the Option it gives, and a trySend's value handed back is dropped.
+      if (type !== "void" && e.callee.kind === "member" && TRIES.includes(e.callee.name)) this.ctx.types().set(e, type);
       const r = this.recOf(type);
       if (r?.kind === "future" && this.ctx.tables().typing.leafOf.has(type as FutureType)) {
         throw new CompileError("E0302", "this Promise does nothing until it's awaited, since Fish's promises are lazy; add 'await'", e.start, e.end);
@@ -2273,6 +2281,19 @@ export class Expressions<C extends Context> implements Union<C> {
       this.value(e.args[0]!);
       const type: Type = callee.name === "utf8Encode" ? this.ctx.tables().typing.arrayType("u8") : "string";
       return { type, what: `'${callee.name}'` };
+    }
+    // `lazy(() => ...)` makes a top-level const; anywhere else, a value is simply computed in place.
+    if (callee.kind === "ident" && callee.name === "lazy" && this.ctx.lookup("lazy", undefined) === undefined && !this.ctx.byName().has("lazy") && !this.ctx.byName().has("const lazy") && !this.ctx.byName().has("lazy lazy")) {
+      throw new CompileError("E0801", "'lazy' makes a top-level const initialised on its first use, as in 'const config = lazy(() => load())'", e.start, e.end);
+    }
+    // `sizeOf<T>()` and `alignOf<T>()`: T's size and alignment in bytes as laid out, which codegen
+    // bakes in. The type measured is kept as the callee's, where codegen and comptime read it.
+    if (callee.kind === "ident" && (callee.name === "sizeOf" || callee.name === "alignOf") && this.ctx.lookup(callee.name, undefined) === undefined && !this.ctx.byName().has(callee.name) && !this.ctx.byName().has(`const ${callee.name}`)) {
+      if (e.typeArgs.length !== 1 || e.args.length > 0) throw new CompileError("E0504", `'${callee.name}' takes the type it measures and no arguments, like '${callee.name}<i64>()'`, e.start, e.end);
+      const measured = this.ctx.resolveType(e.typeArgs[0]!);
+      if (this.kindOf(measured) === "interface") throw new CompileError("E0504", `'${this.ctx.typing().show(measured)}' is an interface, which describes values rather than being laid out, so it has no ${callee.name === "sizeOf" ? "size" : "alignment"}`, e.typeArgs[0]!.start, e.typeArgs[0]!.end);
+      this.ctx.types().set(callee, measured);
+      return { type: "usize", what: `'${callee.name}'` };
     }
     // `nullPtr<T>()`: a pointer to nothing, which may be used as either kind.
     if (callee.kind === "ident" && callee.name === "nullPtr" && !this.ctx.byName().has("nullPtr")) {
@@ -5576,13 +5597,16 @@ export class Expressions<C extends Context> implements Union<C> {
     if (this.ctx.typing().rec(t).which === "Cell") return this.cellCall(e, callee, t);
     if (this.ctx.typing().rec(t).which === "Lock" || this.ctx.typing().rec(t).which === "RwLock") return this.lockCall(e, callee, t);
     if (this.ctx.typing().rec(t).which !== "Atomic") throw new CompileError("E0502", `'${this.ctx.typing().rec(t).which}' has no method '${callee.name}'`, callee.start, callee.end);
-    const takes: usize | undefined = callee.name === "load" ? 0 : callee.name === "compareExchange" ? 2 : callee.name === "store" || callee.name === "add" || callee.name === "sub" || callee.name === "exchange" ? 1 : undefined;
-    if (takes === undefined) throw new CompileError("E0502", `'Atomic' has no method '${callee.name}'; it has 'load', 'store', 'add', 'sub', 'exchange' and 'compareExchange'`, callee.start, callee.end);
+    const takes: usize | undefined = callee.name === "load" ? 0 : callee.name === "compareExchange" ? 2 : ATOMIC_UPDATES.has(callee.name) || callee.name === "store" || callee.name === "exchange" ? 1 : undefined;
+    if (takes === undefined) throw new CompileError("E0502", `'Atomic' has no method '${callee.name}'; it has 'load', 'store', 'add', 'sub', 'max', 'min', 'and', 'or', 'xor', 'exchange' and 'compareExchange'`, callee.start, callee.end);
     if (this.linked(callee)) throw unsupported("optional chains calling 'Atomic' methods", callee);
     if (e.args.length !== takes) throw new CompileError("E0504", `'${callee.name}' takes ${takes === 1 ? "1 argument" : `${takes} arguments`}`, e.start, e.end);
     const arg4607_1 = this.ctx.typing().rec(t).of;
     const of = this.ctx.tables().typing.lowerKeepingBrands(arg4607_1);
-    if ((callee.name === "add" || callee.name === "sub") && !isInteger(of)) throw new CompileError("E0504", `'${callee.name}' needs an integer 'Atomic', not '${this.ctx.typing().show(t)}'`, callee.start, callee.end);
+    // 'and', 'or' and 'xor' are bitwise on an integer and logical on a boolean, as Rust's
+    // fetch_and, fetch_or and fetch_xor are on AtomicBool.
+    const bitwise = callee.name === "and" || callee.name === "or" || callee.name === "xor";
+    if (ATOMIC_UPDATES.has(callee.name) && !isInteger(of) && !(bitwise && of === "boolean")) throw new CompileError("E0504", `'${callee.name}' needs an integer ${bitwise ? "or boolean " : ""}'Atomic', not '${this.ctx.typing().show(t)}'`, callee.start, callee.end);
     for (const a of e.args) {
       this.expect(a, of);
       const given = this.value(a);
@@ -5877,15 +5901,16 @@ export class Expressions<C extends Context> implements Union<C> {
     if (callee.name === "shutdown" && (which === "TcpStream" || which === "UnixStream")) return this.shutdownCall(e, callee);
     if ((callee.name === "localAddr" && (which === "TcpListener" || which === "TcpStream" || which === "UdpSocket")) || (callee.name === "peerAddr" && (which === "TcpStream" || which === "UdpSocket"))) return this.addressCall(e, callee);
     if (which === "UdpSocket") return this.udpCall(e, callee);
+    if (which === "TcpStream" && TCP_OPTIONS.includes(callee.name)) return this.tcpOption(e, callee);
     if (which === "TaskGroup" && callee.name === "spawn") return this.groupSpawn(e, callee);
     // A wait may also take an AbortSignal, as its last argument.
     const sockets = callee.name === "accept" || callee.name === "read" || callee.name === "write";
     const waits = callee.name === "acquire" || callee.name === "acquireMany" || callee.name === "send" || callee.name === "receive" || sockets;
     const count = blockArity(which, callee.name, e.start >= STD_BASE);
     if (count === undefined) {
-      const has = which === "Semaphore" ? "it has 'acquire', 'acquireMany', 'addPermits' and 'available'" : which === "Channel" ? "it has 'send', 'receive', 'close' and 'clone'"
+      const has = which === "Semaphore" ? "it has 'acquire', 'acquireMany', 'tryAcquire', 'addPermits' and 'available'" : which === "Channel" ? "it has 'send', 'receive', 'trySend', 'tryReceive', 'close' and 'clone'"
         : which === "AbortController" ? "it has 'abort' and 'signal'" : which === "AbortSignal" ? "it has 'throwIfAborted' and 'aborted'" : which === "TaskGroup" ? "it has 'spawn' and 'signal'"
-        : which === "TcpListener" ? "it has 'accept', 'localAddr' and 'port'" : which === "UnixListener" ? "it has 'accept', and dropping it stops listening but leaves its socket file" : which === "TcpStream" || which === "UnixStream" ? "it has 'read', 'write', 'shutdown', 'clone'" + (which === "TcpStream" ? ", 'localAddr' and 'peerAddr'" : "") + ", and dropping it closes it" : "dropping it gives its slot back";
+        : which === "TcpListener" ? "it has 'accept', 'localAddr' and 'port'" : which === "UnixListener" ? "it has 'accept', and dropping it stops listening but leaves its socket file" : which === "TcpStream" || which === "UnixStream" ? "it has 'read', 'write', 'shutdown', 'clone'" + (which === "TcpStream" ? ", 'localAddr', 'peerAddr', 'setNoDelay', 'setKeepAlive', 'setReadTimeout' and 'setWriteTimeout'" : "") + ", and dropping it closes it" : "dropping it gives its slot back";
       throw new CompileError("E0502", `'${this.ctx.typing().show(t)}' has no method '${callee.name}'; ${has}`, callee.start, callee.end);
     }
     if (this.linked(callee)) throw unsupported(`optional chains calling '${which}' methods`, callee);
@@ -5893,7 +5918,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (e.args.length !== count && !signalled) throw new CompileError("E0504", `'${callee.name}' takes ${count === 1 ? "1 argument" : "no arguments"}${waits ? ", and may take an AbortSignal" : ""}`, e.start, e.end);
     if (signalled) this.signalArgument(e.args[e.args.length - 1]!, `'${callee.name}'`);
     // The std's own non-waiting send, which a promise's resolve and reject make.
-    if (callee.name === "send" || callee.name === "settle") {
+    if (callee.name === "send" || callee.name === "trySend" || callee.name === "settle") {
       const held = this.ctx.typing().rec(t).of;
       const of = this.ctx.tables().typing.lowerKeepingBrands(held);
       this.expect(e.args[0]!, of);
@@ -5901,6 +5926,17 @@ export class Expressions<C extends Context> implements Union<C> {
       this.coerceAs(e.args[0]!, given, of, "argument of type ", " is not assignable to parameter of type ", "");
     }
     if (callee.name === "available") return { type: "i64", what: "'available'" };
+    // The tries never wait: 'tryAcquire' gives a Permit or null when no slot is free,
+    // 'tryReceive' a value or null when none is waiting, and 'trySend' null once the value is in,
+    // or the value back when the channel is full or closed, as Tokio's try_send gives it back.
+    if (callee.name === "tryAcquire") {
+      const permit = this.ctx.tables().typing.blockType("Permit");
+      return { type: this.ctx.tables().typing.unionType([permit, "null"]), what: "'tryAcquire'" };
+    }
+    if (callee.name === "trySend" || callee.name === "tryReceive") {
+      const of = this.ctx.tables().typing.lowerKeepingBrands(this.ctx.typing().rec(t).of);
+      return { type: this.ctx.tables().typing.unionType([of, "null"]), what: `'${callee.name}'` };
+    }
     // `acquireMany(slots)` waits for that many slots at once, under one Permit, and
     // `addPermits(slots)` adds slots.
     if (callee.name === "acquireMany" || callee.name === "addPermits") {
@@ -6036,6 +6072,32 @@ export class Expressions<C extends Context> implements Union<C> {
     const usage = group ? `a multicast group's address and may take the interface to use, like '${name}("239.1.2.3")'` : name === "setMulticastTtl" ? "a TTL from 0 to 255 as an 'i64'" : "a 'boolean'";
     if (group ? e.args.length < 1 || e.args.length > 2 : e.args.length !== 1) throw new CompileError("E0504", `${what} takes ${usage}`, e.start, e.end);
     for (const arg of e.args) {
+      this.expect(arg, want);
+      const given = this.value(arg);
+      const message = `${what} takes ${usage}, not '${this.ctx.typing().show(given)}'`;
+      this.coerce(arg, given, want, message);
+    }
+    const error = this.ioError();
+    this.ctx.raise(e, error, what);
+    return { type: "void", what };
+  }
+
+  // A TcpStream's option, set at once, as Node's net.Socket takes them: `setNoDelay(on = true)`,
+  // `setKeepAlive(on = false, initialDelay = 0)` with the delay in milliseconds, and
+  // `setReadTimeout(ms)` and `setWriteTimeout(ms)`, 0 for none, after which a read or write waiting
+  // that long fails with an IoError, as Rust's set_read_timeout makes it. A failure raises an IoError.
+  /** @throws {CompileError} */
+  private tcpOption(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
+    const name = callee.name;
+    const what = `'${name}'`;
+    if (this.linked(callee)) throw unsupported("optional chains calling 'TcpStream' methods", callee);
+    const timeout = name === "setReadTimeout" || name === "setWriteTimeout";
+    const wants: Type[] = timeout ? ["i64"] : name === "setKeepAlive" ? ["boolean", "i64"] : ["boolean"];
+    const usage = timeout ? "the milliseconds a wait may take as an 'i64', or 0 for no limit" : name === "setKeepAlive" ? "whether to send keepalive probes and may take the milliseconds before the first, like 'setKeepAlive(true, 60000)'" : "whether to send small writes at once, like 'setNoDelay(true)', or nothing for true";
+    if (e.args.length > wants.length || (timeout && e.args.length === 0)) throw new CompileError("E0504", `${what} takes ${usage}`, e.start, e.end);
+    for (let i: usize = 0; i < e.args.length; i++) {
+      const arg: Ref<Expr> = e.args[i]!;
+      const want = wants[i]!;
       this.expect(arg, want);
       const given = this.value(arg);
       const message = `${what} takes ${usage}, not '${this.ctx.typing().show(given)}'`;
@@ -7766,8 +7828,9 @@ export class Expressions<C extends Context> implements Union<C> {
   private lockCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: InteriorType, sharing = false, counting = false): { type: Type; what: string } {
     const method = callee.name;
     const which = this.ctx.typing().rec(t).which;
-    if (method !== "update" && !(method === "read" && which === "RwLock")) {
-      const has = which === "RwLock" ? "'read' runs a callback with a read-only view of what it holds, and 'update' with a mutable one" : "'update' runs a callback with what it holds";
+    const trying = method === "tryLock" && !sharing;
+    if (method !== "update" && !(method === "read" && which === "RwLock") && !trying) {
+      const has = which === "RwLock" ? "'read' runs a callback with a read-only view of what it holds, 'update' with a mutable one, and 'tryLock' as 'update' does unless it would wait" : "'update' runs a callback with what it holds, and 'tryLock' does unless it would wait";
       throw new CompileError("E0502", `'${which}' has no method '${method}'; ${has}`, callee.start, callee.end);
     }
     if (this.linked(callee)) throw unsupported(`optional chains calling '${which}' methods`, callee);
@@ -7775,13 +7838,23 @@ export class Expressions<C extends Context> implements Union<C> {
     if (e.args[0]!.kind !== "arrow") throw unsupported(`callbacks passed to '${method}' by name; write the arrow function in place`, e.args[0]!);
     const of = this.ctx.typing().rec(t).of;
     const kept = this.ctx.tables().typing.lowerKeepingBrands(of);
-    const held = this.ctx.tables().typing.refType(kept, method === "update");
+    const held = this.ctx.tables().typing.refType(kept, method !== "read");
     const signature = this.ctx.tables().typing.functionType(["value"], [held], "void");
     this.ctx.tables().typing.lockCallbacks.set(signature, method);
     if (sharing) this.ctx.tables().typing.sharedCallbacks.add(signature);
     if (counting) this.ctx.tables().typing.rcCallbacks.add(signature);
     this.expect(e.args[0]!, signature);
-    return this.lockCallback(method, held, e.args[0]!);
+    const ran = this.lockCallback(method, held, e.args[0]!);
+    return trying ? this.lockTried(ran.type, e.args[0]!) : ran;
+  }
+
+  // What 'tryLock' gives: null when the lock is held, as Rust's try_lock gives WouldBlock, or else
+  // what its callback gave, or for a callback giving nothing, whether it ran.
+  /** @throws {CompileError} */
+  private lockTried(this: Mut<this>, returns: Type, callback: Ref<Expr>): { type: Type; what: string } {
+    if (returns === "void") return { type: "boolean", what: "'tryLock'" };
+    if (returns === "null" || this.ctx.typing().isOption(returns)) throw new CompileError("E0504", `'tryLock' gives null when the lock is held, so its callback can't give '${this.ctx.typing().show(returns)}', which a null from it would look the same as; wrap it, as in '{ value: ... }'`, callback.start, callback.end);
+    return { type: this.ctx.tables().typing.unionType([returns, "null"]), what: "'tryLock'" };
   }
 
   // A lock's callback, passed a borrow of what the lock holds.
@@ -7973,7 +8046,7 @@ export class Expressions<C extends Context> implements Union<C> {
     this.changeable(callee.object, "advance");
     const error = this.ctx.typing().generatorThrows(generator);
     if (!async && error !== undefined) this.ctx.raise(e, error, "'next'");
-    if (!async) return { type: this.ctx.tables().typing.nextResult(yields), what: "'next'" };
+    if (!async) return { type: this.ctx.tables().typing.nextResult(yields, this.ctx.typing().generatorReturns(generator)), what: "'next'" };
     const g = this.recOf(generator);
     const concrete = g !== undefined && g.kind === "param" && g.concrete !== undefined ? g.concrete : generator;
     if (this.kindOf(concrete) === "generator") return { type: this.ctx.tables().typing.leafFuture("next", concrete), what: "'next'" };
@@ -9366,6 +9439,16 @@ export class Expressions<C extends Context> implements Union<C> {
       if (this.ctx.typing().jsConverts(type)) this.ctx.tables().jsExports.setId(e.id, js);
       else this.ctx.tables().jsUses.push(cloneExpr(e));
       return type;
+    }
+    // A lazy const: its value, made by the first read while the program runs, read where it
+    // lives through a reference, or copied when it is a copy type.
+    const lazily = this.bodyNamed(`lazy ${e.name}`);
+    if (lazily !== undefined) {
+      const instance = this.ctx.instanceOf(lazily.bodyId, undefined);
+      this.ctx.calls().set(e, instance);
+      const type = this.ctx.returnOf(instance, e);
+      if (this.ctx.tables().arenas.instanceOf(instance).throws !== undefined) throw new CompileError("E0801", `'${e.name}' is made by an initializer that can throw, which a read can't; catch the error inside the initializer`, e.start, e.end);
+      return this.ctx.typing().isCopy(type) ? type : this.ctx.tables().typing.refType(type, false);
     }
     // A top-level const: its value, computed while compiling. An aggregate is read where it
     // lives, through a reference, as a const can't change.
@@ -11562,6 +11645,9 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     // A top-level const, or a part of one, was computed while compiling and never changes.
     const root = rootName(target);
+    if (root !== undefined && (this.ctx.lookup(root, undefined) === undefined) && this.ctx.byName().has(`lazy ${root}`)) {
+      throw new CompileError("E0207", `'${root}' is a lazy top-level const, made once on its first use, so it never changes after; a global that changes is a const holding an Atomic or a Lock`, target.start, target.end);
+    }
     if (root !== undefined && (this.ctx.lookup(root, undefined) === undefined) && this.ctx.byName().has(`const ${root}`)) {
       throw new CompileError("E0207", `'${root}' is a top-level const, computed while compiling, so it never changes; a global that changes is a const holding an Atomic or a Lock`, target.start, target.end);
     }

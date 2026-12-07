@@ -160,6 +160,7 @@ const SOURCES: string[] = [
   "src/runtime.fsh",
   "src/rust.fsh",
   "src/rustshim.fsh",
+  "src/sbom.fsh",
   "src/scripts.fsh",
   "src/semver.fsh",
   "src/serverless.fsh",
@@ -482,6 +483,7 @@ test("src/resolve.fsh formats keeping its comments, parses back to the same tree
 test("src/runtime.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/runtime.fsh"));
 test("src/rust.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/rust.fsh"));
 test("src/rustshim.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/rustshim.fsh"));
+test("src/sbom.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/sbom.fsh"));
 test("src/scripts.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/scripts.fsh"));
 test("src/semver.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/semver.fsh"));
 test("src/serverless.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/serverless.fsh"));

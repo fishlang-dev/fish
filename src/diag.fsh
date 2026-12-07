@@ -228,7 +228,7 @@ export class Lines {
 // source line with a caret underline, then the same for its note. Only errors and warnings show
 // the code: lint findings render through here under their rule's name. A group renders each
 // error, a blank line apart, then a line counting them, as Rust's does. With `colour`, the
-// label and caret line are painted for a terminal.
+// location, label, message and caret line are painted for a terminal, as rustc paints them.
 export function formatError(e: Ref<CompileError>, path: string, program: string, kind = "error", colour = false): string {
   let lines = new Lines();
   if (e.errors.length > 1) {
@@ -263,10 +263,39 @@ function noteLines(kind: string, note: Ref<Note>, tone: string, group: Ref<Compi
   const width = Math.max(1, Math.min(end, lineEnd) - start);
   const pad = " ".repeat(String(line).length);
   return [
-    `${paint(`${file}:${line}:${col}:`, BOLD, colour)} ${paint(kind, tone, colour)}: ${shown(message, group.names)}`,
+    `${paint(`${file}:${line}:${col}:`, BOLD, colour)} ${paint(kind, tone, colour)}${paint(`: ${shown(message, group.names)}`, BOLD, colour)}`,
     ` ${line} | ${src.slice(lineStart as i64, lineEnd as i64)}`,
     ` ${pad} | ${" ".repeat(col - 1)}${paint("^".repeat(width), tone, colour)}`,
   ];
+}
+
+// `fishc build --json`'s report: each of `found` as a diagnostic of `severity`, a group's errors each
+// on their own, with the file, the 1-based line and column, and the offsets into that file, of
+// where it starts and ends, and of its note. Versioned, so a tool can tell a later shape apart.
+export function diagnosticsJson(found: Ref<CompileError[]>, severity: string, path: string, program: string): string {
+  let out: string[] = [];
+  for (const group of found) {
+    if (group.errors.length > 1) for (const e of group.errors) out.push(diagnosticJson(e, group, severity, path, program));
+    else out.push(diagnosticJson(group, group, severity, path, program));
+  }
+  return `{"version":1,"diagnostics":[${out.join(",")}]}`;
+}
+
+function diagnosticJson(e: Ref<CompileError>, group: Ref<CompileError>, severity: string, path: string, program: string): string {
+  const sources: Ref<Source[]> = e.sources.length > 0 ? e.sources : group.sources;
+  const head = `"severity":${JSON.stringify(severity)},"code":${JSON.stringify(e.code)},${rangeJson(e, group, path, program, sources)}`;
+  if (e.note === undefined) return `{${head}}`;
+  return `{${head},"note":{${rangeJson(e.note!, group, path, program, sources)}}}`;
+}
+
+// A message and where it is, as JSON members.
+function rangeJson(note: Ref<Note>, group: Ref<CompileError>, path: string, program: string, sources: Ref<Source[]>): string {
+  const { src, file, offset } = sourceOf(program, path, note.start, sources);
+  const start = Math.min(offset, src.length);
+  const end = Math.min(start + (note.end > note.start ? note.end - note.start : 0), src.length);
+  const from = locate(src, start);
+  const to = locate(src, end);
+  return `"message":${JSON.stringify(shown(note.message, group.names))},"file":${JSON.stringify(file)},"line":${from.line},"column":${from.col},"endLine":${to.line},"endColumn":${to.col},"start":${start},"end":${end}`;
 }
 
 const RED = "1;31";

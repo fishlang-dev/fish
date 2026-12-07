@@ -566,3 +566,50 @@ async function main(): Promise<void> throws IoError {
   const listener = await TcpListener.bind("127.0.0.1", 0);
   const a = listener.peerAddr();
 }
+// case: tcp_options
+// expect: options set
+// expect: timed out ETIMEDOUT true
+// expect: in time 1
+// expect: io: a timeout is a number of milliseconds, or 0 for none EINVAL
+async function late(c: TcpStream): Promise<void> throws IoError {
+  await sleep(50);
+  let bytes: u8[] = [7];
+  await c.write(bytes);
+}
+
+async function main(): Promise<void> throws IoError {
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const c = await TcpStream.connect("127.0.0.1", listener.port);
+  const server = await listener.accept();
+  c.setNoDelay();
+  c.setNoDelay(false);
+  c.setKeepAlive(true, 30000);
+  c.setKeepAlive();
+  c.setWriteTimeout(1000);
+  console.log("options set");
+  server.setReadTimeout(100);
+  const began = Date.now();
+  try {
+    const got = await server.read(10);
+    console.log("read", got.length);
+  } catch (e) {
+    console.log("timed out", e.code, Date.now() - began >= 90);
+  }
+  server.setReadTimeout(2000);
+  const writer = spawn(late(c.clone()));
+  const got = await server.read(10);
+  console.log("in time", got.length);
+  await writer;
+  try {
+    server.setWriteTimeout(-1);
+  } catch (e) {
+    console.log("io:", e.message, e.code);
+  }
+}
+// case: tcp_option_argument
+// error: 'setReadTimeout' takes the milliseconds a wait may take as an 'i64', or 0 for no limit, not 'boolean'
+async function main(): Promise<void> throws IoError {
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const c = await TcpStream.connect("127.0.0.1", listener.port);
+  c.setReadTimeout(true);
+}

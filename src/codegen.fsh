@@ -5,7 +5,7 @@ import { cloneExpr, cloneStmt } from "./rebuild.fsh";
 import { bodyOf, type Arenas, type InstanceId, type LocalId } from "./arenas.fsh";
 import { emptyTables, selfOf, type Checked, type Instance, type JumpTarget, type Local, type Type } from "./check.fsh";
 import { crossed as rustCrossing, dropSymbol, rustClassOf, trusted, type Crossing } from "./rust.fsh";
-import { formatPlan, printStream, integerMethod, MATH_CONSTANTS, MATH_FLOAT, REGEX_FLAGS, regexStringType, UDP_OPTIONS, type DynTable } from "./values.fsh";
+import { formatPlan, printStream, integerMethod, MATH_CONSTANTS, MATH_FLOAT, REGEX_FLAGS, regexStringType, TCP_OPTIONS, UDP_OPTIONS, type DynTable } from "./values.fsh";
 import { compile as compileRegex, parsePattern, type RegexSyntaxError, type RegexTables } from "./regex.fsh";
 import { Lowering } from "./arithmetic.fsh";
 import { CompileError, locate, sourceOf, type Source } from "./diag.fsh";
@@ -1204,7 +1204,15 @@ class Codegen implements PrintHost, ComptimeHost {
         }
         this.startBlock(this.resuming!.done);
         const resumed = this.tables.typing.rec(this.resuming!.type);
-        if (resumed.kind === "generator") {
+        if (resumed.kind === "generator" && resumed.returns !== undefined) {
+          // Its return value went to the `next()` that finished it, and there is no other, as in
+          // Rust, where a coroutine resumed after it completed panics.
+          const [bodyStart, bodyEnd] = [this.bodyAt(instance).start, this.bodyAt(instance).end];
+          const panicPlace = this.where({ start: bodyStart, end: bodyEnd });
+          const line8 = `call void @fsh_rt_panic(ptr ${this.cString(`panicked at ${panicPlace}:\ngenerator resumed after it finished\n`)})`;
+          this.unwinding(line8);
+          this.emit("unreachable");
+        } else if (resumed.kind === "generator") {
           const resultType2 = this.resultType(instance);
           const answer2 = this.answer(undefined, resumed.yields);
           const line5 = `ret ${resultType2} ${this.yieldedAs(answer2)}`;
@@ -1837,11 +1845,48 @@ class Codegen implements PrintHost, ComptimeHost {
     this.reads.set(this.current, read);
     const made = this.constantGlobals.get(c);
     if ((made !== undefined && made !== "")) return made;
-    const name = `@"fsh.const.${quoted(this.bodyAt(c).name.slice("const ".length as i64))}"`;
+    // A lazy const's global has a state beside it: 0 unmade, 1 being made, 2 ready.
+    const lazily = this.bodyAt(c).comptime === undefined;
+    const name = lazily ? `@"fsh.lazy.${quoted(this.bodyAt(c).name.slice("lazy ".length as i64))}"` : `@"fsh.const.${quoted(this.bodyAt(c).name.slice("const ".length as i64))}"`;
     this.constantGlobals.set(c, name);
     const part = this.inst(c).returns;
     this.globals.push(`${name} = internal global ${this.llvm(part)} zeroinitializer`);
+    if (lazily) this.globals.push(`${lazyState(name)} = internal global i32 0`);
     return name;
+  }
+
+
+  // A lazy const read: the first read makes its value, once however many threads read it at once;
+  // every read gives where the value lives.
+  lazyRead(this: Mut<this>, c: InstanceId): string {
+    const global = this.constantGlobal(c);
+    const state = lazyState(global);
+    const [now, ready] = [this.temp(), this.temp()];
+    this.emit(`${now} = load atomic i32, ptr ${state} acquire, align 4`);
+    this.emit(`${ready} = icmp eq i32 ${now}, 2`);
+    const [slow, make, done] = [this.label(), this.label(), this.label()];
+    this.emit(`br i1 ${ready}, label %${done}, label %${slow}`);
+    this.startBlock(slow);
+    const mine = this.temp();
+    this.emit(`${mine} = call i1 @fsh_rt_once_begin(ptr ${state})`);
+    this.emit(`br i1 ${mine}, label %${make}, label %${done}`);
+    this.startBlock(make);
+    const gives = this.inst(c).returns;
+    // A large value comes back through a slot, as the function's body gives it.
+    const pointed = this.byPointers(c, [], 0);
+    const v = this.temp();
+    if (pointed === undefined) {
+      const [shape, entry] = [this.resultType(c), this.symbol(c)];
+      this.unwinding(`call ${shape} ${entry}()`, v);
+    } else {
+      this.unwinding(pointed.call);
+      this.emit(`${v} = load ${this.llvm(gives)}, ptr ${pointed.sret!}`);
+    }
+    this.emit(`store ${this.llvm(gives)} ${v}, ptr ${global}`);
+    this.emit(`call void @fsh_rt_once_end(ptr ${state})`);
+    this.emit(`br label %${done}`);
+    this.startBlock(done);
+    return global;
   }
 
 
@@ -1851,7 +1896,9 @@ class Codegen implements PrintHost, ComptimeHost {
     if (this.constantGlobals.size === 0) return [];
     // Each constant's value, computed while compiling, before the filler that stores it.
     // In the order of their globals' names, whichever function asked for each first.
-    const globals = [...this.constantGlobals].toSorted((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+    const sorted = [...this.constantGlobals].toSorted((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+    const globals = sorted.filter(([c]) => this.bodyAt(c).comptime !== undefined);
+    const lazies = sorted.filter(([c]) => this.bodyAt(c).comptime === undefined);
     let computed: Value[] = [];
     for (const [c, _name] of globals) computed.push(comptimeBody(this, c));
     // The helpers are written out in turn, as each closes the function before it.
@@ -1861,6 +1908,21 @@ class Codegen implements PrintHost, ComptimeHost {
       const gives = this.inst(c).returns;
       this.emit(`${v} = load ${this.llvm(gives)}, ptr ${name}`);
       this.dispose(v, gives);
+    }
+    // A lazy const owns its value only once it was made.
+    for (const [c, name] of lazies) {
+      const gives = this.inst(c).returns;
+      if (!this.needsDrop(gives)) continue;
+      const [now, ready, v] = [this.temp(), this.temp(), this.temp()];
+      const [drop, on] = [this.label(), this.label()];
+      this.emit(`${now} = load atomic i32, ptr ${lazyState(name)} acquire, align 4`);
+      this.emit(`${ready} = icmp eq i32 ${now}, 2`);
+      this.emit(`br i1 ${ready}, label %${drop}, label %${on}`);
+      this.startBlock(drop);
+      this.emit(`${v} = load ${this.llvm(gives)}, ptr ${name}`);
+      this.dispose(v, gives);
+      this.emit(`br label %${on}`);
+      this.startBlock(on);
     }
     const owns = this.body.length > globals.length;
     const dropper = this.helperLines('@"fsh.constants.drop"', saved);
@@ -2674,7 +2736,10 @@ class Codegen implements PrintHost, ComptimeHost {
         break;
       }
       default: {
-        const op = callee.name === "add" ? "add" : callee.name === "sub" ? "sub" : "xchg";
+        // An unsigned Atomic's max and min compare unsigned, as Rust's AtomicU64 does.
+        const of = this.tables.typing.lower(this.tables.typing.rec(t).of);
+        const unsigned = typeof of === "string" && of.startsWith("u");
+        const op = callee.name === "exchange" ? "xchg" : (callee.name === "max" || callee.name === "min") && unsigned ? `u${callee.name}` : callee.name;
         this.emit(`${result} = atomicrmw ${op} ptr ${at}, ${ty} ${args[0]!} seq_cst`);
       }
     }
@@ -4230,6 +4295,7 @@ class Codegen implements PrintHost, ComptimeHost {
       if (!this.cur().types.has(e)) this.pending.push({ v: made, type: "string" });
       return made;
     }
+    if (callee.name === "tryAcquire" || callee.name === "trySend" || callee.name === "tryReceive") return this.blockTry(e, callee, t, handle);
     if (callee.name === "available" || callee.name === "close") {
       const result = this.temp();
       if (callee.name === "close") {
@@ -4240,6 +4306,7 @@ class Codegen implements PrintHost, ComptimeHost {
       return result;
     }
     if (this.tables.typing.rec(t).which === "UdpSocket" && UDP_OPTIONS.includes(callee.name)) return this.udpOption(e, callee, handle);
+    if (this.tables.typing.rec(t).which === "TcpStream" && TCP_OPTIONS.includes(callee.name)) return this.tcpOption(e, callee, handle);
     if (callee.name === "addPermits") {
       const slots = this.value(e.args[0]!);
       this.slotsChecked(slots, e);
@@ -4262,6 +4329,37 @@ class Codegen implements PrintHost, ComptimeHost {
       frame = next;
     }
     return this.signalled(e, future, frame);
+  }
+
+
+  // A try that never waits: 'tryAcquire' a Permit or null, 'tryReceive' the oldest value or null,
+  // and 'trySend' null once the value is in, or the value back from its slot.
+  blockTry(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: BlockType, handle: string): string {
+    const option = this.cur().types.get(e)!;
+    const none = this.convert("zeroinitializer", "null", option);
+    const [got, result] = [this.temp(), this.temp()];
+    if (callee.name === "tryAcquire") {
+      const permit = this.temp();
+      this.emit(`${permit} = call ptr @fsh_rt_semaphore_try_acquire(ptr ${handle})`);
+      this.emit(`${got} = icmp ne ptr ${permit}, null`);
+      const permitType = this.tables.typing.blockType("Permit");
+      const some = this.convert(permit, permitType, option);
+      this.emit(`${result} = select i1 ${got}, ${this.llvm(option)} ${some}, ${this.llvm(option)} ${none}`);
+      return result;
+    }
+    const of = this.tables.typing.lower(this.tables.typing.rec(t).of);
+    const [slot, outcome, read] = [this.alloca(this.llvm(of)), this.temp(), this.temp()];
+    if (callee.name === "trySend") {
+      const line = `store ${this.llvm(of)} ${this.owned(e.args[0]!)}, ptr ${slot}`;
+      this.emit(line);
+    }
+    this.emit(`${outcome} = call i32 @fsh_rt_channel_${callee.name === "trySend" ? "try_send" : "try_receive"}(ptr ${handle}, ptr ${slot})`);
+    this.emit(`${got} = icmp ne i32 ${outcome}, 0`);
+    this.emit(`${read} = load ${this.llvm(of)}, ptr ${slot}`);
+    const some = this.convert(read, of, option);
+    const [first, second] = callee.name === "trySend" ? [none, some] : [some, none];
+    this.emit(`${result} = select i1 ${got}, ${this.llvm(option)} ${first}, ${this.llvm(option)} ${second}`);
+    return result;
   }
 
 
@@ -4297,6 +4395,34 @@ class Codegen implements PrintHost, ComptimeHost {
     const part = this.cur().raises.get(e)!.from as ClassType;
     const ioError2 = this.ioError(parts, part);
     this.raised(e, ioError2);
+    this.startBlock(good);
+    return undefined;
+  }
+
+  // A TcpStream's option, set at once: a flag widened to an i64, or milliseconds, then a
+  // keepalive's initial delay. Left out, a flag is true for 'setNoDelay' and false for
+  // 'setKeepAlive', and the delay 0. A failure raises the IoError the runtime gave the parts of.
+  tcpOption(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, callee: Ref<Extract<Expr, { kind: "member" }>>, handle: string): string | undefined {
+    const which = TCP_OPTIONS.indexOf(callee.name);
+    let value = which === 0 ? "1" : "0";
+    if (e.args.length > 0) {
+      value = this.value(e.args[0]!);
+      if (which < 2) {
+        const wide = this.temp();
+        this.emit(`${wide} = zext i1 ${value} to i64`);
+        value = wide;
+      }
+    }
+    const extra = e.args.length > 1 ? this.value(e.args[1]!) : "0";
+    const [parts, status, failed, bad, good] = [this.alloca("[4 x ptr]"), this.temp(), this.temp(), this.label(), this.label()];
+    this.emit(`store [4 x ptr] zeroinitializer, ptr ${parts}`);
+    this.emit(`${status} = call i32 @fsh_rt_tcp_option(ptr ${handle}, i32 ${which}, i64 ${value}, i64 ${extra}, ptr ${parts})`);
+    this.emit(`${failed} = icmp ne i32 ${status}, 1`);
+    this.emit(`br i1 ${failed}, label %${bad}, label %${good}`);
+    this.startBlock(bad);
+    const part = this.cur().raises.get(e)!.from as ClassType;
+    const thrown = this.ioError(parts, part);
+    this.raised(e, thrown);
     this.startBlock(good);
     return undefined;
   }
@@ -5087,6 +5213,7 @@ class Codegen implements PrintHost, ComptimeHost {
     } else {
       leftovers = undefined;
     }
+    if (e.callee.kind === "member" && e.callee.name === "tryLock") return this.lockTry(e, t, at, env, leftovers);
     const reading = e.callee.kind === "member" && e.callee.name === "read";
     if (rc) this.borrowRc(at, { start: e.start, end: e.end }, reading);
     else this.takeLock(at, { start: e.start, end: e.end }, this.tables.typing.rec(t).which === "Lock" ? "fsh_rt_lock" : reading ? "fsh_rt_read_lock" : "fsh_rt_write_lock");
@@ -5099,6 +5226,43 @@ class Codegen implements PrintHost, ComptimeHost {
     const returns = this.inst(target).returns;
     if ((result !== undefined && result !== "") && !this.cur().types.has(e) && this.needsDrop(returns)) this.pending.push({ v: result, type: returns });
     return result;
+  }
+
+
+  // 'tryLock': the callback runs as in 'update' when the word is free now. When another thread or
+  // an 'update' running here holds it, the callback is dropped uncalled and gives false or null.
+  lockTry(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, t: InteriorType, at: string, env: string, leftovers: ((cg: Mut<Codegen>) => void) | undefined): string {
+    const span = { start: e.start, end: e.end };
+    const lock = this.tables.typing.rec(t).which === "Lock";
+    const gives = this.cur().types.get(e)!;
+    const [taken, poisoned, free, inside, got] = [this.temp(), this.temp(), this.temp(), this.temp(), this.temp()];
+    const [run, busy, done] = [this.label(), this.label(), this.label()];
+    const slot = this.alloca(this.llvm(gives));
+    const site = this.panicAt(span);
+    this.emit(`${taken} = call i32 @fsh_rt_try_${lock ? "lock" : "write_lock"}(ptr ${at}, ptr ${site})`);
+    this.emit(`${poisoned} = icmp eq i32 ${taken}, 2`);
+    this.lowering().panicIf(poisoned, "a task panicked while holding this lock, so the value it guards may be half changed", span);
+    this.emit(`${free} = icmp eq i32 ${taken}, 0`);
+    this.emit(`br i1 ${free}, label %${run}, label %${busy}`);
+    // The busy side comes first: it drops the callback's captures, which the call then takes.
+    this.startBlock(busy);
+    if (leftovers !== undefined) leftovers(this);
+    const none = gives === "boolean" ? "false" : this.convert("zeroinitializer", "null", gives);
+    this.emit(`store ${this.llvm(gives)} ${none}, ptr ${slot}`);
+    this.emit(`br label %${done}`);
+    this.startBlock(run);
+    this.emit(`${inside} = getelementptr ${this.llvm(t)}, ptr ${at}, i32 0, i32 1`);
+    const target = this.callOf(e.args[0]!)!;
+    const chosen: string[] = this.bodyAt(target).params.length > 0 ? [`ptr ${inside}`] : [];
+    const result = this.invoke(target, env, chosen, exprKey(e), { after: leftovers });
+    this.emit(`call void @fsh_rt_unlock(ptr ${at})`);
+    const returns = this.inst(target).returns;
+    const ran = gives === "boolean" ? "true" : this.convert(result!, returns, gives);
+    this.emit(`store ${this.llvm(gives)} ${ran}, ptr ${slot}`);
+    this.emit(`br label %${done}`);
+    this.startBlock(done);
+    this.emit(`${got} = load ${this.llvm(gives)}, ptr ${slot}`);
+    return got;
   }
 
 
@@ -5285,11 +5449,23 @@ class Codegen implements PrintHost, ComptimeHost {
       this.emit(`${at} = load ptr, ptr ${held}`);
     }
     const result = this.resume(generator, at, right);
-    const [finished, more] = this.nextShapes(this.tables.typing.rec(generator).yields);
-    const nextResult2 = this.tables.typing.nextResult(this.tables.typing.rec(generator).yields) as UnionType;
+    const returns = this.tables.typing.rec(generator).returns;
+    const [finished, more] = this.nextShapes(this.tables.typing.rec(generator).yields, returns);
+    const nextResult2 = this.tables.typing.nextResult(this.tables.typing.rec(generator).yields, returns) as UnionType;
     const done: Type[] = [finished];
-    const line3 = `br i1 ${this.conversions().holds(result, nextResult2, done)}, label %${end}, label %${loop}`;
+    // What the generator returned is dropped on a block of its own: a `break` leaves for `end`
+    // holding no finished result.
+    const dropsReturned = returns !== undefined && this.needsDrop(returns);
+    const ended = dropsReturned ? this.label() : end;
+    const line3 = `br i1 ${this.conversions().holds(result, nextResult2, done)}, label %${ended}, label %${loop}`;
     this.emit(line3);
+    if (dropsReturned) {
+      this.startBlock(ended);
+      const [shapedDone, gave] = [this.convert(result, nextResult2, finished), this.temp()];
+      this.emit(`${gave} = extractvalue ${this.llvm(finished)} ${shapedDone}, 1`);
+      this.dispose(gave, returns!);
+      this.emit(`br label %${end}`);
+    }
     this.startBlock(loop);
     this.exits.set(stmtKey(s), { exit: end, next: test, depth: this.scopes.length });
     this.scopes.push({ transient: false, held: [] });
@@ -5297,7 +5473,7 @@ class Codegen implements PrintHost, ComptimeHost {
     const slot2 = this.slot(local);
     const part = this.loc(local).type;
     this.own(slot2, part);
-    const nextResult3 = this.tables.typing.nextResult(this.tables.typing.rec(generator).yields);
+    const nextResult3 = this.tables.typing.nextResult(this.tables.typing.rec(generator).yields, returns);
     const [shaped, v] = [this.convert(result, nextResult3, more), this.temp()];
     this.emit(`${v} = extractvalue ${this.llvm(more)} ${shaped}, 1`);
     const part2 = this.loc(local).type;
@@ -5413,26 +5589,29 @@ class Codegen implements PrintHost, ComptimeHost {
 
 
   // The two shapes `next()` gives: finished, and holding a value.
-  nextShapes(this: Mut<this>, yields: Type): [ObjectType, ObjectType] {
-    const nextResult2 = this.tables.typing.nextResult(yields) as UnionType;
+  nextShapes(this: Mut<this>, yields: Type, returns?: Type): [ObjectType, ObjectType] {
+    const nextResult2 = this.tables.typing.nextResult(yields, returns) as UnionType;
     const members = this.tables.typing.rec(nextResult2).members.map((m) => m as ObjectType);
-    const finished = members.find((m) => this.tables.typing.rec(m).fields.length === 1)!;
+    const trueType = this.tables.typing.literalType(true);
+    const finished = members.find((m) => this.tables.typing.rec(m).fields.some((f) => f.name === "done" && f.type === trueType))!;
     return [finished, members.find((m) => m !== finished)!];
   }
 
 
-  // What `next()` gives: `v`, or that the generator has finished. `done` is a literal, which
-  // takes no room: the union's tag tells the two apart.
-  answer(this: Mut<this>, v: string | undefined, yields: Type): string {
-    const [finished, more] = this.nextShapes(yields);
+  // What `next()` gives: `v`, or that the generator has finished, with `returned` when it gives
+  // one. `done` is a literal, which takes no room: the union's tag tells the two apart.
+  answer(this: Mut<this>, v: string | undefined, yields: Type, returns?: Type, returned?: string): string {
+    const [finished, more] = this.nextShapes(yields, returns);
+    const nextResult2 = this.tables.typing.nextResult(yields, returns);
     if (v === undefined) {
-      const nextResult2 = this.tables.typing.nextResult(yields);
-      return this.convert("zeroinitializer", finished, nextResult2);
+      if (returned === undefined) return this.convert("zeroinitializer", finished, nextResult2);
+      const gave = this.temp();
+      this.emit(`${gave} = insertvalue ${this.llvm(finished)} zeroinitializer, ${this.llvm(returns!)} ${returned}, 1`);
+      return this.convert(gave, finished, nextResult2);
     }
     const made = this.temp();
     this.emit(`${made} = insertvalue ${this.llvm(more)} zeroinitializer, ${this.llvm(yields)} ${v}, 1`);
-    const nextResult3 = this.tables.typing.nextResult(yields);
-    return this.convert(made, more, nextResult3);
+    return this.convert(made, more, nextResult2);
   }
 
 
@@ -5448,7 +5627,7 @@ class Codegen implements PrintHost, ComptimeHost {
     this.unwinding(line, result);
     if (g.throws !== undefined) {
       const resultType2 = this.resultType(target);
-      const nextResult2 = this.tables.typing.nextResult(g.yields);
+      const nextResult2 = this.tables.typing.nextResult(g.yields, g.returns);
       return this.unpacked(resultType2, result, nextResult2, raising, { after: undefined, unwound: undefined }, true)!;
     }
     return result;
@@ -5460,7 +5639,8 @@ class Codegen implements PrintHost, ComptimeHost {
   yielded(this: Mut<this>, e: Ref<Extract<Expr, { kind: "yield" }>>, used = false): string {
     const v = this.owned(e.value!);
     this.settle();
-    const result = this.answer(v, this.tables.typing.rec(this.resuming!.type as GeneratorType).yields);
+    const resumedBy = this.tables.typing.rec(this.resuming!.type as GeneratorType);
+    const result = this.answer(v, resumedBy.yields, resumedBy.returns);
     const at = this.label();
     if (this.resuming !== undefined) this.resuming.resumes.push(at);
     this.emit(`store i32 ${this.resuming!.resumes.length}, ptr %state`);
@@ -5855,7 +6035,7 @@ class Codegen implements PrintHost, ComptimeHost {
         if (this.cur().jumps.has(s)) {
           const get3 = this.cur().jumps.get(s)!;
           this.given(s, get3);
-        } else if (s.value !== undefined && (this.cur().future !== undefined ? this.tables.typing.rec(this.cur().future!).gives : this.cur().returns) === "void") {
+        } else if (s.value !== undefined && this.gives() === "void") {
           // An arrow's expression body may be a call returning nothing.
           this.effect(s.value);
           this.settle();
@@ -5865,9 +6045,9 @@ class Codegen implements PrintHost, ComptimeHost {
           let v: string | undefined;
           if (s.value !== undefined) {
             v = this.owned(s.value);
-            if (this.cur().future !== undefined) {
-              const part3 = this.tables.typing.rec(this.cur().future!).gives;
-              v = this.convert(v, this.valueType(s.value), part3);
+            if (this.cur().future !== undefined || this.cur().generator !== undefined) {
+              const [from, to] = [this.valueType(s.value), this.gives()];
+              v = this.convert(v, from, to);
             }
           } else {
             v = undefined;
@@ -12073,6 +12253,11 @@ class Codegen implements PrintHost, ComptimeHost {
       // `ptrOf(r)` and `mutPtrOf(m)`: the address its argument is lent at.
       if (e.callee.kind === "ident" && (e.callee.name === "ptrOf" || e.callee.name === "mutPtrOf")) return this.value(e.args[0]!);
       if (e.callee.kind === "ident" && e.callee.name === "nullPtr") return "null";
+      if (e.callee.kind === "ident" && (e.callee.name === "sizeOf" || e.callee.name === "alignOf") && this.callOf(e) === undefined && this.cur().types.has(e.callee)) {
+        const measured = this.tables.typing.lower(this.cur().types.get(e.callee)!);
+        const [size, align] = sizeOf(this.tables.typing, measured);
+        return `${e.callee.name === "sizeOf" ? size : align}`;
+      }
       if (this.tables.maths.has(e)) return this.mathCall(e);
       if (this.tables.kindTests.has(e)) return this.conversions().test(e, false)!;
       if (this.tables.syncFileCalls.has(e)) return this.syncFile(e, this.tables.syncFileCalls.get(e)!);
@@ -12467,7 +12652,7 @@ class Codegen implements PrintHost, ComptimeHost {
         const sent = (e.args.length > 0 ? this.owned(e.args[0]!) : undefined);
         const receiver2 = this.receiver(e.callee.object);
         const result = this.resume(this.valueType(e.callee.object) as GeneratorType, receiver2, e, sent);
-        const type = this.tables.typing.nextResult(generator.yields);
+        const type = this.tables.typing.nextResult(generator.yields, generator.returns);
         if (!this.cur().types.has(e) && this.needsDrop(type)) this.pending.push({ v: result, type });
         return result;
       }
@@ -13834,7 +14019,7 @@ class Codegen implements PrintHost, ComptimeHost {
     if (g?.kind !== "generator" || g.throws === undefined) return answer;
     const made = this.temp();
     const resultType2 = this.resultType(this.current);
-    const nextResult2 = this.tables.typing.nextResult(g.yields);
+    const nextResult2 = this.tables.typing.nextResult(g.yields, g.returns);
     const line = `${made} = insertvalue ${resultType2} zeroinitializer, ${this.llvm(nextResult2)} ${answer}, 1`;
     this.emit(line);
     return made;
@@ -13852,10 +14037,10 @@ class Codegen implements PrintHost, ComptimeHost {
     if (this.inst(i).generator !== undefined) {
       const g = this.tables.typing.rec(this.inst(i).generator!);
       if (g.throws !== undefined) {
-        const nextResult2 = this.tables.typing.nextResult(g.yields);
+        const nextResult2 = this.tables.typing.nextResult(g.yields, g.returns);
         return this.throwing(nextResult2, g.throws);
       }
-      const nextResult3 = this.tables.typing.nextResult(g.yields);
+      const nextResult3 = this.tables.typing.nextResult(g.yields, g.returns);
       return this.llvm(nextResult3);
     }
     if (this.inst(i).future !== undefined) {
@@ -13950,10 +14135,19 @@ class Codegen implements PrintHost, ComptimeHost {
   }
 
 
+  // What the function being emitted gives its `return`s: a future's result once awaited, what a
+  // generator returns, or its own result.
+  gives(this: Mut<this>): Type {
+    if (this.cur().future !== undefined) return this.tables.typing.rec(this.cur().future!).gives;
+    if (this.cur().generator !== undefined) return this.tables.typing.rec(this.cur().generator!).returns ?? "void";
+    return this.cur().returns;
+  }
+
+
   // Leaves the function being emitted with a value, or with none, through any `finally`.
   leave(this: Mut<this>, v: string | undefined): void {
     const inner = this.finallies.length > 0;
-    const gives = this.cur().future !== undefined ? this.tables.typing.rec(this.cur().future!).gives : this.cur().returns;
+    const gives = this.gives();
     // The value returned waits as pending, so a disposer panicking on the way out drops it too.
     const held = v !== undefined && this.holding(v, gives);
     this.drop(inner ? this.finallies[this.finallies.length - 1]!.depth : 0);
@@ -13971,6 +14165,14 @@ class Codegen implements PrintHost, ComptimeHost {
         const part = this.cur().future!;
         const line = `ret ${resultType2} ${this.polled(part, 1, v)}`;
         this.emit(line);
+        return;
+      }
+      // A generator's returned value goes to the `next()` it finishes in.
+      if (v !== undefined) {
+        const g = this.tables.typing.rec(this.cur().generator!);
+        const answer = this.answer(undefined, g.yields, g.returns, v);
+        const [resultType3, finishing] = [this.resultType(this.current), this.yieldedAs(answer)];
+        this.emit(`ret ${resultType3} ${finishing}`);
         return;
       }
       this.emit(`br label %${this.resuming!.done}`);
@@ -16058,6 +16260,14 @@ class Codegen implements PrintHost, ComptimeHost {
         // A top-level const: a scalar or string baked where it is read, an aggregate read through
         // a pointer to its global.
         const read = this.callOf(e);
+        if (read !== undefined && this.bodyAt(read).name.startsWith("lazy ") && this.bodyAt(read).comptime === undefined) {
+          const at = this.lazyRead(read);
+          const get18 = this.cur().types.get(e)!;
+          if (this.isRef(get18)) return at;
+          const v = this.temp();
+          this.emit(`${v} = load ${this.llvm(get18)}, ptr ${at}`);
+          return v;
+        }
         if (read !== undefined && this.bodyAt(read).comptime === "const") {
           const get17 = this.cur().types.get(e)!;
           if (this.isRef(get17)) return this.constantGlobal(read);
@@ -17416,6 +17626,11 @@ export type Placed = { at: usize; shown: string };
 
 // What emitting one instance asked of the module, besides its define: what a later build needs to
 // take the define instead of emitting it again.
+// The state beside a lazy const's global `name`.
+function lazyState(name: string): string {
+  return `${name.slice(0, -1)}.state"`;
+}
+
 export type Made = { symbol: string; face: string; places: Placed[]; reads: InstanceId[]; comptime: boolean; shared: string; awaits: { state: usize; field: usize; type: Type }[] };
 
 // What a build's codegen made, kept for `fishc watch`'s next build: each define by its symbol, the

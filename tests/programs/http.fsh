@@ -1362,3 +1362,204 @@ async function main(): Promise<void> {
   const third = await two.text();
   console.log("streamed", "[" + first + "]", "[" + second + "]", "[" + third + "]");
 }
+// case: http_remote_addr
+// expect: plain 127.0.0.1
+// expect: header ignored 127.0.0.1
+// expect: made in the program [] kept [10.1.1.1]
+// expect: past the proxies 9.9.9.9
+// expect: rightmost untrusted 1.2.3.4
+// expect: all trusted 10.0.0.5
+// expect: no header 127.0.0.1
+// expect: garbage hop junk
+// expect: serve's trustProxy has 'proxy', which isn't an IP address or a CIDR range like '10.0.0.0/8' or 'fd00::/8'
+// expect: serve's trustProxy has '10.0.0.0/33', which isn't an IP address or a CIDR range like '10.0.0.0/8' or 'fd00::/8'
+// req.remoteAddr is the peer's address, or with trustProxy the X-Forwarded-For hop past the
+// trusted proxies, read right to left; without trustProxy the header is never read.
+async function ask(label: string, port: i64, forwarded: string): Promise<void> throws IoError {
+  const conn = await TcpStream.connect("127.0.0.1", port);
+  const header = forwarded.length > 0 ? "X-Forwarded-For: " + forwarded + "\r\n" : "";
+  await conn.write(new TextEncoder().encode("GET / HTTP/1.1\r\nHost: h\r\n" + header + "Connection: close\r\n\r\n"));
+  let all: u8[] = [];
+  while (true) {
+    const got = await conn.read(4096);
+    if (got.length === 0) break;
+    for (const b of got) all.push(b);
+  }
+  console.log(label, new TextDecoder().decode(all).split("\r\n\r\n")[1]);
+}
+
+async function listen(trust: string[] | null): Promise<i64> {
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  let options: ServeOptions = { port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } };
+  if (trust !== null) options.trustProxy = trust;
+  spawn(serve(options, async (req: Request) => new Response(req.remoteAddr)));
+  while (found.port.load() === 0) await sleep(1);
+  return found.port.load();
+}
+
+async function refused(trust: string[]): Promise<void> {
+  try {
+    await serve({ port: 0, trustProxy: trust }, async (req: Request) => new Response("hi"));
+    console.log("served");
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+
+async function main(): Promise<void> throws IoError {
+  const plain = await listen(null);
+  await ask("plain", plain, "");
+  await ask("header ignored", plain, "6.6.6.6");
+  let made = new Request("http://h/");
+  made.remoteAddr = "10.1.1.1";
+  console.log("made in the program [" + new Request("http://h/").remoteAddr + "] kept [" + made.clone().remoteAddr + "]");
+  const behind = await listen(["127.0.0.1", "10.0.0.0/8"]);
+  await ask("past the proxies", behind, "9.9.9.9");
+  await ask("rightmost untrusted", behind, "6.6.6.6, 1.2.3.4, 10.0.0.2");
+  await ask("all trusted", behind, "10.0.0.5, 10.0.0.2");
+  await ask("no header", behind, "");
+  await ask("garbage hop", behind, "junk");
+  await refused(["proxy"]);
+  await refused(["10.0.0.0/33"]);
+}
+// case: http_form_data
+// expect: urlencoded|a=1|b=hello world|a=é
+// expect: multipart|title=Hi there|up=file a;b.txt text/plain 12 [line1|line2]|empty=file  text/plain 0 []
+// expect: plain text|formData() reads an application/x-www-form-urlencoded or multipart/form-data body, but the content type is 'text/plain'
+// expect: no boundary|a multipart/form-data body needs a boundary of 1 to 70 characters in its content type
+// expect: no name|a multipart/form-data part's Content-Disposition has no name
+// expect: unclosed|a multipart/form-data part isn't closed by the boundary
+// expect: too large|HTTP/1.1 413 Content Too Large
+// req.formData() reads URL-encoded and multipart/form-data bodies, a part with a filename as a
+// File; any other body is a TypeError, and serve's body limit holds as for any body.
+async function ask(label: string, port: i64, type: string, body: string): Promise<void> throws IoError {
+  const conn = await TcpStream.connect("127.0.0.1", port);
+  const bytes = new TextEncoder().encode(body);
+  await conn.write(new TextEncoder().encode("POST / HTTP/1.1\r\nHost: h\r\nContent-Type: " + type + "\r\nContent-Length: " + String(bytes.length as i64) + "\r\nConnection: close\r\n\r\n" + body));
+  let all: u8[] = [];
+  while (true) {
+    const got = await conn.read(4096);
+    if (got.length === 0) break;
+    for (const b of got) all.push(b);
+  }
+  const text = new TextDecoder().decode(all);
+  console.log(label + "|" + (text.startsWith("HTTP/1.1 200") ? text.split("\r\n\r\n")[1] : text.split("\r\n")[0]));
+}
+
+async function describe(req: Request): Promise<string> {
+  try {
+    const form = await req.formData();
+    let parts: string[] = [];
+    for (const [name, value] of form) {
+      if (typeof value === "string") parts.push(name + "=" + value);
+      else {
+        const text = await value.text();
+        parts.push(name + "=file " + value.name + " " + value.type + " " + String(value.size) + " [" + text.replaceAll("\r\n", "|") + "]");
+      }
+    }
+    return parts.join("|");
+  } catch (e) {
+    return e.message;
+  }
+}
+
+async function main(): Promise<void> throws IoError {
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", maxBodySize: 400, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+    const said = await describe(req);
+    return new Response(said);
+  }));
+  while (found.port.load() === 0) await sleep(1);
+  const port = found.port.load();
+  await ask("urlencoded", port, "application/x-www-form-urlencoded", "a=1&b=hello+world&a=%C3%A9");
+  const multipart = "preamble\r\n--XyZ\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nHi there\r\n--XyZ\r\nContent-Disposition: form-data; name=\"up\"; filename=\"a;b.txt\"\r\nContent-Type: Text/Plain\r\n\r\nline1\r\nline2\r\n--XyZ\r\nContent-Disposition: form-data; name=\"empty\"; filename=\"\"\r\n\r\n\r\n--XyZ--\r\n";
+  await ask("multipart", port, "multipart/form-data; boundary=\"XyZ\"", multipart);
+  await ask("plain text", port, "text/plain", "a=1");
+  await ask("no boundary", port, "multipart/form-data", multipart);
+  await ask("no name", port, "multipart/form-data; boundary=q", "--q\r\nContent-Disposition: form-data\r\n\r\nx\r\n--q--");
+  await ask("unclosed", port, "multipart/form-data; boundary=q", "--q\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx");
+  await ask("too large", port, "multipart/form-data; boundary=q", "--q\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n" + "x".repeat(400) + "\r\n--q--");
+}
+// case: http_form_data_built
+// expect: f.bin application/x 4 abcd
+// expect: true 2 plain null
+// FormData and File can be made in the program, as the File API and Fetch standard make them.
+async function main(): Promise<void> {
+  let form = new FormData();
+  form.append("x", new File(["ab", new TextEncoder().encode("cd")], "f.bin", { type: "APPLICATION/X" }));
+  form.append("y", "plain");
+  form.append("y", "again");
+  const x = form.get("x");
+  if (x instanceof File) {
+    const text = await x.text();
+    console.log(x.name, x.type, String(x.size), text);
+  }
+  const y = form.get("y");
+  console.log(form.has("x"), String(form.getAll("y").length), typeof y === "string" ? y : "-", form.get("z") === null ? "null" : "found");
+}
+// case: http_form_data_own_file
+// expect: mine a.txt 200
+// A program's own File keeps its name, and still gets the HTTP library.
+class File {
+  path: string;
+  constructor(path: string) { this.path = path; }
+}
+
+async function main(): Promise<void> {
+  const f = new File("a.txt");
+  const res = new Response("hi");
+  console.log("mine", f.path, res.status);
+}
+// case: http_server_header
+// expect: default|server: -|date: true
+// expect: named|server: fish/1|date: true
+// expect: handler's own|server: mine|date: true
+// expect: serve's server option holds a line break, which can't go in a header
+// Every response carries an IMF-fixdate Date; Server is sent only when serve's server option
+// names one, and a handler's own Server header stands.
+async function ask(label: string, port: i64, path: string): Promise<void> throws IoError {
+  const conn = await TcpStream.connect("127.0.0.1", port);
+  await conn.write(new TextEncoder().encode("GET " + path + " HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"));
+  let all: u8[] = [];
+  while (true) {
+    const got = await conn.read(4096);
+    if (got.length === 0) break;
+    for (const b of got) all.push(b);
+  }
+  let server = "-";
+  let dated = false;
+  for (const line of new TextDecoder().decode(all).split("\r\n\r\n")[0].split("\r\n")) {
+    if (line.startsWith("server: ")) server = line.slice(8);
+    if (line.startsWith("date: ")) dated = line.length === 35 && line.endsWith(" GMT") && line[9] === ",";
+  }
+  console.log(label + "|server: " + server + "|date: " + String(dated));
+}
+
+async function listen(server: string | null): Promise<i64> {
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  let options: ServeOptions = { port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } };
+  if (server !== null) options.server = server;
+  spawn(serve(options, async (req: Request) => {
+    let res = new Response("hi");
+    if (req.path === "/own") res.headers.set("server", "mine");
+    return res;
+  }));
+  while (found.port.load() === 0) await sleep(1);
+  return found.port.load();
+}
+
+async function main(): Promise<void> throws IoError {
+  const plain = await listen(null);
+  await ask("default", plain, "/");
+  const named = await listen("fish/1");
+  await ask("named", named, "/");
+  await ask("handler's own", named, "/own");
+  try {
+    await serve({ port: 0, server: "a\r\nx-injected: 1" }, async (req: Request) => new Response("hi"));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
