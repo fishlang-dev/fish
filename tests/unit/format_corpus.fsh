@@ -14,6 +14,7 @@ import { read, root } from "./support.fsh";
 // Programs the parser refuses on purpose, each an error test.
 const REFUSED: [string, string][] = [
   ["tests/programs/octal_escape.fsh", "octal escapes are refused"],
+  ["tests/programs/match.fsh > match_template_hole", "a template pattern's hole that isn't a name"],
   ["tests/programs/regex.fsh > regex_unterminated", "an unterminated regular expression"],
   ["tests/programs/regex.fsh > regex_backslash_line_end", "an unterminated regular expression"],
   ["tests/programs/numeric_literals.fsh > numeric_exponent_operator", "an exponent with no digit"],
@@ -57,6 +58,7 @@ const SOURCES: string[] = [
   "src/arm64.fsh",
   "src/ast.fsh",
   "src/astgen.fsh",
+  "src/awaits.fsh",
   "src/bindc.fsh",
   "src/bloat.fsh",
   "src/breaking.fsh",
@@ -174,6 +176,7 @@ const SOURCES: string[] = [
   "src/types.fsh",
   "src/typing.fsh",
   "src/typings.fsh",
+  "src/unicode.fsh",
   "src/unions.fsh",
   "src/unquote.fsh",
   "src/unsupported.fsh",
@@ -376,6 +379,7 @@ test("src/arithmetic.fsh formats keeping its comments, parses back to the same t
 test("src/arm64.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/arm64.fsh"));
 test("src/ast.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/ast.fsh"));
 test("src/astgen.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/astgen.fsh"));
+test("src/awaits.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/awaits.fsh"));
 test("src/bindc.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/bindc.fsh"));
 test("src/bloat.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/bloat.fsh"));
 test("src/breaking.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/breaking.fsh"));
@@ -492,6 +496,7 @@ test("src/typelayout.fsh formats keeping its comments, parses back to the same t
 test("src/types.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/types.fsh"));
 test("src/typing.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/typing.fsh"));
 test("src/typings.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/typings.fsh"));
+test("src/unicode.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/unicode.fsh"));
 test("src/unions.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/unions.fsh"));
 test("src/unquote.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/unquote.fsh"));
 test("src/unsupported.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/unsupported.fsh"));
