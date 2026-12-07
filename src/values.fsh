@@ -1173,7 +1173,7 @@ export class Expressions<C extends Context> implements Union<C> {
   }
   /** @throws {CompileError} */
   private effectUntagged(this: Mut<this>, e: Ref<Expr>): void {
-    if ((e.kind === "assign" || e.kind === "update") && this.staticWrite(e)) {
+    if ((e.kind === "assign" || e.kind === "update") && (this.staticWrite(e) || (e.kind === "assign" && this.abortHandler(e)))) {
       const written = this.ctx.tables().rewrites.rewritten(e);
       if (written !== undefined) {
         this.effectWritten(written);
@@ -6196,23 +6196,23 @@ export class Expressions<C extends Context> implements Union<C> {
     return { type: "void", what };
   }
 
-  // `signal.onabort = f`, checked as the call that sets the handler.
+  // `signal.onabort = f`, rewritten as the call that sets the handler, which the statement then
+  // checks as it does a static setter's.
   /** @throws {CompileError} */
-  private abortHandler(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>): Type | undefined {
+  private abortHandler(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>): boolean {
     const place = this.bare(e.target);
-    if (place.kind !== "member" || place.name !== "onabort" || place.optional) return undefined;
+    if (place.kind !== "member" || place.name !== "onabort" || place.optional) return false;
     const name = identName(place.object);
-    if (name !== undefined && (this.ctx.lookup(name, undefined) === undefined)) return undefined;
+    if (name !== undefined && (this.ctx.lookup(name, undefined) === undefined)) return false;
     const t = this.value(place.object);
     this.ctx.exprsState.once.add(place.object.id);
     const r = this.recOf(t);
-    if (r?.kind !== "block" || r.which !== "AbortSignal") return undefined;
+    if (r?.kind !== "block" || r.which !== "AbortSignal") return false;
     if (e.op !== "=") throw new CompileError("E0801", "'onabort' can only be set, as in 'signal.onabort = () => cleanup()'", e.start, e.end);
-    if (this.ctx.exprsState.statementAssign !== e.id) throw new CompileError("E0801", "setting 'onabort' gives no value to use, so write it as a statement of its own", e.start, e.end);
     const at = { start: e.start, end: e.end };
     const call: Call = { id: nextId(this.ctx.tables().ids), kind: "call", callee: { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(place.object), name: ONABORT, optional: false, start: at.start, end: at.end }, args: [cloneExpr(e.value)], typeArgs: [], optional: false, start: at.start, end: at.end };
-    const made = this.become(e, call);
-    return this.typeOf(made);
+    this.become(e, call);
+    return true;
   }
 
   // An abort's reason: a string.
@@ -10100,8 +10100,7 @@ export class Expressions<C extends Context> implements Union<C> {
   /** @throws {CompileError} */
   private assignValue(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>): Type {
     if (this.staticWrite(e)) throw new CompileError("E0705", "a static setter gives no value, so an assignment to it can only be a statement of its own", e.start, e.end);
-    const handler = this.abortHandler(e);
-    if (handler !== undefined) return handler;
+    if (this.abortHandler(e)) throw new CompileError("E0801", "setting 'onabort' gives no value to use, so write it as a statement of its own", e.start, e.end);
     const op = assignedWith(e.op);
     if (e.op === "??=") throw new CompileError("E0801", "a '??=' assignment gives no value to use yet, so write it as a statement of its own", e.start, e.end);
     if (op === undefined) throw new CompileError("E0801", `operator '${e.op}' is not supported yet`, e.start, e.end);
