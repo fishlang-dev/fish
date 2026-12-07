@@ -4318,9 +4318,10 @@ class BodyState {
   // A function returning a generic function type returns the one generic function it gives.
   family: FunctionType | undefined;
   inferred: Type | undefined;
-  // How many statements with a `finally` enclose the code being checked: a generator dropped
-  // at a `yield` there would never run the `finally`.
+  // How many statements with a `finally` enclose the code being checked, and how many of their
+  // `finally` blocks.
   finalizing: usize;
+  finalizers: usize;
   // The `await using` bindings whose scopes enclose the code being checked, innermost last.
   awaited: Awaited[];
   // This body's sight in the resolver's state, which holds the scopes its bindings are declared in.
@@ -4400,6 +4401,7 @@ class BodyState {
     this.family = undefined;
     this.inferred = undefined;
     this.finalizing = 0;
+    this.finalizers = 0;
     this.awaited = [];
     this.sight = 0;
     this.targets = [];
@@ -4602,6 +4604,7 @@ class BodyChecker implements Context, GuardHost {
     this.st.awaitable = new NodeSet<Expr>();
     this.st.yieldable = new NodeSet<Expr>();
     this.state.finalizing = 0;
+    this.state.finalizers = 0;
     this.state.awaited = [];
     const outerSight = this.state.outer !== undefined ? this.state.outer.sight : undefined;
     const sightOf = this.f().bodyId;
@@ -7161,7 +7164,9 @@ class BodyChecker implements Context, GuardHost {
         if (s.handler === undefined) {
           this.state.finalizing++;
           this.scoped(s.id, "block", s.block);
+          this.state.finalizers++;
           this.scoped(s.id, "finalizer", s.finalizer!);
+          this.state.finalizers--;
           this.state.finalizing--;
           return undefined;
         }
@@ -7211,7 +7216,9 @@ class BodyChecker implements Context, GuardHost {
         this.statements(s.id, "handler", s.handler!);
         this.popScope();
         if (s.finalizer !== undefined) {
+          this.state.finalizers++;
           this.scoped(s.id, "finalizer", s.finalizer);
+          this.state.finalizers--;
           this.state.finalizing--;
         }
         return undefined;
@@ -7325,7 +7332,7 @@ class BodyChecker implements Context, GuardHost {
       throw new CompileError("E0606", `this 'yield' gives what 'next(x)' sends, so declare what that is, as in 'Generator<${(this.state.yielded !== undefined) ? this.cx.tables.typing.show(this.state.yielded) : "T"}, void, string>'`, e.start, e.end);
     }
     if (this.state.targets.some((t) => t.kind === "arm")) throw unsupported("'yield' inside match arms", e);
-    if (this.state.finalizing > 0) throw unsupported("'yield' statements in a 'try' with a 'finally'", e);
+    if (this.state.finalizers > 0) throw unsupported("'yield' statements in a 'finally'", e);
     if (e.delegate) throw unsupported("'yield*'", e);
     if ((e.value === undefined)) throw new CompileError("E0606", "a generator's 'yield' gives a value, like 'yield x;'", e.start, e.end);
     const yielded = this.state.yielded;

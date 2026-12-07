@@ -8043,7 +8043,8 @@ export class Expressions<C extends Context> implements Union<C> {
   private generatorCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, generator: Type, yields: Type, async = false): { type: Type; what: string } {
     const helpers = Object.keys(GENERATOR_HELPERS);
     if (!async && helpers.includes(callee.name)) return this.helperCall(e, callee, yields);
-    if (callee.name !== "next") throw new CompileError("E0502", `generators have no method '${callee.name}' yet${didYouMean(callee.name, async ? ["next"] : ["next", ...helpers])}`, callee.start, callee.end);
+    if (!async && callee.name === "return") return this.generatorReturn(e, callee, generator, yields);
+    if (callee.name !== "next") throw new CompileError("E0502", `generators have no method '${callee.name}' yet${didYouMean(callee.name, async ? ["next"] : ["next", "return", ...helpers])}`, callee.start, callee.end);
     if (async && !this.ctx.view().awaitedNow.has(e)) throw new CompileError("E0305", "an async generator's 'next()' is awaited where it is called, as in 'await g.next()'", e.start, e.end);
     if (this.linked(callee)) throw unsupported("optional chains calling generator methods", callee);
     const sends = this.ctx.typing().generatorSends(generator);
@@ -8069,6 +8070,22 @@ export class Expressions<C extends Context> implements Union<C> {
     if (this.kindOf(concrete) === "generator") return { type: this.ctx.tables().typing.leafFuture("next", concrete), what: "'next'" };
     const result = this.ctx.tables().typing.nextResult(yields);
     return { type: this.ctx.tables().typing.promiseInterface(result), what: "'next'" };
+  }
+
+  // `g.return()` ends a generator where it stopped, running its `finally` blocks, and gives
+  // `{ done: true }`. One returning a value would need that value passed back in.
+  /** @throws {CompileError} */
+  private generatorReturn(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, generator: Type, yields: Type): { type: Type; what: string } {
+    if (this.linked(callee)) throw unsupported("optional chains calling generator methods", callee);
+    if (this.ctx.typing().generatorReturns(generator) !== undefined) throw unsupported("'return()' on a generator that returns a value", e);
+    if (e.args.length > 0) throw new CompileError("E0606", "'return' here takes no argument: this generator returns no value", e.args[0]!.start, e.args[0]!.end);
+    const held = this.ctx.held().types.get(callee.object)!;
+    if (this.isRefType(held)) this.ctx.coercions().set(callee.object, generator);
+    if (!this.place(callee.object)) throw new CompileError("E0212", "'return' ends its generator, so call it on a variable or a field", callee.start, callee.end);
+    this.changeable(callee.object, "end");
+    const error = this.ctx.typing().generatorThrows(generator);
+    if (error !== undefined) this.ctx.raise(e, error, "'return'");
+    return { type: this.ctx.tables().typing.nextResult(yields, undefined), what: "'return'" };
   }
 
   // The iterator helpers call std's generators and functions over the generator, which they take
