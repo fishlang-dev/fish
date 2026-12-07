@@ -197,9 +197,68 @@ function main() {}
 declare function printf(format: Ptr<u8>, ...rest: i64[]): i32;
 
 function main() {}
-// error: variadic C functions are not supported yet
+// error: a C function's variadic arguments are written last, as '...args: CVarArgs'
 // case: ffi_string_parameter
 declare function puts(s: string): i32;
 
 function main() {}
 // error: a C function's parameter can't be a 'string'; C takes numbers, booleans, raw pointers like 'Ptr<u8>' and '@c' structs
+// case: ffi_variadic
+declare function snprintf(out: MutPtr<u8>, size: usize, format: Ptr<u8>, ...args: CVarArgs): i32;
+declare function printf(format: Ptr<u8>, ...args: CVarArgs): i32;
+
+function main() {
+  let buf: u8[] = [];
+  for (let i = 0; i < 64; i++) buf.push(0);
+  const n: i32 = 42;
+  const half: f32 = 0.5;
+  const small: i8 = -5;
+  unsafe {
+    snprintf(mutPtrOf(buf[0]), 64, cString("%d %lld %.2f %.1f %d %d"), n, 9000000000, 2.25, half, small, true);
+  }
+  console.log(unsafe { fromCString(ptrOf(buf[0])) });
+  unsafe {
+    snprintf(mutPtrOf(buf[0]), 64, cString("%s|%c|%u"), cString("fish"), 65 as i32, 255 as u8);
+  }
+  console.log(unsafe { fromCString(ptrOf(buf[0])) });
+  const written = unsafe { snprintf(mutPtrOf(buf[0]), 64, cString("none")) };
+  console.log(written, unsafe { fromCString(ptrOf(buf[0])) });
+  unsafe {
+    printf(cString("%s %d\n"), cString("printf"), 7 as i32);
+  }
+  console.log("after");
+}
+// expect: 42 9000000000 2.25 0.5 -5 1
+// expect: fish|A|255
+// expect: 4 none
+// expect: printf 7
+// expect: after
+// case: ffi_variadic_string_argument
+declare function printf(format: Ptr<u8>, ...args: CVarArgs): i32;
+
+function main() {
+  unsafe {
+    printf(cString("%s\n"), "fish");
+  }
+}
+// error: a C function's variadic argument can't be a 'string'; C takes numbers, booleans and raw pointers like 'Ptr<u8>' there
+// case: ffi_variadic_struct
+@c
+class Pair {
+  a: i32 = 0;
+  b: i32 = 0;
+}
+
+declare function show(p: Pair, ...args: CVarArgs): void;
+
+function main() {}
+// error: a variadic C function can't take or give a '@c' struct; pass a pointer to it
+// case: ffi_variadic_too_few
+declare function printf(format: Ptr<u8>, ...args: CVarArgs): i32;
+
+function main() {
+  unsafe {
+    printf();
+  }
+}
+// error: expected at least 1 argument, but got 0
