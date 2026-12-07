@@ -39,7 +39,7 @@ function main() {
   console.log(hostname(), os.hostname().length > 0);
 }
 // case: os_unknown_member
-// error: 'std:os' has no export named 'cpus'; it has 'hostname', 'tmpdir', 'constants', 'homedir', 'platform', 'availableParallelism'
+// error: 'std:os' has no export named 'cpus'; it has 'hostname', 'tmpdir', 'constants', 'homedir', 'platform', 'availableParallelism', 'devNull', 'endianness', 'loadavg'
 import os from "node:os";
 function main() {
   console.log(os.cpus());
@@ -77,4 +77,13 @@ import { constants } from "node:os";
 function main() {
   const found = Object.entries(constants.signals).find(([name]) => name === "SIGINT");
   console.log(constants.signals["SIGTERM"], os.constants.signals.SIGKILL, found === undefined ? 0 : found[1], constants.signals["SIGNOPE"] === undefined);
+}
+// case: os_helpers
+// expect: /dev/null LE 3 true
+// expect: 2 13 17 true true
+import { constants, devNull, endianness, loadavg } from "node:os";
+function main() {
+  const load = loadavg();
+  console.log(devNull, endianness(), load.length, load.every((n) => n >= 0));
+  console.log(constants.errno["ENOENT"], os.constants.errno.EACCES, constants.errno["EEXIST"], constants.errno["ENOPE"] === undefined, Object.keys(constants.errno).length > 70);
 }

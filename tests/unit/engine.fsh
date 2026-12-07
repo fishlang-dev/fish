@@ -79,7 +79,8 @@ function sanitized(file: string, src: string): Ran {
   const c = `${file}.c`;
   const out = `${file}.out`;
   write(ll, ir);
-  write(c, `${NATIVE}\n${JS_NATIVE}`);
+  // A debug build's runtime checks the order Locks are taken in, as its IR expects.
+  write(c, `#define FSH_LOCK_ORDER\n${NATIVE}\n${JS_NATIVE}`);
   let session = hooked();
   let math: string[] = [];
   try {

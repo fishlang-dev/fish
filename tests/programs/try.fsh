@@ -278,3 +278,35 @@ function main() {
 }
 // expect: 2
 // expect: 1
+// case: try_catch_destructure
+// expect: 404 not found
+// expect: 500 server
+// expect: 7 x
+// A catch parameter destructures the error it is given, with renames, defaults and nesting.
+class HttpError {
+  status: i64;
+  detail: string | null;
+  constructor(status: i64, detail: string | null) { this.status = status; this.detail = detail; }
+}
+function get(n: i64): string throws HttpError {
+  if (n > 1) throw new HttpError(n, n === 404 ? "not found" : null);
+  return "ok";
+}
+function pair(): i64 throws [i64, [string]] {
+  const t: [i64, [string]] = [7, ["x"]];
+  throw t;
+}
+function main() {
+  for (const n of [404, 500]) {
+    try {
+      console.log(get(n));
+    } catch ({ status: code, detail = "server" }) {
+      console.log(code, detail);
+    }
+  }
+  try {
+    console.log(pair());
+  } catch ([n, [label]]) {
+    console.log(n, label);
+  }
+}

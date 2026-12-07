@@ -65,7 +65,7 @@ const RULES: Rule[] = [
   { id: "bunModules", action: "unsupported", title: "imports of Bun's own modules such as bun:test", feature: "Bun's own modules" },
   { id: "untypedPackages", action: "unsupported", title: "imports of installed npm packages with no TypeScript declarations", feature: "Calling JsValues" },
   { id: "nodeBuiltins", action: "unsupported", title: "imports of Node built-in modules such as node:fs", feature: "Node built-ins" },
-  { id: "destructuring", action: "guided", title: "destructuring Fish can't take as written: computed keys known only at run time, a default on a whole destructured parameter, or nesting, defaults and rest in a loop head; name the parts, or destructure in the body" },
+  { id: "destructuring", action: "guided", title: "destructuring Fish can't take as written: computed keys known only at run time, or a default on a whole destructured parameter; name the parts, or destructure in the body" },
   { id: "localCaptures", action: "guided", title: "a class or enum declared inside a function that uses the function's variables: pass them to its constructor" },
   { id: "destructuringAssignment", action: "guided", title: "a destructuring assignment used as a value or as a for update: write it as a statement of its own" },
   { id: "nullishAssignment", action: "guided", title: "a '??=' assignment used as a value: write it as a statement of its own" },
@@ -78,7 +78,7 @@ const RULES: Rule[] = [
   { id: "forAwaitArrays", action: "guided", title: "for await over an array of promises: Fish loops with for await over an async generator or a Channel, so await Promise.all(...) and loop over its result with for...of" },
   { id: "dynamicRegex", action: "reject", title: "regexes built while the program runs: Fish compiles every regex while compiling" },
   { id: "regexStrings", action: "guided", title: "match, matchAll and search given a string, and next() on matchAll: Fish takes a regex literal there, and matchAll gives an array" },
-  { id: "regexState", action: "guided", title: "exec or test on a g or y regex, and lastIndex: a Fish regex keeps no state; use matchAll, or drop the flag" },
+  { id: "regexState", action: "guided", title: "exec or test on a g or y regex, and lastIndex: a Fish regex keeps no state; use matchAll, execAt or testAt with the position, or drop the flag" },
   { id: "forIn", action: "unsupported", title: "for...in loops assigning a variable declared outside them; declare it in the loop's head", feature: "for...in" },
   { id: "decorators", action: "unsupported", title: "decorators, which Fish runs as macros, so a framework's decorators need a Fish macro of the same name" },
   { id: "namespaces", action: "unsupported", title: "namespaces and module declarations", feature: "Namespaces" },
@@ -243,20 +243,20 @@ type Equivalent = { name: string; planned: boolean };
 const STD = (name: string): Equivalent => ({ name, planned: false });
 const PLANNED = (title: string): Equivalent => ({ name: title, planned: true });
 const BUILTINS = new Map<string, Equivalent>([
-  ["net", STD("TcpListener, TcpStream, UnixListener and UnixStream")], ["worker_threads", STD("spawn and spawnBlocking")], ["string_decoder", STD("TextDecoder, with fatal")],
+  ["net", STD("TcpListener, TcpStream, UnixListener and UnixStream")], ["worker_threads", STD("spawn and spawnBlocking")], ["string_decoder", STD("TextDecoder, with fatal, ignoreBOM and stream")],
   ["timers/promises", STD("sleep")],
   // `fetch` and `serve` are the client and the server, but importing `http` itself needs its shim.
   ["http", PLANNED("node:http server shim")], ["console", PLANNED("The rest of console")],
   ["test", PLANNED("Jest-style test API")], ["sqlite", STD("std:sqlite's Database, each call awaited")],
-  ["fs/promises", STD("std:fs/promises, for readFile, writeFile, open, access, utimes, lutimes, chmod, symlink, link, readlink, realpath and watch")], ["fs", STD("std:fs, for readFileSync, writeFileSync, existsSync, statSync and lstatSync with throwIfNoEntry, readdirSync with withFileTypes, realpathSync, mkdtempSync, rmSync, mkdirSync, renameSync, copyFileSync, unlinkSync, accessSync, utimesSync, lutimesSync, chmodSync, symlinkSync, linkSync, readlinkSync, openSync, readSync, writeSync, closeSync, fstatSync, ftruncateSync, fchmodSync, fsyncSync and constants with the open flags")], ["util", STD("util, for format, inspect, isDeepStrictEqual and parseArgs")], ["path", STD("path, for join, dirname, basename, extname, resolve, relative, normalize, isAbsolute, parse and format")], ["crypto", STD("crypto, for createHash, createHmac, randomBytes, randomUUID, getRandomValues and hash")],
+  ["fs/promises", STD("std:fs/promises, for readFile, writeFile, readdir with withFileTypes and recursive, cp, open, access, utimes, lutimes, chmod, symlink, link, readlink, realpath and watch")], ["fs", STD("std:fs, for readFileSync, writeFileSync, existsSync, statSync and lstatSync with throwIfNoEntry, readdirSync with withFileTypes and recursive, realpathSync, mkdtempSync, rmSync, mkdirSync, renameSync, copyFileSync, cpSync with recursive, force, errorOnExist and preserveTimestamps, unlinkSync, accessSync, utimesSync, lutimesSync, chmodSync, symlinkSync, linkSync, readlinkSync, openSync, readSync, writeSync, closeSync, fstatSync, ftruncateSync, fchmodSync, fsyncSync, fdatasyncSync and constants with the open flags")], ["util", STD("util, for format, inspect, isDeepStrictEqual, parseArgs and stripVTControlCharacters")], ["path", STD("path, for join, dirname, basename, extname, resolve, relative, normalize, isAbsolute, parse, format and matchesGlob")], ["crypto", STD("crypto, for createHash, createHmac, randomBytes, randomUUID, getRandomValues and hash")],
   // fetch and serve speak HTTPS and HTTP/2, but importing `https` or `http2` needs the same shim
   // as `http`, and `tls` Node's own connect and its sockets with events.
   ["https", PLANNED("node:http server shim")], ["tls", PLANNED("node:tls")], ["http2", PLANNED("node:http server shim")], ["child_process", STD("std:child_process, for spawnSync, execFileSync and execSync")],
   ["events", PLANNED("EventTarget and EventEmitter")], ["url", STD("std:url, for fileURLToPath and pathToFileURL")], ["querystring", PLANNED("node:querystring")],
-  ["os", STD("std:os, for hostname, tmpdir, homedir, platform and availableParallelism")], ["zlib", STD("std:zlib, for gzipSync, gunzipSync, deflateSync, inflateSync, deflateRawSync, inflateRawSync and unzipSync, and those seven as promises")], ["stream", STD("ReadableStream and WritableStream, as globals")],
-  ["buffer", STD("Buffer, for from, alloc, allocUnsafe, concat, byteLength, compare, equals, toString, indexOf and includes of text, and the read methods")], ["assert", STD("std:assert, for the default export and ok")], ["timers", STD("the setTimeout and setInterval globals")],
+  ["os", STD("std:os, for hostname, tmpdir, homedir, platform, availableParallelism, constants, devNull, endianness and loadavg")], ["zlib", STD("std:zlib, for gzipSync, gunzipSync, deflateSync, inflateSync, deflateRawSync, inflateRawSync, unzipSync, brotliCompressSync and brotliDecompressSync, and those nine as promises")], ["stream", STD("ReadableStream and WritableStream, as globals")],
+  ["buffer", STD("Buffer, for from, alloc, allocUnsafe, concat, byteLength, compare, equals, toString, indexOf and includes of text, write, copy, swap16, swap32 and swap64, and the fixed-width read and write methods")], ["assert", STD("std:assert, for the default export and ok")], ["timers", STD("the setTimeout and setInterval globals")],
   // `dns` isn't here: connect and fetch look host names up, but no plan item gives `dns.lookup`.
-  // `buffer` is the Buffer global; its methods std lacks, such as `writeUInt32BE`, are found by name.
+  // `buffer` is the Buffer global; its methods std lacks, such as `readUIntBE`, are found by name.
   // `crypto` is more than std's random functions and one-shot hashes: an import of only those is portable.
   ["readline", STD("the readLine global and std:stdin, for lines, text and bytes")], ["dgram", STD("UdpSocket")],
   ["process", STD("std:process, for argv, env, exit, platform, arch, execPath, cwd, chdir, pid, on, once, kill, signals, stdout.write and stderr.write")], ["perf_hooks", STD("the global performance, for now()")],
@@ -823,14 +823,8 @@ function patternKey(k: Ref<PropertyName>): boolean {
   return k.kind === "string" || k.kind === "int" || k.kind === "float" || k.kind === "template" || k.kind === "ident";
 }
 
-// A pattern of names, holes and renames only, with no defaults, rest or nesting.
-function plainPattern(p: Ref<Pattern>): boolean {
-  if (p.kind === "array") return p.rest === undefined && p.elements.every((x) => x === undefined || x.kind === "ident");
-  return p.kind === "object" && p.rest === undefined && p.props.every((q) => patternKey(q.key) && q.value.kind === "ident");
-}
-
-// A pattern Fish destructures in a declaration or a parameter: names, renames, defaults, holes,
-// nesting and rest, with keys known while compiling.
+// A pattern Fish destructures in a declaration, a loop's head or a parameter: names, renames,
+// defaults, holes, nesting and rest, with keys known while compiling.
 function fishPattern(p: Ref<Pattern>): boolean {
   switch (p.kind) {
     case "ident":
@@ -855,8 +849,7 @@ function fishPattern(p: Ref<Pattern>): boolean {
 function letRules(st: Ref<Extract<Stmt, { kind: "let" }>>, s: Mut<Scan>, ambient: boolean, head: boolean) {
   // A declaration under `declare` describes a value defined elsewhere, so it has no initializer.
   if (!head && !ambient && st.declarations.some((d) => d.init === undefined && d.type === undefined)) note(s, "declarators", st.start);
-  // A loop head's plain pattern, of names, holes and renames, is one Fish takes apart.
-  if (st.declarations.some((d) => d.target.kind !== "ident" && !(head ? plainPattern(d.target) : fishPattern(d.target)))) note(s, "destructuring", st.start);
+  if (st.declarations.some((d) => d.target.kind !== "ident" && !fishPattern(d.target))) note(s, "destructuring", st.start);
 }
 
 // Whether a top-level statement, seen through one `export` or `declare`, names something Bun, so

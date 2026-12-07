@@ -669,6 +669,8 @@ export interface Slots extends Builder {
   leaves: TypeMap<Type, Leaf[]>;
   // The block code is emitted into.
   block: string;
+  // Floats compare as SameValue does, for `Object.is` and `isDeepStrictEqual`.
+  sameValue: boolean;
   text(this: Mut<this>, value: string): string;
   deep(this: Mut<this>, a: string, b: string, type: Type): string;
   inspect(this: Mut<this>, v: string, type: Type): string;
@@ -1012,9 +1014,24 @@ export class Conversions<H extends Slots> {
       this.host.emit(`${same} = icmp eq i32 ${order}, 0`);
       return same;
     }
-    const result = this.host.temp();
     const float = aBase === "f32" || aBase === "f64";
+    if (float && this.host.sameValue) return this.sameFloat(aLiteral ?? a, bLiteral ?? b, aBase);
+    const result = this.host.temp();
     this.host.emit(`${result} = ${float ? "fcmp oeq" : "icmp eq"} ${this.ll(aBase)} ${aLiteral ?? a}, ${bLiteral ?? b}`);
+    return result;
+  }
+
+  // SameValue on two floats: both NaN, or the same bits, so -0 and 0 differ.
+  sameFloat(this: Mut<this>, a: string, b: string, type: Type): string {
+    const [ll, bits] = [this.ll(type), type === "f32" ? "i32" : "i64"];
+    const [na, nb, both, x, y, same, result] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+    this.host.emit(`${na} = fcmp uno ${ll} ${a}, ${a}`);
+    this.host.emit(`${nb} = fcmp uno ${ll} ${b}, ${b}`);
+    this.host.emit(`${both} = and i1 ${na}, ${nb}`);
+    this.host.emit(`${x} = bitcast ${ll} ${a} to ${bits}`);
+    this.host.emit(`${y} = bitcast ${ll} ${b} to ${bits}`);
+    this.host.emit(`${same} = icmp eq ${bits} ${x}, ${y}`);
+    this.host.emit(`${result} = or i1 ${both}, ${same}`);
     return result;
   }
 

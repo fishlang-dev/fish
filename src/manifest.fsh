@@ -24,8 +24,9 @@ export type Dependency = { name: string; start: usize; end: usize; capabilities?
 // which std:query's `sql` templates are checked against.
 export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; sqlSchema?: string; dir: string };
 // A Rust crate the package's `declare module "rust:<crate>"` declarations call, in Cargo's terms.
+// `package` is the crate's name on crates.io when `name` is an alias for it, as Cargo renames one.
 export type RustDependency = {
-  name: string; start: usize; end: usize; version?: string; features?: string[]; defaultFeatures?: boolean; path?: string; git?: string; rev?: string; tag?: string; branch?: string;
+  name: string; start: usize; end: usize; package?: string; version?: string; features?: string[]; defaultFeatures?: boolean; path?: string; git?: string; rev?: string; tag?: string; branch?: string;
 };
 export type Edition = "native" | "ts-compat" | "rc";
 // What a dependency's code may reach beyond computing: the network, files, C and other native
@@ -452,7 +453,8 @@ function packageFile(pkg: Ref<Table>, field: string, fallback: string): string {
 }
 
 // A `[rust-dependencies]` entry in one of Cargo's forms: `name = "1.2"`, or a table with `version`,
-// `features`, `default-features`, and `path`, or `git` with one of `rev`, `tag` and `branch`.
+// `features`, `default-features`, and `path`, or `git` with one of `rev`, `tag` and `branch`, and
+// `package` when `name` is an alias for the crate.
 /** @throws {CompileError} */
 function rustDependency(key: Ref<Spanned<string>>, value: Ref<SpannedValue>): RustDependency {
   let made: RustDependency = { name: key.value, start: key.start, end: value.end };
@@ -464,7 +466,7 @@ function rustDependency(key: Ref<Spanned<string>>, value: Ref<SpannedValue>): Ru
   const form = "a Rust dependency is a version, as in \"1.2\", or a table as Cargo takes it, as in { version = \"1.2\", features = [\"derive\"] }, { path = \"../crate\" } or { git = \"https://...\", rev = \"<commit>\" }";
   if (!(value.value instanceof Map)) throw new CompileError("E0905", form, value.start, value.end);
   const entries: Ref<Entries> = value.value;
-  const keys = ["version", "features", "default-features", "path", "git", "rev", "tag", "branch"];
+  const keys = ["version", "features", "default-features", "path", "git", "rev", "tag", "branch", "package"];
   for (const { key: k } of entries.values()) {
     if (!keys.includes(k.value)) throw new CompileError("E0905", `a Rust dependency has no key '${k.value}'; it has ${keys.join(", ")}`, k.start, k.end);
   }
@@ -474,6 +476,8 @@ function rustDependency(key: Ref<Spanned<string>>, value: Ref<SpannedValue>): Ru
   const rev = textIn(entries, "rev", false);
   const tag = textIn(entries, "tag", false);
   const branch = textIn(entries, "branch", false);
+  const renamed = textIn(entries, "package", false);
+  if (renamed !== undefined && !validCrate(renamed.value)) throw new CompileError("E0905", `'${renamed.value}' isn't a crate name; a crate's name is letters, digits, '_' and '-', starting with a letter or '_'`, renamed.start, renamed.end);
   let named: string[] | undefined = undefined;
   const features = entries.get("features");
   if (features !== undefined) {
@@ -510,6 +514,7 @@ function rustDependency(key: Ref<Spanned<string>>, value: Ref<SpannedValue>): Ru
   if (rev !== undefined) made.rev = rev.value;
   if (tag !== undefined) made.tag = tag.value;
   if (branch !== undefined) made.branch = branch.value;
+  if (renamed !== undefined) made.package = renamed.value;
   return made;
 }
 

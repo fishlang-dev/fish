@@ -29,6 +29,10 @@ Support for Fish Lang (`.fsh`) files:
 
 `fishc` must be on `PATH`, or named by the `fsh.fishc.path` setting.
 
+`fsh.inlayHints.enabled` and `fsh.codeLens.enabled` turn the server's hints and lenses off and on
+without a reload. `fsh.lsp.logPath` names a file the server appends its JSON-RPC traffic and errors
+to, each line timestamped, as `fishc lsp --log <path>` does; it helps when reporting a server bug.
+
 ## Developing
 
 ```sh

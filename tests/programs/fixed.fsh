@@ -216,3 +216,22 @@ async function main() {
   const r = await h;
   console.log(r);
 }
+// case: fixed_spread
+// expect: 1 2 3 4 5 6
+// expect: 5
+// A fixed array literal spreads fixed arrays and fixed-length tuples, element by element.
+function main() {
+  const a: FixedArray<i64, 2> = [1, 2];
+  const t: [i64, i64] = [4, 5];
+  const all: FixedArray<i64, 6> = [...a, 3, ...t, 6];
+  let line = "";
+  for (const x of all) line += `${x} `;
+  console.log(line.trim());
+  console.log(all[4]);
+}
+// case: fixed_spread_length
+// error: type 'FixedArray<i64, 4>' holds 4 elements, but this literal has 3
+function main() { const a: FixedArray<i64, 2> = [1, 2]; const b: FixedArray<i64, 4> = [...a, 3]; }
+// case: fixed_spread_array
+// error: a fixed array literal's length is known while compiling, so it spreads only a fixed array or a tuple of fixed length
+function main() { const a: i64[] = [1, 2]; const b: FixedArray<i64, 2> = [...a]; }

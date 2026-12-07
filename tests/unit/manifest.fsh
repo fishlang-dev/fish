@@ -232,6 +232,8 @@ test("[rust-dependencies] takes Cargo's forms", () => {
     { name: "e", git: "https://x", start: 0, end: 0 },
   ];
   assert(read(`a-b = { git = "https://example.com/a.git", rev = "3f2a9c1" }\nc = { git = "https://x", tag = "v1" }\nd = { git = "https://x", branch = "main" }\ne = { git = "https://x" }\n`) === gits, "git crates");
+  const renamed: RustDependency[] = [{ name: "json", package: "serde_json", version: "1", start: 0, end: 0 }];
+  assert(read(`json = { package = "serde_json", version = "1" }\n`) === renamed, "a renamed crate");
   const none: RustDependency[] = [];
   assert(crates(manifest(pkg)) === none, "an empty [rust-dependencies]");
   assert(manifest(`[package]\nname = "app"\nversion = "0.1.0"\n`).rustDependencies === undefined, "no [rust-dependencies]");
@@ -242,7 +244,8 @@ test("a malformed Rust dependency is refused where it is", () => {
   is(refused(pkg + `1x = "1"\n`), "fish.toml:5:1: error[E0905]: '1x' isn't a crate name; a crate's name is letters, digits, '_' and '-', starting with a letter or '_'", "a digit name");
   has(refused(pkg + `a = 1\n`), "fish.toml:5:5: error[E0905]: a Rust dependency is a version", "a number");
   has(refused(pkg + `a = { features = ["x"] }\n`), "fish.toml:5:5: error[E0905]: a Rust dependency is a version", "no source");
-  is(refused(pkg + `a = { verson = "1" }\n`), "fish.toml:5:7: error[E0905]: a Rust dependency has no key 'verson'; it has version, features, default-features, path, git, rev, tag, branch", "a misspelled key");
+  is(refused(pkg + `a = { verson = "1" }\n`), "fish.toml:5:7: error[E0905]: a Rust dependency has no key 'verson'; it has version, features, default-features, path, git, rev, tag, branch, package", "a misspelled key");
+  is(refused(pkg + `a = { package = "1x", version = "1" }\n`), "fish.toml:5:17: error[E0905]: '1x' isn't a crate name; a crate's name is letters, digits, '_' and '-', starting with a letter or '_'", "a renamed crate's bad name");
   is(refused(pkg + `a = { version = 1 }\n`), "fish.toml:5:17: error[E0905]: 'version' is a string", "a number version");
   is(refused(pkg + `a = { version = "1", features = "x" }\n`), `fish.toml:5:33: error[E0905]: 'features' is a list of strings, as in features = ["derive"]`, "a string features");
   is(refused(pkg + `a = { version = "1", features = [1] }\n`), `fish.toml:5:33: error[E0905]: 'features' is a list of strings, as in features = ["derive"]`, "number features");

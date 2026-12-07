@@ -152,7 +152,7 @@ function main() {
   console.log(Object.values(e));
 }
 // case: object_keys_other_static
-// error: 'Object' has no 'assign' yet; it has 'keys', 'values' and 'entries'
+// error: 'Object' has no 'assign' yet; it has 'keys', 'values', 'entries', 'is' and 'hasOwn'
 function main() {
   const o = { a: 1 };
   console.log(Object.assign(o));

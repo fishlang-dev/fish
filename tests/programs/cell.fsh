@@ -69,3 +69,52 @@ function main() {
   const b = s.get();
   console.log(a, b);
 }
+// case: cell_swap
+// expect: swapped: b a
+// expect: self: b
+// expect: 2 1
+function main() {
+  const a = new Cell("a" + "");
+  const b = new Cell("b" + "");
+  a.swap(b);
+  console.log("swapped:", a.get(), b.get());
+  a.swap(a);
+  console.log("self:", a.get());
+  const xs = new Cell([1]);
+  const ys = new Cell([1, 2]);
+  xs.swap(ys);
+  const x = xs.replace([]);
+  const y = ys.replace([]);
+  console.log(x.length, y.length);
+}
+// case: cell_swap_mismatch
+// error: 'swap' takes another
+function main() {
+  const a = new Cell(1);
+  const b = new Cell("b");
+  a.swap(b);
+}
+// case: cell_update
+// expect: 42 false
+// expect: ab
+function double(n: i64): i64 {
+  return n * 2;
+}
+
+function main() {
+  const c = new Cell(20);
+  c.update((n) => n + 1);
+  c.update(double);
+  const flag = new Cell(true);
+  flag.update((b) => !b);
+  console.log(c.get(), flag.get());
+  const s = new Cell("a" + "");
+  s.update((v) => v + "b");
+  console.log(s.get());
+}
+// case: cell_update_object
+// error: 'update' passes its callback a copy of what the Cell holds, which a '{ x: i64 }' can't be
+function main() {
+  const s = new Cell({ x: 1 });
+  s.update((v) => v);
+}

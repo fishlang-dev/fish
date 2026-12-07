@@ -1,4 +1,5 @@
 // `fishc lsp`: the Language Server Protocol's JSON-RPC over stdin and stdout.
+import { closeSync, openSync, writeSync } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Checked } from "./check.fsh";
@@ -19,7 +20,14 @@ import type { Type } from "./typing.fsh";
 
 // The parameters of the methods served, each of which names a document; the methods that take
 // none name nothing.
-type Params = { textDocument?: { uri: string; text?: string }; contentChanges?: { text: string }[]; range?: Range; position?: Position; context?: { includeDeclaration?: boolean }; name?: string };
+type Params = {
+  textDocument?: { uri: string; text?: string }; contentChanges?: { text: string }[]; range?: Range; position?: Position; context?: { includeDeclaration?: boolean }; name?: string;
+  initializationOptions?: Options; settings?: { fsh?: Settings }; capabilities?: { workspace?: { inlayHint?: { refreshSupport?: boolean }; codeLens?: { refreshSupport?: boolean } } };
+};
+// What the client turns on and off: in `initialize`'s options, and as the editor's `fsh` settings
+// in `workspace/didChangeConfiguration`. An empty logPath records nothing.
+type Options = { inlayHints?: boolean; codeLens?: boolean; logPath?: string };
+type Settings = { inlayHints?: { enabled?: boolean }; codeLens?: { enabled?: boolean }; lsp?: { logPath?: string } };
 type Message = { id?: i64 | string | null; method?: string; params?: Params };
 
 type Position = { line: usize; character: usize };
@@ -397,9 +405,55 @@ export function explainChecked(session: Session, file: string, shownAs: string, 
   return { text: json ? explainJson(src, shownAs, events, errors, only) : explainBorrows(src, shownAs, events, errors, only) };
 }
 
+// The descriptor traffic is recorded to, from `fishc lsp --log` or the client's logPath, when one
+// is open.
+const LOG = new Lock<i64[]>([]);
+
+// Appends a timestamped line to the log when one is open: `<-` a message received, `->` one sent,
+// `!!` an error. A log that can't be written is dropped rather than stopping the server.
+function logged(marker: string, text: string) {
+  const fd = LOG.update((f): i64 => (f.length > 0 ? f[0]! : -1));
+  if (fd < 0) return;
+  try {
+    writeSync(fd, `[${new Date().toISOString()}] ${marker} ${text}\n`);
+  } catch (_e) {
+    logTo("");
+  }
+}
+
+// Records traffic to `path`, appending, from now on, or to nothing for an empty path, closing the
+// log before; gives why the log can't be opened, when it can't.
+function logTo(path: string): string | undefined {
+  const before = LOG.update((f): i64 => (f.length > 0 ? f.pop()! : -1));
+  if (before >= 0) {
+    try {
+      closeSync(before);
+    } catch (_e) {
+      // A log already gone is closed as far as the server is concerned.
+    }
+  }
+  if (path === "") return undefined;
+  try {
+    const fd = openSync(path, "a");
+    LOG.update((f) => {
+      f.push(fd);
+    });
+  } catch (e) {
+    return `fishc can't write the log '${path}': ${e.message}`;
+  }
+  return undefined;
+}
+
 // A message framed as LSP sends one.
 function send(body: string) {
+  logged("->", body);
   process.stdout.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+}
+
+// An error the server reports to the client, recorded in the log as one.
+function failed(message: string) {
+  logged("!!", message);
+  notify("window/logMessage", JSON.stringify({ type: 1, message }));
 }
 
 function notify(method: string, params: string) {
@@ -438,6 +492,13 @@ class Server {
   settled: Map<string, Settled>;
   completed: Completed[];
   changed: boolean;
+  // Whether inlay hints and code lenses are answered, and whether the client can be asked to ask
+  // for them again when either is turned on or off.
+  inlayHints: boolean;
+  codeLens: boolean;
+  refreshHints: boolean;
+  refreshLenses: boolean;
+  refreshes: i64;
 
   constructor() {
     this.shutdown = false;
@@ -446,6 +507,33 @@ class Server {
     this.settled = new Map<string, Settled>();
     this.completed = [];
     this.changed = false;
+    this.inlayHints = true;
+    this.codeLens = true;
+    this.refreshHints = false;
+    this.refreshLenses = false;
+    this.refreshes = 0;
+  }
+
+  // Applies what the client turned on or off, asking it to fetch hints and lenses again when they
+  // changed and it said it can.
+  configure(this: Mut<this>, options: Ref<Options>) {
+    const hints = options.inlayHints ?? this.inlayHints;
+    const lenses = options.codeLens ?? this.codeLens;
+    const path = options.logPath;
+    if (path !== undefined) {
+      const refused = logTo(path!);
+      if (refused !== undefined) failed(refused!);
+    }
+    if (hints !== this.inlayHints && this.refreshHints) this.refresh("workspace/inlayHint/refresh");
+    if (lenses !== this.codeLens && this.refreshLenses) this.refresh("workspace/codeLens/refresh");
+    this.inlayHints = hints;
+    this.codeLens = lenses;
+  }
+
+  // A request to the client, whose empty reply is read and dropped like any message with no method.
+  refresh(this: Mut<this>, method: string) {
+    this.refreshes += 1;
+    send(`{"jsonrpc":"2.0","id":"fishc-${this.refreshes}","method":${JSON.stringify(method)}}`);
   }
 
   exit(): never {
@@ -497,7 +585,7 @@ class Server {
         if (this.held.length > HELD) this.held.shift();
       }
     } catch (e) {
-      notify("window/logMessage", JSON.stringify({ type: 1, message: `fishc couldn't check ${uri}: ${(e as { message: string }).message}` }));
+      failed(`fishc couldn't check ${uri}: ${(e as { message: string }).message}`);
     }
   }
 
@@ -513,7 +601,10 @@ class Server {
   notified(this: Mut<this>, method: string, params: Ref<Params>) {
     const uri = params.textDocument?.uri ?? "";
     if (method === "exit") this.exit();
-    else if (method === "textDocument/didOpen") {
+    else if (method === "workspace/didChangeConfiguration") {
+      const fsh: Ref<Settings | undefined> = params.settings?.fsh;
+      if (fsh !== undefined) this.configure({ inlayHints: fsh!.inlayHints?.enabled, codeLens: fsh!.codeLens?.enabled, logPath: fsh!.lsp?.logPath });
+    } else if (method === "textDocument/didOpen") {
       this.documents.set(uri, params.textDocument?.text ?? "");
       this.changed = true;
     } else if (method === "textDocument/didChange") {
@@ -590,14 +681,14 @@ class Server {
     try {
       const path = resolve(fileURLToPath(uri));
       if (method === "textDocument/formatting") return formatting(text!);
-      if (method === "textDocument/codeLens") return lenses(path, text!);
+      if (method === "textDocument/codeLens") return this.codeLens ? lenses(path, text!) : "[]";
       const at: Ref<Position | undefined> = params.position;
       if (at === undefined) return "null";
       let open = new Map<string, string>();
       for (const [u, t] of this.documents) if (u.startsWith("file:")) open.set(resolve(fileURLToPath(u)), t);
       return complete(cachedSession(), path, text!, offsetOf(text!, at!), open, this.completed);
     } catch (e) {
-      notify("window/logMessage", JSON.stringify({ type: 1, message: `fishc couldn't answer '${method}': ${(e as { message: string }).message}` }));
+      failed(`fishc couldn't answer '${method}': ${(e as { message: string }).message}`);
       return "null";
     }
   }
@@ -634,14 +725,22 @@ class Server {
     if (method === "textDocument/inlayHint") {
       const uri = params.textDocument?.uri ?? "";
       const range: Ref<Range | undefined> = params.range;
-      if (!this.current(uri) || range === undefined) return { result: "[]" };
+      if (!this.inlayHints || !this.current(uri) || range === undefined) return { result: "[]" };
       const h: Ref<Held> = this.held[this.heldAt(uri) as usize]!;
       return { result: JSON.stringify(hints(h.kept.checked, h.kept.loaded.sources, h.text, range)) };
     }
     if (method === "textDocument/hover" || method === "textDocument/definition" || method === "textDocument/references") return { result: this.navigate(method, params) };
     if (method === "textDocument/completion" || method === "textDocument/formatting" || method === "textDocument/codeLens") return { result: this.edited(method, params) };
     if (method === "fish/explainBorrows") return this.explained(params);
-    if (method === "initialize") return { result: JSON.stringify({ capabilities: CAPABILITIES, serverInfo: { name: "fishc" } }) };
+    if (method === "initialize") {
+      // Configured before refreshing is known, since nothing may be asked of the client before
+      // this reply.
+      const options: Ref<Options | undefined> = params.initializationOptions;
+      if (options !== undefined) this.configure(options!);
+      this.refreshHints = params.capabilities?.workspace?.inlayHint?.refreshSupport === true;
+      this.refreshLenses = params.capabilities?.workspace?.codeLens?.refreshSupport === true;
+      return { result: JSON.stringify({ capabilities: CAPABILITIES, serverInfo: { name: "fishc" } }) };
+    }
     if (method === "shutdown") {
       this.shutdown = true;
       return { result: "null" };
@@ -650,6 +749,7 @@ class Server {
   }
 
   receive(this: Mut<this>, body: string) {
+    logged("<-", body);
     let message: Message | undefined = undefined;
     try {
       message = JSON.parse<Message>(body);
@@ -666,7 +766,7 @@ class Server {
       try {
         this.notified(method, params);
       } catch (e) {
-        notify("window/logMessage", JSON.stringify({ type: 1, message: `fishc couldn't handle '${method}': ${(e as { message: string }).message}` }));
+        failed(`fishc couldn't handle '${method}': ${(e as { message: string }).message}`);
       }
       return;
     }
@@ -677,8 +777,16 @@ class Server {
   }
 }
 
-// Serves the protocol over stdin and stdout until input ends or the client says to exit.
-export async function serveLsp(): Promise<void> {
+// Serves the protocol over stdin and stdout until input ends or the client says to exit, recording
+// the traffic to `log` when it is given.
+export async function serveLsp(log?: string): Promise<void> {
+  if (log !== undefined) {
+    const refused = logTo(log!);
+    if (refused !== undefined) {
+      console.error(refused!);
+      process.exit(2);
+    }
+  }
   let server = new Server();
   let pending: Buffer = Buffer.alloc(0);
   for await (const chunk of process.stdin) {

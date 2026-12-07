@@ -190,7 +190,7 @@ test("forms that look alike are told apart", () => {
   countsAre("declare const DEV: boolean;\nlet a = 1;\nexport let b = 2;\nfor (const x of [1]) {}\n", ["A4: 2"]);
   countsAre("export function f(): i64 { return 1; }\nexport const x = 1;\nexport interface I {}\n", []);
   countsAre('"use strict";\nsetup();\n', ["G7: 1"]);
-  countsAre("for (const [k, v] of m) {}\nfor (const { x, y: z } of ps) {}\nfor (const [a = 1] of q) {}\n", ["destructuring: 1"]);
+  countsAre("for (const [k, v] of m) {}\nfor (const { x, y: z } of ps) {}\nfor (const [a = 1, [b], ...c] of q) {}\nfor await (const { d: { e } = f, ...g } of r) {}\n", []);
   countsAre('const { [K]: a, [E.B]: b, ["c"]: c } = o;\nfor (const { [K]: x } of ps) {}\nconst { [f()]: d } = o;\nconst { [Symbol.iterator]: it } = o;\n', ["destructuring: 2"]);
   countsAre("function f() { enum E { A } class C {} }\n", []);
   countsAre("function f(n: number) { class C { m() { return n; } } class D { m(k: number) { return k; } } }\n", ["localCaptures: 1"]);
@@ -394,7 +394,7 @@ test("the curve picks the feature freeing the most lines first, and frees a file
 
 test("a project using Buffer ports, but for the Buffer members std lacks, found by name", () => {
   const dir = project([
-    ["a.ts", 'import { Buffer } from "node:buffer";\nexport function pack(a: Uint8Array): Buffer {\n  const head = Buffer.alloc(4);\n  head.writeUInt32BE(a.length, 0);\n  return Buffer.concat([head, Buffer.from(a)]);\n}\n'],
+    ["a.ts", 'import { Buffer } from "node:buffer";\nexport function pack(a: Uint8Array): Buffer {\n  const head = Buffer.alloc(4);\n  head.writeUIntBE(a.length, 0, 4);\n  return Buffer.concat([head, Buffer.from(a)]);\n}\n'],
     ["b.ts", "export const one = 1;\n"],
   ]);
   const r = ranked([dir]);
@@ -846,12 +846,12 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
   same(features(second), '[["Terminal detection and styled text"],["Jest-style test API","The rest of console","node:http server shim"],[]]', "re-exports and other built-ins");
   assert(scanFiles(second)[2]!.findings.length === 0, "c.ts has findings");
   done(second);
-  // zlib's whole-buffer calls are std's; brotli's aren't yet.
+  // zlib's whole-buffer calls are std's, brotli's included.
   const zlib = project([
     ["a.ts", 'import { gzipSync, gunzipSync, deflateSync, inflateSync, deflateRawSync, inflateRawSync, unzipSync, gzip, unzip } from "node:zlib";\n'],
     ["b.ts", 'import { gzipSync, brotliCompressSync } from "zlib";\n'],
   ]);
-  same(features(zlib), '[[],["Node built-ins"]]', "zlib");
+  same(features(zlib), "[[],[]]", "zlib");
   done(zlib);
   // The global URL and URLSearchParams are std's, but Fish's url module has only the file URL
   // functions, so importing URL from it is refused, and querystring has no std module.

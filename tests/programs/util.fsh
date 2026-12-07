@@ -194,14 +194,17 @@ function main() {
   console.log(format(fmt, 1, 2, 3));
 }
 // case: util_equal_floats
-// error: 'isDeepStrictEqual' over floats isn't supported yet
+// expect: true true false false
+// Floats compare as Object.is does: NaN equal to NaN, and -0 apart from 0.
 import { isDeepStrictEqual } from "node:util";
 function main() {
   const a = [0.5];
-  console.log(isDeepStrictEqual(a, [0.5]));
+  const nan = 0.0 / 0.0;
+  console.log(isDeepStrictEqual(a, [0.5]), isDeepStrictEqual({ x: [nan] }, { x: [nan] }), isDeepStrictEqual([-0.0], [0.0]), [nan] === [nan]);
 }
 // case: util_equal_floats_generic
-// error: 'isDeepStrictEqual' over floats isn't supported yet
+// expect: true
+// expect: false
 import { isDeepStrictEqual } from "node:util";
 function same<T>(a: T, b: T): boolean {
   return isDeepStrictEqual(a, b);
@@ -209,4 +212,20 @@ function same<T>(a: T, b: T): boolean {
 function main() {
   console.log(same(1, 1));
   console.log(same([-0.0], [0.0]));
+}
+// case: util_strip_vt_control_characters
+// expect: "value"
+// expect: "red!"
+// expect: "link"
+// expect: "ab"
+// expect: "x"
+// expect: "up"
+// expect: "clear"
+// expect: "plain"
+// expect: " reset"
+// expect: "éü"
+import { stripVTControlCharacters } from "node:util";
+function main() {
+  const cases = ["\u001B[4mvalue\u001B[0m", "\u001B[31;1mred\u001B[39m!", "\u001B]8;;https://a.b\u0007link\u001B]8;;\u0007", "a\u001B]0;title\u001B\\b", "\u009B32mx", "\u001BMup", "\u001B[2Jclear\u001B[H", "plain", "\u001Bc reset", "é\u001B[1mü"];
+  for (const c of cases) console.log(JSON.stringify(stripVTControlCharacters(c)));
 }

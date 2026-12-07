@@ -390,3 +390,42 @@ test("fishc watch says once that a directory can't be watched, polls it, and sti
   assert(code === 130, `the watcher exited with ${code}`);
   removed(root);
 }, { timeout: 120_000 });
+
+function reading(file: string): string {
+  return `import { readFileSync } from "node:fs";\nasync function main(): Promise<void> throws IoError {\n  console.error(readFileSync(${JSON.stringify(file)}, "utf8").trim());\n  await sleep(600000);\n}\n`;
+}
+
+async function edited(w: Ref<Watcher>, d: string): Promise<string> {
+  let f = await until(w, "first\n");
+  if (f !== "") return f;
+  write(join(d, "data.txt"), "second\n");
+  f = await until(w, "[fishc] restarting: data.txt changed\n");
+  if (f !== "") return f;
+  return await until(w, "second\n");
+}
+
+test("fishc watch --watch restarts on a file the program only reads, clearing the screen with --clear", async () => {
+  const root = scratch("fish-watch-");
+  const d = dir(root, "extra", [["main.fsh", reading("data.txt")], ["data.txt", "first\n"]]);
+  const out = join(d, "watch.out");
+  write(out, "");
+  const err = join(d, "watch.err");
+  write(err, "");
+  const child = spawned(["sh", "-c", `exec "$0" watch "$@" > ${JSON.stringify(out)} 2> ${JSON.stringify(err)}`, fishcPath(), "main.fsh", "--watch", "data.txt", "--debounce", "50", "--clear"], d)!;
+  const w: Watcher = { child, err, dir: d };
+  const failure = await edited(w, d);
+  const code = await ended(w, "SIGTERM");
+  assert(failure === "", failure);
+  assert(code === 143, `the watcher exited with ${code}`);
+  assert(readOr(out).includes("\x1b[2J\x1b[3J\x1b[H"), `no clear on stdout: ${JSON.stringify(readOr(out))}`);
+  removed(root);
+}, { timeout: 120_000 });
+
+test("fishc watch refuses a debounce that isn't a whole number, and the flags on other commands", () => {
+  const bad = spawnSync(fishcPath(), ["watch", "main.fsh", "--debounce", "soon"]);
+  same(String(bad.status ?? -1), "2", "the exit code");
+  assert(text(bad.stderr).includes("'--debounce' takes the settle delay in milliseconds, a whole number, not 'soon'"), text(bad.stderr));
+  const elsewhere = spawnSync(fishcPath(), ["build", "main.fsh", "--clear"]);
+  same(String(elsewhere.status ?? -1), "2", "the exit code");
+  assert(text(elsewhere.stderr).includes("are 'fishc watch' flags"), text(elsewhere.stderr));
+}, { timeout: 120_000 });

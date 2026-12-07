@@ -19,7 +19,7 @@ import { reverseMapping, type EnumInfo, type EnumInstance } from "./enums.fsh";
 import { EXPRESSION_FORMS, IMPORT_META_MEMBERS, unsupported } from "./unsupported.fsh";
 import { isAsyncDisposeKey, isDisposeKey, isIteratorKey, keyParts, leafOf, unknownKey } from "./keys.fsh";
 import { compile as compileRegex, parsePattern, RegexSyntaxError } from "./regex.fsh";
-import { BUFFER_ENCODINGS, BUFFER_READS, BUFFER_REFUSED, BUFFER_STATICS, JSON_VALUE_NAME, STD_BASE } from "./std.fsh";
+import { BUFFER_ENCODINGS, BUFFER_READS, BUFFER_REFUSED, BUFFER_STATICS, BUFFER_WRITES, JSON_VALUE_NAME, STD_BASE } from "./std.fsh";
 import { parseArgsArgs, typedParseArgs, writtenFields } from "./parseargs.fsh";
 import { parseExpression } from "./parser.fsh";
 import { inferredRef } from "./ownership.fsh";
@@ -97,40 +97,6 @@ export function isPrint(callee: Ref<Expr>): boolean {
 // Where a print writes: stdout, or stderr for `console.error` and `console.warn`.
 export const printStream = (callee: Ref<Expr>): 1 | 2 => (callee.kind === "member" && callee.name !== "log" ? 2 : 1);
 
-// Whether a value of the type can hold a float anywhere inside it.
-function holdsFloat(typing: Ref<Typing>, start: Type): boolean {
-  let seen = new TypeSet<Type>();
-  let stack: Type[] = [start];
-  while (stack.length > 0) {
-    const t = stack.pop()!;
-    if (typeof t === "string") {
-      if (isFloat(t)) return true;
-    } else if (!seen.has(t)) {
-      heldTypes(typing, t, stack);
-      seen.add(t);
-    }
-  }
-  return false;
-}
-
-// What `holdsFloat` looks into from a type: what it holds, and its fields.
-function heldTypes(typing: Ref<Typing>, t: Exclude<Type, string>, stack: Mut<Type[]>): void {
-  const r = typing.rec(t);
-  if (r.kind === "ref" || r.kind === "pointer") stack.push(r.to);
-  else if (r.kind === "interior" || r.kind === "shared" || r.kind === "block" || r.kind === "dyn" || r.kind === "recursive") stack.push(r.of);
-  else if (r.kind === "param" && r.concrete !== undefined) stack.push(r.concrete);
-  else if (r.kind === "array" || r.kind === "fixed") stack.push(r.element);
-  else if (r.kind === "map") {
-    stack.push(r.key);
-    stack.push(r.value);
-  }
-  else if (r.kind === "class" && r.base !== undefined) stack.push(r.base);
-  else if (r.kind === "brand") stack.push(r.base);
-  else if (r.kind === "union") for (const m of r.members) stack.push(m);
-  for (const f of typing.fieldsOf(t)) stack.push(f.type);
-}
-
-
 // The name a place is read through: `a` for `a`, `a.b` and `a[i]`, and `this` for `this.x`.
 function placeRoot(x: Ref<Expr>): string | undefined {
   if (x.kind === "ident") return x.name;
@@ -156,15 +122,18 @@ function namedPlace(x: Ref<Expr>): boolean {
 // How many arguments a std block's method takes, before any AbortSignal, when it has the method;
 // some are the std's own, which only its code calls.
 function blockArity(which: string, name: string, std: boolean): usize | undefined {
-  if (which === "Semaphore") return name === "acquire" || name === "available" ? 0 : undefined;
+  if (which === "Semaphore") return name === "acquire" || name === "available" ? 0 : name === "acquireMany" || name === "addPermits" ? 1 : undefined;
   if (which === "Channel") return name === "send" || (name === "settle" && std) ? 1 : name === "receive" || name === "close" ? 0 : undefined;
   if (which === "AbortController") return name === "abort" ? 0 : undefined;
   if (which === "AbortSignal") return name === "throwIfAborted" ? 0 : undefined;
   if (which === "TaskGroup") return name === "spawn" ? 1 : undefined;
-  if (which === "TcpListener" || which === "UnixListener") return name === "accept" ? 0 : name === "listenTls" && std ? 2 : undefined;
-  if (which === "TcpStream" || which === "UnixStream") return name === "read" || name === "write" ? 1 : name === "startTls" && std ? 3 : name === "protocol" && std ? 0 : undefined;
+  if (which === "TcpListener" || which === "UnixListener") return name === "accept" ? 0 : (name === "listenTls" || name === "reloadTls") && std ? 2 : undefined;
+  if (which === "TcpStream" || which === "UnixStream") return name === "read" || name === "write" ? 1 : name === "startTls" && std ? 3 : (name === "protocol" || name === "tlsSession") && std ? 0 : undefined;
   return undefined;
 }
+
+// A UdpSocket's socket options, in the order fsh_rt_udp_option numbers them.
+export const UDP_OPTIONS = ["setBroadcast", "setMulticastTtl", "setMulticastLoop", "joinMulticast", "leaveMulticast"];
 
 // Whether a type holds an Atomic, a Lock, a Semaphore or a JoinHandle, whose state a copy splits.
 function holdsPinned(typing: Ref<Typing>, t: Type): boolean {
@@ -820,10 +789,10 @@ export class Expressions<C extends Context> implements Union<C> {
     else this.expectKeyed(given, t);
   }
 
-  // An object literal's computed keys are known first.
+  // An object literal's computed keys are known first, but a dictionary's are read as it runs.
   /** @throws {CompileError} */
   private expectKeyed(this: Mut<this>, e: Ref<Expr>, t: Type): void {
-    if (e.kind === "object" && this.computesKeys(e)) {
+    if (e.kind === "object" && this.computesKeys(e) && this.literalDict(t) === undefined) {
       const keyed = this.keyed(e);
       this.expectNow(keyed, t);
     } else this.expectNow(e, t);
@@ -838,15 +807,9 @@ export class Expressions<C extends Context> implements Union<C> {
       t = this.ctx.tables().typing.unfolded(to);
     }
     if (e.kind === "object") {
-      const dict = this.dictOf(t);
+      const dict = this.literalDict(t);
       if (dict !== undefined) {
         this.dictLiteral(e, dict);
-        return;
-      }
-      // An optional field's dictionary, too.
-      const optional = this.optionalDict(t);
-      if (optional !== undefined) {
-        this.dictLiteral(e, optional);
         return;
       }
     }
@@ -938,6 +901,11 @@ export class Expressions<C extends Context> implements Union<C> {
       if (fixed.length === 1) t = fixed[0]!;
     }
     if (e.kind === "array" && this.isFixed(t)) {
+      const expanded = this.fixedSpreads(e);
+      if (expanded !== undefined) {
+        this.expect(expanded, t);
+        return;
+      }
       this.ctx.exprsState.fixedLiterals.setId(e.id, t as FixedType);
       const element = this.ctx.typing().rec(t as FixedType).element;
       for (const x of e.elements) if (x !== undefined) this.expect(x, element);
@@ -1103,6 +1071,38 @@ export class Expressions<C extends Context> implements Union<C> {
       if (!some) return false;
     }
     return true;
+  }
+
+  // A fixed array literal's spreads, `[...a, x]`, as the elements each spread fixed array or
+  // fixed-length tuple has, read from its variable, so the literal's length is known while
+  // compiling and checked against the fixed array's.
+  /** @throws {CompileError} */
+  private fixedSpreads(this: Mut<this>, e: Ref<Extract<Expr, { kind: "array" }>>): Expr | undefined {
+    if (!e.elements.some((x) => x !== undefined && x.kind === "spread")) return undefined;
+    let elements: Elements = [];
+    for (const x of e.elements) {
+      if (x === undefined || x.kind !== "spread") {
+        elements.push(x === undefined ? undefined : cloneExpr(x));
+        continue;
+      }
+      if (x.value.kind !== "ident") throw new CompileError("E0408", "a fixed array or tuple spreads into a fixed array from a variable, since each element reads it again; name it first, as in 'const t = pair(); [...t]'", x.start, x.end);
+      const t = this.value(x.value);
+      this.ctx.exprsState.once.add(x.value.id);
+      const held = this.heldBy(t)!;
+      const at = { start: x.start, end: x.end };
+      if (this.isFixed(held)) {
+        for (let i: usize = 0; i < this.ctx.typing().rec(held).size; i++) {
+          const object = withIdExpr(cloneExpr(x.value), nextId(this.ctx.tables().ids), 0);
+          elements.push({ id: nextId(this.ctx.tables().ids), kind: "index", object, index: { id: nextId(this.ctx.tables().ids), kind: "int", value: BigInt(i), ...at }, optional: false, ...at });
+        }
+        continue;
+      }
+      const tuple = this.ctx.typing().isTuple(held) ? this.ctx.typing().rec(held as ObjectType) : undefined;
+      if (tuple === undefined || tuple.rest !== undefined || tuple.required !== undefined) throw new CompileError("E0117", `a fixed array literal's length is known while compiling, so it spreads only a fixed array or a tuple of fixed length, not '${this.ctx.typing().show(t)}'`, x.value.start, x.value.end);
+      const count = this.ctx.typing().elementsOf(held as ObjectType).length;
+      for (let n: usize = 0; n < count; n++) elements.push(this.tupleElement(x.value, `${n}`, at));
+    }
+    return this.ctx.tables().rewrites.replace(e, { id: e.id, kind: "array", elements, start: e.start, end: e.end });
   }
 
   // Whether an array literal's length suits `t`: any array's, or a tuple's or fixed array's count.
@@ -1851,6 +1851,7 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     if (callee.kind === "ident" && callee.name === "__htmlAttrs" && (this.ctx.lookup("__htmlAttrs", undefined) === undefined) && !this.ctx.byName().has("__htmlAttrs")) return this.htmlAttrs(e);
     if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "Object" && (this.ctx.lookup("Object", undefined) === undefined) && !this.ctx.classes().has("Object") && !this.ctx.byName().has("Object") && !this.ctx.byName().has("const Object") && !this.ctx.enums().has("Object")) return this.objectStatic(e, callee);
+    if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "BigInt" && (callee.name === "asIntN" || callee.name === "asUintN") && (this.ctx.lookup("BigInt", undefined) === undefined) && !this.ctx.classes().has("BigInt") && !this.ctx.byName().has("BigInt") && !this.ctx.byName().has("const BigInt")) return this.bigWrap(e, callee);
     if (callee.kind === "member" && this.isString(callee.object)) return this.stringStatic(e, callee);
     if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "Rc" && (this.ctx.lookup("Rc", undefined) === undefined) && !this.ctx.classes().has("Rc") && !this.ctx.byName().has("Rc")) return this.ptrEq(e, callee);
     if (callee.kind === "member" && this.isNumberGlobal(callee.object) && NUMBER_PREDICATES[callee.name] !== undefined) return this.numberPredicate(e, callee);
@@ -1974,11 +1975,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (callee.kind === "member" && callee.name !== "clone" && recv?.kind === "dyn") return this.dynCall(e, callee, receiver as DynType);
     if (callee.kind === "ident" && callee.name === "shared" && (this.ctx.lookup(callee.name, undefined) === undefined) && !this.ctx.byName().has("shared")) return this.sharedNew(e);
     if (callee.kind === "member" && callee.name === "toString" && receiver !== undefined && isNumeric(this.ctx.tables().typing.lower(receiver))) return this.numberText(e);
-    if (callee.kind === "member" && callee.name === "toFixed" && receiver !== undefined && isNumeric(this.ctx.tables().typing.lower(receiver))) {
-      const n = this.ctx.tables().typing.lower(receiver);
-      if (isInteger(n) && integerInfo(n).bits === 128) throw new CompileError("E0801", `'toFixed' on a 128-bit integer isn't supported yet; convert it with 'as f64' first`, callee.start, callee.end);
-      return this.toFixed(e);
-    }
+    if (callee.kind === "member" && callee.name === "toFixed" && receiver !== undefined && isNumeric(this.ctx.tables().typing.lower(receiver))) return this.toFixed(e);
     if (callee.kind === "member" && receiver !== undefined) {
       const lowered = this.ctx.tables().typing.lower(receiver);
       if (isInteger(lowered) && integerMethod(callee.name) !== undefined) return this.integerCall(e, callee, lowered as Integer);
@@ -2379,7 +2376,7 @@ export class Expressions<C extends Context> implements Union<C> {
       const right: Ref<Expr> = e.args[1]!;
       const compared: Expr = { id: 0, kind: "binary", op: "===", left: cloneExpr(left), right: cloneExpr(right), start: e.start, end: e.end };
       const equality = this.ctx.tables().rewrites.replace(e, compared);
-      this.ctx.tables().deepEqualities.addId(equality.id);
+      this.ctx.tables().sameValues.addId(equality.id);
       return { type: this.value(equality), what: "'isDeepStrictEqual'" };
     }
     if (target !== undefined && this.ctx.macroBody(target.bodyId)) throw new CompileError("E0503", `'${target.name}' is a macro, applied to a declaration as '@${target.name}'; it isn't called as a function`, e.start, e.end);
@@ -3347,8 +3344,8 @@ export class Expressions<C extends Context> implements Union<C> {
       this.ctx.exprsState.subarrays.setId(made.id, from);
       return this.callMade(made);
     }
-    if (typed === "Buffer" && (BUFFER_METHODS.has(callee.name) || BUFFER_WIDTHS.has(callee.name) || this.bufferSearch(e, callee))) return this.bufferCall(e, callee);
-    if (typed === "Buffer" && BUFFER_REFUSED.has(callee.name)) throw new CompileError("E0801", `'buf.${callee.name}' isn't supported yet; a Buffer has toString, equals, compare and the read methods, and the methods of a Uint8Array`, callee.start, callee.end);
+    if (typed === "Buffer" && (BUFFER_METHODS.has(callee.name) || BUFFER_WIDTHS.has(callee.name) || BUFFER_WRITE_WIDTHS.has(callee.name) || this.bufferSearch(e, callee))) return this.bufferCall(e, callee);
+    if (typed === "Buffer" && BUFFER_REFUSED.has(callee.name)) throw new CompileError("E0801", `'buf.${callee.name}' isn't supported yet; a Buffer has toString, equals, compare, write, copy, the swaps and the read and write methods, and the methods of a Uint8Array`, callee.start, callee.end);
     if (SUBARRAY_WRITES.has(callee.name)) this.readOnlySubarray(callee.object);
     // `set(source, offset?)` copies the source's elements in at the offset. The source comes
     // first, so one made from the target, as in `a.set(a.subarray(0, 3), 1)`, is made before the
@@ -3393,12 +3390,19 @@ export class Expressions<C extends Context> implements Union<C> {
       const inner = this.ctx.tables().rewrites.replace(e, by);
       return this.callMade(inner);
     }
-    // `toBase64(options?)` and `toHex()` on bytes call the prelude's encoders, which borrow them.
+    // `toBase64(options?)` and `toHex()` on bytes call the prelude's encoders, which borrow them,
+    // and `setFromBase64(s, options?)` and `setFromHex(s)` its decoders, which change them.
     if (Object.keys(BYTE_METHODS).includes(callee.name)) {
       const bytes = this.ctx.typing().rec(array).element;
       if (this.ctx.tables().typing.lower(bytes) !== "u8") throw new CompileError("E0504", `'${callee.name}' encodes bytes, a 'u8[]', not '${this.ctx.typing().show(array)}'`, callee.start, callee.end);
-      const most: usize = callee.name === "toBase64" ? 1 : 0;
-      if (e.args.length > most) throw new CompileError("E0504", most === 0 ? `'${callee.name}' takes no arguments` : "'toBase64' takes an optional options object, as in '{ alphabet: \"base64url\", omitPadding: true }'", e.start, e.end);
+      const most: usize = callee.name === "toBase64" || callee.name === "setFromHex" ? 1 : callee.name === "setFromBase64" ? 2 : 0;
+      const least: usize = callee.name.startsWith("set") ? 1 : 0;
+      if (e.args.length > most || e.args.length < least) {
+        const usage = callee.name === "toBase64" ? "'toBase64' takes an optional options object, as in '{ alphabet: \"base64url\", omitPadding: true }'"
+          : callee.name === "setFromBase64" ? "'setFromBase64' takes a string and an optional options object, as in '{ alphabet: \"base64url\" }'"
+          : callee.name === "setFromHex" ? "'setFromHex' takes one string of hex digits" : `'${callee.name}' takes no arguments`;
+        throw new CompileError("E0504", usage, e.start, e.end);
+      }
       const helper: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: BYTE_METHODS[callee.name]!, start: callee.start, end: callee.end };
       const none: TypeNode[] = [];
       let args: Expr[] = [cloneExpr(callee.object)];
@@ -4172,25 +4176,35 @@ export class Expressions<C extends Context> implements Union<C> {
 
   // `re.test(s)` and `re.exec(s)`. A regex keeps no `lastIndex`, so on a `g` or `y` regex they
   // would loop forever where JavaScript moves on; `matchAll` goes through every match instead.
+  // `re.testAt(s, i)` and `re.execAt(s, i)` match from i as JavaScript's do from `lastIndex`,
+  // anchored there under `y`, with the position passed in rather than kept.
   /** @throws {CompileError} */
   private regexCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: RegexType, generic: boolean): { type: Type; what: string } {
     const what = `'${callee.name}'`;
-    if (callee.name !== "test" && callee.name !== "exec") throw new CompileError("E0508", `'RegExp' has no method '${callee.name}' in Fish; it has 'test' and 'exec', and strings take regexes in 'replace', 'split', 'match' and 'matchAll'`, callee.start, callee.end);
+    const at = callee.name === "testAt" || callee.name === "execAt";
+    if (callee.name !== "test" && callee.name !== "exec" && !at) throw new CompileError("E0508", `'RegExp' has no method '${callee.name}' in Fish; it has 'test', 'exec', 'testAt' and 'execAt', and strings take regexes in 'replace', 'split', 'match' and 'matchAll'`, callee.start, callee.end);
     if (callee.optional || e.optional) throw new CompileError("E0505", `a regex is always there, so ${what} is called without '?.'`, e.start, e.end);
-    if (/[gy]/.test(this.ctx.typing().rec(t).flags)) {
-      throw new CompileError("E0508", `a Fish regex keeps no 'lastIndex', so ${what} on a regex with the '${this.ctx.typing().rec(t).flags.includes("g") ? "g" : "y"}' flag would start at 0 every time; ${callee.name === "exec" ? "use 'matchAll' to go through every match, or" : ""} drop the flag`, e.start, e.end);
+    const flags = this.ctx.typing().rec(t).flags;
+    if (at && flags.includes("g")) throw new CompileError("E0508", `${what} matches once from the position it is given, so it takes a regex without the 'g' flag; use 'matchAll' to go through every match`, e.start, e.end);
+    if (!at && /[gy]/.test(flags)) {
+      throw new CompileError("E0508", `a Fish regex keeps no 'lastIndex', so ${what} on a regex with the '${flags.includes("g") ? "g" : "y"}' flag would start at 0 every time; ${callee.name === "exec" ? "use 'matchAll' to go through every match, or" : ""} drop the flag${flags.includes("g") ? "" : `, or call '${callee.name}At' with the position to match at`}`, e.start, e.end);
     }
-    if (e.args.length !== 1) throw new CompileError("E0504", `${what} takes the string to match`, e.start, e.end);
+    if (e.args.length !== (at ? 2 : 1)) throw new CompileError("E0504", at ? `${what} takes the string to match and the position to match from` : `${what} takes the string to match`, e.start, e.end);
     const s = this.read(e.args[0]!);
     if (!stringLike(this.ctx.tables().typing, s)) throw new CompileError("E0504", `${what} matches a string, not '${this.ctx.typing().show(s)}'`, e.args[0]!.start, e.args[0]!.end);
     if (s !== "string") this.coerce(e.args[0]!, s, "string", "");
+    if (at) {
+      const i = this.value(e.args[1]!);
+      if (i !== "i64" && !this.adapt(e.args[1]!, "i64")) throw new CompileError("E0504", `a position is an 'i64', not '${this.ctx.typing().show(i)}'`, e.args[1]!.start, e.args[1]!.end);
+    }
     const arg3675_1 = this.ctx.held().types.get(callee.object)!;
     this.loaded(callee.object, arg3675_1);
-    if (callee.name === "exec" && (this.ctx.typing().rec(t).any !== undefined) && !generic) {
-      throw new CompileError("E0508", "'exec' types its match from the regex's pattern, which isn't known for a 'RegExp' kept here; call it where the regex is written, or pass the regex as a parameter", e.start, e.end);
+    const exec = callee.name === "exec" || callee.name === "execAt";
+    if (exec && (this.ctx.typing().rec(t).any !== undefined) && !generic) {
+      throw new CompileError("E0508", `${what} types its match from the regex's pattern, which isn't known for a 'RegExp' kept here; call it where the regex is written, or pass the regex as a parameter`, e.start, e.end);
     }
-    this.ctx.tables().regexCalls.setId(e.id, callee.name === "test" ? "test" : "exec");
-    if (callee.name === "test") return { type: "boolean", what };
+    this.ctx.tables().regexCalls.setId(e.id, callee.name === "testAt" ? "testAt" : callee.name === "execAt" ? "execAt" : callee.name === "test" ? "test" : "exec");
+    if (!exec) return { type: "boolean", what };
     const match = this.ctx.tables().typing.matchType(t);
     return { type: this.ctx.tables().typing.unionType([match, "null"]), what };
   }
@@ -4236,7 +4250,7 @@ export class Expressions<C extends Context> implements Union<C> {
   }
 
   // `Date.now()` and `performance.now()`, unless a name of the program's hides `Date` or
-  // `performance`; their other members aren't there yet. std's Date class, under its own name or
+  // `performance`; their other members, but `Date.UTC`, aren't there yet. std's Date class, under its own name or
   // the one it takes beside a program's own Date, is the clock's owner rather than a hiding name.
   /** @throws {CompileError} */
   private clockOf(this: Mut<this>, callee: Ref<Expr>): "Date.now" | "performance.now" | undefined {
@@ -4246,6 +4260,8 @@ export class Expressions<C extends Context> implements Union<C> {
     const declared = this.ctx.classes().get(owner);
     const hidden = declared !== undefined && !(owner === "Date" && this.ctx.view().arenas.classOf(declared).node.start >= STD_BASE);
     if ((owner !== "Date" && owner !== "performance") || (!std && ((this.ctx.lookup(owner, undefined) !== undefined) || hidden || this.ctx.byName().has(owner) || this.ctx.byName().has(`const ${owner}`) || this.ctx.enums().has(owner)))) return undefined;
+    // std's Date has UTC as a static method of its own.
+    if (owner === "Date" && callee.name === "UTC") return undefined;
     if (owner === "Date" && callee.name === "parse") throw new CompileError("E0801", "'Date.parse' isn't supported yet, as reading dates from strings isn't; give 'new Date(ms)' milliseconds since the epoch", callee.start, callee.end);
     if (callee.name !== "now") throw new CompileError("E0801", `'${owner}.${callee.name}' isn't supported yet; '${owner}.now()' is`, callee.start, callee.end);
     return owner === "Date" ? "Date.now" : "performance.now";
@@ -4576,6 +4592,17 @@ export class Expressions<C extends Context> implements Union<C> {
     const typed = this.ctx.tables().typing.typedArray(name);
     const at = { start: e.start, end: e.end };
     if (e.typeArgs.length > 0) throw new CompileError("E0106", `'${name}.${callee.name}' takes no type arguments`, e.start, e.end);
+    // `Uint8Array.fromBase64(s, options?)` and `Uint8Array.fromHex(s)`, as `u8`'s are, giving a
+    // Uint8Array.
+    if (name === "Uint8Array" && BYTE_DECODERS[callee.name] !== undefined) {
+      const most: usize = callee.name === "fromBase64" ? 2 : 1;
+      if (e.args.length < 1 || e.args.length > most) throw new CompileError("E0504", most === 1 ? "'Uint8Array.fromHex' takes one string of hex digits" : "'Uint8Array.fromBase64' takes a string and an optional options object, as in '{ alphabet: \"base64url\" }'", e.start, e.end);
+      this.refuseSpread(e.args);
+      let args: Expr[] = [];
+      for (const a of e.args) args.push(cloneExpr(a));
+      const call = this.typedCall(BYTE_DECODERS[callee.name]!, args, at);
+      return { type: this.typedAs(e, call, typed), what: `'Uint8Array.${callee.name}'` };
+    }
     if (name === "ArrayBuffer" || (callee.name !== "from" && callee.name !== "of")) throw new CompileError("E0502", `'${name}' has no static '${callee.name}'${name === "ArrayBuffer" ? "" : `; make one with 'new ${name}(...)', '${name}.from(xs)' or '${name}.of(...)'`}`, callee.start, callee.end);
     this.refuseSpread(e.args);
     if (callee.name === "of") {
@@ -4670,6 +4697,25 @@ export class Expressions<C extends Context> implements Union<C> {
       const offset = args.length > 0 ? this.arrayLength(args[0]!, false) : this.intAt(0n, at);
       const little: Expr = { id: nextId(this.ctx.tables().ids), kind: "bool", value: callee.name.endsWith("LE"), ...at };
       call = this.typedCall(`array buffer read ${read}`, [object, offset, little], at);
+    } else if (BUFFER_WRITE_WIDTHS.get(callee.name) !== undefined) {
+      const width = BUFFER_WRITE_WIDTHS.get(callee.name)!;
+      if (args.length < 1 || args.length > 2) throw new CompileError("E0504", `'${callee.name}' takes the value to write and an optional offset`, e.start, e.end);
+      const offset = args.length > 1 ? this.arrayLength(args[1]!, false) : this.intAt(0n, at);
+      const little: Expr = { id: nextId(this.ctx.tables().ids), kind: "bool", value: callee.name.endsWith("LE"), ...at };
+      // A 64-bit write takes a bigint as Node's does; the others any number, made the helper's.
+      const value = width === "u64" || width === "i64" ? cloneExpr(args[0]!) : this.numberAs(args[0]!, width === "f32" || width === "f64" ? "f64" : "i64");
+      call = this.typedCall(`array buffer write ${width}`, [object, value, offset, little], at);
+    } else if (callee.name === "write") {
+      call = this.bufferWrite(e, object, at);
+    } else if (callee.name === "copy") {
+      if (args.length < 1 || args.length > 4) throw new CompileError("E0504", "'copy' takes the Buffer to copy into, and an optional target start, source start and source end", e.start, e.end);
+      const targetStart = args.length > 1 ? this.arrayLength(args[1]!, false) : this.intAt(0n, at);
+      const sourceStart = args.length > 2 ? this.arrayLength(args[2]!, false) : this.intAt(0n, at);
+      const sourceEnd = args.length > 3 ? this.arrayLength(args[3]!, false) : this.intAt(9223372036854775807n, at);
+      call = this.typedCall("array buffer copy", [object, cloneExpr(args[0]!), targetStart, sourceStart, sourceEnd], at);
+    } else if (callee.name === "swap16" || callee.name === "swap32" || callee.name === "swap64") {
+      if (args.length > 0) throw new CompileError("E0504", `'${callee.name}' takes no arguments`, e.start, e.end);
+      call = this.typedCall(`array buffer ${callee.name}`, [object], at);
     } else if (callee.name === "indexOf" || callee.name === "includes") {
       if (args.length > 2) throw new CompileError("E0504", `'${callee.name}' takes the text to find and an optional offset`, e.start, e.end);
       const from = args.length > 1 ? this.arrayLength(args[1]!, false) : this.intAt(0n, at);
@@ -4686,6 +4732,38 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     const made = this.become(e, call);
     return this.callMade(made);
+  }
+
+  // A number given to std as an 'i64' or an 'f64', which every sized number converts to.
+  private numberAs(this: Mut<this>, a: Ref<Expr>, to: "i64" | "f64"): Expr {
+    const type: TypeNode = { id: nextId(this.ctx.tables().ids), kind: "ref", name: to, args: [], start: a.start, end: a.end };
+    const made: Expr = { id: nextId(this.ctx.tables().ids), kind: "as", expr: cloneExpr(a), type, start: a.start, end: a.end };
+    this.ctx.tables().numericAs.addId(made.id);
+    return made;
+  }
+
+  // `buf.write(s, offset?, length?, encoding?)`, the encoding also taken second or third as Node
+  // takes it, told apart by being a string.
+  /** @throws {CompileError} */
+  private bufferWrite(this: Mut<this>, e: Ref<Call>, object: Expr, at: Ref<Span>): Expr {
+    const args: Ref<Expr[]> = e.args;
+    const usage = "'write' takes a string, then an optional offset, length and encoding";
+    if (args.length < 1 || args.length > 4) throw new CompileError("E0504", usage, e.start, e.end);
+    let numbers: Expr[] = [];
+    let encodingAt: usize = 0;
+    for (let i: usize = 1; i < args.length; i++) {
+      const t = this.value(args[i]!);
+      this.ctx.exprsState.once.add(args[i]!.id);
+      const held = this.isRefType(t) ? this.ctx.typing().rec(t).to : t;
+      if (stringLike(this.ctx.tables().typing, held) || i === 3) {
+        if (i + 1 !== args.length) throw new CompileError("E0504", usage, args[i]!.start, args[i]!.end);
+        encodingAt = i;
+      } else numbers.push(this.arrayLength(args[i]!, false));
+    }
+    const offset = numbers.length > 0 ? cloneExpr(numbers[0]!) : this.intAt(0n, at);
+    const length = numbers.length > 1 ? cloneExpr(numbers[1]!) : this.intAt(-1n, at);
+    const encoding = this.bufferEncoding(encodingAt > 0 ? args[encodingAt]! : undefined, at);
+    return this.typedCall("array buffer write text", [object, cloneExpr(args[0]!), offset, length, encoding], at);
   }
 
   // Whether a Buffer's `indexOf` or `includes` looks for text, as Node's do, rather than a byte.
@@ -4747,7 +4825,6 @@ export class Expressions<C extends Context> implements Union<C> {
     } else {
       const t = this.value(source);
       const held = this.isRefType(t) ? this.ctx.typing().rec(t).to : t;
-      if (this.ctx.typing().iterableElement(held) !== undefined) throw unsupported("'Array.from' over an 'Iterable' parameter", source);
       const inner = this.embeddedIterated(source, held);
       if (inner !== undefined) {
         const id = nextId(this.ctx.tables().ids);
@@ -4759,7 +4836,8 @@ export class Expressions<C extends Context> implements Union<C> {
         const replaced = this.ctx.tables().rewrites.replace(e, { ...e, args });
         return this.callMade(replaced);
       }
-      if (this.isArray(held)) made = mapping ? cloneExpr(source) : { id: nextId(this.ctx.tables().ids), kind: "call", callee: { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(source), name: "slice", optional: false, ...at }, args: [], typeArgs: [], optional: false, ...at };
+      if (this.ctx.typing().iterableElement(held) !== undefined) made = this.typedCall(this.isRefType(t) ? "array from iterable ref" : "array from iterable", [cloneExpr(source)], at);
+      else if (this.isArray(held)) made = mapping ? cloneExpr(source) : { id: nextId(this.ctx.tables().ids), kind: "call", callee: { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(source), name: "slice", optional: false, ...at }, args: [], typeArgs: [], optional: false, ...at };
       else if (stringLike(this.ctx.tables().typing, held)) made = this.typedCall("array chars", [cloneExpr(source)], at);
       else if (this.ctx.typing().yieldsOf(held) !== undefined) made = this.typedCall("array collect", [cloneExpr(source)], at);
       // Asked twice, as the ids each asking makes are kept in step with the code before.
@@ -4779,16 +4857,20 @@ export class Expressions<C extends Context> implements Union<C> {
     return this.callMade(replaced);
   }
 
-  // An object literal meeting a dictionary: the Map it is, made from its entries in order.
+  // An object literal meeting a dictionary: the Map it is, made from its entries in order. A
+  // spread dictionary's entries go in where it is written, and a key written again keeps its first
+  // place with its last value, as a JavaScript object's does.
   /** @throws {CompileError} */
   private dictLiteral(this: Mut<this>, e: Ref<Extract<Expr, { kind: "object" }>>, t: MapType) {
     const at = { start: e.start, end: e.end };
     let entries: Elements = [];
     for (const p of e.props) {
-      if (p.kind === "spread") throw unsupported("spreads into a dictionary", p);
+      if (p.kind === "spread") {
+        entries.push({ id: nextId(this.ctx.tables().ids), kind: "spread", value: this.dictSpread(p.value), start: p.start, end: p.end });
+        continue;
+      }
       if (p.kind !== "property" && p.kind !== "shorthand") throw unsupported("methods and accessors in a dictionary", p);
-      if (p.kind === "property" && typeof p.key !== "string") throw unsupported("computed keys in a dictionary", p);
-      const key: Expr = { id: nextId(this.ctx.tables().ids), kind: "string", value: propName(p), start: p.start, end: p.end };
+      const key: Expr = p.kind === "property" ? this.dictPropKey(p.key, { start: p.start, end: p.end }) : { id: nextId(this.ctx.tables().ids), kind: "string", value: propName(p), start: p.start, end: p.end };
       const value: Expr = p.kind === "property" ? cloneExpr(p.value) : { id: nextId(this.ctx.tables().ids), kind: "ident", name: p.name, start: p.start, end: p.end };
       entries.push({ id: nextId(this.ctx.tables().ids), kind: "array", elements: [key, value], start: p.start, end: p.end });
     }
@@ -4798,18 +4880,95 @@ export class Expressions<C extends Context> implements Union<C> {
     this.ctx.exprsState.wanted.setId(made.id, t);
   }
 
+  // `...d` in a dictionary literal: d's entries, read without taking d.
+  /** @throws {CompileError} */
+  private dictSpread(this: Mut<this>, from: Ref<Expr>): Expr {
+    if (from.kind === "ident") this.ctx.exprsState.objects.add(from.id);
+    const t = this.value(from);
+    this.ctx.exprsState.once.add(from.id);
+    if (this.dictOf(t) === undefined) throw new CompileError("E0119", `only a dictionary spreads into a dictionary, not '${this.ctx.typing().show(t)}'`, from.start, from.end);
+    return this.dictMethod(from, "entries", [], { start: from.start, end: from.end });
+  }
+
+  // A dictionary literal's key: a name as the string it is, a computed one checked to be a string.
+  /** @throws {CompileError} */
+  private dictPropKey(this: Mut<this>, key: Ref<PropertyName>, at: Ref<Span>): Expr {
+    const name = keyText(key);
+    if (typeof key !== "string") return this.dictKey(key, true);
+    return { id: nextId(this.ctx.tables().ids), kind: "string", value: name, start: at.start, end: at.end };
+  }
+
   // `Object.keys(o)`, `Object.values(o)` and `Object.entries(o)`: o's fields are known while
   // compiling, so each becomes an array literal reading them, the values cloned. A dictionary's
   // become calls of its Map's own, which give its entries in the order they were made.
   /** @throws {CompileError} */
   private objectStatic(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
     const name = callee.name;
-    if (name !== "keys" && name !== "values" && name !== "entries") throw new CompileError("E0502", `'Object' has no '${name}' yet; it has 'keys', 'values' and 'entries'`, callee.start, callee.end);
+    if (name !== "keys" && name !== "values" && name !== "entries" && name !== "is" && name !== "hasOwn") throw new CompileError("E0502", `'Object' has no '${name}' yet; it has 'keys', 'values', 'entries', 'is' and 'hasOwn'`, callee.start, callee.end);
     if (callee.optional || e.optional) throw new CompileError("E0505", `'Object' is always there, so 'Object.${name}' is called without '?.'`, e.start, e.end);
     if (e.typeArgs.length > 0) throw new CompileError("E0106", `'Object.${name}' takes no type arguments`, e.start, e.end);
+    if (name === "is") return this.objectIs(e);
+    if (name === "hasOwn") return this.objectHasOwn(e);
     if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw new CompileError("E0504", `'Object.${name}' takes the object to read`, e.start, e.end);
     return this.objectStaticOf(e, name, e.args[0]!);
   }
+  // `BigInt.asIntN(bits, n)` and `BigInt.asUintN(bits, n)`: n wrapped to a signed or unsigned
+  // integer of that many bits, still a bigint.
+  /** @throws {CompileError} */
+  private bigWrap(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
+    const what = `'BigInt.${callee.name}'`;
+    if (callee.optional || e.optional) throw new CompileError("E0505", `'BigInt' is always there, so ${what} is called without '?.'`, e.start, e.end);
+    if (e.typeArgs.length > 0) throw new CompileError("E0106", `${what} takes no type arguments`, e.start, e.end);
+    if (e.args.length !== 2) throw new CompileError("E0504", `${what} takes a bit count and a bigint`, e.start, e.end);
+    this.refuseSpread(e.args);
+    const bits = this.value(e.args[0]!);
+    if (bits !== "i64" && !this.adapt(e.args[0]!, "i64")) throw new CompileError("E0504", `a bit count is an 'i64', not '${this.ctx.typing().show(bits)}'`, e.args[0]!.start, e.args[0]!.end);
+    const n = this.operand(e.args[1]!);
+    if (n !== "bigint") throw new CompileError("E0504", `${what} wraps a bigint, not '${this.ctx.typing().show(n)}'${isInteger(n) ? "; make one with 'BigInt(x)'" : ""}`, e.args[1]!.start, e.args[1]!.end);
+    this.ctx.tables().bigWraps.addId(e.id);
+    return { type: "bigint", what };
+  }
+
+  // `Object.is(a, b)`: the `===` Fish's values already have, but with floats compared as SameValue
+  // does, NaN equal to NaN and -0 apart from 0. JavaScript's compares objects by identity, which
+  // Fish values don't have, so they are refused rather than compared by value.
+  /** @throws {CompileError} */
+  private objectIs(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    if (e.args.length !== 2) throw new CompileError("E0504", "'Object.is' takes 2 arguments", e.start, e.end);
+    this.refuseSpread(e.args);
+    const compared: Expr = { id: 0, kind: "binary", op: "===", left: cloneExpr(e.args[0]!), right: cloneExpr(e.args[1]!), start: e.start, end: e.end };
+    const equality = this.ctx.tables().rewrites.replace(e, compared);
+    this.ctx.tables().sameValues.addId(equality.id);
+    const type = this.value(equality);
+    if (equality.kind === "binary") {
+      this.identityless(equality.left);
+      this.identityless(equality.right);
+    }
+    return { type, what: "'Object.is'" };
+  }
+
+  // `Object.hasOwn(o, key)` is `key in o`: a dictionary's `has`, or, on an object or a class
+  // instance, the key known while compiling, an optional field having it when it holds a value.
+  // Unlike `in`, a class's methods and accessors aren't its own.
+  /** @throws {CompileError} */
+  private objectHasOwn(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    if (e.args.length !== 2) throw new CompileError("E0504", "'Object.hasOwn' takes the object and the key to look for", e.start, e.end);
+    this.refuseSpread(e.args);
+    const test: Expr = { id: 0, kind: "binary", op: "in", left: cloneExpr(e.args[1]!), right: cloneExpr(e.args[0]!), start: e.start, end: e.end };
+    const made = this.ctx.tables().rewrites.replace(e, test);
+    this.ctx.tables().ownKeyTests.addId(made.id);
+    return { type: this.value(made), what: "'Object.hasOwn'" };
+  }
+
+  /** @throws {CompileError} */
+  private identityless(this: Mut<this>, side: Ref<Expr>): void {
+    const t = this.ctx.tables().typing.lower(this.ctx.held().types.get(side) ?? "null");
+    const kind = this.kindOf(t);
+    if (kind === "object" || kind === "class" || kind === "array" || kind === "fixed" || kind === "recursive" || kind === "variant") {
+      throw new CompileError("E0504", `'Object.is' compares by identity, which Fish's values don't have; compare '${this.ctx.typing().show(t)}' by value with '==='`, side.start, side.end);
+    }
+  }
+
   /** @throws {CompileError} */
   private objectStaticOf(this: Mut<this>, e: Ref<Call>, name: string, o: Ref<Expr>): { type: Type; what: string } {
     const probe = this.spannedCopy(o);
@@ -5008,13 +5167,15 @@ export class Expressions<C extends Context> implements Union<C> {
     const at = { start: source.start, end: source.end };
     let from: Expr | undefined = undefined;
     if ((this.dictOf(held) !== undefined)) throw this.notIterable(at);
-    if (this.ctx.typing().iterableElement(held) !== undefined) throw unsupported("spreads of an 'Iterable' parameter", source);
     const inner = this.embeddedIterated(source, held);
     if (inner !== undefined) {
       const replaced = this.ctx.tables().rewrites.replace(x, { ...x, value: inner });
       if (replaced.kind === "spread") return this.spreadElements(replaced);
     }
-    if (stringLike(this.ctx.tables().typing, held)) {
+    if (this.ctx.typing().iterableElement(held) !== undefined) {
+      const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: this.isRefType(t) ? "array from iterable ref" : "array from iterable", ...at };
+      from = this.callOf(callee, [cloneExpr(source)], at);
+    } else if (stringLike(this.ctx.tables().typing, held)) {
       const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: "array chars", ...at };
       from = this.callOf(callee, [cloneExpr(source)], at);
     } else if (this.ctx.typing().yieldsOf(held) !== undefined) {
@@ -5366,19 +5527,43 @@ export class Expressions<C extends Context> implements Union<C> {
   // the old one, and `replace` puts one in and gives the old one back.
   /** @throws {CompileError} */
   private cellCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: InteriorType): { type: Type; what: string } {
-    const takes: usize | undefined = callee.name === "get" ? 0 : callee.name === "set" || callee.name === "replace" ? 1 : undefined;
-    if (takes === undefined) throw new CompileError("E0502", `'Cell' has no method '${callee.name}'; it has 'get', 'set' and 'replace'`, callee.start, callee.end);
+    const takes: usize | undefined = callee.name === "get" ? 0 : callee.name === "set" || callee.name === "replace" || callee.name === "update" || callee.name === "swap" ? 1 : undefined;
+    if (takes === undefined) throw new CompileError("E0502", `'Cell' has no method '${callee.name}'; it has 'get', 'set', 'replace', 'update' and 'swap'`, callee.start, callee.end);
     if (this.linked(callee)) throw unsupported("optional chains calling 'Cell' methods", callee);
     if (e.args.length !== takes) throw new CompileError("E0504", `'${callee.name}' takes ${takes === 1 ? "1 argument" : "no arguments"}`, e.start, e.end);
     const arg4652_1 = this.ctx.typing().rec(t).of;
     const of = this.ctx.tables().typing.lowerKeepingBrands(arg4652_1);
     if (callee.name === "get" && !this.ctx.typing().isCopy(of)) throw new CompileError("E0504", `'get' copies what a Cell holds, which a '${this.ctx.typing().show(of)}' can't be; use 'replace' to take it out and put another in`, callee.start, callee.end);
+    if (callee.name === "update") return this.cellUpdate(e, callee, of);
+    // `swap(other)` exchanges what two Cells of one type hold, both only lent, so a Cell swapped
+    // with itself is left as it was.
+    if (callee.name === "swap") {
+      const lent = this.ctx.tables().typing.refType(t, false);
+      const given = this.value(e.args[0]!);
+      const message = `'swap' takes another '${this.ctx.typing().show(t)}' to exchange values with, not '${this.ctx.typing().show(given)}'`;
+      this.coerce(e.args[0]!, given, lent, message);
+      return { type: "void", what: "'swap'" };
+    }
     for (const a of e.args) {
       this.expect(a, of);
       const given = this.value(a);
       this.coerceAs(a, given, of, "argument of type ", " is not assignable to parameter of type ", "");
     }
     return { type: callee.name === "set" ? "void" : of, what: `'${callee.name}'` };
+  }
+
+  // `cell.update(f)`, for a Cell of a Copy type: written as `cell.set(__cellUpdate(cell.get(), f))`,
+  // so f is checked as a callback taking and giving what the Cell holds. The receiver is read
+  // twice, as a place.
+  /** @throws {CompileError} */
+  private cellUpdate(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, of: Type): { type: Type; what: string } {
+    if (!this.ctx.typing().isCopy(of)) throw new CompileError("E0504", `'update' passes its callback a copy of what the Cell holds, which a '${this.ctx.typing().show(of)}' can't be; use 'replace' to take it out and put another in`, callee.start, callee.end);
+    const at = { start: e.start, end: e.end };
+    const read: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee: { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(callee.object), name: "get", optional: false, ...at }, args: [], typeArgs: [], optional: false, ...at };
+    const updated = this.typedCall("cell update", [read, cloneExpr(e.args[0]!)], at);
+    const set: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee: { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(callee.object), name: "set", optional: false, ...at }, args: [updated], typeArgs: [], optional: false, ...at };
+    const made = this.become(e, set);
+    return this.callMade(made);
   }
 
   // `new Semaphore(n)` with n slots, and `new Channel<T>(capacity)`, of its type argument or the
@@ -5600,10 +5785,10 @@ export class Expressions<C extends Context> implements Union<C> {
     if (which === "TaskGroup" && callee.name === "spawn") return this.groupSpawn(e, callee);
     // A wait may also take an AbortSignal, as its last argument.
     const sockets = callee.name === "accept" || callee.name === "read" || callee.name === "write";
-    const waits = callee.name === "acquire" || callee.name === "send" || callee.name === "receive" || sockets;
+    const waits = callee.name === "acquire" || callee.name === "acquireMany" || callee.name === "send" || callee.name === "receive" || sockets;
     const count = blockArity(which, callee.name, e.start >= STD_BASE);
     if (count === undefined) {
-      const has = which === "Semaphore" ? "it has 'acquire' and 'available'" : which === "Channel" ? "it has 'send', 'receive', 'close' and 'clone'"
+      const has = which === "Semaphore" ? "it has 'acquire', 'acquireMany', 'addPermits' and 'available'" : which === "Channel" ? "it has 'send', 'receive', 'close' and 'clone'"
         : which === "AbortController" ? "it has 'abort' and 'signal'" : which === "AbortSignal" ? "it has 'throwIfAborted' and 'aborted'" : which === "TaskGroup" ? "it has 'spawn' and 'signal'"
         : which === "TcpListener" ? "it has 'accept', 'localAddr' and 'port'" : which === "UnixListener" ? "it has 'accept', and dropping it stops listening but leaves its socket file" : which === "TcpStream" || which === "UnixStream" ? "it has 'read', 'write', 'shutdown', 'clone'" + (which === "TcpStream" ? ", 'localAddr' and 'peerAddr'" : "") + ", and dropping it closes it" : "dropping it gives its slot back";
       throw new CompileError("E0502", `'${this.ctx.typing().show(t)}' has no method '${callee.name}'; ${has}`, callee.start, callee.end);
@@ -5621,10 +5806,21 @@ export class Expressions<C extends Context> implements Union<C> {
       this.coerceAs(e.args[0]!, given, of, "argument of type ", " is not assignable to parameter of type ", "");
     }
     if (callee.name === "available") return { type: "i64", what: "'available'" };
+    // `acquireMany(slots)` waits for that many slots at once, under one Permit, and
+    // `addPermits(slots)` adds slots.
+    if (callee.name === "acquireMany" || callee.name === "addPermits") {
+      this.expect(e.args[0]!, "i64");
+      const given = this.value(e.args[0]!);
+      const message = `'${callee.name}' takes a number of slots as an 'i64', not '${this.ctx.typing().show(given)}'`;
+      this.coerce(e.args[0]!, given, "i64", message);
+      if (callee.name === "addPermits") return { type: "void", what: "'addPermits'" };
+    }
     // std's own TLS setup, `startTls(serverName, ca, alpn)` on a stream and `listenTls(cert, key)`
-    // on a listener, giving why it failed, or an empty string; `protocol()` gives what ALPN chose.
-    if (callee.name === "protocol") return { type: "string", what: "'protocol'" };
-    if (callee.name === "startTls" || callee.name === "listenTls") {
+    // and `reloadTls(cert, key)` on a listener, giving why it failed, or an empty string;
+    // `protocol()` gives what ALPN chose, and `tlsSession()` what the session agreed, as
+    // `fsh_rt_tls_session` lays it out.
+    if (callee.name === "protocol" || callee.name === "tlsSession") return { type: "string", what: `'${callee.name}'` };
+    if (callee.name === "startTls" || callee.name === "listenTls" || callee.name === "reloadTls") {
       for (const arg of e.args) {
         this.expect(arg, "string");
         const given = this.value(arg);
@@ -5655,7 +5851,7 @@ export class Expressions<C extends Context> implements Union<C> {
       return { type: "void", what: "'throwIfAborted'" };
     }
     if (callee.name === "close" || callee.name === "settle") return { type: "void", what: `'${callee.name}'` };
-    const waited: "acquire" | "send" | "receive" = callee.name === "acquire" ? "acquire" : callee.name === "send" ? "send" : "receive";
+    const waited: "acquire" | "send" | "receive" = callee.name === "acquire" || callee.name === "acquireMany" ? "acquire" : callee.name === "send" ? "send" : "receive";
     const held = this.ctx.typing().rec(t).of;
     const of = this.ctx.tables().typing.lowerKeepingBrands(held);
     const error = signalled ? this.abortError() : undefined;
@@ -5699,8 +5895,9 @@ export class Expressions<C extends Context> implements Union<C> {
   private udpCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
     const name = callee.name;
     const what = `'${name}'`;
+    if (UDP_OPTIONS.includes(name)) return this.udpOption(e, callee);
     const count: usize | undefined = name === "sendTo" ? 3 : name === "connect" ? 2 : name === "send" ? 1 : name === "receiveFrom" || name === "receive" ? 0 : undefined;
-    if (count === undefined) throw new CompileError("E0502", `'UdpSocket' has no method '${name}'; it has 'sendTo', 'receiveFrom', 'connect', 'send', 'receive', 'clone', 'localAddr', 'peerAddr' and 'port', and dropping it closes it`, callee.start, callee.end);
+    if (count === undefined) throw new CompileError("E0502", `'UdpSocket' has no method '${name}'; it has 'sendTo', 'receiveFrom', 'connect', 'send', 'receive', 'setBroadcast', 'setMulticastTtl', 'setMulticastLoop', 'joinMulticast', 'leaveMulticast', 'clone', 'localAddr', 'peerAddr' and 'port', and dropping it closes it`, callee.start, callee.end);
     if (this.linked(callee)) throw unsupported("optional chains calling 'UdpSocket' methods", callee);
     const signalled = name !== "connect" && e.args.length === count + 1;
     const usage = name === "sendTo" ? "the bytes, a host address and a port, like 'sendTo(bytes, \"127.0.0.1\", 8080)'" : name === "connect" ? "a host address and a port, like 'connect(\"127.0.0.1\", 8080)'" : name === "send" ? "the bytes to send" : "no arguments";
@@ -5729,6 +5926,29 @@ export class Expressions<C extends Context> implements Union<C> {
     const gives = name === "receive" ? this.ctx.tables().typing.arrayType("u8") : "void";
     const error = this.socketError(signalled);
     return { type: this.ctx.tables().typing.leafFuture(method, gives, error, signalled), what };
+  }
+
+  // A UdpSocket's options, set at once, each throwing an IoError the system gives:
+  // `setBroadcast(on)`, `setMulticastTtl(hops)`, `setMulticastLoop(on)`, and
+  // `joinMulticast(group, iface?)` and `leaveMulticast(group, iface?)`.
+  /** @throws {CompileError} */
+  private udpOption(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
+    const name = callee.name;
+    const what = `'${name}'`;
+    if (this.linked(callee)) throw unsupported("optional chains calling 'UdpSocket' methods", callee);
+    const group = name === "joinMulticast" || name === "leaveMulticast";
+    const want: Type = group ? "string" : name === "setMulticastTtl" ? "i64" : "boolean";
+    const usage = group ? `a multicast group's address and may take the interface to use, like '${name}("239.1.2.3")'` : name === "setMulticastTtl" ? "a TTL from 0 to 255 as an 'i64'" : "a 'boolean'";
+    if (group ? e.args.length < 1 || e.args.length > 2 : e.args.length !== 1) throw new CompileError("E0504", `${what} takes ${usage}`, e.start, e.end);
+    for (const arg of e.args) {
+      this.expect(arg, want);
+      const given = this.value(arg);
+      const message = `${what} takes ${usage}, not '${this.ctx.typing().show(given)}'`;
+      this.coerce(arg, given, want, message);
+    }
+    const error = this.ioError();
+    this.ctx.raise(e, error, what);
+    return { type: "void", what };
   }
 
   // `AbortSignal.timeout(ms)`: a new signal that aborts itself after ms milliseconds. And
@@ -6841,12 +7061,13 @@ export class Expressions<C extends Context> implements Union<C> {
   }
 
   // The overload a call takes: the first, in the order declared, whose parameters its arguments
-  // pass for, as TypeScript picks one. A generic one is taken on the count of its arguments.
+  // pass for, as TypeScript picks one. A generic one is taken on the count of its arguments. A
+  // tuple spread from a variable is its elements by now; an array's spread passes for a rest
+  // parameter by its element type.
   /** @throws {CompileError} */
   private overload(this: Mut<this>, e: Ref<Call>, impl: Ref<Body>): Body {
-    for (const a of e.args) if (a.kind === "spread") throw new CompileError("E0801", `spreading arguments into the overloaded '${impl.name}' isn't supported yet; pass them one by one`, a.start, a.end);
     let given: (Type | undefined)[] = [];
-    for (const a of e.args) given.push(a.kind === "arrow" ? undefined : this.tried(a));
+    for (const a of e.args) given.push(a.kind === "arrow" ? undefined : a.kind === "spread" ? this.spreadElement(a.value) : this.tried(a));
     const ids = impl.overloads!.slice();
     for (const id of ids) if (this.overloadFits(e, id, given)) return { ...this.ctx.view().arenas.bodyOf(id) };
     let shown: string[] = [];
@@ -6870,7 +7091,14 @@ export class Expressions<C extends Context> implements Union<C> {
       shown.push(`(${parts.join(", ")}): ${returns}`);
     }
     let args: string[] = [];
-    for (const t of given) args.push(t === undefined ? "a function" : this.ctx.typing().show(t));
+    for (let i: usize = 0; i < given.length; i++) {
+      const t = given[i];
+      if (e.args[i]!.kind === "spread" && t !== undefined) {
+        const array = this.ctx.tables().typing.arrayType(t);
+        args.push(`...${this.ctx.typing().show(array)}`);
+      } else if (e.args[i]!.kind === "spread") args.push("a spread");
+      else args.push(t === undefined ? "a function" : this.ctx.typing().show(t));
+    }
     throw new CompileError("E0507", `no overload of '${impl.name}' takes (${args.join(", ")}); its overloads are ${shown.join(", ")}`, e.start, e.end);
   }
 
@@ -6882,6 +7110,8 @@ export class Expressions<C extends Context> implements Union<C> {
     for (const p of params) if (!p.optional && !p.rest) required++;
     const restLast = params.length > 0 && params[params.length - 1]!.rest;
     if (e.args.length < required || (e.args.length > params.length && !restLast)) return false;
+    // A spread fills the rest parameter, so it comes no earlier than it.
+    for (let i: usize = 0; i < e.args.length; i++) if (e.args[i]!.kind === "spread" && (!restLast || i + 1 < params.length)) return false;
     const types = this.signatureTypes(id);
     if (types === undefined) return true;
     for (let i: usize = 0; i < e.args.length; i++) {
@@ -6905,6 +7135,14 @@ export class Expressions<C extends Context> implements Union<C> {
     if (kept.length === 0 && this.ctx.tables().typing.fits(to, from)) throw new CompileError("E0410", `it returns '${this.ctx.typing().show(to)}', narrower than the implementation's '${this.ctx.typing().show(from)}', which isn't a union whose members it could be narrowed to; give the implementation a union return type, as in '${this.ctx.typing().show(to)} | ...'`, node.start, node.end);
     if (kept.length === 0) throw new CompileError("E0410", `this overload signature is not compatible with its implementation, which returns '${this.ctx.typing().show(from)}', never a '${this.ctx.typing().show(to)}'`, node.start, node.end);
     return kept.length === 1 ? kept[0]! : this.ctx.tables().typing.unionType(kept);
+  }
+
+  // The element type of an array spread as an argument, or nothing when it isn't an array.
+  /** @throws {CompileError} */
+  private spreadElement(this: Mut<this>, a: Ref<Expr>): Type | undefined {
+    const t = this.tried(a);
+    const held = this.heldBy(t);
+    return held !== undefined && this.isArray(held) ? this.ctx.typing().rec(held).element : undefined;
   }
 
   // An argument's type before it meets a parameter, or nothing when it needs one to be typed.
@@ -7731,13 +7969,15 @@ export class Expressions<C extends Context> implements Union<C> {
   }
 
   // A string read where a string's property or method is used: a literal becomes its string,
-  // and a reference is read through. In an optional chain, the chain reads the Option.
+  // and a reference is read through. In an optional chain the chain reads the Option, and what
+  // it holds, a string literal or a union of them, is read as a string.
   /** @throws {CompileError} */
   private text(this: Mut<this>, object: Ref<Expr>, type: Type, chained: boolean): void {
-    if (chained && type !== "string") throw unsupported("optional chains on string literal types", object);
     const held = this.ctx.held().types.get(object);
     if (held !== undefined && this.isRefType(held)) this.ctx.coercions().set(object, "string");
-    else if (type !== "string" && !chained) this.coerce(object, type, "string", "");
+    else if (type === "string") return;
+    else if (chained && held !== undefined && this.ctx.typing().isOption(held)) this.ctx.coercions().set(object, "string");
+    else this.coerce(object, type, "string", "");
   }
 
   // A member of a data-carrying enum: a variant, read on its own only when it holds nothing.
@@ -8298,12 +8538,31 @@ export class Expressions<C extends Context> implements Union<C> {
     return { type: this.typeOf(made), what: "this expression" };
   }
 
-  // The dictionary an Option of one holds.
+  // The dictionary an object literal written where `t` is expected makes: t's own, or an
+  // optional field's.
+  private literalDict(this: Mut<this>, given: Type): MapType | undefined {
+    let t = this.ctx.tables().typing.unfolded(given);
+    if (this.isRefType(t)) t = this.ctx.tables().typing.unfolded(this.ctx.typing().rec(t).to);
+    return this.dictOf(t) ?? this.optionalDict(t);
+  }
+
+  // The one dictionary in a union whose other members no object literal can be, as an Option of
+  // a dictionary or `string | [string, string][] | Record<string, string>`.
   private optionalDict(this: Mut<this>, t: Type | undefined): MapType | undefined {
     const r = this.recOf(t);
-    if (r === undefined || r.kind !== "union" || r.members.length !== 2 || !r.members.includes("null")) return undefined;
-    const held = r.members[0] !== "null" ? r.members[0]! : r.members[1]!;
-    return this.dictOf(held);
+    if (r === undefined || r.kind !== "union") return undefined;
+    let found: MapType | undefined = undefined;
+    for (const m of r.members) {
+      const dict = this.dictOf(m);
+      if (dict !== undefined) {
+        if (found !== undefined) return undefined;
+        found = dict;
+        continue;
+      }
+      const kind = this.recOf(m)?.kind;
+      if (kind !== undefined && kind !== "array" && kind !== "fixed" && kind !== "class" && kind !== "map") return undefined;
+    }
+    return found;
   }
 
   // The dictionary a value is, or a reference to one is.
@@ -8352,8 +8611,14 @@ export class Expressions<C extends Context> implements Union<C> {
 
   // A dictionary's key, checked to be a string where it is written.
   /** @throws {CompileError} */
-  private dictKey(this: Mut<this>, key: Ref<Expr>): Expr {
+  private dictKey(this: Mut<this>, key: Ref<Expr>, literal = false): Expr {
     const t = this.value(key);
+    // In a literal, a key a number constant names is its name, as `{ [c.QUALITY]: 4 }` writes it.
+    const r = this.recOf(t);
+    if (literal && r?.kind === "literal" && typeof r.value !== "string" && typeof r.value !== "boolean") {
+      this.ctx.exprsState.once.add(key.id);
+      return { id: nextId(this.ctx.tables().ids), kind: "string", value: literalKey(r.value), start: key.start, end: key.end };
+    }
     const message = `a dictionary's keys are strings, not '${this.ctx.typing().show(t)}'`;
     this.coerce(key, t, "string", message);
     this.ctx.exprsState.once.add(key.id);
@@ -9689,11 +9954,6 @@ export class Expressions<C extends Context> implements Union<C> {
   /** @throws {CompileError} */
   private binaryValue(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>): Type {
     if (this.presence(e)) return "boolean";
-    // Each instance of an isDeepStrictEqual checks its own operands' types.
-    if (this.ctx.view().deepEqualities.has(e)) {
-      this.deepOperand(e.left);
-      this.deepOperand(e.right);
-    }
     // The migration lint rewrites loose equality to strict, so native code never uses it.
     if (e.op === "==" || e.op === "!=") throw new CompileError("E0802", `'${e.op}' is not supported; use '${e.op}='`, e.start, e.end);
     if (e.op === "&&" || e.op === "||") {
@@ -9745,14 +10005,6 @@ export class Expressions<C extends Context> implements Union<C> {
     if (e.op === "+" && (stringLike(this.ctx.tables().typing, left) || stringLike(this.ctx.tables().typing, right) || enumText(this.ctx.tables().typing, left) || enumText(this.ctx.tables().typing, right))) return this.join(e.left, left, e.right, right);
     const [a, b] = this.sameNumbers(e.left, left, e.right, right, false);
     return binaryType(this.ctx.tables().typing, e.op, a, b, { start: e.start, end: e.end });
-  }
-
-  // An operand of an isDeepStrictEqual, whose instance checks it isn't a float.
-  /** @throws {CompileError} */
-  private deepOperand(this: Mut<this>, a: Ref<Expr>): void {
-    const t = this.value(a);
-    this.ctx.exprsState.once.add(a.id);
-    if (holdsFloat(this.ctx.tables().typing, t)) throw new CompileError("E0801", "'isDeepStrictEqual' over floats isn't supported yet: Node's compares them as Object.is does, NaN equal to NaN and -0 apart from 0, unlike '==='", a.start, a.end);
   }
 
   // A field read through a reference loads what it points to.
@@ -12442,7 +12694,7 @@ const ITERATORS: Record<string, string> = { entries: "array entries", keys: "arr
 // `u8`'s statics decoding text into bytes, and the prelude function each calls.
 const BYTE_DECODERS: Record<string, string> = { fromBase64: "array from base64", fromHex: "array from hex" };
 // The methods encoding a `u8[]` as text, and the prelude function each calls.
-const BYTE_METHODS: Record<string, string> = { toBase64: "array to base64", toHex: "array to hex" };
+const BYTE_METHODS: Record<string, string> = { toBase64: "array to base64", toHex: "array to hex", setFromBase64: "array set from base64", setFromHex: "array set from hex" };
 // How many arguments each of a Map's and a Set's methods takes, and those changing it.
 const MAP_ARGUMENTS: Record<string, usize> = { set: 2, add: 1, get: 1, has: 1, delete: 1, clear: 0, update: 2, keys: 0, values: 0, entries: 0, forEach: 1 };
 export const MAP_CHANGES = new Set(["set", "add", "delete", "clear", "update"]);
@@ -12453,10 +12705,11 @@ function floatInto(from: Type, to: Type): string {
 }
 
 // The array methods that change their array, which a subarray's copy can't take.
-const SUBARRAY_WRITES = new Set(["push", "pop", "sort", "shift", "unshift", "splice", "reverse", "fill", "copyWithin", "set", "reserve", "shrinkToFit"]);
+const SUBARRAY_WRITES = new Set(["push", "pop", "sort", "shift", "unshift", "splice", "reverse", "fill", "copyWithin", "set", "setFromBase64", "setFromHex", "reserve", "shrinkToFit"]);
 // Node's Buffer methods std has besides its reads.
-const BUFFER_METHODS = new Set(["toString", "equals", "compare"]);
+const BUFFER_METHODS = new Set(["toString", "equals", "compare", "write", "copy", "swap16", "swap32", "swap64"]);
 const BUFFER_WIDTHS = new Map<string, string>(Object.entries(BUFFER_READS));
+const BUFFER_WRITE_WIDTHS = new Map<string, string>(Object.entries(BUFFER_WRITES));
 const TYPED_MEMBERS = new Set(["byteLength", "byteOffset", "buffer", "BYTES_PER_ELEMENT"]);
 // The methods an array of references refuses: what each gives back, or is given to keep, would
 // borrow nothing.
