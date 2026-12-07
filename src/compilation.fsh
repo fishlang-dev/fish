@@ -312,6 +312,9 @@ export type Tables = {
   parses: NodeMap<Expr, "parseInt" | "parseFloat" | "Number">;
   // Calls of the global `assert`, which panics where it is called, each with its condition as written.
   asserts: NodeMap<Expr, string>;
+  // Calls of the global `panic`, `todo` and `unreachable`, each with what its panic says before
+  // any message: nothing for `panic`.
+  panics: NodeMap<Expr, string>;
   regexStringCalls: NodeMap<Expr, string>;
   // The regex method calls, by method.
   regexCalls: NodeMap<Expr, "test" | "exec" | "testAt" | "execAt">;
@@ -535,6 +538,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     jsonCalls: new NodeMap<Expr, "stringify" | "parse">(),
     parses: new NodeMap<Expr, "parseInt" | "parseFloat" | "Number">(),
     asserts: new NodeMap<Expr, string>(),
+    panics: new NodeMap<Expr, string>(),
     regexStringCalls: new NodeMap<Expr, string>(),
     regexCalls: new NodeMap<Expr, "test" | "exec" | "testAt" | "execAt">(),
     regexNews: new NodeSet<Expr>(),

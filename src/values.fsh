@@ -397,6 +397,8 @@ export function formatPlan(format: string, count: usize): { specs: string[]; res
   return { specs, rest: last === 0 ? 0 : taken + 1 };
 }
 // The string methods that may take a regex, and the calls that did, by method.
+// What each explicit panic says before its message.
+const PANICS: Record<string, string> = { panic: "", todo: "not yet implemented", unreachable: "internal error: entered unreachable code" };
 const REGEX_METHODS = new Set(["replace", "replaceAll", "split", "match", "matchAll", "search"]);
 
 // What a string method given a regex gives, from the regex: one whose captures aren't known may
@@ -1183,6 +1185,8 @@ export class Expressions<C extends Context> implements Union<C> {
       const { type } = this.call(e);
       // A parse read only to check the text still makes its value, which is then dropped.
       if (this.ctx.view().jsonCalls.get(e) === "parse") this.ctx.types().set(e, type);
+      // A call that never returns ends the statements it is in.
+      if (type === "never") this.ctx.types().set(e, type);
       // A try's lowering reads the Option it gives, and a trySend's value handed back is dropped.
       if (type !== "void" && e.callee.kind === "member" && TRIES.includes(e.callee.name)) this.ctx.types().set(e, type);
       const r = this.recOf(type);
@@ -1979,6 +1983,7 @@ export class Expressions<C extends Context> implements Union<C> {
     const parser = this.parserOf(callee);
     if (parser !== undefined && (e.optional || (callee.kind === "member" && callee.optional))) throw new CompileError("E0505", `'${parser}' is always there, so it is called without '?.'`, e.start, e.end);
     if (parser !== undefined) return this.parse(e, parser);
+    if (callee.kind === "ident" && PANICS[callee.name] !== undefined && this.unhidden(callee.name)) return this.explicitPanic(e, callee.name);
     if (callee.kind === "ident" && callee.name === "assert" && (e.start >= STD_BASE || ((this.ctx.lookup("assert", undefined) === undefined) && !this.ctx.classes().has("assert") && !this.ctx.byName().has("assert") && !this.ctx.byName().has("const assert")))) return this.assertion(e);
     // `new Array(n).fill(x)`: n copies of x, the only form `new Array(n)` takes.
     if (callee.kind === "member" && callee.name === "fill" && callee.object.kind === "new" && callee.object.callee.kind === "ident" && callee.object.callee.name === "Array" && (this.ctx.lookup("Array", undefined) === undefined) && !this.ctx.classes().has("Array")) {
@@ -4265,6 +4270,20 @@ export class Expressions<C extends Context> implements Union<C> {
     const tb = this.ctx.tables();
     tb.asserts.setId(e.id, textAt(tb.files, { start: e.args[0]!.start, end: e.args[0]!.end }));
     return { type: "void", what: "'assert'" };
+  }
+
+  // `panic(message?)`, `todo(message?)` and `unreachable(message?)`, Rust's: a panic at the call,
+  // typed `never`.
+  /** @throws {CompileError} */
+  private explicitPanic(this: Mut<this>, e: Ref<Call>, name: string): { type: Type; what: string } {
+    if (e.typeArgs.length > 0 || e.args.length > 1) throw new CompileError("E0504", `'${name}' takes an optional message, as in '${name}("why")'`, e.start, e.end);
+    if (e.args.length > 0) {
+      const t = this.read(e.args[0]!);
+      if (t !== "never" && !stringLike(this.ctx.tables().typing, t)) throw new CompileError("E0504", `a panic's message is a string, not '${this.ctx.typing().show(t)}'`, e.args[0]!.start, e.args[0]!.end);
+      if (t !== "string" && t !== "never") this.coerce(e.args[0]!, t, "string", "");
+    }
+    this.ctx.tables().panics.setId(e.id, PANICS[name]!);
+    return { type: "never", what: `'${name}'` };
   }
 
   // A regex's pattern, parsed and compiled here so its errors come while compiling.

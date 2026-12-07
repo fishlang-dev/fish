@@ -12,6 +12,10 @@ function alwaysReturnsStmt(s: Ref<Stmt>, broken: Ref<NodeSet<Stmt>>, continued: 
     case "return":
     case "throw":
       return true;
+    // The checker adds an expression statement giving `never`, as a panic does, to the set:
+    // control never passes it.
+    case "expr":
+      return exhaustive.has(s);
     case "if":
       return s.else !== undefined && alwaysReturns(s.then, broken, continued, exhaustive) && alwaysReturns(s.else, broken, continued, exhaustive);
     case "block":
