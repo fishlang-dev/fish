@@ -6,11 +6,11 @@ import { STD_BASE } from "./std.fsh";
 import type { Declarator, Expr, ObjectProp, Param, Pattern, Span, Stmt, TypeNode } from "./parser.fsh";
 import { bindings } from "./match.fsh";
 import { rustClassOf } from "./rust.fsh";
-import { indexText, MAP_CHANGES, restSuffix } from "./values.fsh";
 import { EMBEDDED, readsFrom, redundantBang, type ClassType, type Field, type ObjectType, type RefType, type Type, type Typing, type UnionType } from "./typing.fsh";
 import { nextId, holdsNode } from "./nodes.fsh";
 import { PlaceFaults, Places } from "./places.fsh";
 import type { Id } from "./ids.fsh";
+import { indexText, MAP_CHANGES, restSuffix } from "./context.fsh";
 
 // Moves and borrows: a value that isn't Copy has one owner, so passing, assigning, storing or
 // returning it hands it over, and the place it came from can't be used until it is assigned

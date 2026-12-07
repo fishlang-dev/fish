@@ -30,9 +30,10 @@ import { hoistLocals, lowerObjectMethods, OBJECT_CLASS } from "./locals.fsh";
 import { localKeys, lowerKeys, lowerKeysWith, numberKey, topKeys } from "./keys.fsh";
 import { lowerOverloads } from "./overloads.fsh";
 import { checkMoves, type Origin } from "./moves.fsh";
-import { ContextState, Expressions, ExpressionsState, stringLike, type Context } from "./values.fsh";
+import { Expressions } from "./values.fsh";
 import { bodyOf, type Arenas, type BodyId, type ClassId, type InstanceId, type LocalId, type Body, type ClassInfo, type DynTable, type Instance, type Local, type Raise, emptyTables } from "./arenas.fsh";
 import { callbacksOnlyCalled } from "./callbacks.fsh";
+import { ContextState, ExpressionsState, stringLike, type Context, type Call, notIterable } from "./context.fsh";
 
 export type { Type } from "./typing.fsh";
 export type { Body } from "./arenas.fsh";
@@ -4503,6 +4504,149 @@ class BodyChecker implements Context, GuardHost {
     return new Expressions(this);
   }
 
+  // The expression checker's entry points, which its parts re-enter through this context.
+  /** @throws {CompileError} */
+  adapt(this: Mut<this>, given: Ref<Expr>, to: Type): boolean {
+    return this.exprs().adapt(given, to);
+  }
+
+  literalOnly(this: Mut<this>, given: Ref<Expr>, floats: boolean): boolean {
+    return this.exprs().literalOnly(given, floats);
+  }
+
+  /** @throws {CompileError} */
+  expect(this: Mut<this>, given: Ref<Expr>, t: Type): void {
+    this.exprs().expect(given, t);
+  }
+
+  /** @throws {CompileError} */
+  result(this: Mut<this>, given: Ref<Expr>): Type {
+    return this.exprs().result(given);
+  }
+
+  /** @throws {CompileError} */
+  effect(this: Mut<this>, given: Ref<Expr>): void {
+    this.exprs().effect(given);
+  }
+
+  /** @throws {CompileError} */
+  call(this: Mut<this>, given: Ref<Call>): { type: Type; what: string } {
+    return this.exprs().call(given);
+  }
+
+  /** @throws {CompileError} */
+  calleeNow(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    return this.exprs().calleeNow(e);
+  }
+
+  /** @throws {CompileError} */
+  constKeyed(this: Mut<this>, e: Ref<Expr>): Type {
+    return this.exprs().constKeyed(e);
+  }
+
+  /** @throws {CompileError} */
+  readOnlySubarray(this: Mut<this>, e: Ref<Expr>): void {
+    this.exprs().readOnlySubarray(e);
+  }
+
+  passesJs(this: Mut<this>, from: Type, to: Type): boolean {
+    return this.exprs().passesJs(from, to);
+  }
+
+  /** @throws {CompileError} */
+  iteratorCall(this: Mut<this>, source: Ref<Expr>, held: Type): Expr | undefined {
+    return this.exprs().iteratorCall(source, held);
+  }
+
+  /** @throws {CompileError} */
+  embeddedIterated(this: Mut<this>, source: Ref<Expr>, held: Type): Expr | undefined {
+    return this.exprs().embeddedIterated(source, held);
+  }
+
+  /** @throws {CompileError} */
+  args(this: Mut<this>, list: Ref<Expr[]>, argTypes: Ref<Type[]>, target: InstanceId, at: Ref<Span>): void {
+    this.exprs().args(list, argTypes, target, at);
+  }
+
+  /** @throws {CompileError} */
+  coerceAs(this: Mut<this>, a: Ref<Expr>, type: Type, to: Type, lead: string, middle: string, tail: string): void {
+    this.exprs().coerceAs(a, type, to, lead, middle, tail);
+  }
+
+  /** @throws {CompileError} */
+  value(this: Mut<this>, given: Ref<Expr>): Type {
+    return this.exprs().value(given);
+  }
+
+  /** @throws {CompileError} */
+  keyed(this: Mut<this>, e: Ref<Extract<Expr, { kind: "object" }>>): Expr {
+    return this.exprs().keyed(e);
+  }
+
+  /** @throws {CompileError} */
+  knownKey(this: Mut<this>, key: Ref<Expr>): string {
+    return this.exprs().knownKey(key);
+  }
+
+  /** @throws {CompileError} */
+  typeOf(this: Mut<this>, e: Ref<Expr>): Type {
+    return this.exprs().typeOf(e);
+  }
+
+  /** @throws {CompileError} */
+  conditionalValue(this: Mut<this>, e: Ref<Extract<Expr, { kind: "conditional" }>>): Type {
+    return this.exprs().conditionalValue(e);
+  }
+
+  /** @throws {CompileError} */
+  coerce(this: Mut<this>, given: Ref<Expr>, type: Type, to: Type, message: string): void {
+    this.exprs().coerce(given, type, to, message);
+  }
+
+  /** @throws {CompileError} */
+  excess(this: Mut<this>, given: Ref<Expr>, to: Type): void {
+    this.exprs().excess(given, to);
+  }
+
+  place(this: Mut<this>, given: Ref<Expr>): boolean {
+    return this.exprs().place(given);
+  }
+
+  /** @throws {CompileError} */
+  changeable(this: Mut<this>, given: Ref<Expr>, action: string, setter: boolean): void {
+    this.exprs().changeable(given, action, setter);
+  }
+
+  /** @throws {CompileError} */
+  exprsChangesThis(this: Mut<this>, path: string, action: string, target: Ref<Expr>): void {
+    this.exprs().changesThis(path, action, target);
+  }
+
+  /** @throws {CompileError} */
+  exprsChangesLocal(this: Mut<this>, id: LocalId, path: string, action: string, target: Ref<Expr>, throughMut: boolean): void {
+    this.exprs().changesLocal(id, path, action, target, throughMut);
+  }
+
+  /** @throws {CompileError} */
+  operand(this: Mut<this>, e: Ref<Expr>): Type {
+    return this.exprs().operand(e);
+  }
+
+  /** @throws {CompileError} */
+  declares(this: Mut<this>, c: ClassType, name: string): boolean {
+    return this.exprs().declares(c, name);
+  }
+
+  /** @throws {CompileError} */
+  read(this: Mut<this>, e: Ref<Expr>): Type {
+    return this.exprs().read(e);
+  }
+
+  /** @throws {CompileError} */
+  condition(this: Mut<this>, e: Ref<Expr>): void {
+    this.exprs().condition(e);
+  }
+
   members(this: Mut<this>): Members {
     return this.cx.members();
   }
@@ -6794,7 +6938,7 @@ class BodyChecker implements Context, GuardHost {
         }
         // A Map gives each entry as a `[key, value]` pair, and a Set each member, in insertion
         // order: each part borrowed, or a copy when it copies.
-        if (o?.kind === "map" && o.dict === true) throw this.exprs().notIterable({ start: s.right.start, end: s.right.end });
+        if (o?.kind === "map" && o.dict === true) throw notIterable({ start: s.right.start, end: s.right.end });
         if (o?.kind === "map") {
           if (object !== through) this.coercions().set(s.right, object);
           const keyType = o.key;

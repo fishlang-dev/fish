@@ -7,10 +7,10 @@ import { readFileSync } from "node:fs";
 import { FILE_SPAN, fileAt, stdModuleAt } from "./program.fsh";
 import { readable, type Reads } from "./reads.fsh";
 import { built, quoted, type Builder } from "./quote.fsh";
-import { integerMethod } from "./values.fsh";
 import type { Expr, Param, Pattern, Span, Stmt } from "./parser.fsh";
 import { timingEnd, timingStart, type ReadsAt, type Started, type Tables, type Free, type Record, type Items, type Variant, type Table, type Member, type Place, type Value, type Step } from "./compilation.fsh";
 import { integerInfo, range, redundantBang, type LiteralType, isFloat, isInteger, type ClassType, type Integer, type MapType, type ObjectType, type Type, type UnionType, type VariantType, type Typing } from "./typing.fsh";
+import { integerMethod } from "./context.fsh";
 
 // Comptime: Fish code run while compiling, by interpreting the checked program. What it computes
 // is baked into the binary. It is pure computation: anything that would reach outside the

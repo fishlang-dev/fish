@@ -9,7 +9,10 @@ import { read, root } from "./support.fsh";
 
 // The checker's files, read as Fish reads them: with the compiler's own parser.
 function checker(): string[] {
-  return ["check", "values", "typing", "resolve", "registry", "generics", "typefns", "comptime", "classes", "interfaces", "narrow", "unions", "match", "moves", "operators", "enums", "flow"];
+  return [
+    "check", "values", "context", "expecting", "receivers", "interop", "builtins", "calls", "coercion", "library", "operations", "typing", "resolve", "registry", "generics", "typefns",
+    "comptime", "classes", "interfaces", "narrow", "unions", "match", "moves", "operators", "enums", "flow",
+  ];
 }
 
 type Parsed = { name: string; text: string; program: Stmt[] };
@@ -294,10 +297,11 @@ test("no module that calls back into its host keeps state of its own", () => {
 // choice: it is checked with the checker from then on.
 function checkerReaches(): string[] {
   return [
-    "arenas", "ast", "callbacks", "check", "classes", "compilation", "comptime", "declarations", "defaults", "diag", "edits", "enums", "expressions", "flow", "generics", "ids",
-    "interfaces", "jsx", "keys", "lexer", "locals", "match", "moves", "narrow", "nodes", "operators", "overloads", "ownership", "parseargs", "parser", "patterns", "places", "program",
-    "quote", "reads", "rebuild", "regex", "registry", "resolve", "rust", "sizes", "sql", "std", "suggest", "typefns", "types", "typing", "unions", "unsupported", "values",
-    "walk", "warnings",
+    "arenas", "ast", "builtins", "callbacks", "calls", "check", "classes", "coercion", "compilation", "comptime", "context", "declarations", "defaults", "diag",
+    "edits", "enums", "expecting", "expressions", "flow", "generics", "ids", "interfaces", "interop", "jsx", "keys", "lexer", "library", "locals", "match",
+    "moves", "narrow", "nodes", "operations", "operators", "overloads", "ownership", "parseargs", "parser", "patterns", "places", "program", "quote", "reads",
+    "rebuild", "receivers", "regex", "registry", "resolve", "rust", "sizes", "sql", "std", "suggest", "typefns", "types", "typing", "unions", "unsupported",
+    "values", "walk", "warnings",
   ];
 }
 
@@ -543,7 +547,7 @@ function filterCatch(cx: Ref<Throws>, cur: Ref<Item>, start: usize, end: usize, 
       }
     }
   }
-  if (file === "values") {
+  if (expressionFile(file)) {
     if (name === "regexLiteral") return new Set<string>(["CompileError"]);
     if (text.includes("if (err instanceof CompileError) return undefined;") || text.includes("catch {")) return new Set<string>();
   }
@@ -690,6 +694,11 @@ function stringMap(pairs: Ref<[string, string][]>): Map<string, string> {
   let m = new Map<string, string>();
   for (const [k, v] of pairs) m.set(k, v);
   return m;
+}
+
+// The expression checker's files: its hub, the context its parts re-enter through, and the parts.
+function expressionFile(file: string): boolean {
+  return ["values", "context", "expecting", "receivers", "interop", "builtins", "calls", "coercion", "library", "operations"].includes(file);
 }
 
 // Every fallible function, method, constructor, top-level arrow, nested function and interface
