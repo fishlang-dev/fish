@@ -5,7 +5,7 @@ import { cloneExpr, cloneStmt } from "./rebuild.fsh";
 import { bodyOf, type Arenas, type InstanceId, type LocalId } from "./arenas.fsh";
 import { emptyTables, selfOf, type Checked, type Instance, type JumpTarget, type Local, type Type } from "./check.fsh";
 import { crossed as rustCrossing, dropSymbol, rustClassOf, trusted, type Crossing } from "./rust.fsh";
-import { formatPlan, printStream, integerMethod, MATH_CONSTANTS, MATH_FLOAT, REGEX_FLAGS, regexStringType, TCP_OPTIONS, UDP_OPTIONS, type DynTable } from "./values.fsh";
+import { formatPlan, ONABORT, printStream, integerMethod, MATH_CONSTANTS, MATH_FLOAT, REGEX_FLAGS, regexStringType, TCP_OPTIONS, UDP_OPTIONS, type DynTable } from "./values.fsh";
 import { compile as compileRegex, parsePattern, type RegexSyntaxError, type RegexTables } from "./regex.fsh";
 import { Lowering } from "./arithmetic.fsh";
 import { CompileError, locate, sourceOf, type Source } from "./diag.fsh";
@@ -4273,6 +4273,14 @@ class Codegen implements PrintHost, ComptimeHost {
     if (callee.name === "abort") {
       const reason = e.args.length > 0 ? this.value(e.args[0]!) : "null";
       this.emit(`call void @fsh_rt_signal_abort_with(ptr ${handle}, ptr ${reason})`);
+      return undefined;
+    }
+    if (callee.name === "addEventListener" || callee.name === ONABORT) {
+      const listener = this.owned(e.args[e.args.length - 1]!);
+      const [data, table] = [this.temp(), this.temp()];
+      this.emit(`${data} = extractvalue ${DYN} ${listener}, 0`);
+      this.emit(`${table} = extractvalue ${DYN} ${listener}, 1`);
+      this.emit(`call void @fsh_rt_signal_listen(ptr ${handle}, ptr ${data}, ptr ${table}, i32 ${callee.name === ONABORT ? 1 : 0})`);
       return undefined;
     }
     if (callee.name === "throwIfAborted") {

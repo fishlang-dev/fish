@@ -124,6 +124,9 @@ function namedPlace(x: Ref<Expr>): boolean {
   return x.kind === "this" || x.kind === "ident";
 }
 
+// The method `signal.onabort = f` is checked and compiled as, a name no program can write.
+export const ONABORT = "set onabort";
+
 // How many arguments a std block's method takes, before any AbortSignal, when it has the method;
 // some are the std's own, which only its code calls.
 function blockArity(which: string, name: string, std: boolean): usize | undefined {
@@ -5933,13 +5936,14 @@ export class Expressions<C extends Context> implements Union<C> {
     if (which === "UdpSocket") return this.udpCall(e, callee);
     if (which === "TcpStream" && TCP_OPTIONS.includes(callee.name)) return this.tcpOption(e, callee);
     if (which === "TaskGroup" && callee.name === "spawn") return this.groupSpawn(e, callee);
+    if (which === "AbortSignal" && (callee.name === "addEventListener" || callee.name === ONABORT)) return this.abortListener(e, callee);
     // A wait may also take an AbortSignal, as its last argument.
     const sockets = callee.name === "accept" || callee.name === "read" || callee.name === "write";
     const waits = callee.name === "acquire" || callee.name === "acquireMany" || callee.name === "send" || callee.name === "receive" || sockets;
     const count = blockArity(which, callee.name, e.start >= STD_BASE);
     if (count === undefined) {
       const has = which === "Semaphore" ? "it has 'acquire', 'acquireMany', 'tryAcquire', 'addPermits' and 'available'" : which === "Channel" ? "it has 'send', 'receive', 'trySend', 'tryReceive', 'close' and 'clone'"
-        : which === "AbortController" ? "it has 'abort' and 'signal'" : which === "AbortSignal" ? "it has 'throwIfAborted', 'aborted' and 'reason'" : which === "TaskGroup" ? "it has 'spawn' and 'signal'"
+        : which === "AbortController" ? "it has 'abort' and 'signal'" : which === "AbortSignal" ? "it has 'throwIfAborted', 'addEventListener', 'aborted', 'reason' and 'onabort'" : which === "TaskGroup" ? "it has 'spawn' and 'signal'"
         : which === "TcpListener" ? "it has 'accept', 'localAddr' and 'port'" : which === "UnixListener" ? "it has 'accept', and dropping it stops listening but leaves its socket file" : which === "TcpStream" || which === "UnixStream" ? "it has 'read', 'write', 'shutdown', 'clone'" + (which === "TcpStream" ? ", 'localAddr', 'peerAddr', 'setNoDelay', 'setKeepAlive', 'setReadTimeout' and 'setWriteTimeout'" : "") + ", and dropping it closes it" : "dropping it gives its slot back";
       throw new CompileError("E0502", `'${this.ctx.typing().show(t)}' has no method '${callee.name}'; ${has}`, callee.start, callee.end);
     }
@@ -6164,6 +6168,51 @@ export class Expressions<C extends Context> implements Union<C> {
     const arg4962_1 = `'AbortSignal.timeout' takes milliseconds as an 'i64', not '${this.ctx.typing().show(t)}'`;
     this.coerce(e.args[0]!, t, "i64", arg4962_1);
     return { type: this.ctx.tables().typing.blockType("AbortSignal"), what: "'AbortSignal.timeout'" };
+  }
+
+  // `signal.addEventListener("abort", f)` and `signal.onabort = f`: f runs once as the signal
+  // aborts, on whichever thread aborts it, so it owns everything it uses.
+  /** @throws {CompileError} */
+  private abortListener(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
+    const handler = callee.name === ONABORT;
+    const what = handler ? "'onabort'" : "'addEventListener'";
+    if (this.linked(callee)) throw unsupported("optional chains calling 'AbortSignal' methods", callee);
+    if (!handler) {
+      const usage = "'addEventListener' takes \"abort\" and the function to run, as in 'signal.addEventListener(\"abort\", () => cleanup())'";
+      if (e.args.length !== 2) throw new CompileError("E0504", usage, e.start, e.end);
+      const event = e.args[0]!;
+      if (event.kind !== "string" || event.value !== "abort") throw new CompileError("E0504", `an AbortSignal only sends "abort"; ${usage}`, event.start, event.end);
+      this.value(event);
+    }
+    const listener = e.args[e.args.length - 1]!;
+    const signature = this.ctx.tables().typing.functionType([], [], "void");
+    const fn = this.ctx.tables().typing.callableType(signature);
+    this.expect(listener, fn);
+    const given = this.value(listener);
+    const blocker = this.unsent(given);
+    if (blocker !== undefined) throw new CompileError("E0303", `${what} runs its function on whichever thread aborts the signal, so it must own everything it uses; it holds a '${this.ctx.typing().show(blocker)}', which may not cross to another thread; pass an owned value, or a clone`, listener.start, listener.end);
+    const message = `${what} takes a function of no arguments that gives nothing, not '${this.ctx.typing().show(given)}'`;
+    this.coerce(listener, given, fn, message);
+    return { type: "void", what };
+  }
+
+  // `signal.onabort = f`, checked as the call that sets the handler.
+  /** @throws {CompileError} */
+  private abortHandler(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>): Type | undefined {
+    const place = this.bare(e.target);
+    if (place.kind !== "member" || place.name !== "onabort" || place.optional) return undefined;
+    const name = identName(place.object);
+    if (name !== undefined && (this.ctx.lookup(name, undefined) === undefined)) return undefined;
+    const t = this.value(place.object);
+    this.ctx.exprsState.once.add(place.object.id);
+    const r = this.recOf(t);
+    if (r?.kind !== "block" || r.which !== "AbortSignal") return undefined;
+    if (e.op !== "=") throw new CompileError("E0801", "'onabort' can only be set, as in 'signal.onabort = () => cleanup()'", e.start, e.end);
+    if (this.ctx.exprsState.statementAssign !== e.id) throw new CompileError("E0801", "setting 'onabort' gives no value to use, so write it as a statement of its own", e.start, e.end);
+    const at = { start: e.start, end: e.end };
+    const call: Call = { id: nextId(this.ctx.tables().ids), kind: "call", callee: { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(place.object), name: ONABORT, optional: false, start: at.start, end: at.end }, args: [cloneExpr(e.value)], typeArgs: [], optional: false, start: at.start, end: at.end };
+    const made = this.become(e, call);
+    return this.typeOf(made);
   }
 
   // An abort's reason: a string.
@@ -10051,6 +10100,8 @@ export class Expressions<C extends Context> implements Union<C> {
   /** @throws {CompileError} */
   private assignValue(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>): Type {
     if (this.staticWrite(e)) throw new CompileError("E0705", "a static setter gives no value, so an assignment to it can only be a statement of its own", e.start, e.end);
+    const handler = this.abortHandler(e);
+    if (handler !== undefined) return handler;
     const op = assignedWith(e.op);
     if (e.op === "??=") throw new CompileError("E0801", "a '??=' assignment gives no value to use yet, so write it as a statement of its own", e.start, e.end);
     if (op === undefined) throw new CompileError("E0801", `operator '${e.op}' is not supported yet`, e.start, e.end);
