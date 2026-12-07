@@ -25,7 +25,7 @@ import { Registry, RegistryState, type RegistryHost } from "./registry.fsh";
 import { addAlias, traitAlias, paramName, Resolver, ResolverState, tagStrings, typeName, type ResolverHost } from "./resolve.fsh";
 import { openParam, perInstance, PER_INSTANCE } from "./typefns.fsh";
 import { lowerDefaults, writtenName } from "./defaults.fsh";
-import { ASYNC_DISPOSE, DISPOSE, LIVE, idOf, TypeSet, TypeMap, ANY_REGEX, type InterfaceType, type UnionType, type ObjectType, YIELD_NOW, type FutureType, type Field, type GeneratorType, isInteger, isNumeric, type ClassType, type ClosureType, type FunctionType, type Integer, type RefType, type Type, type Typing, type VariantType, type Bound, type LiteralType } from "./typing.fsh";
+import { ASYNC_DISPOSE, cEnumMembers, DISPOSE, LIVE, idOf, TypeSet, TypeMap, ANY_REGEX, type InterfaceType, type UnionType, type ObjectType, YIELD_NOW, type FutureType, type Field, type GeneratorType, isInteger, isNumeric, type ClassType, type ClosureType, type FunctionType, type Integer, type RefType, type Type, type Typing, type VariantType, type Bound, type LiteralType } from "./typing.fsh";
 import { unsupported, unsupportedDeclaration } from "./unsupported.fsh";
 import { hoistLocals, lowerObjectMethods, OBJECT_CLASS } from "./locals.fsh";
 import { localKeys, lowerKeys, lowerKeysWith, numberKey, topKeys } from "./keys.fsh";
@@ -3404,19 +3404,30 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     if (f.name === "main" || f.name.startsWith("fsh_") || /^_[A-Z_]/.test(f.name) || this.takenInC.has(f.name)) {
       throw new CompileError("E1003", `a library can't export '${f.name}' to C, since C's library or the Fish runtime already uses that name`, f.start, f.end);
     }
+    let params: [Type, usize, usize][] = [];
     for (const p of f.params) {
       if (this.tables.defaulted.has(p)) throw new CompileError("E1003", "an exported function's parameter can't have a default in a library, since C callers pass every argument", p.start, p.end);
-      const t = this.tables.arenas.localOf(instance.locals.get(p)!).type;
-      if (!this.crossesToLibrary(t)) throw new CompileError("E1003", `an exported function's parameter can't be a '${this.tables.typing.show(t)}' in a library; C takes numbers, booleans and raw pointers like 'Ptr<u8>'`, p.start, p.end);
+      params.push([this.tables.arenas.localOf(instance.locals.get(p)!).type, p.start, p.end]);
     }
-    if (instance.returns !== "void" && !this.crossesToLibrary(instance.returns)) {
-      const at = f.returnType !== undefined ? { start: f.returnType.start, end: f.returnType.end } : { start: f.start, end: f.end };
-      throw new CompileError("E1003", `an exported function can't return a '${this.tables.typing.show(instance.returns)}' in a library; C gives numbers, booleans and raw pointers`, at.start, at.end);
+    const returns = instance.returns;
+    const at = f.returnType !== undefined ? { start: f.returnType.start, end: f.returnType.end } : { start: f.start, end: f.end };
+    for (const [t, start, end] of params) {
+      if (!this.crossesToLibrary(t, start)) throw new CompileError("E1003", `an exported function's parameter can't be a '${this.tables.typing.show(t)}' in a library; C takes numbers, booleans, raw pointers like 'Ptr<u8>', '@c' classes and enums of integers`, start, end);
+    }
+    if (returns !== "void" && !this.crossesToLibrary(returns, at.start)) {
+      throw new CompileError("E1003", `an exported function can't return a '${this.tables.typing.show(returns)}' in a library; C gives numbers, booleans, raw pointers, '@c' classes and enums of integers`, at.start, at.end);
     }
   }
 
-  private crossesToLibrary(t: Type): boolean {
-    return isNumeric(t) || t === "boolean" || this.kindOf(t) === "pointer";
+  // A `@c` struct or a C-like enum is declared in the header by its name, so the name must be one
+  // C can write.
+  /** @throws {CompileError} */
+  private crossesToLibrary(this: Mut<this>, t: Type, at: usize): boolean throws CompileError {
+    const members = cEnumMembers(this.tables.typing, t);
+    if (!this.crossesToC(t, at) && members === undefined) return false;
+    if (members === undefined && this.recOf(t)?.kind !== "class") return true;
+    const name = members !== undefined ? this.tables.typing.rec(members[0]!).owner?.enum ?? "" : this.tables.typing.rec(t as ClassType).name;
+    return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !C_KEYWORDS.has(name);
   }
 
   // A C function's signature, which must cross to C as it is: numbers, booleans and raw

@@ -4063,3 +4063,22 @@ function copyRecord(r: Ref<TypeRecord>): TypeRecord {
   if (r.kind === "recursive") return { ...r };
   return { ...r };
 }
+
+// The members of a C-like enum whose values all fit C's `int`, as its union holds them, so a
+// member's index there is its tag; undefined for any other type. A library's exports take and give
+// such an enum as a C enum.
+export function cEnumMembers(typing: Ref<Typing>, t: Type): LiteralType[] | undefined {
+  if (typeof t === "string") return undefined;
+  const r = typing.rec(t);
+  if (r.kind !== "union") return undefined;
+  let out: LiteralType[] = [];
+  for (const m of r.members) {
+    if (typeof m === "string") return undefined;
+    const l = typing.rec(m);
+    if (l.kind !== "literal" || l.owner === undefined || l.owner.of !== t) return undefined;
+    const v = l.value;
+    if (typeof v !== "bigint" || v < -2147483648n || v > 2147483647n) return undefined;
+    out.push(m as LiteralType);
+  }
+  return out.length > 0 ? out : undefined;
+}
