@@ -58,6 +58,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["cookie", "cookie-parser"], IN_STD("req.cookies and res.cookies"));
   add(m, ["serve-static", "@fastify/static", "koa-static", "sirv"], IN_STD("Router.static"));
   add(m, ["swagger-jsdoc", "@fastify/swagger", "@hono/zod-openapi", "hono-openapi", "@asteasolutions/zod-to-openapi", "tsoa"], IN_STD("fishc openapi and Router.openapi, from Router handlers that say their types"));
+  add(m, ["swagger-ui-express", "swagger-ui-dist", "@fastify/swagger-ui", "@hono/swagger-ui", "redoc", "@scalar/api-reference"], IN_STD("Router.docs, an HTML page of the routes rendered from their OpenAPI document"));
   add(m, ["marked", "markdown-it"], PLANNED("Markdown to HTML"));
   add(m, ["sanitize-html", "dompurify"], PLANNED("HTML sanitization"));
   add(m, ["csv-parse", "papaparse"], PLANNED("CSV reading and writing"));

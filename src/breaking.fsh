@@ -14,14 +14,14 @@ type Place = { accepts: string[]; props: string[]; required: string[] };
 // for a tuple's and `{}` for a map's values.
 type Contract = { routes: string[]; bodies: string[]; answers: string[]; places: Map<string, Place> };
 
-function member(v: Ref<Json>, key: string): Ref<Json> | undefined {
+export function member(v: Ref<Json>, key: string): Ref<Json> | undefined {
   if (!(v instanceof Map)) return undefined;
   for (const [k, x] of v) if (k === key) return x;
   return undefined;
 }
 
 // The value at a space-separated path of keys, since a key such as `application/json` holds a slash.
-function dig(v: Ref<Json>, path: string): Ref<Json> | undefined {
+export function dig(v: Ref<Json>, path: string): Ref<Json> | undefined {
   const space = path.indexOf(" ");
   const next = member(v, space < 0 ? path : path.slice(0, space));
   if (next === undefined || space < 0) return next;

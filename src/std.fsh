@@ -2672,6 +2672,10 @@ class Router {
   // made while the program is compiled, so it describes the handlers this binary holds.
   openapi(this: Mut<this>, path: string) { this.add("GET", path, async (_req: Request) => __routerOpenapi()); }
 
+  // Serves at path an HTML page of the program's routes with their request and response types,
+  // rendered from its OpenAPI document while the program is compiled: markup with no script.
+  docs(this: Mut<this>, path: string) { this.add("GET", path, async (_req: Request) => __routerDocs()); }
+
   static(this: Mut<this>, prefix: string, root: string, options?: StaticOptions) {
     const settings = __staticOptionsOf(options);
     let split = (prefix.startsWith("/") ? prefix : "/" + prefix).split("/");
@@ -2961,6 +2965,8 @@ class StateRouter<S> {
 
   openapi(this: Mut<this>, path: string) { this.router.openapi(path); }
 
+  docs(this: Mut<this>, path: string) { this.router.docs(path); }
+
   routes(): { method: string; path: string; prefix: boolean }[] { return this.router.routes(); }
 
   async handle(req: Request): Promise<Response> {
@@ -3023,6 +3029,22 @@ function __openapiDocument(): string {
 // Codegen writes the document's text in place of this call.
 function __openapiText(): string {
   return "{}";
+}
+
+function __routerDocs(): Response {
+  let res = new Response(__docsPage());
+  res.headers.set("content-type", "text/html; charset=utf-8");
+  return res;
+}
+
+// The program's docs page, its own as the OpenAPI document is.
+function __docsPage(): string {
+  return __docsText();
+}
+
+// Codegen writes the page's markup in place of this call.
+function __docsText(): string {
+  return "";
 }
 
 function __routerGiven(res: Response): Response {
@@ -6240,9 +6262,9 @@ const HIDDEN_NAMES = [...URL_NAMES, "TypeError", "Date", "RangeError", "Html"];
 export const STD_INTERNAL = new Set(["Http1", "HttpHead", "serveConnection", "Http2", "Http2Hpack", "Http2Stream"]);
 const HTTP_NAMES = ["fetch", "serve", "Router", "StateRouter", "RouteParams", "IntoResponse", "ServerWebSocket", "WebSocketSender", "WebSocketOptions", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit"];
 
-// The one std function whose body differs per program: it goes with the program's own code.
+// The std functions whose bodies differ per program: they go with the program's own code.
 export function programMade(name: string): boolean {
-  return name === "__openapiDocument";
+  return name === "__openapiDocument" || name === "__docsPage";
 }
 
 // The std source sits past every program's files in offsets, so a position says which it is in.
