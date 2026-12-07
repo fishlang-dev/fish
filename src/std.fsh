@@ -16601,6 +16601,88 @@ class BroadcastReceiver<T> {
   }
 }
 `;
+// Notify, in a program that names it: a wake with no value.
+const NOTIFY = String.raw`
+// Wakes tasks waiting on it, as Tokio's Notify does: 'notifyOne' wakes the task waiting longest, or
+// with none waiting leaves one permit the next 'notified' takes at once; 'notifyAll' wakes every task
+// waiting now and leaves no permit. Clones share it. A waiter is a one-shot channel the wake closes.
+// ponytail: a 'notified()' dropped before it is woken keeps its place, so a notifyOne can go to it
+// and wake nobody; count waiters on a drop hook if that loses wakes in practice.
+class Notify {
+  private state: shared<{ held: Lock<{ waiters: Channel<boolean>[]; permit: boolean }> }>;
+  constructor() {
+    this.state = shared<{ held: Lock<{ waiters: Channel<boolean>[]; permit: boolean }> }>({ held: new Lock<{ waiters: Channel<boolean>[]; permit: boolean }>({ waiters: [], permit: false }) });
+  }
+  // Waits for a notifyOne or notifyAll after the call, or takes a permit a notifyOne left before it.
+  async notified(): Promise<void> {
+    const waiter = new Channel<boolean>(1);
+    const kept = waiter.clone();
+    const ready = this.state.held.update((s) => {
+      if (s.permit) {
+        s.permit = false;
+        return true;
+      }
+      s.waiters.push(kept);
+      return false;
+    });
+    if (!ready) await waiter.receive();
+  }
+  notifyOne(): void {
+    const woken = this.state.held.update((s): Channel<boolean> | null => {
+      if (s.waiters.length === 0) {
+        s.permit = true;
+        return null;
+      }
+      return s.waiters.shift()!;
+    });
+    if (woken !== null) woken.close();
+  }
+  notifyAll(): void {
+    const woken = this.state.held.update((s) => {
+      let all: Channel<boolean>[] = [];
+      while (s.waiters.length > 0) all.push(s.waiters.pop()!);
+      return all;
+    });
+    for (const w of woken) w.close();
+  }
+}
+`;
+// WaitGroup, in a program that names it: a count awaited until it reaches zero.
+const WAIT_GROUP = String.raw`
+// A count of work still running, as Go's sync.WaitGroup: 'add' before starting each piece, 'done'
+// as each ends, and 'wait' until the count is zero, at once if it is already. Clones share it.
+class WaitGroup {
+  private state: shared<{ held: Lock<{ count: i64; waiters: Channel<boolean>[] }> }>;
+  constructor() {
+    this.state = shared<{ held: Lock<{ count: i64; waiters: Channel<boolean>[] }> }>({ held: new Lock<{ count: i64; waiters: Channel<boolean>[] }>({ count: 0, waiters: [] }) });
+  }
+  // Adds n to the count, which may be negative; reaching zero wakes every waiter. Going below zero
+  // panics, as Go's does: a 'done' with no 'add' for it.
+  add(n: i64 = 1): void {
+    const changed = this.state.held.update((s) => {
+      s.count += n;
+      let woken: Channel<boolean>[] = [];
+      if (s.count === 0) while (s.waiters.length > 0) woken.push(s.waiters.pop()!);
+      return { count: s.count, woken };
+    });
+    assert(changed.count >= 0, "a WaitGroup's count can't go below zero: 'done' was called more times than 'add' added");
+    for (const w of changed.woken) w.close();
+  }
+  done(): void {
+    this.add(-1);
+  }
+  async wait(): Promise<void> {
+    const waiter = new Channel<boolean>(1);
+    const kept = waiter.clone();
+    const zero = this.state.held.update((s) => {
+      if (s.count === 0) return true;
+      s.waiters.push(kept);
+      return false;
+    });
+    if (!zero) await waiter.receive();
+  }
+}
+`;
 const SUPERVISE = String.raw`
 // When 'supervise' starts its task again: "on-failure" after a run panicked, "always" after a run
 // ended either way, "never" not at all.
@@ -17044,7 +17126,7 @@ async function __devHost(control: string): Promise<void> throws IoError {
 }
 `;
 
-export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + STDIN + TLS + STREAMS + ARENA + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST;
+export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + STDIN + TLS + STREAMS + ARENA + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -17068,7 +17150,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // The statements of each of std's sections, in the order STD_SOURCE joins them.
   let sections: Stmt[][] = [];
   let from: usize = 0;
-  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, STDIN, TLS, STREAMS, ARENA, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST]) {
+  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, STDIN, TLS, STREAMS, ARENA, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST]) {
     const start = from;
     from += text.length;
     sections.push(all.filter((s) => s.start >= start && s.start < from));
@@ -17102,6 +17184,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   let simds = sections.shift()!;
   let concurrent = sections.shift()!;
   let broadcasting = sections.shift()!;
+  let notifying = sections.shift()!;
+  let waitGroups = sections.shift()!;
   let supervising = sections.shift()!;
   let scheduling = sections.shift()!;
   let sockets = sections.shift()!;
@@ -17187,6 +17271,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   if (uses(seen, simds, [...SIMD_TYPES.keys(), ...SIMD_MASKS.keys()])) chosen = chosen.concat(simds);
   if (uses(seen, concurrent, ["ConcurrentMap"])) chosen = chosen.concat(concurrent);
   if (uses(seen, broadcasting, ["Broadcast", "BroadcastReceiver", "LaggedError"])) chosen = chosen.concat(broadcasting);
+  if (uses(seen, notifying, ["Notify"])) chosen = chosen.concat(notifying);
+  if (uses(seen, waitGroups, ["WaitGroup"])) chosen = chosen.concat(waitGroups);
   if (uses(seen, supervising, ["supervise"])) chosen = chosen.concat(supervising);
   if (scheduled) chosen = chosen.concat(scheduling);
   // A C function the program declares already, as a std module it imports may, is declared once.
