@@ -213,6 +213,7 @@ export const RUNTIME = [
   "declare i32 @fsh_rt_udp_bind(ptr, i64, ptr, ptr)",
   "declare i32 @fsh_rt_udp_connect(ptr, ptr, i64, ptr)",
   "declare i32 @fsh_rt_udp_option(ptr, i32, i64, ptr, ptr, ptr)",
+  "declare i32 @fsh_rt_tcp_option(ptr, i32, i64, i64, ptr)",
   "declare i32 @fsh_rt_udp_send(ptr, ptr, ptr, i64, ptr, ptr)",
   "declare i32 @fsh_rt_udp_receive(ptr, ptr, ptr, ptr, ptr, ptr)",
   "declare i32 @fsh_rt_tcp_accept(ptr, ptr, ptr, ptr)",

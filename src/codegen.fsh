@@ -5,7 +5,7 @@ import { cloneExpr, cloneStmt } from "./rebuild.fsh";
 import { bodyOf, type Arenas, type InstanceId, type LocalId } from "./arenas.fsh";
 import { emptyTables, selfOf, type Checked, type Instance, type JumpTarget, type Local, type Type } from "./check.fsh";
 import { crossed as rustCrossing, dropSymbol, rustClassOf, trusted, type Crossing } from "./rust.fsh";
-import { formatPlan, printStream, integerMethod, MATH_CONSTANTS, MATH_FLOAT, REGEX_FLAGS, regexStringType, UDP_OPTIONS, type DynTable } from "./values.fsh";
+import { formatPlan, printStream, integerMethod, MATH_CONSTANTS, MATH_FLOAT, REGEX_FLAGS, regexStringType, TCP_OPTIONS, UDP_OPTIONS, type DynTable } from "./values.fsh";
 import { compile as compileRegex, parsePattern, type RegexSyntaxError, type RegexTables } from "./regex.fsh";
 import { Lowering } from "./arithmetic.fsh";
 import { CompileError, locate, sourceOf, type Source } from "./diag.fsh";
@@ -4285,6 +4285,7 @@ class Codegen implements PrintHost, ComptimeHost {
       return result;
     }
     if (this.tables.typing.rec(t).which === "UdpSocket" && UDP_OPTIONS.includes(callee.name)) return this.udpOption(e, callee, handle);
+    if (this.tables.typing.rec(t).which === "TcpStream" && TCP_OPTIONS.includes(callee.name)) return this.tcpOption(e, callee, handle);
     if (callee.name === "addPermits") {
       const slots = this.value(e.args[0]!);
       this.slotsChecked(slots, e);
@@ -4373,6 +4374,34 @@ class Codegen implements PrintHost, ComptimeHost {
     const part = this.cur().raises.get(e)!.from as ClassType;
     const ioError2 = this.ioError(parts, part);
     this.raised(e, ioError2);
+    this.startBlock(good);
+    return undefined;
+  }
+
+  // A TcpStream's option, set at once: a flag widened to an i64, or milliseconds, then a
+  // keepalive's initial delay. Left out, a flag is true for 'setNoDelay' and false for
+  // 'setKeepAlive', and the delay 0. A failure raises the IoError the runtime gave the parts of.
+  tcpOption(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, callee: Ref<Extract<Expr, { kind: "member" }>>, handle: string): string | undefined {
+    const which = TCP_OPTIONS.indexOf(callee.name);
+    let value = which === 0 ? "1" : "0";
+    if (e.args.length > 0) {
+      value = this.value(e.args[0]!);
+      if (which < 2) {
+        const wide = this.temp();
+        this.emit(`${wide} = zext i1 ${value} to i64`);
+        value = wide;
+      }
+    }
+    const extra = e.args.length > 1 ? this.value(e.args[1]!) : "0";
+    const [parts, status, failed, bad, good] = [this.alloca("[4 x ptr]"), this.temp(), this.temp(), this.label(), this.label()];
+    this.emit(`store [4 x ptr] zeroinitializer, ptr ${parts}`);
+    this.emit(`${status} = call i32 @fsh_rt_tcp_option(ptr ${handle}, i32 ${which}, i64 ${value}, i64 ${extra}, ptr ${parts})`);
+    this.emit(`${failed} = icmp ne i32 ${status}, 1`);
+    this.emit(`br i1 ${failed}, label %${bad}, label %${good}`);
+    this.startBlock(bad);
+    const part = this.cur().raises.get(e)!.from as ClassType;
+    const thrown = this.ioError(parts, part);
+    this.raised(e, thrown);
     this.startBlock(good);
     return undefined;
   }
