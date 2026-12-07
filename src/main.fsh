@@ -134,11 +134,11 @@ type Compiled = { ir: string[]; checked: Checked; loaded: Loaded; emitted: Emitt
 type Caches = { clang?: string; clangCc?: string; cc?: string; digests: Map<string, string>; mathUnits?: Unit[]; backend?: string };
 
 function apart(session: BuildSession): { core: Session; caches: Caches } {
-  return { core: { locking: session.locking, engineHook: session.engineHook, std: session.std, timings: session.timings, failed: session.failed, checkCache: session.checkCache, build: session.build }, caches: { clang: session.clang, clangCc: session.clangCc, cc: session.cc, digests: session.digests, mathUnits: session.mathUnits, backend: session.backend } };
+  return { core: { locking: session.locking, engineHook: session.engineHook, std: session.std, timings: session.timings, failed: session.failed, checkCache: session.checkCache, build: session.build, comptimeSteps: session.comptimeSteps, comptimeDepth: session.comptimeDepth }, caches: { clang: session.clang, clangCc: session.clangCc, cc: session.cc, digests: session.digests, mathUnits: session.mathUnits, backend: session.backend } };
 }
 
 function together(core: Session, caches: Caches): BuildSession {
-  return { locking: core.locking, engineHook: core.engineHook, std: core.std, timings: core.timings, failed: core.failed, checkCache: core.checkCache, build: core.build, clang: caches.clang, clangCc: caches.clangCc, cc: caches.cc, digests: caches.digests, mathUnits: caches.mathUnits, backend: caches.backend };
+  return { locking: core.locking, engineHook: core.engineHook, std: core.std, timings: core.timings, failed: core.failed, checkCache: core.checkCache, build: core.build, comptimeSteps: core.comptimeSteps, comptimeDepth: core.comptimeDepth, clang: caches.clang, clangCc: caches.clangCc, cc: caches.cc, digests: caches.digests, mathUnits: caches.mathUnits, backend: caches.backend };
 }
 
 // `session` for a build that keeps nothing of its check once its program is emitted.
@@ -3305,6 +3305,8 @@ async function main(): Promise<void> {
           timings: { type: "boolean" },
           "timings-json": { type: "string" },
           "no-check-cache": { type: "boolean" },
+          "comptime-steps": { type: "string" },
+          "comptime-depth": { type: "string" },
           sanitize: { type: "string", multiple: true },
           rule: { type: "string", multiple: true },
           "pgo-instrument": { type: "boolean" },
@@ -3369,9 +3371,17 @@ async function main(): Promise<void> {
   const json = values["timings-json"];
   const buildFlags = buildFlagsOf(values.flag === undefined ? [] : [...values.flag]);
   const offline = values.offline === true;
+  const steps = values["comptime-steps"];
+  const depth = values["comptime-depth"];
+  const comptimeSteps = steps === undefined ? undefined : (wholeNumber(steps) ?? fail(`fishc: --comptime-steps takes a whole number of steps above 0, not '${steps}'`)) as i64;
+  const comptimeDepth = depth === undefined ? undefined : (wholeNumber(depth) ?? fail(`fishc: --comptime-depth takes a whole number of calls above 0, not '${depth}'`)) as i64;
   const sessionFor = (): BuildSession => {
     let made = sessionWith(locked, timed, checking, json, values.backend, flagsCopy(buildFlags));
     made.locking.offline = offline;
+    made.comptimeSteps = comptimeSteps;
+    made.comptimeDepth = comptimeDepth;
+    // A check made under other limits may have ended otherwise, so none is read or kept.
+    if (comptimeSteps !== undefined || comptimeDepth !== undefined) made.checkCache = false;
     return made;
   };
   // `fishc run` and `fishc watch` take the program's arguments after the file, or all of them with no file.
@@ -3638,7 +3648,7 @@ async function main(): Promise<void> {
   if (command === "test") {
     // Tests are built to unwind, so `--panic=abort` is refused rather than ignored.
     const usage = usageOf("test");
-    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "coverage" && k !== "coverage-reporter" && k !== "debug" && k !== "out" && k !== "show-output" && k !== "offline") || values.panic !== "unwind" || (values.watch === true && values.interpret === true)) fail(usage);
+    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "coverage" && k !== "coverage-reporter" && k !== "debug" && k !== "out" && k !== "show-output" && k !== "offline" && k !== "comptime-steps" && k !== "comptime-depth") || values.panic !== "unwind" || (values.watch === true && values.interpret === true)) fail(usage);
     // A debug build is made for a debugger to run, so it takes only where it goes and the release flag.
     const debugging = values.debug === true || values.out !== undefined;
     if (debugging && (values.debug !== true || values.out === undefined || flags.some((k) => k !== "panic" && k !== "release" && k !== "debug" && k !== "out" && k !== "flag" && k !== "offline"))) fail(usage);

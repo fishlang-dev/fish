@@ -53,8 +53,8 @@ export type Place =
   | { kind: "place"; of: "accessor"; self: Place; name: string; getter: InstanceId | undefined; setter: InstanceId; at: Span }
   | { kind: "place"; of: "char"; text: string; index: bigint; length: bigint; before: bigint; at: Span };
 
-// The most steps one evaluation may take, the deepest its calls may nest, and the longest
-// string it may make.
+// The most steps one evaluation may take and the deepest its calls may nest, unless the session
+// gives its own, and the longest string it may make.
 const STEPS = 10_000_000;
 const DEPTH = 1000;
 const LONGEST: usize = 1 << 28;
@@ -553,7 +553,8 @@ class Interpreter<H extends ComptimeHost> {
 
   /** @throws {Stop} */
   private step<S extends Span>(this: Mut<this>, at: Ref<S>) {
-    if (++this.steps > STEPS) throw new Stop(`this comptime code took more than ${grouped(STEPS)} steps; is there a loop that never ends?`, span(at), false);
+    const limit = this.host.tables.session.comptimeSteps ?? STEPS;
+    if (++this.steps > limit) throw new Stop(`this comptime code took more than ${grouped(limit)} steps; is there a loop that never ends? if it ends, raise the limit with --comptime-steps <n>`, span(at), false);
   }
 
   // `readText` and `readBytes` from std:comptime: a file of the package, which its fish.toml lists
@@ -784,7 +785,8 @@ class Interpreter<H extends ComptimeHost> {
 
   /** @throws {CompileError | Jump | Stop | Thrown} */
   call<S extends Span>(this: Mut<this>, callee: InstanceId, args: Value[], self: Place | undefined, at: Ref<S>): Value {
-    if (++this.depth > DEPTH) throw new Stop(`this comptime code nests calls more than ${DEPTH} deep; is there a recursion that never ends?`, span(at), false);
+    const deepest = this.host.tables.session.comptimeDepth ?? DEPTH;
+    if (++this.depth > deepest) throw new Stop(`this comptime code nests calls more than ${deepest} deep; is there a recursion that never ends? if it ends, raise the limit with --comptime-depth <n>`, span(at), false);
     try {
       const reading = stdModuleAt(this.host.tables.files, this.body(callee).start) === "std:comptime";
       const named = this.body(callee).name;
