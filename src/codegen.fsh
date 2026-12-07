@@ -11933,6 +11933,11 @@ class Codegen implements PrintHost, ComptimeHost {
     if (this.tables.stringBuilds.has(e)) return this.stringBuilt(e, this.tables.stringBuilds.get(e)!);
     // A joined handle is the same task's pointer.
     if (this.tables.joinCalls.has(e)) return this.owned((e.callee as Extract<Expr, { kind: "member" }>).object);
+    if (this.tables.abortCalls.has(e)) {
+      const task = this.value((e.callee as Extract<Expr, { kind: "member" }>).object);
+      this.emit(`call void @fsh_rt_task_abort(ptr ${task})`);
+      return undefined;
+    }
     if (this.cur().absent?.has(e) === true) return this.absentCall(e);
     if (e.callee.kind === "member" && this.unwraps(e.callee.object)) return this.link(e, e.callee.object, (cg) => cg.run(e));
     return this.run(e);
@@ -16363,6 +16368,12 @@ class Codegen implements PrintHost, ComptimeHost {
       }
       case "member":
         if (this.tables.maths.has(e)) return floatConstant(MATH_CONSTANTS[e.name]!, "f64");
+        if (this.tables.finishedReads.has(e)) {
+          const [task, done, finished] = [this.value(e.object), this.temp(), this.temp()];
+          this.emit(`${done} = call i32 @fsh_rt_task_finished(ptr ${task})`);
+          this.emit(`${finished} = icmp ne i32 ${done}, 0`);
+          return finished;
+        }
         const held = this.cur().types.has(e.object) ? this.tables.typing.lower(this.valueType(e.object)) : undefined;
         const pattern = this.recOf(held);
         if (pattern?.kind === "regex") {

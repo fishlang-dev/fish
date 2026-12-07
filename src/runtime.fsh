@@ -107,6 +107,8 @@ export const RUNTIME = [
   "declare i32 @fsh_rt_sleep(ptr, ptr)",
   "declare i32 @fsh_rt_join(ptr, ptr, ptr, ptr, ptr)",
   "declare void @fsh_rt_handle_drop(ptr)",
+  "declare void @fsh_rt_task_abort(ptr)",
+  "declare i32 @fsh_rt_task_finished(ptr)",
   "declare void @fsh_rt_handle_retain(ptr)",
   "declare i32 @fsh_rt_lock(ptr)",
   "declare i32 @fsh_rt_lock_at(ptr, ptr)",
