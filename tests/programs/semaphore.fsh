@@ -176,3 +176,18 @@ async function main() {
   const n = -1;
   const _p = await sem.acquireMany(n);
 }
+// case: semaphore_try
+// expect: true false 0
+// expect: 1
+// expect: true
+function main() {
+  const sem = new Semaphore(1);
+  {
+    const p = sem.tryAcquire();
+    const q = sem.tryAcquire();
+    console.log(p !== null, q !== null, sem.available());
+  }
+  console.log(sem.available());
+  const again = sem.tryAcquire();
+  console.log(again !== null);
+}

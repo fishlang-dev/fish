@@ -7116,6 +7116,18 @@ void fsh_rt_unlock(int32_t *word) {
   __atomic_store_n(word, 0, __ATOMIC_SEQ_CST);
   fsh_lock_wake(word);
 }
+
+// 'tryLock': takes the word only if it is free now, else 3, this thread's own hold included,
+// which a wait would never see end; 2 as fsh_rt_lock gives it.
+int32_t fsh_rt_try_lock(int32_t *word, const char *at) {
+  (void)at;
+  int32_t open = 0;
+  if (__atomic_compare_exchange_n(word, &open, fsh_me(), 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+    fsh_locks_held++;
+    return 0;
+  }
+  return open != fsh_me() && fsh_poison_holder(open) ? 2 : 3;
+}
 #else
 // Lock-order checking, in debug builds only, as Linux's lockdep does it. Each Lock and shared
 // value is given an id where it is made, kept in its word while it is free as minus the id, so
@@ -7379,6 +7391,27 @@ void fsh_rt_unlock(int32_t *word) {
   __atomic_store_n(word, free_word, __ATOMIC_SEQ_CST);
   fsh_lock_wake(word);
 }
+
+// 'tryLock' as fsh_rt_lock_at takes it, but only if the word is free now, else 3. A try never
+// waits, so its own taking can't close a cycle and isn't checked; what is taken while it is held
+// is, as at any taking.
+int32_t fsh_rt_try_lock(int32_t *word, const char *at) {
+  int32_t me = fsh_me();
+  int32_t seen = __atomic_load_n(word, __ATOMIC_ACQUIRE);
+  if (seen > 0) return seen != me && fsh_poison_holder(seen) ? 2 : 3;
+  pthread_mutex_lock(&fsh_order_mutex);
+  int32_t id = seen < 0 ? -seen : fsh_order_new(NULL);
+  fsh_order_place(word, id);
+  pthread_mutex_unlock(&fsh_order_mutex);
+  if (!__atomic_compare_exchange_n(word, &seen, me, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 3;
+  if (fsh_order_depth == fsh_order_room) {
+    fsh_order_room = fsh_order_room ? fsh_order_room * 2 : 8;
+    fsh_order_stack = fsh_order_grow(fsh_order_stack, (size_t)fsh_order_room * sizeof *fsh_order_stack);
+  }
+  fsh_order_stack[fsh_order_depth++] = (fsh_order_held){ word, -id, id, at };
+  fsh_locks_held++;
+  return 0;
+}
 #endif
 
 // An RwLock's word: 0 free, n > 0 held by n readers, or minus the token of the thread writing.
@@ -7442,6 +7475,19 @@ int32_t fsh_rt_write_lock(int32_t *word) {
       fsh_lock_pause(word, seen, seen < 0 ? -seen : 0, spins);
     }
   }
+}
+
+// 'tryLock' on an RwLock: its write side only if nobody reads or writes now, else 3.
+int32_t fsh_rt_try_write_lock(int32_t *word, const char *at) {
+  (void)at;
+  int32_t me = fsh_me();
+  if (fsh_reads(word)) return 3;
+  int32_t seen = __atomic_load_n(word, __ATOMIC_RELAXED);
+  if ((seen == 0 || seen == FSH_WRITER_WAITING) && __atomic_compare_exchange_n(word, &seen, -me, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+    fsh_locks_held++;
+    return 0;
+  }
+  return seen < 0 && seen != -me && fsh_poison_holder(-seen) ? 2 : 3;
 }
 
 // A shared value's block: its count, then a Lock's word and the value. Made with one count.
@@ -7699,6 +7745,21 @@ int32_t fsh_rt_semaphore_acquire(fsh_semaphore *s, int64_t slots, fsh_task *task
   return 1;
 }
 
+// 'tryAcquire()': a new Permit of one slot if one is free now, or NULL.
+fsh_permit *fsh_rt_semaphore_try_acquire(fsh_semaphore *s) {
+  pthread_mutex_lock(&s->lock);
+  int32_t taken = s->permits >= 1;
+  if (taken) s->permits--;
+  pthread_mutex_unlock(&s->lock);
+  if (!taken) return NULL;
+  fsh_rt_block_retain(&s->count);
+  fsh_permit *p = fsh_rt_alloc(sizeof(fsh_permit));
+  p->count = 1;
+  p->semaphore = s;
+  p->slots = 1;
+  return p;
+}
+
 // An aborted 'acquire' leaves the waiters. One a release already woke passes that wake on, so
 // the slots it would have taken aren't left with nobody coming for them.
 void fsh_rt_semaphore_leave(fsh_semaphore *s, fsh_task *task, void *tag) {
@@ -7812,6 +7873,38 @@ int32_t fsh_rt_channel_receive(fsh_channel *c, void *out, fsh_task *task, void *
   fsh_task *next = fsh_next_waiter(&c->senders);
   pthread_mutex_unlock(&c->lock);
   if (mine) fsh_task_release(mine);
+  fsh_wake_waiter(next);
+  return 1;
+}
+
+// 'trySend(v)': moves the value in and wakes a receiver, as a send does, giving 1; or leaves it
+// where it is, giving 0, while the ring is full or the channel is closed.
+int32_t fsh_rt_channel_try_send(fsh_channel *c, void *value) {
+  pthread_mutex_lock(&c->lock);
+  if (c->closed || c->length == c->capacity) {
+    pthread_mutex_unlock(&c->lock);
+    return 0;
+  }
+  memcpy(c->ring + (c->head + c->length) % c->capacity * c->size, value, c->size);
+  c->length++;
+  fsh_task *next = fsh_next_waiter(&c->receivers);
+  pthread_mutex_unlock(&c->lock);
+  fsh_wake_waiter(next);
+  return 1;
+}
+
+// 'tryReceive()': moves the oldest value out and wakes a sender, giving 1, or 0 when it holds none.
+int32_t fsh_rt_channel_try_receive(fsh_channel *c, void *out) {
+  pthread_mutex_lock(&c->lock);
+  if (c->length == 0) {
+    pthread_mutex_unlock(&c->lock);
+    return 0;
+  }
+  memcpy(out, c->ring + c->head * c->size, c->size);
+  c->head = (c->head + 1) % c->capacity;
+  c->length--;
+  fsh_task *next = fsh_next_waiter(&c->senders);
+  pthread_mutex_unlock(&c->lock);
   fsh_wake_waiter(next);
   return 1;
 }
