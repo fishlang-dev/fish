@@ -29,7 +29,7 @@ import { BROTLI_NATIVE, brotliStub, NATIVE, SQLITE_NATIVE, TLS_NATIVE, tlsStub, 
 import { objectOf } from "./macho.fsh";
 import { cachedObjects, files, MATH_RUNTIME, NATIVE_UNIT, mathObjects, mathObjectsAsync, mathUnits, objectAsync, objectPath, sourceRoot, type BuildSession, type Unit } from "./mathlib.fsh";
 import { RUNTIME } from "./runtime.fsh";
-import { copyTarget, dockerfile, isBareMetal, dockerfilePath, findBrotli, findFuzzerClang, findOpenSsl, fuzzerTarget, hostTarget, hostTriple, forTarget, instrumented, isLambda, isWasm, isWindows, linkerFlags, PGO_INSTRUMENT, pgoUse, resolveTarget, sanitizedTarget, sizeTarget, staticTarget, threading, withFlags, type Container, type Target } from "./target.fsh";
+import { copyTarget, dockerfile, isBareMetal, dockerfilePath, findBrotli, findFuzzerClang, findOpenSsl, fuzzerTarget, hostTarget, hostTriple, forTarget, instrumented, isLambda, isWasm, isWindows, linkerFlags, PGO_INSTRUMENT, reproducibleFlags, pgoUse, resolveTarget, sanitizedTarget, sizeTarget, staticTarget, threading, withFlags, type Container, type Target } from "./target.fsh";
 import { browserFiles, loader } from "./wasi.fsh";
 import { zipped } from "./serverless.fsh";
 import { fishFiles, formatPaths, formatStdin, rewrite } from "./fmt.fsh";
@@ -325,7 +325,8 @@ export function buildLibrary(session: BuildSession, file: string, out: string, k
       const extension = darwin ? "dylib" : "so";
       const glued = glue === undefined ? [...none] : ["-x", "c", glue!, "-x", "none", ...(darwin ? ["-undefined", "dynamic_lookup"] : none)];
       const written = glue === undefined ? join(dirname(out), `lib${name}.${extension}`) : out;
-      run([target.cc ?? "clang", ...target.compile, ...target.link, ...linkerFlags(target), "-shared", "-fPIC", "-pthread", "-x", "ir", "-", "-x", "none", ...objects, ...glued, "-funwind-tables", "-o", written, optimize, ...g, "-lm", ...links.map((l) => `-l${l}`), ...runtimeLinks(pieces, target), ...(shim !== undefined ? [shim.lib, ...shim.links] : none)], ir);
+      const chosen = linkerFlags(target);
+      run([target.cc ?? "clang", ...target.compile, ...target.link, ...chosen, ...reproducibleFlags(target, chosen), "-shared", "-fPIC", "-pthread", "-x", "ir", "-", "-x", "none", ...objects, ...glued, "-funwind-tables", "-o", written, optimize, ...g, "-lm", ...links.map((l) => `-l${l}`), ...runtimeLinks(pieces, target), ...(shim !== undefined ? [shim.lib, ...shim.links] : none)], ir);
     } else {
       run([target.cc ?? "clang", ...target.compile, "-c", "-fPIC", "-x", "ir", "-", "-o", fish, optimize, ...g], ir);
       if (glue !== undefined) {
@@ -335,9 +336,12 @@ export function buildLibrary(session: BuildSession, file: string, out: string, k
       }
       const archive = shim !== undefined ? join(dir, "fish.a") : join(dirname(out), `lib${name}.a`);
       if (target.ar !== "ar" && Bun.which(target.ar) === null) throw new Error(`fishc build: a static library for ${target.triple} is archived with llvm-ar, which isn't on PATH; install LLVM and put its bin directory on PATH, or build with --lib=shared`);
-      run([target.ar, "rcs", archive, fish, ...objects]);
+      // Apple's ar and libtool stamp members with their files' times unless ZERO_AR_DATE is set;
+      // GNU ar and llvm-ar leave them out with `D`, which Apple's ar refuses.
+      const apple = process.platform === "darwin" && target.ar === "ar";
+      run(apple ? ["env", "ZERO_AR_DATE=1", "ar", "rcs", archive, fish, ...objects] : [target.ar, "rcsD", archive, fish, ...objects]);
       // The shim's archive is merged in, so the library is still one file to link.
-      if (shim !== undefined && process.platform === "darwin") run(["libtool", "-static", "-o", join(dirname(out), `lib${name}.a`), archive, shim.lib]);
+      if (shim !== undefined && process.platform === "darwin") run(["env", "ZERO_AR_DATE=1", "libtool", "-static", "-o", join(dirname(out), `lib${name}.a`), archive, shim.lib]);
       else if (shim !== undefined) run(["ar", "-M"], `CREATE ${join(dirname(out), `lib${name}.a`)}\nADDLIB ${archive}\nADDLIB ${shim.lib}\nSAVE\nEND\n`);
     }
     let exported: Ref<Instance>[] = [];
@@ -843,11 +847,12 @@ function linked(session: Mut<BuildSession>, natives: Ref<Natives>, halves: Ref<{
     stageEnd(session, "link", linking);
     return;
   }
-  if (session.timings === undefined) {
-    clang([...clangArgs(out, release, links, objects, shim, copyTarget(target), ["-x", "ir", "-"], cc), ...tls, ...g], halves.program);
+  if (session.timings === undefined && !debug) {
+    clang([...clangArgs(out, release, links, objects, shim, copyTarget(target), ["-x", "ir", "-"], cc), ...tls], halves.program);
     return;
   }
   // Timed, the program is compiled and linked by two clang calls, so each is measured on its own.
+  // A `-g` build is too, so the object macOS's debug map names has a name of fishc's choosing.
   const dir = mkdtempSync(join(tmpdir(), "fishc-"));
   try {
     const object = join(dir, "program.o");
@@ -855,11 +860,14 @@ function linked(session: Mut<BuildSession>, natives: Ref<Natives>, halves: Ref<{
     clang([cc, ...target.compile, "-c", "-x", "ir", "-", "-o", object, "-funwind-tables", ...optimization(release, target), ...g], halves.program);
     stageEnd(session, "compile", compiling);
     const linking = stageStart(session);
-    clang([...clangArgs(out, release, links, objects, shim, copyTarget(target), [object], cc), ...tls, ...g]);
-    // On macOS the debug info stays in the object, deleted below; clang gathers it into a .dSYM
-    // only when it compiles and links in one call, so it is gathered here.
+    // On macOS the debug info stays in the object, deleted below, and the binary's debug map names
+    // it: as `program.o`, so the scratch directory's name doesn't make each build differ. Clang
+    // gathers the info into a .dSYM only when it compiles and links in one call, so it is gathered
+    // here, from the scratch directory.
     const darwin = target.triple === "" ? process.platform === "darwin" : target.triple.includes("-apple-");
-    if (debug && darwin) clang(["dsymutil", out]);
+    const prefix: string[] = debug && darwin ? [`-Wl,-oso_prefix,${dir}/`] : [];
+    clang([...clangArgs(out, release, links, objects, shim, copyTarget(target), [object], cc), ...tls, ...g, ...prefix]);
+    if (debug && darwin) clang(["dsymutil", `--oso-prepend-path=${dir}`, out]);
     stageEnd(session, "link", linking);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -2134,7 +2142,8 @@ function withoutGlobalIsel(release: boolean, target: Ref<Target>): boolean {
 /** @throws {Error} */
 function clangArgs(out: string, release: boolean, links: string[], objects: string[], shim?: Shim, target: Target = hostTarget(), program: string[] = ["-x", "ir", "-"], cc = "clang"): string[] {
   const none: string[] = [];
-  return [cc, ...target.compile, ...target.link, ...linkerFlags(target), ...program, "-x", "none", ...objects, "-funwind-tables", ...threading(target), "-o", out, ...optimization(release, target), "-lm", ...links.map((l) => `-l${l}`), ...(shim !== undefined ? [shim.lib, ...shim.links] : none)];
+  const chosen = linkerFlags(target);
+  return [cc, ...target.compile, ...target.link, ...chosen, ...reproducibleFlags(target, chosen), ...program, "-x", "none", ...objects, "-funwind-tables", ...threading(target), "-o", out, ...optimization(release, target), "-lm", ...links.map((l) => `-l${l}`), ...(shim !== undefined ? [shim.lib, ...shim.links] : none)];
 }
 
 // What runs comptime code over a checked program, every function of which is checked: the repl's
