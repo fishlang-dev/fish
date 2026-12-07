@@ -4280,7 +4280,7 @@ class Codegen implements PrintHost, ComptimeHost {
       const [data, table] = [this.temp(), this.temp()];
       this.emit(`${data} = extractvalue ${DYN} ${listener}, 0`);
       this.emit(`${table} = extractvalue ${DYN} ${listener}, 1`);
-      this.emit(`call void @fsh_rt_signal_listen(ptr ${handle}, ptr ${data}, ptr ${table}, i32 ${callee.name === ONABORT ? 1 : 0})`);
+      this.emit(`call void @fsh_rt_abort_listen(ptr ${handle}, ptr ${data}, ptr ${table}, i32 ${callee.name === ONABORT ? 1 : 0})`);
       return undefined;
     }
     if (callee.name === "throwIfAborted") {

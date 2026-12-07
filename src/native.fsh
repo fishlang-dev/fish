@@ -8248,7 +8248,7 @@ static void fsh_listeners_run(fsh_listener *ls, int64_t n) {
 
 // signal.addEventListener("abort", f), or with handler set signal.onabort = f, which replaces the
 // handler it had where it stood. On a signal aborted already, f never runs, as in JavaScript.
-void fsh_rt_signal_listen(fsh_signal *s, void *block, void **vtable, int32_t handler) {
+void fsh_rt_abort_listen(fsh_signal *s, void *block, void **vtable, int32_t handler) {
   pthread_mutex_lock(&s->lock);
   if (s->aborted) {
     pthread_mutex_unlock(&s->lock);
