@@ -153,7 +153,7 @@ test("a flag fmt doesn't take, or - beside other paths, prints usage and exits 2
   const cases: string[][] = [["--release", "a.fsh"], ["-", "a.fsh"]];
   for (const args of cases) {
     const run = fmt(dir, args.clone());
-    assert(run.code === 2 && run.err.includes("usage: fishc fmt [<path>...] [-p <member>] [--check]"), `${args.join(" ")}: exit code ${run.code}, stderr: ${run.err}`);
+    assert(run.code === 2 && run.err.includes("usage: fishc fmt [<path>...] [-p <member>] [--check] [--exclude <glob>]..."), `${args.join(" ")}: exit code ${run.code}, stderr: ${run.err}`);
   }
   const unknown = fmt(dir, ["--fast", "a.fsh"]);
   assert(unknown.code === 2 && unknown.err.includes("Unknown option '--fast'"), `--fast: exit code ${unknown.code}, stderr: ${unknown.err}`);
@@ -196,6 +196,31 @@ test("a file inside a named directory and named itself is formatted once, and ou
   const loose = files(top, "loose", []);
   const run = fmt(loose, []);
   ran({ code: run.code, out: "", err: run.err.trim() }, 2, "", "fishc fmt: no fish.toml here or in any directory above; name the files to format, or run it inside a package", "fmt outside a package");
+  done(top);
+});
+
+test("[fmt] exclude and --exclude leave matching files and directories as they are, in a format and under --check", () => {
+  const top = fresh();
+  const manifest = '[package]\nname = "app"\nversion = "0.1.0"\n[fmt]\nexclude = ["src/gen/", "**/*.gen.fsh"]\n';
+  const pkg = files(top, "pkg", [
+    ["fish.toml", manifest],
+    ["src/main.fsh", messy()],
+    ["src/gen/g.fsh", messy()],
+    ["src/a.gen.fsh", messy()],
+    ["tests/fixtures/f.fsh", messy()],
+    ["tests/t.fsh", messy()],
+  ]);
+  ran(fmt(pkg, ["--check", "--exclude", "tests/fixtures/**"]), 1, "src/main.fsh\ntests/t.fsh\n", "", "--check with both");
+  ran(fmt(join(pkg, "src"), ["--exclude", "tests/fixtures", "--exclude", "tests/t.fsh"]), 0, "", "", "fmt from src with two --exclude");
+  const paths = ["src/main.fsh", "src/gen/g.fsh", "src/a.gen.fsh", "tests/fixtures/f.fsh", "tests/t.fsh"];
+  same(paths.map((p) => at(pkg, p)).join("|"), [tidy(), messy(), messy(), messy(), messy()].join("|"), "the files");
+  ran(fmt(pkg, ["src/gen/g.fsh"]), 0, "", "", "a named file the manifest excludes");
+  same(at(pkg, "src/gen/g.fsh"), messy(), "the named excluded file");
+  const outside = fmt(pkg, ["--exclude", "../x"]);
+  assert(outside.code === 2 && outside.err.includes("fishc fmt: '--exclude ../x' reaches outside the package"), `--exclude ../x: exit code ${outside.code}, stderr: ${outside.err}`);
+  files(top, "pkg", [["fish.toml", '[package]\nname = "app"\nversion = "0.1.0"\n[fmt]\nexclude = "src"\n']]);
+  const wrong = fmt(pkg, []);
+  assert(wrong.code === 1 && wrong.err.includes("'exclude' is a list of globs relative to the package"), `exclude = "src": exit code ${wrong.code}, stderr: ${wrong.err}`);
   done(top);
 });
 
