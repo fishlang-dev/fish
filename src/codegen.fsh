@@ -4660,7 +4660,7 @@ class Codegen implements PrintHost, ComptimeHost {
     for (let i: usize = 0; i < declaredFields.length; i++) made.push(this.fieldThunk(`@"fsh.dyn.${n}.get ${quoted(declaredFields[i]!.name)}"`, type, declaredFields[i]!, fields[i]));
     // Then a slot per field writing it, empty for a read-only one.
     for (let i: usize = 0; i < declaredFields.length; i++) {
-      const f = declaredFields[i]!;
+      const f: Ref<Field> = declaredFields[i]!;
       const setter = setters !== undefined ? setters[i] : undefined;
       made.push(f.readonly === true ? "null" : this.fieldSetThunk(`@"fsh.dyn.${n}.set ${quoted(f.name)}"`, type, f, setter, fields[i]));
     }
@@ -4962,7 +4962,8 @@ class Codegen implements PrintHost, ComptimeHost {
         const self = r?.kind === "class" && owner !== undefined && owner !== type ? cg.upcast("%p", type as ClassType, owner) : "%p";
         // A getter and its setter have one type, which the checker holds them to.
         const takes = getter !== undefined ? cg.inst(getter).returns : f.type;
-        cg.invoke(setter, self, [`${cg.llvm(takes)} ${cg.convert("%v", f.type, takes)}`]);
+        const given = `${cg.llvm(takes)} ${cg.convert("%v", f.type, takes)}`;
+        cg.invoke(setter, self, [given]);
         cg.emit("ret void");
         return;
       }
