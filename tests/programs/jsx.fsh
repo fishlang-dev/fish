@@ -284,3 +284,11 @@ function main() {
   const none: Html[] = [];
   console.log("[" + Html.join(none, ", ").toString() + "]");
 }
+// case: jsx_no_stylesheet
+// expect: <p class="anything at all">x</p>
+// expect: []
+// With no stylesheet named under [jsx] in fish.toml, classes aren't checked and there is no sheet.
+function main() {
+  console.log(<p class="anything at all">x</p>.toString());
+  console.log("[" + Html.stylesheet() + "]");
+}

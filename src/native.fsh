@@ -808,6 +808,30 @@ static pthread_mutex_t fsh_blocks_lock = PTHREAD_MUTEX_INITIALIZER;
 static void fsh_site(fsh_block *b);
 #endif
 
+// A request's budget under serve's limits: what its tasks have allocated, how many tasks it has
+// spawned (its handler's own included), and the CPU its tasks' polls took, against the limits
+// given, 0 for none. The task running when it is entered, and every task spawned from one holding
+// it, holds a count on it. Going over is noted where it happens, an allocation or a spawn, and
+// acted on when the poll it happened in ends, where no lock is held: the request's signal aborts.
+typedef struct fsh_budget {
+  int64_t refs;
+  int64_t bytes, tasks, cpu_ns;
+  int64_t max_bytes, max_tasks, max_cpu_ns;
+  // Which limit went first: 1 bytes, 2 tasks, 3 CPU; and whether the signal was aborted for it.
+  int32_t over, aborted;
+  struct fsh_signal *signal;
+} fsh_budget;
+static _Thread_local fsh_budget *fsh_budget_now = NULL;
+
+static void fsh_budget_over(fsh_budget *b, int32_t which) {
+  int32_t none = 0;
+  __atomic_compare_exchange_n(&b->over, &none, which, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
+static void fsh_budget_charge(fsh_budget *b, int64_t size) {
+  if (__atomic_add_fetch(&b->bytes, size, __ATOMIC_RELAXED) > b->max_bytes && b->max_bytes > 0) fsh_budget_over(b, 1);
+}
+
 void *fsh_rt_alloc(int64_t size) {
 #ifdef FSH_LEAK_SITES
   // A size the header would overflow fails as one malloc can't give.
@@ -828,6 +852,7 @@ void *fsh_rt_alloc(int64_t size) {
     exit(101);
   }
   if (fsh_counts()) __atomic_fetch_add(&fsh_live, 1, __ATOMIC_RELAXED);
+  if (fsh_budget_now) fsh_budget_charge(fsh_budget_now, size);
 #ifdef FSH_LEAK_SITES
   fsh_site(b);
   b->size = size;
@@ -6059,6 +6084,8 @@ struct fsh_task {
   // The request std:log names its entries with, as std's table keys it, 0 outside any; inherited
   // as the trace context is.
   int64_t log;
+  // The request budget it counts against, which it holds a count on, inherited at spawn.
+  fsh_budget *budget;
   char memory[];
 };
 
@@ -6228,6 +6255,28 @@ static void fsh_schedule(fsh_task *t) {
   fsh_notify();
 }
 
+void fsh_rt_signal_abort(struct fsh_signal *s);
+void fsh_rt_signal_release(struct fsh_signal *s);
+
+static void fsh_budget_release(fsh_budget *b) {
+  if (!b || __atomic_sub_fetch(&b->refs, 1, __ATOMIC_ACQ_REL) > 0) return;
+  fsh_rt_signal_release(b->signal);
+  fsh_rt_free(b);
+}
+
+static void fsh_budget_spawned(fsh_budget *b) {
+  __atomic_add_fetch(&b->refs, 1, __ATOMIC_RELAXED);
+  if (__atomic_add_fetch(&b->tasks, 1, __ATOMIC_RELAXED) > b->max_tasks && b->max_tasks > 0) fsh_budget_over(b, 2);
+}
+
+// A poll of a task holding the budget ended, having taken ns: charged as CPU, since a poll doesn't
+// block, and the place a limit gone over is acted on, the signal aborted once.
+static void fsh_budget_polled(fsh_budget *b, int64_t ns) {
+  if (__atomic_add_fetch(&b->cpu_ns, ns, __ATOMIC_RELAXED) > b->max_cpu_ns && b->max_cpu_ns > 0) fsh_budget_over(b, 3);
+  int32_t none = 0;
+  if (__atomic_load_n(&b->over, __ATOMIC_ACQUIRE) && __atomic_compare_exchange_n(&b->aborted, &none, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) fsh_rt_signal_abort(b->signal);
+}
+
 struct fsh_group;
 static void fsh_group_done(struct fsh_group *g, fsh_task *t, int32_t result);
 void fsh_rt_group_release(struct fsh_group *g);
@@ -6237,6 +6286,7 @@ void fsh_task_release(fsh_task *t) {
   if (t->outcome == 1 || t->outcome == 2) t->drop_output(fsh_output(t));
   fsh_rt_str_release(t->panic);
   fsh_rt_group_release(t->group);
+  fsh_budget_release(t->budget);
   fsh_rt_free(t);
 }
 
@@ -6286,10 +6336,17 @@ static void fsh_run(fsh_task *t) {
   fsh_rt_frames = NULL;
   fsh_spawned_at = t->spawned;
   fsh_current = t;
+  fsh_budget *budget = fsh_budget_now;
+  fsh_budget_now = t->budget;
+  // A blocking-pool poll may wait on I/O, so only a worker's polls are timed.
+  int32_t timed = t->budget && !t->blocking;
+  int64_t began = timed ? fsh_now() : 0;
   int32_t result = t->poll(t, t->memory);
+  fsh_budget_now = budget;
   fsh_rt_frames = frames;
   fsh_spawned_at = spawned;
   fsh_current = current;
+  if (t->budget) fsh_budget_polled(t->budget, timed ? fsh_now() - began : 0);
   // The timer task registers itself in its own poll, so this sees it set by now.
   int32_t announced = t == fsh_main_task || t == __atomic_load_n(&fsh_timeouts_task, __ATOMIC_ACQUIRE);
   if (result == 3 && announced) {
@@ -6451,6 +6508,8 @@ static fsh_task *fsh_task_new(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn dr
   if (fsh_timeouts_starting) memset(t->trace, 0, sizeof t->trace);
   else memcpy(t->trace, fsh_current ? fsh_current->trace : fsh_trace_root, sizeof t->trace);
   t->log = fsh_timeouts_starting ? 0 : fsh_current ? fsh_current->log : fsh_log_root;
+  t->budget = fsh_timeouts_starting ? NULL : fsh_budget_now;
+  if (t->budget) fsh_budget_spawned(t->budget);
   fsh_timeouts_starting = 0;
   fsh_alive_shard *shard = fsh_shard_of(t);
   pthread_mutex_lock(&shard->lock);
@@ -8328,6 +8387,41 @@ static void fsh_shutdown_start(void) {
   sigaction(SIGTERM, &caught, NULL);
 }
 
+// serve's per-request budgets, each an i64 handle to std. Limits are 0 for none, CPU in ms.
+int64_t fsh_rt_budget_new(int64_t max_bytes, int64_t max_tasks, int64_t max_cpu_ms) {
+  fsh_budget *b = fsh_rt_alloc(sizeof(fsh_budget));
+  memset(b, 0, sizeof *b);
+  b->refs = 1;
+  b->max_bytes = max_bytes;
+  // The handler's own task counts, so the limit is on the tasks it spawns besides.
+  b->max_tasks = max_tasks > 0 ? max_tasks + 1 : 0;
+  b->max_cpu_ns = max_cpu_ms * 1000000;
+  b->signal = fsh_rt_signal_new();
+  return (int64_t)(intptr_t)b;
+}
+
+// Makes the budget the one this thread's spawns and allocations count against, 0 none, until
+// left: std enters one only around spawning a request's handler.
+void fsh_rt_budget_enter(int64_t b) {
+  fsh_budget_now = (fsh_budget *)(intptr_t)b;
+}
+
+// Which limit went over first: 0 none, 1 bytes, 2 tasks, 3 CPU.
+int64_t fsh_rt_budget_over(int64_t b) {
+  return __atomic_load_n(&((fsh_budget *)(intptr_t)b)->over, __ATOMIC_ACQUIRE);
+}
+
+void fsh_rt_budget_release(int64_t b) {
+  fsh_budget_release((fsh_budget *)(intptr_t)b);
+}
+
+// The signal the budget aborts when a limit goes over, as a counted handle.
+fsh_signal *fsh_rt_budget_signal(int64_t b) {
+  fsh_signal *s = ((fsh_budget *)(intptr_t)b)->signal;
+  __atomic_fetch_add(&s->count, 1, __ATOMIC_RELAXED);
+  return s;
+}
+
 fsh_signal *fsh_rt_signal_shutdown(void) {
   pthread_once(&fsh_shutdown_once, fsh_shutdown_start);
   __atomic_fetch_add(&fsh_shutdown.count, 1, __ATOMIC_RELAXED);
@@ -9444,6 +9538,74 @@ int64_t fsh_rt_fd_call(int64_t which, int64_t fd, int64_t value) {
   }
   return r < 0 ? -errno : 0;
 }
+
+// std:mmap: a whole file mapped read-only and shared. Shared rather than private, because a file
+// another process truncates then faults a read past its new end with SIGBUS on every platform,
+// where a private mapping on macOS keeps handing back pages it had read ahead. Each live mapping's
+// range is in fsh_maps, so the fault handler turns a fault inside one into a panic; a fault
+// anywhere else gets the action that was there before, and repeats as it would have.
+#if defined(_WIN32) || defined(__wasi__)
+int64_t fsh_rt_mmap_map(int64_t fd, int64_t length) { return -ENOSYS; }
+void fsh_rt_mmap_unmap(int64_t at, int64_t length) {}
+#else
+#include <sys/mman.h>
+#define FSH_MAPS 256
+static uintptr_t fsh_maps[FSH_MAPS][2];
+static struct sigaction fsh_maps_bus, fsh_maps_segv;
+static pthread_once_t fsh_maps_once = PTHREAD_ONCE_INIT;
+
+// Runs on the faulting thread in a signal frame, which a panic's unwind can't cross, so it does
+// what a panic leaves visible and exits.
+static void fsh_maps_fault(int sig, siginfo_t *info, void *context) {
+  uintptr_t at = (uintptr_t)info->si_addr;
+  for (int i = 0; i < FSH_MAPS; i++) {
+    uintptr_t start = __atomic_load_n(&fsh_maps[i][0], __ATOMIC_ACQUIRE);
+    if (start == 0 || at < start || at >= __atomic_load_n(&fsh_maps[i][1], __ATOMIC_ACQUIRE)) continue;
+    fflush(stdout);
+    const char message[] = "panicked at a memory-mapped file:\na mapped file was truncated while a view of it was still in use\n";
+    ssize_t written = write(2, message, sizeof message - 1);
+    (void)written;
+    _exit(101);
+  }
+  sigaction(sig, sig == SIGBUS ? &fsh_maps_bus : &fsh_maps_segv, NULL);
+}
+
+static void fsh_maps_start(void) {
+  struct sigaction caught;
+  memset(&caught, 0, sizeof caught);
+  caught.sa_sigaction = fsh_maps_fault;
+  sigemptyset(&caught.sa_mask);
+  caught.sa_flags = SA_SIGINFO;
+  sigaction(SIGBUS, &caught, &fsh_maps_bus);
+  sigaction(SIGSEGV, &caught, &fsh_maps_segv);
+}
+
+// The mapping's address, or -errno. A mapping past the table's room still works; a truncation
+// under it crashes with SIGBUS rather than panicking.
+int64_t fsh_rt_mmap_map(int64_t fd, int64_t length) {
+  pthread_once(&fsh_maps_once, fsh_maps_start);
+  void *at = mmap(NULL, (size_t)length, PROT_READ, MAP_SHARED, (int)fd, 0);
+  if (at == MAP_FAILED) return -errno;
+  for (int i = 0; i < FSH_MAPS; i++) {
+    uintptr_t free_slot = 0;
+    if (__atomic_load_n(&fsh_maps[i][0], __ATOMIC_ACQUIRE) != 0) continue;
+    if (!__atomic_compare_exchange_n(&fsh_maps[i][0], &free_slot, (uintptr_t)at, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) continue;
+    __atomic_store_n(&fsh_maps[i][1], (uintptr_t)at + (uintptr_t)length, __ATOMIC_RELEASE);
+    break;
+  }
+  return (int64_t)(uintptr_t)at;
+}
+
+void fsh_rt_mmap_unmap(int64_t at, int64_t length) {
+  for (int i = 0; i < FSH_MAPS; i++) {
+    if (__atomic_load_n(&fsh_maps[i][0], __ATOMIC_ACQUIRE) != (uintptr_t)at) continue;
+    __atomic_store_n(&fsh_maps[i][1], 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&fsh_maps[i][0], 0, __ATOMIC_RELEASE);
+    break;
+  }
+  munmap((void *)(uintptr_t)at, (size_t)length);
+}
+#endif
 
 // A FileHandle's descriptor: counted, and closed when the last count goes unless close took it
 // first, so a handle dropped without close still closes its file. A call on the blocking pool

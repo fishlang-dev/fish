@@ -2,7 +2,8 @@ import { bodyOf, type Arenas, type InstanceId, type LocalId } from "./arenas.fsh
 import type { Body, Instance } from "./check.fsh";
 import type { Tables } from "./compilation.fsh";
 import { CompileError } from "./diag.fsh";
-import { walk, type AnyNode } from "./nodes.fsh";
+import { isTrue } from "./flow.fsh";
+import { walk, type AnyNode, type NodeSet } from "./nodes.fsh";
 import { nodeIdOf } from "./walk.fsh";
 import type { Declarator, Expr, ObjectProp, Param, Pattern, Stmt } from "./parser.fsh";
 import { stdModuleAt, textAt } from "./program.fsh";
@@ -23,8 +24,10 @@ export function markGenerated(generated: Mut<Tables["generated"]>, root: AnyNode
 // The warnings for a checked program, in source order. `required` says whether a body's parameters
 // are a signature's to decide, as an export's, an override's or an interface method's are.
 // `declarations` are the `let` statements and parameters that declare a name, as the checker met
-// them; every other node an instance's `locals` holds is a use of one.
-export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, required: (b: Ref<Body>) => boolean): CompileError[] {
+// them; every other node an instance's `locals` holds is a use of one. `broken`, `continued` and
+// `exhaustive` are the checker's: the targets a `break` leaves, the loops a `continue` repeats and
+// the switches whose cases cover what they test.
+export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, required: (b: Ref<Body>) => boolean, broken: Ref<NodeSet<Stmt>>, continued: Ref<NodeSet<Stmt>>, exhaustive: Ref<NodeSet<Stmt>>): CompileError[] {
   let used = new Set<LocalId>();
   for (const id of compiled) {
     const i = tables.arenas.instanceOf(id);
@@ -64,7 +67,7 @@ export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, requi
   for (const id of compiled) {
     const i = tables.arenas.instanceOf(id);
     const b = bodyOf(tables.arenas, i);
-    if (!inStd(tables, b.start) && !tables.generated.has(b)) unreachableIn(tables, b.body, i, unreachable);
+    if (!inStd(tables, b.start) && !tables.generated.has(b)) unreachableIn(tables, b.body, i, broken, continued, exhaustive, unreachable);
   }
   let all: CompileError[] = [];
   for (const [start, e] of found) if (!e.used) all.push(new CompileError("W0001", `unused ${e.what} '${e.name}'; if it's intentional, name it '_${e.name}'`, start, start + e.name.length));
@@ -96,11 +99,11 @@ function variable(s: Ref<Expr | Stmt | Param | ObjectProp>): Ref<Pattern> | unde
 
 // Reports the first statement after one control never passes, once per such run, in these
 // statements and the blocks inside them.
-function unreachableIn(tables: Ref<Tables>, stmts: Ref<Stmt[]>, i: Ref<Instance>, out: Mut<Map<usize, CompileError>>) {
+function unreachableIn(tables: Ref<Tables>, stmts: Ref<Stmt[]>, i: Ref<Instance>, broken: Ref<NodeSet<Stmt>>, continued: Ref<NodeSet<Stmt>>, exhaustive: Ref<NodeSet<Stmt>>, out: Mut<Map<usize, CompileError>>) {
   for (let k: usize = 0; k < stmts.length; k++) {
     const s: Ref<Stmt> = stmts[k]!;
-    unreachableInBlocks(tables, s, i, out);
-    const why = leaves(tables.arenas, s, i);
+    unreachableInBlocks(tables, s, i, broken, continued, exhaustive, out);
+    const why = leaves(tables.arenas, s, i, broken, continued, exhaustive);
     if (why === undefined) continue;
     for (let j = k + 1; j < stmts.length; j++) {
       const x: Ref<Stmt> = stmts[j]!;
@@ -115,24 +118,69 @@ function unreachableIn(tables: Ref<Tables>, stmts: Ref<Stmt[]>, i: Ref<Instance>
 // Declarations that stand anywhere in their block, as TypeScript's hoisting allows.
 const HOISTED = new Set(["empty", "function", "typeAlias", "interface", "class", "enum", "declare"]);
 
-// What leaves a statement for good: a jump, or a call typed `never`.
-function leaves(arenas: Ref<Arenas>, s: Ref<Stmt>, i: Ref<Instance>): string | undefined {
-  if (s.kind === "return" || s.kind === "throw" || s.kind === "break" || s.kind === "continue") return `'${s.kind}'`;
-  if (s.kind === "expr" && s.expr.kind === "call") {
-    const t = i.types.get(s.expr);
-    const callee = arenas.instanceOf(i.calls.get(s.expr));
-    const returns = t !== undefined ? t : callee !== undefined ? callee.returns : undefined;
-    if (returns === "never") return "a call that never returns";
+// What leaves a statement for good: a jump, a call typed `never`, or a compound statement every
+// path of which leaves, as `alwaysReturns` in flow.fsh decides but with `break` and `continue`
+// leaving too, since neither falls through to the next statement. A `break` of the statement
+// itself, as of a loop or a labeled block, lets control reach what follows.
+function leaves(arenas: Ref<Arenas>, s: Ref<Stmt>, i: Ref<Instance>, broken: Ref<NodeSet<Stmt>>, continued: Ref<NodeSet<Stmt>>, exhaustive: Ref<NodeSet<Stmt>>): string | undefined {
+  switch (s.kind) {
+    case "return":
+    case "throw":
+    case "break":
+    case "continue":
+      return `'${s.kind}'`;
+    case "expr": {
+      if (s.expr.kind !== "call") return undefined;
+      const t = i.types.get(s.expr);
+      const callee = arenas.instanceOf(i.calls.get(s.expr));
+      const returns = t !== undefined ? t : callee !== undefined ? callee.returns : undefined;
+      return returns === "never" ? "a call that never returns" : undefined;
+    }
+    case "if":
+      if (s.else === undefined) return undefined;
+      return listLeaves(arenas, s.then, i, broken, continued, exhaustive) !== undefined && listLeaves(arenas, s.else, i, broken, continued, exhaustive) !== undefined ? "an 'if' whose branches all leave" : undefined;
+    case "block":
+    case "unsafe":
+      return listLeaves(arenas, s.body, i, broken, continued, exhaustive);
+    case "labeled":
+      return broken.has(s) ? undefined : leaves(arenas, s.body, i, broken, continued, exhaustive);
+    case "try": {
+      const block = listLeaves(arenas, s.block, i, broken, continued, exhaustive) !== undefined && (s.handler === undefined || listLeaves(arenas, s.handler, i, broken, continued, exhaustive) !== undefined);
+      return block || (s.finalizer !== undefined && listLeaves(arenas, s.finalizer, i, broken, continued, exhaustive) !== undefined) ? "a 'try' every path of which leaves" : undefined;
+    }
+    case "while":
+      return isTrue(s.cond) && !broken.has(s) ? LOOP : undefined;
+    case "for":
+      return (s.test === undefined || isTrue(s.test)) && !broken.has(s) ? LOOP : undefined;
+    case "doWhile":
+      // A `continue` skips the rest of the body to test the condition.
+      return !broken.has(s) && (isTrue(s.cond) || (listLeaves(arenas, s.body, i, broken, continued, exhaustive) !== undefined && !continued.has(s))) ? LOOP : undefined;
+    case "switch":
+      // Every case falls through to the last body, so it decides, provided some case runs.
+      if (s.cases.length === 0 || broken.has(s) || !(s.cases.some((c) => c.test === undefined) || exhaustive.has(s))) return undefined;
+      return listLeaves(arenas, s.cases[s.cases.length - 1]!.body, i, broken, continued, exhaustive) !== undefined ? "a 'switch' whose cases all leave" : undefined;
+    default:
+      return undefined;
+  }
+}
+
+const LOOP = "a loop nothing breaks out of";
+
+// What leaves the first statement of these that leaves, after which the rest can't run.
+function listLeaves(arenas: Ref<Arenas>, stmts: Ref<Stmt[]>, i: Ref<Instance>, broken: Ref<NodeSet<Stmt>>, continued: Ref<NodeSet<Stmt>>, exhaustive: Ref<NodeSet<Stmt>>): string | undefined {
+  for (const s of stmts) {
+    const why = leaves(arenas, s, i, broken, continued, exhaustive);
+    if (why !== undefined) return why;
   }
   return undefined;
 }
 
 // Reports unreachable code in the statement lists directly inside a statement.
-function unreachableInBlocks(tables: Ref<Tables>, s: Ref<Stmt>, i: Ref<Instance>, out: Mut<Map<usize, CompileError>>): void {
+function unreachableInBlocks(tables: Ref<Tables>, s: Ref<Stmt>, i: Ref<Instance>, broken: Ref<NodeSet<Stmt>>, continued: Ref<NodeSet<Stmt>>, exhaustive: Ref<NodeSet<Stmt>>, out: Mut<Map<usize, CompileError>>): void {
   switch (s.kind) {
     case "if":
-      unreachableIn(tables, s.then, i, out);
-      if (s.else !== undefined) unreachableIn(tables, s.else, i, out);
+      unreachableIn(tables, s.then, i, broken, continued, exhaustive, out);
+      if (s.else !== undefined) unreachableIn(tables, s.else, i, broken, continued, exhaustive, out);
       return;
     case "block":
     case "unsafe":
@@ -142,18 +190,18 @@ function unreachableInBlocks(tables: Ref<Tables>, s: Ref<Stmt>, i: Ref<Instance>
     case "for":
     case "forOf":
     case "forIn":
-      unreachableIn(tables, s.body, i, out);
+      unreachableIn(tables, s.body, i, broken, continued, exhaustive, out);
       return;
     case "labeled":
-      unreachableInBlocks(tables, s.body, i, out);
+      unreachableInBlocks(tables, s.body, i, broken, continued, exhaustive, out);
       return;
     case "try":
-      unreachableIn(tables, s.block, i, out);
-      if (s.handler !== undefined) unreachableIn(tables, s.handler, i, out);
-      if (s.finalizer !== undefined) unreachableIn(tables, s.finalizer, i, out);
+      unreachableIn(tables, s.block, i, broken, continued, exhaustive, out);
+      if (s.handler !== undefined) unreachableIn(tables, s.handler, i, broken, continued, exhaustive, out);
+      if (s.finalizer !== undefined) unreachableIn(tables, s.finalizer, i, broken, continued, exhaustive, out);
       return;
     case "switch":
-      for (const c of s.cases) unreachableIn(tables, c.body, i, out);
+      for (const c of s.cases) unreachableIn(tables, c.body, i, broken, continued, exhaustive, out);
       return;
     default:
       return;
