@@ -759,10 +759,18 @@ function lowerFunctionExpressions(tables: Mut<Tables>, program: Mut<Stmt[]>) {
   let rewrites = new Rewrites();
   let failure: CompileError | undefined = undefined;
   let held = new Map<usize, string>();
+  // A top-level const's arrow is a function of the program's already, calling itself by name.
+  let top = new Set<usize>();
+  for (const s of program) if (s.kind === "let") top.add(s.id);
   walk({ of: "stmts", node: program }, (n) => {
     if (failure !== undefined) return;
     if (n.of === "stmt" && n.node.kind === "let" && n.node.keyword === "const") {
-      for (const d of n.node.declarations) if (d.target.kind === "ident" && d.init !== undefined && d.init.kind === "function") held.set(d.init.id, d.target.name);
+      for (const d of n.node.declarations) {
+        if (d.target.kind !== "ident" || d.init === undefined) continue;
+        if (d.init.kind === "function") held.set(d.init.id, d.target.name);
+        // A const's arrow calling itself is a nested function of that name, as one declared is.
+        else if (d.init.kind === "arrow" && !d.init.async && !top.has(n.node.id) && callsItself(d.init, d.target.name)) tables.nestedFunctions.set(cloneExpr(d.init), d.target.name);
+      }
       return;
     }
     if (n.of !== "expr" || n.node.kind !== "function") return;
@@ -797,6 +805,17 @@ function lowerFunctionExpressions(tables: Mut<Tables>, program: Mut<Stmt[]>) {
   });
   if (failure !== undefined) throw failure!;
   rebuiltStmts(program, rewrites);
+}
+
+// Whether an arrow's body names `name`, which its parameters don't take.
+function callsItself(arrow: Ref<Expr>, name: string): boolean {
+  if (arrow.kind !== "arrow") return false;
+  for (const p of arrow.params) if (patternNames(p.pattern).includes(name)) return false;
+  let named = false;
+  walk({ of: "expr", node: arrow }, (n) => {
+    if (n.of === "expr" && n.node.kind === "ident" && n.node.name === name) named = true;
+  });
+  return named;
 }
 
 // The first `this` a function's body reads as its own, outside the functions, classes and
