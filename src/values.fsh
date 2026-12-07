@@ -1567,6 +1567,18 @@ export class Expressions<C extends Context> implements Union<C> {
           { this.recordPattern(p, type, { kind: "literal", value: this.ctx.typing().rec(member).value, member }); return; }
         }
         const v = this.variantNamed(members, p.name);
+        const named = v === undefined ? this.classAmong(members, p.name) : undefined;
+        if (named !== undefined) {
+          // `Circle({ radius })` is an object pattern that tests for one class of the union.
+          const count: usize = p.args !== undefined ? p.args.length : 0;
+          if (count === 0 || (count === 1 && p.args![0]!.kind === "wildcard")) { this.recordPattern(p, type, { kind: "object", shapes: [named], fields: [] }); return; }
+          const shape = `a class pattern takes the fields it tests as one object pattern, as in '${p.name}({ x })'`;
+          if (count > 1) throw new CompileError("E0607", shape, p.start, p.end);
+          const inner: Ref<Pattern> = p.args![0]!;
+          if (inner.kind !== "object") throw new CompileError("E0607", shape, p.start, p.end);
+          const test = this.objectTest(inner, [named], type, borrowing, noMove);
+          { this.recordPattern(p, type, test); return; }
+        }
         if (v === undefined) throw this.neverMatches(p, type);
         const count: usize = p.args !== undefined ? p.args.length : 0;
         if (count !== this.ctx.typing().rec(v).fields.length) {
@@ -1584,32 +1596,8 @@ export class Expressions<C extends Context> implements Union<C> {
       // An object pattern tests the members that hold every field it names; each field's pattern
       // meets that field's type across them.
       case "object": {
-        if (p.rest !== undefined) throw unsupported("rest patterns", p.rest);
-        let keys: string[] = [];
-        for (const prop of p.props) {
-          if (typeof prop.key !== "string") throw unsupported("computed keys in patterns", prop);
-          keys.push(prop.key);
-        }
-        // A member is ruled out by a field it lacks, or by a literal field the pattern's literal
-        // contradicts, as a discriminant does.
-        let shapes: Type[] = [];
-        for (const m of members) if (this.shapeMatches(m, p, keys)) shapes.push(m);
-        if (shapes.length === 0) throw this.neverMatches(p, type);
-        let cantMove = noMove || shapes.length > 1;
-        if (!cantMove && shapes.length === 1) {
-          const lowShape = this.ctx.tables().typing.lower(shapes[0]!);
-          const lowKind = this.kindOf(lowShape);
-          if ((lowKind !== "object" && lowKind !== "class") || this.ctx.typing().disposable(lowShape)) cantMove = true;
-        }
-        let fields: [string, Pattern, Type][] = [];
-        for (let i: usize = 0; i < p.props.length; i++) {
-          let held: Type[] = [];
-          for (const m of shapes) held.push(objectFields(this.ctx.tables().typing, m as Shape).find((f) => f.name === keys[i])!.type);
-          const ft = this.ctx.tables().typing.unionType(held);
-          this.pattern(p.props[i]!.value, ft, borrowing, cantMove);
-          fields.push([keys[i]!, clonePattern(p.props[i]!.value), ft]);
-        }
-        { this.recordPattern(p, type, { kind: "object", shapes, fields }); return; }
+        const test = this.objectTest(p, members, type, borrowing, noMove);
+        { this.recordPattern(p, type, test); return; }
       }
       case "array": {
         if (p.rest !== undefined) throw unsupported("rest patterns", p.rest);
@@ -1647,6 +1635,47 @@ export class Expressions<C extends Context> implements Union<C> {
     if (!text && e.kind === "unary" && e.op === "-" && e.operand.kind === "int") return -e.operand.value;
     const wanted = text ? "a string of one character, as in 'a'..='z'" : "an integer, as in 0..=9";
     throw new CompileError("E0607", `each end of this range must be ${wanted}`, e.start, e.end);
+  }
+
+  // What an object pattern tests among the members it may meet: those that hold every field it
+  // names, each field's pattern meeting that field's type across them.
+  /** @throws {CompileError} */
+  private objectTest(this: Mut<this>, p: Ref<Extract<Pattern, { kind: "object" }>>, members: Ref<Type[]>, type: Type, borrowing: boolean, noMove: boolean): PatternTest {
+    if (p.rest !== undefined) throw unsupported("rest patterns", p.rest);
+    let keys: string[] = [];
+    for (const prop of p.props) {
+      if (typeof prop.key !== "string") throw unsupported("computed keys in patterns", prop);
+      keys.push(prop.key);
+    }
+    // A member is ruled out by a field it lacks, or by a literal field the pattern's literal
+    // contradicts, as a discriminant does.
+    let shapes: Type[] = [];
+    for (const m of members) if (this.shapeMatches(m, p, keys)) shapes.push(m);
+    if (shapes.length === 0) throw this.neverMatches(p, type);
+    let cantMove = noMove || shapes.length > 1;
+    if (!cantMove && shapes.length === 1) {
+      const lowShape = this.ctx.tables().typing.lower(shapes[0]!);
+      const lowKind = this.kindOf(lowShape);
+      if ((lowKind !== "object" && lowKind !== "class") || this.ctx.typing().disposable(lowShape)) cantMove = true;
+    }
+    let fields: [string, Pattern, Type][] = [];
+    for (let i: usize = 0; i < p.props.length; i++) {
+      let held: Type[] = [];
+      for (const m of shapes) held.push(objectFields(this.ctx.tables().typing, m as Shape).find((f) => f.name === keys[i])!.type);
+      const ft = this.ctx.tables().typing.unionType(held);
+      this.pattern(p.props[i]!.value, ft, borrowing, cantMove);
+      fields.push([keys[i]!, clonePattern(p.props[i]!.value), ft]);
+    }
+    return { kind: "object", shapes, fields };
+  }
+
+  // The class among a type's members that a pattern names.
+  private classAmong(members: Ref<Type[]>, name: string): ClassType | undefined {
+    for (const m of members) {
+      const r = this.recOf(m);
+      if (r?.kind === "class" && (r.name === name || r.generic?.name === name)) return m as ClassType;
+    }
+    return undefined;
   }
 
   // Whether a member of a matched union can meet an object pattern: it holds every field the

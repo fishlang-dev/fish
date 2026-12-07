@@ -1897,3 +1897,104 @@ function main() {
   console.log(f("ab"));
 }
 // error: this match doesn't cover every 'string'
+// case: match_class_patterns
+class Circle {
+  radius: f64;
+  constructor(radius: f64) { this.radius = radius; }
+}
+class Rect {
+  w: f64;
+  h: f64;
+  constructor(w: f64, h: f64) { this.w = w; this.h = h; }
+}
+class Dot {
+  constructor() {}
+}
+type Shape = Circle | Rect | Dot;
+
+function area(s: Ref<Shape>): f64 {
+  return match (s) {
+    case Circle({ radius }) => 3.0 * radius * radius,
+    case Rect({ w, h: 1.0 }) => w,
+    case Rect({ w, h }) => w * h,
+    case Dot() => 0.0,
+  };
+}
+
+function name(s: Shape): string {
+  return match (s) {
+    case Circle({ radius: 1.0 }) => "unit circle",
+    case Circle(_) => "circle",
+    case Rect({}) => "rect",
+    case _ => "other",
+  };
+}
+
+function main() {
+  const shapes: Shape[] = [new Circle(2.0), new Rect(3.0, 1.0), new Rect(2.0, 5.0), new Dot()];
+  for (const s of shapes) console.log(area(s));
+  console.log(name(new Circle(1.0)), name(new Circle(3.0)), name(new Rect(1.0, 1.0)), name(new Dot()));
+}
+// expect: 12
+// expect: 3
+// expect: 10
+// expect: 0
+// expect: unit circle circle rect other
+// case: match_class_missing
+class Circle {
+  radius: f64;
+  constructor(radius: f64) { this.radius = radius; }
+}
+class Rect {
+  w: f64;
+  constructor(w: f64) { this.w = w; }
+}
+
+function f(s: Circle | Rect): string {
+  return match (s) {
+    case Circle({ radius }) => "circle " + radius,
+  };
+}
+
+function main() {
+  console.log(f(new Circle(1.0)));
+}
+// error: this match doesn't cover Rect(); add 'case Rect() =>'
+// case: match_class_not_member
+class Circle {
+  radius: f64;
+  constructor(radius: f64) { this.radius = radius; }
+}
+class Rect {
+  w: f64;
+  constructor(w: f64) { this.w = w; }
+}
+
+function f(s: Circle): string {
+  return match (s) {
+    case Rect({ w }) => "rect",
+    case _ => "other",
+  };
+}
+
+function main() {
+  console.log(f(new Circle(1.0)));
+}
+// error: this pattern can never match a 'Circle'
+// case: match_class_two_args
+class Circle {
+  radius: f64;
+  constructor(radius: f64) { this.radius = radius; }
+}
+
+function f(s: Circle | null): string {
+  return match (s) {
+    case Circle(r, q) => "circle",
+    case _ => "other",
+  };
+}
+
+function main() {
+  console.log(f(new Circle(1.0)));
+}
+// error: a class pattern takes the fields it tests as one object pattern

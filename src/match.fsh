@@ -433,6 +433,9 @@ function render(typing: Mut<Typing>, c: Ref<Case>, fields: string[]): string {
     case "object": {
       // A field left out of an object pattern matches anything, so only the telling ones show.
       const shown = objectFields(typing, c.type).flatMap((f, i): string[] => (fields[i as usize] === "_" ? [] : [`${f.name}: ${fields[i as usize]}`]));
+      // An instance is named by its class, as a class pattern names it.
+      const r = typing.rec(c.type);
+      if (r.kind === "class") return shown.length > 0 ? `${r.name}({ ${shown.join(", ")} })` : `${r.name}()`;
       return shown.length > 0 ? `{ ${shown.join(", ")} }` : "_";
     }
     default:
