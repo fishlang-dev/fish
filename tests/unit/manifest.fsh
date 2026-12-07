@@ -190,7 +190,7 @@ test("dependencies come from a path or a git commit, and lib names what a packag
   is(m.lib, "src/api.fsh", "the lib");
   is(deps(m), `[{"name":"util","path":"../util"},{"git":"https://example.com/http.git","name":"http","rev":"3f2a9c1"}]`, "the dependencies");
   const pkg = `[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\n`;
-  is(refused(pkg + `util = "1.0"\n`), `fish.toml:5:8: error[E0905]: a dependency is a table naming where it comes from, as in { version = "^1.2.0" }, { path = "../util" } or { git = "https://...", rev = "<commit>" }`, "a string dependency");
+  is(refused(pkg + `util = 1\n`), `fish.toml:5:8: error[E0905]: a dependency is a version range, as in "^1.2.0", or a table naming where it comes from, as in { path = "../util" } or { git = "https://...", rev = "<commit>" }`, "a number dependency");
   has(refused(pkg + `Util = { path = "x" }\n`), "fish.toml:5:1: error[E0905]: 'Util' isn't a package name", "an upper-case dependency");
   is(refused(pkg + `util = { pth = "x" }\n`), "fish.toml:5:10: error[E0905]: a dependency has no key 'pth'; it has version, path, or git and rev, workspace, and capabilities", "a misspelled key");
   is(refused(pkg + `util = { path = "x", git = "y", rev = "abcdef1" }\n`), "fish.toml:5:8: error[E0905]: a dependency comes from one place: the registry by version, a path, or git", "two places");
@@ -204,6 +204,9 @@ test("dependencies come from a path or a git commit, and lib names what a packag
 test("a registry dependency names an npm-style version range", () => {
   const pkg = `[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\n`;
   is(deps(manifest(pkg + `http = { version = "^1.2.0" }\nlog = { version = ">=1.0.0 <2.0.0 || 3.x" }\n`)), `[{"name":"http","version":"^1.2.0"},{"name":"log","version":">=1.0.0 <2.0.0 || 3.x"}]`, "the dependencies");
+  is(deps(manifest(pkg + `http = "^1.2.0"\nlog = { version = "~2.0.0" }\n`)), `[{"name":"http","version":"^1.2.0"},{"name":"log","version":"~2.0.0"}]`, "the string shorthand");
+  is(refused(pkg + `http = "latest"\n`), `fish.toml:5:8: error[E0905]: 'latest' isn't a version range; write one as package.json does, as in "^1.2.0" or ">=1.0.0 <2.0.0"`, "a shorthand that isn't a range");
+  is(refused(pkg + `Http = "^1.0.0"\n`).split(":").slice(0, 4).join(":"), "fish.toml:5:1: error[E0905]", "a shorthand's name is checked");
   is(refused(pkg + `http = { version = "latest" }\n`), `fish.toml:5:20: error[E0905]: 'latest' isn't a version range; write one as package.json does, as in "^1.2.0" or ">=1.0.0 <2.0.0"`, "latest");
   is(refused(pkg + `http = { version = "^1.0.0", path = "../http" }\n`), "fish.toml:5:8: error[E0905]: a dependency comes from one place: the registry by version, a path, or git", "a version and a path");
   is(refused(pkg + `http = { version = "^1.0.0", rev = "abcdef1" }\n`), "fish.toml:5:36: error[E0905]: rev pins a git dependency; a registry one is chosen by its version range", "a version and a rev");
