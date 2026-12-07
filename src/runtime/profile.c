@@ -535,7 +535,7 @@ typedef struct { char *data; int64_t length; int64_t capacity; } fsh_array;
 // The bytes of count elements of size bytes, a count no buffer can hold panicking, as Rust's Vec
 // does.
 static int64_t fsh_array_bytes(int64_t count, int64_t size) {
-  int64_t bytes;
+  int64_t bytes = 0;
   if (count < 0 || __builtin_mul_overflow(count, size, &bytes)) fsh_rt_panic("capacity overflow\n");
   return bytes;
 }
@@ -555,7 +555,7 @@ void fsh_rt_array_reserve(fsh_array *a, int64_t size) {
 // Makes room for at least more elements of size bytes past the length, doubling the buffer as it
 // grows.
 static void fsh_array_room(fsh_array *a, int64_t more, int64_t size) {
-  int64_t need;
+  int64_t need = 0;
   if (more < 0 || __builtin_add_overflow(a->length, more, &need)) fsh_rt_panic("capacity overflow\n");
   if (need <= a->capacity) return;
   int64_t capacity = a->capacity ? a->capacity : 4;

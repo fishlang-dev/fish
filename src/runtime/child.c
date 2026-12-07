@@ -250,7 +250,12 @@ int32_t fsh_rt_spawn_sync(fsh_str *command, const fsh_array *args, fsh_str *cwd,
       else posix_spawn_file_actions_addopen(&actions, fd, "/dev/null", fd == 0 ? O_RDONLY : O_WRONLY, 0);
     }
 #ifndef FSH_SPAWN_FORKS_FOR_DIR
+    // macOS 26 deprecates the _np name for posix_spawn_file_actions_addchdir, which older
+    // systems lack.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
     if (dir) posix_spawn_file_actions_addchdir_np(&actions, dir);
+#pragma GCC diagnostic pop
 #endif
     posix_spawnattr_t attributes;
     posix_spawnattr_init(&attributes);
@@ -302,7 +307,7 @@ int32_t fsh_rt_spawn_sync(fsh_str *command, const fsh_array *args, fsh_str *cwd,
       numbers[0] = pid;
       numbers[1] = (int64_t)(intptr_t)child;
       numbers[2] = 0;
-    } else failure = fsh_child_wait(pid, in[1], outp[0], errp[0], input->data, input->length, numbers, out, err, 0, flags >> 12);
+    } else failure = fsh_child_wait(pid, in[1], outp[0], errp[0], (const uint8_t *)input->data, input->length, numbers, out, err, 0, flags >> 12);
   }
   if (failure) {
     const char *name = !skip && argv[0] ? argv[0] : file ? file : "";

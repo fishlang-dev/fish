@@ -1,4 +1,7 @@
 
+// The engine calls every native function and finalizer with the same parameters, which most
+// leave unused.
+#pragma GCC diagnostic ignored "-Wunused-parameter"
 #include "quickjs.h"
 
 typedef struct {
@@ -533,7 +536,7 @@ int64_t fsh_rt_js_length(fsh_js *b, const char *what, const char *declared, cons
 // A Fish array's buffer for a JS array of length elements of size bytes; a length no buffer can
 // hold, as a proxy's may claim, panics rather than wrapping to a short one.
 void *fsh_rt_js_array_alloc(int64_t length, int64_t size, const char *where) {
-  int64_t bytes;
+  int64_t bytes = 0;
   if (length < 0 || __builtin_mul_overflow(length, size, &bytes)) {
     fsh_panic_at(where);
     fsh_rt_panic("capacity overflow\n");

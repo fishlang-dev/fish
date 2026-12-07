@@ -1,7 +1,7 @@
 // A new block holding room for length bytes of its own, its UTF-16 length not yet known. Code
 // that fills it may leave a short string in a block; fsh_str_done makes that small.
 static fsh_str *fsh_str_new(int64_t length) {
-  int64_t size;
+  int64_t size = 0;
   if (length < 0 || __builtin_add_overflow(length, (int64_t)sizeof(fsh_str), &size)) fsh_rt_panic("capacity overflow\n");
   fsh_str *s = fsh_rt_alloc(size);
   s->count = 1;
@@ -277,13 +277,6 @@ static int64_t fsh_find_units(fsh_str *s, fsh_str *needle, int64_t from) {
   return found;
 }
 
-// The byte where whole characters start at or after unit i: past a pair whose second half i is.
-static int64_t fsh_start_at(fsh_str *s, int64_t i) {
-  int half;
-  int64_t at = fsh_seek(s, i, &half);
-  return half ? at + 4 : at;
-}
-
 // A match's unit is counted from where the search started, whose unit is known, so repeated
 // searches along a string take linear time.
 int64_t fsh_rt_str_index_of(fsh_str *s, fsh_str *needle, int64_t from) {
@@ -467,6 +460,7 @@ __attribute__((weak)) const int32_t fsh_panic_abort = 0;
 #ifndef __wasi__
 static _Unwind_Reason_Code fsh_unwound(int version, _Unwind_Action actions, _Unwind_Exception_Class kind,
                                        struct _Unwind_Exception *exception, struct _Unwind_Context *context, void *data) {
+  (void)version, (void)kind, (void)exception, (void)context, (void)data;
   if (actions & _UA_END_OF_STACK) {
     fsh_panic_began = 1;
     exit(101);

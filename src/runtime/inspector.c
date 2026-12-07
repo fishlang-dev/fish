@@ -192,7 +192,7 @@ static fsh_task_snap *fsh_tasks_snapshot(int64_t *count_out) {
 char *fsh_rt_tasks_json(void) {
   int64_t n = 0;
   fsh_task_snap *snaps = fsh_tasks_snapshot(&n);
-  fsh_buf b = { NULL, 0, 0 };
+  fsh_buf b = { NULL, 0, 0, 0 };
   fsh_buf_puts(&b, "[");
   for (int64_t i = 0; i < n; i++) {
     if (i > 0) fsh_buf_puts(&b, ",");
@@ -218,7 +218,7 @@ char *fsh_rt_tasks_json(void) {
 char *fsh_rt_tasks_table(void) {
   int64_t n = 0;
   fsh_task_snap *snaps = fsh_tasks_snapshot(&n);
-  fsh_buf b = { NULL, 0, 0 };
+  fsh_buf b = { NULL, 0, 0, 0 };
   if (n == 0) {
     fsh_buf_puts(&b, "no live tasks\n");
     free(snaps);
@@ -247,7 +247,7 @@ void fsh_rt_tasks_free(char *p) {
 static char *fsh_tasks_html(void) {
   int64_t n = 0;
   fsh_task_snap *snaps = fsh_tasks_snapshot(&n);
-  fsh_buf b = { NULL, 0, 0 };
+  fsh_buf b = { NULL, 0, 0, 0 };
   fsh_buf_puts(&b,
     "<!doctype html><html><head><meta charset=\"utf-8\">"
     "<title>Fish Task Inspector</title>"
