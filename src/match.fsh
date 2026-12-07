@@ -36,7 +36,9 @@ export type PatternTest =
   | { kind: "template"; quasis: string[]; holes: Pattern[] }
   // The members of a union that are a written type, `held`, as one value of type `inner`, which
   // `arg`, a name or `_`, binds.
-  | { kind: "typed"; held: Type[]; inner: Type; arg: Pattern };
+  | { kind: "typed"; held: Type[]; inner: Type; arg: Pattern }
+  // What `pattern` tests, with `target` binding the whole value.
+  | { kind: "at"; target: Pattern; pattern: Pattern };
 export type PatternInfo = { type: Type } & PatternTest;
 
 export type LiteralValue = string | bigint | boolean | f64 | null;
@@ -70,6 +72,7 @@ export function lowerPattern(typing: Mut<Typing>, info: PatternInfo): PatternInf
   if (info.kind === "literal") return { ...info, type };
   if (info.kind === "or") return { ...info, type };
   if (info.kind === "range") return { ...info, type };
+  if (info.kind === "at") return { ...info, type, target: clonePattern(info.target), pattern: clonePattern(info.pattern) };
   if (info.kind === "typed") return { ...info, type, held: info.held.map((t) => typing.lower(t)), inner: typing.lower(info.inner), arg: clonePattern(info.arg) };
   if (info.kind === "template") return { ...info, type, holes: info.holes.map((h) => clonePattern(h)) };
   if (info.kind === "none") return { kind: "none", type };
@@ -204,6 +207,8 @@ export function bindings(p: Ref<Pattern>): Extract<Pattern, { kind: "ident" }>[]
       return p.holes.flatMap((h) => bindings(h));
     case "typed":
       return bindings(p.target);
+    case "at":
+      return [...bindings(p.target), ...bindings(p.pattern)];
     default:
       return [];
   }
@@ -366,6 +371,7 @@ function info(recorded: Ref<NodeMap<Pattern, PatternInfo>>, p: Ref<Pattern>): Pa
 
 function alternatives(p: Ref<Pattern>, recorded: Ref<NodeMap<Pattern, PatternInfo>>): Pattern[] {
   const found = info(recorded, p);
+  if (found.kind === "at") return alternatives(found.pattern, recorded);
   if (found.kind !== "or") return [clonePattern(p)];
   let out: Pattern[] = [];
   for (const a of found.alternatives) for (const alt of alternatives(a, recorded)) out.push(clonePattern(alt));

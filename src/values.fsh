@@ -1575,6 +1575,16 @@ export class Expressions<C extends Context> implements Union<C> {
         this.pattern(p.target, inner, borrowing, noMove);
         { this.recordPattern(p, type, { kind: "typed", held, inner, arg: clonePattern(p.target) }); return; }
       }
+      // `code @ 400..=499` binds the whole value the pattern after `@` tests. Both binding a value
+      // that isn't Copy would move it twice, so only a borrowing match may.
+      case "at": {
+        this.pattern(p.pattern, type, borrowing, noMove);
+        if (bindings(p.pattern).length > 0 && !borrowing && !this.ctx.typing().isCopy(type)) {
+          throw new CompileError("E0607", `'${this.ctx.typing().show(type)}' isn't Copy, so it can't be bound by '@' and by names inside the pattern both; match a reference to it, or bind only one`, p.start, p.end);
+        }
+        this.pattern(p.target, type, borrowing, noMove);
+        { this.recordPattern(p, type, { kind: "at", target: clonePattern(p.target), pattern: clonePattern(p.pattern) }); return; }
+      }
       case "variant": {
         if (p.name === "Some" && optional && p.args?.length === 1) {
           const inner = this.ctx.tables().typing.unionType(members.filter((m) => m !== "null"));
@@ -13048,6 +13058,8 @@ function infoOf(type: Type, test: PatternTest): PatternInfo {
       return { type, kind: "template", quasis: test.quasis, holes: test.holes };
     case "typed":
       return { type, kind: "typed", held: test.held, inner: test.inner, arg: test.arg };
+    case "at":
+      return { type, kind: "at", target: test.target, pattern: test.pattern };
   }
   return { type, kind: "any" };
 }

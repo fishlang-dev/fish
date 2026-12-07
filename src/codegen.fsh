@@ -6498,6 +6498,9 @@ class Codegen implements PrintHost, ComptimeHost {
         pass(this, within);
         return;
       }
+      case "at":
+        this.tested(info.pattern, v, no);
+        return;
       case "typed": {
         if (info.inner === info.type) return;
         const holds6 = this.conversions().holds(v, union!, info.held);
@@ -6609,6 +6612,11 @@ class Codegen implements PrintHost, ComptimeHost {
         const fieldOf2 = this.fieldOf(held, holder, key, type);
         this.bindAll(sub, fieldOf2, fieldAt, move && fieldAt !== undefined);
       }
+      return;
+    }
+    if (info.kind === "at") {
+      this.bindAll(info.pattern, v, at, move);
+      this.bindAll(info.target, v, at, move);
       return;
     }
     if (info.kind === "typed") {

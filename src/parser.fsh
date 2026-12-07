@@ -259,6 +259,8 @@ export type Pattern = Span & Id & (
   // `n: i64` or `_: string`: the members of a union that are the written type, `target` binding
   // the value as that type.
   | { kind: "typed"; target: Pattern; type: TypeNode }
+  // `code @ 400..=499`: `target`, a name, binds the whole value `pattern` tests.
+  | { kind: "at"; target: Pattern; pattern: Pattern }
   // `Some(v)`, or a dotted name such as `ApiError.NotFound`; `args` is undefined without
   // parentheses. A bare name such as `None` stays an `ident`: binding or variant is the
   // checker's call.
