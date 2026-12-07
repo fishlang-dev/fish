@@ -4,6 +4,7 @@ import type { Ids } from "./nodes.fsh";
 import { CompileError, locate } from "./diag.fsh";
 import { parseWithComments, type Expr, type PropertyName, type Stmt, type TypeNode } from "./parser.fsh";
 import { cloneStmt, cloneStmts } from "./rebuild.fsh";
+import { parseRange, parseVersion, satisfies } from "./semver.fsh";
 
 // A package's declarations, found as TypeScript's `bundler` resolution finds them: the file and
 // the package directory holding it, or why there is none, said in the words of a message.
@@ -12,10 +13,16 @@ export type Typings = { file: string; package: string } | { missing: string };
 // What a package.json says of where its declarations are. An `exports` target is a path, a list
 // tried in order, conditions in their own key order, or null, which excludes it.
 type ExportsTarget = string | null | ExportsTarget[] | { [key: string]: ExportsTarget };
-type PackageJson = { exports?: ExportsTarget; types?: string; typings?: string; main?: string };
+// `typesVersions` maps a range of TypeScript versions to path patterns, each to the paths tried for it.
+type PackageJson = { exports?: ExportsTarget; types?: string; typings?: string; main?: string; typesVersions?: { [range: string]: { [pattern: string]: string[] } } };
 
-// The `exports` conditions a declaration is looked up under, in TypeScript's bundler mode.
-const CONDITIONS = new Set(["types", "import", "default"]);
+// The `exports` conditions a declaration is looked up under: TypeScript's bundler mode's, and
+// Node's `node` and `require`, as a package for Node may give its types only under those.
+const CONDITIONS = new Set(["types", "import", "require", "node", "default"]);
+
+// The TypeScript version a package's `typesVersions` ranges are matched against: the syntax and
+// declarations Fish reads are those of TypeScript 5.9.
+const TYPESCRIPT = "5.9.0";
 
 function isFile(path: string): boolean {
   if (!existsSync(path)) return false;
@@ -122,13 +129,25 @@ function fromPackage(root: string, sub: string, shown: string): Typings {
     if (!target.matched) return { missing: `'${shown}' doesn't export '${key}' in its package.json 'exports'` };
     return at(target.file, root) ?? { missing: `'${shown}' exports '${key}', but none of what it maps it to has a declaration file` };
   }
-  if (sub !== "") return at(subpath(join(root, sub)), root) ?? { missing: `'${shown}' has no declaration for '${sub}'` };
+  if (sub !== "") {
+    for (const mapped of versioned(pkg.typesVersions, sub)) {
+      const file = subpath(join(root, mapped));
+      if (file !== undefined) return { file, package: root };
+    }
+    return { missing: `'${shown}' has no declaration for '${sub}'` };
+  }
   // `typings` is read first, and a file it names that isn't there leaves index.d.ts, as tsc does.
   const typings = pkg.typings;
   const types = pkg.types;
   const field = typeof typings === "string" ? "typings" : typeof types === "string" ? "types" : undefined;
   const named = typeof typings === "string" ? typings : typeof types === "string" ? types : undefined;
-  if (field !== undefined && named !== undefined) return at(declarationFor(join(root, named)) ?? declarationFor(join(root, "index")), root) ?? { missing: `'${shown}' names '${named}' as its '${field}', which isn't there` };
+  if (field !== undefined && named !== undefined) {
+    for (const mapped of versioned(pkg.typesVersions, named)) {
+      const file = declarationFor(join(root, mapped));
+      if (file !== undefined) return { file, package: root };
+    }
+    return at(declarationFor(join(root, "index")), root) ?? { missing: `'${shown}' names '${named}' as its '${field}', which isn't there` };
+  }
   const main = pkg.main;
   const fromMain = typeof main === "string" ? declarationFor(join(root, main)) : undefined;
   return at(fromMain ?? declarationFor(join(root, "index")), root) ?? { missing: `'${shown}' has no TypeScript declarations: its package.json gives no 'types', and it has no index.d.ts` };
@@ -138,7 +157,7 @@ function fromPackage(root: string, sub: string, shown: string): Typings {
 // `typings`, `types` or `main` say where and whose `exports` counts only at a package's root,
 // then its index.
 function subpath(path: string): string | undefined {
-  const file = /\.[a-z]+$/i.test(path) ? declarationFor(path) : isFile(`${path}.d.ts`) ? `${path}.d.ts` : undefined;
+  const file = /\.[a-z]+$/i.test(path) ? declarationFor(path) : firstFile(declarations(path));
   if (file !== undefined) return file;
   if (isDirectory(path)) {
     // No package.json, or one that isn't a JSON object, says nothing here.
@@ -168,7 +187,33 @@ export function declarationFor(path: string): string | undefined {
   if (js !== null) return firstFile([path.slice(0, (path.length - js[0]!.length) as i64) + `.d.${js[1]!}ts`]);
   const ts = /\.([mc]?)ts$/.exec(path);
   if (ts !== null) return firstFile([path, path.slice(0, (path.length - ts[0]!.length) as i64) + `.d.${ts[1]!}ts`]);
-  return firstFile([`${path}.d.ts`, join(path, "index.d.ts")]);
+  return firstFile([...declarations(path), ...declarations(join(path, "index"))]);
+}
+
+// The declaration files a path without an extension may have: `.d.ts`, then ES modules' `.d.mts`
+// and CommonJS's `.d.cts`.
+function declarations(path: string): string[] {
+  return [`${path}.d.ts`, `${path}.d.mts`, `${path}.d.cts`];
+}
+
+// The paths a package's `typesVersions` maps a path inside it to, under the first range that
+// TypeScript's version is in, each tried in order; the path itself when nothing maps it. A
+// pattern's `*` matches as an `exports` pattern's does.
+function versioned(all: Ref<PackageJson["typesVersions"]>, path: string): string[] {
+  if (all === undefined) return [path];
+  const key = path.startsWith("./") ? path.slice(2) : path;
+  const version = parseVersion(TYPESCRIPT)!;
+  for (const [range, paths] of Object.entries(all)) {
+    const parsed = parseRange(range);
+    if (parsed === undefined || !satisfies(version, parsed)) continue;
+    for (const [k, value] of Object.entries(paths)) if (k === key) return value.slice();
+    const best = bestPattern(Object.keys(paths), key);
+    if (best === undefined) return [path];
+    const match = best.match;
+    for (const [k, value] of Object.entries(paths)) if (k === best.pattern) return value.map((t) => t.replaceAll("*", match));
+    return [path];
+  }
+  return [path];
 }
 
 // What an `exports` target came to: a declaration file, an exclusion by null, or nothing found.
@@ -188,8 +233,17 @@ function exportsTarget(exports: Ref<ExportsTarget>, key: string, root: string): 
     return key === "." ? outcome(conditioned(exports, root, undefined)) : { matched: false };
   }
   for (const [k, value] of Object.entries(exports)) if (k === key) return outcome(conditioned(value, root, undefined));
+  const best = bestPattern(Object.keys(exports), key);
+  if (best === undefined) return { matched: false };
+  for (const [k, value] of Object.entries(exports)) if (k === best.pattern) return outcome(conditioned(value, root, best.match));
+  return { matched: false };
+}
+
+// The `*` pattern matching `key` with the longest prefix, the longer pattern on a tie, and what
+// its `*` matched.
+function bestPattern(patterns: Ref<string[]>, key: string): { pattern: string; match: string } | undefined {
   let best: { prefix: string; pattern: string; match: string } | undefined = undefined;
-  for (const pattern of Object.keys(exports)) {
+  for (const pattern of patterns) {
     const star = pattern.indexOf("*");
     if (star < 0) continue;
     const prefix = pattern.slice(0, star);
@@ -198,9 +252,7 @@ function exportsTarget(exports: Ref<ExportsTarget>, key: string, root: string): 
     const better = best === undefined || prefix.length > best.prefix.length || (prefix.length === best.prefix.length && pattern.length > best.pattern.length);
     if (better) best = { prefix, pattern, match: key.slice(prefix.length as i64, (key.length - suffix.length) as i64) };
   }
-  if (best === undefined) return { matched: false };
-  for (const [k, value] of Object.entries(exports)) if (k === best.pattern) return outcome(conditioned(value, root, best.match));
-  return { matched: false };
+  return best === undefined ? undefined : { pattern: best.pattern, match: best.match };
 }
 
 // An `exports` target as a file inside the package: written from `./`, never leaving it or
