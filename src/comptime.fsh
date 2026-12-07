@@ -113,13 +113,14 @@ class Thrown {
   }
 }
 
-// A call's locals, the temporaries its places name, and the place of its `this`.
 // A node's span, as a panic or an error keeps it.
 function span<S extends Span>(at: Ref<S>): Span {
   return { start: at.start, end: at.end };
 }
 
-type Frame = { instance: InstanceId; locals: Map<LocalId, Value>; temps: Map<usize, Value>; self: Place | undefined };
+// A call's locals, the temporaries its places name, and the place of its `this`; a generator's
+// call, what it has yielded so far.
+type Frame = { instance: InstanceId; locals: Map<LocalId, Value>; temps: Map<usize, Value>; self: Place | undefined; generator: boolean; yields: Value[] };
 
 
 // What runs comptime code: the compilation's tables, and checking a function before comptime
@@ -146,6 +147,7 @@ export class CheckedHost<T extends Tables> {
 // The value of `comptime expr`, written in `instance`.
 /** @throws {CompileError} */
 export function comptimeValue<H extends ComptimeHost>(host: Mut<H>, instance: InstanceId, site: Ref<Extract<Expr, { kind: "comptime" }>>): Value {
+  kept(host.tables, host.tables.arenas.instanceOf(instance).types.get(site.expr), site);
   const frame = seeded(host.tables, instance);
   let run = new Interpreter(host);
   try {
@@ -171,6 +173,14 @@ export function comptimeBlock<H extends ComptimeHost>(host: Mut<H>, instance: In
   } finally {
     run.finish();
   }
+}
+
+// Comptime runs a generator to its end and holds what it yielded, which is no generator the
+// program could run, so what comptime gives the program can't be one.
+/** @throws {CompileError} */
+function kept<S extends Span>(tables: Ref<Tables>, t: Type | undefined, site: Ref<S>) {
+  if (tables.typing.kindOf(t) !== "generator") return;
+  throw new CompileError("E1101", "a generator run while compiling can't be kept for the program; keep what it yields instead, as in [...gen()]", site.start, site.end);
 }
 
 // A comptime parameter's argument at a call written in `instance`.
@@ -371,7 +381,7 @@ export function comptimeParameter(tables: Ref<Tables>, instance: Ref<Instance>, 
 
 // A frame for comptime code in an instance, which knows the instance's comptime parameters.
 function seeded(tables: Ref<Tables>, instance: InstanceId): Frame {
-  return { instance, locals: known(tables, tables.arenas.instanceOf(instance)), temps: new Map<usize, Value>(), self: undefined };
+  return { instance, locals: known(tables, tables.arenas.instanceOf(instance)), temps: new Map<usize, Value>(), self: undefined, generator: false, yields: [] };
 }
 
 // The comptime parameters an instance can read, by local: its own, and in a closure, those of
@@ -394,6 +404,7 @@ export function comptimeBody<H extends ComptimeHost>(host: Mut<H>, instance: Ins
   if (host.tables.constants.has(instance)) return host.tables.constants.get(instance);
   const body = bodyOf(host.tables.arenas, host.tables.arenas.instanceOf(instance));
   const site: Span = { start: body.start, end: body.end };
+  kept(host.tables, host.tables.arenas.instanceOf(instance).returns, site);
   let run = new Interpreter(host);
   try {
     const v = run.constant(instance, site);
@@ -801,11 +812,10 @@ class Interpreter<H extends ComptimeHost> {
       const js = body.js !== undefined ? body.js.module : undefined;
       if (crypto) this.random(`'crypto.${name}'`, at);
       if (isAsync) this.refuse("an async function", at);
-      if (generator) this.unsupported("a generator", at);
       if (foreign) this.refuse(`the ${rust ? "Rust" : "C"} function '${name}'`, at);
       if (js !== undefined) this.refuse(`'${name}' from the package '${js}'`, at);
       if (!this.host.ensureChecked(callee)) throw new Stop(`this comptime code calls '${name}', which is still being checked, so it can't run yet; compute the value without it`, span(at), false);
-      let frame: Frame = { instance: callee, locals: new Map<LocalId, Value>(), temps: new Map<usize, Value>(), self };
+      let frame: Frame = { instance: callee, locals: new Map<LocalId, Value>(), temps: new Map<usize, Value>(), self, generator, yields: [] };
       let given = args;
       const params = this.body(callee).params;
       const instance = this.host.tables.arenas.instanceOf(callee);
@@ -816,12 +826,21 @@ class Interpreter<H extends ComptimeHost> {
       // The body runs as a copy of it, as checking another function may change where it lives.
       const code = cloneStmts(this.body(callee).body);
       const f = this.enter(frame);
+      // ponytail: a generator runs to its end, and its call gives every value it yielded, before
+      // anything iterates it; a lazy one, resumed per value, if comptime needs endless generators.
+      let items: Value[] = [];
       try {
-        this.statements(f, code);
+        try {
+          this.statements(f, code);
+        } catch (e) {
+          // A generator's `return` ends what it yields.
+          if (!generator || !(e instanceof Return)) throw e;
+        }
+        for (const x of this.frames[f]!.yields) items.push(copyValue(x));
       } finally {
         this.frames.pop();
       }
-      return undefined;
+      return generator ? { kind: "array", items } : undefined;
     } catch (e) {
       if (e instanceof Return) return e.value;
       throw e;
@@ -1211,6 +1230,18 @@ class Interpreter<H extends ComptimeHost> {
         return this.match(f, e);
       case "throw":
         throw new Thrown(this.expr(f, e.value), span(e));
+      // A `yield` adds to what the generator's call gives; nothing is sent back in.
+      case "yield": {
+        if (!this.frames[f]!.generator) return this.unsupported("'yield' here", e);
+        const v = e.value === undefined ? undefined : this.expr(f, e.value);
+        if (!e.delegate) {
+          this.frames[f]!.yields.push(v);
+          return undefined;
+        }
+        const items = this.iterated(v, e);
+        for (const x of items) this.frames[f]!.yields.push(copyValue(x));
+        return undefined;
+      }
       // A pipe over a place was rewritten to its body; any other binds its value to `%`, a
       // local the checker keys by the pipe, for its body to read.
       case "pipe": {
