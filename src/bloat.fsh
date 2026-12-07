@@ -123,3 +123,72 @@ export function bloatJson(b: Ref<Bloat>): string {
   const gs = b.groups.map((g) => `    { "name": ${JSON.stringify(g.name)}, "instances": ${g.instances}, "bytes": ${g.bytes} }`).join(",\n");
   return `{\n  "unit": ${JSON.stringify(b.unit)},\n  "total": ${b.total},\n  "functions": [\n${fns}\n  ],\n  "groups": [\n${gs}\n  ]\n}\n`;
 }
+
+// One row of a diff: its size, in bytes or sites, and its instances in each report.
+export type Change = { name: string; before: i64; after: i64; was: i64; now: i64 };
+
+// A symbol with the numbering after an instance's type-argument hash taken out, as instances whose
+// arguments are shown alike are numbered in the order they were made.
+export const unnumbered = (name: string): string => name.replace(/(#[0-9a-z]+)\.[0-9]+/g, "$1");
+
+const size = (n: i64): i64 => (n < 0 ? -n : n);
+const signed = (n: i64): string => (n > 0 ? `+${n}` : `${n}`);
+
+// What changed from `before` to `after`, rows of one name summed and a row in one only counting as
+// 0 in the other. Unchanged rows are left out; the largest change comes first, then by name.
+export function changes(before: Ref<Group[]>, after: Ref<Group[]>): Change[] {
+  let at = new Map<string, Change>();
+  for (const g of before) {
+    const had = at.get(g.name);
+    if (had === undefined) at.set(g.name, { name: g.name, before: g.bytes, after: 0, was: g.instances, now: 0 });
+    else at.set(g.name, { name: g.name, before: had.before + g.bytes, after: 0, was: had.was + g.instances, now: 0 });
+  }
+  for (const g of after) {
+    const had = at.get(g.name);
+    if (had === undefined) at.set(g.name, { name: g.name, before: 0, after: g.bytes, was: 0, now: g.instances });
+    else at.set(g.name, { name: g.name, before: had.before, after: had.after + g.bytes, was: had.was, now: had.now + g.instances });
+  }
+  let out: Change[] = [];
+  for (const [, c] of at) if (c.before !== c.after || c.was !== c.now) out.push({ name: c.name, before: c.before, after: c.after, was: c.was, now: c.now });
+  out.sort((a, b) => {
+    const x = size(a.after - a.before);
+    const y = size(b.after - b.before);
+    return x !== y ? y - x : a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+  });
+  return out;
+}
+
+// `top` rows of a diff under `title`, with instance counts where `counted`.
+export function formatChanges(title: string, rows: Ref<Change[]>, top: i64, counted: boolean): string {
+  let out = `\n${title}, largest change first:\n${"before".padStart(12)}${"after".padStart(12)}${"change".padStart(12)}${counted ? "instances".padStart(12) : ""}  name\n`;
+  if (rows.length === 0) out += "  no change\n";
+  for (const c of rows.slice(0, top)) out += `${`${c.before}`.padStart(12)}${`${c.after}`.padStart(12)}${signed(c.after - c.before).padStart(12)}${counted ? `${c.was}->${c.now}`.padStart(12) : ""}  ${c.name}\n`;
+  if ((rows.length as i64) > top) out += `${"".padStart(36)}  and ${(rows.length as i64) - top} more\n`;
+  return out;
+}
+
+// A saved `fishc bloat --json` report, its functions checked against its total.
+export function readBloat(text: string): Bloat throws Error {
+  let parsed: Bloat | undefined = undefined;
+  try {
+    parsed = JSON.parse<Bloat>(text);
+  } catch (e) {
+    throw new Error(`isn't a 'fishc bloat --json' report: ${e.message}`);
+  }
+  const b = parsed!;
+  let sum: i64 = 0;
+  for (const f of b.functions) sum += f.bytes;
+  if (sum !== b.total) throw new Error(`isn't a whole 'fishc bloat --json' report: its functions don't add up to its total of ${b.total} bytes`);
+  return b;
+}
+
+// `fishc bloat --diff`: two reports compared by function and by generic body.
+export function bloatDiff(before: Ref<Bloat>, after: Ref<Bloat>, top: i64): string throws Error {
+  if (before.unit !== after.unit) throw new Error(`the reports measure different things, ${before.unit} and ${after.unit}; compare two of the same kind`);
+  const fns = (b: Ref<Bloat>): Group[] => b.functions.map((f) => ({ name: unnumbered(f.name), instances: 1, bytes: f.bytes }));
+  let out = `before: ${before.total} bytes of ${before.unit} in ${before.functions.length} functions\nafter:  ${after.total} bytes of ${after.unit} in ${after.functions.length} functions\n`;
+  out += `change: ${signed(after.total - before.total)} bytes, ${signed((after.functions.length as i64) - (before.functions.length as i64))} functions\n`;
+  out += formatChanges("functions", changes(fns(before), fns(after)), top, false);
+  out += formatChanges("generic bodies and helper families", changes(before.groups, after.groups), top, true);
+  return out;
+}

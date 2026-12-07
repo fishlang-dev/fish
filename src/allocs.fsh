@@ -2,7 +2,7 @@
 // A site is a call to a runtime function that may allocate, which the runtime's own C source decides,
 // so the list follows the runtime as it changes. Only the IR text codegen gives is read, never the
 // compiler's tables, so reporting can't change what a build emits.
-import { bloat, definedName, share, type Bloat, type Sized } from "./bloat.fsh";
+import { bloat, changes, definedName, formatChanges, share, unnumbered, type Bloat, type Group, type Sized } from "./bloat.fsh";
 
 // C's allocators. A runtime function that calls one, or calls another that does, joins them.
 const LIBC = ["malloc", "calloc", "realloc", "strdup", "strndup", "aligned_alloc", "posix_memalign"];
@@ -128,4 +128,37 @@ export function allocsJson(a: Ref<Allocs>): string {
   const gs = a.sites.groups.map((g) => `    { "name": ${JSON.stringify(g.name)}, "instances": ${g.instances}, "sites": ${g.bytes} }`).join(",\n");
   const as = a.allocators.map((c) => `    { "name": ${JSON.stringify(c.name)}, "sites": ${c.sites} }`).join(",\n");
   return `{\n  "sites": ${a.sites.total},\n  "functions": ${a.functions},\n  "allocators": [\n${as}\n  ],\n  "allocating": [\n${fns}\n  ],\n  "groups": [\n${gs}\n  ]\n}\n`;
+}
+
+// A saved `fishc allocs --json` report, as `allocsJson` writes it.
+export type SavedAllocs = { sites: i64; functions: i64; allocators: Count[]; allocating: { name: string; sites: i64; through: Count[] }[]; groups: { name: string; instances: i64; sites: i64 }[] };
+
+// A saved report, its functions' sites checked against its total.
+export function readAllocs(text: string): SavedAllocs throws Error {
+  let parsed: SavedAllocs | undefined = undefined;
+  try {
+    parsed = JSON.parse<SavedAllocs>(text);
+  } catch (e) {
+    throw new Error(`isn't a 'fishc allocs --json' report: ${e.message}`);
+  }
+  const a = parsed!;
+  let sum: i64 = 0;
+  for (const f of a.allocating) sum += f.sites;
+  if (sum !== a.sites) throw new Error(`isn't a whole 'fishc allocs --json' report: its functions don't add up to its total of ${a.sites} sites`);
+  return a;
+}
+
+const counted = (counts: Ref<Count[]>): Group[] => counts.map((c) => ({ name: c.name, instances: 1, bytes: c.sites }));
+
+// `fishc allocs --diff`: two reports compared by runtime function, by function and by generic body.
+export function allocsDiff(before: Ref<SavedAllocs>, after: Ref<SavedAllocs>, top: i64): string {
+  const fns = (a: Ref<SavedAllocs>): Group[] => a.allocating.map((f) => ({ name: unnumbered(f.name), instances: 1, bytes: f.sites }));
+  const bodies = (a: Ref<SavedAllocs>): Group[] => a.groups.map((g) => ({ name: g.name, instances: g.instances, bytes: g.sites }));
+  const change = after.sites - before.sites;
+  let out = `before: ${before.sites} heap allocation sites in ${before.allocating.length} of ${before.functions} functions\nafter:  ${after.sites} heap allocation sites in ${after.allocating.length} of ${after.functions} functions\n`;
+  out += `change: ${change > 0 ? "+" : ""}${change} sites\n`;
+  out += formatChanges("sites by runtime function", changes(counted(before.allocators), counted(after.allocators)), top, false);
+  out += formatChanges("functions", changes(fns(before), fns(after)), top, false);
+  out += formatChanges("generic bodies and helper families", changes(bodies(before), bodies(after)), top, true);
+  return out;
 }
