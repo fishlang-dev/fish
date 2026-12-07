@@ -117,7 +117,6 @@ async function drained(socket: Ref<TcpStream>, ms: i64): Promise<[string, u8[]]>
     if (e instanceof AbortError) return ["timeout", all];
     return ["error", all];
   }
-  return ["end", all];
 }
 
 async function main(): Promise<void> {
@@ -273,11 +272,12 @@ test("a program that never names process.shutdown dies at its first SIGINT", () 
 
 function slow(): string {
   return `async function main(): Promise<void> throws IoError {
-  await serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => console.error("listening " + String(info.port)) }, async (_req: Request) => {
+  const server = await serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => console.error("listening " + String(info.port)) }, async (_req: Request) => {
     console.error("handling");
     await sleep(2000);
     return new Response("done slowly");
   });
+  await server.finished;
   console.log("after serve");
 }
 `;
@@ -325,7 +325,8 @@ test("serve given its own signal leaves SIGINT alone", () => {
   const tmp = scratch("fish-shutdown-");
   const binary = built(tmp, "own", `async function main(): Promise<void> throws IoError {
   const ctl = new AbortController();
-  await serve({ port: 0, hostname: "127.0.0.1", signal: ctl.signal, onListen: (_info: ServeInfo) => console.error("listening") }, async (_req: Request) => new Response("hi"));
+  const server = await serve({ port: 0, hostname: "127.0.0.1", signal: ctl.signal, onListen: (_info: ServeInfo) => console.error("listening") }, async (_req: Request) => new Response("hi"));
+  await server.finished;
   console.log("after serve");
 }
 `);
@@ -357,7 +358,8 @@ function firehose(): string {
 }
 
 async function main(): Promise<void> throws IoError {
-  await serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => console.error("listening " + String(info.port)) }, async (_req: Request) => new Response(firehose()));
+  const server = await serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => console.error("listening " + String(info.port)) }, async (_req: Request) => new Response(firehose()));
+  await server.finished;
   console.log("after serve");
 }
 `;
@@ -453,10 +455,11 @@ test("a client that half-closes after its request gets the head and a cut-short 
 
 async function main(): Promise<void> throws IoError {
   const ctl = new AbortController();
-  await serve({ port: 0, hostname: "127.0.0.1", signal: ctl.signal, onListen: (info: ServeInfo) => console.error("listening " + String(info.port)) }, async (req: Request) => {
+  const server = await serve({ port: 0, hostname: "127.0.0.1", signal: ctl.signal, onListen: (info: ServeInfo) => console.error("listening " + String(info.port)) }, async (req: Request) => {
     if (req.path === "/stop") ctl.abort();
     return new Response(pieces());
   });
+  await server.finished;
 }
 `);
   const r = run(tmp, binary, String.raw`const p = await port();
@@ -474,13 +477,14 @@ await exited();`, false, halfClose());
 test("a handler that panics gets its request a bare 500, and the server keeps serving", () => {
   const tmp = scratch("fish-shutdown-");
   const binary = built(tmp, "panicky", `async function main(): Promise<void> throws IoError {
-  await serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => console.error("listening " + String(info.port)) }, async (req: Request) => {
+  const server = await serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => console.error("listening " + String(info.port)) }, async (req: Request) => {
     if (req.url.endsWith("/boom")) {
       const xs = ["held" + req.url];
       return new Response(xs[5]);
     }
     return new Response("fine");
   });
+  await server.finished;
   console.log("after serve");
 }
 `);
@@ -540,7 +544,8 @@ test("a Router route that panics answers 500 while the other routes keep working
     const xs = [req.path];
     return new Response(xs[3]);
   });
-  await serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => console.error("listening " + String(info.port)) }, app.handler());
+  const server = await serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => console.error("listening " + String(info.port)) }, app.handler());
+  await server.finished;
   console.log("after serve");
 }
 `);

@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { didYouMean } from "./suggest.fsh";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildFor, fileEnd, fileStart, type BuildInfo, type Compilation } from "./compilation.fsh";
@@ -14,6 +15,7 @@ import { HANDLE, RUST_NAME, rustSymbol, type RustTables } from "./rust.fsh";
 import { ENGINE_HOOK, STD, STD_MODULES, STD_ONLY, STD_VALUES, stdModule, stdModuleNames } from "./std.fsh";
 import { editionOf, refuseCompat } from "./migrate.fsh";
 import { lowerRcEdition } from "./refcounted.fsh";
+import { copied, importNamespaces, lowerNamespaces, memberPath, shownPath, type Spaces as Namespaces } from "./namespaces.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { dup, forEachChild, nextId, someNode, nodeIdOf, NodeMap, Rewrites, shiftSpansStmt, shiftSpansStmts, walk, walkWhile, type AnyNode, type Ids } from "./nodes.fsh";
 import { cloneClassMember, cloneExpr, cloneStmt, rebuiltStmts, type Replacements } from "./rebuild.fsh";
@@ -31,10 +33,12 @@ import { buildFacts, buildModule } from "./target.fsh";
 // `owner`: on a Fish package's lib, the package, whose other files' exports are private to it.
 // `pkg`: the directory of the Fish package a file belongs to, when the program has a fish.toml.
 // `rc`: the file is in the reference-counted edition, and was lowered as it loaded.
+// `spaces`: the namespaces the file exports, by path; `spaced`: the file declares or imports
+// namespaces, which loading lowered.
 // The module each import and re-export names, by the statement; named apart so the type can hold
 // the module type it is part of.
 export type Targets = NodeMap<Stmt, Module>;
-export type Module = { path: string; file: string; base: usize; src: string; statements: Stmt[]; targets: Targets; globals: Map<string, Module>; whole?: boolean; owner?: { name: string; dir: string; lib: string }; pkg?: string; rc?: true };
+export type Module = { path: string; file: string; base: usize; src: string; statements: Stmt[]; targets: Targets; globals: Map<string, Module>; whole?: boolean; owner?: { name: string; dir: string; lib: string }; pkg?: string; rc?: true; spaces?: Namespaces; spaced?: true };
 // `packages`: each package specifier the program imports, by the directory its import resolves
 // from, its index naming it in the bundle.
 export type Package = { specifier: string; dir: string; at: Span };
@@ -100,6 +104,9 @@ class Loader {
   packages: Package[] = [];
   // Each file's `declare module "rust:<crate>"` blocks, by its real path, and the crates imported.
   rustBlocks: Map<string, Namespace[]> = new Map<string, Namespace[]>();
+  // What each file with blocks names at its top level, which an interface a Rust type implements
+  // is named through.
+  rustScopes: Map<string, RustScope> = new Map<string, RustScope>();
   rust: RustCrate[] = [];
 
   constructor(entry: string, fish: FishPackage[] | undefined) {
@@ -143,6 +150,8 @@ class Loader {
     if (base > 0) shiftSpansStmts(parsed, base);
     if (!std) lowerImportMeta(cx.ids, parsed, key, this.modules.length === 0);
     if (!std) foldBuildConditions(cx.ids, parsed, cx.session.build);
+    const lowered = std ? undefined : lowerNamespaces(cx.ids, parsed);
+    if (lowered !== undefined) for (const [path, space] of lowered.spaces) for (const m of space.members) cx.names.madeUp.set(memberPath(path, m), `'${shownPath(memberPath(path, m))}'`);
     // A Rust crate's declarations are reached by importing `rust:<crate>`, not as this file's own.
     let statements: Stmt[] = [];
     let blocks: Namespace[] = [];
@@ -155,11 +164,16 @@ class Loader {
         if (block !== undefined) blocks.push(block);
       }
     }
+    if (!std && blocks.length > 0) this.rustScopes.set(key, rustScopeOf(statements));
     if (!std) this.rustBlocks.set(key, blocks);
     const pkg = this.fish !== undefined && !std ? packageOf(this.fish, key)?.dir : undefined;
     // The module is known before its imports are, so a cycle of imports finds it; its imports
     // and globals are filled in once they are loaded.
-    const made: Module = { path: key, file, base, src: text, statements: [], targets: noTargets(), globals: new Map<string, Module>(), pkg };
+    let made: Module = { path: key, file, base, src: text, statements: [], targets: noTargets(), globals: new Map<string, Module>(), pkg };
+    if (lowered !== undefined) {
+      made.spaces = lowered.exported;
+      made.spaced = true;
+    }
     const index = this.modules.length;
     this.byPath.set(key, handleOf(made));
     this.modules.push(made);
@@ -171,6 +185,7 @@ class Loader {
       // The map holds a copy of the statement it is keyed by, as only its id is read.
       targets.set(cloneStmt(s), target);
     }
+    if (!std && importNamespaces(cx.ids, statements, (s) => this.spacesOf(targets, s))) this.modules[index]!.spaced = true;
     let globals = new Map<string, Module>();
     for (const name of globalsIn(statements)) {
       const global = this.std(cx, read, name);
@@ -191,6 +206,14 @@ class Loader {
     this.modules[index]!.targets = targets;
     this.modules[index]!.globals = globals;
     return handleOf(this.modules[index]!);
+  }
+
+  // The namespaces the file an import names exports.
+  spacesOf(this: Ref<this>, targets: Ref<Targets>, s: Ref<Stmt>): Namespaces | undefined {
+    const target = targets.get(s);
+    if (target === undefined) return undefined;
+    const m = this.modules.find((m) => m.path === target.path);
+    return m === undefined || m.spaces === undefined ? undefined : copied(m.spaces!);
   }
 
   // The module an import or re-export in the file at `path`, known as `key`, names.
@@ -427,13 +450,18 @@ class Loader {
     }
     shiftSpansStmts(parsed, base);
     let blocks: Namespace[] = [];
+    let rest: Stmt[] = [];
     parsed.reverse();
     while (parsed.length > 0) {
       const s = parsed.pop()!;
-      if (!isRustBlock(s)) continue;
+      if (!isRustBlock(s)) {
+        rest.push(s);
+        continue;
+      }
       const block = rustBlockOf(s);
       if (block !== undefined) blocks.push(block);
     }
+    if (blocks.length > 0) this.rustScopes.set(key, rustScopeOf(rest));
     const [kept, given] = dup(blocks);
     this.rustBlocks.set(key, kept);
     return given;
@@ -441,7 +469,7 @@ class Loader {
 
   // What `import { f } from "rust:<crate>"` names: the functions the importing file's package
   // declares for the crate, which its fish.toml must list.
-  /** @throws {CompileError | IoError} */
+  /** @throws {CompileError | Error | IoError} */
   rustModule(this: Mut<this>, cx: Mut<Compilation>, read: Ref<Reader>, from: string, crate: string, s: Ref<Stmt>): Module {
     const pkg = this.fish !== undefined ? packageOf(this.fish, from) : undefined;
     let dependency: RustDependency | undefined = undefined;
@@ -455,9 +483,11 @@ class Loader {
     if (known !== undefined) return known;
     let problems: string[] = [];
     let blocks: Namespace[] = [];
+    let declaring = "";
     for (const file of fishFiles(dir, problems)) {
       // The blocks a file has are kept for the next crate, so only the matching ones are taken.
       let matching = this.blocksIn(cx, read, file).filter((b) => b.name === `rust:${crate}`);
+      if (matching.length > 0) declaring = file;
       matching.reverse();
       while (matching.length > 0) blocks.push(matching.pop()!);
     }
@@ -467,7 +497,31 @@ class Loader {
     let statements: Stmt[] = [];
     const block = blocks.shift()!;
     if (block.body !== undefined) statements = block.body.map((st) => rustFunction(cx.ids, cx.rust, crate, st));
-    const made: Module = { path: key, file: `rust:${crate}`, base: this.modules.length * (FILE_SPAN as usize), src: "", statements, targets: noTargets(), globals: new Map<string, Module>() };
+    // Each interface a Rust type implements is imported as the file declaring the block names it.
+    let targets = noTargets();
+    const scope = this.rustScopes.get(realpathSync(declaring));
+    let named = new Set<string>();
+    let imports: Stmt[] = [];
+    if (block.body !== undefined && scope !== undefined) {
+      for (const st of block.body) {
+        const c = unwrapped(st);
+        if (c.kind !== "class") continue;
+        for (const t of c.implements) {
+          if (t.kind !== "ref") continue;
+          const name = t.name.split(".")[0]!;
+          if (named.has(name)) continue;
+          named.add(name);
+          const imported = rustImport(cx.ids, scope, name, `./${basename(declaring)}`, t);
+          if (imported === undefined || imported.kind !== "import") continue;
+          const target = this.target(cx, read, declaring, realpathSync(declaring), imported, imported.module, []);
+          targets.set(cloneStmt(imported), target);
+          imports.push(imported);
+        }
+      }
+    }
+    imports.reverse();
+    while (imports.length > 0) statements.unshift(imports.pop()!);
+    const made: Module = { path: key, file: `rust:${crate}`, base: this.modules.length * (FILE_SPAN as usize), src: "", statements, targets, globals: new Map<string, Module>() };
     const handle = handleOf(made);
     this.byPath.set(key, handleOf(made));
     this.modules.push(made);
@@ -518,6 +572,42 @@ function declaredName(s: Ref<Stmt>): string | undefined {
   return undefined;
 }
 
+// What a file declaring a Rust block names at its top level: its imports, and the names it
+// declares itself.
+type RustScope = { imports: Stmt[]; declared: string[] };
+
+function rustScopeOf(statements: Ref<Stmt[]>): RustScope {
+  let imports: Stmt[] = [];
+  let declared: string[] = [];
+  for (const s of statements) {
+    if (s.kind === "import") imports.push(cloneStmt(s));
+    const name = declaredName(unwrapped(s));
+    if (name !== undefined) declared.push(name);
+  }
+  return { imports, declared };
+}
+
+// An import of `name` alone for a Rust module, at `at`: as the declaring file imports it, or from
+// that file itself (`self`) when it declares it there, which it must then export. A name it has
+// neither way is left to the checker, which says it can't find it.
+function rustImport(ids: Mut<Ids>, scope: Ref<RustScope>, name: string, self: string, at: Ref<TypeNode>): Stmt | undefined {
+  for (const s of scope.imports) {
+    if (s.kind !== "import") continue;
+    if (s.default === name) return importOf(ids, s.module, name, undefined, undefined, at);
+    if (s.namespace === name) return importOf(ids, s.module, undefined, name, undefined, at);
+    if (s.named !== undefined) {
+      for (const sp of s.named) if ((sp.alias ?? sp.name) === name) return importOf(ids, s.module, undefined, undefined, { name: sp.name, alias: sp.alias }, at);
+    }
+  }
+  if (!scope.declared.includes(name)) return undefined;
+  return importOf(ids, self, undefined, undefined, { name, alias: undefined }, at);
+}
+
+function importOf(ids: Mut<Ids>, module: string, d: string | undefined, ns: string | undefined, one: { name: string; alias: string | undefined } | undefined, at: Ref<TypeNode>): Stmt {
+  const named: Specifier[] | undefined = one !== undefined ? [{ id: nextId(ids), name: one.name, alias: one.alias, typeOnly: false, start: at.start, end: at.end }] : undefined;
+  return { id: nextId(ids), kind: "import", typeOnly: false, defer: false, default: d, namespace: ns, named, module, attributes: undefined, start: at.start, end: at.end };
+}
+
 // `declare module "rust:<crate>" { ... }`.
 function isRustBlock(s: Ref<Stmt>): boolean {
   return s.kind === "declare" && s.body.kind === "namespace" && s.body.quoted && s.body.name.startsWith("rust:");
@@ -552,7 +642,6 @@ function rustClass(ids: Mut<Ids>, rust: Mut<RustTables>, crate: string, c: Ref<E
   if (c.name === undefined || !RUST_NAME.test(c.name)) throw new CompileError("E1004", "a Rust type is a named class, its name letters, digits and '_'", c.start, c.end);
   if (c.typeParams.length > 0) throw new CompileError("E1004", "generic Rust types can't cross to Fish yet", c.typeParams[0]!.start, c.typeParams[0]!.end);
   if (c.extends !== undefined) throw new CompileError("E1004", "a Rust type's class can't extend another", c.extends.start, c.extends.end);
-  if (c.implements.length > 0) throw new CompileError("E1004", "a Rust type's class can't implement an interface yet", c.implements[0]!.start, c.implements[0]!.end);
   const path = rustPath(c.decorators, c.name, "type");
   let members: ClassMember[] = [];
   for (const m of c.members) members.push(rustMember(ids, rust, crate, path, m));
@@ -798,7 +887,7 @@ export function flatten(compilation: Mut<Compilation>, loaded: Mut<Loaded>, libr
         const missing = name === "default" ? "no default export" : `no export named '${name}'`;
         throw new CompileError(inner ? "E0903" : "E0902", inner ? `'${name}' is private to the package '${owner.name}'; only what its lib ${owner.lib} exports is public` : `the package '${owner.name}' has ${missing} in its lib ${owner.lib}${hidden}`, at.start, at.end);
       }
-      throw new CompileError("E0902", name === "default" ? `'${from.file}' has no default export; add 'export default' before what it should give${hidden}` : `'${from.file}' has no export named '${name}'${hidden}`, at.start, at.end);
+      throw new CompileError("E0902", name === "default" ? `'${from.file}' has no default export; add 'export default' before what it should give${hidden}` : `'${from.file}' has no export named '${name}'${hidden !== "" ? hidden : didYouMean(name, [...all[imp.from]!.exports.keys()])}`, at.start, at.end);
     }
   }
   const taken = settledUniques(all);
@@ -863,6 +952,7 @@ export function reparsedFile(ids: Mut<Ids>, loaded: Ref<Loaded>, index: usize, t
   lowerImportMeta(ids, parsed, m.path, index === 0);
   if (parsed.some((s) => isRustBlock(s))) return { statements: [], fallback: "the file declares Rust" };
   if (m.rc === true) return { statements: [], fallback: "the file is in the reference-counted edition" };
+  if (m.spaced === true || parsed.some((s) => s.kind === "namespace" || (s.kind === "export" && s.body.kind === "namespace"))) return { statements: [], fallback: "the file declares or imports namespaces" };
   // What a macro made of the file is in the program, which the file as written isn't.
   if (parsed.some((s) => decorated(s))) return { statements: [], fallback: "the file has decorators or macros" };
   const known = m.targets.ids();
@@ -1202,13 +1292,13 @@ function unnamed(f: Ref<Func>): boolean {
 // head's bindings and a catch clause's name in its handler. `visit` returns true when it has
 // handled a node and its children; only names `matters` cares about are tracked. A walk records
 // the first error it finds, and stops there.
-interface Scoping {
+export interface Scoping {
   matters(name: string): boolean;
   visit(this: Mut<this>, n: Ref<AnyNode>, hidden: Ref<Set<string>>): boolean;
   stopped(): boolean;
 }
 
-function scopedWalk(w: Mut<Scoping>, n: AnyNode, hidden: Ref<Set<string>>): void {
+export function scopedWalk(w: Mut<Scoping>, n: AnyNode, hidden: Ref<Set<string>>): void {
   if (w.stopped()) return;
   if (n.of === "stmts") {
     let declared: string[] = [];
@@ -1951,7 +2041,7 @@ function bindingsIn(n: AnyNode, found: Mut<string[]>): void {
 }
 
 // The top-level names a declaration introduces.
-function namesOf(s: Ref<Stmt>): string[] {
+export function namesOf(s: Ref<Stmt>): string[] {
   switch (s.kind) {
     case "function": case "enum": case "typeAlias": case "interface":
       return [s.name];

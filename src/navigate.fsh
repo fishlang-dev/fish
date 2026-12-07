@@ -7,7 +7,8 @@ import type { Checked } from "./check.fsh";
 import type { ClassInfo } from "./classes.fsh";
 import { movedOffset, type Source } from "./diag.fsh";
 import type { Module } from "./modules.fsh";
-import type { Callee, Site } from "./nodes.fsh";
+import { walk, type Callee, type Site } from "./nodes.fsh";
+import type { AnyNode } from "./walk.fsh";
 import type { Expr, Stmt } from "./parser.fsh";
 import { TypeMap, type ClassType, type Type, type Typing } from "./typing.fsh";
 import { builtinMembers } from "./values.fsh";
@@ -68,6 +69,7 @@ export class Index {
     let seen = new Set<string>();
     for (let i: usize = 1; i <= arenas.instanceCount(); i++) {
       const instance = arenas.instanceOf(i as InstanceId);
+      for (const [e, t] of instance.types.entries()) this.statics(seen, checked, modules, sources, e, t);
       for (const [node, local] of instance.locals.entries()) {
         if (checked.tables.declarations.has(node.id)) continue;
         const decl = localDecls.get(local);
@@ -93,7 +95,35 @@ export class Index {
         if (field !== undefined) this.use(seen, named(modules, sources, e.object!.end, e.end, e.name!), field!);
       }
     }
-    for (const m of modules) this.imports(seen, modules, sources, m);
+    for (const m of modules) {
+      this.imports(seen, modules, sources, m);
+      this.types(seen, modules, sources, m);
+    }
+  }
+
+  // An enum member read, `Color.Red`, names the member's declaration; a class's static field read,
+  // `C.x`, which the checker rewrites into a read of a const but whose site stays the member's,
+  // names the field's.
+  statics(this: Mut<this>, seen: Mut<Set<string>>, checked: Ref<Checked>, modules: Ref<Module[]>, sources: Ref<Source[]>, e: Ref<Site>, t: Type) {
+    if (e.kind !== "member" || e.name === undefined || e.object === undefined) return;
+    const at = named(modules, sources, e.object!.end, e.end, e.name!);
+    const r = checked.tables.typing.recOf(t);
+    if (r?.kind === "literal" && r.owner !== undefined) {
+      const member = enumMembers(modules, r.owner!.enum).find((m) => m.name === r.owner!.member);
+      if (member !== undefined) this.use(seen, at, named(modules, sources, member!.start, member!.end, member!.name));
+      return;
+    }
+    const owner = textOf(modules, e.start, e.object!.end);
+    if (!/^[A-Za-z_$][\w$]*$/.test(owner)) return;
+    const arenas: Ref<Arenas> = checked.tables.arenas;
+    for (let c: usize = 1; c <= arenas.classCount(); c++) {
+      const info: Ref<ClassInfo> = arenas.classOf(c as ClassId);
+      const cr = checked.tables.typing.recOf(info.type);
+      if (cr?.kind !== "class" || cr.name !== owner) continue;
+      const field = info.staticFields.get(e.name!);
+      if (field !== undefined) this.use(seen, at, named(modules, sources, field!.start, field!.end, e.name!));
+      return;
+    }
   }
 
   use(this: Mut<this>, seen: Mut<Set<string>>, at: Declared, decl: Declared) {
@@ -109,14 +139,14 @@ export class Index {
   imports(this: Mut<this>, seen: Mut<Set<string>>, modules: Ref<Module[]>, sources: Ref<Source[]>, m: Ref<Module>) {
     for (const s of m.statements) {
       if (s.kind !== "import") continue;
-      const target = m.targets.get(s);
+      const target = loadedAt(modules, m.targets.get(s)?.base);
       if (target === undefined) continue;
       const quoted = named(modules, sources, s.start, s.end, s.module, true);
       const base = here(sources, target!.base);
       this.use(seen, quoted, { start: base, end: base });
       if (s.named !== undefined) {
         for (const spec of s.named!) {
-          const decl = topLevel(modules, sources, target!, spec.name);
+          const decl = exported(modules, sources, target!, spec.name, 0);
           if (decl !== undefined) this.use(seen, named(modules, sources, spec.start, spec.end, spec.name), decl!);
         }
       }
@@ -124,6 +154,53 @@ export class Index {
         const decl = topLevel(modules, sources, target!, "default");
         if (decl !== undefined) this.use(seen, named(modules, sources, s.start, s.end, s.default!), decl!);
       }
+    }
+  }
+
+  // Each type a module writes, as in `let x: Foo`, `implements Foo`, `type A = Foo` or a class's
+  // `extends Foo`, names its declaration in the module or in the file it is imported from; a
+  // re-export's module string names its file, and each name it re-exports that file's declaration.
+  // std's modules are left out: nothing navigates into them by their types.
+  types(this: Mut<this>, seen: Mut<Set<string>>, modules: Ref<Module[]>, sources: Ref<Source[]>, m: Ref<Module>) {
+    if (m.path.startsWith("std:")) return;
+    for (const s of m.statements) {
+      if (s.kind === "exportNamed" || s.kind === "exportAll") {
+        this.reexports(seen, modules, sources, m, s);
+        continue;
+      }
+      let refs: { name: string; start: usize; end: usize }[] = [];
+      let params = new Set<string>();
+      walk({ of: "stmt", node: s }, (n) => {
+        if (n.of === "typeParam") params.add(n.node.name);
+        const ref = written(n);
+        if (ref !== undefined) refs.push(ref!);
+      });
+      // ponytail: a type parameter anywhere in the statement hides a top-level type of its name
+      // throughout it; scoping each parameter to its own declaration would need a scoped walk.
+      for (const r of refs) {
+        if (params.has(r.name)) continue;
+        const decl = declaredFor(modules, sources, m, r.name);
+        if (decl !== undefined) this.use(seen, named(modules, sources, r.start, r.end, r.name), decl!);
+      }
+    }
+  }
+
+  reexports(this: Mut<this>, seen: Mut<Set<string>>, modules: Ref<Module[]>, sources: Ref<Source[]>, m: Ref<Module>, s: Ref<Stmt>) {
+    const target = loadedAt(modules, m.targets.get(s)?.base);
+    if (s.kind === "exportAll") {
+      if (target === undefined) return;
+      const base = here(sources, target!.base);
+      this.use(seen, named(modules, sources, s.start, s.end, s.module, true), { start: base, end: base });
+      return;
+    }
+    if (s.kind !== "exportNamed") return;
+    if (s.module !== undefined && target !== undefined) {
+      const base = here(sources, target!.base);
+      this.use(seen, named(modules, sources, s.start, s.end, s.module!, true), { start: base, end: base });
+    }
+    for (const spec of s.specifiers) {
+      const decl = s.module === undefined ? declaredFor(modules, sources, m, spec.name) : target === undefined ? undefined : exported(modules, sources, target!, spec.name, 0);
+      if (decl !== undefined) this.use(seen, named(modules, sources, spec.start, spec.end, spec.name), decl!);
     }
   }
 
@@ -225,6 +302,15 @@ function fieldOf(checked: Ref<Checked>, sources: Ref<Source[]>, classes: Ref<Typ
   return undefined;
 }
 
+// The check's text from `first` to `last`, within one module.
+function textOf(modules: Ref<Module[]>, first: usize, last: usize): string {
+  for (const m of modules) {
+    if (first < m.base || last > m.base + m.src.length) continue;
+    return m.src.slice((first - m.base) as i64, (last - m.base) as i64);
+  }
+  return "";
+}
+
 // Where an offset of the check is in its file's text now, in the program's offsets.
 export function here(sources: Ref<Source[]>, offset: usize): usize {
   for (let i = sources.length; i > 0; i--) {
@@ -258,6 +344,64 @@ function named(modules: Ref<Module[]>, sources: Ref<Source[]>, first: usize, las
   return { start, end: start };
 }
 
+// The type name a node writes: a type reference's first name, or a class's `extends` base.
+function written(n: AnyNode): { name: string; start: usize; end: usize } | undefined {
+  if (n.of === "typeNode" && n.node.kind === "ref") return { name: n.node.name.split(".")[0]!, start: n.node.start, end: n.node.end };
+  if (n.of === "stmt" && n.node.kind === "class" && n.node.extends !== undefined) return heritage(n.node.extends!);
+  if (n.of === "classNode" && n.node.extends !== undefined) return heritage(n.node.extends!);
+  return undefined;
+}
+
+function heritage(e: Ref<Expr>): { name: string; start: usize; end: usize } | undefined {
+  if (e.kind === "ident") return { name: e.name, start: e.start, end: e.end };
+  if (e.kind === "instantiation") return heritage(e.expr);
+  return undefined;
+}
+
+// What `name` names in module `m`: its own top-level declaration, or the declaration of the name it
+// imports as `name`.
+function declaredFor(modules: Ref<Module[]>, sources: Ref<Source[]>, m: Ref<Module>, name: string, depth: usize = 0): Declared | undefined {
+  const own = topLevel(modules, sources, m, name);
+  if (own !== undefined) return own;
+  for (const s of m.statements) {
+    if (s.kind !== "import" || s.named === undefined) continue;
+    const target = loadedAt(modules, m.targets.get(s)?.base);
+    if (target === undefined) continue;
+    for (const spec of s.named!) if ((spec.alias ?? spec.name) === name) return exported(modules, sources, target!, spec.name, depth + 1);
+  }
+  return undefined;
+}
+
+// The declaration module `m` exports as `name`: its own, or one it re-exports, followed through
+// the files re-exporting it.
+function exported(modules: Ref<Module[]>, sources: Ref<Source[]>, m: Ref<Module>, name: string, depth: usize): Declared | undefined {
+  const own = topLevel(modules, sources, m, name);
+  if (own !== undefined || depth > 16) return own;
+  for (const s of m.statements) {
+    if (s.kind === "exportNamed") {
+      for (const spec of s.specifiers) {
+        if ((spec.alias ?? spec.name) !== name) continue;
+        const target = loadedAt(modules, m.targets.get(s)?.base);
+        if (s.module === undefined) return declaredFor(modules, sources, m, spec.name, depth + 1);
+        return target === undefined ? undefined : exported(modules, sources, target!, spec.name, depth + 1);
+      }
+    } else if (s.kind === "exportAll" && s.alias === undefined) {
+      const target = loadedAt(modules, m.targets.get(s)?.base);
+      const found = target === undefined ? undefined : exported(modules, sources, target!, name, depth + 1);
+      if (found !== undefined) return found;
+    }
+  }
+  return undefined;
+}
+
+// The module loaded at `base`: an import's or re-export's target as loaded, since the targets table
+// holds each as it was before its own statements were read.
+function loadedAt(modules: Ref<Module[]>, base: usize | undefined): Ref<Module> | undefined {
+  if (base === undefined) return undefined;
+  for (let i: usize = 0; i < modules.length; i++) if (modules[i]!.base === base) return modules[i]!;
+  return undefined;
+}
+
 // A module's top-level declaration of `name`, exported or not.
 function topLevel(modules: Ref<Module[]>, sources: Ref<Source[]>, m: Ref<Module>, name: string): Declared | undefined {
   for (const s of m.statements) {
@@ -278,8 +422,26 @@ function declares(s: Ref<Stmt>, name: string): boolean {
   return false;
 }
 
-// A member completion offers: a field, a method, or an accessor read as a property.
-export type Member = { name: string; kind: "field" | "method" | "property"; type?: Type };
+// A member completion offers: a field, a method, an accessor read as a property, or an enum's member.
+export type Member = { name: string; kind: "field" | "method" | "property" | "enumMember"; type?: Type };
+
+// The members of the enum `name` declared at a module's top level, exported or not, by where each
+// is written.
+function enumMembers(modules: Ref<Module[]>, name: string): { name: string; start: usize; end: usize }[] {
+  for (const m of modules) {
+    for (const s of m.statements) {
+      const found = enumIn(s, name);
+      if (found.length > 0) return found;
+    }
+  }
+  return [];
+}
+
+function enumIn(s: Ref<Stmt>, name: string): { name: string; start: usize; end: usize }[] {
+  if (s.kind === "export") return enumIn(s.body, name);
+  if (s.kind !== "enum" || s.name !== name) return [];
+  return s.members.map((m) => ({ name: m.name, start: m.start, end: m.end }));
+}
 
 // The members a value of type `t` offers after `.` at `offset`. A private or `#` member is offered
 // only inside its own class, where using it compiles, and std's `__` names never are. A string's,
@@ -340,8 +502,9 @@ export function membersOf(checked: Mut<Checked>, t: Type, offset: usize): Member
   return unique(out);
 }
 
-// The statics of the class named `name`: its static methods and accessors and its static fields.
-export function staticsOf(checked: Ref<Checked>, name: string, offset: usize): Member[] {
+// The statics of the class named `name`: its static methods and accessors and its static fields;
+// or the members of the enum named `name`.
+export function staticsOf(checked: Ref<Checked>, modules: Ref<Module[]>, name: string, offset: usize): Member[] {
   const arenas: Ref<Arenas> = checked.tables.arenas;
   let out: Member[] = [];
   for (let c: usize = 1; c <= arenas.classCount(); c++) {
@@ -355,8 +518,9 @@ export function staticsOf(checked: Ref<Checked>, name: string, offset: usize): M
       if (offered(shown, arenas.bodyOf(body).access, inside)) out.push({ name: shown, kind });
     }
     for (const [key, f] of info.staticFields) if (offered(key, f.access, inside)) out.push({ name: key, kind: "field" });
-    break;
+    return unique(out);
   }
+  for (const m of enumMembers(modules, name)) out.push({ name: m.name, kind: "enumMember" });
   return unique(out);
 }
 

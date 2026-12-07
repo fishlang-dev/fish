@@ -972,8 +972,11 @@ function* g(): Generator<i64> {
 function main() {
   const it = g();
 }
-// error: 'yield' statements in a 'try' with a 'finally' are not supported yet
+// error: 'yield' statements in a 'finally' are not supported yet
 // case: generator_yield_in_try_finally
+// expect: 1
+// expect: cleanup
+// expect: after
 function* g(): Generator<i64> {
   try {
     yield 1;
@@ -989,7 +992,6 @@ function main() {
   }
   console.log("after");
 }
-// error: 'yield' statements in a 'try' with a 'finally' are not supported yet
 // case: generator_yield_outside
 function main() {
   yield 1;
@@ -1250,3 +1252,61 @@ function main() {
   b.items.push("b");
   console.log(b.copy().join(","));
 }
+// case: generator_return
+// expect: 1
+// expect: cleanup
+// expect: true true
+// `return()` ends a generator where it stopped, running its `finally` blocks.
+function* count(): Generator<i64> {
+  try {
+    yield 1;
+    yield 2;
+  } finally {
+    console.log("cleanup");
+  }
+}
+function main() {
+  let g = count();
+  const a = g.next();
+  if (a.done === false) console.log(a.value);
+  const r = g.return();
+  const after = g.next();
+  console.log(r.done, after.done);
+}
+// case: generator_return_unstarted
+// expect: true
+// A generator ended before it started never runs its body.
+function* noisy(): Generator<i64> {
+  console.log("ran");
+  yield 1;
+}
+function main() {
+  let g = noisy();
+  const r = g.return();
+  console.log(r.done && g.next().done);
+}
+// case: generator_break_returns
+// expect: 1
+// expect: 2
+// expect: closed
+// expect: after
+// `break` in `for...of` ends the generator through `return()`.
+function* count(): Generator<i64> {
+  try {
+    let i = 1;
+    while (true) yield i++;
+  } finally {
+    console.log("closed");
+  }
+}
+function main() {
+  for (const n of count()) {
+    console.log(n);
+    if (n === 2) break;
+  }
+  console.log("after");
+}
+// case: generator_return_valued
+// error: 'return()' on a generator that returns a value
+function* g(): Generator<i64, string> { yield 1; return "x"; }
+function main() { let it = g(); it.return(); }

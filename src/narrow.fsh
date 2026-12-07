@@ -69,7 +69,7 @@ export function literalValue(e: Ref<Expr>): string | bigint | boolean | undefine
 
 // What a condition's check asks of each member of the type it splits: whether it fits a type
 // predicate's, a recorded `in` verdict, a collection's kind, a class, a `typeof` name, being
-// empty, being a literal, or having a field of a literal.
+// empty, being a literal, or having a field of a literal or an empty field.
 type Test =
   | { kind: "fits"; type: Type }
   | { kind: "pattern"; type: Type }
@@ -79,7 +79,8 @@ type Test =
   | { kind: "category"; name: string }
   | { kind: "null" }
   | { kind: "literal"; value: string | bigint | boolean }
-  | { kind: "field"; name: string; optional: boolean; value: string | bigint | boolean };
+  | { kind: "field"; name: string; optional: boolean; value: string | bigint | boolean }
+  | { kind: "emptyField"; name: string; optional: boolean };
 
 // What narrowing needs from the body it checks: each expression's type and binding as checked,
 // which variables may narrow, the key a field path narrows under, and a type predicate's call.
@@ -168,9 +169,16 @@ export function guard<H extends GuardHost>(host: Mut<H>, written: Ref<Expr>): Gu
 // What comparing `subject` with `other` proves, if `other` is empty or a literal.
 /** @throws {CompileError} */
 function compared<H extends GuardHost>(host: Mut<H>, subject: Ref<Expr>, other: Ref<Expr>, positive: boolean): Guard | undefined {
-  // `x === null` leaves x's empty member, and `x !== null` the rest.
+  // `x === null` leaves x's empty member, and `x !== null` the rest. `x.error === null` also
+  // leaves x's members whose `error` may be empty, as a literal field check does.
   const empty = other.kind === "null" || (other.kind === "ident" && other.name === "undefined" && host.localRead(other) === undefined);
-  if (empty && (subject.kind === "ident" || subject.kind === "member")) return split(host, subject, { kind: "null" }, positive, "null");
+  if (empty && subject.kind === "ident") return split(host, subject, { kind: "null" }, positive, "null");
+  if (empty && subject.kind === "member") {
+    const own = split(host, subject, { kind: "null" }, positive, "null");
+    const whole = split(host, subject.object, { kind: "emptyField", name: subject.name, optional: subject.optional }, positive);
+    if (host.pathKey(subject) !== undefined) return { yes: both(own.yes, unreachable(whole.yes)), no: both(own.no, unreachable(whole.no)) };
+    return { yes: both(own.yes, whole.yes), no: both(own.no, whole.no) };
+  }
   const value = literalValue(other);
   if (value === undefined) return undefined;
   // `x === "up"` leaves x's member for that literal. `x.kind === "up"` leaves the members
@@ -293,6 +301,20 @@ function verdict(typing: Mut<Typing>, test: Ref<Test>, m: Type): Verdict {
         return r.members.some((k) => is(typing, k, test.value)) ? "both" : "no";
       }
       return r !== undefined && r.kind === "literal" ? "no" : "both";
+    }
+    case "emptyField": {
+      // Through `?.`, an empty object's field reads as empty.
+      if (m === "null") return test.optional ? "yes" : "both";
+      const held = typing.unfold(m);
+      const found = typeof held === "string" ? undefined : typing.fieldsOf(held).find((f) => f.name === test.name);
+      if (found === undefined) return "both";
+      if (found.type === "null") return "yes";
+      // A nullable field may be either, and so may a JsValue or a field whose type isn't known yet.
+      if (typing.holdsPlainJs(found.type)) return "both";
+      if (typeof found.type === "string") return "no";
+      const r = typing.rec(found.type);
+      if (r.kind === "union") return r.members.includes("null") ? "both" : "no";
+      return r.kind === "param" || r.kind === "unknown" || r.kind === "ref" ? "both" : "no";
     }
   }
   return "both";

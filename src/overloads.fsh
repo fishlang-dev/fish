@@ -81,22 +81,8 @@ export function lowerOverloads(ids: Mut<Ids>, program: Stmt[]): Stmt[] {
     let wrappers: Func[] = [];
     let overloadNames: string[] = [];
     for (let n: usize = 0; run.length > 0; n++) {
-      let sig = run.shift()!;
-      const params = signatureParams(ids, sig.params);
-      let args: Expr[] = [];
-      for (const p of params) args.push(argument(ids, p));
-      const call: Expr = { id: nextId(ids), kind: "call", callee: { id: nextId(ids), kind: "ident", name: fname, start: sig.start, end: sig.end }, typeArgs: [], args, optional: false, implementation: true, start: sig.start, end: sig.end };
-      const throws = sig.throws !== undefined ? sig.throws : implThrowsClone(ids, implStmt);
-      const [retType, body] = wrapped(ids, sig.start, sig.end, sig.returnType, call);
-      const overloadName = `${fname} overload ${n + 1}`;
-      overloadNames.push(overloadName);
-      sig.id = nextId(ids);
-      sig.name = overloadName;
-      sig.params = params;
-      sig.returnType = retType;
-      sig.body = body;
-      sig.signature = true;
-      sig.throws = throws;
+      const sig = signatureFunction(ids, run.shift()!, fname, n, implStmt);
+      overloadNames.push(sig.name);
       wrappers.push(sig);
     }
     replaceStmtFunc(rewrites, implStmt, overloadNames);
@@ -104,8 +90,101 @@ export function lowerOverloads(ids: Mut<Ids>, program: Stmt[]): Stmt[] {
     for (let w = wrappers; w.length > 0; ) out.push(w.shift()!);
   }
   holdsClasses(ids, rewrites, out);
+  holdsNested(ids, rewrites, out);
   rebuiltStmts(out, rewrites);
   return out;
+}
+
+// A signature as a function of its own, the `n`th of `fname`'s, calling the implementation.
+/** @throws {CompileError} */
+function signatureFunction(ids: Mut<Ids>, sig: Func, fname: string, n: usize, implementation: Ref<Stmt>): Func {
+  let out = sig;
+  const params = signatureParams(ids, out.params);
+  let args: Expr[] = [];
+  for (const p of params) args.push(argument(ids, p));
+  const call: Expr = { id: nextId(ids), kind: "call", callee: { id: nextId(ids), kind: "ident", name: fname, start: out.start, end: out.end }, typeArgs: [], args, optional: false, implementation: true, start: out.start, end: out.end };
+  const throws = out.throws !== undefined ? out.throws : implThrowsClone(ids, implementation);
+  const [retType, body] = wrapped(ids, out.start, out.end, out.returnType, call);
+  out.id = nextId(ids);
+  out.name = `${fname} overload ${n + 1}`;
+  out.params = params;
+  out.returnType = retType;
+  out.body = body;
+  out.signature = true;
+  out.throws = throws;
+  return out;
+}
+
+// Overloads in the statement lists inside the program, a function's, a block's or a namespace's,
+// lowered in place: the signatures and implementation are replaced in turn by the implementation
+// and then each signature's function, so each list keeps its length.
+/** @throws {CompileError} */
+function holdsNested(ids: Mut<Ids>, rewrites: Mut<Rewrites>, program: Ref<Stmt[]>) {
+  let failed: CompileError | undefined = undefined;
+  walkWhile({ of: "stmts", node: program }, (item) => {
+    try {
+      // The walk passes through statement lists without giving them, so each is reached from
+      // the node holding it.
+      if (item.of === "stmt") {
+        const st = item.node;
+        if (st.kind === "function" && st.body !== undefined) lowerRuns(ids, rewrites, st.body!);
+        else if (st.kind === "block") lowerRuns(ids, rewrites, st.body);
+        else if (st.kind === "namespace" && st.body !== undefined) lowerRuns(ids, rewrites, st.body!);
+      } else if (item.of === "expr") {
+        const ex = item.node;
+        if (ex.kind === "function") lowerRuns(ids, rewrites, ex.body);
+        else if (ex.kind === "arrow" && Array.isArray(ex.body)) lowerRuns(ids, rewrites, ex.body);
+      }
+      return true;
+    } catch (e) {
+      if (e instanceof CompileError) failed = e;
+      return false;
+    }
+  });
+  if (failed !== undefined) throw failed!;
+}
+
+/** @throws {CompileError} */
+function lowerRuns(ids: Mut<Ids>, rewrites: Mut<Rewrites>, list: Ref<Stmt[]>) {
+  let k: usize = 0;
+  while (k < list.length) {
+    const fname = sigName(list[k]!);
+    if (fname === undefined) {
+      k++;
+      continue;
+    }
+    let j = k;
+    while (j < list.length && sigName(list[j]!) === fname) j++;
+    if (j >= list.length || !isImplFor(list[j]!, fname)) {
+      k = j;
+      continue;
+    }
+    const implStmt: Ref<Stmt> = list[j]!;
+    let impl = funcCopy(implStmt);
+    if (impl.async || impl.generator) throw unsupported("overloads of async functions and generators", span(impl));
+    let wrappers: Func[] = [];
+    let overloadNames: string[] = [];
+    for (let n: usize = 0; k + n < j; n++) {
+      const sig = signatureFunction(ids, funcCopy(list[k + n]!), fname, n, implStmt);
+      overloadNames.push(sig.name);
+      wrappers.push(sig);
+    }
+    impl.overloadNames = overloadNames;
+    replaceIn(rewrites, list[k]!, impl);
+    for (let n: usize = 0; wrappers.length > 0; n++) replaceIn(rewrites, list[k + n + 1]!, wrappers.shift()!);
+    k = j + 1;
+  }
+}
+
+function funcCopy(s: Ref<Stmt>): Func {
+  if (s.kind === "export" && s.body.kind === "function") return cloneFunc(s.body);
+  assert(s.kind === "function", "internal error: funcCopy on a statement that is no function");
+  return cloneFunc(s);
+}
+
+function replaceIn(rewrites: Mut<Rewrites>, s: Ref<Stmt>, by: Func): void {
+  if (s.kind === "export" && s.body.kind === "function") rewrites.replaceFunc(s.body, by);
+  else if (s.kind === "function") rewrites.replaceFunc(s, by);
 }
 
 // Every class, declared or written as an expression, has its method overloads lowered.

@@ -855,3 +855,14 @@ class A {
   z(): i64 { return 3; }
 }
 function main() { console.log(outer()); }
+// case: macro_statement_list_splice
+// expect: 1 2
+// expect: 3
+macro function withLines(input: AstStmt): Ast[] {
+  const lines: AstStmt[] = [quote`console.log(1, 2);`, quote`console.log(3);`];
+  return [input, quote`function ${ident("printed")}() { ${lines}; }`];
+}
+@withLines function base() {}
+function main() {
+  printed();
+}

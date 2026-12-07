@@ -206,12 +206,15 @@ function main() {
 }
 // error: can't return a reference to 's', which belongs to this function
 // case: closure_field_initializer
-// Storing a closure in a field needs the heap, which isn't built yet.
+// An arrow initializing a field is stored as the callable its signature describes.
 class H {
   f = () => 1
 }
-function main() {}
-// error: functions stored in fields are not supported yet
+function main() {
+  const h = new H()
+  print(h.f())
+}
+// expect: 1
 // case: closure_field_type
 // A function type in a field holds a closure, boxed.
 class H {

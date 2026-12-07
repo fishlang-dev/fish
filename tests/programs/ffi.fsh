@@ -227,9 +227,199 @@ function main() {}
 declare function printf(format: Ptr<u8>, ...rest: i64[]): i32;
 
 function main() {}
-// error: variadic C functions are not supported yet
+// error: a C function's variadic arguments are written last, as '...args: CVarArgs'
 // case: ffi_string_parameter
 declare function puts(s: string): i32;
 
 function main() {}
 // error: a C function's parameter can't be a 'string'; C takes numbers, booleans, raw pointers like 'Ptr<u8>' and '@c' structs
+// case: ffi_variadic
+declare function snprintf(out: MutPtr<u8>, size: usize, format: Ptr<u8>, ...args: CVarArgs): i32;
+declare function printf(format: Ptr<u8>, ...args: CVarArgs): i32;
+
+function main() {
+  let buf: u8[] = [];
+  for (let i = 0; i < 64; i++) buf.push(0);
+  const n: i32 = 42;
+  const half: f32 = 0.5;
+  const small: i8 = -5;
+  unsafe {
+    snprintf(mutPtrOf(buf[0]), 64, cString("%d %lld %.2f %.1f %d %d"), n, 9000000000, 2.25, half, small, true);
+  }
+  console.log(unsafe { fromCString(ptrOf(buf[0])) });
+  unsafe {
+    snprintf(mutPtrOf(buf[0]), 64, cString("%s|%c|%u"), cString("fish"), 65 as i32, 255 as u8);
+  }
+  console.log(unsafe { fromCString(ptrOf(buf[0])) });
+  const written = unsafe { snprintf(mutPtrOf(buf[0]), 64, cString("none")) };
+  console.log(written, unsafe { fromCString(ptrOf(buf[0])) });
+  unsafe {
+    printf(cString("%s %d\n"), cString("printf"), 7 as i32);
+  }
+  console.log("after");
+}
+// expect: 42 9000000000 2.25 0.5 -5 1
+// expect: fish|A|255
+// expect: 4 none
+// expect: printf 7
+// expect: after
+// case: ffi_variadic_string_argument
+declare function printf(format: Ptr<u8>, ...args: CVarArgs): i32;
+
+function main() {
+  unsafe {
+    printf(cString("%s\n"), "fish");
+  }
+}
+// error: a C function's variadic argument can't be a 'string'; C takes numbers, booleans and raw pointers like 'Ptr<u8>' there
+// case: ffi_variadic_struct
+@c
+class Pair {
+  a: i32 = 0;
+  b: i32 = 0;
+}
+
+declare function show(p: Pair, ...args: CVarArgs): void;
+
+function main() {}
+// error: a variadic C function can't take or give a '@c' struct; pass a pointer to it
+// case: ffi_variadic_too_few
+declare function printf(format: Ptr<u8>, ...args: CVarArgs): i32;
+
+function main() {
+  unsafe {
+    printf();
+  }
+}
+// error: expected at least 1 argument, but got 0
+// case: ffi_function_pointers
+declare function qsort(base: MutPtr<i32>, count: usize, size: usize, compare: (a: Ptr<i32>, b: Ptr<i32>) => i32): void;
+
+function ascending(a: Ptr<i32>, b: Ptr<i32>): i32 {
+  return unsafe { a.read() - b.read() };
+}
+
+function descending(a: Ptr<i32>, b: Ptr<i32>): i32 {
+  return unsafe { b.read() - a.read() };
+}
+
+function main() {
+  let xs: i32[] = [5, -2, 9, 0, 3];
+  unsafe {
+    qsort(mutPtrOf(xs[0]), 5, sizeOf<i32>(), ascending);
+  }
+  console.log(xs[0], xs[1], xs[2], xs[3], xs[4]);
+  unsafe {
+    qsort(mutPtrOf(xs[0]), 5, sizeOf<i32>(), descending);
+  }
+  console.log(xs[0], xs[1], xs[2], xs[3], xs[4]);
+}
+// expect: -2 0 3 5 9
+// expect: 9 5 3 0 -2
+// case: ffi_function_pointer_arrow
+declare function qsort(base: MutPtr<i32>, count: usize, size: usize, compare: (a: Ptr<i32>, b: Ptr<i32>) => i32): void;
+
+function main() {
+  let xs: i32[] = [2, 1];
+  unsafe {
+    qsort(mutPtrOf(xs[0]), 2, 4, (a: Ptr<i32>, b: Ptr<i32>): i32 => 0);
+  }
+}
+// error: C takes a function pointer here, which is the name of a top-level function
+// case: ffi_function_pointer_mismatch
+declare function qsort(base: MutPtr<i32>, count: usize, size: usize, compare: (a: Ptr<i32>, b: Ptr<i32>) => i32): void;
+
+function wider(a: Ptr<i64>, b: Ptr<i64>): i32 {
+  return 0;
+}
+
+function main() {
+  let xs: i32[] = [2, 1];
+  unsafe {
+    qsort(mutPtrOf(xs[0]), 2, 4, wider);
+  }
+}
+// error: 'wider' doesn't match the C function pointer type
+// case: ffi_function_pointer_type
+declare function each(f: (s: string) => void): void;
+
+function main() {}
+// error: a C function pointer takes and gives numbers, booleans and raw pointers
+// case: ffi_c_globals
+declare let optind: i32;
+declare const opterr: i32;
+
+function main() {
+  console.log(unsafe { optind }, unsafe { opterr });
+  unsafe {
+    optind = 5;
+    optind += 2;
+  }
+  console.log(unsafe { optind });
+}
+// expect: 1 1
+// expect: 7
+// case: ffi_c_global_const_write
+declare const opterr: i32;
+
+function main() {
+  unsafe {
+    opterr = 0;
+  }
+}
+// error: 'opterr' is a C global declared with 'declare const', which Fish only reads; declare it with 'declare let' to write it
+// case: ffi_c_global_outside_unsafe
+declare let optind: i32;
+
+function main() {
+  console.log(optind);
+}
+// error: reading the C global 'optind' can only happen inside 'unsafe { }'
+// case: ffi_c_global_type
+declare const optarg: string;
+
+function main() {
+  console.log(unsafe { optarg });
+}
+// error: the C global 'optarg' can't be a 'string'; a C global is a number, a boolean or a raw pointer
+// case: ffi_arrays_from_pointers
+declare function calloc(count: usize, size: usize): MutPtr<i32>;
+declare function free(p: MutPtr<i32>): void;
+
+function main() {
+  const p = unsafe { calloc(4, 4) };
+  unsafe {
+    for (let i = 0; i < 4; i++) p.offset(i).write((i * 10) as i32);
+  }
+  const copied = unsafe { copyFrom(p, 4) };
+  const view = unsafe { viewFrom(p, 3) };
+  console.log(view.length, view[0], view[2]);
+  unsafe {
+    free(p);
+  }
+  console.log(copied.length, copied[1], copied[3]);
+  const bytes = unsafe { copyFrom(cString("hey"), 3) };
+  console.log(bytes[0], bytes[2]);
+}
+// expect: 3 0 20
+// expect: 4 10 30
+// expect: 104 121
+// case: ffi_view_from_temporary
+function main() {
+  const view = unsafe { viewFrom(cString("abc"), 3) };
+  console.log(view.length);
+}
+// error: 'viewFrom' borrows the variable holding its pointer
+// case: ffi_copy_from_string_elements
+function main() {
+  const p = unsafe { nullPtr<string>() };
+  const strings = unsafe { copyFrom(p, 0) };
+  console.log(strings.length);
+}
+// error: 'copyFrom' reads elements as C lays them out
+// case: ffi_copy_from_outside_unsafe
+function main() {
+  const p = cString("abc");
+  console.log(copyFrom(p, 3).length);
+}
+// error: 'copyFrom' can only happen inside 'unsafe { }'

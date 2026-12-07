@@ -64,7 +64,8 @@ const APP = `async function main(): Promise<void> throws IoError {
     res.headers.set("x-made-by", "fish");
     return res;
   });
-  await serve({ port: 8080 }, app.handler());
+  const server = await serve({ port: 8080 }, app.handler());
+  await server.finished;
 }
 `;
 
