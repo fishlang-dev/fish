@@ -6693,6 +6693,7 @@ static void fsh_index_free(fsh_index *ix) {
 // A sleep's timer is tagged with the sleep's frame, so cancelling one leaves its task's others.
 typedef struct { int64_t deadline; uint64_t seq; fsh_task *task; struct fsh_signal *signal; void *tag; } fsh_timer;
 void fsh_rt_signal_abort(struct fsh_signal *s);
+void fsh_rt_signal_abort_with(struct fsh_signal *s, fsh_str *reason);
 void fsh_rt_signal_release(struct fsh_signal *s);
 static pthread_mutex_t fsh_timer_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t fsh_timer_changed = PTHREAD_COND_INITIALIZER;
