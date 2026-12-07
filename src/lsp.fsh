@@ -3,7 +3,6 @@ import { closeSync, openSync, writeSync } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Checked } from "./check.fsh";
-import { compiledOf } from "./codegen.fsh";
 import { type Session } from "./compilation.fsh";
 import { explainBorrows, explainJson, functionsIn } from "./explain.fsh";
 import { unchanged, type Kept } from "./incremental.fsh";
@@ -18,6 +17,7 @@ import { CompileError, copyNames, formatError, Lines, shown, sourceOf, written, 
 import { STD_BASE } from "./std.fsh";
 import { formatLayouts, layoutsOf } from "./typelayout.fsh";
 import type { Type } from "./typing.fsh";
+import { compiledOf } from "./emit.fsh";
 
 // The parameters of the methods served, each of which names a document; the methods that take
 // none name nothing.

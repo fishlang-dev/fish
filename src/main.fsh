@@ -5,7 +5,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { bodyOf, type Arenas, type Instance } from "./arenas.fsh";
 import { C_KEYWORDS } from "./check.fsh";
-import { codegenChecked, compiledOf, pointerSymbol, shortened, symbolIn, symbolNames, type Emitted, type Options } from "./codegen.fsh";
+import { codegenChecked } from "./codegen.fsh";
 import { demangled, helperName, namesFrom, namesText, plainName } from "./demangle.fsh";
 import { buildFor, fileCosts, formatFiles, formatMemory, formatTimings, formatUsage, FRONT_END, NATIVE_STAGES, newCompilation, newSession, newTimings, objectsNote, partEnd, partStart, stageEnd, stageStart, STOP_STAGES, stopAfter, type BuildFlag, type Compilation, type Peaks, type Reading, type Session, type Tables, type Timings } from "./compilation.fsh";
 import { expanded, sourced } from "./analysis.fsh";
@@ -74,6 +74,7 @@ import { fileAt } from "./program.fsh";
 import { programMade, STD_BASE } from "./std.fsh";
 import { serveDaemon, viaDaemon, type DaemonRequest, type Served } from "./daemon.fsh";
 import { compilerDigest } from "./checkcache.fsh";
+import { compiledOf, pointerSymbol, shortened, symbolIn, symbolNames, type Emitted, type Options } from "./emit.fsh";
 
 export type Panic = "unwind" | "abort";
 

@@ -1,0 +1,1438 @@
+import type { Expr } from "./parser.fsh";
+import { ARRAY, Conversions } from "./layout.fsh";
+import { made } from "./match.fsh";
+import { type ClosureType, type FixedType, integerInfo, type ArrayType, isFloat, isInteger, redundantBang, type UnionType, type RecursiveType, type Type } from "./typing.fsh";
+import { isDyn } from "./context.fsh";
+import { type CodegenHost, exprKey, unwrappedConsume, Hooks } from "./emit.fsh";
+import { Transfers } from "./transfers.fsh";
+import { Futures } from "./futures.fsh";
+import { Dynamic } from "./dynamic.fsh";
+import { Statements } from "./statements.fsh";
+
+// Arrays: element drops and copies, callbacks over elements, sorting, changes in place, and
+// fixed arrays.
+export class Arrays<H extends CodegenHost> {
+  host: Mut<H>;
+
+  constructor(host: Mut<H>) {
+    this.host = host;
+  }
+
+  transfers(this: Mut<this>): Transfers<H> {
+    return new Transfers(this.host);
+  }
+
+  futures(this: Mut<this>): Futures<H> {
+    return new Futures(this.host);
+  }
+
+  dynamic(this: Mut<this>): Dynamic<H> {
+    return new Dynamic(this.host);
+  }
+
+  statements(this: Mut<this>): Statements<H> {
+    return new Statements(this.host);
+  }
+
+  // In an array's drop function: drops each element, then frees the buffer.
+  // A recursive type's block, or a copy of it holding copies of what it owns. A block moved out
+  // of its place left it empty, with nothing to drop or copy.
+  dropBlock(this: Mut<this>, type: RecursiveType): string {
+    const [held, done] = [this.host.label(), this.host.label()];
+    const empty = this.host.temp();
+    this.host.emit(`${empty} = icmp eq ptr %v, null`);
+    this.host.emit(`br i1 ${empty}, label %${done}, label %${held}`);
+    this.host.startBlock(held);
+    const v = this.host.temp();
+    this.host.emit(`${v} = load ${this.host.llvm(this.host.tables.typing.rec(type).of)}, ptr %v`);
+    this.host.dispose(v, this.host.tables.typing.rec(type).of);
+    this.host.emit("call void @fsh_rt_free(ptr %v)");
+    this.host.emit(`br label %${done}`);
+    this.host.startBlock(done);
+    return "%v";
+  }
+
+  copyBlock(this: Mut<this>, type: RecursiveType): string {
+    const [held, done] = [this.host.label(), this.host.label()];
+    const empty = this.host.temp();
+    this.host.emit(`${empty} = icmp eq ptr %v, null`);
+    this.host.emit(`br i1 ${empty}, label %${done}, label %${held}`);
+    this.host.startBlock(held);
+    const v = this.host.temp();
+    this.host.emit(`${v} = load ${this.host.llvm(this.host.tables.typing.rec(type).of)}, ptr %v`);
+    const copied2 = this.host.copied(v, this.host.tables.typing.rec(type).of);
+    const copy = this.host.convert(copied2, this.host.tables.typing.rec(type).of, type);
+    const from = this.host.block;
+    this.host.emit(`br label %${done}`);
+    this.host.startBlock(done);
+    const result = this.host.temp();
+    this.host.emit(`${result} = phi ptr [ null, %entry ], [ ${copy}, %${from} ]`);
+    return result;
+  }
+
+  dropArray(this: Mut<this>, type: ArrayType): string {
+    const [data, length] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${data} = extractvalue ${ARRAY} %v, 0`);
+    this.host.emit(`${length} = extractvalue ${ARRAY} %v, 1`);
+    if (this.host.needsDrop(this.host.tables.typing.rec(type).element)) {
+      this.elements(this.host.tables.typing.rec(type).element, data, length, (cg, at, _i) => {
+        const v = cg.temp();
+        cg.emit(`${v} = load ${cg.llvm(cg.tables.typing.rec(type).element)}, ptr ${at}`);
+        cg.dispose(v, cg.tables.typing.rec(type).element);
+      });
+    }
+    this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
+    return "%v";
+  }
+
+  // In an array's copy function: a new buffer just long enough, holding a copy of each element.
+  copyArray(this: Mut<this>, type: ArrayType): string {
+    const [data, length, copy] = [this.host.temp(), this.host.temp(), this.host.temp()];
+    this.host.emit(`${data} = extractvalue ${ARRAY} %v, 0`);
+    this.host.emit(`${length} = extractvalue ${ARRAY} %v, 1`);
+    const line = `${copy} = call ptr @fsh_rt_array_alloc(i64 ${this.bytes(this.host.tables.typing.rec(type).element, length)})`;
+    this.host.emit(line);
+    const t = this.host.llvm(this.host.tables.typing.rec(type).element);
+    const element = this.host.tables.typing.rec(type).element;
+    const held = this.host.recOf(element);
+    const glued = held !== undefined && held.kind !== "handle" && held.kind !== "interior" && this.host.needsDrop(element);
+    this.elements(element, data, length, (cg, at, i) => {
+      const [v, to] = [cg.temp(), cg.temp()];
+      cg.emit(`${v} = load ${t}, ptr ${at}`);
+      cg.emit(`${to} = getelementptr ${t}, ptr ${copy}, i64 ${i}`);
+      if (!glued) {
+        const line2 = `store ${t} ${cg.copied(v, element)}, ptr ${to}`;
+        cg.emit(line2);
+        return;
+      }
+      // An element's copy may panic: the elements copied so far, and the buffer, go with it.
+      const made = cg.temp();
+      const line3 = `call ${t} ${cg.helper("copy", element as Exclude<Type, string>)}(${new Statements(cg).glueArgument(element, v)})`;
+      new Transfers(cg).unwinding(line3, made, (cg: Mut<H>) => {
+        const built2 = new Arrays(cg).built(copy, i, i);
+        cg.dispose(built2, type);
+      });
+      cg.emit(`store ${t} ${made}, ptr ${to}`);
+    });
+    return this.built(copy, length, length);
+  }
+
+  // An array literal with spreads, built in order: each part goes in as it runs, a spread array
+  // made for it giving up its elements and others giving clones then and there, before a later
+  // part could change or move it. The array being built is owned by a scope of its own, so a
+  // panic part way drops it.
+  spreadArray(this: Mut<this>, written: Ref<Extract<Expr, { kind: "array" }>>, type: ArrayType): string {
+    const out = this.host.alloca(ARRAY);
+    this.host.scopes.push({ transient: false, held: [] });
+    this.transfers().own(out, type);
+    this.host.emit(`store ${ARRAY} zeroinitializer, ptr ${out}`);
+    for (const x of written.elements) {
+      if (x === undefined) continue;
+      if (x.kind !== "spread") {
+        const owned2 = this.transfers().owned(x);
+        this.appended(out, this.host.tables.typing.rec(type).element, owned2);
+        continue;
+      }
+      const taken = this.fresh(x.value);
+      const from = this.host.cur().types.get(x)!;
+      const whole = taken ? this.transfers().owned(x.value) : this.host.value(x.value, false);
+      const [data, length] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${data} = extractvalue ${ARRAY} ${whole}, 0`);
+      this.host.emit(`${length} = extractvalue ${ARRAY} ${whole}, 1`);
+      this.elements(from, data, length, (cg, at, _i) => {
+        const v = cg.temp();
+        cg.emit(`${v} = load ${cg.llvm(from)}, ptr ${at}`);
+        const chosen = taken ? v : cg.copied(v, from);
+        const convert2 = cg.convert(chosen, from, cg.tables.typing.rec(type).element);
+        new Arrays(cg).appended(out, cg.tables.typing.rec(type).element, convert2);
+      });
+      if (taken) this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
+    }
+    const v = this.host.temp();
+    this.host.emit(`${v} = load ${ARRAY}, ptr ${out}`);
+    this.host.emit(`store ${ARRAY} zeroinitializer, ptr ${out}`);
+    this.host.scopes.pop();
+    return v;
+  }
+
+  // Puts `v` at the end of the array at `at`, growing it when it is full.
+  appended(this: Mut<this>, at: string, element: Type, v: string) {
+    const t = this.host.llvm(element);
+    const line = `call void @fsh_rt_array_reserve(ptr ${at}, i64 ${this.bytes(element, "1")})`;
+    this.host.emit(line);
+    const [lengthAt, dataAt, length, data, slot, more] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+    this.host.emit(`${lengthAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 1`);
+    this.host.emit(`${dataAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 0`);
+    this.host.emit(`${length} = load i64, ptr ${lengthAt}`);
+    this.host.emit(`${data} = load ptr, ptr ${dataAt}`);
+    this.host.emit(`${slot} = getelementptr ${t}, ptr ${data}, i64 ${length}`);
+    this.host.emit(`store ${t} ${v}, ptr ${slot}`);
+    this.host.emit(`${more} = add i64 ${length}, 1`);
+    this.host.emit(`store i64 ${more}, ptr ${lengthAt}`);
+  }
+
+  // `map`, `filter`, `find`, `some`, `every` and `reduce`: a loop calling the callback with each
+  // element, a copy when it copies and otherwise a pointer to it, and its index. The array is
+  // only read, so its length and data are read once. `some`, `every` and `find` stop at the
+  // first element that decides them.
+  callbackLoop(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, written: string, array: ArrayType, at: string): string | undefined {
+    const backward = written === "findLast" || written === "findLastIndex" || written === "reduceRight";
+    const method = written === "findLast" ? "find" : written === "findLastIndex" ? "findIndex" : written === "reduceRight" ? "reduce" : written;
+    const callback: Ref<Expr> = e.args[0]!;
+    const init: Ref<Expr> | undefined = e.args.length > 1 ? e.args[1]! : undefined;
+    const element = this.host.tables.typing.rec(array).element;
+    const t = this.host.llvm(element);
+    const closure = this.host.cur().types.get(callback) as ClosureType;
+    const target = this.host.callOf(callback)!;
+    // The callback and what the loop builds are owned by a scope of their own, so a panic part
+    // way drops them.
+    this.host.scopes.push({ transient: false, held: [] });
+    const env = this.host.alloca(this.host.llvm(closure));
+    this.transfers().own(env, closure);
+    const line = `store ${this.host.llvm(closure)} ${this.transfers().owned(callback)}, ptr ${env}`;
+    this.host.emit(line);
+    const takesAcc = this.host.tables.typing.rec(closure).params.length > 0;
+    const initType = init !== undefined ? this.host.cur().types.get(init) : undefined;
+    const accumulator = takesAcc ? this.host.tables.typing.rec(closure).params[0]! : initType !== undefined ? this.host.tables.typing.widenLet(initType) : element;
+    const result = method === "forEach" ? "void" : this.host.cur().types.get(e) ?? (method === "map" ? this.host.tables.typing.arrayType(this.host.tables.typing.rec(closure).returns) : method === "flatMap" ? this.host.tables.typing.lower(this.host.tables.typing.rec(closure).returns)
+      : method === "filter" ? array : method === "find" ? this.host.tables.typing.unionType([element, "null"]) : method === "findIndex" ? "i64" : method === "reduce" ? accumulator : "boolean");
+    const building = method === "map" || method === "filter" || method === "flatMap";
+    const out = result === "void" ? "" : this.host.alloca(this.host.llvm(result));
+    if (out !== "") this.transfers().own(out, result);
+    const [lengthAt, dataAt, length, data, index] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.alloca("i64")];
+    this.host.emit(`${lengthAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 1`);
+    this.host.emit(`${dataAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 0`);
+    this.host.emit(`${length} = load i64, ptr ${lengthAt}`);
+    this.host.emit(`${data} = load ptr, ptr ${dataAt}`);
+    const elementAt = (cg: Mut<H>, i: string) => {
+      const slot = cg.temp();
+      cg.emit(`${slot} = getelementptr ${t}, ptr ${data}, i64 ${i}`);
+      return slot;
+    };
+    const load = (cg: Mut<H>, slot: string) => {
+      const v = cg.temp();
+      cg.emit(`${v} = load ${t}, ptr ${slot}`);
+      return v;
+    };
+    const reducing = method === "reduce";
+    let first = "0";
+    if (building) this.host.emit(`store ${ARRAY} zeroinitializer, ptr ${out}`);
+    if (method === "findIndex") this.host.emit(`store i64 -1, ptr ${out}`);
+    if (method === "find") {
+      const line2 = `store ${this.host.llvm(result)} ${this.host.convert("zeroinitializer", "null", result)}, ptr ${out}`;
+      this.host.emit(line2);
+    }
+    if (method === "some" || method === "every") this.host.emit(`store i1 ${method === "every"}, ptr ${out}`);
+    if (reducing && init !== undefined) {
+      const owned2 = this.transfers().owned(init);
+      const get2 = this.host.cur().types.get(init)!;
+      const line3 = `store ${this.host.llvm(result)} ${this.host.convert(owned2, get2, result)}, ptr ${out}`;
+      this.host.emit(line3);
+    }
+    if (reducing && init === undefined) {
+      // Without an initial value the first element starts, and an empty array has none.
+      const [empty, fail, ok] = [this.host.temp(), this.host.label(), this.host.label()];
+      this.host.emit(`${empty} = icmp eq i64 ${length}, 0`);
+      this.host.emit(`br i1 ${empty}, label %${fail}, label %${ok}`);
+      this.host.startBlock(fail);
+      const panicPlace = this.host.where({ start: e.start, end: e.end });
+      const line4 = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${panicPlace}:\nreduce of empty array with no initial value\n`)})`;
+      this.transfers().unwinding(line4);
+      this.host.emit("unreachable");
+      this.host.startBlock(ok);
+      let start = "0";
+      if (backward) {
+        start = this.host.temp();
+        this.host.emit(`${start} = sub i64 ${length}, 1`);
+      }
+      const elementAt2 = elementAt(this.host, start);
+      const load2 = load(this.host, elementAt2);
+      const copied2 = this.host.copied(load2, element);
+      const line5 = `store ${this.host.llvm(result)} ${this.host.convert(copied2, element, result)}, ptr ${out}`;
+      this.host.emit(line5);
+      first = "1";
+    }
+    this.host.emit(`store i64 ${first}, ptr ${index}`);
+    const [head, body, next, done] = [this.host.label(), this.host.label(), this.host.label(), this.host.label()];
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(head);
+    const [k, more] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${k} = load i64, ptr ${index}`);
+    this.host.emit(`${more} = icmp slt i64 ${k}, ${length}`);
+    this.host.emit(`br i1 ${more}, label %${body}, label %${done}`);
+    this.host.startBlock(body);
+    let i = k;
+    if (backward) {
+      const last = this.host.temp();
+      i = this.host.temp();
+      this.host.emit(`${last} = sub i64 ${length}, 1`);
+      this.host.emit(`${i} = sub i64 ${last}, ${k}`);
+    }
+    const slot = elementAt(this.host, i);
+    const takes = this.host.tables.typing.rec(closure).params;
+    const given = takes.length > (reducing ? 1 : 0) ? takes[reducing ? 1 : 0]! : undefined;
+    let passed: string[];
+    if (given === undefined) {
+      passed = [];
+    } else {
+      if (this.host.isRef(given) && !this.host.isRef(element)) passed = [`ptr ${slot}`];
+      else {
+        const loaded = load(this.host, slot);
+        const copy = this.host.copied(loaded, element);
+        passed = [`${this.host.llvm(given)} ${this.host.convert(copy, element, given)}`];
+      }
+    }
+    if (this.host.tables.typing.rec(closure).params.length > (reducing ? 2 : 1)) passed.push(`i64 ${i}`);
+    // The accumulator moves into a callback that takes it, and otherwise stays until it is replaced.
+    if (reducing && takesAcc) {
+      const acc = this.futures().unstash(out, result);
+      passed.unshift(`${this.host.llvm(accumulator)} ${this.host.convert(acc, result, accumulator)}`);
+    }
+    const slice2 = passed.slice(0, this.host.bodyAt(target).params.length as i64);
+    const gives = this.transfers().invoke(target, env, slice2, exprKey(e), new Hooks<H>(undefined, undefined));
+    if (method === "map") this.appended(out, this.host.tables.typing.rec(closure).returns, gives!);
+    else if (method === "forEach") {
+      // What the callback gives is dropped; JavaScript's forEach ignores it.
+      if (gives !== undefined && this.host.needsDrop(this.host.tables.typing.rec(closure).returns)) this.host.dispose(gives, this.host.tables.typing.rec(closure).returns);
+    } else if (method === "flatMap") {
+      const many = this.host.alloca(ARRAY);
+      const line6 = `store ${ARRAY} ${this.host.convert(gives!, this.host.tables.typing.rec(closure).returns, result)}, ptr ${many}`;
+      this.host.emit(line6);
+      const line7 = `call void @fsh_rt_array_extend(ptr ${out}, ptr ${many}, i64 ${this.bytes(this.host.tables.typing.rec(result as ArrayType).element, "1")})`;
+      this.host.emit(line7);
+    }
+    else if (reducing) {
+      if (!takesAcc && this.host.needsDrop(result)) {
+        const held = this.host.holding(gives!, this.host.tables.typing.rec(closure).returns);
+        const unstash2 = this.futures().unstash(out, result);
+        this.host.dispose(unstash2, result);
+        this.host.letGo(gives!, held);
+      }
+      const line8 = `store ${this.host.llvm(result)} ${this.host.convert(gives!, this.host.tables.typing.rec(closure).returns, result)}, ptr ${out}`;
+      this.host.emit(line8);
+    }
+    else {
+      const [hit, miss] = [this.host.label(), next];
+      // `every` stops at the first element its callback rejects; the others at one it accepts.
+      if (method === "every") this.host.emit(`br i1 ${gives!}, label %${miss}, label %${hit}`);
+      else this.host.emit(`br i1 ${gives!}, label %${hit}, label %${miss}`);
+      this.host.startBlock(hit);
+      if (method === "filter") {
+        const load3 = load(this.host, slot);
+        const copied3 = this.host.copied(load3, element);
+        this.appended(out, element, copied3);
+        this.host.emit(`br label %${next}`);
+      } else {
+        if (method === "find") {
+          const load4 = load(this.host, slot);
+          const copied4 = this.host.copied(load4, element);
+          const line9 = `store ${this.host.llvm(result)} ${this.host.convert(copied4, element, result)}, ptr ${out}`;
+          this.host.emit(line9);
+        }
+        else if (method === "findIndex") this.host.emit(`store i64 ${i}, ptr ${out}`);
+        else this.host.emit(`store i1 ${method === "some"}, ptr ${out}`);
+        this.host.emit(`br label %${done}`);
+      }
+    }
+    if (method === "map" || method === "flatMap" || method === "forEach" || reducing) this.host.emit(`br label %${next}`);
+    this.host.startBlock(next);
+    const after = this.host.temp();
+    this.host.emit(`${after} = add i64 ${k}, 1`);
+    this.host.emit(`store i64 ${after}, ptr ${index}`);
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(done);
+    // What the callback left of its captures drops once, after the last call.
+    if (this.host.needsDrop(closure)) {
+      const unstash3 = this.futures().unstash(env, closure);
+      this.host.dispose(unstash3, closure);
+    }
+    if (result === "void") {
+      this.host.scopes.pop();
+      return undefined;
+    }
+    const v = this.futures().unstash(out, result);
+    this.host.scopes.pop();
+    if (!this.host.cur().types.has(e) && this.host.needsDrop(result)) this.host.pending.push({ v, type: result });
+    return v;
+  }
+
+  // `at(i)`: a clone of the element `i` names, counting back from the end when it is negative,
+  // or nothing outside the array.
+  elementAt(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, array: ArrayType, at: string): string {
+    const element = this.host.tables.typing.rec(array).element;
+    const option = this.host.tables.typing.unionType([element, "null"]);
+    const i = this.host.value(e.args[0]!, false);
+    const [lengthAt, length, negative, fromEnd, k, low, high, outside] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+    this.host.emit(`${lengthAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 1`);
+    this.host.emit(`${length} = load i64, ptr ${lengthAt}`);
+    this.host.emit(`${negative} = icmp slt i64 ${i}, 0`);
+    this.host.emit(`${fromEnd} = add i64 ${length}, ${i}`);
+    this.host.emit(`${k} = select i1 ${negative}, i64 ${fromEnd}, i64 ${i}`);
+    this.host.emit(`${low} = icmp slt i64 ${k}, 0`);
+    this.host.emit(`${high} = icmp sge i64 ${k}, ${length}`);
+    this.host.emit(`${outside} = or i1 ${low}, ${high}`);
+    const [some, none, end] = [this.host.label(), this.host.label(), this.host.label()];
+    this.host.emit(`br i1 ${outside}, label %${none}, label %${some}`);
+    this.host.startBlock(some);
+    const [dataAt, data, slot, v] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+    this.host.emit(`${dataAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 0`);
+    this.host.emit(`${data} = load ptr, ptr ${dataAt}`);
+    this.host.emit(`${slot} = getelementptr ${this.host.llvm(element)}, ptr ${data}, i64 ${k}`);
+    this.host.emit(`${v} = load ${this.host.llvm(element)}, ptr ${slot}`);
+    const copied2 = this.host.copied(v, element);
+    const held = this.host.convert(copied2, element, option);
+    const someEnd = this.host.block;
+    this.host.emit(`br label %${end}`);
+    this.host.startBlock(none);
+    const nothing = this.host.convert("zeroinitializer", "null", option);
+    const noneEnd = this.host.block;
+    this.host.emit(`br label %${end}`);
+    this.host.startBlock(end);
+    const result = this.host.temp();
+    this.host.emit(`${result} = phi ${this.host.llvm(option)} [ ${held}, %${someEnd} ], [ ${nothing}, %${noneEnd} ]`);
+    if (this.host.cur().types.has(e)) {
+      const get2 = this.host.cur().types.get(e)!;
+      return this.host.convert(result, option, get2);
+    }
+    this.host.pending.push({ v: result, type: option });
+    return result;
+  }
+
+  // `sort`: a merge sort emitted for the function it compares through, which calls the comparator
+  // with the two elements, or orders numbers and strings when there is none.
+  sorted(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, array: ArrayType, at: string): undefined {
+    const element = this.host.tables.typing.rec(array).element;
+    const compare: Ref<Expr> | undefined = (e.args.length > 0 ? e.args[0]! : undefined);
+    const closure = (compare !== undefined ? (this.host.cur().types.get(compare) as ClosureType) : undefined);
+    let env = "null";
+    let through: string;
+    if (compare !== undefined && closure !== undefined) {
+      const target = this.host.callOf(compare)!;
+      env = this.host.alloca(this.host.llvm(closure));
+      const line = `store ${this.host.llvm(closure)} ${this.transfers().owned(compare)}, ptr ${env}`;
+      this.host.emit(line);
+      // Its own owner, since code emitted twice, as a `finally` is, makes two: the instance and the
+      // labels made in it so far, which no other function's code changes.
+      const owner = `${this.host.inst(this.host.current).symbol} ${this.host.labels}`;
+      const line3 = `${this.host.siteName({ start: compare.start, end: compare.end })} ${owner}`;
+      through = `@fsh.sort.compare.${this.host.stableId("sort.compare", line3, owner)}`;
+      this.dynamic().thunk(through, "i32", (cg) => {
+        const arg = (cg: Mut<H>, p: string, given: Type | undefined): string[] => {
+          if (given === undefined) return [];
+          if (cg.isRef(given) && !cg.isRef(element)) return [`ptr ${p}`];
+          const v = cg.temp();
+          cg.emit(`${v} = load ${cg.llvm(element)}, ptr ${p}`);
+          const copied2 = cg.copied(v, element);
+          return [`${cg.llvm(given)} ${cg.convert(copied2, element, given)}`];
+        };
+        const takes = cg.tables.typing.rec(closure).params;
+        const part = takes.length > 0 ? takes[0]! : undefined;
+        const part2 = takes.length > 1 ? takes[1]! : undefined;
+        const args = [...arg(cg, "%a", part), ...arg(cg, "%b", part2)];
+        const slice2 = args.slice(0, cg.bodyAt(target).params.length as i64);
+        const invoke2 = new Transfers(cg).invoke(target, "%p", slice2)!;
+        const line2 = `ret i32 ${new Arrays(cg).sign(invoke2, cg.tables.typing.rec(closure).returns)}`;
+        cg.emit(line2);
+      }, ["ptr %a", "ptr %b"]);
+    } else through = this.order(element);
+    const [lengthAt, dataAt, length, data] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+    this.host.emit(`${lengthAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 1`);
+    this.host.emit(`${dataAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 0`);
+    this.host.emit(`${length} = load i64, ptr ${lengthAt}`);
+    this.host.emit(`${data} = load ptr, ptr ${dataAt}`);
+    // The scratch buffer is codegen's, so a comparator's panic frees it too.
+    const [size, room, buffer] = [this.bytes(element, "1"), this.host.temp(), this.host.temp()];
+    this.host.emit(`${room} = mul i64 ${length}, ${size}`);
+    this.host.emit(`${buffer} = call ptr @fsh_rt_array_alloc(i64 ${room})`);
+    const comparing: Type | undefined = closure;
+    const sorting = this.sortThrough(through, element);
+    this.transfers().unwinding(`call void ${sorting}(ptr ${data}, i64 ${length}, ptr ${env}, ptr ${buffer})`, undefined, (cg: Mut<H>) => {
+      cg.emit(`call void @fsh_rt_free(ptr ${buffer})`);
+      if (comparing !== undefined) new Dynamic(cg).dropStashed(env, comparing);
+    });
+    this.host.emit(`call void @fsh_rt_free(ptr ${buffer})`);
+    if (comparing !== undefined) this.dynamic().dropStashed(env, comparing);
+    return undefined;
+  }
+
+  // A stable merge sort of an array's elements through a comparing function, using a buffer as
+  // long as the array: runs of 16 sorted by swapping neighbours, then merged in pairs into the
+  // buffer and copied back, a pair already in order left as it is. The array holds every element
+  // exactly once whenever the comparator runs, so a panic in it leaves the array whole for its
+  // drop. The right element goes first only when it orders strictly before, keeping equal ones in
+  // their order.
+  sortThrough(this: Mut<this>, through: string, element: Type): string {
+    const name = `${through}.sort`;
+    if (this.host.sorts.has(name)) return name;
+    this.host.sorts.add(name);
+    this.host.intrinsics.add("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)");
+    const t = this.host.llvm(element);
+    const cmp = (r: string, x: string, y: string) => `  ${r} = call i32 ${through}(ptr %env, ptr ${x}, ptr ${y})`;
+    const lines = [
+      `define internal void ${name}(ptr %data, i64 %n, ptr %env, ptr %buf) ${this.host.unwinds} {`,
+      "entry:",
+      "  %lo.s = alloca i64", "  %i.s = alloca i64", "  %j.s = alloca i64", "  %w.s = alloca i64",
+      "  %a.s = alloca i64", "  %b.s = alloca i64", "  %k.s = alloca i64",
+      `  %one = getelementptr ${t}, ptr null, i64 1`,
+      "  %size = ptrtoint ptr %one to i64",
+      "  store i64 0, ptr %lo.s",
+      "  br label %run",
+      "run:",
+      "  %lo = load i64, ptr %lo.s",
+      "  %runs = icmp slt i64 %lo, %n",
+      "  br i1 %runs, label %run.start, label %pass.first",
+      "run.start:",
+      "  %end = add i64 %lo, 16",
+      "  %short = icmp slt i64 %end, %n",
+      "  %hi = select i1 %short, i64 %end, i64 %n",
+      "  %next = add i64 %lo, 1",
+      "  store i64 %next, ptr %i.s",
+      "  br label %insert",
+      "insert:",
+      "  %i = load i64, ptr %i.s",
+      "  %inserting = icmp slt i64 %i, %hi",
+      "  br i1 %inserting, label %insert.body, label %run.next",
+      "insert.body:",
+      "  store i64 %i, ptr %j.s",
+      "  br label %sink",
+      "sink:",
+      "  %j = load i64, ptr %j.s",
+      "  %above = icmp sgt i64 %j, %lo",
+      "  br i1 %above, label %sink.compare, label %insert.next",
+      "sink.compare:",
+      "  %before = sub i64 %j, 1",
+      `  %pj = getelementptr ${t}, ptr %data, i64 %j`,
+      `  %pb = getelementptr ${t}, ptr %data, i64 %before`,
+      cmp("%c", "%pj", "%pb"),
+      "  %less = icmp slt i32 %c, 0",
+      "  br i1 %less, label %sink.swap, label %insert.next",
+      "sink.swap:",
+      `  %vj = load ${t}, ptr %pj`,
+      `  %vb = load ${t}, ptr %pb`,
+      `  store ${t} %vb, ptr %pj`,
+      `  store ${t} %vj, ptr %pb`,
+      "  store i64 %before, ptr %j.s",
+      "  br label %sink",
+      "insert.next:",
+      "  %i1 = add i64 %i, 1",
+      "  store i64 %i1, ptr %i.s",
+      "  br label %insert",
+      "run.next:",
+      "  store i64 %hi, ptr %lo.s",
+      "  br label %run",
+      "pass.first:",
+      "  store i64 16, ptr %w.s",
+      "  br label %pass",
+      "pass:",
+      "  %w = load i64, ptr %w.s",
+      "  %passing = icmp slt i64 %w, %n",
+      "  br i1 %passing, label %pass.start, label %done",
+      "pass.start:",
+      "  store i64 0, ptr %lo.s",
+      "  br label %pair",
+      "pair:",
+      "  %plo = load i64, ptr %lo.s",
+      "  %mid = add i64 %plo, %w",
+      "  %paired = icmp slt i64 %mid, %n",
+      "  br i1 %paired, label %pair.check, label %pass.next",
+      "pair.check:",
+      "  %w2 = shl i64 %w, 1",
+      "  %far = add i64 %plo, %w2",
+      "  %inside = icmp slt i64 %far, %n",
+      "  %high = select i1 %inside, i64 %far, i64 %n",
+      "  %last = sub i64 %mid, 1",
+      `  %pmid = getelementptr ${t}, ptr %data, i64 %mid`,
+      `  %plast = getelementptr ${t}, ptr %data, i64 %last`,
+      cmp("%c0", "%pmid", "%plast"),
+      "  %unordered = icmp slt i32 %c0, 0",
+      "  br i1 %unordered, label %merge, label %pair.next",
+      "merge:",
+      "  store i64 %plo, ptr %a.s",
+      "  store i64 %mid, ptr %b.s",
+      "  store i64 %plo, ptr %k.s",
+      "  br label %step",
+      "step:",
+      "  %a = load i64, ptr %a.s",
+      "  %b = load i64, ptr %b.s",
+      "  %k = load i64, ptr %k.s",
+      "  %lefts = icmp slt i64 %a, %mid",
+      "  %rights = icmp slt i64 %b, %high",
+      "  %both = and i1 %lefts, %rights",
+      "  br i1 %both, label %step.compare, label %rest",
+      "step.compare:",
+      `  %pa = getelementptr ${t}, ptr %data, i64 %a`,
+      `  %pr = getelementptr ${t}, ptr %data, i64 %b`,
+      cmp("%c1", "%pr", "%pa"),
+      "  %right = icmp slt i32 %c1, 0",
+      `  %pk = getelementptr ${t}, ptr %buf, i64 %k`,
+      "  %k1 = add i64 %k, 1",
+      "  store i64 %k1, ptr %k.s",
+      // Chosen without a branch, which on unordered input is mispredicted half the time.
+      "  %pick = select i1 %right, ptr %pr, ptr %pa",
+      `  %v = load ${t}, ptr %pick`,
+      `  store ${t} %v, ptr %pk`,
+      "  %rightStep = zext i1 %right to i64",
+      "  %leftStep = sub i64 1, %rightStep",
+      "  %b1 = add i64 %b, %rightStep",
+      "  store i64 %b1, ptr %b.s",
+      "  %a1 = add i64 %a, %leftStep",
+      "  store i64 %a1, ptr %a.s",
+      "  br label %step",
+      // What is left of the left run follows in the buffer; what is left of the right run is
+      // already where it belongs, so only the buffer's part is copied back.
+      "rest:",
+      "  %left = sub i64 %mid, %a",
+      "  %leftBytes = mul i64 %left, %size",
+      `  %from = getelementptr ${t}, ptr %data, i64 %a`,
+      `  %to = getelementptr ${t}, ptr %buf, i64 %k`,
+      "  call void @llvm.memcpy.p0.p0.i64(ptr %to, ptr %from, i64 %leftBytes, i1 false)",
+      "  %kend = add i64 %k, %left",
+      "  %merged = sub i64 %kend, %plo",
+      "  %mergedBytes = mul i64 %merged, %size",
+      `  %back = getelementptr ${t}, ptr %data, i64 %plo`,
+      `  %out = getelementptr ${t}, ptr %buf, i64 %plo`,
+      "  call void @llvm.memcpy.p0.p0.i64(ptr %back, ptr %out, i64 %mergedBytes, i1 false)",
+      "  br label %pair.next",
+      "pair.next:",
+      "  %plo2 = add i64 %plo, %w2",
+      "  store i64 %plo2, ptr %lo.s",
+      "  br label %pair",
+      "pass.next:",
+      "  %wn = shl i64 %w, 1",
+      "  store i64 %wn, ptr %w.s",
+      "  br label %pass",
+      "done:",
+      "  ret void",
+      "}",
+      "",
+    ];
+    for (const line of lines) this.host.out.push(line);
+    return name;
+  }
+
+  // -1, 0 or 1 for a comparator's number, as its sign; NaN is 0, keeping the order.
+  sign(this: Mut<this>, v: string, type: Type): string {
+    const t = this.host.tables.typing.lower(type);
+    const [less, more, some, result] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+    const ty = this.host.llvm(t);
+    if (isFloat(t)) {
+      this.host.emit(`${less} = fcmp olt ${ty} ${v}, 0.0`);
+      this.host.emit(`${more} = fcmp ogt ${ty} ${v}, 0.0`);
+    } else {
+      const signed = isInteger(t) && integerInfo(t).signed;
+      this.host.emit(`${less} = icmp ${signed ? "slt" : "ult"} ${ty} ${v}, 0`);
+      this.host.emit(`${more} = icmp ${signed ? "sgt" : "ugt"} ${ty} ${v}, 0`);
+    }
+    this.host.emit(`${some} = select i1 ${more}, i32 1, i32 0`);
+    this.host.emit(`${result} = select i1 ${less}, i32 -1, i32 ${some}`);
+    return result;
+  }
+
+  // The default order for an element type: numbers by value, strings by UTF-16 code units.
+  order(this: Mut<this>, element: Type): string {
+    const t = this.host.tables.typing.lower(element);
+    const known = this.host.orders.get(this.host.tables.typing.keyId(t));
+    if ((known !== undefined && known !== "")) return known;
+    const described2 = this.host.tables.typing.described(t);
+    const name = `@fsh.sort.order.${this.host.stableId("sort.order", described2, this.host.tables.typing.keyId(t))}`;
+    this.host.orders.set(this.host.tables.typing.keyId(t), name);
+    this.dynamic().thunk(name, "i32", (cg) => {
+      const [a, b] = [cg.temp(), cg.temp()];
+      cg.emit(`${a} = load ${cg.llvm(t)}, ptr %a`);
+      cg.emit(`${b} = load ${cg.llvm(t)}, ptr %b`);
+      if (t === "string") {
+        const result = cg.temp();
+        cg.emit(`${result} = call i32 @fsh_rt_str_compare(ptr ${a}, ptr ${b})`);
+        cg.emit(`ret i32 ${result}`);
+        return;
+      }
+      // A subtraction could overflow, so the two are compared instead.
+      const [less, more, some, result] = [cg.temp(), cg.temp(), cg.temp(), cg.temp()];
+      if (isFloat(t)) {
+        cg.emit(`${less} = fcmp olt ${cg.llvm(t)} ${a}, ${b}`);
+        cg.emit(`${more} = fcmp ogt ${cg.llvm(t)} ${a}, ${b}`);
+      } else {
+        const signed = isInteger(t) && integerInfo(t).signed;
+        cg.emit(`${less} = icmp ${signed ? "slt" : "ult"} ${cg.llvm(t)} ${a}, ${b}`);
+        cg.emit(`${more} = icmp ${signed ? "sgt" : "ugt"} ${cg.llvm(t)} ${a}, ${b}`);
+      }
+      cg.emit(`${some} = select i1 ${more}, i32 1, i32 0`);
+      cg.emit(`${result} = select i1 ${less}, i32 -1, i32 ${some}`);
+      cg.emit(`ret i32 ${result}`);
+    }, ["ptr %a", "ptr %b"]);
+    return name;
+  }
+
+  // `toReversed`, `toSorted`, `toSpliced` and `with`: a clone of the array, changed as `reverse`,
+  // `sort`, `splice` and a write change theirs. The clone is held as a statement value until the
+  // arguments and a comparator have run, so their panics drop it; until then it is unchanged, or
+  // only permuted in its own buffer.
+  copying(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, method: string, array: ArrayType, at: string): string {
+    const element = this.host.tables.typing.rec(array).element;
+    const t = this.host.llvm(element);
+    const [lengthAt, length] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${lengthAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 1`);
+    this.host.emit(`${length} = load i64, ptr ${lengthAt}`);
+    // `with` checks its position, then writes over the clone's element, dropping the old one.
+    let index: string | undefined = undefined;
+    let given: string | undefined = undefined;
+    const placed = method !== "with" ? undefined : this.transfers().delivered<[string, string]>((cg): [string, string] => {
+      const operand = cg.value(e.args[0]!, false);
+      const owned2 = new Transfers(cg).owned(e.args[1]!);
+      const [i, v] = [operand, new Transfers(cg).hand(owned2, element)];
+      const [negative, fromEnd, k, outside, fail, ok] = [cg.temp(), cg.temp(), cg.temp(), cg.temp(), cg.label(), cg.label()];
+      cg.emit(`${negative} = icmp slt i64 ${i}, 0`);
+      cg.emit(`${fromEnd} = add i64 ${length}, ${i}`);
+      cg.emit(`${k} = select i1 ${negative}, i64 ${fromEnd}, i64 ${i}`);
+      cg.emit(`${outside} = icmp uge i64 ${k}, ${length}`);
+      cg.emit(`br i1 ${outside}, label %${fail}, label %${ok}`);
+      cg.startBlock(fail);
+      const panicPlace = cg.where({ start: e.start, end: e.end });
+      const line = `call void @fsh_rt_panic_index(ptr ${cg.cString(`panicked at ${panicPlace}:\n`)}, i64 ${length}, i64 ${i})`;
+      new Transfers(cg).unwinding(line);
+      cg.emit("unreachable");
+      cg.startBlock(ok);
+      return [k, v];
+    });
+    if (placed !== undefined) [index, given] = placed;
+    const whole = this.host.temp();
+    this.host.emit(`${whole} = load ${ARRAY}, ptr ${at}`);
+    const copy = this.host.alloca(ARRAY);
+    if (given !== undefined) this.host.pending.push({ v: given, type: element });
+    const held: { v: string; type: Type } = { v: this.host.copied(whole, array), type: array };
+    this.host.emit(`store ${ARRAY} ${held.v}, ptr ${copy}`);
+    this.host.pending.push({ v: held.v, type: held.type });
+    if (method === "toReversed") this.changed(e, "reverse", array, copy);
+    if (method === "toSorted") this.sorted(e, array, copy);
+    if (method === "toSpliced" && e.args.length > 0) {
+      const removed = this.changed(e, "splice", array, copy)!;
+      if (this.host.cur().types.has(e)) this.host.dispose(removed, array);
+    }
+    this.host.pending = this.host.pending.filter((p) => !(p.v === held.v && p.type === held.type) && !(given !== undefined && p.v === given && p.type === element));
+    if (index !== undefined) {
+      const [dataAt, data, slot, old] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+      this.host.emit(`${dataAt} = getelementptr ${ARRAY}, ptr ${copy}, i32 0, i32 0`);
+      this.host.emit(`${data} = load ptr, ptr ${dataAt}`);
+      this.host.emit(`${slot} = getelementptr ${t}, ptr ${data}, i64 ${index}`);
+      this.host.emit(`${old} = load ${t}, ptr ${slot}`);
+      this.host.emit(`store ${t} ${given!}, ptr ${slot}`);
+      this.host.dispose(old, element);
+    }
+    const v = this.host.temp();
+    this.host.emit(`${v} = load ${ARRAY}, ptr ${copy}`);
+    if (!this.host.cur().types.has(e)) this.host.pending.push({ v, type: array });
+    return v;
+  }
+
+  // `shift`, `unshift`, `splice`, `reverse`, `fill` and `copyWithin`. Elements move in and out
+  // bitwise, through the runtime's gap and take helpers; only `fill` and `copyWithin` make copies,
+  // each stored before the element it replaces is dropped.
+  changed(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, method: string, array: ArrayType, at: string): string | undefined {
+    const element = this.host.tables.typing.rec(array).element;
+    const t = this.host.llvm(element);
+    const size = this.bytes(element, "1");
+    // What the call takes over is dropped if a later argument panics before the call.
+    const args = this.transfers().delivered((cg) => {
+      let given: string[] = [];
+      for (let i: usize = 0; i < e.args.length; i++) {
+        const a: Ref<Expr> = e.args[i]!;
+        if ((method === "splice" && i >= 2) || method === "unshift" || (method === "fill" && i === 0)) {
+          const owned3 = new Transfers(cg).owned(a);
+          given.push(new Transfers(cg).hand(owned3, element));
+        } else given.push(cg.value(a, false));
+      }
+      return given;
+    });
+    const [lengthAt, length] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${lengthAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 1`);
+    this.host.emit(`${length} = load i64, ptr ${lengthAt}`);
+    // The values given, stored from index `from` on.
+    const placed = (cg: Mut<H>, values: string[], from: string) => {
+      const [dataAt, data] = [cg.temp(), cg.temp()];
+      cg.emit(`${dataAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 0`);
+      cg.emit(`${data} = load ptr, ptr ${dataAt}`);
+      let iAt: usize = 0;
+      for (const v of values) {
+        const i = iAt;
+        iAt++;
+        const [index, slot] = [cg.temp(), cg.temp()];
+        cg.emit(`${index} = add i64 ${from}, ${i}`);
+        cg.emit(`${slot} = getelementptr ${t}, ptr ${data}, i64 ${index}`);
+        cg.emit(`store ${t} ${v}, ptr ${slot}`);
+      }
+    };
+    if (method === "reverse") {
+      this.host.emit(`call void @fsh_rt_array_reverse(ptr ${at}, i64 ${size})`);
+      return undefined;
+    }
+    if (method === "unshift") {
+      if (args.length === 0) return undefined;
+      this.host.emit(`call void @fsh_rt_array_open(ptr ${at}, i64 0, i64 ${args.length}, i64 ${size})`);
+      placed(this.host, args, "0");
+      return undefined;
+    }
+    if (method === "shift") {
+      const option = this.host.tables.typing.unionType([element, "null"]);
+      const [empty, some, none, end] = [this.host.temp(), this.host.label(), this.host.label(), this.host.label()];
+      this.host.emit(`${empty} = icmp eq i64 ${length}, 0`);
+      this.host.emit(`br i1 ${empty}, label %${none}, label %${some}`);
+      this.host.startBlock(some);
+      const taken = this.host.alloca(ARRAY);
+      this.host.emit(`call void @fsh_rt_array_take(ptr ${at}, i64 0, i64 1, i64 ${size}, ptr ${taken})`);
+      const [dataAt, data, v] = [this.host.temp(), this.host.temp(), this.host.temp()];
+      this.host.emit(`${dataAt} = getelementptr ${ARRAY}, ptr ${taken}, i32 0, i32 0`);
+      this.host.emit(`${data} = load ptr, ptr ${dataAt}`);
+      this.host.emit(`${v} = load ${t}, ptr ${data}`);
+      this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
+      const held = this.host.convert(v, element, option);
+      const someEnd = this.host.block;
+      this.host.emit(`br label %${end}`);
+      this.host.startBlock(none);
+      const nothing = this.host.convert("zeroinitializer", "null", option);
+      const noneEnd = this.host.block;
+      this.host.emit(`br label %${end}`);
+      this.host.startBlock(end);
+      const result = this.host.temp();
+      this.host.emit(`${result} = phi ${this.host.llvm(option)} [ ${held}, %${someEnd} ], [ ${nothing}, %${noneEnd} ]`);
+      if (this.host.cur().types.has(e)) {
+        const get2 = this.host.cur().types.get(e)!;
+        return this.host.convert(result, option, get2);
+      }
+      this.host.pending.push({ v: result, type: option });
+      return result;
+    }
+    if (method === "splice") {
+      const start = this.position(args[0]!, length);
+      const room = this.host.temp();
+      this.host.emit(`${room} = sub i64 ${length}, ${start}`);
+      let count = room;
+      if (args.length > 1) {
+        // A count below zero removes nothing, and one past the end removes what is there.
+        const [negative, atLeast, over, kept] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+        this.host.emit(`${negative} = icmp slt i64 ${args[1]!}, 0`);
+        this.host.emit(`${atLeast} = select i1 ${negative}, i64 0, i64 ${args[1]!}`);
+        this.host.emit(`${over} = icmp sgt i64 ${atLeast}, ${room}`);
+        this.host.emit(`${kept} = select i1 ${over}, i64 ${room}, i64 ${atLeast}`);
+        count = kept;
+      }
+      const removed = this.host.alloca(ARRAY);
+      const items = args.slice(2);
+      if (items.length > 0) {
+        this.host.emit(`call void @fsh_rt_array_splice(ptr ${at}, i64 ${start}, i64 ${count}, i64 ${items.length}, i64 ${size}, ptr ${removed})`);
+        placed(this.host, items, start);
+      } else this.host.emit(`call void @fsh_rt_array_take(ptr ${at}, i64 ${start}, i64 ${count}, i64 ${size}, ptr ${removed})`);
+      const v = this.host.temp();
+      this.host.emit(`${v} = load ${ARRAY}, ptr ${removed}`);
+      if (!this.host.cur().types.has(e)) this.host.pending.push({ v, type: array });
+      return v;
+    }
+    if (method === "copyWithin") {
+      this.copiedWithin(args, element, length, at);
+      return undefined;
+    }
+    // `fill`: a copy of the value in each slot of the range, then the value itself dropped.
+    const given = args[0]!;
+    const from = args.length > 1 ? this.position(args[1]!, length) : "0";
+    const to = args.length > 2 ? this.position(args[2]!, length) : length;
+    const index = this.host.alloca("i64");
+    this.host.emit(`store i64 ${from}, ptr ${index}`);
+    const [head, body, done] = [this.host.label(), this.host.label(), this.host.label()];
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(head);
+    const [i, more, dataAt, data, slot, old, after] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+    this.host.emit(`${i} = load i64, ptr ${index}`);
+    this.host.emit(`${more} = icmp slt i64 ${i}, ${to}`);
+    this.host.emit(`br i1 ${more}, label %${body}, label %${done}`);
+    this.host.startBlock(body);
+    const copy = this.host.copied(given, element);
+    this.host.emit(`${dataAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 0`);
+    this.host.emit(`${data} = load ptr, ptr ${dataAt}`);
+    this.host.emit(`${slot} = getelementptr ${t}, ptr ${data}, i64 ${i}`);
+    this.host.emit(`${old} = load ${t}, ptr ${slot}`);
+    this.host.emit(`store ${t} ${copy}, ptr ${slot}`);
+    this.host.dispose(old, element);
+    this.host.emit(`${after} = add i64 ${i}, 1`);
+    this.host.emit(`store i64 ${after}, ptr ${index}`);
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(done);
+    this.host.dispose(given, element);
+    return undefined;
+  }
+
+  // `copyWithin(target, start, end?)`: a clone of each element of the range written over the
+  // element `target - start` on, which drops. Copying back to front when the range runs over its
+  // destination reads each element before it is written, as through a buffer.
+  copiedWithin(this: Mut<this>, args: Ref<string[]>, element: Type, length: string, at: string) {
+    const t = this.host.llvm(element);
+    const to = this.position(args[0]!, length);
+    const from = this.position(args[1]!, length);
+    const end = args.length > 2 ? this.position(args[2]!, length) : length;
+    const [span, room, shorter, count, after, ahead, overlaps, backward, last] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+    this.host.emit(`${span} = sub i64 ${end}, ${from}`);
+    this.host.emit(`${room} = sub i64 ${length}, ${to}`);
+    this.host.emit(`${shorter} = icmp slt i64 ${span}, ${room}`);
+    this.host.emit(`${count} = select i1 ${shorter}, i64 ${span}, i64 ${room}`);
+    this.host.emit(`${after} = add i64 ${from}, ${count}`);
+    this.host.emit(`${ahead} = icmp slt i64 ${from}, ${to}`);
+    this.host.emit(`${overlaps} = icmp slt i64 ${to}, ${after}`);
+    this.host.emit(`${backward} = and i1 ${ahead}, ${overlaps}`);
+    this.host.emit(`${last} = sub i64 ${count}, 1`);
+    const index = this.host.alloca("i64");
+    this.host.emit(`store i64 0, ptr ${index}`);
+    const [head, body, done] = [this.host.label(), this.host.label(), this.host.label()];
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(head);
+    const [k, more, back, j, dataAt, data, source, target, v, old, next] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+    this.host.emit(`${k} = load i64, ptr ${index}`);
+    this.host.emit(`${more} = icmp slt i64 ${k}, ${count}`);
+    this.host.emit(`br i1 ${more}, label %${body}, label %${done}`);
+    this.host.startBlock(body);
+    this.host.emit(`${back} = sub i64 ${last}, ${k}`);
+    this.host.emit(`${j} = select i1 ${backward}, i64 ${back}, i64 ${k}`);
+    this.host.emit(`${dataAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 0`);
+    this.host.emit(`${data} = load ptr, ptr ${dataAt}`);
+    const [i, o] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${i} = add i64 ${from}, ${j}`);
+    this.host.emit(`${o} = add i64 ${to}, ${j}`);
+    this.host.emit(`${source} = getelementptr ${t}, ptr ${data}, i64 ${i}`);
+    this.host.emit(`${target} = getelementptr ${t}, ptr ${data}, i64 ${o}`);
+    this.host.emit(`${v} = load ${t}, ptr ${source}`);
+    const copy = this.host.copied(v, element);
+    this.host.emit(`${old} = load ${t}, ptr ${target}`);
+    this.host.emit(`store ${t} ${copy}, ptr ${target}`);
+    this.host.dispose(old, element);
+    this.host.emit(`${next} = add i64 ${k}, 1`);
+    this.host.emit(`store i64 ${next}, ptr ${index}`);
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(done);
+  }
+
+  // Where `lastIndexOf` searches back from, as an end past it: a negative position counts from
+  // the end, and one past the last element starts at the last.
+  lastFrom(this: Mut<this>, v: string, length: string): string {
+    const [negative, fromEnd, k, last, past, kept, end] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+    this.host.emit(`${negative} = icmp slt i64 ${v}, 0`);
+    this.host.emit(`${fromEnd} = add i64 ${length}, ${v}`);
+    this.host.emit(`${k} = select i1 ${negative}, i64 ${fromEnd}, i64 ${v}`);
+    this.host.emit(`${last} = sub i64 ${length}, 1`);
+    this.host.emit(`${past} = icmp sgt i64 ${k}, ${last}`);
+    this.host.emit(`${kept} = select i1 ${past}, i64 ${last}, i64 ${k}`);
+    this.host.emit(`${end} = add i64 ${kept}, 1`);
+    return end;
+  }
+
+  // `concat` and `flat`: a new array of clones, of this array's elements then each argument's,
+  // or of the elements of each array this one holds.
+  gathered(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, method: string, array: ArrayType, at: string): string {
+    const result = this.host.cur().types.get(e) ?? (method === "concat" ? array : this.host.tables.typing.lower(this.host.tables.typing.rec(array).element));
+    const out = this.host.alloca(ARRAY);
+    this.host.emit(`store ${ARRAY} zeroinitializer, ptr ${out}`);
+    // Each element of the array at `from`, cloned onto the end of the result.
+    if (method === "flat") {
+      const inner = this.host.tables.typing.rec(array).element as ArrayType;
+      const part = this.host.tables.typing.rec(array).element;
+      this.host.cloneAll(out, at, part, this.host.tables.typing.rec(inner).element);
+    } else {
+      // The arguments run first, as in JavaScript, before anything is cloned. Snapshot the
+      // receiver and any earlier argument when a later argument may mutate them.
+      let baseAt = at;
+      if (e.args.some((a) => this.host.writes(a))) {
+        const loaded = this.host.temp();
+        this.host.emit(`${loaded} = load ${ARRAY}, ptr ${at}`);
+        const copy = this.host.copied(loaded, array);
+        const snap = this.host.alloca(ARRAY);
+        this.host.emit(`store ${ARRAY} ${copy}, ptr ${snap}`);
+        this.host.pending.push({ v: copy, type: array });
+        baseAt = snap;
+      }
+      const sources = e.args.map((a, i) => {
+        const from = this.host.value(a, false);
+        let laterWrites = false;
+        for (let j: usize = (i + 1) as usize; j < e.args.length; j++) if (this.host.writes(e.args[j]!)) laterWrites = true;
+        if (!laterWrites) return from;
+        const loaded = this.host.temp();
+        this.host.emit(`${loaded} = load ${ARRAY}, ptr ${from}`);
+        const copy = this.host.copied(loaded, array);
+        const snap = this.host.alloca(ARRAY);
+        this.host.emit(`store ${ARRAY} ${copy}, ptr ${snap}`);
+        this.host.pending.push({ v: copy, type: array });
+        return snap;
+      });
+      const part3 = this.host.tables.typing.rec(array).element;
+      this.host.cloneAll(out, baseAt, part3, undefined);
+      for (const from of sources) {
+        const part4 = this.host.tables.typing.rec(array).element;
+        this.host.cloneAll(out, from, part4, undefined);
+      }
+    }
+    const v = this.host.temp();
+    this.host.emit(`${v} = load ${ARRAY}, ptr ${out}`);
+    if (!this.host.cur().types.has(e)) this.host.pending.push({ v, type: result });
+    return v;
+  }
+
+  // A position as JavaScript reads one against a length: a negative one counts from the end,
+  // and either is kept between 0 and the length.
+  position(this: Mut<this>, v: string, length: string): string {
+    const [negative, fromEnd, low, high, past, kept, result] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+    this.host.emit(`${negative} = icmp slt i64 ${v}, 0`);
+    this.host.emit(`${fromEnd} = add i64 ${length}, ${v}`);
+    this.host.emit(`${low} = icmp slt i64 ${fromEnd}, 0`);
+    this.host.emit(`${high} = select i1 ${low}, i64 0, i64 ${fromEnd}`);
+    this.host.emit(`${past} = icmp sgt i64 ${v}, ${length}`);
+    this.host.emit(`${kept} = select i1 ${past}, i64 ${length}, i64 ${v}`);
+    this.host.emit(`${result} = select i1 ${negative}, i64 ${high}, i64 ${kept}`);
+    return result;
+  }
+
+  // `includes`, `indexOf`, `join` and `slice`: one loop over the elements from a start
+  // position, reading each where it lives.
+  readingLoop(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, method: string, array: ArrayType, at: string): string | undefined {
+    const element = this.host.tables.typing.rec(array).element;
+    const t = this.host.llvm(element);
+    const searching = method === "includes" || method === "indexOf" || method === "lastIndexOf";
+    const args = e.args.map((a, i) => {
+      if (i === 0 && searching) {
+        const inner = unwrappedConsume(a);
+        if (this.host.cur().consumes.has(inner.id) && this.host.lendable(inner, false)) {
+          const atype = this.host.valueType(a);
+          const innerType = this.host.cur().types.get(inner)!;
+          const keeps = this.transfers().keepsAlong(a, inner);
+          if (this.handedOn(a).id === inner.id && keeps) {
+            const v = this.transfers().owned(a);
+            if (this.host.needsDrop(atype)) this.host.pending.push({ v, type: atype });
+            return v;
+          }
+          if (!this.transfers().allocatesAlong(a, inner)) {
+            // `value(a)` borrows from `inner` without allocating any Dyn or recursive box.
+            // Move `inner`'s whole place into `pending` after `value(a)` succeeds so discarded
+            // fields and disposers still drop once and any panic in `as`/`!` leaves `inner` intact.
+            const v = this.host.value(a, false);
+            const addr = this.host.address(inner);
+            const place = this.transfers().placeType(inner);
+            const llPlace = this.host.llvm(place);
+            const held = this.host.temp();
+            this.host.emit(`${held} = load ${llPlace}, ptr ${addr}`);
+            this.host.emit(`store ${llPlace} zeroinitializer, ptr ${addr}`);
+            if (this.host.needsDrop(place)) this.host.pending.push({ v: held, type: place });
+            return v;
+          }
+          if (keeps) {
+            const v = this.host.value(a, false);
+            if (this.transfers().placeType(inner) === innerType && this.transfers().unboxes(innerType, atype)) {
+              const addr = this.host.address(inner);
+              const llInner = this.host.llvm(innerType);
+              const held = this.host.temp();
+              this.host.emit(`${held} = load ${llInner}, ptr ${addr}`);
+              this.transfers().freeBlocks(held, innerType);
+            }
+            this.transfers().take(inner);
+            if (this.host.needsDrop(atype)) this.host.pending.push({ v, type: atype });
+            return v;
+          }
+          // When a wrapper projects away owned fields before boxing into Dyn, `owned(a)` copies
+          // the kept projection into the Dyn box and leaves `inner` intact to drop its own fields.
+          const handed = this.handedOn(a);
+          const topDyn = this.host.tables.boxedMembers.get(handed) !== undefined || isDyn(this.host.tables.typing, atype);
+          if (topDyn && handed.id !== inner.id) {
+            const v = this.transfers().owned(a);
+            if (this.host.needsDrop(atype)) this.host.pending.push({ v, type: atype });
+            return v;
+          }
+          return this.transfers().readOperand(a, true);
+        }
+      }
+      return this.transfers().operand(a, e.args, (i + 1) as usize);
+    });
+    const [lengthAt, dataAt, length, data] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+    this.host.emit(`${lengthAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 1`);
+    this.host.emit(`${dataAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 0`);
+    this.host.emit(`${length} = load i64, ptr ${lengthAt}`);
+    this.host.emit(`${data} = load ptr, ptr ${dataAt}`);
+    const from = method === "slice" ? (args.length > 0 ? args[0]! : undefined) : (args.length > 1 ? args[1]! : undefined);
+    const start = method !== "join" && method !== "lastIndexOf" && (from !== undefined && from !== "") ? this.position(from, length) : "0";
+    // `lastIndexOf` looks at every element up to where it starts searching back from, and keeps
+    // the last it finds.
+    const end = method === "slice" && args.length > 1 ? this.position(args[1]!, length) : method === "lastIndexOf" && (from !== undefined && from !== "") ? this.lastFrom(from, length) : length;
+    const result: Type = searching ? (method === "includes" ? "boolean" : "i64") : method === "join" ? "string" : array;
+    const out = this.host.alloca(this.host.llvm(result));
+    if (searching) this.host.emit(`store ${this.host.llvm(result)} ${method === "includes" ? "false" : "-1"}, ptr ${out}`);
+    else if (method === "join") {
+      const joining = this.host.temp();
+      this.host.emit(`${joining} = call ptr @fsh_rt_join_start()`);
+      this.host.emit(`store ptr ${joining}, ptr ${out}`);
+    }
+    else this.host.emit(`store ${ARRAY} zeroinitializer, ptr ${out}`);
+    const index = this.host.alloca("i64");
+    this.host.emit(`store i64 ${start}, ptr ${index}`);
+    const [head, body, next, done] = [this.host.label(), this.host.label(), this.host.label(), this.host.label()];
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(head);
+    const [i, more] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${i} = load i64, ptr ${index}`);
+    this.host.emit(`${more} = icmp slt i64 ${i}, ${end}`);
+    this.host.emit(`br i1 ${more}, label %${body}, label %${done}`);
+    this.host.startBlock(body);
+    const [slot, v] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${slot} = getelementptr ${t}, ptr ${data}, i64 ${i}`);
+    this.host.emit(`${v} = load ${t}, ptr ${slot}`);
+    if (searching) {
+      const hit = this.host.label();
+      let same = new Conversions(this.host).equals(v, element, args[0]!, this.host.valueType(e.args[0]!));
+      // `includes` finds NaN, as JavaScript's SameValueZero does; `indexOf` never does.
+      if (method === "includes" && isFloat(this.host.tables.typing.lower(element)) && isFloat(this.host.tables.typing.lower(this.host.valueType(e.args[0]!)))) {
+        const [here, there, both, either] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+        this.host.emit(`${here} = fcmp uno ${t} ${v}, ${v}`);
+        const lower2 = this.host.tables.typing.lower(this.host.valueType(e.args[0]!));
+        const line2 = `${there} = fcmp uno ${this.host.llvm(lower2)} ${args[0]!}, ${args[0]!}`;
+        this.host.emit(line2);
+        this.host.emit(`${both} = and i1 ${here}, ${there}`);
+        this.host.emit(`${either} = or i1 ${same}, ${both}`);
+        same = either;
+      }
+      this.host.emit(`br i1 ${same}, label %${hit}, label %${next}`);
+      this.host.startBlock(hit);
+      this.host.emit(`store ${this.host.llvm(result)} ${method === "includes" ? "true" : i}, ptr ${out}`);
+      this.host.emit(`br label %${method === "lastIndexOf" ? next : done}`);
+    } else if (method === "join") {
+      // The pieces are gathered and joined once at the end, so the join is linear in its length.
+      const joining = this.host.temp();
+      this.host.emit(`${joining} = load ptr, ptr ${out}`);
+      const [first, separated, joined] = [this.host.temp(), this.host.label(), this.host.label()];
+      this.host.emit(`${first} = icmp eq i64 ${i}, 0`);
+      this.host.emit(`br i1 ${first}, label %${joined}, label %${separated}`);
+      this.host.startBlock(separated);
+      const part = (args.length > 0 ? args[0]! : undefined) ?? this.host.text(",");
+      this.host.emit(`call void @fsh_rt_join_push(ptr ${joining}, ptr ${part})`);
+      this.host.emit(`br label %${joined}`);
+      this.host.startBlock(joined);
+      const mark = this.host.pending.length;
+      const piece = this.joinPiece(v, element);
+      const made = this.host.pending.splice(mark as i64);
+      this.host.emit(`call void @fsh_rt_join_push(ptr ${joining}, ptr ${piece})`);
+      for (const p of made) {
+        const v = this.transfers().released(p);
+        this.host.dispose(v, p.type);
+      }
+      this.host.emit(`br label %${next}`);
+    } else {
+      const copied2 = this.host.copied(v, element);
+      this.appended(out, element, copied2);
+      this.host.emit(`br label %${next}`);
+    }
+    this.host.startBlock(next);
+    const after = this.host.temp();
+    this.host.emit(`${after} = add i64 ${i}, 1`);
+    this.host.emit(`store i64 ${after}, ptr ${index}`);
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(done);
+    const r = this.host.temp();
+    this.host.emit(`${r} = load ${this.host.llvm(result)}, ptr ${out}`);
+    if (method === "join") {
+      const joined = this.host.temp();
+      this.host.emit(`${joined} = call ptr @fsh_rt_join_end(ptr ${r})`);
+      if (!this.host.cur().types.has(e) && this.host.needsDrop(result)) this.host.pending.push({ v: joined, type: result });
+      return joined;
+    }
+    if (!this.host.cur().types.has(e) && this.host.needsDrop(result)) this.host.pending.push({ v: r, type: result });
+    return r;
+  }
+
+  // The text `join` writes for one element, as `String(x)` gives it: a number's, a boolean's, a
+  // string's or a literal's, or for a union whichever of those it holds. A union's text is its own,
+  // pending like a written number's.
+  joinPiece(this: Mut<this>, v: string, type: Type): string {
+    const r = this.host.recOf(type);
+    if (r?.kind !== "union") {
+      const base = this.host.tables.typing.lower(type);
+      if (isInteger(base) || isFloat(base) || base === "boolean") return this.host.written(v, base);
+      const convert2 = this.host.convert(v, type, "string");
+      return this.host.written(convert2, "string");
+    }
+    const union = type as UnionType;
+    const members = r.members.slice();
+    const slot = this.host.alloca("ptr");
+    const done = this.host.label();
+    for (let i: usize = 0; i < members.length; i++) {
+      const m = members[i]!;
+      const [yes, no] = [this.host.label(), this.host.label()];
+      const last = i === members.length - 1;
+      if (!last) {
+        const held = new Conversions(this.host).holds(v, union, [m]);
+        this.host.emit(`br i1 ${held}, label %${yes}, label %${no}`);
+      } else this.host.emit(`br label %${yes}`);
+      this.host.startBlock(yes);
+      const mark = this.host.pending.length;
+      const member = this.host.convert(v, union, m);
+      const inner = this.joinPiece(member, m);
+      const made = this.host.pending.splice(mark as i64);
+      // Each side's text is owned, so the one the union held is released once after the join.
+      const owned = made.some((p) => p.v === inner) ? inner : this.host.copied(inner, "string");
+      for (const p of made) {
+        if (p.v === inner) continue;
+        const left = this.transfers().released(p);
+        this.host.dispose(left, p.type);
+      }
+      this.host.emit(`store ptr ${owned}, ptr ${slot}`);
+      this.host.emit(`br label %${done}`);
+      this.host.startBlock(no);
+      if (last) this.host.emit("unreachable");
+    }
+    this.host.startBlock(done);
+    const result = this.host.temp();
+    this.host.emit(`${result} = load ptr, ptr ${slot}`);
+    this.host.pending.push({ v: result, type: "string" });
+    return result;
+  }
+
+  // The size in bytes of `count` elements, as LLVM lays them out.
+  bytes(this: Mut<this>, element: Type, count: string): string {
+    const [end, size] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${end} = getelementptr ${this.host.llvm(element)}, ptr null, i64 ${count}`);
+    this.host.emit(`${size} = ptrtoint ptr ${end} to i64`);
+    return size;
+  }
+
+  // An array value from its buffer, length and capacity.
+  built(this: Mut<this>, data: string, length: string, capacity: string): string {
+    const [a, b, c] = [this.host.temp(), this.host.temp(), this.host.temp()];
+    this.host.emit(`${a} = insertvalue ${ARRAY} undef, ptr ${data}, 0`);
+    this.host.emit(`${b} = insertvalue ${ARRAY} ${a}, i64 ${length}, 1`);
+    this.host.emit(`${c} = insertvalue ${ARRAY} ${b}, i64 ${capacity}, 2`);
+    return c;
+  }
+
+  // Runs `each` with a pointer to each of the first `length` elements of a buffer, and its index.
+  elements(this: Mut<this>, element: Type, data: string, length: string, each: (cg: Mut<H>, at: string, i: string) => void) {
+    const counter = this.host.alloca("i64");
+    this.host.emit(`store i64 0, ptr ${counter}`);
+    const [test, loop, end] = [this.host.label(), this.host.label(), this.host.label()];
+    this.host.emit(`br label %${test}`);
+    this.host.startBlock(test);
+    const [i, more] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${i} = load i64, ptr ${counter}`);
+    this.host.emit(`${more} = icmp ult i64 ${i}, ${length}`);
+    this.host.emit(`br i1 ${more}, label %${loop}, label %${end}`);
+    this.host.startBlock(loop);
+    const at = this.host.temp();
+    this.host.emit(`${at} = getelementptr ${this.host.llvm(element)}, ptr ${data}, i64 ${i}`);
+    each(this.host, at, i);
+    const next = this.host.temp();
+    this.host.emit(`${next} = add i64 ${i}, 1`);
+    this.host.emit(`store i64 ${next}, ptr ${counter}`);
+    this.host.emit(`br label %${test}`);
+    this.host.startBlock(end);
+  }
+
+  // `push` moves its argument in at the end, growing the buffer when full; `pop` takes the last
+  // element out as an Option, empty when there is none. Both work on the array where it lives.
+  arrayCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, callee: Ref<Extract<Expr, { kind: "member" }>>): string | undefined {
+    const type = this.host.valueType(callee.object) as ArrayType;
+    const t = this.host.llvm(this.host.tables.typing.rec(type).element);
+    const at = this.host.receiver(callee.object, false);
+    const [lengthAt, dataAt] = [this.host.temp(), this.host.temp()];
+    const field = (cg: Mut<H>, to: string, i: usize) => cg.emit(`${to} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 ${i}`);
+    if (callee.name === "push") {
+      const owned2 = this.transfers().owned(e.args[0]!);
+      this.appended(at, this.host.tables.typing.rec(type).element, owned2);
+      return undefined;
+    }
+    if (callee.name === "sort") return this.sorted(e, type, at);
+    if (["toReversed", "toSorted", "toSpliced", "with"].includes(callee.name)) return this.copying(e, callee.name, type, at);
+    if (callee.name === "at") return this.elementAt(e, type, at);
+    if (callee.name === "reserve") {
+      // A count below zero panics, which drops what is live here.
+      const line = `call void @fsh_rt_array_grow(ptr ${at}, i64 ${this.host.value(e.args[0]!, false)}, i64 ${this.bytes(this.host.tables.typing.rec(type).element, "1")}, ptr ${this.host.panicAt({ start: e.start, end: e.end })})`;
+      this.transfers().unwinding(line);
+      return undefined;
+    }
+    if (callee.name === "shrinkToFit") {
+      const line2 = `call void @fsh_rt_array_shrink(ptr ${at}, i64 ${this.bytes(this.host.tables.typing.rec(type).element, "1")})`;
+      this.host.emit(line2);
+      return undefined;
+    }
+    if (callee.name === "concat" || callee.name === "flat") return this.gathered(e, callee.name, type, at);
+    if (["shift", "unshift", "splice", "reverse", "fill", "copyWithin"].includes(callee.name)) return this.changed(e, callee.name, type, at);
+    if (["includes", "indexOf", "lastIndexOf", "join", "slice"].includes(callee.name)) return this.readingLoop(e, callee.name, type, at);
+    if (callee.name !== "pop") return this.callbackLoop(e, callee.name, type, at);
+    const option = this.host.tables.typing.unionType([this.host.tables.typing.rec(type).element, "null"]);
+    field(this.host, lengthAt, 1);
+    const [length, empty, some, none, end] = [this.host.temp(), this.host.temp(), this.host.label(), this.host.label(), this.host.label()];
+    this.host.emit(`${length} = load i64, ptr ${lengthAt}`);
+    this.host.emit(`${empty} = icmp eq i64 ${length}, 0`);
+    this.host.emit(`br i1 ${empty}, label %${none}, label %${some}`);
+    this.host.startBlock(some);
+    const [last, data, slot, v] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+    this.host.emit(`${last} = sub i64 ${length}, 1`);
+    this.host.emit(`store i64 ${last}, ptr ${lengthAt}`);
+    field(this.host, dataAt, 0);
+    this.host.emit(`${data} = load ptr, ptr ${dataAt}`);
+    this.host.emit(`${slot} = getelementptr ${t}, ptr ${data}, i64 ${last}`);
+    this.host.emit(`${v} = load ${t}, ptr ${slot}`);
+    const held = this.host.convert(v, this.host.tables.typing.rec(type).element, option);
+    const someEnd = this.host.block;
+    this.host.emit(`br label %${end}`);
+    this.host.startBlock(none);
+    const nothing = this.host.convert("zeroinitializer", "null", option);
+    const noneEnd = this.host.block;
+    this.host.emit(`br label %${end}`);
+    this.host.startBlock(end);
+    const result = this.host.temp();
+    this.host.emit(`${result} = phi ${this.host.llvm(option)} [ ${held}, %${someEnd} ], [ ${nothing}, %${noneEnd} ]`);
+    // Used as a statement, the call has no type of its own; what it took out drops after it.
+    if (this.host.cur().types.has(e)) {
+      const get2 = this.host.cur().types.get(e)!;
+      return this.host.convert(result, option, get2);
+    }
+    this.host.pending.push({ v: result, type: option });
+    return result;
+  }
+
+  // A pointer to an array's element, after the bounds check.
+  // An array that is a place is read after the index runs, which may change it; a temporary
+  // one runs first, as JavaScript runs an index's object. An index an assignment already ran is
+  // reused, with the bounds checked again.
+  element(this: Mut<this>, e: Ref<Extract<Expr, { kind: "index" }>>): string {
+    const held = this.host.cur().types.get(e.object)!;
+    const inline = this.host.recOf(this.host.referent(held));
+    if (inline?.kind === "fixed") return this.fixedElement(e, this.host.referent(held) as FixedType);
+    const type = this.host.valueType(e.object) as ArrayType;
+    let index = this.host.fixed.get(e.index);
+    let array: string;
+    if (index === undefined && !this.host.lendable(e.object, false)) {
+      array = this.host.value(e.object, false);
+      index = this.host.value(e.index, false);
+    } else {
+      if (index === undefined) index = this.host.value(e.index, false);
+      array = this.host.value(e.object, false);
+    }
+    const [data, length, at] = [this.host.temp(), this.host.temp(), this.host.temp()];
+    this.host.emit(`${length} = extractvalue ${ARRAY} ${array}, 1`);
+    this.host.bounds(length, index, { start: e.start, end: e.end }, (this.host.tables.restStarts.get(e.object) ?? 0) as i64);
+    this.host.emit(`${data} = extractvalue ${ARRAY} ${array}, 0`);
+    this.host.emit(`${at} = getelementptr ${this.host.llvm(this.host.tables.typing.rec(type).element)}, ptr ${data}, i64 ${index}`);
+    return at;
+  }
+
+  // `FixedArray.filled<T, N>(v)`: a copy of `v` in each slot but the last, which takes `v`
+  // itself, filled in a loop so a large one stays small.
+  fixedFilled(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, type: FixedType): string {
+    const element = this.host.tables.typing.rec(type).element;
+    const v = this.transfers().owned(e.args[0]!);
+    if (this.host.tables.typing.rec(type).size === 0) {
+      this.host.dispose(v, element);
+      return "undef";
+    }
+    const at = this.host.alloca(this.host.llvm(type));
+    const index = this.host.alloca("i64");
+    this.host.emit(`store i64 0, ptr ${index}`);
+    const [head, body, done] = [this.host.label(), this.host.label(), this.host.label()];
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(head);
+    const [i, more] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${i} = load i64, ptr ${index}`);
+    this.host.emit(`${more} = icmp ult i64 ${i}, ${this.host.tables.typing.rec(type).size - 1}`);
+    this.host.emit(`br i1 ${more}, label %${body}, label %${done}`);
+    this.host.startBlock(body);
+    const [slot, after] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${slot} = getelementptr ${this.host.llvm(type)}, ptr ${at}, i64 0, i64 ${i}`);
+    const line = `store ${this.host.llvm(element)} ${this.host.copied(v, element)}, ptr ${slot}`;
+    this.host.emit(line);
+    this.host.emit(`${after} = add i64 ${i}, 1`);
+    this.host.emit(`store i64 ${after}, ptr ${index}`);
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(done);
+    const last = this.host.temp();
+    this.host.emit(`${last} = getelementptr ${this.host.llvm(type)}, ptr ${at}, i64 0, i64 ${this.host.tables.typing.rec(type).size - 1}`);
+    this.host.emit(`store ${this.host.llvm(element)} ${v}, ptr ${last}`);
+    const result = this.host.temp();
+    this.host.emit(`${result} = load ${this.host.llvm(type)}, ptr ${at}`);
+    if (!this.host.cur().types.has(e) && this.host.needsDrop(type)) this.host.pending.push({ v: result, type });
+    return result;
+  }
+
+  // A pointer to a fixed array's element, after the bounds check against its known length: the
+  // array is where it lives, through a reference, or a temporary spilled to a slot.
+  fixedElement(this: Mut<this>, e: Ref<Extract<Expr, { kind: "index" }>>, type: FixedType): string {
+    const held = this.host.cur().types.get(e.object)!;
+    let index = this.host.fixed.get(e.index);
+    let base: string;
+    if (this.host.isRef(held)) {
+      base = this.host.evaluate(e.object);
+      if (index === undefined) index = this.host.value(e.index, false);
+    } else if (this.host.lendable(e.object, false)) {
+      if (index === undefined) index = this.host.value(e.index, false);
+      base = this.host.address(e.object);
+    } else {
+      const v = this.host.value(e.object, false);
+      if (index === undefined) index = this.host.value(e.index, false);
+      base = this.host.alloca(this.host.llvm(type));
+      this.host.emit(`store ${this.host.llvm(type)} ${v}, ptr ${base}`);
+    }
+    this.host.bounds(String(this.host.tables.typing.rec(type).size), index, { start: e.start, end: e.end }, 0);
+    const at = this.host.temp();
+    this.host.emit(`${at} = getelementptr ${this.host.llvm(type)}, ptr ${base}, i64 0, i64 ${index}`);
+    return at;
+  }
+
+  // Whether an expression makes a value of its own, rather than reading one that lives somewhere.
+  // A conditional or `??` makes one from whichever side it gives.
+  fresh(this: Mut<this>, eGiven: Ref<Expr>): boolean {
+    const e = this.transfers().unwrapped(eGiven);
+    const get2 = this.host.cur().types.get(e);
+    if (get2 === undefined || this.host.isRef(get2)) return false;
+    const givenType = this.host.cur().types.get(eGiven);
+    if (!this.host.needsDrop(get2) && !this.host.needsDrop(givenType)) return false;
+    return this.madeFresh(e);
+  }
+
+  // Structural half of `fresh`, without the top-level `needsDrop` gate so `nonNull` inside a
+  // widening wrapper preserves the outer drop-requiring type.
+  madeFresh(this: Mut<this>, eGiven: Ref<Expr>): boolean {
+    const e = this.transfers().unwrapped(eGiven);
+    const get2 = this.host.cur().types.get(e);
+    if (get2 === undefined || this.host.isRef(get2)) return false;
+    switch (e.kind) {
+      case "call":
+      case "new":
+      case "object":
+      case "arrow":
+      case "comptime":
+      case "template":
+      case "conditional":
+      case "array":
+      case "match":
+      case "pipe":
+      case "yield":
+        return true;
+      // An awaited future gives its value over.
+      // Every operator on a bigint makes a new one; a literal is a constant.
+      case "unary":
+        return e.op === "await" || this.host.cur().types.get(e) === "bigint";
+      case "binary":
+        return e.op === "+" || e.op === "??" || this.host.cur().types.get(e) === "bigint";
+      case "member":
+        return this.host.cur().calls.has(e) || this.host.cur().copiesOut.has(e) || this.host.tables.computed.has(e) || this.host.tables.jsMembers.has(e) || this.host.tables.jsStatics.has(e);
+      // A JsValue read out of JS as a string, or a package's const.
+      case "ident":
+        return this.host.cur().copiesOut.has(e) || this.host.tables.jsExports.has(e);
+      // A string's index makes a string; an array's reads an element.
+      case "index":
+        return !this.host.indexes(this.host.valueType(e.object));
+      // Unwrapping an Option made here takes what it holds.
+      case "nonNull":
+        if (e.narrows !== undefined) return this.madeFresh(e.expr);
+        return !redundantBang(e) && this.host.valueType(e.expr) !== "null" && this.madeFresh(e.expr);
+      // Narrowing a union made here takes the member it holds.
+      case "as":
+        return this.host.narrowsUnion(e) && this.madeFresh(e.expr);
+      default:
+        return false;
+    }
+  }
+
+  // What a wrapper with no conversion of its own hands on, so it owns what its operand owns.
+  handedOn<A extends Lifetime>(this: Mut<this>, eGiven: Ref<Expr, A>): Ref<Expr, A> {
+    return this.host.places().handedOn(eGiven);
+  }
+}

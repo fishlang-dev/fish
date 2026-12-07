@@ -3,13 +3,13 @@
 import { join } from "node:path";
 import { Arenas, type BodyId, type InstanceId, emptyTables } from "../../src/arenas.fsh";
 import { unreached } from "../../src/check.fsh";
-import { shortened, symbolIn, symbolNames } from "../../src/codegen.fsh";
 import { CompileError } from "../../src/diag.fsh";
 import { compile } from "../../src/main.fsh";
 import type { Expr } from "../../src/parser.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
 import { Typing, TypeMap, digest, type ClassType, type Type } from "../../src/typing.fsh";
 import { read, root } from "./support.fsh";
+import { shortened, symbolIn, symbolNames } from "../../src/emit.fsh";
 
 function program(name: string): string {
   return join(root(), "tests", "programs", name);
