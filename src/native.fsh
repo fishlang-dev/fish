@@ -9444,6 +9444,26 @@ void fsh_rt_errno_words(int64_t number, char *code, int64_t code_size, char *tex
   fsh_errno_words((int)number, code, (size_t)code_size, text, (size_t)text_size);
 }
 
+// The errno a C call the program declared left, kept as the call returns: before the program's
+// next step, whose prints and releases run C of their own, can change it.
+static _Thread_local int fsh_last_errno = 0;
+
+void fsh_rt_errno_keep(void) {
+  fsh_last_errno = errno;
+}
+
+// lastError()'s parts: the kept errno, its code written into code and strerror's words into text.
+int64_t fsh_rt_last_error(char *code, int64_t code_size, char *text, int64_t text_size) {
+  static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+  int number = fsh_last_errno;
+  char words[200];
+  fsh_errno_words(number, code, (size_t)code_size, words, sizeof words);
+  pthread_mutex_lock(&lock);
+  snprintf(text, (size_t)text_size, "%s", strerror(number));
+  pthread_mutex_unlock(&lock);
+  return number;
+}
+
 // The string flags for open, as libuv's table reads them, in this system's bits; -1 for one
 // it doesn't know.
 int64_t fsh_rt_fd_flags(const char *s) {

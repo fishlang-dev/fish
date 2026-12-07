@@ -329,6 +329,17 @@ class IoError {
   path: string | null = null;
   constructor(message: string) { this.message = message; }
 }
+declare function fsh_rt_last_error(code: MutPtr<u8>, codeSize: i64, text: MutPtr<u8>, textSize: i64): i64;
+// The errno the program's last C call left on this thread, kept as that call returned: strerror's
+// words, and its name as Node gives it.
+function lastError(): IoError {
+  let code: u8[] = new Array(32).fill(0 as u8);
+  let text: u8[] = new Array(200).fill(0 as u8);
+  unsafe { fsh_rt_last_error(mutPtrOf(code[0]), 32, mutPtrOf(text[0]), 200) };
+  let e = new IoError(unsafe { fromCString(ptrOf(text[0])) });
+  e.code = unsafe { fromCString(ptrOf(code[0])) };
+  return e;
+}
 class JsonError { message: string; constructor(message: string) { this.message = message; } }
 interface ErrorLike { name: string; message: string; }
 type ErrorOptions = { cause?: Dyn<ErrorLike> };
@@ -6593,7 +6604,7 @@ const BYTE_STATICS = ["fromBase64", "fromHex"];
 const URL_NAMES = ["URL", "URLSearchParams"];
 const STREAM_NAMES = ["ReadableStream", "WritableStream", "ReadableStreamDefaultReader", "WritableStreamDefaultWriter", "ReadableStreamDefaultController", "ReadableStreamReadResult", "UnderlyingSource", "UnderlyingSink"];
 // std's names a program may declare its own of, which std's own code then reaches under another.
-const HIDDEN_NAMES = [...URL_NAMES, "TypeError", "Date", "RangeError", "Html", "File", "FormData"];
+const HIDDEN_NAMES = [...URL_NAMES, "TypeError", "Date", "RangeError", "Html", "File", "FormData", "lastError"];
 // std's top-level names for its own code: a program can't use them as std means them, so no
 // suggestion offers them.
 export const STD_INTERNAL = new Set(["Http1", "HttpHead", "serveConnection", "Http2", "Http2Hpack", "Http2Stream"]);
@@ -17354,7 +17365,7 @@ type Renaming = { kind: "helpers" } | { kind: "own"; names: Set<string> } | { ki
 // The name `renaming` gives a node of kind `kind` named `name`, if it renames it.
 function renameOf(renaming: Ref<Renaming>, kind: string, name: string): string | undefined {
   if (renaming.kind === "json") return (kind === "ref" || kind === "typeAlias") && name === "JsonValue" ? JSON_VALUE_NAME : undefined;
-  if (renaming.kind === "own") return (kind === "class" || kind === "ident" || kind === "ref") && renaming.names.has(name) ? `std ${name}` : undefined;
+  if (renaming.kind === "own") return (kind === "class" || kind === "function" || kind === "ident" || kind === "ref") && renaming.names.has(name) ? `std ${name}` : undefined;
   const helper = kind === "function" || kind === "ident" || kind === "typeAlias" || kind === "ref" || kind === "field" || kind === "method" || kind === "member";
   if (!helper || !/^__(array|iter|promise|timer|timeout|router|url|date|number|cell)/.test(name)) return undefined;
   let out = "";
