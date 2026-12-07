@@ -72,6 +72,7 @@ import { fileAt } from "./program.fsh";
 import { programMade, STD_BASE } from "./std.fsh";
 import { serveDaemon, viaDaemon, type DaemonRequest, type Served } from "./daemon.fsh";
 import { compilerDigest } from "./checkcache.fsh";
+import { sbomOf } from "./sbom.fsh";
 
 export type Panic = "unwind" | "abort";
 
@@ -3129,6 +3130,7 @@ async function main(): Promise<void> {
         options: {
           out: { type: "string", short: "o" },
           "emit-llvm": { type: "boolean" },
+          sbom: { type: "boolean" },
           release: { type: "boolean" },
           "release-size": { type: "boolean" },
           panic: { type: "string", default: "unwind" },
@@ -3722,6 +3724,7 @@ async function main(): Promise<void> {
     }
   }
   const llvm = values["emit-llvm"] === true;
+  if (values.sbom === true && (command !== "build" || llvm || values.mobile !== undefined || values.addon === true || values.target === "js")) fail("fishc build: '--sbom' writes a bill of materials beside the binary or library a build links; leave it out of other builds and commands");
   const fuzzFlag = values.runs !== undefined || values["max-time"] !== undefined || values.corpus !== undefined || values.artifacts !== undefined || values.replay !== undefined || values["no-asan"] === true || values.list === true || values.sim === true || values.seed !== undefined || values.seeds !== undefined;
   // A plain build or check goes to a running `fishc daemon`, which builds from what it kept.
   const plainFlags = ["out", "release", "panic", "link", "debug", "leaks", "locked"];
@@ -3953,6 +3956,7 @@ async function main(): Promise<void> {
           rmSync(scratch, { recursive: true, force: true });
         }
         if (image !== undefined) writeFileSync(image, dockerfile(binary, container));
+        if (values.sbom === true) writeFileSync(`${named}.cdx.json`, `${indented(sbomOf(target!, process.env.SOURCE_DATE_EPOCH))}\n`);
         for (const w of warnings) console.error(painted(w, target!, readFileSync(target!, "utf8"), "warning"));
       } catch (e) {
         // A missing header or library for another target is most often a missing or partial sysroot.
