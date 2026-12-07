@@ -2475,7 +2475,7 @@ function throughWorkspace(command: string | undefined, chosen: string | undefine
 // lines they are on, or just the function `only` names. Any other error is printed as
 // `fishc check` prints it.
 /** @throws {Error | IoError} */
-function explainFile(file: string, only: string | undefined, lines: string | undefined, json: boolean): never {
+function explainFile(file: string, only: string | undefined, lines: string | undefined, format: "text" | "json" | "html"): never {
   let src = "";
   let range: { start: usize; end: usize } | undefined = undefined;
   try {
@@ -2500,7 +2500,7 @@ function explainFile(file: string, only: string | undefined, lines: string | und
     process.exit(1);
   }
   try {
-    const made = explainChecked(sessionWith(false, false, true), file, file, src, new Map<string, string>(), range, json);
+    const made = explainChecked(sessionWith(false, false, true), file, file, src, new Map<string, string>(), range, format);
     if (made.error !== undefined) {
       console.error(painted(made.error!, file, src));
       process.exit(1);
@@ -3136,6 +3136,7 @@ async function main(): Promise<void> {
           arena: { type: "string" },
           types: { type: "boolean" },
           json: { type: "boolean" },
+          html: { type: "boolean" },
           pretty: { type: "boolean" },
           strict: { type: "boolean" },
           title: { type: "string" },
@@ -3279,9 +3280,10 @@ async function main(): Promise<void> {
     process.exit(0);
   }
   if (command === "explain-borrows") {
-    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "fn" && k !== "line" && k !== "json")) fail(usageOf("explain-borrows"));
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "fn" && k !== "line" && k !== "json" && k !== "html")) fail(usageOf("explain-borrows"));
     if (values.fn !== undefined && values.line !== undefined) fail("fishc explain-borrows: give '--fn' or '--line', not both");
-    explainFile(named!, values.fn, values.line, values.json === true);
+    if (values.json === true && values.html === true) fail("fishc explain-borrows: give '--json' or '--html', not both");
+    explainFile(named!, values.fn, values.line, values.json === true ? "json" : values.html === true ? "html" : "text");
   }
   if (command === "learn") {
     const sub = positionals.length > 1 ? positionals[1] : undefined;
