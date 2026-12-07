@@ -1685,3 +1685,41 @@ async function main(): Promise<void> throws IoError | AbortError {
   await server.finished;
   console.log("finished again");
 }
+// case: http_headers_iteration
+// expect: a-first: 1, 2
+// expect: content-type: text/plain
+// expect: set-cookie: a=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT
+// expect: set-cookie: b=2
+// expect: z-last: z
+// expect: keys a-first,content-type,set-cookie,set-cookie,z-last
+// expect: values 1, 2|text/plain|a=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT|b=2|z
+// expect: forEach keeps the order added: z-last content-type a-first set-cookie set-cookie a-first
+// expect: getSetCookie 2 b=2
+// expect: none 0 0
+// Headers iterate as the Fetch standard has them: names lowercase and sorted, a repeated name's
+// values joined with ", ", and Set-Cookie's values one pair each, as getSetCookie gives them.
+async function main(): Promise<void> {
+  let h = new Headers();
+  h.append("Z-Last", "z");
+  h.append("Content-Type", "text/plain");
+  h.append("a-first", "1");
+  h.append("Set-Cookie", "a=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT");
+  h.append("set-cookie", "b=2");
+  h.append("A-First", "2");
+  for (const [name, value] of h) console.log(name + ": " + value);
+  let keys: string[] = [];
+  for (const key of h.keys()) keys.push(key);
+  console.log("keys " + keys.join(","));
+  let values: string[] = [];
+  for (const value of h.values()) values.push(value);
+  console.log("values " + values.join("|"));
+  let added: string[] = [];
+  h.forEach((_value: string, name: string) => { added.push(name); });
+  console.log("forEach keeps the order added: " + added.join(" "));
+  const cookies = h.getSetCookie();
+  console.log("getSetCookie " + String(cookies.length) + " " + cookies[1]);
+  const empty = new Headers();
+  let n: i64 = 0;
+  for (const _entry of empty.entries()) n++;
+  console.log("none " + String(n) + " " + String(empty.getSetCookie().length));
+}
