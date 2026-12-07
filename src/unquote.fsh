@@ -400,6 +400,8 @@ export function unquotePattern(ids: Mut<Ids>, v: Ref<Value>): Pattern {
       return unquotePattern_template(ids, v);
     case "typed":
       return unquotePattern_typed(ids, v);
+    case "at":
+      return unquotePattern_at(ids, v);
     case "variant":
       return unquotePattern_variant(ids, v);
     case "or":
@@ -576,6 +578,8 @@ function unquoteUnion1(ids: Mut<Ids>, v: Ref<Value>): Stmt | Pattern {
       return unquotePattern_template(ids, v);
     case "typed":
       return unquotePattern_typed(ids, v);
+    case "at":
+      return unquotePattern_at(ids, v);
     case "variant":
       return unquotePattern_variant(ids, v);
     case "or":
@@ -1323,6 +1327,11 @@ function unquotePattern_template(ids: Mut<Ids>, v: Ref<Value>): Extract<Pattern,
 /** @throws {Error} */
 function unquotePattern_typed(ids: Mut<Ids>, v: Ref<Value>): Extract<Pattern, { kind: "typed" }> {
   return { kind: "typed", start: count(field(v, "start")), end: count(field(v, "end")), target: unquotePattern(ids, field(v, "target")), type: unquoteTypeNode(ids, field(v, "type")), id: nextId(ids) };
+}
+
+/** @throws {Error} */
+function unquotePattern_at(ids: Mut<Ids>, v: Ref<Value>): Extract<Pattern, { kind: "at" }> {
+  return { kind: "at", start: count(field(v, "start")), end: count(field(v, "end")), target: unquotePattern(ids, field(v, "target")), pattern: unquotePattern(ids, field(v, "pattern")), id: nextId(ids) };
 }
 
 /** @throws {Error} */

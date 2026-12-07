@@ -2073,3 +2073,58 @@ function main() {
   console.log(f(1));
 }
 // error: this pattern can never match a
+// case: match_at_bindings
+function status(code: i64): string {
+  return match (code) {
+    case c @ 200..=299 => "ok " + c,
+    case c @ (301 | 302) => "moved " + c,
+    case c @ 400..=499 => "client error " + c,
+    case c => "other " + c,
+  };
+}
+
+type Pair = { a: i64; b: i64 };
+
+function pair(p: Pair): string {
+  return match (p) {
+    case whole @ { a: 0, b } => "zero first, b " + b + ", sum " + (whole.a + whole.b),
+    case { a, b } => "" + a + b,
+  };
+}
+
+function word(w: string): string {
+  return match (w) {
+    case s @ `re${_}` => "again: " + s,
+    case s @ 'a'..='z' => "letter: " + s,
+    case s => "word: " + s,
+  };
+}
+
+function main() {
+  for (const c of [204, 302, 404, 500]) console.log(status(c));
+  console.log(pair({ a: 0, b: 5 }), pair({ a: 1, b: 2 }));
+  console.log(word("redo"), word("q"), word("go"));
+}
+// expect: ok 204
+// expect: moved 302
+// expect: client error 404
+// expect: other 500
+// expect: zero first, b 5, sum 5 12
+// expect: again: redo letter: q word: go
+// case: match_at_moves_twice
+type Named = { name: string; id: i64 };
+
+function make(): Named {
+  return { name: "a", id: 1 };
+}
+
+function f(): string {
+  return match (make()) {
+    case whole @ { name } => name,
+  };
+}
+
+function main() {
+  console.log(f());
+}
+// error: isn't Copy, so it can't be bound by '@' and by names inside the pattern both

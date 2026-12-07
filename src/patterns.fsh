@@ -209,7 +209,10 @@ function singlePattern(c: Mut<Cursor>): Pattern {
   const args = c.eat("(") ? c.list((c) => matchPattern(c), ")") : undefined;
   if (args === undefined && !dotted) {
     const named: Pattern = { id: nextId(c.ids), kind: "ident", name, start: t.start, end: c.end() };
-    return typed(c, named);
+    if (!c.eat("@")) return typed(c, named);
+    const tested = singlePattern(c);
+    const testedEnd: usize = tested.end;
+    return { id: nextId(c.ids), kind: "at", target: named, pattern: tested, start: t.start, end: testedEnd };
   }
   return { id: nextId(c.ids), kind: "variant", name, args, start: t.start, end: c.end() };
 }

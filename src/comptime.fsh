@@ -1818,6 +1818,8 @@ class Interpreter<H extends ComptimeHost> {
   private tests(this: Mut<this>, f: usize, p: Ref<Pattern>, value: Value): boolean {
     const kind = this.inst(f).patterns.get(p)!.kind;
     if (kind === "any") return true;
+    const marked = this.inst(f).patterns.get(p)!;
+    if (marked.kind === "at") return this.tests(f, clonePattern(marked.pattern), value);
     if (kind === "or") {
       const alternatives = this.subPatterns(f, p);
       for (const alt of alternatives) if (this.tests(f, alt, copyValue(value))) return true;
@@ -1908,6 +1910,11 @@ class Interpreter<H extends ComptimeHost> {
       if (p.kind !== "ident") return;
       const local = this.inst(f).locals.getById(p.id)!;
       this.frames[f]!.locals.set(local, value);
+      return;
+    }
+    if (info.kind === "at") {
+      this.bind(f, clonePattern(info.pattern), copyValue(value));
+      this.bind(f, clonePattern(info.target), value);
       return;
     }
     const subs = this.subPatterns(f, p);
