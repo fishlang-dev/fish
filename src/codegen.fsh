@@ -6471,6 +6471,12 @@ class Codegen implements PrintHost, ComptimeHost {
         pass(this, within);
         return;
       }
+      case "typed": {
+        if (info.inner === info.type) return;
+        const holds6 = this.conversions().holds(v, union!, info.held);
+        pass(this, holds6);
+        return;
+      }
       case "template": {
         if (union !== undefined) {
           const holds5 = this.conversions().holds(v, union, ["string"]);
@@ -6575,6 +6581,28 @@ class Codegen implements PrintHost, ComptimeHost {
         }
         const fieldOf2 = this.fieldOf(held, holder, key, type);
         this.bindAll(sub, fieldOf2, fieldAt, move && fieldAt !== undefined);
+      }
+      return;
+    }
+    if (info.kind === "typed") {
+      if (info.inner === info.type) {
+        this.bindAll(info.arg, v, at, move);
+        return;
+      }
+      const converted = this.convert(v, info.type, info.inner);
+      // One member keeps its place as the union's payload; several are moved into a slot of
+      // their own, as a multi-member Option's are.
+      if (info.held.length === 1) {
+        const innerAt = (at !== undefined && at !== "") ? this.partAt(this.llvm(info.type), at, 1) : undefined;
+        this.bindAll(info.arg, converted, innerAt, move && innerAt !== undefined);
+      } else if (move && (at !== undefined && at !== "") && this.needsDrop(info.inner)) {
+        const innerAt = this.alloca(this.llvm(info.inner));
+        this.own(innerAt, info.inner);
+        this.emit(`store ${this.llvm(info.inner)} ${converted}, ptr ${innerAt}`);
+        this.emit(`store ${this.llvm(info.type)} zeroinitializer, ptr ${at}`);
+        this.bindAll(info.arg, converted, innerAt, true);
+      } else {
+        this.bindAll(info.arg, converted, undefined, false);
       }
       return;
     }

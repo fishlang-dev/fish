@@ -1560,6 +1560,17 @@ export class Expressions<C extends Context> implements Union<C> {
         }
         { this.recordPattern(p, type, { kind: "template", quasis: p.quasis.slice(), holes }); return; }
       }
+      // `n: i64` tests for the members of the matched union that are the written type, and binds
+      // the value as the union of them.
+      case "typed": {
+        const wanted = this.ctx.resolveType(p.type);
+        let held: Type[] = [];
+        for (const m of members) if (this.ctx.tables().typing.fits(m, wanted)) held.push(m);
+        if (held.length === 0) throw this.neverMatches(p, type);
+        const inner = this.ctx.tables().typing.unionType(held.slice());
+        this.pattern(p.target, inner, borrowing, noMove);
+        { this.recordPattern(p, type, { kind: "typed", held, inner, arg: clonePattern(p.target) }); return; }
+      }
       case "variant": {
         if (p.name === "Some" && optional && p.args?.length === 1) {
           const inner = this.ctx.tables().typing.unionType(members.filter((m) => m !== "null"));
@@ -13012,6 +13023,8 @@ function infoOf(type: Type, test: PatternTest): PatternInfo {
       return { type, kind: "range", member: test.member, low: test.low, high: test.high };
     case "template":
       return { type, kind: "template", quasis: test.quasis, holes: test.holes };
+    case "typed":
+      return { type, kind: "typed", held: test.held, inner: test.inner, arg: test.arg };
   }
   return { type, kind: "any" };
 }
