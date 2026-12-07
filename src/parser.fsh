@@ -99,7 +99,7 @@ export type Expr = Span & Id & (
   | { kind: "as" | "satisfies"; expr: Expr; type: TypeNode }
   // `s matches T`: whether the string is one of a template literal type's, narrowing it to T.
   | { kind: "matches"; expr: Expr; type: TypeNode }
-  // `s matches { kind: "a", x }`: whether a match pattern matches, its names bound in the
+  // `s matches { tag: "a", x }`: whether a match pattern matches, its names bound in the
   // consequent of the `if` it is the condition of.
   | { kind: "matchesPattern"; expr: Expr; pattern: Pattern }
   // `<T>x`

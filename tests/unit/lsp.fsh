@@ -851,7 +851,7 @@ test("completion after a string's, an array's, a Map's or a Set's '.' offers wha
   driver += "const code = await finish(s);\nfacts.set(\"exit\", code);";
   const r = run(dir, driver);
   const methods = (names: string) => names.split(" ").map((n) => `${n}:2`).join(" ");
-  same(fact(r, "b0"), `length:10 ${methods("at charAt charCodeAt codePointAt concat endsWith includes indexOf lastIndexOf match matchAll padEnd padStart repeat replace replaceAll search slice split startsWith substring toLowerCase toUpperCase trim trimEnd trimStart")}`, "a string's members");
+  same(fact(r, "b0"), `length:10 ${methods("at charAt charCodeAt codePointAt concat endsWith graphemes includes indexOf isWellFormed lastIndexOf match matchAll normalize padEnd padStart repeat replace replaceAll search slice split startsWith substring toLowerCase toUpperCase toWellFormed trim trimEnd trimStart")}`, "a string's members");
   const array = fact(r, "b1");
   assert(array.startsWith("length:10 capacity:10 ") && array.includes(" push:2") && array.includes(" toSorted:2") && !array.includes("toHex"), `an i64[]'s members: ${array}`);
   same(fact(r, "b2"), `size:10 ${methods("clear delete entries forEach get has keys set update values")}`, "a Map's members");
