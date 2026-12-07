@@ -2,7 +2,7 @@
 // and whole sessions through the fishc binary with the lines on its standard input.
 import { readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { command, complete, entries, isMain, program, thrownBy, type ReplState } from "../../src/repl.fsh";
+import { command, complete, entries, isMain, program, thrownBy, without, type ReplState } from "../../src/repl.fsh";
 import { keyOf, press, remembered, rendered, type Editing } from "../../src/lineedit.fsh";
 import { fishc, removed, same, scratch } from "./support.fsh";
 
@@ -32,10 +32,10 @@ test("the repl sorts a line's statements into what is kept, printed or run", () 
   }
   same(shown.join("\n"), [
     "binding true false [a] const a = 1;",
-    "declaration false false [] function f(x: i64): i64 { return x; }",
+    "declaration false false [f] function f(x: i64): i64 { return x; }",
     "expression false false [] f(a) + 1",
     "statement false false [] a = 2;",
-    "declaration false false [] type P = { x: i64 }",
+    "declaration false false [P] type P = { x: i64 }",
     "expression false true [] await g()",
     "binding false true [b] let b = await h();",
     "binding true false [] const [c, d] = pair;",
@@ -51,6 +51,19 @@ test("the repl's program for a line holds the kept declarations, then main with 
   const top = program(kept, "const b = 2;", "", false, true);
   same(top.source, "function f(): i64 { return 1; }\nconst b = 2;\nasync function main(): Promise<void> throws IoError {\n\n}\n", "a line at the top level");
   same(top.source.slice(top.at as i64, (top.at as i64) + 7), "const b", "where the top-level line starts");
+});
+
+test("the repl leaves out the kept lines a redeclaration replaces, and nothing else", () => {
+  const kept: ReplState = { top: ["function f(): i64 { return 1; }", "function f(x: i64): i64;", "const a = 1;", "class C {}"], bindings: ["let b = 2;", "let c = 3, d = 4;", "const [e] = [5];"], awaits: false, throws: [] };
+  const shown = (names: string[]): string => {
+    const left = without(kept, names);
+    return `${left.top.join(" ")} | ${left.bindings.join(" ")}`;
+  };
+  same(shown([]), "function f(): i64 { return 1; } function f(x: i64): i64; const a = 1; class C {} | let b = 2; let c = 3, d = 4; const [e] = [5];", "nothing redeclared");
+  same(shown(["f"]), "function f(x: i64): i64; const a = 1; class C {} | let b = 2; let c = 3, d = 4; const [e] = [5];", "a function, its overload signature kept");
+  same(shown(["a", "b"]), "function f(): i64 { return 1; } function f(x: i64): i64; class C {} | let c = 3, d = 4; const [e] = [5];", "a const and a let");
+  same(shown(["c"]), "function f(): i64 { return 1; } function f(x: i64): i64; const a = 1; class C {} | let b = 2; let c = 3, d = 4; const [e] = [5];", "one of a line's two names");
+  same(shown(["C", "e"]), "function f(): i64 { return 1; } function f(x: i64): i64; const a = 1; | let b = 2; let c = 3, d = 4; const [e] = [5];", "a class, and a pattern's name");
 });
 
 test("the repl tells its own commands from Fish, and a file's main from its other declarations", () => {
@@ -114,6 +127,24 @@ test("the repl builds and runs a line that isn't pure once, and doesn't keep a l
   ]);
   same(got.err, "", "stderr");
   same(got.out, "1\nhi 1\ntrue\n8\n41\n[\n  1, 2, 3, 4,\n  5, 6, 7, 8\n]\n", "the answers");
+});
+
+test("the repl lets a line declare a binding or function again, keeping the old one when the new one fails", () => {
+  const got = answers([
+    "let x = 1",
+    "x",
+    "let x = 5",
+    "x",
+    "function f(): i64 { return 1; }",
+    "function f(): i64 { return 2; }",
+    "f()",
+    "let x: string = nope",
+    "x",
+    "function f(): i64 { return \"no\"; }",
+    "f()",
+  ]);
+  same(got.out, "1\n5\n2\n5\n2\n", "the answers");
+  assert(got.err.includes("nope"), `the failed binding is reported:\n${got.err}`);
 });
 
 test("the repl places an error in its line and loses nothing kept", () => {

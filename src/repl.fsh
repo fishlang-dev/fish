@@ -15,8 +15,9 @@ export type ReplState = { top: string[]; bindings: string[]; awaits: boolean; th
 
 // One statement of a line: a declaration, kept at the top level; a binding, kept and run again; an
 // expression, whose value is printed; or any other statement, run once.
-// `names`: what a `const` binds when every declarator is a plain name, which is when it may stand
-// at the top level.
+// `names`: what a binding binds when every declarator is a plain name, which is when a `const` may
+// stand at the top level, or what a function with a body, class, type, interface or enum declares;
+// a later line declaring them all again replaces it.
 export type Entry = { kind: "declaration" | "binding" | "expression" | "statement"; text: string; constant: boolean; awaits: boolean; names: string[] };
 
 // The name a line's expression is given as a top-level const, so the checker computes it, and as
@@ -104,7 +105,7 @@ export function entries(text: string): Entry[] {
     const awaits = someNode({ of: "stmts", node: parse(piece, { last: 0 }) }, (n) => (n.of === "expr" && n.node.kind === "unary" && n.node.op === "await") || (n.of === "stmt" && (n.node.kind === "forOf" || n.node.kind === "forIn") && n.node.await));
     // The next kept line may begin with a bracket, so each ends in a `;` unless a block ends it.
     const ended = piece.endsWith("}") ? piece : piece + ";";
-    if (DECLARATIONS.includes(s.kind)) out.push({ kind: "declaration", text: ended, constant: false, awaits, names: [] });
+    if (DECLARATIONS.includes(s.kind)) out.push({ kind: "declaration", text: ended, constant: false, awaits, names: declaredName(s) });
     else if (s.kind === "let" && (s.keyword === "let" || s.keyword === "const")) {
       let names: string[] = [];
       for (const d of s.declarations) if (d.target.kind === "ident") names.push(d.target.name);
@@ -115,6 +116,29 @@ export function entries(text: string): Entry[] {
     } else out.push({ kind: "statement", text: ended, constant: false, awaits, names: [] });
   }
   return out;
+}
+
+// The name a declaration gives, when a later one may replace it: an overload signature, which
+// stands beside its implementation, gives none.
+function declaredName(s: Ref<Stmt>): string[] {
+  if (s.kind === "function") return s.body === undefined ? [] : [s.name];
+  if (s.kind === "class") return s.name === undefined ? [] : [s.name!];
+  if (s.kind === "typeAlias" || s.kind === "interface" || s.kind === "enum") return [s.name];
+  return [];
+}
+
+// `kept` without the lines a line declaring `names` replaces: each whose every name it declares
+// again. The line is checked against this, so what it replaces stays when it fails.
+export function without(kept: Ref<ReplState>, names: Ref<string[]>): ReplState {
+  const stays = (text: string): boolean => {
+    if (names.length === 0) return true;
+    let declared: string[] = [];
+    try {
+      for (const e of entries(text)) for (const n of e.names) declared.push(n);
+    } catch (_e) {}
+    return declared.length === 0 || !declared.every((n) => names.includes(n));
+  };
+  return { top: kept.top.filter((t) => stays(t)), bindings: kept.bindings.filter((t) => stays(t)), awaits: kept.awaits, throws: [...kept.throws] };
 }
 
 // The program a line is checked or run as: the kept declarations and `above`, then a `main`
