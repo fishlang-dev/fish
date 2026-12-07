@@ -4,6 +4,7 @@ import type { Checked } from "./check.fsh";
 import { AstValues, comptimeBody, comptimeCall, type ComptimeHost, type Value } from "./comptime.fsh";
 import { macroCompilation, type Compilation, type Tables } from "./compilation.fsh";
 import { CompileError } from "./diag.fsh";
+import { binaryClass, binaryOptions, type BinaryOptions } from "./binary.fsh";
 import { durableBody } from "./durable.fsh";
 import { flatten, type Loaded, type Module } from "./modules.fsh";
 import { parse, type ClassMember, type Expr, type Func, type Param, type Pattern, type PropertyName, type Span, type Specifier, type Stmt, type TypeMember, type TypeNode, type TypeParam } from "./parser.fsh";
@@ -223,11 +224,11 @@ class MacroHost implements ComptimeHost {
   }
 }
 
-// Whether a decorator is `@derive(...)`, `@c` or `@durable`, which the compiler gives unless the
-// program has its own.
+// Whether a decorator is `@derive(...)`, `@c`, `@durable` or `@binary`, which the compiler gives
+// unless the program has its own.
 function builtin(d: Ref<Expr>, macros: Ref<Map<string, Func>>): boolean {
   const callee: Ref<Expr> = d.kind === "call" ? d.callee : d;
-  return callee.kind === "ident" && (callee.name === "derive" || ((callee.name === "c" || callee.name === "durable") && d.kind === "ident")) && !macros.has(callee.name);
+  return callee.kind === "ident" && (callee.name === "derive" || callee.name === "binary" || ((callee.name === "c" || callee.name === "durable") && d.kind === "ident")) && !macros.has(callee.name);
 }
 
 // `@derive(Eq, Json)`: a mark on the class or enum that `===` and `JSON` read, and on a class
@@ -237,22 +238,31 @@ function derived(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
   const at: Ref<Expr> = pending.decorator;
   if (at.kind === "ident" && at.name === "c") return cStruct(compilation, d, exported, pending);
   if (at.kind === "ident" && at.name === "durable") return durable(compilation, d, exported, pending);
+  const callee: Ref<Expr> = at.kind === "call" ? at.callee : at;
+  if (callee.kind === "ident" && callee.name === "binary") return binaryField(compilation, d, exported, pending);
   const derivable = d.kind === "class" || d.kind === "enum";
   if (pending.where !== "own" || !derivable) throw new CompileError("E1104", "'derive' applies to a class or an enum", at.start, at.end);
   if (at.kind !== "call" || at.args.length === 0) throw new CompileError("E1104", "'derive' names what to derive, as in '@derive(Eq)'", at.start, at.end);
   let names: string[] = [];
   for (const t of at.args) {
-    if (t.kind !== "ident" || (t.name !== "Eq" && t.name !== "Json")) throw new CompileError("E1104", `'derive' knows 'Eq' and 'Json' so far; '${t.kind === "ident" ? t.name : "this"}' isn't one it can derive yet`, t.start, t.end);
+    if (t.kind !== "ident" || (t.name !== "Eq" && t.name !== "Json" && t.name !== "Binary")) throw new CompileError("E1104", `'derive' knows 'Eq', 'Json' and 'Binary' so far; '${t.kind === "ident" ? t.name : "this"}' isn't one it can derive yet`, t.start, t.end);
     names.push(t.name);
   }
   const eq = names.includes("Eq");
   const id = nextId(compilation.ids);
   let decl: Stmt;
+  if (d.kind === "enum" && names.includes("Binary")) throw new CompileError("E1104", "'derive(Binary)' applies to a class; an enum has no wire form yet", at.start, at.end);
   if (d.kind === "enum") decl = { ...d, id, decorators: withoutLast(d.decorators), derives: derivesWith(d.derives, names) };
   else if (d.kind !== "class") throw new CompileError("E1104", "'derive' applies to a class or an enum", at.start, at.end);
   else {
-    const derives = derivesWith(d.derives, names);
+    let derives = derivesWith(d.derives, names);
     let members: ClassMember[] = [...d.members];
+    if (names.includes("Binary")) {
+      const options = binaryMarks(derives);
+      derives = derives.filter((m) => !m.startsWith("binary "));
+      let added = binaryMembers(compilation, d, options, at);
+      while (added.length > 0) members.push(added.shift()!);
+    }
     if (eq && !hasEquals(d.members)) {
       const fields = fieldNames(d.members);
       const base = baseName(d.extends);
@@ -307,6 +317,60 @@ function durable(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
   const start = decl.start;
   const end = decl.end;
   return [{ id: nextId(compilation.ids), kind: "export", body: decl, start, end }];
+}
+
+// `@binary(...)` on a field of a class deriving Binary: the field's byte order and length prefixes,
+// kept among what the class derives as `binary <field> <little> <prefix>` until the derive reads them.
+/** @throws {CompileError} */
+function binaryField(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean, pending: Ref<Pending>): Stmt[] {
+  const at: Ref<Expr> = pending.decorator;
+  const misplaced = new CompileError("E1104", "'@binary' sets a field's byte order and length prefixes in a class with '@derive(Binary)'", at.start, at.end);
+  if (pending.where !== "member" || d.kind !== "class") throw misplaced;
+  const m: Ref<ClassMember> = d.members[pending.index]!;
+  const field = m.kind === "field" && typeof m.name === "string" ? m.name : undefined;
+  if (field === undefined || !d.decorators.some((x) => derivesBinary(x))) throw misplaced;
+  const options = binaryOptions(at);
+  let members: ClassMember[] = [];
+  for (let i: usize = 0; i < d.members.length; i++) members.push(i === pending.index ? withDecorators(d.members[i]!, withoutLast(d.members[i]!.decorators)) : cloneClassMember(d.members[i]!));
+  const mark = `binary ${field} ${options.little ? 1 : 0} ${options.prefix}`;
+  const decl: Stmt = { ...d, id: nextId(compilation.ids), members, derives: derivesWith(d.derives, [mark]) };
+  if (!exported) return [decl];
+  const start = decl.start;
+  const end = decl.end;
+  return [{ id: nextId(compilation.ids), kind: "export", body: decl, start, end }];
+}
+
+// Whether a decorator is `@derive(...)` naming Binary.
+function derivesBinary(x: Ref<Expr>): boolean {
+  return x.kind === "call" && x.callee.kind === "ident" && x.callee.name === "derive" && x.args.some((a) => a.kind === "ident" && a.name === "Binary");
+}
+
+// The options `@binary` left among what a class derives, by field.
+function binaryMarks(derives: Ref<string[]>): Map<string, BinaryOptions> {
+  let out = new Map<string, BinaryOptions>();
+  for (const mark of derives) {
+    if (!mark.startsWith("binary ")) continue;
+    const parts = mark.split(" ");
+    out.set(parts[1]!, { little: parts[2] === "1", prefix: parts[3] === "1" ? 1 : parts[3] === "2" ? 2 : 4 });
+  }
+  return out;
+}
+
+// The codec members `@derive(Binary)` adds to class d, spanned at the decorator.
+/** @throws {CompileError | Error} */
+function binaryMembers(compilation: Mut<Compilation>, d: Ref<Extract<Stmt, { kind: "class" }>>, options: Ref<Map<string, BinaryOptions>>, at: Ref<Expr>): ClassMember[] {
+  if (d.name === undefined) throw new CompileError("E1104", "'derive(Binary)' needs a named class, which its decoders make", at.start, at.end);
+  if (d.typeParams.length > 0) throw new CompileError("E1104", "'derive(Binary)' can't write a generic class's codec yet; derive it on a class for each type", at.start, at.end);
+  let made = parse(binaryClass(d.name, d.members, options), compilation.ids);
+  let made0 = made.shift();
+  if (made0 === undefined || made0.kind !== "class") throw new Error("internal error: the derived Binary codec didn't parse as a class");
+  let out: ClassMember[] = [];
+  while (made0.members.length > 0) {
+    const method = respanClassMember(made0.members.shift()!, { start: at.start, end: at.end });
+    markGenerated(compilation.generated, { of: "classMember", node: method });
+    out.push(method);
+  }
+  return out;
 }
 
 // What a declaration derives, with `names` after what it derived before.
