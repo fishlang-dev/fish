@@ -247,11 +247,11 @@ function chainStart(src: string, end: usize): usize {
   return i;
 }
 
-// Completion items for members, by LSP's kinds: a field, a method, a property.
+// Completion items for members, by LSP's kinds: a field, a method, a property, an enum member.
 function items(checked: Ref<Checked>, members: Ref<Member[]>): string {
   let out: { label: string; kind: i64; detail?: string }[] = [];
   for (const m of members) {
-    let item: { label: string; kind: i64; detail?: string } = { label: m.name, kind: m.kind === "field" ? 5 : m.kind === "method" ? 2 : 10 };
+    let item: { label: string; kind: i64; detail?: string } = { label: m.name, kind: m.kind === "field" ? 5 : m.kind === "method" ? 2 : m.kind === "enumMember" ? 20 : 10 };
     if (m.type !== undefined) item.detail = named(checked, m.type!);
     out.push(item);
   }
@@ -293,7 +293,7 @@ export function complete(session: Session, path: string, text: string, offset: u
     return items(last[0]!.kept.checked, members);
   }
   const name = stripped.slice(from as i64, objectEnd as i64);
-  if (/^[A-Za-z_$][\w$]*$/.test(name)) return items(last[0]!.kept.checked, staticsOf(last[0]!.kept.checked, name, objectEnd));
+  if (/^[A-Za-z_$][\w$]*$/.test(name)) return items(last[0]!.kept.checked, staticsOf(last[0]!.kept.checked, last[0]!.kept.loaded.modules, name, objectEnd));
   return none;
 }
 

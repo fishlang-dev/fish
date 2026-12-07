@@ -68,6 +68,7 @@ export class Index {
     let seen = new Set<string>();
     for (let i: usize = 1; i <= arenas.instanceCount(); i++) {
       const instance = arenas.instanceOf(i as InstanceId);
+      for (const [e, t] of instance.types.entries()) this.statics(seen, checked, modules, sources, e, t);
       for (const [node, local] of instance.locals.entries()) {
         if (checked.tables.declarations.has(node.id)) continue;
         const decl = localDecls.get(local);
@@ -94,6 +95,31 @@ export class Index {
       }
     }
     for (const m of modules) this.imports(seen, modules, sources, m);
+  }
+
+  // An enum member read, `Color.Red`, names the member's declaration; a class's static field read,
+  // `C.x`, which the checker rewrites into a read of a const but whose site stays the member's,
+  // names the field's.
+  statics(this: Mut<this>, seen: Mut<Set<string>>, checked: Ref<Checked>, modules: Ref<Module[]>, sources: Ref<Source[]>, e: Ref<Site>, t: Type) {
+    if (e.kind !== "member" || e.name === undefined || e.object === undefined) return;
+    const at = named(modules, sources, e.object!.end, e.end, e.name!);
+    const r = checked.tables.typing.recOf(t);
+    if (r?.kind === "literal" && r.owner !== undefined) {
+      const member = enumMembers(modules, r.owner!.enum).find((m) => m.name === r.owner!.member);
+      if (member !== undefined) this.use(seen, at, named(modules, sources, member!.start, member!.end, member!.name));
+      return;
+    }
+    const owner = textOf(modules, e.start, e.object!.end);
+    if (!/^[A-Za-z_$][\w$]*$/.test(owner)) return;
+    const arenas: Ref<Arenas> = checked.tables.arenas;
+    for (let c: usize = 1; c <= arenas.classCount(); c++) {
+      const info: Ref<ClassInfo> = arenas.classOf(c as ClassId);
+      const cr = checked.tables.typing.recOf(info.type);
+      if (cr?.kind !== "class" || cr.name !== owner) continue;
+      const field = info.staticFields.get(e.name!);
+      if (field !== undefined) this.use(seen, at, named(modules, sources, field!.start, field!.end, e.name!));
+      return;
+    }
   }
 
   use(this: Mut<this>, seen: Mut<Set<string>>, at: Declared, decl: Declared) {
@@ -225,6 +251,15 @@ function fieldOf(checked: Ref<Checked>, sources: Ref<Source[]>, classes: Ref<Typ
   return undefined;
 }
 
+// The check's text from `first` to `last`, within one module.
+function textOf(modules: Ref<Module[]>, first: usize, last: usize): string {
+  for (const m of modules) {
+    if (first < m.base || last > m.base + m.src.length) continue;
+    return m.src.slice((first - m.base) as i64, (last - m.base) as i64);
+  }
+  return "";
+}
+
 // Where an offset of the check is in its file's text now, in the program's offsets.
 export function here(sources: Ref<Source[]>, offset: usize): usize {
   for (let i = sources.length; i > 0; i--) {
@@ -278,8 +313,26 @@ function declares(s: Ref<Stmt>, name: string): boolean {
   return false;
 }
 
-// A member completion offers: a field, a method, or an accessor read as a property.
-export type Member = { name: string; kind: "field" | "method" | "property"; type?: Type };
+// A member completion offers: a field, a method, an accessor read as a property, or an enum's member.
+export type Member = { name: string; kind: "field" | "method" | "property" | "enumMember"; type?: Type };
+
+// The members of the enum `name` declared at a module's top level, exported or not, by where each
+// is written.
+function enumMembers(modules: Ref<Module[]>, name: string): { name: string; start: usize; end: usize }[] {
+  for (const m of modules) {
+    for (const s of m.statements) {
+      const found = enumIn(s, name);
+      if (found.length > 0) return found;
+    }
+  }
+  return [];
+}
+
+function enumIn(s: Ref<Stmt>, name: string): { name: string; start: usize; end: usize }[] {
+  if (s.kind === "export") return enumIn(s.body, name);
+  if (s.kind !== "enum" || s.name !== name) return [];
+  return s.members.map((m) => ({ name: m.name, start: m.start, end: m.end }));
+}
 
 // The members a value of type `t` offers after `.` at `offset`. A private or `#` member is offered
 // only inside its own class, where using it compiles, and std's `__` names never are. A string's,
@@ -340,8 +393,9 @@ export function membersOf(checked: Mut<Checked>, t: Type, offset: usize): Member
   return unique(out);
 }
 
-// The statics of the class named `name`: its static methods and accessors and its static fields.
-export function staticsOf(checked: Ref<Checked>, name: string, offset: usize): Member[] {
+// The statics of the class named `name`: its static methods and accessors and its static fields;
+// or the members of the enum named `name`.
+export function staticsOf(checked: Ref<Checked>, modules: Ref<Module[]>, name: string, offset: usize): Member[] {
   const arenas: Ref<Arenas> = checked.tables.arenas;
   let out: Member[] = [];
   for (let c: usize = 1; c <= arenas.classCount(); c++) {
@@ -355,8 +409,9 @@ export function staticsOf(checked: Ref<Checked>, name: string, offset: usize): M
       if (offered(shown, arenas.bodyOf(body).access, inside)) out.push({ name: shown, kind });
     }
     for (const [key, f] of info.staticFields) if (offered(key, f.access, inside)) out.push({ name: key, kind: "field" });
-    break;
+    return unique(out);
   }
+  for (const m of enumMembers(modules, name)) out.push({ name: m.name, kind: "enumMember" });
   return unique(out);
 }
 
