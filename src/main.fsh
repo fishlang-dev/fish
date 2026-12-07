@@ -50,6 +50,7 @@ import { infoOf, jsonSchemaOf, openapiOf, type LeftOut } from "./openapi.fsh";
 import { mockDocument, mockServer, unservable } from "./mock.fsh";
 import { clientOf, typesOf } from "./client.fsh";
 import { bindHeader } from "./bindc.fsh";
+import { cmakeConfig, pkgConfig } from "./libfiles.fsh";
 import { heapDiffFiles } from "./heap.fsh";
 import { command, COMMANDS, complete, entries, isMain, program, REPL_VALUE, shown, thrownBy, without, type Entry, type ReplState } from "./repl.fsh";
 import { LineReader } from "./lineedit.fsh";
@@ -361,7 +362,14 @@ export function buildLibrary(session: BuildSession, file: string, out: string, k
     }
     let exported: Ref<Instance>[] = [];
     for (const i of compiledOf(checked)) if (bodyOf(checked.tables.arenas, i).exported === true) exported.push(i);
-    if (glue === undefined) writeFileSync(join(dirname(out), `${name}.h`), header(name, checked.tables, exported));
+    if (glue === undefined) {
+      writeFileSync(join(dirname(out), `${name}.h`), header(name, checked.tables, exported));
+      const darwin = target.triple === "" ? process.platform === "darwin" : target.triple.includes("-apple-");
+      const file = kind === "static" ? `lib${name}.a` : `lib${name}.${darwin ? "dylib" : "so"}`;
+      const libs = ["-lm", ...threading(target), ...links.map((l) => `-l${l}`), ...runtimeLinks(pieces, target), ...(shim !== undefined ? shim.links : none)];
+      writeFileSync(join(dirname(out), `${name}.pc`), pkgConfig(name, packageVersion(file), kind, libs));
+      writeFileSync(join(dirname(out), `${name}Config.cmake`), cmakeConfig(name, kind, file, libs));
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -472,6 +480,18 @@ function run(args: string[], stdin?: string): void {
   const command = args[0]!;
   const done = stdin === undefined ? Bun.spawnSync(args) : Bun.spawnSync(args, { stdin: new TextEncoder().encode(stdin) });
   if (done.exitCode !== 0) throw new Error(`${command} failed:\n${new TextDecoder().decode(done.stderr)}`);
+}
+
+// The version of the package holding `file`, for a library's build files; a file in no package, or
+// one whose manifest doesn't read, is 0.0.0.
+function packageVersion(file: string): string {
+  const manifest = findManifest(dirname(resolve(file)));
+  if (manifest === undefined) return "0.0.0";
+  try {
+    return loadManifest(manifest).version;
+  } catch (_e) {
+    return "0.0.0";
+  }
 }
 
 // A C header declaring a library's exports, usable from C and C++. A parameter named like a C
