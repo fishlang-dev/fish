@@ -606,3 +606,62 @@ function main() {
   const c = new AbortController();
   c.abort("a", "b");
 }
+// case: abort_listeners
+// expect: before
+// expect: first
+// expect: second cleanup
+// expect: after
+// expect: done
+function main() {
+  const c = new AbortController();
+  const what = "cleanup";
+  c.signal.addEventListener("abort", () => console.log("first"));
+  c.signal.addEventListener("abort", () => console.log(`second ${what}`));
+  console.log("before");
+  c.abort();
+  console.log("after");
+  c.abort();
+  c.signal.addEventListener("abort", () => console.log("never"));
+  console.log("done");
+}
+// case: abort_onabort
+// expect: handler 2
+// expect: listener
+function main() {
+  const c = new AbortController();
+  const s = c.signal;
+  s.onabort = () => console.log("handler 1");
+  s.addEventListener("abort", () => console.log("listener"));
+  s.onabort = () => console.log("handler 2");
+  c.abort("why");
+}
+// case: abort_listener_dependents
+// expect: any ran
+// expect: timeout ran
+async function main() {
+  const a = new AbortController();
+  const both = AbortSignal.any([a.signal]);
+  both.addEventListener("abort", () => console.log("any ran"));
+  a.abort();
+  const t = AbortSignal.timeout(5);
+  t.addEventListener("abort", () => console.log("timeout ran"));
+  await sleep(100);
+}
+// case: abort_listener_event
+// error: an AbortSignal only sends "abort"
+function main() {
+  const c = new AbortController();
+  c.signal.addEventListener("click", () => console.log("no"));
+}
+// case: abort_listener_arguments
+// error: 'addEventListener' takes a function of no arguments that gives nothing
+function main() {
+  const c = new AbortController();
+  c.signal.addEventListener("abort", (n: i64) => console.log(n));
+}
+// case: abort_onabort_value
+// error: setting 'onabort' gives no value to use
+function main() {
+  const c = new AbortController();
+  const f = (c.signal.onabort = () => console.log("no"));
+}

@@ -8208,11 +8208,15 @@ void fsh_rt_channel_close(fsh_channel *c) {
 // under that source's lock, so leaving it is a swap with the last.
 struct fsh_signal;
 typedef struct { struct fsh_signal *signal; int64_t source; } fsh_dep;
+typedef struct { void *block; void **vtable; int32_t handler; } fsh_listener;
 typedef struct fsh_signal {
   int64_t count; pthread_mutex_t lock; int32_t aborted; fsh_waiters waiting;
   fsh_dep *deps; int64_t ndeps, capdeps; struct fsh_signal **sources; int64_t *places; int64_t nsources;
   // Why it aborted, as abort(reason) gave it or a source passed it on: NULL for the default.
   fsh_str *reason;
+  // The callables addEventListener and onabort gave it, each run once as it aborts; at most one is
+  // the onabort handler.
+  fsh_listener *listeners; int64_t nlisteners, caplisteners;
 } fsh_signal;
 
 fsh_signal *fsh_rt_signal_new(void) {
@@ -8226,7 +8230,49 @@ fsh_signal *fsh_rt_signal_new(void) {
   s->places = NULL;
   s->ndeps = s->capdeps = s->nsources = 0;
   s->reason = NULL;
+  s->listeners = NULL;
+  s->nlisteners = s->caplisteners = 0;
   return s;
+}
+
+static void fsh_listeners_drop(fsh_listener *ls, int64_t n) {
+  for (int64_t i = 0; i < n; i++) ((void (*)(void *))ls[i].vtable[0])(ls[i].block);
+  fsh_rt_free(ls);
+}
+
+// Runs each listener taken from an aborted signal, in the order given, then drops it.
+static void fsh_listeners_run(fsh_listener *ls, int64_t n) {
+  for (int64_t i = 0; i < n; i++) ((void (*)(void *))ls[i].vtable[3])(ls[i].block);
+  fsh_listeners_drop(ls, n);
+}
+
+// signal.addEventListener("abort", f), or with handler set signal.onabort = f, which replaces the
+// handler it had where it stood. On a signal aborted already, f never runs, as in JavaScript.
+void fsh_rt_abort_listen(fsh_signal *s, void *block, void **vtable, int32_t handler) {
+  pthread_mutex_lock(&s->lock);
+  if (s->aborted) {
+    pthread_mutex_unlock(&s->lock);
+    ((void (*)(void *))vtable[0])(block);
+    return;
+  }
+  fsh_listener mine = { block, vtable, handler };
+  for (int64_t i = 0; handler && i < s->nlisteners; i++) {
+    if (!s->listeners[i].handler) continue;
+    fsh_listener old = s->listeners[i];
+    s->listeners[i] = mine;
+    pthread_mutex_unlock(&s->lock);
+    ((void (*)(void *))old.vtable[0])(old.block);
+    return;
+  }
+  if (s->nlisteners == s->caplisteners) {
+    s->caplisteners = s->caplisteners ? s->caplisteners * 2 : 2;
+    fsh_listener *grown = fsh_rt_alloc(s->caplisteners * (int64_t)sizeof(fsh_listener));
+    if (s->nlisteners) memcpy(grown, s->listeners, s->nlisteners * sizeof(fsh_listener));
+    fsh_rt_free(s->listeners);
+    s->listeners = grown;
+  }
+  s->listeners[s->nlisteners++] = mine;
+  pthread_mutex_unlock(&s->lock);
 }
 
 // A growable stack of signals, so a long chain of 'AbortSignal.any' signals is released or
@@ -8269,6 +8315,7 @@ void fsh_rt_signal_release(fsh_signal *s) {
     fsh_rt_free(s->sources);
     fsh_rt_free(s->places);
     if (s->reason) fsh_rt_str_release(s->reason);
+    if (s->listeners) fsh_listeners_drop(s->listeners, s->nlisteners);
     fsh_waiters_free(&s->waiting);
     pthread_mutex_destroy(&s->lock);
     fsh_rt_free(s);
@@ -8371,8 +8418,15 @@ void fsh_rt_signal_abort_with(fsh_signal *s, fsh_str *reason) {
   while (todo.n > 0) {
     s = todo.at[--todo.n];
     pthread_mutex_lock(&s->lock);
+    int32_t first = !s->aborted;
     __atomic_store_n(&s->aborted, 1, __ATOMIC_RELEASE);
     fsh_waiter *waiting = fsh_waiters_take(&s->waiting);
+    fsh_listener *listeners = first ? s->listeners : NULL;
+    int64_t nlisteners = first ? s->nlisteners : 0;
+    if (first) {
+      s->listeners = NULL;
+      s->nlisteners = s->caplisteners = 0;
+    }
     for (int64_t i = 0; i < s->ndeps; i++) {
       fsh_signal *d = s->deps[i].signal;
       int64_t c = __atomic_load_n(&d->count, __ATOMIC_ACQUIRE);
@@ -8391,6 +8445,8 @@ void fsh_rt_signal_abort_with(fsh_signal *s, fsh_str *reason) {
     s->ndeps = s->capdeps = 0;
     pthread_mutex_unlock(&s->lock);
     fsh_waiters_wake(waiting, 1);
+    // Run with no lock held, so a listener may read the signal or abort another.
+    if (listeners) fsh_listeners_run(listeners, nlisteners);
     fsh_rt_signal_release(s);
   }
   fsh_rt_free(todo.at);

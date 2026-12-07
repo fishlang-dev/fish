@@ -167,6 +167,7 @@ export const RUNTIME = [
   "declare i32 @fsh_rt_signal_aborted(ptr)",
   "declare void @fsh_rt_signal_abort(ptr)",
   "declare void @fsh_rt_signal_abort_with(ptr, ptr)",
+  "declare void @fsh_rt_abort_listen(ptr, ptr, ptr, i32)",
   "declare ptr @fsh_rt_signal_reason(ptr)",
   "declare ptr @fsh_rt_signal_aborted_new(ptr)",
   "declare ptr @fsh_rt_signal_timeout(i64)",
