@@ -10,6 +10,7 @@ import { comptimeArgument, comptimeBody, stringsType, untagged, type Value } fro
 import type { ClassMember, ClassNode, Declarator, Expr, Func as Declared, Id, Interface, ObjectProp, Param, Pattern, PatternProp, PropertyName, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
 import { lowerPattern, type PatternInfo } from "./match.fsh";
 import { inferable, inferModes, lendable, modesText, plainParam, slotKey, type Candidate, type Mode, type Slot } from "./ownership.fsh";
+import { awaitsBefore } from "./awaits.fsh";
 import { nextId, nodeIdOf, NodeMap, NodeSet, renumberExpr, Rewrites, SiteTable, walk, walkWhile, type AnyNode, type Ids, type Site } from "./nodes.fsh";
 import { cloneDeclarator, cloneExpr, cloneInterface, cloneObjectProp, cloneParam, clonePattern, clonePatternProp, cloneStmt, cloneStmts, cloneTypeAlias, cloneTypeNode, cloneTypeParam, rebuiltExpr, rebuiltParam, rebuiltStmts, withIdExpr } from "./rebuild.fsh";
 
@@ -5707,6 +5708,30 @@ class BodyChecker implements Context, GuardHost {
     }
   }
 
+  // In an async function, an await inside a statement's expression that can run first is awaited
+  // as a statement of its own just before it, into a constant the expression then reads, which the
+  // coroutine's frame keeps across the pause as it keeps any variable.
+  private awaitsApart(this: Mut<this>, list: Mut<Stmt[]>) {
+    if (this.f().async !== true) return;
+    for (let k = list.length; k > 0; k--) {
+      const i = k - 1;
+      const peeked = this.cx.tables.rewrites.getStmt(list[i]!.id);
+      const s: Ref<Stmt> = peeked !== undefined ? peeked : list[i]!;
+      let parts: Stmt[] = [];
+      for (const a of awaitsBefore(s)) {
+        if (this.cx.tables.rewrites.rewritten(a) !== undefined) continue;
+        const at = { start: a.start, end: a.end };
+        const name = `awaited ${a.id}`;
+        const init = withIdExpr(cloneExpr(a), nextId(this.cx.tables.ids), 0);
+        const target: Pattern = { id: nextId(this.cx.tables.ids), kind: "ident", name, ...at };
+        parts.push({ id: nextId(this.cx.tables.ids), kind: "let", keyword: "const", declarations: [{ id: nextId(this.cx.tables.ids), target, type: undefined, init, ...at }], ...at });
+        this.cx.tables.rewrites.replaceAt(a.id, { id: a.id, kind: "ident", name, ...at });
+      }
+      let at = i;
+      while (parts.length > 0) list.splice(at++ as i64, 0, parts.shift()!);
+    }
+  }
+
   // `let a = 1, b = a` is a declaration per name, in order, each seeing those before it. A
   // `for` head's go in a block around the loop, which scopes them as the head does.
   /** @throws {CompileError} */
@@ -5764,6 +5789,7 @@ class BodyChecker implements Context, GuardHost {
     const edited = this.cx.tables.rewrites.listIn(bodyId, owner, field);
     let list: Stmt[] = edited !== undefined ? edited.slice() : given.slice();
     this.separate(list);
+    this.awaitsApart(list);
     this.hoist(list);
     const before = this.state.facts.length;
     const writes = this.state.written.length;
@@ -6694,7 +6720,8 @@ class BodyChecker implements Context, GuardHost {
           }
           this.st.yieldable.add(cloneExpr(s.expr.value));
         }
-        if (s.expr.kind === "assign" && s.expr.value.kind === "unary" && s.expr.value.op === "await") {
+        // An await awaited first, as its own statement, is read here as the constant it went into.
+        if (s.expr.kind === "assign" && s.expr.value.kind === "unary" && s.expr.value.op === "await" && this.cx.tables.rewrites.rewritten(s.expr.value) === undefined) {
           // The target is found after the await resumes, so it must be one that can be.
           let root: Ref<Expr> = s.expr.target;
           while (root.kind === "member") root = objectOf(root);

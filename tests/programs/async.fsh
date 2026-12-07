@@ -134,7 +134,7 @@ async function main() {
   x += await two();
   console.log(x);
 }
-// error: 'await' can only be assigned with '=' to a variable or a field for now
+// expect: 3
 // case: async_await_in_arm
 async function one(): Promise<i64> {
   return 1;
@@ -158,7 +158,81 @@ async function one(): Promise<i64> {
 async function main() {
   console.log(1 + (await one()));
 }
-// error: 'await' inside an expression isn't supported yet; give its value a name first
+// expect: 2
+// case: async_await_as_argument
+async function word(w: string): Promise<string> {
+  return w + "!";
+}
+async function main() {
+  console.log(await word("hi"));
+  console.log(`${await word("a")} ${await word("b")}`);
+}
+// expect: hi!
+// expect: a! b!
+// case: async_await_operands_in_order
+async function noted(n: i64): Promise<i64> {
+  console.log("ran", n);
+  await yieldNow();
+  return n;
+}
+async function main() {
+  const sum = (await noted(1)) + (await noted(2)) * 10;
+  console.log(sum);
+  if ((await noted(3)) > 2) console.log("big");
+  for (const x of [await noted(4), 5]) console.log(x);
+  const xs = [await noted(6), await noted(7)];
+  console.log(xs.length);
+  return;
+}
+// expect: ran 1
+// expect: ran 2
+// expect: 21
+// expect: ran 3
+// expect: big
+// expect: ran 4
+// expect: 4
+// expect: 5
+// expect: ran 6
+// expect: ran 7
+// expect: 2
+// case: async_await_nested
+async function twice(n: i64): Promise<i64> {
+  return n * 2;
+}
+class Box {
+  n: i64 = 0;
+}
+async function main() {
+  console.log(await twice(await twice(1)));
+  let b = new Box();
+  b.n += await twice(5);
+  console.log(b.n);
+  const owned = [String(await twice(3))];
+  console.log(owned[0]);
+}
+// expect: 4
+// expect: 10
+// expect: 6
+// case: async_await_after_call
+async function one(): Promise<i64> {
+  return 1;
+}
+function two(): i64 {
+  return 2;
+}
+async function main() {
+  console.log(two() + (await one()));
+}
+// error: 'await' isn't supported here yet
+// case: async_await_short_circuit
+async function yes(): Promise<boolean> {
+  return true;
+}
+async function main() {
+  const x = false;
+  if (x && (await yes())) console.log("no");
+}
+// error: 'await' isn't supported here yet
 // case: async_await_in_try_finally
 async function one(): Promise<i64> {
   return 1;
@@ -181,7 +255,7 @@ async function main() {
   ps[i].s = await two();
   console.log(ps[0].s);
 }
-// error: 'await' can only be assigned with '=' to a variable or a field for now
+// expect: two2
 // case: async_await_lends_temporary
 async function first(xs: Ref<string[]>): Promise<string> {
   await yieldNow();
