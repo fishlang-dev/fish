@@ -173,12 +173,11 @@ export function explainHtml(src: string, file: string, events: Ref<BorrowEvent[]
   let laneOf = new Map<usize, usize>();
   for (const it of items) {
     if (it.kind !== "shared" && it.kind !== "mut") continue;
-    let lane = lanes.findIndex((end) => end < it.line);
-    if (lane < 0) {
-      lane = lanes.length as i64;
-      lanes.push(it.last);
-    } else lanes[lane] = it.last;
-    laneOf.set(it.id, lane as usize);
+    const free = lanes.findIndex((end) => end < it.line);
+    const lane: usize = free < 0 ? lanes.length : (free as usize);
+    if (lane === lanes.length) lanes.push(it.last);
+    else lanes[lane] = it.last;
+    laneOf.set(it.id, lane);
   }
   const y = (line: usize): usize => (Math.max(first, Math.min(last, line)) - first) * ROW;
   const width = 52 + lanes.length * 12;
