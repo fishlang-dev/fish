@@ -1,56 +1,20 @@
 import assert from "node:assert";
-import type { Instance } from "./check.fsh";
-import type { Body } from "./classes.fsh";
-import { bodyOf, type Arenas, type InstanceId, type LocalId } from "./arenas.fsh";
+import { bodyOf, type Arenas, type InstanceId, type LocalId, type Instance, type Body } from "./arenas.fsh";
 import { CompileError } from "./diag.fsh";
 import { nextId } from "./ids.fsh";
 import { clonePattern, cloneStmts } from "./rebuild.fsh";
 import { readFileSync } from "node:fs";
 import { FILE_SPAN, fileAt, stdModuleAt } from "./program.fsh";
 import { readable, type Reads } from "./reads.fsh";
-import { built, quoted, type Builder, type Free } from "./quote.fsh";
+import { built, quoted, type Builder } from "./quote.fsh";
 import { integerMethod } from "./values.fsh";
 import type { Expr, Param, Pattern, Span, Stmt } from "./parser.fsh";
-import { timingEnd, timingStart, type ReadsAt, type Started, type Tables } from "./compilation.fsh";
+import { timingEnd, timingStart, type ReadsAt, type Started, type Tables, type Free, type Record, type Items, type Variant, type Table, type Member, type Place, type Value, type Step } from "./compilation.fsh";
 import { integerInfo, range, redundantBang, type LiteralType, isFloat, isInteger, type ClassType, type Integer, type MapType, type ObjectType, type Type, type UnionType, type VariantType, type Typing } from "./typing.fsh";
 
 // Comptime: Fish code run while compiling, by interpreting the checked program. What it computes
 // is baked into the binary. It is pure computation: anything that would reach outside the
 // program, or wait, is refused at the comptime site.
-
-// An object or a class instance, its fields by name (a base's among them).
-// A quote's value, and a clone of one, holds `quote`, naming its entries in the quote tables.
-export type Record = { kind: "record"; type: ObjectType | ClassType; fields: Map<string, Value>; quote?: usize };
-export type Items = { kind: "array"; items: Value[]; quote?: usize };
-// A data-carrying enum's member and its payload.
-export type Variant = { kind: "variant"; type: VariantType; args: Value[] };
-// An Atomic or a Lock a top-level const holds: a global the program changes at run time, made
-// while compiling but never used then.
-export type Interior = { kind: "interior"; value: Value };
-// A Map, a Set (each value undefined) or a dictionary: its entries in the order they were made,
-// by a string naming the key, as JavaScript's Map compares keys by value.
-export type Table = { kind: "map"; type: MapType; entries: Map<string, [Value, Value]> };
-// A value in a union, and which member it is, as the program's tag says.
-export type Member = { kind: "member"; type: Type; value: Value };
-
-// A value while compiling: an integer as a bigint, a float as a number, a boolean, a string,
-// null for an empty Option, or an aggregate. Objects are values in Fish, moved rather than shared,
-// so a JS reference stands for one.
-export type Value = bigint | f64 | boolean | string | null | undefined | Record | Items | Variant | Interior | Table | Member | Place;
-
-// A step from a value into one of its parts: a field by name, or an element by index.
-type Step = { kind: "field"; name: string } | { kind: "element"; index: bigint };
-
-// Where a value lives, as a `Mut` holds it: reading and writing go through to it. Values are
-// owned trees, so a local's place, or a temporary's, is its frame and the steps into it. A
-// string's character can't be written. An element's or character's index was checked against
-// the length when the place was taken, `before` counting a rest tuple's fixed elements. An
-// accessor's runs its getter and setter, which only the interpreter can.
-export type Place =
-  | { kind: "place"; of: "local"; frame: usize; local: LocalId; path: Step[] }
-  | { kind: "place"; of: "temp"; frame: usize; index: usize; path: Step[] }
-  | { kind: "place"; of: "accessor"; self: Place; name: string; getter: InstanceId | undefined; setter: InstanceId; at: Span }
-  | { kind: "place"; of: "char"; text: string; index: bigint; length: bigint; before: bigint; at: Span };
 
 // The most steps one evaluation may take, the deepest its calls may nest, and the longest
 // string it may make.
@@ -119,7 +83,6 @@ function span<S extends Span>(at: Ref<S>): Span {
 }
 
 type Frame = { instance: InstanceId; locals: Map<LocalId, Value>; temps: Map<usize, Value>; self: Place | undefined };
-
 
 // What runs comptime code: the compilation's tables, and checking a function before comptime
 // runs it, as a comptime argument may call one the checker hasn't reached yet.
@@ -497,7 +460,6 @@ class Interpreter<H extends ComptimeHost> {
     return this.extend(held, step);
   }
 
-
   // A block's statements; the checker lets no `return`, `break` or `continue` leave it.
   /** @throws {CompileError | Jump | Return | Stop | Thrown} */
   block(this: Mut<this>, f: usize, body: Ref<Stmt[]>): Value {
@@ -644,7 +606,6 @@ class Interpreter<H extends ComptimeHost> {
     if (p.of === "local") this.frames[p.frame]!.locals.set(p.local, next);
     else this.frames[p.frame]!.temps.set(p.index, next);
   }
-
 
   // A value without a union's tag, read through a `Mut`'s place.
   /** @throws {CompileError | Jump | Stop | Thrown} */
@@ -1584,7 +1545,6 @@ class Interpreter<H extends ComptimeHost> {
         return this.unsupported(`the string method '${name}'`, at);
     }
   }
-
 
   /** @throws {Stop} */
   private tooLong<S extends Span>(this: Mut<this>, at: Ref<S>): never {

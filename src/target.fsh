@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import type { BuildInfo } from "./compilation.fsh";
-import { cacheDir } from "./mathlib.fsh";
+import { homedir, tmpdir } from "node:os";
 
 // Build targets: the four v1 platforms and Linux over musl for static binaries, named by their
 // Rust triples, and the clang flags that build for one from the host fishc runs on.
@@ -601,4 +601,14 @@ export class BuildFlags {
 }
 export const flags: BuildFlags = new BuildFlags([${names}], [${values}]);
 `;
+}
+
+// FISH_CACHE_DIR, else the user's cache directory, else the system's temporary one.
+export function cacheDir(): string {
+  const given = process.env.FISH_CACHE_DIR;
+  if (given !== undefined && given !== "") return given;
+  const xdg = process.env.XDG_CACHE_HOME;
+  const home = homedir();
+  const base = xdg !== undefined && xdg !== "" ? xdg : home !== "" ? join(home, ".cache") : tmpdir();
+  return join(base, "fish");
 }

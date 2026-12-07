@@ -1,11 +1,11 @@
 import type { Builder } from "./arithmetic.fsh";
 import assert from "node:assert";
-import { category, ofKind, typeofTest, type Kind, type Verdict } from "./narrow.fsh";
+import { category, ofKind, typeofTest } from "./narrow.fsh";
 import type { Expr } from "./parser.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { byteSize, placedParts, sizeOf, words } from "./sizes.fsh";
 import { isWasm } from "./target.fsh";
-import type { Tables } from "./compilation.fsh";
+import type { Tables, Kind, Verdict } from "./compilation.fsh";
 import { idOf, integerInfo, isInteger, isLock, isNumeric, literalText, TypeMap, type ArrayType, type ClassType, type Field, type LiteralType, type ObjectType, type Type, type UnionType, type Typing } from "./typing.fsh";
 
 // How each type is laid out in LLVM IR, and how a value moves between two types that hold it

@@ -1,14 +1,10 @@
 import assert from "node:assert";
 import type { ClassMember, ClassNode, Func } from "./parser.fsh";
-import type { Type, Typing } from "./typing.fsh";
+import type { Type, Typing, RustClass } from "./typing.fsh";
 import type { NodeMap } from "./nodes.fsh";
 
 // A Rust function: its crate, its path from the crate's root, and the shim's C symbol for it.
 export type RustName = { crate: string; path: string; symbol: string };
-
-// A Rust type a class names: its crate and its path from the crate's root. Fish moves its values
-// between threads, so it must be Send, which the shim asserts.
-export type RustClass = { crate: string; path: string; name: string };
 
 // A compilation's Rust declarations: the Rust function each function, constructor and method a
 // Rust module declares names, and the Rust type of each class one declares, by its declaration;

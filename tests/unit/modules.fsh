@@ -1,6 +1,7 @@
 // Rules the checker's source keeps, read by parsing src with the compiler's own parser and walking
 // the trees in process. A node is told apart by what it is rather than by identity, and its tables
 // are kept as indexes into one list of items.
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { forEachChild, walk, walkWhile, type AnyNode } from "../../src/nodes.fsh";
 import { parse, type ClassMember, type Expr, type Param, type PropertyName, type Pattern, type Stmt, type TypeNode } from "../../src/parser.fsh";
@@ -769,5 +770,63 @@ test("every fallible function, method, constructor and interface method in the c
     }
   }
   for (const file of parsed) analyzeFile(cx, file.name, file.program, offenders);
+  none(offenders);
+});
+
+// The files of src each one imports or re-exports from, by name. A type-only import counts: it
+// still ties the files' declarations together.
+function importGraph(): Map<string, string[]> {
+  const dir = join(root(), "src");
+  let graph = new Map<string, string[]>();
+  let names: string[] = [];
+  try {
+    names = readdirSync(dir).filter((f) => f.endsWith(".fsh"));
+  } catch (e) {
+    assert(false, e.message);
+  }
+  for (const name of names) {
+    let deps: string[] = [];
+    for (const m of read(join(dir, name)).matchAll(/^(?:import|export)\b[^;]*?\bfrom "\.\/([a-z_0-9]+\.fsh)"/gm)) deps.push(m[1]!);
+    graph.set(name, deps);
+  }
+  return graph;
+}
+
+// Every file `from` reaches through its imports, itself only if a cycle leads back to it.
+function reached(graph: Ref<Map<string, string[]>>, from: string): Set<string> {
+  let seen = new Set<string>();
+  let todo: string[] = [from];
+  while (todo.length > 0) {
+    const n = todo.pop()!;
+    const deps = graph.get(n);
+    if (deps === undefined) continue;
+    for (const d of deps) {
+      if (seen.has(d)) continue;
+      seen.add(d);
+      todo.push(d);
+    }
+  }
+  return seen;
+}
+
+// A cycle of imports makes its files one unit: none can be loaded, checked or tested without the
+// rest. The parser's grammar areas are the one such unit, since expressions, types and patterns
+// each nest the others.
+test("no file in src imports one that leads back to it, but among the parser's grammar files", () => {
+  const graph = importGraph();
+  let reach = new Map<string, Set<string>>();
+  for (const name of graph.keys()) reach.set(name, reached(graph, name));
+  const grammar = new Set(["declarations.fsh", "expressions.fsh", "jsx.fsh", "parser.fsh", "patterns.fsh", "types.fsh"]);
+  let offenders: string[] = [];
+  for (const [name, r] of reach) {
+    if (!r.has(name) || grammar.has(name)) continue;
+    let cycle: string[] = [];
+    for (const other of r) {
+      const back = reach.get(other);
+      if (back !== undefined && back.has(name)) cycle.push(other);
+    }
+    cycle.sort();
+    offenders.push(`${name}: ${cycle.join(", ")}`);
+  }
   none(offenders);
 });

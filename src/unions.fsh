@@ -1,8 +1,8 @@
 import { CompileError } from "./diag.fsh";
-import type { Tables } from "./compilation.fsh";
+import type { Tables, Kind, Verdict } from "./compilation.fsh";
 import type { InstanceId } from "./arenas.fsh";
 import { unsupported } from "./unsupported.fsh";
-import { JS_TYPEOF, literalValue, TYPEOF, typeofTest, type Kind, type Verdict } from "./narrow.fsh";
+import { JS_TYPEOF, literalValue, TYPEOF, typeofTest } from "./narrow.fsh";
 import type { Expr, ObjectProp, Span } from "./parser.fsh";
 import { TypeMap, TypeSet, isNumeric } from "./typing.fsh";
 import type { ClassType, ClosureType, Field, FunctionRecord, LiteralType, Type, Typing, UnionType } from "./typing.fsh";

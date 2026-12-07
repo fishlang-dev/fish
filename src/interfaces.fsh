@@ -1,5 +1,5 @@
-import type { Arenas, BodyId, ClassId } from "./arenas.fsh";
-import { inheritedId, isLifetime, type Body } from "./classes.fsh";
+import type { Arenas, BodyId, ClassId, Body } from "./arenas.fsh";
+import { inheritedId, isLifetime } from "./classes.fsh";
 import type { CompileError } from "./diag.fsh";
 import type { Span } from "./parser.fsh";
 import { TypeMap, TypeSet, type ClassType, type FunctionType, type InterfaceType, type Type, type Typing } from "./typing.fsh";

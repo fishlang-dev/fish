@@ -1,15 +1,14 @@
 import { elided } from "./elide.fsh";
 import assert from "node:assert";
-import type { Body } from "./classes.fsh";
 import { cloneExpr, cloneStmt } from "./rebuild.fsh";
-import { bodyOf, type Arenas, type InstanceId, type LocalId } from "./arenas.fsh";
-import { emptyTables, selfOf, type Checked, type Instance, type JumpTarget, type Local, type Type } from "./check.fsh";
+import { bodyOf, type Arenas, type InstanceId, type LocalId, emptyTables, type Instance, type JumpTarget, type Local, type Body, type DynTable } from "./arenas.fsh";
+import { selfOf, type Checked } from "./check.fsh";
 import { crossed as rustCrossing, dropSymbol, rustClassOf, trusted, type Crossing } from "./rust.fsh";
-import { formatPlan, printStream, integerMethod, MATH_CONSTANTS, MATH_FLOAT, REGEX_FLAGS, regexStringType, UDP_OPTIONS, type DynTable } from "./values.fsh";
+import { formatPlan, printStream, integerMethod, MATH_CONSTANTS, MATH_FLOAT, REGEX_FLAGS, regexStringType, UDP_OPTIONS } from "./values.fsh";
 import { compile as compileRegex, parsePattern, type RegexSyntaxError, type RegexTables } from "./regex.fsh";
 import { Lowering } from "./arithmetic.fsh";
 import { CompileError, locate, sourceOf, type Source } from "./diag.fsh";
-import { comptimeBlock, comptimeBody, comptimeParameter, comptimeValue, isMember, memberOf, toFloat, type ComptimeHost, type Value } from "./comptime.fsh";
+import { comptimeBlock, comptimeBody, comptimeParameter, comptimeValue, isMember, memberOf, toFloat, type ComptimeHost } from "./comptime.fsh";
 import { Printer, RUNTIME, type PrintHost } from "./runtime.fsh";
 import type { ArithmeticOp, AssignOp, BinaryOp, Expr, JsName, MatchArm, ObjectProp, Param, Pattern, Span, Stmt, SwitchCase } from "./parser.fsh";
 import { ARRAY, DYN, atNamesIn, compound, Conversions, llvmOf, nameAt, structNames, textOf, typeDefinitions, type Leaf } from "./layout.fsh";
@@ -18,15 +17,14 @@ import { dispatchOf, HASHED_ARMS, i32Text, type Dispatch } from "./perfect.fsh";
 import { STD_BASE } from "./std.fsh";
 import { docsPage } from "./apidocs.fsh";
 import { infoOf, openapiOf } from "./openapi.fsh";
-import { EMBEDDED, LIVE, idOf, type RecordOf, type Typing, type ArrayRecord, type FixedRecord, TypeMap, TypeSet, isLock, literalText, copyField, type ClassRecord, copyMethod, type InterfaceType, type ClosureType, type FixedType, type RefType, integerInfo, SLEEP, YIELD_NOW, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type InteriorType, type PointerType, type SharedType, type BlockType, type DynType, type Method, type Field, digest, fullDigest, isFloat, isInteger, readsFrom, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type UnionType, type RecursiveType, type LiteralType, type VariantType, isNumeric, type BrandType, type Refinement, refinementWants } from "./typing.fsh";
+import { EMBEDDED, LIVE, idOf, type RecordOf, type Typing, type ArrayRecord, type FixedRecord, TypeMap, TypeSet, isLock, literalText, copyField, type ClassRecord, copyMethod, type InterfaceType, type ClosureType, type FixedType, type RefType, integerInfo, SLEEP, YIELD_NOW, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type InteriorType, type PointerType, type SharedType, type BlockType, type DynType, type Method, type Field, digest, fullDigest, isFloat, isInteger, readsFrom, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type UnionType, type RecursiveType, type LiteralType, type VariantType, isNumeric, type BrandType, type Refinement, refinementWants, type Type } from "./typing.fsh";
 import { NodeMap, walk, walkWhile, type AnyNode, type NodeSet } from "./nodes.fsh";
 import { boxes, heldAsSeveral, innerOf, keepsAll, keepsPart, membersOf, needsDrop, partOf, partsOf, PlaceFaults, Places, sharedPlace, unboxes } from "./places.fsh";
 import { assignedNames, closureAssigned } from "./flow.fsh";
 import { callbacksOnlyCalled, calledThrough } from "./callbacks.fsh";
-import { fileEnd, fileStart, partEnd, partStart, type Started, type Tables } from "./compilation.fsh";
+import { fileEnd, fileStart, partEnd, partStart, type Started, type Tables, type Value, type Kind, type Verdict } from "./compilation.fsh";
 import { allWords, byteSize } from "./sizes.fsh";
 import { isWasm } from "./target.fsh";
-import type { Kind, Verdict } from "./narrow.fsh";
 
 // Every instance to compile, as records.
 export function compiledOf(checked: Ref<Checked>): Ref<Instance>[] {

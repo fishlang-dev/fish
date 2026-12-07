@@ -1,8 +1,8 @@
 // Instances and bodies are made whole, with empty tables, even where a function reads only a few
 // of their fields.
 import { join } from "node:path";
-import { Arenas, type BodyId, type InstanceId } from "../../src/arenas.fsh";
-import { emptyTables, unreached } from "../../src/check.fsh";
+import { Arenas, type BodyId, type InstanceId, emptyTables } from "../../src/arenas.fsh";
+import { unreached } from "../../src/check.fsh";
 import { shortened, symbolIn, symbolNames } from "../../src/codegen.fsh";
 import { CompileError } from "../../src/diag.fsh";
 import { compile } from "../../src/main.fsh";

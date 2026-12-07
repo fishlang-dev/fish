@@ -1,4 +1,5 @@
-// Node ids: what the parser gives every node, apart from the tables in `./nodes.fsh` that key on them.
+// Node ids: what the parser gives every node, apart from the tables in `./nodes.fsh` that key on
+// them; and the ids naming a compilation's instances, bodies, locals and classes in its arenas.
 
 // Every node's own number, unique in its compilation, which the compiler's per-node tables key on.
 export type Id = { id: usize };
@@ -13,3 +14,10 @@ export function nextId(ids: Mut<Ids>): usize {
   return ++ids.last;
 }
 
+// What names one of a compilation's instances, bodies, locals or classes: its place in that
+// compilation's arena, from 1, so no id is falsy. Each kind of id is branded so one can't pass for
+// another.
+export type InstanceId = Brand<usize, "instance">;
+export type BodyId = Brand<usize, "body">;
+export type LocalId = Brand<usize, "local">;
+export type ClassId = Brand<usize, "class">;

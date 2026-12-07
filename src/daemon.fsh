@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { compilerDigest } from "./checkcache.fsh";
 import type { Kept } from "./incremental.fsh";
-import { cacheDir } from "./mathlib.fsh";
+import { cacheDir } from "./target.fsh";
 
 // A build or check handed over: `fishc` is the client's `compilerDigest`, so a daemon built from
 // other source refuses it, and `colour` whether the client's stderr takes painted errors.

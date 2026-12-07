@@ -2,7 +2,8 @@
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cacheDir, partial } from "./mathlib.fsh";
+import { partial } from "./mathlib.fsh";
+import { cacheDir } from "./target.fsh";
 
 // How long a file's tests took together in the last full run, in milliseconds, the file named
 // relative to its package.

@@ -1,19 +1,15 @@
 import type { Reads } from "./reads.fsh";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { Arenas, type BodyId, type InstanceId, type LocalId } from "./arenas.fsh";
-import type { Value } from "./comptime.fsh";
+import { Arenas, type BodyId, type InstanceId, type LocalId, type DynTable } from "./arenas.fsh";
 import { copyNames, type BorrowEvent, type CompileError, type Names } from "./diag.fsh";
-import type { Kind, Verdict } from "./narrow.fsh";
 import { Rewrites, NodeMap, NodeSet, type Id, type Ids } from "./nodes.fsh";
 import type { ClassMember, ClassNode, Declarator, Expr, Func as Declared, Interface, JsName, ObjectProp, Param, Span, Stmt, TypeAlias, TypeNode, TypeParam } from "./parser.fsh";
-import type { Categories, Free, Hygiene, Quote } from "./quote.fsh";
 import type { RegexTables } from "./regex.fsh";
-import type { RustClass, RustName, RustTables } from "./rust.fsh";
-import { FILE_SPAN, type Locking } from "./program.fsh";
+import type { RustName, RustTables } from "./rust.fsh";
+import { FILE_SPAN, type Locking, type SourceFile } from "./program.fsh";
 import type { TopKeys } from "./keys.fsh";
-import { TypeMap, Typing, type ClassType, type DynType, type LiteralType, type Type, type UnionType } from "./typing.fsh";
-import type { DynTable } from "./values.fsh";
+import { TypeMap, Typing, type ClassType, type DynType, type LiteralType, type Type, type UnionType, type ObjectType, type VariantType, type MapType, type RustClass } from "./typing.fsh";
 
 // One compilation of a program. Its front end, which keeps no state of its own, is handed the
 // counter node ids come from, the names its messages show as written, and the tables regexes are
@@ -46,7 +42,7 @@ import type { DynTable } from "./values.fsh";
 // is, with its text when it could be read.
 export type SqlSchemaFile = { written: string; path: string; text?: string };
 export type Compilation = {
-  session: Session; ids: Ids; rewrites: Rewrites; names: Names; regex: RegexTables; typing: Typing; arenas: Arenas; counts: Counts; upcasts: Set<string>; files: { base: usize; file: string; src: string; std: boolean }[]; rust: RustTables;
+  session: Session; ids: Ids; rewrites: Rewrites; names: Names; regex: RegexTables; typing: Typing; arenas: Arenas; counts: Counts; upcasts: Set<string>; files: SourceFile[]; rust: RustTables;
   enumInits: [usize, usize, string][]; fileNames?: Map<usize, Map<string, string>>; generated: NodeSet<Id>; looked: string[]; published?: Set<string>; editionWarnings?: CompileError[]; reads?: Reads; readsAt?: ReadsAt; sql?: SqlSchemaFile;
 };
 export type ReadsAt = { base: usize; reads?: Reads }[];
@@ -902,3 +898,73 @@ export function objectsNote(timings: Ref<Timings>): string {
   const cachedNote = `${timings.objects.cached} cached`;
   return named.length > 0 ? `built ${named.join(", ")}; ${cachedNote}` : cachedNote;
 }
+
+export type Category = "AstExpr" | "AstStmt" | "AstType";
+
+// The Ast type each category of node is.
+export type Categories = { AstExpr: Type; AstStmt: Type; AstType: Type };
+
+// A quote's tree as parsed: an expression, a statement or a type.
+export type QuoteTree = { of: "expr"; node: Expr } | { of: "stmt"; node: Stmt } | { of: "typeNode"; node: TypeNode };
+
+// `asExpressions` are the splices written as statements that are expressions, each the
+// expression of its statement, as `e;` is; `names` are those where a name goes, each taking an
+// identifier's name.
+export type Quote = { tree: QuoteTree; category: Category; holes: Expr[]; asExpressions: Set<usize>; names: Set<usize> };
+
+// While a macro runs: the private names of the top-level declarations its quotes make, known to
+// all of them; the names each file declares or imports, which a quote written there means
+// wherever its expansion lands; the spellings that pin them, `name-fsh<file>`, which the linker
+// gives the declaration the name means in that file; and the names of the program's enum
+// members, which a bare name in a quoted match means rather than binds. A fresh name is a name
+// with the expansion's `suffix`, noted in `made` for the compilation's made-up names.
+export type Hygiene = { declared: Map<string, string>; namesIn: Map<usize, Set<string>>; pins: Set<string>; members: Set<string>; suffix: string; made: Set<string> };
+
+// The names left free in a quote, each with the spelling it was given there, for a quote it is
+// spliced into to bind.
+export type Free = Map<string, string>;
+
+// An object or a class instance, its fields by name (a base's among them).
+// A quote's value, and a clone of one, holds `quote`, naming its entries in the quote tables.
+export type Record = { kind: "record"; type: ObjectType | ClassType; fields: Map<string, Value>; quote?: usize };
+
+export type Items = { kind: "array"; items: Value[]; quote?: usize };
+
+// A data-carrying enum's member and its payload.
+export type Variant = { kind: "variant"; type: VariantType; args: Value[] };
+
+// An Atomic or a Lock a top-level const holds: a global the program changes at run time, made
+// while compiling but never used then.
+export type Interior = { kind: "interior"; value: Value };
+
+// A Map, a Set (each value undefined) or a dictionary: its entries in the order they were made,
+// by a string naming the key, as JavaScript's Map compares keys by value.
+export type Table = { kind: "map"; type: MapType; entries: Map<string, [Value, Value]> };
+
+// A value in a union, and which member it is, as the program's tag says.
+export type Member = { kind: "member"; type: Type; value: Value };
+
+// A step from a value into one of its parts: a field by name, or an element by index.
+export type Step = { kind: "field"; name: string } | { kind: "element"; index: bigint };
+
+// Where a value lives, as a `Mut` holds it: reading and writing go through to it. Values are
+// owned trees, so a local's place, or a temporary's, is its frame and the steps into it. A
+// string's character can't be written. An element's or character's index was checked against
+// the length when the place was taken, `before` counting a rest tuple's fixed elements. An
+// accessor's runs its getter and setter, which only the interpreter can.
+export type Place =
+  | { kind: "place"; of: "local"; frame: usize; local: LocalId; path: Step[] }
+  | { kind: "place"; of: "temp"; frame: usize; index: usize; path: Step[] }
+  | { kind: "place"; of: "accessor"; self: Place; name: string; getter: InstanceId | undefined; setter: InstanceId; at: Span }
+  | { kind: "place"; of: "char"; text: string; index: bigint; length: bigint; before: bigint; at: Span };
+
+// A value while compiling: an integer as a bigint, a float as a number, a boolean, a string,
+// null for an empty Option, or an aggregate. Objects are values in Fish, moved rather than shared,
+// so a JS reference stands for one.
+export type Value = bigint | f64 | boolean | string | null | undefined | Record | Items | Variant | Interior | Table | Member | Place;
+
+export type Kind = "Map" | "Set" | "Array";
+
+// Whether a member of `v` has key `x`, for `"x" in v`: "both" when its `x` is optional, since a
+// value may have left it out.
+export type Verdict = "yes" | "no" | "both";

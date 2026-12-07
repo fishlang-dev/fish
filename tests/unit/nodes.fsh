@@ -212,7 +212,7 @@ test("no Map, WeakMap, Set or WeakSet in src is keyed by an instance, body, loca
 // The checker's records and its tables, by where each is declared. They name one another by id,
 // read back through the compilation's arenas, which alone hold the records themselves.
 function records(): [string, string][] {
-  return [["compilation.fsh", "Tables"], ["check.fsh", "Checked"], ["check.fsh", "Instance"], ["check.fsh", "Local"], ["classes.fsh", "Body"], ["classes.fsh", "ClassInfo"], ["values.fsh", "DynTable"]];
+  return [["compilation.fsh", "Tables"], ["check.fsh", "Checked"], ["arenas.fsh", "Instance"], ["arenas.fsh", "Local"], ["arenas.fsh", "Body"], ["arenas.fsh", "ClassInfo"], ["arenas.fsh", "DynTable"]];
 }
 
 test("no instance, body, local or class holds another, nor does a checker table, but through its id", () => {

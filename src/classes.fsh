@@ -1,138 +1,20 @@
 import assert from "node:assert";
 import type { Tables } from "./compilation.fsh";
 import { CompileError } from "./diag.fsh";
-import type { RustName } from "./rust.fsh";
-import type { ClassMember, ClassNode, Expr, Id, JsName, Modifier, Param, Pattern, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
+import type { ClassMember, ClassNode, Expr, Modifier, Param, Pattern, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
 import { cloneClassNode, cloneExpr, cloneJsName, cloneParam, cloneStmt, cloneTypeNode, cloneTypeParam, rebuiltParam, rebuiltStmts, rebuiltTypeNode } from "./rebuild.fsh";
-import { ASYNC_DISPOSE, DISPOSE, EMBEDDED, LIVE, MAP_METHODS, SET_METHODS, type Access, type ClassType, type FunctionType, type Type, type Typing } from "./typing.fsh";
+import { ASYNC_DISPOSE, DISPOSE, EMBEDDED, LIVE, MAP_METHODS, SET_METHODS, type Access, type ClassType, type Type, type Typing } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { symbolKey } from "./keys.fsh";
 import { STD_BASE } from "./std.fsh";
-import type { Arenas, BodyId, ClassId, InstanceId } from "./arenas.fsh";
+import type { Arenas, BodyId, ClassId, Body, ClassInfo, FieldDecl, Overridden, AbstractMember } from "./arenas.fsh";
 import { forEachChild, nextId, NodeSet, reborrowNode, renumberParam, renumberStmts, renumberTypeNode, Rewrites, walk, walkWhile, type AnyNode, type Ids } from "./nodes.fsh";
-
-// A function to compile: a top-level function, a static method, or a class's constructor or
-// instance method, which gets its instance as `this` through a pointer. Only a constructor
-// and a method declared with `this: Mut<this>` may change it.
-export type Body = Span & Id & {
-  // Its place in the compilation's arena, apart from its node id.
-  bodyId: BodyId;
-  name: string;
-  params: Param[];
-  body: Stmt[];
-  returnType: TypeNode | undefined;
-  // The error type a `throws` clause declares.
-  throws?: TypeNode;
-  // Whether it is a `function*`, whose call makes a generator.
-  generator?: boolean;
-  // Whether it is an `async function`, whose call makes a future.
-  async?: boolean;
-  // Whether it is a C function a `declare function` names, which has no body here.
-  foreign?: boolean;
-  // Whether `@blocking` marks it, so an async function calling it warns.
-  blocking?: true;
-  // A package's function, or a const read as one, typed from its declaration.
-  js?: JsName;
-  // A Rust function, a foreign one called through the shim generated for its crate.
-  rust?: RustName;
-  // Whether an `export` names it, so a library builds it into a C function too.
-  exported?: boolean;
-  // A top-level `const`, as a function giving its value, or a `comptime { }` block, as one giving
-  // nothing: each run while compiling, never compiled.
-  comptime?: "const" | "block";
-  // A generic function's type parameters; each set of type arguments gets its own instance.
-  typeParams?: TypeParam[];
-  // An accessor's parameter is the property's type, so it is never generic.
-  accessor?: boolean;
-  // For a member of a generic class's instance: what the class's type parameters stand for.
-  scope?: Map<string, Type>;
-  // `owned`: a method declared `this: Own<this>` takes its object over. `interior`: one of std's
-  // declared `this: Cell<this>` changes its object while a caller lends it read-only.
-  self?: { type: ClassType; constructor: boolean; mutable: boolean; owned?: boolean; interior?: boolean; explicit?: boolean; refAt?: usize };
-  // An overloaded function's signatures, in the order a call tries them.
-  overloads?: BodyId[];
-  overloadNames?: string[];
-  // A signature of an overloaded function, whose body calls the implementation.
-  signature?: true;
-  // For a class's constructor and methods: the class, and who may call the method.
-  owner?: ClassType;
-  access?: Access;
-  // A member declared `abstract`: a signature with an empty body, which a template is checked
-  // against but which is never compiled.
-  abstract?: true;
-  // An abstract class's member that reaches an abstract member: checked once against the abstract
-  // class but never compiled itself, and copied into each concrete class that embeds it.
-  template?: true;
-  // Such a copy: the member it copies, and the class it was written in, whose access rules it keeps.
-  copyOf?: BodyId;
-  declared?: ClassType;
-  // An arrow function's body, checked inside the instance it is written in. An expression body
-  // is a `return` of it, `value`.
-  // `expected`, the function type it is given to, types parameters it leaves unwritten.
-  // `move`: it captures everything by value.
-  // A nested function's closure knows its own name, which its body calls itself by.
-  // `made`: the checker wrote it around a function given as a value or a timer's callback.
-  closure?: { value?: Expr; parent: InstanceId; expected?: FunctionType; move: boolean; unsafe?: boolean; self?: string; made?: true; givesRefs?: true };
-};
 
 // A type parameter bounded by `Lifetime` names a lifetime, which is checked and erased rather
 // than instantiated.
 export function isLifetime(p: Ref<TypeParam>): boolean {
   return p.constraint !== undefined && p.constraint.kind === "ref" && p.constraint.name === "Lifetime" && p.constraint.args.length === 0;
 }
-
-// A field as declared: its annotation, its initializer, or both give its type.
-// `written` is an optional field's type as written, before `?` made it nullable.
-// `written`: an optional field's type before `?` made it nullable; `undefinedSpelled`: a field
-// written `T | undefined`.
-export type FieldDecl = Span & { name: string; type: TypeNode | undefined; init: Expr | undefined; access: Access; readonly: boolean; written?: TypeNode; undefinedSpelled?: true };
-
-// A member written `override`, by its name and whether it is static.
-export type Overridden = Span & { name: string; static: boolean };
-
-// A member an abstract class declares without a body, for each concrete class to implement.
-export type AbstractMember = Span & { name: string; table: "methods" | "getters" | "setters"; access: Access };
-
-export type ClassInfo = {
-  classId: ClassId;
-  type: ClassType;
-  abstracts: AbstractMember[];
-  // For a concrete class, its copy of each template it runs, by the template.
-  copies: Map<BodyId, BodyId>;
-  fields: FieldDecl[];
-  // Its body starts by assigning the field initializers, then the parameter properties.
-  constructor: BodyId;
-  // Every field, each unset until a constructor statement assigns it; until then `this` may
-  // only appear as the target of such an assignment.
-  required: Set<string>;
-  // The prelude's field initializers, which can't see the constructor's parameters.
-  initializers: NodeSet<Stmt>;
-  methods: Map<string, BodyId>;
-  // Static methods by name, and static accessors as `get x` and `set x`, none with a `this`.
-  statics: Map<string, BodyId>;
-  // Each `static readonly` field, a top-level const named `C.x` computed while compiling.
-  staticFields: Map<string, FieldDecl>;
-  // A getter borrows `this` and returns a value; a setter takes `Mut<this>` and the value.
-  getters: Map<string, BodyId>;
-  setters: Map<string, BodyId>;
-  // The members written `override`, each checked to replace one its bases have.
-  overrides: Overridden[];
-  // The class this one embeds and delegates to, named by `extends`.
-  baseName: string | undefined;
-  // A Map or Set named by `extends`, held in the field `EMBEDDED`, which members the class and
-  // its bases don't declare are delegated to.
-  embedded?: "Map" | "Set";
-  base?: ClassId;
-  // The initializers and parameter properties a derived constructor runs after `super(...)`.
-  prelude: Stmt[];
-  // For each `From<X>` it implements, X, the static `from` that wraps one, and its parameter's type.
-  wraps: [Type, BodyId, Type][];
-  node: ClassNode;
-  // For an instance of a generic class: what its type parameters stand for.
-  scope: Map<string, Type>;
-  // For a class that extends another: the program's types its own type parameters hide.
-  globals?: Map<string, Type>;
-};
 
 // Collects a class declaration's fields and builds the constructor it compiles to. A generic
 // class is declared once per set of type arguments, under a name like `Box<i64>`, with
@@ -642,7 +524,6 @@ function renamePrivate(rewrites: Mut<Rewrites>, members: Ref<ClassMember[]>, fro
 
 // A private name as written, without the class a subclass's own copy of it is renamed for.
 export const shownName = (name: string) => (name.startsWith("#") ? name.replace(/@.*$/, "") : name);
-
 
 // Links a derived class to the base it embeds. Its constructor must start with
 // `super(...)`, which fills the embedded base, and then assigns its own initializers. Without

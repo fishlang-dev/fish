@@ -4,9 +4,8 @@
 // arithmetic of their own types. What JavaScript runs as Fish does, strings, arrays, Maps, Sets,
 // Math, closures, generators and promises, is written as it was; integers go through `$fsh`
 // (`src/jsruntime.fsh`). A form that needs the native runtime is refused at its span.
-import { bodyOf, type InstanceId, type LocalId } from "./arenas.fsh";
-import type { Body } from "./classes.fsh";
-import type { Checked, Instance } from "./check.fsh";
+import { bodyOf, type InstanceId, type LocalId, type Instance, type Body } from "./arenas.fsh";
+import type { Checked } from "./check.fsh";
 import { CompileError, locate, sourceOf, type Source } from "./diag.fsh";
 import type { Declarator, Expr, ObjectProp, Param, Pattern, PropertyName, Span, Stmt } from "./parser.fsh";
 import { STD_BASE } from "./std.fsh";

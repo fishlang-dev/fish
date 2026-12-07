@@ -6,7 +6,8 @@ import { dirname, join } from "node:path";
 import { compilerDigest } from "./checkcache.fsh";
 import { LOCKFILE } from "./dependencies.fsh";
 import { findManifest, readableFiles, readsFor } from "./manifest.fsh";
-import { cacheDir, partial } from "./mathlib.fsh";
+import { partial } from "./mathlib.fsh";
+import { cacheDir } from "./target.fsh";
 
 function sha256(text: string): string {
   let hash = createHash("sha256");
