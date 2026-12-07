@@ -7846,7 +7846,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (locked !== undefined && this.ctx.st.counting) throw new CompileError("E0304", `an Rc's '${locked}' callback can't 'await': the value stays marked as ${locked === "read" ? "read" : "changed"} until the callback returns, and code running meanwhile would find it so; finish the ${locked}, then await`, e.start, e.end);
     if (locked !== undefined && locked !== "") throw new CompileError("E0304", `'${locked}' holds its lock while the callback runs, so the callback can't 'await': every task needing the lock would wait too; finish the ${locked}, then await`, e.start, e.end);
     if (!this.ctx.st.async || this.ctx.st.syncMain) throw new CompileError("E0301", "'await' can only be used inside an 'async' function", e.start, e.end);
-    if (!this.ctx.st.awaitable.has(e)) throw new CompileError("E0801", "'await' inside an expression isn't supported yet; give its value a name first, as in 'const x = await ...;'", e.start, e.end);
+    if (!this.ctx.st.awaitable.has(e)) throw new CompileError("E0801", "'await' isn't supported here yet: past a '&&', '||', '??', '?:' or '?.', in a loop's condition or a match, or after a call or an assignment in the same statement; give its value a name first, as in 'const x = await ...;'", e.start, e.end);
     this.ctx.tables().awaitedNow.addId(e.operand.id);
     let t = this.value(e.operand);
     // Through a bound: in an instance, the concrete method's own future; in the definition, what
