@@ -2562,6 +2562,8 @@ export class Expressions<C extends Context> implements Union<C> {
     let q = quoted(this.ctx.tables(), e, asType);
     q.asExpressions.clear();
     q.names.clear();
+    q.listed.clear();
+    q.lists.clear();
     const astExpr = this.astType("AstExpr", e);
     const astStmt = this.astType("AstStmt", e);
     const astType = this.astType("AstType", e);
@@ -2570,6 +2572,14 @@ export class Expressions<C extends Context> implements Union<C> {
     for (let i: usize = 0; i < categories.length; i++) {
       let category = categories[i]!;
       const t = this.value(q.holes[i]!);
+      // An `AstStmt[]` where a statement goes in a list of them puts its statements there.
+      const statements = this.ctx.tables().typing.arrayType(astStmt);
+      if (category === "AstStmt" && !this.ctx.tables().typing.fits(t, astStmt) && this.ctx.tables().typing.fits(t, statements)) {
+        if (!q.listed.has(i)) throw new CompileError("E1105", "a splice of an 'AstStmt[]' goes where a list of statements does, as in a block's or a function's body", q.holes[i]!.start, q.holes[i]!.end);
+        q.lists.add(i);
+        this.coerce(q.holes[i]!, t, statements, "");
+        continue;
+      }
       // An expression where a statement goes is the statement `e;`.
       if (category === "AstStmt" && !this.ctx.tables().typing.fits(t, astStmt) && this.ctx.tables().typing.fits(t, astExpr)) {
         q.asExpressions.add(i);
