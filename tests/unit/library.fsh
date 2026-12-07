@@ -313,3 +313,71 @@ test("a library is written with a pkg-config file and a CMake config that C buil
   }
   removed(dir);
 });
+
+test("a library's header declares the @c structs and enums its exports take and give, which cross by value", () => {
+  const dir = scratch("fish-library-");
+  write(join(dir, "shapes.fsh"), `@c
+class Point {
+  x: i32 = 0;
+  y: i32 = 0;
+}
+
+@c
+class Box {
+  corner: Point = new Point();
+  size: FixedArray<i32, 2> = [0, 0];
+  next: Ptr<Box> = unsafe { nullPtr<Box>() };
+}
+
+enum Color { Red, Blue = 5, Back = -3 }
+
+export function moved(p: Point, by: i32): Point {
+  let q = new Point();
+  q.x = p.x + by;
+  q.y = p.y + by;
+  return q;
+}
+
+export function area(b: Box): i64 {
+  return ((b.size[0] + b.corner.x) as i64) * (b.size[1] as i64);
+}
+
+export function same(b: Ptr<Box>): Ptr<Box> {
+  return b;
+}
+
+export function next(c: Color): Color {
+  if (c === Color.Red) return Color.Blue;
+  if (c === Color.Blue) return Color.Back;
+  return Color.Red;
+}
+`);
+  write(join(dir, "main.c"), String.raw`
+#include <stdio.h>
+#include "shapes.h"
+int main(int argc, char **argv) {
+  Point p = { 1, 2 };
+  Point q = moved(p, 10);
+  Box b = { { 1, 0 }, { 3, 4 }, 0 };
+  printf("%d %d %lld %d %d %d %d\n", q.x, q.y, (long long)area(b), same(&b) == &b, next(Color_Red), next(Color_Blue), next(Color_Back));
+  fflush(stdout);
+  if (argc > 1) next((Color)7);
+  return 0;
+}
+`);
+  buildLibrary(join(dir, "shapes.fsh"), join(dir, "shapes"), "static");
+  const header = readText(join(dir, "shapes.h"));
+  for (const want of ["typedef struct Point Point;\nstruct Point {\n  int32_t x;\n  int32_t y;\n};", "  int32_t size[2];", "  const Box *next;", "typedef enum Color {\n  Color_Red = 0,\n  Color_Blue = 5,\n  Color_Back = -3,\n} Color;", "Point moved(Point p, int32_t by);", "int64_t area(Box b);", "const Box *same(const Box *b);", "Color next(Color c);"]) {
+    assert(header.includes(want), `shapes.h lacks ${want}:\n${header}`);
+  }
+  assert(header.indexOf("struct Point {") < header.indexOf("struct Box {"), `Point after Box:\n${header}`);
+  for (const [file, compiler] of [["main.c", "clang"], ["main.cpp", "clang++"]]) {
+    if (file === "main.cpp") write(join(dir, file), readText(join(dir, "main.c")).replace("Box b = { { 1, 0 }, { 3, 4 }, 0 };", "Box b = { { 1, 0 }, { 3, 4 }, nullptr };"));
+    const built = spawnSync(compiler, ["-Wall", "-Werror", join(dir, file), join(dir, "libshapes.a"), "-lm", "-o", join(dir, "prog")]);
+    assert(built.status === 0, `${compiler} failed:\n${text(built.stderr)}`);
+    same(run(dir, []).out, "11 12 16 1 5 -3 0\n", `the program built by ${compiler}`);
+  }
+  const bad = run(dir, ["bad"]);
+  assert(bad.signal === "SIGABRT", `an enum value with no member: ${bad.code} ${bad.signal ?? ""}\n${bad.err}`);
+  removed(dir);
+});

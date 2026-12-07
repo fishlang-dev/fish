@@ -57,7 +57,7 @@ import { LineReader } from "./lineedit.fsh";
 import { comptimeBody, comptimeTest } from "./comptime.fsh";
 import type { InstanceId } from "./arenas.fsh";
 import type { Checked, Instance } from "./check.fsh";
-import type { Type, Typing } from "./typing.fsh";
+import { cEnumMembers, literalText, type LiteralType, type Type, type Typing } from "./typing.fsh";
 import { rustShim, type Shim } from "./rustshim.fsh";
 import { split, syncUnwind } from "./split.fsh";
 import { allocators, allocs, allocsJson, formatAllocs } from "./allocs.fsh";
@@ -494,30 +494,94 @@ function packageVersion(file: string): string {
   }
 }
 
-// A C header declaring a library's exports, usable from C and C++. A parameter named like a C
-// keyword is left unnamed, as C allows.
+// A C header declaring a library's exports, usable from C and C++, after the `@c` structs and
+// C-like enums they take and give, each before any struct holding it. A parameter named like a C
+// keyword is left unnamed, as C allows. An enum's members are prefixed with its name, since C's
+// enumerators share one scope.
 function header(name: string, tables: Ref<Tables>, exports: Ref<Ref<Instance>[]>): string {
   const guard = `${/^[A-Za-z]/.test(name) ? "" : "FISH_"}${name.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_H`;
+  let types: string[] = [];
+  let seen = new Set<string>();
   let lines: string[] = [];
   for (const i of exports) {
     let params: string[] = [];
     for (const p of bodyOf(tables.arenas, i).params) {
       const local = tables.arenas.localOf(i.locals.get(p)!);
+      declareType(tables.typing, local.type, types, seen);
       const c = cType(tables.typing, local.type);
       const named = /^[A-Za-z_][A-Za-z0-9_]*$/.test(local.name) && !C_KEYWORDS.has(local.name);
       params.push(named ? `${c}${c.endsWith("*") ? "" : " "}${local.name}` : c);
     }
+    declareType(tables.typing, i.returns, types, seen);
     lines.push(`${cType(tables.typing, i.returns)} ${bodyOf(tables.arenas, i).name}(${params.length > 0 ? params.join(", ") : "void"});`);
   }
-  return [`#ifndef ${guard}`, `#define ${guard}`, "", "#include <stdbool.h>", "#include <stddef.h>", "#include <stdint.h>", "", "#ifdef __cplusplus", 'extern "C" {', "#endif", "", ...lines, "", "#ifdef __cplusplus", "}", "#endif", "", `#endif`, ""].join("\n");
+  return [`#ifndef ${guard}`, `#define ${guard}`, "", "#include <stdbool.h>", "#include <stddef.h>", "#include <stdint.h>", "", "#ifdef __cplusplus", 'extern "C" {', "#endif", "", ...types, ...lines, "", "#ifdef __cplusplus", "}", "#endif", "", `#endif`, ""].join("\n");
+}
+
+// The C definition of the `@c` struct or C-like enum `t` is, or of the one a pointer points to,
+// added to `types` once, after those of the structs its fields hold by value.
+function declareType(typing: Ref<Typing>, t: Type, types: Mut<string[]>, seen: Mut<Set<string>>): void {
+  if (typeof t === "string") return;
+  const r = typing.rec(t);
+  if (r.kind === "pointer" || r.kind === "fixed") {
+    declareType(typing, r.kind === "pointer" ? r.to : r.element, types, seen);
+    return;
+  }
+  const members = cEnumMembers(typing, t);
+  const enumName = members !== undefined ? enumOf(typing, members[0]!) : undefined;
+  if (r.kind !== "class" && enumName === undefined) return;
+  const named = enumName ?? (r.kind === "class" ? r.name : "");
+  if (seen.has(named)) return;
+  seen.add(named);
+  if (members !== undefined) {
+    let ordered = [...members];
+    ordered.sort((a, b) => (a as i64) - (b as i64));
+    let lines = [`typedef enum ${named} {`];
+    for (const m of ordered) {
+      const l = typing.rec(m);
+      if (l.kind === "literal" && l.owner !== undefined) lines.push(`  ${named}_${l.owner.member} = ${literalText(l.value)},`);
+    }
+    lines.push(`} ${named};`);
+    lines.push("");
+    for (const l of lines) types.push(l);
+    return;
+  }
+  if (r.kind !== "class") return;
+  // Declared ahead of its fields, so a field pointing back at it names it.
+  types.push(`typedef struct ${named} ${named};`);
+  let fields: string[] = [];
+  for (const f of r.fields) {
+    declareType(typing, f.type, types, seen);
+    let held = f.type;
+    let dims = "";
+    while (typeof held !== "string" && typing.rec(held).kind === "fixed") {
+      const fixed = typing.rec(held);
+      if (fixed.kind !== "fixed") break;
+      dims += `[${fixed.size}]`;
+      held = fixed.element;
+    }
+    const c = cType(typing, held);
+    const field = /^[A-Za-z_][A-Za-z0-9_]*$/.test(f.name) && !C_KEYWORDS.has(f.name) ? f.name : `${f.name.replace(/[^A-Za-z0-9_]/g, "_")}_`;
+    fields.push(`  ${c}${c.endsWith("*") ? "" : " "}${field}${dims};`);
+  }
+  for (const l of [`struct ${named} {`, ...fields, "};", ""]) types.push(l);
+}
+
+// The enum a C-like enum's member belongs to.
+function enumOf(typing: Ref<Typing>, m: LiteralType): string | undefined {
+  const r = typing.rec(m);
+  return r.kind === "literal" ? r.owner?.enum : undefined;
 }
 
 // How C names a type that crosses to it. A raw pointer's target is `const` unless it is a
 // `MutPtr`, after the `*` when the target is itself a pointer; a target C has no name for is
-// `void`.
+// `void`. A `@c` struct and a C-like enum are named as the header declares them.
 function cType(typing: Ref<Typing>, t: Type): string {
   if (typeof t !== "string") {
+    const members = cEnumMembers(typing, t);
+    if (members !== undefined) return enumOf(typing, members[0]!) ?? "int";
     const r = typing.rec(t);
+    if (r.kind === "class" && r.c === true) return r.name;
     if (r.kind !== "pointer") return "void";
     const to = cType(typing, r.to);
     const pointer = typeof r.to !== "string" && typing.kindOf(r.to) === "pointer";
