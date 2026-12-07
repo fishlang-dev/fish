@@ -4968,7 +4968,9 @@ class Codegen implements PrintHost, ComptimeHost {
         return;
       }
       if (getter !== undefined) {
-        const at = cg.where({ start: cg.bodyAt(getter).start, end: cg.bodyAt(getter).end });
+        const start = cg.bodyAt(getter).start;
+        const end = cg.bodyAt(getter).end;
+        const at = cg.where({ start, end });
         const message = `panicked at ${at}:\ncannot set '${f.name}' through a Dyn: '${cg.tables.typing.show(type)}' gives it with a getter alone\n`;
         const text = cg.cString(message);
         const line = `call void @fsh_rt_panic(ptr ${text})`;
