@@ -10,7 +10,7 @@ import { demangled, helperName, namesFrom, namesText, plainName } from "./demang
 import { buildFor, fileCosts, formatFiles, formatMemory, formatTimings, formatUsage, FRONT_END, NATIVE_STAGES, newCompilation, newSession, newTimings, objectsNote, partEnd, partStart, stageEnd, stageStart, STOP_STAGES, stopAfter, type BuildFlag, type Compilation, type Peaks, type Reading, type Session, type Tables, type Timings } from "./compilation.fsh";
 import { expanded, sourced } from "./analysis.fsh";
 import { cachedSession } from "./mathlib.fsh";
-import { CompileError, copyNames, formatError, locate, movedOffset, type Names, type Source } from "./diag.fsh";
+import { CompileError, copyNames, formatError, githubAnnotations, locate, movedOffset, type Names, type Source } from "./diag.fsh";
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
 import { localDependency, updateLock } from "./dependencies.fsh";
 import { workspaceAbove, workspaceOf, type Member, type Workspace } from "./workspace.fsh";
@@ -79,11 +79,14 @@ export type Panic = "unwind" | "abort";
 
 // Whether this run has pointed at `fishc explain` yet.
 const HINTED = new Atomic(false);
+// Whether errors and warnings print as GitHub Actions annotations, as `--error-format github` asks.
+const GITHUB = new Atomic(false);
 
 // `formatError` for stderr, painted on a terminal unless NO_COLOR is set, or whenever FORCE_COLOR is.
 // The first error a run shows ends with a line naming `fishc explain` for its code, apart from the
 // message so nothing matching messages sees it.
 function painted(e: Ref<CompileError>, path: string, program: string, kind = "error"): string {
+  if (GITHUB.load()) return githubAnnotations(e, path, program, kind);
   const shown = formatError(e, path, program, kind, colourOn());
   return kind !== "error" || HINTED.exchange(true) ? shown : `${shown}${explainHint(e)}`;
 }
@@ -3319,6 +3322,7 @@ async function main(): Promise<void> {
           debug: { type: "boolean", short: "g" },
           timings: { type: "boolean" },
           "timings-json": { type: "string" },
+          "error-format": { type: "string" },
           "no-check-cache": { type: "boolean" },
           sanitize: { type: "string", multiple: true },
           rule: { type: "string", multiple: true },
@@ -3398,6 +3402,12 @@ async function main(): Promise<void> {
   const file = (command === "run" || command === "watch") && named !== undefined && !named.endsWith(".fsh") ? undefined : named;
   const programArgs = positionals.slice(file === undefined ? 1 : 2);
   if (json !== undefined && command !== "build" && command !== "check" && command !== "run") fail(`fishc: '--timings-json' writes the timings of a build, check or run; 'fishc ${command ?? ""}' takes no '--timings-json'`);
+  const errorFormat = values["error-format"];
+  if (errorFormat !== undefined) {
+    if (command !== "build") fail(`fishc: '--error-format' chooses how a build prints its errors; 'fishc ${command ?? ""}' takes no '--error-format'`);
+    if (errorFormat !== "human" && errorFormat !== "github") fail(`fishc build: '--error-format' takes human or github, not '${errorFormat!}'`);
+    GITHUB.store(errorFormat === "github");
+  }
   if (command === "native-object") {
     if (values.out === undefined || positionals.length !== 1) fail("usage: fishc native-object -o <out.o> < <unit.ll>");
     writeFileSync(values.out!, objectOf(readFileSync(0)));

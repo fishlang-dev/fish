@@ -245,6 +245,17 @@ test("a failed build ends with one line naming fishc explain for its first error
   removed(root);
 }, { timeout: 30_000 });
 
+test("fishc build --error-format github prints each error as a GitHub Actions annotation", () => {
+  const root = scratch("fish-cli-");
+  const p = dir(root, "annotated", [["main.fsh", `function main() {\n  const s: string = 1;\n}\n`]]);
+  const built = fishcIn(p, ["build", "main.fsh", "--error-format", "github"]);
+  assert(built.code === 1, `exited with ${built.code}`);
+  assert(/^::error file=main\.fsh,line=2,col=21,endLine=2,endColumn=22,title=error\[E0101\]::/.test(built.err), `stderr: ${built.err}`);
+  assert(!built.err.includes("fishc explain"), `stderr: ${built.err}`);
+  ran(fishcIn(p, ["build", "main.fsh", "--error-format", "json"]), 2, "", "fishc build: '--error-format' takes human or github, not 'json'\n", "an unknown format");
+  removed(root);
+}, { timeout: 30_000 });
+
 type Stage = { stage: string; ms: f64; note: string | null };
 
 // Each `--timings` line as its stage, milliseconds and note, up to the table of files; the numbers
