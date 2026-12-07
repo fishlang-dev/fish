@@ -101,6 +101,9 @@ export interface ResolverHost {
   valueType(this: Mut<this>, name: string, at: Span, shadowed: boolean): Type;
   /** @throws {CompileError} */
   conforms(this: Mut<this>, from: Type, to: Type, at: Span): boolean;
+  // A class's constructor parameter types, or undefined when no class has the name.
+  /** @throws {CompileError} */
+  constructorParams(this: Mut<this>, name: string, at: Span): Type[] | undefined;
   typeNames(at: usize): string[];
   /** @throws {CompileError} */
   replaced(this: Mut<this>, t: Type, swap: Ref<TypeMap<Type, Type>>): Type;
@@ -1087,6 +1090,14 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       if (t.args.length !== 1) throw new CompileError("E0116", "'Option' takes the type it may hold, like 'Option<i64>'", t.start, t.end);
       const member = this.unionMember(t.args[0]!, true);
       return this.host.tables.typing.unionType([member, "null"]);
+    }
+    // `typeof C` names a class, which isn't a value, so it is read before the argument resolves.
+    if (t.name === "ConstructorParameters" && t.args.length === 1 && !this.host.decls.aliases.has(t.name)) {
+      const of: Ref<TypeNode> = t.args[0]!;
+      if (of.kind === "query" && of.target.kind === "ref" && of.target.args.length === 0 && !of.target.name.includes(".") && !this.inSight(of.target.name, of)) {
+        const params = this.host.constructorParams(of.target.name, spanOf(of));
+        if (params !== undefined) return this.typeFns().parameterTuple(params, "ConstructorParameters", spanOf(t));
+      }
     }
     // A class's lifetimes, written or left out, are no type arguments.
     const slots = this.host.decls.slots.get(t.name);

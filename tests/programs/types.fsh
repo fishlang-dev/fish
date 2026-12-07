@@ -1176,3 +1176,77 @@ function main() {}
 type Grid = FixedArray<string, 3>;
 type V = Grid["a"];
 function main() {}
+// case: types_parameters
+// expect: ab2 1 true
+// `Parameters` is the tuple of a function's parameter types.
+function greet(name: string, times: i64): string { return name + String(times); }
+type Args = Parameters<typeof greet>;
+type Pair = Parameters<(a: i64, b: boolean) => void>;
+function main() {
+  const a: Args = ["ab", 2];
+  const [n, t] = a;
+  const p: Pair = [1, true];
+  console.log(greet(n, t), p[0], p[1]);
+}
+// case: types_parameters_refused
+// error: 'Parameters' takes a function type, like 'Parameters<(a: i64) => void>' or 'Parameters<typeof f>', not 'string'
+type P = Parameters<string>;
+function main() {}
+// case: types_parameters_borrow
+// error: 'Parameters' of a function taking 'Ref<i64[]>' would make a tuple holding a borrow
+function f(xs: Ref<i64[]>) {}
+type P = Parameters<typeof f>;
+function main() { const p: P = [[1]]; }
+// case: types_constructor_parameters
+// expect: 7 b
+// `ConstructorParameters` of a named class is the tuple of its constructor's parameter types.
+class Point {
+  constructor(readonly x: i64, readonly y: i64) {}
+}
+class Tag {
+  name: string;
+  constructor(name: string) { this.name = name; }
+}
+type Args = ConstructorParameters<typeof Point>;
+function make(a: Args): Point { return new Point(a[0], a[1]); }
+function main() {
+  const p = make([3, 4]);
+  const t: ConstructorParameters<typeof Tag> = ["b"];
+  const [name] = t;
+  console.log(p.x + p.y, new Tag(name).name);
+}
+// case: types_constructor_parameters_refused
+// error: 'ConstructorParameters' takes a class named with 'typeof', like 'ConstructorParameters<typeof Point>', not 'string'
+type P = ConstructorParameters<string>;
+function main() {}
+// case: types_constructor_parameters_generic
+// error: 'ConstructorParameters' of the generic class 'Box' isn't supported yet
+class Box<T> { constructor(readonly v: T) {} }
+type P = ConstructorParameters<typeof Box>;
+function main() { const p: P = [1]; }
+// case: types_readonly_collections
+// expect: 113 2
+// `ReadonlyArray`, `ReadonlyMap` and `ReadonlySet` are shared borrows of their collections.
+function total(xs: ReadonlyArray<i64>, m: ReadonlyMap<string, i64>, s: ReadonlySet<string>): i64 {
+  let t: i64 = 0;
+  for (const x of xs) t += x;
+  for (const v of m.values()) t += v;
+  if (s.has("a")) t += 100;
+  return t + (m.get("x") ?? 0);
+}
+function main() {
+  let xs = [1, 2];
+  let m = new Map<string, i64>();
+  m.set("x", 5);
+  let s = new Set<string>();
+  s.add("a");
+  console.log(total(xs, m, s), xs.length);
+}
+// case: types_readonly_map_write
+// error: because 'm' is a shared reference ('Ref'), which only reads
+function put(m: ReadonlyMap<string, i64>) { m.set("a", 1); }
+function main() { let m = new Map<string, i64>(); put(m); }
+// case: types_readonly_array_write
+// error: cannot push to 'xs' because 'xs' is a shared reference ('Ref'), which only reads
+function add(xs: ReadonlyArray<i64>) { xs.push(1); }
+function main() { let a = [1]; add(a); }

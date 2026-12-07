@@ -2220,6 +2220,15 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     return this.valueTypeOf(name, at, shadowed);
   }
 
+  /** @throws {CompileError} */
+  constructorParams(this: Mut<this>, name: string, at: Span): Type[] | undefined {
+    if (this.templates.has(name)) throw new CompileError("E0801", `'ConstructorParameters' of the generic class '${name}' isn't supported yet: its parameters' types depend on type arguments, and none are chosen here`, at.start, at.end);
+    const id = this.classes.get(name);
+    if (id === undefined) return undefined;
+    const ctor = this.tables.arenas.classOf(id).constructor;
+    return this.instancing().declaredParams(cloneSignature(this.tables.arenas.bodyOf(ctor)));
+  }
+
   // An interface is met by shape, as a conditional type's `extends` asks of it.
   /** @throws {CompileError} */
   conforms(this: Mut<this>, from: Type, to: Type, at: Span): boolean {
