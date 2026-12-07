@@ -54,13 +54,13 @@ function main() {
 }
 // case: console_group
 // expect: top
-// expect:   one
+// expect: one
 // expect:   two lines
 // expect:   second
 // expect:     inner { a: 1 }
 // expect:     3 widths
 // expect:   back
-// expect:   count: 1
+// expect:   default: 1
 // expect: out
 // expect: after
 // stderr:   warned

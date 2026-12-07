@@ -7683,7 +7683,8 @@ class Codegen implements PrintHost, ComptimeHost {
       this.startBlock(fail);
     }
     const suffix = name === "trace" ? `\n    at ${this.where({ start: e.start, end: e.end })}` : "";
-    this.printer(printStream(e.callee)).write(pieces, suffix);
+    // Node's group prints a line only when given something to print.
+    if (name !== "group" || said) this.printer(printStream(e.callee)).write(pieces, suffix);
     if (done !== "") {
       this.emit(`br label %${done}`);
       this.startBlock(done);
