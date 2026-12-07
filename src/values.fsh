@@ -6180,11 +6180,11 @@ export class Expressions<C extends Context> implements Union<C> {
     if (!handler) {
       const usage = "'addEventListener' takes \"abort\" and the function to run, as in 'signal.addEventListener(\"abort\", () => cleanup())'";
       if (e.args.length !== 2) throw new CompileError("E0504", usage, e.start, e.end);
-      const event = e.args[0]!;
+      const event: Ref<Expr> = e.args[0]!;
       if (event.kind !== "string" || event.value !== "abort") throw new CompileError("E0504", `an AbortSignal only sends "abort"; ${usage}`, event.start, event.end);
       this.value(event);
     }
-    const listener = e.args[e.args.length - 1]!;
+    const listener: Ref<Expr> = e.args[e.args.length - 1]!;
     const signature = this.ctx.tables().typing.functionType([], [], "void");
     const fn = this.ctx.tables().typing.callableType(signature);
     this.expect(listener, fn);
