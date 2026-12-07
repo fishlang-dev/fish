@@ -65,6 +65,11 @@ export function ov(b) { return { a: b ? "s" : 1 }; }
 export function nested(k) { return k === "n" ? null : { inner: k === "i" ? null : { v: 1 } }; }
 export class Store { get(k) { return (typeof k === "number" ? "at " : "key ") + k; } static of(v) { return typeof v === "number" ? "n" : "s"; } }
 export function lookup() { return new Store(); }
+export const Color = { Red: 0, Green: 1, 0: "Red", 1: "Green" };
+export function paint(c) { return "color " + c; }
+export function favorite() { return 1; }
+export function mode() { return "slow"; }
+export function badColor() { return 7; }
 let made = 0;
 export class Box {
   constructor(size, name) { this.size = size; this.id = (name ?? "box") + (++made); }
@@ -130,6 +135,12 @@ export declare function nested(k: string): { inner: { v: number } | null } | nul
 export interface Labeled { label: string }
 export interface Lookup { get(key: string): string; get(index: number): string; }
 export declare function lookup(): Lookup;
+export declare enum Color { Red, Green }
+export declare const enum Mode { Fast = "fast", Slow = "slow" }
+export declare function paint(c: Color): string;
+export declare function favorite(): Color;
+export declare function mode(): Mode;
+export declare function badColor(): Color;
 export declare class Store {
   get(key: string): string;
   get(index: number, wrap?: boolean): string;
@@ -327,6 +338,13 @@ test("a package's method declared with several signatures takes the first its ar
   sameOut(run(root, "p", `import { Store, lookup } from "esm";\nfunction main() {\n  const s = new Store();\n  const l = lookup();\n  console.log(s.get("a"), s.get(2), l.get("b"), l.get(3), Store.of(1), Store.of("x"));\n}\n`), ok("key a at 2 key b at 3 n s\n"), "the program");
   const none = refusal(root, "q", `import { Store } from "esm";\nfunction main() {\n  console.log(new Store().get(true));\n}\n`);
   assert(none.startsWith("main.fsh:3:15: error[E0507]: no signature of 'get' of 'Store' takes (boolean); it takes (string), (f64, "), `a call no signature takes: ${none}`);
+  removed(root);
+}, { timeout: 30_000 });
+
+test("a package's enums are Fish enums, crossing as their numbers and strings", () => {
+  const root = scratch("fish-packages-");
+  sameOut(run(root, "p", `import { Color, Mode, paint, favorite, mode } from "esm";\nfunction main() {\n  const m: Mode = mode();\n  console.log(paint(Color.Green), paint(Color.Red), favorite() === Color.Green, m === Mode.Slow, Mode.Fast);\n}\n`), ok("color 1 color 0 true true fast\n"), "the program");
+  panicked(run(root, "q", `import { badColor } from "esm";\nfunction main() {\n  console.log(badColor());\n}\n`), "panicked at main.fsh:3:15:\n'badColor' from 'esm' gave a number", "a value no member has");
   removed(root);
 }, { timeout: 30_000 });
 
