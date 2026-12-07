@@ -78,8 +78,8 @@ type AstStmt =
   | { start: i64; end: i64; kind: "throw"; value: AstExpr }
   | { start: i64; end: i64; kind: "try"; block: AstStmt[]; param: AstPattern | null; paramType: AstType | null; handler: AstStmt[] | null; finalizer: AstStmt[] | null }
   | { start: i64; end: i64; kind: "for"; init: AstStmt | null; test: AstExpr | null; update: AstExpr | null; body: AstStmt[] }
-  | { start: i64; end: i64; kind: "forIn"; await: boolean; left: AstStmt | AstPattern; right: AstExpr; body: AstStmt[] }
-  | { start: i64; end: i64; kind: "forOf"; await: boolean; left: AstStmt | AstPattern; right: AstExpr; body: AstStmt[] }
+  | { start: i64; end: i64; kind: "forIn"; await: boolean; mutable?: true; left: AstStmt | AstPattern; right: AstExpr; body: AstStmt[] }
+  | { start: i64; end: i64; kind: "forOf"; await: boolean; mutable?: true; left: AstStmt | AstPattern; right: AstExpr; body: AstStmt[] }
   | { start: i64; end: i64; kind: "block"; body: AstStmt[] }
   | { start: i64; end: i64; kind: "empty" }
   | { start: i64; end: i64; kind: "debugger" }

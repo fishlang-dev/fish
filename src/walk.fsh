@@ -8450,6 +8450,9 @@ function fieldsOfStmt_forIn(n: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>):
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "await", value: { kind: "boolean", value: n.await } });
+  if (n.mutable !== undefined) {
+    out.push({ name: "mutable", value: { kind: "boolean", value: n.mutable } });
+  }
   out.push({ name: "left", value: oneOf1(n.left) });
   out.push({ name: "right", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.right) } });
   let items46: QuoteValue[] = [];
@@ -8467,6 +8470,9 @@ function fieldsOfStmt_forOf(n: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>):
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "await", value: { kind: "boolean", value: n.await } });
+  if (n.mutable !== undefined) {
+    out.push({ name: "mutable", value: { kind: "boolean", value: n.mutable } });
+  }
   out.push({ name: "left", value: oneOf1(n.left) });
   out.push({ name: "right", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.right) } });
   let items47: QuoteValue[] = [];

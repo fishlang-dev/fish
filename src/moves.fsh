@@ -590,13 +590,14 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         const owning = text || s.await || (cx.instance.iterators !== undefined && cx.instance.iterators.has(s)) || (taken !== undefined && cx.tables.typing.iterableElement(taken) !== undefined && cx.tables.typing.lower(taken) === taken);
         if (place !== undefined && this.state !== null && !text) {
           const at2 = this.spot(cx, s.right);
-          this.free(cx, place, at2, "lend");
-          if (this.state !== null) this.state.loans.set(s.right.start as f64, { place, mutable: false, start: s.right.start, end: s.right.end, holders: new Set(), call: "the loop", loop: true });
+          const mutable = s.mutable === true;
+          this.free(cx, place, at2, mutable ? "lend mutably" : "lend");
+          if (this.state !== null) this.state.loans.set(s.right.start as f64, { place, mutable, start: s.right.start, end: s.right.end, holders: new Set(), call: "the loop", loop: true });
           if (cx.tables.session.borrows !== undefined) {
             const text = `'${this.pathOf(cx, place)}' is lent to the 'for...of' loop`;
             this.log(cx, { kind: "lend", start: s.right.start, end: s.right.end, text });
           }
-          if (eachRef && this.state !== null) this.state.loans.set(-(s.start as f64) - 1, { place: `${place}.[]`, mutable: false, start: s.right.start, end: s.right.end, holders: new Set([each]) });
+          if (eachRef && this.state !== null) this.state.loans.set(-(s.start as f64) - 1, { place: `${place}.[]`, mutable, start: s.right.start, end: s.right.end, holders: new Set([each]) });
           // An array reached through a reference keeps what that reference borrows lent until
           // the loop ends, and an element that is a reference holds it too.
           // One holder per loop, so passes over it reach the same state and the check settles.
@@ -2064,7 +2065,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     for (const h of loan.holders) if ((this.last.get(h) ?? -1) > (at as f64)) holders.push(h);
     const names = this.named(cx, holders);
     const building = loan.call === NEW_OBJECT ? NEW_OBJECT : loan.call === NEW_ARRAY ? NEW_ARRAY : undefined;
-    const holder = loan.loop === true ? `a 'for...of' loop is reading '${lent}'`
+    const holder = loan.loop === true ? `a 'for...of' loop is ${loan.mutable ? "changing" : "reading"} '${lent}'`
       : loan.guard === true ? `a match guard is reading '${lent}', and later arms still test it`
       : loan.call === COMPARING ? `a comparison is reading '${lent}'`
       : loan.call === SWITCHING ? `the 'switch' is reading '${lent}'`
