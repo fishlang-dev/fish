@@ -1371,6 +1371,7 @@ class Http2 {
       return;
     }
     req.__setBody(streams[at as usize].body.splice(0));
+    req.remoteAddr = __clientAddr(limits.peer, req.headers, limits.trustProxy);
     state.active.add(1);
     spawn(Http2.respond(handler, req, id, out.clone(), state.clone(), gone.clone(), limits.trace));
   }
@@ -1801,6 +1802,9 @@ class Request {
   signal: AbortSignal;
   // The :params a Router's route took from the path, as name then value.
   params: string[] = [];
+  // The client's address as serve saw it: the peer's, or with trustProxy the one X-Forwarded-For
+  // names past the trusted proxies; "" for a request made in the program or over a unix socket.
+  remoteAddr: string = "";
 
   constructor(url: string, init?: RequestInit) {
     this.url = url;
@@ -1838,6 +1842,7 @@ class Request {
     let copy = new Request(this.url, { method: this.method, headers: this.headers.clone(), signal: this.signal.clone() });
     copy.path = this.path;
     copy.params = this.params.clone();
+    copy.remoteAddr = this.remoteAddr;
     copy.#body = this.#body.clone();
     copy.#bytes = this.#bytes.clone();
     return copy;
@@ -2227,10 +2232,11 @@ type ServeInfo = { hostname: string; port: i64 };
 // keeps the server's requests out of the program's traces, when tracing is on. restart: true has
 // SIGUSR2 start the program again, handing it the listener: once it listens, this one stops
 // accepting and drains, and if it fails to, this one keeps serving.
-type ServeOptions = { port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; headerTimeout?: i64; idleTimeout?: i64; trace?: boolean; restart?: boolean };
+type ServeOptions = { port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; headerTimeout?: i64; idleTimeout?: i64; trace?: boolean; restart?: boolean; trustProxy?: string[] };
 type ServeHandler = (req: Request) => Promise<Response>;
 // What serve's options settle for each connection, under a name no program can write.
-type __serveLimits = { maxBodySize: i64; headerTimeout: i64; idleTimeout: i64; secure: boolean; trace: boolean };
+// peer is the connection's peer address, set as each connection starts.
+type __serveLimits = { maxBodySize: i64; headerTimeout: i64; idleTimeout: i64; secure: boolean; trace: boolean; trustProxy: __ipRange[]; peer: string };
 // A router's internal names take forms no program can write, so a program's own never hides
 // the HTTP library.
 type __routerNext = (req: Request) => Promise<Response>;
@@ -2273,6 +2279,8 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
     idleTimeout: Http1.option(options.idleTimeout, 10000, "idleTimeout", "milliseconds, or 0 for no timeout"),
     secure: options.tls !== null || ready !== null,
     trace: options.trace !== false,
+    trustProxy: __ipRanges(options.trustProxy),
+    peer: "",
   };
   const restart = options.restart === true;
   if (restart && unix !== null) throw new IoError("serve's restart option hands over a TCP listener; a unix socket can't be restarted yet");
@@ -2364,6 +2372,82 @@ async function __serveRestarts(port: i64, done: AbortController, stop: AbortSign
   }
 }
 
+// An address range serve's trustProxy names: its eight 16-bit pieces and how many leading bits
+// of them an address must share to be in it.
+type __ipRange = { pieces: i64[]; bits: i64 };
+
+// trustProxy's entries as ranges, each an address or a CIDR range; serve refuses any other text.
+function __ipRanges(given: string[] | null): __ipRange[] throws IoError {
+  let ranges: __ipRange[] = [];
+  if (given === null) return ranges;
+  for (const entry of given) {
+    const slash = entry.indexOf("/");
+    const text = slash < 0 ? entry : entry.slice(0, slash);
+    const pieces = __ipPieces(text);
+    const v4 = !text.includes(":");
+    const most: i64 = v4 ? 32 : 128;
+    let bits = most;
+    if (slash >= 0) {
+      const count = entry.slice(slash + 1);
+      bits = count.length > 0 && count.length <= 3 ? Http1.digits(count) : -1;
+    }
+    if (pieces.length === 0 || bits < 0 || bits > most) throw new IoError("serve's trustProxy has '" + entry + "', which isn't an IP address or a CIDR range like '10.0.0.0/8' or 'fd00::/8'");
+    ranges.push({ pieces: pieces, bits: v4 ? bits + 96 : bits });
+  }
+  return ranges;
+}
+
+// An IP address's eight 16-bit pieces, an IPv4 one as IPv4-mapped IPv6 so either form of it
+// matches, or none when the text is neither.
+function __ipPieces(text: string): i64[] {
+  if (text.includes(":")) return __urlIpv6(__urlPoints(text));
+  const none: i64[] = [];
+  const parts = text.split(".");
+  if (parts.length !== 4) return none;
+  let address: i64 = 0;
+  for (const part of parts) {
+    // Only plain decimal, as Node's isIPv4 reads one: no octal or hexadecimal parts.
+    if (part.length === 0 || part.length > 3 || (part.length > 1 && part.startsWith("0"))) return none;
+    const n = Http1.digits(part);
+    if (n < 0 || n > 255) return none;
+    address = address * 256 + n;
+  }
+  return [0, 0, 0, 0, 0, 65535, address >> 16, address & 65535];
+}
+
+function __ipTrusted(text: string, ranges: Ref<__ipRange[]>): boolean {
+  const address = __ipPieces(text);
+  if (address.length === 0) return false;
+  for (const range of ranges) {
+    let fits = true;
+    let left = range.bits;
+    for (let i: usize = 0; i < 8 && left > 0; i++) {
+      const shift = left >= 16 ? 0 : 16 - left;
+      if ((address[i] >> shift) !== (range.pieces[i] >> shift)) fits = false;
+      left -= 16;
+    }
+    if (fits) return true;
+  }
+  return false;
+}
+
+// The client's address, as Express's trust proxy finds it: from the peer back through each
+// X-Forwarded-For hop, right to left, the first that isn't trusted, or the leftmost when all are.
+// The header is read only when some proxy is trusted, since any client can send it.
+function __clientAddr(peer: string, headers: Ref<Headers>, trusted: Ref<__ipRange[]>): string {
+  if (trusted.length === 0) return peer;
+  const forwarded = headers.get("x-forwarded-for");
+  if (forwarded === null) return peer;
+  const hops = forwarded.split(",");
+  let address = peer;
+  let at = hops.length;
+  while (at > 0 && __ipTrusted(address, trusted)) {
+    at--;
+    address = hops[at].trim();
+  }
+  return address;
+}
+
 // What a request's head says: its request line and headers.
 class HttpHead {
   method: string;
@@ -2450,6 +2534,7 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       // The body is set after, not passed in init, which would copy it.
       let req = new Request((limits.secure ? "https://" : "http://") + authority + head.target, { method: method, headers: head.headers, signal: signal.clone() });
       req.__setBody(body);
+      req.remoteAddr = __clientAddr(limits.peer, req.headers, limits.trustProxy);
       // The request's span is current only while the handler's task is made, which so starts
       // under it: this task goes on to the connection's next request.
       let traced: __traceRecord[] = [];
@@ -3765,7 +3850,11 @@ declare function fsh_rt_bytes_append(to: MutPtr<u8[]>, from: Ptr<u8>, count: i64
 class Http1 {
   // A connection's requests, counted while it is open so the server can wait for it at shutdown.
   static async tracked(conn: TcpStream, handler: ServeHandler, host: string, stop: AbortSignal, live: shared<{ count: Atomic<i64> }>, limits: __serveLimits): Promise<void> {
-    await serveConnection(conn, handler, host, stop, limits);
+    let mine = limits;
+    try {
+      mine.peer = conn.peerAddr().host;
+    } catch (e) {}
+    await serveConnection(conn, handler, host, stop, mine);
     live.count.sub(1);
   }
 
