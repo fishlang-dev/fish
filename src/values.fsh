@@ -1529,6 +1529,23 @@ export class Expressions<C extends Context> implements Union<C> {
         if (!comparable(this.ctx.tables().typing, type, t)) throw this.neverMatches(p, type);
         { this.recordPattern(p, type, { kind: "literal", value: literalOf(p.value) }); return; }
       }
+      // `low..=high` tests an integer, or a string of one character, between its two ends.
+      case "range": {
+        const text = p.low.kind === "string";
+        if (!text && members.filter(isInteger).length > 1) {
+          throw new CompileError("E0607", `a range can't be matched against '${this.ctx.typing().show(type)}', which holds several number types; convert the value with 'as' first`, p.start, p.end);
+        }
+        const member = text ? members.find((m) => m === "string") : members.find(isInteger);
+        if (member === undefined) throw this.neverMatches(p, type);
+        const low = this.rangeEnd(p.low, text);
+        const high = this.rangeEnd(p.high, text);
+        if (low > high) throw new CompileError("E0607", "this range matches nothing, since its start is above its end", p.start, p.end);
+        if (!text) {
+          const [least, most] = range(member as Integer);
+          if (low < least || high > most) throw new CompileError("E0607", `this range reaches past what a '${this.ctx.typing().show(member)}' holds, ${least}..=${most}`, p.start, p.end);
+        }
+        { this.recordPattern(p, type, { kind: "range", member, low, high }); return; }
+      }
       case "variant": {
         if (p.name === "Some" && optional && p.args?.length === 1) {
           const inner = this.ctx.tables().typing.unionType(members.filter((m) => m !== "null"));
@@ -1611,6 +1628,16 @@ export class Expressions<C extends Context> implements Union<C> {
       default:
         throw unsupported(`${p.kind} patterns`, p);
     }
+  }
+
+  // A range's end: an integer, or a one-character string's code point.
+  /** @throws {CompileError} */
+  private rangeEnd(e: Ref<Expr>, text: boolean): bigint {
+    if (text && e.kind === "string" && [...e.value].length === 1) return BigInt(e.value.codePointAt(0)!);
+    if (!text && e.kind === "int") return e.value;
+    if (!text && e.kind === "unary" && e.op === "-" && e.operand.kind === "int") return -e.operand.value;
+    const wanted = text ? "a string of one character, as in 'a'..='z'" : "an integer, as in 0..=9";
+    throw new CompileError("E0607", `each end of this range must be ${wanted}`, e.start, e.end);
   }
 
   // Whether a member of a matched union can meet an object pattern: it holds every field the
@@ -12938,6 +12965,8 @@ function infoOf(type: Type, test: PatternTest): PatternInfo {
       return { type, kind: "object", shapes: test.shapes, fields: test.fields };
     case "array":
       return { type, kind: "array", element: test.element, items: test.items };
+    case "range":
+      return { type, kind: "range", member: test.member, low: test.low, high: test.high };
   }
   return { type, kind: "any" };
 }

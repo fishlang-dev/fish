@@ -251,6 +251,8 @@ export type Pattern = Span & Id & (
   | { kind: "wildcard" }
   // A string, number, bigint, boolean or null literal, or a negated number.
   | { kind: "literal"; value: Expr }
+  // `low..=high`: an integer, or a one-character string, between two literals, both included.
+  | { kind: "range"; low: Expr; high: Expr }
   // `Some(v)`, or a dotted name such as `ApiError.NotFound`; `args` is undefined without
   // parentheses. A bare name such as `None` stays an `ident`: binding or variant is the
   // checker's call.

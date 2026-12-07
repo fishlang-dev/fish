@@ -394,6 +394,8 @@ export function unquotePattern(ids: Mut<Ids>, v: Ref<Value>): Pattern {
       return unquotePattern_wildcard(ids, v);
     case "literal":
       return unquotePattern_literal(ids, v);
+    case "range":
+      return unquotePattern_range(ids, v);
     case "variant":
       return unquotePattern_variant(ids, v);
     case "or":
@@ -564,6 +566,8 @@ function unquoteUnion1(ids: Mut<Ids>, v: Ref<Value>): Stmt | Pattern {
       return unquotePattern_wildcard(ids, v);
     case "literal":
       return unquotePattern_literal(ids, v);
+    case "range":
+      return unquotePattern_range(ids, v);
     case "variant":
       return unquotePattern_variant(ids, v);
     case "or":
@@ -1296,6 +1300,11 @@ function unquotePattern_wildcard(ids: Mut<Ids>, v: Ref<Value>): Extract<Pattern,
 /** @throws {Error} */
 function unquotePattern_literal(ids: Mut<Ids>, v: Ref<Value>): Extract<Pattern, { kind: "literal" }> {
   return { kind: "literal", start: count(field(v, "start")), end: count(field(v, "end")), value: unquoteExpr(ids, field(v, "value")), id: nextId(ids) };
+}
+
+/** @throws {Error} */
+function unquotePattern_range(ids: Mut<Ids>, v: Ref<Value>): Extract<Pattern, { kind: "range" }> {
+  return { kind: "range", start: count(field(v, "start")), end: count(field(v, "end")), low: unquoteExpr(ids, field(v, "low")), high: unquoteExpr(ids, field(v, "high")), id: nextId(ids) };
 }
 
 /** @throws {Error} */

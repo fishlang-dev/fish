@@ -536,6 +536,9 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
             case "literal":
               v({ of: "pattern", node: n.node.left });
               break;
+            case "range":
+              v({ of: "pattern", node: n.node.left });
+              break;
             case "variant":
               v({ of: "pattern", node: n.node.left });
               break;
@@ -669,6 +672,9 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
               v({ of: "pattern", node: n.node.left });
               break;
             case "literal":
+              v({ of: "pattern", node: n.node.left });
+              break;
+            case "range":
               v({ of: "pattern", node: n.node.left });
               break;
             case "variant":
@@ -1137,6 +1143,10 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
           break;
         case "literal":
           v({ of: "expr", node: n.node.value });
+          break;
+        case "range":
+          v({ of: "expr", node: n.node.low });
+          v({ of: "expr", node: n.node.high });
           break;
         case "variant":
           if (n.node.args !== undefined) {
@@ -1918,6 +1928,9 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
             case "literal":
               v("left", { of: "pattern", node: n.node.left });
               break;
+            case "range":
+              v("left", { of: "pattern", node: n.node.left });
+              break;
             case "variant":
               v("left", { of: "pattern", node: n.node.left });
               break;
@@ -2051,6 +2064,9 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
               v("left", { of: "pattern", node: n.node.left });
               break;
             case "literal":
+              v("left", { of: "pattern", node: n.node.left });
+              break;
+            case "range":
               v("left", { of: "pattern", node: n.node.left });
               break;
             case "variant":
@@ -2519,6 +2535,10 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
           break;
         case "literal":
           v("value", { of: "expr", node: n.node.value });
+          break;
+        case "range":
+          v("low", { of: "expr", node: n.node.low });
+          v("high", { of: "expr", node: n.node.high });
           break;
         case "variant":
           if (n.node.args !== undefined) {
@@ -3478,6 +3498,10 @@ function stepStmt(node: Ref<Stmt>, steps: Mut<usize[]>, d: usize, k: usize, each
           if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
+        case "range":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
         case "variant":
           if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
           i += 1;
@@ -3655,6 +3679,10 @@ function stepStmt(node: Ref<Stmt>, steps: Mut<usize[]>, d: usize, k: usize, each
           i += 1;
           break;
         case "literal":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "range":
           if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
@@ -4170,6 +4198,12 @@ function stepPattern(node: Ref<Pattern>, steps: Mut<usize[]>, d: usize, k: usize
       break;
     case "literal":
       if (i === k) return visitAt({ of: "expr", node: node.value }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "range":
+      if (i === k) return visitAt({ of: "expr", node: node.low }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "expr", node: node.high }, steps, d + 1, each);
       i += 1;
       break;
     case "variant":
@@ -4839,6 +4873,8 @@ export function nodeIdOf(n: Ref<AnyNode>): i64 {
           return n.node.id as i64;
         case "literal":
           return n.node.id as i64;
+        case "range":
+          return n.node.id as i64;
         case "variant":
           return n.node.id as i64;
         default:
@@ -5147,6 +5183,8 @@ export function nodeSpanKey(n: Ref<AnyNode>): usize {
         case "wildcard":
           return n.node.start * 1048576 + n.node.end;
         case "literal":
+          return n.node.start * 1048576 + n.node.end;
+        case "range":
           return n.node.start * 1048576 + n.node.end;
         case "variant":
           return n.node.start * 1048576 + n.node.end;
@@ -5674,6 +5712,9 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
             case "literal":
               collectIdsNode({ of: "pattern", node: n.node.left }, seen, order, shared);
               break;
+            case "range":
+              collectIdsNode({ of: "pattern", node: n.node.left }, seen, order, shared);
+              break;
             case "variant":
               collectIdsNode({ of: "pattern", node: n.node.left }, seen, order, shared);
               break;
@@ -5807,6 +5848,9 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
               collectIdsNode({ of: "pattern", node: n.node.left }, seen, order, shared);
               break;
             case "literal":
+              collectIdsNode({ of: "pattern", node: n.node.left }, seen, order, shared);
+              break;
+            case "range":
               collectIdsNode({ of: "pattern", node: n.node.left }, seen, order, shared);
               break;
             case "variant":
@@ -6275,6 +6319,10 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
           break;
         case "literal":
           collectIdsNode({ of: "expr", node: n.node.value }, seen, order, shared);
+          break;
+        case "range":
+          collectIdsNode({ of: "expr", node: n.node.low }, seen, order, shared);
+          collectIdsNode({ of: "expr", node: n.node.high }, seen, order, shared);
           break;
         case "variant":
           if (n.node.args !== undefined) {
@@ -7019,6 +7067,8 @@ function fieldsOfPattern(n: Ref<Pattern>): QuoteField[] {
       return fieldsOfPattern_wildcard(n);
     case "literal":
       return fieldsOfPattern_literal(n);
+    case "range":
+      return fieldsOfPattern_range(n);
     case "variant":
       return fieldsOfPattern_variant(n);
     case "or":
@@ -9357,6 +9407,17 @@ function fieldsOfPattern_literal(n: Ref<Extract<Pattern, { kind: "literal" }>>):
   return out;
 }
 
+function fieldsOfPattern_range(n: Ref<Extract<Pattern, { kind: "range" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  out.push({ name: "low", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.low) } });
+  out.push({ name: "high", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.high) } });
+  return out;
+}
+
 function fieldsOfPattern_variant(n: Ref<Extract<Pattern, { kind: "variant" }>>): QuoteField[] {
   let out: QuoteField[] = [];
   out.push({ name: "kind", value: { kind: "text", value: n.kind } });
@@ -9483,6 +9544,8 @@ function oneOf1(n: Ref<Stmt | Pattern>): QuoteValue {
     case "wildcard":
       return { kind: "node", of: "pattern", fields: fieldsOfPattern(n) };
     case "literal":
+      return { kind: "node", of: "pattern", fields: fieldsOfPattern(n) };
+    case "range":
       return { kind: "node", of: "pattern", fields: fieldsOfPattern(n) };
     case "variant":
       return { kind: "node", of: "pattern", fields: fieldsOfPattern(n) };

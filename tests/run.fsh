@@ -18,9 +18,15 @@
 //   // mode: release    build with --release
 //   // mode: abort      build with --panic=abort: a panic aborts (SIGABRT) instead of exiting 101
 //   // mode: parse      only parse; passing means it parsed
+//   // mode: llvm       build with --emit-llvm and run nothing; the IR is checked by:
+//   // ir: <text>       text that must appear in the emitted IR
+//   // ir-not: <text>   text that must not appear in it
 //   // link: <name>     link the C library <name>, as `--link <name>` does
 //   // flag: <flag>     build with `--flag <flag>`, a name or name=value std:build reads
 //   // stdin: "<text>"  what the program reads on stdin, a JSON string; several are joined
+//   // args: "<text>"   an argument the program runs with, a JSON string; one per argument, in order
+//   // env: NAME=value  a variable set in the program's environment, beside the runner's own
+//   // exit: <n>        the program must exit with <n>, in place of the 0, 101 or 1 the others imply
 // A program spanning several files is a directory holding `main.fsh`, whose comments say what
 // to expect, and the files it imports.
 //
@@ -78,9 +84,15 @@ function limit(name: string): i64 {
 }
 
 // What runs a built program: itself, or Wine in Docker for a Windows build.
-function runner(wine: string, tmp: string, binary: string): string[] {
+// A program's `env:` lines reach Wine through Docker's `-e`, as the runner's FISH_LEAKS does.
+function runner(wine: string, tmp: string, binary: string, vars: string[]): string[] {
   if (wine === "") return [binary];
-  return ["docker", "run", "--rm", "-i", "--platform", "linux/amd64", "-e", "FISH_LEAKS=1", "-v", `${tmp}:${tmp}`, "-v", `${process.cwd()}:${process.cwd()}`, "-w", process.cwd(), "fish-wine", "wine", binary];
+  let cmd = ["docker", "run", "--rm", "-i", "--platform", "linux/amd64", "-e", "FISH_LEAKS=1"];
+  for (const v of vars) {
+    cmd.push("-e");
+    cmd.push(v);
+  }
+  return [...cmd, "-v", `${tmp}:${tmp}`, "-v", `${process.cwd()}:${process.cwd()}`, "-w", process.cwd(), "fish-wine", "wine", binary];
 }
 
 async function outcome(fishc: string, tmp: string, p: Program, wine: string): Promise<Outcome> {
@@ -88,9 +100,10 @@ async function outcome(fishc: string, tmp: string, p: Program, wine: string): Pr
   const buildEnv = environment("NO_COLOR");
   try {
     let args = [fishc];
+    const llvm = p.src.includes("// mode: llvm");
     if (p.src.includes("// mode: parse")) args = [fishc, "parse", basename(p.file)];
     else {
-      args = [fishc, "build", basename(p.file), "-o", join(tmp, binaryName(p.name) + (wine === "" ? "" : ".exe"))];
+      args = llvm ? [fishc, "build", basename(p.file), "--emit-llvm"] : [fishc, "build", basename(p.file), "-o", join(tmp, binaryName(p.name) + (wine === "" ? "" : ".exe"))];
       if (wine !== "") for (const a of ["--target", "x86_64-w64-windows-gnu", "--sysroot", wine]) args.push(a);
       if (p.src.includes("// mode: release")) args.push("--release");
       if (p.src.includes("// mode: abort")) args.push("--panic=abort");
@@ -109,13 +122,22 @@ async function outcome(fishc: string, tmp: string, p: Program, wine: string): Pr
       return { ...empty, failed: true, printed: text === "" ? `fishc exited with ${built.signal === "" ? String(built.exitCode) : built.signal}` : text };
     }
     if (p.src.includes("// mode: parse")) return empty;
+    if (llvm) return { ...empty, stdout: built.stdout, warnings: warningsOf(built.stderr) };
     const input = directive(p.src, "stdin");
     let joined = "";
     for (const i of input) joined += JSON.parse<string>(i);
     const stdin = input.length > 0 ? new TextEncoder().encode(joined) : null;
     // Every program is checked for leaks: the runtime reports what is still allocated at exit. It
     // runs where the runner does, so its paths to fixtures are relative to the repository.
-    const run = await ran(runner(wine, tmp, join(tmp, binaryName(p.name) + (wine === "" ? "" : ".exe"))), process.cwd(), environment("FISH_LEAKS"), stdin, limit(p.label) * (wine === "" ? 1 : 3));
+    const vars = directive(p.src, "env");
+    let cmd = runner(wine, tmp, join(tmp, binaryName(p.name) + (wine === "" ? "" : ".exe")), vars.clone());
+    for (const a of directive(p.src, "args")) cmd.push(JSON.parse<string>(a));
+    let env = environment("FISH_LEAKS");
+    for (const e of vars) {
+      const at = e.indexOf("=");
+      if (at > 0) env[e.slice(0, at)] = e.slice(at + 1);
+    }
+    const run = await ran(cmd, process.cwd(), env, stdin, limit(p.label) * (wine === "" ? 1 : 3));
     return { ...run, warnings: warningsOf(built.stderr) };
   } catch (e) {
     return { ...empty, failed: true, printed: `the runner failed: ${e.message}` };
@@ -131,6 +153,16 @@ function inOrder(text: string, parts: Ref<string[]>): boolean {
     at = found + (part.length as i64);
   }
   return true;
+}
+
+// A `mode: llvm` program only builds, so what it states about running has nothing to check.
+const RUN_DIRECTIVES = ["expect", "panic", "fails", "stderr", "stdin", "args", "env", "exit"];
+
+function irVerdict(src: string, ir: string): string {
+  for (const key of RUN_DIRECTIVES) if (directive(src, key).length > 0) return `'// ${key}:' states what running gives, but a 'mode: llvm' program isn't run`;
+  for (const text of directive(src, "ir")) if (!ir.includes(text)) return `expected the IR to contain '${text}'`;
+  for (const text of directive(src, "ir-not")) if (ir.includes(text)) return `expected the IR not to contain '${text}'`;
+  return "";
 }
 
 // Why a program's outcome doesn't meet what its comments state, or "" when it does.
@@ -156,6 +188,7 @@ function verdict(p: Program, run: Outcome): string {
   const all = run.warnings.join("\n");
   for (const text of warned) if (!all.includes(text)) return `expected a warning containing '${text}', got:\n${all}`;
   if (warned.length > 0) for (const w of run.warnings) if (!warned.some((text) => w.includes(text))) return `an unexpected warning:\n${w}`;
+  if (src.includes("// mode: llvm")) return irVerdict(src, run.stdout);
   if (run.timedOut) return `it ran past ${limit(p.label) / 1000} seconds and was killed`;
   let expected = "";
   for (const line of directive(src, "expect")) expected += line + "\n";
@@ -166,7 +199,8 @@ function verdict(p: Program, run: Outcome): string {
   // A panic that unwinds drops everything on the way out, so it leaks nothing either.
   if (!abort && run.stderr.includes("fish: leaked")) return `it leaked:\n${run.stderr}`;
   if (panics.length > 0 && abort) return run.signal === "SIGABRT" ? "" : `expected SIGABRT, got ${run.signal === "" ? `exit ${run.exitCode}` : run.signal}`;
-  const want = panics.length > 0 ? 101 : failures.length > 0 ? 1 : 0;
+  const exit = directive(src, "exit");
+  const want = exit.length > 0 ? (parseInt(exit[0]!) ?? 0) : panics.length > 0 ? 101 : failures.length > 0 ? 1 : 0;
   if (run.signal !== "") return `expected exit ${want}, got ${run.signal}:\n${run.stderr}`;
   return run.exitCode === want ? "" : `expected exit ${want}, got ${run.exitCode}:\n${run.stderr}`;
 }

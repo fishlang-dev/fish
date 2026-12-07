@@ -1633,3 +1633,167 @@ function main() {
   console.log(arr[0]!.s);
 }
 // error: matched value doesn't live long enough
+// case: match_range
+function size(n: i64): string {
+  return match (n) {
+    case 0..=9 => "digit",
+    case -9..=-1 => "negative digit",
+    case 10..=99 => "two digits",
+    case _ => "other",
+  };
+}
+
+function kind(c: string): string {
+  return match (c) {
+    case 'a'..='z' => "lower",
+    case 'A'..='Z' => "upper",
+    case '0'..='9' => "digit",
+    case '\u{1F600}'..='\u{1F64F}' => "emoticon",
+    case _ => "other",
+  };
+}
+
+function main() {
+  for (const n of [0, 9, 10, 99, 100, -1, -9, -10]) console.log(n, size(n));
+  for (const c of ["a", "q", "Z", "5", "ab", "", "é", "😀"]) console.log(`[${c}]`, kind(c));
+}
+// expect: 0 digit
+// expect: 9 digit
+// expect: 10 two digits
+// expect: 99 two digits
+// expect: 100 other
+// expect: -1 negative digit
+// expect: -9 negative digit
+// expect: -10 other
+// expect: [a] lower
+// expect: [q] lower
+// expect: [Z] upper
+// expect: [5] digit
+// expect: [ab] other
+// expect: [] other
+// expect: [é] other
+// expect: [😀] emoticon
+// case: match_range_exhaustive
+function byte(b: u8): string {
+  return match (b) {
+    case 0..=127 => "ascii",
+    case 128..=191 => "continuation",
+    case 192..=255 => "lead",
+  };
+}
+
+function sign(n: i8): string {
+  return match (n) {
+    case -128..=-1 => "negative",
+    case 0 => "zero",
+    case 1..=127 => "positive",
+  };
+}
+
+function maybe(n: i64 | null): string {
+  return match (n) {
+    case null => "none",
+    case 1..=5 => "few",
+    case _ => "many",
+  };
+}
+
+function main() {
+  const bytes: u8[] = [65, 128, 200, 255];
+  for (const b of bytes) console.log(byte(b));
+  const signs: i8[] = [-128, 0, 127];
+  for (const n of signs) console.log(sign(n));
+  console.log(maybe(null), maybe(3), maybe(9));
+}
+// expect: ascii
+// expect: continuation
+// expect: lead
+// expect: lead
+// expect: negative
+// expect: zero
+// expect: positive
+// expect: none few many
+// case: match_range_missing
+function f(n: u8): string {
+  return match (n) {
+    case 0..=99 => "small",
+    case 150 => "middle",
+    case 200..=255 => "big",
+  };
+}
+
+function main() {
+  console.log(f(1));
+}
+// error: this match doesn't cover 100..=149; add 'case 100..=149 =>', or 'case _ =>' for the rest
+// case: match_range_missing_end
+function f(n: i64): string {
+  return match (n) {
+    case -9223372036854775808..=0 => "low",
+  };
+}
+
+function main() {
+  console.log(f(1));
+}
+// error: this match doesn't cover 1..=9223372036854775807
+// case: match_range_empty
+function f(n: i64): string {
+  return match (n) {
+    case 9..=0 => "never",
+    case _ => "other",
+  };
+}
+
+function main() {
+  console.log(f(1));
+}
+// error: this range matches nothing, since its start is above its end
+// case: match_range_too_wide
+function f(n: u8): string {
+  return match (n) {
+    case 0..=300 => "any",
+    case _ => "other",
+  };
+}
+
+function main() {
+  console.log(f(1));
+}
+// error: this range reaches past what a 'u8' holds, 0..=255
+// case: match_range_mixed_ends
+function f(n: i64): string {
+  return match (n) {
+    case 0..='z' => "odd",
+    case _ => "other",
+  };
+}
+
+function main() {
+  console.log(f(1));
+}
+// error: each end of this range must be an integer, as in 0..=9
+// case: match_range_long_character
+function f(c: string): string {
+  return match (c) {
+    case 'a'..='zz' => "odd",
+    case _ => "other",
+  };
+}
+
+function main() {
+  console.log(f("a"));
+}
+// error: each end of this range must be a string of one character, as in 'a'..='z'
+// case: match_range_wrong_type
+function f(c: string): string {
+  return match (c) {
+    case 0..=9 => "digit",
+    case _ => "other",
+  };
+}
+
+function main() {
+  console.log(f("a"));
+}
+// error: this pattern can never match a 'string'

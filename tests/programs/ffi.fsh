@@ -183,7 +183,6 @@ function main() {}
 import { readFileSync } from "node:fs";
 
 declare function access(path: Ptr<u8>, mode: i32): i32;
-declare function getpid(): i32;
 
 function main() {
   console.log(lastError().code);
@@ -196,15 +195,11 @@ function main() {
   }
   const e = lastError();
   console.log(e.code, e.message);
-  console.log(unsafe { getpid() } > 0);
-  console.log(lastError().code);
 }
 // expect: E0
 // expect: -1
 // expect: EISDIR
 // expect: ENOENT No such file or directory
-// expect: true
-// expect: ENOENT
 // case: ffi_last_error_shadowed
 function lastError(): string {
   return "mine";

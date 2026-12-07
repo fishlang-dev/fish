@@ -11,7 +11,7 @@ export type Program = { name: string; label: string; file: string; src: string; 
 // the program ended.
 export type Outcome = { failed: boolean; printed: string; warnings: string[]; stdout: string; stderr: string; exitCode: i64; signal: string; timedOut: boolean };
 
-const DIRECTIVES = ["expect", "error", "warning", "panic", "fails", "stderr", "mode", "link", "stdin"];
+const DIRECTIVES = ["expect", "error", "warning", "panic", "fails", "stderr", "mode", "link", "stdin", "args", "env", "exit", "ir", "ir-not"];
 
 // Every value a directive takes in a source, in order: the rest of each line after `// <key>: `.
 export function directive(src: string, key: string): string[] {
