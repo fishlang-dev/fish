@@ -724,6 +724,19 @@ function declaredIn(f: Ref<{ params: Param[]; body?: Stmt[]; typeParams?: TypePa
   return names;
 }
 
+// The arrow `lazy(() => ...)` is given, when `init` is that call of std's `lazy`, which no
+// top-level function of the program's own named `lazy` hides.
+function lazyInit(program: Ref<Stmt[]>, init: Ref<Expr>): Extract<Expr, { kind: "arrow" }> | undefined {
+  if (init.kind !== "call" || init.callee.kind !== "ident" || init.callee.name !== "lazy" || init.args.length !== 1 || init.typeArgs.length > 0) return undefined;
+  const arrow: Ref<Expr> = init.args[0]!;
+  if (arrow.kind !== "arrow") return undefined;
+  for (const s of program) {
+    if (s.kind === "function" && s.name === "lazy") return undefined;
+    if (s.kind === "export" && s.body.kind === "function" && s.body.name === "lazy") return undefined;
+  }
+  return cloneExpr(arrow) as Extract<Expr, { kind: "arrow" }>;
+}
+
 // An arrow held by a const, as the function declaration it amounts to.
 function arrowFunction(ids: Mut<Ids>, name: string, arrow: Extract<Expr, { kind: "arrow" }>, at: Ref<Span>): Func {
   let body: Stmt[] = [];
@@ -1174,6 +1187,21 @@ function declareTop(tables: Mut<Tables>, program: Ref<Stmt[]>, decls: Mut<Declar
           if (d.target.kind !== "ident") throw unsupported("destructuring top-level consts", d.target);
           if (["undefined", "console", "print"].includes(d.target.name)) throw new CompileError("E0407", `'${d.target.name}' already names something every program has; call the const something else`, d.target.start, d.target.end);
           if (d.init === undefined) throw new CompileError("E0404", "a top-level 'const' needs its value", d.start, d.end);
+          // `const x = lazy(() => ...)`: the arrow is a function `lazy x`, which the first read of
+          // `x` runs while the program runs, as Rust's LazyLock does.
+          const lazyArrow = lazyInit(program, d.init);
+          if (lazyArrow !== undefined) {
+            if (lazyArrow.params.length > 0 || lazyArrow.typeParams.length > 0 || lazyArrow.async) throw new CompileError("E0801", "a lazy value's initializer takes no parameters, no type parameters and isn't async, as in 'lazy(() => load())'", lazyArrow.start, lazyArrow.end);
+            let returnType = lazyArrow.returnType === undefined ? undefined : cloneTypeNode(lazyArrow.returnType!);
+            if (d.type !== undefined) {
+              const written: Ref<TypeNode> = d.type!;
+              if (written.kind !== "ref" || written.name !== "Lazy" || written.args.length !== 1) throw new CompileError("E0101", "a lazy const's type is 'Lazy<T>', as in 'const config: Lazy<Config> = lazy(() => load())'", written.start, written.end);
+              if (returnType === undefined) returnType = cloneTypeNode(written.args[0]!);
+            }
+            const lifted = arrowFunction(tables.ids, `lazy ${d.target.name}`, { ...lazyArrow, returnType }, { start: d.start, end: d.end });
+            top.funcs.push(addBodyTo(tables, lifted));
+            continue;
+          }
           // An arrow held by a const is the function declaration it amounts to; the const's
           // written type is checked against it once its body is.
           if (d.init.kind === "arrow") {
@@ -1932,8 +1960,8 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
           const rest: Ref<Param> = f.params[f.params.length - 1]!;
           throw new CompileError("E1102", "a function with comptime parameters can't take a rest parameter yet, unless it is a tag, whose values follow its strings, as in 'comptime strings: TemplateStringsArray, ...values: T[]'", rest.start, rest.end);
         }
-        const named = f.name.startsWith("const ") ? f.name.slice("const ".length as i64) : f.name;
-        if (this.byName.has(f.name) || this.byName.has(named) || this.byName.has(`const ${named}`) || this.classes.has(named) || this.templates.has(named) || this.enums.has(named)) throw new CompileError("E0402", `'${named}' is already defined`, f.start, f.end);
+        const named = f.name.startsWith("const ") ? f.name.slice("const ".length as i64) : f.name.startsWith("lazy ") ? f.name.slice("lazy ".length as i64) : f.name;
+        if (this.byName.has(f.name) || this.byName.has(named) || this.byName.has(`const ${named}`) || this.byName.has(`lazy ${named}`) || this.classes.has(named) || this.templates.has(named) || this.enums.has(named)) throw new CompileError("E0402", `'${named}' is already defined`, f.start, f.end);
         this.byName.set(f.name, f.bodyId);
       } catch (e) {
         if (!(e instanceof CompileError)) throw e;

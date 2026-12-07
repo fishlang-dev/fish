@@ -1824,11 +1824,48 @@ class Codegen implements PrintHost, ComptimeHost {
     this.reads.set(this.current, read);
     const made = this.constantGlobals.get(c);
     if ((made !== undefined && made !== "")) return made;
-    const name = `@"fsh.const.${quoted(this.bodyAt(c).name.slice("const ".length as i64))}"`;
+    // A lazy const's global has a state beside it: 0 unmade, 1 being made, 2 ready.
+    const lazily = this.bodyAt(c).comptime === undefined;
+    const name = lazily ? `@"fsh.lazy.${quoted(this.bodyAt(c).name.slice("lazy ".length as i64))}"` : `@"fsh.const.${quoted(this.bodyAt(c).name.slice("const ".length as i64))}"`;
     this.constantGlobals.set(c, name);
     const part = this.inst(c).returns;
     this.globals.push(`${name} = internal global ${this.llvm(part)} zeroinitializer`);
+    if (lazily) this.globals.push(`${lazyState(name)} = internal global i32 0`);
     return name;
+  }
+
+
+  // A lazy const read: the first read makes its value, once however many threads read it at once;
+  // every read gives where the value lives.
+  lazyRead(this: Mut<this>, c: InstanceId): string {
+    const global = this.constantGlobal(c);
+    const state = lazyState(global);
+    const [now, ready] = [this.temp(), this.temp()];
+    this.emit(`${now} = load atomic i32, ptr ${state} acquire, align 4`);
+    this.emit(`${ready} = icmp eq i32 ${now}, 2`);
+    const [slow, make, done] = [this.label(), this.label(), this.label()];
+    this.emit(`br i1 ${ready}, label %${done}, label %${slow}`);
+    this.startBlock(slow);
+    const mine = this.temp();
+    this.emit(`${mine} = call i1 @fsh_rt_once_begin(ptr ${state})`);
+    this.emit(`br i1 ${mine}, label %${make}, label %${done}`);
+    this.startBlock(make);
+    const gives = this.inst(c).returns;
+    // A large value comes back through a slot, as the function's body gives it.
+    const pointed = this.byPointers(c, [], 0);
+    const v = this.temp();
+    if (pointed === undefined) {
+      const [shape, entry] = [this.resultType(c), this.symbol(c)];
+      this.unwinding(`call ${shape} ${entry}()`, v);
+    } else {
+      this.unwinding(pointed.call);
+      this.emit(`${v} = load ${this.llvm(gives)}, ptr ${pointed.sret!}`);
+    }
+    this.emit(`store ${this.llvm(gives)} ${v}, ptr ${global}`);
+    this.emit(`call void @fsh_rt_once_end(ptr ${state})`);
+    this.emit(`br label %${done}`);
+    this.startBlock(done);
+    return global;
   }
 
 
@@ -1838,7 +1875,9 @@ class Codegen implements PrintHost, ComptimeHost {
     if (this.constantGlobals.size === 0) return [];
     // Each constant's value, computed while compiling, before the filler that stores it.
     // In the order of their globals' names, whichever function asked for each first.
-    const globals = [...this.constantGlobals].toSorted((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+    const sorted = [...this.constantGlobals].toSorted((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+    const globals = sorted.filter(([c]) => this.bodyAt(c).comptime !== undefined);
+    const lazies = sorted.filter(([c]) => this.bodyAt(c).comptime === undefined);
     let computed: Value[] = [];
     for (const [c, _name] of globals) computed.push(comptimeBody(this, c));
     // The helpers are written out in turn, as each closes the function before it.
@@ -1848,6 +1887,21 @@ class Codegen implements PrintHost, ComptimeHost {
       const gives = this.inst(c).returns;
       this.emit(`${v} = load ${this.llvm(gives)}, ptr ${name}`);
       this.dispose(v, gives);
+    }
+    // A lazy const owns its value only once it was made.
+    for (const [c, name] of lazies) {
+      const gives = this.inst(c).returns;
+      if (!this.needsDrop(gives)) continue;
+      const [now, ready, v] = [this.temp(), this.temp(), this.temp()];
+      const [drop, on] = [this.label(), this.label()];
+      this.emit(`${now} = load atomic i32, ptr ${lazyState(name)} acquire, align 4`);
+      this.emit(`${ready} = icmp eq i32 ${now}, 2`);
+      this.emit(`br i1 ${ready}, label %${drop}, label %${on}`);
+      this.startBlock(drop);
+      this.emit(`${v} = load ${this.llvm(gives)}, ptr ${name}`);
+      this.dispose(v, gives);
+      this.emit(`br label %${on}`);
+      this.startBlock(on);
     }
     const owns = this.body.length > globals.length;
     const dropper = this.helperLines('@"fsh.constants.drop"', saved);
@@ -16128,6 +16182,14 @@ class Codegen implements PrintHost, ComptimeHost {
         // A top-level const: a scalar or string baked where it is read, an aggregate read through
         // a pointer to its global.
         const read = this.callOf(e);
+        if (read !== undefined && this.bodyAt(read).name.startsWith("lazy ") && this.bodyAt(read).comptime === undefined) {
+          const at = this.lazyRead(read);
+          const get18 = this.cur().types.get(e)!;
+          if (this.isRef(get18)) return at;
+          const v = this.temp();
+          this.emit(`${v} = load ${this.llvm(get18)}, ptr ${at}`);
+          return v;
+        }
         if (read !== undefined && this.bodyAt(read).comptime === "const") {
           const get17 = this.cur().types.get(e)!;
           if (this.isRef(get17)) return this.constantGlobal(read);
@@ -17473,6 +17535,11 @@ export type Placed = { at: usize; shown: string };
 
 // What emitting one instance asked of the module, besides its define: what a later build needs to
 // take the define instead of emitting it again.
+// The state beside a lazy const's global `name`.
+function lazyState(name: string): string {
+  return `${name.slice(0, -1)}.state"`;
+}
+
 export type Made = { symbol: string; face: string; places: Placed[]; reads: InstanceId[]; comptime: boolean; shared: string; awaits: { state: usize; field: usize; type: Type }[] };
 
 // What a build's codegen made, kept for `fishc watch`'s next build: each define by its symbol, the
