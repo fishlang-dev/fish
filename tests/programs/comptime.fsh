@@ -691,10 +691,15 @@ function main() {
   console.log(comptime f());
 }
 // case: comptime_print
-// error: printing can't run while compiling: comptime code only computes values
-// Comptime code computes values: printing is refused.
-function say(): i64 { console.log("hi"); return 1; }
-function main() { console.log(comptime say()); }
+// note: hi
+// note: n = 3 [ 1, 2 ] { a: "x" } true
+// note: table ready
+// expect: 1 4
+// Comptime code's console.log is a note the build prints at the call; nothing prints at run time.
+function say(): i64 { console.log("hi"); console.log("n =", 3, [1, 2], { a: "x" }, true); return 1; }
+function table(): i64 { console.log("table ready"); return 4; }
+const SIZE = table();
+function main() { console.log(comptime say(), SIZE); }
 // case: comptime_runtime_local
 // error: 'k' is only known when the program runs, so comptime code can't read it
 // Comptime code can't read a run-time variable.
