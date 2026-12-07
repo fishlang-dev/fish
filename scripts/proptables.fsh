@@ -1,0 +1,61 @@
+// JavaScript's Unicode properties as recorded: the ranges scripts/uniprops.fsh writes src/uniprops.fsh
+// from, and the unit tests check it against. They are Bun's answer to the script below, recorded with
+// the tests' other reference answers by scripts/references.fsh, which is where Bun is run.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+// Each property as JavaScript has it: its kind (`gc`, `binary`, `sc` or `scx`), the names a pattern
+// may write for it, and the inclusive ranges of code points it matches.
+export type Property = { kind: string; names: string[]; ranges: i64[][] };
+export type Recorded = { unicode: string; properties: Property[] };
+
+// The candidate names, each row a value and its aliases, from Unicode's PropertyAliases.txt and
+// PropertyValueAliases.txt and ECMAScript's table of binary properties. A row or alias the engine
+// refuses is left out of the answer, so a newer Unicode's names cost nothing.
+const GC = "C Other,Cc Control cntrl,Cf Format,Cn Unassigned,Co Private_Use,Cs Surrogate,L Letter,LC Cased_Letter,Ll Lowercase_Letter,Lm Modifier_Letter,Lo Other_Letter,Lt Titlecase_Letter,Lu Uppercase_Letter,M Mark Combining_Mark,Mc Spacing_Mark,Me Enclosing_Mark,Mn Nonspacing_Mark,N Number,Nd Decimal_Number digit,Nl Letter_Number,No Other_Number,P Punctuation punct,Pc Connector_Punctuation,Pd Dash_Punctuation,Pe Close_Punctuation,Pf Final_Punctuation,Pi Initial_Punctuation,Po Other_Punctuation,Ps Open_Punctuation,S Symbol,Sc Currency_Symbol,Sk Modifier_Symbol,Sm Math_Symbol,So Other_Symbol,Z Separator,Zl Line_Separator,Zp Paragraph_Separator,Zs Space_Separator";
+const BINARY = "ASCII,ASCII_Hex_Digit AHex,Alphabetic Alpha,Any,Assigned,Bidi_Control Bidi_C,Bidi_Mirrored Bidi_M,Case_Ignorable CI,Cased,Changes_When_Casefolded CWCF,Changes_When_Casemapped CWCM,Changes_When_Lowercased CWL,Changes_When_NFKC_Casefolded CWKCF,Changes_When_Titlecased CWT,Changes_When_Uppercased CWU,Dash,Default_Ignorable_Code_Point DI,Deprecated Dep,Diacritic Dia,Emoji,Emoji_Component EComp,Emoji_Modifier EMod,Emoji_Modifier_Base EBase,Emoji_Presentation EPres,Extended_Pictographic ExtPict,Extender Ext,Grapheme_Base Gr_Base,Grapheme_Extend Gr_Ext,Hex_Digit Hex,IDS_Binary_Operator IDSB,IDS_Trinary_Operator IDST,IDS_Unary_Operator IDSU,ID_Compat_Math_Continue,ID_Compat_Math_Start,ID_Continue IDC,ID_Start IDS,Ideographic Ideo,Join_Control Join_C,Logical_Order_Exception LOE,Lowercase Lower,Math,Modifier_Combining_Mark MCM,Noncharacter_Code_Point NChar,Pattern_Syntax Pat_Syn,Pattern_White_Space Pat_WS,Quotation_Mark QMark,Radical,Regional_Indicator RI,Sentence_Terminal STerm,Soft_Dotted SD,Terminal_Punctuation Term,Unified_Ideograph UIdeo,Uppercase Upper,Variation_Selector VS,White_Space space,XID_Continue XIDC,XID_Start XIDS";
+const SC = "Adlm Adlam,Aghb Caucasian_Albanian,Ahom,Arab Arabic,Armi Imperial_Aramaic,Armn Armenian,Avst Avestan,Bali Balinese,Bamu Bamum,Bass Bassa_Vah,Batk Batak,Beng Bengali,Berf Beria_Erfe,Bhks Bhaiksuki,Bopo Bopomofo,Brah Brahmi,Brai Braille,Bugi Buginese,Buhd Buhid,Cakm Chakma,Cans Canadian_Aboriginal,Cari Carian,Cham,Cher Cherokee,Chrs Chorasmian,Copt Coptic Qaac,Cpmn Cypro_Minoan,Cprt Cypriot,Cyrl Cyrillic,Deva Devanagari,Diak Dives_Akuru,Dogr Dogra,Dsrt Deseret,Dupl Duployan,Egyp Egyptian_Hieroglyphs,Elba Elbasan,Elym Elymaic,Ethi Ethiopic,Gara Garay,Geor Georgian,Glag Glagolitic,Gong Gunjala_Gondi,Gonm Masaram_Gondi,Goth Gothic,Gran Grantha,Grek Greek,Gujr Gujarati,Gukh Gurung_Khema,Guru Gurmukhi,Hang Hangul,Hani Han,Hano Hanunoo,Hatr Hatran,Hebr Hebrew,Hira Hiragana,Hluw Anatolian_Hieroglyphs,Hmng Pahawh_Hmong,Hmnp Nyiakeng_Puachue_Hmong,Hrkt Katakana_Or_Hiragana,Hung Old_Hungarian,Ital Old_Italic,Java Javanese,Jurc Jurchen,Kali Kayah_Li,Kana Katakana,Kawi,Khar Kharoshthi,Khmr Khmer,Khoj Khojki,Kits Khitan_Small_Script,Knda Kannada,Krai Kirat_Rai,Kthi Kaithi,Lana Tai_Tham,Laoo Lao,Latn Latin,Lepc Lepcha,Limb Limbu,Lina Linear_A,Linb Linear_B,Lisu,Lyci Lycian,Lydi Lydian,Mahj Mahajani,Maka Makasar,Mand Mandaic,Mani Manichaean,Marc Marchen,Medf Medefaidrin,Mend Mende_Kikakui,Merc Meroitic_Cursive,Mero Meroitic_Hieroglyphs,Mlym Malayalam,Modi,Mong Mongolian,Mroo Mro,Mtei Meetei_Mayek,Mult Multani,Mymr Myanmar,Nagm Nag_Mundari,Nand Nandinagari,Narb Old_North_Arabian,Nbat Nabataean,Newa,Nkoo Nko,Nshu Nushu,Ogam Ogham,Olck Ol_Chiki,Onao Ol_Onal,Orkh Old_Turkic,Orya Oriya,Osge Osage,Osma Osmanya,Ougr Old_Uyghur,Palm Palmyrene,Pauc Pau_Cin_Hau,Pcun Proto_Cuneiform,Perm Old_Permic,Phag Phags_Pa,Phli Inscriptional_Pahlavi,Phlp Psalter_Pahlavi,Phnx Phoenician,Plrd Miao,Prti Inscriptional_Parthian,Rjng Rejang,Rohg Hanifi_Rohingya,Runr Runic,Samr Samaritan,Sarb Old_South_Arabian,Saur Saurashtra,Seal,Sgnw SignWriting,Shaw Shavian,Shrd Sharada,Sidd Siddham,Sidt Sidetic,Sind Khudawadi,Sinh Sinhala,Sogd Sogdian,Sogo Old_Sogdian,Sora Sora_Sompeng,Soyo Soyombo,Sund Sundanese,Sunu Sunuwar,Sylo Syloti_Nagri,Syrc Syriac,Tagb Tagbanwa,Takr Takri,Tale Tai_Le,Talu New_Tai_Lue,Taml Tamil,Tang Tangut,Tavt Tai_Viet,Tayo Tai_Yo,Telu Telugu,Tfng Tifinagh,Tglg Tagalog,Thaa Thaana,Thai,Tibt Tibetan,Tirh Tirhuta,Tnsa Tangsa,Todr Todhri,Tols Tolong_Siki,Toto,Tutg Tulu_Tigalari,Ugar Ugaritic,Vaii Vai,Vith Vithkuqi,Wara Warang_Citi,Wcho Wancho,Xpeo Old_Persian,Xsux Cuneiform,Yezi Yezidi,Yiii Yi,Zanb Zanabazar_Square,Zinh Inherited Qaai,Zyyy Common,Zzzz Unknown";
+
+// What is asked of Bun: every candidate it accepts, with the code points it matches, lone surrogates
+// included since a `u` pattern reads them as code points.
+export function propertyScript(): string {
+  return `const kinds = { gc: ${JSON.stringify(GC)}, binary: ${JSON.stringify(BINARY)}, sc: ${JSON.stringify(SC)} };
+function valid(p) {
+  try {
+    new RegExp("\\\\p{" + p + "}", "u");
+    return true;
+  } catch {
+    return false;
+  }
+}
+function ranges(p) {
+  const re = new RegExp("^\\\\p{" + p + "}$", "u");
+  const found = [];
+  for (let cp = 0; cp <= 0x10ffff; cp++) {
+    if (!re.test(String.fromCodePoint(cp))) continue;
+    const last = found.at(-1);
+    if (last && last[1] === cp - 1) last[1] = cp;
+    else found.push([cp, cp]);
+  }
+  return found;
+}
+const properties = [];
+for (const [kind, rows] of Object.entries(kinds)) {
+  for (const row of rows.split(",")) {
+    const prefix = kind === "binary" ? "" : kind + "=";
+    const names = row.split(" ").filter((n) => valid(prefix + n));
+    if (names.length === 0) continue;
+    properties.push({ kind, names, ranges: ranges(prefix + names[0]) });
+    if (kind === "sc") properties.push({ kind: "scx", names, ranges: ranges("scx=" + names[0]) });
+  }
+}
+console.log(JSON.stringify({ unicode: process.versions.unicode ?? "unknown", properties }));
+`;
+}
+
+// The recorded properties, read from the answer kept under `root`'s tests.
+export function recordedProperties(root: string): Recorded throws IoError | JsonError | Error {
+  const file = join(root, "tests", "unit", "references", "regex-properties.txt");
+  for (const line of readFileSync(file, "utf8").split("\n")) if (line.startsWith('{"unicode"')) return JSON.parse<Recorded>(line);
+  throw new Error(`${file} holds no properties; record them with 'fishc run scripts/references.fsh'`);
+}
