@@ -4638,7 +4638,7 @@ class Codegen implements PrintHost, ComptimeHost {
 
   // A slot per interface member: each method, then each field. A method giving an interface
   // type can't be called through a Dyn, so its slot is null.
-  dynSlots(this: Mut<this>, type: Type, n: string, to: DynType, { methods, fields }: DynTable): string[] {
+  dynSlots(this: Mut<this>, type: Type, n: string, to: DynType, { methods, fields, setters }: DynTable): string[] {
     // A boxed future's slots are its poll, which takes its frame as the block, and its cancel.
     if (this.tables.typing.promiseElement(this.tables.typing.rec(to).of) !== undefined) {
       if (this.tables.typing.leafOf.get(type as FutureType)?.method === "next") return this.nextSlots(type as FutureType, n);
@@ -4656,7 +4656,15 @@ class Codegen implements PrintHost, ComptimeHost {
       if (abstract(this, declared[i]!.returns) || i >= methods.length || methods[i] === undefined) made.push("null");
       else made.push(this.methodThunk(`@"fsh.dyn.${n}.${quoted(declared[i]!.name)}"`, type, declared[i]!, methods[i]!));
     }
-    return [...made, ...this.tables.typing.rec(this.tables.typing.rec(to).of).fields.map((f, i) => this.fieldThunk(`@"fsh.dyn.${n}.get ${quoted(f.name)}"`, type, f, fields[i as usize]))];
+    const declaredFields = this.tables.typing.rec(this.tables.typing.rec(to).of).fields.map((f) => copyField(f));
+    for (let i: usize = 0; i < declaredFields.length; i++) made.push(this.fieldThunk(`@"fsh.dyn.${n}.get ${quoted(declaredFields[i]!.name)}"`, type, declaredFields[i]!, fields[i]));
+    // Then a slot per field writing it, empty for a read-only one.
+    for (let i: usize = 0; i < declaredFields.length; i++) {
+      const f = declaredFields[i]!;
+      const setter = setters !== undefined ? setters[i] : undefined;
+      made.push(f.readonly === true ? "null" : this.fieldSetThunk(`@"fsh.dyn.${n}.set ${quoted(f.name)}"`, type, f, setter, fields[i]));
+    }
+    return made;
   }
 
 
@@ -4942,6 +4950,52 @@ class Codegen implements PrintHost, ComptimeHost {
     return name;
   }
 
+
+  // A slot writing a field through a Dyn: the field where the value keeps it, dropping what it
+  // held, or the class's setter. A field given by a getter alone can't be written, which a Dyn
+  // only finds out once it holds the value.
+  fieldSetThunk(this: Mut<this>, name: string, type: Type, f: Ref<Field>, setter: InstanceId | undefined, getter: InstanceId | undefined): string {
+    this.thunk(name, "void", (cg) => {
+      const r = cg.recOf(type);
+      if (setter !== undefined) {
+        const owner = cg.bodyAt(setter).owner;
+        const self = r?.kind === "class" && owner !== undefined && owner !== type ? cg.upcast("%p", type as ClassType, owner) : "%p";
+        // A getter and its setter have one type, which the checker holds them to.
+        const takes = getter !== undefined ? cg.inst(getter).returns : f.type;
+        cg.invoke(setter, self, [`${cg.llvm(takes)} ${cg.convert("%v", f.type, takes)}`]);
+        cg.emit("ret void");
+        return;
+      }
+      if (getter !== undefined) {
+        const line = `call void @fsh_rt_panic(ptr ${cg.cString(`panicked at ${cg.where({ start: cg.bodyAt(getter).start, end: cg.bodyAt(getter).end })}:\ncannot set '${f.name}' through a Dyn: '${cg.tables.typing.show(type)}' gives it with a getter alone\n`)})`;
+        cg.unwinding(line);
+        cg.emit("unreachable");
+        return;
+      }
+      const holder = type as ObjectType | ClassType;
+      const own = cg.tables.typing.field(holder, f.name)!.type;
+      const at = cg.temp();
+      cg.emit(`${at} = getelementptr ${cg.llvm(holder)}, ptr %p, i32 0, ${cg.tables.typing.fieldPath(holder, f.name).map((i) => `i32 ${i}`).join(", ")}`);
+      cg.replace(at, own, cg.convert("%v", f.type, own));
+      cg.emit("ret void");
+    }, [`${this.llvm(f.type)} %v`]);
+    return name;
+  }
+
+  // A field written through a Dyn: through its slot after the getters'.
+  dynSet(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>, v: string): void {
+    const t = this.referent(this.cur().types.get(e.object)!) as DynType;
+    const of = this.tables.typing.rec(t).of;
+    const methods = this.tables.typing.rec(of).methods.length;
+    const fields = this.tables.typing.rec(of).fields.map((f) => copyField(f));
+    const at = fields.findIndex((f) => f.name === e.name) as usize;
+    const type = fields[at]!.type;
+    const [data, table] = this.opened(e.object, false);
+    const fn = this.vslot(table, methods + fields.length + at);
+    const held = this.holding(v, type);
+    this.letGo(v, held);
+    this.unwinding(`call void ${fn}(ptr ${data}, ${this.llvm(type)} ${v})`);
+  }
 
   // `d.clone()`: a new Dyn with the clone its vtable gives, or a panic when its value can't be.
   dynCloned(this: Mut<this>, e: Ref<Span>, object: Ref<Expr>): string {
@@ -8245,8 +8299,8 @@ class Codegen implements PrintHost, ComptimeHost {
       inner = this.temp();
       this.emit(`${data} = extractvalue ${DYN} ${d}, 0`);
       this.emit(`${table} = extractvalue ${DYN} ${d}, 1`);
-      // The slot after its fields prints the boxed value as its own type does.
-      const line5 = `${inner} = call ptr ${this.vslot(table, this.tables.typing.rec(this.tables.typing.rec(dyn).of).methods.length + this.tables.typing.rec(this.tables.typing.rec(dyn).of).fields.length)}(ptr ${data}, i64 ${depth})`;
+      // The slot after its fields' getters and setters prints the boxed value as its own type does.
+      const line5 = `${inner} = call ptr ${this.vslot(table, this.tables.typing.rec(this.tables.typing.rec(dyn).of).methods.length + 2 * this.tables.typing.rec(this.tables.typing.rec(dyn).of).fields.length)}(ptr ${data}, i64 ${depth})`;
       this.emit(line5);
     }
     const line6 = `call void @fsh_rt_insp_field(ptr ${node}, ptr ${this.cString("[cause]")}, ptr ${inner})`;
@@ -16733,6 +16787,10 @@ class Codegen implements PrintHost, ComptimeHost {
   // which keeps what it is given, a copy of its own released when the statement ends.
   store(this: Mut<this>, targetGiven: Ref<Expr>, result: string): string {
     const target = bare(targetGiven);
+    if (target.kind === "member" && this.isDyn(this.referent(this.valueType(target.object)))) {
+      this.dynSet(target, result);
+      return result;
+    }
     const setter = this.setterOf(target);
     if (setter !== undefined && target.kind === "member") {
       const type = this.cur().types.get(target)!;
