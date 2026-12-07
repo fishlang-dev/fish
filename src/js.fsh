@@ -11,13 +11,14 @@ export type { JsName };
 const LOWERED = new Map<string, string>([["number", "f64"], ["any", "JsValue"], ["unknown", "JsValue"], ["object", "JsValue"]]);
 
 function kindShown(kind: string): string {
-  return kind === "enum" ? "an enum" : kind === "namespace" ? "a namespace" : "a declaration";
+  return kind === "namespace" ? "a namespace" : "a declaration";
 }
 
 // The declaration a name stands for, as a statement of the program: a copy of it under that name,
 // its types lowered to Fish's and marked as JS. A function stays one, a const becomes a function
-// read as a value, an interface or an object type alias a JS handle's shape, and a class the
-// shape of its instances with its constructors and statics. Its spans stay those of its file.
+// read as a value, an interface or an object type alias a JS handle's shape, a class the shape of
+// its instances with its constructors and statics, and an enum, `declare` or `const` alike, a Fish
+// enum, whose members cross as the numbers or strings they are. Its spans stay those of its file.
 /** @throws {CompileError} */
 export function jsDeclaration(ids: Mut<Ids>, declared: Ref<Declared>, scope: Ref<Stmt[]>, name: string, specifier: string, pkg: usize, at: Ref<Span>, exported: string = name): Stmt {
   const d = lowerTypes(copied(ids, declared.at));
@@ -48,6 +49,8 @@ export function jsDeclaration(ids: Mut<Ids>, declared: Ref<Declared>, scope: Ref
     }
     case "typeAlias":
       return { ...d, name, js };
+    case "enum":
+      return { ...d, name };
     case "class": {
       const shape: Interface = { ...classShape(ids, d, name, js), jsSource: cloneStmt(declared.at) };
       return shape;
