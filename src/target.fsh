@@ -75,6 +75,14 @@ export function linkerFlags(target: Ref<Target>, given?: string, which?: (tool: 
   return none;
 }
 
+// Apple's linker gives each link a UUID of its own unless told to be reproducible; lld, mold and GNU
+// ld derive theirs from what they write. `chosen` is what `linkerFlags` gave the target.
+export function reproducibleFlags(target: Ref<Target>, chosen: Ref<string[]>, given?: string): string[] {
+  const triple = target.triple !== "" ? target.triple : given ?? hostTriple();
+  const apple = triple !== undefined && osOf(triple) === "macOS" && chosen.length === 0 && !target.link.some((f) => f.startsWith("-fuse-ld="));
+  return apple ? ["-Wl,-reproducible"] : [];
+}
+
 const osOf = (triple: string) => (triple.includes("-apple-") ? "macOS" : "Linux");
 const musl = (triple: string) => triple.endsWith("-musl");
 
