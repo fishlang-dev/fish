@@ -138,7 +138,7 @@ function written(low: Mut<Lowering>, globals: Ref<usize[]>): u8[] {
     let entry: u8[] = new Array(24).fill(0 as u8);
     writeWord(entry, 0, code.funcLength[k]!, 4);
     const lsda = code.funcLsda[k]!;
-    writeWord(entry, 4, lsda >= 0 ? UNWIND_FRAME | UNWIND_HAS_LSDA : UNWIND_FRAME, 4);
+    writeWord(entry, 4, (lsda >= 0 ? UNWIND_FRAME | UNWIND_HAS_LSDA : UNWIND_FRAME) | code.funcSaves[k]!, 4);
     for (const b of entry) w.bytes[S_UNWIND]!.push(b);
     if (lsda < 0) continue;
     w.relocate(S_UNWIND, at + 16, personality, 0);

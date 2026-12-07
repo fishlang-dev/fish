@@ -867,8 +867,9 @@ function linked(session: Mut<BuildSession>, natives: Ref<Natives>, halves: Ref<{
 }
 
 // The backend a dev build's IR goes to when nothing chooses: `--backend` and FISH_BACKEND choose.
-// LLVM: the native backend turns units into objects about 7 times faster than clang `-O0`, but
-// allocates no registers, so the programs it builds run about 1.5 times slower.
+// LLVM: the native backend turns units into objects about 7 times faster than clang `-O0`; the
+// programs it built ran about 1.5 times slower while it kept every value on the stack, and it stays
+// opt-in until the ones it builds with values in registers are measured against clang's.
 const DEFAULT_BACKEND = "llvm";
 
 // Whether a build's IR goes to the native backend: a plain dev build for this machine, an arm64
