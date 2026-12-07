@@ -87,3 +87,19 @@ function main() {
   console.log(devNull, endianness(), load.length, load.every((n) => n >= 0));
   console.log(constants.errno["ENOENT"], os.constants.errno.EACCES, constants.errno["EEXIST"], constants.errno["ENOPE"] === undefined, Object.keys(constants.errno).length > 70);
 }
+// case: os_only_linux
+// os: linux
+// expect: linux
+// Runs only on Linux; on macOS the runner lists it as skipped.
+import { platform } from "node:os";
+function main() {
+  console.log(platform());
+}
+// case: os_only_darwin
+// os: darwin
+// expect: darwin
+// Runs only on macOS; on Linux the runner lists it as skipped.
+import { platform } from "node:os";
+function main() {
+  console.log(platform());
+}
