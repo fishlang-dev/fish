@@ -10,7 +10,7 @@ import { read, root } from "./support.fsh";
 // The checker's files, read as Fish reads them: with the compiler's own parser.
 function checker(): string[] {
   return [
-    "check", "values", "context", "expecting", "receivers", "interop", "builtins", "calls", "coercion", "library", "operations", "typing", "resolve", "registry", "generics", "typefns",
+    "check", "bodies", "destructuring", "control", "values", "context", "expecting", "receivers", "interop", "builtins", "calls", "coercion", "library", "operations", "typing", "resolve", "registry", "generics", "typefns",
     "comptime", "classes", "interfaces", "narrow", "unions", "match", "moves", "operators", "enums", "flow",
   ];
 }
@@ -297,7 +297,7 @@ test("no module that calls back into its host keeps state of its own", () => {
 // choice: it is checked with the checker from then on.
 function checkerReaches(): string[] {
   return [
-    "arenas", "ast", "builtins", "callbacks", "calls", "check", "classes", "coercion", "compilation", "comptime", "context", "declarations", "defaults", "diag",
+    "arenas", "ast", "bodies", "builtins", "callbacks", "calls", "check", "classes", "coercion", "compilation", "comptime", "context", "control", "declarations", "defaults", "destructuring", "diag",
     "edits", "enums", "expecting", "expressions", "flow", "generics", "ids", "interfaces", "interop", "jsx", "keys", "lexer", "library", "locals", "match",
     "moves", "narrow", "nodes", "operations", "operators", "overloads", "ownership", "parseargs", "parser", "patterns", "places", "program", "quote", "reads",
     "rebuild", "receivers", "regex", "registry", "resolve", "rust", "sizes", "sql", "std", "suggest", "typefns", "types", "typing", "unions", "unsupported",
@@ -551,8 +551,8 @@ function filterCatch(cx: Ref<Throws>, cur: Ref<Item>, start: usize, end: usize, 
     if (name === "regexLiteral") return new Set<string>(["CompileError"]);
     if (text.includes("if (err instanceof CompileError) return undefined;") || text.includes("catch {")) return new Set<string>();
   }
+  if (file === "destructuring" && name === "partType") return new Set<string>();
   if (file === "check") {
-    if (name === "partType") return new Set<string>();
     if (name === "check") return new Set<string>(["CompileError"]);
     if (text.includes("this.recover(e)") && !text.includes("throw new CompileError") && !text.includes("if (!f.js")) return new Set<string>();
   }
@@ -708,7 +708,7 @@ test("every fallible function, method, constructor and interface method in the c
   const parsed = parsedAll(files);
   const pairs: [string, string][] = [
     ["ResolverHost", "Checker"], ["TypeFunctionsHost", "Resolver"], ["RegistryHost", "Checker"],
-    ["GenericClassesHost", "Checker"], ["InstancingHost", "Checker"], ["Context", "BodyChecker"],
+    ["GenericClassesHost", "Checker"], ["InstancingHost", "Checker"], ["Context", "BodyChecker"], ["BodyHost", "BodyChecker"],
     ["Members", "ClassMembers"], ["Union", "Expressions"], ["RecursiveMaker", "Resolver"],
     ["InstanceMaker", "Checker"],
   ];
@@ -732,6 +732,7 @@ test("every fallible function, method, constructor and interface method in the c
     hostOfClass: stringMap([
       ["Resolver", "ResolverHost"], ["TypeFunctions", "TypeFunctionsHost"], ["Registry", "RegistryHost"],
       ["GenericClasses", "GenericClassesHost"], ["Instancing", "InstancingHost"], ["ClassMembers", "Checker"],
+      ["Destructuring", "BodyHost"], ["Control", "BodyHost"],
     ]),
     paramReceivers: stringMap([
       ["c", "Cursor"], ["typing", "Typing"], ["arenas", "Arenas"], ["rewrites", "Rewrites"],
