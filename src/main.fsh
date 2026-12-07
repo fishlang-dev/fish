@@ -51,6 +51,7 @@ import { clientOf, typesOf } from "./client.fsh";
 import { bindHeader } from "./bindc.fsh";
 import { heapDiffFiles } from "./heap.fsh";
 import { command, COMMANDS, complete, entries, isMain, program, REPL_VALUE, shown, thrownBy, type Entry, type ReplState } from "./repl.fsh";
+import { LineReader } from "./lineedit.fsh";
 import { comptimeBody, comptimeTest } from "./comptime.fsh";
 import type { InstanceId } from "./arenas.fsh";
 import type { Checked, Instance } from "./check.fsh";
@@ -2334,7 +2335,8 @@ function replCommand(repl: Ref<Repl>, state: Mut<ReplState>, name: string, argum
   }
 }
 
-// `fishc repl`: reads lines until input ends or `.exit`, keeping declarations and bindings.
+// `fishc repl`: reads lines until input ends or `.exit`, keeping declarations and bindings, edited
+// with history on a terminal.
 /** @throws {IoError} */
 function runRepl(locked: boolean, timed: boolean, checking: boolean): never {
   const scratch = mkdtempSync(join(tmpdir(), "fishc-repl-"));
@@ -2349,13 +2351,14 @@ function runRepl(locked: boolean, timed: boolean, checking: boolean): never {
     } catch (_e) {}
     process.exit(130);
   });
+  let reader = new LineReader();
   try {
     while (true) {
-      const first = prompt("fish>");
+      const first = reader.read("fish>");
       if (first === null) break;
       let text: string = first;
       while (!complete(text)) {
-        const more = prompt("....>");
+        const more = reader.read("....>");
         if (more === null || more === "") break;
         text += "\n" + more;
       }
