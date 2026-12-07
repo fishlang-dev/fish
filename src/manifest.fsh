@@ -22,7 +22,7 @@ export type Dependency = { name: string; start: usize; end: usize; capabilities?
 // `include` and `exclude`: globs choosing which of its tracked files `fishc publish` packs.
 // `sqlSchema`: the file of CREATE TABLE statements `[sql] schema` names, relative to the package,
 // which std:query's `sql` templates are checked against.
-export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; sqlSchema?: string; dir: string };
+export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; sqlSchema?: string; dir: string };
 // A Rust crate the package's `declare module "rust:<crate>"` declarations call, in Cargo's terms.
 // `package` is the crate's name on crates.io when `name` is an alias for it, as Cargo renames one.
 export type RustDependency = {
@@ -335,7 +335,7 @@ function dottedTable(sections: Mut<Section[]>, at: Mut<Map<string, usize>>, from
 /** @throws {CompileError} */
 export function readManifest(src: string, dir: string): Manifest {
   const tables = parseToml(src);
-  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["workspace", ["members"]]]);
+  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude"]], ["workspace", ["members"]]]);
   for (const [name, found] of tables) {
     // A workspace's dependencies are read with the workspace, which a package needn't be.
     if (name === "workspace.dependencies" || name.startsWith("workspace.dependencies.")) continue;
@@ -344,7 +344,7 @@ export function readManifest(src: string, dir: string): Manifest {
       continue;
     }
     const keys = known.get(name);
-    const missing = `a manifest has no table [${name}]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [workspace] and [workspace.dependencies]`;
+    const missing = `a manifest has no table [${name}]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [workspace] and [workspace.dependencies]`;
     if (Array.isArray(found)) throw new CompileError("E0905", missing, found[0]!.start, found[0]!.end);
     if (keys === undefined) throw new CompileError("E0905", missing, found.start, found.end);
     for (const { key } of found.keys.values()) {
@@ -398,12 +398,15 @@ export function readManifest(src: string, dir: string): Manifest {
   const reads = section === undefined || Array.isArray(section) ? undefined : globList(section.keys, "reads");
   const include = globList(pkg.keys, "include");
   const exclude = globList(pkg.keys, "exclude");
+  const fmt = tables.get("fmt");
+  const fmtExclude = fmt === undefined || Array.isArray(fmt) ? undefined : globList(fmt.keys, "exclude");
   let made: Manifest = { name: name.value, version: version.value, entry, lib, edition: chosen, capabilities, dependencies, rustDependencies, registry, dir };
   if (reads !== undefined) made.reads = reads;
   const schema = schemaPath(tables.get("sql"));
   if (schema !== undefined) made.sqlSchema = schema;
   if (include !== undefined) made.include = include;
   if (exclude !== undefined) made.exclude = exclude;
+  if (fmtExclude !== undefined) made.fmtExclude = fmtExclude;
   return made;
 }
 

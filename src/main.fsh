@@ -32,7 +32,7 @@ import { RUNTIME } from "./runtime.fsh";
 import { copyTarget, dockerfile, isBareMetal, dockerfilePath, findBrotli, findFuzzerClang, findOpenSsl, fuzzerTarget, hostTarget, hostTriple, forTarget, instrumented, isLambda, isWasm, isWindows, linkerFlags, PGO_INSTRUMENT, pgoUse, resolveTarget, sanitizedTarget, sizeTarget, staticTarget, threading, withFlags, type Container, type Target } from "./target.fsh";
 import { browserFiles, loader } from "./wasi.fsh";
 import { zipped } from "./serverless.fsh";
-import { fishFiles, formatPaths, formatStdin, rewrite } from "./fmt.fsh";
+import { type Excluded, fishFiles, formatPaths, formatStdin, rewrite } from "./fmt.fsh";
 import { EXERCISES, exerciseText, FOLDER } from "./learn.fsh";
 import { commandNamed, completionScript, helpOf, overview, usageOf, VERSION } from "./commands.fsh";
 import { documented, indexPage, modulePage, pageName, type Documented } from "./docs.fsh";
@@ -3157,6 +3157,7 @@ async function main(): Promise<void> {
           registry: { type: "string" },
           yes: { type: "boolean" },
           check: { type: "boolean" },
+          exclude: { type: "string", multiple: true },
           fix: { type: "boolean" },
           leaks: { type: "boolean" },
           profile: { type: "boolean" },
@@ -3378,14 +3379,28 @@ async function main(): Promise<void> {
   if (command === "fmt") {
     const usage = usageOf("fmt");
     let paths = positionals.slice(1);
-    if (flags.some((k) => k !== "check" && k !== "panic") || (paths.includes("-") && paths.length > 1)) fail(usage);
+    if (flags.some((k) => k !== "check" && k !== "panic" && k !== "exclude") || (paths.includes("-") && paths.length > 1)) fail(usage);
     const check = values.check === true;
     if (paths.length > 0 && paths[0] === "-") process.exit(formatStdin(check));
+    const found = findManifest(process.cwd());
     if (paths.length === 0) {
-      const found = findManifest(process.cwd()) ?? fail(`fishc fmt: no ${MANIFEST} here or in any directory above; name the files to format, or run it inside a package`);
+      if (found === undefined) fail(`fishc fmt: no ${MANIFEST} here or in any directory above; name the files to format, or run it inside a package`);
       paths.push(dirname(found!));
     }
-    process.exit(formatPaths(paths, check));
+    const given: string[] = values.exclude === undefined ? [] : [...values.exclude];
+    let skip: Excluded = { dir: found === undefined ? process.cwd() : dirname(found!), globs: given };
+    for (const g of skip.globs) if (g === "" || g.startsWith("/") || g.split("/").includes("..")) fail(`fishc fmt: '--exclude ${g}' reaches outside the package; a glob is relative to the directory holding ${MANIFEST}, with no '..'`);
+    if (found !== undefined) {
+      try {
+        const listed = loadManifest(found!).fmtExclude;
+        if (listed !== undefined) for (const g of listed!) skip.globs.push(g);
+      } catch (e) {
+        if (!(e instanceof CompileError)) throw e;
+        console.error(painted(e, relative(process.cwd(), found!), ""));
+        process.exit(1);
+      }
+    }
+    process.exit(formatPaths(paths, check, skip));
   }
   if (command === "lint") {
     let paths = positionals.slice(1);

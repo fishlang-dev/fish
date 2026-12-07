@@ -25,7 +25,7 @@ export const COMMANDS: Command[] = [
   { name: "add", summary: "add a dependency from the registry, a path or git", usage: ["fishc add <name>[@<range>] [-p <member>]", "fishc add [<name>] --path <dir> [-p <member>]", "fishc add [<name>] --git <url> [--rev <commit>] [-p <member>]"] },
   { name: "update", summary: "move dependencies to the newest versions their ranges allow, saying what changed", usage: ["fishc update [<name>] [--dry-run]"] },
   { name: "publish", summary: "pack a package and submit it to the registry", usage: ["fishc publish [-p <member>] [--dry-run] [--allow-dirty] [--submit [--fork <url>] [--yes]]"] },
-  { name: "fmt", summary: "format Fish source", usage: ["fishc fmt [<path>...] [-p <member>] [--check]", "fishc fmt - [--check]"] },
+  { name: "fmt", summary: "format Fish source", usage: ["fishc fmt [<path>...] [-p <member>] [--check] [--exclude <glob>]...", "fishc fmt - [--check]"] },
   { name: "lint", summary: "report TypeScript habits that mean something else in Fish", usage: ["fishc lint [<path>...] [--fix] [--rule <id>]... [--json]"] },
   { name: "fix", summary: "apply the fixes the compiler suggests for borrow, move and mutability errors", usage: ["fishc fix [<file.fsh>] [--dry-run] [--check]"] },
   { name: "test", summary: "run a package's test blocks", usage: ["fishc test [<file> | <filter>] [-p <member>] [--release] [--offline] [--timeout <ms>] [--jobs <n>] [--no-doc] [--seed <n>] [--sim [--seed <n>] [--seeds <count>]] [--show-output] [--watch | --interpret | --coverage [--coverage-reporter text|lcov]]", "fishc test [<file> | <filter>] -g -o <out> [--release]"] },
