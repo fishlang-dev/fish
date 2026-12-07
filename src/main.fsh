@@ -2650,7 +2650,7 @@ function mockFile(file: string, port: string, seed: string): never {
       process.exit(1);
     }
   }
-  process.exit(runScript(mockServer(), [document, port, seed]));
+  return process.exit(runScript(mockServer(), [document, port, seed]));
 }
 
 // The time each of a build's `stages` took, printed when the build was timed, with the files it
