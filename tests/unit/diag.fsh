@@ -48,15 +48,15 @@ test("several errors render a blank line apart, then a line counting them, with 
   assert(errorsOf(new CompileError("E0201", "one", 0)).length === 1, "a single error is one");
 });
 
-test("colour paints the location, the label and the caret line, and nothing else", () => {
+test("colour paints the location, the label, the message and the caret line, and nothing else", () => {
   const e = noted();
   same(
     formatError(e, "f.fsh", src(), "error", true),
     [
-      "\x1b[1mf.fsh:2:5:\x1b[0m \x1b[1;31merror[E0201]\x1b[0m: bad",
+      "\x1b[1mf.fsh:2:5:\x1b[0m \x1b[1;31merror[E0201]\x1b[0m\x1b[1m: bad\x1b[0m",
       " 2 | use(a)",
       "   |     \x1b[1;31m^\x1b[0m",
-      "\x1b[1mf.fsh:1:5:\x1b[0m \x1b[1mnote\x1b[0m: moved here",
+      "\x1b[1mf.fsh:1:5:\x1b[0m \x1b[1mnote\x1b[0m\x1b[1m: moved here\x1b[0m",
       " 1 | let a = 1",
       "   |     \x1b[1m^\x1b[0m",
     ].join("\n"),

@@ -243,9 +243,15 @@ test("fishc check reports every error, with a closing count, painted only when a
   ].join("\n"), "the error lines");
   const painted = (vars: string[]) => fishcIn(p, ["check", "main.fsh"], vars).err;
   const forced = painted(["FORCE_COLOR=1"]);
-  assert(forced.includes("\x1b[1mmain.fsh:2:10:\x1b[0m \x1b[1;31merror[E0101]\x1b[0m"), `FORCE_COLOR=1 gave: ${JSON.stringify(forced)}`);
+  assert(forced.includes(`\x1b[1mmain.fsh:2:10:\x1b[0m \x1b[1;31merror[E0101]\x1b[0m\x1b[1m: type '"x"' is not assignable to return type 'i64'\x1b[0m`), `FORCE_COLOR=1 gave: ${JSON.stringify(forced)}`);
+  assert(forced.includes("|          \x1b[1;31m^^^\x1b[0m"), `no painted caret: ${JSON.stringify(forced)}`);
+  assert(!plain.err.includes("\x1b["), "a piped stderr is painted");
   same(painted(["FORCE_COLOR=0"]), plain.err, "FORCE_COLOR=0");
   same(painted(["NO_COLOR=1"]), plain.err, "NO_COLOR=1");
+  dir(p, "parse", [["broken.fsh", "function main() {\n  const = 1;\n}\n"]]);
+  const parsed = fishcIn(join(p, "parse"), ["parse", "broken.fsh"], ["FORCE_COLOR=1"]);
+  assert(parsed.code === 1 && parsed.err.startsWith("\x1b[1mbroken.fsh:2:") && parsed.err.includes("\x1b[1;31merror["), `fishc parse painted: ${JSON.stringify(parsed.err)}`);
+  assert(!fishcIn(join(p, "parse"), ["parse", "broken.fsh"], ["NO_COLOR=1"]).err.includes("\x1b["), "fishc parse with NO_COLOR");
   removed(root);
 }, { timeout: 30_000 });
 

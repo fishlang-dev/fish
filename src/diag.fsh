@@ -228,7 +228,7 @@ export class Lines {
 // source line with a caret underline, then the same for its note. Only errors and warnings show
 // the code: lint findings render through here under their rule's name. A group renders each
 // error, a blank line apart, then a line counting them, as Rust's does. With `colour`, the
-// label and caret line are painted for a terminal.
+// location, label, message and caret line are painted for a terminal, as rustc paints them.
 export function formatError(e: Ref<CompileError>, path: string, program: string, kind = "error", colour = false): string {
   let lines = new Lines();
   if (e.errors.length > 1) {
@@ -263,7 +263,7 @@ function noteLines(kind: string, note: Ref<Note>, tone: string, group: Ref<Compi
   const width = Math.max(1, Math.min(end, lineEnd) - start);
   const pad = " ".repeat(String(line).length);
   return [
-    `${paint(`${file}:${line}:${col}:`, BOLD, colour)} ${paint(kind, tone, colour)}: ${shown(message, group.names)}`,
+    `${paint(`${file}:${line}:${col}:`, BOLD, colour)} ${paint(kind, tone, colour)}${paint(`: ${shown(message, group.names)}`, BOLD, colour)}`,
     ` ${line} | ${src.slice(lineStart as i64, lineEnd as i64)}`,
     ` ${pad} | ${" ".repeat(col - 1)}${paint("^".repeat(width), tone, colour)}`,
   ];
