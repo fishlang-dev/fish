@@ -13059,7 +13059,8 @@ class Codegen implements PrintHost, ComptimeHost {
       // The form is read first, so a wrong one panics before anything is made.
       case "normalize": {
         const form = this.temp();
-        this.unwinding(`call i32 @fsh_rt_str_form(ptr ${(args.length > 0 ? args[0]! : undefined) ?? "null"}, ptr ${this.panicAt({ start: e.start, end: e.end })})`, form);
+        const line = `call i32 @fsh_rt_str_form(ptr ${(args.length > 0 ? args[0]! : undefined) ?? "null"}, ptr ${this.panicAt({ start: e.start, end: e.end })})`;
+        this.unwinding(line, form);
         this.emit(`${result} = call ptr @fsh_uni_normalize(ptr ${s}, i32 ${form})`);
         return given(this, result, "string");
       }
