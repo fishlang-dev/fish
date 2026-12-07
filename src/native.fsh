@@ -8805,7 +8805,9 @@ void fsh_rt_file_job_release(struct fsh_file_job *job);
 struct fsh_tls_ops;
 struct fsh_sim_sock;
 static void fsh_sim_sock_close(struct fsh_sim_sock *s);
-typedef struct { int64_t count; int fd; int32_t tried; int64_t deadline; struct fsh_file_job *lookup; void *tls; const struct fsh_tls_ops *tls_ops; struct fsh_sim_sock *sim; } fsh_socket;
+// A stream's read and write timeouts are in nanoseconds, 0 for none, and each deadline the time a
+// read or write waiting now gives up, 0 when none waits.
+typedef struct { int64_t count; int fd; int32_t tried; int64_t deadline; struct fsh_file_job *lookup; void *tls; const struct fsh_tls_ops *tls_ops; struct fsh_sim_sock *sim; int64_t read_timeout, write_timeout, read_deadline, write_deadline; } fsh_socket;
 typedef struct fsh_tls_ops {
   int32_t (*read)(fsh_socket *s, int64_t max, fsh_task *task, fsh_array *out, fsh_str **message);
   int32_t (*write)(fsh_socket *s, fsh_array *bytes, int64_t *written, fsh_task *task, fsh_str **message);
@@ -8843,6 +8845,7 @@ static fsh_socket *fsh_socket_new(int fd) {
   s->tls = NULL;
   s->tls_ops = NULL;
   s->sim = NULL;
+  s->read_timeout = s->write_timeout = s->read_deadline = s->write_deadline = 0;
   return s;
 }
 
@@ -11823,6 +11826,14 @@ int32_t fsh_rt_tcp_accept(fsh_socket *listener, fsh_task *task, fsh_socket **out
 void fsh_rt_socket_leave(fsh_socket *s, fsh_task *task) {
   if (!s) return;
   fsh_connect_untimed(s, task);
+  if (s->read_deadline) {
+    fsh_timer_cancel(task, &s->read_deadline, NULL);
+    s->read_deadline = 0;
+  }
+  if (s->write_deadline) {
+    fsh_timer_cancel(task, &s->write_deadline, NULL);
+    s->write_deadline = 0;
+  }
   if (s->sim) {
     fsh_waiters *w = &s->sim->waiters;
     for (fsh_waiter *n = w->head; n;) {
@@ -11845,8 +11856,63 @@ void fsh_rt_socket_leave(fsh_socket *s, fsh_task *task) {
   for (int32_t i = 0; i < count; i++) fsh_task_release(task);
 }
 
+// 'setNoDelay(on)', 'setKeepAlive(on, initialDelay)', 'setReadTimeout(ms)' and 'setWriteTimeout(ms)'
+// on a TcpStream, numbered from 0 in that order, as Node's and Rust's set them: a keepalive's
+// first probe after initialDelay ms, rounded up to whole seconds, or the system's when it is 0; a
+// timeout of 0 for none. A simulated stream has no options to set but its timeouts.
+int32_t fsh_rt_tcp_option(fsh_socket *s, int32_t which, int64_t value, int64_t extra, fsh_str **message) {
+  if (which >= 2) {
+    if (value < 0) return fsh_io_parts(message, "a timeout is a number of milliseconds, or 0 for none", "EINVAL", "setsockopt", NULL);
+    int64_t ns = value > INT64_MAX / 1000000 ? INT64_MAX : value * 1000000;
+    if (which == 2) s->read_timeout = ns;
+    else s->write_timeout = ns;
+    return 1;
+  }
+  if (s->sim) return 1;
+  int on = value != 0;
+  if (which == 0) return setsockopt(s->fd, IPPROTO_TCP, TCP_NODELAY, (const void *)&on, sizeof on) == 0 ? 1 : fsh_io_failed(message, "can't set no-delay", "setsockopt");
+  if (extra < 0) return fsh_io_parts(message, "a keepalive's initial delay is a number of milliseconds, or 0 for the system's", "EINVAL", "setsockopt", NULL);
+  if (setsockopt(s->fd, SOL_SOCKET, SO_KEEPALIVE, (const void *)&on, sizeof on) != 0) return fsh_io_failed(message, "can't set keepalive", "setsockopt");
+  if (!on || extra == 0) return 1;
+  int64_t whole = extra / 1000 + (extra % 1000 != 0);
+  int seconds = whole > INT32_MAX ? INT32_MAX : (int)whole;
+#if defined(TCP_KEEPIDLE)
+  if (setsockopt(s->fd, IPPROTO_TCP, TCP_KEEPIDLE, (const void *)&seconds, sizeof seconds) != 0) return fsh_io_failed(message, "can't set keepalive's initial delay", "setsockopt");
+#elif defined(TCP_KEEPALIVE)
+  if (setsockopt(s->fd, IPPROTO_TCP, TCP_KEEPALIVE, (const void *)&seconds, sizeof seconds) != 0) return fsh_io_failed(message, "can't set keepalive's initial delay", "setsockopt");
+#endif
+  return 1;
+}
+
+// A read or write past its stream's timeout fails with ETIMEDOUT, as Rust's set_read_timeout makes
+// a blocking one fail: its first wait sets the deadline and a timer to wake the task by it, and a
+// poll past the deadline leaves the socket's waiters. r is the poll's outcome, 0 while it waits;
+// once it is done the timer is taken off.
+static int32_t fsh_socket_timed(fsh_socket *s, int32_t r, int64_t timeout, int64_t *deadline, fsh_task *task, const char *doing, const char *call, fsh_str **message) {
+  if (r != 0 || !timeout) {
+    if (*deadline) {
+      fsh_timer_cancel(task, deadline, NULL);
+      *deadline = 0;
+    }
+    return r;
+  }
+  int64_t now = fsh_now();
+  if (!*deadline) {
+    *deadline = timeout > INT64_MAX - now ? INT64_MAX : now + timeout;
+    __atomic_fetch_add(&task->refs, 1, __ATOMIC_RELAXED);
+    fsh_timer_add(*deadline, task, NULL, deadline);
+    return 0;
+  }
+  if (now < *deadline) return 0;
+  fsh_timer_cancel(task, deadline, NULL);
+  *deadline = 0;
+  fsh_rt_socket_leave(s, task);
+  errno = ETIMEDOUT;
+  return fsh_io_failed(message, doing, call);
+}
+
 // Polls 'read(max)': up to max bytes, none at the end of the stream, a wait, or 5 with the reason.
-int32_t fsh_rt_tcp_read(fsh_socket *s, int64_t max, fsh_task *task, fsh_array *out, fsh_str **message) {
+static int32_t fsh_tcp_read_once(fsh_socket *s, int64_t max, fsh_task *task, fsh_array *out, fsh_str **message) {
   if (max < 1) {
     char text[96];
     snprintf(text, sizeof text, "'read' needs room for at least 1 byte, not %lld", (long long)max);
@@ -11902,8 +11968,13 @@ int32_t fsh_rt_tcp_read(fsh_socket *s, int64_t max, fsh_task *task, fsh_array *o
   return fsh_io_failed(message, "can't read", "read");
 }
 
+int32_t fsh_rt_tcp_read(fsh_socket *s, int64_t max, fsh_task *task, fsh_array *out, fsh_str **message) {
+  int32_t r = fsh_tcp_read_once(s, max, task, out, message);
+  return fsh_socket_timed(s, r, s->read_timeout, &s->read_deadline, task, "can't read", "read", message);
+}
+
 // Polls 'write(bytes)': sends what is left past *written, waiting while the socket is full.
-int32_t fsh_rt_tcp_write(fsh_socket *s, fsh_array *bytes, int64_t *written, fsh_task *task, fsh_str **message) {
+static int32_t fsh_tcp_write_once(fsh_socket *s, fsh_array *bytes, int64_t *written, fsh_task *task, fsh_str **message) {
   if (s->tls) {
     int32_t r = s->tls_ops->write(s, bytes, written, task, message);
     if (r == 0) fsh_task_wait(task, "tcp.write", 0);
@@ -11963,6 +12034,11 @@ int32_t fsh_rt_tcp_write(fsh_socket *s, fsh_array *bytes, int64_t *written, fsh_
     return fsh_io_failed(message, "can't write", "write");
   }
   return 1;
+}
+
+int32_t fsh_rt_tcp_write(fsh_socket *s, fsh_array *bytes, int64_t *written, fsh_task *task, fsh_str **message) {
+  int32_t r = fsh_tcp_write_once(s, bytes, written, task, message);
+  return fsh_socket_timed(s, r, s->write_timeout, &s->write_deadline, task, "can't write", "write", message);
 }
 
 // Starts connecting a new socket to an address, into *socket_at, or 5 with the reason.
