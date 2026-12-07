@@ -4,7 +4,7 @@ import { nextId, type Ids, type NodeMap, type NodeSet, type Rewrites, type SiteT
 import type { Expr, JsName, Pattern } from "./parser.fsh";
 import { cloneExpr, clonePattern } from "./rebuild.fsh";
 import { unsupported } from "./unsupported.fsh";
-import { isNumeric, redundantBang, type ClassType, type Field, type LiteralType, type ObjectType, type ParamType, type RecursiveType, type RefType, type Type, type VariantType, type Typing } from "./typing.fsh";
+import { isInteger, isNumeric, range, redundantBang, type Integer, type ClassType, type Field, type LiteralType, type ObjectType, type ParamType, type RecursiveType, type RefType, type Type, type VariantType, type Typing } from "./typing.fsh";
 
 // What `match` knows about patterns apart from checking expressions: what each pattern tests,
 // the names they bind, and which values of the matched type no arm covers.
@@ -27,7 +27,10 @@ export type PatternTest =
   // and for each field its name, its pattern and the field's type across those members.
   | { kind: "object"; shapes: Type[]; fields: [string, Pattern, Type][] }
   // An array of exactly this many elements, each tested by its pattern.
-  | { kind: "array"; element: Type; items: Pattern[] };
+  | { kind: "array"; element: Type; items: Pattern[] }
+  // A `member`, an integer type or `string`, from `low` to `high`, both included: the integer, or
+  // the code point of a string of one character.
+  | { kind: "range"; member: Type; low: bigint; high: bigint };
 export type PatternInfo = { type: Type } & PatternTest;
 
 export type LiteralValue = string | bigint | boolean | f64 | null;
@@ -60,6 +63,7 @@ export function lowerPattern(typing: Mut<Typing>, info: PatternInfo): PatternInf
   if (info.kind === "array") return { ...info, type, element: typing.lower(info.element) };
   if (info.kind === "literal") return { ...info, type };
   if (info.kind === "or") return { ...info, type };
+  if (info.kind === "range") return { ...info, type };
   if (info.kind === "none") return { kind: "none", type };
   return { kind: "any", type };
 }
@@ -202,6 +206,9 @@ type Case =
   | { kind: "some"; inner: Type }
   | { kind: "variant"; variant: VariantType }
   | { kind: "object"; type: Shape }
+  // The integers from `low` to `high`, between the ends of the ranges and literals a column
+  // tests, so each is wholly inside or outside every one of them.
+  | { kind: "range"; low: bigint; high: bigint }
   | { kind: "open"; type: Type };
 
 function cases(typing: Mut<Typing>, t: Type): Case[] {
@@ -264,7 +271,8 @@ export function uncovered(typing: Mut<Typing>, ids: Mut<Ids>, rows: Row[], types
     const tail = row.slice(1);
     for (const p of alternatives(row[0]!, recorded)) expanded.push([clonePattern(p), ...tail]);
   }
-  const all = cases(typing, type);
+  const ranged = isInteger(type) && expanded.some((row) => info(recorded, row[0]!).kind === "range");
+  const all = ranged ? intervals(type as Integer, expanded, recorded) : cases(typing, type);
   // A member holding the union again splits into fields of the union, without end; where no row
   // takes the column apart, every value of it is covered alike, so it needs no split.
   if (expanded.every((row) => info(recorded, row[0]!).kind === "any") && all.some((c) => c.kind === "object" && typing.kindOf(c.type) === "recursive")) {
@@ -284,6 +292,32 @@ export function uncovered(typing: Mut<Typing>, ids: Mut<Ids>, rows: Row[], types
     if (missing !== undefined) return [render(typing, c, missing.slice(0, fields.length as i64)), ...missing.slice(fields.length as i64)];
   }
   return undefined;
+}
+
+// An integer type's values cut at each end of the ranges and literals the first column tests.
+function intervals(t: Integer, rows: Ref<Row[]>, recorded: Ref<NodeMap<Pattern, PatternInfo>>): Case[] {
+  const [least, most] = range(t);
+  let cuts: bigint[] = [least, most + 1n];
+  const cut = (n: bigint) => {
+    if (n > least && n <= most) cuts.push(n);
+  };
+  for (const row of rows) {
+    const found = info(recorded, row[0]!);
+    if (found.kind === "range") {
+      cut(found.low);
+      cut(found.high + 1n);
+    }
+    if (found.kind === "literal" && typeof found.value === "bigint") {
+      cut(found.value);
+      cut(found.value + 1n);
+    }
+  }
+  cuts.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  let out: Case[] = [];
+  for (let i: usize = 0; i + 1 < cuts.length; i++) {
+    if (cuts[i]! < cuts[i + 1]!) out.push({ kind: "range", low: cuts[i]!, high: cuts[i + 1]! - 1n });
+  }
+  return out;
 }
 
 // What checking recorded for `p`; the wildcards made while splitting columns were never checked,
@@ -320,7 +354,10 @@ function specialize(typing: Ref<Typing>, ids: Mut<Ids>, p: Pattern, c: Ref<Case>
     case "any":
       return wild;
     case "literal":
+      if (c.kind === "range") return c.low === c.high && c.low === found.value ? [] : undefined;
       return c.kind === "literal" && ((found.member !== undefined && c.type === found.member) || typing.rec(c.type).value === found.value) ? [] : undefined;
+    case "range":
+      return c.kind === "range" && found.low <= c.low && c.high <= found.high ? [] : undefined;
     case "none":
       return c.kind === "none" ? [] : undefined;
     case "some":
@@ -356,6 +393,8 @@ function render(typing: Mut<Typing>, c: Ref<Case>, fields: string[]): string {
       return typing.show(c.type);
     case "none":
       return "null";
+    case "range":
+      return c.low === c.high ? `${c.low}` : `${c.low}..=${c.high}`;
     case "some":
       return fields[0]!;
     case "variant":

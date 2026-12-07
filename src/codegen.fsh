@@ -6439,6 +6439,36 @@ class Codegen implements PrintHost, ComptimeHost {
         }
         return;
       }
+      case "range": {
+        if (union !== undefined) {
+          const holds4 = this.conversions().holds(v, union, [info.member]);
+          pass(this, holds4);
+        }
+        const x = union !== undefined ? this.convert(v, info.type, info.member) : v;
+        let width = "i64";
+        let signed = true;
+        let point = x;
+        if (info.member === "string") {
+          // One character: a code point, in as many UTF-16 units as it takes.
+          const [units, wide, want, one] = [this.temp(), this.temp(), this.temp(), this.temp()];
+          point = this.temp();
+          this.emit(`${point} = call i64 @fsh_rt_str_code_point_at(ptr ${x}, i64 0)`);
+          this.emit(`${units} = call i64 @fsh_rt_str_units(ptr ${x})`);
+          this.emit(`${wide} = icmp sgt i64 ${point}, 65535`);
+          this.emit(`${want} = select i1 ${wide}, i64 2, i64 1`);
+          this.emit(`${one} = icmp eq i64 ${units}, ${want}`);
+          pass(this, one);
+        } else {
+          width = this.llvm(info.member);
+          signed = integerInfo(info.member as Integer).signed;
+        }
+        const [above, below, within] = [this.temp(), this.temp(), this.temp()];
+        this.emit(`${above} = icmp ${signed ? "sge" : "uge"} ${width} ${point}, ${info.low}`);
+        this.emit(`${below} = icmp ${signed ? "sle" : "ule"} ${width} ${point}, ${info.high}`);
+        this.emit(`${within} = and i1 ${above}, ${below}`);
+        pass(this, within);
+        return;
+      }
       case "array": {
         const [length, data, same] = [this.temp(), this.temp(), this.temp()];
         this.emit(`${length} = extractvalue ${ARRAY} ${v}, 1`);
