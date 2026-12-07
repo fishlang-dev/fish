@@ -3389,7 +3389,8 @@ async function main(): Promise<void> {
       if (found === undefined) fail(`fishc fmt: no ${MANIFEST} here or in any directory above; name the files to format, or run it inside a package`);
       paths.push(dirname(found!));
     }
-    let skip: Excluded = { dir: found === undefined ? process.cwd() : dirname(found!), globs: values.exclude === undefined ? [] : [...values.exclude] };
+    const given: string[] = values.exclude === undefined ? [] : [...values.exclude];
+    let skip: Excluded = { dir: found === undefined ? process.cwd() : dirname(found!), globs: given };
     for (const g of skip.globs) if (g === "" || g.startsWith("/") || g.split("/").includes("..")) fail(`fishc fmt: '--exclude ${g}' reaches outside the package; a glob is relative to the directory holding ${MANIFEST}, with no '..'`);
     if (found !== undefined) {
       try {
