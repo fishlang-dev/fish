@@ -3,7 +3,7 @@ import type { CompileError, Source } from "./diag.fsh";
 import { AST } from "./ast.fsh";
 import { nextId, renumberStmts, Rewrites, walk, type AnyNode } from "./nodes.fsh";
 import { rebuiltStmts } from "./rebuild.fsh";
-import { parse, type Pattern, type Stmt, type TypeNode } from "./parser.fsh";
+import { parseRange, type Pattern, type Stmt, type TypeNode } from "./parser.fsh";
 import { SIMD_MASKS, SIMD_TYPES, TYPED_ARRAY_NAMES } from "./typing.fsh";
 import { readText } from "std:comptime";
 
@@ -341,29 +341,19 @@ export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
 
+// One of std's sections: where its text is in STD_SOURCE, and its statements once a program's
+// choice of libraries needed them.
+type Part = { index: usize; start: usize; end: usize; loaded: boolean; statements: Stmt[] };
+
 // The std statements a program is checked with, their spans moved past its own.
 /** @throws {CompileError} */
 export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stmt[] {
-  // Each call takes its own copy, since the passes below change the tree, numbered as it is taken.
-  // The session keeps a copy from its second parse on, so a session that compiles once never
-  // holds one.
-  let all: Stmt[] = [];
-  if (compilation.session.std.cached) all = [...compilation.session.std.tree];
-  else {
-    compilation.session.std.parses++;
-    all = parse(STD_SOURCE, { last: 0 });
-    if (compilation.session.std.parses > 1) {
-      compilation.session.std.tree = all.clone();
-      compilation.session.std.cached = true;
-    }
-  }
-  // The statements of each of std's sections, in the order STD_SOURCE joins them.
-  let sections: Stmt[][] = [];
+  // Each of std's sections, in the order STD_SOURCE joins them, parsed only when needed.
+  let sections: Part[] = [];
   let from: usize = 0;
   for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, STDIN, TLS, STREAMS, ARENA, HTML, PATTERN, SIMD, CONCURRENT, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP]) {
-    const start = from;
+    sections.push({ index: sections.length, start: from, end: from + text.length, loaded: false, statements: [] });
     from += text.length;
-    sections.push(all.filter((s) => s.start >= start && s.start < from));
   }
   let prelude = sections.shift()!;
   let http = sections.shift()!;
@@ -407,10 +397,14 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   const lambdaBuild = target === "lambda" || target === "lambda-arm64";
   const edgeBuild = target === "edge";
   const devBuild = compilation.session.build?.dev === true;
-  renamed(json, { kind: "json" });
-  renamed(jsonName, { kind: "json" });
+  // The JSON value alias is renamed before the choice, which reads the names each section declares.
+  load(compilation, json);
+  renamed(json.statements, { kind: "json" });
+  load(compilation, jsonName);
+  renamed(jsonName.statements, { kind: "json" });
+  load(compilation, ast);
   let astNames: string[] = [];
-  for (const s of ast) for (const n of declaredNames(s)) astNames.push(n);
+  for (const s of ast.statements) for (const n of declaredNames(s)) astNames.push(n);
   const packages = written.some((s) => fromPackage(s));
   // A program's own URL, URLSearchParams or TypeError keeps its name, and std's takes one no
   // program can write.
@@ -419,68 +413,79 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // fetch, URL and a Request the program builds read any URL, so they need the whole parser. The
   // server's requests, from a Host it checked and a target, need only its host and path rules.
   // The std:trace module's code names __traceOn, and what it wraps is sent through Http1.
-  const devHostUsed = uses(seen, devHost, ["__devHost"]);
-  const httpUsed = devHostUsed || uses(seen, http, [...HTTP_NAMES, "__traceOn", "__logRequest"]);
-  const fetchUsed = httpUsed && (lambdaBuild || uses(seen, fetching, ["fetch"]));
+  const devHostUsed = uses(compilation, seen, devHost, ["__devHost"]);
+  const httpUsed = devHostUsed || uses(compilation, seen, http, [...HTTP_NAMES, "__traceOn", "__logRequest"]);
+  const fetchUsed = httpUsed && (lambdaBuild || uses(compilation, seen, fetching, ["fetch"]));
   // Only a program that serves or imports std:trace can have a span open, so only it gets the
   // hooks that record spans; every other one gets their stubs.
-  const traced = httpUsed && (devHostUsed || uses(seen, http, ["serve", "__traceOn"]));
-  const urlWanted = fetchUsed || uses(seen, [], URL_NAMES) || (httpUsed && seen.names.has("Request"));
+  const traced = httpUsed && (devHostUsed || uses(compilation, seen, http, ["serve", "__traceOn"]));
+  const urlWanted = fetchUsed || wants(seen, URL_NAMES) || (httpUsed && seen.names.has("Request"));
   // The libraries a program gets by naming them; JsError also comes with any package.
-  const jsonUsed = uses(seen, json, ["Json", "JSON"]);
-  const jsonNameUsed = uses(seen, jsonName, ["Json"]);
-  const astUsed = uses(seen, ast, [...astNames, "quote", "quoteType"]);
-  const jsUsed = uses(seen, js, ["JsError"]) || packages;
-  const dataViewUsed = uses(seen, dataView, ["DataView"]);
+  const jsonUsed = uses(compilation, seen, json, ["Json", "JSON"]);
+  const jsonNameUsed = uses(compilation, seen, jsonName, ["Json"]);
+  const astUsed = uses(compilation, seen, ast, [...astNames, "quote", "quoteType"]);
+  const jsUsed = uses(compilation, seen, js, ["JsError"]) || packages;
+  const dataViewUsed = uses(compilation, seen, dataView, ["DataView"]);
   const bufferUsed = seen.names.has("Buffer") || seen.names.has("BufferEncoding");
-  const btoaUsed = uses(seen, btoa, ["btoa"]);
-  const atobUsed = uses(seen, atob, ["atob"]);
-  const readingUsed = (httpUsed && edgeBuild) || uses(seen, reading, ["readLine", "__stdinTake", "prompt"]);
+  const btoaUsed = uses(compilation, seen, btoa, ["btoa"]);
+  const atobUsed = uses(compilation, seen, atob, ["atob"]);
+  const readingUsed = (httpUsed && edgeBuild) || uses(compilation, seen, reading, ["readLine", "__stdinTake", "prompt"]);
   // The checker turns 'bytes.toBase64()' and 'u8.fromHex(s)' into calls of these helpers, and
   // btoa, atob and Buffer call them too.
-  const encoding = httpUsed || bufferUsed || (btoaUsed && btoa.length > 0) || (atobUsed && atob.length > 0) || seen.encoder;
+  const encoding = httpUsed || bufferUsed || (btoaUsed && btoa.statements.length > 0) || (atobUsed && atob.statements.length > 0) || seen.encoder;
   // A schedule reads its cron expression's fields from a time through Date's helpers.
-  const scheduled = uses(seen, scheduling, ["schedule", "__cronParse", "__cronNext"]);
-  const dated = httpUsed || scheduled || uses(seen, dates, ["Date"]);
+  const scheduled = uses(compilation, seen, scheduling, ["schedule", "__cronParse", "__cronNext"]);
+  const dated = httpUsed || scheduled || uses(compilation, seen, dates, ["Date"]);
   // serve takes a TlsListener.
-  const secure = fetchUsed || httpUsed || uses(seen, tls, ["__tlsClient", "__tlsClientOffering", "__tlsListen", "__tlsSession", "TlsListener"]);
-  const streamed = httpUsed || uses(seen, streaming, STREAM_NAMES);
+  const secure = fetchUsed || httpUsed || uses(compilation, seen, tls, ["__tlsClient", "__tlsClientOffering", "__tlsListen", "__tlsSession", "TlsListener"]);
+  const streamed = httpUsed || uses(compilation, seen, streaming, STREAM_NAMES);
   // The checker turns typed arrays' constructors and methods into calls of these helpers.
-  const typing = (dataViewUsed && dataView.length > 0) || seen.typedArray;
-  let chosen: Stmt[] = prelude;
-  if (dated) chosen = chosen.concat(dates);
-  if (httpUsed) chosen = chosen.concat(http).concat(tracing).concat(lambdaBuild ? lambda : edgeBuild ? edge : devBuild ? dev : sockets);
-  if (devHostUsed) chosen = chosen.concat(devHost);
-  if (fetchUsed) chosen = chosen.concat(fetching);
+  const typing = (dataViewUsed && dataView.statements.length > 0) || seen.typedArray;
+  let chosen: Stmt[] = [];
+  take(compilation, chosen, prelude);
+  if (dated) take(compilation, chosen, dates);
+  if (httpUsed) {
+    take(compilation, chosen, http);
+    take(compilation, chosen, tracing);
+    if (lambdaBuild) take(compilation, chosen, lambda);
+    else if (edgeBuild) take(compilation, chosen, edge);
+    else if (devBuild) take(compilation, chosen, dev);
+    else take(compilation, chosen, sockets);
+  }
+  if (devHostUsed) take(compilation, chosen, devHost);
+  if (fetchUsed) take(compilation, chosen, fetching);
   // std:postgres and std:sqlite's code calls __traceQuery.
-  if (fetchUsed || seen.names.has("__traceQuery")) chosen = chosen.concat(traced ? spans : noSpans);
-  if (httpUsed && !urlWanted) chosen = chosen.concat(served);
-  if (httpUsed || urlWanted) chosen = chosen.concat(core);
-  if (urlWanted) chosen = chosen.concat(url);
-  if (jsonUsed) chosen = chosen.concat(json);
-  if (jsonNameUsed) chosen = chosen.concat(jsonName);
-  if (astUsed) chosen = chosen.concat(ast);
-  if (jsUsed) chosen = chosen.concat(js);
-  if (dataViewUsed) chosen = chosen.concat(dataView);
-  if (bufferUsed) chosen = chosen.concat(buffer);
-  if (btoaUsed) chosen = chosen.concat(btoa);
-  if (atobUsed) chosen = chosen.concat(atob);
-  if (readingUsed) chosen = chosen.concat(reading);
-  if (encoding) chosen = chosen.concat(bytes);
-  if (typing) chosen = chosen.concat(typed);
-  if (secure) chosen = chosen.concat(tls);
-  if (streamed) chosen = chosen.concat(streaming);
-  if (uses(seen, arenas, ["Arena"])) chosen = chosen.concat(arenas);
+  if (fetchUsed || seen.names.has("__traceQuery")) {
+    if (traced) take(compilation, chosen, spans);
+    else take(compilation, chosen, noSpans);
+  }
+  if (httpUsed && !urlWanted) take(compilation, chosen, served);
+  if (httpUsed || urlWanted) take(compilation, chosen, core);
+  if (urlWanted) take(compilation, chosen, url);
+  if (jsonUsed) take(compilation, chosen, json);
+  if (jsonNameUsed) take(compilation, chosen, jsonName);
+  if (astUsed) take(compilation, chosen, ast);
+  if (jsUsed) take(compilation, chosen, js);
+  if (dataViewUsed) take(compilation, chosen, dataView);
+  if (bufferUsed) take(compilation, chosen, buffer);
+  if (btoaUsed) take(compilation, chosen, btoa);
+  if (atobUsed) take(compilation, chosen, atob);
+  if (readingUsed) take(compilation, chosen, reading);
+  if (encoding) take(compilation, chosen, bytes);
+  if (typing) take(compilation, chosen, typed);
+  if (secure) take(compilation, chosen, tls);
+  if (streamed) take(compilation, chosen, streaming);
+  if (uses(compilation, seen, arenas, ["Arena"])) take(compilation, chosen, arenas);
   // Response.html takes an Html, so every program that serves HTTP has it.
-  if (httpUsed || uses(seen, htmls, HTML_NAMES)) chosen = chosen.concat(htmls);
+  if (httpUsed || uses(compilation, seen, htmls, HTML_NAMES)) take(compilation, chosen, htmls);
   // The checker turns 's matches T' and 'parsePattern<T>(s)' into calls of these helpers.
-  if (seen.pattern || uses(seen, patterns, ["parsePattern"])) chosen = chosen.concat(patterns);
+  if (seen.pattern || uses(compilation, seen, patterns, ["parsePattern"])) take(compilation, chosen, patterns);
   // The checker turns SIMD vectors' constructors and methods into calls of these helpers.
-  if (uses(seen, simds, [...SIMD_TYPES.keys(), ...SIMD_MASKS.keys()])) chosen = chosen.concat(simds);
-  if (uses(seen, concurrent, ["ConcurrentMap"])) chosen = chosen.concat(concurrent);
-  if (uses(seen, supervising, ["supervise"])) chosen = chosen.concat(supervising);
-  if (uses(seen, skipping, ["skip"])) chosen = chosen.concat(skipping);
-  if (scheduled) chosen = chosen.concat(scheduling);
+  if (uses(compilation, seen, simds, [...SIMD_TYPES.keys(), ...SIMD_MASKS.keys()])) take(compilation, chosen, simds);
+  if (uses(compilation, seen, concurrent, ["ConcurrentMap"])) take(compilation, chosen, concurrent);
+  if (uses(compilation, seen, supervising, ["supervise"])) take(compilation, chosen, supervising);
+  if (uses(compilation, seen, skipping, ["skip"])) take(compilation, chosen, skipping);
+  if (scheduled) take(compilation, chosen, scheduling);
   // A C function the program declares already, as a std module it imports may, is declared once.
   if (seen.foreign.size > 0) chosen = chosen.filter((s) => !declaredNames(s).some((n) => sameForeign(seen.foreign, s, n)));
   if (own.size > 0) renamed(chosen, { kind: "own", names: own });
@@ -596,18 +601,60 @@ function nameOf(n: Ref<AnyNode>): string | undefined {
   return undefined;
 }
 
-// A program that refers to a library by one of its names gets it, unless it declares one of the
-// library's top-level names itself.
 // A declaration a package made, as its imports are linked into the program.
 function fromPackage(s: Ref<Stmt>): boolean {
   return s.kind === "export" || s.kind === "declare" ? fromPackage(s.body) : "js" in s && s.js !== undefined;
 }
 
-function uses(seen: Ref<Seen>, library: Ref<Stmt[]>, wanted: Ref<string[]>): boolean {
+// A program that refers to a library by one of its names gets it, unless it declares one of the
+// library's top-level names itself.
+/** @throws {CompileError} */
+function uses(compilation: Mut<Compilation>, seen: Ref<Seen>, library: Mut<Part>, wanted: Ref<string[]>): boolean {
+  if (!wants(seen, wanted)) return false;
+  load(compilation, library);
   // A C function both declare alike is one function, as a std module and a section may each need it.
-  for (const s of library) for (const n of declaredNames(s)) if (seen.declared.has(n) && !sameForeign(seen.foreign, s, n)) return false;
-  // A name the program declares is its own, not the library's.
+  for (const s of library.statements) for (const n of declaredNames(s)) if (seen.declared.has(n) && !sameForeign(seen.foreign, s, n)) return false;
+  return true;
+}
+
+// Whether the program names one of `wanted`; a name the program declares is its own, not std's.
+function wants(seen: Ref<Seen>, wanted: Ref<string[]>): boolean {
   return wanted.some((n) => seen.names.has(n) && !seen.declared.has(n));
+}
+
+// `part`'s statements, read the first two times a session needs them and copied from the second
+// parse on, which the session keeps, so a session that compiles once holds none. Every parse in a
+// session numbers its nodes from the session's one counter, so no two sections' nodes share an id.
+/** @throws {CompileError} */
+function load(compilation: Mut<Compilation>, part: Mut<Part>): void {
+  if (part.loaded) return;
+  part.loaded = true;
+  const i = part.index;
+  while (compilation.session.std.times.length <= i) {
+    compilation.session.std.times.push(0);
+    compilation.session.std.kept.push([]);
+  }
+  if (compilation.session.std.times[i]! > 1) {
+    part.statements = compilation.session.std.kept[i]!.clone();
+    return;
+  }
+  // A section past the end of STD_SOURCE has nothing in it.
+  const end = part.end < STD_SOURCE.length ? part.end : STD_SOURCE.length;
+  if (part.start >= end) return;
+  compilation.session.std.times[i] = compilation.session.std.times[i]! + 1;
+  compilation.session.std.parses++;
+  let ids = { last: compilation.session.std.last };
+  part.statements = parseRange(STD_SOURCE, ids, part.start, end);
+  compilation.session.std.last = ids.last;
+  if (compilation.session.std.times[i]! > 1) compilation.session.std.kept[i] = part.statements.clone();
+}
+
+// Moves `part`'s statements to the end of `chosen`.
+/** @throws {CompileError} */
+function take(compilation: Mut<Compilation>, chosen: Mut<Stmt[]>, part: Mut<Part>): void {
+  load(compilation, part);
+  part.statements.reverse();
+  while (part.statements.length > 0) chosen.push(part.statements.pop()!);
 }
 
 // Whether a statement declares a C function, `declare function f(...): T;`.

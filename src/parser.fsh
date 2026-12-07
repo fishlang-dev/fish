@@ -563,6 +563,19 @@ export function parse(src: string, ids: Mut<Ids>): Stmt[] {
   return parseWithComments(src, ids, true).program;
 }
 
+// The statements written from `start` to `end` of `src`, their spans offsets into the whole text.
+/** @throws {CompileError} */
+export function parseRange(src: string, ids: Mut<Ids>, start: usize, end: usize): Stmt[] {
+  let c = cursor(src.slice(0, end as i64), ids, start, true);
+  try {
+    let program: Stmt[] = [];
+    while (c.peek().kind !== "eof") program.push(statement(c));
+    return program;
+  } finally {
+    ids.last = c.ids.last;
+  }
+}
+
 // The program, and the comments the lexer kept, for the formatter, and its tokens.
 /** @throws {CompileError} */
 export function parseWithComments(src: string, ids: Mut<Ids>, docs = false): { program: Stmt[]; comments: Comment[]; tokens: Token[] } {
