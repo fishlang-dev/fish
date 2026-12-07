@@ -7138,7 +7138,7 @@ static void fsh_console_line(int32_t stream, const char *text) {
 // console.time's start times and console.count's counts, by label.
 typedef struct { char *label; int64_t value; } fsh_console_entry;
 typedef struct { fsh_console_entry *at; int64_t n, cap; } fsh_console_table;
-static fsh_console_table fsh_timers, fsh_counts;
+static fsh_console_table fsh_console_timers, fsh_console_counts;
 static pthread_mutex_t fsh_console_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static fsh_console_entry *fsh_console_find(fsh_console_table *t, const char *label) {
@@ -7165,8 +7165,8 @@ static char *fsh_console_label(fsh_str *s) {
 void fsh_rt_console_time(fsh_str *s) {
   char *label = fsh_console_label(s);
   pthread_mutex_lock(&fsh_console_lock);
-  int fresh = fsh_console_find(&fsh_timers, label) == NULL;
-  if (fresh) fsh_console_add(&fsh_timers, label)->value = fsh_now();
+  int fresh = fsh_console_find(&fsh_console_timers, label) == NULL;
+  if (fresh) fsh_console_add(&fsh_console_timers, label)->value = fsh_now();
   pthread_mutex_unlock(&fsh_console_lock);
   if (!fresh) {
     char *line = malloc(strlen(label) + 64);
@@ -7198,11 +7198,11 @@ static void fsh_console_duration(char *out, size_t size, double ms) {
 void fsh_rt_console_time_end(fsh_str *s) {
   char *label = fsh_console_label(s);
   pthread_mutex_lock(&fsh_console_lock);
-  fsh_console_entry *e = fsh_console_find(&fsh_timers, label);
+  fsh_console_entry *e = fsh_console_find(&fsh_console_timers, label);
   int64_t start = e ? e->value : 0;
   if (e) {
     free(e->label);
-    *e = fsh_timers.at[--fsh_timers.n];
+    *e = fsh_console_timers.at[--fsh_console_timers.n];
   }
   pthread_mutex_unlock(&fsh_console_lock);
   char *line = malloc(strlen(label) + 96);
@@ -7222,8 +7222,8 @@ void fsh_rt_console_time_end(fsh_str *s) {
 void fsh_rt_console_count(fsh_str *s) {
   char *label = fsh_console_label(s);
   pthread_mutex_lock(&fsh_console_lock);
-  fsh_console_entry *e = fsh_console_find(&fsh_counts, label);
-  if (!e) e = fsh_console_add(&fsh_counts, label);
+  fsh_console_entry *e = fsh_console_find(&fsh_console_counts, label);
+  if (!e) e = fsh_console_add(&fsh_console_counts, label);
   int64_t n = ++e->value;
   pthread_mutex_unlock(&fsh_console_lock);
   char *line = malloc(strlen(label) + 32);
