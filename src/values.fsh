@@ -132,6 +132,9 @@ function blockArity(which: string, name: string, std: boolean): usize | undefine
   return undefined;
 }
 
+// An Atomic's read-modify-write methods besides 'exchange', each giving the value it held before.
+const ATOMIC_UPDATES = new Set(["add", "sub", "max", "min", "and", "or", "xor"]);
+
 // A UdpSocket's socket options, in the order fsh_rt_udp_option numbers them.
 export const UDP_OPTIONS = ["setBroadcast", "setMulticastTtl", "setMulticastLoop", "joinMulticast", "leaveMulticast"];
 
@@ -5481,13 +5484,16 @@ export class Expressions<C extends Context> implements Union<C> {
     if (this.ctx.typing().rec(t).which === "Cell") return this.cellCall(e, callee, t);
     if (this.ctx.typing().rec(t).which === "Lock" || this.ctx.typing().rec(t).which === "RwLock") return this.lockCall(e, callee, t);
     if (this.ctx.typing().rec(t).which !== "Atomic") throw new CompileError("E0502", `'${this.ctx.typing().rec(t).which}' has no method '${callee.name}'`, callee.start, callee.end);
-    const takes: usize | undefined = callee.name === "load" ? 0 : callee.name === "compareExchange" ? 2 : callee.name === "store" || callee.name === "add" || callee.name === "sub" || callee.name === "exchange" ? 1 : undefined;
-    if (takes === undefined) throw new CompileError("E0502", `'Atomic' has no method '${callee.name}'; it has 'load', 'store', 'add', 'sub', 'exchange' and 'compareExchange'`, callee.start, callee.end);
+    const takes: usize | undefined = callee.name === "load" ? 0 : callee.name === "compareExchange" ? 2 : ATOMIC_UPDATES.has(callee.name) || callee.name === "store" || callee.name === "exchange" ? 1 : undefined;
+    if (takes === undefined) throw new CompileError("E0502", `'Atomic' has no method '${callee.name}'; it has 'load', 'store', 'add', 'sub', 'max', 'min', 'and', 'or', 'xor', 'exchange' and 'compareExchange'`, callee.start, callee.end);
     if (this.linked(callee)) throw unsupported("optional chains calling 'Atomic' methods", callee);
     if (e.args.length !== takes) throw new CompileError("E0504", `'${callee.name}' takes ${takes === 1 ? "1 argument" : `${takes} arguments`}`, e.start, e.end);
     const arg4607_1 = this.ctx.typing().rec(t).of;
     const of = this.ctx.tables().typing.lowerKeepingBrands(arg4607_1);
-    if ((callee.name === "add" || callee.name === "sub") && !isInteger(of)) throw new CompileError("E0504", `'${callee.name}' needs an integer 'Atomic', not '${this.ctx.typing().show(t)}'`, callee.start, callee.end);
+    // 'and', 'or' and 'xor' are bitwise on an integer and logical on a boolean, as Rust's
+    // fetch_and, fetch_or and fetch_xor are on AtomicBool.
+    const bitwise = callee.name === "and" || callee.name === "or" || callee.name === "xor";
+    if (ATOMIC_UPDATES.has(callee.name) && !isInteger(of) && !(bitwise && of === "boolean")) throw new CompileError("E0504", `'${callee.name}' needs an integer ${bitwise ? "or boolean " : ""}'Atomic', not '${this.ctx.typing().show(t)}'`, callee.start, callee.end);
     for (const a of e.args) {
       this.expect(a, of);
       const given = this.value(a);
