@@ -1012,7 +1012,7 @@ class Codegen implements PrintHost, ComptimeHost {
           continue;
         }
         if (!DECLARED.has(this.bodyAt(instance).name)) {
-          const line2 = `declare ${crossed(this.tables.typing, this.inst(instance).returns)} ${this.symbol(instance)}(${this.inst(instance).signature!.map((t) => crossing(this.tables.typing, t)).join(", ")})`;
+          const line2 = `declare ${crossed(this.tables.typing, this.inst(instance).returns)} ${this.symbol(instance)}(${this.cParams(instance)})`;
           this.out.push(line2);
           this.out.push("");
         }
@@ -12764,6 +12764,10 @@ class Codegen implements PrintHost, ComptimeHost {
         cg.dispose(unstash3, type);
       }
     };
+    if (this.bodyAt(target).variadic === true) {
+      const fixed = this.inst(target).signature!.length;
+      for (let k = fixed; k < values.length; k++) values[k] = this.promoted(values[k]!, this.valueType(e.args[k]!));
+    }
     const chosen2 = (share !== undefined ? this.valueSymbol(share.template) : undefined);
     const result = this.invoke(target, pointer, values, exprKey(e), { after: leftovers }, chosen2, lends);
     // A call through a type parameter returns what its bound's method declares.
@@ -12775,6 +12779,25 @@ class Codegen implements PrintHost, ComptimeHost {
     return result;
   }
 
+
+  // A C function's parameters as its declaration and a variadic call's type spell them.
+  cParams(this: Mut<this>, i: InstanceId): string {
+    let params = this.inst(i).signature!.map((t) => crossing(this.tables.typing, t));
+    if (this.bodyAt(i).variadic === true) params.push("...");
+    return params.join(", ");
+  }
+
+  // An argument past a variadic C function's fixed ones, as C's default argument promotions pass
+  // it: a narrower integer or a boolean as an `int`, a `float` as a `double`.
+  promoted(this: Mut<this>, given: string, type: Type): string {
+    const t = this.tables.typing.widenLet(type);
+    const into = t === "i8" || t === "i16" ? "sext" : t === "u8" || t === "u16" || t === "boolean" ? "zext" : t === "f32" ? "fpext" : "";
+    if (into === "") return given;
+    const v = this.temp();
+    const wide = into === "fpext" ? "double" : "i32";
+    this.emit(`${v} = ${into} ${given} to ${wide}`);
+    return `${wide} ${v}`;
+  }
 
   // A call's arguments, typed, then an empty value for each optional parameter it leaves out.
   // Arguments past `taken` run for their effects only.
@@ -13691,7 +13714,8 @@ class Codegen implements PrintHost, ComptimeHost {
     if (this.bodyAt(target).foreign === true && shimmed(this.tables.typing, this.inst(target))) return this.shimInvoke(target, args, hooks);
     const values = (pointer !== undefined && pointer !== "") ? [`ptr ${pointer}`, ...args] : args;
     // A narrow value crosses to C widened, both ways.
-    const passed = this.bodyAt(target).foreign === true ? values.map((v, i) => v.replace(/^\S+ /, `${crossing(this.tables.typing, this.inst(target).signature![i as usize]!)} `)) : values;
+    const fixed = this.bodyAt(target).foreign === true ? this.inst(target).signature!.length : 0;
+    const passed = this.bodyAt(target).foreign === true ? values.map((v, i) => (i as usize) >= fixed ? v : v.replace(/^\S+ /, `${crossing(this.tables.typing, this.inst(target).signature![i as usize]!)} `)) : values;
     const pointed = via === undefined ? this.byPointers(target, passed, args.length) : undefined;
     const lent = this.lentArgs(target, passed, args.length);
     // The entry taking every value as one owns them all, so a lent argument gets a reference of
@@ -13710,7 +13734,10 @@ class Codegen implements PrintHost, ComptimeHost {
         } };
       }
     }
-    const call = pointed !== undefined ? pointed.call : `call ${this.bodyAt(target).foreign === true ? crossed(this.tables.typing, type) : this.resultType(target)} ${via ?? this.valueSymbol(target)}(${passed.join(", ")})`;
+    // A variadic C function is called through its type, which tells LLVM where the fixed
+    // arguments end.
+    const variadic = this.bodyAt(target).variadic === true ? ` (${this.cParams(target)})` : "";
+    const call = pointed !== undefined ? pointed.call : `call ${this.bodyAt(target).foreign === true ? crossed(this.tables.typing, type) : this.resultType(target)}${variadic} ${via ?? this.valueSymbol(target)}(${passed.join(", ")})`;
     if (type === "void" && this.inst(target).throws === undefined) {
       this.unwindingWith(call, undefined, hooks);
       hooks.after?.(this);
