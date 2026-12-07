@@ -1423,3 +1423,92 @@ async function main(): Promise<void> throws IoError {
   await refused(["proxy"]);
   await refused(["10.0.0.0/33"]);
 }
+// case: http_form_data
+// expect: urlencoded|a=1|b=hello world|a=é
+// expect: multipart|title=Hi there|up=file a;b.txt text/plain 12 [line1|line2]|empty=file  text/plain 0 []
+// expect: plain text|formData() reads an application/x-www-form-urlencoded or multipart/form-data body, but the content type is 'text/plain'
+// expect: no boundary|a multipart/form-data body needs a boundary of 1 to 70 characters in its content type
+// expect: no name|a multipart/form-data part's Content-Disposition has no name
+// expect: unclosed|a multipart/form-data part isn't closed by the boundary
+// expect: too large|HTTP/1.1 413 Content Too Large
+// req.formData() reads URL-encoded and multipart/form-data bodies, a part with a filename as a
+// File; any other body is a TypeError, and serve's body limit holds as for any body.
+async function ask(label: string, port: i64, type: string, body: string): Promise<void> throws IoError {
+  const conn = await TcpStream.connect("127.0.0.1", port);
+  const bytes = new TextEncoder().encode(body);
+  await conn.write(new TextEncoder().encode("POST / HTTP/1.1\r\nHost: h\r\nContent-Type: " + type + "\r\nContent-Length: " + String(bytes.length as i64) + "\r\nConnection: close\r\n\r\n" + body));
+  let all: u8[] = [];
+  while (true) {
+    const got = await conn.read(4096);
+    if (got.length === 0) break;
+    for (const b of got) all.push(b);
+  }
+  const text = new TextDecoder().decode(all);
+  console.log(label + "|" + (text.startsWith("HTTP/1.1 200") ? text.split("\r\n\r\n")[1] : text.split("\r\n")[0]));
+}
+
+async function describe(req: Request): Promise<string> {
+  try {
+    const form = await req.formData();
+    let parts: string[] = [];
+    for (const [name, value] of form) {
+      if (typeof value === "string") parts.push(name + "=" + value);
+      else {
+        const text = await value.text();
+        parts.push(name + "=file " + value.name + " " + value.type + " " + String(value.size) + " [" + text.replaceAll("\r\n", "|") + "]");
+      }
+    }
+    return parts.join("|");
+  } catch (e) {
+    return e.message;
+  }
+}
+
+async function main(): Promise<void> throws IoError {
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", maxBodySize: 400, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+    const said = await describe(req);
+    return new Response(said);
+  }));
+  while (found.port.load() === 0) await sleep(1);
+  const port = found.port.load();
+  await ask("urlencoded", port, "application/x-www-form-urlencoded", "a=1&b=hello+world&a=%C3%A9");
+  const multipart = "preamble\r\n--XyZ\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nHi there\r\n--XyZ\r\nContent-Disposition: form-data; name=\"up\"; filename=\"a;b.txt\"\r\nContent-Type: Text/Plain\r\n\r\nline1\r\nline2\r\n--XyZ\r\nContent-Disposition: form-data; name=\"empty\"; filename=\"\"\r\n\r\n\r\n--XyZ--\r\n";
+  await ask("multipart", port, "multipart/form-data; boundary=\"XyZ\"", multipart);
+  await ask("plain text", port, "text/plain", "a=1");
+  await ask("no boundary", port, "multipart/form-data", multipart);
+  await ask("no name", port, "multipart/form-data; boundary=q", "--q\r\nContent-Disposition: form-data\r\n\r\nx\r\n--q--");
+  await ask("unclosed", port, "multipart/form-data; boundary=q", "--q\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx");
+  await ask("too large", port, "multipart/form-data; boundary=q", "--q\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n" + "x".repeat(400) + "\r\n--q--");
+}
+// case: http_form_data_built
+// expect: f.bin application/x 4 abcd
+// expect: true 2 plain null
+// FormData and File can be made in the program, as the File API and Fetch standard make them.
+async function main(): Promise<void> {
+  let form = new FormData();
+  form.append("x", new File(["ab", new TextEncoder().encode("cd")], "f.bin", { type: "APPLICATION/X" }));
+  form.append("y", "plain");
+  form.append("y", "again");
+  const x = form.get("x");
+  if (x instanceof File) {
+    const text = await x.text();
+    console.log(x.name, x.type, String(x.size), text);
+  }
+  const y = form.get("y");
+  console.log(form.has("x"), String(form.getAll("y").length), typeof y === "string" ? y : "-", form.get("z") === null ? "null" : "found");
+}
+// case: http_form_data_own_file
+// expect: mine a.txt 200
+// A program's own File keeps its name, and still gets the HTTP library.
+class File {
+  path: string;
+  constructor(path: string) { this.path = path; }
+}
+
+async function main(): Promise<void> {
+  const f = new File("a.txt");
+  const res = new Response("hi");
+  console.log("mine", f.path, res.status);
+}
