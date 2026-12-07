@@ -989,7 +989,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     if (t.name === "ReadonlyArray") {
       if (t.args.length !== 1) throw new CompileError("E0116", "'ReadonlyArray' takes the type of its elements, like 'ReadonlyArray<i64>'", t.start, t.end);
       const element = this.resolveType(t.args[0]!);
-      return this.host.tables.typing.refType(this.array(element, t), false);
+      const array = this.array(element, t);
+      return this.host.tables.typing.refType(array, false);
     }
     if (t.name === "Array") throw unsupported("'Array' without one type argument", t);
     if (t.name === "Ref" || t.name === "Mut") return this.reference(t);
