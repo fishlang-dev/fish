@@ -1,7 +1,7 @@
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { CompileError, locate } from "./diag.fsh";
-import { dependencies, formatDependencies, type Dependencies } from "./deps.fsh";
+import { countOf, dependencies, formatDependencies, GROUPS, groupNames, groupTitle, type Dependencies } from "./deps.fsh";
 import { hoistLocals } from "./locals.fsh";
 import { surveyHits } from "./migrate.fsh";
 import { forEachChild, reborrowNode, type AnyNode } from "./nodes.fsh";
@@ -1062,6 +1062,81 @@ export function formatReport(r: Ref<Report>): string {
   return lines.join("\n");
 }
 
+// Text safe in a Markdown table cell: a pipe would end the cell, a line break the row, and `<`
+// could open an HTML tag where a note quotes source.
+function cell(text: string): string {
+  return text.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/</g, "&lt;").replace(/\r?\n/g, " ");
+}
+
+function table(head: string, rows: Ref<string[][]>): string[] {
+  let lines = [`| ${head.split("|").map((h) => h.trim()).join(" | ")} |`, `|${head.split("|").map((h) => (h.startsWith(" ") ? " ---: " : " --- ")).join("|")}|`];
+  for (const r of rows) lines.push(`| ${r.join(" | ")} |`);
+  return lines;
+}
+
+function section(lines: Mut<string[]>, title: string, body: Ref<string[]>) {
+  lines.push("");
+  lines.push(`#### ${title}`);
+  lines.push("");
+  for (const l of body) lines.push(l);
+}
+
+function ruleRows(rules: Ref<RuleCount[]>): string[][] {
+  let rows: string[][] = [];
+  for (const x of rules) {
+    if (x.count === 0) continue;
+    if (rows.length === 10) break;
+    const e: Ref<Example> = x.examples[0]!;
+    const note = e.note;
+    rows.push([`${x.count}`, cell(x.title), `\`${cell(`${e.file}:${e.line}:${e.col}`)}\`${note !== undefined && note !== "" ? ` ${cell(note)}` : ""}`]);
+  }
+  return rows;
+}
+
+// The report as Markdown, to paste into an issue or a pull request: the same parts as the text,
+// each list a table. A column whose heading starts with a space is a number, aligned right.
+export function formatReportMarkdown(r: Ref<Report>): string {
+  const share = r.lines + r.unread.lines === 0 ? 0 : Math.round(((r.lines * 100) as f64) / ((r.lines + r.unread.lines) as f64));
+  const grade = r.grade;
+  const verdict = grade !== null ? `**Grade ${grade}** (score ${r.score} per 1000 lines${share < 100 ? `, from ${share}% of the lines` : ""})`
+    : `**No grade**: only ${share}% of the lines could be read`;
+  let counts = [["rejected", `${r.counts.reject}`], ["guided", `${r.counts.guided}`], ["auto-fix", `${r.counts.auto}`]];
+  if (r.unread.files > 0) counts.push(["unread, not in the score", `${plural(r.unread.files, "file")} (${plural(r.unread.lines, "line")})`]);
+  let lines = [`### fishc survey: ${plural(r.files, "file")}, ${plural(r.lines, "line")} read`, "", verdict, ""];
+  for (const l of table("construct| count", counts)) lines.push(l);
+  const deps: Ref<Dependencies | undefined> = r.dependencies;
+  if (deps !== undefined) {
+    const dev = deps.list.filter((x) => x.dev).length;
+    let body: string[] = [];
+    const problem = deps.problem;
+    if (problem !== undefined && problem !== "") body.push(cell(problem));
+    let rows: string[][] = [];
+    for (const g of GROUPS) {
+      const count = countOf(deps.counts, g);
+      if (count > 0) rows.push([groupTitle(g), `${count}`, cell(groupNames(deps, g))]);
+    }
+    if (rows.length > 0) {
+      if (body.length > 0) body.push("");
+      for (const l of table("group| count|packages", rows)) body.push(l);
+    }
+    section(lines, `Dependencies (${deps.list.length}${dev > 0 ? `, ${dev} dev` : ""})`, body);
+  }
+  const builtins: Ref<Builtin[] | undefined> = r.builtins;
+  if (builtins !== undefined) {
+    let rows: string[][] = [];
+    for (const b of builtins) {
+      const e: Ref<Equivalent | undefined> = b.equivalent;
+      rows.push([`\`${b.module}\``, `${b.files}`, e !== undefined ? cell(e.planned ? `planned: ${e.name}` : `in std: ${e.name}`) : "nothing planned"]);
+    }
+    section(lines, "Node built-ins", table("module| files|in Fish", rows));
+  }
+  const rewrites = ruleRows(r.rules.filter((x) => x.action !== "auto"));
+  if (rewrites.length > 0) section(lines, "Top rewrites", table(" count|rewrite|first seen", rewrites));
+  const waiting = ruleRows(r.waiting);
+  if (waiting.length > 0) section(lines, "Waiting on Fish", table(" count|construct|first seen", waiting));
+  return lines.join("\n");
+}
+
 // A summary of one survey, as a comparison shows it then and now.
 type Summary = { files: usize; lines: usize; unread: { files: usize; lines: usize }; score: f64; grade: string | null; counts: Record<Action, usize> };
 type Moved = { id: string; action: Action; title: string; then: usize; now: usize; change: i64 };
@@ -1216,5 +1291,40 @@ export function formatComparison(c: Ref<Comparison>): string {
     lines.push("waiting on Fish, changed");
     for (const m of waiting) lines.push(movedLine(m));
   }
+  return lines.join("\n");
+}
+
+function movedRows(moved: Ref<Moved[]>): string[][] {
+  return moved.map((m) => [`${m.change > 0 ? "+" : ""}${m.change}`, cell(m.title), `${m.then}`, `${m.now}`]);
+}
+
+function grades(then: string | null, now: string | null): string {
+  return `${then !== null ? then : "none"} -> ${now !== null ? now : "none"}`;
+}
+
+// A comparison as Markdown: the grade and score then and now, then each rule whose count moved.
+export function formatComparisonMarkdown(c: Ref<Comparison>): string {
+  const then: Ref<Summary> = c.then;
+  const now: Ref<Summary> = c.now;
+  const row = (label: string, a: f64, b: f64): string[] => [label, `${a}`, `${b}`, delta(a, b).replace(/^ \((.*)\)$/, "$1")];
+  let lines = [`### fishc survey: grade ${grades(then.grade, now.grade)}`, ""];
+  for (const l of table("| then| now| change", [
+    row("score per 1000 lines", then.score, now.score),
+    row("files", then.files as f64, now.files as f64),
+    row("lines", then.lines as f64, now.lines as f64),
+    row("unread lines", then.unread.lines as f64, now.unread.lines as f64),
+    row("rejected", then.counts.reject as f64, now.counts.reject as f64),
+    row("guided", then.counts.guided as f64, now.counts.guided as f64),
+    row("auto-fix", then.counts.auto as f64, now.counts.auto as f64),
+    row("waiting", then.counts.unsupported as f64, now.counts.unsupported as f64),
+  ])) lines.push(l);
+  const porter = c.rules.filter((m) => m.action !== "unsupported");
+  const waiting = c.rules.filter((m) => m.action === "unsupported");
+  if (c.rules.length === 0) {
+    lines.push("");
+    lines.push("No rule's count changed.");
+  }
+  if (porter.length > 0) section(lines, "Rewrites that changed", table(" change|rewrite| then| now", movedRows(porter)));
+  if (waiting.length > 0) section(lines, "Waiting on Fish, changed", table(" change|construct| then| now", movedRows(waiting)));
   return lines.join("\n");
 }
