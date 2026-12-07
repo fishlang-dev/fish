@@ -22,7 +22,9 @@ export type Dependency = { name: string; start: usize; end: usize; capabilities?
 // `include` and `exclude`: globs choosing which of its tracked files `fishc publish` packs.
 // `sqlSchema`: the file of CREATE TABLE statements `[sql] schema` names, relative to the package,
 // which std:query's `sql` templates are checked against.
-export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; sqlSchema?: string; dir: string };
+// `stylesheet`: the CSS file `[jsx] stylesheet` names, relative to the package, which JSX's
+// classes are checked against and `Html.stylesheet()` shakes.
+export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; sqlSchema?: string; stylesheet?: string; dir: string };
 // A Rust crate the package's `declare module "rust:<crate>"` declarations call, in Cargo's terms.
 // `package` is the crate's name on crates.io when `name` is an alias for it, as Cargo renames one.
 export type RustDependency = {
@@ -284,7 +286,7 @@ export function parseToml(src: string): Map<string, Table | Table[]> {
 /** @throws {CompileError} */
 export function readManifest(src: string, dir: string): Manifest {
   const tables = parseToml(src);
-  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["workspace", ["members"]]]);
+  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["jsx", ["stylesheet"]], ["workspace", ["members"]]]);
   for (const [name, found] of tables) {
     // A workspace's dependencies are read with the workspace, which a package needn't be.
     if (name === "workspace.dependencies" || name.startsWith("workspace.dependencies.")) continue;
@@ -293,7 +295,7 @@ export function readManifest(src: string, dir: string): Manifest {
       continue;
     }
     const keys = known.get(name);
-    const missing = `a manifest has no table [${name}]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [workspace] and [workspace.dependencies]`;
+    const missing = `a manifest has no table [${name}]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [jsx], [workspace] and [workspace.dependencies]`;
     if (Array.isArray(found)) throw new CompileError("E0905", missing, found[0]!.start, found[0]!.end);
     if (keys === undefined) throw new CompileError("E0905", missing, found.start, found.end);
     for (const { key } of found.keys.values()) {
@@ -349,21 +351,24 @@ export function readManifest(src: string, dir: string): Manifest {
   const exclude = globList(pkg.keys, "exclude");
   let made: Manifest = { name: name.value, version: version.value, entry, lib, edition: chosen, capabilities, dependencies, rustDependencies, registry, dir };
   if (reads !== undefined) made.reads = reads;
-  const schema = schemaPath(tables.get("sql"));
+  const schema = packagePath(tables.get("sql"), "schema");
   if (schema !== undefined) made.sqlSchema = schema;
+  const stylesheet = packagePath(tables.get("jsx"), "stylesheet");
+  if (stylesheet !== undefined) made.stylesheet = stylesheet;
   if (include !== undefined) made.include = include;
   if (exclude !== undefined) made.exclude = exclude;
   return made;
 }
 
-// `[sql] schema = "schema.sql"`: a file inside the package, named relative to it.
+// `[sql] schema = "schema.sql"` or `[jsx] stylesheet = "styles.css"`: a file inside the package,
+// named relative to it.
 /** @throws {CompileError} */
-function schemaPath(table: Ref<Table | Table[] | undefined>): string | undefined {
+function packagePath(table: Ref<Table | Table[] | undefined>, key: string): string | undefined {
   if (table === undefined || Array.isArray(table)) return undefined;
-  const found = textIn(table.keys, "schema", true);
+  const found = textIn(table.keys, key, true);
   if (found === undefined) return undefined;
   const path = found.value;
-  if (path === "" || path.startsWith("/") || /^[A-Za-z]:/.test(path) || path.split("/").includes("..")) throw new CompileError("E0905", `'${path}' isn't a file inside the package; name the schema relative to the directory holding fish.toml, with no '..'`, found.start, found.end);
+  if (path === "" || path.startsWith("/") || /^[A-Za-z]:/.test(path) || path.split("/").includes("..")) throw new CompileError("E0905", `'${path}' isn't a file inside the package; name the ${key} relative to the directory holding fish.toml, with no '..'`, found.start, found.end);
   return path;
 }
 
@@ -587,13 +592,23 @@ export function readsOf(entry: string): Reads | undefined {
 // absolute path, and its text when it can be read. Undefined when there is no manifest or it
 // names none.
 export function sqlSchemaOf(entry: string): { written: string; path: string; text?: string } | undefined {
+  return packageFileOf(entry, false);
+}
+
+// The same for the stylesheet the package names under `[jsx] stylesheet`.
+export function stylesheetOf(entry: string): { written: string; path: string; text?: string } | undefined {
+  return packageFileOf(entry, true);
+}
+
+function packageFileOf(entry: string, stylesheet: boolean): { written: string; path: string; text?: string } | undefined {
   let written: string | undefined = undefined;
   let dir = "";
   try {
     const manifest = findManifest(dirname(resolve(entry)));
     if (manifest === undefined) return undefined;
     dir = dirname(manifest!);
-    written = readManifest(readFileSync(manifest!, "utf8"), dir).sqlSchema;
+    const m = readManifest(readFileSync(manifest!, "utf8"), dir);
+    written = stylesheet ? m.stylesheet : m.sqlSchema;
   } catch (_e) {
     return undefined;
   }

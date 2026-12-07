@@ -4,7 +4,7 @@
 // the bodies that changed. `fishc build`, `fishc check` and `fishc watch` all drive it; the
 // language server holds one per program, and the cache on disk reads and writes one here.
 import { listedFiles } from "./reads.fsh";
-import { readsOf, sqlSchemaOf } from "./manifest.fsh";
+import { readsOf, sqlSchemaOf, stylesheetOf } from "./manifest.fsh";
 import { readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import type { InstanceId } from "./arenas.fsh";
@@ -95,6 +95,7 @@ function checkedAfresh(session: Session, file: string, looked: Mut<string[]>, ma
   }
   // So does the schema `sql` templates are checked against.
   if (compilation.sql !== undefined) contents.set(compilation.sql!.path, textIn(open, compilation.sql!.path));
+  if (compilation.css !== undefined) contents.set(compilation.css!.path, textIn(open, compilation.css!.path));
   // std:build's text is made from the build's target and flags rather than read, so it keys too.
   let entry = file;
   for (const m of loaded.modules) if (m.path === "std:build") entry = `${file}\0${m.src}`;
@@ -271,8 +272,8 @@ export function checkedLoaded(compilation: Compilation, loaded: Loaded, taken: S
 
 // The schema the package holding `file` names under `[sql] schema`, its text from the open
 // documents before the disk.
-function schemaFile(file: string, held: Ref<Map<string, string>>): SqlSchemaFile | undefined {
-  let named = sqlSchemaOf(file);
+function schemaFile(file: string, held: Ref<Map<string, string>>, stylesheet = false): SqlSchemaFile | undefined {
+  let named = stylesheet ? stylesheetOf(file) : sqlSchemaOf(file);
   if (named === undefined) return undefined;
   const open = held.get(named!.path);
   if (open !== undefined) named!.text = open;
@@ -289,6 +290,7 @@ function loadedFrom(compilation: Mut<Compilation>, file: string, src: string, lo
   for (const [path, text] of open) held.set(path, text);
   compilation.reads = readsOf(file);
   compilation.sql = schemaFile(file, held);
+  compilation.css = schemaFile(file, held, true);
   try {
     return load(compilation, file, src, move (path): string | undefined => {
       let out = held.get(resolve(path));
