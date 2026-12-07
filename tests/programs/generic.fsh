@@ -1627,3 +1627,44 @@ function main() {
   console.log(new Holder(rich(k)).user().name);
   console.log("end");
 }
+// case: generic_const_param
+// expect: a 7 true 1 x hi
+// A `const` type parameter infers an argument's literal type, as `as const` would give it.
+function keep<const T>(x: T): T { return x; }
+function name<const N extends string>(n: N): N { return n; }
+function main() {
+  const a: "a" = keep("a");
+  const n: 7 = keep(7);
+  const b: true = keep(true);
+  const t = keep([1, "x"]);
+  const h: "hi" = name("hi");
+  console.log(a, n, b, t[0], t[1], h);
+}
+// case: generic_const_param_literal
+// error: argument of type '"b"' is not assignable to parameter of type '"a"'
+// What a `const` type parameter inferred is the literal, so another literal doesn't fit.
+function keep<const T>(x: T): T { return x; }
+function only(x: "a") {}
+function main() { only(keep("b")); }
+// case: generic_const_param_object
+// expect: x 1
+// An object literal's fields are inferred read-only and literal.
+function keep<const T>(x: T): T { return x; }
+function main() {
+  const o = keep({ k: "x", n: 1 });
+  const k: "x" = o.k;
+  console.log(k, o.n);
+}
+// case: generic_const_param_explicit
+// expect: b
+// Type arguments written out are used as written.
+function keep<const T>(x: T): T { return x; }
+function main() {
+  let a = keep<string>("a");
+  a = "b";
+  console.log(a);
+}
+// case: generic_const_param_class
+// error: 'const' type parameters of classes, interfaces and type aliases aren't supported
+class Box<const T> { constructor(readonly v: T) {} }
+function main() { const b = new Box(1); }
