@@ -315,3 +315,40 @@ declare function each(f: (s: string) => void): void;
 
 function main() {}
 // error: a C function pointer takes and gives numbers, booleans and raw pointers
+// case: ffi_c_globals
+declare let optind: i32;
+declare const opterr: i32;
+
+function main() {
+  console.log(unsafe { optind }, unsafe { opterr });
+  unsafe {
+    optind = 5;
+    optind += 2;
+  }
+  console.log(unsafe { optind });
+}
+// expect: 1 1
+// expect: 7
+// case: ffi_c_global_const_write
+declare const opterr: i32;
+
+function main() {
+  unsafe {
+    opterr = 0;
+  }
+}
+// error: 'opterr' is a C global declared with 'declare const', which Fish only reads; declare it with 'declare let' to write it
+// case: ffi_c_global_outside_unsafe
+declare let optind: i32;
+
+function main() {
+  console.log(optind);
+}
+// error: reading the C global 'optind' can only happen inside 'unsafe { }'
+// case: ffi_c_global_type
+declare const optarg: string;
+
+function main() {
+  console.log(unsafe { optarg });
+}
+// error: the C global 'optarg' can't be a 'string'; a C global is a number, a boolean or a raw pointer

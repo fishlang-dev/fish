@@ -232,6 +232,10 @@ export type Tables = {
   selfCalls: NodeSet<Expr>;
   // Each top-level function named as a C function pointer, by the argument naming it.
   cCallbacks: NodeMap<Expr, InstanceId>;
+  // The C globals `declare const` and `declare let` name, by name, and each name read or written
+  // as one.
+  cGlobals: Map<string, { type: TypeNode; mutable: boolean }>;
+  cGlobalUses: NodeSet<Expr>;
 
   // The member reads a pipe wrote in for its topic. A generic body is checked once, so whether one
   // is a stored field or a getter's is only known for each instance.
@@ -511,6 +515,8 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     timerMains: new NodeSet<Declared>(),
     selfCalls: new NodeSet<Expr>(),
     cCallbacks: new NodeMap<Expr, InstanceId>(),
+    cGlobals: new Map<string, { type: TypeNode; mutable: boolean }>(),
+    cGlobalUses: new NodeSet<Expr>(),
     substituted: new NodeSet<Expr>(),
     ofElements: new NodeMap<Expr, TypeNode>(),
     objectReads: new NodeMap<Expr, { name: "keys" | "values" | "entries"; object: Expr }>(),
