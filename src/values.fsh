@@ -11742,12 +11742,6 @@ export class Expressions<C extends Context> implements Union<C> {
     else if (this.isRefType(this.ctx.held().types.get(e)!)) throw withFixes(new CompileError("E0202", "can't move a value out of a reference to it into a Dyn, since the reference only borrows it; use '.clone()' to hand over a copy", e.start, e.end), this.cloneExprFix(e, low));
     const held = this.ctx.tables().typing.lower(type);
     if (typeof held !== "string" && this.ctx.typing().kindOf(held) === "dyn") throw new CompileError("E0801", `a '${this.ctx.typing().show(held)}' can't become a '${this.ctx.typing().show(to)}' yet; box the value it was made from`, e.start, e.end);
-    let rust: RustClass | undefined = undefined;
-    const holdsRust = this.ctx.typing().holdsPart(held, (u) => {
-      if (rust === undefined) rust = rustClassOf(this.ctx.typing(), u);
-      return rust !== undefined;
-    });
-    if (holdsRust) throw new CompileError("E1004", `a Rust '${rust!.name}' can't become a '${this.ctx.typing().show(to)}' yet; call its methods on it, or take it as a generic parameter`, e.start, e.end);
     // A Dyn's copy is the compiler's, which an instance with a disposer never gets.
     if (this.ctx.typing().holdsPart(held, (u) => this.ctx.typing().disposable(u))) {
       throw unsupported(this.ctx.typing().callableOf.has(this.ctx.typing().rec(to).of) ? "closures holding a value with a '[Symbol.dispose]' method, when stored or passed on as function values," : "values with a '[Symbol.dispose]' method held in a Dyn", e);
@@ -11914,6 +11908,9 @@ export class Expressions<C extends Context> implements Union<C> {
     let comptime = false;
     for (const p of body.params) if (p.comptime) comptime = true;
     if (comptime) throw new CompileError("E1102", `'${this.ctx.typing().show(type)}' can't be a '${this.ctx.typing().show(to)}': its method '${m.name}' takes a comptime parameter, so it has a version per value and no one method a Dyn could call`, e.start, e.end);
+    // A Rust method's error comes back through its shim at the call, which a Dyn's slot has no
+    // place for yet.
+    if (body.rust !== undefined && body.throws !== undefined) throw new CompileError("E1004", `'${this.ctx.typing().show(type)}' can't be a '${this.ctx.typing().show(to)}' yet: its Rust method '${m.name}' throws, which a Dyn can't call through yet; call it on the value itself`, e.start, e.end);
     const owned = body.self?.owned === true;
     const mutable = body.self?.mutable === true;
     if (owned && m.owned !== true) throw this.dynRefused(e, type, to, m.name, "takes its object over", "this: Own<this>");
