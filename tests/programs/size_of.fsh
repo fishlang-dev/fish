@@ -14,7 +14,7 @@ function main() {
 }
 // error: 'alignOf' takes the type it measures and no arguments, like 'alignOf<i64>()'
 // case: size_of_own_function
-function sizeOf(s: string): i64 {
+function sizeOf(s: string): usize {
   return s.length;
 }
 

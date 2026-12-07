@@ -7,6 +7,16 @@ import { checksumOf } from "../../src/dependencies.fsh";
 import { VERSION } from "../../src/commands.fsh";
 import { fishcPath, removed, same, scratch, text } from "./support.fsh";
 
+// A package's checksum, its read failures failing the test.
+function sum(dir: string, local: boolean): string {
+  try {
+    return checksumOf(dir, local);
+  } catch (e) {
+    assert(false, `the checksum of ${dir}: ${e.message}`);
+    return "";
+  }
+}
+
 function write(path: string, contents: string): void {
   try {
     mkdirSync(dirname(path), { recursive: true });
@@ -56,14 +66,14 @@ test("a local package's checksum leaves out its build output, hidden files and n
   const root = scratch("fish-sbom-");
   write(join(root, "p", "fish.toml"), `[package]\nname = "p"\nversion = "0.1.0"\n`);
   write(join(root, "p", "src", "main.fsh"), "function main() {}\n");
-  const before = checksumOf(join(root, "p"), true);
+  const before = sum(join(root, "p"), true);
   write(join(root, "p", "target", "debug", "p"), "binary");
   write(join(root, "p", ".git", "HEAD"), "ref");
   write(join(root, "p", "inner", "fish.toml"), `[package]\nname = "inner"\nversion = "0.1.0"\n`);
-  same(checksumOf(join(root, "p"), true), before, "the local checksum");
-  assert(checksumOf(join(root, "p")) !== before, "a fetched package's checksum reads every file");
+  same(sum(join(root, "p"), true), before, "the local checksum");
+  assert(sum(join(root, "p"), false) !== before, "a fetched package's checksum reads every file");
   write(join(root, "p", "src", "main.fsh"), "function main() { console.log(1); }\n");
-  assert(checksumOf(join(root, "p"), true) !== before, "a source change changes it");
+  assert(sum(join(root, "p"), true) !== before, "a source change changes it");
   removed(root);
 });
 
@@ -81,7 +91,7 @@ test("fishc build --sbom writes the bill beside the binary, the same on every bu
   assert(bill.includes(`"specVersion": "1.6"`), `no spec version: ${bill}`);
   assert(bill.includes(`"timestamp": "2020-01-01T00:00:00.000Z"`), "no timestamp");
   assert(bill.includes(`"bom-ref": "lib@1.2.0"`) && bill.includes(`"value": "path+../lib"`), `no lib: ${bill}`);
-  assert(bill.includes(`"content": "${checksumOf(join(root, "lib"), true)}"`), "the lib's hash");
+  assert(bill.includes(`"content": "${sum(join(root, "lib"), true)}"`), "the lib's hash");
   assert(bill.includes(`"ref": "app@0.1.0",\n      "dependsOn": [\n        "lib@1.2.0"\n      ]`), `app's dependencies: ${bill}`);
   build();
   same(readText(join(app, "target", "debug", "app.cdx.json")), bill, "the second build's bill");

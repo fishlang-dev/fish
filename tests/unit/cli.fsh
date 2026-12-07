@@ -53,11 +53,11 @@ test("fishc build with no file builds the package around the working directory i
 test("the same package built from two directories, dev and release, is byte-identical", () => {
   const root = scratch("fish-cli-");
   const files: [string, string][] = [["fish.toml", `[package]\nname = "app"\nversion = "0.1.0"\n`], ["src/main.fsh", `function main() { console.log("same"); }\n`]];
-  const one = dir(root, "one", files);
+  const one = dir(root, "one", files.clone());
   const two = dir(root, "two", files);
   for (const flags of [["build"], ["build", "--release"]]) {
-    ran(fishcIn(one, flags), 0, "", "", `${flags.join(" ")} in one`);
-    ran(fishcIn(two, flags), 0, "", "", `${flags.join(" ")} in two`);
+    ran(fishcIn(one, flags.clone()), 0, "", "", `${flags.join(" ")} in one`);
+    ran(fishcIn(two, flags.clone()), 0, "", "", `${flags.join(" ")} in two`);
     const kind = flags.length === 1 ? "debug" : "release";
     const cmp = spawnSync("cmp", [join(one, "target", kind, "app"), join(two, "target", kind, "app")]);
     assert(cmp.status === 0, `the ${kind} binaries differ: ${text(cmp.stdout)}`);
