@@ -1071,12 +1071,12 @@ function unquoteStmt_for(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: "f
 
 /** @throws {Error} */
 function unquoteStmt_forIn(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: "forIn" | "forOf" }> {
-  return { kind: "forIn", start: count(field(v, "start")), end: count(field(v, "end")), await: flag(field(v, "await")), left: unquoteUnion1(ids, field(v, "left")), right: unquoteExpr(ids, field(v, "right")), body: itemsOf(field(v, "body")).map((x45): Stmt => unquoteStmt(ids, x45)), id: nextId(ids) };
+  return { kind: "forIn", start: count(field(v, "start")), end: count(field(v, "end")), await: flag(field(v, "await")), mutable: absent(field(v, "mutable")) ? undefined : true as const, left: unquoteUnion1(ids, field(v, "left")), right: unquoteExpr(ids, field(v, "right")), body: itemsOf(field(v, "body")).map((x45): Stmt => unquoteStmt(ids, x45)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteStmt_forOf(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: "forIn" | "forOf" }> {
-  return { kind: "forOf", start: count(field(v, "start")), end: count(field(v, "end")), await: flag(field(v, "await")), left: unquoteUnion1(ids, field(v, "left")), right: unquoteExpr(ids, field(v, "right")), body: itemsOf(field(v, "body")).map((x46): Stmt => unquoteStmt(ids, x46)), id: nextId(ids) };
+  return { kind: "forOf", start: count(field(v, "start")), end: count(field(v, "end")), await: flag(field(v, "await")), mutable: absent(field(v, "mutable")) ? undefined : true as const, left: unquoteUnion1(ids, field(v, "left")), right: unquoteExpr(ids, field(v, "right")), body: itemsOf(field(v, "body")).map((x46): Stmt => unquoteStmt(ids, x46)), id: nextId(ids) };
 }
 
 /** @throws {Error} */

@@ -6926,6 +6926,10 @@ class BodyChecker implements Context, GuardHost {
         // Each pass would hold a second copy of a mutable reference the array keeps.
         const looped = typeof referred === "string" ? undefined : this.cx.tables.typing.rec(referred);
         if (looped !== undefined && (looped.kind === "array" || looped.kind === "fixed") && this.cx.tables.typing.holdsMut(looped.element)) throw unsupported("'for...of' loops over arrays of mutable references", s.right);
+        if (s.mutable === true) {
+          if (looped?.kind !== "array" || s.await) throw new CompileError("E0119", `'for...of mut' lends the elements of an array, not of '${this.cx.tables.typing.show(referred)}'`, s.right.start, s.right.end);
+          this.exprs().lendsElements(s.right);
+        }
         const element = this.cx.tables.typing.iterableElement(referred);
         const object = element === undefined ? referred : this.cx.tables.typing.lower(referred);
         const call = element === undefined ? undefined : this.exprs().iteratorCall(s.right, object);
@@ -7048,7 +7052,7 @@ class BodyChecker implements Context, GuardHost {
         if (object !== through) this.coercions().set(s.right, object);
         this.pushScope(new Map<string, LocalId>());
         const elementType = o.element;
-        const lentElement = this.lentElement(elementType);
+        const lentElement = s.mutable === true ? this.cx.tables.typing.refType(elementType, true) : this.lentElement(elementType);
         this.declare(d.target.name, lentElement, left.keyword === "let", false, { ...left });
         this.enterTarget({ stmt: standIn(s), kind: "loop" as const });
         this.scoped(s.id, "body", s.body);

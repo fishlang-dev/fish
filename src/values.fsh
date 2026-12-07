@@ -11795,6 +11795,14 @@ export class Expressions<C extends Context> implements Union<C> {
     return this.placeIn(base);
   }
 
+  // Checks that a `for...of mut` loop may lend its array's elements mutably: the array is a place,
+  // and one that may change.
+  /** @throws {CompileError} */
+  lendsElements(this: Mut<this>, e: Ref<Expr>): void {
+    if (!this.place(e)) throw new CompileError("E0101", "'for...of mut' changes the array where it lives, so loop over a variable or a field; give the value a name first, as in 'let xs = ...;'", e.start, e.end);
+    this.changeable(e, "mutably borrow the elements of");
+  }
+
   // Checks that a place, already typed, may change. `const` is deeply immutable, so no field
   // of a constant can change, and `this` changes only in a constructor or a method declared
   // `this: Mut<this>`.

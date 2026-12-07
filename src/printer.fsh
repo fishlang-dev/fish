@@ -1962,7 +1962,7 @@ class Printer {
         // The parser gives a declaration or, failing that, a pattern.
         const left = this.forLeft(s.left, path, src);
         return group([
-          "for", s.await ? " await" : "", " (", left, s.kind === "forOf" ? " of " : " in ", this.expr(s.right, "right", path, src), ")",
+          "for", s.await ? " await" : "", " (", left, s.kind === "forOf" ? (s.mutable === true ? " of mut " : " of ") : " in ", this.expr(s.right, "right", path, src), ")",
           this.body(s.body, afterParen, "body", path, src, false),
         ]);
       }
