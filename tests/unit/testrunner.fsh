@@ -312,12 +312,16 @@ test("a test calling its file's main reaches it", () => {
   removed(root);
 }, { timeout: 30_000 });
 
-test("a passing test whose last line is a skip line is counted as skipped, one that skips a sub-case and runs on passes, a failing one still fails", () => {
+test("a test calling skip is reported as skipped with its reason, counted apart, and fails the run under --fail-on-skip", () => {
   const root = scratch("fish-test-");
-  const dir = pkg(root, "skips", [["src/main.fsh", 'function main() {}\ntest("needs a tool", () => {\n  console.log("skip: no tool on PATH");\n});\ntest("runs", () => {});\ntest("skips a sub-case", () => {\n  console.log("skip: no tool for case A");\n  assert(1 + 1 === 2);\n  console.log("case B ran");\n});\ntest("fails anyway", () => {\n  console.log("skip: no tool on PATH");\n  process.exit(2);\n});\n']]);
-  equal(fishcTest(dir, []), { code: 1, out: "skip src/main.fsh > needs a tool: no tool on PATH\nok src/main.fsh > runs\nok src/main.fsh > skips a sub-case\nFAIL src/main.fsh > fails anyway\nskip: no tool on PATH\n2 passed, 1 failed, 1 skipped\n", err: "" }, "fishc test");
+  const dir = pkg(root, "skips", [["src/main.fsh", 'function main() {}\ntest("needs a tool", () => {\n  console.log("looking");\n  skip("no tool on PATH");\n});\ntest("runs", () => {});\ntest("prints a skip line", () => {\n  console.log("skip: not a skip");\n});\ntest("fails anyway", () => {\n  process.exit(2);\n});\n']]);
+  const want = "skip src/main.fsh > needs a tool: no tool on PATH\nok src/main.fsh > runs\nok src/main.fsh > prints a skip line\nFAIL src/main.fsh > fails anyway\nexited with 2\n2 passed, 1 failed, 1 skipped\n";
+  equal(fishcTest(dir, []), { code: 1, out: want, err: "" }, "fishc test");
+  const only = pkg(root, "skipsonly", [["src/main.fsh", 'function main() {}\ntest("needs a tool", () => {\n  skip("no tool on PATH");\n});\ntest("runs", () => {});\n']]);
+  equal(fishcTest(only, []), { code: 0, out: "skip src/main.fsh > needs a tool: no tool on PATH\nok src/main.fsh > runs\n1 passed, 0 failed, 1 skipped\n", err: "" }, "a skip alone");
+  equal(fishcTest(only, ["--fail-on-skip"]), { code: 1, out: "skip src/main.fsh > needs a tool: no tool on PATH\nok src/main.fsh > runs\n1 passed, 0 failed, 1 skipped\n", err: "" }, "--fail-on-skip");
   removed(root);
-}, { timeout: 30_000 });
+}, { timeout: 60_000 });
 
 test("a failing test with no output is told by its exit code or signal", () => {
   const root = scratch("fish-test-");

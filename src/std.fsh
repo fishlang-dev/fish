@@ -16228,6 +16228,18 @@ class ConcurrentMap<K, V> {
   }
 }
 `;
+// skip, in a program that names it and doesn't declare it.
+const SKIP = String.raw`
+declare function fsh_rt_exit(code: i64): void;
+// Ends the test calling it as skipped, saying why: 'fishc test' reports it as 'skip', apart from
+// passed and failed. The process exits with 77, the status Automake's test drivers read as a skip.
+function skip(reason: string): never {
+  console.log("skip: " + reason);
+  unsafe { fsh_rt_exit(77) };
+  // The C call never returns.
+  while (true) {}
+}
+`;
 const SUPERVISE = String.raw`
 // When 'supervise' starts its task again: "on-failure" after a run panicked, "always" after a run
 // ended either way, "never" not at all.
@@ -16695,7 +16707,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // The statements of each of std's sections, in the order STD_SOURCE joins them.
   let sections: Stmt[][] = [];
   let from: usize = 0;
-  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, STDIN, TLS, STREAMS, ARENA, HTML, PATTERN, SIMD, CONCURRENT, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST]) {
+  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, STDIN, TLS, STREAMS, ARENA, HTML, PATTERN, SIMD, CONCURRENT, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP]) {
     const start = from;
     from += text.length;
     sections.push(all.filter((s) => s.start >= start && s.start < from));
@@ -16735,6 +16747,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   let edge = sections.shift()!;
   let dev = sections.shift()!;
   let devHost = sections.shift()!;
+  let skipping = sections.shift()!;
   // A serverless or edge target's serve answers through its platform, which reads its requests
   // with fetch or from standard input.
   const target = compilation.session.build?.triple ?? "";
@@ -16813,6 +16826,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   if (uses(seen, simds, [...SIMD_TYPES.keys(), ...SIMD_MASKS.keys()])) chosen = chosen.concat(simds);
   if (uses(seen, concurrent, ["ConcurrentMap"])) chosen = chosen.concat(concurrent);
   if (uses(seen, supervising, ["supervise"])) chosen = chosen.concat(supervising);
+  if (uses(seen, skipping, ["skip"])) chosen = chosen.concat(skipping);
   if (scheduled) chosen = chosen.concat(scheduling);
   // A C function the program declares already, as a std module it imports may, is declared once.
   if (seen.foreign.size > 0) chosen = chosen.filter((s) => !declaredNames(s).some((n) => sameForeign(seen.foreign, s, n)));
