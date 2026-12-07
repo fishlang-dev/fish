@@ -240,7 +240,9 @@ function checker(): string[] {
     "check", "values", "context", "expecting", "receivers", "interop", "builtins", "calls", "coercion",
     "library", "operations", "classes", "resolve", "typefns", "operators", "typing", "generics", "interfaces",
     "flow", "narrow", "match", "moves", "comptime", "unions", "enums", "registry", "unsupported",
-    "compilation", "codegen", "layout", "arithmetic", "runtime", "locals", "warnings",
+    "compilation", "codegen", "emit", "numbers", "cells", "jsvalues", "dynamic", "statements", "glue",
+    "rendering", "arrays", "transfers", "stdcalls", "invocation", "futures", "evaluation", "constants",
+    "layout", "arithmetic", "runtime", "locals", "warnings",
   ];
 }
 

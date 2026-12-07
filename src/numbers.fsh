@@ -1,0 +1,543 @@
+import assert from "node:assert";
+import { Lowering } from "./arithmetic.fsh";
+import { CompileError } from "./diag.fsh";
+import type { BinaryOp, Expr, Span } from "./parser.fsh";
+import { made } from "./match.fsh";
+import { literalText, integerInfo, isFloat, isInteger, type Integer, type Numeric, type LiteralType, isNumeric, type BrandType, refinementWants, type Type } from "./typing.fsh";
+import { integerMethod, MATH_FLOAT } from "./context.fsh";
+import { type CodegenHost, MATH_INTRINSICS, floatArithmetic, floatConstant } from "./emit.fsh";
+import { Transfers } from "./transfers.fsh";
+
+// Numbers: casts and mixed arithmetic, big integers, `Math` and number formatting, and SIMD
+// vectors.
+export class Numbers<H extends CodegenHost> {
+  host: Mut<H>;
+
+  constructor(host: Mut<H>) {
+    this.host = host;
+  }
+
+  transfers(this: Mut<this>): Transfers<H> {
+    return new Transfers(this.host);
+  }
+
+  /** @throws {CompileError} */
+  raise(this: Mut<this>) {
+    if (this.host.fault === undefined && this.host.placeFaults.first !== undefined) {
+      this.host.fault = new CompileError(this.host.placeFaults.first!.code, this.host.placeFaults.first!.message, this.host.placeFaults.first!.start, this.host.placeFaults.first!.end);
+    }
+    this.host.placeFaults.first = undefined;
+    if (this.host.fault === undefined) return;
+    const e = new CompileError(this.host.fault!.code, this.host.fault!.message, this.host.fault!.start, this.host.fault!.end, this.host.fault!.note === undefined ? undefined : { ...this.host.fault!.note! });
+    this.host.fault = undefined;
+    throw e;
+  }
+
+  // Two numbers of different types, as an instance's argument and a value of its bound may be,
+  // equal by value: as f64 when either is a float, as JavaScript's numbers are, else as i128.
+  // A u128 beside a signed type compares as i128 bits, equal only when the signed one is not
+  // negative, so u128::MAX never equals -1.
+  mixedNumbers(this: Mut<this>, a: string, aType: Type, b: string, bType: Type): string | undefined {
+    const number = (cg: Mut<H>, t: Type): [Numeric, string | undefined] | undefined => {
+      const r = cg.recOf(t);
+      const base = r?.kind === "literal" ? cg.tables.typing.baseOf(t as LiteralType) : t;
+      if (!isNumeric(base)) return undefined;
+      return [base, r !== undefined && r.kind === "literal" ? literalText(r.value) : undefined];
+    };
+    const [x, y] = [number(this.host, aType), number(this.host, bType)];
+    if (x === undefined || y === undefined || x[0] === y[0]) return undefined;
+    const common: Numeric = isFloat(x[0]) || isFloat(y[0]) ? "f64" : x[0] === "u128" && y[0] === "u128" ? "u128" : "i128";
+    const side = (cg: Mut<H>, [type, constant]: [Numeric, string | undefined], v: string) => (constant !== undefined ? (isFloat(common) && !constant.includes(".") ? `${constant}.0` : constant) : new Numbers(cg).cast(v, type, common));
+    const [l, r] = [side(this.host, x, a), side(this.host, y, b)];
+    const result = this.host.temp();
+    this.host.emit(`${result} = ${isFloat(common) ? "fcmp oeq" : "icmp eq"} ${this.host.llvm(common)} ${l}, ${r}`);
+    const signed = (t: Numeric) => isInteger(t) && integerInfo(t).signed;
+    if (!((x[0] === "u128" && signed(y[0])) || (y[0] === "u128" && signed(x[0])))) return result;
+    const [positive, both] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${positive} = icmp sge i128 ${x[0] === "u128" ? r : l}, 0`);
+    this.host.emit(`${both} = and i1 ${result}, ${positive}`);
+    return both;
+  }
+
+  // Rust's `as`: integers truncate or extend by the source's signedness, floats round toward
+  // zero into integers, saturating with NaN as 0, and widen or narrow between themselves.
+  cast(this: Mut<this>, v: string, from: Type, to: Numeric): string {
+    if (from === to || this.host.llvm(from) === this.host.llvm(to) && isInteger(from) && isInteger(to)) return v;
+    const result = this.host.temp();
+    const [a, b] = [this.host.llvm(from), this.host.llvm(to)];
+    if (from === "boolean") this.host.emit(`${result} = zext i1 ${v} to ${b}`);
+    else if (isInteger(from) && isInteger(to)) {
+      const [wide, narrow] = [integerInfo(from).bits, integerInfo(to).bits];
+      this.host.emit(`${result} = ${narrow < wide ? "trunc" : integerInfo(from).signed ? "sext" : "zext"} ${a} ${v} to ${b}`);
+    } else if (isInteger(from)) this.host.emit(`${result} = ${integerInfo(from).signed ? "sitofp" : "uitofp"} ${a} ${v} to ${b}`);
+    else if (isInteger(to)) {
+      const intrinsic = `@llvm.fpto${integerInfo(to).signed ? "s" : "u"}i.sat.${b}.${a === "double" ? "f64" : "f32"}`;
+      this.host.intrinsics.add(`declare ${b} ${intrinsic}(${a})`);
+      this.host.emit(`${result} = call ${b} ${intrinsic}(${a} ${v})`);
+    } else this.host.emit(`${result} = ${to === "f64" ? "fpext" : "fptrunc"} ${a} ${v} to ${b}`);
+    return result;
+  }
+
+  // A binary operator on numbers: floats never overflow, and integers are checked as Rust's are.
+  numeric(this: Mut<this>, op: BinaryOp, a: string, b: string, at: Ref<Span>, type: Type): string {
+    if (type === "bigint") return this.bigOperate(op, a, b, at);
+    if (!isFloat(type)) return new Lowering(this.host).operate(op, a, b, at, type as Integer);
+    const result = this.host.temp();
+    // `**` is `Math.pow`; an f32 one is worked in f64 and rounded back.
+    if (op === "**") {
+      this.host.intrinsics.add("declare double @fsh_math_pow(double, double)");
+      if (type === "f64") {
+        this.host.emit(`${result} = call double @fsh_math_pow(double ${a}, double ${b})`);
+        return result;
+      }
+      const [x, y, wide] = [this.host.temp(), this.host.temp(), this.host.temp()];
+      this.host.emit(`${x} = fpext float ${a} to double`);
+      this.host.emit(`${y} = fpext float ${b} to double`);
+      this.host.emit(`${wide} = call double @fsh_math_pow(double ${x}, double ${y})`);
+      this.host.emit(`${result} = fptrunc double ${wide} to float`);
+      return result;
+    }
+    this.host.emit(`${result} = ${floatArithmetic(op)} ${this.host.llvm(type)} ${a}, ${b}`);
+    return result;
+  }
+
+  // A bigint as a number: an integer from its low bits, a float rounded to the nearest; another
+  // bigint is another reference to it.
+  bigTo(this: Mut<this>, v: string, to: Type): string {
+    if (to === "bigint") return v;
+    const result = this.host.temp();
+    if (isFloat(to)) {
+      this.host.emit(`${result} = call double @fsh_rt_big_f64(ptr ${v})`);
+      if (to === "f64") return result;
+      const narrow = this.host.temp();
+      this.host.emit(`${narrow} = fptrunc double ${result} to float`);
+      return narrow;
+    }
+    this.host.emit(`${result} = call i128 @fsh_rt_big_low(ptr ${v})`);
+    const { bits } = integerInfo(to as Integer);
+    if (bits === 128) return result;
+    const narrow = this.host.temp();
+    this.host.emit(`${narrow} = trunc i128 ${result} to i${bits}`);
+    return narrow;
+  }
+
+  // Whether an 'as' widens to a type that isn't a number, rather than converting a number or
+  // checking a union's tag.
+  // Whether an `as` picks members out of a union, checking its tag.
+  narrowsUnion(this: Mut<this>, e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>): boolean {
+    if (this.widens(e) || this.host.tables.numericAs.has(e)) return false;
+    const from = this.host.cur().coercions.get(e.expr) ?? this.host.cur().types.get(e.expr)!;
+    return this.host.kindOf(from) === "union";
+  }
+
+  widens(this: Mut<this>, e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>): boolean {
+    return this.host.places().widens(e);
+  }
+
+  // `x as B & Range<1, 100>` and the like: x made its base, then checked, panicking when it doesn't
+  // hold to the refinement.
+  refinedAs(this: Mut<this>, e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>, refined: Type): string {
+    const b = this.host.tables.typing.rec(refined as Exclude<Type, string> as BrandType);
+    const from = this.host.cur().coercions.get(e.expr) ?? this.host.cur().types.get(e.expr)!;
+    let v: string;
+    if (from === "bigint") {
+      const big = this.host.value(e.expr, false);
+      v = this.bigTo(big, b.base);
+    } else if (isNumeric(from) && isNumeric(b.base)) {
+      const n = this.host.value(e.expr, false);
+      v = this.cast(n, from, b.base as Numeric);
+    } else v = this.host.value(e.expr, true);
+    const holds = this.host.refinementHolds(v, b.base, b.refine!);
+    const fails = this.host.temp();
+    this.host.emit(`${fails} = xor i1 ${holds}, true`);
+    new Lowering(this.host).panicIf(fails, `'as ${this.host.tables.typing.show(refined)}' failed: the value is not ${refinementWants(b.refine!, b.base)}`, { start: e.start, end: e.end });
+    return v;
+  }
+
+  // A new bigint from an operator on two, made by the runtime.
+  bigOperate(this: Mut<this>, op: BinaryOp, a: string, b: string, at: Ref<Span>): string {
+    const result = this.host.temp();
+    // Division, powers and shifts may panic, unwinding what the statement holds.
+    const call = (cg: Mut<H>, line: string, panics = false) => {
+      if (panics) new Transfers(cg).unwinding(`call ptr ${line}`, result);
+      else cg.emit(`${result} = call ptr ${line}`);
+    };
+    switch (op) {
+      case "+": call(this.host, `@fsh_rt_big_add(ptr ${a}, ptr ${b})`); break;
+      case "-": call(this.host, `@fsh_rt_big_sub(ptr ${a}, ptr ${b})`); break;
+      case "*": call(this.host, `@fsh_rt_big_mul(ptr ${a}, ptr ${b})`); break;
+      case "/": case "%": const line2 = `@fsh_rt_big_div(ptr ${a}, ptr ${b}, i32 ${op === "%" ? 1 : 0}, ptr ${this.host.panicAt(at)})`;
+      call(this.host, line2, true); break;
+      case "**": const line3 = `@fsh_rt_big_pow(ptr ${a}, ptr ${b}, ptr ${this.host.panicAt(at)})`;
+      call(this.host, line3, true); break;
+      case "<<": case ">>": const line4 = `@fsh_rt_big_shift(ptr ${a}, ptr ${b}, i32 ${op === ">>" ? 1 : 0}, ptr ${this.host.panicAt(at)})`;
+      call(this.host, line4, true); break;
+      case "&": case "|": case "^": call(this.host, `@fsh_rt_big_bitwise(ptr ${a}, ptr ${b}, i32 ${["&", "|", "^"].indexOf(op)})`); break;
+      default: assert(false, `internal error: no bigint '${op}'`);
+    }
+    return result;
+  }
+
+  // `Math` on f64 lowers to LLVM's intrinsics or to the runtime's functions; `abs`, `sign`, `min`
+  // and `max` keep their numeric type, a float `min` or `max` giving NaN for any NaN and telling
+  // -0 from 0, as JavaScript does.
+  mathCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
+    const name = (e.callee as Extract<Expr, { kind: "member" }>).name;
+    const type = this.host.cur().types.get(e) as Numeric;
+    const t = this.host.llvm(type);
+    const args = e.args.map((a) => this.host.value(a, false));
+    const r = (cg: Mut<H>) => cg.temp();
+    const call = (cg: Mut<H>, fn: string, xs: string[], of: string = t) => {
+      const result = r(cg);
+      cg.intrinsics.add(`declare ${of} ${fn}(${xs.map(() => of).join(", ")})`);
+      cg.emit(`${result} = call ${of} ${fn}(${xs.map((x) => `${of} ${x}`).join(", ")})`);
+      return result;
+    };
+    const op = (cg: Mut<H>, line: string) => {
+      const result = r(cg);
+      cg.emit(`${result} = ${line}`);
+      return result;
+    };
+    if (MATH_INTRINSICS.has(name)) return call(this.host, `@llvm.${name}.f64`, args);
+    if (name in MATH_FLOAT && name !== "round") return call(this.host, `@fsh_math_${name}`, args);
+    const x = args[0]!;
+    const float = isFloat(type);
+    const number = (n: f64) => (float ? floatConstant(n, type as "f32" | "f64") : `${n}`);
+    if (name === "round") {
+      const down = call(this.host, "@llvm.floor.f64", [x]);
+      const line2 = `fcmp oge double ${op(this.host, `fsub double ${x}, ${down}`)}, ${floatConstant(0.5, "f64")}`;
+      const up = op(this.host, line2);
+      const line3 = `select i1 ${up}, double ${op(this.host, `fadd double ${down}, ${floatConstant(1, "f64")}`)}, double ${down}`;
+      const rounded = op(this.host, line3);
+      return call(this.host, "@llvm.copysign.f64", [rounded, x]);
+    }
+    const signed = !float && integerInfo(type as Integer).signed;
+    const less = float ? "fcmp olt" : signed ? "icmp slt" : "icmp ult";
+    const more = float ? "fcmp ogt" : signed ? "icmp sgt" : "icmp ugt";
+    if (name === "abs") {
+      if (float) return call(this.host, `@llvm.fabs.${type}`, [x]);
+      if (!signed) return x;
+      const negative = op(this.host, `icmp slt ${t} ${x}, 0`);
+      const [neg, done, start] = [this.host.label(), this.host.label(), this.host.block];
+      this.host.emit(`br i1 ${negative}, label %${neg}, label %${done}`);
+      this.host.startBlock(neg);
+      const negated = new Lowering(this.host).arithmetic("-", "0", x, { start: e.start, end: e.end }, type as Integer, "negate");
+      const from = this.host.block;
+      this.host.emit(`br label %${done}`);
+      this.host.startBlock(done);
+      return op(this.host, `phi ${t} [ ${x}, %${start} ], [ ${negated}, %${from} ]`);
+    }
+    if (name === "sign") {
+      const zero = float ? x : "0";
+      const line4 = `select i1 ${op(this.host, `${less} ${t} ${x}, ${number(0)}`)}, ${t} ${signed || float ? number(-1) : "0"}, ${t} ${zero}`;
+      const below = op(this.host, line4);
+      const line5 = `select i1 ${op(this.host, `${more} ${t} ${x}, ${number(0)}`)}, ${t} ${number(1)}, ${t} ${below}`;
+      return op(this.host, line5);
+    }
+    const better = name === "min" ? less : more;
+    return args.reduce((a, b) => {
+      const line6 = `select i1 ${op(this.host, `${better} ${t} ${a}, ${b}`)}, ${t} ${a}, ${t} ${b}`;
+      const pick = op(this.host, line6);
+      if (!float) return pick;
+      const bits = type === "f32" ? "i32" : "i64";
+      const line7 = `${name === "min" ? "or" : "and"} ${bits} ${op(this.host, `bitcast ${t} ${a} to ${bits}`)}, ${op(this.host, `bitcast ${t} ${b} to ${bits}`)}`;
+      const joined = op(this.host, line7);
+      const line8 = `select i1 ${op(this.host, `fcmp oeq ${t} ${a}, ${b}`)}, ${t} ${op(this.host, `bitcast ${bits} ${joined} to ${t}`)}, ${t} ${pick}`;
+      const zeros = op(this.host, line8);
+      const line9 = `select i1 ${op(this.host, `fcmp uno ${t} ${a}, ${a}`)}, ${t} ${a}, ${t} ${zeros}`;
+      return op(this.host, line9);
+    });
+  }
+
+  // `x.toFixed(digits)`: a float from its exact value, an integer exactly; digits past 100
+  // panic, as JavaScript throws a RangeError.
+  toFixed(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
+    const op = (cg: Mut<H>, line: string) => {
+      const v = cg.temp();
+      cg.emit(`${v} = ${line}`);
+      return v;
+    };
+    const object: Ref<Expr> = (e.callee as Extract<Expr, { kind: "member" }>).object;
+    const type = this.host.tables.typing.lower(this.host.valueType(object)) as Numeric;
+    const x = this.host.value(object, false);
+    const digits = e.args.length > 0 ? this.host.value(e.args[0]!, false) : "0";
+    if (e.args.length > 0) {
+      const op2 = op(this.host, `icmp ugt i64 ${digits}, 100`);
+      new Lowering(this.host).panicIf(op2, "toFixed() digits argument must be between 0 and 100", { start: e.args[0]!.start, end: e.args[0]!.end });
+    }
+    const result = this.host.temp();
+    if (isFloat(type)) {
+      const wide = type === "f32" ? op(this.host, `fpext float ${x} to double`) : x;
+      this.host.emit(`${result} = call ptr @fsh_rt_to_fixed(double ${wide}, i64 ${digits})`);
+    } else {
+      // Widened to 128 bits, so every integer prints exactly, a 128-bit one included.
+      const { signed, bits } = integerInfo(type as Integer);
+      let wide: string;
+      if (bits === 128) {
+        wide = x;
+      } else {
+        const line2 = `${signed ? "sext" : "zext"} ${this.host.llvm(type)} ${x} to i128`;
+        wide = op(this.host, line2);
+      }
+      this.host.emit(`${result} = call ptr @fsh_rt_int_to_fixed(i128 ${wide}, i32 ${signed ? 1 : 0}, i64 ${digits})`);
+    }
+    if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: "string" });
+    return result;
+  }
+
+  // `x.toString(radix?)`: String(x) with no radix, else the runtime's digits, an integer's
+  // widened to 128 bits; a radix outside 2 to 36 panics, as JavaScript throws a RangeError.
+  numberText(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
+    const object: Ref<Expr> = (e.callee as Extract<Expr, { kind: "member" }>).object;
+    const type = this.host.tables.typing.lower(this.host.valueType(object)) as Numeric;
+    const x = this.host.value(object, false);
+    if (e.args.length === 0) {
+      const v = this.host.written(x, type);
+      const made = this.host.pending.at(-1)?.v === v ? this.host.pending.pop() : undefined;
+      if (made !== undefined && !this.host.cur().types.has(e)) this.host.pending.push(made);
+      return v;
+    }
+    const radix = this.host.value(e.args[0]!, false);
+    const shifted = this.host.temp();
+    this.host.emit(`${shifted} = sub i64 ${radix}, 2`);
+    const outside = this.host.temp();
+    this.host.emit(`${outside} = icmp ugt i64 ${shifted}, 34`);
+    new Lowering(this.host).panicIf(outside, "toString() radix argument must be between 2 and 36", { start: e.args[0]!.start, end: e.args[0]!.end });
+    const result = this.host.temp();
+    if (isFloat(type)) {
+      let wide = x;
+      if (type === "f32") {
+        wide = this.host.temp();
+        this.host.emit(`${wide} = fpext float ${x} to double`);
+      }
+      this.host.emit(`${result} = call ptr @fsh_rt_float_radix(double ${wide}, i32 ${type === "f32" ? 1 : 0}, i64 ${radix})`);
+    } else {
+      const { signed, bits } = integerInfo(type as Integer);
+      let wide = x;
+      if (bits < 128) {
+        wide = this.host.temp();
+        this.host.emit(`${wide} = ${signed ? "sext" : "zext"} i${bits} ${x} to i128`);
+      }
+      this.host.emit(`${result} = call ptr @fsh_rt_int_radix(i128 ${wide}, i32 ${signed ? 1 : 0}, i64 ${radix})`);
+    }
+    if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: "string" });
+    return result;
+  }
+
+  // `x.checkedAdd(y)` and its kin: checked gives null when the operation overflowed, and
+  // overflowing pairs the wrapped value with whether it did, the intrinsic's own `{ iN, i1 }`.
+  // A SIMD vector is held as its fixed array is, an LLVM array; its operators move it into an
+  // LLVM vector lane by lane, which the optimizer folds away, and back.
+  private simdShape(type: Type): { lane: string; size: usize; vector: string; array: string; float: boolean; signed: boolean; mask: boolean } {
+    const lanes = this.host.tables.typing.simd(type)!;
+    const lane = this.host.llvm(lanes.element);
+    const signed = isInteger(lanes.element) && integerInfo(lanes.element).signed;
+    return { lane, size: lanes.size, vector: `<${lanes.size} x ${lane}>`, array: this.host.llvm(type), float: isFloat(lanes.element), signed, mask: lanes.element === "boolean" };
+  }
+
+  private toVector(this: Mut<this>, array: string, s: Ref<{ lane: string; size: usize; vector: string; array: string }>): string {
+    let v = "undef";
+    for (let k: usize = 0; k < s.size; k++) {
+      const part = this.host.temp();
+      this.host.emit(`${part} = extractvalue ${s.array} ${array}, ${k}`);
+      const next = this.host.temp();
+      this.host.emit(`${next} = insertelement ${s.vector} ${v}, ${s.lane} ${part}, i64 ${k}`);
+      v = next;
+    }
+    return v;
+  }
+
+  private fromVector(this: Mut<this>, vector: string, s: Ref<{ lane: string; size: usize; vector: string; array: string }>): string {
+    let a = "undef";
+    for (let k: usize = 0; k < s.size; k++) {
+      const part = this.host.temp();
+      this.host.emit(`${part} = extractelement ${s.vector} ${vector}, i64 ${k}`);
+      const next = this.host.temp();
+      this.host.emit(`${next} = insertvalue ${s.array} ${a}, ${s.lane} ${part}, ${k}`);
+      a = next;
+    }
+    return a;
+  }
+
+  // `-v`, `~v` and `!m`, lane by lane.
+  simdUnary(this: Mut<this>, op: string, operand: string, type: Type): string {
+    const s = this.simdShape(type);
+    const v = this.toVector(operand, s);
+    const r = this.host.temp();
+    if (op === "-" && s.float) this.host.emit(`${r} = fneg ${s.vector} ${v}`);
+    else if (op === "-") this.host.emit(`${r} = sub ${s.vector} zeroinitializer, ${v}`);
+    else {
+      const ones = this.simdSplat(s, s.mask ? "true" : "-1");
+      this.host.emit(`${r} = xor ${s.vector} ${v}, ${ones}`);
+    }
+    return this.fromVector(r, s);
+  }
+
+  private simdSplat(s: Ref<{ lane: string; size: usize }>, value: string): string {
+    return `<${Array.from({ length: s.size }, () => `${s.lane} ${value}`).join(", ")}>`;
+  }
+
+  // A binary operator on two vectors of one type: lane-wise arithmetic, integer lanes wrapping, or
+  // `===` and `!==` over every lane.
+  simdBinary(this: Mut<this>, op: string, left: string, right: string, type: Type): string {
+    const s = this.simdShape(type);
+    const a = this.toVector(left, s);
+    const b = this.toVector(right, s);
+    const r = this.host.temp();
+    if (op === "===" || op === "!==") {
+      const lanes = this.host.temp();
+      this.host.emit(`${lanes} = ${s.float ? "fcmp oeq" : "icmp eq"} ${s.vector} ${a}, ${b}`);
+      this.host.intrinsics.add(`declare i1 @llvm.vector.reduce.and.v${s.size}i1(<${s.size} x i1>)`);
+      this.host.emit(`${r} = call i1 @llvm.vector.reduce.and.v${s.size}i1(<${s.size} x i1> ${lanes})`);
+      if (op === "===") return r;
+      const not = this.host.temp();
+      this.host.emit(`${not} = xor i1 ${r}, true`);
+      return not;
+    }
+    const float = new Map<string, string>([["+", "fadd"], ["-", "fsub"], ["*", "fmul"], ["/", "fdiv"], ["%", "frem"]]);
+    const integer = new Map<string, string>([["+", "add"], ["-", "sub"], ["*", "mul"], ["&", "and"], ["|", "or"], ["^", "xor"]]);
+    const instruction = (s.float ? float : integer).get(op)!;
+    this.host.emit(`${r} = ${instruction} ${s.vector} ${a}, ${b}`);
+    return this.fromVector(r, s);
+  }
+
+  // The intrinsic suffix of an LLVM vector type, as `v4f32`.
+  private vectorSuffix(s: Ref<{ lane: string; size: usize; float: boolean }>): string {
+    return `v${s.size}${s.lane === "float" ? "f32" : s.lane === "double" ? "f64" : s.lane}`;
+  }
+
+  // A SIMD constructor or method the checker recorded, by its operation.
+  simdCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, op: string): string {
+    const type = this.host.cur().types.get(e)!;
+    if (op === "make" || op === "splat") {
+      const s = this.simdShape(type);
+      let lanes: string[] = [];
+      for (const a of e.args) lanes.push(this.host.value(a, false));
+      let made = "undef";
+      for (let k: usize = 0; k < s.size; k++) {
+        const next = this.host.temp();
+        this.host.emit(`${next} = insertvalue ${s.array} ${made}, ${s.lane} ${lanes[op === "make" ? k : 0]!}, ${k}`);
+        made = next;
+      }
+      return made;
+    }
+    const callee: Ref<Expr> = e.callee;
+    if (callee.kind !== "member") return "";
+    const vectorType = this.host.tables.typing.lower(this.host.valueType(callee.object));
+    const s = this.simdShape(vectorType);
+    const receiver = this.host.value(callee.object, false);
+    // A fixed array of the same lanes is laid out alike.
+    if (op === "toArray") return receiver;
+    const v = this.toVector(receiver, s);
+    const r = this.host.temp();
+    const suffix = this.vectorSuffix(s);
+    if (op === "any" || op === "all") {
+      const name = `llvm.vector.reduce.${op === "any" ? "or" : "and"}.${suffix}`;
+      this.host.intrinsics.add(`declare i1 @${name}(${s.vector})`);
+      this.host.emit(`${r} = call i1 @${name}(${s.vector} ${v})`);
+      return r;
+    }
+    if (op === "sum" || op === "min" || op === "max") {
+      const which = op === "sum" ? (s.float ? "fadd" : "add") : s.float ? (op === "min" ? "fmin" : "fmax") : `${s.signed ? "s" : "u"}${op}`;
+      const name = `llvm.vector.reduce.${which}.${suffix}`;
+      if (op === "sum" && s.float) {
+        this.host.intrinsics.add(`declare ${s.lane} @${name}(${s.lane}, ${s.vector})`);
+        this.host.emit(`${r} = call ${s.lane} @${name}(${s.lane} -0.0, ${s.vector} ${v})`);
+      } else {
+        this.host.intrinsics.add(`declare ${s.lane} @${name}(${s.vector})`);
+        this.host.emit(`${r} = call ${s.lane} @${name}(${s.vector} ${v})`);
+      }
+      return r;
+    }
+    if (op === "select") {
+      const chosen = this.simdShape(type);
+      const first = this.host.value(e.args[0]!, false);
+      const second = this.host.value(e.args[1]!, false);
+      const a = this.toVector(first, chosen);
+      const b = this.toVector(second, chosen);
+      this.host.emit(`${r} = select ${s.vector} ${v}, ${chosen.vector} ${a}, ${chosen.vector} ${b}`);
+      return this.fromVector(r, chosen);
+    }
+    const given = this.host.value(e.args[0]!, false);
+    const other = this.toVector(given, s);
+    const floats = new Map<string, string>([["lt", "olt"], ["le", "ole"], ["gt", "ogt"], ["ge", "oge"], ["eq", "oeq"], ["ne", "une"]]);
+    const ints = new Map<string, string>([["lt", "lt"], ["le", "le"], ["gt", "gt"], ["ge", "ge"]]);
+    const cond = s.float ? `fcmp ${floats.get(op)!}` : op === "eq" || op === "ne" ? `icmp ${op}` : `icmp ${s.signed ? "s" : "u"}${ints.get(op)!}`;
+    this.host.emit(`${r} = ${cond} ${s.vector} ${v}, ${other}`);
+    const mask = this.simdShape(type);
+    return this.fromVector(r, mask);
+  }
+
+  integerMethodCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
+    const callee: Ref<Expr> = e.callee;
+    if (callee.kind !== "member") return "";
+    const type = this.host.tables.typing.lower(this.host.valueType(callee.object)) as Integer;
+    const method = integerMethod(callee.name)!;
+    const [family, operation] = method;
+    const a = this.host.value(callee.object, false);
+    const chosen = e.args.length > 0 ? this.host.value(e.args[0]!, false) : "";
+    const [v, over] = new Lowering(this.host).method(family, operation, a, chosen, { start: e.start, end: e.end }, type);
+    const t = this.host.llvm(type);
+    const result = this.host.temp();
+    if (family === "checked") {
+      const option = this.host.tables.typing.unionType([type, "null"]);
+      const line = `${result} = select i1 ${over!}, ${this.host.llvm(option)} ${this.host.convert("zeroinitializer", "null", option)}, ${this.host.llvm(option)} ${this.host.convert(v, type, option)}`;
+      this.host.emit(line);
+      return result;
+    }
+    if (family !== "overflowing") return v;
+    const pair = this.host.temp();
+    const tuple = this.host.llvm(this.host.valueType(e));
+    this.host.emit(`${pair} = insertvalue ${tuple} undef, ${t} ${v}, 0`);
+    this.host.emit(`${result} = insertvalue ${tuple} ${pair}, i1 ${over!}, 1`);
+    return result;
+  }
+
+  // An assertion: a panic at the call when it is false, giving its message, or else
+  // `assertion failed: ` and its condition as written. The message is made only then, as Rust's is.
+  assertCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): undefined {
+    const holds = this.host.value(e.args[0]!, false);
+    const [fail, ok] = [this.host.label(), this.host.label()];
+    this.host.emit(`br i1 ${holds}, label %${ok}, label %${fail}`);
+    this.host.startBlock(fail);
+    if (e.args.length > 1) {
+      // The message is handed over owned, and what making it left pending released first.
+      const mark = this.host.pending.length;
+      const message = this.transfers().owned(e.args[1]!);
+      this.transfers().settle(mark);
+      const line = `call void @fsh_rt_panic_assert(ptr ${this.host.panicAt({ start: e.start, end: e.end })}, ptr ${message})`;
+      this.transfers().unwinding(line);
+    } else {
+      const panicPlace = this.host.where({ start: e.start, end: e.end });
+      const line2 = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${panicPlace}:\nassertion failed: ${this.host.tables.asserts.get(e)!}\n`)})`;
+      this.transfers().unwinding(line2);
+    }
+    this.host.emit("unreachable");
+    this.host.startBlock(ok);
+    return undefined;
+  }
+
+  // A number parsed by the runtime, or null where JavaScript would give NaN.
+  parseCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, name: "parseInt" | "parseFloat" | "Number"): string {
+    const number: Type = name === "parseInt" ? "i64" : "f64";
+    const s = this.transfers().operand(e.args[0]!, e.args, 1);
+    const radix = e.args.length > 1 ? this.host.value(e.args[1]!, false) : "0";
+    const [out, ok, read, found] = [this.host.alloca(this.host.llvm(number)), this.host.temp(), this.host.temp(), this.host.temp()];
+    const args = name === "parseInt" ? `ptr ${s}, i64 ${radix}, ptr ${out}` : `ptr ${s}, ptr ${out}`;
+    this.host.emit(`${ok} = call i32 @fsh_rt_parse_${name === "Number" ? "number" : name === "parseInt" ? "int" : "float"}(${args})`);
+    this.host.emit(`${read} = load ${this.host.llvm(number)}, ptr ${out}`);
+    this.host.emit(`${found} = icmp ne i32 ${ok}, 0`);
+    const type = this.host.cur().types.get(e) ?? this.host.tables.typing.unionType([number, "null"]);
+    const result = this.host.temp();
+    const line = `${result} = select i1 ${found}, ${this.host.llvm(type)} ${this.host.convert(read, number, type)}, ${this.host.llvm(type)} ${this.host.convert("zeroinitializer", "null", type)}`;
+    this.host.emit(line);
+    return result;
+  }
+
+  // A branch on `e`, a condition the program wrote. Marked in a `-g` build, so coverage counts
+  // which way it went.
+  branchOn(this: Mut<this>, e: Ref<Expr>, cond: string, yes: string, no: string): void {
+    if (this.host.debuggingOn) this.host.body.push(`  ;fsh.br ${e.start} ${e.end}`);
+    this.host.emit(`br i1 ${cond}, label %${yes}, label %${no}`);
+  }
+}

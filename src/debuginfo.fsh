@@ -6,7 +6,7 @@
 
 import { resolve, basename, dirname } from "node:path";
 import { movedOffset, type Source } from "./diag.fsh";
-import { quoted as escapedName } from "./codegen.fsh";
+import { quoted as escapedName } from "./emit.fsh";
 
 
 
