@@ -2598,7 +2598,7 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     this.tables.typing.closeUnknown();
     this.unknownJson();
     this.tables.typing.layOutForCodegen();
-    let found = warnings(this.tables, compiledIds, (b) => required.has(b.bodyId));
+    let found = warnings(this.tables, compiledIds, (b) => required.has(b.bodyId), this.broken, this.continued, this.exhaustive);
     if (this.tables.editionWarnings !== undefined) for (const w of this.tables.editionWarnings!) found.push(w.clone());
     return { instances: compiledIds, warnings: found };
   }
