@@ -867,6 +867,20 @@ void fsh_rt_constants(void (*drop)(void)) {
   fsh_constants_drop = drop;
 }
 
+// A lazy const's state: 0 unmade, 1 being made, 2 ready. The thread that moves it from 0 to 1 makes
+// the value (begin gives 1) and publishes it with end; any other waits until it is ready (begin
+// gives 0). Making it takes once per program, so a waiter yields rather than parks.
+_Bool fsh_rt_once_begin(int32_t *state) {
+  int32_t unmade = 0;
+  if (__atomic_compare_exchange_n(state, &unmade, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) return 1;
+  while (__atomic_load_n(state, __ATOMIC_ACQUIRE) != 2) sched_yield();
+  return 0;
+}
+
+void fsh_rt_once_end(int32_t *state) {
+  __atomic_store_n(state, 2, __ATOMIC_RELEASE);
+}
+
 // What tears the JS engine down, when the program has one, so what JS still holds, like Fish
 // callbacks, is freed before the leak check counts it; after a panic, values it left held keep
 // the engine from being torn down. Only a panic that ends the program counts: one a spawned task

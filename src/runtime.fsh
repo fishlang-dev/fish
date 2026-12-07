@@ -245,6 +245,8 @@ export const RUNTIME = [
   "declare i64 @fsh_rt_now_ms()",
   "declare i64 @fsh_rt_key_hash(i64, i32)",
   "declare void @fsh_rt_constants(ptr)",
+  "declare i1 @fsh_rt_once_begin(ptr)",
+  "declare void @fsh_rt_once_end(ptr)",
   "declare ptr @fsh_rt_dyn_alloc(i64)",
   "declare ptr @fsh_rt_dyn_retain(ptr)",
   "declare i1 @fsh_rt_dyn_release(ptr)",
