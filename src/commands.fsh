@@ -37,6 +37,7 @@ export const COMMANDS: Command[] = [
   { name: "doc", summary: "write HTML documentation for a package", usage: ["fishc doc [<file.fsh>] [-o <dir>]"] },
   { name: "openapi", summary: "write the OpenAPI document of a program's routes", usage: ["fishc openapi <file.fsh> [--pretty] [--title <title>] [--version <version>] [--strict] [-o <out>] [--diff <baseline.json>]"] },
   { name: "schema", summary: "write the JSON Schema of a type", usage: ["fishc schema <file.fsh> <TypeName> [--pretty] [-o <out>]"] },
+  { name: "mock", summary: "serve made-up answers for a program's routes or an OpenAPI document", usage: ["fishc mock <file.fsh|spec.json> [--port <n>] [--seed <n>]"] },
   { name: "client", summary: "write a TypeScript client for a program's routes", usage: ["fishc client <file.fsh> [-o <out.ts>]", "fishc client --types <file.fsh> [-o <out.d.ts>]"] },
   { name: "bind", summary: "write Fish declarations for a C header", usage: ["fishc bind c <header.h> [-o <out.fsh>] [-- <clang flags>...]"] },
   { name: "bloat", summary: "list a program's functions and generic instances by code size", usage: ["fishc bloat <file.fsh> [--release] [--top <n>] [--json]", "fishc bloat <binary> [--top <n>] [--json]"] },
