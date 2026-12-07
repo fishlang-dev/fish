@@ -837,6 +837,36 @@ facts.set("exit", code);`);
   removed(dir);
 }, { timeout: 60_000 });
 
+test("an enum's members and a class's static fields are completed, defined and referenced", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = "enum Color {\n  Red,\n  Green,\n}\nclass Counter {\n  static readonly limit: i64 = 10;\n}\nfunction main() {\n  const c = Color.Green;\n  console.log(c === Color.Red, Counter.limit, Color.Green);\n}\n";
+  file(dir, "statics.fsh", src);
+  const refs = ',"context":{"includeDeclaration":true}';
+  const r = run(dir, `const uri = uriOf(join(dir, "statics.fsh"));
+let s = await started(fishc, dir, 0);
+await opened(s, uri, ${JSON.stringify(src)});
+const _first = await s.next(published(uri));
+const members = await asked(s, "textDocument/completion", uri, ${JSON.stringify(spot(src, "Color.Green;", 7))});
+facts.set("members", canon(members));
+const statics = await asked(s, "textDocument/completion", uri, ${JSON.stringify(spot(src, "Counter.limit,", 9))});
+facts.set("statics", canon(statics));
+const member = await asked(s, "textDocument/definition", uri, ${JSON.stringify(spot(src, "Color.Red,", 7))});
+facts.set("member", canon(at(at(member, "range"), "start")));
+const field = await asked(s, "textDocument/definition", uri, ${JSON.stringify(spot(src, "Counter.limit,", 9))});
+facts.set("field", canon(at(at(field, "range"), "start")));
+const green = await asked(s, "textDocument/references", uri, ${JSON.stringify(spot(src, "Green,", 1))}, ${JSON.stringify(refs)});
+facts.set("green", starts(green));
+const code = await finish(s);
+facts.set("exit", code);`);
+  same(fact(r, "members"), `{"isIncomplete":false,"items":[{"kind":20,"label":"Red"},{"kind":20,"label":"Green"}]}`, "the enum's members");
+  same(fact(r, "statics"), `{"isIncomplete":false,"items":[{"kind":5,"label":"limit"}]}`, "the class's static fields");
+  same(fact(r, "member"), spot(src, "Red,"), "Color.Red's definition");
+  same(fact(r, "field"), spot(src, "limit:"), "Counter.limit's definition");
+  same(fact(r, "green"), `[${spot(src, "Green,")},${spot(src, "Green;")},${spot(src, "Green);")}]`, "Color.Green's references");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 60_000 });
+
 test("completion after a string's, an array's, a Map's or a Set's '.' offers what the checker accepts on it", () => {
   const dir = scratch("fishc-lsp-");
   const holders = ['const v = "hi";', "const v: i64[] = [1, 2];", "const v = new Map<string, i64>();", "const v = new Set<i64>();"];
