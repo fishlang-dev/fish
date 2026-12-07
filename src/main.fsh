@@ -57,9 +57,9 @@ import type { Checked, Instance } from "./check.fsh";
 import type { Type, Typing } from "./typing.fsh";
 import { rustShim, type Shim } from "./rustshim.fsh";
 import { split, syncUnwind } from "./split.fsh";
-import { allocators, allocs, allocsJson, formatAllocs } from "./allocs.fsh";
+import { allocators, allocs, allocsDiff, allocsJson, formatAllocs, readAllocs } from "./allocs.fsh";
 import { formatLayouts, laidOutCheck, layoutsJson, layoutsOf, probedType, probing } from "./typelayout.fsh";
-import { binaryFunctions, bloat, bloatJson, formatBloat, irFunctions, type Sized } from "./bloat.fsh";
+import { binaryFunctions, bloat, bloatDiff, bloatJson, formatBloat, irFunctions, readBloat, type Sized } from "./bloat.fsh";
 import { withDebugInfo } from "./debuginfo.fsh";
 import { coverageReport, withCoverage } from "./coverage.fsh";
 import { jsModule, type JsModule } from "./jsgen.fsh";
@@ -2692,6 +2692,34 @@ function bloatReport(file: string, release: boolean, top: string | undefined, js
   return process.exit(0);
 }
 
+// `fishc bloat --diff` and `fishc allocs --diff`: two saved `--json` reports compared.
+/** @throws {Error | IoError} */
+function reportDiff(command: string, before: string, after: string, top: string | undefined): never {
+  const rows = rowsOf(command, top);
+  for (const path of [before, after]) if (!existsSync(path)) fail(`fishc ${command}: '${path}' doesn't exist; save a report with fishc ${command} <file> --json > <report.json>`);
+  let reading = before;
+  let text = "";
+  try {
+    if (command === "bloat") {
+      const a = readBloat(readFileSync(before, "utf8"));
+      reading = after;
+      const b = readBloat(readFileSync(after, "utf8"));
+      reading = "";
+      text = bloatDiff(a, b, rows);
+    } else {
+      const a = readAllocs(readFileSync(before, "utf8"));
+      reading = after;
+      const b = readAllocs(readFileSync(after, "utf8"));
+      reading = "";
+      text = allocsDiff(a, b, rows);
+    }
+  } catch (e) {
+    fail(`fishc ${command} --diff: ${reading === "" ? "" : `'${reading}' `}${e.message}`);
+  }
+  process.stdout.write(text);
+  return process.exit(0);
+}
+
 // `fishc demangle`: standard input to standard output with each of the compiler's symbols in it
 // named as Fish names it, from the table beside `binary`, or `names`, when one is given.
 /** @throws {Error | IoError} */
@@ -3301,12 +3329,20 @@ async function main(): Promise<void> {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "out" && k !== "pretty" && k !== "title" && k !== "version" && k !== "strict" && k !== "diff")) fail(usageOf("openapi"));
     openapiFile(named!, values.out, false, { pretty: values.pretty === true, strict: values.strict === true, title: values.title, version: values.version }, values.diff);
   }
+  if (command === "bloat" && values.diff !== undefined) {
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "diff" && k !== "top")) fail(usageOf("bloat"));
+    reportDiff("bloat", values.diff!, named!, values.top);
+  }
+  if (command === "allocs" && values.diff !== undefined) {
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "diff" && k !== "top")) fail(usageOf("allocs"));
+    reportDiff("allocs", values.diff!, named!, values.top);
+  }
   if (command === "bloat") {
-    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "top" && k !== "json")) fail("usage: fishc bloat <file.fsh> [--release] [--top <n>] [--json]\n       fishc bloat <binary> [--top <n>] [--json]");
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "top" && k !== "json")) fail(usageOf("bloat"));
     bloatReport(named!, values.release === true, values.top, values.json === true);
   }
   if (command === "allocs") {
-    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "top" && k !== "json")) fail("usage: fishc allocs <file.fsh> [--release] [--top <n>] [--json]");
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "top" && k !== "json")) fail(usageOf("allocs"));
     allocsReport(named!, values.release === true, values.top, values.json === true);
   }
   if (command === "demangle") {
