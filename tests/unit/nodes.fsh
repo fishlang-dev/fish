@@ -236,7 +236,12 @@ test("no instance, body, local or class holds another, nor does a checker table,
 
 // The checker's files: the checker, codegen and what they share.
 function checker(): string[] {
-  return ["check", "values", "classes", "resolve", "typefns", "operators", "typing", "generics", "interfaces", "flow", "narrow", "match", "moves", "comptime", "unions", "enums", "registry", "unsupported", "compilation", "codegen", "layout", "arithmetic", "runtime", "locals", "warnings"];
+  return [
+    "check", "values", "context", "expecting", "receivers", "interop", "builtins", "calls", "coercion",
+    "library", "operations", "classes", "resolve", "typefns", "operators", "typing", "generics", "interfaces",
+    "flow", "narrow", "match", "moves", "comptime", "unions", "enums", "registry", "unsupported",
+    "compilation", "codegen", "layout", "arithmetic", "runtime", "locals", "warnings",
+  ];
 }
 
 // The checker's working tables, its own and codegen's, hold ids too, keys and values alike.
@@ -276,7 +281,11 @@ test("no Map, WeakMap, Set or WeakSet in the checker is keyed by anything but st
 
 // The passes that lower the tree, before checking and while it runs.
 function lowering(): string[] {
-  return ["check", "values", "narrow", "classes", "generics", "overloads", "defaults", "keys", "modules", "js", "locals", "macros", "quote", "tests", "parseargs"];
+  return [
+    "check", "values", "context", "expecting", "receivers", "interop", "builtins", "calls", "coercion",
+    "library", "operations", "narrow", "classes", "generics", "overloads", "defaults", "keys", "modules",
+    "js", "locals", "macros", "quote", "tests", "parseargs",
+  ];
 }
 
 // Fields that hold a node's children, as the generated rebuild writes them; a `name` holds a node

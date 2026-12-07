@@ -9,7 +9,7 @@ import type { Module } from "./modules.fsh";
 import type { Callee, Site } from "./nodes.fsh";
 import type { Expr, Stmt } from "./parser.fsh";
 import { TypeMap, type ClassType, type Type, type Typing } from "./typing.fsh";
-import { builtinMembers } from "./values.fsh";
+import { builtinMembers } from "./context.fsh";
 
 // A declaration, by where its name is written.
 export type Declared = { start: usize; end: usize };

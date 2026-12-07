@@ -1,0 +1,822 @@
+import type { SqlSchemaFile, Category } from "./compilation.fsh";
+import { checkQuery, parseSchema, type SqlType } from "./sql.fsh";
+import { stdModuleAt, textAt } from "./program.fsh";
+import { rustClassOf } from "./rust.fsh";
+import { cloneSignature } from "./classes.fsh";
+import { CompileError } from "./diag.fsh";
+import { didYouMean } from "./suggest.fsh";
+import type { Expr, Param, Span, TypeNode } from "./parser.fsh";
+import { made } from "./match.fsh";
+import { fields } from "./resolve.fsh";
+import { ASYNC_DISPOSE, DISPOSE, ITERATOR, type DynType, type InterfaceType, type Typing } from "./typing.fsh";
+import type { DynRecord, ArrayType, Bound, ClassType, ClosureType, FunctionType, ObjectType, RefType, Type } from "./typing.fsh";
+import { unsupported } from "./unsupported.fsh";
+import { isIteratorKey } from "./keys.fsh";
+import { STD_BASE } from "./std.fsh";
+import { parseArgsArgs, typedParseArgs, writtenFields } from "./parseargs.fsh";
+import { holesOf, quoted } from "./quote.fsh";
+import { holdsNull } from "./defaults.fsh";
+import type { BodyId, LocalId, Body } from "./arenas.fsh";
+import { nextId } from "./nodes.fsh";
+import { cloneExpr, cloneParam, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
+import { ARGUMENT_MISMATCH, type Call, type Context, arity, boundFunction, callNode, cloneElements, cloneTypeNodes, disposedByHand, isArray, isRefType, keyText, kindOf, notByHand, optionalFunction, printable, recOf, stringLike, unformattable, withArgs } from "./context.fsh";
+import { Expecting } from "./expecting.fsh";
+import { Receivers } from "./receivers.fsh";
+import { Interop } from "./interop.fsh";
+import { Builtins } from "./builtins.fsh";
+
+// Calls: what a callee is and what it returns, arrows given where a function is wanted, generic
+// functions as values, nested functions and closures.
+export class Calls<C extends Context> {
+  ctx: Mut<C>;
+
+  constructor(ctx: Mut<C>) {
+    this.ctx = ctx;
+  }
+
+  typing(): Ref<Typing> {
+    return this.ctx.typing();
+  }
+
+  expecting(this: Mut<this>): Expecting<C> {
+    return new Expecting(this.ctx);
+  }
+
+  receivers(this: Mut<this>): Receivers<C> {
+    return new Receivers(this.ctx);
+  }
+
+  interop(this: Mut<this>): Interop<C> {
+    return new Interop(this.ctx);
+  }
+
+  builtins(this: Mut<this>): Builtins<C> {
+    return new Builtins(this.ctx);
+  }
+
+  /** @throws {CompileError} */
+  callSpread(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    // The catch made around a route's handler answers with the helper its error's type picks.
+    if (e.callee.kind === "ident" && e.callee.name === "router caught" && e.args.length === 1) {
+      const name = this.interop().caughtBy(e.args[0]!);
+      const tables = this.ctx.tables();
+      const named = tables.rewrites.replace({ id: idOfExpr(e.callee) }, { id: 0, kind: "ident", name, start: e.callee.start, end: e.callee.end });
+      const made = this.ctx.tables().rewrites.replace(e, { ...callNode(e), callee: cloneExpr(named) });
+      if (made.kind === "call") return this.callNamed(made);
+    }
+    const variant = this.ctx.view().promiseVariants.get(e);
+    if (variant !== undefined) {
+      const given = this.ctx.resolveType(variant.typeArgs[0]!);
+      const nothing = this.ctx.tables().typing.lower(given) === "void";
+      const tables = this.ctx.tables();
+      const named = tables.rewrites.replace({ id: idOfExpr(e.callee) }, { id: 0, kind: "ident", name: nothing ? `${variant.name} void` : variant.name, start: e.callee.start, end: e.callee.end });
+      const later = this.ctx.tables();
+      const made = later.rewrites.replace(e, { ...callNode(e), callee: cloneExpr(named), typeArgs: cloneTypeNodes(nothing ? variant.typeArgs.slice(1) : variant.typeArgs) });
+      if (made.kind === "call") return this.callNamed(made);
+    }
+    return this.callNamed(e);
+  }
+
+  /** @throws {CompileError} */
+  callNamed(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    const result = this.callee(e);
+    // A call checked as another form, as `isDeepStrictEqual` is, has its own type already.
+    const now = this.ctx.tables().rewrites.rewritten(e);
+    if (now === undefined) return this.callResult(e, result);
+    return now.kind === "call" ? this.callResult(now, result) : result;
+  }
+
+  /** @throws {CompileError} */
+  private callResult(this: Mut<this>, e: Ref<Call>, result: { type: Type; what: string }): { type: Type; what: string } {
+    if (this.ctx.view().optionalCallables.has(e)) return { type: result.type === "void" ? "void" : this.receivers().optional(result.type, { start: e.start, end: e.end }), what: result.what };
+    if (e.optional && !this.ctx.view().optionalCalls.has(e)) throw unsupported("optional calls", e);
+    if (e.callee.kind !== "member" || !(this.receivers().linked(e.callee) || e.optional) || result.type === "void") return result;
+    return { type: this.receivers().optional(result.type, { start: e.start, end: e.end }), what: result.what };
+  }
+
+  // `super(...)`: the base class's constructor run on this object.
+  /** @throws {CompileError} */
+  superCalled(this: Mut<this>, e: Ref<Call>, constructor: BodyId): { type: Type; what: string } {
+    this.expectFrom(constructor, e.args);
+    let argTypes: Type[] = [];
+    for (const a of e.args) argTypes.push(this.ctx.value(a));
+    const noTypeArgs: TypeNode[] = [];
+    const instance = this.ctx.instantiate(constructor, noTypeArgs, e.args, argTypes.slice(), e);
+    this.ctx.args(e.args, argTypes, instance, e);
+    this.ctx.calls().set(e, instance);
+    const error = this.ctx.errorOf(instance);
+    if (error !== undefined) this.ctx.raise(e, error, "'super'");
+    return { type: "void", what: "'super'" };
+  }
+
+  // The call `spawnBlocking` makes of a function it was given by name or value must take no
+  // arguments and give no Promise.
+  /** @throws {CompileError} */
+  blockingRun(this: Mut<this>, callee: Ref<Extract<Expr, { kind: "ident" }>>): void {
+    const sync = "'spawnBlocking' runs a synchronous function on a thread of its own; run async work with 'spawn' instead";
+    const declared = (this.ctx.lookup(callee.name, undefined) === undefined) ? this.ctx.view().arenas.bodyOf(this.ctx.byName().get(callee.name)) : undefined;
+    let wrong: string | undefined;
+    if ((declared !== undefined)) {
+      let needed: usize = 0;
+      for (const p of declared.params) if (!p.optional && p.default === undefined && !p.rest) needed++;
+      wrong = declared.async === true ? sync : needed > 0 ? `'spawnBlocking' calls its function with no arguments, but this one takes ${needed}; wrap it, as in 'spawnBlocking(() => f(x))'` : undefined;
+    } else {
+      const t = this.ctx.value(callee);
+      const through = this.expecting().heldBy(t)!;
+      const r = recOf(this.typing(), through);
+      const callable = this.expecting().isCallable(through);
+      const stored = callable ? this.typing().callableOf.get((r as DynRecord).of) : undefined;
+      const fn = callable ? recOf(this.typing(), stored) : r?.kind === "closure" || r?.kind === "function" ? r : undefined;
+      wrong = fn?.kind !== "closure" && fn?.kind !== "function" ? `'spawnBlocking' needs a function taking no arguments, like 'spawnBlocking(() => work())', not '${this.typing().show(t)}'`
+        : fn.params.length > 0 ? `'spawnBlocking' calls its function with no arguments, but this one takes ${fn.params.length}; wrap it, as in 'spawnBlocking(() => f(x))'`
+        : kindOf(this.typing(), fn.returns) === "future" ? sync
+        : undefined;
+    }
+    if (wrong !== undefined) throw new CompileError("E0305", wrong, callee.start, callee.end);
+  }
+
+  /** @throws {CompileError} */
+  private callee(this: Mut<this>, given: Ref<Call>): { type: Type; what: string } {
+    // `c[Symbol.iterator]()` calls the method that key names.
+    const now = this.ctx.tables().rewrites.rewritten(given.callee);
+    if (now !== undefined) notByHand(now);
+    else notByHand(given.callee);
+    const keyed = now !== undefined ? this.iteratorCallee(given, now) : this.iteratorCallee(given, given.callee);
+    if (keyed !== undefined && keyed.kind === "call") return this.calleeKeyed(keyed);
+    return this.calleeKeyed(given);
+  }
+
+  // A call whose callee is `c[Symbol.iterator]`, made a call of the method that key names.
+  private iteratorCallee(this: Mut<this>, e: Ref<Call>, key: Ref<Expr>): Expr | undefined {
+    if (key.kind !== "index" || !isIteratorKey(key.index)) return undefined;
+    const tables = this.ctx.tables();
+    const member = tables.rewrites.replace(key, { id: 0, kind: "member", object: cloneExpr(key.object), name: ITERATOR, optional: key.optional, start: key.start, end: key.end });
+    const later = this.ctx.tables();
+    return later.rewrites.replace(e, { ...callNode(e), callee: cloneExpr(member) });
+  }
+
+  /** @throws {CompileError} */
+  private calleeKeyed(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    // `t[0](x)` calls a tuple's element, as a field holding a callable is called.
+    this.untuple(e.callee);
+    const now = this.ctx.tables().rewrites.rewritten(e.callee);
+    if (now !== undefined) {
+      const tables = this.ctx.tables();
+      const made = tables.rewrites.replace(e, { ...callNode(e), callee: cloneExpr(now) });
+      if (made.kind === "call") return this.ctx.calleeNow(made);
+    }
+    return this.ctx.calleeNow(e);
+  }
+
+  /** @throws {CompileError} */
+  calleeFound(this: Mut<this>, e: Ref<Call>, foundId: BodyId | undefined): { type: Type; what: string } {
+    const callee: Ref<Expr> = e.callee;
+    // A package's function declared with several signatures is checked against the first that
+    // takes the arguments, as TypeScript picks one.
+    const targetId = this.targetFor(e, foundId);
+    const target = targetId === undefined ? undefined : cloneSignature(this.ctx.view().arenas.bodyOf(targetId));
+    // A package's const is a value; one holding a function would be a function crossing from JS.
+    if (target !== undefined && target.js?.const === true) {
+      const held = this.ctx.resolveType(target.returnType!);
+      const kind = kindOf(this.typing(), held);
+      const callable = kind === "function" || kind === "closure" || boundFunction(this.typing(), held) !== undefined;
+      const viewed = this.ctx.tables().typing.jsView(held);
+      throw new CompileError(callable ? "E1005" : "E0503", callable ? `'${target.js.name}' from '${target.js.module}' holds a function, and functions crossing between Fish and JS aren't supported yet` : `this expression is not callable: type '${this.typing().show(viewed)}' has no call signatures`, e.start, e.end);
+    }
+    if (target !== undefined && target.name.replace(/-fsh\d+$/, "") === "ok" && stdModuleAt(this.ctx.tables().files, target.start) === "std:assert") return this.assertion(e);
+    // std:util's functions that take any values, as Node's do, given their meaning here.
+    const util = target !== undefined && callee.kind === "ident" && stdModuleAt(this.ctx.tables().files, target.start) === "std:util" ? target.name.replace(/-fsh\d+$/, "") : undefined;
+    if (util === "format") {
+      if (e.optional) throw new CompileError("E0505", "'format' is always there, so it is called without '?.'", e.start, e.end);
+      this.builtins().refuseSpread(e.args);
+      this.shown(e.args);
+      unformattable(e.args);
+      this.ctx.tables().formatCalls.addId(e.id);
+      return { type: "string", what: "'format'" };
+    }
+    if (util === "inspect") {
+      if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw new CompileError(e.args.length > 1 ? "E0801" : "E0504", e.args.length > 1 ? "'inspect' takes the value alone; its options aren't supported yet" : "'inspect' takes 1 argument", e.start, e.end);
+      this.shown(e.args);
+      this.ctx.tables().inspectCalls.addId(e.id);
+      return { type: "string", what: "'inspect'" };
+    }
+    // `parseArgs<T>()` reads the arguments into T, through std's port with specs from its fields.
+    if (util === "parseArgs" && e.typeArgs.length === 1 && !this.ctx.view().parsedArgs.has(e)) {
+      if (e.optional) throw new CompileError("E0505", "'parseArgs' is always there, so it is called without '?.'", e.start, e.end);
+      const members = writtenFields(e.typeArgs[0]!, this.ctx.decls());
+      const tb = this.ctx.tables();
+      const typed = typedParseArgs(tb.ids, e, members, tb.files, target!.name);
+      tb.parsedArgs.add(typed.inner);
+      const made = this.ctx.tables().rewrites.replace(e, typed.call);
+      return { type: this.ctx.value(made), what: "'parseArgs'" };
+    }
+    // `parseArgs(config)` calls std's port with the arguments its literal says, once.
+    if (util === "parseArgs" && !this.ctx.view().parsedArgs.has(e)) {
+      if (e.optional) throw new CompileError("E0505", "'parseArgs' is always there, so it is called without '?.'", e.start, e.end);
+      this.builtins().refuseSpread(e.args);
+      const tb = this.ctx.tables();
+      const made = tb.rewrites.replace(e, withArgs(e, parseArgsArgs(tb.ids, e)));
+      this.ctx.tables().parsedArgs.addId(made.id);
+      if (made.kind === "call") return this.calleeUtil(made, target?.bodyId, util);
+    }
+    return this.calleeUtil(e, target?.bodyId, util);
+  }
+
+  // A package's function declared with several signatures is checked against the first that
+  // takes the arguments, as TypeScript picks one; an overloaded function against its overloads.
+  /** @throws {CompileError} */
+  private targetFor(this: Mut<this>, e: Ref<Call>, foundId: BodyId | undefined): BodyId | undefined {
+    if (foundId === undefined) return undefined;
+    // A copy, since checking the arguments may change the arenas.
+    const body = { ...this.ctx.view().arenas.bodyOf(foundId) };
+    if (body.js !== undefined && body.js.overloads !== undefined) return this.interop().jsOverload(e, body).bodyId;
+    if (body.overloads !== undefined && e.implementation !== true) return this.interop().overload(e, body).bodyId;
+    return foundId;
+  }
+
+  /** @throws {CompileError} */
+  private calleeUtil(this: Mut<this>, e: Ref<Call>, targetId: BodyId | undefined, util: string | undefined): { type: Type; what: string } {
+    const callee: Ref<Expr> = e.callee;
+    const target = targetId === undefined ? undefined : cloneSignature(this.ctx.view().arenas.bodyOf(targetId));
+    // Fish's value equality, which `===` already is.
+    if (util === "isDeepStrictEqual") {
+      if (e.args.length !== 2) throw new CompileError("E0504", "'isDeepStrictEqual' takes 2 arguments", e.start, e.end);
+      this.builtins().refuseSpread(e.args);
+      const left: Ref<Expr> = e.args[0]!;
+      const right: Ref<Expr> = e.args[1]!;
+      const compared: Expr = { id: 0, kind: "binary", op: "===", left: cloneExpr(left), right: cloneExpr(right), start: e.start, end: e.end };
+      const equality = this.ctx.tables().rewrites.replace(e, compared);
+      this.ctx.tables().sameValues.addId(equality.id);
+      return { type: this.ctx.value(equality), what: "'isDeepStrictEqual'" };
+    }
+    if (target !== undefined && this.ctx.macroBody(target.bodyId)) throw new CompileError("E0503", `'${target.name}' is a macro, applied to a declaration as '@${target.name}'; it isn't called as a function`, e.start, e.end);
+    // The prelude holds std's TLS helper, so a program would otherwise reach it; only std calls it.
+    const stdOnly = callee.kind === "ident" && callee.name === "__tlsClient" && e.start < STD_BASE && stdModuleAt(this.ctx.tables().files, e.start) === undefined;
+    if (target === undefined || stdOnly) {
+      const name = callee.kind === "ident" ? `'${callee.name}'` : "this expression";
+      if (callee.kind === "ident" && this.ctx.byName().has(`const ${callee.name}`)) throw new CompileError("E0801", `'${callee.name}' is a top-level const, and calling a function value one holds isn't supported yet; write its value as an arrow, as in 'const ${callee.name} = (x: i64) => ...', or declare it with 'function'`, callee.start, callee.end);
+      throw new CompileError("E0401", `unknown function ${name}${callee.kind === "ident" ? didYouMean(callee.name, this.ctx.names(callee.start)) : ""}`, callee.start, callee.end);
+    }
+    if (target.foreign === true && target.rust === undefined) this.expecting().needsUnsafe(`calling the C function '${target.name}'`, { start: callee.start, end: callee.end }, "the compiler can't check what C code does");
+    if (target.js !== undefined) this.ctx.tables().jsCalls.set(cloneExpr(e), { ...target.js });
+    const query = target.name.replace(/-fsh\d+$/, "") === "sql" && stdModuleAt(this.ctx.tables().files, target.start) === "std:query";
+    if (query && !this.ctx.view().tagCalls.has(e)) throw new CompileError("E1109", "std:query's 'sql' is written as a tagged template, as in sql`select ...`, so its text is checked while compiling", e.start, e.end);
+    if (target.params.length > 0 && target.params[target.params.length - 1]!.rest && !this.ctx.view().tagCalls.has(e)) {
+      const packed = this.builtins().packRest(e, e.args, target.params);
+      if (packed !== undefined && packed.kind === "call") return this.calleeArgs(packed, target.bodyId);
+    } else this.builtins().refuseSpread(e.args);
+    const made = this.calleeArgs(e, target.bodyId);
+    if (query) this.sqlChecked(cloneExpr(e));
+    return made;
+  }
+
+  // A std:query `sql` template checked against the schema fish.toml names: its text, each value's
+  // type against what the query does with it, and each field of the row type against the column
+  // of its name.
+  /** @throws {CompileError} */
+  private sqlChecked(this: Mut<this>, e: Expr): void {
+    if (e.kind !== "call") return;
+    const strings: Ref<Expr> = e.args[0]!;
+    const values: Ref<Expr> = e.args[1]!;
+    if (strings.kind !== "array" || values.kind !== "array") return;
+    const at: Span = { start: strings.start, end: strings.end };
+    const file = this.schemaFile();
+    if (file === undefined) throw new CompileError("E1109", "a sql template is checked against the tables in the file fish.toml names under [sql], and this package names none; add [sql] schema = \"schema.sql\"", at.start, at.end);
+    if (file!.text === undefined) throw new CompileError("E1109", `the schema '${file!.written}' that fish.toml names under [sql] can't be read`, at.start, at.end);
+    const tables = parseSchema(file!.text!, file!.written, at);
+    let parts: string[] = [];
+    for (const s of strings.elements) if (s !== undefined && s.kind === "string") parts.push(s.value);
+    let spans: Span[] = [];
+    for (const v of values.elements) if (v !== undefined) spans.push({ start: v.start, end: v.end });
+    const shape = checkQuery(tables, parts, at, spans);
+    for (let i: usize = 0; i < values.elements.length && i < shape.params.length; i++) {
+      const v: Ref<Expr | undefined> = values.elements[i]!;
+      if (v === undefined) continue;
+      const given = this.ctx.types().get(v!);
+      if (given === undefined || recOf(this.typing(), given)?.kind === "param") continue;
+      const wanted = this.sqlValueType(shape.params[i]!.type, shape.params[i]!.nullable);
+      const fits = this.ctx.tables().typing.fits(given!, wanted) || (shape.params[i]!.type === "real" && this.ctx.tables().typing.fits(given!, "i64"));
+      if (!fits) throw new CompileError("E1109", `this value is a '${this.typing().show(this.typing().widenLet(given!))}', and the query takes a '${this.typing().show(wanted)}' here, ${shape.params[i]!.why}`, v!.start, v!.end);
+    }
+    if (e.typeArgs.length === 0) return;
+    const written = { start: e.typeArgs[0]!.start, end: e.typeArgs[0]!.end };
+    const row = this.ctx.resolveType(e.typeArgs[0]!);
+    const lowered = this.ctx.tables().typing.lower(row);
+    const r = recOf(this.typing(), lowered);
+    if (r?.kind === "param") return;
+    if (r === undefined || r.kind !== "object" || r.tuple === true) throw new CompileError("E1109", `a sql template's row type is an object type with a field per column, not '${this.typing().show(row)}'`, written.start, written.end);
+    let fields: { name: string; type: Type; optional: boolean }[] = [];
+    for (const f of r.fields) fields.push({ name: f.name, type: f.type, optional: f.optional !== undefined });
+    let names: string[] = [];
+    for (const c of shape.columns) names.push(c.name);
+    for (const f of fields) {
+      const found = names.indexOf(f.name);
+      if (found < 0) {
+        if (f.optional) continue;
+        throw new CompileError("E1109", `the row type's field '${f.name}' isn't a column the query gives; ${names.length === 0 ? "it gives no rows: add RETURNING" : `it gives ${names.join(", ")}`}`, written.start, written.end);
+      }
+      const column = this.sqlValueType(shape.columns[found as usize]!.type, shape.columns[found as usize]!.nullable);
+      if (!this.ctx.tables().typing.fits(column, f.type)) throw new CompileError("E1109", `the column '${f.name}' is a '${this.typing().show(column)}', which the row type's field '${f.name}: ${this.typing().show(f.type)}' can't hold; type it '${this.typing().show(column)}'`, written.start, written.end);
+    }
+  }
+
+  // The schema fish.toml names under [sql], as written and its text.
+  private schemaFile(this: Mut<this>): { written: string; text?: string } | undefined {
+    const named: Ref<SqlSchemaFile | undefined> = this.ctx.tables().sql;
+    if (named === undefined) return undefined;
+    return { written: named!.written, text: named!.text };
+  }
+
+  // The Fish type a column of `type` gives, and a value for one takes.
+  private sqlValueType(this: Mut<this>, type: SqlType, nullable: boolean): Type {
+    let base: Type = "i64";
+    if (type === "real") base = "f64";
+    else if (type === "text") base = "string";
+    else if (type === "blob") base = this.ctx.tables().typing.arrayType("u8");
+    return nullable ? this.ctx.tables().typing.unionType([base, "null"]) : base;
+  }
+
+  /** @throws {CompileError} */
+  private calleeArgs(this: Mut<this>, e: Ref<Call>, targetId: BodyId): { type: Type; what: string } {
+    this.expectFrom(targetId, e.args);
+    // An arrow given to a generic body is checked once the other arguments decide its types.
+    let given: (Type | undefined)[] = [];
+    for (const a of e.args) given.push(this.isArrowNow(a) ? undefined : this.ctx.value(a));
+    const bounds = this.ctx.implicitOf(targetId);
+    for (let i: usize = 0; i < e.args.length; i++) {
+      // A function named as a value became an arrow as it was checked.
+      if (!this.isArrowNow(e.args[i]!)) continue;
+      // A generic function type's parameter takes the arrow as the family it is.
+      const r = recOf(this.typing(), bounds.get(i));
+      const want = r?.kind === "function" && r.generic !== undefined ? undefined : this.ctx.callbackType(targetId, e.typeArgs, given.slice(), i, e);
+      given[i] = this.arrowArg(e.args[i]!, want);
+    }
+    let argTypes: Type[] = [];
+    for (const t of given) argTypes.push(t!);
+    const target = { name: this.ctx.view().arenas.bodyOf(targetId).name, js: this.ctx.view().arenas.bodyOf(targetId).js !== undefined, async: this.ctx.view().arenas.bodyOf(targetId).async === true, generator: this.ctx.view().arenas.bodyOf(targetId).generator === true };
+    // The array iterators clone elements: a generic body's instance checks the real element.
+    if ((target.name === "array entries" || target.name === "array values") && argTypes.length > 0) {
+      const arg2237_1 = isRefType(this.typing(), argTypes[0]!) ? this.typing().rec(argTypes[0] as RefType).to : argTypes[0]!;
+      const array = this.ctx.tables().typing.lower(arg2237_1);
+      if (isArray(this.typing(), array)) {
+        const element = this.typing().rec(array as ArrayType).element;
+        this.receivers().clonable(element, e, target.name.slice("array ".length as i64));
+      }
+    }
+    if (target.js) this.ctx.tables().jsCrossings.addId(e.id);
+    if (target.js && !this.ctx.view().jsCalledAt.has(targetId)) this.ctx.tables().jsCalledAt.set(targetId, cloneExpr(e));
+    // Its declaration was refused before a call reached it: this call is where that counts.
+    const tb = this.ctx.tables();
+    let refused = target.js ? tb.typing.jsUncalled.get(tb.arenas.bodyOf(targetId)) : undefined;
+    if (refused !== undefined) {
+      if (refused.note === undefined) refused.note = { message: `'${this.ctx.view().arenas.bodyOf(targetId).js!.name}' is called here`, start: e.start, end: e.end };
+      throw refused;
+    }
+    const instance = this.ctx.instantiate(targetId, e.typeArgs, e.args, argTypes.slice(), e);
+    this.ctx.args(e.args, argTypes, instance, e);
+    this.ctx.calls().set(e, instance);
+    if (target.js) for (const a of e.args) this.interop().givenToJs(a, this.ctx.held().types.get(a)!);
+    // An async function's call only makes its future; its error comes at the `await`.
+    // The error a call raises is the implementation's own, since that is what it gives, or what
+    // an abstract declaration says it may.
+    const declared = e.callee.kind === "member" ? this.receivers().abstractDeclaration(e.callee, "methods")?.bodyId : undefined;
+    let error = this.ctx.errorOf(instance);
+    if (error === undefined && declared !== undefined) {
+      const declaredInstance = this.ctx.instanceOf(declared, undefined);
+      error = this.ctx.errorOf(declaredInstance);
+    }
+    if (error !== undefined && !target.async && !target.generator) this.ctx.raise(e, error, `'${target.name}'`);
+    const resulting = declared !== undefined ? this.ctx.instanceOf(declared, undefined) : instance;
+    const type = this.ctx.resultOf(resulting, e);
+    // A returned reference borrows what its lifetime says; a value holding references, what
+    // was lent to the call, its receiver included.
+    if (this.typing().holdsRef(type)) {
+      const lent = this.expecting().lent(e.args);
+      const selfBody = this.ctx.view().arenas.instanceOf(instance).body;
+      const self = this.ctx.view().arenas.bodyOf(selfBody).self !== undefined;
+      const sources = e.callee.kind === "member" && self ? this.ctx.sourcesOf(instance, e.args, e.callee.object, e, lent) : this.ctx.sourcesOf(instance, e.args, undefined, e, lent);
+      this.expecting().borrowsAt(e, sources);
+    }
+    return { type, what: `'${target.name}'` };
+  }
+
+  // Whether an expression, as checking has it so far, is an arrow.
+  private isArrowNow(this: Mut<this>, e: Ref<Expr>): boolean {
+    const now = this.ctx.tables().rewrites.rewritten(e);
+    return now !== undefined ? now.kind === "arrow" : e.kind === "arrow";
+  }
+
+  // An arrow argument's type, checked against the callback type it is given for, if any.
+  /** @throws {CompileError} */
+  private arrowArg(this: Mut<this>, written: Ref<Expr>, want: FunctionType | undefined): Type {
+    const now = this.ctx.tables().rewrites.rewritten(written);
+    if (now !== undefined) return this.arrowArgNow(now, want);
+    return this.arrowArgNow(written, want);
+  }
+
+  /** @throws {CompileError} */
+  private arrowArgNow(this: Mut<this>, a: Ref<Expr>, want: FunctionType | undefined): Type {
+    if (want !== undefined) this.ctx.expect(a, want);
+    return this.ctx.value(a);
+  }
+
+  // `` quote`a + ${x}` ``: the Ast value of the text, an expression's or a statement's, and of
+  // `quoteType`, a type's; each splice takes a node of the category its place holds.
+  /** @throws {CompileError} */
+  quote(this: Mut<this>, e: Ref<Extract<Expr, { kind: "tagged" }>>, asType: boolean): Type {
+    if (e.typeArgs.length > 0) throw new CompileError("E1105", "a quote takes no type arguments", e.start, e.end);
+    let q = quoted(this.ctx.tables(), e, asType);
+    q.asExpressions.clear();
+    q.names.clear();
+    const astExpr = this.astType("AstExpr", e);
+    const astStmt = this.astType("AstStmt", e);
+    const astType = this.astType("AstType", e);
+    const types: Record<Category, Type> = { AstExpr: astExpr, AstStmt: astStmt, AstType: astType };
+    const categories = holesOf(this.ctx.tables().typing, q, types, { start: e.start, end: e.end });
+    for (let i: usize = 0; i < categories.length; i++) {
+      let category = categories[i]!;
+      const t = this.ctx.value(q.holes[i]!);
+      // An expression where a statement goes is the statement `e;`.
+      if (category === "AstStmt" && !this.ctx.tables().typing.fits(t, astStmt) && this.ctx.tables().typing.fits(t, astExpr)) {
+        q.asExpressions.add(i);
+        category = "AstExpr";
+      }
+      const wanted = category === "AstExpr" ? astExpr : category === "AstStmt" ? astStmt : astType;
+      const arg2317_1 = `a splice where ${category === "AstExpr" ? "an expression" : category === "AstStmt" ? "a statement" : "a type"} goes takes an '${category}', not '${this.typing().show(t)}'`;
+      this.ctx.coerce(q.holes[i]!, t, wanted, arg2317_1);
+    }
+    const given = q.category === "AstExpr" ? astExpr : q.category === "AstStmt" ? astStmt : astType;
+    const tables = this.ctx.tables();
+    // What this check found of its splices is kept with the quote, which the rest read from there.
+    tables.parsedQuotes.setId(e.id, q);
+    tables.quotes.setId(e.id, { AstExpr: astExpr, AstStmt: astStmt, AstType: astType });
+    return given;
+  }
+
+  // One of the Ast types a quote's splices take, as std declares it.
+  /** @throws {CompileError} */
+  private astType(this: Mut<this>, name: Category, at: Ref<Span>): Type {
+    const id2327_1 = nextId(this.ctx.tables().ids);
+    return this.ctx.resolveType({ id: id2327_1, kind: "ref", name, args: [], start: at.start, end: at.end });
+  }
+
+  // An arrow passed where a function type is declared takes its parameter types from it.
+  /** @throws {CompileError} */
+  expectFrom(this: Mut<this>, target: BodyId, list: Ref<Expr[]>): void {
+    const bounds = this.ctx.implicitOf(target);
+    const f = this.ctx.view().arenas.bodyOf(target);
+    let generic = (f.typeParams?.length ?? 0) > 0 || (f.scope?.size ?? 0) > 0 || bounds.size > 0;
+    for (const p of f.params) if (p.comptime) generic = true;
+    let known: Type[] = [];
+    if (!generic) {
+      const instance = this.ctx.instanceOf(target, undefined);
+      known = this.ctx.paramTypes(instance);
+    }
+    for (let i: usize = 0; i < list.length; i++) this.expectArg(target, list[i]!, i, bounds, known, !generic);
+  }
+
+  // What `expectFrom` expects of the argument at `i`.
+  /** @throws {CompileError} */
+  private expectArg(this: Mut<this>, target: BodyId, a: Ref<Expr>, i: usize, bounds: Ref<Map<usize, Bound>>, known: Ref<Type[]>, isKnown: boolean): void {
+    const js = this.ctx.view().arenas.bodyOf(target).js !== undefined;
+    const t = bounds.get(i);
+    const r = recOf(this.typing(), t);
+    if (r?.kind === "function") {
+      const want = js ? this.ctx.tables().typing.jsTakes(t as FunctionType) : t!;
+      this.ctx.expect(a, want);
+    }
+    // A `new Promise` given for a `Promise<T>` parameter takes its T from there.
+    if (r?.kind === "interface" && this.typing().promiseElement(t as InterfaceType) !== undefined) this.ctx.expect(a, t as InterfaceType);
+    // An arrow in an object literal given for an object-typed parameter takes its field's type,
+    // and a value for a Dyn field is boxed into it.
+    if (t !== undefined && r?.kind === "object" && a.kind === "object") {
+      for (const p of a.props) {
+        if (p.kind !== "property") continue;
+        const declared = this.typing().field(t as ObjectType, keyText(p.key))?.type;
+        const boxes = declared !== undefined && this.expecting().boxedIn(declared) !== undefined;
+        const dict = p.value.kind === "object" && declared !== undefined && (this.expecting().dictOf(declared) !== undefined || this.expecting().optionalDict(declared) !== undefined);
+        if (declared !== undefined && (p.value.kind === "arrow" || boxes || dict)) this.ctx.expect(p.value, declared);
+      }
+    }
+    // A parameter of a function that isn't generic has its type before the call; an arrow
+    // given to a package is a callback JS keeps, so it owns what it captures.
+    const param = isKnown && i < known.length ? known[i] : undefined;
+    if (a.kind !== "arrow" && param !== undefined) {
+      const want = js ? this.ctx.tables().typing.jsTakes(param) : param;
+      this.ctx.expect(a, want);
+    }
+    if (a.kind === "arrow" && param !== undefined && js) {
+      const want = this.ctx.tables().typing.jsTakes(param);
+      this.ctx.expect(a, want);
+    }
+    // An arrow for an optional callback is stored as the callable the Option holds.
+    const optional = param !== undefined && !js ? recOf(this.typing(), param) : undefined;
+    if (a.kind === "arrow" && optional !== undefined && optional.kind === "union" && optional.members.some((m) => this.expecting().isCallable(m))) this.ctx.expect(a, param!);
+    // In a generic function, an arrow for a parameter written as an optional function is stored,
+    // so it owns what it captures.
+    if (!isKnown && a.kind === "arrow") {
+      const params = this.ctx.view().arenas.bodyOf(target).params;
+      if (i < params.length && optionalFunction(params[i]!)) this.ctx.exprsState.owning.add(a.id);
+    }
+    // A literal for a tuple parameter is a tuple of its parts, in the parameter's shape.
+    if (!isKnown && (a.kind === "array" || this.ctx.view().tupleLiterals.has(a))) {
+      const params = this.ctx.view().arenas.bodyOf(target).params;
+      const written = i < params.length && params[i]!.type !== undefined ? cloneTypeNode(params[i]!.type!) : undefined;
+      if (written !== undefined) this.expectShaped(a, written);
+    }
+  }
+
+  // A literal given for a parameter written as a tuple, `readonly` or not, takes its shape.
+  private expectShaped(this: Mut<this>, a: Ref<Expr>, written: Ref<TypeNode>): void {
+    if (written.kind === "operator" && written.op === "readonly") {
+      this.expectShaped(a, written.type);
+      return;
+    }
+    if (written.kind !== "tuple") return;
+    this.ctx.exprsState.shaped.add(a.id);
+    let odd = false;
+    for (const n of written.elements) if (n.optional || n.rest) odd = true;
+    if (odd) this.ctx.exprsState.shapedBy.setId(a.id, { id: written.id, kind: "tuple", elements: cloneElements(written.elements), start: written.start, end: written.end });
+  }
+
+  // A generic function named as a value: its own type, each call of which instantiates it.
+  /** @throws {CompileError} */
+  genericValue(this: Mut<this>, f: Ref<Body>, e: Ref<Expr>): Type {
+    if ((f.foreign === true)) throw unsupported(`${(f.rust !== undefined) ? "Rust" : "C"} functions used as values`, e);
+    return this.ctx.tables().typing.genericFunctionType(f.name, "a generic function");
+  }
+
+  // The generic function a generic function value names, when the callee is a local or a field
+  // holding one; read for nothing else, it is called directly, in this instance.
+  /** @throws {CompileError} */
+  genericTarget(this: Mut<this>, callee: Ref<Expr>, receiver: Type | undefined): Ref<Body> | undefined {
+    let held: Type | undefined = undefined;
+    if (callee.kind === "ident") {
+      const localId = this.ctx.lookup(callee.name, undefined);
+      const local = localId === undefined ? undefined : this.ctx.view().arenas.localOf(localId);
+      if ((local === undefined)) return undefined;
+      held = local.type;
+      const localKey = local.localId;
+      if (this.ctx.tables().session.plain === true) this.ctx.locals().setId(callee.id, localKey);
+      else this.ctx.locals().set(cloneExpr(callee), localKey);
+    } else if (callee.kind === "member" && this.pure(callee) && receiver !== undefined && (kindOf(this.typing(), receiver) === "class" || kindOf(this.typing(), receiver) === "object")) {
+      if (kindOf(this.typing(), receiver) === "class" && (this.expecting().inheritedOf(receiver as ClassType as ClassType, "methods", callee.name) !== undefined)) return undefined;
+      held = this.typing().field(receiver as ObjectType | ClassType as ClassType | ObjectType, callee.name)?.type;
+      // A getter on the way runs code the direct call would skip.
+      const t = this.expecting().heldBy(held);
+      const r = recOf(this.typing(), t);
+      if (r?.kind === "closure" && (r.generic !== undefined) && this.throughGetter(callee)) throw unsupported("calls of a generic function value read through a getter", callee);
+    }
+    if (held === undefined) return undefined;
+    const t = this.expecting().heldBy(held)!;
+    const r = recOf(this.typing(), t);
+    return r?.kind === "closure" && (r.generic !== undefined) ? this.ctx.view().arenas.bodyOf(this.ctx.byName().get(r.generic)) : undefined;
+  }
+
+  // A name or `this`, or fields read from one, which reading has no effect of its own unless a
+  // getter is on the way.
+  private pure(this: Mut<this>, given: Ref<Expr>): boolean {
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    return now !== undefined ? this.pureNow(now) : this.pureNow(given);
+  }
+
+  private pureNow(this: Mut<this>, e: Ref<Expr>): boolean {
+    return e.kind === "ident" || e.kind === "this" || (e.kind === "member" && !e.optional && this.pure(e.object));
+  }
+
+  /** @throws {CompileError} */
+  private throughGetter(this: Mut<this>, given: Ref<Expr>): boolean {
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    return now !== undefined ? this.throughGetterNow(now) : this.throughGetterNow(given);
+  }
+
+  /** @throws {CompileError} */
+  private throughGetterNow(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (e.kind !== "member") return false;
+    const object = this.ctx.held().types.get(e.object);
+    const held = this.expecting().heldBy(object);
+    const getter = kindOf(this.typing(), held) === "class" && this.expecting().inheritedOf(held as ClassType, "getters", e.name) !== undefined;
+    return getter || this.throughGetter(e.object);
+  }
+
+  // The nested function a name calls, unless it is async, whose future holds what it uses. A
+  // closure owning what it captures, async or `move`, takes the function as made where it is.
+  nestedFunction(this: Mut<this>, name: string): LocalId | undefined {
+    if (this.ctx.st.owning) return undefined;
+    const local = this.ctx.peek(name);
+    return local !== undefined && this.ctx.nestedLocal(local) ? local : undefined;
+  }
+
+  // `name(...)` on a nested function builds its environment for the call from this body's
+  // bindings for what it captures, so a closure calling it captures those, not the function,
+  // and changes what the function changes.
+  /** @throws {CompileError} */
+  nestedCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "ident" }>>, local: LocalId): { type: Type; what: string } {
+    this.nestedEnv(e, local, callee);
+    const type = this.ctx.view().arenas.localOf(local).type;
+    return this.closureCall(e, callee, type);
+  }
+
+  // Records this body's bindings for what a nested function captures, captured if need be,
+  // each changing where the function changes it.
+  /** @throws {CompileError} */
+  nestedEnv(this: Mut<this>, e: Ref<Expr>, local: LocalId, at: Ref<Extract<Expr, { kind: "ident" }>>): void {
+    const written = this.ctx.view().arenas.localOf(local).type;
+    const lowered = this.ctx.tables().typing.lower(written);
+    const called = this.ctx.closureBody(lowered as ClosureType);
+    const captures = [...this.ctx.view().arenas.instanceOf(called).captures!.entries()];
+    let env: LocalId[] = [];
+    for (const [alias, id] of captures) {
+      // A closure captures it here, where the variable is named only through the function.
+      const from = id as LocalId;
+      const name = this.ctx.view().arenas.localOf(from).name;
+      const id2714_1 = nextId(this.ctx.tables().ids);
+      const mine = this.ctx.reach(from, { id: id2714_1, kind: "ident", name, start: at.start, end: at.end });
+      const changed = this.ctx.view().arenas.instanceOf(called).changed;
+      if (changed !== undefined && changed.has(alias)) this.ctx.exprsChangesLocal(mine, "", "change", at, false);
+      env.push(mine);
+    }
+    this.ctx.envOf(e, called, env);
+  }
+
+  // A call of a closure held by a variable runs the closure's body.
+  /** @throws {CompileError} */
+  closureCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Expr>, known?: Type): { type: Type; what: string } {
+    const held = known ?? this.ctx.value(callee);
+    const name = callee.kind === "ident" ? `'${callee.name}'` : "this function";
+    const through = this.expecting().heldBy(held)!;
+    // A generic function value reached here isn't a name or a field, which `callee` calls.
+    const r = recOf(this.typing(), through);
+    if (r?.kind === "closure" && (r.generic !== undefined)) throw unsupported("calls of a generic function value that isn't a name or a field", callee);
+    if (this.expecting().isCallable(through)) return this.interop().callableCall(e, callee, through as DynType);
+    // A parameter of a function type calls it through its signature; its instance, the
+    // closure it was given.
+    const bound = boundFunction(this.typing(), held);
+    const type = recOf(this.typing(), bound !== undefined ? bound : held);
+    if (type === undefined || (type.kind !== "closure" && type.kind !== "function")) {
+      const bound = boundFunction(this.typing(), held);
+      throw new CompileError("E0503", `this expression is not callable: type '${this.typing().show(bound !== undefined ? bound : held)}' has no call signatures`, callee.start, callee.end);
+    }
+    if (type.kind === "function" && (type.generic !== undefined)) {
+      const got = this.receivers().familyCall(e, type, name);
+      if (got.throws !== undefined) this.ctx.raise(e, got.throws, name);
+      return got;
+    }
+    if (e.typeArgs.length > 0) throw new CompileError("E0106", `${name} takes no type arguments`, e.start, e.end);
+    const params: Type[] = type.params.slice();
+    const declaredThrows = type.throws;
+    const declaredReturns = type.returns;
+    const closure = type.kind === "closure" ? this.ctx.closureBody((bound !== undefined ? bound : held) as ClosureType) : undefined;
+    if (closure !== undefined) {
+      const closureBody = this.ctx.view().arenas.instanceOf(closure).body;
+      const params = this.ctx.view().arenas.bodyOf(closureBody).params.map((p) => cloneParam(p));
+      arity(e.args.length, params, e);
+    }
+    else if (e.args.length !== params.length) {
+      throw new CompileError("E0501", `expected ${params.length} argument${params.length === 1 ? "" : "s"}, but got ${e.args.length}`, e.start, e.end);
+    }
+    let i: usize = 0;
+    for (const a of e.args) {
+      if (a.kind !== "arrow" || this.expecting().isCallable(params[i]!)) this.ctx.expect(a, params[i]!);
+      const t = this.ctx.value(a);
+      let shown: Type = params[i]!;
+      if (closure !== undefined) {
+        const closureBody = this.ctx.view().arenas.instanceOf(closure).body;
+        const written = this.ctx.view().arenas.bodyOf(closureBody).params;
+        const param = i < written.length ? cloneParam(written[i]!) : undefined;
+        const defaulted = param !== undefined ? this.defaultedArg(a, t, param) : undefined;
+        if (defaulted !== undefined) shown = defaulted;
+      }
+      this.coerceArg(a, t, params[i]!, shown);
+      i++;
+    }
+    const given = this.ctx.tables().typing.lower(held);
+    const run = recOf(this.typing(), given);
+    if (run?.kind === "closure") {
+      const body = this.ctx.closureBody(given as ClosureType);
+      this.ctx.calls().set(e, body);
+    }
+    // The closure it runs throws what it throws, which its function type may only widen.
+    const error = run?.kind === "closure" ? run.throws : declaredThrows;
+    if (error !== undefined) this.ctx.raise(e, error, name);
+    // Where the signature says `Promise<T>`, the call gives the future of the closure it was given.
+    const returns = run?.kind === "closure" && this.typing().promiseElement(declaredReturns) !== undefined ? run.returns : declaredReturns;
+    // An async arrow's future holds a copy of what it captured, references too.
+    if (kindOf(this.typing(), returns) === "future" && this.typing().holdsRef(returns)) this.expecting().borrowsAt(e, [cloneExpr(callee)]);
+    return { type: returns, what: name };
+  }
+
+  // `t[0]` on a tuple reads its field `0`: the index is a number written in place naming one of
+  // its elements, and the expression becomes that field's read.
+  /** @throws {CompileError} */
+  untuple(this: Mut<this>, given: Ref<Expr>): boolean {
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    return now !== undefined ? this.untupleNow(now) : this.untupleNow(given);
+  }
+
+  /** @throws {CompileError} */
+  private untupleNow(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (e.kind !== "index") return false;
+    // Named as the object of an index, as the index's own check would name it.
+    if (e.object.kind === "ident") this.ctx.exprsState.objects.add(e.object.id);
+    const through = this.ctx.value(e.object);
+    // Whatever reads the object next, the index's check or the field's, takes this type, so a
+    // chain of indexes is checked once, not once per level and again for each.
+    this.ctx.exprsState.once.add(e.object.id);
+    const held = isRefType(this.typing(), through) ? this.typing().rec(through).to : through;
+    const r = recOf(this.typing(), held);
+    const object = r?.kind === "shared" ? this.ctx.tables().typing.lower(r.of) : held;
+    if (!this.typing().isTuple(object)) return this.keyRead(e, object);
+    // Parts of the index the read is made of, copied, since the read is built from them.
+    const parts = { ...e };
+    const count = this.typing().elementsOf(object as ObjectType).length;
+    if (e.index.kind !== "int") throw new CompileError("E0117", `a tuple's element is named by a number written in place, like '[0]'; '${this.typing().show(object)}' has no element for a computed index`, e.index.start, e.index.end);
+    const n = e.index.value;
+    // Past a rest tuple's fixed elements, an index reads its array, panicking past the end.
+    if (n >= BigInt(count) && this.typing().rec(object as ObjectType).rest !== undefined) {
+      const at = { start: e.index.start, end: e.index.end };
+      const array: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: parts.object, name: "...", optional: false, start: e.object.start, end: e.object.end };
+      this.ctx.tables().restStarts.setId(array.id, count);
+      const tb = this.ctx.tables();
+      tb.rewrites.replace(e, { ...e, object: array, index: { id: nextId(tb.ids), kind: "int", value: n - BigInt(count), ...at } });
+      return true;
+    }
+    if (n >= BigInt(count)) throw new CompileError("E0117", `tuple type '${this.typing().show(object)}' of length ${count} has no element at index ${n}`, e.index.start, e.index.end);
+    if (e.optional) throw unsupported("optional index expressions", e);
+    const tables = this.ctx.tables();
+    tables.rewrites.replace(e, { id: 0, kind: "member", object: parts.object, name: String(n), optional: false, start: e.start, end: e.end });
+    return true;
+  }
+
+  // `o[K]` on an object or an instance, with a key known while compiling, reads the field it names.
+  /** @throws {CompileError} */
+  private keyRead(this: Mut<this>, e: Ref<Extract<Expr, { kind: "index" }>>, object: Type): boolean {
+    const r = recOf(this.typing(), object);
+    const shaped = (k: string | undefined) => k === "object" || k === "class";
+    // A type parameter, an object-typed parameter's included, reads its fields as a member does.
+    if (!shaped(r?.kind) && r?.kind !== "param" && !(r?.kind === "union" && r.members.every((m) => shaped(kindOf(this.typing(), m))))) return false;
+    notByHand(e);
+    const name = this.ctx.knownKey(e.index);
+    if (name === DISPOSE || name === ASYNC_DISPOSE) throw disposedByHand(e, name === ASYNC_DISPOSE);
+    if (name.startsWith("#")) throw new CompileError("E0502", `'${name}' names no field: a private field is read as '${this.receivers().placeText(e.object)}.${name}'`, e.index.start, e.index.end);
+    if (e.optional) throw unsupported("optional index expressions", e);
+    const parts = { ...e };
+    const tables = this.ctx.tables();
+    tables.rewrites.replace(e, { id: 0, kind: "member", object: parts.object, name, optional: false, start: e.start, end: e.end });
+    return true;
+  }
+
+  // `assert(cond, message?)`, checked here so its panic can name the call's place.
+  /** @throws {CompileError} */
+  assertion(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    if (e.typeArgs.length > 0 || e.args.length < 1 || e.args.length > 2) throw new CompileError("E0504", "'assert' takes a condition and an optional message, as in 'assert(n > 0, \"n is positive\")'", e.start, e.end);
+    this.ctx.condition(e.args[0]!);
+    if (e.args.length > 1) {
+      const t = this.ctx.read(e.args[1]!);
+      // A message read where narrowing left nothing (a value narrowed to never) is code that can't run.
+      if (t !== "never" && !stringLike(this.ctx.tables().typing, t)) throw new CompileError("E0504", `an assertion's message is a string, not '${this.typing().show(t)}'`, e.args[1]!.start, e.args[1]!.end);
+      if (t !== "string" && t !== "never") this.ctx.coerce(e.args[1]!, t, "string", "");
+    }
+    const tb = this.ctx.tables();
+    tb.asserts.setId(e.id, textAt(tb.files, { start: e.args[0]!.start, end: e.args[0]!.end }));
+    return { type: "void", what: "'assert'" };
+  }
+
+  // The message names both types, and rendering them on every argument was a large share of
+  // checking natively, so it is made only when the argument doesn't fit.
+  /** @throws {CompileError} */
+  coerceArg(this: Mut<this>, a: Ref<Expr>, type: Type, to: Type, shown: Type): void {
+    try {
+      this.ctx.coerce(a, type, to, ARGUMENT_MISMATCH);
+    } catch (err) {
+      if (!(err instanceof CompileError) || !err.message.includes(ARGUMENT_MISMATCH)) throw err;
+      const said = `argument of type '${this.typing().show(type)}' is not assignable to parameter of type '${this.typing().show(shown)}'`;
+      throw new CompileError(err.code, err.message.replace(ARGUMENT_MISMATCH, said), err.start, err.end, err.note === undefined ? undefined : { ...err.note! });
+    }
+  }
+
+  // A parameter with a default takes a value of its declared type, which this gives: leaving the
+  // argument out gives the default, so a null or an Option where none is declared is refused.
+  /** @throws {CompileError} */
+  defaultedArg(this: Mut<this>, a: Ref<Expr>, type: Type, p: Ref<Param>): Type | undefined {
+    const declared = this.ctx.view().declaredTypes.get(p);
+    if ((declared === undefined) || holdsNull(this.ctx.tables().typing, declared)) return declared;
+    if (holdsNull(this.ctx.tables().typing, type)) throw new CompileError("E0108", "this parameter has a default, so it takes a value, not null or an Option; leave the argument out to use the default", a.start, a.end);
+    return declared;
+  }
+
+  // Values printed, or formatted as util.format does: what isn't a scalar is shown as Node's
+  // util.inspect shows it.
+  /** @throws {CompileError} */
+  shown(this: Mut<this>, args: Ref<Expr[]>) {
+    for (const a of args) {
+      const type = a.kind === "string" ? "void" : this.ctx.read(a);
+      if (this.typing().holdsPart(type, (u) => rustClassOf(this.typing(), u) !== undefined, true)) throw new CompileError("E1004", `printing a '${this.typing().show(type)}' isn't supported, since it holds a Rust value; print what its methods give`, a.start, a.end);
+      if (printable(this.typing(), type)) continue;
+      this.ctx.tables().printed.addId(a.id);
+      const part = this.typing().uninspectable(type);
+      if ((part === undefined)) continue;
+      throw new CompileError("E0510", typeof part !== "string" && (this.typing().kindOf(part) === "function" || this.typing().kindOf(part) === "closure" || this.typing().kindOf(part) === "dyn") ? "printing a function isn't supported yet" : `printing a '${this.typing().show(part)}' isn't supported yet`, a.start, a.end);
+    }
+  }
+}
