@@ -2226,11 +2226,15 @@ type ServeInfo = { hostname: string; port: i64 };
 // while it serves. trace: false
 // keeps the server's requests out of the program's traces, when tracing is on. restart: true has
 // SIGUSR2 start the program again, handing it the listener: once it listens, this one stops
-// accepting and drains, and if it fails to, this one keeps serving.
-type ServeOptions = { port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; headerTimeout?: i64; idleTimeout?: i64; trace?: boolean; restart?: boolean };
+// accepting and drains, and if it fails to, this one keeps serving. limits caps what one HTTP/1
+// request's handler and the tasks it spawns may allocate, spawn besides the handler and spend
+// polling: going over aborts req.signal and answers 503, or 429 for tasks, in place of the
+// handler's response.
+type ServeOptions = { port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; headerTimeout?: i64; idleTimeout?: i64; trace?: boolean; restart?: boolean; limits?: { maxRequestBytes?: i64; maxRequestTasks?: i64; maxRequestCpuMs?: i64 } };
 type ServeHandler = (req: Request) => Promise<Response>;
 // What serve's options settle for each connection, under a name no program can write.
-type __serveLimits = { maxBodySize: i64; headerTimeout: i64; idleTimeout: i64; secure: boolean; trace: boolean };
+// A request budget's limits are 0 for none.
+type __serveLimits = { maxBodySize: i64; headerTimeout: i64; idleTimeout: i64; secure: boolean; trace: boolean; requestBytes: i64; requestTasks: i64; requestCpuMs: i64 };
 // A router's internal names take forms no program can write, so a program's own never hides
 // the HTTP library.
 type __routerNext = (req: Request) => Promise<Response>;
@@ -2266,6 +2270,15 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
   let port: i64 = 8000;
   const p = options.port;
   if (p !== null) port = p;
+  let requestBytes: i64 = 0;
+  let requestTasks: i64 = 0;
+  let requestCpuMs: i64 = 0;
+  const asked = options.limits;
+  if (asked !== null) {
+    requestBytes = Http1.limit(asked.maxRequestBytes, "maxRequestBytes", "bytes");
+    requestTasks = Http1.limit(asked.maxRequestTasks, "maxRequestTasks", "tasks");
+    requestCpuMs = Http1.limit(asked.maxRequestCpuMs, "maxRequestCpuMs", "milliseconds");
+  }
   // A 128 MiB body limit, a 10 second idle timeout, and a minute for a request's head.
   const limits: __serveLimits = {
     maxBodySize: Http1.option(options.maxBodySize, 134217728, "maxBodySize", "bytes"),
@@ -2273,6 +2286,9 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
     idleTimeout: Http1.option(options.idleTimeout, 10000, "idleTimeout", "milliseconds, or 0 for no timeout"),
     secure: options.tls !== null || ready !== null,
     trace: options.trace !== false,
+    requestBytes: requestBytes,
+    requestTasks: requestTasks,
+    requestCpuMs: requestCpuMs,
   };
   const restart = options.restart === true;
   if (restart && unix !== null) throw new IoError("serve's restart option hands over a TCP listener; a unix socket can't be restarted yet");
@@ -2327,6 +2343,10 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
   if (limits.trace && __traceOn()) await __traceSend();
 }
 
+declare function fsh_rt_budget_new(maxBytes: i64, maxTasks: i64, maxCpuMs: i64): i64;
+declare function fsh_rt_budget_enter(budget: i64): void;
+declare function fsh_rt_budget_over(budget: i64): i64;
+declare function fsh_rt_budget_release(budget: i64): void;
 declare function fsh_rt_restart_ready(): void;
 declare function fsh_rt_restart_spawn(port: i64): i64;
 declare function fsh_rt_restart_wait(fd: i64, ms: i64): i64;
@@ -2442,9 +2462,12 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       const keep = Http1.keepAlive(head);
       const method = head.method;
       const version = head.version;
-      // While the handler runs, a watcher aborts the request's signal if the client goes away.
+      // While the handler runs, a watcher aborts the request's signal if the client goes away, and
+      // under serve's limits, so does the request's budget going over.
       const client = new AbortController();
-      const signal = client.signal;
+      const budgeted = limits.requestBytes > 0 || limits.requestTasks > 0 || limits.requestCpuMs > 0;
+      const budget: i64 = budgeted ? unsafe { fsh_rt_budget_new(limits.requestBytes, limits.requestTasks, limits.requestCpuMs) } : 0;
+      const signal = budgeted ? AbortSignal.any([client.signal, __budgetSignal(budget)]) : client.signal;
       const done = new AbortController();
       const watching = spawn(Http1.watch(conn.clone(), client, done.signal));
       // The body is set after, not passed in init, which would copy it.
@@ -2460,18 +2483,25 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       }
       // The handler runs as a task of its own, so a panic in it ends only that task: its client
       // gets a bare 500 and the connection closes, and the server goes on serving.
+      // The budget is entered only while the handler's task is made, which so holds it and hands
+      // it to every task it spawns; the budget's own count is released once the handler answers.
       let res: Response;
       try {
+        if (budgeted) unsafe { fsh_rt_budget_enter(budget) };
         const running = spawn(Http1.handle(handler.clone(), req));
+        if (budgeted) unsafe { fsh_rt_budget_enter(0) };
         if (traced.length > 0) __traceEnter(outer);
         res = await running.join();
       } catch (e) {
-        __traceServed(traced, 500);
+        const spent = Http1.budgetSpent(budget);
+        __traceServed(traced, spent > 0 ? Http1.budgetStatus(spent) : 500);
         done.abort();
         await watching;
-        await Http1.send(conn, new Response("", { status: 500 }), false, true, version);
+        await Http1.send(conn, spent > 0 ? Http1.overBudget(spent) : new Response("", { status: 500 }), false, true, version);
         return;
       }
+      const spent = Http1.budgetSpent(budget);
+      if (spent > 0) res = Http1.overBudget(spent);
       // The span ends here, before the response is written, so one place ends it however the
       // response goes out: its status is the handler's, or the 500 an unsendable one becomes.
       // ponytail: a streamed body's time isn't in the span, and an upgrade refused for its HTTP
@@ -2496,7 +2526,7 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
         return;
       }
       const said = res.headers.get("connection");
-      const close = !keep || stop.aborted || (said !== null && Http1.hasToken(said, "close"));
+      const close = !keep || stop.aborted || spent > 0 || (said !== null && Http1.hasToken(said, "close"));
       // A streamed body is taken out of the response; one that won't be sent is dropped unstarted.
       const byteStream = res.__byteStream();
       if (byteStream !== null && Http1.sendable(res) && res.status !== 204 && res.status !== 304) {
@@ -3776,6 +3806,32 @@ class Http1 {
     return given;
   }
 
+  // A request limit's value, 0 when it isn't given; serve refuses one that isn't positive.
+  static limit(given: i64 | null, name: string, unit: string): i64 throws IoError {
+    if (given === null) return 0;
+    if (given <= 0) throw new IoError("serve's limits." + name + " is " + String(given) + ", but it must be positive; give it in " + unit);
+    return given;
+  }
+
+  // Which of a request budget's limits went over, 0 none, 1 bytes, 2 tasks, 3 CPU, releasing the
+  // count serve holds on it; a budget of 0 is none.
+  static budgetSpent(budget: i64): i64 {
+    if (budget === 0) return 0;
+    const over = unsafe { fsh_rt_budget_over(budget) };
+    unsafe { fsh_rt_budget_release(budget) };
+    return over;
+  }
+
+  static budgetStatus(over: i64): i64 {
+    return over === 2 ? 429 : 503;
+  }
+
+  // The response a request that went over its budget gets in place of its handler's.
+  static overBudget(over: i64): Response {
+    const name = over === 1 ? "maxRequestBytes" : over === 2 ? "maxRequestTasks" : "maxRequestCpuMs";
+    return new Response("request budget exceeded: " + name + "\n", { status: Http1.budgetStatus(over) });
+  }
+
   // The deadline ms from now, or 0, no deadline, for a timeout of 0.
   static after(ms: i64): i64 {
     return ms === 0 ? 0 : nowMs() + ms;
@@ -4308,6 +4364,7 @@ class Http1 {
       case 408 => "Request Timeout",
       case 413 => "Content Too Large",
       case 426 => "Upgrade Required",
+      case 429 => "Too Many Requests",
       case 431 => "Request Header Fields Too Large",
       case 500 => "Internal Server Error",
       case 501 => "Not Implemented",

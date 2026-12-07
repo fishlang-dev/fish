@@ -2258,6 +2258,11 @@ export class Expressions<C extends Context> implements Union<C> {
     if (callee.kind === "ident" && callee.name === "nowMs" && e.start >= STD_BASE && e.args.length === 0) return { type: "i64", what: "'nowMs'" };
     // The signal the first SIGINT or SIGTERM aborts, for std:process's 'shutdown' and the HTTP server.
     if (callee.kind === "ident" && callee.name === "shutdownSignal" && (e.start >= STD_BASE || stdModuleAt(this.ctx.tables().files, e.start) !== undefined) && e.args.length === 0) return { type: this.ctx.tables().typing.blockType("AbortSignal"), what: "'shutdownSignal'" };
+    // The signal a request budget of the std HTTP server's aborts when a limit goes over.
+    if (callee.kind === "ident" && callee.name === "__budgetSignal" && e.start >= STD_BASE && e.args.length === 1) {
+      this.value(e.args[0]!);
+      return { type: this.ctx.tables().typing.blockType("AbortSignal"), what: "'__budgetSignal'" };
+    }
     // The UTF-8 conversions behind the prelude's TextEncoder and TextDecoder, which only they call.
     if (callee.kind === "ident" && (callee.name === "utf8Encode" || callee.name === "utf8Decode") && this.ctx.st.owner !== undefined && this.ctx.typing().rec(this.ctx.st.owner!).name === (callee.name === "utf8Encode" ? "TextEncoder" : "TextDecoder")) {
       this.value(e.args[0]!);
