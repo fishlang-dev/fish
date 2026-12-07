@@ -1381,6 +1381,8 @@ class Http2 {
   // stream or the connection goes.
   static async respond(handler: ServeHandler, req: Request, id: i64, out: Channel<u8[]>, state: shared<__h2State>, gone: AbortSignal, trace: boolean, server: string): Promise<void> {
     const head = req.method === "HEAD";
+    const range = req.method === "GET" ? req.headers.get("range") : null;
+    const ifRange = req.headers.get("if-range");
     const client = req.signal.clone();
     let traced: __traceRecord[] = [];
     let outer: i64[] = [];
@@ -1397,6 +1399,7 @@ class Http2 {
       res = new Response("", { status: 500 });
     }
     Http1.identify(res, server);
+    Http1.ranged(res, range, ifRange);
     // A response HTTP/2 can't carry, a 101 among them, goes out as a 500.
     if (!Http1.sendable(res)) res = new Response("Internal Server Error\n", { status: 500 });
     if (traced.length > 0) __traceServed(traced, res.status);
@@ -2730,6 +2733,9 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       const keep = Http1.keepAlive(head);
       const method = head.method;
       const version = head.version;
+      // RFC 9110 has Range read for a GET alone.
+      const range = method === "GET" ? head.headers.get("range") : null;
+      const ifRange = head.headers.get("if-range");
       // While the handler runs, a watcher aborts the request's signal if the client goes away.
       const client = new AbortController();
       const signal = client.signal;
@@ -2762,6 +2768,7 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
         return;
       }
       Http1.identify(res, limits.server);
+      Http1.ranged(res, range, ifRange);
       // The span ends here, before the response is written, so one place ends it however the
       // response goes out: its status is the handler's, or the 500 an unsendable one becomes.
       // ponytail: a streamed body's time isn't in the span, and an upgrade refused for its HTTP
@@ -3387,6 +3394,7 @@ async function __staticResponse(req: Request, skip: usize, root: string, options
     if (at !== null && mtime - ((mtime % 1000) + 1000) % 1000 <= at) return new Response(null, { status: 304, headers: headers });
   }
   headers.set("content-type", __staticType(path));
+  headers.set("accept-ranges", "bytes");
   try {
     const bytes = await fileRead(path);
     return new Response(bytes, { headers: headers });
@@ -4139,6 +4147,56 @@ class Http1 {
     if (server.length > 0 && !res.headers.has("server")) res.headers.set("server", server);
   }
 
+  // A GET's one bytes range of a whole 200 body, answered as RFC 9110 says: a 206 with those
+  // bytes and Content-Range, or a 416 with the length when no byte is in range. Several ranges,
+  // another unit or a malformed header get the whole body, since the RFC lets a server ignore
+  // Range, as does an If-Range naming neither the response's strong ETag nor its Last-Modified.
+  static ranged(res: Mut<Response>, range: string | null, ifRange: string | null) {
+    if (range === null || res.status !== 200 || res.__streamed()) return;
+    if (ifRange !== null) {
+      const tag = res.headers.get("etag");
+      const modified = res.headers.get("last-modified");
+      const strong = tag !== null && !tag.startsWith("W/") && tag === ifRange;
+      if (!strong && (modified === null || modified !== ifRange)) return;
+    }
+    const spec = range.trim();
+    if (!spec.toLowerCase().startsWith("bytes=") || spec.includes(",")) return;
+    const bounds = spec.slice(6);
+    const dash = bounds.indexOf("-");
+    if (dash < 0) return;
+    const first = bounds.slice(0, dash).trim();
+    const last = bounds.slice(dash + 1).trim();
+    const length = res.__bytes().length as i64;
+    let start: i64 = 0;
+    let end = length - 1;
+    if (first.length === 0) {
+      // A suffix: the last n bytes, or all of a shorter body.
+      const n = Http1.digits(last);
+      if (n < 0) return;
+      start = n >= length ? 0 : length - n;
+      if (n === 0) start = length;
+    } else {
+      start = Http1.digits(first);
+      if (start < 0) return;
+      if (last.length > 0) {
+        const to = Http1.digits(last);
+        if (to < start) return;
+        if (to < end) end = to;
+      }
+    }
+    res.statusText = "";
+    if (start >= length) {
+      res.status = 416;
+      res.headers.set("content-range", "bytes */" + String(length));
+      res.__setBody([]);
+      return;
+    }
+    const bytes = Http1.take(res.__bytes(), start, end + 1);
+    res.status = 206;
+    res.headers.set("content-range", "bytes " + String(start) + "-" + String(end) + "/" + String(length));
+    res.__setBody(bytes);
+  }
+
   // Answers a request the server won't serve, and ends the connection.
   static async refuse(conn: Ref<TcpStream>, status: i64): Promise<void> throws IoError | AbortError {
     const res = new Response(Http1.reasonPhrase(status) + "\\n", { status: status });
@@ -4596,6 +4654,7 @@ class Http1 {
       case 201 => "Created",
       case 202 => "Accepted",
       case 204 => "No Content",
+      case 206 => "Partial Content",
       case 301 => "Moved Permanently",
       case 302 => "Found",
       case 304 => "Not Modified",
@@ -4606,6 +4665,7 @@ class Http1 {
       case 405 => "Method Not Allowed",
       case 408 => "Request Timeout",
       case 413 => "Content Too Large",
+      case 416 => "Range Not Satisfiable",
       case 426 => "Upgrade Required",
       case 431 => "Request Header Fields Too Large",
       case 500 => "Internal Server Error",
