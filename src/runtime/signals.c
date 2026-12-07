@@ -373,6 +373,7 @@ static void fsh_shutdown_caught(int sig) {
 static int32_t fsh_shutdown_code;
 
 static void *fsh_shutdown_flush(void *arg) {
+  (void)arg;
   FILE *streams[2] = { stdout, stderr };
   for (int i = 0; i < 2; i++) {
     if (ftrylockfile(streams[i]) != 0) continue;
@@ -383,6 +384,7 @@ static void *fsh_shutdown_flush(void *arg) {
 }
 
 static void *fsh_shutdown_watch(void *arg) {
+  (void)arg;
   int32_t seen = 0;
   for (;;) {
     unsigned char number;
@@ -466,6 +468,7 @@ static void fsh_signals_caught(int sig) {
 }
 
 static void *fsh_signals_watch(void *arg) {
+  (void)arg;
   for (;;) {
     unsigned char number;
     ssize_t got = read(fsh_signals_pipe[0], &number, 1);

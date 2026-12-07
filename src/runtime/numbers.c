@@ -413,6 +413,7 @@ static _Noreturn void fsh_big_panic(const char *where, const char *reason) {
   fflush(NULL);
   fputs(where, stderr);
   fsh_rt_panic(reason);
+  __builtin_unreachable();
 }
 
 fsh_big *fsh_rt_big_from_u128(unsigned __int128 magnitude, int32_t negative) {

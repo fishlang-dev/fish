@@ -488,7 +488,7 @@ static fsh_task *fsh_waiter_out(fsh_waiters *w, fsh_waiter *n, fsh_slot *slot) {
 static void fsh_wait_on(fsh_waiters *w, fsh_task *t, void *tag) {
   if (fsh_index_find(&w->index, (uintptr_t)t, (uintptr_t)tag)) return;
   fsh_waiter *n = fsh_rt_alloc(sizeof(fsh_waiter));
-  *n = (fsh_waiter){ t, tag, w->tail, NULL };
+  *n = (fsh_waiter){ t, tag, w->tail, NULL, 0 };
   if (w->tail) w->tail->next = n;
   else w->head = n;
   w->tail = n;

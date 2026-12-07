@@ -1,4 +1,6 @@
 
+// Each stub has its real counterpart's parameters and uses none of them.
+#pragma GCC diagnostic ignored "-Wunused-parameter"
 fsh_str *fsh_rt_tls_client(fsh_socket *s, fsh_str *name, fsh_str *ca, fsh_str *alpn) {
   return fsh_rt_str_from_cstring(FSH_STUB_REASON);
 }

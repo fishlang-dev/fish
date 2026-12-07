@@ -1,4 +1,6 @@
 
+// Each stub has its real counterpart's parameters and uses none of them.
+#pragma GCC diagnostic ignored "-Wunused-parameter"
 #include <stdint.h>
 void fsh_rt_panic(const char *message);
 void *fsh_rt_brotli_open(int64_t quality) { fsh_rt_panic(FSH_STUB_REASON); return 0; }
