@@ -13070,6 +13070,13 @@ class Codegen implements PrintHost, ComptimeHost {
         this.emit(`${result} = icmp ne i32 ${yes}, 0`);
         return given(this, result, "boolean");
       }
+      // Its clusters as UAX #29 extends them, so an emoji with its modifiers is one.
+      case "graphemes": {
+        const out = this.alloca(ARRAY);
+        this.emit(`call void @fsh_uni_graphemes(ptr ${out}, ptr ${s})`);
+        this.emit(`${result} = load ${ARRAY}, ptr ${out}`);
+        return given(this, result, this.tables.typing.arrayType("string"));
+      }
       case "toWellFormed":
         this.emit(`${result} = call ptr @fsh_rt_str_to_well_formed(ptr ${s})`);
         return given(this, result, "string");

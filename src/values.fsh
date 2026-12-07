@@ -12857,6 +12857,7 @@ function stringMethods(typing: Mut<Typing>): Record<string, [Type[], Type, usize
     normalize: [["string"], "string", 0],
     isWellFormed: [[], "boolean", 0],
     toWellFormed: [[], "string", 0],
+    graphemes: [[], strings, 0],
   };
 }
 

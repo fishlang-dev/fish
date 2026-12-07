@@ -61,6 +61,7 @@ export const RUNTIME = [
   "declare ptr @fsh_rt_str_trim(ptr, i32)",
   "declare i32 @fsh_rt_str_form(ptr, ptr)",
   "declare ptr @fsh_uni_normalize(ptr, i32)",
+  "declare void @fsh_uni_graphemes(ptr, ptr)",
   "declare i32 @fsh_rt_str_well_formed(ptr)",
   "declare ptr @fsh_rt_str_to_well_formed(ptr)",
   "declare ptr @fsh_rt_str_case(ptr, i32)",
