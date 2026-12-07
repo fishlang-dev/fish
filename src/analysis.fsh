@@ -4,7 +4,7 @@ import { check, type Checked } from "./check.fsh";
 import { newCompilation, stageEnd, stageStart, type Compilation, type Session } from "./compilation.fsh";
 import { CompileError, copyNames, named, type Names, type Source } from "./diag.fsh";
 import { expandMacros } from "./macros.fsh";
-import { sqlSchemaOf } from "./manifest.fsh";
+import { sqlSchemaOf, stylesheetOf } from "./manifest.fsh";
 import { flatten, load, type Loaded } from "./modules.fsh";
 import type { Stmt } from "./parser.fsh";
 import { liftFuzz, stripFuzz } from "./fuzz.fsh";
@@ -17,6 +17,7 @@ import { liftTests, stripTests } from "./tests.fsh";
 export function analyze(session: Session, src: string, file: string, read?: (path: string) => string | undefined): { checked: Checked; sources: Source[] } {
   let compilation = newCompilation(session);
   compilation.sql = sqlSchemaOf(file);
+  compilation.css = stylesheetOf(file);
   let loaded = load(compilation, file, src, read);
   let program: Stmt[] = [];
   try {

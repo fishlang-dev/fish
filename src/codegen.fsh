@@ -22,7 +22,8 @@ import { NodeMap, walk, walkWhile, type AnyNode, type NodeSet } from "./nodes.fs
 import { boxes, heldAsSeveral, innerOf, keepsAll, keepsPart, membersOf, needsDrop, partOf, partsOf, PlaceFaults, Places, sharedPlace, unboxes } from "./places.fsh";
 import { assignedNames, closureAssigned } from "./flow.fsh";
 import { callbacksOnlyCalled, calledThrough } from "./callbacks.fsh";
-import { fileEnd, fileStart, partEnd, partStart, type Started, type Tables } from "./compilation.fsh";
+import { fileEnd, fileStart, partEnd, partStart, type SqlSchemaFile, type Started, type Tables } from "./compilation.fsh";
+import { readStylesheet, shaken } from "./css.fsh";
 import { allWords, byteSize } from "./sizes.fsh";
 import { isWasm } from "./target.fsh";
 import type { Kind, Verdict } from "./narrow.fsh";
@@ -12295,6 +12296,10 @@ class Codegen implements PrintHost, ComptimeHost {
         }
         return made;
       }
+      if (e.callee.kind === "ident" && e.callee.name === "__htmlStylesheet" && !this.cur().calls.has(e)) {
+        const sheet = this.stylesheet();
+        return this.text(sheet);
+      }
       if (e.callee.kind === "ident" && e.callee.name === "__budgetSignal" && !this.cur().calls.has(e)) {
         const budget = this.value(e.args[0]!);
         const made = this.temp();
@@ -17320,6 +17325,19 @@ class Codegen implements PrintHost, ComptimeHost {
     return name;
   }
 
+
+  // The stylesheet fish.toml names under [jsx], keeping the rules the program's JSX classes reach,
+  // or nothing when it names none.
+  // A stylesheet no class was checked against, so never read, and that can't be read is kept whole.
+  stylesheet(this: Mut<this>): string {
+    const file: Ref<SqlSchemaFile | undefined> = this.tables.css;
+    if (file === undefined || file!.text === undefined) return "";
+    try {
+      return shaken(readStylesheet(file!.text!, file!.written, { start: 0, end: 0 }), this.tables.cssUsed);
+    } catch (_e) {
+      return file!.text!;
+    }
+  }
 
   text(this: Mut<this>, value: string): string {
     const made = this.texts.get(value);
