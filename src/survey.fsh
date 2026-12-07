@@ -595,6 +595,8 @@ function exprRules(e: Ref<Expr>, s: Mut<Scan>) {
 
 function callRules(e: Ref<Extract<Expr, { kind: "call" }>>, s: Mut<Scan>) {
   const callee: Ref<Expr> = e.callee;
+  // An HTML element's attributes with a spread among them, which ports as written.
+  if (named(callee, "__htmlAttrs")) return;
   for (const a of e.args) if (a.kind === "spread") s.spreads.push({ at: a.start, name: identName(a.value) });
   const at = callee.kind === "member" ? callee.end - (callee.name.length as usize) : e.start;
   if (named(callee, "setImmediate") || named(callee, "clearImmediate")) note(s, "timerForms", at);

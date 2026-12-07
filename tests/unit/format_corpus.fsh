@@ -40,7 +40,6 @@ const REFUSED: [string, string][] = [
   ["tests/programs/string_raw.fsh > string_raw_invalid_escape_import", "an invalid escape outside String.raw"],
   ["tests/programs/jsx.fsh > jsx_closing_tag", "a closing tag for another element"],
   ["tests/programs/jsx.fsh > jsx_void_with_content", "an element with no content written open"],
-  ["tests/programs/jsx.fsh > jsx_spread_on_element", "a spread into an HTML element's attributes"],
   ["tests/programs/jsx.fsh > jsx_never_closed", "an element never closed"],
   ["tests/programs/jsx.fsh > jsx_attribute_string_unterminated", "an attribute string never closed"],
   ["tests/programs/nesting.fsh > nesting_too_deep", "nesting past what the compiler's stack takes"],
@@ -60,6 +59,7 @@ const SOURCES: string[] = [
   "src/astgen.fsh",
   "src/bindc.fsh",
   "src/bloat.fsh",
+  "src/breaking.fsh",
   "src/bundle.fsh",
   "src/callbacks.fsh",
   "src/capabilities.fsh",
@@ -377,6 +377,7 @@ test("src/ast.fsh formats keeping its comments, parses back to the same tree and
 test("src/astgen.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/astgen.fsh"));
 test("src/bindc.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/bindc.fsh"));
 test("src/bloat.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/bloat.fsh"));
+test("src/breaking.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/breaking.fsh"));
 test("src/bundle.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/bundle.fsh"));
 test("src/callbacks.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/callbacks.fsh"));
 test("src/capabilities.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/capabilities.fsh"));

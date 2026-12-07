@@ -1,6 +1,6 @@
 // `fishc explain-borrows`: a file's source with a line under each place where ownership does
 // something, from what the move checker logged and the ownership errors the check gave.
-import { locate, shown, type BorrowEvent, type CompileError, type Names } from "./diag.fsh";
+import { lineStarts, locate, shown, type BorrowEvent, type CompileError, type Names } from "./diag.fsh";
 import type { Stmt } from "./parser.fsh";
 
 // What is printed under a source line: where on it, how far it is underlined, and its lines of
@@ -22,12 +22,10 @@ function mark(src: string, start: usize, end: usize, lines: string[], order: usi
   return { start, line: at.line, col: at.col, width, lines, order };
 }
 
-// `src`, the text of `file`, with `events` and `errors` under the lines they are on, their
-// offsets into `src`. With `only`, just the lines that range covers.
-export function explainBorrows(src: string, file: string, events: Ref<BorrowEvent[]>, errors: Ref<CompileError[]>, only?: { start: usize; end: usize }): string {
-  // A loop's body is walked more than once and a generic body once per instance, each logging
-  // the same events again. A receiver is lent shared while its arguments run and then mutably
-  // for the call, which the mutable loan alone says.
+// Each event once. A loop's body is walked more than once and a generic body once per instance,
+// each logging the same events again. A receiver is lent shared while its arguments run and then
+// mutably for the call, which the mutable loan alone says.
+function distinct(events: Ref<BorrowEvent[]>): BorrowEvent[] {
   let kept: BorrowEvent[] = [];
   let seen = new Map<string, usize>();
   for (const e of events) {
@@ -38,6 +36,53 @@ export function explainBorrows(src: string, file: string, events: Ref<BorrowEven
       kept.push({ ...e });
     } else if (e.text !== shared(e.text)) kept[same] = { ...e };
   }
+  return kept;
+}
+
+// The offsets lines `first` to `last` of `src` cover, counted from 1, or why they can't be shown.
+export function lineRange(src: string, first: usize, last: usize): { start: usize; end: usize } | string {
+  const starts = lineStarts(src);
+  const count = src.endsWith("\n") ? starts.length - 1 : starts.length;
+  if (first < 1 || last < first) return `'${first}-${last}' isn't a range of lines; give a line, or the first and last lines as in 3-7`;
+  if (first > count) return `line ${first} is past the end of the file, which has ${count} line${count === 1 ? "" : "s"}`;
+  const end = last < starts.length ? starts[last]! - 1 : src.length;
+  return { start: starts[first - 1]!, end };
+}
+
+// Where an offset is, as JSON members named `line` and `col`.
+function placed(src: string, offset: usize, line: string, col: string): string {
+  const at = locate(src, offset);
+  return `"${line}":${at.line},"${col}":${at.col}`;
+}
+
+// What `explainBorrows` shows, as versioned JSON for editors and tools: each move, borrow and
+// ownership conflict in source order, with its 1-based line and column, its end (exclusive) and
+// offsets; a borrow says whether it is mutable and the line its last use is on.
+export function explainJson(src: string, file: string, events: Ref<BorrowEvent[]>, errors: Ref<CompileError[]>, only?: { start: usize; end: usize }): string {
+  const names: Names = { local: new Set(), madeUp: new Map() };
+  let found: { start: usize; order: usize; json: string }[] = [];
+  const within = (start: usize): boolean => only === undefined || (start >= only.start && start < only.end);
+  for (const e of distinct(events)) {
+    if (!within(e.start)) continue;
+    let json = `{"kind":"${e.kind === "move" ? "move" : "borrow"}",${placed(src, e.start, "line", "col")},${placed(src, e.end, "endLine", "endCol")},"start":${e.start},"end":${e.end},"message":${JSON.stringify(shown(e.text, names))}`;
+    if (e.kind === "lend") json += `,"mutable":${e.text !== shared(e.text)}`;
+    if (e.until !== undefined) json += `,"until":${locate(src, e.until).line}`;
+    found.push({ start: e.start, order: found.length, json: `${json}}` });
+  }
+  for (const e of errors) {
+    if (!within(e.start)) continue;
+    let json = `{"kind":"conflict",${placed(src, e.start, "line", "col")},${placed(src, e.end, "endLine", "endCol")},"start":${e.start},"end":${e.end},"code":"${e.code}","message":${JSON.stringify(shown(e.message, names))}`;
+    if (e.note !== undefined) json += `,"note":{${placed(src, e.note.start, "line", "col")},"message":${JSON.stringify(shown(e.note.message, names))}}`;
+    found.push({ start: e.start, order: found.length, json: `${json}}` });
+  }
+  found.sort((a, b) => (a.start !== b.start ? (a.start < b.start ? -1 : 1) : a.order < b.order ? -1 : 1));
+  return `{"version":1,"file":${JSON.stringify(file)},"events":[${found.map((f) => f.json).join(",")}]}`;
+}
+
+// `src`, the text of `file`, with `events` and `errors` under the lines they are on, their
+// offsets into `src`. With `only`, just the lines that range covers.
+export function explainBorrows(src: string, file: string, events: Ref<BorrowEvent[]>, errors: Ref<CompileError[]>, only?: { start: usize; end: usize }): string {
+  const kept = distinct(events);
   const names: Names = { local: new Set(), madeUp: new Map() };
   let marks: Mark[] = [];
   for (const e of kept) {

@@ -835,6 +835,29 @@ facts.set("exit", code);`);
   removed(dir);
 }, { timeout: 60_000 });
 
+test("completion after a string's, an array's, a Map's or a Set's '.' offers what the checker accepts on it", () => {
+  const dir = scratch("fishc-lsp-");
+  const holders = ['const v = "hi";', "const v: i64[] = [1, 2];", "const v = new Map<string, i64>();", "const v = new Set<i64>();"];
+  let driver = "let s = await started(fishc, dir, 0);\n";
+  for (let i: usize = 0; i < holders.length; i++) {
+    const src = `function main() {\n  ${holders[i]!}\n  const _u = v.;\n}\n`;
+    file(dir, `b${i}.fsh`, src);
+    driver += `await opened(s, uriOf(join(dir, "b${i}.fsh")), ${JSON.stringify(src)});\n`;
+    driver += `const r${i} = await asked(s, "textDocument/completion", uriOf(join(dir, "b${i}.fsh")), ${JSON.stringify(spot(src, "v.;", 2))});\n`;
+    driver += `let n${i}: string[] = [];\nfor (const x of items(at(r${i}, "items"))) n${i}.push(shown(at(x, "label")) + ":" + shown(at(x, "kind")));\nfacts.set("b${i}", n${i}.join(" "));\n`;
+  }
+  driver += "const code = await finish(s);\nfacts.set(\"exit\", code);";
+  const r = run(dir, driver);
+  const methods = (names: string) => names.split(" ").map((n) => `${n}:2`).join(" ");
+  same(fact(r, "b0"), `length:10 ${methods("at charAt charCodeAt codePointAt concat endsWith includes indexOf lastIndexOf match matchAll padEnd padStart repeat replace replaceAll search slice split startsWith substring toLowerCase toUpperCase trim trimEnd trimStart")}`, "a string's members");
+  const array = fact(r, "b1");
+  assert(array.startsWith("length:10 capacity:10 ") && array.includes(" push:2") && array.includes(" toSorted:2") && !array.includes("toHex"), `an i64[]'s members: ${array}`);
+  same(fact(r, "b2"), `size:10 ${methods("clear delete entries forEach get has keys set update values")}`, "a Map's members");
+  same(fact(r, "b3"), `size:10 ${methods("add clear delete entries forEach has keys values")}`, "a Set's members");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 60_000 });
+
 test("formatting replaces the whole document with its formatted text, and gives no edit once formatted", () => {
   const dir = scratch("fishc-lsp-");
   const src = "function main(){\nprint( 1 )\n}\n";
@@ -859,7 +882,7 @@ facts.set("exit", code);`);
   removed(dir);
 }, { timeout: 60_000 });
 
-test("code lenses run main and each test", () => {
+test("code lenses run and debug main and each test", () => {
   const dir = scratch("fishc-lsp-");
   const src = 'function main() {\n  print(1);\n}\n\ntest("adds", () => {\n  assert(1 + 1 === 2);\n});\n';
   file(dir, "lens.fsh", src);
@@ -873,7 +896,51 @@ for (const l of items(at(answered, "result"))) lenses.push(canon(at(at(at(l, "ra
 facts.set("lenses", lenses.join("; "));
 const code = await finish(s);
 facts.set("exit", code);`);
-  same(fact(r, "lenses"), `0 Run fsh.run null; 4 Run test fsh.runTest "adds"`, "the lenses");
+  same(fact(r, "lenses"), `0 Run fsh.run null; 0 Debug fsh.debug null; 4 Run test fsh.runTest "adds"; 4 Debug test fsh.debugTest "adds"; 0 Explain borrows fsh.explainBorrows "main"`, "the lenses");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 60_000 });
+
+test("fish/explainBorrows explains a document's unsaved text, or one function in it, and gives another error as fishc check writes it", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = "class P { n: i64; constructor(n: i64) { this.n = n; } }\nexport function take(p: P): void { console.log(p.n); }\nfunction moved(): void {\n  const a = new P(1);\n  take(a);\n  console.log(a.n);\n}\nfunction main() {\n  moved();\n}\n";
+  const bad = 'function main() { const x: i64 = "no"; }\n';
+  file(dir, "explain.fsh", "function main() {}\n");
+  file(dir, "bad.fsh", bad);
+  const r = run(dir, `const uri = uriOf(join(dir, "explain.fsh"));
+const badUri = uriOf(join(dir, "bad.fsh"));
+const doc = (u: string, name: string) => "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(u) + "}" + (name === "" ? "" : ",\\"name\\":" + JSON.stringify(name)) + "}";
+let s = await started(fishc, dir, 0);
+await opened(s, uri, ${JSON.stringify(src)});
+await opened(s, badUri, ${JSON.stringify(bad)});
+const one = await s.request("fish/explainBorrows", doc(uri, "moved"));
+const oneReply = await s.next(answering(one));
+facts.set("moved", shown(at(at(oneReply, "result"), "text")));
+const all = await s.request("fish/explainBorrows", doc(uri, ""));
+const allReply = await s.next(answering(all));
+facts.set("whole", shown(at(at(allReply, "result"), "text")));
+const gone = await s.request("fish/explainBorrows", doc(uri, "gone"));
+const goneReply = await s.next(answering(gone));
+facts.set("gone", canon(at(at(goneReply, "error"), "code")));
+const other = await s.request("fish/explainBorrows", doc(badUri, ""));
+const otherReply = await s.next(answering(other));
+facts.set("other", shown(at(at(otherReply, "result"), "text")));
+const code = await finish(s);
+facts.set("exit", code);`);
+  const note = "'a' moved here: passing it to 'take' hands it over, as if 'take' kept it; pass 'a.clone()' to keep a copy";
+  const moved = ` 3 | function moved(): void {
+ 4 |   const a = new P(1);
+ 5 |   take(a);
+   |        ^ ${note}
+ 6 |   console.log(a.n);
+   |               ^^^ error[E0201]: 'a.n' can't be used here because 'a' was moved
+   |                   line 5: ${note}
+   |                   the rest of this function isn't analysed past this error
+ 7 | }`;
+  same(fact(r, "moved"), moved, "one function, from the unsaved text");
+  assert(fact(r, "whole").includes(" 1 | class P") && fact(r, "whole").includes("error[E0201]") && fact(r, "whole").includes("10 | }"), `the whole document: ${fact(r, "whole")}`);
+  same(fact(r, "gone"), "-32602", "a function the document lacks");
+  assert(fact(r, "other").includes("error[E0101]") && fact(r, "other").includes("bad.fsh:1:34:"), `another error: ${fact(r, "other")}`);
   exited(r, 0);
   removed(dir);
 }, { timeout: 60_000 });

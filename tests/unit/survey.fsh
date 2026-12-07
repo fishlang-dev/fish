@@ -261,6 +261,16 @@ test("JSX is read, and counted as a rewrite to guide", () => {
   done(dir);
 });
 
+test("a spread on an HTML element is read as JSX, not as a spread argument", () => {
+  const dir = project([["button.tsx", "const props = { id: 'a' };\nconst b = <button type=\"button\" {...props} />;\n"]]);
+  const r = survey(dir);
+  same(`${r.lines} ${r.unread.files}`, "2 0", "lines read and files unread");
+  const jsx = r.rules[rule(r, "jsx", false)]!.count;
+  assert(jsx === 1, `jsx counts ${jsx}`);
+  assert(!r.rules.some((x) => x.id === "spread" && x.count > 0) && !r.waiting.some((x) => x.id === "spread" && x.count > 0), "no spread argument counted");
+  done(dir);
+});
+
 test("a file that can't be read adds its own blocker, not its lines", () => {
   const dir = project([["ok.ts", "delete o.k;\n"], ["bad.ts", "let x!: number;\nconst = ;\n"], ["view.tsx", "const v = <div>;\n"]]);
   const r = survey(dir);
@@ -766,11 +776,11 @@ test("kysely is replaced by std:query", () => {
 });
 
 test("the OpenTelemetry packages are replaced by std's std:trace module", () => {
-  const dir = project([["package.json", '{"dependencies":{"@opentelemetry/api":"1","@opentelemetry/sdk-node":"0.57","@opentelemetry/exporter-trace-otlp-http":"0.57"}}'], ["a.ts", "const x = 1;\n"]]);
+  const dir = project([["package.json", '{"dependencies":{"@opentelemetry/api":"1","@opentelemetry/sdk-node":"0.57","@opentelemetry/exporter-trace-otlp-http":"0.57","@opentelemetry/instrumentation-http":"0.57","@opentelemetry/instrumentation-pg":"0.50"}}'], ["a.ts", "const x = 1;\n"]]);
   const d = depsOf(dir);
-  same(countsOf(d), "std 3, planned 0, native 0, pure 0, unknown 0", "the counts");
+  same(countsOf(d), "std 5, planned 0, native 0, pure 0, unknown 0", "the counts");
   const tracing = "the std:trace module false";
-  list(equivalents(d), [tracing, tracing, tracing], "the equivalents");
+  list(equivalents(d), [tracing, tracing, tracing, tracing, tracing], "the equivalents");
   done(dir);
 });
 

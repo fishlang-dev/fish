@@ -14764,12 +14764,15 @@ int64_t fsh_rt_sqlite_database(void) {
   return (int64_t)(intptr_t)d;
 }
 
-// Opens the file at path, made if it isn't there, or a database in memory for ":memory:". A
-// connection another holds waits up to five seconds for it rather than failing at once.
-int64_t fsh_rt_sqlite_open(int64_t handle, const char *path) {
+// Opens the file at path, made if it isn't there unless readonly, or a database in memory for
+// ":memory:". A connection another holds waits up to timeout milliseconds for it rather than
+// failing at once.
+int64_t fsh_rt_sqlite_open(int64_t handle, const char *path, int64_t readonly, int64_t timeout, int64_t wal) {
   fsh_sqlite_db *d = fsh_sqlite_db_of(handle);
-  int rc = sqlite3_open_v2(path, &d->db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, NULL);
-  if (rc == SQLITE_OK) sqlite3_busy_timeout(d->db, 5000);
+  int flags = readonly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE;
+  int rc = sqlite3_open_v2(path, &d->db, flags | SQLITE_OPEN_FULLMUTEX, NULL);
+  if (rc == SQLITE_OK) sqlite3_busy_timeout(d->db, timeout > INT_MAX ? INT_MAX : (int)timeout);
+  if (rc == SQLITE_OK && wal) rc = sqlite3_exec(d->db, "pragma journal_mode = wal", NULL, NULL, NULL);
   return rc & 0xff;
 }
 
@@ -14886,6 +14889,11 @@ int64_t fsh_rt_sqlite_prepare(int64_t handle, const char *sql, int64_t length) {
   sqlite3_finalize(s->stmt);
   s->stmt = NULL;
   return SQLITE_ERROR;
+}
+
+// Runs every statement in sql, stopping at the first that fails, under the lock a run holds.
+int64_t fsh_rt_sqlite_exec(int64_t handle, const char *sql) {
+  return sqlite3_exec(fsh_sqlite_stmt_of(handle)->db->db, sql, NULL, NULL, NULL) & 0xff;
 }
 
 // Readies a statement kept from an earlier run for another, its parameters all NULL again.

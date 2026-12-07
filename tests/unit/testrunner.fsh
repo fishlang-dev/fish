@@ -179,6 +179,20 @@ test("the test program lists its tests and runs one by its index", () => {
   removed(root);
 }, { timeout: 30_000 });
 
+test("-g -o builds the tests for a debugger and runs none, listing each picked test by the index it runs by", () => {
+  const root = scratch("fish-test-");
+  const dir = pkg(root, "debugged", [["src/main.fsh", passing()]]);
+  const out = join(root, "debug-tests");
+  equal(fishcTest(dir, ["adds", "-g", "-o", out]), { code: 0, out: "0 adds\n1 adds again\n", err: "" }, "fishc test adds -g -o");
+  const one = spawnSync(out, ["1"]).status ?? -1;
+  assert(one === 0, `running test 1 exited with ${one}`);
+  const alone = fishcTest(dir, ["-g"]);
+  assert(alone.code === 2, `fishc test -g exited with ${alone.code}`);
+  const watched = fishcTest(dir, ["-g", "-o", out, "--watch"]);
+  assert(watched.code === 2, `fishc test -g -o --watch exited with ${watched.code}`);
+  removed(root);
+}, { timeout: 60_000 });
+
 test("a package with no tests says so and exits 0", () => {
   const root = scratch("fish-test-");
   equal(fishcTest(pkg(root, "untested", [["src/main.fsh", "function main() {}\n"]]), []), { code: 0, out: "no tests found\n", err: "" }, "fishc test");

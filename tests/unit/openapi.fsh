@@ -3,6 +3,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { analyze, indented } from "../../src/main.fsh";
+import { breakingChanges } from "../../src/breaking.fsh";
 import { openapiOf } from "../../src/openapi.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
 import { fishc, ran, read, removed, same, scratch } from "./support.fsh";
@@ -179,6 +180,32 @@ app.get(computed, async (_req) => new Response("x")): its path isn't written as 
 other.get("/x", async (_req) => new Response("x")): its router is mounted under a prefix that isn't written as a string, or in a router that isn't held in a local variable`, "the routes left out");
 }, { timeout: 60_000 });
 
+const BEFORE = `{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{"/users":{"get":{"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"array","items":{"$ref":"#/components/schemas/User"}}}}}}},"post":{"requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/NewUser"}}}},"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"$ref":"#/components/schemas/User"}}}}}}},"/users/{id}":{"delete":{"responses":{"204":{"description":"No Content"}}}},"/ping":{"put":{"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"boolean"}}}}}}}},"components":{"schemas":{"NewUser":{"type":"object","properties":{"age":{"type":"number"},"count":{"type":"integer"},"name":{"type":"string"},"role":{"enum":["admin","user"]}},"required":["name"]},"User":{"type":"object","properties":{"email":{"type":"string"},"id":{"type":"integer"},"name":{"type":"string"},"next":{"anyOf":[{"$ref":"#/components/schemas/User"},{"type":"null"}]}},"required":["email","id","name","next"]}}}}`;
+
+test("an openapi diff reports what breaks a client: removed routes and response fields, newly required and narrowed request fields", () => {
+  const after = BEFORE.replace(`,"/users/{id}":{"delete":{"responses":{"204":{"description":"No Content"}}}}`, "")
+    .replace(`"age":{"type":"number"},"count":{"type":"integer"}`, `"age":{"type":"integer"},"count":{"type":"number"},"email":{"type":"string"}`)
+    .replace(`"role":{"enum":["admin","user"]}},"required":["name"]`, `"role":{"enum":["admin"]}},"required":["email","name"]`)
+    .replace(`"properties":{"email":{"type":"string"},"id"`, `"properties":{"id"`)
+    .replace(`"required":["email","id","name","next"]`, `"required":["id","name","next"]`)
+    .replace(`"/ping":{"put":{"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"boolean"}}}}}}}`, `"/ping":{"put":{"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"string"}}}},"responses":{"204":{"description":"No Content"}}}}`);
+  try {
+    same(breakingChanges(BEFORE, after).join("\n"), [
+      "removed route: DELETE /users/{id}",
+      "newly required request body: PUT /ping",
+      "removed response body: PUT /ping",
+      "removed response field: GET /users response[].email",
+      "narrowed request type: POST /users body.age accepted number, now integer",
+      "narrowed request type: POST /users body.role accepted \"admin\" | \"user\", now \"admin\"",
+      "newly required request field: POST /users body.email",
+      "removed response field: POST /users response.email",
+    ].join("\n"), "the breaking changes");
+    same(breakingChanges(BEFORE, BEFORE).join("\n"), "", "the same document");
+  } catch (e) {
+    assert(false, `a document doesn't read: ${e.message}`);
+  }
+});
+
 const SERVICE = `type NewUser = { name: string };
 type User = { id: i64; name: string };
 async function main(): Promise<void> {
@@ -204,21 +231,40 @@ function project(files: Ref<[string, string][]>): string {
   return dir;
 }
 
+// The warning `fishc openapi` gives for SERVICE's route with a computed path.
+function serviceLeftOut(): string {
+  const call = `app.get(path, async (_req) => new Response("x"))`;
+  return `main.fsh:7:3: warning[W0003]: this route is left out of the document: its path isn't written as a string\n 7 |   ${call};\n   |   ${"^".repeat(call.length)}\n`;
+}
+
 test("fishc openapi prints a program's document, names a route it leaves out, and -o writes the same text", () => {
   const dir = project([["main.fsh", SERVICE]]);
-  const call = `app.get(path, async (_req) => new Response("x"))`;
-  const left = `main.fsh:7:3: warning[W0003]: this route is left out of the document: its path isn't written as a string\n 7 |   ${call};\n   |   ${"^".repeat(call.length)}\n`;
+  const left = serviceLeftOut();
+  ran(fishc(dir, ["openapi", "main.fsh"]), 0, `${SERVICE_DOCUMENT}\n`, left, "the compact document on stdout");
   const document = `${indented(SERVICE_DOCUMENT)}\n`;
-  ran(fishc(dir, ["openapi", "main.fsh"]), 0, document, left, "the document on stdout");
-  ran(fishc(dir, ["openapi", "main.fsh", "-o", "api.json"]), 0, "", left, "the document written to a file");
+  ran(fishc(dir, ["openapi", "main.fsh", "--pretty"]), 0, document, left, "--pretty");
+  ran(fishc(dir, ["openapi", "main.fsh", "--pretty", "-o", "api.json"]), 0, "", left, "the document written to a file");
   same(read(join(dir, "api.json")), document, "the file -o wrote");
   removed(dir);
+}, { timeout: 120_000 });
+
+test("fishc openapi --strict exits 1 when a route is left out, after writing the document", () => {
+  const dir = project([["main.fsh", SERVICE]]);
+  ran(fishc(dir, ["openapi", "main.fsh", "--strict", "-o", "api.json"]), 1, "", `${serviceLeftOut()}fishc openapi: --strict: 1 route is left out of the document\n`, "--strict with a route left out");
+  same(read(join(dir, "api.json")), `${SERVICE_DOCUMENT}\n`, "the file --strict still wrote");
+  removed(dir);
+  const typed = project([["main.fsh", SERVICE.replace(`  const path = "/computed";\n  app.get(path, async (_req) => new Response("x"));\n`, "")]]);
+  const kept = fishc(typed, ["openapi", "main.fsh", "--strict"]);
+  assert(kept.code === 0 && kept.err === "", `--strict with every route described:\ncode ${kept.code}\nstderr:\n${kept.err}`);
+  removed(typed);
 }, { timeout: 120_000 });
 
 test("fishc openapi takes its title and version from the package's manifest", () => {
   const dir = project([["fish.toml", `[package]\nname = "shop"\nversion = "1.2.0"\nentry = "main.fsh"\n`], ["main.fsh", SERVICE]]);
   const got = fishc(dir, ["openapi", "main.fsh"]);
-  same(got.out, `${indented(SERVICE_DOCUMENT.replace(`"title":"main.fsh","version":"0.0.0"`, `"title":"shop","version":"1.2.0"`))}\n`, "the document of a package's entry");
+  same(got.out, `${SERVICE_DOCUMENT.replace(`"title":"main.fsh","version":"0.0.0"`, `"title":"shop","version":"1.2.0"`)}\n`, "the document of a package's entry");
+  const named = fishc(dir, ["openapi", "main.fsh", "--title", "Shop API", "--version", "2.0.0"]);
+  same(named.out, `${SERVICE_DOCUMENT.replace(`"title":"main.fsh","version":"0.0.0"`, `"title":"Shop API","version":"2.0.0"`)}\n`, "--title and --version over the manifest's");
   removed(dir);
 }, { timeout: 120_000 });
 
@@ -228,7 +274,62 @@ test("fishc openapi prints a compile error as fishc check does, and its usage fo
   const checked = fishc(dir, ["check", "main.fsh"]);
   assert(bad.code === 1 && bad.out === "" && bad.err.includes("error[E0"), `a program that doesn't check:\ncode ${bad.code}\nstdout:\n${bad.out}\nstderr:\n${bad.err}`);
   same(bad.err, checked.err, "the error as fishc check prints it");
-  ran(fishc(dir, ["openapi"]), 2, "", "usage: fishc openapi <file.fsh> [-o <out>]\n", "no file");
-  ran(fishc(dir, ["openapi", "main.fsh", "--release"]), 2, "", "usage: fishc openapi <file.fsh> [-o <out>]\n", "a flag it doesn't take");
+  ran(fishc(dir, ["openapi"]), 2, "", "usage: fishc openapi <file.fsh> [--pretty] [--title <title>] [--version <version>] [--strict] [-o <out>] [--diff <baseline.json>]\n", "no file");
+  ran(fishc(dir, ["openapi", "main.fsh", "--release"]), 2, "", "usage: fishc openapi <file.fsh> [--pretty] [--title <title>] [--version <version>] [--strict] [-o <out>] [--diff <baseline.json>]\n", "a flag it doesn't take");
+  removed(dir);
+}, { timeout: 120_000 });
+
+test("fishc openapi --diff passes a program against its own saved document and fails one whose contract broke", () => {
+  const dir = project([["main.fsh", SERVICE], ["base.json", SERVICE_DOCUMENT]]);
+  const left = fishc(dir, ["openapi", "main.fsh"]).err;
+  ran(fishc(dir, ["openapi", "main.fsh", "--diff", "base.json"]), 0, "no breaking changes from base.json\n", left, "the same contract");
+  try {
+    writeFileSync(join(dir, "main.fsh"), SERVICE.replace("type NewUser = { name: string };", "type NewUser = { name: string; email: string };").replace("type User = { id: i64; name: string };", "type User = { id: i64 };").replace("name: body.name", ""));
+  } catch (e) {
+    assert(false, `can't edit the program: ${e.message}`);
+  }
+  const broke = fishc(dir, ["openapi", "main.fsh", "--diff", "base.json", "-o", "next.json"]);
+  same(`${broke.code}\n${broke.out}`, "1\nnewly required request field: POST /users body.email\nremoved response field: POST /users response.name\n", "a broken contract");
+  assert(read(join(dir, "next.json")).includes(`"email"`), "-o still writes the document");
+  const missing = fishc(dir, ["openapi", "main.fsh", "--diff", "nope.json"]);
+  assert(missing.code === 2 && missing.err.includes("can't read 'nope.json'"), `a missing baseline:\n${missing.err}`);
+  removed(dir);
+}, { timeout: 120_000 });
+
+const TYPES = `export class User {
+  name: string;
+  age: i64;
+  constructor(name: string, age: i64) {
+    this.name = name;
+    this.age = age;
+  }
+}
+export type Page<T> = { items: T[]; next?: string };
+function main() {}
+`;
+
+const USER = `{"type":"object","properties":{"age":{"type":"integer"},"name":{"type":"string"}},"required":["age","name"]}`;
+const DRAFT = `"$schema":"https://json-schema.org/draft/2020-12/schema"`;
+
+test("fishc schema prints a type's standalone JSON Schema, its classes under $defs", () => {
+  const dir = project([["main.fsh", TYPES]]);
+  const user = `{${DRAFT},"title":"User","$ref":"#/$defs/User","$defs":{"User":${USER}}}`;
+  ran(fishc(dir, ["schema", "main.fsh", "User"]), 0, `${user}\n`, "", "a class");
+  const page = `{${DRAFT},"title":"Page<User>","type":"object","properties":{"items":{"type":"array","items":{"$ref":"#/$defs/User"}},"next":{"anyOf":[{"type":"string"},{"type":"null"}]}},"required":["items","next"],"$defs":{"User":${USER}}}`;
+  ran(fishc(dir, ["schema", "main.fsh", "Page<User>"]), 0, `${page}\n`, "", "a generic alias given its argument");
+  ran(fishc(dir, ["schema", "main.fsh", "i64"]), 0, `{${DRAFT},"title":"i64","type":"integer"}\n`, "", "a primitive");
+  ran(fishc(dir, ["schema", "main.fsh", "User", "--pretty"]), 0, `${indented(user)}\n`, "", "--pretty");
+  ran(fishc(dir, ["schema", "main.fsh", "User", "--pretty", "-o", "user.json"]), 0, "", "", "-o");
+  same(read(join(dir, "user.json")), `${indented(user)}\n`, "the file -o wrote");
+  removed(dir);
+}, { timeout: 120_000 });
+
+test("fishc schema refuses a generic type with no arguments, a type it can't find, and wrong usage", () => {
+  const dir = project([["main.fsh", TYPES]]);
+  ran(fishc(dir, ["schema", "main.fsh", "Page"]), 2, "", "fishc schema: 'Page' is generic, so it has no schema until its type arguments are given; name it with them, as in 'Page<string>'\n", "a generic alias");
+  const missing = fishc(dir, ["schema", "main.fsh", "Nope"]);
+  assert(missing.code === 1 && missing.out === "" && missing.err.includes("error[E0105]: cannot find type 'Nope'"), `a type the file lacks:\ncode ${missing.code}\nstderr:\n${missing.err}`);
+  ran(fishc(dir, ["schema", "main.fsh"]), 2, "", "usage: fishc schema <file.fsh> <TypeName> [--pretty] [-o <out>]\n", "no type");
+  ran(fishc(dir, ["schema", "main.fsh", "User", "--release"]), 2, "", "usage: fishc schema <file.fsh> <TypeName> [--pretty] [-o <out>]\n", "a flag it doesn't take");
   removed(dir);
 }, { timeout: 120_000 });

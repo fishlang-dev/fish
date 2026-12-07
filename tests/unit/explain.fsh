@@ -3,7 +3,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CompileError, type BorrowEvent } from "../../src/diag.fsh";
-import { explainBorrows } from "../../src/explain.fsh";
+import { explainBorrows, explainJson, lineRange } from "../../src/explain.fsh";
 import { analyze } from "../../src/main.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
 import { fishc, ran, removed, same, scratch } from "./support.fsh";
@@ -139,6 +139,28 @@ test("explain-borrows prints only a range's lines and what is on them", () => {
   same(explainBorrows(SHOWN, "t.fsh", shownEvents(), [], { start: 0, end: at("{", 1) }), "nothing moves or is lent in lines 1 to 1 of t.fsh", "a line with nothing on it");
 });
 
+test("explain-borrows --json gives each event once, in source order, with its place, until line and note", () => {
+  const error = new CompileError("E0201", "'a' was moved, so it can't be used here", at("    a,", 4), at("    a,", 5), { message: MOVED, start: at("take(a)", 5), end: at("take(a)", 6) });
+  same(explainJson(SHOWN, "t.fsh", shownEvents(), [error]), `{"version":1,"file":"t.fsh","events":[${[
+    `{"kind":"move","line":3,"col":8,"endLine":3,"endCol":9,"start":45,"end":46,"message":"${MOVED}"}`,
+    `{"kind":"borrow","line":3,"col":22,"endLine":3,"endCol":23,"start":59,"end":60,"message":"'b' is lent to 'r'","mutable":false,"until":6}`,
+    `{"kind":"borrow","line":4,"col":3,"endLine":6,"endCol":7,"start":64,"end":90,"message":"'x' is lent mutably to 'log' for this call","mutable":true}`,
+    `{"kind":"conflict","line":5,"col":5,"endLine":5,"endCol":6,"start":81,"end":82,"code":"E0201","message":"'a' was moved, so it can't be used here","note":{"line":3,"col":8,"message":"${MOVED}"}}`,
+  ].join(",")}]}`, "the whole file");
+  same(explainJson(SHOWN, "t.fsh", shownEvents(), [], { start: 0, end: at("{", 1) }), `{"version":1,"file":"t.fsh","events":[]}`, "a range with nothing in it");
+});
+
+test("explain-borrows' line ranges cover whole lines, and refuse lines the file doesn't have", () => {
+  const one = lineRange(SHOWN, 3, 3);
+  assert(typeof one !== "string" && one.start === at("  take") && one.end === at("  console") - 1, "line 3");
+  const rest = lineRange(SHOWN, 6, 99);
+  assert(typeof rest !== "string" && rest.start === at("    r);") && rest.end === SHOWN.length, "line 6 on, past the end");
+  const past = lineRange(SHOWN, 8, 8);
+  same(typeof past === "string" ? past : "a range", "line 8 is past the end of the file, which has 7 lines", "past the end");
+  const backwards = lineRange(SHOWN, 5, 3);
+  same(typeof backwards === "string" ? backwards : "a range", "'5-3' isn't a range of lines; give a line, or the first and last lines as in 3-7", "backwards");
+});
+
 test("explain-borrows says when a loan ends on its own line, and fits the gutter to the last line's number", () => {
   const src = `${"//\n".repeat(9)}const r = b; use(r);\n`;
   const b = src.indexOf("= b") as usize + 2;
@@ -245,7 +267,21 @@ test("fishc explain-borrows leaves other errors to be printed as fishc check pri
 test("fishc explain-borrows with nothing to show, or no file, says so", () => {
   const dir = fixture(`function main() { console.log(1); }\n`);
   ran(fishc(dir, ["explain-borrows", "main.fsh"]), 0, "nothing moves or is lent in main.fsh\n", "", "a file with no moves");
-  ran(fishc(dir, ["explain-borrows"]), 2, "", "usage: fishc explain-borrows <file.fsh> [--fn <name>]\n", "no file");
-  ran(fishc(dir, ["explain-borrows", "main.fsh", "--release"]), 2, "", "usage: fishc explain-borrows <file.fsh> [--fn <name>]\n", "a flag it doesn't take");
+  ran(fishc(dir, ["explain-borrows"]), 2, "", "usage: fishc explain-borrows <file.fsh> [--fn <name> | --line <start>[-<end>]] [--json]\n", "no file");
+  ran(fishc(dir, ["explain-borrows", "main.fsh", "--release"]), 2, "", "usage: fishc explain-borrows <file.fsh> [--fn <name> | --line <start>[-<end>]] [--json]\n", "a flag it doesn't take");
+  removed(dir);
+}, { timeout: 60_000 });
+
+test("fishc explain-borrows --line prints a range of lines, and --json the same events as JSON", () => {
+  const dir = fixture(program());
+  ran(fishc(dir, ["explain-borrows", "main.fsh", "--line", "10-12"]), 0, `${lentLines().split("\n").slice(2, -1).join("\n")}\n`, "", "--line 10-12");
+  const json = fishc(dir, ["explain-borrows", "main.fsh", "--fn", "lent", "--json"]);
+  assert(json.code === 0 && json.err === "", `--json exited with ${json.code}: ${json.err}`);
+  assert(json.out.startsWith(`{"version":1,"file":"main.fsh","events":[{"kind":"borrow","line":10,"col":21,`), `--json: ${json.out}`);
+  assert(json.out.includes(`"until":12}`) && json.out.includes(`{"kind":"conflict","line":11,"col":3,`) && json.out.includes(`"code":"E0203"`), `--json: ${json.out}`);
+  assert(json.out.split(`"kind":`).length === 3, `--json gives more than the loan and the conflict: ${json.out}`);
+  ran(fishc(dir, ["explain-borrows", "main.fsh", "--line", "40"]), 2, "", "fishc explain-borrows: line 40 is past the end of the file, which has 17 lines\n", "a line past the end");
+  ran(fishc(dir, ["explain-borrows", "main.fsh", "--line", "3-x"]), 2, "", "fishc explain-borrows: '--line 3-x' isn't a line or a range of lines; give one as in --line 12 or --line 3-7\n", "a range that isn't one");
+  ran(fishc(dir, ["explain-borrows", "main.fsh", "--fn", "lent", "--line", "3"]), 2, "", "fishc explain-borrows: give '--fn' or '--line', not both\n", "both");
   removed(dir);
 }, { timeout: 60_000 });

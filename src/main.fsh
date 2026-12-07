@@ -10,7 +10,7 @@ import { demangled, helperName, namesFrom, namesText, plainName } from "./demang
 import { buildFor, fileCosts, formatFiles, formatMemory, formatTimings, formatUsage, FRONT_END, NATIVE_STAGES, newCompilation, newSession, newTimings, objectsNote, partEnd, partStart, stageEnd, stageStart, STOP_STAGES, stopAfter, type BuildFlag, type Compilation, type Peaks, type Reading, type Session, type Tables, type Timings } from "./compilation.fsh";
 import { expanded, sourced } from "./analysis.fsh";
 import { cachedSession } from "./mathlib.fsh";
-import { CompileError, copyNames, formatError, movedOffset, type BorrowEvent, type Names, type Source } from "./diag.fsh";
+import { CompileError, copyNames, formatError, movedOffset, type Names, type Source } from "./diag.fsh";
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
 import { resolvePackages } from "./dependencies.fsh";
 import { workspaceAbove, workspaceOf, type Member, type Workspace } from "./workspace.fsh";
@@ -34,22 +34,23 @@ import { browserFiles, loader } from "./wasi.fsh";
 import { zipped } from "./serverless.fsh";
 import { fishFiles, formatPaths, formatStdin, rewrite } from "./fmt.fsh";
 import { EXERCISES, exerciseText, FOLDER } from "./learn.fsh";
-import { commandNamed, helpOf, overview, usageOf, VERSION } from "./commands.fsh";
+import { commandNamed, completionScript, helpOf, overview, usageOf, VERSION } from "./commands.fsh";
 import { documented, indexPage, modulePage, pageName, type Documented } from "./docs.fsh";
 import { displayFixPath, fixProgram } from "./fix.fsh";
 import { formatReproducer, fuzzHarnessImports, fuzzHarnessMain, liftFuzz, shellQuote, type FuzzTarget } from "./fuzz.fsh";
-import { serveLsp } from "./lsp.fsh";
+import { explainChecked, serveLsp } from "./lsp.fsh";
 import { directive, fix, migrations, REJECTS, type Imported } from "./migrate.fsh";
 import { dependencies, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, stopTests, testFunctions, testNamesIn, type Outcome, type RunOptions, type Test } from "./tests.fsh";
 import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
 import { compare, formatComparison, formatReport, readReport, sources, survey, type Report as SurveyReport } from "./survey.fsh";
 import { explain } from "./codes.fsh";
-import { explainBorrows, functionsIn } from "./explain.fsh";
-import { openapiOf, type LeftOut } from "./openapi.fsh";
+import { functionsIn, lineRange } from "./explain.fsh";
+import { breakingChanges } from "./breaking.fsh";
+import { jsonSchemaOf, openapiOf, type LeftOut } from "./openapi.fsh";
 import { clientOf, typesOf } from "./client.fsh";
 import { bindHeader } from "./bindc.fsh";
 import { heapDiffFiles } from "./heap.fsh";
-import { complete, entries, program, REPL_VALUE, shown, thrownBy, type Entry, type ReplState } from "./repl.fsh";
+import { command, COMMANDS, complete, entries, isMain, program, REPL_VALUE, shown, thrownBy, type Entry, type ReplState } from "./repl.fsh";
 import { comptimeBody, comptimeTest } from "./comptime.fsh";
 import type { InstanceId } from "./arenas.fsh";
 import type { Checked, Instance } from "./check.fsh";
@@ -57,7 +58,7 @@ import type { Type, Typing } from "./typing.fsh";
 import { rustShim, type Shim } from "./rustshim.fsh";
 import { split, syncUnwind } from "./split.fsh";
 import { allocators, allocs, allocsJson, formatAllocs } from "./allocs.fsh";
-import { formatLayouts, layoutsJson, layoutsOf, probing } from "./typelayout.fsh";
+import { formatLayouts, laidOutCheck, layoutsJson, layoutsOf, probedType, probing } from "./typelayout.fsh";
 import { binaryFunctions, bloat, bloatJson, formatBloat, irFunctions, type Sized } from "./bloat.fsh";
 import { withDebugInfo } from "./debuginfo.fsh";
 import { coverageReport, withCoverage } from "./coverage.fsh";
@@ -68,7 +69,7 @@ import { cachedScript, keepScript, scriptBuildPath } from "./scripts.fsh";
 import { type Kept } from "./incremental.fsh";
 import { checkedProgram, checkedSource, Queries } from "./queries.fsh";
 import { fileAt } from "./program.fsh";
-import { STD_BASE } from "./std.fsh";
+import { programMade, STD_BASE } from "./std.fsh";
 import { serveDaemon, viaDaemon, type DaemonRequest, type Served } from "./daemon.fsh";
 import { compilerDigest } from "./checkcache.fsh";
 
@@ -788,7 +789,7 @@ function partSymbols(pieces: Ref<string[]>, checked: Ref<Checked>, release: bool
     // A function taking large values through pointers has a body under a second name, which goes
     // with it; a name no function has is never asked for.
     const symbols = [symbolIn(arenas, i, names), pointerSymbol(symbolIn(arenas, i, names))];
-    if (body.start >= STD_BASE) {
+    if (body.start >= STD_BASE && !programMade(body.name)) {
       for (const symbol of symbols) std.push(symbol);
       continue;
     }
@@ -978,7 +979,7 @@ export type BuiltTests = { tests: Test[]; ran: Map<usize, Outcome> };
 // when one of them does what comptime code can't. With `coverage` the program is counted for
 // `fishc test --coverage`, built as one module, as the counters' mapping lives in one.
 /** @throws {CompileError | Error | IoError | JsonError} */
-export function buildTests(session: BuildSession, dir: string, files: Ref<string[]>, out: string, release = false, interpret = false, wanted: string | undefined = undefined, docs = false, coverage = false): BuiltTests {
+export function buildTests(session: BuildSession, dir: string, files: Ref<string[]>, out: string, release = false, interpret = false, wanted: string | undefined = undefined, docs = false, coverage = false, debug = false): BuiltTests {
   // The harness is read as the manifest's path, which every package has and no `.fsh` file is, so
   // the files' names are written from the package's directory.
   const entry = join(dir, MANIFEST);
@@ -1015,18 +1016,18 @@ export function buildTests(session: BuildSession, dir: string, files: Ref<string
     if (tests.every((t) => ran.has(t.index) || (wanted !== undefined && !t.name.includes(wanted)))) return { tests, ran };
   }
   const sources = [...loaded.sources];
-  const made = generated(checked, loaded, { src, file: entry, release, panic: "unwind", sources, harness: true, debug: coverage, coverage });
+  const made = generated(checked, loaded, { src, file: entry, release, panic: "unwind", sources, harness: true, debug: coverage || debug, coverage });
   const shim = rustShim(made.loaded.rust, made.checked);
   const host = hostTarget();
   let halves: { cached: Unit[]; program: string } = { cached: [], program: "" };
   if (coverage) halves.program = made.ir.join("\n");
   else {
-    const split = parts(made.ir, partSymbols(made.ir, made.checked, release), release, host);
+    const split = parts(made.ir, partSymbols(made.ir, made.checked, release, debug), release, host, debug);
     halves = { cached: split.cached, program: split.program };
   }
   let building = together(made.checked.tables.session, caches);
   let known = new Map<string, string[]>();
-  linked(building, nativesOf(made.ir, release, host, false), halves, out, release, [], shim, coverage ? withFlags(host, ["-fprofile-instr-generate"]) : host, false, false, known);
+  linked(building, nativesOf(made.ir, release, host, false), halves, out, release, [], shim, coverage ? withFlags(host, ["-fprofile-instr-generate"]) : host, false, debug, known);
   return { tests, ran };
 }
 
@@ -1134,6 +1135,38 @@ async function testFiles(session: BuildSession, dir: string, out: string, files:
   } catch (e) {
     if (!(e instanceof CompileError)) throw e;
     // The harness's own text is generated, and an error in it would be the compiler's.
+    console.error(painted(e, relative(process.cwd(), join(dir, MANIFEST)), ""));
+    return 1;
+  }
+}
+
+// `fishc test -g -o <out>`: the tests `arg` picks built at `out` with debug info and not run, each
+// printed as its index and name, the index being the argument the harness runs that test by, which
+// is how a debugger launches one.
+/** @throws {Error | IoError | JsonError} */
+function debugTests(session: BuildSession, dir: string, arg: string | undefined, out: string, release: boolean): i64 {
+  let problems: string[] = [];
+  const all = fishFiles(dir, problems);
+  for (const message of problems) console.error(message.replace(/^fishc fmt/, "fishc test"));
+  const picked = testFilesFor(all, arg);
+  if (typeof picked === "string") {
+    console.error(picked);
+    return 1;
+  }
+  const wanted = picked.filter;
+  try {
+    const built = buildTests(session, dir, picked.files, resolve(out), release, false, wanted, false, false, true);
+    let shown = 0;
+    for (const t of built.tests) {
+      if (wanted !== undefined && !t.name.includes(wanted)) continue;
+      console.log(`${t.index} ${t.name}`);
+      shown++;
+    }
+    if (shown > 0) return 0;
+    console.error(built.tests.length === 0 ? "fishc test: no tests found" : `fishc test: no test's name contains '${wanted ?? ""}'`);
+    return 1;
+  } catch (e) {
+    if (!(e instanceof CompileError)) throw e;
     console.error(painted(e, relative(process.cwd(), join(dir, MANIFEST)), ""));
     return 1;
   }
@@ -2071,14 +2104,24 @@ class ReplHost {
 
 // The repl's file checked, and each top-level const in `names` computed as a build computes it,
 // so one that can't be computed while compiling fails here; gives the last as `console.log`
-// prints it, when that is certain.
+// prints it, when that is certain. With `typeOf`, gives instead the type of the binding named
+// REPL_VALUE, as a diagnostic shows it.
 /** @throws {CompileError | Error | IoError} */
-function replComputed(session: Session, file: string, names: Ref<string[]>): string | undefined {
+function replComputed(session: Session, file: string, names: Ref<string[]>, typeOf = false): string | undefined {
   let looked: string[] = [];
   let queries = new Queries(file, undefined, new Map<string, string>());
   const kept = queries.checked(session, looked, undefined);
   let { checked } = kept;
   let host = new ReplHost(checked.tables);
+  if (typeOf) {
+    for (let i: usize = 1; i <= host.tables.arenas.instanceCount(); i++) {
+      for (const [_node, local] of host.tables.arenas.instanceOf(i as InstanceId).locals.entries()) {
+        const l = host.tables.arenas.localOf(local);
+        if (l.name === REPL_VALUE) return host.tables.typing.show(l.type);
+      }
+    }
+    return undefined;
+  }
   let found: InstanceId[] = [];
   for (const name of names) {
     for (let i: usize = 1; i <= host.tables.arenas.instanceCount(); i++) {
@@ -2111,8 +2154,9 @@ type Repl = { locked: boolean; timed: boolean; checking: boolean; file: string; 
 
 // Checks `above` at the top level, or checks or runs `before`, the line and `after` in `main`
 // after the kept bindings, adding to what `main` declares each error the check says it throws.
-// Gives "void" for a line that was to be printed and has no value.
-function replTried(repl: Ref<Repl>, state: Mut<ReplState>, above: string, before: string, line: string, after: string, awaits: boolean, run: boolean): "done" | "void" | "failed" {
+// Gives "void" for a line that was to be printed and has no value. With `typeOf`, a check prints
+// the type of the binding named REPL_VALUE.
+function replTried(repl: Ref<Repl>, state: Mut<ReplState>, above: string, before: string, line: string, after: string, awaits: boolean, run: boolean, typeOf = false): "done" | "void" | "failed" {
   for (let attempt = 0; attempt < 8; attempt++) {
     const made = program(state, above, before + line + after, true, awaits);
     try {
@@ -2121,7 +2165,10 @@ function replTried(repl: Ref<Repl>, state: Mut<ReplState>, above: string, before
         let looked: string[] = [];
         built(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, repl.binary, false, "unwind", [], hostTarget(), false, false, looked);
         Bun.spawnSync([repl.binary], { stdin: "ignore", stdout: "inherit", stderr: "inherit" });
-      } else replComputed(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, []);
+      } else {
+        const typed = replComputed(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, [], typeOf);
+        if (typed !== undefined) console.log(typed);
+      }
       return "done";
     } catch (e) {
       if (!(e instanceof CompileError)) {
@@ -2187,6 +2234,57 @@ function replEntry(repl: Ref<Repl>, state: Mut<ReplState>, entry: Ref<Entry>): b
   return replTried(repl, state, "", "", entry.text, ";", entry.awaits, true) === "done";
 }
 
+// Answers one of the repl's own commands.
+function replCommand(repl: Ref<Repl>, state: Mut<ReplState>, name: string, argument: string): void {
+  if (name === "help") {
+    for (const c of COMMANDS) console.log(`${c.usage.padEnd(14)}${c.does}`);
+    return;
+  }
+  if (name === "state") {
+    for (const t of state.top) console.log(t);
+    for (const b of state.bindings) console.log(b);
+    return;
+  }
+  if (name === "reset") {
+    state.top = [];
+    state.bindings = [];
+    state.awaits = false;
+    state.throws = [];
+    return;
+  }
+  if (name !== "type" && name !== "load" && name !== "save") {
+    console.error(`'.${name}' is not a repl command; .help lists them`);
+    return;
+  }
+  if (argument === "") {
+    console.error(`.${name} needs ${name === "type" ? "an expression" : "a file"}`);
+    return;
+  }
+  if (name === "save") {
+    try {
+      writeFileSync(argument, program(state, "", "", true, state.awaits).source);
+    } catch (e) {
+      console.error((e as { message: string }).message);
+    }
+    return;
+  }
+  let text = argument;
+  try {
+    if (name === "load") text = readFileSync(argument, "utf8");
+    const list = entries(text);
+    if (name === "load") {
+      for (const entry of list) if (!isMain(entry) && !replEntry(repl, state, entry)) return;
+    } else if (list.length !== 1 || list[0]!.kind !== "expression") console.error(".type takes one expression");
+    else {
+      // A `let`, so the type widens as a binding's would.
+      const shownType = replTried(repl, state, "", `let ${REPL_VALUE} = `, list[0]!.text, ";", list[0]!.awaits, false, true);
+      if (shownType === "void") console.log("void");
+    }
+  } catch (e) {
+    console.error(e instanceof CompileError ? painted(e, name === "load" ? argument : "repl", text) : (e as { message: string }).message);
+  }
+}
+
 // `fishc repl`: reads lines until input ends or `.exit`, keeping declarations and bindings.
 /** @throws {IoError} */
 function runRepl(locked: boolean, timed: boolean, checking: boolean): never {
@@ -2213,6 +2311,11 @@ function runRepl(locked: boolean, timed: boolean, checking: boolean): never {
         text += "\n" + more;
       }
       if (text.trim() === ".exit") break;
+      const asked = command(text);
+      if (asked !== undefined) {
+        replCommand(repl, state, asked.name, asked.argument);
+        continue;
+      }
       try {
         for (const entry of entries(text)) if (!replEntry(repl, state, entry)) break;
       } catch (e) {
@@ -2319,18 +2422,23 @@ function throughWorkspace(command: string | undefined, chosen: string | undefine
   process.exit(code);
 }
 
-// The errors that are what `fishc explain-borrows` shows rather than what stops it.
-const OWNERSHIP = new Set(["E0201", "E0202", "E0203", "E0204", "E0205"]);
-
 // `fishc explain-borrows`: prints `file` with its moves, loans and ownership errors under the
 // lines they are on, or just the function `only` names. Any other error is printed as
 // `fishc check` prints it.
 /** @throws {Error | IoError} */
-function explainFile(file: string, only: string | undefined): never {
+function explainFile(file: string, only: string | undefined, lines: string | undefined, json: boolean): never {
   let src = "";
   let range: { start: usize; end: usize } | undefined = undefined;
   try {
     src = readFileSync(file, "utf8");
+    if (lines !== undefined) {
+      const parts = /^(\d+)(?:-(\d+))?$/.exec(lines!);
+      if (parts === null) fail(`fishc explain-borrows: '--line ${lines!}' isn't a line or a range of lines; give one as in --line 12 or --line 3-7`);
+      const first = (parseInt(parts![1]!) ?? 0) as usize;
+      const found = lineRange(src, first, parts![2] === undefined ? first : (parseInt(parts![2]!) ?? 0) as usize);
+      if (typeof found === "string") fail(`fishc explain-borrows: ${found}`);
+      else range = found;
+    }
     if (only !== undefined) {
       const functions = functionsIn(parse(src, { last: 0 }));
       const found = functions.find((f) => f.name === only);
@@ -2342,30 +2450,17 @@ function explainFile(file: string, only: string | undefined): never {
     else console.error(painted(e, file, src));
     process.exit(1);
   }
-  // A check read back from the cache would log nothing.
-  let session = sessionWith(false, false, true);
-  session.borrows = [];
-  // Only this file's are kept: another file's offsets start past any this file's text reaches.
-  let events: BorrowEvent[] = [];
-  let errors: CompileError[] = [];
   try {
-    const made = checkedFile(session, file);
-    if (made.session.borrows !== undefined) for (const b of made.session.borrows) if (b.end <= src.length) events.push({ ...b });
-  } catch (e) {
-    if (!(e instanceof CompileError)) {
-      console.error((e as { message: string }).message);
+    const made = explainChecked(sessionWith(false, false, true), file, file, src, new Map<string, string>(), range, json);
+    if (made.error !== undefined) {
+      console.error(painted(made.error!, file, src));
       process.exit(1);
-    } else {
-      if (e.errors.length > 0) for (const x of e.errors) errors.push(x.clone());
-      else errors.push(e.clone());
-      if (errors.some((x) => !OWNERSHIP.has(x.code) || x.end > src.length)) {
-        console.error(painted(e, file, src));
-        process.exit(1);
-      }
-      for (const b of e.borrows) if (b.end <= src.length) events.push({ ...b });
     }
+    console.log(made.text);
+  } catch (e) {
+    console.error((e as { message: string }).message);
+    process.exit(1);
   }
-  console.log(explainBorrows(src, file, events, errors, range));
   return process.exit(0);
 }
 
@@ -2383,17 +2478,32 @@ function bindFile(header: string, out: string | undefined, flags: string[]): nev
   return process.exit(0);
 }
 
+// What `fishc openapi`'s flags ask of its document.
+type OpenapiFlags = { pretty: boolean; strict: boolean; title?: string; version?: string };
+
 // `fishc openapi`: prints the OpenAPI document of the routes `file`'s program adds to std's
 // routers, or writes it to `out`, and names on stderr each route the document leaves out. Its
-// title and version are the package's, or the file's name and 0.0.0 for a file in no package.
-// With `client`, `fishc client`: the TypeScript client of the same routes in its place.
+// title and version are the package's, or the file's name and 0.0.0 for a file in no package,
+// unless `asked` gives them. The document is compact JSON unless `asked.pretty`; with
+// `asked.strict`, a route left out makes it exit 1 once the document is written.
+// With `client`, `fishc client`: the TypeScript client of the same routes in its place. With
+// `baseline`, the changes from that saved document that break its clients are printed in place of
+// the document, and any makes the exit code 1.
 /** @throws {Error | IoError} */
-function openapiFile(file: string, out: string | undefined, client = false): never {
+function openapiFile(file: string, out: string | undefined, client = false, asked: OpenapiFlags = { pretty: true, strict: false }, baseline?: string): never {
   let src = "";
   try {
     src = readFileSync(file, "utf8");
   } catch (e) {
     fail(`fishc ${client ? "client" : "openapi"}: can't read '${file}': ${(e as { message: string }).message}`);
+  }
+  let saved = "";
+  if (baseline !== undefined) {
+    try {
+      saved = readFileSync(baseline!, "utf8");
+    } catch (e) {
+      fail(`fishc openapi: can't read '${baseline!}': ${(e as { message: string }).message}`);
+    }
   }
   let title = basename(file);
   let version = "0.0.0";
@@ -2416,21 +2526,39 @@ function openapiFile(file: string, out: string | undefined, client = false): nev
     const kept = queries.checked(sessionWith(false, false, true), looked, undefined);
     let text = "";
     let left: LeftOut[] = [];
+    let changes: string[] = [];
     if (client) {
       const made = clientOf(kept.checked.tables, basename(file));
       text = made.code.trimEnd();
       left = made.left;
     } else {
-      const made = openapiOf(kept.checked.tables, title, version);
-      text = indented(made.document);
+      const made = openapiOf(kept.checked.tables, asked.title ?? title, asked.version ?? version);
+      text = asked.pretty ? indented(made.document) : made.document;
       left = made.left;
+      if (baseline !== undefined) {
+        try {
+          changes = breakingChanges(saved, made.document);
+        } catch (e) {
+          fail(`fishc openapi: '${baseline!}' isn't JSON: ${(e as { message: string }).message}`);
+        }
+      }
     }
     for (const l of left) {
       const skipped = sourced(new CompileError("W0003", `this route is left out of the ${client ? "client" : "document"}: ${l.why}`, l.start, l.end), undefined, kept.loaded.sources);
       console.error(painted(skipped, file, src, "warning"));
     }
-    if (out === undefined) console.log(text);
-    else writeFileSync(out!, `${text}\n`);
+    if (out !== undefined) writeFileSync(out!, `${text}\n`);
+    if (baseline === undefined) {
+      if (out === undefined) console.log(text);
+    } else if (changes.length === 0) console.log(`no breaking changes from ${baseline!}`);
+    else {
+      for (const c of changes) console.log(c);
+      process.exit(1);
+    }
+    if (asked.strict && left.length > 0) {
+      console.error(`fishc openapi: --strict: ${left.length} route${left.length === 1 ? " is" : "s are"} left out of the document`);
+      process.exit(1);
+    }
   } catch (e) {
     if (e instanceof CompileError) console.error(painted(e, file, src));
     else console.error((e as { message: string }).message);
@@ -2562,6 +2690,32 @@ function layoutTypes(file: string, named: string, json: boolean): never {
     // An error in the type named is shown under the line the probe gives it.
     if (e instanceof CompileError) console.error(painted(e, file, probing(src, named)));
     else console.error(`fishc layout: ${(e as { message: string }).message}`);
+    process.exit(1);
+  }
+  return process.exit(0);
+}
+
+// `fishc schema`: the JSON Schema of the type `named` stands for in `file`, resolved as an
+// annotation at the file's end would resolve it, printed or written to `out`.
+function schemaFile(file: string, named: string, pretty: boolean, out: string | undefined): never {
+  if (!file.endsWith(".fsh")) fail(`fishc schema: '${file}' isn't a .fsh file`);
+  if (!existsSync(file)) fail(`fishc schema: '${file}' doesn't exist`);
+  if (named.trim() === "") fail("fishc schema: name a type, as in fishc schema main.fsh User or 'Page<User>'");
+  let src = "";
+  try {
+    src = readFileSync(file, "utf8");
+    const checked = laidOutCheck(file, probing(src, named));
+    const t = probedType(checked);
+    if (t === undefined) fail(`fishc schema: '${named}' is an interface, which says what values do rather than what JSON holds; name a type or class`);
+    const document = jsonSchemaOf(checked.tables.typing, t!, named);
+    const text = pretty ? indented(document) : document;
+    if (out === undefined) console.log(text);
+    else writeFileSync(out!, `${text}\n`);
+  } catch (e) {
+    // A generic type has a schema only for each choice of its type arguments.
+    if (e instanceof CompileError && e.code === "E0106" && e.message.endsWith("but got 0") && /^[A-Za-z_$][\w$]*$/.test(named)) fail(`fishc schema: '${named}' is generic, so it has no schema until its type arguments are given; name it with them, as in '${named}<string>'`);
+    if (e instanceof CompileError) console.error(painted(e, file, probing(src, named)));
+    else console.error(`fishc schema: ${(e as { message: string }).message}`);
     process.exit(1);
   }
   return process.exit(0);
@@ -2927,10 +3081,15 @@ async function main(): Promise<void> {
           arena: { type: "string" },
           types: { type: "boolean" },
           json: { type: "boolean" },
+          pretty: { type: "boolean" },
+          strict: { type: "boolean" },
+          title: { type: "string" },
+          version: { type: "string" },
           rank: { type: "boolean" },
           self: { type: "string" },
           plan: { type: "string" },
           compare: { type: "string" },
+          diff: { type: "string" },
           locked: { type: "boolean" },
           "dry-run": { type: "boolean" },
           "allow-dirty": { type: "boolean" },
@@ -2955,6 +3114,7 @@ async function main(): Promise<void> {
           watch: { type: "boolean" },
           interpret: { type: "boolean" },
           fn: { type: "string" },
+          line: { type: "string" },
           top: { type: "string" },
           names: { type: "string" },
           linker: { type: "string" },
@@ -3042,9 +3202,16 @@ async function main(): Promise<void> {
     console.log(text);
     process.exit(0);
   }
+  if (command === "completions") {
+    const script = named === undefined ? undefined : completionScript(named!);
+    if (positionals.length !== 2 || script === undefined || flags.some((k) => k !== "panic")) fail(usageOf("completions"));
+    process.stdout.write(script!);
+    process.exit(0);
+  }
   if (command === "explain-borrows") {
-    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "fn")) fail(usageOf("explain-borrows"));
-    explainFile(named!, values.fn);
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "fn" && k !== "line" && k !== "json")) fail(usageOf("explain-borrows"));
+    if (values.fn !== undefined && values.line !== undefined) fail("fishc explain-borrows: give '--fn' or '--line', not both");
+    explainFile(named!, values.fn, values.line, values.json === true);
   }
   if (command === "learn") {
     const sub = positionals.length > 1 ? positionals[1] : undefined;
@@ -3062,8 +3229,8 @@ async function main(): Promise<void> {
     process.exit(docSite(file, values.out));
   }
   if (command === "openapi") {
-    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "out")) fail(usageOf("openapi"));
-    openapiFile(named!, values.out);
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "out" && k !== "pretty" && k !== "title" && k !== "version" && k !== "strict" && k !== "diff")) fail(usageOf("openapi"));
+    openapiFile(named!, values.out, false, { pretty: values.pretty === true, strict: values.strict === true, title: values.title, version: values.version }, values.diff);
   }
   if (command === "bloat") {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "top" && k !== "json")) fail("usage: fishc bloat <file.fsh> [--release] [--top <n>] [--json]\n       fishc bloat <binary> [--top <n>] [--json]");
@@ -3076,6 +3243,10 @@ async function main(): Promise<void> {
   if (command === "demangle") {
     if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "names")) fail("usage: fishc demangle [<binary>] [--names <file.fshnames>]");
     demangleReport(named, values.names);
+  }
+  if (command === "schema") {
+    if (positionals.length !== 3 || flags.some((k) => k !== "panic" && k !== "pretty" && k !== "out")) fail(usageOf("schema"));
+    schemaFile(named!, positionals[2]!, values.pretty === true, values.out);
   }
   if (command === "layout") {
     if (positionals.length !== 3 || flags.some((k) => k !== "panic" && k !== "json")) fail("usage: fishc layout <file.fsh> <type> [--json]");
@@ -3231,7 +3402,10 @@ async function main(): Promise<void> {
   if (command === "test") {
     // Tests are built to unwind, so `--panic=abort` is refused rather than ignored.
     const usage = usageOf("test");
-    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "coverage" && k !== "coverage-reporter") || values.panic !== "unwind" || (values.watch === true && values.interpret === true)) fail(usage);
+    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "coverage" && k !== "coverage-reporter" && k !== "debug" && k !== "out") || values.panic !== "unwind" || (values.watch === true && values.interpret === true)) fail(usage);
+    // A debug build is made for a debugger to run, so it takes only where it goes and the release flag.
+    const debugging = values.debug === true || values.out !== undefined;
+    if (debugging && (values.debug !== true || values.out === undefined || flags.some((k) => k !== "panic" && k !== "release" && k !== "debug" && k !== "out" && k !== "flag"))) fail(usage);
     let options = runDefaults();
     const reporter = values["coverage-reporter"];
     if (reporter !== undefined && values.coverage !== true) fail("fishc test: --coverage-reporter chooses how --coverage reports; give --coverage too");
@@ -3255,6 +3429,7 @@ async function main(): Promise<void> {
       options.propSeed = parseSimSeed(values.seed) ?? fail(`fishc test: --seed takes an unsigned 64-bit integer, not '${values.seed}'`);
     }
     const found = findManifest(process.cwd()) ?? fail(`fishc test: no ${MANIFEST} here or in any directory above; tests run inside a package`);
+    if (debugging) process.exit(debugTests(sessionFor(), dirname(found!), file, values.out!, values.release === true));
     if (values.watch === true) {
       const watched = await watchTests(sessionFor, dirname(found!), file, values.release === true, options);
       process.exit(watched);

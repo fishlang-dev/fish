@@ -1849,6 +1849,7 @@ export class Expressions<C extends Context> implements Union<C> {
       const made = tables.rewrites.replace(e, { ...e, callee: named });
       return this.callMade(made);
     }
+    if (callee.kind === "ident" && callee.name === "__htmlAttrs" && (this.ctx.lookup("__htmlAttrs", undefined) === undefined) && !this.ctx.byName().has("__htmlAttrs")) return this.htmlAttrs(e);
     if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "Object" && (this.ctx.lookup("Object", undefined) === undefined) && !this.ctx.classes().has("Object") && !this.ctx.byName().has("Object") && !this.ctx.byName().has("const Object") && !this.ctx.enums().has("Object")) return this.objectStatic(e, callee);
     if (callee.kind === "member" && this.isString(callee.object)) return this.stringStatic(e, callee);
     if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "Rc" && (this.ctx.lookup("Rc", undefined) === undefined) && !this.ctx.classes().has("Rc") && !this.ctx.byName().has("Rc")) return this.ptrEq(e, callee);
@@ -4878,6 +4879,81 @@ export class Expressions<C extends Context> implements Union<C> {
     const held = this.ctx.tables().typing.unionType(widened);
     const element = name === "keys" ? "string" : name === "values" ? held : this.ctx.tables().typing.tupleType(["string", held]);
     return { fields, type: this.ctx.tables().typing.arrayType(element) };
+  }
+
+  // An HTML element's attributes once a spread is among them, as the JSX parser hands them over:
+  // names and values in order, and spreads. Each name is one `__htmlAttr` call where it was first
+  // written, with the value written last, as React's props object holds them; a value written over
+  // is checked and never run.
+  /** @throws {CompileError} */
+  private htmlAttrs(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    let names: string[] = [];
+    let values: Expr[] = [];
+    let i: usize = 0;
+    while (i < e.args.length) {
+      const a: Ref<Expr> = e.args[i]!;
+      if (a.kind === "spread") {
+        const object: Ref<Expr> = a.value;
+        for (const f of this.spreadFields(object)) {
+          names.push(f.name);
+          values.push({ id: nextId(this.ctx.tables().ids), kind: "member", object: this.spannedCopy(object), name: f.name, optional: false, start: a.start, end: a.end });
+        }
+        i += 1;
+        continue;
+      }
+      names.push(a.kind === "string" ? a.value : "");
+      values.push(cloneExpr(e.args[i + 1]!));
+      i += 2;
+    }
+    let calls: Expr[] = [];
+    for (let k: usize = 0; k < names.length; k++) {
+      const last = names.lastIndexOf(names[k]!) as usize;
+      if (last !== k) {
+        const over = this.spannedCopy(values[k]!);
+        this.value(over);
+      }
+      if (names.indexOf(names[k]!) as usize !== k) continue;
+      const value: Ref<Expr> = values[last]!;
+      const named: Expr = { id: nextId(this.ctx.tables().ids), kind: "string", value: names[k]!, start: value.start, end: value.end };
+      const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: "__htmlAttr", start: value.start, end: value.end };
+      const call: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee, typeArgs: [], args: [named, cloneExpr(value)], optional: false, start: value.start, end: value.end };
+      calls.push(call);
+    }
+    let out: Expr = calls.length === 0 ? { id: 0, kind: "string", value: "", start: e.start, end: e.end } : calls.pop()!;
+    while (calls.length > 0) {
+      const left: Expr = calls.pop()!;
+      const right: Expr = out;
+      out = { id: nextId(this.ctx.tables().ids), kind: "binary", op: "+", left, right, start: e.start, end: e.end };
+    }
+    const made = this.ctx.tables().rewrites.replace(e, out);
+    return { type: this.value(made), what: "the element's attributes" };
+  }
+  // The public fields a spread on an HTML element writes as attributes, each a string, a number, a
+  // boolean or null (an optional field holds null when it is left out).
+  /** @throws {CompileError} */
+  private spreadFields(this: Mut<this>, o: Ref<Expr>): Field[] {
+    // The object is read once per field, so it has to be a place reading it again gives.
+    const notPlace = "a spread on an HTML element reads a variable or a field; store this value in a 'const' first";
+    if (!namedPlace(o)) throw new CompileError("E0504", notPlace, o.start, o.end);
+    const probe = this.spannedCopy(o);
+    const read = this.read(probe);
+    const t = this.ctx.tables().typing.unfolded(read);
+    if (!this.rooted(probe)) throw new CompileError("E0504", notPlace, o.start, o.end);
+    const r = this.recOf(t);
+    const shape: Type = r?.kind === "param" && r.bound !== undefined && this.kindOf(r.bound) === "object" ? r.bound : t;
+    const sr = this.recOf(shape);
+    if (sr === undefined || !((sr.kind === "object" && !this.ctx.typing().isTuple(shape)) || sr.kind === "class")) throw new CompileError("E0504", `a spread on an HTML element writes the fields of an object or a class instance as attributes, not '${this.ctx.typing().show(t)}'`, o.start, o.end);
+    let all: Field[] = [];
+    if (sr.kind === "class") all = this.ctx.typing().allFields(shape as ClassType);
+    else if (sr.kind === "object") for (const f of sr.fields) all.push({ ...f });
+    const allowed = this.ctx.tables().typing.unionType(["string", "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "f32", "f64", "boolean", "null"]);
+    let fields: Field[] = [];
+    for (const f of all) {
+      if ((f.access ?? "public") !== "public") continue;
+      if (!this.ctx.tables().typing.fits(f.type, allowed)) throw new CompileError("E0101", `the field '${f.name}' of '${this.ctx.typing().show(t)}' is a '${this.ctx.typing().show(f.type)}', which an HTML attribute can't be; an attribute is a string, a number, a boolean or null`, o.start, o.end);
+      fields.push({ ...f });
+    }
+    return fields;
   }
 
   // `n` as the `i64` an array's length is made from, checked to be an i64 or a usize, and with
@@ -12334,6 +12410,24 @@ const TYPED_MEMBERS = new Set(["byteLength", "byteOffset", "buffer", "BYTES_PER_
 const REF_ARRAY_REFUSED = new Set(["entries", "values"]);
 const MUT_ARRAY_ALLOWED = new Set(["push", "pop", "shift", "unshift"]);
 const ARRAY_METHODS = new Set(["push", "pop", "sort", "at", ...Object.keys(ITERATORS), ...Object.keys(BYTE_METHODS), ...CALLBACK_METHODS, ...READING_METHODS, ...COPYING_METHODS, ...CHANGING_METHODS]);
+
+// The properties and methods a string, an array, or a Map or Set has, read from the sets the
+// checks above accept, so the language server's member completion can't offer what doesn't
+// compile; undefined for any other type. A reference is seen through.
+export function builtinMembers(typing: Mut<Typing>, t: Type): { properties: string[]; methods: string[] } | undefined {
+  const r = typing.recOf(t);
+  const at = typing.unfold(r?.kind === "ref" ? r.to : t);
+  if (stringLike(typing, at)) return { properties: ["length"], methods: [...new Set([...Object.keys(stringMethods(typing)), "concat", ...REGEX_METHODS])] };
+  if (typeof at === "string") return undefined;
+  const rec = typing.rec(at);
+  if (rec.kind === "fixed") return { properties: ["length"], methods: [] };
+  if (rec.kind === "array") {
+    const bytes = rec.element === "u8";
+    return { properties: rec.typed !== undefined ? ["length", "capacity", ...TYPED_MEMBERS] : ["length", "capacity"], methods: [...ARRAY_METHODS].filter((m) => bytes || BYTE_METHODS[m] === undefined) };
+  }
+  if (rec.kind === "map" && rec.dict === undefined) return { properties: ["size"], methods: [...(rec.set ? SET_METHODS : MAP_METHODS)] };
+  return undefined;
+}
 
 // Whether `name` is a member of the Map or Set a class embeds.
 function collectionMember(c: Ref<ClassInfo>, name: string): boolean {

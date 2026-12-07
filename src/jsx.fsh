@@ -173,6 +173,24 @@ function children(c: Mut<Cursor>, parts: Mut<Expr[]>, tag: string): void {
   }
 }
 
+// An HTML element's attributes, each a name then its value, added to `parts`: one known now
+// written out, and any other written by `__htmlAttr` when the program runs.
+function attributes(c: Mut<Cursor>, parts: Mut<Expr[]>, listed: Mut<Expr[]>): void {
+  listed.reverse();
+  while (listed.length > 0) {
+    const named = listed.pop()!;
+    const value = listed.pop()!;
+    const text = named.kind === "string" ? named.value : "";
+    if (value.kind === "bool" && value.value) fixed(c, parts, ` ${text}`, named.start, value.end);
+    else if (value.kind === "string") fixed(c, parts, ` ${text}="${escaped(value.value)}"`, named.start, value.end);
+    else {
+      const from: usize = named.start;
+      const to: usize = value.end;
+      parts.push(helper(c, "__htmlAttr", [named, value], from, to));
+    }
+  }
+}
+
 // One element or fragment at the cursor's `<`: an HTML element's markup added to `parts`, or a
 // component's call, which gives an Html, handed back.
 /** @throws {CompileError} */
@@ -185,6 +203,9 @@ function element(c: Mut<Cursor>, parts: Mut<Expr[]>): Expr | undefined {
   const tag = name(c);
   const component = isComponent(tag.text);
   let props: ObjectProp[] = [];
+  // An HTML element's attributes in order, each a name then its value, or a spread.
+  let listed: Expr[] = [];
+  let spreads = false;
   if (!component) fixed(c, parts, `<${tag.text}`, open.start, tag.end);
   while (!c.at(">") && !c.at("/")) {
     if (c.at("{")) {
@@ -192,35 +213,40 @@ function element(c: Mut<Cursor>, parts: Mut<Expr[]>): Expr | undefined {
       c.expect("...");
       const value = expression(c);
       const close = c.expect("}");
-      if (!component) throw new CompileError("E0801", "'{...}' spreads an object into a component's props; an HTML element's attributes are each written out", brace.start, close.end);
-      props.push({ id: nextId(c.ids), kind: "spread", value, start: brace.start, end: close.end });
+      if (component) props.push({ id: nextId(c.ids), kind: "spread", value, start: brace.start, end: close.end });
+      else {
+        listed.push({ id: nextId(c.ids), kind: "spread", value, start: brace.start, end: close.end });
+        spreads = true;
+      }
       continue;
     }
     const attribute = name(c);
-    if (!c.eat("=")) {
-      if (component) props.push({ id: nextId(c.ids), kind: "property", key: attribute.text, value: { id: nextId(c.ids), kind: "bool", value: true, start: attribute.start, end: attribute.end }, start: attribute.start, end: attribute.end });
-      else fixed(c, parts, ` ${attribute.text}`, attribute.start, attribute.end);
-      continue;
-    }
-    const written = c.jsxAttribute();
-    if (written !== undefined) {
-      const text = decoded(written.text);
-      if (component) {
-        const given = literal(c, text, written.start, written.end);
-        props.push({ id: nextId(c.ids), kind: "property", key: attribute.text, value: given, start: attribute.start, end: written.end });
-      } else fixed(c, parts, ` ${attribute.text}="${escaped(text)}"`, attribute.start, written.end);
-      continue;
-    }
-    if (!c.at("{")) throw c.error("expected an attribute's value, a string or '{...}'");
-    c.next();
-    const value = expression(c);
-    const close = c.expect("}");
-    if (component) props.push({ id: nextId(c.ids), kind: "property", key: attribute.text, value, start: attribute.start, end: close.end });
+    let value: Expr | undefined = undefined;
+    if (!c.eat("=")) value = { id: nextId(c.ids), kind: "bool", value: true, start: attribute.start, end: attribute.end };
     else {
-      const named = literal(c, attribute.text, attribute.start, attribute.end);
-      parts.push(helper(c, "__htmlAttr", [named, value], attribute.start, close.end));
+      const written = c.jsxAttribute();
+      if (written !== undefined) value = literal(c, decoded(written.text), written.start, written.end);
+      else {
+        if (!c.at("{")) throw c.error("expected an attribute's value, a string or '{...}'");
+        c.next();
+        value = expression(c);
+        c.expect("}");
+      }
+    }
+    const end: usize = c.end();
+    if (component) props.push({ id: nextId(c.ids), kind: "property", key: attribute.text, value: value!, start: attribute.start, end });
+    else {
+      listed.push(literal(c, attribute.text, attribute.start, attribute.end));
+      listed.push(value!);
     }
   }
+  // Which of two attributes of one name is written last is the checker's to settle once a spread
+  // is among them, as only it knows a spread's fields.
+  if (spreads) {
+    const from: usize = listed[0]!.start;
+    const to: usize = c.end();
+    parts.push(helper(c, "__htmlAttrs", listed, from, to));
+  } else attributes(c, parts, listed);
   const closed = c.eat("/");
   const end = c.expect(">");
   if (!component) {

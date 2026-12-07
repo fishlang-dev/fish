@@ -1048,3 +1048,33 @@ async function main(): Promise<void> {
   let app = new Router();
   app.get("/users", async (req) => new Response(req.params.id));
 }
+// case: router_openapi
+// expect: 200 application/json 3.1.0
+// expect: {"/users":{"post":{"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}},"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"object","properties":{"id":{"type":"integer"},"name":{"type":"string"}},"required":["id","name"]}}}},"400":{"description":"Bad Request","content":{"text/plain":{"schema":{"type":"string"}}}}}}},"/items/{id}":{"get":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"array","items":{"type":"integer"}}}}}}}}}
+// expect: 200 application/json
+// The document is made from the program's routes while compiling and served as written; the
+// route serving it isn't one of them.
+type NewUser = { name: string };
+type User = { id: i64; name: string };
+async function main(): Promise<void> {
+  let app = new Router();
+  app.post("/users", async (_req, body: NewUser): Promise<User> => ({ id: 1, name: body.name }));
+  app.openapi("/openapi.json");
+  app.get("/items/:id", async (_req): Promise<i64[]> => [1, 2]);
+  const res = await app.handle(new Request("http://h/openapi.json"));
+  const text = await res.text();
+  try {
+    const v = JSON.parse(text);
+    if (v instanceof Map) {
+      const version = v.get("openapi");
+      console.log(res.status, res.headers.get("content-type") ?? "", typeof version === "string" ? version : "?");
+      console.log(JSON.stringify(v.get("paths")));
+    }
+  } catch (e) {
+    console.log(e.message);
+  }
+  let state = new Router().state(1);
+  state.openapi("/spec");
+  const spec = await state.handle(new Request("http://h/spec"));
+  console.log(spec.status, spec.headers.get("content-type") ?? "");
+}

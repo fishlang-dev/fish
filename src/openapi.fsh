@@ -2,7 +2,9 @@
 // says its types has its body and what it answers with described as the JSON those types read
 // and write; one that doesn't is listed with a response nothing describes. The document is built
 // as compact JSON text, its members in a fixed order, so the same program gives the same text.
+import { basename, dirname, resolve } from "node:path";
 import type { LocalId } from "./arenas.fsh";
+import { findManifest, loadManifest } from "./manifest.fsh";
 import type { Route, Tables } from "./compilation.fsh";
 import {
   copyField,
@@ -375,6 +377,19 @@ export function operationsOf(tables: Ref<Tables>): {
   return { operations, left };
 }
 
+// The title and version the document of the program at `file` carries: its package's name and
+// version, or the file's name and 0.0.0 for a file in no package or one whose manifest doesn't read.
+export function infoOf(file: string): { title: string; version: string } {
+  const manifest = findManifest(dirname(resolve(file)));
+  if (manifest !== undefined) {
+    try {
+      const pkg = loadManifest(manifest!);
+      return { title: pkg.name, version: pkg.version };
+    } catch (_e) {}
+  }
+  return { title: basename(file), version: "0.0.0" };
+}
+
 // The document of the routes `tables` holds, as compact JSON, and the routes it leaves out: its
 // paths in the order their routes are first written.
 export function openapiOf(
@@ -416,4 +431,27 @@ export function openapiOf(
     top.push(member("components", `{"schemas":{${schemas.join(",")}}}`));
   }
   return { document: `{${top.join(",")}}`, left: found.left };
+}
+
+// A standalone JSON Schema 2020-12 document for `t`, titled `title`, as compact JSON: the types
+// `schemaOf` keeps by name go under `$defs`, in name order.
+export function jsonSchemaOf(typing: Ref<Typing>, t: Type, title: string): string {
+  let components = new Map<string, string>();
+  const root = inDefs(schemaOf(typing, t, components));
+  let top = [member("$schema", `"https://json-schema.org/draft/2020-12/schema"`), member("title", JSON.stringify(title))];
+  if (root !== "{}") top.push(root.slice(1, -1));
+  if (components.size > 0) {
+    let names = [...components.keys()];
+    names.sort();
+    let defs: string[] = [];
+    for (const n of names) defs.push(member(n, inDefs(components.get(n)!)));
+    top.push(member("$defs", `{${defs.join(",")}}`));
+  }
+  return `{${top.join(",")}}`;
+}
+
+// `schema`'s references pointed at `$defs` rather than an OpenAPI document's components. An
+// unescaped `{"$ref":"` only begins a reference: inside a JSON string its quotes are escaped.
+function inDefs(schema: string): string {
+  return schema.replaceAll(`{"$ref":"#/components/schemas/`, `{"$ref":"#/$defs/`);
 }

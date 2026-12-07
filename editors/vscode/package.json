@@ -1,7 +1,7 @@
 {
   "name": "fish-lang",
   "displayName": "Fish Lang",
-  "description": "Fish Lang (.fsh): highlighting, the fishc language server, and build, run and check tasks",
+  "description": "Fish Lang (.fsh): highlighting, the fishc language server, build, run and check tasks, and debugging",
   "publisher": "fishlang",
   "version": "0.1.1",
   "icon": "icons/icon.png",
@@ -20,6 +20,10 @@
   },
   "categories": [
     "Programming Languages"
+  ],
+  "activationEvents": [
+    "onDebugResolve:fsh",
+    "onDebugInitialConfigurations"
   ],
   "main": "./extension.js",
   "contributes": {
@@ -61,6 +65,11 @@
           "type": "string",
           "default": "fishc",
           "description": "The fishc executable the language server and tasks run. A change applies after reloading the window."
+        },
+        "fsh.explainBorrows.codeLens": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show an \"Explain borrows\" code lens above each function, opening where ownership moves and lends values in that function beside the code."
         }
       }
     },
@@ -117,10 +126,115 @@
         "editor.defaultFormatter": "fishlang.fish-lang",
         "editor.formatOnSave": true
       }
+    },
+    "breakpoints": [
+      {
+        "language": "fsh"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "fsh",
+        "label": "Fish Lang",
+        "languages": [
+          "fsh"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "required": [
+              "program"
+            ],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "The .fsh file to build with `fishc build -g` and debug.",
+                "default": "${file}"
+              },
+              "test": {
+                "type": "string",
+                "description": "The name of a test() in program's package to debug instead of main, built with `fishc test -g`."
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Arguments for the program; not used with test.",
+                "default": []
+              },
+              "cwd": {
+                "type": "string",
+                "description": "The directory the program runs in: the workspace folder by default, the package's directory for a test."
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Environment variables added for the program.",
+                "default": {}
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "fsh",
+            "request": "launch",
+            "name": "Debug the open .fsh file",
+            "program": "${file}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "Fish Lang: Debug a file",
+            "description": "Build a .fsh file with debug info and debug it",
+            "body": {
+              "type": "fsh",
+              "request": "launch",
+              "name": "Debug ${1:main.fsh}",
+              "program": "^\"\\${workspaceFolder}/${1:main.fsh}\""
+            }
+          },
+          {
+            "label": "Fish Lang: Debug a test",
+            "description": "Build a package's tests with debug info and debug one",
+            "body": {
+              "type": "fsh",
+              "request": "launch",
+              "name": "Debug test ${2:name}",
+              "program": "^\"\\${workspaceFolder}/${1:src/main.fsh}\"",
+              "test": "${2:name}"
+            }
+          }
+        ]
+      }
+    ],
+    "commands": [
+      {
+        "command": "fsh.explainBorrows",
+        "title": "Explain Borrows",
+        "category": "Fish"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "fsh.explainBorrows",
+          "when": "editorLangId == fsh"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "fsh.explainBorrows",
+          "when": "editorLangId == fsh",
+          "group": "navigation@90"
+        }
+      ]
     }
   },
   "scripts": {
-    "test:grammar": "vscode-tmgrammar-test -c package.json -g test/grammar/TypeScript.tmLanguage.json 'test/grammar/*.fsh'",
+    "test:grammar": "vscode-tmgrammar-test -g test/grammar/TypeScript.tmLanguage.json 'test/grammar/*.fsh'",
     "package": "vsce package --skip-license"
   },
   "dependencies": {
