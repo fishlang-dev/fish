@@ -71,7 +71,7 @@ import { checkedProgram, checkedSource, Queries, type Prepared } from "./queries
 import { fileAt } from "./program.fsh";
 import { programMade, STD_BASE } from "./std.fsh";
 import { serveDaemon, viaDaemon, type DaemonRequest, type Served } from "./daemon.fsh";
-import { compilerDigest, outputKey, readOutput, writeOutput, type Output } from "./checkcache.fsh";
+import { checkPath, compilerDigest, outputKey, readCheck, readOutput, readWarnings, writeOutput, type Output } from "./checkcache.fsh";
 import { sbomOf } from "./sbom.fsh";
 
 export type Panic = "unwind" | "abort";
@@ -165,7 +165,19 @@ export function checkProgram(session: Session, file: string): CompileError[] {
 function checkedFile(session: Session, file: string): { warnings: CompileError[]; session: Session } {
   let looked: string[] = [];
   let queries = new Queries(file, undefined, new Map<string, string>());
-  const kept = queries.checked(session, looked, undefined);
+  let prepared = queries.prepared(session, looked);
+  // An unchanged program's check passed before, so its warnings are all a check gives again.
+  const found = prepared.key === "" ? undefined : readCheck(checkPath(prepared.key), prepared.key);
+  const replayed = found === undefined ? undefined : readWarnings(found!.state);
+  if (replayed !== undefined) {
+    let warnings = replayed!;
+    for (let i: usize = 0; i < warnings.length; i++) warnings[i]!.sources = [...prepared.loaded.sources];
+    let { compilation } = prepared;
+    let back = compilation.session;
+    if (back.timings !== undefined) back.timings!.notes.set("check", "cache hit");
+    return { warnings, session: back };
+  }
+  const kept = queries.checkedPrepared(prepared);
   let { checked } = kept;
   return { warnings: checked.warnings, session: checked.tables.session };
 }
@@ -549,9 +561,8 @@ function readied(core: Session, caches: Caches, file: string, release: boolean, 
   const split = parts(ir, symbols, release, target, debug);
   stageEnd(session, "split", splitting);
   if (session.timings !== undefined) for (const [name, ms] of split.times) session.timings!.ms.set(name, ms);
-  // A build with warnings keeps nothing, so a later hit never hides them; nor does one calling Rust,
-  // whose shim's library lives outside this cache.
-  if (key !== "" && shim === undefined && made.warnings.length === 0) writeOutput(key, split.cached, split.program, runtimeMarks(ir), names);
+  // A build calling Rust keeps nothing: its shim's library lives outside this cache.
+  if (key !== "" && shim === undefined) writeOutput(key, split.cached, split.program, runtimeMarks(ir), names, made.warnings);
   const building = together(session, caches);
   return { natives: nativesOf(ir, release, target, leaks, profile), split, shim, warnings: made.warnings, building, names };
 }
@@ -566,7 +577,9 @@ function linkedFrom(found: Output, prepared: Prepared, caches: Caches, release: 
   if (session.timings !== undefined) session.timings!.notes.set("check", "output cache hit");
   const marks = [found.marks];
   const times: [string, f64][] = [];
-  return { natives: nativesOf(marks, release, target, leaks, profile), split: { cached: found.units, program: found.program, times }, shim: undefined, warnings: [], building: together(session, caches), names: found.names };
+  let warnings = found.warnings;
+  for (let i: usize = 0; i < warnings.length; i++) warnings[i]!.sources = [...prepared.loaded.sources];
+  return { natives: nativesOf(marks, release, target, leaks, profile), split: { cached: found.units, program: found.program, times }, shim: undefined, warnings, building: together(session, caches), names: found.names };
 }
 
 // The IR's lines `nativesOf` chooses the runtime's units and libraries from, each once.

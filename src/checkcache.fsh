@@ -5,10 +5,11 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cacheDir, partial, type Unit } from "./mathlib.fsh";
+import { CompileError, shown } from "./diag.fsh";
 
 // The format the envelope and the state after it are written in. A file in another format is a
 // miss, never an error: the cache only ever saves work, so an older one is simply not this one.
-export const CHECK_FORMAT: usize = 1;
+export const CHECK_FORMAT: usize = 2;
 
 const MAGIC = "fshcheck";
 
@@ -111,11 +112,11 @@ export function readCheck(path: string, key: string): { envelope: Envelope; stat
 
 // What linking reads from a build, kept so a later build of the same program links from it without
 // checking or generating: the split's units, its program part, the IR lines the runtime's units
-// are chosen from, and the `.fshnames` table. The checked program itself is never kept: a key over
+// are chosen from, the `.fshnames` table, and the check's warnings. The checked program itself is never kept: a key over
 // every input only ever matches an unchanged program, whose output is all a build needs.
-export type Output = { units: Unit[]; program: string; marks: string; names: string };
+export type Output = { units: Unit[]; program: string; marks: string; names: string; warnings: CompileError[] };
 
-const OUTPUT_FORMAT: usize = 1;
+const OUTPUT_FORMAT: usize = 2;
 const OUTPUT_MAGIC = "fshout";
 
 // The key of a build's output: its check's key and every flag that changes the IR, the split or the
@@ -157,8 +158,8 @@ const field = (text: string) => `${text.length}\n${text}`;
 
 // Writes `output` for `key`, each unit's text to the unit store first so an entry never names a
 // unit that isn't there. A cache that cannot be written is not a build failure.
-export function writeOutput(key: string, units: Ref<Unit[]>, program: string, marks: string, names: string): boolean {
-  let fields: string[] = [field(names), field(marks), field(program), field(`${units.length}`)];
+export function writeOutput(key: string, units: Ref<Unit[]>, program: string, marks: string, names: string, warnings: Ref<CompileError[]>): boolean {
+  let fields: string[] = [field(writtenWarnings(warnings)), field(names), field(marks), field(program), field(`${units.length}`)];
   for (const u of units) {
     const text = u.stdin ?? "";
     const name = unitName(text);
@@ -197,11 +198,14 @@ export function readOutput(key: string): Output | undefined {
   const header = `${OUTPUT_MAGIC} ${OUTPUT_FORMAT} ${key}\n`;
   if (!text.startsWith(header)) return undefined;
   let c: Cursor = { text, at: header.length };
+  const kept = nextField(c);
   const names = nextField(c);
   const marks = nextField(c);
   const program = nextField(c);
   const count = nextField(c);
-  if (names === undefined || marks === undefined || program === undefined || count === undefined) return undefined;
+  if (kept === undefined || names === undefined || marks === undefined || program === undefined || count === undefined) return undefined;
+  const warnings = readWarnings(kept!);
+  if (warnings === undefined) return undefined;
   const n = parseInt(count!);
   if (n === undefined || n! < 0) return undefined;
   let units: Unit[] = [];
@@ -221,5 +225,52 @@ export function readOutput(key: string): Output | undefined {
     units.push({ name: name!, args: list, stdin, inputs });
   }
   if (c.at !== text.length) return undefined;
-  return { units, program: program!, marks: marks!, names: names! };
+  return { units, program: program!, marks: marks!, names: names!, warnings: warnings! };
+}
+
+// A check's warnings as kept beside its output: each one's code, message and note, with the names
+// its compilation made up already put back, since a hit has no compilation to look them up in,
+// and their program offsets, which the same sources give again.
+export function writtenWarnings(warnings: Ref<CompileError[]>): string {
+  let out: string[] = [field(`${warnings.length}`)];
+  for (const w of warnings) {
+    out.push(`${field(w.code)}${field(shown(w.message, w.names))}${field(`${w.start}`)}${field(`${w.end}`)}`);
+    if (w.note === undefined) out.push(field(""));
+    else out.push(`${field("note")}${field(shown(w.note!.message, w.names))}${field(`${w.note!.start}`)}${field(`${w.note!.end}`)}`);
+  }
+  return out.join("");
+}
+
+// The warnings `writtenWarnings` wrote, or undefined when the text is not a whole list of them.
+export function readWarnings(text: string): CompileError[] | undefined {
+  let c: Cursor = { text, at: 0 };
+  const count = nextField(c);
+  if (count === undefined) return undefined;
+  const n = parseInt(count!);
+  if (n === undefined || n! < 0) return undefined;
+  let out: CompileError[] = [];
+  for (let i: i64 = 0; i < n!; i++) {
+    const code = nextField(c);
+    const message = nextField(c);
+    const start = offset(nextField(c));
+    const end = offset(nextField(c));
+    const noted = nextField(c);
+    if (code === undefined || message === undefined || start === undefined || end === undefined || noted === undefined) return undefined;
+    let w = new CompileError(code!, message!, start!, end!);
+    if (noted! === "note") {
+      const said = nextField(c);
+      const from = offset(nextField(c));
+      const to = offset(nextField(c));
+      if (said === undefined || from === undefined || to === undefined) return undefined;
+      w.note = { message: said!, start: from!, end: to! };
+    }
+    out.push(w);
+  }
+  return c.at === text.length ? out : undefined;
+}
+
+function offset(text: string | undefined): usize | undefined {
+  if (text === undefined) return undefined;
+  const n = parseInt(text!);
+  return n === undefined || n! < 0 ? undefined : n! as usize;
 }
