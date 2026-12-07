@@ -59,7 +59,7 @@ test("a package's entry and its errors are found through the manifest", () => {
   const gone = dir(root, "gone", [["fish.toml", `[package]\nname = "gone"\nversion = "1.0.0"\nentry = "src/app.fsh"\n`]]);
   same(firstLine(fishcIn(gone, ["build"]).err), `fish.toml:4:9: error[E0905]: the entry 'src/app.fsh' doesn't exist; create it, or name another with entry = "..."`, "a missing entry");
   const typo = dir(root, "typo", [["fish.toml", `[package]\nname = "typo"\nverison = "1.0.0"\n`]]);
-  same(firstLine(fishcIn(typo, ["build"]).err), "fish.toml:3:1: error[E0905]: [package] has no key 'verison'; it has name, version, entry, lib, edition, capabilities", "a misspelled key");
+  same(firstLine(fishcIn(typo, ["build"]).err), "fish.toml:3:1: error[E0905]: [package] has no key 'verison'; it has name, version, entry, lib, edition, capabilities, include, exclude", "a misspelled key");
   removed(root);
 }, { timeout: 30_000 });
 
@@ -375,8 +375,8 @@ function bashOffers(script: string, cwd: string, words: string[]): string {
 test("completions read each command's flags from its usage lines", () => {
   same(flagsOf("explain-borrows").join(" "), "--fn --line --json", "explain-borrows");
   same(flagsOf("fmt").join(" "), "-p --check", "fmt, whose '-' reads stdin");
-  same(flagsOf("run").slice(0, 3).join(" "), "--release -g --leaks", "run, whose '--' passes the program's arguments");
-  same(flagsOf("test").join(" "), "-p --release --timeout --jobs --no-doc --seed --sim --seeds --watch --interpret -g -o", "test");
+  same(flagsOf("run").slice(0, 3).join(" "), "--release -g --offline", "run, whose '--' passes the program's arguments");
+  same(flagsOf("test").join(" "), "-p --release --offline --timeout --jobs --no-doc --seed --sim --seeds --show-output --watch --interpret -g -o", "test");
   assert(flagsOf("build").includes("--panic") && flagsOf("build").includes("--pgo-instrument") && flagsOf("build").includes("--mobile"), `build: ${flagsOf("build").join(" ")}`);
   assert(completionScript("powershell") === undefined, "a shell with no script");
 }, { timeout: 30_000 });

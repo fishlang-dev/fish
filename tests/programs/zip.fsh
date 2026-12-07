@@ -49,7 +49,7 @@ async function main(): Promise<void> throws IoError | Error | ZipError {
 // expect: ratio: 'z.txt' unpacks more than 2 bytes per byte packed; raise maxRatio if it is trusted
 // expect: not zip: this isn't a zip archive: it has no end of central directory record
 // A corrupt entry, an encrypted one, each limit and bytes that aren't zip are refused.
-import { list, ZipError } from "std:zip";
+import { entries, ZipError } from "std:zip";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -57,8 +57,10 @@ import { join } from "node:path";
 
 async function attempt(source: u8[], limits: { maxEntries?: i64; maxBytes?: i64; maxRatio?: i64 }): Promise<string> {
   try {
-    const _h = await list(source, limits);
-    return "listed";
+    let all = entries(source, limits);
+    let n = 0;
+    for await (const _e of all) n++;
+    return "read " + String(n);
   } catch (e) {
     return e.message;
   }
@@ -308,7 +310,7 @@ async function main(): Promise<void> throws IoError | ZlibError | ZipError {
 // expect: through a symlink: this zip archive is larger than 1050 bytes; raise maxBytes if it is trusted
 // Archives built by hand: a ZIP64 locator and ZIP64 sizes past i64, an extra field running past
 // the archive, entries sharing one deflated body, and an archive reached through a symlink.
-import { crc32, list, ZipError } from "std:zip";
+import { crc32, entries, ZipError } from "std:zip";
 import { deflateRawSync, ZlibError } from "node:zlib";
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -380,8 +382,10 @@ function archive(names: string[], method: i64, body: Ref<u8[]>, crc: i64, packed
 
 async function attempt(what: string, source: string | u8[], limits: { maxBytes?: i64; maxRatio?: i64 }): Promise<string> {
   try {
-    const _h = await list(source, limits);
-    return what + ": listed";
+    let all = entries(source, limits);
+    let n = 0;
+    for await (const _e of all) n++;
+    return what + ": read " + String(n);
   } catch (e) {
     return what + ": " + e.message;
   }
@@ -467,7 +471,7 @@ async function main(): Promise<void> throws IoError | ZlibError {
 // Archives built by hand: an absolute entry path, an unsupported method, a FIFO, a broken central
 // directory or local header, and sizes that lie are refused; sizes and an offset kept in ZIP64's
 // extra field and end record are read.
-import { crc32, entries, extract, list, ZipError } from "std:zip";
+import { crc32, entries, extract, ZipError } from "std:zip";
 import { deflateRawSync, ZlibError } from "node:zlib";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -574,8 +578,10 @@ function archive(items: Ref<Item[]>, zip64: boolean): u8[] {
 
 async function attempt(what: string, source: u8[]): Promise<string> {
   try {
-    const _h = await list(source);
-    return what + ": listed";
+    let all = entries(source);
+    let n = 0;
+    for await (const _e of all) n++;
+    return what + ": read " + String(n);
   } catch (e) {
     return what + ": " + e.message;
   }
@@ -679,5 +685,200 @@ async function main(): Promise<void> throws IoError | ZlibError | ZipError {
   console.log("zip64 locator:", z[at as usize]! === 0x50 && z[(at + 1) as usize]! === 0x4b && z[(at + 2) as usize]! === 6 && z[(at + 3) as usize]! === 7);
   const tested = new TextDecoder().decode(spawnSync("unzip", ["-t", join(dir, "x.zip")]).stdout);
   console.log("unzip -t:", tested.includes("No errors detected in compressed data") ? "No errors detected in compressed data" : tested.slice(0, 500));
+  rmSync(dir, { recursive: true });
+}
+// case: zip_extract_strip_and_filter
+// expect: written: a.txt | sub | sub/b.txt
+// expect: a.txt hello
+// expect: notes.md false
+// expect: climbing: '../evil.txt' climbs out of the target, which extract refuses
+// expect: unstripped: true
+// expect: too short: 0
+// strip drops the archive's top folder, filter sees each path as archived, and a path strip
+// makes climb out is refused, where unstripped it lands inside.
+import { extract, pack, ZipError, type ZipHeader } from "std:zip";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { ZlibError } from "node:zlib";
+import { join, relative } from "node:path";
+
+async function archive(paths: string[], cwd: string): Promise<u8[]> throws IoError | ZlibError {
+  let out: u8[] = [];
+  let chunks = pack(paths, { cwd });
+  for await (const chunk of chunks) for (const b of chunk) out.push(b);
+  return out;
+}
+
+async function main(): Promise<void> throws IoError | ZlibError | Error | ZipError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-zip-strip-"));
+  const src = join(dir, "src");
+  mkdirSync(join(src, "pkg", "sub"), { recursive: true });
+  writeFileSync(join(src, "pkg", "a.txt"), "hello");
+  writeFileSync(join(src, "pkg", "notes.md"), "skip");
+  writeFileSync(join(src, "pkg", "sub", "b.txt"), "bye");
+  const bytes = await archive(["pkg"], src);
+  const out = join(dir, "out");
+  const written = await extract(bytes.clone(), out, { strip: 1, filter: (path: string, header: ZipHeader) => path.startsWith("pkg/") && !header.path.endsWith(".md") });
+  let shown: string[] = [];
+  for (const w of written) shown.push(relative(out, w));
+  shown.sort();
+  console.log("written:", shown.join(" | "));
+  console.log("a.txt", new TextDecoder().decode(readFileSync(join(out, "a.txt"))));
+  console.log("notes.md", existsSync(join(out, "notes.md")));
+  const inner = join(dir, "a", "inner");
+  mkdirSync(inner, { recursive: true });
+  writeFileSync(join(inner, "evil.txt"), "x");
+  const climbing = await archive(["x/../evil.txt"], inner);
+  try {
+    const _w = await extract(climbing.clone(), join(dir, "t1"), { strip: 1 });
+    console.log("climbing: extracted");
+  } catch (e) {
+    console.log("climbing: " + e.message);
+  }
+  const _u = await extract(climbing, join(dir, "t2"));
+  console.log("unstripped:", existsSync(join(dir, "t2", "evil.txt")));
+  const none = await extract(bytes, join(dir, "t3"), { strip: 5 });
+  console.log("too short:", none.length);
+  rmSync(dir, { recursive: true });
+}
+// case: zip_list_and_read_entry
+// expect: listed: a.txt file 5 | big.txt file 14667 | sub/ directory 0 | sub/b.txt file 3
+// expect: read: bye
+// expect: missing: true
+// expect: directory: 0
+// expect: list skips data: 4
+// expect: entries reads data: true
+// expect: the rest still reads: hello
+// expect: one entry too big: 'big.txt' this zip archive unpacks to more than 100 bytes; raise maxBytes if it is trusted
+// list reads only the central directory, so a corrupt payload doesn't stop it where entries()
+// refuses it, and readEntry unpacks the one entry asked for, from a path or bytes.
+import { entries, list, pack, readEntry, ZipError, type ZipHeader } from "std:zip";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { ZlibError } from "node:zlib";
+import { join } from "node:path";
+
+function shown(headers: Ref<ZipHeader[]>): string {
+  let parts: string[] = [];
+  for (const h of headers) parts.push(h.path + " " + h.type + " " + String(h.size));
+  parts.sort();
+  return parts.join(" | ");
+}
+
+async function main(): Promise<void> throws IoError | ZlibError | Error | ZipError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-zip-read-"));
+  mkdirSync(join(dir, "src", "sub"), { recursive: true });
+  writeFileSync(join(dir, "src", "a.txt"), "hello");
+  let numbers: string[] = [];
+  for (let i = 0; i < 3000; i++) numbers.push(String(i * 7919 % 10007));
+  writeFileSync(join(dir, "src", "big.txt"), numbers.join(","));
+  writeFileSync(join(dir, "src", "sub", "b.txt"), "bye");
+  let bytes: u8[] = [];
+  let chunks = pack(["a.txt", "big.txt", "sub"], { cwd: join(dir, "src") });
+  for await (const chunk of chunks) for (const b of chunk) bytes.push(b);
+  writeFileSync(join(dir, "x.zip"), bytes.clone());
+  const headers = await list(join(dir, "x.zip"));
+  console.log("listed:", shown(headers));
+  const b = await readEntry(join(dir, "x.zip"), "sub/b.txt");
+  console.log("read:", b !== undefined ? new TextDecoder().decode(b) : "missing");
+  const missing = await readEntry(bytes.clone(), "nope.txt");
+  console.log("missing:", missing === undefined);
+  const d = await readEntry(bytes.clone(), "sub/");
+  console.log("directory:", d !== undefined ? String(d.length) : "missing");
+  // big.txt's deflated body follows its name and its 9-byte extended timestamp in its local
+  // header, the name's first appearance; zeroing a few of its bytes leaves every header whole.
+  let corrupt = bytes.clone();
+  const name = new TextEncoder().encode("big.txt");
+  let body = 0;
+  for (let i = 0; i + 7 <= (corrupt.length as i64); i++) {
+    if (new TextDecoder().decode(corrupt.slice(i, i + 7)) === "big.txt") {
+      body = i + (name.length as i64) + 9;
+      break;
+    }
+  }
+  for (let i = body; i < body + 6; i++) corrupt[i as usize] = 0;
+  const skipped = await list(corrupt.clone());
+  console.log("list skips data:", skipped.length);
+  let refused = false;
+  try {
+    let all = entries(corrupt.clone());
+    let n = 0;
+    for await (const _e of all) n++;
+  } catch (e) {
+    refused = e instanceof ZipError;
+  }
+  console.log("entries reads data:", refused);
+  const rest = await readEntry(corrupt, "a.txt");
+  console.log("the rest still reads:", rest !== undefined ? new TextDecoder().decode(rest) : "missing");
+  try {
+    const _big = await readEntry(join(dir, "x.zip"), "big.txt", { maxBytes: 100 });
+    console.log("one entry too big: read");
+  } catch (e) {
+    if (e instanceof ZipError) console.log("one entry too big: '" + e.path + "'", e.message);
+  }
+  rmSync(dir, { recursive: true });
+}
+// case: zip_pack_filter_and_entries
+// expect: filtered: pkg/ | pkg/a.txt | pkg/sub/ | pkg/sub/b.txt
+// expect: entries: x/ directory 0 493 0 | x/a.txt file 2 493 1700000000 hi | x/c.txt file 300 420 0 cab
+// expect: unzip -t: No errors detected in compressed data
+// expect: unzip -l: x/ x/a.txt x/c.txt
+// expect: same bytes: true
+// pack's filter drops a file and a whole directory, and packEntries builds an archive from
+// entries made in memory, filtered, that entries() and the system's unzip read back.
+import { entries, list, pack, packEntries, ZipError, type ZipHeader } from "std:zip";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { ZlibError } from "node:zlib";
+import { join } from "node:path";
+
+function shown(headers: Ref<ZipHeader[]>): string {
+  let parts: string[] = [];
+  for (const h of headers) parts.push(h.path);
+  parts.sort();
+  return parts.join(" | ");
+}
+
+function made(): { path: string; data: u8[]; mode?: i64; mtime?: i64 }[] {
+  const none: u8[] = [];
+  return [
+    { path: "x/", data: none.clone() },
+    { path: "x/a.txt", data: new TextEncoder().encode("hi"), mode: 0o755, mtime: 1700000000 },
+    { path: "x/b.md", data: new TextEncoder().encode("no") },
+    { path: "skip/", data: none.clone() },
+    { path: "skip/in.txt", data: new TextEncoder().encode("no") },
+    { path: "x/c.txt", data: new TextEncoder().encode("cab".repeat(100)) },
+  ];
+}
+
+async function main(): Promise<void> throws IoError | ZlibError | Error | ZipError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-zip-entries-"));
+  const src = join(dir, "src");
+  mkdirSync(join(src, "pkg", "sub"), { recursive: true });
+  mkdirSync(join(src, "pkg", "skip"), { recursive: true });
+  writeFileSync(join(src, "pkg", "a.txt"), "hello");
+  writeFileSync(join(src, "pkg", "notes.md"), "no");
+  writeFileSync(join(src, "pkg", "sub", "b.txt"), "bye");
+  writeFileSync(join(src, "pkg", "skip", "in.txt"), "no");
+  let packed: u8[] = [];
+  let chunks = pack(["pkg"], { cwd: src, filter: (path: string) => !path.endsWith(".md") && path !== "pkg/skip" });
+  for await (const chunk of chunks) for (const b of chunk) packed.push(b);
+  const filtered = await list(packed);
+  console.log("filtered:", shown(filtered));
+  const bytes = packEntries(made(), { filter: (path: string) => !path.endsWith(".md") && path !== "skip/" });
+  let parts: string[] = [];
+  let all = entries(bytes.clone());
+  for await (const e of all) parts.push(e.path + " " + e.type + " " + String(e.size) + " " + String(e.mode) + " " + String(e.mtime) + (e.type === "file" ? " " + new TextDecoder().decode(e.data).slice(0, 3) : ""));
+  console.log("entries:", parts.join(" | "));
+  writeFileSync(join(dir, "x.zip"), bytes.clone());
+  const tested = new TextDecoder().decode(spawnSync("unzip", ["-t", join(dir, "x.zip")]).stdout);
+  console.log("unzip -t:", tested.includes("No errors detected in compressed data") ? "No errors detected in compressed data" : tested);
+  const listed = new TextDecoder().decode(spawnSync("unzip", ["-Z1", join(dir, "x.zip")]).stdout);
+  console.log("unzip -l:", listed.trim().split("\n").join(" "));
+  const again = packEntries(made(), { filter: (path: string) => !path.endsWith(".md") && path !== "skip/" });
+  let same = again.length === bytes.length;
+  for (let i = 0; same && i < (bytes.length as i64); i++) same = again[i as usize]! === bytes[i as usize]!;
+  console.log("same bytes:", same);
   rmSync(dir, { recursive: true });
 }

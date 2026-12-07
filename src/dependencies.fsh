@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { CompileError } from "./diag.fsh";
@@ -44,6 +45,8 @@ class Resolver {
   wanted: Wanted[] = [];
   // Where fish.lock is: the workspace's root, or the package's own directory.
   lockDir: string = "";
+  // `--offline`: what isn't in the cache is refused rather than fetched.
+  offline = false;
 
   add(this: Mut<this>, pkg: Package): usize {
     const at = this.packages.length;
@@ -76,7 +79,7 @@ class Resolver {
       let git: { url: string; commit: string } | undefined = undefined;
       if ("path" in dep) dir = located(here, dep, blame);
       else if ("git" in dep) {
-        const [d, g] = fetched(dep, blame);
+        const [d, g] = fetched(dep, blame, this.offline);
         dir = d;
         git = g;
       } else throw new Error(`'${dep.name}' from the workspace reached resolution unreplaced`);
@@ -142,10 +145,11 @@ class Resolver {
     let pinned = new Map<string, string>();
     for (const [name, l] of lockedHere) pinned.set(name, l.version);
     // The lock and the cache answer a build on their own whenever they can, so it needs no network.
-    const offline = update !== undefined ? undefined : fromLock(url, roots, lockedHere);
+    const cached = update !== undefined ? undefined : fromLock(url, roots, lockedHere);
+    if (cached === undefined && this.offline) throw blamed(first, new Error(`${LOCKFILE} and the cache don't hold every registry package this build needs, and --offline keeps fishc from reading the registry; build once without --offline to fetch them`), undefined);
     let chosen: Chosen[] = [];
     let index: Index | undefined = undefined;
-    if (offline !== undefined) chosen = offline;
+    if (cached !== undefined) chosen = cached;
     else {
       try {
         // What the lock can't answer is asked of the index as it is now, not as it was last cloned.
@@ -235,9 +239,24 @@ class Resolver {
 // lockfile may change.
 /** @throws {CompileError | Error | IoError} */
 export function resolvePackages(entry: string, locking: Ref<Locking>): Package[] | undefined {
+  const r = resolved(entry, locking);
+  return r === undefined ? undefined : r.packages;
+}
+
+// What `fishc update` changes in `fish.lock`, a line for each package, as `lockChanges` writes them.
+/** @throws {CompileError | Error | IoError} */
+export function updateLock(entry: string, locking: Ref<Locking>): string[] {
+  const r = resolved(entry, locking);
+  return r === undefined ? [] : lockChanges(r.lock.file, r.lock.had, r.lock.text);
+}
+
+// The packages, as resolvePackages gives them, and the lock as it was and as it is now.
+/** @throws {CompileError | Error | IoError} */
+function resolved(entry: string, locking: Ref<Locking>): { packages: Package[]; lock: Written } | undefined {
   const file = findManifest(dirname(resolve(entry)));
   if (file === undefined) return undefined;
   let r = new Resolver();
+  r.offline = locking.offline === true;
   const manifest = loadManifest(file);
   const name = manifest.name;
   const dir = realpathSync(dirname(file));
@@ -283,8 +302,8 @@ export function resolvePackages(entry: string, locking: Ref<Locking>): Package[]
     const end = table !== undefined && !Array.isArray(table) ? table.end : 1;
     throw inManifest(new CompileError("E0906", `the dependency '${p.manifest.name}' lists Rust crates under [rust-dependencies]; only the package being built may list them for now`, start, end), manifestFile, src);
   }
-  lock(locking, all, lockDir, own);
-  return packages;
+  const written = lock(locking, all, lockDir, own);
+  return { packages, lock: written };
 }
 
 // The packages the first one reaches through its dependencies, itself first, in the order given:
@@ -324,14 +343,18 @@ function trueAt(t: Ref<Table>, key: string): boolean {
 
 type LockEntry = { name: string; source: string; checksum: string | undefined; version: string | undefined; unsafe: boolean };
 
+// A lockfile's path, its text before a build, if it had one, and its text after.
+type Written = { file: string; had: string | undefined; text: string };
+
 // Writes `fish.lock` in `rootDir`, the workspace's root or the package's own directory, when what
 // it resolves to has changed, after checking that each git package's files still hash to what the
 // lock recorded. The packages in `own`, the one built and its workspace's members, aren't locked.
+// Gives the lock as it was and as it is, written or, under `dryRun`, as it would be.
 /** @throws {CompileError | IoError} */
-function lock(locking: Ref<Locking>, packages: Ref<Package[]>, rootDir: string, own: Ref<Set<string>>): void {
+function lock(locking: Ref<Locking>, packages: Ref<Package[]>, rootDir: string, own: Ref<Set<string>>): Written {
   const file = join(rootDir, LOCKFILE);
   const had = existsSync(file) ? readFileSync(file, "utf8") : undefined;
-  if (packages.every((p) => own.has(p.dir)) && had === undefined) return;
+  if (packages.every((p) => own.has(p.dir)) && had === undefined) return { file, had, text: "" };
   const recorded = had === undefined ? new Map<string, Table>() : locked(file, had);
   let entries: LockEntry[] = [];
   for (let i: usize = 0; i < packages.length; i++) {
@@ -360,12 +383,45 @@ function lock(locking: Ref<Locking>, packages: Ref<Package[]>, rootDir: string, 
     lines.push(`\n[[package]]\nname = "${e.name}"${version}\nsource = ${JSON.stringify(e.source)}${sum}${e.unsafe ? "\nunsafe = true" : ""}`);
   }
   const text = lines.join("\n") + "\n";
-  if (text === had) return;
+  if (text === had || locking.dryRun === true) return { file, had, text };
   if (locking.locked) throw inManifest(new CompileError("E0906", `${LOCKFILE} is out of date with ${MANIFEST}, and --locked keeps it as it is; build without --locked to update it, then commit it`, 0, 1), had === undefined ? join(rootDir, MANIFEST) : file, had);
   // Written beside it and moved over it, so a build reading it never sees half a lock.
   const next = `${file}.${randomUUID()}.tmp`;
   writeFileSync(next, text);
   renameSync(next, file);
+  return { file, had, text };
+}
+
+// What changed between two texts of a lockfile, a line per package by name: `updated <name> <old>
+// -> <new>`, `added <name> <version>` or `removed <name> <version>`. A registry package is shown by
+// its version, a path or git one, which has none, by its source. A missing or empty lock has none.
+/** @throws {CompileError | IoError} */
+export function lockChanges(file: string, had: string | undefined, text: string): string[] {
+  const before = shownVersions(file, had);
+  const after = shownVersions(file, text);
+  let names = new Set<string>();
+  for (const n of before.keys()) names.add(n);
+  for (const n of after.keys()) names.add(n);
+  let sorted = [...names];
+  sorted.sort();
+  let out: string[] = [];
+  for (const n of sorted) {
+    const was = before.get(n);
+    const now = after.get(n);
+    if (was !== undefined && now !== undefined && was !== now) out.push(`updated ${n} ${was} -> ${now}`);
+    else if (was === undefined && now !== undefined) out.push(`added ${n} ${now}`);
+    else if (was !== undefined && now === undefined) out.push(`removed ${n} ${was}`);
+  }
+  return out;
+}
+
+// Each package a lockfile's text records, by name, shown by its version or else its source.
+/** @throws {CompileError | IoError} */
+function shownVersions(file: string, src: string | undefined): Map<string, string> {
+  let shown = new Map<string, string>();
+  if (src === undefined || src === "") return shown;
+  for (const [name, t] of locked(file, src)) shown.set(name, stringAt(t, "version") ?? stringAt(t, "source") ?? "");
+  return shown;
 }
 
 // An error at the program's own request for the package it is about, or its first one.
@@ -640,35 +696,49 @@ function located(from: string, dep: Ref<Extract<Dependency, { path: string }>>, 
   return realpathSync(dir);
 }
 
-// A git dependency's files at its commit, fetched once into the cache and read from there after,
-// each repository and commit in a directory of its own. The commit it resolved to is kept beside
-// that directory, outside what the repository put in it.
+// A git dependency's files at its commit, as `fetchGit` gives them, its failures shown at its entry.
 /** @throws {CompileError | IoError} */
-function fetched(dep: Ref<Extract<Dependency, { git: string }>>, blame: Ref<Blame>): [string, { url: string; commit: string }] {
-  const repo = join(cacheDir(), "git", `${dep.git.replace(/^[a-z+]+:\/\//, "").replace(/[^A-Za-z0-9._-]+/g, "-").slice(-60)}-${createHash("sha256").update(dep.git).digest("hex").slice(0, 12)}`);
-  const dir = join(repo, dep.rev);
+function fetched(dep: Ref<Extract<Dependency, { git: string }>>, blame: Ref<Blame>, offline: boolean): [string, { url: string; commit: string }] {
+  try {
+    const [dir, commit] = fetchGit(dep.git, dep.rev, offline);
+    return [dir, { url: dep.git, commit }];
+  } catch (e) {
+    if (e instanceof Error) throw failure(blame, e.message);
+    throw e;
+  }
+}
+
+// A git repository's files at `rev`, a commit or the start of its hash, and the full commit:
+// fetched once into the cache and read from there after, each repository and commit in a
+// directory of its own. The commit it resolved to is kept beside that directory, outside what the
+// repository put in it. `offline` refuses a fetch rather than making one.
+/** @throws {Error | IoError} */
+export function fetchGit(url: string, rev: string, offline: boolean): [string, string] {
+  const repo = join(cacheDir(), "git", `${url.replace(/^[a-z+]+:\/\//, "").replace(/[^A-Za-z0-9._-]+/g, "-").slice(-60)}-${createHash("sha256").update(url).digest("hex").slice(0, 12)}`);
+  const dir = join(repo, rev);
   const marker = `${dir}.commit`;
   if (!existsSync(marker) || !existsSync(dir)) {
-    if (Bun.which("git") === null) throw failure(blame, `fetching '${dep.git}' needs the git command, which isn't on PATH; install git`);
+    if (offline) throw new Error(`'${url}' at '${rev}' isn't in the cache, and --offline keeps fishc from fetching it; build once without --offline to fetch it`);
+    if (Bun.which("git") === null) throw new Error(`fetching '${url}' needs the git command, which isn't on PATH; install git`);
     mkdirSync(repo, { recursive: true });
     const work = mkdtempSync(join(repo, ".fetch-"));
     const text = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
     try {
-      const clone = run(work, "clone", "--quiet", "--no-checkout", "--", dep.git, ".");
-      if (clone.exitCode !== 0) throw failure(blame, `can't fetch '${dep.git}': ${firstLine(text(clone.stderr))}`);
+      const clone = run(work, "clone", "--quiet", "--no-checkout", "--", url, ".");
+      if (clone.exitCode !== 0) throw new Error(`can't fetch '${url}': ${firstLine(text(clone.stderr))}`);
       // The commit whose hash starts with rev, never a branch or tag that happens to be named like it.
-      const objects = text(run(work, "rev-parse", "--disambiguate=" + dep.rev).stdout).split("\n").filter((o) => o !== "");
+      const objects = text(run(work, "rev-parse", "--disambiguate=" + rev).stdout).split("\n").filter((o) => o !== "");
       let commits: string[] = [];
       for (const o of objects) if (text(run(work, "cat-file", "-t", o).stdout).trim() === "commit") commits.push(o);
-      if (commits.length === 0) throw failure(blame, `'${dep.git}' has no commit '${dep.rev}'`);
-      if (commits.length > 1) throw failure(blame, `'${dep.rev}' starts the hashes of ${commits.length} commits of '${dep.git}'; give more of its digits`);
+      if (commits.length === 0) throw new Error(`'${url}' has no commit '${rev}'`);
+      if (commits.length > 1) throw new Error(`'${rev}' starts the hashes of ${commits.length} commits of '${url}'; give more of its digits`);
       const commit = commits[0]!;
       // `^{commit}` makes the full hash an object name, so a branch named like it can't stand in.
-      if (run(work, "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", `${commit}^{commit}`).exitCode !== 0) throw failure(blame, `can't check out '${dep.rev}' of '${dep.git}'`);
-      if (text(run(work, "rev-parse", "HEAD").stdout).trim() !== commit) throw failure(blame, `checking out '${dep.rev}' of '${dep.git}' gave another commit`);
+      if (run(work, "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", `${commit}^{commit}`).exitCode !== 0) throw new Error(`can't check out '${rev}' of '${url}'`);
+      if (text(run(work, "rev-parse", "HEAD").stdout).trim() !== commit) throw new Error(`checking out '${rev}' of '${url}' gave another commit`);
       rmSync(join(work, ".git"), { recursive: true, force: true });
       const link = firstLink(work);
-      if (link !== undefined) throw failure(blame, `'${dep.git}' holds a symbolic link at '${link}'; a package from git can't, since a link reaches files its commit doesn't pin`);
+      if (link !== undefined) throw new Error(`'${url}' holds a symbolic link at '${link}'; a package from git can't, since a link reaches files its commit doesn't pin`);
       // The commit is recorded first and the files moved into place whole, so a build sees both
       // only once the fetch is done; another build that fetched the same commit first has
       // already put the same files there.
@@ -685,8 +755,48 @@ function fetched(dep: Ref<Extract<Dependency, { git: string }>>, blame: Ref<Blam
     }
   }
   const commit = readFileSync(marker, "utf8").trim();
-  if (!/^[0-9a-f]{40}$/.test(commit)) throw failure(blame, `the cached copy of '${dep.git}' is damaged; delete ${dir} to fetch it again`);
-  return [realpathSync(dir), { url: dep.git, commit }];
+  if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error(`the cached copy of '${url}' is damaged; delete ${dir} to fetch it again`);
+  return [realpathSync(dir), commit];
+}
+
+// The `[dependencies]` line `fishc add --path` or `--git` writes into the package at `into`, and
+// the name it adds: the package's own, which `name`, when given, must be. `path` is from the
+// working directory and is written from `into`; `git` is pinned to the full commit `rev` starts,
+// or to the repository's HEAD when no `rev` is given, fetched as a build would fetch it.
+/** @throws {CompileError | Error | IoError} */
+export function localDependency(into: string, name: string | undefined, path: string | undefined, git: string | undefined, rev: string | undefined): { name: string; line: string } {
+  let dir = "";
+  let source = "";
+  let shown = "";
+  if (path !== undefined) {
+    dir = resolve(path);
+    shown = path;
+    if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new Error(`can't find the directory '${path}'`);
+    if (!existsSync(join(dir, MANIFEST))) throw new Error(`'${path}' has no ${MANIFEST}, so it isn't a Fish package`);
+    if (realpathSync(dir) === realpathSync(into)) throw new Error(`'${path}' is this package, and a package can't depend on itself`);
+    const near = relative(into, dir);
+    source = `path = ${JSON.stringify(near !== "" ? near : ".")}`;
+  } else if (git !== undefined) {
+    shown = git;
+    if (git.startsWith("-")) throw new Error("a git URL can't start with '-'");
+    if (rev !== undefined && !/^[0-9a-f]{7,40}$/.test(rev)) throw new Error(`'${rev}' isn't a commit; --rev takes a commit's hash, 7 to 40 lowercase hex digits, since branches and tags move`);
+    let pinned = rev ?? "";
+    if (rev === undefined) {
+      if (Bun.which("git") === null) throw new Error(`fetching '${git}' needs the git command, which isn't on PATH; install git`);
+      const head = run(tmpdir(), "ls-remote", "--", git, "HEAD");
+      const said = new TextDecoder().decode(head.stdout).trim().split(/\s+/)[0];
+      if (head.exitCode !== 0) throw new Error(`can't fetch '${git}': ${firstLine(new TextDecoder().decode(head.stderr))}`);
+      if (!/^[0-9a-f]{40}$/.test(said)) throw new Error(`'${git}' has no HEAD commit; give one with --rev`);
+      pinned = said;
+    }
+    const [fetchedDir, commit] = fetchGit(git, pinned, false);
+    dir = fetchedDir;
+    if (!existsSync(join(dir, MANIFEST))) throw new Error(`'${git}' has no ${MANIFEST} at its top, so it isn't a Fish package`);
+    source = `git = ${JSON.stringify(git)}, rev = "${commit}"`;
+  } else throw new Error("a local dependency comes from --path or --git");
+  const own = loadManifest(join(dir, MANIFEST), "lib").name;
+  if (name !== undefined && name !== own) throw new Error(`the package at '${shown}' is named '${own}' in its ${MANIFEST}, not '${name}'; add it by that name`);
+  return { name: own, line: `${own} = { ${source} }` };
 }
 
 // The package holding `file`: the one whose directory holds it most closely, so a package nested
