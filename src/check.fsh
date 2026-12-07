@@ -3457,6 +3457,10 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     for (let i: usize = 0; i < f.params.length; i++) {
       const p: Ref<Param> = f.params[i]!;
       if (p.rest || p.optional || p.default !== undefined) throw unsupported("rest, optional and default parameters on C functions", p);
+      if (this.kindOf(params[i]!) === "function") {
+        this.cCallbackType(params[i] as FunctionType, p);
+        continue;
+      }
       if (!this.crossesToC(params[i]!, f.start)) throw new CompileError("E1002", `a C function's parameter can't be a '${this.tables.typing.show(params[i]!)}'; C takes numbers, booleans, raw pointers like 'Ptr<u8>' and '@c' structs`, p.start, p.end);
     }
     {
@@ -3472,6 +3476,17 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
       record.returns = returns;
     }
     this.done.add(id);
+  }
+
+  // A C function pointer's type: a plain function taking and giving what crosses to C as it is,
+  // which a call is given a top-level Fish function for.
+  /** @throws {CompileError} */
+  private cCallbackType(this: Mut<this>, t: FunctionType, at: Ref<Span>): void {
+    const r = this.tables.typing.rec(t);
+    const scalar = (x: Type) => isNumeric(x) || x === "boolean" || this.kindOf(x) === "pointer";
+    if (r.generic !== undefined || r.throws !== undefined || !r.params.every((x) => scalar(x)) || (r.returns !== "void" && !scalar(r.returns))) {
+      throw new CompileError("E1002", `a C function pointer takes and gives numbers, booleans and raw pointers, and doesn't throw, unlike '${this.tables.typing.show(t)}'`, at.start, at.end);
+    }
   }
 
   // Whether a value crosses to C as it is: a number, a boolean or a raw pointer. std's FileHandle
