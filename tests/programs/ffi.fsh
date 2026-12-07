@@ -352,3 +352,44 @@ function main() {
   console.log(unsafe { optarg });
 }
 // error: the C global 'optarg' can't be a 'string'; a C global is a number, a boolean or a raw pointer
+// case: ffi_arrays_from_pointers
+declare function calloc(count: usize, size: usize): MutPtr<i32>;
+declare function free(p: MutPtr<i32>): void;
+
+function main() {
+  const p = unsafe { calloc(4, 4) };
+  unsafe {
+    for (let i = 0; i < 4; i++) p.offset(i).write((i * 10) as i32);
+  }
+  const copied = unsafe { copyFrom(p, 4) };
+  const view = unsafe { viewFrom(p, 3) };
+  console.log(view.length, view[0], view[2]);
+  unsafe {
+    free(p);
+  }
+  console.log(copied.length, copied[1], copied[3]);
+  const bytes = unsafe { copyFrom(cString("hey"), 3) };
+  console.log(bytes[0], bytes[2]);
+}
+// expect: 3 0 20
+// expect: 4 10 30
+// expect: 104 121
+// case: ffi_view_from_temporary
+function main() {
+  const view = unsafe { viewFrom(cString("abc"), 3) };
+  console.log(view.length);
+}
+// error: 'viewFrom' borrows the variable holding its pointer
+// case: ffi_copy_from_string_elements
+function main() {
+  const p = unsafe { nullPtr<string>() };
+  const strings = unsafe { copyFrom(p, 0) };
+  console.log(strings.length);
+}
+// error: 'copyFrom' reads elements as C lays them out
+// case: ffi_copy_from_outside_unsafe
+function main() {
+  const p = cString("abc");
+  console.log(copyFrom(p, 3).length);
+}
+// error: 'copyFrom' can only happen inside 'unsafe { }'

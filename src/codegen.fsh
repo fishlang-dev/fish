@@ -12506,6 +12506,7 @@ class Codegen implements PrintHost, ComptimeHost {
         const operand2 = this.value(e.args[0]!);
         return this.forC(operand2, e);
       }
+      if (e.callee.kind === "ident" && (e.callee.name === "copyFrom" || e.callee.name === "viewFrom")) return this.fromPointer(e, e.callee.name === "viewFrom");
       if (e.callee.kind === "ident" && e.callee.name === "shared" && !this.cur().locals.has(e.callee)) {
         const made = this.sharedNew(e, this.valueType(e) as SharedType);
         if (!this.cur().types.has(e)) this.pending.push({ v: made, type: this.valueType(e) });
@@ -12855,6 +12856,30 @@ class Codegen implements PrintHost, ComptimeHost {
     }
     for (const line of [head, "entry:", `  ${result}invoke ${this.llvm(returns)} ${this.valueSymbol(i)}(${taken}) to label %ok unwind label %pad`, "ok:", done, "pad:", "  %caught = landingpad { ptr, i32 } cleanup", "  call void @abort()", "  unreachable", "}", ""]) this.out.push(line);
     return name;
+  }
+
+  // `copyFrom(p, n)`: a new buffer holding the `n` elements at `p`, copied byte for byte. `viewFrom(p,
+  // n)`: a reference to an array of those elements where they are, in a slot of the function's
+  // own, which nothing drops.
+  fromPointer(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, view: boolean): string {
+    const from = this.value(e.args[0]!);
+    const n = this.value(e.args[1]!);
+    const array = (view ? this.referent(this.valueType(e)) : this.valueType(e)) as ArrayType;
+    const element = this.tables.typing.rec(array).element;
+    if (view) {
+      const slot = this.alloca(ARRAY);
+      const whole = this.built(from, n, n);
+      this.emit(`store ${ARRAY} ${whole}, ptr ${slot}`);
+      return slot;
+    }
+    const size = this.bytes(element, n);
+    const data = this.temp();
+    this.emit(`${data} = call ptr @fsh_rt_array_alloc(i64 ${size})`);
+    this.intrinsics.add("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)");
+    this.emit(`call void @llvm.memcpy.p0.p0.i64(ptr ${data}, ptr ${from}, i64 ${size}, i1 false)`);
+    const made = this.built(data, n, n);
+    if (!this.cur().types.has(e)) this.pending.push({ v: made, type: array });
+    return made;
   }
 
   // A C global, declared where the module's globals are the first time it is used.

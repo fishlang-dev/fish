@@ -2250,6 +2250,29 @@ export class Expressions<C extends Context> implements Union<C> {
       this.coerce(e.args[0]!, t, "string", `'cString' takes a string, not '${this.ctx.typing().show(t)}'`);
       return { type: this.ctx.tables().typing.pointerType("u8", false), what: "'cString'" };
     }
+    // `copyFrom(p, n)`: an array of its own holding a copy of the `n` elements at `p`. `viewFrom(p,
+    // n)`: those elements read where they are, as an array borrowed for as long as the variable
+    // holding `p`, which nothing frees.
+    if (callee.kind === "ident" && (callee.name === "copyFrom" || callee.name === "viewFrom") && this.ctx.lookup(callee.name, undefined) === undefined && !this.ctx.byName().has(callee.name)) {
+      const name = callee.name;
+      this.needsUnsafe(`'${name}'`, { start: callee.start, end: callee.end }, "the compiler can't check that the pointer points at that many elements");
+      if (e.args.length !== 2) throw new CompileError("E1006", `'${name}' takes a pointer and a count of elements, like '${name}(p, n)'`, e.start, e.end);
+      const pointer: Ref<Expr> = e.args[0]!;
+      const count: Ref<Expr> = e.args[1]!;
+      const p = this.value(pointer);
+      if (this.kindOf(p) !== "pointer") throw new CompileError("E1006", `'${name}' takes a raw pointer like 'Ptr<u8>' first, not '${this.ctx.typing().show(p)}'`, pointer.start, pointer.end);
+      const element = this.ctx.typing().rec(p as PointerType).to;
+      const r = this.recOf(element);
+      const laidOut = isNumeric(element) || element === "boolean" || r?.kind === "pointer" || (r?.kind === "class" && r.c === true);
+      if (!laidOut) throw new CompileError("E1006", `'${name}' reads elements as C lays them out: numbers, booleans, raw pointers and '@c' structs, not '${this.ctx.typing().show(element)}'`, pointer.start, pointer.end);
+      const n = this.value(count);
+      this.coerce(count, n, "usize", `'${name}' takes its count of elements as a 'usize', not '${this.ctx.typing().show(n)}'`);
+      const array = this.ctx.tables().typing.arrayType(element);
+      if (name === "copyFrom") return { type: array, what: "'copyFrom'" };
+      if (!this.place(pointer)) throw new CompileError("E1006", "'viewFrom' borrows the variable holding its pointer, for as long as the view is used; put the pointer in a variable first", pointer.start, pointer.end);
+      this.borrowsAt(e, [cloneExpr(pointer)]);
+      return { type: this.ctx.tables().typing.refType(array, false), what: "'viewFrom'" };
+    }
     // `fromCString(p)`: a new string from a C string's bytes, read up to its NUL.
     if (callee.kind === "ident" && callee.name === "fromCString" && !this.ctx.byName().has("fromCString")) {
       this.needsUnsafe("'fromCString'", { start: callee.start, end: callee.end });
