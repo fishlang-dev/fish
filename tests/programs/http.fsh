@@ -618,7 +618,8 @@ async function main(): Promise<void> throws IoError {
   console.log("slow response|" + lines[0] + "|" + lines[lines.length - 1]);
   const rest = await readAll(idle);
   if (rest.length === 0) console.log("idle connection closed");
-  await server;
+  const running = await server;
+  await running.finished;
   console.log("serve returned");
 }
 // case: http_stop_partial
@@ -638,7 +639,8 @@ async function main(): Promise<void> throws IoError {
   await conn.write(new TextEncoder().encode("POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 100\r\n\r\nabc"));
   await sleep(20);
   ctl.abort();
-  await server;
+  const running = await server;
+  await running.finished;
   console.log("serve returned");
   const got = await conn.read(64);
   if (got.length === 0) console.log("client closed");
@@ -752,7 +754,8 @@ async function main(): Promise<void> throws IoError {
   const quiet = await readAll(idle);
   console.log("idle|" + quiet);
   ctl.abort();
-  await server;
+  const running = await server;
+  await running.finished;
   console.log("serve returned, file gone", !existsSync(path));
   rmSync(dir, { recursive: true });
 }
@@ -1099,7 +1102,8 @@ async function main(): Promise<void> throws IoError {
   const rest = await readAll(conn);
   const all = first + rest;
   console.log("stopped|" + String(all.includes("data: beat")) + "|" + String(all.endsWith("\r\n0\r\n\r\n")));
-  await server;
+  const running = await server;
+  await running.finished;
   console.log("serve returned");
 }
 // case: http_response_clone

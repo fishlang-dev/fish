@@ -16,7 +16,8 @@ import { span, configureTracing } from "std:trace";
 
 async function collect(got: shared<{ port: Atomic<i64> }>): Promise<void> throws IoError {
   const seen = got.clone();
-  await serve({ port: 0, hostname: "127.0.0.1", trace: false, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (_req: Request) => new Response("{}"));
+  const server = await serve({ port: 0, hostname: "127.0.0.1", trace: false, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (_req: Request) => new Response("{}"));
+  await server.finished;
 }
 
 async function inTask(parent: string, trace: string): Promise<boolean> {
@@ -138,7 +139,7 @@ function described(text: string): string {
 async function collect(got: shared<{ port: Atomic<i64>; posts: Atomic<i64> }>): Promise<void> throws IoError {
   const seen = got.clone();
   const counted = got.clone();
-  await serve({ port: 0, hostname: "127.0.0.1", trace: false, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+  const server = await serve({ port: 0, hostname: "127.0.0.1", trace: false, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
     const head = req.method + " " + req.path + "\ncontent-type: " + (req.headers.get("content-type") ?? "none") + "\n";
     const body = await req.text();
     counted.posts.add(1);
@@ -146,6 +147,7 @@ async function collect(got: shared<{ port: Atomic<i64>; posts: Atomic<i64> }>): 
     console.log(head + described(body).trimEnd());
     return new Response("{}");
   });
+  await server.finished;
 }
 
 async function main(): Promise<void> {
@@ -240,16 +242,17 @@ function described(text: string): string {
 async function collect(got: shared<{ port: Atomic<i64>; posts: Lock<string[]> }>): Promise<void> throws IoError {
   const seen = got.clone();
   const kept = got.clone();
-  await serve({ port: 0, hostname: "127.0.0.1", trace: false, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+  const server = await serve({ port: 0, hostname: "127.0.0.1", trace: false, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
     const body = await req.text();
     kept.posts.update((p) => { p.push(body); });
     return new Response("{}");
   });
+  await server.finished;
 }
 
 async function app(found: shared<{ port: Atomic<i64> }>, stop: AbortSignal, traced: boolean): Promise<void> throws IoError {
   const seen = found.clone();
-  await serve({ port: 0, hostname: "127.0.0.1", signal: stop, trace: traced, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+  const server = await serve({ port: 0, hostname: "127.0.0.1", signal: stop, trace: traced, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
     assert(req.path !== "/boom", "the handler gives up");
     if (req.path.startsWith("/users/")) {
       let s = span("load user");
@@ -259,6 +262,7 @@ async function app(found: shared<{ port: Atomic<i64> }>, stop: AbortSignal, trac
     }
     return new Response("ok");
   });
+  await server.finished;
 }
 
 async function get(port: i64, path: string, traceparent: string): Promise<string> throws IoError | AbortError {
@@ -347,7 +351,7 @@ async function nested(): Promise<void> {
 
 async function collect(got: shared<{ port: Atomic<i64> }>): Promise<void> throws IoError {
   const seen = got.clone();
-  await serve({ port: 0, hostname: "127.0.0.1", trace: false, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+  const server = await serve({ port: 0, hostname: "127.0.0.1", trace: false, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
     const body = await req.text();
     let out = "";
     try {
@@ -368,6 +372,7 @@ async function collect(got: shared<{ port: Atomic<i64> }>): Promise<void> throws
     console.log(out.trimEnd());
     return new Response("{}");
   });
+  await server.finished;
 }
 
 async function main(): Promise<void> {
@@ -398,7 +403,7 @@ declare function usleep(microseconds: u32): i32;
 
 async function collect(got: shared<{ port: Atomic<i64> }>): Promise<void> throws IoError {
   const seen = got.clone();
-  await serve({ port: 0, hostname: "127.0.0.1", trace: false, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+  const server = await serve({ port: 0, hostname: "127.0.0.1", trace: false, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
     const body = await req.text();
     try {
       const sent = JSON.parse<Sent>(body);
@@ -408,6 +413,7 @@ async function collect(got: shared<{ port: Atomic<i64> }>): Promise<void> throws
     }
     return new Response("{}");
   });
+  await server.finished;
 }
 
 function main() {
@@ -505,7 +511,7 @@ function described(text: string, parents: Ref<string[]>, port: string): string {
 async function answer(got: Got): Promise<void> throws IoError {
   const seen = got.clone();
   const kept = got.clone();
-  await serve({ port: 0, hostname: "127.0.0.1", trace: false, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+  const server = await serve({ port: 0, hostname: "127.0.0.1", trace: false, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
     if (req.path === "/v1/traces") {
       const body = await req.text();
       const parents = kept.parents.update((p) => p.clone());
@@ -517,6 +523,7 @@ async function answer(got: Got): Promise<void> throws IoError {
     kept.parents.update((p) => { p.push(id); });
     return new Response(given, { status: req.path === "/fail" ? 500 : 200 });
   });
+  await server.finished;
 }
 
 async function main(): Promise<void> {
@@ -603,11 +610,12 @@ function described(text: string): string {
 
 async function collect(got: shared<{ port: Atomic<i64> }>): Promise<void> throws IoError {
   const seen = got.clone();
-  await serve({ port: 0, hostname: "127.0.0.1", trace: false, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+  const server = await serve({ port: 0, hostname: "127.0.0.1", trace: false, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
     const body = await req.text();
     console.log(described(body).trimEnd());
     return new Response("{}");
   });
+  await server.finished;
 }
 
 async function main(): Promise<void> throws SqliteError | RowError {
@@ -686,11 +694,12 @@ function described(text: string): string {
 
 async function collect(got: shared<{ port: Atomic<i64> }>): Promise<void> throws IoError {
   const seen = got.clone();
-  await serve({ port: 0, hostname: "127.0.0.1", trace: false, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+  const server = await serve({ port: 0, hostname: "127.0.0.1", trace: false, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
     const body = await req.text();
     console.log(described(body).trimEnd());
     return new Response("{}");
   });
+  await server.finished;
 }
 
 // A message as Postgres frames one: its kind, then its length counting itself, then its body.
@@ -915,11 +924,12 @@ function described(text: string): string {
 
 async function collect(got: shared<{ port: Atomic<i64> }>): Promise<void> throws IoError {
   const seen = got.clone();
-  await serve({ port: 0, hostname: "127.0.0.1", trace: false, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+  const server = await serve({ port: 0, hostname: "127.0.0.1", trace: false, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
     const body = await req.text();
     console.log(described(body).trimEnd());
     return new Response("{}");
   });
+  await server.finished;
 }
 
 function lookup(row: i64): void throws TypeError {

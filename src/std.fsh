@@ -15989,7 +15989,8 @@ export type BunServeOptions = { port?: i64; hostname?: string; unix?: string; tl
 async function serving(options: BunServeOptions): Promise<void> throws IoError {
   const unix = options.unix;
   const port = unix === null ? options.port ?? 3000 : options.port;
-  await serve({ port, hostname: options.hostname, unix, tls: options.tls, signal: options.signal }, options.fetch);
+  const server = await serve({ port, hostname: options.hostname, unix, tls: options.tls, signal: options.signal }, options.fetch);
+  await server.finished;
 }
 
 export { sleeping as sleep, serving as serve, spawning as spawn };
@@ -17574,7 +17575,7 @@ async function __devHost(control: string): Promise<void> throws IoError {
   const shown = hostname === "0.0.0.0" ? "localhost" : hostname.clone();
   // No idle or header timeout: a connection the host keeps waits out each reload's build, which can
   // take longer than serve's defaults.
-  await serve({ hostname, port, idleTimeout: 0, headerTimeout: 0, onListen: (info: ServeInfo) => console.error("[fishc] serving on http://" + shown + ":" + String(info.port)) }, async (req: Request) => {
+  const server = await serve({ hostname, port, idleTimeout: 0, headerTimeout: 0, onListen: (info: ServeInfo) => console.error("[fishc] serving on http://" + shown + ":" + String(info.port)) }, async (req: Request) => {
     const asked = await __devAsked(req);
     const given = await spawnBlocking(() => __devCall(asked));
     try {
@@ -17583,6 +17584,7 @@ async function __devHost(control: string): Promise<void> throws IoError {
       return new Response("fishc dev: the handlers gave a reply the host couldn't read\n", { status: 502 });
     }
   });
+  await server.finished;
 }
 `;
 
