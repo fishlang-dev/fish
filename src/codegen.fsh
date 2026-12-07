@@ -22,7 +22,7 @@ import { NodeMap, walk, walkWhile, type AnyNode, type NodeSet } from "./nodes.fs
 import { boxes, heldAsSeveral, innerOf, keepsAll, keepsPart, membersOf, needsDrop, partOf, partsOf, PlaceFaults, Places, sharedPlace, unboxes } from "./places.fsh";
 import { assignedNames, closureAssigned } from "./flow.fsh";
 import { callbacksOnlyCalled, calledThrough } from "./callbacks.fsh";
-import { fileEnd, fileStart, partEnd, partStart, type SqlSchemaFile, type Started, type Tables } from "./compilation.fsh";
+import { fileEnd, fileStart, partEnd, partStart, tookNotes, type SqlSchemaFile, type Started, type Tables } from "./compilation.fsh";
 import { readStylesheet, shaken } from "./css.fsh";
 import { allWords, byteSize, placedParts, sizeOf } from "./sizes.fsh";
 import { isWasm } from "./target.fsh";
@@ -17730,6 +17730,7 @@ export function codegenChecked(checked: Checked, options: Options): { ir: string
   let generator = new Codegen({ instances, tables, warnings: [] }, options);
   partEnd(generator.tables.session, "codegen setup", setup);
   const ir = prior !== undefined ? generator.module(prior!) : generator.module();
+  tookNotes(generator.tables, warnings);
   if (!keep) return { ir, checked: { instances: generator.instances, tables: generator.tables, warnings }, emitted: undefined, helpers: generator.helperTypes };
   const keeping = partStart(generator.tables.session);
   let made = new Map<InstanceId, Made>();

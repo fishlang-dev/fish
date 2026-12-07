@@ -2,7 +2,7 @@ import { memberKey, type Replaced } from "./edits.fsh";
 import { didYouMean } from "./suggest.fsh";
 import { cloneBody, cloneSignature, declareClass, extend, inherited, instanceCopy, isLifetime, selfTyped, separatePrivateNames, shownName, type Body, type ClassInfo } from "./classes.fsh";
 import { crossingOf, rustClassOf } from "./rust.fsh";
-import { fileEnd, fileStart, newDeclarations, newTables, timingEnd, timingStart, type Compilation, type Declarations, type Tables } from "./compilation.fsh";
+import { fileEnd, fileStart, newDeclarations, newTables, timingEnd, tookNotes, timingStart, type Compilation, type Declarations, type Tables } from "./compilation.fsh";
 import { copyNames, CompileError, compileErrors, named, withFixes, type Fix } from "./diag.fsh";
 import { warnings } from "./warnings.fsh";
 import { STD_BASE, STD_INTERNAL, stdFor } from "./std.fsh";
@@ -2629,6 +2629,7 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     this.tables.typing.layOutForCodegen();
     let found = warnings(this.tables, compiledIds, (b) => required.has(b.bodyId), this.broken, this.continued, this.exhaustive);
     if (this.tables.editionWarnings !== undefined) for (const w of this.tables.editionWarnings!) found.push(w.clone());
+    tookNotes(this.tables, found);
     return { instances: compiledIds, warnings: found };
   }
 

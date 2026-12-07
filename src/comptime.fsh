@@ -2,7 +2,7 @@ import assert from "node:assert";
 import type { Instance } from "./check.fsh";
 import type { Body } from "./classes.fsh";
 import { bodyOf, type Arenas, type InstanceId, type LocalId } from "./arenas.fsh";
-import { CompileError } from "./diag.fsh";
+import { CompileError, NOTE } from "./diag.fsh";
 import { nextId } from "./ids.fsh";
 import { clonePattern, cloneStmts } from "./rebuild.fsh";
 import { readFileSync } from "node:fs";
@@ -1317,7 +1317,13 @@ class Interpreter<H extends ComptimeHost> {
   private callExpr(this: Mut<this>, f: usize, e: Ref<Extract<Expr, { kind: "call" }>>, type: Type): Value | Short {
     const callee: Ref<Expr> = e.callee;
     if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "console") {
-      if (!this.printing) this.refuse("printing", e);
+      // Printed while compiling, a line is a note at the call, as the build reports a warning.
+      if (!this.printing) {
+        let parts: string[] = [];
+        for (const a of e.args) parts.push(inspected(this.valueOf(f, a), false));
+        this.host.tables.comptimeNotes.push(new CompileError(NOTE, parts.join(" "), e.start, e.end));
+        return undefined;
+      }
       let line: [Value, Type][] = [];
       for (const a of e.args) {
         // The checker types no string literal it prints, since codegen folds it into the format.
@@ -2661,6 +2667,21 @@ function toF32(v: bigint): f64 {
   if (rest > half || (rest === half && (mantissa & 1n) === 1n)) mantissa += 1n;
   const rounded = fround(toFloat(mantissa << shift));
   return v < 0n ? -rounded : rounded;
+}
+
+// A value as a note shows it, after Node's `console.log`: a string as itself, or quoted inside an
+// array or object, which show their items and fields.
+function inspected(value: Ref<Value>, nested: boolean): string {
+  if (isMember(value)) return inspected(payload(value), nested);
+  const v = value;
+  if (typeof v === "string") return nested ? JSON.stringify(v) : v;
+  if (isItems(v)) return v.items.length === 0 ? "[]" : `[ ${v.items.map((x) => inspected(x, true)).join(", ")} ]`;
+  if (isRecord(v)) {
+    let fields: string[] = [];
+    for (const [k, x] of v.fields) fields.push(`${k}: ${inspected(x, true)}`);
+    return fields.length === 0 ? "{}" : `{ ${fields.join(", ")} }`;
+  }
+  return display(v, undefined);
 }
 
 // A value as `String(x)` and templates write it; an f32 as the shortest decimal naming it.

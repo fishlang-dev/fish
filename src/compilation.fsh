@@ -169,6 +169,8 @@ export type Tables = {
   fileNames?: Compilation["fileNames"];
   published?: Compilation["published"];
   editionWarnings?: Compilation["editionWarnings"];
+  // What comptime code printed, as notes, until the check or codegen that ran it reports them.
+  comptimeNotes: CompileError[];
   looked: string[];
   reads?: Reads;
   sql?: SqlSchemaFile;
@@ -466,6 +468,11 @@ export type Tables = {
 /** @throws {CompileError} */
 export type Timed<T> = () => T;
 
+// Moves the notes comptime code printed into `into`, after what it holds.
+export function tookNotes(tables: Mut<Tables>, into: Mut<CompileError[]>) {
+  while (tables.comptimeNotes.length > 0) into.push(tables.comptimeNotes.shift()!);
+}
+
 export function newTables({ session, names, enumInits, fileNames, published, editionWarnings, looked, reads, sql, css, typing, arenas, upcasts, ids, rewrites, counts, regex, files, rust, generated }: Compilation): Tables {
   return {
     session,
@@ -479,6 +486,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     sql,
     css,
     cssUsed: new Set<string>(),
+    comptimeNotes: [],
     typing,
     arenas,
     upcasts,

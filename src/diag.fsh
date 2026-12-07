@@ -74,6 +74,10 @@ export function movedOffset(s: Ref<Source>, offset: usize): usize {
 // A user-facing compile error pointing at a [start, end) source range, with its code from
 // src/codes.fsh. `sources` holds the program's other files, when it spans several, and `names` the
 // names its compilation made up, both given by `named` where the error leaves the compilation.
+// The code of a note: what comptime code printed, reported beside the warnings at the call that
+// printed it, which is neither an error nor a warning.
+export const NOTE = "note";
+
 export class CompileError extends Error {
   code: string;
   start: usize;
@@ -244,8 +248,9 @@ export function formatError(e: Ref<CompileError>, path: string, program: string,
 // One error, rendered against its group's sources when it has none of its own, and with the
 // names its group's compilation made up.
 function rendered(e: Ref<CompileError>, group: Ref<CompileError>, path: string, program: string, kind: string, colour: boolean, lines: Mut<Lines>): string {
-  const head = kind === "error" || kind === "warning" ? `${kind}[${e.code}]` : kind;
-  const tone = kind === "error" ? RED : kind === "warning" ? YELLOW : BOLD;
+  const as = e.code === NOTE ? "note" : kind;
+  const head = as === "error" || as === "warning" ? `${as}[${e.code}]` : as;
+  const tone = as === "error" ? RED : as === "warning" ? YELLOW : BOLD;
   const sources: Ref<Source[]> = e.sources.length > 0 ? e.sources : group.sources;
   const out = noteLines(head, e, tone, group, path, program, sources, colour, lines);
   return (e.note === undefined ? out : out.concat(noteLines("note", e.note!, BOLD, group, path, program, sources, colour, lines))).join("\n");
@@ -283,7 +288,7 @@ export function diagnosticsJson(found: Ref<CompileError[]>, severity: string, pa
 
 function diagnosticJson(e: Ref<CompileError>, group: Ref<CompileError>, severity: string, path: string, program: string): string {
   const sources: Ref<Source[]> = e.sources.length > 0 ? e.sources : group.sources;
-  const head = `"severity":${JSON.stringify(severity)},"code":${JSON.stringify(e.code)},${rangeJson(e, group, path, program, sources)}`;
+  const head = `"severity":${JSON.stringify(e.code === NOTE ? "note" : severity)},"code":${JSON.stringify(e.code)},${rangeJson(e, group, path, program, sources)}`;
   if (e.note === undefined) return `{${head}}`;
   return `{${head},"note":{${rangeJson(e.note!, group, path, program, sources)}}}`;
 }
