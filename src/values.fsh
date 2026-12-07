@@ -1541,6 +1541,20 @@ export class Expressions<C extends Context> implements Union<C> {
         }
         { this.recordPattern(p, type, { kind: "range", member, low, high }); return; }
       }
+      // A template tests a string's pieces, and each hole binds the text between them as a
+      // string of its own.
+      case "template": {
+        if (!members.includes("string")) throw this.neverMatches(p, type);
+        for (let k: usize = 1; k + 1 < p.quasis.length; k++) {
+          if (p.quasis[k] === "") throw new CompileError("E0607", "two holes in a template pattern need text between them, to know where one ends", p.start, p.end);
+        }
+        let holes: Pattern[] = [];
+        for (const hole of p.holes) {
+          this.pattern(hole, "string", false, false);
+          holes.push(clonePattern(hole));
+        }
+        { this.recordPattern(p, type, { kind: "template", quasis: p.quasis.slice(), holes }); return; }
+      }
       case "variant": {
         if (p.name === "Some" && optional && p.args?.length === 1) {
           const inner = this.ctx.tables().typing.unionType(members.filter((m) => m !== "null"));
@@ -12935,6 +12949,8 @@ function infoOf(type: Type, test: PatternTest): PatternInfo {
       return { type, kind: "array", element: test.element, items: test.items };
     case "range":
       return { type, kind: "range", member: test.member, low: test.low, high: test.high };
+    case "template":
+      return { type, kind: "template", quasis: test.quasis, holes: test.holes };
   }
   return { type, kind: "any" };
 }

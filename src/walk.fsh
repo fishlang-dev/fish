@@ -539,6 +539,9 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
             case "range":
               v({ of: "pattern", node: n.node.left });
               break;
+            case "template":
+              v({ of: "pattern", node: n.node.left });
+              break;
             case "variant":
               v({ of: "pattern", node: n.node.left });
               break;
@@ -675,6 +678,9 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
               v({ of: "pattern", node: n.node.left });
               break;
             case "range":
+              v({ of: "pattern", node: n.node.left });
+              break;
+            case "template":
               v({ of: "pattern", node: n.node.left });
               break;
             case "variant":
@@ -1147,6 +1153,11 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
         case "range":
           v({ of: "expr", node: n.node.low });
           v({ of: "expr", node: n.node.high });
+          break;
+        case "template":
+          for (const x1 of n.node.holes) {
+            v({ of: "pattern", node: x1 });
+          }
           break;
         case "variant":
           if (n.node.args !== undefined) {
@@ -1931,6 +1942,9 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
             case "range":
               v("left", { of: "pattern", node: n.node.left });
               break;
+            case "template":
+              v("left", { of: "pattern", node: n.node.left });
+              break;
             case "variant":
               v("left", { of: "pattern", node: n.node.left });
               break;
@@ -2067,6 +2081,9 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
               v("left", { of: "pattern", node: n.node.left });
               break;
             case "range":
+              v("left", { of: "pattern", node: n.node.left });
+              break;
+            case "template":
               v("left", { of: "pattern", node: n.node.left });
               break;
             case "variant":
@@ -2539,6 +2556,11 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
         case "range":
           v("low", { of: "expr", node: n.node.low });
           v("high", { of: "expr", node: n.node.high });
+          break;
+        case "template":
+          for (const x1 of n.node.holes) {
+            v("holes", { of: "pattern", node: x1 });
+          }
           break;
         case "variant":
           if (n.node.args !== undefined) {
@@ -3502,6 +3524,10 @@ function stepStmt(node: Ref<Stmt>, steps: Mut<usize[]>, d: usize, k: usize, each
           if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
+        case "template":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
         case "variant":
           if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
           i += 1;
@@ -3683,6 +3709,10 @@ function stepStmt(node: Ref<Stmt>, steps: Mut<usize[]>, d: usize, k: usize, each
           i += 1;
           break;
         case "range":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "template":
           if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
@@ -4205,6 +4235,10 @@ function stepPattern(node: Ref<Pattern>, steps: Mut<usize[]>, d: usize, k: usize
       i += 1;
       if (i === k) return visitAt({ of: "expr", node: node.high }, steps, d + 1, each);
       i += 1;
+      break;
+    case "template":
+      if (k >= i && k < i + node.holes.length) return visitAt({ of: "pattern", node: node.holes[k - i]! }, steps, d + 1, each);
+      i += node.holes.length;
       break;
     case "variant":
       if (node.args !== undefined) {
@@ -4875,6 +4909,8 @@ export function nodeIdOf(n: Ref<AnyNode>): i64 {
           return n.node.id as i64;
         case "range":
           return n.node.id as i64;
+        case "template":
+          return n.node.id as i64;
         case "variant":
           return n.node.id as i64;
         default:
@@ -5185,6 +5221,8 @@ export function nodeSpanKey(n: Ref<AnyNode>): usize {
         case "literal":
           return n.node.start * 1048576 + n.node.end;
         case "range":
+          return n.node.start * 1048576 + n.node.end;
+        case "template":
           return n.node.start * 1048576 + n.node.end;
         case "variant":
           return n.node.start * 1048576 + n.node.end;
@@ -5715,6 +5753,9 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
             case "range":
               collectIdsNode({ of: "pattern", node: n.node.left }, seen, order, shared);
               break;
+            case "template":
+              collectIdsNode({ of: "pattern", node: n.node.left }, seen, order, shared);
+              break;
             case "variant":
               collectIdsNode({ of: "pattern", node: n.node.left }, seen, order, shared);
               break;
@@ -5851,6 +5892,9 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
               collectIdsNode({ of: "pattern", node: n.node.left }, seen, order, shared);
               break;
             case "range":
+              collectIdsNode({ of: "pattern", node: n.node.left }, seen, order, shared);
+              break;
+            case "template":
               collectIdsNode({ of: "pattern", node: n.node.left }, seen, order, shared);
               break;
             case "variant":
@@ -6324,6 +6368,11 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
           collectIdsNode({ of: "expr", node: n.node.low }, seen, order, shared);
           collectIdsNode({ of: "expr", node: n.node.high }, seen, order, shared);
           break;
+        case "template":
+          for (const x1 of n.node.holes) {
+            collectIdsNode({ of: "pattern", node: x1 }, seen, order, shared);
+          }
+          break;
         case "variant":
           if (n.node.args !== undefined) {
             for (const x1 of n.node.args!) {
@@ -6682,11 +6731,11 @@ export function quoteTree(n: AnyNode): QuoteValue {
     case "func":
       return { kind: "node", of: "func", fields: fieldsOfFunc(n.node) };
     case "stmts": {
-      let items134: QuoteValue[] = [];
-      for (const x134 of n.node) {
-        items134.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x134) });
+      let items136: QuoteValue[] = [];
+      for (const x136 of n.node) {
+        items136.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x136) });
       }
-      return { kind: "list", items: items134 };
+      return { kind: "list", items: items136 };
     }
   }
   return { kind: "none" };
@@ -7069,6 +7118,8 @@ function fieldsOfPattern(n: Ref<Pattern>): QuoteField[] {
       return fieldsOfPattern_literal(n);
     case "range":
       return fieldsOfPattern_range(n);
+    case "template":
+      return fieldsOfPattern_template(n);
     case "variant":
       return fieldsOfPattern_variant(n);
     case "or":
@@ -7127,11 +7178,11 @@ function fieldsOfEnumMember(n: Ref<EnumMember>): QuoteField[] {
   }
   if (n.payload === undefined) out.push({ name: "payload", value: { kind: "none" } });
   else {
-    let items130: QuoteValue[] = [];
-    for (const x130 of n.payload) {
-      items130.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x130) });
+    let items132: QuoteValue[] = [];
+    for (const x132 of n.payload) {
+      items132.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x132) });
     }
-    out.push({ name: "payload", value: { kind: "list", items: items130 } });
+    out.push({ name: "payload", value: { kind: "list", items: items132 } });
   }
   return out;
 }
@@ -7145,11 +7196,11 @@ function fieldsOfSwitchCase(n: Ref<SwitchCase>): QuoteField[] {
   else {
     out.push({ name: "test", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.test) } });
   }
-  let items131: QuoteValue[] = [];
-  for (const x131 of n.body) {
-    items131.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x131) });
+  let items133: QuoteValue[] = [];
+  for (const x133 of n.body) {
+    items133.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x133) });
   }
-  out.push({ name: "body", value: { kind: "list", items: items131 } });
+  out.push({ name: "body", value: { kind: "list", items: items133 } });
   return out;
 }
 
@@ -7184,11 +7235,11 @@ function fieldsOfTypeParam(n: Ref<TypeParam>): QuoteField[] {
   else {
     out.push({ name: "default", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.default) } });
   }
-  let items132: QuoteValue[] = [];
-  for (const x132 of n.modifiers) {
-    items132.push({ kind: "text", value: x132 });
+  let items134: QuoteValue[] = [];
+  for (const x134 of n.modifiers) {
+    items134.push({ kind: "text", value: x134 });
   }
-  out.push({ name: "modifiers", value: { kind: "list", items: items132 } });
+  out.push({ name: "modifiers", value: { kind: "list", items: items134 } });
   return out;
 }
 
@@ -7217,11 +7268,11 @@ function fieldsOfJsName(n: Ref<JsName>): QuoteField[] {
     out.push({ name: "const", value: { kind: "boolean", value: n.const } });
   }
   if (n.overloads !== undefined) {
-    let items133: QuoteValue[] = [];
-    for (const x133 of n.overloads) {
-      items133.push({ kind: "node", of: "func", fields: fieldsOfFunc(x133) });
+    let items135: QuoteValue[] = [];
+    for (const x135 of n.overloads) {
+      items135.push({ kind: "node", of: "func", fields: fieldsOfFunc(x135) });
     }
-    out.push({ name: "overloads", value: { kind: "list", items: items133 } });
+    out.push({ name: "overloads", value: { kind: "list", items: items135 } });
   }
   return out;
 }
@@ -9418,6 +9469,25 @@ function fieldsOfPattern_range(n: Ref<Extract<Pattern, { kind: "range" }>>): Quo
   return out;
 }
 
+function fieldsOfPattern_template(n: Ref<Extract<Pattern, { kind: "template" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  let items128: QuoteValue[] = [];
+  for (const x128 of n.quasis) {
+    items128.push({ kind: "text", value: x128 });
+  }
+  out.push({ name: "quasis", value: { kind: "list", items: items128 } });
+  let items129: QuoteValue[] = [];
+  for (const x129 of n.holes) {
+    items129.push({ kind: "node", of: "pattern", fields: fieldsOfPattern(x129) });
+  }
+  out.push({ name: "holes", value: { kind: "list", items: items129 } });
+  return out;
+}
+
 function fieldsOfPattern_variant(n: Ref<Extract<Pattern, { kind: "variant" }>>): QuoteField[] {
   let out: QuoteField[] = [];
   out.push({ name: "kind", value: { kind: "text", value: n.kind } });
@@ -9427,11 +9497,11 @@ function fieldsOfPattern_variant(n: Ref<Extract<Pattern, { kind: "variant" }>>):
   out.push({ name: "name", value: { kind: "text", value: n.name } });
   if (n.args === undefined) out.push({ name: "args", value: { kind: "none" } });
   else {
-    let items128: QuoteValue[] = [];
-    for (const x128 of n.args) {
-      items128.push({ kind: "node", of: "pattern", fields: fieldsOfPattern(x128) });
+    let items130: QuoteValue[] = [];
+    for (const x130 of n.args) {
+      items130.push({ kind: "node", of: "pattern", fields: fieldsOfPattern(x130) });
     }
-    out.push({ name: "args", value: { kind: "list", items: items128 } });
+    out.push({ name: "args", value: { kind: "list", items: items130 } });
   }
   return out;
 }
@@ -9442,11 +9512,11 @@ function fieldsOfPattern_or(n: Ref<Extract<Pattern, { kind: "or" }>>): QuoteFiel
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items129: QuoteValue[] = [];
-  for (const x129 of n.patterns) {
-    items129.push({ kind: "node", of: "pattern", fields: fieldsOfPattern(x129) });
+  let items131: QuoteValue[] = [];
+  for (const x131 of n.patterns) {
+    items131.push({ kind: "node", of: "pattern", fields: fieldsOfPattern(x131) });
   }
-  out.push({ name: "patterns", value: { kind: "list", items: items129 } });
+  out.push({ name: "patterns", value: { kind: "list", items: items131 } });
   return out;
 }
 
@@ -9546,6 +9616,8 @@ function oneOf1(n: Ref<Stmt | Pattern>): QuoteValue {
     case "literal":
       return { kind: "node", of: "pattern", fields: fieldsOfPattern(n) };
     case "range":
+      return { kind: "node", of: "pattern", fields: fieldsOfPattern(n) };
+    case "template":
       return { kind: "node", of: "pattern", fields: fieldsOfPattern(n) };
     case "variant":
       return { kind: "node", of: "pattern", fields: fieldsOfPattern(n) };

@@ -2023,6 +2023,7 @@ class Printer {
       case "wildcard": return this.pattern(left, "left", path, src);
       case "literal": return this.pattern(left, "left", path, src);
       case "range": return this.pattern(left, "left", path, src);
+      case "template": return this.pattern(left, "left", path, src);
       case "variant": return this.pattern(left, "left", path, src);
       case "or": return this.pattern(left, "left", path, src);
     }
@@ -2231,6 +2232,8 @@ class Printer {
         return this.expr(p.value, "literal", path, src);
       case "range":
         return [this.expr(p.low, "low", path, src), "..=", this.expr(p.high, "high", path, src)];
+      case "template":
+        return src.slice(p.start as i64, p.end as i64);
       case "variant":
         return this.variantPattern(p, path, src);
       case "or":

@@ -14,6 +14,7 @@ import { integerMethod } from "./values.fsh";
 import type { Expr, Param, Pattern, Span, Stmt } from "./parser.fsh";
 import { timingEnd, timingStart, type Started, type Tables } from "./compilation.fsh";
 import { integerInfo, range, redundantBang, type LiteralType, isFloat, isInteger, type ClassType, type Integer, type MapType, type ObjectType, type Type, type UnionType, type VariantType, type Typing } from "./typing.fsh";
+import { templateBounds } from "./match.fsh";
 
 // Comptime: Fish code run while compiling, by interpreting the checked program. What it computes
 // is baked into the binary. It is pure computation: anything that would reach outside the
@@ -1868,6 +1869,8 @@ class Interpreter<H extends ComptimeHost> {
         const point = BigInt(v.codePointAt(0)!);
         return info.low <= point && point <= info.high;
       }
+      case "template":
+        return typeof v === "string" && templateBounds(v, info.quasis) !== undefined;
       case "array": {
         const items = this.subPatterns(f, p);
         if (!isItems(v) || v.items.length !== items.length) return false;
@@ -1887,6 +1890,7 @@ class Interpreter<H extends ComptimeHost> {
     if (info.kind === "object") for (const field of info.fields) out.push(clonePattern(field[1]));
     if (info.kind === "array") for (const a of info.items) out.push(clonePattern(a));
     if (info.kind === "or") for (const a of info.alternatives) out.push(clonePattern(a));
+    if (info.kind === "template") for (const h of info.holes) out.push(clonePattern(h));
     if (info.kind === "some") out.push(clonePattern(info.arg));
     return out;
   }
@@ -1911,6 +1915,10 @@ class Interpreter<H extends ComptimeHost> {
     }
     if (kind === "variant" && isVariant(v)) for (let i: usize = 0; i < subs.length; i++) this.bind(f, subs[i]!, i < v.args.length ? copyValue(v.args[i]) : undefined);
     if (kind === "object" && isRecord(v)) for (let i: usize = 0; i < subs.length; i++) this.bind(f, subs[i]!, copyValue(v.fields.get(keys[i]!)));
+    if (info.kind === "template" && typeof v === "string") {
+      const bounds = templateBounds(v, info.quasis)!;
+      for (let i: usize = 0; i < subs.length; i++) this.bind(f, subs[i]!, v.slice(bounds[i]![0], bounds[i]![1]));
+    }
     if (kind === "array" && isItems(v)) for (let i: usize = 0; i < subs.length; i++) this.bind(f, subs[i]!, i < v.items.length ? copyValue(v.items[i]) : undefined);
   }
 

@@ -179,6 +179,7 @@ function singlePattern(c: Mut<Cursor>): Pattern {
     return inner;
   }
   if (c.at("{")) return matchObject(c);
+  if (t.kind === "template" || t.kind === "templateHead") return templatePattern(c);
   if (c.at("[")) return matchArray(c);
   const literal = literalValue(c);
   if (literal !== undefined) {
@@ -207,6 +208,20 @@ function singlePattern(c: Mut<Cursor>): Pattern {
   const args = c.eat("(") ? c.list((c) => matchPattern(c), ")") : undefined;
   if (args === undefined && !dotted) return { id: nextId(c.ids), kind: "ident", name, start: t.start, end: c.end() };
   return { id: nextId(c.ids), kind: "variant", name, args, start: t.start, end: c.end() };
+}
+
+// A template's holes are names or `_`, which are read here as the patterns they are.
+/** @throws {CompileError} */
+function templatePattern(c: Mut<Cursor>): Pattern {
+  const e = primary(c);
+  if (e.kind !== "template") throw c.error("expected a template");
+  let holes: Pattern[] = [];
+  for (const x of e.exprs) {
+    if (x.kind !== "ident") throw new CompileError("E0003", "a template pattern's holes are names or '_', as in `get ${path}`", x.start, x.end);
+    if (x.name === "_") holes.push({ id: nextId(c.ids), kind: "wildcard", start: x.start, end: x.end });
+    else holes.push({ id: nextId(c.ids), kind: "ident", name: x.name, start: x.start, end: x.end });
+  }
+  return { id: nextId(c.ids), kind: "template", quasis: e.quasis.slice(), holes, start: e.start, end: e.end };
 }
 
 // A literal a pattern can test against: a string, number, bigint, boolean or null, or a negated

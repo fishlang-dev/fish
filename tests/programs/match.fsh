@@ -1797,3 +1797,103 @@ function main() {
   console.log(f("a"));
 }
 // error: this pattern can never match a 'string'
+// case: match_template
+function route(line: string): string {
+  return match (line) {
+    case `get /users/${id}` => "user " + id,
+    case `get ${path}` => "get " + path,
+    case `${verb} ${path}?${query}` => verb + " " + path + " with " + query,
+    case `${name}.fsh` => "source " + name,
+    case `ping` => "pong",
+    case _ => "unknown",
+  };
+}
+
+function prefixed(s: string | null): string {
+  return match (s) {
+    case null => "nothing",
+    case `#${_}` => "comment",
+    case _ => "text",
+  };
+}
+
+function main() {
+  for (const line of ["get /users/7", "get /", "get ", "put /a?x=1", "main.fsh", ".fsh", "ping", "pings", "naïve 😀?ü"]) {
+    console.log(`[${route(line)}]`);
+  }
+  console.log(prefixed(null), prefixed("#x"), prefixed("x"));
+}
+// expect: [user 7]
+// expect: [get /]
+// expect: [get ]
+// expect: [put /a with x=1]
+// expect: [source main]
+// expect: [source ]
+// expect: [pong]
+// expect: [unknown]
+// expect: [naïve 😀 with ü]
+// expect: nothing comment text
+// case: match_template_owned
+function tail(words: string[]): string[] {
+  let out: string[] = [];
+  for (const w of words) {
+    const t = match (w) {
+      case `re${rest}` => rest,
+      case _ => w,
+    };
+    out.push(t);
+  }
+  return out;
+}
+
+function main() {
+  console.log(tail(["redo", "make", "re"]).join(","));
+}
+// expect: do,make,
+// case: match_template_adjacent
+function f(s: string): string {
+  return match (s) {
+    case `${a}${b}` => a + b,
+    case _ => "",
+  };
+}
+
+function main() {
+  console.log(f("ab"));
+}
+// error: two holes in a template pattern need text between them
+// case: match_template_hole
+function f(s: string): string {
+  return match (s) {
+    case `get ${s.length}` => "odd",
+    case _ => "",
+  };
+}
+
+function main() {
+  console.log(f("ab"));
+}
+// error: a template pattern's holes are names or '_'
+// case: match_template_not_string
+function f(n: i64): string {
+  return match (n) {
+    case `${x}` => x,
+    case _ => "",
+  };
+}
+
+function main() {
+  console.log(f(1));
+}
+// error: this pattern can never match a 'i64'
+// case: match_template_cover
+function f(s: string): string {
+  return match (s) {
+    case `${x}` => x,
+  };
+}
+
+function main() {
+  console.log(f("ab"));
+}
+// error: this match doesn't cover every 'string'

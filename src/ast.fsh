@@ -142,6 +142,7 @@ type AstPattern =
   | { start: i64; end: i64; kind: "wildcard" }
   | { start: i64; end: i64; kind: "literal"; value: AstExpr }
   | { start: i64; end: i64; kind: "range"; low: AstExpr; high: AstExpr }
+  | { start: i64; end: i64; kind: "template"; quasis: string[]; holes: AstPattern[] }
   | { start: i64; end: i64; kind: "variant"; name: string; args: AstPattern[] | null }
   | { start: i64; end: i64; kind: "or"; patterns: AstPattern[] };
 type AstMatchArm =
