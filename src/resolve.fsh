@@ -1380,6 +1380,29 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
   // is a combined bound: an interface with every side's fields and methods. A union of object
   // types as a side distributes, as in TypeScript: `A & (B | C)` is `(A & B) | (A & C)`.
   /** @throws {CompileError} */
+  // A class intersected with interfaces or object types is the class: it gives its values'
+  // layout, and each other side is checked against it here, once.
+  /** @throws {CompileError} */
+  private classSide(this: Mut<this>, nodes: Ref<TypeNode[]>, resolved: Ref<Type[]>): Type | undefined {
+    let at: usize | undefined = undefined;
+    for (let i: usize = 0; i < resolved.length; i++) {
+      if (this.kindOf(resolved[i]!) !== "class") continue;
+      if (at !== undefined) throw new CompileError("E0116", `an intersection holds at most one class, which gives its values' layout, not both '${this.host.tables.typing.show(resolved[at]!)}' and '${this.host.tables.typing.show(resolved[i]!)}'`, nodes[i]!.start, nodes[i]!.end);
+      at = i;
+    }
+    if (at === undefined) return undefined;
+    const c = resolved[at]!;
+    for (let i: usize = 0; i < resolved.length; i++) {
+      if (i === at) continue;
+      const side = resolved[i]!;
+      const kind = this.kindOf(side);
+      if (kind !== "interface" && kind !== "object") throw unsupported("intersections of a class with other than interfaces and object types", nodes[i]!);
+      if (!this.host.conforms(c, side, spanOf(nodes[i]!))) throw new CompileError("E0107", `'${this.host.tables.typing.show(c)}' doesn't satisfy '${this.host.tables.typing.show(side)}', so the intersection has no values`, nodes[i]!.start, nodes[i]!.end);
+    }
+    return c;
+  }
+
+  /** @throws {CompileError} */
   private intersection(this: Mut<this>, nodes: Ref<TypeNode[]>): Type {
     let resolved: Type[] = [];
     for (const node of nodes) {
@@ -1406,6 +1429,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     if (refined !== undefined) return refined;
     const branded = this.brandIdiom(nodes, resolved);
     if (branded !== undefined) return branded;
+    const owner = this.classSide(nodes, resolved);
+    if (owner !== undefined) return owner;
     let sides: Type[] = [];
     for (let i: usize = 0; i < nodes.length; i++) {
       // A type parameter holding the type it stands for is that type here.

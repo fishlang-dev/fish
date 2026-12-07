@@ -69,7 +69,18 @@ export function placeholders<R extends BoundResolver>(r: Mut<R>, params: Ref<Typ
         scope.set(p.name, unbound !== undefined ? unbound : r.tables.typing.typeParameter(p.name, undefined, undefined));
         continue;
       }
-      if (kind === "interface" || kind === "object") bound = t as ObjectType | InterfaceType;
+      // `T extends Conn & Closeable`: each instance checks its argument is the class, which gives
+      // the layout; the body uses what the interface declares.
+      if (kind === "class" && p.constraint.kind === "intersection") {
+        let sides: Type[] = [];
+        for (const n of p.constraint.types) {
+          const side = r.resolveIn(seen, n);
+          const k = typeof side === "string" ? undefined : r.tables.typing.kindOf(side);
+          if (k === "interface" || k === "object") sides.push(side);
+        }
+        if (sides.length !== 1) throw unsupported("bounds intersecting a class with more than one interface or object type", p.constraint);
+        bound = sides[0]! as ObjectType | InterfaceType;
+      } else if (kind === "interface" || kind === "object") bound = t as ObjectType | InterfaceType;
       else if (valueBound(r.tables.typing, t)) within = t;
       else throw new CompileError("E0107", `a type parameter's bound must be an interface, an object type, or a union, primitive, literal or brand type, not '${r.tables.typing.show(t)}'`, p.constraint.start, p.constraint.end);
     }
