@@ -2128,7 +2128,14 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     if (callee.kind === "ident" && callee.name === "taskGroup" && !this.ctx.byName().has("taskGroup") && (this.ctx.lookup("taskGroup", undefined) === undefined)) return this.taskGroup(e);
     // The group a `taskGroup` call hands its closure.
-    if (callee.kind === "ident" && callee.name === "task group") return { type: this.ctx.tables().typing.blockType("TaskGroup"), what: "'taskGroup'" };
+    if (callee.kind === "ident" && callee.name === "task group") {
+      if (e.args.length === 1) {
+        this.expect(e.args[0]!, "i64");
+        const n = this.value(e.args[0]!);
+        this.coerce(e.args[0]!, n, "i64", `'maxConcurrent' is an 'i64', not '${this.ctx.typing().show(n)}'`);
+      }
+      return { type: this.ctx.tables().typing.blockType("TaskGroup"), what: "'taskGroup'" };
+    }
     // `sleep(ms)`: a future done once that many milliseconds have passed, holding no thread.
     if (callee.kind === "ident" && callee.name === "sleep" && (!this.ctx.byName().has("sleep") || inStd)) {
       if (e.args.length !== 1 && e.args.length !== 2) throw new CompileError("E0504", "'sleep' takes how many milliseconds to wait, like 'sleep(250)', and may take an AbortSignal", e.start, e.end);
@@ -5653,6 +5660,8 @@ export class Expressions<C extends Context> implements Union<C> {
   private blockCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: BlockType): { type: Type; what: string } {
     const which = this.ctx.typing().rec(t).which;
     if (which === "JsValue") return this.jsMethodCall(e, callee, t);
+    if (callee.name === "shutdown" && (which === "TcpStream" || which === "UnixStream")) return this.shutdownCall(e, callee);
+    if ((callee.name === "localAddr" && (which === "TcpListener" || which === "TcpStream" || which === "UdpSocket")) || (callee.name === "peerAddr" && (which === "TcpStream" || which === "UdpSocket"))) return this.addressCall(e, callee);
     if (which === "UdpSocket") return this.udpCall(e, callee);
     if (which === "TaskGroup" && callee.name === "spawn") return this.groupSpawn(e, callee);
     // A wait may also take an AbortSignal, as its last argument.
@@ -5662,7 +5671,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (count === undefined) {
       const has = which === "Semaphore" ? "it has 'acquire', 'acquireMany', 'addPermits' and 'available'" : which === "Channel" ? "it has 'send', 'receive', 'close' and 'clone'"
         : which === "AbortController" ? "it has 'abort' and 'signal'" : which === "AbortSignal" ? "it has 'throwIfAborted' and 'aborted'" : which === "TaskGroup" ? "it has 'spawn' and 'signal'"
-        : which === "TcpListener" ? "it has 'accept' and 'port'" : which === "UnixListener" ? "it has 'accept', and dropping it stops listening but leaves its socket file" : which === "TcpStream" || which === "UnixStream" ? "it has 'read', 'write' and 'clone', and dropping it closes it" : "dropping it gives its slot back";
+        : which === "TcpListener" ? "it has 'accept', 'localAddr' and 'port'" : which === "UnixListener" ? "it has 'accept', and dropping it stops listening but leaves its socket file" : which === "TcpStream" || which === "UnixStream" ? "it has 'read', 'write', 'shutdown', 'clone'" + (which === "TcpStream" ? ", 'localAddr' and 'peerAddr'" : "") + ", and dropping it closes it" : "dropping it gives its slot back";
       throw new CompileError("E0502", `'${this.ctx.typing().show(t)}' has no method '${callee.name}'; ${has}`, callee.start, callee.end);
     }
     if (this.linked(callee)) throw unsupported(`optional chains calling '${which}' methods`, callee);
@@ -5730,6 +5739,37 @@ export class Expressions<C extends Context> implements Union<C> {
     return { type: this.ctx.tables().typing.leafFuture(waited, of, error, signalled), what: `'${callee.name}'` };
   }
 
+  // A stream's `shutdown(how?)`: its "write" half by default, as Node's end() half-closes, or its
+  // "read" half or "both", the stream itself staying open, as Rust's TcpStream::shutdown does. A
+  // literal names a half or is refused here; any other string is checked when it runs.
+  /** @throws {CompileError} */
+  private shutdownCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
+    if (this.linked(callee)) throw unsupported("optional chains calling 'shutdown'", callee);
+    if (e.args.length > 1) throw new CompileError("E0504", "'shutdown' takes which half to close, \"read\", \"write\" or \"both\", or nothing for \"write\"", e.start, e.end);
+    if (e.args.length === 1) {
+      const arg: Ref<Expr> = e.args[0]!;
+      if (arg.kind === "string" && arg.value !== "read" && arg.value !== "write" && arg.value !== "both") throw new CompileError("E0504", `'shutdown' closes "read", "write" or "both", not "${arg.value}"`, arg.start, arg.end);
+      this.expect(arg, "string");
+      const given = this.value(arg);
+      const said = `'shutdown' takes "read", "write" or "both", not '${this.ctx.typing().show(given)}'`;
+      this.coerce(arg, given, "string", said);
+    }
+    return { type: "void", what: "'shutdown'" };
+  }
+
+  // `localAddr()` on a listener, a stream or a UDP socket, and `peerAddr()` on a stream or a
+  // connected UDP socket: the address as `{ host, port }`, or an IoError when the system has
+  // none to give, as Rust's local_addr and peer_addr give an Err.
+  /** @throws {CompileError} */
+  private addressCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
+    const what = `'${callee.name}'`;
+    if (this.linked(callee)) throw unsupported(`optional chains calling ${what}`, callee);
+    if (e.args.length !== 0) throw new CompileError("E0504", `${what} takes no arguments`, e.start, e.end);
+    const error = this.ioError();
+    this.ctx.raise(e, error, what);
+    return { type: this.ctx.tables().typing.address(), what };
+  }
+
   // A UdpSocket's `sendTo(bytes, host, port)`, `receiveFrom()`, `connect(host, port)`, `send(bytes)`
   // and `receive()`. Each but connect, which never waits, may take an AbortSignal last.
   /** @throws {CompileError} */
@@ -5738,7 +5778,7 @@ export class Expressions<C extends Context> implements Union<C> {
     const what = `'${name}'`;
     if (UDP_OPTIONS.includes(name)) return this.udpOption(e, callee);
     const count: usize | undefined = name === "sendTo" ? 3 : name === "connect" ? 2 : name === "send" ? 1 : name === "receiveFrom" || name === "receive" ? 0 : undefined;
-    if (count === undefined) throw new CompileError("E0502", `'UdpSocket' has no method '${name}'; it has 'sendTo', 'receiveFrom', 'connect', 'send', 'receive', 'setBroadcast', 'setMulticastTtl', 'setMulticastLoop', 'joinMulticast', 'leaveMulticast', 'clone' and 'port', and dropping it closes it`, callee.start, callee.end);
+    if (count === undefined) throw new CompileError("E0502", `'UdpSocket' has no method '${name}'; it has 'sendTo', 'receiveFrom', 'connect', 'send', 'receive', 'setBroadcast', 'setMulticastTtl', 'setMulticastLoop', 'joinMulticast', 'leaveMulticast', 'clone', 'localAddr', 'peerAddr' and 'port', and dropping it closes it`, callee.start, callee.end);
     if (this.linked(callee)) throw unsupported("optional chains calling 'UdpSocket' methods", callee);
     const signalled = name !== "connect" && e.args.length === count + 1;
     const usage = name === "sendTo" ? "the bytes, a host address and a port, like 'sendTo(bytes, \"127.0.0.1\", 8080)'" : name === "connect" ? "a host address and a port, like 'connect(\"127.0.0.1\", 8080)'" : name === "send" ? "the bytes to send" : "no arguments";
@@ -5875,15 +5915,17 @@ export class Expressions<C extends Context> implements Union<C> {
     const example = "as in 'await taskGroup(async (group) => { group.spawn(work()); })'";
     if (!this.ctx.st.async) throw new CompileError("E0301", "'taskGroup' can only be used inside an 'async' function, where the runtime is running", e.callee.start, e.callee.end);
     if (!this.ctx.view().awaitedNow.has(e)) throw new CompileError("E0305", `'taskGroup' is awaited where it is called, ${example}`, e.start, e.end);
-    if (e.args.length !== 1) throw new CompileError("E0305", `'taskGroup' takes one async arrow function, ${example}`, e.start, e.end);
-    const given: Ref<Expr> = e.args[0]!;
+    if (e.args.length !== 1 && e.args.length !== 2) throw new CompileError("E0305", `'taskGroup' takes one async arrow function, after '{ maxConcurrent: n }' when its tasks are limited, ${example}`, e.start, e.end);
+    const given: Ref<Expr> = e.args[e.args.length - 1]!;
+    const limit = e.args.length === 2 ? this.groupLimit(e.args[0]!) : undefined;
     if (given.kind !== "arrow" || !given.async || given.params.length !== 1) throw new CompileError("E0305", `'taskGroup' takes an async arrow function written in place, which takes the group, ${example}`, given.start, given.end);
     const group = this.ctx.tables().typing.blockType("TaskGroup");
     const signature = this.ctx.tables().typing.functionType(["group"], [group], "void");
     this.ctx.tables().typing.groupCallbacks.add(signature);
     this.ctx.tables().typing.openThrows.add(signature);
     const made: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: "task group", start: given.start, end: given.start };
-    const fresh: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee: made, typeArgs: [], args: [], optional: false, start: given.start, end: given.start };
+    const limited: Expr[] = limit === undefined ? [] : [limit];
+    const fresh: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee: made, typeArgs: [], args: limited, optional: false, start: given.start, end: given.start };
     const run: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee: cloneExpr(given), typeArgs: [], args: [fresh], optional: false, start: given.start, end: given.end };
     this.expect(given, signature);
     const later = this.ctx.tables();
@@ -5893,6 +5935,17 @@ export class Expressions<C extends Context> implements Union<C> {
     if (r?.kind !== "future") throw new CompileError("E0305", `'taskGroup' takes an async arrow function written in place, which takes the group, ${example}`, given.start, given.end);
     this.ctx.tables().groupCalls.addId(replaced.id);
     return { type: this.ctx.tables().typing.groupFuture(t as FutureType, { start: e.start, end: e.end }), what: "'taskGroup'" };
+  }
+
+  // The `n` of `taskGroup({ maxConcurrent: n }, ...)`, the argument the group is made with.
+  /** @throws {CompileError} */
+  private groupLimit(this: Mut<this>, options: Ref<Expr>): Expr {
+    const message = "'taskGroup' takes its options as '{ maxConcurrent: n }' written in place, as in 'await taskGroup({ maxConcurrent: 4 }, async (group) => { ... })'";
+    if (options.kind !== "object" || options.props.length !== 1) throw new CompileError("E0305", message, options.start, options.end);
+    const p: Ref<ObjectProp> = options.props[0]!;
+    if (p.kind === "property" && p.key === "maxConcurrent") return cloneExpr(p.value);
+    if (p.kind === "shorthand" && p.name === "maxConcurrent" && p.default === undefined) return { id: nextId(this.ctx.tables().ids), kind: "ident", name: p.name, start: p.start, end: p.end };
+    throw new CompileError("E0305", message, p.start, p.end);
   }
 
   // `group.spawn(p)`: the Promise runs as a task the group waits for. What it throws surfaces

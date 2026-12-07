@@ -260,3 +260,74 @@ async function main(): Promise<void> throws IoError {
   await show(app, "HEAD", "/api");
   rmSync(dir, { recursive: true });
 }
+// case: static_files_options
+// expect: /a.txt 200 public, max-age=3600 hello
+// expect: /docs 200 public, max-age=3600 <p>docs</p>
+// expect: /app/users/7 200 public, max-age=3600 <main>app</main>
+// expect: /.env 200 public, max-age=3600 <main>app</main>
+// expect: /docs/index.html 404 - Not Found
+// expect: since same 304 public, max-age=3600
+// expect: since later 304
+// expect: since earlier 200
+// expect: since unreadable 200
+// expect: etag wins over since 200
+// expect: plain index 200 home
+// expect: missing fallback 404
+// Router.static's options add Cache-Control, name a directory's index file, and serve a fallback
+// file for any path no file answers; If-Modified-Since gives a 304 when the file is no newer, but
+// only without an If-None-Match.
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+
+async function get(app: Ref<Router>, path: string, name: string, value: string): Promise<Response> {
+  let headers = new Headers();
+  if (name !== "") headers.set(name, value);
+  const res = await app.handle(new Request("http://h" + path, { headers: headers }));
+  return res;
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const dir = mkdtempSync("/tmp/fish-static-options-");
+  spawnSync("mkdir", ["-p", dir + "/public/docs", dir + "/home"]);
+  writeFileSync(dir + "/public/a.txt", "hello");
+  writeFileSync(dir + "/public/docs/index.htm", "<p>docs</p>");
+  writeFileSync(dir + "/public/shell.html", "<main>app</main>");
+  writeFileSync(dir + "/home/index.html", "home");
+  let app = new Router();
+  app.static("/", dir + "/public", { cacheControl: "public, max-age=3600", index: "index.htm", fallback: "/shell.html" });
+  for (const path of ["/a.txt", "/docs", "/app/users/7", "/.env"]) {
+    const res = await get(app, path, "", "");
+    const body = await res.text();
+    console.log(path, res.status, res.headers.get("cache-control") ?? "-", body.trim());
+  }
+  let strict = new Router();
+  strict.static("/", dir + "/public", { index: "index.htm" });
+  const missing = await get(strict, "/docs/index.html", "", "");
+  const why = await missing.text();
+  console.log("/docs/index.html", missing.status, missing.headers.get("cache-control") ?? "-", why.trim());
+  const first = await get(app, "/a.txt", "", "");
+  const modified = first.headers.get("last-modified") ?? "";
+  const same = await get(app, "/a.txt", "if-modified-since", modified);
+  console.log("since same", same.status, same.headers.get("cache-control") ?? "-");
+  const later = await get(app, "/a.txt", "if-modified-since", "Fri, 01 Jan 2100 00:00:00 GMT");
+  console.log("since later", later.status);
+  const earlier = await get(app, "/a.txt", "if-modified-since", "Thu, 01 Jan 1970 00:00:00 GMT");
+  console.log("since earlier", earlier.status);
+  const unreadable = await get(app, "/a.txt", "if-modified-since", "yesterday");
+  console.log("since unreadable", unreadable.status);
+  let both = new Headers();
+  both.set("if-none-match", "W/\"0-0\"");
+  both.set("if-modified-since", "Fri, 01 Jan 2100 00:00:00 GMT");
+  const tagged = await app.handle(new Request("http://h/a.txt", { headers: both }));
+  console.log("etag wins over since", tagged.status);
+  let plain = new Router();
+  plain.static("/", dir + "/home");
+  const home = await get(plain, "/", "", "");
+  const text = await home.text();
+  console.log("plain index", home.status, text);
+  let lost = new Router();
+  lost.static("/", dir + "/public", { fallback: "nowhere.html" });
+  const none = await get(lost, "/nothing", "", "");
+  console.log("missing fallback", none.status);
+  rmSync(dir, { recursive: true });
+}

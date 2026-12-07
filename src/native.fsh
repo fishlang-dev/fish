@@ -8016,7 +8016,8 @@ void fsh_rt_signal_abort(fsh_signal *s) {
 // through, and every task spawned into it: its count, its lock, how many of its tasks aren't
 // done, the task awaiting them, its signal, the first error a task threw, kept as the type the
 // await throws until the awaiter takes it, the first panic's reason, and whether the await is
-// over, after which dropping the awaiter's handle aborts nothing.
+// over, after which dropping the awaiter's handle aborts nothing. With a limit, at most max of
+// its tasks run at once: a spawn past it waits in queue, in order, counted live but not running.
 //
 // Lock order: a group's lock is the innermost there is. Nothing else is locked and nothing is
 // called while it is held: fsh_run gives its task's list's lock back before a task's end takes it, and
@@ -8024,12 +8025,16 @@ void fsh_rt_signal_abort(fsh_signal *s) {
 typedef struct fsh_group {
   int64_t count; pthread_mutex_t lock; int64_t live; fsh_task *waiter; fsh_signal *signal;
   int32_t errored, over; fsh_str *panic; void *error; int64_t error_size; fsh_drop_fn drop_error;
+  int64_t max, running, first, queued, room; fsh_task **queue;
 } fsh_group;
 
-// A new group with one count, its closure's.
-fsh_group *fsh_rt_group_new(void) {
+// A new group with one count, its closure's, running at most max tasks at once, or any number at 0.
+fsh_group *fsh_rt_group_new(int64_t max) {
   fsh_group *g = fsh_rt_alloc(sizeof(fsh_group));
   g->count = 1;
+  g->max = max;
+  g->running = g->first = g->queued = g->room = 0;
+  g->queue = NULL;
   pthread_mutex_init(&g->lock, NULL);
   g->live = 0;
   g->waiter = NULL;
@@ -8070,6 +8075,7 @@ void fsh_rt_group_release(fsh_group *g) {
   fsh_rt_str_release(g->panic);
   if (g->waiter) fsh_task_release(g->waiter);
   fsh_rt_signal_release(g->signal);
+  fsh_rt_free(g->queue);
   pthread_mutex_destroy(&g->lock);
   fsh_rt_free(g);
 }
@@ -8096,10 +8102,30 @@ void fsh_rt_group_spawn(fsh_group *g, fsh_poll_fn poll, fsh_drop_fn drop, fsh_dr
   __atomic_fetch_add(&g->count, 1, __ATOMIC_RELAXED);
   t->group = g;
   t->fail = fail;
+  int32_t start = 1;
   pthread_mutex_lock(&g->lock);
   g->live++;
+  if (g->max > 0 && g->running >= g->max) {
+    start = 0;
+    if (g->first + g->queued == g->room) {
+      if (g->first > 0) {
+        memmove(g->queue, g->queue + g->first, g->queued * sizeof(fsh_task *));
+        g->first = 0;
+      }
+      if (g->queued == g->room) {
+        g->room = g->room ? g->room * 2 : 8;
+        fsh_task **grown = fsh_rt_alloc(g->room * sizeof(fsh_task *));
+        if (g->queued) memcpy(grown, g->queue, g->queued * sizeof(fsh_task *));
+        fsh_rt_free(g->queue);
+        g->queue = grown;
+      }
+    }
+    g->queue[g->first + g->queued++] = t;
+  } else {
+    g->running++;
+  }
   pthread_mutex_unlock(&g->lock);
-  fsh_schedule(t);
+  if (start) fsh_schedule(t);
 }
 
 // A task of a group is done. The first to throw gives the group its error and the first to
@@ -8125,10 +8151,18 @@ static void fsh_group_done(fsh_group *g, fsh_task *t, int32_t result) {
     }
     fsh_rt_signal_abort(g->signal);
   }
+  fsh_task *next = NULL;
   pthread_mutex_lock(&g->lock);
+  if (g->queued > 0) {
+    next = g->queue[g->first++];
+    if (--g->queued == 0) g->first = 0;
+  } else {
+    g->running--;
+  }
   fsh_task *waiter = --g->live == 0 ? g->waiter : NULL;
   if (waiter) g->waiter = NULL;
   pthread_mutex_unlock(&g->lock);
+  if (next) fsh_schedule(next);
   fsh_wake_waiter(waiter);
 }
 
@@ -8649,6 +8683,8 @@ typedef struct fsh_tls_ops {
   // Gives a listener's new connection its TLS state, or 0 when it can't.
   int (*accepted)(fsh_socket *listener, fsh_socket *conn);
   void (*release)(fsh_socket *s);
+  // Sends close_notify ahead of the write half's FIN, when it can without waiting.
+  void (*shutdown)(fsh_socket *s);
 } fsh_tls_ops;
 
 // Linux marks a new socket close-on-exec as it makes it, so a child spawned on another thread
@@ -10313,9 +10349,18 @@ typedef struct {
 // it: numbers gets its pid, exit status (-1 when a signal ended it) and signal (0 for none). Gives
 // 0, or the errno that stopped it. With at_exit, reading also stops once the child itself has
 // exited, taking what its pipes already hold: a process it left running in
-// the background may hold the pipes open long after.
-static int fsh_child_wait(pid_t pid, int in_fd, int out_fd, int err_fd, const uint8_t *input, int64_t length, int64_t *numbers, fsh_array *out, fsh_array *err, int at_exit) {
+// the background may hold the pipes open long after. With a timeout in milliseconds, a child still
+// running then is sent SIGTERM and read as at_exit reads, and its exit status is given as -2.
+static int64_t fsh_child_ms(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static int fsh_child_wait(pid_t pid, int in_fd, int out_fd, int err_fd, const uint8_t *input, int64_t length, int64_t *numbers, fsh_array *out, fsh_array *err, int at_exit, int64_t timeout) {
   int failure = 0;
+  int64_t deadline = timeout > 0 ? fsh_child_ms() + timeout : 0;
+  int timed_out = 0;
   int in[2] = { -1, in_fd }, outp[2] = { out_fd, -1 }, errp[2] = { err_fd, -1 };
   // A child that exits before reading all its input mustn't end this process with SIGPIPE: the
   // signal is held back on this thread while writing and a pending one taken.
@@ -10332,7 +10377,16 @@ static int fsh_child_wait(pid_t pid, int in_fd, int out_fd, int err_fd, const ui
   int status = 0, reaped = 0;
   while (in[1] >= 0 || outp[0] >= 0 || errp[0] >= 0) {
     struct pollfd fds[3] = { { in[1], POLLOUT, 0 }, { outp[0], POLLIN, 0 }, { errp[0], POLLIN, 0 } };
-    if (poll(fds, 3, at_exit ? 50 : -1) < 0) {
+    int wait = at_exit ? 50 : -1;
+    if (deadline && !timed_out) {
+      int64_t left = deadline - fsh_child_ms();
+      if (left <= 0) {
+        kill(pid, SIGTERM);
+        timed_out = at_exit = 1;
+        wait = 50;
+      } else if (wait < 0 || left < wait) wait = left > INT_MAX ? INT_MAX : (int)left;
+    }
+    if (poll(fds, 3, wait) < 0) {
       if (errno == EINTR) continue;
       // Closed, a child blocked writing ends with SIGPIPE rather than waiting forever.
       failure = errno;
@@ -10385,12 +10439,25 @@ static int fsh_child_wait(pid_t pid, int in_fd, int out_fd, int err_fd, const ui
     sigwait(&pipe_only, &taken);
   }
   pthread_sigmask(SIG_SETMASK, &before, NULL);
+  // No pipe left to wait on, as when every stream is inherited: the deadline is kept by polling.
+  while (!reaped && deadline && !timed_out) {
+    pid_t w = waitpid(pid, &status, WNOHANG);
+    if (w == pid) reaped = 1;
+    else if (w < 0 && errno != EINTR) break;
+    else {
+      int64_t left = deadline - fsh_child_ms();
+      if (left <= 0) {
+        kill(pid, SIGTERM);
+        timed_out = 1;
+      } else poll(NULL, 0, left < 10 ? (int)left : 10);
+    }
+  }
   int waited = pid;
   if (!reaped) while ((waited = waitpid(pid, &status, 0)) < 0 && errno == EINTR) {}
   // ECHILD, when the program has set SIGCHLD to be ignored: how it ended is lost.
   if (waited < 0) failure = errno;
   numbers[0] = pid;
-  numbers[1] = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+  numbers[1] = timed_out ? -2 : WIFEXITED(status) ? WEXITSTATUS(status) : -1;
   numbers[2] = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
   return failure;
 }
@@ -10401,7 +10468,7 @@ int32_t fsh_rt_spawn_finish(int64_t handle, int64_t *numbers, fsh_array *out, fs
   out->data = err->data = NULL;
   out->length = out->capacity = err->length = err->capacity = 0;
   fsh_child *child = (fsh_child *)(intptr_t)handle;
-  int failure = fsh_child_wait(child->pid, child->in, child->out, child->err, child->input, child->length, numbers, out, err, 1);
+  int failure = fsh_child_wait(child->pid, child->in, child->out, child->err, child->input, child->length, numbers, out, err, 1, 0);
   fsh_rt_free(child->input);
   fsh_rt_free(child);
   if (!failure) return 1;
@@ -10477,7 +10544,7 @@ static int fsh_spawn_in(pid_t *pid, const char *file, const char *dir, int *pipe
 // bits per stream from stdin up, 0 piped, 1 inherited and 2 /dev/null; bit 6 has env, "K=V"
 // strings, replace the environment; bit 7 words a failure as Bun does; bit 8 has args begin with
 // argv[0]; bit 9 only starts the child, giving its pid and a handle that fsh_rt_spawn_finish takes;
-// bit 10 starts it in a process group of its own.
+// bit 10 starts it in a process group of its own. The bits from 12 up are a timeout in milliseconds.
 int32_t fsh_rt_spawn_sync(fsh_str *command, const fsh_array *args, fsh_str *cwd, const fsh_array *input, int64_t flags, const fsh_array *env, int64_t *numbers, fsh_array *out, fsh_array *err, fsh_str **error) {
   out->data = err->data = NULL;
   out->length = out->capacity = err->length = err->capacity = 0;
@@ -10574,7 +10641,7 @@ int32_t fsh_rt_spawn_sync(fsh_str *command, const fsh_array *args, fsh_str *cwd,
       numbers[0] = pid;
       numbers[1] = (int64_t)(intptr_t)child;
       numbers[2] = 0;
-    } else failure = fsh_child_wait(pid, in[1], outp[0], errp[0], input->data, input->length, numbers, out, err, 0);
+    } else failure = fsh_child_wait(pid, in[1], outp[0], errp[0], input->data, input->length, numbers, out, err, 0, flags >> 12);
   }
   if (failure) {
     const char *name = !skip && argv[0] ? argv[0] : file ? file : "";
@@ -10831,6 +10898,8 @@ typedef struct fsh_sim_sock {
   int32_t closed;
   int32_t peer_eof;
   int32_t peer_reset;
+  // Whether the stream's write half was shut down, after which writing fails as on a real socket.
+  int32_t wr_shut;
   int32_t connect_state; // 0 connected, 1 connecting, 2 failed
   int connect_errno;
   char host[64];
@@ -11515,6 +11584,65 @@ int32_t fsh_rt_tcp_bind(fsh_str *host, int64_t port, fsh_socket **out, fsh_str *
   return 1;
 }
 
+// A simulated stream's half-close: shutting the write half sends the peer its end of stream, as a
+// close does, and shutting the read half makes reads see the end.
+static void fsh_sim_shutdown(fsh_sim_sock *s, int mode) {
+  if (s->kind != 1 || s->closed) return;
+  if (mode != SHUT_WR) {
+    s->peer_eof = 1;
+    fsh_sim_wake_all(&s->waiters);
+  }
+  if (mode == SHUT_RD || s->wr_shut) return;
+  s->wr_shut = 1;
+  if (s->peer && !s->peer->closed && !fsh_sim_stopping) {
+    int64_t at = fsh_sim_next_deliver_at(s);
+    fsh_sim_sock_retain(s->peer);
+    fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_EOF, 0, s->peer, NULL, NULL, 0 });
+  }
+}
+
+// 'stream.shutdown(how)': the read half, the write half or both closed while the stream stays
+// open, a TLS stream sending close_notify first; 0 for a how that is none of "read", "write" and
+// "both". A peer already gone is no failure, as the half ends closed either way.
+int32_t fsh_rt_socket_shutdown(fsh_socket *s, fsh_str *how) {
+  char *c = fsh_rt_str_cstring(how);
+  int mode = !c ? -1 : strcmp(c, "read") == 0 ? SHUT_RD : strcmp(c, "write") == 0 ? SHUT_WR : strcmp(c, "both") == 0 ? SHUT_RDWR : -1;
+  fsh_rt_free(c);
+  if (mode < 0) return 0;
+  if (s->sim) {
+    fsh_sim_shutdown(s->sim, mode);
+    return 1;
+  }
+  if (s->fd < 0) return 1;
+  if (mode != SHUT_RD && s->tls && s->tls_ops) s->tls_ops->shutdown(s);
+  shutdown(s->fd, mode);
+  return 1;
+}
+
+// 'localAddr()' and 'peerAddr()': the socket's own address or its peer's, the host unbracketed
+// as receiveFrom gives one, or 5 with the reason, as for a UDP socket never connected or a
+// stream whose peer reset it. A socket on a path has neither, so it gives "" and port 0.
+int32_t fsh_rt_socket_addr(fsh_socket *s, int32_t peer, fsh_str **host, int64_t *port, fsh_str **error) {
+  if (s->sim) {
+    *host = fsh_rt_str_from_cstring(peer ? s->sim->peer_host : s->sim->host);
+    *port = peer ? s->sim->peer_port : s->sim->port;
+    return 1;
+  }
+  struct sockaddr_storage at;
+  socklen_t size = sizeof at;
+  int failed = peer ? getpeername(s->fd, (struct sockaddr *)&at, &size) : getsockname(s->fd, (struct sockaddr *)&at, &size);
+  if (failed < 0) return fsh_io_failed(error, peer ? "can't read the peer's address" : "can't read the socket's address", peer ? "getpeername" : "getsockname");
+  char text[INET6_ADDRSTRLEN] = "";
+  int v6 = at.ss_family == AF_INET6;
+  *port = 0;
+  if (v6 || at.ss_family == AF_INET) {
+    inet_ntop(at.ss_family, v6 ? (void *)&((struct sockaddr_in6 *)&at)->sin6_addr : (void *)&((struct sockaddr_in *)&at)->sin_addr, text, sizeof text);
+    *port = ntohs(v6 ? ((struct sockaddr_in6 *)&at)->sin6_port : ((struct sockaddr_in *)&at)->sin_port);
+  }
+  *host = fsh_rt_str_from_cstring(text);
+  return 1;
+}
+
 int64_t fsh_rt_tcp_port(fsh_socket *s) {
   if (s->sim) return (int64_t)s->sim->port;
   struct sockaddr_storage at;
@@ -11658,7 +11786,7 @@ int32_t fsh_rt_tcp_write(fsh_socket *s, fsh_array *bytes, int64_t *written, fsh_
       errno = ECONNRESET;
       return fsh_io_failed(message, "can't write", "write");
     }
-    if (!st->peer || st->peer->closed) {
+    if (!st->peer || st->peer->closed || st->wr_shut) {
       errno = EPIPE;
       return fsh_io_failed(message, "can't write", "write");
     }
@@ -14496,7 +14624,20 @@ static void fsh_tls_release(fsh_socket *s) {
   s->tls = NULL;
 }
 
-static const fsh_tls_ops fsh_tls_calls = { fsh_tls_read, fsh_tls_write, fsh_tls_accepted, fsh_tls_release };
+// A half-close's close_notify, sent once the handshake is done; one that would wait is dropped,
+// as release drops it, and the FIN that follows still ends the stream.
+static void fsh_tls_shutdown(fsh_socket *s) {
+  fsh_tls *t = s->tls;
+  sigset_t before;
+  pthread_mutex_lock(&t->lock);
+  FSH_TLS_QUIET(before);
+  if (t->ssl && SSL_is_init_finished(t->ssl)) SSL_shutdown(t->ssl);
+  ERR_clear_error();
+  FSH_TLS_LOUD(before);
+  pthread_mutex_unlock(&t->lock);
+}
+
+static const fsh_tls_ops fsh_tls_calls = { fsh_tls_read, fsh_tls_write, fsh_tls_accepted, fsh_tls_release, fsh_tls_shutdown };
 
 static SSL_CTX *fsh_tls_context(int server) {
   SSL_CTX *ctx = SSL_CTX_new(server ? TLS_server_method() : TLS_client_method());
@@ -15475,14 +15616,15 @@ int64_t fsh_rt_sqlite_lock(int64_t handle) {
   return SQLITE_OK;
 }
 
-// Ends a run: a statement made for it alone is finalized, and any other reset, so that one
-// stopped at its first row holds no lock on the database's file.
+// Ends a run: a statement made for it alone is finalized (1), and any other reset (0), so that one
+// stopped at its first row holds no lock on the database's file. An iteration between chunks keeps
+// its place (2), and its read lock on the file with it.
 void fsh_rt_sqlite_unlock(int64_t handle, int64_t finalize) {
   fsh_sqlite_stmt *s = fsh_sqlite_stmt_of(handle);
-  if (finalize) {
+  if (finalize == 1) {
     sqlite3_finalize(s->stmt);
     s->stmt = NULL;
-  } else if (s->stmt) sqlite3_reset(s->stmt);
+  } else if (finalize == 0 && s->stmt) sqlite3_reset(s->stmt);
   pthread_mutex_unlock(&s->db->lock);
 }
 
@@ -15531,6 +15673,12 @@ int64_t fsh_rt_sqlite_reset(int64_t handle) {
 
 int64_t fsh_rt_sqlite_parameters(int64_t handle) {
   return sqlite3_bind_parameter_count(fsh_sqlite_stmt_of(handle)->stmt);
+}
+
+// A parameter's name as the SQL writes it, ":id" or "$id", or "" for one written as ?.
+const char *fsh_rt_sqlite_parameter_name(int64_t handle, int64_t at) {
+  const char *name = sqlite3_bind_parameter_name(fsh_sqlite_stmt_of(handle)->stmt, (int)at);
+  return name ? name : "";
 }
 
 int64_t fsh_rt_sqlite_bind_null(int64_t handle, int64_t at) {

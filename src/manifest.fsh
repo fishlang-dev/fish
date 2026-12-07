@@ -19,7 +19,8 @@ export type Dependency = { name: string; start: usize; end: usize; capabilities?
 // `rustDependencies` is the `[rust-dependencies]` table, when the manifest has one.
 // `capabilities` is what the package says it uses of what a dependency must be granted.
 // `reads`: the globs `[comptime] reads` lists, the package's files comptime may read.
-export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; dir: string };
+// `include` and `exclude`: globs choosing which of its tracked files `fishc publish` packs.
+export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; dir: string };
 // A Rust crate the package's `declare module "rust:<crate>"` declarations call, in Cargo's terms.
 // `package` is the crate's name on crates.io when `name` is an alias for it, as Cargo renames one.
 export type RustDependency = {
@@ -281,7 +282,7 @@ export function parseToml(src: string): Map<string, Table | Table[]> {
 /** @throws {CompileError} */
 export function readManifest(src: string, dir: string): Manifest {
   const tables = parseToml(src);
-  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["workspace", ["members"]]]);
+  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["workspace", ["members"]]]);
   for (const [name, found] of tables) {
     // A workspace's dependencies are read with the workspace, which a package needn't be.
     if (name === "workspace.dependencies" || name.startsWith("workspace.dependencies.")) continue;
@@ -341,20 +342,23 @@ export function readManifest(src: string, dir: string): Manifest {
     }
   }
   const section = tables.get("comptime");
-  const reads = readsList(section);
+  const reads = section === undefined || Array.isArray(section) ? undefined : globList(section.keys, "reads");
+  const include = globList(pkg.keys, "include");
+  const exclude = globList(pkg.keys, "exclude");
   let made: Manifest = { name: name.value, version: version.value, entry, lib, edition: chosen, capabilities, dependencies, rustDependencies, registry, dir };
   if (reads !== undefined) made.reads = reads;
+  if (include !== undefined) made.include = include;
+  if (exclude !== undefined) made.exclude = exclude;
   return made;
 }
 
-// `[comptime] reads = ["assets/*.txt", ...]`: globs relative to the package's directory, none
-// absolute or reaching out of it with '..'.
+// `reads = ["assets/*.txt", ...]` under [comptime], or `include` or `exclude` under [package]:
+// globs relative to the package's directory, none absolute or reaching out of it with '..'.
 /** @throws {CompileError} */
-function readsList(table: Ref<Table | Table[] | undefined>): string[] | undefined {
-  if (table === undefined || Array.isArray(table)) return undefined;
-  const found = table.keys.get("reads");
+function globList(keys: Ref<Entries>, key: string): string[] | undefined {
+  const found = keys.get(key);
   if (found === undefined) return undefined;
-  const form = "'reads' is a list of globs relative to the package, as in reads = [\"assets/*.txt\", \"schemas/**/*.json\"]";
+  const form = `'${key}' is a list of globs relative to the package, as in ${key} = ["assets/*.txt", "schemas/**/*.json"]`;
   const list = found.value.value;
   if (!Array.isArray(list)) throw new CompileError("E0905", form, found.value.start, found.value.end);
   let out: string[] = [];

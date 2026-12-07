@@ -473,3 +473,22 @@ test("fishc doc writes an index and a page per module, with signatures, comments
     removed(root);
   }
 });
+
+test("--show-output prints a passing test's output, each test's milliseconds and the run's", () => {
+  const root = scratch("fish-test-");
+  const dir = pkg(root, "shown", [["src/main.fsh", `function main() {}
+test("talks", () => {
+  console.log("said on stdout");
+  console.error("said on stderr");
+});
+test("quiet", () => {
+  assert(1 + 1 === 2);
+});
+`]]);
+  const got = fishcTest(dir, ["--show-output"]);
+  assert(got.code === 0, shown(got));
+  const timed = got.out.replace(/\(\d+ ms\)/g, "(N ms)").replace(/ in \d+ ms\n$/, " in N ms\n");
+  same(timed, "ok src/main.fsh > talks (N ms)\nsaid on stdout\nsaid on stderr\nok src/main.fsh > quiet (N ms)\n2 passed, 0 failed in N ms\n", "the report");
+  equal(fishcTest(dir, ["quiet"]), { code: 0, out: "ok src/main.fsh > quiet\n1 passed, 0 failed\n", err: "" }, "without --show-output");
+  removed(root);
+}, { timeout: 60_000 });

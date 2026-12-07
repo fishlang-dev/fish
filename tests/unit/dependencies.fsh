@@ -214,6 +214,51 @@ test("a git dependency pinned to a commit is fetched into the cache once, and re
   removed(root);
 }, { timeout: 120_000 });
 
+test("--offline builds a git dependency from the cache alone, and refuses a commit it would have to fetch", () => {
+  const root = scratch("fish-deps-");
+  const cache = join(root, "cache");
+  const [repo, commit] = repository(root, "off/words", [["fish.toml", manifest("words")], ["src/lib.fsh", `export function word(): string { return "cached"; }\n`]]);
+  const app = files(root, "off/app", [["fish.toml", manifest("app", `words = { git = "file://${repo}", rev = "${commit}" }\n`)], ["src/main.fsh", `import { word } from "words";\nfunction main() { console.log(word()); }\n`]]);
+  same(buildIn(app, cache, [], ["--offline"]).err, `fish.toml:5:1: error[E0906]: 'file://${repo}' at '${commit}' isn't in the cache, and --offline keeps fishc from fetching it; build once without --offline to fetch it`, "an uncached commit");
+  built(buildIn(app, cache), "the online build");
+  removed(repo);
+  built(buildIn(app, cache, [], ["--offline"]), "the offline build");
+  same(ran(join(app, "target", "debug", "app")), "cached\n", "the program");
+  built(fishc(app, ["check", "--offline"], [`FISH_CACHE_DIR=${cache}`]), "fishc check --offline");
+  built(fishc(app, ["run", "--offline"], [`FISH_CACHE_DIR=${cache}`]), "fishc run --offline");
+  removed(root);
+}, { timeout: 120_000 });
+
+test("fishc add --path and --git write a path and a commit-pinned git dependency, named by the package's own fish.toml", () => {
+  const root = scratch("fish-deps-");
+  const cache = join(root, "cache");
+  const vars = [`FISH_CACHE_DIR=${cache}`];
+  files(root, "add/util", [["fish.toml", manifest("util")], ["src/lib.fsh", `export function u(): string { return "util"; }\n`]]);
+  const [repo, first] = repository(root, "add/words", [["fish.toml", manifest("words")], ["src/lib.fsh", `export function word(): string { return "one"; }\n`]]);
+  write(join(repo, "src", "lib.fsh"), `export function word(): string { return "two"; }\n`);
+  gitIn(repo, ["commit", "-q", "-am", "second"]);
+  const head = gitIn(repo, ["rev-parse", "HEAD"]);
+  const app = files(root, "add/app", [["fish.toml", manifest("app")], ["src/main.fsh", `import { u } from "util";\nimport { word } from "words";\nfunction main() { console.log(u(), word()); }\n`]]);
+  built(fishc(app, ["add", "--path", "../util"], vars.clone()), "fishc add --path");
+  built(fishc(app, ["add", "--git", `file://${repo}`], vars.clone()), "fishc add --git");
+  same(read(join(app, "fish.toml")), manifest("app", `util = { path = "../util" }\nwords = { git = "file://${repo}", rev = "${head}" }\n`), "the manifest");
+  built(buildIn(app, cache), "the build");
+  same(ran(join(app, "target", "debug", "app")), "util two\n", "the program");
+  const pinned = files(root, "add/pinned", [["fish.toml", manifest("pinned")], ["src/main.fsh", `function main() {}\n`]]);
+  built(fishc(pinned, ["add", "words", "--git", `file://${repo}`, "--rev", first.slice(0, 8)], vars.clone()), "fishc add --rev");
+  same(read(join(pinned, "fish.toml")), manifest("pinned", `words = { git = "file://${repo}", rev = "${first}" }\n`), "the pinned manifest");
+  same(fishc(pinned, ["add", "--git", `file://${repo}`], vars.clone()).err, "fishc add: 'words' is already a dependency in fish.toml", "adding it again");
+  same(fishc(pinned, ["add", "other", "--path", "../util"], vars.clone()).err, "fishc add: the package at '../util' is named 'util' in its fish.toml, not 'other'; add it by that name", "another name");
+  same(fishc(pinned, ["add", "--path", "."], vars.clone()).err, "fishc add: '.' is this package, and a package can't depend on itself", "itself");
+  same(fishc(pinned, ["add", "--path", "../nowhere"], vars.clone()).err, "fishc add: can't find the directory '../nowhere'", "a missing directory");
+  same(fishc(pinned, ["add", "--path", "../util", "--git", `file://${repo}`], vars.clone()).err, "fishc add: a dependency comes from one place; give '--path' or '--git', not both", "both");
+  same(fishc(pinned, ["add", "--path", "../util", "--rev", first], vars.clone()).err, "fishc add: '--rev' pins a git dependency; give it with '--git <url>'", "--rev alone");
+  same(fishc(pinned, ["add", "util@^1.0.0", "--path", "../util"], vars.clone()).err, "fishc add: a version range picks from the registry; a dependency from '--path' or '--git' takes none", "a range");
+  same(fishc(pinned, ["add", "w2", "--git", `file://${repo}`, "--rev", "main"], vars).err, "fishc add: 'main' isn't a commit; --rev takes a commit's hash, 7 to 40 lowercase hex digits, since branches and tags move", "a branch");
+  same(read(join(pinned, "fish.toml")), manifest("pinned", `words = { git = "file://${repo}", rev = "${first}" }\n`), "the manifest after refusals");
+  removed(root);
+}, { timeout: 120_000 });
+
 test("fish.lock records every package, keeps itself when nothing changed, checks git files, and --locked holds it", () => {
   const root = scratch("fish-deps-");
   const cache = join(root, "lock-cache");
