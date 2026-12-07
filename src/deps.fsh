@@ -179,7 +179,7 @@ function bump(counts: Mut<Record<Group, usize>>, g: Group) {
   }
 }
 
-function countOf(counts: Ref<Record<Group, usize>>, g: Group): usize {
+export function countOf(counts: Ref<Record<Group, usize>>, g: Group): usize {
   if (g === "std") return counts.std;
   if (g === "planned") return counts.planned;
   if (g === "native") return counts.native;
@@ -249,12 +249,23 @@ function hasAddon(dir: string, depth: usize): boolean {
   return false;
 }
 
-const GROUPS: Group[] = ["std", "planned", "native", "pure", "unknown"];
+export const GROUPS: Group[] = ["std", "planned", "native", "pure", "unknown"];
 
-function groupTitle(g: Group): string {
+export function groupTitle(g: Group): string {
   if (g === "std") return "in std";
   if (g === "unknown") return "not installed";
   return g;
+}
+
+// A group's first ten packages, each with what replaces it, and how many more there are.
+export function groupNames(d: Ref<Dependencies>, g: Group): string {
+  const members = d.list.filter((x) => x.group === g);
+  let names: string[] = [];
+  for (const x of members.slice(0, 10)) {
+    const e: Ref<Equivalent | undefined> = x.equivalent;
+    names.push(e !== undefined ? `${x.name} (${e.name})` : x.name);
+  }
+  return `${names.join(", ")}${members.length > 10 ? `, and ${members.length - 10} more` : ""}`;
 }
 
 export function formatDependencies(d: Ref<Dependencies>): string[] {
@@ -264,15 +275,9 @@ export function formatDependencies(d: Ref<Dependencies>): string[] {
   let lines = ["", `dependencies (${d.list.length}${dev > 0 ? `, ${dev} dev` : ""})`];
   if (problem !== undefined && problem !== "") lines.push(`  ${problem}`);
   for (const g of GROUPS) {
-    if (countOf(d.counts, g) === 0) continue;
-    const members = d.list.filter((x) => x.group === g);
-    let names: string[] = [];
-    for (const x of members.slice(0, 10)) {
-      const e: Ref<Equivalent | undefined> = x.equivalent;
-      names.push(e !== undefined ? `${x.name} (${e.name})` : x.name);
-    }
-    const more = members.length > 10 ? `, and ${members.length - 10} more` : "";
-    lines.push(`  ${`${groupTitle(g)}:`.padEnd(15)}${String(members.length).padStart(4)}  ${names.join(", ")}${more}`);
+    const count = countOf(d.counts, g);
+    if (count === 0) continue;
+    lines.push(`  ${`${groupTitle(g)}:`.padEnd(15)}${String(count).padStart(4)}  ${groupNames(d, g)}`);
   }
   return lines;
 }

@@ -66,6 +66,7 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
   }
   // A generic class's statics can't use its type parameters, so every instance shares one set.
   const shared = node.typeParams.length > 0 ? tables.genericStatics.get(node) : undefined;
+  refuseSelfCapture(node);
   let d: Declaring = { name, scope: copyScope(scope), type, shared: shared !== undefined, fields: [], abstracts: [], methods: new Map(), statics: shared !== undefined ? shared : new Map(), staticFields: new Map(), getters: new Map(), setters: new Map() };
   for (const m of node.members) {
     if (m.kind === "constructor") continue;
@@ -189,6 +190,44 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
 }
 
 // A field as declared, from a field or a parameter property: an optional one is an Option.
+// An arrow using `this`, stored in a field of its own object, would leave the object holding a
+// borrow of itself, which nothing could drop: refused where it is an instance field's initializer
+// or assigned to a field of `this`.
+/** @throws {CompileError} */
+function refuseSelfCapture(node: Ref<ClassNode>): void {
+  for (const m of node.members) {
+    if (m.kind === "field" && !m.modifiers.includes("static") && m.init !== undefined && capturesThis(m.init!)) throw selfCapture({ start: m.init!.start, end: m.init!.end });
+    if (m.kind !== "method" && m.kind !== "constructor" && m.kind !== "get" && m.kind !== "set") continue;
+    let found: Span | undefined = undefined;
+    walk({ of: "classMember", node: m }, (n) => {
+      if (found !== undefined || n.of !== "expr") return;
+      const e = n.node;
+      if (e.kind !== "assign" || e.op !== "=" || e.target.kind !== "member" || e.target.object.kind !== "this") return;
+      if (capturesThis(e.value)) found = { start: e.value.start, end: e.value.end };
+    });
+    if (found !== undefined) throw selfCapture(found!);
+  }
+}
+
+// Whether `e` is an arrow whose body uses `this`; a function expression or class inside it has
+// its own.
+function capturesThis(e: Ref<Expr>): boolean {
+  if (e.kind !== "arrow") return false;
+  let uses = false;
+  walkWhile({ of: "expr", node: e }, (n) => {
+    if (uses) return false;
+    if (n.of === "classNode") return false;
+    if (n.of === "expr" && (n.node.kind === "function" || n.node.kind === "class")) return false;
+    if (n.of === "expr" && n.node.kind === "this") uses = true;
+    return true;
+  });
+  return uses;
+}
+
+function selfCapture(at: Ref<Span>): CompileError {
+  return new CompileError("E0210", "this arrow uses 'this', so storing it in a field would leave the object holding a borrow of itself; make it a method, or keep the shared state in an 'Rc' the arrow captures", at.start, at.end);
+}
+
 function fieldOf(ids: Mut<Ids>, name: string, written: TypeNode | undefined, optional: boolean, init: Expr | undefined, access: Access, readonly: boolean, at: Ref<Span>): FieldDecl {
   const span = { start: at.start, end: at.end };
   const type: TypeNode | undefined = written === undefined ? undefined : optional ? { id: nextId(ids), kind: "union", types: [cloneTypeNode(written), { id: nextId(ids), kind: "ref", name: "null", args: [], ...span }], ...span } : cloneTypeNode(written);
@@ -1128,6 +1167,7 @@ function copied(f: Ref<Body>, statements: boolean): Body {
   if (f.generator !== undefined) out.generator = f.generator;
   if (f.async !== undefined) out.async = f.async;
   if (f.foreign !== undefined) out.foreign = f.foreign;
+  if (f.variadic !== undefined) out.variadic = f.variadic;
   if (f.js !== undefined) out.js = cloneJsName(f.js);
   if (f.rust !== undefined) out.rust = { crate: f.rust.crate, path: f.rust.path, symbol: f.rust.symbol };
   if (f.exported !== undefined) out.exported = f.exported;

@@ -2,12 +2,25 @@
 
 import { randomBytes } from "node:crypto";
 import { accessSync, closeSync, constants, type Dirent, fchmodSync, fstatSync, ftruncateSync, linkSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeSync } from "node:fs";
-import { basename, dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { CompileError, formatError } from "./diag.fsh";
 import { MANIFEST } from "./manifest.fsh";
 import { format } from "./printer.fsh";
+import { covers } from "./reads.fsh";
 
 const SKIPPED = new Set(["target", "node_modules"]);
+
+// Globs a format leaves out, `[fmt] exclude` and each `--exclude`, relative to `dir`: the package's
+// directory, or the working one outside a package.
+export type Excluded = { dir: string; globs: string[] };
+
+// Whether `path` is one the globs leave out, or lies in a directory they do.
+function excluded(skip: Ref<Excluded>, path: string): boolean {
+  if (skip.globs.length === 0) return false;
+  const inside = relative(skip.dir, resolve(path));
+  if (inside === "" || inside.startsWith("..")) return false;
+  return covers(skip.globs, inside.split(sep).join("/"));
+}
 
 // What went wrong with a file system call, as its message says.
 function reason(e: Ref<IoError>): string {
@@ -28,8 +41,9 @@ function reported(problems: Mut<string[]>, code: i64): i64 {
 
 // Every `.fsh` file under `dir`, in name order. Build output, dependencies, hidden directories and
 // packages nested below are left out; links to directories aren't followed, so a search stays
-// inside the tree and can't loop. A directory that can't be read is added to `problems` and skipped.
-export function fishFiles(dir: string, problems: Mut<string[]>, top = true): string[] {
+// inside the tree and can't loop. A directory that can't be read is added to `problems` and skipped,
+// and a file or directory `skip` excludes is skipped without a word.
+export function fishFiles(dir: string, problems: Mut<string[]>, top = true, skip: Excluded = { dir: "", globs: [] }): string[] {
   let entries: Dirent[] = [];
   try {
     if (!top && lstatSync(join(dir, MANIFEST), { throwIfNoEntry: false }) !== undefined) return [];
@@ -42,8 +56,9 @@ export function fishFiles(dir: string, problems: Mut<string[]>, top = true): str
   let found: string[] = [];
   for (const entry of entries) {
     const path = join(dir, entry.name);
+    if (excluded(skip, path)) continue;
     if (entry.isDirectory() && !SKIPPED.has(entry.name) && !entry.name.startsWith(".")) {
-      for (const f of fishFiles(path, problems, false)) found.push(f);
+      for (const f of fishFiles(path, problems, false, skip.clone())) found.push(f);
     } else if (entry.isFile() && entry.name.endsWith(".fsh")) found.push(path);
   }
   return found;
@@ -51,16 +66,18 @@ export function fishFiles(dir: string, problems: Mut<string[]>, top = true): str
 
 // Formats the files `paths` name, a directory standing for its `.fsh` files, rewriting those that
 // change; with `check`, writes nothing and lists them instead. Gives the exit code: 1 when a file
-// isn't formatted under `check` or couldn't be formatted, else 0.
+// isn't formatted under `check` or couldn't be formatted, else 0. A file `skip` excludes is left as
+// it is, named or found.
 /** @throws {IoError} */
-export function formatPaths(paths: string[], check: boolean): i64 {
+export function formatPaths(paths: string[], check: boolean, skip: Excluded = { dir: "", globs: [] }): i64 {
   let code = 0;
   let problems: string[] = [];
   let files: string[] = [];
   for (const path of paths) {
     if (lstatSync(path, { throwIfNoEntry: false }) === undefined) problems.push(`fishc fmt: can't find '${path}'`);
+    else if (excluded(skip, path)) continue;
     else if (statSync(path, { throwIfNoEntry: false })?.isDirectory() === true) {
-      for (const f of fishFiles(path, problems)) files.push(f);
+      for (const f of fishFiles(path, problems, true, skip.clone())) files.push(f);
     } else files.push(path);
     code = reported(problems, code);
   }

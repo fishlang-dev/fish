@@ -6,7 +6,7 @@ import { binaryType } from "./operators.fsh";
 import type { Expr, ObjectProp, PropertyName, TypeNode } from "./parser.fsh";
 import { made, missing } from "./match.fsh";
 import { fields, interior } from "./resolve.fsh";
-import { MAP_METHODS, SET_METHODS, TypeMap, tupleElements, isFloat, isInteger, isNumeric, range, type DynType, type BlockType, type SharedType, isTypedName, typedSize, type Typing } from "./typing.fsh";
+import { MAP_METHODS, SET_METHODS, TypeMap, tupleElements, isFloat, isInteger, isNumeric, range, type DynType, type BlockType, type SharedType, isTypedName, typedSize, type Typing, type HandleType } from "./typing.fsh";
 import type { ArrayType, VariantType, UnionType, ClassType, Field, ObjectType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { unknownKey } from "./keys.fsh";
@@ -178,11 +178,28 @@ export class Operations<C extends Context> {
     return read !== undefined ? read : type;
   }
 
+  // A C global read or written, inside `unsafe`: a number, a boolean or a raw pointer, which C
+  // code may change at any time.
+  /** @throws {CompileError} */
+  cGlobal(this: Mut<this>, e: Ref<Extract<Expr, { kind: "ident" }>>, writing: boolean): Type {
+    const declared = this.ctx.tables().cGlobals.get(e.name)!;
+    const node = cloneTypeNode(declared.type);
+    const mutable = declared.mutable;
+    if (writing && !mutable) throw new CompileError("E0207", `'${e.name}' is a C global declared with 'declare const', which Fish only reads; declare it with 'declare let' to write it`, e.start, e.end);
+    this.expecting().needsUnsafe(`${writing ? "writing" : "reading"} the C global '${e.name}'`, { start: e.start, end: e.end }, "C code may change it at any time");
+    const type = this.ctx.resolveType(node);
+    if (!isNumeric(type) && type !== "boolean" && kindOf(this.ctx.typing(), type) !== "pointer") throw new CompileError("E1002", `the C global '${e.name}' can't be a '${this.ctx.typing().show(type)}'; a C global is a number, a boolean or a raw pointer like 'Ptr<u8>'`, node.start, node.end);
+    this.ctx.tables().cGlobalUses.addId(e.id);
+    this.ctx.types().set(e, type);
+    return type;
+  }
+
   // A name no local binds: `undefined`, a package's const, a top-level const or function, or
   // nothing it can read.
   /** @throws {CompileError} */
   private unboundType(this: Mut<this>, e: Ref<Extract<Expr, { kind: "ident" }>>): Type {
     if (e.name === "undefined") return "null";
+    if (this.ctx.tables().cGlobals.has(e.name)) return this.cGlobal(e, false);
     // A package's const, read from JS.
     const jsConst = this.ctx.view().arenas.bodyOf(this.ctx.byName().get(e.name));
     if (jsConst !== undefined && jsConst.js !== undefined && jsConst.js.const === true) {
@@ -193,6 +210,16 @@ export class Operations<C extends Context> {
       if (this.typing().jsConverts(type)) this.ctx.tables().jsExports.setId(e.id, js);
       else this.ctx.tables().jsUses.push(cloneExpr(e));
       return type;
+    }
+    // A lazy const: its value, made by the first read while the program runs, read where it
+    // lives through a reference, or copied when it is a copy type.
+    const lazily = this.ctx.view().arenas.bodyOf(this.ctx.byName().get(`lazy ${e.name}`))?.bodyId;
+    if (lazily !== undefined) {
+      const instance = this.ctx.instanceOf(lazily, undefined);
+      this.ctx.calls().set(e, instance);
+      const type = this.ctx.returnOf(instance, e);
+      if (this.ctx.tables().arenas.instanceOf(instance).throws !== undefined) throw new CompileError("E0801", `'${e.name}' is made by an initializer that can throw, which a read can't; catch the error inside the initializer`, e.start, e.end);
+      return this.ctx.typing().isCopy(type) ? type : this.ctx.tables().typing.refType(type, false);
     }
     // A top-level const: its value, computed while compiling. An aggregate is read where it
     // lives, through a reference, as a const can't change.
@@ -292,6 +319,12 @@ export class Operations<C extends Context> {
     if (orKind === "shared") return this.interop().sharedField(e, object as SharedType);
     if (orKind === "block") return this.interop().blockProperty(e, object as BlockType);
     if (orKind === "dyn") return this.coercion().dynField(e, object as DynType);
+    if (orKind === "handle" && e.name === "isFinished" && this.typing().rec(object as HandleType).joined === undefined) {
+      if (this.receivers().linked(e)) throw unsupported("optional chains reading 'isFinished'", e);
+      this.loadThrough(e, object, through);
+      this.ctx.tables().finishedReads.addId(e.id);
+      return "boolean";
+    }
     const rx = this.library().asRegex(object);
     if (rx !== undefined) {
       if (object !== through) this.ctx.coercions().set(e.object, object);
@@ -378,7 +411,14 @@ export class Operations<C extends Context> {
       if (this.typing().holdsRef(returns)) this.expecting().borrowsAt(e, [cloneExpr(e.object)]);
       return this.receivers().linked(e) ? this.receivers().optional(returns, { start: e.start, end: e.end }) : returns;
     }
-    if (found === undefined && classId !== undefined && this.expecting().inheritedIn(classId, "methods", e.name) !== undefined) throw new CompileError("E0801", "methods can't be used as values yet; call it", e.start, e.end);
+    const method = found === undefined && classId !== undefined ? this.expecting().inheritedIn(classId, "methods", e.name)?.bodyId : undefined;
+    if (method !== undefined) {
+      const object: Ref<Expr> = e.object;
+      const held = object.kind === "ident" ? `${object.name}` : "";
+      if (object.kind !== "this" && held === "") throw new CompileError("E0801", `a method used as a value needs its object in a variable; write 'const o = ...' first, then use 'o.${e.name}'`, e.start, e.end);
+      const made = this.interop().methodValue(e.id, { start: e.start, end: e.end }, { start: object.start, end: object.end }, object.kind === "this", held, `${e.name}`, method);
+      return this.ctx.typeOf(made);
+    }
     if (found === undefined && classId !== undefined && this.expecting().inheritedIn(classId, "setters", e.name) !== undefined) throw new CompileError("E0208", `property '${e.name}' has a setter but no getter`, e.start, e.end);
     if (found === undefined) throw new CompileError("E0502", `property '${shownName(e.name)}' does not exist on type '${this.typing().show(object)}'${didYouMean(e.name, this.receivers().memberNames(object))}`, e.start, e.end);
     if (orKind === "class") {

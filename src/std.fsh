@@ -46,11 +46,11 @@ const BYTE_STATICS = ["fromBase64", "fromHex"];
 const URL_NAMES = ["URL", "URLSearchParams"];
 const STREAM_NAMES = ["ReadableStream", "WritableStream", "ReadableStreamDefaultReader", "WritableStreamDefaultWriter", "ReadableStreamDefaultController", "ReadableStreamReadResult", "UnderlyingSource", "UnderlyingSink"];
 // std's names a program may declare its own of, which std's own code then reaches under another.
-const HIDDEN_NAMES = [...URL_NAMES, "TypeError", "Date", "RangeError", "Html"];
+const HIDDEN_NAMES = [...URL_NAMES, "TypeError", "Date", "RangeError", "Html", "File", "FormData"];
 // std's top-level names for its own code: a program can't use them as std means them, so no
 // suggestion offers them.
 export const STD_INTERNAL = new Set(["Http1", "HttpHead", "serveConnection", "Http2", "Http2Hpack", "Http2Stream"]);
-const HTTP_NAMES = ["fetch", "serve", "Router", "StateRouter", "RouteParams", "IntoResponse", "ServerWebSocket", "WebSocketSender", "WebSocketOptions", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit"];
+const HTTP_NAMES = ["fetch", "serve", "HttpServer", "Router", "StateRouter", "RouteParams", "IntoResponse", "ServerWebSocket", "WebSocketSender", "WebSocketOptions", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit", "FormData", "File", "FormDataEntryValue"];
 
 // The std functions whose bodies differ per program: they go with the program's own code.
 export function programMade(name: string): boolean {
@@ -227,7 +227,8 @@ export const STD_MODULES: Record<string, string> = {
   // Spans in a program's own code, imported as std:trace. Their state is std's own, which serve
   // shares, so what is here only wraps it.
   // Files of the package read while compiling, imported as std:comptime. fish.toml lists which,
-  // as globs under [comptime] reads; comptime runs these, and a program running one panics.
+  // as globs under [comptime] reads; and what a type is, as data. Comptime runs these, and a
+  // program running one panics.
   comptime: readText("src/std/modules/comptime.fsh"),
   // Structured logging, imported as std:log: each entry one JSON line on stderr.
   // @durable functions' runs: what an await gave, recorded as JSON as each one ends, so a run
@@ -237,6 +238,8 @@ export const STD_MODULES: Record<string, string> = {
   durable: readText("src/std/modules/durable.fsh"),
   log: readText("src/std/modules/log.fsh"),
   trace: readText("src/std/modules/trace.fsh"),
+  // Files mapped into memory read-only, imported as std:mmap.
+  mmap: readText("src/std/modules/mmap.fsh"),
   // Live snapshot of active async tasks, imported as std:inspect.
   inspect: readText("src/std/modules/inspect.fsh"),
   // Deterministic simulation controls, imported as std:sim. Active when FISH_SIM_SEED is set.
@@ -268,7 +271,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "query", "s3", "log", "durable", "mcu", "comptime"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "query", "s3", "log", "durable", "mcu", "comptime", "mmap"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
@@ -304,9 +307,17 @@ const HTML = readText("src/std/html.fsh");
 
 // Arena<T>, for a program that names it and declares no Arena of its own.
 const ARENA = readText("src/std/arena.fsh");
+// What a class deriving Binary reads and writes its fields with, for a program that has one.
+const BINARY = readText("src/std/binary.fsh");
 const PATTERN = readText("src/std/pattern.fsh");
 const SIMD = readText("src/std/simd.fsh");
 const CONCURRENT = readText("src/std/concurrent.fsh");
+// Broadcast channels, in a program that names one: every message to every subscriber.
+const BROADCAST = readText("src/std/broadcast.fsh");
+// Notify, in a program that names it: a wake with no value.
+const NOTIFY = readText("src/std/notify.fsh");
+// WaitGroup, in a program that names it: a count awaited until it reaches zero.
+const WAIT_GROUP = readText("src/std/wait-group.fsh");
 // skip, in a program that names it and doesn't declare it.
 const SKIP = readText("src/std/skip.fsh");
 const SUPERVISE = readText("src/std/supervise.fsh");
@@ -336,7 +347,7 @@ const PLATFORM_DEV = readText("src/std/platform-dev.fsh");
 // the handlers loaded last. The fishdev_host_* functions are the host's C glue.
 const DEV_HOST = readText("src/std/dev-host.fsh");
 
-export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + STDIN + TLS + STREAMS + ARENA + HTML + PATTERN + SIMD + CONCURRENT + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP;
+export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -351,7 +362,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // Each of std's sections, in the order STD_SOURCE joins them, parsed only when needed.
   let sections: Part[] = [];
   let from: usize = 0;
-  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, STDIN, TLS, STREAMS, ARENA, HTML, PATTERN, SIMD, CONCURRENT, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP]) {
+  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP]) {
     sections.push({ index: sections.length, start: from, end: from + text.length, loaded: false, statements: [] });
     from += text.length;
   }
@@ -379,10 +390,14 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   let tls = sections.shift()!;
   let streaming = sections.shift()!;
   let arenas = sections.shift()!;
+  let binaries = sections.shift()!;
   let htmls = sections.shift()!;
   let patterns = sections.shift()!;
   let simds = sections.shift()!;
   let concurrent = sections.shift()!;
+  let broadcasting = sections.shift()!;
+  let notifying = sections.shift()!;
+  let waitGroups = sections.shift()!;
   let supervising = sections.shift()!;
   let scheduling = sections.shift()!;
   let sockets = sections.shift()!;
@@ -476,6 +491,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   if (secure) take(compilation, chosen, tls);
   if (streamed) take(compilation, chosen, streaming);
   if (uses(compilation, seen, arenas, ["Arena"])) take(compilation, chosen, arenas);
+  // A class deriving Binary names these in the members the derive writes.
+  if (uses(compilation, seen, binaries, ["BinaryCursor", "BinaryError"])) take(compilation, chosen, binaries);
   // Response.html takes an Html, so every program that serves HTTP has it.
   if (httpUsed || uses(compilation, seen, htmls, HTML_NAMES)) take(compilation, chosen, htmls);
   // The checker turns 's matches T' and 'parsePattern<T>(s)' into calls of these helpers.
@@ -483,6 +500,9 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // The checker turns SIMD vectors' constructors and methods into calls of these helpers.
   if (uses(compilation, seen, simds, [...SIMD_TYPES.keys(), ...SIMD_MASKS.keys()])) take(compilation, chosen, simds);
   if (uses(compilation, seen, concurrent, ["ConcurrentMap"])) take(compilation, chosen, concurrent);
+  if (uses(compilation, seen, broadcasting, ["Broadcast", "BroadcastReceiver", "LaggedError"])) take(compilation, chosen, broadcasting);
+  if (uses(compilation, seen, notifying, ["Notify"])) take(compilation, chosen, notifying);
+  if (uses(compilation, seen, waitGroups, ["WaitGroup"])) take(compilation, chosen, waitGroups);
   if (uses(compilation, seen, supervising, ["supervise"])) take(compilation, chosen, supervising);
   if (uses(compilation, seen, skipping, ["skip"])) take(compilation, chosen, skipping);
   if (scheduled) take(compilation, chosen, scheduling);
@@ -613,7 +633,8 @@ function uses(compilation: Mut<Compilation>, seen: Ref<Seen>, library: Mut<Part>
   if (!wants(seen, wanted)) return false;
   load(compilation, library);
   // A C function both declare alike is one function, as a std module and a section may each need it.
-  for (const s of library.statements) for (const n of declaredNames(s)) if (seen.declared.has(n) && !sameForeign(seen.foreign, s, n)) return false;
+  // A hidden name the program declares is renamed in std instead, so it doesn't keep the library out.
+  for (const s of library.statements) for (const n of declaredNames(s)) if (seen.declared.has(n) && !HIDDEN_NAMES.includes(n) && !sameForeign(seen.foreign, s, n)) return false;
   return true;
 }
 

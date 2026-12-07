@@ -7,11 +7,11 @@ import { join } from "node:path";
 // file; or what is wrong with a file's cases.
 export type Program = { name: string; label: string; file: string; src: string; problem: string };
 
-// What building and running a program gave: the build's printed errors, or its warnings and how
-// the program ended.
-export type Outcome = { failed: boolean; printed: string; warnings: string[]; stdout: string; stderr: string; exitCode: i64; signal: string; timedOut: boolean };
+// What building and running a program gave: the build's printed errors, or its warnings, its
+// notes and how the program ended.
+export type Outcome = { failed: boolean; printed: string; warnings: string[]; notes: string[]; stdout: string; stderr: string; exitCode: i64; signal: string; timedOut: boolean };
 
-const DIRECTIVES = ["expect", "error", "warning", "panic", "fails", "stderr", "mode", "link", "stdin", "timeout", "os"];
+const DIRECTIVES = ["expect", "error", "warning", "note", "panic", "fails", "stderr", "mode", "link", "stdin", "timeout", "os"];
 
 // Every value a directive takes in a source, in order: the rest of each line after `// <key>: `.
 export function directive(src: string, key: string): string[] {
@@ -118,5 +118,5 @@ export async function ran(cmd: string[], cwd: string, env: { [name: string]: str
   for await (const t of child.stdout) stdout += t;
   let stderr = "";
   for await (const t of child.stderr) stderr += t;
-  return { failed: false, printed: "", warnings: [], stdout, stderr, exitCode: child.exitCode ?? code, signal: child.signalCode ?? "", timedOut: w.timedOut.load() };
+  return { failed: false, printed: "", warnings: [], notes: [], stdout, stderr, exitCode: child.exitCode ?? code, signal: child.signalCode ?? "", timedOut: w.timedOut.load() };
 }

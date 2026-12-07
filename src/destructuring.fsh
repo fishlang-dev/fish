@@ -1,10 +1,11 @@
 import { CompileError } from "./diag.fsh";
+import { didYouMean } from "./suggest.fsh";
 import type { Declarator, Expr, ObjectProp, Pattern, PatternProp, Span, Stmt, TypeNode } from "./parser.fsh";
 import { nextId, renumberExpr } from "./nodes.fsh";
 import { cloneDeclarator, cloneExpr, clonePattern, clonePatternProp, cloneStmt, cloneTypeNode, withIdExpr } from "./rebuild.fsh";
 import { assignsOwn } from "./flow.fsh";
 import { bindingKey, covers, isPath, type Facts } from "./narrow.fsh";
-import { type ObjectType, type ClassType, type Type } from "./typing.fsh";
+import { type ObjectType, type ClassType, type Type, type Typing } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { Expressions } from "./values.fsh";
 import { type LocalId } from "./arenas.fsh";
@@ -149,7 +150,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         const part = parts.get(typeof prop.key === "string" ? prop.key : "");
         if (part !== undefined) this.destructureWrite(out, prop.value, cloneExpr(part));
         else if (prop.value.kind === "default") this.destructureWrite(out, prop.value.target, cloneExpr(prop.value.value));
-        else throw new CompileError("E0003", `the object on the right has no property '${keyText(prop.key)}' for this target`, prop.start, prop.end);
+        else throw new CompileError("E0003", `the object on the right has no property '${keyText(prop.key)}' for this target${typeof prop.key === "string" ? didYouMean(prop.key, [...parts.keys()]) : ""}`, prop.start, prop.end);
       }
       return;
     }
@@ -375,7 +376,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         const found = members.map((m) => this.host.cx.tables.typing.field(m as ClassType | ObjectType, key));
         const method = w?.kind === "interface" && w.methods.some((m) => m.name === key);
         if (method) throw new CompileError("E0003", `'{ ... }' can't take method '${key}' out of '${this.host.cx.tables.typing.show(whole)}'; call it on the value, as in 'x.${key}()'`, p.start, p.end);
-        if (found.some((f) => f === undefined)) throw new CompileError("E0502", `property '${key}' does not exist on type '${this.host.cx.tables.typing.show(whole)}'`, p.start, p.end);
+        if (found.some((f) => f === undefined)) throw new CompileError("E0502", `property '${key}' does not exist on type '${this.host.cx.tables.typing.show(whole)}'${didYouMean(key, sharedFields(this.host.cx.tables.typing, members))}`, p.start, p.end);
         taken.add(key);
         const object = this.partFrom(source, indexes, held, { start: p.start, end: p.end });
         const fieldType = this.host.cx.tables.typing.unionType(found.map((f) => f!.type));
@@ -763,4 +764,17 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     out.set(bindingKey(l.localId), t);
     return out;
   }
+}
+
+// The fields every one of these object, class or interface types has, which a destructuring
+// typo may have meant.
+function sharedFields(typing: Ref<Typing>, members: Ref<Type[]>): string[] {
+  let out: string[] = [];
+  if (members.length === 0) return out;
+  const first = members[0]!;
+  if (typeof first === "string") return out;
+  for (const f of typing.fieldsOf(first)) {
+    if (members.every((m) => typeof m !== "string" && typing.field(m as ClassType | ObjectType, f.name) !== undefined)) out.push(f.name);
+  }
+  return out;
 }

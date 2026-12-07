@@ -6,10 +6,11 @@ import { literalValue } from "./narrow.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { familyMismatch, unsatisfied, type Members } from "./interfaces.fsh";
 import type { ClassNode, Expr, Id, Param, Span, TypeMember, TypeNode, TypeParam } from "./parser.fsh";
-import { paramName, type BoundResolver, placeholders, withDefaults } from "./resolve.fsh";
+import { checkVariance, paramName, type BoundResolver, placeholders, withDefaults } from "./resolve.fsh";
 import { inferredRef, type Candidate } from "./ownership.fsh";
 import { perInstance, perInstanceStandIn, unboxedClosure } from "./typefns.fsh";
-import { INTERIORS, ITERATOR, TypeSet, TypeMap, digest, type RegexType, type FunctionType, type Bound, type ClassType, type InterfaceType, type ObjectType, type RefType, type Type, type VariantType, type Typing } from "./typing.fsh";
+import { stdModuleAt } from "./program.fsh";
+import { INTERIORS, ITERATOR, TypeSet, TypeMap, digest, isNumeric, type RegexType, type FunctionType, type Bound, type ClassType, type InterfaceType, type ObjectType, type RefType, type Type, type VariantType, type Typing } from "./typing.fsh";
 import { NodeMap, NodeSet, forEachChild, nextId, renumberTypeNode, Rewrites, walkWhile, type AnyNode, type Ids, type SiteTable, holdsNode } from "./nodes.fsh";
 import { literalRetyped } from "./unions.fsh";
 import { cloneClassNode, cloneTypeNode, cloneTypeParam, rebuiltTypeNode } from "./rebuild.fsh";
@@ -144,7 +145,7 @@ function classPlaceholders<R extends BoundResolver>(r: Mut<R>, params: TypeParam
   const key = cloneTypeParam(params[0]!);
   const found = r.tables.classScopes.get(key);
   if (found !== undefined) return found;
-  const made = placeholders(r, params, undefined, undefined);
+  const made = placeholders(r, params, undefined, undefined, true);
   r.tables.classScopes.set(cloneTypeParam(key), made);
   return r.tables.classScopes.get(key)!;
 }
@@ -452,6 +453,24 @@ export function checkBound(type: Type, bound: Type, members: Mut<Members>, at: R
     : members.typing().fits(type, bound) ? undefined : "";
   if (reason === undefined) return;
   throw new CompileError("E0107", `type '${members.typingView().show(type)}' does not satisfy the constraint '${members.typingView().show(bound)}'${reason !== "" ? `: ${reason}` : ""}`, at.start, at.end);
+}
+
+// std:mmap's `PlainData` bound holds a type argument to a type any bytes are a valid value of,
+// since a mapped view reads a file's bytes as it: a number, a `@c` struct (whose fields its own
+// layout checks), or a fixed array of those. A placeholder passes, as each instance checks again.
+/** @throws {CompileError} */
+function checkPlainData(tables: Ref<Tables>, constraint: Ref<TypeNode>, type: Type, at: Ref<Span>) {
+  if (constraint.kind !== "ref" || constraint.name.replace(/-fsh\d+$/, "") !== "PlainData" || stdModuleAt(tables.files, constraint.start) !== "std:mmap") return;
+  if (!plainData(tables.typing, type)) throw new CompileError("E0107", `a memory-mapped view reads a file's bytes as its elements, so they must be plain data: a number, a '@c' struct or a fixed array of those, not '${tables.typing.show(type)}'`, at.start, at.end);
+}
+
+function plainData(typing: Ref<Typing>, t: Type): boolean {
+  if (isNumeric(t)) return true;
+  if (typeof t === "string") return false;
+  const r = typing.rec(t);
+  if (r.kind === "param") return r.concrete === undefined || plainData(typing, r.concrete);
+  if (r.kind === "fixed") return plainData(typing, r.element);
+  return r.kind === "class" && r.c === true;
 }
 
 // Whether `t` has no type parameter in it, as `fishc layout` asks of the instances a program has.
@@ -942,6 +961,7 @@ export class Instancing<H extends InstancingHost> {
       bounded.set(p.name, bindings.get(p.name)!);
       let members = this.host.members();
       checkBound(bindings.get(p.name)!, bound, members, at);
+      checkPlainData(this.host.tables, p.constraint, bindings.get(p.name)!, at);
     }
     // A type parameter only an arrow's own parameters decided is still the definition's
     // placeholder, which the arrow was typed with; a body calling itself passes its placeholder
@@ -1057,7 +1077,7 @@ export class Instancing<H extends InstancingHost> {
       if (this.known(held, outer.map((p) => p.name))) return held;
     }
     let scope = new Map<string, Type>();
-    if (outer.length > 0 && this.known(bindings, outer.map((p) => p.name))) scope = placeholders(this.host, outer, undefined, merged(bindings, undefined));
+    if (outer.length > 0 && this.known(bindings, outer.map((p) => p.name))) scope = placeholders(this.host, outer, undefined, merged(bindings, undefined), true);
     else if (f.scope !== undefined) for (const [n, t] of f.scope) scope.set(n, t);
     // A constructor taking its base's parameters also holds the base's type arguments.
     if (f.scope !== undefined) for (const [name, t] of f.scope) if (!scope.has(name)) scope.set(name, t);
@@ -1222,7 +1242,7 @@ export class Instancing<H extends InstancingHost> {
       // A tuple's elements are inferred like any other type's parts, so it is no bound of its own.
       // A package's function or object parameter is a callback JS keeps or a JS object, its type
       // the same for every call, not a bound.
-      if (f.accessor !== true && ((t.kind === "interface" && !(f.js !== undefined && this.host.tables.typing.promiseElement(type) !== undefined)) || (t.kind === "function" && f.js === undefined) || (t.kind === "regex" && t.any === true) || (t.kind === "object" && t.tuple !== true && this.host.instancingState.concreteness.concrete(this.host.tables.typing, type) && f.js === undefined))) {
+      if (f.accessor !== true && ((t.kind === "interface" && !(f.js !== undefined && this.host.tables.typing.promiseElement(type) !== undefined)) || (t.kind === "function" && f.js === undefined && f.foreign !== true) || (t.kind === "regex" && t.any === true) || (t.kind === "object" && t.tuple !== true && this.host.instancingState.concreteness.concrete(this.host.tables.typing, type) && f.js === undefined))) {
         found.set(i, type as FunctionType | InterfaceType | ObjectType | RegexType);
         if (written !== type) borrows.set(i, written as RefType);
       }
@@ -1504,6 +1524,10 @@ export class GenericClasses<H extends GenericClassesHost> {
       for (const p of t.typeParams) params.push(cloneTypeParam(p));
       let args: Type[] = [];
       for (const a of classPlaceholders(this.host, params).values()) args.push(a);
+      let roots: AnyNode[] = [];
+      for (const m of t.members) roots.push({ of: "classMember", node: m });
+      for (const i of t.implements) roots.push({ of: "typeNode", node: i });
+      checkVariance(t.typeParams, roots);
       const name = t.name;
       const at = { start: t.start, end: t.end };
       const made = this.classInstance(t, args, at, false);
@@ -1601,6 +1625,7 @@ export class GenericClasses<H extends GenericClassesHost> {
         if (perInstanceStandIn(this.host.tables.typing, bound)) continue;
         let members = this.host.members();
         checkBound(scope.get(p.name)!, bound, members, use.at);
+        checkPlainData(this.host.tables, p.constraint, scope.get(p.name)!, use.at);
       }
     }
     this.host.layout(id);

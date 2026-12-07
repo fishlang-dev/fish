@@ -687,3 +687,27 @@ function main() {
   const b: [string, usize[]] = ["y", [2]];
   console.log(a[0], a[1], b[0], b[1]);
 }
+// case: tuple_mapped_utilities
+// expect: 1 1 null [ 1 ]
+// expect: 2 x 1
+// expect: 3 y [ 3, 'y' ]
+// expect: 0 []
+type Pair = [i64, string];
+type Opt = [i64, string?];
+function main(): void {
+  const p: Partial<Pair> = [1];
+  console.log(p.length, p[0], p[1], p);
+  const r: Required<Opt> = [2, "x"];
+  console.log(r[0], r[1], r[1].length);
+  const ro: Readonly<Pair> = [3, "y"];
+  const back: Pair = ro;
+  console.log(back[0], back[1], ro);
+  const none: Partial<Pair> = [];
+  console.log(none.length, none);
+}
+// case: tuple_mapped_readonly_write
+// error: cannot assign to 'r[0]' because 'r' is a 'readonly [i64, string]', whose elements are read-only
+function main(): void { let r: Readonly<[i64, string]> = [1, "x"]; r[0] = 2; }
+// case: tuple_mapped_partial_rest
+// error: 'Partial' of '[i64, ...string[]]' would make a tuple with both optional and rest elements, which aren't supported yet
+function main(): void { const p: Partial<[i64, ...string[]]> = [1]; }

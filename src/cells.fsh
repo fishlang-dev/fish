@@ -127,7 +127,10 @@ export class Cells<H extends CodegenHost> {
         break;
       }
       default: {
-        const op = callee.name === "add" ? "add" : callee.name === "sub" ? "sub" : "xchg";
+        // An unsigned Atomic's max and min compare unsigned, as Rust's AtomicU64 does.
+        const of = this.host.tables.typing.lower(this.host.tables.typing.rec(t).of);
+        const unsigned = typeof of === "string" && of.startsWith("u");
+        const op = callee.name === "exchange" ? "xchg" : (callee.name === "max" || callee.name === "min") && unsigned ? `u${callee.name}` : callee.name;
         this.host.emit(`${result} = atomicrmw ${op} ptr ${at}, ${ty} ${args[0]!} seq_cst`);
       }
     }

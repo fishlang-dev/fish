@@ -4,7 +4,7 @@ import { basename, dirname, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Checked } from "./check.fsh";
 import { type Session } from "./compilation.fsh";
-import { explainBorrows, explainJson, functionsIn } from "./explain.fsh";
+import { explainBorrows, explainHtml, explainJson, functionsIn } from "./explain.fsh";
 import { unchanged, type Kept } from "./incremental.fsh";
 import { here, Index, membersOf, staticsOf, type Declared, type Member, type Typed } from "./navigate.fsh";
 import type { Ids } from "./ids.fsh";
@@ -13,7 +13,7 @@ import { format } from "./printer.fsh";
 import { testOf } from "./tests.fsh";
 import { Queries } from "./queries.fsh";
 import { cachedSession } from "./mathlib.fsh";
-import { CompileError, copyNames, formatError, Lines, shown, sourceOf, written, type BorrowEvent, type Source } from "./diag.fsh";
+import { CompileError, copyNames, formatError, Lines, NOTE, shown, sourceOf, written, type BorrowEvent, type Source } from "./diag.fsh";
 import { STD_BASE } from "./std.fsh";
 import { formatLayouts, layoutsOf } from "./typelayout.fsh";
 import type { Type } from "./typing.fsh";
@@ -112,7 +112,7 @@ export function diagnose(session: Session, path: string, text: string, open: Map
     let warnings: Diagnostic[] = [];
     for (const w of made.checked.warnings) {
       const at = located(lines, path, text, made.loaded.sources, w.start, w.end);
-      if (at !== undefined && at.uri === uri) warnings.push({ range: at.range, severity: 2, code: w.code, source: "fish", message: shown(w.message, w.names) });
+      if (at !== undefined && at.uri === uri) warnings.push({ range: at.range, severity: w.code === NOTE ? 3 : 2, code: w.code, source: "fish", message: shown(w.message, w.names) });
     }
     return { diagnostics: warnings, kept: made };
   } catch (e) {
@@ -277,11 +277,11 @@ function chainStart(src: string, end: usize): usize {
   return i;
 }
 
-// Completion items for members, by LSP's kinds: a field, a method, a property.
+// Completion items for members, by LSP's kinds: a field, a method, a property, an enum member.
 function items(checked: Ref<Checked>, members: Ref<Member[]>): string {
   let out: { label: string; kind: i64; detail?: string }[] = [];
   for (const m of members) {
-    let item: { label: string; kind: i64; detail?: string } = { label: m.name, kind: m.kind === "field" ? 5 : m.kind === "method" ? 2 : 10 };
+    let item: { label: string; kind: i64; detail?: string } = { label: m.name, kind: m.kind === "field" ? 5 : m.kind === "method" ? 2 : m.kind === "enumMember" ? 20 : 10 };
     if (m.type !== undefined) item.detail = named(checked, m.type!);
     out.push(item);
   }
@@ -294,7 +294,7 @@ function items(checked: Ref<Checked>, members: Ref<Member[]>): string {
 // holds the last completion's check and index, reused while the open files and every file it read
 // are the same, as they are while the member's name is typed.
 /** @throws {Error | IoError} */
-export function complete(session: Session, path: string, text: string, offset: usize, open: Map<string, string>, last: Mut<Completed[]>): string {
+export function complete(session: Session, path: string, text: string, offset: usize, open: Map<string, string>, last: Mut<Completed[]>, held: Ref<Held[]>): string {
   const none = '{"isIncomplete":false,"items":[]}';
   let start = offset;
   while (start > 0 && /[\w$#]/.test(text.charAt((start - 1) as i64))) start--;
@@ -302,29 +302,42 @@ export function complete(session: Session, path: string, text: string, offset: u
   let objectEnd = start - 1;
   if (objectEnd > 0 && text.charAt((objectEnd - 1) as i64) === "?") objectEnd--;
   const stripped = text.slice(0, objectEnd as i64) + text.slice(offset as i64);
+  const from = chainStart(stripped, objectEnd);
+  const name = stripped.slice(from as i64, objectEnd as i64);
+  const bare = /^[A-Za-z_$][\w$]*$/.test(name);
   let files = open;
   files.set(path, stripped);
-  if (last.length === 0 || last[0]!.path !== path || !sameFiles(last[0]!.files, files) || !unchanged(last[0]!.kept.contents, files)) {
-    while (last.length > 0) last.pop();
-    let looked: string[] = [];
-    try {
-      const made = new Queries(path, undefined, files.clone(), true).checked(session, looked, undefined);
-      const index = new Index(made.checked, made.loaded.modules, made.loaded.sources);
-      last.push({ path, files, kept: made, index });
-    } catch (e) {
-      if (e instanceof CompileError) return none;
-      throw e;
-    }
+  if (!checkedFor(session, path, files, last)) {
+    // A class's or an enum's name alone isn't a value, so the stripped document doesn't check; the
+    // document's last clean check, `held`, still declares the statics the name offers.
+    if (!bare || held.length === 0) return none;
+    const h: Ref<Held> = held[0]!;
+    return items(h.kept.checked, staticsOf(h.kept.checked, h.kept.loaded.modules, name, objectEnd));
   }
-  const from = chainStart(stripped, objectEnd);
   const object = typeEnding(last[0]!.index, from, objectEnd);
   if (object !== undefined) {
     const members = membersOf(last[0]!.kept.checked, object!, objectEnd);
     return items(last[0]!.kept.checked, members);
   }
-  const name = stripped.slice(from as i64, objectEnd as i64);
-  if (/^[A-Za-z_$][\w$]*$/.test(name)) return items(last[0]!.kept.checked, staticsOf(last[0]!.kept.checked, name, objectEnd));
+  if (bare) return items(last[0]!.kept.checked, staticsOf(last[0]!.kept.checked, last[0]!.kept.loaded.modules, name, objectEnd));
   return none;
+}
+
+// Whether `files` checks, the check kept in `last`, which is reused while the files are the same.
+/** @throws {Error | IoError} */
+function checkedFor(session: Session, path: string, files: Map<string, string>, last: Mut<Completed[]>): boolean {
+  if (last.length > 0 && last[0]!.path === path && sameFiles(last[0]!.files, files) && unchanged(last[0]!.kept.contents, files)) return true;
+  while (last.length > 0) last.pop();
+  let looked: string[] = [];
+  try {
+    const made = new Queries(path, undefined, files.clone(), true).checked(session, looked, undefined);
+    const index = new Index(made.checked, made.loaded.modules, made.loaded.sources);
+    last.push({ path, files, kept: made, index });
+    return true;
+  } catch (e) {
+    if (e instanceof CompileError) return false;
+    throw e;
+  }
 }
 
 // The type of the widest expression from `from` on that ends at `end`.
@@ -408,13 +421,13 @@ export function lenses(path: string, text: string): string {
 const OWNERSHIP = new Set(["E0201", "E0202", "E0203", "E0204", "E0205"]);
 
 // `file`, whose text is `src`, checked with `open` holding open files' unsaved text, and explained
-// as `explainBorrows` writes it, or as `explainJson` does with `json`, under the name `shownAs`, or
+// as `explainBorrows` writes it, or as `explainJson` or `explainHtml` do in those formats, under the name `shownAs`, or
 // just `only`'s lines; `error` is set instead when the check stopped on anything but an ownership
 // error in this file. `fishc explain-borrows` and the `fish/explainBorrows` request both explain
 // through it. A check read back from the cache would log nothing, so it checks afresh, and keeps
 // only this file's events: another file's offsets start past any this file's text reaches.
 /** @throws {Error | IoError} */
-export function explainChecked(session: Session, file: string, shownAs: string, src: string, open: Map<string, string>, only?: { start: usize; end: usize }, json = false): { text: string; error?: CompileError } {
+export function explainChecked(session: Session, file: string, shownAs: string, src: string, open: Map<string, string>, only?: { start: usize; end: usize }, format: "text" | "json" | "html" = "text"): { text: string; error?: CompileError } {
   let logging = session;
   logging.checkCache = false;
   logging.borrows = [];
@@ -432,7 +445,8 @@ export function explainChecked(session: Session, file: string, shownAs: string, 
     if (errors.some((x) => !OWNERSHIP.has(x.code) || x.end > src.length)) return { text: "", error: e };
     for (const b of e.borrows) if (b.end <= src.length) events.push({ ...b });
   }
-  return { text: json ? explainJson(src, shownAs, events, errors, only) : explainBorrows(src, shownAs, events, errors, only) };
+  const text = format === "json" ? explainJson(src, shownAs, events, errors, only) : format === "html" ? explainHtml(src, shownAs, events, errors, only) : explainBorrows(src, shownAs, events, errors, only);
+  return { text };
 }
 
 // The descriptor traffic is recorded to, from `fishc lsp --log` or the client's logPath, when one
@@ -716,7 +730,11 @@ class Server {
       if (at === undefined) return "null";
       let open = new Map<string, string>();
       for (const [u, t] of this.documents) if (u.startsWith("file:")) open.set(resolve(fileURLToPath(u)), t);
-      return complete(cachedSession(), path, text!, offsetOf(text!, at!), open, this.completed);
+      const i = this.heldAt(uri);
+      let held: Held[] = i < 0 ? [] : this.held.splice(i, 1);
+      const answer = complete(cachedSession(), path, text!, offsetOf(text!, at!), open, this.completed, held);
+      while (held.length > 0) this.held.push(held.shift()!);
+      return answer;
     } catch (e) {
       failed(`fishc couldn't answer '${method}': ${(e as { message: string }).message}`);
       return "null";

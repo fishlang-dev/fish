@@ -7,7 +7,8 @@ import { RUNTIME, type PrintHost } from "./runtime.fsh";
 import type { AssignOp, BinaryOp, Expr, ObjectProp, Param, Pattern, Span, Stmt } from "./parser.fsh";
 import { ARRAY, atNamesIn, llvmOf, nameAt } from "./layout.fsh";
 import { made } from "./match.fsh";
-import { idOf, type RecordOf, type Typing, TypeMap, TypeSet, type FixedType, type MapType, type FutureType, type HandleType, type GeneratorType, type DynType, type Field, digest, type ClassType, type Numeric, type ObjectType, type UnionType, type Refinement, type Type, type TypeRecord } from "./typing.fsh";
+import { idOf, type RecordOf, type Typing, TypeMap, TypeSet, type FixedType, type MapType, type FutureType, type HandleType, type GeneratorType, type DynType, type Field, digest, type ClassType, type Numeric, type ObjectType, type UnionType, type Refinement, type Type, type TypeRecord, type LiteralType, literalText, integerInfo, isInteger } from "./typing.fsh";
+import { placedParts, sizeOf } from "./sizes.fsh";
 import { NodeMap } from "./nodes.fsh";
 import { boxes, needsDrop, PlaceFaults, Places } from "./places.fsh";
 import { type Value } from "./compilation.fsh";
@@ -115,6 +116,9 @@ export interface CodegenHost extends PrintHost {
   cStructs: TypeMap<Type, string>;
   cLines: string[];
   cShims: Map<string, string[]>;
+  cCallers: Set<string>;
+  cGlobals: Set<string>;
+  release: boolean;
   declaredRust: Set<string>;
   rustDrops: Set<string>;
   generatorOf: TypeMap<GeneratorType, InstanceId>;
@@ -392,6 +396,10 @@ export interface CodegenHost extends PrintHost {
   // The IR type a function returns: its value, or for a throwing one, whether it failed, then
   // its value (`{}` for none) and its error.
   resultType(this: Mut<this>, i: InstanceId): string;
+  lazyRead(this: Mut<this>, c: InstanceId): string;
+  stylesheet(this: Mut<this>): string;
+  cParams(this: Mut<this>, i: InstanceId): string;
+  answer(this: Mut<this>, v: string | undefined, yields: Type, returns?: Type, returned?: string): string;
   // An error raised by a `throw` or a failed call, which goes to the innermost catch, or else
   // leaves the function with it.
   raised(this: Mut<this>, at: Ref<Expr | Stmt>, error: string): void;
@@ -525,6 +533,25 @@ export function quoted(name: string): string {
   }
   if (clean) return name;
   return escaped(wtf8(name));
+}
+
+// A type as DWARF describes it to a debugger, written inline: numbers and booleans as base types,
+// objects and class instances as structures of their fields, `depth` deep, since a class may hold
+// itself; anything else as a structure of its size and name alone.
+export function debugType(typing: Ref<Typing>, t: Type, depth: usize): string {
+  const [bytes, align] = sizeOf(typing, t);
+  const name = `"${quoted(typing.show(t))}"`;
+  // A scalar is a typedef of its base type: lldb names a C unit's base types by their encoding and
+  // size, as `long` or `bool`, but shows a typedef's own name.
+  if (isInteger(t)) return `!DIDerivedType(tag: DW_TAG_typedef, name: ${name}, baseType: !DIBasicType(name: ${name}, size: ${bytes * 8}, encoding: ${integerInfo(t).signed ? "DW_ATE_signed" : "DW_ATE_unsigned"}))`;
+  if (t === "f32" || t === "f64") return `!DIDerivedType(tag: DW_TAG_typedef, name: ${name}, baseType: !DIBasicType(name: ${name}, size: ${bytes * 8}, encoding: DW_ATE_float))`;
+  if (t === "boolean") return `!DIDerivedType(tag: DW_TAG_typedef, name: ${name}, baseType: !DIBasicType(name: ${name}, size: 8, encoding: DW_ATE_boolean))`;
+  const kind = typeof t === "string" ? undefined : typing.kindOf(t);
+  let members: string[] = [];
+  if ((kind === "object" || kind === "class") && depth < 3) {
+    for (const p of placedParts(typing, t)) members.push(`!DIDerivedType(tag: DW_TAG_member, name: "${quoted(p.name)}", baseType: ${debugType(typing, p.type, depth + 1)}, size: ${p.size * 8}, offset: ${p.offset * 8})`);
+  }
+  return `!DICompositeType(tag: DW_TAG_structure_type, name: ${name}, size: ${bytes * 8}, align: ${align * 8}, elements: !{${members.join(", ")}})`;
 }
 
 // Bytes as the inside of an LLVM `c"..."` string: printable ASCII as itself, the rest escaped.
@@ -775,13 +802,27 @@ export function declared(): Set<string> {
 
 export const DECLARED = declared();
 
+// The state beside a lazy const's global `name`.
+export function lazyState(name: string): string {
+  return `${name.slice(0, -1)}.state"`;
+}
+
 // How a narrow value crosses to C, which expects it widened by its caller: a boolean, a byte
 // holding 0 or 1, and unsigned integers zero-extended, signed ones sign-extended.
 export const extension = (type: Type) => (type === "boolean" || type === "u8" || type === "u16" ? "zeroext" : type === "i8" || type === "i16" ? "signext" : "");
 
-export const crossing = (typing: Ref<Typing>, type: Type) => (extension(type) === "" ? llvmOf(typing, type) : `${llvmOf(typing, type)} ${extension(type)}`);
+// A C function pointer crosses as the address of the C function made for what it names.
+export const cLlvm = (typing: Ref<Typing>, type: Type) => (typing.kindOf(type) === "function" ? "ptr" : llvmOf(typing, type));
+
+export const crossing = (typing: Ref<Typing>, type: Type) => (extension(type) === "" ? cLlvm(typing, type) : `${cLlvm(typing, type)} ${extension(type)}`);
 
 export const crossed = (typing: Ref<Typing>, type: Type) => (extension(type) === "" ? llvmOf(typing, type) : `${extension(type)} ${llvmOf(typing, type)}`);
+
+// A C-like enum member's value, as IR writes it.
+export function enumValue(typing: Ref<Typing>, m: LiteralType): string {
+  const r = typing.rec(m);
+  return r.kind === "literal" ? literalText(r.value) : "0";
+}
 
 // Whether a type is a `@c` struct, which crosses to C by value.
 export function cStructOf(typing: Ref<Typing>, t: Type): boolean {
@@ -891,6 +932,8 @@ export type Pad = { label: string; caught: string };
 // how many catches and scopes enclosed it.
 // How a way out of a `finally` region carries on once the `finally` has run: on to a label, as
 // a jump out through more scopes, as a return of what `slot` keeps, or as a raise of it.
+// The bit a generator's state carries while `return()` resumes it, above every resume point.
+export const CLOSING = 536870912;
 export type Resume = { how: "branch" | "jump" | "return" | "error"; to: string; depth: usize; slot: string; type: Type };
 
 export type Region = { label: string; chosen: string; exits: { key: string; resume: Resume }[]; start: usize; handlers: usize; depth: usize; floor: usize; slots: Map<string, { slot: string; type: Type }> };

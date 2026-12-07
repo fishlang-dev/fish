@@ -158,6 +158,8 @@ export function withCoverage(ir: string, src: string, file: string, sources: Ref
   let label = "";
   let fn: Counting | undefined = undefined;
   for (const line of ir.split("\n")) {
+    // A variable a `-g` build describes says nothing to coverage.
+    if (line.startsWith("  ;fsh.var ")) continue;
     if (line.startsWith("define ")) {
       header = line;
       continue;

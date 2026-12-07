@@ -16,7 +16,7 @@ import { parseExpression } from "./parser.fsh";
 import type { BodyId, Body } from "./arenas.fsh";
 import { nextId, respanExpr, Rewrites, walk, walkWhile } from "./nodes.fsh";
 import { cloneExpr, cloneJsName, cloneParam, clonePattern, cloneStmt, cloneTypeMember, cloneTypeNode, cloneTypeParam, idOfExpr, rebuiltExpr } from "./rebuild.fsh";
-import { COMBINERS, type Call, type Combiner, type Context, GENERATOR_HELPERS, PREDICATES, ROUTE_METHODS, type RouteHandler, argCount, article, boundFunction, callNode, cloneTypeNodes, genericIn, isArray, isClassType, isDyn, isFutureOrHandle, isInterface, isRefType, kindOf, memberName, numberLiteral, patternName, placeholder, plainArg, recOf, refName, routerState } from "./context.fsh";
+import { COMBINERS, type Call, type Combiner, type Context, GENERATOR_HELPERS, PREDICATES, ROUTE_METHODS, type RouteHandler, argCount, article, boundFunction, callNode, cloneTypeNodes, genericIn, isArray, isClassType, isDyn, isFutureOrHandle, isInterface, isRefType, kindOf, memberName, numberLiteral, patternName, placeholder, plainArg, recOf, refName, routerState, writtenAs } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 
@@ -47,6 +47,15 @@ export class Interop<C extends Context> {
   /** @throws {CompileError} */
   namedFunction(this: Mut<this>, callback: Ref<Expr>): Expr | undefined {
     if (callback.kind === "instantiation") return this.instantiationArrow(callback);
+    if (callback.kind === "member") {
+      const object: Ref<Expr> = callback.object;
+      const onThis = object.kind === "this";
+      const held = object.kind === "ident" ? `${object.name}` : "";
+      const name = `${callback.name}`;
+      const method = onThis || held !== "" ? this.methodNamed(onThis, held, name) : undefined;
+      if (method === undefined) return undefined;
+      return this.methodValue(callback.id, { start: callback.start, end: callback.end }, { start: object.start, end: object.end }, onThis, held, name, method);
+    }
     if (callback.kind !== "ident") return undefined;
     const local = this.ctx.lookup(callback.name, undefined);
     if (local !== undefined) {
@@ -110,6 +119,49 @@ export class Interop<C extends Context> {
     const written = e.name;
     // A generic one given as a callback is the instance the callback's types make.
     if (genericIn(this.ctx.view().arenas.bodyOf(fId))) return this.expecting().instanceArrow(e);
+    const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: written, start: e.start, end: e.end };
+    return this.callingArrow(e.id, { start: e.start, end: e.end }, written, [written], fId, callee);
+  }
+
+  // A method named as a value, `c.get` or `this.handle`, is the closure calling it on that
+  // receiver, which it borrows as any closure does. The receiver is `this` or a variable, so the
+  // closure reads the same one each time.
+  /** @throws {CompileError} */
+  methodValue(this: Mut<this>, id: usize, at: Span, from: Span, onThis: boolean, held: string, name: string, mId: BodyId): Expr {
+    if (genericIn(this.ctx.view().arenas.bodyOf(mId))) throw unsupported("generic methods used as values", at);
+    const receiver: Expr = onThis ? { id: nextId(this.ctx.tables().ids), kind: "this", start: from.start, end: from.end } : { id: nextId(this.ctx.tables().ids), kind: "ident", name: held, start: from.start, end: from.end };
+    const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: receiver, name, optional: false, start: at.start, end: at.end };
+    const avoid = onThis ? [name] : [name, held];
+    return this.callingArrow(id, at, onThis ? `this.${name}` : `${held}.${name}`, avoid, mId, callee)!;
+  }
+
+  // The method `name` read on `this`, or on the variable `held`, names: one of the class of its
+  // instance, which has no field of that name.
+  /** @throws {CompileError} */
+  methodNamed(this: Mut<this>, onThis: boolean, held: string, name: string): BodyId | undefined {
+    let t: Type | undefined = undefined;
+    if (onThis) t = this.ctx.st.self?.type;
+    else {
+      const local = this.ctx.lookup(held, undefined);
+      if (local !== undefined) {
+        const written = this.ctx.view().arenas.localOf(local).type;
+        t = this.ctx.tables().typing.lower(written);
+      }
+    }
+    if (t === undefined || typeof t === "string") return undefined;
+    const r = recOf(this.typing(), t);
+    const plain = r?.kind === "ref" ? r.to : t;
+    if (typeof plain === "string" || recOf(this.typing(), plain)?.kind !== "class") return undefined;
+    if (this.typing().field(plain, name) !== undefined) return undefined;
+    const classId = this.ctx.classOf(plain as ClassType);
+    return this.expecting().inheritedIn(classId, "methods", name)?.bodyId;
+  }
+
+  // The closure calling `callee` with the parameters of the function `fId`, in place of the node
+  // `id` at `e`; `written` is how the function is named in messages, and `avoid` the names its
+  // parameters can't take.
+  /** @throws {CompileError} */
+  private callingArrow(this: Mut<this>, id: usize, e: Span, written: string, avoid: Ref<string[]>, fId: BodyId, callee: Expr): Expr | undefined {
     const f = this.ctx.view().arenas.bodyOf(fId);
     if (f.foreign === true) throw unsupported(`${f.rust !== undefined ? "Rust" : "C"} functions used as values`, e);
     // A package's function Fish couldn't type is refused where it is used as a value too.
@@ -141,7 +193,7 @@ export class Interop<C extends Context> {
     let optional: boolean[] = [];
     let i: usize = 0;
     for (const p of declared.params) {
-      names.push(p.pattern.kind === "ident" && p.pattern.name !== written && p.pattern.name !== declared.name ? p.pattern.name : `${written}-arg${i}`);
+      names.push(p.pattern.kind === "ident" && !avoid.includes(p.pattern.name) && p.pattern.name !== declared.name ? p.pattern.name : `${avoid[0]!}-arg${i}`);
       optional.push(p.optional);
       i++;
     }
@@ -159,9 +211,9 @@ export class Interop<C extends Context> {
     let args: Expr[] = [];
     for (const n of names) args.push({ id: nextId(this.ctx.tables().ids), kind: "ident", name: n, start: at.start, end: at.end });
     const callId = nextId(this.ctx.tables().ids);
-    const call: Expr = { id: callId, kind: "call", callee: { id: nextId(this.ctx.tables().ids), kind: "ident", name: written, start: at.start, end: at.end }, typeArgs: [], args, optional: false, start: at.start, end: at.end };
+    const call: Expr = { id: callId, kind: "call", callee, typeArgs: [], args, optional: false, start: at.start, end: at.end };
     const tables = this.ctx.tables();
-    const arrow = tables.rewrites.replace(e, { id: 0, kind: "arrow", move: false, async: false, typeParams: [], params, returnType: undefined, body: call, start: at.start, end: at.end });
+    const arrow = tables.rewrites.replaceAt(id, { id: 0, kind: "arrow", move: false, async: false, typeParams: [], params, returnType: undefined, body: call, start: at.start, end: at.end });
     this.ctx.tables().madeArrows.addId(arrow.id);
     return arrow;
   }
@@ -1154,10 +1206,23 @@ export class Interop<C extends Context> {
     if (this.typing().rec(t).of === "void") return this.jsAccessor(e, callee);
     const shape = this.typing().jsShape(t);
     const r = recOf(this.typing(), shape);
-    let method: Method | undefined = undefined;
+    let candidates: Method[] = [];
     let field = false;
-    if (r !== undefined && r.kind === "interface") for (const m of r.methods) if (method === undefined && m.name === callee.name) method = { ...m };
+    if (r !== undefined && r.kind === "interface") for (const m of r.methods) if (m.name === callee.name) candidates.push({ ...m });
     if (r !== undefined) for (const f of r.fields) if (f.name === callee.name) field = true;
+    let method: Method | undefined = undefined;
+    if (candidates.length > 1) {
+      let signatures: Type[][] = [];
+      let generic: boolean[] = [];
+      for (const m of candidates) {
+        let params: Type[] = [];
+        for (const p of m.params) params.push(this.ctx.tables().typing.jsTakes(p));
+        signatures.push(params);
+        generic.push(m.generic !== undefined);
+      }
+      const k = this.jsSignature(e, signatures, generic, `'${callee.name}' of '${this.ctx.typing().show(t)}'`);
+      method = { ...candidates[k]! };
+    } else if (candidates.length === 1) method = candidates.pop();
     if (method === undefined) {
       const why = this.untyped(shape, callee.name, callee);
       throw why !== undefined ? why : new CompileError(field ? "E0503" : "E0502", field ? `'${callee.name}' is a property of '${this.typing().show(t)}', not a method` : `property '${shownName(callee.name)}' does not exist on type '${this.typing().show(t)}'`, callee.start, callee.end);
@@ -1200,6 +1265,39 @@ export class Interop<C extends Context> {
     const returns = typed.type === "void" ? "void" : this.ctx.tables().typing.jsView(typed.type);
     const gives = `'${name}' of '${this.typing().show(t)}' gives a`;
     return { type: this.crossing(returns, gives, e), what: typed.what };
+  }
+
+  // Which of a package's method's signatures a call takes: the first, in the order declared, whose
+  // parameters its arguments pass for, as TypeScript picks an overload. One with an arrow or a
+  // spread takes the first, and a generic one is taken on the count of its arguments.
+  /** @throws {CompileError} */
+  jsSignature(this: Mut<this>, e: Ref<Call>, signatures: Ref<Type[][]>, generic: Ref<boolean[]>, named: string): usize {
+    for (const a of e.args) if (a.kind === "arrow" || a.kind === "spread") return 0;
+    let given: Type[] = [];
+    for (const a of e.args) given.push(this.ctx.value(a));
+    let open = false;
+    for (const t of given) {
+      const parts = this.ctx.typing().partsOf(t);
+      for (const p of parts) if (placeholder(this.ctx.typing(), p)) open = true;
+    }
+    for (let k: usize = 0; k < signatures.length; k++) {
+      const params: Ref<Type[]> = signatures[k]!;
+      let required = params.length;
+      while (required > 0 && this.ctx.typing().isOption(params[required - 1]!)) required--;
+      if (given.length < required || given.length > params.length) continue;
+      let fits = true;
+      if (!generic[k]! && !open) for (let i: usize = 0; i < given.length; i++) if (fits && !this.ctx.passesJs(given[i]!, params[i]!)) fits = false;
+      if (fits) return k;
+    }
+    let shown: string[] = [];
+    for (const params of signatures) {
+      let parts: string[] = [];
+      for (const p of params) parts.push(this.ctx.typing().show(p));
+      shown.push(`(${parts.join(", ")})`);
+    }
+    let args: string[] = [];
+    for (const t of given) args.push(this.ctx.typing().show(t));
+    throw new CompileError("E0507", `no signature of ${named} takes (${args.join(", ")}); it takes ${shown.join(", ")}`, e.start, e.end);
   }
 
   // The signature of a package's function a call takes: the first, in the order declared, whose
@@ -1304,7 +1402,7 @@ export class Interop<C extends Context> {
       } else if (e.args[i]!.kind === "spread") args.push("a spread");
       else args.push(t === undefined ? "a function" : this.typing().show(t));
     }
-    throw new CompileError("E0507", `no overload of '${impl.name}' takes (${args.join(", ")}); its overloads are ${shown.join(", ")}`, e.start, e.end);
+    throw new CompileError("E0507", `no overload of '${writtenAs(impl.name)}' takes (${args.join(", ")}); its overloads are ${shown.join(", ")}`, e.start, e.end);
   }
 
   // Whether an overload's parameters take a call's arguments.
@@ -1602,13 +1700,21 @@ export class Interop<C extends Context> {
   // A package's class's static member: a property read, or a method called.
   /** @throws {CompileError} */
   jsStatic(this: Mut<this>, c: Ref<Interface>, name: string, at: Ref<Expr>): TypeMember {
-    let found: TypeMember | undefined = undefined;
-    if (c.jsClass !== undefined) for (const m of c.jsClass.statics) if (found === undefined && memberName(m) === name) found = cloneTypeMember(m);
-    if (found === undefined) for (const base of this.jsBases(c)) {
+    let all = this.jsStatics(c, name, at);
+    return all.shift()!;
+  }
+
+  // Every signature of a package's class's static member, in the order declared, from the class
+  // nearest that declares it.
+  /** @throws {CompileError} */
+  jsStatics(this: Mut<this>, c: Ref<Interface>, name: string, at: Ref<Expr>): TypeMember[] {
+    let found: TypeMember[] = [];
+    if (c.jsClass !== undefined) for (const m of c.jsClass.statics) if (memberName(m) === name) found.push(cloneTypeMember(m));
+    if (found.length === 0) for (const base of this.jsBases(c)) {
       const k = this.ctx.view().jsClasses.get(base)!;
-      if (k.jsClass !== undefined) for (const m of k.jsClass.statics) if (found === undefined && memberName(m) === name) found = cloneTypeMember(m);
+      if (found.length === 0 && k.jsClass !== undefined) for (const m of k.jsClass.statics) if (memberName(m) === name) found.push(cloneTypeMember(m));
     }
-    if (found === undefined) throw new CompileError("E0502", `property '${name}' does not exist on '${c.name}'`, at.start, at.end);
+    if (found.length === 0) throw new CompileError("E0502", `property '${name}' does not exist on '${c.name}'`, at.start, at.end);
     this.ctx.tables().jsStatics.setId(at.id, cloneJsName(c.js!));
     return found;
   }
@@ -1797,8 +1903,9 @@ export class Interop<C extends Context> {
   lockCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: InteriorType, sharing = false, counting = false): { type: Type; what: string } {
     const method = callee.name;
     const which = this.typing().rec(t).which;
-    if (method !== "update" && !(method === "read" && which === "RwLock")) {
-      const has = which === "RwLock" ? "'read' runs a callback with a read-only view of what it holds, and 'update' with a mutable one" : "'update' runs a callback with what it holds";
+    const trying = method === "tryLock" && !sharing;
+    if (method !== "update" && !(method === "read" && which === "RwLock") && !trying) {
+      const has = which === "RwLock" ? "'read' runs a callback with a read-only view of what it holds, 'update' with a mutable one, and 'tryLock' as 'update' does unless it would wait" : "'update' runs a callback with what it holds, and 'tryLock' does unless it would wait";
       throw new CompileError("E0502", `'${which}' has no method '${method}'; ${has}`, callee.start, callee.end);
     }
     if (this.receivers().linked(callee)) throw unsupported(`optional chains calling '${which}' methods`, callee);
@@ -1806,13 +1913,23 @@ export class Interop<C extends Context> {
     if (e.args[0]!.kind !== "arrow") throw unsupported(`callbacks passed to '${method}' by name; write the arrow function in place`, e.args[0]!);
     const of = this.typing().rec(t).of;
     const kept = this.ctx.tables().typing.lowerKeepingBrands(of);
-    const held = this.ctx.tables().typing.refType(kept, method === "update");
+    const held = this.ctx.tables().typing.refType(kept, method !== "read");
     const signature = this.ctx.tables().typing.functionType(["value"], [held], "void");
     this.ctx.tables().typing.lockCallbacks.set(signature, method);
     if (sharing) this.ctx.tables().typing.sharedCallbacks.add(signature);
     if (counting) this.ctx.tables().typing.rcCallbacks.add(signature);
     this.ctx.expect(e.args[0]!, signature);
-    return this.lockCallback(method, held, e.args[0]!);
+    const ran = this.lockCallback(method, held, e.args[0]!);
+    return trying ? this.lockTried(ran.type, e.args[0]!) : ran;
+  }
+
+  // What 'tryLock' gives: null when the lock is held, as Rust's try_lock gives WouldBlock, or else
+  // what its callback gave, or for a callback giving nothing, whether it ran.
+  /** @throws {CompileError} */
+  private lockTried(this: Mut<this>, returns: Type, callback: Ref<Expr>): { type: Type; what: string } {
+    if (returns === "void") return { type: "boolean", what: "'tryLock'" };
+    if (returns === "null" || this.typing().isOption(returns)) throw new CompileError("E0504", `'tryLock' gives null when the lock is held, so its callback can't give '${this.typing().show(returns)}', which a null from it would look the same as; wrap it, as in '{ value: ... }'`, callback.start, callback.end);
+    return { type: this.ctx.tables().typing.unionType([returns, "null"]), what: "'tryLock'" };
   }
 
   // A lock's callback, passed a borrow of what the lock holds.
@@ -1951,7 +2068,8 @@ export class Interop<C extends Context> {
   generatorCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, generator: Type, yields: Type, async = false): { type: Type; what: string } {
     const helpers = Object.keys(GENERATOR_HELPERS);
     if (!async && helpers.includes(callee.name)) return this.helperCall(e, callee, yields);
-    if (callee.name !== "next") throw new CompileError("E0502", `generators have no method '${callee.name}' yet${didYouMean(callee.name, async ? ["next"] : ["next", ...helpers])}`, callee.start, callee.end);
+    if (!async && callee.name === "return") return this.generatorReturn(e, callee, generator, yields);
+    if (callee.name !== "next") throw new CompileError("E0502", `generators have no method '${callee.name}' yet${didYouMean(callee.name, async ? ["next"] : ["next", "return", ...helpers])}`, callee.start, callee.end);
     if (async && !this.ctx.view().awaitedNow.has(e)) throw new CompileError("E0305", "an async generator's 'next()' is awaited where it is called, as in 'await g.next()'", e.start, e.end);
     if (this.receivers().linked(callee)) throw unsupported("optional chains calling generator methods", callee);
     const sends = this.typing().generatorSends(generator);
@@ -1971,12 +2089,28 @@ export class Interop<C extends Context> {
     this.ctx.changeable(callee.object, "advance", false);
     const error = this.typing().generatorThrows(generator);
     if (!async && error !== undefined) this.ctx.raise(e, error, "'next'");
-    if (!async) return { type: this.ctx.tables().typing.nextResult(yields), what: "'next'" };
+    if (!async) return { type: this.ctx.tables().typing.nextResult(yields, this.ctx.typing().generatorReturns(generator)), what: "'next'" };
     const g = recOf(this.typing(), generator);
     const concrete = g !== undefined && g.kind === "param" && g.concrete !== undefined ? g.concrete : generator;
     if (kindOf(this.typing(), concrete) === "generator") return { type: this.ctx.tables().typing.leafFuture("next", concrete), what: "'next'" };
     const result = this.ctx.tables().typing.nextResult(yields);
     return { type: this.ctx.tables().typing.promiseInterface(result), what: "'next'" };
+  }
+
+  // `g.return()` ends a generator where it stopped, running its `finally` blocks, and gives
+  // `{ done: true }`. One returning a value would need that value passed back in.
+  /** @throws {CompileError} */
+  private generatorReturn(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, generator: Type, yields: Type): { type: Type; what: string } {
+    if (this.receivers().linked(callee)) throw unsupported("optional chains calling generator methods", callee);
+    if (this.ctx.typing().generatorReturns(generator) !== undefined) throw unsupported("'return()' on a generator that returns a value", e);
+    if (e.args.length > 0) throw new CompileError("E0606", "'return' here takes no argument: this generator returns no value", e.args[0]!.start, e.args[0]!.end);
+    const held = this.ctx.held().types.get(callee.object)!;
+    if (isRefType(this.ctx.typing(), held)) this.ctx.coercions().set(callee.object, generator);
+    if (!this.ctx.place(callee.object)) throw new CompileError("E0212", "'return' ends its generator, so call it on a variable or a field", callee.start, callee.end);
+    this.ctx.changeable(callee.object, "end", false);
+    const error = this.ctx.typing().generatorThrows(generator);
+    if (error !== undefined) this.ctx.raise(e, error, "'return'");
+    return { type: this.ctx.tables().typing.nextResult(yields, undefined), what: "'return'" };
   }
 
   // The iterator helpers call std's generators and functions over the generator, which they take

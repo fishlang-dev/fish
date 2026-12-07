@@ -11,7 +11,7 @@ import { STD_BASE } from "./std.fsh";
 import { comparable, objectsMeet } from "./unions.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneTypeNode, idOfExpr, withIdExpr } from "./rebuild.fsh";
-import { type Call, type Context, type Elements, MAP_ARGUMENTS, MAP_CHANGES, UDP_OPTIONS, blockArity, callNode, isArray, isRefType, joinable, kindOf, lentType, namedPlace, newNode, notIterable, recOf, renumbered, spanned, stringLike, withArgs } from "./context.fsh";
+import { type Call, type Context, type Elements, MAP_ARGUMENTS, MAP_CHANGES, UDP_OPTIONS, blockArity, callNode, isArray, isRefType, joinable, kindOf, lentType, namedPlace, newNode, notIterable, recOf, renumbered, spanned, stringLike, withArgs, TCP_OPTIONS, ATOMIC_UPDATES } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -669,13 +669,16 @@ export class Builtins<C extends Context> {
     if (this.typing().rec(t).which === "Cell") return this.cellCall(e, callee, t);
     if (this.typing().rec(t).which === "Lock" || this.typing().rec(t).which === "RwLock") return this.interop().lockCall(e, callee, t);
     if (this.typing().rec(t).which !== "Atomic") throw new CompileError("E0502", `'${this.typing().rec(t).which}' has no method '${callee.name}'`, callee.start, callee.end);
-    const takes: usize | undefined = callee.name === "load" ? 0 : callee.name === "compareExchange" ? 2 : callee.name === "store" || callee.name === "add" || callee.name === "sub" || callee.name === "exchange" ? 1 : undefined;
-    if (takes === undefined) throw new CompileError("E0502", `'Atomic' has no method '${callee.name}'; it has 'load', 'store', 'add', 'sub', 'exchange' and 'compareExchange'`, callee.start, callee.end);
+    const takes: usize | undefined = callee.name === "load" ? 0 : callee.name === "compareExchange" ? 2 : ATOMIC_UPDATES.has(callee.name) || callee.name === "store" || callee.name === "exchange" ? 1 : undefined;
+    if (takes === undefined) throw new CompileError("E0502", `'Atomic' has no method '${callee.name}'; it has 'load', 'store', 'add', 'sub', 'max', 'min', 'and', 'or', 'xor', 'exchange' and 'compareExchange'`, callee.start, callee.end);
     if (this.receivers().linked(callee)) throw unsupported("optional chains calling 'Atomic' methods", callee);
     if (e.args.length !== takes) throw new CompileError("E0504", `'${callee.name}' takes ${takes === 1 ? "1 argument" : `${takes} arguments`}`, e.start, e.end);
     const arg4607_1 = this.typing().rec(t).of;
     const of = this.ctx.tables().typing.lowerKeepingBrands(arg4607_1);
-    if ((callee.name === "add" || callee.name === "sub") && !isInteger(of)) throw new CompileError("E0504", `'${callee.name}' needs an integer 'Atomic', not '${this.typing().show(t)}'`, callee.start, callee.end);
+    // 'and', 'or' and 'xor' are bitwise on an integer and logical on a boolean, as Rust's
+    // fetch_and, fetch_or and fetch_xor are on AtomicBool.
+    const bitwise = callee.name === "and" || callee.name === "or" || callee.name === "xor";
+    if (ATOMIC_UPDATES.has(callee.name) && !isInteger(of) && !(bitwise && of === "boolean")) throw new CompileError("E0504", `'${callee.name}' needs an integer ${bitwise ? "or boolean " : ""}'Atomic', not '${this.typing().show(t)}'`, callee.start, callee.end);
     for (const a of e.args) {
       this.ctx.expect(a, of);
       const given = this.ctx.value(a);
@@ -940,9 +943,19 @@ export class Builtins<C extends Context> {
   }
 
   // `handle.join()`: the task's handle, awaited as giving its value or throwing a TaskPanic.
+  // `handle.abort()` drops the task where it waits, through a borrow of the handle.
   /** @throws {CompileError} */
   handleCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: HandleType): { type: Type; what: string } {
-    if (callee.name !== "join") throw new CompileError("E0305", `'${this.typing().show(t)}' has no method '${callee.name}'; ${(this.typing().rec(t).joined !== undefined) ? "await it" : "it has 'join', and awaiting it gives what the task gave"}`, callee.start, callee.end);
+    if (callee.name === "abort" && this.typing().rec(t).joined === undefined) {
+      if (this.receivers().linked(callee)) throw unsupported("optional chains calling 'abort'", callee);
+      if (e.args.length !== 0) throw new CompileError("E0305", "'abort' takes no arguments", e.start, e.end);
+      const held = this.ctx.held().types.get(callee.object)!;
+      const lent = recOf(this.typing(), held);
+      if (lent?.kind === "ref") this.ctx.coercions().set(callee.object, lent.to);
+      this.ctx.tables().abortCalls.addId(e.id);
+      return { type: "void", what: "'abort'" };
+    }
+    if (callee.name !== "join") throw new CompileError("E0305", `'${this.typing().show(t)}' has no method '${callee.name}'; ${(this.typing().rec(t).joined !== undefined) ? "await it" : "it has 'join', 'abort' and 'isFinished', and awaiting it gives what the task gave"}`, callee.start, callee.end);
     if ((this.typing().rec(t).joined !== undefined)) throw new CompileError("E0305", "this is already the task's 'join()'; await it", callee.start, callee.end);
     if (this.receivers().linked(callee)) throw unsupported("optional chains calling 'join'", callee);
     if (e.args.length !== 0) throw new CompileError("E0305", "'join' takes no arguments", e.start, e.end);
@@ -961,15 +974,16 @@ export class Builtins<C extends Context> {
     if (callee.name === "shutdown" && (which === "TcpStream" || which === "UnixStream")) return this.shutdownCall(e, callee);
     if ((callee.name === "localAddr" && (which === "TcpListener" || which === "TcpStream" || which === "UdpSocket")) || (callee.name === "peerAddr" && (which === "TcpStream" || which === "UdpSocket"))) return this.addressCall(e, callee);
     if (which === "UdpSocket") return this.udpCall(e, callee);
+    if (which === "TcpStream" && TCP_OPTIONS.includes(callee.name)) return this.tcpOption(e, callee);
     if (which === "TaskGroup" && callee.name === "spawn") return this.interop().groupSpawn(e, callee);
     // A wait may also take an AbortSignal, as its last argument.
     const sockets = callee.name === "accept" || callee.name === "read" || callee.name === "write";
     const waits = callee.name === "acquire" || callee.name === "acquireMany" || callee.name === "send" || callee.name === "receive" || sockets;
     const count = blockArity(which, callee.name, e.start >= STD_BASE);
     if (count === undefined) {
-      const has = which === "Semaphore" ? "it has 'acquire', 'acquireMany', 'addPermits' and 'available'" : which === "Channel" ? "it has 'send', 'receive', 'close' and 'clone'"
+      const has = which === "Semaphore" ? "it has 'acquire', 'acquireMany', 'tryAcquire', 'addPermits' and 'available'" : which === "Channel" ? "it has 'send', 'receive', 'trySend', 'tryReceive', 'close' and 'clone'"
         : which === "AbortController" ? "it has 'abort' and 'signal'" : which === "AbortSignal" ? "it has 'throwIfAborted' and 'aborted'" : which === "TaskGroup" ? "it has 'spawn' and 'signal'"
-        : which === "TcpListener" ? "it has 'accept', 'localAddr' and 'port'" : which === "UnixListener" ? "it has 'accept', and dropping it stops listening but leaves its socket file" : which === "TcpStream" || which === "UnixStream" ? "it has 'read', 'write', 'shutdown', 'clone'" + (which === "TcpStream" ? ", 'localAddr' and 'peerAddr'" : "") + ", and dropping it closes it" : "dropping it gives its slot back";
+        : which === "TcpListener" ? "it has 'accept', 'localAddr' and 'port'" : which === "UnixListener" ? "it has 'accept', and dropping it stops listening but leaves its socket file" : which === "TcpStream" || which === "UnixStream" ? "it has 'read', 'write', 'shutdown', 'clone'" + (which === "TcpStream" ? ", 'localAddr', 'peerAddr', 'setNoDelay', 'setKeepAlive', 'setReadTimeout' and 'setWriteTimeout'" : "") + ", and dropping it closes it" : "dropping it gives its slot back";
       throw new CompileError("E0502", `'${this.typing().show(t)}' has no method '${callee.name}'; ${has}`, callee.start, callee.end);
     }
     if (this.receivers().linked(callee)) throw unsupported(`optional chains calling '${which}' methods`, callee);
@@ -977,7 +991,7 @@ export class Builtins<C extends Context> {
     if (e.args.length !== count && !signalled) throw new CompileError("E0504", `'${callee.name}' takes ${count === 1 ? "1 argument" : "no arguments"}${waits ? ", and may take an AbortSignal" : ""}`, e.start, e.end);
     if (signalled) this.interop().signalArgument(e.args[e.args.length - 1]!, `'${callee.name}'`);
     // The std's own non-waiting send, which a promise's resolve and reject make.
-    if (callee.name === "send" || callee.name === "settle") {
+    if (callee.name === "send" || callee.name === "trySend" || callee.name === "settle") {
       const held = this.typing().rec(t).of;
       const of = this.ctx.tables().typing.lowerKeepingBrands(held);
       this.ctx.expect(e.args[0]!, of);
@@ -985,6 +999,17 @@ export class Builtins<C extends Context> {
       this.ctx.coerceAs(e.args[0]!, given, of, "argument of type ", " is not assignable to parameter of type ", "");
     }
     if (callee.name === "available") return { type: "i64", what: "'available'" };
+    // The tries never wait: 'tryAcquire' gives a Permit or null when no slot is free,
+    // 'tryReceive' a value or null when none is waiting, and 'trySend' null once the value is in,
+    // or the value back when the channel is full or closed, as Tokio's try_send gives it back.
+    if (callee.name === "tryAcquire") {
+      const permit = this.ctx.tables().typing.blockType("Permit");
+      return { type: this.ctx.tables().typing.unionType([permit, "null"]), what: "'tryAcquire'" };
+    }
+    if (callee.name === "trySend" || callee.name === "tryReceive") {
+      const of = this.ctx.tables().typing.lowerKeepingBrands(this.ctx.typing().rec(t).of);
+      return { type: this.ctx.tables().typing.unionType([of, "null"]), what: `'${callee.name}'` };
+    }
     // `acquireMany(slots)` waits for that many slots at once, under one Permit, and
     // `addPermits(slots)` adds slots.
     if (callee.name === "acquireMany" || callee.name === "addPermits") {
@@ -1123,6 +1148,32 @@ export class Builtins<C extends Context> {
       this.ctx.expect(arg, want);
       const given = this.ctx.value(arg);
       const message = `${what} takes ${usage}, not '${this.typing().show(given)}'`;
+      this.ctx.coerce(arg, given, want, message);
+    }
+    const error = this.interop().ioError();
+    this.ctx.raise(e, error, what);
+    return { type: "void", what };
+  }
+
+  // A TcpStream's option, set at once, as Node's net.Socket takes them: `setNoDelay(on = true)`,
+  // `setKeepAlive(on = false, initialDelay = 0)` with the delay in milliseconds, and
+  // `setReadTimeout(ms)` and `setWriteTimeout(ms)`, 0 for none, after which a read or write waiting
+  // that long fails with an IoError, as Rust's set_read_timeout makes it. A failure raises an IoError.
+  /** @throws {CompileError} */
+  private tcpOption(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
+    const name = callee.name;
+    const what = `'${name}'`;
+    if (this.receivers().linked(callee)) throw unsupported("optional chains calling 'TcpStream' methods", callee);
+    const timeout = name === "setReadTimeout" || name === "setWriteTimeout";
+    const wants: Type[] = timeout ? ["i64"] : name === "setKeepAlive" ? ["boolean", "i64"] : ["boolean"];
+    const usage = timeout ? "the milliseconds a wait may take as an 'i64', or 0 for no limit" : name === "setKeepAlive" ? "whether to send keepalive probes and may take the milliseconds before the first, like 'setKeepAlive(true, 60000)'" : "whether to send small writes at once, like 'setNoDelay(true)', or nothing for true";
+    if (e.args.length > wants.length || (timeout && e.args.length === 0)) throw new CompileError("E0504", `${what} takes ${usage}`, e.start, e.end);
+    for (let i: usize = 0; i < e.args.length; i++) {
+      const arg: Ref<Expr> = e.args[i]!;
+      const want = wants[i]!;
+      this.ctx.expect(arg, want);
+      const given = this.ctx.value(arg);
+      const message = `${what} takes ${usage}, not '${this.ctx.typing().show(given)}'`;
       this.ctx.coerce(arg, given, want, message);
     }
     const error = this.interop().ioError();

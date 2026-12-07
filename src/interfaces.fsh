@@ -184,6 +184,10 @@ function check(type: Type, trait: InterfaceType, members: Mut<Members>, at: Span
     // One taking values may still be advanced without, as `Generator<T>`'s `next()` is.
     const sends = members.typingView().generatorSends(trait);
     if (sends !== undefined && (t.sends === undefined || members.typing().lower(t.sends) !== members.typing().lower(sends))) return `its 'next' takes ${t.sends === undefined ? "nothing" : `'${members.typingView().show(t.sends)}'`}, not '${members.typingView().show(sends)}'`;
+    // What the last `next()` gives is part of its result's layout, so it must match exactly.
+    const returned = members.typingView().generatorReturns(trait);
+    const returnedNow = t.returns === undefined ? undefined : members.typing().lower(t.returns);
+    if ((returned === undefined ? undefined : members.typing().lower(returned)) !== returnedNow) return `it returns ${t.returns === undefined ? "nothing" : `'${members.typingView().show(t.returns)}'`}, not ${returned === undefined ? "nothing" : `'${members.typingView().show(returned)}'`}`;
     return members.typing().lower(t.yields) === members.typing().lower(element) ? undefined : `it yields '${members.typingView().show(t.yields)}', not '${members.typingView().show(element)}'`;
   }
   const c = t !== undefined && t.kind === "class" ? members.classIdOf(type as ClassType) : undefined;

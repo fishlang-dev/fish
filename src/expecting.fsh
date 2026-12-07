@@ -12,7 +12,7 @@ import type { Facts } from "./narrow.fsh";
 import { comparable } from "./unions.fsh";
 import { nextId, someNode } from "./nodes.fsh";
 import { cloneExpr, clonePattern, idOfExpr, rebuiltExpr, withIdExpr } from "./rebuild.fsh";
-import { BITWISE_OPERATORS, type Call, type Context, type Elements, LITERAL_OPERATORS, type PlaceRoot, type PlaceStep, type Static, assignedWith, cloneTypeNodes, computesKeys, contradicts, genericIn, hidesIn, identName, infoOf, isArray, isFixed, isMapType, isRefType, keyText, kindOf, literalKey, makesPromise, placeRoot, propName, rawTemplate, recOf, renumbered, spanned, topicEvents, variantNamed } from "./context.fsh";
+import { BITWISE_OPERATORS, type Call, type Context, type Elements, LITERAL_OPERATORS, type PlaceRoot, type PlaceStep, type Static, assignedWith, cloneTypeNodes, computesKeys, contradicts, genericIn, hidesIn, identName, infoOf, isArray, isFixed, isMapType, isRefType, keyText, kindOf, literalKey, makesPromise, placeRoot, propName, rawTemplate, recOf, renumbered, spanned, topicEvents, variantNamed, TRIES } from "./context.fsh";
 
 // What an expression is expected to be where it is written, and what it gives back there: number
 // literals adapted to the type they meet, closures and enum members typed from where they go, calls'
@@ -586,6 +586,8 @@ export class Expecting<C extends Context> {
       const { type } = this.ctx.call(e);
       // A parse read only to check the text still makes its value, which is then dropped.
       if (this.ctx.view().jsonCalls.get(e) === "parse") this.ctx.types().set(e, type);
+      // A try's lowering reads the Option it gives, and a trySend's value handed back is dropped.
+      if (type !== "void" && e.callee.kind === "member" && TRIES.includes(e.callee.name)) this.ctx.types().set(e, type);
       const r = recOf(this.typing(), type);
       if (r?.kind === "future" && this.ctx.tables().typing.leafOf.has(type as FutureType)) {
         throw new CompileError("E0302", "this Promise does nothing until it's awaited, since Fish's promises are lazy; add 'await'", e.start, e.end);

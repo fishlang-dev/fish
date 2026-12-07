@@ -445,6 +445,41 @@ static void fsh_shutdown_start(void) {
   sigaction(SIGTERM, &caught, NULL);
 }
 
+// serve's per-request budgets, each an i64 handle to std. Limits are 0 for none, CPU in ms.
+int64_t fsh_rt_budget_new(int64_t max_bytes, int64_t max_tasks, int64_t max_cpu_ms) {
+  fsh_budget *b = fsh_rt_alloc(sizeof(fsh_budget));
+  memset(b, 0, sizeof *b);
+  b->refs = 1;
+  b->max_bytes = max_bytes;
+  // The handler's own task counts, so the limit is on the tasks it spawns besides.
+  b->max_tasks = max_tasks > 0 ? max_tasks + 1 : 0;
+  b->max_cpu_ns = max_cpu_ms * 1000000;
+  b->signal = fsh_rt_signal_new();
+  return (int64_t)(intptr_t)b;
+}
+
+// Makes the budget the one this thread's spawns and allocations count against, 0 none, until
+// left: std enters one only around spawning a request's handler.
+void fsh_rt_budget_enter(int64_t b) {
+  fsh_budget_now = (fsh_budget *)(intptr_t)b;
+}
+
+// Which limit went over first: 0 none, 1 bytes, 2 tasks, 3 CPU.
+int64_t fsh_rt_budget_over(int64_t b) {
+  return __atomic_load_n(&((fsh_budget *)(intptr_t)b)->over, __ATOMIC_ACQUIRE);
+}
+
+void fsh_rt_budget_release(int64_t b) {
+  fsh_budget_release((fsh_budget *)(intptr_t)b);
+}
+
+// The signal the budget aborts when a limit goes over, as a counted handle.
+fsh_signal *fsh_rt_budget_signal(int64_t b) {
+  fsh_signal *s = ((fsh_budget *)(intptr_t)b)->signal;
+  __atomic_fetch_add(&s->count, 1, __ATOMIC_RELAXED);
+  return s;
+}
+
 fsh_signal *fsh_rt_signal_shutdown(void) {
   pthread_once(&fsh_shutdown_once, fsh_shutdown_start);
   __atomic_fetch_add(&fsh_shutdown.count, 1, __ATOMIC_RELAXED);

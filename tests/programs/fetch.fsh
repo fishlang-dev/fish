@@ -412,6 +412,7 @@ async function main(): Promise<void> throws IoError | AbortError {
     else console.log("aborted");
   }
   ctl.abort();
-  await server;
+  const running = await server;
+  await running.finished;
   rmSync(dir, { recursive: true });
 }

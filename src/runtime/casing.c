@@ -140,6 +140,8 @@ struct fsh_task {
   int32_t outcome;
   // Polled on the blocking pool rather than by a worker: a spawnBlocking call's task.
   int32_t blocking;
+  // Set by its JoinHandle's abort(): its next poll drops its frame instead, and it ends with 4.
+  int32_t aborted;
   int64_t refs;
   fsh_poll_fn poll;
   fsh_drop_fn drop;
@@ -174,6 +176,8 @@ struct fsh_task {
   // The request std:log names its entries with, as std's table keys it, 0 outside any; inherited
   // as the trace context is.
   int64_t log;
+  // The request budget it counts against, which it holds a count on, inherited at spawn.
+  fsh_budget *budget;
   char memory[];
 };
 

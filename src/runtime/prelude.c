@@ -791,6 +791,30 @@ static pthread_mutex_t fsh_blocks_lock = PTHREAD_MUTEX_INITIALIZER;
 static void fsh_site(fsh_block *b);
 #endif
 
+// A request's budget under serve's limits: what its tasks have allocated, how many tasks it has
+// spawned (its handler's own included), and the CPU its tasks' polls took, against the limits
+// given, 0 for none. The task running when it is entered, and every task spawned from one holding
+// it, holds a count on it. Going over is noted where it happens, an allocation or a spawn, and
+// acted on when the poll it happened in ends, where no lock is held: the request's signal aborts.
+typedef struct fsh_budget {
+  int64_t refs;
+  int64_t bytes, tasks, cpu_ns;
+  int64_t max_bytes, max_tasks, max_cpu_ns;
+  // Which limit went first: 1 bytes, 2 tasks, 3 CPU; and whether the signal was aborted for it.
+  int32_t over, aborted;
+  struct fsh_signal *signal;
+} fsh_budget;
+static _Thread_local fsh_budget *fsh_budget_now = NULL;
+
+static void fsh_budget_over(fsh_budget *b, int32_t which) {
+  int32_t none = 0;
+  __atomic_compare_exchange_n(&b->over, &none, which, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
+static void fsh_budget_charge(fsh_budget *b, int64_t size) {
+  if (__atomic_add_fetch(&b->bytes, size, __ATOMIC_RELAXED) > b->max_bytes && b->max_bytes > 0) fsh_budget_over(b, 1);
+}
+
 void *fsh_rt_alloc(int64_t size) {
 #ifdef FSH_LEAK_SITES
   // A size the header would overflow fails as one malloc can't give.
@@ -811,6 +835,7 @@ void *fsh_rt_alloc(int64_t size) {
     exit(101);
   }
   if (fsh_counts()) __atomic_fetch_add(&fsh_live, 1, __ATOMIC_RELAXED);
+  if (fsh_budget_now) fsh_budget_charge(fsh_budget_now, size);
 #ifdef FSH_LEAK_SITES
   fsh_site(b);
   b->size = size;
@@ -848,6 +873,20 @@ static void (*fsh_constants_drop)(void) = NULL;
 
 void fsh_rt_constants(void (*drop)(void)) {
   fsh_constants_drop = drop;
+}
+
+// A lazy const's state: 0 unmade, 1 being made, 2 ready. The thread that moves it from 0 to 1 makes
+// the value (begin gives 1) and publishes it with end; any other waits until it is ready (begin
+// gives 0). Making it takes once per program, so a waiter yields rather than parks.
+_Bool fsh_rt_once_begin(int32_t *state) {
+  int32_t unmade = 0;
+  if (__atomic_compare_exchange_n(state, &unmade, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) return 1;
+  while (__atomic_load_n(state, __ATOMIC_ACQUIRE) != 2) sched_yield();
+  return 0;
+}
+
+void fsh_rt_once_end(int32_t *state) {
+  __atomic_store_n(state, 2, __ATOMIC_RELEASE);
 }
 
 // What tears the JS engine down, when the program has one, so what JS still holds, like Fish

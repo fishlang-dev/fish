@@ -70,8 +70,12 @@ async function main(): Promise<void> throws IoError {
   const listen = (info: ServeInfo) => { console.error("listening " + String(info.port)); };
   if (dir.length > 0) {
     const keys = { cert: readFileSync(dir + "/server.pem", "utf8"), key: readFileSync(dir + "/server-key.pem", "utf8") };
-    await serve({ port: 0, hostname: "127.0.0.1", tls: keys, onListen: listen }, app.handler());
-  } else await serve({ port: 0, hostname: "127.0.0.1", onListen: listen }, app.handler());
+    const server = await serve({ port: 0, hostname: "127.0.0.1", tls: keys, onListen: listen }, app.handler());
+    await server.finished;
+  } else {
+    const server = await serve({ port: 0, hostname: "127.0.0.1", onListen: listen }, app.handler());
+    await server.finished;
+  }
   console.error("stopped");
 }
 `;
@@ -218,7 +222,6 @@ async function handshake(sock: TcpStream, request: string): Promise<Socket> thro
     if (Date.now() >= deadline) throw new Error("timed out reading from the server");
     await fill(c, deadline);
   }
-  return c;
 }
 
 // A raw client that has sent its upgrade request, by requestLine when it isn't empty.
@@ -280,7 +283,6 @@ async function frame(c: Mut<Socket>): Promise<Frame | null> throws Error {
     if (Date.now() >= deadline) throw new Error("timed out reading from the server");
     await fill(c, deadline);
   }
-  return null;
 }
 
 // Sends a frame masked with the key 1, 2, 3, 4 unless mask is false. claim writes the length in the

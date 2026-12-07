@@ -50,6 +50,21 @@ test("fishc build with no file builds the package around the working directory i
   removed(root);
 }, { timeout: 30_000 });
 
+test("the same package built from two directories, dev and release, is byte-identical", () => {
+  const root = scratch("fish-cli-");
+  const files: [string, string][] = [["fish.toml", `[package]\nname = "app"\nversion = "0.1.0"\n`], ["src/main.fsh", `function main() { console.log("same"); }\n`]];
+  const one = dir(root, "one", files.clone());
+  const two = dir(root, "two", files);
+  for (const flags of [["build"], ["build", "--release"]]) {
+    ran(fishcIn(one, flags.clone()), 0, "", "", `${flags.join(" ")} in one`);
+    ran(fishcIn(two, flags.clone()), 0, "", "", `${flags.join(" ")} in two`);
+    const kind = flags.length === 1 ? "debug" : "release";
+    const cmp = spawnSync("cmp", [join(one, "target", kind, "app"), join(two, "target", kind, "app")]);
+    assert(cmp.status === 0, `the ${kind} binaries differ: ${text(cmp.stdout)}`);
+  }
+  removed(root);
+}, { timeout: 60_000 });
+
 test("a package's entry and its errors are found through the manifest", () => {
   const root = scratch("fish-cli-");
   const p = dir(root, "entry", [["fish.toml", `[package]\nname = "entry"\nversion = "1.0.0"\nentry = "app/start.fsh"\n`], ["app/start.fsh", `function main() { const x: i64 = "no"; }\n`]]);
@@ -204,6 +219,20 @@ test("fishc run builds and runs a program with its arguments and exit code", () 
   removed(root);
 }, { timeout: 30_000 });
 
+test("--comptime-depth and --comptime-steps raise or lower comptime's limits, and say so when reached", () => {
+  const root = scratch("fish-cli-");
+  const program = `function deep(n: i64): i64 { return n === 0 ? 0 : 1 + deep(n - 1); }\nfunction count(n: i64): i64 {\n  let t = 0;\n  for (let i = 0; i < n; i++) t += i;\n  return t;\n}\nfunction main() { console.log(comptime deep(300), comptime count(10)); }\n`;
+  const p = dir(root, "limits", [["fish.toml", `[package]\nname = "limits"\nversion = "0.1.0"\n`], ["deep.fsh", program]]);
+  ran(fishcIn(p, ["run", "deep.fsh"]), 0, "300 45\n", "", "fishc run with the default limits");
+  const stopped = fishcIn(p, ["run", "--comptime-depth", "100", "deep.fsh"]);
+  assert(stopped.code === 1 && stopped.err.includes("nests calls more than 100 deep") && stopped.err.includes("--comptime-depth"), `depth 100: code ${stopped.code}, stderr: ${stopped.err}`);
+  const steps = fishcIn(p, ["run", "--comptime-steps", "50", "deep.fsh"]);
+  assert(steps.code === 1 && steps.err.includes("took more than 50 steps") && steps.err.includes("--comptime-steps"), `50 steps: code ${steps.code}, stderr: ${steps.err}`);
+  const zero = fishcIn(p, ["check", "--comptime-steps", "0", "deep.fsh"]);
+  assert(zero.code !== 0 && zero.err.includes("--comptime-steps takes a whole number of steps above 0, not '0'"), `0 steps: code ${zero.code}, stderr: ${zero.err}`);
+  removed(root);
+}, { timeout: 60_000 });
+
 test("fishc explain prints a code's explanation, and refuses a code that isn't one", () => {
   const root = scratch("fish-cli-");
   const explained = fishcIn(root, ["explain", "e0201"]);
@@ -228,9 +257,15 @@ test("fishc check reports every error, with a closing count, painted only when a
   ].join("\n"), "the error lines");
   const painted = (vars: string[]) => fishcIn(p, ["check", "main.fsh"], vars).err;
   const forced = painted(["FORCE_COLOR=1"]);
-  assert(forced.includes("\x1b[1mmain.fsh:2:10:\x1b[0m \x1b[1;31merror[E0101]\x1b[0m"), `FORCE_COLOR=1 gave: ${JSON.stringify(forced)}`);
+  assert(forced.includes(`\x1b[1mmain.fsh:2:10:\x1b[0m \x1b[1;31merror[E0101]\x1b[0m\x1b[1m: type '"x"' is not assignable to return type 'i64'\x1b[0m`), `FORCE_COLOR=1 gave: ${JSON.stringify(forced)}`);
+  assert(forced.includes("|          \x1b[1;31m^^^\x1b[0m"), `no painted caret: ${JSON.stringify(forced)}`);
+  assert(!plain.err.includes("\x1b["), "a piped stderr is painted");
   same(painted(["FORCE_COLOR=0"]), plain.err, "FORCE_COLOR=0");
   same(painted(["NO_COLOR=1"]), plain.err, "NO_COLOR=1");
+  dir(p, "parse", [["broken.fsh", "function main() {\n  const = 1;\n}\n"]]);
+  const parsed = fishcIn(join(p, "parse"), ["parse", "broken.fsh"], ["FORCE_COLOR=1"]);
+  assert(parsed.code === 1 && parsed.err.startsWith("\x1b[1mbroken.fsh:2:") && parsed.err.includes("\x1b[1;31merror["), `fishc parse painted: ${JSON.stringify(parsed.err)}`);
+  assert(!fishcIn(join(p, "parse"), ["parse", "broken.fsh"], ["NO_COLOR=1"]).err.includes("\x1b["), "fishc parse with NO_COLOR");
   removed(root);
 }, { timeout: 30_000 });
 
@@ -255,6 +290,47 @@ test("fishc build --error-format github prints each error as a GitHub Actions an
   ran(fishcIn(p, ["build", "main.fsh", "--error-format", "json"]), 2, "", "fishc build: '--error-format' takes human or github, not 'json'\n", "an unknown format");
   removed(root);
 }, { timeout: 30_000 });
+
+test("fishc build --json prints errors and warnings as versioned JSON on stdout", () => {
+  const root = scratch("fish-cli-");
+  const p = dir(root, "json", [
+    ["bad.fsh", `function a(): i64 {\n  return "x";\n}\nfunction b(): void {\n  const s: string = 1;\n}\nfunction main() {\n  b();\n  console.log(a());\n}\n`],
+    ["warned.fsh", `function main() {\n  const x = 1;\n}\n`],
+    ["fine.fsh", `function main() {\n  console.log(1);\n}\n`],
+  ]);
+  ran(
+    fishcIn(p, ["build", "bad.fsh", "--json"]),
+    1,
+    `{"version":1,"diagnostics":[{"severity":"error","code":"E0101","message":"type '\\"x\\"' is not assignable to return type 'i64'","file":"bad.fsh","line":2,"column":10,"endLine":2,"endColumn":13,"start":29,"end":32},{"severity":"error","code":"E0101","message":"type 'i64' is not assignable to type 'string'","file":"bad.fsh","line":5,"column":21,"endLine":5,"endColumn":22,"start":77,"end":78}]}\n`,
+    "",
+    "two errors",
+  );
+  const warned = fishcIn(p, ["build", "warned.fsh", "--json"]);
+  assert(warned.code === 0 && warned.err === "", `the warned build: ${warned.code} ${warned.err}`);
+  assert(warned.out.startsWith(`{"version":1,"diagnostics":[{"severity":"warning","code":"W0001","message":"unused variable 'x'`), `the warning: ${warned.out}`);
+  ran(fishcIn(p, ["build", "fine.fsh", "--json"]), 0, `{"version":1,"diagnostics":[]}\n`, "", "a clean build");
+  same(ranOut(join(p, "fine")), "1\n", "the clean build's program");
+  assert(fishcIn(p, ["build", "fine.fsh", "--json", "--emit-llvm"]).err.includes("'--json' prints a build's errors and warnings as JSON"), "--emit-llvm is refused");
+  removed(root);
+}, { timeout: 60_000 });
+
+test("fishc build --emit-asm and --emit-obj write the assembly or object beside the binary", () => {
+  const root = scratch("fish-cli-");
+  const p = dir(root, "emit", [["hello.fsh", `function main() {\n  console.log(1);\n}\n`]]);
+  ran(fishcIn(p, ["build", "hello.fsh", "--emit-asm"]), 0, "", "", "--emit-asm");
+  assert(read(join(p, "hello.s")).includes("fsh.main"), "no fsh.main in hello.s");
+  ran(fishcIn(p, ["build", "hello.fsh", "--emit-obj", "--release", "-o", "out.o"]), 0, "", "", "--emit-obj --release -o");
+  const symbols = text(spawnSync("nm", [join(p, "out.o")]).stdout);
+  assert(/ T _?main$/m.test(symbols), `no main in out.o: ${symbols}`);
+  assert(!existsSync(join(p, "hello")), "a binary was linked");
+  const both = fishcIn(p, ["build", "hello.fsh", "--emit-asm", "--emit-obj"]);
+  assert(both.code === 2 && both.err.includes("give one of them"), `both: ${both.err}`);
+  assert(fishcIn(p, ["build", "hello.fsh", "--emit-obj", "--static"]).code === 2, "--static is refused");
+  const pkg = dir(root, "pkg", [["fish.toml", `[package]\nname = "pkg"\nversion = "0.1.0"\n`], ["src/main.fsh", `function main() {}\n`]]);
+  ran(fishcIn(pkg, ["build", "--emit-obj"]), 0, "", "", "a package's --emit-obj");
+  assert(existsSync(join(pkg, "target", "debug", "pkg.o")), "no target/debug/pkg.o");
+  removed(root);
+}, { timeout: 60_000 });
 
 type Stage = { stage: string; ms: f64; note: string | null };
 
@@ -395,10 +471,10 @@ function bashOffers(script: string, cwd: string, words: string[]): string {
 }
 
 test("completions read each command's flags from its usage lines", () => {
-  same(flagsOf("explain-borrows").join(" "), "--fn --line --json", "explain-borrows");
-  same(flagsOf("fmt").join(" "), "-p --check", "fmt, whose '-' reads stdin");
-  same(flagsOf("run").slice(0, 3).join(" "), "--release -g --offline", "run, whose '--' passes the program's arguments");
-  same(flagsOf("test").join(" "), "-p --release --offline --timeout --jobs --shard --repeat --failed --fail-on-skip --no-doc --seed --sim --seeds --show-output --watch --interpret --coverage --coverage-reporter -g -o", "test");
+  same(flagsOf("explain-borrows").join(" "), "--fn --line --json --html", "explain-borrows");
+  same(flagsOf("fmt").join(" "), "-p --check --exclude", "fmt, whose '-' reads stdin");
+  same(flagsOf("run").slice(0, 3).join(" "), "--release --overflow-checks -g", "run, whose '--' passes the program's arguments");
+  same(flagsOf("test").join(" "), "-p --release --offline --timeout --jobs --shard --repeat --failed --fail-on-skip --no-doc --seed --sim --seeds --show-output --comptime-steps --comptime-depth --watch --interpret --coverage --coverage-reporter -g -o", "test");
   assert(flagsOf("build").includes("--panic") && flagsOf("build").includes("--pgo-instrument") && flagsOf("build").includes("--mobile"), `build: ${flagsOf("build").join(" ")}`);
   assert(completionScript("powershell") === undefined, "a shell with no script");
 }, { timeout: 30_000 });
@@ -412,7 +488,7 @@ test("fishc completions prints bash's script, which completes commands, flags an
   same(bashOffers(file, at, ["ex"]), "explain\nexplain-borrows\n", "commands");
   same(bashOffers(file, at, ["a"]), "add\nallocs\napp.fsh\n", "commands and scripts");
   same(bashOffers(file, at, ["help", "comp"]), "completions\n", "help's command");
-  same(bashOffers(file, at, ["explain-borrows", "app.fsh", "--"]), "--fn\n--json\n--line\n", "explain-borrows' flags");
+  same(bashOffers(file, at, ["explain-borrows", "app.fsh", "--"]), "--fn\n--html\n--json\n--line\n", "explain-borrows' flags");
   same(bashOffers(file, at, ["build", "--rel"]), "--release\n", "build's flags");
   same(bashOffers(file, at, ["check", ""]), "app.fsh\nlib\n", "files to check");
   ran(fishcIn(at, ["completions", "nope"]), 2, "", `${usageOf("completions")}\n`, "a shell with no script");

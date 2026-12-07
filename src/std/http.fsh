@@ -1,7 +1,7 @@
 
 class Headers {
   names: string[] = [];
-  values: string[] = [];
+  __values: string[] = [];
 
   get(name: string): string | null {
     const key = name.toLowerCase();
@@ -9,7 +9,7 @@ class Headers {
     let any = false;
     for (let i = 0; i < this.names.length; i++) {
       if (this.names[i] === key) {
-        found = any ? found + ", " + this.values[i] : this.values[i];
+        found = any ? found + ", " + this.__values[i] : this.__values[i];
         any = true;
       }
     }
@@ -32,7 +32,7 @@ class Headers {
 
   append(this: Mut<this>, name: string, value: string) {
     this.names.push(name.toLowerCase());
-    this.values.push(value);
+    this.__values.push(value);
   }
 
   // In place, from the end, so a name that isn't there costs one pass and copies nothing.
@@ -41,13 +41,49 @@ class Headers {
     for (let i = this.names.length as i64 - 1; i >= 0; i--) {
       if (this.names[i as usize] === key) {
         this.names.splice(i, 1);
-        this.values.splice(i, 1);
+        this.__values.splice(i, 1);
       }
     }
   }
 
   forEach(callback: (value: string, name: string) => void) {
-    for (let i = 0; i < this.names.length; i++) callback(this.values[i], this.names[i]);
+    for (let i = 0; i < this.names.length; i++) callback(this.__values[i], this.names[i]);
+  }
+
+  // Each Set-Cookie value on its own, in the order they were added, since joining them with commas
+  // would break the dates their Expires attributes hold.
+  getSetCookie(): string[] {
+    let out: string[] = [];
+    for (let i = 0; i < this.names.length; i++) if (this.names[i] === "set-cookie") out.push(this.__values[i]);
+    return out;
+  }
+
+  // The pairs as the Fetch standard iterates them: names sorted, each name's values joined with
+  // ", " as get gives them, except Set-Cookie's, which stay one pair each.
+  // ponytail: sorts and joins on each call, quadratic in the number of headers, which is small.
+  *entries(): Generator<[string, string]> {
+    let sorted: string[] = [];
+    for (const name of this.names) if (!sorted.includes(name)) sorted.push(name);
+    sorted.sort();
+    for (const name of sorted) {
+      if (name === "set-cookie") {
+        for (const value of this.getSetCookie()) yield [name, value];
+      } else {
+        yield [name, this.get(name)!];
+      }
+    }
+  }
+
+  *keys(): Generator<string> {
+    for (const [name, _value] of this.entries()) yield name;
+  }
+
+  *values(): Generator<string> {
+    for (const [_name, value] of this.entries()) yield value;
+  }
+
+  *[Symbol.iterator](): Generator<[string, string]> {
+    yield* this.entries();
   }
 }
 
@@ -222,6 +258,198 @@ function __httpBody(body: string | u8[]): u8[] {
   return typeof body === "string" ? new TextEncoder().encode(body) : body;
 }
 
+// A file, as the File API's: its name, its media type in lower case, and its bytes.
+class File {
+  name: string;
+  type: string;
+  #bytes: u8[];
+
+  constructor(parts: (string | u8[])[], name: string, options?: { type?: string }) {
+    let bytes: u8[] = [];
+    for (const part of parts) {
+      if (typeof part === "string") {
+        for (const b of new TextEncoder().encode(part)) bytes.push(b);
+      } else for (const b of part) bytes.push(b);
+    }
+    let type = "";
+    if (options !== null) {
+      const given = options.type;
+      if (given !== null) type = given.toLowerCase();
+    }
+    this.name = name;
+    this.type = type;
+    this.#bytes = bytes;
+  }
+
+  get size(): i64 {
+    return this.#bytes.length as i64;
+  }
+
+  async bytes(): Promise<u8[]> {
+    return this.#bytes.clone();
+  }
+
+  // The bytes as UTF-8 text, each malformed sequence as U+FFFD.
+  async text(): Promise<string> {
+    return new TextDecoder().decode(this.#bytes);
+  }
+
+  clone(): File {
+    let copy = new File([], this.name, { type: this.type });
+    copy.#bytes = this.#bytes.clone();
+    return copy;
+  }
+}
+
+type FormDataEntryValue = string | File;
+
+// A form's fields in the order they came, as the Fetch standard's FormData: each a name and a
+// string or a File, a name appearing any number of times.
+class FormData {
+  #names: string[] = [];
+  #values: FormDataEntryValue[] = [];
+
+  append(this: Mut<this>, name: string, value: FormDataEntryValue) {
+    this.#names.push(name);
+    this.#values.push(value);
+  }
+
+  // The first value with the name, or null.
+  get(name: string): FormDataEntryValue | null {
+    for (let i: usize = 0; i < this.#names.length; i++) {
+      if (this.#names[i] === name) return __formValue(this.#values[i]);
+    }
+    return null;
+  }
+
+  getAll(name: string): FormDataEntryValue[] {
+    let out: FormDataEntryValue[] = [];
+    for (let i: usize = 0; i < this.#names.length; i++) {
+      if (this.#names[i] === name) out.push(__formValue(this.#values[i]));
+    }
+    return out;
+  }
+
+  has(name: string): boolean {
+    return this.#names.includes(name);
+  }
+
+  *entries(): Generator<[string, FormDataEntryValue]> {
+    for (let i: usize = 0; i < this.#names.length; i++) yield [this.#names[i], __formValue(this.#values[i])];
+  }
+
+  *[Symbol.iterator](): Generator<[string, FormDataEntryValue]> {
+    for (const entry of this.entries()) yield entry;
+  }
+}
+
+function __formValue(value: Ref<FormDataEntryValue>): FormDataEntryValue {
+  if (typeof value === "string") return value;
+  return value.clone();
+}
+
+// A body as form data, as the Fetch standard's formData() reads one: URL-encoded pairs, or a
+// multipart/form-data body's parts, a part naming a filename becoming a File and any other its
+// UTF-8 text. Any other content type, or a malformed body, is a TypeError.
+// ponytail: the delimiter is found by a byte-at-a-time search; a body of hundreds of megabytes
+// would want a two-way search.
+function __formData(type: string, body: Ref<u8[]>): FormData throws TypeError {
+  let form = new FormData();
+  const essence = type.split(";")[0].trim().toLowerCase();
+  if (essence === "application/x-www-form-urlencoded") {
+    const pairs = __urlFormPairs(new TextDecoder().decode(body));
+    for (let i: usize = 0; i + 1 < pairs.length; i += 2) form.append(pairs[i], pairs[i + 1]);
+    return form;
+  }
+  if (essence !== "multipart/form-data") throw new TypeError("formData() reads an application/x-www-form-urlencoded or multipart/form-data body, but the content type is " + (essence.length > 0 ? "'" + essence + "'" : "missing"));
+  const boundary = __formParam(type, "boundary");
+  if (boundary === null || boundary.length === 0 || boundary.length > 70) throw new TypeError("a multipart/form-data body needs a boundary of 1 to 70 characters in its content type");
+  const delimiter = new TextEncoder().encode("\r\n--" + boundary);
+  // The first delimiter may open the body, with no line break before it.
+  let at = __formFind(body, delimiter, 0, 2);
+  if (at < 0) throw new TypeError("the multipart/form-data body has no part delimited by its boundary");
+  at += (delimiter.length as i64) - 2;
+  while (true) {
+    if (__formAt(body, at) === 45 && __formAt(body, at + 1) === 45) return form;
+    if (__formAt(body, at) !== 13 || __formAt(body, at + 1) !== 10) throw new TypeError("a multipart/form-data delimiter isn't followed by a line break");
+    at += 2;
+    const end = Http1.headEnd(body, at);
+    if (end < 0) throw new TypeError("a multipart/form-data part's headers don't end");
+    let disposition: string | null = null;
+    let partType = "text/plain";
+    for (const line of new TextDecoder().decode(Http1.take(body, at, end)).split("\r\n")) {
+      const colon = line.indexOf(":");
+      if (colon < 0) continue;
+      const name = line.slice(0, colon).trim().toLowerCase();
+      const value = line.slice(colon + 1).trim();
+      if (name === "content-disposition") disposition = value;
+      else if (name === "content-type") partType = value;
+    }
+    const next = __formFind(body, delimiter, end + 4, 0);
+    if (next < 0) throw new TypeError("a multipart/form-data part isn't closed by the boundary");
+    const content = Http1.take(body, end + 4, next);
+    if (disposition === null || disposition.split(";")[0].trim().toLowerCase() !== "form-data") throw new TypeError("a multipart/form-data part has no Content-Disposition: form-data header");
+    const field = __formParam(disposition, "name");
+    if (field === null) throw new TypeError("a multipart/form-data part's Content-Disposition has no name");
+    const filename = __formParam(disposition, "filename");
+    if (filename !== null) form.append(field, new File([content], filename, { type: partType }));
+    else form.append(field, new TextDecoder().decode(content));
+    at = next + (delimiter.length as i64);
+  }
+}
+
+// The byte at i, or -1 past the end.
+function __formAt(bytes: Ref<u8[]>, i: i64): i64 {
+  return i >= 0 && i < (bytes.length as i64) ? bytes[i as usize] as i64 : -1;
+}
+
+// Where needle's bytes past skip first appear in bytes from from on, or -1.
+function __formFind(bytes: Ref<u8[]>, needle: Ref<u8[]>, from: i64, skip: i64): i64 {
+  const n = bytes.length as i64;
+  const m = (needle.length as i64) - skip;
+  for (let i = from; i + m <= n; i++) {
+    let j: i64 = 0;
+    while (j < m && bytes[(i + j) as usize] === needle[(skip + j) as usize]) j++;
+    if (j === m) return i;
+  }
+  return -1;
+}
+
+// A header's parameter after its first ';', as in 'form-data; name="a"', its quotes taken off,
+// or null when it has none. A quoted value runs to the next quote, as the Fetch standard reads
+// one: browsers write a quote inside it as %22.
+function __formParam(header: string, wanted: string): string | null {
+  const n = header.length as i64;
+  let i = header.indexOf(";") as i64;
+  if (i < 0) return null;
+  while (i < n) {
+    i++;
+    let eq = i;
+    while (eq < n && header.charCodeAt(eq as usize) !== 61 && header.charCodeAt(eq as usize) !== 59) eq++;
+    const name = header.slice(i, eq).trim().toLowerCase();
+    let value = "";
+    i = eq;
+    if (i < n && header.charCodeAt(i as usize) === 61) {
+      i++;
+      while (i < n && header.charCodeAt(i as usize) === 32) i++;
+      if (i < n && header.charCodeAt(i as usize) === 34) {
+        let close = header.indexOf("\"", i + 1) as i64;
+        if (close < 0) close = n;
+        value = header.slice(i + 1, close);
+        i = close + 1;
+        while (i < n && header.charCodeAt(i as usize) !== 59) i++;
+      } else {
+        let end = i;
+        while (end < n && header.charCodeAt(end as usize) !== 59) end++;
+        value = header.slice(i, end).trim();
+        i = end;
+      }
+    }
+    if (name === wanted) return value;
+  }
+  return null;
+}
+
 class Request {
   method: string;
   url: string;
@@ -238,6 +466,9 @@ class Request {
   signal: AbortSignal;
   // The :params a Router's route took from the path, as name then value.
   params: string[] = [];
+  // The client's address as serve saw it: the peer's, or with trustProxy the one X-Forwarded-For
+  // names past the trusted proxies; "" for a request made in the program or over a unix socket.
+  remoteAddr: string = "";
 
   constructor(url: string, init?: RequestInit) {
     this.url = url;
@@ -275,6 +506,7 @@ class Request {
     let copy = new Request(this.url, { method: this.method, headers: this.headers.clone(), signal: this.signal.clone() });
     copy.path = this.path;
     copy.params = this.params.clone();
+    copy.remoteAddr = this.remoteAddr;
     copy.#body = this.#body.clone();
     copy.#bytes = this.#bytes.clone();
     return copy;
@@ -353,11 +585,18 @@ class Request {
     return JSON.parse<T>(text);
   }
 
+  // The body as form data: URL-encoded fields, or multipart/form-data fields and files.
+  async formData(): Promise<FormData> throws TypeError {
+    const type = this.headers.get("content-type") ?? "";
+    const bytes = await this.bytes();
+    return __formData(type, bytes);
+  }
+
   // The cookies of every Cookie header the request has.
   get cookies(): RequestCookies {
     let all: string[] = [];
     for (let i = 0; i < this.headers.names.length; i++) {
-      if (this.headers.names[i] === "cookie") all.push(this.headers.values[i]);
+      if (this.headers.names[i] === "cookie") all.push(this.headers.__values[i]);
     }
     return new RequestCookies(all.join("; "));
   }
@@ -663,11 +902,18 @@ type ServeInfo = { hostname: string; port: i64 };
 // while it serves. trace: false
 // keeps the server's requests out of the program's traces, when tracing is on. restart: true has
 // SIGUSR2 start the program again, handing it the listener: once it listens, this one stops
-// accepting and drains, and if it fails to, this one keeps serving.
-type ServeOptions = { port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; headerTimeout?: i64; idleTimeout?: i64; trace?: boolean; restart?: boolean };
+// accepting and drains, and if it fails to, this one keeps serving. trustProxy lists the
+// proxies, by address or CIDR range, whose X-Forwarded-For sets req.remoteAddr. server names
+// the server in a Server header on every response a handler makes that doesn't set its own.
+// limits caps what one HTTP/1 request's handler and the tasks it spawns may allocate, spawn
+// besides the handler and spend polling: going over aborts req.signal and answers 503, or 429
+// for tasks, in place of the handler's response.
+type ServeOptions = { port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; headerTimeout?: i64; idleTimeout?: i64; trace?: boolean; restart?: boolean; trustProxy?: string[]; server?: string; limits?: { maxRequestBytes?: i64; maxRequestTasks?: i64; maxRequestCpuMs?: i64 } };
 type ServeHandler = (req: Request) => Promise<Response>;
 // What serve's options settle for each connection, under a name no program can write.
-type __serveLimits = { maxBodySize: i64; headerTimeout: i64; idleTimeout: i64; secure: boolean; trace: boolean };
+// peer is the connection's peer address, set as each connection starts. A request budget's
+// limits are 0 for none.
+type __serveLimits = { maxBodySize: i64; headerTimeout: i64; idleTimeout: i64; secure: boolean; trace: boolean; trustProxy: __ipRange[]; peer: string; server: string; requestBytes: i64; requestTasks: i64; requestCpuMs: i64 };
 // A router's internal names take forms no program can write, so a program's own never hides
 // the HTTP library.
 type __routerNext = (req: Request) => Promise<Response>;
@@ -687,11 +933,45 @@ interface IntoResponse {
   intoResponse(): Response;
 }
 
-// Serves HTTP/1.1 on hostname and port, or a socket path, each connection on a task of its own.
-async function serve(options: ServeOptions, handler: (req: Request) => Promise<Response>): Promise<void> throws IoError {
+// A running server, as serve gives it once it listens. Dropping it leaves the server running.
+class HttpServer {
+  port: i64;
+  #stopper: AbortController;
+  #ended: Channel<boolean>;
+
+  constructor(port: i64, stopper: AbortController, ended: Channel<boolean>) {
+    this.port = port;
+    this.#stopper = stopper;
+    this.#ended = ended;
+  }
+
+  // Stops the server as a shutdown signal would: nothing new is accepted, requests in flight are
+  // answered and idle connections close. It returns at once; finished settles once that is done.
+  stop(): void {
+    this.#stopper.abort();
+  }
+
+  // Settles once the server has stopped and its last connection has ended; each read is a promise
+  // of its own, so any number of tasks can await it.
+  get finished(): Promise<void> {
+    return __serveFinished(this.#ended.clone());
+  }
+}
+
+// ended is closed, never sent on, so every clone's receive gives null once the server has ended.
+async function __serveFinished(ended: Channel<boolean>): Promise<void> {
+  await ended.receive();
+}
+
+// Serves HTTP/1.1 on hostname and port, or a socket path, each connection on a task of its own,
+// and gives the running server once it listens.
+async function serve(options: ServeOptions, handler: (req: Request) => Promise<Response>): Promise<HttpServer> throws IoError {
   if (__platformServes()) {
+    // A platform's own server runs to its end here, so its handle is already finished.
     await __platformServe(options, handler);
-    return;
+    const over = new Channel<boolean>(1);
+    over.close();
+    return new HttpServer(options.port ?? 0, new AbortController(), over);
   }
   const unix = options.unix;
   if (unix !== null && (options.port !== null || options.hostname !== null)) throw new IoError("serve takes either a 'unix' socket path or a 'port' and 'hostname', not both");
@@ -703,6 +983,15 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
   let port: i64 = 8000;
   const p = options.port;
   if (p !== null) port = p;
+  let requestBytes: i64 = 0;
+  let requestTasks: i64 = 0;
+  let requestCpuMs: i64 = 0;
+  const asked = options.limits;
+  if (asked !== null) {
+    requestBytes = Http1.limit(asked.maxRequestBytes, "maxRequestBytes", "bytes");
+    requestTasks = Http1.limit(asked.maxRequestTasks, "maxRequestTasks", "tasks");
+    requestCpuMs = Http1.limit(asked.maxRequestCpuMs, "maxRequestCpuMs", "milliseconds");
+  }
   // A 128 MiB body limit, a 10 second idle timeout, and a minute for a request's head.
   const limits: __serveLimits = {
     maxBodySize: Http1.option(options.maxBodySize, 134217728, "maxBodySize", "bytes"),
@@ -710,44 +999,61 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
     idleTimeout: Http1.option(options.idleTimeout, 10000, "idleTimeout", "milliseconds, or 0 for no timeout"),
     secure: options.tls !== null || ready !== null,
     trace: options.trace !== false,
+    trustProxy: __ipRanges(options.trustProxy),
+    peer: "",
+    server: options.server ?? "",
+    requestBytes: requestBytes,
+    requestTasks: requestTasks,
+    requestCpuMs: requestCpuMs,
   };
+  if (Http1.hasBreak(limits.server)) throw new IoError("serve's server option holds a line break, which can't go in a header");
   const restart = options.restart === true;
   if (restart && unix !== null) throw new IoError("serve's restart option hands over a TCP listener; a unix socket can't be restarted yet");
   // With no signal of its own, the server stops at the first SIGINT or SIGTERM, or once a restart
   // has a new process listening.
   const given = options.signal;
   const restarted = new AbortController();
-  const stop = AbortSignal.any([given ?? shutdownSignal(), restarted.signal]);
+  const stopper = new AbortController();
+  const stop = AbortSignal.any([given ?? shutdownSignal(), restarted.signal, stopper.signal]);
+  // Each connection's handshake runs in its first read, in its own task and within the limits.
+  let listener: TlsListener;
+  if (ready !== null) listener = ready;
+  else {
+    let made: TcpListener;
+    if (unix !== null) made = await TcpListener.unix(unix);
+    else made = await TcpListener.bind(hostname, port);
+    const tls = options.tls;
+    if (tls !== null) {
+      const why = made.listenTls(tls.cert, tls.key);
+      if (why.length > 0) throw new IoError("serve can't use its tls option: " + why);
+    }
+    listener = new TlsListener(shared({ listener: made }));
+  }
+  const bound = listener.port;
+  const listen = options.onListen;
+  if (listen !== null) listen({ hostname: unix ?? hostname, port: bound });
+  unsafe { fsh_rt_restart_ready() };
+  if (restart) spawn(__serveRestarts(bound, restarted, stop.clone()));
+  const boxed: ServeHandler = handler;
+  // A request with no Host header gets the server's address, an IPv6 one bracketed as in a URL,
+  // or localhost, as curl sends over a socket.
+  const host = unix !== null ? "localhost" : (hostname.includes(":") ? "[" + hostname + "]" : hostname) + ":" + String(bound);
+  const ended = new Channel<boolean>(1);
+  spawn(__serveAccept(listener, boxed, host, stop, limits, unix, ended.clone()));
+  return new HttpServer(bound, stopper, ended);
+}
+
+// serve's accept loop, until its stop signal, then the drain: ended closes once the last
+// connection has ended and the last requests' spans are sent.
+async function __serveAccept(listener: TlsListener, boxed: ServeHandler, host: string, stop: AbortSignal, limits: __serveLimits, unix: string | null, ended: Channel<boolean>): Promise<void> {
   const live = shared({ count: new Atomic(0) });
   {
     // The listener closes as this block ends, so no one new waits while connections drain, unless
     // the program holds a clone of the one it gave.
-    // Each connection's handshake runs in its first read, in its own task and within the limits.
-    let listener: TlsListener;
-    if (ready !== null) listener = ready;
-    else {
-      let made: TcpListener;
-      if (unix !== null) made = await TcpListener.unix(unix);
-      else made = await TcpListener.bind(hostname, port);
-      const tls = options.tls;
-      if (tls !== null) {
-        const why = made.listenTls(tls.cert, tls.key);
-        if (why.length > 0) throw new IoError("serve can't use its tls option: " + why);
-      }
-      listener = new TlsListener(shared({ listener: made }));
-    }
-    const bound = listener.port;
-    const listen = options.onListen;
-    if (listen !== null) listen({ hostname: unix ?? hostname, port: bound });
-    unsafe { fsh_rt_restart_ready() };
-    if (restart) spawn(__serveRestarts(bound, restarted, stop.clone()));
-    const boxed: ServeHandler = handler;
-    // A request with no Host header gets the server's address, an IPv6 one bracketed as in a URL,
-    // or localhost, as curl sends over a socket.
-    const host = unix !== null ? "localhost" : (hostname.includes(":") ? "[" + hostname + "]" : hostname) + ":" + String(bound);
+    const open = listener;
     while (true) {
       try {
-        const conn = await listener.accept(stop.clone());
+        const conn = await open.accept(stop.clone());
         live.count.add(1);
         spawn(Http1.tracked(conn, boxed.clone(), host, stop.clone(), live.clone(), limits.clone()));
       } catch (e) {
@@ -760,10 +1066,15 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
   if (unix !== null) unixUnlink(unix);
   // ponytail: polls until the last connection ends; a wait group would wake at once.
   while (live.count.load() > 0) await sleep(10);
-  // The last requests' spans go out before serve returns, since the program may end right after.
+  // The last requests' spans go out before finished settles, since the program may end right after.
   if (limits.trace && __traceOn()) await __traceSend();
+  ended.close();
 }
 
+declare function fsh_rt_budget_new(maxBytes: i64, maxTasks: i64, maxCpuMs: i64): i64;
+declare function fsh_rt_budget_enter(budget: i64): void;
+declare function fsh_rt_budget_over(budget: i64): i64;
+declare function fsh_rt_budget_release(budget: i64): void;
 declare function fsh_rt_restart_ready(): void;
 declare function fsh_rt_restart_spawn(port: i64): i64;
 declare function fsh_rt_restart_wait(fd: i64, ms: i64): i64;
@@ -799,6 +1110,82 @@ async function __serveRestarts(port: i64, done: AbortController, stop: AbortSign
     }
     console.error(said === 0 ? "serve: the new process ended before it listened, so this one keeps serving" : "serve: the new process didn't listen within a minute and was stopped, so this one keeps serving");
   }
+}
+
+// An address range serve's trustProxy names: its eight 16-bit pieces and how many leading bits
+// of them an address must share to be in it.
+type __ipRange = { pieces: i64[]; bits: i64 };
+
+// trustProxy's entries as ranges, each an address or a CIDR range; serve refuses any other text.
+function __ipRanges(given: string[] | null): __ipRange[] throws IoError {
+  let ranges: __ipRange[] = [];
+  if (given === null) return ranges;
+  for (const entry of given) {
+    const slash = entry.indexOf("/");
+    const text = slash < 0 ? entry : entry.slice(0, slash);
+    const pieces = __ipPieces(text);
+    const v4 = !text.includes(":");
+    const most: i64 = v4 ? 32 : 128;
+    let bits = most;
+    if (slash >= 0) {
+      const count = entry.slice(slash + 1);
+      bits = count.length > 0 && count.length <= 3 ? Http1.digits(count) : -1;
+    }
+    if (pieces.length === 0 || bits < 0 || bits > most) throw new IoError("serve's trustProxy has '" + entry + "', which isn't an IP address or a CIDR range like '10.0.0.0/8' or 'fd00::/8'");
+    ranges.push({ pieces: pieces, bits: v4 ? bits + 96 : bits });
+  }
+  return ranges;
+}
+
+// An IP address's eight 16-bit pieces, an IPv4 one as IPv4-mapped IPv6 so either form of it
+// matches, or none when the text is neither.
+function __ipPieces(text: string): i64[] {
+  if (text.includes(":")) return __urlIpv6(__urlPoints(text));
+  const none: i64[] = [];
+  const parts = text.split(".");
+  if (parts.length !== 4) return none;
+  let address: i64 = 0;
+  for (const part of parts) {
+    // Only plain decimal, as Node's isIPv4 reads one: no octal or hexadecimal parts.
+    if (part.length === 0 || part.length > 3 || (part.length > 1 && part.startsWith("0"))) return none;
+    const n = Http1.digits(part);
+    if (n < 0 || n > 255) return none;
+    address = address * 256 + n;
+  }
+  return [0, 0, 0, 0, 0, 65535, address >> 16, address & 65535];
+}
+
+function __ipTrusted(text: string, ranges: Ref<__ipRange[]>): boolean {
+  const address = __ipPieces(text);
+  if (address.length === 0) return false;
+  for (const range of ranges) {
+    let fits = true;
+    let left = range.bits;
+    for (let i: usize = 0; i < 8 && left > 0; i++) {
+      const shift = left >= 16 ? 0 : 16 - left;
+      if ((address[i] >> shift) !== (range.pieces[i] >> shift)) fits = false;
+      left -= 16;
+    }
+    if (fits) return true;
+  }
+  return false;
+}
+
+// The client's address, as Express's trust proxy finds it: from the peer back through each
+// X-Forwarded-For hop, right to left, the first that isn't trusted, or the leftmost when all are.
+// The header is read only when some proxy is trusted, since any client can send it.
+function __clientAddr(peer: string, headers: Ref<Headers>, trusted: Ref<__ipRange[]>): string {
+  if (trusted.length === 0) return peer;
+  const forwarded = headers.get("x-forwarded-for");
+  if (forwarded === null) return peer;
+  const hops = forwarded.split(",");
+  let address = peer;
+  let at = hops.length;
+  while (at > 0 && __ipTrusted(address, trusted)) {
+    at--;
+    address = hops[at].trim();
+  }
+  return address;
 }
 
 // What a request's head says: its request line and headers.
@@ -854,8 +1241,10 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       const head = Http1.parseHead(new TextDecoder().decode(Http1.take(buffer, 0, end)));
       if (head === null) { await Http1.refuse(conn, 400); return; }
       buffer = Http1.take(buffer, end + 4, buffer.length as i64);
-      if (head.headers.has("transfer-encoding")) { await Http1.refuse(conn, 501); return; }
-      const length = Http1.contentLength(head.headers);
+      const coding = head.headers.get("transfer-encoding");
+      const refusal = coding === null ? 0 : Http1.codingRefusal(coding, head);
+      if (refusal > 0) { await Http1.refuse(conn, refusal); return; }
+      const length = coding === null ? Http1.contentLength(head.headers) : 0;
       if (length < 0) { await Http1.refuse(conn, 400); return; }
       if (length > limits.maxBodySize) { await Http1.refuse(conn, 413); return; }
       // The Host header names the server and nothing else, and HTTP/1.1 requires one.
@@ -864,29 +1253,43 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       if (named !== null) authority = named;
       if ((named === null && head.version === "HTTP/1.1") || !Http1.isHost(authority)) { await Http1.refuse(conn, 400); return; }
       const expect = head.headers.get("expect");
-      if (length > 0 && head.version === "HTTP/1.1" && expect !== null && expect.toLowerCase() === "100-continue") {
+      if ((length > 0 || coding !== null) && head.version === "HTTP/1.1" && expect !== null && expect.toLowerCase() === "100-continue") {
         await conn.write(new TextEncoder().encode("HTTP/1.1 100 Continue\r\n\r\n"), AbortSignal.timeout(30000));
       }
-      while ((buffer.length as i64) < length) {
-        const got = await Http1.readBy(conn, stop, Http1.after(limits.idleTimeout));
-        if (got === null) { await Http1.refuse(conn, 408); return; }
-        if (got.length === 0) return;
-        Http1.append(buffer, got);
+      let body: u8[] = [];
+      if (coding !== null) {
+        const read = await Http1.unchunk(conn, buffer, body, stop, limits);
+        if (read > 0) await Http1.refuse(conn, read);
+        if (read !== 0) return;
+      } else {
+        while ((buffer.length as i64) < length) {
+          const got = await Http1.readBy(conn, stop, Http1.after(limits.idleTimeout));
+          if (got === null) { await Http1.refuse(conn, 408); return; }
+          if (got.length === 0) return;
+          Http1.append(buffer, got);
+        }
+        // The buffer becomes the body, so a large one isn't copied; what came after it is kept.
+        body = buffer;
+        buffer = body.splice(length);
       }
-      // The buffer becomes the body, so a large one isn't copied; what came after it is kept.
-      let body = buffer;
-      buffer = body.splice(length);
       const keep = Http1.keepAlive(head);
       const method = head.method;
       const version = head.version;
-      // While the handler runs, a watcher aborts the request's signal if the client goes away.
+      // RFC 9110 has Range read for a GET alone.
+      const range = method === "GET" ? head.headers.get("range") : null;
+      const ifRange = head.headers.get("if-range");
+      // While the handler runs, a watcher aborts the request's signal if the client goes away, and
+      // under serve's limits, so does the request's budget going over.
       const client = new AbortController();
-      const signal = client.signal;
+      const budgeted = limits.requestBytes > 0 || limits.requestTasks > 0 || limits.requestCpuMs > 0;
+      const budget: i64 = budgeted ? unsafe { fsh_rt_budget_new(limits.requestBytes, limits.requestTasks, limits.requestCpuMs) } : 0;
+      const signal = budgeted ? AbortSignal.any([client.signal, __budgetSignal(budget)]) : client.signal;
       const done = new AbortController();
       const watching = spawn(Http1.watch(conn.clone(), client, done.signal));
       // The body is set after, not passed in init, which would copy it.
       let req = new Request((limits.secure ? "https://" : "http://") + authority + head.target, { method: method, headers: head.headers, signal: signal.clone() });
       req.__setBody(body);
+      req.remoteAddr = __clientAddr(limits.peer, req.headers, limits.trustProxy);
       // The request's span is current only while the handler's task is made, which so starts
       // under it: this task goes on to the connection's next request.
       let traced: __traceRecord[] = [];
@@ -897,18 +1300,27 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       }
       // The handler runs as a task of its own, so a panic in it ends only that task: its client
       // gets a bare 500 and the connection closes, and the server goes on serving.
+      // The budget is entered only while the handler's task is made, which so holds it and hands
+      // it to every task it spawns; the budget's own count is released once the handler answers.
       let res: Response;
       try {
+        if (budgeted) unsafe { fsh_rt_budget_enter(budget) };
         const running = spawn(Http1.handle(handler.clone(), req));
+        if (budgeted) unsafe { fsh_rt_budget_enter(0) };
         if (traced.length > 0) __traceEnter(outer);
         res = await running.join();
       } catch (e) {
-        __traceServed(traced, 500);
+        const spent = Http1.budgetSpent(budget);
+        __traceServed(traced, spent > 0 ? Http1.budgetStatus(spent) : 500);
         done.abort();
         await watching;
-        await Http1.send(conn, new Response("", { status: 500 }), false, true, version);
+        await Http1.send(conn, spent > 0 ? Http1.overBudget(spent) : new Response("", { status: 500 }), false, true, version);
         return;
       }
+      const spent = Http1.budgetSpent(budget);
+      if (spent > 0) res = Http1.overBudget(spent);
+      Http1.identify(res, limits.server);
+      Http1.ranged(res, range, ifRange);
       // The span ends here, before the response is written, so one place ends it however the
       // response goes out: its status is the handler's, or the 500 an unsendable one becomes.
       // ponytail: a streamed body's time isn't in the span, and an upgrade refused for its HTTP
@@ -933,7 +1345,7 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
         return;
       }
       const said = res.headers.get("connection");
-      const close = !keep || stop.aborted || (said !== null && Http1.hasToken(said, "close"));
+      const close = !keep || stop.aborted || spent > 0 || (said !== null && Http1.hasToken(said, "close"));
       // A streamed body is taken out of the response; one that won't be sent is dropped unstarted.
       const byteStream = res.__byteStream();
       if (byteStream !== null && Http1.sendable(res) && res.status !== 204 && res.status !== 304) {
@@ -1556,6 +1968,7 @@ async function __staticResponse(req: Request, skip: usize, root: string, options
     if (at !== null && mtime - ((mtime % 1000) + 1000) % 1000 <= at) return new Response(null, { status: 304, headers: headers });
   }
   headers.set("content-type", __staticType(path));
+  headers.set("accept-ranges", "bytes");
   try {
     const bytes = await fileRead(path);
     return new Response(bytes, { headers: headers });
@@ -2224,7 +2637,11 @@ declare function fsh_rt_bytes_append(to: MutPtr<u8[]>, from: Ptr<u8>, count: i64
 class Http1 {
   // A connection's requests, counted while it is open so the server can wait for it at shutdown.
   static async tracked(conn: TcpStream, handler: ServeHandler, host: string, stop: AbortSignal, live: shared<{ count: Atomic<i64> }>, limits: __serveLimits): Promise<void> {
-    await serveConnection(conn, handler, host, stop, limits);
+    let mine = limits;
+    try {
+      mine.peer = conn.peerAddr().host;
+    } catch (e) {}
+    await serveConnection(conn, handler, host, stop, mine);
     live.count.sub(1);
   }
 
@@ -2233,6 +2650,32 @@ class Http1 {
     if (given === null) return fallback;
     if (given < 0) throw new IoError("serve's " + name + " is " + String(given) + ", but it can't be negative; give it in " + unit);
     return given;
+  }
+
+  // A request limit's value, 0 when it isn't given; serve refuses one that isn't positive.
+  static limit(given: i64 | null, name: string, unit: string): i64 throws IoError {
+    if (given === null) return 0;
+    if (given <= 0) throw new IoError("serve's limits." + name + " is " + String(given) + ", but it must be positive; give it in " + unit);
+    return given;
+  }
+
+  // Which of a request budget's limits went over, 0 none, 1 bytes, 2 tasks, 3 CPU, releasing the
+  // count serve holds on it; a budget of 0 is none.
+  static budgetSpent(budget: i64): i64 {
+    if (budget === 0) return 0;
+    const over = unsafe { fsh_rt_budget_over(budget) };
+    unsafe { fsh_rt_budget_release(budget) };
+    return over;
+  }
+
+  static budgetStatus(over: i64): i64 {
+    return over === 2 ? 429 : 503;
+  }
+
+  // The response a request that went over its budget gets in place of its handler's.
+  static overBudget(over: i64): Response {
+    const name = over === 1 ? "maxRequestBytes" : over === 2 ? "maxRequestTasks" : "maxRequestCpuMs";
+    return new Response("request budget exceeded: " + name + "\n", { status: Http1.budgetStatus(over) });
   }
 
   // The deadline ms from now, or 0, no deadline, for a timeout of 0.
@@ -2297,6 +2740,61 @@ class Http1 {
       if (e instanceof IoError) client.abort();
       return early;
     }
+  }
+
+  // Names the server in a response whose handler didn't, when serve's server option is set.
+  static identify(res: Mut<Response>, server: string) {
+    if (server.length > 0 && !res.headers.has("server")) res.headers.set("server", server);
+  }
+
+  // A GET's one bytes range of a whole 200 body, answered as RFC 9110 says: a 206 with those
+  // bytes and Content-Range, or a 416 with the length when no byte is in range. Several ranges,
+  // another unit or a malformed header get the whole body, since the RFC lets a server ignore
+  // Range, as does an If-Range naming neither the response's strong ETag nor its Last-Modified.
+  static ranged(res: Mut<Response>, range: string | null, ifRange: string | null) {
+    if (range === null || res.status !== 200 || res.__streamed()) return;
+    if (ifRange !== null) {
+      const tag = res.headers.get("etag");
+      const modified = res.headers.get("last-modified");
+      const strong = tag !== null && !tag.startsWith("W/") && tag === ifRange;
+      if (!strong && (modified === null || modified !== ifRange)) return;
+    }
+    const spec = range.trim();
+    if (!spec.toLowerCase().startsWith("bytes=") || spec.includes(",")) return;
+    const bounds = spec.slice(6);
+    const dash = bounds.indexOf("-");
+    if (dash < 0) return;
+    const first = bounds.slice(0, dash).trim();
+    const last = bounds.slice(dash + 1).trim();
+    const length = res.__bytes().length as i64;
+    let start: i64 = 0;
+    let end = length - 1;
+    if (first.length === 0) {
+      // A suffix: the last n bytes, or all of a shorter body.
+      const n = Http1.digits(last);
+      if (n < 0) return;
+      start = n >= length ? 0 : length - n;
+      if (n === 0) start = length;
+    } else {
+      start = Http1.digits(first);
+      if (start < 0) return;
+      if (last.length > 0) {
+        const to = Http1.digits(last);
+        if (to < start) return;
+        if (to < end) end = to;
+      }
+    }
+    res.statusText = "";
+    if (start >= length) {
+      res.status = 416;
+      res.headers.set("content-range", "bytes */" + String(length));
+      res.__setBody([]);
+      return;
+    }
+    const bytes = Http1.take(res.__bytes(), start, end + 1);
+    res.status = 206;
+    res.headers.set("content-range", "bytes " + String(start) + "-" + String(end) + "/" + String(length));
+    res.__setBody(bytes);
   }
 
   // Answers a request the server won't serve, and ends the connection.
@@ -2488,6 +2986,75 @@ class Http1 {
       }
       if (buffer[(at + size) as usize] !== 13 || buffer[(at + size + 1) as usize] !== 10) throw new IoError("the response's chunk of " + String(size) + " bytes isn't followed by CR LF");
       for (let i = at as usize; i < ((at + size) as usize); i++) body.push(buffer[i]);
+      at = at + size + 2;
+    }
+  }
+
+  // The status a request's Transfer-Encoding is refused with, or 0 for chunked alone, which the
+  // server decodes. As RFC 9112 asks, framing two headers could each claim, or an HTTP/1.0 one,
+  // or one whose last coding isn't chunked, can't be read safely; a coding before chunked is one
+  // the server doesn't implement.
+  static codingRefusal(coding: string, head: Ref<HttpHead>): i64 {
+    if (head.headers.has("content-length") || head.version === "HTTP/1.0") return 400;
+    const codings = coding.split(",");
+    if (codings[codings.length - 1].trim().toLowerCase() !== "chunked") return 400;
+    return codings.length === 1 ? 0 : 501;
+  }
+
+  // A chunked request body decoded onto body: 0 once it and its trailers, which are dropped, are
+  // read, leaving what follows in buffer; -1 when the connection ends or the server stops; or the
+  // status to refuse it with. maxBodySize limits the decoded size, checked before a chunk is read.
+  static async unchunk(conn: Ref<TcpStream>, buffer: Mut<u8[]>, body: Mut<u8[]>, stop: Ref<AbortSignal>, limits: Ref<__serveLimits>): Promise<i64> throws IoError {
+    let at: i64 = 0;
+    // How many bytes of trailers were read, or -1 before the last chunk.
+    let trailers: i64 = -1;
+    while (true) {
+      // What was decoded is dropped, so a large body isn't held twice.
+      if (at > 65536) {
+        buffer.splice(0, at);
+        at = 0;
+      }
+      // A size line may take 1 KiB, and the trailers 16 KiB in all.
+      const most: i64 = trailers < 0 ? 1024 : 16384 - trailers;
+      let line = Http1.lineEnd(buffer, at);
+      while (line < 0) {
+        if ((buffer.length as i64) - at > most) return trailers < 0 ? 400 : 431;
+        const from = buffer.length as i64 - 1;
+        const wanted = buffer.length as i64 + 1;
+        const got = await Http2.fill(conn, buffer, wanted, stop, Http1.after(limits.idleTimeout));
+        if (got !== 1) return got === 0 ? -1 : 408;
+        line = Http1.lineEnd(buffer, from < at ? at : from);
+      }
+      if (line - at > most) return trailers < 0 ? 400 : 431;
+      if (trailers >= 0) {
+        const last = line === at;
+        trailers += line + 2 - at;
+        at = line + 2;
+        if (last) {
+          buffer.splice(0, at);
+          return 0;
+        }
+        continue;
+      }
+      let sizeText = new TextDecoder().decode(Http1.take(buffer, at, line));
+      if (Http1.hasBreak(sizeText)) return 400;
+      const ext = sizeText.indexOf(";");
+      if (ext >= 0) sizeText = sizeText.slice(0, ext);
+      const size = Http1.hex(sizeText.trim());
+      if (size < 0) return 400;
+      at = line + 2;
+      if (size === 0) {
+        trailers = 0;
+        continue;
+      }
+      if ((body.length as i64) + size > limits.maxBodySize) return 413;
+      while ((buffer.length as i64) < at + size + 2) {
+        const wanted = buffer.length as i64 + 1;
+        const got = await Http2.fill(conn, buffer, wanted, stop, Http1.after(limits.idleTimeout));
+        if (got !== 1) return got === 0 ? -1 : 408;
+      }
+      if (buffer[(at + size) as usize] !== 13 || buffer[(at + size + 1) as usize] !== 10) return 400;
+      unsafe { fsh_rt_bytes_append(mutPtrOf(body), ptrOf(buffer[at as usize]), size) };
       at = at + size + 2;
     }
   }
@@ -2756,6 +3323,7 @@ class Http1 {
       case 201 => "Created",
       case 202 => "Accepted",
       case 204 => "No Content",
+      case 206 => "Partial Content",
       case 301 => "Moved Permanently",
       case 302 => "Found",
       case 304 => "Not Modified",
@@ -2766,7 +3334,9 @@ class Http1 {
       case 405 => "Method Not Allowed",
       case 408 => "Request Timeout",
       case 413 => "Content Too Large",
+      case 416 => "Range Not Satisfiable",
       case 426 => "Upgrade Required",
+      case 429 => "Too Many Requests",
       case 431 => "Request Header Fields Too Large",
       case 500 => "Internal Server Error",
       case 501 => "Not Implemented",

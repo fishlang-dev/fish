@@ -316,7 +316,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         if (isUsing(s.keyword)) this.host.usingDeclared(s, d);
         if (d.init?.kind === "arrow" && d.target.kind === "ident" && s.keyword === "const" && d.init.typeParams.some((p) => !isLifetime(p))) {
           const fn = arrowFunction(this.host.cx.tables.ids, d.target.name, { ...d.init }, d);
-          return this.host.lift(s, d.target.name, fn);
+          return this.host.lift(s, d.target.name, fn, false);
         }
         if (d.target.kind === "array" || d.target.kind === "object") return this.host.destructured(s, d, d.target);
         if (this.host.cx.tables.loopParts.has(d)) return this.host.loopPart(s, d);
@@ -373,7 +373,11 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       // A nested function is a closure under its name, lending what it uses per call.
       case "function": {
         if (s.body === undefined) throw unsupported("nested functions without a body", s);
-        if (s.typeParams.some((p) => !isLifetime(p)) && !s.generator && !s.macro) return this.host.lift(s, s.name, { ...s, body: s.body.slice() });
+        // An overloaded nested function is made apart from the body around it, as a generic one
+        // is, so its calls choose among its signatures' functions as a top-level one's do.
+        if (s.overloadNames !== undefined) return this.host.lift(s, s.name, { ...s, body: s.body.slice() }, true);
+        if (s.signature === true) return this.host.liftSignature(s, { ...s, body: s.body.slice() });
+        if (s.typeParams.some((p) => !isLifetime(p)) && !s.generator && !s.macro) return this.host.lift(s, s.name, { ...s, body: s.body.slice() }, false);
         if (s.typeParams.length > 0) throw unsupported("generic nested functions", s);
         if (s.generator) throw unsupported("nested generator functions", s);
         if (s.macro) throw unsupported("nested macros", s);
@@ -727,7 +731,9 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         if (s.handler === undefined) {
           this.host.state.finalizing++;
           this.host.scoped(s.id, "block", s.block);
+          this.host.state.finalizers++;
           this.host.scoped(s.id, "finalizer", s.finalizer!);
+          this.host.state.finalizers--;
           this.host.state.finalizing--;
           return undefined;
         }
@@ -778,7 +784,9 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         this.host.statements(s.id, "handler", s.handler!, false);
         this.host.popScope();
         if (s.finalizer !== undefined) {
+          this.host.state.finalizers++;
           this.host.scoped(s.id, "finalizer", s.finalizer);
+          this.host.state.finalizers--;
           this.host.state.finalizing--;
         }
         return undefined;
@@ -809,7 +817,16 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           return undefined;
         }
         if (this.host.state.generatorType !== undefined) {
-          if (s.value !== undefined) throw new CompileError("E0801", "a generator can't return a value yet; 'return;' ends it", s.value.start, s.value.end);
+          const returned = this.host.state.returned;
+          if (s.value !== undefined && returned === undefined) {
+            const yielded = this.host.state.yielded;
+            throw new CompileError("E0606", `to return a value from a generator, declare what it returns, as in 'Generator<${(yielded !== undefined) ? this.host.cx.tables.typing.show(yielded) : "T"}, string>'`, s.value.start, s.value.end);
+          }
+          if (returned === undefined) return undefined;
+          if (s.value === undefined) throw new CompileError("E0101", `this generator returns '${this.host.cx.tables.typing.show(returned)}', so its 'return' needs a value`, s.start, s.end);
+          this.exprs().expect(s.value, returned);
+          const t = this.exprs().value(s.value);
+          this.exprs().coerceAs(s.value, t, returned, "type ", " is not assignable to return type ", "");
           return undefined;
         }
         if (s.value !== undefined && s.value.kind === "unary" && s.value.op === "await") this.awaiting(s.value);
@@ -822,7 +839,10 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         // A closure returned is boxed into the callable the function declares.
         // A generic function value is returned as it is, capturing nothing.
         const r = recOf(this.host.cx.tables.typing, type);
-        if (r?.kind === "closure" && r.generic === undefined && kindOf(this.host.cx.tables.typing, this.host.state.declared) !== "dyn") {
+        // A field initializer's body is checked only for the type it gives, which the field holds
+        // as the callable an arrow's signature describes.
+        const fieldArrow = this.host.f().owner !== undefined && this.host.f().name.endsWith(" initializer");
+        if (r?.kind === "closure" && r.generic === undefined && kindOf(this.host.cx.tables.typing, this.host.state.declared) !== "dyn" && !fieldArrow) {
           if (this.host.f().comptime === "const") throw new CompileError("E0801", "a top-level const holding a function is supported when its value is an arrow written in place, as in 'const f = (x: i64) => ...'; declare the function with 'function', or call it by its own name", s.value!.start, s.value!.end);
           throw unsupported("functions returned without a function return type", s.value!);
         }
@@ -886,7 +906,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       throw new CompileError("E0606", `this 'yield' gives what 'next(x)' sends, so declare what that is, as in 'Generator<${(sofar !== undefined) ? this.host.cx.tables.typing.show(sofar) : "T"}, void, string>'`, e.start, e.end);
     }
     if (this.host.state.targets.some((t) => t.kind === "arm")) throw unsupported("'yield' inside match arms", e);
-    if (this.host.state.finalizing > 0) throw unsupported("'yield' statements in a 'try' with a 'finally'", e);
+    if (this.host.state.finalizers > 0) throw unsupported("'yield' statements in a 'finally'", e);
     if (e.delegate) throw unsupported("'yield*'", e);
     if ((e.value === undefined)) throw new CompileError("E0606", "a generator's 'yield' gives a value, like 'yield x;'", e.start, e.end);
     const yielded = this.host.state.yielded;

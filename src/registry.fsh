@@ -402,7 +402,7 @@ export class Registry<H extends RegistryHost> {
       return field;
     }
     const init = f.init!;
-    if (init.kind === "arrow") throw unsupported("functions stored in fields", at);
+    const arrow = init.kind === "arrow";
     const name = `${this.host.tables.typing.rec(type).name}.${f.name} initializer`;
     let bodyScope = new Map<string, Type>();
     for (const [n, t] of scope) bodyScope.set(n, t);
@@ -411,7 +411,11 @@ export class Registry<H extends RegistryHost> {
       id, name, params: [], body: [{ id: nextId(this.host.tables.ids), kind: "return", value: init, start: f.start, end: f.end }], returnType: undefined,
       owner: type, scope: bodyScope, start: f.start, end: f.end,
     }).bodyId;
-    let field: Field = { name: f.name, type: this.host.initializerType(initializer), access: f.access };
+    // An arrow's closure type is stored as the callable its signature describes.
+    const given = this.host.initializerType(initializer);
+    const callable = arrow ? this.host.tables.typing.heldArgument(given) : given;
+    const held = arrow ? storable(this.host.tables.typing, callable, at) : given;
+    let field: Field = { name: f.name, type: held, access: f.access };
     if (f.readonly) field.readonly = true;
     return field;
   }

@@ -485,7 +485,7 @@ class Http2 {
       return;
     }
     let block: u8[] = [];
-    for (let i: usize = 0; i < trailers.names.length; i++) if (!Http2.connectionField(trailers.names[i])) Http2.putField(block, trailers.names[i], trailers.values[i]);
+    for (let i: usize = 0; i < trailers.names.length; i++) if (!Http2.connectionField(trailers.names[i])) Http2.putField(block, trailers.names[i], trailers.__values[i]);
     await Http2.queue(out, Http2.headers(id, block, true, state.frame.load()), gone);
   }
 
@@ -521,7 +521,7 @@ class Http2 {
     Http2.putStatus(block, res.status);
     for (let i: usize = 0; i < res.headers.names.length; i++) {
       const name = res.headers.names[i];
-      if (!Http2.connectionField(name) && name !== "content-length" && name !== "date") Http2.putField(block, name, res.headers.values[i]);
+      if (!Http2.connectionField(name) && name !== "content-length" && name !== "date") Http2.putField(block, name, res.headers.__values[i]);
     }
     for (const line of res.cookies.toSetCookieHeaders()) Http2.putField(block, "set-cookie", line);
     if (!streamed && res.status !== 204 && res.status !== 304) Http2.putField(block, "content-length", String(res.__bytes().length as i64));
@@ -790,15 +790,18 @@ class Http2 {
       return;
     }
     req.__setBody(streams[at as usize].body.splice(0));
+    req.remoteAddr = __clientAddr(limits.peer, req.headers, limits.trustProxy);
     state.active.add(1);
-    spawn(Http2.respond(handler, req, id, out.clone(), state.clone(), gone.clone(), limits.trace));
+    spawn(Http2.respond(handler, req, id, out.clone(), state.clone(), gone.clone(), limits.trace, limits.server));
   }
 
   // Runs a stream's handler on a task of its own, so a panic answers only its stream with a 500,
   // then sends the response within the windows. A streamed body stops when the client resets the
   // stream or the connection goes.
-  static async respond(handler: ServeHandler, req: Request, id: i64, out: Channel<u8[]>, state: shared<__h2State>, gone: AbortSignal, trace: boolean): Promise<void> {
+  static async respond(handler: ServeHandler, req: Request, id: i64, out: Channel<u8[]>, state: shared<__h2State>, gone: AbortSignal, trace: boolean, server: string): Promise<void> {
     const head = req.method === "HEAD";
+    const range = req.method === "GET" ? req.headers.get("range") : null;
+    const ifRange = req.headers.get("if-range");
     const client = req.signal.clone();
     let traced: __traceRecord[] = [];
     let outer: i64[] = [];
@@ -814,6 +817,8 @@ class Http2 {
     } catch (e) {
       res = new Response("", { status: 500 });
     }
+    Http1.identify(res, server);
+    Http1.ranged(res, range, ifRange);
     // A response HTTP/2 can't carry, a 101 among them, goes out as a 500.
     if (!Http1.sendable(res)) res = new Response("Internal Server Error\n", { status: 500 });
     if (traced.length > 0) __traceServed(traced, res.status);
@@ -865,9 +870,9 @@ class Http2 {
     Http2.putField(block, ":path", path);
     for (let i: usize = 0; i < headers.names.length; i++) {
       const name = headers.names[i];
-      if (!Http1.isToken(name) || Http1.hasBreak(headers.values[i])) throw new IoError("can't send the request: header '" + name + "' holds a line break or isn't a header name");
-      const te = name === "te" && headers.values[i] !== "trailers";
-      if (!Http2.connectionField(name) && name !== "content-length" && !te) Http2.putField(block, name, headers.values[i]);
+      if (!Http1.isToken(name) || Http1.hasBreak(headers.__values[i])) throw new IoError("can't send the request: header '" + name + "' holds a line break or isn't a header name");
+      const te = name === "te" && headers.__values[i] !== "trailers";
+      if (!Http2.connectionField(name) && name !== "content-length" && !te) Http2.putField(block, name, headers.__values[i]);
     }
     if (!headers.has("accept")) Http2.putField(block, "accept", "*/*");
     if (!headers.has("user-agent")) Http2.putField(block, "user-agent", "fish");

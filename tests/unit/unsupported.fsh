@@ -44,10 +44,9 @@ function len(s: string): i64 {
 
 // Each type form that parses but has no meaning yet, and the rejection it gets.
 const TYPES: [string, string][] = [
-  ["ReadonlyArray<i64>", "'ReadonlyArray' types"],
   ["readonly i64", "'readonly' types"],
   ["unique symbol", "'unique' types"],
-  ["typeof x.y", "'typeof' types other than of a top-level function or const"],
+  ["typeof x.y", "'typeof' types other than of a variable, a top-level function or const"],
   ["new () => i64", "constructor types"],
   ["import('m').A", "import types"],
 ];
@@ -76,7 +75,6 @@ const MEMBERS: [string, string, string][] = [
 // Each kind of type `&` can't combine yet, rejected at that side.
 const INTERSECTIONS: [string, string, string][] = [
   ["i64 & { a: i64 }", "intersections with primitive types", "i64"],
-  ["{ a: i64 } & A", "intersections with classes", "A"],
   ["{ a: i64 } & (1 | 2)", "intersections with unions of other than object types", "1 | 2"],
 ];
 

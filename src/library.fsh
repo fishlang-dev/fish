@@ -193,7 +193,7 @@ export class Library<C extends Context> {
       if (given.kind === "string" && names.size > 0) {
         for (const m of given.value.matchAll(/\$\$|\$<([^>]*)>/g)) {
           const group = m[1];
-          if (group !== undefined && !names.has(group)) throw new CompileError("E0508", `the regex has no group named '${group}' for '${m[0]}'`, given.start, given.end);
+          if (group !== undefined && !names.has(group)) throw new CompileError("E0508", `the regex has no group named '${group}' for '${m[0]}'${didYouMean(group, names)}`, given.start, given.end);
         }
       }
       if (t !== "string") this.ctx.coerce(given, t, "string", "");
@@ -533,15 +533,28 @@ export class Library<C extends Context> {
 
   /** @throws {CompileError} */
   private constAssertionNow(this: Mut<this>, x: Ref<Expr>): Type {
-    const enumMember = x.kind === "member" && x.object.kind === "ident" && (this.ctx.lookup(x.object.name, undefined) === undefined) && this.ctx.enums().has(x.object.name);
-    const literal = x.kind === "string" || x.kind === "template" || x.kind === "int" || x.kind === "float" || x.kind === "bool" || x.kind === "array" || x.kind === "object" || (x.kind === "unary" && x.op === "-" && (x.operand.kind === "int" || x.operand.kind === "float")) || enumMember;
-    if (!literal) throw new CompileError("E0111", "a 'const' assertion can only be applied to an enum member, or a string, number, boolean, array or object literal", x.start, x.end);
+    if (!this.constable(x)) throw new CompileError("E0111", "a 'const' assertion can only be applied to an enum member, or a string, number, boolean, array or object literal", x.start, x.end);
     const t = this.constType(x);
     this.ctx.expect(x, t);
     const given = this.ctx.value(x);
     const arg3257_1 = `type '${this.typing().show(this.ctx.held().types.get(x) ?? t)}' is not assignable to type '${this.typing().show(t)}'`;
     this.ctx.coerce(x, given, t, arg3257_1);
     return t;
+  }
+
+  // Whether `as const` applies to an expression: an enum member, or a literal.
+  private constable(this: Mut<this>, x: Ref<Expr>): boolean {
+    const enumMember = x.kind === "member" && x.object.kind === "ident" && (this.ctx.lookup(x.object.name, undefined) === undefined) && this.ctx.enums().has(x.object.name);
+    return x.kind === "string" || x.kind === "template" || x.kind === "int" || x.kind === "float" || x.kind === "bool" || x.kind === "array" || x.kind === "object" || (x.kind === "unary" && x.op === "-" && (x.operand.kind === "int" || x.operand.kind === "float")) || enumMember;
+  }
+
+  // An argument for a parameter typed with a `const` type parameter: checked as if written
+  // `as const`, so the parameter is inferred as its literal type, as TypeScript 5 does.
+  /** @throws {CompileError} */
+  constArg(this: Mut<this>, given: Ref<Expr>): Type {
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    const literal = now !== undefined ? this.constable(now) : this.constable(given);
+    return literal ? this.constAssertion(given) : this.ctx.value(given);
   }
 
   // The type `as const` gives an expression: a literal's own, an array of strings the array of
@@ -924,6 +937,22 @@ export class Library<C extends Context> {
     this.ctx.tables().integerCalls.addId(e.id);
     const result = family === "checked" ? this.ctx.tables().typing.unionType([type, "null"]) : family === "overflowing" ? this.ctx.tables().typing.tupleType([type, "boolean"]) : type;
     return { type: result, what };
+  }
+
+  // `u8.from(x)`, x when it fits in a `u8` and null when it doesn't, and `u8.saturate(x)`, x
+  // clamped to the range, where `x as u8` keeps the low bits.
+  /** @throws {CompileError} */
+  integerConversion(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, target: Integer): { type: Type; what: string } {
+    const what = `'${target}.${callee.name}'`;
+    if (e.optional || callee.optional) throw new CompileError("E0505", `'${target}' is always there, so ${what} is called without '?.'`, e.start, e.end);
+    if (e.typeArgs.length > 0) throw new CompileError("E0106", `${what} takes no type argument`, e.start, e.end);
+    if (e.args.length !== 1) throw new CompileError("E0504", `${what} takes one integer`, e.start, e.end);
+    const read = this.ctx.read(e.args[0]!);
+    const t = this.ctx.tables().typing.lower(read);
+    if (!isInteger(t)) throw new CompileError("E0111", `${what} takes an integer, not '${this.ctx.typing().show(t)}'; a float converts with 'as', which rounds toward zero and saturates`, e.args[0]!.start, e.args[0]!.end);
+    this.ctx.tables().integerConversions.addId(e.id);
+    const type: Type = callee.name === "from" ? this.ctx.tables().typing.unionType([target, "null"]) : target;
+    return { type, what };
   }
 
   // The global `parseInt`, `parseFloat`, `Number` and `Number.parse...` a call makes, unless a

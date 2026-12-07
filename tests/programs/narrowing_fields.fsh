@@ -760,3 +760,46 @@ function main() {
   }
 }
 // error: 13:11: error[E0502]: property 'v' does not exist on type 'null | string | { kind: "leaf"; v: i64 }'
+// case: narrowing_fields_null_discriminant
+type Ok = { value: i64; error: null }
+type Err = { value: null; error: string }
+type Res = Ok | Err
+type A = { tag: i64; note: string | null }
+type B = { tag: string; note: null }
+function show(res: Res): string {
+  if (res.error === null) return `ok ${res.value}`
+  return `err ${res.error.length}`
+}
+function shown(res: Res): string {
+  if (res.value !== undefined) return `ok ${res.value + 1}`
+  return `err ${res.error}`
+}
+function maybe(res: Res | null): i64 {
+  if (res?.error === null) return 0
+  return res.error.length as i64
+}
+function mixed(x: A | B): string {
+  if (x.note === null) return "maybe"
+  return `a ${x.tag + 1}`
+}
+function main() {
+  print(show({ value: 3, error: null }), show({ value: null, error: "bad" }))
+  print(shown({ value: 3, error: null }), shown({ value: null, error: "bad" }))
+  print(maybe(null), maybe({ value: 1, error: null }), maybe({ value: null, error: "four" }))
+  print(mixed({ tag: 1, note: "n" }), mixed({ tag: 1, note: null }), mixed({ tag: "s", note: null }))
+}
+// expect: ok 3 err 3
+// expect: ok 4 err bad
+// expect: 0 0 4
+// expect: a 2 maybe maybe
+// case: narrowing_fields_null_nullable
+type A = { tag: i64; note: string | null }
+type B = { tag: string; note: null }
+function mixed(x: A | B): i64 {
+  if (x.note === null) return x.tag + 1
+  return 0
+}
+function main() {
+  print(mixed({ tag: 1, note: null }))
+}
+// error: 4:31: error[E0103]: operator '+' cannot be applied to types 'i64 | string' and 'i64'

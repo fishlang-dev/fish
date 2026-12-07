@@ -88,7 +88,7 @@ export function quoted(tables: Mut<Tables>, e: Ref<Extract<Expr, { kind: "tagged
   }
   // A quote is checked where the macro puts it, so whose file `import.meta` would name is open.
   if (!asType && usesImportMeta(tree)) throw new CompileError("E1105", "'import.meta' in a quote isn't supported yet: whether it names the macro's file or the file using the macro isn't decided", e.start, e.end);
-  tables.parsedQuotes.set(cloneExpr(e), { tree, category, holes, asExpressions: new Set<usize>(), names: new Set<usize>() });
+  tables.parsedQuotes.set(cloneExpr(e), { tree, category, holes, asExpressions: new Set<usize>(), names: new Set<usize>(), listed: new Set<usize>(), lists: new Set<usize>() });
   return tables.parsedQuotes.get(e)!;
 }
 
@@ -166,8 +166,10 @@ export function holesOf(typing: Mut<Typing>, q: Mut<Quote>, types: Ref<Categorie
   let found: (Category | undefined)[] = [];
   for (let i: usize = 0; i < q.holes.length; i++) found.push(undefined);
   let names = new Set<usize>();
-  holesIn(typing, tree, typeFor(types, q.category), types, q.asExpressions, names, found, at);
+  let listed = new Set<usize>();
+  holesIn(typing, tree, typeFor(types, q.category), types, q.asExpressions, names, listed, found, at);
   for (const n of names) q.names.add(n);
+  for (const n of listed) q.listed.add(n);
   let out: Category[] = [];
   for (let i: usize = 0; i < found.length; i++) {
     const c = found[i];
@@ -184,7 +186,7 @@ function hole(found: Mut<(Category | undefined)[]>, i: usize, category: Category
 }
 
 /** @throws {CompileError} */
-function holesIn(typing: Mut<Typing>, v: Ref<QuoteValue>, type: Type, types: Ref<Categories>, asExpressions: Ref<Set<usize>>, names: Mut<Set<usize>>, found: Mut<(Category | undefined)[]>, at: Ref<Span>): void {
+function holesIn(typing: Mut<Typing>, v: Ref<QuoteValue>, type: Type, types: Ref<Categories>, asExpressions: Ref<Set<usize>>, names: Mut<Set<usize>>, listed: Mut<Set<usize>>, found: Mut<(Category | undefined)[]>, at: Ref<Span>): void {
   const t = typing.unfolded(type);
   // A splice where a name goes takes an identifier, its name put there.
   const name = nameSplice(v);
@@ -202,23 +204,37 @@ function holesIn(typing: Mut<Typing>, v: Ref<QuoteValue>, type: Type, types: Ref
       return;
     }
     const member = memberFor(typing, v, members);
-    if (member !== undefined) holesIn(typing, v, member, types, asExpressions, names, found, at);
+    if (member !== undefined) holesIn(typing, v, member, types, asExpressions, names, listed, found, at);
     return;
   }
   const element = arrayElement(typing, t);
   if (element !== undefined) {
-    if (v.kind === "list") for (const x of v.items) holesIn(typing, x, element, types, asExpressions, names, found, at);
+    if (v.kind !== "list") return;
+    for (const x of v.items) {
+      const statement = statementSplice(typing, x, element, types, asExpressions);
+      if (statement !== undefined) listed.add(statement);
+      holesIn(typing, x, element, types, asExpressions, names, listed, found, at);
+    }
     return;
   }
   const fields = objectFields(typing, t);
-  if (v.kind === "node") holesInFields(typing, v.fields, fields, types, asExpressions, names, found, at);
-  else if (v.kind === "record") holesInFields(typing, v.fields, fields, types, asExpressions, names, found, at);
+  if (v.kind === "node") holesInFields(typing, v.fields, fields, types, asExpressions, names, listed, found, at);
+  else if (v.kind === "record") holesInFields(typing, v.fields, fields, types, asExpressions, names, listed, found, at);
+}
+
+// The splice an item of a list stands for when it is a statement written as a splice alone.
+function statementSplice(typing: Mut<Typing>, v: Ref<QuoteValue>, element: Type, types: Ref<Categories>, asExpressions: Ref<Set<usize>>): usize | undefined {
+  const t = typing.unfolded(element);
+  const members = unionMembers(typing, t);
+  if (members === undefined) return undefined;
+  const splice = spliceIn(typing, v, t, members, types, asExpressions);
+  return splice !== undefined && splice.category === "AstStmt" ? splice.i : undefined;
 }
 
 // Each field of an object type's value, in the type's order.
 /** @throws {CompileError} */
-function holesInFields(typing: Mut<Typing>, values: Ref<QuoteField[]>, fields: Ref<{ name: string; type: Type }[]>, types: Ref<Categories>, asExpressions: Ref<Set<usize>>, names: Mut<Set<usize>>, found: Mut<(Category | undefined)[]>, at: Ref<Span>): void {
-  for (const f of fields) for (const g of values) if (g.name === f.name) holesIn(typing, g.value, f.type, types, asExpressions, names, found, at);
+function holesInFields(typing: Mut<Typing>, values: Ref<QuoteField[]>, fields: Ref<{ name: string; type: Type }[]>, types: Ref<Categories>, asExpressions: Ref<Set<usize>>, names: Mut<Set<usize>>, listed: Mut<Set<usize>>, found: Mut<(Category | undefined)[]>, at: Ref<Span>): void {
+  for (const f of fields) for (const g of values) if (g.name === f.name) holesIn(typing, g.value, f.type, types, asExpressions, names, listed, found, at);
 }
 
 function unionMembers(typing: Ref<Typing>, t: Type): Type[] | undefined {
@@ -331,6 +347,8 @@ export interface Builder<V> {
   member(value: V, of: Type, member: Type): V;
   /** @throws {CompileError} */
   splice(typing: Mut<Typing>, i: usize, into: Type): V;
+  // A splice of an `AstStmt[]` in a list of statements: each statement it holds, as an `into`.
+  spliceList(typing: Mut<Typing>, i: usize, into: Type): V[];
   /** @throws {CompileError} */
   name(i: usize): V;
   int(n: bigint): V;
@@ -587,7 +605,7 @@ function copyValue(v: Ref<QuoteValue>): QuoteValue {
 
 // What building a quote's value reads: its tree's Ast types and the splices written as
 // expressions, and with `fixed`, the span every node is given.
-type Building = { types: Categories; asExpressions: Set<usize>; fixed: boolean; start: usize; end: usize };
+type Building = { types: Categories; asExpressions: Set<usize>; lists: Set<usize>; fixed: boolean; start: usize; end: usize };
 
 // Without `at`, every node keeps its own span, as a declaration a macro takes does. `scope`
 // gives the bindings of the quotes spliced in, and gets this quote's, with theirs; `free` gets
@@ -597,7 +615,9 @@ export function built<V, K extends Builder<V>>(tables: Mut<Tables>, q: Ref<Quote
   const tree = quoteTree(treeNode(q.tree));
   let asExpressions = new Set<usize>();
   for (const i of q.asExpressions) asExpressions.add(i);
-  const c: Building = { types: { AstExpr: types.AstExpr, AstStmt: types.AstStmt, AstType: types.AstType }, asExpressions, fixed: at !== undefined, start: at !== undefined ? at.start : 0, end: at !== undefined ? at.end : 0 };
+  let lists = new Set<usize>();
+  for (const i of q.lists) lists.add(i);
+  const c: Building = { types: { AstExpr: types.AstExpr, AstStmt: types.AstStmt, AstType: types.AstType }, asExpressions, lists, fixed: at !== undefined, start: at !== undefined ? at.start : 0, end: at !== undefined ? at.end : 0 };
   const type = typeFor(types, q.category);
   const last = tables.hygienes.length;
   if (at === undefined || last === 0) {
@@ -643,7 +663,17 @@ function make<V, K extends Builder<V>>(typing: Mut<Typing>, c: Ref<Building>, b:
   const element = arrayElement(typing, t);
   if (element !== undefined) {
     let out: V[] = [];
-    if (v.kind === "list") for (const x of v.items) out.push(make<V, K>(typing, c, b, x, element, start, end));
+    if (v.kind === "list") {
+      for (const x of v.items) {
+        const listed = statementSplice(typing, x, element, c.types, c.asExpressions);
+        if (listed === undefined || !c.lists.has(listed)) {
+          out.push(make<V, K>(typing, c, b, x, element, start, end));
+          continue;
+        }
+        let spliced = b.spliceList(typing, listed, element);
+        while (spliced.length > 0) out.push(spliced.shift()!);
+      }
+    }
     return b.array(out);
   }
   if (r.kind !== "object") throw new CompileError("E1103", `internal error: an Ast field of type '${r.kind}'`, start, end);

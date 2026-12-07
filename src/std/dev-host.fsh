@@ -10,7 +10,7 @@ async function __devAsked(req: Request): Promise<string> {
   let out = '{"method":' + JSON.stringify(req.method) + ',"url":' + JSON.stringify(req.url) + ',"headers":[';
   for (let i: usize = 0; i < req.headers.names.length; i++) {
     if (i > 0) out += ",";
-    out += "[" + JSON.stringify(req.headers.names[i]!) + "," + JSON.stringify(req.headers.values[i]!) + "]";
+    out += "[" + JSON.stringify(req.headers.names[i]!) + "," + JSON.stringify(req.headers.__values[i]!) + "]";
   }
   return out + '],"body":' + JSON.stringify(bytes.toBase64()) + "}";
 }
@@ -37,7 +37,7 @@ async function __devHost(control: string): Promise<void> throws IoError {
   const shown = hostname === "0.0.0.0" ? "localhost" : hostname.clone();
   // No idle or header timeout: a connection the host keeps waits out each reload's build, which can
   // take longer than serve's defaults.
-  await serve({ hostname, port, idleTimeout: 0, headerTimeout: 0, onListen: (info: ServeInfo) => console.error("[fishc] serving on http://" + shown + ":" + String(info.port)) }, async (req: Request) => {
+  const server = await serve({ hostname, port, idleTimeout: 0, headerTimeout: 0, onListen: (info: ServeInfo) => console.error("[fishc] serving on http://" + shown + ":" + String(info.port)) }, async (req: Request) => {
     const asked = await __devAsked(req);
     const given = await spawnBlocking(() => __devCall(asked));
     try {
@@ -46,4 +46,5 @@ async function __devHost(control: string): Promise<void> throws IoError {
       return new Response("fishc dev: the handlers gave a reply the host couldn't read\n", { status: 502 });
     }
   });
+  await server.finished;
 }

@@ -15,7 +15,10 @@
 //                       and in order, with paths in the program's directory read from it
 //   // warning: <text>  the build must warn with a message containing <text>, and a program
 //                       stating any warning must give no other; one stating none may warn
+//   // note: <text>     the build must print a note containing <text>, as comptime code's
+//                       console.log does
 //   // mode: release    build with --release
+//   // mode: overflow-checks  build with --overflow-checks, beside --release to keep its panics
 //   // mode: abort      build with --panic=abort: a panic aborts (SIGABRT) instead of exiting 101
 //   // mode: parse      only parse; passing means it parsed
 //   // link: <name>     link the C library <name>, as `--link <name>` does
@@ -59,19 +62,19 @@ function errorCount(text: string): i64 {
   return n;
 }
 
-// A build's warnings, each its header line and the source lines under it.
-function warningsOf(stderr: string): string[] {
+// A build's warnings or notes, as `kind` says, each its header line and the source lines under it.
+function reportedOf(stderr: string, kind: string): string[] {
   let chunks: string[] = [];
   let current: string[] = [];
   for (const line of stderr.split("\n")) {
-    if (/^\S+:\d+:\d+: warning/.test(line) && current.length > 0) {
+    if (/^\S+:\d+:\d+: (warning|note)/.test(line) && current.length > 0) {
       chunks.push(current.join("\n"));
       current = [];
     }
     current.push(line);
   }
   chunks.push(current.join("\n"));
-  return chunks.filter((w) => w.includes(": warning"));
+  return chunks.filter((w) => w.includes(`: ${kind}`));
 }
 
 // The most a `// timeout:` may give, so a program that hangs is still caught.
@@ -118,7 +121,7 @@ function runner(wine: string, tmp: string, binary: string): string[] {
 }
 
 async function outcome(fishc: string, tmp: string, p: Program, wine: string): Promise<Outcome> {
-  const empty: Outcome = { failed: false, printed: "", warnings: [], stdout: "", stderr: "", exitCode: 0, signal: "", timedOut: false };
+  const empty: Outcome = { failed: false, printed: "", warnings: [], notes: [], stdout: "", stderr: "", exitCode: 0, signal: "", timedOut: false };
   const buildEnv = environment("NO_COLOR");
   try {
     let args = [fishc];
@@ -127,6 +130,7 @@ async function outcome(fishc: string, tmp: string, p: Program, wine: string): Pr
       args = [fishc, "build", basename(p.file), "-o", join(tmp, binaryName(p.name) + (wine === "" ? "" : ".exe"))];
       if (wine !== "") for (const a of ["--target", "x86_64-w64-windows-gnu", "--sysroot", wine]) args.push(a);
       if (p.src.includes("// mode: release")) args.push("--release");
+      if (p.src.includes("// mode: overflow-checks")) args.push("--overflow-checks");
       if (p.src.includes("// mode: abort")) args.push("--panic=abort");
       for (const l of directive(p.src, "link")) {
         args.push("--link");
@@ -150,7 +154,7 @@ async function outcome(fishc: string, tmp: string, p: Program, wine: string): Pr
     // Every program is checked for leaks: the runtime reports what is still allocated at exit. It
     // runs where the runner does, so its paths to fixtures are relative to the repository.
     const run = await ran(runner(wine, tmp, join(tmp, binaryName(p.name) + (wine === "" ? "" : ".exe"))), process.cwd(), environment("FISH_LEAKS"), stdin, limit(p) * (wine === "" ? 1 : 3));
-    return { ...run, warnings: warningsOf(built.stderr) };
+    return { ...run, warnings: reportedOf(built.stderr, "warning"), notes: reportedOf(built.stderr, "note:") };
   } catch (e) {
     return { ...empty, failed: true, printed: `the runner failed: ${e.message}` };
   }
@@ -190,6 +194,8 @@ function verdict(p: Program, run: Outcome): string {
   const all = run.warnings.join("\n");
   for (const text of warned) if (!all.includes(text)) return `expected a warning containing '${text}', got:\n${all}`;
   if (warned.length > 0) for (const w of run.warnings) if (!warned.some((text) => w.includes(text))) return `an unexpected warning:\n${w}`;
+  const noted = run.notes.join("\n");
+  for (const text of directive(src, "note")) if (!noted.includes(text)) return `expected a note containing '${text}', got:\n${noted}`;
   if (run.timedOut) return `it ran past ${limit(p) / 1000} seconds${directive(src, "timeout").length > 0 ? ", its '// timeout:'," : ""} and was killed`;
   let expected = "";
   for (const line of directive(src, "expect")) expected += line + "\n";

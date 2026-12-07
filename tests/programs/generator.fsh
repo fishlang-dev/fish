@@ -496,7 +496,7 @@ function* g(): Generator<i64, string, i64> {
 function main() {
   let it = g();
 }
-// error: generator return values are not supported yet
+// error: not all code paths return a value
 // case: generator_send_compound
 function* g(): Generator<i64, void, i64> {
   let n = 0;
@@ -645,7 +645,76 @@ function main() {
 }
 // expect: box1
 // expect: x
-// case: generator_return_value
+// case: generator_return_empty
+function* g(): Generator<i64, string> {
+  yield 1;
+  return;
+}
+
+function main() {
+  const it = g();
+}
+// error: this generator returns 'string', so its 'return' needs a value
+// case: generator_return_missing
+function* g(n: i64): Generator<i64, string> {
+  yield n;
+  if (n > 0) return "big";
+}
+
+function main() {
+  const it = g(1);
+}
+// error: not all code paths return a value
+// case: generator_return_not_plain
+function* g(): Generator<i64, string> {
+  yield 1;
+  return "x";
+}
+
+function total(it: Generator<i64>): i64 {
+  let s = 0;
+  for (const v of it) s += v;
+  return s;
+}
+
+function main() {
+  console.log(total(g()));
+}
+// error: it returns 'string', not nothing
+// case: generator_return_resumed
+function* once(): Generator<i64, string> {
+  yield 1;
+  return "end" + 1;
+}
+
+function main() {
+  let g = once();
+  g.next();
+  const r = g.next();
+  if (r.done === true) console.log(r.value);
+  g.next();
+}
+// expect: end1
+// panic: generator resumed after it finished
+// case: generator_return_sends
+function* sum(): Generator<i64, string, i64> {
+  let total = 0;
+  while (total < 10) {
+    const n = yield total;
+    total += n;
+  }
+  return "total " + total;
+}
+
+function main() {
+  let g = sum();
+  g.next();
+  g.next(4);
+  const r = g.next(8);
+  if (r.done === true) console.log(r.value);
+}
+// expect: total 12
+// case: generator_return_undeclared
 function* g(): Generator<i64> {
   yield 1;
   return 2;
@@ -654,7 +723,68 @@ function* g(): Generator<i64> {
 function main() {
   const it = g();
 }
-// error: a generator can't return a value yet; 'return;' ends it
+// error: to return a value from a generator, declare what it returns, as in 'Generator<i64, string>'
+// case: generator_return_value
+function* steps(n: i64): Generator<i64, string> {
+  for (let i = 0; i < n; i++) yield i;
+  return "finished after " + n;
+}
+
+function* parse(words: string[]): Generator<string, i64> {
+  let count = 0;
+  for (const w of words) {
+    if (w === "stop") return count;
+    count++;
+    yield w;
+  }
+  return -1;
+}
+
+function main() {
+  let g = steps(2);
+  for (let k = 0; k < 3; k++) {
+    const r = g.next();
+    if (r.done === false) console.log("yield", r.value);
+    else console.log("return", r.value);
+  }
+  let p = parse(["a" + 1, "b", "stop", "c"]);
+  while (true) {
+    const r = p.next();
+    if (r.done === true) {
+      console.log("count", r.value);
+      break;
+    }
+    console.log(r.value);
+  }
+  for (const i of steps(2)) console.log("loop", i);
+  for (const i of steps(3)) {
+    if (i === 1) break;
+    console.log("before", i);
+  }
+  let q = parse([]);
+  const empty = q.next();
+  if (empty.done === true) console.log("empty", empty.value);
+}
+// expect: yield 0
+// expect: yield 1
+// expect: return finished after 2
+// expect: a1
+// expect: b
+// expect: count 2
+// expect: loop 0
+// expect: loop 1
+// expect: before 0
+// expect: empty -1
+// case: generator_return_wrong_type
+function* g(): Generator<i64, string> {
+  yield 1;
+  return 2;
+}
+
+function main() {
+  const it = g();
+}
+// error: is not assignable to return type 'string'
 // case: generator_stored_temporary
 function* gen(xs: Ref<string[]>): Generator<string> {
   yield xs[0] + "!";
@@ -842,8 +972,11 @@ function* g(): Generator<i64> {
 function main() {
   const it = g();
 }
-// error: 'yield' statements in a 'try' with a 'finally' are not supported yet
+// error: 'yield' statements in a 'finally' are not supported yet
 // case: generator_yield_in_try_finally
+// expect: 1
+// expect: cleanup
+// expect: after
 function* g(): Generator<i64> {
   try {
     yield 1;
@@ -859,7 +992,6 @@ function main() {
   }
   console.log("after");
 }
-// error: 'yield' statements in a 'try' with a 'finally' are not supported yet
 // case: generator_yield_outside
 function main() {
   yield 1;
@@ -1120,3 +1252,61 @@ function main() {
   b.items.push("b");
   console.log(b.copy().join(","));
 }
+// case: generator_return
+// expect: 1
+// expect: cleanup
+// expect: true true
+// `return()` ends a generator where it stopped, running its `finally` blocks.
+function* count(): Generator<i64> {
+  try {
+    yield 1;
+    yield 2;
+  } finally {
+    console.log("cleanup");
+  }
+}
+function main() {
+  let g = count();
+  const a = g.next();
+  if (a.done === false) console.log(a.value);
+  const r = g.return();
+  const after = g.next();
+  console.log(r.done, after.done);
+}
+// case: generator_return_unstarted
+// expect: true
+// A generator ended before it started never runs its body.
+function* noisy(): Generator<i64> {
+  console.log("ran");
+  yield 1;
+}
+function main() {
+  let g = noisy();
+  const r = g.return();
+  console.log(r.done && g.next().done);
+}
+// case: generator_break_returns
+// expect: 1
+// expect: 2
+// expect: closed
+// expect: after
+// `break` in `for...of` ends the generator through `return()`.
+function* count(): Generator<i64> {
+  try {
+    let i = 1;
+    while (true) yield i++;
+  } finally {
+    console.log("closed");
+  }
+}
+function main() {
+  for (const n of count()) {
+    console.log(n);
+    if (n === 2) break;
+  }
+  console.log("after");
+}
+// case: generator_return_valued
+// error: 'return()' on a generator that returns a value
+function* g(): Generator<i64, string> { yield 1; return "x"; }
+function main() { let it = g(); it.return(); }

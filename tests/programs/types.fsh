@@ -858,12 +858,12 @@ class Holder { w: i64 = 7; v: Awaited<ReturnType<typeof make>>; constructor() { 
 async function make(): Promise<i64> { const h = new Holder(); return h.w; }
 async function main() { const h = new Holder(); const m = await make(); console.log(h.v, m); }
 // case: types_typeof_cast
-// error: 'typeof' of the local 'LIMIT' isn't supported yet
+// expect: s t
 // A cast inside a body sees its locals.
 const LIMIT: i64 = 5;
-function main() { const LIMIT = "t"; const v = 3 as typeof LIMIT; console.log(v, LIMIT); }
+function main() { const LIMIT = "t"; const v = "s" as typeof LIMIT; console.log(v, LIMIT); }
 // case: types_typeof_closure
-// error: 'typeof' of the local 'LIMIT' isn't supported yet
+// expect: s t
 // A closure's parameter annotation sees the locals around it.
 const LIMIT: i64 = 5;
 function main() { const LIMIT = "t"; const g = (x: typeof LIMIT) => x; console.log(g("s"), LIMIT); }
@@ -917,10 +917,10 @@ class Holder { w: i64 = 7; v: ReturnType<typeof make>; constructor() { this.v = 
 function make() { const h = new Holder(); return h.w; }
 function main() {}
 // case: types_typeof_local
-// error: 'typeof' of the local 'LIMIT' isn't supported yet
-// A local shadowing a top-level const isn't what 'typeof' names, so it is refused, not mistaken.
+// expect: u text
+// A local shadowing a top-level const is what 'typeof' names there.
 const LIMIT: i64 = 5;
-function main() { const LIMIT = "text"; const x: typeof LIMIT = 3; console.log(x, LIMIT); }
+function main() { const LIMIT = "text"; const x: typeof LIMIT = "u"; console.log(x, LIMIT); }
 // case: types_typeof_missing
 // error: 'typeof' in a type names a top-level function or const, and there is none named 'nope'
 type R = typeof nope;
@@ -940,7 +940,7 @@ class B<T> { v: T; k: typeof LIMIT; constructor(v: T) { this.v = v; this.k = 9; 
 class C { k: i64 = 3 as typeof LIMIT; constructor(LIMIT: string) { } }
 function main() { const LIMIT = "t"; const b = new B<string>("s"); const c = new C("z"); console.log(b.k, LIMIT, c.k); }
 // case: types_typeof_param
-// error: 'typeof' of the local 'LIMIT' isn't supported yet
+// error: 'typeof' of the parameter 'LIMIT' isn't supported yet
 // A parameter shadows a top-level name in its function's own signature.
 const LIMIT: i64 = 5;
 function f(LIMIT: string): typeof LIMIT { return 1; }
@@ -1147,3 +1147,106 @@ function main(): void {
   const v: Values<Row> = { a: "x", b: 2 };
   console.log(v.a, v.b);
 }
+// case: types_indexed_dictionary
+// expect: 3 x 6 e
+// expect: 1
+// 'keyof' a dictionary is 'string', indexing one by a string gives its value type, and a
+// 'FixedArray' indexed by 'number' gives its element type.
+type Dict = Record<string, i64>;
+type Sig = { [key: string]: string };
+type Grid = FixedArray<string, 3>;
+function main() {
+  const v: Dict[string] = 3;
+  const w: Sig["anything"] = "x";
+  const k: keyof Dict = "any" + "key";
+  const e: Grid[number] = "e";
+  console.log(v, w, k.length, e);
+  const d: Dict = { a: 1 };
+  const at: keyof Dict = "a";
+  const got: Dict[keyof Dict] | undefined = d[at];
+  console.log(got);
+}
+// case: types_indexed_dictionary_key
+// error: a dictionary type is indexed by 'string' or string literals, which give its value type, here 'i64'
+type Dict = Record<string, i64>;
+type V = Dict[boolean];
+function main() {}
+// case: types_indexed_fixed_key
+// error: a 'FixedArray' type is indexed by 'number', which gives its element type, here 'string'
+type Grid = FixedArray<string, 3>;
+type V = Grid["a"];
+function main() {}
+// case: types_parameters
+// expect: ab2 1 true
+// `Parameters` is the tuple of a function's parameter types.
+function greet(name: string, times: i64): string { return name + String(times); }
+type Args = Parameters<typeof greet>;
+type Pair = Parameters<(a: i64, b: boolean) => void>;
+function main() {
+  const a: Args = ["ab", 2];
+  const [n, t] = a;
+  const p: Pair = [1, true];
+  console.log(greet(n, t), p[0], p[1]);
+}
+// case: types_parameters_refused
+// error: 'Parameters' takes a function type, like 'Parameters<(a: i64) => void>' or 'Parameters<typeof f>', not 'string'
+type P = Parameters<string>;
+function main() {}
+// case: types_parameters_borrow
+// error: 'Parameters' of a function taking 'Ref<i64[]>' would make a tuple holding a borrow
+function f(xs: Ref<i64[]>) {}
+type P = Parameters<typeof f>;
+function main() { const p: P = [[1]]; }
+// case: types_constructor_parameters
+// expect: 7 b
+// `ConstructorParameters` of a named class is the tuple of its constructor's parameter types.
+class Point {
+  constructor(readonly x: i64, readonly y: i64) {}
+}
+class Tag {
+  name: string;
+  constructor(name: string) { this.name = name; }
+}
+type Args = ConstructorParameters<typeof Point>;
+function make(a: Args): Point { return new Point(a[0], a[1]); }
+function main() {
+  const p = make([3, 4]);
+  const t: ConstructorParameters<typeof Tag> = ["b"];
+  const [name] = t;
+  console.log(p.x + p.y, new Tag(name).name);
+}
+// case: types_constructor_parameters_refused
+// error: 'ConstructorParameters' takes a class named with 'typeof', like 'ConstructorParameters<typeof Point>', not 'string'
+type P = ConstructorParameters<string>;
+function main() {}
+// case: types_constructor_parameters_generic
+// error: 'ConstructorParameters' of the generic class 'Box' isn't supported yet
+class Box<T> { constructor(readonly v: T) {} }
+type P = ConstructorParameters<typeof Box>;
+function main() { const p: P = [1]; }
+// case: types_readonly_collections
+// expect: 113 2
+// `ReadonlyArray`, `ReadonlyMap` and `ReadonlySet` are shared borrows of their collections.
+function total(xs: ReadonlyArray<i64>, m: ReadonlyMap<string, i64>, s: ReadonlySet<string>): i64 {
+  let t: i64 = 0;
+  for (const x of xs) t += x;
+  for (const v of m.values()) t += v;
+  if (s.has("a")) t += 100;
+  return t + (m.get("x") ?? 0);
+}
+function main() {
+  let xs = [1, 2];
+  let m = new Map<string, i64>();
+  m.set("x", 5);
+  let s = new Set<string>();
+  s.add("a");
+  console.log(total(xs, m, s), xs.length);
+}
+// case: types_readonly_map_write
+// error: because 'm' is a shared reference ('Ref'), which only reads
+function put(m: ReadonlyMap<string, i64>) { m.set("a", 1); }
+function main() { let m = new Map<string, i64>(); put(m); }
+// case: types_readonly_array_write
+// error: cannot push to 'xs' because 'xs' is a shared reference ('Ref'), which only reads
+function add(xs: ReadonlyArray<i64>) { xs.push(1); }
+function main() { let a = [1]; add(a); }

@@ -329,7 +329,8 @@ export type BunServeOptions = { port?: i64; hostname?: string; unix?: string; tl
 async function serving(options: BunServeOptions): Promise<void> throws IoError {
   const unix = options.unix;
   const port = unix === null ? options.port ?? 3000 : options.port;
-  await serve({ port, hostname: options.hostname, unix, tls: options.tls, signal: options.signal }, options.fetch);
+  const server = await serve({ port, hostname: options.hostname, unix, tls: options.tls, signal: options.signal }, options.fetch);
+  await server.finished;
 }
 
 export { sleeping as sleep, serving as serve, spawning as spawn };

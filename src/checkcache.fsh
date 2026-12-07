@@ -4,12 +4,13 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { partial } from "./mathlib.fsh";
+import { partial, type Unit } from "./mathlib.fsh";
 import { cacheDir } from "./target.fsh";
+import { CompileError, shown } from "./diag.fsh";
 
 // The format the envelope and the state after it are written in. A file in another format is a
 // miss, never an error: the cache only ever saves work, so an older one is simply not this one.
-export const CHECK_FORMAT: usize = 1;
+export const CHECK_FORMAT: usize = 2;
 
 const MAGIC = "fshcheck";
 
@@ -108,4 +109,171 @@ export function readCheck(path: string, key: string): { envelope: Envelope; stat
   if (envelope === undefined) return undefined;
   const end = text.indexOf("\n");
   return { envelope: envelope!, state: text.slice((end + 1) as i64) };
+}
+
+// What linking reads from a build, kept so a later build of the same program links from it without
+// checking or generating: the split's units, its program part, the IR lines the runtime's units
+// are chosen from, the `.fshnames` table, and the check's warnings. The checked program itself is never kept: a key over
+// every input only ever matches an unchanged program, whose output is all a build needs.
+export type Output = { units: Unit[]; program: string; marks: string; names: string; warnings: CompileError[] };
+
+const OUTPUT_FORMAT: usize = 2;
+const OUTPUT_MAGIC = "fshout";
+
+// The key of a build's output: its check's key and every flag that changes the IR, the split or the
+// runtime units chosen from it.
+export function outputKey(check: string, triple: string, sanitize: string | undefined, release: boolean, panic: string, leaks: boolean, debug: boolean, profile: string, overflowChecks = false): string {
+  let hash = createHash("sha256");
+  hash.update(`${OUTPUT_FORMAT}\0${check}\0${triple}\0${sanitize ?? ""}\0${release}\0${panic}\0${leaks}\0${debug}\0${profile}\0${overflowChecks}`);
+  return hash.digest("hex");
+}
+
+export function outputPath(key: string): string {
+  return join(cacheDir(), "outputs", `${key.slice(0, 16)}.fshout`);
+}
+
+// Where a unit's IR text is kept: by its own hash, so a unit many programs share, as std's are, is
+// on disk once.
+const unitName = (text: string) => `${createHash("sha256").update(text).digest("hex")}.ll`;
+const unitPath = (name: string) => join(cacheDir(), "outputs", "units", name);
+
+// Writes `text` to `path` through a temporary name of its own, so a reader never sees half of it.
+function whole(path: string, text: string): boolean {
+  let temp = "";
+  try {
+    temp = partial(path);
+    writeFileSync(temp, text);
+    renameSync(temp, path);
+    return true;
+  } catch (_e) {
+    if (temp !== "") {
+      try {
+        rmSync(temp, { force: true });
+      } catch (_removing) {}
+    }
+    return false;
+  }
+}
+
+const field = (text: string) => `${text.length}\n${text}`;
+
+// Writes `output` for `key`, each unit's text to the unit store first so an entry never names a
+// unit that isn't there. A cache that cannot be written is not a build failure.
+export function writeOutput(key: string, units: Ref<Unit[]>, program: string, marks: string, names: string, warnings: Ref<CompileError[]>): boolean {
+  let fields: string[] = [field(writtenWarnings(warnings)), field(names), field(marks), field(program), field(`${units.length}`)];
+  for (const u of units) {
+    const text = u.stdin ?? "";
+    const name = unitName(text);
+    const path = unitPath(name);
+    if (!existsSync(path) && !whole(path, text)) return false;
+    fields.push(`${field(u.name)}${field(u.args.join("\0"))}${field(name)}`);
+  }
+  return whole(outputPath(key), `${OUTPUT_MAGIC} ${OUTPUT_FORMAT} ${key}\n${fields.join("")}`);
+}
+
+type Cursor = { text: string; at: usize };
+
+// The next field at the cursor, or undefined when the text stops short of it.
+function nextField(c: Mut<Cursor>): string | undefined {
+  const end = c.text.indexOf("\n", c.at as i64);
+  if (end < 0) return undefined;
+  const length = parseInt(c.text.slice(c.at as i64, end));
+  if (length === undefined || length! < 0) return undefined;
+  const start = (end + 1) as usize;
+  if (start + (length! as usize) > c.text.length) return undefined;
+  c.at = start + (length! as usize);
+  return c.text.slice(start as i64, c.at as i64);
+}
+
+// The output kept for `key`, when there is a whole one: a missing, truncated or foreign entry, or
+// one naming a unit no longer in the store, is a miss.
+export function readOutput(key: string): Output | undefined {
+  let text = "";
+  try {
+    const path = outputPath(key);
+    if (!existsSync(path)) return undefined;
+    text = readFileSync(path, "utf8");
+  } catch (_e) {
+    return undefined;
+  }
+  const header = `${OUTPUT_MAGIC} ${OUTPUT_FORMAT} ${key}\n`;
+  if (!text.startsWith(header)) return undefined;
+  let c: Cursor = { text, at: header.length };
+  const kept = nextField(c);
+  const names = nextField(c);
+  const marks = nextField(c);
+  const program = nextField(c);
+  const count = nextField(c);
+  if (kept === undefined || names === undefined || marks === undefined || program === undefined || count === undefined) return undefined;
+  const warnings = readWarnings(kept!);
+  if (warnings === undefined) return undefined;
+  const n = parseInt(count!);
+  if (n === undefined || n! < 0) return undefined;
+  let units: Unit[] = [];
+  for (let i: i64 = 0; i < n!; i++) {
+    const name = nextField(c);
+    const args = nextField(c);
+    const stored = nextField(c);
+    if (name === undefined || args === undefined || stored === undefined) return undefined;
+    let stdin = "";
+    try {
+      stdin = readFileSync(unitPath(stored!), "utf8");
+    } catch (_e) {
+      return undefined;
+    }
+    const inputs: string[] = [];
+    const list: string[] = args! === "" ? [] : args!.split("\0");
+    units.push({ name: name!, args: list, stdin, inputs });
+  }
+  if (c.at !== text.length) return undefined;
+  return { units, program: program!, marks: marks!, names: names!, warnings: warnings! };
+}
+
+// A check's warnings as kept beside its output: each one's code, message and note, with the names
+// its compilation made up already put back, since a hit has no compilation to look them up in,
+// and their program offsets, which the same sources give again.
+export function writtenWarnings(warnings: Ref<CompileError[]>): string {
+  let out: string[] = [field(`${warnings.length}`)];
+  for (const w of warnings) {
+    out.push(`${field(w.code)}${field(shown(w.message, w.names))}${field(`${w.start}`)}${field(`${w.end}`)}`);
+    if (w.note === undefined) out.push(field(""));
+    else out.push(`${field("note")}${field(shown(w.note!.message, w.names))}${field(`${w.note!.start}`)}${field(`${w.note!.end}`)}`);
+  }
+  return out.join("");
+}
+
+// The warnings `writtenWarnings` wrote, or undefined when the text is not a whole list of them.
+export function readWarnings(text: string): CompileError[] | undefined {
+  let c: Cursor = { text, at: 0 };
+  const count = nextField(c);
+  if (count === undefined) return undefined;
+  const n = parseInt(count!);
+  if (n === undefined || n! < 0) return undefined;
+  let out: CompileError[] = [];
+  for (let i: i64 = 0; i < n!; i++) {
+    const code = nextField(c);
+    const message = nextField(c);
+    const start = offset(nextField(c));
+    const end = offset(nextField(c));
+    const noted = nextField(c);
+    if (code === undefined || message === undefined || start === undefined || end === undefined || noted === undefined) return undefined;
+    // The code is the kept warning's own, passed on as an error's is.
+    const kept = { code: code! };
+    let w = new CompileError(kept.code, message!, start!, end!);
+    if (noted! === "note") {
+      const said = nextField(c);
+      const from = offset(nextField(c));
+      const to = offset(nextField(c));
+      if (said === undefined || from === undefined || to === undefined) return undefined;
+      w.note = { message: said!, start: from!, end: to! };
+    }
+    out.push(w);
+  }
+  return c.at === text.length ? out : undefined;
+}
+
+function offset(text: string | undefined): usize | undefined {
+  if (text === undefined) return undefined;
+  const n = parseInt(text!);
+  return n === undefined || n! < 0 ? undefined : n! as usize;
 }

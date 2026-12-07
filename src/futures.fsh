@@ -3,8 +3,8 @@ import { Lowering } from "./arithmetic.fsh";
 import type { Expr, Span, Stmt } from "./parser.fsh";
 import { ARRAY, DYN } from "./layout.fsh";
 import { made } from "./match.fsh";
-import { SLEEP, YIELD_NOW, type ArrayType, type FutureType, type HandleType, type GeneratorType, type DynType, type ClassType, type ObjectType, type UnionType, type Type } from "./typing.fsh";
-import { type CodegenHost, Resume, UNWINDS, crossed, crossing, onPath, quoted, typeOwner } from "./emit.fsh";
+import { cEnumMembers, SLEEP, YIELD_NOW, type ArrayType, type FutureType, type HandleType, type GeneratorType, type DynType, type ClassType, type ObjectType, type UnionType, type Type } from "./typing.fsh";
+import { type CodegenHost, Resume, UNWINDS, cStructOf, crossed, crossing, enumValue, onPath, quoted, typeOwner } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
 
 // Async code: polls and suspends, combined and grouped futures, cancellation, and each poll's
@@ -40,7 +40,7 @@ export class Futures<H extends CodegenHost> {
     if (g?.kind !== "generator" || g.throws === undefined) return answer;
     const made = this.host.temp();
     const resultType2 = this.resultType(this.host.current);
-    const nextResult2 = this.host.tables.typing.nextResult(g.yields);
+    const nextResult2 = this.host.tables.typing.nextResult(g.yields, g.returns);
     const line = `${made} = insertvalue ${resultType2} zeroinitializer, ${this.host.llvm(nextResult2)} ${answer}, 1`;
     this.host.emit(line);
     return made;
@@ -58,10 +58,10 @@ export class Futures<H extends CodegenHost> {
       const generator = this.host.inst(i).generator!;
       const g = this.host.tables.typing.rec(generator);
       if (g.throws !== undefined) {
-        const nextResult2 = this.host.tables.typing.nextResult(g.yields);
+        const nextResult2 = this.host.tables.typing.nextResult(g.yields, g.returns);
         return this.host.throwing(nextResult2, g.throws);
       }
-      const nextResult3 = this.host.tables.typing.nextResult(g.yields);
+      const nextResult3 = this.host.tables.typing.nextResult(g.yields, g.returns);
       return this.host.llvm(nextResult3);
     }
     if (this.host.inst(i).future !== undefined) {
@@ -144,11 +144,20 @@ export class Futures<H extends CodegenHost> {
     this.host.emit(`br label %${to}`);
   }
 
+  // What the function being emitted gives its `return`s: a future's result once awaited, what a
+  // generator returns, or its own result.
+  gives(this: Mut<this>): Type {
+    const future = this.host.cur().future;
+    const generator = this.host.cur().generator;
+    if (future !== undefined) return this.host.tables.typing.rec(future).gives;
+    if (generator !== undefined) return this.host.tables.typing.rec(generator).returns ?? "void";
+    return this.host.cur().returns;
+  }
+
   // Leaves the function being emitted with a value, or with none, through any `finally`.
   leave(this: Mut<this>, v: string | undefined): void {
     const inner = this.host.finallies.length > 0;
-    const future = this.host.cur().future;
-    const gives = future !== undefined ? this.host.tables.typing.rec(future).gives : this.host.cur().returns;
+    const gives = this.gives();
     // The value returned waits as pending, so a disposer panicking on the way out drops it too.
     const held = v !== undefined && this.host.holding(v, gives);
     this.transfers().drop(inner ? this.host.finallies[this.host.finallies.length - 1]!.depth : 0);
@@ -166,6 +175,16 @@ export class Futures<H extends CodegenHost> {
         const part = this.host.cur().future!;
         const line = `ret ${resultType2} ${this.polled(part, 1, v)}`;
         this.host.emit(line);
+        return;
+      }
+      // A generator's returned value goes to the `next()` it finishes in.
+      if (v !== undefined) {
+        const generator = this.host.cur().generator!;
+        const yields = this.host.tables.typing.rec(generator).yields;
+        const returns = this.host.tables.typing.rec(generator).returns;
+        const answer = this.host.answer(undefined, yields, returns, v);
+        const [resultType3, finishing] = [this.resultType(this.host.current), this.yieldedAs(answer)];
+        this.host.emit(`ret ${resultType3} ${finishing}`);
         return;
       }
       this.host.emit(`br label %${this.host.resuming!.done}`);
@@ -1509,24 +1528,94 @@ export class Futures<H extends CodegenHost> {
 
   // The C entry point. An error escaping Fish's `main` is printed to stderr, exiting with 1.
   // A C function under an export's name, calling it. A panic can't unwind into C, so one that
-  // reaches here aborts, its message already printed.
+  // reaches here aborts, its message already printed. A C-like enum crosses as C's `int`, turned
+  // into its member here, and a value no member has aborts. An export taking or giving a `@c`
+  // struct is defined in C, as `fsh_cexport_<name>` passing structs by pointer, since how a
+  // struct is passed by value is the target's C ABI, which clang knows and LLVM IR leaves to it.
   exported(this: Mut<this>, i: InstanceId): string[] {
-    const params = this.host.bodyAt(i).params.map((p, n) => {
-      const get2 = this.host.inst(i).locals.get(p)!;
-      return [this.host.loc(get2).type, `%a${n}`] as const;
-    });
+    const name = this.host.bodyAt(i).name;
+    const types = this.host.bodyAt(i).params.map((p) => this.host.loc(this.host.inst(i).locals.get(p)!).type);
+    const returns = this.host.inst(i).returns;
+    const viaC = cStructOf(this.host.tables.typing, returns) || types.some((t) => cStructOf(this.host.tables.typing, t));
+    const outward = viaC && cStructOf(this.host.tables.typing, returns);
+    let head: string[] = outward ? ["ptr %out"] : [];
+    let lines: string[] = ["entry:"];
+    let args: string[] = [];
+    for (let n: usize = 0; n < types.length; n++) {
+      const t = types[n]!;
+      const members = cEnumMembers(this.host.tables.typing, t);
+      if (viaC && cStructOf(this.host.tables.typing, t)) {
+        head.push(`ptr %a${n}`);
+        lines.push(`  %v${n} = load ${this.host.llvm(t)}, ptr %a${n}`);
+        args.push(`${this.host.llvm(t)} %v${n}`);
+      } else if (members !== undefined) {
+        head.push(`i32 %a${n}`);
+        let tag = "-1";
+        for (let k: usize = 0; k < members.length; k++) {
+          lines.push(`  %v${n}.is${k} = icmp eq i32 %a${n}, ${enumValue(this.host.tables.typing, members[k]!)}`);
+          lines.push(`  %v${n}.tag${k} = select i1 %v${n}.is${k}, i32 ${k}, i32 ${tag}`);
+          tag = `%v${n}.tag${k}`;
+        }
+        for (const l of [`  %v${n}.known = icmp sge i32 ${tag}, 0`, `  br i1 %v${n}.known, label %in${n}, label %bad`, `in${n}:`]) lines.push(l);
+        lines.push(`  %v${n} = insertvalue ${this.host.llvm(t)} zeroinitializer, i32 ${tag}, 0`);
+        args.push(`${this.host.llvm(t)} %v${n}`);
+      } else {
+        head.push(`${crossing(this.host.tables.typing, t)} %a${n}`);
+        args.push(`${this.host.llvm(t)} %a${n}`);
+      }
+    }
     // A library's panics all unwind, the runtime's default, whichever way the build chose: the
     // abort happens here, before C sees the unwind.
-    const part = this.host.inst(i).returns;
-    const call = `${this.host.inst(i).returns === "void" ? "" : "%r = "}invoke ${this.host.llvm(part)} ${this.host.valueSymbol(i)}(${params.map(([t, a]) => `${this.host.llvm(t)} ${a}`).join(", ")})`;
-    const head = `define ${crossed(this.host.tables.typing, part)} @"${quoted(this.host.bodyAt(i).name)}"(${params.map(([t, a]) => `${crossing(this.host.tables.typing, t)} ${a}`).join(", ")}) ${UNWINDS} {`;
-    let done: string;
-    if (this.host.inst(i).returns === "void") {
-      done = "  ret void";
-    } else {
-      const part2 = this.host.inst(i).returns;
-      done = `  ret ${this.host.llvm(part2)} %r`;
+    lines.push(`  ${returns === "void" ? "" : "%r = "}invoke ${this.host.llvm(returns)} ${this.host.valueSymbol(i)}(${args.join(", ")}) to label %ok unwind label %pad`);
+    lines.push("ok:");
+    const given = cEnumMembers(this.host.tables.typing, returns);
+    let gives = crossed(this.host.tables.typing, returns);
+    if (returns === "void") lines.push("  ret void");
+    else if (outward) {
+      gives = "void";
+      lines.push(`  store ${this.host.llvm(returns)} %r, ptr %out`);
+      lines.push("  ret void");
+    } else if (given !== undefined) {
+      gives = "i32";
+      lines.push(`  %tag = extractvalue ${this.host.llvm(returns)} %r, 0`);
+      let value = enumValue(this.host.tables.typing, given[0]!);
+      for (let k: usize = 1; k < given.length; k++) {
+        lines.push(`  %is${k} = icmp eq i32 %tag, ${k}`);
+        lines.push(`  %value${k} = select i1 %is${k}, i32 ${enumValue(this.host.tables.typing, given[k]!)}, i32 ${value}`);
+        value = `%value${k}`;
+      }
+      lines.push(`  ret i32 ${value}`);
+    } else lines.push(`  ret ${this.host.llvm(returns)} %r`);
+    for (const l of ["pad:", "  %caught = landingpad { ptr, i32 } cleanup", "  call void @abort()", "  unreachable"]) lines.push(l);
+    if (types.some((t) => cEnumMembers(this.host.tables.typing, t) !== undefined)) for (const l of ["bad:", "  call void @abort()", "  unreachable"]) lines.push(l);
+    if (viaC) this.exportShim(name, types, returns);
+    return [`define ${gives} @"${viaC ? `fsh_cexport_${name}` : quoted(name)}"(${head.join(", ")}) ${UNWINDS} {`, ...lines, "}", ""];
+  }
+
+  // A C-like enum crosses to C as its `int`.
+  exportCType(this: Mut<this>, t: Type): string {
+    return cEnumMembers(this.host.tables.typing, t) !== undefined ? "int32_t" : this.transfers().cType(t);
+  }
+
+  // The C defining an export that takes or gives a `@c` struct, calling `fsh_cexport_<name>`.
+  exportShim(this: Mut<this>, name: string, types: Ref<Type[]>, returns: Type): void {
+    const outward = cStructOf(this.host.tables.typing, returns);
+    const ret = returns === "void" ? "void" : this.exportCType(returns);
+    let taken: string[] = outward ? [`${ret}* out`] : [];
+    let params: string[] = [];
+    let passed: string[] = outward ? ["&out"] : [];
+    for (let n: usize = 0; n < types.length; n++) {
+      const struct = cStructOf(this.host.tables.typing, types[n]!);
+      const spelled = this.exportCType(types[n]!);
+      taken.push(`${spelled}${struct ? "*" : ""} a${n}`);
+      params.push(`${spelled} a${n}`);
+      passed.push(`${struct ? "&" : ""}a${n}`);
     }
-    return [head, "entry:", `  ${call} to label %ok unwind label %pad`, "ok:", done, "pad:", "  %caught = landingpad { ptr, i32 } cleanup", "  call void @abort()", "  unreachable", "}", ""];
+    const call = `fsh_cexport_${name}(${passed.join(", ")});`;
+    const body = outward ? `${ret} out; ${call} return out;` : returns === "void" ? call : `return ${call}`;
+    this.host.cShims.set(`fsh_cexport_${name}`, [
+      `${outward ? "void" : ret} fsh_cexport_${name}(${taken.length === 0 ? "void" : taken.join(", ")});`,
+      `${ret} ${name}(${params.length === 0 ? "void" : params.join(", ")}) { ${body} }`,
+    ]);
   }
 }

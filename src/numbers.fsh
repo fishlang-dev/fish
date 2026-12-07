@@ -3,8 +3,8 @@ import { Lowering } from "./arithmetic.fsh";
 import { CompileError } from "./diag.fsh";
 import type { BinaryOp, Expr, Span } from "./parser.fsh";
 import { made } from "./match.fsh";
-import { literalText, integerInfo, isFloat, isInteger, type Integer, type Numeric, type LiteralType, isNumeric, type BrandType, refinementWants, type Type } from "./typing.fsh";
-import { integerMethod, MATH_FLOAT } from "./context.fsh";
+import { literalText, integerInfo, range, isFloat, isInteger, type Integer, type Numeric, type LiteralType, isNumeric, type BrandType, refinementWants, type Type } from "./typing.fsh";
+import { integerMethod, integerNamed, MATH_FLOAT } from "./context.fsh";
 import { type CodegenHost, MATH_INTRINSICS, floatArithmetic, floatConstant } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
 
@@ -490,6 +490,46 @@ export class Numbers<H extends CodegenHost> {
     const tuple = this.host.llvm(this.host.valueType(e));
     this.host.emit(`${pair} = insertvalue ${tuple} undef, ${t} ${v}, 0`);
     this.host.emit(`${result} = insertvalue ${tuple} ${pair}, i1 ${over!}, 1`);
+    return result;
+  }
+
+  // `u8.from(x)` and `u8.saturate(x)`: x fits when converting it there and back gives x again
+  // and, between signednesses, neither side is negative; a value that doesn't fit is null, or the
+  // bound on its side.
+  integerConversion(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
+    const callee: Ref<Expr> = e.callee;
+    if (callee.kind !== "member") return "";
+    const from = this.host.tables.typing.lower(this.host.valueType(e.args[0]!)) as Integer;
+    const to = integerNamed(callee.object.kind === "ident" ? callee.object.name : "")!;
+    const v = this.host.value(e.args[0]!, false);
+    const r = this.cast(v, from, to);
+    const back = this.cast(r, to, from);
+    let fits = this.host.temp();
+    this.host.emit(`${fits} = icmp eq ${this.host.llvm(from)} ${back}, ${v}`);
+    const [x, y] = [integerInfo(from).signed, integerInfo(to).signed];
+    if (x !== y) {
+      const [sign, both] = [this.host.temp(), this.host.temp()];
+      this.host.emit(x ? `${sign} = icmp sge ${this.host.llvm(from)} ${v}, 0` : `${sign} = icmp sge ${this.host.llvm(to)} ${r}, 0`);
+      this.host.emit(`${both} = and i1 ${fits}, ${sign}`);
+      fits = both;
+    }
+    const result = this.host.temp();
+    if (callee.name === "from") {
+      const option = this.host.tables.typing.unionType([to, "null"]);
+      const [some, none] = [this.host.convert(r, to, option), this.host.convert("zeroinitializer", "null", option)];
+      this.host.emit(`${result} = select i1 ${fits}, ${this.host.llvm(option)} ${some}, ${this.host.llvm(option)} ${none}`);
+      return result;
+    }
+    // Only a negative x can fall below the range.
+    const [min, max] = range(to);
+    let low = "false";
+    if (x) {
+      low = this.host.temp();
+      this.host.emit(`${low} = icmp slt ${this.host.llvm(from)} ${v}, 0`);
+    }
+    const bound = this.host.temp();
+    this.host.emit(`${bound} = select i1 ${low}, ${this.host.llvm(to)} ${min}, ${this.host.llvm(to)} ${y ? max : -1n}`);
+    this.host.emit(`${result} = select i1 ${fits}, ${this.host.llvm(to)} ${r}, ${this.host.llvm(to)} ${bound}`);
     return result;
   }
 

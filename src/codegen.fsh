@@ -16,11 +16,12 @@ import { NodeMap, walk, walkWhile } from "./nodes.fsh";
 import { boxes, needsDrop, partsOf, PlaceFaults, Places } from "./places.fsh";
 import { assignedNames, closureAssigned } from "./flow.fsh";
 import { callbacksOnlyCalled, calledThrough } from "./callbacks.fsh";
-import { fileEnd, fileStart, partEnd, partStart, type Started, type Tables, type Value } from "./compilation.fsh";
+import { fileEnd, fileStart, partEnd, partStart, tookNotes, type SqlSchemaFile, type Started, type Tables, type Value } from "./compilation.fsh";
+import { readStylesheet, shaken } from "./css.fsh";
 import { allWords, byteSize } from "./sizes.fsh";
 import { isWasm } from "./target.fsh";
 import { isDyn } from "./context.fsh";
-import { BUILT_IN, BY_POINTER, type CodegenHost, DECLARED, Emission, Emitted, FRAME, Item, JsonField, Made, Options, PAIR, Pad, Placed, Pointers, QUIET, Region, RustGiven, STRIDE, Scope, Share, TYPED_HELPERS, UNWINDS, breadcrumbs, byName, cShimText, calleeOf, crossed, crossing, declared, definesIn, escaped, exprKey, itemName, namesIn, newlinesOf, plain, pointerSymbol, quoted, rustGiven, shimGives, shimParams, shimmed, shortened, symbolIn, symbolNames, wtf8 } from "./emit.fsh";
+import { BUILT_IN, BY_POINTER, type CodegenHost, DECLARED, Emission, Emitted, FRAME, Item, JsonField, Made, Options, PAIR, Pad, Placed, Pointers, QUIET, Region, RustGiven, STRIDE, Scope, Share, TYPED_HELPERS, UNWINDS, breadcrumbs, byName, cShimText, calleeOf, crossed, crossing, CLOSING, declared, definesIn, escaped, lazyState, exprKey, itemName, namesIn, newlinesOf, plain, pointerSymbol, quoted, rustGiven, shimGives, shimParams, shimmed, shortened, symbolIn, symbolNames, wtf8 } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
 import { Futures } from "./futures.fsh";
 import { Dynamic } from "./dynamic.fsh";
@@ -43,6 +44,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   src: string;
   file: string;
   release: boolean;
+  overflowWraps: boolean;
   panic: "unwind" | "abort";
   library: boolean;
   sources: Source[];
@@ -163,6 +165,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   sorts: Set<string>;
   intrinsics: Set<string>;
   foreign: Set<string>;
+  // The C functions made for Fish functions given to C as function pointers, by their names.
+  cCallers: Set<string>;
+  // The C globals the program reads or writes, declared once each.
+  cGlobals: Set<string>;
   // The C a `@c` struct crosses to C through, which a build compiles beside the runtime: each
   // struct's definition by its type, then each C function's shim by its name.
   cStructs: TypeMap<Type, string>;
@@ -214,6 +220,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
     this.instances = checked.instances;
 
+    this.overflowWraps = options.release && checked.tables.session.build?.overflowChecks !== true;
     this.tables = checked.tables;
 
     this.unwinds = options.panic === "abort" ? "uwtable" : UNWINDS;
@@ -409,6 +416,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
     // The C functions the program declares itself, which the libm functions Math uses may be.
     this.foreign = new Set<string>();
+    this.cCallers = new Set<string>();
+    this.cGlobals = new Set<string>();
     this.cStructs = new TypeMap<Type, string>();
     this.cLines = [];
     this.cShims = new Map<string, string[]>();
@@ -556,7 +565,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           continue;
         }
         if (!DECLARED.has(this.bodyAt(instance).name)) {
-          const line2 = `declare ${crossed(this.tables.typing, this.inst(instance).returns)} ${this.symbol(instance)}(${this.inst(instance).signature!.map((t) => crossing(this.tables.typing, t)).join(", ")})`;
+          const line2 = `declare ${crossed(this.tables.typing, this.inst(instance).returns)} ${this.symbol(instance)}(${this.stdCalls().cParams(instance)})`;
           this.out.push(line2);
           this.out.push("");
         }
@@ -656,8 +665,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         if (pointed !== "") {
           const slot = this.statements().slot(local);
           this.framed.add(slot);
+          this.statements().declareVariable(local, (k as usize) + 1);
         }
-        this.statements().reserve(local);
+        this.statements().reserve(local, (k as usize) + 1);
         const slot2 = this.statements().slot(local);
         const part3 = this.loc(local).type;
         // A lent one is the caller's to release.
@@ -722,6 +732,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.unsteady = unsteady;
       const statements = apart !== undefined ? this.tables.arenas.loweredMut(apart).body.splice(0) : this.tables.arenas.bodyMut(bodyId).body.splice(0);
       try {
+        this.statements().closedHere();
         for (const each of statements) this.statements().statement(each);
       } finally {
         if (apart !== undefined) this.tables.arenas.loweredMut(apart).body = statements;
@@ -747,7 +758,15 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         }
         this.startBlock(this.resuming!.done);
         const resumed = this.tables.typing.rec(this.resuming!.type);
-        if (resumed.kind === "generator") {
+        if (resumed.kind === "generator" && resumed.returns !== undefined) {
+          // Its return value went to the `next()` that finished it, and there is no other, as in
+          // Rust, where a coroutine resumed after it completed panics.
+          const [bodyStart, bodyEnd] = [this.bodyAt(instance).start, this.bodyAt(instance).end];
+          const panicPlace = this.where({ start: bodyStart, end: bodyEnd });
+          const line8 = `call void @fsh_rt_panic(ptr ${this.cString(`panicked at ${panicPlace}:\ngenerator resumed after it finished\n`)})`;
+          this.transfers().unwinding(line8);
+          this.emit("unreachable");
+        } else if (resumed.kind === "generator") {
           const resultType2 = this.futures().resultType(instance);
           const answer2 = this.statements().answer(undefined, resumed.yields);
           const line5 = `ret ${resultType2} ${this.futures().yieldedAs(answer2)}`;
@@ -757,7 +776,13 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         const resumes = [this.resuming!.start, ...this.resuming!.resumes].map((at, i) => `i32 ${i}, label %${at}`).join(" ");
         const frame = this.pushFrame(instance);
         for (const pushed of frame) this.allocas.push(pushed);
-        this.allocas.push("  %resumed = load i32, ptr %state");
+        // A generator `return()` resumes carries CLOSING in its state, which it goes on from as
+        // from any other: the state is read without it.
+        if (this.statements().closable()) {
+          this.allocas.push("  %resumed.raw = load i32, ptr %state");
+          this.allocas.push(`  %closing = icmp sge i32 %resumed.raw, ${CLOSING}`);
+          this.allocas.push(`  %resumed = and i32 %resumed.raw, ${CLOSING - 1}`);
+        } else this.allocas.push("  %resumed = load i32, ptr %state");
         this.allocas.push(`  switch i32 %resumed, label %${finished} [ ${resumes} ]`);
         // A generator taking values through `next(x)` is given one, and whether it was.
         const sends = resumed.kind === "generator" ? resumed.sends : undefined;
@@ -1368,11 +1393,55 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.reads.set(this.current, read);
     const made = this.constantGlobals.get(c);
     if ((made !== undefined && made !== "")) return made;
-    const name = `@"fsh.const.${quoted(this.bodyAt(c).name.slice("const ".length as i64))}"`;
+    // A lazy const's global has a state beside it: 0 unmade, 1 being made, 2 ready.
+    const lazily = this.bodyAt(c).comptime === undefined;
+    const name = lazily ? `@"fsh.lazy.${quoted(this.bodyAt(c).name.slice("lazy ".length as i64))}"` : `@"fsh.const.${quoted(this.bodyAt(c).name.slice("const ".length as i64))}"`;
     this.constantGlobals.set(c, name);
     const part = this.inst(c).returns;
     this.globals.push(`${name} = internal global ${this.llvm(part)} zeroinitializer`);
+    if (lazily) this.globals.push(`${lazyState(name)} = internal global i32 0`);
     return name;
+  }
+
+  cParams(this: Mut<this>, i: InstanceId): string {
+    return this.stdCalls().cParams(i);
+  }
+
+  answer(this: Mut<this>, v: string | undefined, yields: Type, returns?: Type, returned?: string): string {
+    return this.statements().answer(v, yields, returns, returned);
+  }
+
+  // A lazy const read: the first read makes its value, once however many threads read it at once;
+  // every read gives where the value lives.
+  lazyRead(this: Mut<this>, c: InstanceId): string {
+    const global = this.constantGlobal(c);
+    const state = lazyState(global);
+    const [now, ready] = [this.temp(), this.temp()];
+    this.emit(`${now} = load atomic i32, ptr ${state} acquire, align 4`);
+    this.emit(`${ready} = icmp eq i32 ${now}, 2`);
+    const [slow, make, done] = [this.label(), this.label(), this.label()];
+    this.emit(`br i1 ${ready}, label %${done}, label %${slow}`);
+    this.startBlock(slow);
+    const mine = this.temp();
+    this.emit(`${mine} = call i1 @fsh_rt_once_begin(ptr ${state})`);
+    this.emit(`br i1 ${mine}, label %${make}, label %${done}`);
+    this.startBlock(make);
+    const gives = this.inst(c).returns;
+    // A large value comes back through a slot, as the function's body gives it.
+    const pointed = this.byPointers(c, [], 0);
+    const v = this.temp();
+    if (pointed === undefined) {
+      const [shape, entry] = [this.resultType(c), this.symbol(c)];
+      this.transfers().unwinding(`call ${shape} ${entry}()`, v);
+    } else {
+      this.transfers().unwinding(pointed.call);
+      this.emit(`${v} = load ${this.llvm(gives)}, ptr ${pointed.sret!}`);
+    }
+    this.emit(`store ${this.llvm(gives)} ${v}, ptr ${global}`);
+    this.emit(`call void @fsh_rt_once_end(ptr ${state})`);
+    this.emit(`br label %${done}`);
+    this.startBlock(done);
+    return global;
   }
 
   // The globals are filled before main; the runtime drops them at exit, before its leak check.
@@ -1381,7 +1450,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     if (this.constantGlobals.size === 0) return [];
     // Each constant's value, computed while compiling, before the filler that stores it.
     // In the order of their globals' names, whichever function asked for each first.
-    const globals = [...this.constantGlobals].toSorted((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+    const sorted = [...this.constantGlobals].toSorted((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+    const globals = sorted.filter(([c]) => this.bodyAt(c).comptime !== undefined);
+    const lazies = sorted.filter(([c]) => this.bodyAt(c).comptime === undefined);
     let computed: Value[] = [];
     for (const [c, _name] of globals) computed.push(comptimeBody(this, c));
     // The helpers are written out in turn, as each closes the function before it.
@@ -1391,6 +1462,21 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       const gives = this.inst(c).returns;
       this.emit(`${v} = load ${this.llvm(gives)}, ptr ${name}`);
       this.statements().dispose(v, gives);
+    }
+    // A lazy const owns its value only once it was made.
+    for (const [c, name] of lazies) {
+      const gives = this.inst(c).returns;
+      if (!this.needsDrop(gives)) continue;
+      const [now, ready, v] = [this.temp(), this.temp(), this.temp()];
+      const [drop, on] = [this.label(), this.label()];
+      this.emit(`${now} = load atomic i32, ptr ${lazyState(name)} acquire, align 4`);
+      this.emit(`${ready} = icmp eq i32 ${now}, 2`);
+      this.emit(`br i1 ${ready}, label %${drop}, label %${on}`);
+      this.startBlock(drop);
+      this.emit(`${v} = load ${this.llvm(gives)}, ptr ${name}`);
+      this.dispose(v, gives);
+      this.emit(`br label %${on}`);
+      this.startBlock(on);
     }
     const owns = this.body.length > globals.length;
     const dropper = this.helperLines('@"fsh.constants.drop"', saved);
@@ -2262,6 +2348,19 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return v;
   }
 
+  // The stylesheet fish.toml names under [jsx], keeping the rules the program's JSX classes reach,
+  // or nothing when it names none.
+  // A stylesheet no class was checked against, so never read, and that can't be read is kept whole.
+  stylesheet(this: Mut<this>): string {
+    const file: Ref<SqlSchemaFile | undefined> = this.tables.css;
+    if (file === undefined || file!.text === undefined) return "";
+    try {
+      return shaken(readStylesheet(file!.text!, file!.written, { start: 0, end: 0 }), this.tables.cssUsed);
+    } catch (_e) {
+      return file!.text!;
+    }
+  }
+
   text(this: Mut<this>, value: string): string {
     const made = this.texts.get(value);
     if ((made !== undefined && made !== "")) return made;
@@ -2632,6 +2731,7 @@ export function codegenChecked(checked: Checked, options: Options): { ir: string
   let generator = new Codegen({ instances, tables, warnings: [] }, options);
   partEnd(generator.tables.session, "codegen setup", setup);
   const ir = prior !== undefined ? generator.module(prior!) : generator.module();
+  tookNotes(generator.tables, warnings);
   if (!keep) return { ir, checked: { instances: generator.instances, tables: generator.tables, warnings }, emitted: undefined, helpers: generator.helperTypes };
   const keeping = partStart(generator.tables.session);
   let made = new Map<InstanceId, Made>();

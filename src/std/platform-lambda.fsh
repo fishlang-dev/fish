@@ -32,7 +32,7 @@ async function __lambdaReply(res: Response): Promise<string> {
   let cookies = "";
   for (let i: usize = 0; i < res.headers.names.length; i++) {
     const name = res.headers.names[i]!;
-    const value = res.headers.values[i]!;
+    const value = res.headers.__values[i]!;
     if (name === "set-cookie") cookies += (cookies.length > 0 ? "," : "") + JSON.stringify(value);
     else headers += (headers.length > 0 ? "," : "") + JSON.stringify(name) + ":" + JSON.stringify(value);
   }

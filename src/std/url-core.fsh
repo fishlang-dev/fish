@@ -512,3 +512,21 @@ function __urlHostPort(points: Ref<i64[]>, url: Mut<__urlRecord>, special: boole
   url.port = port === __urlDefaultPort(url.scheme) ? -1 : port;
   return "";
 }
+
+// A form-urlencoded name or value read back: '+' as a space, then percent escapes as UTF-8.
+function __urlFormDecode(text: string): string {
+  const bytes = new TextEncoder().encode(text.replaceAll("+", " "));
+  return __urlText(__urlPercentDecode(bytes));
+}
+
+// An application/x-www-form-urlencoded string's names and values, each name then its value.
+function __urlFormPairs(text: string): string[] {
+  let pairs: string[] = [];
+  for (const pair of text.split("&")) {
+    if (pair.length === 0) continue;
+    const eq = pair.indexOf("=");
+    pairs.push(__urlFormDecode(eq >= 0 ? pair.slice(0, eq) : pair));
+    pairs.push(eq >= 0 ? __urlFormDecode(pair.slice(eq + 1)) : "");
+  }
+  return pairs;
+}

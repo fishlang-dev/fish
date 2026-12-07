@@ -154,7 +154,9 @@ export interface BodyHost<X extends CheckerHost> extends Context {
   // A generic function written in a body, or a generic arrow a const holds, is a generic
   // function of its own, instantiated per call, so it can use nothing of the body around it.
   /** @throws {CompileError} */
-  lift(this: Mut<this>, s: Ref<Stmt>, name: string, fn: Func): undefined;
+  lift(this: Mut<this>, s: Ref<Stmt>, name: string, fn: Func, overloaded: boolean): undefined;
+  /** @throws {CompileError} */
+  liftSignature(this: Mut<this>, s: Ref<Stmt>, fn: Func): undefined;
   /** @throws {CompileError} */
   thrownAt(this: Mut<this>, at: Expr | Stmt, span: { start: usize; end: usize }, thrownValue: Ref<Expr>): void;
   // Records what `at` raises and what that becomes. A build that keeps nothing for a later reader
@@ -191,6 +193,8 @@ export class BodyState {
   yielded: Type | undefined;
   // What `next(x)` sends, which a `yield` whose value is used gives.
   sends: Type | undefined;
+  // What a generator declaring `Generator<T, R>` returns.
+  returned: Type | undefined;
   // An async function's declared `Promise<T>` says what it gives once awaited; its `return`s
   // give that, and calling it gives its own future, which runs nothing until awaited.
   future: FutureType | undefined;
@@ -198,9 +202,10 @@ export class BodyState {
   // A function returning a generic function type returns the one generic function it gives.
   family: FunctionType | undefined;
   inferred: Type | undefined;
-  // How many statements with a `finally` enclose the code being checked: a generator dropped
-  // at a `yield` there would never run the `finally`.
+  // How many statements with a `finally` enclose the code being checked, and how many of their
+  // `finally` blocks.
   finalizing: usize;
+  finalizers: usize;
   // The `await using` bindings whose scopes enclose the code being checked, innermost last.
   awaited: Awaited[];
   // This body's sight in the resolver's state, which holds the scopes its bindings are declared in.
@@ -274,11 +279,13 @@ export class BodyState {
     this.generatorName = "";
     this.yielded = undefined;
     this.sends = undefined;
+    this.returned = undefined;
     this.future = undefined;
     this.trait = undefined;
     this.family = undefined;
     this.inferred = undefined;
     this.finalizing = 0;
+    this.finalizers = 0;
     this.awaited = [];
     this.sight = 0;
     this.targets = [];
@@ -625,6 +632,19 @@ export function declaredIn(f: Ref<{ params: Param[]; body?: Stmt[]; typeParams?:
   return names;
 }
 
+// The arrow `lazy(() => ...)` is given, when `init` is that call of std's `lazy`, which no
+// top-level function of the program's own named `lazy` hides.
+export function lazyInit(program: Ref<Stmt[]>, init: Ref<Expr>): Extract<Expr, { kind: "arrow" }> | undefined {
+  if (init.kind !== "call" || init.callee.kind !== "ident" || init.callee.name !== "lazy" || init.args.length !== 1 || init.typeArgs.length > 0) return undefined;
+  const arrow: Ref<Expr> = init.args[0]!;
+  if (arrow.kind !== "arrow") return undefined;
+  for (const s of program) {
+    if (s.kind === "function" && s.name === "lazy") return undefined;
+    if (s.kind === "export" && s.body.kind === "function" && s.body.name === "lazy") return undefined;
+  }
+  return cloneExpr(arrow) as Extract<Expr, { kind: "arrow" }>;
+}
+
 // An arrow held by a const, as the function declaration it amounts to.
 export function arrowFunction(ids: Mut<Ids>, name: string, arrow: Extract<Expr, { kind: "arrow" }>, at: Ref<Span>): Func {
   let body: Stmt[] = [];
@@ -646,10 +666,18 @@ export function lowerFunctionExpressions(tables: Mut<Tables>, program: Mut<Stmt[
   let rewrites = new Rewrites();
   let failure: CompileError | undefined = undefined;
   let held = new Map<usize, string>();
+  // A top-level const's arrow is a function of the program's already, calling itself by name.
+  let top = new Set<usize>();
+  for (const s of program) if (s.kind === "let") top.add(s.id);
   walk({ of: "stmts", node: program }, (n) => {
     if (failure !== undefined) return;
     if (n.of === "stmt" && n.node.kind === "let" && n.node.keyword === "const") {
-      for (const d of n.node.declarations) if (d.target.kind === "ident" && d.init !== undefined && d.init.kind === "function") held.set(d.init.id, d.target.name);
+      for (const d of n.node.declarations) {
+        if (d.target.kind !== "ident" || d.init === undefined) continue;
+        if (d.init.kind === "function") held.set(d.init.id, d.target.name);
+        // A const's arrow calling itself is a nested function of that name, as one declared is.
+        else if (d.init.kind === "arrow" && !d.init.async && !top.has(n.node.id) && callsItself(d.init, d.target.name)) tables.nestedFunctions.set(cloneExpr(d.init), d.target.name);
+      }
       return;
     }
     if (n.of !== "expr" || n.node.kind !== "function") return;
@@ -684,6 +712,17 @@ export function lowerFunctionExpressions(tables: Mut<Tables>, program: Mut<Stmt[
   });
   if (failure !== undefined) throw failure!;
   rebuiltStmts(program, rewrites);
+}
+
+// Whether an arrow's body names `name`, which its parameters don't take.
+function callsItself(arrow: Ref<Expr>, name: string): boolean {
+  if (arrow.kind !== "arrow") return false;
+  for (const p of arrow.params) if (patternNames(p.pattern).includes(name)) return false;
+  let named = false;
+  walk({ of: "expr", node: arrow }, (n) => {
+    if (n.of === "expr" && n.node.kind === "ident" && n.node.name === name) named = true;
+  });
+  return named;
 }
 
 // The first `this` a function's body reads as its own, outside the functions, classes and

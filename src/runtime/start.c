@@ -107,9 +107,28 @@ static int32_t fsh_sim_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_
 // ponytail: a panicking task here prints its message but nothing waits to end the process with
 // 101, as a program's main thread does; give libraries a panic hook if that matters.
 static pthread_once_t fsh_background_once = PTHREAD_ONCE_INIT;
+
+// One worker per core, or as many as FISH_WORKERS gives, for a container whose CPU quota is below
+// its cores. As Tokio treats TOKIO_WORKER_THREADS, anything but a positive whole number ends the
+// program at start rather than running with a guess.
+static int64_t fsh_worker_count(void) {
+  const char *given = getenv("FISH_WORKERS");
+  if (!given) {
+    long cores = sysconf(_SC_NPROCESSORS_ONLN);
+    return cores > 0 ? cores : 1;
+  }
+  char *end = NULL;
+  errno = 0;
+  long long n = strtoll(given, &end, 10);
+  if (*given < '0' || *given > '9' || *end != '\0' || errno != 0 || n < 1) {
+    fflush(NULL);
+    fprintf(stderr, "FISH_WORKERS must be a whole number of worker threads, at least 1, not '%s'\n", given);
+    exit(101);
+  }
+  return (int64_t)n;
+}
 static void fsh_background_start(void) {
-  long cores = sysconf(_SC_NPROCESSORS_ONLN);
-  fsh_workers = cores > 0 ? cores : 1;
+  fsh_workers = fsh_worker_count();
   fsh_queue *queues = calloc(fsh_workers, sizeof(fsh_queue));
   fsh_threads = calloc(fsh_workers, sizeof(pthread_t));
   fsh_queues = queues;
@@ -135,8 +154,7 @@ static void fsh_rt_start_background(void) {
 int32_t fsh_rt_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, void *frame, int64_t frame_size, int64_t output_size, void *out, const char *name, const char *site) {
   fsh_sim_init();
   if (fsh_sim_active) return fsh_sim_run(poll, drop, drop_output, frame, frame_size, output_size, out, name, site);
-  long cores = sysconf(_SC_NPROCESSORS_ONLN);
-  fsh_workers = cores > 0 ? cores : 1;
+  fsh_workers = fsh_worker_count();
   fsh_queues = calloc(fsh_workers, sizeof(fsh_queue));
   fsh_threads = calloc(fsh_workers, sizeof(pthread_t));
   fsh_main_task = fsh_rt_spawn(poll, drop, drop_output, frame, frame_size, output_size, name, site);

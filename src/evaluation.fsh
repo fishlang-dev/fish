@@ -8,7 +8,7 @@ import { Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
 import { literalText, type FixedType, integerInfo, type ArrayType, type MapType, type InteriorType, type SharedType, type BlockType, isFloat, isInteger, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type UnionType, isNumeric, type Type } from "./typing.fsh";
 import { heldAsSeveral, membersOf, sharedPlace } from "./places.fsh";
-import { MATH_CONSTANTS, REGEX_FLAGS } from "./context.fsh";
+import { isDyn, MATH_CONSTANTS, REGEX_FLAGS } from "./context.fsh";
 import { COMPARISON, type CodegenHost, Hooks, PAIR, consumeChild, declared, exprKey, floatConstant } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
 import { Futures } from "./futures.fsh";
@@ -298,6 +298,14 @@ export class Evaluation<H extends CodegenHost> {
         // A top-level const: a scalar or string baked where it is read, an aggregate read through
         // a pointer to its global.
         const read = this.host.callOf(e);
+        if (read !== undefined && this.host.bodyAt(read).name.startsWith("lazy ") && this.host.bodyAt(read).comptime === undefined) {
+          const at = this.host.lazyRead(read);
+          const get18 = this.host.cur().types.get(e)!;
+          if (this.host.isRef(get18)) return at;
+          const v = this.host.temp();
+          this.host.emit(`${v} = load ${this.host.llvm(get18)}, ptr ${at}`);
+          return v;
+        }
         if (read !== undefined && this.host.bodyAt(read).comptime === "const") {
           const get17 = this.host.cur().types.get(e)!;
           if (this.host.isRef(get17)) return this.host.constantGlobal(read);
@@ -317,6 +325,13 @@ export class Evaluation<H extends CodegenHost> {
           const froms: (LocalId | "this")[] = [...built.env];
           const inner = this.host.tables.arenas.instanceOf(built.of).id;
           return this.invocation().environment(inner, froms);
+        }
+        if (this.host.tables.cGlobalUses.has(e)) {
+          const loaded = this.host.temp();
+          const global = this.stdCalls().cGlobal(e.name, this.host.valueType(e));
+          const line = `${loaded} = load volatile ${this.host.llvm(this.host.valueType(e))}, ptr ${global}`;
+          this.host.emit(line);
+          return loaded;
         }
         const exported = this.host.tables.jsExports.get(e);
         if (exported !== undefined) {
@@ -352,6 +367,12 @@ export class Evaluation<H extends CodegenHost> {
       }
       case "member":
         if (this.host.tables.maths.has(e)) return floatConstant(MATH_CONSTANTS[e.name]!, "f64");
+        if (this.host.tables.finishedReads.has(e)) {
+          const [task, done, finished] = [this.host.value(e.object, false), this.host.temp(), this.host.temp()];
+          this.host.emit(`${done} = call i32 @fsh_rt_task_finished(ptr ${task})`);
+          this.host.emit(`${finished} = icmp ne i32 ${done}, 0`);
+          return finished;
+        }
         const held = this.host.cur().types.has(e.object) ? this.host.tables.typing.lower(this.host.valueType(e.object)) : undefined;
         const pattern = this.host.recOf(held);
         if (pattern?.kind === "regex") {
@@ -761,6 +782,17 @@ export class Evaluation<H extends CodegenHost> {
   // which keeps what it is given, a copy of its own released when the statement ends.
   store(this: Mut<this>, targetGiven: Ref<Expr>, result: string): string {
     const target = bare(targetGiven);
+    if (target.kind === "member" && isDyn(this.host.tables.typing, this.host.referent(this.host.valueType(target.object)))) {
+      this.dynamic().dynSet(target, result);
+      return result;
+    }
+    if (target.kind === "ident" && this.host.tables.cGlobalUses.has(target)) {
+      const type = this.host.cur().types.get(target)!;
+      const global = this.stdCalls().cGlobal(target.name, type);
+      const line = `store volatile ${this.host.llvm(type)} ${result}, ptr ${global}`;
+      this.host.emit(line);
+      return result;
+    }
     const setter = this.host.setterOf(target);
     if (setter !== undefined && target.kind === "member") {
       const type = this.host.cur().types.get(target)!;

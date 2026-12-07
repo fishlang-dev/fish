@@ -1,3 +1,70 @@
+// A stack overflow is reported as Rust reports one and ends the program as a panic does, with
+// 101, where it would otherwise die of a bare SIGSEGV. Each thread that runs a program's code
+// keeps an alternate stack for the handler, since the fault leaves none on its own, and the low
+// end of its stack; a fault below that end is the overflow, and any other gets the action that
+// was there before, and repeats as it would have.
+#if defined(_WIN32) || defined(__wasi__)
+static void fsh_stack_guard(const char *name) {}
+#else
+static _Thread_local uintptr_t fsh_stack_low = 0;
+static _Thread_local const char *fsh_stack_name = NULL;
+static struct sigaction fsh_stack_segv, fsh_stack_bus;
+static pthread_once_t fsh_stack_once = PTHREAD_ONCE_INIT;
+
+static void fsh_stack_fault(int sig, siginfo_t *info, void *context) {
+  uintptr_t at = (uintptr_t)info->si_addr;
+  // A frame larger than the guard page faults further below it, so the reach is generous.
+  if (fsh_stack_low != 0 && at < fsh_stack_low + 4096 && at + (64 << 20) > fsh_stack_low) {
+    fflush(stdout);
+    char message[160];
+    int n = snprintf(message, sizeof message, "\nthread '%s' has overflowed its stack\nfatal runtime error: stack overflow\n", fsh_stack_name);
+    ssize_t written = write(2, message, n > 0 && n < (int)sizeof message ? (size_t)n : 0);
+    (void)written;
+    _exit(101);
+  }
+  sigaction(sig, sig == SIGBUS ? &fsh_stack_bus : &fsh_stack_segv, NULL);
+}
+
+static void fsh_stack_start(void) {
+  struct sigaction caught;
+  memset(&caught, 0, sizeof caught);
+  caught.sa_sigaction = fsh_stack_fault;
+  sigemptyset(&caught.sa_mask);
+  caught.sa_flags = SA_SIGINFO | SA_ONSTACK;
+  sigaction(SIGSEGV, &caught, &fsh_stack_segv);
+  // macOS reports a guard page fault as SIGBUS.
+  sigaction(SIGBUS, &caught, &fsh_stack_bus);
+}
+
+static void fsh_stack_guard(const char *name) {
+  // A sanitizer reports overflows itself, and frees each thread's alternate stack as its own.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+  (void)name;
+  return;
+#endif
+#endif
+  pthread_once(&fsh_stack_once, fsh_stack_start);
+  stack_t alt;
+  alt.ss_size = 64 << 10;
+  alt.ss_sp = malloc(alt.ss_size);
+  alt.ss_flags = 0;
+  if (!alt.ss_sp || sigaltstack(&alt, NULL) != 0) return;
+#ifdef __APPLE__
+  pthread_t self = pthread_self();
+  fsh_stack_low = (uintptr_t)pthread_get_stackaddr_np(self) - pthread_get_stacksize_np(self);
+#else
+  pthread_attr_t attr;
+  void *low;
+  size_t size;
+  if (pthread_getattr_np(pthread_self(), &attr) != 0) return;
+  if (pthread_attr_getstack(&attr, &low, &size) == 0) fsh_stack_low = (uintptr_t)low;
+  pthread_attr_destroy(&attr);
+#endif
+  fsh_stack_name = name;
+}
+#endif
+
 // The program's arguments, kept from main for process.argv, which holds the runtime's
 // path, the script's, then the arguments; a Fish program is both, so its path comes twice.
 static int32_t fsh_argc = 0;
@@ -5,6 +72,7 @@ static char **fsh_argv = NULL;
 static char fsh_exe[PATH_MAX];
 
 void fsh_rt_args(int32_t argc, char **argv) {
+  fsh_stack_guard("main");
   fsh_argc = argc;
   fsh_argv = argv;
   char found[PATH_MAX];

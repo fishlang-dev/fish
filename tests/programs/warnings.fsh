@@ -137,3 +137,99 @@ function main() {
   function g(): i64 { return 2; }
   console.log("unreached");
 }
+// case: warn_unreachable_compound
+// expect: 1
+// expect: 0
+// expect: 3
+// expect: zero
+// expect: 3
+// expect: positive
+// expect: default
+// expect: 4
+// warning: warn_unreachable_compound.fsh:22:3: warning[W0002]: unreachable code after an 'if' whose branches all leave
+// warning: warn_unreachable_compound.fsh:33:5: warning[W0002]: unreachable code after an 'if' whose branches all leave
+// warning: warn_unreachable_compound.fsh:38:3: warning[W0002]: unreachable code after 'return'
+// warning: warn_unreachable_compound.fsh:50:3: warning[W0002]: unreachable code after a 'try' every path of which leaves
+// warning: warn_unreachable_compound.fsh:59:3: warning[W0002]: unreachable code after a 'switch' whose cases all leave
+// warning: warn_unreachable_compound.fsh:65:3: warning[W0002]: unreachable code after a loop nothing breaks out of
+// An 'if' without an 'else', and a loop, switch or labeled block a 'break' leaves, warn of nothing.
+function pick(n: i64): i64 {
+  if (n > 0) {
+    return 1;
+  } else {
+    return 2;
+  }
+  console.log("after if");
+}
+function loop(n: i64): i64 {
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    if (i % 2 === 0) {
+      total += i;
+      continue;
+    } else {
+      break;
+    }
+    console.log("after branches");
+  }
+  {
+    return total;
+  }
+  console.log("after block");
+}
+function risky(n: i64): i64 throws string {
+  if (n < 0) throw "negative";
+  return n;
+}
+function guarded(n: i64): i64 {
+  try {
+    return risky(n);
+  } catch {
+    return 0;
+  }
+  console.log("after try");
+}
+function name(n: i64): string {
+  switch (n) {
+    case 0:
+      return "zero";
+    default:
+      return "many";
+  }
+  console.log("after switch");
+}
+function spin(): void {
+  while (true) {
+    process.exit(0);
+  }
+  console.log("after loop");
+}
+function kept(n: i64): i64 {
+  if (n > 0) {
+    console.log("positive");
+  }
+  while (true) {
+    if (n > 1) break;
+    return 3;
+  }
+  switch (n) {
+    case 0:
+      break;
+    default:
+      console.log("default");
+  }
+  outer: {
+    if (n > 2) break outer;
+    return 4;
+  }
+  return 5;
+}
+function main() {
+  console.log(pick(1));
+  console.log(loop(4));
+  console.log(guarded(3));
+  console.log(name(0));
+  console.log(kept(0));
+  console.log(kept(2));
+}
+

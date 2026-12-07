@@ -587,6 +587,44 @@ facts.set("exit", code);`);
   removed(dir);
 }, { timeout: 20_000 });
 
+test("a written type, a class's heritage and a re-exported import go to their declarations", () => {
+  const dir = scratch("fishc-lsp-");
+  made(join(dir, "typerefs"));
+  const declaring = "export interface Shape {\n  area(): i64;\n}\nexport class Base {\n  n: i64 = 2;\n}\nexport type Id = i64;\n";
+  file(dir, "typerefs/a.fsh", declaring);
+  file(dir, "typerefs/b.fsh", 'export { Shape, Base } from "./a.fsh";\nexport * from "./a.fsh";\n');
+  const src = 'import { Shape, Base, type Id } from "./b.fsh";\ntype Alias = Shape;\nclass Circle extends Base implements Shape {\n  area(): i64 {\n    return this.n * 3;\n  }\n}\nfunction first<Base>(xs: Base[]): usize {\n  return xs.length;\n}\nfunction main() {\n  const id: Id = 7;\n  const c: Alias = new Circle();\n  console.log(id, c.area(), first([1]));\n}\n';
+  file(dir, "typerefs/main.fsh", src);
+  const refs = ',"context":{"includeDeclaration":true}';
+  let driver = `const uri = uriOf(join(dir, "typerefs/main.fsh"));
+let s = await started(fishc, dir, 0);
+await opened(s, uri, ${JSON.stringify(src)});
+const _first = await s.next(published(uri));
+facts.set("a", uriOf(join(dir, "typerefs/a.fsh")));
+`;
+  const asks: [string, string][] = [["alias", "Shape;"], ["extends", "Base implements"], ["implements", "Shape {"], ["annotation", "Id = 7"], ["imported", "Shape, Base, type"], ["param", "Base[]"]];
+  for (const [name, text] of asks) {
+    driver += `const ${name}At = await asked(s, "textDocument/definition", uri, ${JSON.stringify(spot(src, text, 1))});
+facts.set("${name}", canon(${name}At));
+`;
+  }
+  driver += `const aliased = await asked(s, "textDocument/references", uri, ${JSON.stringify(spot(src, "Alias =", 1))}, ${JSON.stringify(refs)});
+facts.set("aliased", starts(aliased));
+const code = await finish(s);
+facts.set("exit", code);`;
+  const r = run(dir, driver);
+  const into = (text: string) => `{"range":{"end":${spot(declaring, text, text.length)},"start":${spot(declaring, text)}},"uri":${JSON.stringify(fact(r, "a"))}}`;
+  same(fact(r, "alias"), into("Shape"), "the alias's type");
+  same(fact(r, "extends"), into("Base"), "the class's base");
+  same(fact(r, "implements"), into("Shape"), "the implemented interface");
+  same(fact(r, "annotation"), into("Id"), "the annotation's type");
+  same(fact(r, "imported"), into("Shape"), "the import through the re-export");
+  assert(!fact(r, "param").includes("a.fsh"), `a type parameter goes nowhere else: ${fact(r, "param")}`);
+  same(fact(r, "aliased"), `[${spot(src, "Alias =")},${spot(src, "Alias = new")}]`, "the alias's references");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 60_000 });
+
 test("an importer sees an open file's unsaved text, breaking and fixing it", () => {
   const dir = scratch("fishc-lsp-");
   made(join(dir, "unsaved"));
@@ -833,6 +871,36 @@ facts.set("exit", code);`);
   same(fact(r, "members"), want, "the members after the '.'");
   same(fact(r, "typed"), want, "the members as the name is typed");
   same(fact(r, "outside"), `{"isIncomplete":false,"items":[]}`, "completion away from a '.'");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 60_000 });
+
+test("an enum's members and a class's static fields are completed, defined and referenced", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = "enum Color {\n  Red,\n  Green,\n}\nclass Counter {\n  static readonly limit: i64 = 10;\n}\nfunction main() {\n  const c = Color.Green;\n  console.log(c === Color.Red, Counter.limit, Color.Green);\n}\n";
+  file(dir, "statics.fsh", src);
+  const refs = ',"context":{"includeDeclaration":true}';
+  const r = run(dir, `const uri = uriOf(join(dir, "statics.fsh"));
+let s = await started(fishc, dir, 0);
+await opened(s, uri, ${JSON.stringify(src)});
+const _first = await s.next(published(uri));
+const members = await asked(s, "textDocument/completion", uri, ${JSON.stringify(spot(src, "Color.Green;", 11))});
+facts.set("members", canon(members));
+const statics = await asked(s, "textDocument/completion", uri, ${JSON.stringify(spot(src, "Counter.limit,", 13))});
+facts.set("statics", canon(statics));
+const member = await asked(s, "textDocument/definition", uri, ${JSON.stringify(spot(src, "Color.Red,", 7))});
+facts.set("member", canon(at(at(member, "range"), "start")));
+const field = await asked(s, "textDocument/definition", uri, ${JSON.stringify(spot(src, "Counter.limit,", 9))});
+facts.set("field", canon(at(at(field, "range"), "start")));
+const green = await asked(s, "textDocument/references", uri, ${JSON.stringify(spot(src, "Green,", 1))}, ${JSON.stringify(refs)});
+facts.set("green", starts(green));
+const code = await finish(s);
+facts.set("exit", code);`);
+  same(fact(r, "members"), `{"isIncomplete":false,"items":[{"kind":20,"label":"Red"},{"kind":20,"label":"Green"}]}`, "the enum's members");
+  same(fact(r, "statics"), `{"isIncomplete":false,"items":[{"kind":5,"label":"limit"}]}`, "the class's static fields");
+  same(fact(r, "member"), spot(src, "Red,"), "Color.Red's definition");
+  same(fact(r, "field"), spot(src, "limit:"), "Counter.limit's definition");
+  same(fact(r, "green"), `[${spot(src, "Green,")},${spot(src, "Green;")},${spot(src, "Green);")}]`, "Color.Green's references");
   exited(r, 0);
   removed(dir);
 }, { timeout: 60_000 });

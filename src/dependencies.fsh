@@ -328,6 +328,14 @@ function reached(all: Package[]): Package[] {
 
 export const LOCKFILE = "fish.lock";
 
+// Where a package came from, as fish.lock in `rootDir` writes it.
+export function sourceOf(p: Ref<Package>, rootDir: string): string {
+  const git: Ref<{ url: string; commit: string } | undefined> = p.git;
+  const registry: Ref<{ url: string; version: string; unsafe: boolean } | undefined> = p.registry;
+  const near = relative(rootDir, p.dir);
+  return git !== undefined ? `git+${git.url}#${git.commit}` : registry !== undefined ? `registry+${registry.url}` : `path+${near !== "" ? near : "."}`;
+}
+
 // A lockfile table's string or boolean at `key`, when it has one of that kind there.
 function stringAt(t: Ref<Table>, key: string): string | undefined {
   const found = t.keys.get(key);
@@ -362,8 +370,7 @@ function lock(locking: Ref<Locking>, packages: Ref<Package[]>, rootDir: string, 
     if (own.has(p.dir)) continue;
     const git: Ref<{ url: string; commit: string } | undefined> = p.git;
     const registry: Ref<{ url: string; version: string; unsafe: boolean } | undefined> = p.registry;
-    const near = relative(rootDir, p.dir);
-    const source = git !== undefined ? `git+${git.url}#${git.commit}` : registry !== undefined ? `registry+${registry.url}` : `path+${near !== "" ? near : "."}`;
+    const source = sourceOf(p, rootDir);
     const checksum = git !== undefined || registry !== undefined ? `sha256:${checksumOf(p.dir)}` : undefined;
     const before = recorded.get(p.manifest.name);
     // The same source at the same version should be the same files; a new version is just new.
@@ -637,25 +644,30 @@ function isOne(v: Ref<TomlValue>): boolean {
   return typeof v === "number" && v === 1;
 }
 
-// A fetched package's files, by their paths inside it.
+// A fetched package's files, by their paths inside it. A `local` package, one being worked on, is
+// read without its hidden entries, its build output and its node_modules, and without the packages
+// nested in it.
 /** @throws {IoError} */
-function filesUnder(dir: string, at: string): string[] {
+function filesUnder(dir: string, at: string, local = false): string[] {
   let out: string[] = [];
   for (const name of readdirSync(join(dir, at))) {
     const path = at !== "" ? `${at}/${name}` : name;
     // A link is hashed as where it points, so adding or changing one changes the sum.
-    if (lstatSync(join(dir, path)).isDirectory()) out = out.concat(filesUnder(dir, path));
+    const isDir = lstatSync(join(dir, path)).isDirectory();
+    if (local && (name.startsWith(".") || (isDir && (name === "target" || name === "node_modules" || existsSync(join(dir, path, MANIFEST)))))) continue;
+    if (isDir) out = out.concat(filesUnder(dir, path, local));
     else out.push(path);
   }
   return out;
 }
 
 // The sha256 of every file of a fetched package, by sorted relative path: it is a copy nothing
-// should change, so any change to anything a build could read from it changes the sum.
+// should change, so any change to anything a build could read from it changes the sum. A `local`
+// package's is of its files as `filesUnder` reads them.
 /** @throws {IoError} */
-export function checksumOf(dir: string): string {
+export function checksumOf(dir: string, local = false): string {
   let hash = createHash("sha256");
-  let paths = filesUnder(dir, "");
+  let paths = filesUnder(dir, "", local);
   paths.sort();
   for (const path of paths) {
     const at = join(dir, path);

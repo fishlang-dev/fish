@@ -624,7 +624,8 @@ export class Rendering<H extends CodegenHost> {
     const option = this.host.tables.typing.lower(held) as UnionType;
     const dyn = this.host.tables.typing.rec(option).members.find((m) => m !== "null") as DynType;
     const [yes, after] = [this.host.label(), this.host.label()];
-    const line4 = `br i1 ${new Conversions(this.host).holds(cause, option, [dyn])}, label %${yes}, label %${after}`;
+    const causes: Type[] = [dyn];
+    const line4 = `br i1 ${new Conversions(this.host).holds(cause, option, causes)}, label %${yes}, label %${after}`;
     this.host.emit(line4);
     this.host.startBlock(yes);
     let inner: string;
@@ -635,8 +636,8 @@ export class Rendering<H extends CodegenHost> {
       inner = this.host.temp();
       this.host.emit(`${data} = extractvalue ${DYN} ${d}, 0`);
       this.host.emit(`${table} = extractvalue ${DYN} ${d}, 1`);
-      // The slot after its fields prints the boxed value as its own type does.
-      const line5 = `${inner} = call ptr ${this.dynamic().vslot(table, this.host.tables.typing.rec(this.host.tables.typing.rec(dyn).of).methods.length + this.host.tables.typing.rec(this.host.tables.typing.rec(dyn).of).fields.length)}(ptr ${data}, i64 ${depth})`;
+      // The slot after its fields' getters and setters prints the boxed value as its own type does.
+      const line5 = `${inner} = call ptr ${this.dynamic().vslot(table, this.host.tables.typing.rec(this.host.tables.typing.rec(dyn).of).methods.length + 2 * this.host.tables.typing.rec(this.host.tables.typing.rec(dyn).of).fields.length)}(ptr ${data}, i64 ${depth})`;
       this.host.emit(line5);
     }
     const line6 = `call void @fsh_rt_insp_field(ptr ${node}, ptr ${this.host.cString("[cause]")}, ptr ${inner})`;

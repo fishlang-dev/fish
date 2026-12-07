@@ -5,8 +5,8 @@ import { Lowering } from "./arithmetic.fsh";
 import type { Expr, Span } from "./parser.fsh";
 import { DYN, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
-import { copyMethod, type FutureType, type GeneratorType, type InteriorType, type SharedType, type BlockType, type DynType, type Method, type Field, type ClassType, type ObjectType, type UnionType, type Type } from "./typing.fsh";
-import { isDyn, UDP_OPTIONS } from "./context.fsh";
+import { copyField, copyMethod, type FutureType, type GeneratorType, type InteriorType, type SharedType, type BlockType, type DynType, type Method, type Field, type ClassType, type ObjectType, type UnionType, type Type } from "./typing.fsh";
+import { isDyn, TCP_OPTIONS, UDP_OPTIONS } from "./context.fsh";
 import { type CodegenHost, Hooks, declared, exprKey, isPlace, quoted, typeOwner } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
 import { Futures } from "./futures.fsh";
@@ -135,6 +135,7 @@ export class Dynamic<H extends CodegenHost> {
       if (!this.host.cur().types.has(e)) this.host.pending.push({ v: made, type: "string" });
       return made;
     }
+    if (callee.name === "tryAcquire" || callee.name === "trySend" || callee.name === "tryReceive") return this.blockTry(e, callee, t, handle);
     if (callee.name === "available" || callee.name === "close") {
       const result = this.host.temp();
       if (callee.name === "close") {
@@ -145,6 +146,7 @@ export class Dynamic<H extends CodegenHost> {
       return result;
     }
     if (this.host.tables.typing.rec(t).which === "UdpSocket" && UDP_OPTIONS.includes(callee.name)) return this.udpOption(e, callee, handle);
+    if (this.host.tables.typing.rec(t).which === "TcpStream" && TCP_OPTIONS.includes(callee.name)) return this.tcpOption(e, callee, handle);
     if (callee.name === "addPermits") {
       const slots = this.host.value(e.args[0]!, false);
       this.slotsChecked(slots, e);
@@ -168,6 +170,38 @@ export class Dynamic<H extends CodegenHost> {
     }
     return this.host.signalled(e, future, frame);
   }
+
+
+  // A try that never waits: 'tryAcquire' a Permit or null, 'tryReceive' the oldest value or null,
+  // and 'trySend' null once the value is in, or the value back from its slot.
+  blockTry(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: BlockType, handle: string): string {
+    const option = this.host.cur().types.get(e)!;
+    const none = this.host.convert("zeroinitializer", "null", option);
+    const [got, result] = [this.host.temp(), this.host.temp()];
+    if (callee.name === "tryAcquire") {
+      const permit = this.host.temp();
+      this.host.emit(`${permit} = call ptr @fsh_rt_semaphore_try_acquire(ptr ${handle})`);
+      this.host.emit(`${got} = icmp ne ptr ${permit}, null`);
+      const permitType = this.host.tables.typing.blockType("Permit");
+      const some = this.host.convert(permit, permitType, option);
+      this.host.emit(`${result} = select i1 ${got}, ${this.host.llvm(option)} ${some}, ${this.host.llvm(option)} ${none}`);
+      return result;
+    }
+    const of = this.host.tables.typing.lower(this.host.tables.typing.rec(t).of);
+    const [slot, outcome, read] = [this.host.alloca(this.host.llvm(of)), this.host.temp(), this.host.temp()];
+    if (callee.name === "trySend") {
+      const line = `store ${this.host.llvm(of)} ${this.transfers().owned(e.args[0]!)}, ptr ${slot}`;
+      this.host.emit(line);
+    }
+    this.host.emit(`${outcome} = call i32 @fsh_rt_channel_${callee.name === "trySend" ? "try_send" : "try_receive"}(ptr ${handle}, ptr ${slot})`);
+    this.host.emit(`${got} = icmp ne i32 ${outcome}, 0`);
+    this.host.emit(`${read} = load ${this.host.llvm(of)}, ptr ${slot}`);
+    const some = this.host.convert(read, of, option);
+    const [first, second] = callee.name === "trySend" ? [none, some] : [some, none];
+    this.host.emit(`${result} = select i1 ${got}, ${this.host.llvm(option)} ${first}, ${this.host.llvm(option)} ${second}`);
+    return result;
+  }
+
 
   // A semaphore's slots, which can't be negative.
   slotsChecked(this: Mut<this>, slots: string, e: Ref<Extract<Expr, { kind: "call" }>>): void {
@@ -201,6 +235,34 @@ export class Dynamic<H extends CodegenHost> {
     const part = this.host.cur().raises.get(e)!.from as ClassType;
     const ioError2 = this.host.ioError(parts, part);
     this.host.raised(e, ioError2);
+    this.host.startBlock(good);
+    return undefined;
+  }
+
+  // A TcpStream's option, set at once: a flag widened to an i64, or milliseconds, then a
+  // keepalive's initial delay. Left out, a flag is true for 'setNoDelay' and false for
+  // 'setKeepAlive', and the delay 0. A failure raises the IoError the runtime gave the parts of.
+  tcpOption(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, callee: Ref<Extract<Expr, { kind: "member" }>>, handle: string): string | undefined {
+    const which = TCP_OPTIONS.indexOf(callee.name);
+    let value = which === 0 ? "1" : "0";
+    if (e.args.length > 0) {
+      value = this.host.value(e.args[0]!, false);
+      if (which < 2) {
+        const wide = this.host.temp();
+        this.host.emit(`${wide} = zext i1 ${value} to i64`);
+        value = wide;
+      }
+    }
+    const extra = e.args.length > 1 ? this.host.value(e.args[1]!, false) : "0";
+    const [parts, status, failed, bad, good] = [this.host.alloca("[4 x ptr]"), this.host.temp(), this.host.temp(), this.host.label(), this.host.label()];
+    this.host.emit(`store [4 x ptr] zeroinitializer, ptr ${parts}`);
+    this.host.emit(`${status} = call i32 @fsh_rt_tcp_option(ptr ${handle}, i32 ${which}, i64 ${value}, i64 ${extra}, ptr ${parts})`);
+    this.host.emit(`${failed} = icmp ne i32 ${status}, 1`);
+    this.host.emit(`br i1 ${failed}, label %${bad}, label %${good}`);
+    this.host.startBlock(bad);
+    const part = this.host.cur().raises.get(e)!.from as ClassType;
+    const thrown = this.host.ioError(parts, part);
+    this.host.raised(e, thrown);
     this.host.startBlock(good);
     return undefined;
   }
@@ -241,13 +303,20 @@ export class Dynamic<H extends CodegenHost> {
   // A value moved into a new Dyn's block, with the vtable of its type for the Dyn's interface.
   box(this: Mut<this>, v: string, type: Type, to: DynType): string {
     const [made, dyn] = [this.host.temp(), this.host.temp()];
-    const block = this.dynBlock(type, this.host.tables.typing.sharesDyn(to));
+    const block = this.dynBlock(type, this.sharesDyn(to));
     this.host.emit(`store ${this.host.llvm(type)} ${v}, ptr ${block}`);
     this.host.emit(`${made} = insertvalue ${DYN} undef, ptr ${block}, 0`);
     const line = `${dyn} = insertvalue ${DYN} ${made}, ptr ${this.vtable(type, to)}, 1`;
     this.host.emit(line);
     return dyn;
   }
+
+  // A Dyn whose interface lets a field be written isn't shared, so a write through one Dyn never
+  // shows through its clone or copy.
+  sharesDyn(to: DynType): boolean {
+    return this.host.tables.typing.sharesDyn(to) && this.host.tables.typing.rec(this.host.tables.typing.rec(to).of).fields.every((f) => f.readonly === true);
+  }
+
 
   // The vtable of a type for an interface: drop the block, copy it (the compiler's copies),
   // clone it as '.clone()' would (null when the type can't be), then a slot per member. A
@@ -263,7 +332,7 @@ export class Dynamic<H extends CodegenHost> {
     this.host.vtables.set(key, name);
     const table = this.host.tables.dynMembers.get(key)!;
     let slots: string[];
-    if (this.host.tables.typing.sharesDyn(to)) {
+    if (this.sharesDyn(to)) {
       // A shared Dyn's '.clone()' runs its class's own clone when it has one, and otherwise shares.
       const own = table.clone !== undefined && table.clone !== "copy";
       slots = [this.dynRelease(type, n), "@fsh_rt_dyn_retain", own === true ? this.dynClone(type, n, table, true) : "@fsh_rt_dyn_retain"];
@@ -405,7 +474,7 @@ export class Dynamic<H extends CodegenHost> {
 
   // A slot per interface member: each method, then each field. A method giving an interface
   // type can't be called through a Dyn, so its slot is null.
-  dynSlots(this: Mut<this>, type: Type, n: string, to: DynType, { methods, fields }: DynTable): string[] {
+  dynSlots(this: Mut<this>, type: Type, n: string, to: DynType, { methods, fields, setters }: DynTable): string[] {
     // A boxed future's slots are its poll, which takes its frame as the block, and its cancel.
     if (this.host.tables.typing.promiseElement(this.host.tables.typing.rec(to).of) !== undefined) {
       if (this.host.tables.typing.leafOf.get(type as FutureType)?.method === "next") return this.nextSlots(type as FutureType, n);
@@ -423,7 +492,15 @@ export class Dynamic<H extends CodegenHost> {
       if (abstract(this.host, declared[i]!.returns) || i >= methods.length || methods[i] === undefined) made.push("null");
       else made.push(this.methodThunk(`@"fsh.dyn.${n}.${quoted(declared[i]!.name)}"`, type, declared[i]!, methods[i]!));
     }
-    return [...made, ...this.host.tables.typing.rec(this.host.tables.typing.rec(to).of).fields.map((f, i) => this.fieldThunk(`@"fsh.dyn.${n}.get ${quoted(f.name)}"`, type, f, fields[i as usize]))];
+    const declaredFields = this.host.tables.typing.rec(this.host.tables.typing.rec(to).of).fields.map((f) => copyField(f));
+    for (let i: usize = 0; i < declaredFields.length; i++) made.push(this.fieldThunk(`@"fsh.dyn.${n}.get ${quoted(declaredFields[i]!.name)}"`, type, declaredFields[i]!, fields[i]));
+    // Then a slot per field writing it, empty for a read-only one.
+    for (let i: usize = 0; i < declaredFields.length; i++) {
+      const f: Ref<Field> = declaredFields[i]!;
+      const setter = setters !== undefined ? setters[i] : undefined;
+      made.push(f.readonly === true ? "null" : this.fieldSetThunk(`@"fsh.dyn.${n}.set ${quoted(f.name)}"`, type, f, setter, fields[i]));
+    }
+    return made;
   }
 
   // A boxed async generator's `next()`: its future, borrowing the generator in the block, boxed.
@@ -701,6 +778,63 @@ export class Dynamic<H extends CodegenHost> {
     return name;
   }
 
+  // A slot writing a field through a Dyn: the field where the value keeps it, dropping what it
+  // held, or the class's setter. A field given by a getter alone can't be written, which a Dyn
+  // only finds out once it holds the value.
+  fieldSetThunk(this: Mut<this>, name: string, type: Type, f: Ref<Field>, setter: InstanceId | undefined, getter: InstanceId | undefined): string {
+    this.thunk(name, "void", (cg) => {
+      const r = cg.recOf(type);
+      if (setter !== undefined) {
+        const owner = cg.bodyAt(setter).owner;
+        const self = r?.kind === "class" && owner !== undefined && owner !== type ? cg.upcast("%p", type as ClassType, owner) : "%p";
+        // A getter and its setter have one type, which the checker holds them to.
+        const takes = getter !== undefined ? cg.inst(getter).returns : f.type;
+        const converted = cg.convert("%v", f.type, takes);
+        const given = `${cg.llvm(takes)} ${converted}`;
+        new Transfers(cg).invoke(setter, self, [given]);
+        cg.emit("ret void");
+        return;
+      }
+      if (getter !== undefined) {
+        const start = cg.bodyAt(getter).start;
+        const end = cg.bodyAt(getter).end;
+        const at = cg.where({ start, end });
+        const message = `panicked at ${at}:\ncannot set '${f.name}' through a Dyn: '${cg.tables.typing.show(type)}' gives it with a getter alone\n`;
+        const text = cg.cString(message);
+        const line = `call void @fsh_rt_panic(ptr ${text})`;
+        new Transfers(cg).unwinding(line);
+        cg.emit("unreachable");
+        return;
+      }
+      const holder = type as ObjectType | ClassType;
+      const own = cg.tables.typing.field(holder, f.name)!.type;
+      const at = cg.temp();
+      cg.emit(`${at} = getelementptr ${cg.llvm(holder)}, ptr %p, i32 0, ${cg.tables.typing.fieldPath(holder, f.name).map((i) => `i32 ${i}`).join(", ")}`);
+      const value = cg.convert("%v", f.type, own);
+      const old = cg.temp();
+      if (cg.needsDrop(own)) cg.emit(`${old} = load ${cg.llvm(own)}, ptr ${at}`);
+      cg.emit(`store ${cg.llvm(own)} ${value}, ptr ${at}`);
+      if (cg.needsDrop(own)) cg.dispose(old, own);
+      cg.emit("ret void");
+    }, [`${this.host.llvm(f.type)} %v`]);
+    return name;
+  }
+
+  // A field written through a Dyn: through its slot after the getters'.
+  dynSet(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>, v: string): void {
+    const t = this.host.referent(this.host.cur().types.get(e.object)!) as DynType;
+    const of = this.host.tables.typing.rec(t).of;
+    const methods = this.host.tables.typing.rec(of).methods.length;
+    const fields = this.host.tables.typing.rec(of).fields.map((f) => copyField(f));
+    const at = fields.findIndex((f) => f.name === e.name) as usize;
+    const type = fields[at]!.type;
+    const [data, table] = this.opened(e.object, false);
+    const fn = this.vslot(table, methods + fields.length + at);
+    const held = this.host.holding(v, type);
+    this.host.letGo(v, held);
+    this.transfers().unwinding(`call void ${fn}(ptr ${data}, ${this.host.llvm(type)} ${v})`);
+  }
+
   // `d.clone()`: a new Dyn with the clone its vtable gives, or a panic when its value can't be.
   dynCloned(this: Mut<this>, e: Ref<Span>, object: Ref<Expr>): string {
     const dyn = this.host.temp();
@@ -960,6 +1094,7 @@ export class Dynamic<H extends CodegenHost> {
     } else {
       leftovers = undefined;
     }
+    if (e.callee.kind === "member" && e.callee.name === "tryLock") return this.lockTry(e, t, at, env, leftovers);
     const reading = e.callee.kind === "member" && e.callee.name === "read";
     if (rc) this.host.borrowRc(at, { start: e.start, end: e.end }, reading);
     else this.host.takeLock(at, { start: e.start, end: e.end }, this.host.tables.typing.rec(t).which === "Lock" ? "fsh_rt_lock" : reading ? "fsh_rt_read_lock" : "fsh_rt_write_lock");
@@ -973,6 +1108,44 @@ export class Dynamic<H extends CodegenHost> {
     if ((result !== undefined && result !== "") && !this.host.cur().types.has(e) && this.host.needsDrop(returns)) this.host.pending.push({ v: result, type: returns });
     return result;
   }
+
+
+  // 'tryLock': the callback runs as in 'update' when the word is free now. When another thread or
+  // an 'update' running here holds it, the callback is dropped uncalled and gives false or null.
+  lockTry(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, t: InteriorType, at: string, env: string, leftovers: ((cg: Mut<H>) => void) | undefined): string {
+    const span = { start: e.start, end: e.end };
+    const lock = this.host.tables.typing.rec(t).which === "Lock";
+    const gives = this.host.cur().types.get(e)!;
+    const [taken, poisoned, free, inside, got] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+    const [run, busy, done] = [this.host.label(), this.host.label(), this.host.label()];
+    const slot = this.host.alloca(this.host.llvm(gives));
+    const site = this.host.panicAt(span);
+    this.host.emit(`${taken} = call i32 @fsh_rt_try_${lock ? "lock" : "write_lock"}(ptr ${at}, ptr ${site})`);
+    this.host.emit(`${poisoned} = icmp eq i32 ${taken}, 2`);
+    new Lowering(this.host).panicIf(poisoned, "a task panicked while holding this lock, so the value it guards may be half changed", span);
+    this.host.emit(`${free} = icmp eq i32 ${taken}, 0`);
+    this.host.emit(`br i1 ${free}, label %${run}, label %${busy}`);
+    // The busy side comes first: it drops the callback's captures, which the call then takes.
+    this.host.startBlock(busy);
+    if (leftovers !== undefined) leftovers(this.host);
+    const none = gives === "boolean" ? "false" : this.host.convert("zeroinitializer", "null", gives);
+    this.host.emit(`store ${this.host.llvm(gives)} ${none}, ptr ${slot}`);
+    this.host.emit(`br label %${done}`);
+    this.host.startBlock(run);
+    this.host.emit(`${inside} = getelementptr ${this.host.llvm(t)}, ptr ${at}, i32 0, i32 1`);
+    const target = this.host.callOf(e.args[0]!)!;
+    const chosen: string[] = this.host.bodyAt(target).params.length > 0 ? [`ptr ${inside}`] : [];
+    const result = this.transfers().invoke(target, env, chosen, exprKey(e), new Hooks<H>(leftovers, undefined));
+    this.host.emit(`call void @fsh_rt_unlock(ptr ${at})`);
+    const returns = this.host.inst(target).returns;
+    const ran = gives === "boolean" ? "true" : this.host.convert(result!, returns, gives);
+    this.host.emit(`store ${this.host.llvm(gives)} ${ran}, ptr ${slot}`);
+    this.host.emit(`br label %${done}`);
+    this.host.startBlock(done);
+    this.host.emit(`${got} = load ${this.host.llvm(gives)}, ptr ${slot}`);
+    return got;
+  }
+
 
   // A Cell's method: a plain load or store where it lives, which only one thread can reach.
   cellCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: InteriorType, at: string): string | undefined {

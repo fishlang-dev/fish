@@ -11,6 +11,9 @@ class Html {
   static raw(trusted: string): Html { return new Html(trusted); }
   // Plain text as markup, escaped as a string in an element is.
   static escape(text: string): Html { return new Html(__htmlEscape(text)); }
+  // The stylesheet fish.toml names under [jsx], with only the rules the program's JSX classes
+  // reach, made while compiling; nothing when it names none.
+  static stylesheet(): string { return __htmlStylesheet(); }
   // The fragments in order, none escaped again; a string separator is text, so it is escaped,
   // and an Html one is markup already.
   static join(parts: Ref<Html[]>, sep?: string | Html): Html {

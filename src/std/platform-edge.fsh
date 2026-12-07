@@ -8,7 +8,7 @@ async function __edgeReply(res: Response): Promise<string> {
   let out = '{"status":' + String(res.status) + ',"headers":[';
   for (let i: usize = 0; i < res.headers.names.length; i++) {
     if (i > 0) out += ",";
-    out += "[" + JSON.stringify(res.headers.names[i]!) + "," + JSON.stringify(res.headers.values[i]!) + "]";
+    out += "[" + JSON.stringify(res.headers.names[i]!) + "," + JSON.stringify(res.headers.__values[i]!) + "]";
   }
   return out + '],"body":' + JSON.stringify(bytes.toBase64()) + "}";
 }

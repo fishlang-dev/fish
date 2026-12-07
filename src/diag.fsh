@@ -74,6 +74,10 @@ export function movedOffset(s: Ref<Source>, offset: usize): usize {
 // A user-facing compile error pointing at a [start, end) source range, with its code from
 // src/codes.fsh. `sources` holds the program's other files, when it spans several, and `names` the
 // names its compilation made up, both given by `named` where the error leaves the compilation.
+// The code of a note: what comptime code printed, reported beside the warnings at the call that
+// printed it, which is neither an error nor a warning.
+export const NOTE = "note";
+
 export class CompileError extends Error {
   code: string;
   start: usize;
@@ -228,7 +232,7 @@ export class Lines {
 // source line with a caret underline, then the same for its note. Only errors and warnings show
 // the code: lint findings render through here under their rule's name. A group renders each
 // error, a blank line apart, then a line counting them, as Rust's does. With `colour`, the
-// label and caret line are painted for a terminal.
+// location, label, message and caret line are painted for a terminal, as rustc paints them.
 export function formatError(e: Ref<CompileError>, path: string, program: string, kind = "error", colour = false): string {
   let lines = new Lines();
   if (e.errors.length > 1) {
@@ -244,8 +248,9 @@ export function formatError(e: Ref<CompileError>, path: string, program: string,
 // One error, rendered against its group's sources when it has none of its own, and with the
 // names its group's compilation made up.
 function rendered(e: Ref<CompileError>, group: Ref<CompileError>, path: string, program: string, kind: string, colour: boolean, lines: Mut<Lines>): string {
-  const head = kind === "error" || kind === "warning" ? `${kind}[${e.code}]` : kind;
-  const tone = kind === "error" ? RED : kind === "warning" ? YELLOW : BOLD;
+  const as = e.code === NOTE ? "note" : kind;
+  const head = as === "error" || as === "warning" ? `${as}[${e.code}]` : as;
+  const tone = as === "error" ? RED : as === "warning" ? YELLOW : BOLD;
   const sources: Ref<Source[]> = e.sources.length > 0 ? e.sources : group.sources;
   const out = noteLines(head, e, tone, group, path, program, sources, colour, lines);
   return (e.note === undefined ? out : out.concat(noteLines("note", e.note!, BOLD, group, path, program, sources, colour, lines))).join("\n");
@@ -263,10 +268,39 @@ function noteLines(kind: string, note: Ref<Note>, tone: string, group: Ref<Compi
   const width = Math.max(1, Math.min(end, lineEnd) - start);
   const pad = " ".repeat(String(line).length);
   return [
-    `${paint(`${file}:${line}:${col}:`, BOLD, colour)} ${paint(kind, tone, colour)}: ${shown(message, group.names)}`,
+    `${paint(`${file}:${line}:${col}:`, BOLD, colour)} ${paint(kind, tone, colour)}${paint(`: ${shown(message, group.names)}`, BOLD, colour)}`,
     ` ${line} | ${src.slice(lineStart as i64, lineEnd as i64)}`,
     ` ${pad} | ${" ".repeat(col - 1)}${paint("^".repeat(width), tone, colour)}`,
   ];
+}
+
+// `fishc build --json`'s report: each of `found` as a diagnostic of `severity`, a group's errors each
+// on their own, with the file, the 1-based line and column, and the offsets into that file, of
+// where it starts and ends, and of its note. Versioned, so a tool can tell a later shape apart.
+export function diagnosticsJson(found: Ref<CompileError[]>, severity: string, path: string, program: string): string {
+  let out: string[] = [];
+  for (const group of found) {
+    if (group.errors.length > 1) for (const e of group.errors) out.push(diagnosticJson(e, group, severity, path, program));
+    else out.push(diagnosticJson(group, group, severity, path, program));
+  }
+  return `{"version":1,"diagnostics":[${out.join(",")}]}`;
+}
+
+function diagnosticJson(e: Ref<CompileError>, group: Ref<CompileError>, severity: string, path: string, program: string): string {
+  const sources: Ref<Source[]> = e.sources.length > 0 ? e.sources : group.sources;
+  const head = `"severity":${JSON.stringify(e.code === NOTE ? "note" : severity)},"code":${JSON.stringify(e.code)},${rangeJson(e, group, path, program, sources)}`;
+  if (e.note === undefined) return `{${head}}`;
+  return `{${head},"note":{${rangeJson(e.note!, group, path, program, sources)}}}`;
+}
+
+// A message and where it is, as JSON members.
+function rangeJson(note: Ref<Note>, group: Ref<CompileError>, path: string, program: string, sources: Ref<Source[]>): string {
+  const { src, file, offset } = sourceOf(program, path, note.start, sources);
+  const start = Math.min(offset, src.length);
+  const end = Math.min(start + (note.end > note.start ? note.end - note.start : 0), src.length);
+  const from = locate(src, start);
+  const to = locate(src, end);
+  return `"message":${JSON.stringify(shown(note.message, group.names))},"file":${JSON.stringify(file)},"line":${from.line},"column":${from.col},"endLine":${to.line},"endColumn":${to.col},"start":${start},"end":${end}`;
 }
 
 const RED = "1;31";

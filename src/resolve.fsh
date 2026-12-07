@@ -3,7 +3,7 @@ import { CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
 import { holdsNull } from "./defaults.fsh";
 import type { EnumMember, Expr, Interface, Param, PropertyName, Span, Stmt, TupleElement, TypeAlias, TypeMember, TypeNode, TypeParam } from "./parser.fsh";
-import { nextId, NodeMap, walkWhile, type Ids } from "./nodes.fsh";
+import { forEachChild, nextId, NodeMap, reborrowNode, walkWhile, type AnyNode, type Ids } from "./nodes.fsh";
 import type { DataEnum, EnumInfo, EnumInstance } from "./enums.fsh";
 import { cloneEnumMember, cloneParam, cloneStmt, cloneTypeAlias, cloneTypeMember, cloneTypeNode, cloneTypeParam } from "./rebuild.fsh";
 import { SIMD_MASKS, SIMD_TYPES, simdTypeNamed, unitPowers, isNumeric, type UnionType, type InteriorRecord, TypeMap, ANY_REGEX, INTERIORS, familyHeld, type RecursiveType, isFloat, splitTemplate, type BlockType, isInteger, typedNamed, type MapType, INTEGERS, type Integer, type ClassType, type Field, type InteriorType, type SharedType, type InterfaceType, type LiteralType, type Method, type ObjectType, type ParamType, type Type, type Typing, type VariantType, type FunctionType, type BrandHow, type Refinement, refinementText, integerInfo, type FamilyNode, type BlockRecord, type ArrayType, type FutureType, type RefType, type ClosureType, copyField, copyMethod } from "./typing.fsh";
@@ -100,6 +100,9 @@ export interface ResolverHost {
   valueType(this: Mut<this>, name: string, at: Span, shadowed: boolean): Type;
   /** @throws {CompileError} */
   conforms(this: Mut<this>, from: Type, to: Type, at: Span): boolean;
+  // A class's constructor parameter types, or undefined when no class has the name.
+  /** @throws {CompileError} */
+  constructorParams(this: Mut<this>, name: string, at: Span): Type[] | undefined;
   typeNames(at: usize): string[];
   /** @throws {CompileError} */
   replaced(this: Mut<this>, t: Type, swap: Ref<TypeMap<Type, Type>>): Type;
@@ -409,6 +412,23 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     }
     return false;
   }
+  // The local a name is in a scope in sight of a type written at `at`, before any parameter of
+  // the same name; undefined for a parameter, or a name no body declares.
+  localInSight(name: string, at: Ref<Span>): LocalId | undefined {
+    let i = this.host.resolverState.sight;
+    while (i !== undefined) {
+      const s: Ref<Sight> = this.host.resolverState.sights[i]!;
+      const f = this.host.tables.arenas.bodyOf(s.body);
+      if (!(at.start >= f.start && at.end <= f.end)) return undefined;
+      for (let k = s.scopes.length; k > 0; k--) {
+        const found = s.scopes[k - 1]!.get(name);
+        if (found !== undefined) return found;
+      }
+      for (const p of f.params) if (p.pattern.kind === "ident" && p.pattern.name === name) return undefined;
+      i = s.outer;
+    }
+    return undefined;
+  }
   /** @throws {CompileError} */
   withSight<T>(this: Mut<this>, names: usize | undefined, f: InScope<T>): T {
     const outer = this.enterSight(names);
@@ -519,7 +539,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     for (const name of this.host.decls.aliases.keys()) aliases.push(name);
     for (const name of aliases) {
       const a = cloneTypeAlias(this.host.decls.aliases.get(name)!);
-      const scope = placeholders(this.host, a.typeParams, undefined, undefined);
+      const scope = placeholders(this.host, a.typeParams, undefined, undefined, true);
+      checkVariance(a.typeParams, [{ of: "typeNode", node: a.type }]);
       let args: Type[] = [];
       for (const t of scope.values()) args.push(t);
       if (a.typeParams.length > 0) this.host.resolverState.deferring++;
@@ -535,7 +556,11 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     for (const name of interfaces) {
       const i = cloneInterface(this.host.decls.interfaces.get(name)!);
       let args: Type[] = [];
-      const scope = placeholders(this.host, i.typeParams, undefined, undefined);
+      const scope = placeholders(this.host, i.typeParams, undefined, undefined, true);
+      let roots: AnyNode[] = [];
+      for (const m of i.members) roots.push({ of: "typeMember", node: m });
+      for (const t of i.extends) roots.push({ of: "typeNode", node: t });
+      checkVariance(i.typeParams, roots);
       for (const t of scope.values()) args.push(t);
       this.interfaceOf(i, args, i);
     }
@@ -950,9 +975,11 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       const count = elements.length;
       return this.host.tables.typing.tupleType(elements, required ?? count, restOf);
     }
-    // `typeof f` or `typeof X`: a top-level function's or const's type.
+    // `typeof x`: a variable's type, the one in sight first, else a top-level function's or const's.
     if (t.kind === "query") {
-      if (t.target.kind !== "ref" || t.target.args.length > 0 || t.target.name.includes(".")) throw unsupported("'typeof' types other than of a top-level function or const", t);
+      if (t.target.kind !== "ref" || t.target.args.length > 0 || t.target.name.includes(".")) throw unsupported("'typeof' types other than of a variable, a top-level function or const", t);
+      const local = this.localInSight(t.target.name, t);
+      if (local !== undefined) return this.host.tables.typing.widenLet(this.host.tables.arenas.localOf(local).type);
       const shadowed = this.inSight(t.target.name, t);
       return this.host.valueType(t.target.name, spanOf(t), shadowed);
     }
@@ -974,7 +1001,14 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       if (t.args.length > 0) throw new CompileError("E0106", `type '${t.name}' is not generic`, t.start, t.end);
       return simd;
     }
-    if (t.name === "Array" || t.name === "ReadonlyArray") throw unsupported(t.name === "Array" ? "'Array' without one type argument" : "'ReadonlyArray' types", t);
+    // `ReadonlyArray<T>` is `readonly T[]`, a shared borrow of an array.
+    if (t.name === "ReadonlyArray") {
+      if (t.args.length !== 1) throw new CompileError("E0116", "'ReadonlyArray' takes the type of its elements, like 'ReadonlyArray<i64>'", t.start, t.end);
+      const element = this.resolveType(t.args[0]!);
+      const array = this.array(element, t);
+      return this.host.tables.typing.refType(array, false);
+    }
+    if (t.name === "Array") throw unsupported("'Array' without one type argument", t);
     if (t.name === "Ref" || t.name === "Mut") return this.reference(t);
     if (t.name === "never" && t.args.length === 0) return "never";
     if (t.name === "unknown" && t.args.length === 0) return this.host.tables.typing.unknownType();
@@ -1016,12 +1050,14 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       const held = this.resolveType(t.args[0]!);
       return channel(this.host.tables.typing, held, t);
     }
-    if (t.name === "Map" || t.name === "Set") {
-      const set = t.name === "Set";
-      if (t.args.length !== (set ? 1 : 2)) throw new CompileError("E0116", set ? "'Set' takes the type of its members, like 'Set<string>'" : "'Map' takes its key and value types, like 'Map<string, i64>'", t.start, t.end);
+    // `ReadonlyMap` and `ReadonlySet` are shared borrows of a Map and a Set.
+    if (t.name === "Map" || t.name === "Set" || t.name === "ReadonlyMap" || t.name === "ReadonlySet") {
+      const set = t.name.endsWith("Set");
+      if (t.args.length !== (set ? 1 : 2)) throw new CompileError("E0116", set ? `'${t.name}' takes the type of its members, like '${t.name}<string>'` : `'${t.name}' takes its key and value types, like '${t.name}<string, i64>'`, t.start, t.end);
       const key = this.resolveType(t.args[0]!);
       const value = set ? "void" : this.resolveType(t.args[1]!);
-      return collection(this.host.tables.typing, key, value, set, t);
+      const made = collection(this.host.tables.typing, key, value, set, t);
+      return t.name.startsWith("Readonly") ? this.host.tables.typing.refType(made, false) : made;
     }
     if (t.name === "shared") {
       if (t.args.length !== 1) throw new CompileError("E0116", "'shared' takes the type it holds, like 'shared<State>'", t.start, t.end);
@@ -1047,24 +1083,38 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       if (this.host.tables.typing.holdsPattern(gives)) throw unsupported("template literal pattern types in promises", t);
       return this.host.tables.typing.promiseInterface(gives);
     }
-    // `Generator<T, R, N>`: what it yields, what it returns, which is nothing yet, and what
-    // `next(x)` sends it.
+    // `Generator<T, R, N>`: what it yields, what its last `next()` gives, and what `next(x)`
+    // sends it.
     if (t.name === "Generator" || t.name === "AsyncGenerator") {
-      if (t.args.length < 1 || t.args.length > 3) throw new CompileError("E0116", `'${t.name}' takes the type it yields, like '${t.name}<i64>', then optionally 'void' and the type 'next' sends`, t.start, t.end);
+      if (t.args.length < 1 || t.args.length > 3) throw new CompileError("E0116", `'${t.name}' takes the type it yields, like '${t.name}<i64>', then optionally the type it returns and the type 'next' sends`, t.start, t.end);
+      let returned: Type | undefined = undefined;
       if (t.args.length > 1) {
-        const returned: Ref<TypeNode> = t.args[1]!;
-        if (this.resolveType(returned) !== "void" && !(returned.kind === "ref" && returned.name === "undefined")) throw unsupported("generator return values", returned);
+        const written: Ref<TypeNode> = t.args[1]!;
+        const r = this.resolveType(written);
+        if (r !== "void" && !(written.kind === "ref" && written.name === "undefined")) {
+          if (t.name === "AsyncGenerator") throw unsupported("async generator return values", written);
+          if (this.host.tables.typing.holdsRef(r)) throw unsupported("generators returning references", written);
+          returned = r;
+        }
       }
       const sends = t.args.length > 2 ? this.resolveType(t.args[2]!) : undefined;
       if (sends !== undefined && t.name === "AsyncGenerator") throw unsupported("values sent into an async generator's 'next'", t.args[2]!);
       if (sends !== undefined && this.host.tables.typing.holdsRef(sends)) throw unsupported("references sent into generators", t.args[2]!);
       const yields = this.resolveType(t.args[0]!);
-      return t.name === "Generator" ? this.host.tables.typing.generatorInterface(yields, sends) : this.host.tables.typing.asyncGeneratorInterface(yields);
+      return t.name === "Generator" ? this.host.tables.typing.generatorInterface(yields, sends, returned) : this.host.tables.typing.asyncGeneratorInterface(yields);
     }
     if (t.name === "Option") {
       if (t.args.length !== 1) throw new CompileError("E0116", "'Option' takes the type it may hold, like 'Option<i64>'", t.start, t.end);
       const member = this.unionMember(t.args[0]!, true);
       return this.host.tables.typing.unionType([member, "null"]);
+    }
+    // `typeof C` names a class, which isn't a value, so it is read before the argument resolves.
+    if (t.name === "ConstructorParameters" && t.args.length === 1 && !this.host.decls.aliases.has(t.name)) {
+      const of: Ref<TypeNode> = t.args[0]!;
+      if (of.kind === "query" && of.target.kind === "ref" && of.target.args.length === 0 && !of.target.name.includes(".") && !this.inSight(of.target.name, of)) {
+        const params = this.host.constructorParams(of.target.name, spanOf(of));
+        if (params !== undefined) return this.typeFns().parameterTuple(params, "ConstructorParameters", spanOf(t));
+      }
     }
     // A class's lifetimes, written or left out, are no type arguments.
     const slots = this.host.decls.slots.get(t.name);
@@ -1346,6 +1396,29 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
   // is a combined bound: an interface with every side's fields and methods. A union of object
   // types as a side distributes, as in TypeScript: `A & (B | C)` is `(A & B) | (A & C)`.
   /** @throws {CompileError} */
+  // A class intersected with interfaces or object types is the class: it gives its values'
+  // layout, and each other side is checked against it here, once.
+  /** @throws {CompileError} */
+  private classSide(this: Mut<this>, nodes: Ref<TypeNode[]>, resolved: Ref<Type[]>): Type | undefined {
+    let at: usize | undefined = undefined;
+    for (let i: usize = 0; i < resolved.length; i++) {
+      if (this.kindOf(resolved[i]!) !== "class") continue;
+      if (at !== undefined) throw new CompileError("E0116", `an intersection holds at most one class, which gives its values' layout, not both '${this.host.tables.typing.show(resolved[at]!)}' and '${this.host.tables.typing.show(resolved[i]!)}'`, nodes[i]!.start, nodes[i]!.end);
+      at = i;
+    }
+    if (at === undefined) return undefined;
+    const c = resolved[at]!;
+    for (let i: usize = 0; i < resolved.length; i++) {
+      if (i === at) continue;
+      const side = resolved[i]!;
+      const kind = this.kindOf(side);
+      if (kind !== "interface" && kind !== "object") throw unsupported("intersections of a class with other than interfaces and object types", nodes[i]!);
+      if (!this.host.conforms(c, side, spanOf(nodes[i]!))) throw new CompileError("E0107", `'${this.host.tables.typing.show(c)}' doesn't satisfy '${this.host.tables.typing.show(side)}', so the intersection has no values`, nodes[i]!.start, nodes[i]!.end);
+    }
+    return c;
+  }
+
+  /** @throws {CompileError} */
   private intersection(this: Mut<this>, nodes: Ref<TypeNode[]>): Type {
     let resolved: Type[] = [];
     for (const node of nodes) {
@@ -1372,6 +1445,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     if (refined !== undefined) return refined;
     const branded = this.brandIdiom(nodes, resolved);
     if (branded !== undefined) return branded;
+    const owner = this.classSide(nodes, resolved);
+    if (owner !== undefined) return owner;
     let sides: Type[] = [];
     for (let i: usize = 0; i < nodes.length; i++) {
       // A type parameter holding the type it stands for is that type here.
@@ -1734,6 +1809,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     let declared = false;
     const record5 = this.host.tables.typing.rec(t);
     for (const m of record5.methods) if (m.name === name) declared = true;
+    // A package's method declared with several signatures keeps each, as a call tries them.
+    if (i.js !== undefined && method && declared && !field) return;
     if (field || declared) {
       if (method && declared) throw new CompileError("E0402", `'${name}' is declared twice in interface '${i.name}'; method overloads in interfaces aren't supported yet, so give each signature its own name`, at.start, at.end);
       throw new CompileError("E0402", `duplicate member '${name}' in interface '${i.name}'`, at.start, at.end);
@@ -2594,7 +2671,7 @@ const ITERATORS = ["Iterator", "IterableIterator", "Iterable"];
 
 const INTEGER_NAMES = ["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize"];
 const REFINEMENTS = ["Range", "MinLength", "MaxLength"];
-const BUILT_IN_TYPES = new Set([...SIMD_TYPES.keys(), ...SIMD_MASKS.keys(), "Map", "Set", ...INTEGER_NAMES, "f32", "f64", "boolean", "void", "number", "string", "bigint", "Ref", "Mut", "Lifetime", "Option", "Generator", "AsyncGenerator", "Promise", "JoinHandle", "Ptr", "MutPtr", "Atomic", "Lock", "RwLock", "Cell", "shared", "Rc", "Weak", "Semaphore", "Permit", "Channel", "AbortController", "AbortSignal", "TaskGroup", "TcpListener", "TcpStream", "UnixListener", "UnixStream", "UdpSocket", "JsValue", "Dyn", "RegExp", "null", "undefined", "unknown"]);
+const BUILT_IN_TYPES = new Set([...SIMD_TYPES.keys(), ...SIMD_MASKS.keys(), "Map", "Set", "ReadonlyArray", "ReadonlyMap", "ReadonlySet", ...INTEGER_NAMES, "f32", "f64", "boolean", "void", "number", "string", "bigint", "Ref", "Mut", "Lifetime", "Option", "Generator", "AsyncGenerator", "Promise", "JoinHandle", "Ptr", "MutPtr", "Atomic", "Lock", "RwLock", "Cell", "shared", "Rc", "Weak", "Semaphore", "Permit", "Channel", "AbortController", "AbortSignal", "TaskGroup", "TcpListener", "TcpStream", "UnixListener", "UnixStream", "UdpSocket", "JsValue", "Dyn", "RegExp", "null", "undefined", "unknown"]);
 
 // What each kind of object type member besides a property is called when rejected.
 const MEMBER_FORMS = new Map<string, string>([
@@ -2643,12 +2720,16 @@ function valueBound(typing: Ref<Typing>, t: Type): boolean {
 // bound could only ever mean that one class. Each bound is resolved with `around` in scope and the
 // parameters before it. In an instance, each parameter also holds the concrete type `concrete`
 // gives it.
+// A class's, an interface's or an alias's parameters may carry variance annotations, which
+// `checkVariance` checks and which change nothing else.
 /** @throws {CompileError} */
-export function placeholders<R extends BoundResolver>(r: Mut<R>, params: Ref<TypeParam[]>, around: Map<string, Type> | undefined, concrete: Map<string, Type> | undefined): Map<string, Type> {
+export function placeholders<R extends BoundResolver>(r: Mut<R>, params: Ref<TypeParam[]>, around: Map<string, Type> | undefined, concrete: Map<string, Type> | undefined, variance = false): Map<string, Type> {
   let scope = new Map<string, Type>();
   let defaulted = false;
   for (const p of params) {
-    if (p.modifiers.length > 0) throw new CompileError("E0801", `'${p.modifiers[0]}' type parameters are not supported yet`, p.start, p.end);
+    if (p.modifiers.includes("const") && variance) throw new CompileError("E0801", "'const' type parameters of classes, interfaces and type aliases aren't supported; write 'const' on a function's or a method's type parameter", p.start, p.end);
+    const variant = p.modifiers.find((m) => m !== "const");
+    if (variant !== undefined && !variance) throw new CompileError("E0106", `'${variant}' can only be written on a type parameter of a class, an interface or a type alias`, p.start, p.end);
     if (p.default !== undefined) defaulted = true;
     else if (defaulted) throw new CompileError("E0106", `required type parameter '${p.name}' can't follow one with a default`, p.start, p.end);
     let bound: ObjectType | InterfaceType | undefined = undefined;
@@ -2676,7 +2757,18 @@ export function placeholders<R extends BoundResolver>(r: Mut<R>, params: Ref<Typ
         scope.set(p.name, unbound !== undefined ? unbound : r.tables.typing.typeParameter(p.name, undefined, undefined));
         continue;
       }
-      if (kind === "interface" || kind === "object") bound = t as ObjectType | InterfaceType;
+      // `T extends Conn & Closeable`: each instance checks its argument is the class, which gives
+      // the layout; the body uses what the interface declares.
+      if (kind === "class" && p.constraint.kind === "intersection") {
+        let sides: Type[] = [];
+        for (const n of p.constraint.types) {
+          const side = r.resolveIn(seen, n);
+          const k = typeof side === "string" ? undefined : r.tables.typing.kindOf(side);
+          if (k === "interface" || k === "object") sides.push(side);
+        }
+        if (sides.length !== 1) throw unsupported("bounds intersecting a class with more than one interface or object type", p.constraint);
+        bound = sides[0]! as ObjectType | InterfaceType;
+      } else if (kind === "interface" || kind === "object") bound = t as ObjectType | InterfaceType;
       else if (valueBound(r.tables.typing, t)) within = t;
       else throw new CompileError("E0107", `a type parameter's bound must be an interface, an object type, or a union, primitive, literal or brand type, not '${r.tables.typing.show(t)}'`, p.constraint.start, p.constraint.end);
     }
@@ -2684,6 +2776,74 @@ export function placeholders<R extends BoundResolver>(r: Mut<R>, params: Ref<Typ
     scope.set(p.name, stands !== undefined ? r.tables.typing.wrapped(p.name, bound, stands) : r.tables.typing.typeParameter(p.name, bound, within));
   }
   return scope;
+}
+
+// A use of a type parameter against its variance annotation: one marked `out` may only be used
+// where values come out, such as a field or a return type, and one marked `in` only where they go
+// in, such as a parameter, as TypeScript's annotations promise. A function's parameters and
+// `keyof` turn a position around, and a type parameter of the same name declared inside hides the
+// marked one. Each root is a member or type, read as an output position.
+/** @throws {CompileError} */
+export function checkVariance(params: Ref<TypeParam[]>, roots: Ref<AnyNode[]>): void {
+  let marks = new Map<string, boolean>();
+  for (const p of params) {
+    const isIn = p.modifiers.includes("in");
+    if (isIn !== p.modifiers.includes("out")) marks.set(p.name, !isIn);
+  }
+  if (marks.size === 0) return;
+  let found: Misplaced = { error: undefined };
+  for (const n of roots) varianceIn(reborrowNode(n), true, marks, found);
+  if (found.error !== undefined) throw found.error;
+}
+
+type Misplaced = { error: CompileError | undefined };
+
+function varianceIn(n: AnyNode, out: boolean, marks: Ref<Map<string, boolean>>, found: Mut<Misplaced>): void {
+  if (found.error !== undefined) return;
+  if (n.of === "typeNode" && n.node.kind === "ref") {
+    const mark = marks.get(n.node.name);
+    if (mark !== undefined && mark !== out) {
+      const name = n.node.name;
+      const message = mark ? `type parameter '${name}' is marked 'out', so it can only be used where values come out, such as a field or a return type, not in a parameter's type; drop 'out' or write 'in out'` : `type parameter '${name}' is marked 'in', so it can only be used where values go in, such as a parameter's type, not in a field or a return type; drop 'in' or write 'in out'`;
+      found.error = new CompileError("E0106", message, n.node.start, n.node.end);
+      return;
+    }
+  }
+  if (n.of === "typeNode" && n.node.kind === "operator" && n.node.op === "keyof") {
+    varianceIn({ of: "typeNode", node: n.node.type }, !out, marks, found);
+    return;
+  }
+  if (n.of === "typeNode" && n.node.kind === "function") {
+    signatureVariance(n.node.typeParams, n.node.params, n.node.returns, out, marks, found);
+    return;
+  }
+  if (n.of === "typeMember" && (n.node.kind === "method" || n.node.kind === "call" || n.node.kind === "construct")) {
+    signatureVariance(n.node.typeParams, n.node.params, n.node.returns, out, marks, found);
+    return;
+  }
+  if (n.of === "typeMember" && (n.node.kind === "get" || n.node.kind === "set")) {
+    signatureVariance([], n.node.params, n.node.returns, out, marks, found);
+    return;
+  }
+  if (n.of === "classMember") {
+    // Static members and the constructor aren't part of an instance's type.
+    if (n.node.modifiers.includes("static")) return;
+    if (n.node.kind === "field" && n.node.type !== undefined) varianceIn({ of: "typeNode", node: n.node.type }, out, marks, found);
+    if (n.node.kind === "method") signatureVariance(n.node.typeParams, n.node.params, n.node.returnType, out, marks, found);
+    if (n.node.kind === "get" || n.node.kind === "set") signatureVariance([], n.node.params, n.node.returnType, out, marks, found);
+    if (n.node.kind === "index") varianceIn({ of: "typeNode", node: n.node.type }, out, marks, found);
+    return;
+  }
+  forEachChild(n, (c) => {
+    varianceIn(c, out, marks, found);
+  });
+}
+
+function signatureVariance(typeParams: Ref<TypeParam[]>, params: Ref<Param[]>, returns: Ref<TypeNode | undefined>, out: boolean, marks: Ref<Map<string, boolean>>, found: Mut<Misplaced>): void {
+  let inner = new Map<string, boolean>();
+  for (const [name, mark] of marks) if (!typeParams.some((p) => p.name === name)) inner.set(name, mark);
+  for (const p of params) if (p.type !== undefined) varianceIn({ of: "typeNode", node: p.type }, !out, inner, found);
+  if (returns !== undefined) varianceIn({ of: "typeNode", node: returns }, out, inner, found);
 }
 
 // Type arguments left off the end take their parameters' defaults, each resolved with the

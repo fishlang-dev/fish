@@ -52,6 +52,28 @@ static void fsh_schedule(fsh_task *t) {
   fsh_notify();
 }
 
+void fsh_rt_signal_abort(struct fsh_signal *s);
+void fsh_rt_signal_release(struct fsh_signal *s);
+
+static void fsh_budget_release(fsh_budget *b) {
+  if (!b || __atomic_sub_fetch(&b->refs, 1, __ATOMIC_ACQ_REL) > 0) return;
+  fsh_rt_signal_release(b->signal);
+  fsh_rt_free(b);
+}
+
+static void fsh_budget_spawned(fsh_budget *b) {
+  __atomic_add_fetch(&b->refs, 1, __ATOMIC_RELAXED);
+  if (__atomic_add_fetch(&b->tasks, 1, __ATOMIC_RELAXED) > b->max_tasks && b->max_tasks > 0) fsh_budget_over(b, 2);
+}
+
+// A poll of a task holding the budget ended, having taken ns: charged as CPU, since a poll doesn't
+// block, and the place a limit gone over is acted on, the signal aborted once.
+static void fsh_budget_polled(fsh_budget *b, int64_t ns) {
+  if (__atomic_add_fetch(&b->cpu_ns, ns, __ATOMIC_RELAXED) > b->max_cpu_ns && b->max_cpu_ns > 0) fsh_budget_over(b, 3);
+  int32_t none = 0;
+  if (__atomic_load_n(&b->over, __ATOMIC_ACQUIRE) && __atomic_compare_exchange_n(&b->aborted, &none, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) fsh_rt_signal_abort(b->signal);
+}
+
 struct fsh_group;
 static void fsh_group_done(struct fsh_group *g, fsh_task *t, int32_t result);
 void fsh_rt_group_release(struct fsh_group *g);
@@ -66,6 +88,7 @@ void fsh_task_release(fsh_task *t) {
   if (t->outcome == 1 || t->outcome == 2) t->drop_output(fsh_output(t));
   fsh_rt_str_release(t->panic);
   fsh_rt_group_release(t->group);
+  fsh_budget_release(t->budget);
   fsh_rt_free(t);
 }
 
@@ -115,10 +138,17 @@ static void fsh_run(fsh_task *t) {
   fsh_rt_frames = NULL;
   fsh_spawned_at = t->spawned;
   fsh_current = t;
-  int32_t result = t->poll(t, t->memory);
+  fsh_budget *budget = fsh_budget_now;
+  fsh_budget_now = t->budget;
+  // A blocking-pool poll may wait on I/O, so only a worker's polls are timed.
+  int32_t timed = t->budget && !t->blocking;
+  int64_t began = timed ? fsh_now() : 0;
+  int32_t result = __atomic_load_n(&t->aborted, __ATOMIC_ACQUIRE) ? 4 : t->poll(t, t->memory);
+  fsh_budget_now = budget;
   fsh_rt_frames = frames;
   fsh_spawned_at = spawned;
   fsh_current = current;
+  if (t->budget) fsh_budget_polled(t->budget, timed ? fsh_now() - began : 0);
   // The timer task registers itself in its own poll, so this sees it set by now.
   int32_t announced = t == fsh_main_task || t == __atomic_load_n(&fsh_timeouts_task, __ATOMIC_ACQUIRE);
   if (result == 3 && announced) {
@@ -133,6 +163,7 @@ static void fsh_run(fsh_task *t) {
     t->drop(t->memory);
     t->panic = fsh_rt_str_from_cstring(fsh_reason);
   }
+  if (result == 4) t->drop(t->memory);
   if (result == 0) {
     int32_t running = FSH_RUNNING;
     if (__atomic_compare_exchange_n(&t->state, &running, FSH_IDLE, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
@@ -205,6 +236,7 @@ static fsh_task *fsh_search(int64_t me) {
 }
 
 static void *fsh_work(void *arg) {
+  fsh_stack_guard("worker");
   fsh_worker = (int64_t)arg;
   int32_t searching = 0;
 #ifdef FSH_PROFILE
@@ -261,6 +293,7 @@ static fsh_task *fsh_task_new(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn dr
   t->drop_output = drop_output;
   t->outcome = 0;
   t->blocking = blocking;
+  t->aborted = 0;
   t->refs = 2;
   t->joiner = NULL;
   t->panic = NULL;
@@ -280,6 +313,8 @@ static fsh_task *fsh_task_new(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn dr
   if (fsh_timeouts_starting) memset(t->trace, 0, sizeof t->trace);
   else memcpy(t->trace, fsh_current ? fsh_current->trace : fsh_trace_root, sizeof t->trace);
   t->log = fsh_timeouts_starting ? 0 : fsh_current ? fsh_current->log : fsh_log_root;
+  t->budget = fsh_timeouts_starting ? NULL : fsh_budget_now;
+  if (t->budget) fsh_budget_spawned(t->budget);
   fsh_timeouts_starting = 0;
   fsh_alive_shard *shard = fsh_shard_of(t);
   pthread_mutex_lock(&shard->lock);
@@ -361,6 +396,18 @@ int32_t fsh_rt_join(fsh_task *t, fsh_task *waiter, void *out, const char *at, fs
       fsh_rt_str_retain(t->panic);
       *why = t->panic;
       return 3;
+    }
+    // An aborted task fails its join() as a TaskPanic would, and a plain await panics.
+    if (outcome == 4 && why) {
+      *why = fsh_rt_str_from_cstring("the task was aborted");
+      return 3;
+    }
+    if (outcome == 4) {
+      const char reason[] = "a task this awaited was aborted";
+      fsh_panic_at(at);
+      fputs(reason, stderr);
+      fsh_panic_reason(reason, sizeof reason - 1);
+      fsh_rt_panic("\nawait 'handle.join()' to catch it as a TaskPanic instead\n");
     }
     if (outcome == 3) {
       char reason[1100];

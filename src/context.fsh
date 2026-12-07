@@ -107,8 +107,8 @@ export function namedPlace(x: Ref<Expr>): boolean {
 // How many arguments a std block's method takes, before any AbortSignal, when it has the method;
 // some are the std's own, which only its code calls.
 export function blockArity(which: string, name: string, std: boolean): usize | undefined {
-  if (which === "Semaphore") return name === "acquire" || name === "available" ? 0 : name === "acquireMany" || name === "addPermits" ? 1 : undefined;
-  if (which === "Channel") return name === "send" || (name === "settle" && std) ? 1 : name === "receive" || name === "close" ? 0 : undefined;
+  if (which === "Semaphore") return name === "acquire" || name === "available" || name === "tryAcquire" ? 0 : name === "acquireMany" || name === "addPermits" ? 1 : undefined;
+  if (which === "Channel") return name === "send" || name === "trySend" || (name === "settle" && std) ? 1 : name === "receive" || name === "tryReceive" || name === "close" ? 0 : undefined;
   if (which === "AbortController") return name === "abort" ? 0 : undefined;
   if (which === "AbortSignal") return name === "throwIfAborted" ? 0 : undefined;
   if (which === "TaskGroup") return name === "spawn" ? 1 : undefined;
@@ -117,8 +117,14 @@ export function blockArity(which: string, name: string, std: boolean): usize | u
   return undefined;
 }
 
+// An Atomic's read-modify-write methods besides 'exchange', each giving the value it held before.
+export const ATOMIC_UPDATES = new Set(["add", "sub", "max", "min", "and", "or", "xor"]);
+
 // A UdpSocket's socket options, in the order fsh_rt_udp_option numbers them.
+export const TRIES = ["tryAcquire", "trySend", "tryReceive", "tryLock"];
 export const UDP_OPTIONS = ["setBroadcast", "setMulticastTtl", "setMulticastLoop", "joinMulticast", "leaveMulticast"];
+// A TcpStream's socket options, in the order fsh_rt_tcp_option numbers them.
+export const TCP_OPTIONS = ["setNoDelay", "setKeepAlive", "setReadTimeout", "setWriteTimeout"];
 
 // Whether a type holds an Atomic, a Lock, a Semaphore or a JoinHandle, whose state a copy splits.
 export function holdsPinned(typing: Ref<Typing>, t: Type): boolean {
@@ -368,6 +374,11 @@ export interface Context {
   calleeNow(this: Mut<this>, e: Ref<Call>): { type: Type; what: string };
   /** @throws {CompileError} */
   constKeyed(this: Mut<this>, e: Ref<Expr>): Type;
+  // An argument for a parameter typed with a `const` type parameter, checked as if written `as const`.
+  /** @throws {CompileError} */
+  constArg(this: Mut<this>, given: Ref<Expr>): Type;
+  /** @throws {CompileError} */
+  cGlobal(this: Mut<this>, e: Ref<Extract<Expr, { kind: "ident" }>>, writing: boolean): Type;
   // A `subarray` is a copy, so a write to it would be lost where JavaScript's reaches the array
   // it views: it is read, and never bound with 'let', assigned, lent mutably or changed.
   /** @throws {CompileError} */
@@ -1162,6 +1173,20 @@ export function interiorNamed(name: string): InteriorRecord["which"] | undefined
   return undefined;
 }
 
+// The parameters typed with one of a body's `const` type parameters itself, as `x: T`.
+export function constParams(f: Ref<Body>): usize[] {
+  let out: usize[] = [];
+  if (f.typeParams === undefined) return out;
+  for (let i: usize = 0; i < f.params.length; i++) {
+    const param: Ref<Param> = f.params[i]!;
+    if (param.rest || param.type === undefined) continue;
+    const t: Ref<TypeNode> = param.type!;
+    if (t.kind !== "ref" || t.args.length > 0) continue;
+    for (const p of f.typeParams) if (p.name === t.name && p.modifiers.includes("const")) out.push(i);
+  }
+  return out;
+}
+
 // Whether an expression is written `as const`.
 export function constAssertion(e: Ref<Expr>): boolean {
   return e.kind === "as" && e.type.kind === "ref" && e.type.name === "const" && e.type.args.length === 0;
@@ -1195,6 +1220,13 @@ export function socketNamed(name: string): "TcpListener" | "TcpStream" | "UnixLi
   if (name === "UnixStream") return "UnixStream";
   if (name === "UdpSocket") return "UdpSocket";
   return undefined;
+}
+
+// A function lifted out of the body around it is named `<body>.<name>+<offset>`; a message names
+// it as written.
+export function writtenAs(symbol: string): string {
+  const plus = symbol.lastIndexOf("+");
+  return plus < 0 ? symbol : symbol.slice(symbol.lastIndexOf(".", plus) + 1, plus);
 }
 
 export function recOf<T extends Type>(typing: Ref<Typing>, t: T | undefined) {

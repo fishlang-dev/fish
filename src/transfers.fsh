@@ -1240,6 +1240,11 @@ export class Transfers<H extends CodegenHost> {
     if (this.host.tables.stringBuilds.has(e)) return this.host.stringBuilt(e, this.host.tables.stringBuilds.get(e)!);
     // A joined handle is the same task's pointer.
     if (this.host.tables.joinCalls.has(e)) return this.owned((e.callee as Extract<Expr, { kind: "member" }>).object);
+    if (this.host.tables.abortCalls.has(e)) {
+      const task = this.host.value((e.callee as Extract<Expr, { kind: "member" }>).object, false);
+      this.host.emit(`call void @fsh_rt_task_abort(ptr ${task})`);
+      return undefined;
+    }
     if (this.host.cur().absent?.has(e) === true) return this.absentCall(e);
     if (e.callee.kind === "member" && this.host.unwraps(e.callee.object)) return this.link(e, e.callee.object, (cg) => cg.run(e));
     return this.host.run(e);
@@ -1304,12 +1309,16 @@ export class Transfers<H extends CodegenHost> {
   invoke(this: Mut<this>, target: InstanceId, pointer: string | undefined, args: Ref<string[]>, at?: Expr, given?: Hooks<H>, via?: string, lending: boolean[] = []): string | undefined {
     let hooks = given !== undefined ? given : new Hooks<H>(undefined, undefined);
     const type = this.host.inst(target).returns;
-    if (this.host.bodyAt(target).rust !== undefined) return this.rustInvoke(target, pointer, args, at!, hooks);
+    if (this.host.bodyAt(target).rust !== undefined) {
+      if (at !== undefined) return this.rustInvoke(target, pointer, args, at, hooks);
+      return this.rustInvoke(target, pointer, args, undefined, hooks);
+    }
     if (this.host.bodyAt(target).foreign === true && shimmed(this.host.tables.typing, this.host.tables.arenas.instanceOf(target)!)) return this.shimInvoke(target, args, hooks);
     const values = (pointer !== undefined && pointer !== "") ? [`ptr ${pointer}`, ...args] : args;
     // A narrow value crosses to C widened, both ways.
     const signature: Type[] = this.host.bodyAt(target).foreign === true ? [...this.host.inst(target).signature!] : [];
-    const passed = this.host.bodyAt(target).foreign === true ? values.map((v, i) => v.replace(/^\S+ /, `${crossing(this.host.tables.typing, signature[i as usize]!)} `)) : values;
+    const fixed = signature.length;
+    const passed = this.host.bodyAt(target).foreign === true ? values.map((v, i) => (i as usize) >= fixed ? v : v.replace(/^\S+ /, `${crossing(this.host.tables.typing, signature[i as usize]!)} `)) : values;
     const pointed = via === undefined ? this.host.byPointers(target, passed, args.length) : undefined;
     const lent = this.host.lentArgs(target, passed, args.length);
     // The entry taking every value as one owns them all, so a lent argument gets a reference of
@@ -1328,7 +1337,10 @@ export class Transfers<H extends CodegenHost> {
         }, unwound);
       }
     }
-    const call = pointed !== undefined ? pointed.call : `call ${this.host.bodyAt(target).foreign === true ? crossed(this.host.tables.typing, type) : this.host.resultType(target)} ${via ?? this.host.valueSymbol(target)}(${passed.join(", ")})`;
+    // A variadic C function is called through its type, which tells LLVM where the fixed
+    // arguments end.
+    const variadic = this.host.bodyAt(target).variadic === true ? ` (${this.host.cParams(target)})` : "";
+    const call = pointed !== undefined ? pointed.call : `call ${this.host.bodyAt(target).foreign === true ? crossed(this.host.tables.typing, type) : this.host.resultType(target)}${variadic} ${via ?? this.host.valueSymbol(target)}(${passed.join(", ")})`;
     if (type === "void" && this.host.inst(target).throws === undefined) {
       this.unwindingWith(call, undefined, hooks);
       hooks.after?.(this.host);
@@ -1374,7 +1386,8 @@ export class Transfers<H extends CodegenHost> {
   // A call of a Rust function's shim: the handle a method works on, read from where it is held,
   // then each argument as it crosses, owned strings and arrays given up once Rust has made its
   // own of them; what it gives made into a Fish value; and a panic in it raised at the call.
-  rustInvoke(this: Mut<this>, target: InstanceId, pointer: string | undefined, args: Ref<string[]>, at: Ref<Expr>, hooks: Ref<Hooks<H>>): string | undefined {
+  // With no call, as from a Dyn's slot, a panic is placed at the method's declaration.
+  rustInvoke(this: Mut<this>, target: InstanceId, pointer: string | undefined, args: Ref<string[]>, at: Ref<Expr> | undefined, hooks: Ref<Hooks<H>>): string | undefined {
     let passed: string[] = [];
     let given: RustGiven[] = [];
     if ((pointer !== undefined && pointer !== "") && this.host.bodyAt(target).self !== undefined && !this.host.bodyAt(target).self!.constructor) {
@@ -1409,11 +1422,14 @@ export class Transfers<H extends CodegenHost> {
     const result = shim.returns === "void" ? undefined : this.host.temp();
     this.unwindingWith(call, result, hooks);
     for (const g of given) this.host.rustGiveUp(g);
-    this.rustPanic(caught, { start: at.start, end: at.end }, hooks);
+    const declaredStart = this.host.bodyAt(target).start;
+    const declaredEnd = this.host.bodyAt(target).end;
+    const where = at !== undefined ? { start: at.start, end: at.end } : { start: declaredStart, end: declaredEnd };
+    this.rustPanic(caught, where, hooks);
     hooks.after?.(this.host);
     if ((err !== undefined && err !== "")) {
       const part3 = this.host.inst(target).throws!;
-      this.rustErr(err, part3, at, hooks);
+      this.rustErr(err, part3, at!, hooks);
     }
     if (gives === undefined) return undefined;
     const type = this.host.bodyAt(target).self?.constructor === true ? this.host.bodyAt(target).owner! : this.host.inst(target).returns;

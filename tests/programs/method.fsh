@@ -8,7 +8,7 @@ class Counter {
 function main() {
   const f = new Counter().value
 }
-// error: methods can't be used as values yet; call it
+// error: a method used as a value needs its object in a variable
 // case: method_chain
 class C {
   n = 1

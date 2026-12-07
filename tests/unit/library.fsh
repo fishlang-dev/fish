@@ -284,3 +284,101 @@ test("a library's export list names C functions, and a re-export in its entry is
   assert(re.code === 1 && re.err.includes("write 'export function' on the function itself"), `the re-export built with exit ${re.code}:\n${re.err}`);
   removed(dir);
 });
+
+test("a library is written with a pkg-config file and a CMake config that C builds link it through", () => {
+  const dir = scratch("fish-library-");
+  write(join(dir, "fish.toml"), '[package]\nname = "mathy"\nversion = "1.2.3"\n');
+  write(join(dir, "mathy.fsh"), "export function add(a: i32, b: i32): i32 {\n  return a + b;\n}\n");
+  write(join(dir, "main.c"), '#include <stdio.h>\n#include "mathy.h"\nint main(void) { printf("%d\\n", add(2, 40)); return 0; }\n');
+  buildLibrary(join(dir, "mathy.fsh"), join(dir, "mathy"), "static");
+  const pc = readText(join(dir, "mathy.pc"));
+  assert(pc.includes("prefix=${pcfiledir}\n") && pc.includes("Version: 1.2.3\n") && pc.includes("Libs: -L${libdir} -lmathy -lm"), `mathy.pc:\n${pc}`);
+  const cmake = readText(join(dir, "mathyConfig.cmake"));
+  assert(cmake.includes("add_library(mathy::mathy STATIC IMPORTED)") && cmake.includes('IMPORTED_LOCATION "${CMAKE_CURRENT_LIST_DIR}/libmathy.a"'), `mathyConfig.cmake:\n${cmake}`);
+  if (Bun.which("pkg-config") !== null) {
+    const flags = spawnSync("sh", ["-c", `PKG_CONFIG_PATH='${dir}' pkg-config --cflags --libs mathy`]);
+    assert(flags.status === 0, `pkg-config failed:\n${text(flags.stderr)}`);
+    const clang = spawnSync("clang", [join(dir, "main.c"), ...text(flags.stdout).trim().split(" "), "-o", join(dir, "prog")]);
+    assert(clang.status === 0, `clang with pkg-config's flags failed:\n${text(clang.stderr)}`);
+    same(run(dir, []).out, "42\n", "the program linked through pkg-config");
+  }
+  if (Bun.which("cmake") !== null) {
+    const project = made(join(dir, "project"));
+    write(join(project, "CMakeLists.txt"), `cmake_minimum_required(VERSION 3.16)\nproject(app C)\nfind_package(mathy CONFIG REQUIRED PATHS "${dir}" NO_DEFAULT_PATH)\nadd_executable(app ${join(dir, "main.c")})\ntarget_link_libraries(app mathy::mathy)\n`);
+    const configured = spawnSync("cmake", ["-S", project, "-B", join(project, "build"), "-DCMAKE_C_COMPILER=clang"]);
+    assert(configured.status === 0, `cmake failed:\n${text(configured.stderr)}`);
+    const built = spawnSync("cmake", ["--build", join(project, "build")]);
+    assert(built.status === 0, `cmake --build failed:\n${text(built.stdout)}${text(built.stderr)}`);
+    same(text(spawnSync(join(project, "build", "app"), []).stdout), "42\n", "the program linked through CMake");
+  }
+  removed(dir);
+});
+
+test("a library's header declares the @c structs and enums its exports take and give, which cross by value", () => {
+  const dir = scratch("fish-library-");
+  write(join(dir, "shapes.fsh"), `@c
+class Point {
+  x: i32 = 0;
+  y: i32 = 0;
+}
+
+@c
+class Box {
+  corner: Point = new Point();
+  size: FixedArray<i32, 2> = [0, 0];
+  next: Ptr<Box> = unsafe { nullPtr<Box>() };
+}
+
+enum Color { Red, Blue = 5, Back = -3 }
+
+export function moved(p: Point, by: i32): Point {
+  let q = new Point();
+  q.x = p.x + by;
+  q.y = p.y + by;
+  return q;
+}
+
+export function area(b: Box): i64 {
+  return ((b.size[0] + b.corner.x) as i64) * (b.size[1] as i64);
+}
+
+export function same(b: Ptr<Box>): Ptr<Box> {
+  return b;
+}
+
+export function next(c: Color): Color {
+  if (c === Color.Red) return Color.Blue;
+  if (c === Color.Blue) return Color.Back;
+  return Color.Red;
+}
+`);
+  write(join(dir, "main.c"), String.raw`
+#include <stdio.h>
+#include "shapes.h"
+int main(int argc, char **argv) {
+  Point p = { 1, 2 };
+  Point q = moved(p, 10);
+  Box b = { { 1, 0 }, { 3, 4 }, 0 };
+  printf("%d %d %lld %d %d %d %d\n", q.x, q.y, (long long)area(b), same(&b) == &b, next(Color_Red), next(Color_Blue), next(Color_Back));
+  fflush(stdout);
+  if (argc > 1) next((Color)7);
+  return 0;
+}
+`);
+  buildLibrary(join(dir, "shapes.fsh"), join(dir, "shapes"), "static");
+  const header = readText(join(dir, "shapes.h"));
+  for (const want of ["typedef struct Point Point;\nstruct Point {\n  int32_t x;\n  int32_t y;\n};", "  int32_t size[2];", "  const Box *next;", "typedef enum Color {\n  Color_Red = 0,\n  Color_Blue = 5,\n  Color_Back = -3,\n} Color;", "Point moved(Point p, int32_t by);", "int64_t area(Box b);", "const Box *same(const Box *b);", "Color next(Color c);"]) {
+    assert(header.includes(want), `shapes.h lacks ${want}:\n${header}`);
+  }
+  assert(header.indexOf("struct Point {") < header.indexOf("struct Box {"), `Point after Box:\n${header}`);
+  const builds: [string, string][] = [["main.c", "clang"], ["main.cpp", "clang++"]];
+  for (const [file, compiler] of builds) {
+    if (file === "main.cpp") write(join(dir, file), readText(join(dir, "main.c")).replace("Box b = { { 1, 0 }, { 3, 4 }, 0 };", "Box b = { { 1, 0 }, { 3, 4 }, nullptr };"));
+    const built = spawnSync(compiler, ["-Wall", "-Werror", join(dir, file), join(dir, "libshapes.a"), "-lm", "-o", join(dir, "prog")]);
+    assert(built.status === 0, `${compiler} failed:\n${text(built.stderr)}`);
+    same(run(dir, []).out, "11 12 16 1 5 -3 0\n", `the program built by ${compiler}`);
+  }
+  const bad = run(dir, ["bad"]);
+  assert(bad.signal === "SIGABRT", `an enum value with no member: ${bad.code ?? -1} ${bad.signal ?? ""}\n${bad.err}`);
+  removed(dir);
+});

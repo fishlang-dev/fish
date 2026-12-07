@@ -13,7 +13,7 @@ import { CompileError, locate } from "./diag.fsh";
 import { resolveSpecifier, specifierOf } from "./modules.fsh";
 import { parse, type Span, type Stmt } from "./parser.fsh";
 import { walkWhile, type Ids } from "./nodes.fsh";
-import { listed as globbed } from "./reads.fsh";
+import { covers } from "./reads.fsh";
 import { openIndex, registryUrl, resolveVersions, sparseBase, versions, type IndexEntry, type Request, type Unresolved } from "./registry_index.fsh";
 import { cacheDir } from "./target.fsh";
 
@@ -153,16 +153,8 @@ function entryEdit(src: string, raw: Ref<Dependency>, range: string, capabilitie
 // naming a directory keeps or drops everything under it.
 function kept(manifest: Ref<Manifest>, path: string): boolean {
   if (path === MANIFEST) return true;
-  if (manifest.include !== undefined && !under(manifest.include!, path)) return false;
-  return manifest.exclude === undefined || !under(manifest.exclude!, path);
-}
-
-// Whether a glob lists the path or a directory holding it.
-function under(globs: Ref<string[]>, path: string): boolean {
-  const trimmed = globs.map((g) => (g.endsWith("/") ? g.slice(0, -1) : g));
-  const parts = path.split("/");
-  for (let n: usize = 1; n <= parts.length; n++) if (globbed(trimmed, parts.slice(0, n as i64).join("/"))) return true;
-  return false;
+  if (manifest.include !== undefined && !covers(manifest.include!, path)) return false;
+  return manifest.exclude === undefined || !covers(manifest.exclude!, path);
 }
 
 // What a process wrote, as text.

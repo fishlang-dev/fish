@@ -2,7 +2,8 @@
 // and whole sessions through the fishc binary with the lines on its standard input.
 import { readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { command, complete, entries, isMain, program, thrownBy, type ReplState } from "../../src/repl.fsh";
+import { command, complete, entries, isMain, program, thrownBy, without, type ReplState } from "../../src/repl.fsh";
+import { keyOf, press, remembered, rendered, type Editing } from "../../src/lineedit.fsh";
 import { fishc, removed, same, scratch } from "./support.fsh";
 
 // What a session printed, with each prompt taken out so the answers stand alone.
@@ -31,10 +32,10 @@ test("the repl sorts a line's statements into what is kept, printed or run", () 
   }
   same(shown.join("\n"), [
     "binding true false [a] const a = 1;",
-    "declaration false false [] function f(x: i64): i64 { return x; }",
+    "declaration false false [f] function f(x: i64): i64 { return x; }",
     "expression false false [] f(a) + 1",
     "statement false false [] a = 2;",
-    "declaration false false [] type P = { x: i64 }",
+    "declaration false false [P] type P = { x: i64 }",
     "expression false true [] await g()",
     "binding false true [b] let b = await h();",
     "binding true false [] const [c, d] = pair;",
@@ -50,6 +51,19 @@ test("the repl's program for a line holds the kept declarations, then main with 
   const top = program(kept, "const b = 2;", "", false, true);
   same(top.source, "function f(): i64 { return 1; }\nconst b = 2;\nasync function main(): Promise<void> throws IoError {\n\n}\n", "a line at the top level");
   same(top.source.slice(top.at as i64, (top.at as i64) + 7), "const b", "where the top-level line starts");
+});
+
+test("the repl leaves out the kept lines a redeclaration replaces, and nothing else", () => {
+  const kept: ReplState = { top: ["function f(): i64 { return 1; }", "function f(x: i64): i64;", "const a = 1;", "class C {}"], bindings: ["let b = 2;", "let c = 3, d = 4;", "const [e] = [5];"], awaits: false, throws: [] };
+  const shown = (names: string[]): string => {
+    const left = without(kept, names);
+    return `${left.top.join(" ")} | ${left.bindings.join(" ")}`;
+  };
+  same(shown([]), "function f(): i64 { return 1; } function f(x: i64): i64; const a = 1; class C {} | let b = 2; let c = 3, d = 4; const [e] = [5];", "nothing redeclared");
+  same(shown(["f"]), "function f(x: i64): i64; const a = 1; class C {} | let b = 2; let c = 3, d = 4; const [e] = [5];", "a function, its overload signature kept");
+  same(shown(["a", "b"]), "function f(): i64 { return 1; } function f(x: i64): i64; class C {} | let c = 3, d = 4; const [e] = [5];", "a const and a let");
+  same(shown(["c"]), "function f(): i64 { return 1; } function f(x: i64): i64; const a = 1; class C {} | let b = 2; let c = 3, d = 4; const [e] = [5];", "one of a line's two names");
+  same(shown(["C", "e"]), "function f(): i64 { return 1; } function f(x: i64): i64; const a = 1; | let b = 2; let c = 3, d = 4; const [e] = [5];", "a class, and a pattern's name");
 });
 
 test("the repl tells its own commands from Fish, and a file's main from its other declarations", () => {
@@ -115,6 +129,24 @@ test("the repl builds and runs a line that isn't pure once, and doesn't keep a l
   same(got.out, "1\nhi 1\ntrue\n8\n41\n[\n  1, 2, 3, 4,\n  5, 6, 7, 8\n]\n", "the answers");
 });
 
+test("the repl lets a line declare a binding or function again, keeping the old one when the new one fails", () => {
+  const got = answers([
+    "let x = 1",
+    "x",
+    "let x = 5",
+    "x",
+    "function f(): i64 { return 1; }",
+    "function f(): i64 { return 2; }",
+    "f()",
+    "let x: string = nope",
+    "x",
+    "function f(): i64 { return \"no\"; }",
+    "f()",
+  ]);
+  same(got.out, "1\n5\n2\n5\n2\n", "the answers");
+  assert(got.err.includes("nope"), `the failed binding is reported:\n${got.err}`);
+});
+
 test("the repl places an error in its line and loses nothing kept", () => {
   const got = answers(["const a = 2", "1 +", "nope(a)", "a * 2"]);
   same(got.out, "4\n", "the answer after the errors");
@@ -165,3 +197,42 @@ test("the repl's commands print a type, show, save, reset and load the session, 
   removed(files);
   assert(run.code === 0 && run.out === "ran\n", `the saved session runs:\n${run.out}\n${run.err}`);
 }, { timeout: 120_000 });
+
+// The line `keys` leave, with a `|` at the cursor, and what the last key did.
+function typed(history: string[], keys: string[]): string {
+  let e: Editing = { chars: [], cursor: 0, shown: history.length, draft: [] };
+  let did = "";
+  for (const k of keys) did = press(e, history, k);
+  return `${e.chars.slice(0, e.cursor as i64).join("")}|${e.chars.slice(e.cursor as i64).join("")} ${did}`;
+}
+
+test("the repl's line editor reads keys from a terminal's bytes", () => {
+  const shown = (bytes: u8[]): string => {
+    const k = keyOf(bytes);
+    return k === undefined ? "more" : `${k.key}:${k.used}`;
+  };
+  same([shown([97]), shown([27, 91, 65]), shown([27, 91, 68]), shown([27, 91, 51, 126]), shown([27, 79, 72]), shown([27, 91]), shown([27]), shown([27, 120]), shown([1]), shown([5]), shown([21]), shown([23]), shown([127]), shown([13]), shown([0xc3, 0xa9]), shown([0xe2, 0x82]), shown([27, 91, 50, 48, 48, 126])].join(" "), "a:1 up:3 left:3 delete:4 home:3 more more none:1 home:1 end:1 ctrl-u:1 ctrl-w:1 backspace:1 enter:1 é:2 more none:6", "keys");
+});
+
+test("the repl's line editor moves, deletes and walks the history as a shell's does", () => {
+  same(typed([], ["a", "b", "c", "left", "left", "x"]), "ax|bc edit", "inserting before the cursor");
+  same(typed([], ["a", "b", "c", "home", "delete", "end", "backspace"]), "b| edit", "home, delete, end and backspace");
+  same(typed([], ["l", "e", "t", " ", "x", " ", " ", "ctrl-w"]), "let | edit", "Ctrl-W deleting the word before the cursor");
+  same(typed([], ["a", "b", "c", "left", "ctrl-u"]), "|c edit", "Ctrl-U deleting to the line's start");
+  same(typed(["one", "two"], ["n", "e", "w", "up"]), "two| edit", "up showing the newest entry");
+  same(typed(["one", "two"], ["n", "e", "w", "up", "up", "up", "down", "down"]), "new| edit", "down coming back to the draft");
+  same(typed(["one"], ["up", "!", "enter"]), "one!| done", "an entry edited and entered");
+  same(typed([], ["ctrl-d"]), "| end", "Ctrl-D on an empty line ending input");
+  same(typed([], ["a", "ctrl-c"]), "a| cancel", "Ctrl-C dropping a line");
+  same(rendered("fish>", { chars: ["a", "b", "c"], cursor: 1, shown: 0, draft: [] }), "\rfish> abc\x1b[K\x1b[2D", "the line drawn");
+});
+
+test("the repl keeps each new line in its history once, and the newest thousand", () => {
+  same(remembered(["a"], "a").join(","), "a", "a repeated line");
+  same(remembered(["a"], "  ").join(","), "a", "a blank line");
+  same(remembered(["a"], "b").join(","), "a,b", "a new line");
+  let many: string[] = [];
+  for (let i = 0; i < 1000; i++) many.push(`${i}`);
+  const kept = remembered(many, "new");
+  same(`${kept.length} ${kept[0]} ${kept[999]}`, "1000 1 new", "the oldest dropped");
+});

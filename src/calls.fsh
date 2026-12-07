@@ -4,11 +4,11 @@ import { stdModuleAt, textAt } from "./program.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { cloneSignature } from "./classes.fsh";
 import { CompileError } from "./diag.fsh";
-import { didYouMean } from "./suggest.fsh";
+import { didYouMean, suggestion } from "./suggest.fsh";
 import type { Expr, Param, Span, TypeNode } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { fields } from "./resolve.fsh";
-import { ASYNC_DISPOSE, DISPOSE, ITERATOR, type DynType, type InterfaceType, type Typing } from "./typing.fsh";
+import { ASYNC_DISPOSE, DISPOSE, ITERATOR, isNumeric, type DynType, type InterfaceType, type Typing } from "./typing.fsh";
 import type { DynRecord, ArrayType, Bound, ClassType, ClosureType, FunctionType, ObjectType, RefType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { isIteratorKey } from "./keys.fsh";
@@ -19,11 +19,12 @@ import { holdsNull } from "./defaults.fsh";
 import type { BodyId, LocalId, Body } from "./arenas.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneParam, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
-import { ARGUMENT_MISMATCH, type Call, type Context, arity, boundFunction, callNode, cloneElements, cloneTypeNodes, disposedByHand, isArray, isRefType, keyText, kindOf, notByHand, optionalFunction, printable, recOf, stringLike, unformattable, withArgs } from "./context.fsh";
+import { ARGUMENT_MISMATCH, type Call, type Context, arity, genericIn, boundFunction, callNode, cloneElements, cloneTypeNodes, disposedByHand, isArray, isRefType, keyText, kindOf, notByHand, optionalFunction, printable, recOf, stringLike, unformattable, withArgs, constParams } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
 import { Builtins } from "./builtins.fsh";
+import { definedClasses, readStylesheet } from "./css.fsh";
 
 // Calls: what a callee is and what it returns, arrows given where a function is wanted, generic
 // functions as values, nested functions and closures.
@@ -261,12 +262,101 @@ export class Calls<C extends Context> {
     if (target.js !== undefined) this.ctx.tables().jsCalls.set(cloneExpr(e), { ...target.js });
     const query = target.name.replace(/-fsh\d+$/, "") === "sql" && stdModuleAt(this.ctx.tables().files, target.start) === "std:query";
     if (query && !this.ctx.view().tagCalls.has(e)) throw new CompileError("E1109", "std:query's 'sql' is written as a tagged template, as in sql`select ...`, so its text is checked while compiling", e.start, e.end);
+    if (target.foreign === true && target.rust === undefined) {
+      const called = this.cCall(e, target.bodyId);
+      if (called !== undefined) return called;
+    }
+    if (target.variadic === true) return this.variadicCall(e, target.bodyId);
     if (target.params.length > 0 && target.params[target.params.length - 1]!.rest && !this.ctx.view().tagCalls.has(e)) {
       const packed = this.builtins().packRest(e, e.args, target.params);
       if (packed !== undefined && packed.kind === "call") return this.calleeArgs(packed, target.bodyId);
     } else this.builtins().refuseSpread(e.args);
     const made = this.calleeArgs(e, target.bodyId);
     if (query) this.sqlChecked(cloneExpr(e));
+    return made;
+  }
+
+  // A call of a C function taking a function pointer, whose arguments are each checked here: one
+  // for a function pointer names a top-level function rather than making a closure of it. None
+  // for a C function taking no function pointer, whose call is checked as any call is.
+  /** @throws {CompileError} */
+  private cCall(this: Mut<this>, e: Ref<Call>, targetId: BodyId): { type: Type; what: string } | undefined {
+    const instance = this.ctx.instanceOf(targetId, undefined);
+    const params = this.ctx.paramTypes(instance);
+    if (!params.some((t) => kindOf(this.typing(), t) === "function")) return undefined;
+    this.builtins().refuseSpread(e.args);
+    const body = cloneSignature(this.ctx.view().arenas.bodyOf(targetId));
+    const variadic = body.variadic === true;
+    if (e.args.length < params.length || (!variadic && e.args.length > params.length)) {
+      throw new CompileError("E0501", `expected ${variadic ? "at least " : ""}${params.length} argument${params.length === 1 ? "" : "s"}, but got ${e.args.length}`, e.start, e.end);
+    }
+    for (let i: usize = 0; i < params.length; i++) {
+      const a: Ref<Expr> = e.args[i]!;
+      const p = params[i]!;
+      if (kindOf(this.typing(), p) === "function") {
+        this.cCallback(a, p as FunctionType);
+        continue;
+      }
+      this.ctx.expect(a, p);
+      const t = this.ctx.value(a);
+      this.coerceArg(a, t, p, p);
+    }
+    this.variadicArgs(e.args, params.length);
+    this.ctx.calls().set(e, instance);
+    return { type: this.ctx.resultOf(instance, e), what: `'${body.name}'` };
+  }
+
+  // A function pointer given to C: a top-level Fish function named here, taking and giving
+  // exactly what the pointer's type says, which C calls through a C function made for it.
+  /** @throws {CompileError} */
+  private cCallback(this: Mut<this>, a: Ref<Expr>, wanted: FunctionType): void {
+    const shown = this.ctx.typing().show(wanted);
+    const declared = a.kind === "ident" && this.ctx.lookup(a.name, undefined) === undefined ? this.expecting().bodyNamed(a.name) : undefined;
+    if (declared === undefined || a.kind !== "ident") throw new CompileError("E1002", `C takes a function pointer here, which is the name of a top-level function of type '${shown}'; an arrow or a local function has no C function to point at`, a.start, a.end);
+    const f = cloneSignature(declared!);
+    if (genericIn(f) || f.foreign === true || f.async === true || f.generator === true || f.throws !== undefined || f.js !== undefined || f.comptime !== undefined || f.overloads !== undefined || f.self !== undefined) {
+      throw new CompileError("E1002", `'${a.name}' can't be called from C: a C function pointer names a plain top-level Fish function, not a generic, async, throwing, overloaded or C function, or a generator`, a.start, a.end);
+    }
+    for (const p of f.params) if (this.ctx.view().defaulted.has(p) || p.optional || p.rest || p.comptime) throw new CompileError("E1002", `'${a.name}' can't be called from C, which passes every argument and has no defaults`, a.start, a.end);
+    const called = this.ctx.instanceOf(f.bodyId, undefined);
+    const params = this.ctx.paramTypes(called);
+    const returns = this.ctx.returnOf(called, a);
+    const r = this.ctx.typing().rec(wanted);
+    let same = params.length === r.params.length && returns === r.returns;
+    for (let i: usize = 0; same && i < params.length; i++) if (params[i]! !== r.params[i]!) same = false;
+    if (!same) throw new CompileError("E1002", `'${a.name}' doesn't match the C function pointer type '${shown}': its parameters and result must be those types exactly`, a.start, a.end);
+    this.ctx.tables().cCallbacks.setId(a.id, called);
+    this.ctx.types().set(a, wanted);
+  }
+
+  // The arguments after a variadic C function's fixed ones, each on its own type, which crosses to
+  // C as it is.
+  /** @throws {CompileError} */
+  private variadicArgs(this: Mut<this>, args: Ref<Expr[]>, fixed: usize): void {
+    for (let i: usize = fixed; i < args.length; i++) {
+      const a: Ref<Expr> = args[i]!;
+      const type = this.ctx.value(a);
+      const widened = this.ctx.typing().widenLet(type);
+      if (widened !== type) this.ctx.coerce(a, type, widened, "");
+      if (!isNumeric(widened) && widened !== "boolean" && kindOf(this.typing(), widened) !== "pointer") {
+        throw new CompileError("E1002", `a C function's variadic argument can't be a '${this.ctx.typing().show(widened)}'; C takes numbers, booleans and raw pointers like 'Ptr<u8>' there`, a.start, a.end);
+      }
+    }
+  }
+
+  // A variadic C function's call: its fixed arguments checked as any call's, through a copy of the
+  // call holding only them, then each argument after them on its own type, which crosses to C
+  // as it is.
+  /** @throws {CompileError} */
+  private variadicCall(this: Mut<this>, e: Ref<Call>, targetId: BodyId): { type: Type; what: string } {
+    this.builtins().refuseSpread(e.args);
+    const fixed = this.ctx.view().arenas.bodyOf(targetId).params.length;
+    if (e.args.length < fixed) throw new CompileError("E0501", `expected at least ${fixed} argument${fixed === 1 ? "" : "s"}, but got ${e.args.length}`, e.start, e.end);
+    if (e.args.length === fixed) return this.calleeArgs(e, targetId);
+    let args: Expr[] = [];
+    for (let i: usize = 0; i < fixed; i++) args.push(cloneExpr(e.args[i]!));
+    const made = this.calleeArgs({ ...callNode(e), args }, targetId);
+    this.variadicArgs(e.args, fixed);
     return made;
   }
 
@@ -320,6 +410,72 @@ export class Calls<C extends Context> {
     }
   }
 
+  // A JSX element's markup, whose literal parts hold its class attributes folded in as
+  // ` class="..."` (a quote in text or a value is escaped, so that is only ever an attribute), or a
+  // class array's string literals: each class checked against the stylesheet and noted as used.
+  /** @throws {CompileError} */
+  cssChecked(this: Mut<this>, e: Expr): void {
+    if (e.kind !== "call" || e.args.length !== 1) return;
+    this.cssClasses({ start: e.start, end: e.end });
+    const markup = e.callee.kind === "ident" && e.callee.name === "__htmlOf";
+    let args = e.args;
+    let pieces: Expr[] = [args.pop()!];
+    while (pieces.length > 0) {
+      const p = pieces.pop()!;
+      if (p.kind === "binary" && p.op === "+") {
+        pieces.push(p.left);
+        pieces.push(p.right);
+      } else if (p.kind === "array" && !markup) {
+        for (const x of p.elements) if (x !== null && x.kind === "string") this.cssNames(x.value, { start: x.start, end: x.end }, "");
+      } else if (p.kind === "string" && markup) {
+        const written = textAt(this.ctx.tables().files, { start: p.start, end: p.end });
+        let from: i64 = 0;
+        for (const m of p.value.matchAll(/ class="([^"]*)"/g)) {
+          from = written.indexOf("class", from);
+          if (from < 0) from = 0;
+          const names = m[1]!.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", "\"").replaceAll("&#39;", "'").replaceAll("&amp;", "&");
+          from = this.cssNames(names, { start: p.start, end: p.end }, written, from);
+        }
+      }
+    }
+  }
+
+  // Each of `names`, split on spaces, refused unless `defined` has it, else noted as used. A name
+  // is pointed at where `written`, the source of `at`, has it from `from`, else at all of `at`;
+  // gives where the search goes on from.
+  /** @throws {CompileError} */
+  private cssNames(this: Mut<this>, names: string, at: Ref<Span>, written: string, from: i64 = 0): i64 {
+    let next = from;
+    for (const name of names.split(/\s+/)) {
+      if (name.length === 0) continue;
+      const found = written.length > 0 ? written.indexOf(name, next) : -1;
+      if (found >= 0) next = found + (name.length as i64);
+      if (this.ctx.tables().cssDefined!.has(name)) {
+        this.ctx.tables().cssUsed.add(name);
+        continue;
+      }
+      const start: usize = found >= 0 ? at.start + (found as usize) : at.start;
+      const end: usize = found >= 0 ? start + (name.length as usize) : at.end;
+      let near: string[] = [];
+      for (const d of this.ctx.tables().cssDefined!) near.push(d.replaceAll("-", "_"));
+      const close = suggestion(name.replaceAll("-", "_"), near);
+      const hint = close === undefined ? "" : `; did you mean '${close!.replaceAll("_", "-")}'?`;
+      const sheet = this.ctx.tables().css!.written;
+      throw new CompileError("E1110", `'${name}' isn't a class the stylesheet '${sheet}' that fish.toml names under [jsx] defines${hint}`, start, end);
+    }
+    return next;
+  }
+
+  // The classes the stylesheet fish.toml names under [jsx] defines, read once.
+  /** @throws {CompileError} */
+  private cssClasses(this: Mut<this>, at: Ref<Span>): void {
+    if (this.ctx.tables().cssDefined !== undefined) return;
+    const file: Ref<SqlSchemaFile> = this.ctx.tables().css!;
+    if (file.text === undefined) throw new CompileError("E1110", `the stylesheet '${file.written}' that fish.toml names under [jsx] can't be read`, at.start, at.end);
+    const defined = definedClasses(readStylesheet(file.text!, file.written, at));
+    this.ctx.tables().cssDefined = defined;
+  }
+
   // The schema fish.toml names under [sql], as written and its text.
   private schemaFile(this: Mut<this>): { written: string; text?: string } | undefined {
     const named: Ref<SqlSchemaFile | undefined> = this.ctx.tables().sql;
@@ -340,8 +496,12 @@ export class Calls<C extends Context> {
   private calleeArgs(this: Mut<this>, e: Ref<Call>, targetId: BodyId): { type: Type; what: string } {
     this.expectFrom(targetId, e.args);
     // An arrow given to a generic body is checked once the other arguments decide its types.
+    const consts: usize[] = e.typeArgs.length === 0 ? constParams(this.ctx.view().arenas.bodyOf(targetId)) : [];
     let given: (Type | undefined)[] = [];
-    for (const a of e.args) given.push(this.isArrowNow(a) ? undefined : this.ctx.value(a));
+    for (let i: usize = 0; i < e.args.length; i++) {
+      const a: Ref<Expr> = e.args[i]!;
+      given.push(this.isArrowNow(a) ? undefined : consts.includes(i) ? this.ctx.constArg(a) : this.ctx.value(a));
+    }
     const bounds = this.ctx.implicitOf(targetId);
     for (let i: usize = 0; i < e.args.length; i++) {
       // A function named as a value became an arrow as it was checked.
@@ -428,6 +588,8 @@ export class Calls<C extends Context> {
     let q = quoted(this.ctx.tables(), e, asType);
     q.asExpressions.clear();
     q.names.clear();
+    q.listed.clear();
+    q.lists.clear();
     const astExpr = this.astType("AstExpr", e);
     const astStmt = this.astType("AstStmt", e);
     const astType = this.astType("AstType", e);
@@ -436,6 +598,14 @@ export class Calls<C extends Context> {
     for (let i: usize = 0; i < categories.length; i++) {
       let category = categories[i]!;
       const t = this.ctx.value(q.holes[i]!);
+      // An `AstStmt[]` where a statement goes in a list of them puts its statements there.
+      const statements = this.ctx.tables().typing.arrayType(astStmt);
+      if (category === "AstStmt" && !this.ctx.tables().typing.fits(t, astStmt) && this.ctx.tables().typing.fits(t, statements)) {
+        if (!q.listed.has(i)) throw new CompileError("E1105", "a splice of an 'AstStmt[]' goes where a list of statements does, as in a block's or a function's body", q.holes[i]!.start, q.holes[i]!.end);
+        q.lists.add(i);
+        this.ctx.coerce(q.holes[i]!, t, statements, "");
+        continue;
+      }
       // An expression where a statement goes is the statement `e;`.
       if (category === "AstStmt" && !this.ctx.tables().typing.fits(t, astStmt) && this.ctx.tables().typing.fits(t, astExpr)) {
         q.asExpressions.add(i);

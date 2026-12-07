@@ -220,3 +220,43 @@ const K = comptime make();
 function main() {
   console.log(K);
 }
+// case: ast_quote_statement_list_splice
+// expect: function 4 let let expr return
+// expect: 1
+function make(): string {
+  const stmts: AstStmt[] = [quote`const a = 1;`, quote`const b = 2;`];
+  const f = quote`function g() { ${stmts}; console.log(a + b); return 1; }`;
+  let out: string = f.kind;
+  if (f.kind === "function") {
+    const body = f.body;
+    if (body !== null) {
+      out = `${out} ${body.length}`;
+      for (const s of body) out = `${out} ${s.kind}`;
+    }
+  }
+  return out;
+}
+function empty(): i64 {
+  const none: AstStmt[] = [];
+  const f = quote`function h() { ${none}; return 1; }`;
+  if (f.kind !== "function") return -1;
+  const body = f.body;
+  return body !== null ? body.length as i64 : -1;
+}
+const K = comptime make();
+const E = comptime empty();
+function main() {
+  console.log(K);
+  console.log(E);
+}
+// case: ast_quote_statement_list_misplaced
+// error: a splice of an 'AstStmt[]' goes where a list of statements does
+function make(): string {
+  const stmts: AstStmt[] = [quote`const a = 1;`];
+  const s = quote`outer: ${stmts};`;
+  return s.kind;
+}
+const K = comptime make();
+function main() {
+  console.log(K);
+}

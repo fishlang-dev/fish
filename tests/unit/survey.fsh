@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { dependencies, type Dependencies } from "../../src/deps.fsh";
 import { formatRanking, rank, readPlan, stepsOf, type Curve, type Plan, type Ranking, type Step, type Unit } from "../../src/rank.fsh";
-import { compare, featureOf, featuresOf, formatComparison, formatReport, grade, readReport, scanFiles, survey, type Builtin, type Comparison, type Report, type RuleCount } from "../../src/survey.fsh";
+import { compare, featureOf, featuresOf, formatComparison, formatComparisonMarkdown, formatReport, formatReportMarkdown, grade, readReport, scanFiles, survey, type Builtin, type Comparison, type Report, type RuleCount } from "../../src/survey.fsh";
 import { fishc, root, same, type Ran } from "./support.fsh";
 
 function sample(): string {
@@ -135,7 +135,7 @@ test("using declarations over a class with a disposer parse, so their file isn't
 test("the reject rules are counted through the migration detector, R5 to R7 too", () => {
   countsAre('function f() {\n  eval("1");\n  const g = new Function("x");\n  A.prototype.m = g;\n  Object.defineProperty(o, "k", {});\n  delete o.k;\n}\n', ["R1: 2", "R2: 2", "R3: 1"]);
   countsAre('function f() {\n  return arguments.length;\n}\nconst s = Symbol("s");\n', ["R5: 1", "R6: 1"]);
-  countsAre("interface I { a: number }\ninterface I { b: number }\nclass C {}\nnamespace C { export const x = 1; }\n", ["R7: 2", "namespaces: 1"]);
+  countsAre("interface I { a: number }\ninterface I { b: number }\nclass C {}\nnamespace C { export const x = 1; }\n", ["R7: 2"]);
 });
 
 test("A1, A3 and A8 are counted through the migration detector, as before, fixable or not", () => {
@@ -340,7 +340,7 @@ test("the JSON lists every rule, with zero counts", () => {
   try {
     const r = JSON.parse<Report>(run.out);
     same(JSON.stringify(r), JSON.stringify(survey(sample())), "the report");
-    assert(r.rules.length + r.waiting.length === 60, `${r.rules.length + r.waiting.length} rules`);
+    assert(r.rules.length + r.waiting.length === 59, `${r.rules.length + r.waiting.length} rules`);
   } catch (e) {
     assert(false, `the JSON doesn't parse as a report: ${e.message}\n${run.out}${run.err}`);
   }
@@ -357,6 +357,48 @@ test("fishc survey prints the grade, the rewrites and what Fish still needs, wit
   assert(/e\.g\. src\/broken\.ts:1:7 \(expected/.test(out), out);
 });
 
+test("the Markdown report has the grade, a counts table and a table per list, its cells escaped", () => {
+  const dir = project([["a.ts", "var a = 1;\nconst b = a == 1;\n"], ["v.ts", "const v = <div>|</div>;\n"], ["w.ts", "const w = (;\n"]]);
+  const text = formatReportMarkdown(survey(dir));
+  assert(text.startsWith("### fishc survey: 3 files, "), text);
+  assert(/\*\*(Grade [A-F]|No grade)\*\*/.test(text), text);
+  assert(text.includes("| construct | count |\n| --- | ---: |\n| rejected | 0 |"), text);
+  assert(text.includes("| unread, not in the score | 1 file (1 line) |"), text);
+  assert(text.includes("#### Top rewrites\n\n| count | rewrite | first seen |\n| ---: | --- | --- |\n"), text);
+  assert(!text.includes("<div>"), text);
+  for (const line of text.split("\n")) if (line.startsWith("|")) assert(line.endsWith(" |") || line.endsWith("|"), line);
+  done(dir);
+});
+
+test("the Markdown comparison has a then and now table and the rules that moved", () => {
+  const dir = project([["a.ts", "var a = 1;\n"]]);
+  const then = survey(dir);
+  try {
+    writeFileSync(join(dir, "a.ts"), "var a = 1;\nconsole.table(a);\nconsole.debug(a);\n");
+  } catch (e) {
+    assert(false, e.message);
+  }
+  const text = formatComparisonMarkdown(compare(then, survey(dir)));
+  assert(text.includes("|  | then | now | change |\n| --- | ---: | ---: | ---: |"), text);
+  assert(text.includes("| lines | 1 | 3 | +2 |"), text);
+  assert(text.includes("#### Waiting on Fish, changed"), text);
+  assert(formatComparisonMarkdown(compare(then, then)).includes("No rule's count changed."), "unchanged");
+  done(dir);
+});
+
+test("fishc survey --format md prints Markdown, and refuses unknown or clashing formats", () => {
+  const md = cli(["survey", sample(), "--format", "md"]);
+  assert(md.code === 0 && md.out.startsWith("### fishc survey: 3 files"), `${md.code}: ${md.out}${md.err}`);
+  same(cli(["survey", sample(), "--format", "json"]).out, cli(["survey", sample(), "--json"]).out, "--format json");
+  same(cli(["survey", sample(), "--format", "text"]).out, cli(["survey", sample()]).out, "--format text");
+  const unknown = cli(["survey", sample(), "--format", "html"]);
+  assert(unknown.code !== 0 && unknown.err.includes("'html' isn't a format; give text, md or json"), unknown.err);
+  const both = cli(["survey", sample(), "--format", "md", "--json"]);
+  assert(both.code !== 0 && both.err.includes("ask for different formats"), both.err);
+  const ranked = cli(["survey", "--rank", sample(), "--format", "md"]);
+  assert(ranked.code !== 0 && ranked.err.includes("rankings print as text or json"), ranked.err);
+});
+
 test("fishc survey refuses a missing directory, a file, and a directory with no TypeScript", () => {
   const missing = cli(["survey", join(sample(), "missing")]);
   assert(missing.err.includes("doesn't exist"), missing.err);
@@ -367,8 +409,6 @@ test("fishc survey refuses a missing directory, a file, and a directory with no 
   assert(run.code === 2, `no TypeScript: exit code ${run.code}`);
   assert(run.err.includes("holds no TypeScript files"), run.err);
   done(dir);
-  const build = cli(["build", "x.fsh", "--json"]);
-  assert(build.code === 2, `build --json: exit code ${build.code}`);
 });
 
 function big(): string {
@@ -384,7 +424,7 @@ test("the curve picks the feature freeing the most lines first, and frees a file
   const two = project([["d.ts", "function main(): void {}\n"]]);
   const r = ranked([one, two]);
   same(`${r.curve.start.files} ${r.curve.start.lines} ${r.curve.start.share}`, "1 1 7.1", "the start");
-  list(steps(r), ["The rest of console 1 10 78.5", "for...in 1 1 85.7", "Namespaces 1 2 100"], "the steps");
+  list(steps(r), ["The rest of console 1 10 78.5", "for...in 2 3 100"], "the steps");
   const second: Ref<{ rules: string[]; files: usize; lines: usize }> = r.curve.steps[1]!;
   same(`${second.rules.join(",")} ${second.files} ${second.lines}`, "forIn 2 3", "the second step");
   same(r.repos.map((x) => `${x.files}`).join(", "), "3, 1", "the repos' files");
@@ -472,7 +512,7 @@ function planShown(s: Ref<Step>): string {
 test("a plan names each feature's item and whether it is done", () => {
   const dir = project([["a.ts", big() + "for (k in o) {}\nnamespace N {}\n"], ["plan.md", "## Plan\n\n- [ ] 7. **The rest of console** - console.debug\n  - [x] 9b. **for...in** - keys\n"]]);
   const r = ranked([dir], undefined, planOf(join(dir, "plan.md")));
-  list(sorted(r.curve.steps.map((s) => planShown(s))), sorted(["The rest of console: 7 false", "for...in: 9b true", "Namespaces: null"]), "the plan items");
+  list(sorted(r.curve.steps.map((s) => planShown(s))), sorted(["The rest of console: 7 false", "for...in: 9b true"]), "the plan items");
   assert(formatRanking(r, true).includes("(plan item 9b, done)"), formatRanking(r, true));
   done(dir);
   const crlf = project([["plan.md", "- [ ] 1. **`for...in`** - keys\r\n- [x]  2.  **Regex**\r\n- [ ] 3. **Regex**\r\n"]]);
@@ -886,7 +926,7 @@ test("the report lists each Node built-in with its files and what replaces it", 
     "dgram 1 UdpSocket false",
     "events 1 EventTarget and EventEmitter true",
     "http 1 node:http server shim true",
-    "net 1 TcpListener, TcpStream, UnixListener and UnixStream false",
+    "net 1 TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream false",
     "vm 1",
   ], "the built-ins");
   const text = formatReport(r);
@@ -895,7 +935,7 @@ test("the report lists each Node built-in with its files and what replaces it", 
     "  dgram               1 file   in std: UdpSocket",
     "  http                1 file   planned: node:http server shim",
     "  vm                  1 file   nothing planned",
-    "  net                 1 file   in std: TcpListener, TcpStream, UnixListener and UnixStream",
+    "  net                 1 file   in std: TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream",
   ]) assert(text.includes(line), `missing ${line} in:\n${text}`);
   const out = cli(["survey", dir, "--json"]).out;
   try {

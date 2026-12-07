@@ -18,9 +18,9 @@ import type { BodyId, InstanceId, LocalId } from "./arenas.fsh";
 import { literalValue } from "./narrow.fsh";
 import { bothSides, objectsMeet, instanceofCheck, intoUnion, keyCheck, applyShape, literalShape, typeofComparison, unionComparison, type Union } from "./unions.fsh";
 import { nextId } from "./nodes.fsh";
-import { cloneExpr, cloneObjectProp, cloneParam, idOfExpr, idOfObjectProp } from "./rebuild.fsh";
+import { cloneExpr, cloneObjectProp, cloneParam, idOfExpr, idOfObjectProp, cloneTypeMember } from "./rebuild.fsh";
 import { SIMD_MASKS, SIMD_TYPES, typedNamed } from "./typing.fsh";
-import { BYTE_DECODERS, COMBINERS, type Call, type Context, I64_MAX, MISMATCH, NUMBER_PREDICATES, TIMER_CALLS, arity, binaryWith, cloneTypeNodes, combinerNamed, computesKeys, constAssertion, enumText, expressionForm, holdsRefArray, integerMethod, isArray, isClassType, isDyn, isFixed, isInterface, isJsValueType, isObjectType, isPrint, isRefType, isUnionType, kindOf, paramBound, recOf, ruledOut, shownPath, socketNamed, stringLike, syncFileSignatures, templateWith, unformattable, unionHolds, withArgs, withKey } from "./context.fsh";
+import { BYTE_DECODERS, COMBINERS, type Call, type Context, I64_MAX, MISMATCH, NUMBER_PREDICATES, TIMER_CALLS, arity, binaryWith, cloneTypeNodes, combinerNamed, computesKeys, constAssertion, enumText, expressionForm, holdsRefArray, integerMethod, isArray, isClassType, isDyn, isFixed, isInterface, isJsValueType, isObjectType, isPrint, isRefType, isUnionType, kindOf, paramBound, recOf, ruledOut, shownPath, socketNamed, stringLike, syncFileSignatures, templateWith, unformattable, unionHolds, withArgs, withKey, integerNamed } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -177,7 +177,16 @@ export class Expressions<C extends Context> implements Union<C> {
     // A static method of a package's class.
     const jsClass = callee.kind === "member" && callee.object.kind === "ident" && (this.ctx.lookup(callee.object.name, undefined) === undefined) ? this.ctx.view().jsClasses.get(callee.object.name) : undefined;
     if (jsClass !== undefined && callee.kind === "member") {
-      const m = this.interop().jsStatic(jsClass, callee.name, e);
+      let found = this.interop().jsStatics(jsClass, callee.name, e);
+      if (found[0]!.kind !== "method") throw new CompileError("E0503", `'${callee.name}' is a property of '${jsClass.name}', not a method`, callee.start, callee.end);
+      let signatures: Type[][] = [];
+      let generic: boolean[] = [];
+      for (const x of found) if (x.kind === "method") {
+        signatures.push(this.interop().jsParams(x.params));
+        generic.push(x.typeParams.length > 0);
+      }
+      const k = found.length > 1 ? this.interop().jsSignature(e, signatures, generic, `'${jsClass.name}.${callee.name}'`) : 0;
+      const m = cloneTypeMember(found[k]!);
       if (m.kind !== "method") throw new CompileError("E0503", `'${callee.name}' is a property of '${jsClass.name}', not a method`, callee.start, callee.end);
       if (m.typeParams.length > 0) throw unsupported("generic methods of a package's types", callee);
       const params = this.interop().jsParams(m.params);
@@ -216,7 +225,7 @@ export class Expressions<C extends Context> implements Union<C> {
       if (typed !== undefined && (this.ctx.lookup(callee.object.name, undefined) === undefined) && !this.ctx.classes().has(callee.object.name)) return typed === "Buffer" ? this.library().bufferStatic(e, callee) : this.library().typedStatic(e, callee, typed);
     }
     // `u8.fromBase64(s, options?)` and `u8.fromHex(s)`, TC39's Uint8Array statics on the byte type.
-    if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "u8" && (this.ctx.lookup("u8", undefined) === undefined) && !this.ctx.byName().has("u8") && !this.ctx.byName().has("const u8")) {
+    if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "u8" && callee.name !== "from" && callee.name !== "saturate" && (this.ctx.lookup("u8", undefined) === undefined) && !this.ctx.byName().has("u8") && !this.ctx.byName().has("const u8")) {
       const helper = Object.keys(BYTE_DECODERS).includes(callee.name) ? BYTE_DECODERS[callee.name] : undefined;
       if (helper === undefined) throw new CompileError("E0502", `'u8' has no static '${callee.name}'; decode text into a 'u8[]' with 'u8.fromBase64' or 'u8.fromHex'`, callee.start, callee.end);
       if (callee.optional || e.optional) throw new CompileError("E0505", `'u8.${callee.name}' is always there, so it is called without '?.'`, e.start, e.end);
@@ -251,6 +260,10 @@ export class Expressions<C extends Context> implements Union<C> {
     if (json !== undefined && (e.optional || (callee.kind === "member" && callee.optional))) throw new CompileError("E0505", "'JSON' is always there, so its functions are called without '?.'", e.start, e.end);
     if (json === "stringify") return this.library().stringify(e);
     if (json === "parse") return this.library().jsonParse(e);
+    if (callee.kind === "member" && callee.object.kind === "ident" && (callee.name === "from" || callee.name === "saturate")) {
+      const target = integerNamed(callee.object.name);
+      if (target !== undefined && this.library().unhidden(callee.object.name)) return this.library().integerConversion(e, callee, target);
+    }
     const parser = this.library().parserOf(callee);
     if (parser !== undefined && (e.optional || (callee.kind === "member" && callee.optional))) throw new CompileError("E0505", `'${parser}' is always there, so it is called without '?.'`, e.start, e.end);
     if (parser !== undefined) return this.library().parse(e, parser);
@@ -466,6 +479,10 @@ export class Expressions<C extends Context> implements Union<C> {
       this.coerce(a, t, lent, "");
       return { type: this.ctx.tables().typing.pointerType(t, mutable), what: `'${callee.name}'` };
     }
+    // The literal classes a program's JSX writes, checked against the stylesheet fish.toml names.
+    if (callee.kind === "ident" && (callee.name === "__htmlOf" || callee.name === "__htmlClass") && e.start < STD_BASE && this.ctx.tables().css !== undefined && stdModuleAt(this.ctx.tables().files, e.start) === undefined) this.calls().cssChecked(cloneExpr(e));
+    // `Html.stylesheet()`'s text, shaken to those classes while compiling.
+    if (callee.kind === "ident" && callee.name === "__htmlStylesheet" && e.start >= STD_BASE && e.args.length === 0) return { type: "string", what: "'__htmlStylesheet'" };
     // `spawn(p)`: the future runs as a task of its own, on any thread, and its handle awaits it.
     // The std library's code calls the built-ins, whatever a program names its own functions.
     const inStd = e.start >= STD_BASE;
@@ -603,6 +620,29 @@ export class Expressions<C extends Context> implements Union<C> {
       this.coerce(e.args[0]!, t, "string", `'cString' takes a string, not '${this.typing().show(t)}'`);
       return { type: this.ctx.tables().typing.pointerType("u8", false), what: "'cString'" };
     }
+    // `copyFrom(p, n)`: an array of its own holding a copy of the `n` elements at `p`. `viewFrom(p,
+    // n)`: those elements read where they are, as an array borrowed for as long as the variable
+    // holding `p`, which nothing frees.
+    if (callee.kind === "ident" && (callee.name === "copyFrom" || callee.name === "viewFrom") && this.ctx.lookup(callee.name, undefined) === undefined && !this.ctx.byName().has(callee.name)) {
+      const name = callee.name;
+      this.expecting().needsUnsafe(`'${name}'`, { start: callee.start, end: callee.end }, "the compiler can't check that the pointer points at that many elements");
+      if (e.args.length !== 2) throw new CompileError("E1006", `'${name}' takes a pointer and a count of elements, like '${name}(p, n)'`, e.start, e.end);
+      const pointer: Ref<Expr> = e.args[0]!;
+      const count: Ref<Expr> = e.args[1]!;
+      const p = this.value(pointer);
+      if (kindOf(this.typing(), p) !== "pointer") throw new CompileError("E1006", `'${name}' takes a raw pointer like 'Ptr<u8>' first, not '${this.ctx.typing().show(p)}'`, pointer.start, pointer.end);
+      const element = this.ctx.typing().rec(p as PointerType).to;
+      const r = recOf(this.typing(), element);
+      const laidOut = isNumeric(element) || element === "boolean" || r?.kind === "pointer" || (r?.kind === "class" && r.c === true);
+      if (!laidOut) throw new CompileError("E1006", `'${name}' reads elements as C lays them out: numbers, booleans, raw pointers and '@c' structs, not '${this.ctx.typing().show(element)}'`, pointer.start, pointer.end);
+      const n = this.value(count);
+      this.coerce(count, n, "usize", `'${name}' takes its count of elements as a 'usize', not '${this.ctx.typing().show(n)}'`);
+      const array = this.ctx.tables().typing.arrayType(element);
+      if (name === "copyFrom") return { type: array, what: "'copyFrom'" };
+      if (!this.place(pointer)) throw new CompileError("E1006", "'viewFrom' borrows the variable holding its pointer, for as long as the view is used; put the pointer in a variable first", pointer.start, pointer.end);
+      this.expecting().borrowsAt(e, [cloneExpr(pointer)]);
+      return { type: this.ctx.tables().typing.refType(array, false), what: "'viewFrom'" };
+    }
     // `fromCString(p)`: a new string from a C string's bytes, read up to its NUL.
     if (callee.kind === "ident" && callee.name === "fromCString" && !this.ctx.byName().has("fromCString")) {
       this.expecting().needsUnsafe("'fromCString'", { start: callee.start, end: callee.end });
@@ -628,11 +668,29 @@ export class Expressions<C extends Context> implements Union<C> {
     if (callee.kind === "ident" && callee.name === "nowMs" && e.start >= STD_BASE && e.args.length === 0) return { type: "i64", what: "'nowMs'" };
     // The signal the first SIGINT or SIGTERM aborts, for std:process's 'shutdown' and the HTTP server.
     if (callee.kind === "ident" && callee.name === "shutdownSignal" && (e.start >= STD_BASE || stdModuleAt(this.ctx.tables().files, e.start) !== undefined) && e.args.length === 0) return { type: this.ctx.tables().typing.blockType("AbortSignal"), what: "'shutdownSignal'" };
+    // The signal a request budget of the std HTTP server's aborts when a limit goes over.
+    if (callee.kind === "ident" && callee.name === "__budgetSignal" && e.start >= STD_BASE && e.args.length === 1) {
+      this.value(e.args[0]!);
+      return { type: this.ctx.tables().typing.blockType("AbortSignal"), what: "'__budgetSignal'" };
+    }
     // The UTF-8 conversions behind the prelude's TextEncoder and TextDecoder, which only they call.
     if (callee.kind === "ident" && (callee.name === "utf8Encode" || callee.name === "utf8Decode") && this.ctx.st.owner !== undefined && this.typing().rec(this.ctx.st.owner!).name === (callee.name === "utf8Encode" ? "TextEncoder" : "TextDecoder")) {
       this.value(e.args[0]!);
       const type: Type = callee.name === "utf8Encode" ? this.ctx.tables().typing.arrayType("u8") : "string";
       return { type, what: `'${callee.name}'` };
+    }
+    // `lazy(() => ...)` makes a top-level const; anywhere else, a value is simply computed in place.
+    if (callee.kind === "ident" && callee.name === "lazy" && this.ctx.lookup("lazy", undefined) === undefined && !this.ctx.byName().has("lazy") && !this.ctx.byName().has("const lazy") && !this.ctx.byName().has("lazy lazy")) {
+      throw new CompileError("E0801", "'lazy' makes a top-level const initialised on its first use, as in 'const config = lazy(() => load())'", e.start, e.end);
+    }
+    // `sizeOf<T>()` and `alignOf<T>()`: T's size and alignment in bytes as laid out, which codegen
+    // bakes in. The type measured is kept as the callee's, where codegen and comptime read it.
+    if (callee.kind === "ident" && (callee.name === "sizeOf" || callee.name === "alignOf") && this.ctx.lookup(callee.name, undefined) === undefined && !this.ctx.byName().has(callee.name) && !this.ctx.byName().has(`const ${callee.name}`)) {
+      if (e.typeArgs.length !== 1 || e.args.length > 0) throw new CompileError("E0504", `'${callee.name}' takes the type it measures and no arguments, like '${callee.name}<i64>()'`, e.start, e.end);
+      const measured = this.ctx.resolveType(e.typeArgs[0]!);
+      if (kindOf(this.typing(), measured) === "interface") throw new CompileError("E0504", `'${this.ctx.typing().show(measured)}' is an interface, which describes values rather than being laid out, so it has no ${callee.name === "sizeOf" ? "size" : "alignment"}`, e.typeArgs[0]!.start, e.typeArgs[0]!.end);
+      this.ctx.types().set(callee, measured);
+      return { type: "usize", what: `'${callee.name}'` };
     }
     // `nullPtr<T>()`: a pointer to nothing, which may be used as either kind.
     if (callee.kind === "ident" && callee.name === "nullPtr" && !this.ctx.byName().has("nullPtr")) {
@@ -675,6 +733,16 @@ export class Expressions<C extends Context> implements Union<C> {
       }
     }
     return this.calls().calleeFound(e, foundId);
+  }
+
+  /** @throws {CompileError} */
+  constArg(this: Mut<this>, given: Ref<Expr>): Type {
+    return this.library().constArg(given);
+  }
+
+  /** @throws {CompileError} */
+  cGlobal(this: Mut<this>, e: Ref<Extract<Expr, { kind: "ident" }>>, writing: boolean): Type {
+    return this.operations().cGlobal(e, writing);
   }
 
   /** @throws {CompileError} */

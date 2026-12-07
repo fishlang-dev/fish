@@ -6,7 +6,7 @@ import { didYouMean } from "./suggest.fsh";
 import type { Expr, ObjectProp, Param, Span, TypeNode } from "./parser.fsh";
 import { made, missing } from "./match.fsh";
 import { fields, COUNTED_UNLOCKED, interior } from "./resolve.fsh";
-import { type ParamRecord, type FunctionRecord, type FutureType, SLEEP, YIELD_NOW, isInteger, isNumeric, bare as bareOf, type DynType, type SharedType, INTERIORS, type Method, isTypedName, typedSize, type TypedName, type RustClass, type Typing } from "./typing.fsh";
+import { type ParamRecord, type FunctionRecord, type FutureType, SLEEP, YIELD_NOW, isInteger, isNumeric, bare as bareOf, type DynType, type SharedType, INTERIORS, type Method, isTypedName, typedSize, type TypedName, type Typing } from "./typing.fsh";
 import type { ArrayType, GeneratorType, LiteralType, UnionType, ClassType, ClosureType, Field, ObjectType, RefType, RegexType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { compile as compileRegex, parsePattern, RegexSyntaxError } from "./regex.fsh";
@@ -791,6 +791,7 @@ export class Coercion<C extends Context> {
 
   /** @throws {CompileError} */
   private assignableToNow(this: Mut<this>, target: Ref<Expr>, reads: boolean): Type {
+    if (target.kind === "ident" && this.ctx.lookup(target.name, undefined) === undefined && this.ctx.tables().cGlobals.has(target.name)) return this.ctx.cGlobal(target, true);
     if ((target.kind === "member" || target.kind === "index") && target.object.kind === "ident") this.ctx.exprsState.objects.add(target.object.id);
     const setter = target.kind === "member" ? this.accessor(target) : undefined;
     const checking = this.ctx.checking();
@@ -818,6 +819,9 @@ export class Coercion<C extends Context> {
     }
     // A top-level const, or a part of one, was computed while compiling and never changes.
     const root = rootName(target);
+    if (root !== undefined && (this.ctx.lookup(root, undefined) === undefined) && this.ctx.byName().has(`lazy ${root}`)) {
+      throw new CompileError("E0207", `'${root}' is a lazy top-level const, made once on its first use, so it never changes after; a global that changes is a const holding an Atomic or a Lock`, target.start, target.end);
+    }
     if (root !== undefined && (this.ctx.lookup(root, undefined) === undefined) && this.ctx.byName().has(`const ${root}`)) {
       throw new CompileError("E0207", `'${root}' is a top-level const, computed while compiling, so it never changes; a global that changes is a const holding an Atomic or a Lock`, target.start, target.end);
     }
@@ -845,6 +849,13 @@ export class Coercion<C extends Context> {
         const of = dyn?.kind === "dyn" ? recOf(this.typing(), dyn.of) : undefined;
         const declared = of?.kind === "interface" ? of.fields.find((f) => f.name === named) : undefined;
         if (declared?.readonly === true) throw new CompileError("E0208", `cannot assign to '${declared.name}' because it is a read-only property`, target.start, target.end);
+        // A field written through a Dyn goes through its slot, into the value the Dyn holds.
+        const writes = through && target.kind === "member" ? declared?.type : undefined;
+        if (writes !== undefined) {
+          this.ctx.changeable(target, "assign to", true);
+          this.ctx.types().set(target, writes);
+          return writes;
+        }
         throw new CompileError(through ? "E0211" : "E0208", through ? "writing a field through a Dyn isn't supported yet; change it through a method" : `'${named ?? "undefined"}' is read-only: the runtime keeps it`, target.start, target.end);
       }
       // A whole value assigned to a mutable reference is written through it, to what it was
@@ -1070,12 +1081,6 @@ export class Coercion<C extends Context> {
     else if (isRefType(this.typing(), this.ctx.held().types.get(e)!)) throw withFixes(new CompileError("E0202", "can't move a value out of a reference to it into a Dyn, since the reference only borrows it; use '.clone()' to hand over a copy", e.start, e.end), this.cloneExprFix(e, low));
     const held = this.ctx.tables().typing.lower(type);
     if (typeof held !== "string" && this.typing().kindOf(held) === "dyn") throw new CompileError("E0801", `a '${this.typing().show(held)}' can't become a '${this.typing().show(to)}' yet; box the value it was made from`, e.start, e.end);
-    let rust: RustClass | undefined = undefined;
-    const holdsRust = this.typing().holdsPart(held, (u) => {
-      if (rust === undefined) rust = rustClassOf(this.typing(), u);
-      return rust !== undefined;
-    });
-    if (holdsRust) throw new CompileError("E1004", `a Rust '${rust!.name}' can't become a '${this.typing().show(to)}' yet; call its methods on it, or take it as a generic parameter`, e.start, e.end);
     // A Dyn's copy is the compiler's, which an instance with a disposer never gets.
     if (this.typing().holdsPart(held, (u) => this.typing().disposable(u))) {
       throw unsupported(this.typing().callableOf.has(this.typing().rec(to).of) ? "closures holding a value with a '[Symbol.dispose]' method, when stored or passed on as function values," : "values with a '[Symbol.dispose]' method held in a Dyn", e);
@@ -1092,7 +1097,7 @@ export class Coercion<C extends Context> {
       const lowTo = this.ctx.tables().typing.lower(to);
       const table = this.dynTable(e, held, lowTo as DynType);
       const lowAfter = this.ctx.tables().typing.lower(to);
-      const kept: DynTable = { methods: table.methods.slice(), fields: table.fields.slice(), clone: table.clone };
+      const kept: DynTable = { methods: table.methods.slice(), fields: table.fields.slice(), clone: table.clone, setters: table.setters !== undefined ? table.setters.slice() : undefined };
       this.ctx.tables().dynMembers.set(`${this.typing().keyId(held)} ${this.typing().keyId(lowAfter)}`, kept);
       this.ctx.dynOf(e, table);
     }
@@ -1216,17 +1221,22 @@ export class Coercion<C extends Context> {
     for (const m of wanted) methods.push(this.dynSlot(e, type, to, classId, m));
     const read = this.typing().rec(this.typing().rec(to).of).fields.slice();
     let fields: (InstanceId | undefined)[] = [];
+    let setters: (InstanceId | undefined)[] = [];
     for (const f of read) {
       if (typeof type !== "string" && this.typing().field(type, f.name) !== undefined) {
         fields.push(undefined);
+        setters.push(undefined);
         continue;
       }
       const arenas = this.ctx.tables().arenas;
       const getter = classId !== undefined ? inheritedId(arenas, arenas.classOf(classId), "getters", f.name) : undefined;
       fields.push(getter !== undefined ? this.ctx.instanceOf(getter, undefined) : undefined);
+      const now = this.ctx.tables().arenas;
+      const setter = classId !== undefined && f.readonly !== true ? inheritedId(now, now.classOf(classId), "setters", f.name) : undefined;
+      setters.push(setter !== undefined ? this.ctx.instanceOf(setter, undefined) : undefined);
     }
     const own = classId !== undefined ? this.ctx.view().arenas.classOf(classId).methods.get("clone") : undefined;
-    return { methods, fields, clone: own !== undefined ? this.ctx.instanceOf(own, undefined) : fixed ? undefined : "copy" };
+    return { methods, fields, clone: own !== undefined ? this.ctx.instanceOf(own, undefined) : fixed ? undefined : "copy", setters };
   }
 
   // The instance a Dyn's slot for an interface method runs, or nothing: an optional method the
@@ -1243,6 +1253,9 @@ export class Coercion<C extends Context> {
     let comptime = false;
     for (const p of body.params) if (p.comptime) comptime = true;
     if (comptime) throw new CompileError("E1102", `'${this.typing().show(type)}' can't be a '${this.typing().show(to)}': its method '${m.name}' takes a comptime parameter, so it has a version per value and no one method a Dyn could call`, e.start, e.end);
+    // A Rust method's error comes back through its shim at the call, which a Dyn's slot has no
+    // place for yet.
+    if (body.rust !== undefined && body.throws !== undefined) throw new CompileError("E1004", `'${this.typing().show(type)}' can't be a '${this.typing().show(to)}' yet: its Rust method '${m.name}' throws, which a Dyn can't call through yet; call it on the value itself`, e.start, e.end);
     const owned = body.self?.owned === true;
     const mutable = body.self?.mutable === true;
     if (owned && m.owned !== true) throw this.dynRefused(e, type, to, m.name, "takes its object over", "this: Own<this>");

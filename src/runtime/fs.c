@@ -312,6 +312,75 @@ int64_t fsh_rt_fd_call(int64_t which, int64_t fd, int64_t value) {
   return r < 0 ? -errno : 0;
 }
 
+// std:mmap: a whole file mapped read-only and shared. Shared rather than private, because a file
+// another process truncates then faults a read past its new end with SIGBUS on every platform,
+// where a private mapping on macOS keeps handing back pages it had read ahead. Each live mapping's
+// range is in fsh_maps, so the fault handler turns a fault inside one into a panic; a fault
+// anywhere else gets the action that was there before, and repeats as it would have.
+#if defined(_WIN32) || defined(__wasi__)
+int64_t fsh_rt_mmap_map(int64_t fd, int64_t length) { return -ENOSYS; }
+void fsh_rt_mmap_unmap(int64_t at, int64_t length) {}
+#else
+#include <sys/mman.h>
+#define FSH_MAPS 256
+static uintptr_t fsh_maps[FSH_MAPS][2];
+static struct sigaction fsh_maps_bus, fsh_maps_segv;
+static pthread_once_t fsh_maps_once = PTHREAD_ONCE_INIT;
+
+// Runs on the faulting thread in a signal frame, which a panic's unwind can't cross, so it does
+// what a panic leaves visible and exits.
+static void fsh_maps_fault(int sig, siginfo_t *info, void *context) {
+  uintptr_t at = (uintptr_t)info->si_addr;
+  for (int i = 0; i < FSH_MAPS; i++) {
+    uintptr_t start = __atomic_load_n(&fsh_maps[i][0], __ATOMIC_ACQUIRE);
+    if (start == 0 || at < start || at >= __atomic_load_n(&fsh_maps[i][1], __ATOMIC_ACQUIRE)) continue;
+    fflush(stdout);
+    const char message[] = "panicked at a memory-mapped file:\na mapped file was truncated while a view of it was still in use\n";
+    ssize_t written = write(2, message, sizeof message - 1);
+    (void)written;
+    _exit(101);
+  }
+  sigaction(sig, sig == SIGBUS ? &fsh_maps_bus : &fsh_maps_segv, NULL);
+}
+
+static void fsh_maps_start(void) {
+  struct sigaction caught;
+  memset(&caught, 0, sizeof caught);
+  caught.sa_sigaction = fsh_maps_fault;
+  sigemptyset(&caught.sa_mask);
+  // On the alternate stack, so a stack overflow still reaches the overflow report it hands on to.
+  caught.sa_flags = SA_SIGINFO | SA_ONSTACK;
+  sigaction(SIGBUS, &caught, &fsh_maps_bus);
+  sigaction(SIGSEGV, &caught, &fsh_maps_segv);
+}
+
+// The mapping's address, or -errno. A mapping past the table's room still works; a truncation
+// under it crashes with SIGBUS rather than panicking.
+int64_t fsh_rt_mmap_map(int64_t fd, int64_t length) {
+  pthread_once(&fsh_maps_once, fsh_maps_start);
+  void *at = mmap(NULL, (size_t)length, PROT_READ, MAP_SHARED, (int)fd, 0);
+  if (at == MAP_FAILED) return -errno;
+  for (int i = 0; i < FSH_MAPS; i++) {
+    uintptr_t free_slot = 0;
+    if (__atomic_load_n(&fsh_maps[i][0], __ATOMIC_ACQUIRE) != 0) continue;
+    if (!__atomic_compare_exchange_n(&fsh_maps[i][0], &free_slot, (uintptr_t)at, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) continue;
+    __atomic_store_n(&fsh_maps[i][1], (uintptr_t)at + (uintptr_t)length, __ATOMIC_RELEASE);
+    break;
+  }
+  return (int64_t)(uintptr_t)at;
+}
+
+void fsh_rt_mmap_unmap(int64_t at, int64_t length) {
+  for (int i = 0; i < FSH_MAPS; i++) {
+    if (__atomic_load_n(&fsh_maps[i][0], __ATOMIC_ACQUIRE) != (uintptr_t)at) continue;
+    __atomic_store_n(&fsh_maps[i][1], 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&fsh_maps[i][0], 0, __ATOMIC_RELEASE);
+    break;
+  }
+  munmap((void *)(uintptr_t)at, (size_t)length);
+}
+#endif
+
 // A FileHandle's descriptor: counted, and closed when the last count goes unless close took it
 // first, so a handle dropped without close still closes its file. A call on the blocking pool
 // holds the descriptor in flight from just before its system call until just after, so a close

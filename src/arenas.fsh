@@ -306,6 +306,8 @@ export type Body = Span & Id & {
   async?: boolean;
   // Whether it is a C function a `declare function` names, which has no body here.
   foreign?: boolean;
+  // Whether that C function is variadic, its `...args: CVarArgs` left out of its parameters.
+  variadic?: true;
   // Whether `@blocking` marks it, so an async function calling it warns.
   blocking?: true;
   // A package's function, or a const read as one, typed from its declaration.
@@ -405,7 +407,7 @@ export type ClassInfo = {
   globals?: Map<string, Type>;
 };
 
-// What a type's Dyn runs: each method's instance, each field's getter (none for a field), and
-// what '.clone()' runs: the class's own `clone`, the compiler's copy, or nothing when the type
-// can't be cloned.
-export type DynTable = { methods: (InstanceId | undefined)[]; fields: (InstanceId | undefined)[]; clone: InstanceId | "copy" | undefined };
+// What a type's Dyn runs: each method's instance, each field's getter and setter (none for a
+// field), and what '.clone()' runs: the class's own `clone`, the compiler's copy, or nothing when
+// the type can't be cloned.
+export type DynTable = { methods: (InstanceId | undefined)[]; fields: (InstanceId | undefined)[]; clone: InstanceId | "copy" | undefined; setters?: (InstanceId | undefined)[] };
