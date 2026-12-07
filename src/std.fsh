@@ -2728,8 +2728,10 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       const head = Http1.parseHead(new TextDecoder().decode(Http1.take(buffer, 0, end)));
       if (head === null) { await Http1.refuse(conn, 400); return; }
       buffer = Http1.take(buffer, end + 4, buffer.length as i64);
-      if (head.headers.has("transfer-encoding")) { await Http1.refuse(conn, 501); return; }
-      const length = Http1.contentLength(head.headers);
+      const coding = head.headers.get("transfer-encoding");
+      const refusal = coding === null ? 0 : Http1.codingRefusal(coding, head);
+      if (refusal > 0) { await Http1.refuse(conn, refusal); return; }
+      const length = coding === null ? Http1.contentLength(head.headers) : 0;
       if (length < 0) { await Http1.refuse(conn, 400); return; }
       if (length > limits.maxBodySize) { await Http1.refuse(conn, 413); return; }
       // The Host header names the server and nothing else, and HTTP/1.1 requires one.
@@ -2738,18 +2740,25 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       if (named !== null) authority = named;
       if ((named === null && head.version === "HTTP/1.1") || !Http1.isHost(authority)) { await Http1.refuse(conn, 400); return; }
       const expect = head.headers.get("expect");
-      if (length > 0 && head.version === "HTTP/1.1" && expect !== null && expect.toLowerCase() === "100-continue") {
+      if ((length > 0 || coding !== null) && head.version === "HTTP/1.1" && expect !== null && expect.toLowerCase() === "100-continue") {
         await conn.write(new TextEncoder().encode("HTTP/1.1 100 Continue\\r\\n\\r\\n"), AbortSignal.timeout(30000));
       }
-      while ((buffer.length as i64) < length) {
-        const got = await Http1.readBy(conn, stop, Http1.after(limits.idleTimeout));
-        if (got === null) { await Http1.refuse(conn, 408); return; }
-        if (got.length === 0) return;
-        Http1.append(buffer, got);
+      let body: u8[] = [];
+      if (coding !== null) {
+        const read = await Http1.unchunk(conn, buffer, body, stop, limits);
+        if (read > 0) await Http1.refuse(conn, read);
+        if (read !== 0) return;
+      } else {
+        while ((buffer.length as i64) < length) {
+          const got = await Http1.readBy(conn, stop, Http1.after(limits.idleTimeout));
+          if (got === null) { await Http1.refuse(conn, 408); return; }
+          if (got.length === 0) return;
+          Http1.append(buffer, got);
+        }
+        // The buffer becomes the body, so a large one isn't copied; what came after it is kept.
+        body = buffer;
+        buffer = body.splice(length);
       }
-      // The buffer becomes the body, so a large one isn't copied; what came after it is kept.
-      let body = buffer;
-      buffer = body.splice(length);
       const keep = Http1.keepAlive(head);
       const method = head.method;
       const version = head.version;
@@ -4442,6 +4451,73 @@ class Http1 {
       }
       if (buffer[(at + size) as usize] !== 13 || buffer[(at + size + 1) as usize] !== 10) throw new IoError("the response's chunk of " + String(size) + " bytes isn't followed by CR LF");
       for (let i = at as usize; i < ((at + size) as usize); i++) body.push(buffer[i]);
+      at = at + size + 2;
+    }
+  }
+
+  // The status a request's Transfer-Encoding is refused with, or 0 for chunked alone, which the
+  // server decodes. As RFC 9112 asks, framing two headers could each claim, or an HTTP/1.0 one,
+  // or one whose last coding isn't chunked, can't be read safely; a coding before chunked is one
+  // the server doesn't implement.
+  static codingRefusal(coding: string, head: Ref<HttpHead>): i64 {
+    if (head.headers.has("content-length") || head.version === "HTTP/1.0") return 400;
+    const codings = coding.split(",");
+    if (codings[codings.length - 1].trim().toLowerCase() !== "chunked") return 400;
+    return codings.length === 1 ? 0 : 501;
+  }
+
+  // A chunked request body decoded onto body: 0 once it and its trailers, which are dropped, are
+  // read, leaving what follows in buffer; -1 when the connection ends or the server stops; or the
+  // status to refuse it with. maxBodySize limits the decoded size, checked before a chunk is read.
+  static async unchunk(conn: Ref<TcpStream>, buffer: Mut<u8[]>, body: Mut<u8[]>, stop: Ref<AbortSignal>, limits: Ref<__serveLimits>): Promise<i64> throws IoError {
+    let at: i64 = 0;
+    // How many bytes of trailers were read, or -1 before the last chunk.
+    let trailers: i64 = -1;
+    while (true) {
+      // What was decoded is dropped, so a large body isn't held twice.
+      if (at > 65536) {
+        buffer.splice(0, at);
+        at = 0;
+      }
+      // A size line may take 1 KiB, and the trailers 16 KiB in all.
+      const most: i64 = trailers < 0 ? 1024 : 16384 - trailers;
+      let line = Http1.lineEnd(buffer, at);
+      while (line < 0) {
+        if ((buffer.length as i64) - at > most) return trailers < 0 ? 400 : 431;
+        const from = buffer.length as i64 - 1;
+        const got = await Http2.fill(conn, buffer, buffer.length as i64 + 1, stop, Http1.after(limits.idleTimeout));
+        if (got !== 1) return got === 0 ? -1 : 408;
+        line = Http1.lineEnd(buffer, from < at ? at : from);
+      }
+      if (line - at > most) return trailers < 0 ? 400 : 431;
+      if (trailers >= 0) {
+        const last = line === at;
+        trailers += line + 2 - at;
+        at = line + 2;
+        if (last) {
+          buffer.splice(0, at);
+          return 0;
+        }
+        continue;
+      }
+      let sizeText = new TextDecoder().decode(Http1.take(buffer, at, line));
+      if (Http1.hasBreak(sizeText)) return 400;
+      const ext = sizeText.indexOf(";");
+      if (ext >= 0) sizeText = sizeText.slice(0, ext);
+      const size = Http1.hex(sizeText.trim());
+      if (size < 0) return 400;
+      at = line + 2;
+      if (size === 0) {
+        trailers = 0;
+        continue;
+      }
+      if ((body.length as i64) + size > limits.maxBodySize) return 413;
+      while ((buffer.length as i64) < at + size + 2) {
+        const got = await Http2.fill(conn, buffer, buffer.length as i64 + 1, stop, Http1.after(limits.idleTimeout));
+        if (got !== 1) return got === 0 ? -1 : 408;
+      }
+      if (buffer[(at + size) as usize] !== 13 || buffer[(at + size + 1) as usize] !== 10) return 400;
+      unsafe { fsh_rt_bytes_append(mutPtrOf(body), ptrOf(buffer[at as usize]), size) };
       at = at + size + 2;
     }
   }
