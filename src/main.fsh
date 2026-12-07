@@ -543,9 +543,10 @@ function readied(core: Session, caches: Caches, file: string, release: boolean, 
   let given = core;
   given.build = buildFor(given.build, undefined, release);
   given.plain = true;
+  const checks = given.build?.overflowChecks === true;
   let prepared = queries.prepared(given, looked);
   // An unchanged program built the same way links from what its last build kept, unchecked.
-  const key = prepared.key === "" ? "" : outputKey(prepared.key, `${target.triple}\0${target.compile.join(" ")}`, target.sanitize, release, panic, leaks, debug, profile === "heap" ? "heap" : profile ? "cpu" : "none");
+  const key = prepared.key === "" ? "" : outputKey(prepared.key, `${target.triple}\0${target.compile.join(" ")}`, target.sanitize, release, panic, leaks, debug, profile === "heap" ? "heap" : profile ? "cpu" : "none", checks);
   const found = key === "" ? undefined : readOutput(key);
   if (found !== undefined) return linkedFrom(found!, prepared, caches, release, target, leaks, profile);
   let made = generatedKept(queries.checkedPrepared(prepared), file, release, panic, leaks, debug, false, false, profile);
@@ -3260,6 +3261,7 @@ async function main(): Promise<void> {
           sbom: { type: "boolean" },
           release: { type: "boolean" },
           "release-size": { type: "boolean" },
+          "overflow-checks": { type: "boolean" },
           panic: { type: "string", default: "unwind" },
           link: { type: "string", multiple: true },
           lib: { type: "string" },
@@ -3369,9 +3371,12 @@ async function main(): Promise<void> {
   const json = values["timings-json"];
   const buildFlags = buildFlagsOf(values.flag === undefined ? [] : [...values.flag]);
   const offline = values.offline === true;
+  const overflowChecks = values["overflow-checks"] === true;
   const sessionFor = (): BuildSession => {
     let made = sessionWith(locked, timed, checking, json, values.backend, flagsCopy(buildFlags));
     made.locking.offline = offline;
+    // Debug builds always check overflow; the flag keeps the checks in a release build.
+    if (overflowChecks) made.build = { triple: "", release: false, flags: flagsCopy(buildFlags), overflowChecks: true };
     return made;
   };
   // `fishc run` and `fishc watch` take the program's arguments after the file, or all of them with no file.

@@ -753,6 +753,7 @@ test("a build's output key covers its check and every flag that changes its code
   assert(outputKey("c", "arm64", undefined, false, "unwind", true, false, "none") !== base, "a leaks build gave the same key");
   assert(outputKey("c", "arm64", undefined, false, "unwind", false, true, "none") !== base, "a debug build gave the same key");
   assert(outputKey("c", "arm64", undefined, false, "unwind", false, false, "heap") !== base, "a profiled build gave the same key");
+  assert(outputKey("c", "arm64", undefined, true, "unwind", false, false, "none", true) !== outputKey("c", "arm64", undefined, true, "unwind", false, false, "none"), "a release build keeping its overflow checks gave the same key");
   assert(outputKey("d", "arm64", undefined, false, "unwind", false, false, "none") !== base, "another check gave the same key");
 });
 
