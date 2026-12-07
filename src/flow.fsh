@@ -39,7 +39,7 @@ function alwaysReturnsStmt(s: Ref<Stmt>, broken: Ref<NodeSet<Stmt>>, continued: 
   }
 }
 
-const isTrue = (e: Ref<Expr>) => e.kind === "bool" && e.value;
+export const isTrue = (e: Ref<Expr>) => e.kind === "bool" && e.value;
 
 function collectAssigned(root: AnyNode): Set<string> {
   let names = new Set<string>();
