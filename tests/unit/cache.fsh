@@ -11,7 +11,7 @@ import { argv } from "node:process";
 import { CompileError, formatError } from "../../src/diag.fsh";
 import { build, buildAsync, compile, engineDir, runtimeLinks, runtimeUnits } from "../../src/main.fsh";
 import { buildSession, cachedObject, cachedObjectAsync, files, mathObjectsAsync, objectAsync, type Unit } from "../../src/mathlib.fsh";
-import { checkKey, checkPath, readCheck, readEnvelope, writeCheck, writtenEnvelope, type Envelope } from "../../src/checkcache.fsh";
+import { checkKey, checkPath, outputKey, outputPath, readCheck, readEnvelope, readOutput, writeCheck, writeOutput, writtenEnvelope, type Envelope, type Output } from "../../src/checkcache.fsh";
 import { newSession } from "../../src/compilation.fsh";
 import { hostTarget } from "../../src/target.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
@@ -739,3 +739,50 @@ test("a cached check is read back only when it is this compiler's, this program'
   assert(left.length === 0, `the cache left ${left.join(", ")}`);
   removed(dir);
 });
+
+test("a build's output key covers its check and every flag that changes its code", () => {
+  const base = outputKey("c", "arm64", undefined, false, "unwind", false, false, "none");
+  assert(outputKey("c", "arm64", undefined, false, "unwind", false, false, "none") === base, "the same flags gave two keys");
+  assert(outputKey("c", "x86_64", undefined, false, "unwind", false, false, "none") !== base, "another target gave the same key");
+  assert(outputKey("c", "arm64", "address", false, "unwind", false, false, "none") !== base, "a sanitizer gave the same key");
+  assert(outputKey("c", "arm64", undefined, true, "unwind", false, false, "none") !== base, "a release build gave the same key");
+  assert(outputKey("c", "arm64", undefined, false, "abort", false, false, "none") !== base, "another panic strategy gave the same key");
+  assert(outputKey("c", "arm64", undefined, false, "unwind", true, false, "none") !== base, "a leaks build gave the same key");
+  assert(outputKey("c", "arm64", undefined, false, "unwind", false, true, "none") !== base, "a debug build gave the same key");
+  assert(outputKey("c", "arm64", undefined, false, "unwind", false, false, "heap") !== base, "a profiled build gave the same key");
+  assert(outputKey("d", "arm64", undefined, false, "unwind", false, false, "none") !== base, "another check gave the same key");
+});
+
+test("a build's output is read back whole, its shared units stored once, and anything less is a miss", () => {
+  const root = childRoot();
+  if (root === "") {
+    const r = scratch("fish-outputs-");
+    again(r, join(r, "cache"), r, []);
+    removed(r);
+    return;
+  }
+  const std = "define void @std() {\n  ret void\n}\n";
+  const units = (own: string): Unit[] => [{ name: "std", args: ["-x", "ir", "-"], stdin: std, inputs: [] }, { name: "file-main", args: ["-x", "ir", "-", "-O0"], stdin: own, inputs: [] }];
+  const one = outputKey("a", "t", undefined, false, "unwind", false, false, "false");
+  const two = outputKey("b", "t", undefined, false, "unwind", false, false, "false");
+  assert(writeOutput(one, units("define void @a() {\n  ret void\n}\n"), "declare void @std()\n", "  call void @fsh_rt_print()", "fsh.f\tf<é>\n"), "the first output wasn't written");
+  assert(writeOutput(two, units("define void @b() {\n  ret void\n}\n"), "declare void @std()\n", "  call void @fsh_rt_print()", "fsh.f\tf<é>\n"), "the second output wasn't written");
+  const back = readOutput(one);
+  assert(back !== undefined, "an output written wasn't read back");
+  const got: Ref<Output> = back!;
+  assert(got.units.length === 2 && got.units[0]!.stdin === std && got.units[1]!.stdin!.includes("@a()"), "the units didn't survive");
+  assert(got.units[1]!.args.join(" ") === "-x ir - -O0", `the args read back as ${got.units[1]!.args.join(" ")}`);
+  assert(got.program === "declare void @std()\n" && got.marks === "  call void @fsh_rt_print()" && got.names === "fsh.f\tf<é>\n", "the program part, marks or names didn't survive");
+  assert(listed(join(root, "cache", "outputs", "units")).length === 3, `std's unit wasn't stored once: ${listed(join(root, "cache", "outputs", "units")).join(", ")}`);
+  assert(readOutput(outputKey("c", "t", undefined, false, "unwind", false, false, "false")) === undefined, "a key never written was read");
+  const path = outputPath(one);
+  const whole = read(path);
+  write(path, whole.slice(0, (whole.length - 3) as i64));
+  assert(readOutput(one) === undefined, "a truncated entry was read");
+  write(path, whole.replace(one, two));
+  assert(readOutput(one) === undefined, "an entry for another key was read");
+  write(path, whole);
+  assert(readOutput(one) !== undefined, "the entry put back wasn't read");
+  for (const name of listed(join(root, "cache", "outputs", "units"))) removed(join(root, "cache", "outputs", "units", name));
+  assert(readOutput(one) === undefined, "an entry whose units are gone was read");
+}, { timeout: 120_000 });
