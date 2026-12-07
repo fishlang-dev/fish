@@ -11872,7 +11872,11 @@ int32_t fsh_rt_tcp_option(fsh_socket *s, int32_t which, int64_t value, int64_t e
   int on = value != 0;
   if (which == 0) return setsockopt(s->fd, IPPROTO_TCP, TCP_NODELAY, (const void *)&on, sizeof on) == 0 ? 1 : fsh_io_failed(message, "can't set no-delay", "setsockopt");
   if (extra < 0) return fsh_io_parts(message, "a keepalive's initial delay is a number of milliseconds, or 0 for the system's", "EINVAL", "setsockopt", NULL);
+#ifdef SO_KEEPALIVE
   if (setsockopt(s->fd, SOL_SOCKET, SO_KEEPALIVE, (const void *)&on, sizeof on) != 0) return fsh_io_failed(message, "can't set keepalive", "setsockopt");
+#else
+  return fsh_io_parts(message, "this system has no TCP keepalive", "ENOSYS", "setsockopt", NULL);
+#endif
   if (!on || extra == 0) return 1;
   int64_t whole = extra / 1000 + (extra % 1000 != 0);
   int seconds = whole > INT32_MAX ? INT32_MAX : (int)whole;

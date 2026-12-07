@@ -215,7 +215,8 @@ async function main() {
   const taker = spawn(take(ch.clone()));
   await sleep(10);
   ch.trySend(7);
-  console.log(await taker);
+  const took = await taker;
+  console.log(took);
   ch.trySend(8);
   const putter = spawn(put(ch.clone()));
   await sleep(10);

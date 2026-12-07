@@ -213,14 +213,15 @@ test("a -g build of the same program in two directories is byte-identical", () =
   const root = scratch("fish-debuginfo-");
   let binaries: string[] = [];
   for (const name of ["one", "two"]) {
-    const file = place(root, name, [["main.fsh", program()]]);
-    ran(fishc(join(root, name), ["build", file, "-g", "-o", "prog"]), 0, "", "", `the -g build in ${name}`);
+    // Named from the directory it is built in: a path given whole is kept in panic locations.
+    place(root, name, [["main.fsh", program()]]);
+    ran(fishc(join(root, name), ["build", "main.fsh", "-g", "-o", "prog"]), 0, "", "", `the -g build in ${name}`);
     binaries.push(join(root, name, "prog"));
   }
-  assert(Bun.spawnSync(["cmp", binaries[0]!, binaries[1]!]).exitCode === 0, "the binaries differ");
+  assert(spawnSync("cmp", [binaries[0]!, binaries[1]!]).status === 0, "the binaries differ");
   if (process.platform === "darwin") {
     const dwarf = (at: string) => `${at}.dSYM/Contents/Resources/DWARF/prog`;
-    assert(Bun.spawnSync(["cmp", dwarf(binaries[0]!), dwarf(binaries[1]!)]).exitCode === 0, "the .dSYMs differ");
+    assert(spawnSync("cmp", [dwarf(binaries[0]!), dwarf(binaries[1]!)]).status === 0, "the .dSYMs differ");
   }
   removed(root);
 }, { timeout: 120_000 });

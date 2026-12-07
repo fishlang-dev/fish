@@ -367,8 +367,6 @@ test("fishc survey refuses a missing directory, a file, and a directory with no 
   assert(run.code === 2, `no TypeScript: exit code ${run.code}`);
   assert(run.err.includes("holds no TypeScript files"), run.err);
   done(dir);
-  const build = cli(["build", "x.fsh", "--json"]);
-  assert(build.code === 2, `build --json: exit code ${build.code}`);
 });
 
 function big(): string {

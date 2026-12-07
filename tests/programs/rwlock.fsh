@@ -204,7 +204,7 @@ function main() {
   rw.tryLock((v) => {
     v += 1;
   });
-  console.log(rw.read((v) => v));
+  console.log(rw.read((v) => v + 0));
   const ran = rw.read((v) => rw.tryLock((w) => {
     w += 1;
   }));

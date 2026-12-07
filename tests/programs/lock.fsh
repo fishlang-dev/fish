@@ -220,7 +220,7 @@ function main() {
   const n = new Lock<i64>(0);
   const got = n.tryLock((v) => {
     v += 1;
-    return v;
+    return v + 0;
   });
   const ran = n.tryLock((v) => {
     v += 1;
@@ -231,7 +231,7 @@ function main() {
   n.tryLock((v) => {
     v += 1;
   });
-  console.log(n.update((v) => v));
+  console.log(n.update((v) => v + 0));
 }
 // case: lock_try_option
 // error: 'tryLock' gives null when the lock is held, so its callback can't give 'i64 | null'

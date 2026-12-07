@@ -136,6 +136,7 @@ function blockArity(which: string, name: string, std: boolean): usize | undefine
 const ATOMIC_UPDATES = new Set(["add", "sub", "max", "min", "and", "or", "xor"]);
 
 // A UdpSocket's socket options, in the order fsh_rt_udp_option numbers them.
+const TRIES = ["tryAcquire", "trySend", "tryReceive", "tryLock"];
 export const UDP_OPTIONS = ["setBroadcast", "setMulticastTtl", "setMulticastLoop", "joinMulticast", "leaveMulticast"];
 // A TcpStream's socket options, in the order fsh_rt_tcp_option numbers them.
 export const TCP_OPTIONS = ["setNoDelay", "setKeepAlive", "setReadTimeout", "setWriteTimeout"];
@@ -1177,6 +1178,8 @@ export class Expressions<C extends Context> implements Union<C> {
       const { type } = this.call(e);
       // A parse read only to check the text still makes its value, which is then dropped.
       if (this.ctx.view().jsonCalls.get(e) === "parse") this.ctx.types().set(e, type);
+      // A try's lowering reads the Option it gives, and a trySend's value handed back is dropped.
+      if (type !== "void" && e.callee.kind === "member" && TRIES.includes(e.callee.name)) this.ctx.types().set(e, type);
       const r = this.recOf(type);
       if (r?.kind === "future" && this.ctx.tables().typing.leafOf.has(type as FutureType)) {
         throw new CompileError("E0302", "this Promise does nothing until it's awaited, since Fish's promises are lazy; add 'await'", e.start, e.end);
