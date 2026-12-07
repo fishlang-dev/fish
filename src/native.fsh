@@ -1,4 +1,5 @@
 import { CASEMAP } from "./casemap.fsh";
+import { UNICODE_TABLES } from "./unicode.fsh";
 
 // The C half of the runtime, compiled by the same clang call as a program's IR. Its entry
 // points are named `fsh_rt_*`.
@@ -5234,6 +5235,57 @@ static uint32_t fsh_insp_cp(const unsigned char **p, const unsigned char *end) {
   else if (n == 4) c = (c & 0x07) << 18 | (s[1] & 0x3F) << 12 | (s[2] & 0x3F) << 6 | (s[3] & 0x3F);
   *p = s + n;
   return c;
+}
+
+// A string's code points, a lone surrogate's its own, in a block the caller frees: what the
+// Unicode unit reads a string as.
+uint32_t *fsh_rt_str_points(fsh_str *s, int64_t *n) {
+  FSH_OPEN(s);
+  uint32_t *points = fsh_rt_alloc((s->length + 1) * (int64_t)sizeof(uint32_t));
+  const unsigned char *p = (const unsigned char *)s->bytes, *end = p + s->length;
+  int64_t k = 0;
+  while (p < end) points[k++] = fsh_insp_cp(&p, end);
+  *n = k;
+  return points;
+}
+
+// normalize's form, NULL for NFC: 0 NFC, 1 NFD, 2 NFKC, 3 NFKD. Any other panics, as JavaScript
+// throws a RangeError for it.
+int32_t fsh_rt_str_form(fsh_str *form, const char *at) {
+  if (!form) return 0;
+  FSH_OPEN(form);
+  static const char *forms[] = { "NFC", "NFD", "NFKC", "NFKD" };
+  for (int32_t i = 0; i < 4; i++) if ((int64_t)strlen(forms[i]) == form->length && memcmp(forms[i], form->bytes, form->length) == 0) return i;
+  fsh_panic_at(at);
+  fsh_rt_panic("The normalization form should be one of NFC, NFD, NFKC, NFKD.\n");
+  return 0;
+}
+
+// isWellFormed: whether no lone surrogate is held.
+int32_t fsh_rt_str_well_formed(fsh_str *s) {
+  return !fsh_has_lone(s);
+}
+
+// toWellFormed: each lone surrogate replaced by U+FFFD.
+fsh_str *fsh_rt_str_to_well_formed(fsh_str *s) {
+  if (!fsh_has_lone(s)) {
+    fsh_rt_str_retain(s);
+    return s;
+  }
+  FSH_OPEN(s);
+  char *out = fsh_rt_alloc(s->length + 1);
+  const unsigned char *p = (const unsigned char *)s->bytes;
+  int64_t n = 0;
+  for (int64_t i = 0; i < s->length; i++) {
+    if (p[i] == 0xED && i + 2 < s->length && p[i + 1] >= 0xA0) {
+      memcpy(out + n, "\xEF\xBF\xBD", 3);
+      n += 3;
+      i += 2;
+    } else out[n++] = (char)p[i];
+  }
+  fsh_str *made = fsh_str_of(out, n);
+  fsh_rt_free(out);
+  return made;
 }
 
 // Columns a text takes, by Node's tables for builds without ICU.
@@ -16209,5 +16261,131 @@ int64_t fsh_rt_sqlite_changes(int64_t handle) {
 
 int64_t fsh_rt_sqlite_last_insert_rowid(int64_t handle) {
   return sqlite3_last_insert_rowid(fsh_sqlite_stmt_of(handle)->db->db);
+}
+`;
+
+// Unicode normalization, compiled apart and linked only into a program that normalizes: its
+// tables are most of its size.
+export const UNICODE_NATIVE = String.raw`
+#include <stdint.h>
+#include <string.h>
+` + UNICODE_TABLES + String.raw`
+// Unicode normalization and grapheme clusters, over the tables scripts/unicode.fsh generates.
+// Strings arrive and leave through the runtime's own functions, so this unit, linked only into
+// programs that call it, knows nothing of a string's layout.
+typedef struct fsh_str fsh_str;
+void *fsh_rt_alloc(int64_t size);
+void fsh_rt_free(void *p);
+uint32_t *fsh_rt_str_points(fsh_str *s, int64_t *n);
+fsh_str *fsh_rt_str_from_points(const uint32_t *points, int64_t n, const char *where);
+
+// A table's row for c, by binary search on its first column (and for ranges, its second).
+static const uint32_t *fsh_uni_find(const uint32_t *rows, int64_t n, int64_t width, uint32_t c, int ranged) {
+  int64_t lo = 0, hi = n - 1;
+  while (lo <= hi) {
+    int64_t mid = (lo + hi) / 2;
+    const uint32_t *row = rows + mid * width;
+    if (c < row[0]) hi = mid - 1;
+    else if (c > row[ranged ? 1 : 0]) lo = mid + 1;
+    else return row;
+  }
+  return NULL;
+}
+
+#define FSH_UNI_ROWS(t) ((int64_t)(sizeof t / sizeof t[0]))
+
+static uint32_t fsh_uni_class(uint32_t c) {
+  const uint32_t *row = fsh_uni_find(&fsh_uni_ccc[0][0], FSH_UNI_ROWS(fsh_uni_ccc), 3, c, 1);
+  return row ? row[2] : 0;
+}
+
+// Hangul syllables decompose and compose by arithmetic, as Unicode's chapter 3 sets out.
+enum { FSH_S = 0xAC00, FSH_L = 0x1100, FSH_V = 0x1161, FSH_T = 0x11A7, FSH_LN = 19, FSH_VN = 21, FSH_TN = 28, FSH_SN = 19 * 21 * 28 };
+
+typedef struct { uint32_t *at; int64_t n, cap; } fsh_uni_points;
+
+static void fsh_uni_put(fsh_uni_points *p, uint32_t c) {
+  if (p->n == p->cap) {
+    p->cap = p->cap ? p->cap * 2 : 16;
+    uint32_t *grown = fsh_rt_alloc(p->cap * (int64_t)sizeof(uint32_t));
+    if (p->n) memcpy(grown, p->at, p->n * sizeof(uint32_t));
+    fsh_rt_free(p->at);
+    p->at = grown;
+  }
+  p->at[p->n++] = c;
+}
+
+static void fsh_uni_decompose(fsh_uni_points *out, uint32_t c, int compat) {
+  if (c >= FSH_S && c < FSH_S + FSH_SN) {
+    uint32_t s = c - FSH_S;
+    fsh_uni_put(out, FSH_L + s / (FSH_VN * FSH_TN));
+    fsh_uni_put(out, FSH_V + s % (FSH_VN * FSH_TN) / FSH_TN);
+    if (s % FSH_TN) fsh_uni_put(out, FSH_T + s % FSH_TN);
+    return;
+  }
+  const uint32_t *row = compat ? fsh_uni_find(&fsh_uni_nfkd[0][0], FSH_UNI_ROWS(fsh_uni_nfkd), 2, c, 0) : fsh_uni_find(&fsh_uni_nfd[0][0], FSH_UNI_ROWS(fsh_uni_nfd), 2, c, 0);
+  if (!row) return fsh_uni_put(out, c);
+  for (uint32_t i = 0; i < row[1] >> 24; i++) fsh_uni_put(out, fsh_uni_pool[(row[1] & 0xFFFFFF) + i]);
+}
+
+// The primary composite of a and b, or 0.
+static uint32_t fsh_uni_compose_pair(uint32_t a, uint32_t b) {
+  if (a >= FSH_L && a < FSH_L + FSH_LN && b >= FSH_V && b < FSH_V + FSH_VN) return FSH_S + ((a - FSH_L) * FSH_VN + (b - FSH_V)) * FSH_TN;
+  if (a >= FSH_S && a < FSH_S + FSH_SN && (a - FSH_S) % FSH_TN == 0 && b > FSH_T && b < FSH_T + FSH_TN) return a + (b - FSH_T);
+  int64_t lo = 0, hi = FSH_UNI_ROWS(fsh_uni_compose) - 1;
+  while (lo <= hi) {
+    int64_t mid = (lo + hi) / 2;
+    const uint32_t *row = fsh_uni_compose[mid];
+    if (a < row[0] || (a == row[0] && b < row[1])) hi = mid - 1;
+    else if (a > row[0] || b > row[1]) lo = mid + 1;
+    else return row[2];
+  }
+  return 0;
+}
+
+// form: 0 NFC, 1 NFD, 2 NFKC, 3 NFKD.
+static void fsh_uni_normalized(fsh_uni_points *out, const uint32_t *in, int64_t n, int32_t form) {
+  int compat = form >= 2, compose = form % 2 == 0;
+  for (int64_t i = 0; i < n; i++) fsh_uni_decompose(out, in[i], compat);
+  // Canonical ordering: each run of non-starters sorted by class, stably.
+  for (int64_t i = 1; i < out->n; i++) {
+    uint32_t c = out->at[i], k = fsh_uni_class(c);
+    if (k == 0) continue;
+    int64_t j = i;
+    while (j > 0) {
+      uint32_t before = fsh_uni_class(out->at[j - 1]);
+      if (before == 0 || before <= k) break;
+      out->at[j] = out->at[j - 1];
+      j--;
+    }
+    out->at[j] = c;
+  }
+  if (!compose || out->n == 0) return;
+  int64_t starter = 0, kept = 1;
+  uint32_t last = fsh_uni_class(out->at[0]) ? 256 : 0;
+  for (int64_t i = 1; i < out->n; i++) {
+    uint32_t c = out->at[i], k = fsh_uni_class(c);
+    uint32_t made = fsh_uni_compose_pair(out->at[starter], c);
+    if (made && (last < k || last == 0)) {
+      out->at[starter] = made;
+      continue;
+    }
+    if (k == 0) starter = kept;
+    last = k;
+    out->at[kept++] = c;
+  }
+  out->n = kept;
+}
+
+// String.prototype.normalize in the form the runtime has already read.
+fsh_str *fsh_uni_normalize(fsh_str *s, int32_t form) {
+  int64_t n;
+  uint32_t *in = fsh_rt_str_points(s, &n);
+  fsh_uni_points out = { NULL, 0, 0 };
+  fsh_uni_normalized(&out, in, n, form);
+  fsh_str *made = fsh_rt_str_from_points(out.at, out.n, "");
+  fsh_rt_free(in);
+  fsh_rt_free(out.at);
+  return made;
 }
 `;
