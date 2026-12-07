@@ -175,7 +175,7 @@ export function explainHtml(src: string, file: string, events: Ref<BorrowEvent[]
     if (it.kind !== "shared" && it.kind !== "mut") continue;
     let lane = lanes.findIndex((end) => end < it.line);
     if (lane < 0) {
-      lane = lanes.length;
+      lane = lanes.length as i64;
       lanes.push(it.last);
     } else lanes[lane] = it.last;
     laneOf.set(it.id, lane as usize);
