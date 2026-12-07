@@ -112,8 +112,26 @@ async function codeLenses(document, token, next) {
   return lenses?.filter((l) => l.command?.command !== 'fsh.explainBorrows');
 }
 
+// The server's toggles, as `initialize` takes them and `workspace/didChangeConfiguration` sends them.
+function serverOptions() {
+  const config = vscode.workspace.getConfiguration('fsh');
+  return {
+    inlayHints: config.get('inlayHints.enabled', true),
+    codeLens: config.get('codeLens.enabled', true),
+    logPath: config.get('lsp.logPath', ''),
+  };
+}
+
+// Sends the toggles to the running server when one of them changes.
+function configurationChanged(e) {
+  if (!client || !['fsh.inlayHints.enabled', 'fsh.codeLens.enabled', 'fsh.lsp.logPath'].some((s) => e.affectsConfiguration(s))) return;
+  const { inlayHints, codeLens, logPath } = serverOptions();
+  client.sendNotification('workspace/didChangeConfiguration', { settings: { fsh: { inlayHints: { enabled: inlayHints }, codeLens: { enabled: codeLens }, lsp: { logPath } } } });
+}
+
 function activate(context) {
   context.subscriptions.push(
+    vscode.workspace.onDidChangeConfiguration(configurationChanged),
     vscode.tasks.registerTaskProvider('fishc', tasks),
     ...lensCommands(),
     vscode.workspace.registerTextDocumentContentProvider(SCHEME, explanationsProvider),
@@ -124,7 +142,7 @@ function activate(context) {
     'fsh',
     'Fish Lang',
     { command: fishc(), args: ['lsp'] },
-    { documentSelector: [{ language: 'fsh' }], middleware: { provideCodeLenses: codeLenses } },
+    { documentSelector: [{ language: 'fsh' }], initializationOptions: serverOptions(), middleware: { provideCodeLenses: codeLenses } },
   );
   return client.start();
 }

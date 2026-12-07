@@ -435,3 +435,67 @@ function first(text: string): string {
 function main() {
   console.log(first("\nfatal: bad\nx"), first(""));
 }
+// case: regex_match_indices
+// expect: 3 13 3 7 11-13
+// expect: none none 5 7
+// expect: 1 4 3 4
+// expect: 1 2
+// expect: 3 5
+function main() {
+  const date = /(?<year>\d{4})-(?<month>\d\d)(?:-(?<day>\d\d))?/d;
+  const m = date.exec("on 2024-10-24 and");
+  if (m !== null) {
+    const [start, end] = m.indices[0];
+    const year = m.indices.groups.year;
+    const day = m.indices[3];
+    console.log(start, end, year[0], year[1], day === null ? "none" : `${day[0]}-${day[1]}`);
+  }
+  const n = date.exec("2024-10");
+  if (n !== null) {
+    const day = n.indices.groups.day;
+    const third = n.indices[3];
+    const month = n.indices[2];
+    console.log(day === null ? "none" : "some", third === null ? "none" : "some", month[0], month[1]);
+  }
+  const u = /😀(.)/du.exec("a😀b");
+  if (u !== null) console.log(u.indices[0][0], u.indices[0][1], u.indices[1][0], u.indices[1][1]);
+  for (const x of "a1b22".matchAll(/\d+/dg)) console.log(x.indices[0][0], x.indices[0][1]);
+}
+// case: regex_match_indices_without_d
+// error: property 'indices' does not exist
+function main() {
+  const m = /a/.exec("a");
+  if (m !== null) console.log(m.indices);
+}
+// case: regex_exec_at
+// expect: 3 b2 2
+// expect: null
+// expect: 0 a1
+// expect: null 2
+// expect: true false false
+// expect: 1 😀
+function main() {
+  const re = /([a-z])(\d)/;
+  const m = re.execAt("a1 b2", 1);
+  if (m !== null) console.log(m.index, m[0], m[2]);
+  console.log(re.execAt("a1 b2", 6) === null ? "null" : "match");
+  const n = re.execAt("a1 b2", -3);
+  if (n !== null) console.log(n.index, n[0]);
+  const sticky = /\d/y;
+  const x = sticky.execAt("a1", 0);
+  const y = sticky.execAt("ab12", 2);
+  console.log(x === null ? "null" : "match", y === null ? -1 : y.index);
+  console.log(sticky.testAt("a1", 1), sticky.testAt("a1", 0), /a/.testAt("a", 1));
+  const u = /./u.execAt("a😀", 1);
+  if (u !== null) console.log(u.index, u[0]);
+}
+// case: regex_exec_at_global
+// error: 'execAt' matches once from the position it is given, so it takes a regex without the 'g' flag
+function main() {
+  console.log(/a/g.execAt("a", 0) === null);
+}
+// case: regex_test_sticky_suggests_at
+// error: drop the flag, or call 'testAt' with the position to match at
+function main() {
+  console.log(/a/y.test("a"));
+}

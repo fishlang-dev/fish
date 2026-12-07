@@ -236,7 +236,37 @@ function all(xs: Iterable<string>): string[] {
 function main() {
   console.log(all(["a"]));
 }
-// error: spreads of an 'Iterable' parameter are not supported yet
+// expect: [ 'a' ]
+// case: iterable_parameter_array_from
+class Bag {
+  items: string[] = ["p", "q"];
+  *[Symbol.iterator](): Generator<string> { for (const s of this.items) yield s; }
+}
+function* gen(): Generator<i64> { yield 1; yield 2; }
+function listed<T>(xs: Iterable<T>): T[] {
+  return Array.from(xs);
+}
+function doubled(xs: Iterable<i64>): i64[] {
+  return Array.from(xs, (x) => x * 2);
+}
+function spread(xs: Ref<Iterable<string>>): string[] {
+  return ["<", ...xs, ">"];
+}
+function lent(xs: Ref<Iterable<string>>): string[] {
+  return Array.from(xs);
+}
+function main() {
+  console.log(listed(["a", "b"]), listed(gen()), listed(new Set<i64>([3, 4])), listed("hé"));
+  console.log(doubled([5, 6]), doubled(gen()));
+  const b = new Bag();
+  console.log(listed(b));
+  const words = ["x", "y"];
+  console.log(spread(words), lent(words), words.length);
+}
+// expect: [ 'a', 'b' ] [ 1, 2 ] [ 3, 4 ] [ 'h', 'é' ]
+// expect: [ 10, 12 ] [ 2, 4 ]
+// expect: [ 'p', 'q' ]
+// expect: [ '<', 'x', 'y', '>' ] [ 'x', 'y' ] 2
 // case: iterable_return_type
 function* letters(): Generator<string> { yield "a"; yield "b"; }
 function source(): Iterable<string> { return letters(); }

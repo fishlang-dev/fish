@@ -25,7 +25,7 @@ import { mobileOf, typeName, type Mobile } from "./mobile.fsh";
 import { bareMetalRefusal, boardSource, linkerScript } from "./mcu.fsh";
 import { bundle } from "./bundle.fsh";
 import { JS_NATIVE } from "./js_native.fsh";
-import { BROTLI_NATIVE, NATIVE, SQLITE_NATIVE, TLS_NATIVE, tlsStub, ZLIB_NATIVE } from "./native.fsh";
+import { BROTLI_NATIVE, brotliStub, NATIVE, SQLITE_NATIVE, TLS_NATIVE, tlsStub, ZLIB_NATIVE } from "./native.fsh";
 import { objectOf } from "./macho.fsh";
 import { cachedObjects, files, MATH_RUNTIME, NATIVE_UNIT, mathObjects, mathObjectsAsync, mathUnits, objectAsync, objectPath, sourceRoot, type BuildSession, type Unit } from "./mathlib.fsh";
 import { RUNTIME } from "./runtime.fsh";
@@ -62,7 +62,7 @@ import { formatLayouts, laidOutCheck, layoutsJson, layoutsOf, probedType, probin
 import { binaryFunctions, bloat, bloatJson, formatBloat, irFunctions, type Sized } from "./bloat.fsh";
 import { withDebugInfo } from "./debuginfo.fsh";
 import { jsModule, type JsModule } from "./jsgen.fsh";
-import { listening, nextChanges, received, snapshot, watchedFiles, watchProgram, type Rebuilt } from "./watch.fsh";
+import { listening, nextChanges, received, SETTLE_MS, snapshot, watchedFiles, watchProgram, type Rebuilt } from "./watch.fsh";
 import { develop, HANDLERS_C, HOST_C, hostSource, stateShapes, type Handlers } from "./dev.fsh";
 import { cachedScript, keepScript, scriptBuildPath } from "./scripts.fsh";
 import { type Kept } from "./incremental.fsh";
@@ -1066,6 +1066,37 @@ async function testPackage(session: BuildSession, dir: string, filter: string | 
 }
 
 // A whole number above 0 written in decimal, as `--timeout` and `--jobs` take, or undefined.
+// `fishc watch --watch <path>` as `--watch-path=<path>`, since `fishc test --watch` is a switch and
+// one option can't be both. Only arguments before `--` are fishc's, and the command is the first
+// that isn't a flag or `-p`'s member.
+function watchPaths(given: string[]): string[] {
+  let command: string | undefined = undefined;
+  for (let i: usize = 0; i < given.length && command === undefined; i++) {
+    const a = given[i]!;
+    if (a === "-p" || a === "--package") i++;
+    else if (a === "--") break;
+    else if (!a.startsWith("-")) command = a;
+  }
+  if (command !== "watch") return given;
+  let out: string[] = [];
+  let i: usize = 0;
+  while (i < given.length) {
+    const a = given[i]!;
+    if (a === "--") {
+      for (const rest of given.slice(i as i64)) out.push(rest);
+      break;
+    }
+    if (a === "--watch" && i + 1 < given.length) {
+      out.push(`--watch-path=${given[i + 1]!}`);
+      i += 2;
+      continue;
+    }
+    out.push(a.startsWith("--watch=") ? `--watch-path=${a.slice(8)}` : a);
+    i++;
+  }
+  return out;
+}
+
 function wholeNumber(text: string): usize | undefined {
   if (!/^[1-9][0-9]{0,8}$/.test(text)) return undefined;
   return (Number(text) ?? 0) as usize;
@@ -2004,7 +2035,7 @@ export const callsTls = (ir: Ref<string[]>) => [...linesWith(ir, "fsh_rt_tls_"),
 // Whether the IR calls into the zlib half of the runtime, as the zlib module does.
 export const callsZlib = (ir: Ref<string[]>) => linesWith(ir, "fsh_rt_zlib_").some((l) => /^\s+(?:%\S+ = )?(?:call|invoke) [^"\n]*@"?fsh_rt_zlib_/.test(l));
 
-// Whether the IR calls into the brotli half of the runtime, as the compress module does.
+// Whether the IR calls into the brotli half of the runtime, as the compress and zlib modules do.
 export const callsBrotli = (ir: Ref<string[]>) => linesWith(ir, "fsh_rt_brotli_").some((l) => /^\s+(?:%\S+ = )?(?:call|invoke) [^"\n]*@"?fsh_rt_brotli_/.test(l));
 
 // Whether the IR calls into the SQLite half of the runtime, as the sqlite module does.
@@ -2012,11 +2043,11 @@ export const callsSqlite = (ir: Ref<string[]>) => linesWith(ir, "fsh_rt_sqlite_"
 
 // What links OpenSSL into a program calling the TLS runtime, when it was found, without which the
 // runtime's TLS calls say how to install it, zlib into one calling the zlib runtime, libbrotlienc
-// into one calling the brotli runtime, and the system's SQLite into one calling the SQLite runtime.
+// and libbrotlidec into one calling the brotli runtime, and the system's SQLite into one calling the SQLite runtime.
 export function runtimeLinks(ir: Ref<string[]>, target: Ref<Target>): string[] {
   let libraries: string[] = [];
   if (callsZlib(ir) && !isWasm(target.triple)) libraries.push("-lz");
-  // runtimeUnits has already refused a build when libbrotlienc is missing.
+  // Where brotli is missing, runtimeUnits gives stubs that say so when called.
   const brotli = callsBrotli(ir) ? findBrotli(target) : undefined;
   if (brotli !== undefined && "link" in brotli) for (const flag of brotli.link) libraries.push(flag);
   if (callsSqlite(ir)) libraries.push("-lsqlite3");
@@ -2050,8 +2081,7 @@ export function runtimeUnits(ir: Ref<string[]>, release: boolean, pic = false, t
   let zlib: Unit[] = callsZlib(ir) ? [{ name: "zlib", args: ["-x", "c", "-", ...flags, ...zlibFlags], stdin: ZLIB_NATIVE, inputs: zlibInputs }] : [];
   if (vendoredZlib) addZlibUnits(zlib, flags);
   const brotlienc = callsBrotli(ir) ? findBrotli(target) : undefined;
-  if (brotlienc !== undefined && "missing" in brotlienc) throw new IoError(brotlienc.missing);
-  const brotli: Unit[] = brotlienc !== undefined && "compile" in brotlienc ? [{ name: "brotli", args: ["-x", "c", "-", ...flags, ...brotlienc.compile], stdin: BROTLI_NATIVE, inputs: [] }] : [];
+  const brotli: Unit[] = brotlienc === undefined ? [] : "compile" in brotlienc ? [{ name: "brotli", args: ["-x", "c", "-", ...flags, ...brotlienc.compile], stdin: BROTLI_NATIVE, inputs: [] }] : [{ name: "brotli-missing", args: ["-x", "c", "-", ...flags], stdin: brotliStub(brotlienc.missing), inputs: [] }];
   const sqlite: Unit[] = callsSqlite(ir) ? [{ name: "sqlite", args: ["-x", "c", "-", ...flags], stdin: SQLITE_NATIVE, inputs: [] }] : [];
   const shim = cShimLines(ir);
   const c: Unit[] = shim.length > 0 ? [{ name: "cshim", args: ["-x", "c", "-", ...flags, "-w", "-fno-builtin"], stdin: ["#include <stddef.h>", "#include <stdint.h>", ...shim, ""].join("\n"), inputs: [] }] : [];
@@ -3033,6 +3063,10 @@ async function main(): Promise<void> {
     await serveLsp();
     return;
   }
+  if (Bun.argv.length === 5 && Bun.argv[2] === "lsp" && Bun.argv[3] === "--log") {
+    await serveLsp(Bun.argv[4]);
+    return;
+  }
   // `fishc script.fsh args...`, as a `#!/usr/bin/env fishc` line runs it: every argument after the
   // file is the script's, so none of them is read as fishc's own flag.
   if (Bun.argv.length > 2 && Bun.argv[2]!.endsWith(".fsh") && existsSync(Bun.argv[2]!)) process.exit(runScript(Bun.argv[2]!, Bun.argv.slice(3)));
@@ -3059,7 +3093,7 @@ async function main(): Promise<void> {
   }
   // A bare `--lib` builds the default kind, a static library; `--release=size` is a release build
   // tuned for size.
-  const given = Bun.argv.slice(2);
+  const given = watchPaths(Bun.argv.slice(2));
   const releaseProfile = given.find((a) => a.startsWith("--release=") && a !== "--release=size");
   if (releaseProfile !== undefined) fail(`fishc: '${releaseProfile}' isn't a release profile; give '--release' or '--release=size'`);
   const { values, positionals } = (() => {
@@ -3122,6 +3156,9 @@ async function main(): Promise<void> {
           timeout: { type: "string" },
           jobs: { type: "string" },
           watch: { type: "boolean" },
+          "watch-path": { type: "string", multiple: true },
+          clear: { type: "boolean" },
+          debounce: { type: "string" },
           interpret: { type: "boolean" },
           fn: { type: "string" },
           line: { type: "string" },
@@ -3625,6 +3662,13 @@ async function main(): Promise<void> {
   if (values.leaks === true && values["heap-profile"] === true) fail(`fishc ${command ?? ""}: '--leaks' and '--heap-profile' each keep a header on every block; build with one of them`);
   const profile: Profiling = values.profile === true ? true : values["heap-profile"] === true ? "heap" : false;
   if ((values["pgo-instrument"] === true || values.pgo !== undefined) && command !== "build") fail(`fishc ${command ?? ""}: profile-guided optimization is a build's; build with 'fishc build --pgo-instrument', run the binary it writes, then 'fishc build --release --pgo default.profraw'`);
+  const paths: Ref<string[] | undefined> = values["watch-path"];
+  const watching = values.clear === true || values.debounce !== undefined || paths !== undefined;
+  if (watching && (command !== "watch" || values.check === true)) fail(`fishc ${command ?? ""}: '--clear', '--debounce' and '--watch <path>' are 'fishc watch' flags for rebuilding a program; 'fishc watch --check' and other commands take none of them`);
+  const debounce = values.debounce;
+  if (debounce !== undefined && !/^[0-9]{1,9}$/.test(debounce)) fail(`fishc watch: '--debounce' takes the settle delay in milliseconds, a whole number, not '${debounce}'`);
+  const extra: string[] = paths !== undefined ? paths.slice() : [];
+  for (const p of extra) if (existsSync(p) && statSync(p).isDirectory()) fail(`fishc watch: '--watch ${p}' names a directory; name each file to watch`);
   if (values.sanitize !== undefined && command !== "build") fail(`fishc ${command ?? ""}: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread|undefined', then run the binary it writes`);
   let target = file;
   let out = values.out;
@@ -3709,6 +3753,9 @@ async function main(): Promise<void> {
       binary,
       args: programArgs,
       manifest,
+      extra,
+      settle: debounce === undefined ? SETTLE_MS : ((Number(debounce) ?? 0) as i64),
+      clear: values.clear === true,
       build: (kept) => rebuilt(rebuild, kept),
       done: () => {
         try {

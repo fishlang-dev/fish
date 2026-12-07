@@ -13,9 +13,9 @@ function main() {
   console.log(d > 0, p >= 0.0);
 }
 // case: date_other_members
-// error: 'Date.UTC' isn't supported yet; 'Date.now()' is
+// error: 'Date.fromSeconds' isn't supported yet; 'Date.now()' is
 function main() {
-  console.log(Date.UTC(2026, 10));
+  console.log(Date.fromSeconds(2026));
 }
 // case: clock_arguments
 // error: 'Date.now' takes no arguments

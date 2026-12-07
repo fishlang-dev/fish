@@ -876,6 +876,31 @@ function main() {}
 function id<T>(x: T): T { return x; }
 type R = ReturnType<typeof id>;
 function main() {}
+// case: types_typeof_generator
+// expect: 6 5 5
+// `typeof` of a generator function gives the Generator or AsyncGenerator it returns, written or
+// inferred, so ReturnType can name it.
+function* counted(n: i64) { for (let i = 1; i <= n; i++) yield i; }
+function* written(): Generator<i64> { yield 5; }
+async function* ticks(): AsyncGenerator<i64> { yield 5; }
+type Counted = ReturnType<typeof counted>;
+type Written = ReturnType<typeof written>;
+type Ticks = ReturnType<typeof ticks>;
+function sum(g: Counted): i64 {
+  let t = 0;
+  for (const v of g) t += v;
+  return t;
+}
+function sumWritten(g: Written): i64 { return sum(g); }
+async function first(g: Ticks): Promise<i64> {
+  let held = g;
+  const r = await held.next();
+  return r.done === false ? r.value : -1;
+}
+async function main() {
+  const t = await first(ticks());
+  console.log(sum(counted(3)), sumWritten(written()), t);
+}
 // case: types_typeof_implicit
 // expect: 8080 ok
 // 'typeof' names a function taking an object type or a borrow with a lifetime by its declared

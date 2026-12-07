@@ -22,10 +22,10 @@ async function main(): Promise<void> {
   }
 }
 // case: fs_unknown_member
-// error: 'std:fs/promises' has no export named 'readdir'
+// error: 'std:fs/promises' has no export named 'opendir'
 import * as fs from "node:fs/promises";
 async function main(): Promise<void> {
-  fs.readdir(".");
+  fs.opendir(".");
 }
 // case: fs_encoding_shadowed
 // expect: x:utf8
@@ -103,6 +103,100 @@ function main(): void throws IoError {
   let names = readdirSync(dir);
   names.sort();
   console.log(names.join(","), readdirSync(dir, { withFileTypes: false }).length);
+  rmSync(dir, { recursive: true });
+}
+// case: fs_readdir_recursive
+// expect: a,a/b,a/b/c.txt,a/x.txt,link,top.txt
+// expect: a/b/c.txt true
+// expect: link false true
+// expect: 6 a,a/b,a/b/c.txt,a/x.txt,link,top.txt
+// expect: 6 true
+// A recursive read gives paths relative to the directory, and walks into no link to a directory.
+import { mkdtempSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import * as fsp from "node:fs/promises";
+import { readdir } from "node:fs/promises";
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync("/tmp/fish-readdir-");
+  mkdirSync(dir + "/a/b", { recursive: true });
+  writeFileSync(dir + "/a/b/c.txt", "c");
+  writeFileSync(dir + "/a/x.txt", "x");
+  writeFileSync(dir + "/top.txt", "t");
+  symlinkSync("a", dir + "/link");
+  let names = readdirSync(dir, { recursive: true });
+  names.sort();
+  console.log(names.join(","));
+  const entries = readdirSync(dir, { withFileTypes: true, recursive: true });
+  for (const e of entries) if (e.name === "c.txt") console.log(e.parentPath.slice((dir.length as i64) + 1) + "/" + e.name, e.isFile());
+  for (const e of entries) if (e.name === "link") console.log(e.name, e.isDirectory(), e.isSymbolicLink());
+  let viaPromise = await readdir(dir, { recursive: true });
+  viaPromise.sort();
+  console.log(viaPromise.length, viaPromise.join(","));
+  const typed = await fsp.readdir(dir, { withFileTypes: true, recursive: true });
+  console.log(typed.length, typed.some((e) => e.name === "b" && e.isDirectory()));
+  rmSync(dir, { recursive: true });
+}
+// case: fs_readdir_file_types_not_literal
+// error: 'readdir' takes withFileTypes as a literal, true or false
+import { readdir } from "node:fs/promises";
+async function main(): Promise<void> throws IoError {
+  const typed = process.argv.length > 5;
+  const _names = await readdir(".", { withFileTypes: typed });
+}
+// case: fs_cp_recursive
+// expect: ERR_FS_EISDIR Recursive option is required to copy a directory: cp returned EISDIR (<dir>/src is a directory (not copied)) <dir>/src
+// expect: a.txt,link,sub b <dir>/src/a.txt 2000000
+// expect: a
+// expect: ERR_FS_CP_EEXIST Target already exists: cp returned EEXIST (<dir>/out/a.txt already exists) <dir>/out/a.txt
+// expect: ERR_FS_CP_EINVAL Invalid src or dest: cp returned EINVAL (cannot copy <dir>/src to a subdirectory of self <dir>/src/sub/inner) <dir>/src/sub/inner
+// expect: ERR_FS_CP_EINVAL Invalid src or dest: cp returned EINVAL (src and dest cannot be the same) <dir>/src/
+// expect: ERR_FS_CP_DIR_TO_NON_DIR Cannot overwrite non-directory with directory: cp returned ENOTDIR (cannot overwrite non-directory <dir>/out/a.txt with directory <dir>/src) <dir>/out/a.txt
+// expect: ERR_FS_CP_NON_DIR_TO_DIR Cannot overwrite directory with non-directory: cp returned EISDIR (cannot overwrite directory <dir>/out/sub with non-directory <dir>/src/a.txt) <dir>/out/sub
+// A tree copied with its link and times, an existing file kept without force, and a directory
+// never copied into itself.
+import { cpSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+function shown(e: IoError, dir: string): string {
+  return e.code + " " + e.message.replaceAll(dir, "<dir>");
+}
+function main(): void throws IoError {
+  const dir = mkdtempSync("/tmp/fish-cp-");
+  mkdirSync(dir + "/src/sub", { recursive: true });
+  writeFileSync(dir + "/src/a.txt", "a");
+  writeFileSync(dir + "/src/sub/b.txt", "b");
+  symlinkSync("a.txt", dir + "/src/link");
+  utimesSync(dir + "/src/a.txt", 1000, 2000);
+  try {
+    cpSync(dir + "/src", dir + "/out");
+  } catch (e) {
+    console.log(shown(e, dir));
+  }
+  cpSync(dir + "/src", dir + "/out", { recursive: true, preserveTimestamps: true });
+  let names = readdirSync(dir + "/out");
+  names.sort();
+  console.log(names.join(","), readFileSync(dir + "/out/sub/b.txt", "utf8"), readlinkSync(dir + "/out/link").replaceAll(dir, "<dir>"), statSync(dir + "/out/a.txt").mtimeMs);
+  writeFileSync(dir + "/src/a.txt", "new");
+  cpSync(dir + "/src/a.txt", dir + "/out/a.txt", { force: false });
+  console.log(readFileSync(dir + "/out/a.txt", "utf8"));
+  const attempts: [string, string, boolean][] = [["/src/a.txt", "/out/a.txt", false], ["/src", "/src/sub/inner", true], ["/src", "/src/", true], ["/src", "/out/a.txt", true], ["/src/a.txt", "/out/sub", true]];
+  for (const [from, to, recursive] of attempts) {
+    try {
+      cpSync(dir + from, dir + to, { recursive, force: recursive, errorOnExist: true });
+    } catch (e) {
+      console.log(shown(e, dir));
+    }
+  }
+  rmSync(dir, { recursive: true });
+}
+// case: fs_cp_async
+// expect: new
+// cp is cpSync on the blocking pool, overwriting by default.
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cp } from "node:fs/promises";
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync("/tmp/fish-cp-");
+  writeFileSync(dir + "/a.txt", "new");
+  writeFileSync(dir + "/b.txt", "old");
+  await cp(dir + "/a.txt", dir + "/b.txt");
+  console.log(readFileSync(dir + "/b.txt", "utf8"));
   rmSync(dir, { recursive: true });
 }
 // case: fs_readdir_file_types_missing
@@ -233,6 +327,49 @@ async function main(): Promise<void> throws IoError {
   const got = await fh.read(buf, 0, 5, 0);
   console.log("ok:", got.bytesRead, new TextDecoder().decode(buf.slice(0, got.bytesRead)));
   await fh.close();
+  rmSync(dir, { recursive: true });
+}
+// case: fs_handle_whole_file_methods
+// expect: 11 hello world
+// expect: rest: world
+// expect: lines: one|two||three
+// expect: stream: 15 0
+// A handle's whole-file reads start at its own position, and a line keeps no "\r\n".
+import { open } from "node:fs/promises";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-handle-"));
+  const file = join(dir, "data.txt");
+  const w = await open(file, "w");
+  await w.writeFile("hello world");
+  await w.datasync();
+  await w.close();
+  const r = await open(file);
+  const all = await r.readFile();
+  console.log(all.length, new TextDecoder().decode(all));
+  await r.close();
+  const p = await open(file);
+  let head: u8[] = new Array(6).fill(0 as u8);
+  const _got = await p.read(head, 0, 6, null);
+  const rest = await p.readFile();
+  console.log("rest:", new TextDecoder().decode(rest));
+  await p.close();
+  writeFileSync(file, "one\r\ntwo\n\nthree");
+  const l = await open(file);
+  let lines: string[] = [];
+  for await (const line of l.readLines()) lines.push(line);
+  console.log("lines:", lines.join("|"));
+  await l.close();
+  const s = await open(file);
+  let size = 0;
+  let empty = 0;
+  for await (const chunk of s.readableWebStream()) size += chunk.length as i64;
+  for await (const chunk of s.readableWebStream()) empty += chunk.length as i64;
+  console.log("stream:", size, empty);
+  await s.close();
   rmSync(dir, { recursive: true });
 }
 // case: fs_detached_pool_job_at_shutdown

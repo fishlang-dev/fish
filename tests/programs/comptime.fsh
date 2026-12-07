@@ -987,3 +987,57 @@ const M = new Map<string, i64>([["a", 1]]);
 function main() {
   M.set("b", 2);
 }
+// case: comptime_pipe
+// expect: 12 [ 2, 4, 6 ] 7 hi! 1
+// Pipes run while compiling: in a top-level const, a comptime function's body and a comptime
+// block, over a value and over a place.
+function double(n: i64): i64 { return n * 2; }
+function add(a: i64, b: i64): i64 { return a + b; }
+function shout(s: string): string { return s + "!"; }
+function scaled(xs: i64[]): i64[] {
+  let out: i64[] = [];
+  for (const x of xs) out.push(x |> double(%));
+  return out;
+}
+const TWELVE = 3 |> add(%, %) |> double(%);
+const SCALED = scaled([1, 2, 3]);
+function seven(): i64 { return double(3) |> add(%, 1); }
+const SEVEN = comptime seven();
+const LOUD = "hi" |> shout(%);
+function fewer(): usize { return [1, 2] |> %.length - 1; }
+function main() {
+  comptime {
+    const n = 4;
+    if ((n |> add(%, %)) !== 8) throw new IoError("pipe");
+  }
+  const one = comptime fewer();
+  console.log(TWELVE, SCALED, SEVEN, LOUD, one);
+}
+// case: comptime_fixed_array
+// expect: 14 9 4 0 4 7 7 11
+// FixedArray in comptime: made by a literal and by filled, written, indexed, looped over, copied
+// by value and returned to the program as a lookup table.
+function squares(): FixedArray<i64, 4> {
+  let t: FixedArray<i64, 4> = [0, 1, 2, 3];
+  t[2] = 4;
+  t[3] = 9;
+  return t;
+}
+function total(t: FixedArray<i64, 4>): i64 {
+  let s = 0;
+  for (const x of t) s += x;
+  return s;
+}
+function copied(): i64 {
+  let a: FixedArray<i64, 2> = [1, 2];
+  const b = a;
+  a[0] = 10;
+  return a[0] + b[0];
+}
+const SQUARES = squares();
+const SEVENS: FixedArray<i64, 3> = FixedArray.filled<i64, 3>(7);
+const COPIED = copied();
+function main() {
+  const sum = comptime total(squares());
+  console.log(sum, SQUARES[3], SQUARES[2], SQUARES[0], SQUARES.length, SEVENS[0], SEVENS[2], COPIED);
+}

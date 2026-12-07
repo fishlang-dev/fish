@@ -1,6 +1,7 @@
 // The golden runner: builds and runs every program in tests/programs with a fishc binary and
 // checks it against the expectations its comments state.
-//   fishc run tests/run.fsh -- [--fishc <path>] [--jobs <n>] [--list] [--wine <llvm-mingw>] [<pattern>]
+//   fishc run tests/run.fsh -- [--fishc <path>] [--jobs <n>] [--list] [--wine <llvm-mingw>]
+//                               [--fail-fast] [--no-retry] [--slowest [<n>]] [<pattern>]
 //
 // Each program states its expectations in comments:
 //   // expect: <line>   the next line of stdout, in order
@@ -37,8 +38,10 @@
 // once as the machine has cores, or FISH_TEST_JOBS, or `--jobs`. A pattern keeps the tests whose
 // name contains it. Each failure is printed as it is found. A program that failed while others ran
 // beside it is run once more on its own when they are done, and passes if it passes then, named as
-// having needed a second run: a program that waits on a timer can miss it on a busy machine. The
-// run exits 1 if any failed.
+// having needed a second run: a program that waits on a timer can miss it on a busy machine;
+// `--no-retry` runs none again. `--fail-fast` starts no program once one has failed, and counts
+// those it didn't start. `--slowest` lists the <n> programs, 10 by default, that took longest to
+// build and run. The run exits 1 if any failed.
 import { existsSync, mkdtempSync, readdirSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -168,22 +171,34 @@ function verdict(p: Program, run: Outcome): string {
   return run.exitCode === want ? "" : `expected exit ${want}, got ${run.exitCode}:\n${run.stderr}`;
 }
 
-type Queue = { programs: Program[]; next: Atomic<i64>; fishc: string; tmp: string; wine: string };
+// `stop` is set once a program fails under `--fail-fast`, `started` counts the programs taken.
+type Queue = { programs: Program[]; next: Atomic<i64>; fishc: string; tmp: string; wine: string; failFast: boolean; stop: Atomic<i64>; started: Atomic<i64> };
+
+// A program's place in the queue and how long it took, in milliseconds.
+type Timed = { at: i64; ms: f64 };
+
+// What a worker saw: the programs that failed, by their place in the queue, and each one's time.
+type Seen = { failed: i64[]; times: Timed[] };
 
 // More failures than this are no accident of timing, and running each again alone would take longer
 // than the run did.
 const SECOND_RUNS = 20;
 
-// The programs a worker saw fail, by their place in the queue.
-async function worker(q: shared<Queue>): Promise<i64[]> {
+async function worker(q: shared<Queue>): Promise<Seen> {
   let failed: i64[] = [];
+  let times: Timed[] = [];
   while (true) {
+    if (q.stop.load() === 1) return { failed, times };
     const i = q.next.add(1);
-    if (i >= (q.programs.length as i64)) return failed;
+    if (i >= (q.programs.length as i64)) return { failed, times };
+    q.started.add(1);
     const p = q.programs[i as usize]!.clone();
+    const began = performance.now();
     const why = await failure(q.fishc, q.tmp, p.clone(), q.wine);
+    times.push({ at: i, ms: performance.now() - began });
     if (why !== "") {
       failed.push(i);
+      if (q.failFast) q.stop.store(1);
       console.log(`fail ${p.name}\n${why.trimEnd()}\n`);
     }
   }
@@ -202,6 +217,9 @@ async function main(): Promise<void> throws IoError {
   let list = false;
   let pattern = "";
   let wine = "";
+  let failFast = false;
+  let retry = true;
+  let slowest = 0;
   const args = process.argv.slice(2);
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
@@ -209,6 +227,12 @@ async function main(): Promise<void> throws IoError {
     else if (a === "--jobs" && i + 1 < args.length) jobs = parseInt(args[++i]!) ?? jobs;
     else if (a === "--list") list = true;
     else if (a === "--wine" && i + 1 < args.length) wine = args[++i]!;
+    else if (a === "--fail-fast") failFast = true;
+    else if (a === "--no-retry") retry = false;
+    else if (a === "--slowest") {
+      slowest = 10;
+      if (i + 1 < args.length && /^[1-9][0-9]*$/.test(args[i + 1]!)) slowest = parseInt(args[++i]!) ?? slowest;
+    }
     else pattern = a;
   }
   const dir = join(import.meta.dir, "programs");
@@ -223,18 +247,20 @@ async function main(): Promise<void> throws IoError {
   }
   const started = performance.now();
   const total = programs.length as i64;
-  const q = shared<Queue>({ programs: programs.clone(), next: new Atomic(0), fishc, tmp, wine });
-  let workers: JoinHandle<i64[]>[] = [];
+  const q = shared<Queue>({ programs: programs.clone(), next: new Atomic(0), fishc, tmp, wine, failFast, stop: new Atomic(0), started: new Atomic(0) });
+  let workers: JoinHandle<Seen>[] = [];
   for (let w = 0; w < jobs; w++) workers.push(spawn(worker(q.clone())));
   let again: i64[] = [];
+  let times: Timed[] = [];
   while (workers.length > 0) {
     const w = workers.pop()!;
     const saw = await w;
-    for (const i of saw) again.push(i);
+    for (const i of saw.failed) again.push(i);
+    for (const t of saw.times) times.push({ at: t.at, ms: t.ms });
   }
   let failed = again.length as i64;
   let second = 0;
-  if (jobs > 1 && failed <= SECOND_RUNS) {
+  if (retry && jobs > 1 && failed <= SECOND_RUNS) {
     again.sort((a, b) => a - b);
     for (const i of again) {
       const p = programs[i as usize]!.clone();
@@ -247,7 +273,15 @@ async function main(): Promise<void> throws IoError {
       } else console.log(`fail ${p.name}, on a second run alone\n${why.trimEnd()}\n`);
     }
   }
+  if (slowest > 0) {
+    times.sort((a, b) => b.ms - a.ms);
+    console.log(`slowest ${Math.min(slowest, times.length as i64)}:`);
+    for (const t of times.slice(0, slowest)) console.log(`  ${(t.ms / 1000).toFixed(1)}s ${programs[t.at as usize]!.name}`);
+    console.log("");
+  }
+  const skipped = total - q.started.load();
   const seconds = second === 0 ? "" : ` (${second} on a second run)`;
-  console.log(`${total - failed} pass${seconds}, ${failed} fail, ${total} programs in ${((performance.now() - started) / 1000).toFixed(0)}s`);
+  const unrun = skipped === 0 ? "" : `, ${skipped} not run`;
+  console.log(`${total - failed - skipped} pass${seconds}, ${failed} fail${unrun}, ${total} programs in ${((performance.now() - started) / 1000).toFixed(0)}s`);
   if (failed > 0) process.exit(1);
 }

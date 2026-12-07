@@ -504,11 +504,17 @@ function main() {
 }
 // error: a string's 'length' can't be changed; strings can't be changed, so build a new one instead
 // case: string_literal_option_chain
+// expect: c 2 BC null null
+// expect: 2 UP
+// An optional chain on an Option of string literals reads what it holds as a string.
+function pick(n: i64): "a" | "bc" | null { return n > 0 ? "bc" : null; }
 function main() {
-  const o: "a" | "bc" | null = "bc";
-  console.log(o?.slice(1));
+  const o = pick(1);
+  const none = pick(0);
+  console.log(o?.slice(1), o?.length, o?.toUpperCase(), none?.length, none?.toUpperCase());
+  const up: "up" | null = "up";
+  console.log(up?.length, up?.toUpperCase());
 }
-// error: optional chains on string literal types are not supported yet
 // case: string_literal_union_join
 type Dir = "up" | "down";
 function main() {

@@ -201,3 +201,25 @@ function main() {
   m.update("c");
   console.log(first === sha256("ab").toHex() && h.digest("hex") === sha256("abc").toHex(), mac === hmac("sha1", "k", "ab").toHex() && m.digest("hex") === hmac("sha1", "k", "abc").toHex());
 }
+// case: crypto_hash_raw
+// expect: 32 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad true
+// expect: copy: bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+// expect: hmac copy: true true
+// digest() with no encoding gives the raw bytes as a Buffer; copy() goes on from what a hash or an
+// HMAC has been fed, apart from it.
+import { createHash, createHmac, hmac } from "node:crypto";
+
+function main() {
+  const raw: Buffer = createHash("sha256").update("abc").digest();
+  console.log(raw.length, raw.toString("hex"), raw.toString("hex") === createHash("sha256").update("abc").digest("hex"));
+  let h = createHash("sha256");
+  h.update("abc");
+  let c = h.copy();
+  c.update("def");
+  console.log("copy:", c.digest("hex"), h.digest("hex"));
+  let m = createHmac("sha1", "k");
+  m.update("ab");
+  let mc = m.copy();
+  mc.update("c");
+  console.log("hmac copy:", mc.digest("hex") === hmac("sha1", "k", "abc").toHex(), m.digest("hex") === hmac("sha1", "k", "ab").toHex());
+}
