@@ -40,6 +40,7 @@ import { displayFixPath, fixProgram } from "./fix.fsh";
 import { formatReproducer, fuzzHarnessImports, fuzzHarnessMain, liftFuzz, shellQuote, type FuzzTarget } from "./fuzz.fsh";
 import { explainChecked, serveLsp } from "./lsp.fsh";
 import { directive, fix, migrations, REJECTS, RULES, type Imported } from "./migrate.fsh";
+import { keepTimes, parseShard, readTimes, shardOf } from "./testcache.fsh";
 import { dependencies, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, stopTests, testFunctions, testNamesIn, type Outcome, type RunOptions, type Test } from "./tests.fsh";
 import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
 import { compare, formatComparison, formatReport, readReport, sources, survey, type Report as SurveyReport } from "./survey.fsh";
@@ -1134,7 +1135,29 @@ async function testsIn(session: BuildSession, dir: string, out: string, filter: 
     console.error(picked);
     return 1;
   }
-  return await testFiles(session, dir, out, picked.files, picked.filter, release, options);
+  if (options.shard === undefined) return await testFiles(session, dir, out, picked.files, picked.filter, release, options);
+  const shard = options.shard!.clone();
+  const sliced = shardFiles(dir, picked.files, shard.index, shard.count);
+  if (sliced.length === 0) {
+    console.log(`shard ${shard.index}/${shard.count} has no test files`);
+    return 0;
+  }
+  return await testFiles(session, dir, out, sliced, picked.filter, release, options);
+}
+
+// The slice `--shard` picks of `files`, leaving out first those that declare no test.
+/** @throws {IoError} */
+function shardFiles(dir: string, files: Ref<string[]>, index: usize, count: usize): string[] {
+  const root = realpathSync(dir);
+  let kept: string[] = [];
+  let keys: string[] = [];
+  for (const f of files) {
+    const names = testNamesIn(f);
+    if (names !== undefined && names.length === 0) continue;
+    kept.push(f);
+    keys.push(relative(root, realpathSync(f)));
+  }
+  return shardOf(kept, keys, index, count, readTimes(dir));
 }
 
 // Builds the tests of `files` at `out` and runs those whose name holds `wanted`, or all of them.
@@ -1150,9 +1173,13 @@ async function testFiles(session: BuildSession, dir: string, out: string, files:
     }
     const chosen = wanted === undefined ? tests : tests.filter((t) => t.name.includes(wanted));
     if (chosen.length > 0) {
-      const code = await Promise.race([runTests(running, out, chosen, dir, options, built.ran), signalled("SIGINT", 130), signalled("SIGTERM", 143)]);
+      let times = new Map<string, f64>();
+      const code = await Promise.race([runTests(running, out, chosen, dir, options, built.ran, times), signalled("SIGINT", 130), signalled("SIGTERM", 143)]);
       // Interrupted, the tests still running and what they started end.
       stopTests(running);
+      // Only a whole native run of each file says how long the file takes. A shard's run keeps none,
+      // so the shards after it in the same cache slice the files as it did.
+      if (code < 2 && wanted === undefined && options.shard === undefined && !options.interpret && !options.sim) keepTimes(dir, relativeTimes(dir, times));
       if (options.coverage === undefined || code > 1) return code;
       try {
         process.stdout.write(coverageReport(out, profilesOf(out), dir, options.coverage!));
@@ -1170,6 +1197,19 @@ async function testFiles(session: BuildSession, dir: string, out: string, files:
     console.error(painted(e, relative(process.cwd(), join(dir, MANIFEST)), ""));
     return 1;
   }
+}
+
+// `times` keyed by each file's path relative to the package at `dir`.
+function relativeTimes(dir: string, times: Ref<Map<string, f64>>): Map<string, f64> {
+  let out = new Map<string, f64>();
+  for (const [path, ms] of times) {
+    let key: string | undefined = undefined;
+    try {
+      key = relative(realpathSync(dir), realpathSync(path));
+    } catch (_e) {}
+    if (key !== undefined) out.set(key!, ms);
+  }
+  return out;
 }
 
 // `fishc test -g -o <out>`: the tests `arg` picks built at `out` with debug info and not run, each
@@ -3171,6 +3211,7 @@ async function main(): Promise<void> {
           pgo: { type: "string", multiple: true },
           timeout: { type: "string" },
           jobs: { type: "string" },
+          shard: { type: "string" },
           watch: { type: "boolean" },
           "watch-path": { type: "string", multiple: true },
           clear: { type: "boolean" },
@@ -3474,7 +3515,7 @@ async function main(): Promise<void> {
   if (command === "test") {
     // Tests are built to unwind, so `--panic=abort` is refused rather than ignored.
     const usage = usageOf("test");
-    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "coverage" && k !== "coverage-reporter" && k !== "debug" && k !== "out" && k !== "show-output" && k !== "offline") || values.panic !== "unwind" || (values.watch === true && values.interpret === true)) fail(usage);
+    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "coverage" && k !== "coverage-reporter" && k !== "debug" && k !== "out" && k !== "show-output" && k !== "offline" && k !== "shard") || values.panic !== "unwind" || (values.watch === true && (values.interpret === true || values.shard !== undefined))) fail(usage);
     // A debug build is made for a debugger to run, so it takes only where it goes and the release flag.
     const debugging = values.debug === true || values.out !== undefined;
     if (debugging && (values.debug !== true || values.out === undefined || flags.some((k) => k !== "panic" && k !== "release" && k !== "debug" && k !== "out" && k !== "flag" && k !== "offline"))) fail(usage);
@@ -3487,6 +3528,7 @@ async function main(): Promise<void> {
     if (values["no-doc"] === true) options.docs = false;
     if (values.timeout !== undefined) options.timeout = wholeNumber(values.timeout) ?? fail(`fishc test: --timeout takes a whole number of milliseconds above 0, not '${values.timeout}'`);
     if (values.jobs !== undefined) options.jobs = wholeNumber(values.jobs) ?? fail(`fishc test: --jobs takes a whole number of tests above 0, not '${values.jobs}'`);
+    if (values.shard !== undefined) options.shard = parseShard(values.shard) ?? fail(`fishc test: --shard takes <index>/<count>, the index from 1 to the count, as in '--shard 2/4', not '${values.shard}'`);
     options.interpret = values.interpret === true;
     options.showOutput = values["show-output"] === true;
     if (values.sim === true) {

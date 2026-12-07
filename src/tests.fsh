@@ -522,8 +522,9 @@ export const LIMIT: usize = 10_000;
 // comptime interpreter before their native build. With `showOutput`, a passing test's output is shown
 // too, each test started natively says how long it ran, and the counts how long the run took. With
 // `coverage`, each test's run leaves its counts beside the build, where `profilesOf` says, and the
-// run reports them that way.
-export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean; showOutput: boolean; coverage?: Reporter };
+// run reports them that way. `shard`, from `--shard <index>/<count>`, picks the slice of the test
+// files the run builds.
+export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean; showOutput: boolean; coverage?: Reporter; shard?: { index: usize; count: usize } };
 
 // Where the tests of a coverage build at `binary` leave their counts, one file per process.
 export const profilesOf = (binary: string): string => join(dirname(binary), "profiles");
@@ -651,8 +652,9 @@ function outcome(text: string, code: i64, late: boolean, signal: string | null, 
 // its group killed; once a test exits, the rest of its group is killed, as a child it left behind
 // would otherwise hold its output open, and the verdict is the test's own. A test `known` holds by
 // its index already ran in the interpreter and isn't started, outside simulation; with
-// `options.interpret` each line says which way its test ran. Gives the exit code, 1 when any failed.
-export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Ref<Test[]>, cwd: string, options: Ref<RunOptions>, known: Ref<Map<usize, Outcome>>): Promise<i64> {
+// `options.interpret` each line says which way its test ran. `times` gets how long each file's tests
+// started natively ran together, by the file's path. Gives the exit code, 1 when any failed.
+export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Ref<Test[]>, cwd: string, options: Ref<RunOptions>, known: Ref<Map<usize, Outcome>>, times: Mut<Map<string, f64>>): Promise<i64> {
   const begun = performance.now();
   let cases: RunCase[] = [];
   if (options.sim) {
@@ -729,7 +731,10 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
     flight = still;
     if (exited === undefined) continue;
     ended(running, exited.group);
-    took[event.at] = performance.now() - exited.began;
+    const spent = performance.now() - exited.began;
+    took[event.at] = spent;
+    const path = tests[cases[event.at]!.testAt]!.module.path;
+    times.set(path, (times.get(path) ?? 0) + spent);
     const both = await exited.output;
     const signal = exited.child.signalCode;
     const o = outcome(both[0] + both[1], event.code, exited.late, signal === null ? null : `${signal}`, exited.limit);
