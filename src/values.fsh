@@ -2576,8 +2576,12 @@ export class Expressions<C extends Context> implements Union<C> {
   private calleeArgs(this: Mut<this>, e: Ref<Call>, targetId: BodyId): { type: Type; what: string } {
     this.expectFrom(targetId, e.args);
     // An arrow given to a generic body is checked once the other arguments decide its types.
+    const consts = e.typeArgs.length === 0 ? constParams(this.ctx.view().arenas.bodyOf(targetId)) : [];
     let given: (Type | undefined)[] = [];
-    for (const a of e.args) given.push(this.isArrowNow(a) ? undefined : this.value(a));
+    for (let i: usize = 0; i < e.args.length; i++) {
+      const a: Ref<Expr> = e.args[i]!;
+      given.push(this.isArrowNow(a) ? undefined : consts.includes(i) ? this.constArg(a) : this.value(a));
+    }
     const bounds = this.ctx.implicitOf(targetId);
     for (let i: usize = 0; i < e.args.length; i++) {
       // A function named as a value became an arrow as it was checked.
@@ -3741,15 +3745,28 @@ export class Expressions<C extends Context> implements Union<C> {
   }
   /** @throws {CompileError} */
   private constAssertionNow(this: Mut<this>, x: Ref<Expr>): Type {
-    const enumMember = x.kind === "member" && x.object.kind === "ident" && (this.ctx.lookup(x.object.name, undefined) === undefined) && this.ctx.enums().has(x.object.name);
-    const literal = x.kind === "string" || x.kind === "template" || x.kind === "int" || x.kind === "float" || x.kind === "bool" || x.kind === "array" || x.kind === "object" || (x.kind === "unary" && x.op === "-" && (x.operand.kind === "int" || x.operand.kind === "float")) || enumMember;
-    if (!literal) throw new CompileError("E0111", "a 'const' assertion can only be applied to an enum member, or a string, number, boolean, array or object literal", x.start, x.end);
+    if (!this.constable(x)) throw new CompileError("E0111", "a 'const' assertion can only be applied to an enum member, or a string, number, boolean, array or object literal", x.start, x.end);
     const t = this.constType(x);
     this.expect(x, t);
     const given = this.value(x);
     const arg3257_1 = `type '${this.ctx.typing().show(this.ctx.held().types.get(x) ?? t)}' is not assignable to type '${this.ctx.typing().show(t)}'`;
     this.coerce(x, given, t, arg3257_1);
     return t;
+  }
+
+  // Whether `as const` applies to an expression: an enum member, or a literal.
+  private constable(this: Mut<this>, x: Ref<Expr>): boolean {
+    const enumMember = x.kind === "member" && x.object.kind === "ident" && (this.ctx.lookup(x.object.name, undefined) === undefined) && this.ctx.enums().has(x.object.name);
+    return x.kind === "string" || x.kind === "template" || x.kind === "int" || x.kind === "float" || x.kind === "bool" || x.kind === "array" || x.kind === "object" || (x.kind === "unary" && x.op === "-" && (x.operand.kind === "int" || x.operand.kind === "float")) || enumMember;
+  }
+
+  // An argument for a parameter typed with a `const` type parameter: checked as if written
+  // `as const`, so the parameter is inferred as its literal type, as TypeScript 5 does.
+  /** @throws {CompileError} */
+  private constArg(this: Mut<this>, given: Ref<Expr>): Type {
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    const literal = now !== undefined ? this.constable(now) : this.constable(given);
+    return literal ? this.constAssertion(given) : this.value(given);
   }
 
   // The type `as const` gives an expression: a literal's own, an array of strings the array of
@@ -13341,6 +13358,18 @@ function interiorNamed(name: string): InteriorRecord["which"] | undefined {
       return "Cell";
   }
   return undefined;
+}
+
+// The parameters typed with one of a body's `const` type parameters itself, as `x: T`.
+function constParams(f: Ref<Body>): usize[] {
+  let out: usize[] = [];
+  if (f.typeParams === undefined) return out;
+  for (let i: usize = 0; i < f.params.length; i++) {
+    const t = f.params[i]!.type;
+    if (t === undefined || t.kind !== "ref" || t.args.length > 0 || f.params[i]!.rest) continue;
+    for (const p of f.typeParams) if (p.name === t.name && p.modifiers.includes("const")) out.push(i);
+  }
+  return out;
 }
 
 // Whether an expression is written `as const`.
