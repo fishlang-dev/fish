@@ -21,6 +21,9 @@
 //   // link: <name>     link the C library <name>, as `--link <name>` does
 //   // flag: <flag>     build with `--flag <flag>`, a name or name=value std:build reads
 //   // stdin: "<text>"  what the program reads on stdin, a JSON string; several are joined
+//   // args: "<text>"   an argument the program runs with, a JSON string; one per argument, in order
+//   // env: NAME=value  a variable set in the program's environment, beside the runner's own
+//   // exit: <n>        the program must exit with <n>, in place of the 0, 101 or 1 the others imply
 // A program spanning several files is a directory holding `main.fsh`, whose comments say what
 // to expect, and the files it imports.
 //
@@ -78,9 +81,15 @@ function limit(name: string): i64 {
 }
 
 // What runs a built program: itself, or Wine in Docker for a Windows build.
-function runner(wine: string, tmp: string, binary: string): string[] {
+// A program's `env:` lines reach Wine through Docker's `-e`, as the runner's FISH_LEAKS does.
+function runner(wine: string, tmp: string, binary: string, vars: string[]): string[] {
   if (wine === "") return [binary];
-  return ["docker", "run", "--rm", "-i", "--platform", "linux/amd64", "-e", "FISH_LEAKS=1", "-v", `${tmp}:${tmp}`, "-v", `${process.cwd()}:${process.cwd()}`, "-w", process.cwd(), "fish-wine", "wine", binary];
+  let cmd = ["docker", "run", "--rm", "-i", "--platform", "linux/amd64", "-e", "FISH_LEAKS=1"];
+  for (const v of vars) {
+    cmd.push("-e");
+    cmd.push(v);
+  }
+  return [...cmd, "-v", `${tmp}:${tmp}`, "-v", `${process.cwd()}:${process.cwd()}`, "-w", process.cwd(), "fish-wine", "wine", binary];
 }
 
 async function outcome(fishc: string, tmp: string, p: Program, wine: string): Promise<Outcome> {
@@ -115,7 +124,15 @@ async function outcome(fishc: string, tmp: string, p: Program, wine: string): Pr
     const stdin = input.length > 0 ? new TextEncoder().encode(joined) : null;
     // Every program is checked for leaks: the runtime reports what is still allocated at exit. It
     // runs where the runner does, so its paths to fixtures are relative to the repository.
-    const run = await ran(runner(wine, tmp, join(tmp, binaryName(p.name) + (wine === "" ? "" : ".exe"))), process.cwd(), environment("FISH_LEAKS"), stdin, limit(p.label) * (wine === "" ? 1 : 3));
+    const vars = directive(p.src, "env");
+    let cmd = runner(wine, tmp, join(tmp, binaryName(p.name) + (wine === "" ? "" : ".exe")), vars.clone());
+    for (const a of directive(p.src, "args")) cmd.push(JSON.parse<string>(a));
+    let env = environment("FISH_LEAKS");
+    for (const e of vars) {
+      const at = e.indexOf("=");
+      if (at > 0) env[e.slice(0, at)] = e.slice(at + 1);
+    }
+    const run = await ran(cmd, process.cwd(), env, stdin, limit(p.label) * (wine === "" ? 1 : 3));
     return { ...run, warnings: warningsOf(built.stderr) };
   } catch (e) {
     return { ...empty, failed: true, printed: `the runner failed: ${e.message}` };
@@ -166,7 +183,8 @@ function verdict(p: Program, run: Outcome): string {
   // A panic that unwinds drops everything on the way out, so it leaks nothing either.
   if (!abort && run.stderr.includes("fish: leaked")) return `it leaked:\n${run.stderr}`;
   if (panics.length > 0 && abort) return run.signal === "SIGABRT" ? "" : `expected SIGABRT, got ${run.signal === "" ? `exit ${run.exitCode}` : run.signal}`;
-  const want = panics.length > 0 ? 101 : failures.length > 0 ? 1 : 0;
+  const exit = directive(src, "exit");
+  const want = exit.length > 0 ? (parseInt(exit[0]!) ?? 0) : panics.length > 0 ? 101 : failures.length > 0 ? 1 : 0;
   if (run.signal !== "") return `expected exit ${want}, got ${run.signal}:\n${run.stderr}`;
   return run.exitCode === want ? "" : `expected exit ${want}, got ${run.exitCode}:\n${run.stderr}`;
 }
