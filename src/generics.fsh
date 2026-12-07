@@ -1,99 +1,21 @@
-import { bodyOf, type Arenas, type BodyId, type ClassId, type InstanceId } from "./arenas.fsh";
-import { emptyTables, holdsNode, type Instance } from "./check.fsh";
-import { cloneSignature, declareClass, inherited, isApart, isLifetime, type Body, type ClassInfo } from "./classes.fsh";
+import { bodyOf, type Arenas, type BodyId, type ClassId, type InstanceId, emptyTables, type Instance, type Body, type ClassInfo } from "./arenas.fsh";
+import { cloneSignature, declareClass, inherited, isApart, isLifetime } from "./classes.fsh";
 import { CompileError } from "./diag.fsh";
 import type { Declarations, Tables } from "./compilation.fsh";
 import { literalValue } from "./narrow.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { familyMismatch, unsatisfied, type Members } from "./interfaces.fsh";
 import type { ClassNode, Expr, Id, Param, Span, TypeMember, TypeNode, TypeParam } from "./parser.fsh";
-import { paramName, unboxedClosure } from "./resolve.fsh";
+import { paramName, type BoundResolver, placeholders, withDefaults } from "./resolve.fsh";
 import { inferredRef, type Candidate } from "./ownership.fsh";
-import { perInstance, perInstanceStandIn } from "./typefns.fsh";
+import { perInstance, perInstanceStandIn, unboxedClosure } from "./typefns.fsh";
 import { INTERIORS, ITERATOR, TypeSet, TypeMap, digest, type RegexType, type FunctionType, type Bound, type ClassType, type InterfaceType, type ObjectType, type RefType, type Type, type VariantType, type Typing } from "./typing.fsh";
-import { NodeMap, NodeSet, forEachChild, nextId, renumberTypeNode, Rewrites, walkWhile, type AnyNode, type Ids, type SiteTable } from "./nodes.fsh";
+import { NodeMap, NodeSet, forEachChild, nextId, renumberTypeNode, Rewrites, walkWhile, type AnyNode, type Ids, type SiteTable, holdsNode } from "./nodes.fsh";
 import { literalRetyped } from "./unions.fsh";
 import { cloneClassNode, cloneTypeNode, cloneTypeParam, rebuiltTypeNode } from "./rebuild.fsh";
 
 // Generic functions: the placeholders a generic body is checked with at its definition, the
 // type arguments a call infers, and the bounds those arguments must satisfy.
-
-// What resolving a type parameter's bound needs: the program's types, and a type resolved in a
-// scope of type parameters.
-export interface BoundResolver {
-  tables: Tables;
-  /** @throws {CompileError} */
-  resolveIn(this: Mut<this>, scope: Ref<Map<string, Type>> | undefined, t: Ref<TypeNode>): Type;
-}
-
-// A bound is an interface or an object type, offering its members, or a type naming values, as
-// `K extends "a" | "b"` does. Classes are nominal and embed rather than subclass, so a class
-// bound could only ever mean that one class. Each bound is resolved with `around` in scope and the
-// parameters before it. In an instance, each parameter also holds the concrete type `concrete`
-// gives it.
-/** @throws {CompileError} */
-export function placeholders<R extends BoundResolver>(r: Mut<R>, params: Ref<TypeParam[]>, around: Map<string, Type> | undefined, concrete: Map<string, Type> | undefined): Map<string, Type> {
-  let scope = new Map<string, Type>();
-  let defaulted = false;
-  for (const p of params) {
-    if (p.modifiers.length > 0) throw new CompileError("E0801", `'${p.modifiers[0]}' type parameters are not supported yet`, p.start, p.end);
-    if (p.default !== undefined) defaulted = true;
-    else if (defaulted) throw new CompileError("E0106", `required type parameter '${p.name}' can't follow one with a default`, p.start, p.end);
-    let bound: ObjectType | InterfaceType | undefined = undefined;
-    let within: Type | undefined = undefined;
-    if (p.constraint !== undefined) {
-      let seen = new Map<string, Type>();
-      if (around !== undefined) for (const [n, t] of around) seen.set(n, t);
-      for (const [n, t] of scope) seen.set(n, t);
-      // A bound such as `keyof T` over another parameter is known only per instance; the
-      // definition's placeholder goes unbounded, and each instance checks the bound.
-      let t: Type = "never";
-      try {
-        t = r.resolveIn(seen, p.constraint);
-      } catch (e) {
-        if (!(e instanceof CompileError) || !perInstance(e)) throw e;
-        const unbound = concrete !== undefined ? concrete.get(p.name) : undefined;
-        scope.set(p.name, unbound !== undefined ? unbound : r.tables.typing.typeParameter(p.name, undefined, undefined));
-        continue;
-      }
-      const kind = typeof t === "string" ? undefined : r.tables.typing.kindOf(t);
-      // Read where the checker stands in for a type known only per instance, as a call inferring
-      // its callee's type arguments does, the bound is that stand-in, and is checked per instance.
-      if (perInstanceStandIn(r.tables.typing, t)) {
-        const unbound = concrete !== undefined ? concrete.get(p.name) : undefined;
-        scope.set(p.name, unbound !== undefined ? unbound : r.tables.typing.typeParameter(p.name, undefined, undefined));
-        continue;
-      }
-      if (kind === "interface" || kind === "object") bound = t as ObjectType | InterfaceType;
-      else if (valueBound(r.tables.typing, t)) within = t;
-      else throw new CompileError("E0107", `a type parameter's bound must be an interface, an object type, or a union, primitive, literal or brand type, not '${r.tables.typing.show(t)}'`, p.constraint.start, p.constraint.end);
-    }
-    const stands = concrete !== undefined ? concrete.get(p.name) : undefined;
-    scope.set(p.name, stands !== undefined ? r.tables.typing.wrapped(p.name, bound, stands) : r.tables.typing.typeParameter(p.name, bound, within));
-  }
-  return scope;
-}
-
-// Type arguments left off the end take their parameters' defaults, each resolved with the
-// parameters before it bound, as `<T, U = T[]>` reads. Unchanged when one left off has none, so
-// the caller reports the count.
-/** @throws {CompileError} */
-export function withDefaults<R extends BoundResolver>(r: Mut<R>, params: Ref<TypeParam[]>, args: Ref<Type[]>, around: Ref<Map<string, Type>> | undefined): Type[] {
-  let out: Type[] = [];
-  for (const a of args) out.push(a);
-  if (args.length >= params.length) return out;
-  for (let i = args.length; i < params.length; i++) if (params[i]!.default === undefined) return out;
-  let scope = new Map<string, Type>();
-  if (around !== undefined) for (const [n, t] of around) scope.set(n, t);
-  for (let i: usize = 0; i < params.length; i++) {
-    if (i >= out.length) {
-      const d = r.resolveIn(scope, params[i]!.default!);
-      out.push(r.tables.typing.heldArgument(d));
-    }
-    scope.set(params[i]!.name, out[i]!);
-  }
-  return out;
-}
 
 // Whether a type holds the placeholder `t`, directly or in a function-typed parameter's bound.
 function holdsPlaceholder(typing: Ref<Typing>, given: Type, t: Type): boolean {
@@ -145,21 +67,6 @@ function merged(a: Ref<Map<string, Type>> | undefined, b: Ref<Map<string, Type>>
   if (a !== undefined) for (const [n, t] of a) out.set(n, t);
   if (b !== undefined) for (const [n, t] of b) out.set(n, t);
   return out;
-}
-
-// A bound naming values rather than members: a primitive, literal, pattern or brand, or a union
-// with no interface or type parameter in it.
-function valueBound(typing: Ref<Typing>, t: Type): boolean {
-  if (typeof t === "string") return t !== "void" && t !== "never";
-  const r = typing.rec(t);
-  if (r.kind === "union") {
-    for (const m of r.members) {
-      const mr = typing.recOf(m);
-      if (mr !== undefined && (mr.kind === "interface" || mr.kind === "param")) return false;
-    }
-    return true;
-  }
-  return r.kind === "literal" || r.kind === "pattern" || r.kind === "brand";
 }
 
 // The literal type of the first literal argument given for a parameter typed `name`.

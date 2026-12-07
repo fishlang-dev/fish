@@ -2,9 +2,8 @@
 // expression's type, and the declaration each name use, call, member read and import names.
 // Offsets are the program's as its text reads now: a kept check's spans are mapped through its
 // sources' moves, so an edited body's spilled spans land where the body is written now.
-import type { Arenas, BodyId, ClassId, InstanceId } from "./arenas.fsh";
+import type { Arenas, BodyId, ClassId, InstanceId, ClassInfo } from "./arenas.fsh";
 import type { Checked } from "./check.fsh";
-import type { ClassInfo } from "./classes.fsh";
 import { movedOffset, type Source } from "./diag.fsh";
 import type { Module } from "./modules.fsh";
 import type { Callee, Site } from "./nodes.fsh";

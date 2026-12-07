@@ -1,17 +1,14 @@
 import type { Tables } from "./compilation.fsh";
 import assert from "node:assert";
-import { bodyOf, type Arenas, type InstanceId, type LocalId } from "./arenas.fsh";
-import type { Instance, Local, Origin } from "./check.fsh";
-import type { Body } from "./classes.fsh";
+import { bodyOf, type Arenas, type InstanceId, type LocalId, type Instance, type Local, type Body } from "./arenas.fsh";
 import { CompileError, copyFixes, withFixes, type BorrowEvent, type Fix } from "./diag.fsh";
 import { STD_BASE } from "./std.fsh";
 import type { Declarator, Expr, ObjectProp, Param, Pattern, Span, Stmt, TypeNode } from "./parser.fsh";
 import { bindings } from "./match.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { indexText, MAP_CHANGES, restSuffix } from "./values.fsh";
-import { holdsNode } from "./check.fsh";
 import { EMBEDDED, readsFrom, redundantBang, type ClassType, type Field, type ObjectType, type RefType, type Type, type Typing, type UnionType } from "./typing.fsh";
-import { nextId } from "./nodes.fsh";
+import { nextId, holdsNode } from "./nodes.fsh";
 import { PlaceFaults, Places } from "./places.fsh";
 import type { Id } from "./ids.fsh";
 
@@ -4082,3 +4079,6 @@ function loansKey(s: Ref<NonNullable<State>>): string {
 function identName(p: Ref<Pattern>): string {
   return p.kind === "ident" ? p.name : "";
 }
+
+// What a returned reference borrows from: a parameter, by index, or `this`.
+export type Origin = usize | "this";

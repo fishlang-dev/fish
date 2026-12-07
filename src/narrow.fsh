@@ -1,8 +1,7 @@
-import type { LocalId } from "./arenas.fsh";
-import type { Local } from "./check.fsh";
+import type { LocalId, Local } from "./arenas.fsh";
 import type { CompileError } from "./diag.fsh";
 import type { Expr } from "./parser.fsh";
-import type { Tables } from "./compilation.fsh";
+import type { Tables, Kind, Verdict } from "./compilation.fsh";
 import { isNumeric, type Type, type TypeMap, type Typing } from "./typing.fsh";
 import { NodeMap } from "./nodes.fsh";
 import { cloneExpr } from "./rebuild.fsh";
@@ -34,12 +33,6 @@ export function category(typing: Ref<Typing>, t: Type): string {
   if (r.kind === "pattern") return "string";
   return "object";
 }
-
-export type Kind = "Map" | "Set" | "Array";
-
-// Whether a member of `v` has key `x`, for `"x" in v`: "both" when its `x` is optional, since a
-// value may have left it out.
-export type Verdict = "yes" | "no" | "both";
 
 export function ofKind(typing: Ref<Typing>, t: Type, kind: Kind): boolean {
   const held = typing.unfold(t);
@@ -186,8 +179,6 @@ function compared<H extends GuardHost>(host: Mut<H>, subject: Ref<Expr>, other: 
   if (subject.kind === "member") return split(host, subject.object, { kind: "field", name: subject.name, optional: subject.optional, value }, positive);
   return undefined;
 }
-
-
 
 // Splits a narrowable variable's or field path's members by whether a check holds for them. An
 // `unknown`'s members aren't known while checking, so a check that proves it holds `unknownTo`
@@ -383,7 +374,6 @@ function unknownRead(name: string): Type | undefined {
 
 // `null`, or `undefined` where no variable takes the name.
 export const isEmpty = (e: Expr, locals: NodeMap<Expr, LocalId>) => e.kind === "null" || (e.kind === "ident" && e.name === "undefined" && !locals.has(e));
-
 
 // Whether a change under `changed` reaches what `key` narrows: the same binding or path, or a path
 // below it.

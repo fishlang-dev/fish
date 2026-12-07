@@ -1,16 +1,16 @@
 import { memberKey, type Replaced } from "./edits.fsh";
-import { cloneBody, cloneSignature, declareClass, extend, inherited, instanceCopy, isLifetime, selfTyped, separatePrivateNames, shownName, type Body, type ClassInfo } from "./classes.fsh";
+import { cloneBody, cloneSignature, declareClass, extend, inherited, instanceCopy, isLifetime, selfTyped, separatePrivateNames, shownName } from "./classes.fsh";
 import { crossingOf, rustClassOf } from "./rust.fsh";
-import { fileEnd, fileStart, newDeclarations, newTables, timingEnd, timingStart, type Compilation, type Declarations, type Tables } from "./compilation.fsh";
+import { fileEnd, fileStart, newDeclarations, newTables, timingEnd, timingStart, type Compilation, type Declarations, type Tables, type Value } from "./compilation.fsh";
 import { copyNames, CompileError, compileErrors, named, withFixes, type Fix } from "./diag.fsh";
 import { warnings } from "./warnings.fsh";
 import { STD_BASE, STD_INTERNAL, stdFor } from "./std.fsh";
 import { FILE_SPAN, stdModuleAt } from "./program.fsh";
-import { comptimeArgument, comptimeBody, stringsType, untagged, type Value } from "./comptime.fsh";
+import { comptimeArgument, comptimeBody, stringsType, untagged } from "./comptime.fsh";
 import type { ClassMember, ClassNode, Declarator, Expr, Func as Declared, Id, Interface, ObjectProp, Param, Pattern, PatternProp, PropertyName, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
-import { lowerPattern, type PatternInfo } from "./match.fsh";
+import { lowerPattern } from "./match.fsh";
 import { inferable, inferModes, lendable, modesText, plainParam, slotKey, type Candidate, type Mode, type Slot } from "./ownership.fsh";
-import { nextId, nodeIdOf, NodeMap, NodeSet, renumberExpr, Rewrites, SiteTable, walk, walkWhile, type AnyNode, type Ids, type Site } from "./nodes.fsh";
+import { nextId, NodeMap, NodeSet, renumberExpr, Rewrites, walk, walkWhile, type AnyNode, type Ids, type Site, holdsNode } from "./nodes.fsh";
 import { cloneDeclarator, cloneExpr, cloneInterface, cloneObjectProp, cloneParam, clonePattern, clonePatternProp, cloneStmt, cloneStmts, cloneTypeAlias, cloneTypeNode, cloneTypeParam, rebuiltExpr, rebuiltParam, rebuiltStmts, withIdExpr } from "./rebuild.fsh";
 
 type Arrow = Extract<Expr, { kind: "arrow" }>;
@@ -29,37 +29,22 @@ import { unsupported, unsupportedDeclaration } from "./unsupported.fsh";
 import { hoistLocals, lowerObjectMethods, OBJECT_CLASS } from "./locals.fsh";
 import { localKeys, lowerKeys, lowerKeysWith, numberKey, topKeys } from "./keys.fsh";
 import { lowerOverloads } from "./overloads.fsh";
-import { checkMoves } from "./moves.fsh";
-import { ContextState, Expressions, ExpressionsState, stringLike, type Context, type DynTable } from "./values.fsh";
-import { bodyOf, type Arenas, type BodyId, type ClassId, type InstanceId, type LocalId } from "./arenas.fsh";
+import { checkMoves, type Origin } from "./moves.fsh";
+import { ContextState, Expressions, ExpressionsState, stringLike, type Context } from "./values.fsh";
+import { bodyOf, type Arenas, type BodyId, type ClassId, type InstanceId, type LocalId, type Body, type ClassInfo, type DynTable, type Instance, type Local, type Raise, emptyTables } from "./arenas.fsh";
 import { callbacksOnlyCalled } from "./callbacks.fsh";
 
 export type { Type } from "./typing.fsh";
-export type { Body } from "./classes.fsh";
+export type { Body } from "./arenas.fsh";
 
 // A function with a body; overload signatures and `declare function` are rejected first.
 type Func = Declared & { body: Stmt[] };
-
-
-// A local generic function's name stands for the function it was lifted to, `generic`. `id`
-// numbers it in its check, naming its slot in the IR; `localId` names it in the compilation's arena.
-// `using` marks one a `using` declaration made: it keeps its value to the end of its scope, so it
-// is never assigned to, moved, or held by a closure.
-export type Local = { name: string; type: Type; mutable: boolean; param: boolean; id: usize; localId: LocalId; generic?: BodyId; using?: boolean; constAt?: usize };
 
 // Every function to compile: the top-level ones, then each class's constructor and methods.
 // A checked program: the functions to compile, the tables its check filled in, and the
 // compilation it was checked in.
 // `warnings`: what the build reports without failing, in source order.
 export type Checked = { instances: InstanceId[]; tables: Tables; warnings: CompileError[] };
-
-// The loop, `switch`, labeled statement or match arm a jump leaves, by its id and span: a copy of
-// the statement would hold its whole body once for every `break` in it.
-export type JumpTarget = Span & { id: usize };
-
-// The error a call or `throw` raises, and the error type it becomes where it goes, wrapped first by
-// a class's static `from` when that type doesn't take it.
-export type Raise = { from: Type; to: Type; wrapper?: ClassType; param?: Type; via?: InstanceId };
 
 // The instances a checked program compiles, read from its arena.
 // What stands in an instance's place in the arena while it is lent out: what it is, and what reads
@@ -70,129 +55,6 @@ function instanceStandIn(held: Ref<Instance>): Instance {
   if (held.captures !== undefined) out.captures = new Map<LocalId, LocalId | "this">([...held.captures]);
   return out;
 }
-
-// The tables a new instance starts with, each empty.
-// `plain` says the build keeps nothing for a later reader, so `types` keeps only the sites its
-// own passes look at, and `coercions` only where each is written.
-export function emptyTables(plain: boolean): Pick<Instance, "types" | "locals" | "calls" | "setters" | "coercions" | "jumps" | "borrowsFrom" | "raises" | "caught" | "consumes" | "patterns" | "copiesOut"> {
-  return {
-    types: new SiteTable<Type>(plain ? "read" : "all"), locals: new NodeMap<Expr | Stmt | Param | ObjectProp, LocalId>(), calls: new SiteTable<InstanceId>(), setters: new NodeMap<Expr, InstanceId>(),
-    coercions: new SiteTable<Type>(plain ? "spans" : "all"), jumps: new NodeMap<Stmt, JumpTarget>(), borrowsFrom: new NodeMap<Expr, Expr[]>(),
-    raises: new NodeMap<Expr | Stmt, Raise>(), caught: new NodeMap<Stmt, Type>(),
-    consumes: new Set<usize>(), patterns: new NodeMap<Pattern, PatternInfo>(), copiesOut: new NodeSet<Expr>(),
-  };
-}
-
-// One compiled function: a body checked with concrete types, and the tables codegen reads
-// to lower it. `symbol` names it in the IR.
-export type Instance = {
-  // Its place in the compilation's arena, which tables of instances key on.
-  id: InstanceId;
-  body: BodyId;
-  symbol: string;
-  // What a generic body's type parameters stand for in this instance. An instance holding a
-  // type parameter is the definition check, which is never compiled.
-  bindings: Map<string, Type>;
-  concrete: boolean;
-  // How many generic instantiations led to this one, which bounds instantiations that never end.
-  depth: usize;
-  // Its return type, written or inferred.
-  returns: Type;
-  // Its parameters' and return types with their brands kept, which lowering forgets, for the
-  // type of a closure made from it.
-  branded?: { params: Map<LocalId, Type>; returns: Type };
-  // Every value expression's type.
-  types: SiteTable<Type>;
-  // Each `JSON.stringify` argument's type before lowering, which keeps how fields were spelled.
-  spelled?: NodeMap<Expr, Type>;
-  // The binding each name use, declaration, parameter and shorthand property refers to,
-  // after shadowing.
-  locals: NodeMap<Expr | Stmt | Param | ObjectProp, LocalId>;
-  // The function each call of a user function or method runs, and the getter each read of
-  // an accessor runs.
-  calls: SiteTable<InstanceId>;
-  // The setter each assignment to an accessor runs.
-  setters: NodeMap<Expr, InstanceId>;
-  // Each expression whose value meets a narrower declared type, and the type it is copied
-  // down to.
-  coercions: SiteTable<Type>;
-  // The loop, switch or labeled statement each `break` leaves and each `continue` repeats.
-  jumps: NodeMap<Stmt, JumpTarget>;
-  // The arguments, or the receiver, each call returning a reference borrows from.
-  borrowsFrom: NodeMap<Expr, Expr[]>;
-  // The error type a `throws` clause declares.
-  throws?: Type;
-  // Each fallible call and `throw`, the error it raises, and the error type that error
-  // becomes where it goes: the function's own, which returns it.
-  // An error the function's type doesn't take is first wrapped by a class's static `from`.
-  raises: NodeMap<Expr | Stmt, Raise>;
-  // Where the first of them is written.
-  raisedAt?: Span;
-  // The type of what each `try` catches.
-  caught: NodeMap<Stmt, Type>;
-  // Each place whose value is handed over rather than copied, which leaves it empty, by node id.
-  consumes: Set<usize>;
-  // Whether the body stores a value holding references into `this`, set by its move check; a
-  // call of a method that doesn't can't keep what it lends, so its arguments may be anything.
-  keeps?: boolean;
-  // The bodies whose calls of this one, made while it was being checked, took it to keep nothing.
-  keepsAssumedBy?: Set<InstanceId>;
-  // What each match pattern tests, and the type of the value it meets.
-  patterns: NodeMap<Pattern, PatternInfo>;
-  // Each read of a shared value's plain field: a copy made under its lock, not a place.
-  copiesOut: NodeSet<Expr>;
-  // Statements this instance never reaches, as a check its type argument rules out guards:
-  // checked, but not compiled.
-  unreached?: NodeSet<Stmt>;
-  // Calls of an interface's optional method, and tests for one, whose method this instance's
-  // concrete type leaves out.
-  absent?: NodeSet<Expr>;
-  // A closure's instance from a check thrown away, which nothing compiles or names any more.
-  retired?: true;
-  // For a closure: the binding standing in its body for each variable it captures, and that
-  // variable, or `this`, in the body it is written in, in the order its environment holds them;
-  // and where it, or a closure inside it, first uses each.
-  captures?: Map<LocalId, LocalId | "this">;
-  // Where a closure first uses each capture, as the name read there.
-  captureUses?: Map<LocalId, Expr>;
-  // The captures it changes, which it captures mutably, and those it moves out of itself.
-  changed?: Set<LocalId>;
-  moved?: Set<LocalId>;
-  // Each call or use as a value of a nested function by name, the function, and this body's
-  // bindings for what it captures, in its environment's order, from which the call or the
-  // value builds it.
-  envs?: NodeMap<Expr, { of: InstanceId; env: LocalId[] }>;
-  // What each value boxed into a Dyn runs for the interface's members.
-  dyns?: NodeMap<Expr, DynTable>;
-  // The closures checked inside it, in the order they were made, a discarded pass's included.
-  inner?: InstanceId[];
-  // Where the arena keeps its body as its own check lowered it, when the body had been lowered
-  // before and this check replaced more: every other instance reads the body's own tree.
-  lowered?: usize;
-  // Each closure owning what it captures that holds nested functions as made where it is, and
-  // this body's bindings for what each of those uses, which the closure borrows.
-  made?: NodeMap<Expr, { of: InstanceId; env: LocalId[] }[]>;
-  // Each call of a type predicate that narrows its argument: the predicate's type, and whether
-  // its true and its false answers narrow, which codegen checks against the argument's tag.
-  predicates?: NodeMap<Expr, { index: usize; type: Type; yes: boolean; no: boolean }>;
-  // Each field read a check narrowed, and the type it reads as declared. Narrowed to one member,
-  // its place is inside its union's payload; to several, its value is a copy.
-  narrowedFields?: NodeMap<Expr, Type>;
-  // A closure's own type.
-  closure?: ClosureType;
-  // A C function's parameter types, for its declaration.
-  signature?: Type[];
-  // An async function's own future, which calling it gives.
-  future?: FutureType;
-  // A generator's own type, which calling it gives, and where each variable and each
-  // `for...of` loop's state lives in its frame.
-  generator?: GeneratorType;
-  frame?: { locals: Map<LocalId, usize>; loops: NodeMap<Stmt, usize>; awaits: NodeMap<Expr, usize> };
-  // Each `for...of` over an `Iterable<T>` parameter standing for a class here, and the
-  // `[Symbol.iterator]()` call it loops over instead. It isn't written into the body, which every
-  // instance shares.
-  iterators?: NodeMap<Stmt, Expr>;
-};
 
 type Jump = Extract<Stmt, { kind: "break" | "continue" }>;
 
@@ -673,26 +535,6 @@ function timersRunAsync(ids: Mut<Ids>, written: Mut<Stmt[]>, timerMains: Mut<Tab
 // A span's batch is sent by a timer std sets, so what begins one counts as setting a timer: the
 // std:trace module's code calls it.
 const TIMER_GLOBALS = new Set(["setTimeout", "setInterval", "__traceBegin"]);
-
-// Whether a piece of syntax holds a node `found` picks out.
-// A node shared by several parents is tried once.
-export function holdsNode(root: AnyNode | undefined, found: (n: AnyNode) => boolean): boolean {
-  if (root === undefined) return false;
-  let seen = new Set<usize>();
-  let hit = false;
-  walkWhile(root, (n) => {
-    if (hit) return false;
-    const rawId = nodeIdOf(n);
-    if (rawId >= 0) {
-      const id = rawId as usize;
-      if (seen.has(id)) return false;
-      seen.add(id);
-    }
-    hit = found(n);
-    return !hit;
-  });
-  return hit;
-}
 
 // Every name the body of a function declares anywhere, as a variable, a function, a class or a
 // parameter, and the type parameters it is generic over.
@@ -1916,7 +1758,6 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     return `${key(x.returns)}|${branded}|${x.throws !== undefined ? key(x.throws!) : ""}|${x.keeps === undefined ? "" : x.keeps ? "keeps" : "lends"}`;
   }
 
-
   // Names the program's functions and finds `main`, before any body is checked.
   /** @throws {CompileError} */
   prepare(this: Mut<this>): void {
@@ -3018,7 +2859,6 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     }
     return false;
   }
-
 
   // What a function's returned reference borrows from: the parameters with its written
   // lifetime, or by elision `this` for a method, or the only reference parameter.
@@ -4485,7 +4325,6 @@ class BodyChecker implements Context, GuardHost {
     return this.cx.macroBodies.has(id);
   }
 
-
   // Reads what the body declares: its return, yield and error types, its receiver, captures and
   // parameters, before its statements are checked.
   /** @throws {CompileError} */
@@ -4667,7 +4506,6 @@ class BodyChecker implements Context, GuardHost {
   members(this: Mut<this>): Members {
     return this.cx.members();
   }
-
 
   /** @throws {CompileError} */
   enumInstance(this: Mut<this>, name: string, args: Type[], at: Ref<Span>): EnumInstance {
@@ -7798,9 +7636,6 @@ export function selfOf(arenas: Ref<Arenas>, f: Ref<Body>): Body["self"] {
 
 // Stands for the base in a derived constructor's unset fields until `super(...)` runs.
 const SUPER = "super()";
-
-// What a returned reference borrows from: a parameter, by index, or `this`.
-export type Origin = usize | "this";
 
 function hasBody(f: Ref<Declared>): f is Func {
   return f.body !== undefined;

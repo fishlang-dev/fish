@@ -1,9 +1,9 @@
-import type { Declarations, SqlSchemaFile, Tables } from "./compilation.fsh";
+import type { Declarations, SqlSchemaFile, Tables, Category } from "./compilation.fsh";
 import { checkQuery, parseSchema, type SqlType } from "./sql.fsh";
 import { stdModuleAt, textAt } from "./program.fsh";
-import { rustClassOf, type RustClass } from "./rust.fsh";
-import { abstractIn, cloneSignature, copyFor, inherited, inheritedId, selfTyped, shownName, isLifetime, type Body, type ClassInfo } from "./classes.fsh";
-import { openParam } from "./typefns.fsh";
+import { rustClassOf } from "./rust.fsh";
+import { abstractIn, cloneSignature, copyFor, inherited, inheritedId, selfTyped, shownName, isLifetime } from "./classes.fsh";
+import { openParam, collection } from "./typefns.fsh";
 import { unsatisfied, type Members } from "./interfaces.fsh";
 import type { Direct } from "./overloads.fsh";
 import { CompileError, withFixes, type Fix } from "./diag.fsh";
@@ -11,9 +11,9 @@ import { didYouMean } from "./suggest.fsh";
 import { binaryType, SUPPORTED_OPERATORS } from "./operators.fsh";
 import type { AssignOp, BinaryOp, Expr, Func, Id, Interface, MatchArm, ObjectProp, Param, PropertyName, Pattern, Span, Stmt, TypeMember, TypeNode, TypeParam } from "./parser.fsh";
 import { bindings, literalOf, made, missing, objectFields, uncovered, type PatternInfo, type PatternTest, type Shape } from "./match.fsh";
-import { channel, collection, fields, COUNTED_UNLOCKED, counted, interior, shareable, tagStrings } from "./resolve.fsh";
+import { channel, fields, COUNTED_UNLOCKED, counted, interior, shareable, tagStrings } from "./resolve.fsh";
 import { infer, substituted } from "./generics.fsh";
-import { ASYNC_DISPOSE, DISPOSE, EMBEDDED, ITERATOR, LIVE, MAP_METHODS, SET_METHODS, TypeMap, tupleElements, type ParamRecord, type FunctionRecord, type FutureType, type ParamType, type InteriorRecord, TypeSet, SLEEP, YIELD_NOW, integerInfo, isFloat, isInteger, isNumeric, redundantBang, bare as bareOf, type Bang, range, type DynType, type HandleType, type BlockType, type SharedType, INTERIORS, type InteriorType, type InterfaceType, type Method, type Typing, TYPED_ARRAYS, isTypedName, typedSize, type TypedName, type Hole } from "./typing.fsh";
+import { ASYNC_DISPOSE, DISPOSE, EMBEDDED, ITERATOR, LIVE, MAP_METHODS, SET_METHODS, TypeMap, tupleElements, type ParamRecord, type FunctionRecord, type FutureType, type ParamType, type InteriorRecord, TypeSet, SLEEP, YIELD_NOW, integerInfo, isFloat, isInteger, isNumeric, redundantBang, bare as bareOf, type Bang, range, type DynType, type HandleType, type BlockType, type SharedType, INTERIORS, type InteriorType, type InterfaceType, type Method, type Typing, TYPED_ARRAYS, isTypedName, typedSize, type TypedName, type Hole, type RustClass } from "./typing.fsh";
 import type { DynRecord, Access, ArrayType, FixedType, MapType, GeneratorType, LiteralType, PointerType, VariantType, Bound, Integer, Numeric, UnionType, ClassType, ClosureType, Field, FunctionType, ObjectType, RefType, RegexType, Type } from "./typing.fsh";
 import { reverseMapping, type EnumInfo, type EnumInstance } from "./enums.fsh";
 import { EXPRESSION_FORMS, IMPORT_META_MEMBERS, unsupported } from "./unsupported.fsh";
@@ -23,10 +23,9 @@ import { BUFFER_ENCODINGS, BUFFER_READS, BUFFER_REFUSED, BUFFER_STATICS, BUFFER_
 import { parseArgsArgs, typedParseArgs, writtenFields } from "./parseargs.fsh";
 import { parseExpression } from "./parser.fsh";
 import { inferredRef } from "./ownership.fsh";
-import { holesOf, quoted, type Category } from "./quote.fsh";
+import { holesOf, quoted } from "./quote.fsh";
 import { holdsNull } from "./defaults.fsh";
-import { bodyOf, type Arenas, type BodyId, type ClassId, type InstanceId, type LocalId } from "./arenas.fsh";
-import type { Instance, Local } from "./check.fsh";
+import { bodyOf, type Arenas, type BodyId, type ClassId, type InstanceId, type LocalId, type Instance, type Local, type Body, type ClassInfo, type DynTable } from "./arenas.fsh";
 import { isEmpty, literalValue, typeofTest, type Facts, type Guard } from "./narrow.fsh";
 import { bothSides, comparable, holdsArgument, objectsMeet, instanceofCheck, intoMember, intoUnion, keyCheck, applyShape, literalShape, typeofComparison, unionComparison, unionField, type Union } from "./unions.fsh";
 import { forEachChild, nextId, NodeMap, NodeSet, reborrowNode, renumberExpr, respanExpr, Rewrites, someNode, walk, walkWhile, type AnyNode, type Ids, type SiteTable } from "./nodes.fsh";
@@ -471,7 +470,6 @@ export const MATH_CONSTANTS: Record<string, f64> = {
   PI: 3.141592653589793, E: 2.718281828459045, LN2: 0.6931471805599453, LN10: 2.302585092994046, LOG2E: 1.4426950408889634, LOG10E: 0.4342944819032518, SQRT2: 1.4142135623730951, SQRT1_2: 0.7071067811865476,
 };
 
-
 // How a rest tuple's element or its array reads in a message, as written: `t[2]` and `t[1...]`,
 // the tuple read printed before `restSuffix`. Callers test `e` with the same two conditions,
 // `t.rest[0]` reading its base `t` from `e.object.object` and `t.rest` from `e.object`.
@@ -479,11 +477,6 @@ export function restSuffix(restStarts: Ref<Tables["restStarts"]>, e: Ref<Expr>):
   if (e.kind === "index" && e.index.kind === "int") return `[${BigInt(restStarts.get(e.object)!) + e.index.value}]`;
   return `[${restStarts.get(e)!}...]`;
 }
-
-// What a type's Dyn runs: each method's instance, each field's getter (none for a field), and
-// what '.clone()' runs: the class's own `clone`, the compiler's copy, or nothing when the type
-// can't be cloned.
-export type DynTable = { methods: (InstanceId | undefined)[]; fields: (InstanceId | undefined)[]; clone: InstanceId | "copy" | undefined };
 
 // A class's static property, `C.x`: a `static readonly` field, the const `C.x`, or a static
 // accessor, the static methods `get x` and `set x`. Reads and writes of one are rewritten in
@@ -12668,7 +12661,6 @@ function stringMethods(typing: Mut<Typing>): Record<string, [Type[], Type, usize
     substring: [["i64", "i64"], "string", 1],
   };
 }
-
 
 // The methods an array has.
 // A type's name with its article, as `an 'i64'` or `a 'string'`.

@@ -5,13 +5,12 @@ import { holdsNull } from "./defaults.fsh";
 import type { EnumMember, Expr, Interface, Param, PropertyName, Span, Stmt, TupleElement, TypeAlias, TypeMember, TypeNode, TypeParam } from "./parser.fsh";
 import { nextId, NodeMap, walkWhile, type Ids } from "./nodes.fsh";
 import type { DataEnum, EnumInfo, EnumInstance } from "./enums.fsh";
-import { placeholders, withDefaults } from "./generics.fsh";
 import { cloneEnumMember, cloneParam, cloneStmt, cloneTypeAlias, cloneTypeMember, cloneTypeNode, cloneTypeParam } from "./rebuild.fsh";
 import { SIMD_MASKS, SIMD_TYPES, simdTypeNamed, unitPowers, isNumeric, type UnionType, type InteriorRecord, TypeMap, ANY_REGEX, INTERIORS, familyHeld, type RecursiveType, isFloat, splitTemplate, type BlockType, isInteger, typedNamed, type MapType, INTEGERS, type Integer, type ClassType, type Field, type InteriorType, type SharedType, type InterfaceType, type LiteralType, type Method, type ObjectType, type ParamType, type Type, type Typing, type VariantType, type FunctionType, type BrandHow, type Refinement, refinementText, integerInfo, type FamilyNode, type BlockRecord, type ArrayType, type FutureType, type RefType, type ClosureType, copyField, copyMethod } from "./typing.fsh";
 import { typeForm, unsupported } from "./unsupported.fsh";
 import { symbolKey } from "./keys.fsh";
 import { byteSize } from "./sizes.fsh";
-import { openParam, standIn, TypeFunctions, UTILITIES, type TypeFunctionsHost } from "./typefns.fsh";
+import { openParam, standIn, TypeFunctions, UTILITIES, type TypeFunctionsHost, unboxedClosure, collection, perInstanceStandIn, perInstance } from "./typefns.fsh";
 import { mutates, owns, spellsUndefined } from "./classes.fsh";
 import type { BodyId, LocalId } from "./arenas.fsh";
 
@@ -118,7 +117,6 @@ export type Sight = { body: BodyId; scopes: Map<string, LocalId>[]; outer: usize
 // reads, or a union holding that alias as a member.
 type Waiting = { key: string; back: RecursiveType; read: Type; over: Type; exclude: boolean; at: Span };
 
-
 // The alias each written alias has resolved first. In a group of aliases that name one another,
 // a type read inside one member while the group is still being made meets placeholders for the
 // others, so the group is always entered at one fixed member, the one declared first, and its
@@ -197,7 +195,6 @@ function literalFields(typing: Ref<Typing>, t: Type): { name: string; value: str
   }
   return found;
 }
-
 
 // What resolving has made and where it is, kept by the host between uses.
 export class ResolverState {
@@ -2500,20 +2497,6 @@ const SIDE_FORMS = new Map<string, string>([["pattern", "template literal types"
 
 const I64_MAX = (1n << 63n) - 1n;
 
-// A closure inferred for a type parameter is compiled as its own type, so where the body holds
-// that parameter in a type argument it would need boxing the caller never did; refused there.
-/** @throws {CompileError} */
-export function unboxedClosure(typing: Mut<Typing>, t: Type, at: Ref<Span>) {
-  if (typeof t === "string") return;
-  const p = typing.rec(t);
-  if (p.kind !== "param" || p.concrete === undefined) return;
-  const lowered = typing.lower(t);
-  if (typeof lowered === "string") return;
-  const c = typing.rec(lowered);
-  if ((c.kind !== "closure" && c.kind !== "function") || c.generic !== undefined) return;
-  throw new CompileError("E0115", `'${p.name}' is a closure's own type here, which a type argument can't hold; write '${p.name}' where it is called, as in '<${c.name}>', or name it in a type argument of the signature, as in 'Box<${p.name}>'`, at.start, at.end);
-}
-
 // An `Atomic<T>`, `Lock<T>` or `Cell<T>` holding a T it can hold: an Atomic, an integer or a
 // boolean, which the processor changes in one step.
 /** @throws {CompileError} */
@@ -2607,45 +2590,6 @@ function unlocked(typing: Ref<Typing>, u: Type): boolean {
   return r.kind === "ref" || r.kind === "pointer" || (r.kind === "interior" && r.which === "Cell") || (r.kind === "shared" && r.which !== "shared");
 }
 
-// A key a Map or a Set hashes: a string or a sized integer, or a union of literals of one of
-// them, such as an enum's members. A type parameter is checked again in each instance.
-function keyable(typing: Mut<Typing>, t: Type): boolean {
-  const lowered = typing.lower(t);
-  // A key is hashed as 64 bits, which a 128-bit integer doesn't fit.
-  if (lowered === "string" || isFloat(lowered) || (isInteger(lowered) && lowered !== "i128" && lowered !== "u128")) return true;
-  if (typeof lowered === "string") return false;
-  const k = typing.rec(lowered);
-  if (k.kind === "param") return k.concrete === undefined;
-  if (k.kind === "literal") return typeof k.value !== "boolean";
-  if (k.kind !== "union") return false;
-  let bases = new Set<string>();
-  for (const m of k.members) {
-    const r = typeof m === "string" ? undefined : typing.rec(m);
-    if (r?.kind !== "literal") bases.add("");
-    else if (typeof r.value === "string") bases.add("string");
-    else if (typeof r.value === "boolean") bases.add("boolean");
-    else if (typeof r.value === "bigint") bases.add("bigint");
-    else bases.add("number");
-  }
-  return bases.size === 1 && !bases.has("") && !bases.has("boolean");
-}
-
-// A `Map<K, V>`, or a `Set<K>` when `set`: keys it can hash, and values it can own.
-/** @throws {CompileError} */
-export function collection(typing: Mut<Typing>, key: Type, value: Type, set: boolean, at: Ref<Span>, dict?: true): MapType {
-  const what = set ? "a 'Set'" : "a 'Map'";
-  if (!keyable(typing, key)) throw new CompileError("E0116", `${what} ${set ? "holds" : "is keyed by"} strings or numbers, or unions of their literals, not '${typing.show(key)}'; objects as keys aren't supported yet`, at.start, at.end);
-  if (typing.holdsRef(value)) throw unsupported("maps of references", at);
-  const lowered = typing.lower(value);
-  const v = typeof lowered === "string" ? undefined : typing.rec(lowered);
-  if ((v?.kind === "closure" || v?.kind === "function") && v.generic !== undefined) throw unsupported("maps of generic functions", at);
-  if (v?.kind === "interface") throw new CompileError("E0115", `a 'Map' can't hold the interface type '${v.name}' directly, since its values may each be a different type; use 'Dyn<${v.name}>'`, at.start, at.end);
-  unboxedClosure(typing, value, at);
-  const held = typing.heldArgument(value);
-  const stored = typing.stored(held);
-  return typing.mapType(key, stored, set, dict);
-}
-
 const ITERATORS = ["Iterator", "IterableIterator", "Iterable"];
 
 const INTEGER_NAMES = ["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize"];
@@ -2671,3 +2615,94 @@ export function fields(list: Field[], at: Ref<Span[]>): Field[] {
   return list;
 }
 
+// What resolving a type parameter's bound needs: the program's types, and a type resolved in a
+// scope of type parameters.
+export interface BoundResolver {
+  tables: Tables;
+  /** @throws {CompileError} */
+  resolveIn(this: Mut<this>, scope: Ref<Map<string, Type>> | undefined, t: Ref<TypeNode>): Type;
+}
+
+// A bound naming values rather than members: a primitive, literal, pattern or brand, or a union
+// with no interface or type parameter in it.
+function valueBound(typing: Ref<Typing>, t: Type): boolean {
+  if (typeof t === "string") return t !== "void" && t !== "never";
+  const r = typing.rec(t);
+  if (r.kind === "union") {
+    for (const m of r.members) {
+      const mr = typing.recOf(m);
+      if (mr !== undefined && (mr.kind === "interface" || mr.kind === "param")) return false;
+    }
+    return true;
+  }
+  return r.kind === "literal" || r.kind === "pattern" || r.kind === "brand";
+}
+
+// A bound is an interface or an object type, offering its members, or a type naming values, as
+// `K extends "a" | "b"` does. Classes are nominal and embed rather than subclass, so a class
+// bound could only ever mean that one class. Each bound is resolved with `around` in scope and the
+// parameters before it. In an instance, each parameter also holds the concrete type `concrete`
+// gives it.
+/** @throws {CompileError} */
+export function placeholders<R extends BoundResolver>(r: Mut<R>, params: Ref<TypeParam[]>, around: Map<string, Type> | undefined, concrete: Map<string, Type> | undefined): Map<string, Type> {
+  let scope = new Map<string, Type>();
+  let defaulted = false;
+  for (const p of params) {
+    if (p.modifiers.length > 0) throw new CompileError("E0801", `'${p.modifiers[0]}' type parameters are not supported yet`, p.start, p.end);
+    if (p.default !== undefined) defaulted = true;
+    else if (defaulted) throw new CompileError("E0106", `required type parameter '${p.name}' can't follow one with a default`, p.start, p.end);
+    let bound: ObjectType | InterfaceType | undefined = undefined;
+    let within: Type | undefined = undefined;
+    if (p.constraint !== undefined) {
+      let seen = new Map<string, Type>();
+      if (around !== undefined) for (const [n, t] of around) seen.set(n, t);
+      for (const [n, t] of scope) seen.set(n, t);
+      // A bound such as `keyof T` over another parameter is known only per instance; the
+      // definition's placeholder goes unbounded, and each instance checks the bound.
+      let t: Type = "never";
+      try {
+        t = r.resolveIn(seen, p.constraint);
+      } catch (e) {
+        if (!(e instanceof CompileError) || !perInstance(e)) throw e;
+        const unbound = concrete !== undefined ? concrete.get(p.name) : undefined;
+        scope.set(p.name, unbound !== undefined ? unbound : r.tables.typing.typeParameter(p.name, undefined, undefined));
+        continue;
+      }
+      const kind = typeof t === "string" ? undefined : r.tables.typing.kindOf(t);
+      // Read where the checker stands in for a type known only per instance, as a call inferring
+      // its callee's type arguments does, the bound is that stand-in, and is checked per instance.
+      if (perInstanceStandIn(r.tables.typing, t)) {
+        const unbound = concrete !== undefined ? concrete.get(p.name) : undefined;
+        scope.set(p.name, unbound !== undefined ? unbound : r.tables.typing.typeParameter(p.name, undefined, undefined));
+        continue;
+      }
+      if (kind === "interface" || kind === "object") bound = t as ObjectType | InterfaceType;
+      else if (valueBound(r.tables.typing, t)) within = t;
+      else throw new CompileError("E0107", `a type parameter's bound must be an interface, an object type, or a union, primitive, literal or brand type, not '${r.tables.typing.show(t)}'`, p.constraint.start, p.constraint.end);
+    }
+    const stands = concrete !== undefined ? concrete.get(p.name) : undefined;
+    scope.set(p.name, stands !== undefined ? r.tables.typing.wrapped(p.name, bound, stands) : r.tables.typing.typeParameter(p.name, bound, within));
+  }
+  return scope;
+}
+
+// Type arguments left off the end take their parameters' defaults, each resolved with the
+// parameters before it bound, as `<T, U = T[]>` reads. Unchanged when one left off has none, so
+// the caller reports the count.
+/** @throws {CompileError} */
+export function withDefaults<R extends BoundResolver>(r: Mut<R>, params: Ref<TypeParam[]>, args: Ref<Type[]>, around: Ref<Map<string, Type>> | undefined): Type[] {
+  let out: Type[] = [];
+  for (const a of args) out.push(a);
+  if (args.length >= params.length) return out;
+  for (let i = args.length; i < params.length; i++) if (params[i]!.default === undefined) return out;
+  let scope = new Map<string, Type>();
+  if (around !== undefined) for (const [n, t] of around) scope.set(n, t);
+  for (let i: usize = 0; i < params.length; i++) {
+    if (i >= out.length) {
+      const d = r.resolveIn(scope, params[i]!.default!);
+      out.push(r.tables.typing.heldArgument(d));
+    }
+    scope.set(params[i]!.name, out[i]!);
+  }
+  return out;
+}
