@@ -2431,12 +2431,37 @@ export class Expressions<C extends Context> implements Union<C> {
     if (target.js !== undefined) this.ctx.tables().jsCalls.set(cloneExpr(e), { ...target.js });
     const query = target.name.replace(/-fsh\d+$/, "") === "sql" && stdModuleAt(this.ctx.tables().files, target.start) === "std:query";
     if (query && !this.ctx.view().tagCalls.has(e)) throw new CompileError("E1109", "std:query's 'sql' is written as a tagged template, as in sql`select ...`, so its text is checked while compiling", e.start, e.end);
+    if (target.variadic === true) return this.variadicCall(e, target.bodyId);
     if (target.params.length > 0 && target.params[target.params.length - 1]!.rest && !this.ctx.view().tagCalls.has(e)) {
       const packed = this.packRest(e, e.args, target.params);
       if (packed !== undefined && packed.kind === "call") return this.calleeArgs(packed, target.bodyId);
     } else this.refuseSpread(e.args);
     const made = this.calleeArgs(e, target.bodyId);
     if (query) this.sqlChecked(cloneExpr(e));
+    return made;
+  }
+
+  // A variadic C function's call: its fixed arguments checked as any call's, through a copy of the
+  // call holding only them, then each argument after them on its own type, which crosses to C
+  // as it is.
+  /** @throws {CompileError} */
+  private variadicCall(this: Mut<this>, e: Ref<Call>, targetId: BodyId): { type: Type; what: string } {
+    this.refuseSpread(e.args);
+    const fixed = this.ctx.view().arenas.bodyOf(targetId).params.length;
+    if (e.args.length < fixed) throw new CompileError("E0501", `expected at least ${fixed} argument${fixed === 1 ? "" : "s"}, but got ${e.args.length}`, e.start, e.end);
+    if (e.args.length === fixed) return this.calleeArgs(e, targetId);
+    let args: Expr[] = [];
+    for (let i: usize = 0; i < fixed; i++) args.push(cloneExpr(e.args[i]!));
+    const made = this.calleeArgs({ ...callNode(e), args }, targetId);
+    for (let i: usize = fixed; i < e.args.length; i++) {
+      const a: Ref<Expr> = e.args[i]!;
+      const type = this.value(a);
+      const widened = this.ctx.typing().widenLet(type);
+      if (widened !== type) this.coerce(a, type, widened, "");
+      if (!isNumeric(widened) && widened !== "boolean" && this.kindOf(widened) !== "pointer") {
+        throw new CompileError("E1002", `a C function's variadic argument can't be a '${this.ctx.typing().show(widened)}'; C takes numbers, booleans and raw pointers like 'Ptr<u8>' there`, a.start, a.end);
+      }
+    }
     return made;
   }
 
