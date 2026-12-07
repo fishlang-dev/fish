@@ -11,7 +11,7 @@ import { paramName, unboxedClosure } from "./resolve.fsh";
 import { inferredRef, type Candidate } from "./ownership.fsh";
 import { perInstance, perInstanceStandIn } from "./typefns.fsh";
 import { INTERIORS, ITERATOR, TypeSet, TypeMap, digest, type RegexType, type FunctionType, type Bound, type ClassType, type InterfaceType, type ObjectType, type RefType, type Type, type VariantType, type Typing } from "./typing.fsh";
-import { NodeMap, NodeSet, forEachChild, nextId, renumberTypeNode, Rewrites, walkWhile, type AnyNode, type Ids, type SiteTable } from "./nodes.fsh";
+import { NodeMap, NodeSet, forEachChild, nextId, reborrowNode, renumberTypeNode, Rewrites, walkWhile, type AnyNode, type Ids, type SiteTable } from "./nodes.fsh";
 import { literalRetyped } from "./unions.fsh";
 import { cloneClassNode, cloneTypeNode, cloneTypeParam, rebuiltTypeNode } from "./rebuild.fsh";
 
@@ -31,12 +31,15 @@ export interface BoundResolver {
 // bound could only ever mean that one class. Each bound is resolved with `around` in scope and the
 // parameters before it. In an instance, each parameter also holds the concrete type `concrete`
 // gives it.
+// A class's, an interface's or an alias's parameters may carry variance annotations, which
+// `checkVariance` checks and which change nothing else.
 /** @throws {CompileError} */
-export function placeholders<R extends BoundResolver>(r: Mut<R>, params: Ref<TypeParam[]>, around: Map<string, Type> | undefined, concrete: Map<string, Type> | undefined): Map<string, Type> {
+export function placeholders<R extends BoundResolver>(r: Mut<R>, params: Ref<TypeParam[]>, around: Map<string, Type> | undefined, concrete: Map<string, Type> | undefined, variance = false): Map<string, Type> {
   let scope = new Map<string, Type>();
   let defaulted = false;
   for (const p of params) {
-    if (p.modifiers.length > 0) throw new CompileError("E0801", `'${p.modifiers[0]}' type parameters are not supported yet`, p.start, p.end);
+    if (p.modifiers.includes("const")) throw new CompileError("E0801", "'const' type parameters are not supported yet", p.start, p.end);
+    if (p.modifiers.length > 0 && !variance) throw new CompileError("E0106", `'${p.modifiers[0]}' can only be written on a type parameter of a class, an interface or a type alias`, p.start, p.end);
     if (p.default !== undefined) defaulted = true;
     else if (defaulted) throw new CompileError("E0106", `required type parameter '${p.name}' can't follow one with a default`, p.start, p.end);
     let bound: ObjectType | InterfaceType | undefined = undefined;
@@ -72,6 +75,74 @@ export function placeholders<R extends BoundResolver>(r: Mut<R>, params: Ref<Typ
     scope.set(p.name, stands !== undefined ? r.tables.typing.wrapped(p.name, bound, stands) : r.tables.typing.typeParameter(p.name, bound, within));
   }
   return scope;
+}
+
+// A use of a type parameter against its variance annotation: one marked `out` may only be used
+// where values come out, such as a field or a return type, and one marked `in` only where they go
+// in, such as a parameter, as TypeScript's annotations promise. A function's parameters and
+// `keyof` turn a position around, and a type parameter of the same name declared inside hides the
+// marked one. Each root is a member or type, read as an output position.
+/** @throws {CompileError} */
+export function checkVariance(params: Ref<TypeParam[]>, roots: Ref<AnyNode[]>): void {
+  let marks = new Map<string, boolean>();
+  for (const p of params) {
+    const isIn = p.modifiers.includes("in");
+    if (isIn !== p.modifiers.includes("out")) marks.set(p.name, !isIn);
+  }
+  if (marks.size === 0) return;
+  let found: Misplaced = { error: undefined };
+  for (const n of roots) varianceIn(reborrowNode(n), true, marks, found);
+  if (found.error !== undefined) throw found.error;
+}
+
+type Misplaced = { error: CompileError | undefined };
+
+function varianceIn(n: AnyNode, out: boolean, marks: Ref<Map<string, boolean>>, found: Mut<Misplaced>): void {
+  if (found.error !== undefined) return;
+  if (n.of === "typeNode" && n.node.kind === "ref") {
+    const mark = marks.get(n.node.name);
+    if (mark !== undefined && mark !== out) {
+      const name = n.node.name;
+      const message = mark ? `type parameter '${name}' is marked 'out', so it can only be used where values come out, such as a field or a return type, not in a parameter's type; drop 'out' or write 'in out'` : `type parameter '${name}' is marked 'in', so it can only be used where values go in, such as a parameter's type, not in a field or a return type; drop 'in' or write 'in out'`;
+      found.error = new CompileError("E0106", message, n.node.start, n.node.end);
+      return;
+    }
+  }
+  if (n.of === "typeNode" && n.node.kind === "operator" && n.node.op === "keyof") {
+    varianceIn({ of: "typeNode", node: n.node.type }, !out, marks, found);
+    return;
+  }
+  if (n.of === "typeNode" && n.node.kind === "function") {
+    signatureVariance(n.node.typeParams, n.node.params, n.node.returns, out, marks, found);
+    return;
+  }
+  if (n.of === "typeMember" && (n.node.kind === "method" || n.node.kind === "call" || n.node.kind === "construct")) {
+    signatureVariance(n.node.typeParams, n.node.params, n.node.returns, out, marks, found);
+    return;
+  }
+  if (n.of === "typeMember" && (n.node.kind === "get" || n.node.kind === "set")) {
+    signatureVariance([], n.node.params, n.node.returns, out, marks, found);
+    return;
+  }
+  if (n.of === "classMember") {
+    // Static members and the constructor aren't part of an instance's type.
+    if (n.node.modifiers.includes("static")) return;
+    if (n.node.kind === "field" && n.node.type !== undefined) varianceIn({ of: "typeNode", node: n.node.type }, out, marks, found);
+    if (n.node.kind === "method") signatureVariance(n.node.typeParams, n.node.params, n.node.returnType, out, marks, found);
+    if (n.node.kind === "get" || n.node.kind === "set") signatureVariance([], n.node.params, n.node.returnType, out, marks, found);
+    if (n.node.kind === "index") varianceIn({ of: "typeNode", node: n.node.type }, out, marks, found);
+    return;
+  }
+  forEachChild(n, (c) => {
+    varianceIn(c, out, marks, found);
+  });
+}
+
+function signatureVariance(typeParams: Ref<TypeParam[]>, params: Ref<Param[]>, returns: Ref<TypeNode | undefined>, out: boolean, marks: Ref<Map<string, boolean>>, found: Mut<Misplaced>): void {
+  let inner = new Map<string, boolean>();
+  for (const [name, mark] of marks) if (!typeParams.some((p) => p.name === name)) inner.set(name, mark);
+  for (const p of params) if (p.type !== undefined) varianceIn({ of: "typeNode", node: p.type }, !out, inner, found);
+  if (returns !== undefined) varianceIn({ of: "typeNode", node: returns }, out, inner, found);
 }
 
 // Type arguments left off the end take their parameters' defaults, each resolved with the
@@ -237,7 +308,7 @@ function classPlaceholders<R extends BoundResolver>(r: Mut<R>, params: TypeParam
   const key = cloneTypeParam(params[0]!);
   const found = r.tables.classScopes.get(key);
   if (found !== undefined) return found;
-  const made = placeholders(r, params, undefined, undefined);
+  const made = placeholders(r, params, undefined, undefined, true);
   r.tables.classScopes.set(cloneTypeParam(key), made);
   return r.tables.classScopes.get(key)!;
 }
@@ -1150,7 +1221,7 @@ export class Instancing<H extends InstancingHost> {
       if (this.known(held, outer.map((p) => p.name))) return held;
     }
     let scope = new Map<string, Type>();
-    if (outer.length > 0 && this.known(bindings, outer.map((p) => p.name))) scope = placeholders(this.host, outer, undefined, merged(bindings, undefined));
+    if (outer.length > 0 && this.known(bindings, outer.map((p) => p.name))) scope = placeholders(this.host, outer, undefined, merged(bindings, undefined), true);
     else if (f.scope !== undefined) for (const [n, t] of f.scope) scope.set(n, t);
     // A constructor taking its base's parameters also holds the base's type arguments.
     if (f.scope !== undefined) for (const [name, t] of f.scope) if (!scope.has(name)) scope.set(name, t);
@@ -1597,6 +1668,10 @@ export class GenericClasses<H extends GenericClassesHost> {
       for (const p of t.typeParams) params.push(cloneTypeParam(p));
       let args: Type[] = [];
       for (const a of classPlaceholders(this.host, params).values()) args.push(a);
+      let roots: AnyNode[] = [];
+      for (const m of t.members) roots.push({ of: "classMember", node: m });
+      for (const i of t.implements) roots.push({ of: "typeNode", node: i });
+      checkVariance(t.typeParams, roots);
       const name = t.name;
       const at = { start: t.start, end: t.end };
       const made = this.classInstance(t, args, at, false);

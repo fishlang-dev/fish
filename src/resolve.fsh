@@ -3,9 +3,9 @@ import { CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
 import { holdsNull } from "./defaults.fsh";
 import type { EnumMember, Expr, Interface, Param, PropertyName, Span, Stmt, TupleElement, TypeAlias, TypeMember, TypeNode, TypeParam } from "./parser.fsh";
-import { nextId, NodeMap, walkWhile, type Ids } from "./nodes.fsh";
+import { nextId, NodeMap, walkWhile, type AnyNode, type Ids } from "./nodes.fsh";
 import type { DataEnum, EnumInfo, EnumInstance } from "./enums.fsh";
-import { placeholders, withDefaults } from "./generics.fsh";
+import { checkVariance, placeholders, withDefaults } from "./generics.fsh";
 import { cloneEnumMember, cloneParam, cloneStmt, cloneTypeAlias, cloneTypeMember, cloneTypeNode, cloneTypeParam } from "./rebuild.fsh";
 import { SIMD_MASKS, SIMD_TYPES, simdTypeNamed, unitPowers, isNumeric, type UnionType, type InteriorRecord, TypeMap, ANY_REGEX, INTERIORS, familyHeld, type RecursiveType, isFloat, splitTemplate, type BlockType, isInteger, typedNamed, type MapType, INTEGERS, type Integer, type ClassType, type Field, type InteriorType, type SharedType, type InterfaceType, type LiteralType, type Method, type ObjectType, type ParamType, type Type, type Typing, type VariantType, type FunctionType, type BrandHow, type Refinement, refinementText, integerInfo, type FamilyNode, type BlockRecord, type ArrayType, type FutureType, type RefType, type ClosureType, copyField, copyMethod } from "./typing.fsh";
 import { typeForm, unsupported } from "./unsupported.fsh";
@@ -522,7 +522,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     for (const name of this.host.decls.aliases.keys()) aliases.push(name);
     for (const name of aliases) {
       const a = cloneTypeAlias(this.host.decls.aliases.get(name)!);
-      const scope = placeholders(this.host, a.typeParams, undefined, undefined);
+      const scope = placeholders(this.host, a.typeParams, undefined, undefined, true);
+      checkVariance(a.typeParams, [{ of: "typeNode", node: a.type }]);
       let args: Type[] = [];
       for (const t of scope.values()) args.push(t);
       if (a.typeParams.length > 0) this.host.resolverState.deferring++;
@@ -538,7 +539,11 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     for (const name of interfaces) {
       const i = cloneInterface(this.host.decls.interfaces.get(name)!);
       let args: Type[] = [];
-      const scope = placeholders(this.host, i.typeParams, undefined, undefined);
+      const scope = placeholders(this.host, i.typeParams, undefined, undefined, true);
+      let roots: AnyNode[] = [];
+      for (const m of i.members) roots.push({ of: "typeMember", node: m });
+      for (const t of i.extends) roots.push({ of: "typeNode", node: t });
+      checkVariance(i.typeParams, roots);
       for (const t of scope.values()) args.push(t);
       this.interfaceOf(i, args, i);
     }
