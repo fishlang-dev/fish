@@ -256,7 +256,9 @@ export function readWarnings(text: string): CompileError[] | undefined {
     const end = offset(nextField(c));
     const noted = nextField(c);
     if (code === undefined || message === undefined || start === undefined || end === undefined || noted === undefined) return undefined;
-    let w = new CompileError(code!, message!, start!, end!);
+    // The code is the kept warning's own, passed on as an error's is.
+    const kept = { code: code! };
+    let w = new CompileError(kept.code, message!, start!, end!);
     if (noted! === "note") {
       const said = nextField(c);
       const from = offset(nextField(c));

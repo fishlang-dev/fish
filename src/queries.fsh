@@ -4,9 +4,10 @@
 // the bodies that changed. `fishc build`, `fishc check` and `fishc watch` all drive it; the
 // language server holds one per program, and the cache on disk reads and writes one here.
 import { listedFiles } from "./reads.fsh";
-import { readsOf, sqlSchemaOf } from "./manifest.fsh";
+import { MANIFEST, readsOf, sqlSchemaOf } from "./manifest.fsh";
+import { LOCKFILE } from "./dependencies.fsh";
 import { readFileSync, realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import type { InstanceId } from "./arenas.fsh";
 import { expanded, sourced } from "./analysis.fsh";
 import { checkKeeping, recheckKept, type Checked, type CheckerParts } from "./check.fsh";
@@ -114,6 +115,16 @@ function preparedFrom(session: Session, file: string, looked: Mut<string[]>, man
   // The files comptime may read key it too, whichever of them it reads.
   if (compilation.reads !== undefined) {
     for (const path of listedFiles(compilation.reads!)) contents.set(path, textIn(open, path));
+  }
+  // So does every package's manifest and lockfile: a grant or a stated capability changed there
+  // changes what the check allows.
+  if (loaded.fish !== undefined) {
+    for (const p of loaded.fish!) {
+      for (const name of [MANIFEST, LOCKFILE]) {
+        const path = join(p.dir, name);
+        if (!contents.has(path)) contents.set(path, textIn(open, path));
+      }
+    }
   }
   // So does the schema `sql` templates are checked against.
   if (compilation.sql !== undefined) contents.set(compilation.sql!.path, textIn(open, compilation.sql!.path));
