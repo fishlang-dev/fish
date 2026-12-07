@@ -577,6 +577,41 @@ class Interpreter<H extends ComptimeHost> {
     }
   }
 
+  // `typeName`, `fieldsOf` and `variantsOf` from std:comptime: what the instance's type argument
+  // is, as data.
+  /** @throws {Stop} */
+  private reflect<S extends Span>(this: Mut<this>, callee: InstanceId, name: string, at: Ref<S>): Value {
+    const instance = this.host.tables.arenas.instanceOf(callee);
+    const bound = instance.bindings.get(name === "variantsOf" ? "E" : "T");
+    const returns = instance.returns;
+    const typing: Ref<Typing> = this.host.tables.typing;
+    const t = concreteOf(typing, bound);
+    if (t === undefined) throw new Stop(`'${name}' needs a concrete type, which a generic function's type parameter isn't until it is instantiated`, span(at), false);
+    const shown = typing.show(t);
+    if (name === "typeName") return shown;
+    if (name === "variantsOf") {
+      const names = memberNames(typing, t);
+      if (names === undefined) throw new Stop(`'variantsOf' takes an enum, and '${shown}' isn't one`, span(at), false);
+      let items: Value[] = [];
+      for (const n of names) items.push(n);
+      return { kind: "array", items };
+    }
+    const kind = typing.kindOf(t);
+    if (typeof t === "string" || (kind !== "object" && kind !== "class")) throw new Stop(`'fieldsOf' takes an object or class type, and '${shown}' has no fields`, span(at), false);
+    const fields = kind === "class" ? typing.allFields(t as ClassType) : typing.fieldsOf(t);
+    const r = typeof returns === "string" ? undefined : typing.rec(returns);
+    const info = r !== undefined && r.kind === "array" ? r.element : undefined;
+    let items: Value[] = [];
+    for (const f of fields) {
+      if ((f.access ?? "public") !== "public" || f.name.startsWith("#")) continue;
+      let entry = new Map<string, Value>();
+      entry.set("name", f.name);
+      entry.set("type", typing.show(f.type));
+      items.push({ kind: "record", type: info as ObjectType, fields: entry });
+    }
+    return { kind: "array", items };
+  }
+
   // Code that reaches outside the program, or waits, which comptime never runs.
   /** @throws {Stop} */
   private refuse<S extends Span>(this: Mut<this>, what: string, at: Ref<S>): never {
@@ -753,7 +788,7 @@ class Interpreter<H extends ComptimeHost> {
     try {
       const reading = stdModuleAt(this.host.tables.files, this.body(callee).start) === "std:comptime";
       const named = this.body(callee).name;
-      if (reading) return this.readFile(named, args, at);
+      if (reading) return named === "readText" || named === "readBytes" ? this.readFile(named, args, at) : this.reflect(callee, named, at);
       const body = this.body(callee);
       const name = body.name;
       const crypto = RANDOM.has(name) && stdModuleAt(this.host.tables.files, body.start) === "std:crypto";
@@ -2362,6 +2397,34 @@ function deref(typing: Ref<Typing>, t: Type | undefined): Type | undefined {
   if (t === undefined || typeof t === "string") return t;
   const r = typing.rec(t);
   return r.kind === "ref" ? r.to : t;
+}
+
+// What a type argument stands for, through any type parameter an instance binds; undefined while
+// it is still a parameter with nothing concrete behind it.
+function concreteOf(typing: Ref<Typing>, t: Type | undefined): Type | undefined {
+  if (t === undefined || typeof t === "string") return t;
+  const r = typing.rec(t);
+  if (r.kind !== "param") return t;
+  return concreteOf(typing, r.concrete);
+}
+
+// The names of an enum's members, in its union's order, which is the order they were declared;
+// undefined for a type that isn't members of one enum.
+function memberNames(typing: Ref<Typing>, t: Type): string[] | undefined {
+  if (typeof t === "string") return undefined;
+  const r = typing.rec(t);
+  const members: Type[] = r.kind === "union" ? r.members : [t];
+  let names: string[] = [];
+  let owner: string | undefined = undefined;
+  for (const m of members) {
+    if (typeof m === "string") return undefined;
+    const mr = typing.rec(m);
+    const e = mr.kind === "literal" && mr.owner !== undefined ? mr.owner.enum : mr.kind === "variant" ? mr.enum : undefined;
+    if (e === undefined || (owner !== undefined && owner !== e)) return undefined;
+    owner = e;
+    names.push(mr.kind === "literal" ? mr.owner!.member : mr.kind === "variant" ? mr.member : "");
+  }
+  return names;
 }
 
 // What a union's tag holds.

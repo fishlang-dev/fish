@@ -1041,3 +1041,49 @@ function main() {
   const sum = comptime total(squares());
   console.log(sum, SQUARES[3], SQUARES[2], SQUARES[0], SQUARES.length, SEVENS[0], SEVENS[2], COPIED);
 }
+// case: comptime_reflection
+// expect: Point i64[] number { x: i64; y: i64 } Box<string>
+// expect: x:i64 y:i64
+// expect: id:i64 name:string age:i64
+// expect: Red,Green,Blue
+// expect: Circle,Rect,Dot
+// expect: value:string
+// Comptime code reads a type's name, its public fields and an enum's members as data.
+import { fieldsOf, typeName, variantsOf, type FieldInfo } from "std:comptime";
+type Coord = { y: i64; x: i64 };
+class Point { x: i64 = 0; y: i64 = 0; }
+class Named { id: i64 = 0; name: string = ""; #secret: i64 = 1; private hidden: i64 = 2; }
+class Person extends Named { age: i64 = 0; }
+class Box<T> { value: T; constructor(value: T) { this.value = value; } }
+enum Color { Red, Green, Blue }
+enum Shape { Circle(f64), Rect(f64, f64), Dot }
+function listed(fields: FieldInfo[]): string {
+  return fields.map((f) => `${f.name}:${f.type}`).join(" ");
+}
+function boxFields<T>(): string {
+  return comptime listed(fieldsOf<Box<T>>());
+}
+const COORD_FIELDS = fieldsOf<Coord>();
+function main() {
+  console.log(comptime typeName<Point>(), comptime typeName<i64[]>(), comptime typeName<f64>(), comptime typeName<Coord>(), comptime typeName<Box<string>>());
+  console.log(listed(COORD_FIELDS));
+  console.log(comptime listed(fieldsOf<Person>()));
+  console.log((comptime variantsOf<Color>()).join(","));
+  console.log((comptime variantsOf<Shape>()).join(","));
+  console.log(boxFields<string>());
+}
+// case: comptime_reflection_no_fields
+// error: 'fieldsOf' takes an object or class type, and 'i64' has no fields
+// fieldsOf refuses a type with no fields.
+import { fieldsOf } from "std:comptime";
+function main() { console.log((comptime fieldsOf<i64>()).length); }
+// case: comptime_reflection_not_enum
+// error: 'variantsOf' takes an enum, and 'string' isn't one
+// variantsOf refuses a type that isn't an enum.
+import { variantsOf } from "std:comptime";
+function main() { console.log((comptime variantsOf<string>()).length); }
+// case: comptime_reflection_run_time
+// panic: typeName runs only while compiling
+// Reflection is comptime data: calling it when the program runs panics.
+import { typeName } from "std:comptime";
+function main() { console.log(typeName<i64>()); }
