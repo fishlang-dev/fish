@@ -891,6 +891,7 @@ To fix it, write it the way the message says: 'let' or 'const' for 'var', a new 
   E1107: { title: "invalid tagged template" },
   E1108: { title: "invalid @durable function" },
   E1109: { title: "a sql template that doesn't fit the schema fish.toml names" },
+  E1110: { title: "a JSX class the stylesheet fish.toml names doesn't define" },
 
   W0001: {
     title: "unused binding",

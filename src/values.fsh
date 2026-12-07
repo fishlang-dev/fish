@@ -1,5 +1,6 @@
 import type { Declarations, SqlSchemaFile, Tables } from "./compilation.fsh";
 import { checkQuery, parseSchema, type SqlType } from "./sql.fsh";
+import { definedClasses, readStylesheet } from "./css.fsh";
 import { stdModuleAt, textAt } from "./program.fsh";
 import { rustClassOf, type RustClass } from "./rust.fsh";
 import { abstractIn, cloneSignature, copyFor, inherited, inheritedId, selfTyped, shownName, isLifetime, type Body, type ClassInfo } from "./classes.fsh";
@@ -7,7 +8,7 @@ import { openParam } from "./typefns.fsh";
 import { unsatisfied, type Members } from "./interfaces.fsh";
 import type { Direct } from "./overloads.fsh";
 import { CompileError, withFixes, type Fix } from "./diag.fsh";
-import { didYouMean } from "./suggest.fsh";
+import { didYouMean, suggestion } from "./suggest.fsh";
 import { binaryType, SUPPORTED_OPERATORS } from "./operators.fsh";
 import type { AssignOp, BinaryOp, Expr, Func, Id, Interface, MatchArm, ObjectProp, Param, PropertyName, Pattern, Span, Stmt, TypeMember, TypeNode, TypeParam } from "./parser.fsh";
 import { bindings, literalOf, made, missing, objectFields, uncovered, type PatternInfo, type PatternTest, type Shape } from "./match.fsh";
@@ -2087,6 +2088,10 @@ export class Expressions<C extends Context> implements Union<C> {
       this.coerce(a, t, lent, "");
       return { type: this.ctx.tables().typing.pointerType(t, mutable), what: `'${callee.name}'` };
     }
+    // The literal classes a program's JSX writes, checked against the stylesheet fish.toml names.
+    if (callee.kind === "ident" && (callee.name === "__htmlOf" || callee.name === "__htmlClass") && e.start < STD_BASE && this.ctx.tables().css !== undefined && stdModuleAt(this.ctx.tables().files, e.start) === undefined) this.cssChecked(cloneExpr(e));
+    // `Html.stylesheet()`'s text, shaken to those classes while compiling.
+    if (callee.kind === "ident" && callee.name === "__htmlStylesheet" && e.start >= STD_BASE && e.args.length === 0) return { type: "string", what: "'__htmlStylesheet'" };
     // `spawn(p)`: the future runs as a task of its own, on any thread, and its handle awaits it.
     // The std library's code calls the built-ins, whatever a program names its own functions.
     const inStd = e.start >= STD_BASE;
@@ -2453,6 +2458,72 @@ export class Expressions<C extends Context> implements Union<C> {
       const column = this.sqlValueType(shape.columns[found as usize]!.type, shape.columns[found as usize]!.nullable);
       if (!this.ctx.tables().typing.fits(column, f.type)) throw new CompileError("E1109", `the column '${f.name}' is a '${this.ctx.typing().show(column)}', which the row type's field '${f.name}: ${this.ctx.typing().show(f.type)}' can't hold; type it '${this.ctx.typing().show(column)}'`, written.start, written.end);
     }
+  }
+
+  // A JSX element's markup, whose literal parts hold its class attributes folded in as
+  // ` class="..."` (a quote in text or a value is escaped, so that is only ever an attribute), or a
+  // class array's string literals: each class checked against the stylesheet and noted as used.
+  /** @throws {CompileError} */
+  private cssChecked(this: Mut<this>, e: Expr): void {
+    if (e.kind !== "call" || e.args.length !== 1) return;
+    this.cssClasses({ start: e.start, end: e.end });
+    const markup = e.callee.kind === "ident" && e.callee.name === "__htmlOf";
+    let args = e.args;
+    let pieces: Expr[] = [args.pop()!];
+    while (pieces.length > 0) {
+      const p = pieces.pop()!;
+      if (p.kind === "binary" && p.op === "+") {
+        pieces.push(p.left);
+        pieces.push(p.right);
+      } else if (p.kind === "array" && !markup) {
+        for (const x of p.elements) if (x !== null && x.kind === "string") this.cssNames(x.value, { start: x.start, end: x.end }, "");
+      } else if (p.kind === "string" && markup) {
+        const written = textAt(this.ctx.tables().files, { start: p.start, end: p.end });
+        let from: i64 = 0;
+        for (const m of p.value.matchAll(/ class="([^"]*)"/g)) {
+          from = written.indexOf("class", from);
+          if (from < 0) from = 0;
+          const names = m[1]!.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", "\"").replaceAll("&#39;", "'").replaceAll("&amp;", "&");
+          from = this.cssNames(names, { start: p.start, end: p.end }, written, from);
+        }
+      }
+    }
+  }
+
+  // Each of `names`, split on spaces, refused unless `defined` has it, else noted as used. A name
+  // is pointed at where `written`, the source of `at`, has it from `from`, else at all of `at`;
+  // gives where the search goes on from.
+  /** @throws {CompileError} */
+  private cssNames(this: Mut<this>, names: string, at: Ref<Span>, written: string, from: i64 = 0): i64 {
+    let next = from;
+    for (const name of names.split(/\s+/)) {
+      if (name.length === 0) continue;
+      const found = written.length > 0 ? written.indexOf(name, next) : -1;
+      if (found >= 0) next = found + (name.length as i64);
+      if (this.ctx.tables().cssDefined!.has(name)) {
+        this.ctx.tables().cssUsed.add(name);
+        continue;
+      }
+      const start: usize = found >= 0 ? at.start + (found as usize) : at.start;
+      const end: usize = found >= 0 ? start + (name.length as usize) : at.end;
+      let near: string[] = [];
+      for (const d of this.ctx.tables().cssDefined!) near.push(d.replaceAll("-", "_"));
+      const close = suggestion(name.replaceAll("-", "_"), near);
+      const hint = close === undefined ? "" : `; did you mean '${close!.replaceAll("_", "-")}'?`;
+      const sheet = this.ctx.tables().css!.written;
+      throw new CompileError("E1110", `'${name}' isn't a class the stylesheet '${sheet}' that fish.toml names under [jsx] defines${hint}`, start, end);
+    }
+    return next;
+  }
+
+  // The classes the stylesheet fish.toml names under [jsx] defines, read once.
+  /** @throws {CompileError} */
+  private cssClasses(this: Mut<this>, at: Ref<Span>): void {
+    if (this.ctx.tables().cssDefined !== undefined) return;
+    const file: Ref<SqlSchemaFile> = this.ctx.tables().css!;
+    if (file.text === undefined) throw new CompileError("E1110", `the stylesheet '${file.written}' that fish.toml names under [jsx] can't be read`, at.start, at.end);
+    const defined = definedClasses(readStylesheet(file.text!, file.written, at));
+    this.ctx.tables().cssDefined = defined;
   }
 
   // The schema fish.toml names under [sql], as written and its text.
