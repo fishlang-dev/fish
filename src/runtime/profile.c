@@ -466,7 +466,7 @@ static void fsh_thread_leave(void) {
 // would cross foreign frames do.
 static _Thread_local int32_t fsh_in_js = 0;
 
-void fsh_rt_panic(const char *message) {
+_Noreturn void fsh_rt_panic(const char *message) {
 #ifndef __wasi__
   static _Thread_local struct _Unwind_Exception exception;
 #endif

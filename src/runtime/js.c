@@ -141,7 +141,7 @@ static void fsh_js_drop(JSContext *cx, fsh_js *b) {
 
 // Leaves the engine and panics at where with the exception pending in it, which no Fish code can
 // catch yet.
-static void fsh_js_throw(JSContext *cx, const char *where) {
+static _Noreturn void fsh_js_throw(JSContext *cx, const char *where) {
   JSValue exception = JS_GetException(cx);
   const char *text = JS_ToCString(cx, exception);
   const char *shown = text ? text : "a value that can't be shown";
@@ -313,7 +313,7 @@ static const char *fsh_js_kind(JSContext *cx, JSValue v) {
 
 // Panics, leaving the engine, when a JS value isn't what its declaration says: what gave it, as
 // "'f' from 'pkg' gave", and the declared type.
-static void fsh_js_unexpected(JSContext *cx, const char *kind, const char *what, const char *declared, const char *where) {
+static _Noreturn void fsh_js_unexpected(JSContext *cx, const char *kind, const char *what, const char *declared, const char *where) {
   size_t size = strlen(where) + strlen(what) + strlen(kind) + strlen(declared) + 64;
   char *message = malloc(size);
   if (!message) {

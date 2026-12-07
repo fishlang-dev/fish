@@ -295,7 +295,9 @@ static int fsh_stdin_fill(void) {
     if (!fsh_stdin_buf) fsh_rt_panic("out of memory reading standard input\n");
   }
   for (;;) {
-    ssize_t got = read(0, fsh_stdin_buf + fsh_stdin_len, fsh_stdin_cap - fsh_stdin_len);
+    // Reading under the stdin lock is meant: the lock is what orders the readers of the one stdin.
+    ssize_t got;
+    FSH_ANALYZER_MEANT got = read(0, fsh_stdin_buf + fsh_stdin_len, fsh_stdin_cap - fsh_stdin_len);
     if (got < 0 && errno == EINTR) continue;
     // A stdin some other process left non-blocking: wait for it rather than spin.
     if (got < 0 && errno == EAGAIN) {
@@ -378,7 +380,7 @@ double fsh_rt_performance_now(void) {
 
 // process.exit: output flushed and the process ended at once, so what is still
 // alive isn't reported as leaked.
-void fsh_rt_exit(int64_t code) {
+_Noreturn void fsh_rt_exit(int64_t code) {
   fflush(NULL);
   fsh_abandoned = 1;
   exit((int)code);

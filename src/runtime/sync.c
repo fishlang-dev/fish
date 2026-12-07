@@ -75,12 +75,14 @@ typedef struct { int32_t *word; int32_t id; } fsh_order_slot;
 static fsh_order_slot *fsh_order_words = NULL;
 static int64_t fsh_order_used = 0, fsh_order_size = 0;
 
+static _Noreturn void fsh_order_oom(void) {
+  fputs("out of memory\n", stderr);
+  exit(101);
+}
+
 static void *fsh_order_grow(void *p, size_t n) {
   void *q = realloc(p, n);
-  if (!q) {
-    fputs("out of memory\n", stderr);
-    exit(101);
-  }
+  if (!q) fsh_order_oom();
   return q;
 }
 
@@ -118,7 +120,7 @@ static void fsh_order_place(int32_t *word, int32_t id) {
     int64_t size = fsh_order_size;
     fsh_order_size = size ? size * 2 : 256;
     fsh_order_words = calloc((size_t)fsh_order_size, sizeof *fsh_order_words);
-    if (!fsh_order_words) fsh_order_grow(NULL, (size_t)-1);
+    if (!fsh_order_words) fsh_order_oom();
     for (int64_t i = 0; i < size; i++) if (old[i].word) *fsh_order_find(old[i].word) = old[i];
     free(old);
   }
@@ -191,7 +193,7 @@ static int fsh_order_path(int32_t from, int32_t to, const fsh_order_edge **via) 
 
 // Panics, taking lock id at at while holding the lock of h, as the path from id to h's lock
 // says something took them the other way round.
-static void fsh_order_refuse(int32_t id, const char *at, const fsh_order_held *h, const fsh_order_edge **via) {
+static _Noreturn void fsh_order_refuse(int32_t id, const char *at, const fsh_order_held *h, const fsh_order_edge **via) {
   // The path, read back from h's lock to id.
   int32_t chain[64];
   int32_t n = 0;

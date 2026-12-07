@@ -444,6 +444,7 @@ static void fsh_pool_submit(fsh_file_job *job) {
     fsh_task *task = job->task;
     __atomic_store_n(&job->done, 1, __ATOMIC_RELEASE);
     fsh_rt_wake(task);
+    FSH_ASSUME(task->refs > 1); // the task polling holds a reference besides the job's
     fsh_task_release(task);
     fsh_rt_file_job_release(job);
     return;

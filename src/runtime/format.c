@@ -55,6 +55,7 @@ static void fsh_sb_put(fsh_sb *b, const char *p, int64_t n) {
     b->p = grown;
     b->room = room;
   }
+  FSH_ASSUME(b->p); // grown above if it had none, as the room it needs is always more than 0
   memcpy(b->p + b->n, p, n);
   b->n += n;
   b->p[b->n] = 0;

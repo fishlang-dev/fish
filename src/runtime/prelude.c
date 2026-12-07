@@ -952,5 +952,19 @@ void fsh_rt_str_release(fsh_str *s) {
   fsh_rt_free(s);
 }
 
-void fsh_rt_panic(const char *message);
+_Noreturn void fsh_rt_panic(const char *message);
+
+// States for the static analyzer what the code guarantees but it can't follow; nothing in a build.
+#ifdef __clang_analyzer__
+#define FSH_ASSUME(c) do { if (!(c)) __builtin_unreachable(); } while (0)
+#else
+#define FSH_ASSUME(c) ((void)0)
+#endif
+
+// Marks a statement whose analyzer report is known and meant, where no assumption answers it.
+#if defined(__clang_analyzer__) && __has_attribute(suppress)
+#define FSH_ANALYZER_MEANT __attribute__((suppress))
+#else
+#define FSH_ANALYZER_MEANT
+#endif
 

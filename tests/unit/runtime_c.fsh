@@ -1,5 +1,6 @@
-// The runtime's C units, as builds put them together, clean under -Wall -Wextra -Werror in each
-// configuration a build compiles them in. Units whose library this machine lacks are left out.
+// The runtime's C units, as builds put them together, clean under -Wall -Wextra -Werror and under
+// clang's static analyzer in each configuration a build compiles them in. Units whose library this
+// machine lacks are left out.
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { JS_NATIVE } from "../../src/js_native.fsh";
@@ -10,6 +11,13 @@ import { root, text } from "./support.fsh";
 function strict(what: string, source: string, flags: string[]): void {
   const clang = spawnSync("clang", ["-x", "c", "-", "-fsyntax-only", "-pthread", "-Wall", "-Wextra", "-Werror", ...flags], { input: source });
   assert(clang.status === 0, `${what} doesn't compile cleanly:\n${text(clang.stderr)}`);
+}
+
+// The analyzer exits 0 whatever it finds, so its reports are read from what it prints.
+function analyzed(what: string, source: string, flags: string[]): void {
+  const clang = spawnSync("clang", ["--analyze", "-x", "c", "-", "-pthread", "-o", "/dev/null", ...flags], { input: source });
+  const reports = text(clang.stderr);
+  assert(clang.status === 0 && !reports.includes("warning:"), `the analyzer reports on ${what}:\n${reports}`);
 }
 
 test("the runtime compiles without a warning, debug and release, with each build's defines", () => {
@@ -34,3 +42,25 @@ test("the zlib, brotli and SQLite units compile without a warning", () => {
   const brotli = findBrotli(HOST_TARGET);
   if ("compile" in brotli) strict("the brotli unit", BROTLI_NATIVE, brotli.compile);
 }, { timeout: 120_000 });
+
+test("the analyzer reports nothing on the runtime, release and debug, with each build's defines", () => {
+  analyzed("the release runtime", NATIVE, []);
+  analyzed("the debug runtime with leak sites", `#define FSH_LOCK_ORDER\n${NATIVE}`, ["-DFSH_LEAK_SITES"]);
+  analyzed("the profiled runtime", NATIVE, ["-DFSH_PROFILE"]);
+  analyzed("the heap-profiled runtime", NATIVE, ["-DFSH_HEAP_PROFILE"]);
+}, { timeout: 600_000 });
+
+test("the analyzer reports nothing on the runtime with the JS engine's glue, or with TLS or its stub", () => {
+  analyzed("the runtime with the engine's glue", `#define FSH_LOCK_ORDER\n${NATIVE}\n${JS_NATIVE}`, ["-I", join(root(), "vendor", "quickjs-ng")]);
+  analyzed("the runtime with the TLS stub", `${NATIVE}\n${tlsStub("TLS needs \"OpenSSL\"")}`, []);
+  const openssl = findOpenSsl(HOST_TARGET);
+  if ("compile" in openssl) analyzed("the runtime with TLS", `${NATIVE}\n${TLS_NATIVE}`, openssl.compile);
+}, { timeout: 600_000 });
+
+test("the analyzer reports nothing on the zlib, brotli and SQLite units", () => {
+  analyzed("the zlib unit", ZLIB_NATIVE, []);
+  analyzed("the SQLite unit", SQLITE_NATIVE, []);
+  analyzed("the brotli stub", brotliStub("brotli is missing"), []);
+  const brotli = findBrotli(HOST_TARGET);
+  if ("compile" in brotli) analyzed("the brotli unit", BROTLI_NATIVE, brotli.compile);
+}, { timeout: 300_000 });
