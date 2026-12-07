@@ -1657,9 +1657,9 @@ async function ask(port: i64): Promise<string> throws IoError | AbortError {
   return new TextDecoder().decode(all);
 }
 
-async function waiter(done: Promise<void>, label: string): Promise<void> {
+async function waiter(done: Promise<void>, label: string): Promise<string> {
   await done;
-  console.log(label);
+  return label;
 }
 
 async function main(): Promise<void> throws IoError | AbortError {
@@ -1671,8 +1671,10 @@ async function main(): Promise<void> throws IoError | AbortError {
   const second = spawn(waiter(server.finished, "second finished"));
   await sleep(20);
   server.stop();
-  await first;
-  await second;
+  const one = await first;
+  console.log(one);
+  const two = await second;
+  console.log(two);
   let refused = false;
   try {
     await TcpStream.connect("127.0.0.1", server.port);
