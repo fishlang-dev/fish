@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cacheDir, partial } from "./mathlib.fsh";
+import { cacheDir, partial, type Unit } from "./mathlib.fsh";
 
 // The format the envelope and the state after it are written in. A file in another format is a
 // miss, never an error: the cache only ever saves work, so an older one is simply not this one.
@@ -107,4 +107,119 @@ export function readCheck(path: string, key: string): { envelope: Envelope; stat
   if (envelope === undefined) return undefined;
   const end = text.indexOf("\n");
   return { envelope: envelope!, state: text.slice((end + 1) as i64) };
+}
+
+// What linking reads from a build, kept so a later build of the same program links from it without
+// checking or generating: the split's units, its program part, the IR lines the runtime's units
+// are chosen from, and the `.fshnames` table. The checked program itself is never kept: a key over
+// every input only ever matches an unchanged program, whose output is all a build needs.
+export type Output = { units: Unit[]; program: string; marks: string; names: string };
+
+const OUTPUT_FORMAT: usize = 1;
+const OUTPUT_MAGIC = "fshout";
+
+// The key of a build's output: its check's key and every flag that changes the IR, the split or the
+// runtime units chosen from it.
+export function outputKey(check: string, triple: string, sanitize: string | undefined, release: boolean, panic: string, leaks: boolean, debug: boolean, profile: string): string {
+  let hash = createHash("sha256");
+  hash.update(`${OUTPUT_FORMAT}\0${check}\0${triple}\0${sanitize ?? ""}\0${release}\0${panic}\0${leaks}\0${debug}\0${profile}`);
+  return hash.digest("hex");
+}
+
+export function outputPath(key: string): string {
+  return join(cacheDir(), "outputs", `${key.slice(0, 16)}.fshout`);
+}
+
+// Where a unit's IR text is kept: by its own hash, so a unit many programs share, as std's are, is
+// on disk once.
+const unitName = (text: string) => `${createHash("sha256").update(text).digest("hex")}.ll`;
+const unitPath = (name: string) => join(cacheDir(), "outputs", "units", name);
+
+// Writes `text` to `path` through a temporary name of its own, so a reader never sees half of it.
+function whole(path: string, text: string): boolean {
+  let temp = "";
+  try {
+    temp = partial(path);
+    writeFileSync(temp, text);
+    renameSync(temp, path);
+    return true;
+  } catch (_e) {
+    if (temp !== "") {
+      try {
+        rmSync(temp, { force: true });
+      } catch (_removing) {}
+    }
+    return false;
+  }
+}
+
+const field = (text: string) => `${text.length}\n${text}`;
+
+// Writes `output` for `key`, each unit's text to the unit store first so an entry never names a
+// unit that isn't there. A cache that cannot be written is not a build failure.
+export function writeOutput(key: string, units: Ref<Unit[]>, program: string, marks: string, names: string): boolean {
+  let fields: string[] = [field(names), field(marks), field(program), field(`${units.length}`)];
+  for (const u of units) {
+    const text = u.stdin ?? "";
+    const name = unitName(text);
+    const path = unitPath(name);
+    if (!existsSync(path) && !whole(path, text)) return false;
+    fields.push(`${field(u.name)}${field(u.args.join("\0"))}${field(name)}`);
+  }
+  return whole(outputPath(key), `${OUTPUT_MAGIC} ${OUTPUT_FORMAT} ${key}\n${fields.join("")}`);
+}
+
+type Cursor = { text: string; at: usize };
+
+// The next field at the cursor, or undefined when the text stops short of it.
+function nextField(c: Mut<Cursor>): string | undefined {
+  const end = c.text.indexOf("\n", c.at as i64);
+  if (end < 0) return undefined;
+  const length = parseInt(c.text.slice(c.at as i64, end));
+  if (length === undefined || length! < 0) return undefined;
+  const start = (end + 1) as usize;
+  if (start + (length! as usize) > c.text.length) return undefined;
+  c.at = start + (length! as usize);
+  return c.text.slice(start as i64, c.at as i64);
+}
+
+// The output kept for `key`, when there is a whole one: a missing, truncated or foreign entry, or
+// one naming a unit no longer in the store, is a miss.
+export function readOutput(key: string): Output | undefined {
+  let text = "";
+  try {
+    const path = outputPath(key);
+    if (!existsSync(path)) return undefined;
+    text = readFileSync(path, "utf8");
+  } catch (_e) {
+    return undefined;
+  }
+  const header = `${OUTPUT_MAGIC} ${OUTPUT_FORMAT} ${key}\n`;
+  if (!text.startsWith(header)) return undefined;
+  let c: Cursor = { text, at: header.length };
+  const names = nextField(c);
+  const marks = nextField(c);
+  const program = nextField(c);
+  const count = nextField(c);
+  if (names === undefined || marks === undefined || program === undefined || count === undefined) return undefined;
+  const n = parseInt(count!);
+  if (n === undefined || n! < 0) return undefined;
+  let units: Unit[] = [];
+  for (let i: i64 = 0; i < n!; i++) {
+    const name = nextField(c);
+    const args = nextField(c);
+    const stored = nextField(c);
+    if (name === undefined || args === undefined || stored === undefined) return undefined;
+    let stdin = "";
+    try {
+      stdin = readFileSync(unitPath(stored!), "utf8");
+    } catch (_e) {
+      return undefined;
+    }
+    const inputs: string[] = [];
+    const list: string[] = args! === "" ? [] : args!.split("\0");
+    units.push({ name: name!, args: list, stdin, inputs });
+  }
+  if (c.at !== text.length) return undefined;
+  return { units, program: program!, marks: marks!, names: names! };
 }
