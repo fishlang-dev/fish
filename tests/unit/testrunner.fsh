@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { usageOf } from "../../src/commands.fsh";
+import { parseShard, shardOf } from "../../src/testcache.fsh";
 import { fishcPath, read, removed, same, scratch, text } from "./support.fsh";
 
 type Ran = { code: i64; out: string; err: string };
@@ -490,5 +491,32 @@ test("quiet", () => {
   const timed = got.out.replace(/\(\d+ ms\)/g, "(N ms)").replace(/ in \d+ ms\n$/, " in N ms\n");
   same(timed, "ok src/main.fsh > talks (N ms)\nsaid on stdout\nsaid on stderr\nok src/main.fsh > quiet (N ms)\n2 passed, 0 failed in N ms\n", "the report");
   equal(fishcTest(dir, ["quiet"]), { code: 0, out: "ok src/main.fsh > quiet\n1 passed, 0 failed\n", err: "" }, "without --show-output");
+  removed(root);
+}, { timeout: 60_000 });
+
+test("--shard slices files by stored time where known and by file otherwise, each file in exactly one shard", () => {
+  const files = ["a.fsh", "b.fsh", "c.fsh", "d.fsh", "e.fsh"];
+  let none = new Map<string, f64>();
+  same(JSON.stringify([shardOf(files, files, 1, 2, none), shardOf(files, files, 2, 2, none)]), '[["a.fsh","c.fsh","e.fsh"],["b.fsh","d.fsh"]]', "by file");
+  let times = new Map<string, f64>();
+  times.set("a.fsh", 100);
+  times.set("b.fsh", 10);
+  times.set("c.fsh", 10);
+  times.set("d.fsh", 10);
+  same(JSON.stringify([shardOf(files, files, 1, 2, times), shardOf(files, files, 2, 2, times)]), '[["a.fsh"],["b.fsh","c.fsh","d.fsh","e.fsh"]]', "by time, e.fsh at the mean");
+  same(JSON.stringify(shardOf(files, files, 6, 6, none)), "[]", "a shard past the files");
+  same(JSON.stringify([parseShard("2/4"), parseShard("0/4"), parseShard("5/4"), parseShard("2"), parseShard("a/b")]), '[{"index":2,"count":4},null,null,null,null]', "parsed");
+});
+
+test("fishc test --shard runs one slice of the test files and refuses a malformed one", () => {
+  const root = scratch("fish-test-");
+  const one = (n: string) => `test("${n}", () => {});\n`;
+  const dir = pkg(root, "sharded", [["src/main.fsh", "function main() {}\n"], ["src/a.fsh", one("a")], ["src/b.fsh", one("b")], ["src/c.fsh", one("c")]]);
+  const cache = [`FISH_CACHE_DIR=${join(root, "cache")}`];
+  equal(fishcTest(dir, ["--shard", "1/2"], cache), { code: 0, out: "ok src/a.fsh > a\nok src/c.fsh > c\n2 passed, 0 failed\n", err: "" }, "shard 1/2");
+  equal(fishcTest(dir, ["--shard", "2/2"], cache), { code: 0, out: "ok src/b.fsh > b\n1 passed, 0 failed\n", err: "" }, "shard 2/2");
+  equal(fishcTest(dir, ["--shard", "4/4"], cache), { code: 0, out: "shard 4/4 has no test files\n", err: "" }, "an empty shard");
+  const bad = fishcTest(dir, ["--shard", "3/2"], cache);
+  assert(bad.code === 2 && bad.err.includes("--shard takes <index>/<count>"), shown(bad));
   removed(root);
 }, { timeout: 60_000 });
