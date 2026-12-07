@@ -159,8 +159,7 @@ test("fishc run -g runs the program", () => {
 
 test("lldb stops at a breakpoint on a .fsh line", () => {
   if (Bun.which("lldb") === null) {
-    console.log("skip: no lldb on PATH");
-    return;
+    skip("no lldb on PATH");
   }
   const root = scratch("fish-debuginfo-");
   const file = place(root, "lldb", [["main.fsh", program()]]);
@@ -176,8 +175,7 @@ test("lldb stops at a breakpoint on a .fsh line", () => {
 // A timed build compiles and links in two clang calls, which on macOS must still leave a .dSYM.
 test("lldb resolves a .fsh breakpoint in a build timed with --timings", () => {
   if (Bun.which("lldb") === null) {
-    console.log("skip: no lldb on PATH");
-    return;
+    skip("no lldb on PATH");
   }
   const root = scratch("fish-debuginfo-");
   const file = place(root, "timed", [["main.fsh", program()]]);

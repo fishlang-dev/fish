@@ -601,8 +601,7 @@ async function main(): Promise<void> throws IoError | AbortError | TypeError | P
 function againstReal(query: string, mode: string): string {
   const bin = pgBin();
   if (bin === "") {
-    console.log("skip: no initdb found, in /opt/homebrew/opt/postgresql@17/bin or on PATH");
-    return "";
+    skip("no initdb found, in /opt/homebrew/opt/postgresql@17/bin or on PATH");
   }
   const tmp = scratch("fish-postgres-");
   const binary = built(tmp, "real", real());
