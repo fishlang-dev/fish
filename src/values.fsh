@@ -487,10 +487,10 @@ export function restSuffix(restStarts: Ref<Tables["restStarts"]>, e: Ref<Expr>):
   return `[${restStarts.get(e)!}...]`;
 }
 
-// What a type's Dyn runs: each method's instance, each field's getter (none for a field), and
-// what '.clone()' runs: the class's own `clone`, the compiler's copy, or nothing when the type
-// can't be cloned.
-export type DynTable = { methods: (InstanceId | undefined)[]; fields: (InstanceId | undefined)[]; clone: InstanceId | "copy" | undefined };
+// What a type's Dyn runs: each method's instance, each field's getter and setter (none for a
+// field), and what '.clone()' runs: the class's own `clone`, the compiler's copy, or nothing when
+// the type can't be cloned.
+export type DynTable = { methods: (InstanceId | undefined)[]; fields: (InstanceId | undefined)[]; clone: InstanceId | "copy" | undefined; setters?: (InstanceId | undefined)[] };
 
 // A class's static property, `C.x`: a `static readonly` field, the const `C.x`, or a static
 // accessor, the static methods `get x` and `set x`. Reads and writes of one are rewritten in
@@ -11692,6 +11692,13 @@ export class Expressions<C extends Context> implements Union<C> {
         const of = dyn?.kind === "dyn" ? this.recOf(dyn.of) : undefined;
         const declared = of?.kind === "interface" ? of.fields.find((f) => f.name === named) : undefined;
         if (declared?.readonly === true) throw new CompileError("E0208", `cannot assign to '${declared.name}' because it is a read-only property`, target.start, target.end);
+        // A field written through a Dyn goes through its slot, into the value the Dyn holds.
+        const writes = through && target.kind === "member" ? declared?.type : undefined;
+        if (writes !== undefined) {
+          this.changeable(target, "assign to", true);
+          this.ctx.types().set(target, writes);
+          return writes;
+        }
         throw new CompileError(through ? "E0211" : "E0208", through ? "writing a field through a Dyn isn't supported yet; change it through a method" : `'${named ?? "undefined"}' is read-only: the runtime keeps it`, target.start, target.end);
       }
       // A whole value assigned to a mutable reference is written through it, to what it was
@@ -12070,17 +12077,22 @@ export class Expressions<C extends Context> implements Union<C> {
     for (const m of wanted) methods.push(this.dynSlot(e, type, to, classId, m));
     const read = this.ctx.typing().rec(this.ctx.typing().rec(to).of).fields.slice();
     let fields: (InstanceId | undefined)[] = [];
+    let setters: (InstanceId | undefined)[] = [];
     for (const f of read) {
       if (typeof type !== "string" && this.ctx.typing().field(type, f.name) !== undefined) {
         fields.push(undefined);
+        setters.push(undefined);
         continue;
       }
       const arenas = this.ctx.tables().arenas;
       const getter = classId !== undefined ? inheritedId(arenas, arenas.classOf(classId), "getters", f.name) : undefined;
       fields.push(getter !== undefined ? this.ctx.instanceOf(getter, undefined) : undefined);
+      const now = this.ctx.tables().arenas;
+      const setter = classId !== undefined && f.readonly !== true ? inheritedId(now, now.classOf(classId), "setters", f.name) : undefined;
+      setters.push(setter !== undefined ? this.ctx.instanceOf(setter, undefined) : undefined);
     }
     const own = classId !== undefined ? this.ctx.view().arenas.classOf(classId).methods.get("clone") : undefined;
-    return { methods, fields, clone: own !== undefined ? this.ctx.instanceOf(own, undefined) : fixed ? undefined : "copy" };
+    return { methods, fields, clone: own !== undefined ? this.ctx.instanceOf(own, undefined) : fixed ? undefined : "copy", setters };
   }
 
   // The instance a Dyn's slot for an interface method runs, or nothing: an optional method the
