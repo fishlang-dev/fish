@@ -2231,7 +2231,8 @@ type ServeInfo = { hostname: string; port: i64 };
 // while it serves. trace: false
 // keeps the server's requests out of the program's traces, when tracing is on. restart: true has
 // SIGUSR2 start the program again, handing it the listener: once it listens, this one stops
-// accepting and drains, and if it fails to, this one keeps serving.
+// accepting and drains, and if it fails to, this one keeps serving. trustProxy lists the
+// proxies, by address or CIDR range, whose X-Forwarded-For sets req.remoteAddr.
 type ServeOptions = { port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; headerTimeout?: i64; idleTimeout?: i64; trace?: boolean; restart?: boolean; trustProxy?: string[] };
 type ServeHandler = (req: Request) => Promise<Response>;
 // What serve's options settle for each connection, under a name no program can write.
