@@ -514,7 +514,8 @@ function header(name: string, tables: Ref<Tables>, exports: Ref<Ref<Instance>[]>
       params.push(named ? `${c}${c.endsWith("*") ? "" : " "}${local.name}` : c);
     }
     declareType(tables.typing, i.returns, types, seen);
-    lines.push(`${cType(tables.typing, i.returns)} ${bodyOf(tables.arenas, i).name}(${params.length > 0 ? params.join(", ") : "void"});`);
+    const returned = cType(tables.typing, i.returns);
+    lines.push(`${returned}${returned.endsWith("*") ? "" : " "}${bodyOf(tables.arenas, i).name}(${params.length > 0 ? params.join(", ") : "void"});`);
   }
   return [`#ifndef ${guard}`, `#define ${guard}`, "", "#include <stdbool.h>", "#include <stddef.h>", "#include <stdint.h>", "", "#ifdef __cplusplus", 'extern "C" {', "#endif", "", ...types, ...lines, "", "#ifdef __cplusplus", "}", "#endif", "", `#endif`, ""].join("\n");
 }

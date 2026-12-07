@@ -1268,7 +1268,7 @@ function* count(): Generator<i64> {
 function main() {
   let g = count();
   const a = g.next();
-  if (!a.done) console.log(a.value);
+  if (a.done === false) console.log(a.value);
   const r = g.return();
   const after = g.next();
   console.log(r.done, after.done);

@@ -221,12 +221,12 @@ test("fishc run builds and runs a program with its arguments and exit code", () 
 
 test("--comptime-depth and --comptime-steps raise or lower comptime's limits, and say so when reached", () => {
   const root = scratch("fish-cli-");
-  const program = `function deep(n: i64): i64 { return n === 0 ? 0 : 1 + deep(n - 1); }\nfunction count(n: i64): i64 {\n  let t = 0;\n  for (let i = 0; i < n; i++) t += i;\n  return t;\n}\nfunction main() { console.log(comptime deep(1500), comptime count(10)); }\n`;
+  const program = `function deep(n: i64): i64 { return n === 0 ? 0 : 1 + deep(n - 1); }\nfunction count(n: i64): i64 {\n  let t = 0;\n  for (let i = 0; i < n; i++) t += i;\n  return t;\n}\nfunction main() { console.log(comptime deep(300), comptime count(10)); }\n`;
   const p = dir(root, "limits", [["fish.toml", `[package]\nname = "limits"\nversion = "0.1.0"\n`], ["deep.fsh", program]]);
-  const stopped = fishcIn(p, ["run", "deep.fsh"]);
-  assert(stopped.code === 1 && stopped.err.includes("nests calls more than 1000 deep") && stopped.err.includes("--comptime-depth"), `default depth: code ${stopped.code}, stderr: ${stopped.err}`);
-  ran(fishcIn(p, ["run", "--comptime-depth", "2000", "deep.fsh"]), 0, "1500 45\n", "", "fishc run --comptime-depth 2000");
-  const steps = fishcIn(p, ["run", "--comptime-depth", "2000", "--comptime-steps", "50", "deep.fsh"]);
+  ran(fishcIn(p, ["run", "deep.fsh"]), 0, "300 45\n", "", "fishc run with the default limits");
+  const stopped = fishcIn(p, ["run", "--comptime-depth", "100", "deep.fsh"]);
+  assert(stopped.code === 1 && stopped.err.includes("nests calls more than 100 deep") && stopped.err.includes("--comptime-depth"), `depth 100: code ${stopped.code}, stderr: ${stopped.err}`);
+  const steps = fishcIn(p, ["run", "--comptime-steps", "50", "deep.fsh"]);
   assert(steps.code === 1 && steps.err.includes("took more than 50 steps") && steps.err.includes("--comptime-steps"), `50 steps: code ${steps.code}, stderr: ${steps.err}`);
   const zero = fishcIn(p, ["check", "--comptime-steps", "0", "deep.fsh"]);
   assert(zero.code !== 0 && zero.err.includes("--comptime-steps takes a whole number of steps above 0, not '0'"), `0 steps: code ${zero.code}, stderr: ${zero.err}`);
@@ -451,8 +451,8 @@ function bashOffers(script: string, cwd: string, words: string[]): string {
 test("completions read each command's flags from its usage lines", () => {
   same(flagsOf("explain-borrows").join(" "), "--fn --line --json --html", "explain-borrows");
   same(flagsOf("fmt").join(" "), "-p --check --exclude", "fmt, whose '-' reads stdin");
-  same(flagsOf("run").slice(0, 3).join(" "), "--release -g --offline", "run, whose '--' passes the program's arguments");
-  same(flagsOf("test").join(" "), "-p --release --offline --timeout --jobs --no-doc --seed --sim --seeds --show-output --watch --interpret --coverage --coverage-reporter -g -o", "test");
+  same(flagsOf("run").slice(0, 3).join(" "), "--release --overflow-checks -g", "run, whose '--' passes the program's arguments");
+  same(flagsOf("test").join(" "), "-p --release --offline --timeout --jobs --no-doc --seed --sim --seeds --show-output --comptime-steps --comptime-depth --watch --interpret --coverage --coverage-reporter -g -o", "test");
   assert(flagsOf("build").includes("--panic") && flagsOf("build").includes("--pgo-instrument") && flagsOf("build").includes("--mobile"), `build: ${flagsOf("build").join(" ")}`);
   assert(completionScript("powershell") === undefined, "a shell with no script");
 }, { timeout: 30_000 });

@@ -1855,7 +1855,7 @@ export class Expressions<C extends Context> implements Union<C> {
       if (typed !== undefined && (this.ctx.lookup(callee.object.name, undefined) === undefined) && !this.ctx.classes().has(callee.object.name)) return typed === "Buffer" ? this.bufferStatic(e, callee) : this.typedStatic(e, callee, typed);
     }
     // `u8.fromBase64(s, options?)` and `u8.fromHex(s)`, TC39's Uint8Array statics on the byte type.
-    if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "u8" && (this.ctx.lookup("u8", undefined) === undefined) && !this.ctx.byName().has("u8") && !this.ctx.byName().has("const u8")) {
+    if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "u8" && callee.name !== "from" && callee.name !== "saturate" && (this.ctx.lookup("u8", undefined) === undefined) && !this.ctx.byName().has("u8") && !this.ctx.byName().has("const u8")) {
       const helper = Object.keys(BYTE_DECODERS).includes(callee.name) ? BYTE_DECODERS[callee.name] : undefined;
       if (helper === undefined) throw new CompileError("E0502", `'u8' has no static '${callee.name}'; decode text into a 'u8[]' with 'u8.fromBase64' or 'u8.fromHex'`, callee.start, callee.end);
       if (callee.optional || e.optional) throw new CompileError("E0505", `'u8.${callee.name}' is always there, so it is called without '?.'`, e.start, e.end);
@@ -12195,7 +12195,7 @@ export class Expressions<C extends Context> implements Union<C> {
       const lowTo = this.ctx.tables().typing.lower(to);
       const table = this.dynTable(e, held, lowTo as DynType);
       const lowAfter = this.ctx.tables().typing.lower(to);
-      const kept: DynTable = { methods: table.methods.slice(), fields: table.fields.slice(), clone: table.clone };
+      const kept: DynTable = { methods: table.methods.slice(), fields: table.fields.slice(), clone: table.clone, setters: table.setters !== undefined ? table.setters.slice() : undefined };
       this.ctx.tables().dynMembers.set(`${this.ctx.typing().keyId(held)} ${this.ctx.typing().keyId(lowAfter)}`, kept);
       this.ctx.dynOf(e, table);
     }

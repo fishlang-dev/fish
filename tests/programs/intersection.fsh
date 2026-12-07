@@ -1,4 +1,4 @@
-// case: intersection_class
+// case: intersection_class_object_unsatisfied
 class A {
   a = 1
 }
@@ -8,7 +8,7 @@ function f(p: { b: i64 } & A): i64 {
 }
 
 function main() {}
-// error: intersections with classes are not supported yet
+// error: doesn't satisfy
 // case: intersection_conflict
 type A = { a: i64 }
 type B = { a: boolean }

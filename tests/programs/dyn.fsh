@@ -785,7 +785,8 @@ function main() {
   console.log(d.ok());
 }
 // case: dyn_field_write
-// expect: 2 bo 7 2
+// expect: 2 bo
+// expect: 7 2
 // A field written through a Dyn changes the value the Dyn holds, dropping what it held.
 interface Counter { n: i64; name: string; }
 class C { n: i64 = 1; name: string = "an" + ""; }

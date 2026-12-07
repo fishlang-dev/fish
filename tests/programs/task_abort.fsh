@@ -33,7 +33,8 @@ async function main() {
   await sleep(20);
   console.log(h.isFinished);
   h.abort();
-  console.log(await h);
+  const v = await h;
+  console.log(v);
 }
 
 // case: task_abort_await_panics
@@ -45,7 +46,8 @@ async function forever(): Promise<i64> {
 async function main() {
   const h = spawn(forever());
   h.abort();
-  console.log(await h);
+  const v = await h;
+  console.log(v);
 }
 
 // case: task_abort_borrowed

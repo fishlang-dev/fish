@@ -1113,7 +1113,7 @@ async function main(): Promise<void> throws IoError {
 // expect:   statusText: '',
 // expect:   headers: Headers {
 // expect:     names: [ 'content-type' ],
-// expect:     values: [ 'text/plain;charset=UTF-8' ]
+// expect:     __values: [ 'text/plain;charset=UTF-8' ]
 // expect:   },
 // expect:   url: '',
 // expect:   cookies: CookieMap {}

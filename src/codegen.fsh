@@ -4530,12 +4530,19 @@ class Codegen implements PrintHost, ComptimeHost {
   // A value moved into a new Dyn's block, with the vtable of its type for the Dyn's interface.
   box(this: Mut<this>, v: string, type: Type, to: DynType): string {
     const [made, dyn] = [this.temp(), this.temp()];
-    const block = this.dynBlock(type, this.tables.typing.sharesDyn(to));
+    const block = this.dynBlock(type, this.sharesDyn(to));
     this.emit(`store ${this.llvm(type)} ${v}, ptr ${block}`);
     this.emit(`${made} = insertvalue ${DYN} undef, ptr ${block}, 0`);
     const line = `${dyn} = insertvalue ${DYN} ${made}, ptr ${this.vtable(type, to)}, 1`;
     this.emit(line);
     return dyn;
+  }
+
+
+  // A Dyn whose interface lets a field be written isn't shared, so a write through one Dyn never
+  // shows through its clone or copy.
+  sharesDyn(to: DynType): boolean {
+    return this.tables.typing.sharesDyn(to) && this.tables.typing.rec(this.tables.typing.rec(to).of).fields.every((f) => f.readonly === true);
   }
 
 
@@ -4553,7 +4560,7 @@ class Codegen implements PrintHost, ComptimeHost {
     this.vtables.set(key, name);
     const table = this.tables.dynMembers.get(key)!;
     let slots: string[];
-    if (this.tables.typing.sharesDyn(to)) {
+    if (this.sharesDyn(to)) {
       // A shared Dyn's '.clone()' runs its class's own clone when it has one, and otherwise shares.
       const own = table.clone !== undefined && table.clone !== "copy";
       slots = [this.dynRelease(type, n), "@fsh_rt_dyn_retain", own === true ? this.dynClone(type, n, table, true) : "@fsh_rt_dyn_retain"];

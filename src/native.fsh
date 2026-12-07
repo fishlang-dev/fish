@@ -4558,6 +4558,13 @@ static void fsh_stack_start(void) {
 }
 
 static void fsh_stack_guard(const char *name) {
+  // A sanitizer reports overflows itself, and frees each thread's alternate stack as its own.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+  (void)name;
+  return;
+#endif
+#endif
   pthread_once(&fsh_stack_once, fsh_stack_start);
   stack_t alt;
   alt.ss_size = 64 << 10;
