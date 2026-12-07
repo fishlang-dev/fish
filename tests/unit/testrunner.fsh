@@ -543,3 +543,19 @@ test("never", () => {
   assert(refused.code === 2 && refused.err.includes("--repeat takes a whole number"), shown(refused));
   removed(root);
 }, { timeout: 60_000 });
+
+test("fishc test --failed reruns only the tests that failed last time and names one that no longer exists", () => {
+  const root = scratch("fish-test-");
+  const two = 'function main() {}\ntest("good", () => {});\ntest("bad", () => {\n  assert(false, "bad");\n});\ntest("worse", () => {\n  assert(false, "worse");\n});\n';
+  const dir = pkg(root, "rerun", [["src/main.fsh", two]]);
+  const cache = [`FISH_CACHE_DIR=${join(root, "cache")}`];
+  equal(fishcTest(dir, ["--failed"], cache), { code: 0, out: "no test failed in the last run\n", err: "" }, "before any run");
+  assert(fishcTest(dir, [], cache).code === 1, "the first run fails");
+  write(join(dir, "src/main.fsh"), 'function main() {}\ntest("good", () => {});\ntest("bad", () => {});\n');
+  const again = fishcTest(dir, ["--failed"], cache);
+  equal(again, { code: 0, out: "ok src/main.fsh > bad\n1 passed, 0 failed\n", err: "fishc test: 'src/main.fsh > worse' failed in the last run and no longer exists\n" }, "the rerun");
+  equal(fishcTest(dir, ["--failed"], cache), { code: 0, out: "no test failed in the last run\n", err: "" }, "after the rerun passed");
+  const refused = fishcTest(dir, ["--failed", "good"], cache);
+  assert(refused.code === 2 && refused.err.includes("--failed runs every test"), shown(refused));
+  removed(root);
+}, { timeout: 60_000 });

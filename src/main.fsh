@@ -40,7 +40,7 @@ import { displayFixPath, fixProgram } from "./fix.fsh";
 import { formatReproducer, fuzzHarnessImports, fuzzHarnessMain, liftFuzz, shellQuote, type FuzzTarget } from "./fuzz.fsh";
 import { explainChecked, serveLsp } from "./lsp.fsh";
 import { directive, fix, migrations, REJECTS, RULES, type Imported } from "./migrate.fsh";
-import { keepTimes, parseShard, readTimes, shardOf } from "./testcache.fsh";
+import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, type TestKey } from "./testcache.fsh";
 import { dependencies, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, stopTests, testFunctions, testNamesIn, type Outcome, type RunOptions, type Test } from "./tests.fsh";
 import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
 import { compare, formatComparison, formatReport, readReport, sources, survey, type Report as SurveyReport } from "./survey.fsh";
@@ -1137,6 +1137,20 @@ async function testsIn(session: BuildSession, dir: string, out: string, filter: 
     console.error(picked);
     return 1;
   }
+  if (options.failed) {
+    const last = readFailed(dir);
+    if (last.length === 0) {
+      console.log("no test failed in the last run");
+      return 0;
+    }
+    let named = new Set<string>();
+    for (const t of last) named.add(t.file);
+    let files: string[] = [];
+    for (const f of picked.files) if (named.has(packageKey(dir, f))) files.push(f);
+    if (files.length > 0) return await testFiles(session, dir, out, files, undefined, release, options);
+    goneFrom(dir, last);
+    return 0;
+  }
   if (options.shard === undefined) return await testFiles(session, dir, out, picked.files, picked.filter, release, options);
   const shard = options.shard!.clone();
   const sliced = shardFiles(dir, picked.files, shard.index, shard.count);
@@ -1173,12 +1187,34 @@ async function testFiles(session: BuildSession, dir: string, out: string, files:
       console.log("no tests found");
       return 0;
     }
-    const chosen = wanted === undefined ? tests : tests.filter((t) => t.name.includes(wanted));
+    let chosen = wanted === undefined ? tests.clone() : tests.filter((t) => t.name.includes(wanted));
+    // The keys of the tests that failed last time, with `--failed`; those the build no longer has are
+    // named and forgotten.
+    let last = new Set<string>();
+    if (options.failed) {
+      let gone: TestKey[] = [];
+      let have = new Set<string>();
+      for (const t of tests) have.add(testKey(packageKey(dir, t.module.path), t.name));
+      for (const t of readFailed(dir)) {
+        const key = testKey(t.file, t.name);
+        if (have.has(key)) last.add(key);
+        else gone.push(t.clone());
+      }
+      if (gone.length > 0) goneFrom(dir, gone);
+      chosen = chosen.filter((t) => last.has(testKey(packageKey(dir, t.module.path), t.name)));
+      if (chosen.length === 0) {
+        let none: TestKey[] = [];
+        keepFailed(dir, none);
+        return 0;
+      }
+    }
     if (chosen.length > 0) {
       let times = new Map<string, f64>();
-      const code = await Promise.race([runTests(running, out, chosen, dir, options, built.ran, times), signalled("SIGINT", 130), signalled("SIGTERM", 143)]);
+      let failing = new Set<usize>();
+      const code = await Promise.race([runTests(running, out, chosen, dir, options, built.ran, times, failing), signalled("SIGINT", 130), signalled("SIGTERM", 143)]);
       // Interrupted, the tests still running and what they started end.
       stopTests(running);
+      if (code < 2) keepFailed(dir, failedAfter(dir, chosen, failing, options.failed));
       // Only a whole native run of each file says how long the file takes. A shard's run keeps none,
       // so the shards after it in the same cache slice the files as it did.
       if (code < 2 && wanted === undefined && options.shard === undefined && !options.interpret && !options.sim) keepTimes(dir, relativeTimes(dir, times));
@@ -1204,13 +1240,47 @@ async function testFiles(session: BuildSession, dir: string, out: string, files:
 // `times` keyed by each file's path relative to the package at `dir`.
 function relativeTimes(dir: string, times: Ref<Map<string, f64>>): Map<string, f64> {
   let out = new Map<string, f64>();
-  for (const [path, ms] of times) {
-    let key: string | undefined = undefined;
-    try {
-      key = relative(realpathSync(dir), realpathSync(path));
-    } catch (_e) {}
-    if (key !== undefined) out.set(key!, ms);
+  for (const [path, ms] of times) out.set(packageKey(dir, path), ms);
+  return out;
+}
+
+// A file's path relative to the package at `dir`, as the test cache names it.
+function packageKey(dir: string, path: string): string {
+  try {
+    return relative(realpathSync(dir), realpathSync(path));
+  } catch (_e) {
+    return relative(dir, path);
   }
+}
+
+function testKey(file: string, name: string): string {
+  return `${file} > ${name}`;
+}
+
+// Names each of `gone`, tests that failed last time and are no longer in the package, and drops
+// them from the cache.
+function goneFrom(dir: string, gone: Ref<TestKey[]>) {
+  for (const t of gone) console.error(`fishc test: '${t.file} > ${t.name}' failed in the last run and no longer exists`);
+  let dropped = new Set<string>();
+  for (const t of gone) dropped.add(testKey(t.file, t.name));
+  let kept: TestKey[] = [];
+  for (const t of readFailed(dir)) if (!dropped.has(testKey(t.file, t.name))) kept.push(t.clone());
+  keepFailed(dir, kept);
+}
+
+// The tests failing once `ran` has run, `failing` holding the index of each that failed: those that
+// failed now, then, unless the run was `--failed`'s, which ran all of them, those that failed
+// before and didn't run now.
+function failedAfter(dir: string, ran: Ref<Test[]>, failing: Ref<Set<usize>>, rerun: boolean): TestKey[] {
+  let out: TestKey[] = [];
+  let seen = new Set<string>();
+  for (const t of ran) {
+    const file = packageKey(dir, t.module.path);
+    seen.add(testKey(file, t.name));
+    if (failing.has(t.index)) out.push({ file, name: t.name });
+  }
+  if (rerun) return out;
+  for (const t of readFailed(dir)) if (!seen.has(testKey(t.file, t.name))) out.push(t.clone());
   return out;
 }
 
@@ -3243,6 +3313,7 @@ async function main(): Promise<void> {
           jobs: { type: "string" },
           shard: { type: "string" },
           repeat: { type: "string" },
+          failed: { type: "boolean" },
           watch: { type: "boolean" },
           "watch-path": { type: "string", multiple: true },
           clear: { type: "boolean" },
@@ -3563,7 +3634,7 @@ async function main(): Promise<void> {
   if (command === "test") {
     // Tests are built to unwind, so `--panic=abort` is refused rather than ignored.
     const usage = usageOf("test");
-    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "coverage" && k !== "coverage-reporter" && k !== "debug" && k !== "out" && k !== "show-output"  && k !== "offline" && k !== "shard" && k !== "repeat") || values.panic !== "unwind" || (values.watch === true && (values.interpret === true || values.shard !== undefined))) fail(usage);
+    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "coverage" && k !== "coverage-reporter" && k !== "debug" && k !== "out" && k !== "show-output" && k !== "offline" && k !== "shard" && k !== "repeat" && k !== "failed") || values.panic !== "unwind" || (values.watch === true && (values.interpret === true || values.shard !== undefined))) fail(usage);
     // A debug build is made for a debugger to run, so it takes only where it goes and the release flag.
     const debugging = values.debug === true || values.out !== undefined;
     if (debugging && (values.debug !== true || values.out === undefined || flags.some((k) => k !== "panic" && k !== "release" && k !== "debug" && k !== "out" && k !== "flag" && k !== "offline"))) fail(usage);
@@ -3578,6 +3649,8 @@ async function main(): Promise<void> {
     if (values.jobs !== undefined) options.jobs = wholeNumber(values.jobs) ?? fail(`fishc test: --jobs takes a whole number of tests above 0, not '${values.jobs}'`);
     if (values.repeat !== undefined) options.repeat = wholeNumber(values.repeat) ?? fail(`fishc test: --repeat takes a whole number of runs above 0, not '${values.repeat}'`);
     if (values.repeat !== undefined && (values.sim === true || values.interpret === true)) fail("fishc test: --repeat runs each native test again to find one that fails only sometimes; it can't be given with --sim or --interpret");
+    if (values.failed === true && (file !== undefined || values.shard !== undefined || values.watch === true)) fail("fishc test: --failed runs every test that failed in the last run; it can't be given with a file, a filter, --shard or --watch");
+    options.failed = values.failed === true;
     if (values.shard !== undefined) options.shard = parseShard(values.shard) ?? fail(`fishc test: --shard takes <index>/<count>, the index from 1 to the count, as in '--shard 2/4', not '${values.shard}'`);
     options.interpret = values.interpret === true;
     options.showOutput = values["show-output"] === true;
