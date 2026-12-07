@@ -11,7 +11,7 @@ import type { InstanceId } from "./arenas.fsh";
 import { expanded, sourced } from "./analysis.fsh";
 import { checkKeeping, recheckKept, type Checked, type CheckerParts } from "./check.fsh";
 import { newCompilation, partEnd, partStart, stageEnd, stageStart, stopAfter, type Compilation, type Session, type SqlSchemaFile } from "./compilation.fsh";
-import { checkKey, checkPath, compilerDigest, readCheck, writeCheck, type Envelope } from "./checkcache.fsh";
+import { CHECK_FORMAT, checkKey, checkPath, compilerDigest, readCheck, writeCheck, writtenWarnings, type Envelope } from "./checkcache.fsh";
 import { CompileError, copyNames, type Source } from "./diag.fsh";
 import { classified, type Changed, type Edit, type Replaced } from "./edits.fsh";
 import { composedMoves, loadedContents, reloaded, spillFrom, takenBodies, textIn, unchanged, type Kept } from "./incremental.fsh";
@@ -128,8 +128,8 @@ function preparedFrom(session: Session, file: string, looked: Mut<string[]>, man
 /** @throws {CompileError | Error | IoError} */
 function checkedPrepared(prepared: Prepared, editing: boolean): Kept {
   let { compilation, loaded, contents, key } = prepared;
-  // The check on disk is looked for before this one is made, since restoring it is what the cache
-  // is for. Until it carries the state, a hit is only noted and the check still runs.
+  // The check on disk is noted, but what is checked here is kept for a rebuild or an editor, which
+  // need the checked program itself; only `fishc check` takes the warnings a hit gives instead.
   const found = key !== "" ? readCheck(checkPath(key), key) : undefined;
   noteCache(compilation.session, found !== undefined ? "cache hit" : "cache miss");
   let made = checkedLoaded(compilation, loaded, false, editing);
@@ -148,11 +148,11 @@ function noteCache(session: Mut<Session>, note: string): void {
   if (session.timings !== undefined) session.timings!.notes.set("check", note);
 }
 
-// Writes the check for `key` to the cache. Until the state is encoded, that is the envelope and
-// its counts alone. A cache that cannot be written is not a failure.
+// Writes the check for `key` to the cache: its envelope and its warnings, which `fishc check` gives
+// back for an unchanged program. A cache that cannot be written is not a failure.
 function kept(key: string, checked: Ref<Checked>): void {
-  const envelope: Envelope = { format: 1, key, instances: checked.tables.arenas.instanceCount(), bodies: checked.tables.arenas.bodyCount(), classes: checked.tables.arenas.classCount(), entries: 0 };
-  writeCheck(checkPath(key), envelope, "");
+  const envelope: Envelope = { format: CHECK_FORMAT, key, instances: checked.tables.arenas.instanceCount(), bodies: checked.tables.arenas.bodyCount(), classes: checked.tables.arenas.classCount(), entries: 0 };
+  writeCheck(checkPath(key), envelope, writtenWarnings(checked.warnings));
 }
 
 // The kept program checked again after edits to its own files, rechecking only their bodies when
