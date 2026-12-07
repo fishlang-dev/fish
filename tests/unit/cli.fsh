@@ -278,6 +278,24 @@ test("fishc build --json prints errors and warnings as versioned JSON on stdout"
   removed(root);
 }, { timeout: 60_000 });
 
+test("fishc build --emit-asm and --emit-obj write the assembly or object beside the binary", () => {
+  const root = scratch("fish-cli-");
+  const p = dir(root, "emit", [["hello.fsh", `function main() {\n  console.log(1);\n}\n`]]);
+  ran(fishcIn(p, ["build", "hello.fsh", "--emit-asm"]), 0, "", "", "--emit-asm");
+  assert(read(join(p, "hello.s")).includes("fsh.main"), "no fsh.main in hello.s");
+  ran(fishcIn(p, ["build", "hello.fsh", "--emit-obj", "--release", "-o", "out.o"]), 0, "", "", "--emit-obj --release -o");
+  const symbols = text(spawnSync("nm", [join(p, "out.o")]).stdout);
+  assert(/ T _?main$/m.test(symbols), `no main in out.o: ${symbols}`);
+  assert(!existsSync(join(p, "hello")), "a binary was linked");
+  const both = fishcIn(p, ["build", "hello.fsh", "--emit-asm", "--emit-obj"]);
+  assert(both.code === 2 && both.err.includes("give one of them"), `both: ${both.err}`);
+  assert(fishcIn(p, ["build", "hello.fsh", "--emit-obj", "--static"]).code === 2, "--static is refused");
+  const pkg = dir(root, "pkg", [["fish.toml", `[package]\nname = "pkg"\nversion = "0.1.0"\n`], ["src/main.fsh", `function main() {}\n`]]);
+  ran(fishcIn(pkg, ["build", "--emit-obj"]), 0, "", "", "a package's --emit-obj");
+  assert(existsSync(join(pkg, "target", "debug", "pkg.o")), "no target/debug/pkg.o");
+  removed(root);
+}, { timeout: 60_000 });
+
 type Stage = { stage: string; ms: f64; note: string | null };
 
 // Each `--timings` line as its stage, milliseconds and note, up to the table of files; the numbers

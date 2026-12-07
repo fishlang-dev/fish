@@ -698,6 +698,29 @@ function refuseForeignRust(target: Ref<Target>) {
   if (target.compile.includes("-target")) throw new Error(`fishc build: Rust crates can't be built for ${target.triple} yet; build on a ${target.triple} machine, or without --target`);
 }
 
+// The flags `--emit-asm` and `--emit-obj` go with: they compile the program's IR alone, as
+// `--emit-llvm` prints it, so nothing that links or instruments applies.
+const EMIT_FLAGS = ["emit-asm", "emit-obj", "out", "release", "debug", "panic", "target", "sysroot", "locked", "offline", "flag"];
+
+// `fishc build --emit-asm` or `--emit-obj`: the program's IR compiled by clang for `triple`, or
+// this machine, into the assembly or object file `written`. Gives the exit code.
+/** @throws {Error | IoError} */
+function emitFile(sessionFor: () => BuildSession, file: string, written: string, asm: boolean, release: boolean, debug: boolean, panic: Panic, triple: string | undefined, sysroot: string | undefined): i64 {
+  try {
+    const platform = resolveTarget(triple, sysroot);
+    let looked: string[] = [];
+    const made = compiledIn(newCompilation(plain(sessionFor())), readFileSync(file, "utf8"), file, release, panic, false, false, debug, looked);
+    const g: string[] = debug ? ["-g"] : [];
+    clang([platform.cc ?? "clang", ...platform.compile, asm ? "-S" : "-c", "-x", "ir", "-", "-o", written, "-funwind-tables", ...optimization(release, platform), ...g], made.ir.join("\n"));
+    for (const w of made.checked.warnings) console.error(painted(w, file, readFileSync(file, "utf8"), "warning"));
+    return 0;
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, file, readFileSync(file, "utf8")));
+    else console.error((e as { message: string }).message);
+    return 1;
+  }
+}
+
 // Writes IR in pieces to stdout as its text, joined by newlines a megabyte or so at a time, so the
 // whole text is never made at once.
 function writePieces(pieces: Ref<string[]>): void {
@@ -3130,6 +3153,8 @@ async function main(): Promise<void> {
         options: {
           out: { type: "string", short: "o" },
           "emit-llvm": { type: "boolean" },
+          "emit-asm": { type: "boolean" },
+          "emit-obj": { type: "boolean" },
           sbom: { type: "boolean" },
           release: { type: "boolean" },
           "release-size": { type: "boolean" },
@@ -3728,6 +3753,19 @@ async function main(): Promise<void> {
   const asJson = values.json === true;
   if (asJson && command === "build" && (llvm || values.mobile !== undefined || values.addon === true || values.target === "js")) fail("fishc build: '--json' prints a build's errors and warnings as JSON on stdout, which '--emit-llvm' prints IR to and js, mobile and addon builds don't report through yet; leave it out");
   if (values.sbom === true && (command !== "build" || llvm || values.mobile !== undefined || values.addon === true || values.target === "js")) fail("fishc build: '--sbom' writes a bill of materials beside the binary or library a build links; leave it out of other builds and commands");
+  const asm = values["emit-asm"] === true;
+  if (command === "build" && (asm || values["emit-obj"] === true)) {
+    const triple = values.target;
+    const special = triple !== undefined && (isWasm(triple) || isBareMetal(triple) || isLambda(triple) || isWindows(triple) || triple === "js");
+    if (target === undefined || (asm && values["emit-obj"] === true) || special || (panicName !== "unwind" && panicName !== "abort") || !flags.every((k) => EMIT_FLAGS.includes(k))) {
+      fail("fishc build: '--emit-asm' and '--emit-obj' each write one file compiled from the program's IR, for this machine or a --target of macOS or Linux; give one of them, with no more than -o, --release, -g, --panic, --target, --sysroot, --locked, --offline and --flag");
+    }
+    // Beside the binary the build would write: `<name>.s` or `<name>.o`.
+    const written = values.out ?? `${out ?? basename(target!, ".fsh")}.${asm ? "s" : "o"}`;
+    const fromEnv = process.env.FISH_SYSROOT ?? "";
+    const sysroot = values.sysroot ?? (triple !== undefined && triple !== hostTriple() && fromEnv !== "" ? fromEnv : undefined);
+    process.exit(emitFile(sessionFor, target!, written, asm, release, values.debug === true, panic, triple, sysroot));
+  }
   const fuzzFlag = values.runs !== undefined || values["max-time"] !== undefined || values.corpus !== undefined || values.artifacts !== undefined || values.replay !== undefined || values["no-asan"] === true || values.list === true || values.sim === true || values.seed !== undefined || values.seeds !== undefined;
   // A plain build or check goes to a running `fishc daemon`, which builds from what it kept.
   const plainFlags = ["out", "release", "panic", "link", "debug", "leaks", "locked"];
