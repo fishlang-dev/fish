@@ -331,3 +331,67 @@ async function main(): Promise<void> throws IoError | AbortError {
   console.log("missing fallback", none.status);
   rmSync(dir, { recursive: true });
 }
+// case: static_files_range
+// expect: whole 200 - [0123456789]
+// expect: bytes=2-4 206 bytes 2-4/10 [234]
+// expect: bytes=7- 206 bytes 7-9/10 [789]
+// expect: bytes=-3 206 bytes 7-9/10 [789]
+// expect: bytes=8-100 206 bytes 8-9/10 [89]
+// expect: bytes=10- 416 bytes */10 []
+// expect: bytes=0-1,3-4 200 - [0123456789]
+// expect: items=0-1 200 - [0123456789]
+// expect: accept-ranges bytes
+// expect: if-range date 206 bytes 2-4/10 [234]
+// expect: if-range weak etag 200 - [0123456789]
+// expect: head 200 -
+// expect: handler body 206 bytes 1-2/5 [el]
+// expect: streamed body 200 - [hello]
+// A GET's single bytes Range gets a 206 or a 416 for a static file and for any buffered body;
+// several ranges, another unit, an If-Range not naming the file, a HEAD and a streamed body get
+// the whole response.
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+
+async function show(label: string, port: i64, path: string, names: string[], values: string[]): Promise<void> throws IoError | AbortError {
+  let headers = new Headers();
+  for (let i: usize = 0; i < names.length; i++) headers.set(names[i], values[i]);
+  const res = await fetch("http://127.0.0.1:" + String(port) + path, { headers: headers });
+  const body = await res.text();
+  console.log(label, res.status, res.headers.get("content-range") ?? "-", "[" + body + "]");
+}
+
+async function* pieces(): AsyncGenerator<string> {
+  yield "hel";
+  yield "lo";
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const dir = mkdtempSync("/tmp/fish-static-range-");
+  writeFileSync(dir + "/digits.txt", "0123456789");
+  let app = new Router();
+  app.static("/files", dir);
+  app.get("/hello", async (req: Request) => new Response("hello"));
+  app.get("/streamed", async (req: Request) => new Response(pieces()));
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, app.handler()));
+  while (found.port.load() === 0) await sleep(1);
+  const port = found.port.load();
+  await show("whole", port, "/files/digits.txt", [], []);
+  for (const range of ["bytes=2-4", "bytes=7-", "bytes=-3", "bytes=8-100", "bytes=10-", "bytes=0-1,3-4", "items=0-1"]) {
+    await show(range, port, "/files/digits.txt", ["range"], [range]);
+  }
+  const first = await fetch("http://127.0.0.1:" + String(port) + "/files/digits.txt");
+  const modified = first.headers.get("last-modified") ?? "";
+  const tag = first.headers.get("etag") ?? "";
+  console.log("accept-ranges", first.headers.get("accept-ranges") ?? "-");
+  await show("if-range date", port, "/files/digits.txt", ["range", "if-range"], ["bytes=2-4", modified]);
+  await show("if-range weak etag", port, "/files/digits.txt", ["range", "if-range"], ["bytes=2-4", tag]);
+  let asked = new Headers();
+  asked.set("range", "bytes=2-4");
+  const head = await fetch("http://127.0.0.1:" + String(port) + "/files/digits.txt", { method: "HEAD", headers: asked });
+  console.log("head", head.status, head.headers.get("content-range") ?? "-");
+  await show("handler body", port, "/hello", ["range"], ["bytes=1-2"]);
+  await show("streamed body", port, "/streamed", ["range"], ["bytes=1-2"]);
+  rmSync(dir, { recursive: true });
+}

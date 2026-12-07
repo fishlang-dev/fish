@@ -867,6 +867,20 @@ void fsh_rt_constants(void (*drop)(void)) {
   fsh_constants_drop = drop;
 }
 
+// A lazy const's state: 0 unmade, 1 being made, 2 ready. The thread that moves it from 0 to 1 makes
+// the value (begin gives 1) and publishes it with end; any other waits until it is ready (begin
+// gives 0). Making it takes once per program, so a waiter yields rather than parks.
+_Bool fsh_rt_once_begin(int32_t *state) {
+  int32_t unmade = 0;
+  if (__atomic_compare_exchange_n(state, &unmade, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) return 1;
+  while (__atomic_load_n(state, __ATOMIC_ACQUIRE) != 2) sched_yield();
+  return 0;
+}
+
+void fsh_rt_once_end(int32_t *state) {
+  __atomic_store_n(state, 2, __ATOMIC_RELEASE);
+}
+
 // What tears the JS engine down, when the program has one, so what JS still holds, like Fish
 // callbacks, is freed before the leak check counts it; after a panic, values it left held keep
 // the engine from being torn down. Only a panic that ends the program counts: one a spawned task
@@ -3025,15 +3039,21 @@ int64_t fsh_rt_now_ms(void) {
   return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
-// The time now as an HTTP Date header writes it, like "Sun, 06 Nov 1994 08:49:37 GMT".
+// The time now as an HTTP Date header writes it, like "Sun, 06 Nov 1994 08:49:37 GMT". Every
+// response a server writes carries one, so each thread formats it once a second and keeps it.
+static _Thread_local time_t fsh_date_second = -1;
+static _Thread_local char fsh_date_text[64];
+
 fsh_str *fsh_rt_http_date(void) {
   fsh_sim_init();
   time_t now = FSH_VIRTUAL ? (time_t)(FSH_SIM_EPOCH_MS / 1000 + fsh_sim_now_ns / 1000000000) : time(NULL);
-  struct tm at;
-  gmtime_r(&now, &at);
-  char text[64];
-  strftime(text, sizeof text, "%a, %d %b %Y %H:%M:%S GMT", &at);
-  return fsh_rt_str_from_cstring(text);
+  if (now != fsh_date_second) {
+    struct tm at;
+    gmtime_r(&now, &at);
+    strftime(fsh_date_text, sizeof fsh_date_text, "%a, %d %b %Y %H:%M:%S GMT", &at);
+    fsh_date_second = now;
+  }
+  return fsh_rt_str_from_cstring(fsh_date_text);
 }
 
 // 'new TextEncoder().encode(s)': its UTF-8 bytes, a lone surrogate becoming U+FFFD, whose
@@ -7116,6 +7136,18 @@ void fsh_rt_unlock(int32_t *word) {
   __atomic_store_n(word, 0, __ATOMIC_SEQ_CST);
   fsh_lock_wake(word);
 }
+
+// 'tryLock': takes the word only if it is free now, else 3, this thread's own hold included,
+// which a wait would never see end; 2 as fsh_rt_lock gives it.
+int32_t fsh_rt_try_lock(int32_t *word, const char *at) {
+  (void)at;
+  int32_t open = 0;
+  if (__atomic_compare_exchange_n(word, &open, fsh_me(), 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+    fsh_locks_held++;
+    return 0;
+  }
+  return open != fsh_me() && fsh_poison_holder(open) ? 2 : 3;
+}
 #else
 // Lock-order checking, in debug builds only, as Linux's lockdep does it. Each Lock and shared
 // value is given an id where it is made, kept in its word while it is free as minus the id, so
@@ -7379,6 +7411,27 @@ void fsh_rt_unlock(int32_t *word) {
   __atomic_store_n(word, free_word, __ATOMIC_SEQ_CST);
   fsh_lock_wake(word);
 }
+
+// 'tryLock' as fsh_rt_lock_at takes it, but only if the word is free now, else 3. A try never
+// waits, so its own taking can't close a cycle and isn't checked; what is taken while it is held
+// is, as at any taking.
+int32_t fsh_rt_try_lock(int32_t *word, const char *at) {
+  int32_t me = fsh_me();
+  int32_t seen = __atomic_load_n(word, __ATOMIC_ACQUIRE);
+  if (seen > 0) return seen != me && fsh_poison_holder(seen) ? 2 : 3;
+  pthread_mutex_lock(&fsh_order_mutex);
+  int32_t id = seen < 0 ? -seen : fsh_order_new(NULL);
+  fsh_order_place(word, id);
+  pthread_mutex_unlock(&fsh_order_mutex);
+  if (!__atomic_compare_exchange_n(word, &seen, me, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 3;
+  if (fsh_order_depth == fsh_order_room) {
+    fsh_order_room = fsh_order_room ? fsh_order_room * 2 : 8;
+    fsh_order_stack = fsh_order_grow(fsh_order_stack, (size_t)fsh_order_room * sizeof *fsh_order_stack);
+  }
+  fsh_order_stack[fsh_order_depth++] = (fsh_order_held){ word, -id, id, at };
+  fsh_locks_held++;
+  return 0;
+}
 #endif
 
 // An RwLock's word: 0 free, n > 0 held by n readers, or minus the token of the thread writing.
@@ -7442,6 +7495,19 @@ int32_t fsh_rt_write_lock(int32_t *word) {
       fsh_lock_pause(word, seen, seen < 0 ? -seen : 0, spins);
     }
   }
+}
+
+// 'tryLock' on an RwLock: its write side only if nobody reads or writes now, else 3.
+int32_t fsh_rt_try_write_lock(int32_t *word, const char *at) {
+  (void)at;
+  int32_t me = fsh_me();
+  if (fsh_reads(word)) return 3;
+  int32_t seen = __atomic_load_n(word, __ATOMIC_RELAXED);
+  if ((seen == 0 || seen == FSH_WRITER_WAITING) && __atomic_compare_exchange_n(word, &seen, -me, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+    fsh_locks_held++;
+    return 0;
+  }
+  return seen < 0 && seen != -me && fsh_poison_holder(-seen) ? 2 : 3;
 }
 
 // A shared value's block: its count, then a Lock's word and the value. Made with one count.
@@ -7699,6 +7765,21 @@ int32_t fsh_rt_semaphore_acquire(fsh_semaphore *s, int64_t slots, fsh_task *task
   return 1;
 }
 
+// 'tryAcquire()': a new Permit of one slot if one is free now, or NULL.
+fsh_permit *fsh_rt_semaphore_try_acquire(fsh_semaphore *s) {
+  pthread_mutex_lock(&s->lock);
+  int32_t taken = s->permits >= 1;
+  if (taken) s->permits--;
+  pthread_mutex_unlock(&s->lock);
+  if (!taken) return NULL;
+  fsh_rt_block_retain(&s->count);
+  fsh_permit *p = fsh_rt_alloc(sizeof(fsh_permit));
+  p->count = 1;
+  p->semaphore = s;
+  p->slots = 1;
+  return p;
+}
+
 // An aborted 'acquire' leaves the waiters. One a release already woke passes that wake on, so
 // the slots it would have taken aren't left with nobody coming for them.
 void fsh_rt_semaphore_leave(fsh_semaphore *s, fsh_task *task, void *tag) {
@@ -7812,6 +7893,38 @@ int32_t fsh_rt_channel_receive(fsh_channel *c, void *out, fsh_task *task, void *
   fsh_task *next = fsh_next_waiter(&c->senders);
   pthread_mutex_unlock(&c->lock);
   if (mine) fsh_task_release(mine);
+  fsh_wake_waiter(next);
+  return 1;
+}
+
+// 'trySend(v)': moves the value in and wakes a receiver, as a send does, giving 1; or leaves it
+// where it is, giving 0, while the ring is full or the channel is closed.
+int32_t fsh_rt_channel_try_send(fsh_channel *c, void *value) {
+  pthread_mutex_lock(&c->lock);
+  if (c->closed || c->length == c->capacity) {
+    pthread_mutex_unlock(&c->lock);
+    return 0;
+  }
+  memcpy(c->ring + (c->head + c->length) % c->capacity * c->size, value, c->size);
+  c->length++;
+  fsh_task *next = fsh_next_waiter(&c->receivers);
+  pthread_mutex_unlock(&c->lock);
+  fsh_wake_waiter(next);
+  return 1;
+}
+
+// 'tryReceive()': moves the oldest value out and wakes a sender, giving 1, or 0 when it holds none.
+int32_t fsh_rt_channel_try_receive(fsh_channel *c, void *out) {
+  pthread_mutex_lock(&c->lock);
+  if (c->length == 0) {
+    pthread_mutex_unlock(&c->lock);
+    return 0;
+  }
+  memcpy(out, c->ring + c->head * c->size, c->size);
+  c->head = (c->head + 1) % c->capacity;
+  c->length--;
+  fsh_task *next = fsh_next_waiter(&c->senders);
+  pthread_mutex_unlock(&c->lock);
   fsh_wake_waiter(next);
   return 1;
 }
@@ -8692,7 +8805,9 @@ void fsh_rt_file_job_release(struct fsh_file_job *job);
 struct fsh_tls_ops;
 struct fsh_sim_sock;
 static void fsh_sim_sock_close(struct fsh_sim_sock *s);
-typedef struct { int64_t count; int fd; int32_t tried; int64_t deadline; struct fsh_file_job *lookup; void *tls; const struct fsh_tls_ops *tls_ops; struct fsh_sim_sock *sim; } fsh_socket;
+// A stream's read and write timeouts are in nanoseconds, 0 for none, and each deadline the time a
+// read or write waiting now gives up, 0 when none waits.
+typedef struct { int64_t count; int fd; int32_t tried; int64_t deadline; struct fsh_file_job *lookup; void *tls; const struct fsh_tls_ops *tls_ops; struct fsh_sim_sock *sim; int64_t read_timeout, write_timeout, read_deadline, write_deadline; } fsh_socket;
 typedef struct fsh_tls_ops {
   int32_t (*read)(fsh_socket *s, int64_t max, fsh_task *task, fsh_array *out, fsh_str **message);
   int32_t (*write)(fsh_socket *s, fsh_array *bytes, int64_t *written, fsh_task *task, fsh_str **message);
@@ -8730,6 +8845,7 @@ static fsh_socket *fsh_socket_new(int fd) {
   s->tls = NULL;
   s->tls_ops = NULL;
   s->sim = NULL;
+  s->read_timeout = s->write_timeout = s->read_deadline = s->write_deadline = 0;
   return s;
 }
 
@@ -11710,6 +11826,14 @@ int32_t fsh_rt_tcp_accept(fsh_socket *listener, fsh_task *task, fsh_socket **out
 void fsh_rt_socket_leave(fsh_socket *s, fsh_task *task) {
   if (!s) return;
   fsh_connect_untimed(s, task);
+  if (s->read_deadline) {
+    fsh_timer_cancel(task, &s->read_deadline, NULL);
+    s->read_deadline = 0;
+  }
+  if (s->write_deadline) {
+    fsh_timer_cancel(task, &s->write_deadline, NULL);
+    s->write_deadline = 0;
+  }
   if (s->sim) {
     fsh_waiters *w = &s->sim->waiters;
     for (fsh_waiter *n = w->head; n;) {
@@ -11732,8 +11856,67 @@ void fsh_rt_socket_leave(fsh_socket *s, fsh_task *task) {
   for (int32_t i = 0; i < count; i++) fsh_task_release(task);
 }
 
+// 'setNoDelay(on)', 'setKeepAlive(on, initialDelay)', 'setReadTimeout(ms)' and 'setWriteTimeout(ms)'
+// on a TcpStream, numbered from 0 in that order, as Node's and Rust's set them: a keepalive's
+// first probe after initialDelay ms, rounded up to whole seconds, or the system's when it is 0; a
+// timeout of 0 for none. A simulated stream has no options to set but its timeouts.
+int32_t fsh_rt_tcp_option(fsh_socket *s, int32_t which, int64_t value, int64_t extra, fsh_str **message) {
+  if (which >= 2) {
+    if (value < 0) return fsh_io_parts(message, "a timeout is a number of milliseconds, or 0 for none", "EINVAL", "setsockopt", NULL);
+    int64_t ns = value > INT64_MAX / 1000000 ? INT64_MAX : value * 1000000;
+    if (which == 2) s->read_timeout = ns;
+    else s->write_timeout = ns;
+    return 1;
+  }
+  if (s->sim) return 1;
+  int on = value != 0;
+  if (which == 0) return setsockopt(s->fd, IPPROTO_TCP, TCP_NODELAY, (const void *)&on, sizeof on) == 0 ? 1 : fsh_io_failed(message, "can't set no-delay", "setsockopt");
+  if (extra < 0) return fsh_io_parts(message, "a keepalive's initial delay is a number of milliseconds, or 0 for the system's", "EINVAL", "setsockopt", NULL);
+#ifdef SO_KEEPALIVE
+  if (setsockopt(s->fd, SOL_SOCKET, SO_KEEPALIVE, (const void *)&on, sizeof on) != 0) return fsh_io_failed(message, "can't set keepalive", "setsockopt");
+#else
+  return fsh_io_parts(message, "this system has no TCP keepalive", "ENOSYS", "setsockopt", NULL);
+#endif
+  if (!on || extra == 0) return 1;
+  int64_t whole = extra / 1000 + (extra % 1000 != 0);
+  int seconds = whole > INT32_MAX ? INT32_MAX : (int)whole;
+#if defined(TCP_KEEPIDLE)
+  if (setsockopt(s->fd, IPPROTO_TCP, TCP_KEEPIDLE, (const void *)&seconds, sizeof seconds) != 0) return fsh_io_failed(message, "can't set keepalive's initial delay", "setsockopt");
+#elif defined(TCP_KEEPALIVE)
+  if (setsockopt(s->fd, IPPROTO_TCP, TCP_KEEPALIVE, (const void *)&seconds, sizeof seconds) != 0) return fsh_io_failed(message, "can't set keepalive's initial delay", "setsockopt");
+#endif
+  return 1;
+}
+
+// A read or write past its stream's timeout fails with ETIMEDOUT, as Rust's set_read_timeout makes
+// a blocking one fail: its first wait sets the deadline and a timer to wake the task by it, and a
+// poll past the deadline leaves the socket's waiters. r is the poll's outcome, 0 while it waits;
+// once it is done the timer is taken off.
+static int32_t fsh_socket_timed(fsh_socket *s, int32_t r, int64_t timeout, int64_t *deadline, fsh_task *task, const char *doing, const char *call, fsh_str **message) {
+  if (r != 0 || !timeout) {
+    if (*deadline) {
+      fsh_timer_cancel(task, deadline, NULL);
+      *deadline = 0;
+    }
+    return r;
+  }
+  int64_t now = fsh_now();
+  if (!*deadline) {
+    *deadline = timeout > INT64_MAX - now ? INT64_MAX : now + timeout;
+    __atomic_fetch_add(&task->refs, 1, __ATOMIC_RELAXED);
+    fsh_timer_add(*deadline, task, NULL, deadline);
+    return 0;
+  }
+  if (now < *deadline) return 0;
+  fsh_timer_cancel(task, deadline, NULL);
+  *deadline = 0;
+  fsh_rt_socket_leave(s, task);
+  errno = ETIMEDOUT;
+  return fsh_io_failed(message, doing, call);
+}
+
 // Polls 'read(max)': up to max bytes, none at the end of the stream, a wait, or 5 with the reason.
-int32_t fsh_rt_tcp_read(fsh_socket *s, int64_t max, fsh_task *task, fsh_array *out, fsh_str **message) {
+static int32_t fsh_tcp_read_once(fsh_socket *s, int64_t max, fsh_task *task, fsh_array *out, fsh_str **message) {
   if (max < 1) {
     char text[96];
     snprintf(text, sizeof text, "'read' needs room for at least 1 byte, not %lld", (long long)max);
@@ -11789,8 +11972,13 @@ int32_t fsh_rt_tcp_read(fsh_socket *s, int64_t max, fsh_task *task, fsh_array *o
   return fsh_io_failed(message, "can't read", "read");
 }
 
+int32_t fsh_rt_tcp_read(fsh_socket *s, int64_t max, fsh_task *task, fsh_array *out, fsh_str **message) {
+  int32_t r = fsh_tcp_read_once(s, max, task, out, message);
+  return fsh_socket_timed(s, r, s->read_timeout, &s->read_deadline, task, "can't read", "read", message);
+}
+
 // Polls 'write(bytes)': sends what is left past *written, waiting while the socket is full.
-int32_t fsh_rt_tcp_write(fsh_socket *s, fsh_array *bytes, int64_t *written, fsh_task *task, fsh_str **message) {
+static int32_t fsh_tcp_write_once(fsh_socket *s, fsh_array *bytes, int64_t *written, fsh_task *task, fsh_str **message) {
   if (s->tls) {
     int32_t r = s->tls_ops->write(s, bytes, written, task, message);
     if (r == 0) fsh_task_wait(task, "tcp.write", 0);
@@ -11850,6 +12038,11 @@ int32_t fsh_rt_tcp_write(fsh_socket *s, fsh_array *bytes, int64_t *written, fsh_
     return fsh_io_failed(message, "can't write", "write");
   }
   return 1;
+}
+
+int32_t fsh_rt_tcp_write(fsh_socket *s, fsh_array *bytes, int64_t *written, fsh_task *task, fsh_str **message) {
+  int32_t r = fsh_tcp_write_once(s, bytes, written, task, message);
+  return fsh_socket_timed(s, r, s->write_timeout, &s->write_deadline, task, "can't write", "write", message);
 }
 
 // Starts connecting a new socket to an address, into *socket_at, or 5 with the reason.
@@ -13561,9 +13754,28 @@ static int32_t fsh_sim_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_
 // ponytail: a panicking task here prints its message but nothing waits to end the process with
 // 101, as a program's main thread does; give libraries a panic hook if that matters.
 static pthread_once_t fsh_background_once = PTHREAD_ONCE_INIT;
+
+// One worker per core, or as many as FISH_WORKERS gives, for a container whose CPU quota is below
+// its cores. As Tokio treats TOKIO_WORKER_THREADS, anything but a positive whole number ends the
+// program at start rather than running with a guess.
+static int64_t fsh_worker_count(void) {
+  const char *given = getenv("FISH_WORKERS");
+  if (!given) {
+    long cores = sysconf(_SC_NPROCESSORS_ONLN);
+    return cores > 0 ? cores : 1;
+  }
+  char *end = NULL;
+  errno = 0;
+  long long n = strtoll(given, &end, 10);
+  if (*given < '0' || *given > '9' || *end != '\0' || errno != 0 || n < 1) {
+    fflush(NULL);
+    fprintf(stderr, "FISH_WORKERS must be a whole number of worker threads, at least 1, not '%s'\n", given);
+    exit(101);
+  }
+  return (int64_t)n;
+}
 static void fsh_background_start(void) {
-  long cores = sysconf(_SC_NPROCESSORS_ONLN);
-  fsh_workers = cores > 0 ? cores : 1;
+  fsh_workers = fsh_worker_count();
   fsh_queue *queues = calloc(fsh_workers, sizeof(fsh_queue));
   fsh_threads = calloc(fsh_workers, sizeof(pthread_t));
   fsh_queues = queues;
@@ -13589,8 +13801,7 @@ static void fsh_rt_start_background(void) {
 int32_t fsh_rt_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, void *frame, int64_t frame_size, int64_t output_size, void *out, const char *name, const char *site) {
   fsh_sim_init();
   if (fsh_sim_active) return fsh_sim_run(poll, drop, drop_output, frame, frame_size, output_size, out, name, site);
-  long cores = sysconf(_SC_NPROCESSORS_ONLN);
-  fsh_workers = cores > 0 ? cores : 1;
+  fsh_workers = fsh_worker_count();
   fsh_queues = calloc(fsh_workers, sizeof(fsh_queue));
   fsh_threads = calloc(fsh_workers, sizeof(pthread_t));
   fsh_main_task = fsh_rt_spawn(poll, drop, drop_output, frame, frame_size, output_size, name, site);
