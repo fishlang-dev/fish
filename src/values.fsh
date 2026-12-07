@@ -3291,7 +3291,7 @@ export class Expressions<C extends Context> implements Union<C> {
       if (given.kind === "string" && names.size > 0) {
         for (const m of given.value.matchAll(/\$\$|\$<([^>]*)>/g)) {
           const group = m[1];
-          if (group !== undefined && !names.has(group)) throw new CompileError("E0508", `the regex has no group named '${group}' for '${m[0]}'`, given.start, given.end);
+          if (group !== undefined && !names.has(group)) throw new CompileError("E0508", `the regex has no group named '${group}' for '${m[0]}'${didYouMean(group, names)}`, given.start, given.end);
         }
       }
       if (t !== "string") this.coerce(given, t, "string", "");

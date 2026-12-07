@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { didYouMean } from "./suggest.fsh";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildFor, fileEnd, fileStart, type BuildInfo, type Compilation } from "./compilation.fsh";
@@ -868,7 +869,7 @@ export function flatten(compilation: Mut<Compilation>, loaded: Mut<Loaded>, libr
         const missing = name === "default" ? "no default export" : `no export named '${name}'`;
         throw new CompileError(inner ? "E0903" : "E0902", inner ? `'${name}' is private to the package '${owner.name}'; only what its lib ${owner.lib} exports is public` : `the package '${owner.name}' has ${missing} in its lib ${owner.lib}${hidden}`, at.start, at.end);
       }
-      throw new CompileError("E0902", name === "default" ? `'${from.file}' has no default export; add 'export default' before what it should give${hidden}` : `'${from.file}' has no export named '${name}'${hidden}`, at.start, at.end);
+      throw new CompileError("E0902", name === "default" ? `'${from.file}' has no default export; add 'export default' before what it should give${hidden}` : `'${from.file}' has no export named '${name}'${hidden !== "" ? hidden : didYouMean(name, [...all[imp.from]!.exports.keys()])}`, at.start, at.end);
     }
   }
   const taken = settledUniques(all);
