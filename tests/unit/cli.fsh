@@ -219,6 +219,20 @@ test("fishc run builds and runs a program with its arguments and exit code", () 
   removed(root);
 }, { timeout: 30_000 });
 
+test("--comptime-depth and --comptime-steps raise or lower comptime's limits, and say so when reached", () => {
+  const root = scratch("fish-cli-");
+  const program = `function deep(n: i64): i64 { return n === 0 ? 0 : 1 + deep(n - 1); }\nfunction count(n: i64): i64 {\n  let t = 0;\n  for (let i = 0; i < n; i++) t += i;\n  return t;\n}\nfunction main() { console.log(comptime deep(1500), comptime count(10)); }\n`;
+  const p = dir(root, "limits", [["fish.toml", `[package]\nname = "limits"\nversion = "0.1.0"\n`], ["deep.fsh", program]]);
+  const stopped = fishcIn(p, ["run", "deep.fsh"]);
+  assert(stopped.code === 1 && stopped.err.includes("nests calls more than 1000 deep") && stopped.err.includes("--comptime-depth"), `default depth: code ${stopped.code}, stderr: ${stopped.err}`);
+  ran(fishcIn(p, ["run", "--comptime-depth", "2000", "deep.fsh"]), 0, "1500 45\n", "", "fishc run --comptime-depth 2000");
+  const steps = fishcIn(p, ["run", "--comptime-depth", "2000", "--comptime-steps", "50", "deep.fsh"]);
+  assert(steps.code === 1 && steps.err.includes("took more than 50 steps") && steps.err.includes("--comptime-steps"), `50 steps: code ${steps.code}, stderr: ${steps.err}`);
+  const zero = fishcIn(p, ["check", "--comptime-steps", "0", "deep.fsh"]);
+  assert(zero.code !== 0 && zero.err.includes("--comptime-steps takes a whole number of steps above 0, not '0'"), `0 steps: code ${zero.code}, stderr: ${zero.err}`);
+  removed(root);
+}, { timeout: 60_000 });
+
 test("fishc explain prints a code's explanation, and refuses a code that isn't one", () => {
   const root = scratch("fish-cli-");
   const explained = fishcIn(root, ["explain", "e0201"]);

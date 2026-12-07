@@ -67,6 +67,8 @@ export type Counts = { enums: usize; expansions: usize; constants: usize; checks
 // `checkCache`: false where a run must check rather than read a check from the cache directory.
 // `borrows`: when present, the move checker adds each move and loan it makes here, for a run
 // that shows them; no check reads it.
+// `comptimeSteps`, `comptimeDepth`: the limits `--comptime-steps` and `--comptime-depth` give comptime
+// code in place of the interpreter's own.
 
 export type Session = {
   locking: Locking;
@@ -79,6 +81,8 @@ export type Session = {
   // the tables of instances that are never compiled as each one's check ends.
   plain?: boolean;
   borrows?: BorrowEvent[];
+  comptimeSteps?: i64;
+  comptimeDepth?: i64;
   // What `std:build` tells a program: the target, whether the build is a release one, and each
   // `--flag`; undefined is a dev build for the host with no flags.
   build?: BuildInfo;
@@ -125,7 +129,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
     fileNames = copied;
   }
   return {
-    session: { locking: { locked: false }, engineHook: c.session.engineHook, std: { tree: [], cached: false, parses: 0 }, build: c.session.build === undefined ? undefined : buildFor(c.session.build, undefined, c.session.build!.release) },
+    session: { locking: { locked: false }, engineHook: c.session.engineHook, std: { tree: [], cached: false, parses: 0 }, build: c.session.build === undefined ? undefined : buildFor(c.session.build, undefined, c.session.build!.release), comptimeSteps: c.session.comptimeSteps, comptimeDepth: c.session.comptimeDepth },
     ids: { last: c.ids.last },
     rewrites: new Rewrites(),
     names: copyNames(c.names),
