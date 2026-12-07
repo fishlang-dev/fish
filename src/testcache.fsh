@@ -1,0 +1,99 @@
+// What `fishc test` keeps about a package between runs, and how `--shard` slices its test files.
+import { createHash } from "node:crypto";
+import { readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { cacheDir, partial } from "./mathlib.fsh";
+
+// How long a file's tests took together in the last full run, in milliseconds, the file named
+// relative to its package.
+type FileTime = { file: string; ms: f64 };
+
+// The package's test cache as stored.
+type Stored = { times: FileTime[] };
+
+// Where the package at `dir` keeps its test cache, named by the package's real path.
+/** @throws {IoError} */
+function cachePath(dir: string): string {
+  let hash = createHash("sha256");
+  hash.update(realpathSync(dir));
+  return join(cacheDir(), "tests", `${hash.digest("hex").slice(0, 16)}.json`);
+}
+
+function stored(dir: string): Stored {
+  try {
+    return JSON.parse<Stored>(readFileSync(cachePath(dir), "utf8"));
+  } catch (_e) {
+    return { times: [] };
+  }
+}
+
+// Each file's stored time, by its path relative to the package; none when the cache is missing
+// or unreadable, which only costs a balanced shard.
+export function readTimes(dir: string): Map<string, f64> {
+  let times = new Map<string, f64>();
+  const kept = stored(dir);
+  for (const t of kept.times) times.set(t.file, t.ms);
+  return times;
+}
+
+// Stores `ran`'s times over those kept, through a rename so a run reading never sees half a file.
+// A failure to write is ignored: the cache only ever balances shards.
+export function keepTimes(dir: string, ran: Ref<Map<string, f64>>) {
+  if (ran.size === 0) return;
+  let times = readTimes(dir);
+  for (const [file, ms] of ran) times.set(file, ms);
+  let kept: Stored = { times: [] };
+  for (const [file, ms] of times) kept.times.push({ file, ms });
+  kept.times.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+  try {
+    const path = cachePath(dir);
+    const temp = partial(path);
+    writeFileSync(temp, JSON.stringify(kept));
+    renameSync(temp, path);
+  } catch (_e) {}
+}
+
+// `<i>/<n>` as `--shard` takes it, `i` from 1 to `n`, or undefined.
+export function parseShard(text: string): { index: usize; count: usize } | undefined {
+  const m = /^([1-9][0-9]{0,5})\/([1-9][0-9]{0,5})$/.exec(text);
+  if (m === null) return undefined;
+  const index = (Number(m[1]!) ?? 0) as usize;
+  const count = (Number(m[2]!) ?? 0) as usize;
+  return index <= count ? { index, count } : undefined;
+}
+
+// The files of shard `index` of `count`, in their given order. `keys` names each file as `times`
+// does. Heaviest first, each file goes to the lightest shard, the lowest on a tie; a file's weight
+// is its stored time, the mean of the stored ones when it has none, or 1 for all when none has one.
+// Every job given the same files and times picks the same slices.
+export function shardOf(files: Ref<string[]>, keys: Ref<string[]>, index: usize, count: usize, times: Ref<Map<string, f64>>): string[] {
+  let sum: f64 = 0;
+  let known: usize = 0;
+  for (const k of keys) {
+    const ms = times.get(k);
+    if (ms !== undefined) {
+      sum += ms;
+      known++;
+    }
+  }
+  const fallback: f64 = known === 0 ? 1 : sum / (known as f64);
+  let weights: f64[] = [];
+  let order: usize[] = [];
+  for (let i: usize = 0; i < keys.length; i++) {
+    weights.push(known === 0 ? 1 : times.get(keys[i]!) ?? fallback);
+    order.push(i);
+  }
+  order.sort((a, b) => (weights[a]! !== weights[b]! ? (weights[b]! > weights[a]! ? 1 : -1) : keys[a]! < keys[b]! ? -1 : keys[a]! > keys[b]! ? 1 : 0));
+  let loads: f64[] = [];
+  for (let s: usize = 0; s < count; s++) loads.push(0);
+  let picked = new Set<usize>();
+  for (const i of order) {
+    let lightest: usize = 0;
+    for (let s: usize = 1; s < count; s++) if (loads[s]! < loads[lightest]!) lightest = s;
+    loads[lightest] = loads[lightest]! + weights[i]!;
+    if (lightest + 1 === index) picked.add(i);
+  }
+  let out: string[] = [];
+  for (let i: usize = 0; i < files.length; i++) if (picked.has(i)) out.push(files[i]!);
+  return out;
+}
