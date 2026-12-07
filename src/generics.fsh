@@ -39,8 +39,9 @@ export function placeholders<R extends BoundResolver>(r: Mut<R>, params: Ref<Typ
   let scope = new Map<string, Type>();
   let defaulted = false;
   for (const p of params) {
-    if (p.modifiers.includes("const")) throw new CompileError("E0801", "'const' type parameters are not supported yet", p.start, p.end);
-    if (p.modifiers.length > 0 && !variance) throw new CompileError("E0106", `'${p.modifiers[0]}' can only be written on a type parameter of a class, an interface or a type alias`, p.start, p.end);
+    if (p.modifiers.includes("const") && variance) throw new CompileError("E0801", "'const' type parameters of classes, interfaces and type aliases aren't supported; write 'const' on a function's or a method's type parameter", p.start, p.end);
+    const variant = p.modifiers.find((m) => m !== "const");
+    if (variant !== undefined && !variance) throw new CompileError("E0106", `'${variant}' can only be written on a type parameter of a class, an interface or a type alias`, p.start, p.end);
     if (p.default !== undefined) defaulted = true;
     else if (defaulted) throw new CompileError("E0106", `required type parameter '${p.name}' can't follow one with a default`, p.start, p.end);
     let bound: ObjectType | InterfaceType | undefined = undefined;
