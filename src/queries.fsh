@@ -4,14 +4,15 @@
 // the bodies that changed. `fishc build`, `fishc check` and `fishc watch` all drive it; the
 // language server holds one per program, and the cache on disk reads and writes one here.
 import { listedFiles } from "./reads.fsh";
-import { readsOf, sqlSchemaOf } from "./manifest.fsh";
+import { MANIFEST, readsOf, sqlSchemaOf } from "./manifest.fsh";
+import { LOCKFILE } from "./dependencies.fsh";
 import { readFileSync, realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import type { InstanceId } from "./arenas.fsh";
 import { expanded, sourced } from "./analysis.fsh";
 import { checkKeeping, recheckKept, type Checked, type CheckerParts } from "./check.fsh";
 import { newCompilation, partEnd, partStart, stageEnd, stageStart, stopAfter, type Compilation, type Session, type SqlSchemaFile } from "./compilation.fsh";
-import { checkKey, checkPath, compilerDigest, readCheck, writeCheck, type Envelope } from "./checkcache.fsh";
+import { CHECK_FORMAT, checkKey, checkPath, compilerDigest, readCheck, writeCheck, writtenWarnings, type Envelope } from "./checkcache.fsh";
 import { CompileError, copyNames, type Source } from "./diag.fsh";
 import { classified, type Changed, type Edit, type Replaced } from "./edits.fsh";
 import { composedMoves, loadedContents, reloaded, spillFrom, takenBodies, textIn, unchanged, type Kept } from "./incremental.fsh";
@@ -25,6 +26,9 @@ import { FILE_SPAN } from "./program.fsh";
 // What one program is checked with: everything a check of it needs that is not the check itself.
 // A kept check is passed in and handed back rather than held here, since it is an owned value
 // whose every move is a copy of the checker's tables; whoever generates from one keeps it.
+// A program loaded and keyed, not yet checked.
+export type Prepared = { compilation: Compilation; loaded: Loaded; contents: Map<string, string | undefined>; key: string };
+
 export class Queries {
   entry: string;
   manifest: string | undefined;
@@ -48,6 +52,18 @@ export class Queries {
   /** @throws {CompileError | Error | IoError} */
   checked(this: Ref<this>, session: Session, looked: Mut<string[]>, kept: Kept | undefined): Kept {
     return checkedFrom(session, this.entry, looked, kept, this.manifest, this.open, this.editing);
+  }
+
+  // The program loaded and keyed, for a build to look for its output before it checks.
+  /** @throws {CompileError | Error | IoError} */
+  prepared(this: Ref<this>, session: Session, looked: Mut<string[]>): Prepared {
+    return preparedFrom(session, this.entry, looked, this.manifest, this.open, this.editing);
+  }
+
+  // What `prepared` loaded, checked afresh.
+  /** @throws {CompileError | Error | IoError} */
+  checkedPrepared(this: Ref<this>, prepared: Prepared): Kept {
+    return checkedPrepared(prepared, this.editing);
   }
 }
 
@@ -82,6 +98,13 @@ function checkedFrom(session: Session, file: string, looked: Mut<string[]>, kept
 // The program loaded and checked afresh, with what to keep of it.
 /** @throws {CompileError | Error | IoError} */
 function checkedAfresh(session: Session, file: string, looked: Mut<string[]>, manifest: string | undefined, open: Ref<Map<string, string>>, editing: boolean): Kept {
+  return checkedPrepared(preparedFrom(session, file, looked, manifest, open, editing), editing);
+}
+
+// The program loaded, with every file it read and the key they give its check: "" when the cache
+// is off. A build looks for its output under that key before deciding to check at all.
+/** @throws {CompileError | Error | IoError} */
+function preparedFrom(session: Session, file: string, looked: Mut<string[]>, manifest: string | undefined, open: Ref<Map<string, string>>, editing: boolean): Prepared {
   const manifestText = manifest !== undefined ? textIn(open, manifest!) : undefined;
   const src = textIn(open, file);
   let compilation = newCompilation(session);
@@ -93,14 +116,31 @@ function checkedAfresh(session: Session, file: string, looked: Mut<string[]>, ma
   if (compilation.reads !== undefined) {
     for (const path of listedFiles(compilation.reads!)) contents.set(path, textIn(open, path));
   }
+  // So does every package's manifest and lockfile: a grant or a stated capability changed there
+  // changes what the check allows.
+  if (loaded.fish !== undefined) {
+    for (const p of loaded.fish!) {
+      for (const name of [MANIFEST, LOCKFILE]) {
+        const path = join(p.dir, name);
+        if (!contents.has(path)) contents.set(path, textIn(open, path));
+      }
+    }
+  }
   // So does the schema `sql` templates are checked against.
   if (compilation.sql !== undefined) contents.set(compilation.sql!.path, textIn(open, compilation.sql!.path));
   // std:build's text is made from the build's target and flags rather than read, so it keys too.
   let entry = file;
   for (const m of loaded.modules) if (m.path === "std:build") entry = `${file}\0${m.src}`;
   const key = cached(compilation.session) ? checkKey(compilerDigest(), entry, editing, false, contents) : "";
-  // The check on disk is looked for before this one is made, since restoring it is what the cache
-  // is for. Until it carries the state, a hit is only noted and the check still runs.
+  return { compilation, loaded, contents, key };
+}
+
+// The program `prepared` loaded, checked.
+/** @throws {CompileError | Error | IoError} */
+function checkedPrepared(prepared: Prepared, editing: boolean): Kept {
+  let { compilation, loaded, contents, key } = prepared;
+  // The check on disk is noted, but what is checked here is kept for a rebuild or an editor, which
+  // need the checked program itself; only `fishc check` takes the warnings a hit gives instead.
   const found = key !== "" ? readCheck(checkPath(key), key) : undefined;
   noteCache(compilation.session, found !== undefined ? "cache hit" : "cache miss");
   let made = checkedLoaded(compilation, loaded, false, editing);
@@ -119,11 +159,11 @@ function noteCache(session: Mut<Session>, note: string): void {
   if (session.timings !== undefined) session.timings!.notes.set("check", note);
 }
 
-// Writes the check for `key` to the cache. Until the state is encoded, that is the envelope and
-// its counts alone. A cache that cannot be written is not a failure.
+// Writes the check for `key` to the cache: its envelope and its warnings, which `fishc check` gives
+// back for an unchanged program. A cache that cannot be written is not a failure.
 function kept(key: string, checked: Ref<Checked>): void {
-  const envelope: Envelope = { format: 1, key, instances: checked.tables.arenas.instanceCount(), bodies: checked.tables.arenas.bodyCount(), classes: checked.tables.arenas.classCount(), entries: 0 };
-  writeCheck(checkPath(key), envelope, "");
+  const envelope: Envelope = { format: CHECK_FORMAT, key, instances: checked.tables.arenas.instanceCount(), bodies: checked.tables.arenas.bodyCount(), classes: checked.tables.arenas.classCount(), entries: 0 };
+  writeCheck(checkPath(key), envelope, writtenWarnings(checked.warnings));
 }
 
 // The kept program checked again after edits to its own files, rechecking only their bodies when

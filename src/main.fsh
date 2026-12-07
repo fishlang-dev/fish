@@ -67,11 +67,11 @@ import { listening, nextChanges, received, SETTLE_MS, snapshot, watchedFiles, wa
 import { develop, HANDLERS_C, HOST_C, hostSource, stateShapes, type Handlers } from "./dev.fsh";
 import { cachedScript, keepScript, scriptBuildPath } from "./scripts.fsh";
 import { type Kept } from "./incremental.fsh";
-import { checkedProgram, checkedSource, Queries } from "./queries.fsh";
+import { checkedProgram, checkedSource, Queries, type Prepared } from "./queries.fsh";
 import { fileAt } from "./program.fsh";
 import { programMade, STD_BASE } from "./std.fsh";
 import { serveDaemon, viaDaemon, type DaemonRequest, type Served } from "./daemon.fsh";
-import { compilerDigest } from "./checkcache.fsh";
+import { checkPath, compilerDigest, outputKey, readCheck, readOutput, readWarnings, writeOutput, type Output } from "./checkcache.fsh";
 import { sbomOf } from "./sbom.fsh";
 
 export type Panic = "unwind" | "abort";
@@ -165,7 +165,19 @@ export function checkProgram(session: Session, file: string): CompileError[] {
 function checkedFile(session: Session, file: string): { warnings: CompileError[]; session: Session } {
   let looked: string[] = [];
   let queries = new Queries(file, undefined, new Map<string, string>());
-  const kept = queries.checked(session, looked, undefined);
+  let prepared = queries.prepared(session, looked);
+  // An unchanged program's check passed before, so its warnings are all a check gives again.
+  const found = prepared.key === "" ? undefined : readCheck(checkPath(prepared.key), prepared.key);
+  const replayed = found === undefined ? undefined : readWarnings(found!.state);
+  if (replayed !== undefined) {
+    let warnings = replayed!;
+    for (let i: usize = 0; i < warnings.length; i++) warnings[i]!.sources = [...prepared.loaded.sources];
+    let { compilation } = prepared;
+    let back = compilation.session;
+    if (back.timings !== undefined) back.timings!.notes.set("check", "cache hit");
+    return { warnings, session: back };
+  }
+  const kept = queries.checkedPrepared(prepared);
   let { checked } = kept;
   return { warnings: checked.warnings, session: checked.tables.session };
 }
@@ -525,7 +537,16 @@ function built(session: BuildSession, file: string, out: string, release: boolea
 // build, are dropped as it returns: clang then compiles with nothing of them held beside it.
 /** @throws {CompileError | Error | IoError | JsonError} */
 function readied(core: Session, caches: Caches, file: string, release: boolean, panic: Panic, leaks: boolean, debug: boolean, looked: Mut<string[]>, target: Ref<Target>, profile: Profiling = false): { natives: Natives; split: { cached: Unit[]; program: string; times: [string, f64][] }; shim: Shim | undefined; warnings: CompileError[]; building: BuildSession; names: string } {
-  let made = compiledKept(core, file, release, panic, leaks, debug, looked, undefined, undefined, false, profile);
+  let queries = new Queries(file, undefined, new Map<string, string>());
+  let given = core;
+  given.build = buildFor(given.build, undefined, release);
+  given.plain = true;
+  let prepared = queries.prepared(given, looked);
+  // An unchanged program built the same way links from what its last build kept, unchecked.
+  const key = prepared.key === "" ? "" : outputKey(prepared.key, `${target.triple}\0${target.compile.join(" ")}`, target.sanitize, release, panic, leaks, debug, profile === "heap" ? "heap" : profile ? "cpu" : "none");
+  const found = key === "" ? undefined : readOutput(key);
+  if (found !== undefined) return linkedFrom(found!, prepared, caches, release, target, leaks, profile);
+  let made = generatedKept(queries.checkedPrepared(prepared), file, release, panic, leaks, debug, false, false, profile);
   const instrumenting = stageStart(made.kept.checked.tables.session);
   const ir = instrumentedPieces(made.ir, target);
   const shim = rustShim(made.kept.loaded.rust, made.kept.checked);
@@ -540,8 +561,31 @@ function readied(core: Session, caches: Caches, file: string, release: boolean, 
   const split = parts(ir, symbols, release, target, debug);
   stageEnd(session, "split", splitting);
   if (session.timings !== undefined) for (const [name, ms] of split.times) session.timings!.ms.set(name, ms);
+  // A build calling Rust keeps nothing: its shim's library lives outside this cache.
+  if (key !== "" && shim === undefined) writeOutput(key, split.cached, split.program, runtimeMarks(ir), names, made.warnings);
   const building = together(session, caches);
   return { natives: nativesOf(ir, release, target, leaks, profile), split, shim, warnings: made.warnings, building, names };
+}
+
+// What `readied` gives, from a build's kept output: the runtime's units are chosen again from the
+// IR lines that choose them, so a library installed or removed since is found as a fresh build
+// would find it.
+/** @throws {IoError} */
+function linkedFrom(found: Output, prepared: Prepared, caches: Caches, release: boolean, target: Ref<Target>, leaks: boolean, profile: Profiling): { natives: Natives; split: { cached: Unit[]; program: string; times: [string, f64][] }; shim: Shim | undefined; warnings: CompileError[]; building: BuildSession; names: string } {
+  let { compilation } = prepared;
+  let session = compilation.session;
+  if (session.timings !== undefined) session.timings!.notes.set("check", "output cache hit");
+  const marks = [found.marks];
+  const times: [string, f64][] = [];
+  let warnings = found.warnings;
+  for (let i: usize = 0; i < warnings.length; i++) warnings[i]!.sources = [...prepared.loaded.sources];
+  return { natives: nativesOf(marks, release, target, leaks, profile), split: { cached: found.units, program: found.program, times }, shim: undefined, warnings, building: together(session, caches), names: found.names };
+}
+
+// The IR's lines `nativesOf` chooses the runtime's units and libraries from, each once.
+function runtimeMarks(ir: Ref<string[]>): string {
+  const shim = linesWith(ir, "; fsh.c ").filter((l) => l.startsWith("; fsh.c "));
+  return [...linesWith(ir, "fsh_rt_").filter((l) => !l.startsWith("; fsh.c ")), ...shim].join("\n");
 }
 
 // The session a check's tables hold, the rest of what was kept dropped as this returns.
@@ -602,6 +646,12 @@ export function compiledKept(session: Session, file: string, release: boolean, p
     for (const name of FRONT_END) after += start.checked.tables.session.timings!.ms.get(name) ?? 0;
     start.checked.tables.session.timings!.ms.set("reload", performance.now() - began - (after - before));
   }
+  return generatedKept(start, file, release, panic, leaks, debug, reusing, keep, profile);
+}
+
+// The IR of a program checked as `compiledKept` checks one, with its warnings and what to keep.
+/** @throws {CompileError | Error | IoError | JsonError} */
+function generatedKept(start: Kept, file: string, release: boolean, panic: Panic, leaks: boolean, debug: boolean, reusing: boolean, keep: boolean, profile: Profiling): { ir: string[]; warnings: CompileError[]; kept: Kept; helpers: Map<string, string> } {
   const failed = start.checked.tables.session.failed;
   start.checked.tables.session.failed = undefined;
   const sources = [...start.loaded.sources];
