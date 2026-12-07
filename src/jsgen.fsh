@@ -12,7 +12,6 @@ import type { Declarator, Expr, ObjectProp, Param, Pattern, PropertyName, Span, 
 import { STD_BASE } from "./std.fsh";
 import type { Tables } from "./compilation.fsh";
 import { idOf, isFloat, isInteger, literalText, type ClassType, type Integer, type Type, type Typing } from "./typing.fsh";
-import { printStream } from "./values.fsh";
 import { jsRuntime } from "./jsruntime.fsh";
 
 export type JsOptions = { src: string; file: string; sources: Source[]; release: boolean; library: boolean };
@@ -822,8 +821,7 @@ class JsEmitter {
         const t = this.integer(this.typeOf(a));
         parts.push(t !== undefined && t !== "bigint" && heldAs(t!) === "big" ? `$fsh.text(${text})` : text);
       }
-      const stream = callee.kind === "member" ? callee.name : "log";
-      return `console.${printStream(callee) === 1 ? "log" : stream}(${parts.join(", ")})`;
+      return `console.${callee.kind === "member" ? callee.name : "log"}(${parts.join(", ")})`;
     }
     const asserted = this.checked.tables.asserts.get(e);
     if (asserted !== undefined) {

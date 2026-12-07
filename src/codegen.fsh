@@ -1635,7 +1635,8 @@ class Codegen implements PrintHost, ComptimeHost {
   }
 
   printer(this: Mut<this>, stream: 1 | 2): Printer<Codegen> {
-    return new Printer(this, stream);
+    const held = this.tables.consoleGroups.size > 0;
+    return new Printer(this, stream, held);
   }
 
   convert(this: Mut<this>, v: string, from: Type, to: Type): string {
@@ -7548,18 +7549,16 @@ class Codegen implements PrintHost, ComptimeHost {
 
 
   // util.format's call: each argument described for the runtime's routine, which formats them.
-  formatted(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
-    const n = e.args.length;
+  formatted(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, from: usize = 0): string {
+    const n = e.args.length - from;
     const slots = this.alloca(`[${n} x ${FARG}]`);
-    const needs = this.formatNeeds(e.args);
-    let iAt: usize = 0;
-    for (const a of e.args) {
-      const i = iAt;
-      iAt++;
-      const v = a.kind === "string" ? this.text(a.value) : this.operand(a, e.args, (i + 1) as usize);
+    const needs = this.formatNeeds(e.args, from);
+    for (let i: usize = 0; i < n; i++) {
+      const a: Ref<Expr> = e.args[from + i]!;
+      const v = a.kind === "string" ? this.text(a.value) : this.operand(a, e.args, from + i + 1);
       const at = this.temp();
       this.emit(`${at} = getelementptr [${n} x ${FARG}], ptr ${slots}, i32 0, i32 ${i}`);
-      this.describe(at, v, this.printedType(a), needs[i as usize]!);
+      this.describe(at, v, this.printedType(a), needs[i]!);
     }
     const result = this.temp();
     const line = `call ptr @fsh_rt_format(ptr ${slots}, i64 ${n}, ptr ${this.panicAt({ start: e.start, end: e.end })})`;
@@ -7576,9 +7575,9 @@ class Codegen implements PrintHost, ComptimeHost {
 
   // Whether a first argument may be a format, a string with more arguments after it, as Node
   // formats one: a literal holding a percent sign, or a string known only at run time.
-  formats(this: Mut<this>, args: Ref<Expr[]>): boolean {
-    if (args.length < 2) return false;
-    const first: Ref<Expr> = args[0]!;
+  formats(this: Mut<this>, args: Ref<Expr[]>, from: usize = 0): boolean {
+    if (args.length < from + 2) return false;
+    const first: Ref<Expr> = args[from]!;
     if (first.kind === "string") return first.value.includes("%");
     const t = this.tables.typing.lower(this.printedType(first));
     const text = (cg: Mut<Codegen>, m: Type) => {
@@ -7592,19 +7591,84 @@ class Codegen implements PrintHost, ComptimeHost {
 
   // What each argument's description needs: a literal format says which specifier takes each,
   // so only that is built; one read at run time may ask anything of any.
-  formatNeeds(this: Mut<this>, args: Ref<Expr[]>): { text: boolean; depth: i64 }[] {
-    const format = args.length >= 2 && args[0]!.kind === "string" ? textOf(args[0]!) : undefined;
+  formatNeeds(this: Mut<this>, args: Ref<Expr[]>, from: usize = 0): { text: boolean; depth: i64 }[] {
+    const n = args.length - from;
+    const format = n >= 2 && args[from]!.kind === "string" ? textOf(args[from]!) : undefined;
+    let needs: { text: boolean; depth: i64 }[] = [];
     if (format === undefined) {
-      const inspected = !this.formats(args);
-      return args.map(() => (inspected ? { text: false, depth: 2 } : { text: true, depth: 4 }));
+      const inspected = !this.formats(args, from);
+      for (let i: usize = 0; i < n; i++) needs.push(inspected ? { text: false, depth: 2 } : { text: true, depth: 4 });
+      return needs;
     }
-    const { specs, rest } = formatPlan(format, args.length);
+    const { specs, rest } = formatPlan(format, n);
     const DEPTHS: Record<string, i64> = { s: 0, O: 2, o: 4 };
-    return args.map((_, i) => {
-      if (i === 0 || (i as usize) >= rest) return { text: false, depth: 2 };
-      const spec = specs[(i - 1) as usize]!;
-      return { text: "dif".includes(spec), depth: DEPTHS[spec] ?? -1 };
-    });
+    for (let i: usize = 0; i < n; i++) {
+      if (i === 0 || i >= rest) needs.push({ text: false, depth: 2 });
+      else {
+        const spec = specs[i - 1]!;
+        needs.push({ text: "dif".includes(spec), depth: DEPTHS[spec] ?? -1 });
+      }
+    }
+    return needs;
+  }
+
+  // A print: `console.log` and its kin, and `print`. Every argument runs before anything prints,
+  // as in JavaScript, and a first argument that may be a format prints what format gives.
+  // `console.assert` prints, as Node's does, only when its condition fails, and `console.trace`
+  // ends with the call's place.
+  printing(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): void {
+    const name = e.callee.kind === "member" ? e.callee.name : "log";
+    const from: usize = name === "assert" ? 1 : 0;
+    const condition = from > 0 ? this.value(e.args[0]!) : "";
+    let pieces: (string | [string, Type])[] = [];
+    if (this.formats(e.args, from)) {
+      // The statement releases the line, as it does a format call's value it drops.
+      const piece: [string, Type] = [this.formatted(e, from), "string"];
+      pieces.push(piece);
+    } else {
+      const evaluated = e.args.map((a, i) => ((i as usize) < from || a.kind === "string" ? "" : this.operand(a, e.args, (i as usize) + 1)));
+      for (let i = from; i < e.args.length; i++) {
+        const a: Ref<Expr> = e.args[i]!;
+        if (a.kind === "string") pieces.push(a.value);
+        else {
+          const piece: [string, Type] = [evaluated[i]!, this.cur().spelled?.get(a) ?? this.valueType(a)];
+          pieces.push(piece);
+        }
+      }
+    }
+    const said = e.args.length > from;
+    // Node joins its prefix to a message that is a string, and puts it before any other.
+    const text = (cg: Mut<Codegen>, a: Ref<Expr>) => {
+      const t = cg.tables.typing.lower(cg.printedType(a));
+      const r = cg.recOf(t);
+      return t === "string" || (r?.kind === "literal" && typeof r.value === "string");
+    };
+    if (name === "assert") pieces.unshift(said && text(this, e.args[from]!) ? "Assertion failed:" : "Assertion failed");
+    if (name === "trace") pieces.unshift(said ? "Trace:" : "Trace");
+    let done = "";
+    if (name === "assert") {
+      const fail = this.label();
+      done = this.label();
+      this.emit(`br i1 ${condition}, label %${done}, label %${fail}`);
+      this.startBlock(fail);
+    }
+    const suffix = name === "trace" ? `\n    at ${this.where({ start: e.start, end: e.end })}` : "";
+    this.printer(printStream(e.callee)).write(pieces, suffix);
+    if (done !== "") {
+      this.emit(`br label %${done}`);
+      this.startBlock(done);
+    }
+    if (name === "group") this.emit("call void @fsh_rt_console_group(i32 1)");
+  }
+
+  // `console.time`, `timeEnd`, `count` and `groupEnd`, which the runtime keeps and prints.
+  consoleCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, name: string): void {
+    if (name === "groupEnd") {
+      this.emit("call void @fsh_rt_console_group(i32 -1)");
+      return;
+    }
+    const label = e.args.length > 0 ? this.operand(e.args[0]!, e.args, 1) : this.text("default");
+    this.emit(`call void @fsh_rt_console_${name === "timeEnd" ? "time_end" : name}(ptr ${label})`);
   }
 
 
@@ -12174,27 +12238,13 @@ class Codegen implements PrintHost, ComptimeHost {
         if (!this.cur().types.has(e)) this.pending.push({ v: result, type: "string" });
         return result;
       }
-      // A print whose first argument may be a format prints what format gives.
-      if (this.tables.printCalls.has(e) && this.formats(e.args)) {
-        const line = this.formatted(e);
-        // The statement releases the line, as it does a format call's value it drops.
-        const piece: [string, Type] = [line, "string"];
-        this.printer(printStream(e.callee)).write([piece]);
+      if (this.tables.printCalls.has(e)) {
+        this.printing(e);
         return undefined;
       }
-      if (this.tables.printCalls.has(e)) {
-        // Every argument runs before anything prints, as in JavaScript.
-        const evaluated = e.args.map((a, i) => (a.kind === "string" ? "" : this.operand(a, e.args, (i as usize) + 1)));
-        let pieces: (string | [string, Type])[] = [];
-        for (let i: usize = 0; i < e.args.length; i++) {
-          const a: Ref<Expr> = e.args[i]!;
-          if (a.kind === "string") pieces.push(a.value);
-          else {
-            const piece: [string, Type] = [evaluated[i]!, this.cur().spelled?.get(a) ?? this.valueType(a)];
-            pieces.push(piece);
-          }
-        }
-        this.printer(printStream(e.callee)).write(pieces);
+      const consoleCall = this.tables.consoleCalls.get(e);
+      if (consoleCall !== undefined) {
+        this.consoleCall(e, consoleCall);
         return undefined;
       }
       // `Shape.Circle(1.5)`: a variant built from its payload, each value handed to it. Used as a

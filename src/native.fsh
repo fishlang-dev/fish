@@ -2938,6 +2938,8 @@ uint32_t fsh_rt_str_hash(fsh_str *s, uint32_t seed) {
   return h;
 }
 
+static void fsh_print_bytes(FILE *out, const char *bytes, size_t n);
+
 // A lone surrogate prints as U+FFFD, as a terminal shows one JavaScript prints.
 void fsh_rt_str_print(int32_t stream, fsh_str *s) {
   FILE *out = stream == 2 ? stderr : stdout;
@@ -2945,12 +2947,12 @@ void fsh_rt_str_print(int32_t stream, fsh_str *s) {
   const unsigned char *p = (const unsigned char *)s->bytes, *end = p + s->length, *from = p;
   for (; p + 2 < end; p++) {
     if (!fsh_high_at(p) && !fsh_low_at(p)) continue;
-    fwrite(from, 1, p - from, out);
-    fwrite("\xEF\xBF\xBD", 1, 3, out);
+    fsh_print_bytes(out, (const char *)from, p - from);
+    fsh_print_bytes(out, "\xEF\xBF\xBD", 3);
     from = p + 3;
     p += 2;
   }
-  fwrite(from, 1, end - from, out);
+  fsh_print_bytes(out, (const char *)from, end - from);
 }
 
 // A NUL-terminated copy of a string's bytes for C, freed with fsh_rt_free; NULL when the string
@@ -7048,17 +7050,187 @@ int32_t fsh_rt_sleep(int64_t *frame, fsh_task *task) {
 // A line for stderr waits for what stdout holds and keeps stdout's lock while it writes, so the
 // two streams keep their order and their lines whole in one pipe or file. Stdout's lock is always
 // taken first.
+// console.group's depth, one for the whole program as Node has one console; each line printed
+// while it is above zero is held until it ends, then written indented two spaces a level.
+static int64_t fsh_group_depth = 0;
+static _Thread_local struct { char *at; size_t n, cap; int on; } fsh_held;
+
+static void fsh_hold(const char *bytes, size_t n) {
+  if (fsh_held.n + n > fsh_held.cap) {
+    fsh_held.cap = (fsh_held.n + n) * 2;
+    fsh_held.at = realloc(fsh_held.at, fsh_held.cap);
+    if (!fsh_held.at) {
+      fputs("out of memory\n", stderr);
+      exit(101);
+    }
+  }
+  memcpy(fsh_held.at + fsh_held.n, bytes, n);
+  fsh_held.n += n;
+}
+
+// Printed bytes: held while a line is, else written.
+static void fsh_print_bytes(FILE *out, const char *bytes, size_t n) {
+  if (fsh_held.on) fsh_hold(bytes, n);
+  else fwrite(bytes, 1, n, out);
+}
+
 void fsh_rt_print_begin(int32_t stream) {
   flockfile(stdout);
   if (stream == 2) {
     fflush(stdout);
     flockfile(stderr);
   }
+  if (__atomic_load_n(&fsh_group_depth, __ATOMIC_RELAXED) > 0) {
+    fsh_held.on = 1;
+    fsh_held.n = 0;
+  }
 }
 
 void fsh_rt_print_end(int32_t stream) {
+  if (fsh_held.on) {
+    fsh_held.on = 0;
+    FILE *out = stream == 2 ? stderr : stdout;
+    int64_t indent = 2 * __atomic_load_n(&fsh_group_depth, __ATOMIC_RELAXED);
+    // Every line is indented, the newline ending the last one aside.
+    for (size_t i = 0; i < fsh_held.n; i++) {
+      if (i == 0 || (fsh_held.at[i - 1] == '\n')) for (int64_t k = 0; k < indent; k++) fputc(' ', out);
+      fputc(fsh_held.at[i], out);
+    }
+  }
   if (stream == 2) funlockfile(stderr);
   funlockfile(stdout);
+}
+
+// A print's formatted part in a program that groups its output: printf's, held while a line is.
+int32_t fsh_rt_print_f(int32_t stream, const char *format, ...) {
+  va_list args;
+  va_start(args, format);
+  int32_t n;
+  if (fsh_held.on) {
+    va_list again;
+    va_copy(again, args);
+    n = vsnprintf(NULL, 0, format, args);
+    char small[256];
+    char *text = n < (int32_t)sizeof small ? small : malloc((size_t)n + 1);
+    vsnprintf(text, (size_t)n + 1, format, again);
+    va_end(again);
+    fsh_hold(text, (size_t)n);
+    if (text != small) free(text);
+  } else n = vfprintf(stream == 2 ? stderr : stdout, format, args);
+  va_end(args);
+  return n;
+}
+
+// console.group (1) and console.groupEnd (-1), which past the outermost group does nothing.
+void fsh_rt_console_group(int32_t by) {
+  int64_t depth = __atomic_load_n(&fsh_group_depth, __ATOMIC_RELAXED);
+  while (depth + by >= 0 && !__atomic_compare_exchange_n(&fsh_group_depth, &depth, depth + by, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+}
+
+// A line console.time, timeEnd or count writes, through the print path so a group indents it.
+static void fsh_console_line(int32_t stream, const char *text) {
+  fsh_rt_print_begin(stream);
+  fsh_print_bytes(stream == 2 ? stderr : stdout, text, strlen(text));
+  fsh_print_bytes(stream == 2 ? stderr : stdout, "\n", 1);
+  fsh_rt_print_end(stream);
+}
+
+// console.time's start times and console.count's counts, by label.
+typedef struct { char *label; int64_t value; } fsh_console_entry;
+typedef struct { fsh_console_entry *at; int64_t n, cap; } fsh_console_table;
+static fsh_console_table fsh_timers, fsh_counts;
+static pthread_mutex_t fsh_console_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static fsh_console_entry *fsh_console_find(fsh_console_table *t, const char *label) {
+  for (int64_t i = 0; i < t->n; i++) if (strcmp(t->at[i].label, label) == 0) return &t->at[i];
+  return NULL;
+}
+
+static fsh_console_entry *fsh_console_add(fsh_console_table *t, const char *label) {
+  if (t->n == t->cap) {
+    t->cap = t->cap ? t->cap * 2 : 8;
+    t->at = realloc(t->at, (size_t)t->cap * sizeof(fsh_console_entry));
+  }
+  t->at[t->n].label = strdup(label);
+  t->at[t->n].value = 0;
+  return &t->at[t->n++];
+}
+
+// A label as C text: its bytes up to any NUL, which a label printed would show no further.
+static char *fsh_console_label(fsh_str *s) {
+  FSH_OPEN(s);
+  return strndup(s->bytes, (size_t)s->length);
+}
+
+void fsh_rt_console_time(fsh_str *s) {
+  char *label = fsh_console_label(s);
+  pthread_mutex_lock(&fsh_console_lock);
+  int fresh = fsh_console_find(&fsh_timers, label) == NULL;
+  if (fresh) fsh_console_add(&fsh_timers, label)->value = fsh_now();
+  pthread_mutex_unlock(&fsh_console_lock);
+  if (!fresh) {
+    char *line = malloc(strlen(label) + 64);
+    sprintf(line, "Warning: Label '%s' already exists for console.time()", label);
+    fsh_console_line(2, line);
+    free(line);
+  }
+  free(label);
+}
+
+// A time as Node's console.timeEnd writes it: milliseconds below a second, to three places with
+// trailing zeros dropped; seconds to three places below a minute; else minutes and seconds.
+static void fsh_console_duration(char *out, size_t size, double ms) {
+  if (ms >= 60000) {
+    int64_t hours = (int64_t)(ms / 3600000), minutes = (int64_t)(ms / 60000) % 60;
+    double seconds = ms / 1000 - (double)(hours * 3600 + minutes * 60);
+    if (hours) snprintf(out, size, "%lld:%02lld:%06.3f (h:mm:ss.mmm)", (long long)hours, (long long)minutes, seconds);
+    else snprintf(out, size, "%lld:%06.3f (m:ss.mmm)", (long long)minutes, seconds);
+  } else if (ms >= 1000) snprintf(out, size, "%.3fs", ms / 1000);
+  else {
+    snprintf(out, size, "%.3f", ms);
+    char *end = out + strlen(out);
+    while (end[-1] == '0') *--end = 0;
+    if (end[-1] == '.') *--end = 0;
+    strcat(out, "ms");
+  }
+}
+
+void fsh_rt_console_time_end(fsh_str *s) {
+  char *label = fsh_console_label(s);
+  pthread_mutex_lock(&fsh_console_lock);
+  fsh_console_entry *e = fsh_console_find(&fsh_timers, label);
+  int64_t start = e ? e->value : 0;
+  if (e) {
+    free(e->label);
+    *e = fsh_timers.at[--fsh_timers.n];
+  }
+  pthread_mutex_unlock(&fsh_console_lock);
+  char *line = malloc(strlen(label) + 96);
+  if (e) {
+    char took[64];
+    fsh_console_duration(took, sizeof took, (double)(fsh_now() - start) / 1e6);
+    sprintf(line, "%s: %s", label, took);
+    fsh_console_line(1, line);
+  } else {
+    sprintf(line, "Warning: No such label '%s' for console.timeEnd()", label);
+    fsh_console_line(2, line);
+  }
+  free(line);
+  free(label);
+}
+
+void fsh_rt_console_count(fsh_str *s) {
+  char *label = fsh_console_label(s);
+  pthread_mutex_lock(&fsh_console_lock);
+  fsh_console_entry *e = fsh_console_find(&fsh_counts, label);
+  if (!e) e = fsh_console_add(&fsh_counts, label);
+  int64_t n = ++e->value;
+  pthread_mutex_unlock(&fsh_console_lock);
+  char *line = malloc(strlen(label) + 32);
+  sprintf(line, "%s: %lld", label, (long long)n);
+  fsh_console_line(1, line);
+  free(line);
+  free(label);
 }
 
 // process.stdout.write and process.stderr.write go through console.log's buffers and locks, so

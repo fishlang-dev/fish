@@ -88,14 +88,19 @@ const isConstAssertion = (e: Expr) => e.kind === "as" && e.type.kind === "ref" &
 const LITERAL_OPERATORS = new Set<string>(["+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>", ">>>"]);
 const BITWISE_OPERATORS = new Set<string>(["&", "|", "^", "<<", ">>", ">>>"]);
 
+// The console methods that print their arguments as `console.log` does, and those writing to stdout.
+const CONSOLE_PRINTS = new Set(["log", "error", "warn", "debug", "info", "group", "assert", "trace"]);
+const CONSOLE_STDOUT = new Set(["log", "debug", "info", "group"]);
+// The console methods taking a label, or nothing: what they print the runtime writes.
+const CONSOLE_LABELS = new Set(["time", "timeEnd", "count", "groupEnd"]);
+
 export function isPrint(callee: Ref<Expr>): boolean {
   if (callee.kind === "ident") return callee.name === "print";
-  return callee.kind === "member" && (callee.name === "log" || callee.name === "error" || callee.name === "warn") &&
-    callee.object.kind === "ident" && callee.object.name === "console";
+  return callee.kind === "member" && CONSOLE_PRINTS.has(callee.name) && callee.object.kind === "ident" && callee.object.name === "console";
 }
 
-// Where a print writes: stdout, or stderr for `console.error` and `console.warn`.
-export const printStream = (callee: Ref<Expr>): 1 | 2 => (callee.kind === "member" && callee.name !== "log" ? 2 : 1);
+// Where a print writes: stdout, or stderr for `console.error`, `warn`, `assert` and `trace`.
+export const printStream = (callee: Ref<Expr>): 1 | 2 => (callee.kind === "member" && !CONSOLE_STDOUT.has(callee.name) ? 2 : 1);
 
 // The name a place is read through: `a` for `a`, `a.b` and `a[i]`, and `this` for `this.x`.
 function placeRoot(x: Ref<Expr>): string | undefined {
@@ -1794,10 +1799,20 @@ export class Expressions<C extends Context> implements Union<C> {
     const printer = callee.kind === "ident" ? callee.name : callee.kind === "member" && callee.object.kind === "ident" ? callee.object.name : "";
     if (isPrint(callee) && (this.ctx.lookup(printer, undefined) === undefined) && !this.ctx.classes().has(printer) && !this.ctx.byName().has(printer) && !this.ctx.byName().has(`const ${printer}`) && !this.ctx.enums().has(printer)) {
       if (e.optional || (callee.kind === "member" && callee.optional)) throw new CompileError("E0505", `'${printer}' is always there, so it is called without '?.'`, e.start, e.end);
+      // `console.assert(condition, ...message)` prints its message only when the condition fails.
+      const asserting = callee.kind === "member" && callee.name === "assert";
+      if (asserting) {
+        if (e.args.length === 0 || e.args[0]!.kind === "spread") throw new CompileError("E0504", "'console.assert' takes a condition, then what to print when it fails", e.start, e.end);
+        this.condition(e.args[0]!);
+      }
       this.ctx.tables().printCalls.addId(e.id);
-      this.shown(e.args);
-      this.unformattable(e.args);
+      if (callee.kind === "member" && callee.name === "group") this.ctx.tables().consoleGroups.addId(e.id);
+      this.shown(e.args, asserting ? 1 : 0);
+      this.unformattable(e.args, asserting ? 1 : 0);
       return { type: "void", what: "printing" };
+    }
+    if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "console" && CONSOLE_LABELS.has(callee.name) && this.ctx.lookup("console", undefined) === undefined && !this.ctx.classes().has("console") && !this.ctx.byName().has("console") && !this.ctx.byName().has("const console")) {
+      return this.consoleCall(e, callee.name);
     }
     if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "Promise" && COMBINERS.includes(callee.name) && (this.ctx.lookup("Promise", undefined) === undefined) && !this.ctx.classes().has("Promise")) {
       const combiner = combinerNamed(callee.name);
@@ -10473,8 +10488,9 @@ export class Expressions<C extends Context> implements Union<C> {
   // Values printed, or formatted as util.format does: what isn't a scalar is shown as Node's
   // util.inspect shows it.
   /** @throws {CompileError} */
-  private shown(this: Mut<this>, args: Ref<Expr[]>) {
-    for (const a of args) {
+  private shown(this: Mut<this>, args: Ref<Expr[]>, from: usize = 0) {
+    for (let i = from; i < args.length; i++) {
+      const a: Ref<Expr> = args[i]!;
       const type = a.kind === "string" ? "void" : this.read(a);
       if (this.ctx.typing().holdsPart(type, (u) => rustClassOf(this.ctx.typing(), u) !== undefined, true)) throw new CompileError("E1004", `printing a '${this.ctx.typing().show(type)}' isn't supported, since it holds a Rust value; print what its methods give`, a.start, a.end);
       if (this.printable(type)) continue;
@@ -10487,9 +10503,25 @@ export class Expressions<C extends Context> implements Union<C> {
 
   // `%j`, JSON, in a literal format, where it would take an argument.
   /** @throws {CompileError} */
-  private unformattable(args: Ref<Expr[]>): void {
-    if (args.length < 2) return;
-    unformattableFormat(args[0]!, args.length);
+  private unformattable(args: Ref<Expr[]>, from: usize = 0): void {
+    if (args.length < from + 2) return;
+    unformattableFormat(args[from]!, args.length - from);
+  }
+
+  // `console.time`, `timeEnd` and `count`, each taking a label, "default" when none is given, and
+  // `console.groupEnd`, taking nothing.
+  /** @throws {CompileError} */
+  private consoleCall(this: Mut<this>, e: Ref<Call>, name: string): { type: Type; what: string } {
+    if (e.optional || e.typeArgs.length > 0) throw new CompileError("E0504", `'console.${name}' is called plainly, as in 'console.${name}(${name === "groupEnd" ? "" : '"label"'})'`, e.start, e.end);
+    const most: usize = name === "groupEnd" ? 0 : 1;
+    if (e.args.length > most || e.args.some((a) => a.kind === "spread")) throw new CompileError("E0504", name === "groupEnd" ? "'console.groupEnd' takes no arguments" : `'console.${name}' takes at most a label`, e.start, e.end);
+    if (e.args.length > 0) {
+      this.expect(e.args[0]!, "string");
+      const given = this.value(e.args[0]!);
+      this.coerce(e.args[0]!, given, "string", `'console.${name}' takes its label as a 'string', not '${this.ctx.typing().show(given)}'`);
+    }
+    this.ctx.tables().consoleCalls.setId(e.id, name);
+    return { type: "void", what: `'console.${name}'` };
   }
 
   // A class instance written into a string is what its `toString()` gives, as in JavaScript.

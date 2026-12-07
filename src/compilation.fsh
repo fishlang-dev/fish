@@ -263,8 +263,12 @@ export type Tables = {
   fileCalls: NodeSet<Expr>;
   // The blocking calls the std's sync file module is written over, by their name.
   syncFileCalls: NodeMap<Expr, string>;
-  // The calls that print: `console.log`, `console.error`, `console.warn` and `print`.
+  // The calls that print: `console.log` and the console methods printing as it does, and `print`.
   printCalls: NodeSet<Expr>;
+  // The `console.group` calls, whose program indents what it prints while a group is open.
+  consoleGroups: NodeSet<Expr>;
+  // `console.time`, `timeEnd`, `count` and `groupEnd` calls, by name.
+  consoleCalls: NodeMap<Expr, string>;
   // `handle.join()` calls, which take the handle over and give it back awaitable as a TaskPanic.
   joinCalls: NodeSet<Expr>;
   // std:util's `format` calls.
@@ -510,6 +514,8 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     fileCalls: new NodeSet<Expr>(),
     syncFileCalls: new NodeMap<Expr, string>(),
     printCalls: new NodeSet<Expr>(),
+    consoleGroups: new NodeSet<Expr>(),
+    consoleCalls: new NodeMap<Expr, string>(),
     joinCalls: new NodeSet<Expr>(),
     formatCalls: new NodeSet<Expr>(),
     timerSets: new NodeSet<Expr>(),

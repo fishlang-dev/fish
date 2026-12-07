@@ -45,3 +45,100 @@ function main() {
 function main() {
   const t = Date?.now();
 }
+// case: console_debug_info
+// expect: debug 1
+// expect: info true
+function main() {
+  console.debug("debug", 1);
+  console.info("info", true);
+}
+// case: console_group
+// expect: top
+// expect:   one
+// expect:   two lines
+// expect:   second
+// expect:     inner { a: 1 }
+// expect:     3 widths
+// expect:   back
+// expect:   count: 1
+// expect: out
+// expect: after
+// stderr:   warned
+function main() {
+  console.log("top");
+  console.group("one");
+  console.log("two lines\nsecond");
+  console.group();
+  console.log("inner", { a: 1 });
+  console.log("%d widths", 3);
+  console.groupEnd();
+  console.log("back");
+  console.warn("warned");
+  console.count();
+  console.groupEnd();
+  console.log("out");
+  console.groupEnd();
+  console.log("after");
+}
+// case: console_count
+// expect: default: 1
+// expect: a: 1
+// expect: default: 2
+// expect: a: 2
+function main() {
+  console.count();
+  console.count("a");
+  console.count("default");
+  const label = "a";
+  console.count(label);
+}
+// case: console_time_warnings
+// expect: done
+// stderr: Warning: Label 't' already exists for console.time()
+// stderr: Warning: No such label 'gone' for console.timeEnd()
+function main() {
+  console.time("t");
+  console.time("t");
+  console.timeEnd("gone");
+  console.log("done");
+}
+// case: console_assert
+// expect: checked 1
+// stderr: Assertion failed: x is 5
+// stderr: Assertion failed
+// stderr: Assertion failed 42
+function main() {
+  let n = 0;
+  const count = (): string => {
+    n++;
+    return "ran";
+  };
+  console.assert(true, count());
+  console.log("checked", n);
+  console.assert(1 > 2, "x is %d", 5);
+  console.assert(false);
+  console.assert(false, 42);
+}
+// case: console_trace
+// expect: before
+// stderr: Trace: here 1
+// stderr:     at console_trace.fsh:6:3
+function main() {
+  console.log("before");
+  console.trace("here", 1);
+}
+// case: console_label_type
+// error: 'console.time' takes its label as a 'string', not 'i64'
+function main() {
+  console.time(1);
+}
+// case: console_group_end_arguments
+// error: 'console.groupEnd' takes no arguments
+function main() {
+  console.groupEnd("x");
+}
+// case: console_assert_condition
+// error: condition must be a boolean, not 'i64'
+function main() {
+  console.assert(1, "one");
+}
