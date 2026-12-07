@@ -12295,6 +12295,13 @@ class Codegen implements PrintHost, ComptimeHost {
         }
         return made;
       }
+      if (e.callee.kind === "ident" && e.callee.name === "__budgetSignal" && !this.cur().calls.has(e)) {
+        const budget = this.value(e.args[0]!);
+        const made = this.temp();
+        this.emit(`${made} = call ptr @fsh_rt_budget_signal(i64 ${budget})`);
+        if (!this.cur().types.has(e)) this.pending.push({ v: made, type: this.tables.typing.blockType("AbortSignal") });
+        return made;
+      }
       if (e.callee.kind === "ident" && e.callee.name === "unixUnlink" && !this.cur().calls.has(e)) {
         const line13 = `call void @fsh_rt_unix_unlink(ptr ${this.value(e.args[0]!)})`;
         this.emit(line13);
