@@ -161,7 +161,7 @@ fsh_str *fsh_rt_str_from_points(const uint32_t *points, int64_t n, const char *w
 // JavaScript throws a RangeError; a usize count past i64's range arrives negative.
 #define FSH_MAX_BYTES ((int64_t)1 << 40)
 
-static void fsh_too_long(const char *at) {
+static _Noreturn void fsh_too_long(const char *at) {
   fsh_panic_at(at);
   fsh_rt_panic("invalid string length\n");
 }
@@ -224,7 +224,7 @@ fsh_str *fsh_rt_str_pad(fsh_str *s, int64_t length, fsh_str *fill, int32_t start
 }
 
 // An index past the end panics as Rust's does; at is the "panicked at" line.
-void fsh_rt_panic_bounds(const char *at, int64_t length, int64_t index) {
+_Noreturn void fsh_rt_panic_bounds(const char *at, int64_t length, int64_t index) {
   char reason[96];
   snprintf(reason, sizeof reason, "index out of bounds: the len is %lld but the index is %llu\n", (long long)length, (unsigned long long)index);
   fsh_panic_at(at);
@@ -232,7 +232,7 @@ void fsh_rt_panic_bounds(const char *at, int64_t length, int64_t index) {
 }
 
 // The same for an index that counts back from the end when negative, shown as written.
-void fsh_rt_panic_index(const char *at, int64_t length, int64_t index) {
+_Noreturn void fsh_rt_panic_index(const char *at, int64_t length, int64_t index) {
   char reason[96];
   snprintf(reason, sizeof reason, "index out of bounds: the len is %lld but the index is %lld\n", (long long)length, (long long)index);
   fsh_panic_at(at);
@@ -241,7 +241,7 @@ void fsh_rt_panic_index(const char *at, int64_t length, int64_t index) {
 
 // An assertion's panic, its message the reason; at is the "panicked at" line. The message is
 // released here, as the panic unwinds past the statement that would release it.
-void fsh_rt_panic_assert(const char *at, fsh_str *message) {
+_Noreturn void fsh_rt_panic_assert(const char *at, fsh_str *message) {
   fsh_str *text = message ? message : fsh_small_of("", 0);
   FSH_OPEN(text);
   size_t length = text->length;
@@ -268,7 +268,7 @@ void fsh_rt_rust_panicked(fsh_rust_message **out, const char *message, size_t le
 }
 
 // The Fish panic a Rust panic becomes at its call; at is the "panicked at" line.
-void fsh_rt_panic_rust(const char *at, fsh_rust_message *reason) {
+_Noreturn void fsh_rt_panic_rust(const char *at, fsh_rust_message *reason) {
   fsh_panic_at(at);
   fwrite(reason->bytes, 1, reason->length, stderr);
   fsh_panic_reason(reason->bytes, reason->length);

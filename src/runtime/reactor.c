@@ -354,6 +354,7 @@ void fsh_rt_socket_release(fsh_socket *s) {
 // Takes off a connect attempt's deadline timer, fired or not, so it neither holds nor wakes the task.
 static void fsh_connect_untimed(fsh_socket *s, fsh_task *task) {
   if (!s->deadline) return;
+  FSH_ASSUME(task->refs > 1); // the task connecting holds a reference besides its timer's
   fsh_timer_cancel(task, s, NULL);
   s->deadline = 0;
 }

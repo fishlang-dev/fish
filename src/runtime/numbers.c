@@ -31,6 +31,7 @@ int fsh_rt_parse_int(fsh_str *s, int64_t radix, int64_t *out) {
   FSH_OPEN(s);
   const unsigned char *p = s ? (const unsigned char *)s->bytes : NULL;
   int64_t n = s ? s->length : 0, i = fsh_js_skip(p, n);
+  FSH_ASSUME(i >= 0 && i <= n); // skipping white space stays within the string
   int negative = i < n && p[i] == '-';
   if (i < n && (p[i] == '-' || p[i] == '+')) i++;
   if (radix != 0 && (radix < 2 || radix > 36)) return 0;
@@ -89,6 +90,7 @@ int fsh_rt_parse_float(fsh_str *s, double *out) {
   FSH_OPEN(s);
   const unsigned char *p = s ? (const unsigned char *)s->bytes : NULL;
   int64_t n = s ? s->length : 0, i = fsh_js_skip(p, n);
+  FSH_ASSUME(i >= 0 && i <= n); // skipping white space stays within the string
   int64_t sign = i < n && (p[i] == '-' || p[i] == '+');
   int64_t length = fsh_js_decimal(p + i + sign, n - i - sign);
   if (length == 0) return 0;
@@ -102,6 +104,7 @@ int fsh_rt_parse_number(fsh_str *s, double *out) {
   FSH_OPEN(s);
   const unsigned char *p = s ? (const unsigned char *)s->bytes : NULL;
   int64_t n = s ? s->length : 0, i = fsh_js_skip(p, n);
+  FSH_ASSUME(i >= 0 && i <= n); // skipping white space stays within the string
   for (int64_t k = 1; n > i && k <= 3 && k <= n - i;) {
     if (fsh_js_space(p + n - k, k) == k) {
       n -= k;
@@ -413,7 +416,6 @@ static _Noreturn void fsh_big_panic(const char *where, const char *reason) {
   fflush(NULL);
   fputs(where, stderr);
   fsh_rt_panic(reason);
-  __builtin_unreachable();
 }
 
 fsh_big *fsh_rt_big_from_u128(unsigned __int128 magnitude, int32_t negative) {

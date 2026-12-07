@@ -614,14 +614,16 @@ int32_t fsh_rt_tcp_connect(fsh_socket **socket_at, fsh_str *host, int64_t port, 
       struct sockaddr_storage peer;
       socklen_t peer_size = sizeof peer;
       if (getpeername(s->fd, (struct sockaddr *)&peer, &peer_size) == 0) break;
-      if (errno == ENOTCONN && (!s->deadline || fsh_now() < s->deadline)) {
+      // Kept before reading the clock, which may set errno on its own.
+      int failed = errno;
+      if (failed == ENOTCONN && (!s->deadline || fsh_now() < s->deadline)) {
         fsh_io_wait(s->fd, 1, task);
         fsh_task_wait(task, "tcp.connect", 0);
         return 0;
       }
       // Past its deadline the attempt gives way to the next address. A refusal that lands after
       // SO_ERROR was read shows on macOS as getpeername's EINVAL, with SO_ERROR holding the reason.
-      error = errno == ENOTCONN ? ETIMEDOUT : errno;
+      error = failed == ENOTCONN ? ETIMEDOUT : failed;
       int late = 0;
       getsockopt(s->fd, SOL_SOCKET, SO_ERROR, &late, &size);
       if (late) error = late;

@@ -57,6 +57,11 @@ static void fsh_group_done(struct fsh_group *g, fsh_task *t, int32_t result);
 void fsh_rt_group_release(struct fsh_group *g);
 
 void fsh_task_release(fsh_task *t) {
+#ifdef __clang_analyzer__
+  // The analyzer can't count through the atomic below, so a caller's FSH_ASSUME of another
+  // reference has to stop it here.
+  if (t->refs > 1) return;
+#endif
   if (__atomic_sub_fetch(&t->refs, 1, __ATOMIC_ACQ_REL) > 0) return;
   if (t->outcome == 1 || t->outcome == 2) t->drop_output(fsh_output(t));
   fsh_rt_str_release(t->panic);

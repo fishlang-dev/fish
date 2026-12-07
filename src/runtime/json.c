@@ -385,6 +385,9 @@ int32_t fsh_rt_json_key(fsh_json_in *r, fsh_str **out) {
   if (!fsh_rt_json_text(r, out, "a key")) return 0;
   if (fsh_rt_json_peek(r) != ':') {
     fsh_rt_str_release(*out);
+    // The error helpers always give 0, which the analyzer can't see through; a caller that took
+    // this for success would otherwise release the key twice.
+    *out = NULL;
     return fsh_json_syntax(r);
   }
   r->at++;
@@ -395,7 +398,8 @@ int32_t fsh_rt_json_key(fsh_json_in *r, fsh_str **out) {
 int32_t fsh_rt_json_skip(fsh_json_in *r) {
   int32_t c = fsh_rt_json_peek(r);
   if (c == '"') {
-    fsh_str *s;
+    // Set though a failed read leaves it unread, as the analyzer can't see failing always gives 0.
+    fsh_str *s = NULL;
     if (!fsh_rt_json_text(r, &s, "a string")) return 0;
     fsh_rt_str_release(s);
     return 1;
@@ -407,7 +411,7 @@ int32_t fsh_rt_json_skip(fsh_json_in *r) {
       int32_t more = fsh_rt_json_more(r, close, first);
       if (more <= 0) return more + 1;
       if (c == '{') {
-        fsh_str *key;
+        fsh_str *key = NULL;
         if (!fsh_rt_json_key(r, &key)) return 0;
         fsh_rt_str_release(key);
       }
@@ -417,7 +421,8 @@ int32_t fsh_rt_json_skip(fsh_json_in *r) {
   if ((c == 't' && fsh_json_word(r, "true", 4)) || (c == 'f' && fsh_json_word(r, "false", 5)) || (c == 'n' && fsh_json_word(r, "null", 4))) return 1;
   if (c == '-' || (c >= '0' && c <= '9')) {
     int whole;
-    int64_t bad, length = fsh_json_number(r, &whole, &bad);
+    // Every way to a length of 0 sets bad, past the analyzer's reach.
+    int64_t bad = r->at, length = fsh_json_number(r, &whole, &bad);
     if (length == 0) {
       r->at = bad;
       return fsh_json_syntax(r);
