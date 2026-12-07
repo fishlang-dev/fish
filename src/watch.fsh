@@ -1,5 +1,4 @@
-import { readsOf } from "./manifest.fsh";
-import { listedFiles } from "./reads.fsh";
+import { readableFiles, readsFor } from "./manifest.fsh";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { watch } from "node:fs/promises";
 import { basename, dirname, relative, resolve } from "node:path";
@@ -17,12 +16,11 @@ const GRACE_MS = 2000;
 export function watchedFiles(loaded: Ref<string[]>, manifest?: string): string[] {
   let files: string[] = [];
   for (const f of loaded) files.push(existsSync(f) ? realpathSync(f) : resolve(f));
-  if (manifest !== undefined) {
-    files.push(existsSync(manifest) ? realpathSync(manifest) : resolve(manifest));
-    // What comptime may read changes the program as a source does.
-    const reads = readsOf(manifest);
-    if (reads !== undefined) for (const f of listedFiles(reads!)) files.push(f);
-  }
+  if (manifest !== undefined) files.push(existsSync(manifest) ? realpathSync(manifest) : resolve(manifest));
+  // What comptime may read, in the package of every file loaded, changes the program as a source does.
+  let paths = [...loaded];
+  if (manifest !== undefined) paths.push(manifest!);
+  for (const f of readableFiles(readsFor(paths))) files.push(f);
   let unique = [...new Set(files)];
   unique.sort();
   return unique;

@@ -6,12 +6,12 @@ import { CompileError } from "./diag.fsh";
 import { nextId } from "./ids.fsh";
 import { clonePattern, cloneStmts } from "./rebuild.fsh";
 import { readFileSync } from "node:fs";
-import { fileAt, stdModuleAt } from "./program.fsh";
+import { FILE_SPAN, fileAt, stdModuleAt } from "./program.fsh";
 import { readable, type Reads } from "./reads.fsh";
 import { built, quoted, type Builder, type Free } from "./quote.fsh";
 import { integerMethod } from "./values.fsh";
 import type { Expr, Param, Pattern, Span, Stmt } from "./parser.fsh";
-import { timingEnd, timingStart, type Started, type Tables } from "./compilation.fsh";
+import { timingEnd, timingStart, type ReadsAt, type Started, type Tables } from "./compilation.fsh";
 import { integerInfo, range, redundantBang, type LiteralType, isFloat, isInteger, type ClassType, type Integer, type MapType, type ObjectType, type Type, type UnionType, type VariantType, type Typing } from "./typing.fsh";
 
 // Comptime: Fish code run while compiling, by interpreting the checked program. What it computes
@@ -544,14 +544,14 @@ class Interpreter<H extends ComptimeHost> {
     if (++this.steps > STEPS) throw new Stop(`this comptime code took more than ${grouped(STEPS)} steps; is there a loop that never ends?`, span(at), false);
   }
 
-  // `readText` and `readBytes` from std:comptime: a file of the package, which its fish.toml lists
-  // under `[comptime] reads`, as text or as its bytes.
+  // `readText` and `readBytes` from std:comptime: a file of the package holding the code that
+  // calls them, which its fish.toml lists under `[comptime] reads`, as text or as its bytes.
   /** @throws {Stop} */
   private readFile<S extends Span>(this: Mut<this>, name: string, args: Value[], at: Ref<S>): Value {
     let given = args;
     const written = given.length > 0 ? given.shift()! : undefined;
     if (typeof written !== "string") throw new Stop(`'${name}' takes the file's path as a string`, span(at), false);
-    const reads: Ref<Reads | undefined> = this.host.tables.reads;
+    const reads = this.readsAt(at.start);
     if (reads === undefined) throw new Stop(`'${name}' reads only files fish.toml lists, and this package lists none; add them under [comptime], as in reads = ["${written}"]`, span(at), false);
     const found = readable(reads!, written);
     if ("why" in found) throw new Stop(found.why, span(at), false);
@@ -563,6 +563,18 @@ class Interpreter<H extends ComptimeHost> {
     } catch (_e) {
       throw new Stop(`'${written}' can't be read`, span(at), false);
     }
+  }
+
+  // The reads of the package holding the file at `offset`; the entry's package's for code the
+  // program's files don't hold, such as a macro's expansion.
+  private readsAt(offset: usize): Reads | undefined {
+    const all: Ref<ReadsAt | undefined> = this.host.tables.readsAt;
+    if (all !== undefined) {
+      const found = all!.findLast((r) => offset >= r.base);
+      if (found !== undefined && offset - found!.base < (FILE_SPAN as usize)) return found!.reads === undefined ? undefined : found!.reads!.clone();
+    }
+    const entry: Ref<Reads | undefined> = this.host.tables.reads;
+    return entry === undefined ? undefined : entry!.clone();
   }
 
   // Code that reaches outside the program, or waits, which comptime never runs.
