@@ -330,6 +330,7 @@ static pthread_once_t fsh_maps_once = PTHREAD_ONCE_INIT;
 // Runs on the faulting thread in a signal frame, which a panic's unwind can't cross, so it does
 // what a panic leaves visible and exits.
 static void fsh_maps_fault(int sig, siginfo_t *info, void *context) {
+  (void)context;
   uintptr_t at = (uintptr_t)info->si_addr;
   for (int i = 0; i < FSH_MAPS; i++) {
     uintptr_t start = __atomic_load_n(&fsh_maps[i][0], __ATOMIC_ACQUIRE);

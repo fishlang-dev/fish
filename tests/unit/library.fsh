@@ -291,9 +291,9 @@ test("a library is written with a pkg-config file and a CMake config that C buil
   write(join(dir, "mathy.fsh"), "export function add(a: i32, b: i32): i32 {\n  return a + b;\n}\n");
   write(join(dir, "main.c"), '#include <stdio.h>\n#include "mathy.h"\nint main(void) { printf("%d\\n", add(2, 40)); return 0; }\n');
   buildLibrary(join(dir, "mathy.fsh"), join(dir, "mathy"), "static");
-  const pc = readText(join(dir, "mathy.pc"));
+  const pc = readTextFile(join(dir, "mathy.pc"));
   assert(pc.includes("prefix=${pcfiledir}\n") && pc.includes("Version: 1.2.3\n") && pc.includes("Libs: -L${libdir} -lmathy -lm"), `mathy.pc:\n${pc}`);
-  const cmake = readText(join(dir, "mathyConfig.cmake"));
+  const cmake = readTextFile(join(dir, "mathyConfig.cmake"));
   assert(cmake.includes("add_library(mathy::mathy STATIC IMPORTED)") && cmake.includes('IMPORTED_LOCATION "${CMAKE_CURRENT_LIST_DIR}/libmathy.a"'), `mathyConfig.cmake:\n${cmake}`);
   if (Bun.which("pkg-config") !== null) {
     const flags = spawnSync("sh", ["-c", `PKG_CONFIG_PATH='${dir}' pkg-config --cflags --libs mathy`]);
@@ -366,14 +366,14 @@ int main(int argc, char **argv) {
 }
 `);
   buildLibrary(join(dir, "shapes.fsh"), join(dir, "shapes"), "static");
-  const header = readText(join(dir, "shapes.h"));
+  const header = readTextFile(join(dir, "shapes.h"));
   for (const want of ["typedef struct Point Point;\nstruct Point {\n  int32_t x;\n  int32_t y;\n};", "  int32_t size[2];", "  const Box *next;", "typedef enum Color {\n  Color_Red = 0,\n  Color_Blue = 5,\n  Color_Back = -3,\n} Color;", "Point moved(Point p, int32_t by);", "int64_t area(Box b);", "const Box *same(const Box *b);", "Color next(Color c);"]) {
     assert(header.includes(want), `shapes.h lacks ${want}:\n${header}`);
   }
   assert(header.indexOf("struct Point {") < header.indexOf("struct Box {"), `Point after Box:\n${header}`);
   const builds: [string, string][] = [["main.c", "clang"], ["main.cpp", "clang++"]];
   for (const [file, compiler] of builds) {
-    if (file === "main.cpp") write(join(dir, file), readText(join(dir, "main.c")).replace("Box b = { { 1, 0 }, { 3, 4 }, 0 };", "Box b = { { 1, 0 }, { 3, 4 }, nullptr };"));
+    if (file === "main.cpp") write(join(dir, file), readTextFile(join(dir, "main.c")).replace("Box b = { { 1, 0 }, { 3, 4 }, 0 };", "Box b = { { 1, 0 }, { 3, 4 }, nullptr };"));
     const built = spawnSync(compiler, ["-Wall", "-Werror", join(dir, file), join(dir, "libshapes.a"), "-lm", "-o", join(dir, "prog")]);
     assert(built.status === 0, `${compiler} failed:\n${text(built.stderr)}`);
     same(run(dir, []).out, "11 12 16 1 5 -3 0\n", `the program built by ${compiler}`);

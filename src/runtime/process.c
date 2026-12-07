@@ -12,6 +12,7 @@ static struct sigaction fsh_stack_segv, fsh_stack_bus;
 static pthread_once_t fsh_stack_once = PTHREAD_ONCE_INIT;
 
 static void fsh_stack_fault(int sig, siginfo_t *info, void *context) {
+  (void)context;
   uintptr_t at = (uintptr_t)info->si_addr;
   // A frame larger than the guard page faults further below it, so the reach is generous.
   if (fsh_stack_low != 0 && at < fsh_stack_low + 4096 && at + (64 << 20) > fsh_stack_low) {
