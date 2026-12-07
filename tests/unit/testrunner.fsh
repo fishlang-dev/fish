@@ -509,7 +509,7 @@ test("--shard slices files by stored time where known and by file otherwise, eac
   times.set("d.fsh", 10);
   same(JSON.stringify([shardOf(files, files, 1, 2, times), shardOf(files, files, 2, 2, times)]), '[["a.fsh"],["b.fsh","c.fsh","d.fsh","e.fsh"]]', "by time, e.fsh at the mean");
   same(JSON.stringify(shardOf(files, files, 6, 6, none)), "[]", "a shard past the files");
-  same(JSON.stringify([parseShard("2/4"), parseShard("0/4"), parseShard("5/4"), parseShard("2"), parseShard("a/b")]), '[{"index":2,"count":4},null,null,null,null]', "parsed");
+  same(JSON.stringify([parseShard("2/4"), parseShard("0/4"), parseShard("5/4"), parseShard("2"), parseShard("a/b")]), '[{"count":4,"index":2},null,null,null,null]', "parsed");
 });
 
 test("fishc test --shard runs one slice of the test files and refuses a malformed one", () => {
@@ -517,22 +517,28 @@ test("fishc test --shard runs one slice of the test files and refuses a malforme
   const one = (n: string) => `test("${n}", () => {});\n`;
   const dir = pkg(root, "sharded", [["src/main.fsh", "function main() {}\n"], ["src/a.fsh", one("a")], ["src/b.fsh", one("b")], ["src/c.fsh", one("c")]]);
   const cache = [`FISH_CACHE_DIR=${join(root, "cache")}`];
-  equal(fishcTest(dir, ["--shard", "1/2"], cache), { code: 0, out: "ok src/a.fsh > a\nok src/c.fsh > c\n2 passed, 0 failed\n", err: "" }, "shard 1/2");
-  equal(fishcTest(dir, ["--shard", "2/2"], cache), { code: 0, out: "ok src/b.fsh > b\n1 passed, 0 failed\n", err: "" }, "shard 2/2");
-  equal(fishcTest(dir, ["--shard", "4/4"], cache), { code: 0, out: "shard 4/4 has no test files\n", err: "" }, "an empty shard");
-  const bad = fishcTest(dir, ["--shard", "3/2"], cache);
+  equal(fishcTest(dir, ["--shard", "1/2"], cache.clone()), { code: 0, out: "ok src/a.fsh > a\nok src/c.fsh > c\n2 passed, 0 failed\n", err: "" }, "shard 1/2");
+  equal(fishcTest(dir, ["--shard", "2/2"], cache.clone()), { code: 0, out: "ok src/b.fsh > b\n1 passed, 0 failed\n", err: "" }, "shard 2/2");
+  equal(fishcTest(dir, ["--shard", "4/4"], cache.clone()), { code: 0, out: "shard 4/4 has no test files\n", err: "" }, "an empty shard");
+  const bad = fishcTest(dir, ["--shard", "3/2"], cache.clone());
   assert(bad.code === 2 && bad.err.includes("--shard takes <index>/<count>"), shown(bad));
   removed(root);
 }, { timeout: 60_000 });
 
 test("fishc test --repeat runs each test n times and names one that fails only sometimes as flaky, with its count", () => {
   const root = scratch("fish-test-");
-  const flaky = `import { appendFileSync, readFileSync } from "node:fs";
+  const flaky = `import { existsSync, readFileSync, writeFileSync } from "node:fs";
 function main() {}
 test("steady", () => {});
 test("sometimes", () => {
-  appendFileSync("runs.txt", "x");
-  assert(readFileSync("runs.txt", "utf8").length % 2 === 0, "an odd run");
+  let runs = "x";
+  try {
+    if (existsSync("runs.txt")) runs = readFileSync("runs.txt", "utf8") + runs;
+    writeFileSync("runs.txt", runs);
+  } catch (e) {
+    assert(false, e.message);
+  }
+  assert(runs.length % 2 === 0, "an odd run");
 });
 test("never", () => {
   assert(false, "always");
@@ -542,7 +548,7 @@ test("never", () => {
   const got = fishcTest(dir, ["--repeat", "4", "--jobs", "1"]);
   assert(got.code === 1, shown(got));
   assert(got.out.startsWith("ok src/main.fsh > steady (4 runs)\nflaky src/main.fsh > sometimes: failed 2 of 4 runs\n"), shown(got));
-  assert(got.out.includes("an odd run") && got.out.includes("FAIL src/main.fsh > never\n") && got.out.endsWith("1 passed, 1 failed, 1 flaky\n"), shown(got));
+  assert(got.out.includes("an odd run") && got.out.includes("FAIL src/main.fsh > never (4 runs)\n") && got.out.endsWith("1 passed, 1 failed, 1 flaky\n"), shown(got));
   const refused = fishcTest(dir, ["--repeat", "0"]);
   assert(refused.code === 2 && refused.err.includes("--repeat takes a whole number"), shown(refused));
   removed(root);
@@ -553,13 +559,13 @@ test("fishc test --failed reruns only the tests that failed last time and names 
   const two = 'function main() {}\ntest("good", () => {});\ntest("bad", () => {\n  assert(false, "bad");\n});\ntest("worse", () => {\n  assert(false, "worse");\n});\n';
   const dir = pkg(root, "rerun", [["src/main.fsh", two]]);
   const cache = [`FISH_CACHE_DIR=${join(root, "cache")}`];
-  equal(fishcTest(dir, ["--failed"], cache), { code: 0, out: "no test failed in the last run\n", err: "" }, "before any run");
-  assert(fishcTest(dir, [], cache).code === 1, "the first run fails");
+  equal(fishcTest(dir, ["--failed"], cache.clone()), { code: 0, out: "no test failed in the last run\n", err: "" }, "before any run");
+  assert(fishcTest(dir, [], cache.clone()).code === 1, "the first run fails");
   write(join(dir, "src/main.fsh"), 'function main() {}\ntest("good", () => {});\ntest("bad", () => {});\n');
-  const again = fishcTest(dir, ["--failed"], cache);
+  const again = fishcTest(dir, ["--failed"], cache.clone());
   equal(again, { code: 0, out: "ok src/main.fsh > bad\n1 passed, 0 failed\n", err: "fishc test: 'src/main.fsh > worse' failed in the last run and no longer exists\n" }, "the rerun");
-  equal(fishcTest(dir, ["--failed"], cache), { code: 0, out: "no test failed in the last run\n", err: "" }, "after the rerun passed");
-  const refused = fishcTest(dir, ["--failed", "good"], cache);
+  equal(fishcTest(dir, ["--failed"], cache.clone()), { code: 0, out: "no test failed in the last run\n", err: "" }, "after the rerun passed");
+  const refused = fishcTest(dir, ["--failed", "good"], cache.clone());
   assert(refused.code === 2 && refused.err.includes("--failed runs every test"), shown(refused));
   removed(root);
 }, { timeout: 60_000 });

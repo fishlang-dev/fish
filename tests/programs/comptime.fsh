@@ -144,6 +144,11 @@ function main() { N = 4; }
 const A: i64 = B + 1;
 const B: i64 = A + 1;
 function main() { console.log(A); }
+// case: comptime_const_float_optional
+// expect: 1.5
+// A top-level const's float arithmetic, held in an optional, is computed while compiling.
+const HALF: f64 | undefined = 3.0 * 0.5;
+function main() { console.log(HALF ?? 0); }
 // case: comptime_const_optional
 // expect: 1 0 5
 // A top-level const leaving out an optional field holds it empty, and comptime code reads it so.

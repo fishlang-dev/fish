@@ -22,8 +22,8 @@ function analyzed(what: string, source: string, flags: string[]): void {
 
 test("the runtime compiles without a warning, debug and release, with each build's defines", () => {
   for (const define of ["", "-DFSH_LEAK_SITES", "-DFSH_PROFILE", "-DFSH_HEAP_PROFILE"]) {
-    const flags = define === "" ? [] : [define];
-    strict(`the release runtime ${define}`, NATIVE, flags);
+    const flags: string[] = define === "" ? [] : [define];
+    strict(`the release runtime ${define}`, NATIVE, flags.clone());
     strict(`the debug runtime ${define}`, `#define FSH_LOCK_ORDER\n${NATIVE}`, flags);
   }
 }, { timeout: 300_000 });

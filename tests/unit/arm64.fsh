@@ -49,7 +49,7 @@ test("more live values than registers fill x19 to x28 and the rest take slots", 
   lines.push("  call void @h()");
   lines.push("  %s0 = add i64 %v0, %v1");
   for (let k = 2; k < 12; k++) lines.push(`  %s${k - 1} = add i64 %s${k - 2}, %v${k}`);
-  lines.push("  ret i64 %s10", "}", "declare void @h()", "");
+  for (const line of ["  ret i64 %s10", "}", "declare void @h()", ""]) lines.push(line);
   const low = lowered(lines.join("\n"));
   same(`${low.code.funcSaves[0]!}`, `${0x1f}`, "unwind flags: all five pairs");
   // stp x28, x27, [sp, #-16]!
@@ -262,7 +262,13 @@ test("a native object and a clang object call each other with aggregates", () =>
   } catch (e) {
     assert(false, `can't write the units: ${e.message}`);
   }
-  const native = spawnSync(fishcPath(), ["native-object", "-o", join(dir, "native.o")], { input: readFileSync(join(dir, "native.ll")) });
+  let unit: u8[] = [];
+  try {
+    unit = readFileSync(join(dir, "native.ll"));
+  } catch (e) {
+    assert(false, `can't read the native unit: ${e.message}`);
+  }
+  const native = spawnSync(fishcPath(), ["native-object", "-o", join(dir, "native.o")], { input: unit });
   assert(native.status === 0, `fishc native-object failed: ${text(native.stderr)}`);
   const clang = spawnSync("clang", ["-O0", "-Wno-override-module", "-c", join(dir, "clang.ll"), "-o", join(dir, "clang.o")]);
   assert(clang.status === 0, `clang failed: ${text(clang.stderr)}`);

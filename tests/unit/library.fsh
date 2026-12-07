@@ -88,7 +88,7 @@ function write(path: string, contents: string): void {
   }
 }
 
-function readText(path: string): string {
+function readTextFile(path: string): string {
   try {
     return readFileSync(path, "utf8");
   } catch (e) {
@@ -180,7 +180,7 @@ test("a panic in a shared library's export aborts instead of unwinding into C, b
 
 test("the header declares each export in C's types", () => {
   const tmp = scratch("fish-library-");
-  const header = readText(join(library(tmp, "static"), "mathy.h"));
+  const header = readTextFile(join(library(tmp, "static"), "mathy.h"));
   for (const line of ["int32_t add(int32_t a, int32_t b);", "bool isEven(uint8_t n);", "double scale(double x, float by);", "void fill(uint8_t *at, size_t count, uint8_t value);", "int32_t first(const int32_t *at);", "void greet(void);", 'extern "C" {']) {
     assert(header.includes(line), `the header has no ${line}:\n${header}`);
   }
@@ -194,7 +194,7 @@ test("two Fish libraries link into one C program, from C and C++", () => {
   write(join(dir, "lb.fsh"), "function helper(n: i64): i64 { return n * 100; }\nexport function fromB(n: i64): i64 { return helper(n); }\nexport function pp(a: Ptr<Ptr<u8>>, b: Ptr<MutPtr<u8>>, c: MutPtr<MutPtr<u8>>, int: i64): i64 { return int; }\n");
   buildLibrary(join(dir, "la.fsh"), join(dir, "la"), "static");
   buildLibrary(join(dir, "lb.fsh"), join(dir, "1lb"), "static");
-  const header = readText(join(dir, "1lb.h"));
+  const header = readTextFile(join(dir, "1lb.h"));
   assert(header.includes("int64_t pp(const uint8_t *const *a, uint8_t *const *b, uint8_t **c, int64_t);"), `1lb.h:\n${header}`);
   assert(header.includes("#ifndef FISH_1LB_H"), `1lb.h has no guard:\n${header}`);
   const program = '#include <stdio.h>\n#include "la.h"\n#include "1lb.h"\nint main(void) { uint8_t *rows[1] = {0}; printf("%lld %lld %lld\\n", (long long)fromA(1), (long long)fromB(1), (long long)pp(0, rows, rows, 7)); return 0; }\n';
@@ -264,7 +264,7 @@ test("a library in several files gives C only its entry file's exports", () => {
   write(join(dir, "util.fsh"), "export function twice(n: i64): i64 { return n * 2; }\n");
   write(join(dir, "main.c"), '#include <stdio.h>\n#include "api.h"\nint main(void) { printf("%lld\\n", (long long)quad(3)); return 0; }\n');
   buildLibrary(join(dir, "api.fsh"), join(dir, "api"), "static");
-  const header = readText(join(dir, "api.h"));
+  const header = readTextFile(join(dir, "api.h"));
   assert(header.includes("int64_t quad(int64_t n);"), `api.h:\n${header}`);
   assert(!header.includes("twice"), `api.h names twice:\n${header}`);
   const clang = spawnSync("clang", [join(dir, "main.c"), join(dir, "libapi.a"), "-lm", "-o", join(dir, "prog")]);
@@ -277,7 +277,7 @@ test("a library's export list names C functions, and a re-export in its entry is
   const dir = scratch("fish-library-");
   write(join(dir, "api.fsh"), "function quad(n: i64): i64 { return n * 4; }\nexport { quad };\n");
   buildLibrary(join(dir, "api.fsh"), join(dir, "api"), "static");
-  const header = readText(join(dir, "api.h"));
+  const header = readTextFile(join(dir, "api.h"));
   assert(header.includes("int64_t quad(int64_t n);"), `api.h:\n${header}`);
   write(join(dir, "re.fsh"), 'export { quad } from "./api";\n');
   const re = fishc(dir, ["build", join(dir, "re.fsh"), "--lib=static", "-o", join(dir, "re")]);
