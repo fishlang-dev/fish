@@ -29,6 +29,8 @@ export type Body = Span & Id & {
   async?: boolean;
   // Whether it is a C function a `declare function` names, which has no body here.
   foreign?: boolean;
+  // Whether that C function is variadic, its `...args: CVarArgs` left out of its parameters.
+  variadic?: true;
   // Whether `@blocking` marks it, so an async function calling it warns.
   blocking?: true;
   // A package's function, or a const read as one, typed from its declaration.
@@ -1247,6 +1249,7 @@ function copied(f: Ref<Body>, statements: boolean): Body {
   if (f.generator !== undefined) out.generator = f.generator;
   if (f.async !== undefined) out.async = f.async;
   if (f.foreign !== undefined) out.foreign = f.foreign;
+  if (f.variadic !== undefined) out.variadic = f.variadic;
   if (f.js !== undefined) out.js = cloneJsName(f.js);
   if (f.rust !== undefined) out.rust = { crate: f.rust.crate, path: f.rust.path, symbol: f.rust.symbol };
   if (f.exported !== undefined) out.exported = f.exported;

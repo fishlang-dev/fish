@@ -401,7 +401,8 @@ async function main(): Promise<void> throws IoError {
   const text = readFileSync(args[0]!, "utf8");
   const port = parseInt(args[1]!) ?? 4010;
   const seed = (parseInt(args[2]!) ?? 1) % 2147483648;
-  await serve({ port, hostname: "127.0.0.1", onListen: (info: ServeInfo) => console.error("mock server on http://127.0.0.1:" + String(info.port)) }, async (req: Request) => await handle(text, seed, req));
+  const server = await serve({ port, hostname: "127.0.0.1", onListen: (info: ServeInfo) => console.error("mock server on http://127.0.0.1:" + String(info.port)) }, async (req: Request) => await handle(text, seed, req));
+  await server.finished;
 }
 `;
 

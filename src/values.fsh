@@ -454,7 +454,7 @@ function numberConstant(name: string, id: usize, at: Ref<Span>): Expr | undefine
   return undefined;
 }
 // The sized integer type a name is, if it is one.
-function integerNamed(name: string): Integer | undefined {
+export function integerNamed(name: string): Integer | undefined {
   switch (name) {
     case "i8": return "i8";
     case "i16": return "i16";
@@ -487,10 +487,10 @@ export function restSuffix(restStarts: Ref<Tables["restStarts"]>, e: Ref<Expr>):
   return `[${restStarts.get(e)!}...]`;
 }
 
-// What a type's Dyn runs: each method's instance, each field's getter (none for a field), and
-// what '.clone()' runs: the class's own `clone`, the compiler's copy, or nothing when the type
-// can't be cloned.
-export type DynTable = { methods: (InstanceId | undefined)[]; fields: (InstanceId | undefined)[]; clone: InstanceId | "copy" | undefined };
+// What a type's Dyn runs: each method's instance, each field's getter and setter (none for a
+// field), and what '.clone()' runs: the class's own `clone`, the compiler's copy, or nothing when
+// the type can't be cloned.
+export type DynTable = { methods: (InstanceId | undefined)[]; fields: (InstanceId | undefined)[]; clone: InstanceId | "copy" | undefined; setters?: (InstanceId | undefined)[] };
 
 // A class's static property, `C.x`: a `static readonly` field, the const `C.x`, or a static
 // accessor, the static methods `get x` and `set x`. Reads and writes of one are rewritten in
@@ -1890,6 +1890,10 @@ export class Expressions<C extends Context> implements Union<C> {
     if (json !== undefined && (e.optional || (callee.kind === "member" && callee.optional))) throw new CompileError("E0505", "'JSON' is always there, so its functions are called without '?.'", e.start, e.end);
     if (json === "stringify") return this.stringify(e);
     if (json === "parse") return this.jsonParse(e);
+    if (callee.kind === "member" && callee.object.kind === "ident" && (callee.name === "from" || callee.name === "saturate")) {
+      const target = integerNamed(callee.object.name);
+      if (target !== undefined && this.unhidden(callee.object.name)) return this.integerConversion(e, callee, target);
+    }
     const parser = this.parserOf(callee);
     if (parser !== undefined && (e.optional || (callee.kind === "member" && callee.optional))) throw new CompileError("E0505", `'${parser}' is always there, so it is called without '?.'`, e.start, e.end);
     if (parser !== undefined) return this.parse(e, parser);
@@ -2246,6 +2250,29 @@ export class Expressions<C extends Context> implements Union<C> {
       this.coerce(e.args[0]!, t, "string", `'cString' takes a string, not '${this.ctx.typing().show(t)}'`);
       return { type: this.ctx.tables().typing.pointerType("u8", false), what: "'cString'" };
     }
+    // `copyFrom(p, n)`: an array of its own holding a copy of the `n` elements at `p`. `viewFrom(p,
+    // n)`: those elements read where they are, as an array borrowed for as long as the variable
+    // holding `p`, which nothing frees.
+    if (callee.kind === "ident" && (callee.name === "copyFrom" || callee.name === "viewFrom") && this.ctx.lookup(callee.name, undefined) === undefined && !this.ctx.byName().has(callee.name)) {
+      const name = callee.name;
+      this.needsUnsafe(`'${name}'`, { start: callee.start, end: callee.end }, "the compiler can't check that the pointer points at that many elements");
+      if (e.args.length !== 2) throw new CompileError("E1006", `'${name}' takes a pointer and a count of elements, like '${name}(p, n)'`, e.start, e.end);
+      const pointer: Ref<Expr> = e.args[0]!;
+      const count: Ref<Expr> = e.args[1]!;
+      const p = this.value(pointer);
+      if (this.kindOf(p) !== "pointer") throw new CompileError("E1006", `'${name}' takes a raw pointer like 'Ptr<u8>' first, not '${this.ctx.typing().show(p)}'`, pointer.start, pointer.end);
+      const element = this.ctx.typing().rec(p as PointerType).to;
+      const r = this.recOf(element);
+      const laidOut = isNumeric(element) || element === "boolean" || r?.kind === "pointer" || (r?.kind === "class" && r.c === true);
+      if (!laidOut) throw new CompileError("E1006", `'${name}' reads elements as C lays them out: numbers, booleans, raw pointers and '@c' structs, not '${this.ctx.typing().show(element)}'`, pointer.start, pointer.end);
+      const n = this.value(count);
+      this.coerce(count, n, "usize", `'${name}' takes its count of elements as a 'usize', not '${this.ctx.typing().show(n)}'`);
+      const array = this.ctx.tables().typing.arrayType(element);
+      if (name === "copyFrom") return { type: array, what: "'copyFrom'" };
+      if (!this.place(pointer)) throw new CompileError("E1006", "'viewFrom' borrows the variable holding its pointer, for as long as the view is used; put the pointer in a variable first", pointer.start, pointer.end);
+      this.borrowsAt(e, [cloneExpr(pointer)]);
+      return { type: this.ctx.tables().typing.refType(array, false), what: "'viewFrom'" };
+    }
     // `fromCString(p)`: a new string from a C string's bytes, read up to its NUL.
     if (callee.kind === "ident" && callee.name === "fromCString" && !this.ctx.byName().has("fromCString")) {
       this.needsUnsafe("'fromCString'", { start: callee.start, end: callee.end });
@@ -2431,12 +2458,101 @@ export class Expressions<C extends Context> implements Union<C> {
     if (target.js !== undefined) this.ctx.tables().jsCalls.set(cloneExpr(e), { ...target.js });
     const query = target.name.replace(/-fsh\d+$/, "") === "sql" && stdModuleAt(this.ctx.tables().files, target.start) === "std:query";
     if (query && !this.ctx.view().tagCalls.has(e)) throw new CompileError("E1109", "std:query's 'sql' is written as a tagged template, as in sql`select ...`, so its text is checked while compiling", e.start, e.end);
+    if (target.foreign === true && target.rust === undefined) {
+      const called = this.cCall(e, target.bodyId);
+      if (called !== undefined) return called;
+    }
+    if (target.variadic === true) return this.variadicCall(e, target.bodyId);
     if (target.params.length > 0 && target.params[target.params.length - 1]!.rest && !this.ctx.view().tagCalls.has(e)) {
       const packed = this.packRest(e, e.args, target.params);
       if (packed !== undefined && packed.kind === "call") return this.calleeArgs(packed, target.bodyId);
     } else this.refuseSpread(e.args);
     const made = this.calleeArgs(e, target.bodyId);
     if (query) this.sqlChecked(cloneExpr(e));
+    return made;
+  }
+
+  // A call of a C function taking a function pointer, whose arguments are each checked here: one
+  // for a function pointer names a top-level function rather than making a closure of it. None
+  // for a C function taking no function pointer, whose call is checked as any call is.
+  /** @throws {CompileError} */
+  private cCall(this: Mut<this>, e: Ref<Call>, targetId: BodyId): { type: Type; what: string } | undefined {
+    const instance = this.ctx.instanceOf(targetId, undefined);
+    const params = this.ctx.paramTypes(instance);
+    if (!params.some((t) => this.kindOf(t) === "function")) return undefined;
+    this.refuseSpread(e.args);
+    const body = cloneSignature(this.ctx.view().arenas.bodyOf(targetId));
+    const variadic = body.variadic === true;
+    if (e.args.length < params.length || (!variadic && e.args.length > params.length)) {
+      throw new CompileError("E0501", `expected ${variadic ? "at least " : ""}${params.length} argument${params.length === 1 ? "" : "s"}, but got ${e.args.length}`, e.start, e.end);
+    }
+    for (let i: usize = 0; i < params.length; i++) {
+      const a: Ref<Expr> = e.args[i]!;
+      const p = params[i]!;
+      if (this.kindOf(p) === "function") {
+        this.cCallback(a, p as FunctionType);
+        continue;
+      }
+      this.expect(a, p);
+      const t = this.value(a);
+      this.coerceArg(a, t, p, p);
+    }
+    this.variadicArgs(e.args, params.length);
+    this.ctx.calls().set(e, instance);
+    return { type: this.ctx.resultOf(instance, e), what: `'${body.name}'` };
+  }
+
+  // A function pointer given to C: a top-level Fish function named here, taking and giving
+  // exactly what the pointer's type says, which C calls through a C function made for it.
+  /** @throws {CompileError} */
+  private cCallback(this: Mut<this>, a: Ref<Expr>, wanted: FunctionType): void {
+    const shown = this.ctx.typing().show(wanted);
+    const declared = a.kind === "ident" && this.ctx.lookup(a.name, undefined) === undefined ? this.bodyNamed(a.name) : undefined;
+    if (declared === undefined || a.kind !== "ident") throw new CompileError("E1002", `C takes a function pointer here, which is the name of a top-level function of type '${shown}'; an arrow or a local function has no C function to point at`, a.start, a.end);
+    const f = cloneSignature(declared!);
+    if (genericIn(f) || f.foreign === true || f.async === true || f.generator === true || f.throws !== undefined || f.js !== undefined || f.comptime !== undefined || f.overloads !== undefined || f.self !== undefined) {
+      throw new CompileError("E1002", `'${a.name}' can't be called from C: a C function pointer names a plain top-level Fish function, not a generic, async, throwing, overloaded or C function, or a generator`, a.start, a.end);
+    }
+    for (const p of f.params) if (this.ctx.view().defaulted.has(p) || p.optional || p.rest || p.comptime) throw new CompileError("E1002", `'${a.name}' can't be called from C, which passes every argument and has no defaults`, a.start, a.end);
+    const called = this.ctx.instanceOf(f.bodyId, undefined);
+    const params = this.ctx.paramTypes(called);
+    const returns = this.ctx.returnOf(called, a);
+    const r = this.ctx.typing().rec(wanted);
+    let same = params.length === r.params.length && returns === r.returns;
+    for (let i: usize = 0; same && i < params.length; i++) if (params[i]! !== r.params[i]!) same = false;
+    if (!same) throw new CompileError("E1002", `'${a.name}' doesn't match the C function pointer type '${shown}': its parameters and result must be those types exactly`, a.start, a.end);
+    this.ctx.tables().cCallbacks.setId(a.id, called);
+    this.ctx.types().set(a, wanted);
+  }
+
+  // The arguments after a variadic C function's fixed ones, each on its own type, which crosses to
+  // C as it is.
+  /** @throws {CompileError} */
+  private variadicArgs(this: Mut<this>, args: Ref<Expr[]>, fixed: usize): void {
+    for (let i: usize = fixed; i < args.length; i++) {
+      const a: Ref<Expr> = args[i]!;
+      const type = this.value(a);
+      const widened = this.ctx.typing().widenLet(type);
+      if (widened !== type) this.coerce(a, type, widened, "");
+      if (!isNumeric(widened) && widened !== "boolean" && this.kindOf(widened) !== "pointer") {
+        throw new CompileError("E1002", `a C function's variadic argument can't be a '${this.ctx.typing().show(widened)}'; C takes numbers, booleans and raw pointers like 'Ptr<u8>' there`, a.start, a.end);
+      }
+    }
+  }
+
+  // A variadic C function's call: its fixed arguments checked as any call's, through a copy of the
+  // call holding only them, then each argument after them on its own type, which crosses to C
+  // as it is.
+  /** @throws {CompileError} */
+  private variadicCall(this: Mut<this>, e: Ref<Call>, targetId: BodyId): { type: Type; what: string } {
+    this.refuseSpread(e.args);
+    const fixed = this.ctx.view().arenas.bodyOf(targetId).params.length;
+    if (e.args.length < fixed) throw new CompileError("E0501", `expected at least ${fixed} argument${fixed === 1 ? "" : "s"}, but got ${e.args.length}`, e.start, e.end);
+    if (e.args.length === fixed) return this.calleeArgs(e, targetId);
+    let args: Expr[] = [];
+    for (let i: usize = 0; i < fixed; i++) args.push(cloneExpr(e.args[i]!));
+    const made = this.calleeArgs({ ...callNode(e), args }, targetId);
+    this.variadicArgs(e.args, fixed);
     return made;
   }
 
@@ -2576,8 +2692,12 @@ export class Expressions<C extends Context> implements Union<C> {
   private calleeArgs(this: Mut<this>, e: Ref<Call>, targetId: BodyId): { type: Type; what: string } {
     this.expectFrom(targetId, e.args);
     // An arrow given to a generic body is checked once the other arguments decide its types.
+    const consts: usize[] = e.typeArgs.length === 0 ? constParams(this.ctx.view().arenas.bodyOf(targetId)) : [];
     let given: (Type | undefined)[] = [];
-    for (const a of e.args) given.push(this.isArrowNow(a) ? undefined : this.value(a));
+    for (let i: usize = 0; i < e.args.length; i++) {
+      const a: Ref<Expr> = e.args[i]!;
+      given.push(this.isArrowNow(a) ? undefined : consts.includes(i) ? this.constArg(a) : this.value(a));
+    }
     const bounds = this.ctx.implicitOf(targetId);
     for (let i: usize = 0; i < e.args.length; i++) {
       // A function named as a value became an arrow as it was checked.
@@ -3741,15 +3861,28 @@ export class Expressions<C extends Context> implements Union<C> {
   }
   /** @throws {CompileError} */
   private constAssertionNow(this: Mut<this>, x: Ref<Expr>): Type {
-    const enumMember = x.kind === "member" && x.object.kind === "ident" && (this.ctx.lookup(x.object.name, undefined) === undefined) && this.ctx.enums().has(x.object.name);
-    const literal = x.kind === "string" || x.kind === "template" || x.kind === "int" || x.kind === "float" || x.kind === "bool" || x.kind === "array" || x.kind === "object" || (x.kind === "unary" && x.op === "-" && (x.operand.kind === "int" || x.operand.kind === "float")) || enumMember;
-    if (!literal) throw new CompileError("E0111", "a 'const' assertion can only be applied to an enum member, or a string, number, boolean, array or object literal", x.start, x.end);
+    if (!this.constable(x)) throw new CompileError("E0111", "a 'const' assertion can only be applied to an enum member, or a string, number, boolean, array or object literal", x.start, x.end);
     const t = this.constType(x);
     this.expect(x, t);
     const given = this.value(x);
     const arg3257_1 = `type '${this.ctx.typing().show(this.ctx.held().types.get(x) ?? t)}' is not assignable to type '${this.ctx.typing().show(t)}'`;
     this.coerce(x, given, t, arg3257_1);
     return t;
+  }
+
+  // Whether `as const` applies to an expression: an enum member, or a literal.
+  private constable(this: Mut<this>, x: Ref<Expr>): boolean {
+    const enumMember = x.kind === "member" && x.object.kind === "ident" && (this.ctx.lookup(x.object.name, undefined) === undefined) && this.ctx.enums().has(x.object.name);
+    return x.kind === "string" || x.kind === "template" || x.kind === "int" || x.kind === "float" || x.kind === "bool" || x.kind === "array" || x.kind === "object" || (x.kind === "unary" && x.op === "-" && (x.operand.kind === "int" || x.operand.kind === "float")) || enumMember;
+  }
+
+  // An argument for a parameter typed with a `const` type parameter: checked as if written
+  // `as const`, so the parameter is inferred as its literal type, as TypeScript 5 does.
+  /** @throws {CompileError} */
+  private constArg(this: Mut<this>, given: Ref<Expr>): Type {
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    const literal = now !== undefined ? this.constable(now) : this.constable(given);
+    return literal ? this.constAssertion(given) : this.value(given);
   }
 
   // The type `as const` gives an expression: a literal's own, an array of strings the array of
@@ -4207,6 +4340,22 @@ export class Expressions<C extends Context> implements Union<C> {
     this.ctx.tables().integerCalls.addId(e.id);
     const result = family === "checked" ? this.ctx.tables().typing.unionType([type, "null"]) : family === "overflowing" ? this.ctx.tables().typing.tupleType([type, "boolean"]) : type;
     return { type: result, what };
+  }
+
+  // `u8.from(x)`, x when it fits in a `u8` and null when it doesn't, and `u8.saturate(x)`, x
+  // clamped to the range, where `x as u8` keeps the low bits.
+  /** @throws {CompileError} */
+  private integerConversion(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, target: Integer): { type: Type; what: string } {
+    const what = `'${target}.${callee.name}'`;
+    if (e.optional || callee.optional) throw new CompileError("E0505", `'${target}' is always there, so ${what} is called without '?.'`, e.start, e.end);
+    if (e.typeArgs.length > 0) throw new CompileError("E0106", `${what} takes no type argument`, e.start, e.end);
+    if (e.args.length !== 1) throw new CompileError("E0504", `${what} takes one integer`, e.start, e.end);
+    const read = this.read(e.args[0]!);
+    const t = this.ctx.tables().typing.lower(read);
+    if (!isInteger(t)) throw new CompileError("E0111", `${what} takes an integer, not '${this.ctx.typing().show(t)}'; a float converts with 'as', which rounds toward zero and saturates`, e.args[0]!.start, e.args[0]!.end);
+    this.ctx.tables().integerConversions.addId(e.id);
+    const type: Type = callee.name === "from" ? this.ctx.tables().typing.unionType([target, "null"]) : target;
+    return { type, what };
   }
 
   // The global `parseInt`, `parseFloat`, `Number` and `Number.parse...` a call makes, unless a
@@ -5880,9 +6029,18 @@ export class Expressions<C extends Context> implements Union<C> {
   }
 
   // `handle.join()`: the task's handle, awaited as giving its value or throwing a TaskPanic.
+  // `handle.abort()` drops the task where it waits, through a borrow of the handle.
   /** @throws {CompileError} */
   private handleCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: HandleType): { type: Type; what: string } {
-    if (callee.name !== "join") throw new CompileError("E0305", `'${this.ctx.typing().show(t)}' has no method '${callee.name}'; ${(this.ctx.typing().rec(t).joined !== undefined) ? "await it" : "it has 'join', and awaiting it gives what the task gave"}`, callee.start, callee.end);
+    if (callee.name === "abort" && this.ctx.typing().rec(t).joined === undefined) {
+      if (this.linked(callee)) throw unsupported("optional chains calling 'abort'", callee);
+      if (e.args.length !== 0) throw new CompileError("E0305", "'abort' takes no arguments", e.start, e.end);
+      const held = this.ctx.held().types.get(callee.object)!;
+      this.loaded(callee.object, held);
+      this.ctx.tables().abortCalls.addId(e.id);
+      return { type: "void", what: "'abort'" };
+    }
+    if (callee.name !== "join") throw new CompileError("E0305", `'${this.ctx.typing().show(t)}' has no method '${callee.name}'; ${(this.ctx.typing().rec(t).joined !== undefined) ? "await it" : "it has 'join', 'abort' and 'isFinished', and awaiting it gives what the task gave"}`, callee.start, callee.end);
     if ((this.ctx.typing().rec(t).joined !== undefined)) throw new CompileError("E0305", "this is already the task's 'join()'; await it", callee.start, callee.end);
     if (this.linked(callee)) throw unsupported("optional chains calling 'join'", callee);
     if (e.args.length !== 0) throw new CompileError("E0305", "'join' takes no arguments", e.start, e.end);
@@ -8026,7 +8184,8 @@ export class Expressions<C extends Context> implements Union<C> {
   private generatorCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, generator: Type, yields: Type, async = false): { type: Type; what: string } {
     const helpers = Object.keys(GENERATOR_HELPERS);
     if (!async && helpers.includes(callee.name)) return this.helperCall(e, callee, yields);
-    if (callee.name !== "next") throw new CompileError("E0502", `generators have no method '${callee.name}' yet${didYouMean(callee.name, async ? ["next"] : ["next", ...helpers])}`, callee.start, callee.end);
+    if (!async && callee.name === "return") return this.generatorReturn(e, callee, generator, yields);
+    if (callee.name !== "next") throw new CompileError("E0502", `generators have no method '${callee.name}' yet${didYouMean(callee.name, async ? ["next"] : ["next", "return", ...helpers])}`, callee.start, callee.end);
     if (async && !this.ctx.view().awaitedNow.has(e)) throw new CompileError("E0305", "an async generator's 'next()' is awaited where it is called, as in 'await g.next()'", e.start, e.end);
     if (this.linked(callee)) throw unsupported("optional chains calling generator methods", callee);
     const sends = this.ctx.typing().generatorSends(generator);
@@ -8052,6 +8211,22 @@ export class Expressions<C extends Context> implements Union<C> {
     if (this.kindOf(concrete) === "generator") return { type: this.ctx.tables().typing.leafFuture("next", concrete), what: "'next'" };
     const result = this.ctx.tables().typing.nextResult(yields);
     return { type: this.ctx.tables().typing.promiseInterface(result), what: "'next'" };
+  }
+
+  // `g.return()` ends a generator where it stopped, running its `finally` blocks, and gives
+  // `{ done: true }`. One returning a value would need that value passed back in.
+  /** @throws {CompileError} */
+  private generatorReturn(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, generator: Type, yields: Type): { type: Type; what: string } {
+    if (this.linked(callee)) throw unsupported("optional chains calling generator methods", callee);
+    if (this.ctx.typing().generatorReturns(generator) !== undefined) throw unsupported("'return()' on a generator that returns a value", e);
+    if (e.args.length > 0) throw new CompileError("E0606", "'return' here takes no argument: this generator returns no value", e.args[0]!.start, e.args[0]!.end);
+    const held = this.ctx.held().types.get(callee.object)!;
+    if (this.isRefType(held)) this.ctx.coercions().set(callee.object, generator);
+    if (!this.place(callee.object)) throw new CompileError("E0212", "'return' ends its generator, so call it on a variable or a field", callee.start, callee.end);
+    this.changeable(callee.object, "end");
+    const error = this.ctx.typing().generatorThrows(generator);
+    if (error !== undefined) this.ctx.raise(e, error, "'return'");
+    return { type: this.ctx.tables().typing.nextResult(yields, undefined), what: "'return'" };
   }
 
   // The iterator helpers call std's generators and functions over the generator, which they take
@@ -9424,11 +9599,28 @@ export class Expressions<C extends Context> implements Union<C> {
     return read !== undefined ? read : type;
   }
 
+  // A C global read or written, inside `unsafe`: a number, a boolean or a raw pointer, which C
+  // code may change at any time.
+  /** @throws {CompileError} */
+  private cGlobal(this: Mut<this>, e: Ref<Extract<Expr, { kind: "ident" }>>, writing: boolean): Type {
+    const declared = this.ctx.tables().cGlobals.get(e.name)!;
+    const node = cloneTypeNode(declared.type);
+    const mutable = declared.mutable;
+    if (writing && !mutable) throw new CompileError("E0207", `'${e.name}' is a C global declared with 'declare const', which Fish only reads; declare it with 'declare let' to write it`, e.start, e.end);
+    this.needsUnsafe(`${writing ? "writing" : "reading"} the C global '${e.name}'`, { start: e.start, end: e.end }, "C code may change it at any time");
+    const type = this.ctx.resolveType(node);
+    if (!isNumeric(type) && type !== "boolean" && this.kindOf(type) !== "pointer") throw new CompileError("E1002", `the C global '${e.name}' can't be a '${this.ctx.typing().show(type)}'; a C global is a number, a boolean or a raw pointer like 'Ptr<u8>'`, node.start, node.end);
+    this.ctx.tables().cGlobalUses.addId(e.id);
+    this.ctx.types().set(e, type);
+    return type;
+  }
+
   // A name no local binds: `undefined`, a package's const, a top-level const or function, or
   // nothing it can read.
   /** @throws {CompileError} */
   private unboundType(this: Mut<this>, e: Ref<Extract<Expr, { kind: "ident" }>>): Type {
     if (e.name === "undefined") return "null";
+    if (this.ctx.tables().cGlobals.has(e.name)) return this.cGlobal(e, false);
     // A package's const, read from JS.
     const jsConst = this.bodyNamed(e.name);
     if (jsConst !== undefined && jsConst.js !== undefined && jsConst.js.const === true) {
@@ -9813,6 +10005,12 @@ export class Expressions<C extends Context> implements Union<C> {
     if (orKind === "shared") return this.sharedField(e, object as SharedType);
     if (orKind === "block") return this.blockProperty(e, object as BlockType);
     if (orKind === "dyn") return this.dynField(e, object as DynType);
+    if (orKind === "handle" && e.name === "isFinished" && this.ctx.typing().rec(object as HandleType).joined === undefined) {
+      if (this.linked(e)) throw unsupported("optional chains reading 'isFinished'", e);
+      this.loadThrough(e, object, through);
+      this.ctx.tables().finishedReads.addId(e.id);
+      return "boolean";
+    }
     const rx = this.asRegex(object);
     if (rx !== undefined) {
       if (object !== through) this.ctx.coercions().set(e.object, object);
@@ -11618,6 +11816,7 @@ export class Expressions<C extends Context> implements Union<C> {
   }
   /** @throws {CompileError} */
   private assignableToNow(this: Mut<this>, target: Ref<Expr>, reads: boolean): Type {
+    if (target.kind === "ident" && this.ctx.lookup(target.name, undefined) === undefined && this.ctx.tables().cGlobals.has(target.name)) return this.cGlobal(target, true);
     if ((target.kind === "member" || target.kind === "index") && target.object.kind === "ident") this.ctx.exprsState.objects.add(target.object.id);
     const setter = target.kind === "member" ? this.accessor(target) : undefined;
     const checking = this.ctx.checking();
@@ -11675,6 +11874,13 @@ export class Expressions<C extends Context> implements Union<C> {
         const of = dyn?.kind === "dyn" ? this.recOf(dyn.of) : undefined;
         const declared = of?.kind === "interface" ? of.fields.find((f) => f.name === named) : undefined;
         if (declared?.readonly === true) throw new CompileError("E0208", `cannot assign to '${declared.name}' because it is a read-only property`, target.start, target.end);
+        // A field written through a Dyn goes through its slot, into the value the Dyn holds.
+        const writes = through && target.kind === "member" ? declared?.type : undefined;
+        if (writes !== undefined) {
+          this.changeable(target, "assign to", true);
+          this.ctx.types().set(target, writes);
+          return writes;
+        }
         throw new CompileError(through ? "E0211" : "E0208", through ? "writing a field through a Dyn isn't supported yet; change it through a method" : `'${named ?? "undefined"}' is read-only: the runtime keeps it`, target.start, target.end);
       }
       // A whole value assigned to a mutable reference is written through it, to what it was
@@ -12053,17 +12259,22 @@ export class Expressions<C extends Context> implements Union<C> {
     for (const m of wanted) methods.push(this.dynSlot(e, type, to, classId, m));
     const read = this.ctx.typing().rec(this.ctx.typing().rec(to).of).fields.slice();
     let fields: (InstanceId | undefined)[] = [];
+    let setters: (InstanceId | undefined)[] = [];
     for (const f of read) {
       if (typeof type !== "string" && this.ctx.typing().field(type, f.name) !== undefined) {
         fields.push(undefined);
+        setters.push(undefined);
         continue;
       }
       const arenas = this.ctx.tables().arenas;
       const getter = classId !== undefined ? inheritedId(arenas, arenas.classOf(classId), "getters", f.name) : undefined;
       fields.push(getter !== undefined ? this.ctx.instanceOf(getter, undefined) : undefined);
+      const now = this.ctx.tables().arenas;
+      const setter = classId !== undefined && f.readonly !== true ? inheritedId(now, now.classOf(classId), "setters", f.name) : undefined;
+      setters.push(setter !== undefined ? this.ctx.instanceOf(setter, undefined) : undefined);
     }
     const own = classId !== undefined ? this.ctx.view().arenas.classOf(classId).methods.get("clone") : undefined;
-    return { methods, fields, clone: own !== undefined ? this.ctx.instanceOf(own, undefined) : fixed ? undefined : "copy" };
+    return { methods, fields, clone: own !== undefined ? this.ctx.instanceOf(own, undefined) : fixed ? undefined : "copy", setters };
   }
 
   // The instance a Dyn's slot for an interface method runs, or nothing: an optional method the
@@ -13341,6 +13552,20 @@ function interiorNamed(name: string): InteriorRecord["which"] | undefined {
       return "Cell";
   }
   return undefined;
+}
+
+// The parameters typed with one of a body's `const` type parameters itself, as `x: T`.
+function constParams(f: Ref<Body>): usize[] {
+  let out: usize[] = [];
+  if (f.typeParams === undefined) return out;
+  for (let i: usize = 0; i < f.params.length; i++) {
+    const param: Ref<Param> = f.params[i]!;
+    if (param.rest || param.type === undefined) continue;
+    const t: Ref<TypeNode> = param.type!;
+    if (t.kind !== "ref" || t.args.length > 0) continue;
+    for (const p of f.typeParams) if (p.name === t.name && p.modifiers.includes("const")) out.push(i);
+  }
+  return out;
 }
 
 // Whether an expression is written `as const`.

@@ -264,7 +264,8 @@ function main(): void throws IoError | JsonError {
   const want = text(spawnSync(oracle, [corpus]).stdout).split("\n").slice(0, total as i64);
 
   const server = `async function main(): Promise<void> throws IoError {
-  await serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { console.error(info.port); } }, async (req) => new Response(req.path));
+  const server = await serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { console.error(info.port); } }, async (req) => new Response(req.path));
+  await server.finished;
 }
 `;
   const serverFile = join(tmp, "server.fsh");

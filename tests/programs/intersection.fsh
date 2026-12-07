@@ -432,3 +432,32 @@ function main() {
 }
 // expect: m
 // expect: k
+// case: intersection_class
+// expect: closing db
+// expect: closing db
+// A class intersected with an interface is the class, checked to satisfy the interface.
+interface Closeable { close(): void; }
+class Conn {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  close(): void { console.log("closing", this.name); }
+}
+function shut(c: Mut<Conn & Closeable>) { c.close(); }
+function end<T extends Conn & Closeable>(c: T) { c.close(); }
+function main() {
+  let c = new Conn("db");
+  shut(c);
+  end(c);
+}
+// case: intersection_class_unsatisfied
+// error: 'Conn' doesn't satisfy 'Closeable', so the intersection has no values
+interface Closeable { close(): void; }
+class Conn { name: string = "x"; }
+function shut(c: Conn & Closeable) {}
+function main() {}
+// case: intersection_two_classes
+// error: an intersection holds at most one class
+class A { a: i64 = 1; }
+class B { b: i64 = 2; }
+function f(x: A & B) {}
+function main() {}

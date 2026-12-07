@@ -17,5 +17,6 @@ async function main(): Promise<void> throws IoError {
     }
   });
   const port = process.argv.length > 2 ? (parseInt(process.argv[2]) ?? 8791) : 8791;
-  await serve({ port, hostname: "127.0.0.1" }, app.handler());
+  const server = await serve({ port, hostname: "127.0.0.1" }, app.handler());
+  await server.finished;
 }

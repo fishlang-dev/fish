@@ -2,7 +2,7 @@ import assert from "node:assert";
 import type { Instance } from "./check.fsh";
 import type { Body } from "./classes.fsh";
 import { bodyOf, type Arenas, type InstanceId, type LocalId } from "./arenas.fsh";
-import { CompileError } from "./diag.fsh";
+import { CompileError, NOTE } from "./diag.fsh";
 import { nextId } from "./ids.fsh";
 import { clonePattern, cloneStmts } from "./rebuild.fsh";
 import { readFileSync } from "node:fs";
@@ -53,8 +53,8 @@ export type Place =
   | { kind: "place"; of: "accessor"; self: Place; name: string; getter: InstanceId | undefined; setter: InstanceId; at: Span }
   | { kind: "place"; of: "char"; text: string; index: bigint; length: bigint; before: bigint; at: Span };
 
-// The most steps one evaluation may take, the deepest its calls may nest, and the longest
-// string it may make.
+// The most steps one evaluation may take and the deepest its calls may nest, unless the session
+// gives its own, and the longest string it may make.
 const STEPS = 10_000_000;
 const DEPTH = 1000;
 const LONGEST: usize = 1 << 28;
@@ -113,13 +113,14 @@ class Thrown {
   }
 }
 
-// A call's locals, the temporaries its places name, and the place of its `this`.
 // A node's span, as a panic or an error keeps it.
 function span<S extends Span>(at: Ref<S>): Span {
   return { start: at.start, end: at.end };
 }
 
-type Frame = { instance: InstanceId; locals: Map<LocalId, Value>; temps: Map<usize, Value>; self: Place | undefined };
+// A call's locals, the temporaries its places name, and the place of its `this`; a generator's
+// call, what it has yielded so far.
+type Frame = { instance: InstanceId; locals: Map<LocalId, Value>; temps: Map<usize, Value>; self: Place | undefined; generator: boolean; yields: Value[] };
 
 
 // What runs comptime code: the compilation's tables, and checking a function before comptime
@@ -146,6 +147,7 @@ export class CheckedHost<T extends Tables> {
 // The value of `comptime expr`, written in `instance`.
 /** @throws {CompileError} */
 export function comptimeValue<H extends ComptimeHost>(host: Mut<H>, instance: InstanceId, site: Ref<Extract<Expr, { kind: "comptime" }>>): Value {
+  kept(host.tables, host.tables.arenas.instanceOf(instance).types.get(site.expr), site);
   const frame = seeded(host.tables, instance);
   let run = new Interpreter(host);
   try {
@@ -171,6 +173,14 @@ export function comptimeBlock<H extends ComptimeHost>(host: Mut<H>, instance: In
   } finally {
     run.finish();
   }
+}
+
+// Comptime runs a generator to its end and holds what it yielded, which is no generator the
+// program could run, so what comptime gives the program can't be one.
+/** @throws {CompileError} */
+function kept<S extends Span>(tables: Ref<Tables>, t: Type | undefined, site: Ref<S>) {
+  if (tables.typing.kindOf(t) !== "generator") return;
+  throw new CompileError("E1101", "a generator run while compiling can't be kept for the program; keep what it yields instead, as in [...gen()]", site.start, site.end);
 }
 
 // A comptime parameter's argument at a call written in `instance`.
@@ -371,7 +381,7 @@ export function comptimeParameter(tables: Ref<Tables>, instance: Ref<Instance>, 
 
 // A frame for comptime code in an instance, which knows the instance's comptime parameters.
 function seeded(tables: Ref<Tables>, instance: InstanceId): Frame {
-  return { instance, locals: known(tables, tables.arenas.instanceOf(instance)), temps: new Map<usize, Value>(), self: undefined };
+  return { instance, locals: known(tables, tables.arenas.instanceOf(instance)), temps: new Map<usize, Value>(), self: undefined, generator: false, yields: [] };
 }
 
 // The comptime parameters an instance can read, by local: its own, and in a closure, those of
@@ -394,6 +404,7 @@ export function comptimeBody<H extends ComptimeHost>(host: Mut<H>, instance: Ins
   if (host.tables.constants.has(instance)) return host.tables.constants.get(instance);
   const body = bodyOf(host.tables.arenas, host.tables.arenas.instanceOf(instance));
   const site: Span = { start: body.start, end: body.end };
+  kept(host.tables, host.tables.arenas.instanceOf(instance).returns, site);
   let run = new Interpreter(host);
   try {
     const v = run.constant(instance, site);
@@ -553,7 +564,8 @@ class Interpreter<H extends ComptimeHost> {
 
   /** @throws {Stop} */
   private step<S extends Span>(this: Mut<this>, at: Ref<S>) {
-    if (++this.steps > STEPS) throw new Stop(`this comptime code took more than ${grouped(STEPS)} steps; is there a loop that never ends?`, span(at), false);
+    const limit = this.host.tables.session.comptimeSteps ?? STEPS;
+    if (++this.steps > limit) throw new Stop(`this comptime code took more than ${grouped(limit)} steps; is there a loop that never ends? if it ends, raise the limit with --comptime-steps <n>`, span(at), false);
   }
 
   // `readText` and `readBytes` from std:comptime: a file of the package, which its fish.toml lists
@@ -575,6 +587,41 @@ class Interpreter<H extends ComptimeHost> {
     } catch (_e) {
       throw new Stop(`'${written}' can't be read`, span(at), false);
     }
+  }
+
+  // `typeName`, `fieldsOf` and `variantsOf` from std:comptime: what the instance's type argument
+  // is, as data.
+  /** @throws {Stop} */
+  private reflect<S extends Span>(this: Mut<this>, callee: InstanceId, name: string, at: Ref<S>): Value {
+    const instance = this.host.tables.arenas.instanceOf(callee);
+    const bound = instance.bindings.get(name === "variantsOf" ? "E" : "T");
+    const returns = instance.returns;
+    const typing: Ref<Typing> = this.host.tables.typing;
+    const t = concreteOf(typing, bound);
+    if (t === undefined) throw new Stop(`'${name}' needs a concrete type, which a generic function's type parameter isn't until it is instantiated`, span(at), false);
+    const shown = typing.show(t);
+    if (name === "typeName") return shown;
+    if (name === "variantsOf") {
+      const names = memberNames(typing, t);
+      if (names === undefined) throw new Stop(`'variantsOf' takes an enum, and '${shown}' isn't one`, span(at), false);
+      let items: Value[] = [];
+      for (const n of names) items.push(n);
+      return { kind: "array", items };
+    }
+    const kind = typing.kindOf(t);
+    if (typeof t === "string" || (kind !== "object" && kind !== "class")) throw new Stop(`'fieldsOf' takes an object or class type, and '${shown}' has no fields`, span(at), false);
+    const fields = kind === "class" ? typing.allFields(t as ClassType) : typing.fieldsOf(t);
+    const r = typeof returns === "string" ? undefined : typing.rec(returns);
+    const info = r !== undefined && r.kind === "array" ? r.element : undefined;
+    let items: Value[] = [];
+    for (const f of fields) {
+      if ((f.access ?? "public") !== "public" || f.name.startsWith("#")) continue;
+      let entry = new Map<string, Value>();
+      entry.set("name", f.name);
+      entry.set("type", typing.show(f.type));
+      items.push({ kind: "record", type: info as ObjectType, fields: entry });
+    }
+    return { kind: "array", items };
   }
 
   // Code that reaches outside the program, or waits, which comptime never runs.
@@ -749,11 +796,12 @@ class Interpreter<H extends ComptimeHost> {
 
   /** @throws {CompileError | Jump | Stop | Thrown} */
   call<S extends Span>(this: Mut<this>, callee: InstanceId, args: Value[], self: Place | undefined, at: Ref<S>): Value {
-    if (++this.depth > DEPTH) throw new Stop(`this comptime code nests calls more than ${DEPTH} deep; is there a recursion that never ends?`, span(at), false);
+    const deepest = this.host.tables.session.comptimeDepth ?? DEPTH;
+    if (++this.depth > deepest) throw new Stop(`this comptime code nests calls more than ${deepest} deep; is there a recursion that never ends? if it ends, raise the limit with --comptime-depth <n>`, span(at), false);
     try {
       const reading = stdModuleAt(this.host.tables.files, this.body(callee).start) === "std:comptime";
       const named = this.body(callee).name;
-      if (reading) return this.readFile(named, args, at);
+      if (reading) return named === "readText" || named === "readBytes" ? this.readFile(named, args, at) : this.reflect(callee, named, at);
       const body = this.body(callee);
       const name = body.name;
       const crypto = RANDOM.has(name) && stdModuleAt(this.host.tables.files, body.start) === "std:crypto";
@@ -764,11 +812,10 @@ class Interpreter<H extends ComptimeHost> {
       const js = body.js !== undefined ? body.js.module : undefined;
       if (crypto) this.random(`'crypto.${name}'`, at);
       if (isAsync) this.refuse("an async function", at);
-      if (generator) this.unsupported("a generator", at);
       if (foreign) this.refuse(`the ${rust ? "Rust" : "C"} function '${name}'`, at);
       if (js !== undefined) this.refuse(`'${name}' from the package '${js}'`, at);
       if (!this.host.ensureChecked(callee)) throw new Stop(`this comptime code calls '${name}', which is still being checked, so it can't run yet; compute the value without it`, span(at), false);
-      let frame: Frame = { instance: callee, locals: new Map<LocalId, Value>(), temps: new Map<usize, Value>(), self };
+      let frame: Frame = { instance: callee, locals: new Map<LocalId, Value>(), temps: new Map<usize, Value>(), self, generator, yields: [] };
       let given = args;
       const params = this.body(callee).params;
       const instance = this.host.tables.arenas.instanceOf(callee);
@@ -779,12 +826,21 @@ class Interpreter<H extends ComptimeHost> {
       // The body runs as a copy of it, as checking another function may change where it lives.
       const code = cloneStmts(this.body(callee).body);
       const f = this.enter(frame);
+      // ponytail: a generator runs to its end, and its call gives every value it yielded, before
+      // anything iterates it; a lazy one, resumed per value, if comptime needs endless generators.
+      let items: Value[] = [];
       try {
-        this.statements(f, code);
+        try {
+          this.statements(f, code);
+        } catch (e) {
+          // A generator's `return` ends what it yields.
+          if (!generator || !(e instanceof Return)) throw e;
+        }
+        for (const x of this.frames[f]!.yields) items.push(copyValue(x));
       } finally {
         this.frames.pop();
       }
-      return undefined;
+      return generator ? { kind: "array", items } : undefined;
     } catch (e) {
       if (e instanceof Return) return e.value;
       throw e;
@@ -1174,6 +1230,18 @@ class Interpreter<H extends ComptimeHost> {
         return this.match(f, e);
       case "throw":
         throw new Thrown(this.expr(f, e.value), span(e));
+      // A `yield` adds to what the generator's call gives; nothing is sent back in.
+      case "yield": {
+        if (!this.frames[f]!.generator) return this.unsupported("'yield' here", e);
+        const v = e.value === undefined ? undefined : this.expr(f, e.value);
+        if (!e.delegate) {
+          this.frames[f]!.yields.push(v);
+          return undefined;
+        }
+        const items = this.iterated(v, e);
+        for (const x of items) this.frames[f]!.yields.push(copyValue(x));
+        return undefined;
+      }
       // A pipe over a place was rewritten to its body; any other binds its value to `%`, a
       // local the checker keys by the pipe, for its body to read.
       case "pipe": {
@@ -1280,7 +1348,13 @@ class Interpreter<H extends ComptimeHost> {
   private callExpr(this: Mut<this>, f: usize, e: Ref<Extract<Expr, { kind: "call" }>>, type: Type): Value | Short {
     const callee: Ref<Expr> = e.callee;
     if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "console") {
-      if (!this.printing) this.refuse("printing", e);
+      // Printed while compiling, a line is a note at the call, as the build reports a warning.
+      if (!this.printing) {
+        let parts: string[] = [];
+        for (const a of e.args) parts.push(inspected(this.valueOf(f, a), false));
+        this.host.tables.comptimeNotes.push(new CompileError(NOTE, parts.join(" "), e.start, e.end));
+        return undefined;
+      }
       let line: [Value, Type][] = [];
       for (const a of e.args) {
         // The checker types no string literal it prints, since codegen folds it into the format.
@@ -2364,6 +2438,34 @@ function deref(typing: Ref<Typing>, t: Type | undefined): Type | undefined {
   return r.kind === "ref" ? r.to : t;
 }
 
+// What a type argument stands for, through any type parameter an instance binds; undefined while
+// it is still a parameter with nothing concrete behind it.
+function concreteOf(typing: Ref<Typing>, t: Type | undefined): Type | undefined {
+  if (t === undefined || typeof t === "string") return t;
+  const r = typing.rec(t);
+  if (r.kind !== "param") return t;
+  return concreteOf(typing, r.concrete);
+}
+
+// The names of an enum's members, in its union's order, which is the order they were declared;
+// undefined for a type that isn't members of one enum.
+function memberNames(typing: Ref<Typing>, t: Type): string[] | undefined {
+  if (typeof t === "string") return undefined;
+  const r = typing.rec(t);
+  const members: Type[] = r.kind === "union" ? r.members : [t];
+  let names: string[] = [];
+  let owner: string | undefined = undefined;
+  for (const m of members) {
+    if (typeof m === "string") return undefined;
+    const mr = typing.rec(m);
+    const e = mr.kind === "literal" && mr.owner !== undefined ? mr.owner.enum : mr.kind === "variant" ? mr.enum : undefined;
+    if (e === undefined || (owner !== undefined && owner !== e)) return undefined;
+    owner = e;
+    names.push(mr.kind === "literal" ? mr.owner!.member : mr.kind === "variant" ? mr.member : "");
+  }
+  return names;
+}
+
 // What a union's tag holds.
 function payload(m: Ref<Member>): Ref<Value> {
   return m.value;
@@ -2596,6 +2698,21 @@ function toF32(v: bigint): f64 {
   if (rest > half || (rest === half && (mantissa & 1n) === 1n)) mantissa += 1n;
   const rounded = fround(toFloat(mantissa << shift));
   return v < 0n ? -rounded : rounded;
+}
+
+// A value as a note shows it, after Node's `console.log`: a string as itself, or quoted inside an
+// array or object, which show their items and fields.
+function inspected(value: Ref<Value>, nested: boolean): string {
+  if (isMember(value)) return inspected(payload(value), nested);
+  const v = value;
+  if (typeof v === "string") return nested ? JSON.stringify(v) : v;
+  if (isItems(v)) return v.items.length === 0 ? "[]" : `[ ${v.items.map((x) => inspected(x, true)).join(", ")} ]`;
+  if (isRecord(v)) {
+    let fields: string[] = [];
+    for (const [k, x] of v.fields) fields.push(`${k}: ${inspected(x, true)}`);
+    return fields.length === 0 ? "{}" : `{ ${fields.join(", ")} }`;
+  }
+  return display(v, undefined);
 }
 
 // A value as `String(x)` and templates write it; an f32 as the shortest decimal naming it.

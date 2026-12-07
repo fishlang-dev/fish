@@ -59,6 +59,7 @@ export enum count {
 export declare function div(numerator: i32, denominator: i32): div_t;
 export declare function labs(n: i64): i64;
 export declare function sum(p: Ptr<pair>, c: i32): i32;
+export declare function printf(format: Ptr<u8>, ...args: CVarArgs): i32;
 
 export const ANSWER: i64 = 42;
 export const MASK: i64 = 255;
@@ -72,7 +73,6 @@ test("a header's functions, structs, enums and integer defines become Fish, and 
     const ran = fishc(dir, ["bind", "c", "h.h"]);
     same(ran.out, WANT, "the bindings");
     same(ran.err, [
-      "skipped printf: it is variadic, which can't be called yet",
       "skipped twice: it is static or inline, so the library has no symbol for it",
       "skipped union number: C unions can't cross yet",
       "skipped getter: its type 'int (*(void))(int)' isn't a plain function",

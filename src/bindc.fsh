@@ -140,10 +140,6 @@ class Binder {
       this.skip(name, "it is static or inline, so the library has no symbol for it");
       return;
     }
-    if (f.variadic === true) {
-      this.skip(name, "it is variadic, which can't be called yet");
-      return;
-    }
     const shape = typeOf(f);
     const open = paramsStart(shape);
     if (open < 0) {
@@ -169,6 +165,7 @@ class Binder {
       params.push(`${given === "" || RESERVED.has(given) ? `a${i}` : given}: ${t}`);
       i++;
     }
+    if (f.variadic === true) params.push("...args: CVarArgs");
     this.lines.push(`export declare function ${name}(${params.join(", ")}): ${returns};`);
   }
 
