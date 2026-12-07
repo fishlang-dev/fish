@@ -13075,7 +13075,8 @@ class Codegen implements PrintHost, ComptimeHost {
         const out = this.alloca(ARRAY);
         this.emit(`call void @fsh_uni_graphemes(ptr ${out}, ptr ${s})`);
         this.emit(`${result} = load ${ARRAY}, ptr ${out}`);
-        return given(this, result, this.tables.typing.arrayType("string"));
+        const clusters = this.tables.typing.arrayType("string");
+        return given(this, result, clusters);
       }
       case "toWellFormed":
         this.emit(`${result} = call ptr @fsh_rt_str_to_well_formed(ptr ${s})`);
