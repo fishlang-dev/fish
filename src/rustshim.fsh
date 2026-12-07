@@ -58,13 +58,14 @@ export function rustShim(crates: Ref<RustCrate[]>, checked: Ref<Checked>): Shim 
     }
   }
   const record = join(dir, "links.json");
-  let built = settledBuild(cargo, dir);
+  const offline = tables.session.locking.offline === true;
+  let built = settledBuild(cargo, dir, offline);
   // rustc names the system libraries only when it compiles the shim, which a build before this
   // one did; without that build's record, the shim is compiled again to learn them.
   if (built.links === undefined && !existsSync(record)) {
     const now = Date.now();
     utimesSync(join(dir, "src", "lib.rs"), new Date(now), new Date(now));
-    built = settledBuild(cargo, dir);
+    built = settledBuild(cargo, dir, offline);
   }
   if (built.links !== undefined) {
     const temp = `${record}.${process.pid}`;
@@ -80,9 +81,9 @@ export function rustShim(crates: Ref<RustCrate[]>, checked: Ref<Checked>): Shim 
 // compiling it again to learn its system libraries, replaces the library while this one looks,
 // and cargo's lock makes the next run wait for that build and name the library it left.
 /** @throws {Error | IoError | JsonError} */
-function settledBuild(cargo: string, dir: string): { lib: string; links?: string[] } {
+function settledBuild(cargo: string, dir: string, offline: boolean): { lib: string; links?: string[] } {
   for (let tries = 0; tries < 3; tries++) {
-    const built = cargoBuild(cargo, dir);
+    const built = cargoBuild(cargo, dir, offline);
     if (existsSync(built.lib)) return built;
   }
   throw new Error(`cargo built the Rust shim in ${dir} but didn't give its static library`);
@@ -90,14 +91,17 @@ function settledBuild(cargo: string, dir: string): { lib: string; links?: string
 
 // Runs cargo on the shim, its own lock keeping two builds from writing `target/` at once. Gives the
 // static library cargo says it made, and the system libraries rustc names when it compiles.
+// `offline` keeps cargo to the crates it has already downloaded.
 /** @throws {Error | IoError | JsonError} */
-function cargoBuild(cargo: string, dir: string): { lib: string; links?: string[] } {
-  const run = Bun.spawnSync([
-    cargo, "rustc", "--release", "--lib", "--message-format=json-render-diagnostics", "--manifest-path", join(dir, "Cargo.toml"), "--target-dir", join(dir, "target"),
-    "--", "--print", "native-static-libs",
-  ], { stdout: "pipe", stderr: "pipe" });
+function cargoBuild(cargo: string, dir: string, offline: boolean): { lib: string; links?: string[] } {
+  let args = [cargo, "rustc", "--release", "--lib", "--message-format=json-render-diagnostics", "--manifest-path", join(dir, "Cargo.toml"), "--target-dir", join(dir, "target")];
+  if (offline) args.push("--offline");
+  const run = Bun.spawnSync([...args, "--", "--print", "native-static-libs"], { stdout: "pipe", stderr: "pipe" });
   const stderr = new TextDecoder().decode(run.stderr);
-  if (run.exitCode !== 0) throw new Error(`cargo failed building the Rust shim in ${dir}:\n${stderr}`);
+  if (run.exitCode !== 0) {
+    const hint = offline ? "\n--offline keeps cargo to the crates it has already downloaded; build once without --offline to fetch the rest" : "";
+    throw new Error(`cargo failed building the Rust shim in ${dir}:\n${stderr}${hint}`);
+  }
   let lib: string | undefined = undefined;
   for (const line of new TextDecoder().decode(run.stdout).split("\n")) {
     if (!line.startsWith("{")) continue;

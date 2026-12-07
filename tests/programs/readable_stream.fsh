@@ -491,3 +491,77 @@ async function main(): Promise<void> throws TypeError {
     }
   }
 }
+// case: readable_stream_tee
+// expect: true
+// expect: a: w0,w1,w2,w3 b: w0,w1,w2,w3
+// expect: c first w0
+// expect: d: w0,w1,w2,w3
+// expect: TypeError this ReadableStream is locked to a reader; release it with 'reader.releaseLock()' first
+// tee() splits a stream into two branches that each give every value, read in two tasks at once or
+// one after the other; cancelling one leaves the other whole, and the source is locked to them.
+async function* words(): AsyncGenerator<string> {
+  for (let i = 0; i < 4; i++) {
+    await yieldNow();
+    yield "w" + i;
+  }
+}
+
+async function collect(s: ReadableStream<string>, name: string): Promise<string> {
+  let out: string[] = [];
+  for await (const w of s) out.push(w);
+  return name + ": " + out.join(",");
+}
+
+async function main(): Promise<void> throws TypeError | Error {
+  const s = ReadableStream.from(words());
+  const [a, b] = s.tee();
+  console.log(s.locked);
+  const left = spawn(collect(a, "a"));
+  const right = await collect(b, "b");
+  const done = await left;
+  console.log(done, right);
+  const t = ReadableStream.from(words());
+  const [c, d] = t.tee();
+  let reader = c.getReader();
+  const first = await reader.read();
+  if (first.done === false) console.log("c first", first.value);
+  await reader.cancel();
+  const whole = await collect(d, "d");
+  console.log(whole);
+  try {
+    const _again = s.tee();
+  } catch (e) {
+    console.log("TypeError", e.message);
+  }
+}
+// case: readable_stream_tee_error
+// expect: a w0
+// expect: a caught source failed
+// expect: b w0
+// expect: b caught source failed
+// An error the source fails with reaches both branches' readers, after what each had read.
+async function drain(s: ReadableStream<string>, name: string): Promise<void> throws TypeError {
+  let reader = s.getReader();
+  try {
+    while (true) {
+      const r = await reader.read();
+      if (r.done === true) break;
+      console.log(name, r.value);
+    }
+  } catch (e) {
+    console.log(name, "caught", e.message);
+  }
+}
+
+async function main(): Promise<void> throws TypeError {
+  const sent = new Atomic(0);
+  const stream = new ReadableStream<string>({
+    pull: (c: ReadableStreamDefaultController<string>) => {
+      if (sent.add(1) === 0) c.enqueue("w0");
+      else c.error(new Error("source failed"));
+    },
+  });
+  const [a, b] = stream.tee();
+  await drain(a, "a");
+  await drain(b, "b");
+}

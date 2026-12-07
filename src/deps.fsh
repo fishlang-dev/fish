@@ -26,7 +26,7 @@ function equivalents(): Map<string, Equivalent> {
   m.set("p-limit", IN_STD("Semaphore"));
   // Both run a list of tasks and reject with the first to fail; a `concurrency` option still
   // wants a Semaphore beside the group.
-  add(m, ["p-all", "p-map"], IN_STD("taskGroup, where no concurrency limit is asked for"));
+  add(m, ["p-all", "p-map"], IN_STD("taskGroup, with { maxConcurrent: n } for a concurrency limit"));
   m.set("abort-controller", IN_STD("AbortController"));
   add(m, ["url-parse", "whatwg-url", "query-string", "querystringify"], IN_STD("URL and URLSearchParams"));
   add(m, ["node-fetch", "axios", "undici", "got", "cross-fetch", "superagent", "ky"], IN_STD("fetch"));

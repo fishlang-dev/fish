@@ -2485,6 +2485,20 @@ class Router {
     for (const h of handler) this.add(a, b, h.clone());
   }
 
+  // Every route in the order it was added, a mounted router's at its path under the prefix. As
+  // Hono's app.routes, a route for every method is "ALL"; a static route is a prefix.
+  routes(): { method: string; path: string; prefix: boolean }[] {
+    return this.table.routes.read((t) => {
+      let out: { method: string; path: string; prefix: boolean }[] = [];
+      for (let i = 0; i < t.paths.length; i++) {
+        const path = t.paths[i].join("/");
+        const method: string = t.methods[i] === "" ? "ALL" : t.methods[i].clone();
+        out.push({ method: method, path: path === "" ? "/" : path, prefix: t.prefixes[i] });
+      }
+      return out;
+    });
+  }
+
   // A path without a leading '/' gets one.
   private add(this: Mut<this>, method: string, path: string, handler: ServeHandler) {
     const upper = method.toUpperCase();
@@ -2540,13 +2554,14 @@ class Router {
   // made while the program is compiled, so it describes the handlers this binary holds.
   openapi(this: Mut<this>, path: string) { this.add("GET", path, async (_req: Request) => __routerOpenapi()); }
 
-  static(this: Mut<this>, prefix: string, root: string) {
+  static(this: Mut<this>, prefix: string, root: string, options?: StaticOptions) {
+    const settings = __staticOptionsOf(options);
     let split = (prefix.startsWith("/") ? prefix : "/" + prefix).split("/");
     if (split.length > 1 && split[split.length - 1] === "") split.pop();
     const skip = split.length;
     const none: __routerMiddleware[] = [];
     const handler: ServeHandler = async (req: Request) => {
-      const res = await __staticResponse(req, skip, root.clone());
+      const res = await __staticResponse(req, skip, root.clone(), settings.clone());
       return res;
     };
     this.table.routes.update((t) => {
@@ -2824,9 +2839,11 @@ class StateRouter<S> {
   // A plain router's routes under a prefix, as Router.route mounts one.
   mount(this: Mut<this>, prefix: string, child: Router) { this.router.route(prefix, child); }
 
-  static(this: Mut<this>, prefix: string, root: string) { this.router.static(prefix, root); }
+  static(this: Mut<this>, prefix: string, root: string, options?: StaticOptions) { this.router.static(prefix, root, options); }
 
   openapi(this: Mut<this>, path: string) { this.router.openapi(path); }
+
+  routes(): { method: string; path: string; prefix: boolean }[] { return this.router.routes(); }
 
   async handle(req: Request): Promise<Response> {
     const res = await this.router.handle(req);
@@ -2905,34 +2922,62 @@ function __routerFailed<E>(_error: E): Response {
   return res;
 }
 
+// What Router.static takes beside its prefix and root: the Cache-Control its files are served
+// with, the file a directory gives in place of index.html, and the file below root a path no file
+// answers gets instead of a 404, as a single-page app serves its index.html for every route.
+type StaticOptions = { cacheControl?: string; index?: string; fallback?: string };
+type __staticOptions = { cacheControl: string | null; index: string; fallback: string | null };
+
+function __staticOptionsOf(options: StaticOptions | null): __staticOptions {
+  let settings: __staticOptions = { cacheControl: null, index: "index.html", fallback: null };
+  if (options === null) return settings;
+  settings.cacheControl = options.cacheControl;
+  const index = options.index;
+  if (index !== null) settings.index = index;
+  settings.fallback = options.fallback;
+  return settings;
+}
+
 // The response Router.static gives a request: the file below root its path names past the
-// route's skip segments, a directory's index.html, or a 404 for anything else. Each segment is
-// percent-decoded before it is checked, so an encoded slash, dot or NUL is refused like a plain one.
-async function __staticResponse(req: Request, skip: usize, root: string): Promise<Response> {
-  const segments = req.path.split("/");
-  let parts: string[] = [];
-  for (let i = skip; i < segments.length; i++) {
-    const part = __urlDecodeStrict(segments[i]);
-    if (part === null) return __staticMissing();
-    // A trailing slash is kept, so it names only a directory; an empty segment anywhere else is
-    // refused.
-    if (part === "" && i + 1 === segments.length) {
-      parts.push(part);
-      continue;
-    }
-    // A leading dot refuses '.', '..' and hidden files such as '.env'.
-    if (part === "" || part.startsWith(".") || part.includes("/") || part.includes("\\\\") || part.includes("\\0")) return __staticMissing();
-    parts.push(part);
+// route's skip segments, a directory's index file, the fallback file, or a 404 for anything else.
+// A 304 answers an If-None-Match naming the file's ETag or, with none, an If-Modified-Since no
+// earlier than its modification, as RFC 9110 orders them.
+async function __staticResponse(req: Request, skip: usize, root: string, options: __staticOptions): Promise<Response> {
+  const parts = __staticParts(req.path, skip);
+  let found: [string, i64, i64] | null = null;
+  if (parts !== null) {
+    const wanted: string[] = parts;
+    const index = options.index.clone();
+    const kept = root.clone();
+    found = await spawnBlocking(() => __staticFind(kept, wanted, index));
   }
-  const found = await spawnBlocking(() => __staticFind(root, parts));
-  if (found === null) return __staticMissing();
-  const [path, size, mtime] = found;
+  const fallback = options.fallback;
+  if (found === null && fallback !== null) {
+    let named: string[] = [];
+    for (const part of fallback.split("/")) {
+      if (part !== "") named.push(part);
+    }
+    const index = options.index.clone();
+    found = await spawnBlocking(() => __staticFind(root, named, index));
+  }
+  // A let that was assigned isn't narrowed, so the null check is on a constant.
+  const hit = found;
+  if (hit === null) return __staticMissing();
+  const [path, size, mtime] = hit;
   const tag = "W/\\"" + __staticHex(size) + "-" + __staticHex(mtime) + "\\"";
   let headers = new Headers();
   headers.set("etag", tag);
   headers.set("last-modified", new Date(mtime).toUTCString());
+  const cache = options.cacheControl;
+  if (cache !== null) headers.set("cache-control", cache);
   const asked = req.headers.get("if-none-match");
   if (asked !== null && __staticMatches(asked, tag)) return new Response(null, { status: 304, headers: headers });
+  const since = req.headers.get("if-modified-since");
+  if (asked === null && since !== null) {
+    const at = __staticDate(since);
+    // Last-Modified is in whole seconds, so the file's time is compared at that precision.
+    if (at !== null && mtime - ((mtime % 1000) + 1000) % 1000 <= at) return new Response(null, { status: 304, headers: headers });
+  }
   headers.set("content-type", __staticType(path));
   try {
     const bytes = await fileRead(path);
@@ -2940,6 +2985,53 @@ async function __staticResponse(req: Request, skip: usize, root: string): Promis
   } catch (e) {
     return __staticMissing();
   }
+}
+
+// The segments of a path past skip, each percent-decoded before it is checked, so an encoded
+// slash, dot or NUL is refused like a plain one; null when one is refused.
+function __staticParts(path: string, skip: usize): string[] | null {
+  const segments = path.split("/");
+  let parts: string[] = [];
+  for (let i = skip; i < segments.length; i++) {
+    const part = __urlDecodeStrict(segments[i]);
+    if (part === null) return null;
+    // A trailing slash is kept, so it names only a directory; an empty segment anywhere else is
+    // refused.
+    if (part === "" && i + 1 === segments.length) {
+      parts.push(part);
+      continue;
+    }
+    // A leading dot refuses '.', '..' and hidden files such as '.env'.
+    if (part === "" || part.startsWith(".") || part.includes("/") || part.includes("\\\\") || part.includes("\\0")) return null;
+    parts.push(part);
+  }
+  return parts;
+}
+
+// The time an IMF-fixdate, as HTTP writes dates, names in milliseconds, or null for other text.
+// ponytail: RFC 850 and asctime dates, which RFC 9110 asks recipients to read too, count as no
+// date, so a client sending one gets the whole file; parse them here if one turns up.
+function __staticDate(text: string): i64 | null {
+  const p = text.trim().split(" ");
+  if (p.length !== 6 || p[5] !== "GMT") return null;
+  const month = "Jan,Feb,Mar,Apr,May,Jun,Jul,Aug,Sep,Oct,Nov,Dec".split(",").indexOf(p[2]) as i64;
+  const clock = p[4].split(":");
+  if (month < 0 || clock.length !== 3 || p[1].length !== 2 || p[3].length !== 4) return null;
+  const day = Http1.digits(p[1]);
+  const year = Http1.digits(p[3]);
+  const hour = Http1.digits(clock[0]);
+  const minute = Http1.digits(clock[1]);
+  const second = Http1.digits(clock[2]);
+  if (day < 1 || day > 31 || year < 1 || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 60) return null;
+  // Howard Hinnant's days_from_civil, with March as the year's first month.
+  const y = month < 2 ? year - 1 : year;
+  const era = y / 400;
+  const yoe = y - era * 400;
+  const mp = month < 2 ? month + 10 : month - 2;
+  const doy = (153 * mp + 2) / 5 + day - 1;
+  const doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  const days = era * 146097 + doe - 719468;
+  return (((days * 24 + hour) * 60 + minute) * 60 + second) * 1000;
 }
 
 function __staticMissing(): Response {
@@ -2958,17 +3050,17 @@ function __staticHex(n: i64): string {
 }
 
 // The real path, size and modification time in milliseconds of the regular file root and parts
-// name, or of the index.html of the directory they name, or null when there is none inside root.
+// name, or of the index file of the directory they name, or null when there is none inside root.
 // ponytail: the file is checked, then opened by its real path; a symlink swapped in between could
 // still be followed, which opening each segment with O_NOFOLLOW would close.
-function __staticFind(root: string, parts: Ref<string[]>): [string, i64, i64] | null {
+function __staticFind(root: string, parts: Ref<string[]>, index: string): [string, i64, i64] | null {
   try {
     const base = pathReal(root);
     const inside = base.endsWith("/") ? base : base + "/";
     let path = inside + parts.join("/");
     let stat = pathStat(path, true);
     if (stat[3] === 2) {
-      path = (path.endsWith("/") ? path : path + "/") + "index.html";
+      path = (path.endsWith("/") ? path : path + "/") + index;
       stat = pathStat(path, true);
     }
     if (stat[3] !== 1) return null;
@@ -3097,6 +3189,19 @@ class ServerWebSocket {
     await this.#socket.flush();
   }
 
+  // The bytes queued and not yet written, frame heads included, as Bun counts them: a handler
+  // can hold off sending while a slow client lets this grow.
+  get bufferedAmount(): i64 { return this.#socket.bufferedAmount; }
+
+  // Whether nothing more will be sent: a close was queued, or the connection ended or broke.
+  get closed(): boolean { return this.#socket.closed; }
+
+  // Queues a ping carrying a string's UTF-8 or the bytes, at most 125 of them. The client's pong
+  // is read like any frame, so it keeps an idle connection from timing out.
+  ping(payload?: string | u8[]) {
+    this.#socket.ping(payload);
+  }
+
   // A handle other tasks can send on and close with, kept as long as they like; once the
   // connection closes, what they send is dropped.
   sender(): WebSocketSender {
@@ -3132,6 +3237,17 @@ class WebSocketSender {
 
   async flush(): Promise<void> {
     await __wsFlush(this.#state.clone());
+  }
+
+  get bufferedAmount(): i64 { return this.#state.out.update((o) => o.bytes.length as i64); }
+
+  get closed(): boolean { return this.#state.ending.signal.aborted || this.#state.out.update((o) => o.closing); }
+
+  ping(payload?: string | u8[]) {
+    let bytes: u8[] = [];
+    if (payload !== null) bytes = __httpBody(payload);
+    assert(bytes.length <= 125, "a WebSocket ping carries at most 125 bytes");
+    __wsQueue(this.#state.clone(), 9, bytes);
   }
 
   // A close the client or the server's own rules call for, with a code a program can't send.
@@ -9860,8 +9976,10 @@ declare function fsh_rt_signal_name(n: i64): Ptr<u8>;
 declare function write(fd: i32, data: Ptr<u8>, length: usize): isize;
 
 // A "utf8" encoding is read from the call's literal, which then gives text; an options value held
-// elsewhere can't ask for text, its encoding only null.
-export type SpawnSyncOptions = { cwd?: string; input?: string | u8[]; encoding?: "buffer" | null };
+// elsewhere can't ask for text, its encoding only null. stdio sets all three streams, as Node's
+// string form does: piped, this process's own, or /dev/null; input still pipes stdin. A child still
+// running timeout milliseconds after it started is sent SIGTERM, and the call fails with ETIMEDOUT.
+export type SpawnSyncOptions = { cwd?: string; input?: string | u8[]; encoding?: "buffer" | null; timeout?: i64; stdio?: "pipe" | "inherit" | "ignore" };
 
 export class SpawnSyncReturns<T> {
   pid: i64;
@@ -9882,11 +10000,25 @@ export class SpawnSyncReturns<T> {
 
 @blocking
 export function spawnSync(command: string, args: string[] = [], options: SpawnSyncOptions = {}): SpawnSyncReturns<u8[]> {
+  const given = options.input !== null;
   const input = options.input ?? "";
   const bytes = typeof input === "string" ? new TextEncoder().encode(input) : input;
+  // Two bits a stream, stdin first: 0 piped, 1 inherited, 2 /dev/null.
+  const mode = options.stdio === "inherit" ? 1 : options.stdio === "ignore" ? 2 : 0;
+  let flags = mode * 21;
+  if (given) flags = flags - mode;
+  const timeout = options.timeout ?? 0;
+  if (timeout > 0) flags = flags + timeout * 4096;
   try {
-    const [pid, status, signo, stdout, stderr] = processSpawn(command, args, options.cwd ?? "", bytes, 0, []);
+    const [pid, status, signo, stdout, stderr] = processSpawn(command, args, options.cwd ?? "", bytes, flags, []);
     const name = signo === 0 ? null : unsafe { fsh_rt_signal_name(signo).isNull() ? "SIG" + signo : fromCString(fsh_rt_signal_name(signo)) };
+    if (status === -2) {
+      let late = new IoError("spawnSync " + command + " ETIMEDOUT");
+      late.code = "ETIMEDOUT";
+      late.syscall = "spawnSync " + command;
+      late.path = command.clone();
+      return new SpawnSyncReturns<u8[]>(pid, null, name, stdout, stderr, late);
+    }
     return new SpawnSyncReturns<u8[]>(pid, status < 0 ? null : status, name, stdout, stderr, null);
   } catch (e) {
     return new SpawnSyncReturns<u8[]>(0, null, null, [], [], e);
@@ -9999,7 +10131,8 @@ export class RowError extends Error {
 }
 
 // What a URL asks for; ca is PEM certificates to trust in place of the system's, from sslrootcert.
-type Config = { host: string; port: i64; user: string; password: string; database: string; tls: boolean; ca: string; max: i64 };
+// connectTimeout and idleTimeout are seconds, 0 for none; applicationName is "" when not given.
+type Config = { host: string; port: i64; user: string; password: string; database: string; tls: boolean; ca: string; max: i64; connectTimeout: i64; applicationName: string; idleTimeout: i64 };
 
 // One message from the server: its type byte and its body.
 type Message = { kind: u8; body: u8[] };
@@ -10104,6 +10237,10 @@ class Conn {
   start: i64 = 0;
   // The transaction status of the last ReadyForQuery: idle, in a transaction, or in a failed one.
   status: u8 = 73;
+  // When it last went back to the pool's idle ones, in milliseconds since the epoch.
+  idleSince: i64 = 0;
+  // While it is being opened, the signal connect_timeout aborts, which its reads stop at.
+  opening: AbortSignal[] = [];
 
   constructor(stream: TcpStream) {
     this.stream = stream;
@@ -10121,7 +10258,9 @@ class Conn {
           this.buffer.splice(0, this.start);
           this.start = 0;
         }
-        const got = await this.stream.read(65536);
+        let got: u8[] = [];
+        if (this.opening.length > 0) got = await this.stream.read(65536, this.opening[0]!.clone());
+        else got = await this.stream.read(65536);
         if (got.length === 0) throw new IoError("the Postgres server closed the connection");
         for (const b of got) this.buffer.push(b);
       }
@@ -10145,17 +10284,31 @@ class Conn {
     return held >= 1 + length;
   }
 
+  // A connection made and authenticated, within connect_timeout's seconds when the URL gives them.
   static async open(config: Ref<Config>): Promise<Conn> throws PostgresError | IoError | AbortError {
-    const stream = await TcpStream.connect(config.host, config.port);
+    if (config.connectTimeout <= 0) return await Conn.opened(config, new AbortController().signal);
+    try {
+      return await Conn.opened(config, AbortSignal.timeout(config.connectTimeout * 1000));
+    } catch (e) {
+      if (!(e instanceof AbortError)) throw e;
+      let late = new IoError("the Postgres server didn't finish connecting within connect_timeout's " + String(config.connectTimeout) + (config.connectTimeout === 1 ? " second" : " seconds"));
+      late.code = "ETIMEDOUT";
+      throw late;
+    }
+  }
+
+  static async opened(config: Ref<Config>, signal: AbortSignal): Promise<Conn> throws PostgresError | IoError | AbortError {
+    const stream = await TcpStream.connect(config.host, config.port, signal.clone());
     if (config.tls) {
       let request: u8[] = [];
       put32(request, 80877103);
       await stream.write(framed(0, request));
       const answer = await stream.read(1);
       if (answer.length === 0 || answer[0] !== 83) throw new IoError("the Postgres server doesn't take TLS connections, which sslmode=require asks for");
-      await __tlsClient(stream, config.host, config.ca, new AbortController().signal);
+      await __tlsClient(stream, config.host, config.ca, signal.clone());
     }
     let conn = new Conn(stream);
+    conn.opening.push(signal);
     let start: u8[] = [];
     put32(start, 196608);
     putCString(start, "user");
@@ -10164,6 +10317,10 @@ class Conn {
     putCString(start, config.database);
     putCString(start, "client_encoding");
     putCString(start, "UTF8");
+    if (config.applicationName.length > 0) {
+      putCString(start, "application_name");
+      putCString(start, config.applicationName);
+    }
     start.push(0);
     await conn.send(framed(0, start));
     await conn.authenticate(config);
@@ -10172,6 +10329,7 @@ class Conn {
       if (m.kind === 90) {
         wellFormed(m.body.length === 1);
         conn.status = m.body[0];
+        conn.opening.pop();
         return conn;
       }
       if (m.kind === 69) throw serverError(m.body);
@@ -10199,6 +10357,15 @@ class Conn {
         return;
       } else throw new IoError("the Postgres server asked for an authentication method Fish doesn't support (code " + String(code) + ")");
     }
+  }
+
+  // Tells the server the connection is ending, as libpq's PQfinish does; dropping it then closes the
+  // socket. A server already gone is no failure here.
+  async terminate(this: Ref<this>): Promise<void> {
+    const none: u8[] = [];
+    try {
+      await this.send(framed(88, none));
+    } catch (_e) {}
   }
 
   async password(this: Ref<this>, text: string): Promise<void> throws IoError | AbortError {
@@ -10459,7 +10626,8 @@ function decoded(text: string): string {
 }
 
 // A postgres:// URL read as what to connect to and how: user, password, host, port and database,
-// then sslmode, sslrootcert and max, the pool's size, from its query.
+// then sslmode, sslrootcert, max, the pool's size, connect_timeout, application_name and
+// idle_timeout from its query.
 function config(url: string): Config throws TypeError | IoError {
   let u = new URL("postgres://localhost");
   try {
@@ -10480,15 +10648,33 @@ function config(url: string): Config throws TypeError | IoError {
   const maxText = u.searchParams.get("max") ?? "10";
   const max = parseInt(maxText) ?? 0;
   if (max < 1) throw new TypeError("max, the pool's size, is a whole number of at least 1, not '" + maxText + "'");
+  const connectTimeout = seconds(u.searchParams.get("connect_timeout"), "connect_timeout, how long connecting may take");
+  const idleTimeout = seconds(u.searchParams.get("idle_timeout"), "idle_timeout, how long an unused connection is kept");
+  const applicationName = u.searchParams.get("application_name") ?? "";
   const host = u.hostname.startsWith("[") ? u.hostname.slice(1, (u.hostname.length as i64) - 1) : u.hostname;
-  return { host: host.length === 0 ? "localhost" : host, port: port, user: user, password: password, database: database.length === 0 ? user : database, tls: sslmode !== "disable", ca: ca, max: max };
+  return { host: host.length === 0 ? "localhost" : host, port: port, user: user, password: password, database: database.length === 0 ? user : database, tls: sslmode !== "disable", ca: ca, max: max, connectTimeout: connectTimeout, applicationName: applicationName, idleTimeout: idleTimeout };
 }
 
-type Shared = { gate: Semaphore; idle: Lock<Conn[]> };
+// A URL option's whole number of seconds, 0 when it isn't given; 0 means no limit, as libpq reads it.
+function seconds(text: string | null, what: string): i64 throws TypeError {
+  if (text === null) return 0;
+  const n = /^[0-9]+$/.test(text) ? parseInt(text) : null;
+  if (n === null) throw new TypeError(what + ", is a whole number of seconds, not '" + text + "'");
+  return n;
+}
+
+type Shared = { gate: Semaphore; idle: Lock<Conn[]>; closed: Atomic<boolean> };
+
+// Ends every idle connection of a pool.
+async function drain(state: Ref<shared<Shared>>): Promise<void> {
+  const conns = state.idle.update((cs) => cs.splice(0, cs.length as i64));
+  for (const c of conns) await c.terminate();
+}
 
 // Connections to one server, at most max of them, each running one statement at a time. A caller
 // takes an idle one or opens one, and waits in turn when all max are busy; a connection that breaks
-// is dropped, and the next caller opens a new one. Clones share the connections.
+// is dropped, and the next caller opens a new one. Clones share the connections. A connection idle
+// longer than the URL's idle_timeout is ended when the pool next looks for one, not on a timer.
 export class Pool {
   private config: Config;
   private state: shared<Shared>;
@@ -10502,10 +10688,23 @@ export class Pool {
   // password fails here.
   static async connect(url: string): Promise<Pool> throws PostgresError | IoError | AbortError | TypeError {
     const c = config(url);
-    const conn = await Conn.open(c);
+    let conn = await Conn.open(c);
+    conn.idleSince = Date.now();
     const idle: Conn[] = [conn];
     const gate = new Semaphore(c.max);
-    return new Pool(c, shared<Shared>({ gate: gate, idle: new Lock<Conn[]>(idle) }));
+    return new Pool(c, shared<Shared>({ gate: gate, idle: new Lock<Conn[]>(idle), closed: new Atomic(false) }));
+  }
+
+  // Ends the pool for every clone: its idle connections are told so and closed now, and one busy
+  // with a statement once that statement is done. A call after this throws.
+  async close(this: Ref<this>): Promise<void> {
+    this.state.closed.store(true);
+    await drain(this.state);
+  }
+
+  // What 'await using' a pool awaits at the end of its scope: close().
+  async [Symbol.asyncDispose](this: Mut<this>): Promise<void> {
+    await this.close();
   }
 
   // The rows sql gives, each read by column name into a T.
@@ -10549,16 +10748,28 @@ export class Pool {
   private async exchange(this: Ref<this>, sql: string, params: Ref<SqlValue[]>): Promise<Outcome> throws PostgresError | IoError | AbortError {
     const state = this.state.clone();
     const _permit = await state.gate.acquire();
-    const idle = state.idle.update((cs) => cs.pop());
+    if (state.closed.load()) throw new IoError("the pool is closed; connect a new one with Pool.connect");
+    let found: Conn | null = null;
+    while (found === null) {
+      const idle = state.idle.update((cs) => cs.pop());
+      if (idle === null) break;
+      if (this.config.idleTimeout > 0 && Date.now() - idle.idleSince > this.config.idleTimeout * 1000) await idle.terminate();
+      else found = idle;
+    }
     let conn: Conn;
-    if (idle === null) conn = await Conn.open(this.config);
-    else conn = idle;
+    if (found === null) conn = await Conn.open(this.config);
+    else conn = found;
     const result = await conn.run(sql, params);
     // The server answered, so the connection is whole: it goes back once it is idle again. A
     // transaction the statement began, or one it failed, is rolled back, since the pool's next
     // statement may run on another connection.
     if (conn.status !== 73) await conn.rollback();
-    if (conn.status === 73) state.idle.update((cs) => cs.push(conn));
+    if (conn.status === 73) {
+      conn.idleSince = Date.now();
+      state.idle.update((cs) => cs.push(conn));
+      // A pool closed while this ran may have drained before the connection came back.
+      if (state.closed.load()) await drain(state);
+    }
     if (result instanceof PostgresError) throw result;
     return result;
   }
@@ -11183,6 +11394,7 @@ declare function fsh_rt_sqlite_unlock(statement: i64, finalize: i64): void;
 declare function fsh_rt_sqlite_prepare(statement: i64, sql: Ptr<u8>, length: i64): i64;
 declare function fsh_rt_sqlite_reset(statement: i64): i64;
 declare function fsh_rt_sqlite_parameters(statement: i64): i64;
+declare function fsh_rt_sqlite_parameter_name(statement: i64, at: i64): Ptr<u8>;
 declare function fsh_rt_sqlite_bind_null(statement: i64, at: i64): i64;
 declare function fsh_rt_sqlite_bind_integer(statement: i64, at: i64, value: i64): i64;
 declare function fsh_rt_sqlite_bind_double(statement: i64, at: i64, value: f64): i64;
@@ -11195,6 +11407,10 @@ declare function fsh_rt_sqlite_last_insert_rowid(statement: i64): i64;
 
 // A value a statement's ?, ?1 or :name can take: a boolean is bound as 0 or 1, bytes as a BLOB.
 export type SqlValue = null | boolean | i64 | f64 | string | u8[];
+
+// A statement's parameters: in order, or by name from a Map whose keys are the names written as
+// :name, $name or @name in the SQL, without that first character.
+export type SqlParams = SqlValue[] | Map<string, SqlValue>;
 
 // What SQLite said went wrong, with its primary result code: 1 for bad SQL, 19 for a constraint.
 export class SqliteError extends Error {
@@ -11276,11 +11492,10 @@ function bind(statement: i64, at: i64, p: Ref<SqlValue>): i64 {
     : unsafe { fsh_rt_sqlite_bind_blob(statement, at, ptrOf(p[0]), p.length as i64) };
 }
 
-// Binds params and steps the statement to its end, or to its first row when one is wanted,
-// keeping the rows wanted: -1 for all, 0 for none. It holds the connection's lock, so it gives
-// its failure back rather than throwing past the unlock.
-function stepped(db: i64, statement: i64, params: Ref<SqlValue[]>, wanted: i64, out: Mut<Outcome>): SqliteError | null {
+// Binds params to a statement just compiled or reset, giving the failure back as stepped does.
+function bound(db: i64, statement: i64, params: Ref<SqlParams>): SqliteError | null {
   const takes = unsafe { fsh_rt_sqlite_parameters(statement) };
+  if (params instanceof Map) return boundByName(db, statement, takes, params);
   const given = params.length as i64;
   if (takes !== given) return new SqliteError("the statement takes " + String(takes) + (takes === 1 ? " parameter" : " parameters") + ", but " + String(given) + (given === 1 ? " was" : " were") + " given", 25);
   let at: i64 = 1;
@@ -11289,6 +11504,35 @@ function stepped(db: i64, statement: i64, params: Ref<SqlValue[]>, wanted: i64, 
     if (code !== 0) return failure(db, code);
     at += 1;
   }
+  return null;
+}
+
+// Binds each named parameter from the Map's value for its name. A parameter with no name, a name
+// the Map lacks, or a key no parameter has is refused, as SQLite would bind NULL or ignore it.
+function boundByName(db: i64, statement: i64, takes: i64, params: Ref<Map<string, SqlValue>>): SqliteError | null {
+  let used = new Set<string>();
+  for (let at: i64 = 1; at <= takes; at++) {
+    const name = unsafe { fromCString(fsh_rt_sqlite_parameter_name(statement, at)) };
+    if (name.length === 0 || name.startsWith("?")) return new SqliteError("parameter " + String(at) + " has no name for a Map to give it a value by; write it as :name or $name, or pass the values in an array", 25);
+    const key = name.slice(1);
+    if (!params.has(key)) return new SqliteError("no value is given for the statement's parameter " + name + "; the Map needs the key '" + key + "'", 25);
+    const p = params.get(key);
+    const code = bind(statement, at, p);
+    if (code !== 0) return failure(db, code);
+    used.add(key);
+  }
+  for (const [key, _p] of params) {
+    if (!used.has(key)) return new SqliteError("the statement has no parameter named '" + key + "'; a Map's keys are the names written after ':', '$' or '@'", 25);
+  }
+  return null;
+}
+
+// Binds params and steps the statement to its end, or to its first row when one is wanted,
+// keeping the rows wanted: -1 for all, 0 for none. It holds the connection's lock, so it gives
+// its failure back rather than throwing past the unlock.
+function stepped(db: i64, statement: i64, params: Ref<SqlParams>, wanted: i64, out: Mut<Outcome>): SqliteError | null {
+  const failed = bound(db, statement, params);
+  if (failed !== null) return failed;
   while (true) {
     const code = unsafe { fsh_rt_sqlite_step(statement) };
     if (code === 101) break;
@@ -11305,7 +11549,7 @@ function stepped(db: i64, statement: i64, params: Ref<SqlValue[]>, wanted: i64, 
 // One run, on the blocking pool: the statement is compiled from sql first, and finalized after,
 // when it is given, and otherwise is one prepared before. The job holds a count of the statement,
 // released here, so a caller that stops waiting can't close the connection under it.
-function work(db: i64, statement: i64, sql: string | null, params: Ref<SqlValue[]>, wanted: i64): Outcome throws SqliteError {
+function work(db: i64, statement: i64, sql: string | null, params: Ref<SqlParams>, wanted: i64): Outcome throws SqliteError {
   let out: Outcome = { rows: [], changes: 0, lastInsertRowid: 0 };
   let code = unsafe { fsh_rt_sqlite_lock(statement) };
   if (code === 0) {
@@ -11367,7 +11611,7 @@ function finalize(statement: i64): void {
 }
 
 // Runs sql once, on a statement of its own that the job finalizes and frees.
-async function once(db: i64, sql: string, params: SqlValue[], wanted: i64): Promise<Outcome> throws SqliteError {
+async function once(db: i64, sql: string, params: SqlParams, wanted: i64): Promise<Outcome> throws SqliteError {
   const statement = unsafe { fsh_rt_sqlite_statement(db) };
   let traced = __traceQuery("sqlite", sql.clone());
   try {
@@ -11382,7 +11626,7 @@ async function once(db: i64, sql: string, params: SqlValue[], wanted: i64): Prom
 
 // Runs a prepared statement again, the job holding a count of it while it runs. sql is its text,
 // for its span.
-async function again(db: i64, statement: i64, sql: string, params: SqlValue[], wanted: i64): Promise<Outcome> throws SqliteError {
+async function again(db: i64, statement: i64, sql: string, params: SqlParams, wanted: i64): Promise<Outcome> throws SqliteError {
   unsafe { fsh_rt_sqlite_statement_retain(statement) };
   let traced = __traceQuery("sqlite", sql);
   try {
@@ -11397,14 +11641,55 @@ async function again(db: i64, statement: i64, sql: string, params: SqlValue[], w
 
 function rowsAs<T>(rows: Ref<string[]>): T[] throws RowError {
   let out: T[] = [];
-  for (const json of rows) {
-    try {
-      out.push(JSON.parse<T>(json));
-    } catch (e) {
-      throw new RowError(rowMessage(e.message, json));
-    }
-  }
+  for (const json of rows) out.push(rowAs<T>(json));
   return out;
+}
+
+function rowAs<T>(json: Ref<string>): T throws RowError {
+  try {
+    return JSON.parse<T>(json);
+  } catch (e) {
+    throw new RowError(rowMessage(e.message, json));
+  }
+}
+
+// What one step of an iteration read: up to 64 rows, and whether the statement is done.
+type Chunk = { rows: string[]; done: boolean };
+
+// One chunk of an iteration, on the blocking pool: the first, given sql, compiles the statement
+// and binds params. The connection's lock is held only while stepping; between chunks the statement
+// keeps its place, and once done, or failed, it is finalized. The job's count of the statement is
+// released here, as work's is.
+function chunk(db: i64, statement: i64, sql: string | null, params: Ref<SqlParams>): Chunk throws SqliteError {
+  let out: Chunk = { rows: [], done: false };
+  let code = unsafe { fsh_rt_sqlite_lock(statement) };
+  if (code === 0 && sql !== null) {
+    const text = terminated(sql);
+    code = unsafe { fsh_rt_sqlite_prepare(statement, ptrOf(text[0]), (text.length as i64) - 1) };
+  }
+  let failed = code !== 0 ? failure(db, code) : sql !== null ? bound(db, statement, params) : null;
+  while (failed === null && !out.done && out.rows.length < 64) {
+    const step = unsafe { fsh_rt_sqlite_step(statement) };
+    if (step === 101) out.done = true;
+    else if (step === 100) out.rows.push(unsafe { fromCString(fsh_rt_sqlite_row(statement)) });
+    else failed = failure(db, step);
+  }
+  unsafe { fsh_rt_sqlite_unlock(statement, failed === null && !out.done ? 2 : 1) };
+  unsafe { fsh_rt_sqlite_statement_release(statement) };
+  if (failed !== null) throw failed;
+  return out;
+}
+
+// An iteration's statement, released when the iteration ends or is dropped early: the last count
+// finalizes it, ending its read of the database.
+class Cursor {
+  statement: i64;
+  constructor(statement: i64) {
+    this.statement = statement;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    unsafe { fsh_rt_sqlite_statement_release(this.statement) };
+  }
 }
 
 // A JSON reading error put in terms of columns: "missing field 'x' at $" is column x missing,
@@ -11457,12 +11742,11 @@ export class Database {
   }
 
   // The rows sql gives, each read by column name into a T.
-  async query<T>(this: Ref<this>, sql: string, params: SqlValue[] = []): Promise<T[]> throws SqliteError | RowError {
+  async query<T>(this: Ref<this>, sql: string, params: SqlParams = []): Promise<T[]> throws SqliteError | RowError {
     const out = await once(this.handle, sql, params, -1);
     return rowsAs<T>(out.rows);
   }
 
-  // The first row sql gives as a T, or null when it gives none.
   // The rows a query std:query compiled gives, typed by what it selected.
   async executeQuery<T>(this: Ref<this>, q: Ref<CompiledQuery<T>>): Promise<T[]> throws SqliteError | RowError {
     let params: SqlValue[] = [];
@@ -11470,14 +11754,15 @@ export class Database {
     return await this.query<T>(q.sql, params);
   }
 
-  async queryOne<T>(this: Ref<this>, sql: string, params: SqlValue[] = []): Promise<T | null> throws SqliteError | RowError {
+  // The first row sql gives as a T, or null when it gives none.
+  async queryOne<T>(this: Ref<this>, sql: string, params: SqlParams = []): Promise<T | null> throws SqliteError | RowError {
     const out = await once(this.handle, sql, params, 1);
     let rows = rowsAs<T>(out.rows);
     return rows.pop();
   }
 
   // Runs sql for what it changes; rows it gives are dropped.
-  async run(this: Ref<this>, sql: string, params: SqlValue[] = []): Promise<RunResult> throws SqliteError {
+  async run(this: Ref<this>, sql: string, params: SqlParams = []): Promise<RunResult> throws SqliteError {
     const out = await once(this.handle, sql, params, 0);
     return { changes: out.changes, lastInsertRowid: out.lastInsertRowid };
   }
@@ -11522,22 +11807,47 @@ export class Statement {
   }
 
   // Every row the statement gives with params, each read by column name into a T.
-  async all<T>(this: Ref<this>, params: SqlValue[] = []): Promise<T[]> throws SqliteError | RowError {
+  async all<T>(this: Ref<this>, params: SqlParams = []): Promise<T[]> throws SqliteError | RowError {
     const out = await again(this.db, this.handle, this.sql.clone(), params, -1);
     return rowsAs<T>(out.rows);
   }
 
   // The first row the statement gives with params as a T, or null when it gives none.
-  async get<T>(this: Ref<this>, params: SqlValue[] = []): Promise<T | null> throws SqliteError | RowError {
+  async get<T>(this: Ref<this>, params: SqlParams = []): Promise<T | null> throws SqliteError | RowError {
     const out = await again(this.db, this.handle, this.sql.clone(), params, 1);
     let rows = rowsAs<T>(out.rows);
     return rows.pop();
   }
 
   // Runs the statement with params for what it changes; rows it gives are dropped.
-  async run(this: Ref<this>, params: SqlValue[] = []): Promise<RunResult> throws SqliteError {
+  async run(this: Ref<this>, params: SqlParams = []): Promise<RunResult> throws SqliteError {
     const out = await again(this.db, this.handle, this.sql.clone(), params, 0);
     return { changes: out.changes, lastInsertRowid: out.lastInsertRowid };
+  }
+
+  // The rows the statement gives with params, each read into a T as it is stepped, 64 at a time on
+  // the blocking pool, so a large result is never held whole. The iteration runs a statement of its
+  // own compiled from the same SQL, so running this one meanwhile can't move its place; leaving it
+  // early, as a break out of 'for await' does, finalizes it.
+  async *iterate<T>(this: Ref<this>, params: SqlParams = []): AsyncGenerator<T> throws SqliteError | RowError {
+    const db = this.db;
+    let cursor = new Cursor(unsafe { fsh_rt_sqlite_statement(db) });
+    const statement = cursor.statement;
+    const sql = this.sql.clone();
+    unsafe { fsh_rt_sqlite_statement_retain(statement) };
+    let out = await spawnBlocking(() => chunk(db, statement, sql, params));
+    while (true) {
+      let rows = out.rows;
+      rows.reverse();
+      while (true) {
+        const json = rows.pop();
+        if (json === null) break;
+        yield rowAs<T>(json);
+      }
+      if (out.done) break;
+      unsafe { fsh_rt_sqlite_statement_retain(statement) };
+      out = await spawnBlocking(() => chunk(db, statement, null, []));
+    }
   }
 
   // Frees the compiled statement; a call on it after this throws.
@@ -11813,6 +12123,14 @@ export async function list(source: TarSource, limits: TarLimits = {}): Promise<T
   return out;
 }
 
+// The data of the entry at path, as entries() gives it, read up to that entry, or undefined when
+// the archive has no entry there.
+export async function readEntry(source: TarSource, path: string, limits: TarLimits = {}): Promise<u8[] | undefined> throws IoError | TarError {
+  let all = entries(source, limits);
+  for await (const e of all) if (e.path === path) return e.data;
+  return undefined;
+}
+
 // Where an entry's path lands under root, refusing an absolute path or one that climbs out.
 function landing(root: string, path: string): string throws TarError {
   if (isAbsolute(path)) throw new TarError("'" + path + "' is an absolute path, which extract refuses; an entry lands inside the target", path);
@@ -11878,20 +12196,40 @@ function checkLinkTarget(root: string, to: string, path: string, target: string,
   return left;
 }
 
+// The limits, plus strip, the leading path parts dropped from every entry before it is checked
+// and written, and filter, given each entry's path as archived and its header, which writes only
+// the entries it returns true for.
+export type TarExtractOptions = { maxEntries?: i64; maxBytes?: i64; maxRatio?: i64; strip?: i64; filter?: (path: string, header: TarHeader) => boolean };
+
+// path without its first strip parts, as node-tar's strip gives it, or "" when nothing is left.
+function stripped(path: string, strip: i64): string {
+  if (strip <= 0) return path;
+  const parts = path.split("/");
+  if ((parts.length as i64) <= strip) return "";
+  return parts.slice(strip, parts.length as i64).join("/");
+}
+
 // Writes the archive's entries under dir, made if it isn't there, and gives the paths written.
 // Nothing lands outside dir: absolute paths, climbing paths, links pointing out and paths
 // through symlinks are refused with TarError, as are devices and FIFOs.
-export async function extract(source: TarSource, dir: string, limits: TarLimits = {}): Promise<string[]> throws IoError | TarError {
+export async function extract(source: TarSource, dir: string, options: TarExtractOptions = {}): Promise<string[]> throws IoError | TarError {
   const root = resolve(dir);
   mkdirSync(root, { recursive: true });
   let written: string[] = [];
   let links: { to: string; path: string; target: string }[] = [];
   let dirModes: { to: string; mode: i64 }[] = [];
-  let all = entries(source, limits);
+  const strip = options.strip ?? 0;
+  let all = entries(source, { maxEntries: options.maxEntries ?? MAX_ENTRIES, maxBytes: options.maxBytes ?? MAX_BYTES, maxRatio: options.maxRatio ?? MAX_RATIO });
+  const filter = options.filter;
   try {
     for await (const e of all) {
-      const to = landing(root, e.path);
-      throughLinks(root, to, e.path);
+      if (filter !== null && !filter(e.path, { path: e.path, type: e.type, size: e.size, mode: e.mode, mtime: e.mtime, target: e.target })) continue;
+      const path = stripped(e.path, strip);
+      // A hard link's target is a path in the archive too, so it loses the same parts.
+      const linked = e.type === "link" ? stripped(e.target, strip) : "";
+      if (path === "" || (e.type === "link" && linked === "")) continue;
+      const to = landing(root, path);
+      throughLinks(root, to, path);
       if (e.type === "directory") {
         mkdirSync(to, { recursive: true });
         // An entry naming the target itself, as '.' does, leaves the target's mode as it was.
@@ -11901,12 +12239,12 @@ export async function extract(source: TarSource, dir: string, limits: TarLimits 
       }
       mkdirSync(dirname(to), { recursive: true });
       if (e.type === "symlink") {
-        checkLinkEntry(root, to, e.path, e.target);
+        checkLinkEntry(root, to, path, e.target);
         symlinkSync(e.target, to);
-        links.push({ to, path: e.path, target: e.target });
+        links.push({ to, path, target: e.target });
       } else if (e.type === "link") {
-        const from = landing(root, e.target);
-        throughLinks(root, from, e.path);
+        const from = landing(root, linked);
+        throughLinks(root, from, path);
         linkSync(from, to);
       } else {
         writeFileSync(to, e.data);
@@ -11934,7 +12272,12 @@ export async function extract(source: TarSource, dir: string, limits: TarLimits 
   return written;
 }
 
-export type TarPackOptions = { cwd?: string; gzip?: boolean };
+// What pack reads paths relative to, whether the archive is gzipped, and filter, given each path
+// pack and packEntries would add, which adds only those it returns true for, and nothing under a
+// directory it returns false for.
+export type TarPackOptions = { cwd?: string; gzip?: boolean; filter?: (path: string) => boolean };
+// A file made in memory for packEntries, or a directory when its path ends in '/'.
+export type TarPackEntry = { path: string; data: u8[]; mode?: i64; mtime?: i64 };
 
 // A field of a header written as ASCII, cut to its length.
 function put(block: Mut<u8[]>, at: i64, length: i64, value: string) {
@@ -12046,12 +12389,19 @@ function walked(cwd: string, path: string, out: Mut<string[]>): void throws IoEr
 export async function* pack(paths: string[], options: TarPackOptions = {}): AsyncGenerator<u8[]> throws IoError | ZlibError {
   const cwd = options.cwd ?? ".";
   const gzip = options.gzip === true;
+  const filter = options.filter;
   // ponytail: zlib in std deflates whole buffers, so a gzipped archive is gathered first.
   let gathered: u8[] = [];
   for (const given of paths) {
     let found: string[] = [];
     walked(cwd, given, found);
+    let dropped: string[] = [];
     for (const path of found) {
+      if (dropped.some((d) => path.startsWith(d + "/"))) continue;
+      if (filter !== null && !filter(path)) {
+        dropped.push(path);
+        continue;
+      }
       const full = join(cwd, path);
       const st = lstatSync(full);
       const mtime = Math.floor(st.mtimeMs / 1000.0) as i64;
@@ -12061,10 +12411,8 @@ export async function* pack(paths: string[], options: TarPackOptions = {}): Asyn
         if (gzip) for (const b of out) gathered.push(b);
         else yield out;
       } else if (st.isFile()) {
-        let data = readFileSync(full);
-        let out = headerBlocks(path, 48, data.length as i64, mode, mtime, "");
-        for (const b of data) out.push(b);
-        for (let i = data.length as i64; i % 512 !== 0; i++) out.push(0);
+        const data = readFileSync(full);
+        const out = fileBlocks(path, data, mode, mtime);
         if (gzip) for (const b of out) gathered.push(b);
         else yield out;
       }
@@ -12080,6 +12428,39 @@ export async function* pack(paths: string[], options: TarPackOptions = {}): Asyn
   yield gzipSync(gathered);
 }
 
+// A file's header, its data and the zeros padding it to a block.
+function fileBlocks(path: string, data: Ref<u8[]>, mode: i64, mtime: i64): u8[] {
+  let out = headerBlocks(path, 48, data.length as i64, mode, mtime, "");
+  for (const b of data) out.push(b);
+  for (let i = data.length as i64; i % 512 !== 0; i++) out.push(0);
+  return out;
+}
+
+// An archive of entries made in memory, in their order, as its bytes: each a file, or a directory
+// when its path ends in '/', with mode 0o644 or 0o755 for a directory and time 0 unless given, so
+// the same entries make the same archive. cwd isn't read.
+export function packEntries(items: TarPackEntry[], options: TarPackOptions = {}): u8[] throws ZlibError {
+  const gzip = options.gzip === true;
+  const filter = options.filter;
+  let out: u8[] = [];
+  let dropped: string[] = [];
+  for (const e of items) {
+    const directory = e.path.endsWith("/");
+    if (dropped.some((d) => e.path.startsWith(d))) continue;
+    if (filter !== null && !filter(e.path)) {
+      if (directory) dropped.push(e.path);
+      continue;
+    }
+    const mode = (e.mode ?? (directory ? 0o755 : 0o644)) & 0o7777;
+    const mtime = e.mtime ?? 0;
+    const blocks = directory ? headerBlocks(e.path, 53, 0, mode, mtime, "") : fileBlocks(e.path, e.data, mode, mtime);
+    for (const b of blocks) out.push(b);
+  }
+  // Two zero blocks end an archive.
+  for (let i = 0; i < 1024; i++) out.push(0);
+  return gzip ? gzipSync(out) : out;
+}
+
 // The archive pack makes, written to file.
 export async function create(file: string, paths: string[], options: TarPackOptions = {}): Promise<void> throws IoError | ZlibError {
   let out = await open(file, "w");
@@ -12092,7 +12473,7 @@ export async function create(file: string, paths: string[], options: TarPackOpti
 `,
   // Zip archives, read through their central directory and written deflated, as std:zip.
   zip: String.raw`
-import { lstatSync, statSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, utimesSync, chmodSync, writeFileSync } from "std:fs";
+import { closeSync, lstatSync, openSync, readSync, statSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, utimesSync, chmodSync, writeFileSync } from "std:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "std:path";
 import { deflateRawSync, inflateRawSync, ZlibError } from "zlib";
 import { open } from "fs/promises";
@@ -12113,7 +12494,9 @@ export type ZipHeader = { path: string; type: ZipEntryType; size: i64; mode: i64
 export type ZipEntry = { path: string; type: ZipEntryType; size: i64; mode: i64; mtime: i64; target: string; data: u8[] };
 export type ZipSource = string | u8[] | ReadableStream<u8[]>;
 export type ZipLimits = { maxEntries?: i64; maxBytes?: i64; maxRatio?: i64 };
-export type ZipPackOptions = { cwd?: string; level?: i64 };
+// As std:tar's, with level the deflate level, 0 to 9.
+export type ZipPackOptions = { cwd?: string; level?: i64; filter?: (path: string) => boolean };
+export type ZipPackEntry = { path: string; data: u8[]; mode?: i64; mtime?: i64 };
 
 const MAX_ENTRIES = 10000;
 const MAX_BYTES = 1073741824;
@@ -12196,42 +12579,89 @@ function dosTime(date: i64, time: i64): i64 {
   return days * 86400 + (time >> 11) * 3600 + ((time >> 5) & 63) * 60 + (time & 31) * 2;
 }
 
-// The archive's entries from its central directory, each read and checked whole. Throws
-// ZipError on a corrupt archive, an entry it can't read, or past a limit.
-export async function* entries(source: ZipSource, limits: ZipLimits = {}): AsyncGenerator<ZipEntry> throws IoError | ZipError {
-  const maxEntries = limits.maxEntries ?? MAX_ENTRIES;
-  const maxBytes = limits.maxBytes ?? MAX_BYTES;
-  const maxRatio = limits.maxRatio ?? MAX_RATIO;
-  const z = await whole(source, maxBytes);
-  const size = z.length as i64;
-  // The end of central directory record is the last 22 bytes, before a comment of up to 65535.
+// An archive read a range at a time, from its bytes or, for list and readEntry given a path, from
+// its file, so they read the central directory and what they unpack rather than every byte.
+class __ZipReader {
+  fd: i64;
+  bytes: u8[];
+  size: i64;
+  constructor(fd: i64, bytes: u8[], size: i64) {
+    this.fd = fd;
+    this.bytes = bytes;
+    this.size = size;
+  }
+  // Up to n bytes from at, fewer only past the end.
+  read(at: i64, n: i64): u8[] throws IoError {
+    if (this.fd < 0) return this.bytes.slice(at, at + n);
+    let out: u8[] = new Array<u8>(n).fill(0);
+    let got = 0;
+    while (got < n) {
+      const k = readSync(this.fd, out, got, n - got, at + got);
+      if (k === 0) break;
+      got += k;
+    }
+    return out.slice(0, got);
+  }
+  close(): void throws IoError {
+    if (this.fd >= 0) closeSync(this.fd);
+  }
+}
+
+// A reader of the source: its file left open for a path, its bytes otherwise.
+async function opened(source: ZipSource, maxBytes: i64): Promise<__ZipReader> throws IoError | ZipError {
+  const none: u8[] = [];
+  if (typeof source === "string") {
+    const size = statSync(source).size;
+    return new __ZipReader(openSync(source, "r"), none, size);
+  }
+  const bytes = await whole(source, maxBytes);
+  const size = bytes.length as i64;
+  return new __ZipReader(-1, bytes, size);
+}
+
+// An entry as the central directory gives it, its data not yet read.
+type __zipItem = { path: string; type: ZipEntryType; method: i64; crc: i64; packed: i64; unpacked: i64; mode: i64; mtime: i64; local: i64 };
+
+// The entries the central directory lists, each refused as entries() would refuse it short of
+// reading its data. With all, the limits on what every entry unpacks to in total apply too.
+function directory(r: Ref<__ZipReader>, maxEntries: i64, maxBytes: i64, maxRatio: i64, all: boolean): __zipItem[] throws IoError | ZipError {
+  const size = r.size;
+  // The end of central directory record is the last 22 bytes, before a comment of up to 65535,
+  // and a ZIP64 locator may sit in the 20 bytes before it.
+  const tailAt = size > 22 + 65535 + 20 ? size - 22 - 65535 - 20 : 0;
+  const tail = r.read(tailAt, size - tailAt);
+  const tailSize = tail.length as i64;
   let end = -1;
-  for (let at = size - 22; at >= 0 && at >= size - 22 - 65535; at--) {
-    if (le(z, at, 4) === 0x06054b50) {
+  for (let at = tailSize - 22; at >= 0 && at >= tailSize - 22 - 65535; at--) {
+    if (le(tail, at, 4) === 0x06054b50) {
       end = at;
       break;
     }
   }
   if (end < 0) throw new ZipError("this isn't a zip archive: it has no end of central directory record");
-  let count = le(z, end + 10, 2);
-  let cdSize = le(z, end + 12, 4);
-  let cdAt = le(z, end + 16, 4);
+  let count = le(tail, end + 10, 2);
+  let cdSize = le(tail, end + 12, 4);
+  let cdAt = le(tail, end + 16, 4);
   // ZIP64 keeps the counts and offsets that overflow in a record its locator points at.
-  if (end >= 20 && le(z, end - 20, 4) === 0x07064b50) {
-    const at = le(z, end - 12, 8);
-    if (at < 0 || at > size - 56 || le(z, at, 4) !== 0x06064b50) throw new ZipError("this zip archive's ZIP64 end record is missing or corrupt");
-    count = le(z, at + 32, 8);
-    cdSize = le(z, at + 40, 8);
-    cdAt = le(z, at + 48, 8);
+  if (end >= 20 && le(tail, end - 20, 4) === 0x07064b50) {
+    const at = le(tail, end - 12, 8);
+    const none: u8[] = [];
+    const record = at < 0 || at > size - 56 ? none : r.read(at, 56);
+    if ((record.length as i64) < 56 || le(record, 0, 4) !== 0x06064b50) throw new ZipError("this zip archive's ZIP64 end record is missing or corrupt");
+    count = le(record, 32, 8);
+    cdSize = le(record, 40, 8);
+    cdAt = le(record, 48, 8);
   }
   if (count > maxEntries) throw new ZipError("this zip archive holds more than " + String(maxEntries) + " entries; raise maxEntries if it is trusted");
   if (count < 0 || cdAt < 0 || cdSize < 0 || cdAt > size - cdSize) throw new ZipError("this zip archive's central directory runs past its end");
   // What the whole archive may unpack to, so entries sharing one body can't multiply it.
   const expands = maxRatio <= 0 ? 0 : maxRatio > MAX_I64 / size ? MAX_I64 : size * maxRatio;
-  let at = cdAt;
+  const z = r.read(cdAt, cdSize);
+  let at = 0;
   let total = 0;
+  let out: __zipItem[] = [];
   for (let n = 0; n < count; n++) {
-    if (at + 46 > size || le(z, at, 4) !== 0x02014b50) throw new ZipError("this zip archive's central directory is corrupt");
+    if (at + 46 > cdSize || le(z, at, 4) !== 0x02014b50) throw new ZipError("this zip archive's central directory is corrupt");
     const madeBy = le(z, at + 4, 2);
     const flags = le(z, at + 8, 2);
     const method = le(z, at + 10, 2);
@@ -12251,7 +12681,7 @@ export async function* entries(source: ZipSource, limits: ZipLimits = {}): Async
     // extended timestamp's modification time.
     let e = at + 46 + nameLength;
     const extraEnd = e + extraLength;
-    if (extraEnd > size) throw new ZipError("this zip archive's central directory is corrupt");
+    if (extraEnd > cdSize) throw new ZipError("this zip archive's central directory is corrupt");
     while (e + 4 <= extraEnd) {
       const id = le(z, e, 2);
       const length = le(z, e + 2, 2);
@@ -12275,43 +12705,102 @@ export async function* entries(source: ZipSource, limits: ZipLimits = {}): Async
     at = extraEnd + commentLength;
     if ((flags & 1) !== 0) throw new ZipError("'" + path + "' is encrypted, which isn't read", path);
     if (method !== 0 && method !== 8) throw new ZipError("'" + path + "' uses compression method " + String(method) + "; only stored and deflate are read", path);
-    if (unpacked > maxBytes - total) throw new ZipError("this zip archive unpacks to more than " + String(maxBytes) + " bytes; raise maxBytes if it is trusted", path);
+    if (method === 0 && packed !== unpacked) throw new ZipError("'" + path + "' unpacks to " + String(packed) + " bytes where its header says " + String(unpacked), path);
+    if (unpacked > maxBytes - (all ? total : 0)) throw new ZipError("this zip archive unpacks to more than " + String(maxBytes) + " bytes; raise maxBytes if it is trusted", path);
     // unpacked > packed * maxRatio, without the product; a ratio below 1 refuses anything unpacked.
     if (packed > 0 && unpacked > 0 && (maxRatio <= 0 || (unpacked - 1) / maxRatio >= packed)) throw new ZipError("'" + path + "' unpacks more than " + String(maxRatio) + " bytes per byte packed; raise maxRatio if it is trusted", path);
-    if (unpacked > expands - total) throw new ZipError("this zip archive unpacks more than " + String(maxRatio) + " bytes per byte of the archive; raise maxRatio if it is trusted", path);
-    if (local > size - 30 || le(z, local, 4) !== 0x04034b50) throw new ZipError("'" + path + "' has no local header where the central directory says", path);
-    const dataAt = local + 30 + le(z, local + 26, 2) + le(z, local + 28, 2);
-    if (packed > size - dataAt) throw new ZipError("'" + path + "' runs past the archive's end", path);
-    const raw = z.slice(dataAt, dataAt + packed);
-    let data: u8[] = [];
-    if (method === 0) data = raw;
-    else {
-      try {
-        data = inflateRawSync(raw, { maxOutputLength: unpacked > 9007199254740991 ? 9007199254740991 : unpacked > 0 ? unpacked : 1 });
-      } catch (err) {
-        throw new ZipError("'" + path + "' doesn't inflate to the size its header gives: " + err.message, path);
-      }
-    }
-    if ((data.length as i64) !== unpacked) throw new ZipError("'" + path + "' unpacks to " + String(data.length) + " bytes where its header says " + String(unpacked), path);
-    if (crc32(data) !== crc) throw new ZipError("'" + path + "' fails its CRC-32 check; the archive is corrupt", path);
+    if (all && unpacked > expands - total) throw new ZipError("this zip archive unpacks more than " + String(maxRatio) + " bytes per byte of the archive; raise maxRatio if it is trusted", path);
     total += unpacked;
     // A Unix maker keeps the mode in the external attributes' top half.
     const mode = (madeBy >> 8) === 3 ? external >> 16 : 0;
     const kind = mode & 0o170000;
     const type: ZipEntryType = path.endsWith("/") || kind === 0o040000 ? "directory" : kind === 0o120000 ? "symlink" : "file";
     if (kind !== 0 && kind !== 0o100000 && kind !== 0o040000 && kind !== 0o120000) throw new ZipError("'" + path + "' is a device, FIFO or another special entry, which isn't read", path);
-    const target = type === "symlink" ? new TextDecoder().decode(data) : "";
+    out.push({ path, type, method, crc, packed, unpacked, mode: mode & 0o7777, mtime, local });
+  }
+  return out;
+}
+
+// An entry's data, read from past its local header, unpacked and checked against its size and
+// CRC-32.
+function unpack(r: Ref<__ZipReader>, item: Ref<__zipItem>): u8[] throws IoError | ZipError {
+  const size = r.size;
+  const path = item.path;
+  const none: u8[] = [];
+  const head = item.local > size - 30 ? none : r.read(item.local, 30);
+  if ((head.length as i64) < 30 || le(head, 0, 4) !== 0x04034b50) throw new ZipError("'" + path + "' has no local header where the central directory says", path);
+  const dataAt = item.local + 30 + le(head, 26, 2) + le(head, 28, 2);
+  if (item.packed > size - dataAt) throw new ZipError("'" + path + "' runs past the archive's end", path);
+  const raw = r.read(dataAt, item.packed);
+  let data: u8[] = [];
+  if (item.method === 0) data = raw;
+  else {
+    const unpacked = item.unpacked;
+    try {
+      data = inflateRawSync(raw, { maxOutputLength: unpacked > 9007199254740991 ? 9007199254740991 : unpacked > 0 ? unpacked : 1 });
+    } catch (err) {
+      throw new ZipError("'" + path + "' doesn't inflate to the size its header gives: " + err.message, path);
+    }
+  }
+  if ((data.length as i64) !== item.unpacked) throw new ZipError("'" + path + "' unpacks to " + String(data.length) + " bytes where its header says " + String(item.unpacked), path);
+  if (crc32(data) !== item.crc) throw new ZipError("'" + path + "' fails its CRC-32 check; the archive is corrupt", path);
+  return data;
+}
+
+// The archive's entries from its central directory, each read and checked whole. Throws
+// ZipError on a corrupt archive, an entry it can't read, or past a limit.
+export async function* entries(source: ZipSource, limits: ZipLimits = {}): AsyncGenerator<ZipEntry> throws IoError | ZipError {
+  const maxBytes = limits.maxBytes ?? MAX_BYTES;
+  const bytes = await whole(source, maxBytes);
+  const size = bytes.length as i64;
+  const r = new __ZipReader(-1, bytes, size);
+  const items = directory(r, limits.maxEntries ?? MAX_ENTRIES, maxBytes, limits.maxRatio ?? MAX_RATIO, true);
+  for (const item of items) {
+    const data = unpack(r, item);
+    const target = item.type === "symlink" ? new TextDecoder().decode(data) : "";
     const none: u8[] = [];
-    yield { path, type, size: type === "file" ? unpacked : 0, mode: mode & 0o7777, mtime, target, data: type === "file" ? data : none };
+    yield { path: item.path, type: item.type, size: item.type === "file" ? item.unpacked : 0, mode: item.mode, mtime: item.mtime, target, data: item.type === "file" ? data : none };
   }
 }
 
-// The headers of the archive's entries.
+// The headers of the archive's entries, from its central directory: only a symlink's data, its
+// target, is unpacked, and given a path only the directory is read from the file.
 export async function list(source: ZipSource, limits: ZipLimits = {}): Promise<ZipHeader[]> throws IoError | ZipError {
+  let r = await opened(source, limits.maxBytes ?? MAX_BYTES);
   let out: ZipHeader[] = [];
-  let all = entries(source, limits);
-  for await (const e of all) out.push({ path: e.path, type: e.type, size: e.size, mode: e.mode, mtime: e.mtime, target: e.target });
+  try {
+    const items = directory(r, limits.maxEntries ?? MAX_ENTRIES, limits.maxBytes ?? MAX_BYTES, limits.maxRatio ?? MAX_RATIO, true);
+    for (const item of items) {
+      const target = item.type === "symlink" ? new TextDecoder().decode(unpack(r, item)) : "";
+      out.push({ path: item.path, type: item.type, size: item.type === "file" ? item.unpacked : 0, mode: item.mode, mtime: item.mtime, target });
+    }
+  } catch (e) {
+    r.close();
+    throw e;
+  }
+  r.close();
   return out;
+}
+
+// The data of the entry at path, as entries() gives it, found in the central directory and
+// unpacked alone, or undefined when the archive has no entry there. maxBytes bounds that entry.
+export async function readEntry(source: ZipSource, path: string, limits: ZipLimits = {}): Promise<u8[] | undefined> throws IoError | ZipError {
+  let r = await opened(source, limits.maxBytes ?? MAX_BYTES);
+  let found: u8[] | undefined = undefined;
+  try {
+    const items = directory(r, limits.maxEntries ?? MAX_ENTRIES, limits.maxBytes ?? MAX_BYTES, limits.maxRatio ?? MAX_RATIO, false);
+    for (const item of items) {
+      if (item.path !== path) continue;
+      const none: u8[] = [];
+      found = item.type === "file" ? unpack(r, item) : none;
+      break;
+    }
+  } catch (e) {
+    r.close();
+    throw e;
+  }
+  r.close();
+  return found;
 }
 
 function landing(root: string, path: string): string throws ZipError {
@@ -12372,19 +12861,35 @@ function checkLinkTarget(root: string, to: string, path: string, target: string,
   return left;
 }
 
+// As std:tar's: the limits, plus strip, the leading path parts dropped from every entry before it
+// is checked and written, and filter, given each entry's path as archived and its header.
+export type ZipExtractOptions = { maxEntries?: i64; maxBytes?: i64; maxRatio?: i64; strip?: i64; filter?: (path: string, header: ZipHeader) => boolean };
+
+function stripped(path: string, strip: i64): string {
+  if (strip <= 0) return path;
+  const parts = path.split("/");
+  if ((parts.length as i64) <= strip) return "";
+  return parts.slice(strip, parts.length as i64).join("/");
+}
+
 // Writes the archive's entries under dir and gives the paths written, refusing as std:tar's
 // extract does anything that would land outside dir.
-export async function extract(source: ZipSource, dir: string, limits: ZipLimits = {}): Promise<string[]> throws IoError | ZipError {
+export async function extract(source: ZipSource, dir: string, options: ZipExtractOptions = {}): Promise<string[]> throws IoError | ZipError {
   const root = resolve(dir);
   mkdirSync(root, { recursive: true });
   let written: string[] = [];
   let links: { to: string; path: string; target: string }[] = [];
   let dirModes: { to: string; mode: i64 }[] = [];
-  let all = entries(source, limits);
+  const strip = options.strip ?? 0;
+  let all = entries(source, { maxEntries: options.maxEntries ?? MAX_ENTRIES, maxBytes: options.maxBytes ?? MAX_BYTES, maxRatio: options.maxRatio ?? MAX_RATIO });
+  const filter = options.filter;
   try {
     for await (const e of all) {
-      const to = landing(root, e.path);
-      throughLinks(root, to, e.path);
+      if (filter !== null && !filter(e.path, { path: e.path, type: e.type, size: e.size, mode: e.mode, mtime: e.mtime, target: e.target })) continue;
+      const path = stripped(e.path, strip);
+      if (path === "") continue;
+      const to = landing(root, path);
+      throughLinks(root, to, path);
       if (e.type === "directory") {
         mkdirSync(to, { recursive: true });
         // An entry naming the target itself, as '.' does, leaves the target's mode as it was.
@@ -12392,9 +12897,9 @@ export async function extract(source: ZipSource, dir: string, limits: ZipLimits 
       } else {
         mkdirSync(dirname(to), { recursive: true });
         if (e.type === "symlink") {
-          checkLinkEntry(root, to, e.path, e.target);
+          checkLinkEntry(root, to, path, e.target);
           symlinkSync(e.target, to);
-          links.push({ to, path: e.path, target: e.target });
+          links.push({ to, path, target: e.target });
         } else {
           writeFileSync(to, e.data);
           chmodSync(to, e.mode !== 0 ? e.mode & 0o777 : 0o644);
@@ -12443,133 +12948,181 @@ function dosParts(seconds: i64): [i64, i64] {
 
 type __zipRecord = { name: u8[]; method: i64; crc: i64; packed: i64; unpacked: i64; date: i64; time: i64; mtime: i64; external: i64; offset: i64 };
 
+// One entry's local header and data, deflated at level when that is smaller, and its record for
+// the central directory; kind is its file type bits, and offset where its header starts.
+function entryBytes(path: string, raw: Ref<u8[]>, kind: i64, mode: i64, mtime: i64, level: i64, offset: i64): [u8[], __zipRecord] throws ZlibError {
+  const name = new TextEncoder().encode(path);
+  const crc = crc32(raw);
+  const unpacked = raw.length as i64;
+  let method = 0;
+  let deflated: u8[] = [];
+  if (kind === 0o100000 && unpacked > 0) {
+  deflated = deflateRawSync(raw.clone(), { level });
+  if ((deflated.length as i64) < unpacked) method = 8;
+  }
+  const packed = method === 8 ? deflated.length as i64 : unpacked;
+  const [date, time] = dosParts(mtime);
+  const external = (kind | (mode & 0o7777)) * 65536 + (kind === 0o040000 ? 16 : 0);
+  const big = unpacked >= ALL32 || packed >= ALL32;
+  let out: u8[] = [];
+  put(out, 0x04034b50, 4);
+  put(out, big ? 45 : 20, 2);
+  // Bit 11 marks names as UTF-8.
+  put(out, 0x0800, 2);
+  put(out, method, 2);
+  put(out, time, 2);
+  put(out, date, 2);
+  put(out, crc, 4);
+  put(out, big ? ALL32 : packed, 4);
+  put(out, big ? ALL32 : unpacked, 4);
+  put(out, name.length as i64, 2);
+  put(out, big ? 29 : 9, 2);
+  for (const b of name) out.push(b);
+  if (big) {
+    put(out, 1, 2);
+    put(out, 16, 2);
+    put(out, unpacked, 8);
+    put(out, packed, 8);
+  }
+  // The extended timestamp: its modification time to the second.
+  put(out, 0x5455, 2);
+  put(out, 5, 2);
+  out.push(1);
+  put(out, mtime, 4);
+  if (method === 8) for (const b of deflated) out.push(b);
+  else for (const b of raw) out.push(b);
+  return [out, { name, method, crc, packed, unpacked, date, time, mtime, external, offset }];
+}
+
+// The central directory of the records, and the end records after it, offset being where it starts.
+function central(records: Ref<__zipRecord[]>, offset: i64): u8[] {
+  let out: u8[] = [];
+  for (const r of records) {
+    const wide = r.unpacked >= ALL32 || r.packed >= ALL32 || r.offset >= ALL32;
+    put(out, 0x02014b50, 4);
+    // Made by Unix, so readers take the mode from the external attributes.
+    put(out, 3 * 256 + (wide ? 45 : 20), 2);
+    put(out, wide ? 45 : 20, 2);
+    put(out, 0x0800, 2);
+    put(out, r.method, 2);
+    put(out, r.time, 2);
+    put(out, r.date, 2);
+    put(out, r.crc, 4);
+    put(out, wide ? ALL32 : r.packed, 4);
+    put(out, wide ? ALL32 : r.unpacked, 4);
+    put(out, r.name.length as i64, 2);
+    put(out, wide ? 37 : 9, 2);
+    put(out, 0, 2);
+    put(out, 0, 2);
+    put(out, 0, 2);
+    put(out, r.external, 4);
+    put(out, wide ? ALL32 : r.offset, 4);
+    for (const b of r.name) out.push(b);
+    if (wide) {
+      put(out, 1, 2);
+      put(out, 24, 2);
+      put(out, r.unpacked, 8);
+      put(out, r.packed, 8);
+      put(out, r.offset, 8);
+    }
+    put(out, 0x5455, 2);
+    put(out, 5, 2);
+    out.push(1);
+    put(out, r.mtime, 4);
+  }
+  const count = records.length as i64;
+  const cdSize = out.length as i64;
+  if (count >= 65535 || offset >= ALL32 || cdSize >= ALL32) {
+    // ZIP64's end record, then its locator, before the classic record pointing past them.
+    const at = offset + cdSize;
+    put(out, 0x06064b50, 4);
+    put(out, 44, 8);
+    put(out, 3 * 256 + 45, 2);
+    put(out, 45, 2);
+    put(out, 0, 4);
+    put(out, 0, 4);
+    put(out, count, 8);
+    put(out, count, 8);
+    put(out, cdSize, 8);
+    put(out, offset, 8);
+    put(out, 0x07064b50, 4);
+    put(out, 0, 4);
+    put(out, at, 8);
+    put(out, 1, 4);
+  }
+  put(out, 0x06054b50, 4);
+  put(out, 0, 2);
+  put(out, 0, 2);
+  put(out, count >= 65535 ? 65535 : count, 2);
+  put(out, count >= 65535 ? 65535 : count, 2);
+  put(out, cdSize >= ALL32 ? ALL32 : cdSize, 4);
+  put(out, offset >= ALL32 ? ALL32 : offset, 4);
+  put(out, 0, 2);
+  return out;
+}
+
 // A zip archive of the paths, each relative to cwd, and everything under each directory, as its
 // chunks, each file deflated at level unless storing it is smaller.
 export async function* pack(paths: string[], options: ZipPackOptions = {}): AsyncGenerator<u8[]> throws IoError | ZlibError {
   const cwd = options.cwd ?? ".";
   const level = options.level ?? 6;
+  const filter = options.filter;
   let records: __zipRecord[] = [];
   let offset = 0;
   for (const given of paths) {
     let found: string[] = [];
     walked(cwd, given, found);
+    let dropped: string[] = [];
     for (const path of found) {
+      if (dropped.some((d) => path.startsWith(d + "/"))) continue;
+      if (filter !== null && !filter(path)) {
+        dropped.push(path);
+        continue;
+      }
       const full = join(cwd, path);
       const st = lstatSync(full);
       const mtime = Math.floor(st.mtimeMs / 1000.0) as i64;
       const directory = st.isDirectory();
       const link = st.isSymbolicLink();
       if (!directory && !link && !st.isFile()) continue;
-      const name = new TextEncoder().encode(directory && !path.endsWith("/") ? path + "/" : path);
-      let data: u8[] = link ? new TextEncoder().encode(readlinkSync(full)) : directory ? [] : readFileSync(full);
-      const crc = crc32(data);
-      const unpacked = data.length as i64;
-      let method = 0;
-      if (!directory && !link && unpacked > 0) {
-        const deflated = deflateRawSync(data.clone(), { level });
-        if ((deflated.length as i64) < unpacked) {
-          data = deflated;
-          method = 8;
-        }
-      }
-      const [date, time] = dosParts(mtime);
+      const none: u8[] = [];
+      const data = link ? new TextEncoder().encode(readlinkSync(full)) : directory ? none : readFileSync(full);
       const kind = directory ? 0o040000 : link ? 0o120000 : 0o100000;
-      const external = (kind | (st.mode & 0o7777)) * 65536 + (directory ? 16 : 0);
-      const big = unpacked >= ALL32 || (data.length as i64) >= ALL32;
-      let out: u8[] = [];
-      put(out, 0x04034b50, 4);
-      put(out, big ? 45 : 20, 2);
-      // Bit 11 marks names as UTF-8.
-      put(out, 0x0800, 2);
-      put(out, method, 2);
-      put(out, time, 2);
-      put(out, date, 2);
-      put(out, crc, 4);
-      put(out, big ? ALL32 : data.length as i64, 4);
-      put(out, big ? ALL32 : unpacked, 4);
-      put(out, name.length as i64, 2);
-      put(out, big ? 29 : 9, 2);
-      for (const b of name) out.push(b);
-      if (big) {
-        put(out, 1, 2);
-        put(out, 16, 2);
-        put(out, unpacked, 8);
-        put(out, data.length as i64, 8);
-      }
-      // The extended timestamp: its modification time to the second.
-      put(out, 0x5455, 2);
-      put(out, 5, 2);
-      out.push(1);
-      put(out, mtime, 4);
-      for (const b of data) out.push(b);
-      records.push({ name, method, crc, packed: data.length as i64, unpacked, date, time, mtime, external, offset });
+      const [out, record] = entryBytes(directory && !path.endsWith("/") ? path + "/" : path, data, kind, st.mode, mtime, level, offset);
+      records.push(record);
       offset += out.length as i64;
       yield out;
     }
   }
-  let central: u8[] = [];
-  for (const r of records) {
-    const wide = r.unpacked >= ALL32 || r.packed >= ALL32 || r.offset >= ALL32;
-    put(central, 0x02014b50, 4);
-    // Made by Unix, so readers take the mode from the external attributes.
-    put(central, 3 * 256 + (wide ? 45 : 20), 2);
-    put(central, wide ? 45 : 20, 2);
-    put(central, 0x0800, 2);
-    put(central, r.method, 2);
-    put(central, r.time, 2);
-    put(central, r.date, 2);
-    put(central, r.crc, 4);
-    put(central, wide ? ALL32 : r.packed, 4);
-    put(central, wide ? ALL32 : r.unpacked, 4);
-    put(central, r.name.length as i64, 2);
-    put(central, wide ? 37 : 9, 2);
-    put(central, 0, 2);
-    put(central, 0, 2);
-    put(central, 0, 2);
-    put(central, r.external, 4);
-    put(central, wide ? ALL32 : r.offset, 4);
-    for (const b of r.name) central.push(b);
-    if (wide) {
-      put(central, 1, 2);
-      put(central, 24, 2);
-      put(central, r.unpacked, 8);
-      put(central, r.packed, 8);
-      put(central, r.offset, 8);
+  yield central(records, offset);
+}
+
+// An archive of entries made in memory, in their order, as its bytes: each a file, or a directory
+// when its path ends in '/', with mode 0o644 or 0o755 for a directory and time 0 unless given, so
+// the same entries make the same archive. cwd isn't read.
+export function packEntries(items: ZipPackEntry[], options: ZipPackOptions = {}): u8[] throws ZlibError {
+  const level = options.level ?? 6;
+  const filter = options.filter;
+  let out: u8[] = [];
+  let records: __zipRecord[] = [];
+  let dropped: string[] = [];
+  for (const e of items) {
+    const directory = e.path.endsWith("/");
+    if (dropped.some((d) => e.path.startsWith(d))) continue;
+    if (filter !== null && !filter(e.path)) {
+      if (directory) dropped.push(e.path);
+      continue;
     }
-    put(central, 0x5455, 2);
-    put(central, 5, 2);
-    central.push(1);
-    put(central, r.mtime, 4);
+    const mode = e.mode ?? (directory ? 0o755 : 0o644);
+    const mtime = e.mtime ?? 0;
+    const none: u8[] = [];
+    const [bytes, record] = entryBytes(e.path, directory ? none : e.data, directory ? 0o040000 : 0o100000, mode, mtime, level, out.length as i64);
+    records.push(record);
+    for (const b of bytes) out.push(b);
   }
-  const count = records.length as i64;
-  const cdSize = central.length as i64;
-  if (count >= 65535 || offset >= ALL32 || cdSize >= ALL32) {
-    // ZIP64's end record, then its locator, before the classic record pointing past them.
-    const at = offset + cdSize;
-    put(central, 0x06064b50, 4);
-    put(central, 44, 8);
-    put(central, 3 * 256 + 45, 2);
-    put(central, 45, 2);
-    put(central, 0, 4);
-    put(central, 0, 4);
-    put(central, count, 8);
-    put(central, count, 8);
-    put(central, cdSize, 8);
-    put(central, offset, 8);
-    put(central, 0x07064b50, 4);
-    put(central, 0, 4);
-    put(central, at, 8);
-    put(central, 1, 4);
-  }
-  put(central, 0x06054b50, 4);
-  put(central, 0, 2);
-  put(central, 0, 2);
-  put(central, count >= 65535 ? 65535 : count, 2);
-  put(central, count >= 65535 ? 65535 : count, 2);
-  put(central, cdSize >= ALL32 ? ALL32 : cdSize, 4);
-  put(central, offset >= ALL32 ? ALL32 : offset, 4);
-  put(central, 0, 2);
-  yield central;
+  const end = central(records, out.length as i64);
+  for (const b of end) out.push(b);
+  return out;
 }
 
 // The archive pack makes, written to file.
@@ -13777,6 +14330,10 @@ type ReadableStreamReadResult<T> = { done: true } | { done: false; value: T };
 // argument inside an alias or a shared inside a shared isn't carried into a generic class's
 // instances.
 class ReadableStream<T> {
+  // For a branch tee() made, the error its source failed with, which a read of the branch throws
+  // too: kept beside the state, not in it, so the branch's generator holds no handle to its own
+  // stream.
+  private teeFailure: shared<{ failed: Lock<string[]> }>[] = [];
   private state: shared<{ source: Lock<Dyn<AsyncGenerator<T>>[]>; locked: Atomic<i64>; items: Lock<T[]>; closed: Atomic<i64>; failure: Lock<Error[]>; cancel: Lock<((reason: string) => void)[]>; wake: Lock<Channel<boolean>[]>; unread: Atomic<i64> }>;
 
   constructor(source?: UnderlyingSource<T>) {
@@ -13823,6 +14380,7 @@ class ReadableStream<T> {
   __handle(): ReadableStream<T> {
     let stream = new ReadableStream<T>();
     stream.state = this.state.clone();
+    stream.teeFailure = this.teeFailure.clone();
     return stream;
   }
 
@@ -13844,6 +14402,10 @@ class ReadableStream<T> {
   __failed(): void throws Error {
     const failed = this.state.failure.update((f) => f.length > 0 ? f[0]!.message : null);
     if (failed !== null) throw new Error(failed);
+    for (const t of this.teeFailure) {
+      const upstream = t.failed.update((f) => f.length > 0 ? f[0]!.clone() : null);
+      if (upstream !== null) throw new Error(upstream);
+    }
   }
 
   // Drops the stream's generator unread and runs its source's cancel, once.
@@ -13878,6 +14440,21 @@ class ReadableStream<T> {
     await __streamPipe<T>(this, dest);
   }
 
+  // Two streams that each give every value this one gives, so one can be hashed, logged or cached
+  // while the other is forwarded. This stream is locked to them. A value read through one branch
+  // is cloned into the other's queue until that branch reads it, so a branch read slowly, or not
+  // at all, holds what the other has read past; an error this stream fails with reaches both.
+  tee(): [ReadableStream<T>, ReadableStream<T>] throws TypeError {
+    this.__lock();
+    const tee = shared<{ left: Lock<T[]>; right: Lock<T[]>; gate: Semaphore }>({ left: new Lock<T[]>([]), right: new Lock<T[]>([]), gate: new Semaphore(1) });
+    const failure = shared<{ failed: Lock<string[]> }>({ failed: new Lock<string[]>([]) });
+    let a = ReadableStream.from<T>(__streamBranch<T>(this.__handle(), tee.clone(), failure.clone(), 0));
+    a.teeFailure.push(failure.clone());
+    let b = ReadableStream.from<T>(__streamBranch<T>(this.__handle(), tee, failure.clone(), 1));
+    b.teeFailure.push(failure);
+    return [a, b];
+  }
+
   // The pair's readable side, with this stream piped into its writable side once it is read.
   pipeThrough<U>(pair: { writable: WritableStream<T>; readable: ReadableStream<U> }): ReadableStream<U> {
     const writable = pair.writable;
@@ -13900,6 +14477,49 @@ async function __streamPiped<T>(from: ReadableStream<T>, to: WritableStream<T>):
   try {
     await __streamPipe<T>(from, to);
   } catch (_e) {}
+}
+
+// The value a tee's branch has queued for it, if any.
+function __streamTaken<T>(tee: Ref<shared<{ left: Lock<T[]>; right: Lock<T[]>; gate: Semaphore }>>, side: i64): T | null {
+  if (side === 0) return tee.left.update((q) => q.shift());
+  return tee.right.update((q) => q.shift());
+}
+
+// A tee branch's next value, read from the source by one branch at a time: what the other branch
+// queued for it while it waited for its turn, or the source's next, cloned into the other's queue.
+async function __streamTeeRead<T>(source: Ref<ReadableStream<T>>, tee: Ref<shared<{ left: Lock<T[]>; right: Lock<T[]>; gate: Semaphore }>>, side: i64): Promise<ReadableStreamReadResult<T>> throws Error {
+  const _turn = await tee.gate.acquire();
+  const queued = __streamTaken<T>(tee, side);
+  if (queued !== null) return { done: false, value: queued };
+  const r = await __streamRead<T>(source);
+  if (r.done === true) return r;
+  const copy = r.value.clone();
+  if (side === 0) tee.right.update((q) => q.push(copy));
+  else tee.left.update((q) => q.push(copy));
+  return r;
+}
+
+// One of a tee's branches. A generator a stream holds can't throw, so the source's error is kept
+// where both branches' reads look for it, and the branch ends.
+async function* __streamBranch<T>(source: ReadableStream<T>, tee: shared<{ left: Lock<T[]>; right: Lock<T[]>; gate: Semaphore }>, failure: shared<{ failed: Lock<string[]> }>, side: i64): AsyncGenerator<T> {
+  while (true) {
+    const queued = __streamTaken<T>(tee, side);
+    if (queued !== null) {
+      yield queued;
+      continue;
+    }
+    try {
+      const r = await __streamTeeRead<T>(source, tee, side);
+      if (r.done === true) return;
+      yield r.value;
+    } catch (e) {
+      const message = e.message.clone();
+      failure.failed.update((f) => {
+        if (f.length === 0) f.push(message);
+      });
+      return;
+    }
+  }
 }
 
 // Generic code awaits these free functions rather than a stream's async methods, which
@@ -14209,6 +14829,19 @@ class Html {
   private text: string;
   constructor(text: string) { this.text = text; }
   toString(): string { return this.text; }
+  // Markup the program trusts, taken as it is: the explicit way past escaping.
+  static raw(trusted: string): Html { return new Html(trusted); }
+  // Plain text as markup, escaped as a string in an element is.
+  static escape(text: string): Html { return new Html(__htmlEscape(text)); }
+  // The fragments in order, none escaped again; a string separator is text, so it is escaped,
+  // and an Html one is markup already.
+  static join(parts: Ref<Html[]>, sep?: string | Html): Html {
+    let between = "";
+    if (sep !== null) between = typeof sep === "string" ? __htmlEscape(sep) : sep.toString();
+    let texts: string[] = [];
+    for (const h of parts) texts.push(h.toString());
+    return new Html(texts.join(between));
+  }
 }
 function __htmlEscape(s: string): string {
   return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("\"", "&quot;").replaceAll("'", "&#39;");

@@ -1078,3 +1078,37 @@ async function main(): Promise<void> {
   const spec = await state.handle(new Request("http://h/spec"));
   console.log(spec.status, spec.headers.get("content-type") ?? "");
 }
+// case: router_routes
+// expect: GET / false
+// expect: POST /users false
+// expect: GET /users/:id false
+// expect: ALL /any false
+// expect: GET /files true
+// expect: GET /chat false
+// expect: GET /api false
+// expect: DELETE /api/items/:id false
+// expect: GET /api/assets true
+// expect: PUT /after false
+// expect: 1 PUT /x
+// Every route in the order it was added, a mounted router's at its place under the prefix; a
+// route for every method is ALL, and a static route is a prefix.
+async function main(): Promise<void> {
+  let api = new Router();
+  api.get("/", async (_req) => new Response("api"));
+  api.delete("items/:id", async (_req) => new Response("gone"));
+  api.static("/assets/", ".");
+  let app = new Router();
+  app.get("/", async (_req) => new Response("home"));
+  app.post("/users", async (_req) => new Response("made"));
+  app.route("get", "/users/:id", async (_req) => new Response("user"));
+  app.all("/any", async (_req) => new Response("any"));
+  app.static("/files", ".");
+  app.ws("/chat", async (_ws, _req) => {});
+  app.route("/api", api);
+  app.put("/after", async (_req) => new Response("after"));
+  for (const r of app.routes()) console.log(r.method, r.path, r.prefix);
+  let state = new Router().state(1);
+  state.put("/x", async (_req, _n) => new Response("x"));
+  const listed = state.routes();
+  console.log(listed.length, listed[0].method, listed[0].path);
+}

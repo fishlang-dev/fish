@@ -472,6 +472,8 @@ function sampled(folder: string): Program[] {
       // Without the newline the marker leaves, so an edition comment opens the file as it must.
       const src = pieces[i].replace(/^\n/, "");
       if (/\/\/ (error|mode|link):|serve\(|listen\(|std:log/.test(src)) continue;
+      // Tasks racing to a panic report it in whichever order they reach it, so stderr can't match.
+      if (src.includes("// panic:") && src.includes("spawn(")) continue;
       cases.push({ file: `${f.slice(0, -4)}-${i - 1}`, src });
     }
   }

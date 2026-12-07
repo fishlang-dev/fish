@@ -1,4 +1,4 @@
-// `fishc build --sanitize address|thread`, the program, std and the C
+// `fishc build --sanitize address|thread|undefined`, the program, std and the C
 // runtime instrumented by one of clang's sanitizers, its reports naming .fsh lines. Resolving the
 // target is tested in process; the runtime's compile flags are read from what the native fishc
 // hands clang; and every build is the native fishc's. The fetch test's server is a Node child
@@ -107,7 +107,7 @@ test("a sanitizer instruments every compile and keeps frame pointers", () => {
 }, { timeout: 120_000 });
 
 test("one known sanitizer at a time, for a target clang has its runtime for", () => {
-  throwsWith(() => sanitizedTarget(hostTarget(), ["memory"], "aarch64-apple-darwin", anywhere), "fishc build: unknown sanitizer 'memory'; use one of address, thread");
+  throwsWith(() => sanitizedTarget(hostTarget(), ["memory"], "aarch64-apple-darwin", anywhere), "fishc build: unknown sanitizer 'memory'; use one of address, thread, undefined");
   throwsWith(() => sanitizedTarget(hostTarget(), ["address", "thread"], "aarch64-apple-darwin", anywhere), "fishc build: --sanitize takes one sanitizer at a time; address and thread can't instrument the same build");
   throwsWith(() => sanitizedTarget(resolveTarget("x86_64-unknown-linux-musl", "/s", "aarch64-apple-darwin", has), ["address"], "aarch64-apple-darwin", anywhere), "clang has no address sanitizer runtime for x86_64-unknown-linux-musl");
   throwsWith(() => sanitizedTarget(staticTarget(resolveTarget("x86_64-unknown-linux-musl", "/s", "aarch64-apple-darwin", has), "aarch64-apple-darwin"), ["thread"], "aarch64-apple-darwin", anywhere), "fishc build: --sanitize=thread links clang's sanitizer runtime, which a --static build can't; leave out one of them");
@@ -151,9 +151,9 @@ test("--sanitize refused where it can't apply", () => {
   const checks: [string[], string][] = [
     [["build", "lib.fsh", "--sanitize", "address", "--lib", "-o", "libf.a"], "2 fishc build: '--sanitize' can't build a library; build the program that uses it with '--sanitize' instead\n"],
     [["build", "lib.fsh", "--sanitize", "address", "--emit-llvm"], "2 fishc build: '--emit-llvm' prints the IR before clang instruments it, so '--sanitize' doesn't apply; leave it out\n"],
-    [["run", "lib.fsh", "--sanitize", "address"], "2 fishc run: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread', then run the binary it writes\n"],
-    [["check", "lib.fsh", "--sanitize", "address"], "2 fishc check: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread', then run the binary it writes\n"],
-    [["watch", "lib.fsh", "--sanitize", "address"], "2 fishc watch: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread', then run the binary it writes\n"],
+    [["run", "lib.fsh", "--sanitize", "address"], "2 fishc run: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread|undefined', then run the binary it writes\n"],
+    [["check", "lib.fsh", "--sanitize", "address"], "2 fishc check: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread|undefined', then run the binary it writes\n"],
+    [["watch", "lib.fsh", "--sanitize", "address"], "2 fishc watch: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread|undefined', then run the binary it writes\n"],
     [["build", "lib.fsh", "--sanitize=address,thread"], "1 fishc build: --sanitize takes one sanitizer at a time; address and thread can't instrument the same build\n"],
     [["build", "lib.fsh", "--sanitize", "address", "--sanitize", "thread"], "1 fishc build: --sanitize takes one sanitizer at a time; address and thread can't instrument the same build\n"],
   ];
@@ -549,5 +549,40 @@ async function main() {
 }
 `;
   clean(run(root, "clean", src, ["--sanitize", "thread"]), "28 400 400 8 42\n");
+  removed(root);
+}, { timeout: 120_000 });
+
+test("the undefined behavior sanitizer finds its runtime per target and leaves Fish's IR as it is", () => {
+  const root = scratch("fish-sanitize-");
+  const dir = join(root, "runtime");
+  made(dir);
+  write(join(dir, "libclang_rt.ubsan_osx_dynamic.dylib"), "");
+  write(join(dir, "libclang_rt.ubsan_standalone-x86_64.a"), "");
+  const mac = target(() => sanitizedTarget(hostTarget(), ["undefined"], "aarch64-apple-darwin", inside(dir)));
+  const wanted: Target = { triple: "", compile: ["-fsanitize=undefined", "-fno-omit-frame-pointer"], link: [], ar: "ar", sanitize: "undefined" };
+  assert(mac === wanted, `the undefined target: ${JSON.stringify(mac)}`);
+  const linux = target(() => sanitizedTarget(resolveTarget("x86_64-unknown-linux-gnu", "/s", "aarch64-apple-darwin", has), ["undefined"], "aarch64-apple-darwin", inside(dir)));
+  assert(linux.sanitize === "undefined", `the Linux target: ${JSON.stringify(linux)}`);
+  throwsWith(() => sanitizedTarget(hostTarget(), ["address", "undefined"], "aarch64-apple-darwin", anywhere), "fishc build: --sanitize takes one sanitizer at a time; address and undefined can't instrument the same build");
+  const ir = 'define internal void @"fsh.constants"() {\n';
+  same(instrumented(ir, sanitizing("undefined")), ir, "the IR under UBSan");
+  removed(root);
+}, { timeout: 120_000 });
+
+// The C runtime is what UBSan instruments, so a program using strings, arrays, maps and numbers
+// running with nothing on stderr is the runtime free of what UBSan checks along those paths.
+test("a program runs clean under the undefined behavior sanitizer", () => {
+  need("undefined");
+  const root = scratch("fish-sanitize-");
+  const src = `function main() {
+  let words: string[] = []
+  for (let i = 0; i < 20; i++) words.push(\`w\${i}\`)
+  let counts = new Map<string, i64>()
+  const joined = words.join(",")
+  for (const w of words) counts.set(w, 1)
+  console.log(joined.length, counts.size, (1.5 * 4).toFixed(1))
+}
+`;
+  clean(run(root, "ubsan-clean", src, ["--sanitize", "undefined"]), "69 20 6.0\n");
   removed(root);
 }, { timeout: 120_000 });

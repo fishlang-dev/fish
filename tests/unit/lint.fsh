@@ -127,7 +127,7 @@ test("unknown flags, a missing path and no package are refused", () => {
     const run = lint(pkg, [flag]);
     assert(run.code === 2, `${flag}: exit code ${run.code}`);
   }
-  ran(lint(pkg, ["--panic=abort"]), 2, "", "usage: fishc lint [<path>...] [--fix]\n", "--panic=abort");
+  ran(lint(pkg, ["--panic=abort"]), 2, "", "usage: fishc lint [<path>...] [--fix] [--rule <id>]... [--json]\n", "--panic=abort");
   const missing = lint(pkg, ["nope.fsh"]);
   assert(missing.code === 1, `nope.fsh: exit code ${missing.code}`);
   same(missing.err, "fishc lint: can't find 'nope.fsh'\n", "nope.fsh's stderr");
@@ -342,5 +342,64 @@ test("guided hits print with their suggestion, and --fix leaves them as written 
   ran(lint(pkg, []), 1, expected, "", "lint");
   ran(lint(pkg, ["--fix"]), 1, expected, "", "lint --fix");
   same(read(join(pkg, "src/main.fsh")), guidedSrc(), "the file");
+  done(top);
+});
+
+test("--rule reports and fixes only the rules named, and refuses an id that isn't a rule", () => {
+  const top = fresh();
+  const pkg = dir(top, "rules", [["fish.toml", compat()], ["src/main.fsh", ported()]]);
+  const run = lint(pkg, ["--rule", "A1", "--rule", "A3"]);
+  assert(run.code === 1, `exit code ${run.code}`);
+  same(
+    linesOf(run.out, (l) => l.startsWith("src/")),
+    [
+      "src/main.fsh:1:1: auto A1: 'var' becomes 'const', as nothing assigns it again",
+      "src/main.fsh:3:14: auto A3: '==' becomes '===', as both sides are strings",
+      "src/main.fsh:4:15: guided A3: '==' converts between types, which Fish doesn't; compare with '===' once both sides have the same type",
+    ].join("\n"),
+    "the hits",
+  );
+  assert(run.out.endsWith("3 to change in 1 file\n"), `stdout: ${run.out}`);
+  ran(lint(pkg, ["--rule", "A1", "--fix"]), 0, "fixed 1 in src/main.fsh\n0 to change in 0 files\n", "", "lint --rule A1 --fix");
+  same(read(join(pkg, "src/main.fsh")), ported().replace("var total", "const total"), "the file, fixed by A1 alone");
+  const unknown = lint(pkg, ["--rule", "R9"]);
+  assert(unknown.code === 2, `--rule R9: exit code ${unknown.code}`);
+  assert(unknown.err.startsWith("fishc lint: 'R9' isn't a rule; the rules are A1, A2,"), `--rule R9: stderr ${unknown.err}`);
+  done(top);
+});
+
+test("--fix with --rule moves a .ts file to its .fsh name only when A10 is named", () => {
+  const top = fresh();
+  const at = dir(top, "rules-ts", [["util.ts", "var n = 1;\n"]]);
+  ran(lint(at, ["util.ts", "--fix", "--rule", "A1"]), 0, "fixed 1 in util.ts\n0 to change in 0 files\n", "", "lint util.ts --fix --rule A1");
+  same(read(join(at, "util.ts")), "const n = 1;\n", "util.ts");
+  assert(!existsSync(join(at, "util.fsh")), "util.fsh was made");
+  ran(lint(at, ["util.ts", "--fix", "--rule", "A10"]), 0, "renamed util.ts to util.fsh\n0 to change in 0 files\n", "", "lint util.ts --fix --rule A10");
+  assert(existsSync(join(at, "util.fsh")), "util.fsh wasn't made");
+  done(top);
+});
+
+type JsonHit = { file: string; rule: string; action: string; message: string; start: usize; end: usize; line: usize; column: usize; endLine: usize; endColumn: usize };
+
+test("--json prints the hits as one JSON object, and every other line on stderr", () => {
+  const top = fresh();
+  const pkg = dir(top, "json", [["fish.toml", compat()], ["src/main.fsh", "function f() {\n  delete o.k;\n}\n"]]);
+  const run = lint(pkg, ["--json"]);
+  assert(run.code === 1, `exit code ${run.code}`);
+  same(run.err, "", "stderr");
+  try {
+    const got = JSON.parse<{ hits: JsonHit[]; files: usize }>(run.out);
+    assert(got.files === 1 && got.hits.length === 1, `stdout: ${run.out}`);
+    const h = got.hits[0]!.clone();
+    same(`${h.file} ${h.rule} ${h.action} ${h.start}-${h.end} ${h.line}:${h.column}-${h.endLine}:${h.endColumn}`, "src/main.fsh R3 reject 17-27 2:3-2:13", "the hit");
+    same(h.message, reject("R3"), "the message");
+  } catch (e) {
+    assert(false, `stdout isn't the JSON expected: ${e.message}: ${run.out}`);
+  }
+  const fixing = dir(top, "json-fix", [["fish.toml", compat()], ["src/main.fsh", ported()]]);
+  const fixed = lint(fixing, ["--json", "--fix", "--rule", "A1"]);
+  assert(fixed.code === 0, `--json --fix: exit code ${fixed.code}`);
+  same(fixed.err, "fixed 1 in src/main.fsh\n", "--json --fix's stderr");
+  assert(fixed.out.includes('"hits": []') && fixed.out.includes('"files": 0'), `--json --fix's stdout: ${fixed.out}`);
   done(top);
 });
