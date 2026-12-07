@@ -828,6 +828,11 @@ class JsEmitter {
       const message = e.args.length > 1 ? `() => ${this.value(e.args[1]!)}` : "undefined";
       return `$fsh.check(${this.expr(e.args[0]!)}, ${message}, ${JSON.stringify(asserted)}, ${this.place(e)})`;
     }
+    const said = this.checked.tables.panics.get(e);
+    if (said !== undefined) {
+      const message = e.args.length === 0 ? JSON.stringify(said === "" ? "explicit panic" : said) : said === "" ? this.value(e.args[0]!) : `${JSON.stringify(`${said}: `)} + ${this.value(e.args[0]!)}`;
+      return `$fsh.panic(${message}, ${this.place(e)})`;
+    }
     const parsed = this.checked.tables.parses.get(e);
     if (parsed !== undefined) return `$fsh.parse(${JSON.stringify(parsed)}, ${this.args(e.args)})`;
     if (this.checked.tables.stringBuilds.has(e)) return `${this.expr(callee)}(...${this.expr(e.args[0]!)})`;

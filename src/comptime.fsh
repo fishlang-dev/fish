@@ -1279,6 +1279,11 @@ class Interpreter<H extends ComptimeHost> {
       const said = e.args.length > 1 ? display(this.valueOf(f, e.args[1]!), undefined) : `assertion failed: ${this.host.tables.asserts.get(e) ?? ""}`;
       throw new Stop(said, span(e), true, true);
     }
+    const said = this.host.tables.panics.get(e);
+    if (said !== undefined) {
+      const message = e.args.length > 0 ? display(this.valueOf(f, e.args[0]!), undefined) : said === "" ? "explicit panic" : said;
+      throw new Stop(e.args.length > 0 && said !== "" ? `${said}: ${message}` : message, span(e), true, true);
+    }
     // `FixedArray.filled<T, N>(v)`: N copies of `v`.
     if (this.host.tables.fixedFills.has(e) && r?.kind === "fixed") {
       const fill = this.expr(f, e.args[0]!);

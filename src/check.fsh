@@ -1488,7 +1488,8 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
   // The targets some `break` leaves, and the loops some `continue` repeats.
   broken: NodeSet<Stmt>;
   continued: NodeSet<Stmt>;
-  // The switches whose cases cover every value of what they test.
+  // The switches whose cases cover every value of what they test, and the expression statements
+  // giving `never`: those control never passes.
   exhaustive: NodeSet<Stmt>;
   inProgress: Set<InstanceId>;
   nextLocal: usize;
@@ -6703,6 +6704,7 @@ class BodyChecker implements Context, GuardHost {
           this.awaiting(s.expr.value);
         }
         this.exprs().effect(s.expr);
+        if (this.types().get(s.expr) === "never") this.cx.exhaustive.add(standIn(s));
         // A promise runs only when awaited, so one made and dropped would silently do nothing.
         const pausing = s.expr.kind === "call" && s.expr.callee.kind === "ident" && ["yieldNow", "sleep"].includes(s.expr.callee.name) && !this.cx.byName.has(s.expr.callee.name);
         const callee = this.calls().get(s.expr);

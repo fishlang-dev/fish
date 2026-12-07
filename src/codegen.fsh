@@ -2474,6 +2474,33 @@ class Codegen implements PrintHost, ComptimeHost {
   }
 
 
+  // `panic`, `todo` or `unreachable`: a panic at the call, saying `said` and then the message,
+  // which is made only now. Nothing runs after it, so it stands for any value.
+  explicitPanic(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, said: string): string {
+    if (e.args.length > 0) {
+      const mark = this.pending.length;
+      let message = this.owned(e.args[0]!);
+      this.settle(mark);
+      if (said !== "") {
+        const prefix = this.text(`${said}: `);
+        const joined = this.concat(prefix, message);
+        this.emit(`call void @fsh_rt_str_release(ptr ${message})`);
+        message = joined;
+      }
+      const line = `call void @fsh_rt_panic_assert(ptr ${this.panicAt({ start: e.start, end: e.end })}, ptr ${message})`;
+      this.unwinding(line);
+    } else {
+      const panicPlace = this.where({ start: e.start, end: e.end });
+      const line2 = `call void @fsh_rt_panic(ptr ${this.cString(`panicked at ${panicPlace}:\n${said === "" ? "explicit panic" : said}\n`)})`;
+      this.unwinding(line2);
+    }
+    this.emit("unreachable");
+    const after = this.label();
+    this.startBlock(after);
+    return "undef";
+  }
+
+
   // A number parsed by the runtime, or null where JavaScript would give NaN.
   parseCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, name: "parseInt" | "parseFloat" | "Number"): string {
     const number: Type = name === "parseInt" ? "i64" : "f64";
@@ -12517,6 +12544,7 @@ class Codegen implements PrintHost, ComptimeHost {
       if (this.tables.jsonCalls.get(e) === "parse") return this.parseJsonCall(e);
       if (this.tables.parses.has(e)) return this.parseCall(e, this.tables.parses.get(e)!);
       if (this.tables.asserts.has(e)) return this.assertCall(e);
+      if (this.tables.panics.has(e)) return this.explicitPanic(e, this.tables.panics.get(e)!);
       if (this.tables.fixedPrints.has(e)) return this.toFixed(e);
       if (this.tables.integerCalls.has(e)) return this.integerMethodCall(e);
       if (this.tables.regexCalls.get(e) === "exec" || this.tables.regexCalls.get(e) === "execAt") return this.regexExec(e);
