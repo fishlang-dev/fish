@@ -3333,6 +3333,7 @@ async function main(): Promise<void> {
           shard: { type: "string" },
           repeat: { type: "string" },
           failed: { type: "boolean" },
+          "fail-on-skip": { type: "boolean" },
           watch: { type: "boolean" },
           "watch-path": { type: "string", multiple: true },
           clear: { type: "boolean" },
@@ -3659,7 +3660,7 @@ async function main(): Promise<void> {
   if (command === "test") {
     // Tests are built to unwind, so `--panic=abort` is refused rather than ignored.
     const usage = usageOf("test");
-    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "coverage" && k !== "coverage-reporter" && k !== "debug" && k !== "out" && k !== "show-output" && k !== "offline" && k !== "shard" && k !== "repeat" && k !== "failed") || values.panic !== "unwind" || (values.watch === true && (values.interpret === true || values.shard !== undefined))) fail(usage);
+    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "coverage" && k !== "coverage-reporter" && k !== "debug" && k !== "out" && k !== "show-output" && k !== "offline" && k !== "shard" && k !== "repeat" && k !== "failed" && k !== "fail-on-skip") || values.panic !== "unwind" || (values.watch === true && (values.interpret === true || values.shard !== undefined))) fail(usage);
     // A debug build is made for a debugger to run, so it takes only where it goes and the release flag.
     const debugging = values.debug === true || values.out !== undefined;
     if (debugging && (values.debug !== true || values.out === undefined || flags.some((k) => k !== "panic" && k !== "release" && k !== "debug" && k !== "out" && k !== "flag" && k !== "offline"))) fail(usage);
@@ -3676,6 +3677,7 @@ async function main(): Promise<void> {
     if (values.repeat !== undefined && (values.sim === true || values.interpret === true)) fail("fishc test: --repeat runs each native test again to find one that fails only sometimes; it can't be given with --sim or --interpret");
     if (values.failed === true && (file !== undefined || values.shard !== undefined || values.watch === true)) fail("fishc test: --failed runs every test that failed in the last run; it can't be given with a file, a filter, --shard or --watch");
     options.failed = values.failed === true;
+    options.failOnSkip = values["fail-on-skip"] === true;
     if (values.shard !== undefined) options.shard = parseShard(values.shard) ?? fail(`fishc test: --shard takes <index>/<count>, the index from 1 to the count, as in '--shard 2/4', not '${values.shard}'`);
     options.interpret = values.interpret === true;
     options.showOutput = values["show-output"] === true;

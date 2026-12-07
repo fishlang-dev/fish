@@ -171,3 +171,16 @@ import assert from "node:assert";
 function main() {
   assert.strictEqual(1, 1);
 }
+// case: skip_own_function
+// expect: skipped 3
+function skip(n: i64): string {
+  return `skipped ${n}`;
+}
+function main() {
+  console.log(skip(3));
+}
+// case: skip_reason_type
+// error: is not assignable to parameter of type 'string'
+function main() {
+  skip(5);
+}

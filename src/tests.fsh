@@ -525,13 +525,16 @@ export const LIMIT: usize = 10_000;
 // run reports them that way. `shard`, from `--shard <index>/<count>`, picks the slice of the test
 // files the run builds. `repeat`, from `--repeat <n>`, runs each test that many times, a test
 // failing in some runs and passing in others reported as flaky. `failed`, from `--failed`, runs only
-// the tests that failed when they last ran, as the package's test cache keeps them.
-export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean; showOutput: boolean; coverage?: Reporter; repeat: usize; failed: boolean; shard?: { index: usize; count: usize } };
+// the tests that failed when they last ran, as the package's test cache keeps them. With
+// `failOnSkip`, from `--fail-on-skip`, a test that skipped itself fails the run, so a CI job missing
+// a tool its tests need can't pass.
+export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean; showOutput: boolean; coverage?: Reporter; repeat: usize; failed: boolean; failOnSkip: boolean; shard?: { index: usize; count: usize } };
 
 // Where the tests of a coverage build at `binary` leave their counts, one file per process.
 export const profilesOf = (binary: string): string => join(dirname(binary), "profiles");
 
-export type Outcome = { passed: boolean; output: string };
+// `skip` is why a test that called `skip` skipped itself; it counts as neither passed nor failed.
+export type Outcome = { passed: boolean; output: string; skip?: string };
 
 type RunCase = { testAt: usize; seed: u64 | undefined };
 
@@ -628,15 +631,18 @@ function shownLimit(ms: usize): string {
 
 // The run's defaults: the standard limit, and a test per core.
 export function runDefaults(): RunOptions {
-  return { timeout: LIMIT, jobs: availableParallelism() as usize, sim: false, seed: 1 as u64, seeds: 1, docs: true, interpret: false, showOutput: false, repeat: 1, failed: false };
+  return { timeout: LIMIT, jobs: availableParallelism() as usize, sim: false, seed: 1 as u64, seeds: 1, docs: true, interpret: false, showOutput: false, repeat: 1, failed: false, failOnSkip: false };
 }
 
-// Why a passing test skipped itself, from `skip: <why>` as the last line it printed; a `skip:` line
-// earlier on is a sub-case it skipped before running the rest.
-function skipReason(output: string): string | undefined {
-  const lines = output.trimEnd().split("\n");
-  const line = lines[lines.length - 1];
-  return line.startsWith("skip: ") ? line.slice(6) : undefined;
+// The exit status of a test that called `skip(reason)`, as Automake's test drivers read it.
+const SKIPPED: i64 = 77;
+
+// A test that skipped itself: why, from the `skip: <why>` line `skip` printed last on stdout.
+function skippedWith(stdout: string, text: string): Outcome {
+  const lines = stdout.trimEnd().split("\n");
+  let why = "";
+  for (const line of lines) if (line.startsWith("skip: ")) why = line.slice(6);
+  return { passed: true, output: text, skip: why };
 }
 
 // A test fails when it exits with anything but 0 or runs past the limit.
@@ -657,7 +663,7 @@ function outcome(text: string, code: i64, late: boolean, signal: string | null, 
 // its index already ran in the interpreter and isn't started, outside simulation; with
 // `options.interpret` each line says which way its test ran. `times` gets how long each file's tests
 // started natively ran together, by the file's path, and `failing` the index of each test that failed
-// in any run. Gives the exit code, 1 when any failed.
+// in any run. Gives the exit code, 1 when any failed, or with `options.failOnSkip` when any skipped.
 export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Ref<Test[]>, cwd: string, options: Ref<RunOptions>, known: Ref<Map<usize, Outcome>>, times: Mut<Map<string, f64>>, failing: Mut<Set<usize>>): Promise<i64> {
   const begun = performance.now();
   let cases: RunCase[] = [];
@@ -713,7 +719,7 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
         fails++;
       }
       if (fails > 0) failing.add(test.index);
-      const why = fails === 0 ? skipReason(done[shown]!.output) : undefined;
+      const why = fails === 0 ? done[shown]!.skip : undefined;
       if (why !== undefined) skipped++;
       else if (fails === per) failed++;
       else if (fails > 0) flaky++;
@@ -731,7 +737,7 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
         failed++;
         failing.add(test.index);
       }
-      const why = o.passed ? skipReason(o.output) : undefined;
+      const why = o.skip;
       if (why !== undefined) skipped++;
       const seedTag = c.seed !== undefined ? ` (seed ${c.seed!})` : "";
       const way = !options.interpret ? "" : c.seed === undefined && known.has(test.index) ? " (interpreted)" : " (native)";
@@ -768,12 +774,12 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
     times.set(path, (times.get(path) ?? 0) + spent);
     const both = await exited.output;
     const signal = exited.child.signalCode;
-    const o = outcome(both[0] + both[1], event.code, exited.late, signal === null ? null : `${signal}`, exited.limit);
+    const o = event.code === SKIPPED && !exited.late ? skippedWith(both[0], both[0] + both[1]) : outcome(both[0] + both[1], event.code, exited.late, signal === null ? null : `${signal}`, exited.limit);
     const ran: Ref<Test> = tests[cases[event.at]!.testAt]!;
-    done[event.at] = o.passed && ran.expect !== undefined ? printed(both[0], ran.expect!) : o;
+    done[event.at] = o.passed && o.skip === undefined && ran.expect !== undefined ? printed(both[0], ran.expect!) : o;
   }
   const total = options.showOutput ? ` in ${Math.round(performance.now() - begun) as i64} ms` : "";
   const reported = cases.length / per;
   console.log(`${reported - failed - skipped - flaky} passed, ${failed} failed${flaky > 0 ? `, ${flaky} flaky` : ""}${skipped > 0 ? `, ${skipped} skipped` : ""}${total}`);
-  return failed > 0 || flaky > 0 ? 1 : 0;
+  return failed > 0 || flaky > 0 || (options.failOnSkip && skipped > 0) ? 1 : 0;
 }
