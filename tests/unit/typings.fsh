@@ -107,6 +107,42 @@ test("exports as a string, conditions in their own order, and subpath patterns",
   removed(dir);
 });
 
+test("node and require conditions, typesVersions, and .d.mts and .d.cts beside .d.ts", () => {
+  const dir = project([
+    ["node_modules/n/package.json", `{"exports":{"node":"./n.js","browser":"./b.js"}}`],
+    ["node_modules/n/n.d.ts", ""],
+    ["node_modules/n/b.d.ts", ""],
+    ["node_modules/r/package.json", `{"exports":{".":{"require":"./r.cjs"},"./sub":{"node":{"require":"./sub.cjs"}}}}`],
+    ["node_modules/r/r.d.cts", ""],
+    ["node_modules/r/sub.d.cts", ""],
+    ["node_modules/v/package.json", `{"types":"./index.d.ts","typesVersions":{"<4.0":{"*":["old/*"]},">=4.2":{"*":["ts4.2/*"],"exact":["special.d.ts"]}}}`],
+    ["node_modules/v/index.d.ts", ""],
+    ["node_modules/v/old/index.d.ts", ""],
+    ["node_modules/v/ts4.2/index.d.ts", ""],
+    ["node_modules/v/ts4.2/util.d.ts", ""],
+    ["node_modules/v/special.d.ts", ""],
+    ["node_modules/w/package.json", `{"typesVersions":{"*":{"lib/*":["missing/*","dist/*"]}}}`],
+    ["node_modules/w/index.d.ts", ""],
+    ["node_modules/w/dist/x.d.ts", ""],
+    ["node_modules/m/package.json", `{}`],
+    ["node_modules/m/index.d.mts", ""],
+    ["node_modules/m/one.d.cts", ""],
+    ["node_modules/m/two/index.d.mts", ""],
+  ]);
+  at(dir, "n", "node_modules/n/n.d.ts");
+  at(dir, "r", "node_modules/r/r.d.cts");
+  at(dir, "r/sub", "node_modules/r/sub.d.cts");
+  at(dir, "v", "node_modules/v/ts4.2/index.d.ts");
+  at(dir, "v/util", "node_modules/v/ts4.2/util.d.ts");
+  at(dir, "v/exact", "node_modules/v/special.d.ts");
+  at(dir, "w", "node_modules/w/index.d.ts");
+  at(dir, "w/lib/x", "node_modules/w/dist/x.d.ts");
+  at(dir, "m", "node_modules/m/index.d.mts");
+  at(dir, "m/one", "node_modules/m/one.d.cts");
+  at(dir, "m/two", "node_modules/m/two/index.d.mts");
+  removed(dir);
+});
+
 test("scoped packages, subpaths without exports, and @types", () => {
   const dir = project([
     ["node_modules/@s/p/package.json", `{"types":"p.d.ts"}`],

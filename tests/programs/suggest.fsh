@@ -147,3 +147,41 @@ class Counter { static readonly limit: i64 = 3; static make(): i64 { return 1; }
 function main() {
   console.log(Counter.limt());  // error: property 'limt' does not exist on type 'typeof Counter'; did you mean 'limit'?
 }
+// case: suggest_destructured_property
+// error: property 'widht' does not exist on type
+// error: did you mean 'width'?
+type Size = { width: i64; height: i64 };
+function main() {
+  const s: Size = { width: 1, height: 2 };
+  const { widht } = s;
+  console.log(widht);
+}
+// case: suggest_label
+// error: cannot find label 'outr'; did you mean 'outer'?
+function main() {
+  outer: for (let i = 0; i < 2; i++) {
+    for (let j = 0; j < 2; j++) {
+      if (j === 1) continue outr;
+    }
+  }
+}
+// case: suggest_lifetime
+// error: cannot find lifetime 'Inpt'; did you mean 'Input'?
+class P {
+  x = 0
+}
+function first<Input extends Lifetime>(x: Ref<P, Inpt>): Ref<P, Input> {
+  return x
+}
+function main() {}
+// case: suggest_macro
+// error: 'derve' isn't a macro; did you mean 'derive'?
+@derve(Eq) class Point {
+  x = 0
+}
+function main() {}
+// case: suggest_regex_group
+// error: the regex has no group named 'yaer' for '$<yaer>'; did you mean 'year'?
+function main() {
+  console.log("2026".replace(/(?<year>\d+)/, "[$<yaer>]"));
+}

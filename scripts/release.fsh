@@ -9,7 +9,8 @@
 // commit there gets the same binary, which is what lets a release be pinned as stage 0.
 // The fishc that runs scripts/build.fsh is FISHC when set, as the workflow sets it to stage 0, and
 // build/fishc otherwise.
-//   fishc run scripts/release.fsh -- <version> | --nightly | --pack <version>
+// `<version> --dry-run` prints the version bump and the changelog section, writing nothing.
+//   fishc run scripts/release.fsh -- <version> [--dry-run] | --nightly | --pack <version>
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -53,19 +54,20 @@ function described(subject: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-// The changelog section for `version`: what the commits since `since` added, fixed and sped up,
-// and under Changed, those whose subject has no conventional prefix, as squashed pull requests'
-// don't. Refactors, tests, chores and docs are left out, as they change nothing a user sees.
+// The changelog section for `version`: what the commits since `since` broke, marked `feat!:`,
+// `fix!:` or any other type with '!', then what they added, fixed and sped up, and under Changed,
+// those whose subject has no conventional prefix, as squashed pull requests' don't. Refactors,
+// tests, chores and docs are left out, as they change nothing a user sees, unless marked breaking.
 function section(version: string, since: string | undefined, date: string): string {
   let out = `## ${version} - ${date}\n\n`;
   if (since === undefined) return out + "The first release.\n";
   const log = run("git", ["log", "--no-merges", "--format=%s", `${since}..HEAD`]);
-  const groups: [string, string][] = [["feat", "Added"], ["fix", "Fixed"], ["perf", "Faster"], ["", "Changed"]];
+  const groups: [string, string][] = [["!", "Breaking"], ["feat", "Added"], ["fix", "Fixed"], ["perf", "Faster"], ["", "Changed"]];
   let any = false;
   for (const [kind, title] of groups) {
     let lines: string[] = [];
     for (const subject of log.split("\n")) {
-      const taken = kind === "" ? subject.trim() !== "" && !/^[a-z]+(\([^)]*\))?!?:/.test(subject) : ofKind(subject, kind);
+      const taken = kind === "" ? subject.trim() !== "" && !/^[a-z]+(\([^)]*\))?!?:/.test(subject) : kind === "!" ? /^[a-z]+(\([^)]*\))?!:/.test(subject) : ofKind(subject, kind);
       if (taken) lines.push(`- ${described(subject)}`);
     }
     if (lines.length === 0) continue;
@@ -75,9 +77,10 @@ function section(version: string, since: string | undefined, date: string): stri
   return any ? out.trimEnd() + "\n" : out + "Nothing a user would notice changed.\n";
 }
 
-// Whether a commit subject is of `kind`, as `feat: x`, `feat(lsp): x` or `feat!: x` are of `feat`.
+// Whether a commit subject is of `kind`, as `feat: x` and `feat(lsp): x` are of `feat`; `feat!: x`
+// is breaking, which has a section of its own.
 function ofKind(subject: string, kind: string): boolean {
-  return subject.startsWith(kind) && /^(\([^)]*\))?!?:/.test(subject.slice(kind.length as i64));
+  return subject.startsWith(kind) && /^(\([^)]*\))?:/.test(subject.slice(kind.length as i64));
 }
 
 // CHANGELOG.md with `added` as its newest section.
@@ -145,11 +148,19 @@ async function main(): Promise<void> throws IoError | Error {
     await pack(`fishc-${args[1]!}-${hostKey()}`, tagged);
     return;
   }
-  if (args.length !== 1 || !/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(args[0]!)) fail("usage: fishc run scripts/release.fsh -- <major.minor.patch> | --nightly | --pack <version>");
+  const dryRun = args.length === 2 && args[1]! === "--dry-run";
+  if ((args.length !== 1 && !dryRun) || !/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(args[0]!)) fail("usage: fishc run scripts/release.fsh -- <major.minor.patch> [--dry-run] | --nightly | --pack <version>");
   const version = args[0]!;
   const tag = `v${version}`;
-  if (run("git", ["status", "--porcelain"]) !== "") fail("the working tree has changes; commit or stash them first");
+  if (!dryRun && run("git", ["status", "--porcelain"]) !== "") fail("the working tree has changes; commit or stash them first");
   if (spawnSync("git", ["rev-parse", "-q", "--verify", `refs/tags/${tag}`], { cwd: ROOT }).status === 0) fail(`${tag} is already tagged`);
+  if (dryRun) {
+    const was = /^version = "([^"]*)"$/m.exec(readFileSync(join(ROOT, "fish.toml"), "utf8"));
+    console.log(`version ${was === null ? "(none)" : was[1]!} -> ${version}, tag ${tag}\n`);
+    console.log(section(version, lastTag(), date));
+    console.log("--dry-run: nothing was written, committed or tagged");
+    return;
+  }
   writeFileSync(join(ROOT, "fish.toml"), bumped(version));
   writeFileSync(join(ROOT, "src", "commands.fsh"), versioned(version));
   writeFileSync(join(ROOT, "CHANGELOG.md"), changelog(section(version, lastTag(), date)));
