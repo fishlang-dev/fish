@@ -203,7 +203,7 @@ test("a package with no tests says so and exits 0", () => {
 test("a compile error in a test is reported as a build reports it", () => {
   const root = scratch("fish-test-");
   const got = fishcTest(pkg(root, "broken", [["src/main.fsh", 'function main() {}\ntest("typed", () => {\n  const n: i64 = "two";\n});\n']]), []);
-  equal(got, { code: 1, out: "", err: `src/main.fsh:3:18: error[E0101]: type '"two"' is not assignable to type 'i64'\n 3 |   const n: i64 = "two";\n   |                  ^^^^^\n` }, "fishc test");
+  equal(got, { code: 1, out: "", err: `src/main.fsh:3:18: error[E0101]: type '"two"' is not assignable to type 'i64'\n 3 |   const n: i64 = "two";\n   |                  ^^^^^\n\nhelp: run 'fishc explain E0101' to learn more about E0101\n` }, "fishc test");
   removed(root);
 }, { timeout: 30_000 });
 
@@ -247,7 +247,7 @@ test("a test name used twice in a package is refused at its second use", () => {
   const dir = pkg(root, "twice", [["src/a.fsh", 'test("same", () => {});\n'], ["src/b.fsh", 'function helper() {}\ntest("same", () => {});\n']]);
   const got = fishcTest(dir, []);
   assert(got.code === 1, `exited with ${got.code}`);
-  same(got.err, `src/b.fsh:2:6: error[E1106]: there is already a test named 'same' in 'src/a.fsh'; give each test a name of its own\n 2 | test("same", () => {});\n   |      ^^^^^^\n`, "stderr");
+  same(got.err, `src/b.fsh:2:6: error[E1106]: there is already a test named 'same' in 'src/a.fsh'; give each test a name of its own\n 2 | test("same", () => {});\n   |      ^^^^^^\n\nhelp: run 'fishc explain E1106' to learn more about E1106\n`, "stderr");
   removed(root);
 }, { timeout: 30_000 });
 
