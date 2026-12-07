@@ -1348,3 +1348,35 @@ function main(): void {
   console.log(r2);
   console.log(r3);
 }
+// case: string_normalize
+// expect: 1 2 1 2
+// expect: true true
+// expect: 1 3
+// expect: ﬁ fi
+// expect: 한 3
+function main() {
+  const composed = "\u00E9";
+  const decomposed = "e\u0301";
+  console.log(decomposed.normalize().length, composed.normalize("NFD").length, decomposed.normalize("NFC").length, composed.normalize("NFKD").length);
+  console.log(composed.normalize("NFD") === decomposed, decomposed.normalize() === composed);
+  console.log("\u2126".normalize().length, "\u1E9B\u0323".normalize("NFKD").length);
+  console.log("\uFB01".normalize("NFC"), "\uFB01".normalize("NFKC"));
+  const syllable = "\u1112\u1161\u11AB".normalize();
+  console.log(syllable, syllable.normalize("NFD").length);
+}
+// case: string_normalize_bad_form
+// panic: The normalization form should be one of NFC, NFD, NFKC, NFKD.
+function main() {
+  const form = "nfc";
+  console.log("a".normalize(form));
+}
+// case: string_well_formed
+// expect: true true false
+// expect: true 3 true
+function main() {
+  const lone = String.fromCharCode(0xD800);
+  const mixed = `a${lone}b`;
+  console.log("ab".isWellFormed(), "😀".isWellFormed(), mixed.isWellFormed());
+  const fixed = mixed.toWellFormed();
+  console.log(fixed.isWellFormed(), fixed.length, fixed === "a\uFFFDb");
+}

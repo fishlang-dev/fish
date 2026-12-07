@@ -12825,6 +12825,9 @@ function stringMethods(typing: Mut<Typing>): Record<string, [Type[], Type, usize
     repeat: [["usize"], "string", 1],
     slice: [["i64", "i64"], "string", 1],
     substring: [["i64", "i64"], "string", 1],
+    normalize: [["string"], "string", 0],
+    isWellFormed: [[], "boolean", 0],
+    toWellFormed: [[], "string", 0],
   };
 }
 

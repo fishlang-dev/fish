@@ -13056,6 +13056,22 @@ class Codegen implements PrintHost, ComptimeHost {
       case "toLowerCase":
         this.emit(`${result} = call ptr @fsh_rt_str_case(ptr ${s}, i32 ${callee.name === "toUpperCase" ? 1 : 0})`);
         return given(this, result, "string");
+      // The form is read first, so a wrong one panics before anything is made.
+      case "normalize": {
+        const form = this.temp();
+        this.unwinding(`call i32 @fsh_rt_str_form(ptr ${(args.length > 0 ? args[0]! : undefined) ?? "null"}, ptr ${this.panicAt({ start: e.start, end: e.end })})`, form);
+        this.emit(`${result} = call ptr @fsh_uni_normalize(ptr ${s}, i32 ${form})`);
+        return given(this, result, "string");
+      }
+      case "isWellFormed": {
+        const yes = this.temp();
+        this.emit(`${yes} = call i32 @fsh_rt_str_well_formed(ptr ${s})`);
+        this.emit(`${result} = icmp ne i32 ${yes}, 0`);
+        return given(this, result, "boolean");
+      }
+      case "toWellFormed":
+        this.emit(`${result} = call ptr @fsh_rt_str_to_well_formed(ptr ${s})`);
+        return given(this, result, "string");
       case "trim":
       case "trimStart":
       case "trimEnd":
