@@ -2258,6 +2258,15 @@ export class Expressions<C extends Context> implements Union<C> {
       const type: Type = callee.name === "utf8Encode" ? this.ctx.tables().typing.arrayType("u8") : "string";
       return { type, what: `'${callee.name}'` };
     }
+    // `sizeOf<T>()` and `alignOf<T>()`: T's size and alignment in bytes as laid out, which codegen
+    // bakes in. The type measured is kept as the callee's, where codegen and comptime read it.
+    if (callee.kind === "ident" && (callee.name === "sizeOf" || callee.name === "alignOf") && this.ctx.lookup(callee.name, undefined) === undefined && !this.ctx.byName().has(callee.name) && !this.ctx.byName().has(`const ${callee.name}`)) {
+      if (e.typeArgs.length !== 1 || e.args.length > 0) throw new CompileError("E0504", `'${callee.name}' takes the type it measures and no arguments, like '${callee.name}<i64>()'`, e.start, e.end);
+      const measured = this.ctx.resolveType(e.typeArgs[0]!);
+      if (this.kindOf(measured) === "interface") throw new CompileError("E0504", `'${this.ctx.typing().show(measured)}' is an interface, which describes values rather than being laid out, so it has no ${callee.name === "sizeOf" ? "size" : "alignment"}`, e.typeArgs[0]!.start, e.typeArgs[0]!.end);
+      this.ctx.types().set(callee, measured);
+      return { type: "usize", what: `'${callee.name}'` };
+    }
     // `nullPtr<T>()`: a pointer to nothing, which may be used as either kind.
     if (callee.kind === "ident" && callee.name === "nullPtr" && !this.ctx.byName().has("nullPtr")) {
       this.needsUnsafe("'nullPtr'", { start: callee.start, end: callee.end });

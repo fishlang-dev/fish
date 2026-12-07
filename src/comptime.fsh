@@ -8,6 +8,7 @@ import { clonePattern, cloneStmts } from "./rebuild.fsh";
 import { readFileSync } from "node:fs";
 import { fileAt, stdModuleAt } from "./program.fsh";
 import { readable, type Reads } from "./reads.fsh";
+import { sizeOf } from "./sizes.fsh";
 import { built, quoted, type Builder, type Free } from "./quote.fsh";
 import { integerMethod } from "./values.fsh";
 import type { Expr, Param, Pattern, Span, Stmt } from "./parser.fsh";
@@ -1300,6 +1301,11 @@ class Interpreter<H extends ComptimeHost> {
     if (target !== undefined) {
       const args = this.args(f, target, e.args);
       return this.call(target, args, undefined, e);
+    }
+    if (callee.kind === "ident" && (callee.name === "sizeOf" || callee.name === "alignOf") && this.inst(f).types.has(callee)) {
+      const measured = this.host.tables.typing.lower(this.inst(f).types.get(callee)!);
+      const [size, align] = sizeOf(this.host.tables.typing, measured);
+      return BigInt(callee.name === "sizeOf" ? size : align);
     }
     if (callee.kind === "ident" && callee.name === "String" && e.args.length === 1) return display(this.expr(f, e.args[0]!), this.typeOf(f, e.args[0]!));
     // `String.fromCharCode` and `String.fromCodePoint`, their arguments gathered into one array.
