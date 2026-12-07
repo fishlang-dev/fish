@@ -518,12 +518,18 @@ function rustDependency(key: Ref<Spanned<string>>, value: Ref<SpannedValue>): Ru
   return made;
 }
 
-// A `[dependencies]` entry: `{ version = "..." }`, `{ path = "..." }`, `{ git = "...", rev = "..." }`
-// pinned to a commit, or `{ workspace = true }`.
+// A `[dependencies]` entry: a version range as Cargo's shorthand, `util = "^1.2.0"`, or
+// `{ version = "..." }`, `{ path = "..." }`, `{ git = "...", rev = "..." }` pinned to a commit, or
+// `{ workspace = true }`.
 /** @throws {CompileError} */
 function dependency(key: Ref<Spanned<string>>, value: Ref<SpannedValue>): Dependency {
   if (!validName(key.value)) throw new CompileError("E0905", `'${key.value}' isn't a package name: ${NAME_RULE}`, key.start, key.end);
-  const form = "a dependency is a table naming where it comes from, as in { version = \"^1.2.0\" }, { path = \"../util\" } or { git = \"https://...\", rev = \"<commit>\" }";
+  if (typeof value.value === "string") {
+    const range = value.value;
+    if (parseRange(range) === undefined) throw new CompileError("E0905", `'${range}' isn't a version range; write one as package.json does, as in "^1.2.0" or ">=1.0.0 <2.0.0"`, value.start, value.end);
+    return { name: key.value, start: key.start, end: value.end, version: range };
+  }
+  const form = "a dependency is a version range, as in \"^1.2.0\", or a table naming where it comes from, as in { path = \"../util\" } or { git = \"https://...\", rev = \"<commit>\" }";
   if (!(value.value instanceof Map)) throw new CompileError("E0905", form, value.start, value.end);
   const entries: Ref<Entries> = value.value;
   for (const { key: k } of entries.values()) {
