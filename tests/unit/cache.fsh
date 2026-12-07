@@ -8,10 +8,10 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { argv } from "node:process";
-import { CompileError, formatError } from "../../src/diag.fsh";
+import { CompileError, formatError, shown } from "../../src/diag.fsh";
 import { build, buildAsync, compile, engineDir, runtimeLinks, runtimeUnits } from "../../src/main.fsh";
 import { buildSession, cachedObject, cachedObjectAsync, files, mathObjectsAsync, objectAsync, type Unit } from "../../src/mathlib.fsh";
-import { checkKey, checkPath, readCheck, readEnvelope, writeCheck, writtenEnvelope, type Envelope } from "../../src/checkcache.fsh";
+import { CHECK_FORMAT, checkKey, checkPath, outputKey, outputPath, readCheck, readEnvelope, readOutput, readWarnings, writeCheck, writeOutput, writtenEnvelope, writtenWarnings, type Envelope, type Output } from "../../src/checkcache.fsh";
 import { newSession } from "../../src/compilation.fsh";
 import { hostTarget } from "../../src/target.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
@@ -720,7 +720,7 @@ test("a cached check is read back only when it is this compiler's, this program'
   const dir = scratch("fish-checkcache-");
   const path = join(dir, "one.fshcheck");
   const key = keyed(twoFiles("export const n = 1;\n"));
-  const envelope: Envelope = { format: 1, key, instances: 7, bodies: 5, classes: 2, entries: 99 };
+  const envelope: Envelope = { format: CHECK_FORMAT, key, instances: 7, bodies: 5, classes: 2, entries: 99 };
   assert(writeCheck(path, envelope, "the state"), "the check wasn't written");
   const back = readCheck(path, key);
   assert(back !== undefined, "a check written wasn't read back");
@@ -730,7 +730,7 @@ test("a cached check is read back only when it is this compiler's, this program'
   assert(readCheck(join(dir, "none.fshcheck"), key) === undefined, "a missing file wasn't a miss");
   const line = writtenEnvelope(envelope);
   assert(readEnvelope(line.slice(0, 12), key) === undefined, "a truncated envelope was read");
-  assert(readEnvelope(`${line.replace(" 1 ", " 2 ")}the state`, key) === undefined, "another format was read");
+  assert(readEnvelope(`${line.replace(`${CHECK_FORMAT} `, `${CHECK_FORMAT + 1} `)}the state`, key) === undefined, "another format was read");
   assert(readEnvelope(`fshother 1 ${key} 1 1 1 1\nthe state`, key) === undefined, "another file's first line was read as an envelope");
   // Nothing is left beside a written check: the temporary name is renamed, never left.
   let left: string[] = [];
@@ -741,4 +741,76 @@ test("a cached check is read back only when it is this compiler's, this program'
   }
   assert(left.length === 0, `the cache left ${left.join(", ")}`);
   removed(dir);
+});
+
+test("a build's output key covers its check and every flag that changes its code", () => {
+  const base = outputKey("c", "arm64", undefined, false, "unwind", false, false, "none");
+  assert(outputKey("c", "arm64", undefined, false, "unwind", false, false, "none") === base, "the same flags gave two keys");
+  assert(outputKey("c", "x86_64", undefined, false, "unwind", false, false, "none") !== base, "another target gave the same key");
+  assert(outputKey("c", "arm64", "address", false, "unwind", false, false, "none") !== base, "a sanitizer gave the same key");
+  assert(outputKey("c", "arm64", undefined, true, "unwind", false, false, "none") !== base, "a release build gave the same key");
+  assert(outputKey("c", "arm64", undefined, false, "abort", false, false, "none") !== base, "another panic strategy gave the same key");
+  assert(outputKey("c", "arm64", undefined, false, "unwind", true, false, "none") !== base, "a leaks build gave the same key");
+  assert(outputKey("c", "arm64", undefined, false, "unwind", false, true, "none") !== base, "a debug build gave the same key");
+  assert(outputKey("c", "arm64", undefined, false, "unwind", false, false, "heap") !== base, "a profiled build gave the same key");
+  assert(outputKey("d", "arm64", undefined, false, "unwind", false, false, "none") !== base, "another check gave the same key");
+});
+
+test("a build's output is read back whole, its shared units stored once, and anything less is a miss", () => {
+  const root = childRoot();
+  if (root === "") {
+    const r = scratch("fish-outputs-");
+    again(r, join(r, "cache"), r, []);
+    removed(r);
+    return;
+  }
+  const std = "define void @std() {\n  ret void\n}\n";
+  const units = (own: string): Unit[] => [{ name: "std", args: ["-x", "ir", "-"], stdin: std, inputs: [] }, { name: "file-main", args: ["-x", "ir", "-", "-O0"], stdin: own, inputs: [] }];
+  const quiet: CompileError[] = [];
+  const one = outputKey("a", "t", undefined, false, "unwind", false, false, "false");
+  const two = outputKey("b", "t", undefined, false, "unwind", false, false, "false");
+  assert(writeOutput(one, units("define void @a() {\n  ret void\n}\n"), "declare void @std()\n", "  call void @fsh_rt_print()", "fsh.f\tf<é>\n", [new CompileError("W0001", "'x' is never used", 1, 2)]), "the first output wasn't written");
+  assert(writeOutput(two, units("define void @b() {\n  ret void\n}\n"), "declare void @std()\n", "  call void @fsh_rt_print()", "fsh.f\tf<é>\n", quiet), "the second output wasn't written");
+  const back = readOutput(one);
+  assert(back !== undefined, "an output written wasn't read back");
+  const got: Ref<Output> = back!;
+  assert(got.units.length === 2 && got.units[0]!.stdin === std && got.units[1]!.stdin!.includes("@a()"), "the units didn't survive");
+  assert(got.units[1]!.args.join(" ") === "-x ir - -O0", `the args read back as ${got.units[1]!.args.join(" ")}`);
+  assert(got.program === "declare void @std()\n" && got.marks === "  call void @fsh_rt_print()" && got.names === "fsh.f\tf<é>\n", "the program part, marks or names didn't survive");
+  assert(got.warnings.length === 1 && got.warnings[0]!.message === "'x' is never used", "the warnings didn't survive");
+  assert(listed(join(root, "cache", "outputs", "units")).length === 3, `std's unit wasn't stored once: ${listed(join(root, "cache", "outputs", "units")).join(", ")}`);
+  assert(readOutput(outputKey("c", "t", undefined, false, "unwind", false, false, "false")) === undefined, "a key never written was read");
+  const path = outputPath(one);
+  const whole = read(path);
+  write(path, whole.slice(0, (whole.length - 3) as i64));
+  assert(readOutput(one) === undefined, "a truncated entry was read");
+  write(path, whole.replace(one, two));
+  assert(readOutput(one) === undefined, "an entry for another key was read");
+  write(path, whole);
+  assert(readOutput(one) !== undefined, "the entry put back wasn't read");
+  for (const name of listed(join(root, "cache", "outputs", "units"))) removed(join(root, "cache", "outputs", "units", name));
+  assert(readOutput(one) === undefined, "an entry whose units are gone was read");
+}, { timeout: 120_000 });
+
+test("a check's warnings are kept as they read, notes and made-up names included, and a cut list is a miss", () => {
+  let plain = new CompileError("W0001", "'x' is never used", 10, 11);
+  let noted = new CompileError("W0002", "'helper-fsh2' is never called", 40, 46, { message: "'test-fsh1' is declared here", start: 3, end: 7 });
+  let madeUp = new Map<string, string>();
+  madeUp.set("test", "test \"adds\"");
+  noted.names = { local: new Set<string>(), madeUp: new Map([...madeUp]) };
+  const text = writtenWarnings([plain, noted]);
+  const back = readWarnings(text);
+  assert(back !== undefined, "warnings written weren't read back");
+  const got: Ref<CompileError[]> = back!;
+  assert(got.length === 2, `${got.length} warnings read back`);
+  assert(got[0]!.code === "W0001" && got[0]!.message === "'x' is never used" && got[0]!.start === 10 && got[0]!.end === 11 && got[0]!.note === undefined, "the plain warning didn't survive");
+  assert(got[1]!.message === "'helper' is never called", `the second message read back as ${got[1]!.message}`);
+  const note = shown("'test-fsh1' is declared here", { local: new Set<string>(), madeUp });
+  assert(note !== "'test-fsh1' is declared here", `the made-up name wasn't put back: ${note}`);
+  assert(got[1]!.note !== undefined && got[1]!.note!.message === note && got[1]!.note!.start === 3 && got[1]!.note!.end === 7, `the note read back as ${got[1]!.note?.message ?? "none"}`);
+  const none: CompileError[] = [];
+  const empty = readWarnings(writtenWarnings(none));
+  assert(empty !== undefined && empty!.length === 0, "no warnings didn't read back as none");
+  assert(readWarnings(text.slice(0, (text.length - 2) as i64)) === undefined, "a cut list was read");
+  assert(readWarnings(`${text}1\nx`) === undefined, "a list with more after it was read");
 });
