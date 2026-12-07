@@ -3,21 +3,21 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, r
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
-import { bodyOf, type Arenas } from "./arenas.fsh";
+import { bodyOf, type Arenas, type Instance } from "./arenas.fsh";
 import { C_KEYWORDS } from "./check.fsh";
-import { codegenChecked, compiledOf, pointerSymbol, shortened, symbolIn, symbolNames, type Emitted, type Options } from "./codegen.fsh";
+import { codegenChecked } from "./codegen.fsh";
 import { demangled, helperName, namesFrom, namesText, plainName } from "./demangle.fsh";
 import { buildFor, fileCosts, formatFiles, formatMemory, formatTimings, formatUsage, FRONT_END, NATIVE_STAGES, newCompilation, newSession, newTimings, objectsNote, partEnd, partStart, stageEnd, stageStart, STOP_STAGES, stopAfter, type BuildFlag, type Compilation, type Peaks, type Reading, type Session, type Tables, type Timings } from "./compilation.fsh";
 import { expanded, sourced } from "./analysis.fsh";
 import { cachedSession } from "./mathlib.fsh";
-import { CompileError, copyNames, diagnosticsJson, formatError, locate, movedOffset, type Names, type Source } from "./diag.fsh";
+import { CompileError, copyNames, diagnosticsJson, formatError, githubAnnotations, locate, movedOffset, type Names, type Source } from "./diag.fsh";
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
 import { localDependency, updateLock } from "./dependencies.fsh";
-import { workspaceAbove, workspaceOf, type Member, type Workspace } from "./workspace.fsh";
+import { workspaceAbove, workspaceOf, type Member, type Workspace, loadManifest } from "./workspace.fsh";
 import { pack, prepare, submit, unsafeDependencies, upload } from "./publish.fsh";
 import { openIndex, registryUrl, sparseBase, useRegistry } from "./registry_index.fsh";
 import { formatVersion, parseRange, maxSatisfying, type Version } from "./semver.fsh";
-import { createPackage, type Edition, fieldError, findManifest, loadManifest, MANIFEST, NAME_RULE, readManifest, vacant, validName, withDependency } from "./manifest.fsh";
+import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, readManifest, vacant, validName, withDependency } from "./manifest.fsh";
 import { parse, parseWithComments, type Span, type Stmt } from "./parser.fsh";
 import type { Ids } from "./nodes.fsh";
 import { addonOf } from "./addon.fsh";
@@ -40,6 +40,7 @@ import { displayFixPath, fixProgram } from "./fix.fsh";
 import { formatReproducer, fuzzHarnessImports, fuzzHarnessMain, liftFuzz, shellQuote, type FuzzTarget } from "./fuzz.fsh";
 import { explainChecked, serveLsp } from "./lsp.fsh";
 import { directive, fix, migrations, REJECTS, RULES, type Imported } from "./migrate.fsh";
+import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, type TestKey } from "./testcache.fsh";
 import { dependencies, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, stopTests, testFunctions, testNamesIn, type Outcome, type RunOptions, type Test } from "./tests.fsh";
 import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
 import { compare, formatComparison, formatComparisonMarkdown, formatReport, formatReportMarkdown, readReport, sources, survey, type Report as SurveyReport } from "./survey.fsh";
@@ -53,17 +54,18 @@ import { bindHeader } from "./bindc.fsh";
 import { doctor } from "./doctor.fsh";
 import { cmakeConfig, pkgConfig } from "./libfiles.fsh";
 import { heapDiffFiles } from "./heap.fsh";
+import { upgrade } from "./upgrade.fsh";
 import { command, COMMANDS, complete, entries, isMain, program, REPL_VALUE, shown, thrownBy, without, type Entry, type ReplState } from "./repl.fsh";
 import { LineReader } from "./lineedit.fsh";
 import { comptimeBody, comptimeTest } from "./comptime.fsh";
 import type { InstanceId } from "./arenas.fsh";
-import type { Checked, Instance } from "./check.fsh";
+import type { Checked } from "./check.fsh";
 import { cEnumMembers, literalText, type LiteralType, type Type, type Typing } from "./typing.fsh";
 import { rustShim, type Shim } from "./rustshim.fsh";
 import { split, syncUnwind } from "./split.fsh";
-import { allocators, allocs, allocsJson, formatAllocs } from "./allocs.fsh";
+import { allocators, allocs, allocsDiff, allocsJson, formatAllocs, readAllocs } from "./allocs.fsh";
 import { formatLayouts, laidOutCheck, layoutsJson, layoutsOf, probedType, probing } from "./typelayout.fsh";
-import { binaryFunctions, bloat, bloatJson, formatBloat, irFunctions, type Sized } from "./bloat.fsh";
+import { binaryFunctions, bloat, bloatDiff, bloatJson, formatBloat, irFunctions, readBloat, type Sized } from "./bloat.fsh";
 import { withDebugInfo } from "./debuginfo.fsh";
 import { coverageReport, withCoverage } from "./coverage.fsh";
 import { jsModule, type JsModule } from "./jsgen.fsh";
@@ -77,12 +79,28 @@ import { programMade, STD_BASE } from "./std.fsh";
 import { serveDaemon, viaDaemon, type DaemonRequest, type Served } from "./daemon.fsh";
 import { checkPath, compilerDigest, outputKey, readCheck, readOutput, readWarnings, writeOutput, type Output } from "./checkcache.fsh";
 import { sbomOf } from "./sbom.fsh";
+import { compiledOf, pointerSymbol, shortened, symbolIn, symbolNames, type Emitted, type Options } from "./emit.fsh";
 
 export type Panic = "unwind" | "abort";
 
+// Whether this run has pointed at `fishc explain` yet.
+const HINTED = new Atomic(false);
+// Whether errors and warnings print as GitHub Actions annotations, as `--error-format github` asks.
+const GITHUB = new Atomic(false);
+
 // `formatError` for stderr, painted on a terminal unless NO_COLOR is set, or whenever FORCE_COLOR is.
+// The first error a run shows ends with a line naming `fishc explain` for its code, apart from the
+// message so nothing matching messages sees it.
 function painted(e: Ref<CompileError>, path: string, program: string, kind = "error"): string {
-  return formatError(e, path, program, kind, colourOn());
+  if (GITHUB.load()) return githubAnnotations(e, path, program, kind);
+  const shown = formatError(e, path, program, kind, colourOn());
+  return kind !== "error" || HINTED.exchange(true) ? shown : `${shown}${explainHint(e)}`;
+}
+
+// The line naming `fishc explain` for an error's first code, or "" for a code it doesn't know.
+function explainHint(e: Ref<CompileError>): string {
+  const code = e.errors.length > 0 ? e.errors[0]!.code : e.code;
+  return explain(code) === undefined ? "" : `\n\nhelp: run 'fishc explain ${code}' to learn more about ${code}`;
 }
 
 function colourOn(): boolean {
@@ -114,7 +132,7 @@ function daemonBuild(r: Ref<DaemonRequest>, kept: Kept | undefined): Served {
     for (const w of warnings) shown += formatError(w, r.file, textOf(r.file), "warning", r.colour) + "\n";
     return { reply: { code: 0, stderr: shown, stale: false }, kept: next };
   } catch (e) {
-    if (e instanceof CompileError) shown += formatError(e, r.file, textOf(r.file), "error", r.colour) + "\n";
+    if (e instanceof CompileError) shown += formatError(e, r.file, textOf(r.file), "error", r.colour) + explainHint(e) + "\n";
     else shown += `${(e as { message: string }).message}\n`;
     return { reply: { code: 1, stderr: shown, stale: false }, kept: undefined };
   }
@@ -1038,8 +1056,9 @@ function linked(session: Mut<BuildSession>, natives: Ref<Natives>, halves: Ref<{
 }
 
 // The backend a dev build's IR goes to when nothing chooses: `--backend` and FISH_BACKEND choose.
-// LLVM: the native backend turns units into objects about 7 times faster than clang `-O0`, but
-// allocates no registers, so the programs it builds run about 1.5 times slower.
+// LLVM: the native backend turns units into objects about 7 times faster than clang `-O0`; the
+// programs it built ran about 1.5 times slower while it kept every value on the stack, and it stays
+// opt-in until the ones it builds with values in registers are measured against clang's.
 const DEFAULT_BACKEND = "llvm";
 
 // Whether a build's IR goes to the native backend: a plain dev build for this machine, an arm64
@@ -1051,9 +1070,9 @@ function nativeBuild(session: Ref<BuildSession>, release: boolean, leaks: boolea
   return process.platform === "darwin" && process.arch === "arm64";
 }
 
-// The units' objects with every IR unit compiled by the native backend. A build's IR units are all
-// native or all clang's, since the two pass aggregates differently, so a unit the native backend
-// refuses or fails on sends them all back to clang, unless FISH_NATIVE_STRICT=1 makes that an error.
+// The units' objects with every IR unit compiled by the native backend. Its objects and clang's
+// pass arguments alike, so a unit the native backend refuses or fails on goes to clang alone, unless
+// FISH_NATIVE_STRICT=1 makes that an error.
 /** @throws {Error | IoError} */
 function nativeObjects(session: Mut<BuildSession>, units: Ref<Unit[]>, known: Mut<Map<string, string[]>>): string[] {
   let native: Unit[] = [];
@@ -1062,7 +1081,10 @@ function nativeObjects(session: Mut<BuildSession>, units: Ref<Unit[]>, known: Mu
     return knownObjects(session, native, known);
   } catch (e) {
     if (!(e instanceof Error) || !e.message.startsWith("the native backend failed") || process.env.FISH_NATIVE_STRICT === "1") throw e;
-    return knownObjects(session, units, known);
+    // Every object the native backend did make is in the cache by now; the rest go to clang.
+    let mixed: Unit[] = [];
+    for (let i: usize = 0; i < units.length; i++) mixed.push(isIr(units[i]!) && !existsSync(objectPath(session, native[i]!)) ? units[i]!.clone() : native[i]!.clone());
+    return knownObjects(session, mixed, known);
   }
 }
 
@@ -1305,7 +1327,43 @@ async function testsIn(session: BuildSession, dir: string, out: string, filter: 
     console.error(picked);
     return 1;
   }
-  return await testFiles(session, dir, out, picked.files, picked.filter, release, options);
+  if (options.failed) {
+    const last = readFailed(dir);
+    if (last.length === 0) {
+      console.log("no test failed in the last run");
+      return 0;
+    }
+    let named = new Set<string>();
+    for (const t of last) named.add(t.file);
+    let files: string[] = [];
+    for (const f of picked.files) if (named.has(packageKey(dir, f))) files.push(f);
+    if (files.length > 0) return await testFiles(session, dir, out, files, undefined, release, options);
+    goneFrom(dir, last);
+    return 0;
+  }
+  if (options.shard === undefined) return await testFiles(session, dir, out, picked.files, picked.filter, release, options);
+  const shard = options.shard!.clone();
+  const sliced = shardFiles(dir, picked.files, shard.index, shard.count);
+  if (sliced.length === 0) {
+    console.log(`shard ${shard.index}/${shard.count} has no test files`);
+    return 0;
+  }
+  return await testFiles(session, dir, out, sliced, picked.filter, release, options);
+}
+
+// The slice `--shard` picks of `files`, leaving out first those that declare no test.
+/** @throws {IoError} */
+function shardFiles(dir: string, files: Ref<string[]>, index: usize, count: usize): string[] {
+  const root = realpathSync(dir);
+  let kept: string[] = [];
+  let keys: string[] = [];
+  for (const f of files) {
+    const names = testNamesIn(f);
+    if (names !== undefined && names.length === 0) continue;
+    kept.push(f);
+    keys.push(relative(root, realpathSync(f)));
+  }
+  return shardOf(kept, keys, index, count, readTimes(dir));
 }
 
 // Builds the tests of `files` at `out` and runs those whose name holds `wanted`, or all of them.
@@ -1319,11 +1377,37 @@ async function testFiles(session: BuildSession, dir: string, out: string, files:
       console.log("no tests found");
       return 0;
     }
-    const chosen = wanted === undefined ? tests : tests.filter((t) => t.name.includes(wanted));
+    let chosen = wanted === undefined ? tests.clone() : tests.filter((t) => t.name.includes(wanted));
+    // The keys of the tests that failed last time, with `--failed`; those the build no longer has are
+    // named and forgotten.
+    let last = new Set<string>();
+    if (options.failed) {
+      let gone: TestKey[] = [];
+      let have = new Set<string>();
+      for (const t of tests) have.add(testKey(packageKey(dir, t.module.path), t.name));
+      for (const t of readFailed(dir)) {
+        const key = testKey(t.file, t.name);
+        if (have.has(key)) last.add(key);
+        else gone.push(t.clone());
+      }
+      if (gone.length > 0) goneFrom(dir, gone);
+      chosen = chosen.filter((t) => last.has(testKey(packageKey(dir, t.module.path), t.name)));
+      if (chosen.length === 0) {
+        let none: TestKey[] = [];
+        keepFailed(dir, none);
+        return 0;
+      }
+    }
     if (chosen.length > 0) {
-      const code = await Promise.race([runTests(running, out, chosen, dir, options, built.ran), signalled("SIGINT", 130), signalled("SIGTERM", 143)]);
+      let times = new Map<string, f64>();
+      let failing = new Set<usize>();
+      const code = await Promise.race([runTests(running, out, chosen, dir, options, built.ran, times, failing), signalled("SIGINT", 130), signalled("SIGTERM", 143)]);
       // Interrupted, the tests still running and what they started end.
       stopTests(running);
+      if (code < 2) keepFailed(dir, failedAfter(dir, chosen, failing, options.failed));
+      // Only a whole native run of each file says how long the file takes. A shard's run keeps none,
+      // so the shards after it in the same cache slice the files as it did.
+      if (code < 2 && wanted === undefined && options.shard === undefined && !options.interpret && !options.sim) keepTimes(dir, relativeTimes(dir, times));
       if (options.coverage === undefined || code > 1) return code;
       try {
         process.stdout.write(coverageReport(out, profilesOf(out), dir, options.coverage!));
@@ -1341,6 +1425,53 @@ async function testFiles(session: BuildSession, dir: string, out: string, files:
     console.error(painted(e, relative(process.cwd(), join(dir, MANIFEST)), ""));
     return 1;
   }
+}
+
+// `times` keyed by each file's path relative to the package at `dir`.
+function relativeTimes(dir: string, times: Ref<Map<string, f64>>): Map<string, f64> {
+  let out = new Map<string, f64>();
+  for (const [path, ms] of times) out.set(packageKey(dir, path), ms);
+  return out;
+}
+
+// A file's path relative to the package at `dir`, as the test cache names it.
+function packageKey(dir: string, path: string): string {
+  try {
+    return relative(realpathSync(dir), realpathSync(path));
+  } catch (_e) {
+    return relative(dir, path);
+  }
+}
+
+function testKey(file: string, name: string): string {
+  return `${file} > ${name}`;
+}
+
+// Names each of `gone`, tests that failed last time and are no longer in the package, and drops
+// them from the cache.
+function goneFrom(dir: string, gone: Ref<TestKey[]>) {
+  for (const t of gone) console.error(`fishc test: '${t.file} > ${t.name}' failed in the last run and no longer exists`);
+  let dropped = new Set<string>();
+  for (const t of gone) dropped.add(testKey(t.file, t.name));
+  let kept: TestKey[] = [];
+  for (const t of readFailed(dir)) if (!dropped.has(testKey(t.file, t.name))) kept.push(t.clone());
+  keepFailed(dir, kept);
+}
+
+// The tests failing once `ran` has run, `failing` holding the index of each that failed: those that
+// failed now, then, unless the run was `--failed`'s, which ran all of them, those that failed
+// before and didn't run now.
+function failedAfter(dir: string, ran: Ref<Test[]>, failing: Ref<Set<usize>>, rerun: boolean): TestKey[] {
+  let out: TestKey[] = [];
+  let seen = new Set<string>();
+  for (const t of ran) {
+    const file = packageKey(dir, t.module.path);
+    seen.add(testKey(file, t.name));
+    if (failing.has(t.index)) out.push({ file, name: t.name });
+  }
+  if (rerun) return out;
+  for (const t of readFailed(dir)) if (!seen.has(testKey(t.file, t.name))) out.push(t.clone());
+  return out;
 }
 
 // `fishc test -g -o <out>`: the tests `arg` picks built at `out` with debug info and not run, each
@@ -2914,6 +3045,34 @@ function bloatReport(file: string, release: boolean, top: string | undefined, js
   return process.exit(0);
 }
 
+// `fishc bloat --diff` and `fishc allocs --diff`: two saved `--json` reports compared.
+/** @throws {Error | IoError} */
+function reportDiff(command: string, before: string, after: string, top: string | undefined): never {
+  const rows = rowsOf(command, top);
+  for (const path of [before, after]) if (!existsSync(path)) fail(`fishc ${command}: '${path}' doesn't exist; save a report with fishc ${command} <file> --json > <report.json>`);
+  let reading = before;
+  let text = "";
+  try {
+    if (command === "bloat") {
+      const a = readBloat(readFileSync(before, "utf8"));
+      reading = after;
+      const b = readBloat(readFileSync(after, "utf8"));
+      reading = "";
+      text = bloatDiff(a, b, rows);
+    } else {
+      const a = readAllocs(readFileSync(before, "utf8"));
+      reading = after;
+      const b = readAllocs(readFileSync(after, "utf8"));
+      reading = "";
+      text = allocsDiff(a, b, rows);
+    }
+  } catch (e) {
+    fail(`fishc ${command} --diff: ${reading === "" ? "" : `'${reading}' `}${e.message}`);
+  }
+  process.stdout.write(text);
+  return process.exit(0);
+}
+
 // `fishc demangle`: standard input to standard output with each of the compiler's symbols in it
 // named as Fish names it, from the table beside `binary`, or `names`, when one is given.
 /** @throws {Error | IoError} */
@@ -3393,6 +3552,7 @@ async function main(): Promise<void> {
           debug: { type: "boolean", short: "g" },
           timings: { type: "boolean" },
           "timings-json": { type: "string" },
+          "error-format": { type: "string" },
           "no-check-cache": { type: "boolean" },
           "comptime-steps": { type: "string" },
           "comptime-depth": { type: "string" },
@@ -3402,6 +3562,10 @@ async function main(): Promise<void> {
           pgo: { type: "string", multiple: true },
           timeout: { type: "string" },
           jobs: { type: "string" },
+          shard: { type: "string" },
+          repeat: { type: "string" },
+          failed: { type: "boolean" },
+          "fail-on-skip": { type: "boolean" },
           watch: { type: "boolean" },
           "watch-path": { type: "string", multiple: true },
           clear: { type: "boolean" },
@@ -3483,6 +3647,12 @@ async function main(): Promise<void> {
   const file = (command === "run" || command === "watch") && named !== undefined && !named.endsWith(".fsh") ? undefined : named;
   const programArgs = positionals.slice(file === undefined ? 1 : 2);
   if (json !== undefined && command !== "build" && command !== "check" && command !== "run") fail(`fishc: '--timings-json' writes the timings of a build, check or run; 'fishc ${command ?? ""}' takes no '--timings-json'`);
+  const errorFormat = values["error-format"];
+  if (errorFormat !== undefined) {
+    if (command !== "build") fail(`fishc: '--error-format' chooses how a build prints its errors; 'fishc ${command ?? ""}' takes no '--error-format'`);
+    if (errorFormat !== "human" && errorFormat !== "github") fail(`fishc build: '--error-format' takes human or github, not '${errorFormat!}'`);
+    GITHUB.store(errorFormat === "github");
+  }
   if (command === "native-object") {
     if (values.out === undefined || positionals.length !== 1) fail("usage: fishc native-object -o <out.o> < <unit.ll>");
     writeFileSync(values.out!, objectOf(readFileSync(0)));
@@ -3504,6 +3674,15 @@ async function main(): Promise<void> {
       if (!(err instanceof CompileError)) fail(`fishc parse: can't read '${named!}': ${(err as { message: string }).message}`);
       else console.error(painted(err, named!, src));
       process.exit(1);
+    }
+    process.exit(0);
+  }
+  if (command === "upgrade") {
+    if (positionals.length > 2 || flags.some((k) => k !== "panic")) fail(usageOf("upgrade"));
+    try {
+      for (const line of upgrade(named)) console.log(line);
+    } catch (e) {
+      fail(`fishc upgrade: ${e.message}`);
     }
     process.exit(0);
   }
@@ -3558,12 +3737,20 @@ async function main(): Promise<void> {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "out" && k !== "pretty" && k !== "title" && k !== "version" && k !== "strict" && k !== "diff")) fail(usageOf("openapi"));
     openapiFile(named!, values.out, false, { pretty: values.pretty === true, strict: values.strict === true, title: values.title, version: values.version }, values.diff);
   }
+  if (command === "bloat" && values.diff !== undefined) {
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "diff" && k !== "top")) fail(usageOf("bloat"));
+    reportDiff("bloat", values.diff!, named!, values.top);
+  }
+  if (command === "allocs" && values.diff !== undefined) {
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "diff" && k !== "top")) fail(usageOf("allocs"));
+    reportDiff("allocs", values.diff!, named!, values.top);
+  }
   if (command === "bloat") {
-    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "top" && k !== "json")) fail("usage: fishc bloat <file.fsh> [--release] [--top <n>] [--json]\n       fishc bloat <binary> [--top <n>] [--json]");
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "top" && k !== "json")) fail(usageOf("bloat"));
     bloatReport(named!, values.release === true, values.top, values.json === true);
   }
   if (command === "allocs") {
-    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "top" && k !== "json")) fail("usage: fishc allocs <file.fsh> [--release] [--top <n>] [--json]");
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "top" && k !== "json")) fail(usageOf("allocs"));
     allocsReport(named!, values.release === true, values.top, values.json === true);
   }
   if (command === "demangle") {
@@ -3749,7 +3936,7 @@ async function main(): Promise<void> {
   if (command === "test") {
     // Tests are built to unwind, so `--panic=abort` is refused rather than ignored.
     const usage = usageOf("test");
-    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "coverage" && k !== "coverage-reporter" && k !== "debug" && k !== "out" && k !== "show-output" && k !== "offline" && k !== "comptime-steps" && k !== "comptime-depth") || values.panic !== "unwind" || (values.watch === true && values.interpret === true)) fail(usage);
+    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "coverage" && k !== "coverage-reporter" && k !== "debug" && k !== "out" && k !== "show-output" && k !== "offline" && k !== "shard" && k !== "repeat" && k !== "failed" && k !== "fail-on-skip" && k !== "comptime-steps" && k !== "comptime-depth") || values.panic !== "unwind" || (values.watch === true && (values.interpret === true || values.shard !== undefined))) fail(usage);
     // A debug build is made for a debugger to run, so it takes only where it goes and the release flag.
     const debugging = values.debug === true || values.out !== undefined;
     if (debugging && (values.debug !== true || values.out === undefined || flags.some((k) => k !== "panic" && k !== "release" && k !== "debug" && k !== "out" && k !== "flag" && k !== "offline"))) fail(usage);
@@ -3762,6 +3949,12 @@ async function main(): Promise<void> {
     if (values["no-doc"] === true) options.docs = false;
     if (values.timeout !== undefined) options.timeout = wholeNumber(values.timeout) ?? fail(`fishc test: --timeout takes a whole number of milliseconds above 0, not '${values.timeout}'`);
     if (values.jobs !== undefined) options.jobs = wholeNumber(values.jobs) ?? fail(`fishc test: --jobs takes a whole number of tests above 0, not '${values.jobs}'`);
+    if (values.repeat !== undefined) options.repeat = wholeNumber(values.repeat) ?? fail(`fishc test: --repeat takes a whole number of runs above 0, not '${values.repeat}'`);
+    if (values.repeat !== undefined && (values.sim === true || values.interpret === true)) fail("fishc test: --repeat runs each native test again to find one that fails only sometimes; it can't be given with --sim or --interpret");
+    if (values.failed === true && (file !== undefined || values.shard !== undefined || values.watch === true)) fail("fishc test: --failed runs every test that failed in the last run; it can't be given with a file, a filter, --shard or --watch");
+    options.failed = values.failed === true;
+    options.failOnSkip = values["fail-on-skip"] === true;
+    if (values.shard !== undefined) options.shard = parseShard(values.shard) ?? fail(`fishc test: --shard takes <index>/<count>, the index from 1 to the count, as in '--shard 2/4', not '${values.shard}'`);
     options.interpret = values.interpret === true;
     options.showOutput = values["show-output"] === true;
     if (values.sim === true) {

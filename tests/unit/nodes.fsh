@@ -212,7 +212,7 @@ test("no Map, WeakMap, Set or WeakSet in src is keyed by an instance, body, loca
 // The checker's records and its tables, by where each is declared. They name one another by id,
 // read back through the compilation's arenas, which alone hold the records themselves.
 function records(): [string, string][] {
-  return [["compilation.fsh", "Tables"], ["check.fsh", "Checked"], ["check.fsh", "Instance"], ["check.fsh", "Local"], ["classes.fsh", "Body"], ["classes.fsh", "ClassInfo"], ["values.fsh", "DynTable"]];
+  return [["compilation.fsh", "Tables"], ["check.fsh", "Checked"], ["arenas.fsh", "Instance"], ["arenas.fsh", "Local"], ["arenas.fsh", "Body"], ["arenas.fsh", "ClassInfo"], ["arenas.fsh", "DynTable"]];
 }
 
 test("no instance, body, local or class holds another, nor does a checker table, but through its id", () => {
@@ -236,7 +236,14 @@ test("no instance, body, local or class holds another, nor does a checker table,
 
 // The checker's files: the checker, codegen and what they share.
 function checker(): string[] {
-  return ["check", "values", "classes", "resolve", "typefns", "operators", "typing", "generics", "interfaces", "flow", "narrow", "match", "moves", "comptime", "unions", "enums", "registry", "unsupported", "compilation", "codegen", "layout", "arithmetic", "runtime", "locals", "warnings"];
+  return [
+    "check", "bodies", "destructuring", "control", "values", "context", "expecting", "receivers", "interop",
+    "builtins", "calls", "coercion", "library", "operations", "classes", "resolve", "typefns", "operators", "typing", "generics", "interfaces",
+    "flow", "narrow", "match", "moves", "comptime", "unions", "enums", "registry", "unsupported",
+    "compilation", "codegen", "emit", "numbers", "cells", "jsvalues", "dynamic", "statements", "glue",
+    "rendering", "arrays", "transfers", "stdcalls", "invocation", "futures", "evaluation", "constants",
+    "layout", "arithmetic", "runtime", "locals", "warnings",
+  ];
 }
 
 // The checker's working tables, its own and codegen's, hold ids too, keys and values alike.
@@ -276,7 +283,11 @@ test("no Map, WeakMap, Set or WeakSet in the checker is keyed by anything but st
 
 // The passes that lower the tree, before checking and while it runs.
 function lowering(): string[] {
-  return ["check", "values", "narrow", "classes", "generics", "overloads", "defaults", "keys", "modules", "js", "locals", "macros", "quote", "tests", "parseargs"];
+  return [
+    "check", "bodies", "destructuring", "control", "values", "context", "expecting", "receivers", "interop",
+    "builtins", "calls", "coercion", "library", "operations", "narrow", "classes", "generics", "overloads", "defaults", "keys", "modules",
+    "js", "locals", "macros", "quote", "tests", "parseargs",
+  ];
 }
 
 // Fields that hold a node's children, as the generated rebuild writes them; a `name` holds a node
@@ -304,8 +315,9 @@ function inPlace(): string[] {
     // hoisted, statements added after the one being checked, and the same edits given to a later
     // copy of a list; and, before checking, a local declaration hoisted out and an export a library
     // lists, each where the list is read next;
-    "check.fsh: list.splice(", "check.fsh: list[i] = block;", "check.fsh: while (added.length > 0) list.splice(", "check.fsh: const rest = list.splice(", "check.fsh: while (made.length > 0) list.splice(", "check.fsh: while (parts.length > 0) list.splice(", "check.fsh: let removed = list.splice(", "locals.fsh: stmts[stmts.indexOf(local)] =",
-    "check.fsh: if (wrapped !== undefined && wrapped.kind === \"block\"", "check.fsh: if (inserted !== undefined && inserted.length > 0",
+    "check.fsh: list.splice(", "check.fsh: let removed = list.splice(", "locals.fsh: stmts[stmts.indexOf(local)] =",
+    "destructuring.fsh: list.splice(", "destructuring.fsh: list[i] = block;", "destructuring.fsh: while (parts.length > 0) list.splice(", "destructuring.fsh: if (wrapped !== undefined && wrapped.kind === \"block\"",
+    "control.fsh: list.splice(", "control.fsh: while (added.length > 0) list.splice(", "control.fsh: const rest = list.splice(", "control.fsh: while (made.length > 0) list.splice(", "control.fsh: if (inserted !== undefined && inserted.length > 0",
     "modules.fsh: let removed = l.body.splice(at, 1);", "modules.fsh: l.body.splice(at, 0, {", "macros.fsh: statements.splice(", "modules.fsh: if (startsMain(statements[i]!)) statements.splice(",
     // a kept check's class node given a member's body read again, so a generic class's later
     // instances read it, and its own function given its body read again, so inferring borrows

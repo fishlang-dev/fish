@@ -310,3 +310,34 @@ const BOLD = "1";
 function paint(text: string, tone: string, colour: boolean): string {
   return colour ? `\x1b[${tone}m${text}\x1b[0m` : text;
 }
+
+// An error, or each of a group's, as a GitHub Actions workflow command (`::error file=...::`), so a
+// CI run marks it on a pull request's changed lines. `kind` "warning" gives `::warning`.
+export function githubAnnotations(e: Ref<CompileError>, path: string, program: string, kind = "error"): string {
+  let lines = new Lines();
+  if (e.errors.length <= 1) return annotation(e, e, path, program, kind, lines);
+  let out: string[] = [];
+  for (const x of e.errors) out.push(annotation(x, e, path, program, kind, lines));
+  return out.join("\n");
+}
+
+function annotation(e: Ref<CompileError>, group: Ref<CompileError>, path: string, program: string, kind: string, lines: Mut<Lines>): string {
+  const level = kind === "warning" ? "warning" : "error";
+  const sources: Ref<Source[]> = e.sources.length > 0 ? e.sources : group.sources;
+  const { src, file, offset } = sourceOf(program, path, e.start, sources);
+  const start = Math.min(offset, src.length);
+  const end = Math.min(start + (e.end > e.start ? e.end - e.start : 0), src.length);
+  const from = lines.locate(file, src, start);
+  const to = lines.locate(file, src, end);
+  let message = shown(e.message, group.names);
+  if (e.note !== undefined) {
+    const n = sourceOf(program, path, e.note!.start, sources);
+    const at = lines.locate(n.file, n.src, Math.min(n.offset, n.src.length));
+    message += `\nnote: ${n.file}:${at.line}:${at.col}: ${shown(e.note!.message, group.names)}`;
+  }
+  return `::${level} file=${property(file)},line=${from.line},col=${from.col},endLine=${to.line},endColumn=${to.col},title=${property(`${level}[${e.code}]`)}::${escapedData(message)}`;
+}
+
+// GitHub's escaping of a workflow command's message, and further of a property's value.
+const escapedData = (text: string): string => text.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+const property = (text: string): string => escapedData(text).replaceAll(":", "%3A").replaceAll(",", "%2C");

@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { usageOf } from "../../src/commands.fsh";
+import { parseShard, shardOf } from "../../src/testcache.fsh";
 import { fishcPath, read, removed, same, scratch, text } from "./support.fsh";
 
 type Ran = { code: i64; out: string; err: string };
@@ -202,7 +203,7 @@ test("a package with no tests says so and exits 0", () => {
 test("a compile error in a test is reported as a build reports it", () => {
   const root = scratch("fish-test-");
   const got = fishcTest(pkg(root, "broken", [["src/main.fsh", 'function main() {}\ntest("typed", () => {\n  const n: i64 = "two";\n});\n']]), []);
-  equal(got, { code: 1, out: "", err: `src/main.fsh:3:18: error[E0101]: type '"two"' is not assignable to type 'i64'\n 3 |   const n: i64 = "two";\n   |                  ^^^^^\n` }, "fishc test");
+  equal(got, { code: 1, out: "", err: `src/main.fsh:3:18: error[E0101]: type '"two"' is not assignable to type 'i64'\n 3 |   const n: i64 = "two";\n   |                  ^^^^^\n\nhelp: run 'fishc explain E0101' to learn more about E0101\n` }, "fishc test");
   removed(root);
 }, { timeout: 30_000 });
 
@@ -246,7 +247,7 @@ test("a test name used twice in a package is refused at its second use", () => {
   const dir = pkg(root, "twice", [["src/a.fsh", 'test("same", () => {});\n'], ["src/b.fsh", 'function helper() {}\ntest("same", () => {});\n']]);
   const got = fishcTest(dir, []);
   assert(got.code === 1, `exited with ${got.code}`);
-  same(got.err, `src/b.fsh:2:6: error[E1106]: there is already a test named 'same' in 'src/a.fsh'; give each test a name of its own\n 2 | test("same", () => {});\n   |      ^^^^^^\n`, "stderr");
+  same(got.err, `src/b.fsh:2:6: error[E1106]: there is already a test named 'same' in 'src/a.fsh'; give each test a name of its own\n 2 | test("same", () => {});\n   |      ^^^^^^\n\nhelp: run 'fishc explain E1106' to learn more about E1106\n`, "stderr");
   removed(root);
 }, { timeout: 30_000 });
 
@@ -311,12 +312,16 @@ test("a test calling its file's main reaches it", () => {
   removed(root);
 }, { timeout: 30_000 });
 
-test("a passing test whose last line is a skip line is counted as skipped, one that skips a sub-case and runs on passes, a failing one still fails", () => {
+test("a test calling skip is reported as skipped with its reason, counted apart, and fails the run under --fail-on-skip", () => {
   const root = scratch("fish-test-");
-  const dir = pkg(root, "skips", [["src/main.fsh", 'function main() {}\ntest("needs a tool", () => {\n  console.log("skip: no tool on PATH");\n});\ntest("runs", () => {});\ntest("skips a sub-case", () => {\n  console.log("skip: no tool for case A");\n  assert(1 + 1 === 2);\n  console.log("case B ran");\n});\ntest("fails anyway", () => {\n  console.log("skip: no tool on PATH");\n  process.exit(2);\n});\n']]);
-  equal(fishcTest(dir, []), { code: 1, out: "skip src/main.fsh > needs a tool: no tool on PATH\nok src/main.fsh > runs\nok src/main.fsh > skips a sub-case\nFAIL src/main.fsh > fails anyway\nskip: no tool on PATH\n2 passed, 1 failed, 1 skipped\n", err: "" }, "fishc test");
+  const dir = pkg(root, "skips", [["src/main.fsh", 'function main() {}\ntest("needs a tool", () => {\n  console.log("looking");\n  skip("no tool on PATH");\n});\ntest("runs", () => {});\ntest("prints a skip line", () => {\n  console.log("skip: not a skip");\n});\ntest("fails anyway", () => {\n  process.exit(2);\n});\n']]);
+  const want = "skip src/main.fsh > needs a tool: no tool on PATH\nok src/main.fsh > runs\nok src/main.fsh > prints a skip line\nFAIL src/main.fsh > fails anyway\nexited with 2\n2 passed, 1 failed, 1 skipped\n";
+  equal(fishcTest(dir, []), { code: 1, out: want, err: "" }, "fishc test");
+  const only = pkg(root, "skipsonly", [["src/main.fsh", 'function main() {}\ntest("needs a tool", () => {\n  skip("no tool on PATH");\n});\ntest("runs", () => {});\n']]);
+  equal(fishcTest(only, []), { code: 0, out: "skip src/main.fsh > needs a tool: no tool on PATH\nok src/main.fsh > runs\n1 passed, 0 failed, 1 skipped\n", err: "" }, "a skip alone");
+  equal(fishcTest(only, ["--fail-on-skip"]), { code: 1, out: "skip src/main.fsh > needs a tool: no tool on PATH\nok src/main.fsh > runs\n1 passed, 0 failed, 1 skipped\n", err: "" }, "--fail-on-skip");
   removed(root);
-}, { timeout: 30_000 });
+}, { timeout: 60_000 });
 
 test("a failing test with no output is told by its exit code or signal", () => {
   const root = scratch("fish-test-");
@@ -490,5 +495,77 @@ test("quiet", () => {
   const timed = got.out.replace(/\(\d+ ms\)/g, "(N ms)").replace(/ in \d+ ms\n$/, " in N ms\n");
   same(timed, "ok src/main.fsh > talks (N ms)\nsaid on stdout\nsaid on stderr\nok src/main.fsh > quiet (N ms)\n2 passed, 0 failed in N ms\n", "the report");
   equal(fishcTest(dir, ["quiet"]), { code: 0, out: "ok src/main.fsh > quiet\n1 passed, 0 failed\n", err: "" }, "without --show-output");
+  removed(root);
+}, { timeout: 60_000 });
+
+test("--shard slices files by stored time where known and by file otherwise, each file in exactly one shard", () => {
+  const files = ["a.fsh", "b.fsh", "c.fsh", "d.fsh", "e.fsh"];
+  let none = new Map<string, f64>();
+  same(JSON.stringify([shardOf(files, files, 1, 2, none), shardOf(files, files, 2, 2, none)]), '[["a.fsh","c.fsh","e.fsh"],["b.fsh","d.fsh"]]', "by file");
+  let times = new Map<string, f64>();
+  times.set("a.fsh", 100);
+  times.set("b.fsh", 10);
+  times.set("c.fsh", 10);
+  times.set("d.fsh", 10);
+  same(JSON.stringify([shardOf(files, files, 1, 2, times), shardOf(files, files, 2, 2, times)]), '[["a.fsh"],["b.fsh","c.fsh","d.fsh","e.fsh"]]', "by time, e.fsh at the mean");
+  same(JSON.stringify(shardOf(files, files, 6, 6, none)), "[]", "a shard past the files");
+  same(JSON.stringify([parseShard("2/4"), parseShard("0/4"), parseShard("5/4"), parseShard("2"), parseShard("a/b")]), '[{"count":4,"index":2},null,null,null,null]', "parsed");
+});
+
+test("fishc test --shard runs one slice of the test files and refuses a malformed one", () => {
+  const root = scratch("fish-test-");
+  const one = (n: string) => `test("${n}", () => {});\n`;
+  const dir = pkg(root, "sharded", [["src/main.fsh", "function main() {}\n"], ["src/a.fsh", one("a")], ["src/b.fsh", one("b")], ["src/c.fsh", one("c")]]);
+  const cache = [`FISH_CACHE_DIR=${join(root, "cache")}`];
+  equal(fishcTest(dir, ["--shard", "1/2"], cache.clone()), { code: 0, out: "ok src/a.fsh > a\nok src/c.fsh > c\n2 passed, 0 failed\n", err: "" }, "shard 1/2");
+  equal(fishcTest(dir, ["--shard", "2/2"], cache.clone()), { code: 0, out: "ok src/b.fsh > b\n1 passed, 0 failed\n", err: "" }, "shard 2/2");
+  equal(fishcTest(dir, ["--shard", "4/4"], cache.clone()), { code: 0, out: "shard 4/4 has no test files\n", err: "" }, "an empty shard");
+  const bad = fishcTest(dir, ["--shard", "3/2"], cache.clone());
+  assert(bad.code === 2 && bad.err.includes("--shard takes <index>/<count>"), shown(bad));
+  removed(root);
+}, { timeout: 60_000 });
+
+test("fishc test --repeat runs each test n times and names one that fails only sometimes as flaky, with its count", () => {
+  const root = scratch("fish-test-");
+  const flaky = `import { existsSync, readFileSync, writeFileSync } from "node:fs";
+function main() {}
+test("steady", () => {});
+test("sometimes", () => {
+  let runs = "x";
+  try {
+    if (existsSync("runs.txt")) runs = readFileSync("runs.txt", "utf8") + runs;
+    writeFileSync("runs.txt", runs);
+  } catch (e) {
+    assert(false, e.message);
+  }
+  assert(runs.length % 2 === 0, "an odd run");
+});
+test("never", () => {
+  assert(false, "always");
+});
+`;
+  const dir = pkg(root, "repeated", [["src/main.fsh", flaky]]);
+  const got = fishcTest(dir, ["--repeat", "4", "--jobs", "1"]);
+  assert(got.code === 1, shown(got));
+  assert(got.out.startsWith("ok src/main.fsh > steady (4 runs)\nflaky src/main.fsh > sometimes: failed 2 of 4 runs\n"), shown(got));
+  assert(got.out.includes("an odd run") && got.out.includes("FAIL src/main.fsh > never (4 runs)\n") && got.out.endsWith("1 passed, 1 failed, 1 flaky\n"), shown(got));
+  const refused = fishcTest(dir, ["--repeat", "0"]);
+  assert(refused.code === 2 && refused.err.includes("--repeat takes a whole number"), shown(refused));
+  removed(root);
+}, { timeout: 60_000 });
+
+test("fishc test --failed reruns only the tests that failed last time and names one that no longer exists", () => {
+  const root = scratch("fish-test-");
+  const two = 'function main() {}\ntest("good", () => {});\ntest("bad", () => {\n  assert(false, "bad");\n});\ntest("worse", () => {\n  assert(false, "worse");\n});\n';
+  const dir = pkg(root, "rerun", [["src/main.fsh", two]]);
+  const cache = [`FISH_CACHE_DIR=${join(root, "cache")}`];
+  equal(fishcTest(dir, ["--failed"], cache.clone()), { code: 0, out: "no test failed in the last run\n", err: "" }, "before any run");
+  assert(fishcTest(dir, [], cache.clone()).code === 1, "the first run fails");
+  write(join(dir, "src/main.fsh"), 'function main() {}\ntest("good", () => {});\ntest("bad", () => {});\n');
+  const again = fishcTest(dir, ["--failed"], cache.clone());
+  equal(again, { code: 0, out: "ok src/main.fsh > bad\n1 passed, 0 failed\n", err: "fishc test: 'src/main.fsh > worse' failed in the last run and no longer exists\n" }, "the rerun");
+  equal(fishcTest(dir, ["--failed"], cache.clone()), { code: 0, out: "no test failed in the last run\n", err: "" }, "after the rerun passed");
+  const refused = fishcTest(dir, ["--failed", "good"], cache.clone());
+  assert(refused.code === 2 && refused.err.includes("--failed runs every test"), shown(refused));
   removed(root);
 }, { timeout: 60_000 });

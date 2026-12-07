@@ -6,16 +6,16 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import type { ZlibError } from "node:zlib";
 import { MAX_DOWNLOAD, MAX_UNPACKED } from "./dependencies.fsh";
 import { firstLine, git } from "./git.fsh";
-import { loadManifest, MANIFEST, readManifest, type Capability, type Dependency, type Manifest } from "./manifest.fsh";
-import { workspaceOf, type Member } from "./workspace.fsh";
+import { MANIFEST, readManifest, type Capability, type Dependency, type Manifest } from "./manifest.fsh";
+import { workspaceOf, type Member, loadManifest } from "./workspace.fsh";
 import { MAX_ENTRIES, tar, untar, type TarFile } from "./tar.fsh";
 import { CompileError, locate } from "./diag.fsh";
 import { resolveSpecifier, specifierOf } from "./modules.fsh";
 import { parse, type Span, type Stmt } from "./parser.fsh";
 import { walkWhile, type Ids } from "./nodes.fsh";
-import { cacheDir } from "./mathlib.fsh";
 import { covers } from "./reads.fsh";
 import { openIndex, registryUrl, resolveVersions, sparseBase, versions, type IndexEntry, type Request, type Unresolved } from "./registry_index.fsh";
+import { cacheDir } from "./target.fsh";
 
 // A package packed for the registry: its manifest, the archive's bytes and sha256, where it was
 // written, and the files it holds.

@@ -1,10 +1,9 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { CompileError } from "./diag.fsh";
-import type { Reads } from "./reads.fsh";
+import { listedFiles, type Reads } from "./reads.fsh";
 import { parseRange, parseVersion } from "./semver.fsh";
 import { validCrate } from "./rust.fsh";
-import { inherited } from "./workspace.fsh";
 
 // A package another depends on, from a local path, a git repository pinned to a commit, or the
 // registry by a version range, and where its entry is in the depending package's `fish.toml`.
@@ -647,6 +646,37 @@ export function readsOf(entry: string): Reads | undefined {
   }
 }
 
+// The reads of the package holding each of `paths`, in order: none for std's modules, a
+// playground's, and a file in no package or one whose package lists none. Each directory's package
+// is looked up once.
+export function readsFor(paths: Ref<string[]>): (Reads | undefined)[] {
+  let byDir = new Map<string, Reads | undefined>();
+  let out: (Reads | undefined)[] = [];
+  for (const p of paths) {
+    if (p.startsWith("std:") || p.startsWith("memory:")) {
+      out.push(undefined);
+      continue;
+    }
+    const dir = dirname(resolve(p));
+    if (!byDir.has(dir)) byDir.set(dir, readsOf(p));
+    const r = byDir.get(dir);
+    out.push(r === undefined ? undefined : { dir: r!.dir, globs: [...r!.globs] });
+  }
+  return out;
+}
+
+// Every file the packages in `all` let comptime read, each package listed once.
+export function readableFiles(all: Ref<(Reads | undefined)[]>): string[] {
+  let dirs = new Set<string>();
+  let out: string[] = [];
+  for (const r of all) {
+    if (r === undefined || dirs.has(r!.dir)) continue;
+    dirs.add(r!.dir);
+    for (const f of listedFiles(r!)) out.push(f);
+  }
+  return out;
+}
+
 // The schema file the package holding `entry` names under `[sql] schema`: as written, as an
 // absolute path, and its text when it can be read. Undefined when there is no manifest or it
 // names none.
@@ -680,42 +710,16 @@ function packageFileOf(entry: string, stylesheet: boolean): { written: string; p
   }
 }
 
-// Reads and checks the manifest at `file`, whose entry, or lib, must exist when `needs` says so.
-// An error in it renders against it, wherever it was reached from.
-/** @throws {CompileError | IoError} */
-export function loadManifest(file: string, needs?: "entry" | "lib"): Manifest {
-  const src = readFileSync(file, "utf8");
-  try {
-    const manifest = inherited(readManifest(src, dirname(file)));
-    const pkg = packageTable(src);
-    for (const field of ["entry", "lib"]) {
-      const at = spanOf(pkg, field);
-      const named = field === "entry" ? manifest.entry : manifest.lib;
-      const path = join(manifest.dir, named);
-      if (!existsSync(path)) {
-        if (field === needs) throw new CompileError("E0905", `the ${field} '${named}' doesn't exist; create it, or name another with ${field} = "..."`, at.start, at.end);
-        continue;
-      }
-      // A dependency's link can't carry the file out of the package either; the program's own may.
-      if (needs === "lib" && !realpathSync(path).startsWith(realpathSync(manifest.dir) + sep)) throw new CompileError("E0905", `the ${field} '${named}' leads outside the package; it is a file inside it`, at.start, at.end);
-    }
-    return manifest;
-  } catch (e) {
-    if (e instanceof CompileError) throw inManifest(e, file, src);
-    throw e;
-  }
-}
-
 // The [package] table of a manifest `readManifest` has already accepted.
 /** @throws {CompileError} */
-function packageTable(src: string): Table {
+export function packageTable(src: string): Table {
   const pkg = parseToml(src).get("package");
   if (pkg === undefined || Array.isArray(pkg)) throw new CompileError("E0905", `${MANIFEST} needs a [package] table with the package's name and version`, 0, 1);
   return pkg;
 }
 
 // Where a [package] table's `field` is written, or the table's own place without it.
-function spanOf(pkg: Ref<Table>, field: string): { start: usize; end: usize } {
+export function spanOf(pkg: Ref<Table>, field: string): { start: usize; end: usize } {
   const entry = pkg.keys.get(field);
   return entry !== undefined ? { start: entry.value.start, end: entry.value.end } : { start: pkg.start, end: pkg.end };
 }

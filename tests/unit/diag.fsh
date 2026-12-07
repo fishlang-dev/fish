@@ -1,7 +1,7 @@
 // A group is made with `compileErrors`, since a `CompileErrors` isn't taken
 // where a `CompileError` is.
 import { join } from "node:path";
-import { CompileError, compileErrors, diagnosticsJson, formatError, shown } from "../../src/diag.fsh";
+import { CompileError, compileErrors, diagnosticsJson, formatError, githubAnnotations, shown } from "../../src/diag.fsh";
 import { errorsOf } from "../../src/lsp.fsh";
 import { read, root, same } from "./support.fsh";
 
@@ -104,4 +104,14 @@ test("an error a kept check moved forward renders where its text is now", () => 
   let e = new CompileError("E0201", "bad", 14, 15, { message: "moved here", start: 4, end: 5 });
   e.sources = [{ base: 0, src: now, file: "f.fsh", moves: [[0, 17, 5]] }];
   same(formatError(e, "f.fsh", now), ["f.fsh:3:5: error[E0201]: bad", " 3 | use(a)", "   |     ^", "f.fsh:2:5: note: moved here", " 2 | let a = 1", "   |     ^"].join("\n"), "rendered");
+});
+
+test("an error as a GitHub Actions annotation names its file, line, column and end, its note escaped onto the message", () => {
+  same(githubAnnotations(noted(), "src/f.fsh", src()), "::error file=src/f.fsh,line=2,col=5,endLine=2,endColumn=6,title=error[E0201]::bad%0Anote: src/f.fsh:1:5: moved here", "an error");
+  same(githubAnnotations(new CompileError("W0001", "50% unused, a: b", 4, 5), "a,b:c.fsh", src(), "warning"), "::warning file=a%2Cb%3Ac.fsh,line=1,col=5,endLine=1,endColumn=6,title=warning[W0001]::50%25 unused, a: b", "a warning, escaped");
+});
+
+test("a group of errors gives one annotation each, and no count", () => {
+  const group = compileErrors([new CompileError("E0201", "first", 4, 5), new CompileError("E0301", "second", 14, 15)]);
+  same(githubAnnotations(group, "f.fsh", src()), ["::error file=f.fsh,line=1,col=5,endLine=1,endColumn=6,title=error[E0201]::first", "::error file=f.fsh,line=2,col=5,endLine=2,endColumn=6,title=error[E0301]::second"].join("\n"), "the group");
 });

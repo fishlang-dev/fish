@@ -4,11 +4,11 @@ import { relinkedFile, reparsedFile, type Loaded } from "./modules.fsh";
 import type { Stmt } from "./parser.fsh";
 import { memberKey, type Replaced } from "./edits.fsh";
 import type { CompileError } from "./diag.fsh";
-import type { Emitted } from "./codegen.fsh";
 import type { InstanceId } from "./arenas.fsh";
 import type { NodeSet } from "./nodes.fsh";
 import { fuzzOf } from "./fuzz.fsh";
 import { testOf } from "./tests.fsh";
+import type { Emitted } from "./emit.fsh";
 
 // What `fishc watch` keeps from one build for the next: the checked program, what its checker held
 // besides its tables, the files it was loaded from, and each file a build of it reads or looked

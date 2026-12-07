@@ -1,8 +1,8 @@
-import type { Tables } from "./compilation.fsh";
+import type { Tables, Category, Categories, QuoteTree, Quote, Hygiene, Free } from "./compilation.fsh";
 import { CompileError } from "./diag.fsh";
 import { lexer } from "./lexer.fsh";
 import { FILE_SPAN } from "./program.fsh";
-import { parse, parseExpression, parseType, type Expr, type Span, type Stmt, type TypeNode } from "./parser.fsh";
+import { parse, parseExpression, parseType, type Expr, type Span, type Stmt } from "./parser.fsh";
 import { nextId, someNode, type AnyNode, type Ids } from "./nodes.fsh";
 import { cloneExpr } from "./rebuild.fsh";
 import type { ObjectType, Type, Typing } from "./typing.fsh";
@@ -14,28 +14,15 @@ import { quoteTree, type QuoteField, type QuoteValue } from "./walk.fsh";
 // What stands for the n-th splice while the text is parsed: a name no program writes.
 const SPLICE = "__fishSplice";
 
-export type Category = "AstExpr" | "AstStmt" | "AstType";
-// The Ast type each category of node is.
-export type Categories = { AstExpr: Type; AstStmt: Type; AstType: Type };
-
 function typeFor(types: Ref<Categories>, c: Category): Type {
   return c === "AstExpr" ? types.AstExpr : c === "AstStmt" ? types.AstStmt : types.AstType;
 }
-
-// A quote's tree as parsed: an expression, a statement or a type.
-export type QuoteTree = { of: "expr"; node: Expr } | { of: "stmt"; node: Stmt } | { of: "typeNode"; node: TypeNode };
 
 function treeNode(t: Ref<QuoteTree>): AnyNode {
   if (t.of === "expr") return { of: "expr", node: t.node };
   if (t.of === "stmt") return { of: "stmt", node: t.node };
   return { of: "typeNode", node: t.node };
 }
-
-// `asExpressions` are the splices written as statements that are expressions, each the
-// expression of its statement, as `e;` is; `names` are those where a name goes, each taking an
-// identifier's name; `listed` are the splices written as statements in a list of statements, and
-// `lists` those of them that splice an `AstStmt[]`, its statements put in the list in its place.
-export type Quote = { tree: QuoteTree; category: Category; holes: Expr[]; asExpressions: Set<usize>; names: Set<usize>; listed: Set<usize>; lists: Set<usize> };
 
 // Whether `tree` uses `import.meta`.
 function usesImportMeta(tree: Ref<QuoteTree>): boolean {
@@ -372,14 +359,6 @@ export interface Builder<V> {
   none(): V;
 }
 
-// While a macro runs: the private names of the top-level declarations its quotes make, known to
-// all of them; the names each file declares or imports, which a quote written there means
-// wherever its expansion lands; the spellings that pin them, `name-fsh<file>`, which the linker
-// gives the declaration the name means in that file; and the names of the program's enum
-// members, which a bare name in a quoted match means rather than binds. A fresh name is a name
-// with the expansion's `suffix`, noted in `made` for the compilation's made-up names.
-export type Hygiene = { declared: Map<string, string>; namesIn: Map<usize, Set<string>>; pins: Set<string>; members: Set<string>; suffix: string; made: Set<string> };
-
 // A name only this expansion's quotes write.
 export function freshName(h: Mut<Hygiene>, name: string): string {
   h.made.add(`${name}${h.suffix}`);
@@ -421,10 +400,6 @@ const DECLARATIONS = new Set<string>(["function", "class", "typeAlias", "interfa
 const NAMED = new Set<string>(["ident", "ref", "variant", "function", "class", "typeAlias", "interface", "enum", "infer", "mapped"]);
 // The bare names a match pattern means rather than binds, besides the program's enum members.
 const VARIANTS = new Set<string>(["None"]);
-
-// The names left free in a quote, each with the spelling it was given there, for a quote it is
-// spliced into to bind.
-export type Free = Map<string, string>;
 
 // Making a quote's tree hygienic: `h` the macro's hygiene, `m` the file the quote is written in
 // and the names that file declares or imports, `bound` the names bound in the quote and the quotes

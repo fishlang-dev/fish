@@ -1,0 +1,1041 @@
+import { rustClassOf } from "./rust.fsh";
+import { copyFor, inheritedId, selfTyped, shownName } from "./classes.fsh";
+import { unsatisfied } from "./interfaces.fsh";
+import { CompileError, withFixes, type Fix } from "./diag.fsh";
+import { didYouMean } from "./suggest.fsh";
+import type { Expr, MatchArm, Span, TypeNode } from "./parser.fsh";
+import { bindings, made, missing } from "./match.fsh";
+import { fields, counted } from "./resolve.fsh";
+import { infer } from "./generics.fsh";
+import { EMBEDDED, type FunctionRecord, type ParamType, isFloat, isInteger, isNumeric, redundantBang, range, type InterfaceType, type Method, type Typing } from "./typing.fsh";
+import type { Access, LiteralType, VariantType, UnionType, ClassType, Type } from "./typing.fsh";
+import { reverseMapping, type EnumInfo } from "./enums.fsh";
+import { unsupported } from "./unsupported.fsh";
+import { STD_BASE } from "./std.fsh";
+import { bodyOf, type BodyId, type ClassId, type LocalId, type Local, type Body, type ClassInfo } from "./arenas.fsh";
+import { typeofTest } from "./narrow.fsh";
+import { intoMember } from "./unions.fsh";
+import { nextId, NodeSet } from "./nodes.fsh";
+import { cloneExpr, cloneTypeNode } from "./rebuild.fsh";
+import { type Call, type Context, article, chainedNow, cloneRefused, cloneTypeNodes, collectionMember, declaredIn, declaresMember, identName, indexText, isArray, isClassType, isFixed, isInterface, isRefType, joinedScope, kindOf, literalText, recOf, restSuffix, unnarrowed, valueParam, writtenEmpty } from "./context.fsh";
+import { Expecting } from "./expecting.fsh";
+
+// Members reached through a value: enum variants, copies and clones, receivers and the classes
+// they belong to, trait calls, optional members, statics, embedded bases, and who may see what.
+export class Receivers<C extends Context> {
+  ctx: Mut<C>;
+
+  constructor(ctx: Mut<C>) {
+    this.ctx = ctx;
+  }
+
+  typing(): Ref<Typing> {
+    return this.ctx.typing();
+  }
+
+  expecting(this: Mut<this>): Expecting<C> {
+    return new Expecting(this.ctx);
+  }
+
+  // A call through a generic function type, in a body checked before it knows the function: its
+  // type parameters are inferred from the arguments, or written, and its signature resolved
+  // with them.
+  /** @throws {CompileError} */
+  familyCall(this: Mut<this>, e: Ref<Call>, type: Pick<FunctionRecord, "generic">, name: string): { type: Type; throws: Type | undefined; what: string } {
+    const generic = type.generic!;
+    const names = generic.names;
+    const written = generic.node;
+    const scope = generic.scope;
+    if (e.args.length !== written.params.length) throw new CompileError("E0501", `expected ${written.params.length} argument${written.params.length === 1 ? "" : "s"}, but got ${e.args.length}`, e.start, e.end);
+    let argTypes: Type[] = [];
+    for (const a of e.args) argTypes.push(this.ctx.value(a));
+    let bindings = new Map<string, Type>();
+    if (e.typeArgs.length > 0) {
+      const least = written.typeParams.filter((p) => p.default === undefined).length;
+      if (e.typeArgs.length < least || e.typeArgs.length > names.length) {
+        const expected = least === names.length ? `${least}` : `${least}-${names.length}`;
+        throw new CompileError("E0106", `expected ${expected} type argument${expected === "1" ? "" : "s"}, but got ${e.typeArgs.length}`, e.start, e.end);
+      }
+      for (let i: usize = 0; i < e.typeArgs.length; i++) bindings.set(names[i]!, this.ctx.resolveType(e.typeArgs[i]!));
+    } else {
+      let i: usize = 0;
+      for (const p of written.params) {
+        if (p.type !== undefined) this.ctx.inferArgs(p.type, argTypes[i]!, new Set(names.slice()), bindings, { start: e.args[i]!.start, end: e.args[i]!.end });
+        i++;
+      }
+    }
+    // A parameter neither written nor inferred takes its default, seeing those before it.
+    for (let i: usize = 0; i < names.length; i++) {
+      const d: Ref<TypeNode | undefined> = written.typeParams[i]!.default;
+      if (!bindings.has(names[i]!) && d !== undefined) bindings.set(names[i]!, this.ctx.resolveWith(cloneTypeNode(d), joinedScope(scope, bindings)));
+    }
+    for (let i: usize = 0; i < names.length; i++) {
+      const n = names[i]!;
+      const bound = bindings.get(n);
+      if ((bound === undefined)) throw new CompileError("E0104", `can't infer a type for '${n}' in this call of ${name}; pass it, as in '${(e.callee as { name?: string }).name ?? "f"}<i64>(...)'`, e.start, e.end);
+      const constraint = written.typeParams[i]!.constraint !== undefined ? cloneTypeNode(written.typeParams[i]!.constraint!) : undefined;
+      if (constraint !== undefined) {
+        const limit = this.ctx.resolveWith(constraint, joinedScope(scope, bindings));
+        const reason = typeof limit !== "string" && this.typing().kindOf(limit) === "interface" ? unsatisfied(bound, limit as InterfaceType, this.ctx.members(), { start: e.start, end: e.end }) : this.ctx.tables().typing.fits(bound, limit) ? undefined : `'${this.typing().show(bound)}' is not a '${this.typing().show(limit)}'`;
+        if (reason !== undefined) throw new CompileError("E0107", `type '${this.typing().show(bound)}' does not satisfy the constraint '${this.typing().show(limit)}' of '${n}' in ${name}: ${reason}`, e.start, e.end);
+      }
+    }
+    for (let i: usize = 0; i < e.args.length; i++) {
+      const declared = this.ctx.resolveWith(written.params[i]!.type!, joinedScope(scope, bindings));
+      // An optional parameter is an Option, as a call may leave it empty.
+      const want = written.params[i]!.optional ? this.ctx.tables().typing.unionType([declared, "null"]) : declared;
+      this.ctx.coerceAs(e.args[i]!, argTypes[i]!, want, "argument of type ", " is not assignable to parameter of type ", "");
+    }
+    const returns = this.ctx.resolveWith(written.returns, joinedScope(scope, bindings));
+    const throws = written.throws !== undefined ? this.ctx.resolveWith(written.throws, joinedScope(scope, bindings)) : undefined;
+    return { type: returns, throws, what: name };
+  }
+
+  // Whether a place is read through a Dyn, or a runtime-computed property, anywhere along its
+  // path: such a read gives a copy, which a change would be lost in.
+  readCopy(this: Mut<this>, given: Ref<Expr>): boolean {
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    return now !== undefined ? this.readCopyNow(now) : this.readCopyNow(given);
+  }
+
+  private readCopyNow(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (this.ctx.view().computed.has(e)) return true;
+    if (e.kind === "member" || e.kind === "index") return this.readCopyNow(e.object);
+    if (e.kind === "nonNull") return this.readCopyNow(e.expr);
+    return false;
+  }
+
+  // Whether an expression is an index into an array, a place inside it.
+  element(this: Mut<this>, given: Ref<Expr>): boolean {
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    return now !== undefined ? this.elementNow(now) : this.elementNow(given);
+  }
+
+  private elementNow(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (e.kind !== "index") return false;
+    const object = this.ctx.held().types.get(e.object);
+    if (object === undefined) return false;
+    const held = isRefType(this.typing(), object) ? this.typing().rec(object).to : object;
+    return isArray(this.typing(), held) || isFixed(this.typing(), held);
+  }
+
+  // A string read where a string's property or method is used: a literal becomes its string,
+  // and a reference is read through. In an optional chain the chain reads the Option, and what
+  // it holds, a string literal or a union of them, is read as a string.
+  /** @throws {CompileError} */
+  text(this: Mut<this>, object: Ref<Expr>, type: Type, chained: boolean): void {
+    const held = this.ctx.held().types.get(object);
+    if (held !== undefined && isRefType(this.typing(), held)) this.ctx.coercions().set(object, "string");
+    else if (type === "string") return;
+    else if (chained && held !== undefined && this.typing().isOption(held)) this.ctx.coercions().set(object, "string");
+    else this.ctx.coerce(object, type, "string", "");
+  }
+
+  // A member of a data-carrying enum: a variant, read on its own only when it holds nothing.
+  // A generic enum's type arguments come from those written, then from the payload, then from
+  // the type expected where the value goes.
+  /** @throws {CompileError} */
+  variant(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>, named: Ref<EnumInfo>, alone: boolean, given: Type[] = [], typeArgs: TypeNode[] = []): VariantType {
+    const enumName = named.data!.name;
+    const params = named.data!.params.slice();
+    let payload: TypeNode[] = [];
+    let member = false;
+    let names: string[] = [];
+    for (const m of named.data!.members) {
+      names.push(m.name);
+      if (member || m.name !== e.name) continue;
+      member = true;
+      if (m.payload !== undefined) payload = cloneTypeNodes(m.payload);
+    }
+    if (!member) throw new CompileError("E0502", `property '${e.name}' does not exist on enum '${enumName}'${didYouMean(e.name, names)}`, e.start, e.end);
+    if (typeArgs.length > 0 && typeArgs.length !== params.length) {
+      const n = params.length;
+      throw new CompileError("E0707", `enum '${enumName}' takes ${n} type argument${n === 1 ? "" : "s"}`, e.start, e.end);
+    }
+    let bindings = new Map<string, Type>();
+    const expected = typeArgs.length > 0 ? undefined : this.expectedVariant(e, named, given.slice());
+    if (typeArgs.length > 0) for (let i: usize = 0; i < params.length; i++) bindings.set(params[i]!, this.ctx.resolveType(typeArgs[i]!));
+    else if (expected !== undefined) {
+      const args = this.typing().rec(expected).args.slice();
+      for (let i: usize = 0; i < params.length; i++) bindings.set(params[i]!, args[i]!);
+    } else {
+      const unknown = new Set(params.slice());
+      for (let i: usize = 0; i < payload.length && i < given.length; i++) {
+        const widened = this.typing().widenLet(given[i]!);
+        this.ctx.inferArgs(payload[i]!, widened, unknown, bindings, e);
+      }
+    }
+    let missing: string | undefined = undefined;
+    for (const p of params) if (missing === undefined && !bindings.has(p)) missing = p;
+    if (missing !== undefined) {
+      throw new CompileError("E0104", `can't tell what '${missing}' is for '${enumName}.${e.name}'; give it a declared type, like 'const x: ${enumName}<${params.join(", ")}> = ...' with real types`, e.start, e.end);
+    }
+    let args: Type[] = [];
+    for (const p of params) args.push(bindings.get(p)!);
+    const instance = this.ctx.enumInstance(enumName, args, e);
+    const found = instance.variants.get(e.name)!;
+    if (alone && this.typing().rec(found).fields.length > 0) throw new CompileError("E0503", `'${this.typing().rec(found).name}' holds ${this.typing().rec(found).fields.length === 1 ? "a value" : "values"}; build it with '${this.typing().rec(found).name}(...)'`, e.start, e.end);
+    if (!alone && this.typing().rec(found).fields.length === 0) throw new CompileError("E0503", `'${this.typing().rec(found).name}' holds nothing, so it isn't called; write '${this.typing().rec(found).name}'`, e.start, e.end);
+    return found;
+  }
+
+  // The variant of this enum the type expected here holds: of the instances it names, one whose
+  // fields the payload fits, if it is given, or else the first.
+  /** @throws {CompileError} */
+  expectedVariant(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>, named: Ref<EnumInfo>, given: Type[] = []): VariantType | undefined {
+    const want = this.ctx.exprsState.wanted.get(e);
+    if (want === undefined) return undefined;
+    const wr = recOf(this.typing(), want);
+    const members: Type[] = wr !== undefined && wr.kind === "union" ? wr.members.slice() : [want];
+    const enumName = named.data!.name;
+    let candidates: VariantType[] = [];
+    for (const t of members) {
+      const m = recOf(this.typing(), t);
+      if (m === undefined || m.kind !== "variant" || m.enum !== enumName) continue;
+      const args = m.args.slice();
+      const instance = this.ctx.enumInstance(enumName, args, e);
+      const v = instance.variants.get(e.name);
+      if (v !== undefined) candidates.push(v);
+    }
+    // A payload that fits exactly decides first; then a number takes a number type of its own
+    // kind, an integer an integer type and a float a float type. With no payload given, the first
+    // fits.
+    for (const v of candidates) if (this.variantSuits(v, given, true)) return v;
+    for (const v of candidates) if (this.variantSuits(v, given, false)) return v;
+    return candidates.length > 0 ? candidates[0]! : undefined;
+  }
+
+  // Whether a payload of these types fits a variant's fields, exactly or by its kind of number.
+  private variantSuits(this: Mut<this>, v: VariantType, given: Ref<Type[]>, exact: boolean): boolean {
+    const fields = this.typing().rec(v).fields;
+    for (let i: usize = 0; i < fields.length && i < given.length; i++) {
+      const g = given[i]!;
+      const f = fields[i]!.type;
+      if (this.ctx.tables().typing.fits(g, f)) continue;
+      if (exact || !isNumeric(g) || !isNumeric(f) || isFloat(g) !== isFloat(f)) return false;
+    }
+    return true;
+  }
+
+  // Whether `x.clone()` is the compiler's copy: for any value whose class doesn't declare a
+  // `clone` method of its own. A base's `clone` makes a base, so it doesn't count.
+  /** @throws {CompileError} */
+  copies(this: Mut<this>, t: Type): boolean {
+    if (typeof t === "string") return true;
+    const kind = this.typing().kindOf(t);
+    if (kind === "literal" || kind === "pattern") return true;
+    // A generator's frame may hold a view into what it iterates, which a copy would share.
+    if (kind === "generator") return false;
+    if (isClassType(this.typing(), t)) return !this.expecting().cls(t).methods.has("clone");
+    const r = this.typing().rec(t);
+    const bound = recOf(this.typing(), r.kind === "param" ? r.bound : r.kind === "interface" ? t : undefined);
+    if (bound === undefined || bound.kind !== "interface") return true;
+    for (const m of bound.methods) if (m.name === "clone") return false;
+    return true;
+  }
+
+  // The compiler's copy of a value, or in an instance, the concrete class's own `clone()`.
+  /** @throws {CompileError} */
+  cloned(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, receiver: Type): { type: Type; what: string } {
+    if (e.args.length > 0 || e.typeArgs.length > 0) throw new CompileError("E0213", "'clone' takes no arguments", e.start, e.end);
+    const stored = this.ctx.tables().typing.lower(receiver);
+    // A generator runs once, through its frame, so there is no second one to make.
+    if (kindOf(this.typing(), stored) === "generator") throw new CompileError("E0213", "a generator can't be cloned: it runs once, and a copy would share its place in the run", e.start, e.end);
+    // A copy of a value holding references borrows what it does.
+    if (this.typing().holdsRef(receiver)) this.expecting().borrowsAt(e, [cloneExpr(callee.object)]);
+    if (stored !== receiver && isClassType(this.typing(), stored) && this.expecting().cls(stored).methods.has("clone")) {
+      return { type: this.concreteMethod(e, callee, stored, receiver), what: "'clone'" };
+    }
+    this.clonable(receiver, { start: e.start, end: e.end });
+    // A clone of what a recursive type's block holds is a value of its own.
+    return { type: this.typing().unfold(receiver), what: "'clone'" };
+  }
+
+  // Refuses a value that can't be cloned, for `clone()` and for the array methods that give
+  // clones of elements, named by `by`; `dyns` copies Dyns one by one, as those methods do.
+  /** @throws {CompileError} */
+  clonable(this: Mut<this>, type: Type, at: Ref<Span>, by?: string, dyns: boolean = by !== undefined): void {
+    const stored = this.ctx.tables().typing.lower(type);
+    const parts = this.typing().partsOf(stored);
+    let permit = false;
+    let dyn = false;
+    let promised = false;
+    for (const u of parts) {
+      const r = recOf(this.typing(), u);
+      if (r === undefined) continue;
+      if (r.kind === "block" && (r.which === "Semaphore" || r.which === "Permit")) permit = true;
+      if (r.kind === "dyn") dyn = true;
+      if (r.kind === "future" && r.name.startsWith("promise await")) promised = true;
+    }
+    if (permit) throw cloneRefused("can't clone a 'Semaphore' or a 'Permit', or a value holding one: a semaphore's slots are counted, so share it inside a shared value or a class instead", at, by);
+    let rust: ClassType | undefined = undefined;
+    const behind = isRefType(this.typing(), stored) ? this.typing().rec(stored).to : stored;
+    const reached = this.typing().partsOf(behind);
+    for (const u of reached) if (rust === undefined && rustClassOf(this.typing(), u) !== undefined && isClassType(this.typing(), u)) rust = u;
+    if (rust !== undefined) {
+      const name = rustClassOf(this.ctx.tables().typing, rust)!.name;
+      if (this.expecting().cls(rust).methods.has("clone")) throw cloneRefused(`can't clone a value holding a Rust '${name}' as a whole; clone each '${name}' with its 'clone()'`, at, by);
+      throw cloneRefused(`can't clone a Rust '${name}'${rustClassOf(this.ctx.tables().typing, behind) !== undefined ? "" : ", or a value holding one,"} unless its class declares 'clone(): ${name}', which calls its Clone`, at, by);
+    }
+    // An instance with a disposer is copied only as its class says, or two would be disposed.
+    let disposed: ClassType | undefined = undefined;
+    for (const u of reached) if (disposed === undefined && this.typing().disposable(u) && isClassType(this.typing(), u)) disposed = u;
+    if (disposed !== undefined) {
+      const name = this.typing().rec(disposed).name;
+      if (this.expecting().cls(disposed).methods.has("clone")) throw cloneRefused(`can't clone a value holding a '${name}' as a whole, since a '${name}' has a '[Symbol.dispose]' method and is copied only by its own 'clone()'; clone each '${name}' with its 'clone()'`, at, by);
+      throw cloneRefused(`can't clone a '${name}'${behind === disposed ? "" : ", or a value holding one"}: it has a '[Symbol.dispose]' method, which would then run for the copy too; declare 'clone(): ${name}' on the class to say what a copy is`, at, by);
+    }
+    // An array method's copy of a Dyn may panic, which unwinds as a Dyn's own copy does; only
+    // `clone()` written on a value holding one asks for its Dyns to be cloned one by one.
+    if (!dyns && kindOf(this.typing(), stored) !== "dyn" && dyn) throw cloneRefused("can't clone a value holding a Dyn, whose clone may fail at run time; clone its Dyns one by one", at, by);
+    const inner = this.typing().holdsInterior(stored);
+    if (inner !== undefined) {
+      const which = this.typing().rec(inner).which;
+      throw cloneRefused(`can't clone ${inner === stored ? "" : "a value holding "}${article(which)}, which is changed in place wherever it is shared; make a new one from what it holds`, at, by);
+    }
+    if (this.typing().holdsHandle(stored)) throw cloneRefused("can't clone a JoinHandle, or a value holding one: only one place can await a task's result, so pass the handle itself", at, by);
+    // Its value is given once, so a copy awaited after the first would find nothing to give.
+    if (promised) throw cloneRefused("can't clone a Promise made with 'new Promise', or a value holding one: its value is given once, to one await; await it once and share the value", at, by);
+    // Two mutable references to one thing can't be.
+    if (this.typing().holdsMut(type)) throw cloneRefused("can't clone a value holding a mutable reference ('Mut'), since the copy would change the same thing", at, by);
+  }
+
+  // The type of a member call's receiver, unless it is `super` or a class's name.
+  /** @throws {CompileError} */
+  receiverType(this: Mut<this>, callee: Ref<Extract<Expr, { kind: "member" }>>): Type | undefined {
+    if (callee.object.kind === "super" || (callee.object.kind === "ident" && (this.ctx.lookup(callee.object.name, undefined) === undefined) && (this.ctx.classes().has(callee.object.name) || (this.ctx.definedClass(callee.object.name) !== undefined) || this.ctx.enums().has(callee.object.name)))) return undefined;
+    if (callee.object.kind === "ident") this.ctx.exprsState.objects.add(callee.object.id);
+    const type = this.linked(callee) ? this.unwrapped(callee.object, callee.optional) : this.ctx.value(callee.object);
+    // A method called through a reference gets the pointer itself.
+    const r = recOf(this.typing(), type);
+    const plain = r !== undefined && r.kind === "ref" ? r.to : this.plainOf(type);
+    return this.typing().unfold(plain);
+  }
+
+  // Whether a field read or method call is a link of an optional chain: written `?.`, or after
+  // one in the same chain. Such a link reads what the Option holds, and gives an Option, empty
+  // when the chain was.
+  linked(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>): boolean {
+    return e.optional || this.chained(e.object);
+  }
+
+  private chained(this: Mut<this>, given: Ref<Expr>): boolean {
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    return now !== undefined ? chainedNow(now) : chainedNow(given);
+  }
+
+  // What a link of an optional chain gives: an Option of what it reads.
+  /** @throws {CompileError} */
+  optional(this: Mut<this>, t: Type, at: Ref<Span>): Type {
+    if (this.typing().holdsRef(t) && !isRefType(this.typing(), t)) throw unsupported("Options holding references", at);
+    return this.ctx.tables().typing.unionType([t, "null"]);
+  }
+
+  // The object a link reads, as what its Option holds.
+  /** @throws {CompileError} */
+  unwrapped(this: Mut<this>, object: Ref<Expr>, written: boolean): Type {
+    const option = this.ctx.value(object);
+    if (!this.typing().isOption(option)) {
+      if (written) throw new CompileError("E0108", `'?.' reads through an Option, and this is a '${this.typing().show(option)}', which is never empty; use '.'`, object.start, object.end);
+      return option;
+    }
+    const inner = this.held(option);
+    this.ctx.coercions().set(object, inner);
+    return inner;
+  }
+
+  // A method of an interface, called while checking a generic body at its definition on a
+  // value of a type parameter bounded by it, or of an interface a call returned. Each
+  // instance resolves the call to its concrete type's method.
+  /** @throws {CompileError} */
+  traitCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, receiver: ParamType | InterfaceType): { type: Type; what: string } {
+    const r = this.typing().rec(receiver);
+    const shown = r.name;
+    const stored = r.kind === "param" ? r.concrete : undefined;
+    const trait = recOf(this.typing(), r.kind === "param" ? r.bound : receiver);
+    let found: Method | undefined = undefined;
+    if (trait !== undefined && trait.kind === "interface") for (const m of trait.methods) if (found === undefined && m.name === callee.name) found = { ...m };
+    if (found === undefined) {
+      const names = this.memberNames(receiver);
+      throw new CompileError("E0502", `property '${shownName(callee.name)}' does not exist on type '${shown}'${didYouMean(callee.name, names)}`, callee.start, callee.end);
+    }
+    this.omittableCall(e, callee, found, shown);
+    const what = `'${callee.name}'`;
+    // An instance whose type leaves an optional method out never calls it.
+    const absent = found.omittable === true && this.lacks(stored, callee.name);
+    if (absent) this.markAbsent(e);
+    const concrete = !absent && stored !== undefined && isClassType(this.typing(), stored) ? stored : undefined;
+    // A generic method's call infers its types, then in an instance runs the concrete method's.
+    if (found.generic !== undefined) {
+      const typed = this.familyCall(e, { generic: found.generic }, what);
+      const throws = typed.throws;
+      if (concrete !== undefined) return { type: this.concreteMethod(e, callee, concrete, typed.type, throws), what };
+      if (!absent && throws !== undefined) this.ctx.raise(e, throws, what);
+      return { type: typed.type, what };
+    }
+    if (e.typeArgs.length > 0) throw new CompileError("E0106", "expected 0 type arguments", e.start, e.end);
+    if (e.args.length !== found.params.length) {
+      throw new CompileError("E0501", `expected ${found.params.length} argument${found.params.length === 1 ? "" : "s"}, but got ${e.args.length}`, e.start, e.end);
+    }
+    for (let i: usize = 0; i < e.args.length; i++) {
+      const type = this.ctx.value(e.args[i]!);
+      this.ctx.coerceAs(e.args[i]!, type, found.params[i]!, "argument of type ", " is not assignable to parameter of type ", "");
+    }
+    // A reference an interface's method returns borrows from its receiver, as may the future a
+    // `Promise<T>` describes, which in the definition is checked as one borrowing it.
+    const returns = found.returns;
+    const throws = found.throws;
+    const promised = this.typing().promiseElement(returns);
+    if (this.typing().holdsRef(returns) || promised !== undefined) {
+      let lent: Expr[] = [cloneExpr(callee.object)];
+      for (const a of e.args) if (this.expecting().lends(a)) lent.push(cloneExpr(a));
+      this.expecting().borrowsAt(e, lent);
+    }
+    if (concrete !== undefined) return { type: this.concreteMethod(e, callee, concrete, returns, throws), what };
+    if (!absent && throws !== undefined && promised === undefined) this.ctx.raise(e, throws, what);
+    return { type: promised !== undefined ? this.ctx.tables().typing.lentPromise(promised) : returns, what };
+  }
+
+  // Notes that this instance never runs `e`, a call or test of a method its type leaves out.
+  private markAbsent(this: Mut<this>, e: Ref<Expr>): void {
+    if (this.ctx.instance().absent === undefined) this.ctx.instance().absent = new NodeSet<Expr>();
+    this.ctx.instance().absent?.addId(e.id);
+  }
+
+  // Whether an instance's concrete type for a type parameter leaves out a method: an object,
+  // or a class without it.
+  /** @throws {CompileError} */
+  private lacks(this: Mut<this>, stored: Type | undefined, name: string): boolean {
+    if (stored === undefined) return false;
+    if (!isClassType(this.typing(), stored)) return true;
+    return this.expecting().inheritedOf(stored, "methods", name) === undefined;
+  }
+
+  // `h.m !== undefined`, `h.m === null` or `typeof h.m === "function"` on an interface's optional
+  // method tests whether the value's type has it; read any other way, a method is called.
+  /** @throws {CompileError} */
+  presence(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>): boolean {
+    if (e.op !== "===" && e.op !== "!==") return false;
+    const test = typeofTest(e);
+    const tested = test !== undefined;
+    const named = test !== undefined ? literalText(test.name) : undefined;
+    const typed = test !== undefined && test.name.kind === "string";
+    if (tested && (!typed || (named !== "function" && named !== "undefined"))) return false;
+    const leftEmpty = writtenEmpty(e.left, this.ctx.locals());
+    const rightEmpty = writtenEmpty(e.right, this.ctx.locals());
+    if (!tested && !leftEmpty && !rightEmpty) return false;
+    const picked = test !== undefined ? test.operand : rightEmpty ? cloneExpr(e.left) : cloneExpr(e.right);
+    const member = this.ctx.tables().rewrites.current(picked);
+    if (member.kind !== "member") return false;
+    return this.presenceOf(e, member, tested, named);
+  }
+
+  /** @throws {CompileError} */
+  private presenceOf(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>, member: Ref<Extract<Expr, { kind: "member" }>>, tested: boolean, named: string | undefined): boolean {
+    if (member.optional || this.chained(member.object)) return false;
+    // A class's or an enum's name reads a static, not a method.
+    const objectName = identName(member.object);
+    if (objectName !== undefined && (this.ctx.lookup(objectName, undefined) === undefined)) return false;
+    if (objectName !== undefined) this.ctx.exprsState.objects.add(member.object.id);
+    const object = this.ctx.value(member.object);
+    const r = recOf(this.typing(), object);
+    const plain = r !== undefined && r.kind === "ref" ? r.to : this.plainOf(object);
+    const t = this.typing().unfold(plain);
+    const held = recOf(this.typing(), t);
+    const heldKind = held?.kind;
+    const concrete = held !== undefined && held.kind === "param" ? held.concrete : undefined;
+    const trait = recOf(this.typing(), held !== undefined && held.kind === "dyn" ? held.of : held !== undefined && held.kind === "param" ? held.bound : t);
+    let m: Method | undefined = undefined;
+    let traitName = "";
+    if (trait !== undefined && trait.kind === "interface") {
+      traitName = trait.name;
+      for (const x of trait.methods) if (m === undefined && x.name === member.name) m = { ...x };
+    }
+    if (m === undefined || m.omittable !== true) {
+      this.ctx.exprsState.once.add(member.object.id);
+      return false;
+    }
+    // A Dyn's table has no slot for a method no Dyn can call, so it can't say whether one is there.
+    const generic = m.generic !== undefined;
+    if (heldKind === "dyn" && (generic || (kindOf(this.typing(), m.returns) === "interface" && this.typing().promiseElement(m.returns) === undefined))) {
+      throw new CompileError("E0211", `'${m.name}' can't be called through a Dyn, ${generic ? "being generic" : "returning an interface type"}, so a Dyn can't tell whether it is there; take a type parameter bounded by '${traitName}' instead`, member.start, member.end);
+    }
+    const when = tested ? (e.op === "===") === (named === "function") : e.op === "!==";
+    const tables = this.ctx.tables();
+    tables.presenceTests.setId(e.id, { object: cloneExpr(member.object), name: member.name, when });
+    if (heldKind === "param" && this.lacks(concrete, member.name)) this.markAbsent(e);
+    return true;
+  }
+
+  // `h.m?.()` calls only an optional method, which a plain call may call only where a check
+  // found it there.
+  /** @throws {CompileError} */
+  omittableCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, m: Ref<Method>, shown: string): void {
+    if (!e.optional) {
+      if ((m.omittable !== undefined) && !this.ctx.present(callee.object, m.name)) throw new CompileError("E0108", `'${m.name}' may be missing, since '${shown}' declares it optional; call it as '${this.placeText(callee)}?.()', or check '${this.placeText(callee)} !== undefined' first`, callee.start, callee.end);
+      return;
+    }
+    if ((m.omittable === undefined)) throw new CompileError("E0505", `'${m.name}' is always there in '${shown}', so it is called without '?.'`, e.start, e.end);
+    if (this.linked(callee)) throw unsupported("optional calls in an optional chain", e);
+    if ((m.owned === true)) throw unsupported("optional calls of methods taking their object over", e);
+    if (this.typing().promiseElement(m.returns) !== undefined) throw unsupported("optional calls of methods giving a Promise", e);
+    this.ctx.tables().optionalCalls.addId(e.id);
+  }
+
+  // In an instance, a call through a type parameter runs its concrete class's method. An
+  // interface it returns is, as for any call, the one concrete type the method returns.
+  /** @throws {CompileError} */
+  private concreteMethod(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, c: ClassType, returns: Type, declaredThrows?: Type): Type {
+    const target = this.expecting().inheritedOf(c, "methods", callee.name)!;
+    const owned = target.self!.owned === true;
+    const mutable = target.self!.mutable;
+    const async = target.async === true;
+    const bodyId = target.bodyId;
+    if (owned) this.takesOver(callee.object, callee.name);
+    else if (mutable) this.mutates(callee.object, callee.name);
+    let argTypes: Type[] = [];
+    for (const a of e.args) {
+      const coerced = this.ctx.held().coercions.get(a);
+      argTypes.push(coerced !== undefined ? coerced : this.ctx.held().types.get(a)!);
+    }
+    const instance = this.ctx.instantiate(bodyId, e.typeArgs, e.args, argTypes, e);
+    this.ctx.calls().set(e, instance);
+    if (declaredThrows !== undefined && !async && this.typing().promiseElement(returns) === undefined) this.ctx.raise(e, declaredThrows, `'${callee.name}'`);
+    const error = this.ctx.errorOf(instance);
+    if (error !== undefined && error !== declaredThrows && !async) this.ctx.raise(e, error, `'${callee.name}'`);
+    if (!isInterface(this.typing(), returns)) return returns;
+    const name = this.typing().rec(returns).name;
+    const given = this.ctx.returnOf(instance, e);
+    const lowered = this.ctx.tables().typing.lower(given);
+    return this.ctx.tables().typing.wrapped(name, returns, lowered);
+  }
+
+  // An owning method takes its object over, which can't happen through a borrow.
+  /** @throws {CompileError} */
+  takesOver(this: Mut<this>, object: Ref<Expr>, name: string): void {
+    const type = this.ctx.held().types.get(object);
+    if (type !== undefined && isRefType(this.typing(), type)) {
+      throw new CompileError("E0202", `can't call '${name}' through the reference '${this.placeText(object)}': it takes its object over, and a reference only borrows it; call it on the value itself`, object.start, object.end);
+    }
+    const owns = this.ctx.st.self?.owned === true;
+    if ((object.kind === "this" || object.kind === "super") && !owns) {
+      throw new CompileError("E0202", `can't call '${name}' on 'this' here: it takes its object over, and this method only borrows 'this'; declare 'this: Own<this>' to give it away`, object.start, object.end);
+    }
+  }
+
+  // A mutating method's receiver must be a place that could change, or a temporary.
+  /** @throws {CompileError} */
+  mutates(this: Mut<this>, object: Ref<Expr>, name: string): void {
+    const type = this.ctx.held().types.get(object);
+    if (type !== undefined && isRefType(this.typing(), type) && !this.typing().rec(type).mutable) {
+      let fixes: Fix[] = [];
+      const bare = this.expecting().bare(object);
+      if (bare.kind === "ident") {
+        const lid = this.localOfId(bare.id)?.localId;
+        if (lid !== undefined) fixes = this.paramRefToMutFix(lid);
+      }
+      throw withFixes(new CompileError("E0206", `cannot call '${name}' on '${this.placeText(object)}' because it is a shared reference ('Ref'), which only reads`, object.start, object.end), fixes);
+    }
+    if (object.kind === "conditional") {
+      throw new CompileError("E0212", `can't call '${name}' on a '?:', which would change a copy; call it in each branch`, object.start, object.end);
+    }
+    // `x!` gives a copy of what x holds, which a change wouldn't reach.
+    const through = this.copied(object);
+    if ((through !== undefined)) throw new CompileError("E0212", `can't call '${name}' through '${through}', which would change a copy; check '!== null' first, or call it with '?.'`, object.start, object.end);
+    if (this.readCopy(object)) throw new CompileError("E0211", `'${name}' changes its object, and this one is read through a Dyn, which gives a copy; change it through a method`, object.start, object.end);
+    const checking = this.ctx.checking();
+    const tb = this.ctx.tables();
+    intoMember(tb.typing, object, tb.arenas.instanceOf(checking).types, `call '${name}' on`);
+    if (this.ctx.place(object)) this.ctx.changeable(object, `call '${name}' on`, false);
+  }
+
+  // The `!` or `??` a place is read through, if any, which gives a copy of what the place holds,
+  // so a change through it would be lost. A temporary has no place to change.
+  copied(this: Mut<this>, given: Ref<Expr>, through?: string): string | undefined {
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    return now !== undefined ? this.copiedNow(now, through) : this.copiedNow(given, through);
+  }
+
+  private copiedNow(this: Mut<this>, e: Ref<Expr>, through?: string): string | undefined {
+    switch (e.kind) {
+      // A getter's result is a temporary.
+      case "member":
+        return this.ctx.held().calls.has(e) ? undefined : this.copied(e.object, through);
+      case "index":
+        return this.element(e) ? this.copied(e.object, through) : undefined;
+      case "nonNull":
+        return this.copied(e.expr, redundantBang(e) ? through : "!");
+      case "as": {
+        const coerced = this.ctx.held().coercions.get(e.expr);
+        const from = coerced !== undefined ? coerced : this.ctx.held().types.get(e.expr);
+        const to = this.ctx.held().types.get(e);
+        const narrows = from !== undefined && to !== undefined && kindOf(this.typing(), from) === "union" && !this.ctx.tables().typing.fits(from, to);
+        return this.copied(e.expr, narrows ? "as" : through);
+      }
+      case "binary": {
+        if (e.op !== "??") return undefined;
+        const left = this.copied(e.left, "??");
+        return left !== undefined ? left : this.copied(e.right, "??");
+      }
+      case "conditional": {
+        const then = this.ctx.held().types.has(e.then) ? this.copied(e.then, through) : undefined;
+        if (then !== undefined) return then;
+        return this.ctx.held().types.has(e.else) ? this.copied(e.else, through) : undefined;
+      }
+      case "this":
+        return through;
+      case "ident":
+        return through !== undefined && through !== "" && this.ctx.lookup(e.name, undefined) !== undefined ? through : undefined;
+      default:
+        return undefined;
+    }
+  }
+
+  // A class's static property, `C.x`: a `static readonly` field, the const `C.x`, or a static
+  // accessor, the static methods `get x` and `set x`. Reads and writes of one are rewritten in
+  // place into a read of that const or a call of those methods, forms the rest of the compiler knows.
+
+  // The class, or the base it extends, holding the Map or Set its `extends` names.
+  /** @throws {CompileError} */
+  embeddedOf(this: Mut<this>, t: Type | undefined): Ref<ClassInfo> | undefined {
+    const id = this.embeddedId(t);
+    return id === undefined ? undefined : this.ctx.view().arenas.classOf(id);
+  }
+
+  /** @throws {CompileError} */
+  embeddedId(this: Mut<this>, t: Type | undefined): ClassId | undefined {
+    if (t === undefined || !isClassType(this.typing(), t)) return undefined;
+    let at: ClassId | undefined = this.expecting().cls(t).classId;
+    while (at !== undefined) {
+      const b: Ref<ClassInfo> = this.ctx.view().arenas.classOf(at);
+      if (b.embedded !== undefined) return at;
+      at = b.base;
+    }
+    return undefined;
+  }
+
+  // Whether `name` on a class reaches the Map or Set it embeds: neither it nor its bases declare it.
+  // Only the collection's own members are: `clone`, `equals` and the like stay the class's.
+  /** @throws {CompileError} */
+  delegated(this: Mut<this>, t: Type | undefined, name: string): boolean {
+    const embedding = this.embeddedId(t);
+    if (embedding === undefined || !collectionMember(this.ctx.view().arenas.classOf(embedding), name)) return false;
+    if (t === undefined || !isClassType(this.typing(), t)) return false;
+    const c = this.ctx.classOf(t);
+    if (this.typing().field(t, name) !== undefined) return false;
+    const arenas = this.ctx.tables().arenas;
+    return !declaresMember(arenas, arenas.classOf(c), name);
+  }
+
+  // Whether `super.name` reaches the embedded Map or Set: no base between declares it.
+  /** @throws {CompileError} */
+  superDelegated(this: Mut<this>, name: string): boolean {
+    const self = this.ctx.st.self?.type;
+    if (self === undefined) return false;
+    const embedding = this.embeddedId(self);
+    if (embedding === undefined || !collectionMember(this.ctx.view().arenas.classOf(embedding), name)) return false;
+    const baseId = this.expecting().cls(self).base;
+    if (baseId === undefined) return true;
+    const base = this.ctx.view().arenas.classOf(baseId);
+    if (this.typing().field(base.type, name) !== undefined) return false;
+    return !declaresMember(this.ctx.tables().arenas, base, name);
+  }
+
+  // `x.name` as `x`'s embedded collection's `name`; `super.name` as `this`'s.
+  throughEmbedded(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>): Extract<Expr, { kind: "member" }> {
+    const at = { start: e.object.start, end: e.object.end };
+    const object: Expr = e.object.kind === "super" ? { id: nextId(this.ctx.tables().ids), kind: "this", start: at.start, end: at.end } : cloneExpr(e.object);
+    const id = nextId(this.ctx.tables().ids);
+    const inner: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object, name: EMBEDDED, optional: false, start: at.start, end: at.end };
+    return { id, kind: "member", object: inner, name: e.name, optional: e.optional, start: e.start, end: e.end };
+  }
+
+  // Checks a call made in place of another expression.
+  /** @throws {CompileError} */
+  callMade(this: Mut<this>, made: Ref<Expr>): { type: Type; what: string } {
+    if (made.kind === "call") return this.ctx.call(made);
+    return { type: this.ctx.typeOf(made), what: "this expression" };
+  }
+
+  // `e`, a dictionary's read, write, delete or key test, become the call of its Map method.
+  dictCall(this: Mut<this>, e: Ref<Expr>, object: Ref<Expr>, name: string, args: Expr[]): Expr {
+    const method = this.expecting().dictMethod(object, name, args, { start: e.start, end: e.end });
+    const call = this.expecting().become(e, method);
+    this.ctx.tables().dictCalls.addId(call.id);
+    return call;
+  }
+
+  // `o[k]` or `o.k` on a dictionary, being written or deleted: its object, checked, and its key.
+  /** @throws {CompileError} */
+  dictEntry(this: Mut<this>, written: Ref<Expr>): { place: Expr; object: Expr; key: Expr } | undefined {
+    const place = this.expecting().bare(written);
+    if ((place.kind !== "index" && place.kind !== "member") || place.optional) return undefined;
+    // A name that isn't a variable may be a class or an enum, which the write's own check reads.
+    const name = identName(place.object);
+    if (name !== undefined && (this.ctx.lookup(name, undefined) === undefined)) return undefined;
+    if (name !== undefined) this.ctx.exprsState.objects.add(place.object.id);
+    const t = this.ctx.value(place.object);
+    this.ctx.exprsState.once.add(place.object.id);
+    if (this.expecting().dictOf(t) === undefined) return undefined;
+    const key: Expr = place.kind === "index" ? this.expecting().dictKey(place.index) : { id: nextId(this.ctx.tables().ids), kind: "string", value: place.name, start: place.start, end: place.end };
+    const object = cloneExpr(place.object);
+    return { place, object, key };
+  }
+
+  // Why a dictionary's entry can't be updated in place.
+  dictWrite(this: Mut<this>, place: Ref<Expr>): CompileError {
+    return new CompileError("E0801", `a dictionary's entry is read as an Option, so it isn't updated in place; read it, then write it back, as in '${this.placeText(place)} = (${this.placeText(place)} ?? 0) + 1'`, place.start, place.end);
+  }
+
+  // `Color[n]`, an enum's reverse mapping: the name of the member whose value is n, or nothing
+  // when no member has it. As in TypeScript, a later member of the same value wins and string
+  // members have no reverse mapping. It is checked as a `match` on n, so n is read once.
+  /** @throws {CompileError} */
+  enumReverse(this: Mut<this>, e: Ref<Extract<Expr, { kind: "index" }>>, name: string): Type {
+    if (e.optional) throw unsupported("optional index expressions", e);
+    if (this.ctx.enums().get(name)!.data !== undefined) throw new CompileError("E0502", `enum '${name}' holds data, so it has no reverse mapping; match on its value to name its member`, e.start, e.end);
+    this.ctx.enumMemberNames(name);
+    const members = new Map<string, LiteralType>([...this.ctx.enums().get(name)!.members]);
+    const { values, names } = reverseMapping(this.typing(), members);
+    if (values.length === 0) throw new CompileError("E0502", `enum '${name}' has only string members, so it has no reverse mapping`, e.start, e.end);
+    const at = { start: e.start, end: e.end };
+    // A value the index's type can't hold, such as a negative one for a 'u8', never matches,
+    // and as a pattern it would not fit the subject.
+    const indexType = this.ctx.value(e.index);
+    this.ctx.exprsState.once.add(e.index.id);
+    const bounds = isInteger(indexType) ? range(indexType) : undefined;
+    let arms: MatchArm[] = [];
+    for (let i: usize = 0; i < values.length; i++) {
+      const value = values[i]!;
+      const member = names[i]!;
+      if (bounds !== undefined && (value < bounds[0] || value > bounds[1])) continue;
+      const int: Expr = { id: nextId(this.ctx.tables().ids), kind: "int", value: value < 0n ? -value : value, ...at };
+      const literal: Expr = value < 0n ? { id: nextId(this.ctx.tables().ids), kind: "unary", op: "-", operand: int, ...at } : int;
+      const text: Expr = { id: nextId(this.ctx.tables().ids), kind: "string", value: `${member}`, ...at };
+      const body: Expr = { id: nextId(this.ctx.tables().ids), kind: "as", expr: text, type: { id: nextId(this.ctx.tables().ids), kind: "ref", name: "string", args: [], ...at }, ...at };
+      arms.push({ id: nextId(this.ctx.tables().ids), pattern: { id: nextId(this.ctx.tables().ids), kind: "literal", value: literal, ...at }, guard: undefined, body, ...at });
+    }
+    arms.push({ id: nextId(this.ctx.tables().ids), pattern: { id: nextId(this.ctx.tables().ids), kind: "wildcard", ...at }, guard: undefined, body: { id: nextId(this.ctx.tables().ids), kind: "null", ...at }, ...at });
+    const read: Expr = { id: nextId(this.ctx.tables().ids), kind: "match", subject: cloneExpr(e.index), arms, ...at };
+    const made = this.expecting().become(e, read);
+    return this.ctx.typeOf(made);
+  }
+
+  // `o[k]` on a dictionary reads the entry under k as an Option, as the Map's `get` does.
+  /** @throws {CompileError} */
+  undict(this: Mut<this>, given: Ref<Expr>): boolean {
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    return now !== undefined ? this.undictNow(now) : this.undictNow(given);
+  }
+
+  /** @throws {CompileError} */
+  private undictNow(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (e.kind !== "index") return false;
+    const through = this.ctx.value(e.object);
+    this.ctx.exprsState.once.add(e.object.id);
+    if ((this.expecting().dictOf(through) === undefined)) return false;
+    if (e.optional) throw unsupported("optional index expressions", e);
+    if (this.ctx.exprsState.writing === e.id) throw this.dictWrite(e);
+    const key = this.expecting().dictKey(e.index);
+    this.dictCall(e, e.object, "get", [key]);
+    return true;
+  }
+
+  // The method a member call names: a static one on a class name, or an instance one, whose
+  // receiver must be able to change when the method changes it.
+  /** @throws {CompileError} */
+  method(this: Mut<this>, callee: Ref<Extract<Expr, { kind: "member" }>>, receiver: Type | undefined): Ref<Body> {
+    const name = callee.name;
+    const objectName = identName(callee.object);
+    const namedId = objectName !== undefined && (this.ctx.lookup(objectName, undefined) === undefined) ? this.classCalled(objectName) : undefined;
+    if (namedId !== undefined) {
+      const tb = this.ctx.tables();
+      const found = inheritedId(tb.arenas, tb.arenas.classOf(namedId), "statics", name);
+      const property = found !== undefined ? undefined : this.expecting().staticOf(namedId, name);
+      const shown = this.expecting().className(namedId);
+      if (property !== undefined) throw new CompileError("E0706", `'${name}' is a static ${property.field !== undefined ? "field" : "accessor"} of '${this.expecting().className(property.declaring)}', not a method; read it as '${shown}.${name}'`, callee.start, callee.end);
+      if (found === undefined) {
+        const names = this.staticNames(namedId);
+        throw new CompileError("E0502", `property '${name}' does not exist on type 'typeof ${shown}'${didYouMean(name, names)}`, callee.start, callee.end);
+      }
+      this.bodyVisible(found, name, callee);
+      return this.ctx.view().arenas.bodyOf(found);
+    }
+    if (callee.object.kind === "super") return this.superMethod(callee);
+    const type = receiver!;
+    const tr = recOf(this.typing(), type);
+    const className = tr !== undefined && tr.kind === "class" ? tr.name : undefined;
+    const unknown = tr !== undefined && tr.kind === "unknown";
+    const target = isClassType(this.typing(), type) ? this.expecting().inheritedOf(type, "methods", name) : undefined;
+    const found = target !== undefined ? target.bodyId : undefined;
+    if (found === undefined && className === "RequestCookies" && isClassType(this.typing(), type)) {
+      const constructor = this.expecting().cls(type).constructor;
+      if (this.ctx.view().arenas.bodyOf(constructor).start >= STD_BASE && (name === "set" || name === "delete")) throw new CompileError("E0502", `a request's cookies can't be changed, so 'RequestCookies' has no method '${name}'; ${name} the cookie on the response instead, as 'res.cookies.${name}(...)'`, callee.start, callee.end);
+    }
+    if (unknown) throw unnarrowed(callee);
+    if (found === undefined) {
+      const names = this.memberNames(type);
+      throw new CompileError("E0502", `'${this.typing().show(type)}' has no method '${name}'${didYouMean(name, names)}`, callee.start, callee.end);
+    }
+    this.bodyVisible(found, name, callee);
+    const self = this.ctx.view().arenas.bodyOf(found).self!;
+    const owned = self.owned === true;
+    const mutable = self.mutable;
+    if (owned) this.takesOver(callee.object, name);
+    else if (mutable) this.mutates(callee.object, name);
+    return this.ctx.view().arenas.bodyOf(found);
+  }
+
+  // The class a name in code names: one declared at the top, or one defined here.
+  private classCalled(this: Mut<this>, name: string): ClassId | undefined {
+    const top = this.ctx.classes().get(name);
+    return top !== undefined ? top : this.ctx.definedClass(name);
+  }
+
+  // Refuses a member body `found` where this code can't reach it.
+  /** @throws {CompileError} */
+  private bodyVisible(this: Mut<this>, found: BodyId, name: string, at: Ref<Span>): void {
+    const body = this.ctx.view().arenas.bodyOf(found);
+    const access = body.access;
+    const declaring = body.declared !== undefined ? body.declared : body.owner!;
+    this.expecting().visible(access, declaring, name, at);
+  }
+
+  // `super.m()` runs the base's `m` on the embedded base.
+  /** @throws {CompileError} */
+  private superMethod(this: Mut<this>, callee: Ref<Extract<Expr, { kind: "member" }>>): Ref<Body> {
+    // In a copy of a base's member, `super` is the base of the class it was written in.
+    const owner = this.ctx.st.owner;
+    const self = this.ctx.st.self?.type;
+    const from = owner !== undefined && self !== undefined && this.typing().derives(self, owner) ? owner : self;
+    const base = from === undefined ? undefined : this.typing().rec(from).base;
+    if (base === undefined) throw new CompileError("E0708", "'super' can only be used in a class that extends another", callee.start, callee.end);
+    if (!this.ctx.thisReady(callee.object)) throw new CompileError("E0703", "'super' can't be used until every field is assigned", callee.object.start, callee.object.end);
+    const target = this.expecting().inheritedOf(base, "methods", callee.name);
+    const targetId = target !== undefined ? target.bodyId : undefined;
+    const abstract = target !== undefined && target.abstract !== undefined;
+    const declaredIn = target !== undefined ? target.owner : undefined;
+    const copyOf = target !== undefined ? target.copyOf : undefined;
+    if (targetId === undefined) {
+      const names = this.memberNames(base);
+      throw new CompileError("E0502", `'${this.typing().rec(base).name}' has no method '${callee.name}'${didYouMean(callee.name, names)}`, callee.start, callee.end);
+    }
+    let found = targetId;
+    if (abstract) throw new CompileError("E0701", `'${callee.name}' is abstract in '${this.typing().rec(declaredIn!).name}', so 'super.${callee.name}()' has nothing to run`, callee.start, callee.end);
+    // A template runs as this class's own copy of it, on this class's `this`.
+    const original = copyOf !== undefined ? copyOf : found;
+    const written = this.ctx.view().arenas.bodyOf(original);
+    const copied = (written.template === true || selfTyped(written)) && this.typing().rec(this.ctx.st.self!.type).abstract !== true;
+    if (copied) {
+      const classId = this.expecting().cls(this.ctx.st.self!.type).classId;
+      found = copyFor(this.ctx.tables(), classId, original);
+    }
+    this.bodyVisible(found, callee.name, callee);
+    const flags = this.ctx.view().arenas.bodyOf(found).self!;
+    const mutable = flags.mutable;
+    const owned = flags.owned === true;
+    if (mutable && !this.ctx.st.self!.mutable) {
+      throw withFixes(new CompileError("E0206", `cannot call '${callee.name}' on 'super' because 'this' is read-only here; declare 'this: Mut<this>'`, callee.start, callee.end), this.thisMutFix());
+    }
+    // It may change any of this object's fields, as a method called on `this` may.
+    if (mutable) this.ctx.exprsChangesThis("", `call '${callee.name}' on`, callee.object);
+    this.ctx.types().set(callee.object, copied ? this.ctx.st.self!.type : base);
+    if (owned) this.takesOver(callee.object, callee.name);
+    return this.ctx.view().arenas.bodyOf(found);
+  }
+
+  // Inside an abstract class's code, its copies included, `this.name` naming one of its abstract
+  // members is typed by the declaration, which each implementation's result is converted to.
+  /** @throws {CompileError} */
+  abstractDeclaration(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>, table: "methods" | "getters"): Ref<Body> | undefined {
+    const owner = this.ctx.st.owner;
+    if (e.object.kind !== "this" || owner === undefined || (recOf(this.typing(), owner)?.abstract === undefined)) return undefined;
+    const declared = this.expecting().inheritedOf(owner, table, e.name);
+    if (declared === undefined || declared.abstract === undefined) return undefined;
+    return declared;
+  }
+
+  // The members of a type this body can reach, for suggesting one: an object's fields; a
+  // class's fields, methods and accessors with its bases', those private or protected only where
+  // accessible; an interface's or a Dyn's fields and methods.
+  /** @throws {CompileError} */
+  memberNames(this: Mut<this>, t: Type | undefined): string[] {
+    if (t === undefined || typeof t === "string") return [];
+    const r = this.typing().rec(t);
+    if (r.kind === "ref") return this.memberNames(r.to);
+    if (r.kind === "param") return this.memberNames(r.bound);
+    if (r.kind === "dyn") return this.memberNames(r.of);
+    let names: string[] = [];
+    if (r.kind === "interface") {
+      for (const f of r.fields) names.push(f.name);
+      for (const m of r.methods) names.push(m.name);
+      return names;
+    }
+    if (r.kind === "object") {
+      for (const f of r.fields) names.push(f.name);
+      return names;
+    }
+    if (!isClassType(this.typing(), t)) return names;
+    let at: ClassId | undefined = this.expecting().cls(t).classId;
+    while (at !== undefined) {
+      const c: Ref<ClassInfo> = this.ctx.view().arenas.classOf(at);
+      const declaring = c.type;
+      const next = c.base;
+      let members: [string, Access | undefined][] = [];
+      for (const [name, body] of c.methods) members.push([name, this.ctx.view().arenas.bodyOf(body).access]);
+      for (const [name, body] of c.getters) members.push([name, this.ctx.view().arenas.bodyOf(body).access]);
+      for (const [name, body] of c.setters) members.push([name, this.ctx.view().arenas.bodyOf(body).access]);
+      const fields = this.typing().rec(declaring).fields.slice();
+      for (const f of fields) if (this.expecting().accessible(f.access, declaring, f.name)) names.push(shownName(f.name));
+      for (const [name, access] of members) if (this.expecting().accessible(access, declaring, name)) names.push(shownName(name));
+      at = next;
+    }
+    return names;
+  }
+
+  // A class's static members, with its bases', for suggesting one.
+  /** @throws {CompileError} */
+  private staticNames(this: Mut<this>, c: ClassId): string[] {
+    let names: string[] = [];
+    let at: ClassId | undefined = c;
+    while (at !== undefined) {
+      const b: Ref<ClassInfo> = this.ctx.view().arenas.classOf(at);
+      const type = b.type;
+      const next = b.base;
+      let statics: [string, Access | undefined][] = [];
+      for (const [name, body] of b.statics) statics.push([name, this.ctx.view().arenas.bodyOf(body).access]);
+      let fields: [string, Access][] = [];
+      for (const [name, f] of b.staticFields) fields.push([name, f.access]);
+      for (const [name, access] of statics) if (this.expecting().accessible(access, type, name)) names.push(shownName(name.replace(/^[gs]et /, "")));
+      for (const [name, access] of fields) if (this.expecting().accessible(access, type, name)) names.push(shownName(name));
+      at = next;
+    }
+    return names;
+  }
+
+  // The class whose own fields include `name`: `t` itself or a base it embeds.
+  declaring(this: Mut<this>, t: ClassType, name: string): ClassType {
+    const r = this.typing().rec(t);
+    for (const f of r.fields) if (f.name === name) return t;
+    return r.base === undefined ? t : this.declaring(r.base, name);
+  }
+
+  // What an Option holds when it isn't empty.
+  held(this: Mut<this>, option: UnionType): Type {
+    const arg8586_1 = this.typing().rec(option).members.filter((m) => m !== "null");
+    return this.ctx.tables().typing.unionType(arg8586_1);
+  }
+
+  // The binding a node names, by the node's id.
+  localOfId(this: Mut<this>, id: usize): Ref<Local> | undefined {
+    const arg9193_1 = this.ctx.held().locals.getById(id);
+    return this.ctx.view().arenas.localOf(arg9193_1);
+  }
+
+  // Machine-applicable edit turning a `Ref<T>` parameter of the current body into `Mut<T>`.
+  paramRefToMutFix(this: Mut<this>, id: LocalId): Fix[] {
+    const local = this.ctx.view().arenas.localOf(id);
+    if (!local.param) return [];
+    const arenas = this.ctx.view().arenas;
+    const body = bodyOf(arenas, arenas.instanceOf(this.ctx.checking()));
+    if (body.start >= STD_BASE || body.foreign === true || body.rust !== undefined) return [];
+    for (const p of body.params) {
+      if (p.pattern.kind === "ident" && p.pattern.name === local.name && p.type !== undefined && p.type.kind === "ref" && p.type.name === "Ref") {
+        return [{ kind: "mut", message: `change parameter '${local.name}' from 'Ref' to 'Mut'`, edits: [{ start: p.type.start, end: p.type.start + 3, text: "Mut" }] }];
+      }
+    }
+    return [];
+  }
+
+  // Machine-applicable edit adding `this: Mut<this>` (or upgrading `this: Ref<this>`) on the current method.
+  thisMutFix(this: Mut<this>): Fix[] {
+    const arenas = this.ctx.view().arenas;
+    const body = bodyOf(arenas, arenas.instanceOf(this.ctx.checking()));
+    if (body.self === undefined || body.self.constructor || body.accessor === true || body.signature === true || body.start >= STD_BASE || body.foreign === true) return [];
+    if (body.self.explicit === true) {
+      if (body.self.refAt !== undefined && body.self.refAt < STD_BASE) {
+        return [{ kind: "mut", message: "change 'this: Ref<this>' to 'this: Mut<this>'", edits: [{ start: body.self.refAt, end: body.self.refAt + 3, text: "Mut" }] }];
+      }
+      return [];
+    }
+    let fileSrc = "";
+    let fileBase: usize = 0;
+    let found = false;
+    const fileCount = this.ctx.view().files.length;
+    for (let fi: usize = 0; fi < fileCount; fi++) {
+      const fBase = this.ctx.view().files[fi]!.base;
+      const fLen = this.ctx.view().files[fi]!.src.length;
+      if (body.start >= fBase && body.start < fBase + fLen) {
+        fileSrc = this.ctx.view().files[fi]!.src;
+        fileBase = fBase;
+        found = true;
+        break;
+      }
+    }
+    if (!found) return [];
+    const relStart = body.start - fileBase;
+    const relEnd = body.end > fileBase && body.end - fileBase <= fileSrc.length ? body.end - fileBase : fileSrc.length;
+    let depth: i64 = 0;
+    let i = relStart;
+    while (i < relEnd) {
+      const ch = fileSrc.charAt(i as i64);
+      if (ch === "/" && i + 1 < relEnd && fileSrc.charAt((i + 1) as i64) === "/") {
+        while (i < relEnd && fileSrc.charAt(i as i64) !== "\n") i++;
+        continue;
+      }
+      if (ch === "/" && i + 1 < relEnd && fileSrc.charAt((i + 1) as i64) === "*") {
+        i += 2;
+        while (i + 1 < relEnd && !(fileSrc.charAt(i as i64) === "*" && fileSrc.charAt((i + 1) as i64) === "/")) i++;
+        i += 2;
+        continue;
+      }
+      if (ch === "\"" || ch === "'" || ch === "`") {
+        const quote = ch;
+        i++;
+        while (i < relEnd) {
+          const qc = fileSrc.charAt(i as i64);
+          if (qc === "\\") {
+            i += 2;
+            continue;
+          }
+          i++;
+          if (qc === quote) break;
+        }
+        continue;
+      }
+      if (ch === "=" && i + 1 < relEnd && fileSrc.charAt((i + 1) as i64) === ">") {
+        i += 2;
+        continue;
+      }
+      if (ch === "<") depth++;
+      else if (ch === ">" && depth > 0) depth--;
+      else if (ch === "(" && depth === 0) {
+        const at = fileBase + i + 1;
+        const text = body.params.length > 0 ? "this: Mut<this>, " : "this: Mut<this>";
+        return [{ kind: "mut", message: "declare 'this: Mut<this>' on method", edits: [{ start: at, end: at, text }] }];
+      }
+      i++;
+    }
+    return [];
+  }
+
+  // How a place reads in a message, like `p.inner.x`.
+  placeText(this: Mut<this>, e: Ref<Expr>): string {
+    if (e.kind === "index" && e.index.kind === "int" && this.ctx.view().restStarts.has(e.object) && e.object.kind === "member") return `${this.placeText(e.object.object)}${restSuffix(this.ctx.tables().restStarts, e)}`;
+    if (e.kind === "member" && this.ctx.view().restStarts.has(e)) return `${this.placeText(e.object)}${restSuffix(this.ctx.tables().restStarts, e)}`;
+    // The collection a class extending Map or Set embeds reads as the object itself.
+    if (e.kind === "member" && e.name === EMBEDDED) return this.placeText(e.object);
+    if (e.kind === "member") return /^\d+$/.test(e.name) ? `${this.placeText(e.object)}[${e.name}]` : `${this.placeText(e.object)}.${shownName(e.name)}`;
+    if (e.kind === "index") return `${this.placeText(e.object)}[${indexText(e.index)}]`;
+    if (e.kind === "nonNull") return `${this.placeText(e.expr)}!`;
+    return e.kind === "ident" ? e.name : e.kind === "this" ? "this" : "(...)";
+  }
+
+  plainOf(this: Mut<this>, t: Type): Type {
+    const r = recOf(this.typing(), t);
+    if (r === undefined || r.kind !== "param" || r.concrete === undefined || !valueParam(this.typing(), r)) return t;
+    const concrete = r.concrete;
+    const within = r.within !== undefined;
+    return within ? concrete : this.ctx.tables().typing.lowerKeepingBrands(t);
+  }
+}

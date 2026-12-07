@@ -165,8 +165,7 @@ function importsOf(bytes: Ref<u8[]>): string[] {
 
 test("a program built for wasm32-wasip1 runs under wasmtime", () => {
   if (!ready()) {
-    console.log("skip: running a wasm32-wasip1 build needs wasi-libc, wasi-runtimes and wasmtime");
-    return;
+    skip("running a wasm32-wasip1 build needs wasi-libc, wasi-runtimes and wasmtime");
   }
   const dir = scratch("fish-wasm-");
   write(join(dir, "main.fsh"), PROGRAM);
@@ -203,8 +202,7 @@ function main(): void throws ZlibError {
 
 test("a wasm32-wasip1 build reads union fields as wasm32 lays them out and links its own zlib", () => {
   if (!ready()) {
-    console.log("skip: running a wasm32-wasip1 build needs wasi-libc, wasi-runtimes and wasmtime");
-    return;
+    skip("running a wasm32-wasip1 build needs wasi-libc, wasi-runtimes and wasmtime");
   }
   const dir = scratch("fish-wasm-");
   write(join(dir, "main.fsh"), UNION_AND_ZLIB);
@@ -217,8 +215,7 @@ test("a wasm32-wasip1 build reads union fields as wasm32 lays them out and links
 
 test("the browser loader serves every WASI call a built module imports", () => {
   if (!ready()) {
-    console.log("skip: a browser build needs wasi-libc and wasi-runtimes");
-    return;
+    skip("a browser build needs wasi-libc and wasi-runtimes");
   }
   const dir = scratch("fish-browser-");
   write(join(dir, "main.fsh"), PROGRAM);

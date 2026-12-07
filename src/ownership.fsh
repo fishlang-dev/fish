@@ -1,8 +1,8 @@
-import type { Body } from "./classes.fsh";
 import type { Declarator, Expr, Param, Stmt, TypeNode } from "./parser.fsh";
 import { forEachChild, reborrowNode, someNode, walk, walkWhile, type AnyNode } from "./nodes.fsh";
 import { STD_BASE } from "./std.fsh";
 import type { Type, Typing } from "./typing.fsh";
+import type { Body } from "./arenas.fsh";
 
 // Ownership inference: a function only its own package can call, and that the program calls only
 // by name, takes a parameter it only reads as if `Ref` were written, and one it only reads and

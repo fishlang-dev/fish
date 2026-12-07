@@ -1,0 +1,780 @@
+import { CompileError } from "./diag.fsh";
+import { didYouMean } from "./suggest.fsh";
+import type { Declarator, Expr, ObjectProp, Pattern, PatternProp, Span, Stmt, TypeNode } from "./parser.fsh";
+import { nextId, renumberExpr } from "./nodes.fsh";
+import { cloneDeclarator, cloneExpr, clonePattern, clonePatternProp, cloneStmt, cloneTypeNode, withIdExpr } from "./rebuild.fsh";
+import { assignsOwn } from "./flow.fsh";
+import { bindingKey, covers, isPath, type Facts } from "./narrow.fsh";
+import { type ObjectType, type ClassType, type Type, type Typing } from "./typing.fsh";
+import { unsupported } from "./unsupported.fsh";
+import { Expressions } from "./values.fsh";
+import { type LocalId } from "./arenas.fsh";
+import { kindOf, recOf, isRefType } from "./context.fsh";
+import { type BodyHost, type CheckerHost, Destructured, arrayExprOf, arrayPatternOf, borrowed, defaultTarget, factIn, keyId, keyText, letOf, loopLet, lowered, namesOnly, objectPattern, pathRoot, patternText, readsPlace, severalInit, standIn, unlabeled, unwrapped, withoutInit } from "./bodies.fsh";
+
+// Destructuring: a `let`, an assignment or a loop's binding taken apart into the parts it reads
+// and writes, tuples looped over, and what an assignment settles.
+export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
+  host: Mut<H>;
+
+  constructor(host: Mut<H>) {
+    this.host = host;
+  }
+
+  // The expression checker, made over the body checker where it is used.
+  exprs(this: Mut<this>): Expressions<H> {
+    return new Expressions<H>(this.host);
+  }
+
+  // `[a, b] = [b, a]`, in JavaScript's order: the right side is evaluated whole, into fresh
+  // variables, then each target is assigned its part in turn, a default taken at its own
+  // target, after the targets before it. An array or object literal on the right is taken
+  // part by part, each part typed as its target is, so a swap of values that move needs no
+  // array and a literal meets its target's type.
+  /** @throws {CompileError} */
+  destructuring(this: Mut<this>, e: Ref<Extract<Expr, { kind: "destructure" }>>): Stmt[] {
+    // Every part is read first, then every target written, so a target can't change what a
+    // later part reads, as in '({ a: o.b, b: o.a } = o)'.
+    let out: Destructured = { reads: [], writes: [], until: e.end };
+    this.destructureFrom(out, e.pattern, cloneExpr(e.value));
+    return [...out.reads, ...out.writes];
+  }
+
+  private freshPart(this: Mut<this>): string {
+    return `destructured ${this.host.state.parts++}`;
+  }
+
+  partIdent(this: Mut<this>, name: string, at: Ref<Span>): Expr {
+    return { id: nextId(this.host.cx.tables.ids), kind: "ident", name, start: at.start, end: at.end };
+  }
+
+  // A read of a part's fresh variable, in use until the assignment ends.
+  private partRead(this: Mut<this>, out: Ref<Destructured>, name: string, at: Ref<Span>): Expr {
+    const read = this.host.partIdent(name, at);
+    this.host.cx.tables.heldUntil.set(cloneExpr(read), out.until);
+    return read;
+  }
+
+  private partDeclared(this: Mut<this>, target: Pattern, init: Expr, at: Ref<Span>, typedAs: Expr | undefined): Stmt {
+    const s: Stmt = { id: nextId(this.host.cx.tables.ids), kind: "let", keyword: "const", declarations: [{ id: nextId(this.host.cx.tables.ids), target, type: undefined, init, start: at.start, end: at.end }], start: at.start, end: at.end };
+    if (typedAs !== undefined) this.host.cx.tables.destructuredParts.set(cloneStmt(s), typedAs);
+    return s;
+  }
+
+  private partTarget(this: Mut<this>, p: Ref<Pattern>): Expr | undefined {
+    if (p.kind === "ident") return this.host.partIdent(p.name, p);
+    if (p.kind === "expr") return cloneExpr(p.expr);
+    if (p.kind === "default") return this.partTarget(p.target);
+    return undefined;
+  }
+
+  // Writes what `part` reads to a target, its default taken when the part is an empty Option.
+  /** @throws {CompileError} */
+  private destructureWrite(this: Mut<this>, out: Mut<Destructured>, p: Ref<Pattern>, part: Expr): void {
+    if (p.kind === "default") {
+      const or: Expr = { id: nextId(this.host.cx.tables.ids), kind: "binary", op: "??", left: part, right: cloneExpr(p.value), start: p.start, end: p.end };
+      this.host.cx.tables.unusedDefaults.add(cloneExpr(or));
+      this.destructureWrite(out, p.target, or);
+      return;
+    }
+    if (p.kind === "ident" || p.kind === "expr") {
+      const target = this.partTarget(p)!;
+      out.writes.push({ id: nextId(this.host.cx.tables.ids), kind: "expr", expr: { id: nextId(this.host.cx.tables.ids), kind: "assign", op: "=", target, value: part, start: p.start, end: p.end }, start: p.start, end: p.end });
+      return;
+    }
+    // A nested pattern takes apart what the part holds, from its fresh variable.
+    this.destructureFrom(out, p, part);
+  }
+
+  // A place is read where it is, piece by piece, so only the pieces named move out of it,
+  // as a declaration's destructuring does; anything else is held in a fresh variable first.
+  // A chain reading a getter isn't one: its getter runs once, into a fresh variable.
+  private partPlace(v: Ref<Expr>): boolean {
+    return v.kind === "ident" || v.kind === "this" || (v.kind === "member" && !v.optional && !this.host.cx.tables.getterNames.has(v.name) && this.partPlace(v.object));
+  }
+
+  /** @throws {CompileError} */
+  private destructureFrom(this: Mut<this>, out: Mut<Destructured>, p: Ref<Pattern>, value: Expr): void {
+    if (p.kind !== "array" && p.kind !== "object") throw new CompileError("E0003", "this can't be a destructuring target; assign to a variable, a field or an element", p.start, p.end);
+    // A literal is taken part by part, each part typed as its target.
+    if (p.kind === "array" && value.kind === "array" && !value.elements.some((x) => x === undefined || x.kind === "spread")) {
+      let parts: { writes: Stmt[] | undefined; read: Expr | undefined }[] = [];
+      for (let i: usize = 0; i < value.elements.length; i++) {
+        const x: Ref<Expr> = value.elements[i]!;
+        const q: Ref<Pattern> | undefined = i < p.elements.length && p.elements[i] !== undefined ? p.elements[i]! : undefined;
+        const inner = q === undefined ? undefined : defaultTarget(q);
+        // A nested literal for a nested pattern is taken apart in its place, its parts read
+        // before the later ones, its targets written in this element's turn.
+        if (inner !== undefined && (inner.kind === "array" || inner.kind === "object") && (x.kind === "array" || x.kind === "object") && q!.kind !== "default") {
+          let nested: Destructured = { reads: [], writes: [], until: out.until };
+          this.destructureFrom(nested, q!, cloneExpr(x));
+          for (const r of nested.reads) out.reads.push(cloneStmt(r));
+          parts.push({ writes: nested.writes, read: undefined });
+          continue;
+        }
+        const name = this.freshPart();
+        const typedAs = q !== undefined ? this.partTarget(q) : undefined;
+        const partId = nextId(this.host.cx.tables.ids);
+        out.reads.push(this.partDeclared({ id: partId, kind: "ident", name, start: x.start, end: x.end }, cloneExpr(x), { start: x.start, end: x.end }, typedAs));
+        parts.push({ writes: undefined, read: this.partRead(out, name, { start: x.start, end: x.end }) });
+      }
+      for (let i: usize = 0; i < p.elements.length; i++) {
+        if (p.elements[i] === undefined) continue;
+        const q: Ref<Pattern> = p.elements[i]!;
+        const read = i < parts.length && parts[i]!.read !== undefined ? cloneExpr(parts[i]!.read!) : undefined;
+        if (i < parts.length && parts[i]!.writes !== undefined) for (const w of parts[i]!.writes!) out.writes.push(cloneStmt(w));
+        else if (read !== undefined) this.destructureWrite(out, q, read);
+        else if (q.kind !== "default") throw new CompileError("E0003", `the array on the right has no element at index ${i} for this target`, q.start, q.end);
+        else this.destructureWrite(out, q.target, cloneExpr(q.value));
+      }
+      if (p.rest !== undefined) {
+        let rest = arrayExprOf(nextId(this.host.cx.tables.ids), { start: value.start, end: value.end });
+        for (let i = p.elements.length; i < parts.length; i++) rest.elements.push(cloneExpr(parts[i]!.read!));
+        this.destructureWrite(out, p.rest!, rest);
+      }
+      return;
+    }
+    if (p.kind === "object" && p.rest === undefined && value.kind === "object" && value.props.every((x) => x.kind === "property" && typeof x.key === "string") && p.props.every((x) => typeof x.key === "string")) {
+      let parts = new Map<string, Expr>();
+      for (const x of value.props) {
+        if (x.kind !== "property") continue;
+        const key = typeof x.key === "string" ? x.key : "";
+        const name = this.freshPart();
+        const q = p.props.find((y) => y.key === key);
+        const typedAs = q !== undefined ? this.partTarget(q.value) : undefined;
+        const partId = nextId(this.host.cx.tables.ids);
+        out.reads.push(this.partDeclared({ id: partId, kind: "ident", name, start: x.start, end: x.end }, cloneExpr(x.value), { start: x.start, end: x.end }, typedAs));
+        parts.set(key, this.partRead(out, name, x));
+      }
+      for (const prop of p.props) {
+        const part = parts.get(typeof prop.key === "string" ? prop.key : "");
+        if (part !== undefined) this.destructureWrite(out, prop.value, cloneExpr(part));
+        else if (prop.value.kind === "default") this.destructureWrite(out, prop.value.target, cloneExpr(prop.value.value));
+        else throw new CompileError("E0003", `the object on the right has no property '${keyText(prop.key)}' for this target${typeof prop.key === "string" ? didYouMean(prop.key, [...parts.keys()]) : ""}`, prop.start, prop.end);
+      }
+      return;
+    }
+    let whole: Expr;
+    if (!this.partPlace(value)) {
+      const name = this.freshPart();
+      const at = { start: value.start, end: value.end };
+      const partId = nextId(this.host.cx.tables.ids);
+      out.reads.push(this.partDeclared({ id: partId, kind: "ident", name, start: at.start, end: at.end }, value, at, undefined));
+      whole = this.partRead(out, name, at);
+    } else whole = value;
+    // Each top-level piece is read by a declaration naming only it, nested patterns down to
+    // their leaves, so only the leaves move out of a place. A slot with a default reads
+    // nothing past the end; the default itself is taken at the target.
+    const span = { start: p.start, end: p.end };
+    let leaves: [Pattern, string][] = [];
+    if (p.kind === "array") {
+      for (let i: usize = 0; i < p.elements.length; i++) {
+        if (p.elements[i] === undefined) continue;
+        const q: Ref<Pattern> = p.elements[i]!;
+        let shaped = arrayPatternOf(nextId(this.host.cx.tables.ids), span);
+        for (let j: usize = 0; j < i; j++) shaped.elements.push(undefined);
+        shaped.elements.push(this.partShape(leaves, q));
+        out.reads.push(this.partDeclared(shaped, cloneExpr(whole), { start: q.start, end: q.end }, undefined));
+      }
+      if (p.rest !== undefined) {
+        let shaped = arrayPatternOf(nextId(this.host.cx.tables.ids), span);
+        for (let j: usize = 0; j < p.elements.length; j++) shaped.elements.push(undefined);
+        shaped.rest = this.partShape(leaves, p.rest!);
+        out.reads.push(this.partDeclared(shaped, cloneExpr(whole), { start: p.rest!.start, end: p.rest!.end }, undefined));
+      }
+    } else if (p.rest !== undefined) {
+      // An object's rest is read with every property it leaves out, in one declaration.
+      const shape = this.partShape(leaves, p);
+      out.reads.push(this.partDeclared(shape, cloneExpr(whole), { start: p.start, end: p.end }, undefined));
+    } else {
+      for (const prop of p.props) {
+        const shaped = this.partShape(leaves, prop.value);
+        const objectId = nextId(this.host.cx.tables.ids);
+        const propId = nextId(this.host.cx.tables.ids);
+        out.reads.push(this.partDeclared({ id: objectId, kind: "object", props: [{ ...clonePatternProp(prop), id: propId, value: shaped }], rest: undefined, ...span }, cloneExpr(whole), { start: prop.value.start, end: prop.value.end }, undefined));
+      }
+    }
+    for (const [q, name] of leaves) {
+      const read = this.partRead(out, name, { start: q.start, end: q.end });
+      this.destructureWrite(out, q, read);
+    }
+  }
+
+  /** @throws {CompileError} */
+  private partShape(this: Mut<this>, leaves: Mut<[Pattern, string][]>, q: Ref<Pattern>): Pattern {
+    const at = { start: q.start, end: q.end };
+    if (q.kind === "default" && (q.target.kind === "ident" || q.target.kind === "expr")) {
+      const name = this.freshPart();
+      leaves.push([clonePattern(q), name]);
+      return { id: nextId(this.host.cx.tables.ids), kind: "default", target: { id: nextId(this.host.cx.tables.ids), kind: "ident", name, ...at }, value: { id: nextId(this.host.cx.tables.ids), kind: "null", ...at }, ...at };
+    }
+    if (q.kind === "ident" || q.kind === "expr") {
+      const name = this.freshPart();
+      leaves.push([clonePattern(q), name]);
+      return { id: nextId(this.host.cx.tables.ids), kind: "ident", name, ...at };
+    }
+    if (q.kind === "array") {
+      let shaped = arrayPatternOf(nextId(this.host.cx.tables.ids), { start: q.start, end: q.end });
+      for (const x of q.elements) shaped.elements.push(x === undefined ? undefined : this.partShape(leaves, x));
+      if (q.rest !== undefined) shaped.rest = this.partShape(leaves, q.rest!);
+      return shaped;
+    }
+    if (q.kind === "object") {
+      let props: PatternProp[] = [];
+      for (const x of q.props) {
+        const value = this.partShape(leaves, x.value);
+        props.push({ ...clonePatternProp(x), id: nextId(this.host.cx.tables.ids), value });
+      }
+      const rest = q.rest !== undefined ? this.partShape(leaves, q.rest!) : undefined;
+      return objectPattern(nextId(this.host.cx.tables.ids), props, rest, q);
+    }
+    throw new CompileError("E0003", "this can't be a destructuring target; assign to a variable, a field or an element", q.start, q.end);
+  }
+
+  // The type a destructured part's fresh variable takes: its target's, as declared.
+  /** @throws {CompileError} */
+  partType(this: Mut<this>, s: Ref<Stmt>): Type | undefined {
+    const target = this.host.cx.tables.destructuredParts.get(s);
+    if ((target === undefined)) return undefined;
+    if (target.kind === "ident") { const found = this.host.lookup(target.name, undefined); return found === undefined ? undefined : this.host.cx.tables.arenas.localOf(found).type; }
+    // A field of 'this' has its declared type, which a constructor may not read yet.
+    if (target.kind === "member" && target.object.kind === "this" && this.host.f().self !== undefined) {
+      const selfType = this.host.f().self!.type as ClassType;
+      return this.host.cx.tables.typing.allFields(selfType).find((x) => x.name === target.name)?.type;
+    }
+    // A target with only a setter can't be read for its type; its part keeps its own.
+    try {
+      const read = renumberExpr(cloneExpr(target), () => nextId(this.host.cx.tables.ids));
+      this.host.exprsState.asDeclared.add(read.id);
+      const t = this.exprs().value(read);
+      return kindOf(this.host.cx.tables.typing, t) === "ref" ? undefined : t;
+    } catch (err) {
+      if (err instanceof CompileError) return undefined;
+      throw err;
+    }
+  }
+
+  // `let a = 1, b = a` is a declaration per name, in order, each seeing those before it. A
+  // `for` head's go in a block around the loop, which scopes them as the head does.
+  /** @throws {CompileError} */
+  separate(this: Mut<this>, list: Mut<Stmt[]>): void {
+    for (let k = list.length; k > 0; k--) {
+      const i = k - 1;
+      const peeked = this.host.cx.tables.rewrites.getStmt(list[i]!.id);
+      // What replaces the statement is worked out first, and the list changed once that is done.
+      const s: Ref<Stmt> = peeked !== undefined ? peeked : list[i]!;
+      let parts: Stmt[] | undefined = undefined;
+      let block: Stmt | undefined = undefined;
+      if (s.kind === "expr" && s.expr.kind === "destructure") parts = this.destructuring(s.expr);
+      else if (s.kind === "let" && s.declarations.length > 1) {
+        let split: Stmt[] = [];
+        for (let n: usize = 0; n < s.declarations.length; n++) {
+          const d: Ref<Declarator> = s.declarations[n]!;
+          split.push({ id: nextId(this.host.cx.tables.ids), kind: "let", keyword: s.keyword, declarations: [cloneDeclarator(d)], start: n === 0 ? s.start : d.start, end: d.end });
+        }
+        parts = split;
+      } else {
+        // Only a labeled loop is copied out from under its labels.
+        const several = s.kind === "labeled" ? severalInit(unlabeled(this.host.cx.tables.rewrites, s)) : severalInit(s);
+        if (several !== undefined) {
+          const made: Stmt = { id: nextId(this.host.cx.tables.ids), kind: "block", body: [several, cloneStmt(s)], start: s.start, end: s.end };
+          const unwrapped = s.kind === "labeled" ? withoutInit(unlabeled(this.host.cx.tables.rewrites, s)) : withoutInit(s);
+          this.host.cx.tables.wrappedIn.set(standIn(s), cloneStmt(made));
+          this.host.cx.tables.rewrites.replaceStmt(unwrapped, cloneStmt(unwrapped));
+          block = made;
+        }
+      }
+      if (parts !== undefined) {
+        list.splice(i as i64, 1);
+        let at = i;
+        while (parts.length > 0) list.splice(at++ as i64, 0, parts.shift()!);
+        continue;
+      }
+      if (block !== undefined) {
+        list[i] = block;
+        continue;
+      }
+      // Inside the block it was moved into, the loop is already where it belongs.
+      const wrapped = this.host.cx.tables.wrappedIn.get(list[i]!);
+      if (wrapped !== undefined && wrapped.kind === "block" && (i === 0 || wrapped.body.length === 0 || list[i - 1]!.id !== wrapped.body[0]!.id)) list[i] = cloneStmt(wrapped);
+    }
+  }
+
+  // A declaration's type: as written, or as a later use demanded, or as the target its
+  // destructured part goes to.
+  /** @throws {CompileError} */
+  declaredType(this: Mut<this>, s: Ref<Stmt>, d: Ref<Declarator>): Type | undefined {
+    if (d.type !== undefined) {
+      const resolved = this.host.resolveType(d.type);
+      return this.host.cx.tables.typing.stored(resolved);
+    }
+    // A value held for a `return` while disposers are awaited is the function's result.
+    if (d.target.kind === "ident" && d.target.name.startsWith("returned ")) return this.host.state.declared;
+    const demanded = this.host.cx.demands.get(s);
+    return demanded !== undefined ? demanded : this.partType(s);
+  }
+
+  // Whether a path reads a getter on the way, which runs each time the path is read.
+  private computedRead(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (e.kind === "member" && this.host.calls().has(e)) return true;
+    return (e.kind === "member" || e.kind === "index") && this.computedRead(e.object);
+  }
+
+  // `const { a, b: c = 1, ...rest } = v` and `const [x, , y = 0] = v`: the value goes to a
+  // variable named for the pattern, and each name becomes a declaration of its part after it,
+  // in the list being checked, so the names own the parts as Rust's `let` does. A nested
+  // pattern is a declaration of its own, destructured in turn. A default is taken when its
+  // part is null.
+  /** @throws {CompileError} */
+  destructured(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "let" }>>, d: Ref<Declarator>, pattern: Ref<Extract<Pattern, { kind: "array" | "object" }>>): undefined {
+    if (this.host.state.walking !== s.id) throw unsupported("destructuring patterns here", pattern);
+    // A place is read part by part where it is, so only the parts named move out of it, as in
+    // Rust; any other value goes to a variable named for the pattern, as messages show it.
+    if (d.init === undefined) throw new CompileError("E0406", "a destructuring declaration needs its value where it is declared, as TypeScript requires", d.start, d.end);
+    const init: Ref<Expr> = d.init!;
+    let type = readsPlace(init) && d.type === undefined ? this.exprs().value(init) : undefined;
+    // A getter along the path runs each time the path is read, so its result is kept once.
+    const inPlace = type !== undefined && !this.computedRead(init);
+    // An index that isn't a number written in place runs once, into a variable of its own, in
+    // the order the path reads them.
+    let hoisted: Stmt[] = [];
+    let indexes = new Map<usize, string>();
+    const held = patternText(pattern);
+    if (inPlace) {
+      this.hoistIndexes(init, indexes, hoisted);
+      this.host.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "empty", start: s.start, end: s.end });
+    } else {
+      this.host.cx.tables.rewrites.replaceDeclarator(d, { ...d, target: { id: nextId(this.host.cx.tables.ids), kind: "ident", name: held, start: pattern.start, end: pattern.end } });
+      this.host.statement(s);
+      const declaredId = this.host.locals().get(s)!;
+      type = this.host.cx.tables.arenas.localOf(declaredId).type;
+    }
+    const destructuring: Type = type!;
+    // A top-level const is read where it lives rather than lent.
+    const root = pathRoot(init);
+    const global = inPlace && root.kind === "ident" && !this.host.locals().has(root);
+    const borrowed = isRefType(this.host.cx.tables.typing, destructuring) && !global;
+    const lowered = this.host.cx.tables.typing.lower(isRefType(this.host.cx.tables.typing, destructuring) ? this.host.cx.tables.typing.rec(destructuring).to : destructuring);
+    const l = recOf(this.host.cx.tables.typing, lowered);
+    // An object-typed or interface-typed parameter stands for any type with its fields, which its
+    // bound names.
+    const bound = l?.kind === "param" ? l.bound : undefined;
+    const whole = bound !== undefined && ["object", "interface"].includes(this.host.cx.tables.typing.kindOf(bound)) ? bound : lowered;
+    const w = recOf(this.host.cx.tables.typing, whole);
+    let parts: [Pattern, Expr, Type][] = [];
+    const source: Ref<Expr> | undefined = inPlace ? init : undefined;
+    if (pattern.kind === "object") {
+      // A union of objects, as `as const` rows give, is read field by field, each field the union
+      // of its members', as a member read of it is.
+      const members = w?.kind === "union" ? w.members.slice() : [whole];
+      if (!members.every((m) => kindOf(this.host.cx.tables.typing, m) === "object" || kindOf(this.host.cx.tables.typing, m) === "class" || (m === whole && kindOf(this.host.cx.tables.typing, m) === "interface"))) {
+        throw new CompileError("E0003", `'{ ... }' destructures an object or an instance, not '${this.host.cx.tables.typing.show(destructuring)}'`, pattern.start, pattern.end);
+      }
+      let taken = new Set<string>();
+      for (const p of pattern.props) {
+        const key = typeof p.key === "string" ? p.key : this.exprs().knownKey(p.key);
+        const found = members.map((m) => this.host.cx.tables.typing.field(m as ClassType | ObjectType, key));
+        const method = w?.kind === "interface" && w.methods.some((m) => m.name === key);
+        if (method) throw new CompileError("E0003", `'{ ... }' can't take method '${key}' out of '${this.host.cx.tables.typing.show(whole)}'; call it on the value, as in 'x.${key}()'`, p.start, p.end);
+        if (found.some((f) => f === undefined)) throw new CompileError("E0502", `property '${key}' does not exist on type '${this.host.cx.tables.typing.show(whole)}'${didYouMean(key, sharedFields(this.host.cx.tables.typing, members))}`, p.start, p.end);
+        taken.add(key);
+        const object = this.partFrom(source, indexes, held, { start: p.start, end: p.end });
+        const fieldType = this.host.cx.tables.typing.unionType(found.map((f) => f!.type));
+        const partId = nextId(this.host.cx.tables.ids);
+        this.addPart(parts, p.value, { id: partId, kind: "member", object, name: key, optional: false, start: p.start, end: p.end }, fieldType);
+      }
+      if (pattern.rest !== undefined && w?.kind === "union") throw unsupported("rest patterns over a union of objects", pattern.rest!);
+      if (pattern.rest !== undefined && w?.kind === "interface") throw unsupported("rest patterns over an interface's fields", pattern.rest!);
+      // The rest is an object of the fields the pattern didn't name, taken over.
+      if (pattern.rest !== undefined && (w?.kind === "object" || w?.kind === "class")) {
+        const rest: Ref<Pattern> = pattern.rest!;
+        const fields = w.kind === "class" ? this.host.cx.tables.typing.allFields(whole as ClassType) : w.fields.slice();
+        let props: ObjectProp[] = [];
+        for (const f of fields) {
+          if (taken.has(f.name) || (f.access ?? "public") !== "public") continue;
+          const object = this.partFrom(source, indexes, held, { start: rest.start, end: rest.end });
+          props.push({ id: nextId(this.host.cx.tables.ids), kind: "property", key: f.name, value: { id: nextId(this.host.cx.tables.ids), kind: "member", object, name: f.name, optional: false, start: rest.start, end: rest.end }, start: rest.start, end: rest.end });
+        }
+        parts.push([clonePattern(rest), { id: nextId(this.host.cx.tables.ids), kind: "object", props, start: rest.start, end: rest.end }, whole]);
+      }
+    } else if (this.host.cx.tables.typing.isTuple(whole)) {
+      const elements = this.host.cx.tables.typing.elementsOf(whole as ObjectType);
+      const many = this.host.cx.tables.typing.rec(whole as ObjectType).rest;
+      if (pattern.elements.length > elements.length && many === undefined) throw new CompileError("E0117", `tuple type '${this.host.cx.tables.typing.show(whole)}' of length ${elements.length} has no element at index ${elements.length}`, pattern.start, pattern.end);
+      // A rest tuple's `...rest` takes its array where its fixed elements end, or a copy of the
+      // part after the names taken from it, as an array pattern's rest is, when they copy.
+      const later = (pattern.elements.length as i64) - (elements.length as i64);
+      if (pattern.rest !== undefined && many !== undefined && (later < 0 || (later > 0 && !this.host.cx.tables.typing.isCopy(many)))) throw unsupported(later < 0 ? "rest patterns that don't start where a tuple's rest elements do" : "rest patterns after names taken from rest elements whose type doesn't copy", pattern.rest!);
+      for (let i: usize = 0; i < pattern.elements.length; i++) {
+        if (pattern.elements[i] === undefined) continue;
+        const p: Ref<Pattern> = pattern.elements[i]!;
+        const at = { start: p.start, end: p.end };
+        // With a default, an element past the fixed ones may be missing, so it is read as
+        // `.at(i)` on the rest, which an array pattern's default reads too.
+        if (i >= elements.length && p.kind === "default") {
+          // Read with `.at(i)`, a value that doesn't copy would be copied where `t[i]` moves it.
+          if (!this.host.cx.tables.typing.isCopy(many!)) throw new CompileError("E0117", `a default past a tuple's fixed elements would take a '${this.host.cx.tables.typing.show(many!)}' out of the tuple's rest when it is there, leaving a hole; destructure without the default, or index it and clone`, p.start, p.end);
+          const array: Expr = { id: nextId(this.host.cx.tables.ids), kind: "member", object: this.partFrom(source, indexes, held, at), name: "...", optional: false, ...at };
+          this.host.cx.tables.restStarts.set(cloneExpr(array), elements.length);
+          const read: Expr = { id: nextId(this.host.cx.tables.ids), kind: "call", callee: { id: nextId(this.host.cx.tables.ids), kind: "member", object: array, name: "at", optional: false, ...at }, args: [{ id: nextId(this.host.cx.tables.ids), kind: "int", value: BigInt(i - elements.length), ...at }], typeArgs: [], optional: false, ...at };
+          const optional = this.host.cx.tables.typing.unionType([many!, "null"]);
+          this.addPart(parts, p, read, optional);
+          continue;
+        }
+        const object = this.partFrom(source, indexes, held, at);
+        const indexId = nextId(this.host.cx.tables.ids);
+        const intId = nextId(this.host.cx.tables.ids);
+        this.addPart(parts, p, { id: indexId, kind: "index", object, index: { id: intId, kind: "int", value: BigInt(i), ...at }, optional: false, ...at }, i < elements.length ? elements[i]! : many!);
+      }
+      // A fixed-length tuple's rest is a tuple of the elements after the names, as an object's
+      // rest is an object of the fields not named.
+      if (pattern.rest !== undefined && many === undefined) {
+        const rest: Ref<Pattern> = pattern.rest!;
+        const at = { start: rest.start, end: rest.end };
+        let left = arrayExprOf(nextId(this.host.cx.tables.ids), at);
+        for (let i = pattern.elements.length; i < elements.length; i++) {
+          left.elements.push({ id: nextId(this.host.cx.tables.ids), kind: "index", object: this.partFrom(source, indexes, held, at), index: { id: nextId(this.host.cx.tables.ids), kind: "int", value: BigInt(i), ...at }, optional: false, ...at });
+        }
+        parts.push([clonePattern(rest), left, this.host.cx.tables.typing.tupleType(elements.slice(pattern.elements.length as i64))]);
+      } else if (pattern.rest !== undefined) {
+        const rest: Ref<Pattern> = pattern.rest!;
+        const at = { start: rest.start, end: rest.end };
+        const array: Expr = { id: nextId(this.host.cx.tables.ids), kind: "member", object: this.partFrom(source, indexes, held, at), name: "...", optional: false, ...at };
+        this.host.cx.tables.restStarts.set(cloneExpr(array), elements.length);
+        const taken: Expr = later === 0 ? array : { id: nextId(this.host.cx.tables.ids), kind: "call", callee: { id: nextId(this.host.cx.tables.ids), kind: "member", object: array, name: "slice", optional: false, ...at }, args: [{ id: nextId(this.host.cx.tables.ids), kind: "int", value: BigInt(later), ...at }], typeArgs: [], optional: false, ...at };
+        const restType = this.host.cx.tables.typing.arrayType(many!);
+        this.addPart(parts, rest, taken, restType);
+      }
+    } else if (w?.kind === "array") {
+      const element = w.element;
+      // An array's elements are read as `xs[i]`, which a value that moves would leave a hole in.
+      if (!this.host.cx.tables.typing.isCopy(element)) throw new CompileError("E0202", `an array pattern reads each element as 'xs[i]', and a '${this.host.cx.tables.typing.show(element)}' would be moved out of the array, leaving a hole; index it and clone, or loop over it`, pattern.start, pattern.end);
+      for (let i: usize = 0; i < pattern.elements.length; i++) {
+        if (pattern.elements[i] === undefined) continue;
+        const p: Ref<Pattern> = pattern.elements[i]!;
+        const at = { start: p.start, end: p.end };
+        const index: Expr = { id: nextId(this.host.cx.tables.ids), kind: "int", value: BigInt(i), ...at };
+        const object = this.partFrom(source, indexes, held, at);
+        // With a default, a missing element is the default rather than a panic.
+        if (p.kind === "default") {
+          const read: Expr = { id: nextId(this.host.cx.tables.ids), kind: "binary", op: "??", left: { id: nextId(this.host.cx.tables.ids), kind: "call", callee: { id: nextId(this.host.cx.tables.ids), kind: "member", object, name: "at", optional: false, ...at }, args: [index], typeArgs: [], optional: false, ...at }, right: cloneExpr(p.value), ...at };
+          parts.push([clonePattern(p.target), read, element]);
+        } else parts.push([clonePattern(p), { id: nextId(this.host.cx.tables.ids), kind: "index", object, index, optional: false, ...at }, element]);
+      }
+      if (pattern.rest !== undefined) {
+        const rest: Ref<Pattern> = pattern.rest!;
+        const at = { start: rest.start, end: rest.end };
+        const slice: Expr = { id: nextId(this.host.cx.tables.ids), kind: "call", callee: { id: nextId(this.host.cx.tables.ids), kind: "member", object: this.partFrom(source, indexes, held, at), name: "slice", optional: false, ...at }, args: [{ id: nextId(this.host.cx.tables.ids), kind: "int", value: BigInt(pattern.elements.length), ...at }], typeArgs: [], optional: false, ...at };
+        parts.push([clonePattern(rest), slice, whole]);
+      }
+    } else throw new CompileError("E0003", `'[ ... ]' destructures a tuple, like '[i64, string]', or an array, not '${this.host.cx.tables.typing.show(destructuring)}'`, pattern.start, pattern.end);
+    let lets: Stmt[] = [];
+    while (parts.length > 0) {
+      const [target, partInit, partType] = parts.shift()!;
+      const at = { start: target.start, end: target.end };
+      // A part of a borrowed value is borrowed too, as a loop's pattern's parts are; an array's
+      // parts copy.
+      const lent = borrowed && target.kind === "ident" && (partInit.kind === "member" || (partInit.kind === "index" && this.host.cx.tables.typing.isTuple(whole)));
+      // Only a tuple's rest is made as an array literal, which its type keeps a tuple.
+      const annotated = partInit.kind === "array" ? this.tuplePreset(partType, at) : undefined;
+      const declarator: Declarator = { id: nextId(this.host.cx.tables.ids), target, type: annotated, init: partInit, ...at };
+      if (lent) this.host.cx.tables.loopParts.add({ ...declarator });
+      lets.push(letOf(nextId(this.host.cx.tables.ids), s.keyword, declarator, at));
+    }
+    // A parameter's parts come before a derived constructor's `super(...)`, as its whole did.
+    let made: Stmt[] = [];
+    while (hoisted.length > 0) made.push(hoisted.shift()!);
+    while (lets.length > 0) made.push(lets.shift()!);
+    if (this.host.cx.tables.prologues.has(s)) for (const x of made) this.host.cx.tables.prologues.add(cloneStmt(x));
+    this.host.cx.tables.insertedAfter.set({ ...s }, made.map((x) => cloneStmt(x)));
+    while (made.length > 0) this.host.state.after.push(made.shift()!);
+    return undefined;
+  }
+
+  // The indexes along a path that aren't numbers written in place, each run once into a variable
+  // of its own, in the order the path reads them.
+  private hoistIndexes(this: Mut<this>, e: Ref<Expr>, indexes: Mut<Map<usize, string>>, hoisted: Mut<Stmt[]>): void {
+    if (e.kind === "index" && e.index.kind !== "int") {
+      const name = `index ${e.index.start}`;
+      indexes.set(e.id, name);
+      const at = { start: e.index.start, end: e.index.end };
+      // An index into an array or a string is a `usize`, which gives a literal sum its type.
+      const usize: TypeNode = { id: nextId(this.host.cx.tables.ids), kind: "ref", name: "usize", args: [], ...at };
+      hoisted.unshift({ id: nextId(this.host.cx.tables.ids), kind: "let", keyword: "const", declarations: [{ id: nextId(this.host.cx.tables.ids), target: { id: nextId(this.host.cx.tables.ids), kind: "ident", name, ...at }, type: usize, init: cloneExpr(e.index), ...at }], ...at });
+    }
+    if (e.kind === "member" || e.kind === "index") this.hoistIndexes(e.object, indexes, hoisted);
+  }
+
+  // A part of a destructured value: its target, with a default taken when the part is null.
+  private addPart(this: Mut<this>, parts: Mut<[Pattern, Expr, Type][]>, target: Ref<Pattern>, read: Expr, t: Type): void {
+    if (target.kind !== "default") {
+      parts.push([clonePattern(target), read, t]);
+      return;
+    }
+    const u = recOf(this.host.cx.tables.typing, t);
+    const empty = t === "null" || (u?.kind === "union" && u.members.includes("null"));
+    parts.push([clonePattern(target.target), empty ? { id: nextId(this.host.cx.tables.ids), kind: "binary", op: "??", left: read, right: cloneExpr(target.value), start: target.start, end: target.end } : read, t]);
+  }
+
+  // Where a destructured part is read from: the place itself, read again at `at`, or the
+  // variable named for the pattern.
+  private partFrom(this: Mut<this>, init: Ref<Expr> | undefined, indexes: Ref<Map<usize, string>>, held: string, at: Ref<Span>): Expr {
+    if (init === undefined) return { id: nextId(this.host.cx.tables.ids), kind: "ident", name: held, start: at.start, end: at.end };
+    return this.placeCopy(init, indexes, at);
+  }
+
+  private placeCopy(this: Mut<this>, e: Ref<Expr>, indexes: Ref<Map<usize, string>>, at: Ref<Span>): Expr {
+    if (e.kind === "member") {
+      const object = this.placeCopy(e.object, indexes, at);
+      return { ...e, id: nextId(this.host.cx.tables.ids), object, start: at.start, end: at.end };
+    }
+    if (e.kind === "index") {
+      const object = this.placeCopy(e.object, indexes, at);
+      const name = indexes.get(e.id);
+      const index: Expr = name !== undefined ? { id: nextId(this.host.cx.tables.ids), kind: "ident", name, start: e.index.start, end: e.index.end } : withIdExpr(cloneExpr(e.index), nextId(this.host.cx.tables.ids), 0);
+      return { ...e, id: nextId(this.host.cx.tables.ids), object, index, start: at.start, end: at.end };
+    }
+    return withIdExpr(cloneExpr(e), nextId(this.host.cx.tables.ids), 0, [at.start, at.end]);
+  }
+
+  // `for (const [k, v] of pairs)` and `for (const { x, y } of points)`: the element goes to a
+  // variable named for the pattern, and each name becomes a `const` of its part at the top of
+  // the body. A part of a borrowed element is borrowed, or copied when it copies.
+  // `for (const x of t)` over a tuple reads each position in turn, as a counted loop over its
+  // length choosing `t[0]`, `t[1]` and so on: each element is a copy when they all copy, typed
+  // as their union, or lent when they share one type that doesn't. A union of references to
+  // different types can't be held, so those are refused.
+  /** @throws {CompileError} */
+  tupleLoop(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, tuple: ObjectType): Stmt {
+    const rest = this.host.cx.tables.typing.rec(tuple).rest;
+    const fixed = this.host.cx.tables.typing.elementsOf(tuple);
+    let parts: Type[] = [...fixed];
+    if (rest !== undefined) parts.push(rest);
+    if (parts.length === 0) throw new CompileError("E0119", "this tuple is empty, so a 'for...of' over it would never run its body", s.right.start, s.right.end);
+    const element = parts.every((p) => this.host.cx.tables.typing.isCopy(p)) ? this.host.cx.tables.typing.unionType(parts) : parts.every((p) => p === parts[0]) ? this.host.cx.tables.typing.refType(parts[0]!, false) : undefined;
+    if (element === undefined) throw unsupported("'for...of' loops over a tuple whose elements differ in type and don't all copy", s.right);
+    const at = { start: s.right.start, end: s.right.end };
+    // JavaScript's loop keeps the tuple it started with, and this one reads the variable on each
+    // pass, so a body giving the variable a new tuple is refused rather than read differently.
+    const peeked = this.host.cx.tables.rewrites.getExpr(s.right.id);
+    const root: Ref<Expr> = peeked !== undefined ? peeked : s.right;
+    if (root.kind === "ident" && assignsOwn(s.body, root.name)) throw new CompileError("E0203", `cannot give '${root.name}' a new tuple inside a 'for...of' over it, which reads it on each pass; change its elements, or loop over a copy, as in 'const each = ${root.name};'`, at.start, at.end);
+    // Each element reads the tuple again, so it has to be a place, not a value made for the loop.
+    if (this.tuplePlace(s.right) === undefined) throw new CompileError("E0212", "a 'for...of' over a tuple reads it once per element, so it needs a name; give the value one first, as in 'const t = ...;'", at.start, at.end);
+    let chosen: Expr = rest === undefined ? this.tupleMember(s.right, String(fixed.length - 1), at) : { id: nextId(this.host.cx.tables.ids), kind: "index", object: this.tupleMember(s.right, "...", at), index: { id: nextId(this.host.cx.tables.ids), kind: "binary", op: "-", left: this.tupleCounter(at), right: this.tupleInt(fixed.length, at), ...at }, optional: false, ...at };
+    for (let i = rest === undefined ? (fixed.length as i64) - 2 : (fixed.length as i64) - 1; i >= 0; i--) {
+      const n = i as usize;
+      const cond: Expr = { id: nextId(this.host.cx.tables.ids), kind: "binary", op: "===", left: this.tupleCounter(at), right: this.tupleInt(n, at), ...at };
+      const then = this.tupleMember(s.right, String(n), at);
+      chosen = { id: nextId(this.host.cx.tables.ids), kind: "conditional", cond, then, else: chosen, ...at };
+    }
+    const left = loopLet(s.left);
+    const d: Ref<Declarator> = left.declarations[0]!;
+    const elementType = this.tuplePreset(element, at);
+    const each: Stmt = { id: nextId(this.host.cx.tables.ids), kind: "let", keyword: left.keyword, declarations: [{ ...d, id: nextId(this.host.cx.tables.ids), type: elementType, init: chosen }], start: left.start, end: left.end };
+    const position = this.tuplePreset("usize", at);
+    const init: Stmt = { id: nextId(this.host.cx.tables.ids), kind: "let", keyword: "let", declarations: [{ id: nextId(this.host.cx.tables.ids), target: { id: nextId(this.host.cx.tables.ids), kind: "ident", name: "tuple position", ...at }, type: position, init: this.tupleInt(0, at), ...at }], ...at };
+    const test: Expr = { id: nextId(this.host.cx.tables.ids), kind: "binary", op: "<", left: this.tupleCounter(at), right: this.tupleMember(s.right, "length", at), ...at };
+    const update: Expr = { id: nextId(this.host.cx.tables.ids), kind: "update", op: "++", prefix: false, operand: this.tupleCounter(at), ...at };
+    const body: Stmt = { id: nextId(this.host.cx.tables.ids), kind: "block", body: s.body.slice(), start: s.body.length > 0 ? s.body[0]!.start : s.end, end: s.end };
+    return this.host.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "for", init, test, update, body: [each, body], start: s.start, end: s.end });
+  }
+
+  // A fresh path to the place a tuple loop reads, or nothing when it isn't one.
+  private tuplePlace(this: Mut<this>, given: Ref<Expr>): Expr | undefined {
+    const peeked = this.host.cx.tables.rewrites.getExpr(given.id);
+    const x: Ref<Expr> = peeked !== undefined ? peeked : given;
+    if (x.kind === "ident") return { id: nextId(this.host.cx.tables.ids), kind: "ident", name: x.name, start: x.start, end: x.end };
+    if (x.kind === "this") return { id: nextId(this.host.cx.tables.ids), kind: "this", start: x.start, end: x.end };
+    if (x.kind !== "member" || x.optional || this.host.calls().has(x)) return undefined;
+    const object = this.tuplePlace(x.object);
+    if (object === undefined) return undefined;
+    return { id: nextId(this.host.cx.tables.ids), kind: "member", object, name: x.name, optional: false, start: x.start, end: x.end };
+  }
+
+  private tupleMember(this: Mut<this>, right: Ref<Expr>, name: string, at: Ref<Span>): Expr {
+    const object = this.tuplePlace(right)!;
+    return { id: nextId(this.host.cx.tables.ids), kind: "member", object, name, optional: false, start: at.start, end: at.end };
+  }
+
+  private tupleCounter(this: Mut<this>, at: Ref<Span>): Expr {
+    return { id: nextId(this.host.cx.tables.ids), kind: "ident", name: "tuple position", start: at.start, end: at.end };
+  }
+
+  private tupleInt(this: Mut<this>, n: usize, at: Ref<Span>): Expr {
+    return { id: nextId(this.host.cx.tables.ids), kind: "int", value: BigInt(n), start: at.start, end: at.end };
+  }
+
+  private tuplePreset(this: Mut<this>, t: Type, at: Ref<Span>): TypeNode {
+    const name = this.host.cx.tables.typing.show(t);
+    const made: TypeNode = { id: nextId(this.host.cx.tables.ids), kind: "ref", name, args: [], start: at.start, end: at.end };
+    this.host.cx.tables.presetTypes.set(cloneTypeNode(made), t);
+    return made;
+  }
+
+  /** @throws {CompileError} */
+  loopPattern(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, d: Ref<Declarator>, pattern: Ref<Extract<Pattern, { kind: "array" | "object" }>>): Stmt {
+    if (!namesOnly(pattern)) return this.loopDestructure(s, d, pattern);
+    // Each name the pattern binds, and how its part is read from the element: by position, or
+    // by key.
+    let parts: { id: usize; name: string; at: Span; index: usize | undefined; key: string; read: Span }[] = [];
+    if (pattern.kind === "array") {
+      let i: usize = 0;
+      for (const p of pattern.elements) {
+        const at = i;
+        i++;
+        if (p === undefined) continue;
+        if (p.kind !== "ident") throw unsupported(p.kind === "default" ? "defaults in destructuring patterns" : "nested destructuring patterns", p);
+        parts.push({ id: p.id, name: p.name, at: { start: p.start, end: p.end }, index: at, key: "", read: { start: p.start, end: p.end } });
+      }
+    } else {
+      for (const p of pattern.props) {
+        const key = typeof p.key === "string" ? p.key : this.exprs().knownKey(p.key);
+        const v: Ref<Pattern> = p.value;
+        if (v.kind !== "ident") throw unsupported(v.kind === "default" ? "defaults in destructuring patterns" : "nested destructuring patterns", v);
+        parts.push({ id: v.id, name: v.name, at: { start: v.start, end: v.end }, index: undefined, key, read: { start: p.start, end: p.end } });
+      }
+    }
+    let shown: string[] = [];
+    if (pattern.kind === "array") for (const p of pattern.elements) shown.push(p !== undefined && p.kind === "ident" ? p.name : "");
+    else for (const p of parts) shown.push(p.name);
+    const held = pattern.kind === "array" ? `[${shown.join(", ")}]` : `{ ${shown.join(", ")} }`;
+    const left = loopLet(s.left);
+    let lets: Stmt[] = [];
+    for (const p of parts) {
+      const at = { start: p.at.start, end: p.at.end };
+      const whole: Expr = { id: nextId(this.host.cx.tables.ids), kind: "ident", name: held, ...at };
+      const init: Expr = p.index !== undefined
+        ? { id: nextId(this.host.cx.tables.ids), kind: "index", object: whole, index: { id: nextId(this.host.cx.tables.ids), kind: "int", value: BigInt(p.index), ...at }, optional: false, ...at }
+        : { id: nextId(this.host.cx.tables.ids), kind: "member", object: whole, name: p.key, optional: false, start: p.read.start, end: p.read.end };
+      const declarator: Declarator = { id: nextId(this.host.cx.tables.ids), target: { id: p.id, kind: "ident", name: p.name, ...at }, type: undefined, init, ...at };
+      this.host.cx.tables.loopParts.add({ ...declarator });
+      lets.push(letOf(nextId(this.host.cx.tables.ids), left.keyword, declarator, at));
+    }
+    const target: Declarator = this.host.cx.tables.rewrites.replaceDeclarator(d, { ...d, target: { id: nextId(this.host.cx.tables.ids), kind: "ident", name: held, start: pattern.start, end: pattern.end } });
+    // The loop's own body is a block inside the parts' scope, so it may declare their names.
+    const body: Stmt = { id: nextId(this.host.cx.tables.ids), kind: "block", body: s.body.slice(), start: s.body.length > 0 ? s.body[0]!.start : s.end, end: s.end };
+    lets.push(body);
+    const declared = this.host.cx.tables.rewrites.replaceStmt(left, { ...left, declarations: [target] }) as Extract<Stmt, { kind: "let" }>;
+    return this.host.cx.tables.rewrites.replaceStmt(s, { ...s, left: declared, body: lets });
+  }
+
+  // A loop pattern with a rest, a default or a nested pattern: the element goes to a variable
+  // named for the pattern, destructured at the top of the body as a declaration of it is.
+  /** @throws {CompileError} */
+  private loopDestructure(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, d: Ref<Declarator>, pattern: Ref<Extract<Pattern, { kind: "array" | "object" }>>): Stmt {
+    const held = patternText(pattern);
+    const at = { start: pattern.start, end: pattern.end };
+    const left = loopLet(s.left);
+    const whole: Expr = { id: nextId(this.host.cx.tables.ids), kind: "ident", name: held, ...at };
+    const parts: Declarator = { id: nextId(this.host.cx.tables.ids), target: clonePattern(pattern), type: undefined, init: whole, ...at };
+    const target: Declarator = this.host.cx.tables.rewrites.replaceDeclarator(d, { ...d, target: { id: nextId(this.host.cx.tables.ids), kind: "ident", name: held, ...at } });
+    // The loop's own body is a block inside the parts' scope, so it may declare their names.
+    const body: Stmt = { id: nextId(this.host.cx.tables.ids), kind: "block", body: s.body.slice(), start: s.body.length > 0 ? s.body[0]!.start : s.end, end: s.end };
+    const declared = this.host.cx.tables.rewrites.replaceStmt(left, { ...left, declarations: [target] }) as Extract<Stmt, { kind: "let" }>;
+    return this.host.cx.tables.rewrites.replaceStmt(s, { ...s, left: declared, body: [letOf(nextId(this.host.cx.tables.ids), left.keyword, parts, at), body] });
+  }
+
+  // A name a loop's pattern binds: its part of the element, borrowed when the element is.
+  /** @throws {CompileError} */
+  loopPart(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "let" }>>, d: Ref<Declarator>): undefined {
+    const init: Ref<Expr> = d.init!;
+    const object: Ref<Expr> = init.kind === "index" || init.kind === "member" ? init.object : init;
+    const whole = this.exprs().value(object);
+    const element = isRefType(this.host.cx.tables.typing, whole) ? this.host.cx.tables.typing.rec(whole).to : whole;
+    if (init.kind === "index" && !this.host.cx.tables.typing.isTuple(element)) throw new CompileError("E0801", `only tuples, like '[i64, string]', can be destructured so far, not '${this.host.cx.tables.typing.show(element)}'`, d.start, d.end);
+    const type = this.exprs().value(init);
+    const name = (d.target as Extract<Pattern, { kind: "ident" }>).name;
+    // A `let` part may change, or be pointed elsewhere when it is borrowed, as a `let` loop
+    // variable may.
+    if (isRefType(this.host.cx.tables.typing, whole) && !this.host.cx.tables.typing.isCopy(type)) {
+      const lent = this.host.cx.tables.typing.refType(type, false);
+      this.exprs().coerce(init, type, lent, "");
+      this.host.declare(name, lent, s.keyword === "let", false, { ...s }, undefined);
+    } else this.host.declare(name, type, s.keyword === "let", false, { ...s }, undefined);
+    return undefined;
+  }
+
+  // A whole value written through a narrowed `Mut` may be another member, so from here to the
+  // end of each narrowing scope it is read as declared. A loop inside such a scope could come
+  // back to reads already checked as narrowed.
+  /** @throws {CompileError} */
+  rewritten(this: Mut<this>, lId: LocalId, at: Ref<Expr>): void {
+    const outside = this.host.outsideOf(lId);
+    const l = { ...this.host.cx.tables.arenas.localOf(lId) };
+    if ((outside !== undefined) && outside !== "this" && this.host.state.outer !== undefined && this.host.outerNarrowed(outside) !== undefined) {
+      throw new CompileError("E0109", `can't give '${l.name}' another member inside a closure while a check outside it narrows it; assign its fields instead`, at.start, at.end);
+    }
+    const from = this.host.state.facts.findIndex((f) => f.has(bindingKey(l.localId)));
+    if (from < 0) return;
+    // Inside a larger expression, a condition could still prove the member it had.
+    if (at.id !== this.host.state.whole) {
+      throw new CompileError("E0109", `can't give '${l.name}' another member inside a larger expression while a check narrows it; assign it as a statement of its own`, at.start, at.end);
+    }
+    this.host.state.changed.push(l.localId);
+    if (this.host.state.targets.some((t) => t.kind === "loop" && (t.facts! as i64) > from)) {
+      throw new CompileError("E0109", `can't give '${l.name}' another member inside a loop here: a check outside the loop narrowed it; assign its fields instead, or check it inside the loop`, at.start, at.end);
+    }
+    for (let i = from as usize; i < this.host.state.facts.length; i++) {
+      // Facts maps may be shared, so a change makes a new one.
+      let copy: Facts = new Map();
+      for (const [k, t] of this.host.state.facts[i]!) copy.set(k, t);
+      copy.set(bindingKey(l.localId), l.type);
+      this.host.state.facts[i] = copy;
+    }
+  }
+
+  // What holds after branches for the bindings they write: each one's types at the ends of the
+  // branches that reach their end, joined. A binding a branch leaves alone has there what the
+  // branch's condition proved, or what held before.
+  joined(this: Mut<this>, after: Facts | undefined, entry: Ref<Facts[]>, branches: Ref<[boolean, Facts, Facts][]>): Facts | undefined {
+    const wrote = new Set(branches.flatMap(([, ends]) => [...ends.keys()]));
+    if (wrote.size === 0) return after;
+    let out: Facts = new Map();
+    if (after !== undefined) for (const [l, t] of after) if (![...wrote].some((w) => covers(w, l))) out.set(l, t);
+    for (const id of wrote) {
+      if (isPath(id)) continue;
+      const declared = this.host.cx.tables.arenas.localOf(keyId(id)).type;
+      const types = branches.filter(([leaves]) => !leaves).map(([, ends, proved]) => ends.get(id) ?? proved.get(id) ?? factIn(entry, id) ?? declared);
+      if (types.length === 0) continue;
+      const t = this.host.cx.tables.typing.unionType(types);
+      if (t !== declared) out.set(id, t);
+    }
+    return out;
+  }
+
+  // A variable given a whole value holds one of its declared members the value can be.
+  settles(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>): Facts | undefined {
+    const now = this.host.cx.tables.rewrites.rewritten(e.target);
+    const target: Ref<Expr> = now !== undefined ? now : e.target;
+    const id = target.kind === "ident" ? this.host.locals().get(target) : undefined;
+    const given = this.host.types().get(e.value);
+    if (id === undefined || given === undefined) return undefined;
+    const lType = this.host.cx.tables.arenas.localOf(id).type;
+    const declared = recOf(this.host.cx.tables.typing, lType);
+    if (declared?.kind !== "union" || this.host.cx.tables.typing.holdsRef(lType) || !this.host.narrowableId(id)) return undefined;
+    const l = { localId: id, type: lType };
+    const r = recOf(this.host.cx.tables.typing, given);
+    const parts = r?.kind === "union" ? r.members : [given];
+    const kept = declared.members.filter((m) => parts.some((p) => this.host.cx.tables.typing.fits(p, m)));
+    if (parts.some((p) => !kept.some((m) => this.host.cx.tables.typing.fits(p, m)))) return undefined;
+    const t = this.host.cx.tables.typing.unionType(kept);
+    if (t === l.type) return undefined;
+    let out: Facts = new Map();
+    out.set(bindingKey(l.localId), t);
+    return out;
+  }
+}
+
+// The fields every one of these object, class or interface types has, which a destructuring
+// typo may have meant.
+function sharedFields(typing: Ref<Typing>, members: Ref<Type[]>): string[] {
+  let out: string[] = [];
+  if (members.length === 0) return out;
+  const first = members[0]!;
+  if (typeof first === "string") return out;
+  for (const f of typing.fieldsOf(first)) {
+    if (members.every((m) => typeof m !== "string" && typing.field(m as ClassType | ObjectType, f.name) !== undefined)) out.push(f.name);
+  }
+  return out;
+}

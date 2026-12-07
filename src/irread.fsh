@@ -255,6 +255,8 @@ export class Func {
   returns: i64 = T_VOID;
   symbol: i64 = -1;
   hasLandingPads: boolean = false;
+  // The call arguments marked `signext`, by operand.
+  signedArgs: i64[] = [];
   // Constant aggregates used as operands: their bytes and the symbols in them.
   blobFirst: i64[] = [];
   blobLen: i64[] = [];
@@ -960,18 +962,21 @@ export class Ir {
   }
 
   // Skips parameter and return attributes up to a value.
-  attributes(this: Mut<this>): void {
+  // Skips a value's attributes, giving whether `signext` was one.
+  attributes(this: Mut<this>): boolean {
+    let signedArg = false;
     while (true) {
       this.spaces();
       const c = this.at();
-      if (c === PERCENT || c === AT || c === COMMA || c === 41 || c === 123 || c === 91 || c === 60 || c === 45 || (c >= 48 && c <= 57) || c === 99 && this.src[this.pos + 1]! === QUOTE) return;
+      if (c === PERCENT || c === AT || c === COMMA || c === 41 || c === 123 || c === 91 || c === 60 || c === 45 || (c >= 48 && c <= 57) || c === 99 && this.src[this.pos + 1]! === QUOTE) return signedArg;
       const save = this.pos;
       if (this.eat("true") || this.eat("false") || this.eat("null") || this.eat("undef") || this.eat("poison") || this.eat("zeroinitializer") || this.eat("getelementptr") || this.eat("ptrtoint") || this.eat("inttoptr") || this.eat("bitcast")) {
         this.pos = save;
-        return;
+        return signedArg;
       }
       const n = this.word();
-      if (n === 0) return;
+      if (n === 0) return signedArg;
+      if (n === 7 && isNamed(this.src, save, 7, "signext")) signedArg = true;
       // `align 8`, `dereferenceable(8)`, `byval(T)`.
       if (this.at() === 40) {
         let depth = 0;
@@ -1416,7 +1421,10 @@ export class Ir {
     this.spaces();
     if (this.at() !== 41) {
       while (true) {
-        this.typed();
+        const t = this.type();
+        const signedArg = this.attributes();
+        const o = this.operand(t);
+        if (signedArg) this.f.signedArgs.push(o);
         if (!this.comma()) break;
       }
     }

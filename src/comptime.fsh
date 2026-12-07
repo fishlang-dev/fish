@@ -1,57 +1,21 @@
 import assert from "node:assert";
-import type { Instance } from "./check.fsh";
-import type { Body } from "./classes.fsh";
-import { bodyOf, type Arenas, type InstanceId, type LocalId } from "./arenas.fsh";
+import { bodyOf, type Arenas, type InstanceId, type LocalId, type Instance, type Body } from "./arenas.fsh";
 import { CompileError, NOTE } from "./diag.fsh";
 import { nextId } from "./ids.fsh";
 import { clonePattern, cloneStmts } from "./rebuild.fsh";
 import { readFileSync } from "node:fs";
-import { fileAt, stdModuleAt } from "./program.fsh";
+import { FILE_SPAN, fileAt, stdModuleAt } from "./program.fsh";
 import { readable, type Reads } from "./reads.fsh";
 import { sizeOf } from "./sizes.fsh";
-import { built, quoted, type Builder, type Free } from "./quote.fsh";
-import { integerMethod } from "./values.fsh";
+import { built, quoted, type Builder } from "./quote.fsh";
 import type { Expr, Param, Pattern, Span, Stmt } from "./parser.fsh";
-import { timingEnd, timingStart, type Started, type Tables } from "./compilation.fsh";
+import { timingEnd, timingStart, type ReadsAt, type Started, type Tables, type Free, type Record, type Items, type Variant, type Table, type Member, type Place, type Value, type Step } from "./compilation.fsh";
 import { integerInfo, range, redundantBang, type LiteralType, isFloat, isInteger, type ClassType, type Integer, type MapType, type ObjectType, type Type, type UnionType, type VariantType, type Typing } from "./typing.fsh";
+import { integerMethod } from "./context.fsh";
 
 // Comptime: Fish code run while compiling, by interpreting the checked program. What it computes
 // is baked into the binary. It is pure computation: anything that would reach outside the
 // program, or wait, is refused at the comptime site.
-
-// An object or a class instance, its fields by name (a base's among them).
-// A quote's value, and a clone of one, holds `quote`, naming its entries in the quote tables.
-export type Record = { kind: "record"; type: ObjectType | ClassType; fields: Map<string, Value>; quote?: usize };
-export type Items = { kind: "array"; items: Value[]; quote?: usize };
-// A data-carrying enum's member and its payload.
-export type Variant = { kind: "variant"; type: VariantType; args: Value[] };
-// An Atomic or a Lock a top-level const holds: a global the program changes at run time, made
-// while compiling but never used then.
-export type Interior = { kind: "interior"; value: Value };
-// A Map, a Set (each value undefined) or a dictionary: its entries in the order they were made,
-// by a string naming the key, as JavaScript's Map compares keys by value.
-export type Table = { kind: "map"; type: MapType; entries: Map<string, [Value, Value]> };
-// A value in a union, and which member it is, as the program's tag says.
-export type Member = { kind: "member"; type: Type; value: Value };
-
-// A value while compiling: an integer as a bigint, a float as a number, a boolean, a string,
-// null for an empty Option, or an aggregate. Objects are values in Fish, moved rather than shared,
-// so a JS reference stands for one.
-export type Value = bigint | f64 | boolean | string | null | undefined | Record | Items | Variant | Interior | Table | Member | Place;
-
-// A step from a value into one of its parts: a field by name, or an element by index.
-type Step = { kind: "field"; name: string } | { kind: "element"; index: bigint };
-
-// Where a value lives, as a `Mut` holds it: reading and writing go through to it. Values are
-// owned trees, so a local's place, or a temporary's, is its frame and the steps into it. A
-// string's character can't be written. An element's or character's index was checked against
-// the length when the place was taken, `before` counting a rest tuple's fixed elements. An
-// accessor's runs its getter and setter, which only the interpreter can.
-export type Place =
-  | { kind: "place"; of: "local"; frame: usize; local: LocalId; path: Step[] }
-  | { kind: "place"; of: "temp"; frame: usize; index: usize; path: Step[] }
-  | { kind: "place"; of: "accessor"; self: Place; name: string; getter: InstanceId | undefined; setter: InstanceId; at: Span }
-  | { kind: "place"; of: "char"; text: string; index: bigint; length: bigint; before: bigint; at: Span };
 
 // The most steps one evaluation may take and the deepest its calls may nest, unless the session
 // gives its own, and the longest string it may make.
@@ -121,7 +85,6 @@ function span<S extends Span>(at: Ref<S>): Span {
 // A call's locals, the temporaries its places name, and the place of its `this`; a generator's
 // call, what it has yielded so far.
 type Frame = { instance: InstanceId; locals: Map<LocalId, Value>; temps: Map<usize, Value>; self: Place | undefined; generator: boolean; yields: Value[] };
-
 
 // What runs comptime code: the compilation's tables, and checking a function before comptime
 // runs it, as a comptime argument may call one the checker hasn't reached yet.
@@ -520,7 +483,6 @@ class Interpreter<H extends ComptimeHost> {
     return this.extend(held, step);
   }
 
-
   // A block's statements; the checker lets no `return`, `break` or `continue` leave it.
   /** @throws {CompileError | Jump | Return | Stop | Thrown} */
   block(this: Mut<this>, f: usize, body: Ref<Stmt[]>): Value {
@@ -568,14 +530,14 @@ class Interpreter<H extends ComptimeHost> {
     if (++this.steps > limit) throw new Stop(`this comptime code took more than ${grouped(limit)} steps; is there a loop that never ends? if it ends, raise the limit with --comptime-steps <n>`, span(at), false);
   }
 
-  // `readText` and `readBytes` from std:comptime: a file of the package, which its fish.toml lists
-  // under `[comptime] reads`, as text or as its bytes.
+  // `readText` and `readBytes` from std:comptime: a file of the package holding the code that
+  // calls them, which its fish.toml lists under `[comptime] reads`, as text or as its bytes.
   /** @throws {Stop} */
   private readFile<S extends Span>(this: Mut<this>, name: string, args: Value[], at: Ref<S>): Value {
     let given = args;
     const written = given.length > 0 ? given.shift()! : undefined;
     if (typeof written !== "string") throw new Stop(`'${name}' takes the file's path as a string`, span(at), false);
-    const reads: Ref<Reads | undefined> = this.host.tables.reads;
+    const reads = this.readsAt(at.start);
     if (reads === undefined) throw new Stop(`'${name}' reads only files fish.toml lists, and this package lists none; add them under [comptime], as in reads = ["${written}"]`, span(at), false);
     const found = readable(reads!, written);
     if ("why" in found) throw new Stop(found.why, span(at), false);
@@ -587,6 +549,18 @@ class Interpreter<H extends ComptimeHost> {
     } catch (_e) {
       throw new Stop(`'${written}' can't be read`, span(at), false);
     }
+  }
+
+  // The reads of the package holding the file at `offset`; the entry's package's for code the
+  // program's files don't hold, such as a macro's expansion.
+  private readsAt(offset: usize): Reads | undefined {
+    const all: Ref<ReadsAt | undefined> = this.host.tables.readsAt;
+    if (all !== undefined) {
+      const found = all!.findLast((r) => offset >= r.base);
+      if (found !== undefined && offset - found!.base < (FILE_SPAN as usize)) return found!.reads === undefined ? undefined : found!.reads!.clone();
+    }
+    const entry: Ref<Reads | undefined> = this.host.tables.reads;
+    return entry === undefined ? undefined : entry!.clone();
   }
 
   // `typeName`, `fieldsOf` and `variantsOf` from std:comptime: what the instance's type argument
@@ -691,7 +665,6 @@ class Interpreter<H extends ComptimeHost> {
     if (p.of === "local") this.frames[p.frame]!.locals.set(p.local, next);
     else this.frames[p.frame]!.temps.set(p.index, next);
   }
-
 
   // A value without a union's tag, read through a `Mut`'s place.
   /** @throws {CompileError | Jump | Stop | Thrown} */
@@ -1676,7 +1649,6 @@ class Interpreter<H extends ComptimeHost> {
     }
   }
 
-
   /** @throws {Stop} */
   private tooLong<S extends Span>(this: Mut<this>, at: Ref<S>): never {
     throw new Stop(`this comptime code made a string longer than ${grouped(LONGEST as i64)} characters`, span(at), false);
@@ -2035,7 +2007,7 @@ class Interpreter<H extends ComptimeHost> {
       const y = floatOfValue(b);
       const v = op === "+" ? x + y : op === "-" ? x - y : op === "*" ? x * y : op === "/" ? x / y : op === "%" ? x % y : op === "**" ? x ** y : undefined;
       if (v === undefined) return this.unsupported(`'${op}' on floats`, at);
-      return fit(v, type as "f32" | "f64");
+      return fit(v, type);
     }
     if (type === "bigint") return this.bigNumeric(op, a as bigint, b as bigint, at);
     if (!isInteger(type)) {

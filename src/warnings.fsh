@@ -1,5 +1,4 @@
-import { bodyOf, type Arenas, type InstanceId, type LocalId } from "./arenas.fsh";
-import type { Body, Instance } from "./check.fsh";
+import { bodyOf, type Arenas, type InstanceId, type LocalId, type Instance, type Body } from "./arenas.fsh";
 import type { Tables } from "./compilation.fsh";
 import { CompileError } from "./diag.fsh";
 import { isTrue } from "./flow.fsh";

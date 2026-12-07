@@ -1,16 +1,15 @@
 import type { Tables } from "./compilation.fsh";
-import { bodyOf } from "./arenas.fsh";
+import { bodyOf, type Body } from "./arenas.fsh";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { InstanceId } from "./arenas.fsh";
 import type { Checked } from "./check.fsh";
-import type { Body } from "./classes.fsh";
-import type { Type } from "./typing.fsh";
-import { cacheDir } from "./mathlib.fsh";
+import type { Type, RustClass } from "./typing.fsh";
 import type { RustDependency } from "./manifest.fsh";
 import type { RustCrate } from "./modules.fsh";
-import { crossed, dropSymbol, rustClassOf, rustSymbol, trusted, type Crossing, type RustClass, type RustName } from "./rust.fsh";
+import { crossed, dropSymbol, rustClassOf, rustSymbol, trusted, type Crossing, type RustName } from "./rust.fsh";
+import { cacheDir } from "./target.fsh";
 
 // Rust functions reach Fish through a shim crate fishc generates: one `extern "C"` function per
 // Rust function the program declares, which catches a panic and hands its message back to the

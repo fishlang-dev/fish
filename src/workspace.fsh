@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { CompileError } from "./diag.fsh";
-import { dependenciesIn, inManifest, MANIFEST, parseToml, readManifest, type Dependency, type Manifest, type SpannedValue } from "./manifest.fsh";
+import { dependenciesIn, inManifest, MANIFEST, parseToml, readManifest, type Dependency, type Manifest, type SpannedValue, packageTable, spanOf } from "./manifest.fsh";
 
 // A package of a workspace, by its name and real directory.
 export type Member = { name: string; dir: string };
@@ -184,4 +184,30 @@ export function inherited(manifest: Manifest): Manifest {
   let out = manifest;
   out.dependencies = deps;
   return out;
+}
+
+// Reads and checks the manifest at `file`, whose entry, or lib, must exist when `needs` says so.
+// An error in it renders against it, wherever it was reached from.
+/** @throws {CompileError | IoError} */
+export function loadManifest(file: string, needs?: "entry" | "lib"): Manifest {
+  const src = readFileSync(file, "utf8");
+  try {
+    const manifest = inherited(readManifest(src, dirname(file)));
+    const pkg = packageTable(src);
+    for (const field of ["entry", "lib"]) {
+      const at = spanOf(pkg, field);
+      const named = field === "entry" ? manifest.entry : manifest.lib;
+      const path = join(manifest.dir, named);
+      if (!existsSync(path)) {
+        if (field === needs) throw new CompileError("E0905", `the ${field} '${named}' doesn't exist; create it, or name another with ${field} = "..."`, at.start, at.end);
+        continue;
+      }
+      // A dependency's link can't carry the file out of the package either; the program's own may.
+      if (needs === "lib" && !realpathSync(path).startsWith(realpathSync(manifest.dir) + sep)) throw new CompileError("E0905", `the ${field} '${named}' leads outside the package; it is a file inside it`, at.start, at.end);
+    }
+    return manifest;
+  } catch (e) {
+    if (e instanceof CompileError) throw inManifest(e, file, src);
+    throw e;
+  }
 }

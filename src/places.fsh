@@ -1,5 +1,4 @@
-import type { Arenas } from "./arenas.fsh";
-import type { Instance } from "./check.fsh";
+import type { Arenas, Instance } from "./arenas.fsh";
 import { CompileError } from "./diag.fsh";
 import type { NodeMap } from "./nodes.fsh";
 import type { Expr } from "./parser.fsh";

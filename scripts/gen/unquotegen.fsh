@@ -12,7 +12,7 @@ const HEADER = `// Generated from the parser's AST types by \`fishc run scripts/
 // A value a macro made while compiling, of an \`Ast\` type, as the syntax tree it stands for: each
 // record a node of its kind, its fields read by name, an absent part \`undefined\`, and a node made
 // from one given a fresh id once its parts have theirs.
-import type { Value } from "./comptime.fsh";
+import type { Value } from "./compilation.fsh";
 import { nextId, type Ids } from "./ids.fsh";
 `;
 

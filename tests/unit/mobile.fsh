@@ -145,8 +145,7 @@ function ran(args: string[], what: string): string {
 test("the Swift wrapper runs in the iOS Simulator", () => {
   const sim = process.env.FISH_TEST_IOS_SIM ?? "";
   if (sim === "" || process.platform !== "darwin") {
-    console.log("skip: running the Swift wrapper needs FISH_TEST_IOS_SIM, a simulator's UDID from 'xcrun simctl list devices'");
-    return;
+    skip("running the Swift wrapper needs FISH_TEST_IOS_SIM, a simulator's UDID from 'xcrun simctl list devices'");
   }
   const root = scratch("fish-mobile-ios-");
   try {
@@ -179,8 +178,7 @@ function androidSdk(): string {
 test("the Kotlin wrapper runs in an Android emulator", () => {
   const avd = process.env.FISH_TEST_ANDROID_EMU ?? "";
   if (avd === "") {
-    console.log("skip: running the Kotlin wrapper needs FISH_TEST_ANDROID_EMU, an AVD name from 'emulator -list-avds', with kotlinc on PATH");
-    return;
+    skip("running the Kotlin wrapper needs FISH_TEST_ANDROID_EMU, an AVD name from 'emulator -list-avds', with kotlinc on PATH");
   }
   const sdk = androidSdk();
   const adb = join(sdk, "platform-tools", "adb");
@@ -216,8 +214,7 @@ test("the Kotlin wrapper runs in an Android emulator", () => {
 test("the Turbo Module compiles against React Native's headers", () => {
   const rn = process.env.FISH_TEST_RN ?? "";
   if (rn === "") {
-    console.log("skip: compiling the Turbo Module needs FISH_TEST_RN, a react-native package directory");
-    return;
+    skip("compiling the Turbo Module needs FISH_TEST_RN, a react-native package directory");
   }
   const root = scratch("fish-mobile-rn-");
   try {

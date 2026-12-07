@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cacheDir } from "./mathlib.fsh";
+import { cacheDir } from "./target.fsh";
 
 // The server's source. It holds no backtick, backslash or dollar-brace, so it is kept here as written.
 const SERVER = `// The mock server 'fishc mock' runs: an OpenAPI 3.1 document's routes answered with JSON made up

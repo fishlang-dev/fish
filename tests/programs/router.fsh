@@ -1078,6 +1078,32 @@ async function main(): Promise<void> {
   const spec = await state.handle(new Request("http://h/spec"));
   console.log(spec.status, spec.headers.get("content-type") ?? "");
 }
+// case: router_docs
+// expect: 200 text/html; charset=utf-8
+// expect: true true true true true
+// expect: true true true
+// expect: false
+// expect: 200 text/html; charset=utf-8
+// The page is rendered from the program's OpenAPI document while compiling: each route's method,
+// path, parameters and bodies as types, named schemas linked, and no script.
+type NewUser = { name: string; age?: i64 };
+type User = { id: i64; name: string };
+async function main(): Promise<void> {
+  let app = new Router();
+  app.post("/users", async (_req, body: NewUser): Promise<User> => ({ id: 1, name: body.name }));
+  app.docs("/docs");
+  app.get("/items/:id", async (_req): Promise<i64[]> => [1, 2]);
+  const res = await app.handle(new Request("http://h/docs"));
+  const page = await res.text();
+  console.log(res.status, res.headers.get("content-type") ?? "");
+  console.log(page.startsWith("<!DOCTYPE html>"), page.includes("<code>/users</code>"), page.includes("<code>/items/{id}</code>"), page.includes(">post</span>"), page.includes(">get</span>"));
+  console.log(page.includes("{ age?: integer; name: string }"), page.includes("integer[]"), page.includes("<code>id</code></td><td>path</td>"));
+  console.log(page.includes("<script"));
+  let state = new Router().state(1);
+  state.docs("/reference");
+  const ref = await state.handle(new Request("http://h/reference"));
+  console.log(ref.status, ref.headers.get("content-type") ?? "");
+}
 // case: router_routes
 // expect: GET / false
 // expect: POST /users false

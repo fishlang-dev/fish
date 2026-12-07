@@ -1,0 +1,851 @@
+// The bytes of JavaScript white space or a line terminator starting at p, or 0: what parseInt,
+// parseFloat and Number skip.
+static int64_t fsh_js_space(const unsigned char *p, int64_t n) {
+  if (n >= 1 && (p[0] == ' ' || (p[0] >= '\t' && p[0] <= '\r'))) return 1;
+  if (n >= 2 && p[0] == 0xC2 && p[1] == 0xA0) return 2;
+  if (n < 3) return 0;
+  if (p[0] == 0xE1 && p[1] == 0x9A && p[2] == 0x80) return 3;
+  if (p[0] == 0xE2 && p[1] == 0x80 && (p[2] <= 0x8A || p[2] == 0xA8 || p[2] == 0xA9 || p[2] == 0xAF)) return 3;
+  if (p[0] == 0xE2 && p[1] == 0x81 && p[2] == 0x9F) return 3;
+  if (p[0] == 0xE3 && p[1] == 0x80 && p[2] == 0x80) return 3;
+  if (p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) return 3;
+  return 0;
+}
+
+static int64_t fsh_js_skip(const unsigned char *p, int64_t n) {
+  int64_t i = 0, w;
+  while (i < n && (w = fsh_js_space(p + i, n - i)) > 0) i += w;
+  return i;
+}
+
+static int fsh_digit(unsigned char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'z') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'Z') return c - 'A' + 10;
+  return 99;
+}
+
+// JavaScript's parseInt, its NaN as a false result: white space, a sign, '0x' when the radix is
+// 16 or not given (0), then the longest run of digits. A value past the i64 range is false too.
+int fsh_rt_parse_int(fsh_str *s, int64_t radix, int64_t *out) {
+  FSH_OPEN(s);
+  const unsigned char *p = s ? (const unsigned char *)s->bytes : NULL;
+  int64_t n = s ? s->length : 0, i = fsh_js_skip(p, n);
+  FSH_ASSUME(i >= 0 && i <= n); // skipping white space stays within the string
+  int negative = i < n && p[i] == '-';
+  if (i < n && (p[i] == '-' || p[i] == '+')) i++;
+  if (radix != 0 && (radix < 2 || radix > 36)) return 0;
+  if ((radix == 0 || radix == 16) && i + 1 < n && p[i] == '0' && (p[i + 1] == 'x' || p[i + 1] == 'X')) {
+    i += 2;
+    radix = 16;
+  }
+  if (radix == 0) radix = 10;
+  int64_t v = 0, start = i;
+  for (; i < n && fsh_digit(p[i]) < radix; i++) {
+    int64_t d = fsh_digit(p[i]);
+    if (__builtin_mul_overflow(v, radix, &v) || (negative ? __builtin_sub_overflow(v, d, &v) : __builtin_add_overflow(v, d, &v))) return 0;
+  }
+  *out = v;
+  return i > start;
+}
+
+// The length of the longest StrDecimalLiteral at p, without its sign: digits with an optional
+// fraction, or a fraction alone, then an optional exponent, or 'Infinity'; 0 when there is none.
+static int64_t fsh_js_decimal(const unsigned char *p, int64_t n) {
+  if (n >= 8 && memcmp(p, "Infinity", 8) == 0) return 8;
+  int64_t i = 0, digits = 0;
+  while (i < n && p[i] >= '0' && p[i] <= '9') i++, digits++;
+  if (i < n && p[i] == '.') {
+    i++;
+    while (i < n && p[i] >= '0' && p[i] <= '9') i++, digits++;
+  }
+  if (digits == 0) return 0;
+  if (i < n && (p[i] == 'e' || p[i] == 'E')) {
+    int64_t j = i + 1;
+    if (j < n && (p[j] == '+' || p[j] == '-')) j++;
+    if (j < n && p[j] >= '0' && p[j] <= '9') {
+      while (j < n && p[j] >= '0' && p[j] <= '9') j++;
+      i = j;
+    }
+  }
+  return i;
+}
+
+// The double a decimal literal of 'length' bytes at p reads as, sign included.
+static double fsh_js_strtod(const unsigned char *p, int64_t length) {
+  int negative = length > 0 && p[0] == '-';
+  int64_t sign = length > 0 && (p[0] == '-' || p[0] == '+');
+  if (length - sign == 8 && memcmp(p + sign, "Infinity", 8) == 0) return negative ? -INFINITY : INFINITY;
+  char *text = fsh_rt_alloc(length + 1);
+  memcpy(text, p, length);
+  text[length] = 0;
+  double v = strtod(text, NULL);
+  fsh_rt_free(text);
+  return v;
+}
+
+// JavaScript's parseFloat, its NaN as a false result: white space, then the longest decimal
+// literal with an optional sign.
+int fsh_rt_parse_float(fsh_str *s, double *out) {
+  FSH_OPEN(s);
+  const unsigned char *p = s ? (const unsigned char *)s->bytes : NULL;
+  int64_t n = s ? s->length : 0, i = fsh_js_skip(p, n);
+  FSH_ASSUME(i >= 0 && i <= n); // skipping white space stays within the string
+  int64_t sign = i < n && (p[i] == '-' || p[i] == '+');
+  int64_t length = fsh_js_decimal(p + i + sign, n - i - sign);
+  if (length == 0) return 0;
+  *out = fsh_js_strtod(p + i, sign + length);
+  return 1;
+}
+
+// JavaScript's Number of a string, its NaN as a false result: the whole string less white space
+// at both ends is empty, giving 0, a '0x', '0o' or '0b' integer, or a decimal literal.
+int fsh_rt_parse_number(fsh_str *s, double *out) {
+  FSH_OPEN(s);
+  const unsigned char *p = s ? (const unsigned char *)s->bytes : NULL;
+  int64_t n = s ? s->length : 0, i = fsh_js_skip(p, n);
+  FSH_ASSUME(i >= 0 && i <= n); // skipping white space stays within the string
+  for (int64_t k = 1; n > i && k <= 3 && k <= n - i;) {
+    if (fsh_js_space(p + n - k, k) == k) {
+      n -= k;
+      k = 1;
+    } else k++;
+  }
+  if (i == n) {
+    *out = 0;
+    return 1;
+  }
+  if (n - i > 2 && p[i] == '0') {
+    int radix = p[i + 1] == 'x' || p[i + 1] == 'X' ? 16 : p[i + 1] == 'o' || p[i + 1] == 'O' ? 8 : p[i + 1] == 'b' || p[i + 1] == 'B' ? 2 : 0;
+    if (radix != 0) {
+      // The top 64 bits, the last one also standing for any 1 below them, round once to a
+      // double as an exact value would.
+      int bits = radix == 16 ? 4 : radix == 8 ? 3 : 1, used = 0, sticky = 0;
+      uint64_t top = 0;
+      int64_t shift = 0;
+      for (int64_t k = i + 2; k < n; k++) {
+        int d = fsh_digit(p[k]);
+        if (d >= radix) return 0;
+        for (int b = bits - 1; b >= 0; b--) {
+          int bit = (d >> b) & 1;
+          if (used == 0 && bit == 0) continue;
+          if (used < 64) {
+            top = top << 1 | bit;
+            used++;
+          } else {
+            shift++;
+            sticky |= bit;
+          }
+        }
+      }
+      *out = ldexp((double)(top | (uint64_t)sticky), (int)(shift > 2000 ? 2000 : shift));
+      return 1;
+    }
+  }
+  int64_t sign = p[i] == '-' || p[i] == '+';
+  int64_t length = fsh_js_decimal(p + i + sign, n - i - sign);
+  if (length == 0 || length != n - i - sign) return 0;
+  *out = fsh_js_strtod(p + i, n - i);
+  return 1;
+}
+
+// A float as console.log prints one, which, unlike String(x), keeps the sign of -0.
+char *fsh_rt_format_f64(double x, char *out) { return x == 0 && signbit(x) ? strcpy(out, "-0") : fsh_format(x, 0, out); }
+
+fsh_str *fsh_rt_str_from_f64(double x);
+
+// JavaScript's toFixed: the integer nearest x times 10 to the digits, the larger of two equally
+// near, from x's exact decimal expansion, which printf gives; NaN and anything from 1e21 up
+// print as they otherwise would.
+fsh_str *fsh_rt_to_fixed(double x, int64_t f) {
+  if (x != x || fabs(x) >= 1e21) return fsh_rt_str_from_f64(x);
+  char exact[1200];
+  snprintf(exact, sizeof exact, "%.1100f", fabs(x));
+  int64_t whole = strchr(exact, '.') - exact;
+  char *digits = fsh_rt_alloc(whole + f + 3);
+  digits[0] = '0';
+  memcpy(digits + 1, exact, whole);
+  memcpy(digits + 1 + whole, exact + whole + 1, f);
+  if (exact[whole + 1 + f] >= '5') {
+    int64_t i = whole + f;
+    for (; digits[i] == '9'; i--) digits[i] = '0';
+    digits[i]++;
+  }
+  int64_t lead = digits[0] == '0' ? 1 : 0;
+  char *out = fsh_rt_alloc(whole + f + 4);
+  int64_t n = 0;
+  if (x < 0) out[n++] = '-';
+  memcpy(out + n, digits + lead, whole + 1 - lead);
+  n += whole + 1 - lead;
+  if (f > 0) {
+    out[n++] = '.';
+    memcpy(out + n, digits + 1 + whole, f);
+    n += f;
+  }
+  fsh_str *s = fsh_str_of(out, n);
+  fsh_rt_free(digits);
+  fsh_rt_free(out);
+  return s;
+}
+
+static int fsh_digits128(unsigned __int128 magnitude, int negative, char *out);
+
+fsh_str *fsh_rt_int_to_fixed(__int128 v, int32_t is_signed, int64_t f) {
+  char text[41];
+  int negative = is_signed && v < 0;
+  int n = fsh_digits128(negative ? -(unsigned __int128)v : (unsigned __int128)v, negative, text);
+  fsh_str *s = fsh_str_new(n + (f > 0 ? f + 1 : 0));
+  memcpy(s->own, text, n);
+  if (f > 0) {
+    s->own[n] = '.';
+    memset(s->own + n + 1, '0', f);
+  }
+  return fsh_str_done(s);
+}
+fsh_str *fsh_rt_str_from_f32(float x);
+
+// toString(radix) on an integer: its exact digits, as a bigint's.
+fsh_str *fsh_rt_int_radix(__int128 v, int32_t is_signed, int64_t radix) {
+  int negative = is_signed && v < 0;
+  unsigned __int128 rest = negative ? -(unsigned __int128)v : (unsigned __int128)v;
+  char text[130];
+  int at = sizeof text;
+  do {
+    text[--at] = "0123456789abcdefghijklmnopqrstuvwxyz"[(int)(rest % (unsigned)radix)];
+    rest /= (unsigned)radix;
+  } while (rest);
+  if (negative) text[--at] = '-';
+  return fsh_str_of(text + at, sizeof text - at);
+}
+
+// The exponent of x read as an integer times 2 to it, as V8's Double::Exponent gives it.
+static int fsh_double_exponent(double x) {
+  uint64_t bits;
+  memcpy(&bits, &x, sizeof bits);
+  int biased = (int)((bits >> 52) & 0x7ff);
+  return biased == 0 ? -1074 : biased - 1075;
+}
+
+// toString(radix) on a float, as V8's DoubleToRadixCString writes it: fraction digits only
+// while they still tell doubles apart, rounded half to even, and integer digits past the
+// double's precision written as zeros. Radix 10 is String(x).
+fsh_str *fsh_rt_float_radix(double x, int32_t single, int64_t radix) {
+  if (radix == 10) return single ? fsh_rt_str_from_f32((float)x) : fsh_rt_str_from_f64(x);
+  if (x != x) return fsh_rt_str_from_cstring("NaN");
+  if (isinf(x)) return fsh_rt_str_from_cstring(x < 0 ? "-Infinity" : "Infinity");
+  static const char chars[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+  char buffer[2200];
+  int integer_cursor = sizeof buffer / 2;
+  int fraction_cursor = integer_cursor;
+  int negative = x < 0;
+  if (negative) x = -x;
+  double integer = floor(x);
+  double fraction = x - integer;
+  double delta = 0.5 * (nextafter(x, INFINITY) - x);
+  if (delta < nextafter(0.0, 1.0)) delta = nextafter(0.0, 1.0);
+  if (fraction >= delta) {
+    buffer[fraction_cursor++] = '.';
+    do {
+      fraction *= radix;
+      delta *= radix;
+      int digit = (int)fraction;
+      buffer[fraction_cursor++] = chars[digit];
+      fraction -= digit;
+      if (fraction > 0.5 || (fraction == 0.5 && (digit & 1))) {
+        if (fraction + delta > 1) {
+          for (;;) {
+            fraction_cursor--;
+            if (fraction_cursor == (int)sizeof buffer / 2) {
+              integer += 1;
+              break;
+            }
+            char c = buffer[fraction_cursor];
+            int last = c > '9' ? c - 'a' + 10 : c - '0';
+            if (last + 1 < radix) {
+              buffer[fraction_cursor++] = chars[last + 1];
+              break;
+            }
+          }
+          break;
+        }
+      }
+    } while (fraction >= delta);
+  }
+  while (fsh_double_exponent(integer / radix) > 0) {
+    integer /= radix;
+    buffer[--integer_cursor] = '0';
+  }
+  do {
+    double remainder = fmod(integer, (double)radix);
+    buffer[--integer_cursor] = chars[(int)remainder];
+    integer = (integer - remainder) / radix;
+  } while (integer > 0);
+  if (negative) buffer[--integer_cursor] = '-';
+  return fsh_str_of(buffer + integer_cursor, fraction_cursor - integer_cursor);
+}
+
+char *fsh_rt_format_f32(float x, char *out) { return x == 0 && signbit(x) ? strcpy(out, "-0") : fsh_format(x, 1, out); }
+
+fsh_str *fsh_rt_str_from_f64(double x) {
+  char text[32];
+  fsh_format(x, 0, text);
+  return fsh_str_of(text, strlen(text));
+}
+
+fsh_str *fsh_rt_str_from_f32(float x) {
+  char text[32];
+  fsh_format(x, 1, text);
+  return fsh_str_of(text, strlen(text));
+}
+
+// JSON text being written, in a buffer that doubles as it fills.
+typedef struct fsh_json_out {
+  char *bytes;
+  int64_t length;
+  int64_t room;
+} fsh_json_out;
+
+fsh_json_out *fsh_rt_json_new(void) {
+  fsh_json_out *w = fsh_rt_alloc(sizeof(fsh_json_out));
+  w->room = 64;
+  w->length = 0;
+  w->bytes = fsh_rt_alloc(w->room);
+  return w;
+}
+
+void fsh_rt_json_raw(fsh_json_out *w, const char *p, int64_t n) {
+  if (w->length + n > w->room) {
+    int64_t room = w->room * 2;
+    while (room < w->length + n) room *= 2;
+    char *bytes = fsh_rt_alloc(room);
+    memcpy(bytes, w->bytes, w->length);
+    fsh_rt_free(w->bytes);
+    w->bytes = bytes;
+    w->room = room;
+  }
+  memcpy(w->bytes + w->length, p, n);
+  w->length += n;
+}
+
+#ifdef __linux__
+// A checked 128-bit multiply, which LLVM calls for and libgcc doesn't have: the product, wrapped,
+// and whether it overflowed. Weak, so compiler-rt's own is the one used where that is linked.
+__attribute__((weak)) __int128 __muloti4(__int128 a, __int128 b, int *overflow) {
+  const __int128 lowest = (__int128)((unsigned __int128)1 << 127);
+  const __int128 highest = ~lowest;
+  __int128 product = (__int128)((unsigned __int128)a * (unsigned __int128)b);
+  *overflow = 0;
+  if (a == lowest) { *overflow = b != 0 && b != 1; return product; }
+  if (b == lowest) { *overflow = a != 0 && a != 1; return product; }
+  __int128 x = a < 0 ? -a : a;
+  __int128 y = b < 0 ? -b : b;
+  if (x < 2 || y < 2) return product;
+  *overflow = (a < 0) == (b < 0) ? x > highest / y : x > lowest / -y;
+  return product;
+}
+#endif
+
+// A 128-bit integer's decimal digits, which printf can't write: its length in out, which holds 41.
+static int fsh_digits128(unsigned __int128 magnitude, int negative, char *out) {
+  char reversed[40];
+  int n = 0;
+  do {
+    reversed[n++] = (char)('0' + (int)(magnitude % 10));
+    magnitude /= 10;
+  } while (magnitude);
+  int length = 0;
+  if (negative) out[length++] = '-';
+  while (n) out[length++] = reversed[--n];
+  out[length] = 0;
+  return length;
+}
+
+static int fsh_i128_digits(__int128 v, char *out) {
+  return fsh_digits128(v < 0 ? -(unsigned __int128)v : (unsigned __int128)v, v < 0, out);
+}
+
+char *fsh_rt_format_i128(__int128 v, char *out) { fsh_i128_digits(v, out); return out; }
+char *fsh_rt_format_u128(unsigned __int128 v, char *out) { fsh_digits128(v, 0, out); return out; }
+
+fsh_str *fsh_rt_str_from_i128(__int128 v) {
+  char text[41];
+  fsh_i128_digits(v, text);
+  return fsh_rt_str_from_cstring(text);
+}
+
+fsh_str *fsh_rt_str_from_u128(unsigned __int128 v) {
+  char text[41];
+  fsh_digits128(v, 0, text);
+  return fsh_rt_str_from_cstring(text);
+}
+
+// A bigint: immutable once made and shared by count. Its magnitude is 'length' 32-bit limbs,
+// least significant first, with no zero limb on top; zero has none and is never negative.
+typedef struct fsh_big {
+  int64_t count;
+  int32_t negative;
+  int64_t length;
+  uint32_t limbs[];
+} fsh_big;
+
+static fsh_big *fsh_big_new(int64_t length) {
+  fsh_big *b = fsh_rt_alloc(sizeof(fsh_big) + (length ? length : 1) * sizeof(uint32_t));
+  b->count = 1;
+  b->negative = 0;
+  b->length = length;
+  memset(b->limbs, 0, (length ? length : 1) * sizeof(uint32_t));
+  return b;
+}
+
+static fsh_big *fsh_big_trim(fsh_big *b, int negative) {
+  while (b->length && !b->limbs[b->length - 1]) b->length--;
+  b->negative = b->length ? negative : 0;
+  return b;
+}
+
+// A count below zero marks a constant the compiler made, never counted or freed.
+void fsh_rt_big_retain(fsh_big *b) {
+  if (__atomic_load_n(&b->count, __ATOMIC_RELAXED) >= 0) __atomic_fetch_add(&b->count, 1, __ATOMIC_RELAXED);
+}
+
+void fsh_rt_big_release(fsh_big *b) {
+  if (b && __atomic_load_n(&b->count, __ATOMIC_RELAXED) >= 0 && __atomic_sub_fetch(&b->count, 1, __ATOMIC_ACQ_REL) == 0) fsh_rt_free(b);
+}
+
+static _Noreturn void fsh_big_panic(const char *where, const char *reason) {
+  fflush(NULL);
+  fputs(where, stderr);
+  fsh_rt_panic(reason);
+}
+
+fsh_big *fsh_rt_big_from_u128(unsigned __int128 magnitude, int32_t negative) {
+  fsh_big *b = fsh_big_new(4);
+  for (int i = 0; i < 4; i++) b->limbs[i] = (uint32_t)(magnitude >> (32 * i));
+  return fsh_big_trim(b, negative);
+}
+
+fsh_big *fsh_rt_big_from_i128(__int128 v) {
+  return fsh_rt_big_from_u128(v < 0 ? -(unsigned __int128)v : (unsigned __int128)v, v < 0);
+}
+
+static int fsh_mag_cmp(const fsh_big *a, const fsh_big *b) {
+  if (a->length != b->length) return a->length < b->length ? -1 : 1;
+  for (int64_t i = a->length; i-- > 0;) if (a->limbs[i] != b->limbs[i]) return a->limbs[i] < b->limbs[i] ? -1 : 1;
+  return 0;
+}
+
+int32_t fsh_rt_big_compare(const fsh_big *a, const fsh_big *b) {
+  if (a->negative != b->negative) return a->negative ? -1 : 1;
+  int c = fsh_mag_cmp(a, b);
+  return a->negative ? -c : c;
+}
+
+_Bool fsh_rt_big_equal(const fsh_big *a, const fsh_big *b) { return fsh_rt_big_compare(a, b) == 0; }
+
+static fsh_big *fsh_mag_add(const fsh_big *a, const fsh_big *b, int negative) {
+  if (a->length < b->length) return fsh_mag_add(b, a, negative);
+  fsh_big *r = fsh_big_new(a->length + 1);
+  uint64_t carry = 0;
+  for (int64_t i = 0; i < a->length; i++) {
+    uint64_t t = (uint64_t)a->limbs[i] + (i < b->length ? b->limbs[i] : 0) + carry;
+    r->limbs[i] = (uint32_t)t;
+    carry = t >> 32;
+  }
+  r->limbs[a->length] = (uint32_t)carry;
+  return fsh_big_trim(r, negative);
+}
+
+// |a| - |b|, where |a| >= |b|.
+static fsh_big *fsh_mag_sub(const fsh_big *a, const fsh_big *b, int negative) {
+  fsh_big *r = fsh_big_new(a->length);
+  int64_t borrow = 0;
+  for (int64_t i = 0; i < a->length; i++) {
+    int64_t t = (int64_t)a->limbs[i] - (i < b->length ? b->limbs[i] : 0) - borrow;
+    borrow = t < 0;
+    r->limbs[i] = (uint32_t)(t + (borrow ? ((int64_t)1 << 32) : 0));
+  }
+  return fsh_big_trim(r, negative);
+}
+
+// a + b, with b's sign flipped when flip is set.
+static fsh_big *fsh_big_add(const fsh_big *a, const fsh_big *b, int flip) {
+  int bn = b->length ? b->negative ^ flip : 0;
+  if (a->negative == bn) return fsh_mag_add(a, b, a->negative);
+  return fsh_mag_cmp(a, b) >= 0 ? fsh_mag_sub(a, b, a->negative) : fsh_mag_sub(b, a, bn);
+}
+
+fsh_big *fsh_rt_big_add(const fsh_big *a, const fsh_big *b) { return fsh_big_add(a, b, 0); }
+fsh_big *fsh_rt_big_sub(const fsh_big *a, const fsh_big *b) { return fsh_big_add(a, b, 1); }
+
+fsh_big *fsh_rt_big_mul(const fsh_big *a, const fsh_big *b) {
+  fsh_big *r = fsh_big_new(a->length + b->length);
+  for (int64_t i = 0; i < a->length; i++) {
+    uint64_t carry = 0;
+    for (int64_t j = 0; j < b->length; j++) {
+      uint64_t t = (uint64_t)a->limbs[i] * b->limbs[j] + r->limbs[i + j] + carry;
+      r->limbs[i + j] = (uint32_t)t;
+      carry = t >> 32;
+    }
+    r->limbs[i + b->length] = (uint32_t)carry;
+  }
+  return fsh_big_trim(r, a->negative ^ b->negative);
+}
+
+// |a| divided by |b|, which isn't zero: the quotient and remainder magnitudes.
+// ponytail: shift-and-subtract, O(n^2) per bit of the dividend; Knuth's algorithm D if bigint
+// division ever shows up in a profile.
+static void fsh_mag_divmod(const fsh_big *a, const fsh_big *b, fsh_big **quotient, fsh_big **remainder) {
+  fsh_big *q = fsh_big_new(a->length), *r = fsh_big_new(b->length + 1);
+  r->length = 0;
+  if (b->length == 1) {
+    uint64_t rest = 0;
+    for (int64_t i = a->length; i-- > 0;) {
+      uint64_t t = (rest << 32) | a->limbs[i];
+      q->limbs[i] = (uint32_t)(t / b->limbs[0]);
+      rest = t % b->limbs[0];
+    }
+    r->limbs[0] = (uint32_t)rest;
+    r->length = 1;
+  } else {
+    for (int64_t bit = a->length * 32; bit-- > 0;) {
+      // r = r * 2 + the dividend's next bit.
+      uint32_t carry = (a->limbs[bit / 32] >> (bit % 32)) & 1;
+      for (int64_t i = 0; i < r->length; i++) {
+        uint32_t top = r->limbs[i] >> 31;
+        r->limbs[i] = (r->limbs[i] << 1) | carry;
+        carry = top;
+      }
+      if (carry) r->limbs[r->length++] = carry;
+      if (fsh_mag_cmp(r, b) >= 0) {
+        int64_t borrow = 0;
+        for (int64_t i = 0; i < r->length; i++) {
+          int64_t t = (int64_t)r->limbs[i] - (i < b->length ? b->limbs[i] : 0) - borrow;
+          borrow = t < 0;
+          r->limbs[i] = (uint32_t)(t + (borrow ? ((int64_t)1 << 32) : 0));
+        }
+        while (r->length && !r->limbs[r->length - 1]) r->length--;
+        q->limbs[bit / 32] |= (uint32_t)1 << (bit % 32);
+      }
+    }
+  }
+  *quotient = q;
+  *remainder = r;
+}
+
+// Division truncates and a remainder takes the dividend's sign, as JavaScript's do.
+fsh_big *fsh_rt_big_div(const fsh_big *a, const fsh_big *b, int32_t remainder, const char *where) {
+  if (!b->length) fsh_big_panic(where, "Division by zero\n");
+  fsh_big *q, *r;
+  fsh_mag_divmod(a, b, &q, &r);
+  if (remainder) {
+    fsh_rt_free(q);
+    return fsh_big_trim(r, a->negative);
+  }
+  fsh_rt_free(r);
+  return fsh_big_trim(q, a->negative ^ b->negative);
+}
+
+fsh_big *fsh_rt_big_neg(const fsh_big *a) {
+  fsh_big *r = fsh_big_new(a->length);
+  memcpy(r->limbs, a->limbs, a->length * sizeof(uint32_t));
+  return fsh_big_trim(r, !a->negative);
+}
+
+// The most bits a bigint may hold, as V8 allows.
+#define FSH_BIG_MOST_BITS ((uint64_t)1 << 30)
+
+static _Noreturn void fsh_big_too_big(const char *where) { fsh_big_panic(where, "Maximum BigInt size exceeded\n"); }
+
+// A count of bits from a bigint, past which no result could be held.
+static uint64_t fsh_big_small(const fsh_big *n, const char *where) {
+  if (n->length > 1 || (n->length && n->limbs[0] > FSH_BIG_MOST_BITS)) fsh_big_too_big(where);
+  return n->length ? n->limbs[0] : 0;
+}
+
+// The bits a magnitude takes.
+static uint64_t fsh_big_bits(const fsh_big *a) {
+  if (!a->length) return 0;
+  return (uint64_t)(a->length - 1) * 32 + (32 - __builtin_clz(a->limbs[a->length - 1]));
+}
+
+fsh_big *fsh_rt_big_pow(const fsh_big *a, const fsh_big *e, const char *where) {
+  if (e->negative) fsh_big_panic(where, "Exponent must be non-negative\n");
+  // Checked before anything is made, so a panic leaves nothing behind.
+  uint64_t n = a->length > 1 || (a->length == 1 && a->limbs[0] > 1) ? fsh_big_small(e, where) : 0;
+  // At least (bits - 1) * n + 1 bits, and about n * log2|a|, which a power past the limit is
+  // refused on before any multiplying.
+  if (n) {
+    uint64_t bits = fsh_big_bits(a);
+    double lead = a->limbs[a->length - 1] + (a->length > 1 ? a->limbs[a->length - 2] / 4294967296.0 : 0);
+    double log2a = (a->length - 1) * 32.0 + log2(lead);
+    if ((bits - 1) * n + 1 > FSH_BIG_MOST_BITS || (double)n * log2a > (double)FSH_BIG_MOST_BITS) fsh_big_too_big(where);
+  }
+  fsh_big *result = fsh_rt_big_from_u128(1, 0), *base = fsh_rt_big_neg(a);
+  base->negative = a->negative;
+  if (!(a->length == 1 && a->limbs[0] == 1) && a->length) {
+    for (; n; n >>= 1) {
+      if (n & 1) {
+        fsh_big *next = fsh_rt_big_mul(result, base);
+        fsh_rt_free(result);
+        result = next;
+      }
+      if (n > 1) {
+        fsh_big *squared = fsh_rt_big_mul(base, base);
+        fsh_rt_free(base);
+        base = squared;
+      }
+    }
+  } else if (!a->length) {
+    // 0n ** 0n is 1n; any other power of zero is zero.
+    if (e->length) result->length = 0;
+  } else if (a->negative && e->length && (e->limbs[0] & 1)) {
+    result->negative = 1;
+  }
+  fsh_rt_free(base);
+  return result;
+}
+
+// |a| shifted right by n bits; 'rounded' is set when any one bit shifted out was set.
+static fsh_big *fsh_mag_shr(const fsh_big *a, uint64_t n, int *rounded) {
+  int64_t whole = (int64_t)(n / 32), bits = (int64_t)(n % 32);
+  *rounded = 0;
+  for (int64_t i = 0; i < whole && i < a->length; i++) if (a->limbs[i]) *rounded = 1;
+  if (bits && whole < a->length && (a->limbs[whole] & (((uint32_t)1 << bits) - 1))) *rounded = 1;
+  int64_t length = a->length > whole ? a->length - whole : 0;
+  fsh_big *r = fsh_big_new(length);
+  for (int64_t i = 0; i < length; i++) {
+    uint64_t pair = a->limbs[i + whole] | (i + whole + 1 < a->length ? (uint64_t)a->limbs[i + whole + 1] << 32 : 0);
+    r->limbs[i] = (uint32_t)(pair >> bits);
+  }
+  return r;
+}
+
+// a << n, or a >> -n; a right shift floors, as JavaScript's does.
+fsh_big *fsh_rt_big_shift(const fsh_big *a, const fsh_big *count, int32_t right, const char *where) {
+  if (count->negative) right = !right;
+  if (!a->length) return fsh_big_new(0);
+  if (right) {
+    uint64_t n = count->length > 1 ? UINT64_MAX : count->length ? count->limbs[0] : 0;
+    int rounded;
+    fsh_big *r = fsh_big_trim(fsh_mag_shr(a, n, &rounded), a->negative);
+    if (!(a->negative && rounded)) return r;
+    // A negative value that lost set bits floors one further down.
+    fsh_big *one = fsh_rt_big_from_u128(1, 1), *floored = fsh_rt_big_add(r, one);
+    fsh_rt_free(r);
+    fsh_rt_free(one);
+    return floored;
+  }
+  uint64_t n = fsh_big_small(count, where);
+  if (fsh_big_bits(a) + n > FSH_BIG_MOST_BITS) fsh_big_too_big(where);
+  int64_t whole = (int64_t)(n / 32), bits = (int64_t)(n % 32);
+  fsh_big *r = fsh_big_new(a->length + whole + 1);
+  for (int64_t i = 0; i < a->length; i++) {
+    uint64_t moved = (uint64_t)a->limbs[i] << bits;
+    r->limbs[i + whole] |= (uint32_t)moved;
+    r->limbs[i + whole + 1] |= (uint32_t)(moved >> 32);
+  }
+  return fsh_big_trim(r, a->negative);
+}
+
+// A value's two's complement in 'width' limbs, wide enough for any value in play.
+static void fsh_big_twos(const fsh_big *a, uint32_t *out, int64_t width) {
+  for (int64_t i = 0; i < width; i++) out[i] = i < a->length ? a->limbs[i] : 0;
+  if (!a->negative) return;
+  // -x is ~(x - 1).
+  for (int64_t i = 0; i < width; i++) if (out[i]--) break;
+  for (int64_t i = 0; i < width; i++) out[i] = ~out[i];
+}
+
+// &, | and ^ as op 0, 1 and 2, on two's complement of unbounded width.
+fsh_big *fsh_rt_big_bitwise(const fsh_big *a, const fsh_big *b, int32_t op) {
+  int64_t width = (a->length > b->length ? a->length : b->length) + 1;
+  uint32_t *x = fsh_rt_alloc(width * sizeof(uint32_t)), *y = fsh_rt_alloc(width * sizeof(uint32_t));
+  fsh_big_twos(a, x, width);
+  fsh_big_twos(b, y, width);
+  fsh_big *r = fsh_big_new(width);
+  for (int64_t i = 0; i < width; i++) r->limbs[i] = op == 0 ? x[i] & y[i] : op == 1 ? x[i] | y[i] : x[i] ^ y[i];
+  fsh_rt_free(x);
+  fsh_rt_free(y);
+  int negative = r->limbs[width - 1] >> 31;
+  if (negative) {
+    for (int64_t i = 0; i < width; i++) r->limbs[i] = ~r->limbs[i];
+    for (int64_t i = 0; i < width; i++) if (++r->limbs[i]) break;
+  }
+  return fsh_big_trim(r, negative);
+}
+
+// BigInt.asUintN and BigInt.asIntN: the low 'bits' bits of a's two's complement, read as unsigned
+// or, when 'is_signed', with the top one as the sign. A count outside 0 to 2^53 - 1 is
+// JavaScript's RangeError.
+fsh_big *fsh_rt_big_as_n(fsh_big *a, int64_t bits, int32_t is_signed, const char *where) {
+  if (bits < 0 || bits > 9007199254740991LL) fsh_big_panic(where, "Invalid value: not (convertible to) a safe integer\n");
+  if (bits == 0) return fsh_big_new(0);
+  // A value that already fits is itself, however many bits are asked for.
+  if ((is_signed || !a->negative) && fsh_big_bits(a) < (uint64_t)bits + (is_signed ? 0 : 1)) {
+    fsh_rt_big_retain(a);
+    return a;
+  }
+  if ((uint64_t)bits > FSH_BIG_MOST_BITS) fsh_big_too_big(where);
+  int64_t width = (bits + 31) / 32;
+  uint32_t top = bits % 32 ? ((uint32_t)1 << (bits % 32)) - 1 : UINT32_MAX;
+  fsh_big *r = fsh_big_new(width);
+  fsh_big_twos(a, r->limbs, width);
+  r->limbs[width - 1] &= top;
+  int negative = 0;
+  if (is_signed && (r->limbs[width - 1] >> ((bits - 1) % 32)) & 1) {
+    // With the sign bit set the value is r - 2^bits, whose magnitude is r negated in 'bits' bits.
+    for (int64_t i = 0; i < width; i++) r->limbs[i] = ~r->limbs[i];
+    for (int64_t i = 0; i < width; i++) if (++r->limbs[i]) break;
+    r->limbs[width - 1] &= top;
+    negative = 1;
+  }
+  return fsh_big_trim(r, negative);
+}
+
+// ~a is -a - 1.
+fsh_big *fsh_rt_big_not(const fsh_big *a) {
+  fsh_big *one = fsh_rt_big_from_u128(1, 0), *r = fsh_big_add(one, a, 0);
+  fsh_rt_free(one);
+  r->negative = r->length ? !r->negative : 0;
+  return r;
+}
+
+// The value's digits in a radix from 2 to 36, a '-' first when it is negative.
+fsh_str *fsh_rt_big_text(const fsh_big *a, int64_t radix) {
+  int64_t room = a->length * 32 + 2;
+  char *digits = fsh_rt_alloc(room + 1);
+  int64_t at = room;
+  digits[at] = 0;
+  fsh_big *rest = fsh_big_new(a->length);
+  memcpy(rest->limbs, a->limbs, a->length * sizeof(uint32_t));
+  do {
+    uint64_t r = 0;
+    for (int64_t i = rest->length; i-- > 0;) {
+      uint64_t t = (r << 32) | rest->limbs[i];
+      rest->limbs[i] = (uint32_t)(t / radix);
+      r = t % radix;
+    }
+    while (rest->length && !rest->limbs[rest->length - 1]) rest->length--;
+    digits[--at] = "0123456789abcdefghijklmnopqrstuvwxyz"[r];
+  } while (rest->length);
+  if (a->negative) digits[--at] = '-';
+  fsh_rt_free(rest);
+  fsh_str *s = fsh_rt_str_from_cstring(digits + at);
+  fsh_rt_free(digits);
+  return s;
+}
+
+// toString(radix), with JavaScript's RangeError for a radix it has no digits for.
+fsh_str *fsh_rt_big_to_string(const fsh_big *a, int64_t radix, const char *where) {
+  if (radix < 2 || radix > 36) fsh_big_panic(where, "toString() radix must be between 2 and 36\n");
+  return fsh_rt_big_text(a, radix);
+}
+
+// The low 128 bits of the value's two's complement, which 'as' truncates to its type.
+unsigned __int128 fsh_rt_big_low(const fsh_big *a) {
+  unsigned __int128 v = 0;
+  for (int64_t i = 0; i < 4 && i < a->length; i++) v |= (unsigned __int128)a->limbs[i] << (32 * i);
+  return a->negative ? 0 - v : v;
+}
+
+// The nearest double, as Number(x) gives.
+double fsh_rt_big_f64(const fsh_big *a) {
+  fsh_str *text = fsh_rt_big_text(a, 10);
+  FSH_OPEN(text);
+  double x = fsh_js_strtod((const unsigned char *)text->bytes, text->length);
+  fsh_rt_str_release(text);
+  return x;
+}
+
+void fsh_rt_json_i128(fsh_json_out *w, __int128 v) {
+  char text[41];
+  fsh_rt_json_raw(w, text, fsh_i128_digits(v, text));
+}
+
+void fsh_rt_json_u128(fsh_json_out *w, unsigned __int128 v) {
+  char text[41];
+  fsh_rt_json_raw(w, text, fsh_digits128(v, 0, text));
+}
+
+void fsh_rt_json_i64(fsh_json_out *w, int64_t v) {
+  char text[24];
+  fsh_rt_json_raw(w, text, snprintf(text, sizeof text, "%lld", (long long)v));
+}
+
+void fsh_rt_json_u64(fsh_json_out *w, uint64_t v) {
+  char text[24];
+  fsh_rt_json_raw(w, text, snprintf(text, sizeof text, "%llu", (unsigned long long)v));
+}
+
+// JSON has no NaN or infinities, which JavaScript writes as null.
+void fsh_rt_json_f64(fsh_json_out *w, double x, int32_t single) {
+  if (isnan(x) || isinf(x)) {
+    fsh_rt_json_raw(w, "null", 4);
+    return;
+  }
+  char text[32];
+  fsh_format(x, single, text);
+  fsh_rt_json_raw(w, text, strlen(text));
+}
+
+// A string as JSON.stringify writes it: quotes, backslashes and control characters escaped, and
+// a lone surrogate as its escape of four hex digits, so the text is well-formed UTF-8.
+void fsh_rt_json_string(fsh_json_out *w, fsh_str *s) {
+  FSH_OPEN(s);
+  const unsigned char *p = (const unsigned char *)s->bytes;
+  int64_t n = s->length, from = 0, i = 0;
+  fsh_rt_json_raw(w, "\"", 1);
+  while (i < n) {
+    unsigned char c = p[i];
+    char hex[8];
+    const char *escape = NULL;
+    int64_t width = 1;
+    if (c == '"') escape = "\\\"";
+    else if (c == '\\') escape = "\\\\";
+    else if (c == '\b') escape = "\\b";
+    else if (c == '\f') escape = "\\f";
+    else if (c == '\n') escape = "\\n";
+    else if (c == '\r') escape = "\\r";
+    else if (c == '\t') escape = "\\t";
+    else if (c < 0x20) {
+      snprintf(hex, sizeof hex, "\\" "u%04x", c);
+      escape = hex;
+    } else if (i + 2 < n && (fsh_high_at(p + i) || fsh_low_at(p + i))) {
+      snprintf(hex, sizeof hex, "\\" "u%04x", fsh_three(p + i));
+      escape = hex;
+      width = 3;
+    }
+    if (!escape) {
+      i++;
+      continue;
+    }
+    fsh_rt_json_raw(w, (const char *)p + from, i - from);
+    fsh_rt_json_raw(w, escape, strlen(escape));
+    i += width;
+    from = i;
+  }
+  fsh_rt_json_raw(w, (const char *)p + from, n - from);
+  fsh_rt_json_raw(w, "\"", 1);
+}
+
+fsh_str *fsh_rt_json_done(fsh_json_out *w) {
+  fsh_str *s = fsh_str_of(w->bytes, w->length);
+  fsh_rt_free(w->bytes);
+  fsh_rt_free(w);
+  return s;
+}
+
+// JSON text being read: where it is, how deep in arrays and objects, the path to the value
+// being read, as an error names it, and the error, kept from the attempt that read furthest
+// when a union tries its members in turn.
+typedef struct fsh_json_in {
+  const unsigned char *p;
+  char small[8];
+  int64_t n, at, depth;
+  char *path;
+  int64_t path_length, path_room;
+  char *error;
+  int64_t error_at;
+  int32_t weak;
+} fsh_json_in;
+

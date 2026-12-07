@@ -1,14 +1,14 @@
 import { bodyOf, type InstanceId } from "./arenas.fsh";
 import { didYouMean } from "./suggest.fsh";
 import type { Checked } from "./check.fsh";
-import { AstValues, comptimeBody, comptimeCall, type ComptimeHost, type Value } from "./comptime.fsh";
-import { macroCompilation, type Compilation, type Tables } from "./compilation.fsh";
+import { AstValues, comptimeBody, comptimeCall, type ComptimeHost } from "./comptime.fsh";
+import { macroCompilation, type Compilation, type Tables, type Value, type Categories, type Free, type Hygiene, type Quote } from "./compilation.fsh";
 import { CompileError } from "./diag.fsh";
 import { binaryClass, binaryOptions, type BinaryOptions } from "./binary.fsh";
 import { durableBody } from "./durable.fsh";
 import { flatten, type Loaded, type Module } from "./modules.fsh";
 import { parse, type ClassMember, type Expr, type Func, type Param, type Pattern, type PropertyName, type Span, type Specifier, type Stmt, type TypeMember, type TypeNode, type TypeParam } from "./parser.fsh";
-import { built, declaredBy, freshName, quoted, type Categories, type Free, type Hygiene, type Quote } from "./quote.fsh";
+import { built, declaredBy, freshName, quoted } from "./quote.fsh";
 import { STD_BASE } from "./std.fsh";
 import type { Type } from "./typing.fsh";
 import { dup, nextId, nodeIdOf, NodeMap, renumberStmts, respanClassMember, Rewrites, walk, type AnyNode, type Ids } from "./nodes.fsh";

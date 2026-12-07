@@ -1,5 +1,5 @@
 // `fishc allocs`: which runtime functions may allocate, read from C, and the sites the IR calls them at.
-import { allocators, allocs, formatAllocs } from "../../src/allocs.fsh";
+import { allocators, allocs, allocsDiff, allocsJson, formatAllocs, readAllocs } from "../../src/allocs.fsh";
 import { NATIVE } from "../../src/native.fsh";
 
 function same(got: string, want: string): void {
@@ -83,4 +83,14 @@ test("each call of an allocating runtime function is a site in the function hold
   const text = formatAllocs(a, 5);
   same(text.split("\n")[0]!, "3 heap allocation sites in 2 of 3 functions, through 2 runtime functions");
   assert(text.includes('"fsh.id#rv34vv"  (fsh_rt_box 2)'), text);
+});
+
+test("two saved reports compare by runtime function, function and generic body", () => {
+  const a = readAllocs(allocsJson(allocs(ir(), allocators(c()))));
+  const b = readAllocs(allocsJson(allocs(ir().replace("  call void @fsh_rt_free(ptr %t0)", "  %t2 = call ptr @fsh_rt_box(i64 8)"), allocators(c()))));
+  const lines = allocsDiff(a, b, 20).split("\n");
+  same(lines[2]!, "change: +1 sites");
+  assert(lines.some((l) => l.endsWith("+1  fsh_rt_box")), lines.join("\n"));
+  assert(lines.some((l) => l.endsWith('+1  "fsh.id#rv34vv"')), lines.join("\n"));
+  assert(lines.some((l) => l.endsWith("+1        2->2  fsh.id")), lines.join("\n"));
 });

@@ -124,3 +124,23 @@ function main() {
   assert(run.code === 1 && run.err.includes("main.fsh:3:16") && run.err.includes("'assets/secret.bin' isn't listed under [comptime] reads"), `stderr:\n${run.err}`);
   removed(dir);
 });
+
+test("comptime reads the files of the package holding the code that reads them, not the entry's", () => {
+  const dir = pkg();
+  const app = join(dir, "app");
+  folder(app);
+  write(join(app, "fish.toml"), '[package]\nname = "app"\nversion = "0.1.0"\nentry = "main.fsh"\n');
+  write(join(dir, "data.fsh"), 'import { readText } from "std:comptime";\n\nexport const GREETING = readText("assets/hello.txt");\n');
+  const binary = built(app, "main", 'import { GREETING } from "../data.fsh";\n\nfunction main() {\n  console.log(GREETING.trim());\n}\n');
+  const run = spawnSync(binary, []);
+  same(text(run.stdout), "hello from a file\n", "the program's output");
+  removed(dir);
+});
+
+test("only the directories a glob fixes are listed, and a file two globs match once", () => {
+  const dir = pkg();
+  write(join(dir, "assets", "again.txt"), "again");
+  const reads = { dir, globs: ["assets/*.txt", "assets/again.txt", "schemas/**/*.json", ".hidden/*.txt"] };
+  same(listedFiles(reads).map((p) => p.slice((dir.length + 1) as i64)).join(" "), "assets/again.txt assets/hello.txt schemas/v1/user.json", "every listed file, once, in order");
+  removed(dir);
+});

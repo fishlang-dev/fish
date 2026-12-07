@@ -5,9 +5,9 @@ import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } fro
 import { dirname, join } from "node:path";
 import { compilerDigest } from "./checkcache.fsh";
 import { LOCKFILE } from "./dependencies.fsh";
-import { findManifest, readsOf } from "./manifest.fsh";
-import { cacheDir, partial } from "./mathlib.fsh";
-import { listedFiles } from "./reads.fsh";
+import { findManifest, readableFiles, readsFor } from "./manifest.fsh";
+import { partial } from "./mathlib.fsh";
+import { cacheDir } from "./target.fsh";
 
 function sha256(text: string): string {
   let hash = createHash("sha256");
@@ -30,9 +30,11 @@ export function scriptRecord(script: string, looked: Ref<string[]>): string {
   if (manifest !== undefined) {
     paths.push(manifest!);
     paths.push(join(dirname(manifest!), LOCKFILE));
-    const reads = readsOf(script);
-    if (reads !== undefined) for (const path of listedFiles(reads!)) paths.push(path);
   }
+  // What comptime may read, in the packages of every file the script loaded.
+  let loaded = [script];
+  for (const p of looked) loaded.push(p);
+  for (const path of readableFiles(readsFor(loaded))) paths.push(path);
   paths.sort();
   let lines = [compilerDigest()];
   let last = "";

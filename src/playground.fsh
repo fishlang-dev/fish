@@ -4,8 +4,8 @@
 // the answer from stdout.
 import { analyze } from "./analysis.fsh";
 import type { InstanceId } from "./arenas.fsh";
-import { newSession, type Tables } from "./compilation.fsh";
-import { display, runMain, type Value } from "./comptime.fsh";
+import { newSession, type Tables, type Value } from "./compilation.fsh";
+import { display, runMain } from "./comptime.fsh";
 import { CompileError, locate, type BorrowEvent } from "./diag.fsh";
 import { explainBorrows } from "./explain.fsh";
 import { MEMORY } from "./modules.fsh";

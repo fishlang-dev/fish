@@ -1,0 +1,737 @@
+import assert from "node:assert";
+import type { Expr } from "./parser.fsh";
+import { ARRAY, DYN, compound, Conversions, textOf } from "./layout.fsh";
+import { made } from "./match.fsh";
+import { EMBEDDED, literalText, type FixedType, integerInfo, type ArrayType, type MapType, type SharedType, isFloat, isInteger, bare, type ClassType, type Integer, type ObjectType, type UnionType, type RecursiveType, type Type } from "./typing.fsh";
+import { formatPlan } from "./context.fsh";
+import { type CodegenHost, FARG, FLOAT_COMPARISON, JsonField, RELEASES, sharedPrefix, typeOwner } from "./emit.fsh";
+import { Transfers } from "./transfers.fsh";
+import { Numbers } from "./numbers.fsh";
+import { Statements } from "./statements.fsh";
+import { Arrays } from "./arrays.fsh";
+import { Cells } from "./cells.fsh";
+import { Invocation } from "./invocation.fsh";
+
+// Per-type helpers: drop and copy glue, comparisons, and writing values as JSON.
+export class Glue<H extends CodegenHost> {
+  host: Mut<H>;
+
+  constructor(host: Mut<H>) {
+    this.host = host;
+  }
+
+  transfers(this: Mut<this>): Transfers<H> {
+    return new Transfers(this.host);
+  }
+
+  numbers(this: Mut<this>): Numbers<H> {
+    return new Numbers(this.host);
+  }
+
+  statements(this: Mut<this>): Statements<H> {
+    return new Statements(this.host);
+  }
+
+  arrays(this: Mut<this>): Arrays<H> {
+    return new Arrays(this.host);
+  }
+
+  cells(this: Mut<this>): Cells<H> {
+    return new Cells(this.host);
+  }
+
+  invocation(this: Mut<this>): Invocation<H> {
+    return new Invocation(this.host);
+  }
+
+  // The function that drops what a value of an aggregate type owns, or returns a copy of it,
+  // part by part, or for a union, in the member it holds. It is named before it is made, so a
+  // type holding itself calls it.
+  helper(this: Mut<this>, kind: "drop" | "copy", type: Exclude<Type, string>): string {
+    const r = this.host.tables.typing.rec(type);
+    if (kind === "copy" && this.host.moveOnly(type)) assert(false, `internal error: a '${this.host.tables.typing.show(type)}' holds a Rust handle or an instance with a disposer, which is moved, never copied`);
+    const made = kind === "copy" ? this.host.glue.copy.get(type) : this.host.glue.drop.get(type);
+    if ((made !== undefined && made !== "")) return made;
+    const described2 = this.host.tables.typing.described(type);
+    const t = this.host.llvm(type);
+    // Types described alike and laid out alike are dropped and copied alike, so they share one
+    // helper, named by what they are rather than by which of them came first. A drop that runs
+    // disposers is told apart by which it runs.
+    const shape = `${kind} ${described2} ${t}${kind === "drop" && r.kind === "class" ? this.statements().disposerNames(type as ClassType) : ""}`;
+    const shared = this.host.glueByShape.get(shape);
+    if (shared !== undefined) {
+      if (kind === "copy") this.host.glue.copy.set(type, shared);
+      else this.host.glue.drop.set(type, shared);
+      return shared;
+    }
+    const name = `@fsh.${kind}.${this.host.stableId(kind, described2, shape)}`;
+    this.host.glueByShape.set(shape, name);
+    if (kind === "copy") this.host.glue.copy.set(type, name);
+    else this.host.glue.drop.set(type, name);
+    // A copy keeps the parts it has made pending, so a panic part way drops them.
+    const saved = this.host.setAside();
+    const each = (cg: Mut<H>, v: string, part: Type, track = true) => {
+      if (kind === "drop") {
+        cg.dispose(v, part);
+        return v;
+      }
+      const made = cg.copied(v, part);
+      if (track) cg.pending.push({ v: made, type: part });
+      return made;
+    };
+    let result = "%v";
+    if (r.kind === "array") {
+      result = kind === "drop" ? this.arrays().dropArray(type as ArrayType) : this.arrays().copyArray(type as ArrayType);
+    } else if (r.kind === "map") {
+      // A map moved out of its place left it empty, which the runtime's free skips.
+      if (kind === "drop") this.host.emit("call void @fsh_rt_map_free(ptr %v)");
+      else result = this.cells().copyMap(type as MapType);
+    } else if (r.kind === "fixed") {
+      // Element by element in a loop over the value held in a slot, each copy written back.
+      const [slot, index] = [this.host.alloca(t), this.host.alloca("i64")];
+      this.host.emit(`store ${t} %v, ptr ${slot}`);
+      this.host.emit(`store i64 0, ptr ${index}`);
+      const [head, body, done] = [this.host.label(), this.host.label(), this.host.label()];
+      this.host.emit(`br label %${head}`);
+      this.host.startBlock(head);
+      const [i, more] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${i} = load i64, ptr ${index}`);
+      this.host.emit(`${more} = icmp ult i64 ${i}, ${r.size}`);
+      this.host.emit(`br i1 ${more}, label %${body}, label %${done}`);
+      this.host.startBlock(body);
+      const [at, v, after] = [this.host.temp(), this.host.temp(), this.host.temp()];
+      this.host.emit(`${at} = getelementptr ${t}, ptr ${slot}, i64 0, i64 ${i}`);
+      this.host.emit(`${v} = load ${this.host.llvm(r.element)}, ptr ${at}`);
+      const made = each(this.host, v, r.element, false);
+      if (kind === "copy") this.host.emit(`store ${this.host.llvm(r.element)} ${made}, ptr ${at}`);
+      this.host.emit(`${after} = add i64 ${i}, 1`);
+      this.host.emit(`store i64 ${after}, ptr ${index}`);
+      this.host.emit(`br label %${head}`);
+      this.host.startBlock(done);
+      if (kind === "copy") {
+        result = this.host.temp();
+        this.host.emit(`${result} = load ${t}, ptr ${slot}`);
+      }
+    } else if (r.kind === "recursive") {
+      result = kind === "drop" ? this.arrays().dropBlock(type as RecursiveType) : this.arrays().copyBlock(type as RecursiveType);
+    } else if (r.kind === "shared") {
+      if (kind === "copy") this.host.emit(`call void @fsh_rt_${sharedPrefix(this.host.tables.typing.rec(type as SharedType).which)}_retain(ptr %v)`);
+      else this.cells().dropShared(type as SharedType);
+    } else if (r.kind === "dyn") {
+      // Through the vtable: its drop frees the block; its copy gives a new block. A Dyn moved
+      // out of its place left it empty, with nothing to drop or copy.
+      const [data, table, empty, at, fn, full, done] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.label(), this.host.label()];
+      this.host.emit(`${data} = extractvalue ${DYN} %v, 0`);
+      this.host.emit(`${table} = extractvalue ${DYN} %v, 1`);
+      this.host.emit(`${empty} = icmp eq ptr ${data}, null`);
+      this.host.emit(`br i1 ${empty}, label %${done}, label %${full}`);
+      this.host.startBlock(full);
+      this.host.emit(`${at} = getelementptr ptr, ptr ${table}, i64 ${kind === "drop" ? 0 : 1}`);
+      this.host.emit(`${fn} = load ptr, ptr ${at}`);
+      let copy: string | undefined = undefined;
+      if (kind === "drop") this.host.emit(`call void ${fn}(ptr ${data})`);
+      else {
+        const made = this.host.temp();
+        copy = this.host.temp();
+        this.transfers().unwinding(`call ptr ${fn}(ptr ${data})`, made);
+        this.host.emit(`${copy} = insertvalue ${DYN} %v, ptr ${made}, 0`);
+      }
+      const from = this.host.block;
+      this.host.emit(`br label %${done}`);
+      this.host.startBlock(done);
+      if ((copy !== undefined && copy !== "")) {
+        result = this.host.temp();
+        this.host.emit(`${result} = phi ${DYN} [ %v, %entry ], [ ${copy}, %${from} ]`);
+      }
+    } else if (r.kind === "block") {
+      const release = RELEASES.get(r.which)!;
+      this.host.emit(kind === "copy" ? "call void @fsh_rt_block_retain(ptr %v)" : `call void @${release}(ptr %v)`);
+    } else if (r.kind === "union") {
+      // The copy starts as the value itself, which is right for members owning nothing.
+      const copy = kind === "copy" ? this.host.alloca(t) : "";
+      if (copy !== "") this.host.emit(`store ${t} %v, ptr ${copy}`);
+      const tag = this.host.temp();
+      this.host.emit(`${tag} = extractvalue ${t} %v, 0`);
+      const owners = r.members.filter(((type) => this.host.needsDrop(type)));
+      const cases = owners.map(() => this.host.label());
+      const end = this.host.label();
+      this.host.emit(`switch i32 ${tag}, label %${end} [ ${owners.map((m, i) => `i32 ${r.members.indexOf(m)}, label %${cases[i as usize]!}`).join(" ")} ]`);
+      let iAt: usize = 0;
+      for (const m of owners) {
+        const i = iAt;
+        iAt++;
+        this.host.startBlock(cases[i as usize]!);
+        // One member's copy, made on its own path, so nothing else is pending beside it.
+        const convert2 = this.host.convert("%v", type, m);
+        const part = each(this.host, convert2, m, false);
+        if (copy !== "") {
+          const line = `store ${t} ${this.host.convert(part, m, type)}, ptr ${copy}`;
+          this.host.emit(line);
+        }
+        this.host.emit(`br label %${end}`);
+      }
+      this.host.startBlock(end);
+      if (copy !== "") {
+        result = this.host.temp();
+        this.host.emit(`${result} = load ${t}, ptr ${copy}`);
+      }
+    } else {
+      const whole = kind === "drop" && r.kind === "class" ? this.statements().disposed(type as ClassType) : "%v";
+      for (const [part, i] of this.host.parts(type)) {
+        if (!this.host.needsDrop(part)) continue;
+        const v = this.host.temp();
+        this.host.emit(`${v} = extractvalue ${t} ${whole}, ${i}`);
+        const made = each(this.host, v, part);
+        if (kind === "drop") continue;
+        const next = this.host.temp();
+        this.host.emit(`${next} = insertvalue ${t} ${result}, ${this.host.llvm(part)} ${made}, ${i}`);
+        result = next;
+      }
+    }
+    this.host.emit(kind === "drop" ? "ret void" : `ret ${t} ${result}`);
+    const indirect = this.host.byPointerGlue(type);
+    this.host.out.push(`define internal ${kind === "drop" ? "void" : t} ${name}(${indirect ? "ptr %v.at" : `${t} %v`}) ${this.host.unwinds} {`);
+    this.host.out.push("entry:");
+    if (indirect) this.host.out.push(`  %v = load ${t}, ptr %v.at`);
+    for (const pushed of this.host.allocas) this.host.out.push(pushed);
+    for (const pushed of this.host.body) this.host.out.push(pushed);
+    this.host.out.push("}");
+    this.host.out.push("");
+    this.host.takeUp(saved);
+    return name;
+  }
+
+  // A binary operator's result from its operands' values: a comparison, or arithmetic.
+  compareOperands(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>, condition: string | undefined, a: string, b: string): string {
+    // A literal, as a literal type argument is, compares by value, and two types of different
+    // bases, as an instance's argument and a value of its bound may have, are never equal.
+    const [lt, rt] = [this.host.tables.typing.lower(this.host.valueType(e.left)), this.host.tables.typing.lower(this.host.valueType(e.right))];
+    if ((e.op === "===" || e.op === "!==") && (lt !== rt || this.host.kindOf(lt) === "literal")) {
+      const same = this.numbers().mixedNumbers(a, lt, b, rt) ?? new Conversions(this.host).equals(a, lt, b, rt);
+      if (e.op === "===") return same;
+      const differ = this.host.temp();
+      this.host.emit(`${differ} = xor i1 ${same}, true`);
+      return differ;
+    }
+    // An operand keeps a literal type only when both are the same string literal.
+    const type = this.host.cur().coercions.get(e.left) ?? this.host.cur().types.get(e.left)!;
+    if ((condition === undefined || condition === "")) return this.numbers().numeric(e.op, a, b, { start: e.start, end: e.end }, type);
+    // Empty values are always equal.
+    if (type === "null") return String(e.op === "===");
+    // Raw pointers compare by address.
+    if (this.host.kindOf(type) === "pointer") {
+      const same = this.host.temp();
+      this.host.emit(`${same} = icmp ${condition} ptr ${a}, ${b}`);
+      return same;
+    }
+    // Values holding objects, arrays or instances compare part by part.
+    if (compound(this.host.tables.typing, type)) {
+      const same = this.deepEquals(a, b, type);
+      if (e.op === "===") return same;
+      const differ = this.host.temp();
+      this.host.emit(`${differ} = xor i1 ${same}, true`);
+      return differ;
+    }
+    const result = this.host.temp();
+    if (isFloat(type) && this.host.sameValue && (e.op === "===" || e.op === "!==")) {
+      const same = new Conversions(this.host).sameFloat(a, b, type);
+      if (e.op === "===") return same;
+      this.host.emit(`${result} = xor i1 ${same}, true`);
+      return result;
+    }
+    if (isFloat(type)) {
+      this.host.emit(`${result} = fcmp ${FLOAT_COMPARISON.get(e.op)!} ${this.host.llvm(type)} ${a}, ${b}`);
+      return result;
+    }
+    // Strings and bigints compare by the runtime's order: below, equal or above zero.
+    if (type === "string" || type === "bigint") {
+      const order = this.host.temp();
+      this.host.emit(`${order} = call i32 @fsh_rt_${type === "string" ? "str" : "big"}_compare(ptr ${a}, ptr ${b})`);
+      this.host.emit(`${result} = icmp ${condition} i32 ${order}, 0`);
+      return result;
+    }
+    // An ordering of unsigned numbers compares them as unsigned.
+    const unsigned = isInteger(type) && !integerInfo(type).signed && condition.startsWith("s");
+    this.host.emit(`${result} = icmp ${unsigned ? `u${condition.slice(1)}` : condition} ${this.host.llvm(type)} ${a}, ${b}`);
+    return result;
+  }
+
+  // Whether two values of one compound type are equal, part by part, through the function made
+  // for the type, which a type holding itself calls again.
+  deepEquals(this: Mut<this>, a: string, b: string, type: Type): string {
+    let name = this.host.sameValue ? this.host.sameComparers.get(type) : this.host.comparers.get(type);
+    if ((name === undefined || name === "")) {
+      const described2 = this.host.tables.typing.described(type);
+      const kind = this.host.sameValue ? "same" : "eq";
+      name = `@fsh.${kind}.${this.host.stableId(kind, described2, typeOwner(type))}`;
+      if (this.host.sameValue) this.host.sameComparers.set(type, name);
+      else this.host.comparers.set(type, name);
+      const saved = this.host.setAside();
+      const t = this.host.llvm(type);
+      const line = `ret i1 ${this.compareParts("%a", "%b", type as Exclude<Type, string>)}`;
+      this.host.emit(line);
+      this.host.out.push(`define internal i1 ${name}(${t} %a, ${t} %b) {`);
+      this.host.out.push("entry:");
+      for (const pushed of this.host.allocas) this.host.out.push(pushed);
+      for (const pushed of this.host.body) this.host.out.push(pushed);
+      this.host.out.push("}");
+      this.host.out.push("");
+      this.host.takeUp(saved);
+    }
+    const result = this.host.temp();
+    this.host.emit(`${result} = call i1 ${name}(${this.host.llvm(type)} ${a}, ${this.host.llvm(type)} ${b})`);
+    return result;
+  }
+
+  // Whether every part of two values of a compound type is equal.
+  compareParts(this: Mut<this>, a: string, b: string, type: Exclude<Type, string>): string {
+    const r = this.host.tables.typing.rec(type);
+    const both = (cg: Mut<H>, x: string, y: string, t: Type) => new Conversions(cg).equals(x, t, y, t);
+    const all = (cg: Mut<H>, results: string[]) => results.reduce((acc, r) => {
+      if (acc === "true") return r;
+      const next = cg.temp();
+      cg.emit(`${next} = and i1 ${acc}, ${r}`);
+      return next;
+    }, "true");
+    if (r.kind === "recursive") {
+      const [x, y] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${x} = load ${this.host.llvm(r.of)}, ptr ${a}`);
+      this.host.emit(`${y} = load ${this.host.llvm(r.of)}, ptr ${b}`);
+      return both(this.host, x, y, r.of);
+    }
+    if (r.kind === "array" || r.kind === "fixed") {
+      // Element by element in a loop, once the lengths agree.
+      const element = this.host.llvm(r.element);
+      const result = this.host.alloca("i1");
+      this.host.emit(`store i1 true, ptr ${result}`);
+      const [length, other, data, otherData] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+      if (r.kind === "array") {
+        this.host.emit(`${length} = extractvalue ${ARRAY} ${a}, 1`);
+        this.host.emit(`${other} = extractvalue ${ARRAY} ${b}, 1`);
+        this.host.emit(`${data} = extractvalue ${ARRAY} ${a}, 0`);
+        this.host.emit(`${otherData} = extractvalue ${ARRAY} ${b}, 0`);
+      } else {
+        const [sa, sb] = [this.host.alloca(this.host.llvm(type)), this.host.alloca(this.host.llvm(type))];
+        this.host.emit(`store ${this.host.llvm(type)} ${a}, ptr ${sa}`);
+        this.host.emit(`store ${this.host.llvm(type)} ${b}, ptr ${sb}`);
+        this.host.emit(`${length} = add i64 0, ${r.size}`);
+        this.host.emit(`${other} = add i64 0, ${r.size}`);
+        this.host.emit(`${data} = getelementptr ${this.host.llvm(type)}, ptr ${sa}, i32 0, i32 0`);
+        this.host.emit(`${otherData} = getelementptr ${this.host.llvm(type)}, ptr ${sb}, i32 0, i32 0`);
+      }
+      const same = this.host.temp();
+      this.host.emit(`${same} = icmp eq i64 ${length}, ${other}`);
+      const index = this.host.alloca("i64");
+      this.host.emit(`store i64 0, ptr ${index}`);
+      const [head, loop, differ, done] = [this.host.label(), this.host.label(), this.host.label(), this.host.label()];
+      this.host.emit(`br i1 ${same}, label %${head}, label %${differ}`);
+      this.host.startBlock(head);
+      const [i, more] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${i} = load i64, ptr ${index}`);
+      this.host.emit(`${more} = icmp ult i64 ${i}, ${length}`);
+      this.host.emit(`br i1 ${more}, label %${loop}, label %${done}`);
+      this.host.startBlock(loop);
+      const [at, bt, x, y, next] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+      this.host.emit(`${at} = getelementptr ${element}, ptr ${data}, i64 ${i}`);
+      this.host.emit(`${bt} = getelementptr ${element}, ptr ${otherData}, i64 ${i}`);
+      this.host.emit(`${x} = load ${element}, ptr ${at}`);
+      this.host.emit(`${y} = load ${element}, ptr ${bt}`);
+      const equal = both(this.host, x, y, r.element);
+      this.host.emit(`${next} = add i64 ${i}, 1`);
+      this.host.emit(`store i64 ${next}, ptr ${index}`);
+      this.host.emit(`br i1 ${equal}, label %${head}, label %${differ}`);
+      this.host.startBlock(differ);
+      this.host.emit(`store i1 false, ptr ${result}`);
+      this.host.emit(`br label %${done}`);
+      this.host.startBlock(done);
+      const out = this.host.temp();
+      this.host.emit(`${out} = load i1, ptr ${result}`);
+      return out;
+    }
+    // An instance compares through its class's `equals`, which takes the other by reference.
+    const own = r.kind === "class" ? this.host.tables.equalities.get(type as ClassType) : undefined;
+    if (own !== undefined) {
+      const [x, y] = [this.host.alloca(this.host.llvm(type)), this.host.alloca(this.host.llvm(type))];
+      this.host.emit(`store ${this.host.llvm(type)} ${a}, ptr ${x}`);
+      this.host.emit(`store ${this.host.llvm(type)} ${b}, ptr ${y}`);
+      const part = this.host.bodyAt(own).owner!;
+      const upcast2 = this.host.upcast(x, type as ClassType, part);
+      const part2 = this.host.bodyAt(own).owner!;
+      const list = [`ptr ${this.host.upcast(y, type as ClassType, part2)}`];
+      return this.transfers().invoke(own, upcast2, list)!;
+    }
+    // An object, an instance or an enum's member: its fields, a base first.
+    const parts = r.kind === "class" && r.base !== undefined ? [[r.base, 0] as const, ...r.fields.map((f, i) => [f.type, i + 1] as const)] : r.fields.map((f, i) => [f.type, i] as const);
+    const map2 = parts.map(([t, i]) => {
+      const [x, y] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${x} = extractvalue ${this.host.llvm(type)} ${a}, ${i}`);
+      this.host.emit(`${y} = extractvalue ${this.host.llvm(type)} ${b}, ${i}`);
+      return both(this.host, x, y, t);
+    });
+    return all(this.host, map2);
+  }
+
+  // `JSON.stringify(x)`: x written into a new writer, whose text becomes the string.
+  stringifyCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
+    const x: Ref<Expr> = e.args[0]!;
+    const v = this.host.value(x, false);
+    const w = this.host.temp();
+    this.host.emit(`${w} = call ptr @fsh_rt_json_new()`);
+    const part = this.host.cur().spelled?.get(x) ?? this.host.cur().coercions.get(x) ?? this.host.cur().types.get(x)!;
+    this.jsonWrite(w, v, part);
+    const result = this.host.temp();
+    this.host.emit(`${result} = call ptr @fsh_rt_json_done(ptr ${w})`);
+    if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: "string" });
+    return result;
+  }
+
+  // Writes a value as JSON, through the function made for its type when it has parts.
+  // The type as written is kept beside the lowered one, which forgets how a field was
+  // spelled: an empty `x?: T` is left out, as JavaScript leaves out an undefined field.
+  jsonWrite(this: Mut<this>, w: string, v: string, type: Type): void {
+    const t = this.host.tables.typing.lower(type);
+    if (typeof t === "string" || this.host.tables.typing.kindOf(t) === "literal") {
+      this.jsonScalar(w, v, t);
+      return;
+    }
+    const written = this.host.asWritten(type);
+    let name = this.host.jsonWriters.get(written);
+    if ((name === undefined || name === "")) {
+      const described2 = this.host.tables.typing.described(written);
+      name = `@fsh.json.${this.host.stableId("json", described2, typeOwner(written))}`;
+      this.host.jsonWriters.set(written, name);
+      const saved = this.host.setAside();
+      this.jsonParts("%w", "%v", t, written);
+      this.host.emit("ret void");
+      this.host.out.push(`define internal void ${name}(ptr %w, ${this.host.llvm(t)} %v) {`);
+      this.host.out.push("entry:");
+      for (const pushed of this.host.allocas) this.host.out.push(pushed);
+      for (const pushed of this.host.body) this.host.out.push(pushed);
+      this.host.out.push("}");
+      this.host.out.push("");
+      this.host.takeUp(saved);
+    }
+    this.host.emit(`call void ${name}(ptr ${w}, ${this.host.llvm(t)} ${v})`);
+  }
+
+  jsonRaw(this: Mut<this>, w: string, s: string) {
+    const line = `call void @fsh_rt_json_raw(ptr ${w}, ptr ${this.host.cString(s)}, i64 ${new TextEncoder().encode(s).length})`;
+    this.host.emit(line);
+  }
+
+  jsonScalar(this: Mut<this>, w: string, v: string, t: Type) {
+    const literal = this.host.recOf(t);
+    if (literal?.kind === "literal") {
+      this.jsonRaw(w, typeof literal.value === "string" ? JSON.stringify(literal.value) : literalText(literal.value));
+      return;
+    }
+    if (t === "null" || t === "never") {
+      this.jsonRaw(w, "null");
+      return;
+    }
+    if (t === "string") {
+      this.host.emit(`call void @fsh_rt_json_string(ptr ${w}, ptr ${v})`);
+      return;
+    }
+    if (t === "boolean") {
+      const [yes, no, done] = [this.host.label(), this.host.label(), this.host.label()];
+      this.host.emit(`br i1 ${v}, label %${yes}, label %${no}`);
+      this.host.startBlock(yes);
+      this.jsonRaw(w, "true");
+      this.host.emit(`br label %${done}`);
+      this.host.startBlock(no);
+      this.jsonRaw(w, "false");
+      this.host.emit(`br label %${done}`);
+      this.host.startBlock(done);
+      return;
+    }
+    if (isFloat(t)) {
+      let wide = v;
+      if (t === "f32") {
+        wide = this.host.temp();
+        this.host.emit(`${wide} = fpext float ${v} to double`);
+      }
+      this.host.emit(`call void @fsh_rt_json_f64(ptr ${w}, double ${wide}, i32 ${t === "f32" ? 1 : 0})`);
+      return;
+    }
+    const { bits, signed } = integerInfo(t as Integer);
+    if (bits === 128) {
+      this.host.emit(`call void @fsh_rt_json_${signed ? "i" : "u"}128(ptr ${w}, i128 ${v})`);
+      return;
+    }
+    let wide = v;
+    if (bits < 64) {
+      wide = this.host.temp();
+      this.host.emit(`${wide} = ${signed ? "sext" : "zext"} i${bits} ${v} to i64`);
+    }
+    this.host.emit(`call void @fsh_rt_json_${signed ? "i64" : "u64"}(ptr ${w}, i64 ${wide})`);
+  }
+
+  // A part of `written` where `lowered` has the same shape, so its spelling can be read.
+  writtenPart(this: Mut<this>, written: Type, lowered: Exclude<Type, string>, part: (cg: Mut<H>, t: Exclude<Type, string>) => Type | undefined): Type | undefined {
+    return typeof written !== "string" && this.host.tables.typing.kindOf(written) === this.host.tables.typing.kindOf(lowered) ? part(this.host, written) : undefined;
+  }
+
+  // A union's members as written, each beside the lowered member it lowers to: members sort by
+  // their keys, which spelling changes, so a written member may sit at another index.
+  writtenMembers(this: Mut<this>, written: Type, t: UnionType): Type[] {
+    const spelled = this.host.writtenShape(written, t) as UnionType | undefined;
+    let as: Type[] = [];
+    if (spelled !== undefined) {
+      const written2 = this.host.tables.typing.rec(spelled).members;
+      for (const s of written2) as.push(s);
+    }
+    let out: Type[] = [];
+    const lowered = this.host.tables.typing.rec(t).members;
+    for (const m of lowered) {
+      let found: Type | undefined = undefined;
+      for (const s of as) if (found === undefined && this.host.tables.typing.lower(s) === m) found = s;
+      out.push(found !== undefined ? found : m);
+    }
+    return out;
+  }
+
+  jsonParts(this: Mut<this>, w: string, v: string, t: Exclude<Type, string>, written: Type = t) {
+    const r = this.host.tables.typing.rec(t);
+    if (r.kind === "ref" || r.kind === "recursive") {
+      const to = r.kind === "ref" ? r.to : r.of;
+      const held = this.host.temp();
+      const lower2 = this.host.tables.typing.lower(to);
+      const line = `${held} = load ${this.host.llvm(lower2)}, ptr ${v}`;
+      this.host.emit(line);
+      const part = this.writtenPart(written, t, (cg, x) => { const held = cg.tables.typing.rec(x); return held.kind === "ref" ? held.to : undefined; }) ?? to;
+      this.jsonWrite(w, held, part);
+      return;
+    }
+    if (r.kind === "array" || r.kind === "fixed") {
+      const part2 = this.writtenPart(written, t, (cg, x) => cg.tables.typing.rec(x as ArrayType).element) ?? r.element;
+      this.jsonElements(w, v, t as ArrayType | FixedType, part2);
+      return;
+    }
+    if (r.kind === "map") {
+      const part3 = this.writtenPart(written, t, (cg, x) => cg.tables.typing.rec(x as MapType).value) ?? r.value;
+      this.host.jsonEntries(w, v, t as MapType, part3);
+      return;
+    }
+    if (r.kind === "union") {
+      const writtenMembers2 = this.writtenMembers(written, t as UnionType);
+      this.host.jsonMember(w, v, t as UnionType, writtenMembers2);
+      return;
+    }
+    if (r.kind === "variant") {
+      if (r.fields.length === 0) {
+        this.jsonRaw(w, JSON.stringify(r.member));
+        return;
+      }
+      this.jsonRaw(w, `{${JSON.stringify(r.member)}:`);
+      if (r.fields.length > 1) this.jsonRaw(w, "[");
+      let iAt: usize = 0;
+      for (const f of r.fields) {
+        const i = iAt;
+        iAt++;
+        if (i > 0) this.jsonRaw(w, ",");
+        const x = this.host.temp();
+        this.host.emit(`${x} = extractvalue ${this.host.llvm(t)} ${v}, ${i}`);
+        this.jsonWrite(w, x, f.type);
+      }
+      this.jsonRaw(w, r.fields.length > 1 ? "]}" : "}");
+      return;
+    }
+    if (r.kind === "class") {
+      this.jsonObject(w, v, t as ClassType, this.host.jsonFields(this.host.classShape(written, t), false));
+      return;
+    }
+    const object = t as ObjectType;
+    const as = this.host.spelledFields(written, object);
+    if (this.host.tables.typing.isTuple(object)) {
+      const [order, rest] = this.host.tupleOrder(object);
+      const length = this.host.tables.typing.rec(object).required === undefined ? undefined : this.invocation().tupleLength(v, object);
+      const many = (cg: Mut<H>) => {
+        const x = cg.temp();
+        cg.emit(`${x} = extractvalue ${cg.llvm(t)} ${v}, ${rest!.i}`);
+        return x;
+      };
+      if (rest !== undefined && order.length === 0) {
+        const many2 = many(this.host);
+        this.jsonElements(w, many2, rest.f.type as ArrayType, this.host.tables.typing.rec(as[rest.i]!.type as ArrayType).element);
+        return;
+      }
+      this.jsonRaw(w, "[");
+      let nAt: usize = 0;
+      for (const { i } of order) {
+        const n = nAt;
+        nAt++;
+        this.invocation().present(length, n as usize, (cg) => {
+          if (n > 0) new Glue(cg).jsonRaw(w, ",");
+          const x = cg.temp();
+          cg.emit(`${x} = extractvalue ${cg.llvm(t)} ${v}, ${i}`);
+          new Glue(cg).jsonWrite(w, x, as[i]!.type);
+        });
+      }
+      if (rest !== undefined) {
+        const many3 = many(this.host);
+        this.jsonElements(w, many3, rest.f.type as ArrayType, this.host.tables.typing.rec(as[rest.i]!.type as ArrayType).element, true);
+      }
+      this.jsonRaw(w, "]");
+      return;
+    }
+    this.jsonObject(w, v, t, this.host.objectJsonFields(object, as));
+  }
+
+  // Where an instance of a class extending Map or Set, itself or through its bases, holds the
+  // collection, which it prints as.
+  embeddedField(this: Mut<this>, c: ClassType): { path: usize[]; type: MapType } | undefined {
+    const r = this.host.tables.typing.rec(c);
+    const offset = r.base !== undefined ? 1 : 0;
+    const i = r.fields.findIndex((f) => f.name === EMBEDDED);
+    if (i >= 0) return { path: [(offset + i) as usize], type: this.host.tables.typing.lower(r.fields[i as usize]!.type) as MapType };
+    const inner = (r.base !== undefined ? this.embeddedField(r.base) : undefined);
+    return (inner !== undefined ? { ...inner, path: [0, ...inner.path] } : undefined);
+  }
+
+  // An object's fields; one spelled `x?: T` is left out while empty, so whether a comma is
+  // needed is known only as the fields are written.
+  jsonObject(this: Mut<this>, w: string, v: string, t: Type, fields: Ref<JsonField[]>) {
+    this.jsonRaw(w, "{");
+    const dynamic = fields.some((f) => f.omit === true);
+    const wrote = dynamic ? this.host.alloca("i1") : "";
+    if (dynamic) this.host.emit(`store i1 false, ptr ${wrote}`);
+    let nAt: usize = 0;
+    for (const f of fields) {
+      const n = nAt;
+      nAt++;
+      const x = this.host.temp();
+      this.host.emit(`${x} = extractvalue ${this.host.llvm(t)} ${v}, ${f.path.join(", ")}`);
+      const after = this.host.label();
+      if (f.omit === true) {
+        const lower2 = this.host.tables.typing.lower(f.type) as UnionType;
+        const lower3 = this.host.tables.typing.lower(f.type) as UnionType;
+        const filter2 = this.host.tables.typing.rec(lower3).members.filter((m) => m !== "null");
+        const [present, write] = [new Conversions(this.host).holds(x, lower2, filter2), this.host.label()];
+        this.host.emit(`br i1 ${present}, label %${write}, label %${after}`);
+        this.host.startBlock(write);
+      }
+      const key = `${JSON.stringify(f.name)}:`;
+      if (!dynamic) this.jsonRaw(w, `${n > 0 ? "," : ""}${key}`);
+      else {
+        const [was, comma, bare] = [this.host.temp(), this.host.label(), this.host.label()];
+        this.host.emit(`${was} = load i1, ptr ${wrote}`);
+        this.host.emit(`br i1 ${was}, label %${comma}, label %${bare}`);
+        this.host.startBlock(comma);
+        this.jsonRaw(w, ",");
+        this.host.emit(`br label %${bare}`);
+        this.host.startBlock(bare);
+        this.jsonRaw(w, key);
+        this.host.emit(`store i1 true, ptr ${wrote}`);
+      }
+      this.jsonWrite(w, x, f.type);
+      this.host.emit(`br label %${after}`);
+      this.host.startBlock(after);
+    }
+    this.jsonRaw(w, "}");
+  }
+
+  // `bare` writes the elements alone, each after a comma, as a rest tuple's follow its fixed ones.
+  jsonElements(this: Mut<this>, w: string, v: string, t: ArrayType | FixedType, written: Type, bare = false) {
+    const lower2 = this.host.tables.typing.lower(this.host.tables.typing.rec(t).element);
+    const element = this.host.llvm(lower2);
+    const [length, data] = [this.host.temp(), this.host.temp()];
+    if (this.host.tables.typing.kindOf(t) === "array") {
+      this.host.emit(`${length} = extractvalue ${ARRAY} ${v}, 1`);
+      this.host.emit(`${data} = extractvalue ${ARRAY} ${v}, 0`);
+    } else {
+      const slot = this.host.alloca(this.host.llvm(t));
+      this.host.emit(`store ${this.host.llvm(t)} ${v}, ptr ${slot}`);
+      this.host.emit(`${length} = add i64 0, ${this.host.tables.typing.rec(t as FixedType).size}`);
+      this.host.emit(`${data} = getelementptr ${this.host.llvm(t)}, ptr ${slot}, i32 0, i32 0`);
+    }
+    if (!bare) this.jsonRaw(w, "[");
+    const index = this.host.alloca("i64");
+    this.host.emit(`store i64 0, ptr ${index}`);
+    const [head, loop, comma, item, done] = [this.host.label(), this.host.label(), this.host.label(), this.host.label(), this.host.label()];
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(head);
+    const [i, more] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${i} = load i64, ptr ${index}`);
+    this.host.emit(`${more} = icmp slt i64 ${i}, ${length}`);
+    this.host.emit(`br i1 ${more}, label %${loop}, label %${done}`);
+    this.host.startBlock(loop);
+    const first = bare ? "false" : this.host.temp();
+    if (!bare) this.host.emit(`${first} = icmp eq i64 ${i}, 0`);
+    this.host.emit(`br i1 ${first}, label %${item}, label %${comma}`);
+    this.host.startBlock(comma);
+    this.jsonRaw(w, ",");
+    this.host.emit(`br label %${item}`);
+    this.host.startBlock(item);
+    const [at, x, next] = [this.host.temp(), this.host.temp(), this.host.temp()];
+    this.host.emit(`${at} = getelementptr ${element}, ptr ${data}, i64 ${i}`);
+    this.host.emit(`${x} = load ${element}, ptr ${at}`);
+    this.jsonWrite(w, x, written);
+    this.host.emit(`${next} = add i64 ${i}, 1`);
+    this.host.emit(`store i64 ${next}, ptr ${index}`);
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(done);
+    if (!bare) this.jsonRaw(w, "]");
+  }
+
+  // The string `console.log` prints for a value: its tree, laid out by the runtime.
+  inspected(this: Mut<this>, v: string, type: Type): string {
+    const tree = this.host.inspectTree(v, type, "0");
+    const text = this.host.temp();
+    this.host.emit(`${text} = call ptr @fsh_rt_insp_done(ptr ${tree})`);
+    return text;
+  }
+
+  // util.format's call: each argument described for the runtime's routine, which formats them.
+  formatted(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
+    const n = e.args.length;
+    const slots = this.host.alloca(`[${n} x ${FARG}]`);
+    const needs = this.formatNeeds(e.args);
+    let iAt: usize = 0;
+    for (const a of e.args) {
+      const i = iAt;
+      iAt++;
+      const v = a.kind === "string" ? this.host.text(a.value) : this.transfers().operand(a, e.args, (i + 1) as usize);
+      const at = this.host.temp();
+      this.host.emit(`${at} = getelementptr [${n} x ${FARG}], ptr ${slots}, i32 0, i32 ${i}`);
+      this.host.describe(at, v, this.host.printedType(a), needs[i as usize]!);
+    }
+    const result = this.host.temp();
+    const line = `call ptr @fsh_rt_format(ptr ${slots}, i64 ${n}, ptr ${this.host.panicAt({ start: e.start, end: e.end })})`;
+    this.transfers().unwinding(line, result);
+    if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: "string" });
+    return result;
+  }
+
+  // Whether a first argument may be a format, a string with more arguments after it, as Node
+  // formats one: a literal holding a percent sign, or a string known only at run time.
+  formats(this: Mut<this>, args: Ref<Expr[]>): boolean {
+    if (args.length < 2) return false;
+    const first: Ref<Expr> = args[0]!;
+    if (first.kind === "string") return first.value.includes("%");
+    const t = this.host.tables.typing.lower(this.host.printedType(first));
+    const text = (cg: Mut<H>, m: Type) => {
+      const r = cg.recOf(m);
+      return m === "string" || (r?.kind === "literal" && typeof r.value === "string");
+    };
+    const r = this.host.recOf(t);
+    return text(this.host, t) || (r?.kind === "union" && r.members.some((m) => text(this.host, m)));
+  }
+
+  // What each argument's description needs: a literal format says which specifier takes each,
+  // so only that is built; one read at run time may ask anything of any.
+  formatNeeds(this: Mut<this>, args: Ref<Expr[]>): { text: boolean; depth: i64 }[] {
+    const format = args.length >= 2 && args[0]!.kind === "string" ? textOf(args[0]!) : undefined;
+    if (format === undefined) {
+      const inspected = !this.formats(args);
+      return args.map(() => (inspected ? { text: false, depth: 2 } : { text: true, depth: 4 }));
+    }
+    const { specs, rest } = formatPlan(format, args.length);
+    const DEPTHS: Record<string, i64> = { s: 0, O: 2, o: 4 };
+    return args.map((_, i) => {
+      if (i === 0 || (i as usize) >= rest) return { text: false, depth: 2 };
+      const spec = specs[(i - 1) as usize]!;
+      return { text: "dif".includes(spec), depth: DEPTHS[spec] ?? -1 };
+    });
+  }
+}
