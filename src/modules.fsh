@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { buildFor, fileEnd, fileStart, type BuildInfo, type Compilation } from "./compilation.fsh";
+import { buildFor, fileEnd, fileStart, type BuildInfo, type Compilation, type ReadsAt } from "./compilation.fsh";
 import { dependencyLib, dependencyOf, packageOf, resolvePackages, type Package as FishPackage } from "./dependencies.fsh";
 import { CompileError, type Source } from "./diag.fsh";
 import { NODE_MODULES } from "./survey.fsh";
@@ -9,7 +9,8 @@ import { jsDeclaration, jsOverloads, referenced } from "./js.fsh";
 import { DeclarationReader, findTypings, type Declared, type Exports } from "./typings.fsh";
 import { parse, type ClassMember, type ClassNode, type Declarator, type EnumMember, type Expr, type Func, type Interface, type MatchArm, type ObjectProp, type Param, type Pattern, type PatternProp, type Span, type Specifier, type Stmt, type SwitchCase, type TupleElement, type TypeAlias, type TypeMember, type TypeNode, type TypeParam } from "./parser.fsh";
 import { fishFiles } from "./fmt.fsh";
-import { MANIFEST, type Edition, type RustDependency } from "./manifest.fsh";
+import { MANIFEST, readsFor, type Edition, type RustDependency } from "./manifest.fsh";
+import type { Reads } from "./reads.fsh";
 import { HANDLE, RUST_NAME, rustSymbol, type RustTables } from "./rust.fsh";
 import { ENGINE_HOOK, STD, STD_MODULES, STD_ONLY, STD_VALUES, stdModule, stdModuleNames } from "./std.fsh";
 import { editionOf, refuseCompat } from "./migrate.fsh";
@@ -75,6 +76,15 @@ export function load(compilation: Mut<Compilation>, entry: string, src: string =
     throw e;
   }
   for (const m of loader.modules) compilation.files.push({ base: m.base, file: m.base === 0 ? basename(entry) : m.file, src: m.src, std: m.path.startsWith("std:") });
+  const reads = readsFor(loader.modules.map((m) => m.path));
+  let at: ReadsAt = [];
+  for (let i: usize = 0; i < loader.modules.length; i++) {
+    let entry: { base: usize; reads?: Reads } = { base: loader.modules[i]!.base };
+    if (reads[i] !== undefined) entry.reads = reads[i]!.clone();
+    at.push(entry);
+  }
+  at.sort((a, b) => (a.base < b.base ? -1 : a.base > b.base ? 1 : 0));
+  compilation.readsAt = at;
   if (compilation.session.timings !== undefined) for (const f of compilation.files) compilation.session.timings!.names.set(f.base, f.file.clone());
   // std's text sits past every file's, so it goes last, where an offset past them finds it.
   const sources = withStd(loader.sources);

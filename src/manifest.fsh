@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { CompileError } from "./diag.fsh";
-import type { Reads } from "./reads.fsh";
+import { listedFiles, type Reads } from "./reads.fsh";
 import { parseRange, parseVersion } from "./semver.fsh";
 import { validCrate } from "./rust.fsh";
 import { inherited } from "./workspace.fsh";
@@ -581,6 +581,37 @@ export function readsOf(entry: string): Reads | undefined {
   } catch (_e) {
     return undefined;
   }
+}
+
+// The reads of the package holding each of `paths`, in order: none for std's modules, a
+// playground's, and a file in no package or one whose package lists none. Each directory's package
+// is looked up once.
+export function readsFor(paths: Ref<string[]>): (Reads | undefined)[] {
+  let byDir = new Map<string, Reads | undefined>();
+  let out: (Reads | undefined)[] = [];
+  for (const p of paths) {
+    if (p.startsWith("std:") || p.startsWith("memory:")) {
+      out.push(undefined);
+      continue;
+    }
+    const dir = dirname(resolve(p));
+    if (!byDir.has(dir)) byDir.set(dir, readsOf(p));
+    const r = byDir.get(dir);
+    out.push(r === undefined ? undefined : { dir: r!.dir, globs: [...r!.globs] });
+  }
+  return out;
+}
+
+// Every file the packages in `all` let comptime read, each package listed once.
+export function readableFiles(all: Ref<(Reads | undefined)[]>): string[] {
+  let dirs = new Set<string>();
+  let out: string[] = [];
+  for (const r of all) {
+    if (r === undefined || dirs.has(r!.dir)) continue;
+    dirs.add(r!.dir);
+    for (const f of listedFiles(r!)) out.push(f);
+  }
+  return out;
 }
 
 // The schema file the package holding `entry` names under `[sql] schema`: as written, as an

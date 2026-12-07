@@ -40,13 +40,16 @@ import type { DynTable } from "./values.fsh";
 // packages, whose signatures stay as written.
 // `editionWarnings`: what lowering files in the reference-counted edition warned about.
 // `reads`: the files the entry's package lets comptime read.
+// `readsAt`: the reads of the package holding each of the program's files, by the file's base, in
+// order, which comptime reads by.
 // `sql`: the schema file the entry's package names under `[sql] schema`, as written and where it
 // is, with its text when it could be read.
 export type SqlSchemaFile = { written: string; path: string; text?: string };
 export type Compilation = {
   session: Session; ids: Ids; rewrites: Rewrites; names: Names; regex: RegexTables; typing: Typing; arenas: Arenas; counts: Counts; upcasts: Set<string>; files: { base: usize; file: string; src: string; std: boolean }[]; rust: RustTables;
-  enumInits: [usize, usize, string][]; fileNames?: Map<usize, Map<string, string>>; generated: NodeSet<Id>; looked: string[]; published?: Set<string>; editionWarnings?: CompileError[]; reads?: Reads; sql?: SqlSchemaFile;
+  enumInits: [usize, usize, string][]; fileNames?: Map<usize, Map<string, string>>; generated: NodeSet<Id>; looked: string[]; published?: Set<string>; editionWarnings?: CompileError[]; reads?: Reads; readsAt?: ReadsAt; sql?: SqlSchemaFile;
 };
+export type ReadsAt = { base: usize; reads?: Reads }[];
 
 // What a compilation numbers as it goes, from 0, so the same program is numbered the same way
 // whatever was compiled before it: its enums, which tells enums of one name apart, macro
@@ -138,6 +141,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
     generated: c.generated.copy(),
     looked: [...c.looked],
     reads: c.reads === undefined ? undefined : { dir: c.reads!.dir, globs: [...c.reads!.globs] },
+    readsAt: c.readsAt === undefined ? undefined : c.readsAt!.map((r): { base: usize; reads?: Reads } => (r.reads === undefined ? { base: r.base } : { base: r.base, reads: { dir: r.reads!.dir, globs: [...r.reads!.globs] } })),
     sql: c.sql === undefined ? undefined : { written: c.sql!.written, path: c.sql!.path, text: c.sql!.text },
   };
 }
@@ -165,6 +169,7 @@ export type Tables = {
   editionWarnings?: Compilation["editionWarnings"];
   looked: string[];
   reads?: Reads;
+  readsAt?: ReadsAt;
   sql?: SqlSchemaFile;
   typing: Typing;
   arenas: Arenas;
@@ -454,7 +459,7 @@ export type Tables = {
 /** @throws {CompileError} */
 export type Timed<T> = () => T;
 
-export function newTables({ session, names, enumInits, fileNames, published, editionWarnings, looked, reads, sql, typing, arenas, upcasts, ids, rewrites, counts, regex, files, rust, generated }: Compilation): Tables {
+export function newTables({ session, names, enumInits, fileNames, published, editionWarnings, looked, reads, readsAt, sql, typing, arenas, upcasts, ids, rewrites, counts, regex, files, rust, generated }: Compilation): Tables {
   return {
     session,
     names,
@@ -464,6 +469,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     editionWarnings,
     looked,
     reads,
+    readsAt,
     sql,
     typing,
     arenas,
