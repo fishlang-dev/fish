@@ -1380,3 +1380,18 @@ function main() {
   const fixed = mixed.toWellFormed();
   console.log(fixed.isWellFormed(), fixed.length, fixed === "a\uFFFDb");
 }
+// case: string_graphemes
+// expect: 1 4
+// expect: é|x
+// expect: 2 1 1 1 0
+// expect: 1 4
+function main() {
+  const thumb = "\u{1F44D}\u{1F3FD}";
+  console.log(thumb.graphemes().length, thumb.length);
+  console.log("e\u{301}x".graphemes().join("|"));
+  const flags = "\u{1F1FA}\u{1F1F8}\u{1F1EB}\u{1F1F7}";
+  const family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+  console.log(flags.graphemes().length, family.graphemes().length, "\r\n".graphemes().length, "\u{1100}\u{1161}\u{11A8}".graphemes().length, "".graphemes().length);
+  const conjunct = "\u{915}\u{94D}\u{937}\u{93F}";
+  console.log(conjunct.graphemes().length, conjunct.length);
+}
