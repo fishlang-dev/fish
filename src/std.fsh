@@ -1786,6 +1786,198 @@ function __httpBody(body: string | u8[]): u8[] {
   return typeof body === "string" ? new TextEncoder().encode(body) : body;
 }
 
+// A file, as the File API's: its name, its media type in lower case, and its bytes.
+class File {
+  name: string;
+  type: string;
+  #bytes: u8[];
+
+  constructor(parts: (string | u8[])[], name: string, options?: { type?: string }) {
+    let bytes: u8[] = [];
+    for (const part of parts) {
+      if (typeof part === "string") {
+        for (const b of new TextEncoder().encode(part)) bytes.push(b);
+      } else for (const b of part) bytes.push(b);
+    }
+    let type = "";
+    if (options !== null) {
+      const given = options.type;
+      if (given !== null) type = given.toLowerCase();
+    }
+    this.name = name;
+    this.type = type;
+    this.#bytes = bytes;
+  }
+
+  get size(): i64 {
+    return this.#bytes.length as i64;
+  }
+
+  async bytes(): Promise<u8[]> {
+    return this.#bytes.clone();
+  }
+
+  // The bytes as UTF-8 text, each malformed sequence as U+FFFD.
+  async text(): Promise<string> {
+    return new TextDecoder().decode(this.#bytes);
+  }
+
+  clone(): File {
+    let copy = new File([], this.name, { type: this.type });
+    copy.#bytes = this.#bytes.clone();
+    return copy;
+  }
+}
+
+type FormDataEntryValue = string | File;
+
+// A form's fields in the order they came, as the Fetch standard's FormData: each a name and a
+// string or a File, a name appearing any number of times.
+class FormData {
+  #names: string[] = [];
+  #values: FormDataEntryValue[] = [];
+
+  append(this: Mut<this>, name: string, value: FormDataEntryValue) {
+    this.#names.push(name);
+    this.#values.push(value);
+  }
+
+  // The first value with the name, or null.
+  get(name: string): FormDataEntryValue | null {
+    for (let i: usize = 0; i < this.#names.length; i++) {
+      if (this.#names[i] === name) return __formValue(this.#values[i]);
+    }
+    return null;
+  }
+
+  getAll(name: string): FormDataEntryValue[] {
+    let out: FormDataEntryValue[] = [];
+    for (let i: usize = 0; i < this.#names.length; i++) {
+      if (this.#names[i] === name) out.push(__formValue(this.#values[i]));
+    }
+    return out;
+  }
+
+  has(name: string): boolean {
+    return this.#names.includes(name);
+  }
+
+  *entries(): Generator<[string, FormDataEntryValue]> {
+    for (let i: usize = 0; i < this.#names.length; i++) yield [this.#names[i], __formValue(this.#values[i])];
+  }
+
+  *[Symbol.iterator](): Generator<[string, FormDataEntryValue]> {
+    for (const entry of this.entries()) yield entry;
+  }
+}
+
+function __formValue(value: Ref<FormDataEntryValue>): FormDataEntryValue {
+  if (typeof value === "string") return value;
+  return value.clone();
+}
+
+// A body as form data, as the Fetch standard's formData() reads one: URL-encoded pairs, or a
+// multipart/form-data body's parts, a part naming a filename becoming a File and any other its
+// UTF-8 text. Any other content type, or a malformed body, is a TypeError.
+// ponytail: the delimiter is found by a byte-at-a-time search; a body of hundreds of megabytes
+// would want a two-way search.
+function __formData(type: string, body: Ref<u8[]>): FormData throws TypeError {
+  let form = new FormData();
+  const essence = type.split(";")[0].trim().toLowerCase();
+  if (essence === "application/x-www-form-urlencoded") {
+    const pairs = __urlFormPairs(new TextDecoder().decode(body));
+    for (let i: usize = 0; i + 1 < pairs.length; i += 2) form.append(pairs[i], pairs[i + 1]);
+    return form;
+  }
+  if (essence !== "multipart/form-data") throw new TypeError("formData() reads an application/x-www-form-urlencoded or multipart/form-data body, but the content type is " + (essence.length > 0 ? "'" + essence + "'" : "missing"));
+  const boundary = __formParam(type, "boundary");
+  if (boundary === null || boundary.length === 0 || boundary.length > 70) throw new TypeError("a multipart/form-data body needs a boundary of 1 to 70 characters in its content type");
+  const delimiter = new TextEncoder().encode("\\r\\n--" + boundary);
+  // The first delimiter may open the body, with no line break before it.
+  let at = __formFind(body, delimiter, 0, 2);
+  if (at < 0) throw new TypeError("the multipart/form-data body has no part delimited by its boundary");
+  at += (delimiter.length as i64) - 2;
+  while (true) {
+    if (__formAt(body, at) === 45 && __formAt(body, at + 1) === 45) return form;
+    if (__formAt(body, at) !== 13 || __formAt(body, at + 1) !== 10) throw new TypeError("a multipart/form-data delimiter isn't followed by a line break");
+    at += 2;
+    const end = Http1.headEnd(body, at);
+    if (end < 0) throw new TypeError("a multipart/form-data part's headers don't end");
+    let disposition: string | null = null;
+    let partType = "text/plain";
+    for (const line of new TextDecoder().decode(Http1.take(body, at, end)).split("\\r\\n")) {
+      const colon = line.indexOf(":");
+      if (colon < 0) continue;
+      const name = line.slice(0, colon).trim().toLowerCase();
+      const value = line.slice(colon + 1).trim();
+      if (name === "content-disposition") disposition = value;
+      else if (name === "content-type") partType = value;
+    }
+    const next = __formFind(body, delimiter, end + 4, 0);
+    if (next < 0) throw new TypeError("a multipart/form-data part isn't closed by the boundary");
+    const content = Http1.take(body, end + 4, next);
+    if (disposition === null || disposition.split(";")[0].trim().toLowerCase() !== "form-data") throw new TypeError("a multipart/form-data part has no Content-Disposition: form-data header");
+    const field = __formParam(disposition, "name");
+    if (field === null) throw new TypeError("a multipart/form-data part's Content-Disposition has no name");
+    const filename = __formParam(disposition, "filename");
+    if (filename !== null) form.append(field, new File([content], filename, { type: partType }));
+    else form.append(field, new TextDecoder().decode(content));
+    at = next + (delimiter.length as i64);
+  }
+}
+
+// The byte at i, or -1 past the end.
+function __formAt(bytes: Ref<u8[]>, i: i64): i64 {
+  return i >= 0 && i < (bytes.length as i64) ? bytes[i as usize] as i64 : -1;
+}
+
+// Where needle's bytes past skip first appear in bytes from from on, or -1.
+function __formFind(bytes: Ref<u8[]>, needle: Ref<u8[]>, from: i64, skip: i64): i64 {
+  const n = bytes.length as i64;
+  const m = (needle.length as i64) - skip;
+  for (let i = from; i + m <= n; i++) {
+    let j: i64 = 0;
+    while (j < m && bytes[(i + j) as usize] === needle[(skip + j) as usize]) j++;
+    if (j === m) return i;
+  }
+  return -1;
+}
+
+// A header's parameter after its first ';', as in 'form-data; name="a"', its quotes taken off,
+// or null when it has none. A quoted value runs to the next quote, as the Fetch standard reads
+// one: browsers write a quote inside it as %22.
+function __formParam(header: string, wanted: string): string | null {
+  const n = header.length as i64;
+  let i = header.indexOf(";") as i64;
+  if (i < 0) return null;
+  while (i < n) {
+    i++;
+    let eq = i;
+    while (eq < n && header.charCodeAt(eq as usize) !== 61 && header.charCodeAt(eq as usize) !== 59) eq++;
+    const name = header.slice(i, eq).trim().toLowerCase();
+    let value = "";
+    i = eq;
+    if (i < n && header.charCodeAt(i as usize) === 61) {
+      i++;
+      while (i < n && header.charCodeAt(i as usize) === 32) i++;
+      if (i < n && header.charCodeAt(i as usize) === 34) {
+        let close = header.indexOf("\\"", i + 1) as i64;
+        if (close < 0) close = n;
+        value = header.slice(i + 1, close);
+        i = close + 1;
+        while (i < n && header.charCodeAt(i as usize) !== 59) i++;
+      } else {
+        let end = i;
+        while (end < n && header.charCodeAt(end as usize) !== 59) end++;
+        value = header.slice(i, end).trim();
+        i = end;
+      }
+    }
+    if (name === wanted) return value;
+  }
+  return null;
+}
+
 class Request {
   method: string;
   url: string;
@@ -1919,6 +2111,13 @@ class Request {
   async json<T>(): Promise<T> throws JsonError {
     const text = await this.text();
     return JSON.parse<T>(text);
+  }
+
+  // The body as form data: URL-encoded fields, or multipart/form-data fields and files.
+  async formData(): Promise<FormData> throws TypeError {
+    const type = this.headers.get("content-type") ?? "";
+    const bytes = await this.bytes();
+    return __formData(type, bytes);
   }
 
   // The cookies of every Cookie header the request has.
@@ -6324,11 +6523,11 @@ const BYTE_STATICS = ["fromBase64", "fromHex"];
 const URL_NAMES = ["URL", "URLSearchParams"];
 const STREAM_NAMES = ["ReadableStream", "WritableStream", "ReadableStreamDefaultReader", "WritableStreamDefaultWriter", "ReadableStreamDefaultController", "ReadableStreamReadResult", "UnderlyingSource", "UnderlyingSink"];
 // std's names a program may declare its own of, which std's own code then reaches under another.
-const HIDDEN_NAMES = [...URL_NAMES, "TypeError", "Date", "RangeError", "Html"];
+const HIDDEN_NAMES = [...URL_NAMES, "TypeError", "Date", "RangeError", "Html", "File", "FormData"];
 // std's top-level names for its own code: a program can't use them as std means them, so no
 // suggestion offers them.
 export const STD_INTERNAL = new Set(["Http1", "HttpHead", "serveConnection", "Http2", "Http2Hpack", "Http2Stream"]);
-const HTTP_NAMES = ["fetch", "serve", "Router", "StateRouter", "RouteParams", "IntoResponse", "ServerWebSocket", "WebSocketSender", "WebSocketOptions", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit"];
+const HTTP_NAMES = ["fetch", "serve", "Router", "StateRouter", "RouteParams", "IntoResponse", "ServerWebSocket", "WebSocketSender", "WebSocketOptions", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit", "FormData", "File", "FormDataEntryValue"];
 
 // The one std function whose body differs per program: it goes with the program's own code.
 export function programMade(name: string): boolean {
@@ -17006,7 +17205,8 @@ function fromPackage(s: Ref<Stmt>): boolean {
 
 function uses(seen: Ref<Seen>, library: Ref<Stmt[]>, wanted: Ref<string[]>): boolean {
   // A C function both declare alike is one function, as a std module and a section may each need it.
-  for (const s of library) for (const n of declaredNames(s)) if (seen.declared.has(n) && !sameForeign(seen.foreign, s, n)) return false;
+  // A hidden name the program declares is renamed in std instead, so it doesn't keep the library out.
+  for (const s of library) for (const n of declaredNames(s)) if (seen.declared.has(n) && !HIDDEN_NAMES.includes(n) && !sameForeign(seen.foreign, s, n)) return false;
   // A name the program declares is its own, not the library's.
   return wanted.some((n) => seen.names.has(n) && !seen.declared.has(n));
 }
