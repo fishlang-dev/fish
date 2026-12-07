@@ -119,6 +119,7 @@ export interface BodyHost<X extends CheckerHost> extends Context {
   settles(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>): Facts | undefined;
   // Facts proven before a statement that carry past it, less any it gave another member.
   current(proven: Facts, mark: usize): Facts;
+  fallingFacts(proven: Facts, mark: usize, ends: Ref<Facts>): Facts;
   /** @throws {CompileError} */
   statement(this: Mut<this>, written: Ref<Stmt>): Facts | undefined;
   /** @throws {CompileError} */

@@ -4892,6 +4892,11 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   }
 
   // Facts proven before a statement that carry past it, less any it gave another member.
+  // What still holds after a case that falls into the next, less what its statements ended.
+  fallingFacts(proven: Facts, mark: usize, ends: Ref<Facts>): Facts {
+    return new Map<string, Type>([...this.current(proven, mark)].filter(([l]) => !ends.has(l)));
+  }
+
   current(proven: Facts, mark: usize): Facts {
     const gone = this.state.changed.slice(mark as i64);
     return gone.length === 0 ? proven : new Map([...proven].filter(([l]) => isPath(l) || !gone.includes(keyId(l))));
