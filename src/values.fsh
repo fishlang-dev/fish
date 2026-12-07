@@ -1798,7 +1798,16 @@ export class Expressions<C extends Context> implements Union<C> {
     // A static method of a package's class.
     const jsClass = callee.kind === "member" && callee.object.kind === "ident" && (this.ctx.lookup(callee.object.name, undefined) === undefined) ? this.ctx.view().jsClasses.get(callee.object.name) : undefined;
     if (jsClass !== undefined && callee.kind === "member") {
-      const m = this.jsStatic(jsClass, callee.name, e);
+      let found = this.jsStatics(jsClass, callee.name, e);
+      if (found[0]!.kind !== "method") throw new CompileError("E0503", `'${callee.name}' is a property of '${jsClass.name}', not a method`, callee.start, callee.end);
+      let signatures: Type[][] = [];
+      let generic: boolean[] = [];
+      for (const x of found) if (x.kind === "method") {
+        signatures.push(this.jsParams(x.params));
+        generic.push(x.typeParams.length > 0);
+      }
+      const k = found.length > 1 ? this.jsSignature(e, signatures, generic, `'${jsClass.name}.${callee.name}'`) : 0;
+      const m = cloneTypeMember(found[k]!);
       if (m.kind !== "method") throw new CompileError("E0503", `'${callee.name}' is a property of '${jsClass.name}', not a method`, callee.start, callee.end);
       if (m.typeParams.length > 0) throw unsupported("generic methods of a package's types", callee);
       const params = this.jsParams(m.params);
@@ -6949,10 +6958,23 @@ export class Expressions<C extends Context> implements Union<C> {
     if (this.ctx.typing().rec(t).of === "void") return this.jsAccessor(e, callee);
     const shape = this.ctx.typing().jsShape(t);
     const r = this.recOf(shape);
-    let method: Method | undefined = undefined;
+    let candidates: Method[] = [];
     let field = false;
-    if (r !== undefined && r.kind === "interface") for (const m of r.methods) if (method === undefined && m.name === callee.name) method = { ...m };
+    if (r !== undefined && r.kind === "interface") for (const m of r.methods) if (m.name === callee.name) candidates.push({ ...m });
     if (r !== undefined) for (const f of r.fields) if (f.name === callee.name) field = true;
+    let method: Method | undefined = undefined;
+    if (candidates.length > 1) {
+      let signatures: Type[][] = [];
+      let generic: boolean[] = [];
+      for (const m of candidates) {
+        let params: Type[] = [];
+        for (const p of m.params) params.push(this.ctx.tables().typing.jsTakes(p));
+        signatures.push(params);
+        generic.push(m.generic !== undefined);
+      }
+      const k = this.jsSignature(e, signatures, generic, `'${callee.name}' of '${this.ctx.typing().show(t)}'`);
+      method = { ...candidates[k]! };
+    } else if (candidates.length === 1) method = candidates.pop();
     if (method === undefined) {
       const why = this.untyped(shape, callee.name, callee);
       throw why !== undefined ? why : new CompileError(field ? "E0503" : "E0502", field ? `'${callee.name}' is a property of '${this.ctx.typing().show(t)}', not a method` : `property '${shownName(callee.name)}' does not exist on type '${this.ctx.typing().show(t)}'`, callee.start, callee.end);
@@ -6995,6 +7017,39 @@ export class Expressions<C extends Context> implements Union<C> {
     const returns = typed.type === "void" ? "void" : this.ctx.tables().typing.jsView(typed.type);
     const gives = `'${name}' of '${this.ctx.typing().show(t)}' gives a`;
     return { type: this.crossing(returns, gives, e), what: typed.what };
+  }
+
+  // Which of a package's method's signatures a call takes: the first, in the order declared, whose
+  // parameters its arguments pass for, as TypeScript picks an overload. One with an arrow or a
+  // spread takes the first, and a generic one is taken on the count of its arguments.
+  /** @throws {CompileError} */
+  private jsSignature(this: Mut<this>, e: Ref<Call>, signatures: Ref<Type[][]>, generic: Ref<boolean[]>, named: string): usize {
+    for (const a of e.args) if (a.kind === "arrow" || a.kind === "spread") return 0;
+    let given: Type[] = [];
+    for (const a of e.args) given.push(this.value(a));
+    let open = false;
+    for (const t of given) {
+      const parts = this.ctx.typing().partsOf(t);
+      for (const p of parts) if (this.placeholder(p)) open = true;
+    }
+    for (let k: usize = 0; k < signatures.length; k++) {
+      const params: Ref<Type[]> = signatures[k]!;
+      let required = params.length;
+      while (required > 0 && this.ctx.typing().isOption(params[required - 1]!)) required--;
+      if (given.length < required || given.length > params.length) continue;
+      let fits = true;
+      if (!generic[k]! && !open) for (let i: usize = 0; i < given.length; i++) if (fits && !this.passesJs(given[i]!, params[i]!)) fits = false;
+      if (fits) return k;
+    }
+    let shown: string[] = [];
+    for (const params of signatures) {
+      let parts: string[] = [];
+      for (const p of params) parts.push(this.ctx.typing().show(p));
+      shown.push(`(${parts.join(", ")})`);
+    }
+    let args: string[] = [];
+    for (const t of given) args.push(this.ctx.typing().show(t));
+    throw new CompileError("E0507", `no signature of ${named} takes (${args.join(", ")}); it takes ${shown.join(", ")}`, e.start, e.end);
   }
 
   // The signature of a package's function a call takes: the first, in the order declared, whose
@@ -7414,13 +7469,21 @@ export class Expressions<C extends Context> implements Union<C> {
   // A package's class's static member: a property read, or a method called.
   /** @throws {CompileError} */
   private jsStatic(this: Mut<this>, c: Ref<Interface>, name: string, at: Ref<Expr>): TypeMember {
-    let found: TypeMember | undefined = undefined;
-    if (c.jsClass !== undefined) for (const m of c.jsClass.statics) if (found === undefined && memberName(m) === name) found = cloneTypeMember(m);
-    if (found === undefined) for (const base of this.jsBases(c)) {
+    let all = this.jsStatics(c, name, at);
+    return all.shift()!;
+  }
+
+  // Every signature of a package's class's static member, in the order declared, from the class
+  // nearest that declares it.
+  /** @throws {CompileError} */
+  private jsStatics(this: Mut<this>, c: Ref<Interface>, name: string, at: Ref<Expr>): TypeMember[] {
+    let found: TypeMember[] = [];
+    if (c.jsClass !== undefined) for (const m of c.jsClass.statics) if (memberName(m) === name) found.push(cloneTypeMember(m));
+    if (found.length === 0) for (const base of this.jsBases(c)) {
       const k = this.ctx.view().jsClasses.get(base)!;
-      if (k.jsClass !== undefined) for (const m of k.jsClass.statics) if (found === undefined && memberName(m) === name) found = cloneTypeMember(m);
+      if (found.length === 0 && k.jsClass !== undefined) for (const m of k.jsClass.statics) if (memberName(m) === name) found.push(cloneTypeMember(m));
     }
-    if (found === undefined) throw new CompileError("E0502", `property '${name}' does not exist on '${c.name}'`, at.start, at.end);
+    if (found.length === 0) throw new CompileError("E0502", `property '${name}' does not exist on '${c.name}'`, at.start, at.end);
     this.ctx.tables().jsStatics.setId(at.id, cloneJsName(c.js!));
     return found;
   }
