@@ -1050,19 +1050,25 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       if (this.host.tables.typing.holdsPattern(gives)) throw unsupported("template literal pattern types in promises", t);
       return this.host.tables.typing.promiseInterface(gives);
     }
-    // `Generator<T, R, N>`: what it yields, what it returns, which is nothing yet, and what
-    // `next(x)` sends it.
+    // `Generator<T, R, N>`: what it yields, what its last `next()` gives, and what `next(x)`
+    // sends it.
     if (t.name === "Generator" || t.name === "AsyncGenerator") {
-      if (t.args.length < 1 || t.args.length > 3) throw new CompileError("E0116", `'${t.name}' takes the type it yields, like '${t.name}<i64>', then optionally 'void' and the type 'next' sends`, t.start, t.end);
+      if (t.args.length < 1 || t.args.length > 3) throw new CompileError("E0116", `'${t.name}' takes the type it yields, like '${t.name}<i64>', then optionally the type it returns and the type 'next' sends`, t.start, t.end);
+      let returned: Type | undefined = undefined;
       if (t.args.length > 1) {
-        const returned: Ref<TypeNode> = t.args[1]!;
-        if (this.resolveType(returned) !== "void" && !(returned.kind === "ref" && returned.name === "undefined")) throw unsupported("generator return values", returned);
+        const written: Ref<TypeNode> = t.args[1]!;
+        const r = this.resolveType(written);
+        if (r !== "void" && !(written.kind === "ref" && written.name === "undefined")) {
+          if (t.name === "AsyncGenerator") throw unsupported("async generator return values", written);
+          if (this.host.tables.typing.holdsRef(r)) throw unsupported("generators returning references", written);
+          returned = r;
+        }
       }
       const sends = t.args.length > 2 ? this.resolveType(t.args[2]!) : undefined;
       if (sends !== undefined && t.name === "AsyncGenerator") throw unsupported("values sent into an async generator's 'next'", t.args[2]!);
       if (sends !== undefined && this.host.tables.typing.holdsRef(sends)) throw unsupported("references sent into generators", t.args[2]!);
       const yields = this.resolveType(t.args[0]!);
-      return t.name === "Generator" ? this.host.tables.typing.generatorInterface(yields, sends) : this.host.tables.typing.asyncGeneratorInterface(yields);
+      return t.name === "Generator" ? this.host.tables.typing.generatorInterface(yields, sends, returned) : this.host.tables.typing.asyncGeneratorInterface(yields);
     }
     if (t.name === "Option") {
       if (t.args.length !== 1) throw new CompileError("E0116", "'Option' takes the type it may hold, like 'Option<i64>'", t.start, t.end);

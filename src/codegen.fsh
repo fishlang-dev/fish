@@ -1183,7 +1183,15 @@ class Codegen implements PrintHost, ComptimeHost {
         }
         this.startBlock(this.resuming!.done);
         const resumed = this.tables.typing.rec(this.resuming!.type);
-        if (resumed.kind === "generator") {
+        if (resumed.kind === "generator" && resumed.returns !== undefined) {
+          // Its return value went to the `next()` that finished it, and there is no other, as in
+          // Rust, where a coroutine resumed after it completed panics.
+          const [bodyStart, bodyEnd] = [this.bodyAt(instance).start, this.bodyAt(instance).end];
+          const panicPlace = this.where({ start: bodyStart, end: bodyEnd });
+          const line8 = `call void @fsh_rt_panic(ptr ${this.cString(`panicked at ${panicPlace}:\ngenerator resumed after it finished\n`)})`;
+          this.unwinding(line8);
+          this.emit("unreachable");
+        } else if (resumed.kind === "generator") {
           const resultType2 = this.resultType(instance);
           const answer2 = this.answer(undefined, resumed.yields);
           const line5 = `ret ${resultType2} ${this.yieldedAs(answer2)}`;
@@ -5334,11 +5342,23 @@ class Codegen implements PrintHost, ComptimeHost {
       this.emit(`${at} = load ptr, ptr ${held}`);
     }
     const result = this.resume(generator, at, right);
-    const [finished, more] = this.nextShapes(this.tables.typing.rec(generator).yields);
-    const nextResult2 = this.tables.typing.nextResult(this.tables.typing.rec(generator).yields) as UnionType;
+    const returns = this.tables.typing.rec(generator).returns;
+    const [finished, more] = this.nextShapes(this.tables.typing.rec(generator).yields, returns);
+    const nextResult2 = this.tables.typing.nextResult(this.tables.typing.rec(generator).yields, returns) as UnionType;
     const done: Type[] = [finished];
-    const line3 = `br i1 ${this.conversions().holds(result, nextResult2, done)}, label %${end}, label %${loop}`;
+    // What the generator returned is dropped on a block of its own: a `break` leaves for `end`
+    // holding no finished result.
+    const dropsReturned = returns !== undefined && this.needsDrop(returns);
+    const ended = dropsReturned ? this.label() : end;
+    const line3 = `br i1 ${this.conversions().holds(result, nextResult2, done)}, label %${ended}, label %${loop}`;
     this.emit(line3);
+    if (dropsReturned) {
+      this.startBlock(ended);
+      const [shapedDone, gave] = [this.convert(result, nextResult2, finished), this.temp()];
+      this.emit(`${gave} = extractvalue ${this.llvm(finished)} ${shapedDone}, 1`);
+      this.dispose(gave, returns!);
+      this.emit(`br label %${end}`);
+    }
     this.startBlock(loop);
     this.exits.set(stmtKey(s), { exit: end, next: test, depth: this.scopes.length });
     this.scopes.push({ transient: false, held: [] });
@@ -5346,7 +5366,7 @@ class Codegen implements PrintHost, ComptimeHost {
     const slot2 = this.slot(local);
     const part = this.loc(local).type;
     this.own(slot2, part);
-    const nextResult3 = this.tables.typing.nextResult(this.tables.typing.rec(generator).yields);
+    const nextResult3 = this.tables.typing.nextResult(this.tables.typing.rec(generator).yields, returns);
     const [shaped, v] = [this.convert(result, nextResult3, more), this.temp()];
     this.emit(`${v} = extractvalue ${this.llvm(more)} ${shaped}, 1`);
     const part2 = this.loc(local).type;
@@ -5462,26 +5482,29 @@ class Codegen implements PrintHost, ComptimeHost {
 
 
   // The two shapes `next()` gives: finished, and holding a value.
-  nextShapes(this: Mut<this>, yields: Type): [ObjectType, ObjectType] {
-    const nextResult2 = this.tables.typing.nextResult(yields) as UnionType;
+  nextShapes(this: Mut<this>, yields: Type, returns?: Type): [ObjectType, ObjectType] {
+    const nextResult2 = this.tables.typing.nextResult(yields, returns) as UnionType;
     const members = this.tables.typing.rec(nextResult2).members.map((m) => m as ObjectType);
-    const finished = members.find((m) => this.tables.typing.rec(m).fields.length === 1)!;
+    const trueType = this.tables.typing.literalType(true);
+    const finished = members.find((m) => this.tables.typing.rec(m).fields.some((f) => f.name === "done" && f.type === trueType))!;
     return [finished, members.find((m) => m !== finished)!];
   }
 
 
-  // What `next()` gives: `v`, or that the generator has finished. `done` is a literal, which
-  // takes no room: the union's tag tells the two apart.
-  answer(this: Mut<this>, v: string | undefined, yields: Type): string {
-    const [finished, more] = this.nextShapes(yields);
+  // What `next()` gives: `v`, or that the generator has finished, with `returned` when it gives
+  // one. `done` is a literal, which takes no room: the union's tag tells the two apart.
+  answer(this: Mut<this>, v: string | undefined, yields: Type, returns?: Type, returned?: string): string {
+    const [finished, more] = this.nextShapes(yields, returns);
+    const nextResult2 = this.tables.typing.nextResult(yields, returns);
     if (v === undefined) {
-      const nextResult2 = this.tables.typing.nextResult(yields);
-      return this.convert("zeroinitializer", finished, nextResult2);
+      if (returned === undefined) return this.convert("zeroinitializer", finished, nextResult2);
+      const gave = this.temp();
+      this.emit(`${gave} = insertvalue ${this.llvm(finished)} zeroinitializer, ${this.llvm(returns!)} ${returned}, 1`);
+      return this.convert(gave, finished, nextResult2);
     }
     const made = this.temp();
     this.emit(`${made} = insertvalue ${this.llvm(more)} zeroinitializer, ${this.llvm(yields)} ${v}, 1`);
-    const nextResult3 = this.tables.typing.nextResult(yields);
-    return this.convert(made, more, nextResult3);
+    return this.convert(made, more, nextResult2);
   }
 
 
@@ -5497,7 +5520,7 @@ class Codegen implements PrintHost, ComptimeHost {
     this.unwinding(line, result);
     if (g.throws !== undefined) {
       const resultType2 = this.resultType(target);
-      const nextResult2 = this.tables.typing.nextResult(g.yields);
+      const nextResult2 = this.tables.typing.nextResult(g.yields, g.returns);
       return this.unpacked(resultType2, result, nextResult2, raising, { after: undefined, unwound: undefined }, true)!;
     }
     return result;
@@ -5509,7 +5532,8 @@ class Codegen implements PrintHost, ComptimeHost {
   yielded(this: Mut<this>, e: Ref<Extract<Expr, { kind: "yield" }>>, used = false): string {
     const v = this.owned(e.value!);
     this.settle();
-    const result = this.answer(v, this.tables.typing.rec(this.resuming!.type as GeneratorType).yields);
+    const resumedBy = this.tables.typing.rec(this.resuming!.type as GeneratorType);
+    const result = this.answer(v, resumedBy.yields, resumedBy.returns);
     const at = this.label();
     if (this.resuming !== undefined) this.resuming.resumes.push(at);
     this.emit(`store i32 ${this.resuming!.resumes.length}, ptr %state`);
@@ -5892,7 +5916,7 @@ class Codegen implements PrintHost, ComptimeHost {
         if (this.cur().jumps.has(s)) {
           const get3 = this.cur().jumps.get(s)!;
           this.given(s, get3);
-        } else if (s.value !== undefined && (this.cur().future !== undefined ? this.tables.typing.rec(this.cur().future!).gives : this.cur().returns) === "void") {
+        } else if (s.value !== undefined && this.gives() === "void") {
           // An arrow's expression body may be a call returning nothing.
           this.effect(s.value);
           this.settle();
@@ -5902,9 +5926,9 @@ class Codegen implements PrintHost, ComptimeHost {
           let v: string | undefined;
           if (s.value !== undefined) {
             v = this.owned(s.value);
-            if (this.cur().future !== undefined) {
-              const part3 = this.tables.typing.rec(this.cur().future!).gives;
-              v = this.convert(v, this.valueType(s.value), part3);
+            if (this.cur().future !== undefined || this.cur().generator !== undefined) {
+              const [from, to] = [this.valueType(s.value), this.gives()];
+              v = this.convert(v, from, to);
             }
           } else {
             v = undefined;
@@ -12493,7 +12517,7 @@ class Codegen implements PrintHost, ComptimeHost {
         const sent = (e.args.length > 0 ? this.owned(e.args[0]!) : undefined);
         const receiver2 = this.receiver(e.callee.object);
         const result = this.resume(this.valueType(e.callee.object) as GeneratorType, receiver2, e, sent);
-        const type = this.tables.typing.nextResult(generator.yields);
+        const type = this.tables.typing.nextResult(generator.yields, generator.returns);
         if (!this.cur().types.has(e) && this.needsDrop(type)) this.pending.push({ v: result, type });
         return result;
       }
@@ -13855,7 +13879,7 @@ class Codegen implements PrintHost, ComptimeHost {
     if (g?.kind !== "generator" || g.throws === undefined) return answer;
     const made = this.temp();
     const resultType2 = this.resultType(this.current);
-    const nextResult2 = this.tables.typing.nextResult(g.yields);
+    const nextResult2 = this.tables.typing.nextResult(g.yields, g.returns);
     const line = `${made} = insertvalue ${resultType2} zeroinitializer, ${this.llvm(nextResult2)} ${answer}, 1`;
     this.emit(line);
     return made;
@@ -13873,10 +13897,10 @@ class Codegen implements PrintHost, ComptimeHost {
     if (this.inst(i).generator !== undefined) {
       const g = this.tables.typing.rec(this.inst(i).generator!);
       if (g.throws !== undefined) {
-        const nextResult2 = this.tables.typing.nextResult(g.yields);
+        const nextResult2 = this.tables.typing.nextResult(g.yields, g.returns);
         return this.throwing(nextResult2, g.throws);
       }
-      const nextResult3 = this.tables.typing.nextResult(g.yields);
+      const nextResult3 = this.tables.typing.nextResult(g.yields, g.returns);
       return this.llvm(nextResult3);
     }
     if (this.inst(i).future !== undefined) {
@@ -13971,10 +13995,19 @@ class Codegen implements PrintHost, ComptimeHost {
   }
 
 
+  // What the function being emitted gives its `return`s: a future's result once awaited, what a
+  // generator returns, or its own result.
+  gives(this: Mut<this>): Type {
+    if (this.cur().future !== undefined) return this.tables.typing.rec(this.cur().future!).gives;
+    if (this.cur().generator !== undefined) return this.tables.typing.rec(this.cur().generator!).returns ?? "void";
+    return this.cur().returns;
+  }
+
+
   // Leaves the function being emitted with a value, or with none, through any `finally`.
   leave(this: Mut<this>, v: string | undefined): void {
     const inner = this.finallies.length > 0;
-    const gives = this.cur().future !== undefined ? this.tables.typing.rec(this.cur().future!).gives : this.cur().returns;
+    const gives = this.gives();
     // The value returned waits as pending, so a disposer panicking on the way out drops it too.
     const held = v !== undefined && this.holding(v, gives);
     this.drop(inner ? this.finallies[this.finallies.length - 1]!.depth : 0);
@@ -13992,6 +14025,14 @@ class Codegen implements PrintHost, ComptimeHost {
         const part = this.cur().future!;
         const line = `ret ${resultType2} ${this.polled(part, 1, v)}`;
         this.emit(line);
+        return;
+      }
+      // A generator's returned value goes to the `next()` it finishes in.
+      if (v !== undefined) {
+        const g = this.tables.typing.rec(this.cur().generator!);
+        const answer = this.answer(undefined, g.yields, g.returns, v);
+        const [resultType3, finishing] = [this.resultType(this.current), this.yieldedAs(answer)];
+        this.emit(`ret ${resultType3} ${finishing}`);
         return;
       }
       this.emit(`br label %${this.resuming!.done}`);

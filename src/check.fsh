@@ -2896,7 +2896,7 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
         const yields = made.yields;
         const sends = made.sends;
         if (made.async === true) result = this.tables.typing.asyncGeneratorInterface(yields);
-        else result = sends === undefined ? this.tables.typing.generatorInterface(yields) : this.tables.typing.generatorInterface(yields, sends);
+        else result = this.tables.typing.generatorInterface(yields, sends, made.returns);
       } else result = f.async === true && made !== undefined && made.kind === "future" ? this.tables.typing.promiseInterface(made.gives) : returns;
     }
     const open = openParam(this.tables.typing, result, true);
@@ -4270,6 +4270,8 @@ class BodyState {
   yielded: Type | undefined;
   // What `next(x)` sends, which a `yield` whose value is used gives.
   sends: Type | undefined;
+  // What a generator declaring `Generator<T, R>` returns.
+  returned: Type | undefined;
   // An async function's declared `Promise<T>` says what it gives once awaited; its `return`s
   // give that, and calling it gives its own future, which runs nothing until awaited.
   future: FutureType | undefined;
@@ -4353,6 +4355,7 @@ class BodyState {
     this.generatorName = "";
     this.yielded = undefined;
     this.sends = undefined;
+    this.returned = undefined;
     this.future = undefined;
     this.trait = undefined;
     this.family = undefined;
@@ -4524,6 +4527,13 @@ class BodyChecker implements Context, GuardHost {
     if (generatorType !== undefined && declaredSends !== undefined) {
       const sends = this.instance().concrete ? this.cx.tables.typing.lowerKeepingBrands(declaredSends) : declaredSends;
       const r = { ...this.cx.tables.typing.rec(generatorType), sends };
+      this.cx.tables.typing.setRec(generatorType, r);
+    }
+    const declaredReturns = generatorType !== undefined && this.state.declared !== undefined ? this.cx.tables.typing.generatorReturns(this.state.declared) : undefined;
+    this.state.returned = declaredReturns;
+    if (generatorType !== undefined && declaredReturns !== undefined) {
+      const returns = this.instance().concrete ? this.cx.tables.typing.lowerKeepingBrands(declaredReturns) : declaredReturns;
+      const r = { ...this.cx.tables.typing.rec(generatorType), returns };
       this.cx.tables.typing.setRec(generatorType, r);
     }
     if (generatorType !== undefined && this.state.declared !== undefined && this.state.yielded === undefined) throw new CompileError("E0606", `${this.f().async === true ? "an async" : "a"} generator function's return type is '${this.state.generatorName}<T>', the type of what it yields`, this.f().returnType!.start, this.f().returnType!.end);
@@ -5019,7 +5029,7 @@ class BodyChecker implements Context, GuardHost {
     const params = this.state.params.slice();
     // An array method's callback may give back any of what it is handed.
     const origins: Origin[] = this.f().closure !== undefined && this.f().closure!.givesRefs === true ? everything : ref !== undefined ? this.cx.originsOf(signature, params, ref) : this.cx.tables.typing.holdsRef(type) ? this.cx.heldOrigins(signature) ?? everything : [];
-    if (gives !== "void" && this.state.generatorType === undefined && !alwaysReturns(this.f().body, this.cx.broken, this.cx.continued, this.cx.exhaustive)) {
+    if ((this.state.generatorType === undefined ? gives !== "void" : this.state.returned !== undefined) && !alwaysReturns(this.f().body, this.cx.broken, this.cx.continued, this.cx.exhaustive)) {
       const at = this.returnSpan();
       throw new CompileError("E0601", "not all code paths return a value", at.start, at.end);
     }
@@ -7189,7 +7199,15 @@ class BodyChecker implements Context, GuardHost {
           return undefined;
         }
         if (this.state.generatorType !== undefined) {
-          if (s.value !== undefined) throw new CompileError("E0801", "a generator can't return a value yet; 'return;' ends it", s.value.start, s.value.end);
+          const returned = this.state.returned;
+          if (s.value !== undefined && returned === undefined) {
+            throw new CompileError("E0606", `to return a value from a generator, declare what it returns, as in 'Generator<${(this.state.yielded !== undefined) ? this.cx.tables.typing.show(this.state.yielded) : "T"}, string>'`, s.value.start, s.value.end);
+          }
+          if (returned === undefined) return undefined;
+          if (s.value === undefined) throw new CompileError("E0101", `this generator returns '${this.cx.tables.typing.show(returned)}', so its 'return' needs a value`, s.start, s.end);
+          this.exprs().expect(s.value, returned);
+          const t = this.exprs().value(s.value);
+          this.exprs().coerceAs(s.value, t, returned, "type ", " is not assignable to return type ", "");
           return undefined;
         }
         if (s.value !== undefined && s.value.kind === "unary" && s.value.op === "await") this.awaiting(s.value);
