@@ -1,45 +1,44 @@
 import { memberKey, type Replaced } from "./edits.fsh";
-import { cloneBody, cloneSignature, declareClass, extend, inherited, instanceCopy, isLifetime, selfTyped, separatePrivateNames, shownName } from "./classes.fsh";
+import { cloneBody, cloneSignature, declareClass, inherited, instanceCopy, isLifetime, shownName } from "./classes.fsh";
 import { crossingOf, rustClassOf } from "./rust.fsh";
 import { fileEnd, fileStart, newDeclarations, newTables, timingEnd, timingStart, type Compilation, type Declarations, type Tables, type Value } from "./compilation.fsh";
 import { copyNames, CompileError, compileErrors, named, withFixes, type Fix } from "./diag.fsh";
 import { warnings } from "./warnings.fsh";
-import { STD_BASE, STD_INTERNAL, stdFor } from "./std.fsh";
+import { STD_BASE, STD_INTERNAL } from "./std.fsh";
 import { FILE_SPAN, stdModuleAt } from "./program.fsh";
 import { comptimeArgument, comptimeBody, stringsType, untagged } from "./comptime.fsh";
-import type { ClassMember, ClassNode, Declarator, Expr, Func as Declared, Id, Interface, ObjectProp, Param, Pattern, PatternProp, PropertyName, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
+import type { ClassMember, ClassNode, Declarator, Expr, Func as Declared, Id, ObjectProp, Param, Pattern, PropertyName, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
 import { lowerPattern } from "./match.fsh";
 import { inferable, inferModes, lendable, modesText, plainParam, slotKey, type Candidate, type Mode, type Slot } from "./ownership.fsh";
-import { nextId, NodeMap, NodeSet, renumberExpr, Rewrites, walk, walkWhile, type AnyNode, type Ids, type Site, holdsNode } from "./nodes.fsh";
-import { cloneDeclarator, cloneExpr, cloneInterface, cloneObjectProp, cloneParam, clonePattern, clonePatternProp, cloneStmt, cloneStmts, cloneTypeAlias, cloneTypeNode, cloneTypeParam, rebuiltExpr, rebuiltParam, rebuiltStmts, withIdExpr } from "./rebuild.fsh";
-
-type Arrow = Extract<Expr, { kind: "arrow" }>;
-import { alwaysReturns, assignedNames, assignsOwn, assignsOwnIn, closureAssigned, fieldRootsIn, patternNames } from "./flow.fsh";
+import { nextId, NodeMap, NodeSet, walk, walkWhile, type AnyNode, type Site, holdsNode } from "./nodes.fsh";
+import { cloneExpr, cloneInterface, cloneParam, cloneStmt, cloneStmts, cloneTypeAlias, cloneTypeNode, cloneTypeParam, rebuiltExpr, rebuiltParam, rebuiltStmts } from "./rebuild.fsh";
+import { alwaysReturns, assignedNames, assignsOwn, assignsOwnIn, closureAssigned, fieldRootsIn } from "./flow.fsh";
 import { declareEnum, enumMemberNames, enumMemberOf, enumType, settleEnum, type EnumHost, type EnumInfo, type EnumInstance } from "./enums.fsh";
-import { bindingKey, caseKey, covered, covers, either, guard, isPath, meet, presentKey, type Facts, type Guard, type GuardHost } from "./narrow.fsh";
-import { comparable, numberMembers, objectsMeet } from "./unions.fsh";
+import { bindingKey, covers, guard, isPath, presentKey, type Facts, type Guard, type GuardHost } from "./narrow.fsh";
 import { CLASS_ASKER, comptimeName, infer, GenericClasses, GenericClassesState, Instancing, InstancingState, perInstanceBody, typeParamsOf, type GenericClassesHost, type InstancingHost } from "./generics.fsh";
 import { unsatisfied, type Members, type Refused } from "./interfaces.fsh";
 import { Registry, RegistryState, type RegistryHost } from "./registry.fsh";
 import { addAlias, traitAlias, paramName, Resolver, ResolverState, tagStrings, typeName, type ResolverHost } from "./resolve.fsh";
 import { openParam, perInstance, PER_INSTANCE } from "./typefns.fsh";
 import { lowerDefaults, writtenName } from "./defaults.fsh";
-import { ASYNC_DISPOSE, DISPOSE, LIVE, idOf, TypeSet, TypeMap, ANY_REGEX, type InterfaceType, type UnionType, type ObjectType, YIELD_NOW, type FutureType, type Field, type GeneratorType, isInteger, isNumeric, type ClassType, type ClosureType, type FunctionType, type Integer, type RefType, type Type, type Typing, type VariantType, type Bound, type LiteralType } from "./typing.fsh";
+import { ASYNC_DISPOSE, DISPOSE, idOf, TypeSet, TypeMap, type InterfaceType, type ObjectType, type FutureType, type Field, type GeneratorType, isInteger, isNumeric, type ClassType, type ClosureType, type FunctionType, type Integer, type RefType, type Type, type Typing, type VariantType, type Bound, type LiteralType } from "./typing.fsh";
 import { unsupported, unsupportedDeclaration } from "./unsupported.fsh";
-import { hoistLocals, lowerObjectMethods, OBJECT_CLASS } from "./locals.fsh";
-import { localKeys, lowerKeys, lowerKeysWith, numberKey, topKeys } from "./keys.fsh";
+import { hoistLocals, OBJECT_CLASS } from "./locals.fsh";
+import { localKeys, lowerKeysWith } from "./keys.fsh";
 import { lowerOverloads } from "./overloads.fsh";
 import { checkMoves, type Origin } from "./moves.fsh";
 import { Expressions } from "./values.fsh";
 import { bodyOf, type Arenas, type BodyId, type ClassId, type InstanceId, type LocalId, type Body, type ClassInfo, type DynTable, type Instance, type Local, type Raise, emptyTables } from "./arenas.fsh";
 import { callbacksOnlyCalled } from "./callbacks.fsh";
-import { ContextState, ExpressionsState, stringLike, type Context, type Call, notIterable } from "./context.fsh";
+import { ContextState, ExpressionsState, type Call } from "./context.fsh";
+import { type BodyHost, BodyState, type CheckerHost, Func, Jump, SUPER, TIMER_GLOBALS, Target, arrowFunction, borrowed, declaredIn, declaredNames, endsAwaited, freeNames, isUsing, keyId, lowerFunctionExpressions, lowerSequenceStatements, lowered, standIn } from "./bodies.fsh";
+import { Destructuring } from "./destructuring.fsh";
+import { Control } from "./control.fsh";
 
 export type { Type } from "./typing.fsh";
 export type { Body } from "./arenas.fsh";
 
-// A function with a body; overload signatures and `declare function` are rejected first.
-type Func = Declared & { body: Stmt[] };
+type Arrow = Extract<Expr, { kind: "arrow" }>;
 
 // Every function to compile: the top-level ones, then each class's constructor and methods.
 // A checked program: the functions to compile, the tables its check filled in, and the
@@ -55,45 +54,6 @@ function instanceStandIn(held: Ref<Instance>): Instance {
   if (held.keeps !== undefined) out.keeps = held.keeps;
   if (held.captures !== undefined) out.captures = new Map<LocalId, LocalId | "this">([...held.captures]);
   return out;
-}
-
-type Jump = Extract<Stmt, { kind: "break" | "continue" }>;
-
-// What a `break` or `continue` can name: a loop, a switch, or a labeled statement, whose
-// `loop` is the loop it labels, if any. A match arm's block is where its `return`s go, with
-// whether the match gives a value and what they gave.
-// `stmt` and `loop` are stand-ins carrying the statement's id and span, which is all a jump
-// records of where it goes.
-type Target = { stmt: Stmt; kind: "loop" | "switch" | "label" | "arm"; label?: string; loop?: Stmt; facts?: usize; wanted?: boolean; gives?: [Expr, Type][] };
-
-// The statements a destructuring assignment becomes: every part read, then every target written.
-// Where the assignment ends, which each part's read is in use until.
-type Destructured = { reads: Stmt[]; writes: Stmt[]; until: usize };
-
-// An `await using` binding whose scope encloses the code being checked: its name and local, where
-// it is declared, and how many targets and `finally` blocks were open there, which say what a
-// jump leaves and whether it does so from a place nothing can be awaited. `clears`: its class
-// has a disposer too, which an awaited async one stands in for.
-type Awaited = { name: string; local: LocalId; clears: boolean; targets: usize; finalizing: usize; start: usize; end: usize };
-
-// The variable saying whether an `await using` binding's disposer has been started, under a name
-// no source can write.
-const startedName = (name: string): string => `disposal of ${name}`;
-
-// The variable an error thrown through an `await using` binding's scope is caught in, under a
-// name no source can write.
-const thrownName = (name: string): string => `error past ${name}`;
-
-// Whether a statement awaits an `await using` binding's disposer unless it has been started,
-// which only the checker writes: after the binding's scope, in the scope's handler, and before
-// each way out of it.
-function endsAwaited(s: Ref<Stmt>): boolean {
-  return s.kind === "if" && s.cond.kind === "unary" && s.cond.op === "!" && s.cond.operand.kind === "ident" && s.cond.operand.name.startsWith(startedName(""));
-}
-
-// A statement's stand-in as a jump's target: its id and span.
-function standIn(s: Ref<Stmt>): Stmt {
-  return { id: s.id, kind: "empty", start: s.start, end: s.end };
 }
 
 // What a closure's local captures, when it captures something.
@@ -115,142 +75,10 @@ function nestedFunctions(list: Ref<Stmt[]>): usize[] {
   return out;
 }
 
-// The names a statement of a list declares.
-function declaredNames(s: Ref<Stmt>): string[] {
-  return s.kind === "let" ? s.declarations.flatMap((d) => patternNames(d.target)) : s.kind === "function" ? [s.name] : [];
-}
-
-// Whether an expression reads a place: a variable, `this`, or a field or element of one.
-function readsPlace(e: Ref<Expr>): boolean {
-  return e.kind === "ident" || e.kind === "this" || ((e.kind === "member" || e.kind === "index") && !e.optional && readsPlace(e.object));
-}
-
-// A path's root: what its fields and elements are read from.
-function pathRoot(start: Ref<Expr>): Ref<Expr> {
-  let e = start;
-  while (e.kind === "member" || e.kind === "index") e = objectOf(e);
-  return e;
-}
-
-// What a field or element read reads from, or the expression itself.
-// Each member is checked apart, since the two keep 'object' in different places.
-function objectOf(e: Ref<Expr>): Ref<Expr> {
-  if (e.kind === "member") return e.object;
-  if (e.kind === "index") return e.object;
-  return e;
-}
-
-// An expression under the `!`s around it.
-function unwrapped(start: Ref<Expr>): Ref<Expr> {
-  let e = start;
-  while (e.kind === "nonNull") e = innerOf(e);
-  return e;
-}
-
-// What a `!` applies to, or the expression itself.
-function innerOf(e: Ref<Expr>): Ref<Expr> {
-  if (e.kind === "nonNull") return e.expr;
-  return e;
-}
-
-// What a label labels, or the statement itself.
-function labeledOf(s: Ref<Stmt>): Ref<Stmt> {
-  if (s.kind === "labeled") return s.body;
-  return s;
-}
-
-// What a pattern with a default value binds, or the pattern itself.
-function defaultTarget(p: Ref<Pattern>): Ref<Pattern> {
-  if (p.kind === "default") return p.target;
-  return p;
-}
-
-// The statement a chain of labels names, as rewritten.
-function unlabeled(r: Ref<Rewrites>, s: Ref<Stmt>): Stmt {
-  if (s.kind !== "labeled") return cloneStmt(s);
-  const peeked = r.getStmt(s.body.id);
-  if (peeked !== undefined) return unlabeled(r, peeked);
-  return unlabeled(r, s.body);
-}
-
-// A `for` loop's initializer, when it is a declaration of several names.
-function severalInit(s: Ref<Stmt>): Stmt | undefined {
-  // A `using` stays in its head, where it is refused.
-  if (s.kind === "for" && s.init !== undefined && s.init.kind === "let" && !isUsing(s.init.keyword) && s.init.declarations.length > 1) return cloneStmt(s.init);
-  return undefined;
-}
-
-// A `for` loop with its initializer taken out.
-function withoutInit(s: Ref<Stmt>): Stmt {
-  if (s.kind === "for") return { ...s, init: undefined };
-  return cloneStmt(s);
-}
-
-// Whether a declaration's keyword is `using` or `await using`, whose binding keeps its value to
-// the end of its scope.
-const isUsing = (keyword: string): boolean => keyword === "using" || keyword === "await using";
-
-// A loop's head ends with each pass and never with a block the program wrote, so a `using`
-// there has no scope to be disposed at the end of.
-function usingInHead(s: Ref<Extract<Stmt, { kind: "let" }>>): CompileError {
-  return new CompileError("E0411", `'${s.keyword}' can't be declared in a 'for' head; declare it in the loop's body, where it is disposed at the end of each pass`, s.start, s.start + s.keyword.length);
-}
-
-// A pattern of names, holes and renames only, which a loop takes apart part by part.
-function namesOnly(p: Ref<Extract<Pattern, { kind: "array" | "object" }>>): boolean {
-  if (p.rest !== undefined) return false;
-  if (p.kind === "array") return p.elements.every((x) => x === undefined || x.kind === "ident");
-  return p.props.every((q) => q.value.kind === "ident");
-}
-
-// A loop's `let`, which is what its left side is once a loop's pattern is lowered.
-/** @throws {CompileError} */
-function loopLet(left: Ref<Stmt | Pattern>): Ref<Extract<Stmt, { kind: "let" }>> {
-  if (left.kind === "let") return left;
-  throw unsupported("loops whose left side isn't a declaration here", left);
-}
-
-// Array and object nodes from their parts, typed where they are made.
-// An array literal or pattern with no elements yet, which are pushed into it.
-function arrayExprOf(id: usize, at: Ref<Span>): Extract<Expr, { kind: "array" }> {
-  return { id, kind: "array", elements: [], start: at.start, end: at.end };
-}
-function arrayPatternOf(id: usize, at: Ref<Span>): Extract<Pattern, { kind: "array" }> {
-  return { id, kind: "array", elements: [], rest: undefined, start: at.start, end: at.end };
-}
-// A declaration of one name.
-function letOf(id: usize, keyword: "let" | "const" | "var" | "using" | "await using", declarator: Declarator, at: Ref<Span>): Stmt {
-  let made: Extract<Stmt, { kind: "let" }> = { id, kind: "let", keyword, declarations: [], start: at.start, end: at.end };
-  made.declarations.push(declarator);
-  return made;
-}
-// A property's key as written, when it is a name.
-function keyText(key: Ref<PropertyName>): string {
-  return typeof key === "string" ? key : "";
-}
-function objectPattern(id: usize, props: PatternProp[], rest: Pattern | undefined, at: Ref<Span>): Pattern {
-  return { id, kind: "object", props, rest, start: at.start, end: at.end };
-}
-
 // A use of a captured binding, for messages: a name read, or a shorthand property naming it.
 function useOf(at: Ref<Expr | ObjectProp>): Expr {
   if (at.kind === "shorthand" || at.kind === "ident") return { id: at.id, kind: "ident", name: at.name, start: at.start, end: at.end };
   return { id: at.id, kind: "ident", name: "(...)", start: at.start, end: at.end };
-}
-
-// What the innermost of a list of facts that knows of `key` says of it.
-function factIn(facts: Ref<Facts[]>, key: string): Type | undefined {
-  for (let i = facts.length; i > 0; i--) {
-    const t = facts[i - 1]!.get(key);
-    if (t !== undefined) return t;
-  }
-  return undefined;
-}
-
-// The binding a fact's key names, which is its id as text.
-function keyId(key: string): LocalId {
-  const n = parseInt(key);
-  return (n !== undefined ? n : 0) as LocalId;
 }
 
 function copyOptionalScope(scope: Ref<Map<string, Type> | undefined>): Map<string, Type> | undefined {
@@ -285,53 +113,6 @@ function copyScope(scope: Ref<Map<string, Type>>): Map<string, Type> {
   return out;
 }
 
-// The names a function's body uses that its parameters and its body's own top-level declarations
-// don't give. A name declared only in an inner block may still mean an outer variable elsewhere,
-// so it stays a use.
-function freeNames(params: Ref<Param[]>, body: Ref<Stmt[]>): Set<string> {
-  let own = new Set<string>();
-  for (const p of params) for (const n of patternNames(p.pattern)) own.add(n);
-  for (const s of body) {
-    if (s.kind === "let") {
-      for (const d of s.declarations) for (const n of patternNames(d.target)) own.add(n);
-    } else if (s.kind === "function") own.add(s.name);
-  }
-  let free = new Set<string>();
-  for (const n of identifiers(body)) if (!own.has(n)) free.add(n);
-  return free;
-}
-
-// Every name written in a piece of syntax.
-function identifiers(body: Ref<Stmt[]> | undefined): Set<string> {
-  let found = new Set<string>();
-  if (body === undefined) return found;
-  walk({ of: "stmts", node: body }, (n) => {
-    if (n.of === "expr" && n.node.kind === "ident") found.add(n.node.name);
-    if (n.of === "pattern" && n.node.kind === "ident") found.add(n.node.name);
-    // A shorthand property `{ x }` reads `x` too.
-    if (n.of === "objectProp" && n.node.kind === "shorthand") found.add(n.node.name);
-  });
-  return found;
-}
-
-// A pattern as written, roughly, naming the variable that holds the value it destructures.
-function patternText(p: Ref<Pattern>): string {
-  if (p.kind === "ident") return p.name;
-  if (p.kind === "default") return patternText(p.target);
-  let parts: string[] = [];
-  if (p.kind === "object") {
-    for (const q of p.props) parts.push(q.value.kind === "ident" && q.value.name === q.key ? q.value.name : `${typeof q.key === "string" ? q.key : "[]"}: ${patternText(q.value)}`);
-    if (p.rest !== undefined) parts.push(`...${patternText(p.rest)}`);
-    return `{ ${parts.join(", ")} }`;
-  }
-  if (p.kind === "array") {
-    for (const e of p.elements) parts.push(e !== undefined ? patternText(e) : "");
-    if (p.rest !== undefined) parts.push(`...${patternText(p.rest)}`);
-    return `[${parts.join(", ")}]`;
-  }
-  return "_";
-}
-
 // What a loop keeps of what it iterates over. An array it borrows is kept as a view with the
 // array's layout that owns nothing, so dropping the frame leaves the array to its owner, and
 // moving the generator doesn't leave a pointer to the frame behind.
@@ -360,14 +141,6 @@ function plainPlace(typing: Ref<Typing>, instance: Ref<Instance>, e: Ref<Expr>):
   const object = outer?.kind === "ref" ? typing.recOf(outer.to) : outer;
   const holds = e.kind === "member" ? object?.kind === "object" || object?.kind === "class" : object?.kind === "array" || object?.kind === "fixed";
   return holds && plainPlace(typing, instance, e.object);
-}
-
-// Whether an expression reads a value where it lives rather than making one.
-function borrowed(instance: Ref<Instance>, e: Ref<Expr>): boolean {
-  if (e.kind === "ident" || e.kind === "this") return true;
-  if (e.kind === "member") return !instance.calls.has(e) && borrowed(instance, e.object);
-  if (e.kind === "index" || e.kind === "nonNull") return borrowed(instance, e.kind === "index" ? e.object : e.expr);
-  return false;
 }
 
 // A generator's frame, everything it keeps between `next()` calls: its state, its parameters
@@ -488,186 +261,6 @@ function frameOf(tables: Mut<Tables>, id: InstanceId, generator: GeneratorType |
 // Names an export can't take in C: its and C++'s keywords and the standard type names a header
 // uses. The C functions the runtime and its IR call come in as `check`'s `exportsToC`.
 export const C_KEYWORDS = new Set(["auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern", "float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed", "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while", "bool", "true", "false", "size_t", "ptrdiff_t", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "class", "namespace", "template", "this", "new", "delete", "public", "private", "protected", "virtual", "operator", "friend", "using", "try", "catch", "throw", "typename", "explicit", "mutable", "nullptr", "decltype", "constexpr", "noexcept", "export", "and", "or", "not", "xor"]);
-
-// The name of the function a statement declares, its own or an `export default`'s.
-function functionNamed(s: Ref<Stmt>): string | undefined {
-  if (s.kind === "function") return s.name;
-  if (s.kind === "exportDefault" && s.declaration !== undefined) return functionNamed(s.declaration!);
-  return undefined;
-}
-
-// A copy of the function a statement declares.
-function functionCopy(s: Ref<Stmt>): Declared | undefined {
-  if (s.kind === "function") {
-    const copy = cloneStmt(s);
-    return copy.kind === "function" ? copy : undefined;
-  }
-  if (s.kind === "exportDefault" && s.declaration !== undefined) return functionCopy(s.declaration!);
-  return undefined;
-}
-
-// A program setting timers runs on the async runtime, as Node's does, so a sync `main` runs as
-// an async one, its timers firing once it returns.
-function timersRunAsync(ids: Mut<Ids>, written: Mut<Stmt[]>, timerMains: Mut<Tables["timerMains"]>) {
-  let main: Declared | undefined = undefined;
-  let declared = new Set<string>();
-  for (const s of written) {
-    const name = functionNamed(s);
-    if (name === undefined) continue;
-    declared.add(name);
-    if (main === undefined && name === "main") main = functionCopy(s);
-  }
-  if (main === undefined || main.async) return;
-  const timers = holdsNode({ of: "stmts", node: written }, (n) => n.of === "expr" && n.node.kind === "call" && n.node.callee.kind === "ident" && TIMER_GLOBALS.has(n.node.callee.name) && !declared.has(n.node.callee.name));
-  if (!timers) return;
-  let returnType: TypeNode | undefined = undefined;
-  if (main.returnType !== undefined) {
-    const returns = cloneTypeNode(main.returnType!);
-    if (returns.kind === "ref" && returns.name === "void") {
-      const start = returns.start;
-      const end = returns.end;
-      returnType = { id: nextId(ids), kind: "ref", name: "Promise", args: [returns], start, end };
-    } else returnType = returns;
-  }
-  let rewrites = new Rewrites();
-  timerMains.add(rewrites.replaceFunc(main, { ...main, async: true, returnType }));
-  rebuiltStmts(written, rewrites);
-}
-// A span's batch is sent by a timer std sets, so what begins one counts as setting a timer: the
-// std:trace module's code calls it.
-const TIMER_GLOBALS = new Set(["setTimeout", "setInterval", "__traceBegin"]);
-
-// Every name the body of a function declares anywhere, as a variable, a function, a class or a
-// parameter, and the type parameters it is generic over.
-function declaredIn(f: Ref<{ params: Param[]; body?: Stmt[]; typeParams?: TypeParam[] }>): Set<string> {
-  let names = new Set<string>();
-  for (const p of f.params) for (const x of patternNames(p.pattern)) names.add(x);
-  if (f.typeParams !== undefined) for (const p of f.typeParams) names.add(p.name);
-  if (f.body !== undefined) holdsNode({ of: "stmts", node: f.body }, (n) => {
-    if (n.of === "stmt") {
-      const s = n.node;
-      if (s.kind === "let") for (const d of s.declarations) for (const x of patternNames(d.target)) names.add(x);
-      if (s.kind === "function") names.add(s.name);
-      if (s.kind === "class" && s.name !== undefined) names.add(s.name);
-      if (s.kind === "function") {
-        for (const p of s.params) for (const x of patternNames(p.pattern)) names.add(x);
-        for (const p of s.typeParams) names.add(p.name);
-      }
-    } else if (n.of === "expr") {
-      const e = n.node;
-      if (e.kind === "function" && e.name !== undefined) names.add(e.name);
-      if (e.kind === "class" && e.name !== undefined) names.add(e.name);
-      if (e.kind === "arrow" || e.kind === "function") {
-        for (const p of e.params) for (const x of patternNames(p.pattern)) names.add(x);
-        for (const p of e.typeParams) names.add(p.name);
-      }
-    }
-    return false;
-  });
-  return names;
-}
-
-// An arrow held by a const, as the function declaration it amounts to.
-function arrowFunction(ids: Mut<Ids>, name: string, arrow: Extract<Expr, { kind: "arrow" }>, at: Ref<Span>): Func {
-  let body: Stmt[] = [];
-  if (Array.isArray(arrow.body)) body = arrow.body;
-  else {
-    const start = arrow.body.start;
-    const end = arrow.body.end;
-    body = [{ id: nextId(ids), kind: "return", value: arrow.body, start, end }];
-  }
-  const f: Func = { id: nextId(ids), kind: "function", name, async: arrow.async, generator: false, macro: false, typeParams: arrow.typeParams, params: arrow.params, returnType: arrow.returnType, throws: arrow.throws, body, start: at.start, end: at.end };
-  return f;
-}
-
-// Function expressions, lowered before checking into the arrows they amount to, so they capture
-// and are typed as arrows are. A named one calling itself needs a const to hold it: its uses of
-// its name become the const's, and it calls itself as a nested function does.
-/** @throws {CompileError} */
-function lowerFunctionExpressions(tables: Mut<Tables>, program: Mut<Stmt[]>) {
-  let rewrites = new Rewrites();
-  let failure: CompileError | undefined = undefined;
-  let held = new Map<usize, string>();
-  walk({ of: "stmts", node: program }, (n) => {
-    if (failure !== undefined) return;
-    if (n.of === "stmt" && n.node.kind === "let" && n.node.keyword === "const") {
-      for (const d of n.node.declarations) if (d.target.kind === "ident" && d.init !== undefined && d.init.kind === "function") held.set(d.init.id, d.target.name);
-      return;
-    }
-    if (n.of !== "expr" || n.node.kind !== "function") return;
-    try {
-      const e = n.node;
-      if (e.generator) throw unsupported("generator function expressions", e);
-      if (e.params.length > 0 && e.params[0]!.pattern.kind === "ident" && (e.params[0]!.pattern as Extract<Pattern, { kind: "ident" }>).name === "this") throw unsupported("'this' parameters", e.params[0]!);
-      const own = ownThis(e.body);
-      // TypeScript's noImplicitThis refuses it too; as an arrow it would read the `this` around it.
-      if (own !== undefined) throw new CompileError("E0708", "a function expression has a 'this' of its own, which Fish doesn't give it; use an arrow to read the 'this' around it, or pass what it needs as a parameter", own.start, own.end);
-      const name = e.name;
-      const holder = held.get(e.id);
-      const recursive = name !== undefined && freeNames(e.params, e.body).has(name);
-      if (recursive && holder === undefined) throw unsupported("named function expressions calling themselves anywhere but a const's value", e);
-      if (recursive) {
-        const declared = declaredIn(e);
-        if (declared.has(name!) || declared.has(holder!)) throw unsupported("named function expressions whose body declares their own or their const's name", e);
-        walk({ of: "stmts", node: e.body }, (m) => {
-          if (m.of === "expr" && m.node.kind === "ident" && m.node.name === name) rewrites.replace(m.node, { ...m.node, name: holder! });
-        });
-      }
-      let params: Param[] = [];
-      for (const p of e.params) params.push(cloneParam(p));
-      let typeParams: TypeParam[] = [];
-      for (const p of e.typeParams) typeParams.push(cloneTypeParam(p));
-      const arrow: Expr = { id: 0, kind: "arrow", move: false, async: e.async, typeParams, params, returnType: e.returnType === undefined ? undefined : cloneTypeNode(e.returnType), body: cloneStmts(e.body), start: e.start, end: e.end };
-      const made = rewrites.replace(e, arrow);
-      if (recursive) tables.nestedFunctions.set(cloneExpr(made), holder!);
-    } catch (err) {
-      if (err instanceof CompileError) failure = err;
-    }
-  });
-  if (failure !== undefined) throw failure!;
-  rebuiltStmts(program, rewrites);
-}
-
-// The first `this` a function's body reads as its own, outside the functions, classes and
-// object methods inside it, which have their own.
-function ownThis(body: Ref<Stmt[]>): Span | undefined {
-  let found: Span[] = [];
-  walkWhile({ of: "stmts", node: body }, (n) => {
-    if (found.length > 0) return false;
-    if (n.of === "expr" && n.node.kind === "this") {
-      found.push({ start: n.node.start, end: n.node.end });
-      return false;
-    }
-    if (n.of === "expr" && (n.node.kind === "function" || n.node.kind === "class")) return false;
-    if (n.of === "stmt" && (n.node.kind === "function" || n.node.kind === "class")) return false;
-    if (n.of === "objectProp" && (n.node.kind === "method" || n.node.kind === "get" || n.node.kind === "set")) return false;
-    return true;
-  });
-  return found.pop();
-}
-
-// Comma expressions written as statements, a `for` loop's initializer included, lowered before
-// checking into a block of one statement per part, run in order. One in a `for` loop's update is
-// run part by part where the update is; one used as a value is refused while checking.
-function lowerSequenceStatements(tables: Mut<Tables>, program: Mut<Stmt[]>) {
-  let rewrites = new Rewrites();
-  walk({ of: "stmts", node: program }, (n) => {
-    if (n.of !== "stmt" || n.node.kind !== "expr" || n.node.expr.kind !== "sequence") return;
-    const s = n.node;
-    let parts: Expr[] = [];
-    sequenceParts(s.expr, parts);
-    let body: Stmt[] = [];
-    for (const part of parts) body.push({ id: nextId(tables.ids), kind: "expr", expr: cloneExpr(part), start: part.start, end: part.end });
-    rewrites.replaceStmt(s, { id: 0, kind: "block", body, start: s.start, end: s.end });
-  });
-  rebuiltStmts(program, rewrites);
-}
-
-// The parts of a comma expression in order, a parenthesized one inside it opened too.
-function sequenceParts(e: Ref<Expr>, out: Mut<Expr[]>): void {
-  if (e.kind !== "sequence") out.push(cloneExpr(e));
-  else for (const x of e.exprs) sequenceParts(x, out);
-}
 
 // A const's function type gives the arrow it holds the parameter, result and error types the
 // arrow leaves unwritten, as TypeScript's contextual typing does.
@@ -857,52 +450,6 @@ export function loweredFile(tables: Mut<Tables>, given: Stmt[], library: boolean
   lowerSequenceStatements(tables, written);
   lowerDefaults(tables, written);
   return { statements: written, fallback: undefined };
-}
-
-// The program as checking reads it: the written statements lowered, after std's.
-/** @throws {CompileError} */
-function lowered(tables: Mut<Tables>, given: Stmt[], library: boolean): Stmt[] {
-  let written = given;
-  // A macro applies only to a top-level declaration; the top-level ones are expanded already.
-  // The first decorator found where no macro reaches, with why.
-  let misplaced: { start: usize; end: usize; message: string }[] = [];
-  walk({ of: "stmts", node: written }, (n) => {
-    if (misplaced.length > 0) return;
-    if (n.of === "stmt") {
-      const s = n.node;
-      if ((s.kind === "function" || s.kind === "typeAlias" || s.kind === "interface" || s.kind === "enum")) {
-        const at = firstSpan(s.decorators);
-        if (at !== undefined) misplaced.push({ start: at.start, end: at.end, message: "a macro applies to a top-level declaration" });
-      }
-    } else if (n.of === "classMember") {
-      const m = n.node;
-      // A member's decorator a top-level class's expansion didn't reach is on a class no macro runs on.
-      if (m.kind !== "index" && m.kind !== "staticBlock" && m.decorators.length > 0) misplaced.push({ start: m.decorators[0]!.start, end: m.decorators[0]!.end, message: "a macro on a member applies in a top-level class" });
-    }
-  });
-  if (misplaced.length > 0) throw new CompileError("E1103", misplaced[0]!.message, misplaced[0]!.start, misplaced[0]!.end);
-  written = lowerOverloads(tables.ids, written);
-  localKeys(written);
-  written = lowerObjectMethods(tables.ids, written);
-  const hoisted = hoistLocals(tables, written).hoisted;
-  written = [...written, ...hoisted];
-  lowerKeys(written);
-  tables.topKeys = topKeys(written);
-  holdsNode({ of: "stmts", node: written }, (n) => {
-    if (n.of === "classMember" && n.node.kind === "get" && typeof n.node.name === "string") tables.getterNames.add(n.node.name);
-    if (n.of === "objectProp" && n.node.kind === "get" && typeof n.node.key === "string") tables.getterNames.add(n.node.key);
-    return false;
-  });
-  lowerFunctionExpressions(tables, written);
-  lowerSequenceStatements(tables, written);
-  lowerDefaults(tables, written);
-  if (!library) timersRunAsync(tables.ids, written, tables.timerMains);
-  let std = stdFor(tables, written);
-  // std's classes name their iterators with `[Symbol.iterator]`, as a program's do.
-  lowerKeys(std);
-  let program = [...lowerOverloads(tables.ids, std), ...written];
-  separatePrivateNames(program);
-  return program;
 }
 
 // What declaring a program's top-level statements makes, before any body is checked: its
@@ -1254,7 +801,7 @@ function checkerApart(c: Checker): { tables: Tables; parts: CheckerParts } {
   return { tables: c.tables, parts: { library: c.library, takenInC: c.takenInC, macros: c.macros, module: c.module, program: c.program, funcs: c.funcs, macroBodies: c.macroBodies, typedArrows: c.typedArrows, classes: c.classes, templates: c.templates, decls: c.decls, enums: c.enums, byName: c.byName, main: c.main, assuming: c.assuming, registryState: c.registryState, genericClassesState: c.genericClassesState, resolverState: c.resolverState, beingChecked: c.beingChecked, done: c.done, rustTypes: c.rustTypes, views: c.views, demands: c.demands, candidates: c.candidates, demanded: c.demanded, instancingState: c.instancingState, querying: c.querying, placeholders: c.placeholders, broken: c.broken, continued: c.continued, exhaustive: c.exhaustive, inProgress: c.inProgress, nextLocal: c.nextLocal, closures: c.closures, closureBodies: c.closureBodies, errors: c.errors, unending: c.unending, claimErrors: c.claimErrors, refused: c.refused, tryCallees: c.tryCallees, failed: c.failed, declaredClasses: c.declaredClasses } };
 }
 
-class Checker implements RegistryHost, GenericClassesHost, InstancingHost, ResolverHost, EnumHost {
+class Checker implements CheckerHost, RegistryHost, GenericClassesHost, InstancingHost, ResolverHost, EnumHost {
   library: boolean;
   // The C names a library's exports can't take.
   takenInC: Set<string>;
@@ -4091,149 +3638,7 @@ class ClassMembers implements Members {
   }
 }
 
-// What one body's check keeps while it runs. Its checker is a view over it and the Checker,
-// made where it is used, and a closure's checker reaches the state of the body it is written
-// in, and that body's expression state, through `outer` and `outerExprs`.
-class BodyState {
-  instanceId: InstanceId;
-  // How many destructuring temporaries the body has named, which numbers them within it, so a
-  // body's names don't depend on what was checked before it.
-  parts: usize = 0;
-  // The body a closure is written in, which its body reaches back into as it is checked.
-  outer: Mut<BodyState> | undefined;
-  outerSt: Mut<ContextState> | undefined;
-  outerExprs: Mut<ExpressionsState> | undefined;
-  declared: Type | undefined;
-  // A generator's declared `Generator<T>`, or an async one's `AsyncGenerator<T>`, says what it
-  // yields; calling it gives its own type.
-  generatorType: GeneratorType | undefined;
-  generatorName: string;
-  yielded: Type | undefined;
-  // What `next(x)` sends, which a `yield` whose value is used gives.
-  sends: Type | undefined;
-  // An async function's declared `Promise<T>` says what it gives once awaited; its `return`s
-  // give that, and calling it gives its own future, which runs nothing until awaited.
-  future: FutureType | undefined;
-  trait: InterfaceType | undefined;
-  // A function returning a generic function type returns the one generic function it gives.
-  family: FunctionType | undefined;
-  inferred: Type | undefined;
-  // How many statements with a `finally` enclose the code being checked: a generator dropped
-  // at a `yield` there would never run the `finally`.
-  finalizing: usize;
-  // The `await using` bindings whose scopes enclose the code being checked, innermost last.
-  awaited: Awaited[];
-  // This body's sight in the resolver's state, which holds the scopes its bindings are declared in.
-  sight: usize;
-  targets: Target[];
-  // What the conditions guarding the code being checked prove, and what assignments set,
-  // innermost last.
-  facts: Facts[];
-  // Each binding written so far, in order, and where: a write forgets what was known of it.
-  written: { local: string; at: usize }[];
-  // The names closures and nested functions in the body assign, which never narrow outside them.
-  closureAssigned: Set<string>;
-  // The bindings nested functions lend mutably, which never narrow once one is seen.
-  nestedLent: Set<LocalId>;
-  // The roots of field paths, a binding's id or `this`, that a closure or nested function changes,
-  // whose paths never narrow once one is seen.
-  closureChanged: Set<string>;
-  // Each read of a binding as narrowed, in order, and for each loop being checked, how many facts
-  // and such reads there were where it starts.
-  // Each read of a binding or field path as narrowed, by the read's node id.
-  narrowReads: { local: string; at: usize }[];
-  loops: { facts: usize; reads: usize }[];
-  // The list being checked and the place in it, for a statement that becomes several.
-  // The statement being checked directly in a list, by id, and what is to go after it there.
-  walking: usize | undefined;
-  after: Stmt[];
-  // For each enclosing `try`, the errors its block raises so far, where and of what type.
-  handlers: [Expr | Stmt, Type][][];
-  // How many comptime blocks or expressions the code being checked is inside, and for each
-  // block, how many targets were open when it began, which nothing inside may jump to.
-  comptimeDepth: usize;
-  floors: usize[];
-  // Each narrowed `Mut` given a whole value of another member, in order.
-  changed: LocalId[];
-  // The id of the expression an expression statement being checked consists of.
-  whole: usize | undefined;
-  assigned: Set<string>;
-  // The parameters the body assigns, an inner binding of the same name aside.
-  assignedParams: Set<LocalId>;
-  copiedParams: { local: Local; nested: string; at: Span }[];
-  // How many scopes enclose each binding's declaration.
-  depths: Map<LocalId, usize>;
-  // Bindings declared directly in a switch case body whose checking has finished.
-  caseOnly: Set<LocalId>;
-  // A constructor's fields are unset until assigned, so until then `this` may only appear as
-  // the target of an assignment to one of them, and the constructor can't return.
-  unset: Set<string>;
-  exempt: usize | undefined;
-  // Whether the constructor has assigned a field, an initializer's or its base's included. A
-  // `new` that fails drops nothing, so from then on nothing in the constructor may throw.
-  built: boolean;
-  // A closure sees the `this` of the body it is written in, which it only reads.
-  enclosing: Body["self"];
-  // What the function may throw: any value's type. An arrow with none written takes it from the
-  // function type it is given as, as it does its parameters' types, or else from what its body
-  // can throw; a nested function declares its own.
-  contextual: FunctionType | undefined;
-  inferring: [Expr | Stmt, Type][] | undefined;
-  errorType: Type | undefined;
-  params: Type[];
-  // A field initializer runs before the constructor's body, out of reach of its parameters.
-  hidden: boolean;
-
-  constructor(instanceId: InstanceId, outer: Mut<BodyState> | undefined, outerSt: Mut<ContextState> | undefined, outerExprs: Mut<ExpressionsState> | undefined) {
-    this.instanceId = instanceId;
-    this.outer = outer;
-    this.outerSt = outerSt;
-    this.outerExprs = outerExprs;
-    this.declared = undefined;
-    this.generatorType = undefined;
-    this.generatorName = "";
-    this.yielded = undefined;
-    this.sends = undefined;
-    this.future = undefined;
-    this.trait = undefined;
-    this.family = undefined;
-    this.inferred = undefined;
-    this.finalizing = 0;
-    this.awaited = [];
-    this.sight = 0;
-    this.targets = [];
-    this.facts = [];
-    this.written = [];
-    this.closureAssigned = new Set<string>();
-    this.nestedLent = new Set<LocalId>();
-    this.closureChanged = new Set<string>();
-    this.narrowReads = [];
-    this.loops = [];
-    this.walking = undefined;
-    this.after = [];
-    this.handlers = [];
-    this.comptimeDepth = 0;
-    this.floors = [];
-    this.changed = [];
-    this.whole = undefined;
-    this.assigned = new Set<string>();
-    this.assignedParams = new Set<LocalId>();
-    this.copiedParams = [];
-    this.depths = new Map<LocalId, usize>();
-    this.caseOnly = new Set<LocalId>();
-    this.unset = new Set<string>();
-    this.exempt = undefined;
-    this.built = false;
-    this.enclosing = undefined;
-    this.contextual = undefined;
-    this.inferring = undefined;
-    this.errorType = undefined;
-    this.params = [];
-    this.hidden = false;
-  }
-}
-
-class BodyChecker implements Context, GuardHost {
+class BodyChecker implements BodyHost<Checker>, GuardHost {
   cx: Mut<Checker>;
   state: Mut<BodyState>;
   st: Mut<ContextState>;
@@ -4255,58 +3660,76 @@ class BodyChecker implements Context, GuardHost {
   f(): Ref<Body> {
     return this.cx.tables.arenas.bodyOf(this.cx.tables.arenas.instanceOf(this.state.instanceId).body);
   }
+
   // The instance being checked, and its tables, read from the arena.
   instance(this: Mut<this>): Mut<Instance> {
     return this.cx.tables.arenas.instanceMut(this.state.instanceId);
   }
+
   held(): Ref<Instance> {
     return this.cx.tables.arenas.instanceOf(this.state.instanceId);
   }
+
   view(): Ref<Tables> {
     return this.cx.tables;
   }
+
   types(this: Mut<this>): Mut<Instance["types"]> {
     return this.instance().types;
   }
+
   locals(this: Mut<this>): Mut<Instance["locals"]> {
     return this.instance().locals;
   }
+
   coercions(this: Mut<this>): Mut<Instance["coercions"]> {
     return this.instance().coercions;
   }
+
   calls(this: Mut<this>): Mut<Instance["calls"]> {
     return this.instance().calls;
   }
+
   setters(this: Mut<this>): Mut<Instance["setters"]> {
     return this.instance().setters;
   }
+
   jumps(this: Mut<this>): Mut<Instance["jumps"]> {
     return this.instance().jumps;
   }
+
   patterns(this: Mut<this>): Mut<Instance["patterns"]> {
     return this.instance().patterns;
   }
+
   copiesOut(this: Mut<this>): Mut<Instance["copiesOut"]> {
     return this.instance().copiesOut;
   }
+
   borrowsFrom(this: Mut<this>): Mut<Instance["borrowsFrom"]> {
     return this.instance().borrowsFrom;
   }
+
   typing(): Ref<Typing> {
     return this.cx.tables.typing;
   }
+
   tables(this: Mut<this>): Mut<Tables> {
     return this.cx.tables;
   }
+
   decls(): Ref<Declarations> {
     return this.cx.decls;
   }
+
   byName(): Ref<Map<string, BodyId>> {
     return this.cx.byName;
   }
+
   classes(): Ref<Map<string, ClassId>> {
     return this.cx.classes;
   }
+
   enums(): Ref<Map<string, EnumInfo>> {
     return this.cx.enums;
   }
@@ -4319,9 +3742,11 @@ class BodyChecker implements Context, GuardHost {
   checking(): InstanceId {
     return this.state.instanceId;
   }
+
   library(): boolean {
     return this.cx.library;
   }
+
   macroBody(id: BodyId): boolean {
     return this.cx.macroBodies.has(id);
   }
@@ -4499,6 +3924,7 @@ class BodyChecker implements Context, GuardHost {
     }
     this.state.hidden = false;
   }
+
   // The expression checker, made over this body where it is used.
   exprs(this: Mut<this>): Expressions<BodyChecker> {
     return new Expressions(this);
@@ -4750,7 +4176,7 @@ class BodyChecker implements Context, GuardHost {
     }
   }
 
-  private markUnreached(this: Mut<this>, s: Ref<Stmt>): void {
+  markUnreached(this: Mut<this>, s: Ref<Stmt>): void {
     let inst = this.instance();
     if (inst.unreached !== undefined) inst.unreached.add(cloneStmt(s));
     else {
@@ -4759,7 +4185,8 @@ class BodyChecker implements Context, GuardHost {
       inst.unreached = made;
     }
   }
-  private recordIterator(this: Mut<this>, s: Ref<Stmt>, call: Expr): void {
+
+  recordIterator(this: Mut<this>, s: Ref<Stmt>, call: Expr): void {
     let inst = this.instance();
     if (inst.iterators !== undefined) inst.iterators.set(cloneStmt(s), call);
     else {
@@ -4799,11 +4226,13 @@ class BodyChecker implements Context, GuardHost {
   captured(lId: LocalId): boolean {
     return this.capturesHas(lId);
   }
+
   private capturesHas(l: LocalId): boolean {
     return this.held().captures !== undefined && this.held().captures!.has(l);
   }
+
   // The binding outside a closure that one of its locals captures.
-  private outsideOf(l: LocalId): LocalId | "this" | undefined {
+  outsideOf(l: LocalId): LocalId | "this" | undefined {
     return this.held().captures !== undefined ? this.held().captures!.get(l) : undefined;
   }
 
@@ -4904,7 +4333,7 @@ class BodyChecker implements Context, GuardHost {
   // A statement of the body itself, where a constructor's field assignments and its `super`
   // call are tracked.
   /** @throws {CompileError} */
-  private topStatement(this: Mut<this>, s: Ref<Stmt>): Facts | undefined {
+  topStatement(this: Mut<this>, s: Ref<Stmt>): Facts | undefined {
     const assigned = this.state.unset.size > 0 ? this.fieldAssignment(s) : undefined;
     this.state.exempt = assigned?.object.id;
     const selfType = this.f().self?.type;
@@ -5065,34 +4494,41 @@ class BodyChecker implements Context, GuardHost {
   private scopeList(): Ref<Map<string, LocalId>[]> {
     return this.cx.resolverState.sights[this.state.sight]!.scopes;
   }
-  private pushScope(this: Mut<this>, scope: Map<string, LocalId>): void {
+
+  pushScope(this: Mut<this>, scope: Map<string, LocalId>): void {
     this.cx.resolverState.sights[this.state.sight]!.scopes.push(scope);
   }
-  private popScope(this: Mut<this>): void {
+
+  popScope(this: Mut<this>): void {
     this.cx.resolverState.sights[this.state.sight]!.scopes.pop();
   }
+
   // The bindings the innermost scope holds.
-  private innerLocals(): LocalId[] {
+  innerLocals(): LocalId[] {
     const scopes = this.scopeList();
     return [...scopes[scopes.length - 1]!.values()];
   }
+
   // The innermost scope, where a declaration goes.
   private innerScope(this: Mut<this>): Mut<Map<string, LocalId>> {
     const at = this.cx.resolverState.sights[this.state.sight]!.scopes.length - 1;
     return this.cx.resolverState.sights[this.state.sight]!.scopes[at]!;
   }
+
   // A `Mut` variable is never pointed elsewhere, so assigning it doesn't stop it narrowing.
   // A capture narrows as a variable of the closure's would. A binding holding no reference
   // narrows between its writes, unless a closure writes it, whose calls a check can't see.
   narrowable(this: Mut<this>, l: Ref<Local>): boolean {
     return this.narrowableId(l.localId);
   }
-  private narrowableId(this: Mut<this>, lId: LocalId): boolean {
+
+  narrowableId(this: Mut<this>, lId: LocalId): boolean {
     const local = this.cx.localOf(lId);
     const l = { localId: lId, name: local.name, type: local.type, param: local.param, mutable: local.mutable };
     const own = this.capturesHas(l.localId) ? !this.state.assigned.has(l.name) && !this.state.nestedLent.has(l.localId) : !this.cx.tables.typing.holdsRef(l.type) ? !this.state.closureAssigned.has(l.name) && !this.state.nestedLent.has(l.localId) : l.param ? !this.state.assignedParams.has(l.localId) : !l.mutable || !this.state.assigned.has(l.name);
     return own || (this.cx.isRef(l.type) && this.cx.tables.typing.rec(l.type).mutable);
   }
+
   // Whether a binding of this body is written anywhere in it, so a closure can't trust a check
   // made where it was written.
   reassigned(lId: LocalId): boolean {
@@ -5101,6 +4537,7 @@ class BodyChecker implements Context, GuardHost {
     const l = this.cx.localOf(lId);
     return l.param ? this.state.assignedParams.has(lId) : l.mutable && this.state.assigned.has(l.name);
   }
+
   // A write to a binding holding no reference forgets what any check or assignment said of it.
   forget(this: Mut<this>, lId: LocalId, at: Ref<Span>): void {
     this.forgetPaths(String(lId), at);
@@ -5110,18 +4547,21 @@ class BodyChecker implements Context, GuardHost {
     const key = bindingKey(lId);
     this.drop((k) => k === key);
   }
+
   // Forgets what was known of the field paths at or below `prefix`.
   forgetPaths(this: Mut<this>, prefix: string, at: Ref<Span>): void {
     if (!this.state.facts.some((f) => [...f.keys()].some((k) => covers(prefix, k)))) return;
     this.state.written.push({ local: prefix, at: at.start });
     this.drop((k) => isPath(k) && covers(prefix, k));
   }
+
   drop(this: Mut<this>, gone: (k: string) => boolean) {
     for (let i = 0; i < this.state.facts.length; i++) {
       if (![...this.state.facts[i]!.keys()].some((k) => gone(k))) continue;
       this.state.facts[i] = new Map([...this.state.facts[i]!].filter(([k]) => !gone(k)));
     }
   }
+
   // Forgets, before a loop, what is known of the bindings it assigns, since a later iteration
   // could reach any read in it with another member.
   forgetLoop(this: Mut<this>, loop: Ref<Stmt>): void {
@@ -5138,6 +4578,7 @@ class BodyChecker implements Context, GuardHost {
       if (assignsOwnIn(loop, named)) this.forget(keyId(id), { start: loop.start, end: loop.end });
     }
   }
+
   // Lending a binding mutably may give it another member, so what was known of it is forgotten,
   // in the body a closure captures it from too. A read earlier in a loop, checked as narrowed by
   // something from before the loop, would see the new member the next time round, so that is
@@ -5165,14 +4606,17 @@ class BodyChecker implements Context, GuardHost {
     }
     this.forget(l.localId, { start: at.start, end: at.end });
   }
+
   narrowRead(this: Mut<this>, lId: LocalId, at: Ref<Expr>): void {
     this.state.narrowReads.push({ local: bindingKey(lId), at: at.id });
     const outside = this.outsideOf(lId);
     if (outside !== undefined && outside !== "this" && this.state.outer !== undefined) this.outerChecker().narrowRead(outside, at);
   }
+
   lentPerCall(this: Mut<this>, l: LocalId): void {
     this.state.nestedLent.add(l);
   }
+
   // The key a field path narrows under: its root's id or `this`, then its fields as a change to
   // them is shown. Only plain fields of objects and classes make one, read through no getter or
   // `?.`, below a root no closure changes.
@@ -5200,6 +4644,7 @@ class BodyChecker implements Context, GuardHost {
     const root = this.pathKey(e.object);
     return root === undefined ? undefined : `${root}${/^\d+$/.test(e.name) ? `[${e.name}]` : `.${shownName(e.name)}`}`;
   }
+
   // Whether something is known of the field paths at or below `prefix`. A change there, in a loop
   // that read one of them as narrowed by a check from before the loop, is refused.
   /** @throws {CompileError} */
@@ -5212,6 +4657,7 @@ class BodyChecker implements Context, GuardHost {
     }
     return true;
   }
+
   // What the innermost facts that know of `key` say of it.
   private factOf(key: string): Type | undefined {
     for (let i = this.state.facts.length; i > 0; i--) {
@@ -5220,6 +4666,7 @@ class BodyChecker implements Context, GuardHost {
     }
     return undefined;
   }
+
   // A field's type where a check narrowed its path, noting the read.
   narrowedField(this: Mut<this>, e: Ref<Expr>): Type | undefined {
     const key = this.pathKey(e);
@@ -5227,10 +4674,12 @@ class BodyChecker implements Context, GuardHost {
     if (t !== undefined) this.state.narrowReads.push({ local: key!, at: e.id });
     return t;
   }
+
   present(this: Mut<this>, object: Ref<Expr>, name: string): boolean {
     const root = this.pathKey(object);
     return root !== undefined && this.state.facts.some((f) => f.has(presentKey(root, name)));
   }
+
   // A change at `path` inside a binding or `this` forgets what was known of the field paths it
   // reaches, below an element all of the array's. Lending a path as the one member a check
   // narrowed it to, or updating it in place as `+=` does, keeps that member.
@@ -5250,6 +4699,7 @@ class BodyChecker implements Context, GuardHost {
     for (const k of new Set(this.state.facts.flatMap((f) => [...f.keys()].filter((key) => below(key))))) this.state.written.push({ local: k, at: at.start });
     this.drop((key) => below(key));
   }
+
   // A call of a function whose result is `x is T` narrows its argument for x to T.
   /** @throws {CompileError} */
   predicate(this: Mut<this>, call: Ref<Extract<Expr, { kind: "call" }>>): { index: usize; type: Type } | undefined {
@@ -5266,6 +4716,7 @@ class BodyChecker implements Context, GuardHost {
     const type = this.cx.resolver().resolveIn(scope, written);
     return { index, type };
   }
+
   predicateNarrows(this: Mut<this>, call: Ref<Extract<Expr, { kind: "call" }>>, index: usize, type: Type, yes: boolean, no: boolean): void {
     if (!yes && !no) return;
     let inst = this.instance();
@@ -5276,12 +4727,15 @@ class BodyChecker implements Context, GuardHost {
       inst.predicates = made;
     }
   }
+
   typeChecked(e: Ref<Expr>): Type | undefined {
     return this.held().types.get(e);
   }
+
   localRead(e: Ref<Expr>): LocalId | undefined {
     return this.held().locals.get(e);
   }
+
   // A binding the condition itself writes isn't narrowed by it.
   /** @throws {CompileError} */
   proves(this: Mut<this>, e: Ref<Expr>): Guard {
@@ -5297,6 +4751,7 @@ class BodyChecker implements Context, GuardHost {
     const no = this.keptFacts(proven.no, inside, declared);
     return { yes, no };
   }
+
   // What a guard proves of the bindings its own condition doesn't write, a binding compared as
   // declared kept as narrow as it was.
   private keptFacts(this: Mut<this>, f: Ref<Facts>, inside: Ref<{ local: string; at: usize }[]>, declared: Ref<Set<LocalId>>): Facts {
@@ -5307,6 +4762,7 @@ class BodyChecker implements Context, GuardHost {
     }
     return out;
   }
+
   // What a check on a variable read as declared leaves of what it was narrowed to.
   narrowedPast(this: Mut<this>, id: LocalId, t: Type): Type {
     const now = this.narrowed(id);
@@ -5433,882 +4889,6 @@ class BodyChecker implements Context, GuardHost {
     if (r?.kind === "function" && r.generic !== undefined) throw new CompileError("E0406", `'${name}' needs its value where it is declared, since a generic function type describes the generic function it holds`, d.start, d.end);
     this.declare(name, type, true, false, cloneStmt(s));
     return undefined;
-  }
-
-  // `[a, b] = [b, a]`, in JavaScript's order: the right side is evaluated whole, into fresh
-  // variables, then each target is assigned its part in turn, a default taken at its own
-  // target, after the targets before it. An array or object literal on the right is taken
-  // part by part, each part typed as its target is, so a swap of values that move needs no
-  // array and a literal meets its target's type.
-  /** @throws {CompileError} */
-  destructuring(this: Mut<this>, e: Ref<Extract<Expr, { kind: "destructure" }>>): Stmt[] {
-    // Every part is read first, then every target written, so a target can't change what a
-    // later part reads, as in '({ a: o.b, b: o.a } = o)'.
-    let out: Destructured = { reads: [], writes: [], until: e.end };
-    this.destructureFrom(out, e.pattern, cloneExpr(e.value));
-    return [...out.reads, ...out.writes];
-  }
-  private freshPart(this: Mut<this>): string {
-    return `destructured ${this.state.parts++}`;
-  }
-  private partIdent(this: Mut<this>, name: string, at: Ref<Span>): Expr {
-    return { id: nextId(this.cx.tables.ids), kind: "ident", name, start: at.start, end: at.end };
-  }
-  // A read of a part's fresh variable, in use until the assignment ends.
-  private partRead(this: Mut<this>, out: Ref<Destructured>, name: string, at: Ref<Span>): Expr {
-    const read = this.partIdent(name, at);
-    this.cx.tables.heldUntil.set(cloneExpr(read), out.until);
-    return read;
-  }
-  private partDeclared(this: Mut<this>, target: Pattern, init: Expr, at: Ref<Span>, typedAs: Expr | undefined): Stmt {
-    const s: Stmt = { id: nextId(this.cx.tables.ids), kind: "let", keyword: "const", declarations: [{ id: nextId(this.cx.tables.ids), target, type: undefined, init, start: at.start, end: at.end }], start: at.start, end: at.end };
-    if (typedAs !== undefined) this.cx.tables.destructuredParts.set(cloneStmt(s), typedAs);
-    return s;
-  }
-  private partTarget(this: Mut<this>, p: Ref<Pattern>): Expr | undefined {
-    if (p.kind === "ident") return this.partIdent(p.name, p);
-    if (p.kind === "expr") return cloneExpr(p.expr);
-    if (p.kind === "default") return this.partTarget(p.target);
-    return undefined;
-  }
-  // Writes what `part` reads to a target, its default taken when the part is an empty Option.
-  /** @throws {CompileError} */
-  private destructureWrite(this: Mut<this>, out: Mut<Destructured>, p: Ref<Pattern>, part: Expr): void {
-    if (p.kind === "default") {
-      const or: Expr = { id: nextId(this.cx.tables.ids), kind: "binary", op: "??", left: part, right: cloneExpr(p.value), start: p.start, end: p.end };
-      this.cx.tables.unusedDefaults.add(cloneExpr(or));
-      this.destructureWrite(out, p.target, or);
-      return;
-    }
-    if (p.kind === "ident" || p.kind === "expr") {
-      const target = this.partTarget(p)!;
-      out.writes.push({ id: nextId(this.cx.tables.ids), kind: "expr", expr: { id: nextId(this.cx.tables.ids), kind: "assign", op: "=", target, value: part, start: p.start, end: p.end }, start: p.start, end: p.end });
-      return;
-    }
-    // A nested pattern takes apart what the part holds, from its fresh variable.
-    this.destructureFrom(out, p, part);
-  }
-  // A place is read where it is, piece by piece, so only the pieces named move out of it,
-  // as a declaration's destructuring does; anything else is held in a fresh variable first.
-  // A chain reading a getter isn't one: its getter runs once, into a fresh variable.
-  private partPlace(v: Ref<Expr>): boolean {
-    return v.kind === "ident" || v.kind === "this" || (v.kind === "member" && !v.optional && !this.cx.tables.getterNames.has(v.name) && this.partPlace(v.object));
-  }
-  /** @throws {CompileError} */
-  private destructureFrom(this: Mut<this>, out: Mut<Destructured>, p: Ref<Pattern>, value: Expr): void {
-    if (p.kind !== "array" && p.kind !== "object") throw new CompileError("E0003", "this can't be a destructuring target; assign to a variable, a field or an element", p.start, p.end);
-    // A literal is taken part by part, each part typed as its target.
-    if (p.kind === "array" && value.kind === "array" && !value.elements.some((x) => x === undefined || x.kind === "spread")) {
-      let parts: { writes: Stmt[] | undefined; read: Expr | undefined }[] = [];
-      for (let i: usize = 0; i < value.elements.length; i++) {
-        const x: Ref<Expr> = value.elements[i]!;
-        const q: Ref<Pattern> | undefined = i < p.elements.length && p.elements[i] !== undefined ? p.elements[i]! : undefined;
-        const inner = q === undefined ? undefined : defaultTarget(q);
-        // A nested literal for a nested pattern is taken apart in its place, its parts read
-        // before the later ones, its targets written in this element's turn.
-        if (inner !== undefined && (inner.kind === "array" || inner.kind === "object") && (x.kind === "array" || x.kind === "object") && q!.kind !== "default") {
-          let nested: Destructured = { reads: [], writes: [], until: out.until };
-          this.destructureFrom(nested, q!, cloneExpr(x));
-          for (const r of nested.reads) out.reads.push(cloneStmt(r));
-          parts.push({ writes: nested.writes, read: undefined });
-          continue;
-        }
-        const name = this.freshPart();
-        const typedAs = q !== undefined ? this.partTarget(q) : undefined;
-        const partId = nextId(this.cx.tables.ids);
-        out.reads.push(this.partDeclared({ id: partId, kind: "ident", name, start: x.start, end: x.end }, cloneExpr(x), { start: x.start, end: x.end }, typedAs));
-        parts.push({ writes: undefined, read: this.partRead(out, name, { start: x.start, end: x.end }) });
-      }
-      for (let i: usize = 0; i < p.elements.length; i++) {
-        if (p.elements[i] === undefined) continue;
-        const q: Ref<Pattern> = p.elements[i]!;
-        const read = i < parts.length && parts[i]!.read !== undefined ? cloneExpr(parts[i]!.read!) : undefined;
-        if (i < parts.length && parts[i]!.writes !== undefined) for (const w of parts[i]!.writes!) out.writes.push(cloneStmt(w));
-        else if (read !== undefined) this.destructureWrite(out, q, read);
-        else if (q.kind !== "default") throw new CompileError("E0003", `the array on the right has no element at index ${i} for this target`, q.start, q.end);
-        else this.destructureWrite(out, q.target, cloneExpr(q.value));
-      }
-      if (p.rest !== undefined) {
-        let rest = arrayExprOf(nextId(this.cx.tables.ids), { start: value.start, end: value.end });
-        for (let i = p.elements.length; i < parts.length; i++) rest.elements.push(cloneExpr(parts[i]!.read!));
-        this.destructureWrite(out, p.rest!, rest);
-      }
-      return;
-    }
-    if (p.kind === "object" && p.rest === undefined && value.kind === "object" && value.props.every((x) => x.kind === "property" && typeof x.key === "string") && p.props.every((x) => typeof x.key === "string")) {
-      let parts = new Map<string, Expr>();
-      for (const x of value.props) {
-        if (x.kind !== "property") continue;
-        const key = typeof x.key === "string" ? x.key : "";
-        const name = this.freshPart();
-        const q = p.props.find((y) => y.key === key);
-        const typedAs = q !== undefined ? this.partTarget(q.value) : undefined;
-        const partId = nextId(this.cx.tables.ids);
-        out.reads.push(this.partDeclared({ id: partId, kind: "ident", name, start: x.start, end: x.end }, cloneExpr(x.value), { start: x.start, end: x.end }, typedAs));
-        parts.set(key, this.partRead(out, name, x));
-      }
-      for (const prop of p.props) {
-        const part = parts.get(typeof prop.key === "string" ? prop.key : "");
-        if (part !== undefined) this.destructureWrite(out, prop.value, cloneExpr(part));
-        else if (prop.value.kind === "default") this.destructureWrite(out, prop.value.target, cloneExpr(prop.value.value));
-        else throw new CompileError("E0003", `the object on the right has no property '${keyText(prop.key)}' for this target`, prop.start, prop.end);
-      }
-      return;
-    }
-    let whole: Expr;
-    if (!this.partPlace(value)) {
-      const name = this.freshPart();
-      const at = { start: value.start, end: value.end };
-      const partId = nextId(this.cx.tables.ids);
-      out.reads.push(this.partDeclared({ id: partId, kind: "ident", name, start: at.start, end: at.end }, value, at, undefined));
-      whole = this.partRead(out, name, at);
-    } else whole = value;
-    // Each top-level piece is read by a declaration naming only it, nested patterns down to
-    // their leaves, so only the leaves move out of a place. A slot with a default reads
-    // nothing past the end; the default itself is taken at the target.
-    const span = { start: p.start, end: p.end };
-    let leaves: [Pattern, string][] = [];
-    if (p.kind === "array") {
-      for (let i: usize = 0; i < p.elements.length; i++) {
-        if (p.elements[i] === undefined) continue;
-        const q: Ref<Pattern> = p.elements[i]!;
-        let shaped = arrayPatternOf(nextId(this.cx.tables.ids), span);
-        for (let j: usize = 0; j < i; j++) shaped.elements.push(undefined);
-        shaped.elements.push(this.partShape(leaves, q));
-        out.reads.push(this.partDeclared(shaped, cloneExpr(whole), { start: q.start, end: q.end }, undefined));
-      }
-      if (p.rest !== undefined) {
-        let shaped = arrayPatternOf(nextId(this.cx.tables.ids), span);
-        for (let j: usize = 0; j < p.elements.length; j++) shaped.elements.push(undefined);
-        shaped.rest = this.partShape(leaves, p.rest!);
-        out.reads.push(this.partDeclared(shaped, cloneExpr(whole), { start: p.rest!.start, end: p.rest!.end }, undefined));
-      }
-    } else if (p.rest !== undefined) {
-      // An object's rest is read with every property it leaves out, in one declaration.
-      const shape = this.partShape(leaves, p);
-      out.reads.push(this.partDeclared(shape, cloneExpr(whole), { start: p.start, end: p.end }, undefined));
-    } else {
-      for (const prop of p.props) {
-        const shaped = this.partShape(leaves, prop.value);
-        const objectId = nextId(this.cx.tables.ids);
-        const propId = nextId(this.cx.tables.ids);
-        out.reads.push(this.partDeclared({ id: objectId, kind: "object", props: [{ ...clonePatternProp(prop), id: propId, value: shaped }], rest: undefined, ...span }, cloneExpr(whole), { start: prop.value.start, end: prop.value.end }, undefined));
-      }
-    }
-    for (const [q, name] of leaves) {
-      const read = this.partRead(out, name, { start: q.start, end: q.end });
-      this.destructureWrite(out, q, read);
-    }
-  }
-  /** @throws {CompileError} */
-  private partShape(this: Mut<this>, leaves: Mut<[Pattern, string][]>, q: Ref<Pattern>): Pattern {
-    const at = { start: q.start, end: q.end };
-    if (q.kind === "default" && (q.target.kind === "ident" || q.target.kind === "expr")) {
-      const name = this.freshPart();
-      leaves.push([clonePattern(q), name]);
-      return { id: nextId(this.cx.tables.ids), kind: "default", target: { id: nextId(this.cx.tables.ids), kind: "ident", name, ...at }, value: { id: nextId(this.cx.tables.ids), kind: "null", ...at }, ...at };
-    }
-    if (q.kind === "ident" || q.kind === "expr") {
-      const name = this.freshPart();
-      leaves.push([clonePattern(q), name]);
-      return { id: nextId(this.cx.tables.ids), kind: "ident", name, ...at };
-    }
-    if (q.kind === "array") {
-      let shaped = arrayPatternOf(nextId(this.cx.tables.ids), { start: q.start, end: q.end });
-      for (const x of q.elements) shaped.elements.push(x === undefined ? undefined : this.partShape(leaves, x));
-      if (q.rest !== undefined) shaped.rest = this.partShape(leaves, q.rest!);
-      return shaped;
-    }
-    if (q.kind === "object") {
-      let props: PatternProp[] = [];
-      for (const x of q.props) {
-        const value = this.partShape(leaves, x.value);
-        props.push({ ...clonePatternProp(x), id: nextId(this.cx.tables.ids), value });
-      }
-      const rest = q.rest !== undefined ? this.partShape(leaves, q.rest!) : undefined;
-      return objectPattern(nextId(this.cx.tables.ids), props, rest, q);
-    }
-    throw new CompileError("E0003", "this can't be a destructuring target; assign to a variable, a field or an element", q.start, q.end);
-  }
-
-  // The type a destructured part's fresh variable takes: its target's, as declared.
-  /** @throws {CompileError} */
-  partType(this: Mut<this>, s: Ref<Stmt>): Type | undefined {
-    const target = this.cx.tables.destructuredParts.get(s);
-    if ((target === undefined)) return undefined;
-    if (target.kind === "ident") { const found = this.lookup(target.name, undefined); return found === undefined ? undefined : this.cx.localOf(found).type; }
-    // A field of 'this' has its declared type, which a constructor may not read yet.
-    if (target.kind === "member" && target.object.kind === "this" && this.f().self !== undefined) return this.cx.tables.typing.allFields(this.f().self!.type as ClassType).find((x) => x.name === target.name)?.type;
-    // A target with only a setter can't be read for its type; its part keeps its own.
-    try {
-      const read = renumberExpr(cloneExpr(target), () => nextId(this.cx.tables.ids));
-      this.exprsState.asDeclared.add(read.id);
-      const t = this.exprs().value(read);
-      return this.cx.kindOf(t) === "ref" ? undefined : t;
-    } catch (err) {
-      if (err instanceof CompileError) return undefined;
-      throw err;
-    }
-  }
-
-  // `let a = 1, b = a` is a declaration per name, in order, each seeing those before it. A
-  // `for` head's go in a block around the loop, which scopes them as the head does.
-  /** @throws {CompileError} */
-  separate(this: Mut<this>, list: Mut<Stmt[]>) {
-    for (let k = list.length; k > 0; k--) {
-      const i = k - 1;
-      const peeked = this.cx.tables.rewrites.getStmt(list[i]!.id);
-      // What replaces the statement is worked out first, and the list changed once that is done.
-      const s: Ref<Stmt> = peeked !== undefined ? peeked : list[i]!;
-      let parts: Stmt[] | undefined = undefined;
-      let block: Stmt | undefined = undefined;
-      if (s.kind === "expr" && s.expr.kind === "destructure") parts = this.destructuring(s.expr);
-      else if (s.kind === "let" && s.declarations.length > 1) {
-        let split: Stmt[] = [];
-        for (let n: usize = 0; n < s.declarations.length; n++) {
-          const d: Ref<Declarator> = s.declarations[n]!;
-          split.push({ id: nextId(this.cx.tables.ids), kind: "let", keyword: s.keyword, declarations: [cloneDeclarator(d)], start: n === 0 ? s.start : d.start, end: d.end });
-        }
-        parts = split;
-      } else {
-        // Only a labeled loop is copied out from under its labels.
-        const several = s.kind === "labeled" ? severalInit(unlabeled(this.cx.tables.rewrites, s)) : severalInit(s);
-        if (several !== undefined) {
-          const made: Stmt = { id: nextId(this.cx.tables.ids), kind: "block", body: [several, cloneStmt(s)], start: s.start, end: s.end };
-          const unwrapped = s.kind === "labeled" ? withoutInit(unlabeled(this.cx.tables.rewrites, s)) : withoutInit(s);
-          this.cx.tables.wrappedIn.set(standIn(s), cloneStmt(made));
-          this.cx.tables.rewrites.replaceStmt(unwrapped, cloneStmt(unwrapped));
-          block = made;
-        }
-      }
-      if (parts !== undefined) {
-        list.splice(i as i64, 1);
-        let at = i;
-        while (parts.length > 0) list.splice(at++ as i64, 0, parts.shift()!);
-        continue;
-      }
-      if (block !== undefined) {
-        list[i] = block;
-        continue;
-      }
-      // Inside the block it was moved into, the loop is already where it belongs.
-      const wrapped = this.cx.tables.wrappedIn.get(list[i]!);
-      if (wrapped !== undefined && wrapped.kind === "block" && (i === 0 || wrapped.body.length === 0 || list[i - 1]!.id !== wrapped.body[0]!.id)) list[i] = cloneStmt(wrapped);
-    }
-  }
-
-  // Checks a list of statements in order. What an `if` that leaves early proves holds for
-  // the statements after it, and so does what an assignment sets. Gives the type each binding
-  // the list writes has at its end.
-  /** @throws {CompileError} */
-  statements(this: Mut<this>, owner: usize, field: string, given: Ref<Stmt[]>, top = false): Facts {
-    // A list is checked as a copy, edited where checking splits, moves or adds statements, and
-    // recorded for the rebuild; a list checked again starts from its edited form.
-    const bodyId = this.f().bodyId;
-    const edited = this.cx.tables.rewrites.listIn(bodyId, owner, field);
-    let list: Stmt[] = edited !== undefined ? edited.slice() : given.slice();
-    this.separate(list);
-    this.hoist(list);
-    const before = this.state.facts.length;
-    const writes = this.state.written.length;
-    const open = this.state.awaited.length;
-    for (let i = 0; i < list.length; i++) {
-      if (this.state.awaited.length > 0) this.disposedBefore(list, i);
-      const inserted = this.cx.tables.insertedAfter.get(list[i]!);
-      if (inserted !== undefined && inserted.length > 0 && (i + 1 < list.length ? list[i + 1]!.id : undefined) !== inserted[0]!.id) for (let k: usize = 0; k < inserted.length; k++) list.splice((i + 1 + k) as i64, 0, cloneStmt(inserted[k]!));
-      const s: Ref<Stmt> = list[i]!;
-      const outerWalking = this.state.walking;
-      const outerAfter = this.state.after.splice(0);
-      this.state.walking = s.id;
-      this.state.after = [];
-      const mark = this.state.changed.length;
-      if (this.ruledOut()) this.markUnreached(s);
-      const after = top ? this.topStatement(s) : this.statement(s);
-      let added = this.state.after.splice(0);
-      this.state.walking = outerWalking;
-      this.state.after = outerAfter;
-      let at = i + 1;
-      while (added.length > 0) list.splice(at++ as i64, 0, added.shift()!);
-      if (after !== undefined) this.state.facts.push(this.current(after, mark));
-      this.awaitedFrom(list, i);
-    }
-    this.state.awaited.splice(open as i64);
-    if (list.length !== given.length || list.some((x, i) => x.id !== given[i as usize]!.id)) this.cx.tables.rewrites.replaceList(bodyId, owner, field, list);
-    let ends: Facts = new Map<string, Type>();
-    for (const { local } of this.state.written.slice(writes as i64)) {
-      // A field path written is forgotten wherever it was narrowed, so it is joined as declared;
-      // no value has type `void`, so it marks one.
-      if (isPath(local)) {
-        ends.set(local, "void");
-        continue;
-      }
-      const n = Number(local);
-      if (n === undefined) continue;
-      const declaredType = this.cx.localOf(n as LocalId).type;
-      ends.set(local, this.narrowed(n as LocalId) ?? declaredType);
-    }
-    while (this.state.facts.length > before) this.state.facts.pop();
-    return ends;
-  }
-
-  // An `await using` declaration just checked, at `i` in its list, opens its binding's scope: the
-  // rest of the list, which goes in a `try` of its own. A variable before it says whether the
-  // disposer has been started. An error thrown through the scope is caught, the disposer awaited,
-  // and the error thrown again; after the `try` the disposer is awaited unless a way out of the
-  // scope did that, as `disposedBefore` makes each do.
-  /** @throws {CompileError} */
-  private awaitedFrom(this: Mut<this>, list: Mut<Stmt[]>, i: usize): void {
-    const s: Ref<Stmt> = list[i]!;
-    if (s.kind !== "let" || s.keyword !== "await using") return;
-    const d: Ref<Declarator> = s.declarations[0]!;
-    const local = this.locals().get(s);
-    if (local === undefined || d.target.kind !== "ident") return;
-    const held = this.cx.localOf(local).type;
-    const clears = this.cx.tables.typing.disposable(held);
-    const bound: Awaited = { name: d.target.name, local, clears, targets: this.state.targets.length, finalizing: this.state.finalizing, start: s.start, end: s.end };
-    const at = { start: s.start, end: s.end };
-    this.state.awaited.push({ ...bound });
-    // A list checked again holds what its first check added.
-    if (i + 1 < list.length && declaredNames(list[i + 1]!).includes(startedName(bound.name))) return;
-    const flag: Pattern = { id: nextId(this.cx.tables.ids), kind: "ident", name: startedName(bound.name), start: at.start, end: at.end };
-    const unset: Expr = { id: nextId(this.cx.tables.ids), kind: "bool", value: false, start: at.start, end: at.end };
-    const started = letOf(nextId(this.cx.tables.ids), "let", { id: nextId(this.cx.tables.ids), target: flag, type: undefined, init: unset, start: at.start, end: at.end }, at);
-    const caught: Pattern = { id: nextId(this.cx.tables.ids), kind: "ident", name: thrownName(bound.name), start: at.start, end: at.end };
-    const again: Stmt = { id: nextId(this.cx.tables.ids), kind: "throw", value: this.partIdent(thrownName(bound.name), at), start: at.start, end: at.end };
-    const handler: Stmt[] = [this.unlessStarted(bound, at), again];
-    const rest = list.splice((i + 1) as i64);
-    list.push(started);
-    list.push({ id: nextId(this.cx.tables.ids), kind: "try", block: rest, param: caught, paramType: undefined, handler, finalizer: undefined, start: at.start, end: at.end });
-    list.push(this.unlessStarted(bound, at));
-  }
-
-  // Awaits an `await using` binding's disposer unless a way out of its scope already has, as one
-  // whose disposer threw into a `catch` inside the scope has.
-  private unlessStarted(this: Mut<this>, a: Ref<Awaited>, at: Ref<Span>): Stmt {
-    const pending: Expr = { id: nextId(this.cx.tables.ids), kind: "unary", op: "!", operand: this.partIdent(startedName(a.name), at), start: at.start, end: at.end };
-    return { id: nextId(this.cx.tables.ids), kind: "if", cond: pending, then: this.disposal(a, at), else: undefined, start: at.start, end: at.end };
-  }
-
-  // What awaits an `await using` binding's disposer: the variable saying it has been started is
-  // set first, so nothing awaits it a second time when it throws. Once it has completed, a class
-  // with a disposer too has its liveness marker cleared, so dropping the value doesn't also run
-  // that one; a panic or a dropped future before then leaves the marker, and the drop runs it.
-  private disposal(this: Mut<this>, a: Ref<Awaited>, at: Ref<Span>): Stmt[] {
-    const yes: Expr = { id: nextId(this.cx.tables.ids), kind: "bool", value: true, start: at.start, end: at.end };
-    const set: Expr = { id: nextId(this.cx.tables.ids), kind: "assign", op: "=", target: this.partIdent(startedName(a.name), at), value: yes, start: at.start, end: at.end };
-    const callee: Expr = { id: nextId(this.cx.tables.ids), kind: "member", object: this.partIdent(a.name, at), name: ASYNC_DISPOSE, optional: false, start: at.start, end: at.end };
-    const call: Expr = { id: nextId(this.cx.tables.ids), kind: "call", callee, typeArgs: [], args: [], optional: false, start: at.start, end: at.end };
-    const awaited: Expr = { id: nextId(this.cx.tables.ids), kind: "unary", op: "await", operand: call, start: at.start, end: at.end };
-    let out: Stmt[] = [{ id: nextId(this.cx.tables.ids), kind: "expr", expr: set, start: at.start, end: at.end }, { id: nextId(this.cx.tables.ids), kind: "expr", expr: awaited, start: at.start, end: at.end }];
-    if (a.clears) {
-      const marker: Expr = { id: nextId(this.cx.tables.ids), kind: "member", object: this.partIdent(a.name, at), name: LIVE, optional: false, start: at.start, end: at.end };
-      const no: Expr = { id: nextId(this.cx.tables.ids), kind: "bool", value: false, start: at.start, end: at.end };
-      const clear: Expr = { id: nextId(this.cx.tables.ids), kind: "assign", op: "=", target: marker, value: no, start: at.start, end: at.end };
-      out.push({ id: nextId(this.cx.tables.ids), kind: "expr", expr: clear, start: at.start, end: at.end });
-    }
-    return out;
-  }
-
-  // A `return`, `break` or `continue` at `i` in a list, before it is checked: one that leaves the
-  // scope of `await using` bindings first awaits their disposers, innermost first, a returned
-  // value computed before them and held in a variable. The statements go before it in the list,
-  // so the list still ends with the jump.
-  /** @throws {CompileError} */
-  private disposedBefore(this: Mut<this>, list: Mut<Stmt[]>, i: usize): void {
-    const peeked = this.cx.tables.rewrites.getStmt(list[i]!.id);
-    const s: Ref<Stmt> = peeked !== undefined ? peeked : list[i]!;
-    if (s.kind !== "return" && s.kind !== "break" && s.kind !== "continue") return;
-    // A list checked again holds what its first check added.
-    if (i > 0 && endsAwaited(list[i - 1]!)) return;
-    // A jump leaves the bindings declared inside its target, and a `return` all of them, unless
-    // it is in a match arm, which it gives a value and never leaves.
-    let from = this.state.awaited.length;
-    if (s.kind === "break" || s.kind === "continue") {
-      const target = this.jumpTarget(s);
-      const depth = this.state.targets.findIndex((t) => t.stmt.id === target.id);
-      while (from > 0 && (this.state.awaited[from - 1]!.targets as i64) > depth) from--;
-    } else if (!this.state.targets.some((t) => t.kind === "arm")) from = 0;
-    if (from === this.state.awaited.length) return;
-    const at = { start: s.start, end: s.end };
-    for (let k = from; k < this.state.awaited.length; k++) {
-      const a: Awaited = { ...this.state.awaited[k]! };
-      const leaves = `this '${s.kind}' leaves the scope of 'await using ${a.name}'`;
-      if (this.state.finalizing > a.finalizing) throw new CompileError("E0412", `${leaves} from inside a 'try' with a 'finally', where its disposer can't be awaited yet; leave the scope after the 'try', as by setting a variable in it and testing that after it`, at.start, at.end);
-      if (this.peek(a.name) !== a.local) throw new CompileError("E0412", `${leaves} where another '${a.name}' hides it, so its disposer can't be awaited here; give the inner '${a.name}' another name`, at.start, at.end);
-    }
-    let made: Stmt[] = [];
-    let exit: Stmt;
-    if (s.kind === "break" || s.kind === "continue") exit = { id: nextId(this.cx.tables.ids), kind: s.kind, label: s.label, start: at.start, end: at.end };
-    else if (s.kind === "return" && s.value !== undefined) {
-      const name = `returned ${s.start}`;
-      const target: Pattern = { id: nextId(this.cx.tables.ids), kind: "ident", name, start: at.start, end: at.end };
-      made.push(letOf(nextId(this.cx.tables.ids), "const", { id: nextId(this.cx.tables.ids), target, type: undefined, init: cloneExpr(s.value), start: at.start, end: at.end }, at));
-      exit = { id: nextId(this.cx.tables.ids), kind: "return", value: this.partIdent(name, at), start: at.start, end: at.end };
-    } else exit = { id: nextId(this.cx.tables.ids), kind: "return", value: undefined, start: at.start, end: at.end };
-    for (let k = this.state.awaited.length; k > from; k--) {
-      const leaving: Awaited = { ...this.state.awaited[k - 1]! };
-      made.push(this.unlessStarted(leaving, at));
-    }
-    made.push(exit);
-    list.splice(i as i64, 1);
-    let to = i;
-    while (made.length > 0) list.splice(to++ as i64, 0, made.shift()!);
-  }
-
-  // A declaration's type: as written, or as a later use demanded, or as the target its
-  // destructured part goes to.
-  /** @throws {CompileError} */
-  private declaredType(this: Mut<this>, s: Ref<Stmt>, d: Ref<Declarator>): Type | undefined {
-    if (d.type !== undefined) {
-      const resolved = this.cx.resolver().resolveType(d.type);
-      return this.cx.tables.typing.stored(resolved);
-    }
-    // A value held for a `return` while disposers are awaited is the function's result.
-    if (d.target.kind === "ident" && d.target.name.startsWith("returned ")) return this.state.declared;
-    const demanded = this.cx.demands.get(s);
-    return demanded !== undefined ? demanded : this.partType(s);
-  }
-
-  // Whether a path reads a getter on the way, which runs each time the path is read.
-  private computedRead(this: Mut<this>, e: Ref<Expr>): boolean {
-    if (e.kind === "member" && this.calls().has(e)) return true;
-    return (e.kind === "member" || e.kind === "index") && this.computedRead(e.object);
-  }
-
-  // `const { a, b: c = 1, ...rest } = v` and `const [x, , y = 0] = v`: the value goes to a
-  // variable named for the pattern, and each name becomes a declaration of its part after it,
-  // in the list being checked, so the names own the parts as Rust's `let` does. A nested
-  // pattern is a declaration of its own, destructured in turn. A default is taken when its
-  // part is null.
-  /** @throws {CompileError} */
-  destructured(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "let" }>>, d: Ref<Declarator>, pattern: Ref<Extract<Pattern, { kind: "array" | "object" }>>): undefined {
-    if (this.state.walking !== s.id) throw unsupported("destructuring patterns here", pattern);
-    // A place is read part by part where it is, so only the parts named move out of it, as in
-    // Rust; any other value goes to a variable named for the pattern, as messages show it.
-    if (d.init === undefined) throw new CompileError("E0406", "a destructuring declaration needs its value where it is declared, as TypeScript requires", d.start, d.end);
-    const init: Ref<Expr> = d.init!;
-    let type = readsPlace(init) && d.type === undefined ? this.exprs().value(init) : undefined;
-    // A getter along the path runs each time the path is read, so its result is kept once.
-    const inPlace = type !== undefined && !this.computedRead(init);
-    // An index that isn't a number written in place runs once, into a variable of its own, in
-    // the order the path reads them.
-    let hoisted: Stmt[] = [];
-    let indexes = new Map<usize, string>();
-    const held = patternText(pattern);
-    if (inPlace) {
-      this.hoistIndexes(init, indexes, hoisted);
-      this.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "empty", start: s.start, end: s.end });
-    } else {
-      this.cx.tables.rewrites.replaceDeclarator(d, { ...d, target: { id: nextId(this.cx.tables.ids), kind: "ident", name: held, start: pattern.start, end: pattern.end } });
-      this.statement(s);
-      const declaredId = this.locals().get(s)!;
-      type = this.cx.localOf(declaredId).type;
-    }
-    const destructuring: Type = type!;
-    // A top-level const is read where it lives rather than lent.
-    const root = pathRoot(init);
-    const global = inPlace && root.kind === "ident" && !this.locals().has(root);
-    const borrowed = this.cx.isRef(destructuring) && !global;
-    const lowered = this.cx.tables.typing.lower(this.cx.isRef(destructuring) ? this.cx.tables.typing.rec(destructuring).to : destructuring);
-    const l = this.cx.recOf(lowered);
-    // An object-typed or interface-typed parameter stands for any type with its fields, which its
-    // bound names.
-    const bound = l?.kind === "param" ? l.bound : undefined;
-    const whole = bound !== undefined && ["object", "interface"].includes(this.cx.tables.typing.kindOf(bound)) ? bound : lowered;
-    const w = this.cx.recOf(whole);
-    let parts: [Pattern, Expr, Type][] = [];
-    const source: Ref<Expr> | undefined = inPlace ? init : undefined;
-    if (pattern.kind === "object") {
-      // A union of objects, as `as const` rows give, is read field by field, each field the union
-      // of its members', as a member read of it is.
-      const members = w?.kind === "union" ? w.members.slice() : [whole];
-      if (!members.every((m) => this.cx.kindOf(m) === "object" || this.cx.kindOf(m) === "class" || (m === whole && this.cx.kindOf(m) === "interface"))) {
-        throw new CompileError("E0003", `'{ ... }' destructures an object or an instance, not '${this.cx.tables.typing.show(destructuring)}'`, pattern.start, pattern.end);
-      }
-      let taken = new Set<string>();
-      for (const p of pattern.props) {
-        const key = typeof p.key === "string" ? p.key : this.exprs().knownKey(p.key);
-        const found = members.map((m) => this.cx.tables.typing.field(m as ClassType | ObjectType, key));
-        const method = w?.kind === "interface" && w.methods.some((m) => m.name === key);
-        if (method) throw new CompileError("E0003", `'{ ... }' can't take method '${key}' out of '${this.cx.tables.typing.show(whole)}'; call it on the value, as in 'x.${key}()'`, p.start, p.end);
-        if (found.some((f) => f === undefined)) throw new CompileError("E0502", `property '${key}' does not exist on type '${this.cx.tables.typing.show(whole)}'`, p.start, p.end);
-        taken.add(key);
-        const object = this.partFrom(source, indexes, held, { start: p.start, end: p.end });
-        const fieldType = this.cx.tables.typing.unionType(found.map((f) => f!.type));
-        const partId = nextId(this.cx.tables.ids);
-        this.addPart(parts, p.value, { id: partId, kind: "member", object, name: key, optional: false, start: p.start, end: p.end }, fieldType);
-      }
-      if (pattern.rest !== undefined && w?.kind === "union") throw unsupported("rest patterns over a union of objects", pattern.rest!);
-      if (pattern.rest !== undefined && w?.kind === "interface") throw unsupported("rest patterns over an interface's fields", pattern.rest!);
-      // The rest is an object of the fields the pattern didn't name, taken over.
-      if (pattern.rest !== undefined && (w?.kind === "object" || w?.kind === "class")) {
-        const rest: Ref<Pattern> = pattern.rest!;
-        const fields = w.kind === "class" ? this.cx.tables.typing.allFields(whole as ClassType) : w.fields.slice();
-        let props: ObjectProp[] = [];
-        for (const f of fields) {
-          if (taken.has(f.name) || (f.access ?? "public") !== "public") continue;
-          const object = this.partFrom(source, indexes, held, { start: rest.start, end: rest.end });
-          props.push({ id: nextId(this.cx.tables.ids), kind: "property", key: f.name, value: { id: nextId(this.cx.tables.ids), kind: "member", object, name: f.name, optional: false, start: rest.start, end: rest.end }, start: rest.start, end: rest.end });
-        }
-        parts.push([clonePattern(rest), { id: nextId(this.cx.tables.ids), kind: "object", props, start: rest.start, end: rest.end }, whole]);
-      }
-    } else if (this.cx.tables.typing.isTuple(whole)) {
-      const elements = this.cx.tables.typing.elementsOf(whole as ObjectType);
-      const many = this.cx.tables.typing.rec(whole as ObjectType).rest;
-      if (pattern.elements.length > elements.length && many === undefined) throw new CompileError("E0117", `tuple type '${this.cx.tables.typing.show(whole)}' of length ${elements.length} has no element at index ${elements.length}`, pattern.start, pattern.end);
-      // A rest tuple's `...rest` takes its array where its fixed elements end, or a copy of the
-      // part after the names taken from it, as an array pattern's rest is, when they copy.
-      const later = (pattern.elements.length as i64) - (elements.length as i64);
-      if (pattern.rest !== undefined && many !== undefined && (later < 0 || (later > 0 && !this.cx.tables.typing.isCopy(many)))) throw unsupported(later < 0 ? "rest patterns that don't start where a tuple's rest elements do" : "rest patterns after names taken from rest elements whose type doesn't copy", pattern.rest!);
-      for (let i: usize = 0; i < pattern.elements.length; i++) {
-        if (pattern.elements[i] === undefined) continue;
-        const p: Ref<Pattern> = pattern.elements[i]!;
-        const at = { start: p.start, end: p.end };
-        // With a default, an element past the fixed ones may be missing, so it is read as
-        // `.at(i)` on the rest, which an array pattern's default reads too.
-        if (i >= elements.length && p.kind === "default") {
-          // Read with `.at(i)`, a value that doesn't copy would be copied where `t[i]` moves it.
-          if (!this.cx.tables.typing.isCopy(many!)) throw new CompileError("E0117", `a default past a tuple's fixed elements would take a '${this.cx.tables.typing.show(many!)}' out of the tuple's rest when it is there, leaving a hole; destructure without the default, or index it and clone`, p.start, p.end);
-          const array: Expr = { id: nextId(this.cx.tables.ids), kind: "member", object: this.partFrom(source, indexes, held, at), name: "...", optional: false, ...at };
-          this.cx.tables.restStarts.set(cloneExpr(array), elements.length);
-          const read: Expr = { id: nextId(this.cx.tables.ids), kind: "call", callee: { id: nextId(this.cx.tables.ids), kind: "member", object: array, name: "at", optional: false, ...at }, args: [{ id: nextId(this.cx.tables.ids), kind: "int", value: BigInt(i - elements.length), ...at }], typeArgs: [], optional: false, ...at };
-          const optional = this.cx.tables.typing.unionType([many!, "null"]);
-          this.addPart(parts, p, read, optional);
-          continue;
-        }
-        const object = this.partFrom(source, indexes, held, at);
-        const indexId = nextId(this.cx.tables.ids);
-        const intId = nextId(this.cx.tables.ids);
-        this.addPart(parts, p, { id: indexId, kind: "index", object, index: { id: intId, kind: "int", value: BigInt(i), ...at }, optional: false, ...at }, i < elements.length ? elements[i]! : many!);
-      }
-      // A fixed-length tuple's rest is a tuple of the elements after the names, as an object's
-      // rest is an object of the fields not named.
-      if (pattern.rest !== undefined && many === undefined) {
-        const rest: Ref<Pattern> = pattern.rest!;
-        const at = { start: rest.start, end: rest.end };
-        let left = arrayExprOf(nextId(this.cx.tables.ids), at);
-        for (let i = pattern.elements.length; i < elements.length; i++) {
-          left.elements.push({ id: nextId(this.cx.tables.ids), kind: "index", object: this.partFrom(source, indexes, held, at), index: { id: nextId(this.cx.tables.ids), kind: "int", value: BigInt(i), ...at }, optional: false, ...at });
-        }
-        parts.push([clonePattern(rest), left, this.cx.tables.typing.tupleType(elements.slice(pattern.elements.length as i64))]);
-      } else if (pattern.rest !== undefined) {
-        const rest: Ref<Pattern> = pattern.rest!;
-        const at = { start: rest.start, end: rest.end };
-        const array: Expr = { id: nextId(this.cx.tables.ids), kind: "member", object: this.partFrom(source, indexes, held, at), name: "...", optional: false, ...at };
-        this.cx.tables.restStarts.set(cloneExpr(array), elements.length);
-        const taken: Expr = later === 0 ? array : { id: nextId(this.cx.tables.ids), kind: "call", callee: { id: nextId(this.cx.tables.ids), kind: "member", object: array, name: "slice", optional: false, ...at }, args: [{ id: nextId(this.cx.tables.ids), kind: "int", value: BigInt(later), ...at }], typeArgs: [], optional: false, ...at };
-        const restType = this.cx.tables.typing.arrayType(many!);
-        this.addPart(parts, rest, taken, restType);
-      }
-    } else if (w?.kind === "array") {
-      const element = w.element;
-      // An array's elements are read as `xs[i]`, which a value that moves would leave a hole in.
-      if (!this.cx.tables.typing.isCopy(element)) throw new CompileError("E0202", `an array pattern reads each element as 'xs[i]', and a '${this.cx.tables.typing.show(element)}' would be moved out of the array, leaving a hole; index it and clone, or loop over it`, pattern.start, pattern.end);
-      for (let i: usize = 0; i < pattern.elements.length; i++) {
-        if (pattern.elements[i] === undefined) continue;
-        const p: Ref<Pattern> = pattern.elements[i]!;
-        const at = { start: p.start, end: p.end };
-        const index: Expr = { id: nextId(this.cx.tables.ids), kind: "int", value: BigInt(i), ...at };
-        const object = this.partFrom(source, indexes, held, at);
-        // With a default, a missing element is the default rather than a panic.
-        if (p.kind === "default") {
-          const read: Expr = { id: nextId(this.cx.tables.ids), kind: "binary", op: "??", left: { id: nextId(this.cx.tables.ids), kind: "call", callee: { id: nextId(this.cx.tables.ids), kind: "member", object, name: "at", optional: false, ...at }, args: [index], typeArgs: [], optional: false, ...at }, right: cloneExpr(p.value), ...at };
-          parts.push([clonePattern(p.target), read, element]);
-        } else parts.push([clonePattern(p), { id: nextId(this.cx.tables.ids), kind: "index", object, index, optional: false, ...at }, element]);
-      }
-      if (pattern.rest !== undefined) {
-        const rest: Ref<Pattern> = pattern.rest!;
-        const at = { start: rest.start, end: rest.end };
-        const slice: Expr = { id: nextId(this.cx.tables.ids), kind: "call", callee: { id: nextId(this.cx.tables.ids), kind: "member", object: this.partFrom(source, indexes, held, at), name: "slice", optional: false, ...at }, args: [{ id: nextId(this.cx.tables.ids), kind: "int", value: BigInt(pattern.elements.length), ...at }], typeArgs: [], optional: false, ...at };
-        parts.push([clonePattern(rest), slice, whole]);
-      }
-    } else throw new CompileError("E0003", `'[ ... ]' destructures a tuple, like '[i64, string]', or an array, not '${this.cx.tables.typing.show(destructuring)}'`, pattern.start, pattern.end);
-    let lets: Stmt[] = [];
-    while (parts.length > 0) {
-      const [target, partInit, partType] = parts.shift()!;
-      const at = { start: target.start, end: target.end };
-      // A part of a borrowed value is borrowed too, as a loop's pattern's parts are; an array's
-      // parts copy.
-      const lent = borrowed && target.kind === "ident" && (partInit.kind === "member" || (partInit.kind === "index" && this.cx.tables.typing.isTuple(whole)));
-      // Only a tuple's rest is made as an array literal, which its type keeps a tuple.
-      const annotated = partInit.kind === "array" ? this.tuplePreset(partType, at) : undefined;
-      const declarator: Declarator = { id: nextId(this.cx.tables.ids), target, type: annotated, init: partInit, ...at };
-      if (lent) this.cx.tables.loopParts.add({ ...declarator });
-      lets.push(letOf(nextId(this.cx.tables.ids), s.keyword, declarator, at));
-    }
-    // A parameter's parts come before a derived constructor's `super(...)`, as its whole did.
-    let made: Stmt[] = [];
-    while (hoisted.length > 0) made.push(hoisted.shift()!);
-    while (lets.length > 0) made.push(lets.shift()!);
-    if (this.cx.tables.prologues.has(s)) for (const x of made) this.cx.tables.prologues.add(cloneStmt(x));
-    this.cx.tables.insertedAfter.set({ ...s }, made.map((x) => cloneStmt(x)));
-    while (made.length > 0) this.state.after.push(made.shift()!);
-    return undefined;
-  }
-  // The indexes along a path that aren't numbers written in place, each run once into a variable
-  // of its own, in the order the path reads them.
-  private hoistIndexes(this: Mut<this>, e: Ref<Expr>, indexes: Mut<Map<usize, string>>, hoisted: Mut<Stmt[]>): void {
-    if (e.kind === "index" && e.index.kind !== "int") {
-      const name = `index ${e.index.start}`;
-      indexes.set(e.id, name);
-      const at = { start: e.index.start, end: e.index.end };
-      // An index into an array or a string is a `usize`, which gives a literal sum its type.
-      const usize: TypeNode = { id: nextId(this.cx.tables.ids), kind: "ref", name: "usize", args: [], ...at };
-      hoisted.unshift({ id: nextId(this.cx.tables.ids), kind: "let", keyword: "const", declarations: [{ id: nextId(this.cx.tables.ids), target: { id: nextId(this.cx.tables.ids), kind: "ident", name, ...at }, type: usize, init: cloneExpr(e.index), ...at }], ...at });
-    }
-    if (e.kind === "member" || e.kind === "index") this.hoistIndexes(e.object, indexes, hoisted);
-  }
-  // A part of a destructured value: its target, with a default taken when the part is null.
-  private addPart(this: Mut<this>, parts: Mut<[Pattern, Expr, Type][]>, target: Ref<Pattern>, read: Expr, t: Type): void {
-    if (target.kind !== "default") {
-      parts.push([clonePattern(target), read, t]);
-      return;
-    }
-    const u = this.cx.recOf(t);
-    const empty = t === "null" || (u?.kind === "union" && u.members.includes("null"));
-    parts.push([clonePattern(target.target), empty ? { id: nextId(this.cx.tables.ids), kind: "binary", op: "??", left: read, right: cloneExpr(target.value), start: target.start, end: target.end } : read, t]);
-  }
-  // Where a destructured part is read from: the place itself, read again at `at`, or the
-  // variable named for the pattern.
-  private partFrom(this: Mut<this>, init: Ref<Expr> | undefined, indexes: Ref<Map<usize, string>>, held: string, at: Ref<Span>): Expr {
-    if (init === undefined) return { id: nextId(this.cx.tables.ids), kind: "ident", name: held, start: at.start, end: at.end };
-    return this.placeCopy(init, indexes, at);
-  }
-  private placeCopy(this: Mut<this>, e: Ref<Expr>, indexes: Ref<Map<usize, string>>, at: Ref<Span>): Expr {
-    if (e.kind === "member") {
-      const object = this.placeCopy(e.object, indexes, at);
-      return { ...e, id: nextId(this.cx.tables.ids), object, start: at.start, end: at.end };
-    }
-    if (e.kind === "index") {
-      const object = this.placeCopy(e.object, indexes, at);
-      const name = indexes.get(e.id);
-      const index: Expr = name !== undefined ? { id: nextId(this.cx.tables.ids), kind: "ident", name, start: e.index.start, end: e.index.end } : withIdExpr(cloneExpr(e.index), nextId(this.cx.tables.ids), 0);
-      return { ...e, id: nextId(this.cx.tables.ids), object, index, start: at.start, end: at.end };
-    }
-    return withIdExpr(cloneExpr(e), nextId(this.cx.tables.ids), 0, [at.start, at.end]);
-  }
-
-  // `for (const [k, v] of pairs)` and `for (const { x, y } of points)`: the element goes to a
-  // variable named for the pattern, and each name becomes a `const` of its part at the top of
-  // the body. A part of a borrowed element is borrowed, or copied when it copies.
-  // `for (const x of t)` over a tuple reads each position in turn, as a counted loop over its
-  // length choosing `t[0]`, `t[1]` and so on: each element is a copy when they all copy, typed
-  // as their union, or lent when they share one type that doesn't. A union of references to
-  // different types can't be held, so those are refused.
-  /** @throws {CompileError} */
-  private tupleLoop(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, tuple: ObjectType): Stmt {
-    const rest = this.cx.tables.typing.rec(tuple).rest;
-    const fixed = this.cx.tables.typing.elementsOf(tuple);
-    let parts: Type[] = [...fixed];
-    if (rest !== undefined) parts.push(rest);
-    if (parts.length === 0) throw new CompileError("E0119", "this tuple is empty, so a 'for...of' over it would never run its body", s.right.start, s.right.end);
-    const element = parts.every((p) => this.cx.tables.typing.isCopy(p)) ? this.cx.tables.typing.unionType(parts) : parts.every((p) => p === parts[0]) ? this.cx.tables.typing.refType(parts[0]!, false) : undefined;
-    if (element === undefined) throw unsupported("'for...of' loops over a tuple whose elements differ in type and don't all copy", s.right);
-    const at = { start: s.right.start, end: s.right.end };
-    // JavaScript's loop keeps the tuple it started with, and this one reads the variable on each
-    // pass, so a body giving the variable a new tuple is refused rather than read differently.
-    const peeked = this.cx.tables.rewrites.getExpr(s.right.id);
-    const root: Ref<Expr> = peeked !== undefined ? peeked : s.right;
-    if (root.kind === "ident" && assignsOwn(s.body, root.name)) throw new CompileError("E0203", `cannot give '${root.name}' a new tuple inside a 'for...of' over it, which reads it on each pass; change its elements, or loop over a copy, as in 'const each = ${root.name};'`, at.start, at.end);
-    // Each element reads the tuple again, so it has to be a place, not a value made for the loop.
-    if (this.tuplePlace(s.right) === undefined) throw new CompileError("E0212", "a 'for...of' over a tuple reads it once per element, so it needs a name; give the value one first, as in 'const t = ...;'", at.start, at.end);
-    let chosen: Expr = rest === undefined ? this.tupleMember(s.right, String(fixed.length - 1), at) : { id: nextId(this.cx.tables.ids), kind: "index", object: this.tupleMember(s.right, "...", at), index: { id: nextId(this.cx.tables.ids), kind: "binary", op: "-", left: this.tupleCounter(at), right: this.tupleInt(fixed.length, at), ...at }, optional: false, ...at };
-    for (let i = rest === undefined ? (fixed.length as i64) - 2 : (fixed.length as i64) - 1; i >= 0; i--) {
-      const n = i as usize;
-      const cond: Expr = { id: nextId(this.cx.tables.ids), kind: "binary", op: "===", left: this.tupleCounter(at), right: this.tupleInt(n, at), ...at };
-      const then = this.tupleMember(s.right, String(n), at);
-      chosen = { id: nextId(this.cx.tables.ids), kind: "conditional", cond, then, else: chosen, ...at };
-    }
-    const left = loopLet(s.left);
-    const d: Ref<Declarator> = left.declarations[0]!;
-    const elementType = this.tuplePreset(element, at);
-    const each: Stmt = { id: nextId(this.cx.tables.ids), kind: "let", keyword: left.keyword, declarations: [{ ...d, id: nextId(this.cx.tables.ids), type: elementType, init: chosen }], start: left.start, end: left.end };
-    const position = this.tuplePreset("usize", at);
-    const init: Stmt = { id: nextId(this.cx.tables.ids), kind: "let", keyword: "let", declarations: [{ id: nextId(this.cx.tables.ids), target: { id: nextId(this.cx.tables.ids), kind: "ident", name: "tuple position", ...at }, type: position, init: this.tupleInt(0, at), ...at }], ...at };
-    const test: Expr = { id: nextId(this.cx.tables.ids), kind: "binary", op: "<", left: this.tupleCounter(at), right: this.tupleMember(s.right, "length", at), ...at };
-    const update: Expr = { id: nextId(this.cx.tables.ids), kind: "update", op: "++", prefix: false, operand: this.tupleCounter(at), ...at };
-    const body: Stmt = { id: nextId(this.cx.tables.ids), kind: "block", body: s.body.slice(), start: s.body.length > 0 ? s.body[0]!.start : s.end, end: s.end };
-    return this.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "for", init, test, update, body: [each, body], start: s.start, end: s.end });
-  }
-  // A fresh path to the place a tuple loop reads, or nothing when it isn't one.
-  private tuplePlace(this: Mut<this>, given: Ref<Expr>): Expr | undefined {
-    const peeked = this.cx.tables.rewrites.getExpr(given.id);
-    const x: Ref<Expr> = peeked !== undefined ? peeked : given;
-    if (x.kind === "ident") return { id: nextId(this.cx.tables.ids), kind: "ident", name: x.name, start: x.start, end: x.end };
-    if (x.kind === "this") return { id: nextId(this.cx.tables.ids), kind: "this", start: x.start, end: x.end };
-    if (x.kind !== "member" || x.optional || this.calls().has(x)) return undefined;
-    const object = this.tuplePlace(x.object);
-    if (object === undefined) return undefined;
-    return { id: nextId(this.cx.tables.ids), kind: "member", object, name: x.name, optional: false, start: x.start, end: x.end };
-  }
-  private tupleMember(this: Mut<this>, right: Ref<Expr>, name: string, at: Ref<Span>): Expr {
-    const object = this.tuplePlace(right)!;
-    return { id: nextId(this.cx.tables.ids), kind: "member", object, name, optional: false, start: at.start, end: at.end };
-  }
-  private tupleCounter(this: Mut<this>, at: Ref<Span>): Expr {
-    return { id: nextId(this.cx.tables.ids), kind: "ident", name: "tuple position", start: at.start, end: at.end };
-  }
-  private tupleInt(this: Mut<this>, n: usize, at: Ref<Span>): Expr {
-    return { id: nextId(this.cx.tables.ids), kind: "int", value: BigInt(n), start: at.start, end: at.end };
-  }
-  private tuplePreset(this: Mut<this>, t: Type, at: Ref<Span>): TypeNode {
-    const name = this.cx.tables.typing.show(t);
-    const made: TypeNode = { id: nextId(this.cx.tables.ids), kind: "ref", name, args: [], start: at.start, end: at.end };
-    this.cx.tables.presetTypes.set(cloneTypeNode(made), t);
-    return made;
-  }
-
-  /** @throws {CompileError} */
-  loopPattern(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, d: Ref<Declarator>, pattern: Ref<Extract<Pattern, { kind: "array" | "object" }>>): Stmt {
-    if (!namesOnly(pattern)) return this.loopDestructure(s, d, pattern);
-    // Each name the pattern binds, and how its part is read from the element: by position, or
-    // by key.
-    let parts: { id: usize; name: string; at: Span; index: usize | undefined; key: string; read: Span }[] = [];
-    if (pattern.kind === "array") {
-      let i: usize = 0;
-      for (const p of pattern.elements) {
-        const at = i;
-        i++;
-        if (p === undefined) continue;
-        if (p.kind !== "ident") throw unsupported(p.kind === "default" ? "defaults in destructuring patterns" : "nested destructuring patterns", p);
-        parts.push({ id: p.id, name: p.name, at: { start: p.start, end: p.end }, index: at, key: "", read: { start: p.start, end: p.end } });
-      }
-    } else {
-      for (const p of pattern.props) {
-        const key = typeof p.key === "string" ? p.key : this.exprs().knownKey(p.key);
-        const v: Ref<Pattern> = p.value;
-        if (v.kind !== "ident") throw unsupported(v.kind === "default" ? "defaults in destructuring patterns" : "nested destructuring patterns", v);
-        parts.push({ id: v.id, name: v.name, at: { start: v.start, end: v.end }, index: undefined, key, read: { start: p.start, end: p.end } });
-      }
-    }
-    let shown: string[] = [];
-    if (pattern.kind === "array") for (const p of pattern.elements) shown.push(p !== undefined && p.kind === "ident" ? p.name : "");
-    else for (const p of parts) shown.push(p.name);
-    const held = pattern.kind === "array" ? `[${shown.join(", ")}]` : `{ ${shown.join(", ")} }`;
-    const left = loopLet(s.left);
-    let lets: Stmt[] = [];
-    for (const p of parts) {
-      const at = { start: p.at.start, end: p.at.end };
-      const whole: Expr = { id: nextId(this.cx.tables.ids), kind: "ident", name: held, ...at };
-      const init: Expr = p.index !== undefined
-        ? { id: nextId(this.cx.tables.ids), kind: "index", object: whole, index: { id: nextId(this.cx.tables.ids), kind: "int", value: BigInt(p.index), ...at }, optional: false, ...at }
-        : { id: nextId(this.cx.tables.ids), kind: "member", object: whole, name: p.key, optional: false, start: p.read.start, end: p.read.end };
-      const declarator: Declarator = { id: nextId(this.cx.tables.ids), target: { id: p.id, kind: "ident", name: p.name, ...at }, type: undefined, init, ...at };
-      this.cx.tables.loopParts.add({ ...declarator });
-      lets.push(letOf(nextId(this.cx.tables.ids), left.keyword, declarator, at));
-    }
-    const target: Declarator = this.cx.tables.rewrites.replaceDeclarator(d, { ...d, target: { id: nextId(this.cx.tables.ids), kind: "ident", name: held, start: pattern.start, end: pattern.end } });
-    // The loop's own body is a block inside the parts' scope, so it may declare their names.
-    const body: Stmt = { id: nextId(this.cx.tables.ids), kind: "block", body: s.body.slice(), start: s.body.length > 0 ? s.body[0]!.start : s.end, end: s.end };
-    lets.push(body);
-    const declared = this.cx.tables.rewrites.replaceStmt(left, { ...left, declarations: [target] }) as Extract<Stmt, { kind: "let" }>;
-    return this.cx.tables.rewrites.replaceStmt(s, { ...s, left: declared, body: lets });
-  }
-
-  // A loop pattern with a rest, a default or a nested pattern: the element goes to a variable
-  // named for the pattern, destructured at the top of the body as a declaration of it is.
-  /** @throws {CompileError} */
-  private loopDestructure(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, d: Ref<Declarator>, pattern: Ref<Extract<Pattern, { kind: "array" | "object" }>>): Stmt {
-    const held = patternText(pattern);
-    const at = { start: pattern.start, end: pattern.end };
-    const left = loopLet(s.left);
-    const whole: Expr = { id: nextId(this.cx.tables.ids), kind: "ident", name: held, ...at };
-    const parts: Declarator = { id: nextId(this.cx.tables.ids), target: clonePattern(pattern), type: undefined, init: whole, ...at };
-    const target: Declarator = this.cx.tables.rewrites.replaceDeclarator(d, { ...d, target: { id: nextId(this.cx.tables.ids), kind: "ident", name: held, ...at } });
-    // The loop's own body is a block inside the parts' scope, so it may declare their names.
-    const body: Stmt = { id: nextId(this.cx.tables.ids), kind: "block", body: s.body.slice(), start: s.body.length > 0 ? s.body[0]!.start : s.end, end: s.end };
-    const declared = this.cx.tables.rewrites.replaceStmt(left, { ...left, declarations: [target] }) as Extract<Stmt, { kind: "let" }>;
-    return this.cx.tables.rewrites.replaceStmt(s, { ...s, left: declared, body: [letOf(nextId(this.cx.tables.ids), left.keyword, parts, at), body] });
-  }
-
-  // A name a loop's pattern binds: its part of the element, borrowed when the element is.
-  /** @throws {CompileError} */
-  loopPart(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "let" }>>, d: Ref<Declarator>): undefined {
-    const init: Ref<Expr> = d.init!;
-    const object: Ref<Expr> = init.kind === "index" || init.kind === "member" ? init.object : init;
-    const whole = this.exprs().value(object);
-    const element = this.cx.isRef(whole) ? this.cx.tables.typing.rec(whole).to : whole;
-    if (init.kind === "index" && !this.cx.tables.typing.isTuple(element)) throw new CompileError("E0801", `only tuples, like '[i64, string]', can be destructured so far, not '${this.cx.tables.typing.show(element)}'`, d.start, d.end);
-    const type = this.exprs().value(init);
-    const name = (d.target as Extract<Pattern, { kind: "ident" }>).name;
-    // A `let` part may change, or be pointed elsewhere when it is borrowed, as a `let` loop
-    // variable may.
-    if (this.cx.isRef(whole) && !this.cx.tables.typing.isCopy(type)) {
-      const lent = this.cx.tables.typing.refType(type, false);
-      this.exprs().coerce(init, type, lent, "");
-      this.declare(name, lent, s.keyword === "let", false, { ...s });
-    } else this.declare(name, type, s.keyword === "let", false, { ...s });
-    return undefined;
-  }
-
-  // A whole value written through a narrowed `Mut` may be another member, so from here to the
-  // end of each narrowing scope it is read as declared. A loop inside such a scope could come
-  // back to reads already checked as narrowed.
-  /** @throws {CompileError} */
-  rewritten(this: Mut<this>, lId: LocalId, at: Ref<Expr>): void {
-    const outside = this.outsideOf(lId);
-    const l = { ...this.cx.localOf(lId) };
-    if ((outside !== undefined) && outside !== "this" && this.state.outer !== undefined && this.outerChecker().narrowed(outside) !== undefined) {
-      throw new CompileError("E0109", `can't give '${l.name}' another member inside a closure while a check outside it narrows it; assign its fields instead`, at.start, at.end);
-    }
-    const from = this.state.facts.findIndex((f) => f.has(bindingKey(l.localId)));
-    if (from < 0) return;
-    // Inside a larger expression, a condition could still prove the member it had.
-    if (at.id !== this.state.whole) {
-      throw new CompileError("E0109", `can't give '${l.name}' another member inside a larger expression while a check narrows it; assign it as a statement of its own`, at.start, at.end);
-    }
-    this.state.changed.push(l.localId);
-    if (this.state.targets.some((t) => t.kind === "loop" && (t.facts! as i64) > from)) {
-      throw new CompileError("E0109", `can't give '${l.name}' another member inside a loop here: a check outside the loop narrowed it; assign its fields instead, or check it inside the loop`, at.start, at.end);
-    }
-    for (let i = from as usize; i < this.state.facts.length; i++) {
-      // Facts maps may be shared, so a change makes a new one.
-      let copy: Facts = new Map();
-      for (const [k, t] of this.state.facts[i]!) copy.set(k, t);
-      copy.set(bindingKey(l.localId), l.type);
-      this.state.facts[i] = copy;
-    }
-  }
-
-  // What holds after branches for the bindings they write: each one's types at the ends of the
-  // branches that reach their end, joined. A binding a branch leaves alone has there what the
-  // branch's condition proved, or what held before.
-  joined(this: Mut<this>, after: Facts | undefined, entry: Ref<Facts[]>, branches: Ref<[boolean, Facts, Facts][]>): Facts | undefined {
-    const wrote = new Set(branches.flatMap(([, ends]) => [...ends.keys()]));
-    if (wrote.size === 0) return after;
-    let out: Facts = new Map();
-    if (after !== undefined) for (const [l, t] of after) if (![...wrote].some((w) => covers(w, l))) out.set(l, t);
-    for (const id of wrote) {
-      if (isPath(id)) continue;
-      const declared = this.cx.localOf(keyId(id)).type;
-      const types = branches.filter(([leaves]) => !leaves).map(([, ends, proved]) => ends.get(id) ?? proved.get(id) ?? factIn(entry, id) ?? declared);
-      if (types.length === 0) continue;
-      const t = this.cx.tables.typing.unionType(types);
-      if (t !== declared) out.set(id, t);
-    }
-    return out;
-  }
-
-  // A variable given a whole value holds one of its declared members the value can be.
-  settles(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>): Facts | undefined {
-    const now = this.cx.tables.rewrites.rewritten(e.target);
-    const target: Ref<Expr> = now !== undefined ? now : e.target;
-    const id = target.kind === "ident" ? this.locals().get(target) : undefined;
-    const given = this.types().get(e.value);
-    if (id === undefined || given === undefined) return undefined;
-    const lType = this.cx.localOf(id).type;
-    const declared = this.cx.recOf(lType);
-    if (declared?.kind !== "union" || this.cx.tables.typing.holdsRef(lType) || !this.narrowableId(id)) return undefined;
-    const l = { localId: id, type: lType };
-    const r = this.cx.recOf(given);
-    const parts = r?.kind === "union" ? r.members : [given];
-    const kept = declared.members.filter((m) => parts.some((p) => this.cx.tables.typing.fits(p, m)));
-    if (parts.some((p) => !kept.some((m) => this.cx.tables.typing.fits(p, m)))) return undefined;
-    const t = this.cx.tables.typing.unionType(kept);
-    if (t === l.type) return undefined;
-    let out: Facts = new Map();
-    out.set(bindingKey(l.localId), t);
-    return out;
   }
 
   // Facts proven before a statement that carry past it, less any it gave another member.
@@ -6556,737 +5136,6 @@ class BodyChecker implements Context, GuardHost {
   }
 
   /** @throws {CompileError} */
-  statement(this: Mut<this>, written: Ref<Stmt>): Facts | undefined {
-    const peeked = this.cx.tables.rewrites.getStmt(written.id);
-    const s: Ref<Stmt> = peeked !== undefined ? peeked : written;
-    // An `if` skips `statementOf`, whose frame is large, so a long `else if` chain, which recurses
-    // here per branch, uses little stack.
-    if (s.kind === "if") return this.ifStatement(s);
-    if (s.kind !== "while" && s.kind !== "doWhile" && s.kind !== "for" && s.kind !== "forOf") return this.statementOf(s);
-    // A loop's condition and update are inside it, run again each time round.
-    this.forgetLoop(s);
-    this.state.loops.push({ facts: this.state.facts.length, reads: this.state.narrowReads.length });
-    try {
-      return this.statementOf(s);
-    } finally {
-      this.state.loops.pop();
-    }
-  }
-
-  /** @throws {CompileError} */
-  private ifStatement(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "if" }>>): Facts | undefined {
-    this.exprs().condition(s.cond);
-    const proven = this.proves(s.cond);
-    const entry = [...this.state.facts];
-    const thenEnds = this.scopedAssuming(proven.yes, s.id, "then", s.then);
-    const elseEnds = s.else !== undefined ? this.scopedAssuming(proven.no, s.id, "else", s.else!) : new Map<string, Type>();
-    // A branch that never reaches its end leaves the other's facts for what follows.
-    const [thenLeaves, elseLeaves] = [this.leaves(s.then), s.else !== undefined ? this.leaves(s.else) : false];
-    const after = thenLeaves && !elseLeaves ? new Map<string, Type>([...proven.no]) : elseLeaves && !thenLeaves ? new Map<string, Type>([...proven.yes]) : undefined;
-    return this.joined(after, entry, [[thenLeaves, thenEnds, proven.yes], [elseLeaves, elseEnds, proven.no]]);
-  }
-
-  // `x ??= y` as a statement is `if (x === null) x = y;`, so `y` runs only when `x` is empty and
-  // `x` is left in place otherwise. The place is written twice, so finding it must do nothing.
-  /** @throws {CompileError} */
-  nullishAssign(this: Mut<this>, s: Ref<Stmt>, e: Ref<Extract<Expr, { kind: "assign" }>>): Stmt {
-    if (!quietPlace(e.target)) throw new CompileError("E0801", "'??=' can only assign to a variable, or a field or element reached through variables, for now; read the rest into a 'const' first", e.target.start, e.target.end);
-    const { start, end } = e;
-    const read = renumberExpr(cloneExpr(e.target), () => nextId(this.cx.tables.ids));
-    const cond: Expr = { id: nextId(this.cx.tables.ids), kind: "binary", op: "===", left: read, right: { id: nextId(this.cx.tables.ids), kind: "null", start, end }, start, end };
-    const write: Stmt = { id: nextId(this.cx.tables.ids), kind: "expr", expr: { id: nextId(this.cx.tables.ids), kind: "assign", op: "=", target: cloneExpr(e.target), value: cloneExpr(e.value), start, end }, start, end };
-    return this.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "if", cond, then: [write], else: undefined, start: s.start, end: s.end });
-  }
-
-  /** @throws {CompileError} */
-  statementOf(this: Mut<this>, s: Ref<Stmt>): Facts | undefined {
-    const declaration = unsupportedDeclaration(s);
-    if ((declaration !== undefined)) throw declaration;
-    switch (s.kind) {
-      case "expr":
-        if (s.expr.kind === "assign" && s.expr.op === "??=") {
-          const lowered = this.nullishAssign(s, s.expr);
-          return this.statement(lowered);
-        }
-        this.state.whole = s.expr.id;
-        // `yield* g` gives each value `g` gives, as `for (const % of g) yield %;` does.
-        if (s.expr.kind === "yield" && s.expr.delegate && this.state.generatorType !== undefined && s.expr.value !== undefined) {
-          const { start, end } = s.expr;
-          const value = cloneExpr(s.expr.value);
-          const topicId = nextId(this.cx.tables.ids);
-          const eachId = nextId(this.cx.tables.ids);
-          const declaratorId = nextId(this.cx.tables.ids);
-          const each: Stmt = { id: eachId, kind: "let", keyword: "const", declarations: [{ id: declaratorId, target: { id: topicId, kind: "ident", name: "%", start, end }, type: undefined, init: undefined, start, end }], start, end };
-          const bodyId = nextId(this.cx.tables.ids);
-          const yieldId = nextId(this.cx.tables.ids);
-          const readId = nextId(this.cx.tables.ids);
-          const body: Stmt[] = [{ id: bodyId, kind: "expr", expr: { id: yieldId, kind: "yield", value: { id: readId, kind: "ident", name: "%", start, end }, delegate: false, start, end }, start, end }];
-          const loop = this.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "forOf", await: false, left: each, right: value, body, start: s.start, end: s.end });
-          return this.statement(loop);
-        }
-        if (s.expr.kind === "yield") {
-          this.yielding(s.expr);
-          return undefined;
-        }
-        if (s.expr.kind === "unary" && s.expr.op === "await") this.awaiting(s.expr);
-        if (s.expr.kind === "assign" && s.expr.value.kind === "yield") {
-          // The target is found after the generator resumes, so it must be one that can be.
-          let root: Ref<Expr> = s.expr.target;
-          while (root.kind === "member") root = objectOf(root);
-          if (s.expr.op !== "=" || (root.kind !== "ident" && root.kind !== "this")) {
-            throw new CompileError("E0801", "'yield' can only be assigned with '=' to a variable or a field for now; yield into a 'const' first, then use it", s.expr.start, s.expr.end);
-          }
-          this.st.yieldable.add(cloneExpr(s.expr.value));
-        }
-        if (s.expr.kind === "assign" && s.expr.value.kind === "unary" && s.expr.value.op === "await") {
-          // The target is found after the await resumes, so it must be one that can be.
-          let root: Ref<Expr> = s.expr.target;
-          while (root.kind === "member") root = objectOf(root);
-          if (s.expr.op !== "=" || (root.kind !== "ident" && root.kind !== "this")) {
-            throw new CompileError("E0801", "'await' can only be assigned with '=' to a variable or a field for now; await into a 'const' first, then use it", s.expr.start, s.expr.end);
-          }
-          this.awaiting(s.expr.value);
-        }
-        this.exprs().effect(s.expr);
-        // A promise runs only when awaited, so one made and dropped would silently do nothing.
-        const pausing = s.expr.kind === "call" && s.expr.callee.kind === "ident" && ["yieldNow", "sleep"].includes(s.expr.callee.name) && !this.cx.byName.has(s.expr.callee.name);
-        const callee = this.calls().get(s.expr);
-        const made = pausing ? YIELD_NOW : this.types().get(s.expr) ?? this.cx.tables.arenas.instanceOf(callee)?.returns;
-        const r = this.cx.recOf(made);
-        const boxed = r?.kind === "dyn" && this.cx.tables.typing.promiseElement(r.of) !== undefined;
-        if (s.expr.kind !== "assign" && s.expr.kind !== "destructure" && (r?.kind === "future" || boxed)) {
-          // The prelude's call of a promise's executor: the executor written gives a Promise.
-          const callee = s.start >= STD_BASE && s.expr.kind === "call" ? this.types().get(s.expr.callee) : undefined;
-          const executor = callee === undefined ? undefined : this.cx.tables.typing.lower(callee);
-          const closure = this.cx.recOf(executor);
-          if (closure?.kind === "closure") {
-            const written = bodyOf(this.cx.tables.arenas, this.cx.tables.arenas.instanceOf(this.cx.closureBodies.get(executor as ClosureType)!));
-            throw new CompileError("E0305", "an executor runs at once and what it gives is dropped, so the Promise it gives would never run; keep 'resolve' and await that call beside this Promise, as in 'Promise.all([promise, later(resolve)])'", written.start, written.end);
-          }
-          // `spawn` runs only an async function's call, and only inside an async function.
-          const spawnable = this.f().async === true && !pausing && !boxed && r?.kind === "future" && !this.cx.tables.typing.leafOf.has(made as FutureType);
-          throw new CompileError("E0302", `this Promise does nothing until it's awaited, since Fish's promises are lazy; add 'await'${spawnable ? ", or wrap the call in 'spawn(...)' for fire-and-forget" : ""}`, s.expr.start, s.expr.end);
-        }
-        // Past an assertion its condition holds, as TypeScript's `asserts cond` says.
-        if (s.expr.kind === "call" && this.cx.tables.asserts.has(s.expr)) return this.proves(s.expr.args[0]!).yes;
-        const now = this.cx.tables.rewrites.rewritten(s.expr);
-        const assigned: Ref<Expr> = now !== undefined ? now : s.expr;
-        return assigned.kind === "assign" && assigned.op === "=" ? this.settles(assigned) : undefined;
-      case "let": {
-        if (s.keyword === "var") throw new CompileError("E0802", "'var' is not supported; use 'let' or 'const'", s.start, s.start + 3);
-        const first: Ref<Declarator> = s.declarations[0]!;
-        const peeked = this.cx.tables.rewrites.rewrittenDeclarator(first);
-        const d: Ref<Declarator> = peeked !== undefined ? peeked : first;
-        if (isUsing(s.keyword)) this.usingDeclared(s, d);
-        if (d.init?.kind === "arrow" && d.target.kind === "ident" && s.keyword === "const" && d.init.typeParams.some((p) => !isLifetime(p))) {
-          const fn = arrowFunction(this.cx.tables.ids, d.target.name, { ...d.init }, d);
-          return this.lift(s, d.target.name, fn);
-        }
-        if (d.target.kind === "array" || d.target.kind === "object") return this.destructured(s, d, d.target);
-        if (this.cx.tables.loopParts.has(d)) return this.loopPart(s, d);
-        if (d.target.kind !== "ident") throw unsupported("destructuring patterns", d.target);
-        if ((d.init === undefined) && s.keyword === "const") throw new CompileError("E0406", "a 'const' needs its value where it is declared, as TypeScript requires; use 'let' to assign it later", d.start, d.end);
-        if ((d.init === undefined)) return this.unassigned(s, d, d.target.name);
-        if (d.init.kind === "unary" && d.init.op === "await") this.awaiting(d.init);
-        if (d.init.kind === "yield") this.st.yieldable.add(cloneExpr(d.init));
-        // A function type there makes the variable a stored callable.
-        const declared = this.declaredType(s, d);
-        // A generic function type describes the value, which keeps its own type, as an
-        // interface's does.
-        const named = this.cx.recOf(declared);
-        const family = named?.kind === "function" && (named.generic !== undefined) ? declared : undefined;
-        const annotated = (family !== undefined) ? undefined : declared;
-        if ((annotated !== undefined)) this.exprs().expect(d.init, annotated);
-        const type = this.exprs().value(d.init);
-        if (s.keyword === "let") this.exprs().readOnlySubarray(d.init);
-        if (annotated !== undefined) this.exprs().coerceAs(d.init, type, annotated, "type ", " is not assignable to type ", "");
-        const closure = this.cx.recOf(type);
-        if (family !== undefined && !(closure?.kind === "closure" && closure.generic !== undefined)) throw new CompileError("E0101", `type '${this.cx.tables.typing.show(type)}' is not assignable to type '${this.cx.tables.typing.show(family)}': it takes a generic function, one that works for every type`, d.init.start, d.init.end);
-        // An interface describes the value, which keeps its own concrete type.
-        // A `let` may later hold another member of an enum, so it holds the enum.
-        const widened = s.keyword === "let" && annotated === undefined ? this.cx.tables.typing.widenLet(type) : type;
-        if (widened !== type) this.exprs().coerce(d.init, type, widened, "");
-        const array = this.cx.recOf(widened);
-        if (annotated === undefined && array?.kind === "array" && array.element === "never") {
-          throw new CompileError("E0104", `an empty array needs a type to say what it will hold, like 'let ${d.target.name}: string[] = []'`, d.init.start, d.init.end);
-        }
-        // So does a regex given as a 'RegExp', which keeps its pattern's captures.
-        const describes = annotated !== undefined && (this.cx.isInterface(annotated) || (annotated === ANY_REGEX && s.keyword === "const"));
-        // A `using` binding is lent as a `Mut` and changed through its methods, as a `let` is.
-        this.declare(d.target.name, annotated !== undefined && !describes ? annotated : widened, s.keyword === "let" || isUsing(s.keyword), false, { ...s }, s.keyword === "const" && s.declarations.length === 1 ? s.start : undefined);
-        if (isUsing(s.keyword)) this.usingBound(s, d.target.name, d.init);
-        const candidate = this.locals().get(s);
-        if (s.keyword === "let" && annotated === undefined && type === "i64" && this.exprs().literalOnly(d.init, false)) this.cx.candidates.set(candidate!, cloneStmt(s));
-        const number = s.keyword === "const" ? numberKey(d.init) : undefined;
-        const numbered = this.locals().get(s);
-        if (number !== undefined) this.cx.tables.numberKeys.set(numbered!, number);
-        // A nested function's declaration, met as this `const` again when a body is checked anew.
-        const declaredHere = this.locals().get(s);
-        if (this.cx.tables.nestedFunctions.has(d.init)) this.cx.tables.nestedBindings.add(declaredHere!);
-        return undefined;
-      }
-      case "if":
-        return this.ifStatement(s);
-      case "while":
-        this.exprs().condition(s.cond);
-        this.enterTarget({ stmt: standIn(s), kind: "loop" as const });
-        const holds = this.proves(s.cond).yes;
-        this.scopedAssuming(holds, s.id, "body", s.body);
-        this.leaveTarget();
-        return undefined;
-      // A nested function is a closure under its name, lending what it uses per call.
-      case "function": {
-        if (s.body === undefined) throw unsupported("nested functions without a body", s);
-        if (s.typeParams.some((p) => !isLifetime(p)) && !s.generator && !s.macro) return this.lift(s, s.name, { ...s, body: s.body.slice() });
-        if (s.typeParams.length > 0) throw unsupported("generic nested functions", s);
-        if (s.generator) throw unsupported("nested generator functions", s);
-        if (s.macro) throw unsupported("nested macros", s);
-        const at = { start: s.start, end: s.end };
-        // The arrow takes copies of the function's parts, as the statement is replaced.
-        let params: Param[] = [];
-        for (const p of s.params) params.push(cloneParam(p));
-        let body: Stmt[] = [];
-        for (const b of s.body) body.push(cloneStmt(b));
-        const arrowId = nextId(this.cx.tables.ids);
-        let lowered: Extract<Expr, { kind: "arrow" }> = { id: arrowId, kind: "arrow", move: false, async: s.async, typeParams: [], params, returnType: s.returnType === undefined ? undefined : cloneTypeNode(s.returnType), body, ...at };
-        if (s.throws !== undefined) lowered.throws = cloneTypeNode(s.throws);
-        const arrow: Expr = lowered;
-        this.cx.tables.nestedFunctions.set(cloneExpr(arrow), s.name);
-        // The body is the arrow's now; the statement holds nothing else, or walks over it would find
-        // the body twice, as an async function's frame did, taking the function's loops and awaits
-        // for its own.
-        const declaratorId = nextId(this.cx.tables.ids);
-        const targetId = nextId(this.cx.tables.ids);
-        const replaced = this.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "let", keyword: "const", declarations: [{ id: declaratorId, target: { id: targetId, kind: "ident", name: s.name, start: s.start, end: s.end }, type: undefined, init: arrow, ...at }], ...at });
-        return this.statement(replaced);
-      }
-      // Checked as the code it is; it runs while compiling, where its locals are its own.
-      case "comptime":
-        this.state.comptimeDepth++;
-        this.state.floors.push(this.state.targets.length);
-        this.scoped(s.id, "body", s.body);
-        this.state.floors.pop();
-        this.state.comptimeDepth--;
-        return undefined;
-      case "block":
-        this.scoped(s.id, "body", s.body);
-        return undefined;
-      case "unsafe":
-        this.exprsState.unsafeDepth++;
-        try {
-          this.scoped(s.id, "body", s.body);
-        } finally {
-          this.exprsState.unsafeDepth--;
-        }
-        return undefined;
-      case "debugger":
-        throw unsupported("'debugger' statements", s);
-      case "empty": {
-        // A generic function lifted from here in an earlier check of this body.
-        const lifted = this.cx.tables.liftedFunctions.get(s);
-        if (lifted !== undefined) {
-          this.declare(lifted.name, "void", false, false, { ...s });
-          const declared = this.locals().get(s)!;
-          this.cx.tables.arenas.localMut(declared).generic = this.cx.byName.get(lifted.symbol)!;
-        }
-        return undefined;
-      }
-      case "for":
-        if (s.init !== undefined && s.init.kind === "let" && isUsing(s.init.keyword)) throw usingInHead(s.init);
-        // A name declared in the head is scoped to the loop.
-        this.pushScope(new Map<string, LocalId>());
-        if (s.init !== undefined) this.statement(s.init);
-        if (s.test !== undefined) this.exprs().condition(s.test);
-        if (s.update !== undefined && s.update.kind === "sequence") for (const part of s.update.exprs) this.exprs().effect(part);
-        else if (s.update !== undefined) this.exprs().effect(s.update);
-        this.enterTarget({ stmt: standIn(s), kind: "loop" as const });
-        this.scoped(s.id, "body", s.body);
-        this.leaveTarget();
-        this.popScope();
-        return undefined;
-      // `for (const k in o)` loops over what `Object.keys(o)` gives, each key a string.
-      case "forIn": {
-        if (s.await) throw new CompileError("E0004", "'for await' loops over values with 'of', not 'in'", s.start, s.end);
-        const left: Ref<Stmt | Pattern> = s.left;
-        if (left.kind !== "let" || left.keyword === "var") throw unsupported("'for...in' loops over a variable declared outside them", left);
-        const d: Ref<Declarator> = left.declarations[0]!;
-        if (left.declarations.length > 1 || d.target.kind !== "ident") throw new CompileError("E0004", "a 'for...in' variable can't be a destructuring pattern; it holds each key, a string", d.target.start, d.target.end);
-        if (d.type !== undefined) throw new CompileError("E0004", "a 'for...in' variable can't have a type annotation; it holds each key, a string", d.type.start, d.type.end);
-        const at = { start: s.right.start, end: s.right.end };
-        const keys: Expr = { id: nextId(this.cx.tables.ids), kind: "member", object: { id: nextId(this.cx.tables.ids), kind: "ident", name: "Object", ...at }, name: "keys", optional: false, ...at };
-        const right: Expr = { id: nextId(this.cx.tables.ids), kind: "call", callee: keys, args: [cloneExpr(s.right)], typeArgs: [], optional: false, ...at };
-        const lowered = this.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "forOf", await: false, left: cloneStmt(left), right, body: s.body.slice(), start: s.start, end: s.end });
-        return this.statement(lowered);
-      }
-      // `for (const x of arr)` borrows each element, shared, or copies a Copy one.
-      case "forOf": {
-        if (s.await) {
-          if (this.f().async !== true || this.cx.tables.timerMains.hasId(this.f().id)) throw new CompileError("E0301", "'for await' can only be used inside an 'async' function", s.start, s.end);
-          if (this.state.targets.some((t) => t.kind === "arm")) throw unsupported("'for await' loops inside match arms", s);
-          if (this.state.finalizing > 0) throw unsupported("'for await' loops in a 'try' with a 'finally'", s);
-        }
-        const left: Ref<Stmt | Pattern> = s.left;
-        if (left.kind === "let" && isUsing(left.keyword)) throw usingInHead(left);
-        if (left.kind !== "let" || left.keyword === "var") throw unsupported("'for...of' loops over a variable declared outside them", left);
-        const d: Ref<Declarator> = left.declarations[0]!;
-        if (left.declarations.length === 1 && (d.target.kind === "array" || d.target.kind === "object")) {
-          const lowered = this.loopPattern(s, d, d.target);
-          return this.statement(lowered);
-        }
-        if (left.declarations.length > 1 || d.target.kind !== "ident") throw unsupported("destructuring patterns", d.target);
-        if (d.type !== undefined) throw new CompileError("E0004", "a 'for...of' variable can't have a type annotation; its type comes from what it loops over", d.type.start, d.type.end);
-        const through = this.exprs().value(s.right);
-        const referred = this.cx.isRef(through) ? this.cx.tables.typing.rec(through).to : through;
-        // An `Iterable<T>` parameter is looped over as what it stands for in an instance; at its
-        // definition, it gives its `T`s.
-        // Each pass would hold a second copy of a mutable reference the array keeps.
-        const looped = typeof referred === "string" ? undefined : this.cx.tables.typing.rec(referred);
-        if (looped !== undefined && (looped.kind === "array" || looped.kind === "fixed") && this.cx.tables.typing.holdsMut(looped.element)) throw unsupported("'for...of' loops over arrays of mutable references", s.right);
-        const element = this.cx.tables.typing.iterableElement(referred);
-        const object = element === undefined ? referred : this.cx.tables.typing.lower(referred);
-        const call = element === undefined ? undefined : this.exprs().iteratorCall(s.right, object);
-        if (call !== undefined) {
-          this.recordIterator(s, cloneExpr(call));
-          const made = this.exprs().value(call);
-          const error = this.cx.tables.typing.generatorThrows(made);
-          if (error !== undefined) this.raise(call, error, "this generator");
-        }
-        if (element !== undefined && (object === referred || call !== undefined)) {
-          this.pushScope(new Map<string, LocalId>());
-          const callType = call !== undefined ? this.types().get(call) : undefined;
-          const yields = callType !== undefined ? this.cx.tables.typing.yieldsOf(callType)! : element;
-          this.declare(d.target.name, yields, left.keyword === "let", false, { ...left });
-          this.enterTarget({ stmt: standIn(s), kind: "loop" as const });
-          this.scoped(s.id, "body", s.body);
-          this.leaveTarget();
-          this.popScope();
-          return undefined;
-        }
-        const o = this.cx.recOf(object);
-        // std's ServerWebSocket gives the messages its client sends.
-        if (s.await && o?.kind === "class" && o.name === "ServerWebSocket" && this.cx.registry().classOf(object as ClassType).node.start >= STD_BASE) {
-          const at = { start: s.right.start, end: s.right.end };
-          const callee: Expr = { id: nextId(this.cx.tables.ids), kind: "member", object: cloneExpr(s.right), name: "__wsMessages", optional: false, ...at };
-          const callId = nextId(this.cx.tables.ids);
-          const messages = this.cx.tables.rewrites.replaceStmt(s, { ...s, right: { id: callId, kind: "call", callee, typeArgs: [], args: [], optional: false, ...at } });
-          return this.statement(messages);
-        }
-        // std's ReadableStream gives its values through the generator it holds.
-        if (s.await && o?.kind === "class" && (o.generic?.name ?? o.name) === "ReadableStream" && this.cx.registry().classOf(object as ClassType).node.start >= STD_BASE) {
-          const at = { start: s.right.start, end: s.right.end };
-          const callee: Expr = { id: nextId(this.cx.tables.ids), kind: "member", object: cloneExpr(s.right), name: "__values", optional: false, ...at };
-          const callId = nextId(this.cx.tables.ids);
-          const values = this.cx.tables.rewrites.replaceStmt(s, { ...s, right: { id: callId, kind: "call", callee, typeArgs: [], args: [], optional: false, ...at } });
-          return this.statement(values);
-        }
-        if (s.await) {
-          this.awaitLoop(s, d.target.name, left.keyword === "let", through, object);
-          return undefined;
-        }
-        // A class with a `[Symbol.iterator]` method is looped over through what it gives.
-        const iterator = this.exprs().iteratorCall(s.right, object) ?? this.exprs().embeddedIterated(s.right, object);
-        if (iterator !== undefined) {
-          const replaced = this.cx.tables.rewrites.replaceStmt(s, { ...s, right: iterator });
-          return this.statement(replaced);
-        }
-        // A loop borrows what it reads from as long as it runs, so it can't read a part of a
-        // value made for the statement, which is gone before the first pass.
-        // A reference reaches a value living elsewhere, wherever it came from.
-        let root: Ref<Expr> = s.right;
-        // A getter's result is made for the read, so the walk ends at it.
-        while (!this.givesRef(root) && ((root.kind === "member" && !this.calls().has(root)) || root.kind === "index" || root.kind === "nonNull")) root = root.kind === "nonNull" ? innerOf(root) : objectOf(root);
-        if (root.id !== s.right.id && !this.givesRef(root) && root.kind !== "ident" && root.kind !== "this" && !stringLike(this.cx.tables.typing, object)) {
-          throw new CompileError("E0212", "this loop would read from a value made just for it, which is gone before the loop's first pass; give the value a name first, as in 'const xs = ...;'", s.right.start, s.right.end);
-        }
-        // A string gives each of its code points, as a string of its own.
-        if (stringLike(this.cx.tables.typing, object)) {
-          if (through !== "string") this.coercions().set(s.right, "string");
-          this.pushScope(new Map<string, LocalId>());
-          this.declare(d.target.name, "string", left.keyword === "let", false, { ...left });
-          this.enterTarget({ stmt: standIn(s), kind: "loop" as const });
-          this.scoped(s.id, "body", s.body);
-          this.leaveTarget();
-          this.popScope();
-          return undefined;
-        }
-        // A generator gives each value it yields, owned. Like JavaScript closing it when the
-        // loop ends, the loop takes an owned generator over; one behind a `Mut` is lent.
-        const yields = this.cx.tables.typing.yieldsOf(object);
-        if (yields !== undefined) {
-          if (this.cx.isRef(through) && !this.cx.tables.typing.rec(through).mutable) throw new CompileError("E0206", "a 'for...of' loop advances its generator, so it needs a 'Mut' reference to it, not a 'Ref'", s.right.start, s.right.end);
-          const error = this.cx.tables.typing.generatorThrows(object);
-          if (error !== undefined) this.raise(s.right, error, "this generator");
-          this.pushScope(new Map<string, LocalId>());
-          this.declare(d.target.name, yields, left.keyword === "let", false, { ...left });
-          this.enterTarget({ stmt: standIn(s), kind: "loop" as const });
-          this.scoped(s.id, "body", s.body);
-          this.leaveTarget();
-          this.popScope();
-          return undefined;
-        }
-        // A fixed array's elements, as an array's: borrowed, or copies when they copy.
-        if (o?.kind === "fixed") {
-          this.pushScope(new Map<string, LocalId>());
-          const elementType = o.element;
-          const lentElement = this.lentElement(elementType);
-          this.declare(d.target.name, lentElement, left.keyword === "let", false, { ...left });
-          this.enterTarget({ stmt: standIn(s), kind: "loop" as const });
-          this.scoped(s.id, "body", s.body);
-          this.leaveTarget();
-          this.popScope();
-          return undefined;
-        }
-        // A Map gives each entry as a `[key, value]` pair, and a Set each member, in insertion
-        // order: each part borrowed, or a copy when it copies.
-        if (o?.kind === "map" && o.dict === true) throw notIterable({ start: s.right.start, end: s.right.end });
-        if (o?.kind === "map") {
-          if (object !== through) this.coercions().set(s.right, object);
-          const keyType = o.key;
-          const valueType = o.value;
-          const isSet = o.set === true;
-          this.pushScope(new Map<string, LocalId>());
-          const lentKey = this.lentElement(keyType);
-          const lentValue = isSet ? lentKey : this.lentElement(valueType);
-          const entry = isSet ? lentKey : this.cx.tables.typing.tupleType([lentKey, lentValue]);
-          this.declare(d.target.name, entry, left.keyword === "let", false, { ...left });
-          this.enterTarget({ stmt: standIn(s), kind: "loop" as const });
-          this.scoped(s.id, "body", s.body);
-          this.leaveTarget();
-          this.popScope();
-          return undefined;
-        }
-        if (this.cx.tables.typing.isTuple(object) && o?.kind === "object" && o.match !== true) {
-          const lowered = this.tupleLoop(s, object as ObjectType);
-          return this.statement(lowered);
-        }
-        if (this.cx.tables.typing.yieldsOf(object, true) !== undefined) throw new CompileError("E0119", "an async generator's values are awaited, so loop over it with 'for await'", s.right.start, s.right.end);
-        if (o?.kind !== "array") throw new CompileError("E0119", `'for...of' needs an array, a Map, a Set, a string, a generator or an iterable class, not '${this.cx.tables.typing.show(object)}'`, s.right.start, s.right.end);
-        if (object !== through) this.coercions().set(s.right, object);
-        this.pushScope(new Map<string, LocalId>());
-        const elementType = o.element;
-        const lentElement = this.lentElement(elementType);
-        this.declare(d.target.name, lentElement, left.keyword === "let", false, { ...left });
-        this.enterTarget({ stmt: standIn(s), kind: "loop" as const });
-        this.scoped(s.id, "body", s.body);
-        this.leaveTarget();
-        this.popScope();
-        return undefined;
-      }
-      case "doWhile":
-        this.enterTarget({ stmt: standIn(s), kind: "loop" as const });
-        this.scoped(s.id, "body", s.body);
-        this.leaveTarget();
-        this.exprs().condition(s.cond);
-        return undefined;
-      case "switch": {
-        const type = this.exprs().read(s.discriminant);
-        const r = this.cx.recOf(type);
-        const union = r?.kind === "union" ? (type as UnionType) : undefined;
-        if (r !== undefined && union === undefined && r.kind !== "literal" && r.kind !== "brand") throw unsupported("comparisons of objects", s.discriminant);
-        const defaults = s.cases.filter((c) => c.test === undefined);
-        if (defaults.length > 1) throw new CompileError("E0608", "a 'switch' can have only one 'default'", defaults[1]!.start, defaults[1]!.end);
-        // The case bodies share one scope, as in JavaScript, but any case may be entered
-        // directly, skipping the bodies before it, so a binding one case declares is usable
-        // only in that case.
-        // A switch's cases share one scope, which no case's statements end.
-        for (const c of s.cases) {
-          const direct = c.body.find((x) => x.kind === "let" && x.keyword === "await using");
-          if (direct !== undefined) throw new CompileError("E0411", "'await using' can't be declared straight in a 'switch' case, whose scope is the whole 'switch' and not the case, as in TypeScript; put the case's statements in a block", direct.start, direct.start + 11);
-        }
-        this.pushScope(new Map<string, LocalId>());
-        this.enterTarget({ stmt: standIn(s), kind: "switch" as const });
-        // A case narrows a union for its body, and so do the cases that fall through into it.
-        // `falling` is what holds for a body the previous one falls into, or null when it leaves.
-        let falling: Facts | null = null;
-        // What holds where every case before failed, which a `default` assumes, and the values
-        // the cases list, which cover the discriminant's type when the switch is exhaustive.
-        let rest: Facts | undefined = undefined;
-        let keys = new Set<string>();
-        for (const c of s.cases) {
-          const before = new Set(this.innerLocals());
-          let test = c.test !== undefined ? this.exprs().value(c.test) : undefined;
-          const key = c.test !== undefined ? caseKey(this.cx.tables.typing, c.test, test) : undefined;
-          if (key !== undefined) keys.add(key);
-          // A literal case takes the discriminant's type, or its union's one number type.
-          // A brand's cases are its base's values, as `===` compares them.
-          const numbers = union !== undefined ? numberMembers(this.cx.tables.typing, union) : [this.cx.tables.typing.unbranded(type)];
-          if (test !== undefined && test !== type && numbers.length === 1 && this.exprs().adapt(c.test!, numbers[0]!)) test = numbers[0]!;
-          // A discriminant whose type is still open takes an integer case's.
-          if (test !== undefined && test !== type && isInteger(test) && !this.exprs().literalOnly(s.discriminant, false) && this.exprs().adapt(s.discriminant, test)) test = type;
-          if (test !== undefined && objectsMeet(this.cx.tables.typing, type, test)) throw unsupported("comparisons of objects", c.test!);
-          if (test !== undefined && test !== type) {
-            const loweredType = this.cx.tables.typing.lower(type);
-            if (!comparable(this.cx.tables.typing, loweredType, test)) throw new CompileError("E0112", `type '${this.cx.tables.typing.show(test)}' is not comparable to type '${this.cx.tables.typing.show(type)}'`, c.test!.start, c.test!.end);
-          }
-          let tested: Facts = new Map<string, Type>();
-          if (c.test !== undefined) {
-            const compared: Expr = { id: nextId(this.cx.tables.ids), kind: "binary", op: "===", left: cloneExpr(s.discriminant), right: cloneExpr(c.test), start: c.start, end: c.end };
-            const proven = this.proves(compared);
-            tested = proven.yes;
-            rest = rest === undefined ? proven.no : meet(this.cx.tables.typing, rest, proven.no);
-          } else if (rest !== undefined) tested = new Map<string, Type>([...rest]);
-          const reaching: Facts = falling !== null ? either(this.cx.tables.typing, falling, tested) : tested;
-          const mark = this.state.changed.length;
-          this.assumeFacts(new Map<string, Type>([...reaching]));
-          let ends: Facts;
-          try {
-            ends = this.statements(c.id, "body", c.body);
-          } finally {
-            this.forgetFacts();
-          }
-          for (const local of this.innerLocals()) if (!before.has(local)) this.state.caseOnly.add(local);
-          falling = this.leaves(c.body) ? null : new Map<string, Type>([...this.current(reaching, mark)].filter(([l]) => !ends.has(l)));
-        }
-        if (defaults.length === 0 && covered(this.cx.tables.typing, type, keys)) this.cx.exhaustive.add(standIn(s));
-        this.leaveTarget();
-        this.popScope();
-        return undefined;
-      }
-      case "labeled": {
-        if (this.state.targets.some((t) => t.label === s.label)) {
-          throw new CompileError("E0402", `duplicate label '${s.label}'`, s.start, s.start + s.label.length);
-        }
-        let body: Ref<Stmt> = s.body;
-        while (body.kind === "labeled") body = labeledOf(body);
-        // A jump straight after a label is in no list, so nothing could be put before it.
-        if (this.state.awaited.length > 0 && (body.kind === "return" || body.kind === "break" || body.kind === "continue")) {
-          throw new CompileError("E0412", `this '${body.kind}' is written straight after a label, where the disposer of 'await using ${this.state.awaited.at(-1)!.name}' can't be awaited before it; put it in a block, as in '${s.label}: { ... }'`, body.start, body.end);
-        }
-        const loop = ["while", "doWhile", "for", "forIn", "forOf"].includes(body.kind) ? standIn(body) : undefined;
-        this.enterTarget({ stmt: standIn(s), kind: "label" as const, label: s.label, loop });
-        this.statement(s.body);
-        this.leaveTarget();
-        return undefined;
-      }
-      case "break":
-      case "continue": {
-        const target = this.jumpTarget(s);
-        if (this.state.floors.length > 0 && this.state.targets.findIndex((t) => t.stmt.id === target.id) < (this.state.floors.at(-1)! as i64)) {
-          throw new CompileError("E1102", `'${s.kind}' can't leave a comptime block, which runs while compiling, before the program does`, s.start, s.end);
-        }
-        if (this.cx.tables.session.plain === true) this.jumps().setId(s.id, { id: target.id, start: target.start, end: target.end });
-        else this.jumps().set(cloneStmt(s), { id: target.id, start: target.start, end: target.end });
-        if (s.kind === "break") this.cx.broken.add(target);
-        else this.cx.continued.add(target);
-        return undefined;
-      }
-      case "throw":
-        this.thrownAt(cloneStmt(s), { start: s.start, end: s.end }, s.value);
-        return undefined;
-      case "try": {
-        // A destructured catch parameter is a variable named for its pattern, destructured at the
-        // top of the handler as a declaration of it is.
-        if (s.param !== undefined && (s.param.kind === "array" || s.param.kind === "object") && s.handler !== undefined) {
-          const held = patternText(s.param);
-          const at = { start: s.param.start, end: s.param.end };
-          const whole: Expr = { id: nextId(this.cx.tables.ids), kind: "ident", name: held, ...at };
-          const parts: Declarator = { id: nextId(this.cx.tables.ids), target: clonePattern(s.param), type: undefined, init: whole, ...at };
-          let handler: Stmt[] = [letOf(nextId(this.cx.tables.ids), "let", parts, at)];
-          for (const x of s.handler!) handler.push(cloneStmt(x));
-          const lowered = this.cx.tables.rewrites.replaceStmt(s, { ...s, param: { id: nextId(this.cx.tables.ids), kind: "ident", name: held, ...at }, handler });
-          return this.statement(lowered);
-        }
-        // Without a catch, what the block raises goes on out, after the `finally`.
-        if (s.handler === undefined) {
-          this.state.finalizing++;
-          this.scoped(s.id, "block", s.block);
-          this.scoped(s.id, "finalizer", s.finalizer!);
-          this.state.finalizing--;
-          return undefined;
-        }
-        if (s.finalizer !== undefined) this.state.finalizing++;
-        if (s.paramType !== undefined) throw new CompileError("E0004", "a catch parameter takes no type annotation: its type is what the 'try' can throw", s.paramType.start, s.paramType.end);
-        // What the block raises goes to the catch, which takes the union of it.
-        this.state.handlers.push([]);
-        this.scoped(s.id, "block", s.block);
-        let sites = this.state.handlers.pop()!;
-        const awaited = s.param !== undefined && s.param.kind === "ident" && s.param.name.startsWith(thrownName(""));
-        // The try made around a route's handler catches whatever it throws, which may be nothing.
-        const routed = s.param !== undefined && s.param.kind === "ident" && s.param.name === "router error";
-        // The scope of an `await using` binding with nothing in it to throw needs no handler, and
-        // is the block it would have been.
-        if (sites.length === 0 && (awaited || routed)) {
-          const bodyId = this.f().bodyId;
-          const edited = this.cx.tables.rewrites.listIn(bodyId, s.id, "block");
-          this.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "block", body: s.block.map((x) => cloneStmt(x)), start: s.start, end: s.end });
-          if (edited !== undefined) this.cx.tables.rewrites.replaceList(bodyId, s.id, "body", edited.slice());
-          return undefined;
-        }
-        if (sites.length === 0) {
-          const never = new CompileError("E0603", "nothing in this 'try' can throw, so its 'catch' never runs; remove the try/catch", s.start, s.start + 3);
-          let callees: BodyId[] = [];
-          for (const [x, i] of this.instance().calls.entries()) if (x.start >= s.start && x.end <= s.end) callees.push(this.cx.tables.arenas.instanceOf(i).body);
-          this.cx.tryCallees.push([never.clone(), callees]);
-          throw never;
-        }
-        // Such a scope only passes an error on, so where the function itself is what takes it, each
-        // error is checked and converted where it is raised, as it would be with no scope there.
-        const passing = awaited && this.state.handlers.length === 0 && this.state.inferring === undefined && this.f().comptime === undefined && this.state.comptimeDepth === 0;
-        const caught = passing && this.state.errorType !== undefined ? this.state.errorType : this.cx.tables.typing.unionType(sites.map(([, t]) => t));
-        while (sites.length > 0) {
-          const [at, from] = sites.shift()!;
-          const span = { start: at.start, end: at.end };
-          const throwing = at.kind === "throw";
-          if (passing) this.raiseAt(at, span, from, "this", throwing);
-          else this.raised(at, { from, to: caught });
-        }
-        if (this.cx.tables.session.plain === true) this.instance().caught.setId(s.id, caught);
-        else this.instance().caught.set(cloneStmt(s), caught);
-        this.pushScope(new Map<string, LocalId>());
-        if (s.param !== undefined) {
-          if (s.param.kind !== "ident") throw unsupported("destructuring patterns", s.param);
-          this.declare(s.param.name, caught, true, false, { ...s });
-        }
-        this.statements(s.id, "handler", s.handler!);
-        this.popScope();
-        if (s.finalizer !== undefined) {
-          this.scoped(s.id, "finalizer", s.finalizer);
-          this.state.finalizing--;
-        }
-        return undefined;
-      }
-      case "return": {
-        // A `return` in a match arm gives the arm its value, and never leaves the function.
-        const armAt = this.state.targets.findLastIndex((t) => t.kind === "arm");
-        if (this.state.floors.length > 0 && (armAt < 0 || armAt < (this.state.floors.at(-1)! as i64))) {
-          throw new CompileError("E1102", "'return' can't leave a comptime block, which runs while compiling; give a value with a 'comptime' expression instead", s.start, s.end);
-        }
-        if (armAt >= 0) {
-          const wanted = this.state.targets[armAt as usize]!.wanted === true;
-          const armId = this.state.targets[armAt as usize]!.stmt.id;
-          const armStart = this.state.targets[armAt as usize]!.stmt.start;
-          const armEnd = this.state.targets[armAt as usize]!.stmt.end;
-          if (this.cx.tables.session.plain === true) this.jumps().setId(s.id, { id: armId, start: armStart, end: armEnd });
-          else this.jumps().set(cloneStmt(s), { id: armId, start: armStart, end: armEnd });
-          if (wanted && s.value === undefined) throw new CompileError("E0605", "this match gives a value, so a 'return' in its arm needs one", s.start, s.end);
-          // In TypeScript this would leave the function, which a return in an arm never does.
-          if (!wanted && s.value !== undefined) {
-            throw new CompileError("E0605", "this match's value isn't used, so a 'return' in its arm can't give one, and it never leaves the function; return after the match instead", s.start, s.end);
-          }
-          if (s.value !== undefined) {
-            const given = wanted ? this.exprs().value(s.value) : this.exprs().result(s.value);
-            let target: Mut<Target> = this.state.targets[armAt as usize]!;
-            if (target.gives !== undefined) target.gives.push([cloneExpr(s.value), given]);
-          }
-          return undefined;
-        }
-        if (this.state.generatorType !== undefined) {
-          if (s.value !== undefined) throw new CompileError("E0801", "a generator can't return a value yet; 'return;' ends it", s.value.start, s.value.end);
-          return undefined;
-        }
-        if (s.value !== undefined && s.value.kind === "unary" && s.value.op === "await") this.awaiting(s.value);
-        if (this.f().self?.constructor === true && s.value !== undefined) throw new CompileError("E0605", "a constructor can't return a value", s.start, s.end);
-        if (this.state.unset.size > 0) throw new CompileError("E0605", "a constructor can't return before every field is assigned", s.start, s.end);
-        const declared = this.state.declared;
-        if (declared !== undefined && s.value !== undefined) this.exprs().expect(s.value, declared);
-        // An arrow's expression body may be a call returning nothing.
-        const type = s.value === undefined ? "void" : s.value.id === this.f().closure?.value?.id && (s.value.kind === "call" || s.value.kind === "tagged") ? this.exprs().result(s.value) : this.exprs().value(s.value);
-        // A closure returned is boxed into the callable the function declares.
-        // A generic function value is returned as it is, capturing nothing.
-        const r = this.cx.recOf(type);
-        if (r?.kind === "closure" && r.generic === undefined && this.cx.kindOf(this.state.declared) !== "dyn") {
-          if (this.f().comptime === "const") throw new CompileError("E0801", "a top-level const holding a function is supported when its value is an arrow written in place, as in 'const f = (x: i64) => ...'; declare the function with 'function', or call it by its own name", s.value!.start, s.value!.end);
-          throw unsupported("functions returned without a function return type", s.value!);
-        }
-        // A top-level const lives for the whole program, with no holder for the borrow checker
-        // to follow what it borrows through.
-        if (this.f().comptime === "const" && s.value !== undefined && r?.kind !== "ref" && this.cx.tables.typing.holdsRef(type)) throw unsupported("top-level consts holding references", s.value);
-        // Returns of different regexes give any regex, as TypeScript infers 'RegExp'.
-        if (this.state.declared === undefined && this.cx.kindOf(this.state.inferred) === "regex" && r?.kind === "regex" && this.state.inferred !== type) this.state.inferred = ANY_REGEX;
-        const expected = this.state.declared ?? this.state.inferred;
-        // A subclass's copy of a member returning `this` must give back the subclass.
-        const inherits = this.f().copyOf !== undefined && selfTyped(this.f()) ? `: '${this.cx.tables.typing.show(this.f().self!.type)}' inherits this method, and its 'this' return type is the receiver's own class, so return 'this'` : "";
-        if (expected !== undefined && s.value !== undefined) this.exprs().coerceAs(s.value, type, expected, "type ", " is not assignable to return type ", inherits);
-        else if (expected !== undefined && type !== expected) throw new CompileError("E0101", `type '${this.cx.tables.typing.show(type)}' is not assignable to return type '${this.cx.tables.typing.show(expected)}'${inherits}`, s.start, s.end);
-        const bound = r?.kind === "param" ? this.cx.recOf(r.bound) : undefined;
-        const passedOn = bound?.kind === "function" && bound.generic !== undefined;
-        const family = this.state.family;
-        if (family !== undefined && !passedOn && !(r?.kind === "closure" && r.generic !== undefined)) throw new CompileError("E0101", `type '${this.cx.tables.typing.show(type)}' is not assignable to return type '${this.cx.tables.typing.show(family)}': it takes a generic function, one that works for every type`, s.value !== undefined ? s.value.start : s.start, s.value !== undefined ? s.value.end : s.end);
-        const trait = this.state.trait;
-        const reason = trait !== undefined ? unsatisfied(type, trait, this.cx.members(), s.value !== undefined ? { start: s.value.start, end: s.value.end } : { start: s.start, end: s.end }) : undefined;
-        if (reason !== undefined) throw new CompileError("E0101", `type '${this.cx.tables.typing.show(type)}' is not assignable to return type '${this.cx.tables.typing.rec(this.state.trait!).name}': ${reason}`, s.value !== undefined ? s.value.start : s.start, s.value !== undefined ? s.value.end : s.end);
-        this.state.inferred = expected ?? type;
-        return undefined;
-      }
-    }
-    return undefined;
-  }
-
-  // `for await`: an async generator gives each value it yields, as a generator's loop does, and
-  // a Channel each value it receives until it is closed and drained.
-  /** @throws {CompileError} */
-  awaitLoop(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, name: string, mutable: boolean, through: Type, object: Type) {
-    const yields = this.cx.tables.typing.yieldsOf(object, true);
-    const o = this.cx.recOf(object);
-    const channel = o?.kind === "block" && o.which === "Channel" ? this.cx.tables.typing.lowerKeepingBrands(o.of) : undefined;
-    if (yields === undefined && channel === undefined) {
-      throw new CompileError("E0119", `'for await' loops over an async generator, a Channel or a ReadableStream, not '${this.cx.tables.typing.show(through)}'`, s.right.start, s.right.end);
-    }
-    if (yields !== undefined && this.cx.isRef(through) && !this.cx.tables.typing.rec(through).mutable) throw new CompileError("E0206", "a 'for await' loop advances its generator, so it needs a 'Mut' reference to it, not a 'Ref'", s.right.start, s.right.end);
-    const error = this.cx.tables.typing.generatorThrows(object);
-    if ((error !== undefined)) this.raise(s.right, error, "this generator");
-    this.pushScope(new Map<string, LocalId>());
-    this.declare(name, yields ?? channel!, mutable, false, cloneStmt(s.left as Stmt));
-    this.enterTarget({ stmt: standIn(s), kind: "loop" as const });
-    this.scoped(s.id, "body", s.body);
-    this.leaveTarget();
-    this.popScope();
-  }
-
-  // The `this.x` a statement assigns, when it is a plain assignment to one of the class's
-  // own fields. A setter is a method, which can't run until every field is set.
-  // `yield v;`: the generator gives `v` and stops until `next()` is called again. It runs as
-  // a statement of its own, or as all of a declaration's initializer or an assignment's value,
-  // so nothing the statement made is pending across it. Its value is what `next(x)` sends.
-  /** @throws {CompileError} */
-  yielding(this: Mut<this>, e: Ref<Extract<Expr, { kind: "yield" }>>): Type {
-    if ((this.state.generatorType === undefined)) throw new CompileError("E0606", "'yield' can only be used inside a 'function*'", e.start, e.end);
-    if (this.st.yieldable.has(e) && this.f().async === true) throw unsupported("values sent into an async generator's 'next'", e);
-    if (this.st.yieldable.has(e) && this.state.sends === undefined) {
-      throw new CompileError("E0606", `this 'yield' gives what 'next(x)' sends, so declare what that is, as in 'Generator<${(this.state.yielded !== undefined) ? this.cx.tables.typing.show(this.state.yielded) : "T"}, void, string>'`, e.start, e.end);
-    }
-    if (this.state.targets.some((t) => t.kind === "arm")) throw unsupported("'yield' inside match arms", e);
-    if (this.state.finalizing > 0) throw unsupported("'yield' statements in a 'try' with a 'finally'", e);
-    if (e.delegate) throw unsupported("'yield*'", e);
-    if ((e.value === undefined)) throw new CompileError("E0606", "a generator's 'yield' gives a value, like 'yield x;'", e.start, e.end);
-    const yielded = this.state.yielded;
-    if (yielded !== undefined) this.exprs().expect(e.value, yielded);
-    const t = this.exprs().value(e.value);
-    const now = this.state.yielded;
-    const gives = now !== undefined ? now : this.cx.tables.typing.widenLet(t);
-    this.state.yielded = gives;
-    if (this.cx.tables.typing.holdsRef(gives)) throw unsupported("generators yielding references", e.value);
-    this.exprs().coerce(e.value, t, gives, `type '${this.cx.tables.typing.show(t)}' is not assignable to the generator's '${this.state.generatorName}<${this.cx.tables.typing.show(gives)}>'`);
-    return this.state.sends ?? "void";
-  }
-
-  // An `await` written as a statement of its own, or as all of a declaration's initializer,
-  // an assignment's value or a return's: one the state machine can stop at with nothing else
-  // of the statement pending.
-  /** @throws {CompileError} */
-  awaiting(this: Mut<this>, e: Ref<Expr>) {
-    if ((this.f().async !== true)) return;
-    if (this.state.targets.some((t) => t.kind === "arm")) throw unsupported("'await' inside match arms", e);
-    if (this.state.finalizing > 0) throw unsupported("'await' statements in a 'try' with a 'finally'", e);
-    this.st.awaitable.add(cloneExpr(e));
-  }
-
-  /** @throws {CompileError} */
-  fieldAssignment(this: Mut<this>, s: Ref<Stmt>): Extract<Expr, { kind: "member" }> | undefined {
-    if (s.kind !== "expr" || s.expr.kind !== "assign" || s.expr.op !== "=") return undefined;
-    // This runs before the statement is checked; a `!` here that can unwrap is refused there.
-    const target = unwrapped(s.expr.target);
-    if (target.kind !== "member" || target.object.kind !== "this") return undefined;
-    // Once `super(...)` has run, the base's fields are set, and may be set again before the
-    // class's own are.
-    const { base } = this.cx.tables.typing.rec(this.f().self!.type);
-    const inherited = !this.state.unset.has(SUPER) && base !== undefined && this.cx.tables.typing.field(base, target.name) !== undefined;
-    const name = target.name;
-    const selfType = this.f().self!.type;
-    return this.cx.registry().classOf(selfType).fields.some((d) => d.name === name) || inherited ? { ...target } : undefined;
-  }
-
-  /** @throws {CompileError} */
   // A loop, switch, label or match arm the statements checked until `leaveTarget` are inside.
   enterTarget(this: Mut<this>, target: Target): void {
     target.facts = this.state.facts.length;
@@ -7334,7 +5183,7 @@ class BodyChecker implements Context, GuardHost {
   // or `continue`.
   // Whether a check made here rules out what a variable or field holds, which the narrowing
   // marks by giving it the type `never`.
-  private ruledOut(): boolean {
+  ruledOut(): boolean {
     return this.state.facts.some((m) => [...m.values()].includes("never"));
   }
 
@@ -7351,7 +5200,7 @@ class BodyChecker implements Context, GuardHost {
   /** @throws {CompileError} */
   scoped(this: Mut<this>, owner: usize, field: string, stmts: Ref<Stmt[]>): Facts {
     this.pushScope(new Map<string, LocalId>());
-    const ends = this.statements(owner, field, stmts);
+    const ends = this.statements(owner, field, stmts, false);
     this.popScope();
     return ends;
   }
@@ -7757,17 +5606,115 @@ class BodyChecker implements Context, GuardHost {
     if (at !== undefined) this.noteCaptureUse(alias, at);
     return alias;
   }
+
   // The binding a closure reads `from` through, when it has made one.
   private captureOf(from: LocalId | "this"): LocalId | undefined {
     if (this.held().captures === undefined) return undefined;
     for (const [alias, l] of this.held().captures!) if (l === from) return alias;
     return undefined;
   }
+
   // Where a closure first uses what one of its bindings captures.
   private noteCaptureUse(this: Mut<this>, alias: LocalId, at: Ref<Expr | ObjectProp>): void {
     let inst = this.instance();
     if (inst.captureUses === undefined || inst.captureUses.has(alias)) return;
     inst.captureUses.set(alias, useOf(at));
+  }
+
+  // What the body a closure is written in knows of one of its bindings.
+  outerNarrowed(this: Mut<this>, lId: LocalId): Type | undefined {
+    return this.outerChecker().narrowed(lId);
+  }
+
+  destructuring(this: Mut<this>): Destructuring<Checker, BodyChecker> {
+    return new Destructuring<Checker, BodyChecker>(this);
+  }
+
+  control(this: Mut<this>): Control<Checker, BodyChecker> {
+    return new Control<Checker, BodyChecker>(this);
+  }
+
+  // The parts' methods the body checker and the other part re-enter.
+  partIdent(this: Mut<this>, name: string, at: Ref<Span>): Expr {
+    return this.destructuring().partIdent(name, at);
+  }
+
+  /** @throws {CompileError} */
+  separate(this: Mut<this>, list: Mut<Stmt[]>): void {
+    this.destructuring().separate(list);
+  }
+
+  /** @throws {CompileError} */
+  statements(this: Mut<this>, owner: usize, field: string, given: Ref<Stmt[]>, top: boolean): Facts {
+    return this.control().statements(owner, field, given, top);
+  }
+
+  /** @throws {CompileError} */
+  declaredType(this: Mut<this>, s: Ref<Stmt>, d: Ref<Declarator>): Type | undefined {
+    return this.destructuring().declaredType(s, d);
+  }
+
+  /** @throws {CompileError} */
+  destructured(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "let" }>>, d: Ref<Declarator>, pattern: Ref<Extract<Pattern, { kind: "array" | "object" }>>): undefined {
+    return this.destructuring().destructured(s, d, pattern);
+  }
+
+  /** @throws {CompileError} */
+  tupleLoop(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, tuple: ObjectType): Stmt {
+    return this.destructuring().tupleLoop(s, tuple);
+  }
+
+  /** @throws {CompileError} */
+  loopPattern(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, d: Ref<Declarator>, pattern: Ref<Extract<Pattern, { kind: "array" | "object" }>>): Stmt {
+    return this.destructuring().loopPattern(s, d, pattern);
+  }
+
+  /** @throws {CompileError} */
+  loopPart(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "let" }>>, d: Ref<Declarator>): undefined {
+    return this.destructuring().loopPart(s, d);
+  }
+
+  /** @throws {CompileError} */
+  rewritten(this: Mut<this>, lId: LocalId, at: Ref<Expr>): void {
+    this.destructuring().rewritten(lId, at);
+  }
+
+  joined(this: Mut<this>, after: Facts | undefined, entry: Ref<Facts[]>, branches: Ref<[boolean, Facts, Facts][]>): Facts | undefined {
+    return this.destructuring().joined(after, entry, branches);
+  }
+
+  settles(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>): Facts | undefined {
+    return this.destructuring().settles(e);
+  }
+
+  /** @throws {CompileError} */
+  statement(this: Mut<this>, written: Ref<Stmt>): Facts | undefined {
+    return this.control().statement(written);
+  }
+
+  /** @throws {CompileError} */
+  ifStatement(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "if" }>>): Facts | undefined {
+    return this.control().ifStatement(s);
+  }
+
+  /** @throws {CompileError} */
+  statementOf(this: Mut<this>, s: Ref<Stmt>): Facts | undefined {
+    return this.control().statementOf(s);
+  }
+
+  /** @throws {CompileError} */
+  awaitLoop(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, name: string, mutable: boolean, through: Type, object: Type): void {
+    this.control().awaitLoop(s, name, mutable, through, object);
+  }
+
+  /** @throws {CompileError} */
+  yielding(this: Mut<this>, e: Ref<Extract<Expr, { kind: "yield" }>>): Type {
+    return this.control().yielding(e);
+  }
+
+  /** @throws {CompileError} */
+  fieldAssignment(this: Mut<this>, s: Ref<Stmt>): Extract<Expr, { kind: "member" }> | undefined {
+    return this.control().fieldAssignment(s);
   }
 }
 
@@ -7777,9 +5724,6 @@ export function selfOf(arenas: Ref<Arenas>, f: Ref<Body>): Body["self"] {
   if (f.self === undefined) return undefined;
   return f.self.owned !== undefined ? { type: f.self.type, constructor: f.self.constructor, mutable: f.self.mutable, owned: f.self.owned } : { type: f.self.type, constructor: f.self.constructor, mutable: f.self.mutable };
 }
-
-// Stands for the base in a derived constructor's unset fields until `super(...)` runs.
-const SUPER = "super()";
 
 function hasBody(f: Ref<Declared>): f is Func {
   return f.body !== undefined;
@@ -7808,15 +5752,6 @@ function reachAt(at: Ref<Expr>, target: InstanceId, through: string): Reach {
   let named: string | undefined = undefined;
   if (at.kind === "call" || at.kind === "new") named = calledName(at.callee);
   return { start: at.start, end: at.end, named, target, through };
-}
-
-// A net under the rules that decide what is compiled: no compiled function calls, and no
-// compiled Dyn's table holds, an instance that isn't compiled. Only a value of an abstract
-// class's own type, which escaped where no rule saw it, could reach one.
-// Where the first of a declaration's decorators is written, if it has one.
-function firstSpan(xs: Ref<Expr[] | undefined>): { start: usize; end: usize } | undefined {
-  if (xs === undefined || xs.length === 0) return undefined;
-  return { start: xs[0]!.start, end: xs[0]!.end };
 }
 
 // Whether a written type names `name` with no type arguments' say: `T` or `T<...>`.
@@ -7983,14 +5918,4 @@ function closureRoot(arenas: Ref<Arenas>, i: InstanceId): InstanceId {
 // and what an instance spells to that set. The first two hold no `;`, so no two keys collide.
 function lenderKey(body: BodyId, spelled: string, key: string): string {
   return `${body};${spelled};${key}`;
-}
-
-// Whether reading a place runs nothing: a variable, `this`, or fields and elements of one at an
-// index that is a variable or a literal.
-function quietPlace(x: Ref<Expr>): boolean {
-  if (x.kind === "ident" || x.kind === "this") return true;
-  if (x.kind === "member") return !x.optional && quietPlace(x.object);
-  if (x.kind !== "index" || x.optional) return false;
-  const i: Ref<Expr> = x.index;
-  return (i.kind === "ident" || i.kind === "int" || i.kind === "string") && quietPlace(x.object);
 }
