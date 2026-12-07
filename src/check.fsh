@@ -1150,6 +1150,17 @@ function declareTop(tables: Mut<Tables>, program: Ref<Stmt[]>, decls: Mut<Declar
         }
         continue;
       }
+      // `declare const x: T;` and `declare let x: T;` name C globals, read and written inside
+      // `unsafe`.
+      if (s.kind === "declare" && s.body.kind === "let") {
+        for (const d of s.body.declarations) {
+          if (d.target.kind !== "ident") throw new CompileError("E1002", "a C global is declared by its name, as in 'declare let counter: i64;'", d.target.start, d.target.end);
+          if (d.type === undefined) throw new CompileError("E1002", `the C global '${d.target.name}' needs its type written`, d.start, d.end);
+          if (d.init !== undefined) throw new CompileError("E1002", `the C global '${d.target.name}' has the value C gives it; drop the '='`, d.init!.start, d.init!.end);
+          tables.cGlobals.set(d.target.name, { type: cloneTypeNode(d.type!), mutable: s.body.keyword !== "const" });
+        }
+        continue;
+      }
       // `declare function f(...): T;` names a C function, called inside `unsafe`.
       if (s.kind === "declare" && s.body.kind === "function" && !hasBody(s.body)) {
         // `...args: CVarArgs` last makes it variadic, its fixed parameters the ones before.

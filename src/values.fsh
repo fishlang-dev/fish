@@ -9513,11 +9513,28 @@ export class Expressions<C extends Context> implements Union<C> {
     return read !== undefined ? read : type;
   }
 
+  // A C global read or written, inside `unsafe`: a number, a boolean or a raw pointer, which C
+  // code may change at any time.
+  /** @throws {CompileError} */
+  private cGlobal(this: Mut<this>, e: Ref<Extract<Expr, { kind: "ident" }>>, writing: boolean): Type {
+    const declared = this.ctx.tables().cGlobals.get(e.name)!;
+    const node = cloneTypeNode(declared.type);
+    const mutable = declared.mutable;
+    if (writing && !mutable) throw new CompileError("E0207", `'${e.name}' is a C global declared with 'declare const', which Fish only reads; declare it with 'declare let' to write it`, e.start, e.end);
+    this.needsUnsafe(`${writing ? "writing" : "reading"} the C global '${e.name}'`, { start: e.start, end: e.end }, "C code may change it at any time");
+    const type = this.ctx.resolveType(node);
+    if (!isNumeric(type) && type !== "boolean" && this.kindOf(type) !== "pointer") throw new CompileError("E1002", `the C global '${e.name}' can't be a '${this.ctx.typing().show(type)}'; a C global is a number, a boolean or a raw pointer like 'Ptr<u8>'`, node.start, node.end);
+    this.ctx.tables().cGlobalUses.addId(e.id);
+    this.ctx.types().set(e, type);
+    return type;
+  }
+
   // A name no local binds: `undefined`, a package's const, a top-level const or function, or
   // nothing it can read.
   /** @throws {CompileError} */
   private unboundType(this: Mut<this>, e: Ref<Extract<Expr, { kind: "ident" }>>): Type {
     if (e.name === "undefined") return "null";
+    if (this.ctx.tables().cGlobals.has(e.name)) return this.cGlobal(e, false);
     // A package's const, read from JS.
     const jsConst = this.bodyNamed(e.name);
     if (jsConst !== undefined && jsConst.js !== undefined && jsConst.js.const === true) {
@@ -11707,6 +11724,7 @@ export class Expressions<C extends Context> implements Union<C> {
   }
   /** @throws {CompileError} */
   private assignableToNow(this: Mut<this>, target: Ref<Expr>, reads: boolean): Type {
+    if (target.kind === "ident" && this.ctx.lookup(target.name, undefined) === undefined && this.ctx.tables().cGlobals.has(target.name)) return this.cGlobal(target, true);
     if ((target.kind === "member" || target.kind === "index") && target.object.kind === "ident") this.ctx.exprsState.objects.add(target.object.id);
     const setter = target.kind === "member" ? this.accessor(target) : undefined;
     const checking = this.ctx.checking();
