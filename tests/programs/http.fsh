@@ -618,7 +618,8 @@ async function main(): Promise<void> throws IoError {
   console.log("slow response|" + lines[0] + "|" + lines[lines.length - 1]);
   const rest = await readAll(idle);
   if (rest.length === 0) console.log("idle connection closed");
-  await server;
+  const running = await server;
+  await running.finished;
   console.log("serve returned");
 }
 // case: http_stop_partial
@@ -638,7 +639,8 @@ async function main(): Promise<void> throws IoError {
   await conn.write(new TextEncoder().encode("POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 100\r\n\r\nabc"));
   await sleep(20);
   ctl.abort();
-  await server;
+  const running = await server;
+  await running.finished;
   console.log("serve returned");
   const got = await conn.read(64);
   if (got.length === 0) console.log("client closed");
@@ -752,7 +754,8 @@ async function main(): Promise<void> throws IoError {
   const quiet = await readAll(idle);
   console.log("idle|" + quiet);
   ctl.abort();
-  await server;
+  const running = await server;
+  await running.finished;
   console.log("serve returned, file gone", !existsSync(path));
   rmSync(dir, { recursive: true });
 }
@@ -1099,7 +1102,8 @@ async function main(): Promise<void> throws IoError {
   const rest = await readAll(conn);
   const all = first + rest;
   console.log("stopped|" + String(all.includes("data: beat")) + "|" + String(all.endsWith("\r\n0\r\n\r\n")));
-  await server;
+  const running = await server;
+  await running.finished;
   console.log("serve returned");
 }
 // case: http_response_clone
@@ -1631,4 +1635,53 @@ async function main(): Promise<void> throws IoError | AbortError {
   await refused(port, "bad size", start + "\r\nzz\r\nhi\r\n0\r\n\r\n");
   await refused(port, "bare LF", start + "\r\n2;x\nab\r\nhi\r\n0\r\n\r\n");
   await refused(port, "no CR LF after data", start + "\r\n2\r\nhiX\r\n0\r\n\r\n");
+}
+// case: http_server_handle
+// expect: listening true
+// expect: answered|HTTP/1.1 200 OK|hi
+// expect: first finished
+// expect: second finished
+// expect: refused after stop true
+// expect: finished again
+// serve gives the running server once it listens: its port, port 0 included, stop() to stop it,
+// and finished, which any number of tasks may await and which settles once it has stopped.
+async function ask(port: i64): Promise<string> throws IoError | AbortError {
+  const conn = await TcpStream.connect("127.0.0.1", port);
+  await conn.write(new TextEncoder().encode("GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"));
+  let all: u8[] = [];
+  while (true) {
+    const got = await conn.read(4096, AbortSignal.timeout(5000));
+    if (got.length === 0) break;
+    for (const b of got) all.push(b);
+  }
+  return new TextDecoder().decode(all);
+}
+
+async function waiter(done: Promise<void>, label: string): Promise<string> {
+  await done;
+  return label;
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const server = await serve({ port: 0, hostname: "127.0.0.1" }, async (req: Request) => new Response("hi"));
+  console.log("listening " + String(server.port > 0));
+  const text = await ask(server.port);
+  console.log("answered|" + text.split("\r\n")[0] + "|" + text.split("\r\n\r\n")[1]);
+  const first = spawn(waiter(server.finished, "first finished"));
+  const second = spawn(waiter(server.finished, "second finished"));
+  await sleep(20);
+  server.stop();
+  const one = await first;
+  console.log(one);
+  const two = await second;
+  console.log(two);
+  let refused = false;
+  try {
+    await TcpStream.connect("127.0.0.1", server.port);
+  } catch (e) {
+    refused = true;
+  }
+  console.log("refused after stop " + String(refused));
+  await server.finished;
+  console.log("finished again");
 }
