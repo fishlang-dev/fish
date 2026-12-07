@@ -3,6 +3,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { analyze, indented } from "../../src/main.fsh";
+import { docsPage } from "../../src/apidocs.fsh";
 import { breakingChanges } from "../../src/breaking.fsh";
 import { openapiOf } from "../../src/openapi.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
@@ -333,3 +334,18 @@ test("fishc schema refuses a generic type with no arguments, a type it can't fin
   ran(fishc(dir, ["schema", "main.fsh", "User", "--release"]), 2, "", "usage: fishc schema <file.fsh> <TypeName> [--pretty] [-o <out>]\n", "a flag it doesn't take");
   removed(dir);
 }, { timeout: 120_000 });
+
+test("the docs page renders each operation and named schema of a document as markup with no script", () => {
+  const doc = `{"openapi":"3.1.0","info":{"title":"shop <api>","version":"1.2.0"},"paths":{"/users/{id}":{"get":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"$ref":"#/components/schemas/User"}}}}}}},"/tags":{"put":{"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"array","items":{"anyOf":[{"type":"string"},{"type":"null"}]}}}}},"responses":{"204":{"description":"No Content"}}}}},"components":{"schemas":{"User":{"type":"object","properties":{"id":{"type":"integer"},"role":{"enum":["admin","user"]},"tags":{"type":"object","additionalProperties":{"type":"boolean"}}},"required":["id","role"]}}}}`;
+  const page = docsPage(doc);
+  assert(page.startsWith("<!DOCTYPE html>") && !page.includes("<script"), "a static page");
+  assert(page.includes("<title>shop &lt;api&gt;</title>") && page.includes("<small>1.2.0</small>"), "the escaped title and the version");
+  assert(page.includes(`<span class="method">get</span> <code>/users/{id}</code>`), "the operation's heading");
+  assert(page.includes("<tr><td><code>id</code></td><td>path</td><td><code>string</code></td><td>required</td></tr>"), "the path parameter");
+  assert(page.includes(`<code>application/json</code> <code><a href="#schema-User">User</a></code>`), "the response linking its schema");
+  assert(page.includes("<pre>(string | null)[]</pre>"), "the request body's type");
+  assert(page.includes("<tr><td>204</td><td>No Content</td><td></td></tr>"), "a response with no body");
+  assert(page.includes(`<section id="schema-User">`) && page.includes("{ id: integer; role: &quot;admin&quot; | &quot;user&quot;; tags?: Record&lt;string, boolean&gt; }"), "the named schema");
+  assert(docsPage("not json").includes("The OpenAPI document doesn't read"), "a document that doesn't read");
+  assert(docsPage(`{"openapi":"3.1.0","info":{"title":"t","version":"0.0.0"},"paths":{}}`).includes("<p>No routes.</p>"), "no routes");
+});
