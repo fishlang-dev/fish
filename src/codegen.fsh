@@ -17,7 +17,7 @@ import { made, type PatternInfo } from "./match.fsh";
 import { dispatchOf, HASHED_ARMS, i32Text, type Dispatch } from "./perfect.fsh";
 import { STD_BASE } from "./std.fsh";
 import { infoOf, openapiOf } from "./openapi.fsh";
-import { EMBEDDED, LIVE, idOf, type RecordOf, type Typing, type ArrayRecord, type FixedRecord, TypeMap, TypeSet, isLock, literalText, copyField, type ClassRecord, copyMethod, type InterfaceType, type ClosureType, type FixedType, type RefType, integerInfo, range, SLEEP, YIELD_NOW, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type InteriorType, type PointerType, type SharedType, type BlockType, type DynType, type Method, type Field, digest, fullDigest, isFloat, isInteger, readsFrom, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type UnionType, type RecursiveType, type LiteralType, type VariantType, isNumeric, type BrandType, type Refinement, refinementWants } from "./typing.fsh";
+import { cEnumMembers, EMBEDDED, LIVE, idOf, type RecordOf, type Typing, type ArrayRecord, type FixedRecord, TypeMap, TypeSet, isLock, literalText, copyField, type ClassRecord, copyMethod, type InterfaceType, type ClosureType, type FixedType, type RefType, integerInfo, range, SLEEP, YIELD_NOW, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type InteriorType, type PointerType, type SharedType, type BlockType, type DynType, type Method, type Field, digest, fullDigest, isFloat, isInteger, readsFrom, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type UnionType, type RecursiveType, type LiteralType, type VariantType, isNumeric, type BrandType, type Refinement, refinementWants } from "./typing.fsh";
 import { NodeMap, walk, walkWhile, type AnyNode, type NodeSet } from "./nodes.fsh";
 import { boxes, heldAsSeveral, innerOf, keepsAll, keepsPart, membersOf, needsDrop, partOf, partsOf, PlaceFaults, Places, sharedPlace, unboxes } from "./places.fsh";
 import { assignedNames, closureAssigned } from "./flow.fsh";
@@ -395,6 +395,12 @@ const extension = (type: Type) => (type === "boolean" || type === "u8" || type =
 const cLlvm = (typing: Ref<Typing>, type: Type) => (typing.kindOf(type) === "function" ? "ptr" : llvmOf(typing, type));
 const crossing = (typing: Ref<Typing>, type: Type) => (extension(type) === "" ? cLlvm(typing, type) : `${cLlvm(typing, type)} ${extension(type)}`);
 const crossed = (typing: Ref<Typing>, type: Type) => (extension(type) === "" ? llvmOf(typing, type) : `${extension(type)} ${llvmOf(typing, type)}`);
+
+// A C-like enum member's value, as IR writes it.
+function enumValue(typing: Ref<Typing>, m: LiteralType): string {
+  const r = typing.rec(m);
+  return r.kind === "literal" ? literalText(r.value) : "0";
+}
 
 // Whether a type is a `@c` struct, which crosses to C by value.
 function cStructOf(typing: Ref<Typing>, t: Type): boolean {
@@ -15819,27 +15825,96 @@ class Codegen implements PrintHost, ComptimeHost {
 
   // The C entry point. An error escaping Fish's `main` is printed to stderr, exiting with 1.
   // A C function under an export's name, calling it. A panic can't unwind into C, so one that
-  // reaches here aborts, its message already printed.
+  // reaches here aborts, its message already printed. A C-like enum crosses as C's `int`, turned
+  // into its member here, and a value no member has aborts. An export taking or giving a `@c`
+  // struct is defined in C, as `fsh_cexport_<name>` passing structs by pointer, since how a
+  // struct is passed by value is the target's C ABI, which clang knows and LLVM IR leaves to it.
   exported(this: Mut<this>, i: InstanceId): string[] {
-    const params = this.bodyAt(i).params.map((p, n) => {
-      const get2 = this.inst(i).locals.get(p)!;
-      return [this.loc(get2).type, `%a${n}`] as const;
-    });
+    const name = this.bodyAt(i).name;
+    const types = this.bodyAt(i).params.map((p) => this.loc(this.inst(i).locals.get(p)!).type);
+    const returns = this.inst(i).returns;
+    const viaC = cStructOf(this.tables.typing, returns) || types.some((t) => cStructOf(this.tables.typing, t));
+    const outward = viaC && cStructOf(this.tables.typing, returns);
+    let head: string[] = outward ? ["ptr %out"] : [];
+    let lines: string[] = ["entry:"];
+    let args: string[] = [];
+    for (let n: usize = 0; n < types.length; n++) {
+      const t = types[n]!;
+      const members = cEnumMembers(this.tables.typing, t);
+      if (viaC && cStructOf(this.tables.typing, t)) {
+        head.push(`ptr %a${n}`);
+        lines.push(`  %v${n} = load ${this.llvm(t)}, ptr %a${n}`);
+        args.push(`${this.llvm(t)} %v${n}`);
+      } else if (members !== undefined) {
+        head.push(`i32 %a${n}`);
+        let tag = "-1";
+        for (let k: usize = 0; k < members.length; k++) {
+          lines.push(`  %v${n}.is${k} = icmp eq i32 %a${n}, ${enumValue(this.tables.typing, members[k]!)}`);
+          lines.push(`  %v${n}.tag${k} = select i1 %v${n}.is${k}, i32 ${k}, i32 ${tag}`);
+          tag = `%v${n}.tag${k}`;
+        }
+        for (const l of [`  %v${n}.known = icmp sge i32 ${tag}, 0`, `  br i1 %v${n}.known, label %in${n}, label %bad`, `in${n}:`]) lines.push(l);
+        lines.push(`  %v${n} = insertvalue ${this.llvm(t)} zeroinitializer, i32 ${tag}, 0`);
+        args.push(`${this.llvm(t)} %v${n}`);
+      } else {
+        head.push(`${crossing(this.tables.typing, t)} %a${n}`);
+        args.push(`${this.llvm(t)} %a${n}`);
+      }
+    }
     // A library's panics all unwind, the runtime's default, whichever way the build chose: the
     // abort happens here, before C sees the unwind.
-    const part = this.inst(i).returns;
-    const call = `${this.inst(i).returns === "void" ? "" : "%r = "}invoke ${this.llvm(part)} ${this.valueSymbol(i)}(${params.map(([t, a]) => `${this.llvm(t)} ${a}`).join(", ")})`;
-    const head = `define ${crossed(this.tables.typing, this.inst(i).returns)} @"${quoted(this.bodyAt(i).name)}"(${params.map(([t, a]) => `${crossing(this.tables.typing, t)} ${a}`).join(", ")}) ${UNWINDS} {`;
-    let done: string;
-    if (this.inst(i).returns === "void") {
-      done = "  ret void";
-    } else {
-      const part2 = this.inst(i).returns;
-      done = `  ret ${this.llvm(part2)} %r`;
-    }
-    return [head, "entry:", `  ${call} to label %ok unwind label %pad`, "ok:", done, "pad:", "  %caught = landingpad { ptr, i32 } cleanup", "  call void @abort()", "  unreachable", "}", ""];
+    lines.push(`  ${returns === "void" ? "" : "%r = "}invoke ${this.llvm(returns)} ${this.valueSymbol(i)}(${args.join(", ")}) to label %ok unwind label %pad`);
+    lines.push("ok:");
+    const given = cEnumMembers(this.tables.typing, returns);
+    let gives = crossed(this.tables.typing, returns);
+    if (returns === "void") lines.push("  ret void");
+    else if (outward) {
+      gives = "void";
+      lines.push(`  store ${this.llvm(returns)} %r, ptr %out`);
+      lines.push("  ret void");
+    } else if (given !== undefined) {
+      gives = "i32";
+      lines.push(`  %tag = extractvalue ${this.llvm(returns)} %r, 0`);
+      let value = enumValue(this.tables.typing, given[0]!);
+      for (let k: usize = 1; k < given.length; k++) {
+        lines.push(`  %is${k} = icmp eq i32 %tag, ${k}`);
+        lines.push(`  %value${k} = select i1 %is${k}, i32 ${enumValue(this.tables.typing, given[k]!)}, i32 ${value}`);
+        value = `%value${k}`;
+      }
+      lines.push(`  ret i32 ${value}`);
+    } else lines.push(`  ret ${this.llvm(returns)} %r`);
+    for (const l of ["pad:", "  %caught = landingpad { ptr, i32 } cleanup", "  call void @abort()", "  unreachable"]) lines.push(l);
+    if (types.some((t) => cEnumMembers(this.tables.typing, t) !== undefined)) for (const l of ["bad:", "  call void @abort()", "  unreachable"]) lines.push(l);
+    if (viaC) this.exportShim(name, types, returns);
+    return [`define ${gives} @"${viaC ? `fsh_cexport_${name}` : quoted(name)}"(${head.join(", ")}) ${UNWINDS} {`, ...lines, "}", ""];
   }
 
+  // A C-like enum crosses to C as its `int`.
+  exportCType(this: Mut<this>, t: Type): string {
+    return cEnumMembers(this.tables.typing, t) !== undefined ? "int32_t" : this.cType(t);
+  }
+
+  // The C defining an export that takes or gives a `@c` struct, calling `fsh_cexport_<name>`.
+  exportShim(this: Mut<this>, name: string, types: Ref<Type[]>, returns: Type): void {
+    const outward = cStructOf(this.tables.typing, returns);
+    const ret = returns === "void" ? "void" : this.exportCType(returns);
+    let taken: string[] = outward ? [`${ret}* out`] : [];
+    let params: string[] = [];
+    let passed: string[] = outward ? ["&out"] : [];
+    for (let n: usize = 0; n < types.length; n++) {
+      const struct = cStructOf(this.tables.typing, types[n]!);
+      const spelled = this.exportCType(types[n]!);
+      taken.push(`${spelled}${struct ? "*" : ""} a${n}`);
+      params.push(`${spelled} a${n}`);
+      passed.push(`${struct ? "&" : ""}a${n}`);
+    }
+    const call = `fsh_cexport_${name}(${passed.join(", ")});`;
+    const body = outward ? `${ret} out; ${call} return out;` : returns === "void" ? call : `return ${call}`;
+    this.cShims.set(`fsh_cexport_${name}`, [
+      `${outward ? "void" : ret} fsh_cexport_${name}(${taken.length === 0 ? "void" : taken.join(", ")});`,
+      `${ret} ${name}(${params.length === 0 ? "void" : params.join(", ")}) { ${body} }`,
+    ]);
+  }
 
   // wasi-libc's start calls a `main` taking arguments as `__main_argc_argv`, the name clang's C
   // front end gives it; a newer LLVM no longer renames an IR `@main`, so the module names it so.
