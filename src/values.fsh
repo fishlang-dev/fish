@@ -2576,7 +2576,7 @@ export class Expressions<C extends Context> implements Union<C> {
   private calleeArgs(this: Mut<this>, e: Ref<Call>, targetId: BodyId): { type: Type; what: string } {
     this.expectFrom(targetId, e.args);
     // An arrow given to a generic body is checked once the other arguments decide its types.
-    const consts = e.typeArgs.length === 0 ? constParams(this.ctx.view().arenas.bodyOf(targetId)) : [];
+    const consts: usize[] = e.typeArgs.length === 0 ? constParams(this.ctx.view().arenas.bodyOf(targetId)) : [];
     let given: (Type | undefined)[] = [];
     for (let i: usize = 0; i < e.args.length; i++) {
       const a: Ref<Expr> = e.args[i]!;
@@ -13394,8 +13394,10 @@ function constParams(f: Ref<Body>): usize[] {
   let out: usize[] = [];
   if (f.typeParams === undefined) return out;
   for (let i: usize = 0; i < f.params.length; i++) {
-    const t = f.params[i]!.type;
-    if (t === undefined || t.kind !== "ref" || t.args.length > 0 || f.params[i]!.rest) continue;
+    const param: Ref<Param> = f.params[i]!;
+    if (param.rest || param.type === undefined) continue;
+    const t: Ref<TypeNode> = param.type!;
+    if (t.kind !== "ref" || t.args.length > 0) continue;
     for (const p of f.typeParams) if (p.name === t.name && p.modifiers.includes("const")) out.push(i);
   }
   return out;
