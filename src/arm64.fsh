@@ -1,9 +1,10 @@
-// The native backend's arm64 code: each function the IR reader reads lowered naively, every value
-// in a frame slot and every operation through scratch registers, with no register allocation and
-// no optimization. Calls follow AAPCS64 for scalars, as Darwin lays them out; an aggregate goes by
-// pointer to the caller's copy, and one returned goes through `x8`. The frame keeps `sp` fixed
-// from the prologue on and saves only fp and lr, so compact unwind's frame mode describes every
-// function, and each function's invokes make its LSDA.
+// The native backend's arm64 code: each function the IR reader reads lowered with no optimization,
+// scalar values in callee-saved registers as a linear scan gives them out and every other value in
+// a frame slot, every operation through scratch registers. Calls follow AAPCS64 for scalars, as
+// Darwin lays them out; an aggregate goes by pointer to the caller's copy, and one returned goes
+// through `x8`. The frame keeps `sp` fixed from the prologue on and saves fp, lr and the register
+// pairs it uses, so compact unwind's frame mode describes every function, and each function's
+// invokes make its LSDA.
 import {
   B_ADD, B_AND, B_ASHR, B_FADD, B_FDIV, B_FMUL, B_FREM, B_FSUB, B_LSHR, B_MUL, B_OR, B_SDIV, B_SHL, B_SREM, B_SUB, B_UDIV, B_UREM, B_XOR,
   C_BITCAST, C_FPEXT, C_FPTOSI, C_FPTOUI, C_FPTRUNC, C_SEXT, C_SITOFP, C_TRUNC, C_UITOFP, C_ZEXT,
@@ -85,6 +86,9 @@ export class Code {
   funcStart: i64[] = [];
   funcLength: i64[] = [];
   funcLsda: i64[] = [];
+  // Each function's register pairs saved below fp/lr, as compact unwind's frame mode flags them:
+  // x19/x20 on up in bits 0-4, d8/d9 on up in bits 8-11.
+  funcSaves: i64[] = [];
   lsda: u8[] = [];
 }
 
@@ -95,6 +99,13 @@ export class Lowering {
   // outgoing argument area, labels and their uses, and its invokes' call sites.
   slot: i64[] = [];
   shadow: i64[] = [];
+  // Each value's register (x19-x28 or d8-d15, by its type) or -1, the live ranges they were
+  // chosen from, and how many pairs of each the prologue saves.
+  reg: i64[] = [];
+  lo: i64[] = [];
+  hi: i64[] = [];
+  xPairs: i64 = 0;
+  dPairs: i64 = 0;
   top: i64 = 0;
   outgoing: i64 = 0;
   sret: i64 = -1;
@@ -449,7 +460,12 @@ export class Lowering {
     const k = this.opKind(o);
     if (k === O_LOCAL) {
       const v = this.opValue(o);
-      if (this.ir.f.vkind[v as usize]! === V_ALLOCA) this.addImm(rd, SP, this.slotOf(v));
+      const g = this.reg[v as usize]!;
+      if (g >= 0) {
+        // A float's bits: fmov wd, s or xd, d.
+        if (this.regClass(v) === 2) this.emit((this.single(v) ? 0x1e260000 : 0x9e660000) | (g << 5) | rd);
+        else this.movReg(rd, g);
+      } else if (this.ir.f.vkind[v as usize]! === V_ALLOCA) this.addImm(rd, SP, this.slotOf(v));
       else this.mem(LDRX, rd, SP, this.slotOf(v));
     } else if (k === O_INT) this.movImm(rd, this.opValue(o));
     else if (k === O_ZERO) this.movImm(rd, 0);
@@ -479,16 +495,30 @@ export class Lowering {
   fvalue(this: Mut<this>, o: i64, d: i64, single: boolean): void {
     const k = this.opKind(o);
     if (k === O_LOCAL) {
-      this.mem(single ? LDRS : LDRD, d, SP, this.slotOf(this.opValue(o)));
+      const g = this.reg[this.opValue(o) as usize]!;
+      // fmov d, d (or s, s)
+      if (g >= 0) {
+        if (g !== d) this.emit((single ? 0x1e204000 : 0x1e604000) | (g << 5) | d);
+      } else this.mem(single ? LDRS : LDRD, d, SP, this.slotOf(this.opValue(o)));
       return;
     }
     this.value(o, X16);
     this.emit((single ? 0x1e270000 : 0x9e670000) | (X16 << 5) | d);
   }
 
+  // A scalar's word from `r` into value `v`'s register or slot; a float's bits go to its d register.
   store(this: Mut<this>, v: i64, r: i64): void {
     if (v < 0) return;
-    this.mem(STRX, r, SP, this.slotOf(v));
+    const g = this.reg[v as usize]!;
+    if (g < 0) this.mem(STRX, r, SP, this.slotOf(v));
+    // fmov s, w or d, x
+    else if (this.regClass(v) === 2) this.emit((this.single(v) ? 0x1e270000 : 0x9e670000) | (r << 5) | g);
+    else this.movReg(g, r);
+  }
+
+  // Whether float value `v` is single precision.
+  single(v: i64): boolean {
+    return this.kind(this.ir.f.vty[v as usize]!) === K_FLOAT;
   }
 
   storePair(this: Mut<this>, v: i64, lo: i64, hi: i64): void {
@@ -500,7 +530,9 @@ export class Lowering {
 
   fstore(this: Mut<this>, v: i64, d: i64, single: boolean): void {
     if (v < 0) return;
-    this.mem(single ? STRS : STRD, d, SP, this.slotOf(v));
+    const g = this.reg[v as usize]!;
+    if (g < 0) this.mem(single ? STRS : STRD, d, SP, this.slotOf(v));
+    else if (g !== d) this.emit((single ? 0x1e204000 : 0x1e604000) | (d << 5) | g);
   }
 
   // A frame slot for the rest of the function.
@@ -606,13 +638,12 @@ export class Lowering {
   // A value of type `t` read from `base + off` into value `v`'s slot.
   take(this: Mut<this>, v: i64, t: i64, base: i64, off: i64): void {
     if (v < 0) return;
-    const s = this.slotOf(v);
     if (this.isAgg(t) || t === T_I128) {
-      this.copy(SP, s, base, off, this.size(t));
+      this.copy(SP, this.slotOf(v), base, off, this.size(t));
       return;
     }
     this.mem(this.loadOp(this.size(t)), X9, base, off);
-    this.mem(STRX, X9, SP, s);
+    this.store(v, X9);
   }
 
   // A pointer operand as a base and offset: an alloca's slot, or the pointer in x16.
@@ -645,6 +676,7 @@ export class Lowering {
     this.code.funcLength.push((this.here() - this.start) * 4);
     const lsda = this.siteAt.length > 0 ? this.lsdaOf() : -1;
     this.code.funcLsda.push(lsda);
+    this.code.funcSaves.push(((1 << this.xPairs) - 1) | (((1 << this.dPairs) - 1) << 8));
   }
 
   // The function's code; false when a conditional branch is too far for its 19 bits.
@@ -682,6 +714,8 @@ export class Lowering {
       this.slot[this.ir.f.ires[i]! as usize] = this.temp(this.size(t), this.ir.talign[t as usize]!);
     }
     const home = this.homes();
+    this.ranges(home);
+    this.registers();
     this.top = (this.top + 15) / 16 * 16;
     const region = this.top;
     let regionEnd = region;
@@ -690,8 +724,9 @@ export class Lowering {
       if (end > regionEnd) regionEnd = end;
     }
     this.top = this.sharedSlots(home, regionEnd);
-    // A phi needs a shadow only when an edge gives it another phi of its block, whose old value a
-    // copy on that edge must still read; any other phi takes its value straight into its slot.
+    // A phi needs a shadow only when an edge gives its old value to a phi of its block (itself
+    // included), so that copy still reads the old value whichever phi the edge writes first; any
+    // other phi takes its value on the edge straight into its slot or register.
     let phiBlock: i64[] = new Array(values).fill(-1 as i64);
     for (let b: usize = 0; b < this.ir.f.bfirst.length; b++) {
       const first = this.ir.f.bfirst[b]!;
@@ -702,16 +737,23 @@ export class Lowering {
         if (r >= 0) phiBlock[r as usize] = b as i64;
       }
     }
+    let read: boolean[] = new Array(values).fill(false);
     for (let i: usize = 0; i < n; i++) {
       const r = this.ir.f.ires[i]!;
       if (this.ir.f.iop[i]! !== I_PHI || r < 0) continue;
       const o0 = this.ir.f.ifirst[i]!;
-      let crossed = false;
       for (let k = o0; k < o0 + this.ir.f.icount[i]!; k += 2) {
-        if (this.ir.f.ok[k as usize]! === O_LOCAL && phiBlock[this.ir.f.ov[k as usize]! as usize]! === phiBlock[r as usize]!) crossed = true;
+        if (this.ir.f.ok[k as usize]! !== O_LOCAL) continue;
+        const v = this.ir.f.ov[k as usize]!;
+        if (phiBlock[v as usize]! === phiBlock[r as usize]!) read[v as usize] = true;
       }
+    }
+    for (let i: usize = 0; i < n; i++) {
+      const r = this.ir.f.ires[i]!;
+      if (this.ir.f.iop[i]! !== I_PHI || r < 0) continue;
       const t = this.ir.f.ity[i]!;
-      this.shadow[r as usize] = crossed ? this.temp(this.size(t), this.ir.talign[t as usize]!) : this.slot[r as usize]!;
+      // A phi in a register has slot -1, so with no shadow its edges write the register.
+      this.shadow[r as usize] = read[r as usize]! ? this.temp(this.size(t), this.ir.talign[t as usize]!) : this.slot[r as usize]!;
     }
     // Each block's phis, which lead it.
     for (let b: usize = 0; b < this.ir.f.bfirst.length; b++) {
@@ -735,6 +777,10 @@ export class Lowering {
     this.start = this.here();
     this.emit(0xa9bf7bfd);
     this.emit(0x910003fd);
+    // The registers this function keeps values in, pushed in pairs below fp/lr where compact
+    // unwind looks for them: x19 at fp-8, x20 at fp-16, the next pair below, then d8 and d9 on.
+    for (let p: i64 = 0; p < this.xPairs; p++) this.emit(0xa9bf0000 | ((19 + 2 * p) << 10) | (SP << 5) | (20 + 2 * p));
+    for (let p: i64 = 0; p < this.dPairs; p++) this.emit(0x6dbf0000 | ((8 + 2 * p) << 10) | (SP << 5) | (9 + 2 * p));
     const sizing = this.here();
     this.emit(0);
     this.emit(0);
@@ -754,7 +800,13 @@ export class Lowering {
         const r = this.ir.f.ires[(first + k) as usize]!;
         if (r < 0) continue;
         const t = this.ir.f.ity[(first + k) as usize]!;
-        if (this.shadow[r as usize]! !== this.slotOf(r)) this.copy(SP, this.slotOf(r), SP, this.shadow[r as usize]!, this.slotBytes(t));
+        const shadow = this.shadow[r as usize]!;
+        if (this.reg[r as usize]! >= 0) {
+          if (shadow >= 0) {
+            this.mem(LDRX, X9, SP, shadow);
+            this.store(r, X9);
+          }
+        } else if (shadow !== this.slotOf(r)) this.copy(SP, this.slotOf(r), SP, shadow, this.slotBytes(t));
       }
       for (let i = first + this.phiCount[b as usize]!; i < first + count; i++) {
         this.scratchTop = this.scratchBase;
@@ -829,7 +881,7 @@ export class Lowering {
     let end = region;
     for (let i = first; i < first + count; i++) {
       const r = this.ir.f.ires[i as usize]!;
-      if (r >= 0 && home[r as usize]! === b && this.ir.f.vkind[r as usize]! !== V_ALLOCA) {
+      if (r >= 0 && home[r as usize]! === b && this.ir.f.vkind[r as usize]! !== V_ALLOCA && this.reg[r as usize]! < 0) {
         const key = this.slotKey(r);
         let list = free.get(key);
         if (list !== undefined && list.length > 0) {
@@ -851,7 +903,7 @@ export class Lowering {
       for (let k = o0; k < o0 + this.ir.f.icount[i as usize]!; k++) {
         if (this.ir.f.ok[k as usize]! !== O_LOCAL) continue;
         const v = this.ir.f.ov[k as usize]!;
-        if (home[v as usize]! !== b || last.get(v) !== i || this.ir.f.vkind[v as usize]! === V_ALLOCA) continue;
+        if (home[v as usize]! !== b || last.get(v) !== i || this.ir.f.vkind[v as usize]! === V_ALLOCA || this.reg[v as usize]! >= 0) continue;
         last.delete(v);
         const key = this.slotKey(v);
         release(free, key, this.slot[v as usize]!);
@@ -860,11 +912,11 @@ export class Lowering {
     return end;
   }
 
-  // Slots for the values that cross blocks, shared between values whose live ranges don't meet.
-  // A range runs over the blocks as they are laid out, from the first place the value is made,
-  // read or written (a phi on each edge into it) to the last, and a range meeting a loop (a branch
-  // back to an earlier block) covers the whole loop. Gives the end of the slots, from `start`.
-  sharedSlots(this: Mut<this>, home: Ref<i64[]>, start: i64): i64 {
+  // Each value's live range over the blocks as they are laid out, in `lo` and `hi`: from the first
+  // place the value is made, read or written (a phi on each edge into it) to the last, a parameter
+  // at place 0. A range of a value crossing blocks that meets a loop (a branch back to an earlier
+  // block) covers the whole loop.
+  ranges(this: Mut<this>, home: Ref<i64[]>): void {
     const values = this.ir.f.vty.length;
     const blocks = this.ir.f.bfirst.length;
     let order: i64[] = [];
@@ -919,10 +971,10 @@ export class Lowering {
       }
     }
     // Ranges meeting a loop take in the whole loop, until no range grows.
-    let shared: i64[] = [];
+    let crossing: i64[] = [];
     for (let v: usize = 0; v < values; v++) {
       if (home[v]! >= 0 || hi[v]! < 0 || this.ir.f.vty[v]! < 0 || this.ir.f.vkind[v]! === V_ALLOCA) continue;
-      shared.push(v as i64);
+      crossing.push(v as i64);
     }
     let grew = true;
     while (grew) {
@@ -930,7 +982,7 @@ export class Lowering {
       for (let e: usize = 0; e < loopFrom.length; e++) {
         const a = loopFrom[e]!;
         const z = loopTo[e]!;
-        for (const v of shared) {
+        for (const v of crossing) {
           const l = lo[v as usize]!;
           const h = hi[v as usize]!;
           if (h < a || l > z || (l <= a && h >= z)) continue;
@@ -940,17 +992,89 @@ export class Lowering {
         }
       }
     }
+    this.lo = lo;
+    this.hi = hi;
+  }
+
+  // Which registers a value can live in: 1 for x19-x28 (an integer up to 64 bits or a pointer),
+  // 2 for d8-d15 (a float), 0 for none (an aggregate, an i128 or an alloca).
+  regClass(v: i64): i64 {
+    const t = this.ir.f.vty[v as usize]!;
+    if (t < 0 || this.ir.f.vkind[v as usize]! === V_ALLOCA) return 0;
+    const k = this.kind(t);
+    if (k === K_PTR || (k === K_INT && this.bits(t) <= 64)) return 1;
+    return k === K_FLOAT || k === K_DOUBLE ? 2 : 0;
+  }
+
+  // Registers for scalar values, kept across calls since callees save them: a linear scan over the
+  // live ranges by class, each value given a free register, or else the register of the active
+  // value ending last when that one ends after it, which then lives in its slot. Two values seen
+  // at one place never share, so a result never takes an operand's register. Gives how many pairs
+  // of each class the prologue saves; free registers are taken lowest first, so the used ones are
+  // always the first of their class.
+  registers(this: Mut<this>): void {
+    const values = this.ir.f.vty.length;
+    this.reg = new Array(values).fill(-1 as i64);
+    for (let cls: i64 = 1; cls <= 2; cls++) {
+      const base: i64 = cls === 1 ? 19 : 8;
+      const count: i64 = cls === 1 ? 10 : 8;
+      let byStart: i64[] = [];
+      for (let v: usize = 0; v < values; v++) if (this.hi[v]! >= 0 && this.regClass(v as i64) === cls) byStart.push(v as i64);
+      byStart.sort((a, c) => this.lo[a as usize]! - this.lo[c as usize]!);
+      let free: i64[] = [];
+      for (let r = base + count - 1; r >= base; r--) free.push(r);
+      let active: i64[] = [];
+      let most: i64 = 0;
+      for (const v of byStart) {
+        let k: usize = 0;
+        while (k < active.length) {
+          const a = active[k]!;
+          if (this.hi[a as usize]! < this.lo[v as usize]!) {
+            free.push(this.reg[a as usize]!);
+            active[k] = active[active.length - 1]!;
+            active.pop();
+          } else k++;
+        }
+        if (free.length > 0) {
+          const r = free.pop()!;
+          this.reg[v as usize] = r;
+          active.push(v);
+          if (r - base + 1 > most) most = r - base + 1;
+          continue;
+        }
+        let worst: usize = 0;
+        for (let j: usize = 1; j < active.length; j++) if (this.hi[active[j]! as usize]! > this.hi[active[worst]! as usize]!) worst = j;
+        const w = active[worst]!;
+        if (this.hi[w as usize]! <= this.hi[v as usize]!) continue;
+        this.reg[v as usize] = this.reg[w as usize]!;
+        this.reg[w as usize] = -1;
+        active[worst] = v;
+      }
+      if (cls === 1) this.xPairs = (most + 1) / 2;
+      else this.dPairs = (most + 1) / 2;
+    }
+  }
+
+  // Slots for the values that cross blocks and live in no register, shared between values whose
+  // live ranges don't meet. Gives the end of the slots, from `start`.
+  sharedSlots(this: Mut<this>, home: Ref<i64[]>, start: i64): i64 {
+    const values = this.ir.f.vty.length;
+    let shared: i64[] = [];
+    for (let v: usize = 0; v < values; v++) {
+      if (home[v]! >= 0 || this.hi[v]! < 0 || this.ir.f.vty[v]! < 0 || this.ir.f.vkind[v]! === V_ALLOCA || this.reg[v]! >= 0) continue;
+      shared.push(v as i64);
+    }
     // A linear scan: ranges by start, each slot given back once the range in it has ended.
     let byStart = shared.slice();
-    byStart.sort((a, c) => lo[a as usize]! - lo[c as usize]!);
+    byStart.sort((a, c) => this.lo[a as usize]! - this.lo[c as usize]!);
     let byEnd = shared.slice();
-    byEnd.sort((a, c) => hi[a as usize]! - hi[c as usize]!);
+    byEnd.sort((a, c) => this.hi[a as usize]! - this.hi[c as usize]!);
     let free = new Map<i64, i64[]>();
     let top = start;
     let end = start;
     let e: usize = 0;
     for (const v of byStart) {
-      while (e < byEnd.length && hi[byEnd[e]! as usize]! < lo[v as usize]!) {
+      while (e < byEnd.length && this.hi[byEnd[e]! as usize]! < this.lo[v as usize]!) {
         const done = byEnd[e]!;
         release(free, this.slotKey(done), this.slot[done as usize]!);
         e++;
@@ -1031,7 +1155,6 @@ export class Lowering {
     for (let k: usize = 0; k < this.ir.f.params.length; k++) {
       const v = this.ir.f.params[k]!;
       const t = this.ir.f.vty[v as usize]!;
-      const s = this.slotOf(v);
       if (this.isAgg(t)) {
         let p = X9;
         if (ngrn < 8) {
@@ -1045,9 +1168,10 @@ export class Lowering {
         }
         // The caller's copy is read through p; x9 and x17 are the copy's own scratch.
         if (p === X9) refuse("an aggregate parameter in x9");
-        this.copy(SP, s, p, 0, this.size(t));
+        this.copy(SP, this.slotOf(v), p, 0, this.size(t));
       } else if (t === T_I128) {
         // Darwin takes the next two registers, even or odd.
+        const s = this.slotOf(v);
         if (ngrn <= 6) {
           this.mem(STRX, ngrn, SP, s);
           this.mem(STRX, ngrn + 1, SP, s + 8);
@@ -1061,25 +1185,24 @@ export class Lowering {
       } else if (this.isFloat(t)) {
         const single = this.kind(t) === K_FLOAT;
         if (nsrn < 8) {
-          this.mem(single ? STRS : STRD, nsrn, SP, s);
+          this.fstore(v, nsrn, single);
           nsrn++;
         } else {
           const size = this.size(t);
           stack = (stack + size - 1) / size * size;
-          this.copy(SP, s, FP, 16 + stack, size);
+          this.take(v, t, FP, 16 + stack);
           stack += size;
         }
       } else {
         const bits = this.bits(t);
         if (ngrn < 8) {
           this.zeroExtend(X9, ngrn, bits);
-          this.mem(STRX, X9, SP, s);
+          this.store(v, X9);
           ngrn++;
         } else {
           const size = this.size(t);
           stack = (stack + size - 1) / size * size;
-          this.mem(this.loadOp(size), X9, FP, 16 + stack);
-          this.mem(STRX, X9, SP, s);
+          this.take(v, t, FP, 16 + stack);
           stack += size;
         }
       }
@@ -1202,7 +1325,8 @@ export class Lowering {
         }
         if (res < 0) return;
         if (this.opKind(o0) === O_ZERO) {
-          this.zero(SP, this.slotOf(res), this.size(ty) < 8 ? 8 : this.size(ty));
+          if (this.reg[res as usize]! >= 0) this.store(res, ZR);
+          else this.zero(SP, this.slotOf(res), this.size(ty) < 8 ? 8 : this.size(ty));
           return;
         }
         const at = this.aggregate(o0);
@@ -1707,7 +1831,11 @@ export class Lowering {
         }
       }
       if (found < 0) refuse("a phi with no value for an edge");
-      this.toSlot(found, this.shadow[r as usize]!);
+      if (this.shadow[r as usize]! >= 0) this.toSlot(found, this.shadow[r as usize]!);
+      else {
+        this.value(found, X9);
+        this.store(r, X9);
+      }
     }
   }
 
@@ -1773,6 +1901,9 @@ export class Lowering {
       else if (this.isFloat(ty)) this.fvalue(o0, 0, this.kind(ty) === K_FLOAT);
       else this.value(o0, X0);
     }
+    // ldp of each saved pair from where the prologue pushed it, below fp.
+    for (let p: i64 = 0; p < this.xPairs; p++) this.emit(0xa9400000 | (((-2 * (p + 1)) & 0x7f) << 15) | ((19 + 2 * p) << 10) | (FP << 5) | (20 + 2 * p));
+    for (let p: i64 = 0; p < this.dPairs; p++) this.emit(0x6d400000 | (((-2 * (this.xPairs + p + 1)) & 0x7f) << 15) | ((8 + 2 * p) << 10) | (FP << 5) | (9 + 2 * p));
     this.emit(0x910003bf);
     this.emit(0xa8c17bfd);
     this.emit(0xd65f03c0);
