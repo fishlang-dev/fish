@@ -2128,3 +2128,69 @@ function main() {
   console.log(f());
 }
 // error: isn't Copy, so it can't be bound by '@' and by names inside the pattern both
+// case: match_matches_expression
+type Event = { kind: "click"; x: i64; y: i64 } | { kind: "key"; code: string };
+
+function describe(e: Ref<Event>): string {
+  if (e matches { kind: "click", x, y }) {
+    if (x < 0) return "offscreen";
+    return "click at " + x + "," + y;
+  } else if (e matches { kind: "key", code: "Enter" }) {
+    return "enter";
+  }
+  return "other";
+}
+
+function count(xs: (i64 | null)[]): i64 {
+  let n = 0;
+  for (const x of xs) {
+    if (x matches Some(v)) {
+      if (v > 100) break;
+      n += v;
+    }
+  }
+  return n;
+}
+
+function main() {
+  const events: Event[] = [{ kind: "click", x: 1, y: 2 }, { kind: "click", x: -1, y: 0 }, { kind: "key", code: "Enter" }, { kind: "key", code: "a" }];
+  for (const e of events) console.log(describe(e));
+  console.log(count([1, null, 2, 500, 3]));
+  const n: i64 = 404;
+  const big = n matches 400..=499;
+  const word: string = "abc";
+  console.log(big, n matches 0, word matches 'a'..='z', [1, 2] matches [_, 2]);
+}
+// expect: click at 1,2
+// expect: offscreen
+// expect: enter
+// expect: other
+// expect: 3
+// expect: true false false true
+// case: match_matches_borrows
+type Named = { name: string; tags: string[] };
+
+function main() {
+  let n: Named = { name: "a", tags: ["x"] };
+  if (n matches { name, tags: [only] }) {
+    console.log(name, only);
+  }
+  n.name = "b";
+  console.log(n.name);
+}
+// expect: a x
+// expect: b
+// case: match_matches_binding_outside_if
+function main() {
+  const v: i64 | null = 3;
+  const ok = v matches Some(x);
+  console.log(ok);
+}
+// error: a 'matches' pattern can bind names only as the whole condition of an 'if'
+// case: match_matches_binding_scope
+function main() {
+  const v: i64 | null = 3;
+  if (v matches Some(x)) console.log(x);
+  console.log(x);
+}
+// error: cannot find name 'x'

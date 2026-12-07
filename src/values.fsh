@@ -538,6 +538,8 @@ export class ExpressionsState {
   updating: usize | undefined = undefined;
   // The assignment an expression statement is, whose value nothing uses.
   statementAssign: usize | undefined = undefined;
+  // The `matches` test an `if` is checking as its condition, whose names its consequent binds.
+  bindingTest: usize | undefined = undefined;
   // Objects of index expressions already checked, which their next read takes as checked.
   once = new Set<usize>();
   // A typed array's `subarray` calls, each by the place it copies, which a write can't reach.
@@ -9502,6 +9504,17 @@ export class Expressions<C extends Context> implements Union<C> {
         const made = this.patternCall(e, e.expr, e.type, wanted, "__patternMatches");
         this.ctx.tables().patternTests.setId(e.id, wanted);
         this.value(made);
+        return "boolean";
+      }
+      // `s matches { kind: "a", x }` tests the pattern as a match arm would. Its names are bound
+      // only as an `if`'s whole condition, for its consequent, and borrow from a place there.
+      case "matchesPattern": {
+        const subject = this.read(e.expr);
+        if (bindings(e.pattern).length > 0) {
+          if (this.ctx.exprsState.bindingTest !== e.id) throw new CompileError("E0607", "a 'matches' pattern can bind names only as the whole condition of an 'if', whose consequent has them; write '_' for the parts here", e.pattern.start, e.pattern.end);
+          if (!this.place(e.expr)) throw new CompileError("E0607", "a 'matches' pattern binding names tests a variable or a field of one; put this value in a 'const' first", e.expr.start, e.expr.end);
+        }
+        this.pattern(e.pattern, subject, true, false);
         return "boolean";
       }
       case "destructure":

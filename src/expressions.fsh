@@ -265,6 +265,13 @@ function binaryAbove(c: Mut<Cursor>, minPrecedence: usize): Expr {
     const found = binaryOperator(c);
     if (atTypeOperator(c) && minPrecedence < precedence("<")) {
       const word = c.next().text;
+      if (word === "matches" && atPattern(c)) {
+        const pattern = matchPattern(c);
+        const leftStart: usize = left.start;
+        const patternEnd: usize = pattern.end;
+        left = { id: nextId(c.ids), kind: "matchesPattern", expr: left, pattern, start: leftStart, end: patternEnd };
+        continue;
+      }
       const t = type(c);
       const leftStart: usize = left.start;
       const tEnd: usize = t.end;
@@ -299,6 +306,22 @@ function atComptime(c: Mut<Cursor>): boolean {
   if (next.newlineBefore) return false;
   if (["string", "int", "float", "bigint"].includes(next.kind)) return true;
   return next.kind === "ident" && !["in", "instanceof", "as", "satisfies"].includes(next.text);
+}
+
+// Whether `matches` is followed by a match pattern rather than a template literal type: a
+// destructuring, `_`, a number, boolean or null, a character range, or a name called or followed
+// by `@`. A string or a template stays a type, which matches the same strings.
+/** @throws {CompileError} */
+function atPattern(c: Mut<Cursor>): boolean {
+  if (c.at("{") || c.at("[") || c.at("_") || c.at("true") || c.at("false") || c.at("null") || c.at("-")) return true;
+  const first = c.token();
+  if (first.kind === "int" || first.kind === "float" || first.kind === "bigint") return true;
+  if (first.kind === "string") return isToken(c.token(1), ".");
+  let i: usize = 0;
+  while (c.token(i).kind === "ident" && isToken(c.token(i + 1), ".")) i += 2;
+  if (c.token(i).kind !== "ident") return false;
+  const after = c.token(i + 1);
+  return isToken(after, "(") || isToken(after, "@");
 }
 
 // `as`, `satisfies` and `matches` bind like relational operators, and only on the same line, where

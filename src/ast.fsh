@@ -63,6 +63,7 @@ type AstExpr =
   | { start: i64; end: i64; kind: "as"; expr: AstExpr; type: AstType }
   | { start: i64; end: i64; kind: "satisfies"; expr: AstExpr; type: AstType }
   | { start: i64; end: i64; kind: "matches"; expr: AstExpr; type: AstType }
+  | { start: i64; end: i64; kind: "matchesPattern"; expr: AstExpr; pattern: AstPattern }
   | { start: i64; end: i64; kind: "assertion"; type: AstType; expr: AstExpr };
 type AstStmt =
   | { start: i64; end: i64; kind: "expr"; expr: AstExpr }

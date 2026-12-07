@@ -2697,6 +2697,8 @@ class Printer {
         return this.classDoc(e, path, src, false);
       case "match":
         return this.matchDoc(e, path, src);
+      case "matchesPattern":
+        return [this.expr(e.expr, "expression", path, src), " matches ", this.pattern(e.pattern, "pattern", path, src)];
       case "topic":
         return "%";
       case "pipe":
