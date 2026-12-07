@@ -50,6 +50,7 @@ import { infoOf, jsonSchemaOf, openapiOf, type LeftOut } from "./openapi.fsh";
 import { mockDocument, mockServer, unservable } from "./mock.fsh";
 import { clientOf, typesOf } from "./client.fsh";
 import { bindHeader } from "./bindc.fsh";
+import { doctor } from "./doctor.fsh";
 import { cmakeConfig, pkgConfig } from "./libfiles.fsh";
 import { heapDiffFiles } from "./heap.fsh";
 import { command, COMMANDS, complete, entries, isMain, program, REPL_VALUE, shown, thrownBy, without, type Entry, type ReplState } from "./repl.fsh";
@@ -3496,6 +3497,11 @@ async function main(): Promise<void> {
     if (text === undefined) fail(`fishc explain: '${named ?? ""}' isn't an error code; a code looks like E0201 or W0001, as an error shows it`);
     console.log(text);
     process.exit(0);
+  }
+  if (command === "doctor") {
+    if (positionals.length !== 1 || flags.some((k) => k !== "panic" && k !== "sysroot")) fail(usageOf("doctor"));
+    const sysroot = values.sysroot ?? process.env.FISH_SYSROOT;
+    process.exit(doctor(sysroot !== undefined && sysroot !== "" ? sysroot : undefined));
   }
   if (command === "completions") {
     const script = named === undefined ? undefined : completionScript(named!);
