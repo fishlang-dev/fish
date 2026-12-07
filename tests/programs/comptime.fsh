@@ -1092,3 +1092,68 @@ function main() { console.log((comptime variantsOf<string>()).length); }
 // Reflection is comptime data: calling it when the program runs panics.
 import { typeName } from "std:comptime";
 function main() { console.log(typeName<i64>()); }
+// case: comptime_generators
+// expect: 45 10 0,2,4 1,2,3,10,20 6
+// Comptime code iterates generators: for...of over a call, spread, yield* and a return ending one.
+function* range(from: i64, to: i64): Generator<i64> {
+  for (let i = from; i < to; i++) yield i;
+}
+function* evens(limit: i64): Generator<i64> {
+  let n = 0;
+  while (true) {
+    if (n > limit) return;
+    yield n;
+    n += 2;
+  }
+}
+function* joined(): Generator<i64> {
+  yield* range(1, 4);
+  yield 10;
+  yield 20;
+}
+function total(): i64 {
+  let sum = 0;
+  for (const x of range(0, 10)) sum += x;
+  return sum;
+}
+function count(): i64 {
+  let n = 0;
+  for (const _x of range(0, 10)) n++;
+  return n;
+}
+function listed(): string {
+  let out: string[] = [];
+  for (const x of evens(4)) out.push(`${x}`);
+  return out.join(",");
+}
+function all(): string {
+  const xs = [...joined()];
+  let out: string[] = [];
+  for (const x of xs) out.push(`${x}`);
+  return out.join(",");
+}
+class Bag {
+  items: i64[] = [1, 2, 3];
+  *each(): Generator<i64> {
+    for (const x of this.items) yield x;
+  }
+}
+function bagged(): i64 {
+  const b = new Bag();
+  let s = 0;
+  for (const x of b.each()) s += x;
+  return s;
+}
+const TOTAL = total();
+function main() {
+  console.log(TOTAL, comptime count(), comptime listed(), comptime all(), comptime bagged());
+}
+// case: comptime_generator_kept
+// error: a generator run while compiling can't be kept for the program
+// What comptime gives the program can't be a generator: comptime has already run it.
+function* range(from: i64, to: i64): Generator<i64> {
+  for (let i = from; i < to; i++) yield i;
+}
+function main() {
+  for (const x of comptime range(0, 3)) console.log(x);
+}
