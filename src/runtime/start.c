@@ -1,0 +1,262 @@
+// Single-threaded deterministic simulation executor: no worker, timer, reactor, or pool threads.
+static int32_t fsh_sim_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, void *frame, int64_t frame_size, int64_t output_size, void *out, const char *name, const char *site) {
+  fsh_sim_stopping = 0;
+  fsh_main_task = fsh_rt_spawn(poll, drop, drop_output, frame, frame_size, output_size, name, site);
+  for (int phase = 0; phase < 2; phase++) {
+    if (phase == 1) {
+      if (fsh_panicked || fsh_main_task->outcome == 2) break;
+      fsh_timeouts_main_returned();
+    }
+    for (;;) {
+      if (fsh_panicked) break;
+      fsh_sim_tick();
+      if (phase == 0 && __atomic_load_n(&fsh_main_task->state, __ATOMIC_ACQUIRE) == FSH_DONE) break;
+      if (phase == 1) {
+        int32_t claimed = __atomic_load_n(&fsh_timeouts_claimed, __ATOMIC_ACQUIRE);
+        if (fsh_timeouts_task ? __atomic_load_n(&fsh_timeouts_task->state, __ATOMIC_ACQUIRE) == FSH_DONE : !claimed) break;
+      }
+      fsh_sim_fire_due();
+      if (fsh_sim_ready_count > 0) {
+        // On real time, tasks run in the order they woke, as a native worker's queue runs them.
+        // ponytail: taking the first shifts the rest; a ring buffer if thousands wait at once.
+        fsh_task *t;
+        if (fsh_sim_real) {
+          t = fsh_sim_ready[0];
+          memmove(fsh_sim_ready, fsh_sim_ready + 1, (size_t)(--fsh_sim_ready_count) * sizeof *fsh_sim_ready);
+        } else {
+          int64_t idx = (int64_t)(fsh_sim_next_u64(fsh_sim_sched_rng) % (uint64_t)fsh_sim_ready_count);
+          t = fsh_sim_ready[idx];
+          fsh_sim_ready[idx] = fsh_sim_ready[--fsh_sim_ready_count];
+        }
+        fsh_run(t);
+        continue;
+      }
+      int64_t next_ns = 0;
+      if (fsh_sim_next_event_ns(&next_ns)) {
+        // On real time nothing is due before the next timer, so the thread sleeps until it, in
+        // WASI's poll_oneoff.
+        if (fsh_sim_real && next_ns > fsh_sim_now_ns) {
+          int64_t wait = next_ns - fsh_sim_now_ns;
+          struct timespec for_ = { (time_t)(wait / 1000000000), (long)(wait % 1000000000) };
+          nanosleep(&for_, NULL);
+          fsh_sim_tick();
+        }
+        if (next_ns > fsh_sim_now_ns) fsh_sim_now_ns = next_ns;
+        fsh_sim_fire_due();
+        continue;
+      }
+      if (phase == 0 && __atomic_load_n(&fsh_main_task->state, __ATOMIC_ACQUIRE) == FSH_DONE) break;
+      if (phase == 1) {
+        int32_t claimed = __atomic_load_n(&fsh_timeouts_claimed, __ATOMIC_ACQUIRE);
+        if (fsh_timeouts_task ? __atomic_load_n(&fsh_timeouts_task->state, __ATOMIC_ACQUIRE) == FSH_DONE : !claimed) break;
+      }
+      if (fsh_sim_real) fputs("fish: deadlock: every task waits, and no timer or network event can wake one\n", stderr);
+      else fprintf(stderr, "fish sim deadlock (seed %llu) at %lldms: no runnable tasks, timers, or network events\n",
+        (unsigned long long)fsh_sim_seed_val, (long long)(fsh_sim_now_ns / 1000000));
+      for (int sh = 0; sh < FSH_ALIVE_SHARDS; sh++) for (fsh_task *a = fsh_alive[sh].head; a; a = a->next) {
+        const char *aw = a->awaiting ? a->awaiting : "idle";
+        fprintf(stderr, "  task #%lld (%s): awaiting %s\n", (long long)a->id, a->name && a->name[0] ? a->name : "<anonymous>", aw);
+      }
+      fflush(stderr);
+      fsh_abandoned = 1;
+      exit(101);
+    }
+  }
+  fsh_sim_stopping = 1;
+  fsh_sim_drain_events();
+  while (fsh_timer_count > 0) fsh_timer_fire(fsh_timer_take(), 0);
+  free(fsh_timers);
+  fsh_timers = NULL;
+  fsh_timer_capacity = 0;
+  for (;;) {
+    fsh_task *t = NULL;
+    for (int sh = 0; sh < FSH_ALIVE_SHARDS && !t; sh++) t = fsh_alive[sh].head;
+    if (!t) break;
+    fsh_unlink(t);
+    __atomic_store_n(&t->state, FSH_DONE, __ATOMIC_RELEASE);
+    t->drop(t->memory);
+    if (t->joiner) fsh_task_release(t->joiner);
+    t->joiner = NULL;
+    fsh_task_release(t);
+  }
+  while (fsh_timeout_count > 0) {
+    fsh_timeout t = fsh_timeout_take(0);
+    ((void (*)(void *))t.vtable[0])(t.block);
+  }
+  free(fsh_timeouts);
+  fsh_timeouts = NULL;
+  fsh_timeout_capacity = 0;
+  fsh_index_free(&fsh_timeout_places);
+  if (fsh_timeouts_waiter) fsh_task_release(fsh_timeouts_waiter);
+  if (fsh_timeouts_task) fsh_task_release(fsh_timeouts_task);
+  fsh_timeouts_waiter = fsh_timeouts_task = NULL;
+  fsh_sim_free_globals();
+  if (fsh_panicked) {
+    fsh_task_release(fsh_main_task);
+    exit(101);
+  }
+  int32_t outcome = fsh_main_task->outcome;
+  memcpy(out, fsh_output(fsh_main_task), output_size);
+  fsh_main_task->outcome = 0;
+  fsh_task_release(fsh_main_task);
+  return outcome;
+}
+
+// The runtime started with no main task, for a library whose host calls in from its own threads:
+// the workers, the reactor and the timer thread, once, left running until the process ends.
+// ponytail: a panicking task here prints its message but nothing waits to end the process with
+// 101, as a program's main thread does; give libraries a panic hook if that matters.
+static pthread_once_t fsh_background_once = PTHREAD_ONCE_INIT;
+static void fsh_background_start(void) {
+  long cores = sysconf(_SC_NPROCESSORS_ONLN);
+  fsh_workers = cores > 0 ? cores : 1;
+  fsh_queue *queues = calloc(fsh_workers, sizeof(fsh_queue));
+  fsh_threads = calloc(fsh_workers, sizeof(pthread_t));
+  fsh_queues = queues;
+  fsh_io_start();
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setstacksize(&attr, 64 << 20);
+  for (int64_t i = 0; i < fsh_workers; i++) {
+    pthread_create(&fsh_threads[i], &attr, fsh_work, (void *)i);
+    pthread_detach(fsh_threads[i]);
+  }
+  pthread_attr_destroy(&attr);
+  pthread_create(&fsh_timer_thread, NULL, fsh_timing, NULL);
+  pthread_detach(fsh_timer_thread);
+}
+static void fsh_rt_start_background(void) {
+  pthread_once(&fsh_background_once, fsh_background_start);
+}
+
+// Runs an async main: starts the workers, runs main as the first task until it is done or a
+// task panics, stops them, drops every task still alive, and gives main's outcome, its poll
+// result copied to out.
+int32_t fsh_rt_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, void *frame, int64_t frame_size, int64_t output_size, void *out, const char *name, const char *site) {
+  fsh_sim_init();
+  if (fsh_sim_active) return fsh_sim_run(poll, drop, drop_output, frame, frame_size, output_size, out, name, site);
+  long cores = sysconf(_SC_NPROCESSORS_ONLN);
+  fsh_workers = cores > 0 ? cores : 1;
+  fsh_queues = calloc(fsh_workers, sizeof(fsh_queue));
+  fsh_threads = calloc(fsh_workers, sizeof(pthread_t));
+  fsh_main_task = fsh_rt_spawn(poll, drop, drop_output, frame, frame_size, output_size, name, site);
+  // The reactor is ready before any task can wait on a socket.
+  fsh_io_start();
+  fsh_inspector_start();
+  // Workers get 64 MiB stacks, since main's calls run on them: deep recursion, as a compiler's
+  // over a program's tree, goes as far as it does under a JavaScript engine. Only the pages a
+  // thread touches are ever committed.
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setstacksize(&attr, 64 << 20);
+  for (int64_t i = 0; i < fsh_workers; i++) pthread_create(&fsh_threads[i], &attr, fsh_work, (void *)i);
+  pthread_attr_destroy(&attr);
+  pthread_create(&fsh_timer_thread, NULL, fsh_timing, NULL);
+  pthread_mutex_lock(&fsh_alive_lock);
+  while (__atomic_load_n(&fsh_main_task->state, __ATOMIC_ACQUIRE) != FSH_DONE && !fsh_panicked) pthread_cond_wait(&fsh_finished, &fsh_alive_lock);
+  pthread_mutex_unlock(&fsh_alive_lock);
+  // Pending timers keep the program alive: the timer task runs them, then ends. A
+  // main that failed ends the program with its error, its timers dropped with the other tasks;
+  // a timer task claimed but not yet registered is waited for.
+  if (fsh_main_task->outcome != 2) {
+    fsh_timeouts_main_returned();
+    pthread_mutex_lock(&fsh_alive_lock);
+    while (!fsh_panicked) {
+      int32_t claimed = __atomic_load_n(&fsh_timeouts_claimed, __ATOMIC_ACQUIRE);
+      if (fsh_timeouts_task ? __atomic_load_n(&fsh_timeouts_task->state, __ATOMIC_ACQUIRE) == FSH_DONE : !claimed) break;
+      pthread_cond_wait(&fsh_finished, &fsh_alive_lock);
+    }
+    pthread_mutex_unlock(&fsh_alive_lock);
+  }
+  pthread_mutex_lock(&fsh_park);
+  __atomic_store_n(&fsh_stopping, 1, __ATOMIC_SEQ_CST);
+  pthread_cond_broadcast(&fsh_parked);
+  // A worker stops between polls, so one inside a long poll with no await can't be waited for:
+  // past a grace period, its task and every other is abandoned rather than dropped.
+  struct timespec until;
+  clock_gettime(CLOCK_REALTIME, &until);
+  until.tv_nsec += 100000000;
+  until.tv_sec += until.tv_nsec / 1000000000;
+  until.tv_nsec %= 1000000000;
+  while ((fsh_stopped < fsh_workers || __atomic_load_n(&fsh_pool_busy, __ATOMIC_SEQ_CST) != 0 || __atomic_load_n(&fsh_shutdown_busy, __ATOMIC_SEQ_CST) != 0) && pthread_cond_timedwait(&fsh_left, &fsh_park, &until) == 0) {}
+  // A blocking task or pool job still active (or a shutdown signal still aborting) can't be dropped
+  // while its thread may still touch runtime state.
+  int stuck = fsh_stopped < fsh_workers || __atomic_load_n(&fsh_blocking_live, __ATOMIC_ACQUIRE) != 0 || __atomic_load_n(&fsh_pool_busy, __ATOMIC_SEQ_CST) != 0 || __atomic_load_n(&fsh_shutdown_busy, __ATOMIC_SEQ_CST) != 0;
+  pthread_mutex_unlock(&fsh_park);
+  if (stuck) {
+    fsh_abandoned = 1;
+    // Detached, the abandoned threads end with the process rather than as leaks a thread
+    // sanitizer reports.
+    for (int64_t i = 0; i < fsh_workers; i++) pthread_detach(fsh_threads[i]);
+    pthread_detach(fsh_timer_thread);
+    pthread_detach(fsh_io_thread);
+    fsh_inspector_stop(1);
+    if (fsh_panicked) exit(101);
+    memcpy(out, fsh_output(fsh_main_task), output_size);
+    return fsh_main_task->outcome;
+  }
+  for (int64_t i = 0; i < fsh_workers; i++) pthread_join(fsh_threads[i], NULL);
+  // A pool thread is never joined, so one still freeing a task it finished is waited for here.
+  while (__atomic_load_n(&fsh_blocking_ending, __ATOMIC_ACQUIRE) != 0) sched_yield();
+  pthread_mutex_lock(&fsh_timer_lock);
+  fsh_timers_stopping = 1;
+  pthread_cond_signal(&fsh_timer_changed);
+  pthread_mutex_unlock(&fsh_timer_lock);
+  pthread_join(fsh_timer_thread, NULL);
+  fsh_io_stop();
+  fsh_inspector_stop(0);
+  while (fsh_timer_count > 0) fsh_timer_fire(fsh_timer_take(), 0);
+  free(fsh_timers);
+  if (fsh_shutdown_end) {
+    fsh_shutdown_end();
+    fsh_shutdown_end = NULL;
+  }
+  // Every task not done is dropped where it stopped; one dropping may release another.
+  for (;;) {
+    fsh_task *t = NULL;
+    for (int sh = 0; sh < FSH_ALIVE_SHARDS && !t; sh++) {
+      pthread_mutex_lock(&fsh_alive[sh].lock);
+      t = fsh_alive[sh].head;
+      if (t) {
+        fsh_unlink(t);
+        __atomic_store_n(&t->state, FSH_DONE, __ATOMIC_RELEASE);
+      }
+      pthread_mutex_unlock(&fsh_alive[sh].lock);
+    }
+    if (!t) break;
+    t->drop(t->memory);
+    if (t->joiner) fsh_task_release(t->joiner);
+    t->joiner = NULL;
+    fsh_task_release(t);
+  }
+  // Timers left, set after the timer task ended or left by a failed main, are dropped.
+  while (fsh_timeout_count > 0) {
+    fsh_timeout t = fsh_timeout_take(0);
+    ((void (*)(void *))t.vtable[0])(t.block);
+  }
+  free(fsh_timeouts);
+  fsh_timeouts = NULL;
+  fsh_timeout_capacity = 0;
+  fsh_index_free(&fsh_timeout_places);
+  if (fsh_timeouts_waiter) fsh_task_release(fsh_timeouts_waiter);
+  if (fsh_timeouts_task) fsh_task_release(fsh_timeouts_task);
+  fsh_timeouts_waiter = fsh_timeouts_task = NULL;
+  for (int64_t i = 0; i < fsh_workers; i++) free(fsh_queues[i].ring);
+  fsh_queue_lock(&fsh_injected);
+  free(fsh_injected.ring);
+  fsh_injected.ring = NULL;
+  fsh_injected.head = fsh_injected.count = fsh_injected.capacity = 0;
+  fsh_queue_unlock(&fsh_injected);
+  free(fsh_queues);
+  free(fsh_threads);
+  if (fsh_panicked) {
+    fsh_task_release(fsh_main_task);
+    exit(101);
+  }
+  int32_t outcome = fsh_main_task->outcome;
+  memcpy(out, fsh_output(fsh_main_task), output_size);
+  fsh_main_task->outcome = 0;
+  fsh_task_release(fsh_main_task);
+  return outcome;
+}
+

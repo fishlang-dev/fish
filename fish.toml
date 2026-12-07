@@ -1,3 +1,6 @@
 [package]
 name = "fishc"
 version = "0.1.4"
+
+[comptime]
+reads = ["src/runtime/*.c"]
