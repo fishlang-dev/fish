@@ -4,7 +4,7 @@
 // function gets a `DISubprogram`, and each of its instructions the `DILocation` of the last mark
 // before it, so debuggers step through `.fsh` lines. Nothing else in the module is touched.
 
-import { resolve, basename, dirname } from "node:path";
+import { resolve, basename, dirname, relative } from "node:path";
 import { movedOffset, type Source } from "./diag.fsh";
 import { quoted as escapedName } from "./codegen.fsh";
 
@@ -49,6 +49,12 @@ export function placed(regions: Ref<Placing>, offset: usize): { file: string; li
   return { file: region.file, line: next as usize, col: at - region.starts.at(next - 1)! + 1, width };
 }
 
+// `dir` relative to the working directory, "." for the directory itself.
+function fromHere(dir: string): string {
+  const shown = relative(process.cwd(), dir);
+  return shown === "" ? "." : shown;
+}
+
 // `ir` with the line tables its marks call for, and the marks gone. `optimized` for a release build.
 export function withDebugInfo(ir: string, src: string, file: string, sources: Source[], optimized: boolean): string {
   const regions = placing(src, file, sources);
@@ -62,7 +68,9 @@ export function withDebugInfo(ir: string, src: string, file: string, sources: So
     if (next < 0) return { file: region.file, line: 0, col: 0 };
     return { file: region.file, line: next as usize, col: at - region.starts.at(next - 1)! + 1 };
   };
-  const fileText = (path: string): string => `!DIFile(filename: ${quoted(basename(path))}, directory: ${quoted(dirname(path))})`;
+  // Directories are written relative to where fishc runs, as `-fdebug-prefix-map=$PWD=.` would,
+  // so the same project built from another place gives the same binary.
+  const fileText = (path: string): string => `!DIFile(filename: ${quoted(basename(path))}, directory: ${quoted(fromHere(dirname(path)))})`;
   // The unit, its module flags, the one signature every subprogram has, and the entry's file.
   let meta: string[] = [
     `distinct !DICompileUnit(language: DW_LANG_C, file: !4, producer: "fishc", isOptimized: ${optimized}, runtimeVersion: 0, emissionKind: LineTablesOnly)`,

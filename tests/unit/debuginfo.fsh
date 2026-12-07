@@ -61,7 +61,7 @@ test("-g gives each of the program's functions a subprogram, and each call its .
   const file = place(root, "lines", [["main.fsh", program()]]);
   const ir = emitted(file, ["-g"]);
   assert(ir.includes("emissionKind: LineTablesOnly"), "no LineTablesOnly");
-  assert(/!DIFile\(filename: "main\.fsh", directory: "[^"]*lines"\)/.test(ir), "no DIFile for main.fsh");
+  assert(ir.includes('!DIFile(filename: "main.fsh", directory: ".")'), "no DIFile for main.fsh in the working directory");
   assert(/!DISubprogram\(name: "add", linkageName: "fsh\.add", [^)]*line: 1,/.test(ir), "no subprogram for add");
   assert(/!DISubprogram\(name: "main", linkageName: "fsh\.main", [^)]*line: 5,/.test(ir), "no subprogram for main");
   assert(lineOf(ir, 'call i64 @"fsh.add"') === 6, "the call's line");
@@ -200,9 +200,27 @@ test("-g escapes a directory name holding a newline, a tab, a quote, a backslash
   const name = "we\nird\t\"q\\é";
   const file = place(root, name, [["main.fsh", program()]]);
   const dir = join(root, name);
-  const ir = emitted(file, ["-g"]);
-  assert(ir.includes(`directory: "${root}/we\\0Aird\\09\\22q\\5C\\C3\\A9")`), "no escaped DIFile directory");
+  const emitting = fishc(root, ["build", file, "--emit-llvm", "-g"]);
+  assert(emitting.code === 0, `emitting exited with ${emitting.code}: ${emitting.err}`);
+  assert(emitting.out.includes(`directory: "we\\0Aird\\09\\22q\\5C\\C3\\A9")`), "no escaped DIFile directory");
   ran(fishc(dir, ["build", file, "-g", "-o", "prog"]), 0, "", "", "the -g build");
   same(text(spawnSync(join(dir, "prog"), []).stdout), "3\n", "the program's output");
+  removed(root);
+}, { timeout: 120_000 });
+
+// Two places, the same program: the binaries, and on macOS their .dSYMs, are byte for byte the same.
+test("a -g build of the same program in two directories is byte-identical", () => {
+  const root = scratch("fish-debuginfo-");
+  let binaries: string[] = [];
+  for (const name of ["one", "two"]) {
+    const file = place(root, name, [["main.fsh", program()]]);
+    ran(fishc(join(root, name), ["build", file, "-g", "-o", "prog"]), 0, "", "", `the -g build in ${name}`);
+    binaries.push(join(root, name, "prog"));
+  }
+  assert(Bun.spawnSync(["cmp", binaries[0]!, binaries[1]!]).exitCode === 0, "the binaries differ");
+  if (process.platform === "darwin") {
+    const dwarf = (at: string) => `${at}.dSYM/Contents/Resources/DWARF/prog`;
+    assert(Bun.spawnSync(["cmp", dwarf(binaries[0]!), dwarf(binaries[1]!)]).exitCode === 0, "the .dSYMs differ");
+  }
   removed(root);
 }, { timeout: 120_000 });

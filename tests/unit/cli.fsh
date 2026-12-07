@@ -50,6 +50,21 @@ test("fishc build with no file builds the package around the working directory i
   removed(root);
 }, { timeout: 30_000 });
 
+test("the same package built from two directories, dev and release, is byte-identical", () => {
+  const root = scratch("fish-cli-");
+  const files: [string, string][] = [["fish.toml", `[package]\nname = "app"\nversion = "0.1.0"\n`], ["src/main.fsh", `function main() { console.log("same"); }\n`]];
+  const one = dir(root, "one", files);
+  const two = dir(root, "two", files);
+  for (const flags of [["build"], ["build", "--release"]]) {
+    ran(fishcIn(one, flags), 0, "", "", `${flags.join(" ")} in one`);
+    ran(fishcIn(two, flags), 0, "", "", `${flags.join(" ")} in two`);
+    const kind = flags.length === 1 ? "debug" : "release";
+    const cmp = spawnSync("cmp", [join(one, "target", kind, "app"), join(two, "target", kind, "app")]);
+    assert(cmp.status === 0, `the ${kind} binaries differ: ${text(cmp.stdout)}`);
+  }
+  removed(root);
+}, { timeout: 60_000 });
+
 test("a package's entry and its errors are found through the manifest", () => {
   const root = scratch("fish-cli-");
   const p = dir(root, "entry", [["fish.toml", `[package]\nname = "entry"\nversion = "1.0.0"\nentry = "app/start.fsh"\n`], ["app/start.fsh", `function main() { const x: i64 = "no"; }\n`]]);

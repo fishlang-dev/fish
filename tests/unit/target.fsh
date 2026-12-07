@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { copyTarget, dockerfile, dockerfilePath, type Container, HOST_TARGET, hostTarget, hostTriple, linkerFlags, resolveTarget, runsOnMusl, staticTarget, type Target } from "../../src/target.fsh";
+import { copyTarget, dockerfile, dockerfilePath, type Container, HOST_TARGET, hostTarget, hostTriple, linkerFlags, reproducibleFlags, resolveTarget, runsOnMusl, staticTarget, type Target } from "../../src/target.fsh";
 import { fishcPath, removed, same, scratch, text } from "./support.fsh";
 
 const mac = "aarch64-apple-darwin";
@@ -143,6 +143,16 @@ test("the fastest linker found links, else the platform's", () => {
   assert(linkedWith(cross, mac, ["ld.mold"]) === "", "a target's own linker is kept");
   const toLinux: Target = { ...hostTarget(), triple: linux };
   assert(linkedWith(toLinux, mac, ["ld.mold", "ld64.lld"]) === "-fuse-ld=mold", "the target's OS decides");
+});
+
+test("Apple's linker is told to link reproducibly, and no other linker is", () => {
+  const none: string[] = [];
+  same(reproducibleFlags(hostTarget(), none, mac).join(" "), "-Wl,-reproducible", "Apple's linker");
+  same(reproducibleFlags({ ...hostTarget(), linker: "system" }, none, mac).join(" "), "-Wl,-reproducible", "--linker system on macOS");
+  same(reproducibleFlags(hostTarget(), ["-fuse-ld=lld"], mac).join(" "), "", "lld on macOS");
+  same(reproducibleFlags(hostTarget(), none, linux).join(" "), "", "Linux's linker");
+  const toLinux: Target = { ...hostTarget(), triple: linux, link: ["-fuse-ld=lld"] };
+  same(reproducibleFlags(toLinux, none, mac).join(" "), "", "a Linux target from macOS");
 });
 
 test("a relative sysroot is made absolute", () => {
