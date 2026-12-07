@@ -3270,7 +3270,7 @@ async function main(): Promise<void> {
       parse(src, { last: 0 });
     } catch (err) {
       if (!(err instanceof CompileError)) fail(`fishc parse: can't read '${named!}': ${(err as { message: string }).message}`);
-      else console.error(formatError(err, named!, src));
+      else console.error(painted(err, named!, src));
       process.exit(1);
     }
     process.exit(0);
