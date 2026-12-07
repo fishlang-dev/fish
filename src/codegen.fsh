@@ -23,7 +23,7 @@ import { boxes, heldAsSeveral, innerOf, keepsAll, keepsPart, membersOf, needsDro
 import { assignedNames, closureAssigned } from "./flow.fsh";
 import { callbacksOnlyCalled, calledThrough } from "./callbacks.fsh";
 import { fileEnd, fileStart, partEnd, partStart, type Started, type Tables } from "./compilation.fsh";
-import { allWords, byteSize } from "./sizes.fsh";
+import { allWords, byteSize, sizeOf } from "./sizes.fsh";
 import { isWasm } from "./target.fsh";
 import type { Kind, Verdict } from "./narrow.fsh";
 
@@ -12134,6 +12134,11 @@ class Codegen implements PrintHost, ComptimeHost {
       // `ptrOf(r)` and `mutPtrOf(m)`: the address its argument is lent at.
       if (e.callee.kind === "ident" && (e.callee.name === "ptrOf" || e.callee.name === "mutPtrOf")) return this.value(e.args[0]!);
       if (e.callee.kind === "ident" && e.callee.name === "nullPtr") return "null";
+      if (e.callee.kind === "ident" && (e.callee.name === "sizeOf" || e.callee.name === "alignOf") && this.callOf(e) === undefined && this.cur().types.has(e.callee)) {
+        const measured = this.tables.typing.lower(this.cur().types.get(e.callee)!);
+        const [size, align] = sizeOf(this.tables.typing, measured);
+        return `${e.callee.name === "sizeOf" ? size : align}`;
+      }
       if (this.tables.maths.has(e)) return this.mathCall(e);
       if (this.tables.kindTests.has(e)) return this.conversions().test(e, false)!;
       if (this.tables.syncFileCalls.has(e)) return this.syncFile(e, this.tables.syncFileCalls.get(e)!);
