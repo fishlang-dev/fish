@@ -51,6 +51,7 @@ import { jsonSchemaOf, openapiOf, type LeftOut } from "./openapi.fsh";
 import { clientOf, typesOf } from "./client.fsh";
 import { bindHeader } from "./bindc.fsh";
 import { heapDiffFiles } from "./heap.fsh";
+import { upgrade } from "./upgrade.fsh";
 import { command, COMMANDS, complete, entries, isMain, program, REPL_VALUE, shown, thrownBy, type Entry, type ReplState } from "./repl.fsh";
 import { comptimeBody, comptimeTest } from "./comptime.fsh";
 import type { InstanceId } from "./arenas.fsh";
@@ -3332,6 +3333,15 @@ async function main(): Promise<void> {
       if (!(err instanceof CompileError)) fail(`fishc parse: can't read '${named!}': ${(err as { message: string }).message}`);
       else console.error(formatError(err, named!, src));
       process.exit(1);
+    }
+    process.exit(0);
+  }
+  if (command === "upgrade") {
+    if (positionals.length > 2 || flags.some((k) => k !== "panic")) fail(usageOf("upgrade"));
+    try {
+      for (const line of upgrade(named)) console.log(line);
+    } catch (e) {
+      fail(`fishc upgrade: ${e.message}`);
     }
     process.exit(0);
   }
