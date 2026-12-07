@@ -1375,7 +1375,7 @@ async function main(): Promise<void> {
 // expect: serve's trustProxy has '10.0.0.0/33', which isn't an IP address or a CIDR range like '10.0.0.0/8' or 'fd00::/8'
 // req.remoteAddr is the peer's address, or with trustProxy the X-Forwarded-For hop past the
 // trusted proxies, read right to left; without trustProxy the header is never read.
-async function ask(port: i64, forwarded: string): Promise<string> throws IoError {
+async function ask(label: string, port: i64, forwarded: string): Promise<void> throws IoError {
   const conn = await TcpStream.connect("127.0.0.1", port);
   const header = forwarded.length > 0 ? "X-Forwarded-For: " + forwarded + "\r\n" : "";
   await conn.write(new TextEncoder().encode("GET / HTTP/1.1\r\nHost: h\r\n" + header + "Connection: close\r\n\r\n"));
@@ -1385,7 +1385,7 @@ async function ask(port: i64, forwarded: string): Promise<string> throws IoError
     if (got.length === 0) break;
     for (const b of got) all.push(b);
   }
-  return new TextDecoder().decode(all).split("\r\n\r\n")[1];
+  console.log(label, new TextDecoder().decode(all).split("\r\n\r\n")[1]);
 }
 
 async function listen(trust: string[] | null): Promise<i64> {
@@ -1409,17 +1409,17 @@ async function refused(trust: string[]): Promise<void> {
 
 async function main(): Promise<void> throws IoError {
   const plain = await listen(null);
-  console.log("plain", await ask(plain, ""));
-  console.log("header ignored", await ask(plain, "6.6.6.6"));
+  await ask("plain", plain, "");
+  await ask("header ignored", plain, "6.6.6.6");
   let made = new Request("http://h/");
   made.remoteAddr = "10.1.1.1";
   console.log("made in the program [" + new Request("http://h/").remoteAddr + "] kept [" + made.clone().remoteAddr + "]");
   const behind = await listen(["127.0.0.1", "10.0.0.0/8"]);
-  console.log("past the proxies", await ask(behind, "9.9.9.9"));
-  console.log("rightmost untrusted", await ask(behind, "6.6.6.6, 1.2.3.4, 10.0.0.2"));
-  console.log("all trusted", await ask(behind, "10.0.0.5, 10.0.0.2"));
-  console.log("no header", await ask(behind, ""));
-  console.log("garbage hop", await ask(behind, "junk"));
+  await ask("past the proxies", behind, "9.9.9.9");
+  await ask("rightmost untrusted", behind, "6.6.6.6, 1.2.3.4, 10.0.0.2");
+  await ask("all trusted", behind, "10.0.0.5, 10.0.0.2");
+  await ask("no header", behind, "");
+  await ask("garbage hop", behind, "junk");
   await refused(["proxy"]);
   await refused(["10.0.0.0/33"]);
 }
