@@ -869,6 +869,7 @@ class JsEmitter {
     const at: Span = { start: e.start, end: e.end };
     if (t.jsCalls.has(e) || t.jsStatics.has(e)) throw this.refused("npm packages", at);
     if (t.integerCalls.has(e)) throw this.refused("the integer methods named for how they overflow", at);
+    if (t.integerConversions.has(e)) throw this.refused("the integer conversions by range, as 'u8.from(x)'", at);
     if (t.simdCalls.has(e)) throw this.refused("SIMD lanes", at);
     if (t.fileCalls.has(e) || t.syncFileCalls.has(e)) throw this.refused("file reads and writes", at);
     if (t.joinCalls.has(e) || t.groupCalls.has(e) || t.blockingRuns.has(e)) throw this.refused("threads and task groups", at);

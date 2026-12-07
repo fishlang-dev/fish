@@ -454,7 +454,7 @@ function numberConstant(name: string, id: usize, at: Ref<Span>): Expr | undefine
   return undefined;
 }
 // The sized integer type a name is, if it is one.
-function integerNamed(name: string): Integer | undefined {
+export function integerNamed(name: string): Integer | undefined {
   switch (name) {
     case "i8": return "i8";
     case "i16": return "i16";
@@ -1890,6 +1890,10 @@ export class Expressions<C extends Context> implements Union<C> {
     if (json !== undefined && (e.optional || (callee.kind === "member" && callee.optional))) throw new CompileError("E0505", "'JSON' is always there, so its functions are called without '?.'", e.start, e.end);
     if (json === "stringify") return this.stringify(e);
     if (json === "parse") return this.jsonParse(e);
+    if (callee.kind === "member" && callee.object.kind === "ident" && (callee.name === "from" || callee.name === "saturate")) {
+      const target = integerNamed(callee.object.name);
+      if (target !== undefined && this.unhidden(callee.object.name)) return this.integerConversion(e, callee, target);
+    }
     const parser = this.parserOf(callee);
     if (parser !== undefined && (e.optional || (callee.kind === "member" && callee.optional))) throw new CompileError("E0505", `'${parser}' is always there, so it is called without '?.'`, e.start, e.end);
     if (parser !== undefined) return this.parse(e, parser);
@@ -4207,6 +4211,22 @@ export class Expressions<C extends Context> implements Union<C> {
     this.ctx.tables().integerCalls.addId(e.id);
     const result = family === "checked" ? this.ctx.tables().typing.unionType([type, "null"]) : family === "overflowing" ? this.ctx.tables().typing.tupleType([type, "boolean"]) : type;
     return { type: result, what };
+  }
+
+  // `u8.from(x)`, x when it fits in a `u8` and null when it doesn't, and `u8.saturate(x)`, x
+  // clamped to the range, where `x as u8` keeps the low bits.
+  /** @throws {CompileError} */
+  private integerConversion(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, target: Integer): { type: Type; what: string } {
+    const what = `'${target}.${callee.name}'`;
+    if (e.optional || callee.optional) throw new CompileError("E0505", `'${target}' is always there, so ${what} is called without '?.'`, e.start, e.end);
+    if (e.typeArgs.length > 0) throw new CompileError("E0106", `${what} takes no type argument`, e.start, e.end);
+    if (e.args.length !== 1) throw new CompileError("E0504", `${what} takes one integer`, e.start, e.end);
+    const read = this.read(e.args[0]!);
+    const t = this.ctx.tables().typing.lower(read);
+    if (!isInteger(t)) throw new CompileError("E0111", `${what} takes an integer, not '${this.ctx.typing().show(t)}'; a float converts with 'as', which rounds toward zero and saturates`, e.args[0]!.start, e.args[0]!.end);
+    this.ctx.tables().integerConversions.addId(e.id);
+    const type: Type = callee.name === "from" ? this.ctx.tables().typing.unionType([target, "null"]) : target;
+    return { type, what };
   }
 
   // The global `parseInt`, `parseFloat`, `Number` and `Number.parse...` a call makes, unless a

@@ -5,7 +5,7 @@ import { cloneExpr, cloneStmt } from "./rebuild.fsh";
 import { bodyOf, type Arenas, type InstanceId, type LocalId } from "./arenas.fsh";
 import { emptyTables, selfOf, type Checked, type Instance, type JumpTarget, type Local, type Type } from "./check.fsh";
 import { crossed as rustCrossing, dropSymbol, rustClassOf, trusted, type Crossing } from "./rust.fsh";
-import { formatPlan, printStream, integerMethod, MATH_CONSTANTS, MATH_FLOAT, REGEX_FLAGS, regexStringType, TCP_OPTIONS, UDP_OPTIONS, type DynTable } from "./values.fsh";
+import { formatPlan, printStream, integerMethod, integerNamed, MATH_CONSTANTS, MATH_FLOAT, REGEX_FLAGS, regexStringType, TCP_OPTIONS, UDP_OPTIONS, type DynTable } from "./values.fsh";
 import { compile as compileRegex, parsePattern, type RegexSyntaxError, type RegexTables } from "./regex.fsh";
 import { Lowering } from "./arithmetic.fsh";
 import { CompileError, locate, sourceOf, type Source } from "./diag.fsh";
@@ -17,7 +17,7 @@ import { made, type PatternInfo } from "./match.fsh";
 import { dispatchOf, HASHED_ARMS, i32Text, type Dispatch } from "./perfect.fsh";
 import { STD_BASE } from "./std.fsh";
 import { infoOf, openapiOf } from "./openapi.fsh";
-import { EMBEDDED, LIVE, idOf, type RecordOf, type Typing, type ArrayRecord, type FixedRecord, TypeMap, TypeSet, isLock, literalText, copyField, type ClassRecord, copyMethod, type InterfaceType, type ClosureType, type FixedType, type RefType, integerInfo, SLEEP, YIELD_NOW, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type InteriorType, type PointerType, type SharedType, type BlockType, type DynType, type Method, type Field, digest, fullDigest, isFloat, isInteger, readsFrom, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type UnionType, type RecursiveType, type LiteralType, type VariantType, isNumeric, type BrandType, type Refinement, refinementWants } from "./typing.fsh";
+import { EMBEDDED, LIVE, idOf, type RecordOf, type Typing, type ArrayRecord, type FixedRecord, TypeMap, TypeSet, isLock, literalText, copyField, type ClassRecord, copyMethod, type InterfaceType, type ClosureType, type FixedType, type RefType, integerInfo, range, SLEEP, YIELD_NOW, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type InteriorType, type PointerType, type SharedType, type BlockType, type DynType, type Method, type Field, digest, fullDigest, isFloat, isInteger, readsFrom, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type UnionType, type RecursiveType, type LiteralType, type VariantType, isNumeric, type BrandType, type Refinement, refinementWants } from "./typing.fsh";
 import { NodeMap, walk, walkWhile, type AnyNode, type NodeSet } from "./nodes.fsh";
 import { boxes, heldAsSeveral, innerOf, keepsAll, keepsPart, membersOf, needsDrop, partOf, partsOf, PlaceFaults, Places, sharedPlace, unboxes } from "./places.fsh";
 import { assignedNames, closureAssigned } from "./flow.fsh";
@@ -2467,6 +2467,46 @@ class Codegen implements PrintHost, ComptimeHost {
     return result;
   }
 
+
+  // `u8.from(x)` and `u8.saturate(x)`: x fits when converting it there and back gives x again
+  // and, between signednesses, neither side is negative; a value that doesn't fit is null, or the
+  // bound on its side.
+  integerConversion(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
+    const callee: Ref<Expr> = e.callee;
+    if (callee.kind !== "member") return "";
+    const from = this.tables.typing.lower(this.valueType(e.args[0]!)) as Integer;
+    const to = integerNamed(callee.object.kind === "ident" ? callee.object.name : "")!;
+    const v = this.value(e.args[0]!);
+    const r = this.cast(v, from, to);
+    const back = this.cast(r, to, from);
+    let fits = this.temp();
+    this.emit(`${fits} = icmp eq ${this.llvm(from)} ${back}, ${v}`);
+    const [x, y] = [integerInfo(from).signed, integerInfo(to).signed];
+    if (x !== y) {
+      const [sign, both] = [this.temp(), this.temp()];
+      this.emit(x ? `${sign} = icmp sge ${this.llvm(from)} ${v}, 0` : `${sign} = icmp sge ${this.llvm(to)} ${r}, 0`);
+      this.emit(`${both} = and i1 ${fits}, ${sign}`);
+      fits = both;
+    }
+    const result = this.temp();
+    if (callee.name === "from") {
+      const option = this.tables.typing.unionType([to, "null"]);
+      const [some, none] = [this.convert(r, to, option), this.convert("zeroinitializer", "null", option)];
+      this.emit(`${result} = select i1 ${fits}, ${this.llvm(option)} ${some}, ${this.llvm(option)} ${none}`);
+      return result;
+    }
+    // Only a negative x can fall below the range.
+    const [min, max] = range(to);
+    let low = "false";
+    if (x) {
+      low = this.temp();
+      this.emit(`${low} = icmp slt ${this.llvm(from)} ${v}, 0`);
+    }
+    const bound = this.temp();
+    this.emit(`${bound} = select i1 ${low}, ${this.llvm(to)} ${min}, ${this.llvm(to)} ${y ? max : -1n}`);
+    this.emit(`${result} = select i1 ${fits}, ${this.llvm(to)} ${r}, ${this.llvm(to)} ${bound}`);
+    return result;
+  }
 
   // An assertion: a panic at the call when it is false, giving its message, or else
   // `assertion failed: ` and its condition as written. The message is made only then, as Rust's is.
@@ -12358,6 +12398,7 @@ class Codegen implements PrintHost, ComptimeHost {
       if (this.tables.asserts.has(e)) return this.assertCall(e);
       if (this.tables.fixedPrints.has(e)) return this.toFixed(e);
       if (this.tables.integerCalls.has(e)) return this.integerMethodCall(e);
+      if (this.tables.integerConversions.has(e)) return this.integerConversion(e);
       if (this.tables.regexCalls.get(e) === "exec" || this.tables.regexCalls.get(e) === "execAt") return this.regexExec(e);
       if (this.tables.regexStringCalls.has(e)) return this.regexString(e, this.tables.regexStringCalls.get(e)!);
       if (this.tables.regexCalls.get(e) === "test" || this.tables.regexCalls.get(e) === "testAt") {

@@ -327,6 +327,8 @@ export type Tables = {
   maths: NodeSet<Expr>;
   // The calls of the integer methods named for how they overflow, as `checkedAdd`.
   integerCalls: NodeSet<Expr>;
+  // The `u8.from(x)` and `u8.saturate(x)` calls, converting between integer types by range.
+  integerConversions: NodeSet<Expr>;
   // The calls a tagged template became, the only calls yet that fill a rest parameter.
   tagCalls: NodeSet<Expr>;
   // The `equals` each class's `===` calls.
@@ -545,6 +547,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     fixedPrints: new NodeSet<Expr>(),
     maths: new NodeSet<Expr>(),
     integerCalls: new NodeSet<Expr>(),
+    integerConversions: new NodeSet<Expr>(),
     tagCalls: new NodeSet<Expr>(),
     equalities: new TypeMap<ClassType, InstanceId>(),
     disposers: new TypeMap<ClassType, InstanceId>(),
