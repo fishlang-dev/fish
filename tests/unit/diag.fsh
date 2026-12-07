@@ -1,7 +1,7 @@
 // A group is made with `compileErrors`, since a `CompileErrors` isn't taken
 // where a `CompileError` is.
 import { join } from "node:path";
-import { CompileError, compileErrors, formatError, shown } from "../../src/diag.fsh";
+import { CompileError, compileErrors, diagnosticsJson, formatError, shown } from "../../src/diag.fsh";
 import { errorsOf } from "../../src/lsp.fsh";
 import { read, root, same } from "./support.fsh";
 
@@ -12,6 +12,23 @@ function src(): string {
 function noted(): CompileError {
   return new CompileError("E0201", "bad", 14, 15, { message: "moved here", start: 4, end: 5 });
 }
+
+test("--json gives each error, a group's one by one, with its file, range, offsets and note", () => {
+  const errors: CompileError[] = [noted()];
+  same(
+    diagnosticsJson(errors, "error", "f.fsh", src()),
+    `{"version":1,"diagnostics":[{"severity":"error","code":"E0201","message":"bad","file":"f.fsh","line":2,"column":5,"endLine":2,"endColumn":6,"start":14,"end":15,"note":{"message":"moved here","file":"f.fsh","line":1,"column":5,"endLine":1,"endColumn":6,"start":4,"end":5}}]}`,
+    "one error with a note",
+  );
+  const group: CompileError[] = [compileErrors([new CompileError("E0201", "first", 4, 5), new CompileError("E0301", "say \"hi\"", 10, 16)])];
+  same(
+    diagnosticsJson(group, "warning", "f.fsh", src()),
+    `{"version":1,"diagnostics":[{"severity":"warning","code":"E0201","message":"first","file":"f.fsh","line":1,"column":5,"endLine":1,"endColumn":6,"start":4,"end":5},{"severity":"warning","code":"E0301","message":"say \\"hi\\"","file":"f.fsh","line":2,"column":1,"endLine":2,"endColumn":7,"start":10,"end":16}]}`,
+    "a group of two",
+  );
+  const none: CompileError[] = [];
+  same(diagnosticsJson(none, "warning", "f.fsh", src()), `{"version":1,"diagnostics":[]}`, "none");
+});
 
 test("an error renders its line with a caret underline", () => {
   same(formatError(new CompileError("E0201", "bad", 14, 15), "f.fsh", src()), ["f.fsh:2:5: error[E0201]: bad", " 2 | use(a)", "   |     ^"].join("\n"), "rendered");

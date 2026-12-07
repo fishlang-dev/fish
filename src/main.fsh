@@ -10,7 +10,7 @@ import { demangled, helperName, namesFrom, namesText, plainName } from "./demang
 import { buildFor, fileCosts, formatFiles, formatMemory, formatTimings, formatUsage, FRONT_END, NATIVE_STAGES, newCompilation, newSession, newTimings, objectsNote, partEnd, partStart, stageEnd, stageStart, STOP_STAGES, stopAfter, type BuildFlag, type Compilation, type Peaks, type Reading, type Session, type Tables, type Timings } from "./compilation.fsh";
 import { expanded, sourced } from "./analysis.fsh";
 import { cachedSession } from "./mathlib.fsh";
-import { CompileError, copyNames, formatError, locate, movedOffset, type Names, type Source } from "./diag.fsh";
+import { CompileError, copyNames, diagnosticsJson, formatError, locate, movedOffset, type Names, type Source } from "./diag.fsh";
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
 import { localDependency, updateLock } from "./dependencies.fsh";
 import { workspaceAbove, workspaceOf, type Member, type Workspace } from "./workspace.fsh";
@@ -3719,11 +3719,14 @@ async function main(): Promise<void> {
       if (values["emit-llvm"] !== true && command !== "check" && values.check !== true) mkdirSync(dirname(out), { recursive: true });
     } catch (e) {
       if (!(e instanceof CompileError)) throw e;
-      console.error(painted(e, relative(process.cwd(), found!), readFileSync(found!, "utf8")));
+      if (command === "build" && values.json === true) console.log(diagnosticsJson([e], "error", relative(process.cwd(), found!), readFileSync(found!, "utf8")));
+      else console.error(painted(e, relative(process.cwd(), found!), readFileSync(found!, "utf8")));
       process.exit(1);
     }
   }
   const llvm = values["emit-llvm"] === true;
+  const asJson = values.json === true;
+  if (asJson && command === "build" && (llvm || values.mobile !== undefined || values.addon === true || values.target === "js")) fail("fishc build: '--json' prints a build's errors and warnings as JSON on stdout, which '--emit-llvm' prints IR to and js, mobile and addon builds don't report through yet; leave it out");
   if (values.sbom === true && (command !== "build" || llvm || values.mobile !== undefined || values.addon === true || values.target === "js")) fail("fishc build: '--sbom' writes a bill of materials beside the binary or library a build links; leave it out of other builds and commands");
   const fuzzFlag = values.runs !== undefined || values["max-time"] !== undefined || values.corpus !== undefined || values.artifacts !== undefined || values.replay !== undefined || values["no-asan"] === true || values.list === true || values.sim === true || values.seed !== undefined || values.seeds !== undefined;
   // A plain build or check goes to a running `fishc daemon`, which builds from what it kept.
@@ -3835,7 +3838,7 @@ async function main(): Promise<void> {
     if (file === undefined || lib !== undefined || llvm || values.static === true || values.target !== undefined || values.sanitize !== undefined || values["pgo-instrument"] === true || values.pgo !== undefined || leaks || profile !== false || links.length > 0) fail(usageOf("build"));
     process.exit(buildAddon(sessionFor(), file!, values.out, release, values.debug === true));
   }
-  if (command !== "build" || target === undefined || values.fix === true || values.json === true || values.rank === true || values.self !== undefined || values.plan !== undefined || values.compare !== undefined || fuzzFlag || (panicName !== "unwind" && panicName !== "abort") || links.some((l) => l.trim() === "") || (libName !== undefined && libName !== "static" && libName !== "shared")) {
+  if (command !== "build" || target === undefined || values.fix === true || values.rank === true || values.self !== undefined || values.plan !== undefined || values.compare !== undefined || fuzzFlag || (panicName !== "unwind" && panicName !== "abort") || links.some((l) => l.trim() === "") || (libName !== undefined && libName !== "static" && libName !== "shared")) {
     if (command !== undefined && command!.endsWith(".fsh")) fail(`fishc: can't find '${command!}'`);
     if (command !== undefined && commandNamed(command!) === undefined) fail(`fishc: '${command!}' isn't a command; run 'fishc help' for the list`);
     fail(command === undefined ? overview() : usageOf(command!));
@@ -3957,7 +3960,8 @@ async function main(): Promise<void> {
         }
         if (image !== undefined) writeFileSync(image, dockerfile(binary, container));
         if (values.sbom === true) writeFileSync(`${named}.cdx.json`, `${indented(sbomOf(target!, process.env.SOURCE_DATE_EPOCH))}\n`);
-        for (const w of warnings) console.error(painted(w, target!, readFileSync(target!, "utf8"), "warning"));
+        if (asJson) console.log(diagnosticsJson(warnings, "warning", target!, readFileSync(target!, "utf8")));
+        else for (const w of warnings) console.error(painted(w, target!, readFileSync(target!, "utf8"), "warning"));
       } catch (e) {
         // A missing header or library for another target is most often a missing or partial sysroot.
         if (e instanceof Error && platform.compile.includes("-target") && e.message.startsWith("clang failed")) throw new Error(`${e.message}\nfishc build: building for ${platform.triple} needs its headers and libraries; check that --sysroot or FISH_SYSROOT names a complete sysroot for it`);
@@ -3965,7 +3969,8 @@ async function main(): Promise<void> {
       }
     }
   } catch (e) {
-    if (e instanceof CompileError) console.error(painted(e, target!, readFileSync(target!, "utf8")));
+    if (e instanceof CompileError && asJson) console.log(diagnosticsJson([e], "error", target!, readFileSync(target!, "utf8")));
+    else if (e instanceof CompileError) console.error(painted(e, target!, readFileSync(target!, "utf8")));
     else console.error((e as { message: string }).message);
     process.exit(1);
   }

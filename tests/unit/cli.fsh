@@ -255,6 +255,29 @@ test("fishc check reports every error, with a closing count, painted only when a
   removed(root);
 }, { timeout: 30_000 });
 
+test("fishc build --json prints errors and warnings as versioned JSON on stdout", () => {
+  const root = scratch("fish-cli-");
+  const p = dir(root, "json", [
+    ["bad.fsh", `function a(): i64 {\n  return "x";\n}\nfunction b(): void {\n  const s: string = 1;\n}\nfunction main() {\n  b();\n  console.log(a());\n}\n`],
+    ["warned.fsh", `function main() {\n  const x = 1;\n}\n`],
+    ["fine.fsh", `function main() {\n  console.log(1);\n}\n`],
+  ]);
+  ran(
+    fishcIn(p, ["build", "bad.fsh", "--json"]),
+    1,
+    `{"version":1,"diagnostics":[{"severity":"error","code":"E0101","message":"type '\\"x\\"' is not assignable to return type 'i64'","file":"bad.fsh","line":2,"column":10,"endLine":2,"endColumn":13,"start":29,"end":32},{"severity":"error","code":"E0101","message":"type 'i64' is not assignable to type 'string'","file":"bad.fsh","line":5,"column":21,"endLine":5,"endColumn":22,"start":77,"end":78}]}\n`,
+    "",
+    "two errors",
+  );
+  const warned = fishcIn(p, ["build", "warned.fsh", "--json"]);
+  assert(warned.code === 0 && warned.err === "", `the warned build: ${warned.code} ${warned.err}`);
+  assert(warned.out.startsWith(`{"version":1,"diagnostics":[{"severity":"warning","code":"W0001","message":"unused variable 'x'`), `the warning: ${warned.out}`);
+  ran(fishcIn(p, ["build", "fine.fsh", "--json"]), 0, `{"version":1,"diagnostics":[]}\n`, "", "a clean build");
+  same(ranOut(join(p, "fine")), "1\n", "the clean build's program");
+  assert(fishcIn(p, ["build", "fine.fsh", "--json", "--emit-llvm"]).err.includes("'--json' prints a build's errors and warnings as JSON"), "--emit-llvm is refused");
+  removed(root);
+}, { timeout: 60_000 });
+
 type Stage = { stage: string; ms: f64; note: string | null };
 
 // Each `--timings` line as its stage, milliseconds and note, up to the table of files; the numbers
