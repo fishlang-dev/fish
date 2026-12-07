@@ -2465,11 +2465,45 @@ interface IntoResponse {
   intoResponse(): Response;
 }
 
-// Serves HTTP/1.1 on hostname and port, or a socket path, each connection on a task of its own.
-async function serve(options: ServeOptions, handler: (req: Request) => Promise<Response>): Promise<void> throws IoError {
+// A running server, as serve gives it once it listens. Dropping it leaves the server running.
+class HttpServer {
+  port: i64;
+  #stopper: AbortController;
+  #ended: Channel<boolean>;
+
+  constructor(port: i64, stopper: AbortController, ended: Channel<boolean>) {
+    this.port = port;
+    this.#stopper = stopper;
+    this.#ended = ended;
+  }
+
+  // Stops the server as a shutdown signal would: nothing new is accepted, requests in flight are
+  // answered and idle connections close. It returns at once; finished settles once that is done.
+  stop(): void {
+    this.#stopper.abort();
+  }
+
+  // Settles once the server has stopped and its last connection has ended; each read is a promise
+  // of its own, so any number of tasks can await it.
+  get finished(): Promise<void> {
+    return __serveFinished(this.#ended.clone());
+  }
+}
+
+// ended is closed, never sent on, so every clone's receive gives null once the server has ended.
+async function __serveFinished(ended: Channel<boolean>): Promise<void> {
+  await ended.receive();
+}
+
+// Serves HTTP/1.1 on hostname and port, or a socket path, each connection on a task of its own,
+// and gives the running server once it listens.
+async function serve(options: ServeOptions, handler: (req: Request) => Promise<Response>): Promise<HttpServer> throws IoError {
   if (__platformServes()) {
+    // A platform's own server runs to its end here, so its handle is already finished.
     await __platformServe(options, handler);
-    return;
+    const over = new Channel<boolean>(1);
+    over.close();
+    return new HttpServer(options.port ?? 0, new AbortController(), over);
   }
   const unix = options.unix;
   if (unix !== null && (options.port !== null || options.hostname !== null)) throw new IoError("serve takes either a 'unix' socket path or a 'port' and 'hostname', not both");
@@ -2511,37 +2545,47 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
   // has a new process listening.
   const given = options.signal;
   const restarted = new AbortController();
-  const stop = AbortSignal.any([given ?? shutdownSignal(), restarted.signal]);
+  const stopper = new AbortController();
+  const stop = AbortSignal.any([given ?? shutdownSignal(), restarted.signal, stopper.signal]);
+  // Each connection's handshake runs in its first read, in its own task and within the limits.
+  let listener: TlsListener;
+  if (ready !== null) listener = ready;
+  else {
+    let made: TcpListener;
+    if (unix !== null) made = await TcpListener.unix(unix);
+    else made = await TcpListener.bind(hostname, port);
+    const tls = options.tls;
+    if (tls !== null) {
+      const why = made.listenTls(tls.cert, tls.key);
+      if (why.length > 0) throw new IoError("serve can't use its tls option: " + why);
+    }
+    listener = new TlsListener(shared({ listener: made }));
+  }
+  const bound = listener.port;
+  const listen = options.onListen;
+  if (listen !== null) listen({ hostname: unix ?? hostname, port: bound });
+  unsafe { fsh_rt_restart_ready() };
+  if (restart) spawn(__serveRestarts(bound, restarted, stop.clone()));
+  const boxed: ServeHandler = handler;
+  // A request with no Host header gets the server's address, an IPv6 one bracketed as in a URL,
+  // or localhost, as curl sends over a socket.
+  const host = unix !== null ? "localhost" : (hostname.includes(":") ? "[" + hostname + "]" : hostname) + ":" + String(bound);
+  const ended = new Channel<boolean>(1);
+  spawn(__serveAccept(listener, boxed, host, stop, limits, unix, ended.clone()));
+  return new HttpServer(bound, stopper, ended);
+}
+
+// serve's accept loop, until its stop signal, then the drain: ended closes once the last
+// connection has ended and the last requests' spans are sent.
+async function __serveAccept(listener: TlsListener, boxed: ServeHandler, host: string, stop: AbortSignal, limits: __serveLimits, unix: string | null, ended: Channel<boolean>): Promise<void> {
   const live = shared({ count: new Atomic(0) });
   {
     // The listener closes as this block ends, so no one new waits while connections drain, unless
     // the program holds a clone of the one it gave.
-    // Each connection's handshake runs in its first read, in its own task and within the limits.
-    let listener: TlsListener;
-    if (ready !== null) listener = ready;
-    else {
-      let made: TcpListener;
-      if (unix !== null) made = await TcpListener.unix(unix);
-      else made = await TcpListener.bind(hostname, port);
-      const tls = options.tls;
-      if (tls !== null) {
-        const why = made.listenTls(tls.cert, tls.key);
-        if (why.length > 0) throw new IoError("serve can't use its tls option: " + why);
-      }
-      listener = new TlsListener(shared({ listener: made }));
-    }
-    const bound = listener.port;
-    const listen = options.onListen;
-    if (listen !== null) listen({ hostname: unix ?? hostname, port: bound });
-    unsafe { fsh_rt_restart_ready() };
-    if (restart) spawn(__serveRestarts(bound, restarted, stop.clone()));
-    const boxed: ServeHandler = handler;
-    // A request with no Host header gets the server's address, an IPv6 one bracketed as in a URL,
-    // or localhost, as curl sends over a socket.
-    const host = unix !== null ? "localhost" : (hostname.includes(":") ? "[" + hostname + "]" : hostname) + ":" + String(bound);
+    const open = listener;
     while (true) {
       try {
-        const conn = await listener.accept(stop.clone());
+        const conn = await open.accept(stop.clone());
         live.count.add(1);
         spawn(Http1.tracked(conn, boxed.clone(), host, stop.clone(), live.clone(), limits.clone()));
       } catch (e) {
@@ -2554,8 +2598,9 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
   if (unix !== null) unixUnlink(unix);
   // ponytail: polls until the last connection ends; a wait group would wake at once.
   while (live.count.load() > 0) await sleep(10);
-  // The last requests' spans go out before serve returns, since the program may end right after.
+  // The last requests' spans go out before finished settles, since the program may end right after.
   if (limits.trace && __traceOn()) await __traceSend();
+  ended.close();
 }
 
 declare function fsh_rt_budget_new(maxBytes: i64, maxTasks: i64, maxCpuMs: i64): i64;
@@ -6730,7 +6775,7 @@ const HIDDEN_NAMES = [...URL_NAMES, "TypeError", "Date", "RangeError", "Html", "
 // std's top-level names for its own code: a program can't use them as std means them, so no
 // suggestion offers them.
 export const STD_INTERNAL = new Set(["Http1", "HttpHead", "serveConnection", "Http2", "Http2Hpack", "Http2Stream"]);
-const HTTP_NAMES = ["fetch", "serve", "Router", "StateRouter", "RouteParams", "IntoResponse", "ServerWebSocket", "WebSocketSender", "WebSocketOptions", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit", "FormData", "File", "FormDataEntryValue"];
+const HTTP_NAMES = ["fetch", "serve", "HttpServer", "Router", "StateRouter", "RouteParams", "IntoResponse", "ServerWebSocket", "WebSocketSender", "WebSocketOptions", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit", "FormData", "File", "FormDataEntryValue"];
 
 // The one std function whose body differs per program: it goes with the program's own code.
 export function programMade(name: string): boolean {
