@@ -520,3 +520,26 @@ test("fishc test --shard runs one slice of the test files and refuses a malforme
   assert(bad.code === 2 && bad.err.includes("--shard takes <index>/<count>"), shown(bad));
   removed(root);
 }, { timeout: 60_000 });
+
+test("fishc test --repeat runs each test n times and names one that fails only sometimes as flaky, with its count", () => {
+  const root = scratch("fish-test-");
+  const flaky = `import { appendFileSync, readFileSync } from "node:fs";
+function main() {}
+test("steady", () => {});
+test("sometimes", () => {
+  appendFileSync("runs.txt", "x");
+  assert(readFileSync("runs.txt", "utf8").length % 2 === 0, "an odd run");
+});
+test("never", () => {
+  assert(false, "always");
+});
+`;
+  const dir = pkg(root, "repeated", [["src/main.fsh", flaky]]);
+  const got = fishcTest(dir, ["--repeat", "4", "--jobs", "1"]);
+  assert(got.code === 1, shown(got));
+  assert(got.out.startsWith("ok src/main.fsh > steady (4 runs)\nflaky src/main.fsh > sometimes: failed 2 of 4 runs\n"), shown(got));
+  assert(got.out.includes("an odd run") && got.out.includes("FAIL src/main.fsh > never\n") && got.out.endsWith("1 passed, 1 failed, 1 flaky\n"), shown(got));
+  const refused = fishcTest(dir, ["--repeat", "0"]);
+  assert(refused.code === 2 && refused.err.includes("--repeat takes a whole number"), shown(refused));
+  removed(root);
+}, { timeout: 60_000 });

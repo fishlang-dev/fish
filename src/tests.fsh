@@ -523,8 +523,9 @@ export const LIMIT: usize = 10_000;
 // too, each test started natively says how long it ran, and the counts how long the run took. With
 // `coverage`, each test's run leaves its counts beside the build, where `profilesOf` says, and the
 // run reports them that way. `shard`, from `--shard <index>/<count>`, picks the slice of the test
-// files the run builds.
-export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean; showOutput: boolean; coverage?: Reporter; shard?: { index: usize; count: usize } };
+// files the run builds. `repeat`, from `--repeat <n>`, runs each test that many times, a test
+// failing in some runs and passing in others reported as flaky.
+export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean; showOutput: boolean; coverage?: Reporter; repeat: usize; shard?: { index: usize; count: usize } };
 
 // Where the tests of a coverage build at `binary` leave their counts, one file per process.
 export const profilesOf = (binary: string): string => join(dirname(binary), "profiles");
@@ -626,7 +627,7 @@ function shownLimit(ms: usize): string {
 
 // The run's defaults: the standard limit, and a test per core.
 export function runDefaults(): RunOptions {
-  return { timeout: LIMIT, jobs: availableParallelism() as usize, sim: false, seed: 1 as u64, seeds: 1, docs: true, interpret: false, showOutput: false };
+  return { timeout: LIMIT, jobs: availableParallelism() as usize, sim: false, seed: 1 as u64, seeds: 1, docs: true, interpret: false, showOutput: false, repeat: 1 };
 }
 
 // Why a passing test skipped itself, from `skip: <why>` as the last line it printed; a `skip:` line
@@ -647,7 +648,8 @@ function outcome(text: string, code: i64, late: boolean, signal: string | null, 
 
 // Runs each of `tests` in the program `binary`, as many at once as `options.jobs`, and reports them
 // in order: `ok`, `FAIL` or `skip`, the file and the name, a failed test's output or a skipped test's
-// reason, then the counts, noting
+// reason, then the counts; with `options.repeat` above 1, one line per test after all its runs,
+// `flaky` with how many failed when some did and some didn't, and noting
 // each test's process group in `running` while it runs. A test past its own limit, or the run's, has
 // its group killed; once a test exits, the rest of its group is killed, as a child it left behind
 // would otherwise hold its output open, and the verdict is the test's own. A test `known` holds by
@@ -664,7 +666,7 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
       }
     }
   } else {
-    for (let ti: usize = 0; ti < tests.length; ti++) cases.push({ testAt: ti, seed: undefined });
+    for (let ti: usize = 0; ti < tests.length; ti++) for (let k: usize = 0; k < options.repeat; k++) cases.push({ testAt: ti, seed: undefined });
   }
   const width = Math.min(options.jobs as i64, cases.length as i64);
   let flight: Running[] = [];
@@ -680,6 +682,9 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
   let shown: usize = 0;
   let failed = 0;
   let skipped = 0;
+  let flaky = 0;
+  // With `--repeat`, a test's runs sit together in `cases` and are reported as one line.
+  const per: usize = options.sim ? 1 : options.repeat;
   while (true) {
     while (next < cases.length && (flight.length as i64) < width) {
       const at = next;
@@ -694,7 +699,27 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
         done[at] = { passed: false, output: `the test couldn't be run: ${e instanceof Error ? e.message : (e as IoError).message}\n` };
       }
     }
-    while (shown < cases.length) {
+    while (shown < cases.length && per > 1) {
+      if (!done.slice(shown as i64, (shown + per) as i64).every((d) => d !== undefined)) break;
+      const test: Ref<Test> = tests[cases[shown]!.testAt]!;
+      let fails: usize = 0;
+      let first = "";
+      for (let k = shown; k < shown + per; k++) {
+        const o: Ref<Outcome> = done[k]!;
+        if (o.passed) continue;
+        if (fails === 0) first = o.output;
+        fails++;
+      }
+      const why = fails === 0 ? skipReason(done[shown]!.output) : undefined;
+      if (why !== undefined) skipped++;
+      else if (fails === per) failed++;
+      else if (fails > 0) flaky++;
+      const verdict = why !== undefined ? `skip` : fails === 0 ? "ok" : fails === per ? "FAIL" : "flaky";
+      const counted = why !== undefined ? `: ${why}` : fails > 0 && fails < per ? `: failed ${fails} of ${per} runs` : ` (${per} runs)`;
+      process.stdout.write(`${verdict} ${test.module.file} > ${test.name}${counted}\n${first}`);
+      shown += per;
+    }
+    while (shown < cases.length && per === 1) {
       const o: Ref<Outcome | undefined> = done[shown];
       if (o === undefined) break;
       const c: Ref<RunCase> = cases[shown]!;
@@ -742,6 +767,7 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
     done[event.at] = o.passed && ran.expect !== undefined ? printed(both[0], ran.expect!) : o;
   }
   const total = options.showOutput ? ` in ${Math.round(performance.now() - begun) as i64} ms` : "";
-  console.log(`${cases.length - failed - skipped} passed, ${failed} failed${skipped > 0 ? `, ${skipped} skipped` : ""}${total}`);
-  return failed > 0 ? 1 : 0;
+  const reported = cases.length / per;
+  console.log(`${reported - failed - skipped - flaky} passed, ${failed} failed${flaky > 0 ? `, ${flaky} flaky` : ""}${skipped > 0 ? `, ${skipped} skipped` : ""}${total}`);
+  return failed > 0 || flaky > 0 ? 1 : 0;
 }
