@@ -660,11 +660,9 @@ function timersRunAsync(ids: Mut<Ids>, written: Mut<Stmt[]>, timerMains: Mut<Tab
   let returnType: TypeNode | undefined = undefined;
   if (main.returnType !== undefined) {
     const returns = cloneTypeNode(main.returnType!);
-    if (returns.kind === "ref" && returns.name === "void") {
-      const start = returns.start;
-      const end = returns.end;
-      returnType = { id: nextId(ids), kind: "ref", name: "Promise", args: [returns], start, end };
-    } else returnType = returns;
+    const start = returns.start;
+    const end = returns.end;
+    returnType = { id: nextId(ids), kind: "ref", name: "Promise", args: [returns], start, end };
   }
   let rewrites = new Rewrites();
   timerMains.add(rewrites.replaceFunc(main, { ...main, async: true, returnType }));
@@ -2538,7 +2536,8 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
       const mainInstance = this.instanceOf(mainId);
       const started = this.tables.arenas.instanceOf(mainInstance).returns;
       const future = this.recOf(started);
-      if ((future !== undefined && future.kind === "future" ? future.gives : started) !== "void") throw new CompileError("E0405", "main() can't return a value yet", main.start, main.end);
+      const gives = future !== undefined && future.kind === "future" ? future.gives : started;
+      if (gives !== "void" && gives !== "i32") throw new CompileError("E0405", "main() returns nothing or an i32 exit code; annotate it `main(): i32`", main.start, main.end);
     }
     if (this.library) {
       let exported: BodyId[] = [];
