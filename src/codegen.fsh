@@ -509,6 +509,7 @@ class Codegen implements PrintHost, ComptimeHost {
   src: string;
   file: string;
   release: boolean;
+  overflowWraps: boolean;
   panic: "unwind" | "abort";
   library: boolean;
   sources: Source[];
@@ -680,6 +681,7 @@ class Codegen implements PrintHost, ComptimeHost {
 
     this.instances = checked.instances;
 
+    this.overflowWraps = options.release && checked.tables.session.build?.overflowChecks !== true;
     this.tables = checked.tables;
 
     this.unwinds = options.panic === "abort" ? "uwtable" : UNWINDS;
