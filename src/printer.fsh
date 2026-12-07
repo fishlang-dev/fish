@@ -2238,8 +2238,11 @@ class Printer {
         return src.slice(p.start as i64, p.end as i64);
       case "typed":
         return [this.pattern(p.target, "target", path, src), ": ", this.type(p.type, "type", path, src)];
-      case "at":
-        return [this.pattern(p.target, "target", path, src), " @ ", this.pattern(p.pattern, "pattern", path, src)];
+      case "at": {
+        // `@` binds tighter than `|`, so an alternative after it keeps its parentheses.
+        const inner = this.pattern(p.pattern, "pattern", path, src);
+        return [this.pattern(p.target, "target", path, src), " @ ", p.pattern.kind === "or" ? ["(", inner, ")"] : inner];
+      }
       case "variant":
         return this.variantPattern(p, path, src);
       case "or":
