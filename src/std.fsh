@@ -6604,7 +6604,7 @@ const BYTE_STATICS = ["fromBase64", "fromHex"];
 const URL_NAMES = ["URL", "URLSearchParams"];
 const STREAM_NAMES = ["ReadableStream", "WritableStream", "ReadableStreamDefaultReader", "WritableStreamDefaultWriter", "ReadableStreamDefaultController", "ReadableStreamReadResult", "UnderlyingSource", "UnderlyingSink"];
 // std's names a program may declare its own of, which std's own code then reaches under another.
-const HIDDEN_NAMES = [...URL_NAMES, "TypeError", "Date", "RangeError", "Html", "File", "FormData"];
+const HIDDEN_NAMES = [...URL_NAMES, "TypeError", "Date", "RangeError", "Html", "File", "FormData", "lastError"];
 // std's top-level names for its own code: a program can't use them as std means them, so no
 // suggestion offers them.
 export const STD_INTERNAL = new Set(["Http1", "HttpHead", "serveConnection", "Http2", "Http2Hpack", "Http2Stream"]);
@@ -17365,7 +17365,7 @@ type Renaming = { kind: "helpers" } | { kind: "own"; names: Set<string> } | { ki
 // The name `renaming` gives a node of kind `kind` named `name`, if it renames it.
 function renameOf(renaming: Ref<Renaming>, kind: string, name: string): string | undefined {
   if (renaming.kind === "json") return (kind === "ref" || kind === "typeAlias") && name === "JsonValue" ? JSON_VALUE_NAME : undefined;
-  if (renaming.kind === "own") return (kind === "class" || kind === "ident" || kind === "ref") && renaming.names.has(name) ? `std ${name}` : undefined;
+  if (renaming.kind === "own") return (kind === "class" || kind === "function" || kind === "ident" || kind === "ref") && renaming.names.has(name) ? `std ${name}` : undefined;
   const helper = kind === "function" || kind === "ident" || kind === "typeAlias" || kind === "ref" || kind === "field" || kind === "method" || kind === "member";
   if (!helper || !/^__(array|iter|promise|timer|timeout|router|url|date|number|cell)/.test(name)) return undefined;
   let out = "";
