@@ -46,7 +46,8 @@ import { compare, formatComparison, formatReport, readReport, sources, survey, t
 import { explain } from "./codes.fsh";
 import { functionsIn, lineRange } from "./explain.fsh";
 import { breakingChanges } from "./breaking.fsh";
-import { jsonSchemaOf, openapiOf, type LeftOut } from "./openapi.fsh";
+import { infoOf, jsonSchemaOf, openapiOf, type LeftOut } from "./openapi.fsh";
+import { mockDocument, mockServer, unservable } from "./mock.fsh";
 import { clientOf, typesOf } from "./client.fsh";
 import { bindHeader } from "./bindc.fsh";
 import { heapDiffFiles } from "./heap.fsh";
@@ -2616,6 +2617,42 @@ function openapiFile(file: string, out: string | undefined, client = false, aske
   return process.exit(0);
 }
 
+// `fishc mock`: serves the OpenAPI document of `file`'s routes, or `file` itself when it is a
+// document, from the mock server on `port`, its answers made from `seed`.
+/** @throws {Error | IoError} */
+function mockFile(file: string, port: string, seed: string): never {
+  let src = "";
+  try {
+    src = readFileSync(file, "utf8");
+  } catch (e) {
+    fail(`fishc mock: can't read '${file}': ${(e as { message: string }).message}`);
+  }
+  let document = resolve(file);
+  if (file.endsWith(".fsh")) {
+    try {
+      let looked: string[] = [];
+      // A check read back from the cache would hold no routes.
+      const kept = new Queries(file, undefined, new Map<string, string>()).checked(sessionWith(false, false, true), looked, undefined);
+      const info = infoOf(file);
+      const made = openapiOf(kept.checked.tables, info.title, info.version);
+      const left = made.left.length;
+      if (left > 0) console.error(`fishc mock: ${left} route${left === 1 ? " is" : "s are"} left out; 'fishc openapi ${file}' says why`);
+      document = mockDocument(made.document);
+    } catch (e) {
+      if (e instanceof CompileError) console.error(painted(e, file, src));
+      else console.error((e as { message: string }).message);
+      process.exit(1);
+    }
+  } else {
+    const why = unservable(src);
+    if (why !== undefined) {
+      console.error(`fishc mock: '${file}' isn't an OpenAPI document: ${why}`);
+      process.exit(1);
+    }
+  }
+  process.exit(runScript(mockServer(), [document, port, seed]));
+}
+
 // The time each of a build's `stages` took, printed when the build was timed, with the files it
 // went to, and written as JSON where `--timings-json` asks.
 function reportTimings(session: Ref<Session>, stages: Ref<string[]>, start: f64) {
@@ -3193,6 +3230,7 @@ async function main(): Promise<void> {
           list: { type: "boolean" },
           sim: { type: "boolean" },
           seed: { type: "string" },
+          port: { type: "string" },
           seeds: { type: "string" },
           "no-doc": { type: "boolean" },
           coverage: { type: "boolean" },
@@ -3284,6 +3322,14 @@ async function main(): Promise<void> {
     if (values.fn !== undefined && values.line !== undefined) fail("fishc explain-borrows: give '--fn' or '--line', not both");
     if (values.json === true && values.html === true) fail("fishc explain-borrows: give '--json' or '--html', not both");
     explainFile(named!, values.fn, values.line, values.json === true ? "json" : values.html === true ? "html" : "text");
+  }
+  if (command === "mock") {
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "port" && k !== "seed")) fail(usageOf("mock"));
+    const port = values.port ?? "4010";
+    const seed = values.seed ?? "1";
+    if (!/^\d{1,5}$/.test(port) || (parseInt(port) ?? 0) > 65535) fail(`fishc mock: '--port ${port}' isn't a port; give one from 0 to 65535, 0 for any free one`);
+    if (!/^\d{1,9}$/.test(seed)) fail(`fishc mock: '--seed ${seed}' isn't a seed; give a whole number below 1000000000`);
+    mockFile(named!, port, seed);
   }
   if (command === "learn") {
     const sub = positionals.length > 1 ? positionals[1] : undefined;
