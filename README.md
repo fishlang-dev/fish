@@ -124,7 +124,9 @@ fishc build server.fsh -o server --release
 curl localhost:8080/hello/ada    # hello, ada
 ```
 
-The [design doc](https://claude.ai/code/artifact/f1446df3-4947-4955-8ef3-ea443fe6a719) is the source of
+`examples/` holds small programs to start from, each a package of its own that the unit tests
+build and run: `hello`, `wordcount` (standard input), `search` (arguments and files) and `greeter`
+(an HTTP service). The [design doc](https://claude.ai/code/artifact/f1446df3-4947-4955-8ef3-ea443fe6a719) is the source of
 truth for the language: what each feature means and why.
 
 ## Building fishc
