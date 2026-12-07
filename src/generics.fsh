@@ -10,7 +10,8 @@ import type { ClassNode, Expr, Id, Param, Span, TypeMember, TypeNode, TypeParam 
 import { paramName, unboxedClosure } from "./resolve.fsh";
 import { inferredRef, type Candidate } from "./ownership.fsh";
 import { perInstance, perInstanceStandIn } from "./typefns.fsh";
-import { INTERIORS, ITERATOR, TypeSet, TypeMap, digest, type RegexType, type FunctionType, type Bound, type ClassType, type InterfaceType, type ObjectType, type RefType, type Type, type VariantType, type Typing } from "./typing.fsh";
+import { stdModuleAt } from "./program.fsh";
+import { INTERIORS, ITERATOR, TypeSet, TypeMap, digest, isNumeric, type RegexType, type FunctionType, type Bound, type ClassType, type InterfaceType, type ObjectType, type RefType, type Type, type VariantType, type Typing } from "./typing.fsh";
 import { NodeMap, NodeSet, forEachChild, nextId, renumberTypeNode, Rewrites, walkWhile, type AnyNode, type Ids, type SiteTable } from "./nodes.fsh";
 import { literalRetyped } from "./unions.fsh";
 import { cloneClassNode, cloneTypeNode, cloneTypeParam, rebuiltTypeNode } from "./rebuild.fsh";
@@ -547,6 +548,24 @@ export function checkBound(type: Type, bound: Type, members: Mut<Members>, at: R
   throw new CompileError("E0107", `type '${members.typingView().show(type)}' does not satisfy the constraint '${members.typingView().show(bound)}'${reason !== "" ? `: ${reason}` : ""}`, at.start, at.end);
 }
 
+// std:mmap's `PlainData` bound holds a type argument to a type any bytes are a valid value of,
+// since a mapped view reads a file's bytes as it: a number, a `@c` struct (whose fields its own
+// layout checks), or a fixed array of those. A placeholder passes, as each instance checks again.
+/** @throws {CompileError} */
+function checkPlainData(tables: Ref<Tables>, constraint: Ref<TypeNode>, type: Type, at: Ref<Span>) {
+  if (constraint.kind !== "ref" || constraint.name.replace(/-fsh\d+$/, "") !== "PlainData" || stdModuleAt(tables.files, constraint.start) !== "std:mmap") return;
+  if (!plainData(tables.typing, type)) throw new CompileError("E0107", `a memory-mapped view reads a file's bytes as its elements, so they must be plain data: a number, a '@c' struct or a fixed array of those, not '${tables.typing.show(type)}'`, at.start, at.end);
+}
+
+function plainData(typing: Ref<Typing>, t: Type): boolean {
+  if (isNumeric(t)) return true;
+  if (typeof t === "string") return false;
+  const r = typing.rec(t);
+  if (r.kind === "param") return r.concrete === undefined || plainData(typing, r.concrete);
+  if (r.kind === "fixed") return plainData(typing, r.element);
+  return r.kind === "class" && r.c === true;
+}
+
 // Whether `t` has no type parameter in it, as `fishc layout` asks of the instances a program has.
 export function isConcrete(typing: Ref<Typing>, t: Type): boolean {
   let c = new Concreteness();
@@ -1035,6 +1054,7 @@ export class Instancing<H extends InstancingHost> {
       bounded.set(p.name, bindings.get(p.name)!);
       let members = this.host.members();
       checkBound(bindings.get(p.name)!, bound, members, at);
+      checkPlainData(this.host.tables, p.constraint, bindings.get(p.name)!, at);
     }
     // A type parameter only an arrow's own parameters decided is still the definition's
     // placeholder, which the arrow was typed with; a body calling itself passes its placeholder
@@ -1694,6 +1714,7 @@ export class GenericClasses<H extends GenericClassesHost> {
         if (perInstanceStandIn(this.host.tables.typing, bound)) continue;
         let members = this.host.members();
         checkBound(scope.get(p.name)!, bound, members, use.at);
+        checkPlainData(this.host.tables, p.constraint, scope.get(p.name)!, use.at);
       }
     }
     this.host.layout(id);
