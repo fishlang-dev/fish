@@ -501,6 +501,8 @@ type Pad = { label: string; caught: string };
 // how many catches and scopes enclosed it.
 // How a way out of a `finally` region carries on once the `finally` has run: on to a label, as
 // a jump out through more scopes, as a return of what `slot` keeps, or as a raise of it.
+// The bit a generator's state carries while `return()` resumes it, above every resume point.
+const CLOSING = 536870912;
 type Resume = { how: "branch" | "jump" | "return" | "error"; to: string; depth: usize; slot: string; type: Type };
 type Region = { label: string; chosen: string; exits: { key: string; resume: Resume }[]; start: usize; handlers: usize; depth: usize; floor: usize; slots: Map<string, { slot: string; type: Type }> };
 
@@ -1189,6 +1191,7 @@ class Codegen implements PrintHost, ComptimeHost {
       this.unsteady = unsteady;
       const statements = apart !== undefined ? this.tables.arenas.loweredMut(apart).body.splice(0) : this.tables.arenas.bodyMut(bodyId).body.splice(0);
       try {
+        this.closedHere();
         for (const each of statements) this.statement(each);
       } finally {
         if (apart !== undefined) this.tables.arenas.loweredMut(apart).body = statements;
@@ -1232,7 +1235,13 @@ class Codegen implements PrintHost, ComptimeHost {
         const resumes = [this.resuming!.start, ...this.resuming!.resumes].map((at, i) => `i32 ${i}, label %${at}`).join(" ");
         const frame = this.pushFrame(instance);
         for (const pushed of frame) this.allocas.push(pushed);
-        this.allocas.push("  %resumed = load i32, ptr %state");
+        // A generator `return()` resumes carries CLOSING in its state, which it goes on from as
+        // from any other: the state is read without it.
+        if (this.closable()) {
+          this.allocas.push("  %resumed.raw = load i32, ptr %state");
+          this.allocas.push(`  %closing = icmp sge i32 %resumed.raw, ${CLOSING}`);
+          this.allocas.push(`  %resumed = and i32 %resumed.raw, ${CLOSING - 1}`);
+        } else this.allocas.push("  %resumed = load i32, ptr %state");
         this.allocas.push(`  switch i32 %resumed, label %${finished} [ ${resumes} ]`);
         // A generator taking values through `next(x)` is given one, and whether it was.
         const sends = resumed.kind === "generator" ? resumed.sends : undefined;
@@ -5579,7 +5588,11 @@ class Codegen implements PrintHost, ComptimeHost {
       this.emit(`br label %${end}`);
     }
     this.startBlock(loop);
-    this.exits.set(stmtKey(s), { exit: end, next: test, depth: this.scopes.length });
+    // A `break` ends the generator through `return()`, so its `finally` blocks run.
+    const g = this.tables.typing.rec(generator);
+    const closes = g.async !== true && g.returns === undefined;
+    const broken = closes ? this.label() : end;
+    this.exits.set(stmtKey(s), { exit: broken, next: test, depth: this.scopes.length });
     this.scopes.push({ transient: false, held: [] });
     this.reserve(local);
     const slot2 = this.slot(local);
@@ -5595,6 +5608,11 @@ class Codegen implements PrintHost, ComptimeHost {
     this.drop(this.scopes.length - 1);
     this.scopes.pop();
     this.emit(`br label %${test}`);
+    if (closes) {
+      this.startBlock(broken);
+      this.closeGenerator(generator, at, right);
+      this.emit(`br label %${end}`);
+    }
     this.startBlock(end);
     this.drop(this.scopes.length - 1);
     this.scopes.pop();
@@ -5759,6 +5777,7 @@ class Codegen implements PrintHost, ComptimeHost {
     const line = `ret ${this.resultType(this.current)} ${this.yieldedAs(result)}`;
     this.emit(line);
     this.startBlock(at);
+    this.closedHere();
     if (!used) {
       this.dropSent();
       return "";
@@ -5775,6 +5794,54 @@ class Codegen implements PrintHost, ComptimeHost {
     return "%sent";
   }
 
+
+  // Whether the generator being emitted can be ended early by `return()`: a synchronous one
+  // returning no value, whose ending gives `{ done: true }`.
+  closable(this: Mut<this>): boolean {
+    const g = this.cur().generator;
+    if (this.resuming === undefined || g === undefined) return false;
+    const r = this.tables.typing.rec(g);
+    return r.async !== true && r.returns === undefined;
+  }
+
+  // Where a generator goes on, `return()` leaves instead, as a `return` there would: through
+  // every `finally` around it, dropping what is live.
+  closedHere(this: Mut<this>) {
+    if (!this.closable()) return;
+    const [quit, go] = [this.label(), this.label()];
+    this.emit(`br i1 %closing, label %${quit}, label %${go}`);
+    this.startBlock(quit);
+    this.leave(undefined);
+    this.startBlock(go);
+  }
+
+  // `g.return()`: a generator suspended at a `yield` resumes there to leave; one not started or
+  // finished is finished. Either way it gives `{ done: true }`.
+  closeGenerator(this: Mut<this>, generator: GeneratorType, at: string, raising: Ref<Expr>): string {
+    const g = this.tables.typing.rec(generator);
+    const [state, was, live] = [this.temp(), this.temp(), this.temp()];
+    this.emit(`${state} = getelementptr ${this.llvm(generator)}, ptr ${at}, i32 0, i32 0`);
+    this.emit(`${was} = load i32, ptr ${state}`);
+    this.emit(`${live} = icmp sge i32 ${was}, 0`);
+    const [resume, skip, join] = [this.label(), this.label(), this.label()];
+    this.emit(`br i1 ${live}, label %${resume}, label %${skip}`);
+    this.startBlock(resume);
+    const closing = this.temp();
+    this.emit(`${closing} = or i32 ${was}, ${CLOSING}`);
+    this.emit(`store i32 ${closing}, ptr ${state}`);
+    const ran = this.resume(generator, at, raising);
+    const ranEnd = this.block;
+    this.emit(`br label %${join}`);
+    this.startBlock(skip);
+    const finished = this.answer(undefined, g.yields, g.returns);
+    const skipEnd = this.block;
+    this.emit(`br label %${join}`);
+    this.startBlock(join);
+    const result = this.temp();
+    const type = this.tables.typing.nextResult(g.yields, g.returns);
+    this.emit(`${result} = phi ${this.llvm(type)} [ ${ran}, %${ranEnd} ], [ ${finished}, %${skipEnd} ]`);
+    return result;
+  }
 
   // Drops a value `next(x)` sent that nothing takes.
   dropSent(this: Mut<this>) {
@@ -12770,7 +12837,7 @@ class Codegen implements PrintHost, ComptimeHost {
       if (e.callee.kind === "member" && generator?.kind === "generator") {
         const sent = (e.args.length > 0 ? this.owned(e.args[0]!) : undefined);
         const receiver2 = this.receiver(e.callee.object);
-        const result = this.resume(this.valueType(e.callee.object) as GeneratorType, receiver2, e, sent);
+        const result = e.callee.name === "return" ? this.closeGenerator(this.valueType(e.callee.object) as GeneratorType, receiver2, e) : this.resume(this.valueType(e.callee.object) as GeneratorType, receiver2, e, sent);
         const type = this.tables.typing.nextResult(generator.yields, generator.returns);
         if (!this.cur().types.has(e) && this.needsDrop(type)) this.pending.push({ v: result, type });
         return result;
