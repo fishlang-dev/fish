@@ -4977,7 +4977,10 @@ class Codegen implements PrintHost, ComptimeHost {
         return;
       }
       if (getter !== undefined) {
-        const line = `call void @fsh_rt_panic(ptr ${cg.cString(`panicked at ${cg.where({ start: cg.bodyAt(getter).start, end: cg.bodyAt(getter).end })}:\ncannot set '${f.name}' through a Dyn: '${cg.tables.typing.show(type)}' gives it with a getter alone\n`)})`;
+        const at = cg.where({ start: cg.bodyAt(getter).start, end: cg.bodyAt(getter).end });
+        const message = `panicked at ${at}:\ncannot set '${f.name}' through a Dyn: '${cg.tables.typing.show(type)}' gives it with a getter alone\n`;
+        const text = cg.cString(message);
+        const line = `call void @fsh_rt_panic(ptr ${text})`;
         cg.unwinding(line);
         cg.emit("unreachable");
         return;
