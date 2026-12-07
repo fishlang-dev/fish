@@ -1,0 +1,617 @@
+
+#include <openssl/ssl.h>
+#include <openssl/err.h>
+#include <openssl/pem.h>
+#include <openssl/x509v3.h>
+#include <openssl/evp.h>
+#include <openssl/hmac.h>
+#include <openssl/core_names.h>
+#include <openssl/kdf.h>
+#include <openssl/params.h>
+#include <openssl/ecdsa.h>
+
+// A stream's SSL object, or a listener's context its connections are made from. A clone of a
+// stream may read on one thread while another writes, and OpenSSL's calls on one SSL object
+// mustn't overlap, so each call holds the lock; none holds it while waiting.
+typedef struct { SSL_CTX *ctx; SSL *ssl; pthread_mutex_t lock; } fsh_tls;
+
+// OpenSSL writes to the socket itself, without the MSG_NOSIGNAL Linux needs to keep a closed
+// peer from ending the program with SIGPIPE, so the signal is held back on this thread while it
+// works, and one that came is taken. macOS sockets are made with SO_NOSIGPIPE.
+#ifdef __APPLE__
+#define FSH_TLS_QUIET(before) (void)(before)
+#define FSH_TLS_LOUD(before) (void)(before)
+#else
+#define FSH_TLS_QUIET(before) fsh_tls_quiet(&(before))
+#define FSH_TLS_LOUD(before) fsh_tls_loud(&(before))
+static void fsh_tls_quiet(sigset_t *before) {
+  sigset_t pipe_only;
+  sigemptyset(&pipe_only);
+  sigaddset(&pipe_only, SIGPIPE);
+  pthread_sigmask(SIG_BLOCK, &pipe_only, before);
+}
+static void fsh_tls_loud(sigset_t *before) {
+  sigset_t pending, pipe_only;
+  sigemptyset(&pipe_only);
+  sigaddset(&pipe_only, SIGPIPE);
+  sigpending(&pending);
+  if (sigismember(&pending, SIGPIPE) && !sigismember(before, SIGPIPE)) {
+    int taken;
+    sigwait(&pipe_only, &taken);
+  }
+  pthread_sigmask(SIG_SETMASK, before, NULL);
+}
+#endif
+
+// The error codes for the certificate failures a client meets most.
+static const char *fsh_tls_code(long verify) {
+  switch (verify) {
+    case X509_V_ERR_HOSTNAME_MISMATCH:
+    case X509_V_ERR_IP_ADDRESS_MISMATCH: return "ERR_TLS_CERT_ALTNAME_INVALID";
+    case X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY: return "UNABLE_TO_GET_ISSUER_CERT_LOCALLY";
+    case X509_V_ERR_UNABLE_TO_VERIFY_LEAF_SIGNATURE: return "UNABLE_TO_VERIFY_LEAF_SIGNATURE";
+    case X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT: return "DEPTH_ZERO_SELF_SIGNED_CERT";
+    case X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN: return "SELF_SIGNED_CERT_IN_CHAIN";
+    case X509_V_ERR_CERT_HAS_EXPIRED: return "CERT_HAS_EXPIRED";
+    case X509_V_ERR_CERT_NOT_YET_VALID: return "CERT_NOT_YET_VALID";
+    default: return "EPROTO";
+  }
+}
+
+// What a failed SSL call means, with the lock held: 0 to wait, the way to wait in *writing; 1 for
+// the end of the stream, when reading; or 5 with the reason. number is errno from the call.
+static int32_t fsh_tls_failed(fsh_tls *t, int ret, int number, int reading, const char *syscall, int32_t *writing, fsh_str **message) {
+  int error = SSL_get_error(t->ssl, ret);
+  if (error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE) {
+    *writing = error == SSL_ERROR_WANT_WRITE;
+    return 0;
+  }
+  int handshake = !SSL_is_init_finished(t->ssl);
+  if (error == SSL_ERROR_ZERO_RETURN && reading) return 1;
+  long verify = SSL_get_verify_result(t->ssl);
+  char text[320];
+  int32_t failed;
+  if (verify != X509_V_OK) {
+    snprintf(text, sizeof text, "certificate verify failed: %s", X509_verify_cert_error_string(verify));
+    failed = fsh_io_parts(message, text, fsh_tls_code(verify), syscall, NULL);
+  } else if (error == SSL_ERROR_SYSCALL && number != 0) {
+    errno = number;
+    failed = fsh_io_failed(message, reading ? "can't read" : "can't write", syscall);
+  } else if (error == SSL_ERROR_SYSCALL || error == SSL_ERROR_ZERO_RETURN) {
+    failed = fsh_io_parts(message, handshake ? "the connection closed during the TLS handshake" : "the peer closed the TLS connection", "ECONNRESET", syscall, NULL);
+  } else {
+    const char *why = ERR_reason_error_string(ERR_peek_last_error());
+    snprintf(text, sizeof text, "%s: %s", handshake ? "the TLS handshake failed" : "TLS failed", why ? why : "unknown error");
+    failed = fsh_io_parts(message, text, "EPROTO", syscall, NULL);
+  }
+  ERR_clear_error();
+  return failed;
+}
+
+static int32_t fsh_tls_read(fsh_socket *s, int64_t max, fsh_task *task, fsh_array *out, fsh_str **message) {
+  fsh_tls *t = s->tls;
+  char buffer[65536];
+  size_t n = 0;
+  int32_t writing = 0, done = 2;
+  sigset_t before;
+  pthread_mutex_lock(&t->lock);
+  FSH_TLS_QUIET(before);
+  ERR_clear_error();
+  errno = 0;
+  int ok = SSL_read_ex(t->ssl, buffer, (size_t)(max < (int64_t)sizeof buffer ? max : (int64_t)sizeof buffer), &n);
+  if (!ok) done = fsh_tls_failed(t, ok, errno, 1, "read", &writing, message);
+  FSH_TLS_LOUD(before);
+  pthread_mutex_unlock(&t->lock);
+  if (done == 2) {
+    char *data = fsh_rt_alloc(n);
+    memcpy(data, buffer, n);
+    *out = (fsh_array){data, (int64_t)n, (int64_t)n};
+    return 1;
+  }
+  if (done == 1) *out = (fsh_array){NULL, 0, 0};
+  if (done == 0) fsh_io_wait(s->fd, writing, task);
+  return done;
+}
+
+// Sends what is left past *written, finishing the handshake first, so writing nothing finishes
+// it alone. A retried SSL_write_ex is given the same bytes, as OpenSSL requires.
+static int32_t fsh_tls_write(fsh_socket *s, fsh_array *bytes, int64_t *written, fsh_task *task, fsh_str **message) {
+  fsh_tls *t = s->tls;
+  int32_t writing = 0, done = 1;
+  sigset_t before;
+  pthread_mutex_lock(&t->lock);
+  FSH_TLS_QUIET(before);
+  ERR_clear_error();
+  errno = 0;
+  if (!SSL_is_init_finished(t->ssl)) {
+    int ok = SSL_do_handshake(t->ssl);
+    if (ok != 1) done = fsh_tls_failed(t, ok, errno, 0, "write", &writing, message);
+  }
+  while (done == 1 && *written < bytes->length) {
+    size_t n = 0;
+    errno = 0;
+    int ok = SSL_write_ex(t->ssl, bytes->data + *written, (size_t)(bytes->length - *written), &n);
+    if (ok) *written += (int64_t)n;
+    else done = fsh_tls_failed(t, ok, errno, 0, "write", &writing, message);
+  }
+  FSH_TLS_LOUD(before);
+  pthread_mutex_unlock(&t->lock);
+  if (done == 0) fsh_io_wait(s->fd, writing, task);
+  return done;
+}
+
+static fsh_tls *fsh_tls_new(SSL_CTX *ctx, SSL *ssl) {
+  fsh_tls *t = fsh_rt_alloc(sizeof(fsh_tls));
+  t->ctx = ctx;
+  t->ssl = ssl;
+  pthread_mutex_init(&t->lock, NULL);
+  return t;
+}
+
+static const fsh_tls_ops fsh_tls_calls;
+
+// A listener's new connection, which handshakes as the server inside its first read or write.
+static int fsh_tls_accepted(fsh_socket *listener, fsh_socket *conn) {
+  fsh_tls *l = listener->tls;
+  pthread_mutex_lock(&l->lock);
+  SSL *ssl = SSL_new(l->ctx);
+  pthread_mutex_unlock(&l->lock);
+  if (!ssl) return 0;
+  SSL_set_fd(ssl, conn->fd);
+  SSL_set_accept_state(ssl);
+  conn->tls = fsh_tls_new(NULL, ssl);
+  conn->tls_ops = &fsh_tls_calls;
+  return 1;
+}
+
+// Sends close_notify when it can without waiting, so the peer sees a clean end.
+static void fsh_tls_release(fsh_socket *s) {
+  fsh_tls *t = s->tls;
+  if (t->ssl) {
+    sigset_t before;
+    FSH_TLS_QUIET(before);
+    if (SSL_is_init_finished(t->ssl)) SSL_shutdown(t->ssl);
+    SSL_free(t->ssl);
+    ERR_clear_error();
+    FSH_TLS_LOUD(before);
+  }
+  SSL_CTX_free(t->ctx);
+  pthread_mutex_destroy(&t->lock);
+  fsh_rt_free(t);
+  s->tls = NULL;
+}
+
+// A half-close's close_notify, sent once the handshake is done; one that would wait is dropped,
+// as release drops it, and the FIN that follows still ends the stream.
+static void fsh_tls_shutdown(fsh_socket *s) {
+  fsh_tls *t = s->tls;
+  sigset_t before;
+  pthread_mutex_lock(&t->lock);
+  FSH_TLS_QUIET(before);
+  if (t->ssl && SSL_is_init_finished(t->ssl)) SSL_shutdown(t->ssl);
+  ERR_clear_error();
+  FSH_TLS_LOUD(before);
+  pthread_mutex_unlock(&t->lock);
+}
+
+static const fsh_tls_ops fsh_tls_calls = { fsh_tls_read, fsh_tls_write, fsh_tls_accepted, fsh_tls_release, fsh_tls_shutdown };
+
+static SSL_CTX *fsh_tls_context(int server) {
+  SSL_CTX *ctx = SSL_CTX_new(server ? TLS_server_method() : TLS_client_method());
+  if (!ctx) return NULL;
+  SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+  // A peer that closes without close_notify ends the stream, as HTTP servers often do.
+  SSL_CTX_set_options(ctx, SSL_OP_IGNORE_UNEXPECTED_EOF);
+  if (!server) SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+  return ctx;
+}
+
+// The client context trusting the system's certificates, made once, since loading them takes a
+// while: OpenSSL's default paths, which a Homebrew OpenSSL points at the bundle it keeps.
+static SSL_CTX *fsh_tls_system;
+static pthread_once_t fsh_tls_system_once = PTHREAD_ONCE_INIT;
+static void fsh_tls_system_load(void) {
+  fsh_tls_system = fsh_tls_context(0);
+  if (fsh_tls_system) SSL_CTX_set_default_verify_paths(fsh_tls_system);
+}
+
+// A BIO over a string's bytes.
+static BIO *fsh_tls_bio(fsh_str *pem) {
+  return BIO_new_mem_buf(pem->bytes, (int)pem->length);
+}
+
+static fsh_str *fsh_tls_said(const char *text) {
+  return fsh_rt_str_from_cstring(text);
+}
+
+// Whether a name is a DNS host name: dot-separated labels of 1 to 63 letters, digits, hyphens and
+// underscores, at most 253 bytes. What isn't one is refused here, before OpenSSL sees it.
+// OpenSSL 4 refuses a few more, such as one-character names and labels starting or ending with
+// a hyphen, which OpenSSL 3 checks against the certificate; those fail closed with the same error.
+static int fsh_tls_host_name(const char *host) {
+  size_t length = strlen(host), label = 0;
+  if (length == 0 || length > 253) return 0;
+  for (const char *c = host; *c; c++) {
+    if (*c == '.') {
+      if (label == 0) return 0;
+      label = 0;
+    } else if ((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '-' || *c == '_') {
+      if (++label > 63) return 0;
+    } else return 0;
+  }
+  return label > 0;
+}
+
+// Starts TLS as the client on a connected stream, verifying the server's certificate for name, a
+// host name or an IP address, against the PEM certificates in ca, or the system's when ca is
+// empty, as the ca option takes it. Gives why it can't, or an empty string.
+fsh_str *fsh_rt_tls_client(fsh_socket *s, fsh_str *name, fsh_str *ca, fsh_str *alpn) {
+  if (s->sim) return fsh_tls_said("TLS is not supported in simulation mode (FISH_SIM_SEED)");
+  // A second session would replace the first, leaking it and racing a read through a clone.
+  if (s->tls) return fsh_tls_said("the stream already speaks TLS");
+  char *host = fsh_rt_str_cstring(name);
+  if (!host || !host[0]) {
+    fsh_rt_free(host);
+    return fsh_tls_said("the server name to verify is empty or holds a NUL byte");
+  }
+  SSL_CTX *ctx;
+  if (fsh_len(ca) == 0) {
+    pthread_once(&fsh_tls_system_once, fsh_tls_system_load);
+    ctx = fsh_tls_system;
+    if (ctx) SSL_CTX_up_ref(ctx);
+  } else {
+    ctx = fsh_tls_context(0);
+    int trusted = 0;
+    if (ctx) {
+      BIO *bio = fsh_tls_bio(ca);
+      X509 *cert;
+      while ((cert = PEM_read_bio_X509(bio, NULL, NULL, NULL))) {
+        X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx), cert);
+        X509_free(cert);
+        trusted++;
+      }
+      BIO_free(bio);
+      ERR_clear_error();
+    }
+    if (ctx && !trusted) {
+      SSL_CTX_free(ctx);
+      fsh_rt_free(host);
+      return fsh_tls_said("the 'ca' option holds no PEM certificate");
+    }
+  }
+  SSL *ssl = ctx ? SSL_new(ctx) : NULL;
+  if (!ssl) {
+    SSL_CTX_free(ctx);
+    fsh_rt_free(host);
+    ERR_clear_error();
+    return fsh_tls_said("can't set up TLS");
+  }
+  SSL_set_fd(ssl, s->fd);
+  SSL_set_connect_state(ssl);
+  // An absolute name's trailing dot names the same host. An address is checked
+  // against the certificate's IP addresses and isn't sent as SNI, which takes only names. Any
+  // name OpenSSL can't check against fails here, since a connection without the check would
+  // take any certificate a trusted CA signed.
+  size_t length = strlen(host);
+  if (length > 1 && host[length - 1] == '.') host[--length] = 0;
+  unsigned char address[16];
+  int checked;
+  if (inet_pton(AF_INET, host, address) == 1 || inet_pton(AF_INET6, host, address) == 1) checked = X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host);
+  else checked = fsh_tls_host_name(host) && SSL_set_tlsext_host_name(ssl, host) && X509_VERIFY_PARAM_set1_host(SSL_get0_param(ssl), host, 0);
+  if (!checked) {
+    char text[400];
+    snprintf(text, sizeof text, "'%.200s' isn't a host name or IP address a certificate can be checked against", host);
+    SSL_free(ssl);
+    SSL_CTX_free(ctx);
+    fsh_rt_free(host);
+    ERR_clear_error();
+    return fsh_tls_said(text);
+  }
+  fsh_rt_free(host);
+  // The protocols offered, as "h2,http/1.1", in the wire form ALPN sends: each name after its length.
+  if (fsh_len(alpn) > 0) {
+    char *list = fsh_rt_str_cstring(alpn);
+    unsigned char wire[256];
+    size_t at = 0, from = 0, n = list ? strlen(list) : 0;
+    for (size_t i = 0; list && i <= n; i++) {
+      if (i < n && list[i] != ',') continue;
+      size_t len = i - from;
+      if (len > 0 && len < 256 && at + 1 + len <= sizeof wire) {
+        wire[at++] = (unsigned char)len;
+        memcpy(wire + at, list + from, len);
+        at += len;
+      }
+      from = i + 1;
+    }
+    fsh_rt_free(list);
+    if (at > 0) SSL_set_alpn_protos(ssl, wire, (unsigned int)at);
+  }
+  s->tls = fsh_tls_new(ctx, ssl);
+  s->tls_ops = &fsh_tls_calls;
+  return fsh_tls_said("");
+}
+
+// A server's choice from what a client offers: h2 before http/1.1, and nothing when it offers
+// neither, so a client that asked for something else carries on without ALPN.
+static int fsh_tls_alpn_select(SSL *ssl, const unsigned char **out, unsigned char *outlen, const unsigned char *in, unsigned int inlen, void *arg) {
+  static const unsigned char ours[] = "\x02h2\x08http/1.1";
+  (void)ssl;
+  (void)arg;
+  if (SSL_select_next_proto((unsigned char **)out, outlen, ours, sizeof ours - 1, in, inlen) == OPENSSL_NPN_NEGOTIATED) return SSL_TLSEXT_ERR_OK;
+  return SSL_TLSEXT_ERR_NOACK;
+}
+
+// The protocol ALPN chose for a stream once its handshake is done, or an empty string.
+fsh_str *fsh_rt_tls_protocol(fsh_socket *s) {
+  const unsigned char *p = NULL;
+  unsigned int n = 0;
+  if (s->tls && ((fsh_tls *)s->tls)->ssl) SSL_get0_alpn_selected(((fsh_tls *)s->tls)->ssl, &p, &n);
+  char text[256];
+  if (!p || n >= sizeof text) n = 0;
+  if (n > 0) memcpy(text, p, n);
+  text[n] = 0;
+  return fsh_tls_said(text);
+}
+
+// A server context for the PEM certificate chain in cert and its private key in key, or NULL with
+// why it can't be made in *why.
+static SSL_CTX *fsh_tls_server(fsh_str *cert, fsh_str *key, const char **why) {
+  SSL_CTX *ctx = fsh_tls_context(1);
+  if (!ctx) {
+    *why = "can't set up TLS";
+    return NULL;
+  }
+  *why = NULL;
+  BIO *bio = fsh_tls_bio(cert);
+  X509 *leaf = PEM_read_bio_X509(bio, NULL, NULL, NULL);
+  if (!leaf || !SSL_CTX_use_certificate(ctx, leaf)) *why = "the TLS 'cert' holds no PEM certificate";
+  X509_free(leaf);
+  X509 *more;
+  while (!*why && (more = PEM_read_bio_X509(bio, NULL, NULL, NULL))) {
+    if (!SSL_CTX_add0_chain_cert(ctx, more)) X509_free(more);
+  }
+  BIO_free(bio);
+  if (!*why) {
+    bio = fsh_tls_bio(key);
+    EVP_PKEY *pkey = PEM_read_bio_PrivateKey(bio, NULL, NULL, NULL);
+    BIO_free(bio);
+    if (!pkey || !SSL_CTX_use_PrivateKey(ctx, pkey)) *why = "the TLS 'key' holds no PEM private key";
+    else if (!SSL_CTX_check_private_key(ctx)) *why = "the TLS 'key' isn't the private key of the 'cert' certificate";
+    EVP_PKEY_free(pkey);
+  }
+  ERR_clear_error();
+  if (*why) {
+    SSL_CTX_free(ctx);
+    return NULL;
+  }
+  SSL_CTX_set_alpn_select_cb(ctx, fsh_tls_alpn_select, NULL);
+  return ctx;
+}
+
+// A certificate name as Node's X509Certificate gives it: an attribute a line, with control
+// characters escaped, so none holds the separator fsh_rt_tls_session puts between fields.
+static void fsh_tls_name(BIO *out, X509_NAME *name) {
+  X509_NAME_print_ex(out, name, 0, (XN_FLAG_SEP_MULTILINE | XN_FLAG_FN_SN | ASN1_STRFLGS_ESC_2253 | ASN1_STRFLGS_ESC_CTRL | ASN1_STRFLGS_UTF8_CONVERT) & ~ASN1_STRFLGS_ESC_MSB);
+}
+
+// What a stream's TLS session agreed, once its handshake is done, as fields each ended by a \001
+// byte: the version, the cipher suite and the ALPN protocol, then, when the peer sent a
+// certificate, its subject, issuer, start and end of validity and SHA-256 fingerprint. Otherwise
+// why it can't, with no \001 in it.
+fsh_str *fsh_rt_tls_session(fsh_socket *s) {
+  fsh_tls *t = s->tls;
+  if (!t || !t->ssl) return fsh_tls_said("the stream doesn't speak TLS");
+  BIO *out = BIO_new(BIO_s_mem());
+  if (!out) return fsh_tls_said("can't read the TLS session");
+  pthread_mutex_lock(&t->lock);
+  if (!SSL_is_init_finished(t->ssl)) {
+    pthread_mutex_unlock(&t->lock);
+    BIO_free(out);
+    return fsh_tls_said("the TLS handshake hasn't finished; it runs in the stream's first read or write");
+  }
+  const unsigned char *alpn = NULL;
+  unsigned int n = 0;
+  SSL_get0_alpn_selected(t->ssl, &alpn, &n);
+  BIO_printf(out, "%s\001%s\001", SSL_get_version(t->ssl), SSL_get_cipher_name(t->ssl));
+  if (alpn && n > 0) BIO_write(out, alpn, (int)n);
+  BIO_write(out, "\001", 1);
+  X509 *peer = SSL_get0_peer_certificate(t->ssl);
+  if (peer) {
+    unsigned char md[EVP_MAX_MD_SIZE];
+    unsigned int length = 0;
+    fsh_tls_name(out, X509_get_subject_name(peer));
+    BIO_write(out, "\001", 1);
+    fsh_tls_name(out, X509_get_issuer_name(peer));
+    BIO_write(out, "\001", 1);
+    ASN1_TIME_print(out, X509_get0_notBefore(peer));
+    BIO_write(out, "\001", 1);
+    ASN1_TIME_print(out, X509_get0_notAfter(peer));
+    BIO_write(out, "\001", 1);
+    if (X509_digest(peer, EVP_sha256(), md, &length)) {
+      for (unsigned int i = 0; i < length; i++) BIO_printf(out, i == 0 ? "%02X" : ":%02X", md[i]);
+    }
+    BIO_write(out, "\001", 1);
+  }
+  pthread_mutex_unlock(&t->lock);
+  BIO_write(out, "", 1);
+  char *text = NULL;
+  BIO_get_mem_data(out, &text);
+  fsh_str *said = fsh_tls_said(text);
+  BIO_free(out);
+  ERR_clear_error();
+  return said;
+}
+
+// Has a listener's connections speak TLS as the server, with the PEM certificate chain in cert
+// and its private key in key. Gives why it can't, or an empty string.
+fsh_str *fsh_rt_tls_listen(fsh_socket *listener, fsh_str *cert, fsh_str *key) {
+  if (listener->sim) return fsh_tls_said("TLS is not supported in simulation mode (FISH_SIM_SEED)");
+  const char *why;
+  SSL_CTX *ctx = fsh_tls_server(cert, key, &why);
+  if (!ctx) return fsh_tls_said(why);
+  listener->tls = fsh_tls_new(ctx, NULL);
+  listener->tls_ops = &fsh_tls_calls;
+  return fsh_tls_said("");
+}
+
+// Swaps a TLS listener's context for one made from a new certificate chain and key, once they're
+// checked, so connections accepted from then on use them. Each open connection's SSL object holds
+// its own reference to the context it was made from, so freeing the old one here drops none.
+fsh_str *fsh_rt_tls_reload(fsh_socket *listener, fsh_str *cert, fsh_str *key) {
+  fsh_tls *t = listener->tls;
+  if (!t || t->ssl) return fsh_tls_said("the listener doesn't speak TLS");
+  const char *why;
+  SSL_CTX *ctx = fsh_tls_server(cert, key, &why);
+  if (!ctx) return fsh_tls_said(why);
+  pthread_mutex_lock(&t->lock);
+  SSL_CTX *old = t->ctx;
+  t->ctx = ctx;
+  pthread_mutex_unlock(&t->lock);
+  SSL_CTX_free(old);
+  return fsh_tls_said("");
+}
+
+// Into out, 32 bytes, 16 for MD5 and 20 for SHA-1: SHA-256 of data (0), HMAC-SHA-256 of data keyed by key (1),
+// PBKDF2-HMAC-SHA-256 of the password key salted with data over rounds (2), MD5 of data (3), or
+// SHA-1 of data (4).
+// 1 when OpenSSL did it; each call's own success value is checked, as they differ.
+int64_t fsh_rt_crypto_digest(int64_t which, const uint8_t *key, int64_t key_length, const uint8_t *data, int64_t length, int64_t rounds, uint8_t *out) {
+  unsigned int n = 0;
+  int ok = 0;
+  switch (which) {
+    case 0: ok = EVP_Digest(data, (size_t)length, out, &n, EVP_sha256(), NULL) == 1 && n == 32; break;
+    case 1: ok = HMAC(EVP_sha256(), key, (int)key_length, data, (size_t)length, out, &n) != NULL && n == 32; break;
+    case 2: ok = rounds > 0 && rounds <= INT_MAX && PKCS5_PBKDF2_HMAC((const char *)key, (int)key_length, data, (int)length, (int)rounds, EVP_sha256(), 32, out) == 1; break;
+    case 3: ok = EVP_Digest(data, (size_t)length, out, &n, EVP_md5(), NULL) == 1 && n == 16; break;
+    case 4: ok = EVP_Digest(data, (size_t)length, out, &n, EVP_sha1(), NULL) == 1 && n == 20; break;
+  }
+  ERR_clear_error();
+  return ok;
+}
+
+// std:auth's JWT algorithms by number: HS256 (0), HS384 (1), HS512 (2), RS256 (3), ES256 (4) and
+// EdDSA (5), whose Ed25519 hashes inside the signature.
+static const EVP_MD *fsh_jwt_md(int64_t which) {
+  return which == 1 ? EVP_sha384() : which == 2 ? EVP_sha512() : which == 5 ? NULL : EVP_sha256();
+}
+
+// A PEM key of the kind the algorithm signs with: RSA, P-256 or Ed25519, or NULL.
+static EVP_PKEY *fsh_jwt_key(int64_t which, const uint8_t *key, int64_t length, int private) {
+  BIO *b = BIO_new_mem_buf(key, (int)length);
+  if (b == NULL) return NULL;
+  EVP_PKEY *k = private ? PEM_read_bio_PrivateKey(b, NULL, NULL, NULL) : PEM_read_bio_PUBKEY(b, NULL, NULL, NULL);
+  BIO_free(b);
+  if (k == NULL) return NULL;
+  char group[32] = "";
+  size_t n = 0;
+  int fits = which == 3 ? EVP_PKEY_is_a(k, "RSA") && EVP_PKEY_get_bits(k) >= 2048
+    : which == 4 ? EVP_PKEY_is_a(k, "EC") && EVP_PKEY_get_utf8_string_param(k, OSSL_PKEY_PARAM_GROUP_NAME, group, sizeof group, &n) == 1 && strcmp(group, "prime256v1") == 0
+    : EVP_PKEY_is_a(k, "ED25519");
+  if (!fits) { EVP_PKEY_free(k); return NULL; }
+  return k;
+}
+
+// Signs data with the key into out, which holds 1024 bytes, giving the signature's length; -1
+// when the key isn't one the algorithm takes. ES256's is JWS's 64 bytes of r then s, not DER.
+int64_t fsh_rt_crypto_sign(int64_t which, const uint8_t *key, int64_t key_length, const uint8_t *data, int64_t length, uint8_t *out) {
+  int64_t made = -1;
+  if (which <= 2) {
+    unsigned int n = 0;
+    if (HMAC(fsh_jwt_md(which), key, (int)key_length, data, (size_t)length, out, &n) != NULL) made = n;
+    ERR_clear_error();
+    return made;
+  }
+  EVP_PKEY *k = fsh_jwt_key(which, key, key_length, 1);
+  EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+  uint8_t der[1024];
+  size_t n = sizeof der;
+  if (k != NULL && ctx != NULL && EVP_DigestSignInit(ctx, NULL, fsh_jwt_md(which), NULL, k) == 1 && EVP_DigestSign(ctx, der, &n, data, (size_t)length) == 1) {
+    if (which != 4) { memcpy(out, der, n); made = (int64_t)n; }
+    else {
+      const uint8_t *at = der;
+      ECDSA_SIG *sig = d2i_ECDSA_SIG(NULL, &at, (long)n);
+      if (sig != NULL && BN_bn2binpad(ECDSA_SIG_get0_r(sig), out, 32) == 32 && BN_bn2binpad(ECDSA_SIG_get0_s(sig), out + 32, 32) == 32) made = 64;
+      ECDSA_SIG_free(sig);
+    }
+  }
+  EVP_MD_CTX_free(ctx);
+  EVP_PKEY_free(k);
+  ERR_clear_error();
+  return made;
+}
+
+// Whether sig is data's signature under the key: 1 when it is, 0 when it isn't, -1 when the key
+// isn't one the algorithm takes. An HMAC is compared in constant time.
+int64_t fsh_rt_crypto_verify(int64_t which, const uint8_t *key, int64_t key_length, const uint8_t *data, int64_t length, const uint8_t *sig, int64_t sig_length) {
+  if (which <= 2) {
+    uint8_t mac[EVP_MAX_MD_SIZE];
+    unsigned int n = 0;
+    int64_t ok = HMAC(fsh_jwt_md(which), key, (int)key_length, data, (size_t)length, mac, &n) != NULL && (int64_t)n == sig_length && CRYPTO_memcmp(mac, sig, n) == 0;
+    ERR_clear_error();
+    return ok;
+  }
+  EVP_PKEY *k = fsh_jwt_key(which, key, key_length, 0);
+  if (k == NULL) { ERR_clear_error(); return -1; }
+  uint8_t der[128];
+  const uint8_t *given = sig;
+  size_t given_length = (size_t)sig_length;
+  int64_t ok = 0;
+  int shaped = 1;
+  if (which == 4) {
+    shaped = 0;
+    ECDSA_SIG *es = sig_length == 64 ? ECDSA_SIG_new() : NULL;
+    BIGNUM *r = es != NULL ? BN_bin2bn(sig, 32, NULL) : NULL;
+    BIGNUM *s = es != NULL ? BN_bin2bn(sig + 32, 32, NULL) : NULL;
+    if (r != NULL && s != NULL && ECDSA_SIG_set0(es, r, s) == 1) {
+      uint8_t *at = der;
+      int n = i2d_ECDSA_SIG(es, &at);
+      if (n > 0) { given = der; given_length = (size_t)n; shaped = 1; }
+    } else { BN_free(r); BN_free(s); }
+    ECDSA_SIG_free(es);
+  }
+  EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+  if (shaped && ctx != NULL && EVP_DigestVerifyInit(ctx, NULL, fsh_jwt_md(which), NULL, k) == 1) ok = EVP_DigestVerify(ctx, given, given_length, data, (size_t)length) == 1;
+  EVP_MD_CTX_free(ctx);
+  EVP_PKEY_free(k);
+  ERR_clear_error();
+  return ok;
+}
+
+// A password's hash into out: argon2id (0) with a KiB of memory, b passes and c lanes, run on one
+// thread, or scrypt (1) with N = a, r = b and p = c. 1 when done, 0 when the parameters were
+// refused, -1 when this OpenSSL has no Argon2, which came in 3.2.
+int64_t fsh_rt_crypto_kdf(int64_t kind, const uint8_t *password, int64_t password_length, const uint8_t *salt, int64_t salt_length, int64_t a, int64_t b, int64_t c, uint8_t *out, int64_t out_length) {
+  int64_t ok = 0;
+  if (kind == 1) ok = EVP_PBE_scrypt((const char *)password, (size_t)password_length, salt, (size_t)salt_length, (uint64_t)a, (uint64_t)b, (uint64_t)c, (uint64_t)1 << 31, out, (size_t)out_length) == 1;
+  else {
+#if OPENSSL_VERSION_NUMBER >= 0x30200000L
+    EVP_KDF *kdf = EVP_KDF_fetch(NULL, "ARGON2ID", NULL);
+    EVP_KDF_CTX *ctx = kdf != NULL ? EVP_KDF_CTX_new(kdf) : NULL;
+    if (ctx == NULL) ok = -1;
+    else {
+      uint32_t memory = (uint32_t)a, passes = (uint32_t)b, lanes = (uint32_t)c, threads = 1;
+      OSSL_PARAM params[] = {
+        OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_PASSWORD, (void *)password, (size_t)password_length),
+        OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_SALT, (void *)salt, (size_t)salt_length),
+        OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_ITER, &passes),
+        OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_THREADS, &threads),
+        OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_ARGON2_LANES, &lanes),
+        OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_ARGON2_MEMCOST, &memory),
+        OSSL_PARAM_construct_end(),
+      };
+      ok = EVP_KDF_derive(ctx, out, (size_t)out_length, params) == 1;
+    }
+    EVP_KDF_CTX_free(ctx);
+    EVP_KDF_free(kdf);
+#else
+    ok = -1;
+#endif
+  }
+  ERR_clear_error();
+  return ok;
+}
+
+// Why the crypto calls can't work: nothing, with OpenSSL linked.
+const char *fsh_rt_crypto_missing(void) {
+  return "";
+}

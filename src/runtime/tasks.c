@@ -1,0 +1,885 @@
+// A queue holding fewer than least tasks is passed over without its lock.
+static fsh_task *fsh_pop(fsh_queue *q, int64_t least) {
+  if (__atomic_load_n(&q->count, __ATOMIC_RELAXED) < least) return NULL;
+  fsh_queue_lock(q);
+  fsh_task *t = NULL;
+  if (q->count >= least) {
+    t = q->ring[q->head];
+    q->head = (q->head + 1) % q->capacity;
+    __atomic_store_n(&q->count, q->count - 1, __ATOMIC_RELAXED);
+  }
+  fsh_queue_unlock(q);
+  return t;
+}
+
+static void fsh_pool_task(fsh_task *t);
+
+// Wakes a parked worker unless one is already looking for a task. The counts are sequentially
+// consistent against a parking worker's, which counts itself idle before it reads fsh_queued:
+// either this sees it idle, or it sees the task queued and doesn't wait.
+static void fsh_notify(void) {
+  if (__atomic_load_n(&fsh_searching, __ATOMIC_SEQ_CST) > 0 || __atomic_load_n(&fsh_idle, __ATOMIC_SEQ_CST) == 0) return;
+  // Taking the lock waits out a worker between counting itself idle and waiting; the signal is
+  // sent after, so the worker it wakes doesn't then wait for the lock.
+  pthread_mutex_lock(&fsh_park);
+  pthread_mutex_unlock(&fsh_park);
+  pthread_cond_signal(&fsh_parked);
+}
+
+static fsh_task **fsh_sim_ready = NULL;
+static int64_t fsh_sim_ready_count = 0, fsh_sim_ready_cap = 0;
+
+static void fsh_sim_ready_push(fsh_task *t) {
+  if (fsh_sim_ready_count == fsh_sim_ready_cap) {
+    int64_t cap = fsh_sim_ready_cap ? fsh_sim_ready_cap * 2 : 64;
+    fsh_sim_ready = realloc(fsh_sim_ready, (size_t)cap * sizeof(fsh_task *));
+    fsh_sim_ready_cap = cap;
+  }
+  fsh_sim_ready[fsh_sim_ready_count++] = t;
+}
+
+// Queues a task: on the waking worker's own queue, or from any other thread on the shared
+// one, then lets a parked worker know. A blocking task goes to the blocking pool instead.
+static void fsh_schedule(fsh_task *t) {
+  if (fsh_sim_active) {
+    fsh_sim_ready_push(t);
+    return;
+  }
+  if (t->blocking) return fsh_pool_task(t);
+  if (fsh_worker >= 0) fsh_push(&fsh_queues[fsh_worker], t);
+  else if (!fsh_push_checked(&fsh_injected, t, 1)) return;
+  __atomic_fetch_add(&fsh_queued, 1, __ATOMIC_SEQ_CST);
+  fsh_notify();
+}
+
+struct fsh_group;
+static void fsh_group_done(struct fsh_group *g, fsh_task *t, int32_t result);
+void fsh_rt_group_release(struct fsh_group *g);
+
+void fsh_task_release(fsh_task *t) {
+  if (__atomic_sub_fetch(&t->refs, 1, __ATOMIC_ACQ_REL) > 0) return;
+  if (t->outcome == 1 || t->outcome == 2) t->drop_output(fsh_output(t));
+  fsh_rt_str_release(t->panic);
+  fsh_rt_group_release(t->group);
+  fsh_rt_free(t);
+}
+
+// A waker: runs the task again soon. Waking one being polled has it polled again after.
+void fsh_rt_wake(fsh_task *t) {
+  for (;;) {
+    int32_t state = __atomic_load_n(&t->state, __ATOMIC_ACQUIRE);
+    if (state == FSH_IDLE) {
+      if (__atomic_compare_exchange_n(&t->state, &state, FSH_QUEUED, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return fsh_schedule(t);
+    } else if (state == FSH_RUNNING) {
+      if (__atomic_compare_exchange_n(&t->state, &state, FSH_NOTIFIED, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
+    } else return;
+  }
+}
+
+static fsh_alive_shard *fsh_shard_of(fsh_task *t) {
+  return &fsh_alive[(uint64_t)t->id % FSH_ALIVE_SHARDS];
+}
+
+// Takes a task off its list, under that list's lock.
+static void fsh_unlink(fsh_task *t) {
+  if (t->prev) t->prev->next = t->next;
+  else fsh_shard_of(t)->head = t->next;
+  if (t->next) t->next->prev = t->prev;
+  t->prev = t->next = NULL;
+}
+
+// Polls a task once. Pending, it waits for a wake, or goes round again if one came while it
+// ran. Finished, its output is kept and whoever awaits it is woken. A panic in main, or in the
+// timer task, ends the program; in a spawned task, it ends only that task, its frame dropped
+// where it stopped and its reason kept for whoever awaits it, as tokio's tasks do.
+static void fsh_run(fsh_task *t) {
+  __atomic_store_n(&t->state, FSH_RUNNING, __ATOMIC_RELEASE);
+  __atomic_fetch_add(&t->polls, 1, __ATOMIC_RELAXED);
+  uint32_t seq = __atomic_load_n(&t->wait_seq, __ATOMIC_RELAXED);
+  __atomic_store_n(&t->wait_seq, seq + 1, __ATOMIC_RELAXED);
+  __atomic_thread_fence(__ATOMIC_RELEASE);
+  __atomic_store_n(&t->await_site, NULL, __ATOMIC_RELAXED);
+  __atomic_store_n(&t->await_target, 0, __ATOMIC_RELAXED);
+  __atomic_store_n(&t->awaiting, NULL, __ATOMIC_RELAXED);
+  __atomic_store_n(&t->wait_seq, seq + 2, __ATOMIC_RELEASE);
+  // A task's stack starts at its own root, whoever polls it, and a panic it unwound with leaves
+  // its frames behind for this reset to drop.
+  fsh_frame *frames = fsh_rt_frames;
+  const char *spawned = fsh_spawned_at;
+  fsh_task *current = fsh_current;
+  fsh_rt_frames = NULL;
+  fsh_spawned_at = t->spawned;
+  fsh_current = t;
+  int32_t result = t->poll(t, t->memory);
+  fsh_rt_frames = frames;
+  fsh_spawned_at = spawned;
+  fsh_current = current;
+  // The timer task registers itself in its own poll, so this sees it set by now.
+  int32_t announced = t == fsh_main_task || t == __atomic_load_n(&fsh_timeouts_task, __ATOMIC_ACQUIRE);
+  if (result == 3 && announced) {
+    pthread_mutex_lock(&fsh_alive_lock);
+    fsh_panic_began = 1;
+    fsh_panicked = 1;
+    pthread_cond_broadcast(&fsh_finished);
+    pthread_mutex_unlock(&fsh_alive_lock);
+    return;
+  }
+  if (result == 3) {
+    t->drop(t->memory);
+    t->panic = fsh_rt_str_from_cstring(fsh_reason);
+  }
+  if (result == 0) {
+    int32_t running = FSH_RUNNING;
+    if (__atomic_compare_exchange_n(&t->state, &running, FSH_IDLE, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
+    __atomic_store_n(&t->state, FSH_QUEUED, __ATOMIC_RELEASE);
+    return fsh_schedule(t);
+  }
+  fsh_alive_shard *shard = fsh_shard_of(t);
+  pthread_mutex_lock(&shard->lock);
+  t->outcome = result;
+  __atomic_store_n(&t->state, FSH_DONE, __ATOMIC_RELEASE);
+  fsh_unlink(t);
+  fsh_task *joiner = t->joiner;
+  t->joiner = NULL;
+  pthread_mutex_unlock(&shard->lock);
+  // Announced after it is done, so a wait that saw it not done is already waiting.
+  if (announced) {
+    pthread_mutex_lock(&fsh_alive_lock);
+    pthread_cond_broadcast(&fsh_finished);
+    pthread_mutex_unlock(&fsh_alive_lock);
+  }
+  // Before the joiner wakes, so a main that ends once it is woken sees this one done.
+  int32_t blocking = t->blocking;
+  if (blocking) {
+    __atomic_add_fetch(&fsh_blocking_ending, 1, __ATOMIC_RELEASE);
+    __atomic_sub_fetch(&fsh_blocking_live, 1, __ATOMIC_RELEASE);
+  }
+  if (t->group) fsh_group_done(t->group, t, result);
+  if (joiner) {
+    fsh_rt_wake(joiner);
+    fsh_task_release(joiner);
+  }
+  fsh_task_release(t);
+  if (blocking) __atomic_sub_fetch(&fsh_blocking_ending, 1, __ATOMIC_RELEASE);
+}
+
+// The next task for a worker: its own queue's first, else the shared queue's, else one taken
+// from another worker's queue holding at least least tasks.
+static fsh_task *fsh_next_task(int64_t me, int64_t least) {
+  fsh_task *t = fsh_pop(&fsh_queues[me], 1);
+  if (!t) t = fsh_pop(&fsh_injected, 1);
+  for (int64_t i = 1; !t && i < fsh_workers; i++) t = fsh_pop(&fsh_queues[(me + i) % fsh_workers], least);
+  if (t) __atomic_fetch_sub(&fsh_queued, 1, __ATOMIC_SEQ_CST);
+  return t;
+}
+
+static int64_t fsh_now(void);
+
+static void fsh_relax(void) {
+#if defined(__x86_64__)
+  __builtin_ia32_pause();
+#elif defined(__aarch64__)
+  __asm__ volatile("yield");
+#endif
+}
+
+// A worker that ran out of tasks looks for one a while before it parks, since on a busy
+// runtime another is likely queued within microseconds and parking and waking cost system
+// calls. A worker's only task is left to it at first: it is likely queued by the task that
+// worker is polling, which will soon end its poll and run it there, warm in its cache, as Go
+// leaves a running worker's next goroutine.
+static fsh_task *fsh_search(int64_t me) {
+  int64_t start = fsh_now();
+  for (int64_t spins = 0;; spins++) {
+    int64_t waited = spins % 64 == 63 ? fsh_now() - start : 0;
+    if (waited > 50000 || __atomic_load_n(&fsh_stopping, __ATOMIC_ACQUIRE)) return NULL;
+    fsh_task *t = fsh_next_task(me, waited > 10000 ? 1 : 2);
+    if (t) return t;
+    for (int i = 0; i < 8; i++) fsh_relax();
+  }
+}
+
+static void *fsh_work(void *arg) {
+  fsh_worker = (int64_t)arg;
+  int32_t searching = 0;
+#ifdef FSH_PROFILE
+  int prof_slot = fsh_prof_register();
+#endif
+  // A stopping runtime runs nothing more, however much is queued.
+  while (!__atomic_load_n(&fsh_stopping, __ATOMIC_ACQUIRE)) {
+    fsh_task *t = fsh_next_task(fsh_worker, 2);
+    // At most two workers look at once; the rest park.
+    if (!t && (searching || __atomic_load_n(&fsh_searching, __ATOMIC_SEQ_CST) < 2)) {
+      if (!searching) __atomic_fetch_add(&fsh_searching, 1, __ATOMIC_SEQ_CST);
+      searching = 1;
+      t = fsh_search(fsh_worker);
+    }
+    if (searching) {
+      searching = 0;
+      // The last looker to find a task hands the looking on, for whatever else is queued.
+      if (__atomic_sub_fetch(&fsh_searching, 1, __ATOMIC_SEQ_CST) == 0 && t && __atomic_load_n(&fsh_queued, __ATOMIC_SEQ_CST) > 0) fsh_notify();
+    }
+    if (t) {
+      fsh_run(t);
+      continue;
+    }
+    pthread_mutex_lock(&fsh_park);
+    __atomic_fetch_add(&fsh_idle, 1, __ATOMIC_SEQ_CST);
+    while (__atomic_load_n(&fsh_queued, __ATOMIC_SEQ_CST) <= 0 && !__atomic_load_n(&fsh_stopping, __ATOMIC_ACQUIRE)) pthread_cond_wait(&fsh_parked, &fsh_park);
+    __atomic_fetch_sub(&fsh_idle, 1, __ATOMIC_SEQ_CST);
+    pthread_mutex_unlock(&fsh_park);
+    // Woken, it looks for the task it was woken for.
+    searching = 1;
+    __atomic_fetch_add(&fsh_searching, 1, __ATOMIC_SEQ_CST);
+  }
+  if (searching) __atomic_fetch_sub(&fsh_searching, 1, __ATOMIC_SEQ_CST);
+#ifdef FSH_PROFILE
+  fsh_prof_unregister(prof_slot);
+#endif
+  fsh_thread_leave();
+  pthread_mutex_lock(&fsh_park);
+  fsh_stopped++;
+  pthread_cond_broadcast(&fsh_left);
+  pthread_mutex_unlock(&fsh_park);
+  return NULL;
+}
+
+// A new task for a future's frame, which it takes over: alive, and with one more reference for
+// whoever made it. Not yet queued.
+static fsh_task *fsh_task_new(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, void *frame, int64_t frame_size, int64_t output_size, const char *name, const char *site, int32_t blocking) {
+  fsh_task *t = fsh_rt_alloc(sizeof(fsh_task) + frame_size + output_size);
+  memcpy(t->memory, frame, frame_size);
+  t->frame_size = frame_size;
+  t->output_size = output_size;
+  t->poll = poll;
+  t->drop = drop;
+  t->drop_output = drop_output;
+  t->outcome = 0;
+  t->blocking = blocking;
+  t->refs = 2;
+  t->joiner = NULL;
+  t->panic = NULL;
+  t->group = NULL;
+  t->fail = NULL;
+  t->state = FSH_QUEUED;
+  t->spawned = fsh_rt_frames ? fsh_rt_frames->site : fsh_spawned_at;
+  t->id = __atomic_add_fetch(&fsh_next_task_id, 1, __ATOMIC_RELAXED);
+  t->name = name ? name : "";
+  t->spawn_site = site ? site : t->spawned;
+  t->created_ns = fsh_now();
+  t->polls = 0;
+  t->wait_seq = 0;
+  t->awaiting = NULL;
+  t->await_site = NULL;
+  t->await_target = 0;
+  if (fsh_timeouts_starting) memset(t->trace, 0, sizeof t->trace);
+  else memcpy(t->trace, fsh_current ? fsh_current->trace : fsh_trace_root, sizeof t->trace);
+  t->log = fsh_timeouts_starting ? 0 : fsh_current ? fsh_current->log : fsh_log_root;
+  fsh_timeouts_starting = 0;
+  fsh_alive_shard *shard = fsh_shard_of(t);
+  pthread_mutex_lock(&shard->lock);
+  t->prev = NULL;
+  t->next = shard->head;
+  if (shard->head) shard->head->prev = t;
+  shard->head = t;
+  pthread_mutex_unlock(&shard->lock);
+  return t;
+}
+
+static void fsh_rt_start_background(void);
+
+// The same, queued. In a library nothing started the runtime, so its first spawn does.
+fsh_task *fsh_rt_spawn(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, void *frame, int64_t frame_size, int64_t output_size, const char *name, const char *site) {
+  if (!fsh_queues && !fsh_sim_active) fsh_rt_start_background();
+  fsh_task *t = fsh_task_new(poll, drop, drop_output, frame, frame_size, output_size, name, site, 0);
+  fsh_schedule(t);
+  return t;
+}
+
+// The same, every poll run on the blocking pool, so it may block or compute for long without
+// holding up a worker.
+fsh_task *fsh_rt_spawn_blocking(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, void *frame, int64_t frame_size, int64_t output_size, const char *name, const char *site) {
+  fsh_task *t = fsh_task_new(poll, drop, drop_output, frame, frame_size, output_size, name, site, 1);
+  __atomic_add_fetch(&fsh_blocking_live, 1, __ATOMIC_RELAXED);
+  fsh_schedule(t);
+  return t;
+}
+
+// The same, its first poll run here and now, as a JS callback's first part runs where it is
+// called; the task is queued only if that poll waits.
+fsh_task *fsh_rt_spawn_now(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, void *frame, int64_t frame_size, int64_t output_size, const char *name, const char *site) {
+  fsh_task *t = fsh_task_new(poll, drop, drop_output, frame, frame_size, output_size, name, site, 0);
+  fsh_run(t);
+  return t;
+}
+
+// The current trace context, read and replaced whole. It is the polled task's, so only the
+// thread polling that task touches it.
+void fsh_rt_trace_get(int64_t *out) {
+  memcpy(out, fsh_current ? fsh_current->trace : fsh_trace_root, sizeof fsh_trace_root);
+}
+
+void fsh_rt_trace_set(const int64_t *words) {
+  memcpy(fsh_current ? fsh_current->trace : fsh_trace_root, words, sizeof fsh_trace_root);
+}
+
+int64_t fsh_rt_log_get(void) {
+  return fsh_current ? fsh_current->log : fsh_log_root;
+}
+
+void fsh_rt_log_set(int64_t request) {
+  if (fsh_current) fsh_current->log = request;
+  else fsh_log_root = request;
+}
+
+// The environment and the random source under names only std's tracing declares: a std module
+// declares the C functions it calls, and one name declared by both would be declared twice.
+const char *fsh_rt_trace_env(const char *name) {
+  return getenv(name);
+}
+
+void fsh_rt_trace_ids(int64_t *out, int64_t count) {
+  fsh_rt_random_fill((uint8_t *)out, count * 8);
+}
+
+// Awaits a spawned task: when it is done, its poll result is copied to out, which then owns
+// it, and its outcome given; until then the awaiting task is woken when it finishes. A task that
+// panicked gives 3 and its reason through why, for 'join()'; awaited plainly, with why null, its
+// awaiter panics in turn at at, as Rust's 'join().unwrap()' does.
+int32_t fsh_rt_join(fsh_task *t, fsh_task *waiter, void *out, const char *at, fsh_str **why) {
+  fsh_alive_shard *shard = fsh_shard_of(t);
+  pthread_mutex_lock(&shard->lock);
+  if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == FSH_DONE) {
+    pthread_mutex_unlock(&shard->lock);
+    int32_t outcome = t->outcome;
+    if (outcome == 3 && why) {
+      fsh_rt_str_retain(t->panic);
+      *why = t->panic;
+      return 3;
+    }
+    if (outcome == 3) {
+      char reason[1100];
+      fsh_str *panic = t->panic;
+      FSH_OPEN(panic);
+      int n = snprintf(reason, sizeof reason, "a task this awaited panicked: %.*s", (int)panic->length, panic->bytes);
+      fsh_panic_at(at);
+      fputs(reason, stderr);
+      fsh_panic_reason(reason, n < (int)sizeof reason ? (size_t)n : sizeof reason - 1);
+      fsh_rt_panic("\nawait 'handle.join()' to catch it as a TaskPanic instead\n");
+    }
+    memcpy(out, fsh_output(t), t->output_size);
+    t->outcome = 0;
+    return outcome;
+  }
+  if (t->joiner != waiter) {
+    __atomic_fetch_add(&waiter->refs, 1, __ATOMIC_RELAXED);
+    t->joiner = waiter;
+  }
+  int64_t target_id = t->id;
+  pthread_mutex_unlock(&shard->lock);
+  fsh_task_wait(waiter, "join", target_id);
+  return 0;
+}
+
+// An index from a pair of words to a pointer, open addressed with linear probing. A first word
+// of 0 marks a free slot, and a removal shifts the run after it back rather than leaving a
+// tombstone, so a long-lived index never fills with them.
+typedef struct { uintptr_t a, b; void *value; } fsh_slot;
+typedef struct { fsh_slot *slots; int64_t used, size; } fsh_index;
+
+static uint64_t fsh_slot_hash(uintptr_t a, uintptr_t b) {
+  uint64_t h = ((uint64_t)a ^ (uint64_t)b * 0x9E3779B97F4A7C15ull) * 0xBF58476D1CE4E5B9ull;
+  return h ^ h >> 31;
+}
+
+static fsh_slot *fsh_index_find(fsh_index *ix, uintptr_t a, uintptr_t b) {
+  if (ix->used == 0) return NULL;
+  uint64_t mask = (uint64_t)ix->size - 1;
+  for (uint64_t i = fsh_slot_hash(a, b) & mask;; i = (i + 1) & mask) {
+    fsh_slot *s = &ix->slots[i];
+    if (!s->a) return NULL;
+    if (s->a == a && s->b == b) return s;
+  }
+}
+
+static void fsh_index_put(fsh_index *ix, uintptr_t a, uintptr_t b, void *value) {
+  if ((ix->used + 1) * 2 > ix->size) {
+    fsh_index old = *ix;
+    ix->size = old.size ? old.size * 2 : 8;
+    ix->slots = fsh_rt_alloc(ix->size * (int64_t)sizeof(fsh_slot));
+    memset(ix->slots, 0, (size_t)ix->size * sizeof(fsh_slot));
+    ix->used = 0;
+    for (int64_t i = 0; i < old.size; i++) if (old.slots[i].a) fsh_index_put(ix, old.slots[i].a, old.slots[i].b, old.slots[i].value);
+    fsh_rt_free(old.slots);
+  }
+  uint64_t mask = (uint64_t)ix->size - 1, i = fsh_slot_hash(a, b) & mask;
+  while (ix->slots[i].a) i = (i + 1) & mask;
+  ix->slots[i] = (fsh_slot){ a, b, value };
+  ix->used++;
+}
+
+static void fsh_index_remove(fsh_index *ix, fsh_slot *s) {
+  uint64_t mask = (uint64_t)ix->size - 1, hole = (uint64_t)(s - ix->slots);
+  for (uint64_t j = (hole + 1) & mask; ix->slots[j].a; j = (j + 1) & mask) {
+    // An entry moves back into the hole when the hole lies between its home slot and it.
+    uint64_t home = fsh_slot_hash(ix->slots[j].a, ix->slots[j].b) & mask;
+    if (((j - home) & mask) >= ((j - hole) & mask)) {
+      ix->slots[hole] = ix->slots[j];
+      hole = j;
+    }
+  }
+  ix->slots[hole].a = 0;
+  ix->used--;
+}
+
+static void fsh_index_free(fsh_index *ix) {
+  fsh_rt_free(ix->slots);
+  *ix = (fsh_index){ NULL, 0, 0 };
+}
+
+// Timers: a heap of deadlines, earliest first, and a thread that wakes each task when its
+// deadline passes. Each entry holds a reference to its task.
+// A timer wakes a sleeping task, or with a signal, aborts it for 'AbortSignal.timeout'.
+// A sleep's timer is tagged with the sleep's frame, so cancelling one leaves its task's others.
+typedef struct { int64_t deadline; uint64_t seq; fsh_task *task; struct fsh_signal *signal; void *tag; } fsh_timer;
+void fsh_rt_signal_abort(struct fsh_signal *s);
+void fsh_rt_signal_release(struct fsh_signal *s);
+static pthread_mutex_t fsh_timer_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t fsh_timer_changed = PTHREAD_COND_INITIALIZER;
+static fsh_timer *fsh_timers = NULL;
+static int64_t fsh_timer_count = 0, fsh_timer_capacity = 0;
+static uint64_t fsh_timer_seq = 0;
+static int32_t fsh_timers_stopping = 0;
+static pthread_t fsh_timer_thread;
+
+static int64_t fsh_now(void) {
+  fsh_sim_init();
+  if (FSH_VIRTUAL) return fsh_sim_now_ns;
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;
+}
+
+static int fsh_timer_before(fsh_timer a, fsh_timer b) {
+  return a.deadline < b.deadline || (a.deadline == b.deadline && a.seq < b.seq);
+}
+
+// The timer task's wake for the next setTimeout, of which one is armed at a time: its tag, its
+// seq and its place in the heap, kept as the heap moves it, so taking it out needs no search.
+static char fsh_wake_tag;
+static uint64_t fsh_wake_seq = 0;
+static int64_t fsh_wake_at = -1;
+
+static void fsh_timer_moved(int64_t at) {
+  if (fsh_timers[at].tag == &fsh_wake_tag && fsh_timers[at].seq == fsh_wake_seq) fsh_wake_at = at;
+}
+
+static void fsh_timer_swap(int64_t a, int64_t b) {
+  fsh_timer t = fsh_timers[a];
+  fsh_timers[a] = fsh_timers[b];
+  fsh_timers[b] = t;
+  fsh_timer_moved(a);
+  fsh_timer_moved(b);
+}
+
+// The timer at a place is leaving the heap, and the last one moves into it.
+static void fsh_timer_vacate(int64_t at) {
+  if (fsh_timers[at].tag == &fsh_wake_tag && fsh_timers[at].seq == fsh_wake_seq) fsh_wake_at = -1;
+  fsh_timers[at] = fsh_timers[--fsh_timer_count];
+  if (at < fsh_timer_count) fsh_timer_moved(at);
+}
+
+static void fsh_timer_add(int64_t deadline, fsh_task *task, struct fsh_signal *signal, void *tag) {
+  pthread_mutex_lock(&fsh_timer_lock);
+  if (fsh_timer_count == fsh_timer_capacity) {
+    fsh_timer_capacity = fsh_timer_capacity ? fsh_timer_capacity * 2 : 64;
+    fsh_timers = realloc(fsh_timers, fsh_timer_capacity * sizeof(fsh_timer));
+  }
+  int64_t at = fsh_timer_count++;
+  fsh_timers[at] = (fsh_timer){ deadline, ++fsh_timer_seq, task, signal, tag };
+  if (tag == &fsh_wake_tag) {
+    fsh_wake_seq = fsh_timer_seq;
+    fsh_wake_at = at;
+  }
+  while (at > 0 && fsh_timer_before(fsh_timers[at], fsh_timers[(at - 1) / 2])) {
+    fsh_timer_swap(at, (at - 1) / 2);
+    at = (at - 1) / 2;
+  }
+  // The timer thread waits for the earliest deadline, so only a new earliest one changes its wait.
+  if (at == 0 && !fsh_sim_active) pthread_cond_signal(&fsh_timer_changed);
+  pthread_mutex_unlock(&fsh_timer_lock);
+}
+
+static fsh_timer fsh_timer_take(void) {
+  fsh_timer taken = fsh_timers[0];
+  fsh_timer_vacate(0);
+  for (int64_t at = 0;;) {
+    int64_t least = at, left = at * 2 + 1, right = left + 1;
+    if (left < fsh_timer_count && fsh_timer_before(fsh_timers[left], fsh_timers[least])) least = left;
+    if (right < fsh_timer_count && fsh_timer_before(fsh_timers[right], fsh_timers[least])) least = right;
+    if (least == at) break;
+    fsh_timer_swap(at, least);
+    at = least;
+  }
+  return taken;
+}
+
+// Takes the timer at a place in the heap out of it, under the timers' lock.
+static void fsh_timer_remove(int64_t at) {
+  fsh_timer_vacate(at);
+  if (at == fsh_timer_count) return;
+  while (at > 0 && fsh_timer_before(fsh_timers[at], fsh_timers[(at - 1) / 2])) {
+    fsh_timer_swap(at, (at - 1) / 2);
+    at = (at - 1) / 2;
+  }
+  for (;;) {
+    int64_t least = at, left = at * 2 + 1, right = left + 1;
+    if (left < fsh_timer_count && fsh_timer_before(fsh_timers[left], fsh_timers[least])) least = left;
+    if (right < fsh_timer_count && fsh_timer_before(fsh_timers[right], fsh_timers[least])) least = right;
+    if (least == at) break;
+    fsh_timer_swap(at, least);
+    at = least;
+  }
+}
+
+// Takes the timer task set with tag off the heap, if it is there, giving up its count on the task;
+// a sleep's state, when given, is marked cancelled under the timers' lock. A tag that isn't a
+// sleep's frame, as a connect attempt's socket, has no state to mark.
+static void fsh_timer_cancel(fsh_task *task, void *tag, int32_t *state) {
+  pthread_mutex_lock(&fsh_timer_lock);
+  int64_t at = 0;
+  while (at < fsh_timer_count && (fsh_timers[at].task != task || fsh_timers[at].tag != tag)) at++;
+  if (at == fsh_timer_count) return (void)pthread_mutex_unlock(&fsh_timer_lock);
+  fsh_timer_remove(at);
+  if (state) *state = 2;
+  pthread_mutex_unlock(&fsh_timer_lock);
+  fsh_task_release(task);
+}
+
+// An aborted or cancelled sleep takes its timer off the heap, so it neither waits out its deadline
+// holding the task nor wakes it later; one never polled has none. Its state marks it cancelled, so
+// an async generator paused on it, polled again, re-arms its timer for the same deadline.
+// ponytail: an O(n) search for the entry, a handle kept in the frame if timer heaps grow large
+void fsh_rt_sleep_cancel(fsh_task *task, void *frame) {
+  fsh_timer_cancel(task, frame, frame);
+}
+
+// Takes the timer task's armed wake off the heap, if it hasn't fired, giving up its count.
+static void fsh_timer_unarm(void) {
+  pthread_mutex_lock(&fsh_timer_lock);
+  int64_t at = fsh_wake_at;
+  fsh_task *task = at >= 0 ? fsh_timers[at].task : NULL;
+  if (at >= 0) fsh_timer_remove(at);
+  pthread_mutex_unlock(&fsh_timer_lock);
+  if (task) fsh_task_release(task);
+}
+
+// What a timer does when it fires, or is dropped at shutdown: its count on the task or signal
+// is given up either way.
+static void fsh_timer_fire(fsh_timer t, int32_t fire) {
+  if (t.signal) {
+    if (fire) fsh_rt_signal_abort(t.signal);
+    fsh_rt_signal_release(t.signal);
+    return;
+  }
+  if (fire) fsh_rt_wake(t.task);
+  fsh_task_release(t.task);
+}
+
+static void *fsh_timing(void *arg) {
+  pthread_mutex_lock(&fsh_timer_lock);
+  while (!fsh_timers_stopping) {
+    if (fsh_timer_count > 0 && fsh_timers[0].deadline <= fsh_now()) {
+      fsh_timer due = fsh_timer_take();
+      pthread_mutex_unlock(&fsh_timer_lock);
+      fsh_timer_fire(due, 1);
+      pthread_mutex_lock(&fsh_timer_lock);
+      continue;
+    }
+    if (fsh_timer_count == 0) {
+      pthread_cond_wait(&fsh_timer_changed, &fsh_timer_lock);
+      continue;
+    }
+    // Condition waits take a wall-clock time, so the wait is the monotonic gap from now.
+    int64_t gap = fsh_timers[0].deadline - fsh_now();
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    int64_t nanos = until.tv_nsec + gap % 1000000000;
+    until.tv_sec += gap / 1000000000 + nanos / 1000000000;
+    until.tv_nsec = nanos % 1000000000;
+    pthread_cond_timedwait(&fsh_timer_changed, &fsh_timer_lock, &until);
+  }
+  pthread_mutex_unlock(&fsh_timer_lock);
+  return arg;
+}
+
+// The callbacks setTimeout and setInterval set, a heap earliest first and ties in the order set
+// (seq), which the prelude's one timer task runs in turn, with each timer's place in it by id and
+// a count of the strong ones. Each holds its callable's block and vtable.
+// weak: a timer that runs while the program does but doesn't keep it running, as an unref'd one.
+typedef struct { int64_t deadline, id, every; uint64_t seq; void *block; void **vtable; int32_t weak; } fsh_timeout;
+static pthread_mutex_t fsh_timeouts_lock = PTHREAD_MUTEX_INITIALIZER;
+static fsh_timeout *fsh_timeouts = NULL;
+static int64_t fsh_timeout_count = 0, fsh_timeout_capacity = 0, fsh_timeout_ids = 0, fsh_timeout_strong = 0;
+static uint64_t fsh_timeout_seq = 0;
+static fsh_index fsh_timeout_places = { NULL, 0, 0 };
+// The timer task's wait for the next timer, and the deadline it has a wake set for.
+static fsh_task *fsh_timeouts_waiter = NULL;
+static int64_t fsh_timeouts_armed = INT64_MAX;
+static int32_t fsh_timeouts_claimed = 0, fsh_main_returned = 0;
+
+static int fsh_timeout_before(int64_t a, int64_t b) {
+  return fsh_timeouts[a].deadline < fsh_timeouts[b].deadline || (fsh_timeouts[a].deadline == fsh_timeouts[b].deadline && fsh_timeouts[a].seq < fsh_timeouts[b].seq);
+}
+
+static void fsh_timeout_place(int64_t at) {
+  fsh_index_find(&fsh_timeout_places, (uintptr_t)fsh_timeouts[at].id, 0)->value = (void *)(intptr_t)at;
+}
+
+static void fsh_timeout_swap(int64_t a, int64_t b) {
+  fsh_timeout t = fsh_timeouts[a];
+  fsh_timeouts[a] = fsh_timeouts[b];
+  fsh_timeouts[b] = t;
+  fsh_timeout_place(a);
+  fsh_timeout_place(b);
+}
+
+// Moves the timer at a place up or down the heap to where it belongs.
+static void fsh_timeout_settle(int64_t at) {
+  while (at > 0 && fsh_timeout_before(at, (at - 1) / 2)) {
+    fsh_timeout_swap(at, (at - 1) / 2);
+    at = (at - 1) / 2;
+  }
+  for (;;) {
+    int64_t least = at, left = at * 2 + 1, right = left + 1;
+    if (left < fsh_timeout_count && fsh_timeout_before(left, least)) least = left;
+    if (right < fsh_timeout_count && fsh_timeout_before(right, least)) least = right;
+    if (least == at) return;
+    fsh_timeout_swap(at, least);
+    at = least;
+  }
+}
+
+static void fsh_timeout_insert(fsh_timeout t) {
+  if (fsh_timeout_count == fsh_timeout_capacity) {
+    fsh_timeout_capacity = fsh_timeout_capacity ? fsh_timeout_capacity * 2 : 16;
+    fsh_timeouts = realloc(fsh_timeouts, fsh_timeout_capacity * sizeof(fsh_timeout));
+  }
+  t.seq = ++fsh_timeout_seq;
+  int64_t at = fsh_timeout_count++;
+  fsh_timeouts[at] = t;
+  fsh_index_put(&fsh_timeout_places, (uintptr_t)t.id, 0, (void *)(intptr_t)at);
+  if (!t.weak) fsh_timeout_strong++;
+  fsh_timeout_settle(at);
+}
+
+// The place in the heap of the timer with an id, or -1 once it has run or been cleared.
+static int64_t fsh_timeout_find(int64_t id) {
+  fsh_slot *slot = fsh_index_find(&fsh_timeout_places, (uintptr_t)id, 0);
+  return slot ? (int64_t)(intptr_t)slot->value : -1;
+}
+
+static fsh_timeout fsh_timeout_take(int64_t at) {
+  fsh_timeout t = fsh_timeouts[at];
+  fsh_index_remove(&fsh_timeout_places, fsh_index_find(&fsh_timeout_places, (uintptr_t)t.id, 0));
+  if (!t.weak) fsh_timeout_strong--;
+  if (at != --fsh_timeout_count) {
+    fsh_timeouts[at] = fsh_timeouts[fsh_timeout_count];
+    fsh_timeout_place(at);
+    fsh_timeout_settle(at);
+  }
+  return t;
+}
+
+// Wakes the timer task waiting for the next timer, once something it waits on changed. Called
+// with the timers' lock held; the wake happens after it is let go.
+static fsh_task *fsh_timeouts_changed(void) {
+  fsh_task *waiter = fsh_timeouts_waiter;
+  fsh_timeouts_waiter = NULL;
+  return waiter;
+}
+
+static void fsh_timeouts_wake(fsh_task *waiter) {
+  if (!waiter) return;
+  fsh_rt_wake(waiter);
+  fsh_task_release(waiter);
+}
+
+// Whether this call is the one to start the timer task, which then registers it.
+int32_t fsh_rt_timeouts_claim(void) {
+  fsh_timeouts_starting = __atomic_exchange_n(&fsh_timeouts_claimed, 1, __ATOMIC_ACQ_REL) == 0;
+  return fsh_timeouts_starting;
+}
+
+// Registered under the tasks' lock, where its end is announced, and announced itself, for a
+// main that returned between the claim and now.
+void fsh_rt_timeouts_task(fsh_task *task) {
+  pthread_mutex_lock(&fsh_alive_lock);
+  __atomic_store_n(&fsh_timeouts_task, task, __ATOMIC_RELEASE);
+  pthread_cond_broadcast(&fsh_finished);
+  pthread_mutex_unlock(&fsh_alive_lock);
+}
+
+// Sets a timer for a callable, its delay at least 1 ms, giving its id.
+int64_t fsh_rt_timeout_set(void *block, void **vtable, int64_t ms, int32_t repeat) {
+  if (ms < 1 || ms > 2147483647) ms = 1;
+  pthread_mutex_lock(&fsh_timeouts_lock);
+  int64_t id = ++fsh_timeout_ids;
+  int64_t now = fsh_now();
+  int64_t dl = ms > (INT64_MAX - now) / 1000000 ? INT64_MAX : now + ms * 1000000;
+  fsh_timeout_insert((fsh_timeout){ dl, id, repeat ? ms : 0, 0, block, vtable, 0 });
+  // A timer due no sooner than the wake the timer task has set changes nothing it waits for.
+  fsh_task *waiter = dl < fsh_timeouts_armed ? fsh_timeouts_changed() : NULL;
+  pthread_mutex_unlock(&fsh_timeouts_lock);
+  fsh_timeouts_wake(waiter);
+  return id;
+}
+
+// Marks a timer as one the program doesn't wait for.
+void fsh_rt_timeout_unref(int64_t id) {
+  pthread_mutex_lock(&fsh_timeouts_lock);
+  int64_t at = fsh_timeout_find(id);
+  if (at >= 0 && !fsh_timeouts[at].weak) {
+    fsh_timeouts[at].weak = 1;
+    fsh_timeout_strong--;
+  }
+  fsh_task *waiter = fsh_timeouts_changed();
+  pthread_mutex_unlock(&fsh_timeouts_lock);
+  fsh_timeouts_wake(waiter);
+}
+
+// Whether any timer left keeps the program running.
+static int32_t fsh_timeouts_strong(void) {
+  return fsh_timeout_strong > 0;
+}
+
+// Clears a timer, dropping its callable; one already run or cleared is left alone.
+void fsh_rt_timeout_clear(int64_t id) {
+  pthread_mutex_lock(&fsh_timeouts_lock);
+  int64_t at = fsh_timeout_find(id);
+  if (at < 0) return (void)pthread_mutex_unlock(&fsh_timeouts_lock);
+  fsh_timeout t = fsh_timeout_take(at);
+  fsh_task *waiter = fsh_timeouts_changed();
+  pthread_mutex_unlock(&fsh_timeouts_lock);
+  ((void (*)(void *))t.vtable[0])(t.block);
+  fsh_timeouts_wake(waiter);
+}
+
+// Polls for the next timer due, giving its callable's block and vtable in out: 1 with one, an
+// interval's own kept and set again its delay from now; 2 once main has returned and no timer
+// is left; 0 to wait, woken when one is due or the timers change.
+int32_t fsh_rt_timeout_next(fsh_task *task, void **out) {
+  pthread_mutex_lock(&fsh_timeouts_lock);
+  // Polled again, it is no longer waiting: its count as the waiter is given up, and taken anew
+  // if it waits on.
+  fsh_task *polled = fsh_timeouts_changed();
+  int32_t result = 0;
+  int64_t now = fsh_now();
+  if (now >= fsh_timeouts_armed) fsh_timeouts_armed = INT64_MAX;
+  if (fsh_timeout_count > 0 && fsh_timeouts[0].deadline <= now) {
+    fsh_timeout t = fsh_timeout_take(0);
+    out[0] = t.block;
+    out[1] = t.vtable;
+    if (t.every) {
+      out[0] = ((void *(*)(void *))t.vtable[1])(t.block);
+      t.deadline = t.every > (INT64_MAX - now) / 1000000 ? INT64_MAX : now + t.every * 1000000;
+      fsh_timeout_insert(t);
+    }
+    result = 1;
+  } else if (!fsh_timeouts_strong() && fsh_main_returned) result = 2;
+  int64_t arm = 0, armed = INT64_MAX;
+  if (result == 0) {
+    __atomic_fetch_add(&task->refs, 1, __ATOMIC_RELAXED);
+    fsh_timeouts_waiter = task;
+    arm = fsh_timeout_count > 0 && fsh_timeouts[0].deadline < fsh_timeouts_armed ? fsh_timeouts[0].deadline : 0;
+    if (arm) {
+      armed = fsh_timeouts_armed;
+      fsh_timeouts_armed = arm;
+    }
+  }
+  pthread_mutex_unlock(&fsh_timeouts_lock);
+  if (polled) fsh_task_release(polled);
+  if (arm) {
+    // The later wake set before is taken out, so each earlier deadline doesn't leave one behind.
+    if (armed != INT64_MAX) fsh_timer_unarm();
+    __atomic_fetch_add(&task->refs, 1, __ATOMIC_RELAXED);
+    fsh_timer_add(arm, task, NULL, &fsh_wake_tag);
+  }
+  if (result == 0) fsh_task_wait(task, "timer_loop", 0);
+  return result;
+}
+
+// Main has returned: the timer task ends once no timer is left.
+static void fsh_timeouts_main_returned(void) {
+  pthread_mutex_lock(&fsh_timeouts_lock);
+  fsh_main_returned = 1;
+  fsh_task *waiter = fsh_timeouts_changed();
+  pthread_mutex_unlock(&fsh_timeouts_lock);
+  fsh_timeouts_wake(waiter);
+}
+
+// Polls a sleep, whose frame holds its state and first the delay in milliseconds, then its
+// deadline: done once the deadline has passed, and until then its one timer, added at its first
+// poll and never firing early, wakes the task; a poll before then from another wake waits on.
+// One whose timer was cancelled (state 2) adds it again, for what is left of its delay.
+int32_t fsh_rt_sleep(int64_t *frame, fsh_task *task) {
+  int32_t *state = (int32_t *)frame;
+  int64_t *deadline = frame + 1;
+  if (*state == 2) {
+    if (fsh_now() >= *deadline) return 1;
+    *state = 1;
+    __atomic_fetch_add(&task->refs, 1, __ATOMIC_RELAXED);
+    fsh_timer_add(*deadline, task, NULL, frame);
+    fsh_task_wait(task, "sleep", 0);
+    return 0;
+  }
+  if (*state != 0) {
+    if (fsh_now() >= *deadline) return 1;
+    fsh_task_wait(task, "sleep", 0);
+    return 0;
+  }
+  *state = 1;
+  int64_t ms = *deadline > 0 ? *deadline : 0, now = fsh_now();
+  *deadline = ms > (INT64_MAX - now) / 1000000 ? INT64_MAX : now + ms * 1000000;
+  __atomic_fetch_add(&task->refs, 1, __ATOMIC_RELAXED);
+  fsh_timer_add(*deadline, task, NULL, frame);
+  fsh_task_wait(task, "sleep", 0);
+  return 0;
+}
+
+// One printed line is several writes; holding the stream's lock across them keeps lines from
+// tasks on other threads whole.
+// A line for stderr waits for what stdout holds and keeps stdout's lock while it writes, so the
+// two streams keep their order and their lines whole in one pipe or file. Stdout's lock is always
+// taken first.
+void fsh_rt_print_begin(int32_t stream) {
+  flockfile(stdout);
+  if (stream == 2) {
+    fflush(stdout);
+    flockfile(stderr);
+  }
+}
+
+void fsh_rt_print_end(int32_t stream) {
+  if (stream == 2) funlockfile(stderr);
+  funlockfile(stdout);
+}
+
+// process.stdout.write and process.stderr.write go through console.log's buffers and locks, so
+// what they write keeps its place among printed lines. What they write is flushed at once,
+// since a pipe is fully buffered, and a program answering a reader through one, as a language
+// server does, would otherwise say nothing until it exits.
+void fsh_rt_stream_write(int32_t stream, const char *bytes, int64_t length) {
+  fsh_rt_print_begin(stream);
+  FILE *to = stream == 2 ? stderr : stdout;
+  fwrite(bytes, 1, length, to);
+  fflush(to);
+  fsh_rt_print_end(stream);
+}
+
+// prompt's message, on stdout as process.stdout.write puts it, declared apart from it because std's
+// sections and modules share one set of names.
+void fsh_rt_prompt_write(const char *bytes, int64_t length) {
+  fsh_rt_stream_write(1, bytes, length);
+}
+
