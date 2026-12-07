@@ -830,7 +830,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   for (const i of [...this.wanted].toSorted((a, b) => (a as i64) - (b as i64))) this.valueEntry(i);
   if (prior === undefined) this.pack(entries);
   // Last, so what the entry and the fillers made is not taken from the last build as well.
-  if (prior !== undefined) this.stdCalls().pullKept(prior!);
+  if (prior !== undefined) this.pullKept(prior!);
   partEnd(this.tables.session, "codegen tail", timer);
   // Every function is emitted, so nothing reads what the check recorded of each expression again,
   // and putting the module together below is where codegen holds the most. They can't go one
@@ -2332,6 +2332,50 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   constants(this: Mut<this>): Constants<Codegen> {
     return new Constants(this);
+  }
+
+  // What the taken defines name that this build made nothing for, taken from the last build's
+  // module where it was: a helper's define, a global, or a declaration.
+  pullKept(this: Mut<this>, prior: Ref<Emitted>): void {
+    if (this.takenNames.length === 0) return;
+    let defined = new Set<string>();
+    for (const line of [...this.out, ...this.globals, ...this.intrinsics, ...RUNTIME, ...this.start, ...this.filled]) {
+      const name = itemName(line);
+      if (name !== undefined) defined.add(name);
+    }
+    for (const name of this.rustDrops) defined.add(name);
+    if (this.frames) defined.add("@fsh_rt_frames");
+    let queue = [...this.takenNames];
+    while (queue.length > 0) {
+      const from = queue.pop()!;
+      const item = prior.items.get(from);
+      let used: string[] = [];
+      const uses = prior.uses.get(from);
+      if (uses !== undefined) used = [...uses];
+      else if (item !== undefined) used = namesIn(item.line);
+      for (const name of used) {
+        if (defined.has(name) || this.stale.has(name)) continue;
+        defined.add(name);
+        const define = prior.defines.get(name);
+        if (define !== undefined) {
+          this.out.push(define);
+          this.out.push("");
+          queue.push(name);
+          continue;
+        }
+        const pulled = prior.items.get(name);
+        if (pulled === undefined) continue;
+        if (pulled.place === "global") this.globals.push(pulled.line);
+        else if (pulled.place === "intrinsic") this.intrinsics.add(pulled.line);
+        else if (pulled.place === "rust") this.rustDrops.add(name);
+        else {
+          this.foreign.add(name.slice(1));
+          this.out.push(pulled.line);
+          this.out.push("");
+        }
+        queue.push(name);
+      }
+    }
   }
 
   rendering(this: Mut<this>): Rendering<Codegen> {

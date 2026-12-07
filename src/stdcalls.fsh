@@ -1,6 +1,6 @@
 import assert from "node:assert";
 import { type InstanceId } from "./arenas.fsh";
-import { Printer, RUNTIME } from "./runtime.fsh";
+import { Printer } from "./runtime.fsh";
 import type { Expr, Span } from "./parser.fsh";
 import { ARRAY, DYN, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
@@ -9,7 +9,7 @@ import { docsPage } from "./apidocs.fsh";
 import { infoOf, openapiOf } from "./openapi.fsh";
 import { integerInfo, SLEEP, type FutureType, type GeneratorType, type SharedType, type ClassType, type Integer, type ObjectType, type UnionType, type VariantType, isNumeric, type Type } from "./typing.fsh";
 import { isArray, isDyn, printStream } from "./context.fsh";
-import { type CodegenHost, Emitted, FARG, Hooks, PAIR, Placed, brief, exprKey, itemName, namesIn, onPath, placeName, pointerSymbol, shortened } from "./emit.fsh";
+import { type CodegenHost, Emitted, FARG, Hooks, PAIR, Placed, brief, exprKey, onPath, placeName, pointerSymbol, shortened } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
 import { Futures } from "./futures.fsh";
 import { Dynamic } from "./dynamic.fsh";
@@ -1276,49 +1276,10 @@ export class StdCalls<H extends CodegenHost> {
     return true;
   }
 
-  // What the taken defines name that this build made nothing for, taken from the last build's
-  // module where it was: a helper's define, a global, or a declaration.
-  pullKept(this: Mut<this>, prior: Ref<Emitted>): void {
-    if (this.host.takenNames.length === 0) return;
-    let defined = new Set<string>();
-    for (const line of [...this.host.out, ...this.host.globals, ...this.host.intrinsics, ...RUNTIME, ...this.host.start, ...this.host.filled]) {
-      const name = itemName(line);
-      if (name !== undefined) defined.add(name);
-    }
-    for (const name of this.host.rustDrops) defined.add(name);
-    if (this.host.frames) defined.add("@fsh_rt_frames");
-    let queue = [...this.host.takenNames];
-    while (queue.length > 0) {
-      const from = queue.pop()!;
-      const item = prior.items.get(from);
-      const used: string[] = prior.uses.has(from) ? [...prior.uses.get(from)!] : item !== undefined ? namesIn(item.line) : [];
-      for (const name of used) {
-        if (defined.has(name) || this.host.stale.has(name)) continue;
-        defined.add(name);
-        const define = prior.defines.get(name);
-        if (define !== undefined) {
-          this.host.out.push(define);
-          this.host.out.push("");
-          queue.push(name);
-          continue;
-        }
-        const pulled = prior.items.get(name);
-        if (pulled === undefined) continue;
-        if (pulled.place === "global") this.host.globals.push(pulled.line);
-        else if (pulled.place === "intrinsic") this.host.intrinsics.add(pulled.line);
-        else if (pulled.place === "rust") this.host.rustDrops.add(name);
-        else {
-          this.host.foreign.add(name.slice(1));
-          this.host.out.push(pulled.line);
-          this.host.out.push("");
-        }
-        queue.push(name);
-      }
-    }
-  }
-
   noted(this: Mut<this>, at: usize, shown: string): void {
-    let named: Placed[] = this.host.wheres.has(this.host.current) ? [...this.host.wheres.get(this.host.current)!] : [];
+    let named: Placed[] = [];
+    const known = this.host.wheres.get(this.host.current);
+    if (known !== undefined) named = [...known];
     named.push({ at, shown });
     this.host.wheres.set(this.host.current, named);
   }

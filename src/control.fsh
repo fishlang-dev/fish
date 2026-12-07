@@ -672,7 +672,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             this.host.forgetFacts();
           }
           for (const local of this.host.innerLocals()) if (!before.has(local)) this.host.state.caseOnly.add(local);
-          falling = this.host.leaves(c.body) ? null : new Map<string, Type>([...this.host.current(reaching, mark)].filter(([l]) => !ends.has(l)));
+          falling = this.host.leaves(c.body) ? null : this.host.fallingFacts(reaching, mark, ends);
         }
         if (defaults.length === 0 && covered(this.host.cx.tables.typing, type, keys)) this.host.cx.exhaustive.add(standIn(s));
         this.host.leaveTarget();
