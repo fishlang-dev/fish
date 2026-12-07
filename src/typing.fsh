@@ -691,7 +691,7 @@ export type RecursiveType = Brand<usize, "recursive">;
 // empty. One per generator instance, so `===` is nominal identity. An async one's `next()` gives
 // a future, and its body may await between yields. `throws` is what advancing it may throw, and
 // `sends` what `next(x)` gives the `yield` it resumes at.
-export type GeneratorRecord = { kind: "generator"; name: string; yields: Type; fields: Field[]; params: Field[]; frame: Field[]; concrete: boolean; async?: boolean; throws?: Type; sends?: Type };
+export type GeneratorRecord = { kind: "generator"; name: string; yields: Type; fields: Field[]; params: Field[]; frame: Field[]; concrete: boolean; async?: boolean; throws?: Type; sends?: Type; returns?: Type };
 export type GeneratorType = Brand<usize, "generator">;
 
 export const INTERIORS = new Set(["Atomic", "Lock", "RwLock", "Cell"]);
@@ -1328,7 +1328,7 @@ export class Typing {
       case "fixed": return [r.element];
       case "map": return [r.key, r.value];
       case "variant": return [...fields, ...r.args, ...maybe(r.of)];
-      case "generator": return [r.yields, ...r.params.map((f) => f.type), ...r.frame.map((f) => f.type)];
+      case "generator": return [r.yields, ...maybe(r.returns), ...r.params.map((f) => f.type), ...r.frame.map((f) => f.type)];
       case "future": return [r.gives, ...maybe(r.throws), ...r.params.map((f) => f.type), ...r.frame.map((f) => f.type)];
       case "handle": return [r.gives, ...maybe(r.throws), ...maybe(r.joined?.base), ...maybe(r.joined?.panic)];
       case "interior":
@@ -2434,35 +2434,41 @@ export class Typing {
     return this.objectType([{ name: "host", type: "string" }, { name: "port", type: "i64" }]);
   }
 
-  // What `next()` gives: the next value, or that the generator has finished.
-  nextResult(this: Mut<this>, t: Type): Type {
+  // What `next()` gives: the next value, or that the generator has finished, with what it
+  // returned when it declares that.
+  nextResult(this: Mut<this>, t: Type, returns?: Type): Type {
     const falseType = this.literalType(false);
     const trueType = this.literalType(true);
     const next = this.objectType([{ name: "done", type: falseType }, { name: "value", type: t }]);
-    const done = this.objectType([{ name: "done", type: trueType }]);
+    const done = this.objectType(returns === undefined ? [{ name: "done", type: trueType }] : [{ name: "done", type: trueType }, { name: "value", type: returns }]);
     return this.unionType([next, done]);
   }
 
   private generators = new Map<string, InterfaceType>();
   private elements = new TypeMap<InterfaceType, Type>();
   private sent = new TypeMap<InterfaceType, Type>();
+  private returned = new TypeMap<InterfaceType, Type>();
   private asyncElements = new TypeMap<InterfaceType, Type>();
 
   // `Generator<T>`: anything whose `next()` gives `T`s, as TypeScript's type of a generator is.
-  // `Generator<T, void, N>` is one whose `next(x)` takes `N`s too.
-  generatorInterface(this: Mut<this>, t: Type, sends?: Type): InterfaceType {
-    const key = sends === undefined ? this.part(t) : `${this.part(t)} sends ${this.part(sends)}`;
+  // `Generator<T, void, N>` is one whose `next(x)` takes `N`s too, and `Generator<T, R>` one whose
+  // last `next()` gives what it returned.
+  generatorInterface(this: Mut<this>, t: Type, sends?: Type, returned?: Type): InterfaceType {
+    const key = `${this.part(t)}${returned === undefined ? "" : ` returns ${this.part(returned)}`}${sends === undefined ? "" : ` sends ${this.part(sends)}`}`;
     let found = this.generators.get(key);
     if (found === undefined) {
-      const shown = sends === undefined ? `Generator<${this.show(t)}>` : `Generator<${this.show(t)}, void, ${this.show(sends)}>`;
-      found = this.interfaceType(shown);
-      const returns = this.nextResult(t);
+      let args = [this.show(t)];
+      if (returned !== undefined || sends !== undefined) args.push(returned === undefined ? "void" : this.show(returned));
+      if (sends !== undefined) args.push(this.show(sends));
+      found = this.interfaceType(`Generator<${args.join(", ")}>`);
+      const returns = this.nextResult(t, returned);
       let ir = this.rec(found);
       ir.methods.push({ name: "next", params: [], returns });
       this.setRec(found, ir);
       this.generators.set(key, found);
       this.elements.set(found, t);
       if (sends !== undefined) this.sent.set(found, sends);
+      if (returned !== undefined) this.returned.set(found, returned);
     }
     return found;
   }
@@ -2489,8 +2495,10 @@ export class Typing {
     const lowered = this.lower(yields);
     const sends = this.sent.get(of);
     const sendsLowered = sends === undefined ? undefined : this.lower(sends);
-    if (lowered === yields && sendsLowered === sends) return undefined;
-    return this.generatorInterface(lowered, sendsLowered);
+    const returned = this.returned.get(of);
+    const returnedLowered = returned === undefined ? undefined : this.lower(returned);
+    if (lowered === yields && sendsLowered === sends && returnedLowered === returned) return undefined;
+    return this.generatorInterface(lowered, sendsLowered, returnedLowered);
   }
 
   // `AsyncGenerator<T>`: anything whose awaited `next()` gives `T`s.
@@ -2530,6 +2538,16 @@ export class Typing {
     if (r.kind === "generator") return r.sends;
     if (r.kind === "param") return r.concrete !== undefined ? this.generatorSends(r.concrete) : r.bound !== undefined ? this.generatorSends(r.bound) : undefined;
     return r.kind === "interface" ? this.sent.get(t as InterfaceType) : undefined;
+  }
+
+  // What a generator's last `next()` gives, or a type parameter's standing for one or bounded by
+  // `Generator<T, R>`.
+  generatorReturns(t: Type): Type | undefined {
+    if (typeof t === "string") return undefined;
+    const r = this.rec(t);
+    if (r.kind === "generator") return r.returns;
+    if (r.kind === "param") return r.concrete !== undefined ? this.generatorReturns(r.concrete) : r.bound !== undefined ? this.generatorReturns(r.bound) : undefined;
+    return r.kind === "interface" ? this.returned.get(t as InterfaceType) : undefined;
   }
 
   // What advancing a generator, or a type parameter standing for one, may throw.
@@ -3165,6 +3183,8 @@ export class Typing {
         r.yields = this.lower(r.yields);
         const sends = r.sends;
         if (sends !== undefined) r.sends = this.lower(sends);
+        const returns = r.returns;
+        if (returns !== undefined) r.returns = this.lower(returns);
         this.arena[at] = r;
       } else if (r.kind === "class") {
         // A class's fields holding brands too, so a union of brands of one base is laid out as
@@ -3943,7 +3963,7 @@ export class Typing {
     if (r.kind === "array") return this.showArray(r.element);
     if (r.kind === "fixed") return r.simd === true ? simdName(r.element, r.size) : `FixedArray<${this.show(r.element)}, ${r.size}>`;
     if (r.kind === "map") return r.set ? `Set<${this.show(r.key)}>` : r.dict === true ? `{ [key: string]: ${this.show(r.value)} }` : `Map<${this.show(r.key)}, ${this.show(r.value)}>`;
-    if (r.kind === "generator") return `${r.async === true ? "Async" : ""}Generator<${this.show(r.yields)}>${r.throws !== undefined ? ` throws ${this.show(r.throws)}` : ""}`;
+    if (r.kind === "generator") return `${r.async === true ? "Async" : ""}Generator<${this.show(r.yields)}${r.returns !== undefined ? `, ${this.show(r.returns)}` : ""}>${r.throws !== undefined ? ` throws ${this.show(r.throws)}` : ""}`;
     if (r.kind === "future") return `Promise<${this.show(r.gives)}>${r.throws !== undefined ? ` throws ${this.show(r.throws)}` : ""}${this.describing ? ` ${r.name}(${r.frame.map((f) => this.show(f.type)).join(", ")})` : ""}`;
     if (r.kind === "interior") return `${r.which}<${this.show(r.of)}>`;
     if (r.kind === "shared") return `${r.which}<${this.show(r.of)}>`;

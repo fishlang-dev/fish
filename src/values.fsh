@@ -7824,7 +7824,7 @@ export class Expressions<C extends Context> implements Union<C> {
     this.changeable(callee.object, "advance");
     const error = this.ctx.typing().generatorThrows(generator);
     if (!async && error !== undefined) this.ctx.raise(e, error, "'next'");
-    if (!async) return { type: this.ctx.tables().typing.nextResult(yields), what: "'next'" };
+    if (!async) return { type: this.ctx.tables().typing.nextResult(yields, this.ctx.typing().generatorReturns(generator)), what: "'next'" };
     const g = this.recOf(generator);
     const concrete = g !== undefined && g.kind === "param" && g.concrete !== undefined ? g.concrete : generator;
     if (this.kindOf(concrete) === "generator") return { type: this.ctx.tables().typing.leafFuture("next", concrete), what: "'next'" };
