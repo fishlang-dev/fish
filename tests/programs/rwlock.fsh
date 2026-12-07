@@ -22,7 +22,7 @@ function main() {
   rw.read((xs) => xs.push(1));
 }
 // case: rwlock_no_method
-// error: 'RwLock' has no method 'write'; 'read' runs a callback with a read-only view of what it holds, and 'update' with a mutable one
+// error: 'RwLock' has no method 'write'; 'read' runs a callback with a read-only view of what it holds, 'update' with a mutable one, and 'tryLock' as 'update' does unless it would wait
 function main() {
   const rw = new RwLock(0);
   rw.write((v) => 1);
@@ -195,4 +195,18 @@ async function main() {
     await h;
   }
   console.log(s.rw.read((p) => p.a + p.b), s.torn.load(), s.reads.load() < 200000);
+}
+// case: rwlock_try
+// expect: 2
+// expect: false
+function main() {
+  const rw = new RwLock(1);
+  rw.tryLock((v) => {
+    v += 1;
+  });
+  console.log(rw.read((v) => v));
+  const ran = rw.read((v) => rw.tryLock((w) => {
+    w += 1;
+  }));
+  console.log(ran);
 }

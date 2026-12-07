@@ -212,3 +212,30 @@ function main() {
   let h = new H();
   pick(h).l.update((v) => { h = new H(); v.push("x" + "y"); console.log(v.length); });
 }
+// case: lock_try
+// expect: 1 true
+// expect: held
+// expect: 3
+function main() {
+  const n = new Lock<i64>(0);
+  const got = n.tryLock((v) => {
+    v += 1;
+    return v;
+  });
+  const ran = n.tryLock((v) => {
+    v += 1;
+  });
+  if (got !== null) console.log(got, ran);
+  const inner = n.update((v) => n.tryLock((w) => w + 1));
+  if (inner === null) console.log("held");
+  n.tryLock((v) => {
+    v += 1;
+  });
+  console.log(n.update((v) => v));
+}
+// case: lock_try_option
+// error: 'tryLock' gives null when the lock is held, so its callback can't give 'i64 | null'
+function main() {
+  const n = new Lock<i64>(0);
+  const got = n.tryLock((v): i64 | null => null);
+}

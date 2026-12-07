@@ -170,3 +170,57 @@ async function main() {
   ch.close();
   for await (const b of ch) console.log(size(b));
 }
+// case: channel_try
+// expect: true
+// expect: true true
+// expect: full, kept c
+// expect: a
+// expect: closed, kept d
+// expect: b
+// expect: true
+function main() {
+  const ch = new Channel<string>(2);
+  const empty = ch.tryReceive();
+  console.log(empty === null);
+  const a = ch.trySend("a" + "");
+  const b = ch.trySend("b" + "");
+  console.log(a === null, b === null);
+  const back = ch.trySend("c" + "");
+  if (back !== null) console.log("full, kept", back);
+  const first = ch.tryReceive();
+  if (first !== null) console.log(first);
+  ch.close();
+  const refused = ch.trySend("d" + "");
+  if (refused !== null) console.log("closed, kept", refused);
+  const second = ch.tryReceive();
+  if (second !== null) console.log(second);
+  const last = ch.tryReceive();
+  console.log(last === null);
+}
+// case: channel_try_wakes
+// expect: 7
+// expect: 9
+async function take(ch: Channel<i64>): Promise<i64> {
+  const v = await ch.receive();
+  if (v === null) return -1;
+  return v;
+}
+
+async function put(ch: Channel<i64>): Promise<void> {
+  await ch.send(9);
+}
+
+async function main() {
+  const ch = new Channel<i64>(1);
+  const taker = spawn(take(ch.clone()));
+  await sleep(10);
+  ch.trySend(7);
+  console.log(await taker);
+  ch.trySend(8);
+  const putter = spawn(put(ch.clone()));
+  await sleep(10);
+  const got = ch.tryReceive();
+  await putter;
+  const next = ch.tryReceive();
+  if (got !== null && next !== null) console.log(next);
+}
