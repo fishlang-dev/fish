@@ -7,7 +7,7 @@ import { nextId, NodeMap, walkWhile, type Ids } from "./nodes.fsh";
 import type { DataEnum, EnumInfo, EnumInstance } from "./enums.fsh";
 import { placeholders, withDefaults } from "./generics.fsh";
 import { cloneEnumMember, cloneParam, cloneStmt, cloneTypeAlias, cloneTypeMember, cloneTypeNode, cloneTypeParam } from "./rebuild.fsh";
-import { SIMD_MASKS, SIMD_TYPES, simdTypeNamed, unitPowers, isNumeric, type UnionType, type InteriorRecord, TypeMap, ANY_REGEX, INTERIORS, familyHeld, type RecursiveType, isFloat, splitTemplate, type BlockType, isInteger, typedNamed, type MapType, INTEGERS, type Integer, type ClassType, type Field, type InteriorType, type SharedType, type InterfaceType, type LiteralType, type Method, type ObjectType, type ParamType, type Type, type Typing, type VariantType, type FunctionType, type BrandHow, type FamilyNode, type BlockRecord, type ArrayType, type FutureType, type RefType, type ClosureType, copyField, copyMethod } from "./typing.fsh";
+import { SIMD_MASKS, SIMD_TYPES, simdTypeNamed, unitPowers, isNumeric, type UnionType, type InteriorRecord, TypeMap, ANY_REGEX, INTERIORS, familyHeld, type RecursiveType, isFloat, splitTemplate, type BlockType, isInteger, typedNamed, type MapType, INTEGERS, type Integer, type ClassType, type Field, type InteriorType, type SharedType, type InterfaceType, type LiteralType, type Method, type ObjectType, type ParamType, type Type, type Typing, type VariantType, type FunctionType, type BrandHow, type Refinement, refinementText, integerInfo, type FamilyNode, type BlockRecord, type ArrayType, type FutureType, type RefType, type ClosureType, copyField, copyMethod } from "./typing.fsh";
 import { typeForm, unsupported } from "./unsupported.fsh";
 import { symbolKey } from "./keys.fsh";
 import { byteSize } from "./sizes.fsh";
@@ -233,6 +233,9 @@ export class ResolverState {
   deferring = 0;
   // How many alias instances computing the outermost type has needed, against the budget.
   computed = 0;
+  // Where the `Range`, `MinLength` or `MaxLength` being resolved starts when it is a side of an
+  // intersection, the one place a refinement may be written.
+  refinable: usize | undefined = undefined;
   // Every body's sight, by the index its checker holds, and the one types are resolved in, which
   // `typeof` can't name the locals and parameters of yet; unset where only top-level names are.
   sights: Sight[] = [];
@@ -1143,6 +1146,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       if (t.args.length !== 2) throw new CompileError("E0116", "'Brand' takes the type it brands and a tag naming it, like 'Brand<usize, \"UserId\">'", t.start, t.end);
       return this.brand(args[0]!, args[1]!, spanOf(t.args[0]!), spanOf(t.args[1]!), {});
     }
+    if (REFINEMENTS.includes(t.name)) return this.refinement(t, args);
     // TypeScript's utility types, unless the program declares its own of the name.
     const utility = UTILITIES.get(t.name);
     if (utility !== undefined) {
@@ -1188,7 +1192,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       return t.name === "Iterable" ? this.host.tables.typing.iterableInterface(args[0]!) : this.host.tables.typing.generatorInterface(args[0]!);
     }
     if (t.name === "this") throw new CompileError("E0105", "'this' as a type is supported only in a class's instance methods: in the return type, where it is the receiver's own class, and in parameter types, where it is the class that declares the method", t.start, t.end);
-    throw new CompileError("E0105", `cannot find type '${t.name}'${didYouMean(t.name, [...this.host.resolverState.scope.keys(), ...BUILT_IN_TYPES, "Array", "FixedArray", "Brand", "Unit", "never", ...ITERATORS, ...UTILITIES.keys(), ...this.host.typeNames(t.start)])}`, t.start, t.end);
+    throw new CompileError("E0105", `cannot find type '${t.name}'${didYouMean(t.name, [...this.host.resolverState.scope.keys(), ...BUILT_IN_TYPES, "Array", "FixedArray", "Brand", "Unit", ...REFINEMENTS, "never", ...ITERATORS, ...UTILITIES.keys(), ...this.host.typeNames(t.start)])}`, t.start, t.end);
   }
 
   // TypeScript's brand idiom, `usize & { readonly __brand: "X" }`: a primitive and an object of
@@ -1209,6 +1213,68 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     let how: BrandHow = { field: field.name };
     if (field.optional !== undefined) how.loose = true;
     return this.brand(base, tag, spanOf(nodes[at]!), spanOf(nodes[1 - at]!), how);
+  }
+
+  // `Range<min, max>`, `MinLength<n>` or `MaxLength<n>` on its own: a refinement waiting for the
+  // base the intersection it is written in gives it.
+  /** @throws {CompileError} */
+  private refinement(this: Mut<this>, t: Ref<Extract<TypeNode, { kind: "ref" }>>, args: Ref<Type[]>): Type {
+    const range = t.name === "Range";
+    const example = range ? "i64 & Range<1, 100>" : `string & ${t.name}<64>`;
+    if (this.host.resolverState.refinable !== t.start) throw new CompileError("E0116", `'${t.name}' refines the type it is intersected with, like '${example}'`, t.start, t.end);
+    let bounds: bigint[] = [];
+    for (const a of args) {
+      const r = this.recOf(a);
+      if (r?.kind === "literal" && r.owner === undefined && typeof r.value === "bigint") bounds.push(r.value);
+    }
+    const wrong = bounds.length !== args.length || args.length !== (range ? 2 : 1) || (!range && bounds[0]! < 0n) || (range && bounds[0]! > bounds[1]!);
+    if (wrong) throw new CompileError("E0116", range ? "'Range' takes its least and greatest values as integers, the least first, like 'Range<1, 100>'" : `'${t.name}' takes a length as an integer that isn't negative, like '${t.name}<64>'`, t.start, t.end);
+    const refine: Refinement = range ? { range: { min: bounds[0]!, max: bounds[1]! } } : t.name === "MinLength" ? { minLength: bounds[0]! } : { maxLength: bounds[0]! };
+    const tag = this.host.tables.typing.literalType(refinementText(refine));
+    return this.host.tables.typing.brandType("never", tag, { refine });
+  }
+
+  // `B & Range<1, 100>` and the like: a brand of the primitive B whose values are checked against
+  // every refinement written beside it. Undefined when no side is a refinement.
+  /** @throws {CompileError} */
+  private refined(this: Mut<this>, nodes: Ref<TypeNode[]>, sides: Ref<Type[]>): Type | undefined {
+    let refine: Refinement = {};
+    let base: [Type, Span] | undefined = undefined;
+    let second: Span | undefined = undefined;
+    let found = false;
+    for (let i: usize = 0; i < sides.length; i++) {
+      const r = this.recOf(sides[i]!);
+      const at = spanOf(nodes[i]!);
+      if (r?.kind !== "brand" || r.refine === undefined || r.base !== "never") {
+        if (base === undefined) base = [sides[i]!, at];
+        else if (second === undefined) second = at;
+        continue;
+      }
+      found = true;
+      const twice = (r.refine.range !== undefined && refine.range !== undefined) || (r.refine.minLength !== undefined && refine.minLength !== undefined) || (r.refine.maxLength !== undefined && refine.maxLength !== undefined);
+      if (twice) throw new CompileError("E0116", "this refinement is written twice", at.start, at.end);
+      if (r.refine.range !== undefined) refine.range = { min: r.refine.range.min, max: r.refine.range.max };
+      if (r.refine.minLength !== undefined) refine.minLength = r.refine.minLength;
+      if (r.refine.maxLength !== undefined) refine.maxLength = r.refine.maxLength;
+    }
+    if (!found) return undefined;
+    if (second !== undefined) throw new CompileError("E0116", "a refinement refines one type, like 'i64 & Range<1, 100>'", second.start, second.end);
+    const whole = spanOf(nodes[0]!);
+    if (base === undefined) throw new CompileError("E0116", "a refinement refines a type, like 'i64 & Range<1, 100>'", whole.start, whole.end);
+    const [of, at] = base;
+    const lengths = refine.minLength !== undefined || refine.maxLength !== undefined;
+    if (refine.range !== undefined && lengths) throw new CompileError("E0116", "'Range' refines a number type and 'MinLength' and 'MaxLength' a string, so they can't refine one type together", whole.start, whole.end);
+    if (refine.range !== undefined && !isNumeric(of)) throw new CompileError("E0116", `'Range' refines a number type, not '${this.host.tables.typing.show(of)}'`, at.start, at.end);
+    if (refine.range !== undefined && isInteger(of)) {
+      const { bits, signed } = integerInfo(of);
+      const least = signed ? -(1n << BigInt(bits - 1)) : 0n;
+      const most = (signed ? 1n << BigInt(bits - 1) : 1n << BigInt(bits)) - 1n;
+      if (refine.range.min < least || refine.range.max > most) throw new CompileError("E0116", `'${refinementText(refine)}' doesn't fit in '${of}', which holds ${least} to ${most}`, whole.start, whole.end);
+    }
+    if (lengths && of !== "string") throw new CompileError("E0116", `'MinLength' and 'MaxLength' refine 'string', not '${this.host.tables.typing.show(of)}'`, at.start, at.end);
+    if (refine.minLength !== undefined && refine.maxLength !== undefined && refine.minLength > refine.maxLength) throw new CompileError("E0116", "'MinLength' is greater than 'MaxLength', so no string holds to both", whole.start, whole.end);
+    const tag = this.host.tables.typing.literalType(refinementText(refine));
+    return this.host.tables.typing.brandType(of, tag, { refine });
   }
 
   // A brand's base is a primitive, and its tag is known where it is written, since nothing infers
@@ -1285,7 +1351,16 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
   /** @throws {CompileError} */
   private intersection(this: Mut<this>, nodes: Ref<TypeNode[]>): Type {
     let resolved: Type[] = [];
-    for (const node of nodes) resolved.push(this.resolveType(node));
+    for (const node of nodes) {
+      const refining = node.kind === "ref" && REFINEMENTS.includes(node.name);
+      const was = this.host.resolverState.refinable;
+      if (refining) this.host.resolverState.refinable = node.start;
+      try {
+        resolved.push(this.resolveType(node));
+      } finally {
+        this.host.resolverState.refinable = was;
+      }
+    }
     // A generic alias checked before any use, as `type Brand<K, T> = K & { __brand: T }`, is
     // known only per use.
     let open: ParamType | undefined = undefined;
@@ -1296,6 +1371,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       }
     }
     if (open !== undefined) return open;
+    const refined = this.refined(nodes, resolved);
+    if (refined !== undefined) return refined;
     const branded = this.brandIdiom(nodes, resolved);
     if (branded !== undefined) return branded;
     let sides: Type[] = [];
@@ -1723,7 +1800,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       r.methods.push(method);
       this.host.tables.typing.setRec(t, r);
     } else {
-      const f = this.member(m);
+      const f = m.kind === "get" || m.kind === "set" ? this.member(getterAsField(m)) : this.member(m);
       if (this.host.tables.typing.holdsPattern(f.type)) throw unsupported("template literal pattern types in interface fields", m);
       const name = f.name;
       this.noteMember(i, t, inherited, name, m, false, false);
@@ -2266,6 +2343,16 @@ function isThisParam(p: Ref<Param>): boolean {
   return p.pattern.kind === "ident" && p.pattern.name === "this";
 }
 
+// An interface's `get x(): T` is the readonly property `x: T`, which a class getter or a public
+// field satisfies and `Dyn` reads through the getter; a setter has no meaning there yet.
+/** @throws {CompileError} */
+function getterAsField(m: Ref<Extract<TypeMember, { kind: "get" | "set" }>>): TypeMember {
+  if (m.kind === "set") throw unsupported("setters in interfaces", m);
+  if (typeof m.name !== "string") throw symbolKey(m.name);
+  if (m.returns === undefined) throw new CompileError("E0104", `getter '${m.name}' implicitly returns 'any'; add a return type`, m.start, m.end);
+  return { id: m.id, kind: "property", name: m.name, optional: false, readonly: true, type: cloneTypeNode(m.returns), start: m.start, end: m.end };
+}
+
 // The name a member is written with, when it is a string.
 function memberName(m: Ref<TypeMember>): string | undefined {
   if (m.kind !== "property" && m.kind !== "method" && m.kind !== "get" && m.kind !== "set") return undefined;
@@ -2562,6 +2649,7 @@ export function collection(typing: Mut<Typing>, key: Type, value: Type, set: boo
 const ITERATORS = ["Iterator", "IterableIterator", "Iterable"];
 
 const INTEGER_NAMES = ["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize"];
+const REFINEMENTS = ["Range", "MinLength", "MaxLength"];
 const BUILT_IN_TYPES = new Set([...SIMD_TYPES.keys(), ...SIMD_MASKS.keys(), "Map", "Set", ...INTEGER_NAMES, "f32", "f64", "boolean", "void", "number", "string", "bigint", "Ref", "Mut", "Lifetime", "Option", "Generator", "AsyncGenerator", "Promise", "JoinHandle", "Ptr", "MutPtr", "Atomic", "Lock", "RwLock", "Cell", "shared", "Rc", "Weak", "Semaphore", "Permit", "Channel", "AbortController", "AbortSignal", "TaskGroup", "TcpListener", "TcpStream", "UnixListener", "UnixStream", "UdpSocket", "JsValue", "Dyn", "RegExp", "null", "undefined", "unknown"]);
 
 // What each kind of object type member besides a property is called when rejected.

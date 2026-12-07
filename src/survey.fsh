@@ -68,6 +68,7 @@ const RULES: Rule[] = [
   { id: "destructuring", action: "guided", title: "destructuring Fish can't take as written: computed keys known only at run time, or a default on a whole destructured parameter; name the parts, or destructure in the body" },
   { id: "localCaptures", action: "guided", title: "a class or enum declared inside a function that uses the function's variables: pass them to its constructor" },
   { id: "destructuringAssignment", action: "guided", title: "a destructuring assignment used as a value or as a for update: write it as a statement of its own" },
+  { id: "nullishAssignment", action: "guided", title: "a '??=' assignment used as a value: write it as a statement of its own" },
   { id: "defaults", action: "guided", title: "a default Fish can't take as written: before a required parameter, on a parameter that may be null, or neither typed nor a literal; move it last, use '?' and default in the body, or write the type" },
   { id: "declarators", action: "guided", title: "a let with neither a type nor a value: write its type, as in 'let x: string', since Fish doesn't work it out from later assignments" },
   { id: "tuples", action: "unsupported", title: "a rest element before the end of a tuple type, or one beside optional elements" },
@@ -405,7 +406,7 @@ type Loop = { at: usize; array: boolean; name: string | undefined };
 // nodes it holds, so the node ids a holder marks are all marked when those nodes are judged:
 // `envKeys` holds the `process.env` nodes read by key or whole through Object.entries and
 // Object.keys, which Fish takes (any other use of it, it doesn't), `statements` the destructuring
-// assignments written as statements of their own, `metaRead` the `import.meta` nodes whose
+// and `??=` assignments written as statements of their own, `metaRead` the `import.meta` nodes whose
 // member is read, `heads` the declarations heading a loop, and `writes` the `process.stdout` and
 // `process.stderr` nodes whose `write` is read.
 type Scan = {
@@ -561,6 +562,7 @@ function exprRules(e: Ref<Expr>, s: Mut<Scan>) {
     if (e.op === "delete" && envEntry(e.operand)) note(s, "process", e.start);
   } else if (e.kind === "assign") {
     if (envEntry(e.target)) note(s, "process", e.start);
+    if (e.op === "??=" && !s.statements.has(e.id)) note(s, "nullishAssignment", e.start);
   } else if (e.kind === "update") {
     if (envEntry(e.operand)) note(s, "process", e.start);
   } else if (e.kind === "index") {
@@ -660,7 +662,7 @@ function stmtRules(st: Ref<Stmt>, s: Mut<Scan>, depth: usize, ambient: boolean) 
       note(s, "namespaces", st.start);
       break;
     case "expr":
-      if (st.expr.kind === "destructure") s.statements.add(st.expr.id);
+      if (st.expr.kind === "destructure" || (st.expr.kind === "assign" && st.expr.op === "??=")) s.statements.add(st.expr.id);
       break;
     case "function":
       decorators(s, st.decorators);

@@ -40,7 +40,7 @@ import { displayFixPath, fixProgram } from "./fix.fsh";
 import { formatReproducer, fuzzHarnessImports, fuzzHarnessMain, liftFuzz, shellQuote, type FuzzTarget } from "./fuzz.fsh";
 import { explainChecked, serveLsp } from "./lsp.fsh";
 import { directive, fix, migrations, REJECTS, RULES, type Imported } from "./migrate.fsh";
-import { dependencies, hideMains, harnessImports, harnessMain, liftTests, runDefaults, runTests, stopTests, testFunctions, testNamesIn, type Outcome, type RunOptions, type Test } from "./tests.fsh";
+import { dependencies, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, stopTests, testFunctions, testNamesIn, type Outcome, type RunOptions, type Test } from "./tests.fsh";
 import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
 import { compare, formatComparison, formatReport, readReport, sources, survey, type Report as SurveyReport } from "./survey.fsh";
 import { explain } from "./codes.fsh";
@@ -61,6 +61,7 @@ import { allocators, allocs, allocsJson, formatAllocs } from "./allocs.fsh";
 import { formatLayouts, laidOutCheck, layoutsJson, layoutsOf, probedType, probing } from "./typelayout.fsh";
 import { binaryFunctions, bloat, bloatJson, formatBloat, irFunctions, type Sized } from "./bloat.fsh";
 import { withDebugInfo } from "./debuginfo.fsh";
+import { coverageReport, withCoverage } from "./coverage.fsh";
 import { jsModule, type JsModule } from "./jsgen.fsh";
 import { listening, nextChanges, received, SETTLE_MS, snapshot, watchedFiles, watchProgram, type Rebuilt } from "./watch.fsh";
 import { develop, HANDLERS_C, HOST_C, hostSource, stateShapes, type Handlers } from "./dev.fsh";
@@ -202,11 +203,13 @@ function generated(checked: Checked, loaded: Loaded, options: Options): Compiled
   const names = copyNames(checked.tables.names);
   const { src, file, release } = options;
   const debug = options.debug === true;
+  const coverage = options.coverage === true;
   const started = stageStart(checked.tables.session);
   let done = codegenSourced(checked, options, names, loaded.sources);
   const bundling = partStart(done.checked.tables.session);
   let ir = bundled(done.ir, loaded);
-  if (debug) ir = [withDebugInfo(ir.join("\n"), src, file, [...loaded.sources], release)];
+  if (coverage) ir = [withCoverage(ir.join("\n"), src, file, loaded.sources, process.platform === "darwin")];
+  else if (debug) ir = [withDebugInfo(ir.join("\n"), src, file, [...loaded.sources], release)];
   partEnd(done.checked.tables.session, "codegen bundle", bundling);
   stageEnd(done.checked.tables.session, "codegen", started);
   stopAfter(done.checked.tables.session, "codegen");
@@ -974,9 +977,10 @@ export type BuiltTests = { tests: Test[]; ran: Map<usize, Outcome> };
 // unless they have none, and gives them. Each file is loaded through a generated entry, the
 // harness, whose `main` runs one test by its index. With `interpret`, the tests whose name holds
 // `wanted`, or all of them, first run in the comptime interpreter, and the program is linked only
-// when one of them does what comptime code can't.
+// when one of them does what comptime code can't. With `coverage` the program is counted for
+// `fishc test --coverage`, built as one module, as the counters' mapping lives in one.
 /** @throws {CompileError | Error | IoError | JsonError} */
-export function buildTests(session: BuildSession, dir: string, files: Ref<string[]>, out: string, release = false, interpret = false, wanted: string | undefined = undefined, docs = false, debug = false): BuiltTests {
+export function buildTests(session: BuildSession, dir: string, files: Ref<string[]>, out: string, release = false, interpret = false, wanted: string | undefined = undefined, docs = false, coverage = false, debug = false): BuiltTests {
   // The harness is read as the manifest's path, which every package has and no `.fsh` file is, so
   // the files' names are written from the package's directory.
   const entry = join(dir, MANIFEST);
@@ -1013,13 +1017,18 @@ export function buildTests(session: BuildSession, dir: string, files: Ref<string
     if (tests.every((t) => ran.has(t.index) || (wanted !== undefined && !t.name.includes(wanted)))) return { tests, ran };
   }
   const sources = [...loaded.sources];
-  const made = generated(checked, loaded, { src, file: entry, release, panic: "unwind", sources, harness: true, debug });
+  const made = generated(checked, loaded, { src, file: entry, release, panic: "unwind", sources, harness: true, debug: coverage || debug, coverage });
   const shim = rustShim(made.loaded.rust, made.checked);
   const host = hostTarget();
-  const halves = parts(made.ir, partSymbols(made.ir, made.checked, release, debug), release, host, debug);
+  let halves: { cached: Unit[]; program: string } = { cached: [], program: "" };
+  if (coverage) halves.program = made.ir.join("\n");
+  else {
+    const split = parts(made.ir, partSymbols(made.ir, made.checked, release, debug), release, host, debug);
+    halves = { cached: split.cached, program: split.program };
+  }
   let building = together(made.checked.tables.session, caches);
-  let none = new Map<string, string[]>();
-  linked(building, nativesOf(made.ir, release, host, false), halves, out, release, [], shim, host, false, debug, none);
+  let known = new Map<string, string[]>();
+  linked(building, nativesOf(made.ir, release, host, false), halves, out, release, [], shim, coverage ? withFlags(host, ["-fprofile-instr-generate"]) : host, false, debug, known);
   return { tests, ran };
 }
 
@@ -1133,7 +1142,7 @@ async function testsIn(session: BuildSession, dir: string, out: string, filter: 
 async function testFiles(session: BuildSession, dir: string, out: string, files: Ref<string[]>, wanted: string | undefined, release: boolean, options: Ref<RunOptions>): Promise<i64> {
   let running = new Set<i32>();
   try {
-    const built = buildTests(session, dir, files, out, release, options.interpret, wanted, options.docs);
+    const built = buildTests(session, dir, files, out, release, options.interpret, wanted, options.docs, options.coverage !== undefined);
     const tests = built.tests;
     if (tests.length === 0) {
       console.log("no tests found");
@@ -1144,6 +1153,13 @@ async function testFiles(session: BuildSession, dir: string, out: string, files:
       const code = await Promise.race([runTests(running, out, chosen, dir, options, built.ran), signalled("SIGINT", 130), signalled("SIGTERM", 143)]);
       // Interrupted, the tests still running and what they started end.
       stopTests(running);
+      if (options.coverage === undefined || code > 1) return code;
+      try {
+        process.stdout.write(coverageReport(out, profilesOf(out), dir, options.coverage!));
+      } catch (e) {
+        console.error((e as { message: string }).message);
+        return 1;
+      }
       return code;
     }
     console.error(`fishc test: no test's name contains '${wanted ?? ""}'`);
@@ -1171,7 +1187,7 @@ function debugTests(session: BuildSession, dir: string, arg: string | undefined,
   }
   const wanted = picked.filter;
   try {
-    const built = buildTests(session, dir, picked.files, resolve(out), release, false, wanted, false, true);
+    const built = buildTests(session, dir, picked.files, resolve(out), release, false, wanted, false, false, true);
     let shown = 0;
     for (const t of built.tests) {
       if (wanted !== undefined && !t.name.includes(wanted)) continue;
@@ -3177,6 +3193,8 @@ async function main(): Promise<void> {
           seed: { type: "string" },
           seeds: { type: "string" },
           "no-doc": { type: "boolean" },
+          coverage: { type: "boolean" },
+          "coverage-reporter": { type: "string" },
           "show-output": { type: "boolean" },
           flag: { type: "string", multiple: true },
           package: { type: "string", short: "p" },
@@ -3456,11 +3474,16 @@ async function main(): Promise<void> {
   if (command === "test") {
     // Tests are built to unwind, so `--panic=abort` is refused rather than ignored.
     const usage = usageOf("test");
-    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "debug" && k !== "out" && k !== "show-output" && k !== "offline") || values.panic !== "unwind" || (values.watch === true && values.interpret === true)) fail(usage);
+    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "coverage" && k !== "coverage-reporter" && k !== "debug" && k !== "out" && k !== "show-output" && k !== "offline") || values.panic !== "unwind" || (values.watch === true && values.interpret === true)) fail(usage);
     // A debug build is made for a debugger to run, so it takes only where it goes and the release flag.
     const debugging = values.debug === true || values.out !== undefined;
     if (debugging && (values.debug !== true || values.out === undefined || flags.some((k) => k !== "panic" && k !== "release" && k !== "debug" && k !== "out" && k !== "flag" && k !== "offline"))) fail(usage);
     let options = runDefaults();
+    const reporter = values["coverage-reporter"];
+    if (reporter !== undefined && values.coverage !== true) fail("fishc test: --coverage-reporter chooses how --coverage reports; give --coverage too");
+    if (reporter !== undefined && reporter !== "text" && reporter !== "lcov") fail(`fishc test: --coverage-reporter is 'text' or 'lcov', not '${reporter}'`);
+    if (values.coverage === true && (values.watch === true || values.interpret === true)) fail("fishc test: --coverage counts a native build's run; it can't be given with --watch or --interpret");
+    if (values.coverage === true) options.coverage = reporter === "lcov" ? "lcov" : "text";
     if (values["no-doc"] === true) options.docs = false;
     if (values.timeout !== undefined) options.timeout = wholeNumber(values.timeout) ?? fail(`fishc test: --timeout takes a whole number of milliseconds above 0, not '${values.timeout}'`);
     if (values.jobs !== undefined) options.jobs = wholeNumber(values.jobs) ?? fail(`fishc test: --jobs takes a whole number of tests above 0, not '${values.jobs}'`);

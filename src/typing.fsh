@@ -22,8 +22,41 @@ export type TypePred = (t: ClassType | VariantType) => boolean;
 // and which printing and JSON leave out while it is empty.
 export type Field = { name: string; type: Type; access?: Access; readonly?: boolean; optional?: "added" | "held" | "undefined" };
 
-// How a brand is made: loose, from an idiom's field, or a unit with its powers.
-export type BrandHow = { loose?: true; field?: string; unit?: Record<string, i64> };
+// How a brand is made: loose, from an idiom's field, a unit with its powers, or a refinement.
+export type BrandHow = { loose?: true; field?: string; unit?: Record<string, i64>; refine?: Refinement };
+
+// What `Range<min, max>`, `MinLength<n>` and `MaxLength<n>` ask of a value, bounds included; a
+// length counts UTF-16 units, as `length` does.
+export type Refinement = { range?: { min: bigint; max: bigint }; minLength?: bigint; maxLength?: bigint };
+
+// A refinement as written after its base, as in `MinLength<1> & MaxLength<64>`.
+export function refinementText(r: Ref<Refinement>): string {
+  let parts: string[] = [];
+  if (r.range !== undefined) parts.push(`Range<${r.range.min}, ${r.range.max}>`);
+  if (r.minLength !== undefined) parts.push(`MinLength<${r.minLength}>`);
+  if (r.maxLength !== undefined) parts.push(`MaxLength<${r.maxLength}>`);
+  return parts.join(" & ");
+}
+
+// The values a refinement of `base` holds, as an error names them: "an integer from 1 to 100".
+export function refinementWants(r: Ref<Refinement>, base: Type): string {
+  if (r.range !== undefined) return `${isInteger(base) ? "an integer" : "a number"} from ${r.range.min} to ${r.range.max}`;
+  const units = (n: bigint) => `${n} character${n === 1n ? "" : "s"}`;
+  if (r.minLength !== undefined && r.maxLength !== undefined) return `a string of ${r.minLength} to ${units(r.maxLength)}`;
+  if (r.maxLength !== undefined) return `a string of at most ${units(r.maxLength)}`;
+  return `a string of at least ${units(r.minLength!)}`;
+}
+
+// Whether a value known while compiling, a number or a string, holds to a refinement.
+export function refinementHolds(r: Ref<Refinement>, value: bigint | f64 | string): boolean {
+  if (typeof value === "string") {
+    const n = BigInt(value.length);
+    return (r.minLength === undefined || n >= r.minLength) && (r.maxLength === undefined || n <= r.maxLength);
+  }
+  if (r.range === undefined) return true;
+  if (typeof value === "bigint") return value >= r.range.min && value <= r.range.max;
+  return value >= (r.range.min as f64) && value <= (r.range.max as f64);
+}
 
 export function copyFamily(g: Ref<Family>): Family {
   let typeParams: TypeParam[] = [];
@@ -280,8 +313,10 @@ export function unitText(powers: Ref<Record<string, i64>>): string {
 // whose tag its tag fits; its base fits it only through `as`, unless it is `loose`, as
 // TypeScript's `B & { readonly f?: "X" }` is. `field` is that idiom's property, kept for display.
 // A unit is a numeric brand whose `unit` maps each base unit to its power, which `*` and `/`
-// combine.
-export type BrandRecord = { kind: "brand"; base: Type; tag: Type; loose?: true; field?: string; unit?: Record<string, i64>; fields: Field[] };
+// combine. A refinement is a brand whose `refine` its values are checked against where they are
+// made, its tag the refinement's text; one with a `never` base is a refinement not yet given its
+// base, which only an intersection resolves.
+export type BrandRecord = { kind: "brand"; base: Type; tag: Type; loose?: true; field?: string; unit?: Record<string, i64>; refine?: Refinement; fields: Field[] };
 export type BrandType = Brand<usize, "brand">;
 
 // The texts a template's holes take in `s`, as TypeScript matches: each hole but the last takes
@@ -1386,7 +1421,7 @@ export class Typing {
 
   private brands = new Map<string, BrandType>();
   brandType(this: Mut<this>, base: Type, tag: Type, how: BrandHow = {}): BrandType {
-    const key = `brand ${this.part(base)} ${this.part(tag)} ${how.loose !== undefined ? "?" : ""}${how.field !== undefined ? this.quoted(how.field) : ""} ${how.unit !== undefined ? JSON.stringify(how.unit) : ""}`;
+    const key = `brand ${this.part(base)} ${this.part(tag)} ${how.loose !== undefined ? "?" : ""}${how.field !== undefined ? this.quoted(how.field) : ""} ${how.unit !== undefined ? JSON.stringify(how.unit) : ""}${how.refine !== undefined ? " refined" : ""}`;
     let t = this.brands.get(key);
     if (t === undefined) {
       t = this.made<BrandType>({ kind: "brand", base, tag, ...how, fields: [] }, key, true);
@@ -3114,6 +3149,12 @@ export class Typing {
     return out;
   }
 
+  // A class's fields as written, brands kept, for those whose layout lowered a brand.
+  fieldsAsWritten(c: ClassType): Field[] {
+    return this.writtenFields.get(c) ?? this.rec(c).fields;
+  }
+  private writtenFields = new TypeMap<ClassType, Field[]>();
+
   layOutForCodegen(this: Mut<this>): void {
     for (let at: usize = 0; at < this.arena.length; at++) {
       let r = copyRecord(this.arena[at]!);
@@ -3129,6 +3170,7 @@ export class Typing {
         // A class's fields holding brands too, so a union of brands of one base is laid out as
         // that base, as the values written to it are. The others keep their optional markers,
         // which printing reads.
+        if (r.fields.some((f) => this.holdsBrand(f.type))) this.writtenFields.set((at + FIRST_ID) as ClassType, r.fields.map(copyField));
         r.fields = r.fields.map((f): Field => ({ ...f, type: this.holdsBrand(f.type) ? this.lower(f.type) : f.type }));
         this.arena[at] = r;
       } else if (r.kind === "closure" && r.generic === undefined) {
@@ -3773,7 +3815,7 @@ export class Typing {
       const tr = this.rec(to as BrandType);
       if (fk === "brand") {
         const fr = this.rec(from as BrandType);
-        return fr.base === tr.base && (fr.unit === undefined) === (tr.unit === undefined) && fr.field === tr.field && (fr.loose !== true || tr.loose === true) && this.fits(fr.tag, tr.tag);
+        return fr.base === tr.base && (fr.unit === undefined) === (tr.unit === undefined) && (fr.refine === undefined) === (tr.refine === undefined) && fr.field === tr.field && (fr.loose !== true || tr.loose === true) && this.fits(fr.tag, tr.tag);
       }
       return tr.loose === true && (from === tr.base || (fk === "literal" && !this.enumMember(from) && this.baseOf(from as LiteralType) === tr.base));
     }
@@ -3892,6 +3934,7 @@ export class Typing {
       return `\`${r.quasis.map((q, i) => (i === 0 ? text(q) : `\${${this.show(r.holes[(i - 1) as usize]!)}}${text(q)}`)).join("")}\``;
     }
     if (r.kind === "union") return r.name ?? r.members.map((t) => this.show(t)).join(" | ");
+    if (r.kind === "brand" && r.refine !== undefined) return `${this.show(r.base)} & ${refinementText(r.refine)}`;
     if (r.kind === "brand") return r.field !== undefined ? `${this.show(r.base)} & { ${r.field}${r.loose === true ? "?" : ""}: ${this.show(r.tag)} }` : `${r.unit !== undefined ? "Unit" : "Brand"}<${this.show(r.base)}, ${this.show(r.tag)}>`;
     if (r.kind === "ref") return `${r.mutable ? "Mut" : "Ref"}<${this.show(r.to)}>`;
     if (r.kind === "pointer") return `${r.mutable ? "MutPtr" : "Ptr"}<${this.show(r.to)}>`;

@@ -40,9 +40,12 @@ import type { DynTable } from "./values.fsh";
 // packages, whose signatures stay as written.
 // `editionWarnings`: what lowering files in the reference-counted edition warned about.
 // `reads`: the files the entry's package lets comptime read.
+// `sql`: the schema file the entry's package names under `[sql] schema`, as written and where it
+// is, with its text when it could be read.
+export type SqlSchemaFile = { written: string; path: string; text?: string };
 export type Compilation = {
   session: Session; ids: Ids; rewrites: Rewrites; names: Names; regex: RegexTables; typing: Typing; arenas: Arenas; counts: Counts; upcasts: Set<string>; files: { base: usize; file: string; src: string; std: boolean }[]; rust: RustTables;
-  enumInits: [usize, usize, string][]; fileNames?: Map<usize, Map<string, string>>; generated: NodeSet<Id>; looked: string[]; published?: Set<string>; editionWarnings?: CompileError[]; reads?: Reads;
+  enumInits: [usize, usize, string][]; fileNames?: Map<usize, Map<string, string>>; generated: NodeSet<Id>; looked: string[]; published?: Set<string>; editionWarnings?: CompileError[]; reads?: Reads; sql?: SqlSchemaFile;
 };
 
 // What a compilation numbers as it goes, from 0, so the same program is numbered the same way
@@ -135,6 +138,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
     generated: c.generated.copy(),
     looked: [...c.looked],
     reads: c.reads === undefined ? undefined : { dir: c.reads!.dir, globs: [...c.reads!.globs] },
+    sql: c.sql === undefined ? undefined : { written: c.sql!.written, path: c.sql!.path, text: c.sql!.text },
   };
 }
 
@@ -161,6 +165,7 @@ export type Tables = {
   editionWarnings?: Compilation["editionWarnings"];
   looked: string[];
   reads?: Reads;
+  sql?: SqlSchemaFile;
   typing: Typing;
   arenas: Arenas;
   upcasts: Set<string>;
@@ -210,6 +215,8 @@ export type Tables = {
   // The `as f64` a `Number` predicate writes around its argument, which converts whichever number
   // a union of numbers holds rather than requiring an `f64`.
   numericAs: NodeSet<Expr>;
+  // Each `as` making a refinement from a value only known while the program runs, which checks it.
+  refinedAs: NodeSet<Expr>;
   timerMains: NodeSet<Declared>;
   // A nested function's calls of itself, which run with the calling closure's own captures.
   selfCalls: NodeSet<Expr>;
@@ -392,6 +399,8 @@ export type Tables = {
   // The `instanceof Map`, `instanceof Set` and `instanceof Array` tests and the `Array.isArray`
   // calls, by the kind each tests a value for.
   kindTests: NodeMap<Expr, Kind>;
+  // Each `s matches T`, by the type T it narrows `s` to when true.
+  patternTests: NodeMap<Expr, Type>;
   // Each `"x" in v` test, with whether each member type `v` was seen holding has key `x`.
   keyTests: NodeMap<Expr, TypeMap<Type, Verdict>>;
   // The key tests made of `Object.hasOwn` calls, which a class's methods and accessors fail, as
@@ -445,7 +454,7 @@ export type Tables = {
 /** @throws {CompileError} */
 export type Timed<T> = () => T;
 
-export function newTables({ session, names, enumInits, fileNames, published, editionWarnings, looked, reads, typing, arenas, upcasts, ids, rewrites, counts, regex, files, rust, generated }: Compilation): Tables {
+export function newTables({ session, names, enumInits, fileNames, published, editionWarnings, looked, reads, sql, typing, arenas, upcasts, ids, rewrites, counts, regex, files, rust, generated }: Compilation): Tables {
   return {
     session,
     names,
@@ -455,6 +464,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     editionWarnings,
     looked,
     reads,
+    sql,
     typing,
     arenas,
     upcasts,
@@ -478,6 +488,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     wrappedIn: new NodeMap<Stmt, Stmt>(),
     unusedDefaults: new NodeSet<Expr>(),
     numericAs: new NodeSet<Expr>(),
+    refinedAs: new NodeSet<Expr>(),
     timerMains: new NodeSet<Declared>(),
     selfCalls: new NodeSet<Expr>(),
     substituted: new NodeSet<Expr>(),
@@ -560,6 +571,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     classScopes: new NodeMap<TypeParam, Map<string, Type>>(),
     expanding: new Set<string>(),
     kindTests: new NodeMap<Expr, Kind>(),
+    patternTests: new NodeMap<Expr, Type>(),
     keyTests: new NodeMap<Expr, TypeMap<Type, Verdict>>(),
     ownKeyTests: new NodeSet<Expr>(),
     bigWraps: new NodeSet<Expr>(),

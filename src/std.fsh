@@ -2538,6 +2538,11 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
 // routed only for other methods gets a 405 with Allow, or a 204 for OPTIONS, and a request no
 // route matches gets a 404 or what notFound's handler gives.
 // ponytail: each request walks every route in order; a tree of segments would scale further.
+// The :name segments of a route's path, each a string, as a handler at that path reads them
+// through req.params.
+type RouteParams<P> = { [K in __RouteParamNames<P>]: string };
+type __RouteParamNames<S> = S extends \`\${infer A}/\${infer B}\` ? __RouteParamNames<A> | __RouteParamNames<B> : S extends \`:\${infer N}\` ? N : never;
+
 class Router {
   private table: shared<__routerTable>;
   // The innermost next, which runs the routes. Holding a Dyn also keeps a Router from being
@@ -6233,7 +6238,7 @@ const HIDDEN_NAMES = [...URL_NAMES, "TypeError", "Date", "RangeError", "Html"];
 // std's top-level names for its own code: a program can't use them as std means them, so no
 // suggestion offers them.
 export const STD_INTERNAL = new Set(["Http1", "HttpHead", "serveConnection", "Http2", "Http2Hpack", "Http2Stream"]);
-const HTTP_NAMES = ["fetch", "serve", "Router", "StateRouter", "IntoResponse", "ServerWebSocket", "WebSocketSender", "WebSocketOptions", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit"];
+const HTTP_NAMES = ["fetch", "serve", "Router", "StateRouter", "RouteParams", "IntoResponse", "ServerWebSocket", "WebSocketSender", "WebSocketOptions", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit"];
 
 // The one std function whose body differs per program: it goes with the program's own code.
 export function programMade(name: string): boolean {
@@ -7517,6 +7522,20 @@ export class CompiledQuery<O> {
     this.sql = sql;
     this.parameters = parameters;
   }
+}
+
+// A query written as SQL, its text checked while compiling against the tables the CREATE TABLE
+// statements in the file fish.toml's [sql] schema names, and its rows against O. Each value goes
+// in as a parameter, numbered as both Postgres and SQLite read it, and never as text.
+export function sql<O = {}>(comptime strings: TemplateStringsArray, ...values: QueryValue[]): CompiledQuery<O> {
+  return new CompiledQuery<O>(comptime numbered(strings), values);
+}
+
+// The template's texts with a numbered placeholder for each value between them.
+function numbered(parts: string[]): string {
+  let text = parts[0];
+  for (let i = 1; i < parts.length; i++) text += "$" + i + parts[i];
+  return text;
 }
 
 type Condition = { column: string; op: string; value: QueryValue };
@@ -16027,6 +16046,80 @@ class Arena<T> {
   }
 }
 `;
+const PATTERN = `
+// What 's matches T' and 'parsePattern<T>(s)' become calls of. Each alternative of T is its pieces in
+// quasis and its holes in holes, ended by an empty one; a hole is string, number, or an integer
+// type's least and greatest values.
+function __patternMatches(s: string, quasis: string[], holes: string[]): boolean {
+  let q: usize = 0;
+  let h: usize = 0;
+  while (h < holes.length) {
+    let kinds: string[] = [];
+    while (holes[h] !== "") {
+      kinds.push(holes[h]);
+      h++;
+    }
+    h++;
+    if (__patternFits(s, quasis, q, kinds)) return true;
+    q += kinds.length + 1;
+  }
+  return false;
+}
+
+function __patternParse(s: string, quasis: string[], holes: string[]): string | null {
+  return __patternMatches(s, quasis, holes) ? s : null;
+}
+
+// Whether s is one alternative's string, its pieces from quasis[q], matched as TypeScript does:
+// each hole but the last takes text up to the next piece's first occurrence (one character before
+// another hole), the last what is left before the final piece.
+function __patternFits(s: string, quasis: Ref<string[]>, q: usize, kinds: Ref<string[]>): boolean {
+  const last = kinds.length;
+  const head = quasis[q];
+  if (last === 0) return s === head;
+  const tail = quasis[q + last];
+  if (!s.startsWith(head) || !s.endsWith(tail) || s.length < head.length + tail.length) return false;
+  const end = (s.length - tail.length) as i64;
+  let pos = head.length as i64;
+  for (let i: usize = 0; i < last; i++) {
+    let at = end;
+    if (i + 1 < last) {
+      const next = quasis[q + i + 1];
+      at = next === "" ? (pos < end ? pos + 1 : -1) : s.indexOf(next, pos);
+      if (at < 0 || at + (next.length as i64) > end) return false;
+    }
+    if (!__patternHole(s.slice(pos, at), kinds[i])) return false;
+    if (i + 1 < last) pos = at + (quasis[q + i + 1].length as i64);
+  }
+  return true;
+}
+
+// Whether a hole takes text: any for a string, what JavaScript reads as a finite number for a
+// float, and for an integer what one in its range prints as, so '-0' and '01' aren't integers.
+function __patternHole(text: string, hole: string): boolean {
+  if (hole === "string") return true;
+  if (hole === "number") {
+    if (text.trim() === "") return false;
+    const num = Number(text);
+    return num !== null && num - num === 0;
+  }
+  if (!/^-?(0|[1-9][0-9]*)$/.test(text) || text === "-0") return false;
+  const space = hole.indexOf(" ");
+  return __patternAtMost(hole.slice(0, space), text) && __patternAtMost(text, hole.slice(space + 1));
+}
+
+// Whether the integer a is at most b, both written as an integer prints: with no leading zeros, a
+// longer one is further from zero, and one as long compares as its text does.
+function __patternAtMost(a: string, b: string): boolean {
+  const an = a.startsWith("-");
+  const bn = b.startsWith("-");
+  if (an !== bn) return an;
+  const x = an ? a.slice(1) : a;
+  const y = bn ? b.slice(1) : b;
+  if (x.length !== y.length) return an ? x.length > y.length : x.length < y.length;
+  return an ? x >= y : x <= y;
+}
+`;
 const SIMD = `
 // SIMD vectors' load and store, which the checker turns f32x4.load(a, i) and v.store(a, i)
 // into, so the array is borrowed as by any function. The rest are LLVM vector instructions.
@@ -16111,6 +16204,216 @@ class ConcurrentMap<K, V> {
       if (!m.update(k.clone(), (v) => fn(v))) m.set(k, value);
     });
   }
+}
+`;
+const SUPERVISE = String.raw`
+// When 'supervise' starts its task again: "on-failure" after a run panicked, "always" after a run
+// ended either way, "never" not at all.
+type SupervisePolicy = "always" | "on-failure" | "never";
+// 'backoff' is the wait before each restart in milliseconds: a number waits that long every time,
+// '{ initial, max }' doubles from 'initial' up to 'max'. 'maxRestarts' counts over the
+// supervisor's whole life. 'signal' stops it starting runs; a run that should stop too takes the
+// signal itself.
+type SuperviseOptions = { restart?: SupervisePolicy; maxRestarts?: i64; backoff?: i64 | { initial: i64; max: i64 }; signal?: AbortSignal };
+// Runs what 'task' makes, each run a task of its own so a panic ends only that run, and makes a
+// fresh run to restart it. A run keeps nothing from the last: what survives lives in a shared<T>
+// the closure clones into each run. A failed run it won't restart is thrown as its TaskPanic,
+// unless the signal stopped it.
+async function supervise(task: () => Promise<void>, given?: SuperviseOptions): Promise<void> throws TaskPanic {
+  let options: SuperviseOptions = {};
+  if (given !== null) options = given;
+  let restart: SupervisePolicy = "on-failure";
+  const policy = options.restart;
+  if (policy !== null) restart = policy;
+  const signal = options.signal;
+  let delay: i64 = 0;
+  let cap: i64 = 0;
+  const backoff = options.backoff;
+  if (backoff !== null) {
+    if (typeof backoff === "number") {
+      delay = backoff;
+      cap = backoff;
+    } else {
+      delay = backoff.initial;
+      cap = backoff.max;
+    }
+  }
+  let restarts: i64 = 0;
+  while (true) {
+    let failure: TaskPanic | null = null;
+    try {
+      await spawn(__superviseRun(task())).join();
+    } catch (e) {
+      failure = e;
+    }
+    const again = failure !== null ? restart !== "never" : restart === "always";
+    const max = options.maxRestarts;
+    const spent = max !== null && restarts >= max;
+    const stopped = signal !== null && signal.aborted;
+    if (!again || spent || stopped) {
+      if (failure !== null && !stopped) throw failure;
+      return;
+    }
+    restarts++;
+    if (delay > 0) {
+      if (signal !== null) {
+        try {
+          await sleep(delay, signal.clone());
+        } catch (e) {
+          return;
+        }
+      } else {
+        await sleep(delay);
+      }
+      delay = delay * 2 > cap ? cap : delay * 2;
+    }
+  }
+}
+
+async function __superviseRun(run: Promise<void>): Promise<void> {
+  await run;
+}
+`;
+const SCHEDULE = String.raw`
+declare function fsh_rt_utc_offset(at: i64): i64;
+
+// 'timezone' is the clock the expression reads: UTC unless it is "local", the host's.
+type ScheduleOptions = { timezone?: "utc" | "local"; signal?: AbortSignal };
+
+// What a cron expression selects, each field indexed by value: minutes, hours, days of the month,
+// months from 1 and weekdays from Sunday. The flags are whether the day-of-month and weekday
+// fields began with '*'.
+type __Cron = { minutes: boolean[]; hours: boolean[]; days: boolean[]; months: boolean[]; weekdays: boolean[]; dayStar: boolean; weekdayStar: boolean };
+
+// Runs 'job' at each minute a five-field cron expression selects until the signal, or with none
+// the first SIGINT or SIGTERM, stops it. Each run is awaited before the next time is found, so
+// runs never overlap and a time a long run covers is skipped. A run takes the signal, and one in
+// progress when it stops is awaited.
+async function schedule(expression: string, job: (signal: AbortSignal) => Promise<void>, given?: ScheduleOptions): Promise<void> throws TypeError {
+  let options: ScheduleOptions = {};
+  if (given !== null) options = given;
+  const cron = __cronParse(expression);
+  const local = options.timezone === "local";
+  const signal = options.signal;
+  const stop = signal ?? shutdownSignal();
+  // The time last run, so a sleep that wakes a little early can't run the same minute twice.
+  let last: i64 = 0;
+  while (!stop.aborted) {
+    const now = Date.now();
+    const next = __cronNext(cron, now > last ? now : last, local);
+    try {
+      await sleep(next - now, stop.clone());
+    } catch (e) {
+      return;
+    }
+    last = next;
+    await job(stop.clone());
+  }
+}
+
+// The first minute after 'after', in milliseconds since the epoch, that the expression selects,
+// read in UTC or in the host's local time.
+function __cronNext(cron: Ref<__Cron>, after: i64, local: boolean): i64 {
+  if (!local) return __cronWall(cron, after);
+  const before = __cronOffset(after);
+  const wall = __cronWall(cron, after + before);
+  const at = wall - before;
+  const then = __cronOffset(at);
+  if (then === before) return at;
+  // The clocks changed on the way. A time that still reads as 'wall' under the new offset is the
+  // one, so a repeated hour runs once; one the change skipped runs at the change, as cron runs it.
+  const shifted = wall - then;
+  if (shifted > after && __cronOffset(shifted) === then) return shifted;
+  let lo = after / 1000;
+  let hi = at / 1000;
+  while (hi - lo > 1) {
+    const mid = lo + (hi - lo) / 2;
+    if (__cronOffset(mid * 1000) === before) lo = mid;
+    else hi = mid;
+  }
+  return hi * 1000;
+}
+
+// The host's local time minus UTC at a time, both in milliseconds.
+function __cronOffset(ms: i64): i64 {
+  return 1000 * unsafe { fsh_rt_utc_offset(ms / 1000) };
+}
+
+// The first minute after 'after' that the expression selects, both read as UTC.
+function __cronWall(cron: Ref<__Cron>, after: i64): i64 {
+  let t = (after / 60000 + 1) * 60000;
+  // Ends: parsing refused a day of the month no chosen month has.
+  while (true) {
+    const c = __dateCivil(t);
+    if (!cron.months[(c[1] + 1) as usize] || !__cronDay(cron, c[2], c[3])) t = (t / 86400000 + 1) * 86400000;
+    else if (!cron.hours[c[4] as usize]) t = (t / 3600000 + 1) * 3600000;
+    else if (!cron.minutes[c[5] as usize]) t += 60000;
+    else return t;
+  }
+}
+
+// As cron: when both day fields are restricted, a day either selects is enough.
+function __cronDay(cron: Ref<__Cron>, day: i64, weekday: i64): boolean {
+  const byDay = cron.days[day as usize];
+  const byWeekday = cron.weekdays[weekday as usize];
+  return cron.dayStar || cron.weekdayStar ? byDay && byWeekday : byDay || byWeekday;
+}
+
+function __cronParse(expression: string): __Cron throws TypeError {
+  const fields = expression.replaceAll("\t", " ").split(" ").filter((f) => f.length > 0);
+  if (fields.length !== 5) throw new TypeError("a cron expression has five fields, minute hour day-of-month month weekday, as in \"*/5 * * * *\", so \"" + expression + "\" isn't one");
+  const minutes = __cronField(expression, fields[0], "minute", 0, 59, []);
+  const hours = __cronField(expression, fields[1], "hour", 0, 23, []);
+  const days = __cronField(expression, fields[2], "day-of-month", 1, 31, []);
+  const months = __cronField(expression, fields[3], "month", 1, 12, "JAN,FEB,MAR,APR,MAY,JUN,JUL,AUG,SEP,OCT,NOV,DEC".split(","));
+  let weekdays = __cronField(expression, fields[4], "weekday", 0, 7, "SUN,MON,TUE,WED,THU,FRI,SAT".split(","));
+  if (weekdays[7]) weekdays[0] = true;
+  const dayStar = fields[2].startsWith("*");
+  const weekdayStar = fields[4].startsWith("*");
+  if (!dayStar && weekdayStar) {
+    let first: i64 = 1;
+    while (!days[first as usize]) first++;
+    const lengths = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let comes = false;
+    for (let m: i64 = 1; m <= 12; m++) if (months[m as usize] && lengths[m as usize] >= first) comes = true;
+    if (!comes) throw new TypeError("the cron expression \"" + expression + "\" never runs: no month it chooses has day " + String(first));
+  }
+  return { minutes, hours, days, months, weekdays, dayStar, weekdayStar };
+}
+
+// One field's values: a comma-separated list of '*', a value or a range 'a-b', each optionally
+// followed by '/step'; 'a/step' runs from a to the field's end. Months and weekdays may be named.
+function __cronField(expression: Ref<string>, field: string, what: string, min: i64, max: i64, names: Ref<string[]>): boolean[] throws TypeError {
+  let out: boolean[] = new Array(max + 1).fill(false);
+  for (const part of field.split(",")) {
+    const slash = part.indexOf("/");
+    const range = slash < 0 ? part : part.slice(0, slash);
+    const step = slash < 0 ? 1 : __cronValue(part.slice(slash + 1), [], 0);
+    let lo = min;
+    let hi = max;
+    if (range !== "*") {
+      const dash = range.indexOf("-");
+      lo = __cronValue(dash < 0 ? range : range.slice(0, dash), names, min);
+      hi = dash >= 0 ? __cronValue(range.slice(dash + 1), names, min) : slash >= 0 ? max : lo;
+    }
+    if (lo < min || hi > max || lo > hi || step < 1) throw new TypeError("in the cron expression \"" + expression + "\", the " + what + " field takes values from " + String(min) + " to " + String(max) + ", so \"" + part + "\" isn't one");
+    for (let v = lo; v <= hi; v += step) out[v as usize] = true;
+  }
+  return out;
+}
+
+// A field's value as a number, or as a name, the first of 'names' being 'first'; -1 for neither.
+function __cronValue(text: string, names: Ref<string[]>, first: i64): i64 {
+  const named = names.indexOf(text.toUpperCase());
+  if (named >= 0) return named + first;
+  if (text.length === 0 || text.length > 4) return -1;
+  let n: i64 = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i) as i64;
+    if (c < 48 || c > 57) return -1;
+    n = n * 10 + c - 48;
+  }
+  return n;
 }
 `;
 // How serve runs for a build target with a server of its own, one of three: a socket's, as here,
@@ -16346,7 +16649,7 @@ async function __devHost(control: string): Promise<void> throws IoError {
 }
 `;
 
-export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + STDIN + TLS + STREAMS + ARENA + HTML + SIMD + CONCURRENT + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST;
+export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + STDIN + TLS + STREAMS + ARENA + HTML + PATTERN + SIMD + CONCURRENT + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -16370,7 +16673,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // The statements of each of std's sections, in the order STD_SOURCE joins them.
   let sections: Stmt[][] = [];
   let from: usize = 0;
-  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, STDIN, TLS, STREAMS, ARENA, HTML, SIMD, CONCURRENT, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST]) {
+  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, STDIN, TLS, STREAMS, ARENA, HTML, PATTERN, SIMD, CONCURRENT, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST]) {
     const start = from;
     from += text.length;
     sections.push(all.filter((s) => s.start >= start && s.start < from));
@@ -16400,8 +16703,11 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   let streaming = sections.shift()!;
   let arenas = sections.shift()!;
   let htmls = sections.shift()!;
+  let patterns = sections.shift()!;
   let simds = sections.shift()!;
   let concurrent = sections.shift()!;
+  let supervising = sections.shift()!;
+  let scheduling = sections.shift()!;
   let sockets = sections.shift()!;
   let lambda = sections.shift()!;
   let edge = sections.shift()!;
@@ -16445,7 +16751,9 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // The checker turns 'bytes.toBase64()' and 'u8.fromHex(s)' into calls of these helpers, and
   // btoa, atob and Buffer call them too.
   const encoding = httpUsed || bufferUsed || (btoaUsed && btoa.length > 0) || (atobUsed && atob.length > 0) || seen.encoder;
-  const dated = httpUsed || uses(seen, dates, ["Date"]);
+  // A schedule reads its cron expression's fields from a time through Date's helpers.
+  const scheduled = uses(seen, scheduling, ["schedule", "__cronParse", "__cronNext"]);
+  const dated = httpUsed || scheduled || uses(seen, dates, ["Date"]);
   // serve takes a TlsListener.
   const secure = fetchUsed || httpUsed || uses(seen, tls, ["__tlsClient", "__tlsClientOffering", "__tlsListen", "__tlsSession", "TlsListener"]);
   const streamed = httpUsed || uses(seen, streaming, STREAM_NAMES);
@@ -16477,9 +16785,13 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   if (uses(seen, arenas, ["Arena"])) chosen = chosen.concat(arenas);
   // Response.html takes an Html, so every program that serves HTTP has it.
   if (httpUsed || uses(seen, htmls, HTML_NAMES)) chosen = chosen.concat(htmls);
+  // The checker turns 's matches T' and 'parsePattern<T>(s)' into calls of these helpers.
+  if (seen.pattern || uses(seen, patterns, ["parsePattern"])) chosen = chosen.concat(patterns);
   // The checker turns SIMD vectors' constructors and methods into calls of these helpers.
   if (uses(seen, simds, [...SIMD_TYPES.keys(), ...SIMD_MASKS.keys()])) chosen = chosen.concat(simds);
   if (uses(seen, concurrent, ["ConcurrentMap"])) chosen = chosen.concat(concurrent);
+  if (uses(seen, supervising, ["supervise"])) chosen = chosen.concat(supervising);
+  if (scheduled) chosen = chosen.concat(scheduling);
   // A C function the program declares already, as a std module it imports may, is declared once.
   if (seen.foreign.size > 0) chosen = chosen.filter((s) => !declaredNames(s).some((n) => sameForeign(seen.foreign, s, n)));
   if (own.size > 0) renamed(chosen, { kind: "own", names: own });
@@ -16565,14 +16877,16 @@ function renamed(statements: Mut<Stmt[]>, renaming: Ref<Renaming>): void {
 // identifiers and type references write, whether it calls a byte encoder or decoder ('x.toBase64',
 // 'x.toHex', 'u8.fromBase64' or 'u8.fromHex') or names a typed array, its top-level names, and the
 // C functions it declares.
-type Seen = { names: Set<string>; encoder: boolean; typedArray: boolean; declared: Set<string>; foreign: Map<string, string> };
+type Seen = { names: Set<string>; encoder: boolean; pattern: boolean; typedArray: boolean; declared: Set<string>; foreign: Map<string, string> };
 
 function seenIn(written: Ref<Stmt[]>): Seen {
   let names = new Set<string>();
   let encoder = false;
+  let pattern = false;
   walk({ of: "stmts", node: written }, (n) => {
     const name = nameOf(n);
     if (name !== undefined) names.add(name);
+    if (n.of === "expr" && n.node.kind === "matches") pattern = true;
     if (n.of === "expr" && n.node.kind === "member") {
       const m = n.node;
       if (BYTE_METHODS.includes(m.name) || (BYTE_STATICS.includes(m.name) && m.object.kind === "ident" && (m.object.name === "u8" || m.object.name === "Uint8Array"))) encoder = true;
@@ -16582,7 +16896,7 @@ function seenIn(written: Ref<Stmt[]>): Seen {
   for (const t of TYPED_ARRAY_NAMES) if (names.has(t)) typedArray = true;
   let declared = new Set<string>();
   for (const s of written) for (const n of declaredNames(s)) declared.add(n);
-  return { names, encoder, typedArray, declared, foreign: foreignShapes(written) };
+  return { names, encoder, pattern, typedArray, declared, foreign: foreignShapes(written) };
 }
 
 // The name an identifier or a type reference writes, a binding's included.

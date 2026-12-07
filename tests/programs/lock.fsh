@@ -7,6 +7,38 @@ async function main() {
     v += 1;
   });
 }
+// case: lock_async_callback
+// error: 'update' lends what it holds only while its callback runs, so the callback can't give a Promise that uses it: the Promise would run after the lock is released; copy what the work needs out in 'update' and await outside it
+async function main() {
+  const items = new Lock<i64[]>([]);
+  items.update(async (xs) => {
+    xs.push(1);
+  });
+}
+// case: lock_callback_gives_borrowing_promise
+// error: 'update' lends what it holds only while its callback runs, so the callback can't give a Promise that uses it
+async function grow(xs: Mut<i64[]>) {
+  await yieldNow();
+  xs.push(1);
+}
+
+async function main() {
+  const items = new Lock<i64[]>([]);
+  const p = items.update((xs) => grow(xs));
+  await p;
+}
+// case: lock_callback_gives_shared_borrowing_promise
+// error: 'update' lends what it holds only while its callback runs, so the callback can't give a Promise that uses it
+async function grow(xs: Mut<i64[]>) {
+  await yieldNow();
+  xs.push(1);
+}
+
+async function main() {
+  const s = shared<{ n: i64[] }>({ n: [] });
+  const p = s.update((v) => grow(v.n));
+  await p;
+}
 // case: lock_callback_by_name
 // error: callbacks passed to 'update' by name
 function main() {

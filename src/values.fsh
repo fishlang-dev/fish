@@ -1,4 +1,5 @@
-import type { Declarations, Tables } from "./compilation.fsh";
+import type { Declarations, SqlSchemaFile, Tables } from "./compilation.fsh";
+import { checkQuery, parseSchema, type SqlType } from "./sql.fsh";
 import { stdModuleAt, textAt } from "./program.fsh";
 import { rustClassOf, type RustClass } from "./rust.fsh";
 import { abstractIn, cloneSignature, copyFor, inherited, inheritedId, selfTyped, shownName, isLifetime, type Body, type ClassInfo } from "./classes.fsh";
@@ -12,9 +13,9 @@ import type { AssignOp, BinaryOp, Expr, Func, Id, Interface, MatchArm, ObjectPro
 import { bindings, literalOf, made, missing, objectFields, uncovered, type PatternInfo, type PatternTest, type Shape } from "./match.fsh";
 import { channel, collection, fields, COUNTED_UNLOCKED, counted, interior, shareable, tagStrings } from "./resolve.fsh";
 import { infer, substituted } from "./generics.fsh";
-import { ASYNC_DISPOSE, DISPOSE, EMBEDDED, ITERATOR, LIVE, MAP_METHODS, SET_METHODS, TypeMap, tupleElements, type ParamRecord, type FunctionRecord, type FutureType, type ParamType, type InteriorRecord, TypeSet, SLEEP, YIELD_NOW, integerInfo, isFloat, isInteger, isNumeric, redundantBang, bare as bareOf, type Bang, range, type DynType, type HandleType, type BlockType, type SharedType, INTERIORS, type InteriorType, type InterfaceType, type Method, type Typing, TYPED_ARRAYS, isTypedName, typedSize, type TypedName } from "./typing.fsh";
+import { ASYNC_DISPOSE, DISPOSE, EMBEDDED, ITERATOR, LIVE, MAP_METHODS, SET_METHODS, TypeMap, tupleElements, type ParamRecord, type FunctionRecord, type FutureType, type ParamType, type InteriorRecord, TypeSet, SLEEP, YIELD_NOW, integerInfo, isFloat, isInteger, isNumeric, redundantBang, bare as bareOf, type Bang, range, type DynType, type HandleType, type BlockType, type SharedType, INTERIORS, type InteriorType, type InterfaceType, type Method, type Typing, TYPED_ARRAYS, isTypedName, typedSize, type TypedName, type Hole } from "./typing.fsh";
 import type { DynRecord, Access, ArrayType, FixedType, MapType, GeneratorType, LiteralType, PointerType, VariantType, Bound, Integer, Numeric, UnionType, ClassType, ClosureType, Field, FunctionType, ObjectType, RefType, RegexType, Type } from "./typing.fsh";
-import type { EnumInfo, EnumInstance } from "./enums.fsh";
+import { reverseMapping, type EnumInfo, type EnumInstance } from "./enums.fsh";
 import { EXPRESSION_FORMS, IMPORT_META_MEMBERS, unsupported } from "./unsupported.fsh";
 import { isAsyncDisposeKey, isDisposeKey, isIteratorKey, keyParts, leafOf, unknownKey } from "./keys.fsh";
 import { compile as compileRegex, parsePattern, RegexSyntaxError } from "./regex.fsh";
@@ -29,8 +30,8 @@ import type { Instance, Local } from "./check.fsh";
 import { isEmpty, literalValue, typeofTest, type Facts, type Guard } from "./narrow.fsh";
 import { bothSides, comparable, holdsArgument, objectsMeet, instanceofCheck, intoMember, intoUnion, keyCheck, applyShape, literalShape, typeofComparison, unionComparison, unionField, type Union } from "./unions.fsh";
 import { forEachChild, nextId, NodeMap, NodeSet, reborrowNode, renumberExpr, respanExpr, Rewrites, someNode, walk, walkWhile, type AnyNode, type Ids, type SiteTable } from "./nodes.fsh";
-import { cloneExpr, cloneJsName, cloneObjectProp, cloneParam, clonePattern, cloneTypeMember, cloneTypeNode, cloneTypeParam, idOfExpr, idOfObjectProp, rebuiltExpr, withIdExpr } from "./rebuild.fsh";
-import { SIMD_MASKS, SIMD_TYPES, simdTypeNamed, typedNamed } from "./typing.fsh";
+import { cloneExpr, cloneJsName, cloneObjectProp, cloneParam, clonePattern, cloneStmt, cloneTypeMember, cloneTypeNode, cloneTypeParam, idOfExpr, idOfObjectProp, rebuiltExpr, withIdExpr } from "./rebuild.fsh";
+import { SIMD_MASKS, SIMD_TYPES, simdTypeNamed, typedNamed, refinementHolds, refinementWants, type BrandType } from "./typing.fsh";
 
 // Expression checking inside one function body: every value gets a type, every name its
 // binding, and every value meeting a narrower declared type its coercion.
@@ -1829,6 +1830,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "FixedArray" && (this.ctx.lookup("FixedArray", undefined) === undefined) && !this.ctx.classes().has("FixedArray")) return this.filled(e, callee);
     const simdNamed = callee.kind === "ident" ? callee.name : callee.kind === "member" && callee.object.kind === "ident" ? callee.object.name : undefined;
     if (simdNamed !== undefined && (SIMD_TYPES.has(simdNamed) || SIMD_MASKS.has(simdNamed)) && (this.ctx.lookup(simdNamed, undefined) === undefined) && !this.ctx.classes().has(simdNamed) && !this.ctx.byName().has(simdNamed)) return this.simdStatic(e, callee, simdNamed);
+    if (callee.kind === "ident" && callee.name === "parsePattern" && (this.ctx.lookup("parsePattern", undefined) === undefined) && !this.ctx.byName().has("parsePattern")) return this.parsePattern(e);
     if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "Array" && (this.ctx.lookup("Array", undefined) === undefined) && !this.ctx.classes().has("Array")) return this.arrayStatic(e, callee);
     if (callee.kind === "member" && callee.object.kind === "ident") {
       const typed = typedNamed(callee.object.name);
@@ -2272,6 +2274,11 @@ export class Expressions<C extends Context> implements Union<C> {
     if (callee.kind === "ident" && callee.name === "String" && (!this.ctx.byName().has("String") || inStd)) {
       if (e.args.length !== 1) throw new CompileError("E0504", "'String' takes 1 argument", e.start, e.end);
       const given = this.operand(e.args[0]!);
+      if (this.displays(given)) {
+        const shown = this.displayed(e.args[0]!, given);
+        const made = this.ctx.tables().rewrites.replace(e, shown);
+        return this.callMade(made);
+      }
       this.joined(e.args[0]!, given, "'String'");
       return { type: "string", what: "'String'" };
     }
@@ -2382,11 +2389,81 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     if (target.foreign === true && target.rust === undefined) this.needsUnsafe(`calling the C function '${target.name}'`, { start: callee.start, end: callee.end }, "the compiler can't check what C code does");
     if (target.js !== undefined) this.ctx.tables().jsCalls.set(cloneExpr(e), { ...target.js });
+    const query = target.name.replace(/-fsh\d+$/, "") === "sql" && stdModuleAt(this.ctx.tables().files, target.start) === "std:query";
+    if (query && !this.ctx.view().tagCalls.has(e)) throw new CompileError("E1109", "std:query's 'sql' is written as a tagged template, as in sql`select ...`, so its text is checked while compiling", e.start, e.end);
     if (target.params.length > 0 && target.params[target.params.length - 1]!.rest && !this.ctx.view().tagCalls.has(e)) {
       const packed = this.packRest(e, e.args, target.params);
       if (packed !== undefined && packed.kind === "call") return this.calleeArgs(packed, target.bodyId);
     } else this.refuseSpread(e.args);
-    return this.calleeArgs(e, target.bodyId);
+    const made = this.calleeArgs(e, target.bodyId);
+    if (query) this.sqlChecked(cloneExpr(e));
+    return made;
+  }
+
+  // A std:query `sql` template checked against the schema fish.toml names: its text, each value's
+  // type against what the query does with it, and each field of the row type against the column
+  // of its name.
+  /** @throws {CompileError} */
+  private sqlChecked(this: Mut<this>, e: Expr): void {
+    if (e.kind !== "call") return;
+    const strings: Ref<Expr> = e.args[0]!;
+    const values: Ref<Expr> = e.args[1]!;
+    if (strings.kind !== "array" || values.kind !== "array") return;
+    const at: Span = { start: strings.start, end: strings.end };
+    const file = this.schemaFile();
+    if (file === undefined) throw new CompileError("E1109", "a sql template is checked against the tables in the file fish.toml names under [sql], and this package names none; add [sql] schema = \"schema.sql\"", at.start, at.end);
+    if (file!.text === undefined) throw new CompileError("E1109", `the schema '${file!.written}' that fish.toml names under [sql] can't be read`, at.start, at.end);
+    const tables = parseSchema(file!.text!, file!.written, at);
+    let parts: string[] = [];
+    for (const s of strings.elements) if (s !== undefined && s.kind === "string") parts.push(s.value);
+    let spans: Span[] = [];
+    for (const v of values.elements) if (v !== undefined) spans.push({ start: v.start, end: v.end });
+    const shape = checkQuery(tables, parts, at, spans);
+    for (let i: usize = 0; i < values.elements.length && i < shape.params.length; i++) {
+      const v: Ref<Expr | undefined> = values.elements[i]!;
+      if (v === undefined) continue;
+      const given = this.ctx.types().get(v!);
+      if (given === undefined || this.recOf(given)?.kind === "param") continue;
+      const wanted = this.sqlValueType(shape.params[i]!.type, shape.params[i]!.nullable);
+      const fits = this.ctx.tables().typing.fits(given!, wanted) || (shape.params[i]!.type === "real" && this.ctx.tables().typing.fits(given!, "i64"));
+      if (!fits) throw new CompileError("E1109", `this value is a '${this.ctx.typing().show(this.ctx.typing().widenLet(given!))}', and the query takes a '${this.ctx.typing().show(wanted)}' here, ${shape.params[i]!.why}`, v!.start, v!.end);
+    }
+    if (e.typeArgs.length === 0) return;
+    const written = { start: e.typeArgs[0]!.start, end: e.typeArgs[0]!.end };
+    const row = this.ctx.resolveType(e.typeArgs[0]!);
+    const lowered = this.ctx.tables().typing.lower(row);
+    const r = this.recOf(lowered);
+    if (r?.kind === "param") return;
+    if (r === undefined || r.kind !== "object" || r.tuple === true) throw new CompileError("E1109", `a sql template's row type is an object type with a field per column, not '${this.ctx.typing().show(row)}'`, written.start, written.end);
+    let fields: { name: string; type: Type; optional: boolean }[] = [];
+    for (const f of r.fields) fields.push({ name: f.name, type: f.type, optional: f.optional !== undefined });
+    let names: string[] = [];
+    for (const c of shape.columns) names.push(c.name);
+    for (const f of fields) {
+      const found = names.indexOf(f.name);
+      if (found < 0) {
+        if (f.optional) continue;
+        throw new CompileError("E1109", `the row type's field '${f.name}' isn't a column the query gives; ${names.length === 0 ? "it gives no rows: add RETURNING" : `it gives ${names.join(", ")}`}`, written.start, written.end);
+      }
+      const column = this.sqlValueType(shape.columns[found as usize]!.type, shape.columns[found as usize]!.nullable);
+      if (!this.ctx.tables().typing.fits(column, f.type)) throw new CompileError("E1109", `the column '${f.name}' is a '${this.ctx.typing().show(column)}', which the row type's field '${f.name}: ${this.ctx.typing().show(f.type)}' can't hold; type it '${this.ctx.typing().show(column)}'`, written.start, written.end);
+    }
+  }
+
+  // The schema fish.toml names under [sql], as written and its text.
+  private schemaFile(this: Mut<this>): { written: string; text?: string } | undefined {
+    const named: Ref<SqlSchemaFile | undefined> = this.ctx.tables().sql;
+    if (named === undefined) return undefined;
+    return { written: named!.written, text: named!.text };
+  }
+
+  // The Fish type a column of `type` gives, and a value for one takes.
+  private sqlValueType(this: Mut<this>, type: SqlType, nullable: boolean): Type {
+    let base: Type = "i64";
+    if (type === "real") base = "f64";
+    else if (type === "text") base = "string";
+    else if (type === "blob") base = this.ctx.tables().typing.arrayType("u8");
+    return nullable ? this.ctx.tables().typing.unionType([base, "null"]) : base;
   }
 
   /** @throws {CompileError} */
@@ -3826,6 +3903,47 @@ export class Expressions<C extends Context> implements Union<C> {
     return out;
   }
 
+  // `parsePattern<T>(s)`: `s` as a T when it is one of a template literal type's strings, and
+  // null when it isn't. A call of std's parser, whose `string | null` is held as a `T | null` is.
+  /** @throws {CompileError} */
+  private parsePattern(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    if (e.typeArgs.length !== 1 || e.args.length !== 1) throw new CompileError("E0504", "'parsePattern' takes the type to parse as and the string, as in 'parsePattern<`${number}px`>(s)'", e.start, e.end);
+    const wanted = this.ctx.resolveType(e.typeArgs[0]!);
+    const made = this.patternCall(e, e.args[0]!, e.typeArgs[0]!, wanted, "__patternParse");
+    if (made.kind === "call") this.callNamed(made);
+    return { type: this.ctx.tables().typing.unionType([wanted, "null"]), what: "'parsePattern'" };
+  }
+
+  // A call of std's `helper` with `subject` and the strings `wanted` takes, each alternative written
+  // as its pieces in `quasis` and its holes in `holes`, ended by an empty one. A hole is `string`,
+  // `number` for a float, or an integer type's least and greatest values.
+  /** @throws {CompileError} */
+  private patternCall(this: Mut<this>, e: Ref<Expr>, subject: Ref<Expr>, written: Ref<TypeNode>, wanted: Type, helper: string): Expr {
+    let alternatives: Type[] = [];
+    const r = this.ctx.typing().recOf(wanted);
+    if (r !== undefined && r.kind === "union") for (const m of r.members) alternatives.push(m);
+    else alternatives.push(wanted);
+    let quasis: string[] = [];
+    let holes: string[] = [];
+    for (const m of alternatives) {
+      const a = this.ctx.typing().recOf(m);
+      if (a !== undefined && a.kind === "literal" && typeof a.value === "string" && a.owner === undefined) quasis.push(a.value);
+      else if (a !== undefined && a.kind === "pattern") {
+        for (const q of a.quasis) quasis.push(q);
+        for (const h of a.holes) holes.push(holeText(h));
+      } else throw new CompileError("E0101", `'matches' and 'parsePattern' test a string against a template literal type like \`\${number}px\` or string literals, not '${this.ctx.typing().show(wanted)}'`, written.start, written.end);
+      holes.push("");
+    }
+    let tables = this.ctx.tables();
+    let quasiArray: Extract<Expr, { kind: "array" }> = { id: nextId(tables.ids), kind: "array", elements: [], start: written.start, end: written.end };
+    for (const q of quasis) quasiArray.elements.push({ id: nextId(tables.ids), kind: "string", value: q, start: written.start, end: written.end });
+    let holeArray: Extract<Expr, { kind: "array" }> = { id: nextId(tables.ids), kind: "array", elements: [], start: written.start, end: written.end };
+    for (const h of holes) holeArray.elements.push({ id: nextId(tables.ids), kind: "string", value: h, start: written.start, end: written.end });
+    const callee: Expr = { id: nextId(tables.ids), kind: "ident", name: helper, start: e.start, end: e.end };
+    const args: Expr[] = [cloneExpr(subject), quasiArray, holeArray];
+    return tables.rewrites.replace({ id: idOfExpr(e) }, { id: idOfExpr(e), kind: "call", callee, typeArgs: [], args, optional: false, start: e.start, end: e.end });
+  }
+
   // A SIMD type's constructor, `f32x4(a, b, c, d)`, and its statics `splat(x)` and `load(a, i)`;
   // `load` is std's helper, which borrows the array as any function does.
   /** @throws {CompileError} */
@@ -4023,8 +4141,9 @@ export class Expressions<C extends Context> implements Union<C> {
     this.condition(e.args[0]!);
     if (e.args.length > 1) {
       const t = this.read(e.args[1]!);
-      if (!stringLike(this.ctx.tables().typing, t)) throw new CompileError("E0504", `an assertion's message is a string, not '${this.ctx.typing().show(t)}'`, e.args[1]!.start, e.args[1]!.end);
-      if (t !== "string") this.coerce(e.args[1]!, t, "string", "");
+      // A message read where narrowing left nothing (a value narrowed to never) is code that can't run.
+      if (t !== "never" && !stringLike(this.ctx.tables().typing, t)) throw new CompileError("E0504", `an assertion's message is a string, not '${this.ctx.typing().show(t)}'`, e.args[1]!.start, e.args[1]!.end);
+      if (t !== "string" && t !== "never") this.coerce(e.args[1]!, t, "string", "");
     }
     const tb = this.ctx.tables();
     tb.asserts.setId(e.id, textAt(tb.files, { start: e.args[0]!.start, end: e.args[0]!.end }));
@@ -6323,19 +6442,28 @@ export class Expressions<C extends Context> implements Union<C> {
     const record = !this.ctx.view().routes.has(e);
     const router = callee.object.kind === "ident" ? this.ctx.lookup(callee.object.name, undefined) : undefined;
     const first: Ref<Expr> = e.args[0]!;
-    const handler: Ref<Expr> = e.args[e.args.length - 1]!;
+    const given: Ref<Expr> = e.args[e.args.length - 1]!;
     if (mounted) {
-      const child = handler.kind === "ident" ? this.ctx.lookup(handler.name, undefined) : undefined;
+      const child = given.kind === "ident" ? this.ctx.lookup(given.name, undefined) : undefined;
       if (record) this.ctx.tables().routes.set(cloneExpr(e), { mount: true, path: first.kind === "string" ? first.value : undefined, router, child });
       return undefined;
     }
+    const where: Ref<Expr> = e.args[e.args.length - 2]!;
+    const reading = where.kind === "string" ? this.paramsRead(given, where.value) : undefined;
+    const rewrote = reading !== undefined;
+    const handler: Expr = reading ?? cloneExpr(given);
     const at: Span = { start: handler.start, end: handler.end };
     const typed = this.typedHandler(handler, skip);
     const into = typed !== undefined && typed.gives !== undefined && typed.gives !== "void" && this.intoResponse(typed.gives!, at.start, at.end);
     const verb = added ? callee.name : first.kind === "string" ? first.value.toLowerCase() : undefined;
-    const where: Ref<Expr> = e.args[e.args.length - 2]!;
     if (record) this.ctx.tables().routes.set(cloneExpr(e), { mount: false, method: verb === undefined ? undefined : verb.toUpperCase(), path: where.kind === "string" ? where.value : undefined, router, body: typed?.reads, response: into ? undefined : typed?.gives });
-    if (typed === undefined) return undefined;
+    if (typed === undefined) {
+      if (!rewrote) return undefined;
+      let plain: Expr[] = [];
+      for (let i: usize = 0; i + 1 < e.args.length; i++) plain.push(cloneExpr(e.args[i]!));
+      plain.push(handler);
+      return plain;
+    }
     const takes = state === undefined ? "the request" : "the request, the router's state";
     if (typed.params > skip + 1) throw new CompileError("E0511", `a route's handler takes ${takes} and, to have its body read as JSON, a parameter of the body's type, not ${typed.params} parameters`, at.start, at.end);
     if (typed.params > skip && typed.reads === undefined) throw new CompileError("E0511", `a route's handler's parameter after ${takes} is its body, read as JSON, so it needs the body's type written, as in 'body: NewUser'`, at.start, at.end);
@@ -6395,6 +6523,52 @@ export class Expressions<C extends Context> implements Union<C> {
     for (let i: usize = 0; i + 1 < e.args.length; i++) args.push(cloneExpr(e.args[i]!));
     args.push(wrapped);
     return args;
+  }
+
+  // A handler arrow reading `.params` of its request, added at a path written as a literal, made
+  // to read the path's :params instead: its body first binds them, typed by std's RouteParams of
+  // the path, under a name no program can write, and each `req.params` reads that binding. A
+  // function inside that takes a parameter of the request's name is left as it is.
+  /** @throws {CompileError} */
+  private paramsRead(this: Mut<this>, handler: Ref<Expr>, path: string): Expr | undefined throws CompileError {
+    if (handler.kind !== "arrow" || handler.params.length === 0) return undefined;
+    const first: Ref<Pattern> = handler.params[0]!.pattern;
+    if (first.kind !== "ident") return undefined;
+    const req = first.name;
+    const root = handler.id;
+    let reads: Expr[] = [];
+    walkWhile({ of: "expr", node: handler }, (n) => {
+      if (n.of !== "expr") return true;
+      const x = n.node;
+      if ((x.kind === "arrow" || x.kind === "function") && x.id !== root) return !x.params.some((q) => q.pattern.kind === "ident" && q.pattern.name === req);
+      if (x.kind === "member" && x.name === "params" && !x.optional && x.object.kind === "ident" && x.object.name === req) reads.push(cloneExpr(x));
+      return true;
+    });
+    if (reads.length === 0) return undefined;
+    let names: string[] = [];
+    for (const s of path.split("/")) if (s.startsWith(":") && !names.includes(s.slice(1))) names.push(s.slice(1));
+    const props = names.map((n) => `${JSON.stringify(n)}: ${req}.param(${JSON.stringify(n)})`).join(", ");
+    const text = `(() => { const fsh_params: RouteParams<${JSON.stringify(path)}> = { ${props} }; return fsh_value; })`;
+    const at: Span = { start: handler.start, end: handler.end };
+    const tb = this.ctx.tables();
+    const parsed = respanExpr(parseExpression(text, tb.ids), at);
+    let named: Pattern[] = [];
+    walk({ of: "expr", node: parsed }, (n) => {
+      if (n.of === "pattern" && n.node.kind === "ident" && n.node.name === "fsh_params") named.push(clonePattern(n.node));
+    });
+    let hidden = new Rewrites();
+    for (const p of named) if (p.kind === "ident") hidden.replacePattern(p, { ...p, name: "route params" });
+    const made = rebuiltExpr(parsed, hidden);
+    let rewrites = new Rewrites();
+    for (const r of reads) rewrites.replace({ id: idOfExpr(r) }, { id: nextId(this.ctx.tables().ids), kind: "ident", name: "route params", start: r.start, end: r.end });
+    const rewritten = rebuiltExpr(cloneExpr(handler), rewrites);
+    if (made.kind !== "arrow" || rewritten.kind !== "arrow" || !Array.isArray(made.body)) return undefined;
+    const bind = cloneStmt(made.body[0]!);
+    const ret = cloneStmt(made.body[1]!);
+    let body: Stmt[] = [bind];
+    if (Array.isArray(rewritten.body)) for (const s of rewritten.body) body.push(cloneStmt(s));
+    else if (ret.kind === "return") body.push({ ...ret, value: cloneExpr(rewritten.body) });
+    return { ...rewritten, body };
   }
 
   // A handler arrow written with no return type gives a Response, as the router's own handler
@@ -8486,6 +8660,40 @@ export class Expressions<C extends Context> implements Union<C> {
     return new CompileError("E0801", `a dictionary's entry is read as an Option, so it isn't updated in place; read it, then write it back, as in '${this.placeText(place)} = (${this.placeText(place)} ?? 0) + 1'`, place.start, place.end);
   }
 
+  // `Color[n]`, an enum's reverse mapping: the name of the member whose value is n, or nothing
+  // when no member has it. As in TypeScript, a later member of the same value wins and string
+  // members have no reverse mapping. It is checked as a `match` on n, so n is read once.
+  /** @throws {CompileError} */
+  private enumReverse(this: Mut<this>, e: Ref<Extract<Expr, { kind: "index" }>>, name: string): Type {
+    if (e.optional) throw unsupported("optional index expressions", e);
+    if (this.ctx.enums().get(name)!.data !== undefined) throw new CompileError("E0502", `enum '${name}' holds data, so it has no reverse mapping; match on its value to name its member`, e.start, e.end);
+    this.ctx.enumMemberNames(name);
+    const members = new Map<string, LiteralType>([...this.ctx.enums().get(name)!.members]);
+    const { values, names } = reverseMapping(this.ctx.typing(), members);
+    if (values.length === 0) throw new CompileError("E0502", `enum '${name}' has only string members, so it has no reverse mapping`, e.start, e.end);
+    const at = { start: e.start, end: e.end };
+    // A value the index's type can't hold, such as a negative one for a 'u8', never matches,
+    // and as a pattern it would not fit the subject.
+    const indexType = this.value(e.index);
+    this.ctx.exprsState.once.add(e.index.id);
+    const bounds = isInteger(indexType) ? range(indexType) : undefined;
+    let arms: MatchArm[] = [];
+    for (let i: usize = 0; i < values.length; i++) {
+      const value = values[i]!;
+      const member = names[i]!;
+      if (bounds !== undefined && (value < bounds[0] || value > bounds[1])) continue;
+      const int: Expr = { id: nextId(this.ctx.tables().ids), kind: "int", value: value < 0n ? -value : value, ...at };
+      const literal: Expr = value < 0n ? { id: nextId(this.ctx.tables().ids), kind: "unary", op: "-", operand: int, ...at } : int;
+      const text: Expr = { id: nextId(this.ctx.tables().ids), kind: "string", value: `${member}`, ...at };
+      const body: Expr = { id: nextId(this.ctx.tables().ids), kind: "as", expr: text, type: { id: nextId(this.ctx.tables().ids), kind: "ref", name: "string", args: [], ...at }, ...at };
+      arms.push({ id: nextId(this.ctx.tables().ids), pattern: { id: nextId(this.ctx.tables().ids), kind: "literal", value: literal, ...at }, guard: undefined, body, ...at });
+    }
+    arms.push({ id: nextId(this.ctx.tables().ids), pattern: { id: nextId(this.ctx.tables().ids), kind: "wildcard", ...at }, guard: undefined, body: { id: nextId(this.ctx.tables().ids), kind: "null", ...at }, ...at });
+    const read: Expr = { id: nextId(this.ctx.tables().ids), kind: "match", subject: cloneExpr(e.index), arms, ...at };
+    const made = this.become(e, read);
+    return this.typeOf(made);
+  }
+
   // `o[k]` on a dictionary reads the entry under k as an Option, as the Map's `get` does.
   /** @throws {CompileError} */
   private undict(this: Mut<this>, given: Ref<Expr>): boolean {
@@ -9058,6 +9266,14 @@ export class Expressions<C extends Context> implements Union<C> {
       }
       case "regex":
         return this.regexLiteral(e.pattern, e.flags, e);
+      // `s matches T` becomes a call of std's matcher, which a condition narrows `s` to T through.
+      case "matches": {
+        const wanted = this.ctx.resolveType(e.type);
+        const made = this.patternCall(e, e.expr, e.type, wanted, "__patternMatches");
+        this.ctx.tables().patternTests.setId(e.id, wanted);
+        this.value(made);
+        return "boolean";
+      }
       case "destructure":
         throw new CompileError("E0004", "a destructuring assignment can only be a statement of its own, as in '[a, b] = [b, a];', since its value can't be used here", e.start, e.end);
       case "null":
@@ -9087,8 +9303,7 @@ export class Expressions<C extends Context> implements Union<C> {
       // A string's one-unit string at a `usize` index.
       case "index": {
         if (e.object.kind === "ident") this.ctx.exprsState.objects.add(e.object.id);
-        // An enum's reverse mapping, `Color[0]`, has no meaning yet.
-        if (e.object.kind === "ident" && (this.ctx.lookup(e.object.name, undefined) === undefined) && this.ctx.enums().has(e.object.name)) throw unsupported(EXPRESSION_FORMS.index, e);
+        if (e.object.kind === "ident" && (this.ctx.lookup(e.object.name, undefined) === undefined) && this.ctx.enums().has(e.object.name)) return this.enumReverse(e, e.object.name);
         if (this.untuple(e) || this.undict(e)) {
           const now = this.ctx.tables().rewrites.rewritten(e);
           if (now !== undefined) return this.typeOf(now);
@@ -9119,9 +9334,16 @@ export class Expressions<C extends Context> implements Union<C> {
       // Text alone is a literal; with substitutions, a new string.
       case "template":
         if (e.exprs.length === 0) return this.ctx.tables().typing.literalType(e.quasis[0]!);
-        for (const x of e.exprs) {
-          const t = this.operand(x);
-          this.joined(x, t, "a template");
+        {
+          let types: Type[] = [];
+          for (const x of e.exprs) types.push(this.operand(x));
+          if (types.some((t) => this.displays(t))) {
+            let exprs: Expr[] = [];
+            for (let i: usize = 0; i < e.exprs.length; i++) exprs.push(this.displayed(e.exprs[i]!, types[i]!));
+            const made = this.ctx.tables().rewrites.replace(e, templateWith(e, exprs));
+            return this.value(made);
+          }
+          for (let i: usize = 0; i < e.exprs.length; i++) this.joined(e.exprs[i]!, types[i]!, "a template");
         }
         return "string";
       case "member":
@@ -9600,6 +9822,7 @@ export class Expressions<C extends Context> implements Union<C> {
   private assignValue(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>): Type {
     if (this.staticWrite(e)) throw new CompileError("E0705", "a static setter gives no value, so an assignment to it can only be a statement of its own", e.start, e.end);
     const op = assignedWith(e.op);
+    if (e.op === "??=") throw new CompileError("E0801", "a '??=' assignment gives no value to use yet, so write it as a statement of its own", e.start, e.end);
     if (op === undefined) throw new CompileError("E0801", `operator '${e.op}' is not supported yet`, e.start, e.end);
     const entry = this.dictEntry(e.target);
     if (entry !== undefined) {
@@ -9774,6 +9997,11 @@ export class Expressions<C extends Context> implements Union<C> {
     if (!SUPPORTED_OPERATORS.has(e.op)) throw new CompileError("E0801", `operator '${e.op}' is not supported yet`, e.start, e.end);
     const left = this.operand(e.left);
     const right = this.operand(e.right);
+    if (e.op === "+" && (this.displays(left) || this.displays(right)) && (stringLike(this.ctx.tables().typing, left) || stringLike(this.ctx.tables().typing, right))) {
+      const shown = binaryWith(e, this.displayed(e.left, left), this.displayed(e.right, right));
+      const made = this.ctx.tables().rewrites.replace(e, shown);
+      return this.value(made);
+    }
     if (e.op === "+" && (stringLike(this.ctx.tables().typing, left) || stringLike(this.ctx.tables().typing, right) || enumText(this.ctx.tables().typing, left) || enumText(this.ctx.tables().typing, right))) return this.join(e.left, left, e.right, right);
     const [a, b] = this.sameNumbers(e.left, left, e.right, right, false);
     return binaryType(this.ctx.tables().typing, e.op, a, b, { start: e.start, end: e.end });
@@ -10181,6 +10409,23 @@ export class Expressions<C extends Context> implements Union<C> {
     unformattableFormat(args[0]!, args.length);
   }
 
+  // A class instance written into a string is what its `toString()` gives, as in JavaScript.
+  /** @throws {CompileError} */
+  private displays(this: Mut<this>, t: Type): boolean {
+    return this.kindOf(t) === "class" && this.declares(t as ClassType, "toString");
+  }
+
+  // An operand already checked, as written into a string: itself, or its `toString()` call when
+  // it is an instance with one. Either way its own check is kept for the next read of it.
+  /** @throws {CompileError} */
+  private displayed(this: Mut<this>, x: Ref<Expr>, t: Type): Expr {
+    this.ctx.exprsState.once.add(x.id);
+    if (!this.displays(t)) return cloneExpr(x);
+    const at = { start: x.start, end: x.end };
+    const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(x), name: "toString", optional: false, ...at };
+    return { id: nextId(this.ctx.tables().ids), kind: "call", callee, typeArgs: [], args: [], optional: false, ...at };
+  }
+
   // A value written into a string: text, or a number or boolean written as JavaScript would.
   /** @throws {CompileError} */
   private joined(this: Mut<this>, given: Ref<Expr>, type: Type, into: string): void {
@@ -10201,7 +10446,8 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     // A value of no type is in code an instance never reaches.
     if (isNumeric(type) || type === "boolean" || type === "bigint" || type === "never") return;
-    throw new CompileError("E0510", `${into} works with strings, numbers and booleans, not '${this.ctx.typing().show(type)}'`, e.start, e.end);
+    const hint = this.kindOf(type) === "class" ? `; give '${this.ctx.typing().show(type)}' a 'toString(): string' method to write it` : "";
+    throw new CompileError("E0510", `${into} works with strings, numbers and booleans, not '${this.ctx.typing().show(type)}'${hint}`, e.start, e.end);
   }
 
   // Two operands of different number types meet as one when either is only literals. String
@@ -10322,6 +10568,12 @@ export class Expressions<C extends Context> implements Union<C> {
       }
       const field = shape !== undefined ? this.missingField(type, shape) : undefined;
       throw new CompileError("E0101", field !== undefined && field !== "" ? `${message}: ${field}` : message, e.start, e.end);
+    }
+    // A literal meets a refinement as its base, once its value is checked.
+    const refining = this.recOf(to);
+    if (refining?.kind === "brand" && refining.refine !== undefined && this.refinedLiteral(e, to)) {
+      this.coerce(e, type, refining.base, message);
+      return;
     }
     if (this.adapt(e, to)) return;
     type = this.adaptFields(e, type, to);
@@ -11183,6 +11435,11 @@ export class Expressions<C extends Context> implements Union<C> {
         }
         const hr = this.recOf(holder);
         const through = hr?.kind === "dyn" || (hr?.kind === "ref" && this.kindOf(hr.to) === "dyn");
+        // An interface's getter declares a property only read through a Dyn, as in TypeScript.
+        const dyn = hr?.kind === "dyn" ? hr : hr?.kind === "ref" ? this.recOf(hr.to) : undefined;
+        const of = dyn?.kind === "dyn" ? this.recOf(dyn.of) : undefined;
+        const declared = of?.kind === "interface" ? of.fields.find((f) => f.name === named) : undefined;
+        if (declared?.readonly === true) throw new CompileError("E0208", `cannot assign to '${declared.name}' because it is a read-only property`, target.start, target.end);
         throw new CompileError(through ? "E0211" : "E0208", through ? "writing a field through a Dyn isn't supported yet; change it through a method" : `'${named ?? "undefined"}' is read-only: the runtime keeps it`, target.start, target.end);
       }
       // A whole value assigned to a mutable reference is written through it, to what it was
@@ -12155,6 +12412,11 @@ export class Expressions<C extends Context> implements Union<C> {
     const fb = this.ctx.typing().unbranded(from);
     const tb = this.ctx.typing().unbranded(to);
     if (fb !== from || tb !== to) {
+      // A refinement checks a literal while compiling, and any other value as the program runs.
+      const refined = this.recOf(to);
+      if (refined?.kind === "brand" && refined.refine !== undefined && from !== to) {
+        if (!this.refinedLiteral(e.expr, to)) this.ctx.tables().refinedAs.addId(e.id);
+      }
       if (tb !== to && this.adapt(e.expr, tb)) return to;
       if (isNumeric(fb) && isNumeric(tb)) return to;
       if (fb === tb || this.ctx.tables().typing.fits(fb, tb)) {
@@ -12179,6 +12441,24 @@ export class Expressions<C extends Context> implements Union<C> {
       if (!(from === "boolean" && isInteger(to))) throw new CompileError("E0111", `'${this.ctx.typing().show(from)}' can't be converted to '${this.ctx.typing().show(to)}' with 'as', since neither fits the other`, e.start, e.end);
     }
     return to;
+  }
+
+  // Whether `e` is a literal, which is checked against the refinement `to` while compiling.
+  /** @throws {CompileError} */
+  private refinedLiteral(this: Mut<this>, e: Ref<Expr>, to: Type): boolean {
+    const r = this.ctx.typing().rec(to as BrandType);
+    const negated = e.kind === "unary" && e.op === "-";
+    const of: Ref<Expr> = e.kind === "unary" && e.op === "-" ? e.operand : e;
+    let value: bigint | f64 | string;
+    if (of.kind === "int") value = negated ? -of.value : of.value;
+    else if (of.kind === "float") value = negated ? -of.value : of.value;
+    else if (of.kind === "string" && !negated) value = of.value;
+    else return false;
+    if (!refinementHolds(r.refine!, value)) {
+      const shown = typeof value === "string" ? JSON.stringify(value) : typeof value === "bigint" ? value.toString() : String(value);
+      throw new CompileError("E0101", `${shown} is not ${refinementWants(r.refine!, r.base)}, which '${this.ctx.typing().show(to)}' holds`, e.start, e.end);
+    }
+    return true;
   }
 
   // Whether `as` narrows a union to members it holds, which a check of its tag tells apart.
@@ -12544,9 +12824,32 @@ function infoOf(type: Type, test: PatternTest): PatternInfo {
   return { type, kind: "any" };
 }
 
+// How std's matcher reads a template literal type's hole: any text, a float's or an integer's
+// within its type's range, written as its least and greatest values.
+function holeText(h: Hole): string {
+  if (h === "string") return "string";
+  if (isFloat(h)) return "number";
+  const { bits, signed } = integerInfo(h);
+  const least = signed ? -(1n << BigInt(bits - 1)) : 0n;
+  const greatest = signed ? (1n << BigInt(bits - 1)) - 1n : (1n << BigInt(bits)) - 1n;
+  return `${least} ${greatest}`;
+}
+
 // A copy of a call, for one made from it.
 function callNode(e: Ref<Call>): Call {
   return { ...e };
+}
+
+function templateWith(e: Ref<Expr>, exprs: Expr[]): Expr {
+  if (e.kind !== "template") return cloneExpr(e);
+  const made: Extract<Expr, { kind: "template" }> = { ...e, exprs };
+  return made;
+}
+
+function binaryWith(e: Ref<Expr>, left: Expr, right: Expr): Expr {
+  if (e.kind !== "binary") return cloneExpr(e);
+  const made: Extract<Expr, { kind: "binary" }> = { ...e, left, right };
+  return made;
 }
 
 function newNode(e: Ref<Extract<Expr, { kind: "new" }>>): Extract<Expr, { kind: "new" }> {
@@ -12668,7 +12971,8 @@ function propertyHolds(p: Ref<ObjectProp>, value: string | bigint | boolean): bo
   return p.kind === "property" && literalValue(p.value) === value;
 }
 
-// The operator a compound assignment applies, `=` for a plain one; `??=` has none yet.
+// The operator a compound assignment applies, `=` for a plain one; `??=` has none, being
+// lowered to an `if` as a statement and refused as a value.
 function assignedWith(op: AssignOp): BinaryOp | "=" | undefined {
   switch (op) {
     case "=": return "=";

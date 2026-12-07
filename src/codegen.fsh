@@ -17,7 +17,7 @@ import { made, type PatternInfo } from "./match.fsh";
 import { dispatchOf, HASHED_ARMS, i32Text, type Dispatch } from "./perfect.fsh";
 import { STD_BASE } from "./std.fsh";
 import { infoOf, openapiOf } from "./openapi.fsh";
-import { EMBEDDED, LIVE, idOf, type RecordOf, type Typing, type ArrayRecord, type FixedRecord, TypeMap, TypeSet, isLock, literalText, copyField, type ClassRecord, copyMethod, type InterfaceType, type ClosureType, type FixedType, type RefType, integerInfo, SLEEP, YIELD_NOW, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type InteriorType, type PointerType, type SharedType, type BlockType, type DynType, type Method, type Field, digest, fullDigest, isFloat, isInteger, readsFrom, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type UnionType, type RecursiveType, type LiteralType, type VariantType, isNumeric } from "./typing.fsh";
+import { EMBEDDED, LIVE, idOf, type RecordOf, type Typing, type ArrayRecord, type FixedRecord, TypeMap, TypeSet, isLock, literalText, copyField, type ClassRecord, copyMethod, type InterfaceType, type ClosureType, type FixedType, type RefType, integerInfo, SLEEP, YIELD_NOW, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type InteriorType, type PointerType, type SharedType, type BlockType, type DynType, type Method, type Field, digest, fullDigest, isFloat, isInteger, readsFrom, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type UnionType, type RecursiveType, type LiteralType, type VariantType, isNumeric, type BrandType, type Refinement, refinementWants } from "./typing.fsh";
 import { NodeMap, walk, walkWhile, type AnyNode, type NodeSet } from "./nodes.fsh";
 import { boxes, heldAsSeveral, innerOf, keepsAll, keepsPart, membersOf, needsDrop, partOf, partsOf, PlaceFaults, Places, sharedPlace, unboxes } from "./places.fsh";
 import { assignedNames, closureAssigned } from "./flow.fsh";
@@ -129,7 +129,7 @@ export function quoted(name: string): string {
 
 // Bytes as the inside of an LLVM `c"..."` string: printable ASCII as itself, the rest escaped.
 // Gathered and joined once, since a literal can be the hundreds of KB of the runtime's source.
-function escaped(bytes: Ref<u8[]>): string {
+export function escaped(bytes: Ref<u8[]>): string {
   let parts: string[] = [];
   for (const b of bytes) {
     const plain = b >= 0x20 && b < 0x7f && b !== 0x22 && b !== 0x5c;
@@ -435,7 +435,8 @@ const rustGiven = (typing: Ref<Typing>, arenas: Ref<Arenas>, i: Ref<Instance>): 
 // `sources` holds the program's files other than the entry, for panic locations.
 // `harness`: the entry file is `fishc test`'s generated harness, whose functions keep no frame.
 // `leaks`: a `--leaks` build, whose frames name each allocation's site, so it keeps them in release.
-// `debug`: a `-g` build, whose own functions carry the marks `withDebugInfo` turns into line tables.
+// `debug`: a `-g` build, whose own functions carry the marks `withDebugInfo` turns into line tables,
+// or with `coverage`, the marks `withCoverage` turns into counters, outside codegen.
 // A group of instances compiled as one: `template`'s code, the parameters it takes as a closure's
 // address and code, and the closure body each of this instance's calls of them runs.
 type Share = { template: InstanceId; at: Set<usize>; code: Map<usize, InstanceId | undefined> };
@@ -459,7 +460,7 @@ export const pointerSymbol = (symbol: string): string => `${symbol.slice(0, -1)}
 // `prior` is what the last build's codegen made, and `rechecked` the instances checked again since,
 // which `fishc watch` gives so a function nothing changed takes its last define; `keep` asks for
 // what this build made, for the next.
-export type Options = { src: string; file: string; release: boolean; panic: "unwind" | "abort"; library?: boolean; fuzz?: boolean; sources?: Source[]; harness?: boolean; leaks?: boolean; profile?: boolean | "heap"; debug?: boolean; failed?: string[]; prior?: Emitted; rechecked?: Set<InstanceId>; keep?: boolean };
+export type Options = { src: string; file: string; release: boolean; panic: "unwind" | "abort"; library?: boolean; fuzz?: boolean; sources?: Source[]; harness?: boolean; leaks?: boolean; profile?: boolean | "heap"; debug?: boolean; coverage?: boolean; failed?: string[]; prior?: Emitted; rechecked?: Set<InstanceId>; keep?: boolean };
 
 // The owner a generated symbol is made for, when that is a type.
 const typeOwner = (t: Type): string => `type ${idOf(t)}`;
@@ -1022,7 +1023,7 @@ class Codegen implements PrintHost, ComptimeHost {
       this.site = undefined;
       this.debuggingOn = this.debug && this.bodyAt(instance).start < STD_BASE && !BUILT_IN.test(from);
       this.marked = undefined;
-      if (this.debuggingOn) this.allocas.push(`  ;fsh.fn ${this.bodyAt(instance).start}`);
+      if (this.debuggingOn) this.allocas.push(`  ;fsh.fn ${this.bodyAt(instance).start} ${this.bodyAt(instance).end}`);
       const generator = this.inst(instance).generator;
       const machine: GeneratorType | FutureType | undefined = generator !== undefined ? generator : this.inst(instance).future;
       this.resuming = (machine !== undefined ? { type: machine, frame: this.llvm(machine), resumes: [], start: this.label(), done: this.label() } : undefined);
@@ -2024,6 +2025,27 @@ class Codegen implements PrintHost, ComptimeHost {
   }
 
 
+  // `x as B & Range<1, 100>` and the like: x made its base, then checked, panicking when it doesn't
+  // hold to the refinement.
+  refinedAs(this: Mut<this>, e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>, refined: Type): string {
+    const b = this.tables.typing.rec(refined as Exclude<Type, string> as BrandType);
+    const from = this.cur().coercions.get(e.expr) ?? this.cur().types.get(e.expr)!;
+    let v: string;
+    if (from === "bigint") {
+      const big = this.value(e.expr);
+      v = this.bigTo(big, b.base);
+    } else if (isNumeric(from) && isNumeric(b.base)) {
+      const n = this.value(e.expr);
+      v = this.cast(n, from, b.base as Numeric);
+    } else v = this.value(e.expr, true);
+    const holds = this.refinementHolds(v, b.base, b.refine!);
+    const fails = this.temp();
+    this.emit(`${fails} = xor i1 ${holds}, true`);
+    this.lowering().panicIf(fails, `'as ${this.tables.typing.show(refined)}' failed: the value is not ${refinementWants(b.refine!, b.base)}`, { start: e.start, end: e.end });
+    return v;
+  }
+
+
   // A new bigint from an operator on two, made by the runtime.
   bigOperate(this: Mut<this>, op: BinaryOp, a: string, b: string, at: Ref<Span>): string {
     const result = this.temp();
@@ -2406,9 +2428,16 @@ class Codegen implements PrintHost, ComptimeHost {
   }
 
 
+  // A branch on `e`, a condition the program wrote. Marked in a `-g` build, so coverage counts
+  // which way it went.
+  branchOn(this: Mut<this>, e: Ref<Expr>, cond: string, yes: string, no: string): void {
+    if (this.debuggingOn) this.body.push(`  ;fsh.br ${e.start} ${e.end}`);
+    this.emit(`br i1 ${cond}, label %${yes}, label %${no}`);
+  }
+
   emit(this: Mut<this>, line: string) {
     if (this.debuggingOn && this.site !== undefined && (this.marked === undefined || this.site.start !== this.marked.start || this.site.end !== this.marked.end)) {
-      this.body.push(`  ;fsh.at ${this.site.start}`);
+      this.body.push(`  ;fsh.at ${this.site.start} ${this.site.end}`);
       this.marked = { start: this.site.start, end: this.site.end };
     }
     const called = this.framingOn && this.site !== undefined ? calleeOf(line) : undefined;
@@ -5520,7 +5549,7 @@ class Codegen implements PrintHost, ComptimeHost {
         const then = this.label();
         const otherwise = s.else !== undefined ? this.label() : undefined;
         const end = this.label();
-        this.emit(`br i1 ${cond}, label %${then}, label %${otherwise ?? end}`);
+        this.branchOn(s.cond, cond, then, otherwise ?? end);
         this.startBlock(then);
         this.scoped(s.then);
         this.emit(`br label %${end}`);
@@ -5541,7 +5570,7 @@ class Codegen implements PrintHost, ComptimeHost {
         this.startBlock(test);
         const cond = this.value(s.cond);
         this.settle();
-        this.emit(`br i1 ${cond}, label %${loop}, label %${end}`);
+        this.branchOn(s.cond, cond, loop, end);
         this.startBlock(loop);
         this.exits.set(stmtKey(s), { exit: end, next: test, depth: this.scopes.length });
         this.scoped(s.body);
@@ -5560,7 +5589,8 @@ class Codegen implements PrintHost, ComptimeHost {
         this.startBlock(test);
         const cond = s.test !== undefined ? this.value(s.test) : undefined;
         this.settle();
-        this.emit((cond !== undefined && cond !== "") ? `br i1 ${cond}, label %${loop}, label %${end}` : `br label %${loop}`);
+        if (s.test !== undefined && cond !== undefined && cond !== "") this.branchOn(s.test, cond, loop, end);
+        else this.emit(`br label %${loop}`);
         this.startBlock(loop);
         this.exits.set(stmtKey(s), { exit: end, next, depth: this.scopes.length });
         this.scoped(s.body);
@@ -5689,7 +5719,7 @@ class Codegen implements PrintHost, ComptimeHost {
         this.startBlock(test);
         const cond = this.value(s.cond);
         this.settle();
-        this.emit(`br i1 ${cond}, label %${loop}, label %${end}`);
+        this.branchOn(s.cond, cond, loop, end);
         this.startBlock(end);
         return;
       }
@@ -7206,11 +7236,12 @@ class Codegen implements PrintHost, ComptimeHost {
   }
 
 
-  jsonFields(c: ClassType): JsonField[] {
+  // Read, a field keeps the refinements it was written with, so each is checked.
+  jsonFields(c: ClassType, read: boolean = false): JsonField[] {
     const base = this.tables.typing.rec(c).base;
     let out: JsonField[] = [];
-    if (base !== undefined) for (const f of this.jsonFields(base)) out.push({ name: f.name, type: f.type, path: [0, ...f.path], omit: f.omit });
-    const own = this.ownJsonFields(c, base !== undefined ? 1 : 0);
+    if (base !== undefined) for (const f of this.jsonFields(base, read)) out.push({ name: f.name, type: f.type, path: [0, ...f.path], omit: f.omit });
+    const own = this.ownJsonFields(c, base !== undefined ? 1 : 0, read);
     for (const f of own) out.push({ name: f.name, type: f.type, path: [...f.path], omit: f.omit });
     return out;
   }
@@ -7228,9 +7259,9 @@ class Codegen implements PrintHost, ComptimeHost {
   }
 
 
-  ownJsonFields(c: ClassType, offset: usize): JsonField[] {
+  ownJsonFields(c: ClassType, offset: usize, read: boolean): JsonField[] {
     let out: JsonField[] = [];
-    const fields = this.tables.typing.rec(c).fields;
+    const fields = read ? this.tables.typing.fieldsAsWritten(c) : this.tables.typing.rec(c).fields;
     for (let i: usize = 0; i < fields.length; i++) {
       const f: Ref<Field> = fields[i]!;
       if (!f.name.startsWith("#")) out.push({ name: f.name, type: f.type, path: [offset + i], omit: f.optional !== undefined });
@@ -8223,7 +8254,7 @@ class Codegen implements PrintHost, ComptimeHost {
   // `JSON.parse<T>(s)`: s read as a T. A failure, or text left after the value, throws a
   // JsonError holding the reader's message.
   parseJsonCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
-    const type = this.cur().types.get(e)!;
+    const type = this.cur().spelled?.get(e) ?? this.cur().types.get(e)!;
     const s = this.value(e.args[0]!);
     const r = this.temp();
     this.emit(`${r} = call ptr @fsh_rt_json_in(ptr ${s})`);
@@ -8254,14 +8285,17 @@ class Codegen implements PrintHost, ComptimeHost {
 
   // Reads a value of a type through the function made for it, which reports whether it could.
   jsonRead(this: Mut<this>, r: string, type: Type): [ok: string, v: string] {
-    const t = this.tables.typing.lower(type);
+    const low = this.tables.typing.lower(type);
+    // A type holding refinements is read as written, so each is checked; it is laid out lowered.
+    const kept = this.tables.typing.holdsBrand(type) ? this.tables.typing.lowerKeepingBrands(type) : low;
+    const t = kept !== low && this.readsRefined(kept, new TypeSet<Type>()) ? kept : low;
     let name = this.jsonReaders.get(t);
     if ((name === undefined || name === "")) {
       const described2 = this.tables.typing.described(t);
       name = `@fsh.json.read.${this.stableId("json.read", described2, typeOwner(t))}`;
       this.jsonReaders.set(t, name);
       const saved = this.setAside();
-      const line = `store ${this.llvm(t)} ${this.readParts("%r", t)}, ptr %out`;
+      const line = `store ${this.llvm(low)} ${this.readParts("%r", t)}, ptr %out`;
       this.emit(line);
       this.emit("ret i1 true");
       this.out.push(`define internal i1 ${name}(ptr %r, ptr %out) {`);
@@ -8272,10 +8306,75 @@ class Codegen implements PrintHost, ComptimeHost {
       this.out.push("");
       this.takeUp(saved);
     }
-    const [slot, ok, v] = [this.alloca(this.llvm(t)), this.temp(), this.temp()];
+    const [slot, ok, v] = [this.alloca(this.llvm(low)), this.temp(), this.temp()];
     this.emit(`${ok} = call i1 ${name}(ptr ${r}, ptr ${slot})`);
-    this.emit(`${v} = load ${this.llvm(t)}, ptr ${slot}`);
+    this.emit(`${v} = load ${this.llvm(low)}, ptr ${slot}`);
     return [ok, v];
+  }
+
+  // Whether reading `t` checks a refinement: one it is, or one its fields or elements hold.
+  readsRefined(this: Mut<this>, t: Type, seen: Mut<TypeSet<Type>>): boolean {
+    if (typeof t === "string" || seen.has(t)) return false;
+    seen.add(t);
+    const r = this.tables.typing.rec(t);
+    if (r.kind === "brand") return r.refine !== undefined;
+    if (r.kind === "array" && r.typed === undefined) return this.readsRefined(r.element, seen);
+    if (r.kind === "object" && r.tuple !== true && r.match !== true) return r.fields.some((f) => this.readsRefined(f.type, seen));
+    return false;
+  }
+
+  // A refinement's value: its base, read, then checked; the error names what it holds, where the
+  // value starts.
+  readRefined(this: Mut<this>, r: string, t: BrandType): string {
+    const b = this.tables.typing.rec(t);
+    if (b.refine === undefined) return this.readParts(r, b.base);
+    const mark = this.alloca("[3 x i64]");
+    this.emit(`call void @fsh_rt_json_save(ptr ${r}, ptr ${mark})`);
+    const v = this.readParts(r, b.base);
+    const holds = this.refinementHolds(v, b.base, b.refine);
+    const what = refinementWants(b.refine, b.base);
+    this.jsonGuard(holds, "i1", (cg) => {
+      if (b.base === "string") cg.emit(`call void @fsh_rt_str_release(ptr ${v})`);
+      cg.emit(`call void @fsh_rt_json_restore(ptr ${r}, ptr ${mark})`);
+      const ignored = cg.temp();
+      const text = cg.cString(what);
+      cg.emit(`${ignored} = call i32 @fsh_rt_json_unlike(ptr ${r}, ptr ${text})`);
+    });
+    return v;
+  }
+
+  // An i1 telling whether `v`, of a refinement's base, holds to it.
+  refinementHolds(this: Mut<this>, v: string, base: Type, refine: Ref<Refinement>): string {
+    let tests: string[] = [];
+    const test = (cg: Mut<Codegen>, line: string) => {
+      const x = cg.temp();
+      cg.emit(`${x} = ${line}`);
+      tests.push(x);
+    };
+    if (refine.range !== undefined) {
+      const type = this.llvm(base);
+      if (isFloat(base)) {
+        test(this, `fcmp oge ${type} ${v}, ${floatConstant(refine.range.min as f64, base as "f32" | "f64")}`);
+        test(this, `fcmp ole ${type} ${v}, ${floatConstant(refine.range.max as f64, base as "f32" | "f64")}`);
+      } else {
+        const signed = integerInfo(base as Integer).signed;
+        test(this, `icmp ${signed ? "sge" : "uge"} ${type} ${v}, ${refine.range.min}`);
+        test(this, `icmp ${signed ? "sle" : "ule"} ${type} ${v}, ${refine.range.max}`);
+      }
+    }
+    if (refine.minLength !== undefined || refine.maxLength !== undefined) {
+      const n = this.temp();
+      this.emit(`${n} = call i64 @fsh_rt_str_units(ptr ${v})`);
+      if (refine.minLength !== undefined) test(this, `icmp sge i64 ${n}, ${refine.minLength}`);
+      if (refine.maxLength !== undefined) test(this, `icmp sle i64 ${n}, ${refine.maxLength}`);
+    }
+    let holds = tests[0]!;
+    for (const x of tests.slice(1)) {
+      const both = this.temp();
+      this.emit(`${both} = and i1 ${holds}, ${x}`);
+      holds = both;
+    }
+    return holds;
   }
 
 
@@ -8358,6 +8457,7 @@ class Codegen implements PrintHost, ComptimeHost {
       return narrow;
     }
     const c = this.tables.typing.rec(t as Exclude<Type, string>);
+    if (c.kind === "brand") return this.readRefined(r, t as Exclude<Type, string> as BrandType);
     if (c.kind === "recursive") {
       const [ok, v] = this.jsonRead(r, c.of);
       this.jsonGuard(ok, "i1", noUndo);
@@ -8369,7 +8469,7 @@ class Codegen implements PrintHost, ComptimeHost {
     if (c.kind === "variant") return this.readVariant(r, t as Exclude<Type, string> as VariantType);
     if (c.kind === "object" && this.tables.typing.isTuple(t)) return this.readTuple(r, t as Exclude<Type, string> as ObjectType);
     let fields: JsonField[] = [];
-    if (c.kind === "class") fields = this.jsonFields(t as Exclude<Type, string> as ClassType);
+    if (c.kind === "class") fields = this.jsonFields(t as Exclude<Type, string> as ClassType, true);
     else for (let i: usize = 0; i < c.fields.length; i++) fields.push({ name: c.fields[i]!.name, type: c.fields[i]!.type, path: [i] });
     return this.readObject(r, t as Exclude<Type, string>, fields);
   }
@@ -8414,7 +8514,8 @@ class Codegen implements PrintHost, ComptimeHost {
       earlier(cg);
       const held = cg.temp();
       cg.emit(`${held} = load ${ARRAY}, ptr ${array}`);
-      cg.dispose(held, t);
+      const low = cg.tables.typing.lower(t);
+      cg.dispose(held, low);
     };
     if (!opened) {
       const started = this.temp();
@@ -8449,7 +8550,8 @@ class Codegen implements PrintHost, ComptimeHost {
     const [read, v] = this.jsonRead(r, this.tables.typing.rec(t).element);
     this.jsonGuard(read, "i1", undo);
     this.emit(`call void @fsh_rt_json_back(ptr ${r}, i64 ${mark})`);
-    this.appended(array, this.tables.typing.rec(t).element, v);
+    const element = this.tables.typing.lower(this.tables.typing.rec(t).element);
+    this.appended(array, element, v);
     const next = this.temp();
     this.emit(`${next} = add i64 ${i}, 1`);
     this.emit(`store i64 ${next}, ptr ${index}`);
@@ -8683,7 +8785,8 @@ class Codegen implements PrintHost, ComptimeHost {
       this.emit(line8);
       const made = this.temp();
       const lower10 = this.tables.typing.lower(f.type);
-      const line9 = `${made} = insertvalue ${this.llvm(t)} ${agg}, ${this.llvm(lower10)} ${v}, ${f.path.join(", ")}`;
+      const whole = this.tables.typing.lower(t);
+      const line9 = `${made} = insertvalue ${this.llvm(whole)} ${agg}, ${this.llvm(lower10)} ${v}, ${f.path.join(", ")}`;
       this.emit(line9);
       agg = made;
     }
@@ -15711,6 +15814,8 @@ class Codegen implements PrintHost, ComptimeHost {
       case "satisfies":
         return this.value(e.expr, true);
       case "as": {
+        const refined = this.tables.refinedAs.has(e) ? this.cur().spelled?.get(e) : undefined;
+        if (refined !== undefined) return this.refinedAs(e, refined);
         const [from, to] = [this.cur().coercions.get(e.expr) ?? this.cur().types.get(e.expr)!, this.cur().types.get(e)!];
         // A widening 'as' is its operand, converted by the coercion the checker gave it.
         if (this.widens(e)) return this.value(e.expr, true);
@@ -16149,7 +16254,7 @@ class Codegen implements PrintHost, ComptimeHost {
           return v;
         };
         const [then, otherwise, end] = [this.label(), this.label(), this.label()];
-        this.emit(`br i1 ${cond}, label %${then}, label %${otherwise}`);
+        this.branchOn(e.cond, cond, then, otherwise);
         this.startBlock(then);
         const a = side(this, e.then);
         const thenEnd = this.block;
@@ -16172,7 +16277,7 @@ class Codegen implements PrintHost, ComptimeHost {
         if (this.tables.presenceTests.has(e)) return this.presence(e);
         if (e.op === "&&" || e.op === "||") {
           const operand6 = this.value(e.left);
-          return this.logical(e.op, operand6, (cg) => cg.value(e.right));
+          return this.logical(e.op, operand6, (cg) => cg.value(e.right), { start: e.left.start, end: e.left.end });
         }
         if (e.op === "??") {
           const lowered = this.tables.typing.lower(this.valueType(e.left));
@@ -16702,10 +16807,12 @@ class Codegen implements PrintHost, ComptimeHost {
   }
 
 
-  logical(this: Mut<this>, op: "&&" | "||", a: string, right: (cg: Mut<Codegen>) => string): string {
+  // `left`, when given, is the condition the program wrote, marked as `branchOn` marks one.
+  logical(this: Mut<this>, op: "&&" | "||", a: string, right: (cg: Mut<Codegen>) => string, left?: Span): string {
     const from = this.block;
     const rhs = this.label();
     const end = this.label();
+    if (left !== undefined && this.debuggingOn) this.body.push(`  ;fsh.br ${left!.start} ${left!.end}`);
     this.emit(op === "&&" ? `br i1 ${a}, label %${rhs}, label %${end}` : `br i1 ${a}, label %${end}, label %${rhs}`);
     this.startBlock(rhs);
     const mark = this.pending.length;

@@ -3,7 +3,7 @@ import { CompileError } from "./diag.fsh";
 import type { EnumMember, Expr, Span, TypeParam } from "./parser.fsh";
 import { nextId, renumberExpr, Rewrites, walkWhile, type Ids } from "./nodes.fsh";
 import { cloneEnumMember, cloneExpr, rebuiltExpr } from "./rebuild.fsh";
-import type { LiteralType, Type, VariantType } from "./typing.fsh";
+import type { LiteralType, Type, Typing, VariantType } from "./typing.fsh";
 
 // A C-like enum: named integer or string values, numbered on from the last integer as in
 // TypeScript. Each member is a literal that knows its enum, so a plain literal never becomes
@@ -116,6 +116,24 @@ export function enumMemberNames<H extends EnumHost>(host: Mut<H>, name: string):
   const p = host.enums.get(name)!.pending;
   if (p === undefined || !p.settling) settleEnum(host, name);
   return [...host.enums.get(name)!.members.keys()];
+}
+
+// A settled enum's reverse mapping: each integer value with the name of the last member holding
+// it, as TypeScript's gives. String members have none.
+export function reverseMapping(typing: Ref<Typing>, members: Ref<Map<string, LiteralType>>): { values: bigint[]; names: string[] } {
+  let values: bigint[] = [];
+  let names: string[] = [];
+  for (const [member, t] of members) {
+    const value = typing.rec(t).value;
+    if (typeof value !== "bigint") continue;
+    const i = values.indexOf(value);
+    if (i >= 0) names[i as usize] = member;
+    else {
+      values.push(value);
+      names.push(member);
+    }
+  }
+  return { values, names };
 }
 
 function cloneEnumNode(node: Ref<EnumNode>): EnumNode {

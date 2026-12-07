@@ -203,6 +203,7 @@ test("forms that look alike are told apart", () => {
   countsAre('const a = /x+/.test(s) && /(y)/.exec(s);\nconst b = new RegExp("z", "i");\nconst c = new RegExp(`w`);\n', []);
   countsAre("const a = /x+/g.test(s);\nconst i = re.lastIndex;\n", ["regexState: 2"]);
   countsAre("function f() { [a, b] = [b, a]; g([c] = [1]); }\n", ["destructuringAssignment: 1"]);
+  countsAre("function f() { a ??= 1; g(b ??= 2); }\n", ["nullishAssignment: 1"]);
   countsAre("const id = <T>(x: T) => x;\nconst g = f(<T>(x: T) => x);\ntype F = <T>(x: T) => T;\ninterface I { m<T>(x: T): T }\nclass C { m<T>(x: T): T { return x; } }\n", []);
   countsAre("class D { f: <T>(x: T) => T = id; }\nconst xs: (<T>(x: T) => T)[] = [];\nconst u: (<T>(x: T) => T) | number = 1;\n", ["genericFunctionsHeld: 3"]);
   countsAre('const a = s.match("x") && s.search(`y`);\nconst n = s.matchAll(/z/g).next();\nconst r = s.replaceAll("a", "b") + s.replaceAll(/a/g, "b");\n', ["regexStrings: 3"]);
@@ -339,7 +340,7 @@ test("the JSON lists every rule, with zero counts", () => {
   try {
     const r = JSON.parse<Report>(run.out);
     same(JSON.stringify(r), JSON.stringify(survey(sample())), "the report");
-    assert(r.rules.length + r.waiting.length === 59, `${r.rules.length + r.waiting.length} rules`);
+    assert(r.rules.length + r.waiting.length === 60, `${r.rules.length + r.waiting.length} rules`);
   } catch (e) {
     assert(false, `the JSON doesn't parse as a report: ${e.message}\n${run.out}${run.err}`);
   }

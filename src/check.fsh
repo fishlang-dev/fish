@@ -16,7 +16,7 @@ import { cloneDeclarator, cloneExpr, cloneInterface, cloneObjectProp, cloneParam
 type Arrow = Extract<Expr, { kind: "arrow" }>;
 import { alwaysReturns, assignedNames, assignsOwn, assignsOwnIn, closureAssigned, fieldRootsIn, patternNames } from "./flow.fsh";
 import { declareEnum, enumMemberNames, enumMemberOf, enumType, settleEnum, type EnumHost, type EnumInfo, type EnumInstance } from "./enums.fsh";
-import { bindingKey, covers, either, guard, isPath, presentKey, type Facts, type Guard, type GuardHost } from "./narrow.fsh";
+import { bindingKey, caseKey, covered, covers, either, guard, isPath, meet, presentKey, type Facts, type Guard, type GuardHost } from "./narrow.fsh";
 import { comparable, numberMembers, objectsMeet } from "./unions.fsh";
 import { CLASS_ASKER, comptimeName, infer, GenericClasses, GenericClassesState, Instancing, InstancingState, perInstanceBody, typeParamsOf, type GenericClassesHost, type InstancingHost } from "./generics.fsh";
 import { unsatisfied, type Members, type Refused } from "./interfaces.fsh";
@@ -1404,11 +1404,11 @@ export function recheckKept(checked: Checked, parts: CheckerParts, bodies: Repla
 }
 
 // What a checker holds besides its tables: what the next check of the same program starts from.
-export type CheckerParts = { library: boolean; takenInC: Set<string>; macros: boolean; module: boolean; program: Stmt[]; funcs: BodyId[]; macroBodies: Set<BodyId>; typedArrows: { body: BodyId; type: TypeNode; arrow: Span & { throws?: TypeNode }; name: string }[]; classes: Map<string, ClassId>; templates: Map<string, ClassNode & { name: string }>; decls: Declarations; enums: Map<string, EnumInfo>; byName: Map<string, BodyId>; main: BodyId | undefined; assuming: Set<string>; registryState: RegistryState; genericClassesState: GenericClassesState; resolverState: ResolverState; beingChecked: InstanceId | undefined; done: Set<InstanceId>; rustTypes: Map<string, string>; views: Map<InstanceId, Type>; demands: NodeMap<Stmt, Integer>; candidates: Map<LocalId, Stmt>; demanded: usize; instancingState: InstancingState; querying: Set<string>; placeholders: NodeMap<Expr, Type>; broken: NodeSet<Stmt>; continued: NodeSet<Stmt>; inProgress: Set<InstanceId>; nextLocal: usize; closures: InstanceId[]; closureBodies: TypeMap<ClosureType, InstanceId>; errors: CompileError[]; unending: boolean; claimErrors: CompileError[]; refused: Refused[]; tryCallees: [CompileError, BodyId[]][]; failed: Map<BodyId, CompileError>; declaredClasses: Set<ClassId> };
+export type CheckerParts = { library: boolean; takenInC: Set<string>; macros: boolean; module: boolean; program: Stmt[]; funcs: BodyId[]; macroBodies: Set<BodyId>; typedArrows: { body: BodyId; type: TypeNode; arrow: Span & { throws?: TypeNode }; name: string }[]; classes: Map<string, ClassId>; templates: Map<string, ClassNode & { name: string }>; decls: Declarations; enums: Map<string, EnumInfo>; byName: Map<string, BodyId>; main: BodyId | undefined; assuming: Set<string>; registryState: RegistryState; genericClassesState: GenericClassesState; resolverState: ResolverState; beingChecked: InstanceId | undefined; done: Set<InstanceId>; rustTypes: Map<string, string>; views: Map<InstanceId, Type>; demands: NodeMap<Stmt, Integer>; candidates: Map<LocalId, Stmt>; demanded: usize; instancingState: InstancingState; querying: Set<string>; placeholders: NodeMap<Expr, Type>; broken: NodeSet<Stmt>; continued: NodeSet<Stmt>; exhaustive: NodeSet<Stmt>; inProgress: Set<InstanceId>; nextLocal: usize; closures: InstanceId[]; closureBodies: TypeMap<ClosureType, InstanceId>; errors: CompileError[]; unending: boolean; claimErrors: CompileError[]; refused: Refused[]; tryCallees: [CompileError, BodyId[]][]; failed: Map<BodyId, CompileError>; declaredClasses: Set<ClassId> };
 
 // A finished checker taken apart into its tables, which codegen takes, and the rest.
 function checkerApart(c: Checker): { tables: Tables; parts: CheckerParts } {
-  return { tables: c.tables, parts: { library: c.library, takenInC: c.takenInC, macros: c.macros, module: c.module, program: c.program, funcs: c.funcs, macroBodies: c.macroBodies, typedArrows: c.typedArrows, classes: c.classes, templates: c.templates, decls: c.decls, enums: c.enums, byName: c.byName, main: c.main, assuming: c.assuming, registryState: c.registryState, genericClassesState: c.genericClassesState, resolverState: c.resolverState, beingChecked: c.beingChecked, done: c.done, rustTypes: c.rustTypes, views: c.views, demands: c.demands, candidates: c.candidates, demanded: c.demanded, instancingState: c.instancingState, querying: c.querying, placeholders: c.placeholders, broken: c.broken, continued: c.continued, inProgress: c.inProgress, nextLocal: c.nextLocal, closures: c.closures, closureBodies: c.closureBodies, errors: c.errors, unending: c.unending, claimErrors: c.claimErrors, refused: c.refused, tryCallees: c.tryCallees, failed: c.failed, declaredClasses: c.declaredClasses } };
+  return { tables: c.tables, parts: { library: c.library, takenInC: c.takenInC, macros: c.macros, module: c.module, program: c.program, funcs: c.funcs, macroBodies: c.macroBodies, typedArrows: c.typedArrows, classes: c.classes, templates: c.templates, decls: c.decls, enums: c.enums, byName: c.byName, main: c.main, assuming: c.assuming, registryState: c.registryState, genericClassesState: c.genericClassesState, resolverState: c.resolverState, beingChecked: c.beingChecked, done: c.done, rustTypes: c.rustTypes, views: c.views, demands: c.demands, candidates: c.candidates, demanded: c.demanded, instancingState: c.instancingState, querying: c.querying, placeholders: c.placeholders, broken: c.broken, continued: c.continued, exhaustive: c.exhaustive, inProgress: c.inProgress, nextLocal: c.nextLocal, closures: c.closures, closureBodies: c.closureBodies, errors: c.errors, unending: c.unending, claimErrors: c.claimErrors, refused: c.refused, tryCallees: c.tryCallees, failed: c.failed, declaredClasses: c.declaredClasses } };
 }
 
 class Checker implements RegistryHost, GenericClassesHost, InstancingHost, ResolverHost, EnumHost {
@@ -1462,6 +1462,8 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
   // The targets some `break` leaves, and the loops some `continue` repeats.
   broken: NodeSet<Stmt>;
   continued: NodeSet<Stmt>;
+  // The switches whose cases cover every value of what they test.
+  exhaustive: NodeSet<Stmt>;
   inProgress: Set<InstanceId>;
   nextLocal: usize;
   // Every closure's instance, and the instance each closure type calls.
@@ -1536,6 +1538,7 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     this.perInstanceSeen = false;
     this.broken = new NodeSet<Stmt>();
     this.continued = new NodeSet<Stmt>();
+    this.exhaustive = new NodeSet<Stmt>();
     this.inProgress = new Set<InstanceId>();
     this.nextLocal = 0;
     this.closures = [];
@@ -1569,6 +1572,7 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     c.placeholders = p.placeholders;
     c.broken = p.broken;
     c.continued = p.continued;
+    c.exhaustive = p.exhaustive;
     c.inProgress = p.inProgress;
     c.nextLocal = p.nextLocal;
     c.closures = p.closures;
@@ -3167,10 +3171,18 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     // arguments, since an instance's types keep only each expression's site.
     const typed = this.tables.arenas.instanceOf(id);
     for (const [e, which] of this.tables.jsonCalls.entries()) {
+      // `JSON.parse<T>` checks the refinements T holds as it reads.
+      const read = which === "parse" ? typed.types.get(e) : undefined;
+      if (read !== undefined && this.tables.typing.holdsBrand(read)) spelled.push([e.id, this.tables.typing.lowerKeepingBrands(read)]);
       if (which !== "stringify" || !typed.types.has(e) || e.kind !== "call" || e.args.length === 0) continue;
       const x: Ref<Expr> = e.args[0]!;
       const type = typed.coercions.get(x) ?? typed.types.get(x);
       if (type !== undefined) spelled.push([x.id, type]);
+    }
+    // An `as` checking a refinement while the program runs names the refinement it checks.
+    for (const k of this.tables.refinedAs.ids()) {
+      const made = typed.types.getById(k);
+      if (made !== undefined) spelled.push([k, this.tables.typing.lowerKeepingBrands(made)]);
     }
     for (const k of this.tables.printed.ids()) {
       if (typed.types.getById(k) === undefined) continue;
@@ -4790,7 +4802,7 @@ class BodyChecker implements Context, GuardHost {
     this.enterTarget({ stmt: standIn(arm), kind: "arm" as const, wanted, gives });
     this.statement(arm);
     const done = this.leaveTarget();
-    if (wanted && !alwaysReturns(arm.body, this.cx.broken, this.cx.continued)) {
+    if (wanted && !alwaysReturns(arm.body, this.cx.broken, this.cx.continued, this.cx.exhaustive)) {
       throw new CompileError("E0601", "this arm can reach its end without giving a value; give one with 'return', as in an arrow's block", arm.end - 1, arm.end);
     }
     return done.gives!;
@@ -4989,6 +5001,13 @@ class BodyChecker implements Context, GuardHost {
       this.cx.tables.typing.setRec(future, r);
     }
     const type: Type = generatorType !== undefined ? generatorType : future !== undefined ? future : gives;
+    // A Promise given out of a lock's callback would use its borrow of the locked value after the
+    // lock is released: the borrow would be held across the await that runs it.
+    const locked = this.st.locked;
+    if (locked !== undefined && this.cx.tables.typing.kindOf(type) === "future" && this.cx.tables.typing.holdsRef(type)) {
+      const at = this.returnSpan(true);
+      throw new CompileError("E0304", `'${locked}' lends what it holds only while its callback runs, so the callback can't give a Promise that uses it: the Promise would run after the ${this.st.counting ? "value is released" : "lock is released"}; copy what the work needs out in '${locked}' and await outside it, then call 'update' again to write the result back`, at.start, at.end);
+    }
     if (this.f().closure !== undefined && this.f().closure!.givesRefs !== true && this.cx.tables.typing.holdsRef(type)) throw unsupported("closures returning references", this.returnSpan(true));
     if (this.f().closure === undefined) this.cx.lifetimes(this.f());
     // A returned value holding references may point into any parameter, or `this`.
@@ -5000,7 +5019,7 @@ class BodyChecker implements Context, GuardHost {
     const params = this.state.params.slice();
     // An array method's callback may give back any of what it is handed.
     const origins: Origin[] = this.f().closure !== undefined && this.f().closure!.givesRefs === true ? everything : ref !== undefined ? this.cx.originsOf(signature, params, ref) : this.cx.tables.typing.holdsRef(type) ? this.cx.heldOrigins(signature) ?? everything : [];
-    if (gives !== "void" && this.state.generatorType === undefined && !alwaysReturns(this.f().body, this.cx.broken, this.cx.continued)) {
+    if (gives !== "void" && this.state.generatorType === undefined && !alwaysReturns(this.f().body, this.cx.broken, this.cx.continued, this.cx.exhaustive)) {
       const at = this.returnSpan();
       throw new CompileError("E0601", "not all code paths return a value", at.start, at.end);
     }
@@ -6585,12 +6604,28 @@ class BodyChecker implements Context, GuardHost {
     return this.joined(after, entry, [[thenLeaves, thenEnds, proven.yes], [elseLeaves, elseEnds, proven.no]]);
   }
 
+  // `x ??= y` as a statement is `if (x === null) x = y;`, so `y` runs only when `x` is empty and
+  // `x` is left in place otherwise. The place is written twice, so finding it must do nothing.
+  /** @throws {CompileError} */
+  nullishAssign(this: Mut<this>, s: Ref<Stmt>, e: Ref<Extract<Expr, { kind: "assign" }>>): Stmt {
+    if (!quietPlace(e.target)) throw new CompileError("E0801", "'??=' can only assign to a variable, or a field or element reached through variables, for now; read the rest into a 'const' first", e.target.start, e.target.end);
+    const { start, end } = e;
+    const read = renumberExpr(cloneExpr(e.target), () => nextId(this.cx.tables.ids));
+    const cond: Expr = { id: nextId(this.cx.tables.ids), kind: "binary", op: "===", left: read, right: { id: nextId(this.cx.tables.ids), kind: "null", start, end }, start, end };
+    const write: Stmt = { id: nextId(this.cx.tables.ids), kind: "expr", expr: { id: nextId(this.cx.tables.ids), kind: "assign", op: "=", target: cloneExpr(e.target), value: cloneExpr(e.value), start, end }, start, end };
+    return this.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "if", cond, then: [write], else: undefined, start: s.start, end: s.end });
+  }
+
   /** @throws {CompileError} */
   statementOf(this: Mut<this>, s: Ref<Stmt>): Facts | undefined {
     const declaration = unsupportedDeclaration(s);
     if ((declaration !== undefined)) throw declaration;
     switch (s.kind) {
       case "expr":
+        if (s.expr.kind === "assign" && s.expr.op === "??=") {
+          const lowered = this.nullishAssign(s, s.expr);
+          return this.statement(lowered);
+        }
         this.state.whole = s.expr.id;
         // `yield* g` gives each value `g` gives, as `for (const % of g) yield %;` does.
         if (s.expr.kind === "yield" && s.expr.delegate && this.state.generatorType !== undefined && s.expr.value !== undefined) {
@@ -6981,9 +7016,15 @@ class BodyChecker implements Context, GuardHost {
         // A case narrows a union for its body, and so do the cases that fall through into it.
         // `falling` is what holds for a body the previous one falls into, or null when it leaves.
         let falling: Facts | null = null;
+        // What holds where every case before failed, which a `default` assumes, and the values
+        // the cases list, which cover the discriminant's type when the switch is exhaustive.
+        let rest: Facts | undefined = undefined;
+        let keys = new Set<string>();
         for (const c of s.cases) {
           const before = new Set(this.innerLocals());
           let test = c.test !== undefined ? this.exprs().value(c.test) : undefined;
+          const key = c.test !== undefined ? caseKey(this.cx.tables.typing, c.test, test) : undefined;
+          if (key !== undefined) keys.add(key);
           // A literal case takes the discriminant's type, or its union's one number type.
           // A brand's cases are its base's values, as `===` compares them.
           const numbers = union !== undefined ? numberMembers(this.cx.tables.typing, union) : [this.cx.tables.typing.unbranded(type)];
@@ -6998,8 +7039,10 @@ class BodyChecker implements Context, GuardHost {
           let tested: Facts = new Map<string, Type>();
           if (c.test !== undefined) {
             const compared: Expr = { id: nextId(this.cx.tables.ids), kind: "binary", op: "===", left: cloneExpr(s.discriminant), right: cloneExpr(c.test), start: c.start, end: c.end };
-            tested = this.proves(compared).yes;
-          }
+            const proven = this.proves(compared);
+            tested = proven.yes;
+            rest = rest === undefined ? proven.no : meet(this.cx.tables.typing, rest, proven.no);
+          } else if (rest !== undefined) tested = new Map<string, Type>([...rest]);
           const reaching: Facts = falling !== null ? either(this.cx.tables.typing, falling, tested) : tested;
           const mark = this.state.changed.length;
           this.assumeFacts(new Map<string, Type>([...reaching]));
@@ -7012,6 +7055,7 @@ class BodyChecker implements Context, GuardHost {
           for (const local of this.innerLocals()) if (!before.has(local)) this.state.caseOnly.add(local);
           falling = this.leaves(c.body) ? null : new Map<string, Type>([...this.current(reaching, mark)].filter(([l]) => !ends.has(l)));
         }
+        if (defaults.length === 0 && covered(this.cx.tables.typing, type, keys)) this.cx.exhaustive.add(standIn(s));
         this.leaveTarget();
         this.popScope();
         return undefined;
@@ -7314,7 +7358,7 @@ class BodyChecker implements Context, GuardHost {
 
   leaves(stmts: Ref<Stmt[]>): boolean {
     const last = stmts.at(-1);
-    if (alwaysReturns(stmts, this.cx.broken, this.cx.continued) || last?.kind === "break" || last?.kind === "continue") return true;
+    if (alwaysReturns(stmts, this.cx.broken, this.cx.continued, this.cx.exhaustive) || last?.kind === "break" || last?.kind === "continue") return true;
     // A list checked before ends with the scope an `await using` declaration opened, and what
     // awaits its disposer after it: it leaves when the scope's own statements do.
     if (stmts.length < 2 || last === undefined || !endsAwaited(last)) return false;
@@ -7960,4 +8004,14 @@ function closureRoot(arenas: Ref<Arenas>, i: InstanceId): InstanceId {
 // and what an instance spells to that set. The first two hold no `;`, so no two keys collide.
 function lenderKey(body: BodyId, spelled: string, key: string): string {
   return `${body};${spelled};${key}`;
+}
+
+// Whether reading a place runs nothing: a variable, `this`, or fields and elements of one at an
+// index that is a variable or a literal.
+function quietPlace(x: Ref<Expr>): boolean {
+  if (x.kind === "ident" || x.kind === "this") return true;
+  if (x.kind === "member") return !x.optional && quietPlace(x.object);
+  if (x.kind !== "index" || x.optional) return false;
+  const i: Ref<Expr> = x.index;
+  return (i.kind === "ident" || i.kind === "int" || i.kind === "string") && quietPlace(x.object);
 }
