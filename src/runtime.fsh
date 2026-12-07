@@ -66,6 +66,7 @@ export const RUNTIME = [
   "declare ptr @fsh_rt_str_slice(ptr, i64, i64, i32)",
   "declare ptr @fsh_rt_str_substring(ptr, i64, i64, i32)",
   "declare void @fsh_rt_panic(ptr) noreturn cold",
+  "declare void @fsh_rt_errno_keep()",
   "declare ptr @fsh_rt_array_alloc(i64)",
   "declare ptr @fsh_rt_map_new(i64, i64, i64, i32, ptr, ptr)",
   "declare i64 @fsh_rt_map_find(ptr, i64)",

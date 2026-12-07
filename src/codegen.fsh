@@ -16,6 +16,7 @@ import { ARRAY, DYN, atNamesIn, compound, Conversions, llvmOf, nameAt, structNam
 import { made, type PatternInfo } from "./match.fsh";
 import { dispatchOf, HASHED_ARMS, i32Text, type Dispatch } from "./perfect.fsh";
 import { STD_BASE } from "./std.fsh";
+import { stdModuleAt } from "./program.fsh";
 import { infoOf, openapiOf } from "./openapi.fsh";
 import { EMBEDDED, LIVE, idOf, type RecordOf, type Typing, type ArrayRecord, type FixedRecord, TypeMap, TypeSet, isLock, literalText, copyField, type ClassRecord, copyMethod, type InterfaceType, type ClosureType, type FixedType, type RefType, integerInfo, SLEEP, YIELD_NOW, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type InteriorType, type PointerType, type SharedType, type BlockType, type DynType, type Method, type Field, digest, fullDigest, isFloat, isInteger, readsFrom, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type UnionType, type RecursiveType, type LiteralType, type VariantType, isNumeric, type BrandType, type Refinement, refinementWants } from "./typing.fsh";
 import { NodeMap, walk, walkWhile, type AnyNode, type NodeSet } from "./nodes.fsh";
@@ -11158,10 +11159,12 @@ class Codegen implements PrintHost, ComptimeHost {
     if (out === undefined && type !== "void") {
       const result = this.temp();
       this.unwindingWith(call, result, hooks);
+      this.errnoKept(target);
       hooks.after?.(this);
       return result;
     }
     this.unwindingWith(call, undefined, hooks);
+    this.errnoKept(target);
     hooks.after?.(this);
     if (out === undefined) return undefined;
     const result = this.temp();
@@ -13666,6 +13669,7 @@ class Codegen implements PrintHost, ComptimeHost {
     const call = pointed !== undefined ? pointed.call : `call ${this.bodyAt(target).foreign === true ? crossed(this.tables.typing, type) : this.resultType(target)} ${via ?? this.valueSymbol(target)}(${passed.join(", ")})`;
     if (type === "void" && this.inst(target).throws === undefined) {
       this.unwindingWith(call, undefined, hooks);
+      this.errnoKept(target);
       hooks.after?.(this);
       return undefined;
     }
@@ -13673,9 +13677,13 @@ class Codegen implements PrintHost, ComptimeHost {
     const sret = pointed === undefined ? undefined : pointed.sret;
     if (sret !== undefined) {
       this.unwindingWith(call, undefined, hooks);
+      this.errnoKept(target);
       const shape = this.resultType(target);
       this.emit(`${result} = load ${shape}, ptr ${sret}`);
-    } else this.unwindingWith(call, result, hooks);
+    } else {
+      this.unwindingWith(call, result, hooks);
+      this.errnoKept(target);
+    }
     if (this.inst(target).throws === undefined) {
       hooks.after?.(this);
       return result;
@@ -13685,6 +13693,13 @@ class Codegen implements PrintHost, ComptimeHost {
     return this.unpacked(resultType2, result, type, at!, hooks, part);
   }
 
+
+  // After a C function the program declared returns, its errno is kept for lastError(); std's
+  // own C calls leave it alone.
+  errnoKept(this: Mut<this>, target: InstanceId): void {
+    const b = this.bodyAt(target);
+    if (b.foreign === true && b.start < STD_BASE && stdModuleAt(this.tables.files, b.start) === undefined) this.emit("call void @fsh_rt_errno_keep()");
+  }
 
   // The arguments `passed` gives the parameters a function's body borrows, with their types.
   lentArgs(this: Mut<this>, target: InstanceId, passed: Ref<string[]>, given: usize): [string, Type, usize][] {
