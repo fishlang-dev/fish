@@ -1373,13 +1373,13 @@ class Http2 {
     req.__setBody(streams[at as usize].body.splice(0));
     req.remoteAddr = __clientAddr(limits.peer, req.headers, limits.trustProxy);
     state.active.add(1);
-    spawn(Http2.respond(handler, req, id, out.clone(), state.clone(), gone.clone(), limits.trace));
+    spawn(Http2.respond(handler, req, id, out.clone(), state.clone(), gone.clone(), limits.trace, limits.server));
   }
 
   // Runs a stream's handler on a task of its own, so a panic answers only its stream with a 500,
   // then sends the response within the windows. A streamed body stops when the client resets the
   // stream or the connection goes.
-  static async respond(handler: ServeHandler, req: Request, id: i64, out: Channel<u8[]>, state: shared<__h2State>, gone: AbortSignal, trace: boolean): Promise<void> {
+  static async respond(handler: ServeHandler, req: Request, id: i64, out: Channel<u8[]>, state: shared<__h2State>, gone: AbortSignal, trace: boolean, server: string): Promise<void> {
     const head = req.method === "HEAD";
     const client = req.signal.clone();
     let traced: __traceRecord[] = [];
@@ -1396,6 +1396,7 @@ class Http2 {
     } catch (e) {
       res = new Response("", { status: 500 });
     }
+    Http1.identify(res, server);
     // A response HTTP/2 can't carry, a 101 among them, goes out as a 500.
     if (!Http1.sendable(res)) res = new Response("Internal Server Error\n", { status: 500 });
     if (traced.length > 0) __traceServed(traced, res.status);
@@ -2431,12 +2432,13 @@ type ServeInfo = { hostname: string; port: i64 };
 // keeps the server's requests out of the program's traces, when tracing is on. restart: true has
 // SIGUSR2 start the program again, handing it the listener: once it listens, this one stops
 // accepting and drains, and if it fails to, this one keeps serving. trustProxy lists the
-// proxies, by address or CIDR range, whose X-Forwarded-For sets req.remoteAddr.
-type ServeOptions = { port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; headerTimeout?: i64; idleTimeout?: i64; trace?: boolean; restart?: boolean; trustProxy?: string[] };
+// proxies, by address or CIDR range, whose X-Forwarded-For sets req.remoteAddr. server names
+// the server in a Server header on every response a handler makes that doesn't set its own.
+type ServeOptions = { port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; headerTimeout?: i64; idleTimeout?: i64; trace?: boolean; restart?: boolean; trustProxy?: string[]; server?: string };
 type ServeHandler = (req: Request) => Promise<Response>;
 // What serve's options settle for each connection, under a name no program can write.
 // peer is the connection's peer address, set as each connection starts.
-type __serveLimits = { maxBodySize: i64; headerTimeout: i64; idleTimeout: i64; secure: boolean; trace: boolean; trustProxy: __ipRange[]; peer: string };
+type __serveLimits = { maxBodySize: i64; headerTimeout: i64; idleTimeout: i64; secure: boolean; trace: boolean; trustProxy: __ipRange[]; peer: string; server: string };
 // A router's internal names take forms no program can write, so a program's own never hides
 // the HTTP library.
 type __routerNext = (req: Request) => Promise<Response>;
@@ -2481,7 +2483,9 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
     trace: options.trace !== false,
     trustProxy: __ipRanges(options.trustProxy),
     peer: "",
+    server: options.server ?? "",
   };
+  if (Http1.hasBreak(limits.server)) throw new IoError("serve's server option holds a line break, which can't go in a header");
   const restart = options.restart === true;
   if (restart && unix !== null) throw new IoError("serve's restart option hands over a TCP listener; a unix socket can't be restarted yet");
   // With no signal of its own, the server stops at the first SIGINT or SIGTERM, or once a restart
@@ -2757,6 +2761,7 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
         await Http1.send(conn, new Response("", { status: 500 }), false, true, version);
         return;
       }
+      Http1.identify(res, limits.server);
       // The span ends here, before the response is written, so one place ends it however the
       // response goes out: its status is the handler's, or the 500 an unsendable one becomes.
       // ponytail: a streamed body's time isn't in the span, and an upgrade refused for its HTTP
@@ -4127,6 +4132,11 @@ class Http1 {
       if (e instanceof IoError) client.abort();
       return early;
     }
+  }
+
+  // Names the server in a response whose handler didn't, when serve's server option is set.
+  static identify(res: Mut<Response>, server: string) {
+    if (server.length > 0 && !res.headers.has("server")) res.headers.set("server", server);
   }
 
   // Answers a request the server won't serve, and ends the connection.

@@ -3025,15 +3025,21 @@ int64_t fsh_rt_now_ms(void) {
   return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
-// The time now as an HTTP Date header writes it, like "Sun, 06 Nov 1994 08:49:37 GMT".
+// The time now as an HTTP Date header writes it, like "Sun, 06 Nov 1994 08:49:37 GMT". Every
+// response a server writes carries one, so each thread formats it once a second and keeps it.
+static _Thread_local time_t fsh_date_second = -1;
+static _Thread_local char fsh_date_text[64];
+
 fsh_str *fsh_rt_http_date(void) {
   fsh_sim_init();
   time_t now = FSH_VIRTUAL ? (time_t)(FSH_SIM_EPOCH_MS / 1000 + fsh_sim_now_ns / 1000000000) : time(NULL);
-  struct tm at;
-  gmtime_r(&now, &at);
-  char text[64];
-  strftime(text, sizeof text, "%a, %d %b %Y %H:%M:%S GMT", &at);
-  return fsh_rt_str_from_cstring(text);
+  if (now != fsh_date_second) {
+    struct tm at;
+    gmtime_r(&now, &at);
+    strftime(fsh_date_text, sizeof fsh_date_text, "%a, %d %b %Y %H:%M:%S GMT", &at);
+    fsh_date_second = now;
+  }
+  return fsh_rt_str_from_cstring(fsh_date_text);
 }
 
 // 'new TextEncoder().encode(s)': its UTF-8 bytes, a lone surrogate becoming U+FFFD, whose

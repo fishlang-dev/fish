@@ -1512,3 +1512,54 @@ async function main(): Promise<void> {
   const res = new Response("hi");
   console.log("mine", f.path, res.status);
 }
+// case: http_server_header
+// expect: default|server: -|date: true
+// expect: named|server: fish/1|date: true
+// expect: handler's own|server: mine|date: true
+// expect: serve's server option holds a line break, which can't go in a header
+// Every response carries an IMF-fixdate Date; Server is sent only when serve's server option
+// names one, and a handler's own Server header stands.
+async function ask(label: string, port: i64, path: string): Promise<void> throws IoError {
+  const conn = await TcpStream.connect("127.0.0.1", port);
+  await conn.write(new TextEncoder().encode("GET " + path + " HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"));
+  let all: u8[] = [];
+  while (true) {
+    const got = await conn.read(4096);
+    if (got.length === 0) break;
+    for (const b of got) all.push(b);
+  }
+  let server = "-";
+  let dated = false;
+  for (const line of new TextDecoder().decode(all).split("\r\n\r\n")[0].split("\r\n")) {
+    if (line.startsWith("server: ")) server = line.slice(8);
+    if (line.startsWith("date: ")) dated = line.length === 35 && line.endsWith(" GMT") && line[9] === ",";
+  }
+  console.log(label + "|server: " + server + "|date: " + String(dated));
+}
+
+async function listen(server: string | null): Promise<i64> {
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  let options: ServeOptions = { port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } };
+  if (server !== null) options.server = server;
+  spawn(serve(options, async (req: Request) => {
+    let res = new Response("hi");
+    if (req.path === "/own") res.headers.set("server", "mine");
+    return res;
+  }));
+  while (found.port.load() === 0) await sleep(1);
+  return found.port.load();
+}
+
+async function main(): Promise<void> throws IoError {
+  const plain = await listen(null);
+  await ask("default", plain, "/");
+  const named = await listen("fish/1");
+  await ask("named", named, "/");
+  await ask("handler's own", named, "/own");
+  try {
+    await serve({ port: 0, server: "a\r\nx-injected: 1" }, async (req: Request) => new Response("hi"));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
