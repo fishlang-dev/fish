@@ -258,3 +258,11 @@ async function main(): Promise<void> {
   setTimeout(async () => { console.log("c"); }, 0);
   setTimeout(() => { console.log("d"); }, 0);
 }
+// case: runs_past_the_default_limit
+// timeout: 20
+// expect: woke
+// A program giving itself 20 seconds runs past the runner's default 10 and isn't killed.
+async function main(): Promise<void> {
+  await sleep(11000);
+  console.log("woke");
+}
