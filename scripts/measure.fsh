@@ -22,7 +22,7 @@ export function bsdTime(err: string): Measured {
 
 // GNU `/usr/bin/time -v`. Its wall time is `m:ss.cc`, or `h:mm:ss` from an hour on.
 export function gnuTime(err: string): Measured {
-  const m = /Elapsed \(wall clock\) time[^:]*: ([\d:.]+)/.exec(err);
+  const m = /Elapsed \(wall clock\) time(?: \([^)]*\))?: ([\d:.]+)/.exec(err);
   let wall: f64 = -1;
   if (m !== null) {
     wall = 0;

@@ -98,6 +98,7 @@ test("a program built for x86_64 Windows runs under Wine", () => {
   const toolchain = process.env.FISH_TEST_LLVM_MINGW;
   if (toolchain === undefined || toolchain === "" || !docker()) {
     skip("running a program built for x86_64 Windows needs FISH_TEST_LLVM_MINGW and Docker");
+    return;
   }
   const dir = built("x86_64", toolchain);
   assert(wineImage(), "the fish-wine image didn't build");
@@ -112,6 +113,7 @@ test("a program built for aarch64 Windows links", () => {
   const toolchain = process.env.FISH_TEST_LLVM_MINGW;
   if (toolchain === undefined || toolchain === "") {
     skip("building for aarch64 Windows needs FISH_TEST_LLVM_MINGW");
+    return;
   }
   const dir = built("aarch64", toolchain);
   let bytes: u8[] = [];

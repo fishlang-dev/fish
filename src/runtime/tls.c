@@ -390,6 +390,8 @@ static SSL_CTX *fsh_tls_server(fsh_str *cert, fsh_str *key, const char **why) {
 
 // A certificate name as Node's X509Certificate gives it: an attribute a line, with control
 // characters escaped, so none holds the separator fsh_rt_tls_session puts between fields.
+// It takes the name without const, as OpenSSL 1.1's X509_NAME_print_ex does; OpenSSL 3's getters
+// give a const one, cast at the call, which only reads it.
 static void fsh_tls_name(BIO *out, X509_NAME *name) {
   X509_NAME_print_ex(out, name, 0, (XN_FLAG_SEP_MULTILINE | XN_FLAG_FN_SN | ASN1_STRFLGS_ESC_2253 | ASN1_STRFLGS_ESC_CTRL | ASN1_STRFLGS_UTF8_CONVERT) & ~ASN1_STRFLGS_ESC_MSB);
 }
@@ -419,9 +421,9 @@ fsh_str *fsh_rt_tls_session(fsh_socket *s) {
   if (peer) {
     unsigned char md[EVP_MAX_MD_SIZE];
     unsigned int length = 0;
-    fsh_tls_name(out, X509_get_subject_name(peer));
+    fsh_tls_name(out, (X509_NAME *)X509_get_subject_name(peer));
     BIO_write(out, "\001", 1);
-    fsh_tls_name(out, X509_get_issuer_name(peer));
+    fsh_tls_name(out, (X509_NAME *)X509_get_issuer_name(peer));
     BIO_write(out, "\001", 1);
     ASN1_TIME_print(out, X509_get0_notBefore(peer));
     BIO_write(out, "\001", 1);

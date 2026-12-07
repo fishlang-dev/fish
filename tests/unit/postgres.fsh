@@ -16,7 +16,7 @@ function write(path: string, contents: string): void {
   }
 }
 
-function readText(path: string): string {
+function readTextFile(path: string): string {
   try {
     return readFileSync(path, "utf8");
   } catch (e) {
@@ -404,8 +404,8 @@ function started(script: string, closeAfter: i64): Peer {
   write(file, fake(script, closeAfter));
   spawnSync("sh", ["-c", `bun "$1" "$2" > /dev/null 2> "$2/peer.err" & echo $! > "$2/peer.pid"`, "sh", file, dir]);
   awaited(join(dir, "url"));
-  const url = existsSync(join(dir, "url")) ? readText(join(dir, "url")) : "";
-  assert(url !== "", `the scripted server never listened: ${existsSync(join(dir, "peer.err")) ? readText(join(dir, "peer.err")) : ""}`);
+  const url = existsSync(join(dir, "url")) ? readTextFile(join(dir, "url")) : "";
+  assert(url !== "", `the scripted server never listened: ${existsSync(join(dir, "peer.err")) ? readTextFile(join(dir, "peer.err")) : ""}`);
   return { dir, url };
 }
 
@@ -416,9 +416,9 @@ function snapshot(peer: Ref<Peer>, signal: string): State {
   awaited(file);
   let got: State = { connections: 0, mostBusy: 0, count: 0, first: "", order: [], sqls: [], problems: [] };
   try {
-    got = JSON.parse<State>(readText(file));
+    got = JSON.parse<State>(readTextFile(file));
   } catch (e) {
-    assert(false, `the scripted server's state: ${e.message}\n${readText(join(peer.dir, "peer.err"))}`);
+    assert(false, `the scripted server's state: ${e.message}\n${readTextFile(join(peer.dir, "peer.err"))}`);
   }
   assert(got.problems.length === 0, `the client broke the protocol:\n${got.problems.join("\n")}`);
   return got;
@@ -427,7 +427,7 @@ function snapshot(peer: Ref<Peer>, signal: string): State {
 // Stops the server, giving what it saw.
 function stopped(peer: Ref<Peer>): State {
   const seen = snapshot(peer, "TERM");
-  same(readText(join(peer.dir, "peer.err")), "", "the scripted server's stderr");
+  same(readTextFile(join(peer.dir, "peer.err")), "", "the scripted server's stderr");
   removed(peer.dir);
   return seen;
 }

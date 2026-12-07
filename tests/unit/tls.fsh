@@ -25,7 +25,7 @@ function write(path: string, contents: string): void {
   }
 }
 
-function readText(path: string): string {
+function readTextFile(path: string): string {
   try {
     return readFileSync(path, "utf8");
   } catch (e) {
@@ -74,9 +74,9 @@ env FISH_LEAKS=1 "$3" "https://localhost:$6/x" "$4" > "$2/out1" 2> "$2/err1"; ec
 env FISH_LEAKS=1 "$3" "https://localhost:$6/x" "" > "$2/out2" 2> "$2/err2"; echo $? > "$2/code2"
 kill $peer`;
   spawnSync("sh", ["-c", script, "sh", "", tmp, binary, join(fixtures(), "ca.pem"), www, `${port}`, fixtures()]);
-  same(readText(join(tmp, "openssl.err")), "", "OpenSSL's stderr");
-  same(`${readText(join(tmp, "code1")).trim()} ${readText(join(tmp, "err1"))}${readText(join(tmp, "out1"))}`, "0 200 openssl /x\n", "the trusting client's exit code, stderr and output");
-  same(`${readText(join(tmp, "code2")).trim()} ${readText(join(tmp, "err2"))}${readText(join(tmp, "out2"))}`, "0 UNABLE_TO_GET_ISSUER_CERT_LOCALLY certificate verify failed: unable to get local issuer certificate\n", "the untrusting client's exit code, stderr and output");
+  same(readTextFile(join(tmp, "openssl.err")), "", "OpenSSL's stderr");
+  same(`${readTextFile(join(tmp, "code1")).trim()} ${readTextFile(join(tmp, "err1"))}${readTextFile(join(tmp, "out1"))}`, "0 200 openssl /x\n", "the trusting client's exit code, stderr and output");
+  same(`${readTextFile(join(tmp, "code2")).trim()} ${readTextFile(join(tmp, "err2"))}${readTextFile(join(tmp, "out2"))}`, "0 UNABLE_TO_GET_ISSUER_CERT_LOCALLY certificate verify failed: unable to get local issuer certificate\n", "the untrusting client's exit code, stderr and output");
   removed(tmp);
 }, { timeout: 60_000 });
 

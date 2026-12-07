@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { newCompilation } from "../../src/compilation.fsh";
+import { compiledOf } from "../../src/emit.fsh";
 import { CompileError } from "../../src/diag.fsh";
 import { type Kept } from "../../src/incremental.fsh";
 import { diagnose, frames } from "../../src/lsp.fsh";
@@ -151,7 +152,6 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Subprocess } from "bun";
-import { compiledOf } from "../../src/emit.fsh";
 
 // A JSON value with its objects' keys sorted, so two runs print it alike.
 function canon(v: Ref<Json>): string {

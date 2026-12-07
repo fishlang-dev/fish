@@ -1904,7 +1904,7 @@ class Interpreter<H extends ComptimeHost> {
       const y = floatOfValue(b);
       const v = op === "+" ? x + y : op === "-" ? x - y : op === "*" ? x * y : op === "/" ? x / y : op === "%" ? x % y : op === "**" ? x ** y : undefined;
       if (v === undefined) return this.unsupported(`'${op}' on floats`, at);
-      return fit(v, type as "f32" | "f64");
+      return fit(v, type);
     }
     if (type === "bigint") return this.bigNumeric(op, a as bigint, b as bigint, at);
     if (!isInteger(type)) {

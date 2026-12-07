@@ -44,7 +44,7 @@ function write(path: string, contents: string): void {
   }
 }
 
-function readText(path: string): string {
+function readTextFile(path: string): string {
   try {
     return readFileSync(path, "utf8");
   } catch (e) {
@@ -185,6 +185,7 @@ function linuxRun(arch: string, cpu: string): void {
   const sysroot = arch === "arm64" ? process.env.FISH_TEST_SYSROOT_ARM64 : process.env.FISH_TEST_SYSROOT_AMD64;
   if (sysroot === undefined || sysroot === "" || !docker() || hostTriple() === `${cpu}-unknown-linux-gnu`) {
     skip(`runs a program built for ${cpu} Linux needs FISH_TEST_SYSROOT_${arch.toUpperCase()} and Docker`);
+    return;
   }
   const dir = scratch("fish-target-");
   write(join(dir, "main.fsh"), program());
@@ -212,12 +213,13 @@ function staticRun(arch: string, cpu: string): void {
   const sysroot = arch === "arm64" ? process.env.FISH_TEST_SYSROOT_MUSL_ARM64 : process.env.FISH_TEST_SYSROOT_MUSL_AMD64;
   if (sysroot === undefined || sysroot === "" || !docker()) {
     skip(`runs a static program for ${cpu} Linux from scratch needs FISH_TEST_SYSROOT_MUSL_${arch.toUpperCase()} and Docker`);
+    return;
   }
   const dir = scratch("fish-static-");
   write(join(dir, "main.fsh"), program());
   const built = spawnSync(fishcPath(), ["build", join(dir, "main.fsh"), "-o", join(dir, "app"), "--target", `${cpu}-unknown-linux-musl`, "--sysroot", sysroot, "--static", "--dockerfile"]);
   same(text(built.stderr), "", "the build's stderr");
-  same(readText(join(dir, "Dockerfile")), 'FROM scratch\nCOPY ["app","/app"]\nUSER 65532:65532\nENTRYPOINT ["/app"]\n', "the Dockerfile");
+  same(readTextFile(join(dir, "Dockerfile")), 'FROM scratch\nCOPY ["app","/app"]\nUSER 65532:65532\nENTRYPOINT ["/app"]\n', "the Dockerfile");
   const image = `fish-static-test-${arch}`;
   assert(spawnSync("docker", ["build", "-q", "--platform", `linux/${arch}`, "-t", image, dir]).status === 0, "docker build failed");
   const run = spawnSync("docker", ["run", "--rm", "--platform", `linux/${arch}`, image]);
@@ -241,6 +243,7 @@ test("runs a static program for x86_64 Linux from scratch", () => {
 test("a build with --dockerfile keeps the user's own Dockerfile", () => {
   if (Bun.which("ld.lld") === null) {
     skip("no ld.lld on PATH");
+    return;
   }
   const dir = scratch("fish-dockerfile-");
   write(join(dir, "main.fsh"), 'function main() {\n  console.log("app");\n}\n');
@@ -249,7 +252,7 @@ test("a build with --dockerfile keeps the user's own Dockerfile", () => {
   const built = spawnSync(fishcPath(), ["build", join(dir, "main.fsh"), "-o", join(dir, "app"), "--target", "aarch64-unknown-linux-musl", "--sysroot", sysroot, "--static", "--dockerfile"]);
   assert(text(built.stderr).includes("fishc build: '--dockerfile' would replace"), `stderr: ${text(built.stderr)}`);
   assert(built.status === 1, `exit code ${built.status ?? -1}`);
-  same(readText(join(dir, "Dockerfile")), "FROM node\n", "the user's Dockerfile");
+  same(readTextFile(join(dir, "Dockerfile")), "FROM node\n", "the user's Dockerfile");
   removed(dir);
   removed(sysroot);
 });
@@ -367,6 +370,7 @@ test("the Dockerfile goes beside the binary, never over the user's own or the bi
 test("--static and --dockerfile refused where they can't apply", () => {
   if (hostTriple()?.endsWith("-musl") ?? true) {
     skip("the host is musl or not a target");
+    return;
   }
   const dir = scratch("fish-target-");
   write(join(dir, "main.fsh"), 'function main() {\n  console.log("host");\n}\n');
