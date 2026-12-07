@@ -407,7 +407,11 @@ function shadowed(ctx: Ref<Context> | undefined, own: Ref<TypeParam[]>): TypePar
   let out: TypeParam[] = [];
   if (ctx !== undefined) {
     for (let i: usize = 0; i < ctx.typeParams.length; i++) {
-      if (!own.some((q) => q.name === ctx.typeParams[i]!.name)) out.push(cloneTypeParam(ctx.typeParams[i]!));
+      if (own.some((q) => q.name === ctx.typeParams[i]!.name)) continue;
+      // A variance annotation belongs to the declaration that wrote it, not to a local using it.
+      let p = cloneTypeParam(ctx.typeParams[i]!);
+      p.modifiers = p.modifiers.filter((m) => m === "const");
+      out.push(p);
     }
   }
   for (let i: usize = 0; i < own.length; i++) out.push(cloneTypeParam(own[i]!));

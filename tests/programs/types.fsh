@@ -1147,3 +1147,32 @@ function main(): void {
   const v: Values<Row> = { a: "x", b: 2 };
   console.log(v.a, v.b);
 }
+// case: types_indexed_dictionary
+// expect: 3 x 6 e
+// expect: 1
+// 'keyof' a dictionary is 'string', indexing one by a string gives its value type, and a
+// 'FixedArray' indexed by 'number' gives its element type.
+type Dict = Record<string, i64>;
+type Sig = { [key: string]: string };
+type Grid = FixedArray<string, 3>;
+function main() {
+  const v: Dict[string] = 3;
+  const w: Sig["anything"] = "x";
+  const k: keyof Dict = "any" + "key";
+  const e: Grid[number] = "e";
+  console.log(v, w, k.length, e);
+  const d: Dict = { a: 1 };
+  const at: keyof Dict = "a";
+  const got: Dict[keyof Dict] | undefined = d[at];
+  console.log(got);
+}
+// case: types_indexed_dictionary_key
+// error: a dictionary type is indexed by 'string' or string literals, which give its value type, here 'i64'
+type Dict = Record<string, i64>;
+type V = Dict[boolean];
+function main() {}
+// case: types_indexed_fixed_key
+// error: a 'FixedArray' type is indexed by 'number', which gives its element type, here 'string'
+type Grid = FixedArray<string, 3>;
+type V = Grid["a"];
+function main() {}

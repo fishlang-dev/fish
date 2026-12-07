@@ -1,0 +1,122 @@
+// case: serve_limits_bad
+// expect: serve's limits.maxRequestBytes is 0, but it must be positive; give it in bytes
+// expect: serve's limits.maxRequestTasks is -1, but it must be positive; give it in tasks
+// expect: serve's limits.maxRequestCpuMs is -5, but it must be positive; give it in milliseconds
+// A limit that isn't positive is refused when serve is called, before it listens.
+async function attempt(options: ServeOptions): Promise<void> {
+  try {
+    await serve(options, async (req: Request) => new Response("hi"));
+    console.log("served");
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+
+async function main(): Promise<void> {
+  await attempt({ limits: { maxRequestBytes: 0 } });
+  await attempt({ limits: { maxRequestTasks: -1 } });
+  await attempt({ limits: { maxRequestCpuMs: -5 } });
+}
+// case: serve_limits_bytes
+// expect: small|HTTP/1.1 200 OK|kept 10
+// expect: aborted true
+// expect: large|HTTP/1.1 503 Service Unavailable|request budget exceeded: maxRequestBytes
+// expect: closed true
+// A request allocating past maxRequestBytes has its signal aborted and gets a 503 in place of what
+// its handler answers, on a connection that then closes.
+async function ask(port: i64, raw: string): Promise<string> throws IoError | AbortError {
+  const conn = await TcpStream.connect("127.0.0.1", port);
+  await conn.write(new TextEncoder().encode(raw));
+  let all: u8[] = [];
+  while (true) {
+    const got = await conn.read(4096, AbortSignal.timeout(5000));
+    if (got.length === 0) break;
+    for (const b of got) all.push(b);
+  }
+  return new TextDecoder().decode(all);
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", limits: { maxRequestBytes: 65536 }, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+    const n: i64 = req.headers.get("x-big") === "yes" ? 100000 : 10;
+    let kept: i64[] = [];
+    for (let i: i64 = 0; i < n; i++) kept.push(i);
+    await sleep(1);
+    if (n > 10) console.log("aborted " + String(req.signal.aborted));
+    return new Response("kept " + String(kept.length));
+  }));
+  while (found.port.load() === 0) await sleep(1);
+  const port = found.port.load();
+  const small = await ask(port, "GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n");
+  console.log("small|" + small.split("\r\n")[0] + "|" + small.split("\r\n\r\n")[1]);
+  const large = await ask(port, "GET / HTTP/1.1\r\nHost: h\r\nX-Big: yes\r\n\r\n");
+  console.log("large|" + large.split("\r\n")[0] + "|" + large.split("\r\n\r\n")[1].trim());
+  console.log("closed " + String(large.includes("connection: close")));
+}
+// case: serve_limits_tasks
+// expect: two|HTTP/1.1 200 OK|ran 2
+// expect: three|HTTP/1.1 429 Too Many Requests|request budget exceeded: maxRequestTasks
+// maxRequestTasks counts the tasks a handler spawns, and the tasks those spawn, besides its own.
+async function ask(port: i64, raw: string): Promise<string> throws IoError | AbortError {
+  const conn = await TcpStream.connect("127.0.0.1", port);
+  await conn.write(new TextEncoder().encode(raw));
+  let all: u8[] = [];
+  while (true) {
+    const got = await conn.read(4096, AbortSignal.timeout(5000));
+    if (got.length === 0) break;
+    for (const b of got) all.push(b);
+  }
+  return new TextDecoder().decode(all);
+}
+
+async function work(more: boolean): Promise<i64> {
+  if (more) await spawn(work(false));
+  return 1;
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", limits: { maxRequestTasks: 2 }, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+    const nested = req.headers.get("x-nested") === "yes";
+    const a = await spawn(work(nested));
+    const b = await spawn(work(false));
+    return new Response("ran " + String(a + b));
+  }));
+  while (found.port.load() === 0) await sleep(1);
+  const port = found.port.load();
+  const two = await ask(port, "GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n");
+  console.log("two|" + two.split("\r\n")[0] + "|" + two.split("\r\n\r\n")[1]);
+  const three = await ask(port, "GET / HTTP/1.1\r\nHost: h\r\nX-Nested: yes\r\nConnection: close\r\n\r\n");
+  console.log("three|" + three.split("\r\n")[0] + "|" + three.split("\r\n\r\n")[1].trim());
+}
+// case: serve_limits_cpu
+// expect: HTTP/1.1 503 Service Unavailable|request budget exceeded: maxRequestCpuMs
+// A handler computing past maxRequestCpuMs between awaits is answered 503 once it yields.
+async function ask(port: i64, raw: string): Promise<string> throws IoError | AbortError {
+  const conn = await TcpStream.connect("127.0.0.1", port);
+  await conn.write(new TextEncoder().encode(raw));
+  let all: u8[] = [];
+  while (true) {
+    const got = await conn.read(4096, AbortSignal.timeout(5000));
+    if (got.length === 0) break;
+    for (const b of got) all.push(b);
+  }
+  return new TextDecoder().decode(all);
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", limits: { maxRequestCpuMs: 20 }, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+    const began = Date.now();
+    while (Date.now() - began < 100) {}
+    await sleep(1);
+    return new Response("done");
+  }));
+  while (found.port.load() === 0) await sleep(1);
+  const got = await ask(found.port.load(), "GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n");
+  console.log(got.split("\r\n")[0] + "|" + got.split("\r\n\r\n")[1].trim());
+}
