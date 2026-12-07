@@ -126,7 +126,7 @@ function manifestOf(name: string, extra: string): string {
 test("a TS-compat package's files are refused by build and test, at each file's first line", () => {
   const root = scratch("fish-cli-");
   const pkg = dir(root, "compat-pkg", [["fish.toml", manifestOf("compat-pkg", 'edition = "ts-compat"\n')], ["src/main.fsh", 'function main() {\n  console.log("hi");\n}\n']]);
-  const refusal = `src/main.fsh:1:1: error[E0006]: ${compat()}\n 1 | function main() {\n   | ^^^^^^^^^^^^^^^^^\n`;
+  const refusal = `src/main.fsh:1:1: error[E0006]: ${compat()}\n 1 | function main() {\n   | ^^^^^^^^^^^^^^^^^\n\nhelp: run 'fishc explain E0006' to learn more about E0006\n`;
   ran(fishcIn(pkg, ["build"]), 1, "", refusal, "fishc build");
   const tested = fishcIn(pkg, ["test"]);
   assert(tested.code === 1, `fishc test exited with ${tested.code}`);
@@ -148,9 +148,9 @@ test("a file's directive sets its edition, over its package's, after any shebang
     ["main.fsh", 'import { two } from "./two.fsh";\nfunction main() {\n  console.log(two());\n}\n'],
     ["two.fsh", "// @fish-edition ts-compat\nexport function two(): i64 {\n  return 2;\n}\n"],
   ]);
-  ran(fishcIn(mixed, ["build", "main.fsh"]), 1, "", `two.fsh:1:1: error[E0006]: ${compat()}\n 1 | // @fish-edition ts-compat\n   | ^^^^^^^^^^^^^^^^^^^^^^^^^^\n`, "a TS-compat import");
+  ran(fishcIn(mixed, ["build", "main.fsh"]), 1, "", `two.fsh:1:1: error[E0006]: ${compat()}\n 1 | // @fish-edition ts-compat\n   | ^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nhelp: run 'fishc explain E0006' to learn more about E0006\n`, "a TS-compat import");
   const unknown = dir(root, "unknown-edition", [["main.fsh", "#!/usr/bin/env fishc\n// @fish-edition typescript\nfunction main() {}\n"]]);
-  ran(fishcIn(unknown, ["build", "main.fsh"]), 1, "", "main.fsh:2:1: error[E0005]: an edition directive is written '// @fish-edition native', '// @fish-edition rc' or '// @fish-edition ts-compat'\n 2 | // @fish-edition typescript\n   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n", "an unknown edition");
+  ran(fishcIn(unknown, ["build", "main.fsh"]), 1, "", "main.fsh:2:1: error[E0005]: an edition directive is written '// @fish-edition native', '// @fish-edition rc' or '// @fish-edition ts-compat'\n 2 | // @fish-edition typescript\n   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nhelp: run 'fishc explain E0005' to learn more about E0005\n", "an unknown edition");
   removed(root);
 }, { timeout: 30_000 });
 
@@ -160,7 +160,7 @@ test("a dependency's TS-compat file is refused where the dependency is built", (
   const app = dir(root, "compat-dep/app", [["fish.toml", manifestOf("app", "").replace("[dependencies]\n", '[dependencies]\nwords = { path = "../words" }\n')], ["src/main.fsh", 'import { word } from "words";\nfunction main() {\n  console.log(word());\n}\n']]);
   const built = fishcIn(app, ["build"]);
   assert(built.code === 1, `exited with ${built.code}`);
-  same(built.err, `../../words/src/lib.fsh:1:1: error[E0006]: ${compat()}\n 1 | export function word(): string {\n   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n`, "the build's stderr");
+  same(built.err, `../../words/src/lib.fsh:1:1: error[E0006]: ${compat()}\n 1 | export function word(): string {\n   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nhelp: run 'fishc explain E0006' to learn more about E0006\n`, "the build's stderr");
   removed(root);
 }, { timeout: 30_000 });
 
@@ -231,6 +231,17 @@ test("fishc check reports every error, with a closing count, painted only when a
   assert(forced.includes("\x1b[1mmain.fsh:2:10:\x1b[0m \x1b[1;31merror[E0101]\x1b[0m"), `FORCE_COLOR=1 gave: ${JSON.stringify(forced)}`);
   same(painted(["FORCE_COLOR=0"]), plain.err, "FORCE_COLOR=0");
   same(painted(["NO_COLOR=1"]), plain.err, "NO_COLOR=1");
+  removed(root);
+}, { timeout: 30_000 });
+
+test("a failed build ends with one line naming fishc explain for its first error's code", () => {
+  const root = scratch("fish-cli-");
+  const p = dir(root, "hinted", [["main.fsh", `function a(): i64 {\n  return "x";\n}\nfunction main() {\n  const s: string = 1;\n  console.log(a());\n}\n`]]);
+  const built = fishcIn(p, ["build", "main.fsh"]);
+  assert(built.code === 1, `exited with ${built.code}`);
+  const hint = "help: run 'fishc explain E0101' to learn more about E0101";
+  assert(built.err.endsWith(`previous errors\n\n${hint}\n`), `stderr: ${built.err}`);
+  same(`${built.err.split(hint).length - 1}`, "1", "the hint's count");
   removed(root);
 }, { timeout: 30_000 });
 

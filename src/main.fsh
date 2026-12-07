@@ -77,9 +77,21 @@ import { compilerDigest } from "./checkcache.fsh";
 
 export type Panic = "unwind" | "abort";
 
+// Whether this run has pointed at `fishc explain` yet.
+const HINTED = new Atomic(false);
+
 // `formatError` for stderr, painted on a terminal unless NO_COLOR is set, or whenever FORCE_COLOR is.
+// The first error a run shows ends with a line naming `fishc explain` for its code, apart from the
+// message so nothing matching messages sees it.
 function painted(e: Ref<CompileError>, path: string, program: string, kind = "error"): string {
-  return formatError(e, path, program, kind, colourOn());
+  const shown = formatError(e, path, program, kind, colourOn());
+  return kind !== "error" || HINTED.exchange(true) ? shown : `${shown}${explainHint(e)}`;
+}
+
+// The line naming `fishc explain` for an error's first code, or "" for a code it doesn't know.
+function explainHint(e: Ref<CompileError>): string {
+  const code = e.errors.length > 0 ? e.errors[0]!.code : e.code;
+  return explain(code) === undefined ? "" : `\n\nhelp: run 'fishc explain ${code}' to learn more about ${code}`;
 }
 
 function colourOn(): boolean {
@@ -111,7 +123,7 @@ function daemonBuild(r: Ref<DaemonRequest>, kept: Kept | undefined): Served {
     for (const w of warnings) shown += formatError(w, r.file, textOf(r.file), "warning", r.colour) + "\n";
     return { reply: { code: 0, stderr: shown, stale: false }, kept: next };
   } catch (e) {
-    if (e instanceof CompileError) shown += formatError(e, r.file, textOf(r.file), "error", r.colour) + "\n";
+    if (e instanceof CompileError) shown += formatError(e, r.file, textOf(r.file), "error", r.colour) + explainHint(e) + "\n";
     else shown += `${(e as { message: string }).message}\n`;
     return { reply: { code: 1, stderr: shown, stale: false }, kept: undefined };
   }
