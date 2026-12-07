@@ -6,7 +6,8 @@ import type { Reporter } from "./coverage.fsh";
 import type { Compilation } from "./compilation.fsh";
 import { CompileError } from "./diag.fsh";
 import { examplesIn, exampleTest, type Example } from "./docs.fsh";
-import { renameIn, resolveSpecifier, shiftError, specifierOf, type Loaded, type Module } from "./modules.fsh";
+import { resolveSpecifier, shiftError, specifierOf, type Loaded, type Module } from "./modules.fsh";
+import { renameIn } from "./scoping.fsh";
 import { nextId, respanFunc, shiftSpansStmts, type Ids } from "./nodes.fsh";
 import { parse, parseWithComments, type Expr, type Func, type ObjectProp, type Param, type Span, type Stmt, type TypeNode } from "./parser.fsh";
 
