@@ -982,7 +982,13 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       if (t.args.length > 0) throw new CompileError("E0106", `type '${t.name}' is not generic`, t.start, t.end);
       return simd;
     }
-    if (t.name === "Array" || t.name === "ReadonlyArray") throw unsupported(t.name === "Array" ? "'Array' without one type argument" : "'ReadonlyArray' types", t);
+    // `ReadonlyArray<T>` is `readonly T[]`, a shared borrow of an array.
+    if (t.name === "ReadonlyArray") {
+      if (t.args.length !== 1) throw new CompileError("E0116", "'ReadonlyArray' takes the type of its elements, like 'ReadonlyArray<i64>'", t.start, t.end);
+      const element = this.resolveType(t.args[0]!);
+      return this.host.tables.typing.refType(this.array(element, t), false);
+    }
+    if (t.name === "Array") throw unsupported("'Array' without one type argument", t);
     if (t.name === "Ref" || t.name === "Mut") return this.reference(t);
     if (t.name === "never" && t.args.length === 0) return "never";
     if (t.name === "unknown" && t.args.length === 0) return this.host.tables.typing.unknownType();
@@ -1024,12 +1030,14 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       const held = this.resolveType(t.args[0]!);
       return channel(this.host.tables.typing, held, t);
     }
-    if (t.name === "Map" || t.name === "Set") {
-      const set = t.name === "Set";
-      if (t.args.length !== (set ? 1 : 2)) throw new CompileError("E0116", set ? "'Set' takes the type of its members, like 'Set<string>'" : "'Map' takes its key and value types, like 'Map<string, i64>'", t.start, t.end);
+    // `ReadonlyMap` and `ReadonlySet` are shared borrows of a Map and a Set.
+    if (t.name === "Map" || t.name === "Set" || t.name === "ReadonlyMap" || t.name === "ReadonlySet") {
+      const set = t.name.endsWith("Set");
+      if (t.args.length !== (set ? 1 : 2)) throw new CompileError("E0116", set ? `'${t.name}' takes the type of its members, like '${t.name}<string>'` : `'${t.name}' takes its key and value types, like '${t.name}<string, i64>'`, t.start, t.end);
       const key = this.resolveType(t.args[0]!);
       const value = set ? "void" : this.resolveType(t.args[1]!);
-      return collection(this.host.tables.typing, key, value, set, t);
+      const made = collection(this.host.tables.typing, key, value, set, t);
+      return t.name.startsWith("Readonly") ? this.host.tables.typing.refType(made, false) : made;
     }
     if (t.name === "shared") {
       if (t.args.length !== 1) throw new CompileError("E0116", "'shared' takes the type it holds, like 'shared<State>'", t.start, t.end);
@@ -2663,7 +2671,7 @@ const ITERATORS = ["Iterator", "IterableIterator", "Iterable"];
 
 const INTEGER_NAMES = ["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize"];
 const REFINEMENTS = ["Range", "MinLength", "MaxLength"];
-const BUILT_IN_TYPES = new Set([...SIMD_TYPES.keys(), ...SIMD_MASKS.keys(), "Map", "Set", ...INTEGER_NAMES, "f32", "f64", "boolean", "void", "number", "string", "bigint", "Ref", "Mut", "Lifetime", "Option", "Generator", "AsyncGenerator", "Promise", "JoinHandle", "Ptr", "MutPtr", "Atomic", "Lock", "RwLock", "Cell", "shared", "Rc", "Weak", "Semaphore", "Permit", "Channel", "AbortController", "AbortSignal", "TaskGroup", "TcpListener", "TcpStream", "UnixListener", "UnixStream", "UdpSocket", "JsValue", "Dyn", "RegExp", "null", "undefined", "unknown"]);
+const BUILT_IN_TYPES = new Set([...SIMD_TYPES.keys(), ...SIMD_MASKS.keys(), "Map", "Set", "ReadonlyArray", "ReadonlyMap", "ReadonlySet", ...INTEGER_NAMES, "f32", "f64", "boolean", "void", "number", "string", "bigint", "Ref", "Mut", "Lifetime", "Option", "Generator", "AsyncGenerator", "Promise", "JoinHandle", "Ptr", "MutPtr", "Atomic", "Lock", "RwLock", "Cell", "shared", "Rc", "Weak", "Semaphore", "Permit", "Channel", "AbortController", "AbortSignal", "TaskGroup", "TcpListener", "TcpStream", "UnixListener", "UnixStream", "UdpSocket", "JsValue", "Dyn", "RegExp", "null", "undefined", "unknown"]);
 
 // What each kind of object type member besides a property is called when rejected.
 const MEMBER_FORMS = new Map<string, string>([

@@ -74,7 +74,6 @@ const RULES: Rule[] = [
   { id: "tuples", action: "unsupported", title: "a rest element before the end of a tuple type, or one beside optional elements" },
   { id: "spread", action: "guided", title: "rest parameters on arrow functions, and spread arguments: Fish takes rest parameters on declared functions and methods, and spreads an array argument only into a rest parameter, or a tuple held in a variable into any parameters" },
   { id: "collections", action: "unsupported", title: "WeakMap and WeakSet", feature: "WeakMap and WeakSet over Rc" },
-  { id: "readonlyCollections", action: "unsupported", title: "ReadonlyMap and ReadonlySet (more utility types)", feature: "More utility types" },
   { id: "forAwaitArrays", action: "guided", title: "for await over an array of promises: Fish loops with for await over an async generator or a Channel, so await Promise.all(...) and loop over its result with for...of" },
   { id: "dynamicRegex", action: "reject", title: "regexes built while the program runs: Fish compiles every regex while compiling" },
   { id: "regexStrings", action: "guided", title: "match, matchAll and search given a string, and next() on matchAll: Fish takes a regex literal there, and matchAll gives an array" },
@@ -708,7 +707,6 @@ function typeRules(t: Ref<TypeNode>, s: Mut<Scan>) {
     case "ref":
       if (t.name === "null" || t.name === "undefined") note(s, "A2", t.start);
       if (t.name === "WeakMap" || t.name === "WeakSet") note(s, "collections", t.start);
-      if (t.name === "ReadonlyMap" || t.name === "ReadonlySet") note(s, "readonlyCollections", t.start);
       break;
     case "tuple":
       if (restMidway(t.elements)) note(s, "tuples", t.start);
