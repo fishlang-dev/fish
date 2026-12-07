@@ -4962,7 +4962,8 @@ class Codegen implements PrintHost, ComptimeHost {
         const self = r?.kind === "class" && owner !== undefined && owner !== type ? cg.upcast("%p", type as ClassType, owner) : "%p";
         // A getter and its setter have one type, which the checker holds them to.
         const takes = getter !== undefined ? cg.inst(getter).returns : f.type;
-        const given = `${cg.llvm(takes)} ${cg.convert("%v", f.type, takes)}`;
+        const converted = cg.convert("%v", f.type, takes);
+        const given = `${cg.llvm(takes)} ${converted}`;
         cg.invoke(setter, self, [given]);
         cg.emit("ret void");
         return;
@@ -4982,7 +4983,8 @@ class Codegen implements PrintHost, ComptimeHost {
       const own = cg.tables.typing.field(holder, f.name)!.type;
       const at = cg.temp();
       cg.emit(`${at} = getelementptr ${cg.llvm(holder)}, ptr %p, i32 0, ${cg.tables.typing.fieldPath(holder, f.name).map((i) => `i32 ${i}`).join(", ")}`);
-      cg.replace(at, own, cg.convert("%v", f.type, own));
+      const value = cg.convert("%v", f.type, own);
+      cg.replace(at, own, value);
       cg.emit("ret void");
     }, [`${this.llvm(f.type)} %v`]);
     return name;
