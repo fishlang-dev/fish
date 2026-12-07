@@ -262,3 +262,56 @@ function main() {
   }
 }
 // error: expected at least 1 argument, but got 0
+// case: ffi_function_pointers
+declare function qsort(base: MutPtr<i32>, count: usize, size: usize, compare: (a: Ptr<i32>, b: Ptr<i32>) => i32): void;
+
+function ascending(a: Ptr<i32>, b: Ptr<i32>): i32 {
+  return unsafe { a.read() - b.read() };
+}
+
+function descending(a: Ptr<i32>, b: Ptr<i32>): i32 {
+  return unsafe { b.read() - a.read() };
+}
+
+function main() {
+  let xs: i32[] = [5, -2, 9, 0, 3];
+  unsafe {
+    qsort(mutPtrOf(xs[0]), 5, sizeOf<i32>(), ascending);
+  }
+  console.log(xs[0], xs[1], xs[2], xs[3], xs[4]);
+  unsafe {
+    qsort(mutPtrOf(xs[0]), 5, sizeOf<i32>(), descending);
+  }
+  console.log(xs[0], xs[1], xs[2], xs[3], xs[4]);
+}
+// expect: -2 0 3 5 9
+// expect: 9 5 3 0 -2
+// case: ffi_function_pointer_arrow
+declare function qsort(base: MutPtr<i32>, count: usize, size: usize, compare: (a: Ptr<i32>, b: Ptr<i32>) => i32): void;
+
+function main() {
+  let xs: i32[] = [2, 1];
+  unsafe {
+    qsort(mutPtrOf(xs[0]), 2, 4, (a: Ptr<i32>, b: Ptr<i32>): i32 => 0);
+  }
+}
+// error: C takes a function pointer here, which is the name of a top-level function
+// case: ffi_function_pointer_mismatch
+declare function qsort(base: MutPtr<i32>, count: usize, size: usize, compare: (a: Ptr<i32>, b: Ptr<i32>) => i32): void;
+
+function wider(a: Ptr<i64>, b: Ptr<i64>): i32 {
+  return 0;
+}
+
+function main() {
+  let xs: i32[] = [2, 1];
+  unsafe {
+    qsort(mutPtrOf(xs[0]), 2, 4, wider);
+  }
+}
+// error: 'wider' doesn't match the C function pointer type
+// case: ffi_function_pointer_type
+declare function each(f: (s: string) => void): void;
+
+function main() {}
+// error: a C function pointer takes and gives numbers, booleans and raw pointers

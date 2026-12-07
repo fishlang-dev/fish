@@ -2435,6 +2435,10 @@ export class Expressions<C extends Context> implements Union<C> {
     if (target.js !== undefined) this.ctx.tables().jsCalls.set(cloneExpr(e), { ...target.js });
     const query = target.name.replace(/-fsh\d+$/, "") === "sql" && stdModuleAt(this.ctx.tables().files, target.start) === "std:query";
     if (query && !this.ctx.view().tagCalls.has(e)) throw new CompileError("E1109", "std:query's 'sql' is written as a tagged template, as in sql`select ...`, so its text is checked while compiling", e.start, e.end);
+    if (target.foreign === true && target.rust === undefined) {
+      const called = this.cCall(e, target.bodyId);
+      if (called !== undefined) return called;
+    }
     if (target.variadic === true) return this.variadicCall(e, target.bodyId);
     if (target.params.length > 0 && target.params[target.params.length - 1]!.rest && !this.ctx.view().tagCalls.has(e)) {
       const packed = this.packRest(e, e.args, target.params);
@@ -2443,6 +2447,74 @@ export class Expressions<C extends Context> implements Union<C> {
     const made = this.calleeArgs(e, target.bodyId);
     if (query) this.sqlChecked(cloneExpr(e));
     return made;
+  }
+
+  // A call of a C function taking a function pointer, whose arguments are each checked here: one
+  // for a function pointer names a top-level function rather than making a closure of it. None
+  // for a C function taking no function pointer, whose call is checked as any call is.
+  /** @throws {CompileError} */
+  private cCall(this: Mut<this>, e: Ref<Call>, targetId: BodyId): { type: Type; what: string } | undefined {
+    const instance = this.ctx.instanceOf(targetId, undefined);
+    const params = this.ctx.paramTypes(instance);
+    if (!params.some((t) => this.kindOf(t) === "function")) return undefined;
+    this.refuseSpread(e.args);
+    const body = cloneSignature(this.ctx.view().arenas.bodyOf(targetId));
+    const variadic = body.variadic === true;
+    if (e.args.length < params.length || (!variadic && e.args.length > params.length)) {
+      throw new CompileError("E0501", `expected ${variadic ? "at least " : ""}${params.length} argument${params.length === 1 ? "" : "s"}, but got ${e.args.length}`, e.start, e.end);
+    }
+    for (let i: usize = 0; i < params.length; i++) {
+      const a: Ref<Expr> = e.args[i]!;
+      const p = params[i]!;
+      if (this.kindOf(p) === "function") {
+        this.cCallback(a, p as FunctionType);
+        continue;
+      }
+      this.expect(a, p);
+      const t = this.value(a);
+      this.coerceArg(a, t, p, p);
+    }
+    this.variadicArgs(e.args, params.length);
+    this.ctx.calls().set(e, instance);
+    return { type: this.ctx.resultOf(instance, e), what: `'${body.name}'` };
+  }
+
+  // A function pointer given to C: a top-level Fish function named here, taking and giving
+  // exactly what the pointer's type says, which C calls through a C function made for it.
+  /** @throws {CompileError} */
+  private cCallback(this: Mut<this>, a: Ref<Expr>, wanted: FunctionType): void {
+    const shown = this.ctx.typing().show(wanted);
+    const declared = a.kind === "ident" && this.ctx.lookup(a.name, undefined) === undefined ? this.bodyNamed(a.name) : undefined;
+    if (declared === undefined || a.kind !== "ident") throw new CompileError("E1002", `C takes a function pointer here, which is the name of a top-level function of type '${shown}'; an arrow or a local function has no C function to point at`, a.start, a.end);
+    const f = cloneSignature(declared!);
+    if (genericIn(f) || f.foreign === true || f.async === true || f.generator === true || f.throws !== undefined || f.js !== undefined || f.comptime !== undefined || f.overloads !== undefined || f.self !== undefined) {
+      throw new CompileError("E1002", `'${a.name}' can't be called from C: a C function pointer names a plain top-level Fish function, not a generic, async, throwing, overloaded or C function, or a generator`, a.start, a.end);
+    }
+    for (const p of f.params) if (this.ctx.view().defaulted.has(p) || p.optional || p.rest || p.comptime) throw new CompileError("E1002", `'${a.name}' can't be called from C, which passes every argument and has no defaults`, a.start, a.end);
+    const called = this.ctx.instanceOf(f.bodyId, undefined);
+    const params = this.ctx.paramTypes(called);
+    const returns = this.ctx.returnOf(called, a);
+    const r = this.ctx.typing().rec(wanted);
+    let same = params.length === r.params.length && returns === r.returns;
+    for (let i: usize = 0; same && i < params.length; i++) if (params[i]! !== r.params[i]!) same = false;
+    if (!same) throw new CompileError("E1002", `'${a.name}' doesn't match the C function pointer type '${shown}': its parameters and result must be those types exactly`, a.start, a.end);
+    this.ctx.tables().cCallbacks.setId(a.id, called);
+    this.ctx.types().set(a, wanted);
+  }
+
+  // The arguments after a variadic C function's fixed ones, each on its own type, which crosses to
+  // C as it is.
+  /** @throws {CompileError} */
+  private variadicArgs(this: Mut<this>, args: Ref<Expr[]>, fixed: usize): void {
+    for (let i: usize = fixed; i < args.length; i++) {
+      const a: Ref<Expr> = args[i]!;
+      const type = this.value(a);
+      const widened = this.ctx.typing().widenLet(type);
+      if (widened !== type) this.coerce(a, type, widened, "");
+      if (!isNumeric(widened) && widened !== "boolean" && this.kindOf(widened) !== "pointer") {
+        throw new CompileError("E1002", `a C function's variadic argument can't be a '${this.ctx.typing().show(widened)}'; C takes numbers, booleans and raw pointers like 'Ptr<u8>' there`, a.start, a.end);
+      }
+    }
   }
 
   // A variadic C function's call: its fixed arguments checked as any call's, through a copy of the
@@ -2457,15 +2529,7 @@ export class Expressions<C extends Context> implements Union<C> {
     let args: Expr[] = [];
     for (let i: usize = 0; i < fixed; i++) args.push(cloneExpr(e.args[i]!));
     const made = this.calleeArgs({ ...callNode(e), args }, targetId);
-    for (let i: usize = fixed; i < e.args.length; i++) {
-      const a: Ref<Expr> = e.args[i]!;
-      const type = this.value(a);
-      const widened = this.ctx.typing().widenLet(type);
-      if (widened !== type) this.coerce(a, type, widened, "");
-      if (!isNumeric(widened) && widened !== "boolean" && this.kindOf(widened) !== "pointer") {
-        throw new CompileError("E1002", `a C function's variadic argument can't be a '${this.ctx.typing().show(widened)}'; C takes numbers, booleans and raw pointers like 'Ptr<u8>' there`, a.start, a.end);
-      }
-    }
+    this.variadicArgs(e.args, fixed);
     return made;
   }
 

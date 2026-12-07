@@ -230,6 +230,8 @@ export type Tables = {
   timerMains: NodeSet<Declared>;
   // A nested function's calls of itself, which run with the calling closure's own captures.
   selfCalls: NodeSet<Expr>;
+  // Each top-level function named as a C function pointer, by the argument naming it.
+  cCallbacks: NodeMap<Expr, InstanceId>;
 
   // The member reads a pipe wrote in for its topic. A generic body is checked once, so whether one
   // is a stored field or a getter's is only known for each instance.
@@ -508,6 +510,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     refinedAs: new NodeSet<Expr>(),
     timerMains: new NodeSet<Declared>(),
     selfCalls: new NodeSet<Expr>(),
+    cCallbacks: new NodeMap<Expr, InstanceId>(),
     substituted: new NodeSet<Expr>(),
     ofElements: new NodeMap<Expr, TypeNode>(),
     objectReads: new NodeMap<Expr, { name: "keys" | "values" | "entries"; object: Expr }>(),

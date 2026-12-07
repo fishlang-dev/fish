@@ -391,7 +391,9 @@ const DECLARED = declared();
 // How a narrow value crosses to C, which expects it widened by its caller: a boolean, a byte
 // holding 0 or 1, and unsigned integers zero-extended, signed ones sign-extended.
 const extension = (type: Type) => (type === "boolean" || type === "u8" || type === "u16" ? "zeroext" : type === "i8" || type === "i16" ? "signext" : "");
-const crossing = (typing: Ref<Typing>, type: Type) => (extension(type) === "" ? llvmOf(typing, type) : `${llvmOf(typing, type)} ${extension(type)}`);
+// A C function pointer crosses as the address of the C function made for what it names.
+const cLlvm = (typing: Ref<Typing>, type: Type) => (typing.kindOf(type) === "function" ? "ptr" : llvmOf(typing, type));
+const crossing = (typing: Ref<Typing>, type: Type) => (extension(type) === "" ? cLlvm(typing, type) : `${cLlvm(typing, type)} ${extension(type)}`);
 const crossed = (typing: Ref<Typing>, type: Type) => (extension(type) === "" ? llvmOf(typing, type) : `${extension(type)} ${llvmOf(typing, type)}`);
 
 // Whether a type is a `@c` struct, which crosses to C by value.
@@ -630,6 +632,8 @@ class Codegen implements PrintHost, ComptimeHost {
   sorts: Set<string>;
   intrinsics: Set<string>;
   foreign: Set<string>;
+  // The C functions made for Fish functions given to C as function pointers, by their names.
+  cCallers: Set<string>;
   // The C a `@c` struct crosses to C through, which a build compiles beside the runtime: each
   // struct's definition by its type, then each C function's shim by its name.
   cStructs: TypeMap<Type, string>;
@@ -877,6 +881,7 @@ class Codegen implements PrintHost, ComptimeHost {
 
     // The C functions the program declares itself, which the libm functions Math uses may be.
     this.foreign = new Set<string>();
+    this.cCallers = new Set<string>();
     this.cStructs = new TypeMap<Type, string>();
     this.cLines = [];
     this.cShims = new Map<string, string[]>();
@@ -12828,6 +12833,27 @@ class Codegen implements PrintHost, ComptimeHost {
   }
 
 
+  // The C function C calls through a pointer to a Fish function, made once: it takes its
+  // arguments as C passes them and calls the function. A panic can't unwind into C, so one that
+  // reaches it aborts, its message already printed.
+  cCaller(this: Mut<this>, i: InstanceId): string {
+    const name = this.symbol(i).replace('@"fsh.', '@"fsh.c.');
+    if (this.cCallers.has(name)) return name;
+    this.cCallers.add(name);
+    const params = this.bodyAt(i).params.map((p, n) => [this.loc(this.inst(i).locals.get(p)!).type, `%a${n}`] as const);
+    const returns = this.inst(i).returns;
+    const taken = params.map(([t, a]) => `${this.llvm(t)} ${a}`).join(", ");
+    const head = `define internal ${crossed(this.tables.typing, returns)} ${name}(${params.map(([t, a]) => `${crossing(this.tables.typing, t)} ${a}`).join(", ")}) ${this.unwinds} {`;
+    const result = returns === "void" ? "" : "%r = ";
+    const done = returns === "void" ? "  ret void" : `  ret ${this.llvm(returns)} %r`;
+    if (this.unwinds !== UNWINDS) {
+      for (const line of [head, "entry:", `  ${result}call ${this.llvm(returns)} ${this.valueSymbol(i)}(${taken})`, done, "}", ""]) this.out.push(line);
+      return name;
+    }
+    for (const line of [head, "entry:", `  ${result}invoke ${this.llvm(returns)} ${this.valueSymbol(i)}(${taken}) to label %ok unwind label %pad`, "ok:", done, "pad:", "  %caught = landingpad { ptr, i32 } cleanup", "  call void @abort()", "  unreachable", "}", ""]) this.out.push(line);
+    return name;
+  }
+
   // A C function's parameters as its declaration and a variadic call's type spell them.
   cParams(this: Mut<this>, i: InstanceId): string {
     let params = this.inst(i).signature!.map((t) => crossing(this.tables.typing, t));
@@ -12861,6 +12887,12 @@ class Codegen implements PrintHost, ComptimeHost {
       for (let i: usize = 0; i < args.length; i++) {
         const a: Ref<Expr> = args[i]!;
         if (!passed(cg, i)) continue;
+        const pointed = cg.tables.cCallbacks.get(a);
+        if (pointed !== undefined) {
+          marks.push(false);
+          given.push(`ptr ${cg.cCaller(pointed)}`);
+          continue;
+        }
         if (i >= taken) {
           cg.value(a);
           continue;
