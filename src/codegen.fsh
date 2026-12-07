@@ -633,6 +633,8 @@ class Codegen implements PrintHost, ComptimeHost {
   foreign: Set<string>;
   // The C functions made for Fish functions given to C as function pointers, by their names.
   cCallers: Set<string>;
+  // The C globals the program reads or writes, declared once each.
+  cGlobals: Set<string>;
   // The C a `@c` struct crosses to C through, which a build compiles beside the runtime: each
   // struct's definition by its type, then each C function's shim by its name.
   cStructs: TypeMap<Type, string>;
@@ -880,6 +882,7 @@ class Codegen implements PrintHost, ComptimeHost {
     // The C functions the program declares itself, which the libm functions Math uses may be.
     this.foreign = new Set<string>();
     this.cCallers = new Set<string>();
+    this.cGlobals = new Set<string>();
     this.cStructs = new TypeMap<Type, string>();
     this.cLines = [];
     this.cShims = new Map<string, string[]>();
@@ -12806,6 +12809,16 @@ class Codegen implements PrintHost, ComptimeHost {
     return name;
   }
 
+  // A C global, declared where the module's globals are the first time it is used.
+  cGlobal(this: Mut<this>, name: string, type: Type): string {
+    const symbol = `@"${quoted(name)}"`;
+    if (!this.cGlobals.has(name)) {
+      this.cGlobals.add(name);
+      this.globals.push(`${symbol} = external global ${this.llvm(type)}`);
+    }
+    return symbol;
+  }
+
   // A C function's parameters as its declaration and a variadic call's type spell them.
   cParams(this: Mut<this>, i: InstanceId): string {
     let params = this.inst(i).signature!.map((t) => crossing(this.tables.typing, t));
@@ -16347,6 +16360,13 @@ class Codegen implements PrintHost, ComptimeHost {
           const inner = this.tables.arenas.instanceOf(built.of).id;
           return this.environment(inner, froms);
         }
+        if (this.tables.cGlobalUses.has(e)) {
+          const loaded = this.temp();
+          const global = this.cGlobal(e.name, this.valueType(e));
+          const line = `${loaded} = load volatile ${this.llvm(this.valueType(e))}, ptr ${global}`;
+          this.emit(line);
+          return loaded;
+        }
         const exported = this.tables.jsExports.get(e);
         if (exported !== undefined) {
           const jsExport2 = this.jsExport(exported, { start: e.start, end: e.end });
@@ -16792,6 +16812,13 @@ class Codegen implements PrintHost, ComptimeHost {
   // which keeps what it is given, a copy of its own released when the statement ends.
   store(this: Mut<this>, targetGiven: Ref<Expr>, result: string): string {
     const target = bare(targetGiven);
+    if (target.kind === "ident" && this.tables.cGlobalUses.has(target)) {
+      const type = this.cur().types.get(target)!;
+      const global = this.cGlobal(target.name, type);
+      const line = `store volatile ${this.llvm(type)} ${result}, ptr ${global}`;
+      this.emit(line);
+      return result;
+    }
     const setter = this.setterOf(target);
     if (setter !== undefined && target.kind === "member") {
       const type = this.cur().types.get(target)!;
