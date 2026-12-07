@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Checked } from "./check.fsh";
 import { compiledOf } from "./codegen.fsh";
 import { type Session } from "./compilation.fsh";
-import { explainBorrows, explainJson, functionsIn } from "./explain.fsh";
+import { explainBorrows, explainHtml, explainJson, functionsIn } from "./explain.fsh";
 import { unchanged, type Kept } from "./incremental.fsh";
 import { here, Index, membersOf, staticsOf, type Declared, type Member, type Typed } from "./navigate.fsh";
 import type { Ids } from "./ids.fsh";
@@ -378,13 +378,13 @@ export function lenses(path: string, text: string): string {
 const OWNERSHIP = new Set(["E0201", "E0202", "E0203", "E0204", "E0205"]);
 
 // `file`, whose text is `src`, checked with `open` holding open files' unsaved text, and explained
-// as `explainBorrows` writes it, or as `explainJson` does with `json`, under the name `shownAs`, or
+// as `explainBorrows` writes it, or as `explainJson` or `explainHtml` do in those formats, under the name `shownAs`, or
 // just `only`'s lines; `error` is set instead when the check stopped on anything but an ownership
 // error in this file. `fishc explain-borrows` and the `fish/explainBorrows` request both explain
 // through it. A check read back from the cache would log nothing, so it checks afresh, and keeps
 // only this file's events: another file's offsets start past any this file's text reaches.
 /** @throws {Error | IoError} */
-export function explainChecked(session: Session, file: string, shownAs: string, src: string, open: Map<string, string>, only?: { start: usize; end: usize }, json = false): { text: string; error?: CompileError } {
+export function explainChecked(session: Session, file: string, shownAs: string, src: string, open: Map<string, string>, only?: { start: usize; end: usize }, format: "text" | "json" | "html" = "text"): { text: string; error?: CompileError } {
   let logging = session;
   logging.checkCache = false;
   logging.borrows = [];
@@ -402,7 +402,8 @@ export function explainChecked(session: Session, file: string, shownAs: string, 
     if (errors.some((x) => !OWNERSHIP.has(x.code) || x.end > src.length)) return { text: "", error: e };
     for (const b of e.borrows) if (b.end <= src.length) events.push({ ...b });
   }
-  return { text: json ? explainJson(src, shownAs, events, errors, only) : explainBorrows(src, shownAs, events, errors, only) };
+  const text = format === "json" ? explainJson(src, shownAs, events, errors, only) : format === "html" ? explainHtml(src, shownAs, events, errors, only) : explainBorrows(src, shownAs, events, errors, only);
+  return { text };
 }
 
 // The descriptor traffic is recorded to, from `fishc lsp --log` or the client's logPath, when one
