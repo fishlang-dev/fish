@@ -41,7 +41,8 @@ async function main(): Promise<void> throws IoError {
   const initial: App = ${initial};
   let app = new Router().state(initial);
   app.get("/", async (_req, state) => new Response("${word} " + String(state.hits.add(1) + 1) + "\\n"));
-  await serve({ port: ${port}, hostname: "127.0.0.1" }, app.handler());
+  const server = await serve({ port: ${port}, hostname: "127.0.0.1" }, app.handler());
+  await server.finished;
 }
 `;
 }

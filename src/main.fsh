@@ -543,9 +543,10 @@ function readied(core: Session, caches: Caches, file: string, release: boolean, 
   let given = core;
   given.build = buildFor(given.build, undefined, release);
   given.plain = true;
+  const checks = given.build?.overflowChecks === true;
   let prepared = queries.prepared(given, looked);
   // An unchanged program built the same way links from what its last build kept, unchecked.
-  const key = prepared.key === "" ? "" : outputKey(prepared.key, `${target.triple}\0${target.compile.join(" ")}`, target.sanitize, release, panic, leaks, debug, profile === "heap" ? "heap" : profile ? "cpu" : "none");
+  const key = prepared.key === "" ? "" : outputKey(prepared.key, `${target.triple}\0${target.compile.join(" ")}`, target.sanitize, release, panic, leaks, debug, profile === "heap" ? "heap" : profile ? "cpu" : "none", checks);
   const found = key === "" ? undefined : readOutput(key);
   if (found !== undefined) return linkedFrom(found!, prepared, caches, release, target, leaks, profile);
   let made = generatedKept(queries.checkedPrepared(prepared), file, release, panic, leaks, debug, false, false, profile);
@@ -3260,6 +3261,7 @@ async function main(): Promise<void> {
           sbom: { type: "boolean" },
           release: { type: "boolean" },
           "release-size": { type: "boolean" },
+          "overflow-checks": { type: "boolean" },
           panic: { type: "string", default: "unwind" },
           link: { type: "string", multiple: true },
           lib: { type: "string" },
@@ -3375,6 +3377,7 @@ async function main(): Promise<void> {
   const depth = values["comptime-depth"];
   const comptimeSteps = steps === undefined ? undefined : (wholeNumber(steps) ?? fail(`fishc: --comptime-steps takes a whole number of steps above 0, not '${steps}'`)) as i64;
   const comptimeDepth = depth === undefined ? undefined : (wholeNumber(depth) ?? fail(`fishc: --comptime-depth takes a whole number of calls above 0, not '${depth}'`)) as i64;
+  const overflowChecks = values["overflow-checks"] === true;
   const sessionFor = (): BuildSession => {
     let made = sessionWith(locked, timed, checking, json, values.backend, flagsCopy(buildFlags));
     made.locking.offline = offline;
@@ -3382,6 +3385,8 @@ async function main(): Promise<void> {
     made.comptimeDepth = comptimeDepth;
     // A check made under other limits may have ended otherwise, so none is read or kept.
     if (comptimeSteps !== undefined || comptimeDepth !== undefined) made.checkCache = false;
+    // Debug builds always check overflow; the flag keeps the checks in a release build.
+    if (overflowChecks) made.build = { triple: "", release: false, flags: flagsCopy(buildFlags), overflowChecks: true };
     return made;
   };
   // `fishc run` and `fishc watch` take the program's arguments after the file, or all of them with no file.

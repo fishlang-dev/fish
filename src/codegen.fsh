@@ -5,7 +5,7 @@ import { cloneExpr, cloneStmt } from "./rebuild.fsh";
 import { bodyOf, type Arenas, type InstanceId, type LocalId } from "./arenas.fsh";
 import { emptyTables, selfOf, type Checked, type Instance, type JumpTarget, type Local, type Type } from "./check.fsh";
 import { crossed as rustCrossing, dropSymbol, rustClassOf, trusted, type Crossing } from "./rust.fsh";
-import { formatPlan, printStream, integerMethod, MATH_CONSTANTS, MATH_FLOAT, REGEX_FLAGS, regexStringType, TCP_OPTIONS, UDP_OPTIONS, type DynTable } from "./values.fsh";
+import { formatPlan, printStream, integerMethod, integerNamed, MATH_CONSTANTS, MATH_FLOAT, REGEX_FLAGS, regexStringType, TCP_OPTIONS, UDP_OPTIONS, type DynTable } from "./values.fsh";
 import { compile as compileRegex, parsePattern, type RegexSyntaxError, type RegexTables } from "./regex.fsh";
 import { Lowering } from "./arithmetic.fsh";
 import { CompileError, locate, sourceOf, type Source } from "./diag.fsh";
@@ -17,7 +17,7 @@ import { made, type PatternInfo } from "./match.fsh";
 import { dispatchOf, HASHED_ARMS, i32Text, type Dispatch } from "./perfect.fsh";
 import { STD_BASE } from "./std.fsh";
 import { infoOf, openapiOf } from "./openapi.fsh";
-import { EMBEDDED, LIVE, idOf, type RecordOf, type Typing, type ArrayRecord, type FixedRecord, TypeMap, TypeSet, isLock, literalText, copyField, type ClassRecord, copyMethod, type InterfaceType, type ClosureType, type FixedType, type RefType, integerInfo, SLEEP, YIELD_NOW, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type InteriorType, type PointerType, type SharedType, type BlockType, type DynType, type Method, type Field, digest, fullDigest, isFloat, isInteger, readsFrom, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type UnionType, type RecursiveType, type LiteralType, type VariantType, isNumeric, type BrandType, type Refinement, refinementWants } from "./typing.fsh";
+import { EMBEDDED, LIVE, idOf, type RecordOf, type Typing, type ArrayRecord, type FixedRecord, TypeMap, TypeSet, isLock, literalText, copyField, type ClassRecord, copyMethod, type InterfaceType, type ClosureType, type FixedType, type RefType, integerInfo, range, SLEEP, YIELD_NOW, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type InteriorType, type PointerType, type SharedType, type BlockType, type DynType, type Method, type Field, digest, fullDigest, isFloat, isInteger, readsFrom, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type UnionType, type RecursiveType, type LiteralType, type VariantType, isNumeric, type BrandType, type Refinement, refinementWants } from "./typing.fsh";
 import { NodeMap, walk, walkWhile, type AnyNode, type NodeSet } from "./nodes.fsh";
 import { boxes, heldAsSeveral, innerOf, keepsAll, keepsPart, membersOf, needsDrop, partOf, partsOf, PlaceFaults, Places, sharedPlace, unboxes } from "./places.fsh";
 import { assignedNames, closureAssigned } from "./flow.fsh";
@@ -391,7 +391,9 @@ const DECLARED = declared();
 // How a narrow value crosses to C, which expects it widened by its caller: a boolean, a byte
 // holding 0 or 1, and unsigned integers zero-extended, signed ones sign-extended.
 const extension = (type: Type) => (type === "boolean" || type === "u8" || type === "u16" ? "zeroext" : type === "i8" || type === "i16" ? "signext" : "");
-const crossing = (typing: Ref<Typing>, type: Type) => (extension(type) === "" ? llvmOf(typing, type) : `${llvmOf(typing, type)} ${extension(type)}`);
+// A C function pointer crosses as the address of the C function made for what it names.
+const cLlvm = (typing: Ref<Typing>, type: Type) => (typing.kindOf(type) === "function" ? "ptr" : llvmOf(typing, type));
+const crossing = (typing: Ref<Typing>, type: Type) => (extension(type) === "" ? cLlvm(typing, type) : `${cLlvm(typing, type)} ${extension(type)}`);
 const crossed = (typing: Ref<Typing>, type: Type) => (extension(type) === "" ? llvmOf(typing, type) : `${extension(type)} ${llvmOf(typing, type)}`);
 
 // Whether a type is a `@c` struct, which crosses to C by value.
@@ -509,6 +511,7 @@ class Codegen implements PrintHost, ComptimeHost {
   src: string;
   file: string;
   release: boolean;
+  overflowWraps: boolean;
   panic: "unwind" | "abort";
   library: boolean;
   sources: Source[];
@@ -629,6 +632,10 @@ class Codegen implements PrintHost, ComptimeHost {
   sorts: Set<string>;
   intrinsics: Set<string>;
   foreign: Set<string>;
+  // The C functions made for Fish functions given to C as function pointers, by their names.
+  cCallers: Set<string>;
+  // The C globals the program reads or writes, declared once each.
+  cGlobals: Set<string>;
   // The C a `@c` struct crosses to C through, which a build compiles beside the runtime: each
   // struct's definition by its type, then each C function's shim by its name.
   cStructs: TypeMap<Type, string>;
@@ -680,6 +687,7 @@ class Codegen implements PrintHost, ComptimeHost {
 
     this.instances = checked.instances;
 
+    this.overflowWraps = options.release && checked.tables.session.build?.overflowChecks !== true;
     this.tables = checked.tables;
 
     this.unwinds = options.panic === "abort" ? "uwtable" : UNWINDS;
@@ -875,6 +883,8 @@ class Codegen implements PrintHost, ComptimeHost {
 
     // The C functions the program declares itself, which the libm functions Math uses may be.
     this.foreign = new Set<string>();
+    this.cCallers = new Set<string>();
+    this.cGlobals = new Set<string>();
     this.cStructs = new TypeMap<Type, string>();
     this.cLines = [];
     this.cShims = new Map<string, string[]>();
@@ -1012,7 +1022,7 @@ class Codegen implements PrintHost, ComptimeHost {
           continue;
         }
         if (!DECLARED.has(this.bodyAt(instance).name)) {
-          const line2 = `declare ${crossed(this.tables.typing, this.inst(instance).returns)} ${this.symbol(instance)}(${this.inst(instance).signature!.map((t) => crossing(this.tables.typing, t)).join(", ")})`;
+          const line2 = `declare ${crossed(this.tables.typing, this.inst(instance).returns)} ${this.symbol(instance)}(${this.cParams(instance)})`;
           this.out.push(line2);
           this.out.push("");
         }
@@ -2467,6 +2477,46 @@ class Codegen implements PrintHost, ComptimeHost {
     return result;
   }
 
+
+  // `u8.from(x)` and `u8.saturate(x)`: x fits when converting it there and back gives x again
+  // and, between signednesses, neither side is negative; a value that doesn't fit is null, or the
+  // bound on its side.
+  integerConversion(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
+    const callee: Ref<Expr> = e.callee;
+    if (callee.kind !== "member") return "";
+    const from = this.tables.typing.lower(this.valueType(e.args[0]!)) as Integer;
+    const to = integerNamed(callee.object.kind === "ident" ? callee.object.name : "")!;
+    const v = this.value(e.args[0]!);
+    const r = this.cast(v, from, to);
+    const back = this.cast(r, to, from);
+    let fits = this.temp();
+    this.emit(`${fits} = icmp eq ${this.llvm(from)} ${back}, ${v}`);
+    const [x, y] = [integerInfo(from).signed, integerInfo(to).signed];
+    if (x !== y) {
+      const [sign, both] = [this.temp(), this.temp()];
+      this.emit(x ? `${sign} = icmp sge ${this.llvm(from)} ${v}, 0` : `${sign} = icmp sge ${this.llvm(to)} ${r}, 0`);
+      this.emit(`${both} = and i1 ${fits}, ${sign}`);
+      fits = both;
+    }
+    const result = this.temp();
+    if (callee.name === "from") {
+      const option = this.tables.typing.unionType([to, "null"]);
+      const [some, none] = [this.convert(r, to, option), this.convert("zeroinitializer", "null", option)];
+      this.emit(`${result} = select i1 ${fits}, ${this.llvm(option)} ${some}, ${this.llvm(option)} ${none}`);
+      return result;
+    }
+    // Only a negative x can fall below the range.
+    const [min, max] = range(to);
+    let low = "false";
+    if (x) {
+      low = this.temp();
+      this.emit(`${low} = icmp slt ${this.llvm(from)} ${v}, 0`);
+    }
+    const bound = this.temp();
+    this.emit(`${bound} = select i1 ${low}, ${this.llvm(to)} ${min}, ${this.llvm(to)} ${y ? max : -1n}`);
+    this.emit(`${result} = select i1 ${fits}, ${this.llvm(to)} ${r}, ${this.llvm(to)} ${bound}`);
+    return result;
+  }
 
   // An assertion: a panic at the call when it is false, giving its message, or else
   // `assertion failed: ` and its condition as written. The message is made only then, as Rust's is.
@@ -11893,6 +11943,11 @@ class Codegen implements PrintHost, ComptimeHost {
     if (this.tables.stringBuilds.has(e)) return this.stringBuilt(e, this.tables.stringBuilds.get(e)!);
     // A joined handle is the same task's pointer.
     if (this.tables.joinCalls.has(e)) return this.owned((e.callee as Extract<Expr, { kind: "member" }>).object);
+    if (this.tables.abortCalls.has(e)) {
+      const task = this.value((e.callee as Extract<Expr, { kind: "member" }>).object);
+      this.emit(`call void @fsh_rt_task_abort(ptr ${task})`);
+      return undefined;
+    }
     if (this.cur().absent?.has(e) === true) return this.absentCall(e);
     if (e.callee.kind === "member" && this.unwraps(e.callee.object)) return this.link(e, e.callee.object, (cg) => cg.run(e));
     return this.run(e);
@@ -12358,6 +12413,7 @@ class Codegen implements PrintHost, ComptimeHost {
       if (this.tables.asserts.has(e)) return this.assertCall(e);
       if (this.tables.fixedPrints.has(e)) return this.toFixed(e);
       if (this.tables.integerCalls.has(e)) return this.integerMethodCall(e);
+      if (this.tables.integerConversions.has(e)) return this.integerConversion(e);
       if (this.tables.regexCalls.get(e) === "exec" || this.tables.regexCalls.get(e) === "execAt") return this.regexExec(e);
       if (this.tables.regexStringCalls.has(e)) return this.regexString(e, this.tables.regexStringCalls.get(e)!);
       if (this.tables.regexCalls.get(e) === "test" || this.tables.regexCalls.get(e) === "testAt") {
@@ -12450,6 +12506,7 @@ class Codegen implements PrintHost, ComptimeHost {
         const operand2 = this.value(e.args[0]!);
         return this.forC(operand2, e);
       }
+      if (e.callee.kind === "ident" && (e.callee.name === "copyFrom" || e.callee.name === "viewFrom")) return this.fromPointer(e, e.callee.name === "viewFrom");
       if (e.callee.kind === "ident" && e.callee.name === "shared" && !this.cur().locals.has(e.callee)) {
         const made = this.sharedNew(e, this.valueType(e) as SharedType);
         if (!this.cur().types.has(e)) this.pending.push({ v: made, type: this.valueType(e) });
@@ -12764,6 +12821,10 @@ class Codegen implements PrintHost, ComptimeHost {
         cg.dispose(unstash3, type);
       }
     };
+    if (this.bodyAt(target).variadic === true) {
+      const fixed = this.inst(target).signature!.length;
+      for (let k = fixed; k < values.length; k++) values[k] = this.promoted(values[k]!, this.valueType(e.args[k]!));
+    }
     const chosen2 = (share !== undefined ? this.valueSymbol(share.template) : undefined);
     const result = this.invoke(target, pointer, values, exprKey(e), { after: leftovers }, chosen2, lends);
     // A call through a type parameter returns what its bound's method declares.
@@ -12775,6 +12836,80 @@ class Codegen implements PrintHost, ComptimeHost {
     return result;
   }
 
+
+  // The C function C calls through a pointer to a Fish function, made once: it takes its
+  // arguments as C passes them and calls the function. A panic can't unwind into C, so one that
+  // reaches it aborts, its message already printed.
+  cCaller(this: Mut<this>, i: InstanceId): string {
+    const name = this.symbol(i).replace('@"fsh.', '@"fsh.c.');
+    if (this.cCallers.has(name)) return name;
+    this.cCallers.add(name);
+    const params = this.bodyAt(i).params.map((p, n) => [this.loc(this.inst(i).locals.get(p)!).type, `%a${n}`] as const);
+    const returns = this.inst(i).returns;
+    const taken = params.map(([t, a]) => `${this.llvm(t)} ${a}`).join(", ");
+    const head = `define internal ${crossed(this.tables.typing, returns)} ${name}(${params.map(([t, a]) => `${crossing(this.tables.typing, t)} ${a}`).join(", ")}) ${this.unwinds} {`;
+    const result = returns === "void" ? "" : "%r = ";
+    const done = returns === "void" ? "  ret void" : `  ret ${this.llvm(returns)} %r`;
+    if (this.unwinds !== UNWINDS) {
+      for (const line of [head, "entry:", `  ${result}call ${this.llvm(returns)} ${this.valueSymbol(i)}(${taken})`, done, "}", ""]) this.out.push(line);
+      return name;
+    }
+    for (const line of [head, "entry:", `  ${result}invoke ${this.llvm(returns)} ${this.valueSymbol(i)}(${taken}) to label %ok unwind label %pad`, "ok:", done, "pad:", "  %caught = landingpad { ptr, i32 } cleanup", "  call void @abort()", "  unreachable", "}", ""]) this.out.push(line);
+    return name;
+  }
+
+  // `copyFrom(p, n)`: a new buffer holding the `n` elements at `p`, copied byte for byte. `viewFrom(p,
+  // n)`: a reference to an array of those elements where they are, in a slot of the function's
+  // own, which nothing drops.
+  fromPointer(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, view: boolean): string {
+    const from = this.value(e.args[0]!);
+    const n = this.value(e.args[1]!);
+    const array = (view ? this.referent(this.valueType(e)) : this.valueType(e)) as ArrayType;
+    const element = this.tables.typing.rec(array).element;
+    if (view) {
+      const slot = this.alloca(ARRAY);
+      const whole = this.built(from, n, n);
+      this.emit(`store ${ARRAY} ${whole}, ptr ${slot}`);
+      return slot;
+    }
+    const size = this.bytes(element, n);
+    const data = this.temp();
+    this.emit(`${data} = call ptr @fsh_rt_array_alloc(i64 ${size})`);
+    this.intrinsics.add("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)");
+    this.emit(`call void @llvm.memcpy.p0.p0.i64(ptr ${data}, ptr ${from}, i64 ${size}, i1 false)`);
+    const made = this.built(data, n, n);
+    if (!this.cur().types.has(e)) this.pending.push({ v: made, type: array });
+    return made;
+  }
+
+  // A C global, declared where the module's globals are the first time it is used.
+  cGlobal(this: Mut<this>, name: string, type: Type): string {
+    const symbol = `@"${quoted(name)}"`;
+    if (!this.cGlobals.has(name)) {
+      this.cGlobals.add(name);
+      this.globals.push(`${symbol} = external global ${this.llvm(type)}`);
+    }
+    return symbol;
+  }
+
+  // A C function's parameters as its declaration and a variadic call's type spell them.
+  cParams(this: Mut<this>, i: InstanceId): string {
+    let params = this.inst(i).signature!.map((t) => crossing(this.tables.typing, t));
+    if (this.bodyAt(i).variadic === true) params.push("...");
+    return params.join(", ");
+  }
+
+  // An argument past a variadic C function's fixed ones, as C's default argument promotions pass
+  // it: a narrower integer or a boolean as an `int`, a `float` as a `double`.
+  promoted(this: Mut<this>, given: string, type: Type): string {
+    const t = this.tables.typing.widenLet(type);
+    const into = t === "i8" || t === "i16" ? "sext" : t === "u8" || t === "u16" || t === "boolean" ? "zext" : t === "f32" ? "fpext" : "";
+    if (into === "") return given;
+    const v = this.temp();
+    const wide = into === "fpext" ? "double" : "i32";
+    this.emit(`${v} = ${into} ${given} to ${wide}`);
+    return `${wide} ${v}`;
+  }
 
   // A call's arguments, typed, then an empty value for each optional parameter it leaves out.
   // Arguments past `taken` run for their effects only.
@@ -12790,6 +12925,12 @@ class Codegen implements PrintHost, ComptimeHost {
       for (let i: usize = 0; i < args.length; i++) {
         const a: Ref<Expr> = args[i]!;
         if (!passed(cg, i)) continue;
+        const pointed = cg.tables.cCallbacks.get(a);
+        if (pointed !== undefined) {
+          marks.push(false);
+          given.push(`ptr ${cg.cCaller(pointed)}`);
+          continue;
+        }
         if (i >= taken) {
           cg.value(a);
           continue;
@@ -13691,7 +13832,8 @@ class Codegen implements PrintHost, ComptimeHost {
     if (this.bodyAt(target).foreign === true && shimmed(this.tables.typing, this.inst(target))) return this.shimInvoke(target, args, hooks);
     const values = (pointer !== undefined && pointer !== "") ? [`ptr ${pointer}`, ...args] : args;
     // A narrow value crosses to C widened, both ways.
-    const passed = this.bodyAt(target).foreign === true ? values.map((v, i) => v.replace(/^\S+ /, `${crossing(this.tables.typing, this.inst(target).signature![i as usize]!)} `)) : values;
+    const fixed = this.bodyAt(target).foreign === true ? this.inst(target).signature!.length : 0;
+    const passed = this.bodyAt(target).foreign === true ? values.map((v, i) => (i as usize) >= fixed ? v : v.replace(/^\S+ /, `${crossing(this.tables.typing, this.inst(target).signature![i as usize]!)} `)) : values;
     const pointed = via === undefined ? this.byPointers(target, passed, args.length) : undefined;
     const lent = this.lentArgs(target, passed, args.length);
     // The entry taking every value as one owns them all, so a lent argument gets a reference of
@@ -13710,7 +13852,10 @@ class Codegen implements PrintHost, ComptimeHost {
         } };
       }
     }
-    const call = pointed !== undefined ? pointed.call : `call ${this.bodyAt(target).foreign === true ? crossed(this.tables.typing, type) : this.resultType(target)} ${via ?? this.valueSymbol(target)}(${passed.join(", ")})`;
+    // A variadic C function is called through its type, which tells LLVM where the fixed
+    // arguments end.
+    const variadic = this.bodyAt(target).variadic === true ? ` (${this.cParams(target)})` : "";
+    const call = pointed !== undefined ? pointed.call : `call ${this.bodyAt(target).foreign === true ? crossed(this.tables.typing, type) : this.resultType(target)}${variadic} ${via ?? this.valueSymbol(target)}(${passed.join(", ")})`;
     if (type === "void" && this.inst(target).throws === undefined) {
       this.unwindingWith(call, undefined, hooks);
       hooks.after?.(this);
@@ -16288,6 +16433,13 @@ class Codegen implements PrintHost, ComptimeHost {
           const inner = this.tables.arenas.instanceOf(built.of).id;
           return this.environment(inner, froms);
         }
+        if (this.tables.cGlobalUses.has(e)) {
+          const loaded = this.temp();
+          const global = this.cGlobal(e.name, this.valueType(e));
+          const line = `${loaded} = load volatile ${this.llvm(this.valueType(e))}, ptr ${global}`;
+          this.emit(line);
+          return loaded;
+        }
         const exported = this.tables.jsExports.get(e);
         if (exported !== undefined) {
           const jsExport2 = this.jsExport(exported, { start: e.start, end: e.end });
@@ -16322,6 +16474,12 @@ class Codegen implements PrintHost, ComptimeHost {
       }
       case "member":
         if (this.tables.maths.has(e)) return floatConstant(MATH_CONSTANTS[e.name]!, "f64");
+        if (this.tables.finishedReads.has(e)) {
+          const [task, done, finished] = [this.value(e.object), this.temp(), this.temp()];
+          this.emit(`${done} = call i32 @fsh_rt_task_finished(ptr ${task})`);
+          this.emit(`${finished} = icmp ne i32 ${done}, 0`);
+          return finished;
+        }
         const held = this.cur().types.has(e.object) ? this.tables.typing.lower(this.valueType(e.object)) : undefined;
         const pattern = this.recOf(held);
         if (pattern?.kind === "regex") {
@@ -16733,6 +16891,13 @@ class Codegen implements PrintHost, ComptimeHost {
   // which keeps what it is given, a copy of its own released when the statement ends.
   store(this: Mut<this>, targetGiven: Ref<Expr>, result: string): string {
     const target = bare(targetGiven);
+    if (target.kind === "ident" && this.tables.cGlobalUses.has(target)) {
+      const type = this.cur().types.get(target)!;
+      const global = this.cGlobal(target.name, type);
+      const line = `store volatile ${this.llvm(type)} ${result}, ptr ${global}`;
+      this.emit(line);
+      return result;
+    }
     const setter = this.setterOf(target);
     if (setter !== undefined && target.kind === "member") {
       const type = this.cur().types.get(target)!;

@@ -1150,13 +1150,36 @@ function declareTop(tables: Mut<Tables>, program: Ref<Stmt[]>, decls: Mut<Declar
         }
         continue;
       }
+      // `declare const x: T;` and `declare let x: T;` name C globals, read and written inside
+      // `unsafe`.
+      if (s.kind === "declare" && s.body.kind === "let") {
+        for (const d of s.body.declarations) {
+          if (d.target.kind !== "ident") throw new CompileError("E1002", "a C global is declared by its name, as in 'declare let counter: i64;'", d.target.start, d.target.end);
+          if (d.type === undefined) throw new CompileError("E1002", `the C global '${d.target.name}' needs its type written`, d.start, d.end);
+          if (d.init !== undefined) throw new CompileError("E1002", `the C global '${d.target.name}' has the value C gives it; drop the '='`, d.init!.start, d.init!.end);
+          tables.cGlobals.set(d.target.name, { type: cloneTypeNode(d.type!), mutable: s.body.keyword !== "const" });
+        }
+        continue;
+      }
       // `declare function f(...): T;` names a C function, called inside `unsafe`.
       if (s.kind === "declare" && s.body.kind === "function" && !hasBody(s.body)) {
-        const rest = s.body.params.find((p) => p.rest);
-        if (rest !== undefined) throw unsupported("variadic C functions", rest);
+        // `...args: CVarArgs` last makes it variadic, its fixed parameters the ones before.
+        const rest = s.body.params.findIndex((p) => p.rest);
+        let params = s.body.params.map((p) => cloneParam(p));
+        if (rest >= 0) {
+          const p: Ref<Param> = s.body.params[rest as usize]!;
+          let varargs = false;
+          if (p.type !== undefined) {
+            const written: Ref<TypeNode> = p.type!;
+            varargs = written.kind === "ref" && written.name === "CVarArgs" && written.args.length === 0;
+          }
+          if (!varargs || rest !== (params.length as i64) - 1) throw new CompileError("E1002", "a C function's variadic arguments are written last, as '...args: CVarArgs'", p.start, p.end);
+          params.pop();
+        }
         const madeId = nextId(tables.ids);
-        const declared = addBodyTo(tables, { ...s.body, id: madeId, body: [] });
+        const declared = addBodyTo(tables, { ...s.body, params, id: madeId, body: [] });
         markForeign(tables, declared, undefined);
+        if (rest >= 0) markVariadic(tables, declared);
         top.funcs.push(declared);
         continue;
       }
@@ -1279,6 +1302,11 @@ function markForeign(tables: Mut<Tables>, id: BodyId, rust: Body["rust"]): void 
   let record = tables.arenas.bodyMut(id);
   record.foreign = true;
   if (rust !== undefined) record.rust = rust;
+}
+
+function markVariadic(tables: Mut<Tables>, id: BodyId): void {
+  let record = tables.arenas.bodyMut(id);
+  record.variadic = true;
 }
 
 function markExported(tables: Mut<Tables>, id: BodyId): void {
@@ -3440,6 +3468,10 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     for (let i: usize = 0; i < f.params.length; i++) {
       const p: Ref<Param> = f.params[i]!;
       if (p.rest || p.optional || p.default !== undefined) throw unsupported("rest, optional and default parameters on C functions", p);
+      if (this.kindOf(params[i]!) === "function") {
+        this.cCallbackType(params[i] as FunctionType, p);
+        continue;
+      }
       if (!this.crossesToC(params[i]!, f.start)) throw new CompileError("E1002", `a C function's parameter can't be a '${this.tables.typing.show(params[i]!)}'; C takes numbers, booleans, raw pointers like 'Ptr<u8>' and '@c' structs`, p.start, p.end);
     }
     {
@@ -3448,11 +3480,24 @@ class Checker implements RegistryHost, GenericClassesHost, InstancingHost, Resol
     }
     const returns = this.resolver().resolveType(f.returnType);
     if (returns !== "void" && !this.crossesToC(returns, f.start)) throw new CompileError("E1002", `a C function can't return a '${this.tables.typing.show(returns)}'; C gives numbers, booleans, raw pointers and '@c' structs`, f.returnType.start, f.returnType.end);
+    // A struct crosses through a shim in C, which can't pass on what '...' gathered.
+    if (f.variadic === true && [returns, ...params].some((t) => this.recOf(t)?.kind === "class")) throw new CompileError("E1002", "a variadic C function can't take or give a '@c' struct; pass a pointer to it", f.start, f.end);
     {
       let record = this.tables.arenas.instanceMut(id);
       record.returns = returns;
     }
     this.done.add(id);
+  }
+
+  // A C function pointer's type: a plain function taking and giving what crosses to C as it is,
+  // which a call is given a top-level Fish function for.
+  /** @throws {CompileError} */
+  private cCallbackType(this: Mut<this>, t: FunctionType, at: Ref<Span>): void {
+    const r = this.tables.typing.rec(t);
+    const scalar = (x: Type) => isNumeric(x) || x === "boolean" || this.kindOf(x) === "pointer";
+    if (r.generic !== undefined || r.throws !== undefined || !r.params.every((x) => scalar(x)) || (r.returns !== "void" && !scalar(r.returns))) {
+      throw new CompileError("E1002", `a C function pointer takes and gives numbers, booleans and raw pointers, and doesn't throw, unlike '${this.tables.typing.show(t)}'`, at.start, at.end);
+    }
   }
 
   // Whether a value crosses to C as it is: a number, a boolean or a raw pointer. std's FileHandle

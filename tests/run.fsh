@@ -16,6 +16,7 @@
 //   // warning: <text>  the build must warn with a message containing <text>, and a program
 //                       stating any warning must give no other; one stating none may warn
 //   // mode: release    build with --release
+//   // mode: overflow-checks  build with --overflow-checks, beside --release to keep its panics
 //   // mode: abort      build with --panic=abort: a panic aborts (SIGABRT) instead of exiting 101
 //   // mode: parse      only parse; passing means it parsed
 //   // link: <name>     link the C library <name>, as `--link <name>` does
@@ -93,6 +94,7 @@ async function outcome(fishc: string, tmp: string, p: Program, wine: string): Pr
       args = [fishc, "build", basename(p.file), "-o", join(tmp, binaryName(p.name) + (wine === "" ? "" : ".exe"))];
       if (wine !== "") for (const a of ["--target", "x86_64-w64-windows-gnu", "--sysroot", wine]) args.push(a);
       if (p.src.includes("// mode: release")) args.push("--release");
+      if (p.src.includes("// mode: overflow-checks")) args.push("--overflow-checks");
       if (p.src.includes("// mode: abort")) args.push("--panic=abort");
       for (const l of directive(p.src, "link")) {
         args.push("--link");

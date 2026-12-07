@@ -297,5 +297,6 @@ async function main(): Promise<void> throws SqliteError | RowError | IoError {
   app.post("/api/v1/packages/:name/:version/unyank", unyank);
   const port = parseInt(env("REGISTRY_PORT", "8080")) ?? 8080;
   const hostname = env("REGISTRY_HOST", "127.0.0.1");
-  await serve({ port, hostname, maxBodySize: MAX_ARCHIVE, onListen: (at) => { log.info("listening", { hostname: at.hostname, port: at.port }); } }, app.handler());
+  const server = await serve({ port, hostname, maxBodySize: MAX_ARCHIVE, onListen: (at) => { log.info("listening", { hostname: at.hostname, port: at.port }); } }, app.handler());
+  await server.finished;
 }
