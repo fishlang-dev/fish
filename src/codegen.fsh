@@ -23,7 +23,7 @@ import { boxes, heldAsSeveral, innerOf, keepsAll, keepsPart, membersOf, needsDro
 import { assignedNames, closureAssigned } from "./flow.fsh";
 import { callbacksOnlyCalled, calledThrough } from "./callbacks.fsh";
 import { fileEnd, fileStart, partEnd, partStart, type Started, type Tables } from "./compilation.fsh";
-import { allWords, byteSize } from "./sizes.fsh";
+import { allWords, byteSize, placedParts, sizeOf } from "./sizes.fsh";
 import { isWasm } from "./target.fsh";
 import type { Kind, Verdict } from "./narrow.fsh";
 
@@ -125,6 +125,23 @@ export function quoted(name: string): string {
   }
   if (clean) return name;
   return escaped(wtf8(name));
+}
+
+// A type as DWARF describes it to a debugger, written inline: numbers and booleans as base types,
+// objects and class instances as structures of their fields, `depth` deep, since a class may hold
+// itself; anything else as a structure of its size and name alone.
+export function debugType(typing: Ref<Typing>, t: Type, depth: usize): string {
+  const [bytes, align] = sizeOf(typing, t);
+  const name = `"${quoted(typing.show(t))}"`;
+  if (isInteger(t)) return `!DIBasicType(name: ${name}, size: ${bytes * 8}, encoding: ${integerInfo(t).signed ? "DW_ATE_signed" : "DW_ATE_unsigned"})`;
+  if (t === "f32" || t === "f64") return `!DIBasicType(name: ${name}, size: ${bytes * 8}, encoding: DW_ATE_float)`;
+  if (t === "boolean") return `!DIBasicType(name: ${name}, size: 8, encoding: DW_ATE_boolean)`;
+  const kind = typeof t === "string" ? undefined : typing.kindOf(t);
+  let members: string[] = [];
+  if ((kind === "object" || kind === "class") && depth < 3) {
+    for (const p of placedParts(typing, t)) members.push(`!DIDerivedType(tag: DW_TAG_member, name: "${quoted(p.name)}", baseType: ${debugType(typing, p.type, depth + 1)}, size: ${p.size * 8}, offset: ${p.offset * 8})`);
+  }
+  return `!DICompositeType(tag: DW_TAG_structure_type, name: ${name}, size: ${bytes * 8}, align: ${align * 8}, elements: !{${members.join(", ")}})`;
 }
 
 // Bytes as the inside of an LLVM `c"..."` string: printable ASCII as itself, the rest escaped.
@@ -1092,8 +1109,9 @@ class Codegen implements PrintHost, ComptimeHost {
         if (pointed !== "") {
           const slot = this.slot(local);
           this.framed.add(slot);
+          this.declareVariable(local, (k as usize) + 1);
         }
-        this.reserve(local);
+        this.reserve(local, (k as usize) + 1);
         const slot2 = this.slot(local);
         const part3 = this.loc(local).type;
         // A lent one is the caller's to release.
@@ -5477,14 +5495,26 @@ class Codegen implements PrintHost, ComptimeHost {
 
 
   // A variable's slot: an alloca, or in a generator, the frame's field, reached on entry.
-  reserve(this: Mut<this>, local: LocalId) {
+  reserve(this: Mut<this>, local: LocalId, arg: usize = 0) {
     const slot2 = this.slot(local);
     if (!this.framed.has(slot2)) {
       const slot3 = this.slot(local);
       const part = this.loc(local).type;
       const line = `  ${slot3} = alloca ${this.llvm(part)}`;
       this.allocas.push(line);
+      this.declareVariable(local, arg);
     }
+  }
+
+  // In a `-g` build, the mark `withDebugInfo` turns into a variable a debugger can show: where it
+  // is declared, or `-` for the function's start, its parameter number or 0, its slot, its name
+  // and its type.
+  declareVariable(this: Mut<this>, local: LocalId, arg: usize) {
+    if (!this.debuggingOn) return;
+    const name = this.loc(local).name === "%" ? "topic" : this.loc(local).name;
+    const shown = debugType(this.tables.typing, this.loc(local).type, 0);
+    const mark = `  ;fsh.var ${this.site === undefined ? "-" : `${this.site!.start}`} ${arg} ${this.slot(local)} "${quoted(name)}" ${shown}`;
+    this.allocas.push(mark);
   }
 
 
