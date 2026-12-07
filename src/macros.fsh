@@ -993,7 +993,7 @@ function localType(host: Ref<MacroHost>, id: InstanceId, param: Ref<Param>): Typ
 /** @throws {CompileError} */
 function inputValue(tables: Mut<Tables>, bare: Stmt, input: Type, param: Ref<Param>): Value {
   const types: Categories = { AstExpr: input, AstStmt: input, AstType: input };
-  let quote: Quote = { tree: { of: "stmt", node: bare }, category: "AstStmt", holes: [], asExpressions: new Set(), names: new Set() };
+  let quote: Quote = { tree: { of: "stmt", node: bare }, category: "AstStmt", holes: [], asExpressions: new Set(), names: new Set(), listed: new Set(), lists: new Set() };
   let values = new AstValues([], [], [], [], { start: 0, end: 0 });
   let scope = new Map<string, string>();
   let free: Free = new Map();
@@ -1021,7 +1021,7 @@ function argumentValue(host: Mut<MacroHost>, a: Ref<Argument>, decorator: Ref<Ex
   else if (fallback !== undefined) node = cloneExpr(fallback);
   else throw new Error("internal error: an argument taken as syntax has none");
   const types: Categories = { AstExpr: t, AstStmt: t, AstType: t };
-  let quote: Quote = { tree: { of: "expr", node }, category: "AstExpr", holes: [], asExpressions: new Set(), names: new Set() };
+  let quote: Quote = { tree: { of: "expr", node }, category: "AstExpr", holes: [], asExpressions: new Set(), names: new Set(), listed: new Set(), lists: new Set() };
   let values = new AstValues([], [], [], [], { start: 0, end: 0 });
   let scope = new Map<string, string>();
   let free: Free = new Map();
