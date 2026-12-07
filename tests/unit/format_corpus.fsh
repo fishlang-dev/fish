@@ -116,6 +116,7 @@ const SOURCES: string[] = [
   "src/git.fsh",
   "src/glue.fsh",
   "src/heap.fsh",
+  "src/hir.fsh",
   "src/ids.fsh",
   "src/incremental.fsh",
   "src/interfaces.fsh",
@@ -463,6 +464,7 @@ test("src/generics.fsh formats keeping its comments, parses back to the same tre
 test("src/git.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/git.fsh"));
 test("src/glue.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/glue.fsh"));
 test("src/heap.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/heap.fsh"));
+test("src/hir.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/hir.fsh"));
 test("src/ids.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/ids.fsh"));
 test("src/incremental.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/incremental.fsh"));
 test("src/interfaces.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/interfaces.fsh"));
