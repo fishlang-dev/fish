@@ -2883,6 +2883,15 @@ class Codegen implements PrintHost, ComptimeHost {
       this.emit(`${port} = call i64 @fsh_rt_tcp_port(ptr ${handle})`);
       return port;
     }
+    if (e.name === "reason") {
+      const [raw, none, made] = [this.temp(), this.temp(), this.temp()];
+      this.emit(`${raw} = call ptr @fsh_rt_signal_reason(ptr ${handle})`);
+      this.emit(`${none} = icmp eq ptr ${raw}, null`);
+      const option = this.tables.typing.unionType(["string", "null"]);
+      const line = `${made} = select i1 ${none}, ${this.llvm(option)} ${this.convert("zeroinitializer", "null", option)}, ${this.llvm(option)} ${this.convert(raw, "string", option)}`;
+      this.emit(line);
+      return made;
+    }
     const [aborted, yes] = [this.temp(), this.temp()];
     this.emit(`${aborted} = call i32 @fsh_rt_signal_aborted(ptr ${handle})`);
     this.emit(`${yes} = icmp ne i32 ${aborted}, 0`);
@@ -4262,7 +4271,8 @@ class Codegen implements PrintHost, ComptimeHost {
       return undefined;
     }
     if (callee.name === "abort") {
-      this.emit(`call void @fsh_rt_signal_abort(ptr ${handle})`);
+      const reason = e.args.length > 0 ? this.value(e.args[0]!) : "null";
+      this.emit(`call void @fsh_rt_signal_abort_with(ptr ${handle}, ptr ${reason})`);
       return undefined;
     }
     if (callee.name === "throwIfAborted") {
@@ -4272,7 +4282,10 @@ class Codegen implements PrintHost, ComptimeHost {
       this.emit(`br i1 ${yes}, label %${stop}, label %${fine}`);
       this.startBlock(stop);
       const part = this.cur().raises.get(e)!.from;
-      const abortError2 = this.abortError(part);
+      // Its message is the signal's reason.
+      const [why, abortError2] = [this.temp(), this.temp()];
+      this.emit(`${why} = call ptr @fsh_rt_signal_reason(ptr ${handle})`);
+      this.emit(`${abortError2} = insertvalue ${this.llvm(part)} zeroinitializer, ptr ${why}, 0`);
       this.raised(e, abortError2);
       this.startBlock(fine);
       return undefined;
@@ -12669,8 +12682,10 @@ class Codegen implements PrintHost, ComptimeHost {
         if (e.callee.name === "any") {
           const line11 = `${made} = call ptr @fsh_rt_signal_any(${this.signalList(e.args[0]!)})`;
           this.emit(line11);
-        }
-        else {
+        } else if (e.callee.name === "abort") {
+          const reason = e.args.length > 0 ? this.value(e.args[0]!) : "null";
+          this.emit(`${made} = call ptr @fsh_rt_signal_aborted_new(ptr ${reason})`);
+        } else {
           const line12 = `${made} = call ptr @fsh_rt_signal_timeout(i64 ${this.value(e.args[0]!)})`;
           this.emit(line12);
         }

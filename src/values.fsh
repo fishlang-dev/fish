@@ -5939,12 +5939,18 @@ export class Expressions<C extends Context> implements Union<C> {
     const count = blockArity(which, callee.name, e.start >= STD_BASE);
     if (count === undefined) {
       const has = which === "Semaphore" ? "it has 'acquire', 'acquireMany', 'tryAcquire', 'addPermits' and 'available'" : which === "Channel" ? "it has 'send', 'receive', 'trySend', 'tryReceive', 'close' and 'clone'"
-        : which === "AbortController" ? "it has 'abort' and 'signal'" : which === "AbortSignal" ? "it has 'throwIfAborted' and 'aborted'" : which === "TaskGroup" ? "it has 'spawn' and 'signal'"
+        : which === "AbortController" ? "it has 'abort' and 'signal'" : which === "AbortSignal" ? "it has 'throwIfAborted', 'aborted' and 'reason'" : which === "TaskGroup" ? "it has 'spawn' and 'signal'"
         : which === "TcpListener" ? "it has 'accept', 'localAddr' and 'port'" : which === "UnixListener" ? "it has 'accept', and dropping it stops listening but leaves its socket file" : which === "TcpStream" || which === "UnixStream" ? "it has 'read', 'write', 'shutdown', 'clone'" + (which === "TcpStream" ? ", 'localAddr', 'peerAddr', 'setNoDelay', 'setKeepAlive', 'setReadTimeout' and 'setWriteTimeout'" : "") + ", and dropping it closes it" : "dropping it gives its slot back";
       throw new CompileError("E0502", `'${this.ctx.typing().show(t)}' has no method '${callee.name}'; ${has}`, callee.start, callee.end);
     }
     if (this.linked(callee)) throw unsupported(`optional chains calling '${which}' methods`, callee);
     const signalled = waits && e.args.length === count + 1;
+    // `abort(reason?)`: the reason is a string, and may be left out.
+    if (which === "AbortController" && callee.name === "abort" && e.args.length > 0) {
+      if (e.args.length > 1) throw new CompileError("E0504", "'abort' takes at most a reason, as in 'controller.abort(\"timed out\")'", e.start, e.end);
+      this.reasonArgument(e.args[0]!, "'abort'");
+      return { type: "void", what: "'abort'" };
+    }
     if (e.args.length !== count && !signalled) throw new CompileError("E0504", `'${callee.name}' takes ${count === 1 ? "1 argument" : "no arguments"}${waits ? ", and may take an AbortSignal" : ""}`, e.start, e.end);
     if (signalled) this.signalArgument(e.args[e.args.length - 1]!, `'${callee.name}'`);
     // The std's own non-waiting send, which a promise's resolve and reject make.
@@ -6143,7 +6149,13 @@ export class Expressions<C extends Context> implements Union<C> {
   /** @throws {CompileError} */
   private signalStatic(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
     if (callee.name === "any") return this.signalAny(e);
-    if (callee.name !== "timeout") throw new CompileError("E0502", `'AbortSignal' has no static method '${callee.name}'; it has 'timeout' and 'any'`, callee.start, callee.end);
+    // `AbortSignal.abort(reason?)`: a signal aborted already.
+    if (callee.name === "abort") {
+      if (e.args.length > 1) throw new CompileError("E0504", "'AbortSignal.abort' takes at most a reason, as in 'AbortSignal.abort(\"cancelled\")'", e.start, e.end);
+      if (e.args.length > 0) this.reasonArgument(e.args[0]!, "'AbortSignal.abort'");
+      return { type: this.ctx.tables().typing.blockType("AbortSignal"), what: "'AbortSignal.abort'" };
+    }
+    if (callee.name !== "timeout") throw new CompileError("E0502", `'AbortSignal' has no static method '${callee.name}'; it has 'timeout', 'any' and 'abort'`, callee.start, callee.end);
     // The std library's own code is compiled whatever main is; a sync main never reaches it.
     if (!this.ctx.st.runtime && e.start < STD_BASE) throw new CompileError("E0301", "'AbortSignal.timeout' needs the async runtime's timer, which runs when 'main' is an async function", e.start, e.end);
     if (e.args.length !== 1) throw new CompileError("E0504", "'AbortSignal.timeout' takes how many milliseconds until it aborts, like 'AbortSignal.timeout(5000)'", e.start, e.end);
@@ -6152,6 +6164,15 @@ export class Expressions<C extends Context> implements Union<C> {
     const arg4962_1 = `'AbortSignal.timeout' takes milliseconds as an 'i64', not '${this.ctx.typing().show(t)}'`;
     this.coerce(e.args[0]!, t, "i64", arg4962_1);
     return { type: this.ctx.tables().typing.blockType("AbortSignal"), what: "'AbortSignal.timeout'" };
+  }
+
+  // An abort's reason: a string.
+  /** @throws {CompileError} */
+  private reasonArgument(this: Mut<this>, x: Ref<Expr>, what: string): void {
+    this.expect(x, "string");
+    const given = this.value(x);
+    const message = `${what} takes its reason as a 'string', not '${this.ctx.typing().show(given)}'`;
+    this.coerce(x, given, "string", message);
   }
 
   // A literal list lends each signal, as a wait's is, so 'req.signal' stays the request's.
@@ -7621,6 +7642,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (this.ctx.typing().rec(t).which === "JsValue") return this.jsProperty(e, t);
     if (this.ctx.typing().rec(t).which === "AbortController" && e.name === "signal") return this.ctx.tables().typing.blockType("AbortSignal");
     if (this.ctx.typing().rec(t).which === "AbortSignal" && e.name === "aborted") return "boolean";
+    if (this.ctx.typing().rec(t).which === "AbortSignal" && e.name === "reason") return this.ctx.tables().typing.unionType(["string", "null"]);
     if (this.ctx.typing().rec(t).which === "TaskGroup" && e.name === "signal") return this.ctx.tables().typing.blockType("AbortSignal");
     if ((this.ctx.typing().rec(t).which === "TcpListener" || this.ctx.typing().rec(t).which === "UdpSocket") && e.name === "port") return "i64";
     throw new CompileError("E0502", `property '${shownName(e.name)}' does not exist on type '${this.ctx.typing().show(t)}'`, e.start, e.end);

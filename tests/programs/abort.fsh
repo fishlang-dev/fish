@@ -50,10 +50,10 @@ async function main() {
   await t;
 }
 // case: abort_no_property
-// error: property 'reason' does not exist on type 'AbortSignal'
+// error: property 'cause' does not exist on type 'AbortSignal'
 function main() {
   const c = new AbortController();
-  const r = c.signal.reason;
+  const r = c.signal.cause;
 }
 // case: abort_read_only
 // error: 'aborted' is read-only: the runtime keeps it
@@ -425,7 +425,7 @@ function main() {
   AbortSignal.any([1]);
 }
 // case: abort_static_unknown
-// error: 'AbortSignal' has no static method 'all'; it has 'timeout' and 'any'
+// error: 'AbortSignal' has no static method 'all'; it has 'timeout', 'any' and 'abort'
 function main() {
   AbortSignal.all([]);
 }
@@ -536,4 +536,73 @@ async function main() {
   });
   await yieldNow();
   console.log("done");
+}
+// case: abort_reason
+// expect: null
+// expect: aborted This operation was aborted
+// expect: cancelled by user
+// expect: still cancelled by user
+function main() {
+  const a = new AbortController();
+  console.log(a.signal.reason);
+  a.abort();
+  console.log("aborted", a.signal.reason!);
+  const b = new AbortController();
+  b.abort("cancelled by user");
+  console.log(b.signal.reason!);
+  b.abort("again");
+  console.log("still", b.signal.reason!);
+}
+// case: abort_reason_throw
+// expect: stopped: shutting down
+async function main() {
+  const c = new AbortController();
+  c.abort("shutting down");
+  try {
+    c.signal.throwIfAborted();
+  } catch (e) {
+    console.log(`stopped: ${e.message}`);
+  }
+}
+// case: abort_reason_static
+// expect: true gone
+// expect: true This operation was aborted
+function main() {
+  const s = AbortSignal.abort("gone");
+  console.log(s.aborted, s.reason!);
+  const t = AbortSignal.abort();
+  console.log(t.aborted, t.reason!);
+}
+// case: abort_reason_any
+// expect: first
+// expect: true early
+async function main() {
+  const a = new AbortController();
+  const b = new AbortController();
+  const both = AbortSignal.any([a.signal, b.signal]);
+  b.abort("first");
+  a.abort("second");
+  console.log(both.reason!);
+  const done = AbortSignal.abort("early");
+  const later = AbortSignal.any([done]);
+  console.log(later.aborted, later.reason!);
+}
+// case: abort_reason_timeout
+// expect: The operation was aborted due to timeout
+async function main() {
+  const t = AbortSignal.timeout(5);
+  await sleep(50);
+  console.log(t.reason!);
+}
+// case: abort_reason_not_string
+// error: 'abort' takes its reason as a 'string', not 'i64'
+function main() {
+  const c = new AbortController();
+  c.abort(42);
+}
+// case: abort_reason_too_many
+// error: 'abort' takes at most a reason
+function main() {
+  const c = new AbortController();
+  c.abort("a", "b");
 }
