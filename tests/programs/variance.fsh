@@ -9,11 +9,11 @@ type Take<in T> = (value: T) => void;
 class Box<out T> {
   value: T;
   constructor(value: T) { this.value = value; }
-  get(): T { return this.value; }
+  get(): Ref<T> { return this.value; }
 }
 class Counter<in T> {
   count: i64 = 0;
-  put(value: Ref<T>): void { this.count += 1; }
+  put(this: Mut<this>, value: Ref<T>): void { this.count += 1; }
 }
 function main() {
   const b = new Box<i64>(3);

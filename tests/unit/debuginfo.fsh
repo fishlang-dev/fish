@@ -62,8 +62,8 @@ test("-g gives each of the program's functions a subprogram, and each call its .
   const ir = emitted(file, ["-g"]);
   assert(ir.includes("emissionKind: FullDebug"), "no FullDebug");
   assert(/!DIFile\(filename: "main\.fsh", directory: "[^"]*lines"\)/.test(ir), "no DIFile for main.fsh");
-  assert(/!DISubprogram\(name: "add", linkageName: "fsh\.add", [^)]*line: 1,/.test(ir), "no subprogram for add");
-  assert(/!DISubprogram\(name: "main", linkageName: "fsh\.main", [^)]*line: 5,/.test(ir), "no subprogram for main");
+  assert(/!DISubprogram\(name: "add", [^)]*line: 1,/.test(ir), "no subprogram for add");
+  assert(/!DISubprogram\(name: "main", [^)]*line: 5,/.test(ir), "no subprogram for main");
   assert(lineOf(ir, 'call i64 @"fsh.add"') === 6, "the call's line");
   assert(lineOf(ir, "@llvm.sadd.with.overflow.i64") === 2, "the add's line");
   assert(!ir.includes(";fsh."), "a ;fsh. comment");
@@ -85,10 +85,10 @@ function main() {
 }
 `]]);
   const ir = emitted(file, ["-g"]);
-  assert(/!DILocalVariable\(name: "a", arg: 1, scope: ![0-9]+, file: ![0-9]+, line: 3, type: !DIBasicType\(name: "i64", size: 64, encoding: DW_ATE_signed\)\)/.test(ir), "no variable for a");
+  assert(/!DILocalVariable\(name: "a", arg: 1, scope: ![0-9]+, file: ![0-9]+, line: 3, type: !DIDerivedType\(tag: DW_TAG_typedef, name: "i64", baseType: !DIBasicType\(name: "i64", size: 64, encoding: DW_ATE_signed\)\)\)/.test(ir), "no variable for a");
   assert(/!DILocalVariable\(name: "b", arg: 2, [^\n]*encoding: DW_ATE_unsigned\)\)/.test(ir), "no variable for b");
-  assert(/!DILocalVariable\(name: "p", scope: [^\n]*line: 4, type: !DICompositeType\(tag: DW_TAG_structure_type, [^\n]*name: "x", [^\n]*name: "y", baseType: !DIBasicType\(name: "number", size: 64, encoding: DW_ATE_float\)/.test(ir), "no structure for p");
-  assert(/!DILocalVariable\(name: "flag", [^\n]*line: 9, type: !DIBasicType\(name: "boolean", size: 8, encoding: DW_ATE_boolean\)\)/.test(ir), "no variable for flag");
+  assert(/!DILocalVariable\(name: "p", scope: [^\n]*line: 4, type: !DICompositeType\(tag: DW_TAG_structure_type, [^\n]*name: "x", [^\n]*name: "y", baseType: !DIDerivedType\(tag: DW_TAG_typedef, name: "number", baseType: !DIBasicType\(name: "number", size: 64, encoding: DW_ATE_float\)/.test(ir), "no structure for p");
+  assert(/!DILocalVariable\(name: "flag", [^\n]*line: 9, type: !DIDerivedType\(tag: DW_TAG_typedef, name: "boolean", baseType: !DIBasicType\(name: "boolean", size: 8, encoding: DW_ATE_boolean\)\)\)/.test(ir), "no variable for flag");
   assert(ir.includes("call void @llvm.dbg.declare(metadata ptr %"), "no llvm.dbg.declare");
   assert(ir.includes("declare void @llvm.dbg.declare(metadata, metadata, metadata)"), "llvm.dbg.declare isn't declared");
   assert(!ir.includes(";fsh."), "a ;fsh. comment");

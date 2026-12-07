@@ -134,9 +134,11 @@ export function quoted(name: string): string {
 export function debugType(typing: Ref<Typing>, t: Type, depth: usize): string {
   const [bytes, align] = sizeOf(typing, t);
   const name = `"${quoted(typing.show(t))}"`;
-  if (isInteger(t)) return `!DIBasicType(name: ${name}, size: ${bytes * 8}, encoding: ${integerInfo(t).signed ? "DW_ATE_signed" : "DW_ATE_unsigned"})`;
-  if (t === "f32" || t === "f64") return `!DIBasicType(name: ${name}, size: ${bytes * 8}, encoding: DW_ATE_float)`;
-  if (t === "boolean") return `!DIBasicType(name: ${name}, size: 8, encoding: DW_ATE_boolean)`;
+  // A scalar is a typedef of its base type: lldb names a C unit's base types by their encoding and
+  // size, as `long` or `bool`, but shows a typedef's own name.
+  if (isInteger(t)) return `!DIDerivedType(tag: DW_TAG_typedef, name: ${name}, baseType: !DIBasicType(name: ${name}, size: ${bytes * 8}, encoding: ${integerInfo(t).signed ? "DW_ATE_signed" : "DW_ATE_unsigned"}))`;
+  if (t === "f32" || t === "f64") return `!DIDerivedType(tag: DW_TAG_typedef, name: ${name}, baseType: !DIBasicType(name: ${name}, size: ${bytes * 8}, encoding: DW_ATE_float))`;
+  if (t === "boolean") return `!DIDerivedType(tag: DW_TAG_typedef, name: ${name}, baseType: !DIBasicType(name: ${name}, size: 8, encoding: DW_ATE_boolean))`;
   const kind = typeof t === "string" ? undefined : typing.kindOf(t);
   let members: string[] = [];
   if ((kind === "object" || kind === "class") && depth < 3) {

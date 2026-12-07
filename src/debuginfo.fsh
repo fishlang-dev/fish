@@ -114,7 +114,7 @@ export function withDebugInfo(ir: string, src: string, file: string, sources: So
         // Codegen escapes a quote in a symbol, so the first `"(` ends its name.
         const name = header.slice(header.indexOf('@"fsh.') + 6, header.indexOf('"('));
         const scope = fileNode(start.file);
-        subprogram = node(`distinct !DISubprogram(name: "${name}", linkageName: "fsh.${name}", scope: ${scope}, file: ${scope}, line: ${start.line}, type: ${signature}, scopeLine: ${start.line}, spFlags: DISPFlagDefinition${optimized ? " | DISPFlagOptimized" : ""}, unit: ${unit})`);
+        subprogram = node(`distinct !DISubprogram(name: "${name}", scope: ${scope}, file: ${scope}, line: ${start.line}, type: ${signature}, scopeLine: ${start.line}, spFlags: DISPFlagDefinition${optimized ? " | DISPFlagOptimized" : ""}, unit: ${unit})`);
         home = start.file;
         fnLine = start.line;
         here = at(start.line, start.col, subprogram);

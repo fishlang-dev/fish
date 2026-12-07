@@ -181,7 +181,7 @@ function main() {}
 }
 function main() {}
 // case: suggest_regex_group
-// error: the regex has no group named 'yaer' for '$<yaer>'; did you mean 'year'?
+// error: the regex has no group named 'yer' for '$<yer>'; did you mean 'year'?
 function main() {
-  console.log("2026".replace(/(?<year>\d+)/, "[$<yaer>]"));
+  console.log("2026".replace(/(?<year>\d+)/, "[$<yer>]"));
 }

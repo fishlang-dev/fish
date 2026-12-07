@@ -87,7 +87,7 @@ ${encode}  }
 ${decode}    return v;
   }
   static fromBinary(bytes: Ref<u8[]>): ${name} throws BinaryError {
-    let at = new BinaryCursor();
+    let at = new BinaryCursor(0, -1);
     const v = ${name}.decodeBinary(bytes, at);
     __binDone(bytes, at);
     return v;

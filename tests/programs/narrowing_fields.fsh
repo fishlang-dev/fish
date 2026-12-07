@@ -776,7 +776,7 @@ function shown(res: Res): string {
 }
 function maybe(res: Res | null): i64 {
   if (res?.error === null) return 0
-  return res.error.length
+  return res.error.length as i64
 }
 function mixed(x: A | B): string {
   if (x.note === null) return "maybe"

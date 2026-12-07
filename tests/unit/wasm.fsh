@@ -112,7 +112,6 @@ function leb(bytes: Ref<u8[]>, at: Mut<usize[]>): usize {
     if ((b & 0x80) === 0) return n;
     shift += 7;
   }
-  return n;
 }
 
 function name(bytes: Ref<u8[]>, at: Mut<usize[]>): string {
