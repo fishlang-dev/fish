@@ -6131,6 +6131,8 @@ struct fsh_task {
   int32_t outcome;
   // Polled on the blocking pool rather than by a worker: a spawnBlocking call's task.
   int32_t blocking;
+  // Set by its JoinHandle's abort(): its next poll drops its frame instead, and it ends with 4.
+  int32_t aborted;
   int64_t refs;
   fsh_poll_fn poll;
   fsh_drop_fn drop;
@@ -6422,7 +6424,7 @@ static void fsh_run(fsh_task *t) {
   // A blocking-pool poll may wait on I/O, so only a worker's polls are timed.
   int32_t timed = t->budget && !t->blocking;
   int64_t began = timed ? fsh_now() : 0;
-  int32_t result = t->poll(t, t->memory);
+  int32_t result = __atomic_load_n(&t->aborted, __ATOMIC_ACQUIRE) ? 4 : t->poll(t, t->memory);
   fsh_budget_now = budget;
   fsh_rt_frames = frames;
   fsh_spawned_at = spawned;
@@ -6442,6 +6444,7 @@ static void fsh_run(fsh_task *t) {
     t->drop(t->memory);
     t->panic = fsh_rt_str_from_cstring(fsh_reason);
   }
+  if (result == 4) t->drop(t->memory);
   if (result == 0) {
     int32_t running = FSH_RUNNING;
     if (__atomic_compare_exchange_n(&t->state, &running, FSH_IDLE, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
@@ -6571,6 +6574,7 @@ static fsh_task *fsh_task_new(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn dr
   t->drop_output = drop_output;
   t->outcome = 0;
   t->blocking = blocking;
+  t->aborted = 0;
   t->refs = 2;
   t->joiner = NULL;
   t->panic = NULL;
@@ -6673,6 +6677,18 @@ int32_t fsh_rt_join(fsh_task *t, fsh_task *waiter, void *out, const char *at, fs
       fsh_rt_str_retain(t->panic);
       *why = t->panic;
       return 3;
+    }
+    // An aborted task fails its join() as a TaskPanic would, and a plain await panics.
+    if (outcome == 4 && why) {
+      *why = fsh_rt_str_from_cstring("the task was aborted");
+      return 3;
+    }
+    if (outcome == 4) {
+      const char reason[] = "a task this awaited was aborted";
+      fsh_panic_at(at);
+      fputs(reason, stderr);
+      fsh_panic_reason(reason, sizeof reason - 1);
+      fsh_rt_panic("\nawait 'handle.join()' to catch it as a TaskPanic instead\n");
     }
     if (outcome == 3) {
       char reason[1100];
@@ -12766,6 +12782,20 @@ int32_t fsh_rt_udp_receive(fsh_socket *s, fsh_task *task, fsh_array *out, fsh_st
 // Another reference to a JoinHandle's task, where the compiler copies one it then drops.
 void fsh_rt_handle_retain(fsh_task *t) {
   if (t) __atomic_fetch_add(&t->refs, 1, __ATOMIC_RELAXED);
+}
+
+// 'handle.abort()': the task is dropped where it waits, at its next poll, which a wake brings on
+// now unless it is being polled, and ends aborted; a finished task is left as it is. As tokio's
+// abort, a task can't be stopped in the middle of a poll, nor a blocking one once it runs.
+void fsh_rt_task_abort(fsh_task *t) {
+  if (!t) return;
+  __atomic_store_n(&t->aborted, 1, __ATOMIC_RELEASE);
+  fsh_rt_wake(t);
+}
+
+// 'handle.isFinished': whether the task is done, however it ended.
+int32_t fsh_rt_task_finished(fsh_task *t) {
+  return t && __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == FSH_DONE;
 }
 
 // Drops a JoinHandle: its task runs on, detached, until it is done or the runtime stops.

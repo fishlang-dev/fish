@@ -1486,6 +1486,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       for (const a of e.args) this.expr(cx, a);
       return;
     }
+    // `abort` reads its handle, which stays where it is to be awaited.
+    if (cx.tables.abortCalls.has(e)) {
+      if (e.callee.kind === "member") this.expr(cx, e.callee.object);
+      return;
+    }
     if (cx.tables.joinCalls.has(e)) {
       if (e.callee.kind === "member") this.expr(cx, e.callee.object, `'${PLACE}' moved here: 'join' takes the handle over, as awaiting it would`);
       return;

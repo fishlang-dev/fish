@@ -275,6 +275,9 @@ export type Tables = {
   printCalls: NodeSet<Expr>;
   // `handle.join()` calls, which take the handle over and give it back awaitable as a TaskPanic.
   joinCalls: NodeSet<Expr>;
+  // `handle.abort()` calls and `handle.isFinished` reads.
+  abortCalls: NodeSet<Expr>;
+  finishedReads: NodeSet<Expr>;
   // std:util's `format` calls.
   formatCalls: NodeSet<Expr>;
   // The timer calls written in a program, rewritten into the std's own, and the async arrows
@@ -523,6 +526,8 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     syncFileCalls: new NodeMap<Expr, string>(),
     printCalls: new NodeSet<Expr>(),
     joinCalls: new NodeSet<Expr>(),
+    abortCalls: new NodeSet<Expr>(),
+    finishedReads: new NodeSet<Expr>(),
     formatCalls: new NodeSet<Expr>(),
     timerSets: new NodeSet<Expr>(),
     timerWrappers: new NodeSet<Expr>(),

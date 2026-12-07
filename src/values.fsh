@@ -5900,9 +5900,18 @@ export class Expressions<C extends Context> implements Union<C> {
   }
 
   // `handle.join()`: the task's handle, awaited as giving its value or throwing a TaskPanic.
+  // `handle.abort()` drops the task where it waits, through a borrow of the handle.
   /** @throws {CompileError} */
   private handleCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: HandleType): { type: Type; what: string } {
-    if (callee.name !== "join") throw new CompileError("E0305", `'${this.ctx.typing().show(t)}' has no method '${callee.name}'; ${(this.ctx.typing().rec(t).joined !== undefined) ? "await it" : "it has 'join', and awaiting it gives what the task gave"}`, callee.start, callee.end);
+    if (callee.name === "abort" && this.ctx.typing().rec(t).joined === undefined) {
+      if (this.linked(callee)) throw unsupported("optional chains calling 'abort'", callee);
+      if (e.args.length !== 0) throw new CompileError("E0305", "'abort' takes no arguments", e.start, e.end);
+      const held = this.ctx.held().types.get(callee.object)!;
+      this.loaded(callee.object, held);
+      this.ctx.tables().abortCalls.addId(e.id);
+      return { type: "void", what: "'abort'" };
+    }
+    if (callee.name !== "join") throw new CompileError("E0305", `'${this.ctx.typing().show(t)}' has no method '${callee.name}'; ${(this.ctx.typing().rec(t).joined !== undefined) ? "await it" : "it has 'join', 'abort' and 'isFinished', and awaiting it gives what the task gave"}`, callee.start, callee.end);
     if ((this.ctx.typing().rec(t).joined !== undefined)) throw new CompileError("E0305", "this is already the task's 'join()'; await it", callee.start, callee.end);
     if (this.linked(callee)) throw unsupported("optional chains calling 'join'", callee);
     if (e.args.length !== 0) throw new CompileError("E0305", "'join' takes no arguments", e.start, e.end);
@@ -9833,6 +9842,12 @@ export class Expressions<C extends Context> implements Union<C> {
     if (orKind === "shared") return this.sharedField(e, object as SharedType);
     if (orKind === "block") return this.blockProperty(e, object as BlockType);
     if (orKind === "dyn") return this.dynField(e, object as DynType);
+    if (orKind === "handle" && e.name === "isFinished" && this.ctx.typing().rec(object as HandleType).joined === undefined) {
+      if (this.linked(e)) throw unsupported("optional chains reading 'isFinished'", e);
+      this.loadThrough(e, object, through);
+      this.ctx.tables().finishedReads.addId(e.id);
+      return "boolean";
+    }
     const rx = this.asRegex(object);
     if (rx !== undefined) {
       if (object !== through) this.ctx.coercions().set(e.object, object);
