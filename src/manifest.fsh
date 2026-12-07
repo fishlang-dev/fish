@@ -50,8 +50,9 @@ export type Table = { start: usize; end: usize; keys: Entries };
 // TOML's one-character escapes in a basic string.
 const SIMPLE_ESCAPES = new Map<string, string>([['"', '"'], ["\\", "\\"], ["n", "\n"], ["t", "\t"], ["r", "\r"], ["b", "\b"], ["f", "\f"]]);
 
-// One `[table]` or `[[table]]` header and the keys under it, as written.
-type Section = { name: string; array: boolean; table: Table };
+// One `[table]` or `[[table]]` header and the keys under it, as written, or a table dotted keys
+// such as `a.b = 1` made, `dotted`.
+type Section = { name: string; array: boolean; dotted: boolean; table: Table };
 
 // A position in TOML source and the reading done from it. Every read is through `char`, which gives
 // "" past the end.
@@ -87,6 +88,18 @@ class TomlReader {
     if (this.ahead("\r\n")) this.at++;
     if (this.at < this.src.length && this.char(this.at) !== "\n") throw new CompileError("E0904", "expected the end of the line here", this.at, this.at + 1);
     this.at++;
+  }
+
+  // `a.b.c`, with space allowed around each '.', as a table's name or a key's path.
+  /** @throws {CompileError} */
+  path(this: Mut<this>): Spanned<string>[] {
+    let parts = [this.key(true)];
+    for (this.space(); this.char(this.at) === "."; this.space()) {
+      this.at++;
+      this.space();
+      parts.push(this.key(true));
+    }
+    return parts;
   }
 
   /** @throws {CompileError} */
@@ -138,6 +151,12 @@ class TomlReader {
   /** @throws {CompileError} */
   entry(this: Mut<this>, keys: Mut<Entries>) {
     const k = this.key();
+    this.assign(keys, k);
+  }
+
+  // A key's `= value` into `keys`, the key read already.
+  /** @throws {CompileError} */
+  assign(this: Mut<this>, keys: Mut<Entries>, k: Spanned<string>) {
     this.space();
     if (this.char(this.at) !== "=") throw new CompileError("E0904", "expected '=' after the key", this.at, this.at + 1);
     this.at++;
@@ -228,15 +247,18 @@ function unread(start: usize, what: string): CompileError {
   return new CompileError("E0904", `${what} is TOML Fish doesn't read in a manifest yet`, start, start + 1);
 }
 
-// The TOML a manifest and a lockfile use: comments, `[table]` and `[[array of tables]]` headers,
-// bare and quoted keys, basic and literal strings, integers, booleans and inline tables. Anything
-// else is refused where it starts rather than misread.
+// The TOML a manifest and a lockfile use: comments, `[table]`, `[a.b]` and `[[array of tables]]`
+// headers, bare, quoted and dotted keys, basic and literal strings, integers, booleans and inline
+// tables. Anything else is refused where it starts rather than misread. A dotted key `a.b = 1` under
+// [t] is `b` in the table [t.a], as TOML has it, so a reader finds it as it would under a header.
 /** @throws {CompileError} */
 export function parseToml(src: string): Map<string, Table | Table[]> {
   let r = new TomlReader(src);
-  let sections: Section[] = [{ name: "", array: false, table: { start: 0, end: 0, keys: new Map() } }];
-  // Whether each table named so far is an array of tables.
-  let arrays = new Map<string, boolean>([["", false]]);
+  let sections: Section[] = [{ name: "", array: false, dotted: false, table: { start: 0, end: 0, keys: new Map() } }];
+  // Where each table named so far is in `sections`: an array of tables' last.
+  let at = new Map<string, usize>([["", 0]]);
+  // The section keys go into: the last header's.
+  let current: usize = 0;
   while (r.at < src.length) {
     r.space();
     if (r.char(r.at) === "\n" || r.char(r.at) === "#" || r.ahead("\r\n") || r.at >= src.length) {
@@ -248,24 +270,31 @@ export function parseToml(src: string): Map<string, Table | Table[]> {
       const array = r.char(r.at + 1) === "[";
       r.at += array ? 2 : 1;
       r.space();
-      // `[dependencies.x]` is the one dotted name a manifest has: x's table under [dependencies].
-      let name = r.key(true);
-      while (r.char(r.at) === ".") {
-        r.at++;
-        const part = r.key(true);
-        name = { value: `${name.value}.${part.value}`, start: name.start, end: part.end };
-      }
-      r.space();
+      const parts = r.path();
+      const name = parts.map((p) => p.value).join(".");
       if (!r.ahead(array ? "]]" : "]")) throw new CompileError("E0904", `expected '${array ? "]]" : "]"}' to close the table's name`, r.at, r.at + 1);
       r.at += array ? 2 : 1;
-      const had = arrays.get(name.value);
-      if (had !== undefined && !(array && had)) throw new CompileError("E0904", `the table [${name.value}] is given twice`, start, r.at);
-      arrays.set(name.value, array);
-      sections.push({ name: name.value, array, table: { start, end: r.at, keys: new Map() } });
+      const had = at.get(name);
+      if (had !== undefined && sections[had]!.dotted) throw new CompileError("E0904", `the table [${name}] is given by dotted keys already; give its keys in one place`, start, r.at);
+      if (had !== undefined && !(array && sections[had]!.array)) throw new CompileError("E0904", `the table [${name}] is given twice`, start, r.at);
+      for (let i: usize = 0; i < parts.length; i++) {
+        const parent = parts.slice(0, i as i64).map((p) => p.value).join(".");
+        const k = parts[i]!.value;
+        const holder = at.get(parent);
+        if (holder !== undefined && !sections[holder]!.array && sections[holder]!.table.keys.has(k)) throw new CompileError("E0904", `'${k}' is given ${parent === "" ? "at the top" : `under [${parent}]`} already; give it in one place`, start, r.at);
+      }
+      current = sections.length;
+      at.set(name, current);
+      sections.push({ name, array, dotted: false, table: { start, end: r.at, keys: new Map() } });
       r.endOfLine();
       continue;
     }
-    r.entry(sections[sections.length - 1]!.table.keys);
+    let parts = r.path();
+    const k = parts.pop()!;
+    const into = parts.length === 0 ? current : dottedTable(sections, at, current, parts);
+    const full = sections[into]!.name === "" ? k.value : `${sections[into]!.name}.${k.value}`;
+    if (!sections[into]!.array && [...at.keys()].some((n) => n === full || n.startsWith(`${full}.`))) throw new CompileError("E0904", `'${k.value}' is a table already, [${full}]; give it in one place`, k.start, k.end);
+    r.assign(sections[into]!.table.keys, k);
     r.endOfLine();
   }
   let tables = new Map<string, Table | Table[]>();
@@ -277,6 +306,28 @@ export function parseToml(src: string): Map<string, Table | Table[]> {
     else if (Array.isArray(had)) tables.set(s.name, [...had, s.table]);
   }
   return tables;
+}
+
+// The table a dotted key's `path` names under the section `from`, made when it isn't yet. A table
+// a header made, or a key with a value, can't take keys this way, as TOML has it.
+/** @throws {CompileError} */
+function dottedTable(sections: Mut<Section[]>, at: Mut<Map<string, usize>>, from: usize, path: Ref<Spanned<string>[]>): usize {
+  if (sections[from]!.array) throw unread(path[0]!.start, "a dotted key in an array of tables");
+  let parent = from;
+  for (const part of path) {
+    const name = sections[parent]!.name === "" ? part.value : `${sections[parent]!.name}.${part.value}`;
+    if (sections[parent]!.table.keys.has(part.value)) throw new CompileError("E0904", `'${part.value}' has a value already, so it can't hold keys`, part.start, part.end);
+    const found = at.get(name);
+    if (found !== undefined && sections[found]!.dotted) {
+      parent = found;
+      continue;
+    }
+    if (found !== undefined || [...at.keys()].some((n) => n.startsWith(`${name}.`))) throw new CompileError("E0904", `[${name}] is a table of its own; give its keys under it`, part.start, part.end);
+    parent = sections.length;
+    at.set(name, parent);
+    sections.push({ name, array: false, dotted: true, table: { start: part.start, end: part.end, keys: new Map() } });
+  }
+  return parent;
 }
 
 // What a package's `fish.toml` says, checked: a `[package]` with a name and version, an optional
@@ -398,7 +449,6 @@ export function dependenciesIn(tables: Ref<Map<string, Table | Table[]>>, table:
     const named = tableName.slice(prefix.length as i64);
     // The header's span stands for the key, and the table for its value.
     const key: Spanned<string> = { value: named, start: found.start, end: found.end };
-    if (dependencies.some((d) => d.name === named)) throw new CompileError("E0905", `'${named}' is listed under [${table}] already; give it in one place`, found.start, found.end);
     const value: SpannedValue = { value: found.keys.clone(), start: found.start, end: found.end };
     dependencies.push(dependency(key, value));
   }
