@@ -1,9 +1,10 @@
 // The self-build budget: a fishc builds src cold, as a dev build and as the -O2 release build, each
-// under /usr/bin/time -l (macOS's) with --timings and FISH_USAGE=1 in an empty FISH_CACHE_DIR
+// under /usr/bin/time (macOS's -l, or GNU's -v on Linux) with --timings and FISH_USAGE=1 in an empty FISH_CACHE_DIR
 // holding only a copy of stage 0. Prints each stage's wall and CPU time and the peaks of fishc and
 // clang as it ended, then each build's wall time, CPU time, peak resident (fishc or any clang),
-// fishc's peak footprint and the binary's size, against the targets in benchmarks/budget.json and
-// the baseline in benchmarks/budget-baseline.json. A target missed is reported; the exit code is 1
+// fishc's peak footprint (macOS only) and the binary's size, against the targets in
+// benchmarks/budget.json and this OS's baseline in benchmarks/budget-baseline.json, which keeps one
+// per OS since each reads its peak its own way. A target missed is reported; the exit code is 1
 // only when a build's totals are worse than the baseline by more than budget.json's noise. A
 // stage's own numbers are marked, not gated, since an item may move work from one stage to
 // another. `--record` writes this run as the baseline. The baseline is one machine's: a run on
@@ -15,13 +16,15 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { measuredBy, timeFlag } from "./measure.fsh";
 import { cacheDir, hostKey } from "./stage0.fsh";
 
 type Phase = { stage: string; ms: f64; cpu: f64; peak: i64; children: i64 };
 type Build = { kind: string; wall: f64; cpu: f64; peak: i64; footprint: i64; size: i64; phases: Phase[] };
 type FileRow = { file: string; parse: f64; check: f64; codegen: f64; instances: i64 };
 type Timed = { files: FileRow[] };
-type Baseline = { machine: string; commit: string; recorded: string; builds: Build[] };
+type Baseline = { os: string; machine: string; commit: string; recorded: string; builds: Build[] };
+type Baselines = { baselines: Baseline[] };
 type Noise = { time: f64; seconds: f64; memory: f64; bytes: i64; size: f64 };
 type Budget = { wall: f64[]; peak: i64[]; noise: Noise };
 
@@ -43,12 +46,8 @@ function output(cmd: string, args: string[], cwd: string): string {
 }
 
 function machine(): string {
-  return `${hostKey()}, ${output("sysctl", ["-n", "machdep.cpu.brand_string"], ".")}, ${availableParallelism()} cores`;
-}
-
-function number(text: string, pattern: RegExp): f64 {
-  const m = pattern.exec(text);
-  return m === null ? -1 : parseFloat(m![0]!.split(" ")[0]!) ?? -1;
+  const cpu = process.platform === "linux" ? output("sh", ["-c", "sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -n 1"], ".") : output("sysctl", ["-n", "machdep.cpu.brand_string"], ".");
+  return `${hostKey()}, ${cpu}, ${availableParallelism()} cores`;
 }
 
 // Each `--timings` line's stage and ms, joined with FISH_USAGE's line for the same stage.
@@ -102,16 +101,13 @@ function measured(fishc: string, src: string, kind: string, json: boolean): Buil
     const started = performance.now();
     const timings = join(cache, "timings.json");
     const asJson = json ? `--timings-json "${timings}"` : "";
-    const r = spawnSync("sh", ["-c", `FISH_CACHE_DIR="$2" FISH_USAGE=1 /usr/bin/time -l "$0" build main.fsh ${release} --timings ${asJson} -o "$3" 2> "$1" > /dev/null`, fishc, log, cache, out], { cwd: src });
+    const r = spawnSync("sh", ["-c", `FISH_CACHE_DIR="$2" FISH_USAGE=1 /usr/bin/time ${timeFlag(process.platform)} "$0" build main.fsh ${release} --timings ${asJson} -o "$3" 2> "$1" > /dev/null`, fishc, log, cache, out], { cwd: src });
     const err = readFileSync(log, "utf8");
     if (r.status !== 0) fail(`the ${kind} build exited with ${r.status ?? -1}:\n${err.slice(-4000)}`);
     console.log(`  done in ${Math.round((performance.now() - started) / 1000)}s`);
     if (json) costliest(timings, 10);
-    const real = number(err, /([\d.]+) real/);
-    const cpu = number(err, /([\d.]+) user/) + number(err, /([\d.]+) sys/);
-    const peak = number(err, /(\d+) +maximum resident set size/) as i64;
-    const footprint = number(err, /(\d+) +peak memory footprint/) as i64;
-    return { kind, wall: real, cpu, peak, footprint, size: statSync(out).size as i64, phases: phasesOf(err) };
+    const m = measuredBy(process.platform, err);
+    return { kind, wall: m.wall, cpu: m.cpu, peak: m.peak, footprint: m.footprint, size: statSync(out).size as i64, phases: phasesOf(err) };
   } finally {
     rmSync(cache, { recursive: true, force: true });
   }
@@ -185,13 +181,18 @@ function compared(b: Ref<Build>, base: Build | undefined, budget: Ref<Budget>): 
   return worse;
 }
 
-function written(b: Ref<Baseline>): string {
-  const builds = b.builds.map((x) => `    ${JSON.stringify(x)}`).join(",\n");
-  return `{\n  "machine": ${JSON.stringify(b.machine)},\n  "commit": ${JSON.stringify(b.commit)},\n  "recorded": ${JSON.stringify(b.recorded)},\n  "builds": [\n${builds}\n  ]\n}\n`;
+function written(all: Ref<Baseline[]>): string {
+  const one = (b: Ref<Baseline>): string => {
+    const builds = b.builds.map((x) => `        ${JSON.stringify(x)}`).join(",\n");
+    return `    {\n      "os": ${JSON.stringify(b.os)},\n      "machine": ${JSON.stringify(b.machine)},\n      "commit": ${JSON.stringify(b.commit)},\n      "recorded": ${JSON.stringify(b.recorded)},\n      "builds": [\n${builds}\n      ]\n    }`;
+  };
+  return `{\n  "baselines": [\n${all.map((b) => one(b)).join(",\n")}\n  ]\n}\n`;
 }
 
 function main(): void throws IoError | Error | JsonError {
-  if (process.platform !== "darwin") fail("the budget reads macOS's /usr/bin/time -l; on another system it has no numbers to read yet");
+  const os = process.platform;
+  if (os !== "darwin" && os !== "linux") fail(`the budget reads macOS's or GNU's /usr/bin/time, and this is ${os}`);
+  if (os === "linux" && spawnSync("/usr/bin/time", ["-v", "true"]).status !== 0) fail("the budget reads GNU time's -v report, and /usr/bin/time isn't GNU time; install it, as in 'sudo apt install time'");
   const args = process.argv.slice(2);
   const root = join(import.meta.dir, "..");
   const fishc = resolve(option(args, "--fishc") ?? join(root, "build", "fishc"));
@@ -201,12 +202,14 @@ function main(): void throws IoError | Error | JsonError {
   const budget = JSON.parse<Budget>(readFileSync(join(root, "benchmarks", "budget.json"), "utf8"));
   const baselineFile = join(root, "benchmarks", "budget-baseline.json");
   const here = machine();
+  const all: Baseline[] = existsSync(baselineFile) ? JSON.parse<Baselines>(readFileSync(baselineFile, "utf8")).baselines : [];
   let base: Baseline | undefined = undefined;
-  if (existsSync(baselineFile)) {
-    const b = JSON.parse<Baseline>(readFileSync(baselineFile, "utf8"));
-    if (b.machine === here) base = b;
-    else console.log(`the baseline is ${b.machine}'s and this is ${here}: nothing is compared`);
-  } else console.log("no baseline recorded yet: record one with --record");
+  for (const b of all) {
+    if (b.os !== os) continue;
+    if (b.machine === here) base = b.clone();
+    else console.log(`the ${os} baseline is ${b.machine}'s and this is ${here}: nothing is compared`);
+  }
+  if (!all.some((b) => b.os === os)) console.log(`no ${os} baseline recorded yet: record one with --record`);
   let builds: Build[] = [];
   const json = writesJson(fishc);
   for (const kind of KINDS) if (only === undefined || only! === kind) builds.push(measured(fishc, join(root, "src"), kind, json));
@@ -221,7 +224,9 @@ function main(): void throws IoError | Error | JsonError {
     if (base !== undefined) for (const x of base!.builds) if (!builds.some((b) => b.kind === x.kind)) kept.push(x.clone());
     for (const b of builds) kept.push(b.clone());
     const commit = output("git", ["rev-parse", "--short", "HEAD"], root);
-    writeFileSync(baselineFile, written({ machine: here, commit, recorded: new Date().toISOString(), builds: kept }));
+    let others: Baseline[] = all.filter((b) => b.os !== os);
+    others.push({ os, machine: here, commit, recorded: new Date().toISOString(), builds: kept });
+    writeFileSync(baselineFile, written(others));
     console.log(`\nrecorded the baseline in ${baselineFile}`);
     return;
   }
