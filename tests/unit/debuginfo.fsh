@@ -1,5 +1,5 @@
-// `fishc build -g`, DWARF line tables mapping the program's
-// instructions to `.fsh` lines, each IR read from the native fishc's `--emit-llvm`.
+// `fishc build -g`, DWARF line tables mapping the program's instructions to `.fsh` lines and
+// variables describing its parameters and locals, each IR read from the native fishc's `--emit-llvm`.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -60,12 +60,37 @@ test("-g gives each of the program's functions a subprogram, and each call its .
   const root = scratch("fish-debuginfo-");
   const file = place(root, "lines", [["main.fsh", program()]]);
   const ir = emitted(file, ["-g"]);
-  assert(ir.includes("emissionKind: LineTablesOnly"), "no LineTablesOnly");
+  assert(ir.includes("emissionKind: FullDebug"), "no FullDebug");
   assert(/!DIFile\(filename: "main\.fsh", directory: "[^"]*lines"\)/.test(ir), "no DIFile for main.fsh");
   assert(/!DISubprogram\(name: "add", linkageName: "fsh\.add", [^)]*line: 1,/.test(ir), "no subprogram for add");
   assert(/!DISubprogram\(name: "main", linkageName: "fsh\.main", [^)]*line: 5,/.test(ir), "no subprogram for main");
   assert(lineOf(ir, 'call i64 @"fsh.add"') === 6, "the call's line");
   assert(lineOf(ir, "@llvm.sadd.with.overflow.i64") === 2, "the add's line");
+  assert(!ir.includes(";fsh."), "a ;fsh. comment");
+  removed(root);
+}, { timeout: 120_000 });
+
+test("-g describes each parameter and local with its name, line and type", () => {
+  const root = scratch("fish-debuginfo-");
+  const file = place(root, "variables", [["main.fsh", `type Point = { x: i64; y: f64 };
+
+function add(a: i64, b: u8): i64 {
+  const p: Point = { x: a, y: 1.5 };
+  return p.x + (b as i64);
+}
+
+function main() {
+  const flag = true;
+  console.log(add(1, 2), flag);
+}
+`]]);
+  const ir = emitted(file, ["-g"]);
+  assert(/!DILocalVariable\(name: "a", arg: 1, scope: ![0-9]+, file: ![0-9]+, line: 3, type: !DIBasicType\(name: "i64", size: 64, encoding: DW_ATE_signed\)\)/.test(ir), "no variable for a");
+  assert(/!DILocalVariable\(name: "b", arg: 2, [^\n]*encoding: DW_ATE_unsigned\)\)/.test(ir), "no variable for b");
+  assert(/!DILocalVariable\(name: "p", scope: [^\n]*line: 4, type: !DICompositeType\(tag: DW_TAG_structure_type, [^\n]*name: "x", [^\n]*name: "y", baseType: !DIBasicType\(name: "number", size: 64, encoding: DW_ATE_float\)/.test(ir), "no structure for p");
+  assert(/!DILocalVariable\(name: "flag", [^\n]*line: 9, type: !DIBasicType\(name: "boolean", size: 8, encoding: DW_ATE_boolean\)\)/.test(ir), "no variable for flag");
+  assert(ir.includes("call void @llvm.dbg.declare(metadata ptr %"), "no llvm.dbg.declare");
+  assert(ir.includes("declare void @llvm.dbg.declare(metadata, metadata, metadata)"), "llvm.dbg.declare isn't declared");
   assert(!ir.includes(";fsh."), "a ;fsh. comment");
   removed(root);
 }, { timeout: 120_000 });
@@ -170,6 +195,21 @@ test("lldb stops at a breakpoint on a .fsh line", () => {
   const out = text(session.stdout);
   assert(out.includes("Breakpoint 1: where = prog`main + "), `lldb said:\n${out}`);
   assert(/frame #0: .* prog`main at main\.fsh:6:13/.test(out), `lldb said:\n${out}`);
+  removed(root);
+}, { timeout: 120_000 });
+
+test("lldb shows a parameter's and a local's values", () => {
+  if (Bun.which("lldb") === null) {
+    console.log("skip: no lldb on PATH");
+    return;
+  }
+  const root = scratch("fish-debuginfo-");
+  const file = place(root, "values", [["main.fsh", program()]]);
+  const dir = join(root, "values");
+  assert(fishc(dir, ["build", file, "-g", "-o", "prog"]).code === 0, "the build failed");
+  const session = spawnSync("lldb", ["-b", "-o", "b main.fsh:2", "-o", "run", "-o", "frame variable", "-o", "kill", "prog"], { cwd: dir });
+  const out = text(session.stdout);
+  assert(/\(i64\) a = 1\b/.test(out) && /\(i64\) b = 2\b/.test(out), `lldb said:\n${out}`);
   removed(root);
 }, { timeout: 120_000 });
 
