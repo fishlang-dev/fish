@@ -8393,7 +8393,8 @@ int64_t fsh_rt_budget_new(int64_t max_bytes, int64_t max_tasks, int64_t max_cpu_
   memset(b, 0, sizeof *b);
   b->refs = 1;
   b->max_bytes = max_bytes;
-  b->max_tasks = max_tasks;
+  // The handler's own task counts, so the limit is on the tasks it spawns besides.
+  b->max_tasks = max_tasks > 0 ? max_tasks + 1 : 0;
   b->max_cpu_ns = max_cpu_ms * 1000000;
   b->signal = fsh_rt_signal_new();
   return (int64_t)(intptr_t)b;
