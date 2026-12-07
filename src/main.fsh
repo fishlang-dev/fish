@@ -882,9 +882,9 @@ function nativeBuild(session: Ref<BuildSession>, release: boolean, leaks: boolea
   return process.platform === "darwin" && process.arch === "arm64";
 }
 
-// The units' objects with every IR unit compiled by the native backend. A build's IR units are all
-// native or all clang's, since the two pass aggregates differently, so a unit the native backend
-// refuses or fails on sends them all back to clang, unless FISH_NATIVE_STRICT=1 makes that an error.
+// The units' objects with every IR unit compiled by the native backend. Its objects and clang's
+// pass arguments alike, so a unit the native backend refuses or fails on goes to clang alone, unless
+// FISH_NATIVE_STRICT=1 makes that an error.
 /** @throws {Error | IoError} */
 function nativeObjects(session: Mut<BuildSession>, units: Ref<Unit[]>, known: Mut<Map<string, string[]>>): string[] {
   let native: Unit[] = [];
@@ -893,7 +893,10 @@ function nativeObjects(session: Mut<BuildSession>, units: Ref<Unit[]>, known: Mu
     return knownObjects(session, native, known);
   } catch (e) {
     if (!(e instanceof Error) || !e.message.startsWith("the native backend failed") || process.env.FISH_NATIVE_STRICT === "1") throw e;
-    return knownObjects(session, units, known);
+    // Every object the native backend did make is in the cache by now; the rest go to clang.
+    let mixed: Unit[] = [];
+    for (let i: usize = 0; i < units.length; i++) mixed.push(isIr(units[i]!) && !existsSync(objectPath(session, native[i]!)) ? units[i]!.clone() : native[i]!.clone());
+    return knownObjects(session, mixed, known);
   }
 }
 

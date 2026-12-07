@@ -1,10 +1,11 @@
 // The native backend's arm64 code: each function the IR reader reads lowered with no optimization,
 // scalar values in callee-saved registers as a linear scan gives them out and every other value in
-// a frame slot, every operation through scratch registers. Calls follow AAPCS64 for scalars, as
-// Darwin lays them out; an aggregate goes by pointer to the caller's copy, and one returned goes
-// through `x8`. The frame keeps `sp` fixed from the prologue on and saves fp, lr and the register
-// pairs it uses, so compact unwind's frame mode describes every function, and each function's
-// invokes make its LSDA.
+// a frame slot, every operation through scratch registers. Calls follow AAPCS64 as LLVM lowers it
+// for Darwin, so clang's objects and these call each other: an aggregate by value splits into its
+// scalars, and one returned comes back in registers when they hold it and through `x8` when they
+// don't. The frame keeps `sp` fixed from the prologue on and saves fp, lr and the register pairs
+// it uses, so compact unwind's frame mode describes every function, and each function's invokes
+// make its LSDA.
 import {
   B_ADD, B_AND, B_ASHR, B_FADD, B_FDIV, B_FMUL, B_FREM, B_FSUB, B_LSHR, B_MUL, B_OR, B_SDIV, B_SHL, B_SREM, B_SUB, B_UDIV, B_UREM, B_XOR,
   C_BITCAST, C_FPEXT, C_FPTOSI, C_FPTOUI, C_FPTRUNC, C_SEXT, C_SITOFP, C_TRUNC, C_UITOFP, C_ZEXT,
@@ -13,7 +14,7 @@ import {
   Ir, K_ARRAY, K_DOUBLE, K_FLOAT, K_INT, K_PTR, K_STRUCT, O_BLOB, O_INT, O_LABEL, O_LOCAL, O_SYM, O_ZERO,
   P_EQ, P_NE, P_SGE, P_SGT, P_SLE, P_SLT, P_UGE, P_UGT, P_ULE, P_ULT,
   R_ADD, R_AND, R_MAX, R_MIN, R_NAND, R_OR, R_SUB, R_UMAX, R_UMIN, R_XCHG, R_XOR,
-  refuse, T_I1, T_I128, T_I32, T_I64, T_PTR, T_VOID, V_ALLOCA,
+  refuse, T_DOUBLE, T_FLOAT, T_I1, T_I128, T_I32, T_I64, T_PTR, T_VOID, V_ALLOCA,
 } from "./irread.fsh";
 
 // Registers. 31 is sp as a base and as an add's operand, xzr elsewhere.
@@ -90,6 +91,24 @@ export class Code {
   // x19/x20 on up in bits 0-4, d8/d9 on up in bits 8-11.
   funcSaves: i64[] = [];
   lsda: u8[] = [];
+}
+
+// Where a call's arguments go, leaf by leaf (a scalar argument is one leaf at offset 0): each
+// leaf's argument, offset in it, type, and place, a register (0-7 x, 32-39 d) or 64 plus its offset
+// in the outgoing stack area; then the stack bytes in all.
+export class Places {
+  arg: i64[] = [];
+  off: i64[] = [];
+  type: i64[] = [];
+  at: i64[] = [];
+  stack: i64 = 0;
+
+  add(this: Mut<this>, arg: i64, off: i64, type: i64, at: i64): void {
+    this.arg.push(arg);
+    this.off.push(off);
+    this.type.push(type);
+    this.at.push(at);
+  }
 }
 
 export class Lowering {
@@ -768,7 +787,7 @@ export class Lowering {
       }
     }
     const returns = this.ir.f.returns;
-    if (this.isAgg(returns)) this.sret = this.temp(8, 8);
+    if (this.isAgg(returns) && !this.inRegisters(returns)) this.sret = this.temp(8, 8);
     this.scratchTop = (this.top + 15) / 16 * 16;
     this.scratchBase = this.scratchTop;
     this.scratchEnd = this.scratchTop;
@@ -1147,127 +1166,205 @@ export class Lowering {
     return at;
   }
 
-  // Each parameter from its register or the caller's stack into its slot.
+  // Each parameter from its registers or the caller's stack into its home: an aggregate leaf by
+  // leaf into its slot, as `places` lays them out.
   parameters(this: Mut<this>): void {
-    let ngrn: i64 = 0;
-    let nsrn: i64 = 0;
-    let stack: i64 = 0;
-    for (let k: usize = 0; k < this.ir.f.params.length; k++) {
-      const v = this.ir.f.params[k]!;
+    let types: i64[] = [];
+    for (const v of this.ir.f.params) types.push(this.ir.f.vty[v as usize]!);
+    const pl = this.places(types, -1);
+    for (let j: usize = 0; j < pl.at.length; j++) {
+      const v = this.ir.f.params[pl.arg[j]! as usize]!;
       const t = this.ir.f.vty[v as usize]!;
+      const lt = pl.type[j]!;
+      const at = pl.at[j]!;
       if (this.isAgg(t)) {
-        let p = X9;
-        if (ngrn < 8) {
-          p = ngrn;
-          ngrn++;
-        } else {
-          stack = (stack + 7) / 8 * 8;
-          this.mem(LDRX, X16, FP, 16 + stack);
-          stack += 8;
-          p = X16;
-        }
-        // The caller's copy is read through p; x9 and x17 are the copy's own scratch.
-        if (p === X9) refuse("an aggregate parameter in x9");
-        this.copy(SP, this.slotOf(v), p, 0, this.size(t));
+        const s = this.slotOf(v) + pl.off[j]!;
+        if (at >= 64) this.copy(SP, s, FP, 16 + at - 64, this.size(lt));
+        else this.leafFrom(lt, at, SP, s);
       } else if (t === T_I128) {
-        // Darwin takes the next two registers, even or odd.
         const s = this.slotOf(v);
-        if (ngrn <= 6) {
-          this.mem(STRX, ngrn, SP, s);
-          this.mem(STRX, ngrn + 1, SP, s + 8);
-          ngrn += 2;
-        } else {
-          ngrn = 8;
-          stack = (stack + 15) / 16 * 16;
-          this.copy(SP, s, FP, 16 + stack, 16);
-          stack += 16;
-        }
-      } else if (this.isFloat(t)) {
-        const single = this.kind(t) === K_FLOAT;
-        if (nsrn < 8) {
-          this.fstore(v, nsrn, single);
-          nsrn++;
-        } else {
-          const size = this.size(t);
-          stack = (stack + size - 1) / size * size;
-          this.take(v, t, FP, 16 + stack);
-          stack += size;
-        }
-      } else {
-        const bits = this.bits(t);
-        if (ngrn < 8) {
-          this.zeroExtend(X9, ngrn, bits);
-          this.store(v, X9);
-          ngrn++;
-        } else {
-          const size = this.size(t);
-          stack = (stack + size - 1) / size * size;
-          this.take(v, t, FP, 16 + stack);
-          stack += size;
-        }
+        if (at >= 64) this.copy(SP, s, FP, 16 + at - 64, 16);
+        else this.leafFrom(lt, at, SP, s);
+      } else if (at >= 64) this.take(v, t, FP, 16 + at - 64);
+      else if (at >= 32) this.fstore(v, at - 32, this.kind(t) === K_FLOAT);
+      else {
+        this.zeroExtend(X9, at, this.bits(t));
+        this.store(v, X9);
       }
     }
   }
 
-  // The stack bytes a call's arguments take.
-  argumentBytes(this: Mut<this>, i: i64): i64 {
-    const a = this.arguments(i);
-    return a[a.length - 1]!;
+  // A leaf of type `t` from its register `at` (0-7 x, from x`at` and the next for an i128; 32-39
+  // d) stored at `base + off`.
+  leafFrom(this: Mut<this>, t: i64, at: i64, base: i64, off: i64): void {
+    if (at >= 32) this.mem(this.kind(t) === K_FLOAT ? STRS : STRD, at - 32, base, off);
+    else if (t === T_I128) {
+      this.mem(STRX, at, base, off);
+      this.mem(STRX, at + 1, base, off + 8);
+    } else this.mem(this.storeOp(this.size(t)), at, base, off);
   }
 
-  // Where each argument of call `i` goes: per argument, a register (0-7 x, 32-39 d, 64+ a
-  // stack offset), then the stack bytes in all.
-  arguments(this: Mut<this>, i: i64): i64[] {
-    const count = this.callArgs(i);
-    const fixed = this.ir.f.iaux2[i as usize]!;
-    let out: i64[] = [];
+  // A leaf of type `t` loaded from `base + off` into its register `at`, zero-extended.
+  leafTo(this: Mut<this>, t: i64, at: i64, base: i64, off: i64): void {
+    if (at >= 32) this.mem(this.kind(t) === K_FLOAT ? LDRS : LDRD, at - 32, base, off);
+    else if (t === T_I128) {
+      this.mem(LDRX, at, base, off);
+      this.mem(LDRX, at + 1, base, off + 8);
+    } else this.mem(this.loadOp(this.size(t)), at, base, off);
+  }
+
+  // The scalars an aggregate of type `t` at `off` splits into, as LLVM passes and returns one by
+  // value: each leaf's offset and type, pushed in pairs in the order of its fields.
+  leaves(t: i64, off: i64, out: Mut<i64[]>): void {
+    const k = this.kind(t);
+    if (k === K_STRUCT) {
+      for (let i: i64 = 0; i < this.ir.tcount[t as usize]!; i++) this.leaves(this.ir.fieldType(t, i), off + this.ir.fieldOffset(t, i), out);
+      return;
+    }
+    if (k === K_ARRAY) {
+      const e = this.ir.telem[t as usize]!;
+      for (let i: i64 = 0; i < this.ir.tbits[t as usize]!; i++) this.leaves(e, off + i * this.size(e), out);
+      return;
+    }
+    out.push(off);
+    out.push(t);
+  }
+
+  // Whether an aggregate of type `t` comes back in registers, x0-x7 and d0-d7 in the order of its
+  // leaves, rather than through the memory `x8` points at: when every leaf has a register.
+  inRegisters(t: i64): boolean {
+    let ls: i64[] = [];
+    this.leaves(t, 0, ls);
+    let ints: i64 = 0;
+    let floats: i64 = 0;
+    for (let j: usize = 1; j < ls.length; j += 2) {
+      const lt = ls[j]!;
+      if (this.isFloat(lt)) floats++;
+      else ints += lt === T_I128 ? 2 : 1;
+    }
+    return ints <= 8 && floats <= 8;
+  }
+
+  // An aggregate of type `t` at `base + off` moved between memory and the return registers, leaf by
+  // leaf: loaded into them when `load`, else stored from them.
+  returned(this: Mut<this>, t: i64, base: i64, off: i64, load: boolean): void {
+    let ls: i64[] = [];
+    this.leaves(t, 0, ls);
+    let ngrn: i64 = 0;
+    let nsrn: i64 = 0;
+    for (let j: usize = 0; j < ls.length; j += 2) {
+      const lt = ls[j + 1]!;
+      let at: i64 = 0;
+      if (this.isFloat(lt)) {
+        at = 32 + nsrn;
+        nsrn++;
+      } else {
+        at = ngrn;
+        ngrn += lt === T_I128 ? 2 : 1;
+      }
+      if (load) this.leafTo(lt, at, base, off + ls[j]!);
+      else this.leafFrom(lt, at, base, off + ls[j]!);
+    }
+  }
+
+  // Where arguments of `types` go, the variadic ones from `fixed` on (-1 for none), as LLVM lowers
+  // them for Darwin's AAPCS64: an aggregate splits into its leaves, each taking the next register
+  // of its kind or the stack as a scalar would; an i128 takes two registers, even or odd. An array
+  // of i64s, pointers, floats or doubles alone goes whole into consecutive registers, or else all
+  // onto the stack with no register of its kind left for later arguments.
+  places(types: Ref<i64[]>, fixed: i64): Places {
+    let pl = new Places();
     let ngrn: i64 = 0;
     let nsrn: i64 = 0;
     let stack: i64 = 0;
-    for (let k: i64 = 0; k < count; k++) {
-      const o = this.operandOf(i, k + 1);
-      const t = this.opType(o);
-      if (fixed >= 0 && k >= fixed) {
+    for (let k: usize = 0; k < types.length; k++) {
+      const t = types[k]!;
+      if (fixed >= 0 && (k as i64) >= fixed) {
+        if (this.isAgg(t)) refuse("an aggregate passed to a variadic function");
         const a: i64 = t === T_I128 ? 16 : 8;
         stack = (stack + a - 1) / a * a;
-        out.push(64 + stack);
+        pl.add(k as i64, 0, t, 64 + stack);
         stack += a;
         continue;
       }
-      if (t === T_I128) {
-        if (ngrn <= 6) {
-          out.push(ngrn);
-          ngrn += 2;
-        } else {
-          ngrn = 8;
-          stack = (stack + 15) / 16 * 16;
-          out.push(64 + stack);
-          stack += 16;
+      let ls: i64[] = [];
+      if (this.isAgg(t)) this.leaves(t, 0, ls);
+      else {
+        ls.push(0);
+        ls.push(t);
+      }
+      const block = this.blockKind(t, ls);
+      if (block !== 0) {
+        const n = (ls.length / 2) as i64;
+        if ((block === 1 ? ngrn : nsrn) + n <= 8) {
+          for (let j: usize = 0; j < ls.length; j += 2) {
+            if (block === 1) pl.add(k as i64, ls[j]!, ls[j + 1]!, ngrn++);
+            else pl.add(k as i64, ls[j]!, ls[j + 1]!, 32 + nsrn++);
+          }
+          continue;
         }
-      } else if (this.isFloat(t)) {
-        if (nsrn < 8) {
-          out.push(32 + nsrn);
-          nsrn++;
+        if (block === 1) ngrn = 8;
+        else nsrn = 8;
+        const a: i64 = this.ir.talign[t as usize]! < 16 ? this.ir.talign[t as usize]! : 16;
+        stack = (stack + a - 1) / a * a;
+        for (let j: usize = 0; j < ls.length; j += 2) pl.add(k as i64, ls[j]!, ls[j + 1]!, 64 + stack + ls[j]!);
+        stack += this.size(t);
+        continue;
+      }
+      for (let j: usize = 0; j < ls.length; j += 2) {
+        const lt = ls[j + 1]!;
+        let at: i64 = 0;
+        if (lt === T_I128) {
+          if (ngrn <= 6) {
+            at = ngrn;
+            ngrn += 2;
+          } else {
+            ngrn = 8;
+            stack = (stack + 15) / 16 * 16;
+            at = 64 + stack;
+            stack += 16;
+          }
+        } else if ((this.isFloat(lt) ? nsrn : ngrn) < 8) {
+          if (this.isFloat(lt)) at = 32 + nsrn++;
+          else at = ngrn++;
         } else {
-          const size = this.size(t);
+          const size = this.size(lt);
           stack = (stack + size - 1) / size * size;
-          out.push(64 + stack);
+          at = 64 + stack;
           stack += size;
         }
-      } else {
-        if (ngrn < 8) {
-          out.push(ngrn);
-          ngrn++;
-        } else {
-          const size = this.isAgg(t) ? 8 : this.size(t);
-          stack = (stack + size - 1) / size * size;
-          out.push(64 + stack);
-          stack += size;
-        }
+        pl.add(k as i64, ls[j]!, lt, at);
       }
     }
-    out.push(stack);
-    return out;
+    pl.stack = stack;
+    return pl;
+  }
+
+  // For an array argument whose leaves are all of one kind LLVM keeps together, that kind: 1 for
+  // i64s and pointers, 2 for floats or doubles; else 0.
+  blockKind(t: i64, ls: Ref<i64[]>): i64 {
+    if (this.kind(t) !== K_ARRAY || ls.length === 0) return 0;
+    const first = ls[1]!;
+    for (let j: usize = 1; j < ls.length; j += 2) {
+      const lt = ls[j]!;
+      const same = lt === first || ((lt === T_I64 || lt === T_PTR) && (first === T_I64 || first === T_PTR));
+      if (!same) return 0;
+    }
+    if (first === T_I128) refuse("an array of i128 passed by value");
+    if (first === T_I64 || first === T_PTR) return 1;
+    return first === T_FLOAT || first === T_DOUBLE ? 2 : 0;
+  }
+
+  // The places of call `i`'s arguments.
+  arguments(i: i64): Places {
+    let types: i64[] = [];
+    for (let k: i64 = 0; k < this.callArgs(i); k++) types.push(this.opType(this.operandOf(i, k + 1)));
+    return this.places(types, this.ir.f.iaux2[i as usize]!);
+  }
+
+  // The stack bytes a call's arguments take.
+  argumentBytes(i: i64): i64 {
+    return this.arguments(i).stack;
   }
 
   // How many arguments call `i` passes: its operands after the callee, less an invoke's labels.
@@ -1894,9 +1991,12 @@ export class Lowering {
 
   ret(this: Mut<this>, o0: i64, ty: i64): void {
     if (ty !== T_VOID) {
-      if (this.isAgg(ty)) {
+      if (this.isAgg(ty) && this.sret >= 0) {
         this.mem(LDRX, X16, SP, this.sret);
         this.put(o0, X16, 0);
+      } else if (this.isAgg(ty)) {
+        const at = this.aggregate(o0);
+        this.returned(ty, SP, at, true);
       } else if (ty === T_I128) this.pair(o0, X0, X1);
       else if (this.isFloat(ty)) this.fvalue(o0, 0, this.kind(ty) === K_FLOAT);
       else this.value(o0, X0);
@@ -1922,7 +2022,8 @@ export class Lowering {
       this.intrinsic(this.ir.symbolText(this.opValue(o0)), o0, res, ty);
       return;
     }
-    const places = this.arguments(i);
+    const pl = this.arguments(i);
+    const fixed = this.ir.f.iaux2[i as usize]!;
     // Aggregate arguments made from constants get their temporaries first, then the stack
     // arguments are stored, then the registers loaded, so nothing clobbers an argument register.
     let aggAt: i64[] = new Array(count as usize).fill(-1 as i64);
@@ -1930,37 +2031,41 @@ export class Lowering {
       const o = o0 + 1 + k;
       if (this.isAgg(this.opType(o))) aggAt[k as usize] = this.aggregate(o);
     }
-    for (let k: i64 = 0; k < count; k++) {
-      const p = places[k as usize]!;
+    for (let j: usize = 0; j < pl.at.length; j++) {
+      const p = pl.at[j]!;
       if (p < 64) continue;
+      const k = pl.arg[j]!;
       const o = o0 + 1 + k;
       const t = this.opType(o);
-      if (this.isAgg(t)) {
-        this.addImm(X9, SP, aggAt[k as usize]!);
-        this.mem(STRX, X9, SP, p - 64);
-      } else if (t === T_I128) {
+      if (this.isAgg(t)) this.copy(SP, p - 64, SP, aggAt[k as usize]! + pl.off[j]!, this.size(pl.type[j]!));
+      else if (t === T_I128) {
         this.pair(o, X9, X10);
         this.mem(STRX, X9, SP, p - 64);
         this.mem(STRX, X10, SP, p - 64 + 8);
       } else {
         this.value(o, X9);
-        const fixed = this.ir.f.iaux2[i as usize]!;
         const variadic = fixed >= 0 && k >= fixed;
         this.mem(variadic ? STRX : this.storeOp(this.size(t)), X9, SP, p - 64);
       }
     }
-    for (let k: i64 = 0; k < count; k++) {
-      const p = places[k as usize]!;
+    for (let j: usize = 0; j < pl.at.length; j++) {
+      const p = pl.at[j]!;
       if (p >= 64) continue;
+      const k = pl.arg[j]!;
       const o = o0 + 1 + k;
       const t = this.opType(o);
-      if (p >= 32) this.fvalue(o, p - 32, this.kind(t) === K_FLOAT);
-      else if (this.isAgg(t)) this.addImm(p, SP, aggAt[k as usize]!);
+      if (this.isAgg(t)) this.leafTo(pl.type[j]!, p, SP, aggAt[k as usize]! + pl.off[j]!);
+      else if (p >= 32) this.fvalue(o, p - 32, this.kind(t) === K_FLOAT);
       else if (t === T_I128) this.pair(o, p, p + 1);
-      else this.value(o, p);
+      else {
+        this.value(o, p);
+        // A `signext` argument narrower than 32 bits goes sign-extended, as the callee may assume.
+        if (this.bits(t) < 32 && this.ir.f.signedArgs.includes(o)) this.signExtend(p, p, this.bits(t));
+      }
     }
+    // An aggregate result that has no registers enough comes back through memory `x8` points at.
     let sretAt: i64 = -1;
-    if (this.isAgg(ty)) {
+    if (this.isAgg(ty) && !this.inRegisters(ty)) {
       sretAt = res >= 0 ? this.slotOf(res) : this.scratch(this.size(ty), this.ir.talign[ty as usize]!);
       this.addImm(X8, SP, sretAt);
     }
@@ -1976,7 +2081,9 @@ export class Lowering {
       this.siteAt.push(this.here() - 1);
       this.siteLabel.push(this.opValue(after + 1));
     }
-    if (res >= 0 && !this.isAgg(ty)) {
+    if (res >= 0 && this.isAgg(ty)) {
+      if (sretAt < 0) this.returned(ty, SP, this.slotOf(res), false);
+    } else if (res >= 0) {
       if (ty === T_I128) this.storePair(res, X0, X1);
       else if (this.isFloat(ty)) this.fstore(res, 0, this.kind(ty) === K_FLOAT);
       else {
