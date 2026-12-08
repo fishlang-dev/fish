@@ -21,6 +21,50 @@ export function randomUUID(): string {
   let b = randomBytes(16);
   b[6] = (b[6] & 0x0F) | 0x40;
   b[8] = (b[8] & 0x3F) | 0x80;
+  return uuidText(b);
+}
+
+// The last version 7 UUID's millisecond and its 74 bits after the version and variant, rand_a's
+// 12 then rand_b's 62, shared by every thread.
+type V7Last = { ms: i64; a: i64; b: i64 };
+const v7Last = new Lock<V7Last>({ ms: -1, a: 0, b: 0 });
+
+// A version 7 UUID, RFC 9562's: the Unix time in milliseconds, then 74 random bits. Within one
+// millisecond, or when the clock goes back, the random bits are the last UUID's plus one (the
+// RFC's monotonic random), so UUIDs sort in the order they were made, on any thread.
+export function randomUUIDv7(): string {
+  const fresh = randomBytes(10);
+  const now = Date.now();
+  const t = v7Last.update((last): V7Last => {
+    if (now > last.ms) {
+      last.ms = now;
+      last.a = ((fresh[0] as i64) << 4) | ((fresh[1] as i64) >> 4);
+      last.b = (fresh[2] & 0x3F) as i64;
+      for (let i: usize = 3; i < 10; i++) last.b = (last.b << 8) | (fresh[i] as i64);
+    } else if (last.b < 0x3FFFFFFFFFFFFFFF) {
+      last.b += 1;
+    } else {
+      // 2^74 in one millisecond: carry into rand_a, then into the next millisecond.
+      last.b = 0;
+      if (last.a < 0xFFF) last.a += 1;
+      else {
+        last.a = 0;
+        last.ms += 1;
+      }
+    }
+    return { ms: last.ms, a: last.a, b: last.b };
+  });
+  let b: u8[] = new Array(16).fill(0 as u8);
+  for (let i: usize = 0; i < 6; i++) b[i] = ((t.ms >> (40 - 8 * i as i64)) & 255) as u8;
+  b[6] = (0x70 | (t.a >> 8)) as u8;
+  b[7] = (t.a & 255) as u8;
+  b[8] = (0x80 | (t.b >> 56)) as u8;
+  for (let i: usize = 9; i < 16; i++) b[i] = ((t.b >> (8 * (15 - i) as i64)) & 255) as u8;
+  return uuidText(b);
+}
+
+// Sixteen bytes as a UUID's text: lowercase hex, dashes after the 4th, 6th, 8th and 10th byte.
+function uuidText(b: Ref<u8[]>): string {
   const digits = new TextEncoder().encode("0123456789abcdef");
   let out: u8[] = [];
   out.reserve(36);

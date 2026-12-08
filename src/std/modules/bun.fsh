@@ -1,6 +1,7 @@
 
 import { statSync } from "std:fs";
 import { dirname, resolve } from "std:path";
+import { randomUUIDv7 as uuidV7 } from "std:crypto";
 import { bytes as stdinBytes } from "stdin";
 
 declare function fsh_rt_signal_name(n: i64): Ptr<u8>;
@@ -90,6 +91,11 @@ export function sleepSync(ms: i64): void {
     unsafe { usleep((now * 1000) as u32) };
     left = left - now;
   }
+}
+
+// crypto.randomUUIDv7, by Bun's name for it; Bun's encoding and timestamp arguments aren't taken.
+export function randomUUIDv7(): string {
+  return uuidV7();
 }
 
 // The Bun release whose API this subset follows, since a Fish program has no Bun of its own.

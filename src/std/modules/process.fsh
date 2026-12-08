@@ -291,6 +291,29 @@ export function setResourceLimit(resource: ResourceName, soft: i64, hard?: i64):
   if (failed !== 0) throw rlimitError(failed, "setrlimit", resource);
 }
 
+declare function fsh_rt_set_user(name: Ptr<u8>, call: MutPtr<i64>): i64;
+
+const SET_USER_CALLS: string[] = ["getpwnam_r", "initgroups", "setgid", "setuid"];
+
+// Becomes user for good: its groups, its group id, then its user id, as a server started as root
+// does once it has bound its port. Call it before anything else runs: once a task besides the
+// caller has been spawned, or while a blocking job runs, it panics, since that code would run
+// under a half-changed identity, and it panics too if root can still be regained afterwards. An
+// unknown user throws, and so does a refused call: a process that isn't root gets EPERM from
+// initgroups, before anything has changed.
+export function setUser(user: string): void throws IoError {
+  let call: i64[] = [0];
+  const failed = user.includes("\0") ? -1 : unsafe { fsh_rt_set_user(cString(user), mutPtrOf(call[0])) };
+  if (failed === -1) {
+    let e = new IoError("User identifier does not exist: " + user);
+    e.code = "ERR_UNKNOWN_CREDENTIAL";
+    throw e;
+  }
+  if (failed === -2) panic("process.setUser must run before any other task is spawned or blocking work starts, so nothing runs under a half-changed identity");
+  if (failed === -3) panic("process.setUser('" + user + "') left a way back to root; refusing to go on with privileges meant to be dropped");
+  if (failed !== 0) throw rlimitError(failed, SET_USER_CALLS[(call[0] + 1) as usize], user);
+}
+
 declare function fsh_rt_stream_write(stream: i32, bytes: Ptr<u8>, length: i64): void;
 declare function isatty(fd: i32): i32;
 

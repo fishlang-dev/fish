@@ -1013,7 +1013,17 @@ test("std's random functions and hash make Math.random, crypto imports of them, 
     ["package.json", '{"dependencies":{"uuid":"1","nanoid":"1"}}'],
   ]);
   same(JSON.stringify(scanFiles(dir).filter((f) => f.file.endsWith(".ts")).map((f) => featuresOf(f))), '[[],["EventTarget and EventEmitter"]]', "the features");
-  list(described(depsOf(dir)), sorted(["nanoid: std crypto.getRandomValues, to build IDs from false", "uuid: std crypto.randomUUID, for v4 only false"]), "the dependencies");
+  list(described(depsOf(dir)), sorted(["nanoid: std crypto.getRandomValues, to build IDs from false", "uuid: std crypto.randomUUID and crypto.randomUUIDv7, for v4 and v7 false"]), "the dependencies");
+  done(dir);
+});
+
+test("randomUUIDv7, from crypto or Bun, and the ulid package port to std", () => {
+  const dir = project([
+    ["a.ts", 'import { randomUUIDv7 } from "node:crypto";\nexport const ids = [randomUUIDv7(), Bun.randomUUIDv7()];\n'],
+    ["package.json", '{"dependencies":{"ulid":"2"}}'],
+  ]);
+  same(JSON.stringify(scanFiles(dir).filter((f) => f.file.endsWith(".ts")).map((f) => featuresOf(f))), "[[]]", "the features");
+  list(described(depsOf(dir)), ["ulid: std std:ulid's ulid and decodeTime false"], "the dependencies");
   done(dir);
 });
 
