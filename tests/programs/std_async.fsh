@@ -99,3 +99,73 @@ async function main() {
   const out = await mapConcurrent([1], 0, double);
   console.log(out.length);
 }
+// case: debounce_last_call
+// expect: search abc
+// expect: search x
+// expect: saved
+// Calls closer together than ms run once, with the last argument; a quiet gap starts over.
+import { debounce } from "std:async";
+async function main() {
+  const search = debounce((q: string) => { console.log("search", q); }, 30);
+  search("a");
+  search("ab");
+  search("abc");
+  await sleep(80);
+  search("x");
+  await sleep(80);
+  const save = debounce<null>(() => { console.log("saved"); }, 10);
+  save(null);
+  save(null);
+  await sleep(60);
+}
+// case: debounce_async
+// expect: saved 3
+// expect: end
+import { debounceAsync } from "std:async";
+async function save(n: i64): Promise<void> {
+  await sleep(5);
+  console.log("saved", n);
+}
+async function main() {
+  const later = debounceAsync((n: i64) => save(n), 20);
+  later(1);
+  later(2);
+  later(3);
+  await sleep(100);
+  console.log("end");
+}
+// case: throttle_leading_and_trailing
+// expect: tick 1
+// expect: tick 3
+// expect: tick 4
+// expect: end
+// The first call runs at once, the last inside the window runs as it ends, and a call in the next
+// window waits for that one's end.
+import { throttle } from "std:async";
+async function main() {
+  const tick = throttle((n: i64) => { console.log("tick", n); }, 50);
+  tick(1);
+  tick(2);
+  tick(3);
+  await sleep(70);
+  tick(4);
+  await sleep(150);
+  console.log("end");
+}
+// case: throttle_async
+// expect: saved 1
+// expect: saved 3
+// expect: end
+import { throttleAsync } from "std:async";
+async function save(n: i64): Promise<void> {
+  await sleep(5);
+  console.log("saved", n);
+}
+async function main() {
+  const t = throttleAsync((n: i64) => save(n), 40);
+  t(1);
+  t(2);
+  t(3);
+  await sleep(150);
+  console.log("end");
+}

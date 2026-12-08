@@ -81,3 +81,113 @@ export async function mapConcurrent<T, R>(items: T[], n: i64, fn: (item: T) => P
   }
   return out;
 }
+
+// Counts calls, so a timer knows whether a later call has come since it was set.
+type Latest = shared<{ gen: Atomic<i64> }>;
+
+// A function running fn with its last argument once ms milliseconds pass with no further call, as
+// lodash's debounce does with its defaults. fn takes one argument; for none, give it a null one, as
+// in 'debounce<null>(() => save(), 500)', called as 'saveSoon(null)'.
+export function debounce<A>(fn: (arg: A) => void, ms: i64): (arg: A) => void {
+  const latest: Latest = shared({ gen: new Atomic<i64>(0) });
+  return (arg: A) => {
+    const mine = latest.gen.add(1) + 1;
+    const seen = latest.clone();
+    const run = fn.clone();
+    setTimeout((v: A) => { if (seen.gen.load() === mine) run(v); }, ms, arg);
+  };
+}
+
+// debounce for an async fn, which runs as a timer's async callback does, on its own.
+export function debounceAsync<A>(fn: (arg: A) => Promise<void>, ms: i64): (arg: A) => void {
+  const latest: Latest = shared({ gen: new Atomic<i64>(0) });
+  return (arg: A) => {
+    const mine = latest.gen.add(1) + 1;
+    const seen = latest.clone();
+    const run = fn.clone();
+    setTimeout((v: A) => runIfLatest<A>(seen.clone(), mine, run.clone(), v), ms, arg);
+  };
+}
+
+async function runIfLatest<A>(seen: Latest, mine: i64, run: (arg: A) => Promise<void>, arg: A): Promise<void> {
+  if (seen.gen.load() === mine) await run(arg);
+}
+
+// When the window a call opened ends, the last call made inside it, and whether a timer waits for it.
+type Window<A> = shared<{ held: Lock<{ until: i64; queued: A[]; armed: boolean }> }>;
+
+function newWindow<A>(): Window<A> {
+  return shared({ held: new Lock<{ until: i64; queued: A[]; armed: boolean }>({ until: 0, queued: [], armed: false }) });
+}
+
+// A call outside the window runs now and opens one; inside it, the call replaces any queued one,
+// and the first queued arms the timer, waiting the window's rest.
+function throttleEnter<A>(window: Ref<Window<A>>, ms: i64, arg: A): { lead: A[]; wait: i64 } {
+  const now = Date.now();
+  return window.held.update((w): { lead: A[]; wait: i64 } => {
+    if (!w.armed && now >= w.until) {
+      w.until = now + ms;
+      return { lead: [arg], wait: 0 };
+    }
+    w.queued = [arg];
+    if (w.armed) return { lead: [], wait: 0 };
+    w.armed = true;
+    return { lead: [], wait: w.until - now };
+  });
+}
+
+// The call queued when the window ends, which opens the next window.
+function throttleLeave<A>(window: Ref<Window<A>>, ms: i64): A | undefined {
+  return window.held.update((w): A | undefined => {
+    w.armed = false;
+    const q = w.queued.pop();
+    if (q !== undefined) w.until = Date.now() + ms;
+    return q;
+  });
+}
+
+// A function running fn at most once every ms milliseconds, as lodash's throttle does with its
+// defaults: a call outside the last window runs at once, and the last call made inside it runs as
+// the window ends. fn takes one argument, as debounce's does.
+export function throttle<A>(fn: (arg: A) => void, ms: i64): (arg: A) => void {
+  const window = newWindow<A>();
+  return (arg: A) => {
+    let go = throttleEnter<A>(window, ms, arg);
+    const first = go.lead.pop();
+    if (first !== undefined) fn(first);
+    if (go.wait <= 0) return;
+    const s = window.clone();
+    const run = fn.clone();
+    setTimeout(() => {
+      const last = throttleLeave<A>(s, ms);
+      if (last !== undefined) run(last);
+    }, go.wait);
+  };
+}
+
+// throttle for an async fn. A call can't start a task, so the leading run starts on the next timer
+// tick rather than at once.
+export function throttleAsync<A>(fn: (arg: A) => Promise<void>, ms: i64): (arg: A) => void {
+  const window = newWindow<A>();
+  return (arg: A) => {
+    let go = throttleEnter<A>(window, ms, arg);
+    const first = go.lead.pop();
+    if (first !== undefined) {
+      const run = fn.clone();
+      setTimeout((v: A) => runAsync<A>(run.clone(), v), 0, first);
+    }
+    if (go.wait <= 0) return;
+    const s = window.clone();
+    const run = fn.clone();
+    setTimeout(() => throttleTrail<A>(s.clone(), ms, run.clone()), go.wait);
+  };
+}
+
+async function throttleTrail<A>(window: Window<A>, ms: i64, run: (arg: A) => Promise<void>): Promise<void> {
+  const last = throttleLeave<A>(window, ms);
+  if (last !== undefined) await run(last);
+}
+
+async function runAsync<A>(run: (arg: A) => Promise<void>, arg: A): Promise<void> {
+  await run(arg);
+}
