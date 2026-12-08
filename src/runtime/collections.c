@@ -85,8 +85,11 @@ void fsh_rt_bytes_copy(void *to, const void *from, int64_t count) {
 // removed), the key's hash, the key's bits, then the key and value as the program lays them out,
 // and an open-addressing index of entry numbers plus one. A key's bits are a sized integer
 // widened to 64 bits, a union's member index, or with strings set a string's pointer, whose
-// bytes are hashed and compared. Removed entries stay in place, keeping the order, until the
-// entries grow and the live ones are moved together.
+// bytes are hashed and compared. A table keyed by tuples, classes or enums holding values has a
+// hash and a comparison of its own key type: a key's bits are then the address of a key, hashed
+// through the one and compared through the other with the key where it lies in the entry.
+// Removed entries stay in place, keeping the order, until the entries grow and the live ones are
+// moved together.
 typedef struct {
   int64_t state, hash, bits;
 } fsh_entry;
@@ -100,6 +103,8 @@ typedef struct {
   int32_t strings;
   void (*drop_key)(void *);
   void (*drop_value)(void *);
+  int64_t (*hash_key)(void *);
+  int32_t (*same_key)(void *, void *);
 } fsh_map;
 
 // Deterministic simulation mode: activated when FISH_SIM_SEED is set in the environment.
@@ -227,7 +232,9 @@ __attribute__((constructor)) static void fsh_map_seeding(void) {
 // ponytail: a seeded multiplicative hash, not SipHash; use SipHash-1-3 if hash flooding matters
 static uint64_t fsh_map_hash(fsh_map *m, int64_t bits) {
   uint64_t h = fsh_map_seed;
-  if (m->strings) {
+  if (m->hash_key) {
+    h ^= (uint64_t)m->hash_key((void *)(intptr_t)bits);
+  } else if (m->strings) {
     // The bytes eight at a time, the last word padded with zeros, then the length, so a small
     // string hashes from its word as the same text in a block does.
     fsh_str *s = (fsh_str *)(intptr_t)bits;
@@ -264,7 +271,22 @@ uint64_t fsh_rt_key_hash(int64_t bits, int32_t strings) {
   return fsh_map_hash(&m, bits) >> 32;
 }
 
-static int fsh_map_same(fsh_map *m, int64_t a, int64_t b) {
+// The hash a composite key's own function gives, as `fsh_rt_key_hash` gives a plain key's.
+uint64_t fsh_rt_key_hash_by(int64_t bits, int64_t (*hash)(void *)) {
+  fsh_map m = {0};
+  m.hash_key = hash;
+  return fsh_map_hash(&m, bits) >> 32;
+}
+
+// Gives a table its key type's hash and comparison, before any key goes in.
+void fsh_rt_map_keyed(fsh_map *m, int64_t (*hash)(void *), int32_t (*same)(void *, void *)) {
+  m->hash_key = hash;
+  m->same_key = same;
+}
+
+static int fsh_map_same(fsh_map *m, fsh_entry *e, int64_t b) {
+  if (m->same_key) return m->same_key((uint8_t *)e + m->key_at, (void *)(intptr_t)b) != 0;
+  int64_t a = e->bits;
   if (!m->strings) return a == b;
   if (a == b) return 1;
   fsh_str *x = (fsh_str *)(intptr_t)a, *y = (fsh_str *)(intptr_t)b;
@@ -296,7 +318,7 @@ static void fsh_map_reindex(fsh_map *m) {
 fsh_map *fsh_rt_map_new(int64_t size, int64_t key_at, int64_t value_at, int32_t strings, void (*drop_key)(void *), void (*drop_value)(void *)) {
   fsh_map_seeding();
   fsh_map *m = fsh_rt_alloc(sizeof(fsh_map));
-  *m = (fsh_map){NULL, 0, 0, 0, NULL, 0, size, key_at, value_at, strings, drop_key, drop_value};
+  *m = (fsh_map){NULL, 0, 0, 0, NULL, 0, size, key_at, value_at, strings, drop_key, drop_value, NULL, NULL};
   return m;
 }
 
@@ -306,7 +328,7 @@ int64_t fsh_rt_map_find(fsh_map *m, int64_t bits) {
   uint64_t h = fsh_map_hash(m, bits);
   for (uint64_t at = h & (m->slots - 1); m->index[at]; at = (at + 1) & (m->slots - 1)) {
     fsh_entry *e = fsh_map_entry(m, m->index[at] - 1);
-    if (e->state == 1 && e->hash == (int64_t)h && fsh_map_same(m, e->bits, bits)) return m->index[at] - 1;
+    if (e->state == 1 && e->hash == (int64_t)h && fsh_map_same(m, e, bits)) return m->index[at] - 1;
   }
   return -1;
 }
