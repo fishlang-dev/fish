@@ -303,7 +303,8 @@ export class Numbers<H extends CodegenHost> {
     let digits = precision ? "0" : "-1";
     if (e.args.length > 0) {
       digits = this.host.value(e.args[0]!, false);
-      const [low, below, above] = [precision ? 1 : 0, this.host.temp(), this.host.temp()];
+      const low = precision ? 1 : 0;
+      const [below, above] = [this.host.temp(), this.host.temp()];
       this.host.emit(`${below} = icmp slt i64 ${digits}, ${low}`);
       this.host.emit(`${above} = icmp sgt i64 ${digits}, 100`);
       const [outside, size, finite, bad] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];

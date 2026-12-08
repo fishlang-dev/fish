@@ -380,7 +380,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (callee.kind === "ident" && callee.name === "shared" && (this.ctx.lookup(callee.name, undefined) === undefined) && !this.ctx.byName().has("shared")) return this.interop().sharedNew(e);
     if (callee.kind === "member" && callee.name === "toString" && receiver !== undefined && isNumeric(this.ctx.tables().typing.lower(receiver))) return this.library().numberText(e);
     if (callee.kind === "member" && callee.name === "toFixed" && receiver !== undefined && isNumeric(this.ctx.tables().typing.lower(receiver))) return this.library().toFixed(e);
-    if (callee.kind === "member" && (callee.name === "toPrecision" || callee.name === "toExponential") && receiver !== undefined && isNumeric(this.ctx.tables().typing.lower(receiver))) return this.library().toPrecision(e, callee.name);
+    if (callee.kind === "member" && (callee.name === "toPrecision" || callee.name === "toExponential") && receiver !== undefined && isNumeric(this.ctx.tables().typing.lower(receiver))) return this.library().toPrecision(e, callee.name === "toPrecision" ? "toPrecision" : "toExponential");
     if (callee.kind === "member" && receiver !== undefined) {
       const lowered = this.ctx.tables().typing.lower(receiver);
       if (isInteger(lowered) && integerMethod(callee.name) !== undefined) return this.library().integerCall(e, callee, lowered as Integer);
