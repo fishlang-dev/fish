@@ -120,6 +120,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   pads: Map<string, Pad>;
   handing: { v: string; type: Type }[];
   fixed: NodeMap<Expr, string>;
+  proven: Set<usize>;
   texts: Map<string, string>;
   bigConstants: Map<string, string>;
   cStrings: Map<string, string>;
@@ -337,6 +338,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
     // The index values an assignment ran ahead of its value, by index expression.
     this.fixed = new NodeMap<Expr, string>();
+    this.proven = new Set<usize>();
 
     // Each literal's string block, made once.
     this.texts = new Map<string, string>();
@@ -654,6 +656,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       // Parameters are copied into slots like any other binding. One taken as a closure's address
       // and code is the caller's to drop.
       this.pairs = new Map();
+      this.proven = new Set();
       this.boxed = undefined;
       this.knownTables = new Map();
       const shared = this.shares.get(instance);

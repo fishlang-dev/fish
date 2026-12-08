@@ -78,6 +78,9 @@ export interface CodegenHost extends PrintHost {
   pads: Map<string, Pad>;
   handing: { v: string; type: Type }[];
   fixed: NodeMap<Expr, string>;
+  // The index expressions, by id, a counting loop's condition proves in bounds in the function
+  // being compiled, which are read with no check.
+  proven: Set<usize>;
   texts: Map<string, string>;
   bigConstants: Map<string, string>;
   cStrings: Map<string, string>;
