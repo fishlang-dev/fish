@@ -191,6 +191,9 @@ export const STD_MODULES: Record<string, string> = {
   // A microcontroller's peripherals, imported as std:mcu.
   mcu: readText("src/std/modules/mcu.fsh"),
   grpc: readText("src/std/modules/grpc.fsh"),
+  // GraphQL over @objectType classes, imported as std:graphql: the document parser, validation,
+  // execution, then the macro, Schema and its HTTP handler.
+  graphql: readText("src/std/modules/graphql-parse.fsh") + readText("src/std/modules/graphql-validate.fsh") + readText("src/std/modules/graphql-execute.fsh") + readText("src/std/modules/graphql.fsh"),
   query: readText("src/std/modules/query.fsh"),
   s3: readText("src/std/modules/s3.fsh"),
   // What a build is for, made per build from its target, release mode and flags by the loader.
@@ -375,7 +378,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "site", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "crdt"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "graphql", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "site", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "crdt"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
