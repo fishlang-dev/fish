@@ -324,6 +324,7 @@ async function main(): Promise<void> throws IoError | AbortError | TypeError {
 // expect: host: 127.0.0.1:PORT
 // expect: content-type: application/json
 // expect: x-trace: abc
+// expect: accept-encoding: gzip, deflate, br
 // expect: accept: */*
 // expect: user-agent: fish
 // expect: content-length: 13
@@ -331,8 +332,10 @@ async function main(): Promise<void> throws IoError | AbortError | TypeError {
 // expect: body: {"name":"ok"}
 // expect: empty post content-length: 0
 // expect: own accept: text/plain
+// expect: own accept-encoding: gzip, deflate, br
 // A POST's body and headers as the server sees them: the caller's, then Host, Accept,
-// User-Agent, Content-Length and Connection as fetch sets them, keeping the connection alive.
+// User-Agent, Content-Length and Connection as fetch sets them, the codings it decodes, and the
+// connection kept alive.
 async function main(): Promise<void> throws IoError | AbortError {
   const found = shared({ port: new Atomic(0) });
   const seen = found.clone();
@@ -415,6 +418,261 @@ async function main(): Promise<void> throws IoError | AbortError {
   const running = await server;
   await running.finished;
   rmSync(dir, { recursive: true });
+}
+// case: fetch_compressed
+// expect: gzip: hello hello hello null null
+// expect: x-gzip: hello hello hello null null
+// expect: deflate: hello hello hello null null
+// expect: raw: hello hello hello null null
+// expect: br: hello hello hello null null
+// expect: stacked: hello hello hello null null
+// expect: unknown: zstd abc
+// expect: own: identity
+// expect: empty head: 200 gzip 0
+// expect: broken: can't decode the response's gzip body
+// A coded body is decoded whatever coding the server chose, stacked codings last first, and its
+// Content-Encoding and Content-Length go; an unknown coding is left as it came, and a caller's
+// own Accept-Encoding is sent as given.
+import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync } from "std:zlib";
+
+function coded(path: string): Response {
+  const text = "hello hello hello";
+  let h = new Headers();
+  try {
+    let bytes = new TextEncoder().encode("abc");
+    if (path === "/gzip" || path === "/x-gzip") bytes = gzipSync(text);
+    else if (path === "/deflate") bytes = deflateSync(text);
+    else if (path === "/raw") bytes = deflateRawSync(text);
+    else if (path === "/br") bytes = brotliCompressSync(text);
+    else if (path === "/stacked") bytes = gzipSync(brotliCompressSync(text));
+    else if (path === "/broken") bytes = new TextEncoder().encode("not gzip");
+    const named = path === "/raw" ? "deflate" : path === "/stacked" ? "br, gzip" : path === "/zstd" ? "zstd" : path === "/broken" ? "gzip" : path.slice(1);
+    h.set("content-encoding", named);
+    return new Response(bytes, { headers: h });
+  } catch (e) {
+    return new Response(e.message, { status: 500 });
+  }
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+    if (req.path === "/echo") return new Response(req.headers.get("accept-encoding") ?? "none");
+    if (req.method === "HEAD") return coded("/gzip");
+    return coded(req.path);
+  }));
+  while (found.port.load() === 0) await sleep(1);
+  const base = "http://127.0.0.1:" + String(found.port.load());
+  for (const path of ["gzip", "x-gzip", "deflate", "raw", "br", "stacked"]) {
+    const res = await fetch(base + "/" + path);
+    const text = await res.text();
+    console.log(path + ": " + text, res.headers.get("content-encoding"), res.headers.get("content-length"));
+  }
+  const zstd = await fetch(base + "/zstd");
+  const raw = await zstd.text();
+  console.log("unknown:", zstd.headers.get("content-encoding"), raw);
+  let own = new Headers();
+  own.set("accept-encoding", "identity");
+  const echo = await fetch(base + "/echo", { headers: own });
+  const asked = await echo.text();
+  console.log("own: " + asked);
+  const head = await fetch(base + "/gzip", { method: "HEAD" });
+  const none = await head.bytes();
+  console.log("empty head:", head.status, head.headers.get("content-encoding"), none.length);
+  try {
+    await fetch(base + "/broken");
+  } catch (e) {
+    console.log("broken: " + e.message.split(":")[0]);
+  }
+}
+// case: fetch_form
+// expect: application/x-www-form-urlencoded;charset=UTF-8
+// expect: a=1&b=x+y%26z
+// expect: multipart true
+// expect: name="Ada Lovelace"
+// expect: note="one\r\ntwo"
+// expect: say %22hi%22="q"
+// expect: doc=notes.txt text/plain 5 hello
+// expect: blob=b.bin application/octet-stream 3
+// expect: own: text/plain
+// expect: request: true
+// URLSearchParams and FormData as bodies: each with its Content-Type, files and all, read back by
+// the server's formData(); a caller's own Content-Type stands.
+async function main(): Promise<void> throws IoError | AbortError {
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+    const type = req.headers.get("content-type") ?? "none";
+    if (!type.startsWith("multipart/form-data")) {
+      const text = await req.text();
+      return new Response(type + "\n" + text);
+    }
+    try {
+      const form = await req.formData();
+      let out = "multipart " + (type.includes("boundary=----FishFormBoundary") ? "true" : "false");
+      for (const [name, value] of form.entries()) {
+        if (typeof value === "string") out = out + "\n" + name + "=" + JSON.stringify(value);
+        else {
+          const text = await value.text();
+          out = out + "\n" + name + "=" + value.name + " " + value.type + " " + String(value.size) + (value.type === "text/plain" ? " " + text : "");
+        }
+      }
+      return new Response(out);
+    } catch (e) {
+      return new Response("bad: " + e.message);
+    }
+  }));
+  while (found.port.load() === 0) await sleep(1);
+  const base = "http://127.0.0.1:" + String(found.port.load()) + "/";
+  const pairs = await fetch(base, { method: "POST", body: new URLSearchParams([["a", "1"], ["b", "x y&z"]]) });
+  console.log(await pairs.text());
+  let form = new FormData();
+  form.append("name", "Ada Lovelace");
+  form.append("note", "one\ntwo");
+  form.append("say \"hi\"", "q");
+  form.append("doc", new File(["hello"], "notes.txt", { type: "text/plain" }));
+  const raw: u8[] = [0, 1, 2];
+  form.append("blob", new File([raw], "b.bin"));
+  const sent = await fetch(base, { method: "POST", body: form });
+  console.log(await sent.text());
+  let own = new Headers();
+  own.set("content-type", "text/plain");
+  const typed = await fetch(base, { method: "POST", headers: own, body: new URLSearchParams("q=1") });
+  const said = await typed.text();
+  console.log("own: " + said.split("\n")[0]);
+  let other = new FormData();
+  other.append("k", "v");
+  const req = new Request(base, { method: "POST", body: other });
+  console.log("request:", (req.headers.get("content-type") ?? "").startsWith("multipart/form-data; boundary="));
+}
+// case: fetch_stream_upload
+// expect: chunked true, length false
+// expect: first chunk before the second was made true
+// expect: body 5 hello 6  world true
+// expect: 201 done
+// A ReadableStream body goes out chunked as the stream gives it: the server sees the first chunk
+// before the stream makes the second, which it only does once the server has the first.
+async function* produce(gate: shared<{ go: Atomic<i64> }>): AsyncGenerator<u8[]> {
+  yield new TextEncoder().encode("hello");
+  while (gate.go.load() === 0) await sleep(1);
+  yield new TextEncoder().encode(" world");
+}
+
+async function readUntil(conn: Ref<TcpStream>, got: string, wanted: string): Promise<string> throws IoError | AbortError {
+  let text = got;
+  while (!text.includes(wanted)) {
+    const more = await conn.read(4096, AbortSignal.timeout(5000));
+    if (more.length === 0) break;
+    text = text + new TextDecoder().decode(more);
+  }
+  return text;
+}
+
+async function answer(listener: TcpListener, gate: shared<{ go: Atomic<i64> }>): Promise<void> {
+  try {
+    const conn = await listener.accept();
+    const first = await readUntil(conn, "", "5\r\nhello\r\n");
+    const early = gate.go.load() === 0;
+    gate.go.store(1);
+    const all = await readUntil(conn, first, "0\r\n\r\n");
+    const at = all.indexOf("\r\n\r\n");
+    const head = all.slice(0, at).toLowerCase();
+    console.log("chunked " + String(head.includes("transfer-encoding: chunked")) + ", length " + String(head.includes("content-length")));
+    console.log("first chunk before the second was made " + String(early));
+    const body = all.slice(at + 4).split("\r\n");
+    console.log("body " + body[0] + " " + body[1] + " " + body[2] + " " + body[3] + " " + String(body[4] === "0"));
+    await conn.write(new TextEncoder().encode("HTTP/1.1 201 Created\r\ncontent-length: 4\r\nconnection: close\r\n\r\ndone"), AbortSignal.timeout(5000));
+  } catch (e) {
+    console.log("server: " + e.message);
+  }
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const port = listener.port;
+  const gate = shared({ go: new Atomic(0) });
+  spawn(answer(listener, gate.clone()));
+  const res = await fetch("http://127.0.0.1:" + String(port) + "/up", { method: "POST", body: ReadableStream.from(produce(gate)), signal: AbortSignal.timeout(5000) });
+  const text = await res.text();
+  console.log(res.status, text);
+}
+// case: fetch_tls_options
+// expect: unverified refused: true
+// expect: insecure: 200 hi
+// expect: insecure again: 200
+// expect: half a pair: fetch's tls.cert and tls.key go together: give both for a client certificate
+// expect: client certificate: 200
+// expect: no client certificate refused: true
+// stderr: warning: TLS certificate verification is off (tls.insecure), so any server can pose as the one a request names
+// A server whose CA isn't given is refused unless tls.insecure says otherwise, which warns once
+// a process; a client certificate and key answer a server asking for one, which refuses a client
+// without. The mutual TLS server is openssl's s_server, trusting the client's self-signed cert.
+import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+
+async function opensslServer(port: i64, dir: string): Promise<void> {
+  await spawnBlocking(() => spawnSync("openssl", ["s_server", "-accept", "127.0.0.1:" + String(port), "-cert", dir + "server.pem", "-key", dir + "server-key.pem", "-CAfile", dir + "client.pem", "-Verify", "1", "-verify_return_error", "-www", "-naccept", "2"], { timeout: 20000 }).pid);
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const dir = "tests/fixtures/tls/";
+  const keys = { cert: readFileSync(dir + "server.pem", "utf8"), key: readFileSync(dir + "server-key.pem", "utf8") };
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", tls: keys, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => new Response("hi")));
+  while (found.port.load() === 0) await sleep(1);
+  const url = "https://localhost:" + String(found.port.load()) + "/";
+  let refused = false;
+  try {
+    await fetch(url);
+  } catch (e) {
+    refused = e.message.includes("certificate verify failed");
+  }
+  console.log("unverified refused:", refused);
+  const loose = await fetch(url, { tls: { insecure: true } });
+  const said = await loose.text();
+  console.log("insecure:", loose.status, said);
+  const again = await fetch(url, { tls: { insecure: true } });
+  console.log("insecure again:", again.status);
+  const cert = readFileSync(dir + "client.pem", "utf8");
+  const key = readFileSync(dir + "client-key.pem", "utf8");
+  try {
+    await fetch(url, { tls: { cert: cert.clone() } });
+  } catch (e) {
+    console.log("half a pair: " + e.message);
+  }
+  let port: i64 = 0;
+  {
+    const probe = await TcpListener.bind("127.0.0.1", 0);
+    port = probe.port;
+  }
+  const server = spawn(opensslServer(port, dir));
+  const mutual = "https://localhost:" + String(port) + "/";
+  const ca = readFileSync(dir + "ca.pem", "utf8");
+  for (let i = 0; i < 400; i++) {
+    try {
+      const res = await fetch(mutual, { tls: { ca: ca.clone(), cert: cert.clone(), key: key.clone() } });
+      await res.bytes();
+      console.log("client certificate:", res.status);
+      break;
+    } catch (e) {
+      if (!e.message.includes("Connection refused")) {
+        console.log("client certificate: " + e.message);
+        break;
+      }
+      await sleep(25);
+    }
+  }
+  let without = false;
+  try {
+    const res = await fetch(mutual, { tls: { ca: ca.clone() } });
+    await res.bytes();
+  } catch (e) {
+    without = true;
+  }
+  console.log("no client certificate refused:", without);
+  await server;
 }
 // case: fetch_pool
 // expect: /: conn 1 request 1

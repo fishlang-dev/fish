@@ -461,12 +461,12 @@ export function rebuiltExpr(n: Expr, r: Ref<Replacements>): Expr {
     case "match":
       m.subject = rebuiltExpr(m.subject, r);
       if (m.arms.length > 0) {
-        let i36 = m.arms.splice(0);
-        i36.reverse();
-        while (i36.length > 0) {
-          let e36 = i36.pop()!;
-          e36 = rebuiltMatchArm(e36, r);
-          m.arms.push(e36);
+        let i37 = m.arms.splice(0);
+        i37.reverse();
+        while (i37.length > 0) {
+          let e37 = i37.pop()!;
+          e37 = rebuiltMatchArm(e37, r);
+          m.arms.push(e37);
         }
       }
       break;
@@ -482,20 +482,20 @@ export function rebuiltExpr(n: Expr, r: Ref<Replacements>): Expr {
       break;
     case "sequence":
       if (m.exprs.length > 0) {
-        let i37 = m.exprs.splice(0);
-        i37.reverse();
-        while (i37.length > 0) {
-          let e37 = i37.pop()!;
-          e37 = rebuiltExpr(e37, r);
-          m.exprs.push(e37);
+        let i38 = m.exprs.splice(0);
+        i38.reverse();
+        while (i38.length > 0) {
+          let e38 = i38.pop()!;
+          e38 = rebuiltExpr(e38, r);
+          m.exprs.push(e38);
         }
       }
       break;
     case "yield":
       if (m.value !== undefined) {
-        let o38 = m.value!;
-        o38 = rebuiltExpr(o38, r);
-        m.value = o38;
+        let o39 = m.value!;
+        o39 = rebuiltExpr(o39, r);
+        m.value = o39;
       }
       break;
     case "as":
@@ -541,45 +541,45 @@ export function rebuiltStmt(n: Stmt, r: Ref<Replacements>): Stmt {
       break;
     case "return":
       if (m.value !== undefined) {
-        let o2 = m.value!;
-        o2 = rebuiltExpr(o2, r);
-        m.value = o2;
+        let o3 = m.value!;
+        o3 = rebuiltExpr(o3, r);
+        m.value = o3;
       }
       break;
     case "if":
       m.cond = rebuiltExpr(m.cond, r);
-      const l3 = r.currentList(m.id, "then");
-      if (l3 !== undefined) m.then = l3;
+      const l4 = r.currentList(m.id, "then");
+      if (l4 !== undefined) m.then = l4;
       rebuiltStmts(m.then, r);
       if (m.else !== undefined) {
-        let o4 = m.else!;
-        const l5 = r.currentList(m.id, "else");
-        if (l5 !== undefined) o4 = l5;
-        rebuiltStmts(o4, r);
-        m.else = o4;
+        let o5 = m.else!;
+        const l6 = r.currentList(m.id, "else");
+        if (l6 !== undefined) o5 = l6;
+        rebuiltStmts(o5, r);
+        m.else = o5;
       }
       break;
     case "while":
       m.cond = rebuiltExpr(m.cond, r);
-      const l6 = r.currentList(m.id, "body");
-      if (l6 !== undefined) m.body = l6;
+      const l7 = r.currentList(m.id, "body");
+      if (l7 !== undefined) m.body = l7;
       rebuiltStmts(m.body, r);
       break;
     case "doWhile":
-      const l7 = r.currentList(m.id, "body");
-      if (l7 !== undefined) m.body = l7;
+      const l8 = r.currentList(m.id, "body");
+      if (l8 !== undefined) m.body = l8;
       rebuiltStmts(m.body, r);
       m.cond = rebuiltExpr(m.cond, r);
       break;
     case "switch":
       m.discriminant = rebuiltExpr(m.discriminant, r);
       if (m.cases.length > 0) {
-        let i8 = m.cases.splice(0);
-        i8.reverse();
-        while (i8.length > 0) {
-          let e8 = i8.pop()!;
-          e8 = rebuiltSwitchCase(e8, r);
-          m.cases.push(e8);
+        let i9 = m.cases.splice(0);
+        i9.reverse();
+        while (i9.length > 0) {
+          let e9 = i9.pop()!;
+          e9 = rebuiltSwitchCase(e9, r);
+          m.cases.push(e9);
         }
       }
       break;
@@ -590,146 +590,146 @@ export function rebuiltStmt(n: Stmt, r: Ref<Replacements>): Stmt {
       m.value = rebuiltExpr(m.value, r);
       break;
     case "try":
-      const l11 = r.currentList(m.id, "block");
-      if (l11 !== undefined) m.block = l11;
+      const l12 = r.currentList(m.id, "block");
+      if (l12 !== undefined) m.block = l12;
       rebuiltStmts(m.block, r);
       if (m.param !== undefined) {
-        let o12 = m.param!;
-        o12 = rebuiltPattern(o12, r);
-        m.param = o12;
+        let o13 = m.param!;
+        o13 = rebuiltPattern(o13, r);
+        m.param = o13;
       }
       if (m.paramType !== undefined) {
-        let o13 = m.paramType!;
-        o13 = rebuiltTypeNode(o13, r);
-        m.paramType = o13;
+        let o14 = m.paramType!;
+        o14 = rebuiltTypeNode(o14, r);
+        m.paramType = o14;
       }
       if (m.handler !== undefined) {
-        let o14 = m.handler!;
-        const l15 = r.currentList(m.id, "handler");
-        if (l15 !== undefined) o14 = l15;
-        rebuiltStmts(o14, r);
-        m.handler = o14;
+        let o15 = m.handler!;
+        const l16 = r.currentList(m.id, "handler");
+        if (l16 !== undefined) o15 = l16;
+        rebuiltStmts(o15, r);
+        m.handler = o15;
       }
       if (m.finalizer !== undefined) {
-        let o16 = m.finalizer!;
-        const l17 = r.currentList(m.id, "finalizer");
-        if (l17 !== undefined) o16 = l17;
-        rebuiltStmts(o16, r);
-        m.finalizer = o16;
+        let o17 = m.finalizer!;
+        const l18 = r.currentList(m.id, "finalizer");
+        if (l18 !== undefined) o17 = l18;
+        rebuiltStmts(o17, r);
+        m.finalizer = o17;
       }
       break;
     case "for":
       if (m.init !== undefined) {
-        let o18 = m.init!;
-        o18 = rebuiltStmt(o18, r);
-        m.init = o18;
+        let o19 = m.init!;
+        o19 = rebuiltStmt(o19, r);
+        m.init = o19;
       }
       if (m.test !== undefined) {
-        let o19 = m.test!;
-        o19 = rebuiltExpr(o19, r);
-        m.test = o19;
+        let o20 = m.test!;
+        o20 = rebuiltExpr(o20, r);
+        m.test = o20;
       }
       if (m.update !== undefined) {
-        let o20 = m.update!;
-        o20 = rebuiltExpr(o20, r);
-        m.update = o20;
+        let o21 = m.update!;
+        o21 = rebuiltExpr(o21, r);
+        m.update = o21;
       }
-      const l21 = r.currentList(m.id, "body");
-      if (l21 !== undefined) m.body = l21;
+      const l22 = r.currentList(m.id, "body");
+      if (l22 !== undefined) m.body = l22;
       rebuiltStmts(m.body, r);
       break;
     case "forIn":
       m.left = rebuiltOneOf1(m.left, r);
       m.right = rebuiltExpr(m.right, r);
-      const l23 = r.currentList(m.id, "body");
-      if (l23 !== undefined) m.body = l23;
+      const l24 = r.currentList(m.id, "body");
+      if (l24 !== undefined) m.body = l24;
       rebuiltStmts(m.body, r);
       break;
     case "forOf":
       m.left = rebuiltOneOf1(m.left, r);
       m.right = rebuiltExpr(m.right, r);
-      const l25 = r.currentList(m.id, "body");
-      if (l25 !== undefined) m.body = l25;
-      rebuiltStmts(m.body, r);
-      break;
-    case "block":
       const l26 = r.currentList(m.id, "body");
       if (l26 !== undefined) m.body = l26;
       rebuiltStmts(m.body, r);
       break;
+    case "block":
+      const l27 = r.currentList(m.id, "body");
+      if (l27 !== undefined) m.body = l27;
+      rebuiltStmts(m.body, r);
+      break;
     case "enum":
       if (m.typeParams.length > 0) {
-        let i27 = m.typeParams.splice(0);
-        i27.reverse();
-        while (i27.length > 0) {
-          let e27 = i27.pop()!;
-          e27 = rebuiltTypeParam(e27, r);
-          m.typeParams.push(e27);
-        }
-      }
-      if (m.members.length > 0) {
-        let i28 = m.members.splice(0);
+        let i28 = m.typeParams.splice(0);
         i28.reverse();
         while (i28.length > 0) {
           let e28 = i28.pop()!;
-          e28 = rebuiltEnumMember(e28, r);
-          m.members.push(e28);
+          e28 = rebuiltTypeParam(e28, r);
+          m.typeParams.push(e28);
+        }
+      }
+      if (m.members.length > 0) {
+        let i29 = m.members.splice(0);
+        i29.reverse();
+        while (i29.length > 0) {
+          let e29 = i29.pop()!;
+          e29 = rebuiltEnumMember(e29, r);
+          m.members.push(e29);
         }
       }
       if (m.decorators !== undefined) {
-        let v29 = m.decorators!;
-        if (v29.length > 0) {
-          let i30 = v29.splice(0);
-          i30.reverse();
-          while (i30.length > 0) {
-            let e30 = i30.pop()!;
-            e30 = rebuiltExpr(e30, r);
-            v29.push(e30);
+        let v30 = m.decorators!;
+        if (v30.length > 0) {
+          let i31 = v30.splice(0);
+          i31.reverse();
+          while (i31.length > 0) {
+            let e31 = i31.pop()!;
+            e31 = rebuiltExpr(e31, r);
+            v30.push(e31);
           }
         }
-        m.decorators = v29;
+        m.decorators = v30;
       }
       break;
     case "namespace":
       if (m.body !== undefined) {
-        let o33 = m.body!;
-        const l34 = r.currentList(m.id, "body");
-        if (l34 !== undefined) o33 = l34;
-        rebuiltStmts(o33, r);
-        m.body = o33;
+        let o35 = m.body!;
+        const l36 = r.currentList(m.id, "body");
+        if (l36 !== undefined) o35 = l36;
+        rebuiltStmts(o35, r);
+        m.body = o35;
       }
       break;
     case "declare":
       m.body = rebuiltStmt(m.body, r);
       break;
     case "comptime":
-      const l35 = r.currentList(m.id, "body");
-      if (l35 !== undefined) m.body = l35;
+      const l37 = r.currentList(m.id, "body");
+      if (l37 !== undefined) m.body = l37;
       rebuiltStmts(m.body, r);
       break;
     case "unsafe":
-      const l36 = r.currentList(m.id, "body");
-      if (l36 !== undefined) m.body = l36;
+      const l38 = r.currentList(m.id, "body");
+      if (l38 !== undefined) m.body = l38;
       rebuiltStmts(m.body, r);
       break;
     case "import":
       if (m.named !== undefined) {
-        let o39 = m.named!;
-        if (o39.length > 0) {
-          let i40 = o39.splice(0);
-          i40.reverse();
-          while (i40.length > 0) {
-            let e40 = i40.pop()!;
-            e40 = rebuiltSpecifier(e40, r);
-            o39.push(e40);
+        let o41 = m.named!;
+        if (o41.length > 0) {
+          let i42 = o41.splice(0);
+          i42.reverse();
+          while (i42.length > 0) {
+            let e42 = i42.pop()!;
+            e42 = rebuiltSpecifier(e42, r);
+            o41.push(e42);
           }
         }
-        m.named = o39;
+        m.named = o41;
       }
       if (m.attributes !== undefined) {
-        let o41 = m.attributes!;
-        o41 = rebuiltExpr(o41, r);
-        m.attributes = o41;
+        let o43 = m.attributes!;
+        o43 = rebuiltExpr(o43, r);
+        m.attributes = o43;
       }
       break;
     case "export":
@@ -737,24 +737,24 @@ export function rebuiltStmt(n: Stmt, r: Ref<Replacements>): Stmt {
       break;
     case "exportDefault":
       if (m.declaration !== undefined) {
-        let o44 = m.declaration!;
-        o44 = rebuiltStmt(o44, r);
-        m.declaration = o44;
+        let o46 = m.declaration!;
+        o46 = rebuiltStmt(o46, r);
+        m.declaration = o46;
       }
       if (m.value !== undefined) {
-        let o45 = m.value!;
-        o45 = rebuiltExpr(o45, r);
-        m.value = o45;
+        let o47 = m.value!;
+        o47 = rebuiltExpr(o47, r);
+        m.value = o47;
       }
       break;
     case "exportNamed":
       if (m.specifiers.length > 0) {
-        let i46 = m.specifiers.splice(0);
-        i46.reverse();
-        while (i46.length > 0) {
-          let e46 = i46.pop()!;
-          e46 = rebuiltSpecifier(e46, r);
-          m.specifiers.push(e46);
+        let i48 = m.specifiers.splice(0);
+        i48.reverse();
+        while (i48.length > 0) {
+          let e48 = i48.pop()!;
+          e48 = rebuiltSpecifier(e48, r);
+          m.specifiers.push(e48);
         }
       }
       break;
@@ -763,211 +763,211 @@ export function rebuiltStmt(n: Stmt, r: Ref<Replacements>): Stmt {
       break;
     case "typeAlias":
       if (m.typeParams.length > 0) {
-        let i49 = m.typeParams.splice(0);
-        i49.reverse();
-        while (i49.length > 0) {
-          let e49 = i49.pop()!;
-          e49 = rebuiltTypeParam(e49, r);
-          m.typeParams.push(e49);
+        let i51 = m.typeParams.splice(0);
+        i51.reverse();
+        while (i51.length > 0) {
+          let e51 = i51.pop()!;
+          e51 = rebuiltTypeParam(e51, r);
+          m.typeParams.push(e51);
         }
       }
       m.type = rebuiltTypeNode(m.type, r);
       if (m.decorators !== undefined) {
-        let v50 = m.decorators!;
-        if (v50.length > 0) {
-          let i51 = v50.splice(0);
-          i51.reverse();
-          while (i51.length > 0) {
-            let e51 = i51.pop()!;
-            e51 = rebuiltExpr(e51, r);
-            v50.push(e51);
+        let v52 = m.decorators!;
+        if (v52.length > 0) {
+          let i53 = v52.splice(0);
+          i53.reverse();
+          while (i53.length > 0) {
+            let e53 = i53.pop()!;
+            e53 = rebuiltExpr(e53, r);
+            v52.push(e53);
           }
         }
-        m.decorators = v50;
+        m.decorators = v52;
       }
       if (m.js !== undefined) {
-        let v52 = m.js!;
-        v52 = rebuiltJsName(v52, r);
-        m.js = v52;
+        let v54 = m.js!;
+        v54 = rebuiltJsName(v54, r);
+        m.js = v54;
       }
       break;
     case "interface":
       if (m.typeParams.length > 0) {
-        let i54 = m.typeParams.splice(0);
-        i54.reverse();
-        while (i54.length > 0) {
-          let e54 = i54.pop()!;
-          e54 = rebuiltTypeParam(e54, r);
-          m.typeParams.push(e54);
+        let i57 = m.typeParams.splice(0);
+        i57.reverse();
+        while (i57.length > 0) {
+          let e57 = i57.pop()!;
+          e57 = rebuiltTypeParam(e57, r);
+          m.typeParams.push(e57);
         }
       }
       if (m.extends.length > 0) {
-        let i55 = m.extends.splice(0);
-        i55.reverse();
-        while (i55.length > 0) {
-          let e55 = i55.pop()!;
-          e55 = rebuiltTypeNode(e55, r);
-          m.extends.push(e55);
+        let i58 = m.extends.splice(0);
+        i58.reverse();
+        while (i58.length > 0) {
+          let e58 = i58.pop()!;
+          e58 = rebuiltTypeNode(e58, r);
+          m.extends.push(e58);
         }
       }
       if (m.members.length > 0) {
-        let i56 = m.members.splice(0);
-        i56.reverse();
-        while (i56.length > 0) {
-          let e56 = i56.pop()!;
-          e56 = rebuiltTypeMember(e56, r);
-          m.members.push(e56);
+        let i59 = m.members.splice(0);
+        i59.reverse();
+        while (i59.length > 0) {
+          let e59 = i59.pop()!;
+          e59 = rebuiltTypeMember(e59, r);
+          m.members.push(e59);
         }
       }
       if (m.decorators !== undefined) {
-        let v57 = m.decorators!;
-        if (v57.length > 0) {
-          let i58 = v57.splice(0);
-          i58.reverse();
-          while (i58.length > 0) {
-            let e58 = i58.pop()!;
-            e58 = rebuiltExpr(e58, r);
-            v57.push(e58);
-          }
-        }
-        m.decorators = v57;
-      }
-      if (m.js !== undefined) {
-        let v59 = m.js!;
-        v59 = rebuiltJsName(v59, r);
-        m.js = v59;
-      }
-      if (m.jsClass !== undefined) {
-        let v60 = m.jsClass!;
-        if (v60.constructors.length > 0) {
-          let i61 = v60.constructors.splice(0);
+        let v60 = m.decorators!;
+        if (v60.length > 0) {
+          let i61 = v60.splice(0);
           i61.reverse();
           while (i61.length > 0) {
             let e61 = i61.pop()!;
-            if (e61.length > 0) {
-              let i62 = e61.splice(0);
-              i62.reverse();
-              while (i62.length > 0) {
-                let e62 = i62.pop()!;
-                e62 = rebuiltParam(e62, r);
-                e61.push(e62);
+            e61 = rebuiltExpr(e61, r);
+            v60.push(e61);
+          }
+        }
+        m.decorators = v60;
+      }
+      if (m.js !== undefined) {
+        let v62 = m.js!;
+        v62 = rebuiltJsName(v62, r);
+        m.js = v62;
+      }
+      if (m.jsClass !== undefined) {
+        let v63 = m.jsClass!;
+        if (v63.constructors.length > 0) {
+          let i64 = v63.constructors.splice(0);
+          i64.reverse();
+          while (i64.length > 0) {
+            let e64 = i64.pop()!;
+            if (e64.length > 0) {
+              let i65 = e64.splice(0);
+              i65.reverse();
+              while (i65.length > 0) {
+                let e65 = i65.pop()!;
+                e65 = rebuiltParam(e65, r);
+                e64.push(e65);
               }
             }
-            v60.constructors.push(e61);
+            v63.constructors.push(e64);
           }
         }
-        if (v60.statics.length > 0) {
-          let i63 = v60.statics.splice(0);
-          i63.reverse();
-          while (i63.length > 0) {
-            let e63 = i63.pop()!;
-            e63 = rebuiltTypeMember(e63, r);
-            v60.statics.push(e63);
+        if (v63.statics.length > 0) {
+          let i66 = v63.statics.splice(0);
+          i66.reverse();
+          while (i66.length > 0) {
+            let e66 = i66.pop()!;
+            e66 = rebuiltTypeMember(e66, r);
+            v63.statics.push(e66);
           }
         }
-        m.jsClass = v60;
+        m.jsClass = v63;
       }
       if (m.jsSource !== undefined) {
-        let v64 = m.jsSource!;
-        v64 = rebuiltStmt(v64, r);
-        m.jsSource = v64;
+        let v67 = m.jsSource!;
+        v67 = rebuiltStmt(v67, r);
+        m.jsSource = v67;
       }
       break;
     case "function":
       if (m.typeParams.length > 0) {
-        let i65 = m.typeParams.splice(0);
-        i65.reverse();
-        while (i65.length > 0) {
-          let e65 = i65.pop()!;
-          e65 = rebuiltTypeParam(e65, r);
-          m.typeParams.push(e65);
+        let i69 = m.typeParams.splice(0);
+        i69.reverse();
+        while (i69.length > 0) {
+          let e69 = i69.pop()!;
+          e69 = rebuiltTypeParam(e69, r);
+          m.typeParams.push(e69);
         }
       }
       if (m.params.length > 0) {
-        let i66 = m.params.splice(0);
-        i66.reverse();
-        while (i66.length > 0) {
-          let e66 = i66.pop()!;
-          e66 = rebuiltParam(e66, r);
-          m.params.push(e66);
+        let i70 = m.params.splice(0);
+        i70.reverse();
+        while (i70.length > 0) {
+          let e70 = i70.pop()!;
+          e70 = rebuiltParam(e70, r);
+          m.params.push(e70);
         }
       }
       if (m.returnType !== undefined) {
-        let o67 = m.returnType!;
-        o67 = rebuiltTypeNode(o67, r);
-        m.returnType = o67;
+        let o71 = m.returnType!;
+        o71 = rebuiltTypeNode(o71, r);
+        m.returnType = o71;
       }
       if (m.throws !== undefined) {
-        let v68 = m.throws!;
-        v68 = rebuiltTypeNode(v68, r);
-        m.throws = v68;
+        let v72 = m.throws!;
+        v72 = rebuiltTypeNode(v72, r);
+        m.throws = v72;
       }
       if (m.body !== undefined) {
-        let o69 = m.body!;
-        const l70 = r.currentList(m.id, "body");
-        if (l70 !== undefined) o69 = l70;
-        rebuiltStmts(o69, r);
-        m.body = o69;
+        let o73 = m.body!;
+        const l74 = r.currentList(m.id, "body");
+        if (l74 !== undefined) o73 = l74;
+        rebuiltStmts(o73, r);
+        m.body = o73;
       }
       if (m.decorators !== undefined) {
-        let v71 = m.decorators!;
-        if (v71.length > 0) {
-          let i72 = v71.splice(0);
-          i72.reverse();
-          while (i72.length > 0) {
-            let e72 = i72.pop()!;
-            e72 = rebuiltExpr(e72, r);
-            v71.push(e72);
+        let v75 = m.decorators!;
+        if (v75.length > 0) {
+          let i76 = v75.splice(0);
+          i76.reverse();
+          while (i76.length > 0) {
+            let e76 = i76.pop()!;
+            e76 = rebuiltExpr(e76, r);
+            v75.push(e76);
           }
         }
-        m.decorators = v71;
+        m.decorators = v75;
       }
       if (m.js !== undefined) {
-        let v73 = m.js!;
-        v73 = rebuiltJsName(v73, r);
-        m.js = v73;
+        let v77 = m.js!;
+        v77 = rebuiltJsName(v77, r);
+        m.js = v77;
       }
       break;
     case "class":
       if (m.decorators.length > 0) {
-        let i79 = m.decorators.splice(0);
-        i79.reverse();
-        while (i79.length > 0) {
-          let e79 = i79.pop()!;
-          e79 = rebuiltExpr(e79, r);
-          m.decorators.push(e79);
+        let i84 = m.decorators.splice(0);
+        i84.reverse();
+        while (i84.length > 0) {
+          let e84 = i84.pop()!;
+          e84 = rebuiltExpr(e84, r);
+          m.decorators.push(e84);
         }
       }
       if (m.typeParams.length > 0) {
-        let i80 = m.typeParams.splice(0);
-        i80.reverse();
-        while (i80.length > 0) {
-          let e80 = i80.pop()!;
-          e80 = rebuiltTypeParam(e80, r);
-          m.typeParams.push(e80);
+        let i85 = m.typeParams.splice(0);
+        i85.reverse();
+        while (i85.length > 0) {
+          let e85 = i85.pop()!;
+          e85 = rebuiltTypeParam(e85, r);
+          m.typeParams.push(e85);
         }
       }
       if (m.extends !== undefined) {
-        let o81 = m.extends!;
-        o81 = rebuiltExpr(o81, r);
-        m.extends = o81;
+        let o86 = m.extends!;
+        o86 = rebuiltExpr(o86, r);
+        m.extends = o86;
       }
       if (m.implements.length > 0) {
-        let i82 = m.implements.splice(0);
-        i82.reverse();
-        while (i82.length > 0) {
-          let e82 = i82.pop()!;
-          e82 = rebuiltTypeNode(e82, r);
-          m.implements.push(e82);
+        let i87 = m.implements.splice(0);
+        i87.reverse();
+        while (i87.length > 0) {
+          let e87 = i87.pop()!;
+          e87 = rebuiltTypeNode(e87, r);
+          m.implements.push(e87);
         }
       }
       if (m.members.length > 0) {
-        let i83 = m.members.splice(0);
-        i83.reverse();
-        while (i83.length > 0) {
-          let e83 = i83.pop()!;
-          e83 = rebuiltClassMember(e83, r);
-          m.members.push(e83);
+        let i88 = m.members.splice(0);
+        i88.reverse();
+        while (i88.length > 0) {
+          let e88 = i88.pop()!;
+          e88 = rebuiltClassMember(e88, r);
+          m.members.push(e88);
         }
       }
       break;
@@ -995,85 +995,69 @@ export function rebuiltTypeMember(n: TypeMember, r: Ref<Replacements>): TypeMemb
     case "method":
       m.name = rebuiltOneOf2(m.name, r);
       if (m.typeParams.length > 0) {
-        let i2 = m.typeParams.splice(0);
-        i2.reverse();
-        while (i2.length > 0) {
-          let e2 = i2.pop()!;
-          e2 = rebuiltTypeParam(e2, r);
-          m.typeParams.push(e2);
-        }
-      }
-      if (m.params.length > 0) {
-        let i3 = m.params.splice(0);
+        let i3 = m.typeParams.splice(0);
         i3.reverse();
         while (i3.length > 0) {
           let e3 = i3.pop()!;
-          e3 = rebuiltParam(e3, r);
-          m.params.push(e3);
+          e3 = rebuiltTypeParam(e3, r);
+          m.typeParams.push(e3);
+        }
+      }
+      if (m.params.length > 0) {
+        let i4 = m.params.splice(0);
+        i4.reverse();
+        while (i4.length > 0) {
+          let e4 = i4.pop()!;
+          e4 = rebuiltParam(e4, r);
+          m.params.push(e4);
         }
       }
       if (m.returns !== undefined) {
-        let o4 = m.returns!;
-        o4 = rebuiltTypeNode(o4, r);
-        m.returns = o4;
+        let o5 = m.returns!;
+        o5 = rebuiltTypeNode(o5, r);
+        m.returns = o5;
       }
       if (m.throws !== undefined) {
-        let v5 = m.throws!;
-        v5 = rebuiltTypeNode(v5, r);
-        m.throws = v5;
+        let v6 = m.throws!;
+        v6 = rebuiltTypeNode(v6, r);
+        m.throws = v6;
       }
       break;
     case "call":
       if (m.typeParams.length > 0) {
-        let i6 = m.typeParams.splice(0);
-        i6.reverse();
-        while (i6.length > 0) {
-          let e6 = i6.pop()!;
-          e6 = rebuiltTypeParam(e6, r);
-          m.typeParams.push(e6);
+        let i8 = m.typeParams.splice(0);
+        i8.reverse();
+        while (i8.length > 0) {
+          let e8 = i8.pop()!;
+          e8 = rebuiltTypeParam(e8, r);
+          m.typeParams.push(e8);
         }
       }
       if (m.params.length > 0) {
-        let i7 = m.params.splice(0);
-        i7.reverse();
-        while (i7.length > 0) {
-          let e7 = i7.pop()!;
-          e7 = rebuiltParam(e7, r);
-          m.params.push(e7);
+        let i9 = m.params.splice(0);
+        i9.reverse();
+        while (i9.length > 0) {
+          let e9 = i9.pop()!;
+          e9 = rebuiltParam(e9, r);
+          m.params.push(e9);
         }
       }
       if (m.returns !== undefined) {
-        let o8 = m.returns!;
-        o8 = rebuiltTypeNode(o8, r);
-        m.returns = o8;
+        let o10 = m.returns!;
+        o10 = rebuiltTypeNode(o10, r);
+        m.returns = o10;
       }
       break;
     case "construct":
       if (m.typeParams.length > 0) {
-        let i9 = m.typeParams.splice(0);
-        i9.reverse();
-        while (i9.length > 0) {
-          let e9 = i9.pop()!;
-          e9 = rebuiltTypeParam(e9, r);
-          m.typeParams.push(e9);
+        let i11 = m.typeParams.splice(0);
+        i11.reverse();
+        while (i11.length > 0) {
+          let e11 = i11.pop()!;
+          e11 = rebuiltTypeParam(e11, r);
+          m.typeParams.push(e11);
         }
       }
-      if (m.params.length > 0) {
-        let i10 = m.params.splice(0);
-        i10.reverse();
-        while (i10.length > 0) {
-          let e10 = i10.pop()!;
-          e10 = rebuiltParam(e10, r);
-          m.params.push(e10);
-        }
-      }
-      if (m.returns !== undefined) {
-        let o11 = m.returns!;
-        o11 = rebuiltTypeNode(o11, r);
-        m.returns = o11;
-      }
-      break;
-    case "index":
       if (m.params.length > 0) {
         let i12 = m.params.splice(0);
         i12.reverse();
@@ -1083,26 +1067,25 @@ export function rebuiltTypeMember(n: TypeMember, r: Ref<Replacements>): TypeMemb
           m.params.push(e12);
         }
       }
+      if (m.returns !== undefined) {
+        let o13 = m.returns!;
+        o13 = rebuiltTypeNode(o13, r);
+        m.returns = o13;
+      }
+      break;
+    case "index":
+      if (m.params.length > 0) {
+        let i14 = m.params.splice(0);
+        i14.reverse();
+        while (i14.length > 0) {
+          let e14 = i14.pop()!;
+          e14 = rebuiltParam(e14, r);
+          m.params.push(e14);
+        }
+      }
       m.type = rebuiltTypeNode(m.type, r);
       break;
     case "get":
-      m.name = rebuiltOneOf2(m.name, r);
-      if (m.params.length > 0) {
-        let i13 = m.params.splice(0);
-        i13.reverse();
-        while (i13.length > 0) {
-          let e13 = i13.pop()!;
-          e13 = rebuiltParam(e13, r);
-          m.params.push(e13);
-        }
-      }
-      if (m.returns !== undefined) {
-        let o14 = m.returns!;
-        o14 = rebuiltTypeNode(o14, r);
-        m.returns = o14;
-      }
-      break;
-    case "set":
       m.name = rebuiltOneOf2(m.name, r);
       if (m.params.length > 0) {
         let i15 = m.params.splice(0);
@@ -1117,6 +1100,23 @@ export function rebuiltTypeMember(n: TypeMember, r: Ref<Replacements>): TypeMemb
         let o16 = m.returns!;
         o16 = rebuiltTypeNode(o16, r);
         m.returns = o16;
+      }
+      break;
+    case "set":
+      m.name = rebuiltOneOf2(m.name, r);
+      if (m.params.length > 0) {
+        let i17 = m.params.splice(0);
+        i17.reverse();
+        while (i17.length > 0) {
+          let e17 = i17.pop()!;
+          e17 = rebuiltParam(e17, r);
+          m.params.push(e17);
+        }
+      }
+      if (m.returns !== undefined) {
+        let o18 = m.returns!;
+        o18 = rebuiltTypeNode(o18, r);
+        m.returns = o18;
       }
       break;
   }
@@ -1274,204 +1274,204 @@ export function rebuiltClassMember(n: ClassMember, r: Ref<Replacements>): ClassM
       }
       m.name = rebuiltOneOf2(m.name, r);
       if (m.type !== undefined) {
-        let o3 = m.type!;
-        o3 = rebuiltTypeNode(o3, r);
-        m.type = o3;
+        let o4 = m.type!;
+        o4 = rebuiltTypeNode(o4, r);
+        m.type = o4;
       }
       if (m.init !== undefined) {
-        let o4 = m.init!;
-        o4 = rebuiltExpr(o4, r);
-        m.init = o4;
+        let o5 = m.init!;
+        o5 = rebuiltExpr(o5, r);
+        m.init = o5;
       }
       break;
     case "method":
       if (m.decorators.length > 0) {
-        let i6 = m.decorators.splice(0);
-        i6.reverse();
-        while (i6.length > 0) {
-          let e6 = i6.pop()!;
-          e6 = rebuiltExpr(e6, r);
-          m.decorators.push(e6);
+        let i7 = m.decorators.splice(0);
+        i7.reverse();
+        while (i7.length > 0) {
+          let e7 = i7.pop()!;
+          e7 = rebuiltExpr(e7, r);
+          m.decorators.push(e7);
         }
       }
       m.name = rebuiltOneOf2(m.name, r);
       if (m.typeParams.length > 0) {
-        let i7 = m.typeParams.splice(0);
-        i7.reverse();
-        while (i7.length > 0) {
-          let e7 = i7.pop()!;
-          e7 = rebuiltTypeParam(e7, r);
-          m.typeParams.push(e7);
+        let i9 = m.typeParams.splice(0);
+        i9.reverse();
+        while (i9.length > 0) {
+          let e9 = i9.pop()!;
+          e9 = rebuiltTypeParam(e9, r);
+          m.typeParams.push(e9);
         }
       }
       if (m.params.length > 0) {
-        let i8 = m.params.splice(0);
-        i8.reverse();
-        while (i8.length > 0) {
-          let e8 = i8.pop()!;
-          e8 = rebuiltParam(e8, r);
-          m.params.push(e8);
+        let i10 = m.params.splice(0);
+        i10.reverse();
+        while (i10.length > 0) {
+          let e10 = i10.pop()!;
+          e10 = rebuiltParam(e10, r);
+          m.params.push(e10);
         }
       }
       if (m.returnType !== undefined) {
-        let o9 = m.returnType!;
-        o9 = rebuiltTypeNode(o9, r);
-        m.returnType = o9;
+        let o11 = m.returnType!;
+        o11 = rebuiltTypeNode(o11, r);
+        m.returnType = o11;
       }
       if (m.throws !== undefined) {
-        let v10 = m.throws!;
-        v10 = rebuiltTypeNode(v10, r);
-        m.throws = v10;
+        let v12 = m.throws!;
+        v12 = rebuiltTypeNode(v12, r);
+        m.throws = v12;
       }
       if (m.body !== undefined) {
-        let o11 = m.body!;
-        const l12 = r.currentList(m.id, "body");
-        if (l12 !== undefined) o11 = l12;
-        rebuiltStmts(o11, r);
-        m.body = o11;
+        let o13 = m.body!;
+        const l14 = r.currentList(m.id, "body");
+        if (l14 !== undefined) o13 = l14;
+        rebuiltStmts(o13, r);
+        m.body = o13;
       }
       break;
     case "constructor":
       if (m.decorators.length > 0) {
-        let i17 = m.decorators.splice(0);
-        i17.reverse();
-        while (i17.length > 0) {
-          let e17 = i17.pop()!;
-          e17 = rebuiltExpr(e17, r);
-          m.decorators.push(e17);
+        let i19 = m.decorators.splice(0);
+        i19.reverse();
+        while (i19.length > 0) {
+          let e19 = i19.pop()!;
+          e19 = rebuiltExpr(e19, r);
+          m.decorators.push(e19);
         }
       }
       if (m.params.length > 0) {
-        let i18 = m.params.splice(0);
-        i18.reverse();
-        while (i18.length > 0) {
-          let e18 = i18.pop()!;
-          e18 = rebuiltParam(e18, r);
-          m.params.push(e18);
+        let i21 = m.params.splice(0);
+        i21.reverse();
+        while (i21.length > 0) {
+          let e21 = i21.pop()!;
+          e21 = rebuiltParam(e21, r);
+          m.params.push(e21);
         }
       }
       if (m.throws !== undefined) {
-        let v19 = m.throws!;
-        v19 = rebuiltTypeNode(v19, r);
-        m.throws = v19;
+        let v22 = m.throws!;
+        v22 = rebuiltTypeNode(v22, r);
+        m.throws = v22;
       }
       if (m.body !== undefined) {
-        let o20 = m.body!;
-        const l21 = r.currentList(m.id, "body");
-        if (l21 !== undefined) o20 = l21;
-        rebuiltStmts(o20, r);
-        m.body = o20;
+        let o23 = m.body!;
+        const l24 = r.currentList(m.id, "body");
+        if (l24 !== undefined) o23 = l24;
+        rebuiltStmts(o23, r);
+        m.body = o23;
       }
       break;
     case "get":
       if (m.decorators.length > 0) {
-        let i23 = m.decorators.splice(0);
-        i23.reverse();
-        while (i23.length > 0) {
-          let e23 = i23.pop()!;
-          e23 = rebuiltExpr(e23, r);
-          m.decorators.push(e23);
+        let i26 = m.decorators.splice(0);
+        i26.reverse();
+        while (i26.length > 0) {
+          let e26 = i26.pop()!;
+          e26 = rebuiltExpr(e26, r);
+          m.decorators.push(e26);
         }
       }
       m.name = rebuiltOneOf2(m.name, r);
       if (m.params.length > 0) {
-        let i24 = m.params.splice(0);
-        i24.reverse();
-        while (i24.length > 0) {
-          let e24 = i24.pop()!;
-          e24 = rebuiltParam(e24, r);
-          m.params.push(e24);
+        let i28 = m.params.splice(0);
+        i28.reverse();
+        while (i28.length > 0) {
+          let e28 = i28.pop()!;
+          e28 = rebuiltParam(e28, r);
+          m.params.push(e28);
         }
       }
       if (m.returnType !== undefined) {
-        let o25 = m.returnType!;
-        o25 = rebuiltTypeNode(o25, r);
-        m.returnType = o25;
+        let o29 = m.returnType!;
+        o29 = rebuiltTypeNode(o29, r);
+        m.returnType = o29;
       }
       if (m.throws !== undefined) {
-        let v26 = m.throws!;
-        v26 = rebuiltTypeNode(v26, r);
-        m.throws = v26;
+        let v30 = m.throws!;
+        v30 = rebuiltTypeNode(v30, r);
+        m.throws = v30;
       }
       if (m.body !== undefined) {
-        let o27 = m.body!;
-        const l28 = r.currentList(m.id, "body");
-        if (l28 !== undefined) o27 = l28;
-        rebuiltStmts(o27, r);
-        m.body = o27;
+        let o31 = m.body!;
+        const l32 = r.currentList(m.id, "body");
+        if (l32 !== undefined) o31 = l32;
+        rebuiltStmts(o31, r);
+        m.body = o31;
       }
       break;
     case "set":
       if (m.decorators.length > 0) {
-        let i30 = m.decorators.splice(0);
-        i30.reverse();
-        while (i30.length > 0) {
-          let e30 = i30.pop()!;
-          e30 = rebuiltExpr(e30, r);
-          m.decorators.push(e30);
+        let i34 = m.decorators.splice(0);
+        i34.reverse();
+        while (i34.length > 0) {
+          let e34 = i34.pop()!;
+          e34 = rebuiltExpr(e34, r);
+          m.decorators.push(e34);
         }
       }
       m.name = rebuiltOneOf2(m.name, r);
       if (m.params.length > 0) {
-        let i31 = m.params.splice(0);
-        i31.reverse();
-        while (i31.length > 0) {
-          let e31 = i31.pop()!;
-          e31 = rebuiltParam(e31, r);
-          m.params.push(e31);
+        let i36 = m.params.splice(0);
+        i36.reverse();
+        while (i36.length > 0) {
+          let e36 = i36.pop()!;
+          e36 = rebuiltParam(e36, r);
+          m.params.push(e36);
         }
       }
       if (m.returnType !== undefined) {
-        let o32 = m.returnType!;
-        o32 = rebuiltTypeNode(o32, r);
-        m.returnType = o32;
+        let o37 = m.returnType!;
+        o37 = rebuiltTypeNode(o37, r);
+        m.returnType = o37;
       }
       if (m.throws !== undefined) {
-        let v33 = m.throws!;
-        v33 = rebuiltTypeNode(v33, r);
-        m.throws = v33;
+        let v38 = m.throws!;
+        v38 = rebuiltTypeNode(v38, r);
+        m.throws = v38;
       }
       if (m.body !== undefined) {
-        let o34 = m.body!;
-        const l35 = r.currentList(m.id, "body");
-        if (l35 !== undefined) o34 = l35;
-        rebuiltStmts(o34, r);
-        m.body = o34;
+        let o39 = m.body!;
+        const l40 = r.currentList(m.id, "body");
+        if (l40 !== undefined) o39 = l40;
+        rebuiltStmts(o39, r);
+        m.body = o39;
       }
       break;
     case "index":
       if (m.decorators.length > 0) {
-        let i37 = m.decorators.splice(0);
-        i37.reverse();
-        while (i37.length > 0) {
-          let e37 = i37.pop()!;
-          e37 = rebuiltExpr(e37, r);
-          m.decorators.push(e37);
+        let i42 = m.decorators.splice(0);
+        i42.reverse();
+        while (i42.length > 0) {
+          let e42 = i42.pop()!;
+          e42 = rebuiltExpr(e42, r);
+          m.decorators.push(e42);
         }
       }
       if (m.params.length > 0) {
-        let i38 = m.params.splice(0);
-        i38.reverse();
-        while (i38.length > 0) {
-          let e38 = i38.pop()!;
-          e38 = rebuiltParam(e38, r);
-          m.params.push(e38);
+        let i44 = m.params.splice(0);
+        i44.reverse();
+        while (i44.length > 0) {
+          let e44 = i44.pop()!;
+          e44 = rebuiltParam(e44, r);
+          m.params.push(e44);
         }
       }
       m.type = rebuiltTypeNode(m.type, r);
       break;
     case "staticBlock":
       if (m.decorators.length > 0) {
-        let i40 = m.decorators.splice(0);
-        i40.reverse();
-        while (i40.length > 0) {
-          let e40 = i40.pop()!;
-          e40 = rebuiltExpr(e40, r);
-          m.decorators.push(e40);
+        let i46 = m.decorators.splice(0);
+        i46.reverse();
+        while (i46.length > 0) {
+          let e46 = i46.pop()!;
+          e46 = rebuiltExpr(e46, r);
+          m.decorators.push(e46);
         }
       }
-      const l41 = r.currentList(m.id, "body");
-      if (l41 !== undefined) m.body = l41;
+      const l48 = r.currentList(m.id, "body");
+      if (l48 !== undefined) m.body = l48;
       rebuiltStmts(m.body, r);
       break;
   }
@@ -4439,7 +4439,7 @@ export function cloneExpr(n: Ref<Expr>): Expr {
     case "throw":
       return { kind: "throw" as const, start: n.start, end: n.end, id: n.id, value: cloneExpr(n.value) };
     case "class":
-      return { kind: "class" as const, start: n.start, end: n.end, id: n.id, name: n.name, abstract: n.abstract, decorators: n.decorators.map((x1) => cloneExpr(x1)), typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), extends: n.extends !== undefined ? cloneExpr(n.extends!) : undefined, implements: n.implements.map((x1) => cloneTypeNode(x1)), members: n.members.map((x1) => cloneClassMember(x1)), derives: n.derives !== undefined ? [...n.derives!] : undefined };
+      return { kind: "class" as const, start: n.start, end: n.end, id: n.id, name: n.name, abstract: n.abstract, decorators: n.decorators.map((x1) => cloneExpr(x1)), typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), extends: n.extends !== undefined ? cloneExpr(n.extends!) : undefined, implements: n.implements.map((x1) => cloneTypeNode(x1)), members: n.members.map((x1) => cloneClassMember(x1)), derives: n.derives !== undefined ? [...n.derives!] : undefined, doc: n.doc };
     case "privateName":
       return { kind: "privateName" as const, start: n.start, end: n.end, id: n.id, name: n.name };
     case "unary":
@@ -4488,7 +4488,7 @@ export function cloneStmt(n: Ref<Stmt>): Stmt {
     case "expr":
       return { kind: "expr" as const, start: n.start, end: n.end, id: n.id, expr: cloneExpr(n.expr) };
     case "let":
-      return { kind: "let" as const, start: n.start, end: n.end, id: n.id, keyword: n.keyword, declarations: n.declarations.map((x1) => cloneDeclarator(x1)) };
+      return { kind: "let" as const, start: n.start, end: n.end, id: n.id, keyword: n.keyword, declarations: n.declarations.map((x1) => cloneDeclarator(x1)), doc: n.doc };
     case "return":
       return { kind: "return" as const, start: n.start, end: n.end, id: n.id, value: n.value !== undefined ? cloneExpr(n.value!) : undefined };
     case "if":
@@ -4522,7 +4522,7 @@ export function cloneStmt(n: Ref<Stmt>): Stmt {
     case "debugger":
       return { kind: "debugger" as const, start: n.start, end: n.end, id: n.id };
     case "enum":
-      return { kind: "enum" as const, start: n.start, end: n.end, id: n.id, name: n.name, const: n.const, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), members: n.members.map((x1) => cloneEnumMember(x1)), decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, derives: n.derives !== undefined ? [...n.derives!] : undefined };
+      return { kind: "enum" as const, start: n.start, end: n.end, id: n.id, name: n.name, const: n.const, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), members: n.members.map((x1) => cloneEnumMember(x1)), decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, derives: n.derives !== undefined ? [...n.derives!] : undefined, doc: n.doc };
     case "namespace":
       return { kind: "namespace" as const, start: n.start, end: n.end, id: n.id, name: n.name, quoted: n.quoted, global: n.global, body: n.body !== undefined ? cloneStmts(n.body!) : undefined };
     case "declare":
@@ -4548,13 +4548,13 @@ export function cloneStmt(n: Ref<Stmt>): Stmt {
     case "exportAsNamespace":
       return { kind: "exportAsNamespace" as const, start: n.start, end: n.end, id: n.id, name: n.name };
     case "typeAlias":
-      return { kind: "typeAlias" as const, start: n.start, end: n.end, id: n.id, name: n.name, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), type: cloneTypeNode(n.type), decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, js: n.js !== undefined ? cloneJsName(n.js!) : undefined, shown: n.shown };
+      return { kind: "typeAlias" as const, start: n.start, end: n.end, id: n.id, name: n.name, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), type: cloneTypeNode(n.type), decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, js: n.js !== undefined ? cloneJsName(n.js!) : undefined, shown: n.shown, doc: n.doc };
     case "interface":
-      return { kind: "interface" as const, start: n.start, end: n.end, id: n.id, name: n.name, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), extends: n.extends.map((x1) => cloneTypeNode(x1)), members: n.members.map((x1) => cloneTypeMember(x1)), decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, js: n.js !== undefined ? cloneJsName(n.js!) : undefined, jsClass: n.jsClass !== undefined ? { constructors: n.jsClass!.constructors.map((x1) => x1.map((x2) => cloneParam(x2))), statics: n.jsClass!.statics.map((x1) => cloneTypeMember(x1)) } : undefined, jsSource: n.jsSource !== undefined ? cloneStmt(n.jsSource!) : undefined };
+      return { kind: "interface" as const, start: n.start, end: n.end, id: n.id, name: n.name, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), extends: n.extends.map((x1) => cloneTypeNode(x1)), members: n.members.map((x1) => cloneTypeMember(x1)), decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, js: n.js !== undefined ? cloneJsName(n.js!) : undefined, jsClass: n.jsClass !== undefined ? { constructors: n.jsClass!.constructors.map((x1) => x1.map((x2) => cloneParam(x2))), statics: n.jsClass!.statics.map((x1) => cloneTypeMember(x1)) } : undefined, jsSource: n.jsSource !== undefined ? cloneStmt(n.jsSource!) : undefined, doc: n.doc };
     case "function":
-      return { kind: "function" as const, start: n.start, end: n.end, id: n.id, name: n.name, async: n.async, generator: n.generator, macro: n.macro, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), params: n.params.map((x1) => cloneParam(x1)), returnType: n.returnType !== undefined ? cloneTypeNode(n.returnType!) : undefined, throws: n.throws !== undefined ? cloneTypeNode(n.throws!) : undefined, body: n.body !== undefined ? cloneStmts(n.body!) : undefined, decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, js: n.js !== undefined ? cloneJsName(n.js!) : undefined, overloadNames: n.overloadNames !== undefined ? [...n.overloadNames!] : undefined, signature: n.signature, blocking: n.blocking };
+      return { kind: "function" as const, start: n.start, end: n.end, id: n.id, name: n.name, async: n.async, generator: n.generator, macro: n.macro, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), params: n.params.map((x1) => cloneParam(x1)), returnType: n.returnType !== undefined ? cloneTypeNode(n.returnType!) : undefined, throws: n.throws !== undefined ? cloneTypeNode(n.throws!) : undefined, body: n.body !== undefined ? cloneStmts(n.body!) : undefined, decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, js: n.js !== undefined ? cloneJsName(n.js!) : undefined, overloadNames: n.overloadNames !== undefined ? [...n.overloadNames!] : undefined, signature: n.signature, blocking: n.blocking, doc: n.doc };
     case "class":
-      return { kind: "class" as const, start: n.start, end: n.end, id: n.id, name: n.name, abstract: n.abstract, decorators: n.decorators.map((x1) => cloneExpr(x1)), typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), extends: n.extends !== undefined ? cloneExpr(n.extends!) : undefined, implements: n.implements.map((x1) => cloneTypeNode(x1)), members: n.members.map((x1) => cloneClassMember(x1)), derives: n.derives !== undefined ? [...n.derives!] : undefined };
+      return { kind: "class" as const, start: n.start, end: n.end, id: n.id, name: n.name, abstract: n.abstract, decorators: n.decorators.map((x1) => cloneExpr(x1)), typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), extends: n.extends !== undefined ? cloneExpr(n.extends!) : undefined, implements: n.implements.map((x1) => cloneTypeNode(x1)), members: n.members.map((x1) => cloneClassMember(x1)), derives: n.derives !== undefined ? [...n.derives!] : undefined, doc: n.doc };
     default:
       return cloneStmt(n);
   }
@@ -4567,9 +4567,9 @@ export function cloneTupleElement(n: Ref<TupleElement>): TupleElement {
 export function cloneTypeMember(n: Ref<TypeMember>): TypeMember {
   switch (n.kind) {
     case "property":
-      return { kind: "property" as const, start: n.start, end: n.end, id: n.id, name: cloneOneOf2(n.name), optional: n.optional, readonly: n.readonly, type: n.type !== undefined ? cloneTypeNode(n.type!) : undefined };
+      return { kind: "property" as const, start: n.start, end: n.end, id: n.id, name: cloneOneOf2(n.name), optional: n.optional, readonly: n.readonly, type: n.type !== undefined ? cloneTypeNode(n.type!) : undefined, doc: n.doc };
     case "method":
-      return { kind: "method" as const, start: n.start, end: n.end, id: n.id, name: cloneOneOf2(n.name), optional: n.optional, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), params: n.params.map((x1) => cloneParam(x1)), returns: n.returns !== undefined ? cloneTypeNode(n.returns!) : undefined, throws: n.throws !== undefined ? cloneTypeNode(n.throws!) : undefined };
+      return { kind: "method" as const, start: n.start, end: n.end, id: n.id, name: cloneOneOf2(n.name), optional: n.optional, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), params: n.params.map((x1) => cloneParam(x1)), returns: n.returns !== undefined ? cloneTypeNode(n.returns!) : undefined, throws: n.throws !== undefined ? cloneTypeNode(n.throws!) : undefined, doc: n.doc };
     case "call":
       return { kind: "call" as const, start: n.start, end: n.end, id: n.id, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), params: n.params.map((x1) => cloneParam(x1)), returns: n.returns !== undefined ? cloneTypeNode(n.returns!) : undefined };
     case "construct":
@@ -4605,25 +4605,25 @@ export function cloneObjectProp(n: Ref<ObjectProp>): ObjectProp {
 }
 
 export function cloneClassNode(n: Ref<ClassNode>): ClassNode {
-  return { start: n.start, end: n.end, id: n.id, name: n.name, abstract: n.abstract, decorators: n.decorators.map((x1) => cloneExpr(x1)), typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), extends: n.extends !== undefined ? cloneExpr(n.extends!) : undefined, implements: n.implements.map((x1) => cloneTypeNode(x1)), members: n.members.map((x1) => cloneClassMember(x1)), derives: n.derives !== undefined ? [...n.derives!] : undefined };
+  return { start: n.start, end: n.end, id: n.id, name: n.name, abstract: n.abstract, decorators: n.decorators.map((x1) => cloneExpr(x1)), typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), extends: n.extends !== undefined ? cloneExpr(n.extends!) : undefined, implements: n.implements.map((x1) => cloneTypeNode(x1)), members: n.members.map((x1) => cloneClassMember(x1)), derives: n.derives !== undefined ? [...n.derives!] : undefined, doc: n.doc };
 }
 
 export function cloneClassMember(n: Ref<ClassMember>): ClassMember {
   switch (n.kind) {
     case "field":
-      return { kind: "field" as const, start: n.start, end: n.end, id: n.id, modifiers: [...n.modifiers], decorators: n.decorators.map((x1) => cloneExpr(x1)), name: cloneOneOf2(n.name), optional: n.optional, definite: n.definite, type: n.type !== undefined ? cloneTypeNode(n.type!) : undefined, init: n.init !== undefined ? cloneExpr(n.init!) : undefined };
+      return { kind: "field" as const, start: n.start, end: n.end, id: n.id, modifiers: [...n.modifiers], decorators: n.decorators.map((x1) => cloneExpr(x1)), doc: n.doc, name: cloneOneOf2(n.name), optional: n.optional, definite: n.definite, type: n.type !== undefined ? cloneTypeNode(n.type!) : undefined, init: n.init !== undefined ? cloneExpr(n.init!) : undefined };
     case "method":
-      return { kind: "method" as const, start: n.start, end: n.end, id: n.id, modifiers: [...n.modifiers], decorators: n.decorators.map((x1) => cloneExpr(x1)), name: cloneOneOf2(n.name), optional: n.optional, generator: n.generator, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), params: n.params.map((x1) => cloneParam(x1)), returnType: n.returnType !== undefined ? cloneTypeNode(n.returnType!) : undefined, throws: n.throws !== undefined ? cloneTypeNode(n.throws!) : undefined, body: n.body !== undefined ? cloneStmts(n.body!) : undefined, overloadNames: n.overloadNames !== undefined ? [...n.overloadNames!] : undefined, signature: n.signature };
+      return { kind: "method" as const, start: n.start, end: n.end, id: n.id, modifiers: [...n.modifiers], decorators: n.decorators.map((x1) => cloneExpr(x1)), doc: n.doc, name: cloneOneOf2(n.name), optional: n.optional, generator: n.generator, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), params: n.params.map((x1) => cloneParam(x1)), returnType: n.returnType !== undefined ? cloneTypeNode(n.returnType!) : undefined, throws: n.throws !== undefined ? cloneTypeNode(n.throws!) : undefined, body: n.body !== undefined ? cloneStmts(n.body!) : undefined, overloadNames: n.overloadNames !== undefined ? [...n.overloadNames!] : undefined, signature: n.signature };
     case "constructor":
-      return { kind: "constructor" as const, start: n.start, end: n.end, id: n.id, modifiers: [...n.modifiers], decorators: n.decorators.map((x1) => cloneExpr(x1)), params: n.params.map((x1) => cloneParam(x1)), throws: n.throws !== undefined ? cloneTypeNode(n.throws!) : undefined, body: n.body !== undefined ? cloneStmts(n.body!) : undefined };
+      return { kind: "constructor" as const, start: n.start, end: n.end, id: n.id, modifiers: [...n.modifiers], decorators: n.decorators.map((x1) => cloneExpr(x1)), doc: n.doc, params: n.params.map((x1) => cloneParam(x1)), throws: n.throws !== undefined ? cloneTypeNode(n.throws!) : undefined, body: n.body !== undefined ? cloneStmts(n.body!) : undefined };
     case "get":
-      return { kind: "get" as const, start: n.start, end: n.end, id: n.id, modifiers: [...n.modifiers], decorators: n.decorators.map((x1) => cloneExpr(x1)), name: cloneOneOf2(n.name), params: n.params.map((x1) => cloneParam(x1)), returnType: n.returnType !== undefined ? cloneTypeNode(n.returnType!) : undefined, throws: n.throws !== undefined ? cloneTypeNode(n.throws!) : undefined, body: n.body !== undefined ? cloneStmts(n.body!) : undefined };
+      return { kind: "get" as const, start: n.start, end: n.end, id: n.id, modifiers: [...n.modifiers], decorators: n.decorators.map((x1) => cloneExpr(x1)), doc: n.doc, name: cloneOneOf2(n.name), params: n.params.map((x1) => cloneParam(x1)), returnType: n.returnType !== undefined ? cloneTypeNode(n.returnType!) : undefined, throws: n.throws !== undefined ? cloneTypeNode(n.throws!) : undefined, body: n.body !== undefined ? cloneStmts(n.body!) : undefined };
     case "set":
-      return { kind: "set" as const, start: n.start, end: n.end, id: n.id, modifiers: [...n.modifiers], decorators: n.decorators.map((x1) => cloneExpr(x1)), name: cloneOneOf2(n.name), params: n.params.map((x1) => cloneParam(x1)), returnType: n.returnType !== undefined ? cloneTypeNode(n.returnType!) : undefined, throws: n.throws !== undefined ? cloneTypeNode(n.throws!) : undefined, body: n.body !== undefined ? cloneStmts(n.body!) : undefined };
+      return { kind: "set" as const, start: n.start, end: n.end, id: n.id, modifiers: [...n.modifiers], decorators: n.decorators.map((x1) => cloneExpr(x1)), doc: n.doc, name: cloneOneOf2(n.name), params: n.params.map((x1) => cloneParam(x1)), returnType: n.returnType !== undefined ? cloneTypeNode(n.returnType!) : undefined, throws: n.throws !== undefined ? cloneTypeNode(n.throws!) : undefined, body: n.body !== undefined ? cloneStmts(n.body!) : undefined };
     case "index":
-      return { kind: "index" as const, start: n.start, end: n.end, id: n.id, modifiers: [...n.modifiers], decorators: n.decorators.map((x1) => cloneExpr(x1)), params: n.params.map((x1) => cloneParam(x1)), type: cloneTypeNode(n.type) };
+      return { kind: "index" as const, start: n.start, end: n.end, id: n.id, modifiers: [...n.modifiers], decorators: n.decorators.map((x1) => cloneExpr(x1)), doc: n.doc, params: n.params.map((x1) => cloneParam(x1)), type: cloneTypeNode(n.type) };
     case "staticBlock":
-      return { kind: "staticBlock" as const, start: n.start, end: n.end, id: n.id, modifiers: [...n.modifiers], decorators: n.decorators.map((x1) => cloneExpr(x1)), body: cloneStmts(n.body) };
+      return { kind: "staticBlock" as const, start: n.start, end: n.end, id: n.id, modifiers: [...n.modifiers], decorators: n.decorators.map((x1) => cloneExpr(x1)), doc: n.doc, body: cloneStmts(n.body) };
     default:
       return cloneClassMember(n);
   }
@@ -4679,7 +4679,7 @@ export function cloneSpecifier(n: Ref<Specifier>): Specifier {
 }
 
 export function cloneEnumMember(n: Ref<EnumMember>): EnumMember {
-  return { start: n.start, end: n.end, id: n.id, name: n.name, init: n.init !== undefined ? cloneExpr(n.init!) : undefined, payload: n.payload !== undefined ? n.payload!.map((x1) => cloneTypeNode(x1)) : undefined };
+  return { start: n.start, end: n.end, id: n.id, name: n.name, init: n.init !== undefined ? cloneExpr(n.init!) : undefined, payload: n.payload !== undefined ? n.payload!.map((x1) => cloneTypeNode(x1)) : undefined, doc: n.doc };
 }
 
 export function cloneSwitchCase(n: Ref<SwitchCase>): SwitchCase {
@@ -4695,11 +4695,11 @@ export function cloneTypeParam(n: Ref<TypeParam>): TypeParam {
 }
 
 export function cloneTypeAlias(n: Ref<TypeAlias>): TypeAlias {
-  return { kind: "typeAlias" as const, start: n.start, end: n.end, id: n.id, name: n.name, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), type: cloneTypeNode(n.type), decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, js: n.js !== undefined ? cloneJsName(n.js!) : undefined, shown: n.shown };
+  return { kind: "typeAlias" as const, start: n.start, end: n.end, id: n.id, name: n.name, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), type: cloneTypeNode(n.type), decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, js: n.js !== undefined ? cloneJsName(n.js!) : undefined, shown: n.shown, doc: n.doc };
 }
 
 export function cloneInterface(n: Ref<Interface>): Interface {
-  return { kind: "interface" as const, start: n.start, end: n.end, id: n.id, name: n.name, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), extends: n.extends.map((x1) => cloneTypeNode(x1)), members: n.members.map((x1) => cloneTypeMember(x1)), decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, js: n.js !== undefined ? cloneJsName(n.js!) : undefined, jsClass: n.jsClass !== undefined ? { constructors: n.jsClass!.constructors.map((x1) => x1.map((x2) => cloneParam(x2))), statics: n.jsClass!.statics.map((x1) => cloneTypeMember(x1)) } : undefined, jsSource: n.jsSource !== undefined ? cloneStmt(n.jsSource!) : undefined };
+  return { kind: "interface" as const, start: n.start, end: n.end, id: n.id, name: n.name, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), extends: n.extends.map((x1) => cloneTypeNode(x1)), members: n.members.map((x1) => cloneTypeMember(x1)), decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, js: n.js !== undefined ? cloneJsName(n.js!) : undefined, jsClass: n.jsClass !== undefined ? { constructors: n.jsClass!.constructors.map((x1) => x1.map((x2) => cloneParam(x2))), statics: n.jsClass!.statics.map((x1) => cloneTypeMember(x1)) } : undefined, jsSource: n.jsSource !== undefined ? cloneStmt(n.jsSource!) : undefined, doc: n.doc };
 }
 
 export function cloneJsName(n: Ref<JsName>): JsName {
@@ -4707,7 +4707,7 @@ export function cloneJsName(n: Ref<JsName>): JsName {
 }
 
 export function cloneFunc(n: Ref<Func>): Func {
-  return { kind: "function" as const, start: n.start, end: n.end, id: n.id, name: n.name, async: n.async, generator: n.generator, macro: n.macro, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), params: n.params.map((x1) => cloneParam(x1)), returnType: n.returnType !== undefined ? cloneTypeNode(n.returnType!) : undefined, throws: n.throws !== undefined ? cloneTypeNode(n.throws!) : undefined, body: n.body !== undefined ? cloneStmts(n.body!) : undefined, decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, js: n.js !== undefined ? cloneJsName(n.js!) : undefined, overloadNames: n.overloadNames !== undefined ? [...n.overloadNames!] : undefined, signature: n.signature, blocking: n.blocking };
+  return { kind: "function" as const, start: n.start, end: n.end, id: n.id, name: n.name, async: n.async, generator: n.generator, macro: n.macro, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), params: n.params.map((x1) => cloneParam(x1)), returnType: n.returnType !== undefined ? cloneTypeNode(n.returnType!) : undefined, throws: n.throws !== undefined ? cloneTypeNode(n.throws!) : undefined, body: n.body !== undefined ? cloneStmts(n.body!) : undefined, decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, js: n.js !== undefined ? cloneJsName(n.js!) : undefined, overloadNames: n.overloadNames !== undefined ? [...n.overloadNames!] : undefined, signature: n.signature, blocking: n.blocking, doc: n.doc };
 }
 
 export function cloneStmts(n: Ref<Stmt[]>): Stmt[] {
@@ -4726,7 +4726,7 @@ export function cloneOneOf1(n: Ref<Stmt | Pattern>): Stmt | Pattern {
     case "expr":
       return { kind: "expr" as const, start: n.start, end: n.end, id: n.id, expr: cloneExpr(n.expr) };
     case "let":
-      return { kind: "let" as const, start: n.start, end: n.end, id: n.id, keyword: n.keyword, declarations: n.declarations.map((x1) => cloneDeclarator(x1)) };
+      return { kind: "let" as const, start: n.start, end: n.end, id: n.id, keyword: n.keyword, declarations: n.declarations.map((x1) => cloneDeclarator(x1)), doc: n.doc };
     case "return":
       return { kind: "return" as const, start: n.start, end: n.end, id: n.id, value: n.value !== undefined ? cloneExpr(n.value!) : undefined };
     case "if":
@@ -4760,7 +4760,7 @@ export function cloneOneOf1(n: Ref<Stmt | Pattern>): Stmt | Pattern {
     case "debugger":
       return { kind: "debugger" as const, start: n.start, end: n.end, id: n.id };
     case "enum":
-      return { kind: "enum" as const, start: n.start, end: n.end, id: n.id, name: n.name, const: n.const, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), members: n.members.map((x1) => cloneEnumMember(x1)), decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, derives: n.derives !== undefined ? [...n.derives!] : undefined };
+      return { kind: "enum" as const, start: n.start, end: n.end, id: n.id, name: n.name, const: n.const, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), members: n.members.map((x1) => cloneEnumMember(x1)), decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, derives: n.derives !== undefined ? [...n.derives!] : undefined, doc: n.doc };
     case "namespace":
       return { kind: "namespace" as const, start: n.start, end: n.end, id: n.id, name: n.name, quoted: n.quoted, global: n.global, body: n.body !== undefined ? cloneStmts(n.body!) : undefined };
     case "declare":
@@ -4786,13 +4786,13 @@ export function cloneOneOf1(n: Ref<Stmt | Pattern>): Stmt | Pattern {
     case "exportAsNamespace":
       return { kind: "exportAsNamespace" as const, start: n.start, end: n.end, id: n.id, name: n.name };
     case "typeAlias":
-      return { kind: "typeAlias" as const, start: n.start, end: n.end, id: n.id, name: n.name, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), type: cloneTypeNode(n.type), decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, js: n.js !== undefined ? cloneJsName(n.js!) : undefined, shown: n.shown };
+      return { kind: "typeAlias" as const, start: n.start, end: n.end, id: n.id, name: n.name, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), type: cloneTypeNode(n.type), decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, js: n.js !== undefined ? cloneJsName(n.js!) : undefined, shown: n.shown, doc: n.doc };
     case "interface":
-      return { kind: "interface" as const, start: n.start, end: n.end, id: n.id, name: n.name, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), extends: n.extends.map((x1) => cloneTypeNode(x1)), members: n.members.map((x1) => cloneTypeMember(x1)), decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, js: n.js !== undefined ? cloneJsName(n.js!) : undefined, jsClass: n.jsClass !== undefined ? { constructors: n.jsClass!.constructors.map((x1) => x1.map((x2) => cloneParam(x2))), statics: n.jsClass!.statics.map((x1) => cloneTypeMember(x1)) } : undefined, jsSource: n.jsSource !== undefined ? cloneStmt(n.jsSource!) : undefined };
+      return { kind: "interface" as const, start: n.start, end: n.end, id: n.id, name: n.name, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), extends: n.extends.map((x1) => cloneTypeNode(x1)), members: n.members.map((x1) => cloneTypeMember(x1)), decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, js: n.js !== undefined ? cloneJsName(n.js!) : undefined, jsClass: n.jsClass !== undefined ? { constructors: n.jsClass!.constructors.map((x1) => x1.map((x2) => cloneParam(x2))), statics: n.jsClass!.statics.map((x1) => cloneTypeMember(x1)) } : undefined, jsSource: n.jsSource !== undefined ? cloneStmt(n.jsSource!) : undefined, doc: n.doc };
     case "function":
-      return { kind: "function" as const, start: n.start, end: n.end, id: n.id, name: n.name, async: n.async, generator: n.generator, macro: n.macro, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), params: n.params.map((x1) => cloneParam(x1)), returnType: n.returnType !== undefined ? cloneTypeNode(n.returnType!) : undefined, throws: n.throws !== undefined ? cloneTypeNode(n.throws!) : undefined, body: n.body !== undefined ? cloneStmts(n.body!) : undefined, decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, js: n.js !== undefined ? cloneJsName(n.js!) : undefined, overloadNames: n.overloadNames !== undefined ? [...n.overloadNames!] : undefined, signature: n.signature, blocking: n.blocking };
+      return { kind: "function" as const, start: n.start, end: n.end, id: n.id, name: n.name, async: n.async, generator: n.generator, macro: n.macro, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), params: n.params.map((x1) => cloneParam(x1)), returnType: n.returnType !== undefined ? cloneTypeNode(n.returnType!) : undefined, throws: n.throws !== undefined ? cloneTypeNode(n.throws!) : undefined, body: n.body !== undefined ? cloneStmts(n.body!) : undefined, decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, js: n.js !== undefined ? cloneJsName(n.js!) : undefined, overloadNames: n.overloadNames !== undefined ? [...n.overloadNames!] : undefined, signature: n.signature, blocking: n.blocking, doc: n.doc };
     case "class":
-      return { kind: "class" as const, start: n.start, end: n.end, id: n.id, name: n.name, abstract: n.abstract, decorators: n.decorators.map((x1) => cloneExpr(x1)), typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), extends: n.extends !== undefined ? cloneExpr(n.extends!) : undefined, implements: n.implements.map((x1) => cloneTypeNode(x1)), members: n.members.map((x1) => cloneClassMember(x1)), derives: n.derives !== undefined ? [...n.derives!] : undefined };
+      return { kind: "class" as const, start: n.start, end: n.end, id: n.id, name: n.name, abstract: n.abstract, decorators: n.decorators.map((x1) => cloneExpr(x1)), typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), extends: n.extends !== undefined ? cloneExpr(n.extends!) : undefined, implements: n.implements.map((x1) => cloneTypeNode(x1)), members: n.members.map((x1) => cloneClassMember(x1)), derives: n.derives !== undefined ? [...n.derives!] : undefined, doc: n.doc };
     case "ident":
       return { kind: "ident" as const, start: n.start, end: n.end, id: n.id, name: n.name };
     case "object":
@@ -4884,7 +4884,7 @@ export function cloneOneOf3(n: Ref<Expr | Extract<Stmt, { kind: "block" }>>): Ex
     case "throw":
       return { kind: "throw" as const, start: n.start, end: n.end, id: n.id, value: cloneExpr(n.value) };
     case "class":
-      return { kind: "class" as const, start: n.start, end: n.end, id: n.id, name: n.name, abstract: n.abstract, decorators: n.decorators.map((x1) => cloneExpr(x1)), typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), extends: n.extends !== undefined ? cloneExpr(n.extends!) : undefined, implements: n.implements.map((x1) => cloneTypeNode(x1)), members: n.members.map((x1) => cloneClassMember(x1)), derives: n.derives !== undefined ? [...n.derives!] : undefined };
+      return { kind: "class" as const, start: n.start, end: n.end, id: n.id, name: n.name, abstract: n.abstract, decorators: n.decorators.map((x1) => cloneExpr(x1)), typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), extends: n.extends !== undefined ? cloneExpr(n.extends!) : undefined, implements: n.implements.map((x1) => cloneTypeNode(x1)), members: n.members.map((x1) => cloneClassMember(x1)), derives: n.derives !== undefined ? [...n.derives!] : undefined, doc: n.doc };
     case "privateName":
       return { kind: "privateName" as const, start: n.start, end: n.end, id: n.id, name: n.name };
     case "unary":
