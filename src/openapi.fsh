@@ -250,7 +250,7 @@ function prefixesOf(
 }
 
 // A route's path as OpenAPI writes it, `:id` as `{id}`, and the parameters it names.
-function templated(path: string): { path: string; params: string[] } {
+export function templated(path: string): { path: string; params: string[] } {
   let params: string[] = [];
   let segments: string[] = [];
   for (const s of path.split("/")) {

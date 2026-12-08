@@ -438,3 +438,26 @@ test("publishing a workspace's member names its sibling members and inherited en
   same(refused.err.trim(), "fishc publish: 'core' is the workspace's member at 'core', and the registry doesn't have its version 1.2.0 yet; publish it first, with 'fishc publish -p core'", "an unpublished sibling");
   removed(root);
 }, { timeout: 60_000 });
+
+test("a release that breaks the public API of the version before it is refused until its major version is raised", () => {
+  const root = scratch("fish-publish-");
+  const before = pkg(root, "shapes-1.2.0", [["src/lib.fsh", `export function area(w: i64, h: i64): i64 { return w * h; }\nexport function unit(): i64 { return 1; }\n`]], `[package]\nname = "shapes"\nversion = "1.2.0"\n`);
+  const archive = spawnSync("env", ["COPYFILE_DISABLE=1", "tar", "-cz", "-C", before, "fish.toml", "src"]).stdout;
+  writeBytes(join(root, "archives", "shapes", "1.2.0.tar.gz"), archive);
+  const url = index(root, "compat-index", [["shapes", [entry("shapes", "1.2.0", sha256(archive), null)]]]);
+  const vars = [`FISH_CACHE_DIR=${join(root, "cache-c")}`, `FISH_REGISTRY=${url}`, `HOME=${home(root)}`];
+  const dir = pkg(root, "shapes", [["src/lib.fsh", `export function area(w: i64, h: i64, d: i64): i64 { return w * h * d; }\n`]], `[package]\nname = "shapes"\nversion = "1.3.0"\n`);
+  const dry = run(dir, ["publish", "--dry-run"], vars);
+  assert(dry.code === 0, `a dry run exited with ${dry.code}: ${dry.err}`);
+  same(run(dir, ["publish"], vars).err.trim(), "fishc publish: shapes 1.3.0 breaks the public API of 1.2.0, which a caret range on 1.2.0 would still pick up:\n  function 'area' takes a new required parameter 3\n  removed function 'unit'\nraise the version in fish.toml to 2.0.0 or later to publish it", "a breaking minor release");
+  write(join(dir, "src/lib.fsh"), `export function area(w: i64, h: i64, d?: i64): i64 { return w * h; }\nexport function unit(): i64 { return 1; }\nexport function volume(): i64 { return 0; }\n`);
+  gitIn(dir, ["commit", "-qam", "compatible"]);
+  const compatible = run(dir, ["publish"], vars);
+  assert(compatible.code === 0 && compatible.out.includes("prepared publish/shapes-1.3.0"), `a compatible release exited with ${compatible.code}: ${compatible.err}`);
+  write(join(dir, "fish.toml"), `[package]\nname = "shapes"\nversion = "2.0.0"\n`);
+  write(join(dir, "src/lib.fsh"), `export function area(w: string): i64 { return 0; }\n`);
+  gitIn(dir, ["commit", "-qam", "major"]);
+  const major = run(dir, ["publish"], vars);
+  assert(major.code === 0 && major.out.includes("prepared publish/shapes-2.0.0"), `a major release exited with ${major.code}: ${major.err}`);
+  removed(root);
+}, { timeout: 60_000 });

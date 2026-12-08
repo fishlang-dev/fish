@@ -1,0 +1,314 @@
+// `client<typeof router>(baseUrl)`, lowered before checking into a class of the program's own:
+// one async method per route added to the router before the call, named and shaped as `fishc
+// client` writes them, and the call made a `new` of it. The class starts the body declaring the
+// router, so hoisting makes it program-wide and the types its handlers name are in sight. A
+// route's types are those its handler writes, as the router reads them.
+import { ident, methodName } from "./client.fsh";
+import { CompileError } from "./diag.fsh";
+import { bodyOwner, ObjectClasses } from "./locals.fsh";
+import { nextId, nodeIdOf, renumberTypeNode, respanClassMember, Rewrites, someNode, walk, type AnyNode, type Ids } from "./nodes.fsh";
+import { templated } from "./openapi.fsh";
+import { parse, type ClassMember, type Expr, type Param, type Stmt, type TypeNode } from "./parser.fsh";
+import { cloneClassMember, cloneExpr, cloneParam, cloneTypeNode, rebuiltStmts } from "./rebuild.fsh";
+
+const VERBS = ["get", "post", "put", "patch", "delete"];
+
+// A router declared in a body: its name, where its declaration starts, and how many parameters
+// its handlers take before the body's, the request and, for a StateRouter, the state.
+type Declared = { name: string; start: usize; skip: usize };
+// What a handler writes: its parameters, its return type and whether it is async.
+type Handler = { params: Param[]; returns: TypeNode | undefined; async: boolean };
+// A client method's route: its method, its path with `{params}` and the params in order, the
+// body type its handler reads, and what it answers with: JSON of `answer`, nothing, or its own
+// response.
+type ClientRoute = { method: string; path: string; params: string[]; body: TypeNode | undefined; answer: TypeNode | undefined; gives: "json" | "void" | "response" };
+
+// The router a call `client<typeof X>(...)` names, if it is one.
+function clientTarget(e: Ref<Expr>): string | undefined {
+  if (e.kind !== "call" || e.callee.kind !== "ident" || e.callee.name !== "client" || e.typeArgs.length !== 1) return undefined;
+  const t: Ref<TypeNode> = e.typeArgs[0]!;
+  if (t.kind !== "query" || t.target.kind !== "ref" || t.target.args.length > 0) return undefined;
+  return t.target.name;
+}
+
+// The variable a method call is made on, as `app` in `app.get(...)`.
+function receiverOf(e: Ref<Expr>): string | undefined {
+  if (e.kind !== "call" || e.callee.kind !== "member" || e.callee.object.kind !== "ident") return undefined;
+  return e.callee.object.name;
+}
+
+function stringArg(e: Ref<Expr>, i: usize): string | undefined {
+  if (e.kind !== "call" || i >= e.args.length) return undefined;
+  const a: Ref<Expr> = e.args[i]!;
+  return a.kind === "string" ? a.value : undefined;
+}
+
+// Whether a type a handler gives is a response it makes itself: a Response, or a class with an
+// `intoResponse` method.
+function ownResponse(t: Ref<TypeNode>, responding: Ref<Set<string>>): boolean {
+  return t.kind === "ref" && t.args.length === 0 && (t.name === "Response" || responding.has(t.name));
+}
+
+// A route's path as a client sends it, each `{param}` encoded as one segment.
+function pathText(path: string): string {
+  let parts: string[] = [];
+  let literal = "";
+  for (const s of path.split("/")) {
+    if (s === "") continue;
+    literal += "/";
+    if (s.startsWith("{") && s.endsWith("}")) {
+      parts.push(JSON.stringify(literal));
+      literal = "";
+      parts.push(`fsh_segment(${ident(s.slice(1, -1))})`);
+    } else literal += s;
+  }
+  if (literal !== "" || parts.length === 0) parts.push(JSON.stringify(literal === "" ? "/" : literal));
+  return parts.join(" + ");
+}
+
+function methodText(r: Ref<ClientRoute>, name: string, i: usize): string {
+  let params: string[] = [];
+  for (const p of r.params) params.push(`${ident(p)}: string`);
+  if (r.body !== undefined) params.push(`body: fsh_body${i}`);
+  const sent = `await fsh_send(this.base, ${JSON.stringify(r.method.toUpperCase())}, ${pathText(r.path)}, ${r.body !== undefined ? "JSON.stringify(body)" : "null"})`;
+  const head = `  async ${name}(${params.join(", ")}): Promise<${r.gives === "json" ? `fsh_answer${i}` : r.gives === "void" ? "void" : "Response"}> throws fsh_error {\n`;
+  if (r.gives === "void") return `${head}    ${sent};\n  }\n`;
+  if (r.gives === "response") return `${head}    return ${sent};\n  }\n`;
+  return `${head}    const fsh_res = ${sent};\n    try {\n      return await fsh_res.json<fsh_answer${i}>();\n    } catch (fsh_e) {\n      throw new fsh_error(0, "the response isn't the JSON its type reads: " + fsh_e.message);\n    }\n  }\n`;
+}
+
+class RouterClients {
+  c: ObjectClasses;
+  // The program's top-level functions, by name, and its classes making their own response.
+  handlers = new Map<string, Handler>();
+  responding = new Set<string>();
+  // What std's ClientError is named in this program.
+  error: string = "ClientError";
+  // The client calls lowered, by id, and the errors found.
+  lowered = new Set<usize>();
+  errors: CompileError[] = [];
+
+  constructor(lastId: usize) {
+    this.c = new ObjectClasses(lastId);
+  }
+
+  // The program's top-level declarations a client reads.
+  declarations(this: Mut<this>, program: Ref<Stmt[]>): void {
+    for (const top of program) {
+      const s: Ref<Stmt> = top.kind === "export" ? top.body : top;
+      if (s.kind === "function" && s.body !== undefined && s.typeParams.length === 0) this.handlers.set(s.name, { params: s.params.map((p) => cloneParam(p)), returns: s.returnType === undefined ? undefined : cloneTypeNode(s.returnType!), async: s.async });
+      if (s.kind === "let") for (const d of s.declarations) {
+        if (d.target.kind !== "ident" || d.init === undefined) continue;
+        const init: Ref<Expr> = d.init!;
+        if (init.kind === "arrow" && init.typeParams.length === 0) this.handlers.set(d.target.name, { params: init.params.map((p) => cloneParam(p)), returns: init.returnType === undefined ? undefined : cloneTypeNode(init.returnType!), async: init.async });
+      }
+      if (s.kind === "class" && s.name !== undefined) {
+        if (s.name === "ClientError") this.error = "std ClientError";
+        if (s.members.some((m) => m.kind === "method" && m.name === "intoResponse")) this.responding.add(s.name!);
+      }
+      if ((s.kind === "typeAlias" || s.kind === "interface") && s.name === "ClientError") this.error = "std ClientError";
+    }
+  }
+
+  // The clients of the routers `body` declares, made at its start.
+  owner(this: Mut<this>, n: Ref<AnyNode>, body: Ref<Stmt[]>): void {
+    let routers: Declared[] = [];
+    for (const s of body) {
+      if (s.kind !== "let") continue;
+      for (const d of s.declarations) {
+        if (d.target.kind !== "ident" || d.init === undefined) continue;
+        const skip = routerMade(d.init!);
+        if (skip !== undefined) routers.push({ name: d.target.name, start: s.start, skip });
+      }
+    }
+    if (routers.length === 0) return;
+    let calls: Expr[] = [];
+    walk({ of: "stmts", node: body }, (m) => {
+      if (m.of !== "expr") return;
+      const e: Ref<Expr> = m.node;
+      const on = receiverOf(e);
+      if ((on !== undefined && routers.some((r) => r.name === on)) || clientTarget(e) !== undefined) calls.push(cloneExpr(e));
+    });
+    let classes: Stmt[] = [];
+    for (const call of calls) {
+      const target = clientTarget(call);
+      if (target === undefined || this.lowered.has(call.id)) continue;
+      const router = declaredBefore(routers, target, call.start);
+      if (router === undefined) continue;
+      this.lowered.add(call.id);
+      if (call.kind !== "call" || call.args.length !== 1 || call.args[0]!.kind === "spread") {
+        this.errors.push(new CompileError("E0512", `'client<typeof ${target}>' takes the base URL its requests go to, as in 'client<typeof ${target}>("http://localhost:3000")'`, call.start, call.end));
+        continue;
+      }
+      let routes: ClientRoute[] = [];
+      this.routesOf(router!, call.start, "", calls, routers, 0, routes);
+      try {
+        const made = this.clientClass(call, routes);
+        if (made !== undefined) classes.push(made);
+      } catch (e) {
+        this.errors.push(e);
+      }
+    }
+    if (classes.length > 0) this.c.startWith(n, classes);
+  }
+
+  // The routes added to `router` before `before`, below `prefix`, each method and path once, the
+  // first standing for it as the first is the one that runs.
+  routesOf(this: Mut<this>, router: Ref<Declared>, before: usize, prefix: string, calls: Ref<Expr[]>, routers: Ref<Declared[]>, depth: usize, out: Mut<ClientRoute[]>): void {
+    for (const call of calls) {
+      if (call.start < router.start || call.start >= before || receiverOf(call) !== router.name) continue;
+      if (call.kind !== "call" || call.callee.kind !== "member") continue;
+      const verb = call.callee.name;
+      const n = call.args.length;
+      if (verb === "route" && n === 2) {
+        const child: Ref<Expr> = call.args[1]!;
+        const at = stringArg(call, 0);
+        if (at === undefined || child.kind !== "ident" || depth > 16) continue;
+        const mounted = declaredBefore(routers, child.name, call.start);
+        if (mounted !== undefined) this.routesOf(mounted!, call.start, `${prefix}/${at}`, calls, routers, depth + 1, out);
+        continue;
+      }
+      const added = (VERBS.includes(verb) || verb === "all") && n === 2;
+      if (!added && !(verb === "route" && n === 3)) continue;
+      const method = added ? verb : stringArg(call, 0)?.toLowerCase();
+      const path = stringArg(call, n - 2);
+      if (method === undefined || path === undefined || (method !== "all" && !VERBS.includes(method))) continue;
+      const route = this.typesOf(call.args[n - 1]!, router.skip);
+      if (route === undefined) continue;
+      const at = templated(`${prefix}/${path}`);
+      for (const m of method === "all" ? VERBS : [method]) {
+        if (out.some((r) => r.method === m && r.path === at.path)) continue;
+        out.push({ method: m, path: at.path, params: at.params.clone(), body: route.body === undefined ? undefined : cloneTypeNode(route.body!), answer: route.answer === undefined ? undefined : cloneTypeNode(route.answer!), gives: route.gives });
+      }
+    }
+  }
+
+  // The body and answer a handler writes, read as the router reads them; undefined for a handler
+  // the router can't take, such as a generic one.
+  typesOf(this: Ref<this>, handler: Ref<Expr>, skip: usize): { body: TypeNode | undefined; answer: TypeNode | undefined; gives: "json" | "void" | "response" } | undefined {
+    let h: Handler | undefined = undefined;
+    if (handler.kind === "arrow" && handler.typeParams.length === 0) h = { params: handler.params.map((p) => cloneParam(p)), returns: handler.returnType === undefined ? undefined : cloneTypeNode(handler.returnType!), async: handler.async };
+    else if (handler.kind === "ident") {
+      const named = this.handlers.get(handler.name);
+      if (named !== undefined) h = { params: named.params.map((p) => cloneParam(p)), returns: named.returns === undefined ? undefined : cloneTypeNode(named.returns!), async: named.async };
+    }
+    // A handler held in a variable says nothing the router reads: it answers with its own response.
+    if (h === undefined) return handler.kind === "ident" ? { body: undefined, answer: undefined, gives: "response" } : undefined;
+    const body = h.params.length > skip && h.params[skip]!.type !== undefined ? cloneTypeNode(h.params[skip]!.type!) : undefined;
+    let given: TypeNode | undefined = undefined;
+    const returns = h.returns;
+    if (returns !== undefined && returns.kind === "ref" && returns.name === "Promise" && returns.args.length === 1) given = cloneTypeNode(returns.args[0]!);
+    else if (returns !== undefined && !h.async) given = cloneTypeNode(returns!);
+    if (given === undefined || ownResponse(given!, this.responding)) return { body, answer: undefined, gives: "response" };
+    if (given.kind === "ref" && given.name === "void" && given.args.length === 0) return { body, answer: undefined, gives: "void" };
+    return { body, answer: given, gives: "json" };
+  }
+
+  // The class a client call makes, with the call made a `new` of it.
+  /** @throws {CompileError} */
+  clientClass(this: Mut<this>, call: Ref<Expr>, routes: Ref<ClientRoute[]>): Stmt | undefined {
+    const name = `@client${call.id}`;
+    let text = `class fsh_client {\n  base: string;\n  constructor(base: string) {\n    this.base = base;\n  }\n`;
+    let used = new Set<string>();
+    for (let i: usize = 0; i < routes.length; i++) {
+      const r: Ref<ClientRoute> = routes[i]!;
+      const base = methodName(r.method, r.path);
+      let method = base;
+      let k = 2;
+      while (used.has(method)) {
+        method = `${base}${k}`;
+        k++;
+      }
+      used.add(method);
+      text += methodText(r, method, i);
+    }
+    text += "}\n";
+    const at = { start: call.start, end: call.end };
+    let parsed = parse(text, this.c.ids);
+    const made = parsed.shift();
+    if (made === undefined || made.kind !== "class") return undefined;
+    let members: ClassMember[] = [];
+    for (const m of made.members) members.push(respanClassMember(cloneClassMember(m), at));
+    let out: Stmt[] = [{ ...made, name, members, start: at.start, end: at.end }];
+    let rewrites = new Rewrites();
+    walk({ of: "stmts", node: out }, (n) => {
+      if (n.of === "typeNode" && n.node.kind === "ref") {
+        const t: Ref<TypeNode> = n.node;
+        if (t.kind !== "ref") return;
+        const placed = this.placeholder(t.name, routes);
+        if (placed !== undefined) rewrites.replaceTypeNode(t, placed!);
+        else if (t.name === "fsh_error") rewrites.replaceTypeNode(t, { ...t, name: this.error });
+      } else if (n.of === "expr" && n.node.kind === "ident") {
+        const e: Ref<Expr> = n.node;
+        if (e.kind !== "ident") return;
+        if (e.name === "fsh_error") rewrites.replace(e, { ...e, name: this.error });
+        else if (e.name === "fsh_send") rewrites.replace(e, { ...e, name: "router client send" });
+        else if (e.name === "fsh_segment") rewrites.replace(e, { ...e, name: "router client segment" });
+      }
+    });
+    rebuiltStmts(out, rewrites);
+    if (call.kind === "call") this.c.rewrites.replaceAt(call.id, { id: call.id, kind: "new", callee: { id: nextId(this.c.ids), kind: "ident", name, start: at.start, end: at.end }, typeArgs: [], args: [cloneExpr(call.args[0]!)], start: at.start, end: at.end });
+    return out.shift()!;
+  }
+
+  // The type a placeholder in a client's class stands for, a copy of its own.
+  placeholder(this: Mut<this>, name: string, routes: Ref<ClientRoute[]>): TypeNode | undefined {
+    const body = name.startsWith("fsh_body");
+    if (!body && !name.startsWith("fsh_answer")) return undefined;
+    const i = parseInt(name.slice(body ? 8 : 10)) ?? 0;
+    const r: Ref<ClientRoute> = routes[i as usize]!;
+    if (body && r.body !== undefined) return renumberTypeNode(cloneTypeNode(r.body!), () => nextId(this.c.ids));
+    if (!body && r.answer !== undefined) return renumberTypeNode(cloneTypeNode(r.answer!), () => nextId(this.c.ids));
+    return undefined;
+  }
+}
+
+// How many parameters come before the body's in the handlers of the router `init` makes: one for
+// `new Router()`, two for a StateRouter, made as `new StateRouter(...)` or `new Router().state(...)`.
+function routerMade(init: Ref<Expr>): usize | undefined {
+  if (init.kind === "new" && init.callee.kind === "ident") return init.callee.name === "Router" ? 1 : init.callee.name === "StateRouter" ? 2 : undefined;
+  if (init.kind === "call" && init.callee.kind === "member" && init.callee.name === "state" && routerMade(init.callee.object) === 1) return 2;
+  return undefined;
+}
+
+// The router named `name` declared last before `at`.
+function declaredBefore(routers: Ref<Declared[]>, name: string, at: usize): Declared | undefined {
+  let found: Declared | undefined = undefined;
+  for (const r of routers) if (r.name === name && r.start < at) found = { ...r };
+  return found;
+}
+
+// Each `client<typeof router>(baseUrl)` made an instance of its router's client class. A program
+// declaring its own `client` keeps it.
+/** @throws {CompileError} */
+export function lowerRouterClients(ids: Mut<Ids>, program: Stmt[]): Stmt[] {
+  const any = someNode({ of: "stmts", node: program }, (n) => n.of === "expr" && clientTarget(n.node) !== undefined);
+  if (!any || program.some((s) => declaresClient(s))) return program;
+  let l = new RouterClients(ids.last);
+  l.declarations(program);
+  walk({ of: "stmts", node: program }, (n) => {
+    if (!bodyOwner(n)) return;
+    if (n.of === "stmt" && n.node.kind === "function" && n.node.body !== undefined) l.owner(n, n.node.body!);
+    else if (n.of === "func" && n.node.body !== undefined) l.owner(n, n.node.body!);
+    else if (n.of === "expr" && n.node.kind === "arrow" && Array.isArray(n.node.body)) l.owner(n, n.node.body);
+    else if (n.of === "expr" && n.node.kind === "function") l.owner(n, n.node.body);
+    else if (n.of === "classMember" && (n.node.kind === "method" || n.node.kind === "constructor" || n.node.kind === "get" || n.node.kind === "set") && n.node.body !== undefined) l.owner(n, n.node.body!);
+  });
+  if (l.errors.length > 0) throw l.errors.shift()!;
+  walk({ of: "stmts", node: program }, (n) => {
+    if (n.of !== "expr" || l.errors.length > 0) return;
+    const target = clientTarget(n.node);
+    if (target !== undefined && !l.lowered.has(n.node.id)) l.errors.push(new CompileError("E0512", `'client<typeof ${target}>' makes a client of a router declared in this function, as 'new Router()', from the routes added to it before; '${target}' isn't one`, n.node.start, n.node.end));
+  });
+  if (l.errors.length > 0) throw l.errors.shift()!;
+  ids.last = l.c.ids.last;
+  rebuiltStmts(program, l.c.rewrites);
+  return program;
+}
+
+function declaresClient(s: Ref<Stmt>): boolean {
+  if (s.kind === "export") return declaresClient(s.body);
+  if (s.kind === "function") return s.name === "client";
+  if (s.kind === "let") return s.declarations.some((d) => d.target.kind === "ident" && d.target.name === "client");
+  return false;
+}

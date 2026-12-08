@@ -5,6 +5,7 @@ import { dirname, join, relative } from "node:path";
 import type { Reporter } from "./coverage.fsh";
 import type { Compilation } from "./compilation.fsh";
 import { CompileError } from "./diag.fsh";
+import { aliasedSpecifier, type PathAlias } from "./manifest.fsh";
 import { examplesIn, exampleTest, type Example } from "./docs.fsh";
 import { resolveSpecifier, shiftError, specifierOf, type Loaded, type Module } from "./modules.fsh";
 import { renameIn } from "./scoping.fsh";
@@ -41,8 +42,9 @@ const HOOKS = ["beforeAll", "beforeEach", "afterEach", "afterAll"];
 
 const HOOK_SHAPE = `a hook is written as 'beforeEach(() => { ... })' at the top level of a test file, its one argument an arrow or a function taking nothing; 'beforeAll', 'afterEach' and 'afterAll' are written the same way`;
 
-// A file's hook: which of `HOOKS` it is, the function it is lifted into, and whether it is async.
-type Hook = { kind: string; symbol: string; async: boolean };
+// A file's hook: which of `HOOKS` it is, the function it is lifted into, whether it is async, and
+// the group it sits in, as `ungroup` gives it.
+type Hook = { kind: string; symbol: string; async: boolean; group: string };
 
 // Which hook a top-level statement is, and whether its body is async, or undefined when it isn't a
 // call of one.
@@ -58,8 +60,9 @@ export function hookOf(s: Ref<Stmt>): { kind: string; async: boolean } | undefin
 // The test a top-level statement is, or undefined when it isn't a `test(...)` call.
 /** @throws {CompileError} */
 export function testOf(s: Ref<Stmt>): Found | undefined {
-  if (s.kind === "expr" && s.expr.kind === "call" && s.expr.callee.kind === "call" && s.expr.callee.callee.kind === "member" && s.expr.callee.callee.name === "each" && s.expr.callee.callee.object.kind === "ident" && s.expr.callee.callee.object.name === "test") return eachOf(s);
-  if (s.kind !== "expr" || s.expr.kind !== "call" || s.expr.callee.kind !== "ident" || (s.expr.callee.name !== "test" && s.expr.callee.name !== "property")) return undefined;
+  // `it` is Jest's other name for `test`.
+  if (s.kind === "expr" && s.expr.kind === "call" && s.expr.callee.kind === "call" && s.expr.callee.callee.kind === "member" && s.expr.callee.callee.name === "each" && s.expr.callee.callee.object.kind === "ident" && (s.expr.callee.callee.object.name === "test" || s.expr.callee.callee.object.name === "it")) return eachOf(s);
+  if (s.kind !== "expr" || s.expr.kind !== "call" || s.expr.callee.kind !== "ident" || (s.expr.callee.name !== "test" && s.expr.callee.name !== "it" && s.expr.callee.name !== "property")) return undefined;
   const property = s.expr.callee.name === "property";
   const args: Ref<Expr[]> = s.expr.args;
   const shaped = (args.length === 2 || args.length === 3) && s.expr.typeArgs.length === 0 && !s.expr.optional && args[0]!.kind === "string" && (property ? typedParams(args[1]!) : bare(args[1]!));
@@ -253,6 +256,96 @@ function bare(e: Ref<Expr>): boolean {
   return false;
 }
 
+const GROUP_SHAPE = `a group is written as 'describe("name", () => { ... })' at the top level of a test file or inside another group, its name a string literal and its body a block that isn't async`;
+
+// Whether a statement is a `describe(...)` group, refused when it is malformed or holds anything
+// but tests, hooks and other groups. Its body runs while the tests are collected, so it has no
+// statements of its own.
+/** @throws {CompileError} */
+export function groupOf(s: Ref<Stmt>): boolean {
+  if (s.kind !== "expr" || s.expr.kind !== "call" || s.expr.callee.kind !== "ident" || s.expr.callee.name !== "describe") return false;
+  const args: Ref<Expr[]> = s.expr.args;
+  if (args.length !== 2 || s.expr.typeArgs.length > 0 || s.expr.optional || args[0]!.kind !== "string" || !bare(args[1]!)) throw new CompileError("E1106", GROUP_SHAPE, s.expr.start, s.expr.end);
+  const name: Ref<Expr> = args[0]!;
+  if (name.kind === "string" && /[\n\r]/.test(name.value)) throw new CompileError("E1106", "a group's name is one line, so it can't hold a line break", name.start, name.end);
+  const body: Ref<Expr> = args[1]!;
+  if (body.kind === "function") {
+    if (body.async) throw new CompileError("E1106", GROUP_SHAPE, s.expr.start, s.expr.end);
+    groupMembers(body.body);
+  } else if (body.kind === "arrow") {
+    if (body.async || !Array.isArray(body.body)) throw new CompileError("E1106", GROUP_SHAPE, s.expr.start, s.expr.end);
+    groupMembers(body.body);
+  }
+  return true;
+}
+
+/** @throws {CompileError} */
+function groupMembers(statements: Ref<Stmt[]>): void {
+  for (const t of statements) {
+    if (!groupOf(t) && testOf(t) === undefined && hookOf(t) === undefined) throw new CompileError("E1106", "a group holds only tests, hooks and other groups; set up what its tests share in a 'beforeEach' hook", t.start, t.end);
+  }
+}
+
+// Puts the tests and hooks of each group in a file's statements in its place, each test's name led
+// by its groups' names, as Jest's full names are. Gives the group each statement then sits in: ""
+// at the top level, and inside groups the place of each in the file, as `0/2/`, so a group's hooks
+// reach the statements whose group starts with its own.
+/** @throws {CompileError | Error} */
+export function ungroup(ids: Mut<Ids>, statements: Mut<Stmt[]>): string[] {
+  // Every statement is looked at before any moves, so a refusal leaves the file as it was.
+  let grouped = false;
+  for (const s of statements) {
+    if (groupOf(s)) grouped = true;
+    else if (testOf(s) === undefined) hookOf(s);
+  }
+  let groups: string[] = [];
+  if (!grouped) {
+    for (const _s of statements) groups.push("");
+    return groups;
+  }
+  let pending: Stmt[] = [];
+  while (statements.length > 0) pending.push(statements.pop()!);
+  let n: Counted = { next: 0 };
+  while (pending.length > 0) placed(ids, pending.pop()!, "", "", statements, groups, n);
+  return groups;
+}
+
+type Counted = { next: usize };
+
+/** @throws {Error} */
+function placed(ids: Mut<Ids>, s: Stmt, prefix: string, group: string, out: Mut<Stmt[]>, groups: Mut<string[]>, n: Mut<Counted>): void {
+  if (s.kind !== "expr" || s.expr.kind !== "call" || s.expr.callee.kind !== "ident" || s.expr.callee.name !== "describe") {
+    out.push(prefix === "" ? s : named(s, prefix));
+    groups.push(group);
+    return;
+  }
+  let call = s.expr;
+  const body = call.args.pop();
+  const name = call.args.pop();
+  if (body === undefined || name === undefined || name.kind !== "string") throw new Error("internal error: a group is no longer a call of 'describe'");
+  const inner = `${group}${n.next}/`;
+  n.next++;
+  if (body.kind === "arrow" || body.kind === "function") {
+    let members = bodyStatements(ids, body);
+    members.reverse();
+    while (members.length > 0) placed(ids, members.pop()!, `${prefix}${name.value} `, inner, out, groups, n);
+  }
+}
+
+// A test's statement inside groups, its name led by `prefix`, their names.
+function named(s: Stmt, prefix: string): Stmt {
+  let t = s;
+  if (t.kind === "expr" && t.expr.kind === "call") {
+    // A parameterized test's name is a template, where a percent sign is written twice.
+    const shown = t.expr.callee.kind === "call" ? prefix.replaceAll("%", "%%") : prefix;
+    let renamed: Expr | undefined = undefined;
+    const first: Ref<Expr | undefined> = t.expr.args[0];
+    if (first !== undefined && first.kind === "string") renamed = { id: first.id, kind: "string", value: `${shown}${first.value}`, start: first.start, end: first.end };
+    if (renamed !== undefined) t.expr.args[0] = renamed!;
+  }
+  return t;
+}
+
 // The names of the tests the file at `path` declares, from its parse alone, so a run can build only
 // the files it needs; undefined when it can't be read, doesn't parse or holds a malformed test,
 // which its build reports.
@@ -260,7 +353,9 @@ export function testNamesIn(path: string): string[] | undefined {
   let ids: Ids = { last: 0 };
   let names: string[] = [];
   try {
-    for (const s of parse(readFileSync(path, "utf8"), ids)) {
+    let statements = parse(readFileSync(path, "utf8"), ids);
+    ungroup(ids, statements);
+    for (const s of statements) {
       const found = testOf(s);
       if (found !== undefined) for (const name of found.names) names.push(name);
     }
@@ -270,9 +365,10 @@ export function testNamesIn(path: string): string[] | undefined {
   return names;
 }
 
-// The files `path` imports or re-exports from by a relative path, as real paths: none when it can't
-// be read or doesn't parse, and none for an import that names no file.
-export function importsIn(path: string): string[] {
+// The files `path` imports or re-exports from by a relative path, or through `aliases`, the
+// `[paths]` of the package at `dir`, as real paths: none when it can't be read or doesn't parse, and
+// none for an import that names no file.
+export function importsIn(path: string, dir: string = "", aliases: PathAlias[] = []): string[] {
   let ids: Ids = { last: 0 };
   let statements: Stmt[] = [];
   try {
@@ -282,12 +378,17 @@ export function importsIn(path: string): string[] {
   }
   let found: string[] = [];
   for (const s of statements) {
-    const specifier = specifierOf(s);
-    if (specifier === undefined || !/^\.\.?(\/|$)/.test(specifier)) continue;
+    const written = specifierOf(s);
+    if (written === undefined) continue;
+    let specifier: string | undefined = written;
+    try {
+      if (!/^\.\.?(\/|$)/.test(written)) specifier = aliasedSpecifier(dir, aliases, path, written);
+    } catch (_e) {}
+    if (specifier === undefined) continue;
     let looked: string[] = [];
     let file: string | undefined = undefined;
     try {
-      file = realpathSync(resolveSpecifier(path, specifier, { start: s.start, end: s.end }, looked));
+      file = realpathSync(resolveSpecifier(path, specifier!, { start: s.start, end: s.end }, looked));
     } catch (_e) {}
     if (file !== undefined) found.push(file);
   }
@@ -295,9 +396,9 @@ export function importsIn(path: string): string[] {
 }
 
 // Each of `roots` with the files it depends on: itself and every file it imports, directly or
-// through others, as real paths.
+// through others, as real paths, `aliases` being the `[paths]` of the package at `dir`.
 /** @throws {IoError} */
-export function dependencies(roots: Ref<string[]>): Map<string, Set<string>> {
+export function dependencies(roots: Ref<string[]>, dir: string = "", aliases: PathAlias[] = []): Map<string, Set<string>> {
   let imports = new Map<string, string[]>();
   let closures = new Map<string, Set<string>>();
   for (const root of roots) {
@@ -307,7 +408,7 @@ export function dependencies(roots: Ref<string[]>): Map<string, Set<string>> {
       const f = pending.pop()!;
       if (seen.has(f)) continue;
       seen.add(f);
-      if (!imports.has(f)) imports.set(f, importsIn(f));
+      if (!imports.has(f)) imports.set(f, importsIn(f, dir, aliases.clone()));
       const next = imports.get(f)!;
       for (const g of next) if (!seen.has(g)) pending.push(g);
     }
@@ -323,7 +424,7 @@ export function stripTests(loaded: Mut<Loaded>) {
     const m: Mut<Module> = loaded.modules[at]!;
     // Every statement is looked at before any moves, so a refusal leaves the file as it was.
     let tests: boolean[] = [];
-    for (const s of m.statements) tests.push(testOf(s) !== undefined || hookOf(s) !== undefined);
+    for (const s of m.statements) tests.push(groupOf(s) || testOf(s) !== undefined || hookOf(s) !== undefined);
     if (!tests.includes(true)) continue;
     let kept: Stmt[] = [];
     m.statements.reverse();
@@ -354,6 +455,7 @@ export function liftTests(compilation: Mut<Compilation>, modules: Mut<Module[]>,
     const at = modules.findIndex((m) => m.path === path);
     if (at < 0) continue;
     const module: Mut<Module> = modules[at as usize]!;
+    const groups = ungroup(compilation.ids, module.statements);
     // Each file's tests are named before any statement moves, so a refusal leaves the file as it was.
     // A statement that isn't a test has no symbols; a `test.each` has one per case.
     let symbols: string[][] = [];
@@ -363,8 +465,13 @@ export function liftTests(compilation: Mut<Compilation>, modules: Mut<Module[]>,
     // A statement's hook function, or "" when it isn't a hook.
     let hookSymbols: string[] = [];
     let hooks: Hook[] = [];
+    // The group of each of the file's tests, in order.
+    let testGroups: string[] = [];
     const first = tests.length;
+    let g: usize = 0;
     for (const s of module.statements) {
+      const group = groups[g]!;
+      g++;
       const found = testOf(s);
       const hook = found === undefined ? hookOf(s) : undefined;
       let made: string[] = [];
@@ -374,7 +481,7 @@ export function liftTests(compilation: Mut<Compilation>, modules: Mut<Module[]>,
       if (hook !== undefined) {
         const symbol = `hook ${hook.kind} ${hooks.length}`;
         compilation.names.madeUp.set(symbol, `the '${hook.kind}' hook`);
-        hooks.push({ kind: hook.kind, symbol, async: hook.async });
+        hooks.push({ kind: hook.kind, symbol, async: hook.async, group });
         hookSymbols.push(symbol);
       } else hookSymbols.push("");
       if (found !== undefined) {
@@ -382,6 +489,7 @@ export function liftTests(compilation: Mut<Compilation>, modules: Mut<Module[]>,
           const twin = tests.find((t) => t.name === name);
           if (twin !== undefined) throw new CompileError("E1106", `there is already a test named '${name}' in '${twin.module.file}'; give each test a name of its own`, found.start, found.end);
           tests.push({ name, module: { file: module.file, path: module.path }, index: tests.length, async: found.async, timeout: found.timeout });
+          testGroups.push(group);
           const symbol = testSymbol(name);
           compilation.names.madeUp.set(symbol, `the test '${name}'`);
           compilation.names.madeUp.set(`${symbol} body`, `the test '${name}'`);
@@ -390,7 +498,10 @@ export function liftTests(compilation: Mut<Compilation>, modules: Mut<Module[]>,
       }
       symbols.push(made);
     }
-    if (hooks.some((h) => h.async)) for (let k = first; k < tests.length; k++) tests[k]!.async = true;
+    for (let k = first; k < tests.length; k++) {
+      const tested = testGroups[k - first]!;
+      for (const h of hooks) if (h.async && tested.startsWith(h.group)) tests[k]!.async = true;
+    }
     const aliases = aliasesOf(module.statements);
     let statements: Stmt[] = [];
     let i: usize = 0;
@@ -401,9 +512,13 @@ export function liftTests(compilation: Mut<Compilation>, modules: Mut<Module[]>,
       const each = eaches[i]!;
       const hookSymbol = hookSymbols[i]!;
       const innerAsync = asyncs[i]!;
+      const group = groups[i]!;
       i++;
       const span: Span = { start: s.start, end: s.end };
-      const inner: string[] = hooks.length === 0 ? made.clone() : made.map((m) => `${m} body`);
+      // The hooks of the test's own group and of each group around it.
+      let scoped: Hook[] = [];
+      for (const h of hooks) if (group.startsWith(h.group)) scoped.push({ kind: h.kind, symbol: h.symbol, async: h.async, group: h.group });
+      const inner: string[] = scoped.length === 0 ? made.clone() : made.map((m) => `${m} body`);
       if (hookSymbol !== "") statements.push(liftedTest(compilation.ids, hookSymbol, s));
       else if (made.length === 0) statements.push(s);
       else if (each) {
@@ -415,7 +530,7 @@ export function liftTests(compilation: Mut<Compilation>, modules: Mut<Module[]>,
         let lifted = liftedProperty(compilation.ids, inner[0]!, s, { k: at as usize, n: 0, src: module.src, base: module.base, aliases: aliases.clone(), out: [], seen: new Set<string>() });
         while (lifted.length > 0) statements.push(lifted.shift()!);
       } else statements.push(liftedTest(compilation.ids, inner[0]!, s));
-      if (hooks.length > 0) for (let k: usize = 0; k < made.length; k++) statements.push(hookedTest(compilation.ids, made[k]!, inner[k]!, innerAsync, hooks, span));
+      if (scoped.length > 0) for (let k: usize = 0; k < made.length; k++) statements.push(hookedTest(compilation.ids, made[k]!, inner[k]!, innerAsync, scoped, span));
     }
     if (docs) {
       const comments = parseWithComments(module.src, compilation.ids).comments;
@@ -433,9 +548,10 @@ export function liftTests(compilation: Mut<Compilation>, modules: Mut<Module[]>,
   return tests;
 }
 
-// The function `symbol` running the test lifted as `inner` between its file's hooks: each `beforeAll`
-// then each `beforeEach`, in declaration order, then the test, then each `afterEach` and each
-// `afterAll`. As jest-circus runs them, a before hook that throws skips the rest and the test, every
+// The function `symbol` running the test lifted as `inner` between its hooks: each `beforeAll` then
+// each `beforeEach`, then the test, then each `afterEach` and each `afterAll`. Before hooks run from
+// the outermost group in, after hooks from the innermost out, each group's in declaration order.
+// As jest-circus runs them, a before hook that throws skips the rest and the test, every
 // after hook runs whatever threw before it, and the first error is thrown again. `await` can't sit
 // in a `try` with a `finally`, so each step catches into `failed` instead.
 /** @throws {CompileError | Error} */
@@ -446,14 +562,20 @@ function hookedTest(ids: Mut<Ids>, symbol: string, inner: string, innerAsync: bo
   const call = (name: string, awaited: boolean): string => `${awaited ? "await " : ""}${name}();`;
   let before: string[] = [];
   let after: string[] = [];
+  let deepest: usize = 0;
+  for (const h of hooks) if (depthOf(h.group) > deepest) deepest = depthOf(h.group);
   for (const kind of HOOKS) {
-    for (let k: usize = 0; k < hooks.length; k++) {
-      const h: Ref<Hook> = hooks[k]!;
-      if (h.kind !== kind) continue;
-      names.set(`__hook${k}`, h.symbol);
-      const line = call(`__hook${k}`, h.async);
-      if (kind.startsWith("before")) before.push(`    ${line}\n`);
-      else after.push(`  try {\n    ${line}\n  } catch (e) {\n    if (failed === undefined) failed = e;\n  }\n`);
+    const outward = !kind.startsWith("before");
+    for (let d: usize = 0; d <= deepest; d++) {
+      const depth = outward ? deepest - d : d;
+      for (let k: usize = 0; k < hooks.length; k++) {
+        const h: Ref<Hook> = hooks[k]!;
+        if (h.kind !== kind || depthOf(h.group) !== depth) continue;
+        names.set(`__hook${k}`, h.symbol);
+        const line = call(`__hook${k}`, h.async);
+        if (!outward) before.push(`    ${line}\n`);
+        else after.push(`  try {\n    ${line}\n  } catch (e) {\n    if (failed === undefined) failed = e;\n  }\n`);
+      }
     }
   }
   const text = `${async ? "async " : ""}function __test(): ${async ? "Promise<void>" : "void"} throws Error {
@@ -471,6 +593,11 @@ ${after.join("")}  if (failed !== undefined) throw failed!;
   const made = parsed.shift();
   if (made === undefined || made.kind !== "function") throw new Error("internal error: a hooked test's function didn't parse as one");
   return { ...respanFunc(made, at), name: symbol };
+}
+
+// How many groups a group, as `ungroup` gives it, sits in.
+function depthOf(group: string): usize {
+  return group.split("/").length - 1;
 }
 
 // A doc example's `test(...)` statement, its code at its offsets in the file at `base`.

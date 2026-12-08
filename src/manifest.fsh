@@ -24,7 +24,12 @@ export type Dependency = { name: string; start: usize; end: usize; capabilities?
 // which std:query's `sql` templates are checked against.
 // `stylesheet`: the CSS file `[jsx] stylesheet` names, relative to the package, which JSX's
 // classes are checked against and `Html.stylesheet()` shakes.
-export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; sqlSchema?: string; stylesheet?: string; dir: string };
+// `paths`: the import aliases `[paths]` lists, as tsconfig's `paths`.
+export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; sqlSchema?: string; stylesheet?: string; paths?: PathAlias[]; dir: string };
+// An import alias, as one of tsconfig's `paths`: `pattern` is a specifier as written, its one `*`
+// if it has one standing for any text, and `targets` the paths inside the package it stands for,
+// tried in order, each taking that text in place of its own `*`.
+export type PathAlias = { pattern: string; targets: string[] };
 // A Rust crate the package's `declare module "rust:<crate>"` declarations call, in Cargo's terms.
 // `package` is the crate's name on crates.io when `name` is an alias for it, as Cargo renames one.
 export type RustDependency = {
@@ -61,7 +66,7 @@ export function parseToml(src: string): Map<string, Table | Table[]> {
 /** @throws {CompileError} */
 export function readManifest(src: string, dir: string): Manifest {
   const tables = parseToml(src);
-  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude"]], ["jsx", ["stylesheet"]], ["workspace", ["members"]]]);
+  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude"]], ["jsx", ["stylesheet"]], ["paths", []], ["workspace", ["members"]]]);
   for (const [name, found] of tables) {
     // A workspace's dependencies are read with the workspace, which a package needn't be.
     if (name === "workspace.dependencies" || name.startsWith("workspace.dependencies.")) continue;
@@ -70,11 +75,11 @@ export function readManifest(src: string, dir: string): Manifest {
       continue;
     }
     const keys = known.get(name);
-    const missing = `a manifest has no table [${name}]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [workspace] and [workspace.dependencies]`;
+    const missing = `a manifest has no table [${name}]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [paths], [workspace] and [workspace.dependencies]`;
     if (Array.isArray(found)) throw new CompileError("E0905", missing, found[0]!.start, found[0]!.end);
     if (keys === undefined) throw new CompileError("E0905", missing, found.start, found.end);
     for (const { key } of found.keys.values()) {
-      if (name !== "dependencies" && name !== "rust-dependencies" && !keys.includes(key.value)) {
+      if (name !== "dependencies" && name !== "rust-dependencies" && name !== "paths" && !keys.includes(key.value)) {
         throw new CompileError("E0905", name === "" ? `'${key.value}' belongs in a table, such as [package]` : `[${name}] has no key '${key.value}'; it has ${keys.join(", ")}`, key.start, key.end);
       }
     }
@@ -132,6 +137,8 @@ export function readManifest(src: string, dir: string): Manifest {
   if (schema !== undefined) made.sqlSchema = schema;
   const stylesheet = packagePath(tables.get("jsx"), "stylesheet");
   if (stylesheet !== undefined) made.stylesheet = stylesheet;
+  const paths = pathAliases(tables.get("paths"));
+  if (paths !== undefined) made.paths = paths;
   if (include !== undefined) made.include = include;
   if (exclude !== undefined) made.exclude = exclude;
   if (fmtExclude !== undefined) made.fmtExclude = fmtExclude;
@@ -148,6 +155,72 @@ function packagePath(table: Ref<Table | Table[] | undefined>, key: string): stri
   const path = found.value;
   if (path === "" || path.startsWith("/") || /^[A-Za-z]:/.test(path) || path.split("/").includes("..")) throw new CompileError("E0905", `'${path}' isn't a file inside the package; name the ${key} relative to the directory holding fish.toml, with no '..'`, found.start, found.end);
   return path;
+}
+
+// `[paths]`, as in `"@/*" = "src/*"` or `"@/*" = ["src/*", "generated/*"]`: each alias a bare
+// specifier with at most one `*`, standing for paths inside the package.
+/** @throws {CompileError} */
+function pathAliases(table: Ref<Table | Table[] | undefined>): PathAlias[] | undefined {
+  if (table === undefined || Array.isArray(table)) return undefined;
+  let out: PathAlias[] = [];
+  for (const e of table.keys.values()) {
+    const pattern = e.key.value;
+    const star = pattern.includes("*");
+    if (pattern.split("*").length > 2) throw new CompileError("E0905", `an alias has at most one '*', standing for the rest of the specifier, as in "@/*" = "src/*"`, e.key.start, e.key.end);
+    if (pattern === "" || /^(\.\.?(\/|$)|\/|node:|std:|rust:)/.test(pattern)) throw new CompileError("E0905", `'${pattern}' can't be an alias: relative paths and 'node:', 'std:' and 'rust:' names always mean what they say`, e.key.start, e.key.end);
+    const form = `an alias names a path inside the package, or a list of them tried in order, as in "@/*" = "src/*"`;
+    const written: Ref<TomlValue> = e.value.value;
+    const listed: SpannedValue[] = typeof written === "string" ? [e.value.clone()] : Array.isArray(written) ? written.clone() : [];
+    if (listed.length === 0) throw new CompileError("E0905", form, e.value.start, e.value.end);
+    let targets: string[] = [];
+    for (const v of listed) {
+      const target: Ref<TomlValue> = v.value;
+      if (typeof target !== "string") throw new CompileError("E0905", form, v.start, v.end);
+      if (target === "" || target.startsWith("/") || /^[A-Za-z]:/.test(target) || target.split("/").includes("..")) throw new CompileError("E0905", `'${target}' isn't inside the package; name an alias's path relative to the directory holding fish.toml, with no '..'`, v.start, v.end);
+      if (target.split("*").length > (star ? 2 : 1)) throw new CompileError("E0905", star ? "a path has at most one '*', taking the text the alias's '*' stands for" : `'${pattern}' has no '*', so its path has none either`, v.start, v.end);
+      targets.push(target);
+    }
+    out.push({ pattern, targets });
+  }
+  return out;
+}
+
+// The paths inside the package `specifier` stands for under the alias matching it most closely,
+// as TypeScript chooses: one without a `*` written exactly, else the one with the longest text
+// before its `*`. None when no alias matches.
+export function aliasTargets(aliases: Ref<PathAlias[]>, specifier: string): string[] | undefined {
+  let best: string[] | undefined = undefined;
+  let longest: i64 = -1;
+  let rest = "";
+  for (const a of aliases) {
+    const star = a.pattern.indexOf("*");
+    if (star < 0) {
+      if (a.pattern === specifier) return a.targets.clone();
+      continue;
+    }
+    const before = a.pattern.slice(0, star);
+    const after = a.pattern.slice(star + 1);
+    if (specifier.length < before.length + after.length || !specifier.startsWith(before) || !specifier.endsWith(after) || star <= longest) continue;
+    best = a.targets.clone();
+    longest = star;
+    rest = specifier.slice(before.length as i64, (specifier.length - after.length) as i64);
+  }
+  if (best === undefined) return undefined;
+  return best.map((t) => t.split("*").join(rest));
+}
+
+// The relative specifier from the file at `from` that `specifier` stands for under `aliases`, those
+// of the package at `dir`: the first of the alias's paths found, as a file or a directory, else its
+// first. None for a relative, `node:`, `std:` or `rust:` specifier, or one no alias matches.
+/** @throws {IoError} */
+export function aliasedSpecifier(dir: string, aliases: Ref<PathAlias[]>, from: string, specifier: string): string | undefined {
+  if (/^(\.\.?(\/|$)|node:|std:|rust:)/.test(specifier)) return undefined;
+  const targets = aliasTargets(aliases, specifier);
+  if (targets === undefined) return undefined;
+  const paths = targets.map((t) => join(dir, t));
+  const chosen = paths.find((p) => existsSync(p) || existsSync(`${p}.fsh`) || existsSync(p.replace(/\.(ts|js|mts|mjs)$/, ".fsh"))) ?? paths[0]!;
+  const rel = relative(resolve(dirname(from)), chosen);
+  return rel.startsWith("../") || rel === ".." ? rel : `./${rel}`;
 }
 
 // `reads = ["assets/*.txt", ...]` under [comptime], or `include` or `exclude` under [package]:

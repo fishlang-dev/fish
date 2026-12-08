@@ -521,7 +521,7 @@ export const MAX_UNPACKED = 256 * 1024 * 1024;
 // matched the index's; the archive is refused rather than partly unpacked, and a copy whose files
 // changed since is unpacked again.
 /** @throws {Error | IoError} */
-function unpacked(index: Ref<Index>, entry: Ref<IndexEntry>): string {
+export function unpacked(index: Ref<Index>, entry: Ref<IndexEntry>): string {
   const dir = join(versionDir(index.url, entry.name, entry.text), entry.sha256);
   if (intact(dir) !== undefined) return realpathSync(dir);
   const url = index.dl.replaceAll("{name}", entry.name).replaceAll("{version}", entry.text);

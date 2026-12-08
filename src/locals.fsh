@@ -682,7 +682,7 @@ export const OBJECT_CLASS = "@object";
 // it declare, which its methods can't use.
 type Found = Span & { id: usize; props: ObjectProp[]; owner: usize | undefined; names: Set<string> };
 
-function bodyOwner(node: Ref<AnyNode>): boolean {
+export function bodyOwner(node: Ref<AnyNode>): boolean {
   if (node.of === "stmt") return node.node.kind === "function" && node.node.body !== undefined;
   if (node.of === "func") return node.node.body !== undefined;
   if (node.of === "expr") return node.node.kind === "arrow" || node.node.kind === "function";
@@ -728,7 +728,7 @@ function usedIn(node: AnyNode): Set<string> {
   return found;
 }
 
-class ObjectClasses {
+export class ObjectClasses {
   ids: Ids;
   found: Found[] = [];
   rewrites = new Rewrites();

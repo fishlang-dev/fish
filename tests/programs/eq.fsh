@@ -109,7 +109,7 @@ function main() {
   console.log(Cmd.Say("hi") === Cmd.Say("hi"));
 }
 // case: eq_derive_unknown
-// error: 'derive' knows 'Eq', 'Json', 'Binary', 'MessagePack', 'Cbor' and 'Copy' so far; 'Hash' isn't one it can derive yet
+// error: 'derive' knows 'Eq', 'Json', 'Binary', 'MessagePack', 'Cbor', 'Copy' and 'Default' so far; 'Hash' isn't one it can derive yet
 @derive(Hash)
 class P { x: i64 = 1; }
 function main() {}
