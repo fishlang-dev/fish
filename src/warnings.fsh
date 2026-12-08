@@ -26,7 +26,7 @@ export function markGenerated(generated: Mut<Tables["generated"]>, root: AnyNode
 // them; every other node an instance's `locals` holds is a use of one. `broken`, `continued` and
 // `exhaustive` are the checker's: the targets a `break` leaves, the loops a `continue` repeats and
 // the switches whose cases cover what they test.
-export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, required: (b: Ref<Body>) => boolean, broken: Ref<NodeSet<Stmt>>, continued: Ref<NodeSet<Stmt>>, exhaustive: Ref<NodeSet<Stmt>>): CompileError[] {
+export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, required: (b: Ref<Body>) => boolean, signed: (b: Ref<Body>) => boolean, broken: Ref<NodeSet<Stmt>>, continued: Ref<NodeSet<Stmt>>, exhaustive: Ref<NodeSet<Stmt>>): CompileError[] {
   let used = new Set<LocalId>();
   for (const id of compiled) {
     const i = tables.arenas.instanceOf(id);
@@ -73,6 +73,7 @@ export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, requi
   all = all.concat([...unreachable.values()]);
   all = all.concat(blockingCalls(tables, compiled));
   all = all.concat(deprecatedCalls(tables, compiled));
+  all = all.concat(unusedThrows(tables, compiled, signed));
   all.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
   return all;
 }
@@ -318,6 +319,34 @@ function deprecatedUse(tables: Ref<Tables>, callee: InstanceId, at: Span, out: M
   const { name, note } = b.deprecated;
   const message = `'${name}' is deprecated${note !== "" ? `: ${note}` : ""}`;
   out.set(at.start, new CompileError("W0006", message, at.start, at.end, { message: `'${name}' is marked deprecated here`, start: b.start, end: b.end }));
+}
+
+// Each `throws` clause, or JSDoc `@throws` tag, of a function no instance of which raises an error
+// to its caller. One `signed` says others must match keeps its clause: an export's, an interface
+// method's, an override's and an overridden method's, as Java's IDEs leave those alone.
+function unusedThrows(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, signed: (b: Ref<Body>) => boolean): CompileError[] {
+  // By where the clause is written, since a generic body's instances and a class's copies share it.
+  let found = new Map<usize, { name: string; at: Span; doc: boolean; raises: boolean }>();
+  for (const id of compiled) {
+    const i = tables.arenas.instanceOf(id);
+    const b = bodyOf(tables.arenas, i);
+    if (b.throws === undefined || inStd(tables, b.start) || tables.generated.has(b)) continue;
+    if (b.foreign === true || b.js !== undefined || b.rust !== undefined || b.comptime !== undefined || b.abstract === true || b.signature === true) continue;
+    if ((b.closure !== undefined && b.closure!.made === true) || signed(b)) continue;
+    const [start, end] = [b.throws!.start, b.throws!.end];
+    const seen = found.get(start);
+    const name = b.closure !== undefined && b.closure!.self === undefined ? "this closure" : `'${b.name}'`;
+    let entry = seen !== undefined ? seen : { name, at: { start, end }, doc: start < b.start, raises: false };
+    entry.raises = entry.raises || i.raises.size > 0;
+    found.set(start, entry);
+  }
+  let out: CompileError[] = [];
+  for (const e of found.values()) {
+    if (e.raises) continue;
+    const fix = e.doc ? "remove the '@throws' tag" : "remove the 'throws' clause";
+    out.push(new CompileError("W0007", `${e.name} declares that it throws, but nothing in it can throw; ${fix}`, e.at.start, e.at.end));
+  }
+  return out;
 }
 
 // Whether an offset is in std: its prelude, or one of its modules.

@@ -956,6 +956,37 @@ function main() {
 }`,
     },
   },
+  W0007: {
+    title: "a throws clause nothing in the function can throw",
+    long: {
+      text: `A function or method declares what it throws, with a 'throws' clause or a JSDoc '@throws' tag,
+but no 'throw' in it and no call it makes can raise an error to its caller. Every caller still has to
+catch or pass on an error that never comes. It is a warning, so the program still builds.
+
+A clause others must match is left alone: an exported function's, an interface method's, an
+override's and that of a method an override replaces.
+
+To fix it, remove the clause.`,
+      example: `function half(n: i64): i64 throws string {
+  return n / 2;
+}
+
+function main() {
+  try {
+    console.log(half(4));
+  } catch {
+    console.log("unreached");
+  }
+}`,
+      fixed: `function half(n: i64): i64 {
+  return n / 2;
+}
+
+function main() {
+  console.log(half(4));
+}`,
+    },
+  },
   W0004: {
     title: "a blocking call in an async function",
     long: {
