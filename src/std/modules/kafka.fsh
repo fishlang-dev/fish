@@ -337,8 +337,9 @@ class Cluster {
 
   // A connection to a broker by node id, idle or new; node -1 is any broker, a bootstrap one
   // when none is open.
-  async take(this: Ref<this>, node: i64): Promise<Conn> throws KafkaError | IoError | AbortError {
-    const idle = this.state.idle.update((cs): Conn | null => {
+  // An idle connection to a broker by node id, or to any broker for node -1.
+  private idleOf(this: Ref<this>, node: i64): Conn | null {
+    return this.state.idle.update((cs): Conn | null => {
       for (let i: usize = 0; i < cs.length; i++) {
         if (node < 0 || cs[i].node === node) {
           const rest = cs.splice(i as i64);
@@ -349,7 +350,10 @@ class Cluster {
       }
       return null;
     });
-    if (idle !== null) return idle;
+  }
+
+  // A new connection to a broker by node id; node -1 is the first bootstrap broker that answers.
+  private async open(this: Ref<this>, node: i64): Promise<Conn> throws KafkaError | IoError | AbortError {
     if (node < 0) {
       let last = new IoError("no Kafka broker was given");
       for (const b of this.settings.brokers) {
@@ -372,7 +376,20 @@ class Cluster {
 
   // A request to a broker, its connection kept for the next one once it has answered.
   async call(this: Ref<this>, node: i64, key: i64, version: i64, body: Ref<u8[]>, reply: boolean = true): Promise<Reader> throws KafkaError | IoError | AbortError {
-    let conn = await this.take(node);
+    const idle = this.idleOf(node);
+    if (idle !== null) {
+      let kept = idle;
+      try {
+        const r = await kept.request(key, version, this.settings.clientId, body, reply);
+        this.state.idle.update((cs) => cs.push(kept));
+        return r;
+      } catch (e) {
+        // A broker closes connections idle past connections.max.idle.ms, ten minutes by default,
+        // so a kept one that fails is tried once more on a new connection.
+        if (!(e instanceof IoError)) throw e;
+      }
+    }
+    let conn = await this.open(node);
     const r = await conn.request(key, version, this.settings.clientId, body, reply);
     this.state.idle.update((cs) => cs.push(conn));
     return r;

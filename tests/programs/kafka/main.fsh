@@ -7,6 +7,7 @@
 // expect: turns: 2 1
 // expect: batch: orders 0 1
 // expect: batch: audit 0 0
+// expect: after a closed connection: connected again
 // expect: acks 0: -1
 // expect: refused: TOPIC_AUTHORIZATION_FAILED 29 false
 // expect: first: orders 0 0 null o1 web
@@ -53,6 +54,9 @@ async function main(): Promise<void> throws IoError | AbortError | KafkaError | 
   await producer.send({ topic: "orders", messages: [{ value: "o1", headers: headers }] });
   const both = await producer.sendBatch({ topicMessages: [{ topic: "orders", messages: [{ key: "k", value: null }] }, { topic: "audit", messages: [{ value: "seen" }] }] });
   for (const r of both) console.log("batch:", r.topicName, r.partition, r.baseOffset);
+  await producer.send({ topic: "hangup", messages: [{ value: "h" }] });
+  await producer.connect();
+  console.log("after a closed connection: connected again");
   const quiet = await producer.send({ topic: "orders", messages: [{ value: "o3" }], acks: 0 });
   console.log("acks 0:", quiet[0].baseOffset);
   try {
