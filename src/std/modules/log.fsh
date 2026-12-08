@@ -6,6 +6,8 @@ export interface LogFields {}
 // module's own, which covers the modules named under it, as "db" does "db.pool". A bare module
 // name turns all of its levels on. "info,db=debug" writes db's debug entries and everyone else's
 // from info. It is read once, and an entry that is off is dropped before its fields are formatted.
+// While spans go to an OTLP collector, each entry written also goes there as a log record, unless
+// OTEL_LOGS_EXPORTER is "none".
 
 // Writes one line, {"ts", "level", "module"?, "msg", "requestId"?, ...fields}, when its level is
 // on. requestId is that of the request the calling task serves, inside serve.

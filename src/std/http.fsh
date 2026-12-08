@@ -1409,6 +1409,7 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
 // connection has ended and the last requests' spans are sent.
 async function __serveAccept(listener: TlsListener, boxed: ServeHandler, host: string, stop: AbortSignal, limits: __serveLimits, unix: string | null, ended: Channel<boolean>): Promise<void> {
   const live = shared({ count: new Atomic(0) });
+  if (limits.trace) spawn(__traceMetricsEvery(stop.clone()));
   {
     // The listener closes as this block ends, so no one new waits while connections drain, unless
     // the program holds a clone of the one it gave.
