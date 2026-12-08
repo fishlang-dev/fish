@@ -1,7 +1,7 @@
 import type { Declarations, Tables } from "./compilation.fsh";
 import { inheritedId, shownName, isLifetime } from "./classes.fsh";
 import type { Members } from "./interfaces.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import type { AssignOp, BinaryOp, Expr, Id, ObjectProp, Param, PropertyName, Pattern, Span, Stmt, TypeMember, TypeNode } from "./parser.fsh";
 import { bindings, literalOf, made, type PatternInfo, type PatternTest } from "./match.fsh";
 import { fields, interior } from "./resolve.fsh";
@@ -1014,8 +1014,8 @@ export function rawProp(prop: Ref<ObjectProp>): string[] | undefined {
 // A disposer is the drop's to run, once: a call written out would be a second run. An async
 // one, `awaited`, is the 'await using' declaration's to await.
 export function disposedByHand(at: Ref<Expr>, awaited: boolean): CompileError {
-  if (awaited) return new CompileError("E0710", "a '[Symbol.asyncDispose]' method is awaited where an 'await using' declaration's scope ends, so it can't be called by hand, which would dispose the value twice; declare the value with 'await using'", at.start, at.end);
-  return new CompileError("E0710", "a '[Symbol.dispose]' method runs when its value is dropped, so it can't be called by hand, which would dispose the value twice; let the value go out of scope, or move it to where it should end", at.start, at.end);
+  if (awaited) return catalogued("E0710", "expr.asyncDisposeByHand", [], at.start, at.end);
+  return catalogued("E0710", "expr.disposeByHand", [], at.start, at.end);
 }
 
 /** @throws {CompileError} */
@@ -1099,7 +1099,7 @@ export function identName(x: Ref<Expr>): string | undefined {
 
 // Why a value can't be cloned, said of an array method `by` that gives clones of elements.
 export function cloneRefused(why: string, at: Ref<Span>, by: string | undefined): CompileError {
-  return new CompileError("E0213", by !== undefined ? `'${by}' gives clones of the array's elements, and ${why}` : why, at.start, at.end);
+  return by !== undefined ? catalogued("E0213", "expr.clonesElements", [by!, why], at.start, at.end) : new CompileError("E0213", why, at.start, at.end);
 }
 
 // How many arguments a call or `new` is written with.
@@ -1218,7 +1218,7 @@ export function constAssertion(e: Ref<Expr>): boolean {
 /** @throws {CompileError} */
 export function unformattableFormat(first: Ref<Expr>, count: usize): void {
   if (first.kind !== "string" || !formatPlan(first.value, count).specs.includes("j")) return;
-  throw new CompileError("E0801", "'%j' in a format isn't supported yet; pass 'JSON.stringify(x)' to '%s' instead", first.start, first.end);
+  throw catalogued("E0801", "expr.formatJson", [], first.start, first.end);
 }
 
 export function combinerNamed(name: string): Combiner | undefined {
@@ -1342,16 +1342,16 @@ export function arity(given: usize, params: Ref<Param[]>, at: Ref<Span>) {
   let required: usize = 0;
   for (const p of params) if (!p.optional && !p.rest) required++;
   if (params.length > 0 && params[params.length - 1]!.rest && given + 1 < params.length) {
-    if (given < required) throw new CompileError("E0501", `expected at least ${required} argument${required === 1 ? "" : "s"}, but got ${given}`, at.start, at.end);
+    if (given < required) throw catalogued("E0501", required === 1 ? "expr.atLeastOneArg" : "expr.atLeastArgs", [`${required}`, `${given}`], at.start, at.end);
   }
   if (given >= required && given <= params.length) return;
   const expected = required === params.length ? `${required}` : `${required}-${params.length}`;
-  throw new CompileError("E0501", `expected ${expected} argument${expected === "1" ? "" : "s"}, but got ${given}`, at.start, at.end);
+  throw catalogued("E0501", expected === "1" ? "expr.expectedOneArg" : "expr.expectedArgs", [expected, `${given}`], at.start, at.end);
 }
 
 // Why a string method can't take a 'RegExp' kept where its pattern isn't known.
 export function untypedMatches(what: string, at: Ref<Span>): CompileError {
-  return new CompileError("E0508", `${what} types its matches from the regex's pattern, which isn't known for a 'RegExp' kept here; call it where the regex is written, or pass the regex as a parameter`, at.start, at.end);
+  return catalogued("E0508", "expr.regexUnknown", [what], at.start, at.end);
 }
 
 export function tuplePartsNow(e: Ref<Expr>): (Expr | undefined)[] {
@@ -1430,7 +1430,7 @@ export function numberLiteral(a: Ref<Expr>): bigint | f64 | undefined {
 
 // A property or method of an `unknown`, which has none until a check says what it holds.
 export function unnarrowed(e: Ref<Extract<Expr, { kind: "member" }>>): CompileError {
-  return new CompileError("E0502", `an 'unknown' could hold anything, so it has no property '${shownName(e.name)}' until it is narrowed; check what it holds first, with 'typeof', 'instanceof' or a type predicate`, e.start, e.end);
+  return catalogued("E0502", "expr.unknownProperty", [shownName(e.name)], e.start, e.end);
 }
 
 export function isDyn(typing: Ref<Typing>, t: Type): t is DynType {
@@ -1458,7 +1458,7 @@ export function isMapType(typing: Ref<Typing>, t: Type): t is MapType {
 
 // A dictionary isn't iterable, as a plain object isn't in JavaScript.
 export function notIterable(at: Ref<Span>): CompileError {
-  return new CompileError("E0119", "a dictionary can't be looped over or spread, as a plain object can't; use 'Object.keys', 'Object.values' or 'Object.entries'", at.start, at.end);
+  return catalogued("E0119", "expr.dictionaryLoop", [], at.start, at.end);
 }
 
 // Whether an object literal has a computed key, which `keyed` makes known.

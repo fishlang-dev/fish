@@ -46,6 +46,14 @@ test("a parse error's parts each come from the chosen catalog, English standing 
   same(translatedFound("parser.expected", ["}"], "parser.token", [";"], "fr", catalogs) ?? "none", "none", "a language with no catalog");
 });
 
+test("the expression checker's counted messages keep one and many as keys of their own", () => {
+  same(message("expr.expectedOneArg", ["1", "2"]), "expected 1 argument, but got 2", "one argument");
+  same(message("expr.expectedArgs", ["1-2", "0"]), "expected 1-2 arguments, but got 0", "a range of arguments");
+  same(message("expr.holdsOneValue", ["E.A", "1", "2"]), "'E.A' holds 1 value, but 2 were given", "one value held");
+  same(message("expr.holdsValuesOneGiven", ["E.A", "2", "1"]), "'E.A' holds 2 values, but 1 was given", "one value given");
+  same(message("expr.fixedHolds", ["FixedArray<i64, 3>", "3", "2"]), "type 'FixedArray<i64, 3>' holds 3 elements, but this literal has 2", "elements held");
+});
+
 test("every catalog's messages are English's, with the same arguments", () => {
   for (const [lang, catalog] of Object.entries(CATALOGS)) {
     for (const [key, text] of Object.entries(catalog)) {
