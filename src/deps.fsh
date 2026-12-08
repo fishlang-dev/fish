@@ -55,6 +55,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["ioredis", "redis"], IN_STD("std:redis's createClient"));
   m.set("kafkajs", IN_STD("std:kafka's Kafka, with consumers read through for await rather than run({ eachMessage })"));
   add(m, ["nats", "@nats-io/transport-node"], IN_STD("std:nats's connect, with subscriptions read through for await over messages()"));
+  add(m, ["mqtt", "async-mqtt"], IN_STD("std:mqtt's connectAsync, with messages read through for await over messages()"));
   add(m, ["glob", "fast-glob", "globby"], PLANNED("Glob"));
   m.set("fs-extra", PLANNED("Directory operations"));
   m.set("chokidar", PLANNED("File watching"));
