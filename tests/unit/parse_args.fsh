@@ -43,6 +43,8 @@ Options:
   --tag <text>...  A tag to add; give it more than once for several.
   --ratio <f64>
   --dry-run
+  --completions <shell>  Print a bash, zsh or fish completion script
+  --man                  Print a man page
   -h, --help       Show this help
 `;
   same(run(tool, ["--help"]), `0\n${usage}`, "--help");
