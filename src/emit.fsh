@@ -517,7 +517,7 @@ export const BUILT_IN = /^std:/;
 export const QUIET = new Set<string>(["@printf", "@dprintf", "@fflush", "@fsh_rt_str_retain", "@fsh_rt_str_release", "@fsh_rt_preempt"]);
 
 // The helper families made for one type, which `fishc demangle` names by that type.
-export const TYPED_HELPERS = new Set<string>(["drop", "copy", "element.drop", "eq", "json", "json.read", "text", "insp", "sort.order"]);
+export const TYPED_HELPERS = new Set<string>(["drop", "copy", "element.drop", "eq", "json", "json.read", "text", "insp", "sort.order", "hash", "key.hash"]);
 
 // A name inside LLVM's quotes. A generic class's instance is named by its type arguments, and a
 // test or member by its name, which may hold quotes, backslashes, control bytes, or non-ASCII
