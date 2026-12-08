@@ -27,7 +27,7 @@ function main(): void throws IoError {
   console.log(new TextDecoder().decode(r.stdout), r.exitCode, r.success);
 }
 // case: bun_unknown_member
-// error: 'Bun.build' isn't in Fish's subset of Bun yet; it has 'file', 'stdin', 'write', 'env', 'argv', 'sleepSync', 'version', 'which', 'spawnSync', 'sleep', 'serve', 'spawn'
+// error: 'Bun.build' isn't in Fish's subset of Bun yet; it has 'file', 'stdin', 'write', 'env', 'argv', 'sleepSync', 'version', 'which', 'spawnSync', '$', 'sleep', 'serve', 'spawn'
 function main() {
   Bun.build(["true"]);
 }
@@ -72,4 +72,56 @@ async function main(): Promise<void> throws IoError {
   const o = new Response(child.stdout);
   const out = await o.text();
   console.log(code, took < 3000 ? "promptly" : "late", JSON.stringify(out));
+}
+// case: bun_shell_values_one_argument_each
+// expect: [a b; rm -rf /] [3] [x-y] [m] [n] [it's] [say 'hi']
+// Each value is one argument, however it is spelled; an array gives one each.
+import { $, ShellError } from "bun";
+async function main(): Promise<void> throws ShellError {
+  const name = "a b; rm -rf /";
+  const count = 3;
+  const words = ["m", "n"];
+  const out = await $`printf "[%s] " ${name} ${count} x-${"y"} ${words} "it's" 'say '"'hi'"`.text();
+  console.log(out.trimEnd());
+}
+// case: bun_shell_await_output
+// expect: hello
+// expect: 0 6
+// The output goes on to this process's unless quiet.
+import { $, ShellError } from "bun";
+async function main(): Promise<void> throws ShellError {
+  const out = await $`echo hello`;
+  const quiet = await $`echo hello`.quiet();
+  console.log(out.exitCode, quiet.stdout.length);
+}
+// case: bun_shell_error
+// expect: caught 3 Failed with exit code 3 boom
+// expect: nothrow 1
+// expect: 1 bun: command not found: fish-no-such-command
+import { $, ShellError } from "bun";
+async function main(): Promise<void> throws ShellError {
+  try {
+    await $`sh -c ${"echo boom >&2; exit 3"}`.quiet();
+  } catch (e) {
+    console.log("caught", e.exitCode, e.message, new TextDecoder().decode(e.stderr).trim());
+  }
+  const r = await $`false`.nothrow();
+  console.log("nothrow", r.exitCode);
+  const missing = await $`fish-no-such-command`.nothrow().quiet();
+  console.log(missing.exitCode, new TextDecoder().decode(missing.stderr).trim());
+}
+// case: bun_shell_cwd_env_json
+// expect: / bar 2
+import { $, ShellError } from "bun";
+async function main(): Promise<void> throws ShellError | JsonError {
+  const dir = await $`pwd`.cwd("/").text();
+  const foo = await $`sh -c ${"printf \"$FOO\""}`.env({ FOO: "bar" }).text();
+  const list = await $`echo ${"[1,2]"}`.json<i64[]>();
+  console.log(dir.trim(), foo, list.length);
+}
+// case: bun_shell_pipe_refused
+// error: '$' runs one command with its arguments, and an unquoted '|' isn't supported yet
+import { $, ShellError } from "bun";
+async function main(): Promise<void> throws ShellError {
+  await $`ls | wc -l`;
 }

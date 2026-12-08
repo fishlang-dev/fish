@@ -61,6 +61,7 @@ function equivalents(): Map<string, Equivalent> {
   m.set("etag", IN_STD("std:etag's etagOf"));
   add(m, ["express-rate-limit", "hono-rate-limiter"], IN_STD("std:ratelimit's rateLimit"));
   add(m, ["lru-cache", "quick-lru", "node-cache"], IN_STD("std:cache's Cache"));
+  add(m, ["generic-pool", "tarn"], IN_STD("std:pool's Pool"));
   m.set("connect-timeout", IN_STD("std:timeout's timeout"));
   add(m, ["@octokit/webhooks-methods", "svix", "standardwebhooks"], IN_STD("std:webhook's verifyWebhook and webhook"));
   add(m, ["express-session", "connect-redis", "hono-sessions"], IN_STD("std:session's session and req.session"));
@@ -80,6 +81,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["cbor", "cbor-x", "cborg", "cbor-js"], IN_STD("@derive(Cbor), with toCbor and fromCbor"));
   add(m, ["supertest", "light-my-request"], IN_STD("std:testclient's testClient, sending requests to a Router in process"));
   m.set("nodemailer", IN_STD("std:smtp's createTransport and sendMail"));
+  add(m, ["sd-notify", "systemd-socket", "socket-activation"], IN_STD("std:systemd's ready and watchdog, and listeners taken from LISTEN_FDS by bind"));
   m.set("eventemitter3", PLANNED("EventTarget and EventEmitter"));
   add(m, ["inquirer", "prompts"], PLANNED("Interactive prompts"));
   add(m, ["jest", "vitest", "mocha"], PLANNED("Jest-style test API"));
@@ -88,6 +90,8 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["argon2", "jsonwebtoken", "jose"], IN_STD("std:auth's signJwt, verifyJwt, hashPassword and verifyPassword (and their Sync forms)"));
   add(m, ["bcryptjs", "bcrypt"], IN_STD("std:auth's hashPassword, which hashes with argon2id rather than bcrypt"));
   m.set("@noble/ciphers", IN_STD("crypto.encrypt and decrypt, with AES-256-GCM or ChaCha20-Poly1305"));
+  add(m, ["pbkdf2", "futoin-hkdf", "@panva/hkdf"], IN_STD("crypto.pbkdf2Sync and hkdfSync, and their awaited pbkdf2 and hkdf"));
+  m.set("@noble/ed25519", IN_STD("crypto.sign and verify, with Ed25519 keys from generateKeyPairSync, createPrivateKey and createPublicKey"));
   return m;
 }
 

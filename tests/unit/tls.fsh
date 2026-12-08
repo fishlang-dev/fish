@@ -198,3 +198,13 @@ test("a program that only encrypts or only decrypts links OpenSSL", () => {
   assert(linksOpenSsl('import { decrypt, DecryptError } from "node:crypto";\nfunction main(): void throws DecryptError { console.log(decrypt("chacha20-poly1305", crypto.randomBytes(32), crypto.randomBytes(28)).length); }\n'), "decrypt links nothing");
   assert(!linksOpenSsl('function main() { console.log(crypto.randomUUID().length); }\n'), "randomUUID links OpenSSL");
 }, { timeout: 60_000 });
+
+test("a program that signs or verifies with a key links OpenSSL", () => {
+  assert(linksOpenSsl('import { generateKeyPairSync, sign } from "node:crypto";\nfunction main() { console.log(sign(null, "x", generateKeyPairSync("ed25519").privateKey).length); }\n'), "sign links nothing");
+  assert(linksOpenSsl('import { createPublicKey, verify, KeyError } from "node:crypto";\nfunction main(): void throws KeyError { const k = createPublicKey(process.argv[0]); console.log(verify(null, "x", k, [])); }\n'), "verify links nothing");
+}, { timeout: 60_000 });
+
+test("a program that derives a key links OpenSSL", () => {
+  assert(linksOpenSsl('import { pbkdf2Sync } from "node:crypto";\nfunction main() { console.log(pbkdf2Sync("p", "s", 1, 16, "sha256").length); }\n'), "pbkdf2Sync links nothing");
+  assert(linksOpenSsl('function main() { console.log(crypto.hkdfSync("sha256", "k", "", "", 16).length); }\n'), "hkdfSync links nothing");
+}, { timeout: 60_000 });
