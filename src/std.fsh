@@ -180,6 +180,8 @@ export const STD_MODULES: Record<string, string> = {
   // Node's assert and assert.ok, whose calls the checker gives the global assert's meaning, so
   // they panic where they are made.
   assert: readText("src/std/modules/assert.fsh"),
+  // Rust's std::mem: take, replace and swap, which move values through the places they lend.
+  mem: readText("src/std/modules/mem.fsh"),
   // Buffer is a global the checker knows, which an import of it from here names.
   buffer: readText("src/std/modules/buffer.fsh"),
   os: readText("src/std/modules/os.fsh"),
@@ -271,7 +273,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "query", "s3", "log", "durable", "mcu", "comptime", "mmap"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "query", "s3", "log", "durable", "mcu", "comptime", "mmap", "mem"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
