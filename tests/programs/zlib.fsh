@@ -164,3 +164,17 @@ async function main() throws ZlibError {
     console.log(e.message, e.code);
   }
 }
+// case: zlib_crc32
+// expect: 3421780262 3421780262 5 2587417091 0
+import { crc32 } from "node:zlib";
+function main() {
+  const bytes: u8[] = new TextEncoder().encode("a".repeat(1000));
+  const none: u8[] = [];
+  console.log(crc32("123456789"), crc32("456789", crc32("123")), crc32("", 5), crc32(bytes), crc32(none));
+}
+// case: zlib_crc32_range
+// panic: RangeError: crc32's value must be >= 0 && <= 4294967295, not -1
+import { crc32 } from "node:zlib";
+function main() {
+  console.log(crc32("a", -1));
+}

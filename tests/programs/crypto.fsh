@@ -131,7 +131,7 @@ function main() {
   console.log(hash("sha256", "", "base64url"), hash("sha256", "x", "hex") === sha256("x").toHex());
 }
 // case: crypto_hash_algorithm
-// error: argument of type '"md5"' is not assignable to parameter of type '"sha1" | "sha256"'
+// error: argument of type '"md5"' is not assignable to parameter of type
 import { hash } from "node:crypto";
 function main() {
   console.log(hash("md5", "abc"));
@@ -481,4 +481,38 @@ function main() {
 // panic: RangeError: hkdf takes info of at most 1024 bytes, not 1025
 function main() {
   console.log(crypto.hkdfSync("sha256", "k", "s", "x".repeat(1025), 16).length);
+}
+// case: crypto_sha512
+// expect: cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7
+// expect: 3a81oZNherrMQXNJriBBMRLm+k6JqX6iCp7u5ktV05ohkpkqJ0/BqDa6PCOj/uu9RU1EI2Q86A4qmslPpUyknw==
+// expect: cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e
+// expect: f54480689c6b0b11d0303285d9a81b21a93bca6ba5a1b4472765dca4da45ee328082d469c650cd3b61b16d3266ab8ced
+// expect: 5dae5376254eb7e2a597dd477c26992f725a000cdd350781903a923fbff96fd1a2a2946418030bf3318fbca002b249d0fe83bb1ea4a53ca9516fa854290d525e
+// expect: a8acbd33779538fe87a8f23a338596ff7e433563f15ad58bad507b9556d1b83f9b027f113296c45436dfee6233cc041177e2eaa5f1d5b32cc92694206104b5b5
+import { createHash, hash, sha384, sha512 } from "node:crypto";
+function main() {
+  console.log(hash("sha384", "abc"));
+  console.log(hash("sha512", "abc", "base64"));
+  console.log(sha512("").toHex());
+  console.log(sha384("a".repeat(1000)).toHex());
+  let h = createHash("sha512");
+  h.update("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq").update("rstu");
+  let c = h.copy();
+  console.log(h.digest("hex"));
+  console.log(c.update("vw").digest("hex"));
+}
+// case: crypto_hmac_sha512
+// expect: afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59cfaea9ea9076ede7f4af152e8b2fa9cb6
+// expect: 87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854
+// expect: 80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f3526b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598
+// expect: 4ece084485813e9088d2c63a041bc5b44f9ef1012a2b588f3cd11f05033ac4c60c2ef6ab4030fe8296248df163f44952
+import { createHmac, hmac } from "node:crypto";
+function main() {
+  const key: u8[] = new Array(20).fill(0x0b as u8);
+  console.log(hmac("sha384", key.clone(), "Hi There").toHex());
+  console.log(createHmac("sha512", key).update("Hi ").update("There").digest("hex"));
+  const longKey: u8[] = new Array(131).fill(0xaa as u8);
+  const m = "Test Using Larger Than Block-Size Key - Hash Key First";
+  console.log(hmac("sha512", longKey.clone(), m).toHex());
+  console.log(createHmac("sha384", longKey).update(m).digest("hex"));
 }
