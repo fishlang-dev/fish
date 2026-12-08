@@ -1123,3 +1123,17 @@ test("TypeScript with JSDoc types Fish can't read still parses", () => {
   const got = documented(src);
   assert(got === "none", got);
 });
+
+// `static` marks an interface's method only when a name follows it, so `static: T` stays a property.
+test("static methods in interfaces", () => {
+  const src = "function f() {\n  interface P { static parse(s: string): this; static: i64; parse(): i64 }\n}";
+  const got = inFunction(src, (stmts): string => {
+    const s: Ref<Stmt> = stmts[0]!;
+    if (s.kind !== "interface") return "expected an interface";
+    let out: string[] = [];
+    for (const m of s.members) out.push(m.kind === "method" ? `${m.static === true ? "static " : ""}method ${typeof m.name === "string" ? m.name : "?"}` : `${m.kind} ${m.kind === "property" && typeof m.name === "string" ? m.name : "?"}`);
+    return out.join(", ");
+  });
+  assert(got === "static method parse, property static, method parse", got);
+  throwsWith(statementsShape("interface P { static count: i64 }"), "an interface's static member is a method", "interface P { static count: i64 }");
+});

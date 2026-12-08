@@ -2549,7 +2549,7 @@ class Printer {
         return group(parts);
       }
       case "method": {
-        let parts: Doc[] = [this.propertyKey(m.name, m.start, 0, parent, src), m.optional ? "?" : ""];
+        let parts: Doc[] = [m.static === true ? "static " : "", this.propertyKey(m.name, m.start, m.static === true ? 1 : 0, parent, src), m.optional ? "?" : ""];
         pushAll(parts, this.memberSignature(m.id, m.typeParams, m.params, m.returns, m.throws, parent, src, true));
         return group(parts);
       }

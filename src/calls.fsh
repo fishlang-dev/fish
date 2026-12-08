@@ -8,8 +8,8 @@ import { didYouMean, suggestion } from "./suggest.fsh";
 import type { Expr, Param, Span, TypeNode } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { fields } from "./resolve.fsh";
-import { ASYNC_DISPOSE, DISPOSE, ITERATOR, isNumeric, type DynType, type FutureType, type InterfaceType, type Typing } from "./typing.fsh";
-import type { DynRecord, ArrayType, Bound, ClassType, ClosureType, Field, FunctionType, ObjectType, RefType, Type } from "./typing.fsh";
+import { ASYNC_DISPOSE, DISPOSE, ITERATOR, isNumeric, TypeMap, type DynType, type FutureType, type InterfaceType, type Typing } from "./typing.fsh";
+import type { DynRecord, ArrayType, Bound, ClassType, Method, ClosureType, Field, FunctionType, ObjectType, RefType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { isIteratorKey } from "./keys.fsh";
 import { STD_BASE } from "./std.fsh";
@@ -22,7 +22,7 @@ import { holdsNull } from "./defaults.fsh";
 import type { BodyId, LocalId, Body } from "./arenas.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneParam, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
-import { ARGUMENT_MISMATCH, type Call, type Context, arity, renumbered, spanned, genericIn, boundFunction, callNode, cloneElements, cloneTypeNodes, disposedByHand, isArray, isRefType, keyText, kindOf, notByHand, optionalFunction, printable, recOf, stringLike, unformattable, withArgs, constParams } from "./context.fsh";
+import { ARGUMENT_MISMATCH, type Call, type Context, arity, isClassType, renumbered, spanned, genericIn, boundFunction, callNode, cloneElements, cloneTypeNodes, disposedByHand, isArray, isRefType, keyText, kindOf, notByHand, optionalFunction, printable, recOf, stringLike, unformattable, withArgs, constParams } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -1103,6 +1103,71 @@ export class Calls<C extends Context> {
     const typed: Expr = found.kind === "call" ? found : { id: nextId(this.ctx.tables().ids), kind: "as", expr: found, type: this.interop().presetNode(t, at), ...at };
     const made = this.ctx.tables().rewrites.replace(e, typed);
     return { type: this.ctx.value(made), what };
+  }
+
+  // `T.parse(s)` on a type parameter: a static method its bound's interface declares, checked
+  // against that signature with `this` standing for T, and in an instance running the static
+  // method of the class T stands for. A body checked per instance sees the class itself, whose
+  // static is called as any. Undefined when T's bound declares no static of the name and the call
+  // may mean something else, as `T.default()` does.
+  /** @throws {CompileError} */
+  typeStatic(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, name: string): { type: Type; what: string } | undefined {
+    const at = { start: callee.object.start, end: callee.object.end };
+    const node: TypeNode = { id: nextId(this.ctx.tables().ids), kind: "ref", name, args: [], ...at };
+    const t = this.ctx.resolveType(node);
+    const what = `'${name}.${callee.name}'`;
+    if (isClassType(this.typing(), t)) {
+      const own = this.expecting().inheritedOf(t, "statics", callee.name);
+      if (own === undefined) return undefined;
+      const ownId = own.bodyId;
+      const access = own.access;
+      const declaring = own.declared !== undefined ? own.declared! : own.owner!;
+      this.expecting().visible(access, declaring, callee.name, callee);
+      return this.calleeFound(e, ownId);
+    }
+    const r = recOf(this.typing(), t);
+    if (r === undefined || r.kind !== "param") return undefined;
+    const concreteType = r.concrete;
+    const trait = recOf(this.typing(), r.bound);
+    let found: Method | undefined = undefined;
+    let self: Type | undefined = undefined;
+    if (trait !== undefined && trait.kind === "interface" && trait.statics !== undefined) {
+      for (const m of trait.statics) if (found === undefined && m.name === callee.name) found = { ...m };
+      self = trait.self;
+    }
+    if (found === undefined || self === undefined) {
+      if (callee.name === "default") return undefined;
+      throw new CompileError("E0502", `property '${callee.name}' does not exist on type parameter '${name}': it has only the static methods its bound's interface declares, as 'static ${callee.name}(...)' in an interface '${name}' extends`, callee.start, callee.end);
+    }
+    if (e.optional || callee.optional) throw new CompileError("E0505", `${what} is always there, so it is called without '?.'`, e.start, e.end);
+    if (e.typeArgs.length > 0) throw new CompileError("E0106", "expected 0 type arguments", e.start, e.end);
+    if (e.args.length !== found.params.length) throw new CompileError("E0501", `expected ${found.params.length} argument${found.params.length === 1 ? "" : "s"}, but got ${e.args.length}`, e.start, e.end);
+    let swap = new TypeMap<Type, Type>();
+    swap.set(self, t);
+    for (let i: usize = 0; i < e.args.length; i++) {
+      const given = this.ctx.value(e.args[i]!);
+      const wanted = this.ctx.tables().typing.replaced(found.params[i]!, swap);
+      this.ctx.coerceAs(e.args[i]!, given, wanted, "argument of type ", " is not assignable to parameter of type ", "");
+    }
+    const returns = this.ctx.tables().typing.replaced(found.returns, swap);
+    const throws = found.throws !== undefined ? this.ctx.tables().typing.replaced(found.throws, swap) : undefined;
+    if (throws !== undefined) this.ctx.raise(e, throws, what);
+    const concrete = concreteType !== undefined && isClassType(this.typing(), concreteType) ? concreteType : undefined;
+    if (concrete === undefined) return { type: returns, what };
+    // The instance runs the class's own static, chosen when the call's bound was checked.
+    const target = this.expecting().inheritedOf(concrete, "statics", callee.name)!;
+    const targetId = target.bodyId;
+    const async = target.async === true;
+    let argTypes: Type[] = [];
+    for (const a of e.args) {
+      const coerced = this.ctx.held().coercions.get(a);
+      argTypes.push(coerced !== undefined ? coerced : this.ctx.held().types.get(a)!);
+    }
+    const instance = this.ctx.instantiate(targetId, e.typeArgs, e.args, argTypes, e);
+    this.ctx.calls().set(e, instance);
+    const error = this.ctx.errorOf(instance);
+    if (error !== undefined && error !== throws && !async) this.ctx.raise(e, error, what);
+    return { type: returns, what };
   }
 
   // A type's default value, as Rust's `Default` gives it: zero, false, the empty string, array,

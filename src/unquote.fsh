@@ -1195,7 +1195,7 @@ function unquoteTypeMember_property(ids: Mut<Ids>, v: Ref<Value>): Extract<TypeM
 
 /** @throws {Error} */
 function unquoteTypeMember_method(ids: Mut<Ids>, v: Ref<Value>): Extract<TypeMember, { kind: "method" }> {
-  return { kind: "method", start: count(field(v, "start")), end: count(field(v, "end")), name: unquoteUnion2(ids, field(v, "name")), optional: flag(field(v, "optional")), typeParams: itemsOf(field(v, "typeParams")).map((x76): TypeParam => unquoteTypeParam(ids, x76)), params: itemsOf(field(v, "params")).map((x77): Param => unquoteParam(ids, x77)), returns: absent(field(v, "returns")) ? undefined : unquoteTypeNode(ids, field(v, "returns")), throws: absent(field(v, "throws")) ? undefined : unquoteTypeNode(ids, field(v, "throws")), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), id: nextId(ids) };
+  return { kind: "method", start: count(field(v, "start")), end: count(field(v, "end")), name: unquoteUnion2(ids, field(v, "name")), optional: flag(field(v, "optional")), typeParams: itemsOf(field(v, "typeParams")).map((x76): TypeParam => unquoteTypeParam(ids, x76)), params: itemsOf(field(v, "params")).map((x77): Param => unquoteParam(ids, x77)), returns: absent(field(v, "returns")) ? undefined : unquoteTypeNode(ids, field(v, "returns")), throws: absent(field(v, "throws")) ? undefined : unquoteTypeNode(ids, field(v, "throws")), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), static: absent(field(v, "static")) ? undefined : true as const, id: nextId(ids) };
 }
 
 /** @throws {Error} */

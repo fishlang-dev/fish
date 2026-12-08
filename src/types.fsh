@@ -383,6 +383,8 @@ function typeMember(c: Mut<Cursor>): TypeMember {
     const type = annotation(c);
     return { id: nextId(c.ids), kind: "index", readonly, params, type, start, end: c.end() };
   }
+  // `static`, as `readonly`, only when a name follows, so `{ static: T }` is a property.
+  const isStatic = !readonly && c.at("static") && startsName(after) && c.eat("static");
   const name = propertyName(c);
   const optional = c.eat("?");
   if (c.at("(") || c.at("<")) {
@@ -393,8 +395,10 @@ function typeMember(c: Mut<Cursor>): TypeMember {
     let method: Extract<TypeMember, { kind: "method" }> = { id: nextId(c.ids), kind: "method", name, optional, ...sig, start, end: c.end() };
     if (jsdoc !== undefined) method.doc = jsdoc;
     if (throws !== undefined) method.throws = throws;
+    if (isStatic) method.static = true;
     return method;
   }
+  if (isStatic) throw c.error("an interface's static member is a method, as in 'static parse(s: string): this'");
   const type = c.at(":") ? annotation(c) : undefined;
   let property: Extract<TypeMember, { kind: "property" }> = { id: nextId(c.ids), kind: "property", name, optional, readonly, type, start, end: c.end() };
   if (jsdoc !== undefined) property.doc = jsdoc;

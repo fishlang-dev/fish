@@ -267,6 +267,45 @@ function check(type: Type, trait: InterfaceType, members: Mut<Members>, at: Span
       return `method '${m.name}' returns a reference tied to lifetime '${r.life}' of a parameter, where '${members.typingView().rec(trait).name}' borrows from 'this'`;
     }
   }
+  return wanted.statics !== undefined ? staticsUnsatisfied(type, trait, c, members, at) : undefined;
+}
+
+// Why `type` lacks a static method `trait` declares, or undefined when it has each: a class's
+// public static method taking exactly its parameter types and returning a fitting type, `this`
+// in the interface's signature standing for the class. An interface has those it declares.
+/** @throws {CompileError} */
+function staticsUnsatisfied(type: Type, trait: InterfaceType, c: ClassId | undefined, members: Mut<Members>, at: Span): string | undefined {
+  const wanted = members.typingView().rec(trait);
+  const t = typeof type === "string" ? undefined : members.typingView().rec(type);
+  let swap = new TypeMap<Type, Type>();
+  swap.set(wanted.self!, type);
+  for (const m of wanted.statics!) {
+    const params = m.params.map((p) => members.replaced(p, swap));
+    const returns = members.replaced(m.returns, swap);
+    const throws = m.throws !== undefined ? members.replaced(m.throws, swap) : undefined;
+    if (t?.kind === "interface") {
+      const found = t.statics === undefined ? undefined : t.statics.find((x) => x.name === m.name);
+      if (found === undefined) return missing(members.typing(), type, trait, "static method", m.name);
+      let own = new TypeMap<Type, Type>();
+      own.set(t.self!, type);
+      const given = found.params.map((p) => members.replaced(p, own));
+      const gives = members.replaced(found.returns, own);
+      const thrown = found.throws !== undefined ? members.replaced(found.throws, own) : undefined;
+      if (given.length !== params.length || given.some((p, i) => !same(members.typing(), p, params[i as usize]!)) || !returnsFit(members, { start: at.start, end: at.end }, gives, returns) || (thrown !== undefined && (throws === undefined || !members.typing().fits(thrown, throws)))) return `types of static method '${m.name}' are incompatible`;
+      continue;
+    }
+    if (c === undefined) return `${missing(members.typing(), type, trait, "static method", m.name)}; only a class has static methods`;
+    const arenas = members.arenas();
+    const method = inheritedId(arenas, arenas.classOf(c), "statics", m.name);
+    if (method === undefined || members.arenas().bodyOf(method).access !== "public") return missing(members.typing(), type, trait, "static method", m.name);
+    if (ownTypeParams(members.arenas().bodyOf(method)).length > 0) return `static method '${m.name}' is generic, where '${wanted.name}' declares it with no type parameters`;
+    const written = members.paramTypesOf(method);
+    const given = members.returnOf(method, { start: at.start, end: at.end });
+    const thrown = members.throwsOf(method);
+    if (written.length !== params.length || written.some((p, i) => !same(members.typing(), p, params[i as usize]!)) || !returnsFit(members, { start: at.start, end: at.end }, given, returns) || (thrown !== undefined && (throws === undefined || !members.typing().fits(thrown, throws)))) {
+      return `types of static method '${m.name}' are incompatible`;
+    }
+  }
   return undefined;
 }
 // A return type fits an interface method's when it fits, or, for an interface, satisfies it.

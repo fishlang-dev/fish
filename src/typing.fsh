@@ -130,7 +130,10 @@ export type ClassType = Brand<usize, "class">;
 // `omittable`: declared `m?()`, so a type satisfying the interface may leave it out.
 export type Method = { name: string; params: Type[]; returns: Type; throws?: Type; mutable?: boolean; owned?: boolean; generic?: Family; optional?: boolean[]; omittable?: true };
 // A generic interface's instance knows the interface and the type arguments it was made from.
-export type InterfaceRecord = { kind: "interface"; name: string; fields: Field[]; methods: Method[]; generic?: { name: string; args: Type[] } };
+// `statics`: the static methods a declared interface writes, which a class satisfies with its own
+// statics and a type parameter bounded by it calls as `T.parse(s)`; `this` in their signatures is
+// `self`, a placeholder for the type satisfying it.
+export type InterfaceRecord = { kind: "interface"; name: string; fields: Field[]; methods: Method[]; generic?: { name: string; args: Type[] }; statics?: Method[]; self?: ParamType };
 export type InterfaceType = Brand<usize, "interface">;
 
 // A type parameter: it stands for any type satisfying its bound, and offers only the bound's

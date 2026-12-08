@@ -226,6 +226,11 @@ export class Expressions<C extends Context> implements Union<C> {
       const t = this.ctx.resolveType(e.typeArgs[0]!);
       return this.calls().typeDefault(e, t);
     }
+    // `T.parse(s)`: a static method of the type a type parameter stands for, which its bound declares.
+    if (callee.kind === "member" && callee.object.kind === "ident" && this.ctx.instance().bindings.has(callee.object.name) && (this.ctx.lookup(callee.object.name, undefined) === undefined) && !this.ctx.classes().has(callee.object.name) && !this.ctx.byName().has(callee.object.name)) {
+      const called = this.calls().typeStatic(e, callee, callee.object.name);
+      if (called !== undefined) return called;
+    }
     if (callee.kind === "member" && callee.name === "default" && callee.object.kind === "ident" && (this.ctx.lookup(callee.object.name, undefined) === undefined) && !this.ctx.classes().has(callee.object.name) && !this.ctx.byName().has(callee.object.name)) {
       const bound = this.ctx.instance().bindings.get(callee.object.name);
       if (bound !== undefined) return this.calls().typeDefault(e, bound);

@@ -9088,6 +9088,9 @@ function fieldsOfTypeMember_method(n: Ref<Extract<TypeMember, { kind: "method" }
   if (n.doc !== undefined) {
     out.push({ name: "doc", value: { kind: "text", value: n.doc } });
   }
+  if (n.static !== undefined) {
+    out.push({ name: "static", value: { kind: "boolean", value: n.static } });
+  }
   return out;
 }
 

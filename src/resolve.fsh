@@ -1735,6 +1735,12 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       for (const f of b.fields) fields.push(copyField(f));
       let methods: Method[] = [];
       if (b.kind === "interface") for (const m of b.methods) methods.push(copyMethod(m));
+      let statics: Method[] = [];
+      let baseSelf: ParamType | undefined = undefined;
+      if (b.kind === "interface" && b.statics !== undefined) {
+        for (const m of b.statics) statics.push(copyMethod(m));
+        baseSelf = b.self;
+      }
       for (const f of fields) {
         this.noteMember(i, t, inherited, f.name, node, false, false);
         let r = this.host.tables.typing.rec(t);
@@ -1750,6 +1756,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         this.host.tables.typing.setRec(t, r);
         inherited.add(name);
       }
+      if (baseSelf !== undefined) this.inheritStatics(i, t, statics, baseSelf, node);
     }
     for (const m of i.members) {
       // A package's member Fish can't type is refused only where a program uses it.
@@ -1820,6 +1827,10 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
   // Adds a member an interface writes to its type.
   /** @throws {CompileError} */
   private addMember(this: Mut<this>, i: Ref<Interface>, t: InterfaceType, inherited: Mut<Set<string>>, m: Ref<TypeMember>): void {
+    if (m.kind === "method" && m.static === true) {
+      this.addStatic(i, t, m);
+      return;
+    }
     if (m.kind === "method") {
       if (typeof m.name !== "string") throw symbolKey(m.name);
       if (m.optional && i.js !== undefined) throw unsupported("optional methods", m);
@@ -1882,6 +1893,76 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       r.fields.push(f);
       this.host.tables.typing.setRec(t, r);
     }
+  }
+
+  // The placeholder `this` stands for in an interface's static members: the type satisfying it.
+  private selfOf(this: Mut<this>, t: InterfaceType): ParamType {
+    const held = this.host.tables.typing.rec(t).self;
+    if (held !== undefined) return held;
+    const made = this.host.tables.typing.typeParameter("this", undefined);
+    let r = this.host.tables.typing.rec(t);
+    r.self = made;
+    this.host.tables.typing.setRec(t, r);
+    return made;
+  }
+
+  // A static method an interface declares, `static parse(s: string): this`, which a class
+  // satisfies with a static method and a type parameter bounded by it calls as `T.parse(s)`.
+  /** @throws {CompileError} */
+  private addStatic(this: Mut<this>, i: Ref<Interface>, t: InterfaceType, m: Ref<Extract<TypeMember, { kind: "method" }>>): void {
+    if (typeof m.name !== "string") throw symbolKey(m.name);
+    const name = m.name;
+    if (i.js !== undefined || this.host.resolverState.inline.has(i.name)) throw new CompileError("E0702", "only an interface declaration can declare static members; declare 'interface' with the static method and use it as a bound", m.start, m.end);
+    if (m.optional) throw unsupported("optional static members in interfaces", m);
+    if (m.typeParams.length > 0) throw unsupported("generic static members in interfaces", m);
+    if (m.returns === undefined) throw new CompileError("E0104", `static method '${name}' implicitly returns 'any'; add a return type`, m.start, m.end);
+    const declared = this.host.tables.typing.rec(t).statics;
+    if (declared !== undefined && declared.some((x) => x.name === name)) throw new CompileError("E0402", `duplicate static member '${name}' in interface '${i.name}'`, m.start, m.end);
+    for (const p of m.params) {
+      if (isThisParam(p)) throw new CompileError("E0706", "a static method has no 'this'", p.start, p.end);
+      if (p.rest) throw unsupported("rest parameters in interface methods", p);
+    }
+    const self = this.selfOf(t);
+    let params: Type[] = [];
+    let result: Type;
+    let throws: Type | undefined = undefined;
+    const around = this.scopeCopy();
+    const outer = this.enterScope(scopes(around, new Map<string, Type>([["this", self]])));
+    try {
+      for (const p of m.params) params.push(this.paramType(p));
+      result = this.resolveType(m.returns!);
+      if (m.throws !== undefined) throws = this.resolveType(m.throws!);
+    } finally {
+      this.host.resolverState.scope = outer;
+    }
+    if (throws === "void") throw new CompileError("E0118", "a function can't throw 'void'; throw a value", m.throws!.start, m.throws!.end);
+    if (throws !== undefined && this.host.tables.typing.holdsRef(throws)) throw unsupported("errors holding references", m.throws!);
+    let method: Method = { name, params, returns: result };
+    if (throws !== undefined) method.throws = throws;
+    let r = this.host.tables.typing.rec(t);
+    let statics: Method[] = r.statics !== undefined ? r.statics.map((x) => copyMethod(x)) : [];
+    statics.push(method);
+    r.statics = statics;
+    this.host.tables.typing.setRec(t, r);
+  }
+
+  // The static members a base interface declares, `this` in them now standing for what satisfies
+  // the interface extending it.
+  /** @throws {CompileError} */
+  private inheritStatics<S extends Span>(this: Mut<this>, i: Ref<Interface>, t: InterfaceType, from: Ref<Method[]>, base: ParamType, at: Ref<S>): void {
+    let swap = new TypeMap<Type, Type>();
+    swap.set(base, this.selfOf(t));
+    let r = this.host.tables.typing.rec(t);
+    let statics: Method[] = r.statics !== undefined ? r.statics.map((x) => copyMethod(x)) : [];
+    for (const m of from) {
+      if (statics.some((x) => x.name === m.name)) throw new CompileError("E0402", `duplicate static member '${m.name}' in interface '${i.name}'`, at.start, at.end);
+      let method: Method = { name: m.name, params: m.params.map((p) => this.host.tables.typing.replaced(p, swap)), returns: this.host.tables.typing.replaced(m.returns, swap) };
+      if (m.throws !== undefined) method.throws = this.host.tables.typing.replaced(m.throws, swap);
+      statics.push(method);
+    }
+    r = this.host.tables.typing.rec(t);
+    r.statics = statics;
+    this.host.tables.typing.setRec(t, r);
   }
 
   // An alias met again while its own type is made leads back to itself: that is where the
