@@ -4,7 +4,7 @@ import { didYouMean } from "./suggest.fsh";
 import type { Expr, ObjectProp, Param, Span } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { channel, fields, counted, interior } from "./resolve.fsh";
-import { EMBEDDED, MAP_METHODS, SET_METHODS, type InteriorRecord, isFloat, isInteger, isNumeric, redundantBang, range, type HandleType, type BlockType, type InteriorType, type Typing } from "./typing.fsh";
+import { EMBEDDED, MAP_METHODS, SET_METHODS, SET_OPERATIONS, type InteriorRecord, isFloat, isInteger, isNumeric, redundantBang, range, type HandleType, type BlockType, type InteriorType, type Typing } from "./typing.fsh";
 import type { ArrayType, MapType, PointerType, ClassType, ClosureType, Field, ObjectType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { STD_BASE } from "./std.fsh";
@@ -784,6 +784,8 @@ export class Builtins<C extends Context> {
     const name = callee.name;
     const isSet = this.typing().rec(t).set;
     const kind = isSet ? "Set" : "Map";
+    const operation = isSet ? SET_OPERATIONS[name] : undefined;
+    if (operation !== undefined) return this.setOperation(e, callee, operation);
     if (isSet ? !SET_METHODS.has(name) : !MAP_METHODS.has(name)) throw new CompileError("E0502", `'${kind}' has no method '${name}' yet${didYouMean(name, isSet ? [...SET_METHODS] : [...MAP_METHODS])}`, callee.start, callee.end);
     if (this.receivers().linked(callee)) throw unsupported(`optional chains calling '${kind}' methods`, callee);
     if (e.typeArgs.length > 0) throw new CompileError("E0106", `'${name}' takes no type arguments`, e.start, e.end);
@@ -869,6 +871,21 @@ export class Builtins<C extends Context> {
     if (c.throws !== undefined) this.ctx.raise(e, c.throws, `'${name}'`);
     const type: Type = name === "update" ? "boolean" : "void";
     return { type, what: `'${name}'` };
+  }
+
+  // `a.union(b)` and ES2025's other methods combining two Sets: a call of the prelude's helper,
+  // which borrows both, so an argument of another type is refused as any argument is.
+  /** @throws {CompileError} */
+  private setOperation(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, helper: string): { type: Type; what: string } {
+    if (this.receivers().linked(callee)) throw unsupported("optional chains calling 'Set' methods", callee);
+    if (e.typeArgs.length > 0) throw new CompileError("E0106", `'${callee.name}' takes no type arguments`, e.start, e.end);
+    if (e.args.length !== 1) throw new CompileError("E0504", `'${callee.name}' takes 1 argument, another Set of the same members`, e.start, e.end);
+    const tables = this.ctx.tables();
+    const named: Expr = { id: nextId(tables.ids), kind: "ident", name: helper, start: callee.start, end: callee.end };
+    const made = tables.rewrites.replace(e, { ...callNode(e), callee: named, args: [cloneExpr(callee.object), cloneExpr(e.args[0]!)] });
+    // The receiver was checked already; its check as the argument reads the type it gave.
+    this.ctx.exprsState.once.add(callee.object.id);
+    return this.receivers().callMade(made);
   }
 
   // `new Map<K, V>()` and `new Set<T>()`, their types written or taken from where they're expected.
