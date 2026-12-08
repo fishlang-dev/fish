@@ -331,8 +331,8 @@ export const STD_MODULES: Record<string, string> = {
   collections: readText("src/std/modules/collections.fsh"),
   // systemd's notify protocol and watchdog, imported as std:systemd; socket activation is in bind.
   systemd: readText("src/std/modules/systemd.fsh"),
-  // Raw TCP servers with serve's connection limits and shutdown, imported as std:net or, for code
-  // ported from Node, node:net.
+  // Raw TCP servers with serve's connection limits and shutdown, and IP address types, imported as
+  // std:net or, for code ported from Node, node:net.
   net: readText("src/std/modules/net.fsh"),
   // Files mapped into memory read-only, imported as std:mmap.
   mmap: readText("src/std/modules/mmap.fsh"),
