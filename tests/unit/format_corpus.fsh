@@ -172,6 +172,7 @@ const SOURCES: string[] = [
   "src/operators.fsh",
   "src/overloads.fsh",
   "src/ownership.fsh",
+  "src/packing.fsh",
   "src/parseargs.fsh",
   "src/parser.fsh",
   "src/patterns.fsh",
@@ -541,6 +542,7 @@ test("src/operations.fsh formats keeping its comments, parses back to the same t
 test("src/operators.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/operators.fsh"));
 test("src/overloads.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/overloads.fsh"));
 test("src/ownership.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/ownership.fsh"));
+test("src/packing.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/packing.fsh"));
 test("src/parseargs.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/parseargs.fsh"));
 test("src/parser.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/parser.fsh"));
 test("src/patterns.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/patterns.fsh"));
