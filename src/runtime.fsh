@@ -16,6 +16,7 @@ export const RUNTIME = [
   "declare void @fsh_rt_str_retain(ptr)",
   "declare void @fsh_rt_str_release(ptr)",
   "declare ptr @fsh_rt_str_concat(ptr, ptr)",
+  "declare void @fsh_rt_str_append(ptr, ptr, ptr)",
   "declare ptr @fsh_rt_str_join(ptr, i64)",
   "declare ptr @fsh_rt_join_start()",
   "declare void @fsh_rt_join_push(ptr, ptr)",

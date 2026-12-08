@@ -4,7 +4,7 @@ import { didYouMean } from "./suggest.fsh";
 import type { Expr, ObjectProp, Param, Span } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { channel, fields, counted, interior } from "./resolve.fsh";
-import { EMBEDDED, MAP_METHODS, SET_METHODS, type InteriorRecord, isFloat, isInteger, isNumeric, redundantBang, range, type HandleType, type BlockType, type InteriorType, type Typing } from "./typing.fsh";
+import { EMBEDDED, MAP_METHODS, SET_METHODS, SET_OPERATIONS, type InteriorRecord, isFloat, isInteger, isNumeric, redundantBang, range, type HandleType, type BlockType, type InteriorType, type Typing } from "./typing.fsh";
 import type { ArrayType, MapType, PointerType, ClassType, ClosureType, Field, ObjectType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { STD_BASE } from "./std.fsh";
@@ -123,13 +123,39 @@ export class Builtins<C extends Context> {
   /** @throws {CompileError} */
   objectStatic(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
     const name = callee.name;
-    if (name !== "keys" && name !== "values" && name !== "entries" && name !== "is" && name !== "hasOwn") throw new CompileError("E0502", `'Object' has no '${name}' yet; it has 'keys', 'values', 'entries', 'is' and 'hasOwn'`, callee.start, callee.end);
+    if (name === "groupBy") return this.groupBy(e, callee, "Object");
+    if (name !== "keys" && name !== "values" && name !== "entries" && name !== "is" && name !== "hasOwn") throw new CompileError("E0502", `'Object' has no '${name}' yet; it has 'keys', 'values', 'entries', 'is', 'hasOwn' and 'groupBy'`, callee.start, callee.end);
     if (callee.optional || e.optional) throw new CompileError("E0505", `'Object' is always there, so 'Object.${name}' is called without '?.'`, e.start, e.end);
     if (e.typeArgs.length > 0) throw new CompileError("E0106", `'Object.${name}' takes no type arguments`, e.start, e.end);
     if (name === "is") return this.objectIs(e);
     if (name === "hasOwn") return this.objectHasOwn(e);
     if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw new CompileError("E0504", `'Object.${name}' takes the object to read`, e.start, e.end);
     return this.objectStaticOf(e, name, e.args[0]!);
+  }
+
+  // `Map.groupBy(xs, f)` and `Object.groupBy(xs, f)`: a call of the prelude's helper, which
+  // borrows the array. What the helper can't do with the key is said at the call.
+  /** @throws {CompileError} */
+  groupBy(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, owner: "Map" | "Object"): { type: Type; what: string } {
+    const what = `'${owner}.groupBy'`;
+    if (callee.optional || e.optional) throw new CompileError("E0505", `'${owner}' is always there, so ${what} is called without '?.'`, e.start, e.end);
+    if (e.typeArgs.length > 0) throw new CompileError("E0106", `${what} takes no type arguments`, e.start, e.end);
+    if (e.args.length !== 2) throw new CompileError("E0504", `${what} takes an array and a function giving each element's key`, e.start, e.end);
+    this.refuseSpread(e.args);
+    const items: Ref<Expr> = e.args[0]!;
+    const t = this.ctx.value(items);
+    const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+    if (!isArray(this.typing(), held)) throw new CompileError("E0119", `${what} groups an array's elements, not '${this.typing().show(t)}'; make an array first, as with 'Array.from'`, items.start, items.end);
+    this.ctx.exprsState.once.add(items.id);
+    const tables = this.ctx.tables();
+    const named: Expr = { id: nextId(tables.ids), kind: "ident", name: owner === "Map" ? "collection group by" : "collection group by object", start: callee.start, end: callee.end };
+    const made = tables.rewrites.replace(e, { ...callNode(e), callee: named, args: [cloneExpr(items), cloneExpr(e.args[1]!)] });
+    try {
+      return this.receivers().callMade(made);
+    } catch (err) {
+      if (err instanceof CompileError && err.start >= STD_BASE) throw new CompileError(err.code, `${what} can't group by this key: ${err.message}`, e.args[1]!.start, e.args[1]!.end);
+      throw err;
+    }
   }
 
   // `BigInt.asIntN(bits, n)` and `BigInt.asUintN(bits, n)`: n wrapped to a signed or unsigned
@@ -784,6 +810,8 @@ export class Builtins<C extends Context> {
     const name = callee.name;
     const isSet = this.typing().rec(t).set;
     const kind = isSet ? "Set" : "Map";
+    const operation = isSet ? SET_OPERATIONS[name] : undefined;
+    if (operation !== undefined) return this.setOperation(e, callee, operation);
     if (isSet ? !SET_METHODS.has(name) : !MAP_METHODS.has(name)) throw new CompileError("E0502", `'${kind}' has no method '${name}' yet${didYouMean(name, isSet ? [...SET_METHODS] : [...MAP_METHODS])}`, callee.start, callee.end);
     if (this.receivers().linked(callee)) throw unsupported(`optional chains calling '${kind}' methods`, callee);
     if (e.typeArgs.length > 0) throw new CompileError("E0106", `'${name}' takes no type arguments`, e.start, e.end);
@@ -869,6 +897,21 @@ export class Builtins<C extends Context> {
     if (c.throws !== undefined) this.ctx.raise(e, c.throws, `'${name}'`);
     const type: Type = name === "update" ? "boolean" : "void";
     return { type, what: `'${name}'` };
+  }
+
+  // `a.union(b)` and ES2025's other methods combining two Sets: a call of the prelude's helper,
+  // which borrows both, so an argument of another type is refused as any argument is.
+  /** @throws {CompileError} */
+  private setOperation(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, helper: string): { type: Type; what: string } {
+    if (this.receivers().linked(callee)) throw unsupported("optional chains calling 'Set' methods", callee);
+    if (e.typeArgs.length > 0) throw new CompileError("E0106", `'${callee.name}' takes no type arguments`, e.start, e.end);
+    if (e.args.length !== 1) throw new CompileError("E0504", `'${callee.name}' takes 1 argument, another Set of the same members`, e.start, e.end);
+    const tables = this.ctx.tables();
+    const named: Expr = { id: nextId(tables.ids), kind: "ident", name: helper, start: callee.start, end: callee.end };
+    const made = tables.rewrites.replace(e, { ...callNode(e), callee: named, args: [cloneExpr(callee.object), cloneExpr(e.args[0]!)] });
+    // The receiver was checked already; its check as the argument reads the type it gave.
+    this.ctx.exprsState.once.add(callee.object.id);
+    return this.receivers().callMade(made);
   }
 
   // `new Map<K, V>()` and `new Set<T>()`, their types written or taken from where they're expected.
