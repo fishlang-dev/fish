@@ -27,7 +27,7 @@ function main(): void throws IoError {
   console.log(new TextDecoder().decode(r.stdout), r.exitCode, r.success);
 }
 // case: bun_unknown_member
-// error: 'Bun.build' isn't in Fish's subset of Bun yet; it has 'file', 'stdin', 'write', 'env', 'argv', 'sleepSync', 'version', 'which', 'spawnSync', '$', 'sleep', 'serve', 'spawn'
+// error: 'Bun.build' isn't in Fish's subset of Bun yet; it has 'file', 'stdin', 'write', 'env', 'argv', 'sleepSync', 'version', 'which', 'spawnSync', '$', 'sleep', 'serve', 'spawn', 'hash'
 function main() {
   Bun.build(["true"]);
 }
@@ -124,4 +124,17 @@ async function main(): Promise<void> throws ShellError | JsonError {
 import { $, ShellError } from "bun";
 async function main(): Promise<void> throws ShellError {
   await $`ls | wc -l`;
+}
+// case: bun_hash
+// expect: 3421780262 3310005809 5
+// expect: 46947589 852579327 3443684653 2734421017
+// expect: 17241709254077376921n 103598618232108297n 6972758980737027682n 6972758980737027682n 5717453280058220844n
+// expect: true
+import * as B from "bun";
+function main() {
+  const big = "a".repeat(1000);
+  console.log(Bun.hash.crc32("123456789"), Bun.hash.crc32("a", -1), Bun.hash.crc32("", 5));
+  console.log(Bun.hash.xxHash32(""), Bun.hash.xxHash32("abc"), Bun.hash.xxHash32("a", -1), Bun.hash.xxHash32(new TextEncoder().encode(big), 7));
+  console.log(Bun.hash.xxHash64(""), Bun.hash.xxHash64("abc", 12345), Bun.hash.xxHash64("a", -1), Bun.hash.xxHash64("a", -1n), Bun.hash.xxHash64(big, 7n));
+  console.log(B.hash.xxHash64("abc") === Bun.hash.xxHash64("abc"));
 }
