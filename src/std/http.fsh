@@ -3034,15 +3034,18 @@ class Http1 {
 
   // The handler's task is the request's, so the request ID it sets here is what std:log's entries
   // carry in it and every task it spawns, across awaits; the response echoes it. std:metrics counts
-  // the request here, whether HTTP/1 or HTTP/2 carried it.
+  // the request here, whether HTTP/1 or HTTP/2 carried it, and std:log's FISH_LOG may log it.
   static async handle(handler: ServeHandler, req: Request): Promise<Response> {
     const given = req.headers.get("x-request-id");
     const id = given !== null && __logUsable(given) ? given : __traceHex([__traceFresh()[0]]);
     const slot = __logBegin(id.clone());
     const method = req.method.clone();
+    const path = req.path.clone();
     const began = __metricsStart();
+    const at = performance.now();
     let res = await handler(req);
-    __metricsServed(method, res.status, began);
+    __metricsServed(method.clone(), res.status, began);
+    __logServed(method, path, res.status, at);
     __logEnd(slot);
     res.headers.set("x-request-id", id);
     return res;

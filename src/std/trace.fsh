@@ -66,6 +66,83 @@ function __logRequest(): string {
   });
 }
 
+const __logLevels = ["debug", "info", "warn", "error", "off"];
+// FISH_LOG's directives, as env_logger reads RUST_LOG's, and FISH_LOG_SAMPLE's share of request
+// logs kept, read once. Levels index __logLevels.
+type __logFilter = { read: boolean; least: i64; modules: string[]; levels: i64[]; sample: f64 };
+const __logHeld = new Lock<__logFilter>({ read: false, least: 1, modules: [], levels: [], sample: 1 });
+
+function __logParse(spec: string, sample: string): __logFilter {
+  let filter: __logFilter = { read: true, least: 1, modules: [], levels: [], sample: 1 };
+  for (const part of spec.split(",")) {
+    const d = part.trim();
+    if (d.length === 0) continue;
+    const eq = d.indexOf("=");
+    const level = __logLevels.indexOf((eq < 0 ? d : d.slice(eq + 1)).trim().toLowerCase());
+    if (eq < 0 && level >= 0) filter.least = level;
+    else if (eq < 0) {
+      filter.modules.push(d);
+      filter.levels.push(0);
+    } else if (level >= 0) {
+      filter.modules.push(d.slice(0, eq).trim());
+      filter.levels.push(level);
+    }
+  }
+  const rate = Number(sample);
+  if (sample.trim().length > 0 && rate !== null && rate! >= 0 && rate! <= 1) filter.sample = rate!;
+  return filter;
+}
+
+// Whether an entry at level from module ("" for none) is written: the longest directive naming
+// the module, or a module it is under as "db" is over "db.pool", decides, and the default where
+// none does.
+function __logOn(level: i64, module: string): boolean {
+  return __logHeld.update((f): boolean => {
+    if (!f.read) {
+      const parsed = __logParse(__traceEnv("FISH_LOG"), __traceEnv("FISH_LOG_SAMPLE"));
+      f.read = true;
+      f.least = parsed.least;
+      f.modules = parsed.modules;
+      f.levels = parsed.levels;
+      f.sample = parsed.sample;
+    }
+    let least = f.least;
+    let named: usize = 0;
+    for (let i: usize = 0; i < f.modules.length; i++) {
+      const m = f.modules[i];
+      if (m.length >= named && (module === m || module.startsWith(m + "."))) {
+        least = f.levels[i];
+        named = m.length;
+      }
+    }
+    return level >= least && level < 4;
+  });
+}
+
+// Writes one entry, {"ts", "level", "module"?, "msg", "requestId"?, ...fields}, to stderr. An
+// object's fields go into the entry; any other JSON value goes in as "fields".
+function __logWrite(level: i64, module: string, message: string, fields: string): void {
+  let line = '{"ts":' + JSON.stringify(new Date().toISOString()) + ',"level":"' + __logLevels[level as usize] + '"';
+  if (module.length > 0) line += ',"module":' + JSON.stringify(module);
+  line += ',"msg":' + JSON.stringify(message);
+  const id = __logRequest();
+  if (id.length > 0) line += ',"requestId":' + JSON.stringify(id);
+  if (fields.startsWith("{")) {
+    if (fields.length > 2) line += "," + fields.slice(1, (fields.length as i64) - 1);
+  } else if (fields.length > 0) line += ',"fields":' + fields;
+  console.error(line + "}");
+}
+
+// serve's log of a request it answered, at debug under "http", so off unless FISH_LOG turns it on:
+// FISH_LOG_SAMPLE's share of them is kept, and every 5xx.
+function __logServed(method: string, path: string, status: i64, began: f64): void {
+  if (!__logOn(0, "http")) return;
+  const sample = __logHeld.update((f): f64 => f.sample);
+  if (status < 500 && (sample <= 0 || Math.random() >= sample)) return;
+  const ms = Math.round((performance.now() - began) * 1000) / 1000;
+  __logWrite(0, "http", "request", '{"method":' + JSON.stringify(method) + ',"path":' + JSON.stringify(path) + ',"status":' + String(status) + ',"durationMs":' + String(ms) + "}");
+}
+
 // The current context: a trace id's halves, the current span's id and its flags, all 0 outside
 // any span. It belongs to the task, so it follows one through its awaits.
 function __traceWords(): i64[] {
