@@ -229,6 +229,10 @@ export type Bound = ObjectType | InterfaceType | FunctionType | RegexType;
 export type Integer = "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize";
 export type Numeric = Integer | "f32" | "f64";
 
+// The frame fields holding what `return(v)` and `throw(e)` hand a synchronous generator.
+export const GIVEN_RETURN = "return value";
+export const GIVEN_ERROR = "thrown";
+
 export const INTEGERS: Record<Integer, { bits: usize; signed: boolean }> = {
   i8: { bits: 8, signed: true }, i16: { bits: 16, signed: true }, i32: { bits: 32, signed: true },
   i64: { bits: 64, signed: true }, i128: { bits: 128, signed: true }, isize: { bits: 64, signed: true },
