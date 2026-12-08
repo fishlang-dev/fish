@@ -81,6 +81,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["cbor", "cbor-x", "cborg", "cbor-js"], IN_STD("@derive(Cbor), with toCbor and fromCbor"));
   add(m, ["supertest", "light-my-request"], IN_STD("std:testclient's testClient, sending requests to a Router in process"));
   m.set("nodemailer", IN_STD("std:smtp's createTransport and sendMail"));
+  add(m, ["sd-notify", "systemd-socket", "socket-activation"], IN_STD("std:systemd's ready and watchdog, and listeners taken from LISTEN_FDS by bind"));
   m.set("eventemitter3", PLANNED("EventTarget and EventEmitter"));
   add(m, ["inquirer", "prompts"], PLANNED("Interactive prompts"));
   add(m, ["jest", "vitest", "mocha"], PLANNED("Jest-style test API"));

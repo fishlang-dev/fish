@@ -1,9 +1,7 @@
-// The port a descriptor listens on for TCP, or -1 when it isn't a listening TCP socket.
-static int64_t fsh_listening_port(int fd) {
+// Whether a descriptor is a stream socket that listens.
+static int fsh_listens(int fd) {
   int listening = 0;
   socklen_t n = sizeof listening;
-  struct sockaddr_storage at;
-  socklen_t size = sizeof at;
   // macOS answers SO_ACCEPTCONN with ENOPROTOOPT; there, a stream socket with no peer listens.
   if (getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &n) < 0) {
     int type = 0;
@@ -12,7 +10,14 @@ static int64_t fsh_listening_port(int fd) {
     socklen_t peer_size = sizeof peer;
     listening = getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &typed) == 0 && type == SOCK_STREAM && getpeername(fd, (struct sockaddr *)&peer, &peer_size) < 0 && errno == ENOTCONN;
   }
-  if (!listening) return -1;
+  return listening;
+}
+
+// The port a descriptor listens on for TCP, or -1 when it isn't a listening TCP socket.
+static int64_t fsh_listening_port(int fd) {
+  struct sockaddr_storage at;
+  socklen_t size = sizeof at;
+  if (!fsh_listens(fd)) return -1;
   if (getsockname(fd, (struct sockaddr *)&at, &size) < 0 || (at.ss_family != AF_INET && at.ss_family != AF_INET6)) return -1;
   return ntohs(at.ss_family == AF_INET6 ? ((struct sockaddr_in6 *)&at)->sin6_port : ((struct sockaddr_in *)&at)->sin_port);
 }
@@ -53,6 +58,80 @@ void fsh_rt_restart_ready(void) {
     (void)wrote;
   }
   close((int)fd);
+}
+
+// systemd's socket activation, as sd_listen_fds reads it: LISTEN_FDS descriptors from 3, when
+// LISTEN_PID is this process. The variables are unset once read so a child doesn't take the
+// descriptors as its own, which are made close-on-exec for the same reason.
+static int fsh_activated_count = 0;
+
+static void fsh_activation_read(void) {
+  fsh_env_hold();
+  const char *pid = getenv("LISTEN_PID"), *fds = getenv("LISTEN_FDS");
+  if (pid != NULL && fds != NULL) {
+    char *end = NULL;
+    long owner = strtol(pid, &end, 10);
+    int mine = end != pid && *end == 0 && owner == (long)getpid();
+    long count = strtol(fds, &end, 10);
+    if (mine && end != fds && *end == 0 && count > 0 && count <= 65536) {
+      for (int fd = 3; fd < 3 + count; fd++) fcntl(fd, F_SETFD, FD_CLOEXEC);
+      if (count > fsh_activated_count) fsh_activated_count = (int)count;
+    }
+  }
+  if (pid != NULL || fds != NULL) {
+    unsetenv("LISTEN_PID");
+    unsetenv("LISTEN_FDS");
+    unsetenv("LISTEN_FDNAMES");
+  }
+  fsh_env_release();
+}
+
+// Whether a descriptor listens on the unix socket path.
+static int fsh_listening_path(int fd, const char *path) {
+  struct sockaddr_un at;
+  socklen_t size = sizeof at;
+  memset(&at, 0, sizeof at);
+  if (!fsh_listens(fd) || getsockname(fd, (struct sockaddr *)&at, &size) < 0 || at.sun_family != AF_UNIX) return 0;
+  return strncmp(at.sun_path, path, sizeof at.sun_path) == 0;
+}
+
+// A copy of the activated listener on port, any for port 0, or on the unix socket path when one is
+// given; -1 when systemd passed none. A copy, so each bind owns what it closes and binding the
+// same address twice shares the one socket.
+static int fsh_activated_listener(int64_t port, const char *path) {
+  fsh_activation_read();
+  for (int fd = 3; fd < 3 + fsh_activated_count; fd++) {
+    int64_t bound = path ? -1 : fsh_listening_port(fd);
+    if (path ? fsh_listening_path(fd, path) : bound >= 0 && (port == 0 || bound == port)) return fcntl(fd, F_DUPFD_CLOEXEC, 3);
+  }
+  return -1;
+}
+
+// sd_notify: state, newline-separated assignments such as READY=1, sent as one datagram to the
+// socket NOTIFY_SOCKET names, a path or, after '@', an abstract name. 0 once sent, -1 with no
+// NOTIFY_SOCKET, or the errno of the failure.
+int64_t fsh_rt_sd_notify(const char *state) {
+  struct sockaddr_un at;
+  memset(&at, 0, sizeof at);
+  at.sun_family = AF_UNIX;
+  size_t n = 0;
+  fsh_env_hold();
+  const char *named = getenv("NOTIFY_SOCKET");
+  if (named != NULL) {
+    n = strlen(named);
+    if (n > 0 && n < sizeof at.sun_path) memcpy(at.sun_path, named, n);
+  }
+  fsh_env_release();
+  if (named == NULL) return -1;
+  if (n == 0 || n >= sizeof at.sun_path) return EINVAL;
+  int abstract = at.sun_path[0] == '@';
+  if (abstract) at.sun_path[0] = 0;
+  socklen_t size = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + n + (abstract ? 0 : 1));
+  int64_t failed = 0;
+  int fd = socket(AF_UNIX, SOCK_DGRAM | FSH_SOCK_CLOEXEC, 0);
+  if (fd < 0 || sendto(fd, state, strlen(state), 0, (struct sockaddr *)&at, size) < 0) failed = errno;
+  if (fd >= 0) close(fd);
+  return failed;
 }
 
 static pid_t fsh_restart_pid = 0;
@@ -164,6 +243,7 @@ int32_t fsh_rt_tcp_bind(fsh_str *host, int64_t port, fsh_socket **out, fsh_str *
   }
   // A restart hands over the listener before its old process stops accepting.
   int inherited = fsh_inherited_listener(port);
+  if (inherited < 0) inherited = fsh_activated_listener(port, NULL);
   if (inherited >= 0) {
     *out = fsh_socket_new(inherited);
     return 1;
@@ -762,6 +842,12 @@ int32_t fsh_rt_unix_bind(fsh_str *path, fsh_socket **out, fsh_str **message) {
   struct sockaddr_un at;
   char *text = fsh_unix_address(path, &at, "listen", message);
   if (!text) return 5;
+  int activated = fsh_activated_listener(0, text);
+  if (activated >= 0) {
+    fsh_rt_free(text);
+    *out = fsh_socket_new(activated);
+    return 1;
+  }
   int fd = socket(AF_UNIX, SOCK_STREAM | FSH_SOCK_CLOEXEC, 0);
   int32_t failed = 0;
   if (fd < 0) failed = fsh_unix_failed(message, "can't make a socket", "socket", text);
