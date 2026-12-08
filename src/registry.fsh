@@ -365,11 +365,29 @@ export class Registry<H extends RegistryHost> {
         if (!this.inC(t)) throw new CompileError("E1007", `a '@c' struct's field can't be a '${this.host.tables.typing.show(t)}'; C structs hold numbers, booleans, raw pointers, fixed-size arrays of those and other '@c' structs`, spans[i]!.start, spans[i]!.end);
       }
     }
+    if (this.host.tables.typing.rec(type).copy === true && this.host.tables.typing.rec(type).generic === undefined) this.copyable(c, type, spans);
     this.host.registryState.laying.delete(type);
     // Before any body reads its fields, a class that contains itself holds itself in a block.
     let seen = new TypeSet<Type>();
     if (this.contains(type, type, seen)) this.holdItself(type);
     return true;
+  }
+
+  // A class deriving Copy whose base or a field doesn't copy is refused there. A generic class's
+  // instance isn't: as with Rust's derive, it copies only for type arguments that do.
+  /** @throws {CompileError} */
+  private copyable(this: Mut<this>, c: ClassId, type: ClassType, spans: Ref<Span[]>) {
+    const base = this.host.tables.typing.rec(type).base;
+    if (base !== undefined && !this.host.tables.typing.isCopy(base)) {
+      const at = this.host.tables.arenas.classOf(c).node.extends!;
+      throw new CompileError("E1104", `'derive(Copy)' needs the base class to copy, and '${this.host.tables.typing.show(base)}' doesn't; derive 'Copy' on it too`, at.start, at.end);
+    }
+    const fields = this.host.tables.typing.rec(type).fields;
+    for (let i: usize = 0; i < fields.length; i++) {
+      const f: Ref<Field> = fields[i]!;
+      if (this.host.tables.typing.holdsMut(f.type)) throw new CompileError("E1104", `'derive(Copy)' can't copy field '${f.name}': it holds a mutable reference, and a copy would be a second one`, spans[i]!.start, spans[i]!.end);
+      if (!this.host.tables.typing.isCopy(f.type)) throw new CompileError("E1104", `'derive(Copy)' can't copy field '${f.name}' of type '${this.host.tables.typing.show(f.type)}', which moves; give it a type that copies, or use '.clone()' where a copy is wanted`, spans[i]!.start, spans[i]!.end);
+    }
   }
 
   // Whether a field of a `@c` struct can hold `t`, laid out as C lays out that field's type.
