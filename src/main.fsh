@@ -2503,7 +2503,8 @@ export function runtimeUnits(ir: Ref<string[]>, release: boolean, pic = false, t
   const tls = openssl === undefined ? "" : "missing" in openssl ? "-tls-missing" : "-tls";
   const name = `${js ? "runtime-js" : "runtime"}${tls}${leaks ? "-leaks" : ""}${profile === true ? "-profile" : profile === "heap" ? "-heap-profile" : ""}`;
   // A debug build's runtime checks the order Locks are taken in.
-  const source = [...(release ? none : ["#define FSH_LOCK_ORDER"]), NATIVE, ...(js ? [JS_NATIVE] : none), ...(openssl === undefined ? none : ["missing" in openssl ? tlsStub(openssl.missing) : TLS_NATIVE])].join("\n");
+  // A release build's runtime writes a crash report on a panic, naming the fishc that built it.
+  const source = [...(release ? ["#define FSH_RELEASE", `#define FSH_FISHC ${JSON.stringify(VERSION)}`] : ["#define FSH_LOCK_ORDER"]), NATIVE, ...(js ? [JS_NATIVE] : none), ...(openssl === undefined ? none : ["missing" in openssl ? tlsStub(openssl.missing) : TLS_NATIVE])].join("\n");
   const tlsFlags = openssl !== undefined && "compile" in openssl ? openssl.compile : [...none];
   const runtime: Unit = { name, args: ["-x", "c", "-", ...flags, ...tlsFlags, ...(leaks ? ["-DFSH_LEAK_SITES"] : none), ...(profile === true ? ["-DFSH_PROFILE"] : profile === "heap" ? ["-DFSH_HEAP_PROFILE"] : none)], stdin: source, inputs: js ? files(engineDir()) : none };
   const engine: Unit[] = js ? engineSources().map((source): Unit => ({ name: basename(source, ".c"), args: ["-x", "c", source, ...flags], inputs: files(engineDir()) })) : [];
@@ -2547,13 +2548,20 @@ function withoutGlobalIsel(release: boolean, target: Ref<Target>): boolean {
   return target.triple === "" ? process.platform === "linux" && process.arch === "arm64" : target.triple.startsWith("aarch64-unknown-linux");
 }
 
+// An ELF executable gets a GNU build ID, which a crash report names, as Mach-O gets its UUID
+// whatever the linker; not every Linux clang asks for one by default.
+function buildIdFlags(target: Ref<Target>): string[] {
+  const triple = target.triple !== "" ? target.triple : hostTriple() ?? "";
+  return triple === "" || triple.includes("-apple-") || isWasm(triple) || isWindows(triple) ? [] : ["-Wl,--build-id"];
+}
+
 // Clang's command line for a program, its IR read from stdin unless `program` names it compiled
 // already, linked with `objects`.
 /** @throws {Error} */
 function clangArgs(out: string, release: boolean, links: string[], objects: string[], shim?: Shim, target: Target = hostTarget(), program: string[] = ["-x", "ir", "-"], cc = "clang"): string[] {
   const none: string[] = [];
   const chosen = linkerFlags(target);
-  return [cc, ...target.compile, ...target.link, ...chosen, ...reproducibleFlags(target, chosen), ...program, "-x", "none", ...objects, "-funwind-tables", ...threading(target), "-o", out, ...optimization(release, target), "-lm", ...links.map((l) => `-l${l}`), ...(shim !== undefined ? [shim.lib, ...shim.links] : none)];
+  return [cc, ...target.compile, ...target.link, ...chosen, ...reproducibleFlags(target, chosen), ...buildIdFlags(target), ...program, "-x", "none", ...objects, "-funwind-tables", ...threading(target), "-o", out, ...optimization(release, target), "-lm", ...links.map((l) => `-l${l}`), ...(shim !== undefined ? [shim.lib, ...shim.links] : none)];
 }
 
 // What runs comptime code over a checked program, every function of which is checked: the repl's

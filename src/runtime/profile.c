@@ -516,6 +516,10 @@ static void fsh_thread_leave(void) {
 // would cross foreign frames do.
 static _Thread_local int32_t fsh_in_js = 0;
 
+#if defined(FSH_RELEASE) && !defined(_WIN32) && !defined(__wasi__)
+static void fsh_crash_report(const char *message);
+#endif
+
 _Noreturn void fsh_rt_panic(const char *message) {
 #ifndef __wasi__
   static _Thread_local struct _Unwind_Exception exception;
@@ -555,6 +559,9 @@ _Noreturn void fsh_rt_panic(const char *message) {
 #endif
   fflush(NULL);
   fputs(message, stderr);
+#if defined(FSH_RELEASE) && !defined(_WIN32) && !defined(__wasi__)
+  fsh_crash_report(message);
+#endif
   if (strncmp(message, "panicked at ", 12) == 0) fsh_panic_line = message;
   fsh_backtrace();
   fsh_panic_line = NULL;
