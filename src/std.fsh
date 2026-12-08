@@ -248,7 +248,7 @@ export const STD_MODULES: Record<string, string> = {
   xml: readText("src/std/modules/xml.fsh"),
   // CommonMark rendered to HTML, imported as std:markdown: raw HTML in the input escaped unless
   // allowed.
-  markdown: readText("src/std/modules/markdown.fsh"),
+  markdown: readText("src/std/modules/markdown.fsh") + readText("src/std/entities.fsh"),
   // Sessions for a Router, imported as std:session: req.session over a signed cookie, kept in
   // process memory or Redis.
   session: readText("src/std/modules/session.fsh"),
