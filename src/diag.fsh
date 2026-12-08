@@ -1,4 +1,4 @@
-import { CATALOGS, message, translated } from "./messages.fsh";
+import { CATALOGS, message, translated, translatedFound } from "./messages.fsh";
 
 // The names a compilation made up, which a message shows as the user knows them. `local` holds
 // the names local declarations are hoisted under, 'Point@0', and a macro's private names,
@@ -96,6 +96,10 @@ export class CompileError extends Error {
   // The message's key in src/messages.fsh and its arguments, for one raised through `catalogued`.
   key: string = "";
   args: string[] = [];
+  // For a parse error, the catalog's message for what was found instead and its arguments, shown
+  // after the message as `, found <token>`; empty for any other error.
+  found: string = "";
+  foundArgs: string[] = [];
 
   constructor(code: string, message: string, start: usize, end: usize = start + 1, note?: Note) {
     super(message);
@@ -122,6 +126,8 @@ export class CompileError extends Error {
     out.fixes = copyFixes(this.fixes);
     out.key = this.key;
     out.args = [...this.args];
+    out.found = this.found;
+    out.foundArgs = [...this.foundArgs];
     return out;
   }
 }
@@ -134,12 +140,23 @@ export function catalogued(code: string, key: string, args: string[], start: usi
   return e;
 }
 
+// A parse error: the catalog's `key` with `args`, then `, found` and the catalog's `found` with
+// `foundArgs`, raised with its English text.
+export function foundInstead(key: string, args: string[], found: string, foundArgs: string[], start: usize, end: usize): CompileError {
+  let e = new CompileError("E0001", message("parser.found", [message(key, args), message(found, foundArgs)]), start, end);
+  e.key = key;
+  e.args = args;
+  e.found = found;
+  e.foundArgs = foundArgs;
+  return e;
+}
+
 // `e`'s message as shown, with `names` the ones its compilation made up: in the language
 // `FISH_LANG` names when that language's catalog has it, else as it was raised.
 export function said(e: Ref<CompileError>, names: Ref<Names>): string {
   const lang = process.env.FISH_LANG ?? "";
   if (e.key === "" || lang === "") return shown(e.message, names);
-  const text = translated(e.key, e.args, lang, CATALOGS);
+  const text = e.found === "" ? translated(e.key, e.args, lang, CATALOGS) : translatedFound(e.key, e.args, e.found, e.foundArgs, lang, CATALOGS);
   return shown(text === undefined ? e.message : written(text!, names), names);
 }
 
@@ -167,6 +184,8 @@ export class CompileErrors extends CompileError {
     this.fixes = copyFixes(errors[0]!.fixes);
     this.key = errors[0]!.key;
     this.args = [...errors[0]!.args];
+    this.found = errors[0]!.found;
+    this.foundArgs = [...errors[0]!.foundArgs];
     this.errors = errors;
   }
 }
@@ -176,6 +195,8 @@ export function compileErrors(errors: CompileError[]): CompileError {
   out.fixes = copyFixes(errors[0]!.fixes);
   out.key = errors[0]!.key;
   out.args = [...errors[0]!.args];
+  out.found = errors[0]!.found;
+  out.foundArgs = [...errors[0]!.foundArgs];
   out.errors = errors;
   return out;
 }

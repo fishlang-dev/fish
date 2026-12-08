@@ -1,5 +1,6 @@
 import { catalogued, said } from "../../src/diag.fsh";
-import { CATALOGS, ENGLISH, filled, languages, message, translated } from "../../src/messages.fsh";
+import { CATALOGS, ENGLISH, filled, languages, message, translated, translatedFound } from "../../src/messages.fsh";
+import { parse } from "../../src/parser.fsh";
 import { same } from "./support.fsh";
 
 test("a message's arguments fill its numbered places, and other braces stay", () => {
@@ -31,6 +32,20 @@ test("an error from the catalog is raised in English and shown so without FISH_L
   if ((process.env.FISH_LANG ?? "") === "") same(said(e, e.names), e.message, "shown as raised");
 });
 
+test("a parse error carries its message and what was found as keys, and is raised in English", () => {
+  same(parsed("function main() {\n  let x = ;\n}"), "parser.expression | parser.token ; | expected an expression, found ';'", "a token");
+  same(parsed("function main() {\n  const x = 1 \"a\";\n}"), "parser.expected ; | parser.stringLiteral | expected ';', found a string literal", "a string");
+  same(parsed("function main() {"), "parser.expected } | parser.endOfFile | expected '}', found end of file", "the end of the file");
+  same(parsed("function main() {\n  1 |> f(1);\n}"), "parser.pipeTopic |  | the right side of '|>' must use the topic '%'", "no token found");
+});
+
+test("a parse error's parts each come from the chosen catalog, English standing in for any it lacks", () => {
+  const catalogs: Record<string, Record<string, string>> = { de: { "parser.found": "{0}, gefunden: {1}", "parser.endOfFile": "Dateiende" } };
+  same(translatedFound("parser.expected", ["}"], "parser.endOfFile", [], "de", catalogs) ?? "none", "expected '}', gefunden: Dateiende", "frame and token translated");
+  same(translatedFound("parser.expected", ["}"], "parser.token", [";"], "de", catalogs) ?? "none", "expected '}', gefunden: ';'", "the frame alone");
+  same(translatedFound("parser.expected", ["}"], "parser.token", [";"], "fr", catalogs) ?? "none", "none", "a language with no catalog");
+});
+
 test("every catalog's messages are English's, with the same arguments", () => {
   for (const [lang, catalog] of Object.entries(CATALOGS)) {
     for (const [key, text] of Object.entries(catalog)) {
@@ -43,4 +58,14 @@ test("every catalog's messages are English's, with the same arguments", () => {
 
 function placeholders(text: string): string {
   return (text.match(/\{\d+\}/g) ?? []).sort().join(",");
+}
+
+// The key and arguments of the error parsing `src` throws, what it found, and its message.
+function parsed(src: string): string {
+  try {
+    parse(src, { last: 0 });
+    return "parsed";
+  } catch (e) {
+    return `${[e.key, ...e.args].join(" ")} | ${[e.found, ...e.foundArgs].join(" ")} | ${e.message}`;
+  }
 }

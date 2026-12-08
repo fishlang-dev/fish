@@ -20,6 +20,42 @@ export const ENGLISH: Record<string, string> = {
   "lexer.unterminatedString": "unterminated string literal",
   "lexer.unterminatedComment": "unterminated comment",
   "lexer.unexpectedCharacter": "unexpected character '{0}'",
+  "parser.found": "{0}, found {1}",
+  "parser.endOfFile": "end of file",
+  "parser.stringLiteral": "a string literal",
+  "parser.templateLiteral": "a template literal",
+  "parser.token": "'{0}'",
+  "parser.expected": "expected '{0}'",
+  "parser.identifier": "expected an identifier",
+  "parser.name": "expected a name",
+  "parser.expressionEnd": "expected the end of the expression",
+  "parser.typeEnd": "expected the end of the type",
+  "parser.afterDecorators": "expected a class, function, type, interface or enum after decorators",
+  "parser.classAfterDecorators": "expected a class after decorators",
+  "parser.caseOrDefault": "expected 'case' or 'default'",
+  "parser.catchOrFinally": "expected 'catch' or 'finally'",
+  "parser.moduleName": "expected a module name",
+  "parser.interfaceStatic": "an interface's static member is a method, as in 'static parse(s: string): this'",
+  "parser.propertyName": "expected a property name",
+  "parser.memberName": "expected a member name",
+  "parser.type": "expected a type",
+  "parser.expression": "expected an expression",
+  "parser.parenthesisePower": "parenthesise the left side of '**'",
+  "parser.rangeLiteral": "expected a literal after '..='",
+  "parser.template": "expected a template",
+  "parser.jsxName": "expected a tag's or an attribute's name",
+  "parser.jsxValue": "expected an attribute's value, a string or '{...}'",
+  "parser.jsxClose": "expected '</{0}>' to close '<{0}>', found '</{1}>'",
+  "parser.jsxEmpty": "'<{0}>' has no content, so it is written '<{0} />'",
+  "parser.nested": "this is nested too deeply to compile; split it into smaller parts",
+  "parser.throwsDoc": "the JSDoc says '@throws {{0}}' but the function says 'throws {1}'; make them the same type, or keep one",
+  "parser.blocking": "'@blocking' marks a function",
+  "parser.throwLineBreak": "a line break is not allowed after 'throw'",
+  "parser.pipeTopic": "the right side of '|>' must use the topic '%'",
+  "parser.topicOutside": "'%' is only valid on the right of '|>'",
+  "parser.methodTarget": "a method can't be a destructuring target",
+  "parser.destructuringTarget": "invalid destructuring target",
+  "parser.templateHoles": "a template pattern's holes are names or '_', as in `get ${path}`",
 };
 
 // The other languages' catalogs, by lowercase language tag (`de`, `pt-br`). A catalog need not
@@ -60,4 +96,16 @@ export function translated(key: string, args: Ref<string[]>, lang: string, catal
     if (template !== undefined) return filled(template!, args);
   }
   return undefined;
+}
+
+// The message `key` with `args`, followed by `, found` and what was found instead, the message
+// `found` with `foundArgs`, in the language `lang` names: undefined when no catalog for it holds
+// any of the three, and English for each part one lacks.
+export function translatedFound(key: string, args: Ref<string[]>, found: string, foundArgs: Ref<string[]>, lang: string, catalogs: Ref<Record<string, Record<string, string>>>): string | undefined {
+  const head = translated(key, args, lang, catalogs);
+  const tail = translated(found, foundArgs, lang, catalogs);
+  const parts = [head ?? message(key, args), tail ?? message(found, foundArgs)];
+  const whole = translated("parser.found", parts, lang, catalogs);
+  if (head === undefined && tail === undefined && whole === undefined) return undefined;
+  return whole ?? message("parser.found", parts);
 }
