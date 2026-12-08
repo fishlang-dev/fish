@@ -23,6 +23,7 @@ import { dup, forEachChild, nextId, someNode, nodeIdOf, NodeMap, Rewrites, shift
 import { cloneClassMember, cloneExpr, cloneStmt, rebuiltStmts, type Replacements } from "./rebuild.fsh";
 import { forEachNamedChild, quoteTree, type QuoteValue } from "./walk.fsh";
 import { FILE_SPAN } from "./program.fsh";
+import { clientSource, clientStatements } from "./apiclient.fsh";
 import { buildFacts, buildModule } from "./target.fsh";
 
 // A program spread over files: the entry and every file it imports, each parsed once with its own
@@ -35,7 +36,8 @@ import { buildFacts, buildModule } from "./target.fsh";
 // `owner`: on a Fish package's lib, the package, whose other files' exports are private to it.
 // `pkg`: the directory of the Fish package a file belongs to, when the program has a fish.toml.
 // `rc`: the file is in the reference-counted edition, and was lowered as it loaded.
-// `embedded`: a file imported as JSON, text or bytes, its statements the default export of its value.
+// `embedded`: a file imported as JSON, text or bytes, its statements the default export of its value,
+// or as an OpenAPI document, its statements the client it describes.
 // `spaces`: the namespaces the file exports, by path; `spaced`: the file declares or imports
 // namespaces, which loading lowered.
 // The module each import and re-export names, by the statement; named apart so the type can hold
@@ -307,7 +309,7 @@ class Loader {
     const ownerName = owner !== undefined ? owner.manifest.name : "";
     if (outside(ownerDir, join(dirname(realpathSync(path)), specifier))) throw escaped(specifier, ownerName, s);
     const attributed = attributeType(s);
-    if (attributed !== undefined && attributed !== "json" && attributed !== "text" && attributed !== "bytes") throw new CompileError("E0911", `an import's type '${attributed}' isn't supported; Fish takes 'json', 'text' and 'bytes'`, s.start, s.end);
+    if (attributed !== undefined && attributed !== "json" && attributed !== "text" && attributed !== "bytes" && attributed !== "openapi") throw new CompileError("E0911", `an import's type '${attributed}' isn't supported; Fish takes 'json', 'text', 'bytes' and 'openapi'`, s.start, s.end);
     if (attributed !== undefined || specifier.endsWith(".json")) return this.embedded(cx, read, path, specifier, s, ownerDir, ownerName, attributed ?? "json");
     const target = resolveSpecifier(path, specifier, { start: s.start, end: s.end }, cx.looked);
     if (outside(ownerDir, realpathSync(target))) throw escaped(specifier, ownerName, s);
@@ -332,14 +334,15 @@ class Loader {
 
   // A file an import embeds as data, as a module whose one statement exports its value: JSON
   // written as a Fish literal, so it is typed and embedded as that literal is; text as a string;
-  // bytes as a `u8[]` constant. As in an ES module, the value is the module's only export.
+  // bytes as a `u8[]` constant. As in an ES module, the value is the module's only export. An
+  // OpenAPI document is instead the Fish source of its client, its schemas' types exported by name.
   /** @throws {CompileError | IoError} */
   embedded(this: Mut<this>, cx: Mut<Compilation>, read: Ref<Reader>, path: string, specifier: string, s: Ref<Stmt>, ownerDir: string | undefined, ownerName: string, type: string): Module {
     const target = join(dirname(path), specifier);
     cx.looked.push(resolve(target));
     if (!existsSync(target) || !statSync(target).isFile()) throw new CompileError("E0901", `can't find the file '${specifier}' imports from`, s.start, s.end);
     if (outside(ownerDir, realpathSync(target))) throw escaped(specifier, ownerName, s);
-    if (s.kind === "import" && s.named !== undefined && s.named!.length > 0) {
+    if (type !== "openapi" && s.kind === "import" && s.named !== undefined && s.named!.length > 0) {
       if (type === "json") throw new CompileError("E0911", `a JSON file's value is its only export; import it whole, as 'import data from "${specifier}"', and read its fields from that`, s.start, s.end);
       throw new CompileError("E0911", `a file imported as ${type} has its ${type === "text" ? "text" : "bytes"} as its only export; import it whole, as 'import data from "${specifier}" with { type: "${type}" }'`, s.start, s.end);
     }
@@ -360,6 +363,27 @@ class Loader {
       if (tooLarge(bytes.length)) throw limit;
       text = `const bytes: u8[] = [${bytes.join(", ")}];\nexport default bytes;\n`;
       statements = parse(text, cx.ids);
+      shiftSpansStmts(statements, base);
+    } else if (type === "openapi") {
+      if (/\.ya?ml$/i.test(target)) throw new CompileError("E0911", `an OpenAPI document is read as JSON; convert '${file}' to JSON to import it`, s.start, s.end);
+      const given = read !== undefined ? read(target) : undefined;
+      const raw = given !== undefined ? given! : readFileSync(target, "utf8");
+      let doc: Json = null;
+      try {
+        doc = JSON.parse(raw);
+      } catch (e) {
+        throw new CompileError("E0911", `'${file}' isn't valid JSON: ${e.message}`, s.start, s.end);
+      }
+      const made = clientSource(doc);
+      if ("problem" in made) throw new CompileError("E0911", `'${file}' ${made.problem}`, s.start, s.end);
+      text = made.source;
+      if (text.length >= (FILE_SPAN as usize)) throw new CompileError("E0909", `the client '${file}' describes is larger than the 16 MiB a source file may be`, s.start, s.end);
+      try {
+        statements = clientStatements(cx.ids, text);
+      } catch (e) {
+        if (e instanceof CompileError) shiftError(e, base);
+        throw e;
+      }
       shiftSpansStmts(statements, base);
     } else {
       const given = read !== undefined ? read(target) : undefined;
