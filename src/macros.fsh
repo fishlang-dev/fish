@@ -246,7 +246,7 @@ function derived(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
   if (at.kind !== "call" || at.args.length === 0) throw new CompileError("E1104", "'derive' names what to derive, as in '@derive(Eq)'", at.start, at.end);
   let names: string[] = [];
   for (const t of at.args) {
-    if (t.kind !== "ident" || !DERIVABLE.includes(t.name)) throw new CompileError("E1104", `'derive' knows 'Eq', 'Json', 'Binary', 'MessagePack', 'Cbor' and 'Copy' so far; '${t.kind === "ident" ? t.name : "this"}' isn't one it can derive yet`, t.start, t.end);
+    if (t.kind !== "ident" || !DERIVABLE.includes(t.name)) throw new CompileError("E1104", `'derive' knows 'Eq', 'Json', 'Binary', 'MessagePack', 'Cbor', 'Copy' and 'Default' so far; '${t.kind === "ident" ? t.name : "this"}' isn't one it can derive yet`, t.start, t.end);
     names.push(t.name);
   }
   const eq = names.includes("Eq");
@@ -256,6 +256,7 @@ function derived(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
     if (d.kind === "enum" && names.includes(codec)) throw new CompileError("E1104", `'derive(${codec})' applies to a class; an enum has no wire form yet`, at.start, at.end);
   }
   if (d.kind === "enum" && names.includes("Copy")) throw new CompileError("E1104", "'derive(Copy)' applies to a class; an enum holding values moves for now", at.start, at.end);
+  if (d.kind === "enum" && names.includes("Default")) throw new CompileError("E1104", "'derive(Default)' applies to a class; an enum has no default member yet", at.start, at.end);
   if (d.kind === "enum") decl = { ...d, id, decorators: withoutLast(d.decorators), derives: derivesWith(d.derives, names) };
   else if (d.kind !== "class") throw new CompileError("E1104", "'derive' applies to a class or an enum", at.start, at.end);
   else {
@@ -291,6 +292,7 @@ function derived(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
       compilation.upcasts.add(`${at.start}:${at.end}`);
       members.push(method);
     }
+    if (names.includes("Default") && !hasStaticDefault(d.members)) members = defaulted(compilation, d, members, at);
     decl = { ...d, id, decorators: withoutLast(d.decorators), derives, members };
   }
   if (!exported) return [decl];
@@ -365,7 +367,7 @@ function binaryMarks(derives: Ref<string[]>): Map<string, BinaryOptions> {
   return out;
 }
 
-const DERIVABLE = ["Eq", "Json", "Binary", "MessagePack", "Cbor", "Copy"];
+const DERIVABLE = ["Eq", "Json", "Binary", "MessagePack", "Cbor", "Copy", "Default"];
 
 // The codec members a derive adds to class d from `source`, the class its generator wrote, spanned
 // at the decorator.
@@ -401,6 +403,65 @@ function withoutLast(list: Ref<Expr[] | undefined>): Expr[] {
 function hasEquals(members: Ref<ClassMember[]>): boolean {
   for (const m of members) if (m.kind === "method" && memberName(m) === "equals" && !m.modifiers.includes("static")) return true;
   return false;
+}
+
+// Whether a class has its own static `default`, which `T.default()` calls in its place.
+function hasStaticDefault(members: Ref<ClassMember[]>): boolean {
+  for (const m of members) if (memberName(m) === "default" && m.modifiers.includes("static")) return true;
+  return false;
+}
+
+// `@derive(Default)`: a `static default()` making the class with its constructor, each parameter
+// property given its type's default. With no constructor, each field written without a value
+// starts at its type's default. Those defaults are `default of<T>()`, which the checker makes
+// once it knows the type, as it does `T.default()`.
+/** @throws {CompileError | Error} */
+function defaulted(compilation: Mut<Compilation>, d: Ref<Extract<Stmt, { kind: "class" }>>, members: Ref<ClassMember[]>, at: Ref<Expr>): ClassMember[] {
+  if (d.name === undefined) throw new CompileError("E1104", "'derive(Default)' needs a named class, which its 'default()' makes", at.start, at.end);
+  if (d.typeParams.length > 0) throw new CompileError("E1104", "'derive(Default)' can't make a generic class's default yet, since its statics can't name its type parameters; write 'static default()' on a class for each type", at.start, at.end);
+  if (d.abstract) throw new CompileError("E1104", "'derive(Default)' makes the class, and an abstract class is never made", at.start, at.end);
+  let args: Expr[] = [];
+  let out: ClassMember[] = [];
+  const constructs = members.some((m) => m.kind === "constructor" && m.body !== undefined);
+  let made = false;
+  for (const m of members) {
+    let copy = cloneClassMember(m);
+    if (!constructs && copy.kind === "field" && copy.init === undefined && !copy.optional && !copy.definite && !copy.modifiers.includes("static")) {
+      const shown = typeof copy.name === "string" ? `'${copy.name}'` : "this field";
+      if (copy.type === undefined) throw new CompileError("E1104", `'derive(Default)' needs the type of ${shown} written to know its default`, copy.start, copy.end);
+      copy.init = defaultOf(compilation, copy.type!, { start: at.start, end: at.end });
+    }
+    if (m.kind === "constructor" && m.body !== undefined && !made) {
+      made = true;
+      for (const p of m.params) {
+        if (p.optional || p.rest || p.default !== undefined) break;
+        const named: Ref<Pattern> = p.pattern;
+        const shown = named.kind === "ident" ? `'${named.name}'` : "this parameter";
+        if (p.modifiers.length === 0) throw new CompileError("E1104", `'derive(Default)' gives each parameter property its type's default, and ${shown} isn't one; write 'static default()' yourself`, p.start, p.end);
+        if (p.type === undefined) throw new CompileError("E1104", `'derive(Default)' needs the type of ${shown} written to know its default`, p.start, p.end);
+        args.push(defaultOf(compilation, p.type!, { start: at.start, end: at.end }));
+      }
+    }
+    out.push(copy);
+  }
+  let parsed = parse(`class X { static default(): ${d.name!} {} }`, compilation.ids);
+  let class0 = parsed.shift();
+  if (class0 === undefined || class0.kind !== "class") throw new Error("internal error: the derived 'default' didn't parse as a class");
+  let method = respanClassMember(class0.members.shift()!, { start: at.start, end: at.end });
+  if (method.kind !== "method") throw new Error("internal error: the derived 'default' didn't parse as a method");
+  const span = { start: at.start, end: at.end };
+  const callee: Expr = { id: nextId(compilation.ids), kind: "ident", name: d.name!, ...span };
+  const value: Expr = { id: nextId(compilation.ids), kind: "new", callee, typeArgs: [], args, ...span };
+  method.body = [{ id: nextId(compilation.ids), kind: "return", value, ...span }];
+  markGenerated(compilation.generated, { of: "classMember", node: method });
+  out.push(method);
+  return out;
+}
+
+// The default of a type written `t`, at `at`.
+function defaultOf(compilation: Mut<Compilation>, t: Ref<TypeNode>, at: Ref<Span>): Expr {
+  const callee: Expr = { id: nextId(compilation.ids), kind: "ident", name: "default of", start: at.start, end: at.end };
+  return { id: nextId(compilation.ids), kind: "call", callee, typeArgs: [cloneTypeNode(t)], args: [], optional: false, start: at.start, end: at.end };
 }
 
 // The fields a class declares, its parameter properties among them.

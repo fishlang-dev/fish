@@ -218,6 +218,15 @@ export class Expressions<C extends Context> implements Union<C> {
       const settled = callee.name === "resolve" ? this.interop().promiseSettled(e, "resolve") : this.interop().promiseSettled(e, "reject");
       return this.call(settled);
     }
+    // `T.default()` on a type parameter, and the `default of<T>()` that `@derive(Default)` writes.
+    if (callee.kind === "ident" && callee.name === "default of" && e.typeArgs.length === 1) {
+      const t = this.ctx.resolveType(e.typeArgs[0]!);
+      return this.calls().typeDefault(e, t);
+    }
+    if (callee.kind === "member" && callee.name === "default" && callee.object.kind === "ident" && (this.ctx.lookup(callee.object.name, undefined) === undefined) && !this.ctx.classes().has(callee.object.name) && !this.ctx.byName().has(callee.object.name)) {
+      const bound = this.ctx.instance().bindings.get(callee.object.name);
+      if (bound !== undefined) return this.calls().typeDefault(e, bound);
+    }
     if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "AbortSignal" && (this.ctx.lookup("AbortSignal", undefined) === undefined) && !this.ctx.classes().has("AbortSignal")) {
       return this.builtins().signalStatic(e, callee);
     }
