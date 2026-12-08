@@ -1521,7 +1521,7 @@ function bunMembers(m: Ref<Module>): string[] {
   let out: string[] = [];
   for (const s of m.statements) {
     // The `__` functions are the loader's, for `Bun.env` written and spread.
-    if (s.kind === "export" && (s.body.kind === "function" || s.body.kind === "namespace") && !s.body.name.startsWith("__")) out.push(s.body.name);
+    if (s.kind === "export" && s.body.kind === "function" && !s.body.name.startsWith("__")) out.push(s.body.name);
     else if (s.kind === "exportNamed") for (const sp of s.specifiers) out.push(sp.alias !== undefined ? sp.alias : sp.name);
   }
   return out;
@@ -1928,8 +1928,7 @@ function startsMain(s: Ref<Stmt>): boolean {
 function exportNames(from: Ref<Module>): string[] {
   let out: string[] = [];
   for (const s of from.statements) {
-    if (s.kind === "export" && s.body.kind === "namespace") out.push(s.body.name);
-    else if (s.kind === "export") for (const n of namesOf(s.body)) out.push(n);
+    if (s.kind === "export") for (const n of namesOf(s.body)) out.push(n);
     else if (s.kind === "exportNamed") for (const sp of s.specifiers) out.push(sp.alias !== undefined ? sp.alias : sp.name);
   }
   return out;
