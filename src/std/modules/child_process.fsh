@@ -6,7 +6,10 @@ declare function write(fd: i32, data: Ptr<u8>, length: usize): isize;
 // elsewhere can't ask for text, its encoding only null. stdio sets all three streams, as Node's
 // string form does: piped, this process's own, or /dev/null; input still pipes stdin. A child still
 // running timeout milliseconds after it started is sent SIGTERM, and the call fails with ETIMEDOUT.
-export type SpawnSyncOptions = { cwd?: string; input?: string | u8[]; encoding?: "buffer" | null; timeout?: i64; stdio?: "pipe" | "inherit" | "ignore" };
+// env, when given, is the child's whole environment, as `{ ...process.env, NAME: value }` writes
+// one that changes a variable for that child alone; the command is still looked for on this
+// process's PATH.
+export type SpawnSyncOptions = { cwd?: string; input?: string | u8[]; encoding?: "buffer" | null; timeout?: i64; stdio?: "pipe" | "inherit" | "ignore"; env?: { [name: string]: string } };
 
 export class SpawnSyncReturns<T> {
   pid: i64;
@@ -36,8 +39,14 @@ export function spawnSync(command: string, args: string[] = [], options: SpawnSy
   if (given) flags = flags - mode;
   const timeout = options.timeout ?? 0;
   if (timeout > 0) flags = flags + timeout * 4096;
+  let pairs: string[] = [];
+  const env: Ref<{ [name: string]: string } | null> = options.env;
+  if (env !== null) {
+    flags = flags + 64;
+    for (const [key, value] of Object.entries(env)) pairs.push(key + "=" + value);
+  }
   try {
-    const [pid, status, signo, stdout, stderr] = processSpawn(command, args, options.cwd ?? "", bytes, flags, []);
+    const [pid, status, signo, stdout, stderr] = processSpawn(command, args, options.cwd ?? "", bytes, flags, pairs);
     const name = signo === 0 ? null : unsafe { fsh_rt_signal_name(signo).isNull() ? "SIG" + signo : fromCString(fsh_rt_signal_name(signo)) };
     if (status === -2) {
       let late = new IoError("spawnSync " + command + " ETIMEDOUT");

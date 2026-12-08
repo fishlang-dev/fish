@@ -1343,19 +1343,54 @@ class Spaces implements Scoping {
     return on !== undefined && on.values.get(x.name) === "table" ? { from: on.from, owner: object.name, name: x.name } : undefined;
   }
 
+  // `n` replaced by a call of the table's module's function `fn`.
+  tableCall(this: Mut<this>, n: Ref<Expr>, t: { from: usize; owner: string }, fn: string, args: Expr[]): boolean {
+    const alias = `${t.owner}:${fn}`;
+    this.bind(alias, t.from, fn, { start: n.start, end: n.end });
+    const callee: Expr = { id: nextId(this.ids), kind: "ident", name: alias, start: n.start, end: n.end };
+    this.rewrites.replaceAt(n.id, { id: 0, kind: "call", callee, typeArgs: [], args, optional: false, start: n.start, end: n.end });
+    return true;
+  }
+
   visit(this: Mut<this>, x: Ref<AnyNode>, hidden: Ref<Set<string>>): boolean {
     if (x.of === "pattern") {
       const p = x.node;
       if (p.kind === "ident") return this.valuedName(p.id, p.name, p, hidden);
       return false;
     }
+    // `{ ...process.env, NAME: value }`: the table copied as a dictionary.
+    if (x.of === "objectProp") {
+      const prop = x.node;
+      if (prop.kind !== "spread") return false;
+      const whole = this.table(prop.value, hidden);
+      if (whole !== undefined && this.exportsHave(whole.owner, "__envObject")) return this.tableCall(prop.value, whole, "__envObject", []);
+      return false;
+    }
     if (x.of !== "expr") return false;
     const n = x.node;
+    // `process.env.NAME = value` and `delete process.env.NAME` write the table through its module.
     if (n.kind === "assign") {
       const target: Ref<Expr> = n.target;
       if (target.kind === "member" || target.kind === "index") {
-        const t = this.table(target.object, hidden);
-        if (t !== undefined) return this.fail(new CompileError("E0908", `setting '${t.owner}.${t.name}' isn't supported yet; it is read-only here`, n.start, n.end));
+        const named: Ref<Expr> = target.object;
+        if (named.kind === "ident" && this.valued.get(named.name) === "table" && !hidden.has(named.name)) return this.fail(new CompileError("E0908", `setting '${named.name}' isn't supported yet; set it through the module, as in 'process.env.NAME = value'`, n.start, n.end));
+        const t = this.table(named, hidden);
+        if (t !== undefined) {
+          if (n.op !== "=" || !this.exportsHave(t.owner, "__envSet")) return this.fail(new CompileError("E0908", `'${n.op}' on '${t.owner}.${t.name}' isn't supported yet; set it with '='`, n.start, n.end));
+          const key = this.keyOf(target, hidden);
+          scopedWalk(this, { of: "expr", node: n.value }, hidden);
+          return this.tableCall(n, t, "__envSet", [key, cloneExpr(n.value)]);
+        }
+      }
+    }
+    if (n.kind === "unary" && n.op === "delete") {
+      const operand: Ref<Expr> = n.operand;
+      if ((operand.kind === "member" || operand.kind === "index") && !operand.optional) {
+        const t = this.table(operand.object, hidden);
+        if (t !== undefined && this.exportsHave(t.owner, "__envDelete")) {
+          const key = this.keyOf(operand, hidden);
+          return this.tableCall(n, t, "__envDelete", [key]);
+        }
       }
     }
     // `env.HOME` and `env[k]` on a table imported by name call it with the key.
@@ -1387,13 +1422,7 @@ class Spaces implements Scoping {
       const callee: Ref<Expr> = n.callee;
       const whole = n.args.length === 1 ? this.table(n.args[0]!, hidden) : undefined;
       const reader = callee.kind === "member" || callee.kind === "ident" ? (callee.name === "entries" ? "__envEntries" : callee.name === "keys" ? "__envKeys" : undefined) : undefined;
-      if (whole !== undefined && reader !== undefined && callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "Object" && !hidden.has("Object") && this.exportsHave(whole.owner, reader)) {
-        const alias = `${whole.owner}:${reader}`;
-        this.bind(alias, whole.from, reader, { start: n.start, end: n.end });
-        const ident: Expr = { id: nextId(this.ids), kind: "ident", name: alias, start: n.start, end: n.end };
-        this.rewrites.replaceAt(n.id, { id: 0, kind: "call", callee: ident, typeArgs: [], args: [], optional: false, start: n.start, end: n.end });
-        return true;
-      }
+      if (whole !== undefined && reader !== undefined && callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "Object" && !hidden.has("Object") && this.exportsHave(whole.owner, reader)) return this.tableCall(n, whole, reader, []);
       // A call's callee is the function itself; a value member elsewhere reads through its function.
       if (callee.kind === "ident" && this.valued.has(callee.name)) {
         for (const a of n.args) scopedWalk(this, { of: "expr", node: a }, hidden);
@@ -1459,7 +1488,7 @@ class Spaces implements Scoping {
       return false;
     }
     const kind = space.values.get(name);
-    if (read && kind === "table") return this.fail(new CompileError("E0908", `'${owner}.${name}' is read by key, as in '${owner}.${name}.HOME' or '${owner}.${name}[name]'`, n.start, n.end));
+    if (read && kind === "table") return this.fail(new CompileError("E0908", `'${owner}.${name}' is read by key, as in '${owner}.${name}.HOME' or '${owner}.${name}[name]', or copied, as in '{ ...${owner}.${name} }'`, n.start, n.end));
     const alias = `${owner}:${name}`;
     this.bind(alias, space.from, name, { start: n.start, end: n.end });
     const ident: Expr = { id: nextId(this.ids), kind: "ident", name: alias, start: n.start, end: n.end };
@@ -1491,7 +1520,8 @@ function throughSpaces(ids: Mut<Ids>, modules: Ref<Module[]>, body: Mut<Stmt[]>,
 function bunMembers(m: Ref<Module>): string[] {
   let out: string[] = [];
   for (const s of m.statements) {
-    if (s.kind === "export" && s.body.kind === "function") out.push(s.body.name);
+    // The `__` functions are the loader's, for `Bun.env` written and spread.
+    if (s.kind === "export" && s.body.kind === "function" && !s.body.name.startsWith("__")) out.push(s.body.name);
     else if (s.kind === "exportNamed") for (const sp of s.specifiers) out.push(sp.alias !== undefined ? sp.alias : sp.name);
   }
   return out;

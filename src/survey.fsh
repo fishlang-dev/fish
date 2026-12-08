@@ -84,7 +84,7 @@ const RULES: Rule[] = [
   { id: "genericFunctionsHeld", action: "unsupported", title: "generic function types held in class fields, arrays or unions, which would box a family of functions" },
   { id: "classForms", action: "unsupported", title: "abstract fields, and '#x in obj' checks" },
   { id: "tagged", action: "guided", title: "tagged templates: a Fish tag takes its strings as 'comptime strings: TemplateStringsArray', so its code over them runs while compiling" },
-  { id: "process", action: "unsupported", title: "process members besides argv, env, exit, platform, arch, execPath, cwd, chdir, on, once, kill, pid, stdout.write, stderr.write and their isTTY, and writes to process.env" },
+  { id: "process", action: "unsupported", title: "process members besides argv, env, exit, platform, arch, execPath, cwd, chdir, on, once, kill, pid, stdout.write, stderr.write and their isTTY, and process.env changed other than by = or delete" },
   { id: "bunGlobals", action: "unsupported", title: "Bun members besides file, stdin, write, env, argv, sleep, sleepSync, which, spawn, spawnSync, serve and version" },
   { id: "importMeta", action: "unsupported", title: "import.meta besides its path, file, dir, url, main, dirname and filename members" },
   { id: "timerForms", action: "unsupported", title: "setImmediate, unref on a timer, and more than two arguments passed on to a timer's function" },
@@ -517,7 +517,7 @@ function identName(e: Ref<Expr>): string | undefined {
   return e.kind === "ident" ? e.name : undefined;
 }
 
-// `process.env.X` or `process.env[k]`, which Fish reads but doesn't yet write.
+// `process.env.X` or `process.env[k]`, which Fish reads, sets with `=` and deletes.
 function envEntry(e: Ref<Expr>): boolean {
   if (e.kind !== "member" && e.kind !== "index") return false;
   const o: Ref<Expr> = e.object;
@@ -560,10 +560,11 @@ function exprRules(e: Ref<Expr>, s: Mut<Scan>) {
   } else if (e.kind === "member") memberRules(e, s);
   else if (e.kind === "meta") {
     if (e.name === "import.meta" && !s.metaRead.has(e.id)) note(s, "importMeta", e.start);
-  } else if (e.kind === "unary") {
-    if (e.op === "delete" && envEntry(e.operand)) note(s, "process", e.start);
+  } else if (e.kind === "object") {
+    // `{ ...process.env, NAME: value }` copies the environment.
+    for (const p of e.props) if (p.kind === "spread" && processEnv(p.value)) s.envKeys.add(p.value.id);
   } else if (e.kind === "assign") {
-    if (envEntry(e.target)) note(s, "process", e.start);
+    if (envEntry(e.target) && e.op !== "=") note(s, "process", e.start);
     if (e.op === "??=" && !s.statements.has(e.id)) note(s, "nullishAssignment", e.start);
   } else if (e.kind === "update") {
     if (envEntry(e.operand)) note(s, "process", e.start);

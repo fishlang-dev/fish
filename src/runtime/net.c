@@ -78,6 +78,7 @@ int64_t fsh_rt_restart_spawn(int64_t port) {
   }
   fcntl(ready[0], F_SETFD, FD_CLOEXEC);
   extern char **environ;
+  fsh_env_hold();
   int64_t count = 0;
   while (environ[count] != NULL) count++;
   char **envp = fsh_rt_alloc((count + 3) * sizeof(char *));
@@ -107,6 +108,7 @@ int64_t fsh_rt_restart_spawn(int64_t port) {
   fflush(NULL);
   pid_t pid = 0;
   int failure = posix_spawn(&pid, fsh_exe, &actions, &attributes, argv, envp);
+  fsh_env_release();
   posix_spawnattr_destroy(&attributes);
   posix_spawn_file_actions_destroy(&actions);
   fsh_rt_free(envp);

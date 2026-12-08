@@ -1983,6 +1983,8 @@ class Dictionaries {
     if (o === undefined) return false;
     const x: Ref<Item> = f.items[o]!;
     if (x.kind === "member") {
+      // `delete process.env.NAME` removes a variable, as from a dictionary.
+      if (x.name === "env" && named(f, x.object, "process")) return true;
       if (kindAt(f, x.object) !== "this") return false;
       const cls = classOf(f, o);
       const names = cls === undefined ? undefined : this.fields.get(cls);

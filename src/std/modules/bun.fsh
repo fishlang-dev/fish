@@ -59,6 +59,19 @@ export function env(name: string): string | null {
   return process.env[name];
 }
 
+// Bun.env written, deleted and spread, as process.env is.
+export function __envSet(name: string, value: string): void {
+  process.env[name] = value;
+}
+
+export function __envDelete(name: string): boolean {
+  return delete process.env[name];
+}
+
+export function __envObject(): { [name: string]: string } {
+  return { ...process.env };
+}
+
 export function argv(): string[] {
   return process.argv;
 }
