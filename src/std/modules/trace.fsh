@@ -89,8 +89,9 @@ export function configureTracing(options: TracingOptions): void {
   __traceConfigure(options.endpoint, options.serviceName, options.batchDelay, options.exporter);
 }
 
-// Sends the spans that have ended so far, without waiting for their batch's timer. A program
-// about to return awaits this, or it runs on until the timer has sent them.
+// Sends the spans that have ended so far, std:log's entries and std:metrics' families, without
+// waiting for their batch's timer. A program about to return awaits this, or it runs on until the
+// timer has sent them.
 export async function flushTraces(): Promise<void> {
   await __traceSend();
 }
