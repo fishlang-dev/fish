@@ -1,4 +1,5 @@
 import type { CompiledQuery } from "std:query";
+import { __migrationOrder, __migrationScript, type Migration, type MigrationError } from "std:migrations";
 declare function fsh_rt_sqlite_database(): i64;
 declare function fsh_rt_sqlite_open(db: i64, path: Ptr<u8>, readonly: i64, timeout: i64, wal: i64): i64;
 declare function fsh_rt_sqlite_exec(statement: i64, sql: Ptr<u8>): i64;
@@ -386,6 +387,34 @@ export class Database {
   async run(this: Ref<this>, sql: string, params: SqlParams = []): Promise<RunResult> throws SqliteError {
     const out = await once(this.handle, sql, params, 0);
     return { changes: out.changes, lastInsertRowid: out.lastInsertRowid };
+  }
+
+  // Applies each migration the table fish_migrations doesn't record, made when it is missing, in
+  // version order, each in a BEGIN IMMEDIATE transaction of its own that records it, and gives
+  // the names applied. A migration that fails is rolled back, with its record, and thrown, its
+  // message naming it; one another connection applied first is passed over.
+  async migrate(this: Ref<this>, migrations: Ref<Migration[]>): Promise<string[]> throws SqliteError | RowError | MigrationError {
+    const order = __migrationOrder(migrations);
+    await this.exec("CREATE TABLE IF NOT EXISTS fish_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)");
+    const recorded = await this.query<{ version: i64 }>("SELECT version FROM fish_migrations");
+    let applied: string[] = [];
+    for (const m of order) {
+      if (recorded.some((r) => r.version === m.version)) continue;
+      try {
+        await this.exec(__migrationScript("BEGIN IMMEDIATE", m));
+        applied.push(m.name.clone());
+      } catch (e) {
+        // exec stops at the statement that failed, leaving the transaction open, unless BEGIN
+        // itself failed.
+        try {
+          await this.exec("ROLLBACK");
+        } catch (_none) {}
+        const raced = await this.query<{ version: i64 }>("SELECT version FROM fish_migrations WHERE version = ?", [m.version]);
+        if (raced.length > 0) continue;
+        throw new SqliteError("the migration '" + m.name + "' failed: " + e.message, e.code);
+      }
+    }
+    return applied;
   }
 
   // sql compiled once, to run many times with new parameters.
