@@ -946,8 +946,8 @@ export const LIMIT: usize = 10_000;
 // the tests that failed when they last ran, as the package's test cache keeps them. With
 // `failOnSkip`, from `--fail-on-skip`, a test that skipped itself fails the run, so a CI job missing
 // a tool its tests need can't pass. With `update`, from `--update`, each snapshot a test matches is
-// stored as it received it rather than compared.
-export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean; showOutput: boolean; coverage?: Reporter; repeat: usize; failed: boolean; failOnSkip: boolean; update: boolean; shard?: { index: usize; count: usize } };
+// stored as it received it rather than compared. With `quiet` nothing is printed, as for a mutant's run.
+export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean; showOutput: boolean; coverage?: Reporter; repeat: usize; failed: boolean; failOnSkip: boolean; update: boolean; shard?: { index: usize; count: usize }; quiet?: boolean };
 
 // Where the tests of a coverage build at `binary` leave their counts, one file per process.
 export const profilesOf = (binary: string): string => join(dirname(binary), "profiles");
@@ -1148,7 +1148,7 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
       else if (fails > 0) flaky++;
       const verdict = why !== undefined ? `skip` : fails === 0 ? "ok" : fails === per ? "FAIL" : "flaky";
       const counted = why !== undefined ? `: ${why}` : fails > 0 && fails < per ? `: failed ${fails} of ${per} runs` : ` (${per} runs)`;
-      process.stdout.write(`${verdict} ${test.module.file} > ${test.name}${counted}\n${first}`);
+      if (options.quiet !== true) process.stdout.write(`${verdict} ${test.module.file} > ${test.name}${counted}\n${first}`);
       shown += per;
     }
     while (shown < cases.length && per === 1) {
@@ -1168,7 +1168,7 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
       const ms = took[shown];
       const timing = !options.showOutput || ms === undefined ? "" : ` (${Math.round(ms) as i64} ms)`;
       const output = !o.passed ? o.output : !options.showOutput || o.output === "" ? "" : o.output.endsWith("\n") ? o.output : `${o.output}\n`;
-      process.stdout.write(`${verdict} ${test.module.file} > ${test.name}${seedTag}${way}${timing}${why !== undefined ? `: ${why}` : ""}\n${output}`);
+      if (options.quiet !== true) process.stdout.write(`${verdict} ${test.module.file} > ${test.name}${seedTag}${way}${timing}${why !== undefined ? `: ${why}` : ""}\n${output}`);
       shown++;
     }
     if (shown === cases.length) break;
@@ -1203,6 +1203,6 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
   }
   const total = options.showOutput ? ` in ${Math.round(performance.now() - begun) as i64} ms` : "";
   const reported = cases.length / per;
-  console.log(`${reported - failed - skipped - flaky} passed, ${failed} failed${flaky > 0 ? `, ${flaky} flaky` : ""}${skipped > 0 ? `, ${skipped} skipped` : ""}${total}`);
+  if (options.quiet !== true) console.log(`${reported - failed - skipped - flaky} passed, ${failed} failed${flaky > 0 ? `, ${flaky} flaky` : ""}${skipped > 0 ? `, ${skipped} skipped` : ""}${total}`);
   return failed > 0 || flaky > 0 || (options.failOnSkip && skipped > 0) ? 1 : 0;
 }
