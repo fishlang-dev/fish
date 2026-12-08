@@ -249,6 +249,9 @@ export const STD_MODULES: Record<string, string> = {
   // CommonMark rendered to HTML, imported as std:markdown: raw HTML in the input escaped unless
   // allowed.
   markdown: readText("src/std/modules/markdown.fsh") + readText("src/std/entities.fsh"),
+  // HTML kept to an allowlist of tags and attributes, imported as std:sanitize, as npm's
+  // sanitize-html keeps it.
+  sanitize: readText("src/std/modules/sanitize.fsh") + readText("src/std/entities.fsh"),
   // Sessions for a Router, imported as std:session: req.session over a signed cookie, kept in
   // process memory or Redis.
   session: readText("src/std/modules/session.fsh"),
@@ -345,7 +348,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "date", "csv", "toml", "xml", "markdown", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "systemd", "test", "migrations", "testclient", "jobs"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "systemd", "test", "migrations", "testclient", "jobs"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
