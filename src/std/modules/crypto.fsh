@@ -34,9 +34,24 @@ export function randomUUID(): string {
 
 declare function fsh_rt_sha(which: i64, data: Ptr<u8>, length: i64, out: MutPtr<u8>): void;
 
-// SHA-1 when which is 1, SHA-256 when it's 256.
+// The hashes by Node's names; which is 1, 256, 384 or 512.
+export type HashAlgorithm = "sha1" | "sha256" | "sha384" | "sha512";
+
+function whichOf(algorithm: HashAlgorithm): i64 {
+  return algorithm === "sha1" ? 1 : algorithm === "sha256" ? 256 : algorithm === "sha384" ? 384 : 512;
+}
+
+function digestSize(which: i64): i64 {
+  return which === 1 ? 20 : which / 8;
+}
+
+// HMAC pads the key to the hash's block.
+function blockSize(which: i64): usize {
+  return which >= 384 ? 128 : 64;
+}
+
 function shaOf(which: i64, data: Ref<u8[]>): u8[] {
-  let out: u8[] = new Array(which === 1 ? 20 : 32).fill(0 as u8);
+  let out: u8[] = new Array(digestSize(which)).fill(0 as u8);
   if (data.length > 0) {
     unsafe { fsh_rt_sha(which, ptrOf(data[0]), data.length as i64, mutPtrOf(out[0])) };
   } else {
@@ -60,9 +75,17 @@ export function sha256(data: string | u8[]): u8[] {
   return shaOf(256, bytesOf(data));
 }
 
-// RFC 2104's HMAC over either hash, both of which take 64-byte blocks.
-export function hmac(algorithm: "sha1" | "sha256", key: string | u8[], data: string | u8[]): u8[] {
-  const which: i64 = algorithm === "sha1" ? 1 : 256;
+export function sha384(data: string | u8[]): u8[] {
+  return shaOf(384, bytesOf(data));
+}
+
+export function sha512(data: string | u8[]): u8[] {
+  return shaOf(512, bytesOf(data));
+}
+
+// RFC 2104's HMAC over any of the hashes.
+export function hmac(algorithm: HashAlgorithm, key: string | u8[], data: string | u8[]): u8[] {
+  const which = whichOf(algorithm);
   const k = hmacKey(which, bytesOf(key));
   let state = hmacStart(which, k);
   shaFeed(state, bytesOf(data));
@@ -73,10 +96,10 @@ declare function fsh_rt_sha_start(which: i64, state: MutPtr<u8>): void;
 declare function fsh_rt_sha_feed(state: MutPtr<u8>, data: Ptr<u8>, length: i64): void;
 declare function fsh_rt_sha_end(state: Ptr<u8>, out: MutPtr<u8>): void;
 
-// A hash taken in pieces, its state the runtime's 112 bytes, so input is hashed as it comes and
+// A hash taken in pieces, its state the runtime's 208 bytes, so input is hashed as it comes and
 // never held.
 function shaStart(which: i64): u8[] {
-  let state: u8[] = new Array(112).fill(0 as u8);
+  let state: u8[] = new Array(208).fill(0 as u8);
   unsafe { fsh_rt_sha_start(which, mutPtrOf(state[0])) };
   return state;
 }
@@ -87,22 +110,23 @@ function shaFeed(state: Mut<u8[]>, data: Ref<u8[]>): void {
 
 // The digest of what was fed so far, leaving the state as it was.
 function shaEnd(which: i64, state: Ref<u8[]>): u8[] {
-  let out: u8[] = new Array(which === 1 ? 20 : 32).fill(0 as u8);
+  let out: u8[] = new Array(digestSize(which)).fill(0 as u8);
   unsafe { fsh_rt_sha_end(ptrOf(state[0]), mutPtrOf(out[0])) };
   return out;
 }
 
-// The key padded to the hashes' 64-byte block, hashed first when it is longer.
+// The key padded to the hash's block, hashed first when it is longer.
 function hmacKey(which: i64, key: u8[]): u8[] {
-  let k = key.length > 64 ? shaOf(which, key) : key;
-  while (k.length < 64) k.push(0);
+  const size = blockSize(which);
+  let k = key.length > size ? shaOf(which, key) : key;
+  while (k.length < size) k.push(0);
   return k;
 }
 
 // The inner hash, fed the key xor ipad, ready for the message.
 function hmacStart(which: i64, k: Ref<u8[]>): u8[] {
   let pad = k.clone();
-  for (let i: usize = 0; i < 64; i++) pad[i] = pad[i] ^ 0x36;
+  for (let i: usize = 0; i < pad.length; i++) pad[i] = pad[i] ^ 0x36;
   let state = shaStart(which);
   shaFeed(state, pad);
   return state;
@@ -111,7 +135,7 @@ function hmacStart(which: i64, k: Ref<u8[]>): u8[] {
 // The outer hash, of the key xor opad and then the inner hash's digest.
 function hmacEnd(which: i64, k: Ref<u8[]>, inner: Ref<u8[]>): u8[] {
   let pad = k.clone();
-  for (let i: usize = 0; i < 64; i++) pad[i] = pad[i] ^ 0x5C;
+  for (let i: usize = 0; i < pad.length; i++) pad[i] = pad[i] ^ 0x5C;
   let state = shaStart(which);
   shaFeed(state, pad);
   shaFeed(state, shaEnd(which, inner));
@@ -119,8 +143,8 @@ function hmacEnd(which: i64, k: Ref<u8[]>, inner: Ref<u8[]>): u8[] {
 }
 
 // Node's one-shot crypto.hash, in the text encodings it gives; base64url is unpadded.
-export function hash(algorithm: "sha1" | "sha256", data: string | u8[], encoding: "hex" | "base64" | "base64url" = "hex"): string {
-  return encoded(shaOf(algorithm === "sha1" ? 1 : 256, bytesOf(data)), encoding);
+export function hash(algorithm: HashAlgorithm, data: string | u8[], encoding: "hex" | "base64" | "base64url" = "hex"): string {
+  return encoded(shaOf(whichOf(algorithm), bytesOf(data)), encoding);
 }
 
 function encoded(digest: Ref<u8[]>, encoding: "hex" | "base64" | "base64url"): string {
@@ -164,13 +188,13 @@ export class Hash {
   }
 }
 
-export function createHash(algorithm: "sha1" | "sha256"): Hash {
-  const which: i64 = algorithm === "sha1" ? 1 : 256;
+export function createHash(algorithm: HashAlgorithm): Hash {
+  const which = whichOf(algorithm);
   return new Hash(which, null, shaStart(which));
 }
 
-export function createHmac(algorithm: "sha1" | "sha256", key: string | u8[]): Hash {
-  const which: i64 = algorithm === "sha1" ? 1 : 256;
+export function createHmac(algorithm: HashAlgorithm, key: string | u8[]): Hash {
+  const which = whichOf(algorithm);
   const padded = hmacKey(which, bytesOf(key));
   const state = hmacStart(which, padded);
   return new Hash(which, padded, state);

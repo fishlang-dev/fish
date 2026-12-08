@@ -331,9 +331,9 @@ export const STD_MODULES: Record<string, string> = {
   // node:url's file URL functions, for POSIX paths. URL and URLSearchParams are globals.
   url: readText("src/std/modules/url.fsh"),
   // Bun's global, as the subset this module documents: file, stdin, write, env, argv, sleep,
-  // sleepSync, which, spawn, spawnSync, serve and version, each as Bun 1.4.3 gives it for the shapes
-  // here. Bun.build isn't here. spawnSync's stdout and stderr are u8[],
-  // empty when not piped, where Bun gives a Buffer, or undefined.
+  // sleepSync, which, spawn, spawnSync, serve, version and hash's crc32, xxHash32 and xxHash64,
+  // each as Bun 1.4.3 gives it for the shapes here. Bun.build isn't here. spawnSync's stdout and
+  // stderr are u8[], empty when not piped, where Bun gives a Buffer, or undefined.
   Bun: readText("src/std/modules/bun.fsh"),
 };
 
