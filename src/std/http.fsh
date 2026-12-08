@@ -1673,6 +1673,7 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
         res = await running.join();
       } catch (e) {
         const spent = Http1.budgetSpent(budget);
+        if (spent === 0) __errorsPanicked(e.message.clone(), method.clone(), head.target.split("?")[0]);
         __traceServed(traced, spent > 0 ? Http1.budgetStatus(spent) : 500);
         done.abort();
         await watching;
@@ -2263,11 +2264,14 @@ function __routerGiven(res: Response): Response {
 }
 
 function __routerText(message: string): Response {
+  __errorsThrown(message.clone());
   return new Response(message, { status: 500 });
 }
 
-// The error is dropped unread: its message may say what a client shouldn't see.
+// The error is dropped unread: its message may say what a client shouldn't see, and its type isn't
+// known here, so std:sentry's report says only that one was thrown.
 function __routerFailed<E>(_error: E): Response {
+  __errorsThrown("a route's handler threw an error it didn't catch");
   let res = new Response("{\"error\":\"Internal Server Error\"}", { status: 500 });
   res.headers.set("content-type", "application/json");
   return res;

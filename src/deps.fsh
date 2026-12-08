@@ -43,6 +43,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["dayjs", "date-fns", "moment", "luxon"], IN_STD("Date.parse for ISO 8601 and HTTP dates, and std:date's format(date, pattern)"));
   add(m, ["pino", "winston", "bunyan"], IN_STD("std:log"));
   add(m, ["prom-client", "express-prom-bundle"], IN_STD("std:metrics, with request metrics recorded by serve"));
+  add(m, ["@sentry/node", "@sentry/bun"], IN_STD("std:sentry's init, captureException and captureMessage, with handler panics reported by serve"));
   add(m, ["@opentelemetry/api", "@opentelemetry/sdk-node", "@opentelemetry/sdk-trace-node", "@opentelemetry/sdk-trace-base", "@opentelemetry/exporter-trace-otlp-http", "@opentelemetry/instrumentation-http", "@opentelemetry/instrumentation-undici", "@opentelemetry/instrumentation-pg"], IN_STD("the std:trace module"));
   add(m, ["pg", "postgres"], IN_STD("the postgres module's Pool"));
   add(m, ["better-sqlite3", "sqlite3"], IN_STD("std:sqlite's Database"));
