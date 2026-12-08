@@ -38,10 +38,10 @@ function main() {
   process.exit("1");
 }
 // case: process_unknown_member
-// error: 'std:process' has no export named 'ppid'
+// error: 'std:process' has no export named 'title'
 import process from "node:process";
 function main() {
-  console.log(process.ppid);
+  console.log(process.title);
 }
 // case: process_named_values
 // expect: true true true
@@ -193,4 +193,30 @@ function main() {
 function main() {
   console.log(process.stdout.isTTY);
   console.log(process.stderr.isTTY);
+}
+// case: process_info
+// expect: true true
+// expect: true true
+// expect: true true true 0 0
+// expect: true true true true
+// expect: true
+function main() {
+  console.log(process.ppid > 0, process.ppid !== process.pid);
+  const up = process.uptime();
+  console.log(up >= 0, up < 60);
+  const m = process.memoryUsage();
+  console.log(m.rss > 0, m.heapTotal >= m.heapUsed, m.heapUsed >= 0, m.external, m.arrayBuffers);
+  const r = process.resourceUsage();
+  console.log(r.maxRSS > 0, r.userCPUTime >= 0, r.systemCPUTime >= 0, r.minorPageFault > 0);
+  let total: i64 = 0;
+  for (let i = 0; i < 1000000; i++) total = total + i;
+  console.log(process.uptime() >= up && total > 0);
+}
+// case: process_info_named
+// expect: true true true
+import { memoryUsage, ppid, resourceUsage, uptime } from "node:process";
+function main() {
+  const { rss } = memoryUsage();
+  const { voluntaryContextSwitches } = resourceUsage();
+  console.log(ppid > 0, rss > 0 && uptime() >= 0, voluntaryContextSwitches >= 0);
 }

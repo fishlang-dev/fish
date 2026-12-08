@@ -447,6 +447,83 @@ double fsh_rt_performance_now(void) {
   return (double)(t.tv_sec - fsh_started.tv_sec) * 1e3 + (double)(t.tv_nsec - fsh_started.tv_nsec) / 1e6;
 }
 
+#if !defined(_WIN32) && !defined(__wasi__)
+#include <sys/resource.h>
+#endif
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <malloc/malloc.h>
+#elif defined(__GLIBC__)
+#include <malloc.h>
+#endif
+
+// process.ppid; 0 where there are no processes.
+int64_t fsh_rt_ppid(void) {
+#if defined(_WIN32) || defined(__wasi__)
+  return 0;
+#else
+  return (int64_t)getppid();
+#endif
+}
+
+// process.memoryUsage(): out[0] the resident set size, out[1] the bytes malloc holds from the
+// system and out[2] those in use, as Node's rss, heapTotal and heapUsed. Fish has no separate
+// heap, so malloc's is the one reported; where it can't be read, both are 0.
+void fsh_rt_memory_usage(int64_t *out) {
+  out[0] = out[1] = out[2] = 0;
+#ifdef __APPLE__
+  struct mach_task_basic_info info;
+  mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+  if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &count) == KERN_SUCCESS) out[0] = (int64_t)info.resident_size;
+  malloc_statistics_t stats;
+  malloc_zone_statistics(NULL, &stats);
+  out[1] = (int64_t)stats.size_allocated;
+  out[2] = (int64_t)stats.size_in_use;
+#elif defined(__linux__)
+  FILE *f = fopen("/proc/self/statm", "r");
+  long long pages = 0, resident = 0;
+  if (f) {
+    if (fscanf(f, "%lld %lld", &pages, &resident) == 2) out[0] = (int64_t)resident * (int64_t)sysconf(_SC_PAGESIZE);
+    fclose(f);
+  }
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33))
+  struct mallinfo2 m = mallinfo2();
+  out[1] = (int64_t)(m.arena + m.hblkhd);
+  out[2] = (int64_t)(m.uordblks + m.hblkhd);
+#endif
+#endif
+}
+
+// process.resourceUsage(): getrusage's 16 fields in Node's order and units, CPU times in
+// microseconds and maxRSS in kilobytes, which macOS reports in bytes.
+void fsh_rt_resource_usage(int64_t *out) {
+  memset(out, 0, 16 * sizeof *out);
+#if !defined(_WIN32) && !defined(__wasi__)
+  struct rusage r;
+  if (getrusage(RUSAGE_SELF, &r) != 0) return;
+  out[0] = (int64_t)r.ru_utime.tv_sec * 1000000 + r.ru_utime.tv_usec;
+  out[1] = (int64_t)r.ru_stime.tv_sec * 1000000 + r.ru_stime.tv_usec;
+#ifdef __APPLE__
+  out[2] = (int64_t)r.ru_maxrss / 1024;
+#else
+  out[2] = (int64_t)r.ru_maxrss;
+#endif
+  out[3] = r.ru_ixrss;
+  out[4] = r.ru_idrss;
+  out[5] = r.ru_isrss;
+  out[6] = r.ru_minflt;
+  out[7] = r.ru_majflt;
+  out[8] = r.ru_nswap;
+  out[9] = r.ru_inblock;
+  out[10] = r.ru_oublock;
+  out[11] = r.ru_msgsnd;
+  out[12] = r.ru_msgrcv;
+  out[13] = r.ru_nsignals;
+  out[14] = r.ru_nvcsw;
+  out[15] = r.ru_nivcsw;
+#endif
+}
+
 // process.exit: output flushed and the process ended at once, so what is still
 // alive isn't reported as leaked.
 _Noreturn void fsh_rt_exit(int64_t code) {
