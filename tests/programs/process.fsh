@@ -266,3 +266,37 @@ function main() {
   const { voluntaryContextSwitches } = resourceUsage();
   console.log(ppid > 0, rss > 0 && uptime() >= 0, voluntaryContextSwitches >= 0);
 }
+// case: process_resource_limits
+// expect: true true
+// expect: 64 true
+// expect: 100 200
+// expect: EPERM setrlimit
+// expect: EINVAL
+function main(): void throws IoError {
+  const start = process.getResourceLimit("nofile");
+  console.log(start.soft === start.hard || start.soft > 1024, start.soft <= start.hard);
+  process.setResourceLimit("nofile", 64);
+  const low = process.getResourceLimit("nofile");
+  console.log(low.soft, low.hard === start.hard);
+  process.setResourceLimit("nofile", 100, 200);
+  const capped = process.getResourceLimit("nofile");
+  console.log(capped.soft, capped.hard);
+  try {
+    process.setResourceLimit("nofile", 100, 300);
+  } catch (e) {
+    console.log(e.code, e.syscall);
+  }
+  try {
+    process.setResourceLimit("cpu", 7200, 3600);
+  } catch (e) {
+    console.log(e.code);
+  }
+}
+// case: process_resource_limits_named
+// expect: true
+import { getResourceLimit, setResourceLimit } from "node:process";
+function main(): void throws IoError {
+  setResourceLimit("cpu", 3600);
+  const { soft, hard } = getResourceLimit("cpu");
+  console.log(soft === 3600 && hard >= 3600);
+}
