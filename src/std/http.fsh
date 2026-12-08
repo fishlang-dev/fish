@@ -2093,30 +2093,10 @@ function __staticParts(path: string, skip: usize): string[] | null {
   return parts;
 }
 
-// The time an IMF-fixdate, as HTTP writes dates, names in milliseconds, or null for other text.
-// ponytail: RFC 850 and asctime dates, which RFC 9110 asks recipients to read too, count as no
-// date, so a client sending one gets the whole file; parse them here if one turns up.
+// The time an HTTP date names in milliseconds, or null for other text.
 function __staticDate(text: string): i64 | null {
-  const p = text.trim().split(" ");
-  if (p.length !== 6 || p[5] !== "GMT") return null;
-  const month = "Jan,Feb,Mar,Apr,May,Jun,Jul,Aug,Sep,Oct,Nov,Dec".split(",").indexOf(p[2]) as i64;
-  const clock = p[4].split(":");
-  if (month < 0 || clock.length !== 3 || p[1].length !== 2 || p[3].length !== 4) return null;
-  const day = Http1.digits(p[1]);
-  const year = Http1.digits(p[3]);
-  const hour = Http1.digits(clock[0]);
-  const minute = Http1.digits(clock[1]);
-  const second = Http1.digits(clock[2]);
-  if (day < 1 || day > 31 || year < 1 || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 60) return null;
-  // Howard Hinnant's days_from_civil, with March as the year's first month.
-  const y = month < 2 ? year - 1 : year;
-  const era = y / 400;
-  const yoe = y - era * 400;
-  const mp = month < 2 ? month + 10 : month - 2;
-  const doy = (153 * mp + 2) / 5 + day - 1;
-  const doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-  const days = era * 146097 + doe - 719468;
-  return (((days * 24 + hour) * 60 + minute) * 60 + second) * 1000;
+  const t = __dateHttp(text.trim());
+  return t === undefined ? null : t;
 }
 
 function __staticMissing(): Response {

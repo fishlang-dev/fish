@@ -576,6 +576,69 @@ void fsh_rt_resource_usage(int64_t *out) {
 #endif
 }
 
+#if !defined(_WIN32) && !defined(__wasi__)
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
+
+// The soft open-file limit raised to the hard one before main, as Go does, so a server isn't
+// held to the 256 or 1024 descriptors a shell hands it. macOS refuses a soft limit above
+// kern.maxfilesperproc, which an unlimited hard limit is. A refusal leaves the limit as it was.
+__attribute__((constructor)) static void fsh_raise_nofile(void) {
+  struct rlimit l;
+  if (getrlimit(RLIMIT_NOFILE, &l) != 0 || l.rlim_cur == l.rlim_max) return;
+  rlim_t want = l.rlim_max;
+#ifdef __APPLE__
+  int most = 0;
+  size_t size = sizeof most;
+  if (sysctlbyname("kern.maxfilesperproc", &most, &size, NULL, 0) == 0 && most > 0 && want > (rlim_t)most) want = (rlim_t)most;
+#endif
+  if (want <= l.rlim_cur) return;
+  l.rlim_cur = want;
+  setrlimit(RLIMIT_NOFILE, &l);
+}
+
+// std:process's ResourceName, by its index there.
+static const int fsh_rlimit_resources[] = {RLIMIT_CORE, RLIMIT_CPU, RLIMIT_DATA, RLIMIT_FSIZE, RLIMIT_NOFILE, RLIMIT_STACK, RLIMIT_AS, RLIMIT_NPROC, RLIMIT_MEMLOCK};
+
+static int64_t fsh_rlimit_out(rlim_t v) {
+  return v == RLIM_INFINITY || v > (rlim_t)INT64_MAX ? INT64_MAX : (int64_t)v;
+}
+
+static rlim_t fsh_rlimit_in(int64_t v) {
+  return v == INT64_MAX ? RLIM_INFINITY : (rlim_t)v;
+}
+#endif
+
+// process.getResourceLimit: out[0] the soft limit, out[1] the hard, unlimited as INT64_MAX. 0, or
+// the errno.
+int64_t fsh_rt_get_rlimit(int64_t resource, int64_t *out) {
+#if defined(_WIN32) || defined(__wasi__)
+  (void)resource;
+  out[0] = out[1] = INT64_MAX;
+  return 0;
+#else
+  struct rlimit l;
+  if (getrlimit(fsh_rlimit_resources[resource], &l) != 0) return errno;
+  out[0] = fsh_rlimit_out(l.rlim_cur);
+  out[1] = fsh_rlimit_out(l.rlim_max);
+  return 0;
+#endif
+}
+
+// process.setResourceLimit: 0, or the errno setrlimit failed with.
+int64_t fsh_rt_set_rlimit(int64_t resource, int64_t soft, int64_t hard) {
+#if defined(_WIN32) || defined(__wasi__)
+  (void)resource;
+  (void)soft;
+  (void)hard;
+  return ENOSYS;
+#else
+  struct rlimit l = {fsh_rlimit_in(soft), fsh_rlimit_in(hard)};
+  return setrlimit(fsh_rlimit_resources[resource], &l) == 0 ? 0 : errno;
+#endif
+}
+
 // process.exit: output flushed and the process ended at once, so what is still
 // alive isn't reported as leaked.
 _Noreturn void fsh_rt_exit(int64_t code) {

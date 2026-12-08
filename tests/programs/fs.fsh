@@ -513,3 +513,57 @@ async function main(): Promise<void> throws IoError {
   const absolute = await found(join(cwd, "src/*.fsh"), {});
   console.log(absolute.length === 1 && absolute[0] === join(cwd, "src/m.fsh"));
 }
+// case: fs_write_file_atomic_sync
+// expect: one 644
+// expect: hi 640
+// expect: 600
+// expect: true through
+// expect: ENOENT
+// expect: EISDIR
+// expect: a.txt,d,link
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileAtomicSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+function main(): void throws IoError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-atomic-"));
+  const file = join(dir, "a.txt");
+  writeFileAtomicSync(file, "one", { mode: 0o644 });
+  console.log(new TextDecoder().decode(readFileSync(file)), (statSync(file).mode & 0o777).toString(8));
+  chmodSync(file, 0o640);
+  writeFileAtomicSync(file, [104 as u8, 105 as u8]);
+  console.log(new TextDecoder().decode(readFileSync(file)), (statSync(file).mode & 0o777).toString(8));
+  writeFileAtomicSync(file, "m", { mode: 0o600 });
+  console.log((statSync(file).mode & 0o777).toString(8));
+  const link = join(dir, "link");
+  symlinkSync(file, link);
+  writeFileAtomicSync(link, "through");
+  console.log(lstatSync(link).isSymbolicLink(), new TextDecoder().decode(readFileSync(file)));
+  try {
+    writeFileAtomicSync(join(dir, "nope", "x"), "x");
+  } catch (e) {
+    console.log(e.code);
+  }
+  mkdirSync(join(dir, "d"));
+  try {
+    writeFileAtomicSync(join(dir, "d"), "x");
+  } catch (e) {
+    console.log(e.code);
+  }
+  let names = readdirSync(dir);
+  names.sort();
+  console.log(names.join(","));
+  rmSync(dir, { recursive: true, force: true });
+}
+// case: fs_write_file_atomic_async
+// expect: async
+import { mkdtempDisposable, readFileText, writeFileAtomic } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+async function main(): Promise<void> throws IoError {
+  await using dir = await mkdtempDisposable(join(tmpdir(), "fish-atomic-"));
+  const file = join(dir.path, "a.txt");
+  await writeFileAtomic(file, "first");
+  await writeFileAtomic(file, "async");
+  const text = await readFileText(file);
+  console.log(text);
+}
