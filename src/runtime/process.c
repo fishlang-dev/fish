@@ -116,22 +116,74 @@ int64_t fsh_rt_chdir(const char *path) {
   return chdir(path) == 0 ? 0 : -errno;
 }
 
-const char *fsh_rt_getenv(const char *name) {
-  return getenv(name);
+// Every read and write of the environment, and every spawn that hands a child this process's own,
+// holds this lock: setenv can move environ and free the strings getenv gave.
+static pthread_mutex_t fsh_env_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void fsh_env_hold(void) {
+  pthread_mutex_lock(&fsh_env_lock);
 }
 
-// The environment's entries as "NAME=value", in the order the OS keeps them. Nothing in Fish
-// changes the environment, so environ stays as it was read.
+static void fsh_env_release(void) {
+  pthread_mutex_unlock(&fsh_env_lock);
+}
+
+// A value read under the lock is copied to the calling thread's buffer, which stays the caller's
+// until its next read.
+static __thread char *fsh_env_value;
+static __thread size_t fsh_env_capacity;
+
+const char *fsh_rt_getenv(const char *name) {
+  fsh_env_hold();
+  const char *value = getenv(name);
+  if (value) {
+    size_t size = strlen(value) + 1;
+    if (size > fsh_env_capacity) {
+      fsh_env_value = realloc(fsh_env_value, size);
+      fsh_env_capacity = size;
+    }
+    memcpy(fsh_env_value, value, size);
+  }
+  fsh_env_release();
+  return value ? fsh_env_value : NULL;
+}
+
+// process.env.NAME = value: 0, or -errno, EINVAL for a name that is empty or holds '='.
+int64_t fsh_rt_setenv(const char *name, const char *value) {
+  fsh_env_hold();
+  int result = setenv(name, value, 1) == 0 ? 0 : -errno;
+  fsh_env_release();
+  return result;
+}
+
+int64_t fsh_rt_unsetenv(const char *name) {
+  fsh_env_hold();
+  int result = unsetenv(name) == 0 ? 0 : -errno;
+  fsh_env_release();
+  return result;
+}
+
+// The environment's entries as "NAME=value", in the order the OS keeps them: count copies them,
+// under the lock, to the calling thread's snapshot, which fsh_rt_env_at reads.
+static __thread char **fsh_env_entries;
+static __thread int64_t fsh_env_entry_count;
+
 int64_t fsh_rt_env_count(void) {
   extern char **environ;
+  for (int64_t i = 0; i < fsh_env_entry_count; i++) free(fsh_env_entries[i]);
+  free(fsh_env_entries);
+  fsh_env_hold();
   int64_t n = 0;
   while (environ[n]) n++;
+  fsh_env_entries = malloc((n + 1) * sizeof(char *));
+  for (int64_t i = 0; i < n; i++) fsh_env_entries[i] = strdup(environ[i]);
+  fsh_env_release();
+  fsh_env_entry_count = n;
   return n;
 }
 
 const char *fsh_rt_env_at(int64_t i) {
-  extern char **environ;
-  return environ[i];
+  return fsh_env_entries[i];
 }
 
 // Date.now(): the wall clock's milliseconds since the Unix epoch.

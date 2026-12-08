@@ -82,11 +82,9 @@ export class Coercion<C extends Context> {
     return this.regexLiteral(known[0]!, (known.length > 1 ? known[1] : undefined) ?? "", e, shownSource(known[0]!));
   }
 
-  // std's Date is made from milliseconds alone: reading a string and the year, month, day form,
-  // which counts in local time, aren't there yet.
+  // std's Date is made from milliseconds or a local date and time: reading a string isn't there yet.
   /** @throws {CompileError} */
   private dateNew(this: Mut<this>, e: Ref<Expr>, list: Ref<Expr[]>, argTypes: Type[]) {
-    if (list.length > 1) throw new CompileError("E0801", "'new Date(year, month, ...)' isn't supported yet, as local time isn't; give 'new Date(ms)' milliseconds since the epoch", e.start, e.end);
     const t = argTypes.length > 0 ? argTypes[0]! : "void";
     if (t === "string" || (kindOf(this.typing(), t) === "literal" && typeof this.typing().rec(t as LiteralType).value === "string")) {
       throw new CompileError("E0801", "'new Date(text)' isn't supported yet, as reading dates from strings isn't; give 'new Date(ms)' milliseconds since the epoch", e.start, e.end);

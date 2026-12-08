@@ -112,11 +112,6 @@ function main() {
 function main() {
   const d = new Date("2026-11-01T12:29:41Z");
 }
-// case: date_from_fields
-// error: 'new Date(year, month, ...)' isn't supported yet, as local time isn't
-function main() {
-  const d = new Date(2026, 10, 1);
-}
 // case: date_parse
 // error: 'Date.parse' isn't supported yet, as reading dates from strings isn't
 function main() {

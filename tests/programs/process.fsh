@@ -23,9 +23,55 @@ function main() {
   console.log(process.argv.length >= 2, env("FISH_NOT_SET_ANYWHERE") === null);
 }
 // case: process_env_write
-// error: setting 'process.env' isn't supported yet; it is read-only here
+// Setting and deleting variables, by name and by key; a deleted one reads as absent and the whole
+// environment lists the new one.
+// expect: 1 two unset true true
 function main() {
-  process.env.X = "y";
+  process.env.FISH_SET_ONE = "1";
+  const name = "FISH_SET_TWO";
+  process.env[name] = "two";
+  process.env.FISH_SET_GONE = "x";
+  const gone = delete process.env.FISH_SET_GONE;
+  console.log(process.env.FISH_SET_ONE, process.env[name], process.env.FISH_SET_GONE ?? "unset", gone, Object.keys(process.env).includes("FISH_SET_TWO"));
+}
+// case: process_env_child
+// A child inherits what was set, and `{ ...process.env, NAME: value }` changes a variable for one
+// child alone.
+// expect: yes
+// expect: yes child
+// expect: unset
+import { spawnSync } from "node:child_process";
+function main() {
+  process.env.FISH_INHERITED = "yes";
+  const text = new TextDecoder();
+  const plain = spawnSync("/bin/sh", ["-c", "echo $FISH_INHERITED"]);
+  console.log(text.decode(plain.stdout).trim());
+  const own = spawnSync("/bin/sh", ["-c", "echo $FISH_INHERITED $FISH_CHILD_ONLY"], { env: { ...process.env, FISH_CHILD_ONLY: "child" } });
+  console.log(text.decode(own.stdout).trim());
+  console.log(process.env.FISH_CHILD_ONLY ?? "unset");
+}
+// case: process_env_threads
+// Writes on the blocking pool and reads here, at once, under the runtime's lock.
+// expect: 2000 v1999
+async function main(): Promise<void> {
+  const writer = spawnBlocking(() => {
+    for (let i = 0; i < 2000; i++) process.env.FISH_RACE = "v" + i;
+  });
+  let seen = 0;
+  for (let i = 0; i < 2000; i++) if ((process.env.FISH_RACE ?? "v").startsWith("v")) seen++;
+  await writer;
+  console.log(seen, process.env.FISH_RACE ?? "unset");
+}
+// case: process_env_compound
+// error: '+=' on 'process.env' isn't supported yet; set it with '='
+function main() {
+  process.env.X += "y";
+}
+// case: process_env_named_write
+// error: setting 'env' isn't supported yet; set it through the module, as in 'process.env.NAME = value'
+import { env } from "node:process";
+function main() {
+  env.X = "y";
 }
 // case: process_env_whole
 // error: 'process.env' is read by key, as in 'process.env.HOME' or 'process.env[name]'
