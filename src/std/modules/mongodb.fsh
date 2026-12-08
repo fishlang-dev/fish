@@ -1,0 +1,1002 @@
+declare function fsh_rt_crypto_digest(which: i64, key: Ptr<u8>, keyLength: i64, data: Ptr<u8>, length: i64, rounds: i64, out: MutPtr<u8>): i64;
+declare function fsh_rt_crypto_missing(): Ptr<u8>;
+declare function fsh_rt_random_fill(at: MutPtr<u8>, count: usize): void;
+
+// What the server said went wrong: its message, its numeric code, as 11000 for a duplicate key,
+// and the code's name when it gave one.
+export class MongoError extends Error {
+  code: i64;
+  codeName: string;
+  constructor(message: string, code: i64, codeName: string) {
+    super(message);
+    this.name = "MongoError";
+    this.code = code;
+    this.codeName = codeName;
+  }
+}
+
+// A document that can't be written as BSON or read as the type asked for, or BSON that is malformed.
+export class BsonError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BsonError";
+  }
+}
+
+// BSON's ObjectId and date as MongoDB's Extended JSON writes them, which is how a document's type
+// names them: a field typed ObjectId reads and writes an ObjectId, and one typed BsonDate a date.
+export type ObjectId = { $oid: string };
+export type BsonDate = { $date: string };
+
+// A find's sort as Mongoose writes it, field names in order, each with a leading '-' when it sorts
+// descending, as "-age name"; and how many documents to skip, give at most, and fetch per round trip.
+export type FindOptions = { sort?: string; limit?: i64; skip?: i64; batchSize?: i64 };
+// Whether an update or replace that matches nothing inserts instead.
+export type UpdateOptions = { upsert?: boolean };
+// The _id the driver gave a document written without one, or null when it had its own.
+export type InsertOneResult = { insertedId: ObjectId | null };
+export type InsertManyResult = { insertedCount: i64; insertedIds: (ObjectId | null)[] };
+export type UpdateResult = { matchedCount: i64; modifiedCount: i64; upsertedCount: i64 };
+export type DeleteResult = { deletedCount: i64 };
+
+// A new ObjectId: four bytes of the time in seconds, then eight random ones.
+// ponytail: random bytes in place of the spec's process id and counter; add the counter if ids
+// made in one second need to sort by when they were made.
+export function objectId(): ObjectId {
+  let bytes: u8[] = new Array(12).fill(0 as u8);
+  return objectIdInto(bytes);
+}
+
+// A date as BsonDate writes it.
+export function bsonDate(date: Ref<Date>): BsonDate {
+  return { $date: date.toISOString() };
+}
+
+// Fills twelve bytes with a new ObjectId's and gives it.
+function objectIdInto(bytes: Mut<u8[]>): ObjectId {
+  const now = Date.now() / 1000;
+  for (let i = 0; i < 4; i++) bytes[i as usize] = ((now >> (8 * (3 - i))) & 255) as u8;
+  unsafe { fsh_rt_random_fill(mutPtrOf(bytes[4]), 8) };
+  return { $oid: bytes.toHex() };
+}
+
+// A value as a BSON document, through its JSON form: what JSON.stringify writes for it, fields in
+// the order it writes them, whole numbers as int32 or int64 and others as doubles.
+export function serialize<T>(doc: Ref<T>): u8[] throws BsonError {
+  return bsonOf(JSON.stringify(doc));
+}
+
+// A BSON document read as a T, through its JSON form, as JSON.parse<T> reads it.
+export function deserialize<T>(bytes: Ref<u8[]>): T throws BsonError {
+  const [json, end] = documentJson(bytes, 0, false, 0);
+  if (end !== (bytes.length as i64)) throw new BsonError("the BSON document ends at byte " + String(end) + " of " + String(bytes.length as i64));
+  return readAs<T>(json);
+}
+
+function readAs<T>(json: string): T throws BsonError {
+  try {
+    return JSON.parse<T>(json);
+  } catch (e) {
+    throw new BsonError("the document can't be read as the type asked for: " + e.message);
+  }
+}
+
+function le32(out: Mut<u8[]>, n: i64) {
+  for (let i = 0; i < 4; i++) out.push(((n >> (8 * i)) & 255) as u8);
+}
+
+function le64(out: Mut<u8[]>, n: i64) {
+  for (let i = 0; i < 8; i++) out.push(((n >> (8 * i)) & 255) as u8);
+}
+
+function get32(b: Ref<u8[]>, at: i64): i64 {
+  let n: i64 = 0;
+  for (let i = 3; i >= 0; i--) n = (n << 8) | (b[(at + i) as usize] as i64);
+  return n >= 2147483648 ? n - 4294967296 : n;
+}
+
+function get64(b: Ref<u8[]>, at: i64): i64 {
+  let n: i64 = 0;
+  for (let i = 7; i >= 0; i--) n = (n << 8) | (b[(at + i) as usize] as i64);
+  return n;
+}
+
+// A BSON document as it is written: its elements, then framed by done with its length and end.
+// count, key and text say what it holds so far, for the Extended JSON forms of ObjectId and date.
+class Doc {
+  body: u8[] = [];
+  count: i64 = 0;
+  key: string = "";
+  text: string = "";
+
+  head(this: Mut<this>, kind: u8, name: string): void throws BsonError {
+    this.body.push(kind);
+    for (const b of new TextEncoder().encode(name)) {
+      if (b === 0) throw new BsonError("a BSON field name can't hold a NUL character");
+      this.body.push(b);
+    }
+    this.body.push(0);
+    this.count += 1;
+    this.key = name;
+  }
+
+  string(this: Mut<this>, name: string, value: string): void throws BsonError {
+    this.head(2, name);
+    const bytes = new TextEncoder().encode(value);
+    le32(this.body, (bytes.length as i64) + 1);
+    for (const b of bytes) this.body.push(b);
+    this.body.push(0);
+    this.text = value;
+  }
+
+  int32(this: Mut<this>, name: string, value: i64): void throws BsonError {
+    this.head(16, name);
+    le32(this.body, value);
+  }
+
+  int64(this: Mut<this>, name: string, value: i64): void throws BsonError {
+    this.head(18, name);
+    le64(this.body, value);
+  }
+
+  double(this: Mut<this>, name: string, value: f64): void throws BsonError {
+    this.head(1, name);
+    le64(this.body, unsafe { (ptrOf(value) as Ptr<i64>).read() });
+  }
+
+  bool(this: Mut<this>, name: string, value: boolean): void throws BsonError {
+    this.head(8, name);
+    this.body.push(value ? 1 : 0);
+  }
+
+  null(this: Mut<this>, name: string): void throws BsonError {
+    this.head(10, name);
+  }
+
+  // A framed document or array, kind 3 or 4.
+  nested(this: Mut<this>, kind: u8, name: string, framed: Ref<u8[]>): void throws BsonError {
+    this.head(kind, name);
+    for (const b of framed) this.body.push(b);
+  }
+
+  // Documents as an array's elements, named 0, 1 and on.
+  array(this: Mut<this>, name: string, docs: Ref<u8[][]>): void throws BsonError {
+    let items = new Doc();
+    for (let i: usize = 0; i < docs.length; i++) items.nested(3, String(i as i64), docs[i]);
+    this.nested(4, name, items.done());
+  }
+
+  binary(this: Mut<this>, name: string, bytes: Ref<u8[]>): void throws BsonError {
+    this.head(5, name);
+    le32(this.body, bytes.length as i64);
+    this.body.push(0);
+    for (const b of bytes) this.body.push(b);
+  }
+
+  done(this: Ref<this>): u8[] {
+    let out: u8[] = [];
+    le32(out, (this.body.length as i64) + 5);
+    for (const b of this.body) out.push(b);
+    out.push(0);
+    return out;
+  }
+}
+
+// JSON text read a value at a time, as JSON.stringify writes it.
+class JsonText {
+  bytes: u8[];
+  at: i64 = 0;
+  constructor(text: string) {
+    this.bytes = new TextEncoder().encode(text);
+  }
+
+  // The next byte past any whitespace, 0 at the end.
+  peek(this: Mut<this>): u8 {
+    while (this.at < (this.bytes.length as i64)) {
+      const b = this.bytes[this.at as usize];
+      if (b !== 32 && b !== 9 && b !== 10 && b !== 13) return b;
+      this.at += 1;
+    }
+    return 0;
+  }
+
+  expect(this: Mut<this>, b: u8): void throws BsonError {
+    if (this.peek() !== b) throw new BsonError("the value's JSON form is malformed at byte " + String(this.at));
+    this.at += 1;
+  }
+
+  string(this: Mut<this>): string throws BsonError {
+    this.peek();
+    const start = this.at;
+    this.expect(34);
+    while (this.at < (this.bytes.length as i64) && this.bytes[this.at as usize] !== 34) this.at += this.bytes[this.at as usize] === 92 ? 2 : 1;
+    this.expect(34);
+    try {
+      return JSON.parse<string>(new TextDecoder().decode(this.bytes.slice(start, this.at)));
+    } catch (e) {
+      throw new BsonError("the value's JSON form has a malformed string: " + e.message);
+    }
+  }
+
+  // The text of a number, true, false or null.
+  word(this: Mut<this>): string {
+    this.peek();
+    const start = this.at;
+    while (this.at < (this.bytes.length as i64)) {
+      const b = this.bytes[this.at as usize];
+      if (b === 44 || b === 93 || b === 125 || b === 32 || b === 10 || b === 13 || b === 9) break;
+      this.at += 1;
+    }
+    return new TextDecoder().decode(this.bytes.slice(start, this.at));
+  }
+}
+
+// Milliseconds since the epoch of an ISO 8601 time in UTC, YYYY-MM-DDTHH:MM:SS with optional
+// fractional seconds and a Z, or null when the text isn't one.
+function isoMillis(text: string): i64 | null {
+  const m = /^(-?[0-9]{4,6})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]{1,9})?Z$/.exec(text);
+  if (m === null) return null;
+  const y = parseInt(m[1]) ?? 0;
+  const mo = parseInt(m[2]) ?? 0;
+  const d = parseInt(m[3]) ?? 0;
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  // Days from 1970-01-01 to the date, by Howard Hinnant's days_from_civil.
+  const yy = mo <= 2 ? y - 1 : y;
+  const era = (yy >= 0 ? yy : yy - 399) / 400;
+  const yoe = yy - era * 400;
+  const doy = (153 * (mo > 2 ? mo - 3 : mo + 9) + 2) / 5 + d - 1;
+  const doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  const days = era * 146097 + doe - 719468;
+  const seconds = ((parseInt(m[4]) ?? 0) * 60 + (parseInt(m[5]) ?? 0)) * 60 + (parseInt(m[6]) ?? 0);
+  const fraction = m[7] ?? "";
+  const ms = fraction.length === 0 ? 0 : parseInt((fraction.slice(1) + "00").slice(0, 3)) ?? 0;
+  return (days * 86400 + seconds) * 1000 + ms;
+}
+
+// A value's JSON text as a BSON document; it must be a JSON object.
+function bsonOf(json: string): u8[] throws BsonError {
+  let r = new JsonText(json);
+  if (r.peek() !== 123) throw new BsonError("a BSON document is written from an object, and this value's JSON form isn't one: " + json);
+  const doc = objectDoc(r, 0);
+  if (r.peek() !== 0) throw new BsonError("the value's JSON form has more after its object");
+  return doc.done();
+}
+
+// A value nests no deeper than this, as the server's own limit is 100.
+const MAX_DEPTH = 100;
+
+// The object at the reader as a document's elements.
+function objectDoc(r: Mut<JsonText>, depth: i64): Doc throws BsonError {
+  if (depth > MAX_DEPTH) throw new BsonError("the document nests over " + String(MAX_DEPTH) + " deep");
+  let d = new Doc();
+  r.expect(123);
+  if (r.peek() === 125) {
+    r.at += 1;
+    return d;
+  }
+  while (true) {
+    const name = r.string();
+    r.expect(58);
+    element(r, d, name, depth);
+    const b = r.peek();
+    r.at += 1;
+    if (b === 125) return d;
+    if (b !== 44) throw new BsonError("the value's JSON form is malformed at byte " + String(r.at - 1));
+  }
+}
+
+// The value at the reader written to d as the element name.
+function element(r: Mut<JsonText>, d: Mut<Doc>, name: string, depth: i64): void throws BsonError {
+  const b = r.peek();
+  if (b === 34) {
+    d.string(name, r.string());
+    return;
+  }
+  if (b === 123) {
+    const inner = objectDoc(r, depth + 1);
+    if (inner.count === 1 && inner.key === "$oid") {
+      let id: u8[] = [];
+      try {
+        id = u8.fromHex(inner.text);
+      } catch (e) {
+        id = [];
+      }
+      if (id.length !== 12) throw new BsonError("an ObjectId's $oid is 24 hex digits, not '" + inner.text + "'");
+      d.head(7, name);
+      for (const x of id) d.body.push(x);
+      return;
+    }
+    if (inner.count === 1 && inner.key === "$date") {
+      const ms = isoMillis(inner.text);
+      if (ms === null) throw new BsonError("a date's $date is an ISO 8601 time in UTC, as toISOString writes it, not '" + inner.text + "'");
+      d.head(9, name);
+      le64(d.body, ms);
+      return;
+    }
+    d.nested(3, name, inner.done());
+    return;
+  }
+  if (b === 91) {
+    if (depth + 1 > MAX_DEPTH) throw new BsonError("the document nests over " + String(MAX_DEPTH) + " deep");
+    let items = new Doc();
+    r.expect(91);
+    if (r.peek() === 93) r.at += 1;
+    else {
+      while (true) {
+        const key = String(items.count);
+        element(r, items, key, depth + 1);
+        const c = r.peek();
+        r.at += 1;
+        if (c === 93) break;
+        if (c !== 44) throw new BsonError("the value's JSON form is malformed at byte " + String(r.at - 1));
+      }
+    }
+    d.nested(4, name, items.done());
+    return;
+  }
+  const word = r.word();
+  if (word === "true" || word === "false") d.bool(name, word === "true");
+  else if (word === "null") d.null(name);
+  else if (/^-?[0-9]+$/.test(word) && parseInt(word) !== null) {
+    const n = parseInt(word) ?? 0;
+    if (n >= -2147483648 && n <= 2147483647) d.int32(name, n);
+    else d.int64(name, n);
+  } else {
+    const f = parseFloat(word);
+    if (f === null) throw new BsonError("the value's JSON form has '" + word + "' where a value goes");
+    d.double(name, f);
+  }
+}
+
+// The document starting at at as JSON text, an array's as a JSON array, and where it ends.
+function documentJson(b: Ref<u8[]>, at: i64, array: boolean, depth: i64): [string, i64] throws BsonError {
+  if (depth > MAX_DEPTH) throw new BsonError("the BSON document nests over " + String(MAX_DEPTH) + " deep");
+  if (at + 5 > (b.length as i64)) throw new BsonError("the BSON document at byte " + String(at) + " is cut short");
+  const length = get32(b, at);
+  const end = at + length;
+  if (length < 5 || end > (b.length as i64) || b[(end - 1) as usize] !== 0) throw new BsonError("the BSON document at byte " + String(at) + " has a malformed length");
+  let out = array ? "[" : "{";
+  let p = at + 4;
+  let first = true;
+  while (p < end - 1) {
+    const kind = b[p as usize];
+    let nameEnd = p + 1;
+    while (nameEnd < end && b[nameEnd as usize] !== 0) nameEnd++;
+    if (nameEnd >= end - 1) throw new BsonError("the BSON element at byte " + String(p) + " has no end to its name");
+    if (!first) out += ",";
+    first = false;
+    if (!array) out += JSON.stringify(new TextDecoder().decode(b.slice(p + 1, nameEnd))) + ":";
+    const [text, next] = valueJson(b, kind, nameEnd + 1, end - 1, depth);
+    out += text;
+    p = next;
+  }
+  if (p !== end - 1) throw new BsonError("the BSON document at byte " + String(at) + " runs past its length");
+  return [out + (array ? "]" : "}"), end];
+}
+
+// Throws unless n bytes from at fit before limit.
+function fits(at: i64, n: i64, limit: i64): void throws BsonError {
+  if (n < 0 || at + n > limit) throw new BsonError("the BSON value at byte " + String(at) + " runs past its document");
+}
+
+// The value of a kind at at as JSON text, and where the next element starts.
+function valueJson(b: Ref<u8[]>, kind: u8, at: i64, limit: i64, depth: i64): [string, i64] throws BsonError {
+  if (kind === 1) {
+    fits(at, 8, limit);
+    const bits = get64(b, at);
+    const f = unsafe { (ptrOf(bits) as Ptr<f64>).read() };
+    return [Number.isFinite(f) ? String(f) : "null", at + 8];
+  }
+  if (kind === 2 || kind === 13 || kind === 14) {
+    fits(at, 4, limit);
+    const n = get32(b, at);
+    fits(at + 4, n, limit);
+    if (n < 1 || b[(at + 3 + n) as usize] !== 0) throw new BsonError("the BSON string at byte " + String(at) + " has a malformed length");
+    return [JSON.stringify(new TextDecoder().decode(b.slice(at + 4, at + 3 + n))), at + 4 + n];
+  }
+  if (kind === 3 || kind === 4) {
+    const [text, end] = documentJson(b, at, kind === 4, depth + 1);
+    if (end > limit) throw new BsonError("the BSON value at byte " + String(at) + " runs past its document");
+    return [text, end];
+  }
+  if (kind === 5) {
+    fits(at, 5, limit);
+    const n = get32(b, at);
+    fits(at + 5, n, limit);
+    const bytes = b.slice(at + 5, at + 5 + n);
+    return [JSON.stringify(bytes), at + 5 + n];
+  }
+  if (kind === 6 || kind === 10) return ["null", at];
+  if (kind === 7) {
+    fits(at, 12, limit);
+    return ['{"$oid":"' + b.slice(at, at + 12).toHex() + '"}', at + 12];
+  }
+  if (kind === 8) {
+    fits(at, 1, limit);
+    return [b[at as usize] === 0 ? "false" : "true", at + 1];
+  }
+  if (kind === 9) {
+    fits(at, 8, limit);
+    return ['{"$date":"' + new Date(get64(b, at)).toISOString() + '"}', at + 8];
+  }
+  if (kind === 11) {
+    let p = at;
+    let parts: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      const start = p;
+      while (p < limit && b[p as usize] !== 0) p++;
+      if (p >= limit) throw new BsonError("the BSON regular expression at byte " + String(at) + " runs past its document");
+      parts.push(JSON.stringify(new TextDecoder().decode(b.slice(start, p))));
+      p++;
+    }
+    return ['{"$regularExpression":{"pattern":' + parts[0] + ',"options":' + parts[1] + "}}", p];
+  }
+  if (kind === 16) {
+    fits(at, 4, limit);
+    return [String(get32(b, at)), at + 4];
+  }
+  if (kind === 17) {
+    fits(at, 8, limit);
+    return ['{"$timestamp":{"t":' + String(get32(b, at + 4) & 4294967295) + ',"i":' + String(get32(b, at) & 4294967295) + "}}", at + 8];
+  }
+  if (kind === 18) {
+    fits(at, 8, limit);
+    return [String(get64(b, at)), at + 8];
+  }
+  if (kind === 127) return ['{"$maxKey":1}', at];
+  if (kind === 255) return ['{"$minKey":1}', at];
+  throw new BsonError("BSON type " + String(kind as i64) + " at byte " + String(at) + " isn't one Fish reads yet");
+}
+
+// A reply's fields every command shares: ok, and what went wrong when it isn't 1, or a write
+// that failed in part.
+type WriteFailure = { index: i64; code: i64; errmsg: string };
+type Status = { ok: f64; errmsg?: string; code?: i64; codeName?: string; writeErrors?: WriteFailure[] };
+
+// A reply's JSON, thrown as a MongoError when the command failed.
+function checked(json: string): string throws MongoError | BsonError {
+  const s = readAs<Status>(json);
+  if (s.ok !== 1) throw new MongoError(s.errmsg ?? "the command failed", s.code ?? 0, s.codeName ?? "");
+  const failures = s.writeErrors;
+  if (failures !== undefined && failures.length > 0) throw new MongoError(failures[0].errmsg.clone(), failures[0].code, "");
+  return json;
+}
+
+function digest(which: i64, key: Ref<u8[]>, data: Ref<u8[]>, rounds: i64): u8[] throws IoError {
+  // A pointer is taken to an element, so an empty input is passed as one byte of length 0.
+  const k: u8[] = key.length === 0 ? [0 as u8] : key.clone();
+  const d: u8[] = data.length === 0 ? [0 as u8] : data.clone();
+  let out: u8[] = new Array(32).fill(0 as u8);
+  const ok = unsafe { fsh_rt_crypto_digest(which, ptrOf(k[0]), key.length as i64, ptrOf(d[0]), data.length as i64, rounds, mutPtrOf(out[0])) };
+  if (ok !== 1) {
+    const why = unsafe { fromCString(fsh_rt_crypto_missing()) };
+    throw new IoError(why.length > 0 ? "MongoDB's password authentication hashes with OpenSSL: " + why : "OpenSSL couldn't hash the password for MongoDB's authentication");
+  }
+  return out;
+}
+
+function hmac(key: Ref<u8[]>, data: string): u8[] throws IoError {
+  return digest(1, key, new TextEncoder().encode(data), 0);
+}
+
+// What a URL asks for: authSource is the database the user is defined in.
+type Config = { host: string; port: i64; user: string; password: string; database: string; authSource: string; tls: boolean; max: i64 };
+
+type Sasl = { conversationId: i64; done: boolean; payload: u8[] };
+
+// A server's reply as OP_MSG frames it, past the 16-byte header, the flags and a section of kind 0.
+const OP_MSG = 2013;
+// The largest message a server sends: 48 MB, its maxMessageSizeBytes, and room for the header.
+const MAX_MESSAGE = 48000000 + 16384;
+
+// One connection, holding what it read past the last reply.
+class Conn {
+  stream: TcpStream;
+  buffer: u8[] = [];
+  requests: i64 = 0;
+
+  constructor(stream: TcpStream) {
+    this.stream = stream;
+  }
+
+  // A connection to the server, which must speak OP_MSG, signed in when the URL names a user.
+  static async open(c: Ref<Config>): Promise<Conn> throws MongoError | BsonError | IoError | AbortError {
+    const stream = await TcpStream.connect(c.host, c.port);
+    if (c.tls) await __tlsClient(stream, c.host, "", new AbortController().signal);
+    let conn = new Conn(stream);
+    let hello = new Doc();
+    hello.int32("hello", 1);
+    hello.string("$db", "admin");
+    const helloBytes = hello.done();
+    const helloJson = await conn.exchange(helloBytes);
+    const reply = readAs<{ maxWireVersion?: i64 }>(checked(helloJson));
+    const wire = reply.maxWireVersion ?? 0;
+    if (wire < 6) throw new MongoError("the server speaks wire version " + String(wire) + "; Fish's driver needs MongoDB 3.6 or newer, version 6", 0, "");
+    if (c.user.length > 0) await conn.scram(c);
+    return conn;
+  }
+
+  // Sends a command document and gives its reply as JSON text, whatever its ok.
+  async exchange(this: Mut<this>, body: Ref<u8[]>): Promise<string> throws BsonError | IoError | AbortError {
+    this.requests += 1;
+    let message: u8[] = [];
+    le32(message, (body.length as i64) + 21);
+    le32(message, this.requests);
+    le32(message, 0);
+    le32(message, OP_MSG);
+    le32(message, 0);
+    message.push(0);
+    for (const b of body) message.push(b);
+    await this.stream.write(message);
+    while (true) {
+      if (this.buffer.length >= 4) {
+        const n = get32(this.buffer, 0);
+        if (n < 21 || n > MAX_MESSAGE) throw new IoError("the MongoDB server sent a malformed message");
+        if ((this.buffer.length as i64) >= n) {
+          const reply = this.buffer.splice(0, n);
+          if (get32(reply, 12) !== OP_MSG || reply[20] !== 0) throw new IoError("the MongoDB server sent a reply other than OP_MSG's");
+          const [json, _end] = documentJson(reply, 21, false, 0);
+          return json;
+        }
+      }
+      const got = await this.stream.read(65536);
+      if (got.length === 0) throw new IoError("the MongoDB server closed the connection");
+      for (const b of got) this.buffer.push(b);
+    }
+  }
+
+  async command(this: Mut<this>, body: Ref<u8[]>): Promise<string> throws MongoError | BsonError | IoError | AbortError {
+    const reply = await this.exchange(body);
+    return checked(reply);
+  }
+
+  // SCRAM-SHA-256, RFC 5802 and 7677, through saslStart and saslContinue against authSource.
+  // ponytail: the password isn't SASLprep'd, so one outside ASCII may not match what the server holds.
+  async scram(this: Mut<this>, c: Ref<Config>): Promise<void> throws MongoError | BsonError | IoError | AbortError {
+    let random: u8[] = new Array(18).fill(0 as u8);
+    unsafe { fsh_rt_random_fill(mutPtrOf(random[0]), 18) };
+    const nonce = random.toBase64();
+    const first = "n=" + c.user.replaceAll("=", "=3D").replaceAll(",", "=2C") + ",r=" + nonce;
+    let options = new Doc();
+    options.bool("skipEmptyExchange", true);
+    let start = new Doc();
+    start.int32("saslStart", 1);
+    start.string("mechanism", "SCRAM-SHA-256");
+    start.binary("payload", new TextEncoder().encode("n,," + first));
+    start.nested(3, "options", options.done());
+    start.string("$db", c.authSource);
+    const startBytes = start.done();
+
+    const startReply = await this.command(startBytes);
+    const started = readAs<Sasl>(startReply);
+    const challenge = new TextDecoder().decode(started.payload);
+    let serverNonce = "";
+    let salt = "";
+    let rounds: i64 = 0;
+    for (const part of challenge.split(",")) {
+      if (part.startsWith("r=")) serverNonce = part.slice(2);
+      else if (part.startsWith("s=")) salt = part.slice(2);
+      else if (part.startsWith("i=")) rounds = parseInt(part.slice(2)) ?? 0;
+    }
+    let saltBytes: u8[] = [];
+    try {
+      saltBytes = u8.fromBase64(salt);
+    } catch (e) {
+      saltBytes = [];
+    }
+    if (!serverNonce.startsWith(nonce) || saltBytes.length === 0 || rounds <= 0) throw new IoError("the MongoDB server sent a malformed SCRAM challenge");
+    // MongoDB's default is 15000; a count near INT_MAX would hold a thread for minutes.
+    if (rounds > 10000000) throw new IoError("the MongoDB server asks for " + String(rounds) + " SCRAM iterations, more than the 10000000 Fish allows");
+    const salted = digest(2, new TextEncoder().encode(c.password), saltBytes, rounds);
+    const clientKey = hmac(salted, "Client Key");
+    const none: u8[] = [];
+    const storedKey = digest(0, none, clientKey, 0);
+    const final = "c=biws,r=" + serverNonce;
+    const message = first + "," + challenge + "," + final;
+    const signature = hmac(storedKey, message);
+    let proof: u8[] = [];
+    for (let i: usize = 0; i < 32; i++) proof.push(clientKey[i] ^ signature[i]);
+    let step = new Doc();
+    step.int32("saslContinue", 1);
+    step.int32("conversationId", started.conversationId);
+    step.binary("payload", new TextEncoder().encode(final + ",p=" + proof.toBase64()));
+    step.string("$db", c.authSource);
+    const stepBytes = step.done();
+
+    const stepReply = await this.command(stepBytes);
+    let answer = readAs<Sasl>(stepReply);
+    const expected = "v=" + hmac(hmac(salted, "Server Key"), message).toBase64();
+    if (new TextDecoder().decode(answer.payload).split(",")[0] !== expected) throw new IoError("the MongoDB server's SCRAM signature doesn't match: it may not know the password");
+    while (!answer.done) {
+      let more = new Doc();
+      more.int32("saslContinue", 1);
+      more.int32("conversationId", started.conversationId);
+      more.binary("payload", none);
+      more.string("$db", c.authSource);
+      const moreBytes = more.done();
+
+      const moreReply = await this.command(moreBytes);
+      answer = readAs<Sasl>(moreReply);
+    }
+  }
+}
+
+// A URL's user, password or database name with its percent escapes decoded, '+' staying itself.
+function decoded(text: string): string {
+  return new URLSearchParams("v=" + text.replaceAll("+", "%2B")).get("v") ?? "";
+}
+
+// A mongodb:// URL as what to connect to: user, password, host, port and database, then
+// authSource, tls (or ssl) and maxPoolSize from its query.
+function config(url: string): Config throws TypeError {
+  if (url.startsWith("mongodb+srv:")) throw new TypeError("a mongodb+srv:// URL needs DNS SRV lookups, which Fish's driver doesn't make yet; give a mongodb:// URL naming one host");
+  const parts = url.split("/");
+  const authority = parts.length > 2 ? parts[2] : "";
+  if (authority.includes(",")) throw new TypeError("the MongoDB URL names several hosts, and Fish's driver connects to one; name the replica set's primary");
+  let u = new URL("mongodb://localhost");
+  try {
+    u = new URL(url);
+  } catch (e) {
+    // The URL itself isn't repeated, as it may hold a password.
+    throw new TypeError("the MongoDB URL can't be read as a URL: " + e.message);
+  }
+  if (u.protocol !== "mongodb:") throw new TypeError("a MongoDB URL starts with mongodb://, not " + u.protocol);
+  const port = u.port.length === 0 ? 27017 : parseInt(u.port) ?? 27017;
+  const database = decoded(u.pathname.startsWith("/") ? u.pathname.slice(1) : u.pathname);
+  const maxText = u.searchParams.get("maxPoolSize") ?? "100";
+  const max = /^[0-9]+$/.test(maxText) ? parseInt(maxText) ?? 0 : 0;
+  if (max < 1) throw new TypeError("maxPoolSize is a whole number of at least 1, not '" + maxText + "'");
+  const mechanism = u.searchParams.get("authMechanism") ?? "SCRAM-SHA-256";
+  if (mechanism !== "SCRAM-SHA-256") throw new TypeError("authMechanism '" + mechanism + "' isn't one Fish's driver speaks; it speaks SCRAM-SHA-256");
+  const tls = u.searchParams.get("tls") ?? u.searchParams.get("ssl") ?? "false";
+  const host = u.hostname.startsWith("[") ? u.hostname.slice(1, (u.hostname.length as i64) - 1) : u.hostname;
+  const authSource = u.searchParams.get("authSource") ?? (database.length === 0 ? "admin" : database);
+  return { host: host.length === 0 ? "localhost" : host, port: port, user: decoded(u.username), password: decoded(u.password), database: database.length === 0 ? "test" : database, authSource: authSource, tls: tls === "true", max: max };
+}
+
+type Shared = { gate: Semaphore; idle: Lock<Conn[]> };
+
+// A client of one server, as the Node driver's MongoClient: commands run on a pool of connections,
+// at most maxPoolSize, each running one command at a time; a connection that breaks is dropped and
+// the next command opens another. Clones share the pool.
+export class MongoClient {
+  private config: Config;
+  private state: shared<Shared>;
+
+  private constructor(config: Config, state: shared<Shared>) {
+    this.config = config;
+    this.state = state;
+  }
+
+  // A client of the server url names, with one connection opened now, so a wrong address or
+  // password fails here.
+  static async connect(url: string): Promise<MongoClient> throws MongoError | BsonError | IoError | AbortError | TypeError {
+    const c = config(url);
+    const conn = await Conn.open(c);
+    const idle: Conn[] = [conn];
+    const gate = new Semaphore(c.max);
+    return new MongoClient(c, shared<Shared>({ gate: gate, idle: new Lock<Conn[]>(idle) }));
+  }
+
+  // A database by name, the URL's when none is given, and "test" when it names none either.
+  db(this: Ref<this>, name?: string): Db {
+    return new Db(this.clone(), name ?? this.config.database.clone());
+  }
+
+  // Closes the idle connections; a command after this opens new ones.
+  async close(this: Ref<this>): Promise<void> {
+    this.state.idle.update((cs) => { while (cs.length > 0) cs.pop(); });
+  }
+
+  // Runs a command document, what names it shown in its trace span, and gives its reply's JSON.
+  async run(this: Ref<this>, what: string, body: Ref<u8[]>): Promise<string> throws MongoError | BsonError | IoError | AbortError {
+    let traced = __traceQuery("mongodb", what);
+    try {
+      const out = await this.exchange(body);
+      __traceDone(traced, null);
+      return out;
+    } catch (e) {
+      __traceDone(traced, e.message);
+      throw e;
+    }
+  }
+
+  private async exchange(this: Ref<this>, body: Ref<u8[]>): Promise<string> throws MongoError | BsonError | IoError | AbortError {
+    const state = this.state.clone();
+    const _permit = await state.gate.acquire();
+    const idle = state.idle.update((cs) => cs.pop());
+    let conn: Conn;
+    if (idle === null) conn = await Conn.open(this.config);
+    else conn = idle;
+    const reply = await conn.exchange(body);
+    // The server answered, so the connection is whole and goes back to the pool.
+    state.idle.update((cs) => cs.push(conn));
+    return checked(reply);
+  }
+}
+
+// One database of a client's server.
+export class Db {
+  readonly databaseName: string;
+  private client: MongoClient;
+
+  constructor(client: MongoClient, name: string) {
+    this.client = client;
+    this.databaseName = name;
+  }
+
+  // A collection whose documents read and write as T.
+  collection<T>(this: Ref<this>, name: string): Collection<T> {
+    return new Collection<T>(this.client.clone(), this.databaseName.clone(), name);
+  }
+}
+
+type Inserted = { n: i64 };
+type Updated = { n: i64; nModified: i64; upserted?: { index: i64 }[] };
+type Cursor<T> = { cursor: { id: i64; firstBatch?: T[]; nextBatch?: T[] } };
+
+// A document's elements but a null _id, which is how JSON.stringify writes an optional one left out,
+// and whether it has an _id of its own.
+function ownId(doc: Ref<u8[]>): [u8[], boolean] throws BsonError {
+  const end = (doc.length as i64) - 1;
+  let p: i64 = 4;
+  let elements: u8[] = [];
+  let has = false;
+  while (p < end) {
+    const kind = doc[p as usize];
+    let nameEnd = p + 1;
+    while (nameEnd < end && doc[nameEnd as usize] !== 0) nameEnd++;
+    const [_text, next] = valueJson(doc, kind, nameEnd + 1, end, 0);
+    const isId = nameEnd - p === 4 && doc[(p + 1) as usize] === 95 && doc[(p + 2) as usize] === 105 && doc[(p + 3) as usize] === 100;
+    if (isId && kind !== 10) has = true;
+    if (!isId || kind !== 10) for (let i = p; i < next; i++) elements.push(doc[i as usize]);
+    p = next;
+  }
+  return [elements, has];
+}
+
+// A document with an _id: its own, or a new ObjectId put in front, given back too.
+function withId(doc: Ref<u8[]>): [u8[], ObjectId | null] throws BsonError {
+  const [elements, has] = ownId(doc);
+  let d = new Doc();
+  if (has) {
+    d.body = elements;
+    return [d.done(), null];
+  }
+  let raw: u8[] = new Array(12).fill(0 as u8);
+  const id = objectIdInto(raw);
+  d.head(7, "_id");
+  for (const b of raw) d.body.push(b);
+  for (const b of elements) d.body.push(b);
+  return [d.done(), id];
+}
+
+// A replacement document, which keeps the _id it replaces unless it has its own.
+function replacement(doc: Ref<u8[]>): u8[] throws BsonError {
+  const [elements, _has] = ownId(doc);
+  let d = new Doc();
+  d.body = elements;
+  return d.done();
+}
+
+// A collection of documents read and written as T, the way the Node driver's Collection works.
+export class Collection<T> {
+  readonly collectionName: string;
+  private client: MongoClient;
+  private database: string;
+
+  constructor(client: MongoClient, database: string, name: string) {
+    this.client = client;
+    this.database = database;
+    this.collectionName = name;
+  }
+
+  // Writes a document, given an ObjectId _id when it has none.
+  async insertOne(this: Ref<this>, doc: T): Promise<InsertOneResult> throws MongoError | BsonError | IoError | AbortError {
+    const [written, id] = withId(serialize(doc));
+    const docs: u8[][] = [written];
+    await this.write("insert", "documents", docs);
+    return { insertedId: id };
+  }
+
+  async insertMany(this: Ref<this>, docs: T[]): Promise<InsertManyResult> throws MongoError | BsonError | IoError | AbortError {
+    let written: u8[][] = [];
+    let ids: (ObjectId | null)[] = [];
+    for (const doc of docs) {
+      const [w, id] = withId(serialize(doc));
+      written.push(w);
+      ids.push(id);
+    }
+    const replyJson = await this.write("insert", "documents", written);
+    const reply = readAs<Inserted>(replyJson);
+    return { insertedCount: reply.n, insertedIds: ids };
+  }
+
+  // The documents matching filter, fetched batch by batch as the cursor is read.
+  find<F>(this: Ref<this>, filter: F, options: FindOptions = {}): FindCursor<T> throws BsonError {
+    return new FindCursor<T>(this.client.clone(), this.database.clone(), this.collectionName.clone(), serialize(filter), options);
+  }
+
+  // The first document matching filter, or null when none does.
+  async findOne<F>(this: Ref<this>, filter: F, options: FindOptions = {}): Promise<T | null> throws MongoError | BsonError | IoError | AbortError {
+    let one = options.clone();
+    one.limit = 1;
+    let cursor = this.find(filter, one);
+    return await cursor.next();
+  }
+
+  // Applies update operators, as { $set: { ... } }, to the first document matching filter.
+  async updateOne<F, U>(this: Ref<this>, filter: F, update: U, options: UpdateOptions = {}): Promise<UpdateResult> throws MongoError | BsonError | IoError | AbortError {
+    return await this.update(serialize(filter), serialize(update), false, options.upsert ?? false);
+  }
+
+  async updateMany<F, U>(this: Ref<this>, filter: F, update: U, options: UpdateOptions = {}): Promise<UpdateResult> throws MongoError | BsonError | IoError | AbortError {
+    return await this.update(serialize(filter), serialize(update), true, options.upsert ?? false);
+  }
+
+  // Puts doc in place of the first document matching filter, keeping its _id.
+  async replaceOne<F>(this: Ref<this>, filter: F, doc: T, options: UpdateOptions = {}): Promise<UpdateResult> throws MongoError | BsonError | IoError | AbortError {
+    const written = serialize(doc);
+    return await this.update(serialize(filter), replacement(written), false, options.upsert ?? false);
+  }
+
+  async deleteOne<F>(this: Ref<this>, filter: F): Promise<DeleteResult> throws MongoError | BsonError | IoError | AbortError {
+    return await this.delete(serialize(filter), 1);
+  }
+
+  async deleteMany<F>(this: Ref<this>, filter: F): Promise<DeleteResult> throws MongoError | BsonError | IoError | AbortError {
+    return await this.delete(serialize(filter), 0);
+  }
+
+  // How many documents match filter.
+  async countDocuments<F>(this: Ref<this>, filter: F): Promise<i64> throws MongoError | BsonError | IoError | AbortError {
+    let d = new Doc();
+    d.string("count", this.collectionName);
+    d.nested(3, "query", serialize(filter));
+    d.string("$db", this.database);
+    const dBytes = d.done();
+
+    const replyJson = await this.client.run("count " + this.collectionName, dBytes);
+    const reply = readAs<Inserted>(replyJson);
+    return reply.n;
+  }
+
+  private async update(this: Ref<this>, filter: u8[], update: u8[], multi: boolean, upsert: boolean): Promise<UpdateResult> throws MongoError | BsonError | IoError | AbortError {
+    let one = new Doc();
+    one.nested(3, "q", filter);
+    one.nested(3, "u", update);
+    one.bool("upsert", upsert);
+    one.bool("multi", multi);
+    const updates: u8[][] = [one.done()];
+    const replyJson = await this.write("update", "updates", updates);
+    const reply = readAs<Updated>(replyJson);
+    const upserted = reply.upserted === undefined ? 0 : reply.upserted!.length as i64;
+    return { matchedCount: reply.n - upserted, modifiedCount: reply.nModified, upsertedCount: upserted };
+  }
+
+  private async delete(this: Ref<this>, filter: u8[], limit: i64): Promise<DeleteResult> throws MongoError | BsonError | IoError | AbortError {
+    let one = new Doc();
+    one.nested(3, "q", filter);
+    one.int32("limit", limit);
+    const deletes: u8[][] = [one.done()];
+    const replyJson = await this.write("delete", "deletes", deletes);
+    const reply = readAs<Inserted>(replyJson);
+    return { deletedCount: reply.n };
+  }
+
+  // Runs insert, update or delete with its documents as the array field, in order.
+  private async write(this: Ref<this>, command: string, field: string, docs: Ref<u8[][]>): Promise<string> throws MongoError | BsonError | IoError | AbortError {
+    let d = new Doc();
+    d.string(command, this.collectionName);
+    d.array(field, docs);
+    d.bool("ordered", true);
+    d.string("$db", this.database);
+    const dBytes = d.done();
+
+    return await this.client.run(command + " " + this.collectionName, dBytes);
+  }
+}
+
+// A find's documents, fetched a batch at a time: the first batch on the first read, then getMore
+// while the server holds the cursor open.
+export class FindCursor<T> {
+  private client: MongoClient;
+  private database: string;
+  private collection: string;
+  private filter: u8[];
+  private options: FindOptions;
+  private id: i64 = 0;
+  private started: boolean = false;
+  // The batch not yet given out, in reverse, so the next document is popped off its end.
+  private batch: T[] = [];
+
+  constructor(client: MongoClient, database: string, collection: string, filter: u8[], options: FindOptions) {
+    this.client = client;
+    this.database = database;
+    this.collection = collection;
+    this.filter = filter;
+    this.options = options;
+  }
+
+  // The next document, or null once there are no more.
+  async next(this: Mut<this>): Promise<T | null> throws MongoError | BsonError | IoError | AbortError {
+    while (this.batch.length === 0) {
+      if (this.started && this.id === 0) return null;
+      await this.fetch();
+    }
+    return this.batch.pop();
+  }
+
+  // Every document left.
+  async toArray(this: Mut<this>): Promise<T[]> throws MongoError | BsonError | IoError | AbortError {
+    let all: T[] = [];
+    while (true) {
+      const doc = await this.next();
+      if (doc === null) return all;
+      all.push(doc);
+    }
+  }
+
+  // Tells the server it may drop the cursor, when it still holds one; the rest isn't read.
+  async close(this: Mut<this>): Promise<void> throws MongoError | BsonError | IoError | AbortError {
+    this.batch = [];
+    if (this.id === 0) {
+      this.started = true;
+      return;
+    }
+    let ids = new Doc();
+    ids.int64("0", this.id);
+    let d = new Doc();
+    d.string("killCursors", this.collection);
+    d.nested(4, "cursors", ids.done());
+    d.string("$db", this.database);
+    this.id = 0;
+    this.started = true;
+    const dBytes = d.done();
+
+    await this.client.run("killCursors " + this.collection, dBytes);
+  }
+
+  private async fetch(this: Mut<this>): Promise<void> throws MongoError | BsonError | IoError | AbortError {
+    let d = new Doc();
+    const batchSize = this.options.batchSize;
+    if (!this.started) {
+      d.string("find", this.collection);
+      d.nested(3, "filter", this.filter);
+      const sort = this.options.sort.clone();
+      if (sort !== undefined) {
+        let s = new Doc();
+        for (const field of sort.split(" ")) {
+          if (field.length === 0) continue;
+          if (field.startsWith("-")) s.int32(field.slice(1), -1);
+          else s.int32(field, 1);
+        }
+        d.nested(3, "sort", s.done());
+      }
+      const skip = this.options.skip;
+      if (skip !== undefined) d.int64("skip", skip);
+      const limit = this.options.limit;
+      if (limit !== undefined) {
+        d.int64("limit", limit);
+        if (limit === 1) d.bool("singleBatch", true);
+      }
+    } else {
+      d.int64("getMore", this.id);
+      d.string("collection", this.collection);
+    }
+    if (batchSize !== undefined) d.int64("batchSize", batchSize);
+    d.string("$db", this.database);
+    const what = (this.started ? "getMore " : "find ") + this.collection;
+    const dBytes = d.done();
+    const replyJson = await this.client.run(what, dBytes);
+    const reply = readAs<Cursor<T>>(replyJson);
+    this.started = true;
+    this.id = reply.cursor.id;
+    const first = reply.cursor.firstBatch;
+    const next = reply.cursor.nextBatch;
+    let docs: T[] = [];
+    if (first !== undefined) docs = first;
+    else if (next !== undefined) docs = next;
+    while (docs.length > 0) this.batch.push(docs.pop()!);
+  }
+}
