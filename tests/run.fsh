@@ -171,6 +171,8 @@ async function outcome(fishc: string, tmp: string, p: Program, wine: string): Pr
     let cmd = runner(wine, tmp, join(tmp, binaryName(p.name) + (wine === "" ? "" : ".exe")), vars.clone());
     for (const a of directive(p.src, "args")) cmd.push(JSON.parse<string>(a));
     let env = environment("FISH_LEAKS");
+    // A release build's panic writes a crash report; the scratch directory takes it.
+    env["FISH_CRASH_DIR"] = tmp;
     for (const e of vars) {
       const at = e.indexOf("=");
       if (at > 0) env[e.slice(0, at)] = e.slice(at + 1);

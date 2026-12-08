@@ -422,8 +422,9 @@ export class Rendering<H extends CodegenHost> {
       }
       return node;
     };
-    // std's Date prints as its ISO string at any depth, as Node prints one.
-    const iso = r.kind === "class" ? this.host.instances.find((i) => this.host.bodyAt(i).name === `${r.name}.toISOString` && this.host.bodyAt(i).start >= STD_BASE) : undefined;
+    // std's Date prints as its ISO string at any depth, as Node prints one, and a std class with
+    // `__inspect` (Secret) as what that gives.
+    const iso = r.kind === "class" ? this.host.instances.find((i) => (this.host.bodyAt(i).name === `${r.name}.toISOString` || this.host.bodyAt(i).name === `${r.name}.__inspect`) && this.host.bodyAt(i).start >= STD_BASE) : undefined;
     if (iso !== undefined) {
       const [self, text, node] = [this.host.alloca(this.host.llvm(t)), this.host.temp(), this.host.temp()];
       this.host.emit(`store ${this.host.llvm(t)} ${v}, ptr ${self}`);
