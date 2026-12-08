@@ -154,7 +154,7 @@ function finishBuilder(builder: Expr, defaults: Mut<Expr[]>): Expr {
   return b;
 }
 
-const INTEGER_LIMITS: [string, string, string][] = [
+export const INTEGER_LIMITS: [string, string, string][] = [
   ["i8", "-128", "127"], ["i16", "-32768", "32767"], ["i32", "-2147483648", "2147483647"], ["i64", "-9223372036854775808", "9223372036854775807"], ["isize", "-9223372036854775808", "9223372036854775807"],
   ["u8", "0", "255"], ["u16", "0", "65535"], ["u32", "0", "4294967295"], ["u64", "0", "9223372036854775807"], ["usize", "0", "9223372036854775807"],
 ];
@@ -198,10 +198,10 @@ function docBefore(files: Ref<Compilation["files"]>, at: usize): string {
   return before.slice(open + 3, (before.length - 2) as i64).split("\n").map((l) => l.trim().replace(/^\*\s?/, "")).filter((l) => l !== "").join(" ");
 }
 
-// The fields of `parseArgs<T>()`'s type as written: an object type, or an alias or interface
-// naming one.
+// The fields of `parseArgs<T>()`'s type, or that of `who`, as written: an object type, or an
+// alias or interface naming one.
 /** @throws {CompileError} */
-export function writtenFields(t: Ref<TypeNode>, decls: Ref<Declarations>): TypeMember[] {
+export function writtenFields(t: Ref<TypeNode>, decls: Ref<Declarations>, who: string = "'parseArgs<T>()'"): TypeMember[] {
   if (t.kind === "object") return t.members.map((m) => cloneTypeMember(m));
   if (t.kind === "ref" && t.args.length === 0) {
     const alias = decls.aliases.get(t.name);
@@ -209,7 +209,7 @@ export function writtenFields(t: Ref<TypeNode>, decls: Ref<Declarations>): TypeM
     const named = decls.interfaces.get(t.name);
     if (named !== undefined && named.extends.length === 0) return named.members.map((m) => cloneTypeMember(m));
   }
-  throw argRefused("an object type, an alias of one or an interface, written as its type argument", t.start, t.end);
+  throw new CompileError("E0504", `${who} reads an object type, an alias of one or an interface, written as its type argument`, t.start, t.end);
 }
 
 // `parseArgs<T>()`: the call of std's port with specs from T's fields, its builder reading each

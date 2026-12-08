@@ -14,6 +14,7 @@ import { unsupported } from "./unsupported.fsh";
 import { isIteratorKey } from "./keys.fsh";
 import { STD_BASE } from "./std.fsh";
 import { parseArgsArgs, typedParseArgs, writtenFields } from "./parseargs.fsh";
+import { loadEnvCall } from "./loadenv.fsh";
 import { holesOf, quoted } from "./quote.fsh";
 import { holdsNull } from "./defaults.fsh";
 import type { BodyId, LocalId, Body } from "./arenas.fsh";
@@ -210,6 +211,15 @@ export class Calls<C extends Context> {
       tb.parsedArgs.add(typed.inner);
       const made = this.ctx.tables().rewrites.replace(e, typed.call);
       return { type: this.ctx.value(made), what: "'parseArgs'" };
+    }
+    // std:env's `loadEnv<T>()` reads each field of T from the variable of its name.
+    if (target !== undefined && target.name.replace(/-fsh\d+$/, "") === "loadEnv" && stdModuleAt(this.ctx.tables().files, target.start) === "std:env") {
+      if (e.optional) throw new CompileError("E0505", "'loadEnv' is always there, so it is called without '?.'", e.start, e.end);
+      if (e.typeArgs.length !== 1) throw new CompileError("E0504", "'loadEnv' takes the type to read as its type argument, as in loadEnv<Config>()", e.start, e.end);
+      const members = writtenFields(e.typeArgs[0]!, this.ctx.decls(), "'loadEnv<T>()'");
+      const tb = this.ctx.tables();
+      const made = tb.rewrites.replace(e, loadEnvCall(tb.ids, e, members, target.name));
+      return { type: this.ctx.value(made), what: "'loadEnv'" };
     }
     // `parseArgs(config)` calls std's port with the arguments its literal says, once.
     if (util === "parseArgs" && !this.ctx.view().parsedArgs.has(e)) {
