@@ -1,3 +1,65 @@
+// case: string_append
+class Log {
+  text: string;
+  constructor() {
+    this.text = "";
+  }
+  add(this: Mut<this>, line: string) {
+    this.text += line;
+    this.text += "\n";
+  }
+}
+
+function main() {
+  let s = "start:";
+  const before = s;
+  for (let i = 0; i < 5; i++) s += i;
+  const kept = s;
+  s += "!";
+  s += s;
+  console.log(before, kept, s);
+  let seen: string[] = [];
+  let w = "12345678";
+  for (let i = 0; i < 3; i++) {
+    w += "+";
+    seen.push(w);
+  }
+  w += "end";
+  console.log(seen.join(" "), w);
+  let parts = ["a", "b"];
+  for (let i = 0; i < 3; i++) parts[1] += "x";
+  console.log(parts.join(","));
+  let log = new Log();
+  log.add("one");
+  log.add("two");
+  console.log(log.text.length, log.text.trim());
+  let o = { name: "n" };
+  o.name += "ame" + 1;
+  const t = (o.name += "?");
+  o.name += "#";
+  console.log(o.name, t);
+  let u = "abcdefgh";
+  u += "x";
+  u += "\uD83D";
+  u += "\uDE00";
+  console.log(u.length, u === "abcdefghx😀");
+}
+// expect: start: start:01234 start:01234!start:01234!
+// expect: 12345678+ 12345678++ 12345678+++ 12345678+++end
+// expect: a,bxxx
+// expect: 8 one
+// expect: two
+// expect: name1?# name1?
+// expect: 11 true
+// case: string_append_linear
+// Copying the whole string on each append takes about 20 seconds here.
+function main() {
+  let s = "";
+  for (let i = 0; i < 400000; i++) s += "abcdefghij";
+  console.log(s.length, s.slice(0, 12), s.endsWith("hij"));
+}
+// timeout: 5
+// expect: 4000000 abcdefghijab true
 // case: string_build
 function main() {
   const s: string = "a-b-c";
