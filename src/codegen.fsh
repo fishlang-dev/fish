@@ -162,6 +162,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   settlers: Map<string, [string, string]>;
   jsSite: Span | undefined;
   vtables: Map<string, string>;
+  vtableSlots: Map<string, string[]>;
+  boxed: { dyn: string; vtable: string } | undefined;
+  knownTables: Map<LocalId, string>;
   orders: Map<string, string>;
   sorts: Set<string>;
   intrinsics: Set<string>;
@@ -405,6 +408,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   
 
     this.vtables = new Map<string, string>();
+    this.vtableSlots = new Map<string, string[]>();
+    this.boxed = undefined;
+    this.knownTables = new Map<LocalId, string>();
 
     // The functions `sort` compares through: one per comparator, and one per element type for the
     // default order.
@@ -648,6 +654,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       // Parameters are copied into slots like any other binding. One taken as a closure's address
       // and code is the caller's to drop.
       this.pairs = new Map();
+      this.boxed = undefined;
+      this.knownTables = new Map();
       const shared = this.shares.get(instance);
       // What each parameter is, read before anything is emitted, which changes the generator.
       if (this.bodyAt(instance).params.some((p) => p.comptime)) this.ranComptime.add(instance);
