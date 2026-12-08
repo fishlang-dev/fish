@@ -516,6 +516,59 @@ test("hooks run around each test of their file, the after hooks even when a test
   }
 }, { timeout: 60_000 });
 
+function grouped(): string {
+  return `function main() {}
+const SEEN = new Lock<string[]>([]);
+function note(what: string) {
+  SEEN.update((l) => { l.push(what); });
+}
+function seen(): string {
+  return SEEN.update((l) => l.join(","));
+}
+beforeEach(() => {
+  note("outer before");
+});
+afterEach(() => {
+  console.log("hooks saw " + seen());
+});
+describe("math", () => {
+  afterEach(() => {
+    note("math after");
+  });
+  beforeEach(() => {
+    note("math before");
+  });
+  it("adds", () => {
+    note("adds");
+    throw new Error("shown");
+  });
+  describe("deep", () => {
+    test("nests", () => {});
+    it.each([[1], [2]])("case %i", (n: i64) => {});
+  });
+});
+it("stands alone", () => {
+  throw new Error("alone");
+});
+`;
+}
+
+test("describe groups tests under its name, its hooks reaching only its own tests, outer before hooks first and inner after hooks first", () => {
+  const root = scratch("fish-groups-");
+  try {
+    const dir = pkg(root, "groups", [["src/main.fsh", grouped()]]);
+    const got = fishcTest(dir, []);
+    assert(got.code === 1, `the run's exit code: ${shown(got)}`);
+    assert(got.out.includes("FAIL src/main.fsh > math adds\nhooks saw outer before,math before,adds,math after\n"), `the group's hooks ran inside the file's:\n${shown(got)}`);
+    assert(got.out.includes("ok src/main.fsh > math deep nests\n"), `a nested group's test is named by both groups:\n${shown(got)}`);
+    assert(got.out.includes("ok src/main.fsh > math deep case 1\n") && got.out.includes("ok src/main.fsh > math deep case 2\n"), `it.each inside a group:\n${shown(got)}`);
+    assert(got.out.includes("FAIL src/main.fsh > stands alone\nhooks saw outer before\n"), `a group's hooks don't reach a test outside it:\n${shown(got)}`);
+    assert(got.out.includes("3 passed, 2 failed\n"), `the counts:\n${shown(got)}`);
+  } finally {
+    removed(root);
+  }
+});
+
 function documentedLib(): string {
   return `/** Adds two numbers.
  *
