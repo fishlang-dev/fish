@@ -78,6 +78,7 @@ import { listening, nextChanges, received, SETTLE_MS, snapshot, watchedFiles, wa
 import { develop, HANDLERS_C, HOST_C, hostSource, stateShapes, type Handlers } from "./dev.fsh";
 import { cachedScript, keepScript, scriptBuildPath } from "./scripts.fsh";
 import { dialectOf, PULL_PROGRAM, tableTypes, type DbColumn } from "./dbpull.fsh";
+import { buildSiteOnce, notSite, watchSite } from "./site.fsh";
 import { type Kept } from "./incremental.fsh";
 import { checkedProgram, checkedSource, Queries, type Prepared } from "./queries.fsh";
 import { astDump, typesDump } from "./dumps.fsh";
@@ -3747,6 +3748,16 @@ function runScript(script: string, args: Ref<string[]>): i64 {
   return binary === undefined ? 1 : ranProgram(binary!, args);
 }
 
+// A site's program built as a script, or undefined, with why printed, when it doesn't build.
+function siteBinary(script: string): string | undefined {
+  try {
+    return scriptBinary(script);
+  } catch (e) {
+    console.error(`fishc site: ${(e as { message: string }).message}`);
+    return undefined;
+  }
+}
+
 // `fishc db pull`: the tables of the database `url` names as Fish types, printed or written to
 // `out`. The program reading them is kept under the cache, so only the first pull builds it.
 /** @throws {IoError} */
@@ -4113,6 +4124,18 @@ async function main(): Promise<void> {
   if (command === "db") {
     if (positionals.length !== 3 || positionals[1] !== "pull" || flags.some((k) => k !== "panic" && k !== "out")) fail(usageOf("db"));
     dbPull(positionals[2]!, values.out);
+  }
+  if (command === "site") {
+    const sub = positionals.length > 1 ? positionals[1] : "";
+    if ((sub !== "build" && sub !== "serve") || positionals.length > 3 || flags.some((k) => k !== "panic" && k !== "out" && (sub !== "serve" || k !== "port"))) fail(usageOf("site"));
+    const root = positionals.length > 2 ? positionals[2]! : ".";
+    const problem = notSite(root);
+    if (problem !== undefined) fail(`fishc site: ${problem!}`);
+    const siteOut = values.out ?? join(root, "dist");
+    if (sub === "build") process.exit(buildSiteOnce(root, siteOut, "build", siteBinary) === undefined ? 1 : 0);
+    const port = values.port ?? "3000";
+    if (!/^\d{1,5}$/.test(port) || (parseInt(port) ?? 0) > 65535) fail(`fishc site: '--port ${port}' isn't a port; give one from 0 to 65535, 0 for any free one`);
+    await watchSite(root, siteOut, port, siteBinary);
   }
   if (command === "bind") {
     if (positionals.length < 3 || positionals[1] !== "c" || flags.some((k) => k !== "panic" && k !== "out")) fail(usageOf("bind"));
