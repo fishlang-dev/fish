@@ -1,3 +1,5 @@
+import type { WriteStream } from "std:process";
+
 
 export function format(...args: string[]): string {
   return args.join(" ");
@@ -305,3 +307,92 @@ export function stripVTControlCharacters(str: string): string {
   return str.replace(/[\u001B\u009B][[\]()#;?]*(?:(?:(?:(?:;[-a-zA-Z\d\/\#&.:=?%@~_]+)*|[a-zA-Z\d]+(?:;[-a-zA-Z\d\/\#&.:=?%@~_]*)*)?(?:\u0007|\u001B\\|\u009C))|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-ntqry=><~]))/g, "");
 }
 
+
+// The style names Node's inspect.colors has, its aliases among them, and none, which adds nothing.
+export type StyleFormat = "reset" | "bold" | "dim" | "italic" | "underline" | "blink" | "inverse" | "hidden" | "strikethrough" | "doubleunderline" | "black" | "red" | "green" | "yellow" | "blue" | "magenta" | "cyan" | "white" | "bgBlack" | "bgRed" | "bgGreen" | "bgYellow" | "bgBlue" | "bgMagenta" | "bgCyan" | "bgWhite" | "framed" | "overlined" | "gray" | "redBright" | "greenBright" | "yellowBright" | "blueBright" | "magentaBright" | "cyanBright" | "whiteBright" | "bgGray" | "bgRedBright" | "bgGreenBright" | "bgYellowBright" | "bgBlueBright" | "bgMagentaBright" | "bgCyanBright" | "bgWhiteBright" | "grey" | "blackBright" | "bgGrey" | "bgBlackBright" | "faint" | "crossedout" | "strikeThrough" | "crossedOut" | "conceal" | "swapColors" | "swapcolors" | "doubleUnderline" | "none";
+
+const STYLE_NAMES = ["reset", "bold", "dim", "italic", "underline", "blink", "inverse", "hidden", "strikethrough", "doubleunderline", "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white", "bgBlack", "bgRed", "bgGreen", "bgYellow", "bgBlue", "bgMagenta", "bgCyan", "bgWhite", "framed", "overlined", "gray", "redBright", "greenBright", "yellowBright", "blueBright", "magentaBright", "cyanBright", "whiteBright", "bgGray", "bgRedBright", "bgGreenBright", "bgYellowBright", "bgBlueBright", "bgMagentaBright", "bgCyanBright", "bgWhiteBright", "grey", "blackBright", "bgGrey", "bgBlackBright", "faint", "crossedout", "strikeThrough", "crossedOut", "conceal", "swapColors", "swapcolors", "doubleUnderline"];
+// Each name's opening and closing SGR codes, in pairs, in the names' order.
+const STYLE_CODES: i64[] = [0, 0, 1, 22, 2, 22, 3, 23, 4, 24, 5, 25, 7, 27, 8, 28, 9, 29, 21, 24, 30, 39, 31, 39, 32, 39, 33, 39, 34, 39, 35, 39, 36, 39, 37, 39, 40, 49, 41, 49, 42, 49, 43, 49, 44, 49, 45, 49, 46, 49, 47, 49, 51, 54, 53, 55, 90, 39, 91, 39, 92, 39, 93, 39, 94, 39, 95, 39, 96, 39, 97, 39, 100, 49, 101, 49, 102, 49, 103, 49, 104, 49, 105, 49, 106, 49, 107, 49, 90, 39, 90, 39, 100, 49, 100, 49, 2, 22, 9, 29, 9, 29, 9, 29, 8, 28, 7, 27, 7, 27, 21, 24];
+
+declare function isatty(fd: i32): i32;
+
+function envSet(name: string): boolean {
+  return process.env[name] !== null;
+}
+
+function envText(name: string): string {
+  return process.env[name] ?? "";
+}
+
+// Node's getColorDepth() > 2 for a POSIX host: whether the environment says the terminal shows
+// more than two colors.
+function manyColors(): boolean {
+  if (envSet("FORCE_COLOR")) {
+    const forced = envText("FORCE_COLOR");
+    return forced === "" || forced === "1" || forced === "true" || forced === "2" || forced === "3";
+  }
+  if (envText("NODE_DISABLE_COLORS") !== "" || envText("NO_COLOR") !== "" || envText("TERM") === "dumb") return false;
+  if (envText("TMUX") !== "") return true;
+  if (envSet("TF_BUILD") && envSet("AGENT_NAME")) return true;
+  if (envSet("CI")) {
+    for (const ci of ["APPVEYOR", "BUILDKITE", "CIRCLECI", "DRONE", "GITEA_ACTIONS", "GITHUB_ACTIONS", "GITLAB_CI", "TRAVIS"]) if (envSet(ci)) return true;
+    return envText("CI_NAME") === "codeship";
+  }
+  if (envSet("TEAMCITY_VERSION")) return /^(9\.(0*[1-9]\d*)\.|\d{2,}\.)/.test(envText("TEAMCITY_VERSION"));
+  const program = envText("TERM_PROGRAM");
+  if (program === "iTerm.app" || program === "HyperTerm" || program === "MacTerm" || program === "Apple_Terminal") return true;
+  const term = envText("TERM");
+  if (term.includes("truecolor")) return true;
+  const lower = term.toLowerCase();
+  if (["eterm", "cons25", "console", "cygwin", "dtterm", "gnome", "hurd", "jfbterm", "konsole", "kterm", "mlterm", "mosh", "putty", "st", "rxvt-unicode-24bit", "terminator", "xterm-kitty"].includes(lower)) return true;
+  if (/ansi|color|linux|direct|^con[0-9]*x[0-9]|^rxvt|^screen|^xterm|^vt100|^vt220/.test(lower)) return true;
+  return envText("COLORTERM") !== "";
+}
+
+// Each reset of a style inside the text, short of its end, opens the style again, so an inner
+// styled span doesn't end the outer one; bold and dim, which share a reset, keep the reset too.
+function reopened(text: string, open: i64, close: i64): string {
+  const reset = "\u001b[" + String(close) + "m";
+  const again = (open === 1 || open === 2 ? reset : "") + "\u001b[" + String(open) + "m";
+  let out = "";
+  let from: i64 = 0;
+  let at = text.indexOf(reset);
+  while (at >= 0) {
+    const end = at + size(reset);
+    out += text.slice(from, at) + (end < size(text) ? again : reset);
+    from = end;
+    at = text.indexOf(reset, from);
+  }
+  return out + text.slice(from);
+}
+
+// Node's util.styleText: the text inside the format's SGR codes, or as it is when the stream
+// wouldn't show color, as FORCE_COLOR, NO_COLOR, TERM and whether it's a terminal decide.
+export function styleText(format: StyleFormat | StyleFormat[], text: string, options?: { validateStream?: boolean; stream?: WriteStream }): string {
+  if (options?.validateStream ?? true) {
+    const fd = options?.stream?.fd ?? 1;
+    let tty: i32 = 0;
+    unsafe {
+      tty = isatty(fd);
+    }
+    if (!(envSet("FORCE_COLOR") ? manyColors() : tty === 1 && manyColors())) return text;
+  }
+  let codes: i64[] = [];
+  const names: StyleFormat[] = typeof format === "string" ? [format] : format;
+  for (const name of names) {
+    if (name === "none") continue;
+    const at = STYLE_NAMES.indexOf(name);
+    codes.push(STYLE_CODES[(at * 2) as usize]);
+    codes.push(STYLE_CODES[(at * 2 + 1) as usize]);
+  }
+  let open = "";
+  let inner = text;
+  let close = "";
+  for (let i: usize = 0; i < codes.length; i += 2) {
+    open += "\u001b[" + String(codes[i]) + "m";
+    inner = reopened(inner, codes[i], codes[i + 1]);
+    close = "\u001b[" + String(codes[i + 1]) + "m" + close;
+  }
+  return open + inner + close;
+}

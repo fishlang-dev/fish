@@ -423,6 +423,99 @@ test("a property's parameters need their types written, as types it can generate
   }
 });
 
+function parameterized(): string {
+  return `function main() {}
+test.each([[1, 2, 3], [2, 3, 5], [2, 2, 5]])("%i + %i is %i", (a: i64, b: i64, sum: i64) => {
+  assert(a + b === sum);
+});
+test.each(["a", "bc"])("%p has a length", (s) => {
+  assert(s.length > 0);
+});
+test.each([{ name: "ann", age: 3 }, { name: "bo", age: 4 }])("$name is $age", ({ name, age }) => {
+  assert(name.length > 1 && age > 2);
+});
+test.each([[1], [2, 20]])("case %# of %$ with a default", async (n: i64, m: i64 = 10) => {
+  assert(m === n * 10);
+}, { timeout: 5000 });
+`;
+}
+
+test("test.each runs its body once per case, each case a test named from its values", () => {
+  const root = scratch("fish-each-");
+  try {
+    const dir = pkg(root, "each", [["src/main.fsh", parameterized()]]);
+    const got = fishcTest(dir, []);
+    assert(got.code === 1, `the run's exit code: ${shown(got)}`);
+    for (const name of ["1 + 2 is 3", "2 + 3 is 5", '"a" has a length', '"bc" has a length', '"ann" is 3', '"bo" is 4', "case 0 of 1 with a default", "case 1 of 2 with a default"]) assert(got.out.includes(`ok src/main.fsh > ${name}\n`), `'${name}' passes:\n${shown(got)}`);
+    assert(got.out.includes("FAIL src/main.fsh > 2 + 2 is 5\n"), `the failing case:\n${shown(got)}`);
+    assert(got.out.includes("8 passed, 1 failed\n"), `the counts:\n${shown(got)}`);
+    const listed = fishcTest(dir, ["2 + 3"]);
+    assert(listed.out.includes("ok src/main.fsh > 2 + 3 is 5\n1 passed, 0 failed\n"), `a filter picks one case:\n${shown(listed)}`);
+  } finally {
+    removed(root);
+  }
+});
+
+function hooked(): string {
+  return `function main() {}
+const SEEN = new Lock<string[]>([]);
+function note(what: string) {
+  SEEN.update((l) => { l.push(what); });
+}
+function seen(): string {
+  return SEEN.update((l) => l.join(","));
+}
+afterAll(() => {
+  console.log("after all saw " + seen());
+});
+beforeEach(async () => {
+  note("each");
+});
+beforeAll(() => {
+  note("all");
+});
+afterEach(() => {
+  note("after each");
+});
+test("sees what its hooks set up", () => {
+  assert(seen() === "all,each");
+});
+test("fails with every after hook run", () => {
+  note("test");
+  throw new Error("boom");
+});
+`;
+}
+
+function brokenSetup(): string {
+  return `beforeEach(() => {
+  throw new Error("setup failed");
+});
+afterEach(() => {
+  console.log("cleaned up");
+});
+test("never runs its body", () => {
+  console.log("body ran");
+});
+`;
+}
+
+test("hooks run around each test of their file, the after hooks even when a test or a before hook throws", () => {
+  const root = scratch("fish-hooks-");
+  try {
+    const dir = pkg(root, "hooks", [["src/main.fsh", hooked()], ["src/broken.fsh", brokenSetup()]]);
+    const got = fishcTest(dir, []);
+    assert(got.code === 1, `the run's exit code: ${shown(got)}`);
+    assert(got.out.includes("ok src/main.fsh > sees what its hooks set up\n"), `the hooks ran before the test:\n${shown(got)}`);
+    assert(got.out.includes("FAIL src/main.fsh > fails with every after hook run\nafter all saw all,each,test,after each\nError: [Error: boom]\n"), `the after hooks ran after a throw, in order:\n${shown(got)}`);
+    assert(got.out.includes("FAIL src/broken.fsh > never runs its body\ncleaned up\nError: [Error: setup failed]\n"), `a throwing before hook skips the test but not the after hooks:\n${shown(got)}`);
+    assert(!got.out.includes("body ran"), `the test's body didn't run:\n${shown(got)}`);
+    assert(got.out.includes("1 passed, 2 failed\n"), `the counts:\n${shown(got)}`);
+  } finally {
+    removed(root);
+  }
+}, { timeout: 60_000 });
+
 function documentedLib(): string {
   return `/** Adds two numbers.
  *
@@ -569,3 +662,25 @@ test("fishc test --failed reruns only the tests that failed last time and names 
   assert(refused.code === 2 && refused.err.includes("--failed runs every test"), shown(refused));
   removed(root);
 }, { timeout: 60_000 });
+
+test("expect().toMatchSnapshot() writes a snapshot the first run, fails on a change and is rewritten by --update", () => {
+  const root = scratch("fish-test-");
+  const source = (value: string, more: string) => `import { expect } from "std:test";\nfunction main() {}\ntest("shows", () => {\n  expect(${value}).toMatchSnapshot();\n${more}});\ntest("other", () => {\n  expect([1, 2]).toMatchSnapshot();\n});\n`;
+  const dir = pkg(root, "snaps", [["src/main.fsh", source("{ a: 1 }", '  expect("two").toMatchSnapshot();\n')]]);
+  const snap = join(dir, "src/__snapshots__/main.fsh.snap");
+  const stored = (shows: string) => `// Fish Snapshot v1\n\nexports[\`other 1\`] = \`[ 1, 2 ]\`;\n${shows}`;
+  const both = stored("\nexports[`shows 1`] = `{ a: 1 }`;\n\nexports[`shows 2`] = `'two'`;\n");
+  equal(fishcTest(dir, []), { code: 0, out: "ok src/main.fsh > shows\nok src/main.fsh > other\n2 passed, 0 failed\nsnapshots: 3 written\n", err: "" }, "the first run");
+  same(read(snap), both, "the snapshot file");
+  equal(fishcTest(dir, []), { code: 0, out: "ok src/main.fsh > shows\nok src/main.fsh > other\n2 passed, 0 failed\n", err: "" }, "a run that matches");
+  write(join(dir, "src/main.fsh"), source("{ a: 2 }", '  expect("two").toMatchSnapshot();\n'));
+  const changed = fishcTest(dir, []);
+  assert(changed.code === 1 && changed.out.startsWith("FAIL src/main.fsh > shows\n") && changed.out.includes("snapshot 1 doesn't match the one stored; run 'fishc test --update' to store the new one\n- { a: 1 }\n+ { a: 2 }\n"), shown(changed));
+  same(read(snap), both, "a failed match leaves the file");
+  equal(fishcTest(dir, ["--update", "shows"]), { code: 0, out: "ok src/main.fsh > shows\n1 passed, 0 failed\nsnapshots: 1 updated\n", err: "" }, "--update");
+  same(read(snap), stored("\nexports[`shows 1`] = `{ a: 2 }`;\n\nexports[`shows 2`] = `'two'`;\n"), "the updated file, the test not run kept");
+  write(join(dir, "src/main.fsh"), source("{ a: 2 }", ""));
+  equal(fishcTest(dir, ["-u"]), { code: 0, out: "ok src/main.fsh > shows\nok src/main.fsh > other\n2 passed, 0 failed\nsnapshots: 1 removed\n", err: "" }, "-u dropping a snapshot no longer made");
+  same(read(snap), stored("\nexports[`shows 1`] = `{ a: 2 }`;\n"), "the file after the drop");
+  removed(root);
+}, { timeout: 90_000 });

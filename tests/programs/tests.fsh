@@ -44,6 +44,93 @@ function main() {}
 // error: a test is written as
 test("a", (n: i64) => {});
 function main() {}
+// case: test_each_left_out
+// expect: 3
+test.each([[1, 2, 3], [2, 2, 4]])("%i + %i is %i", (a: i64, b: i64, sum: i64) => {
+  const n: i64 = "never built";
+});
+test.each([{ x: 1 }, { x: 2 }])("x is $x", ({ x }) => {
+  missing(x);
+});
+function main() {
+  console.log(1 + 2);
+}
+// case: test_each_cases_not_a_literal
+// error: test_each_cases_not_a_literal.fsh:3:1: error[E1106]: a parameterized test is written as 'test.each([...cases])("name", (a, b) => { ... })'
+const cases: i64[][] = [[1]];
+test.each(cases)("%i", (n: i64) => {});
+function main() {}
+// case: test_each_same_names
+// error: test_each_same_names.fsh:2:29: error[E1106]: two cases of this test are both named 'adds'; put a placeholder such as '%s' or '%#' in the name
+test.each([[1, 2], [3, 4]])("adds", (a: i64, b: i64) => {});
+function main() {}
+// case: test_each_name_shows_a_non_literal
+// error: a parameterized test's name can show only literal values
+const one: i64 = 1;
+test.each([[one], [2]])("n is %i", (n: i64) => {});
+function main() {}
+// case: test_each_too_few_values
+// error: test_each_too_few_values.fsh:2:20: error[E1106]: this case gives 1 value but the test takes 2; give each parameter a value, or a default
+test.each([[1, 2], [3]])("%#", (a: i64, b: i64) => {});
+function main() {}
+// case: test_each_rest_parameter
+// error: a parameterized test's parameter can't be a rest parameter
+test.each([[1, 2]])("%#", (...ns: i64[]) => {});
+function main() {}
+// case: hooks_left_out
+// expect: 3
+beforeAll(() => {
+  const n: i64 = "never built";
+});
+beforeEach(async () => {
+  missing();
+});
+afterEach(function () {
+  throw new Error("never built");
+});
+afterAll(() => {});
+test("adds", () => {
+  assert(1 + 2 === 3);
+});
+function main() {
+  console.log(1 + 2);
+}
+// case: hook_taking_a_parameter
+// error: hook_taking_a_parameter.fsh:2:1: error[E1106]: a hook is written as 'beforeEach(() => { ... })' at the top level of a test file
+beforeEach((n: i64) => {});
+function main() {}
+// case: hook_with_a_timeout
+// error: a hook is written as
+afterAll(() => {}, 5000);
+function main() {}
+// case: fixture_through_using
+// expect: open db
+// expect: query 1 on db
+// expect: close db
+class Db {
+  name: string;
+  constructor(name: string) {
+    this.name = name;
+    console.log(`open ${name}`);
+  }
+  query(n: i64): void {
+    console.log(`query ${n} on ${this.name}`);
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`close ${this.name}`);
+  }
+}
+function fixture(): Db {
+  return new Db("db");
+}
+test("queries", () => {
+  using db = fixture();
+  db.query(2);
+});
+function main() {
+  using db = fixture();
+  db.query(1);
+}
 // case: test_as_a_local_name
 // expect: 4
 function main() {
@@ -183,4 +270,10 @@ function main() {
 // error: is not assignable to parameter of type 'string'
 function main() {
   skip(5);
+}
+// case: snapshot_outside_a_test_run
+// panic: toMatchSnapshot compares with the snapshots 'fishc test' keeps, so it runs in a test that 'fishc test' runs
+import { expect } from "std:test";
+function main() {
+  expect({ a: 1 }).toMatchSnapshot();
 }

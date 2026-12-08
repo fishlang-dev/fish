@@ -889,6 +889,12 @@ void fsh_rt_once_end(int32_t *state) {
   __atomic_store_n(state, 2, __ATOMIC_RELEASE);
 }
 
+// blackBox's barrier: as far as the optimizer knows, the value at `at` is read and may be changed
+// here. The empty asm keeps that true even where link-time optimization inlines the call.
+void fsh_rt_black_box(void *at) {
+  __asm__ volatile("" : : "r"(at) : "memory");
+}
+
 // What tears the JS engine down, when the program has one, so what JS still holds, like Fish
 // callbacks, is freed before the leak check counts it; after a panic, values it left held keep
 // the engine from being torn down. Only a panic that ends the program counts: one a spawned task

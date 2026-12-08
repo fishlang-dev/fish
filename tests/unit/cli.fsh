@@ -332,6 +332,26 @@ test("fishc build --emit-asm and --emit-obj write the assembly or object beside 
   removed(root);
 }, { timeout: 60_000 });
 
+test("fishc build --emit-ast and --emit-types print the parsed tree and each expression's type", () => {
+  const root = scratch("fish-cli-");
+  const p = dir(root, "dump", [
+    ["tree.fsh", "const x = 1 + 2;\n"],
+    ["main.fsh", "function main() {\n  const x = 1 + 2;\n  console.log(x);\n}\n"],
+    ["bad.fsh", "function main() {\n  const x: string = 1;\n}\n"],
+  ]);
+  const ast = fishcIn(p, ["build", "tree.fsh", "--emit-ast"]);
+  assert(ast.code === 0 && ast.out.startsWith(`let 1:1\n  keyword: "const"\n`), `--emit-ast: ${ast.out}${ast.err}`);
+  assert(ast.out.includes("binary 1:11\n") && ast.out.includes(`op: "+"`), `--emit-ast: ${ast.out}`);
+  const types = fishcIn(p, ["build", "main.fsh", "--emit-types"]);
+  assert(types.code === 0 && types.out.includes("2:13  1 + 2: i64\n") && types.out.includes("3:15  x: i64\n"), `--emit-types: ${types.out}${types.err}`);
+  assert(!existsSync(join(p, "main")), "a binary was linked");
+  const bad = fishcIn(p, ["build", "bad.fsh", "--emit-types"]);
+  assert(bad.code === 1 && bad.err.includes("bad.fsh:2:"), `a type error: ${bad.err}`);
+  const both = fishcIn(p, ["build", "main.fsh", "--emit-ast", "--emit-types"]);
+  assert(both.code === 2 && both.err.includes("give one of them and a file"), `both: ${both.err}`);
+  removed(root);
+}, { timeout: 60_000 });
+
 type Stage = { stage: string; ms: f64; note: string | null };
 
 // Each `--timings` line as its stage, milliseconds and note, up to the table of files; the numbers
@@ -436,6 +456,46 @@ test("fishc parse parses a file without checking it, and reports a syntax error"
   removed(root);
 }, { timeout: 30_000 });
 
+test("fishc expand prints a file with its macros, decorators and derives expanded", () => {
+  const root = scratch("fish-cli-");
+  const program = [
+    "macro function withExtra(input: AstStmt): Ast[] {",
+    "  return [input, quote`function ${ident(\"extra\")}(): string { return \"made\"; }`, quote`function made(): i64 { return 5; }`];",
+    "}",
+    "@withExtra function three(): i64 { return 3; }",
+    "@derive(Eq, Json) class P { x: i64 = 1; }",
+    "function main() {}",
+    "",
+  ].join("\n");
+  const at = dir(root, "expand", [["main.fsh", program], ["bad.fsh", "@nope function f() {}\nfunction main() {}\n"]]);
+  const got = fishcIn(at, ["expand", "main.fsh"]);
+  assert(got.code === 0, `exited with ${got.code}: ${got.err}`);
+  for (const line of ["function three(): i64 {", "function extra(): string {", "  return \"made\";", "function made$m0(): i64 {", "  return 5;", "@derive(Json)", "  equals(other: Ref<this>): boolean {", "    return this.x === other.x;"]) {
+    assert(got.out.includes(`${line}\n`), `no '${line}' in:\n${got.out}`);
+  }
+  assert(!got.out.includes("@withExtra") && !got.out.includes("Eq"), `a decorator is left in:\n${got.out}`);
+  const bad = fishcIn(at, ["expand", "bad.fsh"]);
+  assert(bad.code === 1, `exited with ${bad.code}`);
+  assert(bad.err.includes("'nope' isn't a macro"), `stderr: ${bad.err}`);
+  ran(fishcIn(at, ["expand"]), 2, "", `${usageOf("expand")}\n`, "no file");
+  removed(root);
+}, { timeout: 60_000 });
+
+test("fishc type prints the type and declaration site at a position", () => {
+  const root = scratch("fish-cli-");
+  const program = ["function twice(n: i64): i64 { return n * 2; }", "", "function main() {", "  let total = twice(4);", "  console.log(total);", "}", ""].join("\n");
+  const at = dir(root, "type", [["main.fsh", program], ["bad.fsh", "function main() { let x: i64 = \"no\"; }\n"]]);
+  ran(fishcIn(at, ["type", "main.fsh:5:15"]), 0, "total: i64\ndefined at main.fsh:4:7\n", "", "a local's use");
+  const call = fishcIn(at, ["type", "main.fsh:4:15"]);
+  assert(call.code === 0 && call.out.includes("defined at main.fsh:1:10\n"), `a call: ${call.code} ${call.out} ${call.err}`);
+  const blank = fishcIn(at, ["type", "main.fsh:2:1"]);
+  assert(blank.code === 1 && blank.err.includes("nothing at main.fsh:2:1 has a type"), `a blank line: ${blank.code} ${blank.err}`);
+  const bad = fishcIn(at, ["type", "bad.fsh:1:23"]);
+  assert(bad.code === 1 && bad.err.includes("bad.fsh:1:"), `a file that doesn't check: ${bad.code} ${bad.err}`);
+  ran(fishcIn(at, ["type", "main.fsh"]), 2, "", `${usageOf("type")}\n`, "no position");
+  removed(root);
+}, { timeout: 60_000 });
+
 test("fishc --version prints the version fish.toml gives", () => {
   const root = scratch("fish-cli-");
   const toml = read(join(import.meta.dir, "..", "..", "fish.toml"));
@@ -474,7 +534,7 @@ test("completions read each command's flags from its usage lines", () => {
   same(flagsOf("explain-borrows").join(" "), "--fn --line --json --html", "explain-borrows");
   same(flagsOf("fmt").join(" "), "-p --check --exclude", "fmt, whose '-' reads stdin");
   same(flagsOf("run").slice(0, 3).join(" "), "--release --overflow-checks -g", "run, whose '--' passes the program's arguments");
-  same(flagsOf("test").join(" "), "-p --release --offline --timeout --jobs --shard --repeat --failed --fail-on-skip --no-doc --seed --sim --seeds --show-output --comptime-steps --comptime-depth --watch --interpret --coverage --coverage-reporter -g -o", "test");
+  same(flagsOf("test").join(" "), "-p --release --offline --timeout --jobs --shard --repeat --failed --fail-on-skip -u --update --no-doc --seed --sim --seeds --show-output --comptime-steps --comptime-depth --watch --interpret --coverage --coverage-reporter -g -o", "test");
   assert(flagsOf("build").includes("--panic") && flagsOf("build").includes("--pgo-instrument") && flagsOf("build").includes("--mobile"), `build: ${flagsOf("build").join(" ")}`);
   assert(completionScript("powershell") === undefined, "a shell with no script");
 }, { timeout: 30_000 });
@@ -485,7 +545,7 @@ test("fishc completions prints bash's script, which completes commands, flags an
   const script = fishcIn(at, ["completions", "bash"]);
   ran(script, 0, completionScript("bash")!, "", "fishc completions bash");
   const file = join(dir(root, "script", [["fishc.bash", script.out]]), "fishc.bash");
-  same(bashOffers(file, at, ["ex"]), "explain\nexplain-borrows\n", "commands");
+  same(bashOffers(file, at, ["ex"]), "expand\nexplain\nexplain-borrows\n", "commands");
   same(bashOffers(file, at, ["a"]), "add\nallocs\napp.fsh\n", "commands and scripts");
   same(bashOffers(file, at, ["help", "comp"]), "completions\n", "help's command");
   same(bashOffers(file, at, ["explain-borrows", "app.fsh", "--"]), "--fn\n--html\n--json\n--line\n", "explain-borrows' flags");

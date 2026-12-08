@@ -1,4 +1,4 @@
-import type { SqlSchemaFile, Category } from "./compilation.fsh";
+import { readsFor, type SqlSchemaFile, type Category } from "./compilation.fsh";
 import { checkQuery, parseSchema, type SqlType } from "./sql.fsh";
 import { stdModuleAt, textAt } from "./program.fsh";
 import { rustClassOf } from "./rust.fsh";
@@ -9,17 +9,20 @@ import type { Expr, Param, Span, TypeNode } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { fields } from "./resolve.fsh";
 import { ASYNC_DISPOSE, DISPOSE, ITERATOR, isNumeric, type DynType, type InterfaceType, type Typing } from "./typing.fsh";
-import type { DynRecord, ArrayType, Bound, ClassType, ClosureType, FunctionType, ObjectType, RefType, Type } from "./typing.fsh";
+import type { DynRecord, ArrayType, Bound, ClassType, ClosureType, Field, FunctionType, ObjectType, RefType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { isIteratorKey } from "./keys.fsh";
 import { STD_BASE } from "./std.fsh";
 import { parseArgsArgs, typedParseArgs, writtenFields } from "./parseargs.fsh";
+import { loadEnvCall } from "./loadenv.fsh";
+import { objectsCall, parseCsvCall, recordsCall } from "./csv.fsh";
+import { parseTomlCall, readTextNow, tomlConstant, tomlShape } from "./tomlread.fsh";
 import { holesOf, quoted } from "./quote.fsh";
 import { holdsNull } from "./defaults.fsh";
 import type { BodyId, LocalId, Body } from "./arenas.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneParam, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
-import { ARGUMENT_MISMATCH, type Call, type Context, arity, genericIn, boundFunction, callNode, cloneElements, cloneTypeNodes, disposedByHand, isArray, isRefType, keyText, kindOf, notByHand, optionalFunction, printable, recOf, stringLike, unformattable, withArgs, constParams } from "./context.fsh";
+import { ARGUMENT_MISMATCH, type Call, type Context, arity, renumbered, spanned, genericIn, boundFunction, callNode, cloneElements, cloneTypeNodes, disposedByHand, isArray, isRefType, keyText, kindOf, notByHand, optionalFunction, printable, recOf, stringLike, unformattable, withArgs, constParams } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -211,6 +214,20 @@ export class Calls<C extends Context> {
       const made = this.ctx.tables().rewrites.replace(e, typed.call);
       return { type: this.ctx.value(made), what: "'parseArgs'" };
     }
+    // std:env's `loadEnv<T>()` reads each field of T from the variable of its name.
+    if (target !== undefined && target.name.replace(/-fsh\d+$/, "") === "loadEnv" && stdModuleAt(this.ctx.tables().files, target.start) === "std:env") {
+      if (e.optional) throw new CompileError("E0505", "'loadEnv' is always there, so it is called without '?.'", e.start, e.end);
+      if (e.typeArgs.length !== 1) throw new CompileError("E0504", "'loadEnv' takes the type to read as its type argument, as in loadEnv<Config>()", e.start, e.end);
+      const members = writtenFields(e.typeArgs[0]!, this.ctx.decls(), "'loadEnv<T>()'");
+      const tb = this.ctx.tables();
+      const made = tb.rewrites.replace(e, loadEnvCall(tb.ids, e, members, target.name));
+      return { type: this.ctx.value(made), what: "'loadEnv'" };
+    }
+    // std:csv's `parseCsv<Row>(text)` and `toCsv(rows)` read and write by the fields of the rows' type.
+    const csv = target !== undefined && stdModuleAt(this.ctx.tables().files, target.start) === "std:csv" ? target.name.replace(/-fsh\d+$/, "") : undefined;
+    if (csv === "parseCsv" || csv === "toCsv") return this.csvCall(e, csv!, target!.name);
+    // std:toml's `parseToml<T>(text)` reads by the fields of T, while compiling when it can.
+    if (target !== undefined && target.name.replace(/-fsh\d+$/, "") === "parseToml" && stdModuleAt(this.ctx.tables().files, target.start) === "std:toml") return this.tomlCall(e, target.name);
     // `parseArgs(config)` calls std's port with the arguments its literal says, once.
     if (util === "parseArgs" && !this.ctx.view().parsedArgs.has(e)) {
       if (e.optional) throw new CompileError("E0505", "'parseArgs' is always there, so it is called without '?.'", e.start, e.end);
@@ -222,6 +239,82 @@ export class Calls<C extends Context> {
     }
     return this.calleeUtil(e, target?.bodyId, util);
   }
+  // `parseToml<T>(text)` as a constant of T when the text is a literal or std:comptime's readText of
+  // a file, read while compiling, and otherwise as std's reader of T's fields.
+  /** @throws {CompileError} */
+  private tomlCall(this: Mut<this>, e: Ref<Call>, stub: string): { type: Type; what: string } {
+    if (e.optional) throw new CompileError("E0505", "'parseToml' is always there, so it is called without '?.'", e.start, e.end);
+    if (e.typeArgs.length !== 1) throw new CompileError("E0504", "'parseToml' takes the type to read as its type argument, as in parseToml<Config>(text)", e.start, e.end);
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw new CompileError("E0504", "'parseToml<T>(text)' takes the TOML text to read", e.start, e.end);
+    const shape = tomlShape(e.typeArgs[0]!, this.ctx.decls());
+    const arg: Ref<Expr> = e.args[0]!;
+    let text: string | undefined = undefined;
+    let where = "this TOML";
+    if (arg.kind === "string") text = arg.value;
+    else if (arg.kind === "template" && arg.exprs.length === 0) text = arg.quasis[0]!;
+    else if (arg.kind === "call" && arg.callee.kind === "ident" && arg.args.length === 1 && arg.args[0]!.kind === "string") {
+      const named = this.ctx.view().arenas.bodyOf(this.ctx.byName().get(arg.callee.name));
+      const path: Ref<Expr> = arg.args[0]!;
+      if (named !== undefined && named.name.replace(/-fsh\d+$/, "") === "readText" && stdModuleAt(this.ctx.tables().files, named.start) === "std:comptime" && path.kind === "string") {
+        text = readTextNow(readsFor(this.ctx.view(), arg.start), path.value, arg);
+        where = `'${path.value}'`;
+      }
+    }
+    const tb = this.ctx.tables();
+    const made = tb.rewrites.replace(e, text === undefined ? parseTomlCall(tb.ids, e, shape, stub) : tomlConstant(tb.ids, e, shape, text!, where));
+    return { type: this.ctx.value(made), what: "'parseToml'" };
+  }
+
+  // `parseCsv<Row>(text)` as std's reader of the rows' fields, and `toCsv(rows)` as std's writer of
+  // string-array records or of the fields of objects or instances: an object type's in its sorted
+  // order, as `Object.keys` gives them, an instance's public ones in declaration order.
+  /** @throws {CompileError} */
+  private csvCall(this: Mut<this>, e: Ref<Call>, which: string, stub: string): { type: Type; what: string } {
+    const what = `'${which}'`;
+    if (e.optional) throw new CompileError("E0505", `${what} is always there, so it is called without '?.'`, e.start, e.end);
+    if (which === "parseCsv") {
+      if (e.typeArgs.length !== 1) throw new CompileError("E0504", "'parseCsv' takes the row type as its type argument, as in parseCsv<Row>(text)", e.start, e.end);
+      const members = writtenFields(e.typeArgs[0]!, this.ctx.decls(), "'parseCsv<Row>(text)'");
+      const tb = this.ctx.tables();
+      const made = tb.rewrites.replace(e, parseCsvCall(tb.ids, e, members, stub));
+      return { type: this.ctx.value(made), what };
+    }
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw new CompileError("E0504", "'toCsv' takes the rows to write", e.start, e.end);
+    const rows: Ref<Expr> = e.args[0]!;
+    const probe = spanned(renumbered(cloneExpr(rows), this.ctx.tables().ids), rows);
+    const read = this.ctx.read(probe);
+    let held = this.ctx.tables().typing.unfolded(read);
+    const ref = recOf(this.typing(), held);
+    if (ref?.kind === "ref") held = ref.to;
+    const array = recOf(this.typing(), held);
+    if (array?.kind !== "array") throw new CompileError("E0504", `'toCsv' writes an array of rows, not '${this.typing().show(held)}'`, rows.start, rows.end);
+    const element = array.element;
+    const inner = recOf(this.typing(), element);
+    if (inner?.kind === "array" && inner.element === "string") {
+      const tb = this.ctx.tables();
+      const made = tb.rewrites.replace(e, recordsCall(tb.ids, e, stub));
+      return { type: this.ctx.value(made), what };
+    }
+    let all: Field[] = [];
+    if (inner?.kind === "object" && !this.typing().isTuple(element)) for (const f of inner.fields) all.push({ ...f });
+    else if (inner?.kind === "class") all = this.typing().allFields(element as ClassType);
+    else throw new CompileError("E0504", `'toCsv' writes rows that are objects, class instances or string arrays, not '${this.typing().show(element)}'`, rows.start, rows.end);
+    let fields: Field[] = [];
+    let optional: boolean[] = [];
+    for (const f of all) {
+      if ((f.access ?? "public") !== "public") continue;
+      const present = this.ctx.tables().typing.withoutNull(f.type);
+      const base = this.typing().widenLet(present);
+      if (base !== "string" && base !== "boolean" && !isNumeric(base)) throw new CompileError("E0504", `'toCsv' writes fields that are strings, booleans or numbers, or their Options; '${f.name}' is '${this.typing().show(f.type)}'`, rows.start, rows.end);
+      optional.push(this.typing().isOption(f.type));
+      fields.push({ ...f });
+    }
+    if (fields.length === 0) throw new CompileError("E0504", `'${this.typing().show(element)}' has no public fields, so 'toCsv' would write no columns`, rows.start, rows.end);
+    const tb = this.ctx.tables();
+    const made = tb.rewrites.replace(e, objectsCall(tb.ids, e, fields, optional, stub));
+    return { type: this.ctx.value(made), what };
+  }
+
 
   // A package's function declared with several signatures is checked against the first that
   // takes the arguments, as TypeScript picks one; an overloaded function against its overloads.

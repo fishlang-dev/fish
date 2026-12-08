@@ -29,6 +29,13 @@ const TRACE_SPANS = readText("src/std/trace-spans.fsh");
 // code.
 const TRACE_NONE = readText("src/std/trace-none.fsh");
 
+// Counters, gauges and histograms, in a program that imports std:metrics, whose module wraps them:
+// std's own state, so serve records each request into it.
+const METRICS = readText("src/std/metrics.fsh");
+
+// The hooks serve calls from METRICS, as stubs, in a program that serves without std:metrics.
+const METRICS_NONE = readText("src/std/metrics-none.fsh");
+
 // fetch, whose URLs the URL library's parser reads.
 const FETCH = readText("src/std/fetch.fsh");
 
@@ -46,11 +53,11 @@ const BYTE_STATICS = ["fromBase64", "fromHex"];
 const URL_NAMES = ["URL", "URLSearchParams"];
 const STREAM_NAMES = ["ReadableStream", "WritableStream", "ReadableStreamDefaultReader", "WritableStreamDefaultWriter", "ReadableStreamDefaultController", "ReadableStreamReadResult", "UnderlyingSource", "UnderlyingSink"];
 // std's names a program may declare its own of, which std's own code then reaches under another.
-const HIDDEN_NAMES = [...URL_NAMES, "TypeError", "Date", "RangeError", "Html", "File", "FormData", "lastError"];
+const HIDDEN_NAMES = [...URL_NAMES, "TypeError", "Date", "RangeError", "Html", "File", "FormData", "lastError", "Session"];
 // std's top-level names for its own code: a program can't use them as std means them, so no
 // suggestion offers them.
 export const STD_INTERNAL = new Set(["Http1", "HttpHead", "serveConnection", "Http2", "Http2Hpack", "Http2Stream"]);
-const HTTP_NAMES = ["fetch", "serve", "HttpServer", "Router", "StateRouter", "RouteParams", "IntoResponse", "ServerWebSocket", "WebSocketSender", "WebSocketOptions", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit", "FormData", "File", "FormDataEntryValue"];
+const HTTP_NAMES = ["fetch", "serve", "HttpServer", "Router", "StateRouter", "RouteParams", "IntoResponse", "ServerWebSocket", "WebSocketSender", "WebSocketOptions", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit", "FormData", "File", "FormDataEntryValue", "Session"];
 
 // The std functions whose bodies differ per program: they go with the program's own code.
 export function programMade(name: string): boolean {
@@ -203,6 +210,38 @@ export const STD_MODULES: Record<string, string> = {
   compress: readText("src/std/modules/compress.fsh"),
   // CORS for a Router, imported as std:cors, as Hono's cors middleware.
   cors: readText("src/std/modules/cors.fsh"),
+  // Rate limiting for a Router, imported as std:ratelimit: token buckets per key in process memory.
+  ratelimit: readText("src/std/modules/ratelimit.fsh"),
+  // An in-process cache, imported as std:cache: LRU eviction, TTLs and one load per missing key.
+  cache: readText("src/std/modules/cache.fsh"),
+  // Idempotency keys for a Router, imported as std:idempotency: first responses stored in process
+  // memory and replayed.
+  idempotency: readText("src/std/modules/idempotency.fsh"),
+  // Request deadlines for a Router, imported as std:timeout: the request's signal aborted and 503 answered.
+  timeout: readText("src/std/modules/timeout.fsh"),
+  // ETags for a Router's dynamic responses, imported as std:etag: body hashes, and 304 for a match.
+  etag: readText("src/std/modules/etag.fsh"),
+  // Webhook signatures checked, imported as std:webhook: HMACs compared in constant time, per provider.
+  webhook: readText("src/std/modules/webhook.fsh"),
+  // Email sent over SMTP, imported as std:smtp: Nodemailer's createTransport and sendMail, with
+  // STARTTLS or TLS from the start, and AUTH PLAIN or LOGIN.
+  smtp: readText("src/std/modules/smtp.fsh"),
+  // Fixed-point decimals for money, imported as std:decimal: an i128 mantissa and a scale of 0 to 28.
+  decimal: readText("src/std/modules/decimal.fsh"),
+  // CSV as RFC 4180 writes it, imported as std:csv: typed rows by the header's names, writing, and
+  // a reader fed line by line.
+  csv: readText("src/std/modules/csv.fsh"),
+  // TOML 1.0 read into a typed object, imported as std:toml: fishc's own parser, then the reader.
+  toml: readText("src/toml.fsh") + readText("src/std/modules/toml.fsh"),
+  // Sessions for a Router, imported as std:session: req.session over a signed cookie, kept in
+  // process memory or Redis.
+  session: readText("src/std/modules/session.fsh"),
+  // CSRF protection for a Router, imported as std:csrf: a token in the session, checked on unsafe
+  // methods, bearer-token requests exempt.
+  csrf: readText("src/std/modules/csrf.fsh"),
+  // Security headers for a Router, imported as std:security: helmet's HSTS, nosniff,
+  // Referrer-Policy and frame options, and an opt-in Content-Security-Policy.
+  security: readText("src/std/modules/security.fsh"),
   child_process: readText("src/std/modules/child_process.fsh"),
   // TLS client streams as a global module: tls.connect gives a TcpStream whose bytes are
   // encrypted, once the handshake has verified the server's certificate.
@@ -220,6 +259,13 @@ export const STD_MODULES: Record<string, string> = {
   // statements with parameters bound apart from their text, and rows read by column name into a
   // type, as the postgres module reads them.
   sqlite: readText("src/std/modules/sqlite.fsh"),
+  // Numbered SQL files applied once in order, imported as std:migrations: read from a directory
+  // at run time, or embedded with std:comptime's readText; Pool.migrate and Database.migrate
+  // apply them.
+  migrations: readText("src/std/modules/migrations.fsh"),
+  // A job queue's shared types, imported as std:jobs: PostgresQueue (std:postgres) and SqliteQueue
+  // (std:sqlite) keep its jobs in the table fish_jobs, with retries and dead letters.
+  jobs: readText("src/std/modules/jobs.fsh"),
   // Tar archives, read an entry at a time and written from files, imported as std:tar.
   tar: readText("src/std/modules/tar.fsh"),
   // Zip archives, read through their central directory and written deflated, as std:zip.
@@ -237,9 +283,19 @@ export const STD_MODULES: Record<string, string> = {
   // __ methods of Durable.
   durable: readText("src/std/modules/durable.fsh"),
   log: readText("src/std/modules/log.fsh"),
+  // Typed configuration from the environment and a .env file, imported as std:env.
+  env: readText("src/std/modules/env.fsh"),
+  // Prometheus counters, gauges and histograms, imported as std:metrics, over METRICS's state.
+  metrics: readText("src/std/modules/metrics.fsh"),
   trace: readText("src/std/modules/trace.fsh"),
   // Files mapped into memory read-only, imported as std:mmap.
   mmap: readText("src/std/modules/mmap.fsh"),
+  // expect(value).toMatchSnapshot(), comparing with the snapshots fishc test keeps, imported as
+  // std:test.
+  test: readText("src/std/modules/test.fsh"),
+  // testClient(router), sending requests to a Router in process through its handle, imported as
+  // std:testclient; a module of its own so std:test's users don't get the HTTP server.
+  testclient: readText("src/std/modules/testclient.fsh"),
   // Live snapshot of active async tasks, imported as std:inspect.
   inspect: readText("src/std/modules/inspect.fsh"),
   // Deterministic simulation controls, imported as std:sim. Active when FISH_SIM_SEED is set.
@@ -271,7 +327,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "query", "s3", "log", "durable", "mcu", "comptime", "mmap"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "csv", "toml", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "test", "migrations", "testclient", "jobs"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
@@ -320,6 +376,8 @@ const NOTIFY = readText("src/std/notify.fsh");
 const WAIT_GROUP = readText("src/std/wait-group.fsh");
 // skip, in a program that names it and doesn't declare it.
 const SKIP = readText("src/std/skip.fsh");
+// blackBox, in a program that names it and doesn't declare it.
+const BLACK_BOX = readText("src/std/black-box.fsh");
 const SUPERVISE = readText("src/std/supervise.fsh");
 const SCHEDULE = readText("src/std/schedule.fsh");
 // How serve runs for a build target with a server of its own, one of three: a socket's, as here,
@@ -347,7 +405,7 @@ const PLATFORM_DEV = readText("src/std/platform-dev.fsh");
 // the handlers loaded last. The fishdev_host_* functions are the host's C glue.
 const DEV_HOST = readText("src/std/dev-host.fsh");
 
-export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP;
+export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + METRICS + METRICS_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP + BLACK_BOX;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -362,7 +420,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // Each of std's sections, in the order STD_SOURCE joins them, parsed only when needed.
   let sections: Part[] = [];
   let from: usize = 0;
-  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP]) {
+  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, METRICS, METRICS_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP, BLACK_BOX]) {
     sections.push({ index: sections.length, start: from, end: from + text.length, loaded: false, statements: [] });
     from += text.length;
   }
@@ -371,6 +429,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   let tracing = sections.shift()!;
   let spans = sections.shift()!;
   let noSpans = sections.shift()!;
+  let metering = sections.shift()!;
+  let noMetering = sections.shift()!;
   let fetching = sections.shift()!;
   let served = sections.shift()!;
   let core = sections.shift()!;
@@ -406,6 +466,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   let dev = sections.shift()!;
   let devHost = sections.shift()!;
   let skipping = sections.shift()!;
+  let blackBoxes = sections.shift()!;
   // A serverless or edge target's serve answers through its platform, which reads its requests
   // with fetch or from standard input.
   const target = compilation.session.build?.triple ?? "";
@@ -430,6 +491,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // The std:trace module's code names __traceOn, and what it wraps is sent through Http1.
   const devHostUsed = uses(compilation, seen, devHost, ["__devHost"]);
   const httpUsed = devHostUsed || uses(compilation, seen, http, [...HTTP_NAMES, "__traceOn", "__logRequest"]);
+  // std:metrics' module names __metricsRender, and its handler a Response.
+  const metered = uses(compilation, seen, metering, ["__metricsRender"]);
   const fetchUsed = httpUsed && (lambdaBuild || uses(compilation, seen, fetching, ["fetch"]));
   // Only a program that serves or imports std:trace can have a span open, so only it gets the
   // hooks that record spans; every other one gets their stubs.
@@ -467,6 +530,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
     else if (devBuild) take(compilation, chosen, dev);
     else take(compilation, chosen, sockets);
   }
+  if (metered) take(compilation, chosen, metering);
+  else if (httpUsed) take(compilation, chosen, noMetering);
   if (devHostUsed) take(compilation, chosen, devHost);
   if (fetchUsed) take(compilation, chosen, fetching);
   // std:postgres and std:sqlite's code calls __traceQuery.
@@ -505,6 +570,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   if (uses(compilation, seen, waitGroups, ["WaitGroup"])) take(compilation, chosen, waitGroups);
   if (uses(compilation, seen, supervising, ["supervise"])) take(compilation, chosen, supervising);
   if (uses(compilation, seen, skipping, ["skip"])) take(compilation, chosen, skipping);
+  if (uses(compilation, seen, blackBoxes, ["blackBox"])) take(compilation, chosen, blackBoxes);
   if (scheduled) take(compilation, chosen, scheduling);
   // A C function the program declares already, as a std module it imports may, is declared once.
   if (seen.foreign.size > 0) chosen = chosen.filter((s) => !declaredNames(s).some((n) => sameForeign(seen.foreign, s, n)));
