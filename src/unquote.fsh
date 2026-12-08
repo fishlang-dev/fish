@@ -2,7 +2,7 @@
 // A value a macro made while compiling, of an `Ast` type, as the syntax tree it stands for: each
 // record a node of its kind, its fields read by name, an absent part `undefined`, and a node made
 // from one given a fresh id once its parts have theirs.
-import type { Value } from "./comptime.fsh";
+import type { Value } from "./compilation.fsh";
 import { nextId, type Ids } from "./ids.fsh";
 import type { TypeNode, Expr, Stmt, TupleElement, PropertyName, TypeMember, ObjectProp, Modifier, ClassNode, ClassMember, Param, Pattern, MatchArm, PatternProp, Specifier, EnumMember, SwitchCase, Declarator, TypeParam, TypeAlias, Interface, JsName, Func, BinaryOp, UnaryOp, AssignOp } from "./parser.fsh";
 

@@ -9,10 +9,10 @@ import { firstLine, git as run } from "./git.fsh";
 import { openIndex, registryUrl, resolveVersions, Unresolved, type Index, type IndexEntry, type Request } from "./registry_index.fsh";
 import { parseRange, parseVersion, satisfies } from "./semver.fsh";
 import { untar, type TarFile } from "./tar.fsh";
-import { cacheDir } from "./mathlib.fsh";
 import type { Locking } from "./program.fsh";
-import { fieldError, findManifest, inManifest, loadManifest, MANIFEST, parseToml, type Dependency, type Manifest, type Table, type TomlValue } from "./manifest.fsh";
-import { workspaceOf } from "./workspace.fsh";
+import { fieldError, findManifest, inManifest, MANIFEST, parseToml, type Dependency, type Manifest, type Table, type TomlValue } from "./manifest.fsh";
+import { workspaceOf, loadManifest } from "./workspace.fsh";
+import { cacheDir } from "./target.fsh";
 
 // A Fish package of a program: its manifest, its real directory, the packages its dependencies
 // name, by the names it imports them under, each by its directory, and for one from git, the

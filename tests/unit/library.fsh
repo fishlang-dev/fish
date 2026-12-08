@@ -88,7 +88,7 @@ function write(path: string, contents: string): void {
   }
 }
 
-function readText(path: string): string {
+function readTextFile(path: string): string {
   try {
     return readFileSync(path, "utf8");
   } catch (e) {
@@ -180,7 +180,7 @@ test("a panic in a shared library's export aborts instead of unwinding into C, b
 
 test("the header declares each export in C's types", () => {
   const tmp = scratch("fish-library-");
-  const header = readText(join(library(tmp, "static"), "mathy.h"));
+  const header = readTextFile(join(library(tmp, "static"), "mathy.h"));
   for (const line of ["int32_t add(int32_t a, int32_t b);", "bool isEven(uint8_t n);", "double scale(double x, float by);", "void fill(uint8_t *at, size_t count, uint8_t value);", "int32_t first(const int32_t *at);", "void greet(void);", 'extern "C" {']) {
     assert(header.includes(line), `the header has no ${line}:\n${header}`);
   }
@@ -194,7 +194,7 @@ test("two Fish libraries link into one C program, from C and C++", () => {
   write(join(dir, "lb.fsh"), "function helper(n: i64): i64 { return n * 100; }\nexport function fromB(n: i64): i64 { return helper(n); }\nexport function pp(a: Ptr<Ptr<u8>>, b: Ptr<MutPtr<u8>>, c: MutPtr<MutPtr<u8>>, int: i64): i64 { return int; }\n");
   buildLibrary(join(dir, "la.fsh"), join(dir, "la"), "static");
   buildLibrary(join(dir, "lb.fsh"), join(dir, "1lb"), "static");
-  const header = readText(join(dir, "1lb.h"));
+  const header = readTextFile(join(dir, "1lb.h"));
   assert(header.includes("int64_t pp(const uint8_t *const *a, uint8_t *const *b, uint8_t **c, int64_t);"), `1lb.h:\n${header}`);
   assert(header.includes("#ifndef FISH_1LB_H"), `1lb.h has no guard:\n${header}`);
   const program = '#include <stdio.h>\n#include "la.h"\n#include "1lb.h"\nint main(void) { uint8_t *rows[1] = {0}; printf("%lld %lld %lld\\n", (long long)fromA(1), (long long)fromB(1), (long long)pp(0, rows, rows, 7)); return 0; }\n';
@@ -264,7 +264,7 @@ test("a library in several files gives C only its entry file's exports", () => {
   write(join(dir, "util.fsh"), "export function twice(n: i64): i64 { return n * 2; }\n");
   write(join(dir, "main.c"), '#include <stdio.h>\n#include "api.h"\nint main(void) { printf("%lld\\n", (long long)quad(3)); return 0; }\n');
   buildLibrary(join(dir, "api.fsh"), join(dir, "api"), "static");
-  const header = readText(join(dir, "api.h"));
+  const header = readTextFile(join(dir, "api.h"));
   assert(header.includes("int64_t quad(int64_t n);"), `api.h:\n${header}`);
   assert(!header.includes("twice"), `api.h names twice:\n${header}`);
   const clang = spawnSync("clang", [join(dir, "main.c"), join(dir, "libapi.a"), "-lm", "-o", join(dir, "prog")]);
@@ -277,7 +277,7 @@ test("a library's export list names C functions, and a re-export in its entry is
   const dir = scratch("fish-library-");
   write(join(dir, "api.fsh"), "function quad(n: i64): i64 { return n * 4; }\nexport { quad };\n");
   buildLibrary(join(dir, "api.fsh"), join(dir, "api"), "static");
-  const header = readText(join(dir, "api.h"));
+  const header = readTextFile(join(dir, "api.h"));
   assert(header.includes("int64_t quad(int64_t n);"), `api.h:\n${header}`);
   write(join(dir, "re.fsh"), 'export { quad } from "./api";\n');
   const re = fishc(dir, ["build", join(dir, "re.fsh"), "--lib=static", "-o", join(dir, "re")]);
@@ -291,9 +291,9 @@ test("a library is written with a pkg-config file and a CMake config that C buil
   write(join(dir, "mathy.fsh"), "export function add(a: i32, b: i32): i32 {\n  return a + b;\n}\n");
   write(join(dir, "main.c"), '#include <stdio.h>\n#include "mathy.h"\nint main(void) { printf("%d\\n", add(2, 40)); return 0; }\n');
   buildLibrary(join(dir, "mathy.fsh"), join(dir, "mathy"), "static");
-  const pc = readText(join(dir, "mathy.pc"));
+  const pc = readTextFile(join(dir, "mathy.pc"));
   assert(pc.includes("prefix=${pcfiledir}\n") && pc.includes("Version: 1.2.3\n") && pc.includes("Libs: -L${libdir} -lmathy -lm"), `mathy.pc:\n${pc}`);
-  const cmake = readText(join(dir, "mathyConfig.cmake"));
+  const cmake = readTextFile(join(dir, "mathyConfig.cmake"));
   assert(cmake.includes("add_library(mathy::mathy STATIC IMPORTED)") && cmake.includes('IMPORTED_LOCATION "${CMAKE_CURRENT_LIST_DIR}/libmathy.a"'), `mathyConfig.cmake:\n${cmake}`);
   if (Bun.which("pkg-config") !== null) {
     const flags = spawnSync("sh", ["-c", `PKG_CONFIG_PATH='${dir}' pkg-config --cflags --libs mathy`]);
@@ -366,14 +366,14 @@ int main(int argc, char **argv) {
 }
 `);
   buildLibrary(join(dir, "shapes.fsh"), join(dir, "shapes"), "static");
-  const header = readText(join(dir, "shapes.h"));
+  const header = readTextFile(join(dir, "shapes.h"));
   for (const want of ["typedef struct Point Point;\nstruct Point {\n  int32_t x;\n  int32_t y;\n};", "  int32_t size[2];", "  const Box *next;", "typedef enum Color {\n  Color_Red = 0,\n  Color_Blue = 5,\n  Color_Back = -3,\n} Color;", "Point moved(Point p, int32_t by);", "int64_t area(Box b);", "const Box *same(const Box *b);", "Color next(Color c);"]) {
     assert(header.includes(want), `shapes.h lacks ${want}:\n${header}`);
   }
   assert(header.indexOf("struct Point {") < header.indexOf("struct Box {"), `Point after Box:\n${header}`);
   const builds: [string, string][] = [["main.c", "clang"], ["main.cpp", "clang++"]];
   for (const [file, compiler] of builds) {
-    if (file === "main.cpp") write(join(dir, file), readText(join(dir, "main.c")).replace("Box b = { { 1, 0 }, { 3, 4 }, 0 };", "Box b = { { 1, 0 }, { 3, 4 }, nullptr };"));
+    if (file === "main.cpp") write(join(dir, file), readTextFile(join(dir, "main.c")).replace("Box b = { { 1, 0 }, { 3, 4 }, 0 };", "Box b = { { 1, 0 }, { 3, 4 }, nullptr };"));
     const built = spawnSync(compiler, ["-Wall", "-Werror", join(dir, file), join(dir, "libshapes.a"), "-lm", "-o", join(dir, "prog")]);
     assert(built.status === 0, `${compiler} failed:\n${text(built.stderr)}`);
     same(run(dir, []).out, "11 12 16 1 5 -3 0\n", `the program built by ${compiler}`);

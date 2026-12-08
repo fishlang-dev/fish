@@ -1,7 +1,8 @@
 import { relative } from "node:path";
 import type { Compilation } from "./compilation.fsh";
 import { CompileError } from "./diag.fsh";
-import { renameIn, type Loaded, type Module } from "./modules.fsh";
+import type { Loaded, Module } from "./modules.fsh";
+import { renameIn } from "./scoping.fsh";
 import { nextId, respanFunc, type Ids } from "./nodes.fsh";
 import { parse, type Expr, type Func, type Param, type Span, type Stmt, type TypeNode } from "./parser.fsh";
 

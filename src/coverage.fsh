@@ -13,9 +13,9 @@
 import { readdirSync, mkdirSync, writeFileSync, existsSync } from "node:fs";
 import { resolve, join, relative } from "node:path";
 import { placing, placed } from "./debuginfo.fsh";
-import { escaped } from "./codegen.fsh";
 import type { Source } from "./diag.fsh";
 import { llvmTool } from "./target.fsh";
+import { escaped } from "./emit.fsh";
 
 const FN = /^ {2};fsh\.fn (\d+) (\d+)$/;
 const AT = /^ {2};fsh\.at (\d+) (\d+)$/;

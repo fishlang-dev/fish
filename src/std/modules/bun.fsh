@@ -1,0 +1,336 @@
+
+import { statSync } from "std:fs";
+import { dirname, resolve } from "std:path";
+import { bytes as stdinBytes } from "stdin";
+
+declare function fsh_rt_signal_name(n: i64): Ptr<u8>;
+declare function usleep(microseconds: u32): i32;
+declare function kill(pid: i32, signal: i32): i32;
+
+// A file read when asked, by its path, or standard input's when name is null. Its calls take it
+// over, so a temporary's, as in Bun.file(path).text(), outlives its statement.
+export class BunFile {
+  name: string | null;
+  constructor(name: string | null) {
+    this.name = name;
+  }
+
+  async bytes(this: Own<this>): Promise<u8[]> throws IoError {
+    const name = this.name;
+    if (name === null) return await stdinBytes();
+    return await fileRead(name);
+  }
+
+  async text(this: Own<this>): Promise<string> throws IoError {
+    const all = await this.bytes();
+    return new TextDecoder().decode(all);
+  }
+
+  // Whether a regular file is there: a directory isn't one.
+  async exists(this: Own<this>): Promise<boolean> {
+    const name = this.name;
+    if (name === null) return true;
+    try {
+      return statSync(name).isFile();
+    } catch (_e) {
+      return false;
+    }
+  }
+}
+
+export function file(path: string): BunFile {
+  return new BunFile(path);
+}
+
+export function stdin(): BunFile {
+  return new BunFile(null);
+}
+
+// Writes a file whole, making the directories it is in, and gives how many bytes it wrote.
+export async function write(destination: string, data: string | u8[]): Promise<i64> throws IoError {
+  const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+  dirMake(dirname(destination), true, 511);
+  const length = bytes.length as i64;
+  await fileWrite(destination, bytes);
+  return length;
+}
+
+export function env(name: string): string | null {
+  return process.env[name];
+}
+
+export function argv(): string[] {
+  return process.argv;
+}
+
+// The prelude's sleep, which this module's own name would hide.
+async function sleeping(ms: i64): Promise<void> {
+  await sleep(ms);
+}
+
+@blocking
+export function sleepSync(ms: i64): void {
+  let left = ms;
+  while (left > 0) {
+    const now = left < 1000 ? left : 1000;
+    unsafe { usleep((now * 1000) as u32) };
+    left = left - now;
+  }
+}
+
+// The Bun release whose API this subset follows, since a Fish program has no Bun of its own.
+export function version(): string {
+  return "1.4.3";
+}
+
+function runnable(path: string): boolean {
+  try {
+    pathAccess(path, 1);
+    return statSync(path).isFile();
+  } catch (_e) {
+    return false;
+  }
+}
+
+// The executable file a command names, as an absolute path: a path given with a slash, or the
+// first on PATH.
+export function which(command: string): string | null {
+  return found(command, process.env.PATH ?? "");
+}
+
+function found(command: string, path: string): string | null {
+  if (command === "") return null;
+  if (command.includes("/")) return runnable(command) ? resolve(command) : null;
+  for (const dir of path.split(":")) {
+    if (dir === "") continue;
+    const at = resolve(dir, command);
+    if (runnable(at)) return at;
+  }
+  return null;
+}
+
+export type SpawnStdio = "pipe" | "inherit" | "ignore";
+export type SpawnOptions = { cwd?: string; env?: { [name: string]: string }; stdin?: u8[] | "inherit" | "ignore"; stdout?: SpawnStdio; stderr?: SpawnStdio };
+
+export class SyncSubprocess {
+  pid: i64;
+  exitCode: i64 | null;
+  signalCode: string | null;
+  success: boolean;
+  stdout: u8[];
+  stderr: u8[];
+  constructor(pid: i64, exitCode: i64 | null, signalCode: string | null, stdout: u8[], stderr: u8[]) {
+    this.pid = pid;
+    this.exitCode = exitCode;
+    this.signalCode = signalCode;
+    this.success = exitCode === 0;
+    this.stdout = stdout;
+    this.stderr = stderr;
+  }
+}
+
+// The runtime's two bits for a stream: piped, inherited or /dev/null.
+function streamMode(given: SpawnStdio | null): i64 {
+  if (given === null || given === "pipe") return 0;
+  return given === "inherit" ? 1 : 2;
+}
+
+// Bun's TypeError for a string the C call would cut short, as an IoError with its code.
+function nulFree(s: string, what: string): void throws IoError {
+  if (!s.includes("\0")) return;
+  let bad = new IoError("The " + what + " must be a string without null bytes. Received " + JSON.stringify(s));
+  bad.code = "ERR_INVALID_ARG_VALUE";
+  throw bad;
+}
+
+// What a spawn hands the runtime: the command's file, found on PATH unless it has a slash, its
+// stdin's bytes, the runtime's flags and the environment's "K=V" pairs. stdin is options.stdin's
+// unless given, and /dev/null when neither says.
+function spawnPlan(cmd: Ref<string[]>, options: Ref<SpawnOptions>, stdin: "inherit" | "ignore" | null, out: SpawnStdio, err: SpawnStdio): [string, u8[], i64, string[]] throws IoError {
+  if (cmd.length === 0) throw new IoError("cmd must not be empty");
+  for (let i: usize = 0; i < cmd.length; i++) nulFree(cmd[i], "argument 'args[" + i + "]'");
+  const command = cmd[0];
+  let input: u8[] = [];
+  // argv[0] travels in the arguments, so the command can be its path while keeping its name.
+  let flags: i64 = 2 + 4 * streamMode(out) + 16 * streamMode(err) + 128 + 256;
+  const given: Ref<u8[] | "inherit" | "ignore" | null> = options.stdin;
+  if (stdin === "inherit") flags = flags - 1;
+  else if (stdin === null) {
+    if (given === "inherit") flags = flags - 1;
+    else if (given !== null && given !== "ignore") {
+      flags = flags - 2;
+      input = given.clone();
+    }
+  }
+  let pairs: string[] = [];
+  let path = process.env.PATH ?? "";
+  const env: Ref<{ [name: string]: string } | null> = options.env;
+  if (env !== null) {
+    flags = flags + 64;
+    for (const [key, value] of Object.entries(env)) {
+      nulFree(key, "property 'options.env['" + key + "']'");
+      nulFree(value, "property 'options.env['" + key + "']'");
+      if (key === "PATH") path = value;
+      pairs.push(key + "=" + value);
+    }
+  }
+  let file = command;
+  if (!command.includes("/")) {
+    const at = found(command, path);
+    if (at === null) {
+      let missing = new IoError('Executable not found in $PATH: "' + command + '"');
+      missing.code = "ENOENT";
+      missing.path = command;
+      throw missing;
+    }
+    file = at;
+  }
+  return [file, input, flags, pairs];
+}
+
+// A signal's number, as kill() takes it, and its name, as a child's signalCode gives it.
+function signalNumber(name: string): i64 {
+  for (let n: i64 = 1; n < 65; n++) if (signalName(n) === name) return n;
+  assert(false, "Unknown signal: " + name);
+  return 0;
+}
+
+function signalName(n: i64): string {
+  return unsafe { fsh_rt_signal_name(n).isNull() ? "SIG" + n : fromCString(fsh_rt_signal_name(n)) };
+}
+
+// Runs a command to its end. stdin is /dev/null unless given, and stdout and stderr are piped
+// unless asked otherwise; env, when given, is the child's whole environment, and its PATH, when
+// it has one, is where the command is looked for.
+@blocking
+export function spawnSync(cmd: string[], options: SpawnOptions = {}): SyncSubprocess throws IoError {
+  const [file, input, flags, pairs] = spawnPlan(cmd, options, null, options.stdout ?? "pipe", options.stderr ?? "pipe");
+  const [pid, status, signo, stdout, stderr] = processSpawn(file, cmd, options.cwd ?? "", input, flags, pairs);
+  const signal = signo === 0 ? null : signalName(signo);
+  return new SyncSubprocess(pid, status < 0 ? null : status, signal, stdout, stderr);
+}
+
+// Bun.spawn's options this subset takes: stdio gives all three streams at once, in place of stdin,
+// stdout and stderr, and detached starts the child in a process group of its own.
+export type BunSpawnOptions = { cwd?: string; env?: { [name: string]: string }; stdin?: u8[] | "inherit" | "ignore"; stdout?: SpawnStdio; stderr?: SpawnStdio; stdio?: ["inherit" | "ignore", SpawnStdio, SpawnStdio]; detached?: boolean };
+
+// How a child is doing, and the channels its exit code and output come through. The first of
+// exited, stdout and stderr awaited claims the wait, which reads the child's output as it runs.
+type ChildState = { handle: i64; claimed: Atomic<boolean>; status: Atomic<i64>; signal: Atomic<i64>; ended: Atomic<boolean>; killed: Atomic<boolean>; exit: Channel<i64>; out: Channel<string>; err: Channel<string> };
+
+// A child Bun.spawn started, running beside the program. Unlike Bun's, its stdout and stderr are
+// given whole as text once it ends, each to the first reader, and nothing reads them or waits for
+// it until one of exited, stdout and stderr is awaited; exited can be awaited any number of times.
+export class Subprocess {
+  readonly pid: i64;
+  #state: shared<ChildState>;
+
+  constructor(pid: i64, state: shared<ChildState>) {
+    this.pid = pid;
+    this.#state = state;
+  }
+
+  // The child's exit code, or 128 and the signal that ended it, as Bun gives it.
+  get exited(): Promise<i64> {
+    return childExited(this.#state.clone());
+  }
+
+  get exitCode(): i64 | null {
+    const status = this.#state.status.load();
+    return this.#state.ended.load() && status >= 0 ? status : null;
+  }
+
+  get signalCode(): string | null {
+    const n = this.#state.signal.load();
+    return n === 0 ? null : signalName(n);
+  }
+
+  get killed(): boolean {
+    return this.#state.killed.load();
+  }
+
+  // What the child wrote, for new Response(child.stdout).text(); nothing when it wasn't piped.
+  get stdout(): Dyn<AsyncGenerator<string>> {
+    return childText(this.#state.clone(), false);
+  }
+
+  get stderr(): Dyn<AsyncGenerator<string>> {
+    return childText(this.#state.clone(), true);
+  }
+
+  // Sends the child a signal, SIGTERM unless named, unless it has already ended.
+  kill(signal: string | i64 = "SIGTERM"): void {
+    if (this.#state.ended.load()) return;
+    const n = typeof signal === "string" ? signalNumber(signal) : signal;
+    if (unsafe { kill(this.pid as i32, n as i32) } === 0) this.#state.killed.store(true);
+  }
+}
+
+// The exit code, put back for the next reader once taken. The first reader starts the wait as a
+// task of its own, so a reader dropped while waiting, as the loser of a race is, leaves it running
+// for the readers after it.
+async function childExited(state: shared<ChildState>): Promise<i64> {
+  if (!state.claimed.exchange(true)) spawn(childWaited(state.clone()));
+  while (true) {
+    const code = await state.exit.receive();
+    if (code !== null) {
+      await state.exit.send(code);
+      return code;
+    }
+  }
+}
+
+async function* childText(state: shared<ChildState>, err: boolean): AsyncGenerator<string> {
+  if (!state.claimed.exchange(true)) spawn(childWaited(state.clone()));
+  let text: string | null = null;
+  if (err) text = await state.err.receive();
+  else text = await state.out.receive();
+  if (text !== null && text !== "") yield text;
+}
+
+// Waits for a child on the blocking pool, records how it ended, and hands its output on.
+async function childWaited(state: shared<ChildState>): Promise<void> {
+  const handle = state.handle;
+  let code: i64 = 1;
+  let stdout = "";
+  let stderr = "";
+  try {
+    const [_pid, status, signo, outBytes, errBytes] = await spawnBlocking(() => processFinish(handle));
+    state.status.store(status);
+    state.signal.store(signo);
+    code = status >= 0 ? status : 128 + signo;
+    stdout = new TextDecoder().decode(outBytes);
+    stderr = new TextDecoder().decode(errBytes);
+  } catch (_e) {
+    state.status.store(-1);
+  }
+  state.ended.store(true);
+  await state.out.send(stdout);
+  await state.err.send(stderr);
+  await state.exit.send(code);
+}
+
+// Starts a command and gives the running child at once. stdin is /dev/null, stdout piped and
+// stderr inherited unless asked otherwise, as Bun has them.
+function spawning(cmd: string[], options: BunSpawnOptions = {}): Subprocess throws IoError {
+  const stdio = options.stdio;
+  const [file, input, flags, pairs] = stdio === null ? spawnPlan(cmd, options, null, options.stdout ?? "pipe", options.stderr ?? "inherit") : spawnPlan(cmd, options, stdio[0], stdio[1], stdio[2]);
+  const group: i64 = options.detached === true ? 1024 : 0;
+  const [pid, handle, _signo, _out, _err] = processSpawn(file, cmd, options.cwd ?? "", input, flags + 512 + group, pairs);
+  const state = shared<ChildState>({ handle, claimed: new Atomic(false), status: new Atomic(-1), signal: new Atomic(0), ended: new Atomic(false), killed: new Atomic(false), exit: new Channel<i64>(1), out: new Channel<string>(1), err: new Channel<string>(1) });
+  return new Subprocess(pid, state);
+}
+
+// Bun.serve's options this subset takes. fetch is async, and the port 3000 unless given.
+export type BunServeOptions = { port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; signal?: AbortSignal; fetch: (req: Request) => Promise<Response> };
+
+// Serves until the signal, or the first SIGINT or SIGTERM, stops it: unlike Bun's, it is awaited,
+// or spawned to run beside the rest of the program, and gives no Server.
+async function serving(options: BunServeOptions): Promise<void> throws IoError {
+  const unix = options.unix;
+  const port = unix === null ? options.port ?? 3000 : options.port;
+  const server = await serve({ port, hostname: options.hostname, unix, tls: options.tls, signal: options.signal }, options.fetch);
+  await server.finished;
+}
+
+export { sleeping as sleep, serving as serve, spawning as spawn };

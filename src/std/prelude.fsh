@@ -1,0 +1,578 @@
+
+type TemplateStringsArray = string[];
+// The checker writes a Cell's 'cell.update(f)' as 'cell.set(__cellUpdate(cell.get(), f))'.
+function __cellUpdate<T>(value: T, update: (value: T) => T): T {
+  return update(value);
+}
+function* __arrayEntries<T>(xs: Ref<T[]>): Generator<[i64, T]> {
+  let i = 0;
+  for (const x of xs) {
+    yield [i, x.clone()];
+    i++;
+  }
+}
+function* __arrayKeys<T>(xs: Ref<T[]>): Generator<i64> {
+  for (let i = 0; i < (xs.length as i64); i++) yield i;
+}
+function* __arrayValues<T>(xs: Ref<T[]>): Generator<T> {
+  for (const x of xs) yield x.clone();
+}
+// Number.isNaN and its siblings, given the number as an f64. They leave Math alone, which a
+// program may declare a Math of its own over.
+function __numberIsNan(x: f64): boolean {
+  return x !== x;
+}
+
+function __numberIsFinite(x: f64): boolean {
+  return x - x === 0.0;
+}
+
+function __numberIsInteger(x: f64): boolean {
+  return __numberIsFinite(x) && x % 1.0 === 0.0;
+}
+
+function __numberIsSafeInteger(x: f64): boolean {
+  return __numberIsInteger(x) && x <= 9007199254740991.0 && x >= -9007199254740991.0;
+}
+
+function __arrayChars(s: string): string[] {
+  let out: string[] = [];
+  for (const c of s) out.push(c);
+  return out;
+}
+function __arrayCollect<T>(g: Generator<T>): T[] {
+  let out: T[] = [];
+  for (const x of g) out.push(x);
+  return out;
+}
+// What 'Array.from' and a spread make of an 'Iterable' parameter, looped over as 'for...of' loops
+// over it: the parameter itself, or through a reference to it, each value cloned.
+function __arrayFromIterable<T>(xs: Iterable<T>): T[] {
+  let out: T[] = [];
+  for (const x of xs) out.push(x);
+  return out;
+}
+function __arrayFromIterableRef<T>(xs: Ref<Iterable<T>>): T[] {
+  let out: T[] = [];
+  for (const x of xs) out.push(x.clone());
+  return out;
+}
+function* __iterMap<T, U>(g: Generator<T>, f: (value: T, index: i64) => U): Generator<U> {
+  let i = 0;
+  for (const x of g) {
+    yield f(x, i);
+    i++;
+  }
+}
+function* __iterFilter<T>(g: Generator<T>, f: (value: Ref<T>, index: i64) => boolean): Generator<T> {
+  let i = 0;
+  for (const x of g) {
+    if (f(x, i)) yield x;
+    i++;
+  }
+}
+function* __iterTake<T>(g: Generator<T>, n: i64): Generator<T> {
+  if (n === 0) return;
+  let i = 0;
+  for (const x of g) {
+    yield x;
+    i++;
+    if (i === n) return;
+  }
+}
+function* __iterDrop<T>(g: Generator<T>, n: i64): Generator<T> {
+  let i = 0;
+  for (const x of g) {
+    if (i < n) i++;
+    else yield x;
+  }
+}
+function* __iterFlatMap<T, U>(g: Generator<T>, f: (value: T, index: i64) => U[]): Generator<U> {
+  let i = 0;
+  for (const x of g) {
+    // ponytail: each element is cloned, since a loop over an array lends them; moving them out
+    // needs an owning loop over arrays.
+    const ys = f(x, i);
+    for (const y of ys) yield y.clone();
+    i++;
+  }
+}
+function* __iterFlatMapGenerator<T, U, G extends Generator<U>>(g: Generator<T>, f: (value: T, index: i64) => G): Generator<U> {
+  let i = 0;
+  for (const x of g) {
+    const ys = f(x, i);
+    yield* ys;
+    i++;
+  }
+}
+function __iterReduce<T, A>(g: Generator<T>, f: (accumulator: A, value: T, index: i64) => A, init: A): A {
+  let acc = init;
+  let i = 0;
+  for (const x of g) {
+    acc = f(acc, x, i);
+    i++;
+  }
+  return acc;
+}
+// The fold in a one-element tuple, so a 'T' that may itself be null isn't taken for empty.
+function __iterReduceFirst<T>(g: Generator<T>, f: (accumulator: T, value: T, index: i64) => T): [T] | null {
+  let it = g;
+  const first = it.next();
+  if (first.done === true) return null;
+  let acc = first.value;
+  let i = 1;
+  for (const x of it) {
+    acc = f(acc, x, i);
+    i++;
+  }
+  return [acc];
+}
+function __iterForEach<T>(g: Generator<T>, f: (value: T, index: i64) => void) {
+  let i = 0;
+  for (const x of g) {
+    f(x, i);
+    i++;
+  }
+}
+function __iterSome<T>(g: Generator<T>, f: (value: Ref<T>, index: i64) => boolean): boolean {
+  let i = 0;
+  for (const x of g) {
+    if (f(x, i)) return true;
+    i++;
+  }
+  return false;
+}
+function __iterEvery<T>(g: Generator<T>, f: (value: Ref<T>, index: i64) => boolean): boolean {
+  let i = 0;
+  for (const x of g) {
+    if (!f(x, i)) return false;
+    i++;
+  }
+  return true;
+}
+function __iterFind<T>(g: Generator<T>, f: (value: Ref<T>, index: i64) => boolean): T | null {
+  let i = 0;
+  for (const x of g) {
+    if (f(x, i)) return x;
+    i++;
+  }
+  return null;
+}
+// The count 'take' or 'drop' was given, or nothing when it is negative, which panics at the call.
+function __iterCount(n: i64): i64 | null {
+  if (n < 0) return null;
+  return n;
+}
+function __arrayRange(n: i64): i64[] {
+  let out: i64[] = [];
+  for (let i = 0; i < n; i++) out.push(i);
+  return out;
+}
+function __arrayFilled<T>(n: i64, x: T): T[] {
+  let out: T[] = [];
+  if (n === 0) return out;
+  out.reserve(n);
+  for (let i = 1; i < n; i++) out.push(x.clone());
+  out.push(x);
+  return out;
+}
+class AbortError { message: string = "This operation was aborted"; }
+// What awaiting 'handle.join()' throws when the task panicked: its panic's reason.
+class TaskPanic { message: string; constructor(message: string) { this.message = message; } }
+// What a property test draws its inputs from: SplitMix64, seeded by FISH_PROP_SEED when a run
+// replays one, else by the clock, so each run tries inputs the last didn't.
+class PropRandom {
+  state: u64;
+  constructor(seed: u64) { this.state = seed; }
+  next(this: Mut<this>): u64 {
+    this.state = this.state.wrappingAdd(0x9e3779b97f4a7c15);
+    let z = this.state;
+    z = (z ^ (z >> 30)).wrappingMul(0xbf58476d1ce4e5b9);
+    z = (z ^ (z >> 27)).wrappingMul(0x94d049bb133111eb);
+    return z ^ (z >> 31);
+  }
+  below(this: Mut<this>, n: i64): i64 {
+    return n <= 0 ? 0 : (this.next() % (n as u64)) as i64;
+  }
+}
+declare function fsh_rt_getenv(name: Ptr<u8>): Ptr<u8>;
+function __propSeed(): u64 {
+  let given = "";
+  unsafe {
+    const p = fsh_rt_getenv(cString("FISH_PROP_SEED"));
+    if (!p.isNull()) given = fromCString(p);
+  }
+  const parsed = given === "" ? null : parseInt(given);
+  return parsed !== null ? parsed as u64 : Date.now() as u64;
+}
+// The values a property's integers start from, which a wide or narrow type reads as its own. A
+// switch rather than a constant array, which every program would fill from the heap before main.
+function __propEdge(k: i64): i64 {
+  switch (k) {
+    case 1: return 1;
+    case 2: return -1;
+    case 3: return 2;
+    case 4: return 127;
+    case 5: return -128;
+    case 6: return 255;
+    case 7: return 256;
+    case 8: return 32767;
+    case 9: return -32768;
+    case 10: return 65535;
+    case 11: return 2147483647;
+    case 12: return -2147483648;
+    case 13: return 4294967295;
+    case 14: return 9223372036854775807;
+    case 15: return -9223372036854775807 - 1;
+  }
+  return 0;
+}
+function __propInteger(r: Mut<PropRandom>, size: i64): i64 {
+  if (r.below(8) === 0) return __propEdge(r.below(16));
+  const bound = size + 1;
+  return r.below(2 * bound + 1) - bound;
+}
+function __propShrinkInteger(v: i64): i64[] {
+  let out: i64[] = [];
+  if (v === 0) return out;
+  out.push(0);
+  if (v < 0 && v > -9223372036854775807) out.push(-v);
+  let step = v / 2;
+  while (step !== 0 && out.length < 24) {
+    out.push(v - step);
+    step = step / 2;
+  }
+  return out;
+}
+function __propFloatEdge(k: i64): f64 {
+  switch (k) {
+    case 1: return -0.0;
+    case 2: return 1.0;
+    case 3: return -1.0;
+    case 4: return 0.5;
+    case 5: return 1e300;
+    case 6: return -1e-300;
+    case 7: return 1.0 / 0.0;
+    case 8: return -1.0 / 0.0;
+    case 9: return 0.0 / 0.0;
+  }
+  return 0.0;
+}
+function __propFloat(r: Mut<PropRandom>, size: i64): f64 {
+  if (r.below(8) === 0) return __propFloatEdge(r.below(10));
+  return ((r.below(2000001) - 1000000) as f64) / 1000000.0 * ((size + 1) as f64);
+}
+function __propShrinkFloat(v: f64): f64[] {
+  let out: f64[] = [];
+  if (v === 0.0 || v !== v) return out;
+  out.push(0.0);
+  // Truncated by hand, since a program may declare its own Math; a value this large is already whole.
+  const whole = v > -9.0e18 && v < 9.0e18 ? ((v as i64) as f64) : v;
+  if (whole !== v && whole - whole === 0.0) out.push(whole);
+  if (v - v === 0.0 && v / 2.0 !== v) out.push(v / 2.0);
+  return out;
+}
+function __propBoolean(r: Mut<PropRandom>): boolean {
+  return r.below(2) === 1;
+}
+function __propPick(r: Mut<PropRandom>, n: i64): i64 {
+  return r.below(n);
+}
+function __propLength(r: Mut<PropRandom>, size: i64): i64 {
+  return r.below(size / 4 + 2);
+}
+// The tables are local: a function reading a top-level const has it baked in, and is emitted again
+// on every incremental build, which every program would pay for this prelude function.
+function __propString(r: Mut<PropRandom>, size: i64): string {
+  const pieces: string[] = ["a", "b", "z", "A", "Z", "0", "9", " ", "-", "_", ".", "/", "%", "é", "ß", "中", "😀", "\u0000", "\n"];
+  // Printable ASCII, 32 to 126, sliced rather than built with String.fromCharCode, which a
+  // program may shadow with a String of its own.
+  const ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+  const n = __propLength(r, size);
+  let s = "";
+  for (let i = 0; i < n; i++) {
+    if (r.below(3) === 0) s += pieces[r.below(pieces.length as i64) as usize];
+    else {
+      const k = r.below(95);
+      s += ascii.slice(k, k + 1);
+    }
+  }
+  return s;
+}
+function __propShrinkString(v: Ref<string>): string[] {
+  let out: string[] = [];
+  const n = v.length as i64;
+  if (n === 0) return out;
+  out.push("");
+  if (n > 1) {
+    out.push(v.slice(0, n / 2));
+    out.push(v.slice(n / 2));
+  }
+  for (let i: i64 = 0; i < n && i < 16; i++) out.push(v.slice(0, i) + v.slice(i + 1));
+  return out;
+}
+class IoError {
+  message: string;
+  code: string = "";
+  syscall: string = "";
+  path: string | null = null;
+  constructor(message: string) { this.message = message; }
+}
+declare function fsh_rt_last_error(code: MutPtr<u8>, codeSize: i64, text: MutPtr<u8>, textSize: i64): i64;
+// The errno the program's last C call left on this thread, kept as that call returned: strerror's
+// words, and its name as Node gives it.
+function lastError(): IoError {
+  let code: u8[] = new Array(32).fill(0 as u8);
+  let text: u8[] = new Array(200).fill(0 as u8);
+  unsafe { fsh_rt_last_error(mutPtrOf(code[0]), 32, mutPtrOf(text[0]), 200) };
+  let e = new IoError(unsafe { fromCString(ptrOf(text[0])) });
+  e.code = unsafe { fromCString(ptrOf(code[0])) };
+  return e;
+}
+class JsonError { message: string; constructor(message: string) { this.message = message; } }
+interface ErrorLike { name: string; message: string; }
+type ErrorOptions = { cause?: Dyn<ErrorLike> };
+class Error {
+  name: string = "Error";
+  message: string;
+  cause: Dyn<ErrorLike> | null = null;
+  constructor(message?: string, options?: ErrorOptions) {
+    this.message = message ?? "";
+    this.cause = options?.cause ?? null;
+  }
+}
+// What JavaScript throws for a value of the wrong kind, as 'new URL' does for one that isn't a URL.
+class TypeError {
+  name: string = "TypeError";
+  message: string;
+  cause: Dyn<ErrorLike> | null = null;
+  constructor(message?: string, options?: ErrorOptions) {
+    this.message = message ?? "";
+    this.cause = options?.cause ?? null;
+  }
+}
+// Error's fields of its own, printing as an Error does, until a generic class can extend one.
+class AggregateError<E> {
+  name: string = "AggregateError";
+  message: string = "All promises were rejected";
+  cause: Dyn<ErrorLike> | null = null;
+  errors: E[];
+  constructor(errors: E[]) { this.errors = errors; }
+}
+// new Promise(executor): the executor runs now, given callables that settle a one-value cell,
+// which the promise awaits. The first settle closes the cell, so a later one is dropped. A cell
+// never settled is never closed, so its promise waits forever, as JavaScript's does.
+function __promiseCell<T, E>(executor: (resolve: (value: T) => void, reject: (reason: E) => void) => void): Channel<{ ok: true; value: T } | { ok: false; reason: E }> {
+  const cell = new Channel<{ ok: true; value: T } | { ok: false; reason: E }>(1);
+  const resolved = cell.clone();
+  const rejected = cell.clone();
+  executor((value) => { resolved.settle({ ok: true, value }); }, (reason) => { rejected.settle({ ok: false, reason }); });
+  return cell;
+}
+async function __promiseAwait<T, E>(cell: Channel<{ ok: true; value: T } | { ok: false; reason: E }>): Promise<T> throws E {
+  // Never empty: the cell closes holding its value.
+  while (true) {
+    const got = await cell.receive();
+    if (got !== null) {
+      if (got.ok === true) return got.value;
+      throw got.reason;
+    }
+  }
+}
+function __promiseCellVoid<E>(executor: (resolve: () => void, reject: (reason: E) => void) => void): Channel<{ ok: true } | { ok: false; reason: E }> {
+  const cell = new Channel<{ ok: true } | { ok: false; reason: E }>(1);
+  const resolved = cell.clone();
+  const rejected = cell.clone();
+  executor(() => { resolved.settle({ ok: true }); }, (reason) => { rejected.settle({ ok: false, reason }); });
+  return cell;
+}
+async function __promiseAwaitVoid<E>(cell: Channel<{ ok: true } | { ok: false; reason: E }>): Promise<void> throws E {
+  while (true) {
+    const got = await cell.receive();
+    if (got !== null) {
+      if (got.ok === true) return;
+      throw got.reason;
+    }
+  }
+}
+// One whose executor takes no reject can't fail, so it may be stored as a Promise<T>.
+// The value is wrapped, as a Channel can't carry an Option.
+function __promiseCellResolve<T>(executor: (resolve: (value: T) => void) => void): Channel<{ value: T }> {
+  const cell = new Channel<{ value: T }>(1);
+  const resolved = cell.clone();
+  executor((value) => { resolved.settle({ value }); });
+  return cell;
+}
+async function __promiseAwaitResolve<T>(cell: Channel<{ value: T }>): Promise<T> {
+  while (true) {
+    const got = await cell.receive();
+    if (got !== null) return got.value;
+  }
+}
+function __promiseCellResolveVoid(executor: (resolve: () => void) => void): Channel<boolean> {
+  const cell = new Channel<boolean>(1);
+  const resolved = cell.clone();
+  executor(() => { resolved.settle(true); });
+  return cell;
+}
+async function __promiseAwaitResolveVoid(cell: Channel<boolean>): Promise<void> {
+  while (true) {
+    const got = await cell.receive();
+    if (got !== null) return;
+  }
+}
+// Promise.withResolvers(): the cell, the promise awaiting it and the closures settling it.
+function __promiseWithResolvers<T, E>() {
+  const cell = new Channel<{ ok: true; value: T } | { ok: false; reason: E }>(1);
+  const resolved = cell.clone();
+  const rejected = cell.clone();
+  return {
+    promise: __promiseAwait<T, E>(cell),
+    resolve: (value: T) => { resolved.settle({ ok: true, value }); },
+    reject: (reason: E) => { rejected.settle({ ok: false, reason }); },
+  };
+}
+function __promiseWithResolversVoid<E>() {
+  const cell = new Channel<{ ok: true } | { ok: false; reason: E }>(1);
+  const resolved = cell.clone();
+  const rejected = cell.clone();
+  return {
+    promise: __promiseAwaitVoid<E>(cell),
+    resolve: () => { resolved.settle({ ok: true }); },
+    reject: (reason: E) => { rejected.settle({ ok: false, reason }); },
+  };
+}
+// A timer's id, which setTimeout and setInterval give and clearTimeout and clearInterval take.
+type Timeout = i64;
+// The runtime keeps the timers, earliest first, and this one task runs each callback in turn. It
+// ends once main has returned and no timer is left.
+async function __timerLoop(): Promise<void> {
+  while (true) {
+    const next = await timerNext();
+    if (next !== null) {
+      await next();
+    } else {
+      // An async callback still running may set another timer, so the program waits for it.
+      // ponytail: polled every millisecond; wake the loop from the callback's end if that shows up
+      if (__timerRunning.load() === 0) return;
+      await sleep(1);
+    }
+  }
+}
+// An async callback runs as a task of its own, as JavaScript's runs on while later timers fire,
+// so one awaiting another timer doesn't stop the timer task that would fire it. Its first part
+// runs at once, so timers due together still run in the order they were set.
+const __timerRunning = new Atomic(0);
+function __timerDetached(callback: () => Promise<void>): () => Promise<void> {
+  return async () => {
+    __timerRunning.add(1);
+    __timerSpawn(__timerRun(callback()));
+  };
+}
+async function __timerRun(running: Promise<void>): Promise<void> {
+  await running;
+  __timerRunning.sub(1);
+}
+function __timeoutClear(id: Timeout | null): void {
+  if (id !== null) timerClear(id);
+}
+// Promise.resolve(v) and Promise.reject(e).
+async function __promiseResolve<T>(value: T): Promise<T> { return value; }
+async function __promiseResolveVoid(): Promise<void> {}
+async function __promiseReject<T, E>(reason: E): Promise<T> throws E { throw reason; }
+async function __promiseRejectVoid<E>(reason: E): Promise<void> throws E { throw reason; }
+class ParseArgsError {
+  message: string;
+  code: string;
+  constructor(code: string, message: string) { this.code = code; this.message = message; }
+}
+class TextEncoder { encode(input: string): u8[] { return utf8Encode(input); } }
+// A streaming decode's state: the bytes of a character the last chunk stopped inside, whether the
+// last call streamed, and whether the stream has given a character yet, after which a BOM is text.
+type __DecodeState = { held: u8[]; streaming: boolean; started: boolean };
+// How many bytes at the end begin a character the input stops inside, as WHATWG's decoder waits
+// for: a lead byte and the continuations its range allows so far.
+function __utf8Held(bytes: Ref<u8[]>): usize {
+  const n = bytes.length;
+  for (let back: usize = 1; back <= 3 && back <= n; back++) {
+    const lead = bytes[n - back];
+    if ((lead & 0xC0) === 0x80) continue;
+    const need: usize = lead >= 0xC2 && lead <= 0xDF ? 2 : lead >= 0xE0 && lead <= 0xEF ? 3 : lead >= 0xF0 && lead <= 0xF4 ? 4 : 0;
+    if (need <= back) return 0;
+    if (back >= 2) {
+      const second = bytes[n - back + 1];
+      const low: u8 = lead === 0xE0 ? 0xA0 : lead === 0xF0 ? 0x90 : 0x80;
+      const high: u8 = lead === 0xED ? 0x9F : lead === 0xF4 ? 0x8F : 0xBF;
+      if (second < low || second > high) return 0;
+    }
+    return back;
+  }
+  return 0;
+}
+class TextDecoder {
+  #ignoreBOM: boolean;
+  // A Lock, since decode changes it while the decoder is lent read-only, as a const one is.
+  #stream: Lock<__DecodeState>;
+  constructor(_label?: "utf-8" | "utf8", options?: { fatal?: false; ignoreBOM?: boolean }) {
+    this.#ignoreBOM = options === null ? false : options.ignoreBOM ?? false;
+    const start: __DecodeState = { held: [], streaming: false, started: false };
+    this.#stream = new Lock(start);
+  }
+  get encoding(): string { return "utf-8"; }
+  get fatal(): boolean { return false; }
+  get ignoreBOM(): boolean { return this.#ignoreBOM; }
+  decode(input: Ref<u8[]>, options?: { stream?: boolean }): string {
+    return this.__decodeIn(input, options === null ? false : options.stream ?? false, false) ?? "";
+  }
+  // The text of the held bytes and the input, or null when fatal and they aren't UTF-8.
+  __decodeIn(input: Ref<u8[]>, stream: boolean, fatal: boolean): string | null {
+    const prior = this.#stream.update((s): __DecodeState => {
+      const was: __DecodeState = s.streaming ? { held: s.held.clone(), streaming: true, started: s.started } : { held: [], streaming: false, started: false };
+      s.held = [];
+      s.streaming = stream;
+      return was;
+    });
+    if (!stream && prior.held.length === 0 && !prior.started && !this.#ignoreBOM && !fatal) return utf8Decode(input);
+    let bytes = prior.held.clone();
+    for (const b of input) bytes.push(b);
+    const held = stream ? __utf8Held(bytes) : 0;
+    let rest: u8[] = [];
+    for (let i = bytes.length - held; i < bytes.length; i++) rest.push(bytes[i]);
+    for (let i: usize = 0; i < held; i++) bytes.pop();
+    const started = prior.started || bytes.length > 0;
+    this.#stream.update((s) => {
+      for (const b of rest) s.held.push(b);
+      s.started = started;
+    });
+    const bom = bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF;
+    const text = this.__utf8(bytes);
+    // Only input that isn't UTF-8 changes on its way back to bytes.
+    if (fatal) {
+      const back = new TextEncoder().encode(text);
+      const skip: usize = bom ? 3 : 0;
+      let same = back.length + skip === bytes.length;
+      for (let i: usize = 0; same && i < back.length; i++) same = back[i] === bytes[i + skip];
+      if (!same) return null;
+    }
+    return bom && (this.#ignoreBOM || prior.started) ? "\uFEFF" + text : text;
+  }
+
+  // The intrinsic reads its bytes through a reference, as decode's own input arrives.
+  __utf8(bytes: Ref<u8[]>): string { return utf8Decode(bytes); }
+}
+// What the loader makes 'new TextDecoder(label, { fatal: true })', whose decode throws rather than
+// give U+FFFD.
+class __FatalTextDecoder {
+  #inner: TextDecoder;
+  constructor(_label?: "utf-8" | "utf8", options?: { fatal: true; ignoreBOM?: boolean }) {
+    this.#inner = new TextDecoder("utf-8", { ignoreBOM: options === null ? false : options.ignoreBOM ?? false });
+  }
+  get encoding(): string { return "utf-8"; }
+  get fatal(): boolean { return true; }
+  get ignoreBOM(): boolean { return this.#inner.ignoreBOM; }
+  decode(input: Ref<u8[]>, options?: { stream?: boolean }): string throws TypeError {
+    const text = this.#inner.__decodeIn(input, options === null ? false : options.stream ?? false, true);
+    if (text === null) throw new TypeError("The encoded data was not valid for encoding utf-8");
+    return text;
+  }
+}

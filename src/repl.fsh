@@ -1,8 +1,9 @@
-import { isItems, isRecord, type Value } from "./comptime.fsh";
+import { isItems, isRecord } from "./comptime.fsh";
 import type { CompileError } from "./diag.fsh";
 import { someNode } from "./nodes.fsh";
 import { parse, type Stmt } from "./parser.fsh";
 import type { Type, Typing } from "./typing.fsh";
+import type { Value } from "./compilation.fsh";
 
 // `fishc repl`: what a session keeps, how a line is sorted, the program a line is checked or run
 // as, and how a value computed while compiling is printed. The loop that reads lines and runs

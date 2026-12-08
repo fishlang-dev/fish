@@ -1350,3 +1350,23 @@ export class SiteTable<V> {
     return this.entries();
   }
 }
+
+// Whether a piece of syntax holds a node `found` picks out.
+// A node shared by several parents is tried once.
+export function holdsNode(root: AnyNode | undefined, found: (n: AnyNode) => boolean): boolean {
+  if (root === undefined) return false;
+  let seen = new Set<usize>();
+  let hit = false;
+  walkWhile(root, (n) => {
+    if (hit) return false;
+    const rawId = nodeIdOf(n);
+    if (rawId >= 0) {
+      const id = rawId as usize;
+      if (seen.has(id)) return false;
+      seen.add(id);
+    }
+    hit = found(n);
+    return !hit;
+  });
+  return hit;
+}

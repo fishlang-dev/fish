@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { basename, dirname, join } from "node:path";
 import { firstLine, git } from "./git.fsh";
 import { validName, type Manifest } from "./manifest.fsh";
-import { cacheDir } from "./mathlib.fsh";
 import { compare, formatVersion, parseRange, parseVersion, satisfies, type Range, type Version } from "./semver.fsh";
+import { cacheDir } from "./target.fsh";
 
 // The registry's index when nothing names another.
 export const DEFAULT_REGISTRY = "https://github.com/fishlang-dev/registry";

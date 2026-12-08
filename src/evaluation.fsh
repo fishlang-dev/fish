@@ -1,0 +1,1166 @@
+import assert from "node:assert";
+import { type LocalId } from "./arenas.fsh";
+import { Lowering } from "./arithmetic.fsh";
+import { CompileError } from "./diag.fsh";
+import { comptimeBody, comptimeValue, toFloat } from "./comptime.fsh";
+import type { Expr, ObjectProp } from "./parser.fsh";
+import { Conversions } from "./layout.fsh";
+import { made } from "./match.fsh";
+import { literalText, type FixedType, integerInfo, type ArrayType, type MapType, type InteriorType, type SharedType, type BlockType, isFloat, isInteger, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type UnionType, isNumeric, type Type } from "./typing.fsh";
+import { heldAsSeveral, membersOf, sharedPlace } from "./places.fsh";
+import { isDyn, MATH_CONSTANTS, REGEX_FLAGS } from "./context.fsh";
+import { COMPARISON, type CodegenHost, Hooks, PAIR, consumeChild, declared, exprKey, floatConstant } from "./emit.fsh";
+import { Transfers } from "./transfers.fsh";
+import { Futures } from "./futures.fsh";
+import { Dynamic } from "./dynamic.fsh";
+import { Numbers } from "./numbers.fsh";
+import { Statements } from "./statements.fsh";
+import { Arrays } from "./arrays.fsh";
+import { JsValues } from "./jsvalues.fsh";
+import { Cells } from "./cells.fsh";
+import { Invocation } from "./invocation.fsh";
+import { Glue } from "./glue.fsh";
+import { Constants } from "./constants.fsh";
+import { StdCalls } from "./stdcalls.fsh";
+
+// Expressions as values: the evaluator, object spreads and properties, stores and the
+// addresses of places.
+export class Evaluation<H extends CodegenHost> {
+  host: Mut<H>;
+
+  constructor(host: Mut<H>) {
+    this.host = host;
+  }
+
+  transfers(this: Mut<this>): Transfers<H> {
+    return new Transfers(this.host);
+  }
+
+  futures(this: Mut<this>): Futures<H> {
+    return new Futures(this.host);
+  }
+
+  dynamic(this: Mut<this>): Dynamic<H> {
+    return new Dynamic(this.host);
+  }
+
+  numbers(this: Mut<this>): Numbers<H> {
+    return new Numbers(this.host);
+  }
+
+  statements(this: Mut<this>): Statements<H> {
+    return new Statements(this.host);
+  }
+
+  arrays(this: Mut<this>): Arrays<H> {
+    return new Arrays(this.host);
+  }
+
+  jsValues(this: Mut<this>): JsValues<H> {
+    return new JsValues(this.host);
+  }
+
+  cells(this: Mut<this>): Cells<H> {
+    return new Cells(this.host);
+  }
+
+  invocation(this: Mut<this>): Invocation<H> {
+    return new Invocation(this.host);
+  }
+
+  glueCode(this: Mut<this>): Glue<H> {
+    return new Glue(this.host);
+  }
+
+  constants(this: Mut<this>): Constants<H> {
+    return new Constants(this.host);
+  }
+
+  stdCalls(this: Mut<this>): StdCalls<H> {
+    return new StdCalls(this.host);
+  }
+
+  evaluated(this: Mut<this>, e: Ref<Expr>): string {
+    const pair = this.host.pairOf(e);
+    if (pair !== undefined) {
+      const v = this.host.temp();
+      this.host.emit(`${v} = load ${PAIR}, ptr ${pair}`);
+      return v;
+    }
+    switch (e.kind) {
+      case "int": {
+        const type = this.host.cur().types.get(e)!;
+        return isFloat(type) ? floatConstant(toFloat(e.value), type as "f32" | "f64") : literalText(e.value);
+      }
+      case "float":
+        return floatConstant(e.value, this.host.cur().types.get(e) as "f32" | "f64");
+      case "bigint":
+        return this.constants().bigConstant(e.value);
+      case "regex":
+        const get2 = this.host.cur().types.get(e) as RegexType;
+        return this.constants().regex(get2);
+      // The operand's value, which whoever asked for the wrapper's drops when it is fresh.
+      case "satisfies":
+        return this.host.value(e.expr, true);
+      case "as": {
+        const refined = this.host.tables.refinedAs.has(e) ? this.host.cur().spelled?.get(e) : undefined;
+        if (refined !== undefined) return this.numbers().refinedAs(e, refined);
+        const [from, to] = [this.host.cur().coercions.get(e.expr) ?? this.host.cur().types.get(e.expr)!, this.host.cur().types.get(e)!];
+        // A widening 'as' is its operand, converted by the coercion the checker gave it.
+        if (this.numbers().widens(e)) return this.host.value(e.expr, true);
+        if (this.host.kindOf(from) === "union" && this.host.tables.numericAs.has(e) && isNumeric(to) && this.host.tables.typing.rec(from as UnionType).members.every((m) => this.host.numberBase(m) !== undefined)) {
+          const held = this.host.value(e.expr, false);
+          return this.host.numberOf(held, from as UnionType, to as Numeric);
+        }
+        if (this.host.kindOf(from) === "union") {
+          const taken = this.host.fresh(e.expr);
+          const v = this.host.value(e.expr, taken);
+          const held = taken && this.holding(v, from);
+          const declared = this.host.recOf(to);
+          const kept = declared?.kind === "union" ? declared.members : [to];
+          const union = from as UnionType;
+          const rejected = this.host.tables.typing.rec(union).members.filter((m) => !kept.includes(m) && !kept.includes(this.host.tables.typing.unfold(m)));
+          const holds2 = new Conversions(this.host).holds(v, union, rejected);
+          new Lowering(this.host).panicIf(holds2, `'as ${this.host.tables.typing.show(to)}' failed: union held another member`, { start: e.start, end: e.end });
+          this.letGo(v, held);
+          return this.host.convert(v, union, to);
+        }
+        if (from === "bigint") {
+          const operand2 = this.host.value(e.expr, false);
+          return this.numbers().bigTo(operand2, to);
+        }
+        const pointer = (cg: Mut<H>, t: Type) => cg.kindOf(t) === "pointer";
+        if (!pointer(this.host, from) && !pointer(this.host, to)) {
+          const operand3 = this.host.value(e.expr, false);
+          return this.numbers().cast(operand3, from, to as Numeric);
+        }
+        // A raw pointer is an address: another pointer is the same one, and an integer is its
+        // number.
+        if (pointer(this.host, from) && pointer(this.host, to)) return this.host.value(e.expr, false);
+        // An integer becomes an address as a `usize` would, sign-extending a narrower signed one.
+        const converted = this.host.temp();
+        if (pointer(this.host, to)) {
+          const operand4 = this.host.value(e.expr, false);
+          const line = `${converted} = inttoptr i64 ${this.numbers().cast(operand4, from, "usize")} to ptr`;
+          this.host.emit(line);
+        }
+        else {
+          const line2 = `${converted} = ptrtoint ptr ${this.host.value(e.expr, false)} to ${this.host.llvm(to)}`;
+          this.host.emit(line2);
+        }
+        return converted;
+      }
+      case "bool":
+        return String(e.value);
+      case "comptime":
+        const get3 = this.host.cur().types.get(e)!;
+        this.host.bakeable(get3, { start: e.start, end: e.end }, false);
+        if (this.host.fault !== undefined) return "undef";
+        const part2 = this.host.current;
+        try {
+          this.host.ranComptime.add(this.host.current);
+          const comptimeValue2 = comptimeValue(this.host, part2, e);
+          const get4 = this.host.cur().types.get(e)!;
+          return this.constants().bake(comptimeValue2, get4);
+        } catch (err) {
+          this.host.deferred(err as CompileError);
+          return "undef";
+        }
+      // A string literal on its own has only its literal type, which takes no space.
+      case "string":
+        return "zeroinitializer";
+      case "null":
+        return "zeroinitializer";
+      // Nothing after a throw expression runs, so the value it stands for is never read.
+      case "throw":
+        const owned2 = this.transfers().owned(e.value);
+        this.host.raised(e, owned2);
+        const label2 = this.host.label();
+        this.host.startBlock(label2);
+        return "undef";
+      case "index": {
+        const object = this.host.valueType(e.object);
+        if (this.host.indexes(object)) {
+          const held = this.host.referent(object) as ArrayType | FixedType;
+          const v = this.host.temp();
+          const line3 = `${v} = load ${this.host.llvm(this.host.tables.typing.rec(held).element)}, ptr ${this.arrays().element(e)}`;
+          this.host.emit(line3);
+          const get5 = this.host.cur().types.get(e)!;
+          return this.host.convert(v, this.host.tables.typing.rec(held).element, get5);
+        }
+        const s = this.transfers().operandBefore(e.object, e.index);
+        const index = this.host.value(e.index, false);
+        this.stdCalls().inBounds(s, index, { start: e.start, end: e.end });
+        const result = this.host.temp();
+        this.host.emit(`${result} = call ptr @fsh_rt_str_at(ptr ${s}, i64 ${index})`);
+        return result;
+      }
+      // The elements run first, then fill a buffer just long enough.
+      case "array": {
+        const made = this.host.cur().types.get(e)!;
+        const fixed = this.host.recOf(made);
+        // A fixed array's literal is its elements in place.
+        if (fixed?.kind === "fixed") {
+          const values = this.transfers().delivered((cg) => e.elements.map((x) => {
+              const owned3 = new Transfers(cg).owned(x!);
+              return new Transfers(cg).hand(owned3, fixed.element);
+            }));
+          return values.reduce((whole, v, i) => {
+            const next = this.host.temp();
+            this.host.emit(`${next} = insertvalue ${this.host.llvm(made)} ${whole}, ${this.host.llvm(fixed.element)} ${v}, ${i}`);
+            return next;
+          }, "undef");
+        }
+        const type = made as ArrayType;
+        const t = this.host.llvm(this.host.tables.typing.rec(type).element);
+        if (e.elements.some((x) => x !== undefined && x.kind === "spread")) return this.arrays().spreadArray(e, type);
+        const values = this.transfers().delivered((cg) => e.elements.map((x) => {
+            const owned4 = new Transfers(cg).owned(x!);
+            return new Transfers(cg).hand(owned4, cg.tables.typing.rec(type).element);
+          }));
+        const n = String(values.length);
+        const data = this.host.temp();
+        const line4 = `${data} = call ptr @fsh_rt_array_alloc(i64 ${this.arrays().bytes(this.host.tables.typing.rec(type).element, n)})`;
+        this.host.emit(line4);
+        let iAt: usize = 0;
+        for (const v of values) {
+          const i = iAt;
+          iAt++;
+          const at = this.host.temp();
+          this.host.emit(`${at} = getelementptr ${t}, ptr ${data}, i64 ${i}`);
+          this.host.emit(`store ${t} ${v}, ptr ${at}`);
+        }
+        return this.arrays().built(data, n, n);
+      }
+      case "template": {
+        // Text alone is a literal, which takes no space.
+        if (e.exprs.length === 0) return "zeroinitializer";
+        let parts: string[] = [];
+        let iAt2: usize = 0;
+        for (const q of e.quasis) {
+          const i = iAt2;
+          iAt2++;
+          if (q !== "") parts.push(this.host.text(q));
+          if (i < e.exprs.length) {
+            const x: Ref<Expr> = e.exprs[i]!;
+            const operand5 = this.transfers().operand(x, e.exprs, i + 1);
+            parts.push(this.written(operand5, this.host.valueType(x)));
+          }
+        }
+        const array = this.host.alloca(`[${parts.length} x ptr]`);
+        let iAt3: usize = 0;
+        for (const part of parts) {
+          const i = iAt3;
+          iAt3++;
+          const at = this.host.temp();
+          this.host.emit(`${at} = getelementptr [${parts.length} x ptr], ptr ${array}, i32 0, i32 ${i}`);
+          this.host.emit(`store ptr ${part}, ptr ${at}`);
+        }
+        const result = this.host.temp();
+        this.host.emit(`${result} = call ptr @fsh_rt_str_join(ptr ${array}, i64 ${parts.length})`);
+        return result;
+      }
+      case "nonNull": {
+        // An overload's body narrows the implementation's value to the signature's return type.
+        if (e.narrows !== undefined) {
+          const [from, to] = [this.host.valueType(e.expr), this.host.cur().types.get(e)!];
+          const taken = this.host.fresh(e.expr);
+          const v = this.host.value(e.expr, taken);
+          if (from === to) return v;
+          const held = taken && this.holding(v, from);
+          const declared = this.host.recOf(to);
+          const kept = declared?.kind === "union" ? declared.members : [to];
+          const union = from as UnionType;
+          const holds3 = new Conversions(this.host).holds(v, union, this.host.tables.typing.rec(union).members.filter((m) => !kept.includes(m)));
+          new Lowering(this.host).panicIf(holds3, "the implementation returned a value this overload signature doesn't declare", { start: e.start, end: e.end });
+          this.letGo(v, held);
+          return this.host.convert(v, union, to);
+        }
+        if (redundantBang(e)) return this.host.value(e.expr, false);
+        // An optional interface parameter a call left out is only ever empty.
+        if (this.host.valueType(e.expr) === "null") {
+          this.host.value(e.expr, false);
+          new Lowering(this.host).panicIf("true", e.reason ?? "called `Option::unwrap()` on a `None` value", { start: e.start, end: e.end });
+          return "undef";
+        }
+        // Through a reference, the Option it points to.
+        const option = this.host.valueType(e.expr) as UnionType;
+        const taken = this.host.fresh(e.expr);
+        const v = this.host.value(e.expr, taken);
+        // The checker's own unwraps, as of an iterator helper's count, say why they panic.
+        const none: Type[] = ["null"];
+        const holds4 = new Conversions(this.host).holds(v, option, none);
+        new Lowering(this.host).panicIf(holds4, e.reason ?? "called `Option::unwrap()` on a `None` value", { start: e.start, end: e.end });
+        const get6 = this.host.cur().types.get(e)!;
+        return this.host.convert(v, option, get6);
+      }
+      case "ident": {
+        // A top-level const: a scalar or string baked where it is read, an aggregate read through
+        // a pointer to its global.
+        const read = this.host.callOf(e);
+        if (read !== undefined && this.host.bodyAt(read).name.startsWith("lazy ") && this.host.bodyAt(read).comptime === undefined) {
+          const at = this.host.lazyRead(read);
+          const get18 = this.host.cur().types.get(e)!;
+          if (this.host.isRef(get18)) return at;
+          const v = this.host.temp();
+          this.host.emit(`${v} = load ${this.host.llvm(get18)}, ptr ${at}`);
+          return v;
+        }
+        if (read !== undefined && this.host.bodyAt(read).comptime === "const") {
+          const get17 = this.host.cur().types.get(e)!;
+          if (this.host.isRef(get17)) return this.host.constantGlobal(read);
+          try {
+            this.host.ranComptime.add(this.host.current);
+            const baked = comptimeBody(this.host, read);
+            const get7 = this.host.cur().types.get(e)!;
+            return this.constants().bake(baked, get7);
+          } catch (err) {
+            this.host.deferred(err as CompileError);
+            return "undef";
+          }
+        }
+        // A nested function used as a value is its closure, made here.
+        const built = this.host.cur().envs?.get(e);
+        if (built !== undefined) {
+          const froms: (LocalId | "this")[] = [...built.env];
+          const inner = this.host.tables.arenas.instanceOf(built.of).id;
+          return this.invocation().environment(inner, froms);
+        }
+        if (this.host.tables.cGlobalUses.has(e)) {
+          const loaded = this.host.temp();
+          const global = this.stdCalls().cGlobal(e.name, this.host.valueType(e));
+          const line = `${loaded} = load volatile ${this.host.llvm(this.host.valueType(e))}, ptr ${global}`;
+          this.host.emit(line);
+          return loaded;
+        }
+        const exported = this.host.tables.jsExports.get(e);
+        if (exported !== undefined) {
+          const jsExport2 = this.jsValues().jsExport(exported, { start: e.start, end: e.end });
+          const get8 = this.host.cur().types.get(e)!;
+          return this.host.fromJs(jsExport2, get8, `'${exported.name}' from '${exported.module}' is`, { start: e.start, end: e.end });
+        }
+        // `undefined` is the empty value, unless a variable takes the name.
+        if (!this.host.cur().locals.has(e)) return "zeroinitializer";
+        const local = this.host.resolved(e);
+        const t = this.host.temp();
+        const part4 = this.host.loc(local).type;
+        const line5 = `${t} = load ${this.host.llvm(part4)}, ptr ${this.host.slot(local)}`;
+        this.host.emit(line5);
+        if (this.host.cur().copiesOut.has(e)) {
+          // The box, through a reference and out of a union holding it.
+          let held = t;
+          let type: Type = this.host.loc(local).type;
+          if (this.host.isRef(type)) {
+            const through = this.host.temp();
+            this.host.emit(`${through} = load ${this.host.llvm(this.host.referent(type))}, ptr ${held}`);
+            [held, type] = [through, this.host.referent(type)];
+          }
+          const union = this.host.recOf(type);
+          if (union?.kind === "union") held = this.host.convert(held, type, union.members.find((t) => this.host.tables.typing.isPlainJs(t))!);
+          const get9 = this.host.cur().types.get(e)!;
+          return this.jsValues().jsRead(held, get9);
+        }
+        // Where a check narrowed the variable, its value comes out of the union.
+        const part3 = this.host.loc(local).type;
+        const get10 = this.host.cur().types.get(e)!;
+        return this.host.convert(t, part3, get10);
+      }
+      case "member":
+        if (this.host.tables.maths.has(e)) return floatConstant(MATH_CONSTANTS[e.name]!, "f64");
+        if (this.host.tables.finishedReads.has(e)) {
+          const [task, done, finished] = [this.host.value(e.object, false), this.host.temp(), this.host.temp()];
+          this.host.emit(`${done} = call i32 @fsh_rt_task_finished(ptr ${task})`);
+          this.host.emit(`${finished} = icmp ne i32 ${done}, 0`);
+          return finished;
+        }
+        const held = this.host.cur().types.has(e.object) ? this.host.tables.typing.lower(this.host.valueType(e.object)) : undefined;
+        const pattern = this.host.recOf(held);
+        if (pattern?.kind === "regex") {
+          const t = pattern;
+          if (e.name === "source") return this.host.text(t.source);
+          if (e.name === "flags") return this.host.text([..."dgimsuvy"].filter((f) => t.flags.includes(f)).join(""));
+          return t.flags.includes(REGEX_FLAGS[e.name]!) ? "1" : "0";
+        }
+        return this.host.unwraps(e.object) ? this.transfers().link(e, e.object, (cg) => new Invocation(cg).member(e))! : this.invocation().member(e);
+      // A closure's value is each variable it holds, and a pointer to each it borrows, or to `this`.
+      case "arrow": {
+        const inner = this.host.callOf(e)!;
+        const list = [...this.host.inst(inner).captures!.values()];
+        return this.invocation().environment(inner, list);
+      }
+      case "object": {
+        const type = this.host.cur().types.get(e) as ObjectType;
+        if (e.props.some((p) => p.kind === "spread")) return this.spreadObject(e, type);
+        // Properties run in source order, then fill the fields in their sorted order.
+        const values = this.transfers().delivered((cg) => new Map(e.props.map((p): [string, string] => {
+          const [name, v] = new Evaluation(cg).property(p, type);
+          return [name, new Transfers(cg).hand(v, cg.tables.typing.field(type, name)!.type)];
+        })));
+        let result = "undef";
+        let iAt4: usize = 0;
+        const fields2 = this.host.tables.typing.rec(type).fields;
+        for (const f of fields2) {
+          const i = iAt4;
+          iAt4++;
+          const next = this.host.temp();
+          this.host.emit(`${next} = insertvalue ${this.host.llvm(type)} ${result}, ${this.host.llvm(f.type)} ${values.get(f.name)!}, ${i}`);
+          result = next;
+        }
+        return result;
+      }
+      case "this": {
+        const result = this.host.temp();
+        const get18 = this.host.cur().types.get(e)!;
+        const line9 = `${result} = load ${this.host.llvm(get18)}, ptr %this`;
+        this.host.emit(line9);
+        return result;
+      }
+      case "new": {
+        if (this.host.tables.regexNews.has(e)) {
+          const get11 = this.host.cur().types.get(e) as RegexType;
+          return this.constants().regex(get11);
+        }
+        const made = this.host.tables.jsNews.get(e);
+        if (made !== undefined) {
+          const c = this.jsValues().jsExport(made, { start: e.start, end: e.end });
+          const none: Expr[] = [];
+          const [argv, box] = [this.jsValues().jsArgv(e.args !== undefined ? e.args : none, this.host.optionalAt(e)), this.host.temp()];
+          const line6 = `call ptr @fsh_rt_js_new(ptr ${c}, i64 ${e.args !== undefined ? e.args.length : 0}, ptr ${argv}, ptr ${this.host.panicAt({ start: e.start, end: e.end })})`;
+          this.transfers().unwinding(line6, box);
+          const get12 = this.host.cur().types.get(e)!;
+          return this.host.fromJs(box, get12, `'new ${made.name}' from '${made.module}' gave`, { start: e.start, end: e.end });
+        }
+        const get19 = this.host.cur().types.get(e);
+        const newed = this.host.recOf(get19);
+        if (newed?.kind === "interior") {
+          const get13 = this.host.cur().types.get(e) as InteriorType;
+          return this.cells().interiorNew(e, get13);
+        }
+        if (newed?.kind === "block") {
+          const get14 = this.host.cur().types.get(e) as BlockType;
+          return this.cells().blockNew(e, get14);
+        }
+        if (newed?.kind === "map") {
+          const get15 = this.host.cur().types.get(e) as MapType;
+          return this.cells().mapNew(get15, e.args !== undefined && e.args.length > 0 ? e.args[0] : undefined);
+        }
+        if (newed?.kind === "shared") {
+          const get16 = this.host.cur().types.get(e) as SharedType;
+          return this.dynamic().sharedNew(e, get16);
+        }
+        // A Rust type's constructor gives the handle to the value it boxed.
+        if (this.host.bodyAt(this.host.callOf(e)!).rust !== undefined) {
+          const none: Expr[] = [];
+          const argValues2 = this.stdCalls().argValues(e.args !== undefined ? e.args : none, this.host.callOf(e)!);
+          return this.transfers().invoke(this.host.callOf(e)!, undefined, argValues2, exprKey(e))!;
+        }
+        // The constructor fills in a slot, which then holds the new instance. The slot starts
+        // empty, so a field's first assignment has nothing to drop.
+        const type = this.host.cur().types.get(e) as ClassType;
+        const instance = this.host.alloca(this.host.llvm(type));
+        this.host.emit(`store ${this.host.llvm(type)} zeroinitializer, ptr ${instance}`);
+        // A panic in the constructor drops the fields it has set. One that throws has set none.
+        const none: Expr[] = [];
+        const argValues3 = this.stdCalls().argValues(e.args !== undefined ? e.args : none, this.host.callOf(e)!, (e.args !== undefined ? e.args : none).length, true);
+        const lends = this.host.lentMarks.splice(0);
+        const part5 = new Hooks<H>(undefined, move (cg: Mut<H>) => {
+          const unstash2 = new Futures(cg).unstash(instance, type);
+          cg.dispose(unstash2, type);
+        });
+        this.transfers().invoke(this.host.callOf(e)!, instance, argValues3, exprKey(e), part5, undefined, lends);
+        // Only an instance whose constructor returned is one its disposer may run for.
+        const live = this.host.liveAt(type);
+        if (live !== undefined) {
+          const marker = this.host.temp();
+          this.host.emit(`${marker} = getelementptr ${this.host.llvm(type)}, ptr ${instance}, i32 0, ${live.map((i) => `i32 ${i}`).join(", ")}`);
+          this.host.emit(`store i1 true, ptr ${marker}`);
+        }
+        const result = this.host.temp();
+        this.host.emit(`${result} = load ${this.host.llvm(type)}, ptr ${instance}`);
+        return result;
+      }
+      case "call": {
+        const result = this.transfers().call(e);
+        if ((result === undefined || result === "")) {
+          assert(false, "internal error: void call used as a value");
+          return "undef";
+        }
+        if (this.host.cur().predicates?.has(e) === true) this.stdCalls().predicateCheck(e, result);
+        return result;
+      }
+      case "unary": {
+        if (e.op === "await") return this.futures().awaitFuture(e)!;
+        const type = this.host.cur().types.get(e)!;
+        // A negative literal is a constant, which may be the type's minimum.
+        if (e.op === "-" && (e.operand.kind === "int" || e.operand.kind === "float")) {
+          const written = e.operand.value;
+          return isFloat(type) ? floatConstant(-(typeof written === "number" ? written : toFloat(written)), type) : typeof written === "number" ? String(-written) : String(-written);
+        }
+        const operand = this.host.value(e.operand, false);
+        if (this.host.tables.typing.simd(type) !== undefined) return this.numbers().simdUnary(e.op, operand, type);
+        if (type === "bigint") {
+          const result = this.host.temp();
+          this.host.emit(`${result} = call ptr @fsh_rt_big_${e.op === "-" ? "neg" : "not"}(ptr ${operand})`);
+          return result;
+        }
+        if (e.op === "-" && isFloat(type)) {
+          const result = this.host.temp();
+          this.host.emit(`${result} = fneg ${this.host.llvm(type)} ${operand}`);
+          return result;
+        }
+        if (e.op === "-") return new Lowering(this.host).arithmetic("-", "0", operand, { start: e.start, end: e.end }, type as Integer, "negate");
+        const result = this.host.temp();
+        this.host.emit(`${result} = xor ${this.host.llvm(type)} ${operand}, ${e.op === "~" ? "-1" : "true"}`);
+        return result;
+      }
+      case "assign":
+        return this.invocation().fixing(e.target, (cg) => new Invocation(cg).assign(e));
+      case "yield":
+        return this.statements().yielded(e, true);
+      case "match":
+        return this.statements().lowerMatch(e, true)!;
+      case "matchesPattern":
+        return this.statements().lowerMatches(e);
+      case "unsafe":
+        return this.host.value(e.expr, true);
+      case "pipe":
+        return this.statements().lowerPipe(e, true)!;
+      case "update":
+        return this.invocation().fixing(e.operand, (cg) => {
+          const old = cg.value(e.operand, false);
+          const type = cg.cur().types.get(e)!;
+          if (type === "bigint") {
+            const bigConstant2 = new Constants(cg).bigConstant(1n);
+            const result = new Numbers(cg).bigOperate(e.op === "++" ? "+" : "-", old, bigConstant2, { start: e.start, end: e.end });
+            if (e.prefix) return cg.store(e.operand, result);
+            // The old value outlives the store that releases the place's hold on it.
+            const kept = cg.copied(old, type);
+            cg.pending.push({ v: kept, type });
+            cg.store(e.operand, result);
+            return kept;
+          }
+          const result = new Numbers(cg).numeric(e.op === "++" ? "+" : "-", old, isFloat(type) ? floatConstant(1, type) : "1", { start: e.start, end: e.end }, type);
+          cg.store(e.operand, result);
+          return e.prefix ? result : old;
+        });
+      case "conditional": {
+        const cond = this.host.value(e.cond, false);
+        const get20 = this.host.cur().types.get(e)!;
+        const lent = this.host.tables.typing.holdsRef(get20);
+        if (!this.host.cur().types.has(e.then) || !this.host.cur().types.has(e.else)) {
+          const live: Ref<Expr> = this.host.cur().types.has(e.then) ? e.then : e.else;
+          const mark = this.host.pending.length;
+          const v = this.host.needsDrop(get20) ? this.transfers().owned(live) : this.host.value(live, false);
+          if (!lent) this.transfers().settle(mark);
+          return v;
+        }
+        let kept: { slot: string; type: Type }[] = [];
+        // Each side gives a value of its own when the result owns memory.
+        const side = (cg: Mut<H>, x: Ref<Expr>) => {
+          const mark = cg.pending.length;
+          const get21 = cg.cur().types.get(e);
+          const v = cg.needsDrop(get21) ? new Transfers(cg).owned(x) : cg.value(x, false);
+          // A side lent out of the conditional lends what it made, which lasts the statement.
+          if (lent) new Transfers(cg).hoistPending(mark, kept);
+          else new Transfers(cg).settle(mark);
+          return v;
+        };
+        const [then, otherwise, end] = [this.host.label(), this.host.label(), this.host.label()];
+        this.numbers().branchOn(e.cond, cond, then, otherwise);
+        this.host.startBlock(then);
+        const a = side(this.host, e.then);
+        const thenEnd = this.host.block;
+        this.host.emit(`br label %${end}`);
+        this.host.startBlock(otherwise);
+        const b = side(this.host, e.else);
+        const otherwiseEnd = this.host.block;
+        this.host.emit(`br label %${end}`);
+        this.host.startBlock(end);
+        const result = this.host.temp();
+        const get22 = this.host.cur().types.get(e)!;
+        const line10 = `${result} = phi ${this.host.llvm(get22)} [ ${a}, %${thenEnd} ], [ ${b}, %${otherwiseEnd} ]`;
+        this.host.emit(line10);
+        // Only the side that ran filled its slot; the other's reads as nothing to drop. Each is
+        // dropped from its slot when the statement ends, as the result may lend the slot itself.
+        this.transfers().repushPending(kept);
+        return result;
+      }
+      case "binary": {
+        if (this.host.tables.presenceTests.has(e)) return this.dynamic().presence(e);
+        if (e.op === "&&" || e.op === "||") {
+          const operand6 = this.host.value(e.left, false);
+          return this.invocation().logical(e.op, operand6, (cg) => cg.value(e.right, false), { start: e.left.start, end: e.left.end });
+        }
+        if (e.op === "??") {
+          const lowered = this.host.tables.typing.lower(this.host.valueType(e.left));
+          if (!this.host.tables.typing.isOption(lowered)) return this.transfers().owned(e.left);
+        }
+        if (e.op === "??") return this.orElse(e);
+        if (e.op === "+" && this.host.cur().types.get(e) === "string") {
+          const operand7 = this.transfers().operandBefore(e.left, e.right);
+          const written2 = this.written(operand7, this.host.valueType(e.left));
+          const operand8 = this.host.value(e.right, false);
+          const written3 = this.written(operand8, this.host.valueType(e.right));
+          return this.concat(written2, written3);
+        }
+        // Some operands, as `in`'s key, have no type of their own.
+        const vectorType = this.host.cur().coercions.get(e.left) ?? this.host.cur().types.get(e.left);
+        if (vectorType !== undefined && this.host.tables.typing.simd(vectorType) !== undefined) {
+          const a = this.transfers().operandBefore(e.left, e.right);
+          const b = this.host.value(e.right, false);
+          return this.numbers().simdBinary(e.op, a, b, vectorType!);
+        }
+        const empty = this.host.tables.jsEmptyTests.get(e);
+        if (empty !== undefined) {
+          const [found, same] = [this.host.temp(), this.host.temp()];
+          let box = this.host.value(empty[0], false);
+          if (this.host.isRef(this.host.valueType(empty[0]))) {
+            const loaded = this.host.temp();
+            this.host.emit(`${loaded} = load ptr, ptr ${box}`);
+            box = loaded;
+          }
+          const line7 = `${found} = call i32 @fsh_rt_js_typeof(ptr ${box}, ptr ${this.host.text(empty[1])})`;
+          this.host.emit(line7);
+          this.host.emit(`${same} = icmp ${e.op === "===" ? "ne" : "eq"} i32 ${found}, 0`);
+          return same;
+        }
+        const first = (cg: Mut<H>, x: Ref<Expr>) => (x.id === e.left.id ? new Transfers(cg).operandBefore(x, e.right) : cg.value(x, false));
+        const saved = this.host.sameValue;
+        if (this.host.tables.sameValues.has(e)) this.host.sameValue = true;
+        const tested = new Conversions(this.host).test(e, true);
+        if ((tested !== undefined && tested !== "")) {
+          this.host.sameValue = saved;
+          return tested;
+        }
+        const condition = COMPARISON.get(e.op);
+        const [a, b] = [first(this.host, e.left), this.host.value(e.right, false)];
+        const same = this.glueCode().compareOperands(e, condition, a, b);
+        this.host.sameValue = saved;
+        return same;
+      }
+      // A quote is made only while compiling; one reached when the program runs panics.
+      case "tagged": {
+        const panicPlace = this.host.where({ start: e.start, end: e.end });
+        const line8 = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${panicPlace}:\na quote builds syntax while compiling, so it can't run in the program\n`)})`;
+        this.transfers().unwinding(line8);
+        this.host.emit("unreachable");
+        const label3 = this.host.label();
+        this.host.startBlock(label3);
+        return "undef";
+      }
+      default:
+        assert(false, `internal error: no lowering for ${e.kind}`);
+        return "undef";
+    }
+  }
+
+  // A property's name and value.
+  // A shorthand's variable may be narrowed, or an enum member the field widens, so its value
+  // is converted to the field's type.
+  // An object literal with spreads, built in order: each part's fields go in as it runs, a named
+  // source cloned then and there, before a later part could change or move it, and a source made
+  // for the literal taken apart. A field a later part replaces is dropped; until the object is
+  // made, every value gathered is dropped if a later part panics. A spread gives an instance's
+  // public fields only.
+  spreadObject(this: Mut<this>, e: Ref<Extract<Expr, { kind: "object" }>>, type: ObjectType): string {
+    let got = new Map<string, { v: string; type: Type }>();
+    const put = (cg: Mut<H>, name: string, v: string, t: Type) => {
+      const old = got.get(name);
+      if (old !== undefined) {
+        cg.pending = cg.pending.filter((entry) => !(entry.v === old.v && entry.type === old.type));
+        cg.dispose(old.v, old.type);
+      }
+      cg.pending.push({ v, type: t });
+      got.set(name, { v, type: t });
+    };
+    for (const p of e.props) {
+      if (p.kind === "property") {
+        const owned2 = this.transfers().owned(p.value);
+        const valueType2 = this.host.valueType(p.value);
+        const key = typeof p.key === "string" ? p.key : "";
+        put(this.host, key, owned2, valueType2);
+        continue;
+      }
+      if (p.kind === "shorthand") {
+        const local = this.host.resolved(p);
+        const to = this.host.tables.typing.field(type, p.name)!.type;
+        const held = this.host.loc(local).type;
+        // A shorthand lent to a reference field points at its variable.
+        if (this.host.isRef(to) && !this.host.isRef(held)) {
+          const slot2 = this.host.slot(local);
+          put(this.host, p.name, slot2, to);
+          continue;
+        }
+        const shorthand2 = this.shorthand(p, local);
+        const part2 = this.host.loc(local).type;
+        put(this.host, p.name, shorthand2, part2);
+        continue;
+      }
+      if (p.kind !== "spread") {
+        assert(false, "internal error: unchecked property");
+        continue;
+      }
+      const held = this.host.cur().types.get(p.value)!;
+      // The source's own type in this instance, its fields laid out as this instance has them.
+      const source = this.host.tables.typing.lower(this.host.referent(held)) as ObjectType | ClassType;
+      const taken = this.host.fresh(p.value);
+      let whole = taken ? this.transfers().owned(p.value) : this.host.value(p.value, false);
+      if (this.host.isRef(held)) {
+        const read = this.host.temp();
+        this.host.emit(`${read} = load ${this.host.llvm(source)}, ptr ${whole}`);
+        whole = read;
+      }
+      const fields = this.host.tables.typing.kindOf(source) === "class" ? this.host.tables.typing.allFields(source as ClassType) : this.host.tables.typing.rec(source).fields;
+      for (const f of fields) {
+        const v = this.host.temp();
+        this.host.emit(`${v} = extractvalue ${this.host.llvm(source)} ${whole}, ${this.host.tables.typing.fieldPath(source, f.name).join(", ")}`);
+        const shown = this.host.tables.typing.kindOf(source) !== "class" || (f.access ?? "public") === "public";
+        if (shown) {
+          const chosen = taken ? v : this.host.copied(v, f.type);
+          put(this.host, f.name, chosen, f.type);
+        }
+        else if (taken) this.host.dispose(v, f.type);
+      }
+    }
+    let result = "undef";
+    let iAt: usize = 0;
+    const fields2 = this.host.tables.typing.rec(type).fields;
+    for (const f of fields2) {
+      const i = iAt;
+      iAt++;
+      const part = got.get(f.name)!;
+      const next = this.host.temp();
+      const line = `${next} = insertvalue ${this.host.llvm(type)} ${result}, ${this.host.llvm(f.type)} ${this.host.convert(part.v, part.type, f.type)}, ${i}`;
+      this.host.emit(line);
+      result = next;
+    }
+    const made = [...got.values()];
+    this.host.pending = this.host.pending.filter((entry) => !made.some((m) => m.v === entry.v && m.type === entry.type));
+    return result;
+  }
+
+  property(this: Mut<this>, p: Ref<ObjectProp>, object: ObjectType): [string, string] {
+    if (p.kind === "property") return [typeof p.key === "string" ? p.key.slice(0) : "", this.transfers().owned(p.value)];
+    assert(p.kind === "shorthand", "internal error: unchecked property");
+    const local = this.host.resolved(p);
+    const to = this.host.tables.typing.field(object, p.kind === "shorthand" ? p.name : "")!.type;
+    const held = this.host.loc(local).type;
+    // A shorthand lent to a reference field points at its variable.
+    if (this.host.isRef(to) && !this.host.isRef(held)) return [p.name, this.host.slot(local)];
+    const part3 = this.host.loc(local).type;
+    if (this.host.moveOnly(part3) || (this.host.cur().consumes.has(p.id) && this.transfers().keepsAll(part3, to))) {
+      const shorthand2 = this.shorthand(p, local);
+      const part = this.host.loc(local).type;
+      return [p.name, this.host.convert(shorthand2, part, to)];
+    }
+    const result = this.host.temp();
+    const part4 = this.host.loc(local).type;
+    const line = `${result} = load ${this.host.llvm(part4)}, ptr ${this.host.slot(local)}`;
+    this.host.emit(line);
+    const part2 = this.host.loc(local).type;
+    const convert2 = this.host.convert(result, part2, to);
+    return [p.name, this.host.copied(convert2, to)];
+  }
+
+  // A shorthand property's value: its variable's, moved out of it where the property written out
+  // would move it, which a value that can't be copied needs, and otherwise copied.
+  shorthand(this: Mut<this>, p: Ref<Extract<ObjectProp, { kind: "shorthand" }>>, local: LocalId): string {
+    const read = this.host.temp();
+    const part2 = this.host.loc(local).type;
+    const line = `${read} = load ${this.host.llvm(part2)}, ptr ${this.host.slot(local)}`;
+    this.host.emit(line);
+    const part3 = this.host.loc(local).type;
+    if (!this.host.cur().consumes.has(p.id)) {
+      if (this.host.moveOnly(part3)) assert(false, "internal error: a Rust value in a shorthand property isn't moved");
+      return this.host.copied(read, part3);
+    }
+    const part4 = this.host.loc(local).type;
+    const line2 = `store ${this.host.llvm(part4)} zeroinitializer, ptr ${this.host.slot(local)}`;
+    this.host.emit(line2);
+    return read;
+  }
+
+  // Writes a value to a place, giving the assignment's value: what was written, or, for a setter,
+  // which keeps what it is given, a copy of its own released when the statement ends.
+  store(this: Mut<this>, targetGiven: Ref<Expr>, result: string): string {
+    const target = bare(targetGiven);
+    if (target.kind === "member" && isDyn(this.host.tables.typing, this.host.referent(this.host.valueType(target.object)))) {
+      this.dynamic().dynSet(target, result);
+      return result;
+    }
+    if (target.kind === "ident" && this.host.tables.cGlobalUses.has(target)) {
+      const type = this.host.cur().types.get(target)!;
+      const global = this.stdCalls().cGlobal(target.name, type);
+      const line = `store volatile ${this.host.llvm(type)} ${result}, ptr ${global}`;
+      this.host.emit(line);
+      return result;
+    }
+    const setter = this.host.setterOf(target);
+    if (setter !== undefined && target.kind === "member") {
+      const type = this.host.cur().types.get(target)!;
+      // A Rust value goes to the setter alone: the checker refuses such an assignment's value.
+      if (this.host.moveOnly(type)) {
+        const held = this.holding(result, type);
+        const thisPointer2 = this.invocation().thisPointer(setter, target.object);
+        this.letGo(result, held);
+        this.transfers().invoke(setter, thisPointer2, [`${this.host.llvm(type)} ${result}`]);
+        return result;
+      }
+      const held2 = this.holding(result, type);
+      const kept = this.host.copied(result, type);
+      if (this.host.needsDrop(type)) this.host.pending.push({ v: kept, type });
+      const thisPointer3 = this.invocation().thisPointer(setter, target.object);
+      this.letGo(result, held2);
+      this.transfers().invoke(setter, thisPointer3, [`${this.host.llvm(type)} ${result}`]);
+      return kept;
+    }
+    // A whole value written through a mutable reference goes where it points.
+    const type = this.host.cur().types.get(target)!;
+    if (this.host.isRef(type) && this.host.cur().coercions.has(target)) {
+      // Through the reference as stored, unless an update keeps the member it was narrowed to.
+      const whole = target.kind === "ident" && type === this.host.loc(this.host.resolved(target)).type;
+      const held3 = this.holding(result, this.host.referent(type));
+      const pointer = whole ? this.host.temp() : this.host.evaluate(target);
+      if (whole) {
+        const line = `${pointer} = load ptr, ptr ${this.host.slot(this.host.resolved(target))}`;
+        this.host.emit(line);
+      }
+      this.letGo(result, held3);
+      this.replace(pointer, this.host.referent(type), result);
+      return result;
+    }
+    // An element or a field kept in a recursive type's block takes the value into a new block.
+    const place = this.transfers().placeType(target);
+    const held4 = this.holding(result, type);
+    const address2 = this.address(target);
+    this.letGo(result, held4);
+    const chosen = place !== type && this.host.boxes(type, place) ? this.host.convert(result, type, place) : result;
+    this.replace(address2, place, chosen);
+    return result;
+  }
+
+  // Keeps a value being assigned pending while its target's path runs, which may panic. Gives
+  // whether it waits, for `letGo`.
+  holding(this: Mut<this>, v: string, type: Type): boolean {
+    if (!this.host.needsDrop(type) || this.host.pending.some((p) => p.v === v)) return false;
+    this.host.pending.push({ v, type });
+    return true;
+  }
+
+  // Takes a value `holding` kept pending off again, once nothing before its write can panic.
+  letGo(this: Mut<this>, v: string, held: boolean): void {
+    if (!held) return;
+    let at = this.host.pending.length;
+    while (at > 0 && this.host.pending[at - 1]!.v !== v) at--;
+    assert(at > 0, `internal error: '${v}', held for an assignment, left pending before its write`);
+    this.host.pending.splice((at - 1) as i64, 1);
+  }
+
+  // Writes a value into a place, dropping the one it held.
+  replace(this: Mut<this>, at: string, type: Type, v: string) {
+    const old = this.host.temp();
+    if (this.host.needsDrop(type)) this.host.emit(`${old} = load ${this.host.llvm(type)}, ptr ${at}`);
+    this.host.emit(`store ${this.host.llvm(type)} ${v}, ptr ${at}`);
+    if (this.host.needsDrop(type)) this.host.dispose(old, type);
+  }
+
+  // Where a value of `want` lives inside a place holding a `whole`: a union narrowed to one
+  // member keeps it in place as its payload, and one narrowed into a member that holds itself
+  // keeps it in that member's block.
+  narrowedPlace(this: Mut<this>, at: string, whole: Type, want: Type): string {
+    if (whole === want || typeof whole === "string") return at;
+    const r = this.host.tables.typing.rec(whole);
+    if (r.kind === "recursive") {
+      const block = this.host.temp();
+      this.host.emit(`${block} = load ptr, ptr ${at}`);
+      return this.narrowedPlace(block, r.of, want);
+    }
+    if (r.kind !== "union") return at;
+    const payload = this.host.temp();
+    this.host.emit(`${payload} = getelementptr ${this.host.llvm(whole)}, ptr ${at}, i32 0, i32 1`);
+    if (r.members.includes(want)) return payload;
+    const holder = this.blockHolding(r.members, want);
+    return holder !== undefined ? this.narrowedPlace(payload, holder, want) : payload;
+  }
+
+  // The member of a union keeping a `want` in its block rather than in the payload.
+  blockHolding(this: Mut<this>, members: Ref<Type[]>, want: Type): Type | undefined {
+    // A member holding itself keeps its value in a block, which a field of a class points to.
+    const holder = members.find((m) => {
+      const block = this.host.recOf(m);
+      if (block?.kind !== "recursive") return false;
+      const of = this.host.recOf(block.of);
+      return block.of === want || (of?.kind === "union" && of.members.includes(want));
+    });
+    if (holder !== undefined) return holder;
+    // A narrowed read is typed by records lowered afresh, laid out as the member's block is and
+    // not the same records: the value is in that block all the same, not in the payload, which
+    // holds the pointer to it.
+    return members.find((m) => {
+      const block = this.host.recOf(m);
+      return block?.kind === "recursive" && new Conversions(this.host).alike(block.of, want, new Map<string, boolean>());
+    });
+  }
+
+  // Whether a place holding a `whole` keeps a `want` as one of its members, where
+  // `narrowedPlace` finds it.
+  holdsMember(this: Mut<this>, whole: Type, want: Type): boolean {
+    const r = this.host.recOf(whole);
+    if (r?.kind === "recursive") return this.holdsMember(r.of, want);
+    if (r?.kind !== "union" || this.host.kindOf(want) === "union") return false;
+    return r.members.includes(want) || this.blockHolding(r.members, want) !== undefined;
+  }
+
+  // The type a field every member of a union holds is stored as, when each member is an object
+  // or an instance keeping it in the payload as the same type: then whichever member the union
+  // holds, the field has a place there.
+  sharedPlace(this: Mut<this>, union: Type, name: string): Type | undefined {
+    return sharedPlace(this.host.tables.typing, union, name);
+  }
+
+  // Whether every member of a union is an object or an instance with the field.
+  allHold(this: Mut<this>, union: Type, name: string): boolean {
+    return membersOf(this.host.tables.typing, union).every((m) => {
+      const kind = this.host.kindOf(m);
+      return (kind === "object" || kind === "class") && this.host.tables.typing.field(m as ObjectType | ClassType, name) !== undefined;
+    });
+  }
+
+  // Where a field every member of `read` holds lives, in a union at `at` holding a `whole` that
+  // `read` is some members of: in the member its tag names.
+  sharedAddress(this: Mut<this>, at: string, whole: Type, read: Type, name: string): string {
+    const all = [...this.host.tables.typing.rec(whole as UnionType).members];
+    const members = [...this.host.tables.typing.rec(read as UnionType).members];
+    const tag = this.host.temp();
+    this.host.emit(`${tag} = load i32, ptr ${at}`);
+    const payload = this.host.temp();
+    this.host.emit(`${payload} = getelementptr ${this.host.llvm(whole)}, ptr ${at}, i32 0, i32 1`);
+    let result = "";
+    for (let i: usize = 0; i < members.length; i++) {
+      const m = members[i]! as ObjectType | ClassType;
+      const path = this.host.tables.typing.fieldPath(m, name).map((n) => `i32 ${n}`).join(", ");
+      const p = this.host.temp();
+      this.host.emit(`${p} = getelementptr ${this.host.llvm(m)}, ptr ${payload}, i32 0, ${path}`);
+      if (result === "") {
+        result = p;
+        continue;
+      }
+      const is = this.host.temp();
+      const index = all.indexOf(members[i]!);
+      assert(index >= 0, "internal error: a narrowed union's member isn't in the union it was narrowed from");
+      this.host.emit(`${is} = icmp eq i32 ${tag}, ${index}`);
+      const chosen = this.host.temp();
+      this.host.emit(`${chosen} = select i1 ${is}, ptr ${p}, ptr ${result}`);
+      result = chosen;
+    }
+    return result;
+  }
+
+  // Whether a `!` or a narrowing `as` gives one member of a place where it lives in the place,
+  // rather than a copy.
+  unwrapsInPlace(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (e.kind === "nonNull") {
+      if (redundantBang(e) || e.narrows !== undefined) return false;
+    } else if (e.kind !== "as" || !this.host.narrowsUnion(e)) return false;
+    const operand = consumeChild(e);
+    if (this.host.cur().coercions.has(operand) || !this.lendable(operand, true)) return false;
+    const held = this.stored(operand);
+    const whole = this.host.referent(held);
+    const want = this.host.cur().types.get(e)!;
+    return this.holdsMember(whole, want);
+  }
+
+  // Where the member a `!` or a narrowing `as` reads lives inside its place, once the tag says
+  // the place holds it.
+  unwrappedPlace(this: Mut<this>, e: Ref<Expr>): string {
+    const operand = consumeChild(e);
+    const held = this.stored(operand);
+    let at = this.host.isRef(held) ? this.host.evaluate(operand) : this.address(operand);
+    let whole = this.host.referent(held);
+    const r = this.host.recOf(whole);
+    if (r?.kind === "recursive") {
+      const block = this.host.temp();
+      this.host.emit(`${block} = load ptr, ptr ${at}`);
+      at = block;
+      whole = r.of;
+    }
+    const union = whole as UnionType;
+    const want = this.host.cur().types.get(e)!;
+    const v = this.host.temp();
+    this.host.emit(`${v} = load ${this.host.llvm(union)}, ptr ${at}`);
+    const span = { start: e.start, end: e.end };
+    if (e.kind === "nonNull") {
+      const none: Type[] = ["null"];
+      const empty = new Conversions(this.host).holds(v, union, none);
+      new Lowering(this.host).panicIf(empty, e.reason ?? "called `Option::unwrap()` on a `None` value", span);
+    } else {
+      const members = [...this.host.tables.typing.rec(union).members];
+      const kept = members.includes(want) ? want : this.blockHolding(members, want);
+      const rejected = members.filter((m) => m !== kept);
+      const other = new Conversions(this.host).holds(v, union, rejected);
+      const shown = this.host.tables.typing.show(want);
+      new Lowering(this.host).panicIf(other, `'as ${shown}' failed: union held another member`, span);
+    }
+    return this.narrowedPlace(at, union, want);
+  }
+
+  // Where an assignment target lives: a variable's slot, or a field inside one.
+  address(this: Mut<this>, targetGiven: Ref<Expr>): string {
+    const target = bare(targetGiven);
+    if (target.kind === "this") return "%this";
+    if (this.unwrapsInPlace(target)) return this.unwrappedPlace(target);
+    if (target.kind === "index") return this.arrays().element(target);
+    if (target.kind !== "member") {
+      const local = this.host.resolved(target);
+      const slot2 = this.host.slot(local);
+      const part = this.host.loc(local).type;
+      const get2 = this.host.cur().types.get(target)!;
+      return this.narrowedPlace(slot2, part, get2);
+    }
+    const get4 = this.host.cur().types.get(target.object)!;
+    const referent2 = this.host.referent(get4);
+    if (this.host.kindOf(referent2) === "shared") return this.invocation().sharedField(target)[2];
+    const holder = this.stored(target.object);
+    const object = this.host.tables.typing.unfold(this.host.referent(holder)) as ObjectType | ClassType;
+    if (this.host.kindOf(object) === "union" && !this.allHold(object, target.name)) {
+      this.host.deferred(heldAsSeveral(target.name, target));
+      return "null";
+    }
+    // A reference narrowed to some members of its union still points at the whole union.
+    const local = target.object.kind === "ident" ? this.host.localAt(target.object) : undefined;
+    const declared = local !== undefined ? this.host.loc(local).type : undefined;
+    if (local !== undefined && declared !== undefined && this.host.isRef(declared) && this.host.kindOf(object) === "union") {
+      const at = this.host.temp();
+      const slot = this.host.slot(local);
+      this.host.emit(`${at} = load ptr, ptr ${slot}`);
+      const whole = this.host.tables.typing.unfold(this.host.referent(declared));
+      return this.sharedAddress(at, whole, object, target.name);
+    }
+    // Through a reference, the field is inside what it points to, and in a recursive type's
+    // block, inside the block. A reference to a recursive member, as a narrowed `Mut` gives,
+    // points at the place holding the block, not at the block.
+    let base = this.host.isRef(holder) ? this.host.evaluate(target.object) : this.address(target.object);
+    if (this.host.kindOf(this.host.referent(holder)) === "recursive") {
+      const block = this.host.temp();
+      this.host.emit(`${block} = load ptr, ptr ${base}`);
+      base = block;
+    }
+    if (this.host.kindOf(object) === "union") return this.sharedAddress(base, object, object, target.name);
+    const result = this.host.temp();
+    const path = this.host.tables.typing.fieldPath(object, target.name).map((i) => `i32 ${i}`).join(", ");
+    this.host.emit(`${result} = getelementptr ${this.host.llvm(object)}, ptr ${base}, i32 0, ${path}`);
+    if (this.inPayload(target)) {
+      const get3 = this.host.cur().types.get(target)!;
+      return this.narrowedPlace(result, this.host.tables.typing.field(object, target.name)!.type, get3);
+    }
+    return result;
+  }
+
+  // A field read a check narrowed to one member, whose place is inside its union's payload,
+  // where it is stored as it is read.
+  inPayload(this: Mut<this>, e: Ref<Expr>): boolean {
+    return this.host.places().inPayload(e);
+  }
+
+  // Whether an expression names somewhere a value lives: a variable, `this`, or a field of one,
+  // but not a variable narrowed to part of a union, an enum's member or a union's shared field.
+  // `unwrapping` counts what a `!` or a narrowing `as` reads out of such a place, as a reference
+  // to it does; a move out of one empties the place it reads instead.
+  lendable(this: Mut<this>, eGiven: Ref<Expr>, unwrapping: boolean = false): boolean {
+    const root = this.host.places().root(eGiven);
+    const unwraps = unwrapping && this.unwrapsInPlace(root);
+    return this.host.places().lendable(eGiven, unwrapping, unwraps);
+  }
+
+  // The type a place is stored as. Read through a type parameter's bound, a field may have a
+  // wider type than the one it is stored with.
+  stored(this: Mut<this>, eGiven: Ref<Expr>): Type {
+    return this.host.places().stored(eGiven);
+  }
+
+  // The right side runs only when the left side does not already decide the result.
+  // What the left Option holds, or the right side, run only when the left is empty.
+  orElse(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>): string {
+    const option = this.host.valueType(e.left) as UnionType;
+    const type = this.host.cur().types.get(e)!;
+    const nonNullMembers = this.host.tables.typing.rec(option).members.filter((m) => m !== "null");
+    const nonNullType = nonNullMembers.length === 1 ? nonNullMembers[0]! : this.host.tables.typing.unionType(nonNullMembers);
+    // Taking ownership of `e.left` via `owned` handles moves, `Dyn`/union widening, structural
+    // projections, literals, and `Copy` values uniformly. On the `none` branch `v` holds `null`
+    // (nothing to drop); on the `some` branch ownership transfers straight into `type`.
+    const ownedLeft = this.host.needsDrop(option) && this.transfers().keepsAll(nonNullType, type);
+    const v = ownedLeft ? this.transfers().owned(e.left) : this.host.value(e.left, false);
+    const lent = this.host.tables.typing.holdsRef(type);
+    let hoisted: { slot: string; type: Type }[] = [];
+    const [some, none, end] = [this.host.label(), this.host.label(), this.host.label()];
+    const line = `br i1 ${new Conversions(this.host).holds(v, option, ["null"])}, label %${none}, label %${some}`;
+    this.host.emit(line);
+    this.host.startBlock(some);
+    // The result is a value of its own, like a conditional's.
+    let kept: string;
+    if (ownedLeft) {
+      kept = this.host.convert(v, option, type);
+    } else {
+      const inner = this.host.convert(v, option, nonNullType);
+      kept = this.transfers().copyInto(inner, nonNullType, type);
+    }
+    const someEnd = this.host.block;
+    this.host.emit(`br label %${end}`);
+    this.host.startBlock(none);
+    const mark = this.host.pending.length;
+    const fallback = this.host.needsDrop(type) ? this.transfers().owned(e.right) : this.host.value(e.right, false);
+    if (lent) this.transfers().hoistPending(mark, hoisted);
+    else this.transfers().settle(mark);
+    const noneEnd = this.host.block;
+    this.host.emit(`br label %${end}`);
+    this.host.startBlock(end);
+    const result = this.host.temp();
+    this.host.emit(`${result} = phi ${this.host.llvm(type)} [ ${kept}, %${someEnd} ], [ ${fallback}, %${noneEnd} ]`);
+    this.transfers().repushPending(hoisted);
+    return result;
+  }
+
+  concat(this: Mut<this>, a: string, b: string): string {
+    const result = this.host.temp();
+    this.host.emit(`${result} = call ptr @fsh_rt_str_concat(ptr ${a}, ptr ${b})`);
+    return result;
+  }
+
+  // A value as a string, written as JavaScript's `String(x)` would; a number's is a new string,
+  // released when the statement ends.
+  written(this: Mut<this>, v: string, type: Type): string {
+    if (type === "string") return v;
+    if (type === "bigint") {
+      const digits = this.host.temp();
+      this.host.emit(`${digits} = call ptr @fsh_rt_big_text(ptr ${v}, i64 10)`);
+      this.host.pending.push({ v: digits, type: "string" });
+      return digits;
+    }
+    if (type === "boolean") {
+      const result = this.host.temp();
+      const line = `${result} = select i1 ${v}, ptr ${this.host.text("true")}, ptr ${this.host.text("false")}`;
+      this.host.emit(line);
+      return result;
+    }
+    let from: "f32" | "f64" | "i64" | "u64" = isFloat(type) ? type : "i64";
+    let wide = v;
+    if (isInteger(type)) {
+      const { bits, signed } = integerInfo(type);
+      if (!signed) from = "u64";
+      if (bits === 128) {
+        const result = this.host.temp();
+        this.host.emit(`${result} = call ptr @fsh_rt_str_from_${signed ? "i" : "u"}128(i128 ${v})`);
+        this.host.pending.push({ v: result, type: "string" });
+        return result;
+      }
+      if (bits < 64) {
+        wide = this.host.temp();
+        this.host.emit(`${wide} = ${signed ? "sext" : "zext"} i${bits} ${v} to i64`);
+      }
+    }
+    const result = this.host.temp();
+    this.host.emit(`${result} = call ptr @fsh_rt_str_from_${from}(${from === "f32" ? "float" : from === "f64" ? "double" : "i64"} ${wide})`);
+    this.host.pending.push({ v: result, type: "string" });
+    return result;
+  }
+}

@@ -2,7 +2,6 @@ import type { CompileError } from "./diag.fsh";
 import type { Expr, Param, TypeNode, TypeParam } from "./parser.fsh";
 import { NodeMap, type Id } from "./nodes.fsh";
 import { cloneParam, cloneTypeNode, cloneTypeParam } from "./rebuild.fsh";
-import type { RustClass } from "./rust.fsh";
 
 // The checker's types: a primitive's name, or the id of a record in its program's arena, read
 // through `rec`. Object types are interned, so two types are structurally identical, the same
@@ -4063,6 +4062,10 @@ function copyRecord(r: Ref<TypeRecord>): TypeRecord {
   if (r.kind === "recursive") return { ...r };
   return { ...r };
 }
+
+// A Rust type a class names: its crate and its path from the crate's root. Fish moves its values
+// between threads, so it must be Send, which the shim asserts.
+export type RustClass = { crate: string; path: string; name: string };
 
 // The members of a C-like enum whose values all fit C's `int`, as its union holds them, so a
 // member's index there is its tag; undefined for any other type. A library's exports take and give

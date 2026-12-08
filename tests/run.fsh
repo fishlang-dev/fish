@@ -30,6 +30,10 @@
 //   // args: "<text>"   an argument the program runs with, a JSON string; one per argument, in order
 //   // env: NAME=value  a variable set in the program's environment, beside the runner's own
 //   // exit: <n>        the program must exit with <n>, in place of the 0, 101 or 1 the others imply
+//   // timeout: <s>     how many seconds the program may run before it is killed, a whole number
+//                       up to 120, in place of the 10, or 30 for an `http_` or `tcp_` program
+//   // os: <system>     run only on `linux` or `darwin` (several lines name several); elsewhere
+//                       the program is skipped, and listed as skipped, rather than failed
 // A program spanning several files is a directory holding `main.fsh`, whose comments say what
 // to expect, and the files it imports.
 //
@@ -79,11 +83,41 @@ function reportedOf(stderr: string, kind: string): string[] {
   return chunks.filter((w) => w.includes(`: ${kind}`));
 }
 
-// A server or TCP program may run for 30 seconds, since some wait on real time, like closing an
-// idle connection, or on a name lookup that slows under load; any other program that runs past 10
-// seconds has hung, and is killed.
-function limit(name: string): i64 {
-  return name.startsWith("http_") || name.startsWith("tcp_") ? 30000 : 10000;
+// The most a `// timeout:` may give, so a program that hangs is still caught.
+const MAX_TIMEOUT = 120;
+
+// How long a program may run, in milliseconds: its `// timeout:`; else 30 seconds for a server or
+// TCP program, since some wait on real time, like closing an idle connection, or on a name lookup
+// that slows under load; else 10, past which a program has hung. A program past it is killed.
+function limit(p: Ref<Program>): i64 {
+  const given = directive(p.src, "timeout");
+  if (given.length > 0) return (parseInt(given[0]!.trim()) ?? 10) * 1000;
+  return p.label.startsWith("http_") || p.label.startsWith("tcp_") ? 30000 : 10000;
+}
+
+// The systems `// os:` may name, as `process.platform` names them.
+const SYSTEMS = ["linux", "darwin"];
+
+// Why a program's `// os:` lines can't be used, or "" when they can or it has none.
+function osProblem(src: string): string {
+  for (const named of directive(src, "os")) if (!SYSTEMS.includes(named.trim())) return `'// os:' names one of ${SYSTEMS.join(", ")}, not '${named.trim()}'`;
+  return "";
+}
+
+// Whether a program runs on the system `os`: its `// os:` lines name it, or it has none.
+function runsOn(src: string, os: string): boolean {
+  const named = directive(src, "os");
+  return named.length === 0 || named.some((n) => n.trim() === os);
+}
+
+// Why a program's `// timeout:` can't be used, or "" when it can or it has none.
+function timeoutProblem(src: string): string {
+  const given = directive(src, "timeout");
+  if (given.length === 0) return "";
+  if (given.length > 1) return "a program gives at most one '// timeout:'";
+  const text = given[0]!.trim();
+  const seconds = /^[1-9][0-9]{0,2}$/.test(text) ? (parseInt(text) ?? 0) : 0;
+  return seconds >= 1 && seconds <= MAX_TIMEOUT ? "" : `'// timeout:' takes whole seconds from 1 to ${MAX_TIMEOUT}, not '${text}'`;
 }
 
 // What runs a built program: itself, or Wine in Docker for a Windows build.
@@ -141,7 +175,7 @@ async function outcome(fishc: string, tmp: string, p: Program, wine: string): Pr
       const at = e.indexOf("=");
       if (at > 0) env[e.slice(0, at)] = e.slice(at + 1);
     }
-    const run = await ran(cmd, process.cwd(), env, stdin, limit(p.label) * (wine === "" ? 1 : 3));
+    const run = await ran(cmd, process.cwd(), env, stdin, limit(p) * (wine === "" ? 1 : 3));
     return { ...run, warnings: reportedOf(built.stderr, "warning"), notes: reportedOf(built.stderr, "note:") };
   } catch (e) {
     return { ...empty, failed: true, printed: `the runner failed: ${e.message}` };
@@ -195,7 +229,7 @@ function verdict(p: Program, run: Outcome): string {
   const noted = run.notes.join("\n");
   for (const text of directive(src, "note")) if (!noted.includes(text)) return `expected a note containing '${text}', got:\n${noted}`;
   if (src.includes("// mode: llvm")) return irVerdict(src, run.stdout);
-  if (run.timedOut) return `it ran past ${limit(p.label) / 1000} seconds and was killed`;
+  if (run.timedOut) return `it ran past ${limit(p) / 1000} seconds${directive(src, "timeout").length > 0 ? ", its '// timeout:'," : ""} and was killed`;
   let expected = "";
   for (const line of directive(src, "expect")) expected += line + "\n";
   if (run.stdout !== expected) return `stdout differs:\n--- expected\n${expected}--- got\n${run.stdout}--- stderr\n${run.stderr}`;
@@ -247,6 +281,10 @@ async function worker(q: shared<Queue>): Promise<Seen> {
 // Why a program fails, or "" when it passes.
 async function failure(fishc: string, tmp: string, p: Program, wine: string): Promise<string> {
   if (p.problem !== "") return p.problem;
+  const timing = timeoutProblem(p.src);
+  if (timing !== "") return timing;
+  const os = osProblem(p.src);
+  if (os !== "") return os;
   const run = await outcome(fishc, tmp, p.clone(), wine);
   return verdict(p.clone(), run);
 }
@@ -285,6 +323,15 @@ async function main(): Promise<void> throws IoError {
     for (const p of programs) console.log(p.name);
     return;
   }
+  // A program for another system is skipped, not failed; one whose `// os:` can't be read runs, to fail.
+  const here = wine === "" ? process.platform : "win32";
+  let elsewhere: Program[] = [];
+  let kept: Program[] = [];
+  for (const p of programs) {
+    if (osProblem(p.src) === "" && !runsOn(p.src, here)) elsewhere.push(p.clone());
+    else kept.push(p.clone());
+  }
+  programs = kept;
   const started = performance.now();
   const total = programs.length as i64;
   const q = shared<Queue>({ programs: programs.clone(), next: new Atomic(0), fishc, tmp, wine, failFast, stop: new Atomic(0), started: new Atomic(0) });
@@ -319,9 +366,15 @@ async function main(): Promise<void> throws IoError {
     for (const t of times.slice(0, slowest)) console.log(`  ${(t.ms / 1000).toFixed(1)}s ${programs[t.at as usize]!.name}`);
     console.log("");
   }
+  if (elsewhere.length > 0) {
+    console.log(`skipped on ${here}:`);
+    for (const p of elsewhere) console.log(`  ${p.name} (os: ${directive(p.src, "os").map((n) => n.trim()).join(", ")})`);
+    console.log("");
+  }
   const skipped = total - q.started.load();
   const seconds = second === 0 ? "" : ` (${second} on a second run)`;
   const unrun = skipped === 0 ? "" : `, ${skipped} not run`;
-  console.log(`${total - failed - skipped} pass${seconds}, ${failed} fail${unrun}, ${total} programs in ${((performance.now() - started) / 1000).toFixed(0)}s`);
+  const away = elsewhere.length === 0 ? "" : `, ${elsewhere.length} skipped`;
+  console.log(`${total - failed - skipped} pass${seconds}, ${failed} fail${unrun}${away}, ${total + (elsewhere.length as i64)} programs in ${((performance.now() - started) / 1000).toFixed(0)}s`);
   if (failed > 0) process.exit(1);
 }

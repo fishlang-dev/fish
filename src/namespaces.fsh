@@ -7,7 +7,7 @@ import { CompileError } from "./diag.fsh";
 import type { Expr, Specifier, Stmt } from "./parser.fsh";
 import { nextId, Rewrites, type AnyNode, type Ids } from "./nodes.fsh";
 import { clonePattern, cloneTypeNode, rebuiltStmts } from "./rebuild.fsh";
-import { namesOf, renameIn, scopedWalk, type Scoping } from "./modules.fsh";
+import { namesOf, renameIn, scopedWalk, type Scoping } from "./scoping.fsh";
 
 // A namespace's members by the names written in it, and the ones it exports. A file's `Spaces`
 // holds each namespace by its path, `Util` or `Util::Inner`.

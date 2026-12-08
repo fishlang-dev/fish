@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { availableParallelism, homedir, tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { newSession, type Session } from "./compilation.fsh";
 import { scalarUses } from "./layout.fsh";
+import { cacheDir } from "./target.fsh";
 
 // The runtime's `Math` functions: src/runtime/math.cpp over LLVM libc's correctly rounded ones,
 // and CORE-MATH's hyperbolic ones, both vendored. Compiling them takes seconds, so each clang
@@ -36,16 +37,6 @@ function mathSources(): { source: string; flags: string[] }[] {
   let sources = [{ source: join(sourceRoot(), "src", "runtime", "math.cpp"), flags: ["-x", "c++", "-std=c++17", "-fno-exceptions", "-fno-rtti", `-I${libc}`, ...common] }];
   for (const f of ["acosh", "asinh", "atanh", "cosh", "sinh", "tanh"]) sources.push({ source: join(vendor(), "core-math", "src", "binary64", f, `${f}.c`), flags: ["-x", "c", "-std=c11", ...common] });
   return sources;
-}
-
-// FISH_CACHE_DIR, else the user's cache directory, else the system's temporary one.
-export function cacheDir(): string {
-  const given = process.env.FISH_CACHE_DIR;
-  if (given !== undefined && given !== "") return given;
-  const xdg = process.env.XDG_CACHE_HOME;
-  const home = homedir();
-  const base = xdg !== undefined && xdg !== "" ? xdg : home !== "" ? join(home, ".cache") : tmpdir();
-  return join(base, "fish");
 }
 
 /** @throws {IoError} */

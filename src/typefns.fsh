@@ -1,7 +1,7 @@
 import { CompileError } from "./diag.fsh";
-import { collection } from "./resolve.fsh";
 import type { Span } from "./parser.fsh";
-import { TypeSet, isNumeric, type ClassType, type Field, type Hole, type ObjectType, type ParamType, type Type, type Typing } from "./typing.fsh";
+import { TypeSet, isNumeric, type ClassType, type Field, type Hole, type ObjectType, type ParamType, type Type, type Typing, isFloat, isInteger, type MapType } from "./typing.fsh";
+import { unsupported } from "./unsupported.fsh";
 
 // The type parameter `t` is, or with `deep` the first anywhere in it, standing for no type yet.
 export function openParam(typing: Ref<Typing>, t: Type, deep: boolean): ParamType | undefined {
@@ -600,4 +600,57 @@ function joined(a: Ref<Spelled>, b: Ref<Spelled>): Spelled {
   for (const h of a.holes) holes.push(h);
   for (const h of b.holes) holes.push(h);
   return { quasis, holes };
+}
+
+// A key a Map or a Set hashes: a string or a sized integer, or a union of literals of one of
+// them, such as an enum's members. A type parameter is checked again in each instance.
+function keyable(typing: Mut<Typing>, t: Type): boolean {
+  const lowered = typing.lower(t);
+  // A key is hashed as 64 bits, which a 128-bit integer doesn't fit.
+  if (lowered === "string" || isFloat(lowered) || (isInteger(lowered) && lowered !== "i128" && lowered !== "u128")) return true;
+  if (typeof lowered === "string") return false;
+  const k = typing.rec(lowered);
+  if (k.kind === "param") return k.concrete === undefined;
+  if (k.kind === "literal") return typeof k.value !== "boolean";
+  if (k.kind !== "union") return false;
+  let bases = new Set<string>();
+  for (const m of k.members) {
+    const r = typeof m === "string" ? undefined : typing.rec(m);
+    if (r?.kind !== "literal") bases.add("");
+    else if (typeof r.value === "string") bases.add("string");
+    else if (typeof r.value === "boolean") bases.add("boolean");
+    else if (typeof r.value === "bigint") bases.add("bigint");
+    else bases.add("number");
+  }
+  return bases.size === 1 && !bases.has("") && !bases.has("boolean");
+}
+
+// A closure inferred for a type parameter is compiled as its own type, so where the body holds
+// that parameter in a type argument it would need boxing the caller never did; refused there.
+/** @throws {CompileError} */
+export function unboxedClosure(typing: Mut<Typing>, t: Type, at: Ref<Span>) {
+  if (typeof t === "string") return;
+  const p = typing.rec(t);
+  if (p.kind !== "param" || p.concrete === undefined) return;
+  const lowered = typing.lower(t);
+  if (typeof lowered === "string") return;
+  const c = typing.rec(lowered);
+  if ((c.kind !== "closure" && c.kind !== "function") || c.generic !== undefined) return;
+  throw new CompileError("E0115", `'${p.name}' is a closure's own type here, which a type argument can't hold; write '${p.name}' where it is called, as in '<${c.name}>', or name it in a type argument of the signature, as in 'Box<${p.name}>'`, at.start, at.end);
+}
+
+// A `Map<K, V>`, or a `Set<K>` when `set`: keys it can hash, and values it can own.
+/** @throws {CompileError} */
+export function collection(typing: Mut<Typing>, key: Type, value: Type, set: boolean, at: Ref<Span>, dict?: true): MapType {
+  const what = set ? "a 'Set'" : "a 'Map'";
+  if (!keyable(typing, key)) throw new CompileError("E0116", `${what} ${set ? "holds" : "is keyed by"} strings or numbers, or unions of their literals, not '${typing.show(key)}'; objects as keys aren't supported yet`, at.start, at.end);
+  if (typing.holdsRef(value)) throw unsupported("maps of references", at);
+  const lowered = typing.lower(value);
+  const v = typeof lowered === "string" ? undefined : typing.rec(lowered);
+  if ((v?.kind === "closure" || v?.kind === "function") && v.generic !== undefined) throw unsupported("maps of generic functions", at);
+  if (v?.kind === "interface") throw new CompileError("E0115", `a 'Map' can't hold the interface type '${v.name}' directly, since its values may each be a different type; use 'Dyn<${v.name}>'`, at.start, at.end);
+  unboxedClosure(typing, value, at);
+  const held = typing.heldArgument(value);
+  const stored = typing.stored(held);
+  return typing.mapType(key, stored, set, dict);
 }

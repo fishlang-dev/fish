@@ -85,10 +85,11 @@ export function readable(reads: Ref<Reads>, written: string): { path: string } |
 }
 
 // Every file the globs list, by its absolute path, in order. Hidden directories and `target`, where
-// builds go, aren't searched.
+// builds go, aren't searched, and nor is any directory outside those the globs' leading fixed
+// segments name.
 export function listedFiles(reads: Ref<Reads>): string[] {
   let out: string[] = [];
-  let pending: string[] = [""];
+  let pending = fixedDirs(reads.globs);
   while (pending.length > 0) {
     const at = pending.shift()!;
     let names: string[] = [];
@@ -110,6 +111,25 @@ export function listedFiles(reads: Ref<Reads>): string[] {
       } else if (listed(reads.globs, path)) out.push(join(reads.dir, path));
     }
   }
-  out.sort();
-  return out;
+  let unique = [...new Set(out)];
+  unique.sort();
+  return unique;
+}
+
+// The directories where the globs' matches can be: each glob's segments before its first wildcard,
+// but its last, which names files. A glob under a hidden directory or `target` has none.
+function fixedDirs(globs: Ref<string[]>): string[] {
+  let dirs: string[] = [];
+  for (const g of globs) {
+    const segments = g.split("/");
+    let fixed: string[] = [];
+    for (let i: usize = 0; i + 1 < segments.length; i++) {
+      if (/[*?]/.test(segments[i]!)) break;
+      fixed.push(segments[i]!);
+    }
+    if (fixed.some((s) => s.startsWith(".")) || (fixed.length > 0 && fixed[0]! === "target")) continue;
+    const dir = fixed.join("/");
+    if (!dirs.includes(dir)) dirs.push(dir);
+  }
+  return dirs;
 }

@@ -147,8 +147,7 @@ function qemu(binary: string, image: string): string {
 test("Cortex-M4 images run under QEMU, a panic halting", () => {
   const binary = process.env.FISH_TEST_QEMU_ARM ?? "";
   if (binary === "") {
-    console.log("skip: running a Cortex-M4 image needs FISH_TEST_QEMU_ARM, the path to qemu-system-arm, with Homebrew's LLVM, lld and arm-none-eabi-gcc");
-    return;
+    skip("running a Cortex-M4 image needs FISH_TEST_QEMU_ARM, the path to qemu-system-arm, with Homebrew's LLVM, lld and arm-none-eabi-gcc");
   }
   const dir = scratch("fish-mcu-arm-");
   same(qemu(binary, built(dir, "sums", SUMS, "thumbv7em-none-eabihf")), "f 55 27\n", "the debug build's output");
@@ -160,8 +159,7 @@ test("Cortex-M4 images run under QEMU, a panic halting", () => {
 
 test("ESP32-C3 images link, and what needs a runtime is refused", () => {
   if ((process.env.FISH_TEST_ESP32C3 ?? "") !== "1") {
-    console.log("skip: linking an ESP32-C3 image needs FISH_TEST_ESP32C3=1, with Homebrew's LLVM, lld and riscv64-elf-gcc");
-    return;
+    skip("linking an ESP32-C3 image needs FISH_TEST_ESP32C3=1, with Homebrew's LLVM, lld and riscv64-elf-gcc");
   }
   const dir = scratch("fish-mcu-riscv-");
   let bytes: u8[] = [];

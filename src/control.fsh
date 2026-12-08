@@ -1,0 +1,964 @@
+import { inherited, isLifetime, selfTyped } from "./classes.fsh";
+import { CompileError, named } from "./diag.fsh";
+import { STD_BASE } from "./std.fsh";
+import type { Declarator, Expr, Param, Pattern, Span, Stmt } from "./parser.fsh";
+import { bindings } from "./match.fsh";
+import { nextId, renumberExpr } from "./nodes.fsh";
+import { cloneExpr, cloneParam, clonePattern, cloneStmt, cloneTypeNode } from "./rebuild.fsh";
+import { caseKey, covered, either, isPath, meet, type Facts } from "./narrow.fsh";
+import { comparable, numberMembers, objectsMeet } from "./unions.fsh";
+import { unsatisfied } from "./interfaces.fsh";
+import { Registry } from "./registry.fsh";
+import { ASYNC_DISPOSE, LIVE, ANY_REGEX, type UnionType, type ObjectType, YIELD_NOW, type FutureType, isInteger, type ClassType, type ClosureType, type Type } from "./typing.fsh";
+import { unsupported, unsupportedDeclaration } from "./unsupported.fsh";
+import { numberKey } from "./keys.fsh";
+import { Expressions } from "./values.fsh";
+import { bodyOf, type BodyId, type LocalId } from "./arenas.fsh";
+import { stringLike, notIterable, kindOf, recOf, isRefType } from "./context.fsh";
+import { Awaited, type BodyHost, type CheckerHost, SUPER, Target, arrowFunction, declaredNames, endsAwaited, innerOf, isUsing, labeledOf, letOf, lowered, objectOf, patternText, quietPlace, standIn, startedName, thrownName, unwrapped, usingInHead } from "./bodies.fsh";
+
+// Statements: each statement's check, statement lists and the `using` bindings they dispose of.
+export class Control<X extends CheckerHost, H extends BodyHost<X>> {
+  host: Mut<H>;
+
+  constructor(host: Mut<H>) {
+    this.host = host;
+  }
+
+  // The expression checker, made over the body checker where it is used.
+  exprs(this: Mut<this>): Expressions<H> {
+    return new Expressions<H>(this.host);
+  }
+
+  // Checks a list of statements in order. What an `if` that leaves early proves holds for
+  // the statements after it, and so does what an assignment sets. Gives the type each binding
+  // the list writes has at its end.
+  /** @throws {CompileError} */
+  statements(this: Mut<this>, owner: usize, field: string, given: Ref<Stmt[]>, top = false): Facts {
+    // A list is checked as a copy, edited where checking splits, moves or adds statements, and
+    // recorded for the rebuild; a list checked again starts from its edited form.
+    const bodyId = this.host.f().bodyId;
+    const edited = this.host.cx.tables.rewrites.listIn(bodyId, owner, field);
+    let list: Stmt[] = edited !== undefined ? edited.slice() : given.slice();
+    this.host.separate(list);
+    this.host.awaitsApart(list);
+    this.host.hoist(list);
+    const before = this.host.state.facts.length;
+    const writes = this.host.state.written.length;
+    const open = this.host.state.awaited.length;
+    for (let i = 0; i < list.length; i++) {
+      if (this.host.state.awaited.length > 0) this.disposedBefore(list, i);
+      const inserted = this.host.cx.tables.insertedAfter.get(list[i]!);
+      if (inserted !== undefined && inserted.length > 0 && (i + 1 < list.length ? list[i + 1]!.id : undefined) !== inserted[0]!.id) for (let k: usize = 0; k < inserted.length; k++) list.splice((i + 1 + k) as i64, 0, cloneStmt(inserted[k]!));
+      const s: Ref<Stmt> = list[i]!;
+      const outerWalking = this.host.state.walking;
+      const outerAfter = this.host.state.after.splice(0);
+      this.host.state.walking = s.id;
+      this.host.state.after = [];
+      const mark = this.host.state.changed.length;
+      if (this.host.ruledOut()) this.host.markUnreached(s);
+      const after = top ? this.host.topStatement(s) : this.host.statement(s);
+      let added = this.host.state.after.splice(0);
+      this.host.state.walking = outerWalking;
+      this.host.state.after = outerAfter;
+      let at = i + 1;
+      while (added.length > 0) list.splice(at++ as i64, 0, added.shift()!);
+      if (after !== undefined) {
+        const kept = this.host.current(after, mark);
+        this.host.state.facts.push(kept);
+      }
+      this.awaitedFrom(list, i);
+    }
+    this.host.state.awaited.splice(open as i64);
+    if (list.length !== given.length || list.some((x, i) => x.id !== given[i as usize]!.id)) this.host.cx.tables.rewrites.replaceList(bodyId, owner, field, list);
+    let ends: Facts = new Map<string, Type>();
+    for (const { local } of this.host.state.written.slice(writes as i64)) {
+      // A field path written is forgotten wherever it was narrowed, so it is joined as declared;
+      // no value has type `void`, so it marks one.
+      if (isPath(local)) {
+        ends.set(local, "void");
+        continue;
+      }
+      const n = Number(local);
+      if (n === undefined) continue;
+      const declaredType = this.host.cx.tables.arenas.localOf(n as LocalId).type;
+      ends.set(local, this.host.narrowed(n as LocalId) ?? declaredType);
+    }
+    while (this.host.state.facts.length > before) this.host.state.facts.pop();
+    return ends;
+  }
+
+  // An `await using` declaration just checked, at `i` in its list, opens its binding's scope: the
+  // rest of the list, which goes in a `try` of its own. A variable before it says whether the
+  // disposer has been started. An error thrown through the scope is caught, the disposer awaited,
+  // and the error thrown again; after the `try` the disposer is awaited unless a way out of the
+  // scope did that, as `disposedBefore` makes each do.
+  /** @throws {CompileError} */
+  private awaitedFrom(this: Mut<this>, list: Mut<Stmt[]>, i: usize): void {
+    const s: Ref<Stmt> = list[i]!;
+    if (s.kind !== "let" || s.keyword !== "await using") return;
+    const d: Ref<Declarator> = s.declarations[0]!;
+    const local = this.host.locals().get(s);
+    if (local === undefined || d.target.kind !== "ident") return;
+    const held = this.host.cx.tables.arenas.localOf(local).type;
+    const clears = this.host.cx.tables.typing.disposable(held);
+    const bound: Awaited = { name: d.target.name, local, clears, targets: this.host.state.targets.length, finalizing: this.host.state.finalizing, start: s.start, end: s.end };
+    const at = { start: s.start, end: s.end };
+    this.host.state.awaited.push({ ...bound });
+    // A list checked again holds what its first check added.
+    if (i + 1 < list.length && declaredNames(list[i + 1]!).includes(startedName(bound.name))) return;
+    const flag: Pattern = { id: nextId(this.host.cx.tables.ids), kind: "ident", name: startedName(bound.name), start: at.start, end: at.end };
+    const unset: Expr = { id: nextId(this.host.cx.tables.ids), kind: "bool", value: false, start: at.start, end: at.end };
+    const started = letOf(nextId(this.host.cx.tables.ids), "let", { id: nextId(this.host.cx.tables.ids), target: flag, type: undefined, init: unset, start: at.start, end: at.end }, at);
+    const caught: Pattern = { id: nextId(this.host.cx.tables.ids), kind: "ident", name: thrownName(bound.name), start: at.start, end: at.end };
+    const again: Stmt = { id: nextId(this.host.cx.tables.ids), kind: "throw", value: this.host.partIdent(thrownName(bound.name), at), start: at.start, end: at.end };
+    const handler: Stmt[] = [this.unlessStarted(bound, at), again];
+    const rest = list.splice((i + 1) as i64);
+    list.push(started);
+    list.push({ id: nextId(this.host.cx.tables.ids), kind: "try", block: rest, param: caught, paramType: undefined, handler, finalizer: undefined, start: at.start, end: at.end });
+    list.push(this.unlessStarted(bound, at));
+  }
+
+  // Awaits an `await using` binding's disposer unless a way out of its scope already has, as one
+  // whose disposer threw into a `catch` inside the scope has.
+  private unlessStarted(this: Mut<this>, a: Ref<Awaited>, at: Ref<Span>): Stmt {
+    const pending: Expr = { id: nextId(this.host.cx.tables.ids), kind: "unary", op: "!", operand: this.host.partIdent(startedName(a.name), at), start: at.start, end: at.end };
+    return { id: nextId(this.host.cx.tables.ids), kind: "if", cond: pending, then: this.disposal(a, at), else: undefined, start: at.start, end: at.end };
+  }
+
+  // What awaits an `await using` binding's disposer: the variable saying it has been started is
+  // set first, so nothing awaits it a second time when it throws. Once it has completed, a class
+  // with a disposer too has its liveness marker cleared, so dropping the value doesn't also run
+  // that one; a panic or a dropped future before then leaves the marker, and the drop runs it.
+  private disposal(this: Mut<this>, a: Ref<Awaited>, at: Ref<Span>): Stmt[] {
+    const yes: Expr = { id: nextId(this.host.cx.tables.ids), kind: "bool", value: true, start: at.start, end: at.end };
+    const set: Expr = { id: nextId(this.host.cx.tables.ids), kind: "assign", op: "=", target: this.host.partIdent(startedName(a.name), at), value: yes, start: at.start, end: at.end };
+    const callee: Expr = { id: nextId(this.host.cx.tables.ids), kind: "member", object: this.host.partIdent(a.name, at), name: ASYNC_DISPOSE, optional: false, start: at.start, end: at.end };
+    const call: Expr = { id: nextId(this.host.cx.tables.ids), kind: "call", callee, typeArgs: [], args: [], optional: false, start: at.start, end: at.end };
+    const awaited: Expr = { id: nextId(this.host.cx.tables.ids), kind: "unary", op: "await", operand: call, start: at.start, end: at.end };
+    let out: Stmt[] = [{ id: nextId(this.host.cx.tables.ids), kind: "expr", expr: set, start: at.start, end: at.end }, { id: nextId(this.host.cx.tables.ids), kind: "expr", expr: awaited, start: at.start, end: at.end }];
+    if (a.clears) {
+      const marker: Expr = { id: nextId(this.host.cx.tables.ids), kind: "member", object: this.host.partIdent(a.name, at), name: LIVE, optional: false, start: at.start, end: at.end };
+      const no: Expr = { id: nextId(this.host.cx.tables.ids), kind: "bool", value: false, start: at.start, end: at.end };
+      const clear: Expr = { id: nextId(this.host.cx.tables.ids), kind: "assign", op: "=", target: marker, value: no, start: at.start, end: at.end };
+      out.push({ id: nextId(this.host.cx.tables.ids), kind: "expr", expr: clear, start: at.start, end: at.end });
+    }
+    return out;
+  }
+
+  // A `return`, `break` or `continue` at `i` in a list, before it is checked: one that leaves the
+  // scope of `await using` bindings first awaits their disposers, innermost first, a returned
+  // value computed before them and held in a variable. The statements go before it in the list,
+  // so the list still ends with the jump.
+  /** @throws {CompileError} */
+  private disposedBefore(this: Mut<this>, list: Mut<Stmt[]>, i: usize): void {
+    const peeked = this.host.cx.tables.rewrites.getStmt(list[i]!.id);
+    const s: Ref<Stmt> = peeked !== undefined ? peeked : list[i]!;
+    if (s.kind !== "return" && s.kind !== "break" && s.kind !== "continue") return;
+    // A list checked again holds what its first check added.
+    if (i > 0 && endsAwaited(list[i - 1]!)) return;
+    // A jump leaves the bindings declared inside its target, and a `return` all of them, unless
+    // it is in a match arm, which it gives a value and never leaves.
+    let from = this.host.state.awaited.length;
+    if (s.kind === "break" || s.kind === "continue") {
+      const target = this.host.jumpTarget(s);
+      const depth = this.host.state.targets.findIndex((t) => t.stmt.id === target.id);
+      while (from > 0 && (this.host.state.awaited[from - 1]!.targets as i64) > depth) from--;
+    } else if (!this.host.state.targets.some((t) => t.kind === "arm")) from = 0;
+    if (from === this.host.state.awaited.length) return;
+    const at = { start: s.start, end: s.end };
+    for (let k = from; k < this.host.state.awaited.length; k++) {
+      const a: Awaited = { ...this.host.state.awaited[k]! };
+      const leaves = `this '${s.kind}' leaves the scope of 'await using ${a.name}'`;
+      if (this.host.state.finalizing > a.finalizing) throw new CompileError("E0412", `${leaves} from inside a 'try' with a 'finally', where its disposer can't be awaited yet; leave the scope after the 'try', as by setting a variable in it and testing that after it`, at.start, at.end);
+      if (this.host.peek(a.name) !== a.local) throw new CompileError("E0412", `${leaves} where another '${a.name}' hides it, so its disposer can't be awaited here; give the inner '${a.name}' another name`, at.start, at.end);
+    }
+    let made: Stmt[] = [];
+    let exit: Stmt;
+    if (s.kind === "break" || s.kind === "continue") exit = { id: nextId(this.host.cx.tables.ids), kind: s.kind, label: s.label, start: at.start, end: at.end };
+    else if (s.kind === "return" && s.value !== undefined) {
+      const name = `returned ${s.start}`;
+      const target: Pattern = { id: nextId(this.host.cx.tables.ids), kind: "ident", name, start: at.start, end: at.end };
+      made.push(letOf(nextId(this.host.cx.tables.ids), "const", { id: nextId(this.host.cx.tables.ids), target, type: undefined, init: cloneExpr(s.value), start: at.start, end: at.end }, at));
+      exit = { id: nextId(this.host.cx.tables.ids), kind: "return", value: this.host.partIdent(name, at), start: at.start, end: at.end };
+    } else exit = { id: nextId(this.host.cx.tables.ids), kind: "return", value: undefined, start: at.start, end: at.end };
+    for (let k = this.host.state.awaited.length; k > from; k--) {
+      const leaving: Awaited = { ...this.host.state.awaited[k - 1]! };
+      made.push(this.unlessStarted(leaving, at));
+    }
+    made.push(exit);
+    list.splice(i as i64, 1);
+    let to = i;
+    while (made.length > 0) list.splice(to++ as i64, 0, made.shift()!);
+  }
+
+  /** @throws {CompileError} */
+  statement(this: Mut<this>, written: Ref<Stmt>): Facts | undefined {
+    const peeked = this.host.cx.tables.rewrites.getStmt(written.id);
+    const s: Ref<Stmt> = peeked !== undefined ? peeked : written;
+    // An `if` skips `statementOf`, whose frame is large, so a long `else if` chain, which recurses
+    // here per branch, uses little stack.
+    if (s.kind === "if") return this.host.ifStatement(s);
+    if (s.kind !== "while" && s.kind !== "doWhile" && s.kind !== "for" && s.kind !== "forOf") return this.host.statementOf(s);
+    // A loop's condition and update are inside it, run again each time round.
+    this.host.forgetLoop(s);
+    this.host.state.loops.push({ facts: this.host.state.facts.length, reads: this.host.state.narrowReads.length });
+    try {
+      return this.host.statementOf(s);
+    } finally {
+      this.host.state.loops.pop();
+    }
+  }
+
+  /** @throws {CompileError} */
+  ifStatement(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "if" }>>): Facts | undefined {
+    // A `matches` test's names live in a scope around the consequent alone.
+    const binds = s.cond.kind === "matchesPattern" && bindings(s.cond.pattern).length > 0;
+    if (binds) {
+      this.host.exprsState.bindingTest = s.cond.id;
+      this.host.pushScope(new Map<string, LocalId>());
+    }
+    this.exprs().condition(s.cond);
+    const proven = this.host.proves(s.cond);
+    const entry = [...this.host.state.facts];
+    const thenEnds = this.host.scopedAssuming(proven.yes, s.id, "then", s.then);
+    if (binds) this.host.popScope();
+    const elseEnds = s.else !== undefined ? this.host.scopedAssuming(proven.no, s.id, "else", s.else!) : new Map<string, Type>();
+    // A branch that never reaches its end leaves the other's facts for what follows.
+    const [thenLeaves, elseLeaves] = [this.host.leaves(s.then), s.else !== undefined ? this.host.leaves(s.else) : false];
+    const after = thenLeaves && !elseLeaves ? new Map<string, Type>([...proven.no]) : elseLeaves && !thenLeaves ? new Map<string, Type>([...proven.yes]) : undefined;
+    const branches: [boolean, Facts, Facts][] = [[thenLeaves, thenEnds, proven.yes], [elseLeaves, elseEnds, proven.no]];
+    return this.host.joined(after, entry, branches);
+  }
+
+  // `x ??= y` as a statement is `if (x === null) x = y;`, so `y` runs only when `x` is empty and
+  // `x` is left in place otherwise. The place is written twice, so finding it must do nothing.
+  /** @throws {CompileError} */
+  nullishAssign(this: Mut<this>, s: Ref<Stmt>, e: Ref<Extract<Expr, { kind: "assign" }>>): Stmt {
+    if (!quietPlace(e.target)) throw new CompileError("E0801", "'??=' can only assign to a variable, or a field or element reached through variables, for now; read the rest into a 'const' first", e.target.start, e.target.end);
+    const { start, end } = e;
+    const read = renumberExpr(cloneExpr(e.target), () => nextId(this.host.cx.tables.ids));
+    const cond: Expr = { id: nextId(this.host.cx.tables.ids), kind: "binary", op: "===", left: read, right: { id: nextId(this.host.cx.tables.ids), kind: "null", start, end }, start, end };
+    const write: Stmt = { id: nextId(this.host.cx.tables.ids), kind: "expr", expr: { id: nextId(this.host.cx.tables.ids), kind: "assign", op: "=", target: cloneExpr(e.target), value: cloneExpr(e.value), start, end }, start, end };
+    return this.host.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "if", cond, then: [write], else: undefined, start: s.start, end: s.end });
+  }
+
+  /** @throws {CompileError} */
+  statementOf(this: Mut<this>, s: Ref<Stmt>): Facts | undefined {
+    const declaration = unsupportedDeclaration(s);
+    if ((declaration !== undefined)) throw declaration;
+    switch (s.kind) {
+      case "expr":
+        if (s.expr.kind === "assign" && s.expr.op === "??=") {
+          const lowered = this.nullishAssign(s, s.expr);
+          return this.host.statement(lowered);
+        }
+        this.host.state.whole = s.expr.id;
+        // `yield* g` gives each value `g` gives, as `for (const % of g) yield %;` does.
+        if (s.expr.kind === "yield" && s.expr.delegate && this.host.state.generatorType !== undefined && s.expr.value !== undefined) {
+          const { start, end } = s.expr;
+          const value = cloneExpr(s.expr.value);
+          const topicId = nextId(this.host.cx.tables.ids);
+          const eachId = nextId(this.host.cx.tables.ids);
+          const declaratorId = nextId(this.host.cx.tables.ids);
+          const each: Stmt = { id: eachId, kind: "let", keyword: "const", declarations: [{ id: declaratorId, target: { id: topicId, kind: "ident", name: "%", start, end }, type: undefined, init: undefined, start, end }], start, end };
+          const bodyId = nextId(this.host.cx.tables.ids);
+          const yieldId = nextId(this.host.cx.tables.ids);
+          const readId = nextId(this.host.cx.tables.ids);
+          const body: Stmt[] = [{ id: bodyId, kind: "expr", expr: { id: yieldId, kind: "yield", value: { id: readId, kind: "ident", name: "%", start, end }, delegate: false, start, end }, start, end }];
+          const loop = this.host.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "forOf", await: false, left: each, right: value, body, start: s.start, end: s.end });
+          return this.host.statement(loop);
+        }
+        if (s.expr.kind === "yield") {
+          this.host.yielding(s.expr);
+          return undefined;
+        }
+        if (s.expr.kind === "unary" && s.expr.op === "await") this.awaiting(s.expr);
+        if (s.expr.kind === "assign" && s.expr.value.kind === "yield") {
+          // The target is found after the generator resumes, so it must be one that can be.
+          let root: Ref<Expr> = s.expr.target;
+          while (root.kind === "member") root = objectOf(root);
+          if (s.expr.op !== "=" || (root.kind !== "ident" && root.kind !== "this")) {
+            throw new CompileError("E0801", "'yield' can only be assigned with '=' to a variable or a field for now; yield into a 'const' first, then use it", s.expr.start, s.expr.end);
+          }
+          this.host.st.yieldable.add(cloneExpr(s.expr.value));
+        }
+        // An await awaited first, as its own statement, is read here as the constant it went into.
+        if (s.expr.kind === "assign" && s.expr.value.kind === "unary" && s.expr.value.op === "await" && this.host.cx.tables.rewrites.rewritten(s.expr.value) === undefined) {
+          // The target is found after the await resumes, so it must be one that can be.
+          let root: Ref<Expr> = s.expr.target;
+          while (root.kind === "member") root = objectOf(root);
+          if (s.expr.op !== "=" || (root.kind !== "ident" && root.kind !== "this")) {
+            throw new CompileError("E0801", "'await' can only be assigned with '=' to a variable or a field for now; await into a 'const' first, then use it", s.expr.start, s.expr.end);
+          }
+          this.awaiting(s.expr.value);
+        }
+        this.exprs().effect(s.expr);
+        if (this.host.types().get(s.expr) === "never") this.host.cx.exhaustive.add(standIn(s));
+        // A promise runs only when awaited, so one made and dropped would silently do nothing.
+        const pausing = s.expr.kind === "call" && s.expr.callee.kind === "ident" && ["yieldNow", "sleep"].includes(s.expr.callee.name) && !this.host.cx.byName.has(s.expr.callee.name);
+        const callee = this.host.calls().get(s.expr);
+        const made = pausing ? YIELD_NOW : this.host.types().get(s.expr) ?? this.host.cx.tables.arenas.instanceOf(callee)?.returns;
+        const r = recOf(this.host.cx.tables.typing, made);
+        const boxed = r?.kind === "dyn" && this.host.cx.tables.typing.promiseElement(r.of) !== undefined;
+        if (s.expr.kind !== "assign" && s.expr.kind !== "destructure" && (r?.kind === "future" || boxed)) {
+          // The prelude's call of a promise's executor: the executor written gives a Promise.
+          const callee = s.start >= STD_BASE && s.expr.kind === "call" ? this.host.types().get(s.expr.callee) : undefined;
+          const executor = callee === undefined ? undefined : this.host.cx.tables.typing.lower(callee);
+          const closure = recOf(this.host.cx.tables.typing, executor);
+          if (closure?.kind === "closure") {
+            const written = bodyOf(this.host.cx.tables.arenas, this.host.cx.tables.arenas.instanceOf(this.host.cx.closureBodies.get(executor as ClosureType)!));
+            throw new CompileError("E0305", "an executor runs at once and what it gives is dropped, so the Promise it gives would never run; keep 'resolve' and await that call beside this Promise, as in 'Promise.all([promise, later(resolve)])'", written.start, written.end);
+          }
+          // `spawn` runs only an async function's call, and only inside an async function.
+          const spawnable = this.host.f().async === true && !pausing && !boxed && r?.kind === "future" && !this.host.cx.tables.typing.leafOf.has(made as FutureType);
+          throw new CompileError("E0302", `this Promise does nothing until it's awaited, since Fish's promises are lazy; add 'await'${spawnable ? ", or wrap the call in 'spawn(...)' for fire-and-forget" : ""}`, s.expr.start, s.expr.end);
+        }
+        // Past an assertion its condition holds, as TypeScript's `asserts cond` says.
+        if (s.expr.kind === "call" && this.host.cx.tables.asserts.has(s.expr)) return this.host.proves(s.expr.args[0]!).yes;
+        const now = this.host.cx.tables.rewrites.rewritten(s.expr);
+        const assigned: Ref<Expr> = now !== undefined ? now : s.expr;
+        return assigned.kind === "assign" && assigned.op === "=" ? this.host.settles(assigned) : undefined;
+      case "let": {
+        if (s.keyword === "var") throw new CompileError("E0802", "'var' is not supported; use 'let' or 'const'", s.start, s.start + 3);
+        const first: Ref<Declarator> = s.declarations[0]!;
+        const peeked = this.host.cx.tables.rewrites.rewrittenDeclarator(first);
+        const d: Ref<Declarator> = peeked !== undefined ? peeked : first;
+        if (isUsing(s.keyword)) this.host.usingDeclared(s, d);
+        if (d.init?.kind === "arrow" && d.target.kind === "ident" && s.keyword === "const" && d.init.typeParams.some((p) => !isLifetime(p))) {
+          const fn = arrowFunction(this.host.cx.tables.ids, d.target.name, { ...d.init }, d);
+          return this.host.lift(s, d.target.name, fn, false);
+        }
+        if (d.target.kind === "array" || d.target.kind === "object") return this.host.destructured(s, d, d.target);
+        if (this.host.cx.tables.loopParts.has(d)) return this.host.loopPart(s, d);
+        if (d.target.kind !== "ident") throw unsupported("destructuring patterns", d.target);
+        if ((d.init === undefined) && s.keyword === "const") throw new CompileError("E0406", "a 'const' needs its value where it is declared, as TypeScript requires; use 'let' to assign it later", d.start, d.end);
+        if ((d.init === undefined)) return this.host.unassigned(s, d, d.target.name);
+        if (d.init.kind === "unary" && d.init.op === "await") this.awaiting(d.init);
+        if (d.init.kind === "yield") this.host.st.yieldable.add(cloneExpr(d.init));
+        // A function type there makes the variable a stored callable.
+        const declared = this.host.declaredType(s, d);
+        // A generic function type describes the value, which keeps its own type, as an
+        // interface's does.
+        const named = recOf(this.host.cx.tables.typing, declared);
+        const family = named?.kind === "function" && (named.generic !== undefined) ? declared : undefined;
+        const annotated = (family !== undefined) ? undefined : declared;
+        if ((annotated !== undefined)) this.exprs().expect(d.init, annotated);
+        const type = this.exprs().value(d.init);
+        if (s.keyword === "let") this.exprs().readOnlySubarray(d.init);
+        if (annotated !== undefined) this.exprs().coerceAs(d.init, type, annotated, "type ", " is not assignable to type ", "");
+        const closure = recOf(this.host.cx.tables.typing, type);
+        if (family !== undefined && !(closure?.kind === "closure" && closure.generic !== undefined)) throw new CompileError("E0101", `type '${this.host.cx.tables.typing.show(type)}' is not assignable to type '${this.host.cx.tables.typing.show(family)}': it takes a generic function, one that works for every type`, d.init.start, d.init.end);
+        // An interface describes the value, which keeps its own concrete type.
+        // A `let` may later hold another member of an enum, so it holds the enum.
+        const widened = s.keyword === "let" && annotated === undefined ? this.host.cx.tables.typing.widenLet(type) : type;
+        if (widened !== type) this.exprs().coerce(d.init, type, widened, "");
+        const array = recOf(this.host.cx.tables.typing, widened);
+        if (annotated === undefined && array?.kind === "array" && array.element === "never") {
+          throw new CompileError("E0104", `an empty array needs a type to say what it will hold, like 'let ${d.target.name}: string[] = []'`, d.init.start, d.init.end);
+        }
+        // So does a regex given as a 'RegExp', which keeps its pattern's captures.
+        const describes = annotated !== undefined && ((kindOf(this.host.cx.tables.typing, annotated) === "interface") || (annotated === ANY_REGEX && s.keyword === "const"));
+        // A `using` binding is lent as a `Mut` and changed through its methods, as a `let` is.
+        this.host.declare(d.target.name, annotated !== undefined && !describes ? annotated : widened, s.keyword === "let" || isUsing(s.keyword), false, { ...s }, s.keyword === "const" && s.declarations.length === 1 ? s.start : undefined);
+        if (isUsing(s.keyword)) this.host.usingBound(s, d.target.name, d.init);
+        const candidate = this.host.locals().get(s);
+        if (s.keyword === "let" && annotated === undefined && type === "i64" && this.exprs().literalOnly(d.init, false)) this.host.cx.candidates.set(candidate!, cloneStmt(s));
+        const number = s.keyword === "const" ? numberKey(d.init) : undefined;
+        const numbered = this.host.locals().get(s);
+        if (number !== undefined) this.host.cx.tables.numberKeys.set(numbered!, number);
+        // A nested function's declaration, met as this `const` again when a body is checked anew.
+        const declaredHere = this.host.locals().get(s);
+        if (this.host.cx.tables.nestedFunctions.has(d.init)) this.host.cx.tables.nestedBindings.add(declaredHere!);
+        return undefined;
+      }
+      case "if":
+        return this.host.ifStatement(s);
+      case "while":
+        this.exprs().condition(s.cond);
+        this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
+        const holds = this.host.proves(s.cond).yes;
+        this.host.scopedAssuming(holds, s.id, "body", s.body);
+        this.host.leaveTarget();
+        return undefined;
+      // A nested function is a closure under its name, lending what it uses per call.
+      case "function": {
+        if (s.body === undefined) throw unsupported("nested functions without a body", s);
+        // An overloaded nested function is made apart from the body around it, as a generic one
+        // is, so its calls choose among its signatures' functions as a top-level one's do.
+        if (s.overloadNames !== undefined) return this.host.lift(s, s.name, { ...s, body: s.body.slice() }, true);
+        if (s.signature === true) return this.host.liftSignature(s, { ...s, body: s.body.slice() });
+        if (s.typeParams.some((p) => !isLifetime(p)) && !s.generator && !s.macro) return this.host.lift(s, s.name, { ...s, body: s.body.slice() }, false);
+        if (s.typeParams.length > 0) throw unsupported("generic nested functions", s);
+        if (s.generator) throw unsupported("nested generator functions", s);
+        if (s.macro) throw unsupported("nested macros", s);
+        const at = { start: s.start, end: s.end };
+        // The arrow takes copies of the function's parts, as the statement is replaced.
+        let params: Param[] = [];
+        for (const p of s.params) params.push(cloneParam(p));
+        let body: Stmt[] = [];
+        for (const b of s.body) body.push(cloneStmt(b));
+        const arrowId = nextId(this.host.cx.tables.ids);
+        let lowered: Extract<Expr, { kind: "arrow" }> = { id: arrowId, kind: "arrow", move: false, async: s.async, typeParams: [], params, returnType: s.returnType === undefined ? undefined : cloneTypeNode(s.returnType), body, ...at };
+        if (s.throws !== undefined) lowered.throws = cloneTypeNode(s.throws);
+        const arrow: Expr = lowered;
+        this.host.cx.tables.nestedFunctions.set(cloneExpr(arrow), s.name);
+        // The body is the arrow's now; the statement holds nothing else, or walks over it would find
+        // the body twice, as an async function's frame did, taking the function's loops and awaits
+        // for its own.
+        const declaratorId = nextId(this.host.cx.tables.ids);
+        const targetId = nextId(this.host.cx.tables.ids);
+        const replaced = this.host.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "let", keyword: "const", declarations: [{ id: declaratorId, target: { id: targetId, kind: "ident", name: s.name, start: s.start, end: s.end }, type: undefined, init: arrow, ...at }], ...at });
+        return this.host.statement(replaced);
+      }
+      // Checked as the code it is; it runs while compiling, where its locals are its own.
+      case "comptime":
+        this.host.state.comptimeDepth++;
+        this.host.state.floors.push(this.host.state.targets.length);
+        this.host.scoped(s.id, "body", s.body);
+        this.host.state.floors.pop();
+        this.host.state.comptimeDepth--;
+        return undefined;
+      case "block":
+        this.host.scoped(s.id, "body", s.body);
+        return undefined;
+      case "unsafe":
+        this.host.exprsState.unsafeDepth++;
+        try {
+          this.host.scoped(s.id, "body", s.body);
+        } finally {
+          this.host.exprsState.unsafeDepth--;
+        }
+        return undefined;
+      case "debugger":
+        throw unsupported("'debugger' statements", s);
+      case "empty": {
+        // A generic function lifted from here in an earlier check of this body.
+        const lifted = this.host.cx.tables.liftedFunctions.get(s);
+        if (lifted !== undefined) {
+          this.host.declare(lifted.name, "void", false, false, { ...s }, undefined);
+          const declared = this.host.locals().get(s)!;
+          this.host.cx.tables.arenas.localMut(declared).generic = this.host.cx.byName.get(lifted.symbol)!;
+        }
+        return undefined;
+      }
+      case "for":
+        if (s.init !== undefined && s.init.kind === "let" && isUsing(s.init.keyword)) throw usingInHead(s.init);
+        // A name declared in the head is scoped to the loop.
+        this.host.pushScope(new Map<string, LocalId>());
+        if (s.init !== undefined) this.host.statement(s.init);
+        if (s.test !== undefined) this.exprs().condition(s.test);
+        if (s.update !== undefined && s.update.kind === "sequence") for (const part of s.update.exprs) this.exprs().effect(part);
+        else if (s.update !== undefined) this.exprs().effect(s.update);
+        this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
+        this.host.scoped(s.id, "body", s.body);
+        this.host.leaveTarget();
+        this.host.popScope();
+        return undefined;
+      // `for (const k in o)` loops over what `Object.keys(o)` gives, each key a string.
+      case "forIn": {
+        if (s.await) throw new CompileError("E0004", "'for await' loops over values with 'of', not 'in'", s.start, s.end);
+        const left: Ref<Stmt | Pattern> = s.left;
+        if (left.kind !== "let" || left.keyword === "var") throw unsupported("'for...in' loops over a variable declared outside them", left);
+        const d: Ref<Declarator> = left.declarations[0]!;
+        if (left.declarations.length > 1 || d.target.kind !== "ident") throw new CompileError("E0004", "a 'for...in' variable can't be a destructuring pattern; it holds each key, a string", d.target.start, d.target.end);
+        if (d.type !== undefined) throw new CompileError("E0004", "a 'for...in' variable can't have a type annotation; it holds each key, a string", d.type.start, d.type.end);
+        const at = { start: s.right.start, end: s.right.end };
+        const keys: Expr = { id: nextId(this.host.cx.tables.ids), kind: "member", object: { id: nextId(this.host.cx.tables.ids), kind: "ident", name: "Object", ...at }, name: "keys", optional: false, ...at };
+        const right: Expr = { id: nextId(this.host.cx.tables.ids), kind: "call", callee: keys, args: [cloneExpr(s.right)], typeArgs: [], optional: false, ...at };
+        const lowered = this.host.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "forOf", await: false, left: cloneStmt(left), right, body: s.body.slice(), start: s.start, end: s.end });
+        return this.host.statement(lowered);
+      }
+      // `for (const x of arr)` borrows each element, shared, or copies a Copy one.
+      case "forOf": {
+        if (s.await) {
+          const fId = this.host.f().id;
+          if (this.host.f().async !== true || this.host.cx.tables.timerMains.hasId(fId)) throw new CompileError("E0301", "'for await' can only be used inside an 'async' function", s.start, s.end);
+          if (this.host.state.targets.some((t) => t.kind === "arm")) throw unsupported("'for await' loops inside match arms", s);
+          if (this.host.state.finalizing > 0) throw unsupported("'for await' loops in a 'try' with a 'finally'", s);
+        }
+        const left: Ref<Stmt | Pattern> = s.left;
+        if (left.kind === "let" && isUsing(left.keyword)) throw usingInHead(left);
+        if (left.kind !== "let" || left.keyword === "var") throw unsupported("'for...of' loops over a variable declared outside them", left);
+        const d: Ref<Declarator> = left.declarations[0]!;
+        if (left.declarations.length === 1 && (d.target.kind === "array" || d.target.kind === "object")) {
+          const lowered = this.host.loopPattern(s, d, d.target);
+          return this.host.statement(lowered);
+        }
+        if (left.declarations.length > 1 || d.target.kind !== "ident") throw unsupported("destructuring patterns", d.target);
+        if (d.type !== undefined) throw new CompileError("E0004", "a 'for...of' variable can't have a type annotation; its type comes from what it loops over", d.type.start, d.type.end);
+        const through = this.exprs().value(s.right);
+        const referred = isRefType(this.host.cx.tables.typing, through) ? this.host.cx.tables.typing.rec(through).to : through;
+        // An `Iterable<T>` parameter is looped over as what it stands for in an instance; at its
+        // definition, it gives its `T`s.
+        // Each pass would hold a second copy of a mutable reference the array keeps.
+        const looped = typeof referred === "string" ? undefined : this.host.cx.tables.typing.rec(referred);
+        if (looped !== undefined && (looped.kind === "array" || looped.kind === "fixed") && this.host.cx.tables.typing.holdsMut(looped.element)) throw unsupported("'for...of' loops over arrays of mutable references", s.right);
+        if (s.mutable === true) {
+          if (looped?.kind !== "array" || s.await) throw new CompileError("E0119", `'for...of mut' lends the elements of an array, not of '${this.host.cx.tables.typing.show(referred)}'`, s.right.start, s.right.end);
+          this.exprs().lendsElements(s.right);
+        }
+        const element = this.host.cx.tables.typing.iterableElement(referred);
+        const object = element === undefined ? referred : this.host.cx.tables.typing.lower(referred);
+        const call = element === undefined ? undefined : this.exprs().iteratorCall(s.right, object);
+        if (call !== undefined) {
+          this.host.recordIterator(s, cloneExpr(call));
+          const made = this.exprs().value(call);
+          const error = this.host.cx.tables.typing.generatorThrows(made);
+          if (error !== undefined) this.host.raise(call, error, "this generator");
+        }
+        if (element !== undefined && (object === referred || call !== undefined)) {
+          this.host.pushScope(new Map<string, LocalId>());
+          const callType = call !== undefined ? this.host.types().get(call) : undefined;
+          const yields = callType !== undefined ? this.host.cx.tables.typing.yieldsOf(callType)! : element;
+          this.host.declare(d.target.name, yields, left.keyword === "let", false, { ...left }, undefined);
+          this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
+          this.host.scoped(s.id, "body", s.body);
+          this.host.leaveTarget();
+          this.host.popScope();
+          return undefined;
+        }
+        const o = recOf(this.host.cx.tables.typing, object);
+        // std's ServerWebSocket gives the messages its client sends.
+        if (s.await && o?.kind === "class" && o.name === "ServerWebSocket" && new Registry<X>(this.host.cx).classOf(object as ClassType).node.start >= STD_BASE) {
+          const at = { start: s.right.start, end: s.right.end };
+          const callee: Expr = { id: nextId(this.host.cx.tables.ids), kind: "member", object: cloneExpr(s.right), name: "__wsMessages", optional: false, ...at };
+          const callId = nextId(this.host.cx.tables.ids);
+          const messages = this.host.cx.tables.rewrites.replaceStmt(s, { ...s, right: { id: callId, kind: "call", callee, typeArgs: [], args: [], optional: false, ...at } });
+          return this.host.statement(messages);
+        }
+        // std's ReadableStream gives its values through the generator it holds.
+        if (s.await && o?.kind === "class" && (o.generic?.name ?? o.name) === "ReadableStream" && new Registry<X>(this.host.cx).classOf(object as ClassType).node.start >= STD_BASE) {
+          const at = { start: s.right.start, end: s.right.end };
+          const callee: Expr = { id: nextId(this.host.cx.tables.ids), kind: "member", object: cloneExpr(s.right), name: "__values", optional: false, ...at };
+          const callId = nextId(this.host.cx.tables.ids);
+          const values = this.host.cx.tables.rewrites.replaceStmt(s, { ...s, right: { id: callId, kind: "call", callee, typeArgs: [], args: [], optional: false, ...at } });
+          return this.host.statement(values);
+        }
+        if (s.await) {
+          this.host.awaitLoop(s, d.target.name, left.keyword === "let", through, object);
+          return undefined;
+        }
+        // A class with a `[Symbol.iterator]` method is looped over through what it gives.
+        const iterator = this.exprs().iteratorCall(s.right, object) ?? this.exprs().embeddedIterated(s.right, object);
+        if (iterator !== undefined) {
+          const replaced = this.host.cx.tables.rewrites.replaceStmt(s, { ...s, right: iterator });
+          return this.host.statement(replaced);
+        }
+        // A loop borrows what it reads from as long as it runs, so it can't read a part of a
+        // value made for the statement, which is gone before the first pass.
+        // A reference reaches a value living elsewhere, wherever it came from.
+        let root: Ref<Expr> = s.right;
+        // A getter's result is made for the read, so the walk ends at it.
+        while (!this.host.givesRef(root) && ((root.kind === "member" && !this.host.calls().has(root)) || root.kind === "index" || root.kind === "nonNull")) root = root.kind === "nonNull" ? innerOf(root) : objectOf(root);
+        if (root.id !== s.right.id && !this.host.givesRef(root) && root.kind !== "ident" && root.kind !== "this" && !stringLike(this.host.cx.tables.typing, object)) {
+          throw new CompileError("E0212", "this loop would read from a value made just for it, which is gone before the loop's first pass; give the value a name first, as in 'const xs = ...;'", s.right.start, s.right.end);
+        }
+        // A string gives each of its code points, as a string of its own.
+        if (stringLike(this.host.cx.tables.typing, object)) {
+          if (through !== "string") this.host.coercions().set(s.right, "string");
+          this.host.pushScope(new Map<string, LocalId>());
+          this.host.declare(d.target.name, "string", left.keyword === "let", false, { ...left }, undefined);
+          this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
+          this.host.scoped(s.id, "body", s.body);
+          this.host.leaveTarget();
+          this.host.popScope();
+          return undefined;
+        }
+        // A generator gives each value it yields, owned. Like JavaScript closing it when the
+        // loop ends, the loop takes an owned generator over; one behind a `Mut` is lent.
+        const yields = this.host.cx.tables.typing.yieldsOf(object);
+        if (yields !== undefined) {
+          if (isRefType(this.host.cx.tables.typing, through) && !this.host.cx.tables.typing.rec(through).mutable) throw new CompileError("E0206", "a 'for...of' loop advances its generator, so it needs a 'Mut' reference to it, not a 'Ref'", s.right.start, s.right.end);
+          const error = this.host.cx.tables.typing.generatorThrows(object);
+          if (error !== undefined) this.host.raise(s.right, error, "this generator");
+          this.host.pushScope(new Map<string, LocalId>());
+          this.host.declare(d.target.name, yields, left.keyword === "let", false, { ...left }, undefined);
+          this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
+          this.host.scoped(s.id, "body", s.body);
+          this.host.leaveTarget();
+          this.host.popScope();
+          return undefined;
+        }
+        // A fixed array's elements, as an array's: borrowed, or copies when they copy.
+        if (o?.kind === "fixed") {
+          this.host.pushScope(new Map<string, LocalId>());
+          const elementType = o.element;
+          const lentElement = this.host.lentElement(elementType);
+          this.host.declare(d.target.name, lentElement, left.keyword === "let", false, { ...left }, undefined);
+          this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
+          this.host.scoped(s.id, "body", s.body);
+          this.host.leaveTarget();
+          this.host.popScope();
+          return undefined;
+        }
+        // A Map gives each entry as a `[key, value]` pair, and a Set each member, in insertion
+        // order: each part borrowed, or a copy when it copies.
+        if (o?.kind === "map" && o.dict === true) throw notIterable({ start: s.right.start, end: s.right.end });
+        if (o?.kind === "map") {
+          if (object !== through) this.host.coercions().set(s.right, object);
+          const keyType = o.key;
+          const valueType = o.value;
+          const isSet = o.set === true;
+          this.host.pushScope(new Map<string, LocalId>());
+          const lentKey = this.host.lentElement(keyType);
+          const lentValue = isSet ? lentKey : this.host.lentElement(valueType);
+          const entry = isSet ? lentKey : this.host.cx.tables.typing.tupleType([lentKey, lentValue]);
+          this.host.declare(d.target.name, entry, left.keyword === "let", false, { ...left }, undefined);
+          this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
+          this.host.scoped(s.id, "body", s.body);
+          this.host.leaveTarget();
+          this.host.popScope();
+          return undefined;
+        }
+        if (this.host.cx.tables.typing.isTuple(object) && o?.kind === "object" && o.match !== true) {
+          const lowered = this.host.tupleLoop(s, object as ObjectType);
+          return this.host.statement(lowered);
+        }
+        if (this.host.cx.tables.typing.yieldsOf(object, true) !== undefined) throw new CompileError("E0119", "an async generator's values are awaited, so loop over it with 'for await'", s.right.start, s.right.end);
+        if (o?.kind !== "array") throw new CompileError("E0119", `'for...of' needs an array, a Map, a Set, a string, a generator or an iterable class, not '${this.host.cx.tables.typing.show(object)}'`, s.right.start, s.right.end);
+        if (object !== through) this.host.coercions().set(s.right, object);
+        this.host.pushScope(new Map<string, LocalId>());
+        const elementType = o.element;
+        const lentElement = s.mutable === true ? this.host.cx.tables.typing.refType(elementType, true) : this.host.lentElement(elementType);
+        this.host.declare(d.target.name, lentElement, left.keyword === "let", false, { ...left }, undefined);
+        this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
+        this.host.scoped(s.id, "body", s.body);
+        this.host.leaveTarget();
+        this.host.popScope();
+        return undefined;
+      }
+      case "doWhile":
+        this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
+        this.host.scoped(s.id, "body", s.body);
+        this.host.leaveTarget();
+        this.exprs().condition(s.cond);
+        return undefined;
+      case "switch": {
+        const type = this.exprs().read(s.discriminant);
+        const r = recOf(this.host.cx.tables.typing, type);
+        const union = r?.kind === "union" ? (type as UnionType) : undefined;
+        if (r !== undefined && union === undefined && r.kind !== "literal" && r.kind !== "brand") throw unsupported("comparisons of objects", s.discriminant);
+        const defaults = s.cases.filter((c) => c.test === undefined);
+        if (defaults.length > 1) throw new CompileError("E0608", "a 'switch' can have only one 'default'", defaults[1]!.start, defaults[1]!.end);
+        // The case bodies share one scope, as in JavaScript, but any case may be entered
+        // directly, skipping the bodies before it, so a binding one case declares is usable
+        // only in that case.
+        // A switch's cases share one scope, which no case's statements end.
+        for (const c of s.cases) {
+          const direct = c.body.find((x) => x.kind === "let" && x.keyword === "await using");
+          if (direct !== undefined) throw new CompileError("E0411", "'await using' can't be declared straight in a 'switch' case, whose scope is the whole 'switch' and not the case, as in TypeScript; put the case's statements in a block", direct.start, direct.start + 11);
+        }
+        this.host.pushScope(new Map<string, LocalId>());
+        this.host.enterTarget({ stmt: standIn(s), kind: "switch" as const });
+        // A case narrows a union for its body, and so do the cases that fall through into it.
+        // `falling` is what holds for a body the previous one falls into, or null when it leaves.
+        let falling: Facts | null = null;
+        // What holds where every case before failed, which a `default` assumes, and the values
+        // the cases list, which cover the discriminant's type when the switch is exhaustive.
+        let rest: Facts | undefined = undefined;
+        let keys = new Set<string>();
+        for (const c of s.cases) {
+          const before = new Set(this.host.innerLocals());
+          let test = c.test !== undefined ? this.exprs().value(c.test) : undefined;
+          const key = c.test !== undefined ? caseKey(this.host.cx.tables.typing, c.test, test) : undefined;
+          if (key !== undefined) keys.add(key);
+          // A literal case takes the discriminant's type, or its union's one number type.
+          // A brand's cases are its base's values, as `===` compares them.
+          const numbers = union !== undefined ? numberMembers(this.host.cx.tables.typing, union) : [this.host.cx.tables.typing.unbranded(type)];
+          if (test !== undefined && test !== type && numbers.length === 1 && this.exprs().adapt(c.test!, numbers[0]!)) test = numbers[0]!;
+          // A discriminant whose type is still open takes an integer case's.
+          if (test !== undefined && test !== type && isInteger(test) && !this.exprs().literalOnly(s.discriminant, false) && this.exprs().adapt(s.discriminant, test)) test = type;
+          if (test !== undefined && objectsMeet(this.host.cx.tables.typing, type, test)) throw unsupported("comparisons of objects", c.test!);
+          if (test !== undefined && test !== type) {
+            const loweredType = this.host.cx.tables.typing.lower(type);
+            if (!comparable(this.host.cx.tables.typing, loweredType, test)) throw new CompileError("E0112", `type '${this.host.cx.tables.typing.show(test)}' is not comparable to type '${this.host.cx.tables.typing.show(type)}'`, c.test!.start, c.test!.end);
+          }
+          let tested: Facts = new Map<string, Type>();
+          if (c.test !== undefined) {
+            const compared: Expr = { id: nextId(this.host.cx.tables.ids), kind: "binary", op: "===", left: cloneExpr(s.discriminant), right: cloneExpr(c.test), start: c.start, end: c.end };
+            const proven = this.host.proves(compared);
+            tested = proven.yes;
+            rest = rest === undefined ? proven.no : meet(this.host.cx.tables.typing, rest, proven.no);
+          } else if (rest !== undefined) tested = new Map<string, Type>([...rest]);
+          const reaching: Facts = falling !== null ? either(this.host.cx.tables.typing, falling, tested) : tested;
+          const mark = this.host.state.changed.length;
+          this.host.assumeFacts(new Map<string, Type>([...reaching]));
+          let ends: Facts;
+          try {
+            ends = this.host.statements(c.id, "body", c.body, false);
+          } finally {
+            this.host.forgetFacts();
+          }
+          for (const local of this.host.innerLocals()) if (!before.has(local)) this.host.state.caseOnly.add(local);
+          falling = this.host.leaves(c.body) ? null : this.host.fallingFacts(reaching, mark, ends);
+        }
+        if (defaults.length === 0 && covered(this.host.cx.tables.typing, type, keys)) this.host.cx.exhaustive.add(standIn(s));
+        this.host.leaveTarget();
+        this.host.popScope();
+        return undefined;
+      }
+      case "labeled": {
+        if (this.host.state.targets.some((t) => t.label === s.label)) {
+          throw new CompileError("E0402", `duplicate label '${s.label}'`, s.start, s.start + s.label.length);
+        }
+        let body: Ref<Stmt> = s.body;
+        while (body.kind === "labeled") body = labeledOf(body);
+        // A jump straight after a label is in no list, so nothing could be put before it.
+        if (this.host.state.awaited.length > 0 && (body.kind === "return" || body.kind === "break" || body.kind === "continue")) {
+          throw new CompileError("E0412", `this '${body.kind}' is written straight after a label, where the disposer of 'await using ${this.host.state.awaited.at(-1)!.name}' can't be awaited before it; put it in a block, as in '${s.label}: { ... }'`, body.start, body.end);
+        }
+        const loop = ["while", "doWhile", "for", "forIn", "forOf"].includes(body.kind) ? standIn(body) : undefined;
+        this.host.enterTarget({ stmt: standIn(s), kind: "label" as const, label: s.label, loop });
+        this.host.statement(s.body);
+        this.host.leaveTarget();
+        return undefined;
+      }
+      case "break":
+      case "continue": {
+        const target = this.host.jumpTarget(s);
+        if (this.host.state.floors.length > 0 && this.host.state.targets.findIndex((t) => t.stmt.id === target.id) < (this.host.state.floors.at(-1)! as i64)) {
+          throw new CompileError("E1102", `'${s.kind}' can't leave a comptime block, which runs while compiling, before the program does`, s.start, s.end);
+        }
+        if (this.host.cx.tables.session.plain === true) this.host.jumps().setId(s.id, { id: target.id, start: target.start, end: target.end });
+        else this.host.jumps().set(cloneStmt(s), { id: target.id, start: target.start, end: target.end });
+        if (s.kind === "break") this.host.cx.broken.add(target);
+        else this.host.cx.continued.add(target);
+        return undefined;
+      }
+      case "throw":
+        this.host.thrownAt(cloneStmt(s), { start: s.start, end: s.end }, s.value);
+        return undefined;
+      case "try": {
+        // A destructured catch parameter is a variable named for its pattern, destructured at the
+        // top of the handler as a declaration of it is.
+        if (s.param !== undefined && (s.param.kind === "array" || s.param.kind === "object") && s.handler !== undefined) {
+          const held = patternText(s.param);
+          const at = { start: s.param.start, end: s.param.end };
+          const whole: Expr = { id: nextId(this.host.cx.tables.ids), kind: "ident", name: held, ...at };
+          const parts: Declarator = { id: nextId(this.host.cx.tables.ids), target: clonePattern(s.param), type: undefined, init: whole, ...at };
+          let handler: Stmt[] = [letOf(nextId(this.host.cx.tables.ids), "let", parts, at)];
+          for (const x of s.handler!) handler.push(cloneStmt(x));
+          const lowered = this.host.cx.tables.rewrites.replaceStmt(s, { ...s, param: { id: nextId(this.host.cx.tables.ids), kind: "ident", name: held, ...at }, handler });
+          return this.host.statement(lowered);
+        }
+        // Without a catch, what the block raises goes on out, after the `finally`.
+        if (s.handler === undefined) {
+          this.host.state.finalizing++;
+          this.host.scoped(s.id, "block", s.block);
+          this.host.state.finalizers++;
+          this.host.scoped(s.id, "finalizer", s.finalizer!);
+          this.host.state.finalizers--;
+          this.host.state.finalizing--;
+          return undefined;
+        }
+        if (s.finalizer !== undefined) this.host.state.finalizing++;
+        if (s.paramType !== undefined) throw new CompileError("E0004", "a catch parameter takes no type annotation: its type is what the 'try' can throw", s.paramType.start, s.paramType.end);
+        // What the block raises goes to the catch, which takes the union of it.
+        this.host.state.handlers.push([]);
+        this.host.scoped(s.id, "block", s.block);
+        let sites = this.host.state.handlers.pop()!;
+        const awaited = s.param !== undefined && s.param.kind === "ident" && s.param.name.startsWith(thrownName(""));
+        // The try made around a route's handler catches whatever it throws, which may be nothing.
+        const routed = s.param !== undefined && s.param.kind === "ident" && s.param.name === "router error";
+        // The scope of an `await using` binding with nothing in it to throw needs no handler, and
+        // is the block it would have been.
+        if (sites.length === 0 && (awaited || routed)) {
+          const bodyId = this.host.f().bodyId;
+          const edited = this.host.cx.tables.rewrites.listIn(bodyId, s.id, "block");
+          this.host.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "block", body: s.block.map((x) => cloneStmt(x)), start: s.start, end: s.end });
+          if (edited !== undefined) this.host.cx.tables.rewrites.replaceList(bodyId, s.id, "body", edited.slice());
+          return undefined;
+        }
+        if (sites.length === 0) {
+          const never = new CompileError("E0603", "nothing in this 'try' can throw, so its 'catch' never runs; remove the try/catch", s.start, s.start + 3);
+          let callees: BodyId[] = [];
+          for (const [x, i] of this.host.instance().calls.entries()) if (x.start >= s.start && x.end <= s.end) callees.push(this.host.cx.tables.arenas.instanceOf(i).body);
+          this.host.cx.tryCallees.push([never.clone(), callees]);
+          throw never;
+        }
+        // Such a scope only passes an error on, so where the function itself is what takes it, each
+        // error is checked and converted where it is raised, as it would be with no scope there.
+        const passing = awaited && this.host.state.handlers.length === 0 && this.host.state.inferring === undefined && this.host.f().comptime === undefined && this.host.state.comptimeDepth === 0;
+        const errorType = this.host.state.errorType;
+        const caught = passing && errorType !== undefined ? errorType : this.host.cx.tables.typing.unionType(sites.map(([, t]) => t));
+        while (sites.length > 0) {
+          const [at, from] = sites.shift()!;
+          const span = { start: at.start, end: at.end };
+          const throwing = at.kind === "throw";
+          if (passing) this.host.raiseAt(at, span, from, "this", throwing);
+          else this.host.raised(at, { from, to: caught });
+        }
+        if (this.host.cx.tables.session.plain === true) this.host.instance().caught.setId(s.id, caught);
+        else this.host.instance().caught.set(cloneStmt(s), caught);
+        this.host.pushScope(new Map<string, LocalId>());
+        if (s.param !== undefined) {
+          if (s.param.kind !== "ident") throw unsupported("destructuring patterns", s.param);
+          this.host.declare(s.param.name, caught, true, false, { ...s }, undefined);
+        }
+        this.host.statements(s.id, "handler", s.handler!, false);
+        this.host.popScope();
+        if (s.finalizer !== undefined) {
+          this.host.state.finalizers++;
+          this.host.scoped(s.id, "finalizer", s.finalizer);
+          this.host.state.finalizers--;
+          this.host.state.finalizing--;
+        }
+        return undefined;
+      }
+      case "return": {
+        // A `return` in a match arm gives the arm its value, and never leaves the function.
+        const armAt = this.host.state.targets.findLastIndex((t) => t.kind === "arm");
+        if (this.host.state.floors.length > 0 && (armAt < 0 || armAt < (this.host.state.floors.at(-1)! as i64))) {
+          throw new CompileError("E1102", "'return' can't leave a comptime block, which runs while compiling; give a value with a 'comptime' expression instead", s.start, s.end);
+        }
+        if (armAt >= 0) {
+          const wanted = this.host.state.targets[armAt as usize]!.wanted === true;
+          const armId = this.host.state.targets[armAt as usize]!.stmt.id;
+          const armStart = this.host.state.targets[armAt as usize]!.stmt.start;
+          const armEnd = this.host.state.targets[armAt as usize]!.stmt.end;
+          if (this.host.cx.tables.session.plain === true) this.host.jumps().setId(s.id, { id: armId, start: armStart, end: armEnd });
+          else this.host.jumps().set(cloneStmt(s), { id: armId, start: armStart, end: armEnd });
+          if (wanted && s.value === undefined) throw new CompileError("E0605", "this match gives a value, so a 'return' in its arm needs one", s.start, s.end);
+          // In TypeScript this would leave the function, which a return in an arm never does.
+          if (!wanted && s.value !== undefined) {
+            throw new CompileError("E0605", "this match's value isn't used, so a 'return' in its arm can't give one, and it never leaves the function; return after the match instead", s.start, s.end);
+          }
+          if (s.value !== undefined) {
+            const given = wanted ? this.exprs().value(s.value) : this.exprs().result(s.value);
+            let target: Mut<Target> = this.host.state.targets[armAt as usize]!;
+            if (target.gives !== undefined) target.gives.push([cloneExpr(s.value), given]);
+          }
+          return undefined;
+        }
+        if (this.host.state.generatorType !== undefined) {
+          const returned = this.host.state.returned;
+          if (s.value !== undefined && returned === undefined) {
+            const yielded = this.host.state.yielded;
+            throw new CompileError("E0606", `to return a value from a generator, declare what it returns, as in 'Generator<${(yielded !== undefined) ? this.host.cx.tables.typing.show(yielded) : "T"}, string>'`, s.value.start, s.value.end);
+          }
+          if (returned === undefined) return undefined;
+          if (s.value === undefined) throw new CompileError("E0101", `this generator returns '${this.host.cx.tables.typing.show(returned)}', so its 'return' needs a value`, s.start, s.end);
+          this.exprs().expect(s.value, returned);
+          const t = this.exprs().value(s.value);
+          this.exprs().coerceAs(s.value, t, returned, "type ", " is not assignable to return type ", "");
+          return undefined;
+        }
+        if (s.value !== undefined && s.value.kind === "unary" && s.value.op === "await") this.awaiting(s.value);
+        if (this.host.f().self?.constructor === true && s.value !== undefined) throw new CompileError("E0605", "a constructor can't return a value", s.start, s.end);
+        if (this.host.state.unset.size > 0) throw new CompileError("E0605", "a constructor can't return before every field is assigned", s.start, s.end);
+        const declared = this.host.state.declared;
+        if (declared !== undefined && s.value !== undefined) this.exprs().expect(s.value, declared);
+        // An arrow's expression body may be a call returning nothing.
+        const type = s.value === undefined ? "void" : s.value.id === this.host.f().closure?.value?.id && (s.value.kind === "call" || s.value.kind === "tagged") ? this.exprs().result(s.value) : this.exprs().value(s.value);
+        // A closure returned is boxed into the callable the function declares.
+        // A generic function value is returned as it is, capturing nothing.
+        const r = recOf(this.host.cx.tables.typing, type);
+        // A field initializer's body is checked only for the type it gives, which the field holds
+        // as the callable an arrow's signature describes.
+        const fieldArrow = this.host.f().owner !== undefined && this.host.f().name.endsWith(" initializer");
+        if (r?.kind === "closure" && r.generic === undefined && kindOf(this.host.cx.tables.typing, this.host.state.declared) !== "dyn" && !fieldArrow) {
+          if (this.host.f().comptime === "const") throw new CompileError("E0801", "a top-level const holding a function is supported when its value is an arrow written in place, as in 'const f = (x: i64) => ...'; declare the function with 'function', or call it by its own name", s.value!.start, s.value!.end);
+          throw unsupported("functions returned without a function return type", s.value!);
+        }
+        // A top-level const lives for the whole program, with no holder for the borrow checker
+        // to follow what it borrows through.
+        if (this.host.f().comptime === "const" && s.value !== undefined && r?.kind !== "ref" && this.host.cx.tables.typing.holdsRef(type)) throw unsupported("top-level consts holding references", s.value);
+        // Returns of different regexes give any regex, as TypeScript infers 'RegExp'.
+        if (this.host.state.declared === undefined && kindOf(this.host.cx.tables.typing, this.host.state.inferred) === "regex" && r?.kind === "regex" && this.host.state.inferred !== type) this.host.state.inferred = ANY_REGEX;
+        const expected = this.host.state.declared ?? this.host.state.inferred;
+        // A subclass's copy of a member returning `this` must give back the subclass.
+        const ownType = this.host.f().self?.type;
+        const inherits = this.host.f().copyOf !== undefined && selfTyped(this.host.f()) ? `: '${this.host.cx.tables.typing.show(ownType!)}' inherits this method, and its 'this' return type is the receiver's own class, so return 'this'` : "";
+        if (expected !== undefined && s.value !== undefined) this.exprs().coerceAs(s.value, type, expected, "type ", " is not assignable to return type ", inherits);
+        else if (expected !== undefined && type !== expected) throw new CompileError("E0101", `type '${this.host.cx.tables.typing.show(type)}' is not assignable to return type '${this.host.cx.tables.typing.show(expected)}'${inherits}`, s.start, s.end);
+        const bound = r?.kind === "param" ? recOf(this.host.cx.tables.typing, r.bound) : undefined;
+        const passedOn = bound?.kind === "function" && bound.generic !== undefined;
+        const family = this.host.state.family;
+        if (family !== undefined && !passedOn && !(r?.kind === "closure" && r.generic !== undefined)) throw new CompileError("E0101", `type '${this.host.cx.tables.typing.show(type)}' is not assignable to return type '${this.host.cx.tables.typing.show(family)}': it takes a generic function, one that works for every type`, s.value !== undefined ? s.value.start : s.start, s.value !== undefined ? s.value.end : s.end);
+        const trait = this.host.state.trait;
+        const reason = trait !== undefined ? unsatisfied(type, trait, this.host.members(), s.value !== undefined ? { start: s.value.start, end: s.value.end } : { start: s.start, end: s.end }) : undefined;
+        if (reason !== undefined) throw new CompileError("E0101", `type '${this.host.cx.tables.typing.show(type)}' is not assignable to return type '${this.host.cx.tables.typing.rec(this.host.state.trait!).name}': ${reason}`, s.value !== undefined ? s.value.start : s.start, s.value !== undefined ? s.value.end : s.end);
+        this.host.state.inferred = expected ?? type;
+        return undefined;
+      }
+    }
+    return undefined;
+  }
+
+  // `for await`: an async generator gives each value it yields, as a generator's loop does, and
+  // a Channel each value it receives until it is closed and drained.
+  /** @throws {CompileError} */
+  awaitLoop(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, name: string, mutable: boolean, through: Type, object: Type): void {
+    const yields = this.host.cx.tables.typing.yieldsOf(object, true);
+    const o = recOf(this.host.cx.tables.typing, object);
+    const channel = o?.kind === "block" && o.which === "Channel" ? this.host.cx.tables.typing.lowerKeepingBrands(o.of) : undefined;
+    if (yields === undefined && channel === undefined) {
+      throw new CompileError("E0119", `'for await' loops over an async generator, a Channel or a ReadableStream, not '${this.host.cx.tables.typing.show(through)}'`, s.right.start, s.right.end);
+    }
+    if (yields !== undefined && isRefType(this.host.cx.tables.typing, through) && !this.host.cx.tables.typing.rec(through).mutable) throw new CompileError("E0206", "a 'for await' loop advances its generator, so it needs a 'Mut' reference to it, not a 'Ref'", s.right.start, s.right.end);
+    const error = this.host.cx.tables.typing.generatorThrows(object);
+    if ((error !== undefined)) this.host.raise(s.right, error, "this generator");
+    this.host.pushScope(new Map<string, LocalId>());
+    this.host.declare(name, yields ?? channel!, mutable, false, cloneStmt(s.left as Stmt), undefined);
+    this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
+    this.host.scoped(s.id, "body", s.body);
+    this.host.leaveTarget();
+    this.host.popScope();
+  }
+
+  // The `this.x` a statement assigns, when it is a plain assignment to one of the class's
+  // own fields. A setter is a method, which can't run until every field is set.
+  // `yield v;`: the generator gives `v` and stops until `next()` is called again. It runs as
+  // a statement of its own, or as all of a declaration's initializer or an assignment's value,
+  // so nothing the statement made is pending across it. Its value is what `next(x)` sends.
+  /** @throws {CompileError} */
+  yielding(this: Mut<this>, e: Ref<Extract<Expr, { kind: "yield" }>>): Type {
+    if ((this.host.state.generatorType === undefined)) throw new CompileError("E0606", "'yield' can only be used inside a 'function*'", e.start, e.end);
+    if (this.host.st.yieldable.has(e) && this.host.f().async === true) throw unsupported("values sent into an async generator's 'next'", e);
+    if (this.host.st.yieldable.has(e) && this.host.state.sends === undefined) {
+      const sofar = this.host.state.yielded;
+      throw new CompileError("E0606", `this 'yield' gives what 'next(x)' sends, so declare what that is, as in 'Generator<${(sofar !== undefined) ? this.host.cx.tables.typing.show(sofar) : "T"}, void, string>'`, e.start, e.end);
+    }
+    if (this.host.state.targets.some((t) => t.kind === "arm")) throw unsupported("'yield' inside match arms", e);
+    if (this.host.state.finalizers > 0) throw unsupported("'yield' statements in a 'finally'", e);
+    if (e.delegate) throw unsupported("'yield*'", e);
+    if ((e.value === undefined)) throw new CompileError("E0606", "a generator's 'yield' gives a value, like 'yield x;'", e.start, e.end);
+    const yielded = this.host.state.yielded;
+    if (yielded !== undefined) this.exprs().expect(e.value, yielded);
+    const t = this.exprs().value(e.value);
+    const now = this.host.state.yielded;
+    const gives = now !== undefined ? now : this.host.cx.tables.typing.widenLet(t);
+    this.host.state.yielded = gives;
+    if (this.host.cx.tables.typing.holdsRef(gives)) throw unsupported("generators yielding references", e.value);
+    this.exprs().coerce(e.value, t, gives, `type '${this.host.cx.tables.typing.show(t)}' is not assignable to the generator's '${this.host.state.generatorName}<${this.host.cx.tables.typing.show(gives)}>'`);
+    return this.host.state.sends ?? "void";
+  }
+
+  // An `await` written as a statement of its own, or as all of a declaration's initializer,
+  // an assignment's value or a return's: one the state machine can stop at with nothing else
+  // of the statement pending.
+  /** @throws {CompileError} */
+  awaiting(this: Mut<this>, e: Ref<Expr>) {
+    if ((this.host.f().async !== true)) return;
+    if (this.host.state.targets.some((t) => t.kind === "arm")) throw unsupported("'await' inside match arms", e);
+    if (this.host.state.finalizing > 0) throw unsupported("'await' statements in a 'try' with a 'finally'", e);
+    this.host.st.awaitable.add(cloneExpr(e));
+  }
+
+  /** @throws {CompileError} */
+  fieldAssignment(this: Mut<this>, s: Ref<Stmt>): Extract<Expr, { kind: "member" }> | undefined {
+    if (s.kind !== "expr" || s.expr.kind !== "assign" || s.expr.op !== "=") return undefined;
+    // This runs before the statement is checked; a `!` here that can unwrap is refused there.
+    const target = unwrapped(s.expr.target);
+    if (target.kind !== "member" || target.object.kind !== "this") return undefined;
+    // Once `super(...)` has run, the base's fields are set, and may be set again before the
+    // class's own are.
+    const ownType = this.host.f().self!.type;
+    const { base } = this.host.cx.tables.typing.rec(ownType);
+    const inherited = !this.host.state.unset.has(SUPER) && base !== undefined && this.host.cx.tables.typing.field(base, target.name) !== undefined;
+    const name = target.name;
+    const selfType = this.host.f().self!.type;
+    return new Registry<X>(this.host.cx).classOf(selfType).fields.some((d) => d.name === name) || inherited ? { ...target } : undefined;
+  }
+}

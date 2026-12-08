@@ -1,0 +1,2 @@
+
+type Json = JsonValue;

@@ -26,7 +26,7 @@ function write(path: string, contents: string): void {
   }
 }
 
-function readText(path: string): string {
+function readTextFile(path: string): string {
   try {
     return readFileSync(path, "utf8");
   } catch (e) {
@@ -87,14 +87,14 @@ test("fishc build --sbom writes the bill beside the binary, the same on every bu
   const build = () => spawnSync("env", ["SOURCE_DATE_EPOCH=1577836800", fishcPath(), "build", "--sbom"], { cwd: app });
   const first = build();
   same(text(first.stderr), "", "the build's stderr");
-  const bill = readText(join(app, "target", "debug", "app.cdx.json"));
+  const bill = readTextFile(join(app, "target", "debug", "app.cdx.json"));
   assert(bill.includes(`"specVersion": "1.6"`), `no spec version: ${bill}`);
   assert(bill.includes(`"timestamp": "2020-01-01T00:00:00.000Z"`), "no timestamp");
   assert(bill.includes(`"bom-ref": "lib@1.2.0"`) && bill.includes(`"value": "path+../lib"`), `no lib: ${bill}`);
   assert(bill.includes(`"content": "${sum(join(root, "lib"), true)}"`), "the lib's hash");
   assert(bill.includes(`"ref": "app@0.1.0",\n      "dependsOn": [\n        "lib@1.2.0"\n      ]`), `app's dependencies: ${bill}`);
   build();
-  same(readText(join(app, "target", "debug", "app.cdx.json")), bill, "the second build's bill");
+  same(readTextFile(join(app, "target", "debug", "app.cdx.json")), bill, "the second build's bill");
   const refused = spawnSync(fishcPath(), ["build", "--sbom", "--emit-llvm"], { cwd: app });
   assert(text(refused.stderr).includes("'--sbom' writes a bill of materials"), `--emit-llvm: ${text(refused.stderr)}`);
   removed(root);

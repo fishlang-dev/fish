@@ -4,7 +4,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cacheDir, partial, type Unit } from "./mathlib.fsh";
+import { partial, type Unit } from "./mathlib.fsh";
+import { cacheDir } from "./target.fsh";
 import { CompileError, shown } from "./diag.fsh";
 
 // The format the envelope and the state after it are written in. A file in another format is a

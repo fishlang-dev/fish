@@ -1,0 +1,1433 @@
+import assert from "node:assert";
+import { type InstanceId } from "./arenas.fsh";
+import type { Expr, Span } from "./parser.fsh";
+import { ARRAY, DYN, Conversions } from "./layout.fsh";
+import { made } from "./match.fsh";
+import { STD_BASE } from "./std.fsh";
+import { docsPage } from "./apidocs.fsh";
+import { infoOf, openapiOf } from "./openapi.fsh";
+import { integerInfo, SLEEP, type ArrayType, type FutureType, type GeneratorType, type SharedType, type ClassType, type Integer, type ObjectType, type UnionType, type VariantType, isNumeric, type Type } from "./typing.fsh";
+import { isArray, isDyn, printStream } from "./context.fsh";
+import { type CodegenHost, Emitted, FARG, UNWINDS, Hooks, PAIR, Placed, brief, crossed, crossing, exprKey, onPath, placeName, pointerSymbol, quoted, shortened } from "./emit.fsh";
+import { sizeOf } from "./sizes.fsh";
+import { Transfers } from "./transfers.fsh";
+import { Futures } from "./futures.fsh";
+import { Dynamic } from "./dynamic.fsh";
+import { Numbers } from "./numbers.fsh";
+import { Statements } from "./statements.fsh";
+import { Arrays } from "./arrays.fsh";
+import { JsValues } from "./jsvalues.fsh";
+import { Cells } from "./cells.fsh";
+import { Invocation } from "./invocation.fsh";
+import { Glue } from "./glue.fsh";
+import { Constants } from "./constants.fsh";
+import { Rendering } from "./rendering.fsh";
+
+// std's calls: files and processes, the methods of std's values and strings, panics and bounds,
+// and kept names.
+export class StdCalls<H extends CodegenHost> {
+  host: Mut<H>;
+
+  constructor(host: Mut<H>) {
+    this.host = host;
+  }
+
+  transfers(this: Mut<this>): Transfers<H> {
+    return new Transfers(this.host);
+  }
+
+  futures(this: Mut<this>): Futures<H> {
+    return new Futures(this.host);
+  }
+
+  dynamic(this: Mut<this>): Dynamic<H> {
+    return new Dynamic(this.host);
+  }
+
+  numbers(this: Mut<this>): Numbers<H> {
+    return new Numbers(this.host);
+  }
+
+  statements(this: Mut<this>): Statements<H> {
+    return new Statements(this.host);
+  }
+
+  arrays(this: Mut<this>): Arrays<H> {
+    return new Arrays(this.host);
+  }
+
+  jsValues(this: Mut<this>): JsValues<H> {
+    return new JsValues(this.host);
+  }
+
+  cells(this: Mut<this>): Cells<H> {
+    return new Cells(this.host);
+  }
+
+  invocation(this: Mut<this>): Invocation<H> {
+    return new Invocation(this.host);
+  }
+
+  glueCode(this: Mut<this>): Glue<H> {
+    return new Glue(this.host);
+  }
+
+  constants(this: Mut<this>): Constants<H> {
+    return new Constants(this.host);
+  }
+
+  rendering(this: Mut<this>): Rendering<H> {
+    return new Rendering(this.host);
+  }
+
+  // std:fs's blocking calls: what each gives, or a failure raised as the IoError the runtime's
+  // parts make.
+  syncFile(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, name: string): string | undefined {
+    const path = this.transfers().operand(e.args[0]!, e.args, 1);
+    if (name === "pathExists") {
+      const [found, result] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${found} = call i32 @fsh_rt_fs_exists(ptr ${path})`);
+      this.host.emit(`${result} = icmp ne i32 ${found}, 0`);
+      return result;
+    }
+    const parts = this.host.alloca("[4 x ptr]");
+    const status = this.host.temp();
+    // What a call fills in, read once it has succeeded.
+    // What a call fills in, read once it has succeeded.
+    let read: { how: string; type: string; slots: string[] } | undefined = undefined;
+    switch (name) {
+      case "fileReadSync":
+      case "dirRead": {
+        const out = this.host.alloca(ARRAY);
+        this.host.emit(`${status} = call i32 @fsh_rt_fs_${name === "dirRead" ? "readdir" : "read_sync"}(ptr ${path}, ptr ${out}, ptr ${parts})`);
+        read = { how: "load", type: ARRAY, slots: [out] };
+        break;
+      }
+      case "fileWriteSync": {
+        // The bytes are handed over, as to any call, and released once written.
+        const [bytes, given] = [this.host.alloca(ARRAY), this.transfers().owned(e.args[1]!)];
+        this.host.emit(`store ${ARRAY} ${given}, ptr ${bytes}`);
+        this.host.emit(`${status} = call i32 @fsh_rt_fs_write_sync(ptr ${path}, ptr ${bytes}, ptr ${parts})`);
+        const arrayType2 = this.host.tables.typing.arrayType("u8");
+        this.host.dispose(given, arrayType2);
+        break;
+      }
+      case "pathReal":
+      case "pathRealNative":
+      case "pathReadLink":
+      case "dirTemp": {
+        const out = this.host.alloca("ptr");
+        const callee = name === "pathReal" ? "realpath" : name === "pathRealNative" ? "realpath_native" : name === "pathReadLink" ? "readlink" : "mkdtemp";
+        this.host.emit(`${status} = call i32 @fsh_rt_fs_${callee}(ptr ${path}, ptr ${out}, ptr ${parts})`);
+        read = { how: "load", type: "ptr", slots: [out] };
+        break;
+      }
+      case "pathStat": {
+        const [numbers, mtime, follow] = [this.host.alloca("[3 x i64]"), this.host.alloca("double"), this.host.temp()];
+        const line = `${follow} = zext i1 ${this.host.value(e.args[1]!, false)} to i32`;
+        this.host.emit(line);
+        this.host.emit(`${status} = call i32 @fsh_rt_fs_stat(ptr ${path}, i32 ${follow}, ptr ${numbers}, ptr ${mtime}, ptr ${parts})`);
+        read = { how: "stat", type: "", slots: [numbers, mtime] };
+        break;
+      }
+      case "processSpawn": {
+        const [args, input] = [this.host.alloca(ARRAY), this.host.alloca(ARRAY)];
+        const line2 = `store ${ARRAY} ${this.transfers().operand(e.args[1]!, e.args, 2)}, ptr ${args}`;
+        this.host.emit(line2);
+        const cwd = this.transfers().operand(e.args[2]!, e.args, 3);
+        const line3 = `store ${ARRAY} ${this.transfers().operand(e.args[3]!, e.args, 4)}, ptr ${input}`;
+        this.host.emit(line3);
+        const flags = this.transfers().operand(e.args[4]!, e.args, 5);
+        const env = this.host.alloca(ARRAY);
+        const line4 = `store ${ARRAY} ${this.host.value(e.args[5]!, false)}, ptr ${env}`;
+        this.host.emit(line4);
+        const [numbers, out, err] = [this.host.alloca("[3 x i64]"), this.host.alloca(ARRAY), this.host.alloca(ARRAY)];
+        this.host.emit(`${status} = call i32 @fsh_rt_spawn_sync(ptr ${path}, ptr ${args}, ptr ${cwd}, ptr ${input}, i64 ${flags}, ptr ${env}, ptr ${numbers}, ptr ${out}, ptr ${err}, ptr ${parts})`);
+        read = { how: "spawn", type: "", slots: [numbers, out, err] };
+        break;
+      }
+      case "processFinish": {
+        const [numbers, out, err] = [this.host.alloca("[3 x i64]"), this.host.alloca(ARRAY), this.host.alloca(ARRAY)];
+        this.host.emit(`${status} = call i32 @fsh_rt_spawn_finish(i64 ${path}, ptr ${numbers}, ptr ${out}, ptr ${err}, ptr ${parts})`);
+        read = { how: "spawn", type: "", slots: [numbers, out, err] };
+        break;
+      }
+      case "pathRemove": {
+        const [recursive, force] = [this.host.temp(), this.host.temp()];
+        const line5 = `${recursive} = zext i1 ${this.host.value(e.args[1]!, false)} to i32`;
+        this.host.emit(line5);
+        const line6 = `${force} = zext i1 ${this.host.value(e.args[2]!, false)} to i32`;
+        this.host.emit(line6);
+        this.host.emit(`${status} = call i32 @fsh_rt_fs_rm(ptr ${path}, i32 ${recursive}, i32 ${force}, ptr ${parts})`);
+        break;
+      }
+      case "pathRename":
+      case "fileCopy": {
+        const to = this.transfers().operand(e.args[1]!, e.args, 2);
+        const flags = name === "fileCopy" ? `i64 ${this.host.value(e.args[2]!, false)}, ` : "";
+        this.host.emit(`${status} = call i32 @fsh_rt_fs_${name === "fileCopy" ? "copyfile" : "rename"}(ptr ${path}, ptr ${to}, ${flags}ptr ${parts})`);
+        break;
+      }
+      case "pathLink": {
+        const [to, symbolic] = [this.transfers().operand(e.args[1]!, e.args, 2), this.host.temp()];
+        const line7 = `${symbolic} = zext i1 ${this.host.value(e.args[2]!, false)} to i32`;
+        this.host.emit(line7);
+        this.host.emit(`${status} = call i32 @fsh_rt_fs_link(ptr ${path}, ptr ${to}, i32 ${symbolic}, ptr ${parts})`);
+        break;
+      }
+      case "pathUnlink":
+        this.host.emit(`${status} = call i32 @fsh_rt_fs_unlink(ptr ${path}, ptr ${parts})`);
+        break;
+      case "pathAccess":
+      case "pathChmod":
+        const line8 = `${status} = call i32 @fsh_rt_fs_${name === "pathAccess" ? "access" : "chmod"}(ptr ${path}, i64 ${this.host.value(e.args[1]!, false)}, ptr ${parts})`;
+        this.host.emit(line8);
+        break;
+      case "pathUtimes": {
+        const follow = this.host.temp();
+        const line9 = `${follow} = zext i1 ${this.host.value(e.args[3]!, false)} to i32`;
+        this.host.emit(line9);
+        const line10 = `${status} = call i32 @fsh_rt_fs_utimes(ptr ${path}, double ${this.host.value(e.args[1]!, false)}, double ${this.host.value(e.args[2]!, false)}, i32 ${follow}, ptr ${parts})`;
+        this.host.emit(line10);
+        break;
+      }
+      case "dirMake": {
+        const [recursive, out] = [this.host.temp(), this.host.alloca("ptr")];
+        const line11 = `${recursive} = zext i1 ${this.host.value(e.args[1]!, false)} to i32`;
+        this.host.emit(line11);
+        const line12 = `${status} = call i32 @fsh_rt_fs_mkdir(ptr ${path}, i32 ${recursive}, i64 ${this.host.value(e.args[2]!, false)}, ptr ${out}, ptr ${parts})`;
+        this.host.emit(line12);
+        read = { how: "mkdir", type: "", slots: [out] };
+        break;
+      }
+    }
+    const [failed, bad, good] = [this.host.temp(), this.host.label(), this.host.label()];
+    this.host.emit(`${failed} = icmp ne i32 ${status}, 1`);
+    this.host.emit(`br i1 ${failed}, label %${bad}, label %${good}`);
+    this.host.startBlock(bad);
+    const part = this.host.cur().raises.get(e)!.from as ClassType;
+    const ioError2 = this.host.ioError(parts, part);
+    this.host.raised(e, ioError2);
+    this.host.startBlock(good);
+    if (read === undefined) return undefined;
+    const result = this.syncRead(e, read);
+    // Unused, as a statement, what a call gives is released when the statement ends.
+    const list2: Type[] = ["i64", "i64", "i64", this.host.tables.typing.arrayType("u8"), this.host.tables.typing.arrayType("u8")];
+    const spawned = this.host.tables.typing.tupleType(list2);
+    const gives: Record<string, Type> = { processSpawn: spawned, processFinish: spawned, fileReadSync: this.host.tables.typing.arrayType("u8"), dirRead: this.host.tables.typing.arrayType("string"), pathReal: "string", pathRealNative: "string", pathReadLink: "string", dirTemp: "string", dirMake: this.host.tables.typing.unionType(["string", "null"]) };
+    if (!this.host.cur().types.has(e) && gives[name] !== undefined) this.host.pending.push({ v: result, type: gives[name]! });
+    return result;
+  }
+
+  // What a blocking call filled in, read once it succeeded.
+  syncRead(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, read: Ref<{ how: string; type: string; slots: string[] }>): string {
+    if (read.how === "load") {
+      const v = this.host.temp();
+      this.host.emit(`${v} = load ${read.type}, ptr ${read.slots[0]!}`);
+      return v;
+    }
+    if (read.how === "stat") {
+      const [numbers, mtime] = [read.slots[0]!, read.slots[1]!];
+      const tuple = this.host.cur().types.get(e) as ObjectType;
+      const number = (cg: Mut<H>, i: usize) => {
+        const [at, v] = [cg.temp(), cg.temp()];
+        cg.emit(`${at} = getelementptr [3 x i64], ptr ${numbers}, i32 0, i32 ${i}`);
+        cg.emit(`${v} = load i64, ptr ${at}`);
+        return v;
+      };
+      const time = this.host.temp();
+      this.host.emit(`${time} = load double, ptr ${mtime}`);
+      let made = "zeroinitializer";
+      const values = [number(this.host, 0), number(this.host, 1), time, number(this.host, 2)];
+      for (let at: usize = 0; at < values.length; at++) {
+        const field = `${at}`;
+        const next = this.host.temp();
+        this.host.emit(`${next} = insertvalue ${this.host.llvm(tuple)} ${made}, ${this.host.llvm(field === "2" ? "f64" : "i64")} ${values[at]!}, ${this.host.tables.typing.fieldPath(tuple, field).join(", ")}`);
+        made = next;
+      }
+      return made;
+    }
+    if (read.how === "spawn") {
+      const [numbers, out, err] = [read.slots[0]!, read.slots[1]!, read.slots[2]!];
+      const list: Type[] = ["i64", "i64", "i64", this.host.tables.typing.arrayType("u8"), this.host.tables.typing.arrayType("u8")];
+      const tuple = this.host.tables.typing.tupleType(list) as ObjectType;
+      let made = "zeroinitializer";
+      for (let i = 0; i < 5; i++) {
+        const [at, v, next] = [this.host.temp(), this.host.temp(), this.host.temp()];
+        if (i < 3) this.host.emit(`${at} = getelementptr [3 x i64], ptr ${numbers}, i32 0, i32 ${i}`);
+        this.host.emit(`${v} = load ${i < 3 ? "i64" : ARRAY}, ptr ${i < 3 ? at : i === 3 ? out : err}`);
+        this.host.emit(`${next} = insertvalue ${this.host.llvm(tuple)} ${made}, ${i < 3 ? "i64" : ARRAY} ${v}, ${this.host.tables.typing.fieldPath(tuple, String(i)).join(", ")}`);
+        made = next;
+      }
+      return made;
+    }
+    const out = read.slots[0]!;
+    const option = this.host.tables.typing.unionType(["string", "null"]);
+    const [made, none, held] = [this.host.temp(), this.host.temp(), this.host.temp()];
+    this.host.emit(`${made} = load ptr, ptr ${out}`);
+    this.host.emit(`${none} = icmp eq ptr ${made}, null`);
+    const line13 = `${held} = select i1 ${none}, ${this.host.llvm(option)} ${this.host.convert("zeroinitializer", "null", option)}, ${this.host.llvm(option)} ${this.host.convert(made, "string", option)}`;
+    this.host.emit(line13);
+    return held;
+  }
+
+  // Each element of the array at `from` cloned onto the array at `out`; with `inner`, each element
+  // is an array whose elements, of type `inner`, are cloned instead, as `flat` does.
+  cloneAll(this: Mut<this>, out: string, from: string, element: Type, inner: Type | undefined): void {
+    const [lengthAt, dataAt, length, data, index] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.alloca("i64")];
+    this.host.emit(`${lengthAt} = getelementptr ${ARRAY}, ptr ${from}, i32 0, i32 1`);
+    this.host.emit(`${dataAt} = getelementptr ${ARRAY}, ptr ${from}, i32 0, i32 0`);
+    this.host.emit(`${length} = load i64, ptr ${lengthAt}`);
+    this.host.emit(`${data} = load ptr, ptr ${dataAt}`);
+    this.host.emit(`store i64 0, ptr ${index}`);
+    const [head, body, done] = [this.host.label(), this.host.label(), this.host.label()];
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(head);
+    const [i, more, slot, after] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+    this.host.emit(`${i} = load i64, ptr ${index}`);
+    this.host.emit(`${more} = icmp slt i64 ${i}, ${length}`);
+    this.host.emit(`br i1 ${more}, label %${body}, label %${done}`);
+    this.host.startBlock(body);
+    this.host.emit(`${slot} = getelementptr ${this.host.llvm(element)}, ptr ${data}, i64 ${i}`);
+    if (inner !== undefined) this.cloneAll(out, slot, inner, undefined);
+    else {
+      const v = this.host.temp();
+      this.host.emit(`${v} = load ${this.host.llvm(element)}, ptr ${slot}`);
+      const copied2 = this.host.copied(v, element);
+      this.arrays().appended(out, element, copied2);
+    }
+    this.host.emit(`${after} = add i64 ${i}, 1`);
+    this.host.emit(`store i64 ${after}, ptr ${index}`);
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(done);
+  }
+
+  // `String.fromCharCode` and `String.fromCodePoint` over their gathered array, a temporary the
+  // statement releases.
+  stringBuilt(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, kind: "units" | "points"): string {
+    const array = this.host.value(e.args[0]!, false);
+    const [data, length, result] = [this.host.temp(), this.host.temp(), this.host.temp()];
+    this.host.emit(`${data} = extractvalue ${ARRAY} ${array}, 0`);
+    this.host.emit(`${length} = extractvalue ${ARRAY} ${array}, 1`);
+    if (kind === "units") this.host.emit(`${result} = call ptr @fsh_rt_str_from_units(ptr ${data}, i64 ${length})`);
+    else {
+      const line = `call ptr @fsh_rt_str_from_points(ptr ${data}, i64 ${length}, ptr ${this.panicAt({ start: e.start, end: e.end })})`;
+      this.transfers().unwinding(line, result);
+    }
+    if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: "string" });
+    return result;
+  }
+
+  run(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string | undefined {
+    // std's __devKeep is a function the checker resolves like any other, so this comes first.
+    if (e.callee.kind === "ident" && e.callee.name === "__devKeep" && this.host.tables.session.build?.dev === true) return this.futures().devKept(e);
+    if (e.callee.kind === "ident" && e.callee.name === "__openapiText" && e.start >= STD_BASE) {
+      const info = infoOf(this.host.file);
+      return this.host.text(openapiOf(this.host.tables, info.title, info.version).document);
+    }
+    if (e.callee.kind === "ident" && e.callee.name === "__docsText" && e.start >= STD_BASE) {
+      const info = infoOf(this.host.file);
+      return this.host.text(docsPage(openapiOf(this.host.tables, info.title, info.version).document));
+    }
+    const target = this.host.callOf(e);
+    const pair = (target !== undefined ? this.host.pairOf(e.callee) : undefined);
+    if (pair !== undefined && target !== undefined) {
+      const [both, env, code] = [this.host.temp(), this.host.temp(), this.host.temp()];
+      this.host.emit(`${both} = load ${PAIR}, ptr ${pair}`);
+      this.host.emit(`${env} = extractvalue ${PAIR} ${both}, 0`);
+      this.host.emit(`${code} = extractvalue ${PAIR} ${both}, 1`);
+      const part4 = this.host.bodyAt(target).params.length;
+      const values = this.argValues(e.args, target, part4);
+      const result = this.transfers().invoke(target, env, values, exprKey(e), undefined, code);
+      if ((result !== undefined && result !== "") && this.host.cur().types.has(e)) {
+        const part5 = this.host.inst(target).returns;
+        const get2 = this.host.cur().types.get(e)!;
+        return this.host.convert(result!, part5, get2);
+      }
+      return result;
+    }
+    const js = this.host.tables.jsCalls.get(e);
+    if (js !== undefined && target !== undefined) return this.jsValues().jsCall(e, js, target);
+    const statics = this.host.tables.jsStatics.get(e);
+    if (statics !== undefined) return this.jsValues().jsStatic(e, statics);
+    if (target === undefined) {
+      if (this.host.tables.formatCalls.has(e)) return this.glueCode().formatted(e);
+      if (this.host.tables.inspectCalls.has(e)) {
+        const a: Ref<Expr> = e.args[0]!;
+        const [slot, result] = [this.host.alloca(FARG), this.host.temp()];
+        const chosen = a.kind === "string" ? this.host.text(a.value) : this.host.value(a, false);
+        this.host.describe(slot, chosen, this.host.printedType(a), { text: false, depth: 2 });
+        this.host.emit(`${result} = call ptr @fsh_rt_inspect(ptr ${slot})`);
+        if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: "string" });
+        return result;
+      }
+      if (this.host.tables.printCalls.has(e)) {
+        this.glueCode().printing(e);
+        return undefined;
+      }
+      const consoleCall = this.host.tables.consoleCalls.get(e);
+      if (consoleCall !== undefined) {
+        this.glueCode().consoleCall(e, consoleCall);
+        return undefined;
+      }
+      // `Shape.Circle(1.5)`: a variant built from its payload, each value handed to it. Used as a
+      // statement, it is dropped after it.
+      const get7 = this.host.cur().types.get(e.callee);
+      const built = this.host.recOf(get7);
+      if (built?.kind === "variant") {
+        const values = this.transfers().delivered((cg) => e.args.map((a, i) => {
+            const owned2 = new Transfers(cg).owned(a);
+            return new Transfers(cg).hand(owned2, built.fields[i as usize]!.type);
+          }));
+        let result = "zeroinitializer";
+        let iAt: usize = 0;
+        for (const v of values) {
+          const i = iAt;
+          iAt++;
+          const next = this.host.temp();
+          const get8 = this.host.cur().types.get(e.callee) as VariantType;
+          const line25 = `${next} = insertvalue ${this.host.llvm(get8)} ${result === "zeroinitializer" ? "undef" : result}, ${this.host.llvm(built.fields[i]!.type)} ${v}, ${i}`;
+          this.host.emit(line25);
+          result = next;
+        }
+        if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: this.host.cur().types.get(e.callee)! });
+        return result;
+      }
+      // `ptrOf(r)` and `mutPtrOf(m)`: the address its argument is lent at.
+      if (e.callee.kind === "ident" && (e.callee.name === "ptrOf" || e.callee.name === "mutPtrOf")) return this.host.value(e.args[0]!, false);
+      if (e.callee.kind === "ident" && e.callee.name === "nullPtr") return "null";
+      if (e.callee.kind === "ident" && (e.callee.name === "sizeOf" || e.callee.name === "alignOf") && this.host.callOf(e) === undefined && this.host.cur().types.has(e.callee)) {
+        const measured = this.host.tables.typing.lower(this.host.cur().types.get(e.callee)!);
+        const [size, align] = sizeOf(this.host.tables.typing, measured);
+        return `${e.callee.name === "sizeOf" ? size : align}`;
+      }
+      if (this.host.tables.maths.has(e)) return this.numbers().mathCall(e);
+      if (this.host.tables.kindTests.has(e)) return new Conversions(this.host).test(e, false)!;
+      if (this.host.tables.syncFileCalls.has(e)) return this.syncFile(e, this.host.tables.syncFileCalls.get(e)!);
+      // `Promise.all` and `Promise.race`: their futures moved into the combined one's frame.
+      if (this.host.tables.combinedCalls.has(e)) {
+        const t = this.host.cur().types.get(e) as FutureType;
+        if (e.args[0]!.kind !== "array") {
+          const made = this.host.temp();
+          const line2 = `${made} = insertvalue ${this.host.llvm(t)} zeroinitializer, ${ARRAY} ${this.transfers().owned(e.args[0]!)}, 1`;
+          this.host.emit(line2);
+          return made;
+        }
+        const list = ((e.args.length > 0 ? e.args[0]! : undefined) as Extract<Expr, { kind: "array" }>).elements;
+        const given = list.map((x) => this.transfers().owned(x!));
+        let frame = "zeroinitializer";
+        let iAt2: usize = 0;
+        for (const v of given) {
+          const i = iAt2;
+          iAt2++;
+          const next = this.host.temp();
+          this.host.emit(`${next} = insertvalue ${this.host.llvm(t)} ${frame}, ${this.host.llvm(this.host.valueType(list[i]!))} ${v}, ${1 + 3 * i}`);
+          frame = next;
+        }
+        return frame;
+      }
+      if (this.host.tables.jsEvaluations.has(e)) {
+        const made = this.host.temp();
+        const line3 = `call ptr @fsh_rt_js_evaluate(ptr ${this.host.value(e.args[0]!, false)}, ptr ${this.panicAt({ start: e.start, end: e.end })})`;
+        this.transfers().unwinding(line3, made);
+        return made;
+      }
+      // The std's timers. A timer's callable goes to the runtime, the timer task started with
+      // the first; the next one due is waited for as a leaf future holding only its state.
+      const timer = this.host.tables.timerCalls.get(e);
+      if (timer === "timerNext") {
+        const frame = this.host.temp();
+        const get9 = this.host.cur().types.get(e)!;
+        const line26 = `${frame} = insertvalue ${this.host.llvm(get9)} zeroinitializer, i32 0, 0`;
+        this.host.emit(line26);
+        return frame;
+      }
+      if (timer === "timerClear") {
+        const line4 = `call void @fsh_rt_timeout_clear(i64 ${this.host.value(e.args[0]!, false)})`;
+        this.host.emit(line4);
+        return undefined;
+      }
+      if (timer === "timerSet") {
+        const callable = this.transfers().owned(e.args[0]!);
+        const [ms, repeats] = [this.host.value(e.args[1]!, false), this.host.value(e.args[2]!, false)];
+        const loop = this.host.valueType(e.args[3]!) as FutureType;
+        const held = this.transfers().owned(e.args[3]!);
+        const [block, table, repeat, claimed, id, start, skip, done] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.label(), this.host.label(), this.host.label()];
+        this.host.emit(`${claimed} = call i32 @fsh_rt_timeouts_claim()`);
+        const first = this.host.temp();
+        this.host.emit(`${first} = icmp ne i32 ${claimed}, 0`);
+        this.host.emit(`br i1 ${first}, label %${start}, label %${skip}`);
+        this.host.startBlock(start);
+        const [poll, drop, dropOutput] = this.host.taskGlue(loop);
+        const [frame, task] = [this.host.alloca(this.host.llvm(loop)), this.host.temp()];
+        this.host.emit(`store ${this.host.llvm(loop)} ${held}, ptr ${frame}`);
+        const loopTask = this.host.cString("__timerLoop");
+        this.transfers().unwinding(`call ptr @fsh_rt_spawn(ptr ${poll}, ptr ${drop}, ptr ${dropOutput}, ptr ${frame}, i64 ${this.host.sizeOf(this.host.llvm(loop))}, i64 ${this.host.sizeOf(this.host.pollType(loop))}, ptr ${loopTask}, ptr null)`, task);
+        this.host.emit(`call void @fsh_rt_timeouts_task(ptr ${task})`);
+        this.host.emit(`br label %${done}`);
+        this.host.startBlock(skip);
+        this.host.dispose(held, loop);
+        this.host.emit(`br label %${done}`);
+        this.host.startBlock(done);
+        this.host.emit(`${block} = extractvalue ${DYN} ${callable}, 0`);
+        this.host.emit(`${table} = extractvalue ${DYN} ${callable}, 1`);
+        this.host.emit(`${repeat} = zext i1 ${repeats} to i32`);
+        this.host.emit(`${id} = call i64 @fsh_rt_timeout_set(ptr ${block}, ptr ${table}, i64 ${ms}, i32 ${repeat})`);
+        return id;
+      }
+      // A file's future: the path, and a write's bytes, in its frame for the pool to take.
+      if (this.host.tables.fileCalls.has(e)) {
+        const future = this.host.cur().types.get(e) as FutureType;
+        let frame = this.host.temp();
+        const line5 = `${frame} = insertvalue ${this.host.llvm(future)} zeroinitializer, ptr ${this.transfers().owned(e.args[0]!)}, 1`;
+        this.host.emit(line5);
+        if (e.args.length > 1) {
+          const next = this.host.temp();
+          const line6 = `${next} = insertvalue ${this.host.llvm(future)} ${frame}, ${ARRAY} ${this.transfers().owned(e.args[1]!)}, 2`;
+          this.host.emit(line6);
+          frame = next;
+        }
+        return frame;
+      }
+      if (this.host.tables.clocks.has(e)) {
+        const now = this.host.temp();
+        const clock = this.host.tables.clocks.get(e);
+        this.host.emit(clock === "Date.now" ? `${now} = call i64 @fsh_rt_date_now()` : `${now} = call double @fsh_rt_${clock === "Math.random" ? "math_random" : "performance_now"}()`);
+        return now;
+      }
+      if (this.host.tables.jsonCalls.get(e) === "stringify") return this.glueCode().stringifyCall(e);
+      if (this.host.tables.jsonCalls.get(e) === "parse") return this.rendering().parseJsonCall(e);
+      if (this.host.tables.parses.has(e)) return this.numbers().parseCall(e, this.host.tables.parses.get(e)!);
+      if (this.host.tables.asserts.has(e)) return this.numbers().assertCall(e);
+      if (this.host.tables.panics.has(e)) return this.numbers().explicitPanic(e, this.host.tables.panics.get(e)!);
+      if (this.host.tables.fixedPrints.has(e)) return this.numbers().toFixed(e);
+      if (this.host.tables.integerCalls.has(e)) return this.numbers().integerMethodCall(e);
+      if (this.host.tables.integerConversions.has(e)) return this.numbers().integerConversion(e);
+      if (this.host.tables.regexCalls.get(e) === "exec" || this.host.tables.regexCalls.get(e) === "execAt") return this.constants().regexExec(e);
+      if (this.host.tables.regexStringCalls.has(e)) return this.constants().regexString(e, this.host.tables.regexStringCalls.get(e)!);
+      if (this.host.tables.regexCalls.get(e) === "test" || this.host.tables.regexCalls.get(e) === "testAt") {
+        const re = this.host.value((e.callee as Extract<Expr, { kind: "member" }>).object, false);
+        const [found, yes] = [this.host.temp(), this.host.temp()];
+        const text = this.host.value(e.args[0]!, false);
+        const line7 = e.args.length > 1 ? `${found} = call i32 @fsh_rt_regex_test_at(ptr ${re}, ptr ${text}, i64 ${this.host.value(e.args[1]!, false)})` : `${found} = call i32 @fsh_rt_regex_test(ptr ${re}, ptr ${text})`;
+        this.host.emit(line7);
+        this.host.emit(`${yes} = icmp ne i32 ${found}, 0`);
+        return yes;
+      }
+      if (e.callee.kind === "ident" && e.callee.name === "fill length") {
+        const n = this.host.value(e.args[0]!, false);
+        if (!this.host.tables.lengthChecks.has(e)) return n;
+        const [negative, fail, ok] = [this.host.temp(), this.host.label(), this.host.label()];
+        this.host.emit(`${negative} = icmp slt i64 ${n}, 0`);
+        this.host.emit(`br i1 ${negative}, label %${fail}, label %${ok}`);
+        this.host.startBlock(fail);
+        const panicPlace = this.host.where({ start: e.start, end: e.end });
+        const line8 = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${panicPlace}:\ninvalid array length\n`)})`;
+        this.transfers().unwinding(line8);
+        this.host.emit("unreachable");
+        this.host.startBlock(ok);
+        return n;
+      }
+      // The group a `taskGroup` call hands its closure.
+      if (e.callee.kind === "ident" && e.callee.name === "task group") {
+        const made = this.host.temp();
+        if (e.args.length === 0) {
+          this.host.emit(`${made} = call ptr @fsh_rt_group_new(i64 0)`);
+          return made;
+        }
+        const n = this.host.value(e.args[0]!, false);
+        const [small, fail, ok] = [this.host.temp(), this.host.label(), this.host.label()];
+        this.host.emit(`${small} = icmp slt i64 ${n}, 1`);
+        this.host.emit(`br i1 ${small}, label %${fail}, label %${ok}`);
+        this.host.startBlock(fail);
+        const at = this.host.where({ start: e.args[0]!.start, end: e.args[0]!.end });
+        const reason = this.host.cString(`panicked at ${at}:\nmaxConcurrent must be at least 1\n`);
+        this.transfers().unwinding(`call void @fsh_rt_panic(ptr ${reason})`);
+        this.host.emit("unreachable");
+        this.host.startBlock(ok);
+        this.host.emit(`${made} = call ptr @fsh_rt_group_new(i64 ${n})`);
+        return made;
+      }
+      // `taskGroup(...)`: its closure's future moves into the group's, with the awaiter's handle
+      // to the group the closure was called with, which its frame holds first after its captures.
+      if (this.host.tables.groupCalls.has(e)) {
+        const t = this.host.cur().types.get(e) as FutureType;
+        const body = this.host.tables.typing.groupOf.get(t)!.body;
+        const thrown = this.host.tables.typing.rec(t).throws;
+        const held = this.transfers().owned(e.args[0]!);
+        const [group, moved, made] = [this.host.temp(), this.host.temp(), this.host.temp()];
+        this.host.emit(`${group} = extractvalue ${this.host.llvm(body)} ${held}, 2`);
+        const room = thrown !== undefined ? this.host.sizeOf(this.host.llvm(thrown)) : "-1";
+        const dropError = thrown !== undefined && this.host.needsDrop(thrown) ? this.dynamic().elementDrop(thrown) : "null";
+        this.host.emit(`call void @fsh_rt_group_scope(ptr ${group}, i64 ${room}, ptr ${dropError})`);
+        this.host.emit(`${moved} = insertvalue ${this.host.llvm(t)} zeroinitializer, ${this.host.llvm(body)} ${held}, 1`);
+        this.host.emit(`${made} = insertvalue ${this.host.llvm(t)} ${moved}, ptr ${group}, 2`);
+        return made;
+      }
+      // `spawn(p)`: the future's frame moves into a new task, whose handle this gives.
+      if (e.callee.kind === "ident" && (e.callee.name === "spawn" || e.callee.name === "timer spawn" || e.callee.name === "blocking spawn")) {
+        const future = this.host.valueType(e.args[0]!) as FutureType;
+        const [poll, drop, dropOutput] = this.host.taskGlue(future);
+        const [frame, task] = [this.host.alloca(this.host.llvm(future)), this.host.temp()];
+        const line9 = `store ${this.host.llvm(future)} ${this.transfers().owned(e.args[0]!)}, ptr ${frame}`;
+        this.host.emit(line9);
+        const how = e.callee.name;
+        const spawning = how === "spawn" ? "fsh_rt_spawn" : how === "timer spawn" ? "fsh_rt_spawn_now" : how === "blocking spawn" ? "fsh_rt_spawn_blocking" : undefined;
+        const [taskName, taskSite] = [this.host.taskName(future), this.host.taskSite({ start: e.start, end: e.end })];
+        this.transfers().unwinding(`call ptr @${spawning!}(ptr ${poll}, ptr ${drop}, ptr ${dropOutput}, ptr ${frame}, i64 ${this.host.sizeOf(this.host.llvm(future))}, i64 ${this.host.sizeOf(this.host.pollType(future))}, ptr ${taskName}, ptr ${taskSite})`, task);
+        if (!this.host.cur().types.has(e)) {
+          const part = { v: task, type: this.host.tables.typing.handleType(this.host.tables.typing.rec(future).gives, this.host.tables.typing.rec(future).throws) };
+          this.host.pending.push(part);
+        }
+        return task;
+      }
+      // `sleep(ms)`'s future holds the delay until its first poll makes it a deadline.
+      if (e.callee.kind === "ident" && e.callee.name === "sleep") {
+        const future = (this.host.cur().types.get(e) ?? SLEEP) as FutureType;
+        const made = this.host.temp();
+        const line10 = `${made} = insertvalue ${this.host.llvm(future)} zeroinitializer, i64 ${this.host.value(e.args[0]!, false)}, 1`;
+        this.host.emit(line10);
+        return this.host.signalled(e, future, made);
+      }
+      // `yieldNow()`'s future is its one state, not yet polled.
+      if (e.callee.kind === "ident" && e.callee.name === "yieldNow") return "zeroinitializer";
+      if (e.callee.kind === "ident" && e.callee.name === "cString") {
+        const operand2 = this.host.value(e.args[0]!, false);
+        return this.host.forC(operand2, e);
+      }
+      if (e.callee.kind === "ident" && (e.callee.name === "copyFrom" || e.callee.name === "viewFrom")) return this.fromPointer(e, e.callee.name === "viewFrom");
+      if (e.callee.kind === "ident" && e.callee.name === "shared" && !this.host.cur().locals.has(e.callee)) {
+        const made = this.dynamic().sharedNew(e, this.host.valueType(e) as SharedType);
+        if (!this.host.cur().types.has(e)) this.host.pending.push({ v: made, type: this.host.valueType(e) });
+        return made;
+      }
+      // `TcpListener.bind` and `TcpStream.connect` make a future holding the address, and the Unix
+      // ones the path in the host's place; connect's frame also keeps the socket while it connects.
+      if (e.callee.kind === "member" && e.callee.object.kind === "ident" && ["TcpListener", "TcpStream", "UnixListener", "UnixStream", "UdpSocket"].includes(e.callee.object.name) && !this.host.cur().types.has(e.callee.object)) {
+        const future = this.host.cur().types.get(e) as FutureType;
+        const first = this.host.tables.typing.leafOf.get(future)!.method === "connect" ? 2 : 1;
+        const [host, made] = [this.transfers().owned(e.args[0]!), this.host.temp()];
+        this.host.emit(`${made} = insertvalue ${this.host.llvm(future)} zeroinitializer, ptr ${host}, ${first}`);
+        if (onPath(this.host.tables.typing, this.host.tables.typing.leafOf.get(future)!.of)) return this.host.signalled(e, future, made);
+        const [port, frame] = [this.host.value(e.args[1]!, false), this.host.temp()];
+        this.host.emit(`${frame} = insertvalue ${this.host.llvm(future)} ${made}, i64 ${port}, ${first + 1}`);
+        return this.host.signalled(e, future, frame);
+      }
+      if (e.callee.kind === "member" && e.callee.object.kind === "ident" && e.callee.object.name === "AbortSignal" && !this.host.cur().types.has(e.callee.object)) {
+        const made = this.host.temp();
+        if (e.callee.name === "any") {
+          const line11 = `${made} = call ptr @fsh_rt_signal_any(${this.cells().signalList(e.args[0]!)})`;
+          this.host.emit(line11);
+        } else if (e.callee.name === "abort") {
+          const reason = e.args.length > 0 ? this.host.value(e.args[0]!, false) : "null";
+          this.host.emit(`${made} = call ptr @fsh_rt_signal_aborted_new(ptr ${reason})`);
+        } else {
+          const line12 = `${made} = call ptr @fsh_rt_signal_timeout(i64 ${this.host.value(e.args[0]!, false)})`;
+          this.host.emit(line12);
+        }
+        if (!this.host.cur().types.has(e)) {
+          const part2 = { v: made, type: this.host.tables.typing.blockType("AbortSignal") };
+          this.host.pending.push(part2);
+        }
+        return made;
+      }
+      if (e.callee.kind === "ident" && e.callee.name === "__keyHash" && !this.host.cur().calls.has(e)) {
+        const arg: Ref<Expr> = e.args[0]!;
+        const t = this.host.valueType(arg);
+        const key = this.host.referent(t);
+        let v = this.host.value(arg, false);
+        if (key !== t) {
+          const loaded = this.host.temp();
+          this.host.emit(`${loaded} = load ${this.host.llvm(key)}, ptr ${v}`);
+          v = loaded;
+        }
+        const bits = this.cells().keyBits(v, key);
+        const strings = this.host.tables.typing.lower(key) === "string" ? 1 : 0;
+        const made = this.host.temp();
+        this.host.emit(`${made} = call i64 @fsh_rt_key_hash(i64 ${bits}, i32 ${strings})`);
+        return made;
+      }
+      if (e.callee.kind === "ident" && e.callee.name === "nowMs" && !this.host.cur().calls.has(e)) {
+        const made = this.host.temp();
+        this.host.emit(`${made} = call i64 @fsh_rt_now_ms()`);
+        return made;
+      }
+      if (e.callee.kind === "ident" && e.callee.name === "shutdownSignal" && !this.host.cur().calls.has(e)) {
+        const made = this.host.temp();
+        this.host.emit(`${made} = call ptr @fsh_rt_signal_shutdown()`);
+        if (!this.host.cur().types.has(e)) {
+          const part3 = { v: made, type: this.host.tables.typing.blockType("AbortSignal") };
+          this.host.pending.push(part3);
+        }
+        return made;
+      }
+      if (e.callee.kind === "ident" && e.callee.name === "__htmlStylesheet" && !this.host.cur().calls.has(e)) {
+        const sheet = this.host.stylesheet();
+        return this.host.text(sheet);
+      }
+      if (e.callee.kind === "ident" && e.callee.name === "__budgetSignal" && !this.host.cur().calls.has(e)) {
+        const budget = this.host.value(e.args[0]!, false);
+        const made = this.host.temp();
+        this.host.emit(`${made} = call ptr @fsh_rt_budget_signal(i64 ${budget})`);
+        if (!this.host.cur().types.has(e)) this.host.pending.push({ v: made, type: this.host.tables.typing.blockType("AbortSignal") });
+        return made;
+      }
+      if (e.callee.kind === "ident" && e.callee.name === "unixUnlink" && !this.host.cur().calls.has(e)) {
+        const line13 = `call void @fsh_rt_unix_unlink(ptr ${this.host.value(e.args[0]!, false)})`;
+        this.host.emit(line13);
+        return undefined;
+      }
+      if (e.callee.kind === "ident" && e.callee.name === "httpDate" && !this.host.cur().calls.has(e)) {
+        const made = this.host.temp();
+        this.host.emit(`${made} = call ptr @fsh_rt_http_date()`);
+        if (!this.host.cur().types.has(e)) this.host.pending.push({ v: made, type: "string" });
+        return made;
+      }
+      if (e.callee.kind === "ident" && e.callee.name === "utf8Encode" && !this.host.cur().calls.has(e)) {
+        const [bytes, made] = [this.host.alloca(ARRAY), this.host.temp()];
+        const line14 = `call void @fsh_rt_utf8_encode(ptr ${bytes}, ptr ${this.host.value(e.args[0]!, false)})`;
+        this.host.emit(line14);
+        this.host.emit(`${made} = load ${ARRAY}, ptr ${bytes}`);
+        return made;
+      }
+      if (e.callee.kind === "ident" && e.callee.name === "utf8Decode" && !this.host.cur().calls.has(e)) {
+        const made = this.host.temp();
+        const line15 = `${made} = call ptr @fsh_rt_utf8_decode(ptr ${this.host.value(e.args[0]!, false)})`;
+        this.host.emit(line15);
+        return made;
+      }
+      if (e.callee.kind === "ident" && e.callee.name === "fromCString") {
+        const made = this.host.temp();
+        const line16 = `call ptr @fsh_rt_str_from_cstring(ptr ${this.host.value(e.args[0]!, false)})`;
+        this.transfers().unwinding(line16, made);
+        if (!this.host.cur().types.has(e)) this.host.pending.push({ v: made, type: "string" });
+        return made;
+      }
+      // `Rc.ptrEq(a, b)` is given each Rc borrowed, a pointer to its handle.
+      if (e.callee.kind === "member" && e.callee.object.kind === "ident" && e.callee.object.name === "Rc" && !this.host.cur().types.has(e.callee.object)) {
+        const [a, b, result] = [this.host.temp(), this.host.temp(), this.host.temp()];
+        const line17 = `${a} = load ptr, ptr ${this.host.value(e.args[0]!, false)}`;
+        this.host.emit(line17);
+        const line18 = `${b} = load ptr, ptr ${this.host.value(e.args[1]!, false)}`;
+        this.host.emit(line18);
+        this.host.emit(`${result} = icmp eq ptr ${a}, ${b}`);
+        return result;
+      }
+      if (e.callee.kind === "member" && this.host.tables.bigWraps.has(e)) {
+        const bits = this.host.value(e.args[0]!, false);
+        let big = this.host.value(e.args[1]!, false);
+        if (this.host.isRef(this.host.valueType(e.args[1]!))) {
+          const at = big;
+          big = this.host.temp();
+          this.host.emit(`${big} = load ptr, ptr ${at}`);
+        }
+        const made = this.host.temp();
+        const line = `call ptr @fsh_rt_big_as_n(ptr ${big}, i64 ${bits}, i32 ${e.callee.name === "asIntN" ? 1 : 0}, ptr ${this.panicAt({ start: e.start, end: e.end })})`;
+        this.transfers().unwinding(line, made);
+        if (!this.host.cur().types.has(e)) this.host.pending.push({ v: made, type: "bigint" });
+        return made;
+      }
+      if (e.callee.kind === "member" && this.host.kindOf(this.host.valueType(e.callee.object)) === "pointer") return this.cells().pointerCall(e, e.callee);
+      if (e.callee.kind === "member" && this.host.kindOf(this.host.referent(this.host.valueType(e.callee.object))) === "interior") return this.cells().atomicCall(e, e.callee);
+      if (e.callee.kind === "member" && e.callee.name !== "clone" && this.host.kindOf(this.host.referent(this.host.valueType(e.callee.object))) === "block") return this.dynamic().blockCall(e, e.callee);
+      if (this.host.tables.dynCalls.has(e)) return this.dynamic().dynCall(e, e.callee);
+      if (e.callee.kind === "member" && (e.callee.name === "downgrade" || e.callee.name === "upgrade") && this.host.kindOf(this.host.referent(this.host.valueType(e.callee.object))) === "shared") return this.dynamic().countedCall(e, e.callee);
+      if (e.callee.kind === "member" && (e.callee.name === "update" || e.callee.name === "read") && this.host.kindOf(this.host.referent(this.host.valueType(e.callee.object))) === "shared") {
+        const t = this.host.referent(this.host.valueType(e.callee.object)) as SharedType;
+        const block = this.host.temp();
+        const line19 = `${block} = load ptr, ptr ${this.host.receiver(e.callee.object, false)}`;
+        this.host.emit(line19);
+        const lock = this.host.temp();
+        const line20 = `${lock} = getelementptr ${this.dynamic().sharedBlock(t)}, ptr ${block}, i32 0, i32 1`;
+        this.host.emit(line20);
+        const interiorType2 = this.host.tables.typing.interiorType("Lock", this.host.tables.typing.rec(t).of);
+        return this.dynamic().lockUpdate(e, interiorType2, lock, this.host.tables.typing.rec(t).which === "Rc");
+      }
+      // `BigInt(x)`: a new bigint of an integer, extended to 128 bits by its sign.
+      if (e.callee.kind === "ident" && e.callee.name === "BigInt" && !this.host.cur().calls.has(e)) {
+        const from = this.host.valueType(e.args[0]!);
+        const v = this.host.value(e.args[0]!, false);
+        if (from === "bigint") return this.host.copied(v, from);
+        const { bits, signed } = integerInfo(from as Integer);
+        let wide = v;
+        if (bits < 128) {
+          wide = this.host.temp();
+          this.host.emit(`${wide} = ${signed ? "sext" : "zext"} i${bits} ${v} to i128`);
+        }
+        const made = this.host.temp();
+        this.host.emit(signed ? `${made} = call ptr @fsh_rt_big_from_i128(i128 ${wide})` : `${made} = call ptr @fsh_rt_big_from_u128(i128 ${wide}, i32 0)`);
+        if (!this.host.cur().types.has(e)) this.host.pending.push({ v: made, type: "bigint" });
+        return made;
+      }
+      if (e.callee.kind === "member" && e.callee.name === "toString" && isNumeric(this.host.tables.typing.lower(this.host.valueType(e.callee.object)))) return this.numbers().numberText(e);
+      if (e.callee.kind === "member" && e.callee.name === "toString" && this.host.referent(this.host.valueType(e.callee.object)) === "bigint") {
+        const radix = e.args.length > 0 ? this.host.value(e.args[0]!, false) : "10";
+        const made = this.host.temp();
+        let big = this.host.value(e.callee.object, false);
+        if (this.host.isRef(this.host.valueType(e.callee.object))) {
+          const at = big;
+          big = this.host.temp();
+          this.host.emit(`${big} = load ptr, ptr ${at}`);
+        }
+        const line21 = `call ptr @fsh_rt_big_to_string(ptr ${big}, i64 ${radix}, ptr ${this.panicAt({ start: e.start, end: e.end })})`;
+        this.transfers().unwinding(line21, made);
+        if (!this.host.cur().types.has(e)) this.host.pending.push({ v: made, type: "string" });
+        return made;
+      }
+      // `String(x)`: a number's new string, or another reference to a string. Used as a
+      // statement, the call has no type of its own, and the string drops after it.
+      if (e.callee.kind === "ident" && e.callee.name === "String") {
+        const operand3 = this.host.value(e.args[0]!, false);
+        const v = this.host.written(operand3, this.host.valueType(e.args[0]!));
+        const made = this.host.pending.at(-1)?.v === v ? this.host.pending.pop() : undefined;
+        const result = made !== undefined ? v : this.host.copied(v, "string");
+        if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: "string" });
+        return result;
+      }
+      if (e.callee.kind === "member" && e.callee.name !== "clone" && this.host.valueType(e.callee.object) === "string") return this.stringCall(e, e.callee);
+      if (e.callee.kind === "member" && e.callee.name !== "clone" && isArray(this.host.tables.typing, this.host.valueType(e.callee.object))) return this.arrays().arrayCall(e, e.callee);
+      if (e.callee.kind === "member" && e.callee.name !== "clone" && this.host.kindOf(this.host.valueType(e.callee.object)) === "map") return this.cells().mapCall(e, e.callee);
+      const receiver = e.callee.kind === "member" ? this.host.recOf(this.host.valueType(e.callee.object)) : undefined;
+      if (e.callee.kind === "member" && receiver !== undefined && receiver.kind === "generator" && receiver.async === true) {
+        const made = this.host.temp();
+        const get10 = this.host.cur().types.get(e)!;
+        const line22 = `${made} = insertvalue ${this.host.llvm(get10)} zeroinitializer, ptr ${this.host.receiver(e.callee.object, false)}, 1`;
+        this.host.emit(line22);
+        return made;
+      }
+      const generator = e.callee.kind === "member" ? this.host.recOf(this.host.valueType(e.callee.object)) : undefined;
+      if (e.callee.kind === "member" && generator?.kind === "generator") {
+        const sent = (e.args.length > 0 ? this.transfers().owned(e.args[0]!) : undefined);
+        const receiver2 = this.host.receiver(e.callee.object, false);
+        const result = e.callee.name === "return" ? this.statements().closeGenerator(this.host.valueType(e.callee.object) as GeneratorType, receiver2, e) : this.statements().resume(this.host.valueType(e.callee.object) as GeneratorType, receiver2, e, sent);
+        const type = this.host.tables.typing.nextResult(generator.yields, generator.returns);
+        if (!this.host.cur().types.has(e) && this.host.needsDrop(type)) this.host.pending.push({ v: result, type });
+        return result;
+      }
+      // The compiler's `clone()`: a copy holding another reference to what the value owns.
+      const object: Ref<Expr> = (e.callee as Extract<Expr, { kind: "member" }>).object;
+      const get11 = this.host.cur().types.get(e)!;
+      if (isDyn(this.host.tables.typing, get11)) return this.dynamic().dynCloned({ start: e.start, end: e.end }, object);
+      const operand4 = this.host.value(object, false);
+      const get3 = this.host.cur().types.get(object)!;
+      const get4 = this.host.cur().types.get(e)!;
+      const convert2 = this.host.convert(operand4, get3, get4);
+      const get5 = this.host.cur().types.get(e)!;
+      return this.host.copied(convert2, get5);
+    }
+    const before = this.host.spills.length;
+    // A nested function calling itself runs with the captures it was called with.
+    let pointer: string | undefined;
+    if (this.host.bodyAt(target).closure !== undefined) {
+      pointer = (this.host.tables.selfCalls.has(e) ? "%env" : this.host.cur().envs?.has(e) === true ? this.invocation().envFor(target, this.host.cur().envs!.get(e)!.env) : this.host.inst(target).generator === undefined && this.host.inst(target).future === undefined && this.host.fresh(e.callee) && !this.host.unwraps(e.callee) ? this.host.calledClosure(e.callee) : this.host.receiver(e.callee, false));
+    } else {
+      const method = this.host.bodyAt(target).self !== undefined;
+      pointer = method && e.callee.kind === "member" ? this.invocation().thisPointer(target, e.callee.object) : method && e.callee.kind === "super" ? this.invocation().thisPointer(target, e.callee) : undefined;
+    }
+    const mine = this.host.spills.splice(before as i64);
+    // A closure may take fewer parameters than the function type it was given as.
+    const chosen3 = this.host.bodyAt(target).closure !== undefined ? this.host.bodyAt(target).params.length : e.args.length;
+    let values = this.argValues(e.args, target, chosen3, !this.host.shares.has(target));
+    const lends = this.host.lentMarks.splice(0);
+    // Calling a generator or async function makes its frame, holding the arguments, ready to start.
+    const generator = this.host.inst(target).generator;
+    const machine: GeneratorType | FutureType | undefined = generator !== undefined ? generator : this.host.inst(target).future;
+    if (machine !== undefined) {
+      let frame = "zeroinitializer";
+      // An async arrow's frame starts with its own copy of the closure, and an async method's
+      // with its object, then the arguments.
+      const method = this.host.bodyAt(target).self !== undefined && !this.host.bodyAt(target).self!.constructor;
+      const first = this.host.bodyAt(target).closure !== undefined || method === true ? 2 : 1;
+      // The frame takes the call's spilled receiver, which then drops nothing of its own.
+      this.host.pending = this.host.pending.filter((entry) => !mine.some((m) => m.v === entry.v && m.type === entry.type));
+      if (method === true) {
+        const owns = this.host.bodyAt(target).self!.owned;
+        let self: string;
+        if (owns === true) {
+          const part6 = this.host.bodyAt(target).self!.type;
+          self = this.futures().unstash(pointer!, part6);
+        } else {
+          self = pointer!;
+        }
+        const next = this.host.temp();
+        const selfType = owns === true ? this.host.bodyAt(target).self!.type : undefined;
+        const line27 = `${next} = insertvalue ${this.host.llvm(machine)} ${frame}, ${selfType !== undefined ? this.host.llvm(selfType) : "ptr"} ${self}, 1`;
+        this.host.emit(line27);
+        frame = next;
+      }
+      if (this.host.bodyAt(target).closure !== undefined) {
+        const [env, next] = [this.host.temp(), this.host.temp()];
+        const part9 = this.host.inst(target).closure!;
+        const line28 = `${env} = load ${this.host.llvm(part9)}, ptr ${pointer!}`;
+        this.host.emit(line28);
+        const part7 = this.host.inst(target).closure!;
+        const part10 = this.host.inst(target).closure!;
+        const line23 = `${next} = insertvalue ${this.host.llvm(machine)} ${frame}, ${this.host.llvm(part10)} ${this.host.copied(env, part7)}, 1`;
+        this.host.emit(line23);
+        frame = next;
+      }
+      let iAt3: usize = 0;
+      for (const v of values) {
+        const i = iAt3;
+        iAt3++;
+        const next = this.host.temp();
+        this.host.emit(`${next} = insertvalue ${this.host.llvm(machine)} ${frame}, ${v}, ${i + (first as usize)}`);
+        frame = next;
+      }
+      if (!this.host.cur().types.has(e)) this.host.pending.push({ v: frame, type: machine });
+      return frame;
+    }
+    // The call takes the copy; what it leaves, the parts of a derived instance its base's
+    // method doesn't drop, is dropped once it returns or raises.
+    this.host.pending = this.host.pending.filter((entry) => !mine.some((m) => m.v === entry.v && m.type === entry.type));
+    // A function compiled once for every closure it is given takes each as its address and its
+    // body's code, and leaves dropping it to the caller.
+    const share = this.host.shares.get(target);
+    let lent: { slot: string; type: Type }[] = [];
+    for (const k of share?.at ?? new Set<usize>()) {
+      const a: Ref<Expr> = e.args[k]!;
+      if (this.host.pairOf(a) !== undefined) {
+        values[k] = values[k]!.replace(/^.*? (%\S+)$/, `${PAIR} $1`);
+        continue;
+      }
+      const type = this.host.valueType(a);
+      const v = values[k]!.slice((this.host.llvm(type).length + 1) as i64);
+      const slot = this.host.alloca(this.host.llvm(type));
+      this.host.emit(`store ${this.host.llvm(type)} ${v}, ptr ${slot}`);
+      const code = share!.code.get(k);
+      const [half, both] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${half} = insertvalue ${PAIR} undef, ptr ${slot}, 0`);
+      const named = code === undefined ? undefined : this.host.tables.arenas.instanceOf(code).id;
+      const line24 = `${both} = insertvalue ${PAIR} ${half}, ptr ${named === undefined ? "null" : this.host.valueSymbol(named)}, 1`;
+      this.host.emit(line24);
+      values[k] = `${PAIR} ${both}`;
+      lent.push({ slot, type });
+    }
+    const leftovers = mine.length === 0 && lent.length === 0 ? undefined : (cg: Mut<H>) => {
+      for (const { slot, type } of mine) {
+        const unstash2 = new Futures(cg).unstash(slot, type);
+        cg.dispose(unstash2, type);
+      }
+      for (const { slot, type } of lent) {
+        const unstash3 = new Futures(cg).unstash(slot, type);
+        cg.dispose(unstash3, type);
+      }
+    };
+    if (this.host.bodyAt(target).variadic === true) {
+      const fixed = this.host.inst(target).signature!.length;
+      for (let k = fixed; k < values.length; k++) values[k] = this.promoted(values[k]!, this.host.valueType(e.args[k]!));
+    }
+    const chosen2 = (share !== undefined ? this.host.valueSymbol(share.template) : undefined);
+    const result = this.transfers().invoke(target, pointer, values, exprKey(e), new Hooks<H>(leftovers, undefined), chosen2, lends);
+    // A call through a type parameter returns what its bound's method declares.
+    if ((result !== undefined && result !== "") && this.host.cur().types.has(e)) {
+      const part8 = this.host.inst(target).returns;
+      const get6 = this.host.cur().types.get(e)!;
+      return this.host.convert(result, part8, get6);
+    }
+    return result;
+  }
+
+  // The C function C calls through a pointer to a Fish function, made once: it takes its
+  // arguments as C passes them and calls the function. A panic can't unwind into C, so one that
+  // reaches it aborts, its message already printed.
+  cCaller(this: Mut<this>, i: InstanceId): string {
+    const name = this.host.symbol(i).replace('@"fsh.', '@"fsh.c.');
+    if (this.host.cCallers.has(name)) return name;
+    this.host.cCallers.add(name);
+    const params = this.host.bodyAt(i).params.map((p, n) => [this.host.loc(this.host.inst(i).locals.get(p)!).type, `%a${n}`] as const);
+    const returns = this.host.inst(i).returns;
+    const taken = params.map(([t, a]) => `${this.host.llvm(t)} ${a}`).join(", ");
+    const head = `define internal ${crossed(this.host.tables.typing, returns)} ${name}(${params.map(([t, a]) => `${crossing(this.host.tables.typing, t)} ${a}`).join(", ")}) ${this.host.unwinds} {`;
+    const result = returns === "void" ? "" : "%r = ";
+    const done = returns === "void" ? "  ret void" : `  ret ${this.host.llvm(returns)} %r`;
+    if (this.host.unwinds !== UNWINDS) {
+      for (const line of [head, "entry:", `  ${result}call ${this.host.llvm(returns)} ${this.host.valueSymbol(i)}(${taken})`, done, "}", ""]) this.host.out.push(line);
+      return name;
+    }
+    for (const line of [head, "entry:", `  ${result}invoke ${this.host.llvm(returns)} ${this.host.valueSymbol(i)}(${taken}) to label %ok unwind label %pad`, "ok:", done, "pad:", "  %caught = landingpad { ptr, i32 } cleanup", "  call void @abort()", "  unreachable", "}", ""]) this.host.out.push(line);
+    return name;
+  }
+
+  // `copyFrom(p, n)`: a new buffer holding the `n` elements at `p`, copied byte for byte. `viewFrom(p,
+  // n)`: a reference to an array of those elements where they are, in a slot of the function's
+  // own, which nothing drops.
+  fromPointer(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, view: boolean): string {
+    const from = this.host.value(e.args[0]!, false);
+    const n = this.host.value(e.args[1]!, false);
+    const array = (view ? this.host.referent(this.host.valueType(e)) : this.host.valueType(e)) as ArrayType;
+    const element = this.host.tables.typing.rec(array).element;
+    if (view) {
+      const slot = this.host.alloca(ARRAY);
+      const whole = this.arrays().built(from, n, n);
+      this.host.emit(`store ${ARRAY} ${whole}, ptr ${slot}`);
+      return slot;
+    }
+    const size = this.arrays().bytes(element, n);
+    const data = this.host.temp();
+    this.host.emit(`${data} = call ptr @fsh_rt_array_alloc(i64 ${size})`);
+    this.host.intrinsics.add("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)");
+    this.host.emit(`call void @llvm.memcpy.p0.p0.i64(ptr ${data}, ptr ${from}, i64 ${size}, i1 false)`);
+    const made = this.arrays().built(data, n, n);
+    if (!this.host.cur().types.has(e)) this.host.pending.push({ v: made, type: array });
+    return made;
+  }
+
+  // A C global, declared where the module's globals are the first time it is used.
+  cGlobal(this: Mut<this>, name: string, type: Type): string {
+    const symbol = `@"${quoted(name)}"`;
+    if (!this.host.cGlobals.has(name)) {
+      this.host.cGlobals.add(name);
+      this.host.globals.push(`${symbol} = external global ${this.host.llvm(type)}`);
+    }
+    return symbol;
+  }
+
+  // A C function's parameters as its declaration and a variadic call's type spell them.
+  cParams(this: Mut<this>, i: InstanceId): string {
+    let params = this.host.inst(i).signature!.map((t) => crossing(this.host.tables.typing, t));
+    if (this.host.bodyAt(i).variadic === true) params.push("...");
+    return params.join(", ");
+  }
+
+  // An argument past a variadic C function's fixed ones, as C's default argument promotions pass
+  // it: a narrower integer or a boolean as an `int`, a `float` as a `double`.
+  promoted(this: Mut<this>, given: string, type: Type): string {
+    const t = this.host.tables.typing.widenLet(type);
+    const into = t === "i8" || t === "i16" ? "sext" : t === "u8" || t === "u16" || t === "boolean" ? "zext" : t === "f32" ? "fpext" : "";
+    if (into === "") return given;
+    const v = this.host.temp();
+    const wide = into === "fpext" ? "double" : "i32";
+    this.host.emit(`${v} = ${into} ${given} to ${wide}`);
+    return `${wide} ${v}`;
+  }
+
+  // A call's arguments, typed, then an empty value for each optional parameter it leaves out.
+  // Arguments past `taken` run for their effects only.
+  // With `lend`, a variable read for a parameter the body borrows is lent as it is, where nothing
+  // during the call can change it, and `lentMarks` marks its place among the values.
+  argValues(this: Mut<this>, args: Ref<Expr[]>, target: InstanceId, taken: usize = args.length, lend = false): string[] {
+    // A comptime parameter's argument was computed while compiling, and isn't passed.
+    const passed = (cg: Mut<H>, i: usize) => i >= cg.bodyAt(target).params.length || cg.bodyAt(target).params[i]!.comptime !== true;
+    const borrows: boolean[] = lend ? this.host.pointers(target).lent : [];
+    let marks: boolean[] = [];
+    let values = this.transfers().delivered((cg) => {
+      let given: string[] = [];
+      for (let i: usize = 0; i < args.length; i++) {
+        const a: Ref<Expr> = args[i]!;
+        if (!passed(cg, i)) continue;
+        const pointed = cg.tables.cCallbacks.get(a);
+        if (pointed !== undefined) {
+          marks.push(false);
+          given.push(`ptr ${new StdCalls(cg).cCaller(pointed)}`);
+          continue;
+        }
+        if (i >= taken) {
+          cg.value(a, false);
+          continue;
+        }
+        let v: string;
+        const lent = i < borrows.length && borrows[i]! && new StdCalls(cg).steady(a, args, i);
+        marks.push(lent);
+        if (lent) {
+          v = cg.value(a, false);
+        } else if (cg.pairOf(a) !== undefined) {
+          v = new Transfers(cg).owned(a);
+        } else {
+          const owned2 = new Transfers(cg).owned(a);
+          v = new Transfers(cg).hand(owned2, cg.valueType(a));
+        }
+        given.push(`${cg.llvm(cg.valueType(a))} ${v}`);
+      }
+      return given;
+    });
+    this.host.lentMarks = marks;
+    // A left-out optional parameter is empty, and a left-out rest parameter an empty array.
+    for (const p of this.host.bodyAt(target).params.slice(args.length as i64)) {
+      const get2 = this.host.inst(target).locals.get(p)!;
+      const type = this.host.loc(get2).type;
+      values.push(`${this.host.llvm(type)} ${p.rest ? "zeroinitializer" : this.host.convert("zeroinitializer", "null", type)}`);
+    }
+    return values;
+  }
+
+  // Whether a variable read as `args[i]` keeps its value until the call it is an argument of
+  // returns: a local of this function's own, not lent as `Mut` or assigned by a closure or nested
+  // function anywhere in it, which no later argument may write.
+  steady(this: Mut<this>, a: Ref<Expr>, args: Ref<Expr[]>, i: usize): boolean {
+    if (a.kind !== "ident" || !this.host.cur().locals.has(a) || this.host.callOf(a) !== undefined || this.host.known.has(a) || this.host.cur().copiesOut.has(a) || this.host.tables.jsExports.has(a) || this.host.cur().envs?.has(a) === true || this.host.pairOf(a) !== undefined) return false;
+    const local = this.host.localAt(a)!;
+    const name = this.host.loc(local).name;
+    const type = this.host.loc(local).type;
+    if (this.host.captured.has(local) || this.host.isRef(type) || this.host.unsteady.has(name)) return false;
+    if (!this.cells().counted(this.host.valueType(a))) return false;
+    for (let j = i + 1; j < args.length; j++) if (this.host.writes(args[j]!)) return false;
+    return true;
+  }
+
+  // A string method's call. The string is read before its arguments run, as in JavaScript. In
+  // an optional chain, the result is the chain's Option.
+  stringCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, callee: Ref<Extract<Expr, { kind: "member" }>>): string {
+    const s = this.transfers().operand(callee.object, e.args, 0);
+    const args = e.args.map((a, i) => this.transfers().operand(a, e.args, (i + 1) as usize));
+    const result = this.host.temp();
+    // A call used as a statement has no type of its own; a string it makes is released when the
+    // statement ends.
+    const given = (cg: Mut<H>, v: string, type: Type) => {
+      if (cg.cur().types.has(e)) {
+        const get2 = cg.cur().types.get(e)!;
+        return cg.convert(v, type, get2);
+      }
+      if (cg.needsDrop(type)) cg.pending.push({ v, type });
+      return v;
+    };
+    switch (callee.name) {
+      case "charCodeAt":
+        this.inBounds(s, args[0]!, { start: e.start, end: e.end });
+        this.host.emit(`${result} = call i16 @fsh_rt_str_unit(ptr ${s}, i64 ${args[0]!})`);
+        return given(this.host, result, "u16");
+      case "slice":
+      case "substring":
+        this.host.emit(`${result} = call ptr @fsh_rt_str_${callee.name}(ptr ${s}, i64 ${args[0]!}, i64 ${args.length > 1 ? args[1]! : "0"}, i32 ${args.length - 1})`);
+        return given(this.host, result, "string");
+      // Past either end, an Option's empty value: the runtime says so with NULL or -1.
+      case "at": {
+        const [raw, none] = [this.host.temp(), this.host.temp()];
+        this.host.emit(`${raw} = call ptr @fsh_rt_str_at_or_null(ptr ${s}, i64 ${args[0]!})`);
+        this.host.emit(`${none} = icmp eq ptr ${raw}, null`);
+        const option = this.host.tables.typing.unionType(["string", "null"]);
+        const line = `${result} = select i1 ${none}, ${this.host.llvm(option)} ${this.host.convert("zeroinitializer", "null", option)}, ${this.host.llvm(option)} ${this.host.convert(raw, "string", option)}`;
+        this.host.emit(line);
+        return given(this.host, result, option);
+      }
+      case "codePointAt": {
+        const [raw, none, point] = [this.host.temp(), this.host.temp(), this.host.temp()];
+        this.host.emit(`${raw} = call i64 @fsh_rt_str_code_point_at(ptr ${s}, i64 ${args[0]!})`);
+        this.host.emit(`${none} = icmp slt i64 ${raw}, 0`);
+        this.host.emit(`${point} = trunc i64 ${raw} to i32`);
+        const option = this.host.tables.typing.unionType(["u32", "null"]);
+        const line2 = `${result} = select i1 ${none}, ${this.host.llvm(option)} ${this.host.convert("zeroinitializer", "null", option)}, ${this.host.llvm(option)} ${this.host.convert(point, "u32", option)}`;
+        this.host.emit(line2);
+        return given(this.host, result, option);
+      }
+      case "charAt":
+        this.host.emit(`${result} = call ptr @fsh_rt_str_char_at(ptr ${s}, i64 ${args[0]!})`);
+        return given(this.host, result, "string");
+      // A missing position is the end, which the runtime clamps to.
+      case "lastIndexOf":
+        this.host.emit(`${result} = call i64 @fsh_rt_str_last_index_of(ptr ${s}, ptr ${args[0]!}, i64 ${(args.length > 1 ? args[1]! : undefined) ?? "9223372036854775807"})`);
+        return given(this.host, result, "i64");
+      // A missing position is the start, or for endsWith, the end, which the runtime clamps to.
+      case "indexOf":
+        this.host.emit(`${result} = call i64 @fsh_rt_str_index_of(ptr ${s}, ptr ${args[0]!}, i64 ${args.length > 1 ? args[1]! : "0"})`);
+        return given(this.host, result, "i64");
+      case "includes": {
+        const found = this.host.temp();
+        this.host.emit(`${found} = call i64 @fsh_rt_str_index_of(ptr ${s}, ptr ${args[0]!}, i64 ${args.length > 1 ? args[1]! : "0"})`);
+        this.host.emit(`${result} = icmp sge i64 ${found}, 0`);
+        return given(this.host, result, "boolean");
+      }
+      // An array comes back through memory, as C and LLVM return aggregates differently.
+      case "split": {
+        const out = this.host.alloca(ARRAY);
+        this.host.emit(`call void @fsh_rt_str_split(ptr ${out}, ptr ${s}, ptr ${(args.length > 0 ? args[0]! : undefined) ?? "null"}, i64 ${(args.length > 1 ? args[1]! : undefined) ?? "4294967295"})`);
+        this.host.emit(`${result} = load ${ARRAY}, ptr ${out}`);
+        const arrayType2 = this.host.tables.typing.arrayType("string");
+        return given(this.host, result, arrayType2);
+      }
+      case "replace":
+      case "replaceAll":
+        this.host.emit(`${result} = call ptr @fsh_rt_str_${callee.name === "replace" ? "replace" : "replace_all"}(ptr ${s}, ptr ${args[0]!}, ptr ${args[1]!})`);
+        return given(this.host, result, "string");
+      // Each join makes a new string, the one before it released.
+      case "concat": {
+        if (args.length === 0) {
+          this.host.emit(`call void @fsh_rt_str_retain(ptr ${s})`);
+          return given(this.host, s, "string");
+        }
+        let joined = this.host.concat(s, args[0]!);
+        for (const a of args.slice(1)) {
+          const next = this.host.concat(joined, a);
+          this.host.emit(`call void @fsh_rt_str_release(ptr ${joined})`);
+          joined = next;
+        }
+        return given(this.host, joined, "string");
+      }
+      case "padStart":
+      case "padEnd":
+        // These two may panic, so a panic in them drops what is live here.
+        const line3 = `call ptr @fsh_rt_str_pad(ptr ${s}, i64 ${args[0]!}, ptr ${(args.length > 1 ? args[1]! : undefined) ?? "null"}, i32 ${callee.name === "padStart" ? 1 : 0}, ptr ${this.panicAt({ start: e.start, end: e.end })})`;
+        this.transfers().unwinding(line3, result);
+        return given(this.host, result, "string");
+      case "repeat":
+        const line4 = `call ptr @fsh_rt_str_repeat(ptr ${s}, i64 ${args[0]!}, ptr ${this.panicAt({ start: e.start, end: e.end })})`;
+        this.transfers().unwinding(line4, result);
+        return given(this.host, result, "string");
+      case "toUpperCase":
+      case "toLowerCase":
+        this.host.emit(`${result} = call ptr @fsh_rt_str_case(ptr ${s}, i32 ${callee.name === "toUpperCase" ? 1 : 0})`);
+        return given(this.host, result, "string");
+      // The form is read first, so a wrong one panics before anything is made.
+      case "normalize": {
+        const form = this.host.temp();
+        const line = `call i32 @fsh_rt_str_form(ptr ${(args.length > 0 ? args[0]! : undefined) ?? "null"}, ptr ${this.host.panicAt({ start: e.start, end: e.end })})`;
+        this.transfers().unwinding(line, form);
+        this.host.emit(`${result} = call ptr @fsh_uni_normalize(ptr ${s}, i32 ${form})`);
+        return given(this.host, result, "string");
+      }
+      case "isWellFormed": {
+        const yes = this.host.temp();
+        this.host.emit(`${yes} = call i32 @fsh_rt_str_well_formed(ptr ${s})`);
+        this.host.emit(`${result} = icmp ne i32 ${yes}, 0`);
+        return given(this.host, result, "boolean");
+      }
+      // Its clusters as UAX #29 extends them, so an emoji with its modifiers is one.
+      case "graphemes": {
+        const out = this.host.alloca(ARRAY);
+        this.host.emit(`call void @fsh_uni_graphemes(ptr ${out}, ptr ${s})`);
+        this.host.emit(`${result} = load ${ARRAY}, ptr ${out}`);
+        const clusters = this.host.tables.typing.arrayType("string");
+        return given(this.host, result, clusters);
+      }
+      case "toWellFormed":
+        this.host.emit(`${result} = call ptr @fsh_rt_str_to_well_formed(ptr ${s})`);
+        return given(this.host, result, "string");
+      case "trim":
+      case "trimStart":
+      case "trimEnd":
+        this.host.emit(`${result} = call ptr @fsh_rt_str_trim(ptr ${s}, i32 ${callee.name === "trimStart" ? 1 : callee.name === "trimEnd" ? 2 : 3})`);
+        return given(this.host, result, "string");
+      case "startsWith":
+      case "endsWith": {
+        const yes = this.host.temp();
+        const name = callee.name === "startsWith" ? "starts_with" : "ends_with";
+        this.host.emit(`${yes} = call i32 @fsh_rt_str_${name}(ptr ${s}, ptr ${args[0]!}, i64 ${args.length > 1 ? args[1]! : callee.name === "startsWith" ? "0" : "9223372036854775807"})`);
+        this.host.emit(`${result} = icmp ne i32 ${yes}, 0`);
+        return given(this.host, result, "boolean");
+      }
+    }
+    assert(false, `internal error: no lowering for the string method ${callee.name}`);
+    return "undef";
+  }
+
+  // The "panicked at" line for a panic the runtime raises at an expression.
+  panicAt(this: Mut<this>, at: Ref<Span>): string {
+    const panicPlace = this.host.where(at);
+    return this.host.cString(`panicked at ${panicPlace}:\n`);
+  }
+
+  // A type predicate's answer narrows its argument, and a wrong one would have the narrowed code
+  // read the union's payload as a member it doesn't hold, so its tag is checked against the
+  // answer in every build, as an index is against the length.
+  predicateCheck(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, answer: string) {
+    const predicate = this.host.cur().predicates!.get(e)!;
+    const { index, type, yes, no } = predicate;
+    // Only a variable or a field is narrowed by a predicate's answer, so only one needs its answer
+    // checked. A field is read again, which runs nothing: a field read through a getter isn't one
+    // a check narrows. One moved into the call is gone, and nothing reads it after.
+    const arg: Ref<Expr> | undefined = index < e.args.length ? e.args[index]! : undefined;
+    if (arg === undefined || (arg.kind !== "ident" && arg.kind !== "member")) return;
+    if (arg.kind === "member" && this.host.cur().consumes.has(arg.id)) return;
+    let v: string, whole: Type;
+    if (arg.kind === "member") [v, whole] = [this.host.value(arg, false), this.host.valueType(arg)];
+    else {
+      const local = this.host.resolved(arg);
+      [v, whole] = [this.host.temp(), this.host.loc(local).type];
+      const line = `${v} = load ${this.host.llvm(whole)}, ptr ${this.host.slot(local)}`;
+      this.host.emit(line);
+    }
+    while (this.host.kindOf(whole) === "ref" || this.host.kindOf(whole) === "recursive") {
+      const held = this.host.recOf(whole)!;
+      const inner = this.host.temp();
+      const next = held.kind === "ref" ? held.to : held.kind === "recursive" ? held.of : whole;
+      this.host.emit(`${inner} = load ${this.host.llvm(next)}, ptr ${v}`);
+      [v, whole] = [inner, next];
+    }
+    const union = this.host.recOf(whole);
+    if (union?.kind !== "union") return;
+    // An `unknown` holding any number holds JavaScript's `number`, read as an f64.
+    const [held, wrong, bad] = [new Conversions(this.host).holdsWhere(v, whole as UnionType, { by: "gives", type, unknown: union.unknown === true }), this.host.temp(), this.host.temp()];
+    this.host.emit(`${wrong} = xor i1 ${answer}, ${held}`);
+    this.host.emit(`${bad} = select i1 ${answer}, i1 ${yes ? wrong : "false"}, i1 ${no ? wrong : "false"}`);
+    const [fail, ok] = [this.host.label(), this.host.label()];
+    this.host.emit(`br i1 ${bad}, label %${fail}, label %${ok}`);
+    this.host.startBlock(fail);
+    const [said, saidNot] = [this.host.label(), this.host.label()];
+    this.host.emit(`br i1 ${answer}, label %${said}, label %${saidNot}`);
+    // A name spelling a long type argument list is shortened as symbols are.
+    const name = shortened(this.host.bodyAt(this.host.callOf(e)!).name);
+    const ats: string[] = [said, saidNot];
+    const iss: string[] = ["is", "is not"];
+    for (let k: usize = 0; k < ats.length; k++) {
+      const at = ats[k]!;
+      const is = iss[k]!;
+      this.host.startBlock(at);
+      const tag = this.host.temp();
+      this.host.emit(`${tag} = extractvalue ${this.host.llvm(whole as UnionType)} ${v}, 0`);
+      const cases = union.members.map(() => this.host.label());
+      this.host.emit(`switch i32 ${tag}, label %${cases[0]!} [ ${cases.map((c, i) => `i32 ${i}, label %${c}`).join(" ")} ]`);
+      let iAt: usize = 0;
+      for (const m of union.members) {
+        const i = iAt;
+        iAt++;
+        this.host.startBlock(cases[i]!);
+        const panicPlace = this.host.where({ start: e.start, end: e.end });
+        const line2 = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${panicPlace}:\nthe type predicate '${name}' said '${placeName(arg)}' ${is} '${brief(this.host.tables.typing.show(type))}', but it holds a '${brief(this.host.tables.typing.show(m))}'\n`)})`;
+        this.transfers().unwinding(line2);
+        this.host.emit("unreachable");
+      }
+    }
+    this.host.startBlock(ok);
+  }
+
+  refused(this: Mut<this>, why: string): boolean {
+    this.host.refusals.set(why, (this.host.refusals.get(why) ?? 0) + 1);
+    return false;
+  }
+
+  // What a function's callers' code reads of it beyond its symbol: the LLVM types it gives, and
+  // the frame its future or generator keeps.
+  face(this: Mut<this>, i: InstanceId): string {
+    // A caller passes a parameter the body borrows differently from one it owns.
+    const lent = this.host.bodyAt(i).comptime !== undefined || this.host.bodyAt(i).foreign === true ? "" : this.host.pointers(i).lent.map((l) => (l ? "b" : "o")).join("");
+    const x = this.host.inst(i);
+    const machine: Type | undefined = x.generator !== undefined ? x.generator : x.future;
+    const returns = x.returns;
+    return `${this.host.llvm(returns)} ${machine !== undefined ? this.host.llvm(machine!) : ""} ${lent}`;
+  }
+
+  // Every name in the last build's module whose define can't be taken: a function's whose face
+  // changed or which no function compiled now has, then every define naming one, and through
+  // helpers, every define naming those.
+  staleNames(this: Mut<this>, prior: Ref<Emitted>): Set<string> {
+    // Each function compiled now by its symbol, with its face.
+    let faces = new Map<string, string>();
+    for (const i of [...this.host.instances]) {
+      if (this.host.bodyAt(i).comptime !== undefined || this.host.bodyAt(i).foreign === true) continue;
+      faces.set(this.host.symbol(i), this.face(i));
+    }
+    let functions = new Set<string>();
+    for (const made of prior.made.values()) functions.add(made.symbol);
+    let stale = new Set<string>();
+    let queue: string[] = [];
+    for (const made of prior.made.values()) {
+      if (faces.get(made.symbol) === made.face || stale.has(made.symbol)) continue;
+      // Its callers may name its body taking large values through pointers instead.
+      for (const name of [made.symbol, pointerSymbol(made.symbol)]) {
+        queue.push(name);
+        stale.add(name);
+      }
+    }
+    if (queue.length === 0) return stale;
+    let users = new Map<string, string[]>();
+    for (const [name, uses] of prior.uses) {
+      for (const used of uses) {
+        if (used === name) continue;
+        let list: string[] = users.has(used) ? users.get(used)! : [];
+        list.push(name);
+        users.set(used, list);
+      }
+    }
+    while (queue.length > 0) {
+      const name = queue.pop()!;
+      const by = users.get(name);
+      if (by === undefined) continue;
+      for (const user of by) {
+        if (stale.has(user)) continue;
+        stale.add(user);
+        // A function's define emitted again keeps its face, so what names it still reads right;
+        // a helper's is only made again when something asks for it, so its users are stale too.
+        if (!functions.has(user)) queue.push(user);
+      }
+    }
+    return stale;
+  }
+
+  // How an instance shares its code with others, as one text to compare across builds.
+  sharedKey(i: InstanceId): string {
+    const share = this.host.shares.get(i);
+    if (share === undefined) return "";
+    const code = [...share.code].map(([k, v]) => `${k}=${v === undefined ? "" : `${v}`}`).join(",");
+    return `${share.template} ${[...share.at].toSorted((a, b) => (a as i64) - (b as i64)).join(",")} ${code}`;
+  }
+
+  // The instance a closure is written in, through every closure around it.
+  outermostOf(i: InstanceId): InstanceId {
+    let at = i;
+    for (;;) {
+      const closure = this.host.bodyAt(at).closure;
+      if (closure === undefined) return at;
+      at = closure.parent;
+    }
+  }
+
+  // Whether the last build's define of `instance` stands for this one's, and if so it is taken, with
+  // the consts, awaits and places it asked for: when nothing it was checked from changed, it ran no
+  // comptime, it shares code as it did, and every place it names reads as it did.
+  reused(this: Mut<this>, prior: Ref<Emitted>, instance: InstanceId): boolean {
+    const made = prior.made.get(instance);
+    if (made === undefined || (instance as usize) > prior.count) return this.refused("new");
+    if (made.comptime) return this.refused("comptime");
+    if (this.host.rechecked.has(instance)) return this.refused("rechecked");
+    const outermost = this.outermostOf(instance);
+    if (this.host.rechecked.has(outermost)) return this.refused("rechecked");
+    const symbol = this.host.symbol(instance);
+    if (symbol !== made.symbol) return this.refused("renamed");
+    if (made.shared !== this.sharedKey(instance)) return this.refused("shared");
+    if (this.host.stale.has(symbol)) return this.refused("stale");
+    // A function taking large values through pointers is its body; its entry taking them as values
+    // is made again or taken as what names it asks.
+    const named = prior.defines.has(pointerSymbol(symbol)) ? pointerSymbol(symbol) : symbol;
+    const define = prior.defines.get(named);
+    if (define === undefined) return this.refused("no define");
+    for (const p of made.places) if (this.host.placeOf({ start: p.at, end: p.at }) !== p.shown) return this.refused("moved");
+    this.host.current = instance;
+    this.host.out.push(define);
+    this.host.out.push("");
+    this.host.takenNames.push(named);
+    this.host.wheres.set(instance, [...made.places]);
+    for (const c of made.reads) this.host.constantGlobal(c);
+    if (made.awaits.length > 0) this.host.awaitsOf.set(instance, [...made.awaits]);
+    if (define.includes("@fsh_rt_frames")) this.host.frames = true;
+    return true;
+  }
+
+  noted(this: Mut<this>, at: usize, shown: string): void {
+    let named: Placed[] = [];
+    const known = this.host.wheres.get(this.host.current);
+    if (known !== undefined) named = [...known];
+    named.push({ at, shown });
+    this.host.wheres.set(this.host.current, named);
+  }
+
+  units(this: Mut<this>, s: string): string {
+    const result = this.host.temp();
+    this.host.emit(`${result} = call i64 @fsh_rt_str_units(ptr ${s})`);
+    return result;
+  }
+
+  // Panics, as Rust's indexing does, unless a `usize` index is below the string's UTF-16 length.
+  inBounds(this: Mut<this>, s: string, index: string, at: Ref<Span>) {
+    const units2 = this.units(s);
+    this.bounds(units2, index, at);
+  }
+
+  // Panics, as Rust's indexing does, unless a `usize` index is below a length. A rest tuple's
+  // array is named as the tuple, its `before` fixed elements counted in.
+  bounds(this: Mut<this>, length: string, index: string, at: Ref<Span>, before: i64 = 0): void {
+    const [outside, fail, ok] = [this.host.temp(), this.host.label(), this.host.label()];
+    this.host.emit(`${outside} = icmp uge i64 ${index}, ${length}`);
+    this.host.emit(`br i1 ${outside}, label %${fail}, label %${ok}`);
+    this.host.startBlock(fail);
+    const [told, asked] = before === 0 ? [length, index] : [this.host.temp(), this.host.temp()];
+    if (before !== 0) {
+      this.host.emit(`${told} = add i64 ${length}, ${before}`);
+      this.host.emit(`${asked} = add i64 ${index}, ${before}`);
+    }
+    const panicPlace = this.host.where(at);
+    const line = `call void @fsh_rt_panic_bounds(ptr ${this.host.cString(`panicked at ${panicPlace}:\n`)}, i64 ${told}, i64 ${asked})`;
+    this.transfers().unwinding(line);
+    this.host.emit("unreachable");
+    this.host.startBlock(ok);
+  }
+}

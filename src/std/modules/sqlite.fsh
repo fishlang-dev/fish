@@ -1,0 +1,484 @@
+import type { CompiledQuery } from "std:query";
+declare function fsh_rt_sqlite_database(): i64;
+declare function fsh_rt_sqlite_open(db: i64, path: Ptr<u8>, readonly: i64, timeout: i64, wal: i64): i64;
+declare function fsh_rt_sqlite_exec(statement: i64, sql: Ptr<u8>): i64;
+declare function fsh_rt_sqlite_error(db: i64): Ptr<u8>;
+declare function fsh_rt_sqlite_retain(db: i64): void;
+declare function fsh_rt_sqlite_release(db: i64): void;
+declare function fsh_rt_sqlite_close(db: i64): void;
+declare function fsh_rt_sqlite_statement(db: i64): i64;
+declare function fsh_rt_sqlite_statement_retain(statement: i64): void;
+declare function fsh_rt_sqlite_statement_release(statement: i64): void;
+declare function fsh_rt_sqlite_finalize(statement: i64): void;
+declare function fsh_rt_sqlite_lock(statement: i64): i64;
+declare function fsh_rt_sqlite_unlock(statement: i64, finalize: i64): void;
+declare function fsh_rt_sqlite_prepare(statement: i64, sql: Ptr<u8>, length: i64): i64;
+declare function fsh_rt_sqlite_reset(statement: i64): i64;
+declare function fsh_rt_sqlite_parameters(statement: i64): i64;
+declare function fsh_rt_sqlite_parameter_name(statement: i64, at: i64): Ptr<u8>;
+declare function fsh_rt_sqlite_bind_null(statement: i64, at: i64): i64;
+declare function fsh_rt_sqlite_bind_integer(statement: i64, at: i64, value: i64): i64;
+declare function fsh_rt_sqlite_bind_double(statement: i64, at: i64, value: f64): i64;
+declare function fsh_rt_sqlite_bind_text(statement: i64, at: i64, text: Ptr<u8>, length: i64): i64;
+declare function fsh_rt_sqlite_bind_blob(statement: i64, at: i64, data: Ptr<u8>, length: i64): i64;
+declare function fsh_rt_sqlite_step(statement: i64): i64;
+declare function fsh_rt_sqlite_row(statement: i64): Ptr<u8>;
+declare function fsh_rt_sqlite_changes(statement: i64): i64;
+declare function fsh_rt_sqlite_last_insert_rowid(statement: i64): i64;
+
+// A value a statement's ?, ?1 or :name can take: a boolean is bound as 0 or 1, bytes as a BLOB.
+export type SqlValue = null | boolean | i64 | f64 | string | u8[];
+
+// A statement's parameters: in order, or by name from a Map whose keys are the names written as
+// :name, $name or @name in the SQL, without that first character.
+export type SqlParams = SqlValue[] | Map<string, SqlValue>;
+
+// What SQLite said went wrong, with its primary result code: 1 for bad SQL, 19 for a constraint.
+export class SqliteError extends Error {
+  code: i64;
+  constructor(message: string, code: i64) {
+    super(message);
+    this.name = "SqliteError";
+    this.code = code;
+  }
+}
+
+// A row that can't be read as the type asked for: a column it needs is missing, null where the
+// field can't be, or of another type.
+export class RowError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RowError";
+  }
+}
+
+// How Database.open connects: readonly opens without writing or making the file, busyTimeout is how
+// many milliseconds a call waits for a lock another connection holds (5000 when not given), and
+// wal puts the database in write-ahead-log mode.
+export type OpenOptions = { readonly?: boolean; busyTimeout?: i64; wal?: boolean };
+
+// What a statement that reads no rows did: how many rows it inserted, updated or deleted, and the
+// rowid of the connection's last insert.
+export type RunResult = { changes: i64; lastInsertRowid: i64 };
+
+// A run's rows, each as the JSON the runtime wrote it as, and its counts.
+type Outcome = { rows: string[]; changes: i64; lastInsertRowid: i64 };
+
+// The handles a Statement is made from. A class of this module's own, so that only prepare can
+// make a Statement: a number passed for a handle would be read as an address.
+class Prepared {
+  db: i64;
+  statement: i64;
+  constructor(db: i64, statement: i64) {
+    this.db = db;
+    this.statement = statement;
+  }
+}
+
+function failure(db: i64, code: i64): SqliteError {
+  return new SqliteError(unsafe { fromCString(fsh_rt_sqlite_error(db)) }, code);
+}
+
+// Text as bytes with a NUL after them, so a pointer can be taken to empty text too.
+function terminated(text: string): u8[] {
+  let bytes = new TextEncoder().encode(text);
+  bytes.push(0);
+  return bytes;
+}
+
+function bind(statement: i64, at: i64, p: Ref<SqlValue>): i64 {
+  if (p === null) return unsafe { fsh_rt_sqlite_bind_null(statement, at) };
+  if (typeof p === "boolean") return unsafe { fsh_rt_sqlite_bind_integer(statement, at, p ? 1 : 0) };
+  if (typeof p === "string") {
+    const bytes = terminated(p);
+    return unsafe { fsh_rt_sqlite_bind_text(statement, at, ptrOf(bytes[0]), (bytes.length as i64) - 1) };
+  }
+  if (typeof p === "number") {
+    // A union says whether it holds an i64 or an f64 only by comparing equal to one, so the
+    // number's text is read back as an i64: a float is never equal to it.
+    const text = JSON.stringify(p);
+    const whole = parseInt(text);
+    if (whole !== null && p === whole) return unsafe { fsh_rt_sqlite_bind_integer(statement, at, whole) };
+    const real = parseFloat(text);
+    if (real !== null) return unsafe { fsh_rt_sqlite_bind_double(statement, at, real) };
+    // JSON has no text for an infinity or NaN; SQLite stores NaN as NULL.
+    const infinity: f64 = 1e300 * 1e300;
+    if (p === infinity) return unsafe { fsh_rt_sqlite_bind_double(statement, at, infinity) };
+    if (p === -infinity) return unsafe { fsh_rt_sqlite_bind_double(statement, at, -infinity) };
+    return unsafe { fsh_rt_sqlite_bind_null(statement, at) };
+  }
+  const none: u8[] = [0 as u8];
+  return p.length === 0
+    ? unsafe { fsh_rt_sqlite_bind_blob(statement, at, ptrOf(none[0]), 0) }
+    : unsafe { fsh_rt_sqlite_bind_blob(statement, at, ptrOf(p[0]), p.length as i64) };
+}
+
+// Binds params to a statement just compiled or reset, giving the failure back as stepped does.
+function bound(db: i64, statement: i64, params: Ref<SqlParams>): SqliteError | null {
+  const takes = unsafe { fsh_rt_sqlite_parameters(statement) };
+  if (params instanceof Map) return boundByName(db, statement, takes, params);
+  const given = params.length as i64;
+  if (takes !== given) return new SqliteError("the statement takes " + String(takes) + (takes === 1 ? " parameter" : " parameters") + ", but " + String(given) + (given === 1 ? " was" : " were") + " given", 25);
+  let at: i64 = 1;
+  for (const p of params) {
+    const code = bind(statement, at, p);
+    if (code !== 0) return failure(db, code);
+    at += 1;
+  }
+  return null;
+}
+
+// Binds each named parameter from the Map's value for its name. A parameter with no name, a name
+// the Map lacks, or a key no parameter has is refused, as SQLite would bind NULL or ignore it.
+function boundByName(db: i64, statement: i64, takes: i64, params: Ref<Map<string, SqlValue>>): SqliteError | null {
+  let used = new Set<string>();
+  for (let at: i64 = 1; at <= takes; at++) {
+    const name = unsafe { fromCString(fsh_rt_sqlite_parameter_name(statement, at)) };
+    if (name.length === 0 || name.startsWith("?")) return new SqliteError("parameter " + String(at) + " has no name for a Map to give it a value by; write it as :name or $name, or pass the values in an array", 25);
+    const key = name.slice(1);
+    if (!params.has(key)) return new SqliteError("no value is given for the statement's parameter " + name + "; the Map needs the key '" + key + "'", 25);
+    const p = params.get(key);
+    const code = bind(statement, at, p);
+    if (code !== 0) return failure(db, code);
+    used.add(key);
+  }
+  for (const [key, _p] of params) {
+    if (!used.has(key)) return new SqliteError("the statement has no parameter named '" + key + "'; a Map's keys are the names written after ':', '$' or '@'", 25);
+  }
+  return null;
+}
+
+// Binds params and steps the statement to its end, or to its first row when one is wanted,
+// keeping the rows wanted: -1 for all, 0 for none. It holds the connection's lock, so it gives
+// its failure back rather than throwing past the unlock.
+function stepped(db: i64, statement: i64, params: Ref<SqlParams>, wanted: i64, out: Mut<Outcome>): SqliteError | null {
+  const failed = bound(db, statement, params);
+  if (failed !== null) return failed;
+  while (true) {
+    const code = unsafe { fsh_rt_sqlite_step(statement) };
+    if (code === 101) break;
+    if (code !== 100) return failure(db, code);
+    if (wanted === 0) continue;
+    out.rows.push(unsafe { fromCString(fsh_rt_sqlite_row(statement)) });
+    if (wanted === 1) break;
+  }
+  out.changes = unsafe { fsh_rt_sqlite_changes(statement) };
+  out.lastInsertRowid = unsafe { fsh_rt_sqlite_last_insert_rowid(statement) };
+  return null;
+}
+
+// One run, on the blocking pool: the statement is compiled from sql first, and finalized after,
+// when it is given, and otherwise is one prepared before. The job holds a count of the statement,
+// released here, so a caller that stops waiting can't close the connection under it.
+function work(db: i64, statement: i64, sql: string | null, params: Ref<SqlParams>, wanted: i64): Outcome throws SqliteError {
+  let out: Outcome = { rows: [], changes: 0, lastInsertRowid: 0 };
+  let code = unsafe { fsh_rt_sqlite_lock(statement) };
+  if (code === 0) {
+    if (sql === null) code = unsafe { fsh_rt_sqlite_reset(statement) };
+    else {
+      const text = terminated(sql);
+      code = unsafe { fsh_rt_sqlite_prepare(statement, ptrOf(text[0]), (text.length as i64) - 1) };
+    }
+  }
+  const failed = code !== 0 ? failure(db, code) : stepped(db, statement, params, wanted, out);
+  unsafe { fsh_rt_sqlite_unlock(statement, sql === null ? 0 : 1) };
+  unsafe { fsh_rt_sqlite_statement_release(statement) };
+  if (failed !== null) throw failed;
+  return out;
+}
+
+function compile(db: i64, statement: i64, sql: string): void throws SqliteError {
+  let code = unsafe { fsh_rt_sqlite_lock(statement) };
+  if (code === 0) {
+    const text = terminated(sql);
+    code = unsafe { fsh_rt_sqlite_prepare(statement, ptrOf(text[0]), (text.length as i64) - 1) };
+  }
+  const failed = code !== 0 ? failure(db, code) : null;
+  unsafe { fsh_rt_sqlite_unlock(statement, 0) };
+  unsafe { fsh_rt_sqlite_statement_release(statement) };
+  if (failed !== null) throw failed;
+}
+
+function connect(db: i64, path: string, readonly: boolean, timeout: i64, wal: boolean): void throws SqliteError {
+  const name = terminated(path);
+  const code = unsafe { fsh_rt_sqlite_open(db, ptrOf(name[0]), readonly ? 1 : 0, timeout, wal ? 1 : 0) };
+  const failed = code !== 0 ? failure(db, code) : null;
+  unsafe { fsh_rt_sqlite_release(db) };
+  if (failed !== null) throw failed;
+}
+
+// Runs a script of statements on a statement handle of its own, which holds the connection's lock
+// and is freed after.
+function script(db: i64, statement: i64, sql: string): void throws SqliteError {
+  let code = unsafe { fsh_rt_sqlite_lock(statement) };
+  if (code === 0) {
+    const text = terminated(sql);
+    code = unsafe { fsh_rt_sqlite_exec(statement, ptrOf(text[0])) };
+  }
+  const failed = code !== 0 ? failure(db, code) : null;
+  unsafe { fsh_rt_sqlite_unlock(statement, 1) };
+  unsafe { fsh_rt_sqlite_statement_release(statement) };
+  if (failed !== null) throw failed;
+}
+
+function disconnect(db: i64): void {
+  unsafe { fsh_rt_sqlite_close(db) };
+  unsafe { fsh_rt_sqlite_release(db) };
+}
+
+function finalize(statement: i64): void {
+  unsafe { fsh_rt_sqlite_finalize(statement) };
+  unsafe { fsh_rt_sqlite_statement_release(statement) };
+}
+
+// Runs sql once, on a statement of its own that the job finalizes and frees.
+async function once(db: i64, sql: string, params: SqlParams, wanted: i64): Promise<Outcome> throws SqliteError {
+  const statement = unsafe { fsh_rt_sqlite_statement(db) };
+  let traced = __traceQuery("sqlite", sql.clone());
+  try {
+    const out = await spawnBlocking(() => work(db, statement, sql, params, wanted));
+    __traceDone(traced, null);
+    return out;
+  } catch (e) {
+    __traceDone(traced, e.message);
+    throw e;
+  }
+}
+
+// Runs a prepared statement again, the job holding a count of it while it runs. sql is its text,
+// for its span.
+async function again(db: i64, statement: i64, sql: string, params: SqlParams, wanted: i64): Promise<Outcome> throws SqliteError {
+  unsafe { fsh_rt_sqlite_statement_retain(statement) };
+  let traced = __traceQuery("sqlite", sql);
+  try {
+    const out = await spawnBlocking(() => work(db, statement, null, params, wanted));
+    __traceDone(traced, null);
+    return out;
+  } catch (e) {
+    __traceDone(traced, e.message);
+    throw e;
+  }
+}
+
+function rowsAs<T>(rows: Ref<string[]>): T[] throws RowError {
+  let out: T[] = [];
+  for (const json of rows) out.push(rowAs<T>(json));
+  return out;
+}
+
+function rowAs<T>(json: Ref<string>): T throws RowError {
+  try {
+    return JSON.parse<T>(json);
+  } catch (e) {
+    throw new RowError(rowMessage(e.message, json));
+  }
+}
+
+// What one step of an iteration read: up to 64 rows, and whether the statement is done.
+type Chunk = { rows: string[]; done: boolean };
+
+// One chunk of an iteration, on the blocking pool: the first, given sql, compiles the statement
+// and binds params. The connection's lock is held only while stepping; between chunks the statement
+// keeps its place, and once done, or failed, it is finalized. The job's count of the statement is
+// released here, as work's is.
+function chunk(db: i64, statement: i64, sql: string | null, params: Ref<SqlParams>): Chunk throws SqliteError {
+  let out: Chunk = { rows: [], done: false };
+  let code = unsafe { fsh_rt_sqlite_lock(statement) };
+  if (code === 0 && sql !== null) {
+    const text = terminated(sql);
+    code = unsafe { fsh_rt_sqlite_prepare(statement, ptrOf(text[0]), (text.length as i64) - 1) };
+  }
+  let failed = code !== 0 ? failure(db, code) : sql !== null ? bound(db, statement, params) : null;
+  while (failed === null && !out.done && out.rows.length < 64) {
+    const step = unsafe { fsh_rt_sqlite_step(statement) };
+    if (step === 101) out.done = true;
+    else if (step === 100) out.rows.push(unsafe { fromCString(fsh_rt_sqlite_row(statement)) });
+    else failed = failure(db, step);
+  }
+  unsafe { fsh_rt_sqlite_unlock(statement, failed === null && !out.done ? 2 : 1) };
+  unsafe { fsh_rt_sqlite_statement_release(statement) };
+  if (failed !== null) throw failed;
+  return out;
+}
+
+// An iteration's statement, released when the iteration ends or is dropped early: the last count
+// finalizes it, ending its read of the database.
+class Cursor {
+  statement: i64;
+  constructor(statement: i64) {
+    this.statement = statement;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    unsafe { fsh_rt_sqlite_statement_release(this.statement) };
+  }
+}
+
+// A JSON reading error put in terms of columns: "missing field 'x' at $" is column x missing,
+// and "... at $.x" is about column x, which may be a null its field can't hold.
+function rowMessage(message: string, json: string): string {
+  if (message.startsWith("missing field ")) {
+    const end = message.lastIndexOf(" at ");
+    return "the row has no column " + message.slice("missing field ".length as i64, end) + ", which the type reads";
+  }
+  const at = message.indexOf(" at $.");
+  if (at < 0) return "the row can't be read: " + message;
+  const column = message.slice(at + 6);
+  if (json.includes(JSON.stringify(column) + ":null")) return "column '" + column + "' is null, which its field can't hold; type it 'T | null'";
+  return "column '" + column + "': " + message.slice(0, at);
+}
+
+// A connection to one database, running one statement at a time. Each call runs on the blocking
+// pool, so a slow statement holds no worker. Clones share the connection, which closes when the
+// last of them is dropped, or at close().
+export class Database {
+  private handle: i64;
+
+  private constructor(handle: i64) {
+    this.handle = handle;
+  }
+
+  // The database in the file at path, made when it isn't there unless readonly, or one in memory
+  // for ":memory:".
+  static async open(path: string, options: OpenOptions = {}): Promise<Database> throws SqliteError {
+    if (path.includes("\0")) throw new SqliteError("a database's path can't hold a NUL character", 14);
+    const timeout = options.busyTimeout ?? 5000;
+    if (timeout < 0) throw new SqliteError("busyTimeout can't be negative; give 0 to fail at once on a lock", 21);
+    const readonly = options.readonly === true;
+    const wal = options.wal === true;
+    const handle = unsafe { fsh_rt_sqlite_database() };
+    const db = new Database(handle);
+    unsafe { fsh_rt_sqlite_retain(handle) };
+    await spawnBlocking(() => connect(handle, path, readonly, timeout, wal));
+    return db;
+  }
+
+  // Runs every statement in sql in order, stopping at the first that fails; those before it stay
+  // done, and rows any of them give are dropped.
+  async exec(this: Ref<this>, sql: string): Promise<void> throws SqliteError {
+    // SQLite reads a script up to a NUL, which would drop what follows unsaid.
+    if (sql.includes("\0")) throw new SqliteError("the SQL can't hold a NUL character", 1);
+    const db = this.handle;
+    const statement = unsafe { fsh_rt_sqlite_statement(db) };
+    await spawnBlocking(() => script(db, statement, sql));
+  }
+
+  // The rows sql gives, each read by column name into a T.
+  async query<T>(this: Ref<this>, sql: string, params: SqlParams = []): Promise<T[]> throws SqliteError | RowError {
+    const out = await once(this.handle, sql, params, -1);
+    return rowsAs<T>(out.rows);
+  }
+
+  // The rows a query std:query compiled gives, typed by what it selected.
+  async executeQuery<T>(this: Ref<this>, q: Ref<CompiledQuery<T>>): Promise<T[]> throws SqliteError | RowError {
+    let params: SqlValue[] = [];
+    for (const p of q.parameters) params.push(p.clone());
+    return await this.query<T>(q.sql, params);
+  }
+
+  // The first row sql gives as a T, or null when it gives none.
+  async queryOne<T>(this: Ref<this>, sql: string, params: SqlParams = []): Promise<T | null> throws SqliteError | RowError {
+    const out = await once(this.handle, sql, params, 1);
+    let rows = rowsAs<T>(out.rows);
+    return rows.pop();
+  }
+
+  // Runs sql for what it changes; rows it gives are dropped.
+  async run(this: Ref<this>, sql: string, params: SqlParams = []): Promise<RunResult> throws SqliteError {
+    const out = await once(this.handle, sql, params, 0);
+    return { changes: out.changes, lastInsertRowid: out.lastInsertRowid };
+  }
+
+  // sql compiled once, to run many times with new parameters.
+  async prepare(this: Ref<this>, sql: string): Promise<Statement> throws SqliteError {
+    const db = this.handle;
+    const statement = unsafe { fsh_rt_sqlite_statement(db) };
+    const made = new Statement(new Prepared(db, statement), sql.clone());
+    unsafe { fsh_rt_sqlite_statement_retain(statement) };
+    await spawnBlocking(() => compile(db, statement, sql));
+    return made;
+  }
+
+  // Closes the connection for every clone; a call on any of them after this throws.
+  async close(this: Ref<this>): Promise<void> {
+    const db = this.handle;
+    unsafe { fsh_rt_sqlite_retain(db) };
+    await spawnBlocking(() => disconnect(db));
+  }
+
+  clone(): Database {
+    unsafe { fsh_rt_sqlite_retain(this.handle) };
+    return new Database(this.handle);
+  }
+
+  [Symbol.dispose](this: Mut<this>): void {
+    unsafe { fsh_rt_sqlite_release(this.handle) };
+  }
+}
+
+// A statement compiled by prepare, run with all, get or run as often as wanted.
+export class Statement {
+  private db: i64;
+  private handle: i64;
+  private sql: string;
+
+  constructor(from: Prepared, sql: string) {
+    this.db = from.db;
+    this.handle = from.statement;
+    this.sql = sql;
+  }
+
+  // Every row the statement gives with params, each read by column name into a T.
+  async all<T>(this: Ref<this>, params: SqlParams = []): Promise<T[]> throws SqliteError | RowError {
+    const out = await again(this.db, this.handle, this.sql.clone(), params, -1);
+    return rowsAs<T>(out.rows);
+  }
+
+  // The first row the statement gives with params as a T, or null when it gives none.
+  async get<T>(this: Ref<this>, params: SqlParams = []): Promise<T | null> throws SqliteError | RowError {
+    const out = await again(this.db, this.handle, this.sql.clone(), params, 1);
+    let rows = rowsAs<T>(out.rows);
+    return rows.pop();
+  }
+
+  // Runs the statement with params for what it changes; rows it gives are dropped.
+  async run(this: Ref<this>, params: SqlParams = []): Promise<RunResult> throws SqliteError {
+    const out = await again(this.db, this.handle, this.sql.clone(), params, 0);
+    return { changes: out.changes, lastInsertRowid: out.lastInsertRowid };
+  }
+
+  // The rows the statement gives with params, each read into a T as it is stepped, 64 at a time on
+  // the blocking pool, so a large result is never held whole. The iteration runs a statement of its
+  // own compiled from the same SQL, so running this one meanwhile can't move its place; leaving it
+  // early, as a break out of 'for await' does, finalizes it.
+  async *iterate<T>(this: Ref<this>, params: SqlParams = []): AsyncGenerator<T> throws SqliteError | RowError {
+    const db = this.db;
+    let cursor = new Cursor(unsafe { fsh_rt_sqlite_statement(db) });
+    const statement = cursor.statement;
+    const sql = this.sql.clone();
+    unsafe { fsh_rt_sqlite_statement_retain(statement) };
+    let out = await spawnBlocking(() => chunk(db, statement, sql, params));
+    while (true) {
+      let rows = out.rows;
+      rows.reverse();
+      while (true) {
+        const json = rows.pop();
+        if (json === null) break;
+        yield rowAs<T>(json);
+      }
+      if (out.done) break;
+      unsafe { fsh_rt_sqlite_statement_retain(statement) };
+      out = await spawnBlocking(() => chunk(db, statement, null, []));
+    }
+  }
+
+  // Frees the compiled statement; a call on it after this throws.
+  async close(this: Ref<this>): Promise<void> {
+    const statement = this.handle;
+    unsafe { fsh_rt_sqlite_statement_retain(statement) };
+    await spawnBlocking(() => finalize(statement));
+  }
+
+  [Symbol.dispose](this: Mut<this>): void {
+    unsafe { fsh_rt_sqlite_statement_release(this.handle) };
+  }
+}

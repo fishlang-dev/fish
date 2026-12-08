@@ -1,0 +1,34 @@
+
+import { chmodSync, cpSync } from "std:fs";
+
+export async function readFile(path: string): Promise<u8[]> throws IoError {
+  return await fileRead(path);
+}
+
+export async function readFileText(path: string): Promise<string> throws IoError {
+  const bytes = await fileRead(path);
+  return new TextDecoder().decode(bytes);
+}
+
+export async function writeFile(path: string, data: string | u8[]): Promise<void> throws IoError {
+  const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+  await fileWrite(path, bytes);
+}
+
+// A call naming withFileTypes: true, as readdir(path, { withFileTypes: true }), is linked to
+// readdirEntries, which gives Dirents.
+export async function readdir(path: string, options: { withFileTypes?: boolean; recursive?: boolean } = {}): Promise<string[]> throws IoError {
+  const recursive = options.recursive ?? false;
+  return await spawnBlocking(() => namesIn(path, recursive));
+}
+
+// cpSync on the blocking pool.
+export async function cp(src: string, dest: string, options: { recursive?: boolean; force?: boolean; errorOnExist?: boolean; preserveTimestamps?: boolean } = {}): Promise<void> throws IoError {
+  await spawnBlocking(() => cpSync(src, dest, options));
+}
+
+export async function readdirEntries(path: string, options: { withFileTypes?: boolean; recursive?: boolean } = {}): Promise<Dirent[]> throws IoError {
+  const recursive = options.recursive ?? false;
+  return await spawnBlocking(() => direntsIn(path, recursive));
+}
+

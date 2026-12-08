@@ -435,7 +435,7 @@ async function main(): Promise<void> {
 // driver's facts.
 type Run = { code: i64 | null; signal: string | null; stderr: string; facts: string };
 
-function readText(path: string): string {
+function readTextFile(path: string): string {
   try {
     return readFileSync(path, "utf8");
   } catch (e) {
@@ -458,9 +458,9 @@ exec env FISH_LEAKS=1 "$2" "$5" 2> "$1"`;
   const ran = spawnSync("sh", ["-c", script, "sh", err, binary, drv, done, tlsDir]);
   // The driver writes its facts once it is done, which may be just after the server exits.
   spawnSync("sh", ["-c", `n=0; while [ ! -e "$1" ] && [ $n -lt 100 ]; do sleep 0.05; n=$((n + 1)); done`, "sh", done]);
-  const stderr = existsSync(err) ? readText(err) : "";
+  const stderr = existsSync(err) ? readTextFile(err) : "";
   assert(!stderr.includes("fish: leaked"), `the server leaked:\n${stderr}`);
-  const facts = existsSync(done) ? readText(done) : "error\t\"the driver never finished\"";
+  const facts = existsSync(done) ? readTextFile(done) : "error\t\"the driver never finished\"";
   removed(tmp);
   return { code: ran.status, signal: ran.signal, stderr, facts };
 }

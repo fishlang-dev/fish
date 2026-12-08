@@ -3,8 +3,8 @@
 // rebuild whose files all read as they did is not checked again, and one after an edit checks only
 // the bodies that changed. `fishc build`, `fishc check` and `fishc watch` all drive it; the
 // language server holds one per program, and the cache on disk reads and writes one here.
-import { listedFiles } from "./reads.fsh";
-import { MANIFEST, readsOf, sqlSchemaOf, stylesheetOf } from "./manifest.fsh";
+import type { Reads } from "./reads.fsh";
+import { MANIFEST, readableFiles, readsOf, sqlSchemaOf, stylesheetOf } from "./manifest.fsh";
 import { LOCKFILE } from "./dependencies.fsh";
 import { readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -112,10 +112,12 @@ function preparedFrom(session: Session, file: string, looked: Mut<string[]>, man
   stopAfter(compilation.session, "parse");
   // Every file the load read, which is what the cached check is keyed by.
   let contents = loadedContents(loaded, looked, manifest, manifestText, open);
-  // The files comptime may read key it too, whichever of them it reads.
-  if (compilation.reads !== undefined) {
-    for (const path of listedFiles(compilation.reads!)) contents.set(path, textIn(open, path));
-  }
+  // The files comptime may read, in every package the program's files are in, key it too,
+  // whichever of them it reads.
+  let reads: (Reads | undefined)[] = [];
+  if (compilation.reads !== undefined) reads.push(compilation.reads!.clone());
+  if (compilation.readsAt !== undefined) for (const r of compilation.readsAt!) if (r.reads !== undefined) reads.push(r.reads!.clone());
+  for (const path of readableFiles(reads)) contents.set(path, textIn(open, path));
   // So does every package's manifest and lockfile: a grant or a stated capability changed there
   // changes what the check allows.
   if (loaded.fish !== undefined) {

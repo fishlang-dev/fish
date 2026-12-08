@@ -4,7 +4,7 @@
 // as compact JSON text, its members in a fixed order, so the same program gives the same text.
 import { basename, dirname, resolve } from "node:path";
 import type { LocalId } from "./arenas.fsh";
-import { findManifest, loadManifest } from "./manifest.fsh";
+import { findManifest } from "./manifest.fsh";
 import type { Route, Tables } from "./compilation.fsh";
 import {
   copyField,
@@ -16,6 +16,7 @@ import {
   type Type,
   type Typing,
 } from "./typing.fsh";
+import { loadManifest } from "./workspace.fsh";
 
 // A route the document leaves out, and why.
 export type LeftOut = { start: usize; end: usize; why: string };

@@ -1,6 +1,7 @@
 // Rules the checker's source keeps, read by parsing src with the compiler's own parser and walking
 // the trees in process. A node is told apart by what it is rather than by identity, and its tables
 // are kept as indexes into one list of items.
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { forEachChild, walk, walkWhile, type AnyNode } from "../../src/nodes.fsh";
 import { parse, type ClassMember, type Expr, type Param, type PropertyName, type Pattern, type Stmt, type TypeNode } from "../../src/parser.fsh";
@@ -8,7 +9,10 @@ import { read, root } from "./support.fsh";
 
 // The checker's files, read as Fish reads them: with the compiler's own parser.
 function checker(): string[] {
-  return ["check", "values", "typing", "resolve", "registry", "generics", "typefns", "comptime", "classes", "interfaces", "narrow", "unions", "match", "moves", "operators", "enums", "flow"];
+  return [
+    "check", "bodies", "destructuring", "control", "values", "context", "expecting", "receivers", "interop", "builtins", "calls", "coercion", "library", "operations", "typing", "resolve", "registry", "generics", "typefns",
+    "comptime", "classes", "interfaces", "narrow", "unions", "match", "moves", "operators", "enums", "flow",
+  ];
 }
 
 type Parsed = { name: string; text: string; program: Stmt[] };
@@ -293,10 +297,11 @@ test("no module that calls back into its host keeps state of its own", () => {
 // choice: it is checked with the checker from then on.
 function checkerReaches(): string[] {
   return [
-    "arenas", "ast", "awaits", "callbacks", "check", "classes", "compilation", "comptime", "css", "declarations", "defaults", "diag", "edits", "enums", "expressions", "flow", "generics", "ids",
-    "interfaces", "jsx", "keys", "lexer", "locals", "match", "moves", "narrow", "nodes", "operators", "overloads", "ownership", "parseargs", "parser", "patterns", "places", "program",
-    "quote", "reads", "rebuild", "regex", "registry", "resolve", "rust", "sizes", "sql", "std", "suggest", "typefns", "types", "typing", "unions", "uniprops", "unsupported", "values",
-    "walk", "warnings",
+    "arenas", "ast", "awaits", "bodies", "builtins", "callbacks", "calls", "check", "classes", "coercion", "compilation", "comptime", "context", "control", "css", "declarations",
+    "defaults", "destructuring", "diag", "edits", "enums", "expecting", "expressions", "flow", "generics", "ids", "interfaces", "interop", "jsx", "keys", "lexer",
+    "library", "locals", "match", "moves", "narrow", "nodes", "operations", "operators", "overloads", "ownership", "parseargs", "parser", "patterns", "places", "program",
+    "quote", "reads", "rebuild", "receivers", "regex", "registry", "resolve", "rust", "sizes", "sql", "std", "suggest", "typefns", "types", "typing", "unions",
+    "uniprops", "unsupported", "values", "walk", "warnings",
   ];
 }
 
@@ -542,12 +547,12 @@ function filterCatch(cx: Ref<Throws>, cur: Ref<Item>, start: usize, end: usize, 
       }
     }
   }
-  if (file === "values") {
+  if (expressionFile(file)) {
     if (name === "regexLiteral") return new Set<string>(["CompileError"]);
     if (text.includes("if (err instanceof CompileError) return undefined;") || text.includes("catch {")) return new Set<string>();
   }
+  if (file === "destructuring" && name === "partType") return new Set<string>();
   if (file === "check") {
-    if (name === "partType") return new Set<string>();
     if (name === "check") return new Set<string>(["CompileError"]);
     if (text.includes("this.recover(e)") && !text.includes("throw new CompileError") && !text.includes("if (!f.js")) return new Set<string>();
   }
@@ -691,6 +696,11 @@ function stringMap(pairs: Ref<[string, string][]>): Map<string, string> {
   return m;
 }
 
+// The expression checker's files: its hub, the context its parts re-enter through, and the parts.
+function expressionFile(file: string): boolean {
+  return ["values", "context", "expecting", "receivers", "interop", "builtins", "calls", "coercion", "library", "operations"].includes(file);
+}
+
 // Every fallible function, method, constructor, top-level arrow, nested function and interface
 // method in the checker and its helper modules declares what it throws via `@throws` or `throws`.
 test("every fallible function, method, constructor and interface method in the checker declares throws", () => {
@@ -698,7 +708,7 @@ test("every fallible function, method, constructor and interface method in the c
   const parsed = parsedAll(files);
   const pairs: [string, string][] = [
     ["ResolverHost", "Checker"], ["TypeFunctionsHost", "Resolver"], ["RegistryHost", "Checker"],
-    ["GenericClassesHost", "Checker"], ["InstancingHost", "Checker"], ["Context", "BodyChecker"],
+    ["GenericClassesHost", "Checker"], ["InstancingHost", "Checker"], ["Context", "BodyChecker"], ["BodyHost", "BodyChecker"],
     ["Members", "ClassMembers"], ["Union", "Expressions"], ["RecursiveMaker", "Resolver"],
     ["InstanceMaker", "Checker"],
   ];
@@ -722,6 +732,7 @@ test("every fallible function, method, constructor and interface method in the c
     hostOfClass: stringMap([
       ["Resolver", "ResolverHost"], ["TypeFunctions", "TypeFunctionsHost"], ["Registry", "RegistryHost"],
       ["GenericClasses", "GenericClassesHost"], ["Instancing", "InstancingHost"], ["ClassMembers", "Checker"],
+      ["Destructuring", "BodyHost"], ["Control", "BodyHost"],
     ]),
     paramReceivers: stringMap([
       ["c", "Cursor"], ["typing", "Typing"], ["arenas", "Arenas"], ["rewrites", "Rewrites"],
@@ -769,5 +780,63 @@ test("every fallible function, method, constructor and interface method in the c
     }
   }
   for (const file of parsed) analyzeFile(cx, file.name, file.program, offenders);
+  none(offenders);
+});
+
+// The files of src each one imports or re-exports from, by name. A type-only import counts: it
+// still ties the files' declarations together.
+function importGraph(): Map<string, string[]> {
+  const dir = join(root(), "src");
+  let graph = new Map<string, string[]>();
+  let names: string[] = [];
+  try {
+    names = readdirSync(dir).filter((f) => f.endsWith(".fsh"));
+  } catch (e) {
+    assert(false, e.message);
+  }
+  for (const name of names) {
+    let deps: string[] = [];
+    for (const m of read(join(dir, name)).matchAll(/^(?:import|export)\b[^;]*?\bfrom "\.\/([a-z_0-9]+\.fsh)"/gm)) deps.push(m[1]!);
+    graph.set(name, deps);
+  }
+  return graph;
+}
+
+// Every file `from` reaches through its imports, itself only if a cycle leads back to it.
+function reached(graph: Ref<Map<string, string[]>>, from: string): Set<string> {
+  let seen = new Set<string>();
+  let todo: string[] = [from];
+  while (todo.length > 0) {
+    const n = todo.pop()!;
+    const deps = graph.get(n);
+    if (deps === undefined) continue;
+    for (const d of deps) {
+      if (seen.has(d)) continue;
+      seen.add(d);
+      todo.push(d);
+    }
+  }
+  return seen;
+}
+
+// A cycle of imports makes its files one unit: none can be loaded, checked or tested without the
+// rest. The parser's grammar areas are the one such unit, since expressions, types and patterns
+// each nest the others.
+test("no file in src imports one that leads back to it, but among the parser's grammar files", () => {
+  const graph = importGraph();
+  let reach = new Map<string, Set<string>>();
+  for (const name of graph.keys()) reach.set(name, reached(graph, name));
+  const grammar = new Set(["declarations.fsh", "expressions.fsh", "jsx.fsh", "parser.fsh", "patterns.fsh", "types.fsh"]);
+  let offenders: string[] = [];
+  for (const [name, r] of reach) {
+    if (!r.has(name) || grammar.has(name)) continue;
+    let cycle: string[] = [];
+    for (const other of r) {
+      const back = reach.get(other);
+      if (back !== undefined && back.has(name)) cycle.push(other);
+    }
+    cycle.sort();
+    offenders.push(`${name}: ${cycle.join(", ")}`);
+  }
   none(offenders);
 });

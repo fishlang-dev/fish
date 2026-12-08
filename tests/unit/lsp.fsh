@@ -7,8 +7,8 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { compiledOf } from "../../src/codegen.fsh";
 import { newCompilation } from "../../src/compilation.fsh";
+import { compiledOf } from "../../src/emit.fsh";
 import { CompileError } from "../../src/diag.fsh";
 import { type Kept } from "../../src/incremental.fsh";
 import { diagnose, frames } from "../../src/lsp.fsh";
@@ -834,13 +834,13 @@ for (const h of items(at(hintedAfter, "result"))) places.push(canon(at(h, "posit
 facts.set("edited hints", "[" + places.join(",") + "]");
 const code = await finish(s);
 facts.set("exit", code);`);
-  same(fact(r, "hover"), "```fsh\ntotal: i64\n```\n\nDeclared in `nav.fsh:13`", "the hover");
+  same(fact(r, "hover"), "```fsh\ntotal: i64\n```\n\nDeclared in `nav.fsh:13`\n\n```text\ni64\n  llvm   i64\n  size   8 bytes, align 8\n```", "the hover");
   same(fact(r, "hover range"), spot(src, "total);"), "the hovered range's start");
   same(fact(r, "definition"), spot(src, "risky(n"), "risky's definition");
   same(fact(r, "definition uri"), fact(r, "uri"), "the definition's document");
   same(fact(r, "references"), `[${spot(src, "twice(n")},${spot(src, "twice(risky")}]`, "twice's references");
   same(fact(r, "hints"), `[${spot(src, "risky(4)", 8)}]`, "the hints");
-  same(fact(r, "edited hover"), "```fsh\ndoubled: i64\n```\n\nDeclared in `nav.fsh:9`", "the hover in the edited body");
+  same(fact(r, "edited hover"), "```fsh\ndoubled: i64\n```\n\nDeclared in `nav.fsh:9`\n\n```text\ni64\n  llvm   i64\n  size   8 bytes, align 8\n```", "the hover in the edited body");
   same(fact(r, "edited local"), spot(edited, "doubled ="), "the edited body's local's definition");
   same(fact(r, "edited below"), spot(edited, "total);"), "the hovered range below the edit");
   same(fact(r, "edited definition"), spot(edited, "risky(n"), "risky's definition after the edit");
@@ -1022,6 +1022,32 @@ function spares(count: usize): string {
   return out;
 }
 
+test("hover adds the layout of a binding's type, a union's tag and words, and a type's name in an annotation", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = "class Pair {\n  a: i64 = 1;\n  b: boolean = true;\n}\nfunction main() {\n  const pair: Pair = new Pair();\n  const either: i64 | boolean = 2;\n  print(pair.a);\n  print(either);\n}\n";
+  file(dir, "laid.fsh", src);
+  const r = run(dir, `const uri = uriOf(join(dir, "laid.fsh"));
+let s = await started(fishc, dir, 0);
+await opened(s, uri, ${JSON.stringify(src)});
+const _first = await s.next(published(uri));
+const pair = await asked(s, "textDocument/hover", uri, ${JSON.stringify(spot(src, "print(pair", 7))});
+facts.set("pair", shown(at(at(pair, "contents"), "value")));
+const either = await asked(s, "textDocument/hover", uri, ${JSON.stringify(spot(src, "print(either", 7))});
+facts.set("either", shown(at(at(either, "contents"), "value")));
+const annotation = await asked(s, "textDocument/hover", uri, ${JSON.stringify(spot(src, ": Pair", 3))});
+facts.set("annotation", shown(at(at(annotation, "contents"), "value")));
+const code = await finish(s);
+facts.set("exit", code);`);
+  const p = fact(r, "pair");
+  assert(p.startsWith("```fsh\npair: Pair\n```") && p.includes("```text\nPair\n") && p.includes("  size   16 bytes, align 8\n") && p.includes("  parts  2 parts, 7 bytes of padding\n"), `the binding's hover: ${p}`);
+  const e = fact(r, "either");
+  assert(e.includes("  union  an i32 tag at offset 0, then 1 i64 word at offset 8, for 2 members\n"), `the union's hover: ${e}`);
+  const a = fact(r, "annotation");
+  assert(a.startsWith("```fsh\ntype Pair\n```") && a.includes("  size   16 bytes, align 8\n"), `the type name's hover: ${a}`);
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 120_000 });
+
 test("each of several open documents, more than the server holds checks of, answers hover after edits to the others", () => {
   const dir = scratch("fishc-lsp-");
   const names = ["one", "two", "three", "four", "five", "six"];
@@ -1042,7 +1068,7 @@ test("each of several open documents, more than the server holds checks of, answ
   driver += "const code = await finish(s);\nfacts.set(\"exit\", code);";
   const r = run(dir, driver);
   for (let round: usize = 0; round < 2; round++) {
-    for (const n of names) same(fact(r, `${n} ${round}`), `\`\`\`fsh\n${n}Total: i64\n\`\`\`\n\nDeclared in \`${n}.fsh:${6 + round}\``, `the hover in ${n} after edit ${round + 1}`);
+    for (const n of names) same(fact(r, `${n} ${round}`), `\`\`\`fsh\n${n}Total: i64\n\`\`\`\n\nDeclared in \`${n}.fsh:${6 + round}\`\n\n\`\`\`text\ni64\n  llvm   i64\n  size   8 bytes, align 8\n\`\`\``, `the hover in ${n} after edit ${round + 1}`);
   }
   exited(r, 0);
   removed(dir);

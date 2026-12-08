@@ -5,10 +5,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bodyOf } from "../../src/arenas.fsh";
-import { compiledOf } from "../../src/codegen.fsh";
 import { analyze, compile } from "../../src/main.fsh";
 import { programMade, STD_BASE } from "../../src/std.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
+import { compiledOf } from "../../src/emit.fsh";
 
 function base(): string {
   return `class Point {

@@ -1,4 +1,4 @@
-import type { InstanceId } from "./arenas.fsh";
+import type { InstanceId } from "./ids.fsh";
 import type { CompileError } from "./diag.fsh";
 import { nextId, type Ids, type NodeMap, type NodeSet, type Rewrites, type SiteTable } from "./nodes.fsh";
 import type { Expr, JsName, Pattern } from "./parser.fsh";

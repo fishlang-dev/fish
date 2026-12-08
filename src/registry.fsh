@@ -1,7 +1,7 @@
-import { checkOverrideModifiers, checkOverrides, cloneFieldDecl, copySelfTyped, embed, extend, implementAbstracts, markLive, type Body, type ClassInfo, type FieldDecl } from "./classes.fsh";
+import { checkOverrideModifiers, checkOverrides, cloneFieldDecl, copySelfTyped, embed, extend, implementAbstracts, markLive } from "./classes.fsh";
 import type { Tables } from "./compilation.fsh";
 import { nextId } from "./nodes.fsh";
-import type { BodyId, ClassId } from "./arenas.fsh";
+import type { BodyId, ClassId, Body, ClassInfo, FieldDecl } from "./arenas.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { CompileError } from "./diag.fsh";

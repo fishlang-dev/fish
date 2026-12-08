@@ -1,0 +1,3347 @@
+
+class Headers {
+  names: string[] = [];
+  __values: string[] = [];
+
+  get(name: string): string | null {
+    const key = name.toLowerCase();
+    let found = "";
+    let any = false;
+    for (let i = 0; i < this.names.length; i++) {
+      if (this.names[i] === key) {
+        found = any ? found + ", " + this.__values[i] : this.__values[i];
+        any = true;
+      }
+    }
+    if (any) return found;
+    return null;
+  }
+
+  has(name: string): boolean {
+    const key = name.toLowerCase();
+    for (let i = 0; i < this.names.length; i++) {
+      if (this.names[i] === key) return true;
+    }
+    return false;
+  }
+
+  set(this: Mut<this>, name: string, value: string) {
+    this.delete(name);
+    this.append(name, value);
+  }
+
+  append(this: Mut<this>, name: string, value: string) {
+    this.names.push(name.toLowerCase());
+    this.__values.push(value);
+  }
+
+  // In place, from the end, so a name that isn't there costs one pass and copies nothing.
+  delete(this: Mut<this>, name: string) {
+    const key = name.toLowerCase();
+    for (let i = this.names.length as i64 - 1; i >= 0; i--) {
+      if (this.names[i as usize] === key) {
+        this.names.splice(i, 1);
+        this.__values.splice(i, 1);
+      }
+    }
+  }
+
+  forEach(callback: (value: string, name: string) => void) {
+    for (let i = 0; i < this.names.length; i++) callback(this.__values[i], this.names[i]);
+  }
+
+  // Each Set-Cookie value on its own, in the order they were added, since joining them with commas
+  // would break the dates their Expires attributes hold.
+  getSetCookie(): string[] {
+    let out: string[] = [];
+    for (let i = 0; i < this.names.length; i++) if (this.names[i] === "set-cookie") out.push(this.__values[i]);
+    return out;
+  }
+
+  // The pairs as the Fetch standard iterates them: names sorted, each name's values joined with
+  // ", " as get gives them, except Set-Cookie's, which stay one pair each.
+  // ponytail: sorts and joins on each call, quadratic in the number of headers, which is small.
+  *entries(): Generator<[string, string]> {
+    let sorted: string[] = [];
+    for (const name of this.names) if (!sorted.includes(name)) sorted.push(name);
+    sorted.sort();
+    for (const name of sorted) {
+      if (name === "set-cookie") {
+        for (const value of this.getSetCookie()) yield [name, value];
+      } else {
+        yield [name, this.get(name)!];
+      }
+    }
+  }
+
+  *keys(): Generator<string> {
+    for (const [name, _value] of this.entries()) yield name;
+  }
+
+  *values(): Generator<string> {
+    for (const [_name, value] of this.entries()) yield value;
+  }
+
+  *[Symbol.iterator](): Generator<[string, string]> {
+    yield* this.entries();
+  }
+}
+
+// A cookie's attributes. maxAge is in seconds and expires a Date or milliseconds
+// since the epoch, as Date.now() gives.
+type CookieInit = { path?: string; domain?: string; maxAge?: i64; expires?: i64 | Date; secure?: boolean; httpOnly?: boolean; sameSite?: "strict" | "lax" | "none"; partitioned?: boolean };
+
+// Cookies by name: read from a Cookie header as RFC 6265 reads one, the
+// first of a repeated name kept, and changed by set and delete, each change a Set-Cookie line
+// a response sends.
+class CookieMap {
+  #cookies: Map<string, string> = new Map();
+  // The latest Set-Cookie line for each name changed, in the order they were first changed.
+  #changed: string[] = [];
+  #lines: string[] = [];
+
+  constructor(header?: string) {
+    if (header === null) return;
+    for (const part of header.split(";")) {
+      const eq = part.indexOf("=");
+      if (eq < 0) continue;
+      const name = part.slice(0, eq).trim();
+      if (name.length === 0 || this.#cookies.has(name)) continue;
+      let value = part.slice(eq + 1).trim();
+      if (value.length >= 2 && value.startsWith("\"") && value.endsWith("\"")) value = value.slice(1, -1);
+      const decoded = value.includes("%") ? __urlDecodeStrict(value) : value;
+      this.#cookies.set(name, decoded ?? value);
+    }
+  }
+
+  get(name: string): string | null {
+    return this.#cookies.get(name);
+  }
+
+  has(name: string): boolean {
+    return this.#cookies.has(name);
+  }
+
+  get size(): i64 {
+    return this.#cookies.size as i64;
+  }
+
+  forEach(callback: (value: string, name: string) => void) {
+    for (const [name, value] of this.#cookies) callback(value, name);
+  }
+
+  // Name and value pairs, names alone and values alone, in the order the cookies were read or set.
+  *entries(): Generator<[string, string]> {
+    for (const [name, value] of this.#cookies) yield [name, value];
+  }
+
+  *keys(): Generator<string> {
+    for (const name of this.#cookies.keys()) yield name;
+  }
+
+  *values(): Generator<string> {
+    for (const value of this.#cookies.values()) yield value;
+  }
+
+  *[Symbol.iterator](): Generator<[string, string]> {
+    yield* this.entries();
+  }
+
+  // Sets a cookie, by default with path '/' and SameSite=Lax. A name must be an HTTP
+  // token and a path or domain printable ASCII without ';'; the value is percent-encoded as
+  // encodeURIComponent does, so nothing in it can end the cookie or the header.
+  set(this: Mut<this>, name: string, value: string, options?: CookieInit) {
+    const line = __cookieLine(name, value, options);
+    // Deleted first, so a cookie set again comes last.
+    this.#cookies.delete(name);
+    this.#cookies.set(name, value);
+    this.#change(name, line);
+  }
+
+  // Removes a cookie, telling the client to drop its copy at the path and domain given.
+  delete(this: Mut<this>, name: string, options?: { path?: string; domain?: string }) {
+    let path: string | null = null;
+    let domain: string | null = null;
+    if (options !== null) {
+      path = options.path;
+      domain = options.domain;
+    }
+    const line = __cookieLine(name, "", { path: path, domain: domain, expires: 0, maxAge: 0 });
+    this.#cookies.delete(name);
+    this.#change(name, line);
+  }
+
+  #change(this: Mut<this>, name: string, line: string) {
+    for (let i = 0; i < this.#changed.length; i++) {
+      if (this.#changed[i] === name) {
+        this.#lines[i] = line;
+        return;
+      }
+    }
+    this.#changed.push(name);
+    this.#lines.push(line);
+  }
+
+  // The Set-Cookie header values the changes make, one per cookie.
+  toSetCookieHeaders(): string[] {
+    return this.#lines.clone();
+  }
+}
+
+// A request's cookies, which can be read but not changed: a change goes on the response, through
+// res.cookies.
+class RequestCookies {
+  #cookies: CookieMap;
+  constructor(header: string) { this.#cookies = new CookieMap(header); }
+  get(name: string): string | null { return this.#cookies.get(name); }
+  has(name: string): boolean { return this.#cookies.has(name); }
+  get size(): i64 { return this.#cookies.size; }
+  forEach(callback: (value: string, name: string) => void) { this.#cookies.forEach(callback); }
+  *entries(): Generator<[string, string]> { yield* this.#cookies.entries(); }
+  *keys(): Generator<string> { yield* this.#cookies.keys(); }
+  *values(): Generator<string> { yield* this.#cookies.values(); }
+  *[Symbol.iterator](): Generator<[string, string]> { yield* this.#cookies.entries(); }
+}
+
+// A Set-Cookie header's value: the cookie, then its attributes in the order Bun writes them.
+function __cookieLine(name: string, value: string, options: CookieInit | null): string {
+  assert(Http1.isToken(name), "a cookie's name must be an HTTP token, of letters, digits and !#$%&'*+-.^_|~, so '" + name + "' can't be one");
+  let out = new TextEncoder().encode(name + "=");
+  for (const c of __urlPoints(value)) {
+    const kept = __urlAlpha(c) || __urlDigit(c) || c === 33 || (c >= 39 && c <= 42) || c === 45 || c === 46 || c === 95 || c === 126;
+    __urlPut(out, c, kept ? "none" : "form");
+  }
+  let line = new TextDecoder().decode(out);
+  let path = "/";
+  let sameSite = "Lax";
+  if (options !== null) {
+    const domain = options.domain;
+    if (domain !== null && domain.length > 0) line = line + "; Domain=" + __cookieAttribute(name, "domain", domain);
+    const p = options.path;
+    if (p !== null) path = __cookieAttribute(name, "path", p);
+    const s = options.sameSite;
+    if (s !== null) sameSite = s === "strict" ? "Strict" : s === "none" ? "None" : "Lax";
+  }
+  if (path.length > 0) line = line + "; Path=" + path;
+  if (options !== null) {
+    const expires = options.expires;
+    if (expires !== null) {
+      const ms = expires instanceof Date ? expires.getTime() : expires;
+      // An HTTP date has a four-digit year, so 0000-01-01 to 9999-12-31 can be written.
+      assert(ms >= -62167219200000 && ms <= 253402300799999, "cookie '" + name + "' can't expire at " + String(ms) + "; give a time within the years 0000 to 9999");
+      line = line + "; Expires=" + new Date(ms).toUTCString();
+    }
+    const maxAge = options.maxAge;
+    if (maxAge !== null) line = line + "; Max-Age=" + String(maxAge);
+    if (options.secure === true) line = line + "; Secure";
+    if (options.httpOnly === true) line = line + "; HttpOnly";
+    if (options.partitioned === true) line = line + "; Partitioned";
+  }
+  return line + "; SameSite=" + sameSite;
+}
+
+// A path or domain, which a ';' would end and a control character could break out of the header.
+function __cookieAttribute(name: string, attribute: string, value: string): string {
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i) as i64;
+    assert(c >= 32 && c < 127 && c !== 59, "cookie '" + name + "' can't have a " + attribute + " holding ';', a control character or a character outside ASCII");
+  }
+  return value;
+}
+
+// unix is a socket path to send the request over in place of the URL's host and port; tls.ca is
+// PEM certificates an https: server's is verified against in place of the system's.
+type RequestInit = { method?: string; headers?: Headers; body?: string | u8[] | ReadableStream<u8[]>; signal?: AbortSignal; unix?: string; tls?: { ca?: string } };
+
+// A body given as text or bytes, as the bytes sent.
+function __httpBody(body: string | u8[]): u8[] {
+  return typeof body === "string" ? new TextEncoder().encode(body) : body;
+}
+
+// A file, as the File API's: its name, its media type in lower case, and its bytes.
+class File {
+  name: string;
+  type: string;
+  #bytes: u8[];
+
+  constructor(parts: (string | u8[])[], name: string, options?: { type?: string }) {
+    let bytes: u8[] = [];
+    for (const part of parts) {
+      if (typeof part === "string") {
+        for (const b of new TextEncoder().encode(part)) bytes.push(b);
+      } else for (const b of part) bytes.push(b);
+    }
+    let type = "";
+    if (options !== null) {
+      const given = options.type;
+      if (given !== null) type = given.toLowerCase();
+    }
+    this.name = name;
+    this.type = type;
+    this.#bytes = bytes;
+  }
+
+  get size(): i64 {
+    return this.#bytes.length as i64;
+  }
+
+  async bytes(): Promise<u8[]> {
+    return this.#bytes.clone();
+  }
+
+  // The bytes as UTF-8 text, each malformed sequence as U+FFFD.
+  async text(): Promise<string> {
+    return new TextDecoder().decode(this.#bytes);
+  }
+
+  clone(): File {
+    let copy = new File([], this.name, { type: this.type });
+    copy.#bytes = this.#bytes.clone();
+    return copy;
+  }
+}
+
+type FormDataEntryValue = string | File;
+
+// A form's fields in the order they came, as the Fetch standard's FormData: each a name and a
+// string or a File, a name appearing any number of times.
+class FormData {
+  #names: string[] = [];
+  #values: FormDataEntryValue[] = [];
+
+  append(this: Mut<this>, name: string, value: FormDataEntryValue) {
+    this.#names.push(name);
+    this.#values.push(value);
+  }
+
+  // The first value with the name, or null.
+  get(name: string): FormDataEntryValue | null {
+    for (let i: usize = 0; i < this.#names.length; i++) {
+      if (this.#names[i] === name) return __formValue(this.#values[i]);
+    }
+    return null;
+  }
+
+  getAll(name: string): FormDataEntryValue[] {
+    let out: FormDataEntryValue[] = [];
+    for (let i: usize = 0; i < this.#names.length; i++) {
+      if (this.#names[i] === name) out.push(__formValue(this.#values[i]));
+    }
+    return out;
+  }
+
+  has(name: string): boolean {
+    return this.#names.includes(name);
+  }
+
+  *entries(): Generator<[string, FormDataEntryValue]> {
+    for (let i: usize = 0; i < this.#names.length; i++) yield [this.#names[i], __formValue(this.#values[i])];
+  }
+
+  *[Symbol.iterator](): Generator<[string, FormDataEntryValue]> {
+    for (const entry of this.entries()) yield entry;
+  }
+}
+
+function __formValue(value: Ref<FormDataEntryValue>): FormDataEntryValue {
+  if (typeof value === "string") return value;
+  return value.clone();
+}
+
+// A body as form data, as the Fetch standard's formData() reads one: URL-encoded pairs, or a
+// multipart/form-data body's parts, a part naming a filename becoming a File and any other its
+// UTF-8 text. Any other content type, or a malformed body, is a TypeError.
+// ponytail: the delimiter is found by a byte-at-a-time search; a body of hundreds of megabytes
+// would want a two-way search.
+function __formData(type: string, body: Ref<u8[]>): FormData throws TypeError {
+  let form = new FormData();
+  const essence = type.split(";")[0].trim().toLowerCase();
+  if (essence === "application/x-www-form-urlencoded") {
+    const pairs = __urlFormPairs(new TextDecoder().decode(body));
+    for (let i: usize = 0; i + 1 < pairs.length; i += 2) form.append(pairs[i], pairs[i + 1]);
+    return form;
+  }
+  if (essence !== "multipart/form-data") throw new TypeError("formData() reads an application/x-www-form-urlencoded or multipart/form-data body, but the content type is " + (essence.length > 0 ? "'" + essence + "'" : "missing"));
+  const boundary = __formParam(type, "boundary");
+  if (boundary === null || boundary.length === 0 || boundary.length > 70) throw new TypeError("a multipart/form-data body needs a boundary of 1 to 70 characters in its content type");
+  const delimiter = new TextEncoder().encode("\r\n--" + boundary);
+  // The first delimiter may open the body, with no line break before it.
+  let at = __formFind(body, delimiter, 0, 2);
+  if (at < 0) throw new TypeError("the multipart/form-data body has no part delimited by its boundary");
+  at += (delimiter.length as i64) - 2;
+  while (true) {
+    if (__formAt(body, at) === 45 && __formAt(body, at + 1) === 45) return form;
+    if (__formAt(body, at) !== 13 || __formAt(body, at + 1) !== 10) throw new TypeError("a multipart/form-data delimiter isn't followed by a line break");
+    at += 2;
+    const end = Http1.headEnd(body, at);
+    if (end < 0) throw new TypeError("a multipart/form-data part's headers don't end");
+    let disposition: string | null = null;
+    let partType = "text/plain";
+    for (const line of new TextDecoder().decode(Http1.take(body, at, end)).split("\r\n")) {
+      const colon = line.indexOf(":");
+      if (colon < 0) continue;
+      const name = line.slice(0, colon).trim().toLowerCase();
+      const value = line.slice(colon + 1).trim();
+      if (name === "content-disposition") disposition = value;
+      else if (name === "content-type") partType = value;
+    }
+    const next = __formFind(body, delimiter, end + 4, 0);
+    if (next < 0) throw new TypeError("a multipart/form-data part isn't closed by the boundary");
+    const content = Http1.take(body, end + 4, next);
+    if (disposition === null || disposition.split(";")[0].trim().toLowerCase() !== "form-data") throw new TypeError("a multipart/form-data part has no Content-Disposition: form-data header");
+    const field = __formParam(disposition, "name");
+    if (field === null) throw new TypeError("a multipart/form-data part's Content-Disposition has no name");
+    const filename = __formParam(disposition, "filename");
+    if (filename !== null) form.append(field, new File([content], filename, { type: partType }));
+    else form.append(field, new TextDecoder().decode(content));
+    at = next + (delimiter.length as i64);
+  }
+}
+
+// The byte at i, or -1 past the end.
+function __formAt(bytes: Ref<u8[]>, i: i64): i64 {
+  return i >= 0 && i < (bytes.length as i64) ? bytes[i as usize] as i64 : -1;
+}
+
+// Where needle's bytes past skip first appear in bytes from from on, or -1.
+function __formFind(bytes: Ref<u8[]>, needle: Ref<u8[]>, from: i64, skip: i64): i64 {
+  const n = bytes.length as i64;
+  const m = (needle.length as i64) - skip;
+  for (let i = from; i + m <= n; i++) {
+    let j: i64 = 0;
+    while (j < m && bytes[(i + j) as usize] === needle[(skip + j) as usize]) j++;
+    if (j === m) return i;
+  }
+  return -1;
+}
+
+// A header's parameter after its first ';', as in 'form-data; name="a"', its quotes taken off,
+// or null when it has none. A quoted value runs to the next quote, as the Fetch standard reads
+// one: browsers write a quote inside it as %22.
+function __formParam(header: string, wanted: string): string | null {
+  const n = header.length as i64;
+  let i = header.indexOf(";") as i64;
+  if (i < 0) return null;
+  while (i < n) {
+    i++;
+    let eq = i;
+    while (eq < n && header.charCodeAt(eq as usize) !== 61 && header.charCodeAt(eq as usize) !== 59) eq++;
+    const name = header.slice(i, eq).trim().toLowerCase();
+    let value = "";
+    i = eq;
+    if (i < n && header.charCodeAt(i as usize) === 61) {
+      i++;
+      while (i < n && header.charCodeAt(i as usize) === 32) i++;
+      if (i < n && header.charCodeAt(i as usize) === 34) {
+        let close = header.indexOf("\"", i + 1) as i64;
+        if (close < 0) close = n;
+        value = header.slice(i + 1, close);
+        i = close + 1;
+        while (i < n && header.charCodeAt(i as usize) !== 59) i++;
+      } else {
+        let end = i;
+        while (end < n && header.charCodeAt(end as usize) !== 59) end++;
+        value = header.slice(i, end).trim();
+        i = end;
+      }
+    }
+    if (name === wanted) return value;
+  }
+  return null;
+}
+
+class Request {
+  method: string;
+  url: string;
+  path: string;
+  headers: Headers;
+  // The body's bytes; read through body, text(), bytes() or json().
+  #body: u8[];
+  // A body given as a stream, at most one, read into #body when the request is sent or read.
+  // Shared, so a request still clones, its copies sharing the one stream. The stream's
+  // generator is held rather than the stream, since a class field naming a ReadableStream
+  // instance makes it before its type parameter is bound. Once the request is cloned, the copy
+  // that reads the stream to its end keeps the bytes in read for the others.
+  #bytes: shared<{ s: Lock<Dyn<AsyncGenerator<u8[]>>[]>; read: Lock<u8[][]>; cloned: Atomic<i64> }>;
+  signal: AbortSignal;
+  // The :params a Router's route took from the path, as name then value.
+  params: string[] = [];
+  // The client's address as serve saw it: the peer's, or with trustProxy the one X-Forwarded-For
+  // names past the trusted proxies; "" for a request made in the program or over a unix socket.
+  remoteAddr: string = "";
+
+  constructor(url: string, init?: RequestInit) {
+    this.url = url;
+    this.path = __urlRequestPath(url);
+    let method = "GET";
+    let headers = new Headers();
+    let signal = new AbortController().signal;
+    let bytes: u8[] = [];
+    let streams: Dyn<AsyncGenerator<u8[]>>[] = [];
+    if (init !== null) {
+      const m = init.method;
+      if (m !== null) method = m.toUpperCase();
+      const h = init.headers;
+      if (h !== null) headers = h;
+      const b = init.body;
+      if (b instanceof ReadableStream) streams.push(b.__values());
+      else if (b !== null) bytes = __httpBody(b);
+      const s = init.signal;
+      if (s !== null) signal = s;
+    }
+    this.method = method;
+    this.headers = headers;
+    this.#body = bytes;
+    const read: u8[][] = [];
+    this.#bytes = shared({ s: new Lock(streams), read: new Lock(read), cloned: new Atomic(0) });
+    this.signal = signal;
+  }
+
+  // A copy of the request, as it is now: its path as a middleware may have rewritten it, its
+  // :params, and a body each copy can read in full.
+  // ponytail: a streamed body read through body, or by two copies at once, reaches only one of
+  // them; tee the stream if a program needs that.
+  clone(): Request {
+    this.#bytes.cloned.store(1);
+    let copy = new Request(this.url, { method: this.method, headers: this.headers.clone(), signal: this.signal.clone() });
+    copy.path = this.path;
+    copy.params = this.params.clone();
+    copy.remoteAddr = this.remoteAddr;
+    copy.#body = this.#body.clone();
+    copy.#bytes = this.#bytes.clone();
+    return copy;
+  }
+
+  // The bytes a copy of this request read from the stream they share, or null.
+  private kept(this: Ref<this>): u8[] | null {
+    return this.#bytes.read.update((r) => r.length > 0 ? r[0].clone() : null);
+  }
+
+  // Keeps a streamed body's bytes for the other copies, when there are any.
+  private keep(this: Ref<this>, bytes: Ref<u8[]>) {
+    if (this.#bytes.cloned.load() === 0) return;
+    const held = bytes.clone();
+    this.#bytes.read.update((r) => { r.push(held); });
+  }
+
+  __setBody(this: Mut<this>, body: string | u8[] | ReadableStream<u8[]>) {
+    if (body instanceof ReadableStream) {
+      this.#body = [];
+      const chunks = body.__values();
+      this.#bytes.s.update((s) => {
+        while (s.length > 0) s.pop();
+        s.push(chunks);
+      });
+    } else this.#body = __httpBody(body);
+  }
+
+  __bytes(this: Ref<this>): Ref<u8[]> {
+    return this.#body;
+  }
+
+  // A body given as a stream, read to its end into the bytes, as fetch sends it with a length.
+  async __drain(this: Mut<this>) {
+    const given = this.#bytes.s.update((s) => s.pop());
+    if (given === null) {
+      const kept = this.kept();
+      if (kept !== null) this.#body = kept;
+      return;
+    }
+    const bytes = await __streamBytes(ReadableStream.from(__streamDyn(given)));
+    this.keep(bytes);
+    this.#body = bytes;
+  }
+
+  // The body as a stream of bytes, or null when there is none.
+  get body(): ReadableStream<u8[]> | null {
+    const given = this.#bytes.s.update((s) => s.pop());
+    if (given !== null) return ReadableStream.from(__streamDyn(given));
+    if (this.#body.length === 0) return null;
+    return ReadableStream.from(__streamOnce(this.#body.clone()));
+  }
+
+  // The body as UTF-8 text, each malformed sequence as U+FFFD.
+  async text(): Promise<string> {
+    const bytes = await this.bytes();
+    return new TextDecoder().decode(bytes);
+  }
+
+  // The body's bytes as they were sent; a streamed one's read to its end, once.
+  async bytes(): Promise<u8[]> {
+    const given = this.#bytes.s.update((s) => s.pop());
+    if (given !== null) {
+      const bytes = await __streamBytes(ReadableStream.from(__streamDyn(given)));
+      this.keep(bytes);
+      return bytes;
+    }
+    const kept = this.kept();
+    if (kept !== null) return kept;
+    return this.#body.clone();
+  }
+
+  // The body read as JSON into a T.
+  async json<T>(): Promise<T> throws JsonError {
+    const text = await this.text();
+    return JSON.parse<T>(text);
+  }
+
+  // The body as form data: URL-encoded fields, or multipart/form-data fields and files.
+  async formData(): Promise<FormData> throws TypeError {
+    const type = this.headers.get("content-type") ?? "";
+    const bytes = await this.bytes();
+    return __formData(type, bytes);
+  }
+
+  // The cookies of every Cookie header the request has.
+  get cookies(): RequestCookies {
+    let all: string[] = [];
+    for (let i = 0; i < this.headers.names.length; i++) {
+      if (this.headers.names[i] === "cookie") all.push(this.headers.__values[i]);
+    }
+    return new RequestCookies(all.join("; "));
+  }
+
+  // The path segment a Router's ':name' matched, the last when the name repeats, or "" when its
+  // route has no such parameter.
+  param(name: string): string {
+    let found = "";
+    for (let i: usize = 0; i + 1 < this.params.length; i += 2) {
+      if (this.params[i] === name) found = this.params[i + 1];
+    }
+    return found;
+  }
+}
+
+type ResponseInit = { status?: i64; statusText?: string; headers?: Headers };
+// A response's trailers, at most one set, filled by whatever makes its body.
+type __trailerBox = { fields: Lock<Headers[]> };
+// One server-sent event: its data, and the event type, ID and reconnection delay it may name.
+type ServerSentEvent = { data: string; event?: string; id?: string; retry?: i64 };
+
+class Response {
+  status: i64;
+  statusText: string;
+  headers: Headers;
+  // The body's bytes, when it isn't streamed; read through body, text(), bytes() or json().
+  #body: u8[];
+  // A body given as a stream of bytes, in place of #body, at most one, taken out once read.
+  // Its generator, not the stream, as Request holds one.
+  #bytes: Lock<Dyn<AsyncGenerator<u8[]>>[]>;
+  // A body sent in pieces as the generator produces them, in place of #body. Locked, in an
+  // array of at most one, so whoever reads it can take it out through a shared borrow; private,
+  // so a response prints as it would without one.
+  #stream: Lock<Dyn<AsyncGenerator<string>>[]>;
+  // 1 once text() has read a streamed body, which no copy can then have.
+  #read: Atomic<i64> = new Atomic(0);
+  // What takes the connection over once a 101 is sent: a WebSocket route's session, at most one.
+  #upgrade: Lock<__wsUpgrade[]>;
+  // The URL fetch got it from, or "" for one the program built.
+  url: string = "";
+  // The cookies it sets and deletes, each sent as a Set-Cookie header of its own.
+  cookies: CookieMap = new CookieMap();
+  // Trailers sent after the body over HTTP/2, which a streamed body may fill as it ends, as gRPC's
+  // status is; HTTP/1.1 sends none.
+  #trailers: shared<__trailerBox>;
+
+  // A text or streamed body is typed 'text/plain;charset=UTF-8' unless the headers say
+  // otherwise; bytes are given no type.
+  constructor(body?: string | u8[] | Dyn<AsyncGenerator<string>> | ReadableStream<u8[]> | null, init?: ResponseInit) {
+    let status: i64 = 200;
+    let statusText = "";
+    let headers = new Headers();
+    if (init !== null) {
+      const s = init.status;
+      if (s !== null) status = s;
+      const t = init.statusText;
+      if (t !== null) statusText = t;
+      const h = init.headers;
+      if (h !== null) headers = h;
+    }
+    let bytes: u8[] = [];
+    let stream: Dyn<AsyncGenerator<string>>[] = [];
+    let streamed: Dyn<AsyncGenerator<u8[]>>[] = [];
+    if (typeof body === "string") {
+      bytes = new TextEncoder().encode(body);
+      if (!headers.has("content-type")) headers.set("content-type", "text/plain;charset=UTF-8");
+    } else if (Array.isArray(body)) bytes = body;
+    else if (body instanceof ReadableStream) streamed.push(body.__values());
+    else if (body !== null) {
+      stream.push(body);
+      if (!headers.has("content-type")) headers.set("content-type", "text/plain;charset=UTF-8");
+    }
+    this.status = status;
+    this.statusText = statusText;
+    this.headers = headers;
+    this.#body = bytes;
+    this.#bytes = new Lock(streamed);
+    this.#stream = new Lock(stream);
+    const upgrade: __wsUpgrade[] = [];
+    this.#upgrade = new Lock(upgrade);
+    const trailers: Headers[] = [];
+    this.#trailers = shared<__trailerBox>({ fields: new Lock(trailers) });
+  }
+
+  __trailersFrom(this: Mut<this>, from: shared<__trailerBox>) {
+    this.#trailers = from;
+  }
+
+  // The trailers, once the body has given them, or null.
+  __trailers(): Headers | null {
+    return this.#trailers.fields.update((f) => f.length > 0 ? f[0].clone() : null);
+  }
+
+  // A response whose body is the value as JSON, typed 'application/json' unless the headers
+  // given say otherwise.
+  static json<T>(data: Ref<T>, init?: ResponseInit): Response {
+    let res = new Response(null, init);
+    if (!res.headers.has("content-type")) res.headers.set("content-type", "application/json");
+    res.#body = new TextEncoder().encode(JSON.stringify(data));
+    return res;
+  }
+
+  // A response whose body is a page's markup, typed 'text/html; charset=utf-8' unless the headers
+  // given say otherwise.
+  static html(page: Ref<Html>, init?: ResponseInit): Response {
+    let res = new Response(null, init);
+    if (!res.headers.has("content-type")) res.headers.set("content-type", "text/html; charset=utf-8");
+    res.#body = new TextEncoder().encode(page.toString());
+    return res;
+  }
+
+  // A response streaming server-sent events as EventSource reads them, each string an event's
+  // data, typed 'text/event-stream' and uncached unless the headers given say otherwise.
+  static sse(events: AsyncGenerator<string | ServerSentEvent>, init?: ResponseInit): Response {
+    let res = new Response(null, init);
+    if (!res.headers.has("content-type")) res.headers.set("content-type", "text/event-stream");
+    if (!res.headers.has("cache-control")) res.headers.set("cache-control", "no-cache");
+    return new Response(__sseFrames(events), { status: res.status, statusText: res.statusText, headers: res.headers });
+  }
+
+  // A redirect to url, as given, with no body. Fetch throws a RangeError for a status that isn't a
+  // redirect; here it panics.
+  static redirect(url: string, status?: i64): Response {
+    const code = status ?? 302;
+    assert(code === 301 || code === 302 || code === 303 || code === 307 || code === 308, "Response.redirect's status must be 301, 302, 303, 307 or 308");
+    let res = new Response(null, { status: code });
+    res.headers.set("location", url);
+    return res;
+  }
+
+  // A network error, as Fetch's: status 0 and no body. serve answers it with a 500.
+  static error(): Response {
+    return new Response(null, { status: 0 });
+  }
+
+  get ok(): boolean {
+    return this.status >= 200 && this.status < 300;
+  }
+
+  // A copy of the response. A streamed body runs its generator once, so it can't be copied.
+  clone(): Response {
+    const streamed = this.#stream.update((s) => s.length > 0) || this.#bytes.update((s) => s.length > 0);
+    assert(this.#read.load() === 0, "this Response's streamed body was already read, so it can't be cloned; make each copy from the text it gave");
+    assert(!streamed, "a Response with a streamed body can't be cloned, since its generator runs once; read it with 'await res.text()' and make each copy from that text");
+    let copy = new Response(null, { status: this.status, statusText: this.statusText, headers: this.headers.clone() });
+    copy.#body = this.#body.clone();
+    copy.url = this.url;
+    copy.cookies = this.cookies.clone();
+    return copy;
+  }
+
+  // The streamed body, taken out for whoever sends or reads it, or null when there is none.
+  __stream(): Dyn<AsyncGenerator<string>> | null {
+    return this.#stream.update((s) => s.pop());
+  }
+
+  // A body given as a stream of bytes, taken out for whoever sends or reads it, or null.
+  __byteStream(): ReadableStream<u8[]> | null {
+    const chunks = this.#bytes.update((s) => s.pop());
+    if (chunks === null) return null;
+    return ReadableStream.from(__streamDyn(chunks));
+  }
+
+  // The bytes of a body that isn't streamed.
+  __bytes(this: Ref<this>): Ref<u8[]> {
+    return this.#body;
+  }
+
+  // Whether the body is streamed, in text pieces or bytes.
+  __streamed(): boolean {
+    return this.#stream.update((s) => s.length > 0) || this.#bytes.update((s) => s.length > 0);
+  }
+
+  // Replaces the body, as std:compress does with the body coded.
+  __setBody(this: Mut<this>, body: u8[] | ReadableStream<u8[]>) {
+    this.#stream.update((s) => { while (s.length > 0) s.pop(); });
+    this.#bytes.update((s) => { while (s.length > 0) s.pop(); });
+    if (body instanceof ReadableStream) {
+      this.#body = [];
+      const chunks = body.__values();
+      this.#bytes.update((s) => { s.push(chunks); });
+    } else this.#body = body;
+  }
+
+  // The body as a stream of bytes, or null when there is none. A streamed body is handed over
+  // once, as reading it consumes it; its bytes are read from the stream, not kept.
+  get body(): ReadableStream<u8[]> | null {
+    const given = this.__byteStream();
+    if (given !== null) return given;
+    const pieces = this.__stream();
+    if (pieces !== null) {
+      this.#read.store(1);
+      return ReadableStream.from(__streamEncoded(pieces));
+    }
+    if (this.#body.length === 0) return null;
+    return ReadableStream.from(__streamOnce(this.#body.clone()));
+  }
+
+  // The session a WebSocket route's 101 hands the connection to, taken out, or null.
+  __upgrade(): __wsUpgrade | null {
+    return this.#upgrade.update((u) => u.pop());
+  }
+
+  __upgradeWith(this: Mut<this>, session: __wsUpgrade) {
+    const one: __wsUpgrade[] = [session];
+    this.#upgrade = new Lock(one);
+  }
+
+  // The body as UTF-8 text, each malformed sequence as U+FFFD. A streamed one is read to its
+  // end, once: a second read finds it empty.
+  async text(): Promise<string> {
+    const given = this.__byteStream();
+    if (given !== null) {
+      this.#read.store(1);
+      const bytes = await __streamBytes(given);
+      return new TextDecoder().decode(bytes);
+    }
+    const stream = this.__stream();
+    if (stream === null) return new TextDecoder().decode(this.#body);
+    this.#read.store(1);
+    let pieces = stream;
+    let parts: string[] = [];
+    for await (const piece of pieces) parts.push(piece);
+    return parts.join("");
+  }
+
+  // The body's bytes as they were sent; a streamed one's as text() reads it.
+  async bytes(): Promise<u8[]> {
+    const given = this.__byteStream();
+    if (given !== null) {
+      this.#read.store(1);
+      return await __streamBytes(given);
+    }
+    if (!this.#stream.update((s) => s.length > 0)) return this.#body.clone();
+    const text = await this.text();
+    return new TextEncoder().encode(text);
+  }
+
+  // The body read as JSON into a T, a streamed one read to its end first.
+  async json<T>(): Promise<T> throws JsonError {
+    const text = await this.text();
+    return JSON.parse<T>(text);
+  }
+}
+
+// A stream's chunks joined into one array of bytes. A body's readers don't throw, so a source
+// that errors ends the body where it failed.
+// A byte stream's generator, as a generator a stream can be made from again.
+async function* __streamDyn(chunks: Dyn<AsyncGenerator<u8[]>>): AsyncGenerator<u8[]> {
+  let source = chunks;
+  for await (const chunk of source) yield chunk;
+}
+
+async function __streamBytes(stream: ReadableStream<u8[]>): Promise<u8[]> {
+  let out: u8[] = [];
+  for await (const chunk of stream) for (const b of chunk) out.push(b);
+  return out;
+}
+
+// Text pieces as the UTF-8 bytes a body stream gives.
+async function* __streamEncoded(pieces: Dyn<AsyncGenerator<string>>): AsyncGenerator<u8[]> {
+  let source = pieces;
+  for await (const piece of source) yield new TextEncoder().encode(piece);
+}
+
+async function* __streamOnce(bytes: u8[]): AsyncGenerator<u8[]> {
+  yield bytes;
+}
+
+// Each event as the event-stream format writes it: a field per line, a data line per line of
+// data, and a blank line to end it.
+async function* __sseFrames(events: AsyncGenerator<string | ServerSentEvent>): AsyncGenerator<string> {
+  let source = events;
+  for await (const e of source) {
+    let text = "";
+    let data = "";
+    if (typeof e === "string") data = e;
+    else {
+      // A line break would end the field and start another, so single-line fields lose theirs.
+      const event = e.event;
+      if (event !== null) text = text + "event: " + __sseLine(event) + "\n";
+      const id = e.id;
+      if (id !== null) text = text + "id: " + __sseLine(id) + "\n";
+      const retry = e.retry;
+      if (retry !== null) text = text + "retry: " + String(retry) + "\n";
+      data = e.data;
+    }
+    // EventSource ends a line at CR LF, at a lone CR and at a lone LF.
+    for (const line of data.replaceAll("\r\n", "\n").replaceAll("\r", "\n").split("\n")) text = text + "data: " + line + "\n";
+    yield text + "\n";
+  }
+}
+
+function __sseLine(value: string): string {
+  return value.replaceAll("\r", "").replaceAll("\n", "");
+}
+
+type ServeInfo = { hostname: string; port: i64 };
+// Body sizes are in bytes and timeouts in milliseconds; a timeout of 0 is none.
+// unix is a socket path to serve on in place of a port, removed when serve stops. tls has the
+// server speak HTTPS with a PEM certificate chain and its private key; listener serves on a TLS
+// listener from tls.listen in place of all three, so a clone of it can reload the certificate
+// while it serves. trace: false
+// keeps the server's requests out of the program's traces, when tracing is on. restart: true has
+// SIGUSR2 start the program again, handing it the listener: once it listens, this one stops
+// accepting and drains, and if it fails to, this one keeps serving. trustProxy lists the
+// proxies, by address or CIDR range, whose X-Forwarded-For sets req.remoteAddr. server names
+// the server in a Server header on every response a handler makes that doesn't set its own.
+// limits caps what one HTTP/1 request's handler and the tasks it spawns may allocate, spawn
+// besides the handler and spend polling: going over aborts req.signal and answers 503, or 429
+// for tasks, in place of the handler's response.
+type ServeOptions = { port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; headerTimeout?: i64; idleTimeout?: i64; trace?: boolean; restart?: boolean; trustProxy?: string[]; server?: string; limits?: { maxRequestBytes?: i64; maxRequestTasks?: i64; maxRequestCpuMs?: i64 } };
+type ServeHandler = (req: Request) => Promise<Response>;
+// What serve's options settle for each connection, under a name no program can write.
+// peer is the connection's peer address, set as each connection starts. A request budget's
+// limits are 0 for none.
+type __serveLimits = { maxBodySize: i64; headerTimeout: i64; idleTimeout: i64; secure: boolean; trace: boolean; trustProxy: __ipRange[]; peer: string; server: string; requestBytes: i64; requestTasks: i64; requestCpuMs: i64 };
+// A router's internal names take forms no program can write, so a program's own never hides
+// the HTTP library.
+type __routerNext = (req: Request) => Promise<Response>;
+type __routerMiddleware = (req: Request, next: __routerNext) => Promise<Response>;
+// Each route's method, split path, handler, whether it takes every path below its own, and the
+// middleware of the routers mounted around it, outermost first, added together under one lock.
+type __routerRoutes = { methods: string[]; paths: string[][]; handlers: ServeHandler[]; prefixes: boolean[]; groups: __routerMiddleware[][] };
+// A router's routes and middleware, shared so each middleware's next can hold them, and the
+// handler notFound set, when one was. Each is behind a read-write lock, so requests look them up
+// at once and only adding a route or middleware waits for them.
+type __routerTable = { routes: RwLock<__routerRoutes>; middleware: RwLock<__routerMiddleware[]>; notFound: RwLock<ServeHandler[]> };
+
+// A value a route's handler gives or throws that makes its own response, as axum's trait does.
+// A Response is given as it is, a thrown string as a 500's text, and any other error a handler
+// throws as a 500 that says nothing of it.
+interface IntoResponse {
+  intoResponse(): Response;
+}
+
+// A running server, as serve gives it once it listens. Dropping it leaves the server running.
+class HttpServer {
+  port: i64;
+  #stopper: AbortController;
+  #ended: Channel<boolean>;
+
+  constructor(port: i64, stopper: AbortController, ended: Channel<boolean>) {
+    this.port = port;
+    this.#stopper = stopper;
+    this.#ended = ended;
+  }
+
+  // Stops the server as a shutdown signal would: nothing new is accepted, requests in flight are
+  // answered and idle connections close. It returns at once; finished settles once that is done.
+  stop(): void {
+    this.#stopper.abort();
+  }
+
+  // Settles once the server has stopped and its last connection has ended; each read is a promise
+  // of its own, so any number of tasks can await it.
+  get finished(): Promise<void> {
+    return __serveFinished(this.#ended.clone());
+  }
+}
+
+// ended is closed, never sent on, so every clone's receive gives null once the server has ended.
+async function __serveFinished(ended: Channel<boolean>): Promise<void> {
+  await ended.receive();
+}
+
+// Serves HTTP/1.1 on hostname and port, or a socket path, each connection on a task of its own,
+// and gives the running server once it listens.
+async function serve(options: ServeOptions, handler: (req: Request) => Promise<Response>): Promise<HttpServer> throws IoError {
+  if (__platformServes()) {
+    // A platform's own server runs to its end here, so its handle is already finished.
+    await __platformServe(options, handler);
+    const over = new Channel<boolean>(1);
+    over.close();
+    return new HttpServer(options.port ?? 0, new AbortController(), over);
+  }
+  const unix = options.unix;
+  if (unix !== null && (options.port !== null || options.hostname !== null)) throw new IoError("serve takes either a 'unix' socket path or a 'port' and 'hostname', not both");
+  const ready = options.listener;
+  if (ready !== null && (unix !== null || options.port !== null || options.hostname !== null || options.tls !== null)) throw new IoError("serve takes a 'listener' in place of 'port', 'hostname', 'unix' and 'tls', not beside them");
+  let hostname = "0.0.0.0";
+  const h = options.hostname;
+  if (h !== null) hostname = h;
+  let port: i64 = 8000;
+  const p = options.port;
+  if (p !== null) port = p;
+  let requestBytes: i64 = 0;
+  let requestTasks: i64 = 0;
+  let requestCpuMs: i64 = 0;
+  const asked = options.limits;
+  if (asked !== null) {
+    requestBytes = Http1.limit(asked.maxRequestBytes, "maxRequestBytes", "bytes");
+    requestTasks = Http1.limit(asked.maxRequestTasks, "maxRequestTasks", "tasks");
+    requestCpuMs = Http1.limit(asked.maxRequestCpuMs, "maxRequestCpuMs", "milliseconds");
+  }
+  // A 128 MiB body limit, a 10 second idle timeout, and a minute for a request's head.
+  const limits: __serveLimits = {
+    maxBodySize: Http1.option(options.maxBodySize, 134217728, "maxBodySize", "bytes"),
+    headerTimeout: Http1.option(options.headerTimeout, 60000, "headerTimeout", "milliseconds, or 0 for no timeout"),
+    idleTimeout: Http1.option(options.idleTimeout, 10000, "idleTimeout", "milliseconds, or 0 for no timeout"),
+    secure: options.tls !== null || ready !== null,
+    trace: options.trace !== false,
+    trustProxy: __ipRanges(options.trustProxy),
+    peer: "",
+    server: options.server ?? "",
+    requestBytes: requestBytes,
+    requestTasks: requestTasks,
+    requestCpuMs: requestCpuMs,
+  };
+  if (Http1.hasBreak(limits.server)) throw new IoError("serve's server option holds a line break, which can't go in a header");
+  const restart = options.restart === true;
+  if (restart && unix !== null) throw new IoError("serve's restart option hands over a TCP listener; a unix socket can't be restarted yet");
+  // With no signal of its own, the server stops at the first SIGINT or SIGTERM, or once a restart
+  // has a new process listening.
+  const given = options.signal;
+  const restarted = new AbortController();
+  const stopper = new AbortController();
+  const stop = AbortSignal.any([given ?? shutdownSignal(), restarted.signal, stopper.signal]);
+  // Each connection's handshake runs in its first read, in its own task and within the limits.
+  let listener: TlsListener;
+  if (ready !== null) listener = ready;
+  else {
+    let made: TcpListener;
+    if (unix !== null) made = await TcpListener.unix(unix);
+    else made = await TcpListener.bind(hostname, port);
+    const tls = options.tls;
+    if (tls !== null) {
+      const why = made.listenTls(tls.cert, tls.key);
+      if (why.length > 0) throw new IoError("serve can't use its tls option: " + why);
+    }
+    listener = new TlsListener(shared({ listener: made }));
+  }
+  const bound = listener.port;
+  const listen = options.onListen;
+  if (listen !== null) listen({ hostname: unix ?? hostname, port: bound });
+  unsafe { fsh_rt_restart_ready() };
+  if (restart) spawn(__serveRestarts(bound, restarted, stop.clone()));
+  const boxed: ServeHandler = handler;
+  // A request with no Host header gets the server's address, an IPv6 one bracketed as in a URL,
+  // or localhost, as curl sends over a socket.
+  const host = unix !== null ? "localhost" : (hostname.includes(":") ? "[" + hostname + "]" : hostname) + ":" + String(bound);
+  const ended = new Channel<boolean>(1);
+  spawn(__serveAccept(listener, boxed, host, stop, limits, unix, ended.clone()));
+  return new HttpServer(bound, stopper, ended);
+}
+
+// serve's accept loop, until its stop signal, then the drain: ended closes once the last
+// connection has ended and the last requests' spans are sent.
+async function __serveAccept(listener: TlsListener, boxed: ServeHandler, host: string, stop: AbortSignal, limits: __serveLimits, unix: string | null, ended: Channel<boolean>): Promise<void> {
+  const live = shared({ count: new Atomic(0) });
+  {
+    // The listener closes as this block ends, so no one new waits while connections drain, unless
+    // the program holds a clone of the one it gave.
+    const open = listener;
+    while (true) {
+      try {
+        const conn = await open.accept(stop.clone());
+        live.count.add(1);
+        spawn(Http1.tracked(conn, boxed.clone(), host, stop.clone(), live.clone(), limits.clone()));
+      } catch (e) {
+        if (e instanceof AbortError) break;
+        // Out of file descriptors, say: those in use free up as connections end.
+        await sleep(50);
+      }
+    }
+  }
+  if (unix !== null) unixUnlink(unix);
+  // ponytail: polls until the last connection ends; a wait group would wake at once.
+  while (live.count.load() > 0) await sleep(10);
+  // The last requests' spans go out before finished settles, since the program may end right after.
+  if (limits.trace && __traceOn()) await __traceSend();
+  ended.close();
+}
+
+declare function fsh_rt_budget_new(maxBytes: i64, maxTasks: i64, maxCpuMs: i64): i64;
+declare function fsh_rt_budget_enter(budget: i64): void;
+declare function fsh_rt_budget_over(budget: i64): i64;
+declare function fsh_rt_budget_release(budget: i64): void;
+declare function fsh_rt_restart_ready(): void;
+declare function fsh_rt_restart_spawn(port: i64): i64;
+declare function fsh_rt_restart_wait(fd: i64, ms: i64): i64;
+declare function fsh_rt_signal_listen(n: i64): i64;
+declare function fsh_rt_signal_count(n: i64): i64;
+declare function fsh_rt_signal_name(n: i64): Ptr<u8>;
+
+// Each SIGUSR2 while the server runs starts the program again on its listener, and once the new
+// process listens, stops this one's accepting through done.
+// ponytail: looks for the signal every 100 ms; a wake from the signal's thread would be sooner.
+async function __serveRestarts(port: i64, done: AbortController, stop: AbortSignal): Promise<void> {
+  let usr2: i64 = 0;
+  for (let n: i64 = 1; n < 65; n++) if (unsafe { !fsh_rt_signal_name(n).isNull() && fromCString(fsh_rt_signal_name(n)) === "SIGUSR2" }) usr2 = n;
+  let seen = unsafe { fsh_rt_signal_listen(usr2) };
+  while (true) {
+    try {
+      await sleep(100, stop);
+    } catch (e) {
+      return;
+    }
+    const now = unsafe { fsh_rt_signal_count(usr2) };
+    if (now <= seen) continue;
+    seen = now;
+    const ready = unsafe { fsh_rt_restart_spawn(port) };
+    if (ready < 0) {
+      console.error("serve: the program couldn't be started again for a restart, so this one keeps serving");
+      continue;
+    }
+    const said = await spawnBlocking(() => unsafe { fsh_rt_restart_wait(ready, 60000) });
+    if (said === 1) {
+      done.abort();
+      return;
+    }
+    console.error(said === 0 ? "serve: the new process ended before it listened, so this one keeps serving" : "serve: the new process didn't listen within a minute and was stopped, so this one keeps serving");
+  }
+}
+
+// An address range serve's trustProxy names: its eight 16-bit pieces and how many leading bits
+// of them an address must share to be in it.
+type __ipRange = { pieces: i64[]; bits: i64 };
+
+// trustProxy's entries as ranges, each an address or a CIDR range; serve refuses any other text.
+function __ipRanges(given: string[] | null): __ipRange[] throws IoError {
+  let ranges: __ipRange[] = [];
+  if (given === null) return ranges;
+  for (const entry of given) {
+    const slash = entry.indexOf("/");
+    const text = slash < 0 ? entry : entry.slice(0, slash);
+    const pieces = __ipPieces(text);
+    const v4 = !text.includes(":");
+    const most: i64 = v4 ? 32 : 128;
+    let bits = most;
+    if (slash >= 0) {
+      const count = entry.slice(slash + 1);
+      bits = count.length > 0 && count.length <= 3 ? Http1.digits(count) : -1;
+    }
+    if (pieces.length === 0 || bits < 0 || bits > most) throw new IoError("serve's trustProxy has '" + entry + "', which isn't an IP address or a CIDR range like '10.0.0.0/8' or 'fd00::/8'");
+    ranges.push({ pieces: pieces, bits: v4 ? bits + 96 : bits });
+  }
+  return ranges;
+}
+
+// An IP address's eight 16-bit pieces, an IPv4 one as IPv4-mapped IPv6 so either form of it
+// matches, or none when the text is neither.
+function __ipPieces(text: string): i64[] {
+  if (text.includes(":")) return __urlIpv6(__urlPoints(text));
+  const none: i64[] = [];
+  const parts = text.split(".");
+  if (parts.length !== 4) return none;
+  let address: i64 = 0;
+  for (const part of parts) {
+    // Only plain decimal, as Node's isIPv4 reads one: no octal or hexadecimal parts.
+    if (part.length === 0 || part.length > 3 || (part.length > 1 && part.startsWith("0"))) return none;
+    const n = Http1.digits(part);
+    if (n < 0 || n > 255) return none;
+    address = address * 256 + n;
+  }
+  return [0, 0, 0, 0, 0, 65535, address >> 16, address & 65535];
+}
+
+function __ipTrusted(text: string, ranges: Ref<__ipRange[]>): boolean {
+  const address = __ipPieces(text);
+  if (address.length === 0) return false;
+  for (const range of ranges) {
+    let fits = true;
+    let left = range.bits;
+    for (let i: usize = 0; i < 8 && left > 0; i++) {
+      const shift = left >= 16 ? 0 : 16 - left;
+      if ((address[i] >> shift) !== (range.pieces[i] >> shift)) fits = false;
+      left -= 16;
+    }
+    if (fits) return true;
+  }
+  return false;
+}
+
+// The client's address, as Express's trust proxy finds it: from the peer back through each
+// X-Forwarded-For hop, right to left, the first that isn't trusted, or the leftmost when all are.
+// The header is read only when some proxy is trusted, since any client can send it.
+function __clientAddr(peer: string, headers: Ref<Headers>, trusted: Ref<__ipRange[]>): string {
+  if (trusted.length === 0) return peer;
+  const forwarded = headers.get("x-forwarded-for");
+  if (forwarded === null) return peer;
+  const hops = forwarded.split(",");
+  let address = peer;
+  let at = hops.length;
+  while (at > 0 && __ipTrusted(address, trusted)) {
+    at--;
+    address = hops[at].trim();
+  }
+  return address;
+}
+
+// What a request's head says: its request line and headers.
+class HttpHead {
+  method: string;
+  target: string;
+  version: string;
+  headers: Headers;
+  constructor(method: string, target: string, version: string, headers: Headers) {
+    this.method = method;
+    this.target = target;
+    this.version = version;
+    this.headers = headers;
+  }
+}
+
+// One connection's requests, one after another while both sides keep it open. A request's head
+// must arrive within headerTimeout of the connection opening or the last response, and with no
+// byte of it yet the connection also closes after idleTimeout; a body must keep arriving, with
+// no gap between reads longer than idleTimeout. A request that stalls once begun gets a 408.
+async function serveConnection(conn: TcpStream, handler: ServeHandler, host: string, stop: AbortSignal, limits: __serveLimits): Promise<void> {
+  let buffer: u8[] = [];
+  try {
+    // A client speaking HTTP/2, by prior knowledge or once ALPN chose it, opens with its preface.
+    const opening = await Http1.readBy(conn, stop, Http1.sooner(Http1.after(limits.headerTimeout), Http1.after(limits.idleTimeout)));
+    if (opening === null || opening.length === 0) return;
+    buffer = opening;
+    if (Http2.prefaceSoFar(buffer)) {
+      await Http2.serve(conn, buffer, handler, host, stop, limits);
+      return;
+    }
+    while (true) {
+      buffer = Http1.skipBlank(buffer);
+      const headBy = Http1.after(limits.headerTimeout);
+      const idleBy = Http1.after(limits.idleTimeout);
+      let end = Http1.headEnd(buffer, 0);
+      while (end < 0) {
+        // A head may take 16 KiB.
+        if ((buffer.length as i64) > 16384) { await Http1.refuse(conn, 431); return; }
+        const started = buffer.length > 0;
+        const got = await Http1.readBy(conn, stop, started ? headBy : Http1.sooner(headBy, idleBy));
+        if (got === null) {
+          if (started) await Http1.refuse(conn, 408);
+          return;
+        }
+        if (got.length === 0) return;
+        const from = buffer.length as i64 - 3;
+        Http1.append(buffer, got);
+        buffer = Http1.skipBlank(buffer);
+        end = Http1.headEnd(buffer, from < 0 ? 0 : from);
+      }
+      if (end > 16384) { await Http1.refuse(conn, 431); return; }
+      const head = Http1.parseHead(new TextDecoder().decode(Http1.take(buffer, 0, end)));
+      if (head === null) { await Http1.refuse(conn, 400); return; }
+      buffer = Http1.take(buffer, end + 4, buffer.length as i64);
+      const coding = head.headers.get("transfer-encoding");
+      const refusal = coding === null ? 0 : Http1.codingRefusal(coding, head);
+      if (refusal > 0) { await Http1.refuse(conn, refusal); return; }
+      const length = coding === null ? Http1.contentLength(head.headers) : 0;
+      if (length < 0) { await Http1.refuse(conn, 400); return; }
+      if (length > limits.maxBodySize) { await Http1.refuse(conn, 413); return; }
+      // The Host header names the server and nothing else, and HTTP/1.1 requires one.
+      let authority = host;
+      const named = head.headers.get("host");
+      if (named !== null) authority = named;
+      if ((named === null && head.version === "HTTP/1.1") || !Http1.isHost(authority)) { await Http1.refuse(conn, 400); return; }
+      const expect = head.headers.get("expect");
+      if ((length > 0 || coding !== null) && head.version === "HTTP/1.1" && expect !== null && expect.toLowerCase() === "100-continue") {
+        await conn.write(new TextEncoder().encode("HTTP/1.1 100 Continue\r\n\r\n"), AbortSignal.timeout(30000));
+      }
+      let body: u8[] = [];
+      if (coding !== null) {
+        const read = await Http1.unchunk(conn, buffer, body, stop, limits);
+        if (read > 0) await Http1.refuse(conn, read);
+        if (read !== 0) return;
+      } else {
+        while ((buffer.length as i64) < length) {
+          const got = await Http1.readBy(conn, stop, Http1.after(limits.idleTimeout));
+          if (got === null) { await Http1.refuse(conn, 408); return; }
+          if (got.length === 0) return;
+          Http1.append(buffer, got);
+        }
+        // The buffer becomes the body, so a large one isn't copied; what came after it is kept.
+        body = buffer;
+        buffer = body.splice(length);
+      }
+      const keep = Http1.keepAlive(head);
+      const method = head.method;
+      const version = head.version;
+      // RFC 9110 has Range read for a GET alone.
+      const range = method === "GET" ? head.headers.get("range") : null;
+      const ifRange = head.headers.get("if-range");
+      // While the handler runs, a watcher aborts the request's signal if the client goes away, and
+      // under serve's limits, so does the request's budget going over.
+      const client = new AbortController();
+      const budgeted = limits.requestBytes > 0 || limits.requestTasks > 0 || limits.requestCpuMs > 0;
+      const budget: i64 = budgeted ? unsafe { fsh_rt_budget_new(limits.requestBytes, limits.requestTasks, limits.requestCpuMs) } : 0;
+      const signal = budgeted ? AbortSignal.any([client.signal, __budgetSignal(budget)]) : client.signal;
+      const done = new AbortController();
+      const watching = spawn(Http1.watch(conn.clone(), client, done.signal));
+      // The body is set after, not passed in init, which would copy it.
+      let req = new Request((limits.secure ? "https://" : "http://") + authority + head.target, { method: method, headers: head.headers, signal: signal.clone() });
+      req.__setBody(body);
+      req.remoteAddr = __clientAddr(limits.peer, req.headers, limits.trustProxy);
+      // The request's span is current only while the handler's task is made, which so starts
+      // under it: this task goes on to the connection's next request.
+      let traced: __traceRecord[] = [];
+      let outer: i64[] = [];
+      if (limits.trace && __traceOn()) {
+        outer = __traceWords();
+        traced.push(__traceRequest(req));
+      }
+      // The handler runs as a task of its own, so a panic in it ends only that task: its client
+      // gets a bare 500 and the connection closes, and the server goes on serving.
+      // The budget is entered only while the handler's task is made, which so holds it and hands
+      // it to every task it spawns; the budget's own count is released once the handler answers.
+      let res: Response;
+      try {
+        if (budgeted) unsafe { fsh_rt_budget_enter(budget) };
+        const running = spawn(Http1.handle(handler.clone(), req));
+        if (budgeted) unsafe { fsh_rt_budget_enter(0) };
+        if (traced.length > 0) __traceEnter(outer);
+        res = await running.join();
+      } catch (e) {
+        const spent = Http1.budgetSpent(budget);
+        __traceServed(traced, spent > 0 ? Http1.budgetStatus(spent) : 500);
+        done.abort();
+        await watching;
+        await Http1.send(conn, spent > 0 ? Http1.overBudget(spent) : new Response("", { status: 500 }), false, true, version);
+        return;
+      }
+      const spent = Http1.budgetSpent(budget);
+      if (spent > 0) res = Http1.overBudget(spent);
+      Http1.identify(res, limits.server);
+      Http1.ranged(res, range, ifRange);
+      // The span ends here, before the response is written, so one place ends it however the
+      // response goes out: its status is the handler's, or the 500 an unsendable one becomes.
+      // ponytail: a streamed body's time isn't in the span, and an upgrade refused for its HTTP
+      // version is recorded as the handler's 101; end the span where each response is written if
+      // either matters.
+      if (traced.length > 0) __traceServed(traced, Http1.sendable(res) ? res.status : 500);
+      // A WebSocket route's 101 hands the connection to its session, which keeps it to the end.
+      // Bytes the client sent past the request go to the session, though it shouldn't send any
+      // before the 101.
+      const upgrade = res.__upgrade();
+      if (upgrade !== null && res.status === 101 && Http1.fieldsSendable(res)) {
+        done.abort();
+        const early = await watching;
+        // RFC 6455 upgrades HTTP/1.1 and later only.
+        if (version !== "HTTP/1.1") {
+          await Http1.refuse(conn, 400);
+          return;
+        }
+        Http1.append(buffer, early);
+        const sent = await Http1.put(conn, Http1.headText(res, "connection: Upgrade\r\n", false, "HTTP/1.1"), stop);
+        if (sent) await upgrade(conn.clone(), buffer, stop.clone());
+        return;
+      }
+      const said = res.headers.get("connection");
+      const close = !keep || stop.aborted || spent > 0 || (said !== null && Http1.hasToken(said, "close"));
+      // A streamed body is taken out of the response; one that won't be sent is dropped unstarted.
+      const byteStream = res.__byteStream();
+      if (byteStream !== null && Http1.sendable(res) && res.status !== 204 && res.status !== 304) {
+        let chunks = byteStream.__values();
+        const open = await Http1.streamBytes(conn, res, chunks, method === "HEAD", close, version, signal, stop);
+        done.abort();
+        const early = await watching;
+        if (!open) return;
+        Http1.append(buffer, early);
+        continue;
+      }
+      const stream = res.__stream();
+      if (stream !== null && Http1.sendable(res) && res.status !== 204 && res.status !== 304) {
+        let pieces = stream;
+        const open = await Http1.stream(conn, res, pieces, method === "HEAD", close, version, signal, stop);
+        // The watcher holds the connection too, so it is stopped however the stream ended.
+        done.abort();
+        const early = await watching;
+        if (!open) return;
+        Http1.append(buffer, early);
+        continue;
+      }
+      done.abort();
+      const early = await watching;
+      Http1.append(buffer, early);
+      // A response that can't be sent as it stands, like a header value holding a line break,
+      // goes out as a 500 instead.
+      if (Http1.sendable(res)) await Http1.send(conn, res, method === "HEAD", close, version);
+      else await Http1.send(conn, new Response("Internal Server Error\n", { status: 500 }), false, close, version);
+      if (close) return;
+    }
+  } catch (e) {
+    return;
+  }
+}
+
+// Routes requests by method and path, as Hono and Express do: the first route matching both
+// runs, ':name' segments match any one segment, a last '*' segment matches the rest, a path
+// routed only for other methods gets a 405 with Allow, or a 204 for OPTIONS, and a request no
+// route matches gets a 404 or what notFound's handler gives.
+// ponytail: each request walks every route in order; a tree of segments would scale further.
+// The :name segments of a route's path, each a string, as a handler at that path reads them
+// through req.params.
+type RouteParams<P> = { [K in __RouteParamNames<P>]: string };
+type __RouteParamNames<S> = S extends `${infer A}/${infer B}` ? __RouteParamNames<A> | __RouteParamNames<B> : S extends `:${infer N}` ? N : never;
+
+class Router {
+  private table: shared<__routerTable>;
+  // The innermost next, which runs the routes. Holding a Dyn also keeps a Router from being
+  // cloned, since clones would share one table.
+  private inner: __routerNext;
+
+  constructor() {
+    // Named first: an empty array literal for a field of callables is typed 'never[]'.
+    const handlers: ServeHandler[] = [];
+    const groups: __routerMiddleware[][] = [];
+    const routes: __routerRoutes = { methods: [], paths: [], handlers: handlers, prefixes: [], groups: groups };
+    const middleware: __routerMiddleware[] = [];
+    const missing: ServeHandler[] = [];
+    const table = shared<__routerTable>({ routes: new RwLock<__routerRoutes>(routes), middleware: new RwLock<__routerMiddleware[]>(middleware), notFound: new RwLock<ServeHandler[]>(missing) });
+    const held = table.clone();
+    this.table = table;
+    this.inner = Router.routing(held, 1);
+  }
+
+  // Routes a request from the first route, with no middleware but the routes' own groups', as
+  // its depth-th re-route.
+  private static routing(table: shared<__routerTable>, depth: i64): __routerNext {
+    return async (r: Request) => {
+      const res = await Router.dispatch(table.clone(), r, 0, depth);
+      return res;
+    };
+  }
+
+  // Wraps every route and the 404, whenever it is added; the first added runs outermost.
+  use(this: Mut<this>, middleware: __routerMiddleware) { this.table.middleware.update((m) => { m.push(middleware); }); }
+
+  // The handler answering what no route takes, in place of the plain 404, as Hono's app.notFound.
+  notFound(this: Mut<this>, handler: ServeHandler) {
+    this.table.notFound.update((n) => {
+      n.splice(0);
+      n.push(handler);
+    });
+  }
+
+  get(this: Mut<this>, path: string, handler: ServeHandler) { this.add("GET", path, handler); }
+  post(this: Mut<this>, path: string, handler: ServeHandler) { this.add("POST", path, handler); }
+  put(this: Mut<this>, path: string, handler: ServeHandler) { this.add("PUT", path, handler); }
+  patch(this: Mut<this>, path: string, handler: ServeHandler) { this.add("PATCH", path, handler); }
+  delete(this: Mut<this>, path: string, handler: ServeHandler) { this.add("DELETE", path, handler); }
+  // A route for every method.
+  all(this: Mut<this>, path: string, handler: ServeHandler) { this.add("", path, handler); }
+
+  // A route for a method, in any case, or a router mounted under a path prefix, as Hono's
+  // app.route does: its routes join this one's in place, under the prefix, its middleware
+  // running inside this one's for its routes alone.
+  route(this: Mut<this>, method: string, path: string, handler: ServeHandler): void;
+  route(this: Mut<this>, prefix: string, router: Router): void;
+  route(this: Mut<this>, a: string, b: string | Router, ...handler: ServeHandler[]): void {
+    if (typeof b !== "string") {
+      this.mount(a, b);
+      return;
+    }
+    for (const h of handler) this.add(a, b, h.clone());
+  }
+
+  // Every route in the order it was added, a mounted router's at its path under the prefix. As
+  // Hono's app.routes, a route for every method is "ALL"; a static route is a prefix.
+  routes(): { method: string; path: string; prefix: boolean }[] {
+    return this.table.routes.read((t) => {
+      let out: { method: string; path: string; prefix: boolean }[] = [];
+      for (let i = 0; i < t.paths.length; i++) {
+        const path = t.paths[i].join("/");
+        const method: string = t.methods[i] === "" ? "ALL" : t.methods[i].clone();
+        out.push({ method: method, path: path === "" ? "/" : path, prefix: t.prefixes[i] });
+      }
+      return out;
+    });
+  }
+
+  // A path without a leading '/' gets one.
+  private add(this: Mut<this>, method: string, path: string, handler: ServeHandler) {
+    const upper = method.toUpperCase();
+    const split = (path.startsWith("/") ? path : "/" + path).split("/");
+    const none: __routerMiddleware[] = [];
+    this.table.routes.update((t) => {
+      t.methods.push(upper);
+      t.paths.push(split);
+      t.handlers.push(handler);
+      t.prefixes.push(false);
+      t.groups.push(none);
+    });
+  }
+
+  // Adds each of a child's routes at its path below the prefix, the child's '/' being the prefix
+  // itself. A static route's handler sees the path with the prefix taken off, as it would unmounted.
+  private mount(this: Mut<this>, prefix: string, child: Router) {
+    let base = (prefix.startsWith("/") ? prefix : "/" + prefix).split("/");
+    if (base.length > 1 && base[base.length - 1] === "") base.pop();
+    const drop = base.length as i64;
+    const outer = child.table.middleware.read((all) => all.map((m) => m.clone()));
+    const t = child.table.routes.read((t) => ({ methods: t.methods.clone(), paths: t.paths.clone(), handlers: t.handlers.map((h) => h.clone()), prefixes: t.prefixes.clone(), groups: t.groups.map((g) => g.map((m) => m.clone())) }));
+    for (let i = 0; i < t.paths.length; i++) {
+      const own = t.paths[i].clone();
+      const path = own.length === 2 && own[1] === "" && drop > 1 ? base.clone() : base.concat(own.slice(1));
+      let group = outer.map((m) => m.clone());
+      for (const m of t.groups[i]) group.push(m.clone());
+      let handler = t.handlers[i].clone();
+      if (t.prefixes[i]) {
+        const inner = handler;
+        handler = async (r: Request) => {
+          let moved = r;
+          moved.path = "/" + moved.path.split("/").slice(drop).join("/");
+          const res = await inner(moved);
+          return res;
+        };
+      }
+      const method = t.methods[i].clone();
+      const prefixed = t.prefixes[i];
+      this.table.routes.update((mine) => {
+        mine.methods.push(method);
+        mine.paths.push(path);
+        mine.handlers.push(handler);
+        mine.prefixes.push(prefixed);
+        mine.groups.push(group);
+      });
+    }
+  }
+
+  // Serves the files under root at the paths below prefix, for GET and HEAD. A path that isn't
+  // a readable regular file inside root, after symlinks are resolved, is answered 404.
+  // Serves at path the OpenAPI document of the program's routes, as fishc openapi writes it,
+  // made while the program is compiled, so it describes the handlers this binary holds.
+  openapi(this: Mut<this>, path: string) { this.add("GET", path, async (_req: Request) => __routerOpenapi()); }
+
+  // Serves at path an HTML page of the program's routes with their request and response types,
+  // rendered from its OpenAPI document while the program is compiled: markup with no script.
+  docs(this: Mut<this>, path: string) { this.add("GET", path, async (_req: Request) => __routerDocs()); }
+
+  static(this: Mut<this>, prefix: string, root: string, options?: StaticOptions) {
+    const settings = __staticOptionsOf(options);
+    let split = (prefix.startsWith("/") ? prefix : "/" + prefix).split("/");
+    if (split.length > 1 && split[split.length - 1] === "") split.pop();
+    const skip = split.length;
+    const none: __routerMiddleware[] = [];
+    const handler: ServeHandler = async (req: Request) => {
+      const res = await __staticResponse(req, skip, root.clone(), settings.clone());
+      return res;
+    };
+    this.table.routes.update((t) => {
+      t.methods.push("GET");
+      t.paths.push(split);
+      t.handlers.push(handler);
+      t.prefixes.push(true);
+      t.groups.push(none);
+    });
+  }
+
+  // A WebSocket route at a path, for GET: a request asking to upgrade gets a 101, and the handler
+  // then has the connection's messages and sends on it until it returns, which closes it with
+  // 1000 unless it was closed already. The route runs inside middleware as any route does, so
+  // middleware can refuse a request with an ordinary response before anything is upgraded.
+  ws(this: Mut<this>, path: string, handler: (ws: ServerWebSocket, req: Request) => Promise<void>, options?: WebSocketOptions) {
+    const limits = __wsLimitsOf(options);
+    const route: ServeHandler = async (req: Request) => {
+      let res = __wsHandshake(req);
+      if (res.status !== 101) return res;
+      const run = handler.clone();
+      const kept = limits.clone();
+      const session: __wsUpgrade = async (conn: TcpStream, start: u8[], stop: AbortSignal) => {
+        await __wsSession(conn, start, stop, kept.clone(), run.clone(), req.clone());
+      };
+      res.__upgradeWith(session);
+      return res;
+    };
+    this.add("GET", path, route);
+  }
+
+  // The response the middleware give around the routes. Each next is built from the one inside
+  // it, innermost first, so no call of the chain awaits itself.
+  async handle(req: Request): Promise<Response> {
+    // The route is found and its :params decoded once, before any middleware runs, so one that
+    // isn't percent-encoded UTF-8 is refused before middleware sees the request.
+    const path = req.path.clone();
+    const method = req.method.clone();
+    const have = path.split("/");
+    const found = this.table.routes.read((t) => Router.find(t, method, have, 0));
+    const missed = this.table.clone();
+    let handler: ServeHandler = async (r: Request) => {
+      const res = await Router.missed(missed.clone(), r);
+      return res;
+    };
+    let params: string[] = [];
+    let prefix = false;
+    let after: usize = 0;
+    let group: __routerMiddleware[] = [];
+    if (found !== null) {
+      const decoded = Router.decoded(found.params);
+      if (decoded === null) return new Response("Bad Request\n", { status: 400 });
+      params = decoded;
+      handler = found.handler;
+      prefix = found.prefix;
+      after = found.next;
+      group = found.group;
+    }
+    const table = this.table.clone();
+    // A middleware that changed the path or method has its request routed again.
+    const again = this.inner.clone();
+    let next: __routerNext = async (r: Request) => {
+      if (r.path !== path || r.method !== method) {
+        const res = await again(r);
+        return res;
+      }
+      if (!prefix) {
+        const res = await Router.run(handler.clone(), group.map((m) => m.clone()), params.clone(), again.clone(), r);
+        return res;
+      }
+      // A static route's 404 is a miss, passed on to the routes after it.
+      const res = await Router.run(handler.clone(), group.map((m) => m.clone()), params.clone(), again.clone(), r.clone());
+      if (res.status !== 404) return res;
+      const rest = await Router.dispatch(table.clone(), r, after, 0);
+      return rest;
+    };
+    let chain = this.table.middleware.read((all) => all.map((m) => m.clone()));
+    while (chain.length > 0) {
+      const m = chain.pop()!;
+      const inner = next;
+      next = async (r: Request) => {
+        const res = await m(r, inner.clone());
+        return res;
+      };
+    }
+    const res = await next(req);
+    return res;
+  }
+
+  // The response of the first route from index start that matches; a HEAD request may run a GET
+  // route, and a static route's 404 is a miss, passed on to the routes after it.
+  // Group middleware that keep rewriting each other's paths are stopped with a 500 after a few
+  // re-routes, before the recursion overflows the stack and takes the server down.
+  private static async dispatch(table: shared<__routerTable>, req: Request, start: usize, depth: i64): Promise<Response> {
+    if (depth > 10) return new Response("Internal Server Error\n", { status: 500 });
+    const have = req.path.split("/");
+    const method = req.method.clone();
+    let from = start;
+    while (true) {
+      const at = from;
+      const found = table.routes.read((t) => Router.find(t, method, have, at));
+      if (found === null) {
+        const res = await Router.missed(table.clone(), req);
+        return res;
+      }
+      const params = Router.decoded(found.params);
+      if (params === null) return new Response("Bad Request\n", { status: 400 });
+      const again = Router.routing(table.clone(), depth + 1);
+      if (!found.prefix) {
+        const res = await Router.run(found.handler, found.group, params, again, req);
+        return res;
+      }
+      const res = await Router.run(found.handler, found.group, params, again, req.clone());
+      if (res.status !== 404) return res;
+      from = found.next;
+    }
+  }
+
+  // The response of a route's handler inside the middleware of the routers mounted around it,
+  // the first outermost. One of them that changes the path or method has the request routed again.
+  private static async run(handler: ServeHandler, group: __routerMiddleware[], params: string[], again: __routerNext, req: Request): Promise<Response> {
+    const path = req.path.clone();
+    const method = req.method.clone();
+    let next: __routerNext = async (r: Request) => {
+      if (r.path !== path || r.method !== method) {
+        const res = await again(r);
+        return res;
+      }
+      let routed = r;
+      routed.params = params.clone();
+      const res = await handler(routed);
+      return res;
+    };
+    let chain = group;
+    while (chain.length > 0) {
+      const m = chain.pop()!;
+      const inner = next;
+      next = async (r: Request) => {
+        const res = await m(r, inner.clone());
+        return res;
+      };
+    }
+    const res = await next(req);
+    return res;
+  }
+
+  // The answer for a request no route takes: a 405 naming the methods its path is routed for, a
+  // 204 for OPTIONS there, else notFound's handler or a 404.
+  private static async missed(table: shared<__routerTable>, req: Request): Promise<Response> {
+    const have = req.path.split("/");
+    let allowed = table.routes.read((t) => Router.allowed(t, have));
+    if (allowed.length > 0) {
+      allowed.push("OPTIONS");
+      let res = req.method === "OPTIONS" ? new Response(null, { status: 204 }) : new Response("Method Not Allowed\n", { status: 405 });
+      res.headers.set("allow", allowed.join(", "));
+      return res;
+    }
+    let own = table.notFound.read((n) => n.map((h) => h.clone()));
+    if (own.length === 0) return new Response("Not Found\n", { status: 404 });
+    const handler = own.pop()!;
+    const res = await handler(req);
+    return res;
+  }
+
+  // The methods of the routes taking a path, in the order they were added, HEAD after GET. A
+  // static route's path is a prefix it may pass on, so it names none.
+  private static allowed(t: Ref<__routerRoutes>, have: Ref<string[]>): string[] {
+    let out: string[] = [];
+    for (let i = 0; i < t.paths.length; i++) {
+      if (t.prefixes[i] || Router.match(t.paths[i], have, false) === null) continue;
+      const m = t.methods[i].clone();
+      if (!out.includes(m)) out.push(m.clone());
+      if (m === "GET" && !out.includes("HEAD")) out.push("HEAD");
+    }
+    return out;
+  }
+
+  // The first route from index start taking a method and path, its handler cloned, with the
+  // :params it reads, whether it is a prefix route, and the index after it.
+  private static find(t: Ref<__routerRoutes>, method: string, have: Ref<string[]>, start: usize): { handler: ServeHandler; params: string[]; prefix: boolean; next: usize; group: __routerMiddleware[] } | null {
+    const head = method === "HEAD";
+    for (let i = start; i < t.paths.length; i++) {
+      const want = t.methods[i];
+      if (want !== "" && want !== method && !(head && want === "GET")) continue;
+      const found = Router.match(t.paths[i], have, t.prefixes[i]);
+      if (found !== null) return { handler: t.handlers[i].clone(), params: found, prefix: t.prefixes[i], next: i + 1, group: t.groups[i].map((m) => m.clone()) };
+    }
+    return null;
+  }
+
+  // The router with state its handlers and middleware are given, as axum's with_state: each
+  // request gets a clone, so the state is a handle such as a pool or a shared<T>.
+  state<S>(this: Own<this>, state: S): StateRouter<S> {
+    return new StateRouter<S>(this, __devKeep(state));
+  }
+
+  // The router as the handler serve takes; the handler owns it.
+  handler(this: Own<this>): ServeHandler {
+    const router = this;
+    return async (req: Request) => {
+      const res = await router.handle(req);
+      return res;
+    };
+  }
+
+  // The :params with their values percent-decoded, or null when one doesn't decode.
+  static decoded(params: Ref<string[]>): string[] | null {
+    let out: string[] = [];
+    for (let i: usize = 0; i + 1 < params.length; i += 2) {
+      const value = __urlDecodeStrict(params[i + 1]);
+      if (value === null) return null;
+      out.push(params[i]);
+      out.push(value);
+    }
+    return out;
+  }
+
+  // The :params a route's segments take from a path's, or null when they don't match. A prefix
+  // route matches a path with more segments than its own, and a last '*' segment takes the rest
+  // of the path, none included, as the param '*'.
+  static match(want: Ref<string[]>, have: Ref<string[]>, prefix: boolean): string[] | null {
+    const rest = want.length > 1 && want[want.length - 1] === "*";
+    const fixed = rest ? want.length - 1 : want.length;
+    if (prefix || rest ? have.length < fixed : want.length !== have.length) return null;
+    let params: string[] = [];
+    for (let i = 0; i < fixed; i++) {
+      if (want[i].startsWith(":")) {
+        if (have[i].length === 0) return null;
+        params.push(want[i].slice(1));
+        params.push(have[i]);
+      } else if (want[i] !== have[i]) return null;
+    }
+    if (rest) {
+      params.push("*");
+      params.push(have.slice(fixed as i64).join("/"));
+    }
+    return params;
+  }
+}
+
+// The state a StateRouter is given. Under fishc dev, codegen makes this the state the host kept from
+// the first load of the handlers, so it outlives a reload; anywhere else it is the state given.
+function __devKeep<S>(state: S): S {
+  return state;
+}
+
+// A Router whose handlers take (req, state) and whose middleware take (req, state, next).
+class StateRouter<S> {
+  private router: Router;
+  private held: S;
+
+  constructor(router: Router, held: S) {
+    this.router = router;
+    this.held = held;
+  }
+
+  use(this: Mut<this>, middleware: (req: Request, state: S, next: __routerNext) => Promise<Response>) {
+    const state = shared(this.held.clone());
+    this.router.use(async (req: Request, next: __routerNext) => {
+      const res = await middleware(req, state.update((s) => s.clone()), next);
+      return res;
+    });
+  }
+
+  get(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>) { this.router.get(path, this.bound(handler)); }
+  post(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>) { this.router.post(path, this.bound(handler)); }
+  put(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>) { this.router.put(path, this.bound(handler)); }
+  patch(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>) { this.router.patch(path, this.bound(handler)); }
+  delete(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>) { this.router.delete(path, this.bound(handler)); }
+  all(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>) { this.router.all(path, this.bound(handler)); }
+  route(this: Mut<this>, method: string, path: string, handler: (req: Request, state: S) => Promise<Response>) { this.router.route(method, path, this.bound(handler)); }
+
+  notFound(this: Mut<this>, handler: (req: Request, state: S) => Promise<Response>) { this.router.notFound(this.bound(handler)); }
+
+  // A plain router's routes under a prefix, as Router.route mounts one.
+  mount(this: Mut<this>, prefix: string, child: Router) { this.router.route(prefix, child); }
+
+  static(this: Mut<this>, prefix: string, root: string, options?: StaticOptions) { this.router.static(prefix, root, options); }
+
+  openapi(this: Mut<this>, path: string) { this.router.openapi(path); }
+
+  docs(this: Mut<this>, path: string) { this.router.docs(path); }
+
+  routes(): { method: string; path: string; prefix: boolean }[] { return this.router.routes(); }
+
+  async handle(req: Request): Promise<Response> {
+    const res = await this.router.handle(req);
+    return res;
+  }
+
+  // The routes already hold their own clones of the state, so the router alone answers; an async
+  // closure can't hold the state, which may have a disposer.
+  handler(this: Own<this>): ServeHandler {
+    return this.router.handler();
+  }
+
+  // The state is held through a shared, since an async closure can't hold a value with a disposer,
+  // such as a Database, itself; each request is given its own clone.
+  private bound(this: Ref<this>, handler: (req: Request, state: S) => Promise<Response>): ServeHandler {
+    const state = shared(this.held.clone());
+    return async (req: Request) => {
+      const res = await handler(req, state.update((s) => s.clone()));
+      return res;
+    };
+  }
+}
+
+// What the checker writes around a route's handler that says its types: a 400 saying why the
+// body isn't the JSON its type reads, a 204 for a handler giving nothing, what a handler gives as
+// JSON or as its own response, and the response for what it throws, chosen by the error's type.
+function __routerRefused(message: string): Response {
+  return new Response(message, { status: 400 });
+}
+
+function __routerEmpty(): Response {
+  return new Response(null, { status: 204 });
+}
+
+// The value is written here, not handed on to Response.json: a second generic function would
+// write it as the type's layout, an empty optional field as null where the type leaves it out.
+function __routerJson<T>(data: Ref<T>): Response {
+  let res = new Response(JSON.stringify(data));
+  res.headers.set("content-type", "application/json");
+  return res;
+}
+
+function __routerInto(value: IntoResponse): Response {
+  return value.intoResponse();
+}
+
+function __routerOpenapi(): Response {
+  let res = new Response(__openapiDocument());
+  res.headers.set("content-type", "application/json");
+  return res;
+}
+
+// The program's OpenAPI document. Its text differs per program, so the build counts this function
+// as the program's own, keeping std's part the same whatever the routes are.
+function __openapiDocument(): string {
+  return __openapiText();
+}
+
+// Codegen writes the document's text in place of this call.
+function __openapiText(): string {
+  return "{}";
+}
+
+function __routerDocs(): Response {
+  let res = new Response(__docsPage());
+  res.headers.set("content-type", "text/html; charset=utf-8");
+  return res;
+}
+
+// The program's docs page, its own as the OpenAPI document is.
+function __docsPage(): string {
+  return __docsText();
+}
+
+// Codegen writes the page's markup in place of this call.
+function __docsText(): string {
+  return "";
+}
+
+function __routerGiven(res: Response): Response {
+  return res;
+}
+
+function __routerText(message: string): Response {
+  return new Response(message, { status: 500 });
+}
+
+// The error is dropped unread: its message may say what a client shouldn't see.
+function __routerFailed<E>(_error: E): Response {
+  let res = new Response("{\"error\":\"Internal Server Error\"}", { status: 500 });
+  res.headers.set("content-type", "application/json");
+  return res;
+}
+
+// What Router.static takes beside its prefix and root: the Cache-Control its files are served
+// with, the file a directory gives in place of index.html, and the file below root a path no file
+// answers gets instead of a 404, as a single-page app serves its index.html for every route.
+type StaticOptions = { cacheControl?: string; index?: string; fallback?: string };
+type __staticOptions = { cacheControl: string | null; index: string; fallback: string | null };
+
+function __staticOptionsOf(options: StaticOptions | null): __staticOptions {
+  let settings: __staticOptions = { cacheControl: null, index: "index.html", fallback: null };
+  if (options === null) return settings;
+  settings.cacheControl = options.cacheControl;
+  const index = options.index;
+  if (index !== null) settings.index = index;
+  settings.fallback = options.fallback;
+  return settings;
+}
+
+// The response Router.static gives a request: the file below root its path names past the
+// route's skip segments, a directory's index file, the fallback file, or a 404 for anything else.
+// A 304 answers an If-None-Match naming the file's ETag or, with none, an If-Modified-Since no
+// earlier than its modification, as RFC 9110 orders them.
+async function __staticResponse(req: Request, skip: usize, root: string, options: __staticOptions): Promise<Response> {
+  const parts = __staticParts(req.path, skip);
+  let found: [string, i64, i64] | null = null;
+  if (parts !== null) {
+    const wanted: string[] = parts;
+    const index = options.index.clone();
+    const kept = root.clone();
+    found = await spawnBlocking(() => __staticFind(kept, wanted, index));
+  }
+  const fallback = options.fallback;
+  if (found === null && fallback !== null) {
+    let named: string[] = [];
+    for (const part of fallback.split("/")) {
+      if (part !== "") named.push(part);
+    }
+    const index = options.index.clone();
+    found = await spawnBlocking(() => __staticFind(root, named, index));
+  }
+  // A let that was assigned isn't narrowed, so the null check is on a constant.
+  const hit = found;
+  if (hit === null) return __staticMissing();
+  const [path, size, mtime] = hit;
+  const tag = "W/\"" + __staticHex(size) + "-" + __staticHex(mtime) + "\"";
+  let headers = new Headers();
+  headers.set("etag", tag);
+  headers.set("last-modified", new Date(mtime).toUTCString());
+  const cache = options.cacheControl;
+  if (cache !== null) headers.set("cache-control", cache);
+  const asked = req.headers.get("if-none-match");
+  if (asked !== null && __staticMatches(asked, tag)) return new Response(null, { status: 304, headers: headers });
+  const since = req.headers.get("if-modified-since");
+  if (asked === null && since !== null) {
+    const at = __staticDate(since);
+    // Last-Modified is in whole seconds, so the file's time is compared at that precision.
+    if (at !== null && mtime - ((mtime % 1000) + 1000) % 1000 <= at) return new Response(null, { status: 304, headers: headers });
+  }
+  headers.set("content-type", __staticType(path));
+  headers.set("accept-ranges", "bytes");
+  try {
+    const bytes = await fileRead(path);
+    return new Response(bytes, { headers: headers });
+  } catch (e) {
+    return __staticMissing();
+  }
+}
+
+// The segments of a path past skip, each percent-decoded before it is checked, so an encoded
+// slash, dot or NUL is refused like a plain one; null when one is refused.
+function __staticParts(path: string, skip: usize): string[] | null {
+  const segments = path.split("/");
+  let parts: string[] = [];
+  for (let i = skip; i < segments.length; i++) {
+    const part = __urlDecodeStrict(segments[i]);
+    if (part === null) return null;
+    // A trailing slash is kept, so it names only a directory; an empty segment anywhere else is
+    // refused.
+    if (part === "" && i + 1 === segments.length) {
+      parts.push(part);
+      continue;
+    }
+    // A leading dot refuses '.', '..' and hidden files such as '.env'.
+    if (part === "" || part.startsWith(".") || part.includes("/") || part.includes("\\") || part.includes("\0")) return null;
+    parts.push(part);
+  }
+  return parts;
+}
+
+// The time an IMF-fixdate, as HTTP writes dates, names in milliseconds, or null for other text.
+// ponytail: RFC 850 and asctime dates, which RFC 9110 asks recipients to read too, count as no
+// date, so a client sending one gets the whole file; parse them here if one turns up.
+function __staticDate(text: string): i64 | null {
+  const p = text.trim().split(" ");
+  if (p.length !== 6 || p[5] !== "GMT") return null;
+  const month = "Jan,Feb,Mar,Apr,May,Jun,Jul,Aug,Sep,Oct,Nov,Dec".split(",").indexOf(p[2]) as i64;
+  const clock = p[4].split(":");
+  if (month < 0 || clock.length !== 3 || p[1].length !== 2 || p[3].length !== 4) return null;
+  const day = Http1.digits(p[1]);
+  const year = Http1.digits(p[3]);
+  const hour = Http1.digits(clock[0]);
+  const minute = Http1.digits(clock[1]);
+  const second = Http1.digits(clock[2]);
+  if (day < 1 || day > 31 || year < 1 || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 60) return null;
+  // Howard Hinnant's days_from_civil, with March as the year's first month.
+  const y = month < 2 ? year - 1 : year;
+  const era = y / 400;
+  const yoe = y - era * 400;
+  const mp = month < 2 ? month + 10 : month - 2;
+  const doy = (153 * mp + 2) / 5 + day - 1;
+  const doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  const days = era * 146097 + doe - 719468;
+  return (((days * 24 + hour) * 60 + minute) * 60 + second) * 1000;
+}
+
+function __staticMissing(): Response {
+  return new Response("Not Found\n", { status: 404 });
+}
+
+function __staticHex(n: i64): string {
+  const digits = "0123456789abcdef";
+  let out = "";
+  let rest = n < 0 ? 0 : n;
+  while (true) {
+    out = digits[(rest % 16) as usize] + out;
+    rest = rest / 16;
+    if (rest === 0) return out;
+  }
+}
+
+// The real path, size and modification time in milliseconds of the regular file root and parts
+// name, or of the index file of the directory they name, or null when there is none inside root.
+// ponytail: the file is checked, then opened by its real path; a symlink swapped in between could
+// still be followed, which opening each segment with O_NOFOLLOW would close.
+function __staticFind(root: string, parts: Ref<string[]>, index: string): [string, i64, i64] | null {
+  try {
+    const base = pathReal(root);
+    const inside = base.endsWith("/") ? base : base + "/";
+    let path = inside + parts.join("/");
+    let stat = pathStat(path, true);
+    if (stat[3] === 2) {
+      path = (path.endsWith("/") ? path : path + "/") + index;
+      stat = pathStat(path, true);
+    }
+    if (stat[3] !== 1) return null;
+    const real = pathReal(path);
+    if (!real.startsWith(inside)) return null;
+    // A link inside root can name a hidden file the request's own segments never spelled.
+    for (const part of real.slice(inside.length as i64).split("/")) {
+      if (part.startsWith(".")) return null;
+    }
+    return [real, stat[0], Math.floor(stat[2]) as i64];
+  } catch (e) {
+    return null;
+  }
+}
+
+// Whether an If-None-Match header names the ETag, compared weakly as RFC 9110 says for GET.
+function __staticMatches(asked: string, tag: string): boolean {
+  const strong = tag.slice(2);
+  for (const each of asked.split(",")) {
+    const t = each.trim();
+    if (t === "*" || t === tag || t === strong) return true;
+  }
+  return false;
+}
+
+// The Content-Type for a file's extension, text types in UTF-8.
+function __staticType(path: string): string {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const dot = name.lastIndexOf(".");
+  const ext = dot <= 0 ? "" : name.slice(dot + 1).toLowerCase();
+  const text = "; charset=utf-8";
+  if (ext === "html" || ext === "htm") return "text/html" + text;
+  if (ext === "css") return "text/css" + text;
+  if (ext === "js" || ext === "mjs") return "text/javascript" + text;
+  if (ext === "json" || ext === "map") return "application/json" + text;
+  if (ext === "txt") return "text/plain" + text;
+  if (ext === "md") return "text/markdown" + text;
+  if (ext === "csv") return "text/csv" + text;
+  if (ext === "xml") return "application/xml" + text;
+  if (ext === "svg") return "image/svg+xml" + text;
+  if (ext === "png") return "image/png";
+  if (ext === "jpg" || ext === "jpeg") return "image/jpeg";
+  if (ext === "gif") return "image/gif";
+  if (ext === "webp") return "image/webp";
+  if (ext === "avif") return "image/avif";
+  if (ext === "ico") return "image/x-icon";
+  if (ext === "woff") return "font/woff";
+  if (ext === "woff2") return "font/woff2";
+  if (ext === "ttf") return "font/ttf";
+  if (ext === "otf") return "font/otf";
+  if (ext === "pdf") return "application/pdf";
+  if (ext === "wasm") return "application/wasm";
+  if (ext === "zip") return "application/zip";
+  if (ext === "mp4") return "video/mp4";
+  if (ext === "webm") return "video/webm";
+  if (ext === "mp3") return "audio/mpeg";
+  if (ext === "wav") return "audio/wav";
+  return "application/octet-stream";
+}
+
+// WebSockets over HTTP/1.1, as RFC 6455 has a server speak them: text and binary messages, each
+// whole however the client fragmented it, pings answered with pongs, and the close handshake.
+// Extensions such as permessage-deflate and subprotocols are never agreed to.
+
+// A WebSocket route's limits. maxMessageSize is the most bytes one message may take, past which
+// the connection is closed with 1009; maxBuffered the most bytes sends and pongs may queue for a client
+// that reads slowly, past which it is closed with 1013; idleTimeout how long the client may send
+// nothing before it is pinged, and as long again before it is dropped, in milliseconds, 0 for
+// never. The defaults are 16 MiB, 16 MiB and two minutes.
+type WebSocketOptions = { maxMessageSize?: i64; maxBuffered?: i64; idleTimeout?: i64 };
+type __wsLimits = { maxMessageSize: i64; maxBuffered: i64; idleTimeout: i64 };
+type __wsWhy = { code: i64; reason: string; heard: boolean };
+type __wsUpgrade = (conn: TcpStream, start: u8[], stop: AbortSignal) => Promise<void>;
+type __wsHandler = (ws: ServerWebSocket, req: Request) => Promise<void>;
+// Frames waiting to be written, whether a close frame has been queued or the connection has
+// broken, after which nothing more is sent, the bell a send aborts to wake the writer, and the
+// code of a close the client sent, or 0.
+type __wsOut = { bytes: u8[]; closing: boolean; bell: AbortController; heard: i64 };
+// What every handle on one connection shares. The stream is held in an array of at most one, so
+// the session can take it out as it ends, and no sender kept elsewhere holds the socket open.
+// The writer and the reader end once ending aborts; returned aborts as the handler returns.
+type __wsState = { conn: Lock<TcpStream[]>; out: Lock<__wsOut>; writing: Semaphore; ending: AbortController; returned: AbortController; maxBuffered: i64 };
+
+function __wsLimitsOf(options: WebSocketOptions | null): __wsLimits {
+  let limits: __wsLimits = { maxMessageSize: 16777216, maxBuffered: 16777216, idleTimeout: 120000 };
+  if (options === null) return limits;
+  const size = options.maxMessageSize;
+  if (size !== null) limits.maxMessageSize = size;
+  const buffered = options.maxBuffered;
+  if (buffered !== null) limits.maxBuffered = buffered;
+  const idle = options.idleTimeout;
+  if (idle !== null) limits.idleTimeout = idle;
+  assert(limits.maxMessageSize >= 0 && limits.maxBuffered >= 0 && limits.idleTimeout >= 0, "a WebSocket route's maxMessageSize, maxBuffered and idleTimeout can't be negative");
+  // A frame's end, its length past a 14-byte head, then stays far from the i64 maximum.
+  if (limits.maxMessageSize > 281474976710656) limits.maxMessageSize = 281474976710656;
+  return limits;
+}
+
+// A connection a WebSocket route's handler has: the messages the client sends, read with
+// 'for await (const m of ws)', each a string for a text message and bytes for a binary one, and
+// sends and a close back. The loop ends once the connection closes, from either side.
+class ServerWebSocket {
+  #socket: WebSocketSender;
+  #incoming: Channel<string | u8[]>;
+
+  constructor(socket: WebSocketSender, incoming: Channel<string | u8[]>) {
+    this.#socket = socket;
+    this.#incoming = incoming;
+  }
+
+  // Queues a message, text for a string and binary for bytes; one sent after the connection
+  // closed is dropped.
+  send(data: string | u8[]) {
+    this.#socket.send(data);
+  }
+
+  // Starts the close handshake with a code, 1000 or one of 3000 to 4999, and a reason of at most
+  // 123 bytes. Messages that arrive before the client answers are still read.
+  close(code?: i64, reason?: string) {
+    this.#socket.close(code, reason);
+  }
+
+  // Waits until everything queued so far is written, so a handler sending a lot can keep pace
+  // with a client that reads slowly.
+  async flush(): Promise<void> {
+    await this.#socket.flush();
+  }
+
+  // The bytes queued and not yet written, frame heads included, as Bun counts them: a handler
+  // can hold off sending while a slow client lets this grow.
+  get bufferedAmount(): i64 { return this.#socket.bufferedAmount; }
+
+  // Whether nothing more will be sent: a close was queued, or the connection ended or broke.
+  get closed(): boolean { return this.#socket.closed; }
+
+  // Queues a ping carrying a string's UTF-8 or the bytes, at most 125 of them. The client's pong
+  // is read like any frame, so it keeps an idle connection from timing out.
+  ping(payload?: string | u8[]) {
+    this.#socket.ping(payload);
+  }
+
+  // A handle other tasks can send on and close with, kept as long as they like; once the
+  // connection closes, what they send is dropped.
+  sender(): WebSocketSender {
+    return this.#socket.clone();
+  }
+
+  // What 'for await' over the socket reads: the messages, until the connection closes.
+  __wsMessages(): Channel<string | u8[]> {
+    return this.#incoming.clone();
+  }
+}
+
+// Sends on a WebSocket from any task. A message sent after the connection closed is dropped.
+class WebSocketSender {
+  #state: shared<__wsState>;
+
+  constructor(state: shared<__wsState>) {
+    this.#state = state;
+  }
+
+  send(data: string | u8[]) {
+    const text = typeof data === "string";
+    __wsQueue(this.#state.clone(), text ? 1 : 2, __httpBody(data));
+  }
+
+  close(code?: i64, reason?: string) {
+    const c = code ?? 1000;
+    const r = reason ?? "";
+    assert(c === 1000 || (c >= 3000 && c <= 4999), "a WebSocket close code is 1000 or one of 3000 to 4999, not " + String(c));
+    assert(new TextEncoder().encode(r).length <= 123, "a WebSocket close reason takes at most 123 bytes of UTF-8");
+    __wsQueue(this.#state.clone(), 8, __wsClosing(c, r));
+  }
+
+  async flush(): Promise<void> {
+    await __wsFlush(this.#state.clone());
+  }
+
+  get bufferedAmount(): i64 { return this.#state.out.update((o) => o.bytes.length as i64); }
+
+  get closed(): boolean { return this.#state.ending.signal.aborted || this.#state.out.update((o) => o.closing); }
+
+  ping(payload?: string | u8[]) {
+    let bytes: u8[] = [];
+    if (payload !== null) bytes = __httpBody(payload);
+    assert(bytes.length <= 125, "a WebSocket ping carries at most 125 bytes");
+    __wsQueue(this.#state.clone(), 9, bytes);
+  }
+
+  // A close the client or the server's own rules call for, with a code a program can't send.
+  __wsEnd(code: i64, reason: string) {
+    __wsQueue(this.#state.clone(), 8, __wsClosing(code, reason));
+  }
+
+  // The session's close as the handler returns: the client's own code when it closed first.
+  __wsFinish(code: i64) {
+    this.#state.returned.abort();
+    const heard = this.#state.out.update((o) => o.heard);
+    this.__wsEnd(heard !== 0 ? heard : code, "");
+  }
+
+  __wsHeard(code: i64) {
+    this.#state.out.update((o) => {
+      o.heard = code;
+    });
+  }
+
+  __wsReturned(): AbortSignal {
+    return this.#state.returned.signal;
+  }
+
+  __wsPong(payload: u8[]) {
+    __wsQueue(this.#state.clone(), 10, payload);
+  }
+
+  __wsPing() {
+    __wsQueue(this.#state.clone(), 9, []);
+  }
+
+  // Nothing more is sent, as when the client has gone.
+  __wsStop() {
+    this.#state.out.update((o) => {
+      o.closing = true;
+    });
+  }
+
+  __wsState(): shared<__wsState> {
+    return this.#state.clone();
+  }
+
+  // The stream given up, so senders kept after the connection ends don't hold it open.
+  __wsRelease() {
+    this.#state.conn.update((c) => {
+      c.pop();
+    });
+  }
+}
+
+// The handshake's answer: a 101 accepting the key, a 405 to a HEAD request, which reaches GET
+// routes, a 426 to a request that isn't an upgrade to WebSocket version 13, or a 400 for a key
+// that isn't 16 bytes in base64.
+function __wsHandshake(req: Ref<Request>): Response {
+  if (req.method !== "GET") {
+    let allow = new Headers();
+    allow.set("allow", "GET");
+    return new Response("Method Not Allowed\n", { status: 405, headers: allow });
+  }
+  const upgrade = req.headers.get("upgrade");
+  const connection = req.headers.get("connection");
+  let headers = new Headers();
+  if (upgrade === null || connection === null || !Http1.hasToken(upgrade, "websocket") || !Http1.hasToken(connection, "upgrade")) {
+    headers.set("upgrade", "websocket");
+    return new Response("Upgrade Required\n", { status: 426, headers: headers });
+  }
+  if (req.headers.get("sec-websocket-version") !== "13") {
+    headers.set("sec-websocket-version", "13");
+    return new Response("Upgrade Required\n", { status: 426, headers: headers });
+  }
+  const key = req.headers.get("sec-websocket-key");
+  if (key === null || !__wsKey(key)) return new Response("Bad Request\n", { status: 400 });
+  const accept = __wsAccept(key);
+  if (accept === null) return new Response("Internal Server Error\n", { status: 500 });
+  headers.set("upgrade", "websocket");
+  headers.set("sec-websocket-accept", accept);
+  return new Response(null, { status: 101, headers: headers });
+}
+
+// Whether a Sec-WebSocket-Key is 16 bytes in base64: 22 characters of the alphabet and '=='.
+function __wsKey(key: string): boolean {
+  if (key.length !== 24 || !key.endsWith("==")) return false;
+  for (let i = 0; i < 22; i++) {
+    const c = key.charCodeAt(i) as i64;
+    const ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 43 || c === 47;
+    if (!ok) return false;
+  }
+  return true;
+}
+
+declare function fsh_rt_crypto_digest(which: i64, key: Ptr<u8>, keyLength: i64, data: Ptr<u8>, length: i64, rounds: i64, out: MutPtr<u8>): i64;
+
+// Sec-WebSocket-Accept for a key: the SHA-1 of the key and the protocol's GUID, in base64, or
+// null when OpenSSL, which hashes it, wasn't there to link.
+function __wsAccept(key: string): string | null {
+  const data = new TextEncoder().encode(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+  const none: u8[] = [0 as u8];
+  let out: u8[] = new Array(32).fill(0 as u8);
+  const ok = unsafe { fsh_rt_crypto_digest(4, ptrOf(none[0]), 0, ptrOf(data[0]), data.length as i64, 0, mutPtrOf(out[0])) };
+  if (ok !== 1) return null;
+  return __arrayBase64Text(out.slice(0, 20), false, true);
+}
+
+// A frame from the server, which is never masked: final, with the opcode and payload.
+function __wsFrame(opcode: i64, payload: Ref<u8[]>): u8[] {
+  const n = payload.length as i64;
+  let out: u8[] = [];
+  out.reserve(n + 10);
+  out.push((128 | opcode) as u8);
+  if (n < 126) out.push(n as u8);
+  else if (n < 65536) {
+    out.push(126 as u8);
+    out.push((n >> 8) as u8);
+    out.push((n & 255) as u8);
+  } else {
+    out.push(127 as u8);
+    for (let shift = 56; shift >= 0; shift -= 8) out.push(((n >> shift) & 255) as u8);
+  }
+  for (const b of payload) out.push(b);
+  return out;
+}
+
+// A close frame's payload: the code in two bytes, then the reason.
+function __wsClosing(code: i64, reason: string): u8[] {
+  let out: u8[] = [(code >> 8) as u8, (code & 255) as u8];
+  for (const b of new TextEncoder().encode(reason)) out.push(b);
+  return out;
+}
+
+// Queues a frame and wakes the writer. Nothing is queued once a close has been, and any other
+// frame that would take the queue past its limit, pongs to a client that pings and never reads
+// included, closes the connection with 1013 instead.
+function __wsQueue(state: shared<__wsState>, opcode: i64, payload: u8[]) {
+  const frame = __wsFrame(opcode, payload);
+  const limit = state.maxBuffered;
+  state.out.update((o) => {
+    if (o.closing) return;
+    if (opcode !== 8 && (o.bytes.length + frame.length) as i64 > limit) {
+      o.closing = true;
+      for (const b of __wsFrame(8, __wsClosing(1013, "send buffer full"))) o.bytes.push(b);
+    } else {
+      if (opcode === 8) o.closing = true;
+      for (const b of frame) o.bytes.push(b);
+    }
+    o.bell.abort();
+  });
+}
+
+// Writes what sends queue, from when the connection opens until the session ends.
+async function __wsWriter(state: shared<__wsState>): Promise<void> {
+  const ending = state.ending.signal;
+  while (!ending.aborted) {
+    // The bell is replaced under the queue's lock, so a send can't ring the old one unheard.
+    const bell = state.out.update((o): AbortSignal | null => {
+      if (o.bytes.length > 0) return null;
+      o.bell = new AbortController();
+      return o.bell.signal;
+    });
+    if (bell !== null) {
+      const either = AbortSignal.any([bell, ending.clone()]);
+      await Http1.abortOf(either);
+    } else await __wsFlush(state.clone());
+  }
+}
+
+// Writes what is queued, by the writer or a handler's flush, one at a time so frames never
+// interleave. A write that fails or
+// takes over 30 seconds ends the connection.
+async function __wsFlush(state: shared<__wsState>): Promise<void> {
+  const _turn = await state.writing.acquire();
+  while (true) {
+    const conn = state.conn.update((c) => c.length > 0 ? c[0].clone() : null);
+    if (conn === null) return;
+    const bytes = state.out.update((o) => o.bytes.splice(0));
+    if (bytes.length === 0) return;
+    try {
+      await conn.write(bytes, AbortSignal.timeout(30000));
+    } catch (e) {
+      state.out.update((o) => {
+        o.closing = true;
+        o.bytes = [];
+      });
+      state.ending.abort();
+      return;
+    }
+  }
+}
+
+// Runs a WebSocket route's handler on an upgraded connection, while a reader takes the client's
+// frames, and closes the connection once the handler returns: with 1000, 1011 when it panicked,
+// or 1001 when the server stops and it hasn't returned a second later. The client's own close
+// is waited for 5 seconds, then the connection ends.
+async function __wsSession(conn: TcpStream, start: u8[], stop: AbortSignal, limits: __wsLimits, handler: __wsHandler, req: Request): Promise<void> {
+  const incoming = new Channel<string | u8[]>(16);
+  const ending = new AbortController();
+  const streams: TcpStream[] = [conn.clone()];
+  const socket = new WebSocketSender(shared<__wsState>({ conn: new Lock(streams), out: new Lock<__wsOut>({ bytes: [], closing: false, bell: new AbortController(), heard: 0 }), writing: new Semaphore(1), ending: ending.clone(), returned: new AbortController(), maxBuffered: limits.maxBuffered }));
+  spawn(__wsWriter(socket.__wsState()));
+  const reader = spawn(__wsRead(conn, start, socket.clone(), incoming.clone(), stop.clone(), ending.signal, limits));
+  const ws = new ServerWebSocket(socket.clone(), incoming);
+  const code = await Promise.race([__wsRun(handler, ws, req), __wsGraced(stop)]);
+  socket.__wsFinish(code);
+  await socket.flush();
+  await Promise.race([__wsJoined(reader), Http1.late(5000)]);
+  ending.abort();
+  socket.__wsRelease();
+}
+
+// 1000 once the handler returns, or 1011 when it panicked: it runs as a task of its own, so a
+// panic ends only it.
+async function __wsRun(handler: __wsHandler, ws: ServerWebSocket, req: Request): Promise<i64> {
+  try {
+    await spawn(__wsCall(handler, ws, req)).join();
+    return 1000;
+  } catch (e) {
+    return 1011;
+  }
+}
+
+async function __wsCall(handler: __wsHandler, ws: ServerWebSocket, req: Request): Promise<void> {
+  await handler(ws, req);
+}
+
+// 1001, a second after the server stops.
+async function __wsGraced(stop: Ref<AbortSignal>): Promise<i64> {
+  await Http1.graced(stop);
+  return 1001;
+}
+
+async function __wsJoined(reader: JoinHandle<void>): Promise<boolean> {
+  try {
+    await reader.join();
+  } catch (e) {}
+  return true;
+}
+
+// Reads the client's frames until the connection closes: whole messages go to the handler, pings
+// are answered, and a frame breaking the protocol closes the connection with the code RFC 6455
+// gives for it. Ends with the messages closed, so the handler's loop ends too.
+async function __wsRead(conn: TcpStream, start: u8[], socket: WebSocketSender, incoming: Channel<string | u8[]>, stop: AbortSignal, ending: AbortSignal, limits: __wsLimits): Promise<void> {
+  const signal = AbortSignal.any([stop.clone(), ending]);
+  let buffer = start;
+  try {
+    const why = await __wsFrames(conn, buffer, socket, incoming, signal, limits);
+    // A frame breaking the protocol is answered before the messages end: the handler returns
+    // once they do, and the 1000 its return closes with would otherwise race the code it earned.
+    if (why !== null && !why.heard) {
+      socket.__wsEnd(why.code, why.reason);
+      incoming.close();
+      return;
+    }
+    // The client's code, or the end of sending when it went, is settled before the messages end:
+    // the handler returns once they do, on another thread, and closes with the code it finds, a
+    // 1000 that would otherwise reach a dropped client.
+    if (why !== null) socket.__wsHeard(why.code);
+    else if (stop.aborted) socket.__wsEnd(1001, "");
+    else socket.__wsStop();
+    incoming.close();
+    if (why !== null) {
+      // The client's close is answered once the handler returns, so its replies to what came
+      // before go out first, or after a second when it doesn't.
+      const either = AbortSignal.any([socket.__wsReturned(), AbortSignal.timeout(1000)]);
+      await Http1.abortOf(either);
+      socket.__wsEnd(why.code, "");
+    }
+  } catch (e) {
+    socket.__wsStop();
+    incoming.close();
+  }
+}
+
+// The frames' loop: null once the client went, or the code and reason to close with, which the
+// client gave when it was heard closing.
+async function __wsFrames(conn: Ref<TcpStream>, buffer: Mut<u8[]>, socket: Ref<WebSocketSender>, incoming: Ref<Channel<string | u8[]>>, signal: Ref<AbortSignal>, limits: __wsLimits): Promise<__wsWhy | null> throws IoError | AbortError {
+  let message: u8[] = [];
+  // The opcode of the message whose frames are arriving, or 0 between messages.
+  let kind: i64 = 0;
+  while (true) {
+    const started = await __wsFill(conn, buffer, 2, socket, signal, limits.idleTimeout);
+    if (!started) return null;
+    const first = buffer[0] as i64;
+    const second = buffer[1] as i64;
+    const fin = (first & 128) !== 0;
+    const opcode = first & 15;
+    if ((first & 112) !== 0) return { code: 1002, reason: "reserved bits are set", heard: false };
+    if ((second & 128) === 0) return { code: 1002, reason: "a client's frames must be masked", heard: false };
+    if (opcode > 10 || (opcode > 2 && opcode < 8)) return { code: 1002, reason: "unknown opcode", heard: false };
+    let length = second & 127;
+    let head: i64 = 2;
+    if (length >= 126) {
+      head = length === 126 ? 4 : 10;
+      const sized = await __wsFill(conn, buffer, head, socket, signal, limits.idleTimeout);
+      if (!sized) return null;
+      // The 8-byte form's top bit must be clear, so the length fits an i64.
+      if (head === 10 && ((buffer[2] as i64) & 128) !== 0) return { code: 1009, reason: "message too big", heard: false };
+      length = 0;
+      for (let i = 2; i < head; i++) length = (length << 8) | (buffer[i as usize] as i64);
+    }
+    if (opcode >= 8 && (!fin || length > 125)) return { code: 1002, reason: "control frames are whole and at most 125 bytes", heard: false };
+    // Compared without adding, since a client's length can be near the i64 maximum.
+    if (opcode < 8 && length > limits.maxMessageSize - (message.length as i64)) return { code: 1009, reason: "message too big", heard: false };
+    const end = head + 4 + length;
+    const whole = await __wsFill(conn, buffer, end, socket, signal, limits.idleTimeout);
+    if (!whole) return null;
+    let payload: u8[] = [];
+    payload.reserve(length);
+    for (let i = 0; i < length; i++) payload.push(buffer[(head + 4 + i) as usize] ^ buffer[(head + (i & 3)) as usize]);
+    const rest = buffer.splice(end);
+    buffer.splice(0);
+    for (const b of rest) buffer.push(b);
+    if (opcode === 9) socket.__wsPong(payload);
+    else if (opcode === 8) {
+      if (length === 1) return { code: 1002, reason: "a close frame's code takes two bytes", heard: false };
+      if (length === 0) return { code: 1000, reason: "", heard: true };
+      const code = ((payload[0] as i64) << 8) | (payload[1] as i64);
+      const allowed = (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999);
+      if (!allowed) return { code: 1002, reason: "a close code the protocol doesn't allow", heard: false };
+      if (!__wsUtf8(payload.slice(2))) return { code: 1007, reason: "a close reason must be UTF-8", heard: false };
+      return { code: code, reason: "", heard: true };
+    } else if (opcode !== 10) {
+      if (opcode === 0 && kind === 0) return { code: 1002, reason: "a continuation frame with no message to continue", heard: false };
+      if (opcode !== 0 && kind !== 0) return { code: 1002, reason: "a new message began before the last one ended", heard: false };
+      if (opcode !== 0) kind = opcode;
+      for (const b of payload) message.push(b);
+      if (fin) {
+        const done = message.splice(0);
+        const text = kind === 1;
+        kind = 0;
+        if (text && !__wsUtf8(done)) return { code: 1007, reason: "a text message must be UTF-8", heard: false };
+        if (text) await incoming.send(new TextDecoder().decode(done), signal.clone());
+        else await incoming.send(done, signal.clone());
+      }
+    }
+  }
+}
+
+// Whether the buffer holds need bytes, reading more until it does: false once the connection
+// ends, or the client sent nothing for two idle timeouts, a ping going out after the first.
+async function __wsFill(conn: Ref<TcpStream>, buffer: Mut<u8[]>, need: i64, socket: Ref<WebSocketSender>, signal: Ref<AbortSignal>, idle: i64): Promise<boolean> throws IoError {
+  let pinged = false;
+  while ((buffer.length as i64) < need) {
+    const got = await Http1.readBy(conn, signal, Http1.after(idle));
+    if (got === null) {
+      if (pinged) return false;
+      socket.__wsPing();
+      pinged = true;
+      continue;
+    }
+    if (got.length === 0) return false;
+    pinged = false;
+    for (const b of got) buffer.push(b);
+  }
+  return true;
+}
+
+// Whether bytes are well-formed UTF-8: no overlong forms, surrogates, or code points past U+10FFFF.
+function __wsUtf8(bytes: Ref<u8[]>): boolean {
+  let i: usize = 0;
+  while (i < bytes.length) {
+    const c = bytes[i] as i64;
+    if (c < 128) {
+      i++;
+      continue;
+    }
+    let more: usize = 0;
+    let point: i64 = 0;
+    let least: i64 = 0;
+    if (c >= 194 && c <= 223) {
+      more = 1;
+      point = c & 31;
+      least = 128;
+    } else if (c >= 224 && c <= 239) {
+      more = 2;
+      point = c & 15;
+      least = 2048;
+    } else if (c >= 240 && c <= 244) {
+      more = 3;
+      point = c & 7;
+      least = 65536;
+    } else return false;
+    if (i + more >= bytes.length) return false;
+    for (let k: usize = 1; k <= more; k++) {
+      const d = bytes[i + k] as i64;
+      if ((d & 192) !== 128) return false;
+      point = (point << 6) | (d & 63);
+    }
+    if (point < least || point > 1114111 || (point >= 55296 && point <= 57343)) return false;
+    i += more + 1;
+  }
+  return true;
+}
+
+// The wire format of HTTP/1.x.
+declare function fsh_rt_bytes_append(to: MutPtr<u8[]>, from: Ptr<u8>, count: i64): void;
+
+class Http1 {
+  // A connection's requests, counted while it is open so the server can wait for it at shutdown.
+  static async tracked(conn: TcpStream, handler: ServeHandler, host: string, stop: AbortSignal, live: shared<{ count: Atomic<i64> }>, limits: __serveLimits): Promise<void> {
+    let mine = limits;
+    try {
+      mine.peer = conn.peerAddr().host;
+    } catch (e) {}
+    await serveConnection(conn, handler, host, stop, mine);
+    live.count.sub(1);
+  }
+
+  // A serve option's value, or its default when it isn't given; serve refuses a negative one.
+  static option(given: i64 | null, fallback: i64, name: string, unit: string): i64 throws IoError {
+    if (given === null) return fallback;
+    if (given < 0) throw new IoError("serve's " + name + " is " + String(given) + ", but it can't be negative; give it in " + unit);
+    return given;
+  }
+
+  // A request limit's value, 0 when it isn't given; serve refuses one that isn't positive.
+  static limit(given: i64 | null, name: string, unit: string): i64 throws IoError {
+    if (given === null) return 0;
+    if (given <= 0) throw new IoError("serve's limits." + name + " is " + String(given) + ", but it must be positive; give it in " + unit);
+    return given;
+  }
+
+  // Which of a request budget's limits went over, 0 none, 1 bytes, 2 tasks, 3 CPU, releasing the
+  // count serve holds on it; a budget of 0 is none.
+  static budgetSpent(budget: i64): i64 {
+    if (budget === 0) return 0;
+    const over = unsafe { fsh_rt_budget_over(budget) };
+    unsafe { fsh_rt_budget_release(budget) };
+    return over;
+  }
+
+  static budgetStatus(over: i64): i64 {
+    return over === 2 ? 429 : 503;
+  }
+
+  // The response a request that went over its budget gets in place of its handler's.
+  static overBudget(over: i64): Response {
+    const name = over === 1 ? "maxRequestBytes" : over === 2 ? "maxRequestTasks" : "maxRequestCpuMs";
+    return new Response("request budget exceeded: " + name + "\n", { status: Http1.budgetStatus(over) });
+  }
+
+  // The deadline ms from now, or 0, no deadline, for a timeout of 0.
+  static after(ms: i64): i64 {
+    return ms === 0 ? 0 : nowMs() + ms;
+  }
+
+  // The earlier of two deadlines, where 0 is none.
+  static sooner(a: i64, b: i64): i64 {
+    if (a === 0) return b;
+    if (b === 0 || a < b) return a;
+    return b;
+  }
+
+  // The handler's task is the request's, so the request ID it sets here is what std:log's entries
+  // carry in it and every task it spawns, across awaits; the response echoes it.
+  static async handle(handler: ServeHandler, req: Request): Promise<Response> {
+    const given = req.headers.get("x-request-id");
+    const id = given !== null && __logUsable(given) ? given : __traceHex([__traceFresh()[0]]);
+    const slot = __logBegin(id.clone());
+    let res = await handler(req);
+    __logEnd(slot);
+    res.headers.set("x-request-id", id);
+    return res;
+  }
+
+  // The client's next bytes, nothing once the stream ends or the server stops, or null once the
+  // deadline passes. A deadline of 0 is none.
+  static async readBy(conn: Ref<TcpStream>, stop: Ref<AbortSignal>, deadline: i64): Promise<u8[] | null> throws IoError {
+    if (stop.aborted) return [];
+    try {
+      if (deadline === 0) return await conn.read(16384, stop.clone());
+      const left = deadline - nowMs();
+      if (left <= 0) return null;
+      return await conn.read(16384, AbortSignal.any([stop.clone(), AbortSignal.timeout(left)]));
+    } catch (e) {
+      if (e instanceof IoError) throw e;
+      if (stop.aborted) return [];
+      return null;
+    }
+  }
+
+  // Reads from the client while its request is handled and its response sent: the end of the
+  // stream, or a broken connection, aborts the request's signal. Bytes that arrive are handed
+  // back for the next request, and watching goes on past them, up to what one request may take.
+  static async watch(conn: TcpStream, client: AbortController, done: AbortSignal): Promise<u8[]> {
+    let early: u8[] = [];
+    try {
+      while ((early.length as i64) <= 16384 + 1048576) {
+        const got = await conn.read(16384, done.clone());
+        if (got.length === 0) {
+          client.abort();
+          return early;
+        }
+        for (const b of got) early.push(b);
+      }
+      // A client sending more than one request may take while waiting on this one can't be
+      // served as it asks, so it is treated as gone, and watching stops.
+      client.abort();
+      return early;
+    } catch (e) {
+      if (e instanceof IoError) client.abort();
+      return early;
+    }
+  }
+
+  // Names the server in a response whose handler didn't, when serve's server option is set.
+  static identify(res: Mut<Response>, server: string) {
+    if (server.length > 0 && !res.headers.has("server")) res.headers.set("server", server);
+  }
+
+  // A GET's one bytes range of a whole 200 body, answered as RFC 9110 says: a 206 with those
+  // bytes and Content-Range, or a 416 with the length when no byte is in range. Several ranges,
+  // another unit or a malformed header get the whole body, since the RFC lets a server ignore
+  // Range, as does an If-Range naming neither the response's strong ETag nor its Last-Modified.
+  static ranged(res: Mut<Response>, range: string | null, ifRange: string | null) {
+    if (range === null || res.status !== 200 || res.__streamed()) return;
+    if (ifRange !== null) {
+      const tag = res.headers.get("etag");
+      const modified = res.headers.get("last-modified");
+      const strong = tag !== null && !tag.startsWith("W/") && tag === ifRange;
+      if (!strong && (modified === null || modified !== ifRange)) return;
+    }
+    const spec = range.trim();
+    if (!spec.toLowerCase().startsWith("bytes=") || spec.includes(",")) return;
+    const bounds = spec.slice(6);
+    const dash = bounds.indexOf("-");
+    if (dash < 0) return;
+    const first = bounds.slice(0, dash).trim();
+    const last = bounds.slice(dash + 1).trim();
+    const length = res.__bytes().length as i64;
+    let start: i64 = 0;
+    let end = length - 1;
+    if (first.length === 0) {
+      // A suffix: the last n bytes, or all of a shorter body.
+      const n = Http1.digits(last);
+      if (n < 0) return;
+      start = n >= length ? 0 : length - n;
+      if (n === 0) start = length;
+    } else {
+      start = Http1.digits(first);
+      if (start < 0) return;
+      if (last.length > 0) {
+        const to = Http1.digits(last);
+        if (to < start) return;
+        if (to < end) end = to;
+      }
+    }
+    res.statusText = "";
+    if (start >= length) {
+      res.status = 416;
+      res.headers.set("content-range", "bytes */" + String(length));
+      res.__setBody([]);
+      return;
+    }
+    const bytes = Http1.take(res.__bytes(), start, end + 1);
+    res.status = 206;
+    res.headers.set("content-range", "bytes " + String(start) + "-" + String(end) + "/" + String(length));
+    res.__setBody(bytes);
+  }
+
+  // Answers a request the server won't serve, and ends the connection.
+  static async refuse(conn: Ref<TcpStream>, status: i64): Promise<void> throws IoError | AbortError {
+    const res = new Response(Http1.reasonPhrase(status) + "\n", { status: status });
+    await Http1.send(conn, res, false, true, "HTTP/1.1");
+  }
+
+  // Writes a response. A small body goes out in one write with its head, since a second small
+  // write can wait on the client's delayed ACK; a large one is written as it is, not copied.
+  static async send(conn: Ref<TcpStream>, res: Response, head: boolean, close: boolean, version: string): Promise<void> throws IoError | AbortError {
+    let out = new TextEncoder().encode(Http1.responseText(res, head, close, version));
+    const sends = !head && res.status !== 204 && res.status !== 304;
+    const body = res.__bytes();
+    if (!sends || body.length <= 16384) {
+      if (sends) for (const b of body) out.push(b);
+      await conn.write(out, AbortSignal.timeout(30000));
+      return;
+    }
+    await conn.write(out, AbortSignal.timeout(30000));
+    // ponytail: the body is private to the response now, so a large one is copied once to write
+    // it; handing the bytes over would need the response by value here.
+    await conn.write(body.clone(), AbortSignal.timeout(30000));
+  }
+
+  // Where a request's head ends: the index of its blank line's CR LF CR LF, or -1. The search
+  // starts at from, since what was searched before held no end.
+  static headEnd(buffer: Ref<u8[]>, from: i64): i64 {
+    for (let i = from as usize; i + 3 < buffer.length; i++) {
+      if (buffer[i] === 13 && buffer[i + 1] === 10 && buffer[i + 2] === 13 && buffer[i + 3] === 10) return i as i64;
+    }
+    return -1;
+  }
+
+  // Drops empty lines before a request, which a client may send after a body.
+  static skipBlank(buffer: u8[]): u8[] {
+    let at: i64 = 0;
+    while ((buffer.length as i64) >= at + 2 && buffer[at as usize] === 13 && buffer[(at + 1) as usize] === 10) at += 2;
+    if (at === 0) return buffer;
+    return Http1.take(buffer, at, buffer.length as i64);
+  }
+
+  // more's bytes onto the end of buffer, copied at once rather than pushed one at a time.
+  static append(buffer: Mut<u8[]>, more: Ref<u8[]>): void {
+    if (more.length > 0) unsafe { fsh_rt_bytes_append(mutPtrOf(buffer), ptrOf(more[0]), more.length as i64) };
+  }
+
+  // The bytes from start to end, as a new array, for heads and other small pieces; a body is
+  // split off its buffer with splice instead of copied.
+  static take(buffer: Ref<u8[]>, start: i64, end: i64): u8[] {
+    let out: u8[] = [];
+    for (let i = start as usize; i < (end as usize); i++) out.push(buffer[i]);
+    return out;
+  }
+
+  // The request line and headers, or null when they aren't HTTP/1.x.
+  static parseHead(text: string): HttpHead | null {
+    const lines = text.split("\r\n");
+    // A CR, LF or NUL left after splitting at CR LF is a line break some other server sees.
+    if (Http1.hasBreak(lines[0])) return null;
+    const parts = lines[0].split(" ");
+    if (parts.length !== 3 || !Http1.isToken(parts[0]) || !parts[1].startsWith("/")) return null;
+    const version = parts[2];
+    if (version !== "HTTP/1.1" && version !== "HTTP/1.0") return null;
+    const headers = Http1.parseFields(lines);
+    if (headers === null) return null;
+    return new HttpHead(parts[0], parts[1], version, headers);
+  }
+
+  // The header lines after a head's first, or null when one isn't a header.
+  static parseFields(lines: Ref<string[]>): Headers | null {
+    let headers = new Headers();
+    for (let i = 1; i < lines.length; i++) {
+      const line = lines[i];
+      const colon = line.indexOf(":");
+      if (colon <= 0 || Http1.hasBreak(line)) return null;
+      const name = line.slice(0, colon);
+      if (!Http1.isToken(name)) return null;
+      headers.append(name, line.slice(colon + 1).trim());
+    }
+    return headers;
+  }
+
+  // A request's line, headers and body, as fetch sends it: the caller's headers in their order,
+  // the framing and Host its own.
+  static requestBytes(req: Ref<Request>, authority: string, path: string): u8[] throws IoError {
+    if (!Http1.isToken(req.method)) throw new IoError("can't fetch '" + req.url + "': '" + req.method + "' isn't a method name");
+    let text = req.method + " " + path + " HTTP/1.1\r\nhost: " + authority + "\r\n";
+    let bad = "";
+    req.headers.forEach((value: string, name: string) => {
+      if (!Http1.isToken(name) || Http1.hasBreak(value)) bad = name;
+      else if (name !== "host" && name !== "connection" && name !== "content-length" && name !== "transfer-encoding") text = text + name + ": " + value + "\r\n";
+    });
+    if (bad.length > 0) throw new IoError("can't fetch '" + req.url + "': header '" + bad + "' holds a line break or isn't a header name");
+    if (!req.headers.has("accept")) text = text + "accept: */*\r\n";
+    if (!req.headers.has("user-agent")) text = text + "user-agent: fish\r\n";
+    const size = req.__bytes().length as i64;
+    if (size > 0 || req.method === "POST" || req.method === "PUT" || req.method === "PATCH") text = text + "content-length: " + String(size) + "\r\n";
+    let out = new TextEncoder().encode(text + "connection: close\r\n\r\n");
+    for (const b of req.__bytes()) out.push(b);
+    return out;
+  }
+
+  // The next bytes of a response, which must come before the connection ends.
+  static async more(conn: Ref<TcpStream>, signal: Ref<AbortSignal>, before: string): Promise<u8[]> throws IoError | AbortError {
+    const got = await conn.read(16384, signal.clone());
+    if (got.length === 0) throw new IoError("the connection closed before " + before);
+    return got;
+  }
+
+  // A response read whole from a connection that closes after it. Interim 1xx responses are
+  // skipped; the body is framed by chunks, by Content-Length, or by the connection's end.
+  static async receive(conn: TcpStream, head: boolean, signal: AbortSignal): Promise<Response> throws IoError | AbortError {
+    let buffer: u8[] = [];
+    while (true) {
+      let end = Http1.headEnd(buffer, 0);
+      while (end < 0) {
+        if ((buffer.length as i64) > 65536) throw new IoError("the response's status line and headers are over 64 KiB");
+        const from = buffer.length as i64 - 3;
+        const got = await Http1.more(conn, signal, "the response's headers ended");
+        for (const b of got) buffer.push(b);
+        end = Http1.headEnd(buffer, from < 0 ? 0 : from);
+      }
+      if (end > 65536) throw new IoError("the response's status line and headers are over 64 KiB");
+      const lines = new TextDecoder().decode(Http1.take(buffer, 0, end)).split("\r\n");
+      buffer = Http1.take(buffer, end + 4, buffer.length as i64);
+      const parts = lines[0].split(" ");
+      const status = parts.length >= 2 ? Http1.digits(parts[1]) : -1;
+      if (!lines[0].startsWith("HTTP/1.") || status < 100 || status > 999 || parts[1].length !== 3 || Http1.hasBreak(lines[0])) {
+        throw new IoError("the response's status line '" + lines[0] + "' isn't HTTP/1.x");
+      }
+      const headers = Http1.parseFields(lines);
+      if (headers === null) throw new IoError("the response's headers are malformed");
+      if (status < 200 && status !== 101) continue;
+      let body: u8[] = [];
+      const coding = headers.get("transfer-encoding");
+      if (head || status < 200 || status === 204 || status === 304) {
+        body = [];
+      } else if (coding !== null && Http1.hasToken(coding, "chunked")) {
+        body = await Http1.chunked(conn, buffer, signal);
+      } else if (coding === null && headers.has("content-length")) {
+        const length = Http1.contentLength(headers);
+        if (length < 0) throw new IoError("the response's Content-Length isn't a number");
+        while ((buffer.length as i64) < length) {
+          const got = await Http1.more(conn, signal, "the response's body ended");
+          for (const b of got) buffer.push(b);
+        }
+        body = buffer;
+        body.splice(length);
+      } else {
+        body = buffer;
+        while (true) {
+          const got = await conn.read(16384, signal.clone());
+          if (got.length === 0) break;
+          for (const b of got) body.push(b);
+        }
+      }
+      let res = new Response(body, { status: status, statusText: lines[0].split(" ").slice(2).join(" "), headers: headers });
+      return res;
+    }
+  }
+
+  // A chunked body, decoded; trailers after the last chunk are left unread.
+  static async chunked(conn: Ref<TcpStream>, start: u8[], signal: Ref<AbortSignal>): Promise<u8[]> throws IoError | AbortError {
+    let buffer = start;
+    let body: u8[] = [];
+    let at: i64 = 0;
+    while (true) {
+      // The scan goes on from where the last read ended, and a size line may take 1 KiB.
+      let line = Http1.lineEnd(buffer, at);
+      while (line < 0) {
+        if ((buffer.length as i64) - at > 1024) throw new IoError("the response's chunk size line is over 1 KiB");
+        const from = buffer.length as i64 - 1;
+        const got = await Http1.more(conn, signal, "the response's chunked body ended");
+        for (const b of got) buffer.push(b);
+        line = Http1.lineEnd(buffer, from < at ? at : from);
+      }
+      if (line - at > 1024) throw new IoError("the response's chunk size line is over 1 KiB");
+      let sizeText = new TextDecoder().decode(Http1.take(buffer, at, line));
+      const ext = sizeText.indexOf(";");
+      if (ext >= 0) sizeText = sizeText.slice(0, ext);
+      const size = Http1.hex(sizeText.trim());
+      if (size < 0) throw new IoError("the response's chunk size '" + sizeText + "' isn't a hexadecimal number");
+      at = line + 2;
+      if (size === 0) return body;
+      while ((buffer.length as i64) < at + size + 2) {
+        const got = await Http1.more(conn, signal, "the response's chunked body ended");
+        for (const b of got) buffer.push(b);
+      }
+      if (buffer[(at + size) as usize] !== 13 || buffer[(at + size + 1) as usize] !== 10) throw new IoError("the response's chunk of " + String(size) + " bytes isn't followed by CR LF");
+      for (let i = at as usize; i < ((at + size) as usize); i++) body.push(buffer[i]);
+      at = at + size + 2;
+    }
+  }
+
+  // The status a request's Transfer-Encoding is refused with, or 0 for chunked alone, which the
+  // server decodes. As RFC 9112 asks, framing two headers could each claim, or an HTTP/1.0 one,
+  // or one whose last coding isn't chunked, can't be read safely; a coding before chunked is one
+  // the server doesn't implement.
+  static codingRefusal(coding: string, head: Ref<HttpHead>): i64 {
+    if (head.headers.has("content-length") || head.version === "HTTP/1.0") return 400;
+    const codings = coding.split(",");
+    if (codings[codings.length - 1].trim().toLowerCase() !== "chunked") return 400;
+    return codings.length === 1 ? 0 : 501;
+  }
+
+  // A chunked request body decoded onto body: 0 once it and its trailers, which are dropped, are
+  // read, leaving what follows in buffer; -1 when the connection ends or the server stops; or the
+  // status to refuse it with. maxBodySize limits the decoded size, checked before a chunk is read.
+  static async unchunk(conn: Ref<TcpStream>, buffer: Mut<u8[]>, body: Mut<u8[]>, stop: Ref<AbortSignal>, limits: Ref<__serveLimits>): Promise<i64> throws IoError {
+    let at: i64 = 0;
+    // How many bytes of trailers were read, or -1 before the last chunk.
+    let trailers: i64 = -1;
+    while (true) {
+      // What was decoded is dropped, so a large body isn't held twice.
+      if (at > 65536) {
+        buffer.splice(0, at);
+        at = 0;
+      }
+      // A size line may take 1 KiB, and the trailers 16 KiB in all.
+      const most: i64 = trailers < 0 ? 1024 : 16384 - trailers;
+      let line = Http1.lineEnd(buffer, at);
+      while (line < 0) {
+        if ((buffer.length as i64) - at > most) return trailers < 0 ? 400 : 431;
+        const from = buffer.length as i64 - 1;
+        const wanted = buffer.length as i64 + 1;
+        const got = await Http2.fill(conn, buffer, wanted, stop, Http1.after(limits.idleTimeout));
+        if (got !== 1) return got === 0 ? -1 : 408;
+        line = Http1.lineEnd(buffer, from < at ? at : from);
+      }
+      if (line - at > most) return trailers < 0 ? 400 : 431;
+      if (trailers >= 0) {
+        const last = line === at;
+        trailers += line + 2 - at;
+        at = line + 2;
+        if (last) {
+          buffer.splice(0, at);
+          return 0;
+        }
+        continue;
+      }
+      let sizeText = new TextDecoder().decode(Http1.take(buffer, at, line));
+      if (Http1.hasBreak(sizeText)) return 400;
+      const ext = sizeText.indexOf(";");
+      if (ext >= 0) sizeText = sizeText.slice(0, ext);
+      const size = Http1.hex(sizeText.trim());
+      if (size < 0) return 400;
+      at = line + 2;
+      if (size === 0) {
+        trailers = 0;
+        continue;
+      }
+      if ((body.length as i64) + size > limits.maxBodySize) return 413;
+      while ((buffer.length as i64) < at + size + 2) {
+        const wanted = buffer.length as i64 + 1;
+        const got = await Http2.fill(conn, buffer, wanted, stop, Http1.after(limits.idleTimeout));
+        if (got !== 1) return got === 0 ? -1 : 408;
+      }
+      if (buffer[(at + size) as usize] !== 13 || buffer[(at + size + 1) as usize] !== 10) return 400;
+      unsafe { fsh_rt_bytes_append(mutPtrOf(body), ptrOf(buffer[at as usize]), size) };
+      at = at + size + 2;
+    }
+  }
+
+  // Where the line starting at from ends: the index of its CR LF, or -1.
+  static lineEnd(buffer: Ref<u8[]>, from: i64): i64 {
+    for (let i = from as usize; i + 1 < buffer.length; i++) {
+      if (buffer[i] === 13 && buffer[i + 1] === 10) return i as i64;
+    }
+    return -1;
+  }
+
+  // A whole number written in hexadecimal digits, or -1.
+  static hex(text: string): i64 {
+    if (text.length === 0 || text.length > 15) return -1;
+    let n: i64 = 0;
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i) as i64;
+      const d = c >= 48 && c <= 57 ? c - 48 : c >= 97 && c <= 102 ? c - 87 : c >= 65 && c <= 70 ? c - 55 : -1;
+      if (d < 0) return -1;
+      n = n * 16 + d;
+    }
+    return n;
+  }
+
+  // The body's length from Content-Length, 0 without one, or -1 when it isn't a number.
+  static contentLength(headers: Ref<Headers>): i64 {
+    const text = headers.get("content-length");
+    if (text === null) return 0;
+    return Http1.digits(text);
+  }
+
+  // A whole number written in decimal digits, or -1.
+  static digits(text: string): i64 {
+    if (text.length === 0 || text.length > 15) return -1;
+    let n: i64 = 0;
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i) as i64;
+      if (c < 48 || c > 57) return -1;
+      n = n * 10 + (c - 48);
+    }
+    return n;
+  }
+
+  // HTTP/1.1 keeps a connection open unless asked not to; HTTP/1.0 closes it unless asked to keep it.
+  static keepAlive(head: Ref<HttpHead>): boolean {
+    const asked = head.headers.get("connection");
+    const said = asked === null ? "" : asked;
+    if (head.version === "HTTP/1.0") return Http1.hasToken(said, "keep-alive");
+    return !Http1.hasToken(said, "close");
+  }
+
+  // Whether a comma-separated header value lists a token, in any case.
+  static hasToken(value: string, token: string): boolean {
+    for (const part of value.split(",")) {
+      if (part.trim().toLowerCase() === token) return true;
+    }
+    return false;
+  }
+
+  // Whether text is an HTTP token: one or more letters, digits or !#$%&'*+-.^_`|~.
+  static isToken(text: string): boolean {
+    if (text.length === 0) return false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i) as i64;
+      const alnum = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+      const mark = c === 33 || (c >= 35 && c <= 39) || c === 42 || c === 43 || c === 45 || c === 46 || c === 94 || c === 95 || c === 96 || c === 124 || c === 126;
+      if (!alnum && !mark) return false;
+    }
+    return true;
+  }
+
+  // Whether text holds a CR, LF or NUL.
+  static hasBreak(text: string): boolean {
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i) as i64;
+      if (c === 13 || c === 10 || c === 0) return true;
+    }
+    return false;
+  }
+
+  // Whether a Host header names a host and port only: no path, query, fragment, user, space,
+  // or list of hosts, and a host and port the URL parser takes, so the request's URL parses.
+  static isHost(text: string): boolean {
+    if (text.length === 0) return false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i) as i64;
+      if (c <= 32 || c === 47 || c === 63 || c === 35 || c === 64 || c === 44 || c === 92 || c === 127) return false;
+    }
+    let url = __urlEmpty();
+    return __urlHostPort(__urlPoints(text), url, true).length === 0;
+  }
+
+  // Whether a response can go out as it stands: a status the Fetch API allows, and a status
+  // text and headers that can't break into lines of their own.
+  static sendable(res: Ref<Response>): boolean {
+    return res.status >= 200 && res.status <= 599 && Http1.fieldsSendable(res);
+  }
+
+  // Whether a response's status text, headers and cookies can't break into lines of their own.
+  static fieldsSendable(res: Ref<Response>): boolean {
+    if (Http1.hasBreak(res.statusText)) return false;
+    let fine = true;
+    res.headers.forEach((value: string, name: string) => {
+      if (!Http1.isToken(name) || Http1.hasBreak(value)) fine = false;
+    });
+    for (const line of res.cookies.toSetCookieHeaders()) if (Http1.hasBreak(line)) fine = false;
+    return fine;
+  }
+
+  // A response's status line and headers, as sent.
+  // The server frames the body itself, so a handler's own framing headers are left out; 204
+  // and 304 have no body at all.
+  static responseText(res: Ref<Response>, head: boolean, close: boolean, version: string): string {
+    const bodiless = res.status === 204 || res.status === 304;
+    let framing = "";
+    if (!bodiless) framing = "content-length: " + String(res.__bytes().length as i64) + "\r\n";
+    return Http1.headText(res, framing, close, version);
+  }
+
+  // A response's status line and headers, framing its body as the framing header says.
+  static headText(res: Ref<Response>, framing: string, close: boolean, version: string): string {
+    let reason = res.statusText;
+    if (reason.length === 0) reason = Http1.reasonPhrase(res.status);
+    let text = "HTTP/1.1 " + String(res.status) + " " + reason + "\r\n";
+    res.headers.forEach((value: string, name: string) => {
+      if (name !== "content-length" && name !== "transfer-encoding" && name !== "connection" && name !== "date") text = text + name + ": " + value + "\r\n";
+    });
+    // Never folded into one line, since an Expires date holds a comma.
+    for (const line of res.cookies.toSetCookieHeaders()) text = text + "set-cookie: " + line + "\r\n";
+    text = text + framing + "date: " + httpDate() + "\r\n";
+    if (close) text = text + "connection: close\r\n";
+    else if (version === "HTTP/1.0") text = text + "connection: keep-alive\r\n";
+    return text + "\r\n";
+  }
+
+  // Sends a response with a streamed body: its head, then each piece as its generator makes it,
+  // a chunk apiece to an HTTP/1.1 client and closed-delimited to a 1.0 one, which has no chunks.
+  // The server stopping ends the body cleanly at the generator's next await or yield. The
+  // client's end of the stream ends it there with nothing more
+  // written, as does a write that fails or times out: a half-closed client and one that has gone
+  // look the same. Whether the connection may serve another request.
+  static async stream(conn: Ref<TcpStream>, res: Ref<Response>, pieces: Mut<Dyn<AsyncGenerator<string>>>, head: boolean, close: boolean, version: string, client: Ref<AbortSignal>, stop: Ref<AbortSignal>): Promise<boolean> {
+    const chunked = version === "HTTP/1.1";
+    const framing = chunked ? "transfer-encoding: chunked\r\n" : "";
+    const started = await Http1.put(conn, Http1.headText(res, framing, close || !chunked, version), stop);
+    if (!started) return false;
+    if (head) return chunked && !close;
+    while (!stop.aborted) {
+      const piece = await Promise.race([Http1.next(pieces), Http1.abortOf(client), Http1.abortOf(stop)]);
+      if (client.aborted) return false;
+      if (piece === null) break;
+      if (piece.length === 0) continue;
+      const size = new TextEncoder().encode(piece).length as i64;
+      const framed = chunked ? Http1.hexOf(size) + "\r\n" + piece + "\r\n" : piece;
+      const sent = await Http1.put(conn, framed, stop);
+      if (!sent) return false;
+    }
+    if (!chunked) return false;
+    const sent = await Http1.put(conn, "0\r\n\r\n", stop);
+    return sent && !close && !stop.aborted;
+  }
+
+  // stream's twin for a body given as a stream of bytes, its chunks framed as they come.
+  static async streamBytes(conn: Ref<TcpStream>, res: Ref<Response>, chunks: Mut<Dyn<AsyncGenerator<u8[]>>>, head: boolean, close: boolean, version: string, client: Ref<AbortSignal>, stop: Ref<AbortSignal>): Promise<boolean> {
+    const chunked = version === "HTTP/1.1";
+    const framing = chunked ? "transfer-encoding: chunked\r\n" : "";
+    const started = await Http1.put(conn, Http1.headText(res, framing, close || !chunked, version), stop);
+    if (!started) return false;
+    if (head) return chunked && !close;
+    while (!stop.aborted) {
+      const chunk = await Promise.race([Http1.nextBytes(chunks), Http1.abortOfBytes(client), Http1.abortOfBytes(stop)]);
+      if (client.aborted) return false;
+      if (chunk === null) break;
+      if (chunk.length === 0) continue;
+      let framed: u8[] = chunked ? new TextEncoder().encode(Http1.hexOf(chunk.length as i64) + "\r\n") : [];
+      for (const b of chunk) framed.push(b);
+      if (chunked) {
+        framed.push(13);
+        framed.push(10);
+      }
+      const sent = await Http1.putBytes(conn, framed, stop);
+      if (!sent) return false;
+    }
+    if (!chunked) return false;
+    const sent = await Http1.put(conn, "0\r\n\r\n", stop);
+    return sent && !close && !stop.aborted;
+  }
+
+  // Whether text was written within 30 seconds, and within a second of the server stopping.
+  static async put(conn: Ref<TcpStream>, text: string, stop: Ref<AbortSignal>): Promise<boolean> {
+    return await Http1.putBytes(conn, new TextEncoder().encode(text), stop);
+  }
+
+  static async putBytes(conn: Ref<TcpStream>, bytes: u8[], stop: Ref<AbortSignal>): Promise<boolean> {
+    const sent = await Promise.race([Http1.written(conn, bytes), Http1.late(30000), Http1.graced(stop)]);
+    return sent;
+  }
+
+  static async written(conn: Ref<TcpStream>, bytes: u8[]): Promise<boolean> {
+    try {
+      await conn.write(bytes);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // False, a second after the server stops.
+  static async graced(stop: Ref<AbortSignal>): Promise<boolean> {
+    await Http1.abortOf(stop);
+    await sleep(1000);
+    return false;
+  }
+
+  // False, once ms have passed.
+  static async late(ms: i64): Promise<boolean> {
+    await sleep(ms);
+    return false;
+  }
+
+  // A stream's next piece, or null once it ends.
+  static async next(pieces: Mut<Dyn<AsyncGenerator<string>>>): Promise<string | null> {
+    const r = await pieces.next();
+    if (r.done === false) return r.value;
+    return null;
+  }
+
+  static async nextBytes(chunks: Mut<Dyn<AsyncGenerator<u8[]>>>): Promise<u8[] | null> {
+    const r = await chunks.next();
+    if (r.done === false) return r.value;
+    return null;
+  }
+
+  static async abortOfBytes(signal: Ref<AbortSignal>): Promise<u8[] | null> {
+    await Http1.abortOf(signal);
+    return null;
+  }
+
+  // Null once the signal aborts.
+  static async abortOf(signal: Ref<AbortSignal>): Promise<string | null> {
+    while (!signal.aborted) {
+      try {
+        await sleep(86400000, signal.clone());
+      } catch (e) {}
+    }
+    return null;
+  }
+
+  // A count in hexadecimal digits, as a chunk's size is written.
+  static hexOf(n: i64): string {
+    const digits = "0123456789abcdef";
+    let text = "";
+    let left = n;
+    while (true) {
+      text = digits.charAt(left & 15) + text;
+      left = left >> 4;
+      if (left === 0) return text;
+    }
+  }
+
+  static reasonPhrase(status: i64): string {
+    return match (status) {
+      case 101 => "Switching Protocols",
+      case 200 => "OK",
+      case 201 => "Created",
+      case 202 => "Accepted",
+      case 204 => "No Content",
+      case 206 => "Partial Content",
+      case 301 => "Moved Permanently",
+      case 302 => "Found",
+      case 304 => "Not Modified",
+      case 400 => "Bad Request",
+      case 401 => "Unauthorized",
+      case 403 => "Forbidden",
+      case 404 => "Not Found",
+      case 405 => "Method Not Allowed",
+      case 408 => "Request Timeout",
+      case 413 => "Content Too Large",
+      case 416 => "Range Not Satisfiable",
+      case 426 => "Upgrade Required",
+      case 429 => "Too Many Requests",
+      case 431 => "Request Header Fields Too Large",
+      case 500 => "Internal Server Error",
+      case 501 => "Not Implemented",
+      case 503 => "Service Unavailable",
+      case _ => "",
+    };
+  }
+}

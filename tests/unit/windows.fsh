@@ -97,7 +97,7 @@ function built(cpu: string, toolchain: string): string {
 test("a program built for x86_64 Windows runs under Wine", () => {
   const toolchain = process.env.FISH_TEST_LLVM_MINGW;
   if (toolchain === undefined || toolchain === "" || !docker()) {
-    console.log("skip: running a program built for x86_64 Windows needs FISH_TEST_LLVM_MINGW and Docker");
+    skip("running a program built for x86_64 Windows needs FISH_TEST_LLVM_MINGW and Docker");
     return;
   }
   const dir = built("x86_64", toolchain);
@@ -112,7 +112,7 @@ test("a program built for x86_64 Windows runs under Wine", () => {
 test("a program built for aarch64 Windows links", () => {
   const toolchain = process.env.FISH_TEST_LLVM_MINGW;
   if (toolchain === undefined || toolchain === "") {
-    console.log("skip: building for aarch64 Windows needs FISH_TEST_LLVM_MINGW");
+    skip("building for aarch64 Windows needs FISH_TEST_LLVM_MINGW");
     return;
   }
   const dir = built("aarch64", toolchain);

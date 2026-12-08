@@ -4,15 +4,16 @@
 // arithmetic of their own types. What JavaScript runs as Fish does, strings, arrays, Maps, Sets,
 // Math, closures, generators and promises, is written as it was; integers go through `$fsh`
 // (`src/jsruntime.fsh`). A form that needs the native runtime is refused at its span.
-import { bodyOf, type InstanceId, type LocalId } from "./arenas.fsh";
-import type { Body } from "./classes.fsh";
-import type { Checked, Instance } from "./check.fsh";
+import { bodyOf, type InstanceId, type LocalId, type Instance, type Body } from "./arenas.fsh";
+import type { Checked } from "./check.fsh";
 import { CompileError, locate, sourceOf, type Source } from "./diag.fsh";
 import type { Declarator, Expr, ObjectProp, Param, Pattern, PropertyName, Span, Stmt } from "./parser.fsh";
 import { STD_BASE } from "./std.fsh";
 import type { Tables } from "./compilation.fsh";
 import { idOf, isFloat, isInteger, literalText, type ClassType, type Integer, type Type, type Typing } from "./typing.fsh";
 import { jsRuntime } from "./jsruntime.fsh";
+import { printStream } from "./context.fsh";
+import { lowerInstance, type Hir } from "./hir.fsh";
 
 export type JsOptions = { src: string; file: string; sources: Source[]; release: boolean; library: boolean };
 export type JsModule = { js: string; dts: string };
@@ -91,6 +92,10 @@ class JsEmitter {
   // Where the program first calls each of std's functions, which is where one refused is reported.
   calledAt = new Map<InstanceId, Span>();
   classesByName = new Map<string, ClassType>();
+  // Each emitted instance's typed tree, which its types, locals and calls are read from, and its
+  // place in `hirs` by instance.
+  hirs: Hir[] = [];
+  hirAt = new Map<InstanceId, usize>();
 
   constructor(checked: Checked, options: JsOptions) {
     this.checked = checked;
@@ -109,8 +114,20 @@ class JsEmitter {
     return bodyOf(this.checked.tables.arenas, this.checked.tables.arenas.instanceOf(id)!);
   }
 
+  // The typed tree of an instance entered.
+  hir(id: InstanceId): Ref<Hir> {
+    return this.hirs[this.hirAt.get(id)!]!;
+  }
+
+  // Lowers an instance to its typed tree, before its body is taken out to be emitted.
+  enter(this: Mut<this>, id: InstanceId): void {
+    if (this.hirAt.has(id)) return;
+    this.hirAt.set(id, this.hirs.length);
+    this.hirs.push(lowerInstance(this.checked.tables.arenas, id));
+  }
+
   typeOf(e: Ref<Expr>): Type | undefined {
-    return this.inst(this.current).types.get(e);
+    return this.hir(this.current).typeOf(e.id);
   }
 
   // A type with what JavaScript holds the same way taken off: references, brands, literals and
@@ -298,6 +315,7 @@ class JsEmitter {
     let exported: string[] = [];
     for (const [name, id] of exports) exported.push(`${this.functionName(id, none)} as ${name}`);
     this.drain();
+    for (const [, id] of exports) this.enter(id);
     let out: string[] = [jsRuntime(this.release)];
     const order = [...this.classOrder];
     for (const c of order) out.push(this.classText(c));
@@ -372,6 +390,7 @@ class JsEmitter {
   /** @throws {CompileError} */
   instanceText(this: Mut<this>, id: InstanceId): string {
     const outer = this.current;
+    this.enter(id);
     this.current = id;
     try {
       const member = this.bodyAt(id).self !== undefined;
@@ -426,7 +445,7 @@ class JsEmitter {
     for (let i: usize = 0; i < count; i++) {
       const p: Ref<Param> = this.bodyAt(id).params[i]!;
       if (p.comptime) throw this.refused("comptime parameters", p);
-      const local = this.inst(id).locals.get(p);
+      const local = this.hir(id).localOf(p.id);
       if (local === undefined) throw this.refused("parameters of this form", p);
       const t = this.checked.tables.arenas.localOf(local!)!.type;
       if (typeof t !== "string" && this.checked.tables.typing.kindOf(t) === "ref") {
@@ -540,7 +559,7 @@ class JsEmitter {
 
   /** @throws {CompileError} */
   declarator(this: Mut<this>, s: Ref<Stmt>, d: Ref<Declarator>): string {
-    const local = this.inst(this.current).locals.get(s);
+    const local = this.hir(this.current).localOf(s.id);
     const target = d.target.kind === "ident" && local !== undefined ? this.localName(local!) : this.pattern(d.target);
     return d.init !== undefined ? `${target} = ${this.value(d.init!)}` : target;
   }
@@ -729,10 +748,10 @@ class JsEmitter {
 
   /** @throws {CompileError} */
   ident(this: Mut<this>, e: Ref<Extract<Expr, { kind: "ident" }>>): string {
-    const read = this.inst(this.current).calls.get(e);
+    const read = this.hir(this.current).callOf(e.id);
     if (read !== undefined && this.bodyAt(read!).comptime === "const") return `${this.functionName(read!, e)}()`;
     if (this.checked.tables.jsExports.has(e)) throw this.refused("npm packages", e);
-    const local = this.inst(this.current).locals.get(e);
+    const local = this.hir(this.current).localOf(e.id);
     if (local !== undefined) return this.localName(local!);
     const literal = this.literal(this.typeOf(e));
     return literal ?? (e.name === "undefined" ? "undefined" : e.name);
@@ -748,7 +767,7 @@ class JsEmitter {
 
   /** @throws {CompileError} */
   member(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>): string {
-    if (e.object.kind === "ident" && !this.inst(this.current).locals.has(e.object)) {
+    if (e.object.kind === "ident" && this.hir(this.current).localOf(e.object.id) === undefined) {
       const literal = this.literal(this.typeOf(e));
       const owner = this.literal(this.typeOf(e)) !== undefined ? this.enumOwned(this.typeOf(e)) : false;
       if (literal !== undefined && owner) return literal!;
@@ -776,7 +795,7 @@ class JsEmitter {
       case "property":
         return `${this.key(p.key)}: ${this.value(p.value)}`;
       case "shorthand": {
-        const local = this.inst(this.current).locals.get(p);
+        const local = this.hir(this.current).localOf(p.id);
         return `${this.key(p.name)}: ${local !== undefined ? this.localName(local!) : p.name}`;
       }
       case "spread":
@@ -789,9 +808,10 @@ class JsEmitter {
   // An arrow or function expression, written in place from its closure's instance.
   /** @throws {CompileError} */
   closure(this: Mut<this>, e: Ref<Expr>): string {
-    const id = this.inst(this.current).calls.get(e);
+    const id = this.hir(this.current).callOf(e.id);
     if (id === undefined) throw this.refused("functions of this form", { start: e.start, end: e.end });
     const outer = this.current;
+    this.enter(id!);
     this.current = id!;
     try {
       if (this.bodyAt(id!).generator === true) throw this.refused("generator function expressions", { start: e.start, end: e.end });
@@ -837,7 +857,7 @@ class JsEmitter {
     if (parsed !== undefined) return `$fsh.parse(${JSON.stringify(parsed)}, ${this.args(e.args)})`;
     if (this.checked.tables.stringBuilds.has(e)) return `${this.expr(callee)}(...${this.expr(e.args[0]!)})`;
     this.refuseNative(e);
-    const target = this.inst(this.current).calls.get(e);
+    const target = this.hir(this.current).callOf(e.id);
     const args = this.args(e.args);
     const open = e.optional ? "?.(" : "(";
     if (target === undefined) {
@@ -858,7 +878,7 @@ class JsEmitter {
       if (callee.kind === "index") return `${this.expr(callee.object)}${name}${open}${args})`;
       throw this.refused("methods called this way", e);
     }
-    if (callee.kind === "ident" && this.inst(this.current).locals.has(callee)) return `${this.expr(callee)}${open}${args})`;
+    if (callee.kind === "ident" && this.hir(this.current).localOf(callee.id) !== undefined) return `${this.expr(callee)}${open}${args})`;
     // A method of a built-in type that std writes as a function takes its receiver first.
     const receiver = callee.kind === "member" && this.bodyAt(target!).params.length === e.args.length + 1 ? this.value(callee.object) : undefined;
     const given = receiver !== undefined ? (args === "" ? receiver! : `${receiver!}, ${args}`) : args;
@@ -884,7 +904,7 @@ class JsEmitter {
   made(this: Mut<this>, e: Ref<Extract<Expr, { kind: "new" }>>): string {
     if (this.checked.tables.jsNews.has(e)) throw this.refused("npm packages", e);
     const args = e.args !== undefined ? this.args(e.args!) : "";
-    const target = this.inst(this.current).calls.get(e);
+    const target = this.hir(this.current).callOf(e.id);
     if (target !== undefined) {
       const selfType = this.bodyAt(target!).self?.type;
       if (selfType !== undefined && this.bodyAt(target!).self?.constructor === true) {
@@ -965,7 +985,7 @@ class JsEmitter {
   // A class named on the right of `instanceof`, by the name it has in the module.
   /** @throws {CompileError} */
   className(this: Mut<this>, e: Ref<Expr>): string {
-    if (e.kind === "ident" && !this.inst(this.current).locals.has(e)) {
+    if (e.kind === "ident" && this.hir(this.current).localOf(e.id) === undefined) {
       const c = this.classesByName.get(e.name);
       if (c !== undefined) return this.reachClass(c!, e);
     }
@@ -975,7 +995,7 @@ class JsEmitter {
   /** @throws {CompileError} */
   equality(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>): string {
     const negated = e.op === "!==" || e.op === "!=";
-    const empty = (x: Ref<Expr>) => x.kind === "null" || (x.kind === "ident" && x.name === "undefined" && !this.inst(this.current).locals.has(x)) || this.typeOf(x) === "null";
+    const empty = (x: Ref<Expr>) => x.kind === "null" || (x.kind === "ident" && x.name === "undefined" && this.hir(this.current).localOf(x.id) === undefined) || this.typeOf(x) === "null";
     if (empty(e.left) || empty(e.right)) return `(${this.expr(e.left)} ${negated ? "!=" : "=="} ${this.expr(e.right)})`;
     if (this.compound(this.typeOf(e.left)) || this.compound(this.typeOf(e.right))) throw this.refused("comparisons of objects, arrays and instances", e);
     return `(${this.expr(e.left)} ${negated ? "!==" : "==="} ${this.expr(e.right)})`;
@@ -992,7 +1012,7 @@ class JsEmitter {
   assign(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>): string {
     const target: Ref<Expr> = e.target;
     if (target.kind === "ident") {
-      const local = this.inst(this.current).locals.get(target);
+      const local = this.hir(this.current).localOf(target.id);
       if (local !== undefined && this.kind(this.checked.tables.arenas.localOf(local!)!.type) === "ref") throw this.refused("assignments through a borrow", e);
     }
     const op = e.op;
@@ -1024,7 +1044,7 @@ class JsEmitter {
       const count = this.bodyAt(id).params.length;
       for (let i: usize = 0; i < count; i++) {
         const p: Ref<Param> = this.bodyAt(id).params[i]!;
-        const local = this.inst(id).locals.get(p);
+        const local = this.hir(id).localOf(p.id);
         const t = local !== undefined ? this.checked.tables.arenas.localOf(local!)!.type : "never";
         const shown = local !== undefined ? this.localName(local!) : `arg${i}`;
         params.push(`${p.rest ? "..." : ""}${shown}: ${this.tsType(t, named)}`);
