@@ -92,7 +92,7 @@ function equivalents(): Map<string, Equivalent> {
   m.set("nodemailer", IN_STD("std:smtp's createTransport and sendMail"));
   add(m, ["sd-notify", "systemd-socket", "socket-activation"], IN_STD("std:systemd's ready and watchdog, and listeners taken from LISTEN_FDS by bind"));
   m.set("eventemitter3", PLANNED("EventTarget and EventEmitter"));
-  add(m, ["inquirer", "prompts"], PLANNED("Interactive prompts"));
+  add(m, ["inquirer", "prompts", "@inquirer/prompts", "enquirer"], IN_STD("std:cli's confirm, input, password and select"));
   add(m, ["jest", "vitest", "mocha"], PLANNED("Jest-style test API"));
   m.set("@grpc/grpc-js", IN_STD("std:grpc, with messages and services as @message classes and @service interfaces"));
   add(m, ["@aws-sdk/client-s3", "@aws-sdk/s3-request-presigner"], IN_STD("std:s3's S3Client, as Bun's"));

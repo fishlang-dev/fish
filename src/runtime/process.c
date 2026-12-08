@@ -963,3 +963,67 @@ void fsh_rt_insp_field(fsh_insp *object, const char *key, fsh_insp *value) {
   fsh_insp_add(object, value, key);
 }
 
+
+// std:cli's terminal modes. The settings standard input's terminal had before the first change are
+// kept and put back by fsh_rt_tty_restore, which also runs at exit, a panic's included, and on a
+// signal that would end the program, so the terminal is never left without echo.
+#if defined(_WIN32) || defined(__wasi__)
+int64_t fsh_rt_tty_set(int64_t mode) {
+  (void)mode;
+  return -1;
+}
+void fsh_rt_tty_restore(void) {}
+#else
+#include <termios.h>
+static struct termios fsh_tty_saved;
+static volatile sig_atomic_t fsh_tty_changed = 0;
+
+void fsh_rt_tty_restore(void) {
+  if (!fsh_tty_changed) return;
+  tcsetattr(0, TCSAFLUSH, &fsh_tty_saved);
+  fsh_tty_changed = 0;
+}
+
+static void fsh_tty_signal(int sig) {
+  fsh_rt_tty_restore();
+  signal(sig, SIG_DFL);
+  raise(sig);
+}
+
+// Signals that end the program by default get a handler that restores the terminal first; one a
+// program or the runtime handles already keeps its own.
+static void fsh_tty_hook(void) {
+  static int hooked = 0;
+  if (hooked) return;
+  hooked = 1;
+  atexit(fsh_rt_tty_restore);
+  const int signals[] = {SIGHUP, SIGINT, SIGQUIT, SIGTERM};
+  for (size_t i = 0; i < sizeof signals / sizeof signals[0]; i++) {
+    struct sigaction was;
+    if (sigaction(signals[i], NULL, &was) == 0 && was.sa_handler == SIG_DFL) signal(signals[i], fsh_tty_signal);
+  }
+}
+
+// Mode 0 is raw: bytes as typed, no echo, no line editing, and keys like ^C read rather than
+// signalling; output still turns "\n" into "\r\n", so printed lines stay whole. Mode 1 only stops
+// the echo. -1 when standard input isn't a terminal.
+int64_t fsh_rt_tty_set(int64_t mode) {
+  struct termios t;
+  if (!isatty(0) || tcgetattr(0, &t) != 0) return -1;
+  if (!fsh_tty_changed) {
+    fsh_tty_saved = t;
+    fsh_tty_changed = 1;
+    fsh_tty_hook();
+  }
+  if (mode == 0) {
+    t.c_iflag &= ~(tcflag_t)(BRKINT | ICRNL | INPCK | ISTRIP | IXON);
+    t.c_lflag &= ~(tcflag_t)(ECHO | ICANON | IEXTEN | ISIG);
+    t.c_cflag |= CS8;
+    t.c_cc[VMIN] = 1;
+    t.c_cc[VTIME] = 0;
+  } else {
+    t.c_lflag &= ~(tcflag_t)ECHO;
+  }
+  return tcsetattr(0, TCSAFLUSH, &t) == 0 ? 0 : -1;
+}
+#endif

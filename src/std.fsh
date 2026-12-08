@@ -329,6 +329,8 @@ export const STD_MODULES: Record<string, string> = {
   trace: readText("src/std/modules/trace.fsh"),
   // Data structures beyond Array, Map and Set, imported as std:collections.
   collections: readText("src/std/modules/collections.fsh"),
+  // Prompts and the terminal for command-line programs, imported as std:cli.
+  cli: readText("src/std/modules/cli.fsh"),
   // systemd's notify protocol and watchdog, imported as std:systemd; socket activation is in bind.
   systemd: readText("src/std/modules/systemd.fsh"),
   // Raw TCP servers with serve's connection limits and shutdown, and IP address types, imported as
@@ -373,7 +375,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "cli"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
