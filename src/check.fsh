@@ -1,6 +1,6 @@
 import { memberKey, type Replaced } from "./edits.fsh";
 import { didYouMean } from "./suggest.fsh";
-import { cloneBody, cloneSignature, declareClass, inherited, instanceCopy, isLifetime, shownName } from "./classes.fsh";
+import { cloneBody, cloneSignature, declareClass, inherited, inheritedId, instanceCopy, isLifetime, shownName } from "./classes.fsh";
 import { crossingOf, rustClassOf } from "./rust.fsh";
 import { fileEnd, fileStart, newDeclarations, newTables, timingEnd, tookNotes, timingStart, type Compilation, type Declarations, type Tables, type Value } from "./compilation.fsh";
 import { copyNames, CompileError, compileErrors, named, withFixes, type Fix } from "./diag.fsh";
@@ -2045,15 +2045,21 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     let signed = new Set<string>();
     for (const x of this.decls.interfaces.values()) for (const m of x.members) if (m.kind === "method" && typeof m.name === "string") signed.add(m.name);
     let required = new Set<BodyId>();
+    // What a method an override replaces throws is the override's to match too.
+    let overridden = new Set<BodyId>();
     for (const id of compiledIds) {
       const b = cloneSignature(bodyOf(this.tables.arenas, this.tables.arenas.instanceOf(id)));
       if (this.requiredBody(b, signed)) required.add(b.bodyId);
+      const baseId = b.owner !== undefined ? this.registry().classOf(b.owner!).base : undefined;
+      const base = baseId !== undefined ? this.tables.arenas.classOf(baseId) : undefined;
+      const over = base !== undefined ? inheritedId(this.tables.arenas, base, "methods", b.name.slice(b.name.lastIndexOf(".") + 1)) : undefined;
+      if (over !== undefined) overridden.add(over);
     }
     this.settleGenerators(compiledIds);
     this.tables.typing.closeUnknown();
     this.unknownJson();
     this.tables.typing.layOutForCodegen();
-    let found = warnings(this.tables, compiledIds, (b) => required.has(b.bodyId), this.broken, this.continued, this.exhaustive);
+    let found = warnings(this.tables, compiledIds, (b) => required.has(b.bodyId), (b) => required.has(b.bodyId) || overridden.has(b.bodyId) || (b.copyOf !== undefined && overridden.has(b.copyOf!)), this.broken, this.continued, this.exhaustive);
     if (this.tables.editionWarnings !== undefined) for (const w of this.tables.editionWarnings!) found.push(w.clone());
     tookNotes(this.tables, found);
     return { instances: compiledIds, warnings: found };

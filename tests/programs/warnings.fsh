@@ -233,3 +233,82 @@ function main() {
   console.log(kept(2));
 }
 
+// case: warn_unused_throws
+// expect: 2 3 4 5 6
+// expect: caught bad
+// warning: warn_unused_throws.fsh:7:35: warning[W0007]: 'half' declares that it throws, but nothing in it can throw; remove the 'throws' clause
+// warning: warn_unused_throws.fsh:10:14: warning[W0007]: 'twice' declares that it throws, but nothing in it can throw; remove the '@throws' tag
+// warning: warn_unused_throws.fsh:20:21: warning[W0007]: 'Box.get' declares that it throws, but nothing in it can throw; remove the 'throws' clause
+// A function that throws, calls what throws, or rethrows from a catch keeps its clause.
+function half(n: i64): i64 throws string {
+  return n / 2;
+}
+/** @throws {string} */
+function twice(n: i64): i64 {
+  return n * 2;
+}
+class Box {
+  constructor(public v: i64) {}
+  get2(): i64 throws string {
+    if (this.v < 0) throw "negative";
+    return this.v;
+  }
+  get(): i64 throws string {
+    return this.v;
+  }
+}
+function check(n: i64): i64 throws string {
+  if (n > 9) throw "bad";
+  return n;
+}
+function viaCall(n: i64): i64 throws string {
+  return check(n) + 1;
+}
+function rethrows(n: i64): i64 throws string {
+  try {
+    return check(n);
+  } catch (e) {
+    throw e;
+  }
+}
+function main() {
+  try {
+    console.log(half(4), new Box(3).get(), viaCall(3), new Box(5).get2(), rethrows(6) + twice(0));
+    console.log(rethrows(10));
+  } catch (e) {
+    console.log("caught", e);
+  }
+}
+// case: warn_unused_throws_signatures_exempt
+// expect: 1 2 3
+// An exported function's, an interface method's, an override's and an overridden method's clause
+// is a signature others match, so none warns.
+interface Source {
+  read(): i64 throws string;
+}
+class Fixed implements Source {
+  read(): i64 throws string {
+    return 1;
+  }
+}
+class Base {
+  next(): i64 throws string {
+    return 2;
+  }
+}
+class Derived extends Base {
+  override next(): i64 throws string {
+    return 3;
+  }
+}
+export function api(): i64 throws string {
+  return 0;
+}
+function main() {
+  try {
+    const s: Source = new Fixed();
+    console.log(s.read(), new Base().next(), new Derived().next() + api());
+  } catch {
+    console.log("unreached");
+  }
+}
