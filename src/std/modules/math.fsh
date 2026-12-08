@@ -175,3 +175,26 @@ export function max(values: Ref<f64[]>): f64 {
   }
   return most;
 }
+
+// A float's bits as an integer ordered as IEEE 754's totalOrder orders the floats: a negative
+// float's bits other than its sign are flipped, so more negative sorts lower.
+function totalKey(x: f64): i64 {
+  const bits = unsafe { (ptrOf(x) as Ptr<i64>).read() };
+  return bits ^ (((bits >> 63) as u64) >> 1) as i64;
+}
+
+// Floats compared by IEEE 754's totalOrder, as Rust's f64::total_cmp.
+export class Float {
+  // -1, 0 or 1 as a orders before, with or after b: -NaN < -Infinity < ... < -0 < 0 < ... <
+  // Infinity < NaN, so every float, NaN included, has one place, and a sort by it is total.
+  static totalCmp(a: f64, b: f64): i64 {
+    const x = totalKey(a);
+    const y = totalKey(b);
+    return x < y ? -1 : x > y ? 1 : 0;
+  }
+}
+
+// Whether a and b differ by at most epsilon. Equal infinities are equal, and NaN equals nothing.
+export function approxEqual(a: f64, b: f64, epsilon: f64): boolean {
+  return a === b || Math.abs(a - b) <= epsilon;
+}
