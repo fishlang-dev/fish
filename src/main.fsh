@@ -30,7 +30,7 @@ import { BROTLI_NATIVE, brotliStub, NATIVE, SQLITE_NATIVE, TLS_NATIVE, tlsStub, 
 import { objectOf } from "./macho.fsh";
 import { cachedObjects, files, MATH_RUNTIME, NATIVE_UNIT, mathObjects, mathObjectsAsync, mathUnits, objectAsync, objectPath, sourceRoot, type BuildSession, type Unit } from "./mathlib.fsh";
 import { RUNTIME } from "./runtime.fsh";
-import { copyTarget, dockerfile, isBareMetal, dockerfilePath, findBrotli, findFuzzerClang, findOpenSsl, fuzzerTarget, hostTarget, hostTriple, forTarget, instrumented, isLambda, isWasm, isWindows, linkerFlags, PGO_INSTRUMENT, reproducibleFlags, pgoUse, resolveTarget, sanitizedTarget, sizeTarget, staticTarget, threading, withFlags, type Container, type Target } from "./target.fsh";
+import { copyTarget, dockerfile, isBareMetal, dockerfilePath, findBrotli, findFuzzerClang, findOpenSsl, fuzzerTarget, hostTarget, hostTriple, forTarget, instrumented, isLambda, isWasm, isWindows, linkerFlags, PGO_INSTRUMENT, reproducibleFlags, pgoUse, resolveTarget, sanitizedTarget, sizeTarget, cpuTarget, staticTarget, threading, withFlags, type Container, type Target } from "./target.fsh";
 import { browserFiles, loader } from "./wasi.fsh";
 import { zipped } from "./serverless.fsh";
 import { type Excluded, fishFiles, formatPaths, formatStdin, rewrite } from "./fmt.fsh";
@@ -3666,6 +3666,7 @@ async function main(): Promise<void> {
           sbom: { type: "boolean" },
           release: { type: "boolean" },
           "release-size": { type: "boolean" },
+          "target-cpu": { type: "string" },
           "overflow-checks": { type: "boolean" },
           panic: { type: "string", default: "unwind" },
           link: { type: "string", multiple: true },
@@ -4359,6 +4360,9 @@ async function main(): Promise<void> {
   if (watching && (command !== "watch" || values.check === true)) fail(`fishc ${command ?? ""}: '--clear', '--debounce' and '--watch <path>' are 'fishc watch' flags for rebuilding a program; 'fishc watch --check' and other commands take none of them`);
   const debounce = values.debounce;
   if (debounce !== undefined && !/^[0-9]{1,9}$/.test(debounce)) fail(`fishc watch: '--debounce' takes the settle delay in milliseconds, a whole number, not '${debounce}'`);
+  const cpu = values["target-cpu"];
+  if (cpu !== undefined && command !== "build") fail(`fishc ${command ?? ""}: '--target-cpu' tunes a release build's binary for a CPU; build with 'fishc build --release --target-cpu <cpu>'`);
+  if (cpu !== undefined && !release) fail("fishc build: '--target-cpu' tunes a release build; add '--release'");
   const extra: string[] = paths !== undefined ? paths.slice() : [];
   for (const p of extra) if (existsSync(p) && statSync(p).isDirectory()) fail(`fishc watch: '--watch ${p}' names a directory; name each file to watch`);
   if (values.sanitize !== undefined && command !== "build") fail(`fishc ${command ?? ""}: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread|undefined', then run the binary it writes`);
@@ -4520,11 +4524,11 @@ async function main(): Promise<void> {
   }
   if (command === "build" && values.mobile !== undefined) {
     const platform = values.mobile!;
-    if (file === undefined || (platform !== "ios" && platform !== "android" && platform !== "react-native") || values.addon === true || lib !== undefined || llvm || values.static === true || values.target !== undefined || values.sanitize !== undefined || values["pgo-instrument"] === true || values.pgo !== undefined || leaks || profile !== false || links.length > 0 || (values.sysroot !== undefined && platform !== "android")) fail(usageOf("build"));
+    if (file === undefined || (platform !== "ios" && platform !== "android" && platform !== "react-native") || values.addon === true || lib !== undefined || llvm || values.static === true || values.target !== undefined || values.sanitize !== undefined || values["pgo-instrument"] === true || values.pgo !== undefined || cpu !== undefined || leaks || profile !== false || links.length > 0 || (values.sysroot !== undefined && platform !== "android")) fail(usageOf("build"));
     process.exit(buildMobile(sessionFor, file!, platform, values.out, release, values.debug === true, values.sysroot));
   }
   if (command === "build" && values.addon === true) {
-    if (file === undefined || lib !== undefined || llvm || values.static === true || values.target !== undefined || values.sanitize !== undefined || values["pgo-instrument"] === true || values.pgo !== undefined || leaks || profile !== false || links.length > 0) fail(usageOf("build"));
+    if (file === undefined || lib !== undefined || llvm || values.static === true || values.target !== undefined || values.sanitize !== undefined || values["pgo-instrument"] === true || values.pgo !== undefined || cpu !== undefined || leaks || profile !== false || links.length > 0) fail(usageOf("build"));
     process.exit(buildAddon(sessionFor(), file!, values.out, release, values.debug === true));
   }
   if (command !== "build" || target === undefined || values.fix === true || values.rank === true || values.self !== undefined || values.plan !== undefined || values.compare !== undefined || fuzzFlag || (panicName !== "unwind" && panicName !== "abort") || links.some((l) => l.trim() === "") || (libName !== undefined && libName !== "static" && libName !== "shared")) {
@@ -4582,6 +4586,7 @@ async function main(): Promise<void> {
     if (panicName === "unwind" && Bun.argv.some((a) => a === "--panic" || a.startsWith("--panic="))) fail(`${what}, which can't unwind, so a panic in it prints its message and exits with 101; leave out '--panic=unwind'`);
   }
   const bare = values.target !== undefined && isBareMetal(values.target);
+  if (cpu !== undefined && (llvm || values.target === "js" || bare)) fail("fishc build: '--target-cpu' tunes the code clang writes for a CPU, so it doesn't go with '--emit-llvm', a js build or a microcontroller target, which names its own CPU");
   if (values.arena !== undefined && !bare) fail("fishc build: '--arena' declares a microcontroller build's heap; build with '--target thumbv7em-none-eabihf' or '--target riscv32imc-unknown-none-elf'");
   const arenaBytes = values.arena === undefined ? undefined : wholeNumber(values.arena) ?? fail(`fishc build: '--arena' takes the arena's size in bytes, a whole number above 0, not '${values.arena}'`);
   if (bare) {
@@ -4615,7 +4620,8 @@ async function main(): Promise<void> {
       const resolved = resolveTarget(values.target, sysroot);
       const base = values.static === true ? staticTarget(resolved) : resolved;
       const sanitized = sanitize !== undefined;
-      const sanitizing = sanitize !== undefined ? sanitizedTarget(base, sanitize) : size ? sizeTarget(base) : base;
+      const tuned = cpu !== undefined ? cpuTarget(base, cpu!) : base;
+      const sanitizing = sanitize !== undefined ? sanitizedTarget(tuned, sanitize) : size ? sizeTarget(tuned) : tuned;
       const platform = linking(instrumenting ? withFlags(sanitizing, [...PGO_INSTRUMENT]) : profiles.length > 0 ? withFlags(sanitizing, pgoUse(profiles)) : sanitizing);
       // A sanitizer's report names .fsh lines only when the program carries line tables.
       const debug = values.debug === true || sanitized;
