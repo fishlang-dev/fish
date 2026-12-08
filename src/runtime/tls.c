@@ -8,6 +8,7 @@
 #include <openssl/core_names.h>
 #include <openssl/kdf.h>
 #include <openssl/params.h>
+#include <openssl/param_build.h>
 #include <openssl/ecdsa.h>
 
 // A stream's SSL object, or a listener's context its connections are made from. A clone of a
@@ -637,6 +638,144 @@ int64_t fsh_rt_crypto_aead(int64_t which, int64_t seal, const uint8_t *key, cons
   ok = ok && EVP_CipherFinal_ex(ctx, out + length, &n) == 1;
   if (ok && seal) ok = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 16, out + length) == 1;
   EVP_CIPHER_CTX_free(ctx);
+  ERR_clear_error();
+  return ok;
+}
+
+// An encrypted PEM key is refused rather than prompting for its password on the terminal.
+static int fsh_key_no_password(char *buf, int size, int rw, void *u) {
+  (void)buf; (void)size; (void)rw; (void)u;
+  return -1;
+}
+
+// The signing kind of a key: Ed25519 (0), EC on P-256 (1), or -1 for any other.
+static int fsh_key_kind(EVP_PKEY *k) {
+  char group[32] = "";
+  size_t n = 0;
+  if (EVP_PKEY_is_a(k, "ED25519")) return 0;
+  if (EVP_PKEY_is_a(k, "EC") && EVP_PKEY_get_utf8_string_param(k, OSSL_PKEY_PARAM_GROUP_NAME, group, sizeof group, &n) == 1 && strcmp(group, "prime256v1") == 0) return 1;
+  return -1;
+}
+
+// A PEM private key, or a public one when not private, of either kind; NULL otherwise.
+static EVP_PKEY *fsh_key_read(const uint8_t *pem, int64_t length, int private) {
+  BIO *b = length <= INT_MAX ? BIO_new_mem_buf(pem, (int)length) : NULL;
+  if (b == NULL) return NULL;
+  EVP_PKEY *k = private ? PEM_read_bio_PrivateKey(b, NULL, fsh_key_no_password, NULL) : PEM_read_bio_PUBKEY(b, NULL, fsh_key_no_password, NULL);
+  BIO_free(b);
+  if (k != NULL && fsh_key_kind(k) < 0) { EVP_PKEY_free(k); k = NULL; }
+  return k;
+}
+
+// The key as PEM into out, PKCS #8 when private and SPKI otherwise: its length, or -1.
+static int64_t fsh_key_pem(EVP_PKEY *k, int private, uint8_t *out, int64_t cap) {
+  BIO *b = BIO_new(BIO_s_mem());
+  int64_t made = -1;
+  char *text = NULL;
+  if (b != NULL && (private ? PEM_write_bio_PrivateKey(b, k, NULL, NULL, 0, NULL, NULL) : PEM_write_bio_PUBKEY(b, k)) == 1) {
+    long n = BIO_get_mem_data(b, &text);
+    if (n > 0 && n <= cap) { memcpy(out, text, (size_t)n); made = n; }
+  }
+  BIO_free(b);
+  return made;
+}
+
+// The key's public part, x then y for P-256, then its private part when private, each 32 bytes
+// as JWK writes them: 32 + 32 for Ed25519 and 64 + 32 for P-256. 1 when done.
+static int fsh_key_raw(EVP_PKEY *k, int kind, int private, uint8_t *out) {
+  size_t n = 32;
+  if (kind == 0) return EVP_PKEY_get_raw_public_key(k, out, &n) == 1 && n == 32 && (!private || (EVP_PKEY_get_raw_private_key(k, out + 32, &n) == 1 && n == 32));
+  BIGNUM *x = NULL, *y = NULL, *d = NULL;
+  int ok = EVP_PKEY_get_bn_param(k, OSSL_PKEY_PARAM_EC_PUB_X, &x) == 1 && EVP_PKEY_get_bn_param(k, OSSL_PKEY_PARAM_EC_PUB_Y, &y) == 1
+    && BN_bn2binpad(x, out, 32) == 32 && BN_bn2binpad(y, out + 32, 32) == 32
+    && (!private || (EVP_PKEY_get_bn_param(k, OSSL_PKEY_PARAM_PRIV_KEY, &d) == 1 && BN_bn2binpad(d, out + 64, 32) == 32));
+  BN_free(x); BN_free(y); BN_clear_free(d);
+  return ok;
+}
+
+// A key from fsh_key_raw's layout, checked: a P-256 point on the curve, and a private key whose
+// public part is the one given. NULL when it isn't.
+static EVP_PKEY *fsh_key_from_raw(int kind, int private, const uint8_t *raw) {
+  EVP_PKEY *k = NULL;
+  if (kind == 0) {
+    k = private ? EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, NULL, raw + 32, 32) : EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, NULL, raw, 32);
+    uint8_t derived[32];
+    size_t n = 32;
+    if (k != NULL && private && (EVP_PKEY_get_raw_public_key(k, derived, &n) != 1 || CRYPTO_memcmp(derived, raw, 32) != 0)) { EVP_PKEY_free(k); k = NULL; }
+    return k;
+  }
+  uint8_t point[65];
+  point[0] = 4;
+  memcpy(point + 1, raw, 64);
+  OSSL_PARAM_BLD *bld = OSSL_PARAM_BLD_new();
+  BIGNUM *d = private ? BN_bin2bn(raw + 64, 32, NULL) : NULL;
+  OSSL_PARAM *params = NULL;
+  if (bld != NULL && OSSL_PARAM_BLD_push_utf8_string(bld, OSSL_PKEY_PARAM_GROUP_NAME, "prime256v1", 0) == 1
+    && OSSL_PARAM_BLD_push_octet_string(bld, OSSL_PKEY_PARAM_PUB_KEY, point, sizeof point) == 1
+    && (!private || (d != NULL && OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_PRIV_KEY, d) == 1)))
+    params = OSSL_PARAM_BLD_to_param(bld);
+  EVP_PKEY_CTX *ctx = params != NULL ? EVP_PKEY_CTX_new_from_name(NULL, "EC", NULL) : NULL;
+  if (ctx != NULL && EVP_PKEY_fromdata_init(ctx) == 1) EVP_PKEY_fromdata(ctx, &k, private ? EVP_PKEY_KEYPAIR : EVP_PKEY_PUBLIC_KEY, params);
+  EVP_PKEY_CTX_free(ctx);
+  ctx = k != NULL ? EVP_PKEY_CTX_new_from_pkey(NULL, k, NULL) : NULL;
+  if (k != NULL && (ctx == NULL || (private ? EVP_PKEY_pairwise_check(ctx) : EVP_PKEY_public_check(ctx)) != 1)) { EVP_PKEY_free(k); k = NULL; }
+  EVP_PKEY_CTX_free(ctx);
+  OSSL_PARAM_free(params);
+  OSSL_PARAM_BLD_free(bld);
+  BN_clear_free(d);
+  return k;
+}
+
+// std:crypto's signing keys, Ed25519 (kind 0) and ECDSA on P-256 (1), passed between calls as PEM:
+// PKCS #8 for a private key, SPKI for a public one. By op, into out, which holds cap bytes:
+// 0, a new private key of the kind as PEM; 1, the PEM key in, private when private, as PEM again,
+// out[0] its kind; 2, a private PEM key's public key as PEM; 3, a PEM key's parts as fsh_key_raw
+// lays them out; 4, the PEM key of the parts in. The length written, or -1 when in isn't a key of
+// the kind asked for.
+int64_t fsh_rt_crypto_key(int64_t op, int64_t kind, int64_t private, const uint8_t *in, int64_t length, uint8_t *out, int64_t cap) {
+  EVP_PKEY *k = NULL;
+  int64_t made = -1;
+  if (op == 0) k = kind == 0 ? EVP_PKEY_Q_keygen(NULL, NULL, "ED25519") : EVP_PKEY_Q_keygen(NULL, NULL, "EC", "P-256");
+  else if (op == 4) k = length == (kind == 0 ? 32 : 64) + (private ? 32 : 0) ? fsh_key_from_raw((int)kind, (int)private, in) : NULL;
+  else k = fsh_key_read(in, length, op == 2 ? 1 : (int)private);
+  if (k != NULL) {
+    int found = fsh_key_kind(k);
+    if (op == 1 && cap > 1) {
+      made = fsh_key_pem(k, (int)private, out + 1, cap - 1);
+      if (made >= 0) { out[0] = (uint8_t)found; made++; }
+    } else if (op == 3) {
+      int size = (found == 0 ? 32 : 64) + (private ? 32 : 0);
+      if (found == kind && size <= cap && fsh_key_raw(k, found, (int)private, out)) made = size;
+    } else made = fsh_key_pem(k, op == 0 || (op == 4 && private), out, cap);
+  }
+  EVP_PKEY_free(k);
+  ERR_clear_error();
+  return made;
+}
+
+// Signs data with a PEM private key into out, which holds 80 bytes: Ed25519's 64-byte signature,
+// or ECDSA's over SHA-256 as DER, at most 72. Its length, or -1.
+int64_t fsh_rt_crypto_key_sign(const uint8_t *pem, int64_t pem_length, const uint8_t *data, int64_t length, uint8_t *out) {
+  EVP_PKEY *k = fsh_key_read(pem, pem_length, 1);
+  EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+  size_t n = 80;
+  int64_t made = -1;
+  if (k != NULL && ctx != NULL && EVP_DigestSignInit(ctx, NULL, fsh_key_kind(k) == 0 ? NULL : EVP_sha256(), NULL, k) == 1 && EVP_DigestSign(ctx, out, &n, data, (size_t)length) == 1) made = (int64_t)n;
+  EVP_MD_CTX_free(ctx);
+  EVP_PKEY_free(k);
+  ERR_clear_error();
+  return made;
+}
+
+// Whether sig is data's signature under a PEM public key, as fsh_rt_crypto_key_sign makes them:
+// 1 when it is, 0 when it isn't, -1 when the key can't be read.
+int64_t fsh_rt_crypto_key_verify(const uint8_t *pem, int64_t pem_length, const uint8_t *data, int64_t length, const uint8_t *sig, int64_t sig_length) {
+  EVP_PKEY *k = fsh_key_read(pem, pem_length, 0);
+  if (k == NULL) { ERR_clear_error(); return -1; }
+  EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+  int64_t ok = ctx != NULL && EVP_DigestVerifyInit(ctx, NULL, fsh_key_kind(k) == 0 ? NULL : EVP_sha256(), NULL, k) == 1 && EVP_DigestVerify(ctx, sig, (size_t)sig_length, data, (size_t)length) == 1;
+  EVP_MD_CTX_free(ctx);
+  EVP_PKEY_free(k);
   ERR_clear_error();
   return ok;
 }

@@ -256,6 +256,41 @@ export function resourceUsage(): {
   };
 }
 
+declare function fsh_rt_get_rlimit(resource: i64, out: MutPtr<i64>): i64;
+declare function fsh_rt_set_rlimit(resource: i64, soft: i64, hard: i64): i64;
+
+// setrlimit's resources, as RLIMIT_ names them without the prefix.
+export type ResourceName = "core" | "cpu" | "data" | "fsize" | "nofile" | "stack" | "as" | "nproc" | "memlock";
+
+const RESOURCE_NAMES: string[] = ["core", "cpu", "data", "fsize", "nofile", "stack", "as", "nproc", "memlock"];
+
+function rlimitError(errno: i64, syscall: string, resource: string): IoError {
+  let code: u8[] = new Array(32).fill(0 as u8);
+  let text: u8[] = new Array(200).fill(0 as u8);
+  unsafe { fsh_rt_errno_words(errno, mutPtrOf(code[0]), 32, mutPtrOf(text[0]), 200) };
+  const name = unsafe { fromCString(ptrOf(code[0])) };
+  let e = new IoError(name + ": " + unsafe { fromCString(ptrOf(text[0])) } + ", " + syscall + " '" + resource + "'");
+  e.code = name;
+  e.syscall = syscall;
+  return e;
+}
+
+// A resource's soft and hard limits; unlimited is i64's largest value.
+export function getResourceLimit(resource: ResourceName): { soft: i64; hard: i64 } throws IoError {
+  let out: i64[] = [0, 0];
+  const failed = unsafe { fsh_rt_get_rlimit(RESOURCE_NAMES.indexOf(resource), mutPtrOf(out[0])) };
+  if (failed !== 0) throw rlimitError(failed, "getrlimit", resource);
+  return { soft: out[0], hard: out[1] };
+}
+
+// Sets a resource's soft limit, and its hard limit when given; only a privileged process may
+// raise a hard limit, and the soft one can't exceed it. Unlimited is i64's largest value.
+export function setResourceLimit(resource: ResourceName, soft: i64, hard?: i64): void throws IoError {
+  const limit = hard ?? getResourceLimit(resource).hard;
+  const failed = unsafe { fsh_rt_set_rlimit(RESOURCE_NAMES.indexOf(resource), soft, limit) };
+  if (failed !== 0) throw rlimitError(failed, "setrlimit", resource);
+}
+
 declare function fsh_rt_stream_write(stream: i32, bytes: Ptr<u8>, length: i64): void;
 declare function isatty(fd: i32): i32;
 

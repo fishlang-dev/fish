@@ -567,3 +567,78 @@ async function main(): Promise<void> throws IoError {
   const text = await readFileText(file);
   console.log(text);
 }
+// case: fs_lock_file_sync
+// expect: true true
+// expect: EAGAIN EAGAIN
+// expect: free
+// expect: shared free EAGAIN
+// expect: released free
+// expect: ENOENT
+import { existsSync, lockFileSync, mkdtempDisposableSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { join } from "std:path";
+function tryLock(path: string, shared: boolean): string {
+  try {
+    let lock = lockFileSync(path, { shared, wait: false });
+    lock.release();
+    return "free";
+  } catch (e) {
+    return e.code;
+  }
+}
+function main(): void throws IoError {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "fish-lock-"));
+  const path = join(dir.path, "app.lock");
+  {
+    using held = lockFileSync(path);
+    console.log(existsSync(path), held.path === path);
+    console.log(tryLock(path, false), tryLock(path, true));
+  }
+  console.log(tryLock(path, false));
+  {
+    using a = lockFileSync(path, { shared: true });
+    using b = lockFileSync(path, { shared: true });
+    console.log("shared", tryLock(path, true), tryLock(path, false));
+  }
+  let lock = lockFileSync(path);
+  lock.release();
+  lock.release();
+  console.log("released", tryLock(path, false));
+  try {
+    lockFileSync(join(dir.path, "missing", "x.lock"));
+  } catch (e) {
+    console.log(e.code);
+  }
+}
+// case: fs_lock_file_async
+// expect: held EAGAIN
+// expect: waited EAGAIN
+// expect: free
+import { lockFileSync } from "std:fs";
+import { lockFile, mkdtempDisposable } from "std:fs/promises";
+import { tmpdir } from "std:os";
+import { join } from "std:path";
+function delay(ms: i64): Promise<void> { return new Promise((resolve) => { setTimeout(resolve, ms); }); }
+function tryLock(path: string): string {
+  try {
+    let lock = lockFileSync(path, { wait: false });
+    lock.release();
+    return "free";
+  } catch (e) {
+    return e.code;
+  }
+}
+async function main(): Promise<void> throws IoError {
+  await using dir = await mkdtempDisposable(join(tmpdir(), "fish-lock-"));
+  const path = join(dir.path, "app.lock");
+  let first = await lockFile(path);
+  const waiting = lockFile(path);
+  await delay(50);
+  console.log("held", tryLock(path));
+  first.release();
+  {
+    using second = await waiting;
+    console.log("waited", tryLock(path));
+  }
+  console.log(tryLock(path));
+}
