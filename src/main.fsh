@@ -42,6 +42,7 @@ import { benchHarnessMain, liftBenches, type Bench } from "./benches.fsh";
 import { formatReproducer, fuzzHarnessImports, fuzzHarnessMain, liftFuzz, shellQuote, type FuzzTarget } from "./fuzz.fsh";
 import { explainChecked, serveLsp, typeAt } from "./lsp.fsh";
 import { directive, fix, migrations, REJECTS, RULES, type Hit, type Imported } from "./migrate.fsh";
+import { allowsOf, commentSuppressions, suppressed } from "./suppress.fsh";
 import { needless, withEdits } from "./needless.fsh";
 import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, type TestKey } from "./testcache.fsh";
 import { dependencies, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, snapshotsOf, stopTests, testFunctions, testNamesIn, type Outcome, type RunOptions, type Test } from "./tests.fsh";
@@ -2107,7 +2108,7 @@ function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined
       }
       let found: Hit[] = [];
       if (edition === "native") {
-        found = needless(path, findManifest(dirname(path)), src, rules);
+        found = unsuppressedHits(src, needless(path, findManifest(dirname(path)), src, rules));
         if (fixing && found.length > 0) {
           const failed = rewrite(path, withEdits(src, found), Buffer.from(src));
           if (failed !== undefined) {
@@ -2152,7 +2153,7 @@ function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined
           src = text;
         }
         let numbering: Ids = { last: 0 };
-        found = migrations(parseWithComments(src, numbering), src, importsOf(path, settled)).filter((h) => rules === undefined || rules.includes(h.rule));
+        found = unsuppressedHits(src, migrations(parseWithComments(src, numbering), src, importsOf(path, settled)).filter((h) => rules === undefined || rules.includes(h.rule)));
       }
       found.sort((a, b) => (a.start !== b.start ? (a.start as i64) - (b.start as i64) : (a.end as i64) - (b.end as i64)));
       if (at.endsWith(".ts") && renaming) found.unshift({ rule: "A10", action: "auto", start: 0, end: 0, message: `the file becomes '${basename(at, ".ts")}.fsh', its Fish name; 'fishc lint --fix' renames it` });
@@ -2177,6 +2178,20 @@ function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined
   if (json) console.log(indented(JSON.stringify({ hits: reported, files: changed })));
   else console.log(`${hits} to change in ${changed} file${changed === 1 ? "" : "s"}`);
   return hits > 0 || unfixable ? 1 : code;
+}
+
+// The lint's hits no `// fish-ignore-next-line` comment or `@allow` turns off, then a W0009 hit for
+// each rule id a suppression gives that turned nothing off. A warning's name is the build's to judge.
+/** @throws {CompileError} */
+function unsuppressedHits(src: string, found: Hit[]): Hit[] {
+  let sups = commentSuppressions(src, 0);
+  if (!src.includes("allow") && sups.length === 0) return found;
+  let allows = allowsOf(parseWithComments(src, { last: 0 }).program);
+  while (allows.length > 0) sups.push(allows.pop()!);
+  const { kept, unused } = suppressed(found, (h) => h.rule, sups, (n) => RULES.includes(n));
+  let out = kept;
+  for (const w of unused) out.push({ rule: "W0009", action: "guided", start: w.start, end: w.end, message: w.message });
+  return out;
 }
 
 // What a fix does to each relative `.ts` import of the file at `path`: renamed when its `.fsh` file
