@@ -176,7 +176,7 @@ export class RpcClient {
 
   // Calls a method with params, which serialize as JSON, and reads its result as R; an error the
   // server answers is thrown as an RpcError, and one reaching it as an IoError.
-  async call<P, R>(method: string, params: Ref<P>): Promise<R> throws RpcError | IoError {
+  async call<P, R>(method: string, params: P): Promise<R> throws RpcError | IoError {
     const id = this.#next.add(1) + 1;
     const text = '{"jsonrpc":"2.0","method":' + JSON.stringify(method) + ',"params":' + JSON.stringify(params) + ',"id":' + String(id) + "}";
     const reply = await this.__rpcSend(text, id);
@@ -184,7 +184,7 @@ export class RpcClient {
   }
 
   // Sends a notification, which gets no answer.
-  async notify<P>(method: string, params: Ref<P>): Promise<void> throws IoError {
+  async notify<P>(method: string, params: P): Promise<void> throws IoError {
     const text = '{"jsonrpc":"2.0","method":' + JSON.stringify(method) + ',"params":' + JSON.stringify(params) + "}";
     await this.__rpcSend(text, 0);
   }
