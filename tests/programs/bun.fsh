@@ -27,7 +27,7 @@ function main(): void throws IoError {
   console.log(new TextDecoder().decode(r.stdout), r.exitCode, r.success);
 }
 // case: bun_unknown_member
-// error: 'Bun.build' isn't in Fish's subset of Bun yet; it has 'file', 'stdin', 'write', 'env', 'argv', 'sleepSync', 'version', 'which', 'spawnSync', '$', 'sleep', 'serve', 'spawn', 'hash'
+// error: 'Bun.build' isn't in Fish's subset of Bun yet; it has 'file', 'stdin', 'write', 'env', 'argv', 'sleepSync', 'randomUUIDv7', 'version', 'which', 'spawnSync', '$', 'sleep', 'serve', 'spawn', 'hash'
 function main() {
   Bun.build(["true"]);
 }

@@ -15,7 +15,8 @@ async function main(): Promise<void> throws IoError {
   const client = await TcpStream.connect("127.0.0.1", port);
   const server = await activated.accept();
   await client.write(new TextEncoder().encode("hi"));
-  console.log("got", new TextDecoder().decode(await server.read(10)));
+  const got = await server.read(10);
+  console.log("got", new TextDecoder().decode(got));
 }
 // case: systemd_activation_other_pid
 // LISTEN_FDS meant for another process is ignored, and unset all the same.
