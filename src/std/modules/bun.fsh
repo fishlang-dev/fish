@@ -6,6 +6,7 @@ import { bytes as stdinBytes } from "stdin";
 declare function fsh_rt_signal_name(n: i64): Ptr<u8>;
 declare function usleep(microseconds: u32): i32;
 declare function kill(pid: i32, signal: i32): i32;
+declare function fsh_rt_stream_write(stream: i32, bytes: Ptr<u8>, length: i64): void;
 
 // A file read when asked, by its path, or standard input's when name is null. Its calls take it
 // over, so a temporary's, as in Bun.file(path).text(), outlives its statement.
@@ -344,6 +345,231 @@ async function serving(options: BunServeOptions): Promise<void> throws IoError {
   const port = unix === null ? options.port ?? 3000 : options.port;
   const server = await serve({ port, hostname: options.hostname, unix, tls: options.tls, signal: options.signal }, options.fetch);
   await server.finished;
+}
+
+// A value '$' passes as an argument: an array as one argument each. A number is an i64, since a
+// union holding f64 too couldn't tell the two apart.
+export type ShellValue = string | i64 | boolean | string[];
+
+type ShellWord = { parts: string[]; values: usize[] };
+
+const SHELL_SPECIAL = "|&;<>()$`*?[]{}";
+
+function shellRefused(what: string): void {
+  assert(false, "'$' runs one command with its arguments, and " + what + " isn't supported yet; quote it to pass it as text");
+}
+
+// The template's words, each its texts with the values between them, split at unquoted
+// whitespace with single and double quotes and backslashes read as a POSIX shell reads them.
+function shellWords(strings: string[]): ShellWord[] {
+  let words: ShellWord[] = [];
+  let parts: string[] = [""];
+  let values: usize[] = [];
+  let open = false;
+  let quote = "";
+  for (let i = 0; i < strings.length; i++) {
+    if (i > 0) {
+      values.push(i - 1);
+      parts.push("");
+      open = true;
+    }
+    const s = strings[i];
+    let j = 0;
+    while (j < s.length) {
+      const c = s[j];
+      const last = parts.length - 1;
+      if (quote === "'") {
+        if (c === "'") quote = "";
+        else parts[last] = parts[last] + c;
+      } else if (quote === "\"") {
+        if (c === "\"") quote = "";
+        else if (c === "\\" && j + 1 < s.length && "\"\\$`".includes(s[j + 1])) {
+          j++;
+          parts[last] = parts[last] + s[j];
+        } else if (c === "$" || c === "`") shellRefused("'" + c + "' inside double quotes");
+        else parts[last] = parts[last] + c;
+      } else if (c === " " || c === "\t" || c === "\n") {
+        if (open) {
+          words.push({ parts, values });
+          parts = [""];
+          values = [];
+          open = false;
+        }
+      } else if (c === "'" || c === "\"") {
+        quote = c;
+        open = true;
+      } else if (c === "\\") {
+        j++;
+        if (j < s.length && s[j] !== "\n") {
+          parts[last] = parts[last] + s[j];
+          open = true;
+        }
+      } else if (SHELL_SPECIAL.includes(c) || (c === "~" && !open)) shellRefused("an unquoted '" + c + "'");
+      else {
+        parts[last] = parts[last] + c;
+        open = true;
+      }
+      j++;
+    }
+  }
+  if (quote !== "") shellRefused("an unclosed " + quote);
+  if (open) words.push({ parts, values });
+  if (words.length === 0) shellRefused("an empty command");
+  return words;
+}
+
+// The arguments the words give with these values. A word that is only an empty array gives none.
+function shellArgs(words: Ref<ShellWord[]>, values: Ref<ShellValue[]>): string[] {
+  let args: string[] = [];
+  for (const w of words) {
+    let arg = w.parts[0];
+    let some = arg !== "";
+    for (let k = 0; k < w.values.length; k++) {
+      const v: Ref<ShellValue> = values[w.values[k]];
+      if (Array.isArray(v)) {
+        for (let n = 0; n < v.length; n++) {
+          if (n > 0) args.push(arg);
+          arg = n === 0 ? arg + v[n] : v[n].clone();
+          some = true;
+        }
+      } else {
+        // Each member on its own, as '+' takes no union.
+        if (typeof v === "string") arg = arg + v;
+        else if (typeof v === "boolean") arg = arg + v;
+        else arg = arg + v;
+        some = true;
+      }
+      const next = w.parts[k + 1];
+      arg = arg + next;
+      if (next !== "") some = true;
+    }
+    if (some) args.push(arg);
+  }
+  return args;
+}
+
+// What a command gave: its output, kept whole, and how it exited.
+export class ShellOutput {
+  stdout: u8[];
+  stderr: u8[];
+  exitCode: i64;
+  constructor(stdout: u8[], stderr: u8[], exitCode: i64) {
+    this.stdout = stdout;
+    this.stderr = stderr;
+    this.exitCode = exitCode;
+  }
+
+  text(): string {
+    return new TextDecoder().decode(this.stdout);
+  }
+}
+
+// A command that exited with a code other than 0, as Bun's ShellError.
+export class ShellError extends Error {
+  stdout: u8[];
+  stderr: u8[];
+  exitCode: i64;
+  constructor(stdout: u8[], stderr: u8[], exitCode: i64) {
+    super("Failed with exit code " + exitCode);
+    this.name = "ShellError";
+    this.stdout = stdout;
+    this.stderr = stderr;
+    this.exitCode = exitCode;
+  }
+
+  text(): string {
+    return new TextDecoder().decode(this.stdout);
+  }
+}
+
+// A command '$' parsed, run when awaited or read. Its output also goes on to this process's own
+// unless quiet, once the command ends, and an exit code other than 0 throws unless nothrow.
+export class ShellPromise {
+  args: string[];
+  directory: string | null = null;
+  variables: { [name: string]: string } | null = null;
+  silent: boolean = false;
+  throwing: boolean = true;
+  constructor(args: string[]) {
+    this.args = args;
+  }
+
+  quiet(this: Own<this>): ShellPromise {
+    let me = this;
+    me.silent = true;
+    return me;
+  }
+
+  nothrow(this: Own<this>): ShellPromise {
+    let me = this;
+    me.throwing = false;
+    return me;
+  }
+
+  throws(this: Own<this>, shouldThrow: boolean): ShellPromise {
+    let me = this;
+    me.throwing = shouldThrow;
+    return me;
+  }
+
+  cwd(this: Own<this>, directory: string): ShellPromise {
+    let me = this;
+    me.directory = directory;
+    return me;
+  }
+
+  // The command's whole environment, in place of this process's.
+  env(this: Own<this>, variables: { [name: string]: string }): ShellPromise {
+    let me = this;
+    me.variables = variables;
+    return me;
+  }
+
+  async __awaited(this: Own<this>): Promise<ShellOutput> throws ShellError {
+    const args = this.args;
+    const cwd = this.directory;
+    const env = this.variables;
+    const r = await spawnBlocking(() => shellRun(args, cwd, env));
+    if (!this.silent) {
+      if (r.stdout.length > 0) unsafe { fsh_rt_stream_write(1, ptrOf(r.stdout[0]), r.stdout.length as i64) };
+      if (r.stderr.length > 0) unsafe { fsh_rt_stream_write(2, ptrOf(r.stderr[0]), r.stderr.length as i64) };
+    }
+    if (r.exitCode !== 0 && this.throwing) throw new ShellError(r.stdout, r.stderr, r.exitCode);
+    return r;
+  }
+
+  // What the command wrote to stdout, as text; quiet.
+  async text(this: Own<this>): Promise<string> throws ShellError {
+    let me = this;
+    me.silent = true;
+    const out = await me.__awaited();
+    return out.text();
+  }
+
+  async json<T>(this: Own<this>): Promise<T> throws ShellError | JsonError {
+    const text = await this.text();
+    return JSON.parse<T>(text);
+  }
+}
+
+// Runs a command to its end, a command that can't start giving exit code 1 and why on stderr,
+// as Bun's shell does.
+@blocking
+function shellRun(args: string[], cwd: string | null, env: { [name: string]: string } | null): ShellOutput {
+  try {
+    const r = env === null ? spawnSync(args, { cwd: cwd ?? undefined }) : spawnSync(args, { cwd: cwd ?? undefined, env });
+    const code = r.exitCode ?? 128 + signalNumber(r.signalCode ?? "SIGKILL");
+    return new ShellOutput(r.stdout, r.stderr, code);
+  } catch (e) {
+    const why = e.code === "ENOENT" && e.path !== null ? "command not found: " + e.path : e.message;
+    return new ShellOutput([], new TextEncoder().encode("bun: " + why + "\n"), 1);
+  }
+}
+
+// Runs a command parsed from the template, without a shell: each interpolated value is one
+// argument, or one each for an array's elements, however it is spelled.
+export function $(comptime strings: TemplateStringsArray, ...values: ShellValue[]): ShellPromise {
+  return new ShellPromise(shellArgs(comptime shellWords(strings), values));
 }
 
 export { sleeping as sleep, serving as serve, spawning as spawn };
