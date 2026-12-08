@@ -64,6 +64,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["http-problem-details", "problem-json"], IN_STD("std:problem's Problem"));
   add(m, ["express-sslify", "express-force-https"], IN_STD("httpsRedirect, served on port 80 beside the HTTPS server"));
   m.set("cors", IN_STD("std:cors's cors"));
+  m.set("server-timing", IN_STD("res.timing, which serve sends unless NODE_ENV is production"));
   m.set("compression", IN_STD("std:compress's compress"));
   m.set("express-idempotency", IN_STD("std:idempotency's idempotency"));
   m.set("etag", IN_STD("std:etag's etagOf"));
