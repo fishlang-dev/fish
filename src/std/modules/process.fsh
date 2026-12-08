@@ -171,6 +171,69 @@ export function pid(): i64 {
   return unsafe { getpid() } as i64;
 }
 
+declare function fsh_rt_ppid(): i64;
+declare function fsh_rt_performance_now(): f64;
+declare function fsh_rt_memory_usage(out: MutPtr<i64>): void;
+declare function fsh_rt_resource_usage(out: MutPtr<i64>): void;
+
+export function ppid(): i64 {
+  return unsafe { fsh_rt_ppid() };
+}
+
+// Seconds, with fractions, since the program started.
+export function uptime(): f64 {
+  return unsafe { fsh_rt_performance_now() } / 1000;
+}
+
+// Node's process.memoryUsage(), in bytes. heapTotal and heapUsed are malloc's, Fish's only heap,
+// and there are no external or ArrayBuffer bytes apart from it.
+export function memoryUsage(): { rss: i64; heapTotal: i64; heapUsed: i64; external: i64; arrayBuffers: i64 } {
+  let out: i64[] = [0, 0, 0];
+  unsafe { fsh_rt_memory_usage(mutPtrOf(out[0])) };
+  return { rss: out[0], heapTotal: out[1], heapUsed: out[2], external: 0, arrayBuffers: 0 };
+}
+
+// Node's process.resourceUsage(): CPU times in microseconds, maxRSS in kilobytes.
+export function resourceUsage(): {
+  userCPUTime: i64;
+  systemCPUTime: i64;
+  maxRSS: i64;
+  sharedMemorySize: i64;
+  unsharedDataSize: i64;
+  unsharedStackSize: i64;
+  minorPageFault: i64;
+  majorPageFault: i64;
+  swappedOut: i64;
+  fsRead: i64;
+  fsWrite: i64;
+  ipcSent: i64;
+  ipcReceived: i64;
+  signalsCount: i64;
+  voluntaryContextSwitches: i64;
+  involuntaryContextSwitches: i64;
+} {
+  let r: i64[] = new Array(16).fill(0);
+  unsafe { fsh_rt_resource_usage(mutPtrOf(r[0])) };
+  return {
+    userCPUTime: r[0],
+    systemCPUTime: r[1],
+    maxRSS: r[2],
+    sharedMemorySize: r[3],
+    unsharedDataSize: r[4],
+    unsharedStackSize: r[5],
+    minorPageFault: r[6],
+    majorPageFault: r[7],
+    swappedOut: r[8],
+    fsRead: r[9],
+    fsWrite: r[10],
+    ipcSent: r[11],
+    ipcReceived: r[12],
+    signalsCount: r[13],
+    voluntaryContextSwitches: r[14],
+    involuntaryContextSwitches: r[15],
+  };
+}
+
 declare function fsh_rt_stream_write(stream: i32, bytes: Ptr<u8>, length: i64): void;
 declare function isatty(fd: i32): i32;
 
