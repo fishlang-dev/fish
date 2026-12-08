@@ -607,6 +607,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       try {
         let members: EnumMember[] = [];
         const written = this.host.enums.get(enumName)!.data!;
+        if (written.hash) this.host.tables.typing.hashEnum(data.id);
         for (const m of written.members) members.push(cloneEnumMember(m));
         let position: usize = 0;
         for (const m of members) {

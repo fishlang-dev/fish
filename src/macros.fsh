@@ -246,7 +246,7 @@ function derived(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
   if (at.kind !== "call" || at.args.length === 0) throw new CompileError("E1104", "'derive' names what to derive, as in '@derive(Eq)'", at.start, at.end);
   let names: string[] = [];
   for (const t of at.args) {
-    if (t.kind !== "ident" || !DERIVABLE.includes(t.name)) throw new CompileError("E1104", `'derive' knows 'Eq', 'Json', 'Binary', 'MessagePack', 'Cbor', 'Copy' and 'Default' so far; '${t.kind === "ident" ? t.name : "this"}' isn't one it can derive yet`, t.start, t.end);
+    if (t.kind !== "ident" || !DERIVABLE.includes(t.name)) throw new CompileError("E1104", `'derive' knows 'Eq', 'Hash', 'Json', 'Binary', 'MessagePack', 'Cbor', 'Copy' and 'Default' so far; '${t.kind === "ident" ? t.name : "this"}' isn't one it can derive yet`, t.start, t.end);
     names.push(t.name);
   }
   const eq = names.includes("Eq");
@@ -257,6 +257,10 @@ function derived(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
   }
   if (d.kind === "enum" && names.includes("Copy")) throw new CompileError("E1104", "'derive(Copy)' applies to a class; an enum holding values moves for now", at.start, at.end);
   if (d.kind === "enum" && names.includes("Default")) throw new CompileError("E1104", "'derive(Default)' applies to a class; an enum has no default member yet", at.start, at.end);
+  if (hashWithoutEq(d, names)) {
+    // A key is found by its hash and then compared, so the two must agree: Hash comes with Eq.
+    throw new CompileError("E1104", "'derive(Hash)' needs 'Eq' beside it, as in '@derive(Hash, Eq)', so values hashed alike compare alike", at.start, at.end);
+  }
   if (d.kind === "enum") decl = { ...d, id, decorators: withoutLast(d.decorators), derives: derivesWith(d.derives, names) };
   else if (d.kind !== "class") throw new CompileError("E1104", "'derive' applies to a class or an enum", at.start, at.end);
   else {
@@ -353,7 +357,20 @@ function binaryField(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: bool
 
 // Whether a decorator is `@derive(...)` naming Binary.
 function derivesBinary(x: Ref<Expr>): boolean {
-  return x.kind === "call" && x.callee.kind === "ident" && x.callee.name === "derive" && x.args.some((a) => a.kind === "ident" && a.name === "Binary");
+  return derivesNamed(x, "Binary");
+}
+
+// Whether a class or an enum derives Hash and not Eq, here or in another of its decorators.
+function hashWithoutEq(d: Ref<Stmt>, names: Ref<string[]>): boolean {
+  if (!names.includes("Hash")) return false;
+  if (d.kind === "enum") return !derivesWith(d.derives, names).includes("Eq") && !(d.decorators !== undefined && d.decorators.some((x) => derivesNamed(x, "Eq")));
+  if (d.kind === "class") return !derivesWith(d.derives, names).includes("Eq") && !d.decorators.some((x) => derivesNamed(x, "Eq"));
+  return false;
+}
+
+// Whether a decorator is `@derive(...)` naming `name`.
+function derivesNamed(x: Ref<Expr>, name: string): boolean {
+  return x.kind === "call" && x.callee.kind === "ident" && x.callee.name === "derive" && x.args.some((a) => a.kind === "ident" && a.name === name);
 }
 
 // The options `@binary` left among what a class derives, by field.
@@ -367,7 +384,7 @@ function binaryMarks(derives: Ref<string[]>): Map<string, BinaryOptions> {
   return out;
 }
 
-const DERIVABLE = ["Eq", "Json", "Binary", "MessagePack", "Cbor", "Copy", "Default"];
+const DERIVABLE = ["Eq", "Hash", "Json", "Binary", "MessagePack", "Cbor", "Copy", "Default"];
 
 // The codec members a derive adds to class d from `source`, the class its generator wrote, spanned
 // at the decorator.

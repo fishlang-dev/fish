@@ -70,6 +70,11 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
     r.copy = true;
     tables.typing.setRec(type, r);
   }
+  if (node.derives !== undefined && node.derives.includes("Hash")) {
+    let r = tables.typing.rec(type);
+    r.hash = true;
+    tables.typing.setRec(type, r);
+  }
   // A generic class's statics can't use its type parameters, so every instance shares one set.
   const shared = node.typeParams.length > 0 ? tables.genericStatics.get(node) : undefined;
   refuseSelfCapture(node);
