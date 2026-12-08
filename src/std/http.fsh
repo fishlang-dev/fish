@@ -3997,6 +3997,7 @@ class Http1 {
       case 404 => "Not Found",
       case 405 => "Method Not Allowed",
       case 408 => "Request Timeout",
+      case 412 => "Precondition Failed",
       case 413 => "Content Too Large",
       case 416 => "Range Not Satisfiable",
       case 426 => "Upgrade Required",
