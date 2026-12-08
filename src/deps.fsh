@@ -59,6 +59,7 @@ function equivalents(): Map<string, Equivalent> {
   m.set("tmp", PLANNED("Temporary files and directories"));
   add(m, ["execa", "cross-spawn"], PLANNED("Streaming child processes"));
   add(m, ["node-cron", "cron"], IN_STD("schedule, with five-field cron expressions"));
+  add(m, ["accepts", "negotiator"], IN_STD("req.accepts and req.acceptsLanguages"));
   m.set("cors", IN_STD("std:cors's cors"));
   m.set("compression", IN_STD("std:compress's compress"));
   m.set("express-idempotency", IN_STD("std:idempotency's idempotency"));
