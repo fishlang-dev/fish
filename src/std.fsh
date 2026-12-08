@@ -212,6 +212,9 @@ export const STD_MODULES: Record<string, string> = {
   cors: readText("src/std/modules/cors.fsh"),
   // Rate limiting for a Router, imported as std:ratelimit: token buckets per key in process memory.
   ratelimit: readText("src/std/modules/ratelimit.fsh"),
+  // Idempotency keys for a Router, imported as std:idempotency: first responses stored in process
+  // memory and replayed.
+  idempotency: readText("src/std/modules/idempotency.fsh"),
   // Webhook signatures checked, imported as std:webhook: HMACs compared in constant time, per provider.
   webhook: readText("src/std/modules/webhook.fsh"),
   // Email sent over SMTP, imported as std:smtp: Nodemailer's createTransport and sendMail, with
@@ -219,6 +222,9 @@ export const STD_MODULES: Record<string, string> = {
   smtp: readText("src/std/modules/smtp.fsh"),
   // Fixed-point decimals for money, imported as std:decimal: an i128 mantissa and a scale of 0 to 28.
   decimal: readText("src/std/modules/decimal.fsh"),
+  // CSV as RFC 4180 writes it, imported as std:csv: typed rows by the header's names, writing, and
+  // a reader fed line by line.
+  csv: readText("src/std/modules/csv.fsh"),
   // Sessions for a Router, imported as std:session: req.session over a signed cookie, kept in
   // process memory or Redis.
   session: readText("src/std/modules/session.fsh"),
@@ -307,7 +313,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "webhook", "smtp", "session", "csrf", "security", "decimal", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "test", "migrations"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "idempotency", "webhook", "smtp", "session", "csrf", "security", "decimal", "csv", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "test", "migrations"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.

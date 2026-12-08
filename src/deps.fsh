@@ -56,6 +56,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["node-cron", "cron"], IN_STD("schedule, with five-field cron expressions"));
   m.set("cors", IN_STD("std:cors's cors"));
   m.set("compression", IN_STD("std:compress's compress"));
+  m.set("express-idempotency", IN_STD("std:idempotency's idempotency"));
   add(m, ["express-rate-limit", "hono-rate-limiter"], IN_STD("std:ratelimit's rateLimit"));
   add(m, ["@octokit/webhooks-methods", "svix", "standardwebhooks"], IN_STD("std:webhook's verifyWebhook and webhook"));
   add(m, ["express-session", "connect-redis", "hono-sessions"], IN_STD("std:session's session and req.session"));
@@ -68,7 +69,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["marked", "markdown-it"], PLANNED("Markdown to HTML"));
   add(m, ["sanitize-html", "dompurify"], PLANNED("HTML sanitization"));
   add(m, ["decimal.js", "big.js", "bignumber.js"], IN_STD("std:decimal's Decimal"));
-  add(m, ["csv-parse", "papaparse"], PLANNED("CSV reading and writing"));
+  add(m, ["csv-parse", "csv-stringify", "papaparse"], IN_STD("std:csv's parseCsv<Row>, toCsv and CsvReader"));
   m.set("nodemailer", IN_STD("std:smtp's createTransport and sendMail"));
   m.set("eventemitter3", PLANNED("EventTarget and EventEmitter"));
   add(m, ["inquirer", "prompts"], PLANNED("Interactive prompts"));
