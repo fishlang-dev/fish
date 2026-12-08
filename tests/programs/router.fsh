@@ -1196,3 +1196,62 @@ async function main(): Promise<void> {
   const r8 = await client.fetch(post);
   await show(r8);
 }
+// case: router_path_options
+// expect: 301 /users?page=2
+// expect: 301 /docs/
+// expect: 308 /users
+// expect: 200 users
+// expect: 404 /nothing/
+// expect: 404 /users/
+// expect: 404 /USERS/ada
+// expect: 200 Ada
+// expect: 200 Ada
+// strictSlash redirects a path missing a route only by its trailing slash to the route's form,
+// keeping the query: 301 for GET, 308 for other methods. caseSensitive: false matches fixed
+// segments in any case, keeping a :param's. Neither is on by default.
+import { testClient } from "std:testclient";
+
+async function show(res: Response): Promise<void> {
+  const status = res.status;
+  if (status === 301 || status === 308) {
+    console.log(status, res.headers.get("location"));
+    return;
+  }
+  const body = await res.text();
+  console.log(status, body.trim());
+}
+
+async function main(): Promise<void> {
+  let strict = new Router({ strictSlash: true });
+  strict.get("/users", async (_req) => new Response("users"));
+  strict.post("/users", async (_req) => new Response("made"));
+  strict.get("/docs/", async (_req) => new Response("docs"));
+  strict.notFound(async (req) => new Response(req.path, { status: 404 }));
+  const a = testClient(strict);
+  const r1 = await a.get("/users/?page=2");
+  await show(r1);
+  const r2 = await a.get("/docs");
+  await show(r2);
+  const r3 = await a.post("/users/");
+  await show(r3);
+  const r4 = await a.get("/users");
+  await show(r4);
+  const r5 = await a.get("/nothing/");
+  await show(r5);
+  let plain = new Router();
+  plain.get("/users", async (_req) => new Response("users"));
+  plain.get("/users/:name", async (req) => new Response(req.param("name")));
+  plain.notFound(async (req) => new Response(req.path, { status: 404 }));
+  const b = testClient(plain);
+  const r6 = await b.get("/users/");
+  await show(r6);
+  const r7 = await b.get("/USERS/ada");
+  await show(r7);
+  const r8 = await b.get("/users/Ada");
+  await show(r8);
+  let loose = new Router({ caseSensitive: false });
+  loose.get("/users/:name", async (req) => new Response(req.param("name")));
+  const c = testClient(loose);
+  const r9 = await c.get("/USERS/Ada");
+  await show(r9);
+}

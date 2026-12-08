@@ -1373,8 +1373,13 @@ type __routerNext = (req: Request) => Promise<Response>;
 type __routerMiddleware = (req: Request, next: __routerNext) => Promise<Response>;
 // Each route's method, split path, handler, whether it takes every path below its own, the
 // middleware of the routers mounted around it, outermost first, and the host pattern it answers
-// for, "" for any, added together under one lock.
-type __routerRoutes = { methods: string[]; paths: string[][]; handlers: ServeHandler[]; prefixes: boolean[]; groups: __routerMiddleware[][]; hosts: string[] };
+// for, "" for any, added together under one lock; and the router's path options.
+type __routerRoutes = { methods: string[]; paths: string[][]; handlers: ServeHandler[]; prefixes: boolean[]; groups: __routerMiddleware[][]; hosts: string[]; strictSlash: boolean; caseSensitive: boolean };
+// strictSlash: true has a path that misses a route only by a trailing slash redirected to the
+// route's form, keeping the query, as gorilla/mux's StrictSlash does: 301 for GET and HEAD, 308 for
+// other methods so the method and body are kept. caseSensitive: false matches a route's fixed
+// segments in any case; :params keep the case they were sent in.
+type RouterOptions = { strictSlash?: boolean; caseSensitive?: boolean };
 // A router's routes and middleware, shared so each middleware's next can hold them, and the
 // handler notFound set, when one was. Each is behind a read-write lock, so requests look them up
 // at once and only adding a route or middleware waits for them.
@@ -1859,11 +1864,13 @@ class Router {
   // cloned, since clones would share one table.
   private inner: __routerNext;
 
-  constructor() {
+  constructor(options?: RouterOptions) {
     // Named first: an empty array literal for a field of callables is typed 'never[]'.
     const handlers: ServeHandler[] = [];
     const groups: __routerMiddleware[][] = [];
-    const routes: __routerRoutes = { methods: [], paths: [], handlers: handlers, prefixes: [], groups: groups, hosts: [] };
+    const strictSlash = options !== null && options.strictSlash === true;
+    const caseSensitive = options === null || options.caseSensitive !== false;
+    const routes: __routerRoutes = { methods: [], paths: [], handlers: handlers, prefixes: [], groups: groups, hosts: [], strictSlash: strictSlash, caseSensitive: caseSensitive };
     const middleware: __routerMiddleware[] = [];
     const missing: ServeHandler[] = [];
     const table = shared<__routerTable>({ routes: new RwLock<__routerRoutes>(routes), middleware: new RwLock<__routerMiddleware[]>(middleware), notFound: new RwLock<ServeHandler[]>(missing) });
@@ -2154,11 +2161,20 @@ class Router {
     return res;
   }
 
-  // The answer for a request no route takes: a 405 naming the methods its path is routed for, a
+  // The answer for a request no route takes: with strictSlash, a redirect to the path a route
+  // takes with or without a trailing slash; a 405 naming the methods its path is routed for, a
   // 204 for OPTIONS there, else notFound's handler or a 404.
   private static async missed(table: shared<__routerTable>, req: Request): Promise<Response> {
     const have = req.path.split("/");
     const host = __routerHostOf(req);
+    const method = req.method.clone();
+    const slashed = table.routes.read((t) => Router.slashed(t, method, have, host));
+    if (slashed !== null) {
+      const query = req.url.indexOf("?");
+      let res = new Response(null, { status: method === "GET" || method === "HEAD" ? 301 : 308 });
+      res.headers.set("location", query < 0 ? slashed : slashed + req.url.slice(query));
+      return res;
+    }
     let allowed = table.routes.read((t) => Router.allowed(t, have, host));
     if (allowed.length > 0) {
       allowed.push("OPTIONS");
@@ -2178,12 +2194,25 @@ class Router {
   private static allowed(t: Ref<__routerRoutes>, have: Ref<string[]>, host: string): string[] {
     let out: string[] = [];
     for (let i = 0; i < t.paths.length; i++) {
-      if (t.prefixes[i] || !__routerHostMatches(t.hosts[i], host) || Router.match(t.paths[i], have, false) === null) continue;
+      if (t.prefixes[i] || !__routerHostMatches(t.hosts[i], host) || Router.match(t.paths[i], have, false, t.caseSensitive) === null) continue;
       const m = t.methods[i].clone();
       if (!out.includes(m)) out.push(m.clone());
       if (m === "GET" && !out.includes("HEAD")) out.push("HEAD");
     }
     return out;
+  }
+
+  // With strictSlash, the path a request's misses a route by only a trailing slash, with the
+  // slash added or taken off as the route has it, or null.
+  private static slashed(t: Ref<__routerRoutes>, method: string, have: Ref<string[]>, host: string): string | null {
+    if (!t.strictSlash || have.length < 2) return null;
+    let other = have.clone();
+    if (other[other.length - 1] === "") {
+      if (other.length === 2) return null;
+      other.pop();
+    } else other.push("");
+    if (Router.find(t, method, other, 0, host) === null) return null;
+    return other.join("/");
   }
 
   // The first route from index start taking a method and path, its handler cloned, with the
@@ -2194,7 +2223,7 @@ class Router {
       const want = t.methods[i];
       if (want !== "" && want !== method && !(head && want === "GET")) continue;
       if (!__routerHostMatches(t.hosts[i], host)) continue;
-      const found = Router.match(t.paths[i], have, t.prefixes[i]);
+      const found = Router.match(t.paths[i], have, t.prefixes[i], t.caseSensitive);
       if (found !== null) return { handler: t.handlers[i].clone(), params: found, prefix: t.prefixes[i], next: i + 1, group: t.groups[i].map((m) => m.clone()) };
     }
     return null;
@@ -2229,8 +2258,9 @@ class Router {
 
   // The :params a route's segments take from a path's, or null when they don't match. A prefix
   // route matches a path with more segments than its own, and a last '*' segment takes the rest
-  // of the path, none included, as the param '*'.
-  static match(want: Ref<string[]>, have: Ref<string[]>, prefix: boolean): string[] | null {
+  // of the path, none included, as the param '*'. Fixed segments compare in any case unless
+  // sensitive.
+  static match(want: Ref<string[]>, have: Ref<string[]>, prefix: boolean, sensitive: boolean): string[] | null {
     const rest = want.length > 1 && want[want.length - 1] === "*";
     const fixed = rest ? want.length - 1 : want.length;
     if (prefix || rest ? have.length < fixed : want.length !== have.length) return null;
@@ -2240,7 +2270,7 @@ class Router {
         if (have[i].length === 0) return null;
         params.push(want[i].slice(1));
         params.push(have[i]);
-      } else if (want[i] !== have[i]) return null;
+      } else if (want[i] !== have[i] && (sensitive || want[i].toLowerCase() !== have[i].toLowerCase())) return null;
     }
     if (rest) {
       params.push("*");
@@ -3861,6 +3891,8 @@ class Http1 {
       case 301 => "Moved Permanently",
       case 302 => "Found",
       case 304 => "Not Modified",
+      case 307 => "Temporary Redirect",
+      case 308 => "Permanent Redirect",
       case 400 => "Bad Request",
       case 401 => "Unauthorized",
       case 403 => "Forbidden",
