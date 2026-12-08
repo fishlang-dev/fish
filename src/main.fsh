@@ -15,7 +15,7 @@ import { CompileError, copyNames, diagnosticsJson, formatError, githubAnnotation
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
 import { localDependency, updateLock } from "./dependencies.fsh";
 import { workspaceAbove, workspaceOf, type Member, type Workspace, loadManifest } from "./workspace.fsh";
-import { pack, prepare, submit, unsafeDependencies, upload } from "./publish.fsh";
+import { checkCompatible, pack, prepare, submit, unsafeDependencies, upload } from "./publish.fsh";
 import { openIndex, registryUrl, sparseBase, useRegistry } from "./registry_index.fsh";
 import { formatVersion, parseRange, maxSatisfying, type Version } from "./semver.fsh";
 import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, readManifest, vacant, validName, withDependency } from "./manifest.fsh";
@@ -4277,6 +4277,7 @@ async function main(): Promise<void> {
       if (packed.unsafe.length === 0 && deps.length === 0) console.log(`no unsafe in ${packed.manifest.name} or its dependencies`);
       for (const u of packed.unsafe) console.log(`unsafe: ${u.file}:${u.line}:${u.col} ${u.what}`);
       for (const d of deps) console.log(`unsafe: the dependency '${d.name}' ${d.text} uses unsafe`);
+      if (values["dry-run"] !== true) checkCompatible(packed);
       if (values["dry-run"] !== true && sparseBase(registryUrl(packed.manifest)) !== undefined) {
         if (submitting) fail("fishc publish: --submit opens a pull request against a git index; a registry server takes the release itself");
         console.log(`published ${packed.manifest.name} ${packed.manifest.version} to ${upload(packed)}`);
