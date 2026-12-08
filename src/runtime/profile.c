@@ -160,8 +160,12 @@ static void fsh_heap_free(fsh_hblock *h) {
   pthread_mutex_unlock(&fsh_heap_lock);
 }
 
+#endif
+
 // pprof's protobuf, written by hand: varints, and messages built into buffers of their own so
-// their lengths are known before they are written.
+// their lengths are known before they are written. The heap profiler and the CPU profiler's served
+// profiles both write it.
+#if defined(FSH_HEAP_PROFILE) || defined(FSH_PROFILE)
 typedef struct { uint8_t *data; size_t length, capacity; } fsh_pb;
 
 static void fsh_pb_bytes(fsh_pb *b, const void *data, size_t n) {
@@ -222,6 +226,33 @@ static int64_t fsh_pb_string(fsh_pb_strings *t, const char *s, size_t n) {
   return t->count++;
 }
 
+// Writes the string table as the profile's field 6, freeing it.
+static void fsh_pb_strings_write(fsh_pb *out, fsh_pb_strings *strings) {
+  for (int64_t i = 0; i < strings->count; i++) {
+    size_t length = strlen(strings->items[i]);
+    fsh_pb_varint(out, (6 << 3) | 2);
+    fsh_pb_varint(out, length);
+    fsh_pb_bytes(out, strings->items[i], length);
+    free((void *)strings->items[i]);
+  }
+  free(strings->items);
+}
+
+// Copies a served profile out, as std:pprof reads it into its bytes, and frees it.
+void fsh_rt_pprof_take(fsh_pb *b, uint8_t *out) {
+  if (b->length > 0) memcpy(out, b->data, b->length);
+  free(b->data);
+  free(b);
+}
+#else
+void fsh_rt_pprof_take(void *b, uint8_t *out) {
+  (void)b;
+  (void)out;
+}
+#endif
+
+#ifdef FSH_HEAP_PROFILE
+
 // A frame's site, "file:line:col", split into its file and line; a frame with none is line 0.
 static void fsh_heap_site(const char *site, const char **file, size_t *file_length, int64_t *line) {
   *file = "";
@@ -241,14 +272,10 @@ static void fsh_heap_site(const char *site, const char **file, size_t *file_leng
   *line = atoll(at);
 }
 
-static void fsh_heap_write(void) {
-  pthread_mutex_lock(&fsh_heap_lock);
-  int32_t n = ++fsh_heap_snapshots;
-  char path[1100];
-  const char *named = getenv("FISH_HEAP_PROFILE");
-  if (named && named[0]) snprintf(path, sizeof path, "%s.%d", named, n);
-  else snprintf(path, sizeof path, "heap.%d.%d.pb", (int)getpid(), n);
+// The profile as it stands, with the bytes live and the stacks it holds.
+static void fsh_heap_encode(fsh_pb *out_, double *total_, int64_t *stacks_) {
   fsh_pb out = { 0 }, msg = { 0 }, inner = { 0 }, line = { 0 };
+  pthread_mutex_lock(&fsh_heap_lock);
   fsh_pb_strings strings = { 0 };
   fsh_pb_string(&strings, "", 0);
   const char *types[4][2] = { { "alloc_objects", "count" }, { "alloc_space", "bytes" }, { "inuse_objects", "count" }, { "inuse_space", "bytes" } };
@@ -306,25 +333,42 @@ static void fsh_heap_write(void) {
   fsh_pb_int(&msg, 1, (uint64_t)fsh_pb_string(&strings, "space", 5));
   fsh_pb_int(&msg, 2, (uint64_t)fsh_pb_string(&strings, "bytes", 5));
   fsh_pb_sub(&out, 11, &msg);
-  for (int64_t i = 0; i < strings.count; i++) {
-    size_t length = strlen(strings.items[i]);
-    fsh_pb_varint(&out, (6 << 3) | 2);
-    fsh_pb_varint(&out, length);
-    fsh_pb_bytes(&out, strings.items[i], length);
-  }
-  int64_t stacks = fsh_heap_count;
+  fsh_pb_strings_write(&out, &strings);
+  *stacks_ = fsh_heap_count;
   pthread_mutex_unlock(&fsh_heap_lock);
   fsh_pb_int(&out, 12, (uint64_t)FSH_HEAP_RATE);
+  *total_ = total;
+  *out_ = out;
+  free(msg.data);
+  free(inner.data);
+  free(line.data);
+}
+
+static void fsh_heap_write(void) {
+  int32_t n = __atomic_add_fetch(&fsh_heap_snapshots, 1, __ATOMIC_SEQ_CST);
+  char path[1100];
+  const char *named = getenv("FISH_HEAP_PROFILE");
+  if (named && named[0]) snprintf(path, sizeof path, "%s.%d", named, n);
+  else snprintf(path, sizeof path, "heap.%d.%d.pb", (int)getpid(), n);
+  fsh_pb out;
+  double total;
+  int64_t stacks;
+  fsh_heap_encode(&out, &total, &stacks);
   FILE *f = fopen(path, "wb");
   if (!f || fwrite(out.data, 1, out.length, f) != out.length) fprintf(stderr, "fish heap profile: can't write '%s' (%s)\n", path, strerror(errno));
   else fprintf(stderr, "fish heap profile: %lld stacks, %.0f bytes live, written to %s\n", (long long)stacks, total, path);
   if (f) fclose(f);
-  for (int64_t i = 0; i < strings.count; i++) free((void *)strings.items[i]);
-  free(strings.items);
   free(out.data);
-  free(msg.data);
-  free(inner.data);
-  free(line.data);
+}
+
+// The profile as it stands, for std:pprof's heapProfile, read back with fsh_rt_pprof_take.
+fsh_pb *fsh_rt_pprof_heap(int64_t *length) {
+  fsh_pb *out = calloc(1, sizeof *out);
+  double total;
+  int64_t stacks;
+  fsh_heap_encode(out, &total, &stacks);
+  *length = (int64_t)out->length;
+  return out;
 }
 
 // SIGUSR1 wakes a thread of the profiler's own, which writes the profile outside the handler.
@@ -361,6 +405,12 @@ __attribute__((constructor)) static void fsh_heap_start(void) {
 
 __attribute__((destructor)) static void fsh_heap_end(void) {
   fsh_heap_write();
+}
+#else
+// A build without the heap profiler has no profile to serve.
+void *fsh_rt_pprof_heap(int64_t *length) {
+  *length = -1;
+  return NULL;
 }
 #endif
 
@@ -466,6 +516,10 @@ static void fsh_thread_leave(void) {
 // would cross foreign frames do.
 static _Thread_local int32_t fsh_in_js = 0;
 
+#if defined(FSH_RELEASE) && !defined(_WIN32) && !defined(__wasi__)
+static void fsh_crash_report(const char *message);
+#endif
+
 _Noreturn void fsh_rt_panic(const char *message) {
 #ifndef __wasi__
   static _Thread_local struct _Unwind_Exception exception;
@@ -505,6 +559,9 @@ _Noreturn void fsh_rt_panic(const char *message) {
 #endif
   fflush(NULL);
   fputs(message, stderr);
+#if defined(FSH_RELEASE) && !defined(_WIN32) && !defined(__wasi__)
+  fsh_crash_report(message);
+#endif
   if (strncmp(message, "panicked at ", 12) == 0) fsh_panic_line = message;
   fsh_backtrace();
   fsh_panic_line = NULL;

@@ -326,3 +326,12 @@ async function main(): Promise<void> throws IoError {
   setUser("nobody");
   console.log(await h);
 }
+
+// case: process_build_identity
+// process.build names what built the binary: a hash of its code always, the commit when it was built
+// in a git checkout, and a time only when SOURCE_DATE_EPOCH was set.
+// expect: true true true
+function main() {
+  const b = process.build;
+  console.log(/^[0-9a-f]{64}$/.test(b.hash), /^([0-9a-f]{40})?$/.test(b.commit), b.time === null || b.time!.endsWith("Z"));
+}
