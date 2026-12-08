@@ -237,6 +237,8 @@ export const STD_MODULES: Record<string, string> = {
   // __ methods of Durable.
   durable: readText("src/std/modules/durable.fsh"),
   log: readText("src/std/modules/log.fsh"),
+  // Typed configuration from the environment and a .env file, imported as std:env.
+  env: readText("src/std/modules/env.fsh"),
   trace: readText("src/std/modules/trace.fsh"),
   // Files mapped into memory read-only, imported as std:mmap.
   mmap: readText("src/std/modules/mmap.fsh"),
@@ -271,7 +273,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "query", "s3", "log", "durable", "mcu", "comptime", "mmap"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "query", "s3", "log", "env", "durable", "mcu", "comptime", "mmap"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
