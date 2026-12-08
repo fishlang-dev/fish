@@ -265,6 +265,44 @@ export async function open(path: string, flags: string | i64 = "r", mode: i64 = 
   });
 }
 
+export async function mkdtemp(prefix: string): Promise<string> throws IoError {
+  return await spawnBlocking(() => dirTemp(prefix));
+}
+
+// A temporary directory from mkdtempDisposable, removed with all it holds at the end of an
+// `await using` scope. Dropped otherwise, as by a panic, it is removed there and then, a failure
+// to remove it ignored, since a drop can't throw.
+export class AsyncTempPath {
+  readonly path: string;
+  #removed: boolean = false;
+  constructor(path: string) {
+    this.path = path;
+  }
+
+  async remove(this: Mut<this>): Promise<void> throws IoError {
+    if (this.#removed) return;
+    const path = this.path;
+    await spawnBlocking(() => pathRemove(path, true, true));
+    this.#removed = true;
+  }
+
+  async [Symbol.asyncDispose](this: Mut<this>): Promise<void> throws IoError {
+    await this.remove();
+  }
+
+  [Symbol.dispose](this: Mut<this>): void {
+    if (this.#removed) return;
+    try {
+      pathRemove(this.path, true, true);
+    } catch (_e) {}
+  }
+}
+
+export async function mkdtempDisposable(prefix: string): Promise<AsyncTempPath> throws IoError {
+  const path = await mkdtemp(prefix);
+  return new AsyncTempPath(path);
+}
+
 export const constants = new FsConstants();
 
 export async function access(path: string, mode: i64 = 0): Promise<void> throws IoError {
@@ -362,4 +400,80 @@ async function watchAborted(signal: AbortSignal): Promise<string | null> {
     } catch (_e) {}
   }
   return null;
+}
+
+// Node's fsPromises.glob: the paths matching any of the patterns, each once, as path.matchesGlob
+// reads a pattern. They are relative to cwd unless the pattern is absolute, and a match is yielded
+// as its directory is read, so the order is the walk's. A directory matching an exclude pattern is
+// neither yielded nor read. A directory that can't be read is passed over, as Node passes it, and
+// links to directories aren't followed.
+export function glob(pattern: string | string[], options: { cwd?: string; exclude?: string[] } = {}): AsyncGenerator<string> {
+  const patterns = typeof pattern === "string" ? [pattern] : pattern;
+  const none: string[] = [];
+  return globbed(patterns, options.cwd ?? ".", options.exclude ?? none);
+}
+
+async function* globbed(patterns: string[], cwd: string, exclude: string[]): AsyncGenerator<string> {
+  let seen = new Set<string>();
+  for (const written of patterns) {
+    let pattern = written;
+    while (pattern.startsWith("./")) pattern = pattern.slice(2);
+    const segments = pattern.split("/");
+    // The walk starts below the segments with no wildcard, and goes no deeper than the pattern
+    // unless it has a '**'.
+    let fixed: i64 = 0;
+    while (fixed + 1 < (segments.length as i64) && !hasMagic(segments[fixed as usize])) fixed++;
+    const root = fixed === 1 && segments[0] === "" ? "/" : segments.slice(0, fixed).join("/");
+    const rest = segments.slice(fixed);
+    const depth = rest.includes("**") ? -1 : rest.length as i64;
+    // A wildcard never matches a name starting with '.', so only a pattern writing one reads such a directory.
+    let dotted = false;
+    for (const s of rest) if (s.startsWith(".") || s.includes("{.") || s.includes(",.")) dotted = true;
+    let dirs: string[] = [root];
+    let levels: i64[] = [1];
+    let next: usize = 0;
+    while (next < dirs.length) {
+      const dir = dirs[next].clone();
+      const level = levels[next];
+      next++;
+      const onDisk = dir === "" ? cwd : isAbsolute(dir) ? dir : under(cwd, dir);
+      let entries: Dirent[] = [];
+      try {
+        entries = await spawnBlocking(() => direntsIn(onDisk, false));
+      } catch {
+        continue;
+      }
+      // 'src/**' matches src itself, as Node's glob gives it.
+      if (level === 1 && dir !== "" && rest.every((s) => s === "**") && !seen.has(dir)) {
+        seen.add(dir.clone());
+        yield dir;
+      }
+      for (const e of entries) {
+        const path = under(dir, e.name);
+        if (globExcluded(path, exclude)) continue;
+        if (!seen.has(path) && matchesGlob(path, pattern)) {
+          seen.add(path.clone());
+          yield path.clone();
+        }
+        if (e.isDirectory() && (depth < 0 || level < depth) && (dotted || !e.name.startsWith("."))) {
+          dirs.push(path);
+          levels.push(level + 1);
+        }
+      }
+    }
+  }
+}
+
+function hasMagic(segment: string): boolean {
+  return segment.includes("*") || segment.includes("?") || segment.includes("[") || segment.includes("{");
+}
+
+function under(dir: string, name: string): string {
+  if (dir === "") return name;
+  return dir.endsWith("/") ? dir + name : dir + "/" + name;
+}
+
+function globExcluded(path: string, exclude: Ref<string[]>): boolean {
+  for (const x of exclude) if (matchesGlob(path, x)) return true;
+  return false;
 }

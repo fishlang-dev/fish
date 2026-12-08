@@ -1,5 +1,6 @@
 
-import { chmodSync, cpSync } from "std:fs";
+import { chmodSync, cpSync, FileLock, lockFileSync, writeFileAtomicSync } from "std:fs";
+import { isAbsolute, matchesGlob } from "std:path";
 
 export async function readFile(path: string): Promise<u8[]> throws IoError {
   return await fileRead(path);
@@ -13,6 +14,16 @@ export async function readFileText(path: string): Promise<string> throws IoError
 export async function writeFile(path: string, data: string | u8[]): Promise<void> throws IoError {
   const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
   await fileWrite(path, bytes);
+}
+
+// writeFileAtomicSync on the blocking pool.
+export async function writeFileAtomic(path: string, data: string | u8[], options: { mode?: i64 } = {}): Promise<void> throws IoError {
+  await spawnBlocking(() => writeFileAtomicSync(path, data, options));
+}
+
+// lockFileSync on the blocking pool, so waiting for the lock holds no task's thread.
+export async function lockFile(path: string, options: { shared?: boolean; wait?: boolean } = {}): Promise<FileLock> throws IoError {
+  return await spawnBlocking(() => lockFileSync(path, options));
 }
 
 // A call naming withFileTypes: true, as readdir(path, { withFileTypes: true }), is linked to

@@ -178,13 +178,13 @@ test("forms that look alike are told apart", () => {
   countsAre('import path from "node:path";\nexport const b = path.isAbsolute(x) ? path.format(path.parse(x)) : x;\n', []);
   countsAre("function f() {\n  console.error(1);\n  console.warn(2);\n  console.info(3);\n  console.time();\n  console.group();\n  console.table(4);\n  const t = Date.now() + performance.now();\n}\n", ["console: 1"]);
   countsAre("function f() {\n  const a = process.argv[2];\n  const h = process.env.HOME;\n  process.exit(1);\n}\n", []);
-  countsAre('function f() {\n  process.env.X = "y";\n  delete process.env.Y;\n  const p = process.ppid;\n}\n', ["process: 3", "R3: 1"]);
+  countsAre('function f() {\n  process.env.X = "y";\n  delete process.env.Y;\n  const p = process.ppid;\n  const c = { ...process.env, Z: "1" };\n  process.env.W += "x";\n}\n', ["process: 1"]);
   countsAre('function f() {\n  process.stdout.write("a");\n  process.stderr.write("b");\n  const t = process.stdout.isTTY;\n  const o = process.stdout;\n}\n', ["process: 1"]);
   countsAre("function f() {\n  const { HOME } = process.env;\n  const k = Object.keys(process.env);\n  const e = process.env;\n  const h = process.env?.HOME;\n  process.env.N++;\n}\n", ["process: 4"]);
   countsAre('async function f() {\n  const t = await Bun.file("a").text();\n  Bun.spawnSync(["ls"], { cwd: Bun.env.HOME });\n  await Bun.sleep(1);\n  return Bun.which("sh") + Bun.version;\n}\n', []);
   countsAre("function f() {\n  const c = Bun.gc(true);\n  return Bun.build({ entrypoints: [] });\n}\n", ["bunGlobals: 2"]);
   countsAre("const Bun = { spawn() {} };\nfunction f() {\n  Bun.spawn();\n}\n", []);
-  countsAre('import { which, sleep, serve } from "bun";\nimport { password } from "bun";\n', ["bunModules: 1"]);
+  countsAre('import { which, sleep, serve, $ } from "bun";\nimport { password } from "bun";\n', ["bunModules: 1"]);
   countsAre("type F = (x: number) => void;\nconst g = function () { return 1; };\n", ["A9: 1"]);
   countsAre("const g = function* () { yield 1; };\n", ["generatorExpressions: 1"]);
   countsAre("declare const DEV: boolean;\nlet a = 1;\nexport let b = 2;\nfor (const x of [1]) {}\n", ["A4: 2"]);
@@ -1013,7 +1013,17 @@ test("std's random functions and hash make Math.random, crypto imports of them, 
     ["package.json", '{"dependencies":{"uuid":"1","nanoid":"1"}}'],
   ]);
   same(JSON.stringify(scanFiles(dir).filter((f) => f.file.endsWith(".ts")).map((f) => featuresOf(f))), '[[],["EventTarget and EventEmitter"]]', "the features");
-  list(described(depsOf(dir)), sorted(["nanoid: std crypto.getRandomValues, to build IDs from false", "uuid: std crypto.randomUUID, for v4 only false"]), "the dependencies");
+  list(described(depsOf(dir)), sorted(["nanoid: std crypto.getRandomValues, to build IDs from false", "uuid: std crypto.randomUUID and crypto.randomUUIDv7, for v4 and v7 false"]), "the dependencies");
+  done(dir);
+});
+
+test("randomUUIDv7, from crypto or Bun, and the ulid package port to std", () => {
+  const dir = project([
+    ["a.ts", 'import { randomUUIDv7 } from "node:crypto";\nexport const ids = [randomUUIDv7(), Bun.randomUUIDv7()];\n'],
+    ["package.json", '{"dependencies":{"ulid":"2"}}'],
+  ]);
+  same(JSON.stringify(scanFiles(dir).filter((f) => f.file.endsWith(".ts")).map((f) => featuresOf(f))), "[[]]", "the features");
+  list(described(depsOf(dir)), ["ulid: std std:ulid's ulid and decodeTime false"], "the dependencies");
   done(dir);
 });
 

@@ -315,7 +315,8 @@ int64_t fsh_rt_fd_open_flag(int64_t which) {
 // ftruncateSync, fchmodSync, fsyncSync, closeSync and fdatasyncSync on a bare descriptor, by
 // which: 0, or -errno. macOS declares no fdatasync, so it syncs the whole file there, as fsyncSync
 // does.
-// close's EINTR has still closed it, as libuv takes it.
+// close's EINTR has still closed it, as libuv takes it. Which 5 is lockFileSync's flock, value
+// 1 for shared, 2 for exclusive and 3 to unlock, plus 4 not to wait; Windows and WASI have none.
 int64_t fsh_rt_fd_call(int64_t which, int64_t fd, int64_t value) {
   int r;
   switch (which) {
@@ -326,6 +327,15 @@ int64_t fsh_rt_fd_call(int64_t which, int64_t fd, int64_t value) {
     case 4: r = fsync((int)fd); break;
 #else
     case 4: r = fdatasync((int)fd); break;
+#endif
+#if defined(_WIN32) || defined(__wasi__)
+    case 5: errno = ENOSYS; r = -1; break;
+#else
+    case 5: {
+      int op = ((value & 3) == 1 ? LOCK_SH : (value & 3) == 2 ? LOCK_EX : LOCK_UN) | (value & 4 ? LOCK_NB : 0);
+      do r = flock((int)fd, op); while (r < 0 && errno == EINTR);
+      break;
+    }
 #endif
     default: r = close((int)fd); if (r < 0 && errno == EINTR) r = 0; break;
   }

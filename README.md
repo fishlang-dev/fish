@@ -87,6 +87,28 @@ needs clang 15 or newer (`xcode-select --install` on macOS). `FISHC_VERSION=0.1.
 and `FISHC_NO_MODIFY_PATH=1` leaves your startup file alone. To uninstall, `rm -rf ~/.fishc
 ~/.local/bin/fishc`.
 
+Or with Homebrew, from this repository's formula, named `fishc` so it never clashes with the fish
+shell's:
+
+```sh
+brew tap fishlang-dev/fish https://github.com/fishlang-dev/fish
+brew install fishc
+```
+
+`brew upgrade fishc` moves it to a new release, and `fishc upgrade` leaves a Homebrew install to it.
+
+In GitHub Actions, the `setup-fish` action in this repository installs a release and a clang 15 or
+newer and puts both on `PATH`, caching the download:
+
+```yaml
+- uses: fishlang-dev/fish/setup-fish@main
+  with:
+    version: latest # or a release, as in 0.1.4
+    clang: true     # find clang 15 or newer, installing it with apt on Linux if there is none
+    cache: true
+- run: fishc build main.fsh -o main && ./main
+```
+
 ## Quickstart
 
 Check that the machine is ready, then make a package and run it:
@@ -168,6 +190,22 @@ Its functions are correctly rounded, so a program prints the same numbers on eve
 `https://` base URL answering GET and PUT. An object the local cache lacks is fetched from it and
 used only if it matches the SHA-256 stored beside it (`<name>.sha256`); an object built here is
 written back.
+
+## Docker
+
+`docker/builder.Dockerfile` is a builder image: a released Linux `fishc` installed by
+`install.sh`, clang, lld, and a musl sysroot in `FISH_SYSROOT` for static binaries, on
+linux/arm64 or linux/amd64. `docker/example` builds an HTTP service in it with `--release --static`
+and ships the binary alone in `FROM scratch`:
+
+```sh
+docker build -f docker/builder.Dockerfile -t fishc-builder .
+docker build -t fish-server docker/example
+docker run --rm -p 8080:8080 fish-server
+curl localhost:8080/hello/ada    # hello, ada
+```
+
+`--build-arg FISHC_VERSION=<version>` picks the release the builder installs.
 
 ## Tests
 

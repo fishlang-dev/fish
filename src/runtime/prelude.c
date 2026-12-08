@@ -610,6 +610,7 @@ int getentropy(void *buffer, size_t size);
 #include <ftw.h>
 #ifndef __wasi__
 #include <spawn.h>
+#include <sys/file.h>
 #include <sys/wait.h>
 #endif
 #include <poll.h>

@@ -508,9 +508,11 @@ function receiverOf(cx: Ref<Throws>, e: Ref<Expr>, cur: Ref<Item>): string | und
 function classifyThrow(v: Ref<Expr>, cur: Ref<Item>): string[] {
   if (v.kind === "new" && v.callee.kind === "ident") {
     const name = v.callee.name;
-    if (name === "Open" || name === "Stop" || name === "Return" || name === "Jump" || name === "Thrown" || name === "RegexSyntaxError") return [name];
+    if (name === "Open" || name === "Stop" || name === "Return" || name === "Jump" || name === "Thrown" || name === "RegexSyntaxError" || name === "TomlError") return [name];
     return ["CompileError"];
   }
+  // toml.fsh's `mismatch` makes the TomlError a TOML value of the wrong kind throws.
+  if (v.kind === "call" && v.callee.kind === "ident" && v.callee.name === "mismatch") return ["TomlError"];
   if (cur.file === "comptime" && v.kind === "ident") {
     if (v.name === "left") return ["Return", "Thrown"];
     if (v.name === "r") return ["Return"];

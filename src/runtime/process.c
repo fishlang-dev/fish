@@ -116,22 +116,74 @@ int64_t fsh_rt_chdir(const char *path) {
   return chdir(path) == 0 ? 0 : -errno;
 }
 
-const char *fsh_rt_getenv(const char *name) {
-  return getenv(name);
+// Every read and write of the environment, and every spawn that hands a child this process's own,
+// holds this lock: setenv can move environ and free the strings getenv gave.
+static pthread_mutex_t fsh_env_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void fsh_env_hold(void) {
+  pthread_mutex_lock(&fsh_env_lock);
 }
 
-// The environment's entries as "NAME=value", in the order the OS keeps them. Nothing in Fish
-// changes the environment, so environ stays as it was read.
+static void fsh_env_release(void) {
+  pthread_mutex_unlock(&fsh_env_lock);
+}
+
+// A value read under the lock is copied to the calling thread's buffer, which stays the caller's
+// until its next read.
+static __thread char *fsh_env_value;
+static __thread size_t fsh_env_capacity;
+
+const char *fsh_rt_getenv(const char *name) {
+  fsh_env_hold();
+  const char *value = getenv(name);
+  if (value) {
+    size_t size = strlen(value) + 1;
+    if (size > fsh_env_capacity) {
+      fsh_env_value = realloc(fsh_env_value, size);
+      fsh_env_capacity = size;
+    }
+    memcpy(fsh_env_value, value, size);
+  }
+  fsh_env_release();
+  return value ? fsh_env_value : NULL;
+}
+
+// process.env.NAME = value: 0, or -errno, EINVAL for a name that is empty or holds '='.
+int64_t fsh_rt_setenv(const char *name, const char *value) {
+  fsh_env_hold();
+  int result = setenv(name, value, 1) == 0 ? 0 : -errno;
+  fsh_env_release();
+  return result;
+}
+
+int64_t fsh_rt_unsetenv(const char *name) {
+  fsh_env_hold();
+  int result = unsetenv(name) == 0 ? 0 : -errno;
+  fsh_env_release();
+  return result;
+}
+
+// The environment's entries as "NAME=value", in the order the OS keeps them: count copies them,
+// under the lock, to the calling thread's snapshot, which fsh_rt_env_at reads.
+static __thread char **fsh_env_entries;
+static __thread int64_t fsh_env_entry_count;
+
 int64_t fsh_rt_env_count(void) {
   extern char **environ;
+  for (int64_t i = 0; i < fsh_env_entry_count; i++) free(fsh_env_entries[i]);
+  free(fsh_env_entries);
+  fsh_env_hold();
   int64_t n = 0;
   while (environ[n]) n++;
+  fsh_env_entries = malloc((n + 1) * sizeof(char *));
+  for (int64_t i = 0; i < n; i++) fsh_env_entries[i] = strdup(environ[i]);
+  fsh_env_release();
+  fsh_env_entry_count = n;
   return n;
 }
 
 const char *fsh_rt_env_at(int64_t i) {
-  extern char **environ;
-  return environ[i];
+  return fsh_env_entries[i];
 }
 
 // Date.now(): the wall clock's milliseconds since the Unix epoch.
@@ -260,55 +312,105 @@ static void fsh_sha256_block(uint32_t *h, const uint8_t *p) {
   h[0] += a, h[1] += b, h[2] += c, h[3] += d, h[4] += e, h[5] += f, h[6] += g, h[7] += hh;
 }
 
-// FIPS 180-4's SHA-1 (which 1, 20 bytes out) or SHA-256 (which 256, 32 bytes), taken in pieces:
-// the state words, the bytes past the last whole block, and the length so far. Kept here rather
-// than in OpenSSL so that hashing links nothing and can't fail.
-typedef struct { uint32_t h[8]; uint8_t tail[64]; int64_t length; int64_t which; } fsh_sha_state;
-_Static_assert(sizeof(fsh_sha_state) == 112, "std's Hash holds a SHA state in 112 bytes");
+static uint64_t fsh_rotr64(uint64_t x, int n) { return (x >> n) | (x << (64 - n)); }
+
+static const uint64_t fsh_sha512_k[80] = {
+  0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc, 0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
+  0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2, 0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
+  0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65, 0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
+  0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4, 0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
+  0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df, 0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
+  0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30, 0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
+  0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8, 0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
+  0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec, 0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
+  0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178, 0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
+  0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c, 0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
+};
+
+static void fsh_sha512_block(uint64_t *h, const uint8_t *p) {
+  uint64_t w[80];
+  for (int i = 0; i < 16; i++) {
+    w[i] = 0;
+    for (int j = 0; j < 8; j++) w[i] = w[i] << 8 | p[8 * i + j];
+  }
+  for (int i = 16; i < 80; i++) {
+    uint64_t s0 = fsh_rotr64(w[i - 15], 1) ^ fsh_rotr64(w[i - 15], 8) ^ (w[i - 15] >> 7);
+    uint64_t s1 = fsh_rotr64(w[i - 2], 19) ^ fsh_rotr64(w[i - 2], 61) ^ (w[i - 2] >> 6);
+    w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+  }
+  uint64_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+  for (int i = 0; i < 80; i++) {
+    uint64_t t1 = hh + (fsh_rotr64(e, 14) ^ fsh_rotr64(e, 18) ^ fsh_rotr64(e, 41)) + ((e & f) ^ (~e & g)) + fsh_sha512_k[i] + w[i];
+    uint64_t t2 = (fsh_rotr64(a, 28) ^ fsh_rotr64(a, 34) ^ fsh_rotr64(a, 39)) + ((a & b) ^ (a & c) ^ (b & c));
+    hh = g, g = f, f = e, e = d + t1, d = c, c = b, b = a, a = t1 + t2;
+  }
+  h[0] += a, h[1] += b, h[2] += c, h[3] += d, h[4] += e, h[5] += f, h[6] += g, h[7] += hh;
+}
+
+// FIPS 180-4's SHA-1 (which 1, 20 bytes out), SHA-256 (256, 32 bytes), SHA-384 (384, 48 bytes) or
+// SHA-512 (512, 64 bytes), taken in pieces: the state words, the bytes past the last whole block,
+// and the length so far. Kept here rather than in OpenSSL so that hashing links nothing and can't
+// fail.
+typedef struct { union { uint32_t w[8]; uint64_t d[8]; } h; uint8_t tail[128]; int64_t length; int64_t which; } fsh_sha_state;
+_Static_assert(sizeof(fsh_sha_state) == 208, "std's Hash holds a SHA state in 208 bytes");
+
+static int64_t fsh_sha_block_size(int64_t which) { return which >= 384 ? 128 : 64; }
+
+static void fsh_sha_block(int64_t which, void *h, const uint8_t *p) {
+  if (which == 1) fsh_sha1_block(h, p);
+  else if (which == 256) fsh_sha256_block(h, p);
+  else fsh_sha512_block(h, p);
+}
 
 static void fsh_sha_start(fsh_sha_state *s, int64_t which) {
   static const uint32_t h256[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
   static const uint32_t h1[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
+  static const uint64_t h384[8] = {0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939, 0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4};
+  static const uint64_t h512[8] = {0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1, 0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179};
   memset(s, 0, sizeof *s);
-  if (which == 1) memcpy(s->h, h1, sizeof h1);
-  else memcpy(s->h, h256, sizeof h256);
+  if (which == 1) memcpy(s->h.w, h1, sizeof h1);
+  else if (which == 256) memcpy(s->h.w, h256, sizeof h256);
+  else memcpy(s->h.d, which == 384 ? h384 : h512, sizeof h512);
   s->which = which;
 }
 
 static void fsh_sha_feed(fsh_sha_state *s, const uint8_t *data, int64_t length) {
-  void (*block)(uint32_t *, const uint8_t *) = s->which == 1 ? fsh_sha1_block : fsh_sha256_block;
-  int64_t have = s->length % 64;
+  int64_t size = fsh_sha_block_size(s->which);
+  int64_t have = s->length % size;
   s->length += length;
   if (have > 0) {
-    int64_t take = 64 - have < length ? 64 - have : length;
+    int64_t take = size - have < length ? size - have : length;
     memcpy(s->tail + have, data, (size_t)take);
     data += take;
     length -= take;
-    if (have + take < 64) return;
-    block(s->h, s->tail);
+    if (have + take < size) return;
+    fsh_sha_block(s->which, &s->h, s->tail);
   }
-  for (; length >= 64; data += 64, length -= 64) block(s->h, data);
+  for (; length >= size; data += size, length -= size) fsh_sha_block(s->which, &s->h, data);
   memcpy(s->tail, data, (size_t)length);
 }
 
+// The length goes in the last 8 bytes of the final block, or the last 16 for SHA-384 and SHA-512.
 static void fsh_sha_end(const fsh_sha_state *s, uint8_t *out) {
-  uint32_t h[8];
-  memcpy(h, s->h, sizeof h);
-  void (*block)(uint32_t *, const uint8_t *) = s->which == 1 ? fsh_sha1_block : fsh_sha256_block;
-  uint8_t tail[128] = {0};
-  int64_t rest = s->length % 64;
+  fsh_sha_state h = *s;
+  int64_t size = fsh_sha_block_size(s->which);
+  uint8_t tail[256] = {0};
+  int64_t rest = s->length % size;
   memcpy(tail, s->tail, (size_t)rest);
   tail[rest] = 0x80;
-  int64_t end = rest < 56 ? 64 : 128;
+  int64_t end = rest < size - size / 8 ? size : 2 * size;
   uint64_t bits = (uint64_t)s->length * 8;
   for (int i = 0; i < 8; i++) tail[end - 1 - i] = (uint8_t)(bits >> (8 * i));
-  for (int64_t i = 0; i < end; i += 64) block(h, tail + i);
-  int words = s->which == 1 ? 5 : 8;
-  for (int i = 0; i < words; i++) {
-    out[4 * i] = (uint8_t)(h[i] >> 24);
-    out[4 * i + 1] = (uint8_t)(h[i] >> 16);
-    out[4 * i + 2] = (uint8_t)(h[i] >> 8);
-    out[4 * i + 3] = (uint8_t)h[i];
+  if (size == 128) tail[end - 9] = (uint8_t)((uint64_t)s->length >> 61);
+  for (int64_t i = 0; i < end; i += size) fsh_sha_block(s->which, &h.h, tail + i);
+  if (s->which <= 256) {
+    int words = s->which == 1 ? 5 : 8;
+    for (int i = 0; i < words; i++)
+      for (int j = 0; j < 4; j++) out[4 * i + j] = (uint8_t)(h.h.w[i] >> (24 - 8 * j));
+  } else {
+    int words = s->which == 384 ? 6 : 8;
+    for (int i = 0; i < words; i++)
+      for (int j = 0; j < 8; j++) out[8 * i + j] = (uint8_t)(h.h.d[i] >> (56 - 8 * j));
   }
 }
 
@@ -319,7 +421,7 @@ void fsh_rt_sha(int64_t which, const uint8_t *data, int64_t length, uint8_t *out
   fsh_sha_end(&s, out);
 }
 
-// The same, over a state std keeps as 112 bytes of its own, copied in and out since nothing
+// The same, over a state std keeps as 208 bytes of its own, copied in and out since nothing
 // aligns those bytes for the words.
 void fsh_rt_sha_start(int64_t which, uint8_t *state) {
   fsh_sha_state s;
@@ -338,6 +440,107 @@ void fsh_rt_sha_end(const uint8_t *state, uint8_t *out) {
   fsh_sha_state s;
   memcpy(&s, state, sizeof s);
   fsh_sha_end(&s, out);
+}
+
+// CRC-32 as zlib, zip and gzip compute it, over the reflected polynomial 0xEDB88320, continuing
+// from crc, the value of the bytes before these.
+static const uint32_t fsh_crc32_table[256] = {
+  0x00000000, 0x77073096, 0xee0e612c, 0x990951ba, 0x076dc419, 0x706af48f, 0xe963a535, 0x9e6495a3,
+  0x0edb8832, 0x79dcb8a4, 0xe0d5e91e, 0x97d2d988, 0x09b64c2b, 0x7eb17cbd, 0xe7b82d07, 0x90bf1d91,
+  0x1db71064, 0x6ab020f2, 0xf3b97148, 0x84be41de, 0x1adad47d, 0x6ddde4eb, 0xf4d4b551, 0x83d385c7,
+  0x136c9856, 0x646ba8c0, 0xfd62f97a, 0x8a65c9ec, 0x14015c4f, 0x63066cd9, 0xfa0f3d63, 0x8d080df5,
+  0x3b6e20c8, 0x4c69105e, 0xd56041e4, 0xa2677172, 0x3c03e4d1, 0x4b04d447, 0xd20d85fd, 0xa50ab56b,
+  0x35b5a8fa, 0x42b2986c, 0xdbbbc9d6, 0xacbcf940, 0x32d86ce3, 0x45df5c75, 0xdcd60dcf, 0xabd13d59,
+  0x26d930ac, 0x51de003a, 0xc8d75180, 0xbfd06116, 0x21b4f4b5, 0x56b3c423, 0xcfba9599, 0xb8bda50f,
+  0x2802b89e, 0x5f058808, 0xc60cd9b2, 0xb10be924, 0x2f6f7c87, 0x58684c11, 0xc1611dab, 0xb6662d3d,
+  0x76dc4190, 0x01db7106, 0x98d220bc, 0xefd5102a, 0x71b18589, 0x06b6b51f, 0x9fbfe4a5, 0xe8b8d433,
+  0x7807c9a2, 0x0f00f934, 0x9609a88e, 0xe10e9818, 0x7f6a0dbb, 0x086d3d2d, 0x91646c97, 0xe6635c01,
+  0x6b6b51f4, 0x1c6c6162, 0x856530d8, 0xf262004e, 0x6c0695ed, 0x1b01a57b, 0x8208f4c1, 0xf50fc457,
+  0x65b0d9c6, 0x12b7e950, 0x8bbeb8ea, 0xfcb9887c, 0x62dd1ddf, 0x15da2d49, 0x8cd37cf3, 0xfbd44c65,
+  0x4db26158, 0x3ab551ce, 0xa3bc0074, 0xd4bb30e2, 0x4adfa541, 0x3dd895d7, 0xa4d1c46d, 0xd3d6f4fb,
+  0x4369e96a, 0x346ed9fc, 0xad678846, 0xda60b8d0, 0x44042d73, 0x33031de5, 0xaa0a4c5f, 0xdd0d7cc9,
+  0x5005713c, 0x270241aa, 0xbe0b1010, 0xc90c2086, 0x5768b525, 0x206f85b3, 0xb966d409, 0xce61e49f,
+  0x5edef90e, 0x29d9c998, 0xb0d09822, 0xc7d7a8b4, 0x59b33d17, 0x2eb40d81, 0xb7bd5c3b, 0xc0ba6cad,
+  0xedb88320, 0x9abfb3b6, 0x03b6e20c, 0x74b1d29a, 0xead54739, 0x9dd277af, 0x04db2615, 0x73dc1683,
+  0xe3630b12, 0x94643b84, 0x0d6d6a3e, 0x7a6a5aa8, 0xe40ecf0b, 0x9309ff9d, 0x0a00ae27, 0x7d079eb1,
+  0xf00f9344, 0x8708a3d2, 0x1e01f268, 0x6906c2fe, 0xf762575d, 0x806567cb, 0x196c3671, 0x6e6b06e7,
+  0xfed41b76, 0x89d32be0, 0x10da7a5a, 0x67dd4acc, 0xf9b9df6f, 0x8ebeeff9, 0x17b7be43, 0x60b08ed5,
+  0xd6d6a3e8, 0xa1d1937e, 0x38d8c2c4, 0x4fdff252, 0xd1bb67f1, 0xa6bc5767, 0x3fb506dd, 0x48b2364b,
+  0xd80d2bda, 0xaf0a1b4c, 0x36034af6, 0x41047a60, 0xdf60efc3, 0xa867df55, 0x316e8eef, 0x4669be79,
+  0xcb61b38c, 0xbc66831a, 0x256fd2a0, 0x5268e236, 0xcc0c7795, 0xbb0b4703, 0x220216b9, 0x5505262f,
+  0xc5ba3bbe, 0xb2bd0b28, 0x2bb45a92, 0x5cb36a04, 0xc2d7ffa7, 0xb5d0cf31, 0x2cd99e8b, 0x5bdeae1d,
+  0x9b64c2b0, 0xec63f226, 0x756aa39c, 0x026d930a, 0x9c0906a9, 0xeb0e363f, 0x72076785, 0x05005713,
+  0x95bf4a82, 0xe2b87a14, 0x7bb12bae, 0x0cb61b38, 0x92d28e9b, 0xe5d5be0d, 0x7cdcefb7, 0x0bdbdf21,
+  0x86d3d2d4, 0xf1d4e242, 0x68ddb3f8, 0x1fda836e, 0x81be16cd, 0xf6b9265b, 0x6fb077e1, 0x18b74777,
+  0x88085ae6, 0xff0f6a70, 0x66063bca, 0x11010b5c, 0x8f659eff, 0xf862ae69, 0x616bffd3, 0x166ccf45,
+  0xa00ae278, 0xd70dd2ee, 0x4e048354, 0x3903b3c2, 0xa7672661, 0xd06016f7, 0x4969474d, 0x3e6e77db,
+  0xaed16a4a, 0xd9d65adc, 0x40df0b66, 0x37d83bf0, 0xa9bcae53, 0xdebb9ec5, 0x47b2cf7f, 0x30b5ffe9,
+  0xbdbdf21c, 0xcabac28a, 0x53b39330, 0x24b4a3a6, 0xbad03605, 0xcdd70693, 0x54de5729, 0x23d967bf,
+  0xb3667a2e, 0xc4614ab8, 0x5d681b02, 0x2a6f2b94, 0xb40bbe37, 0xc30c8ea1, 0x5a05df1b, 0x2d02ef8d,
+};
+
+int64_t fsh_rt_crc32(int64_t crc, const uint8_t *data, int64_t length) {
+  uint32_t c = ~(uint32_t)crc;
+  for (int64_t i = 0; i < length; i++) c = fsh_crc32_table[(c ^ data[i]) & 255] ^ (c >> 8);
+  return (int64_t)(uint32_t)~c;
+}
+
+// xxHash's XXH32 and XXH64, as its reference implementation computes them, reading input
+// little-endian whatever the host.
+static const uint32_t FSH_XXP32[5] = {0x9E3779B1U, 0x85EBCA77U, 0xC2B2AE3DU, 0x27D4EB2FU, 0x165667B1U};
+static const uint64_t FSH_XXP64[5] = {0x9E3779B185EBCA87ULL, 0xC2B2AE3D27D4EB4FULL, 0x165667B19E3779F9ULL, 0x85EBCA77C2B2AE63ULL, 0x27D4EB2F165667C5ULL};
+
+static uint32_t fsh_le32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint64_t fsh_le64(const uint8_t *p) { return (uint64_t)fsh_le32(p) | (uint64_t)fsh_le32(p + 4) << 32; }
+static uint32_t fsh_xx32_round(uint32_t acc, uint32_t lane) { return fsh_rotl(acc + lane * FSH_XXP32[1], 13) * FSH_XXP32[0]; }
+static uint64_t fsh_rotl64(uint64_t x, int n) { return (x << n) | (x >> (64 - n)); }
+static uint64_t fsh_xx64_round(uint64_t acc, uint64_t lane) { return fsh_rotl64(acc + lane * FSH_XXP64[1], 31) * FSH_XXP64[0]; }
+static uint64_t fsh_xx64_merge(uint64_t acc, uint64_t v) { return (acc ^ fsh_xx64_round(0, v)) * FSH_XXP64[0] + FSH_XXP64[3]; }
+
+int64_t fsh_rt_xxhash32(int64_t seed64, const uint8_t *p, int64_t length) {
+  uint32_t seed = (uint32_t)seed64, h;
+  const uint8_t *end = p + length;
+  if (length >= 16) {
+    uint32_t v1 = seed + FSH_XXP32[0] + FSH_XXP32[1], v2 = seed + FSH_XXP32[1], v3 = seed, v4 = seed - FSH_XXP32[0];
+    for (; end - p >= 16; p += 16) {
+      v1 = fsh_xx32_round(v1, fsh_le32(p));
+      v2 = fsh_xx32_round(v2, fsh_le32(p + 4));
+      v3 = fsh_xx32_round(v3, fsh_le32(p + 8));
+      v4 = fsh_xx32_round(v4, fsh_le32(p + 12));
+    }
+    h = fsh_rotl(v1, 1) + fsh_rotl(v2, 7) + fsh_rotl(v3, 12) + fsh_rotl(v4, 18);
+  } else {
+    h = seed + FSH_XXP32[4];
+  }
+  h += (uint32_t)length;
+  for (; end - p >= 4; p += 4) h = fsh_rotl(h + fsh_le32(p) * FSH_XXP32[2], 17) * FSH_XXP32[3];
+  for (; p < end; p++) h = fsh_rotl(h + *p * FSH_XXP32[4], 11) * FSH_XXP32[0];
+  h ^= h >> 15, h *= FSH_XXP32[1], h ^= h >> 13, h *= FSH_XXP32[2], h ^= h >> 16;
+  return (int64_t)h;
+}
+
+uint64_t fsh_rt_xxhash64(uint64_t seed, const uint8_t *p, int64_t length) {
+  uint64_t h;
+  const uint8_t *end = p + length;
+  if (length >= 32) {
+    uint64_t v1 = seed + FSH_XXP64[0] + FSH_XXP64[1], v2 = seed + FSH_XXP64[1], v3 = seed, v4 = seed - FSH_XXP64[0];
+    for (; end - p >= 32; p += 32) {
+      v1 = fsh_xx64_round(v1, fsh_le64(p));
+      v2 = fsh_xx64_round(v2, fsh_le64(p + 8));
+      v3 = fsh_xx64_round(v3, fsh_le64(p + 16));
+      v4 = fsh_xx64_round(v4, fsh_le64(p + 24));
+    }
+    h = fsh_rotl64(v1, 1) + fsh_rotl64(v2, 7) + fsh_rotl64(v3, 12) + fsh_rotl64(v4, 18);
+    h = fsh_xx64_merge(h, v1), h = fsh_xx64_merge(h, v2), h = fsh_xx64_merge(h, v3), h = fsh_xx64_merge(h, v4);
+  } else {
+    h = seed + FSH_XXP64[4];
+  }
+  h += (uint64_t)length;
+  for (; end - p >= 8; p += 8) h = fsh_rotl64(h ^ fsh_xx64_round(0, fsh_le64(p)), 27) * FSH_XXP64[0] + FSH_XXP64[3];
+  if (end - p >= 4) h = fsh_rotl64(h ^ (uint64_t)fsh_le32(p) * FSH_XXP64[0], 23) * FSH_XXP64[1] + FSH_XXP64[2], p += 4;
+  for (; p < end; p++) h = fsh_rotl64(h ^ *p * FSH_XXP64[4], 11) * FSH_XXP64[0];
+  h ^= h >> 33, h *= FSH_XXP64[1], h ^= h >> 29, h *= FSH_XXP64[2], h ^= h >> 32;
+  return h;
 }
 
 // Standard input, read on the blocking pool: a pipe, a terminal and a redirected file all read
@@ -445,6 +648,146 @@ double fsh_rt_performance_now(void) {
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
   return (double)(t.tv_sec - fsh_started.tv_sec) * 1e3 + (double)(t.tv_nsec - fsh_started.tv_nsec) / 1e6;
+}
+
+#if !defined(_WIN32) && !defined(__wasi__)
+#include <sys/resource.h>
+#endif
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <malloc/malloc.h>
+#elif defined(__GLIBC__)
+#include <malloc.h>
+#endif
+
+// process.ppid; 0 where there are no processes.
+int64_t fsh_rt_ppid(void) {
+#if defined(_WIN32) || defined(__wasi__)
+  return 0;
+#else
+  return (int64_t)getppid();
+#endif
+}
+
+// process.memoryUsage(): out[0] the resident set size, out[1] the bytes malloc holds from the
+// system and out[2] those in use, as Node's rss, heapTotal and heapUsed. Fish has no separate
+// heap, so malloc's is the one reported; where it can't be read, both are 0.
+void fsh_rt_memory_usage(int64_t *out) {
+  out[0] = out[1] = out[2] = 0;
+#ifdef __APPLE__
+  struct mach_task_basic_info info;
+  mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+  if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &count) == KERN_SUCCESS) out[0] = (int64_t)info.resident_size;
+  malloc_statistics_t stats;
+  malloc_zone_statistics(NULL, &stats);
+  out[1] = (int64_t)stats.size_allocated;
+  out[2] = (int64_t)stats.size_in_use;
+#elif defined(__linux__)
+  FILE *f = fopen("/proc/self/statm", "r");
+  long long pages = 0, resident = 0;
+  if (f) {
+    if (fscanf(f, "%lld %lld", &pages, &resident) == 2) out[0] = (int64_t)resident * (int64_t)sysconf(_SC_PAGESIZE);
+    fclose(f);
+  }
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33))
+  struct mallinfo2 m = mallinfo2();
+  out[1] = (int64_t)(m.arena + m.hblkhd);
+  out[2] = (int64_t)(m.uordblks + m.hblkhd);
+#endif
+#endif
+}
+
+// process.resourceUsage(): getrusage's 16 fields in Node's order and units, CPU times in
+// microseconds and maxRSS in kilobytes, which macOS reports in bytes.
+void fsh_rt_resource_usage(int64_t *out) {
+  memset(out, 0, 16 * sizeof *out);
+#if !defined(_WIN32) && !defined(__wasi__)
+  struct rusage r;
+  if (getrusage(RUSAGE_SELF, &r) != 0) return;
+  out[0] = (int64_t)r.ru_utime.tv_sec * 1000000 + r.ru_utime.tv_usec;
+  out[1] = (int64_t)r.ru_stime.tv_sec * 1000000 + r.ru_stime.tv_usec;
+#ifdef __APPLE__
+  out[2] = (int64_t)r.ru_maxrss / 1024;
+#else
+  out[2] = (int64_t)r.ru_maxrss;
+#endif
+  out[3] = r.ru_ixrss;
+  out[4] = r.ru_idrss;
+  out[5] = r.ru_isrss;
+  out[6] = r.ru_minflt;
+  out[7] = r.ru_majflt;
+  out[8] = r.ru_nswap;
+  out[9] = r.ru_inblock;
+  out[10] = r.ru_oublock;
+  out[11] = r.ru_msgsnd;
+  out[12] = r.ru_msgrcv;
+  out[13] = r.ru_nsignals;
+  out[14] = r.ru_nvcsw;
+  out[15] = r.ru_nivcsw;
+#endif
+}
+
+#if !defined(_WIN32) && !defined(__wasi__)
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
+
+// The soft open-file limit raised to the hard one before main, as Go does, so a server isn't
+// held to the 256 or 1024 descriptors a shell hands it. macOS refuses a soft limit above
+// kern.maxfilesperproc, which an unlimited hard limit is. A refusal leaves the limit as it was.
+__attribute__((constructor)) static void fsh_raise_nofile(void) {
+  struct rlimit l;
+  if (getrlimit(RLIMIT_NOFILE, &l) != 0 || l.rlim_cur == l.rlim_max) return;
+  rlim_t want = l.rlim_max;
+#ifdef __APPLE__
+  int most = 0;
+  size_t size = sizeof most;
+  if (sysctlbyname("kern.maxfilesperproc", &most, &size, NULL, 0) == 0 && most > 0 && want > (rlim_t)most) want = (rlim_t)most;
+#endif
+  if (want <= l.rlim_cur) return;
+  l.rlim_cur = want;
+  setrlimit(RLIMIT_NOFILE, &l);
+}
+
+// std:process's ResourceName, by its index there.
+static const int fsh_rlimit_resources[] = {RLIMIT_CORE, RLIMIT_CPU, RLIMIT_DATA, RLIMIT_FSIZE, RLIMIT_NOFILE, RLIMIT_STACK, RLIMIT_AS, RLIMIT_NPROC, RLIMIT_MEMLOCK};
+
+static int64_t fsh_rlimit_out(rlim_t v) {
+  return v == RLIM_INFINITY || v > (rlim_t)INT64_MAX ? INT64_MAX : (int64_t)v;
+}
+
+static rlim_t fsh_rlimit_in(int64_t v) {
+  return v == INT64_MAX ? RLIM_INFINITY : (rlim_t)v;
+}
+#endif
+
+// process.getResourceLimit: out[0] the soft limit, out[1] the hard, unlimited as INT64_MAX. 0, or
+// the errno.
+int64_t fsh_rt_get_rlimit(int64_t resource, int64_t *out) {
+#if defined(_WIN32) || defined(__wasi__)
+  (void)resource;
+  out[0] = out[1] = INT64_MAX;
+  return 0;
+#else
+  struct rlimit l;
+  if (getrlimit(fsh_rlimit_resources[resource], &l) != 0) return errno;
+  out[0] = fsh_rlimit_out(l.rlim_cur);
+  out[1] = fsh_rlimit_out(l.rlim_max);
+  return 0;
+#endif
+}
+
+// process.setResourceLimit: 0, or the errno setrlimit failed with.
+int64_t fsh_rt_set_rlimit(int64_t resource, int64_t soft, int64_t hard) {
+#if defined(_WIN32) || defined(__wasi__)
+  (void)resource;
+  (void)soft;
+  (void)hard;
+  return ENOSYS;
+#else
+  struct rlimit l = {fsh_rlimit_in(soft), fsh_rlimit_in(hard)};
+  return setrlimit(fsh_rlimit_resources[resource], &l) == 0 ? 0 : errno;
+#endif
 }
 
 // process.exit: output flushed and the process ended at once, so what is still

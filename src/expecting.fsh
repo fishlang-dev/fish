@@ -12,7 +12,7 @@ import type { Facts } from "./narrow.fsh";
 import { comparable } from "./unions.fsh";
 import { nextId, someNode } from "./nodes.fsh";
 import { cloneExpr, clonePattern, idOfExpr, rebuiltExpr, withIdExpr } from "./rebuild.fsh";
-import { BITWISE_OPERATORS, ONABORT, type Call, type Context, type Elements, LITERAL_OPERATORS, type PlaceRoot, type PlaceStep, type Static, assignedWith, cloneTypeNodes, computesKeys, contradicts, genericIn, hidesIn, identName, infoOf, isArray, isFixed, isMapType, isRefType, keyText, kindOf, literalKey, makesPromise, placeRoot, propName, rawTemplate, recOf, renumbered, spanned, topicEvents, variantNamed, TRIES } from "./context.fsh";
+import { BITWISE_OPERATORS, ONABORT, type Call, type Context, type Elements, LITERAL_OPERATORS, type PlaceRoot, type PlaceStep, type Static, assignedWith, cloneTypeNodes, computesKeys, contradicts, genericIn, hidesIn, identName, infoOf, isArray, isClassType, isFixed, isMapType, isRefType, keyText, kindOf, literalKey, makesPromise, placeRoot, propName, rawTemplate, recOf, renumbered, spanned, topicEvents, variantNamed, TRIES } from "./context.fsh";
 
 // What an expression is expected to be where it is written, and what it gives back there: number
 // literals adapted to the type they meet, closures and enum members typed from where they go, calls'
@@ -1301,6 +1301,10 @@ export class Expecting<C extends Context> {
     if (!this.ctx.st.awaitable.has(e)) throw new CompileError("E0801", "'await' isn't supported here yet: past a '&&', '||', '??', '?:' or '?.', in a loop's condition or a match, or after a call or an assignment in the same statement; give its value a name first, as in 'const x = await ...;'", e.start, e.end);
     this.ctx.tables().awaitedNow.addId(e.operand.id);
     let t = this.ctx.value(e.operand);
+    if (isClassType(this.typing(), t) && this.cls(t).methods.has("__awaited")) {
+      const through = this.awaitedThrough(e);
+      if (through.kind === "unary") return this.awaited(through);
+    }
     // Through a bound: in an instance, the concrete method's own future; in the definition, what
     // the bound's `Promise<T>` gives.
     const p = recOf(this.typing(), t);
@@ -1316,6 +1320,16 @@ export class Expecting<C extends Context> {
     const throws = r.throws;
     if (throws !== undefined) this.ctx.raise(e, throws, "this Promise");
     return gives;
+  }
+
+  // `await x` of a class with an `__awaited` method, as std's ShellPromise, as `await
+  // x.__awaited()`, as TypeScript awaits a thenable through its `then`.
+  private awaitedThrough(this: Mut<this>, e: Ref<Extract<Expr, { kind: "unary" }>>): Expr {
+    const at = { start: e.operand.start, end: e.operand.end };
+    const object = cloneExpr(this.ctx.tables().rewrites.rewritten(e.operand) ?? e.operand);
+    const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object, name: "__awaited", optional: false, start: at.start, end: at.end };
+    const operand: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee, typeArgs: [], args: [], optional: false, start: at.start, end: at.end };
+    return this.become(e, { id: 0, kind: "unary", op: "await", operand, start: e.start, end: e.end });
   }
 
   // The nearest class declaring `x` decides what it is, as in TypeScript: a class declaring only

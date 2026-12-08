@@ -35,7 +35,7 @@ function main() {}
 import { x } from "fish:nope";
 function main() {}
 // case: std_names_unknown
-// error: std has no module named 'nope'; it has 'assert', 'auth', 'buffer', 'build', 'cache', 'child_process', 'compress', 'comptime', 'cors', 'crypto', 'csrf', 'csv', 'decimal', 'durable', 'env', 'etag', 'fs', 'fs/promises', 'grpc', 'idempotency', 'inspect', 'jobs', 'log', 'mcu', 'metrics', 'migrations', 'mmap', 'os', 'path', 'postgres', 'process', 'query', 'ratelimit', 'redis', 's3', 'security', 'session', 'sim', 'smtp', 'sqlite', 'stdin', 'tar', 'test', 'testclient', 'timeout', 'tls', 'toml', 'trace', 'url', 'util', 'webhook', 'zip', 'zlib'
+// error: std has no module named 'nope'; it has 'assert', 'auth', 'buffer', 'build', 'cache', 'child_process', 'compress', 'comptime', 'cors', 'crypto', 'csrf', 'csv', 'date', 'decimal', 'durable', 'env', 'etag', 'fs', 'fs/promises', 'grpc', 'idempotency', 'inspect', 'io', 'jobs', 'log', 'markdown', 'mcu', 'metrics', 'migrations', 'mmap', 'os', 'path', 'pool', 'postgres', 'process', 'query', 'random', 'ratelimit', 'redis', 's3', 'sanitize', 'security', 'session', 'sim', 'smtp', 'sqlite', 'stdin', 'systemd', 'tar', 'test', 'testclient', 'timeout', 'tls', 'toml', 'trace', 'ulid', 'url', 'util', 'webhook', 'xml', 'zip', 'zlib'
 import { x } from "std:nope";
 function main() {}
 // case: std_names_bun_has_no_std_name

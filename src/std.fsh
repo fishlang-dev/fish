@@ -162,6 +162,10 @@ const BUFFER = readText("src/std/buffer.fsh");
 // polyfill of one keeps its name and std's other stays.
 const BTOA = readText("src/std/btoa.fsh");
 const DATE = readText("src/std/date.fsh");
+// Date's timeZone option, which links the runtime's zone table, in a program that writes timeZone;
+// every other program gets the stub.
+const DATE_ZONES = readText("src/std/date-zones.fsh");
+const DATE_ZONES_NONE = readText("src/std/date-zones-none.fsh");
 const ATOB = readText("src/std/atob.fsh");
 
 // Standard input, in a program that names readLine or the stdin module: each read runs on the
@@ -175,6 +179,12 @@ const TLS = readText("src/std/tls.fsh");
 // as a global, each Fish source loaded like a file of the program.
 // node:fs's Stats and descriptor calls, which fs exports and fs/promises' FileHandle runs on.
 const FILES = readText("src/std/files.fsh");
+
+// std:crypto's hashing, HMAC, random and UUID functions; the ciphers, signing keys and key
+// derivation after them call OpenSSL, and the loader keeps them out of a program naming none of
+// CRYPTO_OPENSSL_NAMES, as a build links OpenSSL whenever its IR calls them.
+export const CRYPTO = readText("src/std/modules/crypto.fsh");
+export const CRYPTO_OPENSSL_NAMES = new Set<string>(["AeadAlgorithm", "DecryptError", "encrypt", "decrypt", "KeyType", "JsonWebKey", "KeyError", "KeyObject", "generateKeyPairSync", "createPrivateKey", "createPublicKey", "sign", "verify", "KdfDigest", "pbkdf2", "pbkdf2Sync", "hkdf", "hkdfSync"]);
 
 export const STD_MODULES: Record<string, string> = {
   // A microcontroller's peripherals, imported as std:mcu.
@@ -192,7 +202,7 @@ export const STD_MODULES: Record<string, string> = {
   os: readText("src/std/modules/os.fsh"),
   // Web Crypto's random functions, and Node's randomBytes, from the OS's secure random source. A
   // u8[] stands in for Uint8Array.
-  crypto: readText("src/std/modules/crypto.fsh"),
+  crypto: CRYPTO + readText("src/std/modules/crypto-openssl.fsh"),
   // The checker gives these their meaning, as each takes values of any type; a rest parameter
   // keeps them from being used as values.
   util: readText("src/std/modules/util.fsh"),
@@ -214,6 +224,13 @@ export const STD_MODULES: Record<string, string> = {
   ratelimit: readText("src/std/modules/ratelimit.fsh"),
   // An in-process cache, imported as std:cache: LRU eviction, TTLs and one load per missing key.
   cache: readText("src/std/modules/cache.fsh"),
+  // A generic pool of reusable values, connections chiefly, imported as std:pool: a factory's
+  // create and validate, at most max out at once, an idle timeout, and guards that return values
+  // when dropped.
+  pool: readText("src/std/modules/pool.fsh"),
+  // Buffered reads and writes over any byte stream, imported as std:io: Reader and Writer, BufReader
+  // and BufWriter, and adapters for sockets, files and web streams.
+  io: readText("src/std/modules/io.fsh"),
   // Idempotency keys for a Router, imported as std:idempotency: first responses stored in process
   // memory and replayed.
   idempotency: readText("src/std/modules/idempotency.fsh"),
@@ -228,11 +245,27 @@ export const STD_MODULES: Record<string, string> = {
   smtp: readText("src/std/modules/smtp.fsh"),
   // Fixed-point decimals for money, imported as std:decimal: an i128 mantissa and a scale of 0 to 28.
   decimal: readText("src/std/modules/decimal.fsh"),
+  // Seeded, explicitly insecure random numbers, imported as std:random: SplitMix64, the same
+  // sequence for a seed everywhere.
+  random: readText("src/std/modules/random.fsh"),
+  // ULIDs, imported as std:ulid: Crockford base32 IDs that sort by when they were made.
+  ulid: readText("src/std/modules/ulid.fsh"),
+  // Dates written by a pattern, imported as std:date: date-fns's format and its Unicode tokens.
+  date: readText("src/std/modules/date.fsh"),
   // CSV as RFC 4180 writes it, imported as std:csv: typed rows by the header's names, writing, and
   // a reader fed line by line.
   csv: readText("src/std/modules/csv.fsh"),
   // TOML 1.0 read into a typed object, imported as std:toml: fishc's own parser, then the reader.
   toml: readText("src/toml.fsh") + readText("src/std/modules/toml.fsh"),
+  // XML 1.0, imported as std:xml: a streaming parser giving events, DTDs refused unless allowed
+  // and never expanded, and a builder escaping text and attribute values.
+  xml: readText("src/std/modules/xml.fsh"),
+  // CommonMark rendered to HTML, imported as std:markdown: raw HTML in the input escaped unless
+  // allowed.
+  markdown: readText("src/std/modules/markdown.fsh") + readText("src/std/entities.fsh"),
+  // HTML kept to an allowlist of tags and attributes, imported as std:sanitize, as npm's
+  // sanitize-html keeps it.
+  sanitize: readText("src/std/modules/sanitize.fsh") + readText("src/std/entities.fsh"),
   // Sessions for a Router, imported as std:session: req.session over a signed cookie, kept in
   // process memory or Redis.
   session: readText("src/std/modules/session.fsh"),
@@ -288,6 +321,8 @@ export const STD_MODULES: Record<string, string> = {
   // Prometheus counters, gauges and histograms, imported as std:metrics, over METRICS's state.
   metrics: readText("src/std/modules/metrics.fsh"),
   trace: readText("src/std/modules/trace.fsh"),
+  // systemd's notify protocol and watchdog, imported as std:systemd; socket activation is in bind.
+  systemd: readText("src/std/modules/systemd.fsh"),
   // Files mapped into memory read-only, imported as std:mmap.
   mmap: readText("src/std/modules/mmap.fsh"),
   // expect(value).toMatchSnapshot(), comparing with the snapshots fishc test keeps, imported as
@@ -307,9 +342,9 @@ export const STD_MODULES: Record<string, string> = {
   // node:url's file URL functions, for POSIX paths. URL and URLSearchParams are globals.
   url: readText("src/std/modules/url.fsh"),
   // Bun's global, as the subset this module documents: file, stdin, write, env, argv, sleep,
-  // sleepSync, which, spawn, spawnSync, serve and version, each as Bun 1.4.3 gives it for the shapes
-  // here. Bun.build isn't here. spawnSync's stdout and stderr are u8[],
-  // empty when not piped, where Bun gives a Buffer, or undefined.
+  // sleepSync, which, spawn, spawnSync, serve, version and hash's crc32, xxHash32 and xxHash64,
+  // each as Bun 1.4.3 gives it for the shapes here. Bun.build isn't here. spawnSync's stdout and
+  // stderr are u8[], empty when not piped, where Bun gives a Buffer, or undefined.
   Bun: readText("src/std/modules/bun.fsh"),
 };
 
@@ -317,7 +352,7 @@ export const STD_MODULES: Record<string, string> = {
 // `process.argv`, called with nothing, and `env` as a table, `process.env.HOME` and
 // `process.env[name]` calling it with the key.
 export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
-  process: { argv: "value", env: "table", shutdown: "value", platform: "value", arch: "value", execPath: "value", pid: "value", stdin: "value", stdout: "value", stderr: "value" },
+  process: { argv: "value", env: "table", shutdown: "value", platform: "value", arch: "value", execPath: "value", pid: "value", ppid: "value", stdin: "value", stdout: "value", stderr: "value" },
   Bun: { argv: "value", env: "table", stdin: "value", version: "value" },
   os: { constants: "value" },
 };
@@ -327,7 +362,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "csv", "toml", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "test", "migrations", "testclient", "jobs"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "systemd", "test", "migrations", "testclient", "jobs"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
@@ -405,7 +440,7 @@ const PLATFORM_DEV = readText("src/std/platform-dev.fsh");
 // the handlers loaded last. The fishdev_host_* functions are the host's C glue.
 const DEV_HOST = readText("src/std/dev-host.fsh");
 
-export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + METRICS + METRICS_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP + BLACK_BOX;
+export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + METRICS + METRICS_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + DATE_ZONES + DATE_ZONES_NONE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP + BLACK_BOX;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -420,7 +455,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // Each of std's sections, in the order STD_SOURCE joins them, parsed only when needed.
   let sections: Part[] = [];
   let from: usize = 0;
-  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, METRICS, METRICS_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP, BLACK_BOX]) {
+  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, METRICS, METRICS_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, DATE_ZONES, DATE_ZONES_NONE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP, BLACK_BOX]) {
     sections.push({ index: sections.length, start: from, end: from + text.length, loaded: false, statements: [] });
     from += text.length;
   }
@@ -446,6 +481,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   let btoa = sections.shift()!;
   let atob = sections.shift()!;
   let dates = sections.shift()!;
+  let zones = sections.shift()!;
+  let noZones = sections.shift()!;
   let reading = sections.shift()!;
   let tls = sections.shift()!;
   let streaming = sections.shift()!;
@@ -521,7 +558,10 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   const typing = (dataViewUsed && dataView.statements.length > 0) || seen.typedArray;
   let chosen: Stmt[] = [];
   take(compilation, chosen, prelude);
-  if (dated) take(compilation, chosen, dates);
+  if (dated) {
+    take(compilation, chosen, dates);
+    take(compilation, chosen, seen.zoned ? zones : noZones);
+  }
   if (httpUsed) {
     take(compilation, chosen, http);
     take(compilation, chosen, tracing);
@@ -655,17 +695,19 @@ function renamed(statements: Mut<Stmt[]>, renaming: Ref<Renaming>): void {
 
 // What std's choice of libraries reads from a program, gathered in one walk: every name its
 // identifiers and type references write, whether it calls a byte encoder or decoder ('x.toBase64',
-// 'x.toHex', 'u8.fromBase64' or 'u8.fromHex') or names a typed array, its top-level names, and the
-// C functions it declares.
-type Seen = { names: Set<string>; encoder: boolean; pattern: boolean; typedArray: boolean; declared: Set<string>; foreign: Map<string, string> };
+// 'x.toHex', 'u8.fromBase64' or 'u8.fromHex') or names a typed array, whether it writes timeZone as
+// a property, its top-level names, and the C functions it declares.
+type Seen = { names: Set<string>; encoder: boolean; pattern: boolean; typedArray: boolean; zoned: boolean; declared: Set<string>; foreign: Map<string, string> };
 
 function seenIn(written: Ref<Stmt[]>): Seen {
   let names = new Set<string>();
   let encoder = false;
   let pattern = false;
+  let zoned = false;
   walk({ of: "stmts", node: written }, (n) => {
     const name = nameOf(n);
     if (name !== undefined) names.add(name);
+    if (propertyOf(n) === "timeZone") zoned = true;
     if (n.of === "expr" && n.node.kind === "matches") pattern = true;
     if (n.of === "expr" && n.node.kind === "member") {
       const m = n.node;
@@ -676,7 +718,16 @@ function seenIn(written: Ref<Stmt[]>): Seen {
   for (const t of TYPED_ARRAY_NAMES) if (names.has(t)) typedArray = true;
   let declared = new Set<string>();
   for (const s of written) for (const n of declaredNames(s)) declared.add(n);
-  return { names, encoder, pattern, typedArray, declared, foreign: foreignShapes(written) };
+  return { names, encoder, pattern, typedArray, zoned, declared, foreign: foreignShapes(written) };
+}
+
+// The property name a member access, an object literal's key or an object type's member writes.
+function propertyOf(n: Ref<AnyNode>): string | undefined {
+  if (n.of === "expr" && n.node.kind === "member") return n.node.name;
+  if (n.of === "objectProp" && n.node.kind === "property" && typeof n.node.key === "string") return n.node.key;
+  if (n.of === "objectProp" && n.node.kind === "shorthand") return n.node.name;
+  if (n.of === "typeMember" && n.node.kind === "property" && typeof n.node.name === "string") return n.node.name;
+  return undefined;
 }
 
 // The name an identifier or a type reference writes, a binding's included.

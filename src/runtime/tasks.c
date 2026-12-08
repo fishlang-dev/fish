@@ -375,7 +375,7 @@ void fsh_rt_log_set(int64_t request) {
 // The environment and the random source under names only std's tracing declares: a std module
 // declares the C functions it calls, and one name declared by both would be declared twice.
 const char *fsh_rt_trace_env(const char *name) {
-  return getenv(name);
+  return fsh_rt_getenv(name);
 }
 
 void fsh_rt_trace_ids(int64_t *out, int64_t count) {

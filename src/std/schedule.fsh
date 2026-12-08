@@ -1,6 +1,4 @@
 
-declare function fsh_rt_utc_offset(at: i64): i64;
-
 // 'timezone' is the clock the expression reads: UTC unless it is "local", the host's.
 type ScheduleOptions = { timezone?: "utc" | "local"; signal?: AbortSignal };
 
