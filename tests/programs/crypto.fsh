@@ -302,7 +302,10 @@ function main() {
 }
 // case: crypto_encrypt_comptime
 // error: 'crypto.encrypt' can't run while compiling; its value would be fixed into the program
-function sealed(): u8[] { return crypto.encrypt("aes-256-gcm", new Array(32).fill(0 as u8), "x"); }
+function sealed(): u8[] {
+  const key: u8[] = [0 as u8];
+  return crypto.encrypt("aes-256-gcm", key, "x");
+}
 const SEALED = comptime sealed();
 function main() { console.log(SEALED.length); }
 // case: crypto_sign_ed25519
