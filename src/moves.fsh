@@ -1150,6 +1150,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         if (e.value !== undefined) this.expr(cx, e.value, `'${PLACE}' moved here: yielding it hands it on; use '${PLACE}.clone()' to keep a copy`);
         this.suspended(cx, e, "yield");
         this.stillBorrowed(cx, e);
+        if (cx.instance.raises.has(e)) this.raising(cx);
         return;
       // A pipe over a value hands it to the topic, new each time the pipe runs.
       // Like a `let`, the topic holds what its value borrows, until the pipe ends.

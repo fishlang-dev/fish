@@ -932,6 +932,9 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     this.host.state.yielded = gives;
     if (this.host.cx.tables.typing.holdsRef(gives)) throw unsupported("generators yielding references", e.value);
     this.exprs().coerce(e.value, t, gives, `type '${this.host.cx.tables.typing.show(t)}' is not assignable to the generator's '${this.host.state.generatorName}<${this.host.cx.tables.typing.show(gives)}>'`);
+    // `throw(e)` raises its error here, where the generator stopped.
+    const error = this.host.state.errorType;
+    if (this.host.f().async !== true && error !== undefined) this.host.raise(e, error, "'throw()' into this generator");
     return this.host.state.sends ?? "void";
   }
 
