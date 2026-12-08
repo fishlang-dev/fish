@@ -242,6 +242,8 @@ export const STD_MODULES: Record<string, string> = {
   timeout: readText("src/std/modules/timeout.fsh"),
   // ETags for a Router's dynamic responses, imported as std:etag: body hashes, and 304 for a match.
   etag: readText("src/std/modules/etag.fsh"),
+  // RFC 9457 problem details for a Router's errors, imported as std:problem.
+  problem: readText("src/std/modules/problem.fsh"),
   // Webhook signatures checked, imported as std:webhook: HMACs compared in constant time, per provider.
   webhook: readText("src/std/modules/webhook.fsh"),
   // Email sent over SMTP, imported as std:smtp: Nodemailer's createTransport and sendMail, with
@@ -331,6 +333,9 @@ export const STD_MODULES: Record<string, string> = {
   collections: readText("src/std/modules/collections.fsh"),
   // systemd's notify protocol and watchdog, imported as std:systemd; socket activation is in bind.
   systemd: readText("src/std/modules/systemd.fsh"),
+  // Raw TCP servers with serve's connection limits and shutdown, and IP address types, imported as
+  // std:net or, for code ported from Node, node:net.
+  net: readText("src/std/modules/net.fsh"),
   // Files mapped into memory read-only, imported as std:mmap.
   mmap: readText("src/std/modules/mmap.fsh"),
   // expect(value).toMatchSnapshot(), comparing with the snapshots fishc test keeps, imported as
@@ -370,7 +375,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "problem", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.

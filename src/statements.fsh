@@ -999,7 +999,10 @@ export class Statements<H extends CodegenHost> {
         // A variable declared without a value starts empty, as a moved-out one is.
         const init: Ref<Expr | undefined> = s.declarations[0]!.init;
         const part8 = this.host.loc(local).type;
-        const line6 = `store ${this.host.llvm(part8)} ${init !== undefined ? this.transfers().owned(init) : "zeroinitializer"}, ptr ${this.slot(local)}`;
+        this.host.boxed = undefined;
+        const given = init !== undefined ? this.transfers().owned(init) : "zeroinitializer";
+        if (s.keyword === "const" && this.host.boxed !== undefined && this.host.boxed!.dyn === given) this.host.knownTables.set(local, this.host.boxed!.vtable);
+        const line6 = `store ${this.host.llvm(part8)} ${given}, ptr ${this.slot(local)}`;
         this.host.emit(line6);
         this.transfers().settle();
         return;

@@ -318,8 +318,9 @@ export class Dynamic<H extends CodegenHost> {
     const block = this.dynBlock(type, this.sharesDyn(to));
     this.host.emit(`store ${this.host.llvm(type)} ${v}, ptr ${block}`);
     this.host.emit(`${made} = insertvalue ${DYN} undef, ptr ${block}, 0`);
-    const line = `${dyn} = insertvalue ${DYN} ${made}, ptr ${this.vtable(type, to)}, 1`;
-    this.host.emit(line);
+    const table = this.vtable(type, to);
+    this.host.emit(`${dyn} = insertvalue ${DYN} ${made}, ptr ${table}, 1`);
+    this.host.boxed = { dyn, vtable: table };
     return dyn;
   }
 
@@ -376,6 +377,7 @@ export class Dynamic<H extends CodegenHost> {
     // chain as Node does.
     if (this.host.tables.typing.rec(this.host.tables.typing.rec(to).of).name === "ErrorLike") slots.push(this.inspectThunk(type, n));
     this.host.globals.push(`${name} = internal constant [${slots.length} x ptr] [${slots.map((s) => `ptr ${s}`).join(", ")}]`);
+    this.host.vtableSlots.set(name, slots);
     return name;
   }
 
@@ -879,6 +881,17 @@ export class Dynamic<H extends CodegenHost> {
     return [data, table];
   }
 
+  // The function in the slot of the vtable a `const` Dyn was declared with, when its value was
+  // boxed where it was declared: the Dyn can't be given another, so the call needn't read it.
+  knownSlot(this: Mut<this>, object: Ref<Expr>, i: usize): string | undefined {
+    if (object.kind !== "ident") return undefined;
+    const local = this.host.cur().locals.get(object);
+    const table = local === undefined ? undefined : this.host.knownTables.get(local);
+    const slots = table === undefined ? undefined : this.host.vtableSlots.get(table);
+    const slot = slots === undefined ? undefined : slots[3 + i];
+    return slot === undefined || slot === "null" ? undefined : slot;
+  }
+
   // The function in a vtable's slot after its drop, copy and clone.
   vslot(this: Mut<this>, table: string, i: usize): string {
     const [at, fn] = [this.host.temp(), this.host.temp()];
@@ -903,7 +916,7 @@ export class Dynamic<H extends CodegenHost> {
     const t = this.host.referent(this.host.valueType(object)) as DynType;
     const m = copyMethod(this.host.tables.typing.rec(this.host.tables.typing.rec(t).of).methods[info.index]!);
     const [data, table] = this.opened(object, info.owned);
-    const fn = this.vslot(table, info.index);
+    const fn = this.knownSlot(object, info.index) ?? this.vslot(table, info.index);
     const called = (cg: Mut<H>) => new Dynamic(cg).dynInvoke(e, m, fn, data);
     return this.host.tables.optionalCalls.has(e) ? this.slotted(e, fn, m.returns, called) : called(this.host);
   }
