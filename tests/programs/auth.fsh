@@ -132,3 +132,31 @@ function main(): void throws PasswordError {
     console.log(e.message);
   }
 }
+// case: auth_jwk_to_pem
+// expect: -----BEGIN PUBLIC KEY-----
+// expect: MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuDBRhn9uUclVYvy0Lygq
+// expect: ATvlbVhWKVYybdK4UAgT3ixB1JEMqQ65PHaLSXPDTRGllHHlhitCCGQz64Mz2KFD
+// expect: JQ00BzWeq/NvrrM5xmqehLbgkr7CIQQQYJk9FtSw7kS6Wt5wqGePlcGMDf0QjMSL
+// expect: fCCo7nEQN4UrXFb2JCREDRVXe6vvqMIgq7fA1y4f8N0PqwGxlQI+ZNQx7Tau2/o9
+// expect: si3Z5BJGhWvbTRXienHeIfRuZeODSfZAESIWAW6+7oLjUyNgaJqCdMm4LKrYslG+
+// expect: eTPa+IQfnoZnbT7zb82FqqL3MHsXcxv7mjm/Z02sSzNcX8IaQYiN4aEsUkTqVu3K
+// expect: hQIDAQAB
+// expect: -----END PUBLIC KEY-----
+// expect: true
+// expect: the JWK is kty RSA, EC on P-256 or OKP on Ed25519, not EC on P-384
+// A JWK's public key as PEM, as openssl writes the same RSA key, and an EC key's survives the
+// round trip through std:crypto's JWK export.
+import { jwkToPem, JwkError } from "std:auth";
+import { generateKeyPairSync } from "std:crypto";
+function main(): void throws JwkError {
+  console.log(jwkToPem({ kty: "RSA", n: "uDBRhn9uUclVYvy0LygqATvlbVhWKVYybdK4UAgT3ixB1JEMqQ65PHaLSXPDTRGllHHlhitCCGQz64Mz2KFDJQ00BzWeq_NvrrM5xmqehLbgkr7CIQQQYJk9FtSw7kS6Wt5wqGePlcGMDf0QjMSLfCCo7nEQN4UrXFb2JCREDRVXe6vvqMIgq7fA1y4f8N0PqwGxlQI-ZNQx7Tau2_o9si3Z5BJGhWvbTRXienHeIfRuZeODSfZAESIWAW6-7oLjUyNgaJqCdMm4LKrYslG-eTPa-IQfnoZnbT7zb82FqqL3MHsXcxv7mjm_Z02sSzNcX8IaQYiN4aEsUkTqVu3KhQ", e: "AQAB" }).trimEnd());
+  const ec = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const jwk = ec.publicKey.export({ format: "jwk" });
+  const pem = jwkToPem({ kty: "EC", crv: "P-256", x: jwk.x.clone(), y: jwk.y!.clone() });
+  console.log(pem === ec.publicKey.export({ format: "pem" }));
+  try {
+    jwkToPem({ kty: "EC", crv: "P-384", x: "AA", y: "AA" });
+  } catch (e) {
+    console.log(e.message);
+  }
+}
