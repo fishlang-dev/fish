@@ -88,7 +88,7 @@ class Sanitizer {
 
   private text(this: Mut<this>, s: string, decode: boolean): void {
     if (this.skipping) return;
-    this.out += escapeHtml(decode ? decodeText(s) : s);
+    this.out += escapeMarkup(decode ? decodeText(s) : s);
   }
 
   // Reads the start tag at `lt` and its raw text, if it has any, and gives where reading goes on.
@@ -145,7 +145,7 @@ class Sanitizer {
       const value = decodeText(a.value);
       if (URL_ATTRIBUTES.has(a.name) && !this.urlAllowed(value)) continue;
       if (a.name === "srcset" && !this.srcsetAllowed(value)) continue;
-      out += ` ${a.name}="${escapeHtml(value)}"`;
+      out += ` ${a.name}="${escapeMarkup(value)}"`;
     }
     return out;
   }
@@ -240,38 +240,6 @@ function skipMarkup(html: string, lt: i64): i64 {
   }
   const close = html.indexOf(">", lt + 2);
   return close < 0 ? n : close + 1;
-}
-
-function decodeText(s: string): string {
-  let out = "";
-  let i: i64 = 0;
-  while (true) {
-    const amp = s.indexOf("&", i);
-    if (amp < 0) return out + s.slice(i);
-    out += s.slice(i, amp);
-    const end = entityEnd(s, amp);
-    const bare = end < 0 ? numericEnd(s, amp) : -1;
-    if (end >= 0) {
-      out += decodeEntity(s.slice(amp, end));
-      i = end;
-    } else if (bare >= 0) {
-      out += decodeEntity(s.slice(amp, bare) + ";");
-      i = bare;
-    } else {
-      out += "&";
-      i = amp + 1;
-    }
-  }
-}
-
-// Where a numeric reference with no `;` ends, as `&#106` that browsers still decode, or -1.
-function numericEnd(s: string, amp: i64): i64 {
-  if (s.charAt(amp + 1) !== "#") return -1;
-  const hex = s.charAt(amp + 2) === "x" || s.charAt(amp + 2) === "X";
-  let j = amp + (hex ? 3 : 2);
-  const start = j;
-  while (j - start < 7 && (hex ? isHex(s.charAt(j)) : isDigit(s.charAt(j)))) j += 1;
-  return j > start && j - start <= (hex ? 6 : 7) ? j : -1;
 }
 
 function allows(listed: Ref<string[]>, name: string): boolean {
