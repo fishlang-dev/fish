@@ -406,7 +406,7 @@ export const STD_MODULES: Record<string, string> = {
 // `process.argv`, called with nothing, and `env` as a table, `process.env.HOME` and
 // `process.env[name]` calling it with the key.
 export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
-  process: { argv: "value", env: "table", shutdown: "value", platform: "value", arch: "value", execPath: "value", pid: "value", ppid: "value", stdin: "value", stdout: "value", stderr: "value" },
+  process: { argv: "value", env: "table", shutdown: "value", platform: "value", arch: "value", build: "value", execPath: "value", pid: "value", ppid: "value", stdin: "value", stdout: "value", stderr: "value" },
   Bun: { argv: "value", env: "table", stdin: "value", version: "value" },
   os: { constants: "value" },
 };

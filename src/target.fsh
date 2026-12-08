@@ -30,7 +30,8 @@ export const isBareMetal = (triple: string) => triple === "thumbv7em-none-eabihf
 // with, when it isn't the one on PATH. `linker` is the one `--linker` chose, `system` for the
 // platform's own; left out, the fastest found is used. `size` optimizes a release build for size
 // rather than speed.
-export type Target = { triple: string; compile: string[]; link: string[]; ar: string; sanitize?: string; cc?: string; linker?: string; size?: boolean };
+// `package` is the directory of the program built, where process.build reads its version and commit.
+export type Target = { triple: string; compile: string[]; link: string[]; ar: string; sanitize?: string; cc?: string; linker?: string; size?: boolean; package?: string };
 
 export const HOST_TARGET: Target = { triple: "", compile: [], link: [], ar: "ar" };
 
@@ -41,7 +42,7 @@ export function hostTarget(): Target {
 
 // A copy of `target` for a caller to own.
 export function copyTarget(target: Ref<Target>): Target {
-  return { triple: target.triple, compile: [...target.compile], link: [...target.link], ar: target.ar, sanitize: target.sanitize, cc: target.cc, linker: target.linker, size: target.size };
+  return { triple: target.triple, compile: [...target.compile], link: [...target.link], ar: target.ar, sanitize: target.sanitize, cc: target.cc, linker: target.linker, size: target.size, package: target.package };
 }
 
 export const LINKERS = ["system", "lld", "mold"];

@@ -42,6 +42,8 @@ import { benchHarnessMain, liftBenches, type Bench } from "./benches.fsh";
 import { formatReproducer, fuzzHarnessImports, fuzzHarnessMain, liftFuzz, shellQuote, type FuzzTarget } from "./fuzz.fsh";
 import { explainChecked, serveLsp, typeAt } from "./lsp.fsh";
 import { serveMcp } from "./mcp.fsh";
+import { git } from "./git.fsh";
+import { createHash } from "node:crypto";
 import { directive, fix, migrations, REJECTS, RULES, type Hit, type Imported } from "./migrate.fsh";
 import { needless, withEdits } from "./needless.fsh";
 import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, type TestKey } from "./testcache.fsh";
@@ -2537,8 +2539,42 @@ export function runtimeUnits(ir: Ref<string[]>, release: boolean, pic = false, t
   const unicode: Unit[] = callsUnicode(ir) ? [{ name: "unicode", args: ["-x", "c", "-", ...flags], stdin: UNICODE_NATIVE, inputs: [] }] : [];
   const zones: Unit[] = callsZones(ir) ? [{ name: "zones", args: ["-x", "c", "-", ...flags], stdin: ZONES_NATIVE, inputs: [] }] : [];
   const shim = cShimLines(ir);
+  const identity: Unit[] = callsIdentity(ir) ? [{ name: "identity", args: ["-x", "c", "-", ...flags], stdin: identitySource(ir, target.package), inputs: [] }] : [];
   const c: Unit[] = shim.length > 0 ? [{ name: "cshim", args: ["-x", "c", "-", ...flags, "-w", "-fno-builtin"], stdin: ["#include <stddef.h>", "#include <stdint.h>", ...shim, ""].join("\n"), inputs: [] }] : [];
-  return [runtime, ...engine, ...zlib, ...brotli, ...sqlite, ...unicode, ...zones, ...c];
+  return [runtime, ...engine, ...zlib, ...brotli, ...sqlite, ...unicode, ...zones, ...c, ...identity];
+}
+
+// Whether the program reads process.build, whose values a unit of their own gives at link time, so
+// what changes with every commit or edit never reaches the checked program or its cached IR.
+function callsIdentity(ir: Ref<string[]>): boolean {
+  return ir.some((part) => part.includes('@"fsh_build_'));
+}
+
+// process.build's values: the version in the fish.toml at or above `dir`, the git commit `dir` is
+// checked out at, a SHA-256 of the program's IR, and the time SOURCE_DATE_EPOCH gives, only when
+// it is set, so a build stays reproducible; each empty when there is none.
+/** @throws {IoError} */
+function identitySource(ir: Ref<string[]>, dir: string | undefined): string {
+  let hash = createHash("sha256");
+  for (const part of ir) hash.update(part);
+  let version = "";
+  let commit = "";
+  if (dir !== undefined) {
+    const manifest = findManifest(dir!);
+    if (manifest !== undefined) {
+      try {
+        version = readManifest(readFileSync(manifest!, "utf8"), dirname(manifest!)).version;
+      } catch (_e) {
+        // A manifest that doesn't read gives no version; the build reports it elsewhere.
+      }
+    }
+    const head = git(dir!, "rev-parse", "HEAD");
+    if (head.exitCode === 0) commit = new TextDecoder().decode(head.stdout).trim();
+  }
+  const epoch = process.env.SOURCE_DATE_EPOCH ?? "";
+  const time = /^\d+$/.test(epoch) ? new Date((parseInt(epoch) ?? 0) * 1000).toISOString() : "";
+  const field = (name: string, value: string): string => `const char *fsh_build_${name}(void) { return ${JSON.stringify(value)}; }`;
+  return [field("version", version), field("commit", commit), field("hash", hash.digest("hex")), field("time", time), ""].join("\n");
 }
 
 // The C the module carries for its C functions taking or giving `@c` structs, which clang
@@ -4481,7 +4517,7 @@ async function main(): Promise<void> {
     try {
       const start = performance.now();
       let looked: string[] = [];
-      const made = built(sessionFor(), target, binary, release, panic, [...links], linking(hostTarget()), leaks, values.debug === true, looked, profile);
+      const made = built(sessionFor(), target, binary, release, panic, [...links], linking({ ...hostTarget(), package: dirname(resolve(target)) }), leaks, values.debug === true, looked, profile);
       reportTimings(made.session, [...FRONT_END, "codegen", "instrument", "split", ...NATIVE_STAGES], start);
       for (const w of made.warnings) console.error(painted(w, target, readFileSync(target, "utf8"), "warning"));
       code = ranProgram(binary, programArgs);
@@ -4646,7 +4682,8 @@ async function main(): Promise<void> {
       const base = values.static === true ? staticTarget(resolved) : resolved;
       const sanitized = sanitize !== undefined;
       const sanitizing = sanitize !== undefined ? sanitizedTarget(base, sanitize) : size ? sizeTarget(base) : base;
-      const platform = linking(instrumenting ? withFlags(sanitizing, [...PGO_INSTRUMENT]) : profiles.length > 0 ? withFlags(sanitizing, pgoUse(profiles)) : sanitizing);
+      const placed: Target = { ...sanitizing, package: dirname(resolve(target!)) };
+      const platform = linking(instrumenting ? withFlags(placed, [...PGO_INSTRUMENT]) : profiles.length > 0 ? withFlags(placed, pgoUse(profiles)) : placed);
       // A sanitizer's report names .fsh lines only when the program carries line tables.
       const debug = values.debug === true || sanitized;
       const lambda = isLambda(platform.triple);
