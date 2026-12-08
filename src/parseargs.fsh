@@ -212,18 +212,77 @@ export function writtenFields(t: Ref<TypeNode>, decls: Ref<Declarations>, who: s
   throw new CompileError("E0504", `${who} reads an object type, an alias of one or an interface, written as its type argument`, t.start, t.end);
 }
 
-// `parseArgs<T>()`: the call of std's port with specs from T's fields, its builder reading each
-// field as T types it, inside std's helper answering --help and turning a bad argument into exit
-// code 2. `parsed` is the name std's port goes by in the program, which names its helper too.
+// A command of `parseArgs<T>()` over a union: its name, the field naming it, its other fields,
+// the member as written, and where the doc comments of its tag field and its alias end. T that isn't a union is one
+// command with no name or field.
+export type Command = { name: string; tag: string; members: TypeMember[]; type: TypeNode; docAt: usize; aliasAt: usize };
+
+function commandRefused(what: string, start: usize, end: usize): CompileError {
+  return new CompileError("E0504", `'parseArgs<T>()' over a union reads ${what}`, start, end);
+}
+
+function literalName(f: Ref<TypeMember>): string | null {
+  if (f.kind !== "property" || f.type === undefined) return null;
+  const t: Ref<TypeNode> = f.type!;
+  if (t.kind !== "literal" || t.value.kind !== "string") return null;
+  return t.value.value;
+}
+
+// The commands of `parseArgs<T>()`: when T is a union, written in place or as an alias, each
+// member names itself by its one field typed with a string literal.
 /** @throws {CompileError} */
-export function typedParseArgs(ids: Mut<Ids>, e: Ref<Call>, members: Ref<TypeMember[]>, files: Ref<Compilation["files"]>, parsed: string): { call: Expr; inner: Expr } {
+export function writtenCommands(t: Ref<TypeNode>, decls: Ref<Declarations>): Command[] {
+  let union: TypeNode = cloneTypeNode(t);
+  if (t.kind === "ref" && t.args.length === 0) {
+    const alias = decls.aliases.get(t.name);
+    if (alias !== undefined && alias.type.kind === "union") union = cloneTypeNode(alias.type);
+  }
+  let out: Command[] = [];
+  if (union.kind !== "union") {
+    out.push({ name: "", tag: "", members: writtenFields(t, decls), type: cloneTypeNode(t), docAt: 0, aliasAt: 0 });
+    return out;
+  }
+  for (const m of union.types) {
+    const fields = writtenFields(m, decls);
+    let tag = "";
+    let name = "";
+    let docAt: usize = 0;
+    let rest: TypeMember[] = [];
+    for (const f of fields) {
+      const literal = literalName(f);
+      if (f.kind === "property" && typeof f.name === "string" && literal !== null) {
+        if (tag !== "") throw commandRefused(`one field naming each command; '${tag}' and '${f.name}' both do`, f.start, f.end);
+        tag = f.name;
+        name = literal;
+        docAt = f.start;
+      } else rest.push(cloneTypeMember(f));
+    }
+    if (tag === "") throw commandRefused(`object types that each name their command with a string literal field, like 'command: "add"'`, m.start, m.end);
+    if (out.length > 0 && out[0]!.tag !== tag) throw commandRefused(`commands all named by the same field; this one uses '${tag}', not '${out[0]!.tag}'`, m.start, m.end);
+    if (!/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(name)) throw commandRefused(`commands named in lowercase kebab-case, like "add-file"; '${name}' isn't`, m.start, m.end);
+    if (out.some((c) => c.name === name)) throw commandRefused(`each command once; '${name}' is given twice`, m.start, m.end);
+    let aliasAt: usize = 0;
+    if (m.kind === "ref") {
+      const alias = decls.aliases.get(m.name);
+      if (alias !== undefined) aliasAt = alias.start;
+    }
+    out.push({ name, tag, members: rest, type: cloneTypeNode(m), docAt, aliasAt });
+  }
+  return out;
+}
+
+// One typed read: std's port over `given` (source text: null for the program's arguments) with
+// specs from the fields, its builder returning `type` and setting `tag` when it is given, inside
+// std's helper answering --help and turning a bad argument into exit code 2. `command` is the
+// name the usage line gives after the program's.
+/** @throws {CompileError} */
+function typedRead(ids: Mut<Ids>, e: Ref<Call>, members: Ref<TypeMember[]>, files: Ref<Compilation["files"]>, parsed: string, given: string, command: string, tag: string, type: Ref<TypeNode>): { call: Expr; inner: Expr } {
   const typed = parsed.replace("parseArgs", "__typedArgs");
-  if (e.args.length > 0) throw new CompileError("E0504", "'parseArgs<T>()' takes no arguments; it reads the program's own", e.args[0]!.start, e.args[e.args.length - 1]!.end);
-  const written: Ref<TypeNode> = e.typeArgs[0]!;
   let specs: string[] = [];
   let reads: string[] = [];
   let lines: [string, string][] = [];
   let positionals = false;
+  if (tag !== "") reads.push(`${tag}: ${JSON.stringify(command)}`);
   for (const m of members) {
     if (m.kind !== "property" || typeof m.name !== "string" || m.type === undefined) throw argRefused("fields with their types written, like 'port: u16'", m.start, m.end);
     const name = m.name;
@@ -263,21 +322,20 @@ export function typedParseArgs(ids: Mut<Ids>, e: Ref<Call>, members: Ref<TypeMem
     lines.push([`${flag}${text ? ` <${kind.base === "string" ? "text" : kind.base}>` : ""}${kind.many ? "..." : ""}`, docBefore(files, m.start)]);
   }
   lines.push(["-h, --help", "Show this help"]);
-  const width = lines.reduce((w, l) => Math.max(w, l[0].length as i64), 0 as i64);
-  const usage = ` [options]${positionals ? " [<args>...]" : ""}\n\nOptions:\n${lines.map((l) => `  ${l[0].padEnd(width as usize)}  ${l[1]}`.trimEnd()).join("\n")}`;
-  // The builder's type is T as written, put in place of the placeholder once parsed.
-  const source = `typed(@usage@, () => parse(null, [${specs.join(", ")}], ${positionals}, false, (p): Placeholder => ({ ${reads.join(", ")} })).values)`;
+  const usage = `${command === "" ? "" : ` ${command}`} [options]${positionals ? " [<args>...]" : ""}\n\nOptions:\n${columns(lines)}`;
+  // The builder's type is the one written, put in place of the placeholder once parsed.
+  const source = `typed(@usage@, ${given}, (args: string[]) => parse(args, [${specs.join(", ")}], ${positionals}, false, (p): Placeholder => ({ ${reads.join(", ")} })).values)`;
   let call: Expr = respanExpr(parseExpression(source.replaceAll("@usage@", JSON.stringify(usage)), ids), e);
   if (call.kind === "call" && call.callee.kind === "ident") call.callee.name = typed;
   let inner: Expr | undefined = undefined;
-  if (call.kind === "call" && call.args.length === 2 && call.args[1]!.kind === "arrow") {
+  if (call.kind === "call" && call.args.length === 3 && call.args[2]!.kind === "arrow") {
     let arrow = call.args.pop()!;
     if (arrow.kind === "arrow" && !Array.isArray(arrow.body) && arrow.body.kind === "member" && arrow.body.object.kind === "call") {
       let parse = arrow.body.object;
       if (parse.callee.kind === "ident") parse.callee.name = parsed;
       if (parse.args.length === 5 && parse.args[4]!.kind === "arrow") {
         let builder = parse.args.pop()!;
-        if (builder.kind === "arrow") builder.returnType = cloneTypeNode(written);
+        if (builder.kind === "arrow") builder.returnType = cloneTypeNode(type);
         parse.args.push(builder);
       }
       inner = cloneExpr(parse);
@@ -286,4 +344,57 @@ export function typedParseArgs(ids: Mut<Ids>, e: Ref<Call>, members: Ref<TypeMem
     call.args.push(arrow);
   }
   return { call, inner: inner! };
+}
+
+// A command's line of help: its tag field's doc comment, or its alias's.
+function commandDoc(files: Ref<Compilation["files"]>, c: Ref<Command>): string {
+  const own = docBefore(files, c.docAt);
+  return own !== "" || c.aliasAt === 0 ? own : docBefore(files, c.aliasAt);
+}
+
+// Help lines as two aligned columns.
+function columns(lines: Ref<[string, string][]>): string {
+  const width = lines.reduce((w, l) => Math.max(w, l[0].length as i64), 0 as i64);
+  return lines.map((l) => `  ${l[0].padEnd(width as usize)}  ${l[1]}`.trimEnd()).join("\n");
+}
+
+// `parseArgs<T>()`: one typed read of T's fields, or over a union of commands, std's dispatch on
+// the first argument to the typed read of the command it names. `parsed` is the name std's port
+// goes by in the program, which names its helpers too. `inners` are the port's calls, already
+// given their arguments.
+/** @throws {CompileError} */
+export function typedParseArgs(ids: Mut<Ids>, e: Ref<Call>, commands: Ref<Command[]>, files: Ref<Compilation["files"]>, parsed: string): { call: Expr; inners: Expr[] } {
+  if (e.args.length > 0) throw new CompileError("E0504", "'parseArgs<T>()' takes no arguments; it reads the program's own", e.args[0]!.start, e.args[e.args.length - 1]!.end);
+  const written: Ref<TypeNode> = e.typeArgs[0]!;
+  if (commands.length === 1 && commands[0]!.tag === "") {
+    const one = typedRead(ids, e, commands[0]!.members, files, parsed, "null", "", "", written);
+    return { call: one.call, inners: [one.inner] };
+  }
+  let reads: Expr[] = [];
+  let inners: Expr[] = [];
+  for (const c of commands) {
+    const one = typedRead(ids, e, c.members, files, parsed, "rest", c.name, c.tag, c.type);
+    reads.push(one.call);
+    inners.push(one.inner);
+  }
+  // The reads as `i === 0 ? read0 : i === 1 ? read1 : ...`, built from the last.
+  let chain: Expr = reads.pop()!;
+  while (reads.length > 0) {
+    const cond: Expr = respanExpr(parseExpression(`i === ${reads.length - 1}`, ids), e);
+    chain = { id: nextId(ids), kind: "conditional", cond, then: reads.pop()!, else: chain, start: e.start, end: e.end };
+  }
+  let lines: [string, string][] = commands.map((c): [string, string] => [c.name, commandDoc(files, c)]);
+  const usage = ` <command> [options]\n\nCommands:\n${columns(lines)}\n\nOptions:\n${columns([["-h, --help", "Show this help"]])}`;
+  const names = commands.map((c) => JSON.stringify(c.name)).join(", ");
+  let call: Expr = respanExpr(parseExpression(`commands(${JSON.stringify(usage)}, [${names}], (i: i64, rest: string[]): Placeholder => 0)`, ids), e);
+  if (call.kind === "call" && call.callee.kind === "ident") {
+    call.callee.name = parsed.replace("parseArgs", "__typedCommand");
+    let arrow = call.args.pop()!;
+    if (arrow.kind === "arrow") {
+      arrow.returnType = cloneTypeNode(written);
+      arrow.body = chain;
+    }
+    call.args.push(arrow);
+  }
+  return { call, inners };
 }

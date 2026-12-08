@@ -282,8 +282,10 @@ function __argsFailed(message: string, usage: string): never {
 
 // What parseArgs<T>() is rewritten to: -h or --help before any "--" prints the usage and ends the
 // program with 0, and an argument the options don't take, its message and the usage, with 2.
-function __typedArgs<V>(usage: string, run: () => V throws ParseArgsError): V {
-  for (const a of programArgs()) {
+// `given` is null for the program's own arguments, or those after a command's name.
+function __typedArgs<V>(usage: string, given: string[] | null, run: (args: string[]) => V throws ParseArgsError): V {
+  const args = given ?? programArgs();
+  for (const a of args) {
     if (a === "--") break;
     if (a === "-h" || a === "--help") {
       console.log(__argsUsage(usage));
@@ -292,7 +294,7 @@ function __typedArgs<V>(usage: string, run: () => V throws ParseArgsError): V {
   }
   let message = "";
   try {
-    return run();
+    return run(args);
   } catch (e) {
     message = e.message;
   }
@@ -300,6 +302,22 @@ function __typedArgs<V>(usage: string, run: () => V throws ParseArgsError): V {
   unsafe { fsh_rt_exit(2) };
   // The C call never returns.
   while (true) {}
+}
+
+// parseArgs<T>() over a union of commands: the first argument names the command, and `run` reads
+// the rest as that command's options. -h or --help in its place prints the commands.
+function __typedCommand<V>(usage: string, names: string[], run: (i: i64, rest: string[]) => V): V {
+  let rest = programArgs();
+  if (rest.length === 0) __argsFailed("missing command", usage);
+  const first = rest[0];
+  if (first === "-h" || first === "--help") {
+    console.log(__argsUsage(usage));
+    __argsExit(0);
+  }
+  const i = names.indexOf(first);
+  if (i < 0) __argsFailed("unknown command '" + first + "'", usage);
+  rest.shift();
+  return run(i as i64, rest);
 }
 
 // Node's own pattern for CSI sequences, OSC ones ended by BEL, ESC \ or ST, and single-ESC ones.
