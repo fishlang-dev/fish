@@ -87,3 +87,113 @@ async function main(): Promise<void> {
     }
   });
 }
+// case: websocket_client_echo
+// expect: state 0
+// expect: opened 1 true
+// expect: text hello
+// expect: bytes 3
+// expect: hi there
+// expect: closed 3 1000
+// A client opens a WebSocket to a local server, sends text and bytes, reads them back with
+// 'for await', and closes; the loop ends once the server answers the close.
+async function main(): Promise<void> throws IoError {
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  let app = new Router();
+  app.ws("/echo", async (ws, req) => {
+    ws.send("hi " + (req.headers.get("x-name") ?? "nobody"));
+    for await (const m of ws) ws.send(m);
+  });
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, app.handler()));
+  while (found.port.load() === 0) await sleep(1);
+  let headers = new Headers();
+  headers.set("x-name", "there");
+  let ws = new WebSocket("ws://127.0.0.1:" + String(found.port.load()) + "/echo", { headers: headers, protocols: ["chat"] });
+  console.log("state", ws.readyState);
+  ws.send("hello");
+  const bytes: u8[] = [1, 2, 3];
+  ws.send(bytes);
+  await ws.opened();
+  console.log("opened", ws.readyState, ws.protocol === "");
+  let greeting = "";
+  for await (const m of ws) {
+    if (typeof m === "string" && m.startsWith("hi ")) {
+      greeting = m;
+      continue;
+    }
+    if (typeof m === "string") console.log("text", m);
+    else {
+      console.log("bytes", m.length);
+      ws.close();
+    }
+  }
+  console.log(greeting);
+  console.log("closed", ws.readyState, ws.closeCode);
+}
+// case: websocket_client_reconnect
+// expect: server 1 first
+// expect: closed by server 4000 bye
+// expect: server 2 second
+// expect: done 3 1000
+// With reconnect, a connection the server closes is opened again, its messages arriving on the
+// same loop, until close().
+async function main(): Promise<void> throws IoError {
+  const found = shared({ port: new Atomic(0), opens: new Atomic(0) });
+  const seen = found.clone();
+  const counted = found.clone();
+  let app = new Router();
+  app.ws("/", async (ws, _req) => {
+    const n = counted.opens.add(1) + 1;
+    for await (const m of ws) {
+      console.log("server", n, m);
+      if (n === 1) ws.close(4000, "bye");
+      else ws.send("again");
+    }
+  });
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, app.handler()));
+  while (found.port.load() === 0) await sleep(1);
+  let ws = new WebSocket("ws://127.0.0.1:" + String(found.port.load()) + "/", { reconnect: { delay: 10, maxDelay: 50 } });
+  ws.send("first");
+  while (ws.closeCode === 0) await sleep(5);
+  console.log("closed by server", ws.closeCode, ws.closeReason);
+  ws.send("second");
+  for await (const m of ws) {
+    if (m === "again") ws.close();
+  }
+  console.log("done", ws.readyState, ws.closeCode);
+}
+// case: websocket_client_refused
+// expect: can't open
+// expect: loop ended 3 1006
+// expect: can't open a WebSocket to 'ftp://127.0.0.1/': its scheme must be ws: or wss:
+// A socket that never opens says why from opened(), and its loop ends at once; one with reconnect
+// gives up after its attempts.
+async function why(ws: Ref<WebSocket>): Promise<string> {
+  try {
+    await ws.opened();
+    return "opened";
+  } catch (e) {
+    return e.message;
+  }
+}
+async function main(): Promise<void> throws IoError {
+  let port: i64 = 0;
+  {
+    const closed = await TcpListener.bind("127.0.0.1", 0);
+    port = closed.port;
+  }
+  let ws = new WebSocket("ws://127.0.0.1:" + String(port) + "/", { reconnect: { attempts: 2, delay: 1 } });
+  const said = await why(ws);
+  console.log(said.startsWith("can't open") || said.includes("refused") ? "can't open" : said);
+  for await (const m of ws) console.log(m);
+  console.log("loop ended", ws.readyState, ws.closeCode);
+  let bad = new WebSocket("ftp://127.0.0.1/");
+  console.log(await why(bad));
+}
+// case: websocket_client_send_number
+// error: argument of type 'i64' is not assignable to parameter of type 'string | u8[]'
+async function main(): Promise<void> {
+  let ws = new WebSocket("ws://127.0.0.1:1/");
+  const n: i64 = 3;
+  ws.send(n);
+}

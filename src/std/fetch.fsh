@@ -430,3 +430,408 @@ function __fetchTls(init: Ref<RequestInit>): string throws IoError {
   if (cert.length === 0 && !insecure) return ca;
   return ca + "\x01" + cert + "\x01" + key + "\x01" + (insecure ? "1" : "");
 }
+
+// A WebSocket client, as RFC 6455 has a client speak it over HTTP/1.1 and the WHATWG WebSocket is
+// made: 'new WebSocket(url)' connects in the background, sends queue until it opens, and
+// 'for await (const m of ws)' reads each message the server sends, a string for text and bytes
+// for binary, until the socket closes. With reconnect, a connection that drops or that the server
+// closes is opened again, the messages arriving on the same loop and the sends queued meanwhile
+// going out once it reopens; only close() or running out of attempts ends it.
+
+// protocols are the subprotocols offered, of which the server picks one or none; headers go with
+// the handshake; tls is fetch's ca and insecure; reconnect turns reconnecting on.
+type WebSocketInit = { protocols?: string[]; headers?: Headers; tls?: { ca?: string; insecure?: boolean }; reconnect?: WebSocketReconnect };
+// delay is the first wait before reconnecting in milliseconds, 1000 by default, doubled after each
+// attempt that fails up to maxDelay, 30000; attempts is how many tries in a row may fail before the
+// socket gives up and closes, 0 for no limit, the default.
+type WebSocketReconnect = { attempts?: i64; delay?: i64; maxDelay?: i64 };
+// readyState as the WHATWG numbers it, 0 connecting to 3 closed; the subprotocol the server chose;
+// the close's code, 1006 when the connection dropped, and reason; why it never opened, or ""; the
+// masked frames waiting to be written; whether close() was called, and when; the bell a send
+// aborts to wake the writer.
+type __wscInfo = { ready: i64; ever: boolean; protocol: string; code: i64; reason: string; error: string; frames: u8[]; closing: boolean; bell: AbortController };
+// The connection is held in an array of at most one, given up as it ends. opened aborts once the
+// socket first opens or closes for good, stop once close() is called, done once it is closed.
+type __wscState = { info: Lock<__wscInfo>; conn: Lock<TcpStream[]>; writing: Semaphore; opened: AbortController; stop: AbortController; done: AbortController };
+type __wscOpen = { conn: TcpStream; rest: u8[]; protocol: string };
+
+class WebSocket {
+  #state: shared<__wscState>;
+  #incoming: Channel<string | u8[]>;
+  #url: string;
+
+  constructor(url: string, init?: WebSocketInit) {
+    const incoming = new Channel<string | u8[]>(16);
+    const state = shared<__wscState>({ info: new Lock<__wscInfo>({ ready: 0, ever: false, protocol: "", code: 0, reason: "", error: "", frames: [], closing: false, bell: new AbortController() }), conn: new Lock<TcpStream[]>([]), writing: new Semaphore(1), opened: new AbortController(), stop: new AbortController(), done: new AbortController() });
+    this.#state = state.clone();
+    this.#incoming = incoming.clone();
+    this.#url = url.clone();
+    spawn(__wscRun(url, init, state, incoming));
+  }
+
+  // Queues a message, text for a string and binary for bytes, sent once the socket is open; one
+  // sent after close() is dropped.
+  send(data: string | u8[]) {
+    __wscQueue(this.#state.clone(), typeof data === "string" ? 1 : 2, __httpBody(data));
+  }
+
+  // Starts the close handshake with a code, 1000 or one of 3000 to 4999, and a reason of at most
+  // 123 bytes; messages that arrive before the server answers are still read, and the connection
+  // ends when it does, or 5 seconds later.
+  close(code?: i64, reason?: string) {
+    const c = code ?? 1000;
+    const r = reason ?? "";
+    assert(c === 1000 || (c >= 3000 && c <= 4999), "a WebSocket close code is 1000 or one of 3000 to 4999, not " + String(c));
+    assert(new TextEncoder().encode(r).length <= 123, "a WebSocket close reason takes at most 123 bytes of UTF-8");
+    __wscQueue(this.#state.clone(), 8, __wsClosing(c, r));
+    this.#state.info.update((i) => {
+      if (i.ready === 1) i.ready = 2;
+    });
+    this.#state.stop.abort();
+  }
+
+  // Waits until the socket first opens, or throws why it never did.
+  async opened(): Promise<void> throws IoError {
+    const signal = this.#state.opened.signal;
+    await Http1.abortOf(signal);
+    const error = this.#state.info.update((i) => i.ever ? "" : i.error.clone());
+    if (error.length > 0) throw new IoError(error);
+  }
+
+  get url(): string { return this.#url.clone(); }
+  get readyState(): i64 { return this.#state.info.update((i) => i.ready); }
+  get protocol(): string { return this.#state.info.update((i) => i.protocol.clone()); }
+  get bufferedAmount(): i64 { return this.#state.info.update((i) => i.frames.length as i64); }
+  // The close's code once the socket is closed, 1005 when the server's close gave none and 1006
+  // when the connection dropped or never opened, or 0 before.
+  get closeCode(): i64 { return this.#state.info.update((i) => i.code); }
+  get closeReason(): string { return this.#state.info.update((i) => i.reason.clone()); }
+
+  // What 'for await' over the socket reads: the messages, until it closes.
+  __wsMessages(): Channel<string | u8[]> {
+    return this.#incoming.clone();
+  }
+}
+
+// Queues a masked frame and wakes the writer; nothing is queued after a close frame.
+function __wscQueue(state: shared<__wscState>, opcode: i64, payload: u8[]) {
+  const frame = __wscFrame(opcode, payload);
+  state.info.update((i) => {
+    if (i.closing) return;
+    if (opcode === 8) i.closing = true;
+    for (const b of frame) i.frames.push(b);
+    i.bell.abort();
+  });
+}
+
+// A frame from the client, which is always masked, with a fresh random key.
+function __wscFrame(opcode: i64, payload: Ref<u8[]>): u8[] {
+  const n = payload.length as i64;
+  let mask: u8[] = [0, 0, 0, 0];
+  unsafe { fsh_rt_random_fill(mutPtrOf(mask[0]), 4 as usize) };
+  let out: u8[] = [];
+  out.reserve(n + 14);
+  out.push((128 | opcode) as u8);
+  if (n < 126) out.push((128 | n) as u8);
+  else if (n < 65536) {
+    out.push(254 as u8);
+    out.push((n >> 8) as u8);
+    out.push((n & 255) as u8);
+  } else {
+    out.push(255 as u8);
+    for (let shift = 56; shift >= 0; shift -= 8) out.push(((n >> shift) & 255) as u8);
+  }
+  for (const b of mask) out.push(b);
+  for (let i = 0; i < n; i++) out.push(payload[i as usize] ^ mask[(i & 3) as usize]);
+  return out;
+}
+
+// The socket's life: connecting, reading each connection's frames until it ends, and reconnecting
+// after a doubling delay while reconnect allows, until close() or the last attempt.
+async function __wscRun(url: string, init: WebSocketInit | null, state: shared<__wscState>, incoming: Channel<string | u8[]>): Promise<void> {
+  const reconnecting = init !== null && init.reconnect !== null;
+  const attempts = init?.reconnect?.attempts ?? 0;
+  const first = init?.reconnect?.delay ?? 1000;
+  const most = init?.reconnect?.maxDelay ?? 30000;
+  assert(attempts >= 0 && first >= 0 && most >= 0, "a WebSocket's reconnect.attempts, delay and maxDelay can't be negative");
+  let wait = first;
+  let failed: i64 = 0;
+  while (true) {
+    const open = await __wscTry(url.clone(), init, state.stop.signal.clone());
+    if (typeof open === "string") {
+      failed++;
+      state.info.update((i) => {
+        i.error = open.clone();
+      });
+      if (!reconnecting || state.stop.signal.aborted || (attempts > 0 && failed >= attempts)) break;
+      const either = AbortSignal.any([state.stop.signal.clone(), AbortSignal.timeout(wait)]);
+      await Http1.abortOf(either);
+      wait = wait * 2 > most ? most : wait * 2;
+      continue;
+    }
+    failed = 0;
+    wait = first;
+    const { conn, rest, protocol } = open;
+    state.conn.update((c) => {
+      c.push(conn.clone());
+    });
+    const chosen = protocol.clone();
+    state.info.update((i) => {
+      i.ready = 1;
+      i.ever = true;
+      i.protocol = chosen.clone();
+      i.error = "";
+    });
+    state.opened.abort();
+    const ending = new AbortController();
+    spawn(__wscWriter(state.clone(), ending.signal));
+    const why = await __wscRead(conn, rest, state.clone(), incoming.clone(), ending.signal);
+    ending.abort();
+    state.conn.update((c) => {
+      c.pop();
+    });
+    const code = why !== null ? why.code : 1006;
+    const reason = why !== null ? why.reason.clone() : "";
+    state.info.update((i) => {
+      i.code = code;
+      i.reason = reason.clone();
+      // The close this connection ended with stops sends only until the next one opens.
+      if (reconnecting && !state.stop.signal.aborted) {
+        i.ready = 0;
+        i.closing = false;
+      } else i.ready = 3;
+    });
+    if (!reconnecting || state.stop.signal.aborted) break;
+  }
+  state.info.update((i) => {
+    i.ready = 3;
+    i.closing = true;
+    i.frames = [];
+    if (i.code === 0) i.code = 1006;
+  });
+  incoming.close();
+  state.opened.abort();
+  state.done.abort();
+}
+
+// The connection __wscConnect opens, or why it couldn't.
+async function __wscTry(url: string, init: Ref<WebSocketInit | null>, signal: AbortSignal): Promise<__wscOpen | string> {
+  try {
+    return await __wscConnect(url, init, signal);
+  } catch (e) {
+    return e.message;
+  }
+}
+
+// Opens a connection and makes the handshake: the stream, the bytes read past the server's 101,
+// and the subprotocol it chose.
+async function __wscConnect(url: string, init: Ref<WebSocketInit | null>, signal: AbortSignal): Promise<__wscOpen> throws IoError | AbortError {
+  const lower = url.toLowerCase();
+  let target = url.clone();
+  if (lower.startsWith("ws://")) target = "http://" + url.slice(5);
+  else if (lower.startsWith("wss://")) target = "https://" + url.slice(6);
+  else if (!lower.startsWith("http://") && !lower.startsWith("https://")) throw new IoError("can't open a WebSocket to '" + url + "': its scheme must be ws: or wss:");
+  if (target.includes("#")) throw new IoError("can't open a WebSocket to '" + url + "': its URL can't have a fragment");
+  const to = __urlFetchAddress(target);
+  let ca = "";
+  let protocols: string[] = [];
+  let text = "GET " + to.path + " HTTP/1.1\r\nhost: " + to.authority + "\r\n";
+  let bad = "";
+  let agent = false;
+  if (init !== null) {
+    ca = init.tls?.ca ?? "";
+    if (init.tls?.insecure ?? false) ca = ca + "\x01\x01\x01" + "1";
+    let offered: string[] = [];
+    if (init.protocols !== null) offered = init.protocols!.clone();
+    for (const p of offered) {
+      if (!Http1.isToken(p) || protocols.includes(p)) throw new IoError("can't open a WebSocket to '" + url + "': '" + p + "' isn't a subprotocol name, or is offered twice");
+      protocols.push(p.clone());
+    }
+    let headers = new Headers();
+    if (init.headers !== null) headers = init.headers!.clone();
+    headers.forEach((value: string, name: string) => {
+      if (!Http1.isToken(name) || Http1.hasBreak(value)) bad = name;
+      else if (name === "user-agent") agent = true;
+      if (name !== "host" && name !== "connection" && name !== "upgrade" && !name.startsWith("sec-websocket-")) text = text + name + ": " + value + "\r\n";
+    });
+  }
+  if (bad.length > 0) throw new IoError("can't open a WebSocket to '" + url + "': header '" + bad + "' holds a line break or isn't a header name");
+  if (!agent) text = text + "user-agent: fish\r\n";
+  let nonce: u8[] = new Array(16).fill(0 as u8);
+  unsafe { fsh_rt_random_fill(mutPtrOf(nonce[0]), 16 as usize) };
+  const key = nonce.toBase64();
+  const accept = __wsAccept(key.clone());
+  if (accept === null) throw new IoError("can't open a WebSocket: this program was built without OpenSSL, which its handshake needs");
+  text = text + "upgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-key: " + key + "\r\nsec-websocket-version: 13\r\n";
+  if (protocols.length > 0) text = text + "sec-websocket-protocol: " + protocols.join(", ") + "\r\n";
+  const conn = await TcpStream.connect(to.host, to.port, signal.clone());
+  if (to.secure) await __tlsClientOffering(conn, to.host, ca, "http/1.1", signal.clone());
+  await conn.write(new TextEncoder().encode(text + "\r\n"), signal.clone());
+  let got: u8[] = [];
+  let end: i64 = -1;
+  while (end < 0) {
+    if ((got.length as i64) > 65536) throw new IoError("the WebSocket handshake's answer is over 64 KiB");
+    const more = await Http1.more(conn, signal, "the WebSocket handshake was answered");
+    Http1.append(got, more);
+    end = Http1.headEnd(got, 0);
+  }
+  const lines = new TextDecoder().decode(Http1.take(got, 0, end)).split("\r\n");
+  const parts = lines[0].split(" ");
+  const status = parts.length >= 2 ? Http1.digits(parts[1]) : -1;
+  if (!lines[0].startsWith("HTTP/1.1 ") || status !== 101) throw new IoError("can't open a WebSocket to '" + url + "': the server answered '" + lines[0] + "', not 101 Switching Protocols");
+  const headers = Http1.parseFields(lines);
+  if (headers === null) throw new IoError("can't open a WebSocket to '" + url + "': the server's headers are malformed");
+  const upgrade = headers.get("upgrade") ?? "";
+  const connection = headers.get("connection") ?? "";
+  if (!Http1.hasToken(upgrade, "websocket") || !Http1.hasToken(connection, "upgrade")) throw new IoError("can't open a WebSocket to '" + url + "': the server's 101 doesn't upgrade to websocket");
+  if (headers.get("sec-websocket-accept") !== accept) throw new IoError("can't open a WebSocket to '" + url + "': the server's Sec-WebSocket-Accept doesn't match the key sent");
+  if (headers.has("sec-websocket-extensions")) throw new IoError("can't open a WebSocket to '" + url + "': the server agreed to an extension none was offered");
+  const chosen = headers.get("sec-websocket-protocol") ?? "";
+  if (chosen.length > 0 && !protocols.includes(chosen)) throw new IoError("can't open a WebSocket to '" + url + "': the server chose the subprotocol '" + chosen + "', which wasn't offered");
+  return { conn: conn, rest: Http1.take(got, end + 4, got.length as i64), protocol: chosen };
+}
+
+// Writes what sends queue while the connection is open.
+async function __wscWriter(state: shared<__wscState>, ending: AbortSignal): Promise<void> {
+  while (!ending.aborted) {
+    const bell = state.info.update((i): AbortSignal | null => {
+      if (i.frames.length > 0) return null;
+      i.bell = new AbortController();
+      return i.bell.signal;
+    });
+    if (bell !== null) {
+      const either = AbortSignal.any([bell, ending.clone()]);
+      await Http1.abortOf(either);
+    } else {
+      const ok = await __wscFlush(state.clone());
+      if (!ok) return;
+    }
+  }
+}
+
+// Writes what is queued, one writer at a time so frames never interleave: false once a write
+// fails or takes over 30 seconds, which ends the connection, the frames it held lost.
+async function __wscFlush(state: shared<__wscState>): Promise<boolean> {
+  const _turn = await state.writing.acquire();
+  const conn = state.conn.update((c) => c.length > 0 ? c[0].clone() : null);
+  if (conn === null) return false;
+  const bytes = state.info.update((i) => i.frames.splice(0));
+  if (bytes.length === 0) return true;
+  try {
+    await conn.write(bytes, AbortSignal.timeout(30000));
+    return true;
+  } catch (e) {
+    conn.shutdown("both");
+    return false;
+  }
+}
+
+// Reads one connection's frames: messages go to the loop and pings are answered. Returns the code
+// and reason the server closed with, the close answered, or the code a frame breaking the protocol
+// earned, that close sent; null once the connection dropped.
+async function __wscRead(conn: TcpStream, start: u8[], state: shared<__wscState>, incoming: Channel<string | u8[]>, ending: AbortSignal): Promise<__wsWhy | null> {
+  const why = await __wscHeard(conn, start, state.clone(), incoming, ending.clone());
+  if (why === null) return null;
+  // A server's close is echoed with its code, unless close() already sent one; a protocol error
+  // closes with its own code. Either way the stream ends once the close is written.
+  const reply = why.heard ? (why.code === 1005 ? 1000 : why.code) : why.code;
+  __wscQueue(state.clone(), 8, __wsClosing(reply, why.heard ? "" : why.reason));
+  await __wscFlush(state.clone());
+  conn.shutdown("both");
+  return why;
+}
+
+async function __wscHeard(conn: Ref<TcpStream>, start: u8[], state: shared<__wscState>, incoming: Channel<string | u8[]>, ending: AbortSignal): Promise<__wsWhy | null> {
+  let buffer = start;
+  try {
+    return await __wscFrames(conn, buffer, state, incoming, ending);
+  } catch (e) {
+    return null;
+  }
+}
+
+// Masked frames, frames breaking the protocol and messages over 16 MiB end the connection with
+// the code RFC 6455 gives each.
+async function __wscFrames(conn: Ref<TcpStream>, buffer: Mut<u8[]>, state: Ref<shared<__wscState>>, incoming: Ref<Channel<string | u8[]>>, ending: Ref<AbortSignal>): Promise<__wsWhy | null> throws IoError | AbortError {
+  let message: u8[] = [];
+  let kind: i64 = 0;
+  while (true) {
+    const started = await __wscFill(conn, buffer, 2, state, ending);
+    if (!started) return null;
+    const first = buffer[0] as i64;
+    const second = buffer[1] as i64;
+    const fin = (first & 128) !== 0;
+    const opcode = first & 15;
+    if ((first & 112) !== 0) return { code: 1002, reason: "reserved bits are set", heard: false };
+    if ((second & 128) !== 0) return { code: 1002, reason: "a server's frames must not be masked", heard: false };
+    if (opcode > 10 || (opcode > 2 && opcode < 8)) return { code: 1002, reason: "unknown opcode", heard: false };
+    let length = second & 127;
+    let head: i64 = 2;
+    if (length >= 126) {
+      head = length === 126 ? 4 : 10;
+      const sized = await __wscFill(conn, buffer, head, state, ending);
+      if (!sized) return null;
+      if (head === 10 && ((buffer[2] as i64) & 128) !== 0) return { code: 1009, reason: "message too big", heard: false };
+      length = 0;
+      for (let i = 2; i < head; i++) length = (length << 8) | (buffer[i as usize] as i64);
+    }
+    if (opcode >= 8 && (!fin || length > 125)) return { code: 1002, reason: "control frames are whole and at most 125 bytes", heard: false };
+    if (opcode < 8 && length > 16777216 - (message.length as i64)) return { code: 1009, reason: "message too big", heard: false };
+    const whole = await __wscFill(conn, buffer, head + length, state, ending);
+    if (!whole) return null;
+    const payload = Http1.take(buffer, head, head + length);
+    const rest = buffer.splice(head + length);
+    buffer.splice(0);
+    Http1.append(buffer, rest);
+    if (opcode === 9) __wscQueue(state.clone(), 10, payload);
+    else if (opcode === 8) {
+      if (length === 1) return { code: 1002, reason: "a close frame's code takes two bytes", heard: false };
+      if (length === 0) return { code: 1005, reason: "", heard: true };
+      const code = ((payload[0] as i64) << 8) | (payload[1] as i64);
+      const allowed = (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999);
+      if (!allowed) return { code: 1002, reason: "a close code the protocol doesn't allow", heard: false };
+      const said = payload.slice(2);
+      if (!__wsUtf8(said)) return { code: 1007, reason: "a close reason must be UTF-8", heard: false };
+      return { code: code, reason: new TextDecoder().decode(said), heard: true };
+    } else if (opcode !== 10) {
+      if (opcode === 0 && kind === 0) return { code: 1002, reason: "a continuation frame with no message to continue", heard: false };
+      if (opcode !== 0 && kind !== 0) return { code: 1002, reason: "a new message began before the last one ended", heard: false };
+      if (opcode !== 0) kind = opcode;
+      Http1.append(message, payload);
+      if (fin) {
+        const done = message.splice(0);
+        const text = kind === 1;
+        kind = 0;
+        if (text && !__wsUtf8(done)) return { code: 1007, reason: "a text message must be UTF-8", heard: false };
+        if (text) await incoming.send(new TextDecoder().decode(done), ending.clone());
+        else await incoming.send(done, ending.clone());
+      }
+    }
+  }
+}
+
+// Whether the buffer holds need bytes, reading more until it does: false once the connection ends.
+// After close() a read waits for the server's answer at most 5 seconds.
+async function __wscFill(conn: Ref<TcpStream>, buffer: Mut<u8[]>, need: i64, state: Ref<shared<__wscState>>, ending: Ref<AbortSignal>): Promise<boolean> throws IoError {
+  let deadline: i64 = 0;
+  while ((buffer.length as i64) < need) {
+    const stopped = state.stop.signal.aborted;
+    if (stopped && deadline === 0) deadline = nowMs() + 5000;
+    const got = await __wscNext(conn, ending, state.stop.signal, deadline);
+    if (got === null) return false;
+    if (got.length === 0) {
+      if (!stopped && !ending.aborted && state.stop.signal.aborted) continue;
+      return false;
+    }
+    Http1.append(buffer, got);
+  }
+  return true;
+}
+
+// The next bytes, as Http1.readBy reads them: until the deadline once there is one, else until the
+// connection ends or close() is called.
+async function __wscNext(conn: Ref<TcpStream>, ending: Ref<AbortSignal>, stop: AbortSignal, deadline: i64): Promise<u8[] | null> throws IoError {
+  if (deadline > 0) return await Http1.readBy(conn, ending, deadline);
+  const either = AbortSignal.any([ending.clone(), stop]);
+  return await Http1.readBy(conn, either, 0);
+}
