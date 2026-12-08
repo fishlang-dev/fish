@@ -77,6 +77,60 @@ function main() {}
 // error: a parameterized test's parameter can't be a rest parameter
 test.each([[1, 2]])("%#", (...ns: i64[]) => {});
 function main() {}
+// case: hooks_left_out
+// expect: 3
+beforeAll(() => {
+  const n: i64 = "never built";
+});
+beforeEach(async () => {
+  missing();
+});
+afterEach(function () {
+  throw new Error("never built");
+});
+afterAll(() => {});
+test("adds", () => {
+  assert(1 + 2 === 3);
+});
+function main() {
+  console.log(1 + 2);
+}
+// case: hook_taking_a_parameter
+// error: hook_taking_a_parameter.fsh:2:1: error[E1106]: a hook is written as 'beforeEach(() => { ... })' at the top level of a test file
+beforeEach((n: i64) => {});
+function main() {}
+// case: hook_with_a_timeout
+// error: a hook is written as
+afterAll(() => {}, 5000);
+function main() {}
+// case: fixture_through_using
+// expect: open db
+// expect: query 1 on db
+// expect: close db
+class Db {
+  name: string;
+  constructor(name: string) {
+    this.name = name;
+    console.log(`open ${name}`);
+  }
+  query(n: i64): void {
+    console.log(`query ${n} on ${this.name}`);
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`close ${this.name}`);
+  }
+}
+function fixture(): Db {
+  return new Db("db");
+}
+test("queries", () => {
+  using db = fixture();
+  db.query(2);
+});
+function main() {
+  using db = fixture();
+  db.query(1);
+}
 // case: test_as_a_local_name
 // expect: 4
 function main() {
