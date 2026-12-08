@@ -45,6 +45,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["prom-client", "express-prom-bundle"], IN_STD("std:metrics, with request metrics recorded by serve"));
   add(m, ["@opentelemetry/api", "@opentelemetry/sdk-node", "@opentelemetry/sdk-trace-node", "@opentelemetry/sdk-trace-base", "@opentelemetry/exporter-trace-otlp-http", "@opentelemetry/instrumentation-http", "@opentelemetry/instrumentation-undici", "@opentelemetry/instrumentation-pg"], IN_STD("the std:trace module"));
   add(m, ["pg", "postgres"], IN_STD("the postgres module's Pool"));
+  add(m, ["mysql", "mysql2"], IN_STD("std:mysql's Pool"));
   add(m, ["better-sqlite3", "sqlite3"], IN_STD("std:sqlite's Database"));
   add(m, ["node-pg-migrate", "umzug", "postgres-migrations", "db-migrate"], IN_STD("std:migrations, applied by Pool.migrate and Database.migrate"));
   add(m, ["pg-boss", "graphile-worker"], IN_STD("std:postgres's PostgresQueue and std:sqlite's SqliteQueue, from std:jobs"));
@@ -53,6 +54,11 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["adm-zip", "jszip", "yauzl", "yazl", "unzipper", "extract-zip"], IN_STD("the std:zip module"));
   m.set("archiver", IN_STD("the std:zip and std:tar modules"));
   add(m, ["ioredis", "redis"], IN_STD("std:redis's createClient"));
+  m.set("kafkajs", IN_STD("std:kafka's Kafka, with consumers read through for await rather than run({ eachMessage })"));
+  add(m, ["nats", "@nats-io/transport-node"], IN_STD("std:nats's connect, with subscriptions read through for await over messages()"));
+  add(m, ["mqtt", "async-mqtt"], IN_STD("std:mqtt's connectAsync, with messages read through for await over messages()"));
+  m.set("mongodb", IN_STD("std:mongodb's MongoClient"));
+  m.set("amqplib", IN_STD("std:amqp's connect"));
   add(m, ["glob", "fast-glob", "globby"], PLANNED("Glob"));
   m.set("fs-extra", PLANNED("Directory operations"));
   m.set("chokidar", PLANNED("File watching"));
