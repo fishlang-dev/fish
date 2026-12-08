@@ -146,9 +146,13 @@ function daemonBuild(r: Ref<DaemonRequest>, kept: Kept | undefined): Served {
 }
 // A library C can call: an archive to link, or a shared library to load.
 export type Library = "static" | "shared";
-// What a build is profiled for: stack samples (true), live memory by allocation site ("heap"), or
-// nothing.
-export type Profiling = boolean | "heap";
+// What a build is profiled for: stack samples (true), live memory by allocation site ("heap"), the
+// async runtime's timeline ("trace"), or nothing.
+export type Profiling = boolean | "heap" | "trace";
+
+function profilingFlag(profile: Profiling): string {
+  return profile === "heap" ? "--heap-profile" : profile === "trace" ? "--trace-runtime" : "--profile";
+}
 
 export { analyze } from "./analysis.fsh";
 
@@ -663,7 +667,7 @@ function readied(core: Session, caches: Caches, file: string, release: boolean, 
   const checks = given.build?.overflowChecks === true;
   let prepared = queries.prepared(given, looked);
   // An unchanged program built the same way links from what its last build kept, unchecked.
-  const key = prepared.key === "" ? "" : outputKey(prepared.key, `${target.triple}\0${target.compile.join(" ")}`, target.sanitize, release, panic, leaks, debug, profile === "heap" ? "heap" : profile ? "cpu" : "none", checks);
+  const key = prepared.key === "" ? "" : outputKey(prepared.key, `${target.triple}\0${target.compile.join(" ")}`, target.sanitize, release, panic, leaks, debug, profile === "heap" || profile === "trace" ? profile : profile ? "cpu" : "none", checks);
   const found = key === "" ? undefined : readOutput(key);
   if (found !== undefined) return linkedFrom(found!, prepared, caches, release, target, leaks, profile);
   let made = generatedKept(queries.checkedPrepared(prepared), file, release, panic, leaks, debug, false, false, profile);
@@ -2625,11 +2629,11 @@ export function runtimeUnits(ir: Ref<string[]>, release: boolean, pic = false, t
   const allocator = target.allocator === undefined ? undefined : findAllocator(target, target.allocator!);
   if (allocator !== undefined && "missing" in allocator) throw new IoError(allocator.missing);
   const allocatorFlags = allocator !== undefined && "compile" in allocator ? [...allocator.compile, `-DFSH_ALLOC_${target.allocator!.toUpperCase()}`] : [...none];
-  const name = `${js ? "runtime-js" : "runtime"}${tls}${leaks ? "-leaks" : ""}${profile === true ? "-profile" : profile === "heap" ? "-heap-profile" : ""}${target.allocator === undefined ? "" : `-${target.allocator!}`}`;
+  const name = `${js ? "runtime-js" : "runtime"}${tls}${leaks ? "-leaks" : ""}${profile === false ? "" : profilingFlag(profile).slice(1)}${target.allocator === undefined ? "" : `-${target.allocator!}`}`;
   // A debug build's runtime checks the order Locks are taken in.
   const source = [...(release ? none : ["#define FSH_LOCK_ORDER"]), NATIVE, ...(js ? [JS_NATIVE] : none), ...(openssl === undefined ? none : ["missing" in openssl ? tlsStub(openssl.missing) : TLS_NATIVE])].join("\n");
   const tlsFlags = openssl !== undefined && "compile" in openssl ? openssl.compile : [...none];
-  const runtime: Unit = { name, args: ["-x", "c", "-", ...flags, ...tlsFlags, ...allocatorFlags, ...(leaks ? ["-DFSH_LEAK_SITES"] : none), ...(profile === true ? ["-DFSH_PROFILE"] : profile === "heap" ? ["-DFSH_HEAP_PROFILE"] : none)], stdin: source, inputs: js ? files(engineDir()) : none };
+  const runtime: Unit = { name, args: ["-x", "c", "-", ...flags, ...tlsFlags, ...allocatorFlags, ...(leaks ? ["-DFSH_LEAK_SITES"] : none), ...(profile === true ? ["-DFSH_PROFILE"] : profile === "heap" ? ["-DFSH_HEAP_PROFILE"] : profile === "trace" ? ["-DFSH_TRACE_RUNTIME"] : none)], stdin: source, inputs: js ? files(engineDir()) : none };
   const engine: Unit[] = js ? engineSources().map((source): Unit => ({ name: basename(source, ".c"), args: ["-x", "c", source, ...flags], inputs: files(engineDir()) })) : [];
   const vendoredZlib = callsZlib(ir) && isWasm(target.triple);
   const zlibFlags: string[] = vendoredZlib ? ["-I", zlibDir()] : [];
@@ -3869,6 +3873,7 @@ async function main(): Promise<void> {
           leaks: { type: "boolean" },
           profile: { type: "boolean" },
           "heap-profile": { type: "boolean" },
+          "trace-runtime": { type: "boolean" },
           debug: { type: "boolean", short: "g" },
           timings: { type: "boolean" },
           "timings-json": { type: "string" },
@@ -4527,7 +4532,8 @@ async function main(): Promise<void> {
   if (size && command !== "build") fail(`fishc ${command ?? ""}: '--release=size' tunes a build's binary for size; build with 'fishc build --release=size'`);
   if (values.profile === true && values["heap-profile"] === true) fail(`fishc ${command ?? ""}: '--profile' and '--heap-profile' each instrument the program on their own; build with one of them`);
   if (values.leaks === true && values["heap-profile"] === true) fail(`fishc ${command ?? ""}: '--leaks' and '--heap-profile' each keep a header on every block; build with one of them`);
-  const profile: Profiling = values.profile === true ? true : values["heap-profile"] === true ? "heap" : false;
+  if (values["trace-runtime"] === true && (values.profile === true || values["heap-profile"] === true)) fail(`fishc ${command ?? ""}: '--trace-runtime' and '${values.profile === true ? "--profile" : "--heap-profile"}' each instrument the program on their own; build with one of them`);
+  const profile: Profiling = values.profile === true ? true : values["heap-profile"] === true ? "heap" : values["trace-runtime"] === true ? "trace" : false;
   if ((values["pgo-instrument"] === true || values.pgo !== undefined) && command !== "build") fail(`fishc ${command ?? ""}: profile-guided optimization is a build's; build with 'fishc build --pgo-instrument', run the binary it writes, then 'fishc build --release --pgo default.profraw'`);
   const paths: Ref<string[] | undefined> = values["watch-path"];
   const watching = values.clear === true || values.debounce !== undefined || paths !== undefined;
@@ -4715,7 +4721,7 @@ async function main(): Promise<void> {
   if (json !== undefined && lib !== undefined) fail("fishc build: '--timings-json' times an executable's build; leave out '--lib' to time the program it would be built from");
   if (leaks && lib !== undefined) fail("fishc build: '--leaks' can't build a library; build the program that uses it with '--leaks' instead");
   if (profile !== false && lib !== undefined) {
-    const flag = profile === "heap" ? "--heap-profile" : "--profile";
+    const flag = profilingFlag(profile);
     fail(`fishc build: '${flag}' can't build a library; build the program that uses it with '${flag}' instead`);
   }
   if (values.static === true && lib !== undefined) fail("fishc build: '--static' builds an executable, not a library; leave out '--lib', or '--static'");
@@ -4736,7 +4742,7 @@ async function main(): Promise<void> {
   if (values.dockerfile === true && values.static !== true) fail("fishc build: '--dockerfile' writes an image holding only the binary, which needs it built with '--static'");
   if (values.target === "js") {
     if (llvm || values.static === true || values.dockerfile === true || sanitize !== undefined || instrumenting || profiles.length > 0 || leaks || profile !== false || links.length > 0 || values.sysroot !== undefined || values.debug === true || values.timings === true) {
-      fail("fishc build: a js build is a JavaScript module and its .d.ts, so '--emit-llvm', '--static', '--dockerfile', '--sanitize', '--pgo-instrument', '--pgo', '--leaks', '--profile', '--heap-profile', '--link', '--sysroot', '-g' and '--timings' don't apply; leave them out");
+      fail("fishc build: a js build is a JavaScript module and its .d.ts, so '--emit-llvm', '--static', '--dockerfile', '--sanitize', '--pgo-instrument', '--pgo', '--leaks', '--profile', '--heap-profile', '--trace-runtime', '--link', '--sysroot', '-g' and '--timings' don't apply; leave them out");
     }
     try {
       const warnings = buildJs(sessionFor(), target!, out, release, lib !== undefined);
@@ -4755,7 +4761,8 @@ async function main(): Promise<void> {
     if (values.static === true) fail(`${what}, which holds everything it links already; leave out '--static'`);
     if (sanitize !== undefined) fail(`${what}, and clang has no sanitizer runtimes for wasm32; leave out '--sanitize'`);
     if (instrumenting || profiles.length > 0) fail(`${what}, and clang has no profile runtime for wasm32; leave out '${pgo}'`);
-    if (profile !== false) fail(`${what}, and WASI has no signals to sample or report a profile with; leave out '${profile === "heap" ? "--heap-profile" : "--profile"}'`);
+    if (profile === "trace") fail(`${what}, which '--trace-runtime' doesn't record yet; leave it out`);
+    if (profile !== false) fail(`${what}, and WASI has no signals to sample or report a profile with; leave out '${profilingFlag(profile)}'`);
     // --panic defaults to unwind, so only one written out is refused.
     if (panicName === "unwind" && Bun.argv.some((a) => a === "--panic" || a.startsWith("--panic="))) fail(`${what}, which can't unwind, so a panic in it prints its message and exits with 101; leave out '--panic=unwind'`);
   }
@@ -4766,7 +4773,7 @@ async function main(): Promise<void> {
     const what = `fishc build: a ${values.target ?? ""} build has no runtime`;
     if (lib !== undefined) fail(`${what}; it is an image for the board, not a library, so leave out '--lib'`);
     if (values.static === true || values.dockerfile === true) fail(`${what} and links everything it holds already; leave out '--static'`);
-    if (sanitize !== undefined || instrumenting || profiles.length > 0 || profile !== false || leaks) fail(`${what} to report from; leave out '--sanitize', '--pgo', '--profile', '--heap-profile' and '--leaks'`);
+    if (sanitize !== undefined || instrumenting || profiles.length > 0 || profile !== false || leaks) fail(`${what} to report from; leave out '--sanitize', '--pgo', '--profile', '--heap-profile', '--trace-runtime' and '--leaks'`);
     if (links.length > 0) fail(`${what} and links no C libraries; leave out '--link'`);
     if (Bun.argv.some((a) => a === "--panic" || a.startsWith("--panic="))) fail(`${what}, and a panic there halts; leave out '--panic'`);
   }
@@ -4775,7 +4782,8 @@ async function main(): Promise<void> {
     if (lib !== undefined) fail(`${what} is an executable; libraries for Windows aren't built yet, so leave out '--lib'`);
     if (values.static === true) fail(`${what} links its C runtime and threads into the executable already; leave out '--static'`);
     if (sanitize !== undefined) fail(`${what} has no sanitizer runtime in llvm-mingw; leave out '--sanitize'`);
-    if (profile !== false) fail(`${what} has no signals to sample or report a profile with; leave out '${profile === "heap" ? "--heap-profile" : "--profile"}'`);
+    if (profile === "trace") fail(`${what} isn't one '--trace-runtime' records yet; leave it out`);
+    if (profile !== false) fail(`${what} has no signals to sample or report a profile with; leave out '${profilingFlag(profile)}'`);
   }
   // A module never unwinds: WASI preview 1 has no exceptions to unwind with.
   const panicking: Panic = wasm ? "abort" : panic;

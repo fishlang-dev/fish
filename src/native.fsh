@@ -29,6 +29,7 @@ export const NATIVE =
   readText("src/runtime/format.c") +
   CASEMAP +
   readText("src/runtime/casing.c") +
+  readText("src/runtime/timeline.c") +
   readText("src/runtime/tasks.c") +
   readText("src/runtime/sync.c") +
   readText("src/runtime/signals.c") +
