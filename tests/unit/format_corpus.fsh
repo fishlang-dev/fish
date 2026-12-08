@@ -164,6 +164,7 @@ const SOURCES: string[] = [
   "src/narrow.fsh",
   "src/native.fsh",
   "src/navigate.fsh",
+  "src/needless.fsh",
   "src/nodes.fsh",
   "src/numbers.fsh",
   "src/openapi.fsh",
@@ -532,6 +533,7 @@ test("src/namespaces.fsh formats keeping its comments, parses back to the same t
 test("src/narrow.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/narrow.fsh"));
 test("src/native.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/native.fsh"));
 test("src/navigate.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/navigate.fsh"));
+test("src/needless.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/needless.fsh"));
 test("src/nodes.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/nodes.fsh"));
 test("src/numbers.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/numbers.fsh"));
 test("src/openapi.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/openapi.fsh"));

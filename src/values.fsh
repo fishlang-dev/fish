@@ -1693,6 +1693,8 @@ export class Expressions<C extends Context> implements Union<C> {
       throw new CompileError("E0215", `cannot assign to '${this.ctx.view().arenas.localOf(id).name}': it is declared with 'using', which keeps its value until its scope ends; declare another 'using' for another value`, target.start, target.end);
     }
     this.ctx.changesPath(id, path, action, target);
+    const tables = this.ctx.tables();
+    if (tables.session.ownership !== undefined) tables.session.ownership.changed.add(id);
     if (this.ctx.captured(id)) {
       this.ctx.changesCapture(id, path, action, target, throughMut);
       return;
