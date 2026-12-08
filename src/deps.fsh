@@ -35,8 +35,12 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["agentkeepalive", "follow-redirects"], IN_STD("fetch, which keeps connections alive and follows redirects"));
   add(m, ["commander", "yargs", "minimist", "meow", "cac"], PLANNED("Typed CLI arguments"));
   add(m, ["dotenv", "env-var", "envalid", "@t3-oss/env-core"], IN_STD("std:env's loadEnv<T>(), reading process.env and .env into a type"));
-  // ws is mostly a server's; a program using its client waits on the WebSocket client.
-  add(m, ["ws", "express-ws", "@hono/node-ws"], IN_STD("Router.ws, for a server"));
+  add(m, ["ws", "express-ws", "@hono/node-ws"], IN_STD("Router.ws for a server, and the WebSocket global for a client"));
+  m.set("reconnecting-websocket", IN_STD("the WebSocket global, with its reconnect option"));
+  add(m, ["eventsource", "@microsoft/fetch-event-source"], IN_STD("the EventSource global"));
+  add(m, ["ipaddr.js", "ip-address", "ip-cidr", "is-ip", "cidr-tools"], IN_STD("std:net's IpAddr, SocketAddr, CidrRange and isIP"));
+  add(m, ["json-rpc-2.0", "jayson"], IN_STD("std:jsonrpc's RpcServer and RpcClient"));
+  add(m, ["simple-oauth2", "arctic"], IN_STD("std:oauth's OAuthClient, with PKCE and GitHub and Google presets"));
   m.set("uuid", IN_STD("crypto.randomUUID and crypto.randomUUIDv7, for v4 and v7"));
   m.set("ulid", IN_STD("std:ulid's ulid and decodeTime"));
   m.set("nanoid", IN_STD("crypto.getRandomValues, to build IDs from"));
