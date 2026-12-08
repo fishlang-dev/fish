@@ -4386,7 +4386,8 @@ async function main(): Promise<void> {
       if (values["emit-ast"] === true) console.log(astDump(src));
       else {
         let looked: string[] = [];
-        const made = new Queries(target!, undefined, new Map<string, string>()).checked(plain(sessionFor()), looked, undefined);
+        // Not a plain session: a plain check sheds each instance's tables once its check ends.
+        const made = new Queries(target!, undefined, new Map<string, string>()).checked(sessionFor(), looked, undefined);
         console.log(typesDump(made.checked, made.loaded.modules, made.loaded.sources));
       }
     } catch (e) {

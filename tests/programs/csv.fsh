@@ -135,8 +135,7 @@ function main() {
 
 // case: csv_write_class
 // A class's public fields are written in declaration order, its bases' first.
-// expect: id,sku,qty,ok
-// expect: 1,"say ""hi""",3,true
+// expect: "id,sku,qty,ok\r\n1,\"say \"\"hi\"\"\",3,true\r\n"
 import { toCsv } from "std:csv";
 class Item {
   id: i64;
@@ -158,7 +157,7 @@ class Line extends Item {
 }
 function main() {
   const lines = [new Line(1, "say \"hi\"", 3)];
-  console.log(toCsv(lines).trimEnd());
+  console.log(JSON.stringify(toCsv(lines)));
 }
 
 // case: csv_write_records

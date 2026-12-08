@@ -32,7 +32,11 @@ PORT=8080
 test("loadEnv reads .env as dotenv does, the process's variables winning", () => {
   const dir = scratch("fish-load-env-");
   const out = built(dir, "main", PROGRAM);
-  writeFileSync(join(dir, ".env"), DOTENV);
+  try {
+    writeFileSync(join(dir, ".env"), DOTENV);
+  } catch (e) {
+    assert(false, `can't write .env: ${e.message}`);
+  }
   const run = spawnSync("env", ["-i", "WON=process", out], { cwd: dir });
   same(text(run.stderr), "", "stderr");
   same(text(run.stdout), JSON.stringify(["plain", "two words", "single # kept", "a\nb", "first\nsecond", "tick", "", "colon", "8080", "process"]) + "\n", "stdout");
@@ -50,6 +54,6 @@ function main() {
   same(text(run.stdout), "here\n", "stdout");
   const missing = spawnSync("env", ["-i", out], { cwd: dir });
   same(text(missing.stderr), "error: invalid environment\n  ONLY: missing\n", "stderr with ONLY unset");
-  assert(missing.status === 1, `exit ${missing.status}`);
+  assert(missing.status === 1, `exit ${missing.status === null ? "none" : String(missing.status!)}`);
   removed(dir);
 });

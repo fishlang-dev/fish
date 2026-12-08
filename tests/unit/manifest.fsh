@@ -3,6 +3,7 @@
 // A parsed value is compared through `shown`, which writes it out with its keys in order, and a
 // dependency is compared without its span, its `start` and `end` stripped.
 import { CompileError, formatError } from "../../src/diag.fsh";
+import { TomlDatetime, TomlFloat } from "../../src/toml.fsh";
 import { parseToml, readManifest, type Dependency, type Manifest, type RustDependency, type SpannedValue, type Table, type TomlValue } from "../../src/manifest.fsh";
 
 // The first line of the error a manifest gives, as the CLI prints it.
@@ -75,6 +76,8 @@ function shown(v: Ref<TomlValue>): string {
     for (const e of v) parts.push(shown(e.value));
     return `[${parts.join(", ")}]`;
   }
+  if (v instanceof TomlFloat) return `${v.value}`;
+  if (v instanceof TomlDatetime) return v.text;
   return `${v}`;
 }
 

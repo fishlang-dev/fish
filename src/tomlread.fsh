@@ -209,9 +209,16 @@ function scalarConstant(base: string, held: Ref<TomlValue>, at: Ref<TomlStep[]>)
 function withTypes(e: Expr, types: Ref<TypeNode[]>, ids: Mut<Ids>): Expr {
   let m = e;
   if (m.kind === "call") {
+    m.callee = withTypes(m.callee, types, ids);
     let args = m.args.splice(0);
     args.reverse();
     while (args.length > 0) m.args.push(withTypes(args.pop()!, types, ids));
+  } else if (m.kind === "new" && m.args !== undefined) {
+    let args = m.args!.splice(0);
+    args.reverse();
+    let typed: Expr[] = [];
+    while (args.length > 0) typed.push(withTypes(args.pop()!, types, ids));
+    m.args = typed;
   } else if (m.kind === "nonNull") m.expr = withTypes(m.expr, types, ids);
   else if (m.kind === "as") m.expr = withTypes(m.expr, types, ids);
   else if (m.kind === "array") {
