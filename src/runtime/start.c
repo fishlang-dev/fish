@@ -278,3 +278,46 @@ int32_t fsh_rt_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, 
   return outcome;
 }
 
+
+#if !defined(_WIN32) && !defined(__wasi__)
+#include <grp.h>
+#endif
+
+// process.setUser: the process becomes the user name names, groups then gid then uid, as POSIX
+// requires for a drop to hold. 0; FSH_USER_UNKNOWN; FSH_USER_BUSY when a task besides the caller
+// was ever spawned or a pool job is in flight, since its code would run under a half-changed
+// identity; FSH_USER_REGAINABLE when root can be had back afterwards; or the errno, with *call
+// set to the call that failed (0 initgroups, 1 setgid, 2 setuid). libc applies each change to
+// every thread of the process, so the runtime's own threads follow.
+#define FSH_USER_UNKNOWN -1
+#define FSH_USER_BUSY -2
+#define FSH_USER_REGAINABLE -3
+int64_t fsh_rt_set_user(const char *name, int64_t *call) {
+  int64_t spawned = __atomic_load_n(&fsh_next_task_id, __ATOMIC_SEQ_CST);
+  int caller_only = spawned == 0 || (spawned == 1 && fsh_main_task && fsh_current == fsh_main_task);
+  if (!caller_only || __atomic_load_n(&fsh_pool_busy, __ATOMIC_SEQ_CST) != 0) return FSH_USER_BUSY;
+#if defined(_WIN32) || defined(__wasi__)
+  (void)name;
+  *call = 0;
+  return ENOSYS;
+#else
+  struct passwd entry, *found = NULL;
+  char buffer[4096];
+  int failed = getpwnam_r(name, &entry, buffer, sizeof buffer, &found);
+  if (failed != 0 && failed != ENOENT && failed != ESRCH) {
+    *call = -1;
+    return failed;
+  }
+  if (!found) return FSH_USER_UNKNOWN;
+  uid_t uid = found->pw_uid;
+  gid_t gid = found->pw_gid;
+  *call = 0;
+  if (initgroups(name, (int)gid) != 0) return errno;
+  *call = 1;
+  if (setgid(gid) != 0) return errno;
+  *call = 2;
+  if (setuid(uid) != 0) return errno;
+  if (uid != 0 && (setuid(0) == 0 || getuid() != uid || geteuid() != uid || getgid() != gid || getegid() != gid)) return FSH_USER_REGAINABLE;
+  return 0;
+#endif
+}
