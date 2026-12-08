@@ -516,3 +516,48 @@ function main() {
   console.log(hmac("sha512", longKey.clone(), m).toHex());
   console.log(createHmac("sha384", longKey).update(m).digest("hex"));
 }
+// case: crypto_uuid_v7
+// expect: 36 7 true true true
+// expect: true 10000
+// A version 7 UUID starts with the current time in milliseconds; ones made in a row, mostly in the
+// same millisecond, are strictly increasing and distinct.
+import { randomUUIDv7 } from "node:crypto";
+function main() {
+  const before = Date.now();
+  const id = crypto.randomUUIDv7();
+  const after = Date.now();
+  const ms = parseInt(id.slice(0, 8) + id.slice(9, 13), 16)!;
+  console.log(id.length, id[14], "89ab".includes(id[19]), ms >= before && ms <= after, id === id.toLowerCase());
+  let ids: string[] = [];
+  for (let i = 0; i < 10000; i++) ids.push(i % 2 === 0 ? randomUUIDv7() : Bun.randomUUIDv7());
+  let increasing = true;
+  for (let i: usize = 1; i < ids.length; i++) if (!(ids[i - 1] < ids[i])) increasing = false;
+  console.log(increasing, new Set(ids).size);
+}
+// case: crypto_uuid_v7_tasks
+// expect: true true 20000
+// Tasks on several threads share one sequence: each task's UUIDs increase, and none repeats.
+async function make(n: i64): Promise<string[]> {
+  let out: string[] = [];
+  for (let i = 0; i < n; i++) out.push(crypto.randomUUIDv7());
+  return out;
+}
+function increasing(ids: Ref<string[]>): boolean {
+  for (let i: usize = 1; i < ids.length; i++) if (!(ids[i - 1] < ids[i])) return false;
+  return true;
+}
+async function main(): Promise<void> {
+  const a = spawn(make(10000));
+  const b = spawn(make(10000));
+  const ra = await a;
+  const rb = await b;
+  let all = new Set<string>();
+  for (const id of ra) all.add(id);
+  for (const id of rb) all.add(id);
+  console.log(increasing(ra), increasing(rb), all.size);
+}
+// case: crypto_uuid_v7_comptime
+// error: 'crypto.randomUUIDv7' can't run while compiling; its value would be fixed into the program
+function id(): string { return crypto.randomUUIDv7(); }
+const ID = comptime id();
+function main() { console.log(ID); }
