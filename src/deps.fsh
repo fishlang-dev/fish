@@ -68,7 +68,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["sanitize-html", "dompurify"], PLANNED("HTML sanitization"));
   add(m, ["decimal.js", "big.js", "bignumber.js"], IN_STD("std:decimal's Decimal"));
   add(m, ["csv-parse", "papaparse"], PLANNED("CSV reading and writing"));
-  m.set("nodemailer", PLANNED("SMTP email client"));
+  m.set("nodemailer", IN_STD("std:smtp's createTransport and sendMail"));
   m.set("eventemitter3", PLANNED("EventTarget and EventEmitter"));
   add(m, ["inquirer", "prompts"], PLANNED("Interactive prompts"));
   add(m, ["jest", "vitest", "mocha"], PLANNED("Jest-style test API"));
