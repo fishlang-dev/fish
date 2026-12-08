@@ -10,7 +10,7 @@ import { jsDeclaration, jsOverloads, referenced } from "./js.fsh";
 import { DeclarationReader, findTypings, type Declared, type Exports } from "./typings.fsh";
 import { parse, parseExpression, type ClassMember, type ClassNode, type Declarator, type EnumMember, type Expr, type Func, type Interface, type MatchArm, type ObjectProp, type Param, type Pattern, type PatternProp, type Span, type Specifier, type Stmt, type SwitchCase, type TupleElement, type TypeAlias, type TypeMember, type TypeNode, type TypeParam } from "./parser.fsh";
 import { fishFiles } from "./fmt.fsh";
-import { MANIFEST, readsFor, type Edition, type RustDependency } from "./manifest.fsh";
+import { aliasedSpecifier, MANIFEST, readsFor, type Edition, type RustDependency } from "./manifest.fsh";
 import type { Reads } from "./reads.fsh";
 import { HANDLE, RUST_NAME, rustSymbol, type RustTables } from "./rust.fsh";
 import { CRYPTO, CRYPTO_OPENSSL_NAMES, ENGINE_HOOK, STD, STD_MODULES, STD_ONLY, STD_VALUES, stdModule, stdModuleNames } from "./std.fsh";
@@ -268,6 +268,10 @@ class Loader {
       return this.visit(cx, read, "std:engine", ENGINE_HOOK, "std:engine");
     }
     if (specifier.startsWith("rust:")) return this.rustModule(cx, read, key, specifier.slice("rust:".length as i64), s);
+    // A path alias the importing file's package lists stands for a file of that package, before
+    // any package of the name, as tsconfig's `paths` do.
+    const aliased = std ? undefined : this.aliased(path, specifier);
+    if (aliased !== undefined) return this.target(cx, read, path, key, s, aliased, importing);
     // A bare name the importing file's own fish.toml depends on is that Fish package, even one
     // Node also has; `std:` and `node:` always mean the built-in, and any other bare name is npm's.
     const lib = this.fish !== undefined && !std && !/^(\.\.?(\/|$)|node:|std:)/.test(specifier) ? dependencyLib(this.fish, path, specifier, { start: s.start, end: s.end }) : undefined;
@@ -316,6 +320,14 @@ class Loader {
     const text = readWith(read, target);
     const shown = relative(dirname(this.entry), target);
     return this.visit(cx, read, target, text, shown !== "" ? shown : target);
+  }
+
+  // The relative specifier `specifier` stands for under the `[paths]` of the package holding `path`.
+  /** @throws {IoError} */
+  aliased(this: Ref<this>, path: string, specifier: string): string | undefined {
+    if (this.fish === undefined) return undefined;
+    const owner = packageOf(this.fish!, path);
+    return owner === undefined || owner.manifest.paths === undefined ? undefined : aliasedSpecifier(owner.dir, owner.manifest.paths!, path, specifier);
   }
 
   // A file an import embeds as data, as a module whose one statement exports its value: JSON

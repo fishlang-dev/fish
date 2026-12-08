@@ -18,7 +18,7 @@ import { workspaceAbove, workspaceOf, type Member, type Workspace, loadManifest 
 import { pack, prepare, submit, unsafeDependencies, upload } from "./publish.fsh";
 import { openIndex, registryUrl, sparseBase, useRegistry } from "./registry_index.fsh";
 import { formatVersion, parseRange, maxSatisfying, type Version } from "./semver.fsh";
-import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, readManifest, vacant, validName, withDependency } from "./manifest.fsh";
+import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, type PathAlias, readManifest, vacant, validName, withDependency } from "./manifest.fsh";
 import { parse, parseWithComments, type Span, type Stmt } from "./parser.fsh";
 import type { Ids } from "./nodes.fsh";
 import { addonOf } from "./addon.fsh";
@@ -1547,7 +1547,13 @@ async function watchTests(fresh: () => BuildSession, dir: string, arg: string | 
       let again: string[] = [];
       roots = fishFiles(dir, again);
     }
-    const closures = dependencies(roots);
+    // A manifest that doesn't read leaves out the aliases; the run after its next change says why.
+    let aliases: PathAlias[] = [];
+    try {
+      const read = loadManifest(manifest);
+      if (read.paths !== undefined) aliases = read.paths!.clone();
+    } catch (_e) {}
+    const closures = dependencies(roots, existsSync(dir) ? realpathSync(dir) : dir, aliases);
     let watched: string[] = [manifest];
     for (const [_root, files] of closures) for (const f of files) watched.push(f);
     note("waiting for changes");
