@@ -9,7 +9,7 @@ import { findManifest, readableFiles, readsFor } from "./manifest.fsh";
 import { partial } from "./mathlib.fsh";
 import { cacheDir } from "./target.fsh";
 
-function sha256(text: string): string {
+export function sha256(text: string): string {
   let hash = createHash("sha256");
   hash.update(text);
   return hash.digest("hex");
