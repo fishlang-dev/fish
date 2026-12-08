@@ -253,6 +253,12 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           const lowered = this.nullishAssign(s, s.expr);
           return this.host.statement(lowered);
         }
+        // `void f();` runs f and drops what it gives, as a statement of f's call would, on purpose.
+        if (s.expr.kind === "unary" && s.expr.op === "void") {
+          const run = this.host.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "expr", expr: cloneExpr(s.expr.operand), start: s.start, end: s.end });
+          this.host.cx.tables.discarded.addId(run.id);
+          return this.host.statement(run);
+        }
         this.host.state.whole = s.expr.id;
         // `yield* g` gives each value `g` gives, as `for (const % of g) yield %;` does.
         if (s.expr.kind === "yield" && s.expr.delegate && this.host.state.generatorType !== undefined && s.expr.value !== undefined) {

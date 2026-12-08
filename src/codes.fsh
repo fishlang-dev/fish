@@ -956,6 +956,37 @@ function main() {
 }`,
     },
   },
+  W0008: {
+    title: "a dropped value '@mustUse' marks",
+    long: {
+      text: `A call's result is dropped, as a statement of its own, when '@mustUse' marks the function or
+method called, or the class of what it gives. The mark's note, as in '@mustUse("check the
+status")', says why it matters. It is a warning, so the program still builds.
+
+Rust's '#[must_use]' is the same mark.
+
+To fix it, use the result, or write 'void' before the call to drop it on purpose.`,
+      example: `@mustUse("it doesn't change the array")
+function sorted(xs: i64[]): i64[] {
+  return xs.toSorted();
+}
+
+function main() {
+  const xs = [3, 1, 2];
+  sorted(xs);
+  console.log(xs);
+}`,
+      fixed: `@mustUse("it doesn't change the array")
+function sorted(xs: i64[]): i64[] {
+  return xs.toSorted();
+}
+
+function main() {
+  const xs = [3, 1, 2];
+  console.log(sorted(xs));
+}`,
+    },
+  },
   W0007: {
     title: "a throws clause nothing in the function can throw",
     long: {

@@ -1,5 +1,6 @@
 import { bodyOf, type Arenas, type InstanceId, type LocalId, type Instance, type Body } from "./arenas.fsh";
 import type { Tables } from "./compilation.fsh";
+import type { Type } from "./typing.fsh";
 import { CompileError } from "./diag.fsh";
 import { isTrue } from "./flow.fsh";
 import { walk, type AnyNode, type NodeSet } from "./nodes.fsh";
@@ -26,7 +27,7 @@ export function markGenerated(generated: Mut<Tables["generated"]>, root: AnyNode
 // them; every other node an instance's `locals` holds is a use of one. `broken`, `continued` and
 // `exhaustive` are the checker's: the targets a `break` leaves, the loops a `continue` repeats and
 // the switches whose cases cover what they test.
-export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, required: (b: Ref<Body>) => boolean, signed: (b: Ref<Body>) => boolean, broken: Ref<NodeSet<Stmt>>, continued: Ref<NodeSet<Stmt>>, exhaustive: Ref<NodeSet<Stmt>>): CompileError[] {
+export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, required: (b: Ref<Body>) => boolean, signed: (b: Ref<Body>) => boolean, mustUse: (t: Type) => string | undefined, broken: Ref<NodeSet<Stmt>>, continued: Ref<NodeSet<Stmt>>, exhaustive: Ref<NodeSet<Stmt>>): CompileError[] {
   let used = new Set<LocalId>();
   for (const id of compiled) {
     const i = tables.arenas.instanceOf(id);
@@ -74,6 +75,7 @@ export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, requi
   all = all.concat(blockingCalls(tables, compiled));
   all = all.concat(deprecatedCalls(tables, compiled));
   all = all.concat(unusedThrows(tables, compiled, signed));
+  all = all.concat(unusedResults(tables, compiled, mustUse));
   all.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
   return all;
 }
@@ -347,6 +349,34 @@ function unusedThrows(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, signed: 
     out.push(new CompileError("W0007", `${e.name} declares that it throws, but nothing in it can throw; ${fix}`, e.at.start, e.at.end));
   }
   return out;
+}
+
+// Each expression statement whose call, `new` or awaited call gives what `@mustUse` marks, as a
+// function, method or class, and drops it. `void` before it drops it on purpose, as in TypeScript.
+function unusedResults(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, mustUse: (t: Type) => string | undefined): CompileError[] {
+  let out = new Map<usize, CompileError>();
+  for (const id of compiled) {
+    const i = tables.arenas.instanceOf(id);
+    const b = bodyOf(tables.arenas, i);
+    if (inStd(tables, b.start) || tables.generated.has(b)) continue;
+    walk({ of: "stmts", node: b.body }, (n) => {
+      if (n.of !== "stmt" || n.node.kind !== "expr" || tables.discarded.has(n.node) || tables.generated.has(n.node)) return;
+      const awaited = n.node.expr.kind === "unary" && n.node.expr.op === "await";
+      const e: Ref<Expr> = n.node.expr.kind === "unary" && n.node.expr.op === "await" ? n.node.expr.operand : n.node.expr;
+      if (e.kind !== "call" && e.kind !== "new") return;
+      // A closure's calls are its own instance's, looked into on their own.
+      const callee = tables.arenas.instanceOf(i.calls.get(e));
+      if (callee === undefined) return;
+      const called = bodyOf(tables.arenas, callee);
+      const gives = awaited ? callee.returns : i.types.get(e) ?? callee.returns;
+      const typeNote = mustUse(gives);
+      const note = called.mustUse ?? typeNote;
+      if (note === undefined) return;
+      const what = called.mustUse !== undefined ? `the result of '${called.name}'` : e.kind === "new" ? `this new '${tables.typing.show(gives)}'` : `the '${tables.typing.show(gives)}' '${called.name}' gives`;
+      out.set(e.start, new CompileError("W0008", `${what} is dropped, but '@mustUse' says to use it${note !== "" ? `: ${note}` : ""}; use it, or write 'void' before the call to drop it on purpose`, e.start, e.end));
+    });
+  }
+  return [...out.values()];
 }
 
 // Whether an offset is in std: its prelude, or one of its modules.
