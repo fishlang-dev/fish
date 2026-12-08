@@ -1,5 +1,6 @@
 
-import { dirname, isAbsolute, resolve } from "std:path";
+import { dirname, isAbsolute, join, resolve } from "std:path";
+import { tmpdir } from "std:os";
 
 // A descriptor is read to its end from where it is. Standard input goes through readLine's
 // buffer, so what a line read took is still read here.
@@ -69,6 +70,57 @@ export function realpathSync(path: string): string throws IoError {
 @blocking
 export function mkdtempSync(prefix: string): string throws IoError {
   return dirTemp(prefix);
+}
+
+// A temporary file or directory, from mkdtempDisposableSync or tempFile, removed with all it holds
+// when dropped, as at the end of a `using` scope. A drop can't throw, so a failure to remove it then
+// is ignored; remove() throws it.
+export class TempPath {
+  readonly path: string;
+  #removed: boolean = false;
+  constructor(path: string) {
+    this.path = path;
+  }
+
+  remove(this: Mut<this>): void throws IoError {
+    if (this.#removed) return;
+    pathRemove(this.path, true, true);
+    this.#removed = true;
+  }
+
+  [Symbol.dispose](this: Mut<this>): void {
+    try {
+      this.remove();
+    } catch (_e) {}
+  }
+}
+
+@blocking
+export function mkdtempDisposableSync(prefix: string): TempPath throws IoError {
+  return new TempPath(dirTemp(prefix));
+}
+
+export type TempFileOptions = { dir?: string; prefix?: string; suffix?: string };
+
+// An empty file only this user can read or write, made in dir or os.tmpdir() and named prefix, six
+// random letters or digits, then suffix; a name already taken is drawn again.
+@blocking
+export function tempFile(options: TempFileOptions = {}): TempPath throws IoError {
+  const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+  const dir = options.dir ?? tmpdir();
+  let tries = 0;
+  while (true) {
+    let name = options.prefix ?? "tmp-";
+    for (let i = 0; i < 6; i++) name += letters.charAt(Math.floor(Math.random() * 62) as i64);
+    const path = join(dir, name + (options.suffix ?? ""));
+    try {
+      closeSync(openSync(path, "wx", 0o600));
+      return new TempPath(path);
+    } catch (e) {
+      tries++;
+      if (e.code !== "EEXIST" || tries >= 100) throw e;
+    }
+  }
 }
 
 export type RmOptions = { recursive?: boolean; force?: boolean };
