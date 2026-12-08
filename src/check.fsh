@@ -25,7 +25,7 @@ import { openParam, perInstance, PER_INSTANCE } from "./typefns.fsh";
 import { lowerDefaults, writtenName } from "./defaults.fsh";
 import { ASYNC_DISPOSE, cEnumMembers, DISPOSE, GIVEN_ERROR, GIVEN_RETURN, idOf, TypeSet, TypeMap, type InterfaceType, type ObjectType, type FutureType, type Field, type GeneratorType, isInteger, isNumeric, type ClassType, type ClosureType, type FunctionType, type Integer, type RefType, type Type, type Typing, type VariantType, type Bound, type LiteralType } from "./typing.fsh";
 import { unsupported, unsupportedDeclaration } from "./unsupported.fsh";
-import { hoistLocals, OBJECT_CLASS } from "./locals.fsh";
+import { hoistLocals, lowerClassExpressions, OBJECT_CLASS } from "./locals.fsh";
 import { localKeys, lowerKeysWith } from "./keys.fsh";
 import { lowerOverloads } from "./overloads.fsh";
 import { checkMoves, type Origin } from "./moves.fsh";
@@ -443,7 +443,9 @@ function privateMember(m: Ref<ClassMember>): boolean {
 // which can make `main` async.
 /** @throws {CompileError} */
 export function loweredFile(tables: Mut<Tables>, given: Stmt[], library: boolean): { statements: Stmt[]; fallback: string | undefined } {
-  let written = lowerOverloads(tables.ids, given);
+  let written = given;
+  lowerClassExpressions(written);
+  written = lowerOverloads(tables.ids, written);
   if (holdsNode({ of: "stmts", node: written }, (n) => (n.of === "expr" && n.node.kind === "ident" && TIMER_GLOBALS.has(n.node.name)) || (n.of === "classMember" && privateMember(n.node)) || (n.of === "expr" && n.node.kind === "member" && typeof n.node.name === "string" && n.node.name.startsWith("#")))) return { statements: [], fallback: "the file uses a timer or a private name" };
   if (tables.timerMains.size > 0 && !library) return { statements: [], fallback: "the program's main runs timers" };
   localKeys(written);
