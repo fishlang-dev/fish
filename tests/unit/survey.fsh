@@ -918,7 +918,7 @@ test("the report lists each Node built-in with its files and what replaces it", 
   const dir = project([
     ["a.ts", 'import { isatty } from "node:tty";\nimport { EventEmitter } from "node:events";\n'],
     ["b.ts", 'import tty from "node:tty";\nimport http from "node:http";\n'],
-    ["c.ts", 'import vm from "vm";\nimport net from "node:net";\nimport { createSocket } from "node:dgram";\n'],
+    ["c.ts", 'import vm from "vm";\nimport { createServer } from "node:net";\nimport { createSocket } from "node:dgram";\n'],
   ]);
   const r = survey(dir);
   list(builtinsOf(r), [
@@ -926,7 +926,7 @@ test("the report lists each Node built-in with its files and what replaces it", 
     "dgram 1 UdpSocket false",
     "events 1 EventTarget and EventEmitter true",
     "http 1 node:http server shim true",
-    "net 1 TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream false",
+    "net 1 std:net, for isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream false",
     "vm 1",
   ], "the built-ins");
   const text = formatReport(r);
@@ -935,7 +935,7 @@ test("the report lists each Node built-in with its files and what replaces it", 
     "  dgram               1 file   in std: UdpSocket",
     "  http                1 file   planned: node:http server shim",
     "  vm                  1 file   nothing planned",
-    "  net                 1 file   in std: TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream",
+    "  net                 1 file   in std: std:net, for isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream",
   ]) assert(text.includes(line), `missing ${line} in:\n${text}`);
   const out = cli(["survey", dir, "--json"]).out;
   try {
