@@ -354,7 +354,7 @@ export function buildLibrary(session: BuildSession, file: string, out: string, k
   const name = basename(out).replace(/^lib/, "").replace(/\.(a|so|dylib)$/, "");
   const dir = mkdtempSync(join(tmpdir(), "fishc-"));
   const fish = join(dir, "fish.o");
-  const optimize = release ? "-O2" : "-O0";
+  const optimize = target.opt !== undefined ? `-O${target.opt!}` : release ? "-O2" : "-O0";
   const none: string[] = [];
   const g = debug ? ["-g"] : [...none];
   // A library is never timed, so its objects are built within a session holding only the caches.
@@ -2589,6 +2589,8 @@ function cShimLines(ir: Ref<string[]>): string[] {
 // its sanitizers: at -O0, clang for AArch64 misreads large aggregates passed by value to an
 // address-sanitized function, so the program would quietly do something else.
 function optimization(release: boolean, target: Ref<Target>): string[] {
+  const level = target.opt;
+  if (level !== undefined) return level === "0" && withoutGlobalIsel(false, target) ? ["-O0", "-fno-global-isel"] : [`-O${level!}`];
   if (release) return target.size === true ? ["-Oz"] : ["-O2"];
   if (target.sanitize !== undefined) return ["-O1"];
   return withoutGlobalIsel(release, target) ? ["-O0", "-fno-global-isel"] : ["-O0"];
@@ -3732,6 +3734,7 @@ async function main(): Promise<void> {
           sbom: { type: "boolean" },
           release: { type: "boolean" },
           "release-size": { type: "boolean" },
+          opt: { type: "string" },
           "overflow-checks": { type: "boolean" },
           panic: { type: "string", default: "unwind" },
           link: { type: "string", multiple: true },
@@ -4415,6 +4418,9 @@ async function main(): Promise<void> {
   const release = values.release === true;
   const size = values["release-size"] === true;
   const leaks = values.leaks === true;
+  const opt = values.opt;
+  if (opt !== undefined && command !== "build") fail(`fishc ${command ?? ""}: '--opt' sets a build's optimization level; build with 'fishc build --opt=<level>'`);
+  if (opt !== undefined && !["0", "1", "2", "3", "s", "z"].includes(opt!)) fail(`fishc build: '--opt' takes 0, 1, 2, 3, s or z, not '${opt!}'`);
   if (size && command !== "build") fail(`fishc ${command ?? ""}: '--release=size' tunes a build's binary for size; build with 'fishc build --release=size'`);
   if (values.profile === true && values["heap-profile"] === true) fail(`fishc ${command ?? ""}: '--profile' and '--heap-profile' each instrument the program on their own; build with one of them`);
   if (values.leaks === true && values["heap-profile"] === true) fail(`fishc ${command ?? ""}: '--leaks' and '--heap-profile' each keep a header on every block; build with one of them`);
@@ -4682,7 +4688,7 @@ async function main(): Promise<void> {
       const base = values.static === true ? staticTarget(resolved) : resolved;
       const sanitized = sanitize !== undefined;
       const sanitizing = sanitize !== undefined ? sanitizedTarget(base, sanitize) : size ? sizeTarget(base) : base;
-      const placed: Target = { ...sanitizing, package: dirname(resolve(target!)) };
+      const placed: Target = { ...sanitizing, package: dirname(resolve(target!)), opt };
       const platform = linking(instrumenting ? withFlags(placed, [...PGO_INSTRUMENT]) : profiles.length > 0 ? withFlags(placed, pgoUse(profiles)) : placed);
       // A sanitizer's report names .fsh lines only when the program carries line tables.
       const debug = values.debug === true || sanitized;
