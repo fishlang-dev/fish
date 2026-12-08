@@ -423,6 +423,39 @@ test("a property's parameters need their types written, as types it can generate
   }
 });
 
+function parameterized(): string {
+  return `function main() {}
+test.each([[1, 2, 3], [2, 3, 5], [2, 2, 5]])("%i + %i is %i", (a: i64, b: i64, sum: i64) => {
+  assert(a + b === sum);
+});
+test.each(["a", "bc"])("%p has a length", (s) => {
+  assert(s.length > 0);
+});
+test.each([{ name: "ann", age: 3 }, { name: "bo", age: 4 }])("$name is $age", ({ name, age }) => {
+  assert(name.length > 1 && age > 2);
+});
+test.each([[1], [2, 20]])("case %# of %$ with a default", async (n: i64, m: i64 = 10) => {
+  assert(m === n * 10);
+}, { timeout: 5000 });
+`;
+}
+
+test("test.each runs its body once per case, each case a test named from its values", () => {
+  const root = scratch("fish-each-");
+  try {
+    const dir = pkg(root, "each", [["src/main.fsh", parameterized()]]);
+    const got = fishcTest(dir, []);
+    assert(got.code === 1, `the run's exit code: ${shown(got)}`);
+    for (const name of ["1 + 2 is 3", "2 + 3 is 5", '"a" has a length', '"bc" has a length', '"ann" is 3', '"bo" is 4', "case 0 of 1 with a default", "case 1 of 2 with a default"]) assert(got.out.includes(`ok src/main.fsh > ${name}\n`), `'${name}' passes:\n${shown(got)}`);
+    assert(got.out.includes("FAIL src/main.fsh > 2 + 2 is 5\n"), `the failing case:\n${shown(got)}`);
+    assert(got.out.includes("8 passed, 1 failed\n"), `the counts:\n${shown(got)}`);
+    const listed = fishcTest(dir, ["2 + 3"]);
+    assert(listed.out.includes("ok src/main.fsh > 2 + 3 is 5\n1 passed, 0 failed\n"), `a filter picks one case:\n${shown(listed)}`);
+  } finally {
+    removed(root);
+  }
+});
+
 function documentedLib(): string {
   return `/** Adds two numbers.
  *

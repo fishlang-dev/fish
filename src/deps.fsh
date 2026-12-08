@@ -58,6 +58,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["express-rate-limit", "hono-rate-limiter"], IN_STD("std:ratelimit's rateLimit"));
   add(m, ["@octokit/webhooks-methods", "svix", "standardwebhooks"], IN_STD("std:webhook's verifyWebhook and webhook"));
   add(m, ["express-session", "connect-redis", "hono-sessions"], IN_STD("std:session's session and req.session"));
+  add(m, ["csurf", "csrf-csrf", "@fastify/csrf-protection"], IN_STD("std:csrf's csrf and csrfToken"));
   add(m, ["cookie", "cookie-parser"], IN_STD("req.cookies and res.cookies"));
   add(m, ["serve-static", "@fastify/static", "koa-static", "sirv"], IN_STD("Router.static"));
   add(m, ["swagger-jsdoc", "@fastify/swagger", "@hono/zod-openapi", "hono-openapi", "@asteasolutions/zod-to-openapi", "tsoa"], IN_STD("fishc openapi and Router.openapi, from Router handlers that say their types"));
