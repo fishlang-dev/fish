@@ -613,6 +613,34 @@ int64_t fsh_rt_crypto_kdf(int64_t kind, const uint8_t *password, int64_t passwor
   return ok;
 }
 
+// Authenticated encryption with a 32-byte key and a 12-byte nonce: AES-256-GCM (0) or
+// ChaCha20-Poly1305 (1). Sealing writes length bytes of ciphertext then the 16-byte tag into out;
+// opening takes the tag from the 16 bytes after data's length bytes and writes the plaintext. 1 when
+// done, 0 when the tag doesn't match or OpenSSL refused. Data goes through in pieces EVP's int
+// lengths hold.
+int64_t fsh_rt_crypto_aead(int64_t which, int64_t seal, const uint8_t *key, const uint8_t *nonce, const uint8_t *aad, int64_t aad_length, const uint8_t *data, int64_t length, uint8_t *out) {
+  EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+  const EVP_CIPHER *cipher = which == 0 ? EVP_aes_256_gcm() : EVP_chacha20_poly1305();
+  int ok = ctx != NULL && EVP_CipherInit_ex(ctx, cipher, NULL, NULL, NULL, (int)seal) == 1
+    && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, 12, NULL) == 1
+    && EVP_CipherInit_ex(ctx, NULL, NULL, key, nonce, (int)seal) == 1;
+  if (ok && !seal) ok = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 16, (void *)(data + length)) == 1;
+  int n = 0;
+  for (int64_t at = 0; ok && at < aad_length; at += 1 << 30) {
+    int piece = (int)(aad_length - at < (1 << 30) ? aad_length - at : (1 << 30));
+    ok = EVP_CipherUpdate(ctx, NULL, &n, aad + at, piece) == 1;
+  }
+  for (int64_t at = 0; ok && at < length; at += 1 << 30) {
+    int piece = (int)(length - at < (1 << 30) ? length - at : (1 << 30));
+    ok = EVP_CipherUpdate(ctx, out + at, &n, data + at, piece) == 1 && n == piece;
+  }
+  ok = ok && EVP_CipherFinal_ex(ctx, out + length, &n) == 1;
+  if (ok && seal) ok = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 16, out + length) == 1;
+  EVP_CIPHER_CTX_free(ctx);
+  ERR_clear_error();
+  return ok;
+}
+
 // Why the crypto calls can't work: nothing, with OpenSSL linked.
 const char *fsh_rt_crypto_missing(void) {
   return "";

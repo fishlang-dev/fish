@@ -9,6 +9,9 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { CompileError, formatError } from "../../src/diag.fsh";
+import { callsTls, compile } from "../../src/main.fsh";
+import { cachedSession } from "../../src/mathlib.fsh";
 import { NATIVE, tlsStub } from "../../src/native.fsh";
 import { findBrotli, findOpenSsl, type OpenSsl, type Target } from "../../src/target.fsh";
 import { built, fishc, freePort, removed, root, same, scratch, text } from "./support.fsh";
@@ -173,4 +176,25 @@ test("the runtime without OpenSSL compiles, its TLS calls saying why", () => {
   assert(!text(clang.stderr).includes("error"), `clang's errors:\n${text(clang.stderr)}`);
   assert(clang.status === 0, `clang exited with ${clang.status ?? -1}`);
   removed(tmp);
+}, { timeout: 60_000 });
+
+// Whether the program compiled from `src` calls into OpenSSL, so its build links it.
+function linksOpenSsl(src: string): boolean {
+  const dir = scratch("fish-aead-");
+  const file = join(dir, "main.fsh");
+  write(file, src);
+  let calls = false;
+  try {
+    calls = callsTls([compile(cachedSession(), src, file)]);
+  } catch (e) {
+    assert(false, e instanceof CompileError ? formatError(e, file, src) : (e as { message: string }).message);
+  }
+  removed(dir);
+  return calls;
+}
+
+test("a program that only encrypts or only decrypts links OpenSSL", () => {
+  assert(linksOpenSsl('function main() { console.log(crypto.encrypt("aes-256-gcm", crypto.randomBytes(32), "x").length); }\n'), "encrypt links nothing");
+  assert(linksOpenSsl('import { decrypt, DecryptError } from "node:crypto";\nfunction main(): void throws DecryptError { console.log(decrypt("chacha20-poly1305", crypto.randomBytes(32), crypto.randomBytes(28)).length); }\n'), "decrypt links nothing");
+  assert(!linksOpenSsl('function main() { console.log(crypto.randomUUID().length); }\n'), "randomUUID links OpenSSL");
 }, { timeout: 60_000 });

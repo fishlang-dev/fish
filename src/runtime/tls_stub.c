@@ -37,6 +37,10 @@ int64_t fsh_rt_crypto_kdf(int64_t kind, const uint8_t *password, int64_t passwor
   return -2;
 }
 
+int64_t fsh_rt_crypto_aead(int64_t which, int64_t seal, const uint8_t *key, const uint8_t *nonce, const uint8_t *aad, int64_t aad_length, const uint8_t *data, int64_t length, uint8_t *out) {
+  return -2;
+}
+
 const char *fsh_rt_crypto_missing(void) {
   return FSH_STUB_REASON;
 }
