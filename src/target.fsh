@@ -30,7 +30,7 @@ export const isBareMetal = (triple: string) => triple === "thumbv7em-none-eabihf
 // with, when it isn't the one on PATH. `linker` is the one `--linker` chose, `system` for the
 // platform's own; left out, the fastest found is used. `size` optimizes a release build for size
 // rather than speed.
-export type Target = { triple: string; compile: string[]; link: string[]; ar: string; sanitize?: string; cc?: string; linker?: string; size?: boolean };
+export type Target = { triple: string; compile: string[]; link: string[]; ar: string; sanitize?: string; cc?: string; linker?: string; size?: boolean; allocator?: string };
 
 export const HOST_TARGET: Target = { triple: "", compile: [], link: [], ar: "ar" };
 
@@ -41,7 +41,7 @@ export function hostTarget(): Target {
 
 // A copy of `target` for a caller to own.
 export function copyTarget(target: Ref<Target>): Target {
-  return { triple: target.triple, compile: [...target.compile], link: [...target.link], ar: target.ar, sanitize: target.sanitize, cc: target.cc, linker: target.linker, size: target.size };
+  return { triple: target.triple, compile: [...target.compile], link: [...target.link], ar: target.ar, sanitize: target.sanitize, cc: target.cc, linker: target.linker, size: target.size, allocator: target.allocator };
 }
 
 export const LINKERS = ["system", "lld", "mold"];
@@ -505,6 +505,31 @@ export function findBrotli(target: Ref<Target>): OpenSsl {
   }
   if (existsSync("/usr/include/brotli/encode.h")) return { compile: [], link: [...BROTLI] };
   return { missing: "fishc build: brotli, in std:compress and std:zlib, needs libbrotlienc and libbrotlidec, which weren't found; install brotli (brew install brotli on macOS, apt install libbrotli-dev on Debian and Ubuntu, apk add brotli-dev on Alpine) and build the program again" };
+}
+
+export const ALLOCATORS = ["mimalloc", "jemalloc"];
+
+// The allocator `fsh_rt_alloc` is built over when `--allocator` names one: found as OpenSSL is,
+// through pkg-config, Homebrew's prefix or the system's headers, and only in the sysroot for
+// another target; or why it isn't there. jemalloc's header is jemalloc/jemalloc.h.
+export function findAllocator(target: Ref<Target>, name: string): OpenSsl {
+  const header = name === "jemalloc" ? join("jemalloc", "jemalloc.h") : "mimalloc.h";
+  const libs = [`-l${name}`];
+  const at = target.compile.indexOf("--sysroot");
+  const sysroot = at >= 0 ? target.compile[(at + 1) as usize] : undefined;
+  if (sysroot !== undefined || target.compile.includes("-target")) {
+    if (sysroot !== undefined && existsSync(join(sysroot, "usr", "include", header))) return { compile: [], link: libs };
+    const where = sysroot === undefined ? "no sysroot was given" : `the sysroot ${sysroot} has no ${name} headers`;
+    return { missing: `fishc build: '--allocator=${name}' needs ${name} built for ${target.triple}, and ${where}; install ${name}'s headers and libraries into a sysroot for that target and build the program again` };
+  }
+  const flags = pkgConfigFlags(name);
+  if (flags !== undefined) return { compile: flags.filter((f) => f.startsWith("-I")), link: flags.filter((f) => !f.startsWith("-I")) };
+  for (const dir of [`/opt/homebrew/opt/${name}`, `/usr/local/opt/${name}`]) {
+    if (existsSync(join(dir, "include", header))) return { compile: ["-I", join(dir, "include")], link: ["-L", join(dir, "lib"), ...libs] };
+  }
+  if (existsSync(join("/usr/include", header))) return { compile: [], link: libs };
+  const apt = name === "jemalloc" ? "libjemalloc-dev" : "libmimalloc-dev";
+  return { missing: `fishc build: '--allocator=${name}' needs ${name}, which wasn't found; install it (brew install ${name} on macOS, apt install ${apt} on Debian and Ubuntu, apk add ${name}-dev on Alpine) and build the program again` };
 }
 
 // The flags of a build instrumented for profile-guided optimization: running it writes
