@@ -222,6 +222,9 @@ export const STD_MODULES: Record<string, string> = {
   // create and validate, at most max out at once, an idle timeout, and guards that return values
   // when dropped.
   pool: readText("src/std/modules/pool.fsh"),
+  // Buffered reads and writes over any byte stream, imported as std:io: Reader and Writer, BufReader
+  // and BufWriter, and adapters for sockets, files and web streams.
+  io: readText("src/std/modules/io.fsh"),
   // Idempotency keys for a Router, imported as std:idempotency: first responses stored in process
   // memory and replayed.
   idempotency: readText("src/std/modules/idempotency.fsh"),
@@ -345,7 +348,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "date", "csv", "toml", "xml", "markdown", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "systemd", "test", "migrations", "testclient", "jobs"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "date", "csv", "toml", "xml", "markdown", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "systemd", "test", "migrations", "testclient", "jobs"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
