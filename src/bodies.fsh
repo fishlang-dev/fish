@@ -14,6 +14,7 @@ import { unsupported } from "./unsupported.fsh";
 import { hoistLocals, lowerObjectMethods } from "./locals.fsh";
 import { localKeys, lowerKeys, topKeys } from "./keys.fsh";
 import { lowerOverloads } from "./overloads.fsh";
+import { lowerRouterClients } from "./routeclient.fsh";
 import { type BodyId, type InstanceId, type LocalId, type Body, type Instance, type Local, type Raise } from "./arenas.fsh";
 import { ContextState, ExpressionsState, type Context } from "./context.fsh";
 
@@ -796,6 +797,7 @@ export function lowered(tables: Mut<Tables>, given: Stmt[], library: boolean): S
   if (misplaced.length > 0) throw new CompileError("E1103", misplaced[0]!.message, misplaced[0]!.start, misplaced[0]!.end);
   written = lowerOverloads(tables.ids, written);
   localKeys(written);
+  written = lowerRouterClients(tables.ids, written);
   written = lowerObjectMethods(tables.ids, written);
   const hoisted = hoistLocals(tables, written).hoisted;
   written = [...written, ...hoisted];

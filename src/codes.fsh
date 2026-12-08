@@ -719,6 +719,7 @@ async function main(): Promise<void> {
 }`,
     },
   },
+  E0512: { title: "a router client of something that isn't a router in sight" },
 
   E0601: {
     title: "a path that ends without giving a value",
