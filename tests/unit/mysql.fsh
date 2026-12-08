@@ -6,11 +6,11 @@ import { built, removed, same, scratch, text } from "./support.fsh";
 // A temporary table, so nothing outlives the connection; the pool is held to one connection, which
 // a temporary table needs.
 function program(): string {
-  return `import { Pool, MysqlError } from "std:mysql";
+  return `import { Pool, MysqlError, RowError } from "std:mysql";
 
 type Row = { id: i64; name: string; note: string | null; ok: boolean; score: f64; raw: u8[]; price: string };
 
-async function main(): Promise<void> throws IoError | AbortError | TypeError | MysqlError {
+async function main(): Promise<void> throws IoError | AbortError | TypeError | MysqlError | RowError {
   const url = process.argv[2];
   const pool = await Pool.connect(url + (url.includes("?") ? "&" : "?") + "max=1");
   await pool.exec("CREATE TEMPORARY TABLE fish_items (id BIGINT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(50) NOT NULL, note TEXT, ok BOOLEAN NOT NULL, score DOUBLE NOT NULL, raw VARBINARY(10) NOT NULL, price DECIMAL(10, 2) NOT NULL)");
