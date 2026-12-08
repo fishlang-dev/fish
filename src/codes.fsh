@@ -966,24 +966,25 @@ status")', says why it matters. It is a warning, so the program still builds.
 Rust's '#[must_use]' is the same mark.
 
 To fix it, use the result, or write 'void' before the call to drop it on purpose.`,
-      example: `@mustUse("it doesn't change the array")
-function sorted(xs: i64[]): i64[] {
-  return xs.toSorted();
+      example: `@mustUse("it doesn't change n")
+function doubled(n: i64): i64 {
+  return n * 2;
 }
 
 function main() {
-  const xs = [3, 1, 2];
-  sorted(xs);
-  console.log(xs);
+  let n = 3;
+  doubled(n);
+  console.log(n);
 }`,
-      fixed: `@mustUse("it doesn't change the array")
-function sorted(xs: i64[]): i64[] {
-  return xs.toSorted();
+      fixed: `@mustUse("it doesn't change n")
+function doubled(n: i64): i64 {
+  return n * 2;
 }
 
 function main() {
-  const xs = [3, 1, 2];
-  console.log(sorted(xs));
+  let n = 3;
+  n = doubled(n);
+  console.log(n);
 }`,
     },
   },
