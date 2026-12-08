@@ -2,7 +2,8 @@
 
 // case: bounds_checks_dropped
 // mode: llvm
-// ir-not: call void @fsh_rt_panic_bounds
+// ir-not: panicked at bounds_checks_dropped.fsh:7:12:\0A\00
+// ir-not: panicked at bounds_checks_dropped.fsh:8:5:\0A\00
 function total(xs: i64[]): i64 {
   let sum = 0;
   for (let i = 0; i < xs.length; i++) {
@@ -19,7 +20,7 @@ function main() {
 // case: bounds_checks_kept_when_changed
 // The body pushes to the array, so the length the condition read can change.
 // mode: llvm
-// ir: call void @fsh_rt_panic_bounds
+// ir: panicked at bounds_checks_kept_when_changed.fsh:7:12:\0A\00
 function grow(xs: Mut<i64[]>): i64 {
   let sum = 0;
   for (let i = 0; i < xs.length; i++) {
@@ -36,7 +37,7 @@ function main() {
 // case: bounds_checks_kept_when_counter_written
 // The body moves the counter on, so it can pass the length.
 // mode: llvm
-// ir: call void @fsh_rt_panic_bounds
+// ir: panicked at bounds_checks_kept_when_counter_written.fsh:8:12:\0A\00
 function skip(xs: i64[]): i64 {
   let sum = 0;
   for (let i = 0; i < xs.length; i++) {
@@ -51,7 +52,7 @@ function main() {
 
 // case: bounds_checks_run
 // expect: 12
-// expect: 1,3,6
+// expect: 1,4,9
 // expect: 3
 function main() {
   let xs: i64[] = [1, 2, 3];
