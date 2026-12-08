@@ -115,7 +115,7 @@ export type ObjectType = Brand<usize, "object">;
 // as a C struct, its fields in declaration order with C's alignment, and lets it cross to C by value.
 // `rust`: the Rust type a class a Rust module declares stands for. An abstract class only ever
 // exists embedded in a concrete one, so it is never a value's type.
-export type ClassRecord = { kind: "class"; name: string; fields: Field[]; base?: ClassType; generic?: { name: string; args: Type[] }; rust?: RustClass; abstract?: true; disposes?: true; c?: true; copy?: true };
+export type ClassRecord = { kind: "class"; name: string; fields: Field[]; base?: ClassType; generic?: { name: string; args: Type[] }; rust?: RustClass; abstract?: true; disposes?: true; c?: true; copy?: true; hash?: true };
 export type ClassType = Brand<usize, "class">;
 
 // An interface is a trait: fields and method signatures that any value with those members
@@ -2967,6 +2967,18 @@ export class Typing {
 
   private variants = new Map<string, VariantType>();
   private variantIds = new TypeMap<VariantType, usize>();
+  private hashedEnums = new Set<usize>();
+
+  // Marks the enum declared with `id` as deriving Hash, which makes its values keys.
+  hashEnum(this: Mut<this>, id: usize): void {
+    this.hashedEnums.add(id);
+  }
+
+  // Whether a variant's enum derives Hash.
+  hashed(t: VariantType): boolean {
+    const id = this.variantIds.get(t);
+    return id !== undefined && this.hashedEnums.has(id);
+  }
 
   // Whether a value of `t` holds a reference anywhere, which only lifetimes could keep valid. A
   // class met again inside itself adds nothing; one that contains itself is refused elsewhere.

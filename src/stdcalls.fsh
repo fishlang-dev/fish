@@ -22,6 +22,7 @@ import { Invocation } from "./invocation.fsh";
 import { Glue } from "./glue.fsh";
 import { Constants } from "./constants.fsh";
 import { Rendering } from "./rendering.fsh";
+import { simpleKey } from "./typefns.fsh";
 
 // std's calls: files and processes, the methods of std's values and strings, panics and bounds,
 // and kept names.
@@ -675,7 +676,11 @@ export class StdCalls<H extends CodegenHost> {
         const bits = this.cells().keyBits(v, key);
         const strings = this.host.tables.typing.lower(key) === "string" ? 1 : 0;
         const made = this.host.temp();
-        this.host.emit(`${made} = call i64 @fsh_rt_key_hash(i64 ${bits}, i32 ${strings})`);
+        if (simpleKey(this.host.tables.typing, key)) this.host.emit(`${made} = call i64 @fsh_rt_key_hash(i64 ${bits}, i32 ${strings})`);
+        else {
+          const [hash] = this.cells().keyFunctions(key);
+          this.host.emit(`${made} = call i64 @fsh_rt_key_hash_by(i64 ${bits}, ptr ${hash})`);
+        }
         return made;
       }
       if (e.callee.kind === "ident" && e.callee.name === "nowMs" && !this.host.cur().calls.has(e)) {
