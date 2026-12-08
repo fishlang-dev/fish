@@ -44,6 +44,29 @@ export class Statements<H extends CodegenHost> {
     return this.host.resuming !== undefined ? `%loop${this.host.cur().frame!.loops.get(s)! + i}` : this.host.alloca(type);
   }
 
+  // Where a loop comes round in an async function, the task may stop for others to run, as at
+  // an `await`, and go on from here at a later poll: the move check marked the loops where
+  // nothing lent would be held over the stop.
+  preempt(this: Mut<this>, s: Ref<Stmt>): void {
+    const preempts = this.host.cur().preempts;
+    if (this.host.resuming === undefined || preempts === undefined || !preempts.has(s.id)) return;
+    const [asked, stop] = [this.host.temp(), this.host.temp()];
+    const [stopping, going] = [this.host.label(), this.host.label()];
+    this.host.emit(`${asked} = call i32 @fsh_rt_preempt()`);
+    this.host.emit(`${stop} = icmp ne i32 ${asked}, 0`);
+    this.host.emit(`br i1 ${stop}, label %${stopping}, label %${going}`);
+    this.host.startBlock(stopping);
+    this.host.resumeAt(going);
+    const resumed = this.host.resuming!.resumes.length;
+    this.host.emit("call void @fsh_rt_wake(ptr %cx)");
+    this.host.emit(`store i32 ${resumed}, ptr %state`);
+    const resultType = this.futures().resultType(this.host.current);
+    const poll = this.futures().pollOf(this.host.current);
+    const pending = this.futures().polled(poll, 0);
+    this.host.emit(`ret ${resultType} ${pending}`);
+    this.host.startBlock(going);
+  }
+
   // `for...of` over a fixed array: each element where it lives, as an array's loop gives them;
   // a temporary is held in a slot of the loop's own.
   fixedLoop(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, type: FixedType) {
@@ -640,6 +663,7 @@ export class Statements<H extends CodegenHost> {
         const end = this.host.label();
         this.host.emit(`br label %${test}`);
         this.host.startBlock(test);
+        this.preempt(s);
         const cond = this.host.value(s.cond, false);
         this.transfers().settle();
         this.numbers().branchOn(s.cond, cond, loop, end);
@@ -659,6 +683,7 @@ export class Statements<H extends CodegenHost> {
         const [test, loop, next, end] = [this.host.label(), this.host.label(), this.host.label(), this.host.label()];
         this.host.emit(`br label %${test}`);
         this.host.startBlock(test);
+        this.preempt(s);
         const cond = s.test !== undefined ? this.host.value(s.test, false) : undefined;
         this.transfers().settle();
         if (s.test !== undefined && cond !== undefined && cond !== "") this.numbers().branchOn(s.test, cond, loop, end);
@@ -736,6 +761,7 @@ export class Statements<H extends CodegenHost> {
         const [test, loop, next, end] = [this.host.label(), this.host.label(), this.host.label(), this.host.label()];
         this.host.emit(`br label %${test}`);
         this.host.startBlock(test);
+        this.preempt(s);
         const [i, more, array, length, data] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
         this.host.emit(`${i} = load i64, ptr ${counter}`);
         this.host.emit(`${array} = load ${ARRAY}, ptr ${held}`);
@@ -789,6 +815,7 @@ export class Statements<H extends CodegenHost> {
         this.transfers().scoped(s.body);
         this.host.emit(`br label %${test}`);
         this.host.startBlock(test);
+        this.preempt(s);
         const cond = this.host.value(s.cond, false);
         this.transfers().settle();
         this.numbers().branchOn(s.cond, cond, loop, end);

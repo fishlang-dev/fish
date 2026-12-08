@@ -149,12 +149,12 @@ function sharedParam(p: Ref<Param>): boolean {
 }
 
 /** @throws {CompileError} */
-export function checkMoves<T extends Tables, B extends Body, I extends Instance>(tables: Mut<T>, f: Ref<B>, instance: Ref<I>, origins: Origin[]): { captures: Set<LocalId>; consumes: Set<usize>; keeps: boolean } {
+export function checkMoves<T extends Tables, B extends Body, I extends Instance>(tables: Mut<T>, f: Ref<B>, instance: Ref<I>, origins: Origin[]): { captures: Set<LocalId>; consumes: Set<usize>; keeps: boolean; preempts: Set<usize> } {
   let cx = new MoveCx<T, B, I>(tables, f, instance);
   let checker = new MoveChecker<T, B, I>(cx, origins);
   checker.run(cx);
   if (checker.placeFaults.first !== undefined) throw checker.placeFaults.first;
-  return { captures: checker.movedOut, consumes: checker.consumed, keeps: checker.keepsInThis };
+  return { captures: checker.movedOut, consumes: checker.consumed, keeps: checker.keepsInThis, preempts: checker.preempts };
 }
 
 // Generic over its tables, body and instance, since a parameter of an object type stands for
@@ -216,6 +216,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   copied = new Set<usize>();
   // Whether the body stores a value holding references into `this`.
   keepsInThis = false;
+  // An async function's loops whose back-edges lend nothing, so a task may stop there.
+  preempts = new Set<usize>();
   // Active fresh `match` expressions whose temporary subject is dropped when the match ends.
   matchTemps: { place: string; start: usize; end: usize }[] = [];
 
@@ -782,6 +784,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       else if (s.kind === "for" && s.update !== undefined) this.expr(cx, s.update, undefined, true);
       leaving = join(leaving, (this.exits.get(s.id) ?? null));
       const after = join(this.state, null);
+      const quiet = this.preemptible(cx, s.end - 1);
       this.state = leaving;
       // However the loop ended, `break` included, its variables are gone.
       const gone6 = this.scoped(cx, s);
@@ -792,11 +795,22 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const next = join(back, this.state);
       if (same(next, back)) {
         this.passes.delete(s.id);
+        // An enclosing loop's later pass may lend more here, and decides.
+        if (quiet) this.preempts.add(s.id);
+        else this.preempts.delete(s.id);
         this.state = left;
         return;
       }
       back = next;
     }
+  }
+
+  // Whether a task may stop at a loop's back-edge, at `at`, to let others run: in a written async
+  // function, not a generator, with nothing lent that is used after.
+  preemptible(cx: Ref<MoveCx<T, B, I>>, at: usize): boolean {
+    if (this.state === null || cx.f.async !== true || cx.f.generator === true || cx.f.start >= STD_BASE) return false;
+    for (const loan of this.state.loans.values()) if (this.live(cx, loan, at)) return false;
+    return true;
   }
 
   // Runs a loop's condition, giving the state the loop leaves in when it is false: none for a
