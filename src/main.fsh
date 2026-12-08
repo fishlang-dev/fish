@@ -37,6 +37,7 @@ import { EXERCISES, exerciseText, FOLDER } from "./learn.fsh";
 import { commandNamed, completionScript, helpOf, overview, usageOf, VERSION } from "./commands.fsh";
 import { documented, indexPage, modulePage, pageName, type Documented } from "./docs.fsh";
 import { displayFixPath, fixProgram } from "./fix.fsh";
+import { benchHarnessMain, liftBenches, type Bench } from "./benches.fsh";
 import { formatReproducer, fuzzHarnessImports, fuzzHarnessMain, liftFuzz, shellQuote, type FuzzTarget } from "./fuzz.fsh";
 import { explainChecked, serveLsp } from "./lsp.fsh";
 import { directive, fix, migrations, REJECTS, RULES, type Imported } from "./migrate.fsh";
@@ -1931,6 +1932,90 @@ async function runFuzz(session: BuildSession, dir: string, files: Ref<string[]>,
   stopTests(running);
   rmSync(scratch, { recursive: true, force: true });
   return code;
+}
+
+// Builds the benchmarks of `files`, `.fsh` files under `dir`, optimized as a release build is, into
+// one program at `out` and gives them, each named by its file relative to `dir`. With `list`, or
+// with no benchmarks, nothing is built. The harness is read as the package's manifest, or for a file
+// outside any package as a file of its own in a scratch directory, as `fishc fuzz` reads its own.
+/** @throws {CompileError | Error | IoError | JsonError} */
+function buildBenches(session: BuildSession, dir: string, files: Ref<string[]>, out: string, list: boolean): Bench[] {
+  const realDir = realpathSync(dir);
+  let paths: string[] = [];
+  for (const f of files) paths.push(realpathSync(f));
+  const manifest = findManifest(realDir);
+  const scratchDir = manifest === undefined ? realpathSync(mkdtempSync(join(tmpdir(), "fishc-bench-h-"))) : undefined;
+  const harnessDir = manifest !== undefined ? realpathSync(dirname(manifest!)) : scratchDir!;
+  const entry = manifest !== undefined ? realpathSync(manifest!) : join(scratchDir!, "harness.fsh");
+  const src = harnessImports(harnessDir, [...paths]);
+  try {
+    if (scratchDir !== undefined) writeFileSync(entry, src);
+    let { core, caches } = apart(session);
+    let compilation = newCompilation(core);
+    let loaded = load(compilation, entry, src);
+    let benches: Bench[] = [];
+    let program: Stmt[] = [];
+    try {
+      const lifted = liftBenches(compilation, loaded.modules, paths);
+      for (const b of lifted) benches.push({ name: b.name, module: { file: relative(realDir, b.module.path), path: b.module.path }, index: b.index });
+      if (benches.length === 0 || list) return benches;
+      hideMains(compilation, loaded.modules);
+      let main = benchHarnessMain(compilation.ids, benches, loaded.modules);
+      while (main.length > 0) loaded.modules[0]!.statements.push(main.shift()!);
+      program = expanded(compilation, loaded, false);
+    } catch (e) {
+      if (e instanceof CompileError) throw sourced(e, copyNames(compilation.names), loaded.sources);
+      throw e;
+    }
+    const checked = checkedProgram(compilation, program, false, loaded.sources).checked;
+    const sources = [...loaded.sources];
+    const made = generated(checked, loaded, { src, file: entry, release: true, panic: "abort", sources, harness: true, debug: false });
+    const shim = rustShim(made.loaded.rust, made.checked);
+    const host = hostTarget();
+    const split = parts(made.ir, partSymbols(made.ir, made.checked, true, false), true, host, false);
+    let building = together(made.checked.tables.session, caches);
+    let known = new Map<string, string[]>();
+    linked(building, nativesOf(made.ir, true, host, false), { cached: split.cached, program: split.program }, out, true, [], shim, host, false, false, known);
+    return benches;
+  } finally {
+    if (scratchDir !== undefined) rmSync(scratchDir!, { recursive: true, force: true });
+  }
+}
+
+// Runs the benchmarks of `files` whose name holds `filter`, or all of them, one after another in one
+// optimized build, each printing its statistics; with `list`, only names them. Gives the exit code.
+/** @throws {Error | IoError | JsonError} */
+function runBenches(session: BuildSession, dir: string, files: Ref<string[]>, filter: string | undefined, list: boolean): i64 {
+  const scratch = mkdtempSync(join(tmpdir(), "fishc-bench-"));
+  try {
+    const binary = join(scratch, "benches");
+    let benches: Bench[] = [];
+    try {
+      benches = buildBenches(session, dir, files, binary, list);
+    } catch (e) {
+      if (e instanceof CompileError) {
+        console.error(painted(e, relative(process.cwd(), join(dir, "__fish_bench__.fsh")), ""));
+        return 1;
+      }
+      throw e;
+    }
+    if (benches.length === 0) {
+      console.log("no benchmarks found");
+      return 0;
+    }
+    const chosen = filter === undefined ? benches : benches.filter((b) => b.name.includes(filter!));
+    if (chosen.length === 0) {
+      console.error(`fishc bench: no benchmark's name contains '${filter ?? ""}'`);
+      return 1;
+    }
+    if (list) {
+      for (const b of chosen) console.log(`${b.module.file} > ${b.name}`);
+      return 0;
+    }
+    return ranProgram(binary, chosen.map((b) => String(b.index)));
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 }
 
 // Lints the TS-compat files among `paths`, a directory standing for its `.fsh` files as for
@@ -4026,6 +4111,37 @@ async function main(): Promise<void> {
     try {
       const code = await runFuzz(sessionFor(), dir, files, filter, isFile, isFile ? first : undefined, options);
       process.exit(code);
+    } catch (e) {
+      console.error((e as { message: string }).message);
+      process.exit(1);
+    }
+  }
+  if (command === "bench") {
+    const usage = usageOf("bench");
+    if (positionals.length > 3 || flags.some((k) => k !== "panic" && k !== "list") || values.panic !== "unwind") fail(usage);
+    const first = positionals.length > 1 ? positionals[1] : undefined;
+    const second = positionals.length > 2 ? positionals[2] : undefined;
+    const isFile = first !== undefined && first.endsWith(".fsh");
+    if (!isFile && second !== undefined) fail(usage);
+    let dir = "";
+    let files: string[] = [];
+    let filter: string | undefined = undefined;
+    if (isFile) {
+      if (!existsSync(first!) || !statSync(first!).isFile()) fail(`fishc bench: can't find file '${first!}'`);
+      const full = resolve(first!);
+      dir = dirname(full);
+      files = [full];
+      filter = second;
+    } else {
+      const found = findManifest(process.cwd()) ?? fail(`fishc bench: no ${MANIFEST} here or in any directory above; give a .fsh file or run inside a package`);
+      dir = dirname(found!);
+      let problems: string[] = [];
+      files = fishFiles(dir, problems);
+      for (const message of problems) console.error(message.replace(/^fishc fmt/, "fishc bench"));
+      filter = first;
+    }
+    try {
+      process.exit(runBenches(sessionFor(), dir, files, filter, values.list === true));
     } catch (e) {
       console.error((e as { message: string }).message);
       process.exit(1);
