@@ -69,7 +69,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["marked", "markdown-it"], PLANNED("Markdown to HTML"));
   add(m, ["sanitize-html", "dompurify"], PLANNED("HTML sanitization"));
   add(m, ["decimal.js", "big.js", "bignumber.js"], IN_STD("std:decimal's Decimal"));
-  add(m, ["csv-parse", "papaparse"], PLANNED("CSV reading and writing"));
+  add(m, ["csv-parse", "csv-stringify", "papaparse"], IN_STD("std:csv's parseCsv<Row>, toCsv and CsvReader"));
   m.set("nodemailer", IN_STD("std:smtp's createTransport and sendMail"));
   m.set("eventemitter3", PLANNED("EventTarget and EventEmitter"));
   add(m, ["inquirer", "prompts"], PLANNED("Interactive prompts"));

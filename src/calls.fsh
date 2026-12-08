@@ -9,18 +9,19 @@ import type { Expr, Param, Span, TypeNode } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { fields } from "./resolve.fsh";
 import { ASYNC_DISPOSE, DISPOSE, ITERATOR, isNumeric, type DynType, type InterfaceType, type Typing } from "./typing.fsh";
-import type { DynRecord, ArrayType, Bound, ClassType, ClosureType, FunctionType, ObjectType, RefType, Type } from "./typing.fsh";
+import type { DynRecord, ArrayType, Bound, ClassType, ClosureType, Field, FunctionType, ObjectType, RefType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { isIteratorKey } from "./keys.fsh";
 import { STD_BASE } from "./std.fsh";
 import { parseArgsArgs, typedParseArgs, writtenFields } from "./parseargs.fsh";
 import { loadEnvCall } from "./loadenv.fsh";
+import { objectsCall, parseCsvCall, recordsCall } from "./csv.fsh";
 import { holesOf, quoted } from "./quote.fsh";
 import { holdsNull } from "./defaults.fsh";
 import type { BodyId, LocalId, Body } from "./arenas.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneParam, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
-import { ARGUMENT_MISMATCH, type Call, type Context, arity, genericIn, boundFunction, callNode, cloneElements, cloneTypeNodes, disposedByHand, isArray, isRefType, keyText, kindOf, notByHand, optionalFunction, printable, recOf, stringLike, unformattable, withArgs, constParams } from "./context.fsh";
+import { ARGUMENT_MISMATCH, type Call, type Context, arity, renumbered, spanned, genericIn, boundFunction, callNode, cloneElements, cloneTypeNodes, disposedByHand, isArray, isRefType, keyText, kindOf, notByHand, optionalFunction, printable, recOf, stringLike, unformattable, withArgs, constParams } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -221,6 +222,9 @@ export class Calls<C extends Context> {
       const made = tb.rewrites.replace(e, loadEnvCall(tb.ids, e, members, target.name));
       return { type: this.ctx.value(made), what: "'loadEnv'" };
     }
+    // std:csv's `parseCsv<Row>(text)` and `toCsv(rows)` read and write by the fields of the rows' type.
+    const csv = target !== undefined && stdModuleAt(this.ctx.tables().files, target.start) === "std:csv" ? target.name.replace(/-fsh\d+$/, "") : undefined;
+    if (csv === "parseCsv" || csv === "toCsv") return this.csvCall(e, csv!, target!.name);
     // `parseArgs(config)` calls std's port with the arguments its literal says, once.
     if (util === "parseArgs" && !this.ctx.view().parsedArgs.has(e)) {
       if (e.optional) throw new CompileError("E0505", "'parseArgs' is always there, so it is called without '?.'", e.start, e.end);
@@ -232,6 +236,56 @@ export class Calls<C extends Context> {
     }
     return this.calleeUtil(e, target?.bodyId, util);
   }
+  // `parseCsv<Row>(text)` as std's reader of the rows' fields, and `toCsv(rows)` as std's writer of
+  // string-array records or of the fields of objects or instances: an object type's in its sorted
+  // order, as `Object.keys` gives them, an instance's public ones in declaration order.
+  /** @throws {CompileError} */
+  private csvCall(this: Mut<this>, e: Ref<Call>, which: string, stub: string): { type: Type; what: string } {
+    const what = `'${which}'`;
+    if (e.optional) throw new CompileError("E0505", `${what} is always there, so it is called without '?.'`, e.start, e.end);
+    if (which === "parseCsv") {
+      if (e.typeArgs.length !== 1) throw new CompileError("E0504", "'parseCsv' takes the row type as its type argument, as in parseCsv<Row>(text)", e.start, e.end);
+      const members = writtenFields(e.typeArgs[0]!, this.ctx.decls(), "'parseCsv<Row>(text)'");
+      const tb = this.ctx.tables();
+      const made = tb.rewrites.replace(e, parseCsvCall(tb.ids, e, members, stub));
+      return { type: this.ctx.value(made), what };
+    }
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw new CompileError("E0504", "'toCsv' takes the rows to write", e.start, e.end);
+    const rows: Ref<Expr> = e.args[0]!;
+    const probe = spanned(renumbered(cloneExpr(rows), this.ctx.tables().ids), rows);
+    const read = this.ctx.read(probe);
+    let held = this.ctx.tables().typing.unfolded(read);
+    const ref = recOf(this.typing(), held);
+    if (ref?.kind === "ref") held = ref.to;
+    const array = recOf(this.typing(), held);
+    if (array?.kind !== "array") throw new CompileError("E0504", `'toCsv' writes an array of rows, not '${this.typing().show(held)}'`, rows.start, rows.end);
+    const element = array.element;
+    const inner = recOf(this.typing(), element);
+    if (inner?.kind === "array" && inner.element === "string") {
+      const tb = this.ctx.tables();
+      const made = tb.rewrites.replace(e, recordsCall(tb.ids, e, stub));
+      return { type: this.ctx.value(made), what };
+    }
+    let all: Field[] = [];
+    if (inner?.kind === "object" && !this.typing().isTuple(element)) for (const f of inner.fields) all.push({ ...f });
+    else if (inner?.kind === "class") all = this.typing().allFields(element as ClassType);
+    else throw new CompileError("E0504", `'toCsv' writes rows that are objects, class instances or string arrays, not '${this.typing().show(element)}'`, rows.start, rows.end);
+    let fields: Field[] = [];
+    let optional: boolean[] = [];
+    for (const f of all) {
+      if ((f.access ?? "public") !== "public") continue;
+      const present = this.ctx.tables().typing.withoutNull(f.type);
+      const base = this.typing().widenLet(present);
+      if (base !== "string" && base !== "boolean" && !isNumeric(base)) throw new CompileError("E0504", `'toCsv' writes fields that are strings, booleans or numbers, or their Options; '${f.name}' is '${this.typing().show(f.type)}'`, rows.start, rows.end);
+      optional.push(this.typing().isOption(f.type));
+      fields.push({ ...f });
+    }
+    if (fields.length === 0) throw new CompileError("E0504", `'${this.typing().show(element)}' has no public fields, so 'toCsv' would write no columns`, rows.start, rows.end);
+    const tb = this.ctx.tables();
+    const made = tb.rewrites.replace(e, objectsCall(tb.ids, e, fields, optional, stub));
+    return { type: this.ctx.value(made), what };
+  }
+
 
   // A package's function declared with several signatures is checked against the first that
   // takes the arguments, as TypeScript picks one; an overloaded function against its overloads.
