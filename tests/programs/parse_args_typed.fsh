@@ -91,7 +91,9 @@ function main() {
 // expect:   remove-many  Remove files.
 // expect: 
 // expect: Options:
-// expect:   -h, --help  Show this help
+// expect:   --completions <shell>  Print a bash, zsh or fish completion script
+// expect:   --man                  Print a man page
+// expect:   -h, --help             Show this help
 import { parseArgs } from "node:util";
 /** Add a file. */
 type Add = { op: "add"; name: string };
@@ -174,4 +176,230 @@ function main() {
 import { parseArgs } from "node:util";
 function main() {
   const c = parseArgs<{ command: "Add" } | { command: "remove" }>();
+}
+// case: parse_args_completions_bash
+// args: "--completions"
+// args: "bash"
+// expect: # parse_args_typed.fsh_parse_args_completions_bash completions for bash: source this file, or save it as parse_args_typed.fsh_parse_args_completions_bash in bash-completion's completions directory.
+// expect: _parse_args_typed_fsh_parse_args_completions_bash() {
+// expect:   local cur="${COMP_WORDS[COMP_CWORD]}" flags=""
+// expect:   [[ "$cur" == -* ]] && COMPREPLY=($(compgen -W '--verbose --to -h --help --completions --man' -- "$cur"))
+// expect:   return 0
+// expect: }
+// expect: complete -o default -F _parse_args_typed_fsh_parse_args_completions_bash parse_args_typed.fsh_parse_args_completions_bash
+import { parseArgs } from "node:util";
+/** Copy files somewhere. */
+type Options = {
+  /** Say more. */
+  verbose: boolean;
+  /** Where it's copied to. */
+  to: string;
+  positionals: string[];
+};
+function main() {
+  const o = parseArgs<Options>();
+}
+// case: parse_args_completions_zsh
+// args: "--completions"
+// args: "zsh"
+// expect: #compdef parse_args_typed.fsh_parse_args_completions_zsh
+// expect: # parse_args_typed.fsh_parse_args_completions_zsh completions for zsh: save this file as _parse_args_typed.fsh_parse_args_completions_zsh in a directory on $fpath.
+// expect: _parse_args_typed_fsh_parse_args_completions_zsh() {
+// expect:   _arguments -s '--verbose[Say more.]' '--to[Where it'\''s copied to.]:text:' '(- *)'{-h,--help}'[Show this help]' '(- *)--completions[Print a completion script]:shell:(bash zsh fish)' '(- *)--man[Print a man page]' '*:file:_files'
+// expect: }
+// expect: if [[ $funcstack[1] == _parse_args_typed_fsh_parse_args_completions_zsh ]]; then _parse_args_typed_fsh_parse_args_completions_zsh "$@"; else compdef _parse_args_typed_fsh_parse_args_completions_zsh parse_args_typed.fsh_parse_args_completions_zsh; fi
+import { parseArgs } from "node:util";
+/** Copy files somewhere. */
+type Options = {
+  /** Say more. */
+  verbose: boolean;
+  /** Where it's copied to. */
+  to: string;
+  positionals: string[];
+};
+function main() {
+  const o = parseArgs<Options>();
+}
+// case: parse_args_completions_fish
+// args: "--completions"
+// args: "fish"
+// expect: # parse_args_typed.fsh_parse_args_completions_fish completions for fish: save this file as parse_args_typed.fsh_parse_args_completions_fish.fish in ~/.config/fish/completions.
+// expect: complete -c parse_args_typed.fsh_parse_args_completions_fish -l completions -x -a 'bash zsh fish' -d 'Print a completion script'
+// expect: complete -c parse_args_typed.fsh_parse_args_completions_fish -l man -d 'Print a man page'
+// expect: complete -c parse_args_typed.fsh_parse_args_completions_fish -l verbose -d 'Say more.'
+// expect: complete -c parse_args_typed.fsh_parse_args_completions_fish -l to -r -d 'Where it'\''s copied to.'
+// expect: complete -c parse_args_typed.fsh_parse_args_completions_fish -s h -l help -d 'Show this help'
+import { parseArgs } from "node:util";
+/** Copy files somewhere. */
+type Options = {
+  /** Say more. */
+  verbose: boolean;
+  /** Where it's copied to. */
+  to: string;
+  positionals: string[];
+};
+function main() {
+  const o = parseArgs<Options>();
+}
+// case: parse_args_completions_commands_bash
+// args: "--completions=bash"
+// expect: # parse_args_typed.fsh_parse_args_completions_commands_bash completions for bash: source this file, or save it as parse_args_typed.fsh_parse_args_completions_commands_bash in bash-completion's completions directory.
+// expect: _parse_args_typed_fsh_parse_args_completions_commands_bash() {
+// expect:   local cur="${COMP_WORDS[COMP_CWORD]}" flags=""
+// expect:   if [ "$COMP_CWORD" -eq 1 ]; then
+// expect:     COMPREPLY=($(compgen -W 'add remove -h --help --completions --man' -- "$cur"))
+// expect:     return
+// expect:   fi
+// expect:   case "${COMP_WORDS[1]}" in
+// expect:     add) flags='--name --force -h --help' ;;
+// expect:     remove) flags='-h --help' ;;
+// expect:   esac
+// expect:   [[ "$cur" == -* ]] && COMPREPLY=($(compgen -W "$flags" -- "$cur"))
+// expect:   return 0
+// expect: }
+// expect: complete -o default -F _parse_args_typed_fsh_parse_args_completions_commands_bash parse_args_typed.fsh_parse_args_completions_commands_bash
+import { parseArgs } from "node:util";
+type Command = { /** Add a file. */ command: "add"; /** Its name. */ name: string; force: boolean } | { /** Remove files. */ command: "remove"; positionals: string[] };
+function main() {
+  const c = parseArgs<Command>();
+}
+// case: parse_args_completions_commands_zsh
+// args: "--completions=zsh"
+// expect: #compdef parse_args_typed.fsh_parse_args_completions_commands_zsh
+// expect: # parse_args_typed.fsh_parse_args_completions_commands_zsh completions for zsh: save this file as _parse_args_typed.fsh_parse_args_completions_commands_zsh in a directory on $fpath.
+// expect: _parse_args_typed_fsh_parse_args_completions_commands_zsh() {
+// expect:   local -a commands
+// expect:   commands=(
+// expect:     'add:Add a file.'
+// expect:     'remove:Remove files.'
+// expect:   )
+// expect:   if (( CURRENT == 2 )); then
+// expect:     if [[ $PREFIX == -* ]]; then
+// expect:       compadd -- -h --help --completions --man
+// expect:     else
+// expect:       _describe command commands
+// expect:     fi
+// expect:     return
+// expect:   fi
+// expect:   local name=$words[2]
+// expect:   shift words
+// expect:   (( CURRENT-- ))
+// expect:   case $name in
+// expect:     add) _arguments -s '--name[Its name.]:text:' '--force[]' '(- *)'{-h,--help}'[Show this help]' ;;
+// expect:     remove) _arguments -s '(- *)'{-h,--help}'[Show this help]' '*:file:_files' ;;
+// expect:   esac
+// expect: }
+// expect: if [[ $funcstack[1] == _parse_args_typed_fsh_parse_args_completions_commands_zsh ]]; then _parse_args_typed_fsh_parse_args_completions_commands_zsh "$@"; else compdef _parse_args_typed_fsh_parse_args_completions_commands_zsh parse_args_typed.fsh_parse_args_completions_commands_zsh; fi
+import { parseArgs } from "node:util";
+type Command = { /** Add a file. */ command: "add"; /** Its name. */ name: string; force: boolean } | { /** Remove files. */ command: "remove"; positionals: string[] };
+function main() {
+  const c = parseArgs<Command>();
+}
+// case: parse_args_completions_commands_fish
+// args: "--completions=fish"
+// expect: # parse_args_typed.fsh_parse_args_completions_commands_fish completions for fish: save this file as parse_args_typed.fsh_parse_args_completions_commands_fish.fish in ~/.config/fish/completions.
+// expect: complete -c parse_args_typed.fsh_parse_args_completions_commands_fish -n __fish_use_subcommand -l completions -x -a 'bash zsh fish' -d 'Print a completion script'
+// expect: complete -c parse_args_typed.fsh_parse_args_completions_commands_fish -n __fish_use_subcommand -l man -d 'Print a man page'
+// expect: complete -c parse_args_typed.fsh_parse_args_completions_commands_fish -f
+// expect: complete -c parse_args_typed.fsh_parse_args_completions_commands_fish -n __fish_use_subcommand -a add -d 'Add a file.'
+// expect: complete -c parse_args_typed.fsh_parse_args_completions_commands_fish -n __fish_use_subcommand -a remove -d 'Remove files.'
+// expect: complete -c parse_args_typed.fsh_parse_args_completions_commands_fish -n '__fish_seen_subcommand_from add' -l name -r -d 'Its name.'
+// expect: complete -c parse_args_typed.fsh_parse_args_completions_commands_fish -n '__fish_seen_subcommand_from add' -l force
+// expect: complete -c parse_args_typed.fsh_parse_args_completions_commands_fish -n '__fish_seen_subcommand_from add' -s h -l help -d 'Show this help'
+// expect: complete -c parse_args_typed.fsh_parse_args_completions_commands_fish -n '__fish_seen_subcommand_from remove' -F
+// expect: complete -c parse_args_typed.fsh_parse_args_completions_commands_fish -n '__fish_seen_subcommand_from remove' -s h -l help -d 'Show this help'
+import { parseArgs } from "node:util";
+type Command = { /** Add a file. */ command: "add"; /** Its name. */ name: string; force: boolean } | { /** Remove files. */ command: "remove"; positionals: string[] };
+function main() {
+  const c = parseArgs<Command>();
+}
+// case: parse_args_man
+// args: "--man"
+// expect: .TH parse_args_typed.fsh_parse_args_man 1
+// expect: .SH NAME
+// expect: parse_args_typed.fsh_parse_args_man \- Copy files somewhere.
+// expect: .SH SYNOPSIS
+// expect: \fBparse_args_typed.fsh_parse_args_man\fR [\fIoptions\fR] [\fIargs\fR...]
+// expect: .SH OPTIONS
+// expect: .TP
+// expect: \fB\-\-verbose\fR
+// expect: Say more.
+// expect: .TP
+// expect: \fB\-\-to\fR \fItext\fR
+// expect: Where it's copied to.
+// expect: .TP
+// expect: \fB\-\-completions\fR \fIshell\fR
+// expect: Print a bash, zsh or fish completion script
+// expect: .TP
+// expect: \fB\-\-man\fR
+// expect: Print a man page
+// expect: .TP
+// expect: \fB\-h\fR, \fB\-\-help\fR
+// expect: Show this help
+import { parseArgs } from "node:util";
+/** Copy files somewhere. */
+type Options = {
+  /** Say more. */
+  verbose: boolean;
+  /** Where it's copied to. */
+  to: string;
+  positionals: string[];
+};
+function main() {
+  const o = parseArgs<Options>();
+}
+// case: parse_args_man_commands
+// args: "--man"
+// expect: .TH parse_args_typed.fsh_parse_args_man_commands 1
+// expect: .SH NAME
+// expect: parse_args_typed.fsh_parse_args_man_commands
+// expect: .SH SYNOPSIS
+// expect: \fBparse_args_typed.fsh_parse_args_man_commands\fR \fIcommand\fR [\fIoptions\fR]
+// expect: .SH COMMANDS
+// expect: .SS add
+// expect: \fBparse_args_typed.fsh_parse_args_man_commands add\fR [\fIoptions\fR]
+// expect: .PP
+// expect: Add a file.
+// expect: .RS
+// expect: .TP
+// expect: \fB\-\-name\fR \fItext\fR
+// expect: Its name.
+// expect: .TP
+// expect: \fB\-\-force\fR
+// expect: .TP
+// expect: \fB\-h\fR, \fB\-\-help\fR
+// expect: Show this help
+// expect: .RE
+// expect: .SS remove
+// expect: \fBparse_args_typed.fsh_parse_args_man_commands remove\fR [\fIoptions\fR] [\fIargs\fR...]
+// expect: .PP
+// expect: Remove files.
+// expect: .RS
+// expect: .TP
+// expect: \fB\-h\fR, \fB\-\-help\fR
+// expect: Show this help
+// expect: .RE
+// expect: .SH OPTIONS
+// expect: .TP
+// expect: \fB\-\-completions\fR \fIshell\fR
+// expect: Print a bash, zsh or fish completion script
+// expect: .TP
+// expect: \fB\-\-man\fR
+// expect: Print a man page
+// expect: .TP
+// expect: \fB\-h\fR, \fB\-\-help\fR
+// expect: Show this help
+import { parseArgs } from "node:util";
+type Command = { /** Add a file. */ command: "add"; /** Its name. */ name: string; force: boolean } | { /** Remove files. */ command: "remove"; positionals: string[] };
+function main() {
+  const c = parseArgs<Command>();
+}
+// case: parse_args_completions_bad_shell
+// args: "--completions"
+// args: "powershell"
+// exit: 2
+// stderr: error: --completions takes bash, zsh or fish
+import { parseArgs } from "node:util";
+function main() {
+  const o = parseArgs<{ verbose: boolean }>();
 }

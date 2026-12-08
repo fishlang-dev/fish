@@ -211,9 +211,9 @@ export class Calls<C extends Context> {
     // `parseArgs<T>()` reads the arguments into T, through std's port with specs from its fields.
     if (util === "parseArgs" && e.typeArgs.length === 1 && !this.ctx.view().parsedArgs.has(e)) {
       if (e.optional) throw new CompileError("E0505", "'parseArgs' is always there, so it is called without '?.'", e.start, e.end);
-      const commands = writtenCommands(e.typeArgs[0]!, this.ctx.decls());
+      const cli = writtenCommands(e.typeArgs[0]!, this.ctx.decls());
       const tb = this.ctx.tables();
-      const typed = typedParseArgs(tb.ids, e, commands, tb.files, target!.name);
+      const typed = typedParseArgs(tb.ids, e, cli, tb.files, target!.name);
       for (const inner of typed.inners) tb.parsedArgs.addId(inner.id);
       const made = this.ctx.tables().rewrites.replace(e, typed.call);
       return { type: this.ctx.value(made), what: "'parseArgs'" };
