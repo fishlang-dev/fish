@@ -557,7 +557,7 @@ export class Interop<C extends Context> {
   }
 
   // A type argument for a rewritten call, standing for a type already known.
-  private presetNode(this: Mut<this>, t: Type, at: Ref<Span>): TypeNode {
+  presetNode(this: Mut<this>, t: Type, at: Ref<Span>): TypeNode {
     const made: TypeNode = { id: nextId(this.ctx.tables().ids), kind: "ref", name: this.typing().show(t), args: [], start: at.start, end: at.end };
     this.ctx.tables().presetTypes.set(cloneTypeNode(made), t);
     return made;

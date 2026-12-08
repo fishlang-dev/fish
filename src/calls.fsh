@@ -185,6 +185,10 @@ export class Calls<C extends Context> {
       throw new CompileError(callable ? "E1005" : "E0503", callable ? `'${target.js.name}' from '${target.js.module}' holds a function, and functions crossing between Fish and JS aren't supported yet` : `this expression is not callable: type '${this.typing().show(viewed)}' has no call signatures`, e.start, e.end);
     }
     if (target !== undefined && target.name.replace(/-fsh\d+$/, "") === "ok" && stdModuleAt(this.ctx.tables().files, target.start) === "std:assert") return this.assertion(e);
+    const memName = target !== undefined && stdModuleAt(this.ctx.tables().files, target.start) === "std:mem" ? target.name.replace(/-fsh\d+$/, "") : undefined;
+    const mem = memName === "take" ? "take" : memName === "replace" ? "replace" : memName === "swap" ? "swap" : undefined;
+    if (mem === "take" && e.args.length === 1 && e.typeArgs.length === 0) return this.take(e, foundId);
+    if (mem !== undefined) this.ctx.tables().memCalls.setId(e.id, mem);
     // std:util's functions that take any values, as Node's do, given their meaning here.
     const util = target !== undefined && callee.kind === "ident" && stdModuleAt(this.ctx.tables().files, target.start) === "std:util" ? target.name.replace(/-fsh\d+$/, "") : undefined;
     if (util === "format") {
@@ -952,6 +956,44 @@ export class Calls<C extends Context> {
     const tables = this.ctx.tables();
     tables.rewrites.replace(e, { id: 0, kind: "member", object: parts.object, name, optional: false, start: e.start, end: e.end });
     return true;
+  }
+
+  // `take(place)` as `take<T>(place, empty)`: T is read from the place alone and passed, so the
+  // empty value put in takes no part in inferring it, and is checked against it as any argument is.
+  /** @throws {CompileError} */
+  private take(this: Mut<this>, e: Ref<Call>, foundId: BodyId | undefined): { type: Type; what: string } {
+    const place: Ref<Expr> = e.args[0]!;
+    const given = this.ctx.value(place);
+    this.ctx.exprsState.once.add(place.id);
+    const lent = recOf(this.typing(), given);
+    const t = lent !== undefined && lent.kind === "ref" ? lent.to : given;
+    const typeArg = this.interop().presetNode(t, { start: e.start, end: e.end });
+    const empty = this.emptyFor(t, place);
+    const made = this.ctx.tables().rewrites.replace(e, { ...callNode(e), args: [cloneExpr(place), empty], typeArgs: [typeArg] });
+    if (made.kind !== "call") throw new CompileError("E0504", "'take' takes the place to empty", e.start, e.end);
+    return this.calleeFound(made, foundId);
+  }
+
+  // The value `take` leaves in a place: its type's empty one, as Rust's `Default` gives.
+  /** @throws {CompileError} */
+  private emptyFor(this: Mut<this>, t: Type, place: Ref<Expr>): Expr {
+    const lowered = this.ctx.tables().typing.lower(t);
+    const r = recOf(this.typing(), lowered);
+    const at = { start: place.start, end: place.end };
+    const id = nextId(this.ctx.tables().ids);
+    if (lowered === "string") return { id, kind: "string", value: "", ...at };
+    if (lowered === "boolean") return { id, kind: "bool", value: false, ...at };
+    if (lowered === "f64" || lowered === "f32") return { id, kind: "float", value: 0, ...at };
+    if (lowered === "bigint") return { id, kind: "bigint", value: 0n, ...at };
+    if (isNumeric(lowered)) return { id, kind: "int", value: 0n, ...at };
+    if (r !== undefined && r.kind === "union" && r.members.includes("null")) return { id, kind: "null", ...at };
+    if (r !== undefined && r.kind === "array") return { id, kind: "array", elements: [], ...at };
+    if (r !== undefined && r.kind === "map" && r.dict !== true) {
+      const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: r.set ? "Set" : "Map", ...at };
+      const typeArgs: TypeNode[] = r.set ? [this.interop().presetNode(r.key, at)] : [this.interop().presetNode(r.key, at), this.interop().presetNode(r.value, at)];
+      return { id, kind: "new", callee, typeArgs, args: [], ...at };
+    }
+    throw new CompileError("E0504", `'take' leaves the empty value of its type in the place, and '${this.typing().show(t)}' has no empty value; use 'replace(place, value)' to put another value there`, place.start, place.end);
   }
 
   // `assert(cond, message?)`, checked here so its panic can name the call's place.

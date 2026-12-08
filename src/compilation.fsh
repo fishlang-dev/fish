@@ -342,6 +342,8 @@ export type Tables = {
   // Calls of the global `panic`, `todo` and `unreachable`, each with what its panic says before
   // any message: nothing for `panic`.
   panics: NodeMap<Expr, string>;
+  // Calls of std:mem's functions, which move values in and out of the places they lend.
+  memCalls: NodeMap<Expr, "take" | "replace" | "swap">;
   regexStringCalls: NodeMap<Expr, string>;
   // The regex method calls, by method.
   regexCalls: NodeMap<Expr, "test" | "exec" | "testAt" | "execAt">;
@@ -582,6 +584,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     parses: new NodeMap<Expr, "parseInt" | "parseFloat" | "Number">(),
     asserts: new NodeMap<Expr, string>(),
     panics: new NodeMap<Expr, string>(),
+    memCalls: new NodeMap<Expr, "take" | "replace" | "swap">(),
     regexStringCalls: new NodeMap<Expr, string>(),
     regexCalls: new NodeMap<Expr, "test" | "exec" | "testAt" | "execAt">(),
     regexNews: new NodeSet<Expr>(),
