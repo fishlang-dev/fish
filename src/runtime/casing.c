@@ -176,6 +176,8 @@ struct fsh_task {
   // The request std:log names its entries with, as std's table keys it, 0 outside any; inherited
   // as the trace context is.
   int64_t log;
+  // The AsyncLocalStorage context it runs in, which it holds a count on, inherited at spawn.
+  int64_t context;
   // The request budget it counts against, which it holds a count on, inherited at spawn.
   fsh_budget *budget;
   char memory[];
@@ -240,6 +242,7 @@ static fsh_task *fsh_main_task = NULL;
 static _Thread_local fsh_task *fsh_current = NULL;
 static _Thread_local int64_t fsh_trace_root[4];
 static _Thread_local int64_t fsh_log_root;
+static _Thread_local int64_t fsh_context_root;
 // Set by the claim that starts the timer task, for the task its thread makes next: the timer
 // task has no context, so a timer's callback starts a trace of its own, whichever span was
 // current when the first timer was set.

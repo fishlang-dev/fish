@@ -11,6 +11,7 @@ import type { ArrayType, GeneratorType, LiteralType, UnionType, ClassType, Closu
 import { unsupported } from "./unsupported.fsh";
 import { compile as compileRegex, parsePattern, RegexSyntaxError } from "./regex.fsh";
 import { STD_BASE } from "./std.fsh";
+import { stdModuleAt } from "./program.fsh";
 import type { BodyId, ClassId, InstanceId, LocalId, Local, DynTable } from "./arenas.fsh";
 import { literalValue } from "./narrow.fsh";
 import { intoMember } from "./unions.fsh";
@@ -1362,6 +1363,7 @@ export class Coercion<C extends Context> {
     const constructed = e.callee.kind === "ident" ? this.ctx.construct(e.callee.name, e.typeArgs, argTypes.slice(), e) : undefined;
     const c = this.ctx.view().arenas.classOf(constructed);
     if (c === undefined) throw new CompileError("E0503", `only a class can be constructed with 'new'${e.callee.kind === "ident" && (this.ctx.lookup(e.callee.name, undefined) === undefined) ? didYouMean(e.callee.name, this.ctx.classNames(e.callee.start)) : ""}`, e.callee.start, e.callee.end);
+    if (stdModuleAt(this.ctx.tables().files, c.node.start) === "std:async_hooks") this.storable(c.scope.get("T"), e);
     const made = c.type;
     const madeBody = c.constructor;
     const rust = rustClassOf(this.ctx.tables().typing, made);
@@ -1381,6 +1383,14 @@ export class Coercion<C extends Context> {
       this.expecting().borrowsAt(e, lent);
     }
     return made;
+  }
+
+  // An AsyncLocalStorage's getStore gives a copy of its store, so the store's type is one that
+  // copies, or a shared<T> whose copy is another handle on the same value.
+  /** @throws {CompileError} */
+  private storable(this: Mut<this>, t: Type | undefined, at: Ref<Span>): void {
+    if (t === undefined || this.typing().isCopy(t) || this.typing().kindOf(t) === "shared") return;
+    throw new CompileError("E0116", `an AsyncLocalStorage's store must be a type that copies or a 'shared<T>', since 'getStore' gives a copy, and a '${this.typing().show(t)}' doesn't copy; hold it as 'AsyncLocalStorage<shared<${this.typing().show(t)}>>'`, at.start, at.end);
   }
 
   // A generic class's written type arguments type the arrows given for parameters they name.

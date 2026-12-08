@@ -204,6 +204,8 @@ export const STD_MODULES: Record<string, string> = {
   // CORS for a Router, imported as std:cors, as Hono's cors middleware.
   cors: readText("src/std/modules/cors.fsh"),
   child_process: readText("src/std/modules/child_process.fsh"),
+  // Node's AsyncLocalStorage, over the runtime's per-task contexts.
+  async_hooks: readText("src/std/modules/async_hooks.fsh"),
   // TLS client streams as a global module: tls.connect gives a TcpStream whose bytes are
   // encrypted, once the handshake has verified the server's certificate.
   tls: readText("src/std/modules/tls.fsh"),

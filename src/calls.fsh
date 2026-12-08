@@ -8,7 +8,7 @@ import { didYouMean, suggestion } from "./suggest.fsh";
 import type { Expr, Param, Span, TypeNode } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { fields } from "./resolve.fsh";
-import { ASYNC_DISPOSE, DISPOSE, ITERATOR, isNumeric, type DynType, type InterfaceType, type Typing } from "./typing.fsh";
+import { ASYNC_DISPOSE, DISPOSE, ITERATOR, isNumeric, type DynType, type FutureType, type InterfaceType, type Typing } from "./typing.fsh";
 import type { DynRecord, ArrayType, Bound, ClassType, ClosureType, FunctionType, ObjectType, RefType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { isIteratorKey } from "./keys.fsh";
@@ -266,6 +266,21 @@ export class Calls<C extends Context> {
       const called = this.cCall(e, target.bodyId);
       if (called !== undefined) return called;
     }
+    // An async callback's Promise is awaited inside the run by std's own async method, since
+    // awaiting it only after 'run' returned would leave the store behind.
+    const storageRun = target.name.endsWith(".run") && callee.kind === "member" && stdModuleAt(this.ctx.tables().files, target.start) === "std:async_hooks";
+    const job: Ref<Expr> | undefined = storageRun && e.args.length === 2 ? e.args[1]! : undefined;
+    if (storageRun && callee.kind === "member" && job !== undefined && job.kind === "arrow" && job.async && job.params.length === 0) {
+      const awaited: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee: cloneExpr(job), typeArgs: [], args: [], optional: false, start: job.start, end: job.end };
+      const promised = this.ctx.value(awaited);
+      this.ctx.exprsState.once.add(awaited.id);
+      // A Promise giving nothing has no value to hold while the run ends, so it has a method of its own.
+      const gives = kindOf(this.typing(), promised) === "future" ? this.typing().rec(promised as FutureType).gives : undefined;
+      const method: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(callee.object), name: gives === "void" ? "__runAsyncVoid" : "__runAsync", optional: callee.optional, start: callee.start, end: callee.end };
+      const tb = this.ctx.tables();
+      const made = tb.rewrites.replace(e, { ...callNode(e), callee: method, args: [cloneExpr(e.args[0]!), awaited] });
+      return this.receivers().callMade(made);
+    }
     if (target.variadic === true) return this.variadicCall(e, target.bodyId);
     if (target.params.length > 0 && target.params[target.params.length - 1]!.rest && !this.ctx.view().tagCalls.has(e)) {
       const packed = this.builtins().packRest(e, e.args, target.params);
@@ -273,6 +288,9 @@ export class Calls<C extends Context> {
     } else this.builtins().refuseSpread(e.args);
     const made = this.calleeArgs(e, target.bodyId);
     if (query) this.sqlChecked(cloneExpr(e));
+    if (storageRun && kindOf(this.typing(), made.type) === "future") {
+      throw new CompileError("E0305", "this callback gives a Promise, which runs only once awaited, after 'run' has ended; write it as an async arrow, as in 'als.run(store, async () => await work())', so the store is kept across its awaits", e.args[1]!.start, e.args[1]!.end);
+    }
     return made;
   }
 
