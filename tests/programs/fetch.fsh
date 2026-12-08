@@ -596,3 +596,80 @@ async function main(): Promise<void> throws IoError | AbortError {
   const text = await res.text();
   console.log(res.status, text);
 }
+// case: fetch_tls_options
+// expect: unverified refused: true
+// expect: insecure: 200 hi
+// expect: insecure again: 200
+// expect: half a pair: fetch's tls.cert and tls.key go together: give both for a client certificate
+// expect: client certificate: 200
+// expect: no client certificate refused: true
+// stderr: warning: TLS certificate verification is off (tls.insecure), so any server can pose as the one a request names
+// A server whose CA isn't given is refused unless tls.insecure says otherwise, which warns once
+// a process; a client certificate and key answer a server asking for one, which refuses a client
+// without. The mutual TLS server is openssl's s_server, trusting the client's self-signed cert.
+import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+
+async function opensslServer(port: i64, dir: string): Promise<void> {
+  await spawnBlocking(() => spawnSync("openssl", ["s_server", "-accept", "127.0.0.1:" + String(port), "-cert", dir + "server.pem", "-key", dir + "server-key.pem", "-CAfile", dir + "client.pem", "-Verify", "1", "-verify_return_error", "-www", "-naccept", "2"], { timeout: 20000 }).pid);
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const dir = "tests/fixtures/tls/";
+  const keys = { cert: readFileSync(dir + "server.pem", "utf8"), key: readFileSync(dir + "server-key.pem", "utf8") };
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", tls: keys, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => new Response("hi")));
+  while (found.port.load() === 0) await sleep(1);
+  const url = "https://localhost:" + String(found.port.load()) + "/";
+  let refused = false;
+  try {
+    await fetch(url);
+  } catch (e) {
+    refused = e.message.includes("certificate verify failed");
+  }
+  console.log("unverified refused:", refused);
+  const loose = await fetch(url, { tls: { insecure: true } });
+  const said = await loose.text();
+  console.log("insecure:", loose.status, said);
+  const again = await fetch(url, { tls: { insecure: true } });
+  console.log("insecure again:", again.status);
+  const cert = readFileSync(dir + "client.pem", "utf8");
+  const key = readFileSync(dir + "client-key.pem", "utf8");
+  try {
+    await fetch(url, { tls: { cert: cert.clone() } });
+  } catch (e) {
+    console.log("half a pair: " + e.message);
+  }
+  let port: i64 = 0;
+  {
+    const probe = await TcpListener.bind("127.0.0.1", 0);
+    port = probe.port;
+  }
+  const server = spawn(opensslServer(port, dir));
+  const mutual = "https://localhost:" + String(port) + "/";
+  const ca = readFileSync(dir + "ca.pem", "utf8");
+  for (let i = 0; i < 400; i++) {
+    try {
+      const res = await fetch(mutual, { tls: { ca: ca.clone(), cert: cert.clone(), key: key.clone() } });
+      await res.bytes();
+      console.log("client certificate:", res.status);
+      break;
+    } catch (e) {
+      if (!e.message.includes("Connection refused")) {
+        console.log("client certificate: " + e.message);
+        break;
+      }
+      await sleep(25);
+    }
+  }
+  let without = false;
+  try {
+    const res = await fetch(mutual, { tls: { ca: ca.clone() } });
+    await res.bytes();
+  } catch (e) {
+    without = true;
+  }
+  console.log("no client certificate refused:", without);
+  await server;
+}

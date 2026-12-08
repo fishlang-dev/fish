@@ -4,7 +4,7 @@
 // 4xx or 5xx is a response, not an error, and a redirect is returned rather than followed.
 async function fetch(input: string | Request | URL, init?: RequestInit): Promise<Response> throws IoError | AbortError {
   const unix = init !== null ? init.unix : null;
-  const ca = init !== null ? init.tls?.ca ?? "" : "";
+  const ca = init !== null ? __fetchTls(init) : "";
   let req = __urlFetchRequest(input, init);
   if (!req.__streaming()) await req.__drain();
   const to = __urlFetchAddress(req.url);
@@ -176,4 +176,16 @@ async function __fetchChunked(conn: Ref<TcpStream>, body: ReadableStream<u8[]>, 
     await conn.write(framed, signal.clone());
   }
   await conn.write(new TextEncoder().encode("0\r\n\r\n"), signal.clone());
+}
+
+// fetch's TLS options as the runtime takes them: the CA certificates, then, when there is more,
+// the client's certificate, its key and "1" for insecure, each after a 0x01 byte.
+function __fetchTls(init: Ref<RequestInit>): string throws IoError {
+  const ca = init.tls?.ca ?? "";
+  const cert = init.tls?.cert ?? "";
+  const key = init.tls?.key ?? "";
+  const insecure = init.tls?.insecure ?? false;
+  if ((cert.length > 0) !== (key.length > 0)) throw new IoError("fetch's tls.cert and tls.key go together: give both for a client certificate");
+  if (cert.length === 0 && !insecure) return ca;
+  return ca + "\x01" + cert + "\x01" + key + "\x01" + (insecure ? "1" : "");
 }
