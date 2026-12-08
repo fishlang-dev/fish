@@ -136,6 +136,40 @@ function __metricsRender(): string {
   });
 }
 
+// Every family as OTLP's JSON metrics, joined by commas: counters as monotonic cumulative sums,
+// gauges as gauges and histograms with their buckets' own counts. start and now are Unix
+// nanoseconds, the cumulative series' start and this export's time.
+function __metricsOtlp(start: i64, now: i64): string {
+  return __metricsHeld.update((fs): string => {
+    let out: string[] = [];
+    for (const f of fs) {
+      let points: string[] = [];
+      for (const s of f.series) {
+        let attributes: string[] = [];
+        for (let i: usize = 0; i < f.labelNames.length; i++) {
+          if (s.labels[i].length > 0) attributes.push('{"key":' + JSON.stringify(f.labelNames[i]) + ',"value":{"stringValue":' + JSON.stringify(s.labels[i]) + "}}");
+        }
+        let point = '{"attributes":[' + attributes.join(",") + '],"startTimeUnixNano":"' + String(start) + '","timeUnixNano":"' + String(now) + '"';
+        if (f.kind !== "histogram") point += ',"asDouble":' + JSON.stringify(s.value);
+        else {
+          let total: i64 = 0;
+          let counts: string[] = [];
+          for (const c of s.counts) {
+            total += c;
+            counts.push('"' + String(c) + '"');
+          }
+          point += ',"count":"' + String(total) + '","sum":' + JSON.stringify(s.sum) + ',"bucketCounts":[' + counts.join(",") + '],"explicitBounds":' + JSON.stringify(f.buckets);
+        }
+        points.push(point + "}");
+      }
+      const data = '"dataPoints":[' + points.join(",") + "]";
+      const shape = f.kind === "counter" ? '"sum":{"aggregationTemporality":2,"isMonotonic":true,' + data + "}" : f.kind === "gauge" ? '"gauge":{' + data + "}" : '"histogram":{"aggregationTemporality":2,' + data + "}";
+      out.push('{"name":' + JSON.stringify(f.name) + ',"description":' + JSON.stringify(f.help) + "," + shape + "}");
+    }
+    return out.join(",");
+  });
+}
+
 // When serve began a request, in milliseconds.
 function __metricsStart(): f64 {
   return performance.now();

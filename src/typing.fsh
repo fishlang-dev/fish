@@ -3389,6 +3389,15 @@ export class Typing {
       const to = this.replaced(r.to, swap);
       return this.refType(to, r.mutable, r.life);
     }
+    // `Promise<T>` is no generic interface: it is made again from what it gives, replaced.
+    const gives = r.kind === "interface" ? this.promised.get(t as InterfaceType) : undefined;
+    if (gives !== undefined) {
+      const rep = this.replaced(gives, swap);
+      if (rep === gives) return t;
+      if (!this.borrowing.has(t as InterfaceType)) return this.promiseInterface(rep);
+      this.lentPromise(rep);
+      return this.lent.get(this.part(rep))!;
+    }
     if (r.kind === "interface" && r.generic !== undefined) {
       const args = r.generic.args.map((a) => {
         const rep = this.replaced(a, swap);

@@ -809,12 +809,15 @@ class Http2 {
       outer = __traceWords();
       traced.push(__traceRequest(req));
     }
+    const method = req.method.clone();
+    const path = req.path.clone();
     let res: Response;
     try {
       const running = spawn(Http1.handle(handler, req));
       if (traced.length > 0) __traceEnter(outer);
       res = await running.join();
     } catch (e) {
+      __errorsPanicked(e.message.clone(), method, path);
       res = new Response("", { status: 500 });
     }
     Http1.identify(res, server);

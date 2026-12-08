@@ -1,49 +1,81 @@
-
 // An entry's extra fields: any value with a JSON form, an object's fields joining the entry's own.
 export interface LogFields {}
 
-// Writes one line, {"ts", "level", "msg", "requestId"?, ...fields}, when the level is at least
-// FISH_LOG's (debug, info, warn or error; info when unset or anything else). requestId is that of
-// the request the calling task serves, inside serve.
+// FISH_LOG picks what is written, as RUST_LOG does for env_logger: comma-separated directives, a
+// bare level (debug, info, warn, error or off) the default, info when unset, and `module=level` a
+// module's own, which covers the modules named under it, as "db" does "db.pool". A bare module
+// name turns all of its levels on. "info,db=debug" writes db's debug entries and everyone else's
+// from info. It is read once, and an entry that is off is dropped before its fields are formatted.
+// While spans go to an OTLP collector, each entry written also goes there as a log record, unless
+// OTEL_LOGS_EXPORTER is "none".
+
+// Writes one line, {"ts", "level", "module"?, "msg", "requestId"?, ...fields}, when its level is
+// on. requestId is that of the request the calling task serves, inside serve.
 export function debug(message: string, fields?: LogFields): void {
-  if (fields !== null) entry(0, message, JSON.stringify(fields));
-  else entry(0, message, "");
+  if (!__logOn(0, "")) return;
+  if (fields !== null) __logWrite(0, "", message, JSON.stringify(fields));
+  else __logWrite(0, "", message, "");
 }
 
 export function info(message: string, fields?: LogFields): void {
-  if (fields !== null) entry(1, message, JSON.stringify(fields));
-  else entry(1, message, "");
+  if (!__logOn(1, "")) return;
+  if (fields !== null) __logWrite(1, "", message, JSON.stringify(fields));
+  else __logWrite(1, "", message, "");
 }
 
 export function warn(message: string, fields?: LogFields): void {
-  if (fields !== null) entry(2, message, JSON.stringify(fields));
-  else entry(2, message, "");
+  if (!__logOn(2, "")) return;
+  if (fields !== null) __logWrite(2, "", message, JSON.stringify(fields));
+  else __logWrite(2, "", message, "");
 }
 
 export function error(message: string, fields?: LogFields): void {
-  if (fields !== null) entry(3, message, JSON.stringify(fields));
-  else entry(3, message, "");
+  if (!__logOn(3, "")) return;
+  if (fields !== null) __logWrite(3, "", message, JSON.stringify(fields));
+  else __logWrite(3, "", message, "");
 }
 
-const LEVELS = ["debug", "info", "warn", "error"];
+export type LogLevel = "debug" | "info" | "warn" | "error";
 
-// ponytail: FISH_LOG is read for every entry; keep it once read if a hot path logs at a level
-// that's off.
-function least(): i64 {
-  const named = process.env["FISH_LOG"];
-  if (named === null) return 1;
-  const at = LEVELS.indexOf(named.toLowerCase());
-  return at < 0 ? 1 : at;
+// Whether an entry at level from module (none, for the functions above) would be written, so a
+// costly message is made only when it will be.
+export function enabled(level: LogLevel, module: string = ""): boolean {
+  return __logOn(level === "debug" ? 0 : level === "info" ? 1 : level === "warn" ? 2 : 3, module);
 }
 
-// An object's fields go into the entry; any other JSON value goes in as "fields".
-function entry(level: i64, message: string, fields: string): void {
-  if (level < least()) return;
-  let line = '{"ts":' + JSON.stringify(new Date().toISOString()) + ',"level":"' + LEVELS[level as usize] + '","msg":' + JSON.stringify(message);
-  const id = __logRequest();
-  if (id.length > 0) line += ',"requestId":' + JSON.stringify(id);
-  if (fields.startsWith("{")) {
-    if (fields.length > 2) line += "," + fields.slice(1, (fields.length as i64) - 1);
-  } else if (fields.length > 0) line += ',"fields":' + fields;
-  console.error(line + "}");
+// A module's logger, whose entries carry "module" and are filtered by FISH_LOG's directive for it.
+export class Logger {
+  module: string;
+
+  constructor(module: string) {
+    this.module = module;
+  }
+
+  debug(message: string, fields?: LogFields): void {
+    if (!__logOn(0, this.module)) return;
+    if (fields !== null) __logWrite(0, this.module, message, JSON.stringify(fields));
+    else __logWrite(0, this.module, message, "");
+  }
+
+  info(message: string, fields?: LogFields): void {
+    if (!__logOn(1, this.module)) return;
+    if (fields !== null) __logWrite(1, this.module, message, JSON.stringify(fields));
+    else __logWrite(1, this.module, message, "");
+  }
+
+  warn(message: string, fields?: LogFields): void {
+    if (!__logOn(2, this.module)) return;
+    if (fields !== null) __logWrite(2, this.module, message, JSON.stringify(fields));
+    else __logWrite(2, this.module, message, "");
+  }
+
+  error(message: string, fields?: LogFields): void {
+    if (!__logOn(3, this.module)) return;
+    if (fields !== null) __logWrite(3, this.module, message, JSON.stringify(fields));
+    else __logWrite(3, this.module, message, "");
+  }
+}
+
+export function logger(module: string): Logger {
+  return new Logger(module);
 }

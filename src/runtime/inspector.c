@@ -631,6 +631,8 @@ typedef struct {
 } fsh_prof_entry;
 
 static pthread_mutex_t fsh_prof_lock = PTHREAD_MUTEX_INITIALIZER;
+// Held while the sampler adds to the stack table, so a served profile reads it whole.
+static pthread_mutex_t fsh_prof_table_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t fsh_prof_cond = PTHREAD_COND_INITIALIZER;
 static fsh_prof_slot fsh_prof_slots[FSH_PROF_MAX_THREADS];
 // Separate 16 KB state array so fsh_prof_drain avoids scanning 2+ MB of sample payloads per tick.
@@ -776,6 +778,7 @@ static void fsh_prof_record(const char *const *names, int32_t depth) {
 }
 
 static void fsh_prof_drain(void) {
+  pthread_mutex_lock(&fsh_prof_table_lock);
   for (size_t i = 0; i < FSH_PROF_RING; i++) {
     if (__atomic_load_n(&fsh_prof_states[i], __ATOMIC_ACQUIRE) == 2) {
       int32_t d = fsh_prof_ring[i].depth;
@@ -786,6 +789,7 @@ static void fsh_prof_drain(void) {
       if (d > 0) fsh_prof_record(names, d);
     }
   }
+  pthread_mutex_unlock(&fsh_prof_table_lock);
 }
 
 static void *fsh_prof_sampler(void *arg) {
@@ -1019,6 +1023,110 @@ static int fsh_prof_write_svg(FILE *fp, const fsh_prof_entry *sorted, size_t n, 
   return ok;
 }
 
+// A served CPU profile: the samples taken between a mark and now, in pprof's format. Each frame
+// is a function and a location of its own, numbered by its name's place in the string table, as
+// the shadow stack names functions with no lines. The mark copies the counts, keyed by the stack
+// strings, which the table keeps for the life of the program.
+typedef struct { size_t count; const char **stacks; uint64_t *counts; } fsh_prof_mark;
+
+void *fsh_rt_pprof_cpu_mark(void) {
+  if (!fsh_prof_is_active()) return NULL;
+  fsh_prof_mark *m = calloc(1, sizeof *m);
+  if (!m) return NULL;
+  pthread_mutex_lock(&fsh_prof_table_lock);
+  m->stacks = calloc(fsh_prof_count + 1, sizeof(char *));
+  m->counts = calloc(fsh_prof_count + 1, sizeof(uint64_t));
+  for (size_t i = 0; m->stacks && m->counts && i < fsh_prof_cap; i++) {
+    if (!fsh_prof_entries[i].stack) continue;
+    m->stacks[m->count] = fsh_prof_entries[i].stack;
+    m->counts[m->count++] = fsh_prof_entries[i].count;
+  }
+  pthread_mutex_unlock(&fsh_prof_table_lock);
+  return m;
+}
+
+// ponytail: each stack's count before the mark is found by a scan of the mark; sort both by
+// pointer if profiles with tens of thousands of stacks are served.
+fsh_pb *fsh_rt_pprof_cpu(fsh_prof_mark *m, int64_t *length) {
+  fsh_pb *out = calloc(1, sizeof *out);
+  fsh_pb msg = { 0 }, inner = { 0 };
+  fsh_pb_strings strings = { 0 };
+  fsh_pb_string(&strings, "", 0);
+  int64_t samples = fsh_pb_string(&strings, "samples", 7), count = fsh_pb_string(&strings, "count", 5);
+  int64_t cpu = fsh_pb_string(&strings, "cpu", 3), nanoseconds = fsh_pb_string(&strings, "nanoseconds", 11);
+  fsh_pb_int(&msg, 1, (uint64_t)samples);
+  fsh_pb_int(&msg, 2, (uint64_t)count);
+  fsh_pb_sub(out, 1, &msg);
+  fsh_pb_int(&msg, 1, (uint64_t)cpu);
+  fsh_pb_int(&msg, 2, (uint64_t)nanoseconds);
+  fsh_pb_sub(out, 1, &msg);
+  uint64_t period = 1000000000ULL / (uint64_t)fsh_prof_hz;
+  // Which names have their function and location written, by string index.
+  uint8_t *written = NULL;
+  size_t written_cap = 0;
+  pthread_mutex_lock(&fsh_prof_table_lock);
+  for (size_t i = 0; i < fsh_prof_cap; i++) {
+    const char *stack = fsh_prof_entries[i].stack;
+    if (!stack) continue;
+    uint64_t n = fsh_prof_entries[i].count;
+    for (size_t j = 0; m && j < m->count; j++) if (m->stacks[j] == stack) n -= m->counts[j];
+    if (n == 0) continue;
+    // The stack is written outermost first, and a sample lists its locations innermost first.
+    int64_t ids[FSH_PROF_MAX_DEPTH];
+    int32_t depth = 0;
+    for (const char *p = stack; *p && depth < FSH_PROF_MAX_DEPTH;) {
+      const char *semi = strchr(p, ';');
+      size_t len = semi ? (size_t)(semi - p) : strlen(p);
+      int64_t id = fsh_pb_string(&strings, p, len);
+      if ((size_t)id >= written_cap) {
+        size_t cap = written_cap ? written_cap : 64;
+        while (cap <= (size_t)id) cap *= 2;
+        uint8_t *grown = realloc(written, cap);
+        if (!grown) break;
+        memset(grown + written_cap, 0, cap - written_cap);
+        written = grown;
+        written_cap = cap;
+      }
+      if (!written[id]) {
+        written[id] = 1;
+        fsh_pb_int(&msg, 1, (uint64_t)id);
+        fsh_pb_int(&msg, 2, (uint64_t)id);
+        fsh_pb_int(&msg, 3, (uint64_t)id);
+        fsh_pb_sub(out, 5, &msg);
+        fsh_pb_int(&inner, 1, (uint64_t)id);
+        fsh_pb_int(&msg, 1, (uint64_t)id);
+        fsh_pb_sub(&msg, 4, &inner);
+        fsh_pb_sub(out, 4, &msg);
+      }
+      ids[depth++] = id;
+      if (!semi) break;
+      p = semi + 1;
+    }
+    for (int32_t d = depth - 1; d >= 0; d--) fsh_pb_varint(&inner, (uint64_t)ids[d]);
+    fsh_pb_sub(&msg, 1, &inner);
+    fsh_pb_varint(&inner, n);
+    fsh_pb_varint(&inner, n * period);
+    fsh_pb_sub(&msg, 2, &inner);
+    fsh_pb_sub(out, 2, &msg);
+  }
+  pthread_mutex_unlock(&fsh_prof_table_lock);
+  fsh_pb_int(&msg, 1, (uint64_t)cpu);
+  fsh_pb_int(&msg, 2, (uint64_t)nanoseconds);
+  fsh_pb_sub(out, 11, &msg);
+  fsh_pb_int(out, 12, period);
+  fsh_pb_strings_write(out, &strings);
+  free(written);
+  free(msg.data);
+  free(inner.data);
+  if (m) {
+    free(m->stacks);
+    free(m->counts);
+    free(m);
+  }
+  *length = (int64_t)out->length;
+  return out;
+}
+
 static int fsh_prof_is_folded(const char *path) {
   size_t len = strlen(path);
   return (len >= 7 && strcmp(path + len - 7, ".folded") == 0) ||
@@ -1118,5 +1226,15 @@ __attribute__((destructor)) static void fsh_prof_fini(void) {
   fsh_prof_entries = NULL;
   fsh_prof_cap = fsh_prof_count = 0;
 }
-#endif
+#else
+// A build without the CPU profiler has no samples to serve.
+void *fsh_rt_pprof_cpu_mark(void) {
+  return NULL;
+}
 
+void *fsh_rt_pprof_cpu(void *mark, int64_t *length) {
+  (void)mark;
+  *length = -1;
+  return NULL;
+}
+#endif
