@@ -519,11 +519,11 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           return undefined;
         }
         const o = recOf(this.host.cx.tables.typing, object);
-        // std's ServerWebSocket gives the messages its client sends, and its WebSocket those the
-        // server sends.
-        if (s.await && o?.kind === "class" && (o.name === "ServerWebSocket" || o.name === "WebSocket") && new Registry<X>(this.host.cx).classOf(object as ClassType).node.start >= STD_BASE) {
+        // std's ServerWebSocket gives the messages its client sends, its WebSocket those the
+        // server sends, and its EventSource the events a server streams.
+        if (s.await && o?.kind === "class" && (o.name === "ServerWebSocket" || o.name === "WebSocket" || o.name === "EventSource") && new Registry<X>(this.host.cx).classOf(object as ClassType).node.start >= STD_BASE) {
           const at = { start: s.right.start, end: s.right.end };
-          const callee: Expr = { id: nextId(this.host.cx.tables.ids), kind: "member", object: cloneExpr(s.right), name: "__wsMessages", optional: false, ...at };
+          const callee: Expr = { id: nextId(this.host.cx.tables.ids), kind: "member", object: cloneExpr(s.right), name: o.name === "EventSource" ? "__sseEvents" : "__wsMessages", optional: false, ...at };
           const callId = nextId(this.host.cx.tables.ids);
           const messages = this.host.cx.tables.rewrites.replaceStmt(s, { ...s, right: { id: callId, kind: "call", callee, typeArgs: [], args: [], optional: false, ...at } });
           return this.host.statement(messages);

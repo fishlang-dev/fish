@@ -835,3 +835,302 @@ async function __wscNext(conn: Ref<TcpStream>, ending: Ref<AbortSignal>, stop: A
   const either = AbortSignal.any([ending.clone(), stop]);
   return await Http1.readBy(conn, either, 0);
 }
+
+
+// An EventSource, as the HTML standard has a client read server-sent events, given with
+// 'for await (const e of source)' rather than onmessage: it connects in the background with
+// Accept: text/event-stream, gives each event as it arrives, and when the connection drops
+// reconnects after the server's retry delay, 3000 ms until one is named, sending the last event's
+// ID as Last-Event-ID so the server can resume. An answer that isn't a 200 of text/event-stream, a
+// 204 among them, closes it for good, as do close() and running out of attempts.
+
+// headers go with each request; tls is fetch's ca and insecure; lastEventId resumes from an ID
+// already seen; retry is the first reconnection delay in milliseconds; attempts is how many
+// connections in a row may fail before it gives up, 0 for no limit, the default.
+type EventSourceInit = { headers?: Headers; tls?: { ca?: string; insecure?: boolean }; lastEventId?: string; retry?: i64; attempts?: i64 };
+// An event: its type, "message" unless the stream named one, its data, and the last ID the stream
+// set, which a reconnection resumes from.
+type MessageEvent = { type: string; data: string; lastEventId: string };
+// readyState as the HTML standard numbers it, 0 connecting, 1 open and 2 closed; the last ID and
+// the reconnection delay the stream set; why the last connection failed, or "".
+type __sseInfo = { ready: i64; ever: boolean; lastId: string; retry: i64; error: string };
+type __sseState = { info: Lock<__sseInfo>; opened: AbortController; stop: AbortController };
+// What a stream's lines build up: the event's type, its data so far, whether a CR ended the last
+// line, so an LF after it ends nothing, and whether the byte order mark was looked for.
+type __sseParse = { type: string; data: string; sawData: boolean; cr: boolean; begun: boolean; line: u8[] };
+
+class EventSource {
+  #state: shared<__sseState>;
+  #incoming: Channel<MessageEvent>;
+  #url: string;
+
+  constructor(url: string, init?: EventSourceInit) {
+    const incoming = new Channel<MessageEvent>(16);
+    const state = shared<__sseState>({ info: new Lock<__sseInfo>({ ready: 0, ever: false, lastId: init?.lastEventId ?? "", retry: init?.retry ?? 3000, error: "" }), opened: new AbortController(), stop: new AbortController() });
+    this.#state = state.clone();
+    this.#incoming = incoming.clone();
+    this.#url = url.clone();
+    spawn(__sseRun(url, init, state, incoming));
+  }
+
+  // Closes it for good: the loop over it ends, and it never reconnects.
+  close() {
+    this.#state.stop.abort();
+  }
+
+  // Waits until the first connection opens, or throws why the source closed before one did.
+  async opened(): Promise<void> throws IoError {
+    const signal = this.#state.opened.signal;
+    await Http1.abortOf(signal);
+    const error = this.#state.info.update((i) => i.ever ? "" : i.error.clone());
+    if (error.length > 0) throw new IoError(error);
+  }
+
+  get url(): string { return this.#url.clone(); }
+  get readyState(): i64 { return this.#state.info.update((i) => i.ready); }
+  get lastEventId(): string { return this.#state.info.update((i) => i.lastId.clone()); }
+
+  // What 'for await' over the source reads: its events, until it closes.
+  __sseEvents(): Channel<MessageEvent> {
+    return this.#incoming.clone();
+  }
+}
+
+// The source's life: a connection, its events read until it ends, and the next after the delay,
+// until close(), an answer that isn't an event stream, or the last attempt.
+async function __sseRun(url: string, init: EventSourceInit | null, state: shared<__sseState>, incoming: Channel<MessageEvent>): Promise<void> {
+  const attempts = init?.attempts ?? 0;
+  assert(attempts >= 0 && (init?.retry ?? 0) >= 0, "an EventSource's retry and attempts can't be negative");
+  let failed: i64 = 0;
+  while (!state.stop.signal.aborted) {
+    const lastId = state.info.update((i) => i.lastId.clone());
+    const open = await __sseTry(url.clone(), init, lastId, state.stop.signal.clone());
+    if (typeof open === "string") {
+      failed++;
+      const fatal = open.startsWith("!");
+      const why = fatal ? open.slice(1) : open.clone();
+      state.info.update((i) => {
+        i.error = why.clone();
+      });
+      if (fatal || (attempts > 0 && failed >= attempts)) break;
+    } else {
+      failed = 0;
+      state.info.update((i) => {
+        i.ready = 1;
+        i.ever = true;
+        i.error = "";
+      });
+      state.opened.abort();
+      const { conn, rest, chunked } = open;
+      await __sseRead(conn, rest, chunked, state.clone(), incoming.clone());
+      state.info.update((i) => {
+        i.ready = 0;
+      });
+    }
+    if (state.stop.signal.aborted) break;
+    const wait = state.info.update((i) => i.retry);
+    const either = AbortSignal.any([state.stop.signal.clone(), AbortSignal.timeout(wait)]);
+    await Http1.abortOf(either);
+  }
+  state.info.update((i) => {
+    i.ready = 2;
+  });
+  incoming.close();
+  state.opened.abort();
+}
+
+type __sseOpen = { conn: TcpStream; rest: u8[]; chunked: boolean };
+
+// The connection __sseConnect opens, or why it couldn't, after a "!" when no reconnection should
+// follow.
+async function __sseTry(url: string, init: Ref<EventSourceInit | null>, lastId: string, signal: AbortSignal): Promise<__sseOpen | string> {
+  try {
+    return await __sseConnect(url, init, lastId, signal);
+  } catch (e) {
+    return e.message;
+  }
+}
+
+// Sends the GET and reads the answer's head: the stream, the body's bytes read with it, and
+// whether they come in chunks.
+async function __sseConnect(url: string, init: Ref<EventSourceInit | null>, lastId: string, signal: AbortSignal): Promise<__sseOpen | string> throws IoError | AbortError {
+  const lower = url.toLowerCase();
+  if (!lower.startsWith("http://") && !lower.startsWith("https://")) return "!can't open an EventSource to '" + url + "': its scheme must be http: or https:";
+  const to = __urlFetchAddress(url.clone());
+  let ca = "";
+  let text = "GET " + to.path + " HTTP/1.1\r\nhost: " + to.authority + "\r\n";
+  let bad = "";
+  let agent = false;
+  if (init !== null) {
+    ca = init.tls?.ca ?? "";
+    if (init.tls?.insecure ?? false) ca = ca + "\x01\x01\x01" + "1";
+    let headers = new Headers();
+    if (init.headers !== null) headers = init.headers!.clone();
+    headers.forEach((value: string, name: string) => {
+      if (!Http1.isToken(name) || Http1.hasBreak(value)) bad = name;
+      else if (name === "user-agent") agent = true;
+      if (name !== "host" && name !== "connection" && name !== "accept" && name !== "last-event-id" && name !== "cache-control") text = text + name + ": " + value + "\r\n";
+    });
+  }
+  if (bad.length > 0) return "!can't open an EventSource to '" + url + "': header '" + bad + "' holds a line break or isn't a header name";
+  if (Http1.hasBreak(lastId) || lastId.includes("\x00")) return "!can't open an EventSource to '" + url + "': its last event ID holds a line break";
+  if (!agent) text = text + "user-agent: fish\r\n";
+  text = text + "accept: text/event-stream\r\ncache-control: no-cache\r\n";
+  if (lastId.length > 0) text = text + "last-event-id: " + lastId + "\r\n";
+  const conn = await TcpStream.connect(to.host, to.port, signal.clone());
+  if (to.secure) await __tlsClientOffering(conn, to.host, ca, "http/1.1", signal.clone());
+  await conn.write(new TextEncoder().encode(text + "connection: keep-alive\r\n\r\n"), signal.clone());
+  let got: u8[] = [];
+  let end: i64 = -1;
+  while (end < 0) {
+    if ((got.length as i64) > 65536) throw new IoError("the event stream's head is over 64 KiB");
+    const more = await Http1.more(conn, signal, "the event stream's headers ended");
+    Http1.append(got, more);
+    end = Http1.headEnd(got, 0);
+  }
+  const lines = new TextDecoder().decode(Http1.take(got, 0, end)).split("\r\n");
+  const parts = lines[0].split(" ");
+  const status = parts.length >= 2 ? Http1.digits(parts[1]) : -1;
+  if (!lines[0].startsWith("HTTP/1.") || status < 100) throw new IoError("the event stream's status line '" + lines[0] + "' isn't HTTP/1.x");
+  const headers = Http1.parseFields(lines);
+  if (headers === null) throw new IoError("the event stream's headers are malformed");
+  if (status !== 200) return "!can't open an EventSource to '" + url + "': the server answered " + String(status);
+  const type = (headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+  if (type !== "text/event-stream") return "!can't open an EventSource to '" + url + "': the server's answer is '" + type + "', not text/event-stream";
+  const coding = headers.get("transfer-encoding");
+  return { conn: conn, rest: Http1.take(got, end + 4, got.length as i64), chunked: coding !== null && Http1.hasToken(coding, "chunked") };
+}
+
+// Reads the stream's events until it ends, close() is called, or the loop stops reading.
+async function __sseRead(conn: TcpStream, start: u8[], chunked: boolean, state: shared<__sseState>, incoming: Channel<MessageEvent>): Promise<void> {
+  let raw = start;
+  let body: u8[] = [];
+  // In chunks, the bytes left of the chunk being read, or -1 when its size line is next.
+  let left: i64 = -1;
+  let parse: __sseParse = { type: "", data: "", sawData: false, cr: false, begun: false, line: [] };
+  const stop = state.stop.signal.clone();
+  while (true) {
+    if (chunked) left = __sseUnchunk(raw, body, left);
+    else Http1.append(body, raw.splice(0));
+    let events = __sseLines(parse, body.splice(0), state.clone());
+    while (events.length > 0) {
+      const e = events.shift()!;
+      const ok = await __sseSend(incoming, e, stop.clone());
+      if (!ok) return;
+    }
+    if (left === -2) return;
+    const more = await __sseMore(conn, stop.clone());
+    if (more.length === 0) return;
+    Http1.append(raw, more);
+  }
+}
+
+async function __sseSend(incoming: Ref<Channel<MessageEvent>>, e: MessageEvent, stop: AbortSignal): Promise<boolean> {
+  try {
+    await incoming.send(e, stop);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+// The next bytes, nothing once the stream ends, breaks, or close() is called.
+async function __sseMore(conn: Ref<TcpStream>, stop: AbortSignal): Promise<u8[]> {
+  try {
+    const got = await Http1.readBy(conn, stop, 0);
+    if (got === null) return [];
+    return got;
+  } catch (e) {
+    return [];
+  }
+}
+
+// Moves the data of whole or partial chunks from raw to body: the bytes left of the chunk being
+// read, -1 when a size line is next, or -2 once the last chunk came or the framing broke.
+function __sseUnchunk(raw: Mut<u8[]>, body: Mut<u8[]>, start: i64): i64 {
+  let left = start;
+  while (true) {
+    if (left < 0) {
+      const eol = Http1.lineEnd(raw, 0);
+      if (eol < 0) return raw.length > 4096 ? -2 : -1;
+      const line = new TextDecoder().decode(Http1.take(raw, 0, eol)).split(";")[0].trim();
+      const size = Http1.hex(line);
+      const rest = raw.splice(eol + 2);
+      raw.splice(0);
+      Http1.append(raw, rest);
+      if (size <= 0) return -2;
+      // The size counts the CR LF after the data too, which is dropped below.
+      left = size + 2;
+    }
+    if (raw.length === 0) return left;
+    const n = (raw.length as i64) < left ? raw.length as i64 : left;
+    const rest = raw.splice(n);
+    let piece = raw.splice(0);
+    Http1.append(raw, rest);
+    left -= n;
+    // Only the data goes to the body: the chunk's trailing CR LF is the last 2 of its count.
+    const data = left >= 2 ? n : n - (2 - left);
+    if (data > 0) {
+      piece.splice(data);
+      Http1.append(body, piece);
+    }
+    if (left > 0) return left;
+    left = -1;
+  }
+}
+
+// The events whole lines of the stream finish, as the HTML standard reads them: lines end at
+// CR LF, CR or LF; a line starting ':' is a comment; a field's value follows its colon and one
+// space; a blank line dispatches what data and event lines gathered. id sets the last event ID,
+// unless it holds a NUL, and retry the reconnection delay, when it is all digits.
+function __sseLines(parse: Mut<__sseParse>, bytes: u8[], state: shared<__sseState>): MessageEvent[] {
+  let out: MessageEvent[] = [];
+  for (const b of bytes) {
+    if (b === 10 && parse.cr) {
+      parse.cr = false;
+      continue;
+    }
+    parse.cr = b === 13;
+    if (b !== 10 && b !== 13) {
+      parse.line.push(b);
+      continue;
+    }
+    let line = new TextDecoder().decode(parse.line.splice(0));
+    if (!parse.begun) {
+      parse.begun = true;
+      if (line.startsWith("﻿")) line = line.slice(1);
+    }
+    if (line.length === 0) {
+      if (parse.sawData) {
+        let data = parse.data.clone();
+        if (data.endsWith("\n")) data = data.slice(0, (data.length as i64) - 1);
+        const lastId = state.info.update((i) => i.lastId.clone());
+        out.push({ type: parse.type.length > 0 ? parse.type.clone() : "message", data: data, lastEventId: lastId });
+      }
+      parse.type = "";
+      parse.data = "";
+      parse.sawData = false;
+      continue;
+    }
+    if (line.startsWith(":")) continue;
+    const colon = line.indexOf(":");
+    const field = colon < 0 ? line.clone() : line.slice(0, colon);
+    let value = colon < 0 ? "" : line.slice(colon + 1);
+    if (value.startsWith(" ")) value = value.slice(1);
+    if (field === "data") {
+      parse.data = parse.data + value + "\n";
+      parse.sawData = true;
+    } else if (field === "event") parse.type = value;
+    else if (field === "id") {
+      if (!value.includes("\x00")) state.info.update((i) => {
+        i.lastId = value.clone();
+      });
+    } else if (field === "retry") {
+      const ms = Http1.digits(value);
+      if (ms >= 0 && value.length > 0) state.info.update((i) => {
+        i.retry = ms;
+      });
+    }
+  }
+  return out;
+}
