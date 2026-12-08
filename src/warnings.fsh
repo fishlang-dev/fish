@@ -4,7 +4,7 @@ import { CompileError } from "./diag.fsh";
 import { isTrue } from "./flow.fsh";
 import { walk, type AnyNode, type NodeSet } from "./nodes.fsh";
 import { nodeIdOf } from "./walk.fsh";
-import type { Declarator, Expr, ObjectProp, Param, Pattern, Stmt } from "./parser.fsh";
+import type { Declarator, Expr, ObjectProp, Param, Pattern, Span, Stmt } from "./parser.fsh";
 import { stdModuleAt, textAt } from "./program.fsh";
 import { STD_BASE } from "./std.fsh";
 
@@ -72,6 +72,7 @@ export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, requi
   for (const [start, e] of found) if (!e.used) all.push(new CompileError("W0001", `unused ${e.what} '${e.name}'; if it's intentional, name it '_${e.name}'`, start, start + e.name.length));
   all = all.concat([...unreachable.values()]);
   all = all.concat(blockingCalls(tables, compiled));
+  all = all.concat(deprecatedCalls(tables, compiled));
   all.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
   return all;
 }
@@ -291,6 +292,32 @@ function inlineClosures(tables: Ref<Tables>, id: InstanceId): InstanceId[] {
     if (b.async !== true && b.generator !== true && !tables.blockingTasks.has(b.start)) out.push(c);
   }
   return out;
+}
+
+// Each call, `new`, accessor read and setter write of a function, method, constructor or accessor
+// a JSDoc `@deprecated` tag marks, by where it is written, outside std and what macros made.
+function deprecatedCalls(tables: Ref<Tables>, compiled: Ref<InstanceId[]>): CompileError[] {
+  let out = new Map<usize, CompileError>();
+  for (const id of compiled) {
+    const i = tables.arenas.instanceOf(id);
+    for (const at of i.calls.ids()) {
+      const span = i.calls.spanById(at);
+      if (span !== undefined && !tables.generated.hasId(at)) deprecatedUse(tables, i.calls.getById(at)!, span, out);
+    }
+    for (const [e, callee] of i.setters) {
+      const written: Ref<Expr> = e;
+      if (!tables.generated.has(written)) deprecatedUse(tables, callee, { start: written.start, end: written.end }, out);
+    }
+  }
+  return [...out.values()];
+}
+
+function deprecatedUse(tables: Ref<Tables>, callee: InstanceId, at: Span, out: Mut<Map<usize, CompileError>>): void {
+  const b = bodyOf(tables.arenas, tables.arenas.instanceOf(callee));
+  if (b.deprecated === undefined || inStd(tables, at.start)) return;
+  const { name, note } = b.deprecated;
+  const message = `'${name}' is deprecated${note !== "" ? `: ${note}` : ""}`;
+  out.set(at.start, new CompileError("W0006", message, at.start, at.end, { message: `'${name}' is marked deprecated here`, start: b.start, end: b.end }));
 }
 
 // Whether an offset is in std: its prelude, or one of its modules.
