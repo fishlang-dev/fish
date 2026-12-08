@@ -42,10 +42,11 @@ const FETCH = readText("src/std/fetch.fsh");
 // A request's path in a program without the URL library, whose requests all come from the server.
 const SERVED = readText("src/std/served.fsh");
 
-// The URL Standard's pieces the HTTP server reads requests with: hosts, paths and decoding.
+// The URL Standard's pieces the HTTP server reads requests with: hosts, paths and decoding; and
+// URLSearchParams, which a request's body may be.
 const URL_CORE = readText("src/std/url-core.fsh");
 
-// The URL Standard's parser, URL and URLSearchParams.
+// The URL Standard's parser and URL.
 const URL_LIB = readText("src/std/url-lib.fsh");
 
 const BYTE_METHODS = ["toBase64", "toHex", "setFromBase64", "setFromHex"];
@@ -57,7 +58,7 @@ const HIDDEN_NAMES = [...URL_NAMES, "TypeError", "Date", "RangeError", "Html", "
 // std's top-level names for its own code: a program can't use them as std means them, so no
 // suggestion offers them.
 export const STD_INTERNAL = new Set(["Http1", "HttpHead", "serveConnection", "Http2", "Http2Hpack", "Http2Stream"]);
-const HTTP_NAMES = ["fetch", "serve", "HttpServer", "Router", "StateRouter", "RouteParams", "IntoResponse", "ServerWebSocket", "WebSocketSender", "WebSocketOptions", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit", "FormData", "File", "FormDataEntryValue", "Session"];
+const HTTP_NAMES = ["fetch", "serve", "HttpServer", "Router", "StateRouter", "RouteParams", "IntoResponse", "ServerWebSocket", "WebSocketSender", "WebSocketOptions", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit", "FormData", "File", "FormDataEntryValue", "CookieJar", "Session"];
 
 // The std functions whose bodies differ per program: they go with the program's own code.
 export function programMade(name: string): boolean {
@@ -321,6 +322,8 @@ export const STD_MODULES: Record<string, string> = {
   // Prometheus counters, gauges and histograms, imported as std:metrics, over METRICS's state.
   metrics: readText("src/std/modules/metrics.fsh"),
   trace: readText("src/std/modules/trace.fsh"),
+  // Data structures beyond Array, Map and Set, imported as std:collections.
+  collections: readText("src/std/modules/collections.fsh"),
   // systemd's notify protocol and watchdog, imported as std:systemd; socket activation is in bind.
   systemd: readText("src/std/modules/systemd.fsh"),
   // Files mapped into memory read-only, imported as std:mmap.
@@ -362,7 +365,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "systemd", "test", "migrations", "testclient", "jobs"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "systemd", "test", "migrations", "testclient", "jobs", "collections"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
@@ -523,8 +526,9 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // program can write.
   const seen = seenIn(written);
   const own = new Set(HIDDEN_NAMES.filter((n) => seen.declared.has(n)));
-  // fetch, URL and a Request the program builds read any URL, so they need the whole parser. The
-  // server's requests, from a Host it checked and a target, need only its host and path rules.
+  // fetch, URL, a Request the program builds and a CookieJar read any URL, so they need the whole
+  // parser. The server's requests, from a Host it checked and a target, need only its host and
+  // path rules.
   // The std:trace module's code names __traceOn, and what it wraps is sent through Http1.
   const devHostUsed = uses(compilation, seen, devHost, ["__devHost"]);
   const httpUsed = devHostUsed || uses(compilation, seen, http, [...HTTP_NAMES, "__traceOn", "__logRequest"]);
@@ -534,7 +538,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // Only a program that serves or imports std:trace can have a span open, so only it gets the
   // hooks that record spans; every other one gets their stubs.
   const traced = httpUsed && (devHostUsed || uses(compilation, seen, http, ["serve", "__traceOn"]));
-  const urlWanted = fetchUsed || wants(seen, URL_NAMES) || (httpUsed && seen.names.has("Request"));
+  const urlWanted = fetchUsed || wants(seen, URL_NAMES) || (httpUsed && (seen.names.has("Request") || seen.names.has("CookieJar")));
   // The libraries a program gets by naming them; JsError also comes with any package.
   const jsonUsed = uses(compilation, seen, json, ["Json", "JSON"]);
   const jsonNameUsed = uses(compilation, seen, jsonName, ["Json"]);
@@ -632,7 +636,7 @@ function renameOf(renaming: Ref<Renaming>, kind: string, name: string): string |
   if (renaming.kind === "json") return (kind === "ref" || kind === "typeAlias") && name === "JsonValue" ? JSON_VALUE_NAME : undefined;
   if (renaming.kind === "own") return (kind === "class" || kind === "function" || kind === "ident" || kind === "ref") && renaming.names.has(name) ? `std ${name}` : undefined;
   const helper = kind === "function" || kind === "ident" || kind === "typeAlias" || kind === "ref" || kind === "field" || kind === "method" || kind === "member";
-  if (!helper || !/^__(array|iter|promise|timer|timeout|router|url|date|number|cell)/.test(name)) return undefined;
+  if (!helper || !/^__(array|iter|promise|timer|timeout|router|url|date|number|cell|collection)/.test(name)) return undefined;
   let out = "";
   for (const c of name.slice(2)) out += c >= "A" && c <= "Z" ? ` ${c.toLowerCase()}` : c;
   return out;

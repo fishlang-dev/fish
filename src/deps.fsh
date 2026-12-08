@@ -30,6 +30,9 @@ function equivalents(): Map<string, Equivalent> {
   m.set("abort-controller", IN_STD("AbortController"));
   add(m, ["url-parse", "whatwg-url", "query-string", "querystringify"], IN_STD("URL and URLSearchParams"));
   add(m, ["node-fetch", "axios", "undici", "got", "cross-fetch", "superagent", "ky"], IN_STD("fetch"));
+  add(m, ["tough-cookie", "fetch-cookie"], IN_STD("CookieJar, given to fetch as cookieJar"));
+  add(m, ["https-proxy-agent", "http-proxy-agent", "proxy-agent", "global-agent"], IN_STD("fetch, which reads HTTP_PROXY, HTTPS_PROXY and NO_PROXY"));
+  add(m, ["agentkeepalive", "follow-redirects"], IN_STD("fetch, which keeps connections alive and follows redirects"));
   add(m, ["commander", "yargs", "minimist", "meow", "cac"], PLANNED("Typed CLI arguments"));
   add(m, ["dotenv", "env-var", "envalid", "@t3-oss/env-core"], IN_STD("std:env's loadEnv<T>(), reading process.env and .env into a type"));
   // ws is mostly a server's; a program using its client waits on the WebSocket client.
@@ -91,6 +94,10 @@ function equivalents(): Map<string, Equivalent> {
   m.set("@grpc/grpc-js", IN_STD("std:grpc, with messages and services as @message classes and @service interfaces"));
   add(m, ["@aws-sdk/client-s3", "@aws-sdk/s3-request-presigner"], IN_STD("std:s3's S3Client, as Bun's"));
   add(m, ["argon2", "jsonwebtoken", "jose"], IN_STD("std:auth's signJwt, verifyJwt, hashPassword and verifyPassword (and their Sync forms)"));
+  add(m, ["denque", "double-ended-queue"], IN_STD("std:collections's Deque"));
+  add(m, ["heap-js", "tinyqueue", "js-priority-queue", "fastpriorityqueue", "@datastructures-js/priority-queue"], IN_STD("std:collections's PriorityQueue"));
+  add(m, ["sorted-btree", "bintrees", "functional-red-black-tree", "@js-sdsl/ordered-map", "@js-sdsl/ordered-set"], IN_STD("std:collections's SortedMap and SortedSet"));
+  add(m, ["bitset", "fastbitset", "typedfastbitset", "bitset.js"], IN_STD("std:collections's BitSet"));
   add(m, ["bcryptjs", "bcrypt"], IN_STD("std:auth's hashPassword, which hashes with argon2id rather than bcrypt"));
   m.set("@noble/ciphers", IN_STD("crypto.encrypt and decrypt, with AES-256-GCM or ChaCha20-Poly1305"));
   add(m, ["pbkdf2", "futoin-hkdf", "@panva/hkdf"], IN_STD("crypto.pbkdf2Sync and hkdfSync, and their awaited pbkdf2 and hkdf"));

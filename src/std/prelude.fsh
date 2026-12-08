@@ -176,6 +176,97 @@ function __arrayFilled<T>(n: i64, x: T): T[] {
   out.push(x);
   return out;
 }
+// ES2025's Set methods, which the checker writes 'a.union(b)' and so on as calls of. Each borrows
+// both Sets and walks them in the order the spec's algorithms do, so members come out in
+// JavaScript's order.
+function __collectionUnion<T>(a: Ref<Set<T>>, b: Ref<Set<T>>): Set<T> {
+  let out = new Set<T>();
+  for (const x of a) out.add(x.clone());
+  for (const x of b) out.add(x.clone());
+  return out;
+}
+function __collectionIntersection<T>(a: Ref<Set<T>>, b: Ref<Set<T>>): Set<T> {
+  let out = new Set<T>();
+  if (a.size <= b.size) {
+    for (const x of a) if (b.has(x.clone())) out.add(x.clone());
+  } else {
+    for (const x of b) if (a.has(x.clone())) out.add(x.clone());
+  }
+  return out;
+}
+function __collectionDifference<T>(a: Ref<Set<T>>, b: Ref<Set<T>>): Set<T> {
+  let out = new Set<T>();
+  for (const x of a) if (!b.has(x.clone())) out.add(x.clone());
+  return out;
+}
+function __collectionSymmetricDifference<T>(a: Ref<Set<T>>, b: Ref<Set<T>>): Set<T> {
+  let out = new Set<T>();
+  for (const x of a) out.add(x.clone());
+  for (const x of b) {
+    if (a.has(x.clone())) out.delete(x.clone());
+    else out.add(x.clone());
+  }
+  return out;
+}
+function __collectionIsSubsetOf<T>(a: Ref<Set<T>>, b: Ref<Set<T>>): boolean {
+  if (a.size > b.size) return false;
+  for (const x of a) if (!b.has(x.clone())) return false;
+  return true;
+}
+function __collectionIsSupersetOf<T>(a: Ref<Set<T>>, b: Ref<Set<T>>): boolean {
+  return __collectionIsSubsetOf(b, a);
+}
+function __collectionIsDisjointFrom<T>(a: Ref<Set<T>>, b: Ref<Set<T>>): boolean {
+  if (a.size <= b.size) {
+    for (const x of a) if (b.has(x.clone())) return false;
+  } else {
+    for (const x of b) if (a.has(x.clone())) return false;
+  }
+  return true;
+}
+// 'Map.groupBy(xs, f)' and 'Object.groupBy(xs, f)': the array is borrowed, as JavaScript's caller
+// keeps it, so the groups hold clones.
+function __collectionGroupBy<T, K>(xs: Ref<T[]>, f: (value: Ref<T>, index: i64) => K): Map<K, T[]> {
+  let out = new Map<K, T[]>();
+  let i = 0;
+  for (const x of xs) {
+    const k = f(x, i);
+    i++;
+    if (!out.update(k.clone(), (group) => { group.push(x.clone()); })) out.set(k, [x.clone()]);
+  }
+  return out;
+}
+// A dictionary's element can't be pushed to where it is, so the groups are made in a Map first.
+function __collectionGroupByObject<T>(xs: Ref<T[]>, f: (value: Ref<T>, index: i64) => string): Record<string, T[]> {
+  const groups = __collectionGroupBy<T, string>(xs, f);
+  let out: Record<string, T[]> = {};
+  for (const [k, v] of groups) out[k] = v.clone();
+  return out;
+}
+// 'xs.partitionPoint(f)' and 'xs.binarySearch(x, compare)' on a sorted array, as Rust's
+// partition_point and binary_search: a miss gives where x would be inserted.
+function __arrayPartitionPoint<T>(xs: Ref<T[]>, before: (value: Ref<T>) => boolean): i64 {
+  let low: usize = 0;
+  let high = xs.length;
+  while (low < high) {
+    const mid = low + (high - low) / 2;
+    if (before(xs[mid])) low = mid + 1;
+    else high = mid;
+  }
+  return low as i64;
+}
+function __arrayBinarySearch<T>(xs: Ref<T[]>, x: Ref<T>, compare: (a: Ref<T>, b: Ref<T>) => i64): { found: boolean; index: i64 } {
+  let low: usize = 0;
+  let high = xs.length;
+  while (low < high) {
+    const mid = low + (high - low) / 2;
+    const order = compare(xs[mid], x);
+    if (order === 0) return { found: true, index: mid as i64 };
+    if (order < 0) low = mid + 1;
+    else high = mid;
+  }
+  return { found: false, index: low as i64 };
+}
 class AbortError { message: string = "This operation was aborted"; }
 // What awaiting 'handle.join()' throws when the task panicked: its panic's reason.
 class TaskPanic { message: string; constructor(message: string) { this.message = message; } }

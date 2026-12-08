@@ -15,9 +15,9 @@ import type { BodyId, ClassId, InstanceId, LocalId, Local, DynTable } from "./ar
 import { literalValue } from "./narrow.fsh";
 import { intoMember } from "./unions.fsh";
 import { nextId } from "./nodes.fsh";
-import { cloneExpr, cloneObjectProp, cloneParam, idOfExpr } from "./rebuild.fsh";
+import { cloneExpr, cloneObjectProp, cloneParam, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
 import { typedNamed, refinementHolds, refinementWants, type BrandType } from "./typing.fsh";
-import { type Call, type Context, TYPED_MEMBERS, armReturns, bangMark, constAssertion, floatInto, holdsPinned, holdsRefArray, interiorNamed, isArray, isObjectType, isRefType, kindOf, lentType, membersOf, nameText, propName, propertyHolds, propertyKey, recOf, refParamName, rootName, shownSource, stringLike, typedElement, writtenEmpty } from "./context.fsh";
+import { type Call, type Context, TYPED_MEMBERS, armReturns, bangMark, constAssertion, floatInto, holdsPinned, holdsRefArray, interiorNamed, isArray, isObjectType, isRefType, joinedScope, kindOf, lentType, membersOf, nameText, propName, propertyHolds, propertyKey, recOf, refParamName, rootName, shownSource, stringLike, typedElement, writtenEmpty } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -1369,17 +1369,25 @@ export class Coercion<C extends Context> {
     return made;
   }
 
-  // A generic class's written type arguments type the arrows given for parameters they name.
+  // A generic class's written type arguments type the arrows given for parameters they name, and
+  // for parameters written as function types over them, as in
+  // `new PriorityQueue<i64>((a, b) => a - b)`.
   /** @throws {CompileError} */
   private expectEarly(this: Mut<this>, classId: ClassId, list: Ref<Expr[]>): void {
     const ctorId = this.ctx.view().arenas.classOf(classId).constructor;
     const ctor = this.ctx.view().arenas.bodyOf(ctorId);
     let wanted: [usize, Type][] = [];
+    let written: [usize, TypeNode][] = [];
     for (let i: usize = 0; i < ctor.params.length; i++) {
       const name = refParamName(ctor.params[i]!);
       const held = name === undefined ? undefined : ctor.scope !== undefined ? ctor.scope.get(name) : this.ctx.view().arenas.classOf(classId).scope.get(name);
-      if (i < list.length && list[i]!.kind === "arrow" && held !== undefined) wanted.push([i, held]);
+      if (i >= list.length || list[i]!.kind !== "arrow") continue;
+      const type = ctor.params[i]!.type !== undefined ? cloneTypeNode(ctor.params[i]!.type!) : undefined;
+      if (held !== undefined) wanted.push([i, held]);
+      else if (type !== undefined && type.kind === "function") written.push([i, type]);
     }
+    const scope = ctor.scope !== undefined ? joinedScope(ctor.scope, new Map<string, Type>()) : joinedScope(this.ctx.view().arenas.classOf(classId).scope, new Map<string, Type>());
+    for (const [i, type] of written) wanted.push([i, this.ctx.resolveWith(type, joinedScope(scope, new Map<string, Type>()))]);
     for (const [i, held] of wanted) this.ctx.expect(list[i]!, held);
   }
 
