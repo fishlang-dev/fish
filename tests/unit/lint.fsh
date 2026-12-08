@@ -461,15 +461,16 @@ test("native files are linted for needless clones and mutable borrows, each chec
     [
       "main.fsh:9:20: auto O2: nothing changes through this parameter, so it needn't be a mutable borrow; take it as a 'Ref', as 'fishc lint --fix' does",
       "main.fsh:19:20: auto O1: 'a' isn't needed after this, or the copy is only read, so the clone is needless; use 'a' itself, as 'fishc lint --fix' does",
+      "main.fsh:21:20: auto O1: 'b' isn't needed after this, or the copy is only read, so the clone is needless; use 'b' itself, as 'fishc lint --fix' does",
       "main.fsh:24:21: auto O1: 'c' isn't needed after this, or the copy is only read, so the clone is needless; use 'c' itself, as 'fishc lint --fix' does",
       "main.fsh:30:19: auto O3: the loop only reads 'names', so it needn't loop over a clone; loop over 'names' itself, as 'fishc lint --fix' does",
     ].join("\n"),
     "the hits",
   );
   assert(run.out.includes(" 19 |   console.log(take(a.clone()));\n    |                    ^^^^^^^^^\n"), `the O1 underline: ${run.out}`);
-  assert(run.out.endsWith("4 to change in 1 file\n"), `stdout: ${run.out}`);
-  ran(lint(at, ["main.fsh", "--fix"]), 0, "fixed 4 in main.fsh\n0 to change in 0 files\n", "", "lint main.fsh --fix");
-  const fixed = owning().replace("total(xs: Mut", "total(xs: Ref").replace("take(a.clone())", "take(a)").replace("count(c.clone())", "count(c)").replace("of names.clone()", "of names");
+  assert(run.out.endsWith("5 to change in 1 file\n"), `stdout: ${run.out}`);
+  ran(lint(at, ["main.fsh", "--fix"]), 0, "fixed 5 in main.fsh\n0 to change in 0 files\n", "", "lint main.fsh --fix");
+  const fixed = owning().replace("total(xs: Mut", "total(xs: Ref").replace("take(a.clone())", "take(a)").replace("take(b.clone())", "take(b)").replace("count(c.clone())", "count(c)").replace("of names.clone()", "of names");
   same(read(join(at, "main.fsh")), fixed, "main.fsh, fixed");
   ran(lint(at, ["main.fsh"]), 0, "0 to change in 0 files\n", "", "lint main.fsh after --fix");
   done(top);
