@@ -841,7 +841,7 @@ function main() { let d: Dyn<Counter> = new C(); d.n = 4; }
 // A `const` Dyn declared with a value boxed in place calls its type's method directly; one given
 // a Dyn made elsewhere still reads its vtable.
 // mode: llvm
-// ir: call i64 @"fsh.dyn.
+// ir: invoke i64 @"fsh.dyn.
 interface Shape {
   area(): i64;
 }
