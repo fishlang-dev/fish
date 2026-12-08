@@ -13,6 +13,8 @@ declare function fsh_rt_kill(pid: i64, signal: i64): i64;
 declare function getpid(): i32;
 declare function fsh_rt_env_count(): i64;
 declare function fsh_rt_env_at(i: i64): Ptr<u8>;
+declare function fsh_rt_setenv(name: Ptr<u8>, value: Ptr<u8>): i64;
+declare function fsh_rt_unsetenv(name: Ptr<u8>): i64;
 
 export function argv(): string[] {
   let all: string[] = [];
@@ -84,6 +86,26 @@ export function __envKeys(): string[] {
   let keys: string[] = [];
   for (const [k, _v] of __envEntries()) keys.push(k);
   return keys;
+}
+
+// `process.env.NAME = value` and `delete process.env.NAME`, which the loader turns into calls of
+// these, for every thread at once under the runtime's lock. As in Node, a name the system refuses,
+// empty or holding '=', changes nothing, and a NUL ends a name or value; delete gives true.
+export function __envSet(name: string, value: string): void {
+  unsafe { fsh_rt_setenv(cString(name), cString(value)) };
+}
+
+export function __envDelete(name: string): boolean {
+  unsafe { fsh_rt_unsetenv(cString(name)) };
+  return true;
+}
+
+// `...process.env` in an object literal: the environment as it is now, a dictionary, so a child's
+// is written `{ ...process.env, NAME: value }`.
+export function __envObject(): { [name: string]: string } {
+  let all: { [name: string]: string } = {};
+  for (const [k, v] of __envEntries()) all[k] = v;
+  return all;
 }
 
 // A signal's number from its name, as "SIGHUP", or a number given as it is.
