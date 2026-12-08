@@ -263,3 +263,107 @@ function __verifyPassword(password: string, hash: string): boolean throws Passwo
   for (let i: usize = 0; i < want.length; i++) diff = diff | (got[i] ^ want[i]);
   return diff === 0;
 }
+
+// What a Router middleware is, for the auth middleware below.
+type __AuthMiddleware = (req: Request, next: (req: Request) => Promise<Response>) => Promise<Response>;
+
+// What gives the user for a credential, or null to refuse it: an object with the method, as in
+// `bearerAuth<User>({ async verifyToken(token: string): Promise<User | null> { ... } })`, or a
+// class's instance holding what it checks against, such as a pool.
+export interface TokenVerifier<U> {
+  verifyToken(token: string): Promise<U | null>;
+}
+export interface LoginVerifier<U> {
+  verifyLogin(username: string, password: string): Promise<U | null>;
+}
+export interface KeyVerifier<U> {
+  verifyKey(key: string): Promise<U | null>;
+}
+
+// realm names the protected space in the WWW-Authenticate challenge a refused request gets.
+export type AuthOptions = { realm?: string };
+// header is the request header holding the key, X-API-Key by default; query a query parameter
+// read when the header is missing, none by default, since a key in a URL ends up in logs.
+export type ApiKeyOptions = { header?: string; query?: string };
+
+// A Router middleware taking an RFC 6750 bearer token from the Authorization header: verifyToken
+// gives the token's user, which goes on the request as req.user<U>(), or null to refuse it. A
+// request with no token, or one refused, is answered 401 with a Bearer challenge.
+export function bearerAuth<U>(verifier: TokenVerifier<U>, options: AuthOptions = {}): __AuthMiddleware {
+  const realm = options.realm ?? "api";
+  return async (req, next) => {
+    const challenge = "Bearer realm=\"" + realm.clone() + "\"";
+    const header = req.headers.get("authorization");
+    if (header === null || !header.toLowerCase().startsWith("bearer ")) return __authRefused(challenge);
+    const token = header.slice(7).trim();
+    if (token.length === 0) return __authRefused(challenge + ", error=\"invalid_request\"");
+    const user = await verifier.verifyToken(token);
+    if (user === null) return __authRefused(challenge + ", error=\"invalid_token\"");
+    let authed = req;
+    authed.setUser(user);
+    const res = await next(authed);
+    return res;
+  };
+}
+
+// A Router middleware taking RFC 7617 Basic credentials from the Authorization header:
+// verifyLogin gives the user for a username and password, which goes on the request as
+// req.user<U>(), or null to refuse them. A request without credentials, or with ones refused, is
+// answered 401 with a Basic challenge, so a browser asks for them.
+export function basicAuth<U>(verifier: LoginVerifier<U>, options: AuthOptions = {}): __AuthMiddleware {
+  const realm = options.realm ?? "api";
+  return async (req, next) => {
+    const challenge = "Basic realm=\"" + realm.clone() + "\", charset=\"UTF-8\"";
+    const header = req.headers.get("authorization");
+    if (header === null || !header.toLowerCase().startsWith("basic ")) return __authRefused(challenge);
+    const pair = __basicPair(header.slice(6).trim());
+    if (pair === null) return __authRefused(challenge);
+    const colon = pair.indexOf(":");
+    const user = await verifier.verifyLogin(pair.slice(0, colon), pair.slice(colon + 1));
+    if (user === null) return __authRefused(challenge);
+    let authed = req;
+    authed.setUser(user);
+    const res = await next(authed);
+    return res;
+  };
+}
+
+// A Router middleware taking an API key from a header, or a query parameter when options name one:
+// verifyKey gives the key's user, which goes on the request as req.user<U>(), or null to refuse
+// it. A request without a key, or with one refused, is answered 401.
+export function apiKeyAuth<U>(verifier: KeyVerifier<U>, options: ApiKeyOptions = {}): __AuthMiddleware {
+  const header = (options.header ?? "x-api-key").toLowerCase();
+  const query = options.query ?? "";
+  return async (req, next) => {
+    let key = req.headers.get(header.clone()) ?? "";
+    if (key.length === 0 && query.length > 0) {
+      const at = req.url.indexOf("?");
+      if (at >= 0) key = new URLSearchParams(req.url.slice(at + 1).split("#")[0]).get(query.clone()) ?? "";
+    }
+    if (key.length === 0) return __authRefused("");
+    const user = await verifier.verifyKey(key);
+    if (user === null) return __authRefused("");
+    let authed = req;
+    authed.setUser(user);
+    const res = await next(authed);
+    return res;
+  };
+}
+
+// The 401 a refused request gets, with the challenge as WWW-Authenticate when there is one.
+function __authRefused(challenge: string): Response {
+  let res = new Response("Unauthorized\n", { status: 401 });
+  if (challenge.length > 0) res.headers.set("www-authenticate", challenge);
+  return res;
+}
+
+// Basic credentials' "username:password", or null when they aren't base64 or hold no colon.
+function __basicPair(encoded: string): string | null {
+  if (!/^[A-Za-z0-9+/]+=*$/.test(encoded)) return null;
+  try {
+    const pair = new TextDecoder().decode(u8.fromBase64(encoded));
+    return pair.includes(":") ? pair : null;
+  } catch (e) {
+    return null;
+  }
+}
