@@ -3148,7 +3148,7 @@ class Http1 {
   // A request's line, headers and body, as fetch sends it: the caller's headers in their order,
   // the framing, Host and Connection its own, keeping the connection alive when keep is set, and
   // chunked framing for a body sent as it streams.
-  static requestBytes(req: Ref<Request>, authority: string, path: string, keep: boolean, chunked: boolean = false): u8[] throws IoError {
+  static requestBytes(req: Ref<Request>, authority: string, path: string, keep: boolean, chunked: boolean): u8[] throws IoError {
     if (!Http1.isToken(req.method)) throw new IoError("can't fetch '" + req.url + "': '" + req.method + "' isn't a method name");
     let text = req.method + " " + path + " HTTP/1.1\r\nhost: " + authority + "\r\n";
     let bad = "";

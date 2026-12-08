@@ -66,7 +66,7 @@ macro function listed(input: AstStmt): Ast[] {
     }
   } else if (input.kind === "typeAlias") text = input.doc ?? "-";
   const lit: AstExpr = { kind: "string", value: text, start: 0, end: 0 };
-  const name = input.kind === "class" || input.kind === "enum" || input.kind === "interface" || input.kind === "typeAlias" ? `${input.name}Docs` : "other";
+  const name = input.kind === "class" || input.kind === "enum" || input.kind === "interface" || input.kind === "typeAlias" ? `${input.name ?? ""}Docs` : "other";
   return [input, quote`function ${ident(name)}(): string { return ${lit}; }`];
 }
 /** A point. */

@@ -1083,7 +1083,8 @@ test("a JSDoc @throws tag parses as the written clause does", () => {
     ["interface I { /** @throws {E} */ m(): void }", "interface I { m(): void throws E }"],
   ];
   for (const p of pairs) {
-    const a = bare(p[0]);
+    // The JSDoc variant also keeps its comment as the declaration's doc, which the written one lacks.
+    const a = bare(p[0]).replace(/,doc:"(?:[^"\\]|\\.)*"/g, "");
     const b = bare(p[1]);
     assert(!a.startsWith("error: ") && a === b, `${p[0]}:\n${a}\n--- the written clause\n${b}`);
   }

@@ -1,11 +1,10 @@
 import { CompileError } from "./diag.fsh";
 import { expression, sequence } from "./expressions.fsh";
-import { isToken, lexer, type Comment, type Lexer, type Token } from "./lexer.fsh";
+import { docText, isToken, lexer, type Comment, type Lexer, type Token } from "./lexer.fsh";
 import { atClass, atDeclarationKeyword, classDeclaration, decoratorList, exportDeclaration } from "./declarations.fsh";
 import { bindingPattern, toPattern } from "./patterns.fsh";
 import { annotation, parameters, returnAnnotation, throwsClause, type, typeMembers, typeParameters, typeReference } from "./types.fsh";
 import { nextId, type Id, type Ids } from "./ids.fsh";
-import { docText } from "./docs.fsh";
 
 export type Span = { start: usize; end: usize };
 

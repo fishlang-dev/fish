@@ -1,4 +1,4 @@
-import type { Comment } from "./lexer.fsh";
+import { docText, type Comment } from "./lexer.fsh";
 import type { ClassMember, Pattern, PropertyName, Stmt } from "./parser.fsh";
 
 // Doc comments read from a file's text: the `/** ... */` comment before a declaration, rendered
@@ -18,16 +18,6 @@ export type Example = {
 // Whether a comment is a doc comment, `/** ... */` and not `/**/`.
 export function isDoc(c: Ref<Comment>): boolean {
   return c.kind === "block" && c.text.startsWith("/**") && c.text !== "/**/";
-}
-
-// A doc comment's lines between its markers, each without its leading `*`.
-export function docText(comment: string): string {
-  const inner = comment.slice(3, (comment.length - 2) as i64);
-  return inner
-    .split("\n")
-    .map((l) => l.replace(/^\s*\* ?/, ""))
-    .join("\n")
-    .trim();
 }
 
 // What a doc comment's `@deprecated` tag says of `name`: its note, the tag's text up to the next
