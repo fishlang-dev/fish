@@ -236,6 +236,9 @@ export const STD_MODULES: Record<string, string> = {
   smtp: readText("src/std/modules/smtp.fsh"),
   // Fixed-point decimals for money, imported as std:decimal: an i128 mantissa and a scale of 0 to 28.
   decimal: readText("src/std/modules/decimal.fsh"),
+  // Seeded, explicitly insecure random numbers, imported as std:random: SplitMix64, the same
+  // sequence for a seed everywhere.
+  random: readText("src/std/modules/random.fsh"),
   // Dates written by a pattern, imported as std:date: date-fns's format and its Unicode tokens.
   date: readText("src/std/modules/date.fsh"),
   // CSV as RFC 4180 writes it, imported as std:csv: typed rows by the header's names, writing, and
@@ -345,7 +348,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "date", "csv", "toml", "xml", "markdown", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "systemd", "test", "migrations", "testclient", "jobs"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "date", "csv", "toml", "xml", "markdown", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "systemd", "test", "migrations", "testclient", "jobs"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
