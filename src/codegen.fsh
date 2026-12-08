@@ -1,4 +1,5 @@
 import { elided } from "./elide.fsh";
+import { tailCalls } from "./tails.fsh";
 import assert from "node:assert";
 import { bodyOf, type InstanceId, type LocalId, emptyTables, type Instance, type Local, type Body } from "./arenas.fsh";
 import { selfOf, type Checked } from "./check.fsh";
@@ -808,11 +809,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       }
       // Fish's own functions stay inside this module, so two libraries never clash over them.
       const named = pointers.any ? pointerSymbol(this.symbol(instance)) : this.symbol(instance);
-      const line7 = `define internal ${pointers.result !== undefined ? "void" : this.futures().resultType(instance)} ${named}(${params.join(", ")}) ${this.unwinds} {`;
+      const gives = pointers.result !== undefined ? "void" : this.futures().resultType(instance);
+      const line7 = `define internal ${gives} ${named}(${params.join(", ")}) ${this.unwinds} {`;
       const frame = this.pushFrame(instance);
       this.out.push(line7);
       this.out.push("entry:");
-      const more2 = this.popFrame(this.body);
+      const more2 = tailCalls(this.popFrame(this.body), params, gives);
       // Only a body with a retain has pairs to leave out, so the others aren't copied for it.
       if (more2.some((l) => l.includes("_retain(ptr %"))) {
         for (const pushed of elided([...this.allocas, ...frame, ...more2])) this.out.push(pushed);
