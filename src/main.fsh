@@ -1055,10 +1055,28 @@ function linked(session: Mut<BuildSession>, natives: Ref<Natives>, halves: Ref<{
     const prefix: string[] = debug && darwin ? [`-Wl,-oso_prefix,${dir}/`] : [];
     clang([...clangArgs(out, release, links, objects, shim, copyTarget(target), [object], cc), ...tls, ...g, ...prefix]);
     if (debug && darwin) clang(["dsymutil", `--oso-prepend-path=${dir}`, out]);
+    else if (debug && release && elf(target)) splitDebug(out);
     stageEnd(session, "link", linking);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+// Whether `target` links ELF executables: Linux's, not macOS's, Windows' or WebAssembly's.
+function elf(target: Ref<Target>): boolean {
+  const triple = target.triple !== "" ? target.triple : hostTriple() ?? "";
+  return triple !== "" && !triple.includes("-apple-") && !isWasm(triple) && !isWindows(triple);
+}
+
+// A release `-g` build's DWARF moved out of the ELF executable `out` into `out.debug`, which the
+// executable names in its .gnu_debuglink, so gdb and addr2line find it beside it, as a .dSYM is
+// found on macOS; the binary shipped carries none of it.
+/** @throws {Error} */
+function splitDebug(out: string) {
+  const tool = Bun.which("llvm-objcopy") ?? Bun.which("objcopy");
+  if (tool === null) throw new Error("fishc build: a release -g build moves its debug info into a .debug file with objcopy, which isn't on PATH; install binutils or LLVM, or build without -g");
+  clang([tool!, "--only-keep-debug", out, `${out}.debug`]);
+  clang([tool!, "--strip-debug", `--add-gnu-debuglink=${out}.debug`, out]);
 }
 
 // The backend a dev build's IR goes to when nothing chooses: `--backend` and FISH_BACKEND choose.
@@ -2551,8 +2569,7 @@ function withoutGlobalIsel(release: boolean, target: Ref<Target>): boolean {
 // An ELF executable gets a GNU build ID, which a crash report names, as Mach-O gets its UUID
 // whatever the linker; not every Linux clang asks for one by default.
 function buildIdFlags(target: Ref<Target>): string[] {
-  const triple = target.triple !== "" ? target.triple : hostTriple() ?? "";
-  return triple === "" || triple.includes("-apple-") || isWasm(triple) || isWindows(triple) ? [] : ["-Wl,--build-id"];
+  return elf(target) ? ["-Wl,--build-id"] : [];
 }
 
 // Clang's command line for a program, its IR read from stdin unless `program` names it compiled
