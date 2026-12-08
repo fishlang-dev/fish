@@ -3,7 +3,7 @@ import { checkQuery, parseSchema, type SqlType } from "./sql.fsh";
 import { stdModuleAt, textAt } from "./program.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { cloneSignature, inheritedId } from "./classes.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import { didYouMean, suggestion } from "./suggest.fsh";
 import type { Expr, Param, Span, TypeNode } from "./parser.fsh";
 import { made } from "./match.fsh";
@@ -118,13 +118,13 @@ export class Calls<C extends Context> {
   // arguments and give no Promise.
   /** @throws {CompileError} */
   blockingRun(this: Mut<this>, callee: Ref<Extract<Expr, { kind: "ident" }>>): void {
-    const sync = "'spawnBlocking' runs a synchronous function on a thread of its own; run async work with 'spawn' instead";
+    const sync = catalogued("E0305", "expr.spawnBlockingSync", [], callee.start, callee.end);
     const declared = (this.ctx.lookup(callee.name, undefined) === undefined) ? this.ctx.view().arenas.bodyOf(this.ctx.byName().get(callee.name)) : undefined;
-    let wrong: string | undefined;
+    let wrong: CompileError | undefined;
     if ((declared !== undefined)) {
       let needed: usize = 0;
       for (const p of declared.params) if (!p.optional && p.default === undefined && !p.rest) needed++;
-      wrong = declared.async === true ? sync : needed > 0 ? `'spawnBlocking' calls its function with no arguments, but this one takes ${needed}; wrap it, as in 'spawnBlocking(() => f(x))'` : undefined;
+      wrong = declared.async === true ? sync : needed > 0 ? catalogued("E0305", "expr.spawnBlockingTakes", [`${needed}`], callee.start, callee.end) : undefined;
     } else {
       const t = this.ctx.value(callee);
       const through = this.expecting().heldBy(t)!;
@@ -132,12 +132,12 @@ export class Calls<C extends Context> {
       const callable = this.expecting().isCallable(through);
       const stored = callable ? this.typing().callableOf.get((r as DynRecord).of) : undefined;
       const fn = callable ? recOf(this.typing(), stored) : r?.kind === "closure" || r?.kind === "function" ? r : undefined;
-      wrong = fn?.kind !== "closure" && fn?.kind !== "function" ? `'spawnBlocking' needs a function taking no arguments, like 'spawnBlocking(() => work())', not '${this.typing().show(t)}'`
-        : fn.params.length > 0 ? `'spawnBlocking' calls its function with no arguments, but this one takes ${fn.params.length}; wrap it, as in 'spawnBlocking(() => f(x))'`
+      wrong = fn?.kind !== "closure" && fn?.kind !== "function" ? catalogued("E0305", "expr.spawnBlockingFunction", [this.typing().show(t)], callee.start, callee.end)
+        : fn.params.length > 0 ? catalogued("E0305", "expr.spawnBlockingTakes", [`${fn.params.length}`], callee.start, callee.end)
         : kindOf(this.typing(), fn.returns) === "future" ? sync
         : undefined;
     }
-    if (wrong !== undefined) throw new CompileError("E0305", wrong, callee.start, callee.end);
+    if (wrong !== undefined) throw wrong;
   }
 
   /** @throws {CompileError} */
@@ -186,7 +186,7 @@ export class Calls<C extends Context> {
       const kind = kindOf(this.typing(), held);
       const callable = kind === "function" || kind === "closure" || boundFunction(this.typing(), held) !== undefined;
       const viewed = this.ctx.tables().typing.jsView(held);
-      throw new CompileError(callable ? "E1005" : "E0503", callable ? `'${target.js.name}' from '${target.js.module}' holds a function, and functions crossing between Fish and JS aren't supported yet` : `this expression is not callable: type '${this.typing().show(viewed)}' has no call signatures`, e.start, e.end);
+      throw callable ? catalogued("E1005", "expr.jsFunctionValue", [target.js.name, target.js.module], e.start, e.end) : catalogued("E0503", "expr.notCallable", [this.typing().show(viewed)], e.start, e.end);
     }
     if (target !== undefined && target.name.replace(/-fsh\d+$/, "") === "ok" && stdModuleAt(this.ctx.tables().files, target.start) === "std:assert") return this.assertion(e);
     const memName = target !== undefined && stdModuleAt(this.ctx.tables().files, target.start) === "std:mem" ? target.name.replace(/-fsh\d+$/, "") : undefined;
@@ -196,7 +196,7 @@ export class Calls<C extends Context> {
     // std:util's functions that take any values, as Node's do, given their meaning here.
     const util = target !== undefined && callee.kind === "ident" && stdModuleAt(this.ctx.tables().files, target.start) === "std:util" ? target.name.replace(/-fsh\d+$/, "") : undefined;
     if (util === "format") {
-      if (e.optional) throw new CompileError("E0505", "'format' is always there, so it is called without '?.'", e.start, e.end);
+      if (e.optional) throw catalogued("E0505", "expr.alwaysThere", ["format"], e.start, e.end);
       this.builtins().refuseSpread(e.args);
       this.shown(e.args);
       unformattable(e.args);
@@ -204,14 +204,14 @@ export class Calls<C extends Context> {
       return { type: "string", what: "'format'" };
     }
     if (util === "inspect") {
-      if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw new CompileError(e.args.length > 1 ? "E0801" : "E0504", e.args.length > 1 ? "'inspect' takes the value alone; its options aren't supported yet" : "'inspect' takes 1 argument", e.start, e.end);
+      if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw e.args.length > 1 ? catalogued("E0801", "expr.inspectOptions", [], e.start, e.end) : catalogued("E0504", "expr.oneArg", ["inspect"], e.start, e.end);
       this.shown(e.args);
       this.ctx.tables().inspectCalls.addId(e.id);
       return { type: "string", what: "'inspect'" };
     }
     // `parseArgs<T>()` reads the arguments into T, through std's port with specs from its fields.
     if (util === "parseArgs" && e.typeArgs.length === 1 && !this.ctx.view().parsedArgs.has(e)) {
-      if (e.optional) throw new CompileError("E0505", "'parseArgs' is always there, so it is called without '?.'", e.start, e.end);
+      if (e.optional) throw catalogued("E0505", "expr.alwaysThere", ["parseArgs"], e.start, e.end);
       const members = writtenFields(e.typeArgs[0]!, this.ctx.decls());
       const tb = this.ctx.tables();
       const typed = typedParseArgs(tb.ids, e, members, tb.files, target!.name);
@@ -221,8 +221,8 @@ export class Calls<C extends Context> {
     }
     // std:env's `loadEnv<T>()` reads each field of T from the variable of its name.
     if (target !== undefined && target.name.replace(/-fsh\d+$/, "") === "loadEnv" && stdModuleAt(this.ctx.tables().files, target.start) === "std:env") {
-      if (e.optional) throw new CompileError("E0505", "'loadEnv' is always there, so it is called without '?.'", e.start, e.end);
-      if (e.typeArgs.length !== 1) throw new CompileError("E0504", "'loadEnv' takes the type to read as its type argument, as in loadEnv<Config>()", e.start, e.end);
+      if (e.optional) throw catalogued("E0505", "expr.alwaysThere", ["loadEnv"], e.start, e.end);
+      if (e.typeArgs.length !== 1) throw catalogued("E0504", "expr.loadEnvTypeArg", [], e.start, e.end);
       const members = writtenFields(e.typeArgs[0]!, this.ctx.decls(), "'loadEnv<T>()'");
       const tb = this.ctx.tables();
       const made = tb.rewrites.replace(e, loadEnvCall(tb.ids, e, members, target.name));
@@ -235,7 +235,7 @@ export class Calls<C extends Context> {
     if (target !== undefined && target.name.replace(/-fsh\d+$/, "") === "parseToml" && stdModuleAt(this.ctx.tables().files, target.start) === "std:toml") return this.tomlCall(e, target.name);
     // `parseArgs(config)` calls std's port with the arguments its literal says, once.
     if (util === "parseArgs" && !this.ctx.view().parsedArgs.has(e)) {
-      if (e.optional) throw new CompileError("E0505", "'parseArgs' is always there, so it is called without '?.'", e.start, e.end);
+      if (e.optional) throw catalogued("E0505", "expr.alwaysThere", ["parseArgs"], e.start, e.end);
       this.builtins().refuseSpread(e.args);
       const tb = this.ctx.tables();
       const made = tb.rewrites.replace(e, withArgs(e, parseArgsArgs(tb.ids, e)));
@@ -248,9 +248,9 @@ export class Calls<C extends Context> {
   // a file, read while compiling, and otherwise as std's reader of T's fields.
   /** @throws {CompileError} */
   private tomlCall(this: Mut<this>, e: Ref<Call>, stub: string): { type: Type; what: string } {
-    if (e.optional) throw new CompileError("E0505", "'parseToml' is always there, so it is called without '?.'", e.start, e.end);
-    if (e.typeArgs.length !== 1) throw new CompileError("E0504", "'parseToml' takes the type to read as its type argument, as in parseToml<Config>(text)", e.start, e.end);
-    if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw new CompileError("E0504", "'parseToml<T>(text)' takes the TOML text to read", e.start, e.end);
+    if (e.optional) throw catalogued("E0505", "expr.alwaysThere", ["parseToml"], e.start, e.end);
+    if (e.typeArgs.length !== 1) throw catalogued("E0504", "expr.parseTomlTypeArg", [], e.start, e.end);
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw catalogued("E0504", "expr.parseTomlArgs", [], e.start, e.end);
     const shape = tomlShape(e.typeArgs[0]!, this.ctx.decls());
     const arg: Ref<Expr> = e.args[0]!;
     let text: string | undefined = undefined;
@@ -276,15 +276,15 @@ export class Calls<C extends Context> {
   /** @throws {CompileError} */
   private csvCall(this: Mut<this>, e: Ref<Call>, which: string, stub: string): { type: Type; what: string } {
     const what = `'${which}'`;
-    if (e.optional) throw new CompileError("E0505", `${what} is always there, so it is called without '?.'`, e.start, e.end);
+    if (e.optional) throw catalogued("E0505", "expr.alwaysThere", [which], e.start, e.end);
     if (which === "parseCsv") {
-      if (e.typeArgs.length !== 1) throw new CompileError("E0504", "'parseCsv' takes the row type as its type argument, as in parseCsv<Row>(text)", e.start, e.end);
+      if (e.typeArgs.length !== 1) throw catalogued("E0504", "expr.parseCsvTypeArg", [], e.start, e.end);
       const members = writtenFields(e.typeArgs[0]!, this.ctx.decls(), "'parseCsv<Row>(text)'");
       const tb = this.ctx.tables();
       const made = tb.rewrites.replace(e, parseCsvCall(tb.ids, e, members, stub));
       return { type: this.ctx.value(made), what };
     }
-    if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw new CompileError("E0504", "'toCsv' takes the rows to write", e.start, e.end);
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw catalogued("E0504", "expr.toCsvArgs", [], e.start, e.end);
     const rows: Ref<Expr> = e.args[0]!;
     const probe = spanned(renumbered(cloneExpr(rows), this.ctx.tables().ids), rows);
     const read = this.ctx.read(probe);
@@ -292,7 +292,7 @@ export class Calls<C extends Context> {
     const ref = recOf(this.typing(), held);
     if (ref?.kind === "ref") held = ref.to;
     const array = recOf(this.typing(), held);
-    if (array?.kind !== "array") throw new CompileError("E0504", `'toCsv' writes an array of rows, not '${this.typing().show(held)}'`, rows.start, rows.end);
+    if (array?.kind !== "array") throw catalogued("E0504", "expr.toCsvArray", [this.typing().show(held)], rows.start, rows.end);
     const element = array.element;
     const inner = recOf(this.typing(), element);
     if (inner?.kind === "array" && inner.element === "string") {
@@ -303,18 +303,18 @@ export class Calls<C extends Context> {
     let all: Field[] = [];
     if (inner?.kind === "object" && !this.typing().isTuple(element)) for (const f of inner.fields) all.push({ ...f });
     else if (inner?.kind === "class") all = this.typing().allFields(element as ClassType);
-    else throw new CompileError("E0504", `'toCsv' writes rows that are objects, class instances or string arrays, not '${this.typing().show(element)}'`, rows.start, rows.end);
+    else throw catalogued("E0504", "expr.toCsvRows", [this.typing().show(element)], rows.start, rows.end);
     let fields: Field[] = [];
     let optional: boolean[] = [];
     for (const f of all) {
       if ((f.access ?? "public") !== "public") continue;
       const present = this.ctx.tables().typing.withoutNull(f.type);
       const base = this.typing().widenLet(present);
-      if (base !== "string" && base !== "boolean" && !isNumeric(base)) throw new CompileError("E0504", `'toCsv' writes fields that are strings, booleans or numbers, or their Options; '${f.name}' is '${this.typing().show(f.type)}'`, rows.start, rows.end);
+      if (base !== "string" && base !== "boolean" && !isNumeric(base)) throw catalogued("E0504", "expr.toCsvFields", [f.name, this.typing().show(f.type)], rows.start, rows.end);
       optional.push(this.typing().isOption(f.type));
       fields.push({ ...f });
     }
-    if (fields.length === 0) throw new CompileError("E0504", `'${this.typing().show(element)}' has no public fields, so 'toCsv' would write no columns`, rows.start, rows.end);
+    if (fields.length === 0) throw catalogued("E0504", "expr.toCsvNoColumns", [this.typing().show(element)], rows.start, rows.end);
     const tb = this.ctx.tables();
     const made = tb.rewrites.replace(e, objectsCall(tb.ids, e, fields, optional, stub));
     return { type: this.ctx.value(made), what };
@@ -339,7 +339,7 @@ export class Calls<C extends Context> {
     const target = targetId === undefined ? undefined : cloneSignature(this.ctx.view().arenas.bodyOf(targetId));
     // Fish's value equality, which `===` already is.
     if (util === "isDeepStrictEqual") {
-      if (e.args.length !== 2) throw new CompileError("E0504", "'isDeepStrictEqual' takes 2 arguments", e.start, e.end);
+      if (e.args.length !== 2) throw catalogued("E0504", "expr.isDeepStrictEqualArgs", [], e.start, e.end);
       this.builtins().refuseSpread(e.args);
       const left: Ref<Expr> = e.args[0]!;
       const right: Ref<Expr> = e.args[1]!;
@@ -348,18 +348,17 @@ export class Calls<C extends Context> {
       this.ctx.tables().sameValues.addId(equality.id);
       return { type: this.ctx.value(equality), what: "'isDeepStrictEqual'" };
     }
-    if (target !== undefined && this.ctx.macroBody(target.bodyId)) throw new CompileError("E0503", `'${target.name}' is a macro, applied to a declaration as '@${target.name}'; it isn't called as a function`, e.start, e.end);
+    if (target !== undefined && this.ctx.macroBody(target.bodyId)) throw catalogued("E0503", "expr.macroCalled", [target.name], e.start, e.end);
     // The prelude holds std's TLS helper, so a program would otherwise reach it; only std calls it.
     const stdOnly = callee.kind === "ident" && callee.name === "__tlsClient" && e.start < STD_BASE && stdModuleAt(this.ctx.tables().files, e.start) === undefined;
     if (target === undefined || stdOnly) {
-      const name = callee.kind === "ident" ? `'${callee.name}'` : "this expression";
-      if (callee.kind === "ident" && this.ctx.byName().has(`const ${callee.name}`)) throw new CompileError("E0801", `'${callee.name}' is a top-level const, and calling a function value one holds isn't supported yet; write its value as an arrow, as in 'const ${callee.name} = (x: i64) => ...', or declare it with 'function'`, callee.start, callee.end);
-      throw new CompileError("E0401", `unknown function ${name}${callee.kind === "ident" ? didYouMean(callee.name, this.ctx.names(callee.start)) : ""}`, callee.start, callee.end);
+      if (callee.kind === "ident" && this.ctx.byName().has(`const ${callee.name}`)) throw catalogued("E0801", "expr.constFunctionValue", [callee.name], callee.start, callee.end);
+      throw callee.kind === "ident" ? catalogued("E0401", "expr.unknownFunction", [callee.name, didYouMean(callee.name, this.ctx.names(callee.start))], callee.start, callee.end) : catalogued("E0401", "expr.unknownFunctionExpression", [], callee.start, callee.end);
     }
     if (target.foreign === true && target.rust === undefined) this.expecting().needsUnsafe(`calling the C function '${target.name}'`, { start: callee.start, end: callee.end }, "the compiler can't check what C code does");
     if (target.js !== undefined) this.ctx.tables().jsCalls.set(cloneExpr(e), { ...target.js });
     const query = target.name.replace(/-fsh\d+$/, "") === "sql" && stdModuleAt(this.ctx.tables().files, target.start) === "std:query";
-    if (query && !this.ctx.view().tagCalls.has(e)) throw new CompileError("E1109", "std:query's 'sql' is written as a tagged template, as in sql`select ...`, so its text is checked while compiling", e.start, e.end);
+    if (query && !this.ctx.view().tagCalls.has(e)) throw catalogued("E1109", "expr.sqlTagged", [], e.start, e.end);
     if (target.foreign === true && target.rust === undefined) {
       const called = this.cCall(e, target.bodyId);
       if (called !== undefined) return called;
@@ -396,7 +395,7 @@ export class Calls<C extends Context> {
     const made = this.calleeArgs(e, target.bodyId);
     if (query) this.sqlChecked(cloneExpr(e));
     if (storageRun && kindOf(this.typing(), made.type) === "future") {
-      throw new CompileError("E0305", "this callback gives a Promise, which runs only once awaited, after 'run' has ended; write it as an async arrow, as in 'als.run(store, async () => await work())', so the store is kept across its awaits", e.args[1]!.start, e.args[1]!.end);
+      throw catalogued("E0305", "expr.asyncLocalRun", [], e.args[1]!.start, e.args[1]!.end);
     }
     return made;
   }
@@ -413,7 +412,8 @@ export class Calls<C extends Context> {
     const body = cloneSignature(this.ctx.view().arenas.bodyOf(targetId));
     const variadic = body.variadic === true;
     if (e.args.length < params.length || (!variadic && e.args.length > params.length)) {
-      throw new CompileError("E0501", `expected ${variadic ? "at least " : ""}${params.length} argument${params.length === 1 ? "" : "s"}, but got ${e.args.length}`, e.start, e.end);
+      const one = params.length === 1;
+      throw catalogued("E0501", variadic ? (one ? "expr.atLeastOneArg" : "expr.atLeastArgs") : (one ? "expr.expectedOneArg" : "expr.expectedArgs"), [`${params.length}`, `${e.args.length}`], e.start, e.end);
     }
     for (let i: usize = 0; i < params.length; i++) {
       const a: Ref<Expr> = e.args[i]!;
@@ -437,19 +437,19 @@ export class Calls<C extends Context> {
   private cCallback(this: Mut<this>, a: Ref<Expr>, wanted: FunctionType): void {
     const shown = this.ctx.typing().show(wanted);
     const declared = a.kind === "ident" && this.ctx.lookup(a.name, undefined) === undefined ? this.expecting().bodyNamed(a.name) : undefined;
-    if (declared === undefined || a.kind !== "ident") throw new CompileError("E1002", `C takes a function pointer here, which is the name of a top-level function of type '${shown}'; an arrow or a local function has no C function to point at`, a.start, a.end);
+    if (declared === undefined || a.kind !== "ident") throw catalogued("E1002", "expr.cFunctionPointer", [shown], a.start, a.end);
     const f = cloneSignature(declared!);
     if (genericIn(f) || f.foreign === true || f.async === true || f.generator === true || f.throws !== undefined || f.js !== undefined || f.comptime !== undefined || f.overloads !== undefined || f.self !== undefined) {
-      throw new CompileError("E1002", `'${a.name}' can't be called from C: a C function pointer names a plain top-level Fish function, not a generic, async, throwing, overloaded or C function, or a generator`, a.start, a.end);
+      throw catalogued("E1002", "expr.cCallbackKind", [a.name], a.start, a.end);
     }
-    for (const p of f.params) if (this.ctx.view().defaulted.has(p) || p.optional || p.rest || p.comptime) throw new CompileError("E1002", `'${a.name}' can't be called from C, which passes every argument and has no defaults`, a.start, a.end);
+    for (const p of f.params) if (this.ctx.view().defaulted.has(p) || p.optional || p.rest || p.comptime) throw catalogued("E1002", "expr.cCallbackDefaults", [a.name], a.start, a.end);
     const called = this.ctx.instanceOf(f.bodyId, undefined);
     const params = this.ctx.paramTypes(called);
     const returns = this.ctx.returnOf(called, a);
     const r = this.ctx.typing().rec(wanted);
     let same = params.length === r.params.length && returns === r.returns;
     for (let i: usize = 0; same && i < params.length; i++) if (params[i]! !== r.params[i]!) same = false;
-    if (!same) throw new CompileError("E1002", `'${a.name}' doesn't match the C function pointer type '${shown}': its parameters and result must be those types exactly`, a.start, a.end);
+    if (!same) throw catalogued("E1002", "expr.cCallbackType", [a.name, shown], a.start, a.end);
     this.ctx.tables().cCallbacks.setId(a.id, called);
     this.ctx.types().set(a, wanted);
   }
@@ -464,7 +464,7 @@ export class Calls<C extends Context> {
       const widened = this.ctx.typing().widenLet(type);
       if (widened !== type) this.ctx.coerce(a, type, widened, "");
       if (!isNumeric(widened) && widened !== "boolean" && kindOf(this.typing(), widened) !== "pointer") {
-        throw new CompileError("E1002", `a C function's variadic argument can't be a '${this.ctx.typing().show(widened)}'; C takes numbers, booleans and raw pointers like 'Ptr<u8>' there`, a.start, a.end);
+        throw catalogued("E1002", "expr.cVariadicArg", [this.ctx.typing().show(widened)], a.start, a.end);
       }
     }
   }
@@ -476,7 +476,7 @@ export class Calls<C extends Context> {
   private variadicCall(this: Mut<this>, e: Ref<Call>, targetId: BodyId): { type: Type; what: string } {
     this.builtins().refuseSpread(e.args);
     const fixed = this.ctx.view().arenas.bodyOf(targetId).params.length;
-    if (e.args.length < fixed) throw new CompileError("E0501", `expected at least ${fixed} argument${fixed === 1 ? "" : "s"}, but got ${e.args.length}`, e.start, e.end);
+    if (e.args.length < fixed) throw catalogued("E0501", fixed === 1 ? "expr.atLeastOneArg" : "expr.atLeastArgs", [`${fixed}`, `${e.args.length}`], e.start, e.end);
     if (e.args.length === fixed) return this.calleeArgs(e, targetId);
     let args: Expr[] = [];
     for (let i: usize = 0; i < fixed; i++) args.push(cloneExpr(e.args[i]!));
@@ -496,8 +496,8 @@ export class Calls<C extends Context> {
     if (strings.kind !== "array" || values.kind !== "array") return;
     const at: Span = { start: strings.start, end: strings.end };
     const file = this.schemaFile();
-    if (file === undefined) throw new CompileError("E1109", "a sql template is checked against the tables in the file fish.toml names under [sql], and this package names none; add [sql] schema = \"schema.sql\"", at.start, at.end);
-    if (file!.text === undefined) throw new CompileError("E1109", `the schema '${file!.written}' that fish.toml names under [sql] can't be read`, at.start, at.end);
+    if (file === undefined) throw catalogued("E1109", "expr.sqlNoSchema", [], at.start, at.end);
+    if (file!.text === undefined) throw catalogued("E1109", "expr.sqlSchemaUnread", [file!.written], at.start, at.end);
     const tables = parseSchema(file!.text!, file!.written, at);
     let parts: string[] = [];
     for (const s of strings.elements) if (s !== undefined && s.kind === "string") parts.push(s.value);
@@ -511,7 +511,7 @@ export class Calls<C extends Context> {
       if (given === undefined || recOf(this.typing(), given)?.kind === "param") continue;
       const wanted = this.sqlValueType(shape.params[i]!.type, shape.params[i]!.nullable);
       const fits = this.ctx.tables().typing.fits(given!, wanted) || (shape.params[i]!.type === "real" && this.ctx.tables().typing.fits(given!, "i64"));
-      if (!fits) throw new CompileError("E1109", `this value is a '${this.typing().show(this.typing().widenLet(given!))}', and the query takes a '${this.typing().show(wanted)}' here, ${shape.params[i]!.why}`, v!.start, v!.end);
+      if (!fits) throw catalogued("E1109", "expr.sqlValue", [this.typing().show(this.typing().widenLet(given!)), this.typing().show(wanted), shape.params[i]!.why], v!.start, v!.end);
     }
     if (e.typeArgs.length === 0) return;
     const written = { start: e.typeArgs[0]!.start, end: e.typeArgs[0]!.end };
@@ -519,7 +519,7 @@ export class Calls<C extends Context> {
     const lowered = this.ctx.tables().typing.lower(row);
     const r = recOf(this.typing(), lowered);
     if (r?.kind === "param") return;
-    if (r === undefined || r.kind !== "object" || r.tuple === true) throw new CompileError("E1109", `a sql template's row type is an object type with a field per column, not '${this.typing().show(row)}'`, written.start, written.end);
+    if (r === undefined || r.kind !== "object" || r.tuple === true) throw catalogued("E1109", "expr.sqlRowType", [this.typing().show(row)], written.start, written.end);
     let fields: { name: string; type: Type; optional: boolean }[] = [];
     for (const f of r.fields) fields.push({ name: f.name, type: f.type, optional: f.optional !== undefined });
     let names: string[] = [];
@@ -528,10 +528,10 @@ export class Calls<C extends Context> {
       const found = names.indexOf(f.name);
       if (found < 0) {
         if (f.optional) continue;
-        throw new CompileError("E1109", `the row type's field '${f.name}' isn't a column the query gives; ${names.length === 0 ? "it gives no rows: add RETURNING" : `it gives ${names.join(", ")}`}`, written.start, written.end);
+        throw names.length === 0 ? catalogued("E1109", "expr.sqlNoRows", [f.name], written.start, written.end) : catalogued("E1109", "expr.sqlNoColumn", [f.name, names.join(", ")], written.start, written.end);
       }
       const column = this.sqlValueType(shape.columns[found as usize]!.type, shape.columns[found as usize]!.nullable);
-      if (!this.ctx.tables().typing.fits(column, f.type)) throw new CompileError("E1109", `the column '${f.name}' is a '${this.typing().show(column)}', which the row type's field '${f.name}: ${this.typing().show(f.type)}' can't hold; type it '${this.typing().show(column)}'`, written.start, written.end);
+      if (!this.ctx.tables().typing.fits(column, f.type)) throw catalogued("E1109", "expr.sqlColumnType", [f.name, this.typing().show(column), this.typing().show(f.type)], written.start, written.end);
     }
   }
 
@@ -584,9 +584,8 @@ export class Calls<C extends Context> {
       let near: string[] = [];
       for (const d of this.ctx.tables().cssDefined!) near.push(d.replaceAll("-", "_"));
       const close = suggestion(name.replaceAll("-", "_"), near);
-      const hint = close === undefined ? "" : `; did you mean '${close!.replaceAll("_", "-")}'?`;
       const sheet = this.ctx.tables().css!.written;
-      throw new CompileError("E1110", `'${name}' isn't a class the stylesheet '${sheet}' that fish.toml names under [jsx] defines${hint}`, start, end);
+      throw close === undefined ? catalogued("E1110", "expr.cssUnknownClass", [name, sheet], start, end) : catalogued("E1110", "expr.cssUnknownClassNear", [name, sheet, close!.replaceAll("_", "-")], start, end);
     }
     return next;
   }
@@ -596,7 +595,7 @@ export class Calls<C extends Context> {
   private cssClasses(this: Mut<this>, at: Ref<Span>): void {
     if (this.ctx.tables().cssDefined !== undefined) return;
     const file: Ref<SqlSchemaFile> = this.ctx.tables().css!;
-    if (file.text === undefined) throw new CompileError("E1110", `the stylesheet '${file.written}' that fish.toml names under [jsx] can't be read`, at.start, at.end);
+    if (file.text === undefined) throw catalogued("E1110", "expr.cssSheetUnread", [file.written], at.start, at.end);
     const defined = definedClasses(readStylesheet(file.text!, file.written, at));
     this.ctx.tables().cssDefined = defined;
   }
@@ -709,7 +708,7 @@ export class Calls<C extends Context> {
   // `quoteType`, a type's; each splice takes a node of the category its place holds.
   /** @throws {CompileError} */
   quote(this: Mut<this>, e: Ref<Extract<Expr, { kind: "tagged" }>>, asType: boolean): Type {
-    if (e.typeArgs.length > 0) throw new CompileError("E1105", "a quote takes no type arguments", e.start, e.end);
+    if (e.typeArgs.length > 0) throw catalogued("E1105", "expr.quoteTypeArgs", [], e.start, e.end);
     let q = quoted(this.ctx.tables(), e, asType);
     q.asExpressions.clear();
     q.names.clear();
@@ -726,7 +725,7 @@ export class Calls<C extends Context> {
       // An `AstStmt[]` where a statement goes in a list of them puts its statements there.
       const statements = this.ctx.tables().typing.arrayType(astStmt);
       if (category === "AstStmt" && !this.ctx.tables().typing.fits(t, astStmt) && this.ctx.tables().typing.fits(t, statements)) {
-        if (!q.listed.has(i)) throw new CompileError("E1105", "a splice of an 'AstStmt[]' goes where a list of statements does, as in a block's or a function's body", q.holes[i]!.start, q.holes[i]!.end);
+        if (!q.listed.has(i)) throw catalogued("E1105", "expr.spliceStatements", [], q.holes[i]!.start, q.holes[i]!.end);
         q.lists.add(i);
         this.ctx.coerce(q.holes[i]!, t, statements, "");
         continue;
@@ -954,14 +953,14 @@ export class Calls<C extends Context> {
     const type = recOf(this.typing(), bound !== undefined ? bound : held);
     if (type === undefined || (type.kind !== "closure" && type.kind !== "function")) {
       const bound = boundFunction(this.typing(), held);
-      throw new CompileError("E0503", `this expression is not callable: type '${this.typing().show(bound !== undefined ? bound : held)}' has no call signatures`, callee.start, callee.end);
+      throw catalogued("E0503", "expr.notCallable", [this.typing().show(bound !== undefined ? bound : held)], callee.start, callee.end);
     }
     if (type.kind === "function" && (type.generic !== undefined)) {
       const got = this.receivers().familyCall(e, type, name);
       if (got.throws !== undefined) this.ctx.raise(e, got.throws, name);
       return got;
     }
-    if (e.typeArgs.length > 0) throw new CompileError("E0106", `${name} takes no type arguments`, e.start, e.end);
+    if (e.typeArgs.length > 0) throw callee.kind === "ident" ? catalogued("E0106", "expr.noTypeArgs", [callee.name], e.start, e.end) : catalogued("E0106", "expr.functionNoTypeArgs", [], e.start, e.end);
     const params: Type[] = type.params.slice();
     const declaredThrows = type.throws;
     const declaredReturns = type.returns;
@@ -972,7 +971,7 @@ export class Calls<C extends Context> {
       arity(e.args.length, params, e);
     }
     else if (e.args.length !== params.length) {
-      throw new CompileError("E0501", `expected ${params.length} argument${params.length === 1 ? "" : "s"}, but got ${e.args.length}`, e.start, e.end);
+      throw catalogued("E0501", params.length === 1 ? "expr.expectedOneArg" : "expr.expectedArgs", [`${params.length}`, `${e.args.length}`], e.start, e.end);
     }
     let i: usize = 0;
     for (const a of e.args) {
@@ -1029,7 +1028,7 @@ export class Calls<C extends Context> {
     // Parts of the index the read is made of, copied, since the read is built from them.
     const parts = { ...e };
     const count = this.typing().elementsOf(object as ObjectType).length;
-    if (e.index.kind !== "int") throw new CompileError("E0117", `a tuple's element is named by a number written in place, like '[0]'; '${this.typing().show(object)}' has no element for a computed index`, e.index.start, e.index.end);
+    if (e.index.kind !== "int") throw catalogued("E0117", "expr.tupleComputedIndex", [this.typing().show(object)], e.index.start, e.index.end);
     const n = e.index.value;
     // Past a rest tuple's fixed elements, an index reads its array, panicking past the end.
     if (n >= BigInt(count) && this.typing().rec(object as ObjectType).rest !== undefined) {
@@ -1040,7 +1039,7 @@ export class Calls<C extends Context> {
       tb.rewrites.replace(e, { ...e, object: array, index: { id: nextId(tb.ids), kind: "int", value: n - BigInt(count), ...at } });
       return true;
     }
-    if (n >= BigInt(count)) throw new CompileError("E0117", `tuple type '${this.typing().show(object)}' of length ${count} has no element at index ${n}`, e.index.start, e.index.end);
+    if (n >= BigInt(count)) throw catalogued("E0117", "expr.tupleIndex", [this.typing().show(object), `${count}`, `${n}`], e.index.start, e.index.end);
     if (e.optional) throw unsupported("optional index expressions", e);
     const tables = this.ctx.tables();
     tables.rewrites.replace(e, { id: 0, kind: "member", object: parts.object, name: String(n), optional: false, start: e.start, end: e.end });
@@ -1057,7 +1056,7 @@ export class Calls<C extends Context> {
     notByHand(e);
     const name = this.ctx.knownKey(e.index);
     if (name === DISPOSE || name === ASYNC_DISPOSE) throw disposedByHand(e, name === ASYNC_DISPOSE);
-    if (name.startsWith("#")) throw new CompileError("E0502", `'${name}' names no field: a private field is read as '${this.receivers().placeText(e.object)}.${name}'`, e.index.start, e.index.end);
+    if (name.startsWith("#")) throw catalogued("E0502", "expr.privateFieldName", [name, this.receivers().placeText(e.object)], e.index.start, e.index.end);
     if (e.optional) throw unsupported("optional index expressions", e);
     const parts = { ...e };
     const tables = this.ctx.tables();
@@ -1077,7 +1076,7 @@ export class Calls<C extends Context> {
     const typeArg = this.interop().presetNode(t, { start: e.start, end: e.end });
     const empty = this.emptyFor(t, place);
     const made = this.ctx.tables().rewrites.replace(e, { ...callNode(e), args: [cloneExpr(place), empty], typeArgs: [typeArg] });
-    if (made.kind !== "call") throw new CompileError("E0504", "'take' takes the place to empty", e.start, e.end);
+    if (made.kind !== "call") throw catalogued("E0504", "expr.takeArgs", [], e.start, e.end);
     return this.calleeFound(made, foundId);
   }
 
@@ -1086,7 +1085,7 @@ export class Calls<C extends Context> {
   private emptyFor(this: Mut<this>, t: Type, place: Ref<Expr>): Expr {
     const found = this.defaultOf(t, { start: place.start, end: place.end });
     if (found !== undefined) return found;
-    throw new CompileError("E0504", `'take' leaves the empty value of its type in the place, and '${this.typing().show(t)}' has no empty value; use 'replace(place, value)' to put another value there`, place.start, place.end);
+    throw catalogued("E0504", "expr.takeNoEmpty", [this.typing().show(t)], place.start, place.end);
   }
 
   // `T.default()`, and `default of<T>()` that `@derive(Default)` writes: T's default value, made
@@ -1094,10 +1093,10 @@ export class Calls<C extends Context> {
   /** @throws {CompileError} */
   typeDefault(this: Mut<this>, e: Ref<Call>, t: Type): { type: Type; what: string } {
     const what = "'default()'";
-    if (e.args.length > 0 || e.optional) throw new CompileError("E0504", "'default()' takes no arguments and is always there", e.start, e.end);
+    if (e.args.length > 0 || e.optional) throw catalogued("E0504", "expr.defaultArgs", [], e.start, e.end);
     if (recOf(this.typing(), t)?.kind === "param") return { type: t, what };
     const found = this.defaultOf(t, { start: e.start, end: e.end });
-    if (found === undefined) throw new CompileError("E0504", `'${this.typing().show(t)}' has no default value; derive one with '@derive(Default)' on its class, or give the class a 'static default()'`, e.start, e.end);
+    if (found === undefined) throw catalogued("E0504", "expr.noDefault", [this.typing().show(t)], e.start, e.end);
     const at = { start: e.start, end: e.end };
     // A literal takes the type asked for, as `0 as u8` and `null as string | null` do.
     const typed: Expr = found.kind === "call" ? found : { id: nextId(this.ctx.tables().ids), kind: "as", expr: found, type: this.interop().presetNode(t, at), ...at };
@@ -1137,11 +1136,11 @@ export class Calls<C extends Context> {
     }
     if (found === undefined || self === undefined) {
       if (callee.name === "default") return undefined;
-      throw new CompileError("E0502", `property '${callee.name}' does not exist on type parameter '${name}': it has only the static methods its bound's interface declares, as 'static ${callee.name}(...)' in an interface '${name}' extends`, callee.start, callee.end);
+      throw catalogued("E0502", "expr.noStaticOnParameter", [callee.name, name], callee.start, callee.end);
     }
-    if (e.optional || callee.optional) throw new CompileError("E0505", `${what} is always there, so it is called without '?.'`, e.start, e.end);
-    if (e.typeArgs.length > 0) throw new CompileError("E0106", "expected 0 type arguments", e.start, e.end);
-    if (e.args.length !== found.params.length) throw new CompileError("E0501", `expected ${found.params.length} argument${found.params.length === 1 ? "" : "s"}, but got ${e.args.length}`, e.start, e.end);
+    if (e.optional || callee.optional) throw catalogued("E0505", "expr.alwaysThere", [`${name}.${callee.name}`], e.start, e.end);
+    if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.noTypeArgsExpected", [], e.start, e.end);
+    if (e.args.length !== found.params.length) throw catalogued("E0501", found.params.length === 1 ? "expr.expectedOneArg" : "expr.expectedArgs", [`${found.params.length}`, `${e.args.length}`], e.start, e.end);
     let swap = new TypeMap<Type, Type>();
     swap.set(self, t);
     for (let i: usize = 0; i < e.args.length; i++) {
@@ -1211,12 +1210,12 @@ export class Calls<C extends Context> {
   // `assert(cond, message?)`, checked here so its panic can name the call's place.
   /** @throws {CompileError} */
   assertion(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
-    if (e.typeArgs.length > 0 || e.args.length < 1 || e.args.length > 2) throw new CompileError("E0504", "'assert' takes a condition and an optional message, as in 'assert(n > 0, \"n is positive\")'", e.start, e.end);
+    if (e.typeArgs.length > 0 || e.args.length < 1 || e.args.length > 2) throw catalogued("E0504", "expr.assertArgs", [], e.start, e.end);
     this.ctx.condition(e.args[0]!);
     if (e.args.length > 1) {
       const t = this.ctx.read(e.args[1]!);
       // A message read where narrowing left nothing (a value narrowed to never) is code that can't run.
-      if (t !== "never" && !stringLike(this.ctx.tables().typing, t)) throw new CompileError("E0504", `an assertion's message is a string, not '${this.typing().show(t)}'`, e.args[1]!.start, e.args[1]!.end);
+      if (t !== "never" && !stringLike(this.ctx.tables().typing, t)) throw catalogued("E0504", "expr.assertMessage", [this.typing().show(t)], e.args[1]!.start, e.args[1]!.end);
       if (t !== "string" && t !== "never") this.ctx.coerce(e.args[1]!, t, "string", "");
     }
     const tb = this.ctx.tables();
@@ -1243,7 +1242,7 @@ export class Calls<C extends Context> {
   defaultedArg(this: Mut<this>, a: Ref<Expr>, type: Type, p: Ref<Param>): Type | undefined {
     const declared = this.ctx.view().declaredTypes.get(p);
     if ((declared === undefined) || holdsNull(this.ctx.tables().typing, declared)) return declared;
-    if (holdsNull(this.ctx.tables().typing, type)) throw new CompileError("E0108", "this parameter has a default, so it takes a value, not null or an Option; leave the argument out to use the default", a.start, a.end);
+    if (holdsNull(this.ctx.tables().typing, type)) throw catalogued("E0108", "expr.defaultedNull", [], a.start, a.end);
     return declared;
   }
 
@@ -1254,12 +1253,13 @@ export class Calls<C extends Context> {
     for (let i = from; i < args.length; i++) {
       const a: Ref<Expr> = args[i]!;
       const type = a.kind === "string" ? "void" : this.ctx.read(a);
-      if (this.typing().holdsPart(type, (u) => rustClassOf(this.typing(), u) !== undefined, true)) throw new CompileError("E1004", `printing a '${this.typing().show(type)}' isn't supported, since it holds a Rust value; print what its methods give`, a.start, a.end);
+      if (this.typing().holdsPart(type, (u) => rustClassOf(this.typing(), u) !== undefined, true)) throw catalogued("E1004", "expr.printRust", [this.typing().show(type)], a.start, a.end);
       if (printable(this.typing(), type)) continue;
       this.ctx.tables().printed.addId(a.id);
       const part = this.typing().uninspectable(type);
       if ((part === undefined)) continue;
-      throw new CompileError("E0510", typeof part !== "string" && (this.typing().kindOf(part) === "function" || this.typing().kindOf(part) === "closure" || this.typing().kindOf(part) === "dyn") ? "printing a function isn't supported yet" : `printing a '${this.typing().show(part)}' isn't supported yet`, a.start, a.end);
+      const fn = typeof part !== "string" && (this.typing().kindOf(part) === "function" || this.typing().kindOf(part) === "closure" || this.typing().kindOf(part) === "dyn");
+      throw fn ? catalogued("E0510", "expr.printFunction", [], a.start, a.end) : catalogued("E0510", "expr.printType", [this.typing().show(part)], a.start, a.end);
     }
   }
 }
