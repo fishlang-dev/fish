@@ -34,7 +34,8 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["dotenv", "env-var", "envalid", "@t3-oss/env-core"], IN_STD("std:env's loadEnv<T>(), reading process.env and .env into a type"));
   // ws is mostly a server's; a program using its client waits on the WebSocket client.
   add(m, ["ws", "express-ws", "@hono/node-ws"], IN_STD("Router.ws, for a server"));
-  m.set("uuid", IN_STD("crypto.randomUUID, for v4 only"));
+  m.set("uuid", IN_STD("crypto.randomUUID and crypto.randomUUIDv7, for v4 and v7"));
+  m.set("ulid", IN_STD("std:ulid's ulid and decodeTime"));
   m.set("nanoid", IN_STD("crypto.getRandomValues, to build IDs from"));
   add(m, ["dayjs", "date-fns", "moment", "luxon"], IN_STD("Date.parse for ISO 8601 and HTTP dates, and std:date's format(date, pattern)"));
   add(m, ["pino", "winston", "bunyan"], IN_STD("std:log"));
