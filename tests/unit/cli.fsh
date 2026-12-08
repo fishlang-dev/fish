@@ -456,6 +456,31 @@ test("fishc parse parses a file without checking it, and reports a syntax error"
   removed(root);
 }, { timeout: 30_000 });
 
+test("fishc expand prints a file with its macros, decorators and derives expanded", () => {
+  const root = scratch("fish-cli-");
+  const program = [
+    "macro function withExtra(input: AstStmt): Ast[] {",
+    "  return [input, quote`function ${ident(\"extra\")}(): string { return \"made\"; }`, quote`function made(): i64 { return 5; }`];",
+    "}",
+    "@withExtra function three(): i64 { return 3; }",
+    "@derive(Eq, Json) class P { x: i64 = 1; }",
+    "function main() {}",
+    "",
+  ].join("\n");
+  const at = dir(root, "expand", [["main.fsh", program], ["bad.fsh", "@nope function f() {}\nfunction main() {}\n"]]);
+  const got = fishcIn(at, ["expand", "main.fsh"]);
+  assert(got.code === 0, `exited with ${got.code}: ${got.err}`);
+  for (const line of ["function three(): i64 {", "function extra(): string {", "  return \"made\";", "function made$m0(): i64 {", "  return 5;", "@derive(Json)", "  equals(other: Ref<this>): boolean {", "    return this.x === other.x;"]) {
+    assert(got.out.includes(`${line}\n`), `no '${line}' in:\n${got.out}`);
+  }
+  assert(!got.out.includes("@withExtra") && !got.out.includes("Eq"), `a decorator is left in:\n${got.out}`);
+  const bad = fishcIn(at, ["expand", "bad.fsh"]);
+  assert(bad.code === 1, `exited with ${bad.code}`);
+  assert(bad.err.includes("'nope' isn't a macro"), `stderr: ${bad.err}`);
+  ran(fishcIn(at, ["expand"]), 2, "", `${usageOf("expand")}\n`, "no file");
+  removed(root);
+}, { timeout: 60_000 });
+
 test("fishc --version prints the version fish.toml gives", () => {
   const root = scratch("fish-cli-");
   const toml = read(join(import.meta.dir, "..", "..", "fish.toml"));

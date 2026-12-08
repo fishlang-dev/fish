@@ -9,6 +9,7 @@ import { codegenChecked } from "./codegen.fsh";
 import { demangled, helperName, namesFrom, namesText, plainName } from "./demangle.fsh";
 import { buildFor, fileCosts, formatFiles, formatMemory, formatTimings, formatUsage, FRONT_END, NATIVE_STAGES, newCompilation, newSession, newTimings, objectsNote, partEnd, partStart, stageEnd, stageStart, STOP_STAGES, stopAfter, type BuildFlag, type Compilation, type Peaks, type Reading, type Session, type Tables, type Timings } from "./compilation.fsh";
 import { expanded, sourced } from "./analysis.fsh";
+import { expandFile } from "./expand.fsh";
 import { cachedSession } from "./mathlib.fsh";
 import { CompileError, copyNames, diagnosticsJson, formatError, githubAnnotations, locate, movedOffset, type Names, type Source } from "./diag.fsh";
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
@@ -3219,6 +3220,22 @@ function layoutTypes(file: string, named: string, json: boolean): never {
   return process.exit(0);
 }
 
+// `fishc expand`: `file` printed with its macros, decorators and derives expanded.
+function expandReport(file: string): never {
+  if (!file.endsWith(".fsh")) fail(`fishc expand: '${file}' isn't a .fsh file`);
+  if (!existsSync(file)) fail(`fishc expand: '${file}' doesn't exist`);
+  let src = "";
+  try {
+    src = readFileSync(file, "utf8");
+    process.stdout.write(expandFile(cachedSession(), file, src));
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, file, src));
+    else console.error(`fishc expand: ${(e as { message: string }).message}`);
+    process.exit(1);
+  }
+  return process.exit(0);
+}
+
 // `fishc schema`: the JSON Schema of the type `named` stands for in `file`, resolved as an
 // annotation at the file's end would resolve it, printed or written to `out`.
 function schemaFile(file: string, named: string, pretty: boolean, out: string | undefined): never {
@@ -3857,6 +3874,10 @@ async function main(): Promise<void> {
   if (command === "schema") {
     if (positionals.length !== 3 || flags.some((k) => k !== "panic" && k !== "pretty" && k !== "out")) fail(usageOf("schema"));
     schemaFile(named!, positionals[2]!, values.pretty === true, values.out);
+  }
+  if (command === "expand") {
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic")) fail(usageOf("expand"));
+    expandReport(named!);
   }
   if (command === "layout") {
     if (positionals.length !== 3 || flags.some((k) => k !== "panic" && k !== "json")) fail("usage: fishc layout <file.fsh> <type> [--json]");
