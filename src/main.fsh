@@ -13,7 +13,8 @@ import { expandFile } from "./expand.fsh";
 import { cachedSession } from "./mathlib.fsh";
 import { CompileError, copyNames, diagnosticsJson, formatError, githubAnnotations, locate, movedOffset, type Names, type Source } from "./diag.fsh";
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
-import { localDependency, updateLock } from "./dependencies.fsh";
+import { localDependency, updateLock, type Package as FishPackage } from "./dependencies.fsh";
+import { auditLoaded, auditReport, committedLock, markChanges } from "./unsafeaudit.fsh";
 import { workspaceAbove, workspaceOf, type Member, type Workspace, loadManifest } from "./workspace.fsh";
 import { checkCompatible, pack, prepare, submit, unsafeDependencies, upload } from "./publish.fsh";
 import { openIndex, registryUrl, sparseBase, useRegistry } from "./registry_index.fsh";
@@ -3873,6 +3874,7 @@ async function main(): Promise<void> {
           git: { type: "string" },
           rev: { type: "string" },
           "dry-run": { type: "boolean" },
+          since: { type: "string" },
           "allow-dirty": { type: "boolean" },
           submit: { type: "boolean" },
           fork: { type: "string" },
@@ -4459,6 +4461,43 @@ async function main(): Promise<void> {
         process.exit(1);
       }
       fail(`fishc publish: ${(e as { message: string }).message}`);
+    }
+    process.exit(0);
+  }
+  if (command === "audit-unsafe") {
+    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "since" && k !== "offline" && k !== "locked")) fail(usageOf("audit-unsafe"));
+    const manifestFile = file === undefined ? findManifest(process.cwd()) ?? fail(`fishc audit-unsafe: no ${MANIFEST} here or in any directory above; give a file, or run it inside a package`) : undefined;
+    let entry = file ?? "";
+    let shownFile = entry;
+    try {
+      if (manifestFile !== undefined) {
+        const manifest = loadManifest(manifestFile!, "entry");
+        entry = join(manifest.dir, manifest.entry);
+        shownFile = relative(process.cwd(), manifestFile!);
+      }
+      const since = values.since;
+      // Read before loading, which may rewrite fish.lock.
+      const earlierGiven = since !== undefined ? readFileSync(since!, "utf8") : undefined;
+      let compilation = newCompilation(sessionFor());
+      const loaded = load(compilation, entry);
+      let audits = auditLoaded(loaded, relative(process.cwd(), entry));
+      const packages: Ref<FishPackage[] | undefined> = loaded.fish;
+      let changes: string[] | undefined = undefined;
+      if (packages !== undefined) {
+        const rootDir = packages[0]!.dir;
+        const shared = workspaceOf(rootDir);
+        const lockDir = shared !== undefined ? shared!.dir : rootDir;
+        const earlier = earlierGiven ?? committedLock(lockDir);
+        if (earlier !== undefined) changes = markChanges(audits, lockDir, earlier!);
+      }
+      for (const line of auditReport(audits, changes, since !== undefined ? fromHere(since!) : "the committed fish.lock")) console.log(line);
+    } catch (e) {
+      if (e instanceof CompileError) {
+        const shown = shownFile !== "" ? shownFile : entry;
+        console.error(painted(e, shown, existsSync(shown) ? readFileSync(shown, "utf8") : ""));
+        process.exit(1);
+      }
+      fail(`fishc audit-unsafe: ${(e as { message: string }).message}`);
     }
     process.exit(0);
   }
