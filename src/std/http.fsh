@@ -1221,6 +1221,18 @@ class Response {
     return this.#stream.update((s) => s.length > 0) || this.#bytes.update((s) => s.length > 0);
   }
 
+  // Adds a Server-Timing entry, name;desc="description";dur=ms, as the W3C spec writes one, for a
+  // browser's developer tools. serve leaves the header off with its serverTiming option false, as
+  // it is by default when NODE_ENV is production, so a handler can time freely.
+  timing(this: Mut<this>, name: string, ms: f64, description?: string) {
+    assert(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name), "a Server-Timing name is a token, which '" + name + "' isn't; use letters, digits and - _ . only");
+    let entry = name;
+    if (description !== null) entry = entry + ";desc=\"" + description.replaceAll("\\", "\\\\").replaceAll("\"", "\\\"").replaceAll("\r", "").replaceAll("\n", "") + "\"";
+    entry = entry + ";dur=" + String(ms);
+    const had = this.headers.get("server-timing");
+    this.headers.set("server-timing", had === null ? entry : had + ", " + entry);
+  }
+
   // Replaces the body, as std:compress does with the body coded.
   __setBody(this: Mut<this>, body: u8[] | ReadableStream<u8[]>) {
     this.#stream.update((s) => { while (s.length > 0) s.pop(); });
@@ -1362,13 +1374,15 @@ type ServeInfo = { hostname: string; port: i64 };
 // once: one accepted past it is answered 503 with Retry-After and closed, so a server under load
 // sheds new clients quickly rather than queueing them. listen serves on each address it lists in
 // place of port and hostname, all with the one handler, options and tls, as one server: onListen
-// runs once per address, and stopping stops them all.
-type ServeOptions = { listen?: { hostname?: string; port?: i64 }[]; port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; headerTimeout?: i64; idleTimeout?: i64; trace?: boolean; restart?: boolean; trustProxy?: string[]; server?: string; limits?: { maxRequestBytes?: i64; maxRequestTasks?: i64; maxRequestCpuMs?: i64 }; maxConnections?: i64 };
+// runs once per address, and stopping stops them all. serverTiming: false leaves out the
+// Server-Timing header res.timing adds, which tells clients how the server spends its time; it
+// is on unless NODE_ENV is production, as Express treats that variable.
+type ServeOptions = { listen?: { hostname?: string; port?: i64 }[]; port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; headerTimeout?: i64; idleTimeout?: i64; trace?: boolean; restart?: boolean; trustProxy?: string[]; server?: string; limits?: { maxRequestBytes?: i64; maxRequestTasks?: i64; maxRequestCpuMs?: i64 }; maxConnections?: i64; serverTiming?: boolean };
 type ServeHandler = (req: Request) => Promise<Response>;
 // What serve's options settle for each connection, under a name no program can write.
 // peer is the connection's peer address, set as each connection starts. A request budget's
 // limits, and maxConnections, are 0 for none.
-type __serveLimits = { maxBodySize: i64; headerTimeout: i64; idleTimeout: i64; secure: boolean; trace: boolean; trustProxy: __ipRange[]; peer: string; server: string; requestBytes: i64; requestTasks: i64; requestCpuMs: i64; maxConnections: i64 };
+type __serveLimits = { maxBodySize: i64; headerTimeout: i64; idleTimeout: i64; secure: boolean; trace: boolean; trustProxy: __ipRange[]; peer: string; server: string; requestBytes: i64; requestTasks: i64; requestCpuMs: i64; maxConnections: i64; serverTiming: boolean };
 // A router's internal names take forms no program can write, so a program's own never hides
 // the HTTP library.
 type __routerNext = (req: Request) => Promise<Response>;
@@ -1478,6 +1492,7 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
     requestTasks: requestTasks,
     requestCpuMs: requestCpuMs,
     maxConnections: most ?? 0,
+    serverTiming: options.serverTiming ?? !__serveProduction(),
   };
   if (Http1.hasBreak(limits.server)) throw new IoError("serve's server option holds a line break, which can't go in a header");
   const restart = options.restart === true;
@@ -1542,6 +1557,16 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
     socket = null;
   }
   return new HttpServer(bound, stopper, ended);
+}
+
+// Whether NODE_ENV says the program runs in production.
+function __serveProduction(): boolean {
+  let env = "";
+  unsafe {
+    const p = fsh_rt_getenv(cString("NODE_ENV"));
+    if (!p.isNull()) env = fromCString(p);
+  }
+  return env === "production";
 }
 
 // A listener serving TLS with serve's tls option's PEM certificate chain and key, when cert isn't
@@ -1854,7 +1879,7 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       }
       const spent = Http1.budgetSpent(budget);
       if (spent > 0) res = Http1.overBudget(spent);
-      Http1.identify(res, limits.server);
+      Http1.identify(res, limits.server, limits.serverTiming);
       Http1.ranged(res, range, ifRange);
       // The span ends here, before the response is written, so one place ends it however the
       // response goes out: its status is the handler's, or the 500 an unsendable one becomes.
@@ -3428,9 +3453,11 @@ class Http1 {
     }
   }
 
-  // Names the server in a response whose handler didn't, when serve's server option is set.
-  static identify(res: Mut<Response>, server: string) {
+  // Names the server in a response whose handler didn't, when serve's server option is set, and
+  // drops its Server-Timing entries when serverTiming is off.
+  static identify(res: Mut<Response>, server: string, timing: boolean) {
     if (server.length > 0 && !res.headers.has("server")) res.headers.set("server", server);
+    if (!timing) res.headers.delete("server-timing");
   }
 
   // A GET's one bytes range of a whole 200 body, answered as RFC 9110 says: a 206 with those
@@ -4060,15 +4087,21 @@ class Http1 {
       case 404 => "Not Found",
       case 405 => "Method Not Allowed",
       case 408 => "Request Timeout",
+      case 409 => "Conflict",
+      case 410 => "Gone",
       case 412 => "Precondition Failed",
       case 413 => "Content Too Large",
+      case 415 => "Unsupported Media Type",
       case 416 => "Range Not Satisfiable",
+      case 422 => "Unprocessable Content",
       case 426 => "Upgrade Required",
       case 429 => "Too Many Requests",
       case 431 => "Request Header Fields Too Large",
       case 500 => "Internal Server Error",
       case 501 => "Not Implemented",
+      case 502 => "Bad Gateway",
       case 503 => "Service Unavailable",
+      case 504 => "Gateway Timeout",
       case _ => "",
     };
   }

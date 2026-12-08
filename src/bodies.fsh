@@ -11,7 +11,7 @@ import { type RegistryHost } from "./registry.fsh";
 import { lowerDefaults } from "./defaults.fsh";
 import { TypeMap, type InterfaceType, type ObjectType, type FutureType, type GeneratorType, type ClosureType, type FunctionType, type Integer, type Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
-import { hoistLocals, lowerObjectMethods } from "./locals.fsh";
+import { hoistLocals, lowerClassExpressions, lowerObjectMethods } from "./locals.fsh";
 import { localKeys, lowerKeys, topKeys } from "./keys.fsh";
 import { lowerOverloads } from "./overloads.fsh";
 import { type BodyId, type InstanceId, type LocalId, type Body, type Instance, type Local, type Raise } from "./arenas.fsh";
@@ -776,6 +776,7 @@ export function sequenceParts(e: Ref<Expr>, out: Mut<Expr[]>): void {
 /** @throws {CompileError} */
 export function lowered(tables: Mut<Tables>, given: Stmt[], library: boolean): Stmt[] {
   let written = given;
+  lowerClassExpressions(written);
   // A macro applies only to a top-level declaration; the top-level ones are expanded already.
   // The first decorator found where no macro reaches, with why.
   let misplaced: { start: usize; end: usize; message: string }[] = [];

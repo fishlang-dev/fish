@@ -2,6 +2,7 @@ import assert from "node:assert";
 import type { Tables } from "./compilation.fsh";
 import { CompileError } from "./diag.fsh";
 import type { ClassMember, ClassNode, Expr, Modifier, Param, Pattern, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
+import { markNote } from "./parser.fsh";
 import { cloneClassNode, cloneExpr, cloneJsName, cloneParam, cloneStmt, cloneTypeNode, cloneTypeParam, rebuiltParam, rebuiltStmts, rebuiltTypeNode } from "./rebuild.fsh";
 import { ASYNC_DISPOSE, DISPOSE, EMBEDDED, LIVE, MAP_METHODS, SET_METHODS, type Access, type ClassType, type Type, type Typing } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
@@ -383,6 +384,8 @@ function method(tables: Mut<Tables>, node: Ref<ClassNode & { name?: string }>, d
   if (m.throws !== undefined) body.throws = cloneTypeNode(m.throws);
   const deprecated = deprecation(`${node.name ?? d.name}.${name}`, m.doc);
   if (deprecated !== undefined) body.deprecated = deprecated;
+  const mustUse = markNote(m.marks, "mustUse");
+  if (mustUse !== undefined) body.mustUse = mustUse;
   if (m.modifiers.includes("async")) body.async = true;
   if (m.generator) body.generator = true;
   if (rustName !== undefined) {
@@ -1194,6 +1197,7 @@ function copied(f: Ref<Body>, statements: boolean): Body {
   if (f.overloadNames !== undefined) out.overloadNames = [...f.overloadNames];
   if (f.signature !== undefined) out.signature = true;
   if (f.deprecated !== undefined) out.deprecated = { name: f.deprecated.name, note: f.deprecated.note };
+  if (f.mustUse !== undefined) out.mustUse = f.mustUse;
   if (f.owner !== undefined) out.owner = f.owner;
   if (f.access !== undefined) out.access = f.access;
   if (f.abstract !== undefined) out.abstract = true;
