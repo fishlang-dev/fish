@@ -258,6 +258,60 @@ void fsh_rt_tasks_free(char *p) {
   free(p);
 }
 
+// SIGQUIT (Ctrl-\) prints every live task to stderr, as the inspector's table names them, and the
+// program runs on, as a JVM's thread dump does. The handler only wakes a thread of the dump's own,
+// which takes the task lists' locks outside it. A handler already in place, as a program listening
+// for SIGQUIT or a library's host has, is left alone, and a listener added later replaces this.
+#if !defined(_WIN32) && !defined(__wasi__)
+static int fsh_dump_pipe[2] = { -1, -1 };
+static pthread_once_t fsh_dump_once = PTHREAD_ONCE_INIT;
+
+static void fsh_dump_signal(int n) {
+  (void)n;
+  char one = 1;
+  ssize_t wrote = write(fsh_dump_pipe[1], &one, 1);
+  (void)wrote;
+}
+
+static void *fsh_dump_waiter(void *unused) {
+  (void)unused;
+  char one;
+  for (;;) {
+    ssize_t got = read(fsh_dump_pipe[0], &one, 1);
+    if (got < 0 && errno == EINTR) continue;
+    if (got <= 0) return NULL;
+    char *table = fsh_rt_tasks_table();
+    fprintf(stderr, "fish: SIGQUIT: live tasks\n%s", table ? table : "");
+    fflush(stderr);
+    free(table);
+  }
+}
+
+static void fsh_dump_install(void) {
+  struct sigaction old;
+  if (sigaction(SIGQUIT, NULL, &old) != 0 || old.sa_handler != SIG_DFL) return;
+  if (pipe(fsh_dump_pipe) != 0) return;
+  fcntl(fsh_dump_pipe[0], F_SETFD, FD_CLOEXEC);
+  fcntl(fsh_dump_pipe[1], F_SETFD, FD_CLOEXEC);
+  fcntl(fsh_dump_pipe[1], F_SETFL, O_NONBLOCK);
+  pthread_t waiter;
+  if (pthread_create(&waiter, NULL, fsh_dump_waiter, NULL) != 0) return;
+  pthread_detach(waiter);
+  struct sigaction sa;
+  memset(&sa, 0, sizeof sa);
+  sa.sa_handler = fsh_dump_signal;
+  sigemptyset(&sa.sa_mask);
+  sa.sa_flags = SA_RESTART;
+  sigaction(SIGQUIT, &sa, NULL);
+}
+#endif
+
+static void fsh_task_dump_start(void) {
+#if !defined(_WIN32) && !defined(__wasi__)
+  pthread_once(&fsh_dump_once, fsh_dump_install);
+#endif
+}
+
 static char *fsh_tasks_html(void) {
   int64_t n = 0;
   fsh_task_snap *snaps = fsh_tasks_snapshot(&n);
