@@ -105,6 +105,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["escape-html", "he", "html-entities", "entities", "html-escaper", "lodash.escape", "lodash.unescape"], IN_STD("std:text's escapeHtml and unescapeHtml"));
   add(m, ["leven", "fastest-levenshtein", "fast-levenshtein", "js-levenshtein", "damerau-levenshtein", "didyoumean", "closest-match"], IN_STD("std:text's levenshtein, damerauLevenshtein and closest"));
   add(m, ["word-wrap", "wordwrap", "dedent", "ts-dedent", "split-lines"], IN_STD("std:text's wrap, dedent, displayWidth and splitLines"));
+  add(m, ["change-case", "camelcase", "decamelize", "snake-case", "param-case", "pascal-case", "constant-case", "lodash.camelcase", "lodash.snakecase", "lodash.kebabcase"], IN_STD("std:text's toCamelCase, toSnakeCase, toKebabCase, toPascalCase and toConstantCase, also while compiling"));
   add(m, ["bcryptjs", "bcrypt"], IN_STD("std:auth's hashPassword, which hashes with argon2id rather than bcrypt"));
   m.set("@noble/ciphers", IN_STD("crypto.encrypt and decrypt, with AES-256-GCM or ChaCha20-Poly1305"));
   add(m, ["pbkdf2", "futoin-hkdf", "@panva/hkdf"], IN_STD("crypto.pbkdf2Sync and hkdfSync, and their awaited pbkdf2 and hkdf"));
