@@ -8,11 +8,13 @@ import { CompileError } from "./diag.fsh";
 import { examplesIn, exampleTest, type Example } from "./docs.fsh";
 import { resolveSpecifier, shiftError, specifierOf, type Loaded, type Module } from "./modules.fsh";
 import { renameIn } from "./scoping.fsh";
-import { nextId, respanFunc, shiftSpansStmts, type Ids } from "./nodes.fsh";
-import { parse, parseWithComments, type Expr, type Func, type ObjectProp, type Param, type Span, type Stmt, type TypeNode } from "./parser.fsh";
+import { nextId, renumberExpr, respanFunc, shiftSpansStmts, type Ids } from "./nodes.fsh";
+import { cloneExpr, clonePattern, cloneTypeNode } from "./rebuild.fsh";
+import { parse, parseWithComments, type Expr, type Func, type ObjectProp, type Param, type PropertyName, type Span, type Stmt, type TypeNode } from "./parser.fsh";
 
-// Top-level `test("name", () => { ... })` blocks, and `property("name", (x: T, ...) => { ... })`
-// ones run over inputs generated from their parameters' types: left out of a build, lifted into
+// Top-level `test("name", () => { ... })` blocks, `test.each(cases)("name", (a, b) => { ... })`
+// ones run once per case, and `property("name", (x: T, ...) => { ... })` ones run over inputs
+// generated from their parameters' types: left out of a build, lifted into
 // functions of their own file for `fishc test` and the language server, and run by a generated
 // harness.
 
@@ -27,13 +29,17 @@ const SHAPE = `a test is written as 'test("name", () => { ... })' at the top lev
 
 // A top-level statement's test: its name, where the name is, whether its body is async, and the
 // limit its options give it.
-type Found = { name: string; start: usize; end: usize; async: boolean; timeout: usize | undefined; property: boolean };
+// `names` holds every test the statement declares: one, or one per case of a `test.each`.
+type Found = { name: string; names: string[]; start: usize; end: usize; async: boolean; timeout: usize | undefined; property: boolean; each: boolean };
+
+const EACH_SHAPE = `a parameterized test is written as 'test.each([...cases])("name", (a, b) => { ... })' at the top level of a file, its cases an array literal and its name a string literal, with '{ timeout: <ms> }' after the body for a limit of its own`;
 
 const PROPERTY_SHAPE = `a property is written as 'property("name", (x: T, ...) => { ... })' at the top level of a file, its name a string literal and each parameter a name with its type written, with '{ timeout: <ms> }' after the body for a limit of its own`;
 
 // The test a top-level statement is, or undefined when it isn't a `test(...)` call.
 /** @throws {CompileError} */
 export function testOf(s: Ref<Stmt>): Found | undefined {
+  if (s.kind === "expr" && s.expr.kind === "call" && s.expr.callee.kind === "call" && s.expr.callee.callee.kind === "member" && s.expr.callee.callee.name === "each" && s.expr.callee.callee.object.kind === "ident" && s.expr.callee.callee.object.name === "test") return eachOf(s);
   if (s.kind !== "expr" || s.expr.kind !== "call" || s.expr.callee.kind !== "ident" || (s.expr.callee.name !== "test" && s.expr.callee.name !== "property")) return undefined;
   const property = s.expr.callee.name === "property";
   const args: Ref<Expr[]> = s.expr.args;
@@ -48,7 +54,154 @@ export function testOf(s: Ref<Stmt>): Found | undefined {
   if (/[\n\r]/.test(name.value)) throw new CompileError("E1106", "a test's name is one line, so it can't hold a line break", name.start, name.end);
   // A property's harness awaits each run, which goes as a task of its own.
   const async = property || (body.kind === "arrow" ? body.async : body.kind === "function" ? body.async : false);
-  return { name: name.value, start: name.start, end: name.end, async, timeout, property };
+  return { name: name.value, names: [name.value], start: name.start, end: name.end, async, timeout, property, each: false };
+}
+
+// A `test.each(cases)(name, body)` statement's tests, one per case, each named by formatting the
+// name with the case's values as Jest does. The names are known while compiling, so `--list` and a
+// filter see every case, and so the values a name shows must be literals.
+/** @throws {CompileError} */
+function eachOf(s: Ref<Stmt>): Found | undefined {
+  if (s.kind !== "expr" || s.expr.kind !== "call" || s.expr.callee.kind !== "call") return undefined;
+  const refused = new CompileError("E1106", EACH_SHAPE, s.expr.start, s.expr.end);
+  const inner: Ref<Expr> = s.expr.callee;
+  if (inner.kind !== "call" || inner.args.length !== 1 || inner.typeArgs.length > 0 || inner.optional || s.expr.typeArgs.length > 0 || s.expr.optional) throw refused;
+  const args: Ref<Expr[]> = s.expr.args;
+  if (args.length !== 2 && args.length !== 3) throw refused;
+  const table: Ref<Expr> = inner.args[0]!;
+  const name: Ref<Expr> = args[0]!;
+  const body: Ref<Expr> = args[1]!;
+  if (table.kind !== "array" || table.elements.length === 0 || name.kind !== "string") throw refused;
+  if (body.kind !== "arrow" && body.kind !== "function") throw refused;
+  if (body.kind === "function" && body.generator) throw refused;
+  if (body.typeParams.length > 0) throw refused;
+  for (const p of body.params) if (p.rest) throw new CompileError("E1106", "a parameterized test's parameter can't be a rest parameter; name each value its cases give", p.start, p.end);
+  let timeout: usize | undefined = undefined;
+  if (args.length === 3) timeout = timeoutOf(args[2]!);
+  if (/[\n\r]/.test(name.value)) throw new CompileError("E1106", "a test's name is one line, so it can't hold a line break", name.start, name.end);
+  let names: string[] = [];
+  for (let k: usize = 0; k < table.elements.length; k++) {
+    const row: Ref<Expr | undefined> = table.elements[k];
+    if (row === undefined) throw new CompileError("E1106", "each case of a parameterized test is written out in its table, with no holes", table.start, table.end);
+    if (row.kind === "spread") throw new CompileError("E1106", "each case of a parameterized test is written out in its table, not spread into it", row.start, row.end);
+    let given: usize = 1;
+    if (row.kind === "array") {
+      for (const e of row.elements) if (e === undefined || e.kind === "spread") throw new CompileError("E1106", "a case's values are written out, with no holes or spreads", row.start, row.end);
+      given = row.elements.length;
+    }
+    for (let i: usize = given; i < body.params.length; i++) {
+      if (body.params[i]!.default === undefined) throw new CompileError("E1106", `this case gives ${given} value${given === 1 ? "" : "s"} but the test takes ${body.params.length}; give each parameter a value, or a default`, row.start, row.end);
+    }
+    const named = caseName(name.value, row, k);
+    if (named === undefined) throw new CompileError("E1106", "a parameterized test's name can show only literal values, such as numbers, strings, and arrays and objects of them; '%#' shows the case's index", row.start, row.end);
+    if (names.includes(named!)) throw new CompileError("E1106", `two cases of this test are both named '${named!}'; put a placeholder such as '%s' or '%#' in the name so each case has a name of its own`, name.start, name.end);
+    names.push(named!);
+  }
+  return { name: names[0]!, names, start: name.start, end: name.end, async: body.async, timeout, property: false, each: true };
+}
+
+// A case's test name: `%s %d %i %f %j %o %O %p` show the case's values in order, `%#` its index,
+// `%$` its index from 1 and `%%` a percent, as Jest's `test.each` formats them; for an object case,
+// `$key` shows that property. Undefined when a value a name shows isn't a literal.
+function caseName(template: string, row: Ref<Expr>, k: usize): string | undefined {
+  let out = "";
+  let next: usize = 0;
+  let i: i64 = 0;
+  const n = template.length as i64;
+  while (i < n) {
+    const c = template.charAt(i);
+    if (c === "$" && row.kind === "object") {
+      let j = i + 1;
+      while (j < n && /[A-Za-z0-9_]/.test(template.charAt(j))) j++;
+      const key = template.slice(i + 1, j);
+      const value = key === "" ? undefined : propertyShown(row, key);
+      if (value === undefined && key !== "" && hasProperty(row, key)) return undefined;
+      out += value ?? template.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (c !== "%" || i + 1 >= n || row.kind === "object") {
+      out += c;
+      i++;
+      continue;
+    }
+    const d = template.charAt(i + 1);
+    i += 2;
+    if (d === "%") out += "%";
+    else if (d === "#") out += String(k);
+    else if (d === "$") out += String(k + 1);
+    else if ("sdifjoOp".includes(d)) {
+      const given: usize = row.kind === "array" ? row.elements.length : 1;
+      if (next >= given) {
+        out += `%${d}`;
+        continue;
+      }
+      const value = valueShown(row, next, d !== "s" && d !== "d" && d !== "i" && d !== "f");
+      if (value === undefined) return undefined;
+      out += value!;
+      next++;
+    } else out += `%${d}`;
+  }
+  return out;
+}
+
+// The case's value at `at` as a name shows it: an array case's element, or the case itself.
+function valueShown(row: Ref<Expr>, at: usize, quoted: boolean): string | undefined {
+  if (row.kind !== "array") return shown(row, quoted);
+  const e: Ref<Expr | undefined> = row.elements[at];
+  if (e === undefined) return undefined;
+  return shown(e, quoted);
+}
+
+function hasProperty(row: Ref<Expr>, key: string): boolean {
+  if (row.kind !== "object") return false;
+  for (const p of row.props) if (p.kind === "property" && p.key === key) return true;
+  return false;
+}
+
+// An object case's property, quoted as Jest's pretty-format shows it.
+function propertyShown(row: Ref<Expr>, key: string): string | undefined {
+  if (row.kind !== "object") return undefined;
+  for (const p of row.props) if (p.kind === "property" && p.key === key) return shown(p.value, true);
+  return undefined;
+}
+
+// A literal as a test name shows it, a string quoted when `quoted`; undefined for anything else.
+function shown(e: Ref<Expr>, quoted: boolean): string | undefined {
+  if (e.kind === "string") return quoted ? JSON.stringify(e.value) : e.value;
+  if (e.kind === "template" && e.exprs.length === 0) return quoted ? JSON.stringify(e.quasis[0]!) : e.quasis[0]!;
+  if (e.kind === "int") return String(e.value);
+  if (e.kind === "bigint") return `${String(e.value)}n`;
+  if (e.kind === "float") return String(e.value);
+  if (e.kind === "bool") return e.value ? "true" : "false";
+  if (e.kind === "null") return "null";
+  if (e.kind === "unary" && e.op === "-" && (e.operand.kind === "int" || e.operand.kind === "float" || e.operand.kind === "bigint")) {
+    const v = shown(e.operand, quoted);
+    return v === undefined ? undefined : `-${v!}`;
+  }
+  if (e.kind === "array") {
+    let parts: string[] = [];
+    for (const x of e.elements) {
+      if (x === undefined) return undefined;
+      const v = shown(x, true);
+      if (v === undefined) return undefined;
+      parts.push(v!);
+    }
+    return `[${parts.join(", ")}]`;
+  }
+  if (e.kind === "object") {
+    let parts: string[] = [];
+    for (const p of e.props) {
+      if (p.kind !== "property") return undefined;
+      const v = shown(p.value, true);
+      if (v === undefined) return undefined;
+      const key: Ref<PropertyName> = p.key;
+      if (typeof key !== "string") return undefined;
+      parts.push(`${JSON.stringify(key)}: ${v!}`);
+    }
+    return `{${parts.join(", ")}}`;
+  }
+  return undefined;
 }
 
 // Whether `e` is an arrow or a function that isn't a generator, each of whose parameters is a
@@ -90,7 +243,7 @@ export function testNamesIn(path: string): string[] | undefined {
   try {
     for (const s of parse(readFileSync(path, "utf8"), ids)) {
       const found = testOf(s);
-      if (found !== undefined) names.push(found.name);
+      if (found !== undefined) for (const name of found.names) names.push(name);
     }
   } catch (e) {
     return undefined;
@@ -181,38 +334,46 @@ export function liftTests(compilation: Mut<Compilation>, modules: Mut<Module[]>,
     if (at < 0) continue;
     const module: Mut<Module> = modules[at as usize]!;
     // Each file's tests are named before any statement moves, so a refusal leaves the file as it was.
-    let symbols: (string | undefined)[] = [];
+    // A statement that isn't a test has no symbols; a `test.each` has one per case.
+    let symbols: string[][] = [];
     let properties: boolean[] = [];
+    let eaches: boolean[] = [];
     for (const s of module.statements) {
       const found = testOf(s);
-      if (found === undefined) {
-        symbols.push(undefined);
-        properties.push(false);
-        continue;
+      let made: string[] = [];
+      properties.push(found !== undefined && found.property);
+      eaches.push(found !== undefined && found.each);
+      if (found !== undefined) {
+        for (const name of found.names) {
+          const twin = tests.find((t) => t.name === name);
+          if (twin !== undefined) throw new CompileError("E1106", `there is already a test named '${name}' in '${twin.module.file}'; give each test a name of its own`, found.start, found.end);
+          tests.push({ name, module: { file: module.file, path: module.path }, index: tests.length, async: found.async, timeout: found.timeout });
+          const symbol = testSymbol(name);
+          compilation.names.madeUp.set(symbol, `the test '${name}'`);
+          made.push(symbol);
+        }
       }
-      properties.push(found.property);
-      const name = found.name;
-      const twin = tests.find((t) => t.name === name);
-      if (twin !== undefined) throw new CompileError("E1106", `there is already a test named '${name}' in '${twin.module.file}'; give each test a name of its own`, found.start, found.end);
-      tests.push({ name, module: { file: module.file, path: module.path }, index: tests.length, async: found.async, timeout: found.timeout });
-      const symbol = testSymbol(name);
-      compilation.names.madeUp.set(symbol, `the test '${name}'`);
-      symbols.push(symbol);
+      symbols.push(made);
     }
     const aliases = aliasesOf(module.statements);
     let statements: Stmt[] = [];
     let i: usize = 0;
     while (module.statements.length > 0) {
       const s = module.statements.shift()!;
-      const symbol = symbols[i];
+      const made: Ref<string[]> = symbols[i]!;
       const property = properties[i]!;
+      const each = eaches[i]!;
       i++;
-      if (symbol === undefined) statements.push(s);
-      else if (property) {
+      if (made.length === 0) statements.push(s);
+      else if (each) {
+        let cases = liftedCases(compilation.ids, made, s);
+        while (cases.length > 0) statements.push(cases.shift()!);
+      } else if (property) {
+        const symbol = made[0]!;
         const at = tests.findIndex((t) => testSymbol(t.name) === symbol);
         let lifted = liftedProperty(compilation.ids, symbol, s, { k: at as usize, n: 0, src: module.src, base: module.base, aliases: aliases.clone(), out: [], seen: new Set<string>() });
         while (lifted.length > 0) statements.push(lifted.shift()!);
-      } else statements.push(liftedTest(compilation.ids, symbol, s));
+      } else statements.push(liftedTest(compilation.ids, made[0]!, s));
     }
     if (docs) {
       const comments = parseWithComments(module.src, compilation.ids).comments;
@@ -262,19 +423,66 @@ export function liftedTest(ids: Mut<Ids>, name: string, s: Stmt): Func {
 
 /** @throws {CompileError | Error} */
 function lifted(ids: Mut<Ids>, name: string, body: Body, at: Ref<Span>): Func {
-  let parsed = parse(`${body.async ? "async " : ""}function f(): ${body.async ? "Promise<void>" : "void"} throws Error {}`, ids);
+  const async = body.async;
+  const statements = bodyStatements(ids, body);
+  return liftedBody(ids, name, async, statements, at);
+}
+
+/** @throws {CompileError | Error} */
+function liftedBody(ids: Mut<Ids>, name: string, async: boolean, statements: Stmt[], at: Ref<Span>): Func {
+  let parsed = parse(`${async ? "async " : ""}function f(): ${async ? "Promise<void>" : "void"} throws Error {}`, ids);
   const made = parsed.shift();
   if (made === undefined || made.kind !== "function") throw new Error("internal error: a test's function didn't parse as one");
   const placed = respanFunc(made, at);
-  let statements: Stmt[] = [];
-  if (body.kind === "function") statements = body.body;
-  else if (Array.isArray(body.body)) statements = body.body;
-  else {
-    const start = body.body.start;
-    const end = body.body.end;
-    statements = [{ id: nextId(ids), kind: "expr", expr: body.body, start, end }];
-  }
   return { ...placed, id: nextId(ids), name, body: statements };
+}
+
+// The functions a `test.each` statement becomes, `testOf` having found it to be one: one per case,
+// named by `symbols` in order, each a fresh copy of the body, since node ids key the checker's
+// tables, after a `const` binding each parameter to the case's value or its default.
+/** @throws {CompileError | Error} */
+function liftedCases(ids: Mut<Ids>, symbols: Ref<string[]>, s: Stmt): Func[] {
+  const at: Span = { start: s.start, end: s.end };
+  if (s.kind !== "expr" || s.expr.kind !== "call" || s.expr.callee.kind !== "call") throw new Error("internal error: a parameterized test is no longer a call of 'test.each'");
+  let call = s.expr;
+  if (call.args.length === 3) call.args.pop();
+  const body = call.args.pop();
+  const table = call.callee.kind === "call" ? call.callee.args.pop() : undefined;
+  if (body === undefined || (body.kind !== "arrow" && body.kind !== "function") || table === undefined || table.kind !== "array") throw new Error("internal error: a parameterized test has no body or no cases");
+  let rows = table.elements;
+  rows.reverse();
+  let out: Func[] = [];
+  let k: usize = 0;
+  while (rows.length > 0) {
+    const row = rows.pop()!;
+    const fresh = renumberExpr(cloneExpr(body), () => nextId(ids));
+    out.push(liftedCase(ids, symbols[k]!, fresh, row, at));
+    k++;
+  }
+  return out;
+}
+
+/** @throws {CompileError | Error} */
+function liftedCase(ids: Mut<Ids>, name: string, body: Expr, row: Expr, at: Ref<Span>): Func {
+  if (body.kind !== "arrow" && body.kind !== "function") throw new Error("internal error: a parameterized test has no body");
+  let values: Expr[] = [];
+  if (row.kind === "array") {
+    let elements = row.elements;
+    elements.reverse();
+    while (elements.length > 0) values.push(elements.pop()!);
+  } else values.push(row);
+  values.reverse();
+  let statements: Stmt[] = [];
+  for (const p of body.params) {
+    let init: Expr | undefined = values.pop();
+    if (init === undefined && p.default !== undefined) init = cloneExpr(p.default!);
+    const type = p.type === undefined ? undefined : cloneTypeNode(p.type!);
+    statements.push({ id: nextId(ids), kind: "let", keyword: "const", declarations: [{ id: nextId(ids), target: clonePattern(p.pattern), type, init, start: p.start, end: p.end }], start: p.start, end: p.end });
+  }
+  const async = body.async;
+  let own = bodyStatements(ids, body);
+  while (own.length > 0) statements.push(own.shift()!);
+  return liftedBody(ids, name, async, statements, at);
 }
 
 // A file's top-level type aliases without type parameters, which a property's parameter may name.

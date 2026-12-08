@@ -44,6 +44,39 @@ function main() {}
 // error: a test is written as
 test("a", (n: i64) => {});
 function main() {}
+// case: test_each_left_out
+// expect: 3
+test.each([[1, 2, 3], [2, 2, 4]])("%i + %i is %i", (a: i64, b: i64, sum: i64) => {
+  const n: i64 = "never built";
+});
+test.each([{ x: 1 }, { x: 2 }])("x is $x", ({ x }) => {
+  missing(x);
+});
+function main() {
+  console.log(1 + 2);
+}
+// case: test_each_cases_not_a_literal
+// error: test_each_cases_not_a_literal.fsh:3:1: error[E1106]: a parameterized test is written as 'test.each([...cases])("name", (a, b) => { ... })'
+const cases: i64[][] = [[1]];
+test.each(cases)("%i", (n: i64) => {});
+function main() {}
+// case: test_each_same_names
+// error: test_each_same_names.fsh:2:29: error[E1106]: two cases of this test are both named 'adds'; put a placeholder such as '%s' or '%#' in the name
+test.each([[1, 2], [3, 4]])("adds", (a: i64, b: i64) => {});
+function main() {}
+// case: test_each_name_shows_a_non_literal
+// error: a parameterized test's name can show only literal values
+const one: i64 = 1;
+test.each([[one], [2]])("n is %i", (n: i64) => {});
+function main() {}
+// case: test_each_too_few_values
+// error: test_each_too_few_values.fsh:2:20: error[E1106]: this case gives 1 value but the test takes 2; give each parameter a value, or a default
+test.each([[1, 2], [3]])("%#", (a: i64, b: i64) => {});
+function main() {}
+// case: test_each_rest_parameter
+// error: a parameterized test's parameter can't be a rest parameter
+test.each([[1, 2]])("%#", (...ns: i64[]) => {});
+function main() {}
 // case: test_as_a_local_name
 // expect: 4
 function main() {
