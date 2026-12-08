@@ -82,15 +82,6 @@ export class Coercion<C extends Context> {
     return this.regexLiteral(known[0]!, (known.length > 1 ? known[1] : undefined) ?? "", e, shownSource(known[0]!));
   }
 
-  // std's Date is made from milliseconds or a local date and time: reading a string isn't there yet.
-  /** @throws {CompileError} */
-  private dateNew(this: Mut<this>, e: Ref<Expr>, list: Ref<Expr[]>, argTypes: Type[]) {
-    const t = argTypes.length > 0 ? argTypes[0]! : "void";
-    if (t === "string" || (kindOf(this.typing(), t) === "literal" && typeof this.typing().rec(t as LiteralType).value === "string")) {
-      throw new CompileError("E0801", "'new Date(text)' isn't supported yet, as reading dates from strings isn't; give 'new Date(ms)' milliseconds since the epoch", e.start, e.end);
-    }
-  }
-
   // `new Uint8Array(...)` and its siblings: an empty one, n zeros, a copy of an array's elements,
   // or the elements an ArrayBuffer holds, which it takes, as every typed array owns its own.
   /** @throws {CompileError} */
@@ -1354,9 +1345,6 @@ export class Coercion<C extends Context> {
     }
     let argTypes: Type[] = [];
     for (const a of list) argTypes.push(this.ctx.value(a));
-    const namedInfo = this.ctx.view().arenas.classOf(namedId);
-    const stdDate = namedInfo !== undefined && this.typing().rec(namedInfo.type).name === "Date" && namedInfo.node.start >= STD_BASE;
-    if (stdDate) this.dateNew(e, list, argTypes.slice());
     const constructed = e.callee.kind === "ident" ? this.ctx.construct(e.callee.name, e.typeArgs, argTypes.slice(), e) : undefined;
     const c = this.ctx.view().arenas.classOf(constructed);
     if (c === undefined) throw new CompileError("E0503", `only a class can be constructed with 'new'${e.callee.kind === "ident" && (this.ctx.lookup(e.callee.name, undefined) === undefined) ? didYouMean(e.callee.name, this.ctx.classNames(e.callee.start)) : ""}`, e.callee.start, e.callee.end);
