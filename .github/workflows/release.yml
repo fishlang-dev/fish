@@ -1,8 +1,9 @@
 # Releases the version a release branch is named for, once its pull request into main is merged.
 # It runs on main as merged, each job only once those before it passed: the release is cut, with
 # the version bumped, the changelog written and a release commit and tag pushed to main; it is
-# packed on each target's own runner; it is published with every target's tarball; and last it is
-# promoted to stage 0, each target checking its own tarball, and the pin pushed to main too.
+# packed on each target's own runner; it is published with every target's tarball, the Homebrew
+# formula pointed at them in a commit to main; and last it is promoted to stage 0, each target
+# checking its own tarball, and the pin pushed to main too.
 # The branch was built and tested by the self-hosting workflow on its pull request; this runs no
 # tests of its own. A run made again takes up where the last one stopped: what is already tagged,
 # published or pinned is left as it is. Run by hand with a version, it does the same on main as it
@@ -130,6 +131,20 @@ jobs:
           pattern: tarball-*
           path: dist
           merge-multiple: true
+      # The tarballs' sha256s exist only now, after the release commit, so the Homebrew formula is
+      # pointed at them in a commit of its own, pushed before the release it names is created so a
+      # run made again redoes both.
+      - name: Formula
+        env:
+          VERSION: ${{ needs.cut.outputs.version }}
+        run: |
+          sh scripts/formula.sh "$VERSION" dist
+          if ! git diff --quiet Formula/fishc.rb; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -q -m "chore: point the Homebrew formula at fishc $VERSION" Formula/fishc.rb
+            git push origin HEAD:refs/heads/main
+          fi
       - name: Publish
         env:
           VERSION: ${{ needs.cut.outputs.version }}

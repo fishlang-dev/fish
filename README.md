@@ -87,6 +87,16 @@ needs clang 15 or newer (`xcode-select --install` on macOS). `FISHC_VERSION=0.1.
 and `FISHC_NO_MODIFY_PATH=1` leaves your startup file alone. To uninstall, `rm -rf ~/.fishc
 ~/.local/bin/fishc`.
 
+Or with Homebrew, from this repository's formula, named `fishc` so it never clashes with the fish
+shell's:
+
+```sh
+brew tap fishlang-dev/fish https://github.com/fishlang-dev/fish
+brew install fishc
+```
+
+`brew upgrade fishc` moves it to a new release, and `fishc upgrade` leaves a Homebrew install to it.
+
 ## Quickstart
 
 Check that the machine is ready, then make a package and run it:

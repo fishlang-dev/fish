@@ -40,6 +40,12 @@ function curl(args: string[]): void {
   if (done.status !== 0) throw new Error(new TextDecoder().decode(done.stderr).trim());
 }
 
+// Whether `execPath` is a fishc Homebrew installed, kept under its Cellar, which `brew upgrade`
+// moves on rather than `fishc upgrade`.
+export function homebrewed(execPath: string): boolean {
+  return execPath.includes("/Cellar/fishc/");
+}
+
 // The latest release's tag: GitHub's `latest` page redirects to it, and in a directory it is the
 // newest under `download`.
 /** @throws {Error | IoError} */
@@ -110,6 +116,7 @@ export function upgrade(version: string | undefined): string[] {
   const user = process.env.HOME ?? "";
   const home = process.env.FISHC_HOME !== undefined && process.env.FISHC_HOME !== "" ? process.env.FISHC_HOME! : join(user, ".fishc");
   const base = (process.env.FISHC_RELEASES !== undefined && process.env.FISHC_RELEASES !== "" ? process.env.FISHC_RELEASES! : RELEASES).replace(/\/+$/, "");
+  if (homebrewed(process.execPath)) throw new Error("this fishc was installed by Homebrew; upgrade it with: brew upgrade fishc");
   const target = releaseTarget(process.arch, process.platform);
   if (target === undefined) throw new Error(`fishc has no release for ${process.arch}-${process.platform}`);
   if (version !== undefined && parseVersion(version!.replace(/^v/, "")) === undefined) throw new Error(`'${version!}' isn't a version; name one as in fishc upgrade 0.1.5`);
