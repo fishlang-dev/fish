@@ -98,3 +98,80 @@ export function checkedPow(base: i64, exp: i64): i64 | null {
     b = squared!;
   }
 }
+
+// Statistics on f64 arrays.
+
+// The sum of values, by Neumaier's compensated summation, so a long list of mixed magnitudes
+// loses no more than one rounding.
+function total(values: Ref<f64[]>): f64 {
+  let sum = 0.0;
+  let lost = 0.0;
+  for (const x of values) {
+    const t = sum + x;
+    if (Math.abs(sum) >= Math.abs(x)) lost += sum - t + x;
+    else lost += x - t + sum;
+    sum = t;
+  }
+  return sum + lost;
+}
+
+// values sorted ascending, or null when one is Number.NaN, which has no place in the order.
+function ordered(values: Ref<f64[]>): f64[] | null {
+  for (const x of values) if (Number.isNaN(x)) return null;
+  return values.toSorted((a, b) => a - b);
+}
+
+// The arithmetic mean of values: NaN when there are none.
+export function mean(values: Ref<f64[]>): f64 {
+  if (values.length === 0) return Number.NaN;
+  return total(values) / (values.length as f64);
+}
+
+// The middle value of values once sorted, or the mean of the two middle ones for an even count:
+// NaN when there are none or one is NaN.
+export function median(values: Ref<f64[]>): f64 {
+  return percentile(values, 50);
+}
+
+// The p-th percentile of values, p from 0 to 100, interpolating linearly between the two nearest
+// ranks as Excel's PERCENTILE.INC and NumPy's default do: NaN when there are none or one is NaN.
+// A p outside 0 to 100 panics.
+export function percentile(values: Ref<f64[]>, p: f64): f64 {
+  if (!(p >= 0 && p <= 100)) panic(`percentile: p must be from 0 to 100, not ${p}`);
+  const sorted = ordered(values);
+  if (sorted === null || sorted!.length === 0) return Number.NaN;
+  const rank = (p / 100) * ((sorted!.length - 1) as f64);
+  const below = Math.floor(rank) as usize;
+  const above = Math.ceil(rank) as usize;
+  return sorted![below]! + (sorted![above]! - sorted![below]!) * (rank - (below as f64));
+}
+
+// The population standard deviation of values, the root of the mean squared distance from their
+// mean: NaN when there are none.
+export function stddev(values: Ref<f64[]>): f64 {
+  const m = mean(values);
+  let squares: f64[] = [];
+  for (const x of values) squares.push((x - m) * (x - m));
+  return Math.sqrt(mean(squares));
+}
+
+// The least of values, as Math.min gives it: Infinity when there are none, and NaN when one is NaN.
+export function min(values: Ref<f64[]>): f64 {
+  let least = Number.POSITIVE_INFINITY;
+  for (const x of values) {
+    if (Number.isNaN(x)) return Number.NaN;
+    if (x < least || (x === 0 && least === 0 && 1 / x < 0)) least = x;
+  }
+  return least;
+}
+
+// The greatest of values, as Math.max gives it: Number.NEGATIVE_INFINITY when there are none, and NaN when one
+// is NaN.
+export function max(values: Ref<f64[]>): f64 {
+  let most = Number.NEGATIVE_INFINITY;
+  for (const x of values) {
+    if (Number.isNaN(x)) return Number.NaN;
+    if (x > most || (x === 0 && most === 0 && 1 / most < 0)) most = x;
+  }
+  return most;
+}
