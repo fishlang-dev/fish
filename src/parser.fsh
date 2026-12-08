@@ -225,10 +225,12 @@ export type ClassNode = Span & Id & {
   // What `@derive` gave it, which `JSON` reads, and `C` from `@c`, which lays it out as a C struct.
   derives?: string[];
   doc?: string;
+  // The marks the checker reads, as `marks` on a function says.
+  marks?: Expr[];
 };
 
 // A private name is a string starting with "#". A missing body is an overload signature.
-export type ClassMember = Span & Id & { modifiers: Modifier[]; decorators: Expr[]; doc?: string } & (
+export type ClassMember = Span & Id & { modifiers: Modifier[]; decorators: Expr[]; doc?: string; marks?: Expr[] } & (
   | { kind: "field"; name: PropertyName; optional: boolean; definite: boolean; type: TypeNode | undefined; init: Expr | undefined }
   | { kind: "method"; name: PropertyName; optional: boolean; generator: boolean; typeParams: TypeParam[];
       params: Param[]; returnType: TypeNode | undefined; throws?: TypeNode; body: Stmt[] | undefined; overloadNames?: string[]; signature?: true }
@@ -328,6 +330,9 @@ export type Func = Span & Id & {
   // `inlinehint`, `alwaysinline`, `noinline` and `cold`.
   hints?: string[];
   doc?: string;
+  // Decorators the checker reads rather than run as macros, as `@mustUse`, taken off `decorators`
+  // when compiling; formatting keeps them where they are written.
+  marks?: Expr[];
 };
 
 export type BinaryOp =
@@ -899,6 +904,47 @@ function isBlockingMark(d: Ref<Expr>): boolean {
   return d.kind === "ident" && d.name === "blocking";
 }
 
+// The decorators the checker reads: `@mustUse`, or `@mustUse("note")`.
+const MARKS = new Set(["mustUse"]);
+
+function markName(d: Ref<Expr>): string | undefined {
+  const callee: Ref<Expr> = d.kind === "call" ? d.callee : d;
+  return callee.kind === "ident" && MARKS.has(callee.name) ? callee.name : undefined;
+}
+
+// `decorators` split into the macros to run and the marks the checker reads, which are kept as
+// decorators when not compiling, so formatting prints them as written.
+/** @throws {CompileError} */
+export function splitMarks(c: Ref<Cursor>, decorators: Expr[]): { macros: Expr[]; marks: Expr[] | undefined } {
+  if (!c.docs || !decorators.some((d) => markName(d) !== undefined)) return { macros: decorators, marks: undefined };
+  let macros: Expr[] = [];
+  let marks: Expr[] = [];
+  let rest = decorators;
+  rest.reverse();
+  while (rest.length > 0) {
+    const d = rest.pop()!;
+    if (markName(d) === undefined) {
+      macros.push(d);
+      continue;
+    }
+    if (d.kind === "call" && (d.args.length > 1 || d.args.some((a) => a.kind !== "string"))) throw new CompileError("E1104", `'@${markName(d)!}' takes at most a note, as in '@${markName(d)!}("why")'`, d.start, d.end);
+    marks.push(d);
+  }
+  return { macros, marks };
+}
+
+// The note a mark gives, "" for none, or undefined when no mark of that name is among `marks`.
+export function markNote(marks: Ref<Expr[] | undefined>, name: string): string | undefined {
+  if (marks === undefined) return undefined;
+  for (const d of marks) {
+    if (markName(d) !== name) continue;
+    if (d.kind !== "call" || d.args.length !== 1) return "";
+    const note: Ref<Expr> = d.args[0]!;
+    return note.kind === "string" ? note.value : "";
+  }
+  return undefined;
+}
+
 function isHintMark(d: Ref<Expr>): boolean {
   if (d.kind === "ident") return d.name === "inline" || d.name === "cold";
   return d.kind === "call" && d.callee.kind === "ident" && d.callee.name === "inline";
@@ -931,7 +977,7 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     if (hints.includes(hint) || (hint !== "cold" && hints.some((h) => h !== "cold"))) throw new CompileError("E1104", "a function takes one '@inline' and one '@cold'", d.start, d.end);
     hints.push(hint);
   }
-  const decorators = given.filter((d) => !isBlockingMark(d) && !isHintMark(d));
+  const { macros: decorators, marks } = splitMarks(c, given.filter((d) => !isBlockingMark(d) && !isHintMark(d)));
   const foreign = blocking && decorators.length === 0 && c.at("declare") && isToken(next, "function");
   const at = c.at("function") || (c.at("async") && isToken(next, "function") && !next.newlineBefore) || (c.at("type") && next.kind === "ident")
     || c.at("interface") || c.at("enum") || (c.at("const") && isToken(next, "enum")) || foreign;
@@ -943,6 +989,7 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     return s;
   }
   if (blocking && s.kind !== "function") throw new CompileError("E1104", "'@blocking' marks a function", start, s.end);
+  if (marks !== undefined && s.kind !== "function") throw new CompileError("E1104", `'@${markName(marks[0]!)!}' marks a function, a method or a class`, marks[0]!.start, marks[0]!.end);
   if (hints.length > 0 && (s.kind !== "function" || s.body === undefined)) throw new CompileError("E1104", "'@inline' and '@cold' mark a function with a body", start, s.end);
   const id = nextId(c.ids);
   // Each kind is written to on its own, which Fish needs to write a field of a union.
@@ -952,6 +999,7 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     if (blocking) s.blocking = true;
     if (hints.length > 0) s.hints = hints;
     s.decorators = decorators.length > 0 ? decorators : undefined;
+    if (marks !== undefined) s.marks = marks;
   } else if (s.kind === "typeAlias") {
     s.id = id;
     s.start = start;

@@ -316,6 +316,8 @@ export type Body = Span & Id & {
   // The JSDoc `@deprecated` tag on its declaration, or its class's for a constructor, so a call of
   // it warns.
   deprecated?: Deprecation;
+  // `@mustUse`'s note, "" for none: a call whose result goes unused warns.
+  mustUse?: string;
   // A package's function, or a const read as one, typed from its declaration.
   js?: JsName;
   // A Rust function, a foreign one called through the shim generated for its crate.

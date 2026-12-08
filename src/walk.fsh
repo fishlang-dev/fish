@@ -274,6 +274,11 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
           for (const x1 of n.node.members) {
             v({ of: "classMember", node: x1 });
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v({ of: "expr", node: x1 });
+            }
+          }
           break;
         case "unary":
           v({ of: "expr", node: n.node.operand });
@@ -838,6 +843,11 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
           if (n.node.js !== undefined) {
             v({ of: "jsName", node: n.node.js! });
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v({ of: "expr", node: x1 });
+            }
+          }
           break;
         case "class":
           for (const x1 of n.node.decorators) {
@@ -854,6 +864,11 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
           }
           for (const x1 of n.node.members) {
             v({ of: "classMember", node: x1 });
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v({ of: "expr", node: x1 });
+            }
           }
           break;
       }
@@ -1013,12 +1028,22 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
       for (const x1 of n.node.members) {
         v({ of: "classMember", node: x1 });
       }
+      if (n.node.marks !== undefined) {
+        for (const x1 of n.node.marks!) {
+          v({ of: "expr", node: x1 });
+        }
+      }
       break;
     case "classMember":
       switch (n.node.kind) {
         case "field":
           for (const x1 of n.node.decorators) {
             v({ of: "expr", node: x1 });
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v({ of: "expr", node: x1 });
+            }
           }
           if (typeof n.node.name !== "string") {
             v({ of: "expr", node: n.node.name });
@@ -1033,6 +1058,11 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
         case "method":
           for (const x1 of n.node.decorators) {
             v({ of: "expr", node: x1 });
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v({ of: "expr", node: x1 });
+            }
           }
           if (typeof n.node.name !== "string") {
             v({ of: "expr", node: n.node.name });
@@ -1057,6 +1087,11 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
           for (const x1 of n.node.decorators) {
             v({ of: "expr", node: x1 });
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v({ of: "expr", node: x1 });
+            }
+          }
           for (const x1 of n.node.params) {
             v({ of: "param", node: x1 });
           }
@@ -1070,6 +1105,11 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
         case "get":
           for (const x1 of n.node.decorators) {
             v({ of: "expr", node: x1 });
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v({ of: "expr", node: x1 });
+            }
           }
           if (typeof n.node.name !== "string") {
             v({ of: "expr", node: n.node.name });
@@ -1091,6 +1131,11 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
           for (const x1 of n.node.decorators) {
             v({ of: "expr", node: x1 });
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v({ of: "expr", node: x1 });
+            }
+          }
           if (typeof n.node.name !== "string") {
             v({ of: "expr", node: n.node.name });
           }
@@ -1111,6 +1156,11 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
           for (const x1 of n.node.decorators) {
             v({ of: "expr", node: x1 });
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v({ of: "expr", node: x1 });
+            }
+          }
           for (const x1 of n.node.params) {
             v({ of: "param", node: x1 });
           }
@@ -1119,6 +1169,11 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
         case "staticBlock":
           for (const x1 of n.node.decorators) {
             v({ of: "expr", node: x1 });
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v({ of: "expr", node: x1 });
+            }
           }
           v({ of: "stmts", node: n.node.body });
           break;
@@ -1474,6 +1529,11 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
           if (n.node.js !== undefined) {
             v({ of: "jsName", node: n.node.js! });
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v({ of: "expr", node: x1 });
+            }
+          }
           break;
       }
       break;
@@ -1703,6 +1763,11 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
           }
           for (const x1 of n.node.members) {
             v("members", { of: "classMember", node: x1 });
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v("marks", { of: "expr", node: x1 });
+            }
           }
           break;
         case "unary":
@@ -2268,6 +2333,11 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
           if (n.node.js !== undefined) {
             v("js", { of: "jsName", node: n.node.js! });
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v("marks", { of: "expr", node: x1 });
+            }
+          }
           break;
         case "class":
           for (const x1 of n.node.decorators) {
@@ -2284,6 +2354,11 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
           }
           for (const x1 of n.node.members) {
             v("members", { of: "classMember", node: x1 });
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v("marks", { of: "expr", node: x1 });
+            }
           }
           break;
       }
@@ -2443,12 +2518,22 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
       for (const x1 of n.node.members) {
         v("members", { of: "classMember", node: x1 });
       }
+      if (n.node.marks !== undefined) {
+        for (const x1 of n.node.marks!) {
+          v("marks", { of: "expr", node: x1 });
+        }
+      }
       break;
     case "classMember":
       switch (n.node.kind) {
         case "field":
           for (const x1 of n.node.decorators) {
             v("decorators", { of: "expr", node: x1 });
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v("marks", { of: "expr", node: x1 });
+            }
           }
           if (typeof n.node.name !== "string") {
             v("name", { of: "expr", node: n.node.name });
@@ -2463,6 +2548,11 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
         case "method":
           for (const x1 of n.node.decorators) {
             v("decorators", { of: "expr", node: x1 });
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v("marks", { of: "expr", node: x1 });
+            }
           }
           if (typeof n.node.name !== "string") {
             v("name", { of: "expr", node: n.node.name });
@@ -2487,6 +2577,11 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
           for (const x1 of n.node.decorators) {
             v("decorators", { of: "expr", node: x1 });
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v("marks", { of: "expr", node: x1 });
+            }
+          }
           for (const x1 of n.node.params) {
             v("params", { of: "param", node: x1 });
           }
@@ -2500,6 +2595,11 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
         case "get":
           for (const x1 of n.node.decorators) {
             v("decorators", { of: "expr", node: x1 });
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v("marks", { of: "expr", node: x1 });
+            }
           }
           if (typeof n.node.name !== "string") {
             v("name", { of: "expr", node: n.node.name });
@@ -2521,6 +2621,11 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
           for (const x1 of n.node.decorators) {
             v("decorators", { of: "expr", node: x1 });
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v("marks", { of: "expr", node: x1 });
+            }
+          }
           if (typeof n.node.name !== "string") {
             v("name", { of: "expr", node: n.node.name });
           }
@@ -2541,6 +2646,11 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
           for (const x1 of n.node.decorators) {
             v("decorators", { of: "expr", node: x1 });
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v("marks", { of: "expr", node: x1 });
+            }
+          }
           for (const x1 of n.node.params) {
             v("params", { of: "param", node: x1 });
           }
@@ -2549,6 +2659,11 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
         case "staticBlock":
           for (const x1 of n.node.decorators) {
             v("decorators", { of: "expr", node: x1 });
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v("marks", { of: "expr", node: x1 });
+            }
           }
           v("body", { of: "stmts", node: n.node.body });
           break;
@@ -2904,6 +3019,11 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
           if (n.node.js !== undefined) {
             v("js", { of: "jsName", node: n.node.js! });
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v("marks", { of: "expr", node: x1 });
+            }
+          }
           break;
       }
       break;
@@ -3226,6 +3346,10 @@ function stepExpr(node: Ref<Expr>, steps: Mut<usize[]>, d: usize, k: usize, each
       i += node.implements.length;
       if (k >= i && k < i + node.members.length) return visitAt({ of: "classMember", node: node.members[k - i]! }, steps, d + 1, each);
       i += node.members.length;
+      if (node.marks !== undefined) {
+        if (k >= i && k < i + node.marks!.length) return visitAt({ of: "expr", node: node.marks![k - i]! }, steps, d + 1, each);
+        i += node.marks!.length;
+      }
       break;
     case "unary":
       if (i === k) return visitAt({ of: "expr", node: node.operand }, steps, d + 1, each);
@@ -3937,6 +4061,10 @@ function stepStmt(node: Ref<Stmt>, steps: Mut<usize[]>, d: usize, k: usize, each
         if (i === k) return visitAt({ of: "jsName", node: node.js! }, steps, d + 1, each);
         i += 1;
       }
+      if (node.marks !== undefined) {
+        if (k >= i && k < i + node.marks!.length) return visitAt({ of: "expr", node: node.marks![k - i]! }, steps, d + 1, each);
+        i += node.marks!.length;
+      }
       break;
     case "class":
       if (k >= i && k < i + node.decorators.length) return visitAt({ of: "expr", node: node.decorators[k - i]! }, steps, d + 1, each);
@@ -3951,6 +4079,10 @@ function stepStmt(node: Ref<Stmt>, steps: Mut<usize[]>, d: usize, k: usize, each
       i += node.implements.length;
       if (k >= i && k < i + node.members.length) return visitAt({ of: "classMember", node: node.members[k - i]! }, steps, d + 1, each);
       i += node.members.length;
+      if (node.marks !== undefined) {
+        if (k >= i && k < i + node.marks!.length) return visitAt({ of: "expr", node: node.marks![k - i]! }, steps, d + 1, each);
+        i += node.marks!.length;
+      }
       break;
   }
   return stepped(steps, d, k);
@@ -4131,6 +4263,10 @@ function stepClassNode(node: Ref<ClassNode>, steps: Mut<usize[]>, d: usize, k: u
   i += node.implements.length;
   if (k >= i && k < i + node.members.length) return visitAt({ of: "classMember", node: node.members[k - i]! }, steps, d + 1, each);
   i += node.members.length;
+  if (node.marks !== undefined) {
+    if (k >= i && k < i + node.marks!.length) return visitAt({ of: "expr", node: node.marks![k - i]! }, steps, d + 1, each);
+    i += node.marks!.length;
+  }
   return stepped(steps, d, k);
 }
 
@@ -4140,6 +4276,10 @@ function stepClassMember(node: Ref<ClassMember>, steps: Mut<usize[]>, d: usize, 
     case "field":
       if (k >= i && k < i + node.decorators.length) return visitAt({ of: "expr", node: node.decorators[k - i]! }, steps, d + 1, each);
       i += node.decorators.length;
+      if (node.marks !== undefined) {
+        if (k >= i && k < i + node.marks!.length) return visitAt({ of: "expr", node: node.marks![k - i]! }, steps, d + 1, each);
+        i += node.marks!.length;
+      }
       if (typeof node.name !== "string") {
         if (i === k) return visitAt({ of: "expr", node: node.name }, steps, d + 1, each);
         i += 1;
@@ -4156,6 +4296,10 @@ function stepClassMember(node: Ref<ClassMember>, steps: Mut<usize[]>, d: usize, 
     case "method":
       if (k >= i && k < i + node.decorators.length) return visitAt({ of: "expr", node: node.decorators[k - i]! }, steps, d + 1, each);
       i += node.decorators.length;
+      if (node.marks !== undefined) {
+        if (k >= i && k < i + node.marks!.length) return visitAt({ of: "expr", node: node.marks![k - i]! }, steps, d + 1, each);
+        i += node.marks!.length;
+      }
       if (typeof node.name !== "string") {
         if (i === k) return visitAt({ of: "expr", node: node.name }, steps, d + 1, each);
         i += 1;
@@ -4180,6 +4324,10 @@ function stepClassMember(node: Ref<ClassMember>, steps: Mut<usize[]>, d: usize, 
     case "constructor":
       if (k >= i && k < i + node.decorators.length) return visitAt({ of: "expr", node: node.decorators[k - i]! }, steps, d + 1, each);
       i += node.decorators.length;
+      if (node.marks !== undefined) {
+        if (k >= i && k < i + node.marks!.length) return visitAt({ of: "expr", node: node.marks![k - i]! }, steps, d + 1, each);
+        i += node.marks!.length;
+      }
       if (k >= i && k < i + node.params.length) return visitAt({ of: "param", node: node.params[k - i]! }, steps, d + 1, each);
       i += node.params.length;
       if (node.throws !== undefined) {
@@ -4194,6 +4342,10 @@ function stepClassMember(node: Ref<ClassMember>, steps: Mut<usize[]>, d: usize, 
     case "get":
       if (k >= i && k < i + node.decorators.length) return visitAt({ of: "expr", node: node.decorators[k - i]! }, steps, d + 1, each);
       i += node.decorators.length;
+      if (node.marks !== undefined) {
+        if (k >= i && k < i + node.marks!.length) return visitAt({ of: "expr", node: node.marks![k - i]! }, steps, d + 1, each);
+        i += node.marks!.length;
+      }
       if (typeof node.name !== "string") {
         if (i === k) return visitAt({ of: "expr", node: node.name }, steps, d + 1, each);
         i += 1;
@@ -4216,6 +4368,10 @@ function stepClassMember(node: Ref<ClassMember>, steps: Mut<usize[]>, d: usize, 
     case "set":
       if (k >= i && k < i + node.decorators.length) return visitAt({ of: "expr", node: node.decorators[k - i]! }, steps, d + 1, each);
       i += node.decorators.length;
+      if (node.marks !== undefined) {
+        if (k >= i && k < i + node.marks!.length) return visitAt({ of: "expr", node: node.marks![k - i]! }, steps, d + 1, each);
+        i += node.marks!.length;
+      }
       if (typeof node.name !== "string") {
         if (i === k) return visitAt({ of: "expr", node: node.name }, steps, d + 1, each);
         i += 1;
@@ -4238,6 +4394,10 @@ function stepClassMember(node: Ref<ClassMember>, steps: Mut<usize[]>, d: usize, 
     case "index":
       if (k >= i && k < i + node.decorators.length) return visitAt({ of: "expr", node: node.decorators[k - i]! }, steps, d + 1, each);
       i += node.decorators.length;
+      if (node.marks !== undefined) {
+        if (k >= i && k < i + node.marks!.length) return visitAt({ of: "expr", node: node.marks![k - i]! }, steps, d + 1, each);
+        i += node.marks!.length;
+      }
       if (k >= i && k < i + node.params.length) return visitAt({ of: "param", node: node.params[k - i]! }, steps, d + 1, each);
       i += node.params.length;
       if (i === k) return visitAt({ of: "typeNode", node: node.type }, steps, d + 1, each);
@@ -4246,6 +4406,10 @@ function stepClassMember(node: Ref<ClassMember>, steps: Mut<usize[]>, d: usize, 
     case "staticBlock":
       if (k >= i && k < i + node.decorators.length) return visitAt({ of: "expr", node: node.decorators[k - i]! }, steps, d + 1, each);
       i += node.decorators.length;
+      if (node.marks !== undefined) {
+        if (k >= i && k < i + node.marks!.length) return visitAt({ of: "expr", node: node.marks![k - i]! }, steps, d + 1, each);
+        i += node.marks!.length;
+      }
       if (i === k) return visitAt({ of: "stmts", node: node.body }, steps, d + 1, each);
       i += 1;
       break;
@@ -4702,6 +4866,10 @@ function stepFunc(node: Ref<Func>, steps: Mut<usize[]>, d: usize, k: usize, each
       if (node.js !== undefined) {
         if (i === k) return visitAt({ of: "jsName", node: node.js! }, steps, d + 1, each);
         i += 1;
+      }
+      if (node.marks !== undefined) {
+        if (k >= i && k < i + node.marks!.length) return visitAt({ of: "expr", node: node.marks![k - i]! }, steps, d + 1, each);
+        i += node.marks!.length;
       }
       break;
   }
@@ -5592,6 +5760,11 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
           for (const x1 of n.node.members) {
             collectIdsNode({ of: "classMember", node: x1 }, seen, order, shared);
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+            }
+          }
           break;
         case "unary":
           collectIdsNode({ of: "expr", node: n.node.operand }, seen, order, shared);
@@ -6156,6 +6329,11 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
           if (n.node.js !== undefined) {
             collectIdsNode({ of: "jsName", node: n.node.js! }, seen, order, shared);
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+            }
+          }
           break;
         case "class":
           for (const x1 of n.node.decorators) {
@@ -6172,6 +6350,11 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
           }
           for (const x1 of n.node.members) {
             collectIdsNode({ of: "classMember", node: x1 }, seen, order, shared);
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+            }
           }
           break;
       }
@@ -6331,12 +6514,22 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
       for (const x1 of n.node.members) {
         collectIdsNode({ of: "classMember", node: x1 }, seen, order, shared);
       }
+      if (n.node.marks !== undefined) {
+        for (const x1 of n.node.marks!) {
+          collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+        }
+      }
       break;
     case "classMember":
       switch (n.node.kind) {
         case "field":
           for (const x1 of n.node.decorators) {
             collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+            }
           }
           if (typeof n.node.name !== "string") {
             collectIdsNode({ of: "expr", node: n.node.name }, seen, order, shared);
@@ -6351,6 +6544,11 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
         case "method":
           for (const x1 of n.node.decorators) {
             collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+            }
           }
           if (typeof n.node.name !== "string") {
             collectIdsNode({ of: "expr", node: n.node.name }, seen, order, shared);
@@ -6375,6 +6573,11 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
           for (const x1 of n.node.decorators) {
             collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+            }
+          }
           for (const x1 of n.node.params) {
             collectIdsNode({ of: "param", node: x1 }, seen, order, shared);
           }
@@ -6388,6 +6591,11 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
         case "get":
           for (const x1 of n.node.decorators) {
             collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+            }
           }
           if (typeof n.node.name !== "string") {
             collectIdsNode({ of: "expr", node: n.node.name }, seen, order, shared);
@@ -6409,6 +6617,11 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
           for (const x1 of n.node.decorators) {
             collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+            }
+          }
           if (typeof n.node.name !== "string") {
             collectIdsNode({ of: "expr", node: n.node.name }, seen, order, shared);
           }
@@ -6429,6 +6642,11 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
           for (const x1 of n.node.decorators) {
             collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+            }
+          }
           for (const x1 of n.node.params) {
             collectIdsNode({ of: "param", node: x1 }, seen, order, shared);
           }
@@ -6437,6 +6655,11 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
         case "staticBlock":
           for (const x1 of n.node.decorators) {
             collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+            }
           }
           collectIdsNode({ of: "stmts", node: n.node.body }, seen, order, shared);
           break;
@@ -6792,6 +7015,11 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
           if (n.node.js !== undefined) {
             collectIdsNode({ of: "jsName", node: n.node.js! }, seen, order, shared);
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+            }
+          }
           break;
       }
       break;
@@ -6862,11 +7090,11 @@ export function quoteTree(n: AnyNode): QuoteValue {
     case "func":
       return { kind: "node", of: "func", fields: fieldsOfFunc(n.node) };
     case "stmts": {
-      let items137: QuoteValue[] = [];
-      for (const x137 of n.node) {
-        items137.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x137) });
+      let items148: QuoteValue[] = [];
+      for (const x148 of n.node) {
+        items148.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x148) });
       }
-      return { kind: "list", items: items137 };
+      return { kind: "list", items: items148 };
     }
   }
   return { kind: "none" };
@@ -7149,39 +7377,46 @@ function fieldsOfClassNode(n: Ref<ClassNode>): QuoteField[] {
     out.push({ name: "name", value: { kind: "text", value: n.name } });
   }
   out.push({ name: "abstract", value: { kind: "boolean", value: n.abstract } });
-  let items94: QuoteValue[] = [];
-  for (const x94 of n.decorators) {
-    items94.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x94) });
+  let items97: QuoteValue[] = [];
+  for (const x97 of n.decorators) {
+    items97.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x97) });
   }
-  out.push({ name: "decorators", value: { kind: "list", items: items94 } });
-  let items95: QuoteValue[] = [];
-  for (const x95 of n.typeParams) {
-    items95.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x95) });
+  out.push({ name: "decorators", value: { kind: "list", items: items97 } });
+  let items98: QuoteValue[] = [];
+  for (const x98 of n.typeParams) {
+    items98.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x98) });
   }
-  out.push({ name: "typeParams", value: { kind: "list", items: items95 } });
+  out.push({ name: "typeParams", value: { kind: "list", items: items98 } });
   if (n.extends === undefined) out.push({ name: "extends", value: { kind: "none" } });
   else {
     out.push({ name: "extends", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.extends) } });
   }
-  let items96: QuoteValue[] = [];
-  for (const x96 of n.implements) {
-    items96.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x96) });
+  let items99: QuoteValue[] = [];
+  for (const x99 of n.implements) {
+    items99.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x99) });
   }
-  out.push({ name: "implements", value: { kind: "list", items: items96 } });
-  let items97: QuoteValue[] = [];
-  for (const x97 of n.members) {
-    items97.push({ kind: "node", of: "classMember", fields: fieldsOfClassMember(x97) });
+  out.push({ name: "implements", value: { kind: "list", items: items99 } });
+  let items100: QuoteValue[] = [];
+  for (const x100 of n.members) {
+    items100.push({ kind: "node", of: "classMember", fields: fieldsOfClassMember(x100) });
   }
-  out.push({ name: "members", value: { kind: "list", items: items97 } });
+  out.push({ name: "members", value: { kind: "list", items: items100 } });
   if (n.derives !== undefined) {
-    let items98: QuoteValue[] = [];
-    for (const x98 of n.derives) {
-      items98.push({ kind: "text", value: x98 });
+    let items101: QuoteValue[] = [];
+    for (const x101 of n.derives) {
+      items101.push({ kind: "text", value: x101 });
     }
-    out.push({ name: "derives", value: { kind: "list", items: items98 } });
+    out.push({ name: "derives", value: { kind: "list", items: items101 } });
   }
   if (n.doc !== undefined) {
     out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
+  if (n.marks !== undefined) {
+    let items102: QuoteValue[] = [];
+    for (const x102 of n.marks) {
+      items102.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x102) });
+    }
+    out.push({ name: "marks", value: { kind: "list", items: items102 } });
   }
   return out;
 }
@@ -7222,16 +7457,16 @@ function fieldsOfParam(n: Ref<Param>): QuoteField[] {
   else {
     out.push({ name: "default", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.default) } });
   }
-  let items125: QuoteValue[] = [];
-  for (const x125 of n.modifiers) {
-    items125.push({ kind: "text", value: x125 });
+  let items136: QuoteValue[] = [];
+  for (const x136 of n.modifiers) {
+    items136.push({ kind: "text", value: x136 });
   }
-  out.push({ name: "modifiers", value: { kind: "list", items: items125 } });
-  let items126: QuoteValue[] = [];
-  for (const x126 of n.decorators) {
-    items126.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x126) });
+  out.push({ name: "modifiers", value: { kind: "list", items: items136 } });
+  let items137: QuoteValue[] = [];
+  for (const x137 of n.decorators) {
+    items137.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x137) });
   }
-  out.push({ name: "decorators", value: { kind: "list", items: items126 } });
+  out.push({ name: "decorators", value: { kind: "list", items: items137 } });
   out.push({ name: "comptime", value: { kind: "boolean", value: n.comptime } });
   return out;
 }
@@ -7318,11 +7553,11 @@ function fieldsOfEnumMember(n: Ref<EnumMember>): QuoteField[] {
   }
   if (n.payload === undefined) out.push({ name: "payload", value: { kind: "none" } });
   else {
-    let items133: QuoteValue[] = [];
-    for (const x133 of n.payload) {
-      items133.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x133) });
+    let items144: QuoteValue[] = [];
+    for (const x144 of n.payload) {
+      items144.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x144) });
     }
-    out.push({ name: "payload", value: { kind: "list", items: items133 } });
+    out.push({ name: "payload", value: { kind: "list", items: items144 } });
   }
   if (n.doc !== undefined) {
     out.push({ name: "doc", value: { kind: "text", value: n.doc } });
@@ -7339,11 +7574,11 @@ function fieldsOfSwitchCase(n: Ref<SwitchCase>): QuoteField[] {
   else {
     out.push({ name: "test", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.test) } });
   }
-  let items134: QuoteValue[] = [];
-  for (const x134 of n.body) {
-    items134.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x134) });
+  let items145: QuoteValue[] = [];
+  for (const x145 of n.body) {
+    items145.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x145) });
   }
-  out.push({ name: "body", value: { kind: "list", items: items134 } });
+  out.push({ name: "body", value: { kind: "list", items: items145 } });
   return out;
 }
 
@@ -7378,11 +7613,11 @@ function fieldsOfTypeParam(n: Ref<TypeParam>): QuoteField[] {
   else {
     out.push({ name: "default", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.default) } });
   }
-  let items135: QuoteValue[] = [];
-  for (const x135 of n.modifiers) {
-    items135.push({ kind: "text", value: x135 });
+  let items146: QuoteValue[] = [];
+  for (const x146 of n.modifiers) {
+    items146.push({ kind: "text", value: x146 });
   }
-  out.push({ name: "modifiers", value: { kind: "list", items: items135 } });
+  out.push({ name: "modifiers", value: { kind: "list", items: items146 } });
   return out;
 }
 
@@ -7411,11 +7646,11 @@ function fieldsOfJsName(n: Ref<JsName>): QuoteField[] {
     out.push({ name: "const", value: { kind: "boolean", value: n.const } });
   }
   if (n.overloads !== undefined) {
-    let items136: QuoteValue[] = [];
-    for (const x136 of n.overloads) {
-      items136.push({ kind: "node", of: "func", fields: fieldsOfFunc(x136) });
+    let items147: QuoteValue[] = [];
+    for (const x147 of n.overloads) {
+      items147.push({ kind: "node", of: "func", fields: fieldsOfFunc(x147) });
     }
-    out.push({ name: "overloads", value: { kind: "list", items: items136 } });
+    out.push({ name: "overloads", value: { kind: "list", items: items147 } });
   }
   return out;
 }
@@ -8112,6 +8347,13 @@ function fieldsOfExpr_class(n: Ref<Extract<Expr, { kind: "class" }>>): QuoteFiel
   if (n.doc !== undefined) {
     out.push({ name: "doc", value: { kind: "text", value: n.doc } });
   }
+  if (n.marks !== undefined) {
+    let items34: QuoteValue[] = [];
+    for (const x34 of n.marks) {
+      items34.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x34) });
+    }
+    out.push({ name: "marks", value: { kind: "list", items: items34 } });
+  }
   return out;
 }
 
@@ -8211,11 +8453,11 @@ function fieldsOfExpr_match(n: Ref<Extract<Expr, { kind: "match" }>>): QuoteFiel
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "subject", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.subject) } });
-  let items34: QuoteValue[] = [];
-  for (const x34 of n.arms) {
-    items34.push({ kind: "node", of: "matchArm", fields: fieldsOfMatchArm(x34) });
+  let items35: QuoteValue[] = [];
+  for (const x35 of n.arms) {
+    items35.push({ kind: "node", of: "matchArm", fields: fieldsOfMatchArm(x35) });
   }
-  out.push({ name: "arms", value: { kind: "list", items: items34 } });
+  out.push({ name: "arms", value: { kind: "list", items: items35 } });
   return out;
 }
 
@@ -8256,11 +8498,11 @@ function fieldsOfExpr_sequence(n: Ref<Extract<Expr, { kind: "sequence" }>>): Quo
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items35: QuoteValue[] = [];
-  for (const x35 of n.exprs) {
-    items35.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x35) });
+  let items36: QuoteValue[] = [];
+  for (const x36 of n.exprs) {
+    items36.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x36) });
   }
-  out.push({ name: "exprs", value: { kind: "list", items: items35 } });
+  out.push({ name: "exprs", value: { kind: "list", items: items36 } });
   return out;
 }
 
@@ -8350,11 +8592,11 @@ function fieldsOfStmt_let(n: Ref<Extract<Stmt, { kind: "let" }>>): QuoteField[] 
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "keyword", value: { kind: "text", value: n.keyword } });
-  let items36: QuoteValue[] = [];
-  for (const x36 of n.declarations) {
-    items36.push({ kind: "node", of: "declarator", fields: fieldsOfDeclarator(x36) });
+  let items37: QuoteValue[] = [];
+  for (const x37 of n.declarations) {
+    items37.push({ kind: "node", of: "declarator", fields: fieldsOfDeclarator(x37) });
   }
-  out.push({ name: "declarations", value: { kind: "list", items: items36 } });
+  out.push({ name: "declarations", value: { kind: "list", items: items37 } });
   if (n.doc !== undefined) {
     out.push({ name: "doc", value: { kind: "text", value: n.doc } });
   }
@@ -8381,18 +8623,18 @@ function fieldsOfStmt_if(n: Ref<Extract<Stmt, { kind: "if" }>>): QuoteField[] {
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "cond", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.cond) } });
-  let items37: QuoteValue[] = [];
-  for (const x37 of n.then) {
-    items37.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x37) });
+  let items38: QuoteValue[] = [];
+  for (const x38 of n.then) {
+    items38.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x38) });
   }
-  out.push({ name: "then", value: { kind: "list", items: items37 } });
+  out.push({ name: "then", value: { kind: "list", items: items38 } });
   if (n.else === undefined) out.push({ name: "else", value: { kind: "none" } });
   else {
-    let items38: QuoteValue[] = [];
-    for (const x38 of n.else) {
-      items38.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x38) });
+    let items39: QuoteValue[] = [];
+    for (const x39 of n.else) {
+      items39.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x39) });
     }
-    out.push({ name: "else", value: { kind: "list", items: items38 } });
+    out.push({ name: "else", value: { kind: "list", items: items39 } });
   }
   return out;
 }
@@ -8404,11 +8646,11 @@ function fieldsOfStmt_while(n: Ref<Extract<Stmt, { kind: "while" }>>): QuoteFiel
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "cond", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.cond) } });
-  let items39: QuoteValue[] = [];
-  for (const x39 of n.body) {
-    items39.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x39) });
+  let items40: QuoteValue[] = [];
+  for (const x40 of n.body) {
+    items40.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x40) });
   }
-  out.push({ name: "body", value: { kind: "list", items: items39 } });
+  out.push({ name: "body", value: { kind: "list", items: items40 } });
   return out;
 }
 
@@ -8418,11 +8660,11 @@ function fieldsOfStmt_doWhile(n: Ref<Extract<Stmt, { kind: "doWhile" }>>): Quote
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items40: QuoteValue[] = [];
-  for (const x40 of n.body) {
-    items40.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x40) });
+  let items41: QuoteValue[] = [];
+  for (const x41 of n.body) {
+    items41.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x41) });
   }
-  out.push({ name: "body", value: { kind: "list", items: items40 } });
+  out.push({ name: "body", value: { kind: "list", items: items41 } });
   out.push({ name: "cond", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.cond) } });
   return out;
 }
@@ -8434,11 +8676,11 @@ function fieldsOfStmt_switch(n: Ref<Extract<Stmt, { kind: "switch" }>>): QuoteFi
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "discriminant", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.discriminant) } });
-  let items41: QuoteValue[] = [];
-  for (const x41 of n.cases) {
-    items41.push({ kind: "node", of: "switchCase", fields: fieldsOfSwitchCase(x41) });
+  let items42: QuoteValue[] = [];
+  for (const x42 of n.cases) {
+    items42.push({ kind: "node", of: "switchCase", fields: fieldsOfSwitchCase(x42) });
   }
-  out.push({ name: "cases", value: { kind: "list", items: items41 } });
+  out.push({ name: "cases", value: { kind: "list", items: items42 } });
   return out;
 }
 
@@ -8495,11 +8737,11 @@ function fieldsOfStmt_try(n: Ref<Extract<Stmt, { kind: "try" }>>): QuoteField[] 
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items42: QuoteValue[] = [];
-  for (const x42 of n.block) {
-    items42.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x42) });
+  let items43: QuoteValue[] = [];
+  for (const x43 of n.block) {
+    items43.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x43) });
   }
-  out.push({ name: "block", value: { kind: "list", items: items42 } });
+  out.push({ name: "block", value: { kind: "list", items: items43 } });
   if (n.param === undefined) out.push({ name: "param", value: { kind: "none" } });
   else {
     out.push({ name: "param", value: { kind: "node", of: "pattern", fields: fieldsOfPattern(n.param) } });
@@ -8510,19 +8752,19 @@ function fieldsOfStmt_try(n: Ref<Extract<Stmt, { kind: "try" }>>): QuoteField[] 
   }
   if (n.handler === undefined) out.push({ name: "handler", value: { kind: "none" } });
   else {
-    let items43: QuoteValue[] = [];
-    for (const x43 of n.handler) {
-      items43.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x43) });
+    let items44: QuoteValue[] = [];
+    for (const x44 of n.handler) {
+      items44.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x44) });
     }
-    out.push({ name: "handler", value: { kind: "list", items: items43 } });
+    out.push({ name: "handler", value: { kind: "list", items: items44 } });
   }
   if (n.finalizer === undefined) out.push({ name: "finalizer", value: { kind: "none" } });
   else {
-    let items44: QuoteValue[] = [];
-    for (const x44 of n.finalizer) {
-      items44.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x44) });
+    let items45: QuoteValue[] = [];
+    for (const x45 of n.finalizer) {
+      items45.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x45) });
     }
-    out.push({ name: "finalizer", value: { kind: "list", items: items44 } });
+    out.push({ name: "finalizer", value: { kind: "list", items: items45 } });
   }
   return out;
 }
@@ -8545,26 +8787,6 @@ function fieldsOfStmt_for(n: Ref<Extract<Stmt, { kind: "for" }>>): QuoteField[] 
   else {
     out.push({ name: "update", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.update) } });
   }
-  let items45: QuoteValue[] = [];
-  for (const x45 of n.body) {
-    items45.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x45) });
-  }
-  out.push({ name: "body", value: { kind: "list", items: items45 } });
-  return out;
-}
-
-function fieldsOfStmt_forIn(n: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>): QuoteField[] {
-  let out: QuoteField[] = [];
-  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
-  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
-  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
-  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  out.push({ name: "await", value: { kind: "boolean", value: n.await } });
-  if (n.mutable !== undefined) {
-    out.push({ name: "mutable", value: { kind: "boolean", value: n.mutable } });
-  }
-  out.push({ name: "left", value: oneOf1(n.left) });
-  out.push({ name: "right", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.right) } });
   let items46: QuoteValue[] = [];
   for (const x46 of n.body) {
     items46.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x46) });
@@ -8573,7 +8795,7 @@ function fieldsOfStmt_forIn(n: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>):
   return out;
 }
 
-function fieldsOfStmt_forOf(n: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>): QuoteField[] {
+function fieldsOfStmt_forIn(n: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>): QuoteField[] {
   let out: QuoteField[] = [];
   out.push({ name: "kind", value: { kind: "text", value: n.kind } });
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
@@ -8593,17 +8815,37 @@ function fieldsOfStmt_forOf(n: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>):
   return out;
 }
 
+function fieldsOfStmt_forOf(n: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  out.push({ name: "await", value: { kind: "boolean", value: n.await } });
+  if (n.mutable !== undefined) {
+    out.push({ name: "mutable", value: { kind: "boolean", value: n.mutable } });
+  }
+  out.push({ name: "left", value: oneOf1(n.left) });
+  out.push({ name: "right", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.right) } });
+  let items48: QuoteValue[] = [];
+  for (const x48 of n.body) {
+    items48.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x48) });
+  }
+  out.push({ name: "body", value: { kind: "list", items: items48 } });
+  return out;
+}
+
 function fieldsOfStmt_block(n: Ref<Extract<Stmt, { kind: "block" }>>): QuoteField[] {
   let out: QuoteField[] = [];
   out.push({ name: "kind", value: { kind: "text", value: n.kind } });
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items48: QuoteValue[] = [];
-  for (const x48 of n.body) {
-    items48.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x48) });
+  let items49: QuoteValue[] = [];
+  for (const x49 of n.body) {
+    items49.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x49) });
   }
-  out.push({ name: "body", value: { kind: "list", items: items48 } });
+  out.push({ name: "body", value: { kind: "list", items: items49 } });
   return out;
 }
 
@@ -8633,29 +8875,29 @@ function fieldsOfStmt_enum(n: Ref<Extract<Stmt, { kind: "enum" }>>): QuoteField[
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "name", value: { kind: "text", value: n.name } });
   out.push({ name: "const", value: { kind: "boolean", value: n.const } });
-  let items49: QuoteValue[] = [];
-  for (const x49 of n.typeParams) {
-    items49.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x49) });
-  }
-  out.push({ name: "typeParams", value: { kind: "list", items: items49 } });
   let items50: QuoteValue[] = [];
-  for (const x50 of n.members) {
-    items50.push({ kind: "node", of: "enumMember", fields: fieldsOfEnumMember(x50) });
+  for (const x50 of n.typeParams) {
+    items50.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x50) });
   }
-  out.push({ name: "members", value: { kind: "list", items: items50 } });
+  out.push({ name: "typeParams", value: { kind: "list", items: items50 } });
+  let items51: QuoteValue[] = [];
+  for (const x51 of n.members) {
+    items51.push({ kind: "node", of: "enumMember", fields: fieldsOfEnumMember(x51) });
+  }
+  out.push({ name: "members", value: { kind: "list", items: items51 } });
   if (n.decorators !== undefined) {
-    let items51: QuoteValue[] = [];
-    for (const x51 of n.decorators) {
-      items51.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x51) });
+    let items52: QuoteValue[] = [];
+    for (const x52 of n.decorators) {
+      items52.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x52) });
     }
-    out.push({ name: "decorators", value: { kind: "list", items: items51 } });
+    out.push({ name: "decorators", value: { kind: "list", items: items52 } });
   }
   if (n.derives !== undefined) {
-    let items52: QuoteValue[] = [];
-    for (const x52 of n.derives) {
-      items52.push({ kind: "text", value: x52 });
+    let items53: QuoteValue[] = [];
+    for (const x53 of n.derives) {
+      items53.push({ kind: "text", value: x53 });
     }
-    out.push({ name: "derives", value: { kind: "list", items: items52 } });
+    out.push({ name: "derives", value: { kind: "list", items: items53 } });
   }
   if (n.doc !== undefined) {
     out.push({ name: "doc", value: { kind: "text", value: n.doc } });
@@ -8674,11 +8916,11 @@ function fieldsOfStmt_namespace(n: Ref<Extract<Stmt, { kind: "namespace" }>>): Q
   out.push({ name: "global", value: { kind: "boolean", value: n.global } });
   if (n.body === undefined) out.push({ name: "body", value: { kind: "none" } });
   else {
-    let items53: QuoteValue[] = [];
-    for (const x53 of n.body) {
-      items53.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x53) });
+    let items54: QuoteValue[] = [];
+    for (const x54 of n.body) {
+      items54.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x54) });
     }
-    out.push({ name: "body", value: { kind: "list", items: items53 } });
+    out.push({ name: "body", value: { kind: "list", items: items54 } });
   }
   return out;
 }
@@ -8699,11 +8941,11 @@ function fieldsOfStmt_comptime(n: Ref<Extract<Stmt, { kind: "comptime" }>>): Quo
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items54: QuoteValue[] = [];
-  for (const x54 of n.body) {
-    items54.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x54) });
+  let items55: QuoteValue[] = [];
+  for (const x55 of n.body) {
+    items55.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x55) });
   }
-  out.push({ name: "body", value: { kind: "list", items: items54 } });
+  out.push({ name: "body", value: { kind: "list", items: items55 } });
   return out;
 }
 
@@ -8713,11 +8955,11 @@ function fieldsOfStmt_unsafe(n: Ref<Extract<Stmt, { kind: "unsafe" }>>): QuoteFi
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items55: QuoteValue[] = [];
-  for (const x55 of n.body) {
-    items55.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x55) });
+  let items56: QuoteValue[] = [];
+  for (const x56 of n.body) {
+    items56.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x56) });
   }
-  out.push({ name: "body", value: { kind: "list", items: items55 } });
+  out.push({ name: "body", value: { kind: "list", items: items56 } });
   return out;
 }
 
@@ -8739,11 +8981,11 @@ function fieldsOfStmt_import(n: Ref<Extract<Stmt, { kind: "import" }>>): QuoteFi
   }
   if (n.named === undefined) out.push({ name: "named", value: { kind: "none" } });
   else {
-    let items56: QuoteValue[] = [];
-    for (const x56 of n.named) {
-      items56.push({ kind: "node", of: "specifier", fields: fieldsOfSpecifier(x56) });
+    let items57: QuoteValue[] = [];
+    for (const x57 of n.named) {
+      items57.push({ kind: "node", of: "specifier", fields: fieldsOfSpecifier(x57) });
     }
-    out.push({ name: "named", value: { kind: "list", items: items56 } });
+    out.push({ name: "named", value: { kind: "list", items: items57 } });
   }
   out.push({ name: "module", value: { kind: "text", value: n.module } });
   if (n.attributes === undefined) out.push({ name: "attributes", value: { kind: "none" } });
@@ -8806,11 +9048,11 @@ function fieldsOfStmt_exportNamed(n: Ref<Extract<Stmt, { kind: "exportNamed" }>>
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "typeOnly", value: { kind: "boolean", value: n.typeOnly } });
-  let items57: QuoteValue[] = [];
-  for (const x57 of n.specifiers) {
-    items57.push({ kind: "node", of: "specifier", fields: fieldsOfSpecifier(x57) });
+  let items58: QuoteValue[] = [];
+  for (const x58 of n.specifiers) {
+    items58.push({ kind: "node", of: "specifier", fields: fieldsOfSpecifier(x58) });
   }
-  out.push({ name: "specifiers", value: { kind: "list", items: items57 } });
+  out.push({ name: "specifiers", value: { kind: "list", items: items58 } });
   if (n.module === undefined) out.push({ name: "module", value: { kind: "none" } });
   else {
     out.push({ name: "module", value: { kind: "text", value: n.module } });
@@ -8860,18 +9102,18 @@ function fieldsOfTypeAlias_typeAlias(n: Ref<Extract<TypeAlias, { kind: "typeAlia
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "name", value: { kind: "text", value: n.name } });
-  let items58: QuoteValue[] = [];
-  for (const x58 of n.typeParams) {
-    items58.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x58) });
+  let items59: QuoteValue[] = [];
+  for (const x59 of n.typeParams) {
+    items59.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x59) });
   }
-  out.push({ name: "typeParams", value: { kind: "list", items: items58 } });
+  out.push({ name: "typeParams", value: { kind: "list", items: items59 } });
   out.push({ name: "type", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.type) } });
   if (n.decorators !== undefined) {
-    let items59: QuoteValue[] = [];
-    for (const x59 of n.decorators) {
-      items59.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x59) });
+    let items60: QuoteValue[] = [];
+    for (const x60 of n.decorators) {
+      items60.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x60) });
     }
-    out.push({ name: "decorators", value: { kind: "list", items: items59 } });
+    out.push({ name: "decorators", value: { kind: "list", items: items60 } });
   }
   if (n.js !== undefined) {
     out.push({ name: "js", value: { kind: "node", of: "jsName", fields: fieldsOfJsName(n.js) } });
@@ -8892,27 +9134,27 @@ function fieldsOfInterface_interface(n: Ref<Extract<Interface, { kind: "interfac
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "name", value: { kind: "text", value: n.name } });
-  let items60: QuoteValue[] = [];
-  for (const x60 of n.typeParams) {
-    items60.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x60) });
-  }
-  out.push({ name: "typeParams", value: { kind: "list", items: items60 } });
   let items61: QuoteValue[] = [];
-  for (const x61 of n.extends) {
-    items61.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x61) });
+  for (const x61 of n.typeParams) {
+    items61.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x61) });
   }
-  out.push({ name: "extends", value: { kind: "list", items: items61 } });
+  out.push({ name: "typeParams", value: { kind: "list", items: items61 } });
   let items62: QuoteValue[] = [];
-  for (const x62 of n.members) {
-    items62.push({ kind: "node", of: "typeMember", fields: fieldsOfTypeMember(x62) });
+  for (const x62 of n.extends) {
+    items62.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x62) });
   }
-  out.push({ name: "members", value: { kind: "list", items: items62 } });
+  out.push({ name: "extends", value: { kind: "list", items: items62 } });
+  let items63: QuoteValue[] = [];
+  for (const x63 of n.members) {
+    items63.push({ kind: "node", of: "typeMember", fields: fieldsOfTypeMember(x63) });
+  }
+  out.push({ name: "members", value: { kind: "list", items: items63 } });
   if (n.decorators !== undefined) {
-    let items63: QuoteValue[] = [];
-    for (const x63 of n.decorators) {
-      items63.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x63) });
+    let items64: QuoteValue[] = [];
+    for (const x64 of n.decorators) {
+      items64.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x64) });
     }
-    out.push({ name: "decorators", value: { kind: "list", items: items63 } });
+    out.push({ name: "decorators", value: { kind: "list", items: items64 } });
   }
   if (n.js !== undefined) {
     out.push({ name: "js", value: { kind: "node", of: "jsName", fields: fieldsOfJsName(n.js) } });
@@ -8939,16 +9181,16 @@ function fieldsOfFunc_function(n: Ref<Extract<Func, { kind: "function" }>>): Quo
   out.push({ name: "async", value: { kind: "boolean", value: n.async } });
   out.push({ name: "generator", value: { kind: "boolean", value: n.generator } });
   out.push({ name: "macro", value: { kind: "boolean", value: n.macro } });
-  let items67: QuoteValue[] = [];
-  for (const x67 of n.typeParams) {
-    items67.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x67) });
-  }
-  out.push({ name: "typeParams", value: { kind: "list", items: items67 } });
   let items68: QuoteValue[] = [];
-  for (const x68 of n.params) {
-    items68.push({ kind: "node", of: "param", fields: fieldsOfParam(x68) });
+  for (const x68 of n.typeParams) {
+    items68.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x68) });
   }
-  out.push({ name: "params", value: { kind: "list", items: items68 } });
+  out.push({ name: "typeParams", value: { kind: "list", items: items68 } });
+  let items69: QuoteValue[] = [];
+  for (const x69 of n.params) {
+    items69.push({ kind: "node", of: "param", fields: fieldsOfParam(x69) });
+  }
+  out.push({ name: "params", value: { kind: "list", items: items69 } });
   if (n.returnType === undefined) out.push({ name: "returnType", value: { kind: "none" } });
   else {
     out.push({ name: "returnType", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returnType) } });
@@ -8958,28 +9200,28 @@ function fieldsOfFunc_function(n: Ref<Extract<Func, { kind: "function" }>>): Quo
   }
   if (n.body === undefined) out.push({ name: "body", value: { kind: "none" } });
   else {
-    let items69: QuoteValue[] = [];
-    for (const x69 of n.body) {
-      items69.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x69) });
+    let items70: QuoteValue[] = [];
+    for (const x70 of n.body) {
+      items70.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x70) });
     }
-    out.push({ name: "body", value: { kind: "list", items: items69 } });
+    out.push({ name: "body", value: { kind: "list", items: items70 } });
   }
   if (n.decorators !== undefined) {
-    let items70: QuoteValue[] = [];
-    for (const x70 of n.decorators) {
-      items70.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x70) });
+    let items71: QuoteValue[] = [];
+    for (const x71 of n.decorators) {
+      items71.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x71) });
     }
-    out.push({ name: "decorators", value: { kind: "list", items: items70 } });
+    out.push({ name: "decorators", value: { kind: "list", items: items71 } });
   }
   if (n.js !== undefined) {
     out.push({ name: "js", value: { kind: "node", of: "jsName", fields: fieldsOfJsName(n.js) } });
   }
   if (n.overloadNames !== undefined) {
-    let items71: QuoteValue[] = [];
-    for (const x71 of n.overloadNames) {
-      items71.push({ kind: "text", value: x71 });
+    let items72: QuoteValue[] = [];
+    for (const x72 of n.overloadNames) {
+      items72.push({ kind: "text", value: x72 });
     }
-    out.push({ name: "overloadNames", value: { kind: "list", items: items71 } });
+    out.push({ name: "overloadNames", value: { kind: "list", items: items72 } });
   }
   if (n.signature !== undefined) {
     out.push({ name: "signature", value: { kind: "boolean", value: n.signature } });
@@ -8988,14 +9230,21 @@ function fieldsOfFunc_function(n: Ref<Extract<Func, { kind: "function" }>>): Quo
     out.push({ name: "blocking", value: { kind: "boolean", value: n.blocking } });
   }
   if (n.hints !== undefined) {
-    let items72: QuoteValue[] = [];
-    for (const x72 of n.hints) {
-      items72.push({ kind: "text", value: x72 });
+    let items73: QuoteValue[] = [];
+    for (const x73 of n.hints) {
+      items73.push({ kind: "text", value: x73 });
     }
-    out.push({ name: "hints", value: { kind: "list", items: items72 } });
+    out.push({ name: "hints", value: { kind: "list", items: items73 } });
   }
   if (n.doc !== undefined) {
     out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
+  if (n.marks !== undefined) {
+    let items74: QuoteValue[] = [];
+    for (const x74 of n.marks) {
+      items74.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x74) });
+    }
+    out.push({ name: "marks", value: { kind: "list", items: items74 } });
   }
   return out;
 }
@@ -9011,39 +9260,46 @@ function fieldsOfStmt_class(n: Ref<Extract<Stmt, { kind: "class" }>>): QuoteFiel
     out.push({ name: "name", value: { kind: "text", value: n.name } });
   }
   out.push({ name: "abstract", value: { kind: "boolean", value: n.abstract } });
-  let items73: QuoteValue[] = [];
-  for (const x73 of n.decorators) {
-    items73.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x73) });
+  let items75: QuoteValue[] = [];
+  for (const x75 of n.decorators) {
+    items75.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x75) });
   }
-  out.push({ name: "decorators", value: { kind: "list", items: items73 } });
-  let items74: QuoteValue[] = [];
-  for (const x74 of n.typeParams) {
-    items74.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x74) });
+  out.push({ name: "decorators", value: { kind: "list", items: items75 } });
+  let items76: QuoteValue[] = [];
+  for (const x76 of n.typeParams) {
+    items76.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x76) });
   }
-  out.push({ name: "typeParams", value: { kind: "list", items: items74 } });
+  out.push({ name: "typeParams", value: { kind: "list", items: items76 } });
   if (n.extends === undefined) out.push({ name: "extends", value: { kind: "none" } });
   else {
     out.push({ name: "extends", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.extends) } });
   }
-  let items75: QuoteValue[] = [];
-  for (const x75 of n.implements) {
-    items75.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x75) });
+  let items77: QuoteValue[] = [];
+  for (const x77 of n.implements) {
+    items77.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x77) });
   }
-  out.push({ name: "implements", value: { kind: "list", items: items75 } });
-  let items76: QuoteValue[] = [];
-  for (const x76 of n.members) {
-    items76.push({ kind: "node", of: "classMember", fields: fieldsOfClassMember(x76) });
+  out.push({ name: "implements", value: { kind: "list", items: items77 } });
+  let items78: QuoteValue[] = [];
+  for (const x78 of n.members) {
+    items78.push({ kind: "node", of: "classMember", fields: fieldsOfClassMember(x78) });
   }
-  out.push({ name: "members", value: { kind: "list", items: items76 } });
+  out.push({ name: "members", value: { kind: "list", items: items78 } });
   if (n.derives !== undefined) {
-    let items77: QuoteValue[] = [];
-    for (const x77 of n.derives) {
-      items77.push({ kind: "text", value: x77 });
+    let items79: QuoteValue[] = [];
+    for (const x79 of n.derives) {
+      items79.push({ kind: "text", value: x79 });
     }
-    out.push({ name: "derives", value: { kind: "list", items: items77 } });
+    out.push({ name: "derives", value: { kind: "list", items: items79 } });
   }
   if (n.doc !== undefined) {
     out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
+  if (n.marks !== undefined) {
+    let items80: QuoteValue[] = [];
+    for (const x80 of n.marks) {
+      items80.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x80) });
+    }
+    out.push({ name: "marks", value: { kind: "list", items: items80 } });
   }
   return out;
 }
@@ -9075,16 +9331,16 @@ function fieldsOfTypeMember_method(n: Ref<Extract<TypeMember, { kind: "method" }
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "name", value: oneOf3(n.name) });
   out.push({ name: "optional", value: { kind: "boolean", value: n.optional } });
-  let items78: QuoteValue[] = [];
-  for (const x78 of n.typeParams) {
-    items78.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x78) });
+  let items81: QuoteValue[] = [];
+  for (const x81 of n.typeParams) {
+    items81.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x81) });
   }
-  out.push({ name: "typeParams", value: { kind: "list", items: items78 } });
-  let items79: QuoteValue[] = [];
-  for (const x79 of n.params) {
-    items79.push({ kind: "node", of: "param", fields: fieldsOfParam(x79) });
+  out.push({ name: "typeParams", value: { kind: "list", items: items81 } });
+  let items82: QuoteValue[] = [];
+  for (const x82 of n.params) {
+    items82.push({ kind: "node", of: "param", fields: fieldsOfParam(x82) });
   }
-  out.push({ name: "params", value: { kind: "list", items: items79 } });
+  out.push({ name: "params", value: { kind: "list", items: items82 } });
   if (n.returns === undefined) out.push({ name: "returns", value: { kind: "none" } });
   else {
     out.push({ name: "returns", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returns) } });
@@ -9104,16 +9360,16 @@ function fieldsOfTypeMember_call(n: Ref<Extract<TypeMember, { kind: "call" | "co
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items80: QuoteValue[] = [];
-  for (const x80 of n.typeParams) {
-    items80.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x80) });
+  let items83: QuoteValue[] = [];
+  for (const x83 of n.typeParams) {
+    items83.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x83) });
   }
-  out.push({ name: "typeParams", value: { kind: "list", items: items80 } });
-  let items81: QuoteValue[] = [];
-  for (const x81 of n.params) {
-    items81.push({ kind: "node", of: "param", fields: fieldsOfParam(x81) });
+  out.push({ name: "typeParams", value: { kind: "list", items: items83 } });
+  let items84: QuoteValue[] = [];
+  for (const x84 of n.params) {
+    items84.push({ kind: "node", of: "param", fields: fieldsOfParam(x84) });
   }
-  out.push({ name: "params", value: { kind: "list", items: items81 } });
+  out.push({ name: "params", value: { kind: "list", items: items84 } });
   if (n.returns === undefined) out.push({ name: "returns", value: { kind: "none" } });
   else {
     out.push({ name: "returns", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returns) } });
@@ -9127,16 +9383,16 @@ function fieldsOfTypeMember_construct(n: Ref<Extract<TypeMember, { kind: "call" 
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items82: QuoteValue[] = [];
-  for (const x82 of n.typeParams) {
-    items82.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x82) });
+  let items85: QuoteValue[] = [];
+  for (const x85 of n.typeParams) {
+    items85.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x85) });
   }
-  out.push({ name: "typeParams", value: { kind: "list", items: items82 } });
-  let items83: QuoteValue[] = [];
-  for (const x83 of n.params) {
-    items83.push({ kind: "node", of: "param", fields: fieldsOfParam(x83) });
+  out.push({ name: "typeParams", value: { kind: "list", items: items85 } });
+  let items86: QuoteValue[] = [];
+  for (const x86 of n.params) {
+    items86.push({ kind: "node", of: "param", fields: fieldsOfParam(x86) });
   }
-  out.push({ name: "params", value: { kind: "list", items: items83 } });
+  out.push({ name: "params", value: { kind: "list", items: items86 } });
   if (n.returns === undefined) out.push({ name: "returns", value: { kind: "none" } });
   else {
     out.push({ name: "returns", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returns) } });
@@ -9151,11 +9407,11 @@ function fieldsOfTypeMember_index(n: Ref<Extract<TypeMember, { kind: "index" }>>
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "readonly", value: { kind: "boolean", value: n.readonly } });
-  let items84: QuoteValue[] = [];
-  for (const x84 of n.params) {
-    items84.push({ kind: "node", of: "param", fields: fieldsOfParam(x84) });
+  let items87: QuoteValue[] = [];
+  for (const x87 of n.params) {
+    items87.push({ kind: "node", of: "param", fields: fieldsOfParam(x87) });
   }
-  out.push({ name: "params", value: { kind: "list", items: items84 } });
+  out.push({ name: "params", value: { kind: "list", items: items87 } });
   out.push({ name: "type", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.type) } });
   return out;
 }
@@ -9167,11 +9423,11 @@ function fieldsOfTypeMember_get(n: Ref<Extract<TypeMember, { kind: "get" | "set"
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "name", value: oneOf3(n.name) });
-  let items85: QuoteValue[] = [];
-  for (const x85 of n.params) {
-    items85.push({ kind: "node", of: "param", fields: fieldsOfParam(x85) });
+  let items88: QuoteValue[] = [];
+  for (const x88 of n.params) {
+    items88.push({ kind: "node", of: "param", fields: fieldsOfParam(x88) });
   }
-  out.push({ name: "params", value: { kind: "list", items: items85 } });
+  out.push({ name: "params", value: { kind: "list", items: items88 } });
   if (n.returns === undefined) out.push({ name: "returns", value: { kind: "none" } });
   else {
     out.push({ name: "returns", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returns) } });
@@ -9186,11 +9442,11 @@ function fieldsOfTypeMember_set(n: Ref<Extract<TypeMember, { kind: "get" | "set"
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "name", value: oneOf3(n.name) });
-  let items86: QuoteValue[] = [];
-  for (const x86 of n.params) {
-    items86.push({ kind: "node", of: "param", fields: fieldsOfParam(x86) });
+  let items89: QuoteValue[] = [];
+  for (const x89 of n.params) {
+    items89.push({ kind: "node", of: "param", fields: fieldsOfParam(x89) });
   }
-  out.push({ name: "params", value: { kind: "list", items: items86 } });
+  out.push({ name: "params", value: { kind: "list", items: items89 } });
   if (n.returns === undefined) out.push({ name: "returns", value: { kind: "none" } });
   else {
     out.push({ name: "returns", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returns) } });
@@ -9242,25 +9498,25 @@ function fieldsOfObjectProp_method(n: Ref<Extract<ObjectProp, { kind: "method" }
   out.push({ name: "key", value: oneOf3(n.key) });
   out.push({ name: "async", value: { kind: "boolean", value: n.async } });
   out.push({ name: "generator", value: { kind: "boolean", value: n.generator } });
-  let items87: QuoteValue[] = [];
-  for (const x87 of n.typeParams) {
-    items87.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x87) });
+  let items90: QuoteValue[] = [];
+  for (const x90 of n.typeParams) {
+    items90.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x90) });
   }
-  out.push({ name: "typeParams", value: { kind: "list", items: items87 } });
-  let items88: QuoteValue[] = [];
-  for (const x88 of n.params) {
-    items88.push({ kind: "node", of: "param", fields: fieldsOfParam(x88) });
+  out.push({ name: "typeParams", value: { kind: "list", items: items90 } });
+  let items91: QuoteValue[] = [];
+  for (const x91 of n.params) {
+    items91.push({ kind: "node", of: "param", fields: fieldsOfParam(x91) });
   }
-  out.push({ name: "params", value: { kind: "list", items: items88 } });
+  out.push({ name: "params", value: { kind: "list", items: items91 } });
   if (n.returnType === undefined) out.push({ name: "returnType", value: { kind: "none" } });
   else {
     out.push({ name: "returnType", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returnType) } });
   }
-  let items89: QuoteValue[] = [];
-  for (const x89 of n.body) {
-    items89.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x89) });
+  let items92: QuoteValue[] = [];
+  for (const x92 of n.body) {
+    items92.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x92) });
   }
-  out.push({ name: "body", value: { kind: "list", items: items89 } });
+  out.push({ name: "body", value: { kind: "list", items: items92 } });
   return out;
 }
 
@@ -9271,20 +9527,20 @@ function fieldsOfObjectProp_get(n: Ref<Extract<ObjectProp, { kind: "get" | "set"
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "key", value: oneOf3(n.key) });
-  let items90: QuoteValue[] = [];
-  for (const x90 of n.params) {
-    items90.push({ kind: "node", of: "param", fields: fieldsOfParam(x90) });
+  let items93: QuoteValue[] = [];
+  for (const x93 of n.params) {
+    items93.push({ kind: "node", of: "param", fields: fieldsOfParam(x93) });
   }
-  out.push({ name: "params", value: { kind: "list", items: items90 } });
+  out.push({ name: "params", value: { kind: "list", items: items93 } });
   if (n.returnType === undefined) out.push({ name: "returnType", value: { kind: "none" } });
   else {
     out.push({ name: "returnType", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returnType) } });
   }
-  let items91: QuoteValue[] = [];
-  for (const x91 of n.body) {
-    items91.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x91) });
+  let items94: QuoteValue[] = [];
+  for (const x94 of n.body) {
+    items94.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x94) });
   }
-  out.push({ name: "body", value: { kind: "list", items: items91 } });
+  out.push({ name: "body", value: { kind: "list", items: items94 } });
   return out;
 }
 
@@ -9295,20 +9551,20 @@ function fieldsOfObjectProp_set(n: Ref<Extract<ObjectProp, { kind: "get" | "set"
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "key", value: oneOf3(n.key) });
-  let items92: QuoteValue[] = [];
-  for (const x92 of n.params) {
-    items92.push({ kind: "node", of: "param", fields: fieldsOfParam(x92) });
+  let items95: QuoteValue[] = [];
+  for (const x95 of n.params) {
+    items95.push({ kind: "node", of: "param", fields: fieldsOfParam(x95) });
   }
-  out.push({ name: "params", value: { kind: "list", items: items92 } });
+  out.push({ name: "params", value: { kind: "list", items: items95 } });
   if (n.returnType === undefined) out.push({ name: "returnType", value: { kind: "none" } });
   else {
     out.push({ name: "returnType", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returnType) } });
   }
-  let items93: QuoteValue[] = [];
-  for (const x93 of n.body) {
-    items93.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x93) });
+  let items96: QuoteValue[] = [];
+  for (const x96 of n.body) {
+    items96.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x96) });
   }
-  out.push({ name: "body", value: { kind: "list", items: items93 } });
+  out.push({ name: "body", value: { kind: "list", items: items96 } });
   return out;
 }
 
@@ -9318,18 +9574,25 @@ function fieldsOfClassMember_field(n: Ref<Extract<ClassMember, { kind: "field" }
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items99: QuoteValue[] = [];
-  for (const x99 of n.modifiers) {
-    items99.push({ kind: "text", value: x99 });
+  let items103: QuoteValue[] = [];
+  for (const x103 of n.modifiers) {
+    items103.push({ kind: "text", value: x103 });
   }
-  out.push({ name: "modifiers", value: { kind: "list", items: items99 } });
-  let items100: QuoteValue[] = [];
-  for (const x100 of n.decorators) {
-    items100.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x100) });
+  out.push({ name: "modifiers", value: { kind: "list", items: items103 } });
+  let items104: QuoteValue[] = [];
+  for (const x104 of n.decorators) {
+    items104.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x104) });
   }
-  out.push({ name: "decorators", value: { kind: "list", items: items100 } });
+  out.push({ name: "decorators", value: { kind: "list", items: items104 } });
   if (n.doc !== undefined) {
     out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
+  if (n.marks !== undefined) {
+    let items105: QuoteValue[] = [];
+    for (const x105 of n.marks) {
+      items105.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x105) });
+    }
+    out.push({ name: "marks", value: { kind: "list", items: items105 } });
   }
   out.push({ name: "name", value: oneOf3(n.name) });
   out.push({ name: "optional", value: { kind: "boolean", value: n.optional } });
@@ -9351,32 +9614,39 @@ function fieldsOfClassMember_method(n: Ref<Extract<ClassMember, { kind: "method"
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items101: QuoteValue[] = [];
-  for (const x101 of n.modifiers) {
-    items101.push({ kind: "text", value: x101 });
+  let items106: QuoteValue[] = [];
+  for (const x106 of n.modifiers) {
+    items106.push({ kind: "text", value: x106 });
   }
-  out.push({ name: "modifiers", value: { kind: "list", items: items101 } });
-  let items102: QuoteValue[] = [];
-  for (const x102 of n.decorators) {
-    items102.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x102) });
+  out.push({ name: "modifiers", value: { kind: "list", items: items106 } });
+  let items107: QuoteValue[] = [];
+  for (const x107 of n.decorators) {
+    items107.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x107) });
   }
-  out.push({ name: "decorators", value: { kind: "list", items: items102 } });
+  out.push({ name: "decorators", value: { kind: "list", items: items107 } });
   if (n.doc !== undefined) {
     out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
+  if (n.marks !== undefined) {
+    let items108: QuoteValue[] = [];
+    for (const x108 of n.marks) {
+      items108.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x108) });
+    }
+    out.push({ name: "marks", value: { kind: "list", items: items108 } });
   }
   out.push({ name: "name", value: oneOf3(n.name) });
   out.push({ name: "optional", value: { kind: "boolean", value: n.optional } });
   out.push({ name: "generator", value: { kind: "boolean", value: n.generator } });
-  let items103: QuoteValue[] = [];
-  for (const x103 of n.typeParams) {
-    items103.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x103) });
+  let items109: QuoteValue[] = [];
+  for (const x109 of n.typeParams) {
+    items109.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x109) });
   }
-  out.push({ name: "typeParams", value: { kind: "list", items: items103 } });
-  let items104: QuoteValue[] = [];
-  for (const x104 of n.params) {
-    items104.push({ kind: "node", of: "param", fields: fieldsOfParam(x104) });
+  out.push({ name: "typeParams", value: { kind: "list", items: items109 } });
+  let items110: QuoteValue[] = [];
+  for (const x110 of n.params) {
+    items110.push({ kind: "node", of: "param", fields: fieldsOfParam(x110) });
   }
-  out.push({ name: "params", value: { kind: "list", items: items104 } });
+  out.push({ name: "params", value: { kind: "list", items: items110 } });
   if (n.returnType === undefined) out.push({ name: "returnType", value: { kind: "none" } });
   else {
     out.push({ name: "returnType", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returnType) } });
@@ -9386,18 +9656,18 @@ function fieldsOfClassMember_method(n: Ref<Extract<ClassMember, { kind: "method"
   }
   if (n.body === undefined) out.push({ name: "body", value: { kind: "none" } });
   else {
-    let items105: QuoteValue[] = [];
-    for (const x105 of n.body) {
-      items105.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x105) });
+    let items111: QuoteValue[] = [];
+    for (const x111 of n.body) {
+      items111.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x111) });
     }
-    out.push({ name: "body", value: { kind: "list", items: items105 } });
+    out.push({ name: "body", value: { kind: "list", items: items111 } });
   }
   if (n.overloadNames !== undefined) {
-    let items106: QuoteValue[] = [];
-    for (const x106 of n.overloadNames) {
-      items106.push({ kind: "text", value: x106 });
+    let items112: QuoteValue[] = [];
+    for (const x112 of n.overloadNames) {
+      items112.push({ kind: "text", value: x112 });
     }
-    out.push({ name: "overloadNames", value: { kind: "list", items: items106 } });
+    out.push({ name: "overloadNames", value: { kind: "list", items: items112 } });
   }
   if (n.signature !== undefined) {
     out.push({ name: "signature", value: { kind: "boolean", value: n.signature } });
@@ -9411,34 +9681,41 @@ function fieldsOfClassMember_constructor(n: Ref<Extract<ClassMember, { kind: "co
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items107: QuoteValue[] = [];
-  for (const x107 of n.modifiers) {
-    items107.push({ kind: "text", value: x107 });
+  let items113: QuoteValue[] = [];
+  for (const x113 of n.modifiers) {
+    items113.push({ kind: "text", value: x113 });
   }
-  out.push({ name: "modifiers", value: { kind: "list", items: items107 } });
-  let items108: QuoteValue[] = [];
-  for (const x108 of n.decorators) {
-    items108.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x108) });
+  out.push({ name: "modifiers", value: { kind: "list", items: items113 } });
+  let items114: QuoteValue[] = [];
+  for (const x114 of n.decorators) {
+    items114.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x114) });
   }
-  out.push({ name: "decorators", value: { kind: "list", items: items108 } });
+  out.push({ name: "decorators", value: { kind: "list", items: items114 } });
   if (n.doc !== undefined) {
     out.push({ name: "doc", value: { kind: "text", value: n.doc } });
   }
-  let items109: QuoteValue[] = [];
-  for (const x109 of n.params) {
-    items109.push({ kind: "node", of: "param", fields: fieldsOfParam(x109) });
+  if (n.marks !== undefined) {
+    let items115: QuoteValue[] = [];
+    for (const x115 of n.marks) {
+      items115.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x115) });
+    }
+    out.push({ name: "marks", value: { kind: "list", items: items115 } });
   }
-  out.push({ name: "params", value: { kind: "list", items: items109 } });
+  let items116: QuoteValue[] = [];
+  for (const x116 of n.params) {
+    items116.push({ kind: "node", of: "param", fields: fieldsOfParam(x116) });
+  }
+  out.push({ name: "params", value: { kind: "list", items: items116 } });
   if (n.throws !== undefined) {
     out.push({ name: "throws", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.throws) } });
   }
   if (n.body === undefined) out.push({ name: "body", value: { kind: "none" } });
   else {
-    let items110: QuoteValue[] = [];
-    for (const x110 of n.body) {
-      items110.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x110) });
+    let items117: QuoteValue[] = [];
+    for (const x117 of n.body) {
+      items117.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x117) });
     }
-    out.push({ name: "body", value: { kind: "list", items: items110 } });
+    out.push({ name: "body", value: { kind: "list", items: items117 } });
   }
   return out;
 }
@@ -9449,25 +9726,32 @@ function fieldsOfClassMember_get(n: Ref<Extract<ClassMember, { kind: "get" | "se
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items111: QuoteValue[] = [];
-  for (const x111 of n.modifiers) {
-    items111.push({ kind: "text", value: x111 });
+  let items118: QuoteValue[] = [];
+  for (const x118 of n.modifiers) {
+    items118.push({ kind: "text", value: x118 });
   }
-  out.push({ name: "modifiers", value: { kind: "list", items: items111 } });
-  let items112: QuoteValue[] = [];
-  for (const x112 of n.decorators) {
-    items112.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x112) });
+  out.push({ name: "modifiers", value: { kind: "list", items: items118 } });
+  let items119: QuoteValue[] = [];
+  for (const x119 of n.decorators) {
+    items119.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x119) });
   }
-  out.push({ name: "decorators", value: { kind: "list", items: items112 } });
+  out.push({ name: "decorators", value: { kind: "list", items: items119 } });
   if (n.doc !== undefined) {
     out.push({ name: "doc", value: { kind: "text", value: n.doc } });
   }
-  out.push({ name: "name", value: oneOf3(n.name) });
-  let items113: QuoteValue[] = [];
-  for (const x113 of n.params) {
-    items113.push({ kind: "node", of: "param", fields: fieldsOfParam(x113) });
+  if (n.marks !== undefined) {
+    let items120: QuoteValue[] = [];
+    for (const x120 of n.marks) {
+      items120.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x120) });
+    }
+    out.push({ name: "marks", value: { kind: "list", items: items120 } });
   }
-  out.push({ name: "params", value: { kind: "list", items: items113 } });
+  out.push({ name: "name", value: oneOf3(n.name) });
+  let items121: QuoteValue[] = [];
+  for (const x121 of n.params) {
+    items121.push({ kind: "node", of: "param", fields: fieldsOfParam(x121) });
+  }
+  out.push({ name: "params", value: { kind: "list", items: items121 } });
   if (n.returnType === undefined) out.push({ name: "returnType", value: { kind: "none" } });
   else {
     out.push({ name: "returnType", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returnType) } });
@@ -9477,11 +9761,11 @@ function fieldsOfClassMember_get(n: Ref<Extract<ClassMember, { kind: "get" | "se
   }
   if (n.body === undefined) out.push({ name: "body", value: { kind: "none" } });
   else {
-    let items114: QuoteValue[] = [];
-    for (const x114 of n.body) {
-      items114.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x114) });
+    let items122: QuoteValue[] = [];
+    for (const x122 of n.body) {
+      items122.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x122) });
     }
-    out.push({ name: "body", value: { kind: "list", items: items114 } });
+    out.push({ name: "body", value: { kind: "list", items: items122 } });
   }
   return out;
 }
@@ -9492,25 +9776,32 @@ function fieldsOfClassMember_set(n: Ref<Extract<ClassMember, { kind: "get" | "se
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items115: QuoteValue[] = [];
-  for (const x115 of n.modifiers) {
-    items115.push({ kind: "text", value: x115 });
+  let items123: QuoteValue[] = [];
+  for (const x123 of n.modifiers) {
+    items123.push({ kind: "text", value: x123 });
   }
-  out.push({ name: "modifiers", value: { kind: "list", items: items115 } });
-  let items116: QuoteValue[] = [];
-  for (const x116 of n.decorators) {
-    items116.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x116) });
+  out.push({ name: "modifiers", value: { kind: "list", items: items123 } });
+  let items124: QuoteValue[] = [];
+  for (const x124 of n.decorators) {
+    items124.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x124) });
   }
-  out.push({ name: "decorators", value: { kind: "list", items: items116 } });
+  out.push({ name: "decorators", value: { kind: "list", items: items124 } });
   if (n.doc !== undefined) {
     out.push({ name: "doc", value: { kind: "text", value: n.doc } });
   }
-  out.push({ name: "name", value: oneOf3(n.name) });
-  let items117: QuoteValue[] = [];
-  for (const x117 of n.params) {
-    items117.push({ kind: "node", of: "param", fields: fieldsOfParam(x117) });
+  if (n.marks !== undefined) {
+    let items125: QuoteValue[] = [];
+    for (const x125 of n.marks) {
+      items125.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x125) });
+    }
+    out.push({ name: "marks", value: { kind: "list", items: items125 } });
   }
-  out.push({ name: "params", value: { kind: "list", items: items117 } });
+  out.push({ name: "name", value: oneOf3(n.name) });
+  let items126: QuoteValue[] = [];
+  for (const x126 of n.params) {
+    items126.push({ kind: "node", of: "param", fields: fieldsOfParam(x126) });
+  }
+  out.push({ name: "params", value: { kind: "list", items: items126 } });
   if (n.returnType === undefined) out.push({ name: "returnType", value: { kind: "none" } });
   else {
     out.push({ name: "returnType", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returnType) } });
@@ -9520,11 +9811,11 @@ function fieldsOfClassMember_set(n: Ref<Extract<ClassMember, { kind: "get" | "se
   }
   if (n.body === undefined) out.push({ name: "body", value: { kind: "none" } });
   else {
-    let items118: QuoteValue[] = [];
-    for (const x118 of n.body) {
-      items118.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x118) });
+    let items127: QuoteValue[] = [];
+    for (const x127 of n.body) {
+      items127.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x127) });
     }
-    out.push({ name: "body", value: { kind: "list", items: items118 } });
+    out.push({ name: "body", value: { kind: "list", items: items127 } });
   }
   return out;
 }
@@ -9535,24 +9826,31 @@ function fieldsOfClassMember_index(n: Ref<Extract<ClassMember, { kind: "index" }
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items119: QuoteValue[] = [];
-  for (const x119 of n.modifiers) {
-    items119.push({ kind: "text", value: x119 });
+  let items128: QuoteValue[] = [];
+  for (const x128 of n.modifiers) {
+    items128.push({ kind: "text", value: x128 });
   }
-  out.push({ name: "modifiers", value: { kind: "list", items: items119 } });
-  let items120: QuoteValue[] = [];
-  for (const x120 of n.decorators) {
-    items120.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x120) });
+  out.push({ name: "modifiers", value: { kind: "list", items: items128 } });
+  let items129: QuoteValue[] = [];
+  for (const x129 of n.decorators) {
+    items129.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x129) });
   }
-  out.push({ name: "decorators", value: { kind: "list", items: items120 } });
+  out.push({ name: "decorators", value: { kind: "list", items: items129 } });
   if (n.doc !== undefined) {
     out.push({ name: "doc", value: { kind: "text", value: n.doc } });
   }
-  let items121: QuoteValue[] = [];
-  for (const x121 of n.params) {
-    items121.push({ kind: "node", of: "param", fields: fieldsOfParam(x121) });
+  if (n.marks !== undefined) {
+    let items130: QuoteValue[] = [];
+    for (const x130 of n.marks) {
+      items130.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x130) });
+    }
+    out.push({ name: "marks", value: { kind: "list", items: items130 } });
   }
-  out.push({ name: "params", value: { kind: "list", items: items121 } });
+  let items131: QuoteValue[] = [];
+  for (const x131 of n.params) {
+    items131.push({ kind: "node", of: "param", fields: fieldsOfParam(x131) });
+  }
+  out.push({ name: "params", value: { kind: "list", items: items131 } });
   out.push({ name: "type", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.type) } });
   return out;
 }
@@ -9563,24 +9861,31 @@ function fieldsOfClassMember_staticBlock(n: Ref<Extract<ClassMember, { kind: "st
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items122: QuoteValue[] = [];
-  for (const x122 of n.modifiers) {
-    items122.push({ kind: "text", value: x122 });
+  let items132: QuoteValue[] = [];
+  for (const x132 of n.modifiers) {
+    items132.push({ kind: "text", value: x132 });
   }
-  out.push({ name: "modifiers", value: { kind: "list", items: items122 } });
-  let items123: QuoteValue[] = [];
-  for (const x123 of n.decorators) {
-    items123.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x123) });
+  out.push({ name: "modifiers", value: { kind: "list", items: items132 } });
+  let items133: QuoteValue[] = [];
+  for (const x133 of n.decorators) {
+    items133.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x133) });
   }
-  out.push({ name: "decorators", value: { kind: "list", items: items123 } });
+  out.push({ name: "decorators", value: { kind: "list", items: items133 } });
   if (n.doc !== undefined) {
     out.push({ name: "doc", value: { kind: "text", value: n.doc } });
   }
-  let items124: QuoteValue[] = [];
-  for (const x124 of n.body) {
-    items124.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x124) });
+  if (n.marks !== undefined) {
+    let items134: QuoteValue[] = [];
+    for (const x134 of n.marks) {
+      items134.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x134) });
+    }
+    out.push({ name: "marks", value: { kind: "list", items: items134 } });
   }
-  out.push({ name: "body", value: { kind: "list", items: items124 } });
+  let items135: QuoteValue[] = [];
+  for (const x135 of n.body) {
+    items135.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x135) });
+  }
+  out.push({ name: "body", value: { kind: "list", items: items135 } });
   return out;
 }
 
@@ -9600,11 +9905,11 @@ function fieldsOfPattern_object(n: Ref<Extract<Pattern, { kind: "object" }>>): Q
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items127: QuoteValue[] = [];
-  for (const x127 of n.props) {
-    items127.push({ kind: "node", of: "patternProp", fields: fieldsOfPatternProp(x127) });
+  let items138: QuoteValue[] = [];
+  for (const x138 of n.props) {
+    items138.push({ kind: "node", of: "patternProp", fields: fieldsOfPatternProp(x138) });
   }
-  out.push({ name: "props", value: { kind: "list", items: items127 } });
+  out.push({ name: "props", value: { kind: "list", items: items138 } });
   if (n.rest === undefined) out.push({ name: "rest", value: { kind: "none" } });
   else {
     out.push({ name: "rest", value: { kind: "node", of: "pattern", fields: fieldsOfPattern(n.rest) } });
@@ -9618,14 +9923,14 @@ function fieldsOfPattern_array(n: Ref<Extract<Pattern, { kind: "array" }>>): Quo
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items128: QuoteValue[] = [];
-  for (const x128 of n.elements) {
-    if (x128 === undefined) items128.push({ kind: "none" });
+  let items139: QuoteValue[] = [];
+  for (const x139 of n.elements) {
+    if (x139 === undefined) items139.push({ kind: "none" });
     else {
-      items128.push({ kind: "node", of: "pattern", fields: fieldsOfPattern(x128) });
+      items139.push({ kind: "node", of: "pattern", fields: fieldsOfPattern(x139) });
     }
   }
-  out.push({ name: "elements", value: { kind: "list", items: items128 } });
+  out.push({ name: "elements", value: { kind: "list", items: items139 } });
   if (n.rest === undefined) out.push({ name: "rest", value: { kind: "none" } });
   else {
     out.push({ name: "rest", value: { kind: "node", of: "pattern", fields: fieldsOfPattern(n.rest) } });
@@ -9690,16 +9995,16 @@ function fieldsOfPattern_template(n: Ref<Extract<Pattern, { kind: "template" }>>
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items129: QuoteValue[] = [];
-  for (const x129 of n.quasis) {
-    items129.push({ kind: "text", value: x129 });
+  let items140: QuoteValue[] = [];
+  for (const x140 of n.quasis) {
+    items140.push({ kind: "text", value: x140 });
   }
-  out.push({ name: "quasis", value: { kind: "list", items: items129 } });
-  let items130: QuoteValue[] = [];
-  for (const x130 of n.holes) {
-    items130.push({ kind: "node", of: "pattern", fields: fieldsOfPattern(x130) });
+  out.push({ name: "quasis", value: { kind: "list", items: items140 } });
+  let items141: QuoteValue[] = [];
+  for (const x141 of n.holes) {
+    items141.push({ kind: "node", of: "pattern", fields: fieldsOfPattern(x141) });
   }
-  out.push({ name: "holes", value: { kind: "list", items: items130 } });
+  out.push({ name: "holes", value: { kind: "list", items: items141 } });
   return out;
 }
 
@@ -9734,11 +10039,11 @@ function fieldsOfPattern_variant(n: Ref<Extract<Pattern, { kind: "variant" }>>):
   out.push({ name: "name", value: { kind: "text", value: n.name } });
   if (n.args === undefined) out.push({ name: "args", value: { kind: "none" } });
   else {
-    let items131: QuoteValue[] = [];
-    for (const x131 of n.args) {
-      items131.push({ kind: "node", of: "pattern", fields: fieldsOfPattern(x131) });
+    let items142: QuoteValue[] = [];
+    for (const x142 of n.args) {
+      items142.push({ kind: "node", of: "pattern", fields: fieldsOfPattern(x142) });
     }
-    out.push({ name: "args", value: { kind: "list", items: items131 } });
+    out.push({ name: "args", value: { kind: "list", items: items142 } });
   }
   return out;
 }
@@ -9749,11 +10054,11 @@ function fieldsOfPattern_or(n: Ref<Extract<Pattern, { kind: "or" }>>): QuoteFiel
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items132: QuoteValue[] = [];
-  for (const x132 of n.patterns) {
-    items132.push({ kind: "node", of: "pattern", fields: fieldsOfPattern(x132) });
+  let items143: QuoteValue[] = [];
+  for (const x143 of n.patterns) {
+    items143.push({ kind: "node", of: "pattern", fields: fieldsOfPattern(x143) });
   }
-  out.push({ name: "patterns", value: { kind: "list", items: items132 } });
+  out.push({ name: "patterns", value: { kind: "list", items: items143 } });
   return out;
 }
 
@@ -9870,20 +10175,20 @@ function oneOf1(n: Ref<Stmt | Pattern>): QuoteValue {
 
 function recordOf2(n: Ref<{ constructors: Param[][]; statics: TypeMember[] }>): QuoteValue {
   let out: QuoteField[] = [];
-  let items64: QuoteValue[] = [];
-  for (const x64 of n.constructors) {
-    let items65: QuoteValue[] = [];
-    for (const x65 of x64) {
-      items65.push({ kind: "node", of: "param", fields: fieldsOfParam(x65) });
+  let items65: QuoteValue[] = [];
+  for (const x65 of n.constructors) {
+    let items66: QuoteValue[] = [];
+    for (const x66 of x65) {
+      items66.push({ kind: "node", of: "param", fields: fieldsOfParam(x66) });
     }
-    items64.push({ kind: "list", items: items65 });
+    items65.push({ kind: "list", items: items66 });
   }
-  out.push({ name: "constructors", value: { kind: "list", items: items64 } });
-  let items66: QuoteValue[] = [];
-  for (const x66 of n.statics) {
-    items66.push({ kind: "node", of: "typeMember", fields: fieldsOfTypeMember(x66) });
+  out.push({ name: "constructors", value: { kind: "list", items: items65 } });
+  let items67: QuoteValue[] = [];
+  for (const x67 of n.statics) {
+    items67.push({ kind: "node", of: "typeMember", fields: fieldsOfTypeMember(x67) });
   }
-  out.push({ name: "statics", value: { kind: "list", items: items66 } });
+  out.push({ name: "statics", value: { kind: "list", items: items67 } });
   return { kind: "record", fields: out };
 }
 

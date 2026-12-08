@@ -9,6 +9,7 @@ import { STD_BASE, STD_INTERNAL } from "./std.fsh";
 import { FILE_SPAN, stdModuleAt } from "./program.fsh";
 import { comptimeArgument, comptimeBody, stringsType, untagged } from "./comptime.fsh";
 import type { ClassMember, ClassNode, Declarator, Expr, Func as Declared, Id, ObjectProp, Param, Pattern, PropertyName, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
+import { markNote } from "./parser.fsh";
 import { lowerPattern } from "./match.fsh";
 import { inferable, inferModes, lendable, modesText, plainParam, slotKey, type Candidate, type Mode, type Slot } from "./ownership.fsh";
 import { nextId, NodeMap, NodeSet, walk, walkWhile, type AnyNode, type Site, holdsNode } from "./nodes.fsh";
@@ -707,8 +708,10 @@ function clearRequired(tables: Mut<Tables>, id: ClassId): void {
 
 function addBodyTo(tables: Mut<Tables>, f: Func): BodyId {
   const deprecated = deprecation(f.name, f.doc);
+  const mustUse = markNote(f.marks, "mustUse");
   let body = tables.arenas.addBody(f);
   if (deprecated !== undefined) body.deprecated = deprecated;
+  if (mustUse !== undefined) body.mustUse = mustUse;
   return body.bodyId;
 }
 
@@ -2059,7 +2062,14 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     this.tables.typing.closeUnknown();
     this.unknownJson();
     this.tables.typing.layOutForCodegen();
-    let found = warnings(this.tables, compiledIds, (b) => required.has(b.bodyId), (b) => required.has(b.bodyId) || overridden.has(b.bodyId) || (b.copyOf !== undefined && overridden.has(b.copyOf!)), this.broken, this.continued, this.exhaustive);
+    // The classes `@mustUse` marks, a dropped value of which warns.
+    let mustUse = new TypeMap<Type, string>();
+    for (let k: usize = 1; k <= this.tables.arenas.classCount(); k++) {
+      const info = this.tables.arenas.classOf(k as ClassId);
+      const note = markNote(info.node.marks, "mustUse");
+      if (note !== undefined) mustUse.set(info.type, note);
+    }
+    let found = warnings(this.tables, compiledIds, (b) => required.has(b.bodyId), (b) => required.has(b.bodyId) || overridden.has(b.bodyId) || (b.copyOf !== undefined && overridden.has(b.copyOf!)), (t) => mustUse.get(t), this.broken, this.continued, this.exhaustive);
     if (this.tables.editionWarnings !== undefined) for (const w of this.tables.editionWarnings!) found.push(w.clone());
     tookNotes(this.tables, found);
     return { instances: compiledIds, warnings: found };
