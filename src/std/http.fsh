@@ -188,6 +188,195 @@ class CookieMap {
   }
 }
 
+// A cookie a CookieJar holds, as RFC 6265's storage model keeps one: expires in milliseconds since
+// the epoch, or 0 for one kept as long as the jar; order counts the cookies stored, so older ones
+// are sent first.
+type __jarCookie = { name: string; value: string; domain: string; hostOnly: boolean; path: string; secure: boolean; expires: i64; order: i64 };
+
+// Cookies kept from the Set-Cookie headers of the responses fetch gets with it as cookieJar, and
+// sent back in the Cookie header of each request to a URL they match, as RFC 6265 has a user
+// agent do. Its clones share its cookies, so give fetch one: fetch(url, { cookieJar: jar.clone() }).
+class CookieJar {
+  #held: shared<{ cookies: Lock<__jarCookie[]>; count: Atomic<i64> }>;
+
+  constructor() {
+    const none: __jarCookie[] = [];
+    this.#held = shared({ cookies: new Lock(none), count: new Atomic(0) });
+  }
+
+  clone(): CookieJar {
+    let copy = new CookieJar();
+    copy.#held = this.#held.clone();
+    return copy;
+  }
+
+  // Stores the cookie a Set-Cookie header from a response to url sets, replacing one of the same
+  // name, domain and path; one already expired removes that cookie. A line RFC 6265 has ignored,
+  // or a URL that isn't http: or https:, changes nothing.
+  setCookie(line: string, url: string): void {
+    const at = __jarUrl(url);
+    if (at === null) return;
+    const now = Date.now();
+    const cookie = __jarParse(line, at.host.clone(), at.path.clone(), now, this.#held.count.add(1));
+    if (cookie === null) return;
+    this.#held.cookies.update((all) => {
+      let order = cookie.order;
+      for (let i = (all.length as i64) - 1; i >= 0; i--) {
+        const same = all[i as usize].name === cookie.name && all[i as usize].domain === cookie.domain && all[i as usize].path === cookie.path;
+        if (same) {
+          order = all[i as usize].order;
+          all.splice(i, 1);
+        }
+      }
+      if (cookie.expires === 0 || cookie.expires > now) all.push({ name: cookie.name.clone(), value: cookie.value.clone(), domain: cookie.domain.clone(), hostOnly: cookie.hostOnly, path: cookie.path.clone(), secure: cookie.secure, expires: cookie.expires, order: order });
+    });
+  }
+
+  // The Cookie header a request to url sends: the cookies matching its host and path that haven't
+  // expired, a Secure one only over https:, longer paths first and then older ones, as RFC 6265
+  // orders them; "" when none match.
+  getCookieString(url: string): string {
+    const at = __jarUrl(url);
+    if (at === null) return "";
+    const host = at.host.clone();
+    const path = at.path.clone();
+    const secure = at.secure;
+    const now = Date.now();
+    let matched = this.#held.cookies.update((all): { length: i64; order: i64; pair: string }[] => {
+      for (let i = (all.length as i64) - 1; i >= 0; i--) {
+        if (all[i as usize].expires !== 0 && all[i as usize].expires <= now) all.splice(i, 1);
+      }
+      let out: { length: i64; order: i64; pair: string }[] = [];
+      for (const c of all) {
+        const there = c.hostOnly ? host === c.domain : __jarDomainMatch(host, c.domain);
+        if (there && __jarPathMatch(path, c.path) && (secure || !c.secure)) out.push({ length: c.path.length as i64, order: c.order, pair: c.name + "=" + c.value });
+      }
+      return out;
+    });
+    matched.sort((a, b) => a.length !== b.length ? b.length - a.length : a.order - b.order);
+    return matched.map((c) => c.pair.clone()).join("; ");
+  }
+}
+
+// The cookie a Set-Cookie line sets for a response from host at path, or null when RFC 6265 has it
+// ignored: no name, or a Domain the host isn't within. With no public suffix list, a Domain
+// without a dot other than the host itself is refused in its place, so a response can't set a
+// cookie for a whole top-level domain.
+function __jarParse(line: string, host: string, path: string, now: i64, order: i64): __jarCookie | null {
+  const parts = line.split(";");
+  const eq = parts[0].indexOf("=");
+  if (eq < 0) return null;
+  const name = parts[0].slice(0, eq).trim();
+  if (name.length === 0) return null;
+  let domain = "";
+  let cookiePath = "";
+  let secure = false;
+  let age: i64 | null = null;
+  let dated: i64 | null = null;
+  for (let i = 1; i < parts.length; i++) {
+    const at = parts[i].indexOf("=");
+    const key = (at < 0 ? parts[i] : parts[i].slice(0, at)).trim().toLowerCase();
+    const value = at < 0 ? "" : parts[i].slice(at + 1).trim();
+    if (key === "expires") dated = __jarDate(value);
+    else if (key === "max-age") {
+      const n = Http1.digits(value.startsWith("-") ? value.slice(1) : value);
+      if (n >= 0) age = value.startsWith("-") ? 0 : n;
+    } else if (key === "domain" && value.length > 0) domain = (value.startsWith(".") ? value.slice(1) : value).toLowerCase();
+    else if (key === "path") cookiePath = value.startsWith("/") ? value : "";
+    else if (key === "secure") secure = true;
+  }
+  // Max-Age wins over Expires, and a time at or before the epoch has passed already.
+  let expires: i64 = 0;
+  if (age !== null) expires = age <= 0 ? 1 : now + age * 1000;
+  else if (dated !== null) expires = dated <= 0 ? 1 : dated;
+  const hostOnly = domain.length === 0;
+  if (hostOnly) domain = host;
+  else if (!__jarDomainMatch(host, domain) || (!domain.includes(".") && domain !== host)) return null;
+  if (cookiePath.length === 0) {
+    const slash = path.lastIndexOf("/");
+    cookiePath = slash <= 0 ? "/" : path.slice(0, slash);
+  }
+  return { name: name, value: parts[0].slice(eq + 1).trim(), domain: domain, hostOnly: hostOnly, path: cookiePath, secure: secure, expires: expires, order: order };
+}
+
+// Whether host is domain or a name under it; an IP address is only itself.
+function __jarDomainMatch(host: string, domain: string): boolean {
+  if (host === domain) return true;
+  if (!host.endsWith("." + domain) || host.startsWith("[")) return false;
+  const last = host.slice(host.lastIndexOf(".") + 1);
+  return Http1.digits(last) < 0;
+}
+
+// Whether a request's path is within a cookie's: the same, or below it at a "/".
+function __jarPathMatch(path: string, cookie: string): boolean {
+  if (path === cookie) return true;
+  if (!path.startsWith(cookie)) return false;
+  return cookie.endsWith("/") || path.slice(cookie.length as i64).startsWith("/");
+}
+
+// The time an Expires attribute names, read as RFC 6265 reads a cookie date: from its tokens, the
+// first time of day, day of the month, month name and year found, a two-digit year 70 to 99 in the
+// 1900s and below 70 in the 2000s; null when one is missing or out of range.
+function __jarDate(text: string): i64 | null {
+  let clock: i64[] = [];
+  let day: i64 = -1;
+  let month: i64 = -1;
+  let year: i64 = -1;
+  const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+  for (const token of __jarTokens(text)) {
+    const pieces = token.split(":");
+    if (clock.length === 0 && pieces.length === 3) {
+      const h = Http1.digits(pieces[0]);
+      const m = Http1.digits(pieces[1]);
+      const s = Http1.digits(__jarLeadingDigits(pieces[2]));
+      if (h >= 0 && m >= 0 && s >= 0 && pieces[0].length <= 2 && pieces[1].length <= 2) {
+        clock = [h, m, s];
+        continue;
+      }
+    }
+    const digits = __jarLeadingDigits(token);
+    if (day < 0 && digits.length >= 1 && digits.length <= 2) {
+      day = Http1.digits(digits);
+      continue;
+    }
+    if (month < 0 && token.length >= 3) {
+      const found = months.indexOf(token.slice(0, 3).toLowerCase());
+      if (found >= 0) {
+        month = found as i64;
+        continue;
+      }
+    }
+    if (year < 0 && digits.length >= 2 && digits.length <= 4) year = Http1.digits(digits);
+  }
+  if (year >= 70 && year <= 99) year += 1900;
+  else if (year >= 0 && year <= 69) year += 2000;
+  if (clock.length === 0 || day < 1 || day > 31 || month < 0 || year < 1601 || clock[0] > 23 || clock[1] > 59 || clock[2] > 59) return null;
+  return Date.UTC(year, month, day, clock[0], clock[1], clock[2]);
+}
+
+// A cookie date's tokens: the runs of letters, digits and colons between its delimiters.
+function __jarTokens(text: string): string[] {
+  let out: string[] = [];
+  let current = "";
+  for (let i: usize = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i) as i64;
+    if ((c >= 48 && c <= 58) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)) current = current + text.charAt(i as i64);
+    else if (current.length > 0) {
+      out.push(current);
+      current = "";
+    }
+  }
+  if (current.length > 0) out.push(current);
+  return out;
+}
+
+// The digits a token starts with.
+function __jarLeadingDigits(token: string): string {
+  let n: usize = 0;
+  while (n < token.length && (token.charCodeAt(n) as i64) >= 48 && (token.charCodeAt(n) as i64) <= 57) n++;
+  return token.slice(0, n as i64);
+}
+
 // A request's cookies, which can be read but not changed: a change goes on the response, through
 // res.cookies.
 class RequestCookies {
@@ -250,12 +439,40 @@ function __cookieAttribute(name: string, attribute: string, value: string): stri
 }
 
 // unix is a socket path to send the request over in place of the URL's host and port; tls.ca is
-// PEM certificates an https: server's is verified against in place of the system's.
-type RequestInit = { method?: string; headers?: Headers; body?: string | u8[] | ReadableStream<u8[]>; signal?: AbortSignal; unix?: string; tls?: { ca?: string } };
+// PEM certificates an https: server's is verified against in place of the system's; tls.cert and
+// tls.key are the client's PEM certificate chain and unencrypted key, for mutual TLS; and
+// tls.insecure skips verifying the server at all, saying so on stderr.
+type RequestInit = { method?: string; headers?: Headers; body?: string | u8[] | ReadableStream<u8[]> | FormData | URLSearchParams; signal?: AbortSignal; unix?: string; tls?: { ca?: string; cert?: string; key?: string; insecure?: boolean }; keepalive?: boolean; redirect?: "follow" | "manual" | "error"; cookieJar?: CookieJar };
 
 // A body given as text or bytes, as the bytes sent.
 function __httpBody(body: string | u8[]): u8[] {
   return typeof body === "string" ? new TextEncoder().encode(body) : body;
+}
+
+declare function fsh_rt_random_fill(at: MutPtr<u8>, count: usize): void;
+
+// A request's body as the bytes sent. Form data and URL-encoded pairs set the Content-Type the
+// Fetch standard gives them when the headers have none.
+function __httpRequestBody(body: string | u8[] | FormData | URLSearchParams, headers: Mut<Headers>): u8[] {
+  if (body instanceof URLSearchParams) {
+    if (!headers.has("content-type")) headers.set("content-type", "application/x-www-form-urlencoded;charset=UTF-8");
+    return new TextEncoder().encode(body.toString());
+  }
+  if (body instanceof FormData) {
+    // A random boundary, as browsers choose one, so no field's bytes can hold it by chance.
+    let random: u8[] = new Array(12).fill(0 as u8);
+    unsafe { fsh_rt_random_fill(mutPtrOf(random[0]), 12) };
+    let boundary = "----FishFormBoundary";
+    const hex = "0123456789abcdef";
+    for (const b of random) {
+      const high = (b >> 4) as i64;
+      const low = (b & 15) as i64;
+      boundary = boundary + hex.slice(high, high + 1) + hex.slice(low, low + 1);
+    }
+    if (!headers.has("content-type")) headers.set("content-type", "multipart/form-data; boundary=" + boundary);
+    return body.__multipart(boundary);
+  }
+  return __httpBody(body);
 }
 
 // A file, as the File API's: its name, its media type in lower case, and its bytes.
@@ -287,6 +504,10 @@ class File {
 
   async bytes(): Promise<u8[]> {
     return this.#bytes.clone();
+  }
+
+  __bytes(this: Ref<this>): Ref<u8[]> {
+    return this.#bytes;
   }
 
   // The bytes as UTF-8 text, each malformed sequence as U+FFFD.
@@ -341,6 +562,37 @@ class FormData {
   *[Symbol.iterator](): Generator<[string, FormDataEntryValue]> {
     for (const entry of this.entries()) yield entry;
   }
+
+  // The fields as a multipart/form-data body between the boundary's delimiters.
+  __multipart(this: Ref<this>, boundary: string): u8[] {
+    let out: u8[] = [];
+    for (let i: usize = 0; i < this.#names.length; i++) __formPart(out, boundary, this.#names[i], this.#values[i]);
+    __formPush(out, "--" + boundary + "--\r\n");
+    return out;
+  }
+}
+
+// One field of a multipart/form-data body, as the HTML standard encodes it and undici writes it:
+// the name and a filename with line breaks and quotes escaped, a string's line breaks as CR LF,
+// and a file's type, application/octet-stream when it has none.
+function __formPart(out: Mut<u8[]>, boundary: string, name: string, value: Ref<FormDataEntryValue>) {
+  const head = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + __formEscape(name) + "\"";
+  if (typeof value === "string") {
+    __formPush(out, head + "\r\n\r\n" + value.replaceAll("\r\n", "\n").replaceAll("\r", "\n").replaceAll("\n", "\r\n") + "\r\n");
+    return;
+  }
+  const type = value.type.length > 0 ? value.type : "application/octet-stream";
+  __formPush(out, head + "; filename=\"" + __formEscape(value.name) + "\"\r\nContent-Type: " + type + "\r\n\r\n");
+  for (const b of value.__bytes()) out.push(b);
+  __formPush(out, "\r\n");
+}
+
+function __formEscape(name: string): string {
+  return name.replaceAll("\n", "%0A").replaceAll("\r", "%0D").replaceAll("\"", "%22");
+}
+
+function __formPush(out: Mut<u8[]>, text: string) {
+  for (const b of new TextEncoder().encode(text)) out.push(b);
 }
 
 function __formValue(value: Ref<FormDataEntryValue>): FormDataEntryValue {
@@ -561,6 +813,8 @@ class Request {
   // The client's address as serve saw it: the peer's, or with trustProxy the one X-Forwarded-For
   // names past the trusted proxies; "" for a request made in the program or over a unix socket.
   remoteAddr: string = "";
+  // What fetch does with a redirect: follows it, returns it, or fails.
+  redirect: "follow" | "manual" | "error" = "follow";
   // The session std:session's session middleware opened for the request.
   session: Session = new Session();
 
@@ -572,6 +826,7 @@ class Request {
     let signal = new AbortController().signal;
     let bytes: u8[] = [];
     let streams: Dyn<AsyncGenerator<u8[]>>[] = [];
+    let redirect: "follow" | "manual" | "error" = "follow";
     if (init !== null) {
       const m = init.method;
       if (m !== null) method = m.toUpperCase();
@@ -579,11 +834,14 @@ class Request {
       if (h !== null) headers = h;
       const b = init.body;
       if (b instanceof ReadableStream) streams.push(b.__values());
-      else if (b !== null) bytes = __httpBody(b);
+      else if (b !== null) bytes = __httpRequestBody(b, headers);
       const s = init.signal;
       if (s !== null) signal = s;
+      const r = init.redirect;
+      if (r !== null) redirect = r;
     }
     this.method = method;
+    this.redirect = redirect;
     this.headers = headers;
     this.#body = bytes;
     const read: u8[][] = [];
@@ -601,6 +859,7 @@ class Request {
     copy.path = this.path;
     copy.params = this.params.clone();
     copy.remoteAddr = this.remoteAddr;
+    copy.redirect = this.redirect;
     copy.session = this.session.clone();
     copy.#body = this.#body.clone();
     copy.#bytes = this.#bytes.clone();
@@ -619,7 +878,7 @@ class Request {
     this.#bytes.read.update((r) => { r.push(held); });
   }
 
-  __setBody(this: Mut<this>, body: string | u8[] | ReadableStream<u8[]>) {
+  __setBody(this: Mut<this>, body: string | u8[] | ReadableStream<u8[]> | FormData | URLSearchParams) {
     if (body instanceof ReadableStream) {
       this.#body = [];
       const chunks = body.__values();
@@ -627,11 +886,16 @@ class Request {
         while (s.length > 0) s.pop();
         s.push(chunks);
       });
-    } else this.#body = __httpBody(body);
+    } else this.#body = __httpRequestBody(body, this.headers);
   }
 
   __bytes(this: Ref<this>): Ref<u8[]> {
     return this.#body;
+  }
+
+  // Whether the body is a stream nothing has read, which fetch sends chunked as it comes.
+  __streaming(this: Ref<this>): boolean {
+    return this.#bytes.s.update((s) => s.length > 0);
   }
 
   // A body given as a stream, read to its end into the bytes, as fetch sends it with a length.
@@ -732,6 +996,8 @@ class Response {
   #upgrade: Lock<__wsUpgrade[]>;
   // The URL fetch got it from, or "" for one the program built.
   url: string = "";
+  // Whether fetch followed a redirect to get it.
+  redirected: boolean = false;
   // The cookies it sets and deletes, each sent as a Set-Cookie header of its own.
   cookies: CookieMap = new CookieMap();
   // Trailers sent after the body over HTTP/2, which a streamed body may fill as it ends, as gRPC's
@@ -839,6 +1105,7 @@ class Response {
     let copy = new Response(null, { status: this.status, statusText: this.statusText, headers: this.headers.clone() });
     copy.#body = this.#body.clone();
     copy.url = this.url;
+    copy.redirected = this.redirected;
     copy.cookies = this.cookies.clone();
     return copy;
   }
@@ -2958,8 +3225,9 @@ class Http1 {
   }
 
   // A request's line, headers and body, as fetch sends it: the caller's headers in their order,
-  // the framing and Host its own.
-  static requestBytes(req: Ref<Request>, authority: string, path: string): u8[] throws IoError {
+  // the framing, Host and Connection its own, keeping the connection alive when keep is set, and
+  // chunked framing for a body sent as it streams.
+  static requestBytes(req: Ref<Request>, authority: string, path: string, keep: boolean, chunked: boolean): u8[] throws IoError {
     if (!Http1.isToken(req.method)) throw new IoError("can't fetch '" + req.url + "': '" + req.method + "' isn't a method name");
     let text = req.method + " " + path + " HTTP/1.1\r\nhost: " + authority + "\r\n";
     let bad = "";
@@ -2971,8 +3239,9 @@ class Http1 {
     if (!req.headers.has("accept")) text = text + "accept: */*\r\n";
     if (!req.headers.has("user-agent")) text = text + "user-agent: fish\r\n";
     const size = req.__bytes().length as i64;
-    if (size > 0 || req.method === "POST" || req.method === "PUT" || req.method === "PATCH") text = text + "content-length: " + String(size) + "\r\n";
-    let out = new TextEncoder().encode(text + "connection: close\r\n\r\n");
+    if (chunked) text = text + "transfer-encoding: chunked\r\n";
+    else if (size > 0 || req.method === "POST" || req.method === "PUT" || req.method === "PATCH") text = text + "content-length: " + String(size) + "\r\n";
+    let out = new TextEncoder().encode(text + (keep ? "connection: keep-alive\r\n\r\n" : "connection: close\r\n\r\n"));
     for (const b of req.__bytes()) out.push(b);
     return out;
   }
@@ -3036,7 +3305,7 @@ class Http1 {
     }
   }
 
-  // A chunked body, decoded; trailers after the last chunk are left unread.
+  // A chunked body, decoded; trailers after the last chunk are read and dropped.
   static async chunked(conn: Ref<TcpStream>, start: u8[], signal: Ref<AbortSignal>): Promise<u8[]> throws IoError | AbortError {
     let buffer = start;
     let body: u8[] = [];
@@ -3058,7 +3327,10 @@ class Http1 {
       const size = Http1.hex(sizeText.trim());
       if (size < 0) throw new IoError("the response's chunk size '" + sizeText + "' isn't a hexadecimal number");
       at = line + 2;
-      if (size === 0) return body;
+      if (size === 0) {
+        await Http1.trailers(conn, buffer, at, signal);
+        return body;
+      }
       while ((buffer.length as i64) < at + size + 2) {
         const got = await Http1.more(conn, signal, "the response's chunked body ended");
         for (const b of got) buffer.push(b);
@@ -3066,6 +3338,26 @@ class Http1 {
       if (buffer[(at + size) as usize] !== 13 || buffer[(at + size + 1) as usize] !== 10) throw new IoError("the response's chunk of " + String(size) + " bytes isn't followed by CR LF");
       for (let i = at as usize; i < ((at + size) as usize); i++) body.push(buffer[i]);
       at = at + size + 2;
+    }
+  }
+
+  // Reads a chunked body's trailer lines and the blank line ending it, from at in buffer on, so a
+  // connection kept alive starts its next response clean. A connection ending first, or over 64 KiB
+  // of trailers, ends the body there: the fetch pool's probe drops such a connection.
+  static async trailers(conn: Ref<TcpStream>, buffer: Mut<u8[]>, from: i64, signal: Ref<AbortSignal>): Promise<void> throws IoError | AbortError {
+    let at = from;
+    while (true) {
+      let line = Http1.lineEnd(buffer, at);
+      while (line < 0) {
+        if ((buffer.length as i64) - from > 65536) return;
+        const got = await conn.read(16384, signal.clone());
+        if (got.length === 0) return;
+        const searched = buffer.length as i64 - 1;
+        for (const b of got) buffer.push(b);
+        line = Http1.lineEnd(buffer, searched < at ? at : searched);
+      }
+      if (line === at) return;
+      at = line + 2;
     }
   }
 

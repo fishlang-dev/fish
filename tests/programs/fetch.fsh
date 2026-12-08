@@ -88,6 +88,72 @@ async function main(): Promise<void> throws IoError | AbortError {
   for (let i: usize = 0; i < all.length; i++) if (all[i] !== ((i % 256) as u8)) same = false;
   console.log("big " + String(all.length) + " " + String(same));
 }
+// case: fetch_cookie_jar
+// expect: login: (none)
+// expect: echo: session=abc; dated=1
+// expect: deeper path: theme=dark; session=abc; dated=1
+// expect: through a redirect: session=abc; dated=1; step=1
+// expect: with its own: mine=1; session=abc; dated=1; step=1
+// expect: other host: (none)
+// expect: no jar: (none)
+// expect: https: session=abc; secure=1; dated=1; step=1
+// expect: replaced: session=new; dated=1; step=1
+// expect: removed: dated=1; step=1
+// expect: subdomain: wide=1
+// expect: default path: narrow=1; wide=1
+// expect: elsewhere: []
+// A CookieJar given to fetch: the cookies a response sets kept, an expired, already-past or
+// foreign-domain one dropped, and sent back to the same host by path, longer paths first, a Secure
+// one only over https:, after a request's own Cookie and across a redirect that sets one. Read and
+// set directly: replacing keeps a cookie's place, Max-Age below zero removes it, and a Domain
+// covers the names under it but can't be a bare top-level one.
+async function show(what: string, url: string, init: RequestInit, port: string): Promise<void> throws IoError | AbortError {
+  const res = await fetch(url, init);
+  const text = await res.text();
+  console.log(what + ": " + (text.length > 0 ? text.replaceAll(port, "PORT") : "(none)"));
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+    let h = new Headers();
+    if (req.path === "/login") {
+      for (const line of ["session=abc; Path=/", "theme=dark; Path=/app", "secure=1; Secure", "gone=x; Max-Age=0", "dated=1; Expires=Wed, 21 Oct 2099 07:28:00 GMT", "old=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT", "evil=1; Domain=example.test"]) h.append("set-cookie", line);
+      return new Response("", { headers: h });
+    }
+    if (req.path === "/redirect") {
+      h.set("location", "/echo");
+      h.append("set-cookie", "step=1; Path=/");
+      return new Response("moved", { status: 302, headers: h });
+    }
+    return new Response(req.headers.get("cookie") ?? "");
+  }));
+  while (found.port.load() === 0) await sleep(1);
+  const port = String(found.port.load());
+  const base = "http://127.0.0.1:" + port;
+  const jar = new CookieJar();
+  await show("login", base + "/login", { cookieJar: jar.clone() }, port);
+  await show("echo", base + "/echo", { cookieJar: jar.clone() }, port);
+  await show("deeper path", base + "/app/x", { cookieJar: jar.clone() }, port);
+  await show("through a redirect", base + "/redirect", { cookieJar: jar.clone() }, port);
+  let own = new Headers();
+  own.set("cookie", "mine=1");
+  await show("with its own", base + "/echo", { headers: own, cookieJar: jar.clone() }, port);
+  await show("other host", "http://localhost:" + port + "/echo", { cookieJar: jar.clone() }, port);
+  await show("no jar", base + "/echo", {}, port);
+  console.log("https: " + jar.getCookieString("https://127.0.0.1/"));
+  jar.setCookie("session=new; Path=/", base + "/");
+  console.log("replaced: " + jar.getCookieString(base + "/"));
+  jar.setCookie("session=; Max-Age=-1", base + "/");
+  console.log("removed: " + jar.getCookieString(base + "/"));
+  jar.setCookie("wide=1; Domain=.example.test", "http://www.example.test/");
+  jar.setCookie("tld=1; Domain=test", "http://www.example.test/");
+  jar.setCookie("narrow=1", "http://www.example.test/a/b");
+  console.log("subdomain: " + jar.getCookieString("http://a.example.test/x"));
+  console.log("default path: " + jar.getCookieString("http://www.example.test/a/c"));
+  console.log("elsewhere: [" + jar.getCookieString("http://other.test/") + "]");
+}
 // case: fetch_errors
 // expect: refused: can't connect: Connection refused ECONNREFUSED
 // expect: malformed: the response's status line 'garbage' isn't HTTP/1.x
@@ -324,15 +390,18 @@ async function main(): Promise<void> throws IoError | AbortError | TypeError {
 // expect: host: 127.0.0.1:PORT
 // expect: content-type: application/json
 // expect: x-trace: abc
+// expect: accept-encoding: gzip, deflate, br
 // expect: accept: */*
 // expect: user-agent: fish
 // expect: content-length: 13
-// expect: connection: close
+// expect: connection: keep-alive
 // expect: body: {"name":"ok"}
 // expect: empty post content-length: 0
 // expect: own accept: text/plain
+// expect: own accept-encoding: gzip, deflate, br
 // A POST's body and headers as the server sees them: the caller's, then Host, Accept,
-// User-Agent, Content-Length and Connection as fetch sets them.
+// User-Agent, Content-Length and Connection as fetch sets them, the codings it decodes, and the
+// connection kept alive.
 async function main(): Promise<void> throws IoError | AbortError {
   const found = shared({ port: new Atomic(0) });
   const seen = found.clone();
@@ -362,10 +431,240 @@ async function main(): Promise<void> throws IoError | AbortError {
   const back = await mine.text();
   for (const line of back.split("\n")) if (line.startsWith("accept")) console.log("own " + line);
 }
+// case: fetch_proxy
+// expect: none: 200 direct GET http://127.0.0.1:PORT/a
+// expect: proxy: GET http://127.0.0.1:PORT/a?b=1 HTTP/1.1 host=127.0.0.1:PORT auth=Basic dXNlcjpwYSBzcw==
+// expect: http: 200 via proxy
+// expect: proxy: GET http://example.test/c HTTP/1.1 host=example.test auth=-
+// expect: lowercase first: 200 via proxy
+// expect: proxy: CONNECT localhost:PORT HTTP/1.1 host=localhost:PORT auth=-
+// expect: https: 200 tls GET https://localhost:PORT/d auth=-
+// expect: proxy: CONNECT example.test:443 HTTP/1.1 host=example.test:443 auth=-
+// expect: refused: the proxy refused a tunnel to example.test:443: HTTP/1.1 403 Forbidden
+// expect: no_proxy: 200 tls GET https://localhost:PORT/g auth=-
+// expect: proxy: GET http://localhost:PORT/f HTTP/1.1 host=localhost:PORT auth=-
+// expect: port differs: 200 via proxy
+// expect: proxy: GET http://127.0.0.1:PORT/h HTTP/1.1 host=127.0.0.1:PORT auth=-
+// expect: other port: 200 via proxy
+// expect: star: 200 direct GET http://127.0.0.1:PORT/i
+// expect: https proxy: can't use the proxy 'https://127.0.0.1:PORT': only http: proxies are supported
+// The environment's proxies: http_proxy, or HTTP_PROXY when it isn't set, sent each http: request
+// with the whole URL and the Proxy-Authorization its user name and password make; HTTPS_PROXY
+// tunnelling https: requests with CONNECT, and a refused tunnel failing; NO_PROXY's names, with a
+// port when one is given, and "*" going direct; and an https: proxy refused.
+import { readFileSync } from "node:fs";
+
+declare function setenv(name: Ptr<u8>, value: Ptr<u8>, overwrite: i32): i32;
+declare function unsetenv(name: Ptr<u8>): i32;
+
+function env(name: string, value: string) {
+  unsafe {
+    if (value.length === 0) unsetenv(cString(name));
+    else setenv(cString(name), cString(value), 1);
+  }
+}
+
+async function pump(from: TcpStream, to: TcpStream): Promise<void> {
+  try {
+    while (true) {
+      const got = await from.read(16384);
+      if (got.length === 0) return;
+      await to.write(got);
+    }
+  } catch (e) {
+    return;
+  }
+}
+
+// A proxy that answers a plain request itself, naming what it was asked, and opens a CONNECT
+// tunnel to the TLS server at the port it was given, refusing one to any other host.
+async function proxying(listener: TcpListener, tls: i64, ports: string[]): Promise<void> {
+  while (true) {
+    try {
+      const conn = await listener.accept();
+      let got = "";
+      while (!got.includes("\r\n\r\n")) {
+        const more = await conn.read(4096);
+        if (more.length === 0) break;
+        got = got + new TextDecoder().decode(more);
+      }
+      const lines = got.split("\r\n");
+      let auth = "-";
+      let host = "-";
+      for (const line of lines) {
+        if (line.startsWith("proxy-authorization: ")) auth = line.slice(21);
+        if (line.startsWith("host: ")) host = line.slice(6);
+      }
+      let said = lines[0] + " host=" + host + " auth=" + auth;
+      for (const p of ports) said = said.replaceAll(p, "PORT");
+      console.log("proxy: " + said);
+      if (!lines[0].startsWith("CONNECT ")) {
+        const text = "via proxy";
+        await conn.write(new TextEncoder().encode("HTTP/1.1 200 OK\r\ncontent-length: " + String(text.length) + "\r\n\r\n" + text));
+        continue;
+      }
+      if (!lines[0].startsWith("CONNECT localhost:")) {
+        await conn.write(new TextEncoder().encode("HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n"));
+        continue;
+      }
+      const server = await TcpStream.connect("127.0.0.1", tls);
+      await conn.write(new TextEncoder().encode("HTTP/1.1 200 Connection Established\r\n\r\n"));
+      spawn(pump(conn.clone(), server.clone()));
+      spawn(pump(server, conn));
+    } catch (e) {
+      continue;
+    }
+  }
+}
+
+async function show(what: string, url: string, init: RequestInit, ports: Ref<string[]>): Promise<void> {
+  try {
+    const res = await fetch(url, init);
+    let text = await res.text();
+    for (const p of ports) text = text.replaceAll(p, "PORT");
+    console.log(what + ": " + String(res.status) + " " + text);
+  } catch (e) {
+    let said = e.message;
+    for (const p of ports) said = said.replaceAll(p, "PORT");
+    console.log(what + ": " + said);
+  }
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  for (const name of ["http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY"]) env(name, "");
+  const dir = "tests/fixtures/tls/";
+  const ca = readFileSync(dir + "ca.pem", "utf8");
+  const found = shared({ plain: new Atomic(0), secure: new Atomic(0) });
+  const seen = found.clone();
+  const also = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.plain.store(info.port); } }, async (req: Request) => new Response("direct " + req.method + " " + req.url)));
+  const keys = { cert: readFileSync(dir + "server.pem", "utf8"), key: readFileSync(dir + "server-key.pem", "utf8") };
+  spawn(serve({ port: 0, hostname: "127.0.0.1", tls: keys, onListen: (info: ServeInfo) => { also.secure.store(info.port); } }, async (req: Request) => new Response("tls " + req.method + " " + req.url + " auth=" + (req.headers.get("proxy-authorization") ?? "-"))));
+  while (found.plain.load() === 0 || found.secure.load() === 0) await sleep(1);
+  const plain = String(found.plain.load());
+  const secure = String(found.secure.load());
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const proxy = "127.0.0.1:" + String(listener.port);
+  const ports = [plain, secure, String(listener.port)];
+  spawn(proxying(listener, found.secure.load(), ports.clone()));
+  await show("none", "http://127.0.0.1:" + plain + "/a", {}, ports);
+  env("HTTP_PROXY", "http://user:pa%20ss@" + proxy);
+  await show("http", "http://127.0.0.1:" + plain + "/a?b=1#frag", {}, ports);
+  env("http_proxy", proxy);
+  await show("lowercase first", "http://example.test/c", {}, ports);
+  env("HTTPS_PROXY", proxy);
+  await show("https", "https://localhost:" + secure + "/d", { tls: { ca: ca } }, ports);
+  await show("refused", "https://example.test/e", {}, ports);
+  env("NO_PROXY", "example.test, .localhost:" + secure + ", 127.0.0.1:1");
+  await show("no_proxy", "https://localhost:" + secure + "/g", { tls: { ca: ca } }, ports);
+  await show("port differs", "http://localhost:" + plain + "/f", {}, ports);
+  await show("other port", "http://127.0.0.1:" + plain + "/h", {}, ports);
+  env("NO_PROXY", "*");
+  await show("star", "http://127.0.0.1:" + plain + "/i", {}, ports);
+  env("NO_PROXY", "");
+  env("http_proxy", "https://" + proxy);
+  await show("https proxy", "http://127.0.0.1:" + plain + "/j", {}, ports);
+}
+// case: fetch_redirect
+// expect: get: 200 true http://127.0.0.1:PORT/b GET http://127.0.0.1:PORT/b body= type=- auth=-
+// expect: 301 post: 200 true http://127.0.0.1:PORT/b GET http://127.0.0.1:PORT/b body= type=- auth=-
+// expect: 302 post: 200 true http://127.0.0.1:PORT/b GET http://127.0.0.1:PORT/b body= type=- auth=-
+// expect: 303 post: 200 true http://127.0.0.1:PORT/b GET http://127.0.0.1:PORT/b body= type=- auth=-
+// expect: 307 post: 200 true http://127.0.0.1:PORT/b POST http://127.0.0.1:PORT/b body=q type=text/plain auth=-
+// expect: 308 post: 200 true http://127.0.0.1:PORT/b POST http://127.0.0.1:PORT/b body=q type=text/plain auth=-
+// expect: 301 put: 200 true http://127.0.0.1:PORT/b PUT http://127.0.0.1:PORT/b body=q type=text/plain auth=-
+// expect: same origin: 200 true http://127.0.0.1:PORT/b GET http://127.0.0.1:PORT/b body= type=- auth=secret
+// expect: other origin: 200 true http://localhost:PORT/b GET http://localhost:PORT/b body= type=- auth=-
+// expect: relative: 200 true http://127.0.0.1:PORT/b?q=1 GET http://127.0.0.1:PORT/b?q=1 body= type=- auth=-
+// expect: manual: 302 false http://127.0.0.1:PORT/a moved
+// expect: error: can't fetch 'http://127.0.0.1:PORT/a': it redirected with a 302, and redirect is "error"
+// expect: no location: 302 false http://127.0.0.1:PORT/nowhere none
+// expect: loop: can't fetch 'http://127.0.0.1:PORT/loop': it redirected more than 20 times
+// expect: ftp: can't fetch 'ftp://example.test/': only http: and https: URLs are supported
+// expect: request: 302 false
+// expect: 307 stream: can't fetch 'http://127.0.0.1:PORT/307': it redirected with a 307, and its streamed body can't be sent again
+// expect: 303 stream: 200 true http://127.0.0.1:PORT/b GET http://127.0.0.1:PORT/b body= type=- auth=-
+// Redirects followed to the end, res.redirected and res.url saying so: a 301 or 302 to a POST and
+// a 303 turn into a GET without the body, 307 and 308 keep both, Authorization goes only to the
+// same origin, and a Location resolves against the URL it came from. redirect: "manual" returns
+// the redirect, as does one with no Location, and "error", a loop and a scheme fetch can't speak
+// fail, as does a 307 or 308 for a streamed body, which can't be sent twice; a 303 drops it.
+async function* chunks(): AsyncGenerator<u8[]> {
+  yield new TextEncoder().encode("s");
+}
+
+async function show(what: string, url: string, init: RequestInit, port: string): Promise<void> {
+  try {
+    const res = await fetch(url, init);
+    const text = await res.text();
+    console.log(what + ": " + String(res.status) + " " + String(res.redirected) + " " + res.url.replace(port, "PORT") + " " + text);
+  } catch (e) {
+    if (e instanceof IoError) console.log(what + ": " + e.message.replaceAll(port, "PORT"));
+    else console.log(what + ": aborted");
+  }
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  const known = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+    const port = String(known.port.load());
+    let to = "";
+    let status = 302;
+    if (req.path === "/a") to = "/b";
+    else if (req.path === "/rel/x") to = "../b?q=1";
+    else if (req.path === "/loop") to = "/loop";
+    else if (req.path === "/far") to = "http://localhost:" + port + "/b";
+    else if (req.path === "/ftp") to = "ftp://example.test/";
+    else if (req.path === "/301" || req.path === "/302" || req.path === "/303" || req.path === "/307" || req.path === "/308") {
+      to = "/b";
+      status = parseInt(req.path.slice(1))!;
+    }
+    if (req.path === "/nowhere") return new Response("none", { status: 302 });
+    if (to.length > 0) {
+      let h = new Headers();
+      h.set("location", to);
+      return new Response("moved", { status: status, headers: h });
+    }
+    const body = await req.text();
+    return new Response(req.method + " " + req.url.replace(port, "PORT") + " body=" + body + " type=" + (req.headers.get("content-type") ?? "-") + " auth=" + (req.headers.get("authorization") ?? "-"));
+  }));
+  while (found.port.load() === 0) await sleep(1);
+  const port = String(found.port.load());
+  const base = "http://127.0.0.1:" + port;
+  await show("get", base + "/a", {}, port);
+  for (const code of ["301", "302", "303", "307", "308"]) {
+    let h = new Headers();
+    h.set("content-type", "text/plain");
+    await show(code + " post", base + "/" + code, { method: "POST", headers: h, body: "q" }, port);
+  }
+  let typed = new Headers();
+  typed.set("content-type", "text/plain");
+  await show("301 put", base + "/301", { method: "PUT", headers: typed, body: "q" }, port);
+  let same = new Headers();
+  same.set("authorization", "secret");
+  await show("same origin", base + "/a", { headers: same }, port);
+  let other = new Headers();
+  other.set("authorization", "secret");
+  await show("other origin", base + "/far", { headers: other }, port);
+  await show("relative", base + "/rel/x", {}, port);
+  await show("manual", base + "/a", { redirect: "manual" }, port);
+  await show("error", base + "/a", { redirect: "error" }, port);
+  await show("no location", base + "/nowhere", {}, port);
+  await show("loop", base + "/loop", {}, port);
+  await show("ftp", base + "/ftp", {}, port);
+  const req = new Request(base + "/a", { redirect: "manual" });
+  const kept = await fetch(req);
+  console.log("request: " + String(kept.status) + " " + String(kept.redirected));
+  await show("307 stream", base + "/307", { method: "POST", body: ReadableStream.from(chunks()) }, port);
+  await show("303 stream", base + "/303", { method: "POST", body: ReadableStream.from(chunks()) }, port);
+}
 // case: fetch_status
 // expect: 404 false Not Found
 // expect: 302 false /elsewhere
-// A 404 resolves as a response, and a redirect is returned with its Location, not followed.
+// A 404 resolves as a response, and with redirect: "manual" a redirect is returned with its
+// Location, not followed.
 async function main(): Promise<void> throws IoError | AbortError {
   const found = shared({ port: new Atomic(0) });
   const seen = found.clone();
@@ -382,7 +681,7 @@ async function main(): Promise<void> throws IoError | AbortError {
   const missing = await fetch(base + "/nothing");
   const text = await missing.text();
   console.log(missing.status, missing.ok, text);
-  const moved = await fetch(base + "/moved");
+  const moved = await fetch(base + "/moved", { redirect: "manual" });
   console.log(moved.status, moved.ok, moved.headers.get("location"));
 }
 // case: fetch_unix
@@ -415,4 +714,343 @@ async function main(): Promise<void> throws IoError | AbortError {
   const running = await server;
   await running.finished;
   rmSync(dir, { recursive: true });
+}
+// case: fetch_compressed
+// expect: gzip: hello hello hello null null
+// expect: x-gzip: hello hello hello null null
+// expect: deflate: hello hello hello null null
+// expect: raw: hello hello hello null null
+// expect: br: hello hello hello null null
+// expect: stacked: hello hello hello null null
+// expect: unknown: zstd abc
+// expect: own: identity
+// expect: empty head: 200 gzip 0
+// expect: broken: can't decode the response's gzip body
+// A coded body is decoded whatever coding the server chose, stacked codings last first, and its
+// Content-Encoding and Content-Length go; an unknown coding is left as it came, and a caller's
+// own Accept-Encoding is sent as given.
+import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync } from "std:zlib";
+
+function coded(path: string): Response {
+  const text = "hello hello hello";
+  let h = new Headers();
+  try {
+    let bytes = new TextEncoder().encode("abc");
+    if (path === "/gzip" || path === "/x-gzip") bytes = gzipSync(text);
+    else if (path === "/deflate") bytes = deflateSync(text);
+    else if (path === "/raw") bytes = deflateRawSync(text);
+    else if (path === "/br") bytes = brotliCompressSync(text);
+    else if (path === "/stacked") bytes = gzipSync(brotliCompressSync(text));
+    else if (path === "/broken") bytes = new TextEncoder().encode("not gzip");
+    const named = path === "/raw" ? "deflate" : path === "/stacked" ? "br, gzip" : path === "/zstd" ? "zstd" : path === "/broken" ? "gzip" : path.slice(1);
+    h.set("content-encoding", named);
+    return new Response(bytes, { headers: h });
+  } catch (e) {
+    return new Response(e.message, { status: 500 });
+  }
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+    if (req.path === "/echo") return new Response(req.headers.get("accept-encoding") ?? "none");
+    if (req.method === "HEAD") return coded("/gzip");
+    return coded(req.path);
+  }));
+  while (found.port.load() === 0) await sleep(1);
+  const base = "http://127.0.0.1:" + String(found.port.load());
+  for (const path of ["gzip", "x-gzip", "deflate", "raw", "br", "stacked"]) {
+    const res = await fetch(base + "/" + path);
+    const text = await res.text();
+    console.log(path + ": " + text, res.headers.get("content-encoding"), res.headers.get("content-length"));
+  }
+  const zstd = await fetch(base + "/zstd");
+  const raw = await zstd.text();
+  console.log("unknown:", zstd.headers.get("content-encoding"), raw);
+  let own = new Headers();
+  own.set("accept-encoding", "identity");
+  const echo = await fetch(base + "/echo", { headers: own });
+  const asked = await echo.text();
+  console.log("own: " + asked);
+  const head = await fetch(base + "/gzip", { method: "HEAD" });
+  const none = await head.bytes();
+  console.log("empty head:", head.status, head.headers.get("content-encoding"), none.length);
+  try {
+    await fetch(base + "/broken");
+  } catch (e) {
+    console.log("broken: " + e.message.split(":")[0]);
+  }
+}
+// case: fetch_form
+// expect: application/x-www-form-urlencoded;charset=UTF-8
+// expect: a=1&b=x+y%26z
+// expect: multipart true
+// expect: name="Ada Lovelace"
+// expect: note="one\r\ntwo"
+// expect: say %22hi%22="q"
+// expect: doc=notes.txt text/plain 5 hello
+// expect: blob=b.bin application/octet-stream 3
+// expect: own: text/plain
+// expect: request: true
+// URLSearchParams and FormData as bodies: each with its Content-Type, files and all, read back by
+// the server's formData(); a caller's own Content-Type stands.
+async function main(): Promise<void> throws IoError | AbortError {
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+    const type = req.headers.get("content-type") ?? "none";
+    if (!type.startsWith("multipart/form-data")) {
+      const text = await req.text();
+      return new Response(type + "\n" + text);
+    }
+    try {
+      const form = await req.formData();
+      let out = "multipart " + (type.includes("boundary=----FishFormBoundary") ? "true" : "false");
+      for (const [name, value] of form.entries()) {
+        if (typeof value === "string") out = out + "\n" + name + "=" + JSON.stringify(value);
+        else {
+          const text = await value.text();
+          out = out + "\n" + name + "=" + value.name + " " + value.type + " " + String(value.size) + (value.type === "text/plain" ? " " + text : "");
+        }
+      }
+      return new Response(out);
+    } catch (e) {
+      return new Response("bad: " + e.message);
+    }
+  }));
+  while (found.port.load() === 0) await sleep(1);
+  const base = "http://127.0.0.1:" + String(found.port.load()) + "/";
+  const pairs = await fetch(base, { method: "POST", body: new URLSearchParams([["a", "1"], ["b", "x y&z"]]) });
+  console.log(await pairs.text());
+  let form = new FormData();
+  form.append("name", "Ada Lovelace");
+  form.append("note", "one\ntwo");
+  form.append("say \"hi\"", "q");
+  form.append("doc", new File(["hello"], "notes.txt", { type: "text/plain" }));
+  const raw: u8[] = [0, 1, 2];
+  form.append("blob", new File([raw], "b.bin"));
+  const sent = await fetch(base, { method: "POST", body: form });
+  console.log(await sent.text());
+  let own = new Headers();
+  own.set("content-type", "text/plain");
+  const typed = await fetch(base, { method: "POST", headers: own, body: new URLSearchParams("q=1") });
+  const said = await typed.text();
+  console.log("own: " + said.split("\n")[0]);
+  let other = new FormData();
+  other.append("k", "v");
+  const req = new Request(base, { method: "POST", body: other });
+  console.log("request:", (req.headers.get("content-type") ?? "").startsWith("multipart/form-data; boundary="));
+}
+// case: fetch_stream_upload
+// expect: chunked true, length false
+// expect: first chunk before the second was made true
+// expect: body 5 hello 6  world true
+// expect: 201 done
+// A ReadableStream body goes out chunked as the stream gives it: the server sees the first chunk
+// before the stream makes the second, which it only does once the server has the first.
+async function* produce(gate: shared<{ go: Atomic<i64> }>): AsyncGenerator<u8[]> {
+  yield new TextEncoder().encode("hello");
+  while (gate.go.load() === 0) await sleep(1);
+  yield new TextEncoder().encode(" world");
+}
+
+async function readUntil(conn: Ref<TcpStream>, got: string, wanted: string): Promise<string> throws IoError | AbortError {
+  let text = got;
+  while (!text.includes(wanted)) {
+    const more = await conn.read(4096, AbortSignal.timeout(5000));
+    if (more.length === 0) break;
+    text = text + new TextDecoder().decode(more);
+  }
+  return text;
+}
+
+async function answer(listener: TcpListener, gate: shared<{ go: Atomic<i64> }>): Promise<void> {
+  try {
+    const conn = await listener.accept();
+    const first = await readUntil(conn, "", "5\r\nhello\r\n");
+    const early = gate.go.load() === 0;
+    gate.go.store(1);
+    const all = await readUntil(conn, first, "0\r\n\r\n");
+    const at = all.indexOf("\r\n\r\n");
+    const head = all.slice(0, at).toLowerCase();
+    console.log("chunked " + String(head.includes("transfer-encoding: chunked")) + ", length " + String(head.includes("content-length")));
+    console.log("first chunk before the second was made " + String(early));
+    const body = all.slice(at + 4).split("\r\n");
+    console.log("body " + body[0] + " " + body[1] + " " + body[2] + " " + body[3] + " " + String(body[4] === "0"));
+    await conn.write(new TextEncoder().encode("HTTP/1.1 201 Created\r\ncontent-length: 4\r\nconnection: close\r\n\r\ndone"), AbortSignal.timeout(5000));
+  } catch (e) {
+    console.log("server: " + e.message);
+  }
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const port = listener.port;
+  const gate = shared({ go: new Atomic(0) });
+  spawn(answer(listener, gate.clone()));
+  const res = await fetch("http://127.0.0.1:" + String(port) + "/up", { method: "POST", body: ReadableStream.from(produce(gate)), signal: AbortSignal.timeout(5000) });
+  const text = await res.text();
+  console.log(res.status, text);
+}
+// case: fetch_tls_options
+// expect: unverified refused: true
+// expect: insecure: 200 hi
+// expect: insecure again: 200
+// expect: half a pair: fetch's tls.cert and tls.key go together: give both for a client certificate
+// expect: client certificate: 200
+// expect: no client certificate refused: true
+// stderr: warning: TLS certificate verification is off (tls.insecure), so any server can pose as the one a request names
+// A server whose CA isn't given is refused unless tls.insecure says otherwise, which warns once
+// a process; a client certificate and key answer a server asking for one, which refuses a client
+// without. The mutual TLS server is openssl's s_server, trusting the client's self-signed cert.
+import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+
+async function opensslServer(port: i64, dir: string): Promise<void> {
+  await spawnBlocking(() => spawnSync("openssl", ["s_server", "-accept", "127.0.0.1:" + String(port), "-cert", dir + "server.pem", "-key", dir + "server-key.pem", "-CAfile", dir + "client.pem", "-Verify", "1", "-verify_return_error", "-www", "-naccept", "2"], { timeout: 20000 }).pid);
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const dir = "tests/fixtures/tls/";
+  const keys = { cert: readFileSync(dir + "server.pem", "utf8"), key: readFileSync(dir + "server-key.pem", "utf8") };
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", tls: keys, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => new Response("hi")));
+  while (found.port.load() === 0) await sleep(1);
+  const url = "https://localhost:" + String(found.port.load()) + "/";
+  let refused = false;
+  try {
+    await fetch(url);
+  } catch (e) {
+    refused = e.message.includes("certificate verify failed");
+  }
+  console.log("unverified refused:", refused);
+  const loose = await fetch(url, { tls: { insecure: true } });
+  const said = await loose.text();
+  console.log("insecure:", loose.status, said);
+  const again = await fetch(url, { tls: { insecure: true } });
+  console.log("insecure again:", again.status);
+  const cert = readFileSync(dir + "client.pem", "utf8");
+  const key = readFileSync(dir + "client-key.pem", "utf8");
+  try {
+    await fetch(url, { tls: { cert: cert.clone() } });
+  } catch (e) {
+    console.log("half a pair: " + e.message);
+  }
+  let port: i64 = 0;
+  {
+    const probe = await TcpListener.bind("127.0.0.1", 0);
+    port = probe.port;
+  }
+  const server = spawn(opensslServer(port, dir));
+  const mutual = "https://localhost:" + String(port) + "/";
+  const ca = readFileSync(dir + "ca.pem", "utf8");
+  for (let i = 0; i < 400; i++) {
+    try {
+      const res = await fetch(mutual, { tls: { ca: ca.clone(), cert: cert.clone(), key: key.clone() } });
+      await res.bytes();
+      console.log("client certificate:", res.status);
+      break;
+    } catch (e) {
+      if (!e.message.includes("Connection refused")) {
+        console.log("client certificate: " + e.message);
+        break;
+      }
+      await sleep(25);
+    }
+  }
+  let without = false;
+  try {
+    const res = await fetch(mutual, { tls: { ca: ca.clone() } });
+    await res.bytes();
+  } catch (e) {
+    without = true;
+  }
+  console.log("no client certificate refused:", without);
+  await server;
+}
+// case: fetch_pool
+// expect: /: conn 1 request 1
+// expect: /: conn 1 request 2
+// expect: /chunked: conn 1 request 3
+// expect: /: conn 1 request 4
+// expect: /close: conn 1 request 5
+// expect: /: conn 2 request 1
+// expect: /bye: conn 2 request 2
+// expect: /: conn 3 request 1
+// expect: /: conn 4 request 1 close
+// expect: /: conn 3 request 2
+// expect: /: conn 5 request 1
+// Kept-alive connections: one reused across requests, a chunked body's trailers included, until
+// a response says Connection: close; one the server closed while idle dropped for a new one;
+// keepalive: false using a connection of its own and leaving the kept one; and a connection idle
+// over 4 seconds not reused.
+// A server that numbers its connections and each connection's requests, keeping a connection
+// open until the client ends it, a request asks to close, or the path says to.
+async function session(conn: TcpStream, n: i64): Promise<void> {
+  let asked = 0;
+  let buffer = "";
+  try {
+    while (true) {
+      while (!buffer.includes("\r\n\r\n")) {
+        const more = await conn.read(4096);
+        if (more.length === 0) return;
+        buffer = buffer + new TextDecoder().decode(more);
+      }
+      const end = buffer.indexOf("\r\n\r\n");
+      const head = buffer.slice(0, end);
+      buffer = buffer.slice(end + 4);
+      asked++;
+      const path = head.split(" ")[1];
+      const closing = head.includes("connection: close");
+      const text = "conn " + String(n) + " request " + String(asked) + (closing ? " close" : "");
+      let reply = "";
+      if (path === "/chunked") reply = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n" + text.length.toString(16) + "\r\n" + text + "\r\n0\r\nx-trailer: 1\r\n\r\n";
+      else if (path === "/close") reply = "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: " + String(text.length) + "\r\n\r\n" + text;
+      else reply = "HTTP/1.1 200 OK\r\ncontent-length: " + String(text.length) + "\r\n\r\n" + text;
+      await conn.write(new TextEncoder().encode(reply));
+      if (path === "/close" || path === "/bye" || closing) return;
+    }
+  } catch (e) {
+    return;
+  }
+}
+
+async function accepting(listener: TcpListener): Promise<void> {
+  let n = 0;
+  while (true) {
+    try {
+      const conn = await listener.accept();
+      n++;
+      spawn(session(conn, n));
+    } catch (e) {
+      return;
+    }
+  }
+}
+
+async function get(base: string, path: string, keep: boolean): Promise<void> throws IoError | AbortError {
+  const res = await fetch(base + path, { keepalive: keep });
+  const text = await res.text();
+  console.log(path + ": " + text);
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const base = "http://127.0.0.1:" + String(listener.port);
+  spawn(accepting(listener));
+  await get(base, "/", true);
+  await get(base, "/", true);
+  await get(base, "/chunked", true);
+  await get(base, "/", true);
+  await get(base, "/close", true);
+  await get(base, "/", true);
+  await get(base, "/bye", true);
+  await sleep(20);
+  await get(base, "/", true);
+  await get(base, "/", false);
+  await get(base, "/", true);
+  await sleep(4100);
+  await get(base, "/", true);
 }

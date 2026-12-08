@@ -1,5 +1,5 @@
 
-import { chmodSync, cpSync, FileLock, lockFileSync, writeFileAtomicSync } from "std:fs";
+import { chmodSync, copyFileSync, cpSync, FileLock, lockFileSync, mkdirSync, renameSync, rmSync, writeFileAtomicSync } from "std:fs";
 import { isAbsolute, matchesGlob } from "std:path";
 
 export async function readFile(path: string): Promise<u8[]> throws IoError {
@@ -43,3 +43,19 @@ export async function readdirEntries(path: string, options: { withFileTypes?: bo
   return await spawnBlocking(() => direntsIn(path, recursive));
 }
 
+// The first directory made with recursive, as mkdirSync gives it.
+export async function mkdir(path: string, options: { recursive?: boolean; mode?: i64 } | i64 = {}): Promise<string | undefined> throws IoError {
+  return await spawnBlocking(() => mkdirSync(path, options));
+}
+
+export async function rm(path: string, options: { recursive?: boolean; force?: boolean } = {}): Promise<void> throws IoError {
+  await spawnBlocking(() => rmSync(path, options));
+}
+
+export async function rename(oldPath: string, newPath: string): Promise<void> throws IoError {
+  await spawnBlocking(() => renameSync(oldPath, newPath));
+}
+
+export async function copyFile(src: string, dest: string, mode: i64 = 0): Promise<void> throws IoError {
+  await spawnBlocking(() => copyFileSync(src, dest, mode));
+}

@@ -11,3 +11,8 @@ function __urlRequestPath(url: string): string {
   __urlReadPath(input, p + 1, record, begun, true);
   return __urlPathText(record);
 }
+
+// A program naming CookieJar gets the URL library's __jarUrl instead, so nothing calls this one.
+function __jarUrl(_url: string): { host: string; path: string; secure: boolean } | null {
+  return null;
+}

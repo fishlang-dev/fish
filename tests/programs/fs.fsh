@@ -199,6 +199,100 @@ async function main(): Promise<void> throws IoError {
   console.log(readFileSync(dir + "/b.txt", "utf8"));
   rmSync(dir, { recursive: true });
 }
+// case: fs_directory_operations
+// expect: <dir>/a true
+// expect: EEXIST EEXIST: file already exists, mkdir '<dir>/a'
+// expect: x
+// expect: EEXIST EEXIST: file already exists, copyfile '<dir>/a/b/c/x.txt' -> '<dir>/y.txt'
+// expect: false x x.txt
+// expect: ERR_FS_EISDIR Path is a directory: rm returned EISDIR (is a directory) <dir>/b
+// expect: ENOENT ENOENT: no such file or directory, lstat '<dir>/missing'
+// expect: a,z.txt
+// expect: false
+// A recursive mkdir gives the first directory it made, and nothing when all were there; rm takes
+// a directory only with recursive, and a missing path only with force.
+import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+function shown(e: IoError, dir: string): string {
+  return e.code + " " + e.message.replaceAll(dir, "<dir>");
+}
+function main(): void throws IoError {
+  const dir = mkdtempSync("/tmp/fish-dirops-");
+  console.log(mkdirSync(dir + "/a/b/c", { recursive: true })?.replaceAll(dir, "<dir>"), mkdirSync(dir + "/a/b", { recursive: true }) === undefined);
+  try {
+    mkdirSync(dir + "/a");
+  } catch (e) {
+    console.log(shown(e, dir));
+  }
+  writeFileSync(dir + "/a/b/c/x.txt", "x");
+  writeFileSync(dir + "/y.txt", "y");
+  copyFileSync(dir + "/a/b/c/x.txt", dir + "/y.txt");
+  console.log(readFileSync(dir + "/y.txt", "utf8"));
+  try {
+    copyFileSync(dir + "/a/b/c/x.txt", dir + "/y.txt", constants.COPYFILE_EXCL);
+  } catch (e) {
+    console.log(shown(e, dir));
+  }
+  renameSync(dir + "/y.txt", dir + "/z.txt");
+  renameSync(dir + "/a/b", dir + "/b");
+  console.log(existsSync(dir + "/y.txt"), readFileSync(dir + "/z.txt", "utf8"), readdirSync(dir + "/b/c").join(","));
+  for (const path of ["/b", "/missing"]) {
+    try {
+      rmSync(dir + path);
+    } catch (e) {
+      console.log(shown(e, dir));
+    }
+  }
+  rmSync(dir + "/missing", { force: true });
+  rmSync(dir + "/b", { recursive: true });
+  let names = readdirSync(dir);
+  names.sort();
+  console.log(names.join(","));
+  rmSync(dir, { recursive: true });
+  console.log(existsSync(dir));
+}
+// case: fs_directory_operations_async
+// expect: <dir>/a true
+// expect: x
+// expect: EEXIST
+// expect: false x.txt
+// expect: ERR_FS_EISDIR
+// expect: c,z.txt
+// expect: false
+// The promise forms are the sync ones on the blocking pool.
+import { constants, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFile, mkdir, readdir, rename, rm } from "node:fs/promises";
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync("/tmp/fish-dirops-");
+  const made = await mkdir(dir + "/a/b/c", { recursive: true });
+  const again = await mkdir(dir + "/a/b", { recursive: true });
+  console.log(made?.replaceAll(dir, "<dir>"), again === undefined);
+  writeFileSync(dir + "/x.txt", "x");
+  writeFileSync(dir + "/y.txt", "y");
+  await copyFile(dir + "/x.txt", dir + "/y.txt");
+  console.log(readFileSync(dir + "/y.txt", "utf8"));
+  try {
+    await copyFile(dir + "/x.txt", dir + "/y.txt", constants.COPYFILE_EXCL);
+  } catch (e) {
+    console.log(e.code);
+  }
+  await rename(dir + "/y.txt", dir + "/z.txt");
+  await rename(dir + "/x.txt", dir + "/a/b/c/x.txt");
+  await rename(dir + "/a/b/c", dir + "/c");
+  const listed = await readdir(dir + "/c");
+  console.log(existsSync(dir + "/y.txt"), listed.join(","));
+  try {
+    await rm(dir + "/a");
+  } catch (e) {
+    console.log(e.code);
+  }
+  await rm(dir + "/missing", { force: true });
+  await rm(dir + "/a", { recursive: true });
+  let names = await readdir(dir);
+  names.sort();
+  console.log(names.join(","));
+  await rm(dir, { recursive: true });
+  console.log(existsSync(dir));
+}
 // case: fs_readdir_file_types_missing
 // expect: ENOENT
 import { readdirSync } from "node:fs";

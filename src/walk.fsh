@@ -7180,6 +7180,9 @@ function fieldsOfClassNode(n: Ref<ClassNode>): QuoteField[] {
     }
     out.push({ name: "derives", value: { kind: "list", items: items97 } });
   }
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
   return out;
 }
 
@@ -7320,6 +7323,9 @@ function fieldsOfEnumMember(n: Ref<EnumMember>): QuoteField[] {
       items132.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x132) });
     }
     out.push({ name: "payload", value: { kind: "list", items: items132 } });
+  }
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
   }
   return out;
 }
@@ -8103,6 +8109,9 @@ function fieldsOfExpr_class(n: Ref<Extract<Expr, { kind: "class" }>>): QuoteFiel
     }
     out.push({ name: "derives", value: { kind: "list", items: items33 } });
   }
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
   return out;
 }
 
@@ -8346,6 +8355,9 @@ function fieldsOfStmt_let(n: Ref<Extract<Stmt, { kind: "let" }>>): QuoteField[] 
     items36.push({ kind: "node", of: "declarator", fields: fieldsOfDeclarator(x36) });
   }
   out.push({ name: "declarations", value: { kind: "list", items: items36 } });
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
   return out;
 }
 
@@ -8645,6 +8657,9 @@ function fieldsOfStmt_enum(n: Ref<Extract<Stmt, { kind: "enum" }>>): QuoteField[
     }
     out.push({ name: "derives", value: { kind: "list", items: items52 } });
   }
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
   return out;
 }
 
@@ -8864,6 +8879,9 @@ function fieldsOfTypeAlias_typeAlias(n: Ref<Extract<TypeAlias, { kind: "typeAlia
   if (n.shown !== undefined) {
     out.push({ name: "shown", value: { kind: "text", value: n.shown } });
   }
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
   return out;
 }
 
@@ -8904,6 +8922,9 @@ function fieldsOfInterface_interface(n: Ref<Extract<Interface, { kind: "interfac
   }
   if (n.jsSource !== undefined) {
     out.push({ name: "jsSource", value: { kind: "node", of: "stmt", fields: fieldsOfStmt(n.jsSource) } });
+  }
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
   }
   return out;
 }
@@ -8966,6 +8987,9 @@ function fieldsOfFunc_function(n: Ref<Extract<Func, { kind: "function" }>>): Quo
   if (n.blocking !== undefined) {
     out.push({ name: "blocking", value: { kind: "boolean", value: n.blocking } });
   }
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
   return out;
 }
 
@@ -9011,6 +9035,9 @@ function fieldsOfStmt_class(n: Ref<Extract<Stmt, { kind: "class" }>>): QuoteFiel
     }
     out.push({ name: "derives", value: { kind: "list", items: items76 } });
   }
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
   return out;
 }
 
@@ -9026,6 +9053,9 @@ function fieldsOfTypeMember_property(n: Ref<Extract<TypeMember, { kind: "propert
   if (n.type === undefined) out.push({ name: "type", value: { kind: "none" } });
   else {
     out.push({ name: "type", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.type) } });
+  }
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
   }
   return out;
 }
@@ -9054,6 +9084,9 @@ function fieldsOfTypeMember_method(n: Ref<Extract<TypeMember, { kind: "method" }
   }
   if (n.throws !== undefined) {
     out.push({ name: "throws", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.throws) } });
+  }
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
   }
   return out;
 }
@@ -9288,6 +9321,9 @@ function fieldsOfClassMember_field(n: Ref<Extract<ClassMember, { kind: "field" }
     items99.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x99) });
   }
   out.push({ name: "decorators", value: { kind: "list", items: items99 } });
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
   out.push({ name: "name", value: oneOf3(n.name) });
   out.push({ name: "optional", value: { kind: "boolean", value: n.optional } });
   out.push({ name: "definite", value: { kind: "boolean", value: n.definite } });
@@ -9318,6 +9354,9 @@ function fieldsOfClassMember_method(n: Ref<Extract<ClassMember, { kind: "method"
     items101.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x101) });
   }
   out.push({ name: "decorators", value: { kind: "list", items: items101 } });
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
   out.push({ name: "name", value: oneOf3(n.name) });
   out.push({ name: "optional", value: { kind: "boolean", value: n.optional } });
   out.push({ name: "generator", value: { kind: "boolean", value: n.generator } });
@@ -9375,6 +9414,9 @@ function fieldsOfClassMember_constructor(n: Ref<Extract<ClassMember, { kind: "co
     items107.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x107) });
   }
   out.push({ name: "decorators", value: { kind: "list", items: items107 } });
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
   let items108: QuoteValue[] = [];
   for (const x108 of n.params) {
     items108.push({ kind: "node", of: "param", fields: fieldsOfParam(x108) });
@@ -9410,6 +9452,9 @@ function fieldsOfClassMember_get(n: Ref<Extract<ClassMember, { kind: "get" | "se
     items111.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x111) });
   }
   out.push({ name: "decorators", value: { kind: "list", items: items111 } });
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
   out.push({ name: "name", value: oneOf3(n.name) });
   let items112: QuoteValue[] = [];
   for (const x112 of n.params) {
@@ -9450,6 +9495,9 @@ function fieldsOfClassMember_set(n: Ref<Extract<ClassMember, { kind: "get" | "se
     items115.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x115) });
   }
   out.push({ name: "decorators", value: { kind: "list", items: items115 } });
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
   out.push({ name: "name", value: oneOf3(n.name) });
   let items116: QuoteValue[] = [];
   for (const x116 of n.params) {
@@ -9490,6 +9538,9 @@ function fieldsOfClassMember_index(n: Ref<Extract<ClassMember, { kind: "index" }
     items119.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x119) });
   }
   out.push({ name: "decorators", value: { kind: "list", items: items119 } });
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
   let items120: QuoteValue[] = [];
   for (const x120 of n.params) {
     items120.push({ kind: "node", of: "param", fields: fieldsOfParam(x120) });
@@ -9515,6 +9566,9 @@ function fieldsOfClassMember_staticBlock(n: Ref<Extract<ClassMember, { kind: "st
     items122.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x122) });
   }
   out.push({ name: "decorators", value: { kind: "list", items: items122 } });
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
   let items123: QuoteValue[] = [];
   for (const x123 of n.body) {
     items123.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x123) });

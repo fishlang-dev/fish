@@ -935,6 +935,8 @@ typedef struct fsh_str {
   struct fsh_str *base;
   int64_t units;
   int64_t *crumbs;
+  // The bytes own has room for; a slice's is 0.
+  int64_t capacity;
   char own[];
 } fsh_str;
 
@@ -973,6 +975,7 @@ static fsh_str *fsh_open(fsh_str *s, fsh_view *v) {
   v->s.base = NULL;
   v->s.units = -1;
   v->s.crumbs = NULL;
+  v->s.capacity = 0;
   return &v->s;
 }
 

@@ -467,7 +467,9 @@ export const EMBEDDED = "#embedded base";
 
 // A Map's and a Set's methods.
 export const MAP_METHODS = new Set(["set", "get", "has", "delete", "clear", "update", "keys", "values", "entries", "forEach"]);
-export const SET_METHODS = new Set(["add", "has", "delete", "clear", "keys", "values", "entries", "forEach"]);
+// ES2025's methods combining two Sets, and the prelude helper the checker calls for each.
+export const SET_OPERATIONS: Record<string, string> = { union: "collection union", intersection: "collection intersection", difference: "collection difference", symmetricDifference: "collection symmetric difference", isSubsetOf: "collection is subset of", isSupersetOf: "collection is superset of", isDisjointFrom: "collection is disjoint from" };
+export const SET_METHODS = new Set(["add", "has", "delete", "clear", "keys", "values", "entries", "forEach", ...Object.keys(SET_OPERATIONS)]);
 
 // The ids the primitives key tables by, below every type record's.
 const PRIMITIVES: Extract<Type, string>[] = ["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f32", "f64", "boolean", "void", "null", "never", "string", "bigint"];

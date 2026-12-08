@@ -2397,7 +2397,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     // would make them.
     const crumbs = bytes.length !== value.length && value.length > STRIDE ? breadcrumbs(value) : undefined;
     if (crumbs !== undefined) this.globals.push(`${name}.crumbs = private unnamed_addr constant [${crumbs.length} x i64] [${crumbs.map((c) => `i64 ${c}`).join(", ")}]`);
-    this.globals.push(`${name} = private unnamed_addr constant { i64, i64, ptr, ptr, i64, ptr } { i64 -1, i64 ${bytes.length}, ptr ${name}.bytes, ptr null, i64 ${value.length}, ptr ${crumbs !== undefined ? `${name}.crumbs` : "null"} }`);
+    this.globals.push(`${name} = private unnamed_addr constant { i64, i64, ptr, ptr, i64, ptr, i64 } { i64 -1, i64 ${bytes.length}, ptr ${name}.bytes, ptr null, i64 ${value.length}, ptr ${crumbs !== undefined ? `${name}.crumbs` : "null"}, i64 0 }`);
     return name;
   }
 

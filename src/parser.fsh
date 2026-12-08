@@ -1,6 +1,6 @@
 import { CompileError } from "./diag.fsh";
 import { expression, sequence } from "./expressions.fsh";
-import { isToken, lexer, type Comment, type Lexer, type Token } from "./lexer.fsh";
+import { docText, isToken, lexer, type Comment, type Lexer, type Token } from "./lexer.fsh";
 import { atClass, atDeclarationKeyword, classDeclaration, decoratorList, exportDeclaration } from "./declarations.fsh";
 import { bindingPattern, toPattern } from "./patterns.fsh";
 import { annotation, parameters, returnAnnotation, throwsClause, type, typeMembers, typeParameters, typeReference } from "./types.fsh";
@@ -106,9 +106,11 @@ export type Expr = Span & Id & (
   | { kind: "assertion"; type: TypeNode; expr: Expr }
 );
 
+// `doc`, on a declaration or member, is the text of the last `/** ... */` comment written just
+// before it, its markers and each line's leading `*` taken off, as TypeScript attaches JSDoc.
 export type Stmt = Span & Id & (
   | { kind: "expr"; expr: Expr }
-  | { kind: "let"; keyword: "let" | "const" | "var" | "using" | "await using"; declarations: Declarator[] }
+  | { kind: "let"; keyword: "let" | "const" | "var" | "using" | "await using"; declarations: Declarator[]; doc?: string }
   | { kind: "return"; value: Expr | undefined }
   | { kind: "if"; cond: Expr; then: Stmt[]; else: Stmt[] | undefined }
   | { kind: "while"; cond: Expr; body: Stmt[] }
@@ -129,7 +131,7 @@ export type Stmt = Span & Id & (
   | { kind: "empty" }
   | { kind: "debugger" }
   // `derives`: what `@derive` gave it, which `===` and `JSON` read.
-  | { kind: "enum"; name: string; const: boolean; typeParams: TypeParam[]; members: EnumMember[]; decorators?: Expr[]; derives?: string[] }
+  | { kind: "enum"; name: string; const: boolean; typeParams: TypeParam[]; members: EnumMember[]; decorators?: Expr[]; derives?: string[]; doc?: string }
   // `name` is dotted (`A.B`), or the module string in `declare module "m"`, where `quoted` is
   // set; `global` marks `declare global`. `body` is undefined for `declare module "m";`.
   | { kind: "namespace"; name: string; quoted: boolean; global: boolean; body: Stmt[] | undefined }
@@ -159,8 +161,8 @@ export type TupleElement = Span & Id & { name: string | undefined; optional: boo
 export type PropertyName = string | Expr;
 
 export type TypeMember = Span & Id & (
-  | { kind: "property"; name: PropertyName; optional: boolean; readonly: boolean; type: TypeNode | undefined }
-  | { kind: "method"; name: PropertyName; optional: boolean; typeParams: TypeParam[]; params: Param[]; returns: TypeNode | undefined; throws?: TypeNode }
+  | { kind: "property"; name: PropertyName; optional: boolean; readonly: boolean; type: TypeNode | undefined; doc?: string }
+  | { kind: "method"; name: PropertyName; optional: boolean; typeParams: TypeParam[]; params: Param[]; returns: TypeNode | undefined; throws?: TypeNode; doc?: string }
   | { kind: "call" | "construct"; typeParams: TypeParam[]; params: Param[]; returns: TypeNode | undefined }
   | { kind: "index"; readonly: boolean; params: Param[]; type: TypeNode }
   | { kind: "get" | "set"; name: PropertyName; params: Param[]; returns: TypeNode | undefined }
@@ -222,10 +224,11 @@ export type ClassNode = Span & Id & {
   extends: Expr | undefined; implements: TypeNode[]; members: ClassMember[];
   // What `@derive` gave it, which `JSON` reads, and `C` from `@c`, which lays it out as a C struct.
   derives?: string[];
+  doc?: string;
 };
 
 // A private name is a string starting with "#". A missing body is an overload signature.
-export type ClassMember = Span & Id & { modifiers: Modifier[]; decorators: Expr[] } & (
+export type ClassMember = Span & Id & { modifiers: Modifier[]; decorators: Expr[]; doc?: string } & (
   | { kind: "field"; name: PropertyName; optional: boolean; definite: boolean; type: TypeNode | undefined; init: Expr | undefined }
   | { kind: "method"; name: PropertyName; optional: boolean; generator: boolean; typeParams: TypeParam[];
       params: Param[]; returnType: TypeNode | undefined; throws?: TypeNode; body: Stmt[] | undefined; overloadNames?: string[]; signature?: true }
@@ -282,7 +285,7 @@ export type PatternProp = Span & Id & { key: PropertyName; value: Pattern };
 // `name` may be a string, as in `import { "a-b" as ab }`.
 export type Specifier = Span & Id & { name: string; alias: string | undefined; typeOnly: boolean };
 
-export type EnumMember = Span & Id & { name: string; init: Expr | undefined; payload: TypeNode[] | undefined };
+export type EnumMember = Span & Id & { name: string; init: Expr | undefined; payload: TypeNode[] | undefined; doc?: string };
 
 // `default:` has no test.
 export type SwitchCase = Span & Id & { test: Expr | undefined; body: Stmt[] };
@@ -293,14 +296,14 @@ export type TypeParam = Span & Id & { name: string; constraint: TypeNode | undef
 
 // `decorators`, on these and on functions, are the macros applied to them.
 // A package's type, declared in its `.d.ts`, sets `js`: an object type alias is then a JS handle.
-export type TypeAlias = Span & Id & { kind: "typeAlias"; name: string; typeParams: TypeParam[]; type: TypeNode; decorators?: Expr[]; js?: JsName; shown?: string };
+export type TypeAlias = Span & Id & { kind: "typeAlias"; name: string; typeParams: TypeParam[]; type: TypeNode; decorators?: Expr[]; js?: JsName; shown?: string; doc?: string };
 
 // A package's interface or class, from its `.d.ts`, sets `js`, its values JS handles; a class
 // also has `jsClass`, its constructors' parameters and its statics.
 export type Interface = Span & Id & { kind: "interface"; name: string; typeParams: TypeParam[]; extends: TypeNode[]; members: TypeMember[]; decorators?: Expr[];
   js?: JsName; jsClass?: { constructors: Param[][]; statics: TypeMember[] };
   // The declaration a package's interface was copied from, which every copy of it is typed by.
-  jsSource?: Stmt };
+  jsSource?: Stmt; doc?: string };
 
 // What a package's declaration names: the package and the name it exports it by. A const is
 // read as a value.
@@ -321,6 +324,7 @@ export type Func = Span & Id & {
   signature?: true;
   // `@blocking`: a call holds its thread until it returns, which an async function shouldn't do.
   blocking?: true;
+  doc?: string;
 };
 
 export type BinaryOp =
@@ -416,6 +420,19 @@ export class Cursor {
   peek(this: Mut<this>, offset: usize = 0): Ref<Token> {
     while (this.tokens.length <= this.pos + offset && (this.tokens.length === 0 || this.tokens[this.tokens.length - 1]!.kind !== "eof")) this.tokens.push(this.lex.next());
     return this.tokens[Math.min(this.pos + offset, this.tokens.length - 1)]!;
+  }
+
+  // The text of the last `/** ... */` comment between the token before the current one and it:
+  // the doc comment of a declaration or member starting here.
+  /** @throws {CompileError} */
+  doc(this: Mut<this>): string | undefined {
+    const to = this.peek().start;
+    const from = this.pos > 0 ? this.tokens[this.pos - 1]!.end : 0;
+    for (let k = this.lex.comments.length; k > 0 && this.lex.comments[k - 1]!.end > from; k--) {
+      const m: Ref<Comment> = this.lex.comments[k - 1]!;
+      if (m.end <= to && /^\/\*\*[^/]/.test(m.text)) return docText(m.text);
+    }
+    return undefined;
   }
 
   // A copy of the token `offset` places ahead, to keep while the cursor moves on.
@@ -970,9 +987,27 @@ function body(c: Mut<Cursor>): Stmt[] {
 /** @throws {CompileError} */
 export function statement(c: Mut<Cursor>): Stmt {
   c.enter(NEST_STATEMENT);
+  const doc = c.doc();
   const s = statementAt(c);
   c.depth -= NEST_STATEMENT;
-  return s;
+  return doc !== undefined ? withDoc(s, doc!) : s;
+}
+
+// A declaration, or the one an `export` or `declare` wraps, given its doc comment.
+function withDoc(s: Stmt, doc: string): Stmt {
+  let d = s;
+  if (d.kind === "export") return { id: d.id, kind: "export", body: withDoc(d.body, doc), start: d.start, end: d.end };
+  if (d.kind === "declare") return { id: d.id, kind: "declare", body: withDoc(d.body, doc), start: d.start, end: d.end };
+  if (d.kind === "exportDefault" && d.declaration !== undefined) {
+    return { id: d.id, kind: "exportDefault", declaration: withDoc(d.declaration!, doc), value: undefined, start: d.start, end: d.end };
+  }
+  if (d.kind === "function") d.doc = doc;
+  else if (d.kind === "class") d.doc = doc;
+  else if (d.kind === "interface") d.doc = doc;
+  else if (d.kind === "typeAlias") d.doc = doc;
+  else if (d.kind === "enum") d.doc = doc;
+  else if (d.kind === "let") d.doc = doc;
+  return d;
 }
 
 /** @throws {CompileError} */

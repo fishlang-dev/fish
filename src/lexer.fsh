@@ -435,3 +435,13 @@ export class Lexer {
 export function lexer(src: string, from: usize = 0): Lexer {
   return new Lexer(src, from);
 }
+
+// A doc comment's lines between its markers, each without its leading `*`.
+export function docText(comment: string): string {
+  const inner = comment.slice(3, (comment.length - 2) as i64);
+  return inner
+    .split("\n")
+    .map((l) => l.replace(/^\s*\* ?/, ""))
+    .join("\n")
+    .trim();
+}

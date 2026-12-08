@@ -1,4 +1,4 @@
-import type { Comment } from "./lexer.fsh";
+import { docText, type Comment } from "./lexer.fsh";
 import type { ClassMember, Pattern, PropertyName, Stmt } from "./parser.fsh";
 
 // Doc comments read from a file's text: the `/** ... */` comment before a declaration, rendered
@@ -20,15 +20,16 @@ export function isDoc(c: Ref<Comment>): boolean {
   return c.kind === "block" && c.text.startsWith("/**") && c.text !== "/**/";
 }
 
-// A doc comment's lines between its markers, each without its leading `*`.
-export function docText(comment: string): string {
-  const inner = comment.slice(3, (comment.length - 2) as i64);
-  return inner
-    .split("\n")
-    .map((l) => l.replace(/^\s*\* ?/, ""))
-    .join("\n")
-    .trim();
+// What a doc comment's `@deprecated` tag says of `name`: its note, the tag's text up to the next
+// tag with its lines joined, empty for a bare tag. Undefined without the tag.
+export function deprecation(name: string, doc: string | undefined): Deprecation | undefined {
+  if (doc === undefined) return undefined;
+  const tag = /(?:^|\n)[ \t]*@deprecated\b([\s\S]*?)(?=\n[ \t]*@|$)/.exec(doc!);
+  if (tag === null) return undefined;
+  return { name, note: tag[1]!.trim().split(/\s*\n\s*/).join(" ") };
 }
+
+export type Deprecation = { name: string; note: string };
 
 // The doc comment written just before `at`, with only whitespace between, or undefined.
 export function docBefore(

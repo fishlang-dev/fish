@@ -923,7 +923,7 @@ test("completion after a string's, an array's, a Map's or a Set's '.' offers wha
   const array = fact(r, "b1");
   assert(array.startsWith("length:10 capacity:10 ") && array.includes(" push:2") && array.includes(" toSorted:2") && !array.includes("toHex"), `an i64[]'s members: ${array}`);
   same(fact(r, "b2"), `size:10 ${methods("clear delete entries forEach get has keys set update values")}`, "a Map's members");
-  same(fact(r, "b3"), `size:10 ${methods("add clear delete entries forEach has keys values")}`, "a Set's members");
+  same(fact(r, "b3"), `size:10 ${methods("add clear delete difference entries forEach has intersection isDisjointFrom isSubsetOf isSupersetOf keys symmetricDifference union values")}`, "a Set's members");
   exited(r, 0);
   removed(dir);
 }, { timeout: 60_000 });

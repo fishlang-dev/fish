@@ -34,6 +34,7 @@ import { callbacksOnlyCalled } from "./callbacks.fsh";
 import { ContextState, ExpressionsState, type Call } from "./context.fsh";
 import { type BodyHost, BodyState, type CheckerHost, Func, Jump, SUPER, TIMER_GLOBALS, Target, arrowFunction, borrowed, declaredIn, declaredNames, endsAwaited, freeNames, isUsing, keyId, lazyInit, lowerFunctionExpressions, lowerSequenceStatements, lowered, standIn } from "./bodies.fsh";
 import { Destructuring } from "./destructuring.fsh";
+import { deprecation } from "./docs.fsh";
 import { Control } from "./control.fsh";
 
 export type { Type } from "./typing.fsh";
@@ -705,7 +706,10 @@ function clearRequired(tables: Mut<Tables>, id: ClassId): void {
 }
 
 function addBodyTo(tables: Mut<Tables>, f: Func): BodyId {
-  return tables.arenas.addBody(f).bodyId;
+  const deprecated = deprecation(f.name, f.doc);
+  let body = tables.arenas.addBody(f);
+  if (deprecated !== undefined) body.deprecated = deprecated;
+  return body.bodyId;
 }
 
 // Whether a type of this name is declared so far.

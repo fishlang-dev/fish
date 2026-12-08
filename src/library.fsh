@@ -1,7 +1,7 @@
 import { shownName } from "./classes.fsh";
 import { CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
-import type { Expr, ObjectProp, Span, TypeNode } from "./parser.fsh";
+import { parseExpression, type Expr, type ObjectProp, type Span, type TypeNode } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { fields, counted } from "./resolve.fsh";
 import { integerInfo, isFloat, isInteger, isNumeric, range, typedSize, type TypedName, type Typing } from "./typing.fsh";
@@ -9,10 +9,10 @@ import type { ArrayType, LiteralType, Integer, ClosureType, Field, ObjectType, R
 import { unsupported } from "./unsupported.fsh";
 import { parsePattern } from "./regex.fsh";
 import { BUFFER_ENCODINGS, BUFFER_REFUSED, BUFFER_STATICS, JSON_VALUE_NAME, STD_BASE } from "./std.fsh";
-import { nextId } from "./nodes.fsh";
+import { nextId, respanExpr } from "./nodes.fsh";
 import { cloneExpr, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
 import { simdTypeNamed } from "./typing.fsh";
-import { ARRAY_METHODS, BUFFER_METHODS, BUFFER_WIDTHS, BUFFER_WRITE_WIDTHS, BYTE_DECODERS, BYTE_METHODS, CALLBACK_METHODS, CHANGING_METHODS, COPYING_METHODS, type Call, type Context, type Elements, I64_MAX, ITERATORS, MATH_FLOAT, MUT_ARRAY_ALLOWED, NUMBER_PREDICATES, PREDICATES, READING_METHODS, REF_ARRAY_REFUSED, REGEX_FLAGS, REGEX_METHODS, SUBARRAY_WRITES, arity, brandBase, bufferArity, callNode, cloneTypeNodes, constAssertion, holeText, integerMethod, isArray, isFixed, isRefType, keyText, kindOf, placeRoot, rawStrings, rawTemplate, recOf, regexStringType, stringLike, stringMethods, tuplePartsNow, typedElement, untypedMatches } from "./context.fsh";
+import { ARRAY_METHODS, BUFFER_METHODS, BUFFER_WIDTHS, BUFFER_WRITE_WIDTHS, BYTE_DECODERS, BYTE_METHODS, CALLBACK_METHODS, CHANGING_METHODS, COPYING_METHODS, type Call, type Context, type Elements, I64_MAX, ITERATORS, MATH_FLOAT, MUT_ARRAY_ALLOWED, NUMBER_PREDICATES, PREDICATES, READING_METHODS, REF_ARRAY_REFUSED, REGEX_FLAGS, REGEX_METHODS, SEARCHES, SUBARRAY_WRITES, arity, brandBase, bufferArity, callNode, cloneTypeNodes, constAssertion, holeText, integerMethod, isArray, isFixed, isRefType, keyText, kindOf, placeRoot, rawStrings, rawTemplate, recOf, regexStringType, stringLike, stringMethods, tuplePartsNow, typedElement, untypedMatches } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -321,6 +321,7 @@ export class Library<C extends Context> {
       const inner = this.ctx.tables().rewrites.replace(e, by);
       return this.receivers().callMade(inner);
     }
+    if (SEARCHES[callee.name] !== undefined) return this.searchCall(e, callee, array);
     if (this.receivers().readCopy(callee.object) && ["push", "pop", "sort", "shift", "unshift", "splice", "reverse", "fill", "copyWithin", "reserve", "shrinkToFit"].includes(callee.name)) {
       throw new CompileError("E0211", `'${callee.name}' changes its array, and this one is read through a Dyn, which gives a copy; change it through a method`, callee.start, callee.end);
     }
@@ -437,6 +438,27 @@ export class Library<C extends Context> {
     const made = this.interop().namedFunction(e.args[0]!);
     if (made !== undefined) return this.sortWith(name, array, made, gives);
     return this.sortWith(name, array, e.args[0]!, gives);
+  }
+
+  // `binarySearch(x, compare?)` and `partitionPoint(f)` call the prelude's searches, which borrow
+  // the array. With no comparator, numbers and strings compare by '<', as 'sort()' orders them.
+  /** @throws {CompileError} */
+  private searchCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, array: ArrayType): { type: Type; what: string } {
+    const search = callee.name === "binarySearch";
+    if (search ? e.args.length < 1 || e.args.length > 2 : e.args.length !== 1) {
+      throw new CompileError("E0504", search ? "'binarySearch' takes the value to find and an optional comparator like '(a, b) => a - b'" : "'partitionPoint' takes a function telling whether an element comes before the point, like '(x) => x < 10'", e.start, e.end);
+    }
+    let args: Expr[] = [cloneExpr(callee.object)];
+    for (const a of e.args) args.push(cloneExpr(a));
+    if (search && e.args.length === 1) {
+      const element = this.ctx.tables().typing.lower(this.typing().rec(array).element);
+      if (!isNumeric(element) && element !== "string") throw new CompileError("E0506", `'binarySearch(x)' without a comparator compares numbers and strings, not '${this.typing().show(this.typing().rec(array).element)}'; give a comparator like '(a, b) => a.n - b.n'`, callee.start, callee.end);
+      args.push(respanExpr(parseExpression("(a, b) => a < b ? -1 : a > b ? 1 : 0", this.ctx.tables().ids), e));
+    }
+    const helper: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: SEARCHES[callee.name]!, start: callee.start, end: callee.end };
+    const none: TypeNode[] = [];
+    const inner = this.ctx.tables().rewrites.replace(e, { ...e, callee: helper, args, typeArgs: none });
+    return this.receivers().callMade(inner);
   }
 
   /** @throws {CompileError} */

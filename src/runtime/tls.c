@@ -72,7 +72,7 @@ static int32_t fsh_tls_failed(fsh_tls *t, int ret, int number, int reading, cons
   long verify = SSL_get_verify_result(t->ssl);
   char text[320];
   int32_t failed;
-  if (verify != X509_V_OK) {
+  if (verify != X509_V_OK && SSL_get_verify_mode(t->ssl) != SSL_VERIFY_NONE) {
     snprintf(text, sizeof text, "certificate verify failed: %s", X509_verify_cert_error_string(verify));
     failed = fsh_io_parts(message, text, fsh_tls_code(verify), syscall, NULL);
   } else if (error == SSL_ERROR_SYSCALL && number != 0) {
@@ -243,10 +243,40 @@ static int fsh_tls_host_name(const char *host) {
   return label > 0;
 }
 
+// The client's own certificate chain and key, in PEM, on a context. Gives why they can't be
+// used, or NULL.
+static const char *fsh_tls_identity(SSL_CTX *ctx, const char *cert, const char *key) {
+  BIO *bio = BIO_new_mem_buf(cert, -1);
+  X509 *leaf = PEM_read_bio_X509(bio, NULL, NULL, NULL);
+  int ok = leaf && SSL_CTX_use_certificate(ctx, leaf);
+  X509_free(leaf);
+  X509 *more;
+  while (ok && (more = PEM_read_bio_X509(bio, NULL, NULL, NULL))) {
+    if (!SSL_CTX_add_extra_chain_cert(ctx, more)) {
+      X509_free(more);
+      ok = 0;
+    }
+  }
+  BIO_free(bio);
+  ERR_clear_error();
+  if (!ok) return "the 'cert' option holds no PEM certificate OpenSSL can use";
+  bio = BIO_new_mem_buf(key, -1);
+  EVP_PKEY *pkey = PEM_read_bio_PrivateKey(bio, NULL, NULL, NULL);
+  BIO_free(bio);
+  ok = pkey && SSL_CTX_use_PrivateKey(ctx, pkey);
+  EVP_PKEY_free(pkey);
+  if (ok && !SSL_CTX_check_private_key(ctx)) ok = -1;
+  ERR_clear_error();
+  if (ok == -1) return "the 'key' option's private key doesn't match the 'cert' option's certificate";
+  return ok ? NULL : "the 'key' option holds no unencrypted PEM private key";
+}
+
 // Starts TLS as the client on a connected stream, verifying the server's certificate for name, a
 // host name or an IP address, against the PEM certificates in ca, or the system's when ca is
-// empty, as the ca option takes it. Gives why it can't, or an empty string.
-fsh_str *fsh_rt_tls_client(fsh_socket *s, fsh_str *name, fsh_str *ca, fsh_str *alpn) {
+// empty, as the ca option takes it. Gives why it can't, or an empty string. fetch's other TLS
+// options follow the certificates in ca, each after a 0x01 byte, which PEM never holds: the
+// client's certificate chain and key for mutual TLS, then "1" when the server goes unverified.
+fsh_str *fsh_rt_tls_client(fsh_socket *s, fsh_str *name, fsh_str *packed, fsh_str *alpn) {
   if (s->sim) return fsh_tls_said("TLS is not supported in simulation mode (FISH_SIM_SEED)");
   // A second session would replace the first, leaking it and racing a read through a clone.
   if (s->tls) return fsh_tls_said("the stream already speaks TLS");
@@ -255,31 +285,59 @@ fsh_str *fsh_rt_tls_client(fsh_socket *s, fsh_str *name, fsh_str *ca, fsh_str *a
     fsh_rt_free(host);
     return fsh_tls_said("the server name to verify is empty or holds a NUL byte");
   }
+  char *ca = fsh_rt_str_cstring(packed);
+  if (!ca) {
+    fsh_rt_free(host);
+    return fsh_tls_said("the TLS options hold a NUL byte");
+  }
+  char *cert = strchr(ca, 1), *key = NULL;
+  int insecure = 0;
+  if (cert) {
+    *cert++ = 0;
+    key = strchr(cert, 1);
+    char *flags = key ? strchr(key + 1, 1) : NULL;
+    if (key) *key++ = 0;
+    if (flags) *flags++ = 0;
+    insecure = flags && flags[0] == '1';
+  }
+  int identity = cert && cert[0];
   SSL_CTX *ctx;
-  if (fsh_len(ca) == 0) {
+  if (!ca[0] && !identity && !insecure) {
     pthread_once(&fsh_tls_system_once, fsh_tls_system_load);
     ctx = fsh_tls_system;
     if (ctx) SSL_CTX_up_ref(ctx);
   } else {
     ctx = fsh_tls_context(0);
-    int trusted = 0;
-    if (ctx) {
-      BIO *bio = fsh_tls_bio(ca);
-      X509 *cert;
-      while ((cert = PEM_read_bio_X509(bio, NULL, NULL, NULL))) {
-        X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx), cert);
-        X509_free(cert);
+    const char *why = NULL;
+    if (ctx && ca[0]) {
+      int trusted = 0;
+      BIO *bio = BIO_new_mem_buf(ca, -1);
+      X509 *one;
+      while ((one = PEM_read_bio_X509(bio, NULL, NULL, NULL))) {
+        X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx), one);
+        X509_free(one);
         trusted++;
       }
       BIO_free(bio);
       ERR_clear_error();
+      if (!trusted) why = "the 'ca' option holds no PEM certificate";
+    // ponytail: a context with a client certificate loads the system's certificates again for each
+    // connection; cache one per identity if mutual TLS connections come often.
+    } else if (ctx && !insecure) SSL_CTX_set_default_verify_paths(ctx);
+    if (ctx && !why && identity) why = fsh_tls_identity(ctx, cert, key ? key : "");
+    if (ctx && insecure) {
+      SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
+      static int warned;
+      if (!__atomic_exchange_n(&warned, 1, __ATOMIC_ACQ_REL)) fputs("warning: TLS certificate verification is off (tls.insecure), so any server can pose as the one a request names\n", stderr);
     }
-    if (ctx && !trusted) {
+    if (why) {
       SSL_CTX_free(ctx);
       fsh_rt_free(host);
-      return fsh_tls_said("the 'ca' option holds no PEM certificate");
+      fsh_rt_free(ca);
+      return fsh_tls_said(why);
     }
   }
+  fsh_rt_free(ca);
   SSL *ssl = ctx ? SSL_new(ctx) : NULL;
   if (!ssl) {
     SSL_CTX_free(ctx);
@@ -297,7 +355,8 @@ fsh_str *fsh_rt_tls_client(fsh_socket *s, fsh_str *name, fsh_str *ca, fsh_str *a
   if (length > 1 && host[length - 1] == '.') host[--length] = 0;
   unsigned char address[16];
   int checked;
-  if (inet_pton(AF_INET, host, address) == 1 || inet_pton(AF_INET6, host, address) == 1) checked = X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host);
+  if (insecure) checked = inet_pton(AF_INET, host, address) == 1 || inet_pton(AF_INET6, host, address) == 1 || !fsh_tls_host_name(host) || SSL_set_tlsext_host_name(ssl, host);
+  else if (inet_pton(AF_INET, host, address) == 1 || inet_pton(AF_INET6, host, address) == 1) checked = X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host);
   else checked = fsh_tls_host_name(host) && SSL_set_tlsext_host_name(ssl, host) && X509_VERIFY_PARAM_set1_host(SSL_get0_param(ssl), host, 0);
   if (!checked) {
     char text[400];
