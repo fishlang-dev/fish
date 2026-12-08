@@ -317,6 +317,7 @@ async function __fetchThrough(proxy: Ref<__fetchProxied>, secure: boolean, host:
   const status = parts.length >= 2 ? Http1.digits(parts[1]) : -1;
   if (status < 200 || status > 299) throw new IoError("the proxy refused a tunnel to " + target + ": " + line);
   return conn;
+}
 
 declare function fsh_rt_zlib_run(inflating: i64, bits: i64, level: i64, memLevel: i64, strategy: i64, dictionary: Ptr<u8>, words: i64, data: Ptr<u8>, length: i64, limit: i64, result: MutPtr<i64>): Ptr<u8>;
 declare function fsh_rt_zlib_take(run: Ptr<u8>, out: MutPtr<u8>): void;
