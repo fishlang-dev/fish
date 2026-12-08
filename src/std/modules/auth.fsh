@@ -449,3 +449,89 @@ export class Permissions<R extends string, A extends string> {
     return false;
   }
 }
+
+// RSA, P-256 and Ed25519 JWKs as PEM public keys, SPKI in DER as RFC 5280 lays it out.
+export type Jwk = { kty: string; crv?: string; x?: string; y?: string; n?: string; e?: string; kid?: string; alg?: string; use?: string };
+
+export class JwkError {
+  name: string = "JwkError";
+  message: string;
+  constructor(message: string) {
+    this.message = message;
+  }
+}
+
+function __jwkBytes(name: string, part: string | null): u8[] throws JwkError {
+  if (part === null || !/^[A-Za-z0-9_-]+$/.test(part)) throw new JwkError("the JWK's '" + name + "' isn't base64url");
+  try {
+    return u8.fromBase64(part, { alphabet: "base64url" });
+  } catch (e) {
+    throw new JwkError("the JWK's '" + name + "' isn't base64url");
+  }
+}
+
+// A DER element: its tag, its length, then its bytes.
+function __der(tag: i64, body: Ref<u8[]>): u8[] {
+  const n = body.length as i64;
+  let out: u8[] = [tag as u8];
+  if (n < 128) out.push(n as u8);
+  else if (n < 256) {
+    out.push(129 as u8);
+    out.push(n as u8);
+  } else {
+    out.push(130 as u8);
+    out.push((n >> 8) as u8);
+    out.push((n & 255) as u8);
+  }
+  for (const b of body) out.push(b);
+  return out;
+}
+
+// A positive INTEGER: leading zeros dropped, and one added when the top bit is set.
+function __derUint(bytes: Ref<u8[]>): u8[] {
+  let at: usize = 0;
+  while (at + 1 < bytes.length && bytes[at] === 0) at++;
+  let body: u8[] = [];
+  if ((bytes[at] & 128) !== 0) body.push(0 as u8);
+  for (let i = at; i < bytes.length; i++) body.push(bytes[i]);
+  return __der(2, body);
+}
+
+function __hex(text: string): u8[] {
+  let out: u8[] = [];
+  for (let i: i64 = 0; i < (text.length as i64); i += 2) out.push(parseInt(text.slice(i, i + 2), 16)! as u8);
+  return out;
+}
+
+// The JWK's public key as PEM: RSA from n and e, EC on P-256 from x and y, OKP on Ed25519 from x.
+export function jwkToPem(jwk: Jwk): string throws JwkError {
+  let spki: u8[] = [];
+  if (jwk.kty === "RSA") {
+    const n = __jwkBytes("n", jwk.n);
+    const e = __jwkBytes("e", jwk.e);
+    if (n.length < 256) throw new JwkError("the JWK's RSA key has under 2048 bits");
+    let both = __derUint(n);
+    for (const b of __derUint(e)) both.push(b);
+    let bits: u8[] = [0 as u8];
+    for (const b of __der(48, both)) bits.push(b);
+    spki = __hex("300d06092a864886f70d0101010500");
+    for (const b of __der(3, bits)) spki.push(b);
+    spki = __der(48, spki);
+  } else if (jwk.kty === "EC" && jwk.crv === "P-256") {
+    const x = __jwkBytes("x", jwk.x);
+    const y = __jwkBytes("y", jwk.y);
+    if (x.length !== 32 || y.length !== 32) throw new JwkError("the JWK's P-256 x and y are 32 bytes each");
+    spki = __hex("3059301306072a8648ce3d020106082a8648ce3d03010703420004");
+    for (const b of x) spki.push(b);
+    for (const b of y) spki.push(b);
+  } else if (jwk.kty === "OKP" && jwk.crv === "Ed25519") {
+    const x = __jwkBytes("x", jwk.x);
+    if (x.length !== 32) throw new JwkError("the JWK's Ed25519 x is 32 bytes");
+    spki = __hex("302a300506032b6570032100");
+    for (const b of x) spki.push(b);
+  } else throw new JwkError("the JWK is kty RSA, EC on P-256 or OKP on Ed25519, not " + jwk.kty + (jwk.crv !== null ? " on " + jwk.crv! : ""));
+  const text = spki.toBase64();
+  let pem = "-----BEGIN PUBLIC KEY-----\n";
+  for (let i: i64 = 0; i < (text.length as i64); i += 64) pem = pem + text.slice(i, i + 64) + "\n";
+  return pem + "-----END PUBLIC KEY-----\n";
+}
