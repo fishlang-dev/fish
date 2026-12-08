@@ -324,6 +324,9 @@ export type Func = Span & Id & {
   signature?: true;
   // `@blocking`: a call holds its thread until it returns, which an async function shouldn't do.
   blocking?: true;
+  // The LLVM attributes `@inline`, `@inline("always")`, `@inline("never")` and `@cold` ask for:
+  // `inlinehint`, `alwaysinline`, `noinline` and `cold`.
+  hints?: string[];
   doc?: string;
 };
 
@@ -896,6 +899,24 @@ function isBlockingMark(d: Ref<Expr>): boolean {
   return d.kind === "ident" && d.name === "blocking";
 }
 
+function isHintMark(d: Ref<Expr>): boolean {
+  if (d.kind === "ident") return d.name === "inline" || d.name === "cold";
+  return d.kind === "call" && d.callee.kind === "ident" && d.callee.name === "inline";
+}
+
+// The LLVM attribute a decorator asks for when it is `@inline`, `@inline("always")`,
+// `@inline("never")` or `@cold`, which the compiler reads as `@blocking` is read, not as macros.
+/** @throws {CompileError} */
+function hintOf(d: Ref<Expr>): string | undefined {
+  if (d.kind === "ident") return d.name === "inline" ? "inlinehint" : d.name === "cold" ? "cold" : undefined;
+  if (d.kind !== "call" || d.callee.kind !== "ident" || d.callee.name !== "inline") return undefined;
+  const arg: Ref<Expr> | undefined = d.args.length === 1 ? d.args[0] : undefined;
+  const how = arg !== undefined && arg.kind === "string" ? arg.value : "";
+  if (how === "always") return "alwaysinline";
+  if (how === "never") return "noinline";
+  throw new CompileError("E1104", "'@inline' takes \"always\" or \"never\", or nothing for a hint the optimizer may pass over", d.start, d.end);
+}
+
 // A function, type alias, interface or enum after decorators, which Fish applies as macros
 // where TypeScript allows only classes.
 /** @throws {CompileError} */
@@ -903,7 +924,14 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
   const next = c.token(1);
   // `@blocking` is no macro: the checker reads it, so it costs no macro round.
   const blocking = given.some((d) => isBlockingMark(d));
-  const decorators = given.filter((d) => !isBlockingMark(d));
+  let hints: string[] = [];
+  for (const d of given) {
+    const hint = hintOf(d);
+    if (hint === undefined) continue;
+    if (hints.includes(hint) || (hint !== "cold" && hints.some((h) => h !== "cold"))) throw new CompileError("E1104", "a function takes one '@inline' and one '@cold'", d.start, d.end);
+    hints.push(hint);
+  }
+  const decorators = given.filter((d) => !isBlockingMark(d) && !isHintMark(d));
   const foreign = blocking && decorators.length === 0 && c.at("declare") && isToken(next, "function");
   const at = c.at("function") || (c.at("async") && isToken(next, "function") && !next.newlineBefore) || (c.at("type") && next.kind === "ident")
     || c.at("interface") || c.at("enum") || (c.at("const") && isToken(next, "enum")) || foreign;
@@ -915,12 +943,14 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     return s;
   }
   if (blocking && s.kind !== "function") throw new CompileError("E1104", "'@blocking' marks a function", start, s.end);
+  if (hints.length > 0 && (s.kind !== "function" || s.body === undefined)) throw new CompileError("E1104", "'@inline' and '@cold' mark a function with a body", start, s.end);
   const id = nextId(c.ids);
   // Each kind is written to on its own, which Fish needs to write a field of a union.
   if (s.kind === "function") {
     s.id = id;
     s.start = start;
     if (blocking) s.blocking = true;
+    if (hints.length > 0) s.hints = hints;
     s.decorators = decorators.length > 0 ? decorators : undefined;
   } else if (s.kind === "typeAlias") {
     s.id = id;

@@ -266,11 +266,35 @@ function __argsExit(code: i64): never {
   while (true) {}
 }
 
-// parseArgs<T>(): the usage line and its options, as the checker wrote them, after the program's name.
-function __argsUsage(usage: string): string {
+// The program's name, as its path's last part.
+function __argsProgram(): string {
   const n = unsafe { fsh_rt_argc() };
   const path = n > 1 ? unsafe { fromCString(fsh_rt_arg(1)) } : "program";
-  return "Usage: " + path.slice(path.lastIndexOf("/") + 1) + usage;
+  return path.slice(path.lastIndexOf("/") + 1);
+}
+
+// parseArgs<T>(): the usage line and its options, as the checker wrote them, after the program's name.
+function __argsUsage(usage: string): string {
+  return "Usage: " + __argsProgram() + usage;
+}
+
+// parseArgs<T>()'s --completions <shell> and --man, as the program's first argument: the script
+// or page the checker wrote, bash, zsh, fish and man in that order, with the program's name put
+// in. Nothing when `scripts` is empty, as it is after a command's name.
+function __argsScripts(usage: string, scripts: Ref<string[]>, args: Ref<string[]>): void {
+  if (scripts.length === 0 || args.length === 0) return;
+  const first = args[0];
+  let shell = "";
+  if (first === "--man") shell = "man";
+  else if (first === "--completions") shell = args.length > 1 ? args[1] : "";
+  else if (first.startsWith("--completions=")) shell = first.slice(14);
+  else return;
+  const at = ["bash", "zsh", "fish", "man"].indexOf(shell);
+  if (at < 0) __argsFailed("--completions takes bash, zsh or fish", usage);
+  const name = __argsProgram();
+  const func = name.replace(/[^A-Za-z0-9_]/g, "_");
+  console.log(scripts[at as usize].replaceAll("@PROG@", name).replaceAll("@FUNC@", func).trimEnd());
+  __argsExit(0);
 }
 
 function __argsFailed(message: string, usage: string): never {
@@ -283,8 +307,9 @@ function __argsFailed(message: string, usage: string): never {
 // What parseArgs<T>() is rewritten to: -h or --help before any "--" prints the usage and ends the
 // program with 0, and an argument the options don't take, its message and the usage, with 2.
 // `given` is null for the program's own arguments, or those after a command's name.
-function __typedArgs<V>(usage: string, given: string[] | null, run: (args: string[]) => V throws ParseArgsError): V {
+function __typedArgs<V>(usage: string, given: string[] | null, scripts: string[], run: (args: string[]) => V throws ParseArgsError): V {
   const args = given ?? programArgs();
+  __argsScripts(usage, scripts, args);
   for (const a of args) {
     if (a === "--") break;
     if (a === "-h" || a === "--help") {
@@ -306,8 +331,9 @@ function __typedArgs<V>(usage: string, given: string[] | null, run: (args: strin
 
 // parseArgs<T>() over a union of commands: the first argument names the command, and `run` reads
 // the rest as that command's options. -h or --help in its place prints the commands.
-function __typedCommand<V>(usage: string, names: string[], run: (i: i64, rest: string[]) => V): V {
+function __typedCommand<V>(usage: string, names: string[], scripts: string[], run: (i: i64, rest: string[]) => V): V {
   let rest = programArgs();
+  __argsScripts(usage, scripts, rest);
   if (rest.length === 0) __argsFailed("missing command", usage);
   const first = rest[0];
   if (first === "-h" || first === "--help") {

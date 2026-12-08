@@ -37,13 +37,15 @@ test("parseArgs<T>() reads the command line into T, with --help and exit 2 on a 
   const usage = `Usage: tool [options] [<args>...]
 
 Options:
-  --verbose        Say more about each step.
-  --port <u16>     The port to listen on.
+  --verbose              Say more about each step.
+  --port <u16>           The port to listen on.
   --name <text>
-  --tag <text>...  A tag to add; give it more than once for several.
+  --tag <text>...        A tag to add; give it more than once for several.
   --ratio <f64>
   --dry-run
-  -h, --help       Show this help
+  --completions <shell>  Print a bash, zsh or fish completion script
+  --man                  Print a man page
+  -h, --help             Show this help
 `;
   same(run(tool, ["--help"]), `0\n${usage}`, "--help");
   same(run(tool, ["--ratio", "1"]), `2\nerror: missing --name\n\n${usage}`, "a missing field");
