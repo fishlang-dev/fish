@@ -1405,10 +1405,15 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
   return new HttpServer(bound, stopper, ended);
 }
 
+// How many servers are draining: they have stopped accepting and wait for their last requests.
+// std:health's /readyz fails while any is.
+const __serveDraining = new Atomic(0);
+
 // serve's accept loop, until its stop signal, then the drain: ended closes once the last
 // connection has ended and the last requests' spans are sent.
 async function __serveAccept(listener: TlsListener, boxed: ServeHandler, host: string, stop: AbortSignal, limits: __serveLimits, unix: string | null, ended: Channel<boolean>): Promise<void> {
   const live = shared({ count: new Atomic(0) });
+  if (limits.trace) spawn(__traceMetricsEvery(stop.clone()));
   {
     // The listener closes as this block ends, so no one new waits while connections drain, unless
     // the program holds a clone of the one it gave.
@@ -1426,8 +1431,10 @@ async function __serveAccept(listener: TlsListener, boxed: ServeHandler, host: s
     }
   }
   if (unix !== null) unixUnlink(unix);
+  __serveDraining.add(1);
   // ponytail: polls until the last connection ends; a wait group would wake at once.
   while (live.count.load() > 0) await sleep(10);
+  __serveDraining.sub(1);
   // The last requests' spans go out before finished settles, since the program may end right after.
   if (limits.trace && __traceOn()) await __traceSend();
   ended.close();
@@ -1673,6 +1680,7 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
         res = await running.join();
       } catch (e) {
         const spent = Http1.budgetSpent(budget);
+        if (spent === 0) __errorsPanicked(e.message.clone(), method.clone(), head.target.split("?")[0]);
         __traceServed(traced, spent > 0 ? Http1.budgetStatus(spent) : 500);
         done.abort();
         await watching;
@@ -2263,11 +2271,14 @@ function __routerGiven(res: Response): Response {
 }
 
 function __routerText(message: string): Response {
+  __errorsThrown(message.clone());
   return new Response(message, { status: 500 });
 }
 
-// The error is dropped unread: its message may say what a client shouldn't see.
+// The error is dropped unread: its message may say what a client shouldn't see, and its type isn't
+// known here, so std:sentry's report says only that one was thrown.
 function __routerFailed<E>(_error: E): Response {
+  __errorsThrown("a route's handler threw an error it didn't catch");
   let res = new Response("{\"error\":\"Internal Server Error\"}", { status: 500 });
   res.headers.set("content-type", "application/json");
   return res;
@@ -3034,15 +3045,18 @@ class Http1 {
 
   // The handler's task is the request's, so the request ID it sets here is what std:log's entries
   // carry in it and every task it spawns, across awaits; the response echoes it. std:metrics counts
-  // the request here, whether HTTP/1 or HTTP/2 carried it.
+  // the request here, whether HTTP/1 or HTTP/2 carried it, and std:log's FISH_LOG may log it.
   static async handle(handler: ServeHandler, req: Request): Promise<Response> {
     const given = req.headers.get("x-request-id");
     const id = given !== null && __logUsable(given) ? given : __traceHex([__traceFresh()[0]]);
     const slot = __logBegin(id.clone());
     const method = req.method.clone();
+    const path = req.path.clone();
     const began = __metricsStart();
+    const at = performance.now();
     let res = await handler(req);
-    __metricsServed(method, res.status, began);
+    __metricsServed(method.clone(), res.status, began);
+    __logServed(method, path, res.status, at);
     __logEnd(slot);
     res.headers.set("x-request-id", id);
     return res;
