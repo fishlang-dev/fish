@@ -13,7 +13,7 @@ import { format } from "./printer.fsh";
 import { testOf } from "./tests.fsh";
 import { Queries } from "./queries.fsh";
 import { cachedSession } from "./mathlib.fsh";
-import { CompileError, copyNames, formatError, Lines, NOTE, shown, sourceOf, written, type BorrowEvent, type Source } from "./diag.fsh";
+import { CompileError, copyNames, formatError, Lines, NOTE, said, shown, sourceOf, written, type BorrowEvent, type Source } from "./diag.fsh";
 import { STD_BASE } from "./std.fsh";
 import { formatLayouts, layoutsOf } from "./typelayout.fsh";
 import type { Type } from "./typing.fsh";
@@ -112,7 +112,7 @@ export function diagnose(session: Session, path: string, text: string, open: Map
     let warnings: Diagnostic[] = [];
     for (const w of made.checked.warnings) {
       const at = located(lines, path, text, made.loaded.sources, w.start, w.end);
-      if (at !== undefined && at.uri === uri) warnings.push({ range: at.range, severity: w.code === NOTE ? 3 : 2, code: w.code, source: "fish", message: shown(w.message, w.names) });
+      if (at !== undefined && at.uri === uri) warnings.push({ range: at.range, severity: w.code === NOTE ? 3 : 2, code: w.code, source: "fish", message: said(w, w.names) });
     }
     return { diagnostics: warnings, kept: made };
   } catch (e) {
@@ -134,11 +134,11 @@ function diagnostic(lines: Mut<Lines>, e: Ref<CompileError>, path: string, text:
     const there = located(lines, path, text, e.sources, e.note.start, e.note.end);
     if (there !== undefined) related.push({ location: there, message: shown(e.note.message, e.names) });
   }
-  if (at !== undefined && at.uri === uri) return withRelated({ range: at.range, severity: 1, code: e.code, source: "fish", message: shown(e.message, e.names) }, related);
+  if (at !== undefined && at.uri === uri) return withRelated({ range: at.range, severity: 1, code: e.code, source: "fish", message: said(e, e.names) }, related);
   const elsewhere = sourceOf(text, path, e.start, e.sources);
   const { line, col } = lines.locate(elsewhere.file, elsewhere.src, Math.min(elsewhere.offset, elsewhere.src.length));
-  if (at !== undefined) related.unshift({ location: at, message: shown(e.message, e.names) });
-  return withRelated({ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, severity: 1, code: e.code, source: "fish", message: `${elsewhere.file}:${line}:${col}: ${shown(e.message, e.names)}` }, related);
+  if (at !== undefined) related.unshift({ location: at, message: said(e, e.names) });
+  return withRelated({ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, severity: 1, code: e.code, source: "fish", message: `${elsewhere.file}:${line}:${col}: ${said(e, e.names)}` }, related);
 }
 
 // A diagnostic with its related places, when it has any.

@@ -1,3 +1,4 @@
+import { CATALOGS, message, translated } from "./messages.fsh";
 
 // The names a compilation made up, which a message shows as the user knows them. `local` holds
 // the names local declarations are hoisted under, 'Point@0', and a macro's private names,
@@ -92,6 +93,9 @@ export class CompileError extends Error {
   borrows: BorrowEvent[] = [];
   // Machine-applicable candidate fixes, ordered from most preferred (borrows) to fallback (clones).
   fixes: Fix[] = [];
+  // The message's key in src/messages.fsh and its arguments, for one raised through `catalogued`.
+  key: string = "";
+  args: string[] = [];
 
   constructor(code: string, message: string, start: usize, end: usize = start + 1, note?: Note) {
     super(message);
@@ -116,8 +120,27 @@ export class CompileError extends Error {
     out.errors = this.errors.map((e) => e.clone());
     out.borrows = this.borrows.map((b) => ({ ...b }));
     out.fixes = copyFixes(this.fixes);
+    out.key = this.key;
+    out.args = [...this.args];
     return out;
   }
+}
+
+// An error whose message is the catalog's `key` with `args`, raised with its English text.
+export function catalogued(code: string, key: string, args: string[], start: usize, end: usize = start + 1): CompileError {
+  let e = new CompileError(code, message(key, args), start, end);
+  e.key = key;
+  e.args = args;
+  return e;
+}
+
+// `e`'s message as shown, with `names` the ones its compilation made up: in the language
+// `FISH_LANG` names when that language's catalog has it, else as it was raised.
+export function said(e: Ref<CompileError>, names: Ref<Names>): string {
+  const lang = process.env.FISH_LANG ?? "";
+  if (e.key === "" || lang === "") return shown(e.message, names);
+  const text = translated(e.key, e.args, lang, CATALOGS);
+  return shown(text === undefined ? e.message : written(text!, names), names);
 }
 
 export function copyFixes(fixes: Ref<Fix[]>): Fix[] {
@@ -142,6 +165,8 @@ export class CompileErrors extends CompileError {
   constructor(errors: CompileError[]) {
     super(errors[0]!.code, errors[0]!.message, errors[0]!.start, errors[0]!.end, errors[0]!.note === undefined ? undefined : { ...errors[0]!.note! });
     this.fixes = copyFixes(errors[0]!.fixes);
+    this.key = errors[0]!.key;
+    this.args = [...errors[0]!.args];
     this.errors = errors;
   }
 }
@@ -149,6 +174,8 @@ export class CompileErrors extends CompileError {
 export function compileErrors(errors: CompileError[]): CompileError {
   let out = new CompileError(errors[0]!.code, errors[0]!.message, errors[0]!.start, errors[0]!.end, errors[0]!.note === undefined ? undefined : { ...errors[0]!.note! });
   out.fixes = copyFixes(errors[0]!.fixes);
+  out.key = errors[0]!.key;
+  out.args = [...errors[0]!.args];
   out.errors = errors;
   return out;
 }
@@ -252,23 +279,22 @@ function rendered(e: Ref<CompileError>, group: Ref<CompileError>, path: string, 
   const head = as === "error" || as === "warning" ? `${as}[${e.code}]` : as;
   const tone = as === "error" ? RED : as === "warning" ? YELLOW : BOLD;
   const sources: Ref<Source[]> = e.sources.length > 0 ? e.sources : group.sources;
-  const out = noteLines(head, e, tone, group, path, program, sources, colour, lines);
-  return (e.note === undefined ? out : out.concat(noteLines("note", e.note!, BOLD, group, path, program, sources, colour, lines))).join("\n");
+  const out = noteLines(head, said(e, group.names), e, tone, path, program, sources, colour, lines);
+  return (e.note === undefined ? out : out.concat(noteLines("note", shown(e.note!.message, group.names), e.note!, BOLD, path, program, sources, colour, lines))).join("\n");
 }
 
-// A note's location line, its source line and its caret line.
-function noteLines(kind: string, note: Ref<Note>, tone: string, group: Ref<CompileError>, path: string, program: string, sources: Ref<Source[]>, colour: boolean, lines: Mut<Lines>): string[] {
+// A note's location line, saying `message`, its source line and its caret line.
+function noteLines(kind: string, message: string, note: Ref<Note>, tone: string, path: string, program: string, sources: Ref<Source[]>, colour: boolean, lines: Mut<Lines>): string[] {
   const { src, file, offset } = sourceOf(program, path, note.start, sources);
   // A position past its text would pad the caret line without end.
   const start = Math.min(offset, src.length);
-  const { message } = note;
   // Moved by an edit, the span starts somewhere else in its text now but is as long.
   const end = start + (note.end > note.start ? note.end - note.start : 0);
   const { line, col, lineStart, lineEnd } = lines.locate(file, src, start);
   const width = Math.max(1, Math.min(end, lineEnd) - start);
   const pad = " ".repeat(String(line).length);
   return [
-    `${paint(`${file}:${line}:${col}:`, BOLD, colour)} ${paint(kind, tone, colour)}${paint(`: ${shown(message, group.names)}`, BOLD, colour)}`,
+    `${paint(`${file}:${line}:${col}:`, BOLD, colour)} ${paint(kind, tone, colour)}${paint(`: ${message}`, BOLD, colour)}`,
     ` ${line} | ${src.slice(lineStart as i64, lineEnd as i64)}`,
     ` ${pad} | ${" ".repeat(col - 1)}${paint("^".repeat(width), tone, colour)}`,
   ];
@@ -288,19 +314,19 @@ export function diagnosticsJson(found: Ref<CompileError[]>, severity: string, pa
 
 function diagnosticJson(e: Ref<CompileError>, group: Ref<CompileError>, severity: string, path: string, program: string): string {
   const sources: Ref<Source[]> = e.sources.length > 0 ? e.sources : group.sources;
-  const head = `"severity":${JSON.stringify(e.code === NOTE ? "note" : severity)},"code":${JSON.stringify(e.code)},${rangeJson(e, group, path, program, sources)}`;
+  const head = `"severity":${JSON.stringify(e.code === NOTE ? "note" : severity)},"code":${JSON.stringify(e.code)},${rangeJson(said(e, group.names), e, path, program, sources)}`;
   if (e.note === undefined) return `{${head}}`;
-  return `{${head},"note":{${rangeJson(e.note!, group, path, program, sources)}}}`;
+  return `{${head},"note":{${rangeJson(shown(e.note!.message, group.names), e.note!, path, program, sources)}}}`;
 }
 
-// A message and where it is, as JSON members.
-function rangeJson(note: Ref<Note>, group: Ref<CompileError>, path: string, program: string, sources: Ref<Source[]>): string {
+// `message` and where it is, as JSON members.
+function rangeJson(message: string, note: Ref<Note>, path: string, program: string, sources: Ref<Source[]>): string {
   const { src, file, offset } = sourceOf(program, path, note.start, sources);
   const start = Math.min(offset, src.length);
   const end = Math.min(start + (note.end > note.start ? note.end - note.start : 0), src.length);
   const from = locate(src, start);
   const to = locate(src, end);
-  return `"message":${JSON.stringify(shown(note.message, group.names))},"file":${JSON.stringify(file)},"line":${from.line},"column":${from.col},"endLine":${to.line},"endColumn":${to.col},"start":${start},"end":${end}`;
+  return `"message":${JSON.stringify(message)},"file":${JSON.stringify(file)},"line":${from.line},"column":${from.col},"endLine":${to.line},"endColumn":${to.col},"start":${start},"end":${end}`;
 }
 
 const RED = "1;31";
@@ -329,7 +355,7 @@ function annotation(e: Ref<CompileError>, group: Ref<CompileError>, path: string
   const end = Math.min(start + (e.end > e.start ? e.end - e.start : 0), src.length);
   const from = lines.locate(file, src, start);
   const to = lines.locate(file, src, end);
-  let message = shown(e.message, group.names);
+  let message = said(e, group.names);
   if (e.note !== undefined) {
     const n = sourceOf(program, path, e.note!.start, sources);
     const at = lines.locate(n.file, n.src, Math.min(n.offset, n.src.length));
