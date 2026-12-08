@@ -21,7 +21,7 @@ function analyzed(what: string, source: string, flags: string[]): void {
 }
 
 test("the runtime compiles without a warning, debug and release, with each build's defines", () => {
-  for (const define of ["", "-DFSH_LEAK_SITES", "-DFSH_PROFILE", "-DFSH_HEAP_PROFILE"]) {
+  for (const define of ["", "-DFSH_LEAK_SITES", "-DFSH_PROFILE", "-DFSH_HEAP_PROFILE", "-DFSH_TRACE_RUNTIME"]) {
     const flags: string[] = define === "" ? [] : [define];
     strict(`the release runtime ${define}`, NATIVE, flags.clone());
     strict(`the debug runtime ${define}`, `#define FSH_LOCK_ORDER\n${NATIVE}`, flags);
@@ -48,6 +48,7 @@ test("the analyzer reports nothing on the runtime, release and debug, with each 
   analyzed("the debug runtime with leak sites", `#define FSH_LOCK_ORDER\n${NATIVE}`, ["-DFSH_LEAK_SITES"]);
   analyzed("the profiled runtime", NATIVE, ["-DFSH_PROFILE"]);
   analyzed("the heap-profiled runtime", NATIVE, ["-DFSH_HEAP_PROFILE"]);
+  analyzed("the runtime tracing its timeline", NATIVE, ["-DFSH_TRACE_RUNTIME"]);
 }, { timeout: 600_000 });
 
 test("the analyzer reports nothing on the runtime with the JS engine's glue, or with TLS or its stub", () => {
