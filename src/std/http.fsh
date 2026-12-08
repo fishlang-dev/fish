@@ -253,7 +253,7 @@ function __cookieAttribute(name: string, attribute: string, value: string): stri
 // PEM certificates an https: server's is verified against in place of the system's; tls.cert and
 // tls.key are the client's PEM certificate chain and unencrypted key, for mutual TLS; and
 // tls.insecure skips verifying the server at all, saying so on stderr.
-type RequestInit = { method?: string; headers?: Headers; body?: string | u8[] | ReadableStream<u8[]> | FormData | URLSearchParams; signal?: AbortSignal; unix?: string; tls?: { ca?: string; cert?: string; key?: string; insecure?: boolean }; keepalive?: boolean };
+type RequestInit = { method?: string; headers?: Headers; body?: string | u8[] | ReadableStream<u8[]> | FormData | URLSearchParams; signal?: AbortSignal; unix?: string; tls?: { ca?: string; cert?: string; key?: string; insecure?: boolean }; keepalive?: boolean; redirect?: "follow" | "manual" | "error" };
 
 // A body given as text or bytes, as the bytes sent.
 function __httpBody(body: string | u8[]): u8[] {
@@ -532,6 +532,8 @@ class Request {
   // The client's address as serve saw it: the peer's, or with trustProxy the one X-Forwarded-For
   // names past the trusted proxies; "" for a request made in the program or over a unix socket.
   remoteAddr: string = "";
+  // What fetch does with a redirect: follows it, returns it, or fails.
+  redirect: "follow" | "manual" | "error" = "follow";
 
   constructor(url: string, init?: RequestInit) {
     this.url = url;
@@ -541,6 +543,7 @@ class Request {
     let signal = new AbortController().signal;
     let bytes: u8[] = [];
     let streams: Dyn<AsyncGenerator<u8[]>>[] = [];
+    let redirect: "follow" | "manual" | "error" = "follow";
     if (init !== null) {
       const m = init.method;
       if (m !== null) method = m.toUpperCase();
@@ -551,8 +554,11 @@ class Request {
       else if (b !== null) bytes = __httpRequestBody(b, headers);
       const s = init.signal;
       if (s !== null) signal = s;
+      const r = init.redirect;
+      if (r !== null) redirect = r;
     }
     this.method = method;
+    this.redirect = redirect;
     this.headers = headers;
     this.#body = bytes;
     const read: u8[][] = [];
@@ -570,6 +576,7 @@ class Request {
     copy.path = this.path;
     copy.params = this.params.clone();
     copy.remoteAddr = this.remoteAddr;
+    copy.redirect = this.redirect;
     copy.#body = this.#body.clone();
     copy.#bytes = this.#bytes.clone();
     return copy;
@@ -705,6 +712,8 @@ class Response {
   #upgrade: Lock<__wsUpgrade[]>;
   // The URL fetch got it from, or "" for one the program built.
   url: string = "";
+  // Whether fetch followed a redirect to get it.
+  redirected: boolean = false;
   // The cookies it sets and deletes, each sent as a Set-Cookie header of its own.
   cookies: CookieMap = new CookieMap();
   // Trailers sent after the body over HTTP/2, which a streamed body may fill as it ends, as gRPC's
@@ -812,6 +821,7 @@ class Response {
     let copy = new Response(null, { status: this.status, statusText: this.statusText, headers: this.headers.clone() });
     copy.#body = this.#body.clone();
     copy.url = this.url;
+    copy.redirected = this.redirected;
     copy.cookies = this.cookies.clone();
     return copy;
   }

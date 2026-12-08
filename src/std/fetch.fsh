@@ -2,7 +2,7 @@
 // Fetches a URL over HTTP/1.1, or HTTPS, as the Fetch API does, keeping HTTP/1.1 connections alive
 // for the next request to the same origin unless init says keepalive: false, and speaking HTTP/2
 // when an https: server's ALPN picks it: a
-// 4xx or 5xx is a response, not an error, and a redirect is returned rather than followed.
+// 4xx or 5xx is a response, not an error, and a redirect is followed unless redirect says otherwise.
 async function fetch(input: string | Request | URL, init?: RequestInit): Promise<Response> throws IoError | AbortError {
   const unix = init !== null ? init.unix : null;
   const ca = init !== null ? __fetchTls(init) : "";
@@ -15,13 +15,56 @@ async function fetch(input: string | Request | URL, init?: RequestInit): Promise
   if (parent.length > 0) req.headers.set("traceparent", parent);
   if (!req.headers.has("accept-encoding")) req.headers.set("accept-encoding", __fetchCodings());
   try {
-    let res = await __fetchOver(req, to, unix, ca, keep);
+    let res = await __fetchFollow(req, unix, ca, keep);
     __fetchDecode(res);
     __traceFetched(traced, res.status);
     return res;
   } catch (e) {
     __traceDone(traced, e.message);
     throw e;
+  }
+}
+
+// fetch's exchanges for a request whose body is whole: one, and one more for each redirect
+// followed, at most 20 as the Fetch standard allows. As it says, a 301 or 302 to a POST and a 303
+// to anything but GET or HEAD turn into a GET without the body or the headers describing it, and
+// a redirect to another origin drops the credentials, Authorization, Cookie and
+// Proxy-Authorization, as undici does.
+async function __fetchFollow(first: Request, unix: string | null, ca: string, keep: boolean): Promise<Response> throws IoError | AbortError {
+  let req = first;
+  const url = req.url.clone();
+  // A streamed body is read as it is sent, so only a 303, which drops it, can be followed.
+  const streamed = req.__streaming();
+  let hops = 0;
+  while (true) {
+    const to = __urlFetchAddress(req.url.clone());
+    const origin = (to.secure ? "https " : "http ") + to.host + " " + String(to.port);
+    let res = await __fetchOver(req.clone(), to, unix, ca, keep);
+    res.redirected = hops > 0;
+    const location = res.headers.get("location");
+    if (location === null) return res;
+    const status = res.status;
+    if (req.redirect === "manual" || (status !== 301 && status !== 302 && status !== 303 && status !== 307 && status !== 308)) return res;
+    if (req.redirect === "error") throw new IoError("can't fetch '" + url + "': it redirected with a " + String(status) + ", and redirect is \"error\"");
+    if (hops >= 20) throw new IoError("can't fetch '" + url + "': it redirected more than 20 times");
+    if (streamed && status !== 303) throw new IoError("can't fetch '" + url + "': it redirected with a " + String(status) + ", and its streamed body can't be sent again");
+    hops++;
+    let next = "";
+    try {
+      next = new URL(location, res.url).href;
+    } catch (e) {
+      throw new IoError("can't fetch '" + url + "': it redirected to '" + location + "', which isn't a valid URL");
+    }
+    const there = __urlFetchAddress(next.clone());
+    if (origin !== (there.secure ? "https " : "http ") + there.host + " " + String(there.port)) {
+      for (const name of ["authorization", "cookie", "proxy-authorization"]) req.headers.delete(name);
+    }
+    if (((status === 301 || status === 302) && req.method === "POST") || (status === 303 && (streamed || (req.method !== "GET" && req.method !== "HEAD")))) {
+      req.method = "GET";
+      req.__setBody("");
+      for (const name of ["content-encoding", "content-language", "content-location", "content-type"]) req.headers.delete(name);
+    }
+    req.url = next;
   }
 }
 
@@ -171,6 +214,8 @@ function __urlFetchRequest(input: string | Request | URL, init?: RequestInit): R
     if (b !== null) req.__setBody(b);
     const s = init.signal;
     if (s !== null) req.signal = s;
+    const r = init.redirect;
+    if (r !== null) req.redirect = r;
   }
   return req;
 }
