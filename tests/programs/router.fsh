@@ -1138,3 +1138,61 @@ async function main(): Promise<void> {
   const listed = state.routes();
   console.log(listed.length, listed[0].method, listed[0].path);
 }
+// case: router_host
+// expect: 200 api users
+// expect: 200 tenant acme
+// expect: 200 tenant other
+// expect: 200 main users
+// expect: 200 main users
+// expect: 404 Not Found
+// expect: 200 api users
+// expect: 405 GET, HEAD, OPTIONS
+// router.host answers only for its host, by the Host header or the URL's authority, in any case
+// and without the port; a '*' label takes any one label, and other hosts fall through to the
+// routes after it.
+import { testClient } from "std:testclient";
+
+async function show(res: Response): Promise<void> {
+  const status = res.status;
+  if (status === 405) {
+    console.log(status, res.headers.get("allow"));
+    return;
+  }
+  const body = await res.text();
+  console.log(status, body.trim());
+}
+
+async function main(): Promise<void> {
+  let api = new Router();
+  api.get("/users", async (_req) => new Response("api users"));
+  let tenants = new Router();
+  tenants.get("/", async (req) => new Response("tenant " + req.headers.get("host")!.split(".")[0]));
+  let app = new Router();
+  app.host("API.example.com", api);
+  app.host("*.example.com", tenants);
+  app.get("/users", async (_req) => new Response("main users"));
+  const client = testClient(app);
+  const r1 = await client.get("http://api.example.com:8080/users");
+  await show(r1);
+  let acme = new Request("http://localhost/");
+  acme.headers.set("host", "acme.example.com");
+  const r2 = await client.fetch(acme);
+  await show(r2);
+  let other = new Request("http://localhost/");
+  other.headers.set("host", "other.example.com.");
+  const r3 = await client.fetch(other);
+  await show(r3);
+  const r4 = await client.get("http://example.com/users");
+  await show(r4);
+  const r5 = await client.get("http://a.b.example.com/users");
+  await show(r5);
+  const r6 = await client.get("http://example.com/");
+  await show(r6);
+  let upper = new Request("http://localhost/users");
+  upper.headers.set("host", "Api.Example.com:443");
+  const r7 = await client.fetch(upper);
+  await show(r7);
+  let post = new Request("http://api.example.com/users", { method: "POST" });
+  const r8 = await client.fetch(post);
+  await show(r8);
+}

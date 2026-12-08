@@ -1371,9 +1371,10 @@ type __serveLimits = { maxBodySize: i64; headerTimeout: i64; idleTimeout: i64; s
 // the HTTP library.
 type __routerNext = (req: Request) => Promise<Response>;
 type __routerMiddleware = (req: Request, next: __routerNext) => Promise<Response>;
-// Each route's method, split path, handler, whether it takes every path below its own, and the
-// middleware of the routers mounted around it, outermost first, added together under one lock.
-type __routerRoutes = { methods: string[]; paths: string[][]; handlers: ServeHandler[]; prefixes: boolean[]; groups: __routerMiddleware[][] };
+// Each route's method, split path, handler, whether it takes every path below its own, the
+// middleware of the routers mounted around it, outermost first, and the host pattern it answers
+// for, "" for any, added together under one lock.
+type __routerRoutes = { methods: string[]; paths: string[][]; handlers: ServeHandler[]; prefixes: boolean[]; groups: __routerMiddleware[][]; hosts: string[] };
 // A router's routes and middleware, shared so each middleware's next can hold them, and the
 // handler notFound set, when one was. Each is behind a read-write lock, so requests look them up
 // at once and only adding a route or middleware waits for them.
@@ -1862,7 +1863,7 @@ class Router {
     // Named first: an empty array literal for a field of callables is typed 'never[]'.
     const handlers: ServeHandler[] = [];
     const groups: __routerMiddleware[][] = [];
-    const routes: __routerRoutes = { methods: [], paths: [], handlers: handlers, prefixes: [], groups: groups };
+    const routes: __routerRoutes = { methods: [], paths: [], handlers: handlers, prefixes: [], groups: groups, hosts: [] };
     const middleware: __routerMiddleware[] = [];
     const missing: ServeHandler[] = [];
     const table = shared<__routerTable>({ routes: new RwLock<__routerRoutes>(routes), middleware: new RwLock<__routerMiddleware[]>(middleware), notFound: new RwLock<ServeHandler[]>(missing) });
@@ -1906,7 +1907,7 @@ class Router {
   route(this: Mut<this>, prefix: string, router: Router): void;
   route(this: Mut<this>, a: string, b: string | Router, ...handler: ServeHandler[]): void {
     if (typeof b !== "string") {
-      this.mount(a, b);
+      this.mount(a, b, "");
       return;
     }
     for (const h of handler) this.add(a, b, h.clone());
@@ -1937,17 +1938,26 @@ class Router {
       t.handlers.push(handler);
       t.prefixes.push(false);
       t.groups.push(none);
+      t.hosts.push("");
     });
   }
 
+  // A router answering only requests whose Host is the pattern's, as Express's vhost does: a '*'
+  // label matches any one label, so "*.example.com" takes "api.example.com". Its routes join this
+  // one's in place, before the routes added after it.
+  host(this: Mut<this>, pattern: string, router: Router) {
+    this.mount("/", router, pattern.toLowerCase());
+  }
+
   // Adds each of a child's routes at its path below the prefix, the child's '/' being the prefix
-  // itself. A static route's handler sees the path with the prefix taken off, as it would unmounted.
-  private mount(this: Mut<this>, prefix: string, child: Router) {
+  // itself, for the host pattern given, or else the child's own. A static route's handler sees the
+  // path with the prefix taken off, as it would unmounted.
+  private mount(this: Mut<this>, prefix: string, child: Router, host: string) {
     let base = (prefix.startsWith("/") ? prefix : "/" + prefix).split("/");
     if (base.length > 1 && base[base.length - 1] === "") base.pop();
     const drop = base.length as i64;
     const outer = child.table.middleware.read((all) => all.map((m) => m.clone()));
-    const t = child.table.routes.read((t) => ({ methods: t.methods.clone(), paths: t.paths.clone(), handlers: t.handlers.map((h) => h.clone()), prefixes: t.prefixes.clone(), groups: t.groups.map((g) => g.map((m) => m.clone())) }));
+    const t = child.table.routes.read((t) => ({ methods: t.methods.clone(), paths: t.paths.clone(), handlers: t.handlers.map((h) => h.clone()), prefixes: t.prefixes.clone(), groups: t.groups.map((g) => g.map((m) => m.clone())), hosts: t.hosts.clone() }));
     for (let i = 0; i < t.paths.length; i++) {
       const own = t.paths[i].clone();
       const path = own.length === 2 && own[1] === "" && drop > 1 ? base.clone() : base.concat(own.slice(1));
@@ -1965,12 +1975,14 @@ class Router {
       }
       const method = t.methods[i].clone();
       const prefixed = t.prefixes[i];
+      const answers = host.length > 0 ? host.clone() : t.hosts[i].clone();
       this.table.routes.update((mine) => {
         mine.methods.push(method);
         mine.paths.push(path);
         mine.handlers.push(handler);
         mine.prefixes.push(prefixed);
         mine.groups.push(group);
+        mine.hosts.push(answers);
       });
     }
   }
@@ -2001,6 +2013,7 @@ class Router {
       t.handlers.push(handler);
       t.prefixes.push(true);
       t.groups.push(none);
+      t.hosts.push("");
     });
   }
 
@@ -2032,7 +2045,8 @@ class Router {
     const path = req.path.clone();
     const method = req.method.clone();
     const have = path.split("/");
-    const found = this.table.routes.read((t) => Router.find(t, method, have, 0));
+    const host = __routerHostOf(req);
+    const found = this.table.routes.read((t) => Router.find(t, method, have, 0, host));
     const missed = this.table.clone();
     let handler: ServeHandler = async (r: Request) => {
       const res = await Router.missed(missed.clone(), r);
@@ -2090,10 +2104,11 @@ class Router {
     if (depth > 10) return new Response("Internal Server Error\n", { status: 500 });
     const have = req.path.split("/");
     const method = req.method.clone();
+    const host = __routerHostOf(req);
     let from = start;
     while (true) {
       const at = from;
-      const found = table.routes.read((t) => Router.find(t, method, have, at));
+      const found = table.routes.read((t) => Router.find(t, method, have, at, host));
       if (found === null) {
         const res = await Router.missed(table.clone(), req);
         return res;
@@ -2143,7 +2158,8 @@ class Router {
   // 204 for OPTIONS there, else notFound's handler or a 404.
   private static async missed(table: shared<__routerTable>, req: Request): Promise<Response> {
     const have = req.path.split("/");
-    let allowed = table.routes.read((t) => Router.allowed(t, have));
+    const host = __routerHostOf(req);
+    let allowed = table.routes.read((t) => Router.allowed(t, have, host));
     if (allowed.length > 0) {
       allowed.push("OPTIONS");
       let res = req.method === "OPTIONS" ? new Response(null, { status: 204 }) : new Response("Method Not Allowed\n", { status: 405 });
@@ -2159,10 +2175,10 @@ class Router {
 
   // The methods of the routes taking a path, in the order they were added, HEAD after GET. A
   // static route's path is a prefix it may pass on, so it names none.
-  private static allowed(t: Ref<__routerRoutes>, have: Ref<string[]>): string[] {
+  private static allowed(t: Ref<__routerRoutes>, have: Ref<string[]>, host: string): string[] {
     let out: string[] = [];
     for (let i = 0; i < t.paths.length; i++) {
-      if (t.prefixes[i] || Router.match(t.paths[i], have, false) === null) continue;
+      if (t.prefixes[i] || !__routerHostMatches(t.hosts[i], host) || Router.match(t.paths[i], have, false) === null) continue;
       const m = t.methods[i].clone();
       if (!out.includes(m)) out.push(m.clone());
       if (m === "GET" && !out.includes("HEAD")) out.push("HEAD");
@@ -2172,11 +2188,12 @@ class Router {
 
   // The first route from index start taking a method and path, its handler cloned, with the
   // :params it reads, whether it is a prefix route, and the index after it.
-  private static find(t: Ref<__routerRoutes>, method: string, have: Ref<string[]>, start: usize): { handler: ServeHandler; params: string[]; prefix: boolean; next: usize; group: __routerMiddleware[] } | null {
+  private static find(t: Ref<__routerRoutes>, method: string, have: Ref<string[]>, start: usize, host: string): { handler: ServeHandler; params: string[]; prefix: boolean; next: usize; group: __routerMiddleware[] } | null {
     const head = method === "HEAD";
     for (let i = start; i < t.paths.length; i++) {
       const want = t.methods[i];
       if (want !== "" && want !== method && !(head && want === "GET")) continue;
+      if (!__routerHostMatches(t.hosts[i], host)) continue;
       const found = Router.match(t.paths[i], have, t.prefixes[i]);
       if (found !== null) return { handler: t.handlers[i].clone(), params: found, prefix: t.prefixes[i], next: i + 1, group: t.groups[i].map((m) => m.clone()) };
     }
@@ -2231,6 +2248,40 @@ class Router {
     }
     return params;
   }
+}
+
+// The host a request was sent to, lowercased, without its port or a trailing dot: its Host header,
+// or the authority of its URL for a request made in the program.
+function __routerHostOf(req: Ref<Request>): string {
+  let host = req.headers.get("host");
+  if (host === null) {
+    const at = req.url.indexOf("://");
+    host = at < 0 ? "" : req.url.slice(at + 3).split("/")[0].split("?")[0].split("#")[0];
+  }
+  let name = host.trim().toLowerCase();
+  if (name.startsWith("[")) {
+    const close = name.indexOf("]");
+    if (close > 0) name = name.slice(0, close + 1);
+  } else {
+    const colon = name.indexOf(":");
+    if (colon >= 0) name = name.slice(0, colon);
+  }
+  if (name.endsWith(".")) name = name.slice(0, -1);
+  return name;
+}
+
+// Whether a host is one a route's pattern answers for: any, for "", else label by label, a '*'
+// label taking any one non-empty label.
+function __routerHostMatches(pattern: string, host: string): boolean {
+  if (pattern.length === 0 || pattern === host) return true;
+  if (!pattern.includes("*")) return false;
+  const want = pattern.split(".");
+  const have = host.split(".");
+  if (want.length !== have.length) return false;
+  for (let i: usize = 0; i < want.length; i++) {
+    if (want[i] === "*" ? have[i].length === 0 : want[i] !== have[i]) return false;
+  }
+  return true;
 }
 
 // The state a StateRouter is given. Under fishc dev, codegen makes this the state the host kept from
