@@ -250,8 +250,10 @@ function __cookieAttribute(name: string, attribute: string, value: string): stri
 }
 
 // unix is a socket path to send the request over in place of the URL's host and port; tls.ca is
-// PEM certificates an https: server's is verified against in place of the system's.
-type RequestInit = { method?: string; headers?: Headers; body?: string | u8[] | ReadableStream<u8[]> | FormData | URLSearchParams; signal?: AbortSignal; unix?: string; tls?: { ca?: string } };
+// PEM certificates an https: server's is verified against in place of the system's; tls.cert and
+// tls.key are the client's PEM certificate chain and unencrypted key, for mutual TLS; and
+// tls.insecure skips verifying the server at all, saying so on stderr.
+type RequestInit = { method?: string; headers?: Headers; body?: string | u8[] | ReadableStream<u8[]> | FormData | URLSearchParams; signal?: AbortSignal; unix?: string; tls?: { ca?: string; cert?: string; key?: string; insecure?: boolean } };
 
 // A body given as text or bytes, as the bytes sent.
 function __httpBody(body: string | u8[]): u8[] {
