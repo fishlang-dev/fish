@@ -397,3 +397,79 @@ async function main() {
   await yieldNow();
   console.log("exiting");
 }
+// case: fs_mkdtemp_disposable_sync
+// expect: true
+// expect: false
+// expect: false
+// expect: ENOENT: no such file or directory, mkdtemp '/nonexistent-fish-dir/x-XXXXXX'
+import { existsSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+function main(): void throws IoError {
+  let kept = "";
+  {
+    using dir = mkdtempDisposableSync(join(tmpdir(), "fish-temp-"));
+    writeFileSync(join(dir.path, "a.txt"), "hi");
+    kept = dir.path;
+    console.log(existsSync(join(kept, "a.txt")));
+  }
+  console.log(existsSync(kept));
+  let again = mkdtempDisposableSync(join(tmpdir(), "fish-temp-"));
+  again.remove();
+  again.remove();
+  console.log(existsSync(again.path));
+  try {
+    mkdtempDisposableSync("/nonexistent-fish-dir/x-");
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: fs_temp_file
+// expect: true true true
+// expect: false
+// expect: 0o600
+// expect: ENOENT
+import { existsSync, statSync, tempFile } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname } from "node:path";
+function main(): void throws IoError {
+  let kept = "";
+  {
+    using f = tempFile({ prefix: "fish-", suffix: ".fsh" });
+    kept = f.path;
+    console.log(f.path.endsWith(".fsh"), dirname(f.path) === tmpdir(), statSync(f.path).size === 0);
+  }
+  console.log(existsSync(kept));
+  using g = tempFile();
+  console.log(`0o${(statSync(g.path).mode & 0o777).toString(8)}`);
+  try {
+    tempFile({ dir: "/nonexistent-fish-dir" });
+  } catch (e) {
+    console.log(e.code);
+  }
+}
+// case: fs_mkdtemp_disposable_async
+// expect: true
+// expect: false
+// expect: false
+// expect: true
+import { existsSync } from "node:fs";
+import { mkdtemp, mkdtempDisposable } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+async function main(): Promise<void> throws IoError {
+  let kept = "";
+  {
+    await using dir = await mkdtempDisposable(join(tmpdir(), "fish-temp-"));
+    kept = dir.path;
+    console.log(existsSync(kept));
+  }
+  console.log(existsSync(kept));
+  {
+    const dropped = await mkdtempDisposable(join(tmpdir(), "fish-temp-"));
+    kept = dropped.path;
+  }
+  console.log(existsSync(kept));
+  const plain = await mkdtemp(join(tmpdir(), "fish-temp-"));
+  console.log(existsSync(plain));
+}
