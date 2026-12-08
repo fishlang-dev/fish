@@ -796,7 +796,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         // A generator taking values through `next(x)` is given one, and whether it was.
         const sends = resumed.kind === "generator" ? resumed.sends : undefined;
         const takes = resumed.kind === "future" || resumed.async === true ? "ptr %frame, ptr %cx" : sends !== undefined ? `ptr %frame, ${this.llvm(sends)} %sent, i1 %sent.has` : "ptr %frame";
-        const line6 = `define internal ${this.futures().resultType(instance)} ${this.symbol(instance)}(${takes}) ${this.unwinds} {`;
+        const line6 = `define internal ${this.futures().resultType(instance)} ${this.symbol(instance)}(${takes}) ${this.hinted(instance)}${this.unwinds} {`;
         this.out.push(line6);
         this.out.push("entry:");
         for (const pushed of this.allocas) this.out.push(pushed);
@@ -808,7 +808,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       }
       // Fish's own functions stay inside this module, so two libraries never clash over them.
       const named = pointers.any ? pointerSymbol(this.symbol(instance)) : this.symbol(instance);
-      const line7 = `define internal ${pointers.result !== undefined ? "void" : this.futures().resultType(instance)} ${named}(${params.join(", ")}) ${this.unwinds} {`;
+      const line7 = `define internal ${pointers.result !== undefined ? "void" : this.futures().resultType(instance)} ${named}(${params.join(", ")}) ${this.hinted(instance)}${this.unwinds} {`;
       const frame = this.pushFrame(instance);
       this.out.push(line7);
       this.out.push("entry:");
@@ -949,6 +949,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return llvmOf(this.tables.typing, t);
   }
 
+  // The attributes an instance's `@inline` and `@cold` marks ask for, each followed by a space.
+  hinted(this: Mut<this>, i: InstanceId): string {
+    const hints = this.bodyAt(i).hints;
+    return hints === undefined ? "" : hints.map((h) => `${h} `).join("");
+  }
+
   // Instances made while compiling, as comptime makes, are named once they are met.
   symbol(this: Mut<this>, i: InstanceId): string {
     if (!this.names.has(i)) this.names = symbolNames(this.tables.arenas, this.tables.typing);
@@ -993,7 +999,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     }
     const call = `${pointerSymbol(this.symbol(i))}(${given.join(", ")})`;
     const symbol = this.symbol(i);
-    this.out.push(`define internal ${result} ${symbol}(${taken.join(", ")}) ${this.unwinds} {`);
+    const hinted = this.hinted(i);
+    this.out.push(`define internal ${result} ${symbol}(${taken.join(", ")}) ${hinted}${this.unwinds} {`);
     this.out.push("entry:");
     for (const line of lines) this.out.push(line);
     if (lent.length > 0) {
