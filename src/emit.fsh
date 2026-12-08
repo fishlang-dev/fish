@@ -514,7 +514,7 @@ export const BUILT_IN = /^std:/;
 
 // The callees a frame's site needn't be stored before, besides `@llvm.*` intrinsics: printing and
 // reference counts, none of which panics or calls back into Fish.
-export const QUIET = new Set<string>(["@printf", "@dprintf", "@fflush", "@fsh_rt_str_retain", "@fsh_rt_str_release"]);
+export const QUIET = new Set<string>(["@printf", "@dprintf", "@fflush", "@fsh_rt_str_retain", "@fsh_rt_str_release", "@fsh_rt_preempt"]);
 
 // The helper families made for one type, which `fishc demangle` names by that type.
 export const TYPED_HELPERS = new Set<string>(["drop", "copy", "element.drop", "eq", "json", "json.read", "text", "insp", "sort.order"]);
