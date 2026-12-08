@@ -115,7 +115,7 @@ export type ObjectType = Brand<usize, "object">;
 // as a C struct, its fields in declaration order with C's alignment, and lets it cross to C by value.
 // `rust`: the Rust type a class a Rust module declares stands for. An abstract class only ever
 // exists embedded in a concrete one, so it is never a value's type.
-export type ClassRecord = { kind: "class"; name: string; fields: Field[]; base?: ClassType; generic?: { name: string; args: Type[] }; rust?: RustClass; abstract?: true; disposes?: true; c?: true };
+export type ClassRecord = { kind: "class"; name: string; fields: Field[]; base?: ClassType; generic?: { name: string; args: Type[] }; rust?: RustClass; abstract?: true; disposes?: true; c?: true; copy?: true };
 export type ClassType = Brand<usize, "class">;
 
 // An interface is a trait: fields and method signatures that any value with those members
@@ -1153,6 +1153,9 @@ export class Typing {
     // A tuple copies when everything in it does, as a union does.
     // A copy of a mutable reference would be a second one, so a tuple holding one moves.
     if (r.kind === "object" && r.tuple === true) return r.fields.every((f) => this.isCopy(f.type) && !this.holdsMut(f.type));
+    // A class copies only when it derives Copy, and then, as Rust's derive does, only while its
+    // base and every field copy, which a generic class's type arguments decide per instance.
+    if (r.kind === "class" && r.copy === true) return (r.base === undefined || this.isCopy(r.base)) && r.fields.every((f) => this.isCopy(f.type) && !this.holdsMut(f.type));
     return r.kind === "union" && r.unknown !== true && r.members.every((t) => this.isCopy(t));
   }
 

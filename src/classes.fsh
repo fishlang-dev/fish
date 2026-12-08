@@ -65,6 +65,11 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
     r.c = true;
     tables.typing.setRec(type, r);
   }
+  if (node.derives !== undefined && node.derives.includes("Copy")) {
+    let r = tables.typing.rec(type);
+    r.copy = true;
+    tables.typing.setRec(type, r);
+  }
   // A generic class's statics can't use its type parameters, so every instance shares one set.
   const shared = node.typeParams.length > 0 ? tables.genericStatics.get(node) : undefined;
   refuseSelfCapture(node);
@@ -97,6 +102,7 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
     add(d, fieldOf(tables.ids, m.name, m.type !== undefined ? cloneTypeNode(m.type) : undefined, m.optional, init, access, m.modifiers.includes("readonly"), { start: m.start, end: m.end }));
   }
   if (d.methods.has(DISPOSE) && tables.typing.rec(type).c === true) throw new CompileError("E1007", "a '@c' struct can't have a '[Symbol.dispose]' method: C copies its values, so one would be disposed of twice", node.start, node.end);
+  if (d.methods.has(DISPOSE) && tables.typing.rec(type).copy === true) throw new CompileError("E1104", "a class deriving 'Copy' can't have a '[Symbol.dispose]' method: each copy would be disposed of", node.start, node.end);
   if (d.methods.has(DISPOSE)) {
     let r = tables.typing.rec(type);
     r.disposes = true;
