@@ -54,6 +54,7 @@ function equivalents(): Map<string, Equivalent> {
   m.set("archiver", IN_STD("the std:zip and std:tar modules"));
   add(m, ["ioredis", "redis"], IN_STD("std:redis's createClient"));
   m.set("mongodb", IN_STD("std:mongodb's MongoClient"));
+  m.set("amqplib", IN_STD("std:amqp's connect"));
   add(m, ["glob", "fast-glob", "globby"], PLANNED("Glob"));
   m.set("fs-extra", PLANNED("Directory operations"));
   m.set("chokidar", PLANNED("File watching"));
