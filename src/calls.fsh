@@ -28,6 +28,7 @@ import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
 import { Builtins } from "./builtins.fsh";
 import { definedClasses, readStylesheet } from "./css.fsh";
+import { expectationCall } from "./matchers.fsh";
 
 // Calls: what a callee is and what it returns, arrows given where a function is wanted, generic
 // functions as values, nested functions and closures.
@@ -377,6 +378,15 @@ export class Calls<C extends Context> {
       const tb = this.ctx.tables();
       const made = tb.rewrites.replace(e, { ...callNode(e), callee: method, args: [cloneExpr(e.args[0]!), awaited] });
       return this.receivers().callMade(made);
+    }
+    // std:test's matchers needing the value's own type, and `.not` before a matcher.
+    if (callee.kind === "member" && stdModuleAt(this.ctx.tables().files, target.start) === "std:test") {
+      const tb = this.ctx.tables();
+      const call = expectationCall(tb.ids, e, callee.object, callee.name);
+      if (call !== undefined) {
+        const made = tb.rewrites.replace(e, call);
+        return this.receivers().callMade(made);
+      }
     }
     if (target.variadic === true) return this.variadicCall(e, target.bodyId);
     if (target.params.length > 0 && target.params[target.params.length - 1]!.rest && !this.ctx.view().tagCalls.has(e)) {
