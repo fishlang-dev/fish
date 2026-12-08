@@ -355,6 +355,7 @@ static void fsh_pool_run(fsh_file_job *job) {
 static void *fsh_pool_work(void *arg) {
   (void)arg;
   fsh_stack_guard("blocking");
+  FSH_TL_ROLE("blocking");
 #ifdef FSH_PROFILE
   int prof_slot = fsh_prof_register();
 #endif

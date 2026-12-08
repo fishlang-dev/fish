@@ -176,9 +176,12 @@ void fsh_rt_wake(fsh_task *t) {
   for (;;) {
     int32_t state = __atomic_load_n(&t->state, __ATOMIC_ACQUIRE);
     if (state == FSH_IDLE) {
-      if (__atomic_compare_exchange_n(&t->state, &state, FSH_QUEUED, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return fsh_schedule(t);
+      if (__atomic_compare_exchange_n(&t->state, &state, FSH_QUEUED, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        fsh_tl_wake(t);
+        return fsh_schedule(t);
+      }
     } else if (state == FSH_RUNNING) {
-      if (__atomic_compare_exchange_n(&t->state, &state, FSH_NOTIFIED, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
+      if (__atomic_compare_exchange_n(&t->state, &state, FSH_NOTIFIED, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return fsh_tl_wake(t);
     } else return;
   }
 }
@@ -228,6 +231,7 @@ static void fsh_run(fsh_task *t) {
   fsh_preempt_ticks = FSH_PREEMPT_TICKS;
   fsh_preempt_began = 0;
   fsh_preempted = 0;
+  int64_t traced = fsh_tl_now();
   int32_t result = __atomic_load_n(&t->aborted, __ATOMIC_ACQUIRE) ? 4 : t->poll(t, t->memory);
   int32_t stopped = fsh_preempted;
   fsh_preempt_ticks = ticks;
@@ -237,6 +241,7 @@ static void fsh_run(fsh_task *t) {
   fsh_rt_frames = frames;
   fsh_spawned_at = spawned;
   fsh_current = current;
+  fsh_tl_poll(t, traced, result, stopped);
   if (t->budget) fsh_budget_polled(t->budget, timed ? fsh_now() - began : 0);
   // The timer task registers itself in its own poll, so this sees it set by now.
   int32_t announced = t == fsh_main_task || t == __atomic_load_n(&fsh_timeouts_task, __ATOMIC_ACQUIRE);
@@ -405,6 +410,7 @@ static fsh_task *fsh_task_new(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn dr
   t->budget = fsh_timeouts_starting ? NULL : fsh_budget_now;
   if (t->budget) fsh_budget_spawned(t->budget);
   fsh_timeouts_starting = 0;
+  fsh_tl_spawn(t);
   fsh_alive_shard *shard = fsh_shard_of(t);
   pthread_mutex_lock(&shard->lock);
   t->prev = NULL;
@@ -789,6 +795,7 @@ static void fsh_timer_fire(fsh_timer t, int32_t fire) {
 }
 
 static void *fsh_timing(void *arg) {
+  FSH_TL_ROLE("timers");
   pthread_mutex_lock(&fsh_timer_lock);
   while (!fsh_timers_stopping) {
     if (fsh_timer_count > 0 && fsh_timers[0].deadline <= fsh_now()) {
