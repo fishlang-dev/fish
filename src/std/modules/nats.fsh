@@ -98,6 +98,7 @@ function publishBytes(subject: string, data: Ref<u8[]>, reply: string | null, he
 }
 
 type Sub = { sid: i64; inbox: Channel<Msg>; left: i64 };
+type Delivery = { inbox: Channel<Msg>; last: boolean };
 // A request waiting for its answer. Whoever takes it out of the pending list, the reader with an
 // answer or the timer, is the one to send on or close its channel, so neither meets a closed one.
 type Pending = { token: string; answer: Channel<Msg> };
@@ -524,29 +525,26 @@ async function dispatch(stream: Ref<TcpStream>, buffer: Mut<u8[]>, writer: Ref<W
       if (answer !== null) await answer.send(msg);
       continue;
     }
-    const inbox = state.subs.update((s): Channel<Msg> | null => {
+    const to = state.subs.update((s): Delivery | null => {
       for (let i: usize = 0; i < s.length; i++) {
         if (s[i].sid !== sid) continue;
         const found = s[i].inbox.clone();
         if (s[i].left > 0) s[i].left -= 1;
-        if (s[i].left === 0) {
+        const last = s[i].left === 0;
+        if (last) {
           const rest = s.splice(i as i64);
           for (let j: usize = 1; j < rest.length; j++) s.push(rest[j].clone());
-          // The last message is sent before the channel closes, so the loop reads it first.
-          return found;
         }
-        return found;
+        return { inbox: found, last: last };
       }
       return null;
     });
-    if (inbox === null) continue;
+    if (to === null) continue;
     // ponytail: a full subscription stalls the reader, and with it every other subscription; a
     // per-subscription limit that drops and reports would keep the others going.
-    await inbox.send(msg);
-    const finished = state.subs.update((s) => {
-      for (const x of s) if (x.sid === sid) return false;
-      return true;
-    });
-    if (finished) inbox.close();
+    await to.inbox.send(msg);
+    // A subscription that reached its max ends after its last message; one unsubscribed ends at
+    // its PING's PONG instead.
+    if (to.last) to.inbox.close();
   }
 }
