@@ -48,6 +48,7 @@ export const COMMANDS: Command[] = [
   { name: "heap", summary: "compare two heap profiles", usage: ["fishc heap diff <before.pb> <after.pb>"] },
   { name: "parse", summary: "print a file's syntax tree", usage: ["fishc parse <file.fsh>"] },
   { name: "expand", summary: "print a file with its macros, decorators and derives expanded", usage: ["fishc expand <file.fsh>"] },
+  { name: "type", summary: "print the type and declaration site at a position in a file", usage: ["fishc type <file.fsh>:<line>:<col>"] },
   { name: "lsp", summary: "serve the language server over stdio", usage: ["fishc lsp [--log <path>]"] },
   { name: "daemon", summary: "keep builds warm in the background for later builds and checks", usage: ["fishc daemon"] },
   { name: "upgrade", summary: "install the latest fishc release, or the one named, as install.sh does", usage: ["fishc upgrade [<version>]"] },
