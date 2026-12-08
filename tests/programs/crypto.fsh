@@ -223,3 +223,18 @@ function main() {
   mc.update("c");
   console.log("hmac copy:", mc.digest("hex") === hmac("sha1", "k", "abc").toHex(), m.digest("hex") === hmac("sha1", "k", "ab").toHex());
 }
+// case: crypto_timing_safe_equal
+// expect: true false true
+import { timingSafeEqual } from "crypto";
+function main() {
+  const a = new TextEncoder().encode("secret");
+  console.log(timingSafeEqual(a, new TextEncoder().encode("secret")), timingSafeEqual(a, new TextEncoder().encode("secreT")), timingSafeEqual([], []));
+}
+// case: crypto_timing_safe_equal_lengths
+// panic: RangeError: timingSafeEqual takes arrays of the same length, not 2 and 3
+import { timingSafeEqual } from "crypto";
+function main() {
+  const a: u8[] = [1, 2];
+  const b: u8[] = [1, 2, 3];
+  console.log(timingSafeEqual(a, b));
+}
