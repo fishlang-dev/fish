@@ -1,0 +1,350 @@
+// Execution of a validated operation. Fish refuses an async function awaiting itself, and object
+// graphs are cyclic, so objects are resolved from a queue, breadth first, rather than by recursion:
+// each resolved object field adds its objects to the queue with the node its fields fill. The
+// response is a tree of nodes, turned into JSON at the end, where a null in a non-null place
+// propagates to the nearest nullable parent.
+
+// One value of the response: a leaf's JSON, an object node, a list, or a null left by an error.
+class GqlSlot {
+  kind: i64 = 0;
+  json: Json = null;
+  node: usize = 0;
+  items: GqlSlot[] = [];
+  nonNull: boolean = false;
+}
+
+const GQL_LEAF: i64 = 0;
+const GQL_NODE: i64 = 1;
+const GQL_LIST: i64 = 2;
+const GQL_FAILED: i64 = 3;
+
+class GqlNode {
+  keys: string[] = [];
+  vals: GqlSlot[] = [];
+}
+
+// An object waiting to be resolved: its type, the selection sets merged for it, the node its
+// fields fill and its path in the response.
+class GqlWork {
+  obj: Dyn<GqlObject>;
+  type: string;
+  sets: i64[];
+  node: usize;
+  path: Json[];
+  constructor(obj: Dyn<GqlObject>, type: string, sets: i64[], node: usize, path: Json[]) {
+    this.obj = obj;
+    this.type = type;
+    this.sets = sets;
+    this.node = node;
+    this.path = path;
+  }
+}
+
+// A response key and the selections merged under it, as set index then item index.
+class GqlCollected {
+  key: string = "";
+  refs: i64[] = [];
+}
+
+class GqlRun {
+  doc: GqlDocument;
+  types: GqlTypes;
+  vars: Map<string, Json>;
+  nodes: GqlNode[] = [new GqlNode()];
+  queue: GqlWork[] = [];
+  errors: Json[] = [];
+
+  constructor(doc: GqlDocument, types: GqlTypes, vars: Map<string, Json>) {
+    this.doc = doc;
+    this.types = types;
+    this.vars = vars;
+  }
+
+  error(this: Mut<this>, message: string, start: i64, path: Ref<Json[]>) {
+    let e = new Map<string, Json>();
+    e.set("message", message);
+    if (start >= 0) {
+      const at: Json[] = [gqlLocation(this.doc.source, start)];
+      e.set("locations", at);
+    }
+    e.set("path", path.clone());
+    this.errors.push(e);
+  }
+
+  // The spec's CollectFields: the fields of sets that apply to an object of type `type`, merged by
+  // response key in order, through fragments and past @skip and @include.
+  collect(this: Ref<this>, type: string, sets: Ref<i64[]>): GqlCollected[] {
+    let out: GqlCollected[] = [];
+    let visited: string[] = [];
+    let order: i64[] = [];
+    for (const s of sets) this.flatten(type, s, visited, order);
+    for (let k: usize = 0; k + 1 < order.length; k += 2) {
+      const sel: Ref<GqlSelection> = this.doc.sets[order[k] as usize][order[k + 1] as usize];
+      let found: i64 = -1;
+      for (let j: usize = 0; j < out.length; j++) if (out[j].key === sel.key) found = j as i64;
+      if (found < 0) {
+        let c = new GqlCollected();
+        c.key = sel.key.clone();
+        out.push(c);
+        found = (out.length as i64) - 1;
+      }
+      out[found as usize].refs.push(order[k]);
+      out[found as usize].refs.push(order[k + 1]);
+    }
+    return out;
+  }
+
+  // Appends the fields of set `index` in order, as set and item index pairs, walking into the
+  // fragments that apply.
+  flatten(this: Ref<this>, type: string, index: i64, visited: Mut<string[]>, order: Mut<i64[]>) {
+    // Each entry is a set and the next item of it to look at.
+    let stack: i64[] = [index, 0];
+    while (stack.length > 0) {
+      const item = stack.pop()!;
+      const set = stack.pop()!;
+      const list: Ref<GqlSelection[]> = this.doc.sets[set as usize];
+      if (item >= (list.length as i64)) continue;
+      stack.push(set);
+      stack.push(item + 1);
+      const s: Ref<GqlSelection> = list[item as usize];
+      if (!gqlIncluded(s.directives, this.vars)) continue;
+      if (s.kind === "field") {
+        order.push(set);
+        order.push(item);
+      } else if (s.kind === "inline") {
+        if (s.on.length > 0 && s.on !== type) continue;
+        stack.push(s.set);
+        stack.push(0);
+      } else {
+        if (visited.includes(s.name)) continue;
+        visited.push(s.name.clone());
+        for (const f of this.doc.fragments) {
+          if (f.name !== s.name || f.on !== type) continue;
+          stack.push(f.set);
+          stack.push(0);
+        }
+      }
+    }
+  }
+
+  // Resolves one collected field of obj into node `node`.
+  async field(this: Mut<this>, obj: Ref<Dyn<GqlObject>>, type: string, c: Ref<GqlCollected>, node: usize, path: Ref<Json[]>): Promise<void> {
+    const sel: Ref<GqlSelection> = this.doc.sets[c.refs[0] as usize][c.refs[1] as usize];
+    let here = path.clone();
+    here.push(c.key.clone());
+    let slot = new GqlSlot();
+    if (sel.name === "__typename") {
+      slot.json = type.clone();
+      slot.nonNull = true;
+      this.nodes[node].keys.push(c.key.clone());
+      this.nodes[node].vals.push(slot);
+      return;
+    }
+    const def = this.types.field(type, sel.name);
+    if (def === null) return;
+    const fieldType = def.type.clone();
+    const where = type + "." + sel.name;
+    let out = new GqlOut();
+    try {
+      const args = gqlCoerceArgs(sel, def, this.vars);
+      const f = new GqlField(sel.name.clone(), args);
+      out = await obj.__gqlResolve(f);
+    } catch (e) {
+      out = gqlFail(e.message);
+    }
+    let sub: i64[] = [];
+    for (let k: usize = 0; k + 1 < c.refs.length; k += 2) {
+      const s: Ref<GqlSelection> = this.doc.sets[c.refs[k] as usize][c.refs[k + 1] as usize];
+      if (s.set >= 0) sub.push(s.set);
+    }
+    const done = this.complete(out, fieldType, where, sel.start, here, sub);
+    this.nodes[node].keys.push(c.key.clone());
+    this.nodes[node].vals.push(done);
+  }
+
+  // The spec's CompleteValue for what a resolver gave, the objects in it queued.
+  complete(this: Mut<this>, out: GqlOut, type: string, where: string, start: i64, path: Ref<Json[]>, sub: Ref<i64[]>): GqlSlot {
+    let slot = new GqlSlot();
+    slot.nonNull = gqlNonNull(type);
+    if (out.failed) {
+      this.error(out.error, start, path);
+      slot.kind = GQL_FAILED;
+      return slot;
+    }
+    const named = gqlNamed(type);
+    if (this.types.kindOf(named) === "SCALAR") return this.leaf(out.leaf, type, where, start, path);
+    if (!out.list && out.objs.length === 0) return this.leaf(null, type, where, start, path);
+    let objs = out.objs;
+    objs.reverse();
+    if (!out.list) {
+      return this.enqueue(objs.pop()!, named, type, sub, path);
+    }
+    slot.kind = GQL_LIST;
+    const item = gqlItem(type);
+    let i: i64 = 0;
+    while (objs.length > 0) {
+      let p = path.clone();
+      p.push(i as number);
+      slot.items.push(this.enqueue(objs.pop()!, named, item, sub, p));
+      i++;
+    }
+    return slot;
+  }
+
+  enqueue(this: Mut<this>, obj: Dyn<GqlObject>, named: string, type: string, sub: Ref<i64[]>, path: Ref<Json[]>): GqlSlot {
+    let slot = new GqlSlot();
+    slot.kind = GQL_NODE;
+    slot.nonNull = gqlNonNull(type);
+    slot.node = this.nodes.length;
+    this.nodes.push(new GqlNode());
+    this.queue.push(new GqlWork(obj, named.clone(), sub.clone(), slot.node, path.clone()));
+    return slot;
+  }
+
+  // A leaf's JSON as its type serializes it, or the error it raises.
+  leaf(this: Mut<this>, v: Json, type: string, where: string, start: i64, path: Ref<Json[]>): GqlSlot {
+    let slot = new GqlSlot();
+    slot.nonNull = gqlNonNull(type);
+    if (v === null) {
+      if (slot.nonNull) {
+        this.error("Cannot return null for non-nullable field " + where + ".", start, path);
+        slot.kind = GQL_FAILED;
+      }
+      return slot;
+    }
+    if (gqlIsList(type)) {
+      if (!Array.isArray(v)) {
+        this.error("Expected Iterable, but did not find one for field \"" + where + "\".", start, path);
+        slot.kind = GQL_FAILED;
+        return slot;
+      }
+      slot.kind = GQL_LIST;
+      const item = gqlItem(type);
+      let i: i64 = 0;
+      for (const x of v) {
+        let p = path.clone();
+        p.push(i as number);
+        slot.items.push(this.leaf(x.clone(), item, where, start, p));
+        i++;
+      }
+      return slot;
+    }
+    const s = gqlSerialize(v, gqlNamed(type));
+    if (!s.ok) {
+      this.error(s.message, start, path);
+      slot.kind = GQL_FAILED;
+      return slot;
+    }
+    slot.json = s.value;
+    return slot;
+  }
+
+  async object(this: Mut<this>, w: Ref<GqlWork>): Promise<void> {
+    const fields = this.collect(w.type, w.sets);
+    for (const c of fields) await this.field(w.obj, w.type, c, w.node, w.path);
+  }
+
+  async drain(this: Mut<this>): Promise<void> {
+    while (this.queue.length > 0) {
+      const w = this.queue.shift()!;
+      await this.object(w);
+    }
+  }
+}
+
+// A leaf value as its scalar type serializes it.
+function gqlSerialize(v: Ref<Json>, named: string): GqlCoerced {
+  const shown = JSON.stringify(v);
+  if (named === "Int") {
+    if (typeof v === "boolean") return gqlGood(v ? 1 : 0);
+    if (typeof v === "number" && Number.isInteger(v)) {
+      if (v > GQL_INT_MAX || v < GQL_INT_MIN) return gqlBad("Int cannot represent non 32-bit signed integer value: " + shown);
+      return gqlGood(v);
+    }
+    return gqlBad("Int cannot represent non-integer value: " + shown);
+  }
+  if (named === "Float") {
+    if (typeof v === "boolean") return gqlGood(v ? 1 : 0);
+    if (typeof v === "number" && Number.isFinite(v)) return gqlGood(v);
+    return gqlBad("Float cannot represent non numeric value: " + shown);
+  }
+  if (named === "String") {
+    if (typeof v === "string") return gqlGood(v.clone());
+    if (typeof v === "number" || typeof v === "boolean") return gqlGood(shown);
+    return gqlBad("String cannot represent value: " + shown);
+  }
+  if (named === "Boolean") {
+    if (typeof v === "boolean") return gqlGood(v);
+    if (typeof v === "number" && Number.isFinite(v)) return gqlGood(v !== 0);
+    return gqlBad("Boolean cannot represent a non boolean value: " + shown);
+  }
+  if (typeof v === "string") return gqlGood(v.clone());
+  if (typeof v === "number" && Number.isInteger(v)) return gqlGood(shown);
+  return gqlBad("ID cannot represent value: " + shown);
+}
+
+// A slot as JSON, or invalid when a null reached a non-null place inside it.
+class GqlEmitted {
+  ok: boolean = true;
+  value: Json = null;
+}
+
+function gqlEmit(nodes: Ref<GqlNode[]>, slot: Ref<GqlSlot>): GqlEmitted {
+  let out = new GqlEmitted();
+  if (slot.kind === GQL_FAILED) {
+    out.ok = !slot.nonNull;
+    return out;
+  }
+  if (slot.kind === GQL_LEAF) {
+    out.value = slot.json.clone();
+    return out;
+  }
+  let valid = true;
+  if (slot.kind === GQL_LIST) {
+    let items: Json[] = [];
+    for (const s of slot.items) {
+      const e = gqlEmit(nodes, s);
+      if (!e.ok) valid = false;
+      items.push(e.value);
+    }
+    if (valid) out.value = items;
+  } else {
+    const node: Ref<GqlNode> = nodes[slot.node];
+    let m = new Map<string, Json>();
+    for (let i: usize = 0; i < node.keys.length; i++) {
+      const e = gqlEmit(nodes, node.vals[i]);
+      if (!e.ok) valid = false;
+      m.set(node.keys[i].clone(), e.value);
+    }
+    if (valid) out.value = m;
+  }
+  if (!valid) out.ok = !slot.nonNull;
+  return out;
+}
+
+// Runs a validated operation against its root object, mutation root fields one at a time, each
+// with everything below it, before the next.
+async function gqlExecute(root: Ref<Dyn<GqlObject>>, rootType: string, op: Ref<GqlOperation>, doc: GqlDocument, types: GqlTypes, vars: Map<string, Json>): Promise<Json> {
+  const serial = op.kind === "mutation";
+  let run = new GqlRun(doc, types, vars);
+  const sets: i64[] = [op.set];
+  const fields = run.collect(rootType, sets);
+  const path: Json[] = [];
+  for (const c of fields) {
+    await run.field(root, rootType, c, 0, path);
+    if (serial) await run.drain();
+  }
+  await run.drain();
+  let top = new GqlSlot();
+  top.kind = GQL_NODE;
+  const data = gqlEmit(run.nodes, top);
+  return gqlResponse(run.errors, data.value, true);
+}
+
+// The response: errors first when there are any, then data unless the request never ran.
+function gqlResponse(errors: Json[], data: Json, ran: boolean): Json {
+  let m = new Map<string, Json>();
+  if (errors.length > 0) m.set("errors", errors);
+  if (ran) m.set("data", data);
+  return m;
+}
