@@ -573,3 +573,35 @@ export function $(comptime strings: TemplateStringsArray, ...values: ShellValue[
 }
 
 export { sleeping as sleep, serving as serve, spawning as spawn };
+
+declare function fsh_rt_crc32(crc: i64, data: Ptr<u8>, length: i64): i64;
+declare function fsh_rt_xxhash32(seed: i64, data: Ptr<u8>, length: i64): i64;
+declare function fsh_rt_xxhash64(seed: u64, data: Ptr<u8>, length: i64): u64;
+
+// Bun.hash's fast non-cryptographic hashes of a string's UTF-8 bytes or the bytes given. Seeds wrap
+// to the hash's width, as Bun's do. Bun.hash(data) itself, wyhash, isn't here.
+export namespace hash {
+  // The bytes and their count, with one byte standing in for none, since a pointer is taken to an
+  // element.
+  function bytesOf(data: string | u8[]): [u8[], i64] {
+    const b = typeof data === "string" ? new TextEncoder().encode(data) : data;
+    const n = b.length as i64;
+    return [n === 0 ? [0 as u8] : b, n];
+  }
+
+  export function crc32(data: string | u8[], seed: i64 = 0): i64 {
+    const [b, n] = bytesOf(data);
+    return unsafe { fsh_rt_crc32(seed & 0xffffffff, ptrOf(b[0]), n) };
+  }
+
+  export function xxHash32(data: string | u8[], seed: i64 = 0): i64 {
+    const [b, n] = bytesOf(data);
+    return unsafe { fsh_rt_xxhash32(seed & 0xffffffff, ptrOf(b[0]), n) };
+  }
+
+  export function xxHash64(data: string | u8[], seed: i64 | bigint = 0): bigint {
+    const [b, n] = bytesOf(data);
+    const s: u64 = typeof seed === "bigint" ? seed as u64 : seed as u64;
+    return BigInt(unsafe { fsh_rt_xxhash64(s, ptrOf(b[0]), n) });
+  }
+}

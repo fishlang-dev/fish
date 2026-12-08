@@ -3,6 +3,17 @@ declare function fsh_rt_zlib_run(inflating: i64, bits: i64, level: i64, memLevel
 declare function fsh_rt_zlib_take(run: Ptr<u8>, out: MutPtr<u8>): void;
 declare function fsh_rt_brotli_run(decoding: i64, params: Ptr<i64>, count: i64, data: Ptr<u8>, length: i64, limit: i64, result: MutPtr<i64>): Ptr<u8>;
 declare function fsh_rt_brotli_take(run: Ptr<u8>, out: MutPtr<u8>): void;
+declare function fsh_rt_crc32(crc: i64, data: Ptr<u8>, length: i64): i64;
+
+// Node's zlib.crc32: the CRC-32 gzip and zip use, of a string's UTF-8 bytes or the bytes given,
+// continuing from value, the CRC-32 of what came before them. A value outside 32 bits panics, as
+// Node throws a RangeError.
+export function crc32(data: string | u8[], value: i64 = 0): i64 {
+  assert(value >= 0 && value <= 0xffffffff, "RangeError: crc32's value must be >= 0 && <= 4294967295, not " + String(value));
+  const input = typeof data === "string" ? new TextEncoder().encode(data) : data;
+  if (input.length === 0) return value;
+  return unsafe { fsh_rt_crc32(value, ptrOf(input[0]), input.length as i64) };
+}
 
 // What a compression or decompression throws, carrying zlib's: the message, zlib's
 // error number and its name. A level out of range is a RangeError, with no errno.
