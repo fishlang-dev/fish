@@ -11,7 +11,7 @@ import type { Expr, ObjectProp, Param, Span, Stmt } from "./parser.fsh";
 import { ARRAY, Conversions, llvmOf, structNames, typeDefinitions, type Leaf } from "./layout.fsh";
 import { made } from "./match.fsh";
 import { STD_BASE } from "./std.fsh";
-import { LIVE, type RecordOf, TypeMap, TypeSet, copyField, type FixedType, type RefType, type MapType, type FutureType, type HandleType, type GeneratorType, type DynType, type Field, fullDigest, type ClassType, type Numeric, type ObjectType, type UnionType, type LiteralType, isNumeric, type Refinement, type Type, type TypeRecord } from "./typing.fsh";
+import { GIVEN_ERROR, GIVEN_RETURN, LIVE, type RecordOf, TypeMap, TypeSet, copyField, type FixedType, type RefType, type MapType, type FutureType, type HandleType, type GeneratorType, type DynType, type Field, fullDigest, type ClassType, type Numeric, type ObjectType, type UnionType, type LiteralType, isNumeric, type Refinement, type Type, type TypeRecord } from "./typing.fsh";
 import { NodeMap, walk, walkWhile } from "./nodes.fsh";
 import { boxes, needsDrop, partsOf, PlaceFaults, Places } from "./places.fsh";
 import { assignedNames, closureAssigned } from "./flow.fsh";
@@ -21,7 +21,7 @@ import { readStylesheet, shaken } from "./css.fsh";
 import { allWords, byteSize } from "./sizes.fsh";
 import { isWasm } from "./target.fsh";
 import { isDyn } from "./context.fsh";
-import { BUILT_IN, BY_POINTER, type CodegenHost, DECLARED, Emission, Emitted, FRAME, Item, JsonField, Made, Options, PAIR, Pad, Placed, Pointers, QUIET, Region, RustGiven, STRIDE, Scope, Share, TYPED_HELPERS, UNWINDS, breadcrumbs, byName, cShimText, calleeOf, crossed, crossing, CLOSING, declared, definesIn, escaped, lazyState, exprKey, itemName, namesIn, newlinesOf, plain, pointerSymbol, quoted, rustGiven, shimGives, shimParams, shimmed, shortened, symbolIn, symbolNames, wtf8 } from "./emit.fsh";
+import { BUILT_IN, BY_POINTER, type CodegenHost, DECLARED, Emission, Emitted, FRAME, Item, JsonField, Made, Options, PAIR, Pad, Placed, Pointers, QUIET, Region, RustGiven, STRIDE, Scope, Share, TYPED_HELPERS, UNWINDS, breadcrumbs, byName, cShimText, calleeOf, crossed, crossing, CLOSING, THROWING, declared, definesIn, escaped, lazyState, exprKey, itemName, namesIn, newlinesOf, plain, pointerSymbol, quoted, rustGiven, shimGives, shimParams, shimmed, shortened, symbolIn, symbolNames, wtf8 } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
 import { Futures } from "./futures.fsh";
 import { Dynamic } from "./dynamic.fsh";
@@ -635,6 +635,11 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           for (const j of [i, i + 1, ...more]) field(this, `%loop${j}`, j);
         }
         for (const i of this.inst(instance).frame!.awaits.values()) field(this, `%await${i}`, i);
+        const frameFields = this.tables.typing.rec(machine!).frame;
+        for (let i: usize = 0; i < frameFields.length; i++) {
+          if (frameFields[i]!.name === GIVEN_RETURN) field(this, "%given.return", i);
+          if (frameFields[i]!.name === GIVEN_ERROR) field(this, "%given.error", i);
+        }
         this.startBlock(this.resuming!.start);
         // The first `next`'s value has no `yield` to go to.
         this.statements().dropSent();
@@ -776,12 +781,16 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         const resumes = [this.resuming!.start, ...this.resuming!.resumes].map((at, i) => `i32 ${i}, label %${at}`).join(" ");
         const frame = this.pushFrame(instance);
         for (const pushed of frame) this.allocas.push(pushed);
-        // A generator `return()` resumes carries CLOSING in its state, which it goes on from as
-        // from any other: the state is read without it.
+        // A generator `return()` or `throw()` resumes carries CLOSING or THROWING in its state,
+        // which it goes on from as from any other: the state is read without them.
         if (this.statements().closable()) {
           this.allocas.push("  %resumed.raw = load i32, ptr %state");
           this.allocas.push(`  %closing = icmp sge i32 %resumed.raw, ${CLOSING}`);
-          this.allocas.push(`  %resumed = and i32 %resumed.raw, ${CLOSING - 1}`);
+          if (this.statements().throwable()) {
+            this.allocas.push(`  %throwing.bit = and i32 %resumed.raw, ${THROWING}`);
+            this.allocas.push("  %throwing = icmp ne i32 %throwing.bit, 0");
+          }
+          this.allocas.push(`  %resumed = and i32 %resumed.raw, ${THROWING - 1}`);
         } else this.allocas.push("  %resumed = load i32, ptr %state");
         this.allocas.push(`  switch i32 %resumed, label %${finished} [ ${resumes} ]`);
         // A generator taking values through `next(x)` is given one, and whether it was.

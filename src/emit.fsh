@@ -934,6 +934,8 @@ export type Pad = { label: string; caught: string };
 // a jump out through more scopes, as a return of what `slot` keeps, or as a raise of it.
 // The bit a generator's state carries while `return()` resumes it, above every resume point.
 export const CLOSING = 536870912;
+// The bit it carries while `throw()` resumes it, below CLOSING and above every resume point.
+export const THROWING = 268435456;
 export type Resume = { how: "branch" | "jump" | "return" | "error"; to: string; depth: usize; slot: string; type: Type };
 
 export type Region = { label: string; chosen: string; exits: { key: string; resume: Resume }[]; start: usize; handlers: usize; depth: usize; floor: usize; slots: Map<string, { slot: string; type: Type }> };
