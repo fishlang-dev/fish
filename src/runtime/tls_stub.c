@@ -41,6 +41,18 @@ int64_t fsh_rt_crypto_aead(int64_t which, int64_t seal, const uint8_t *key, cons
   return -2;
 }
 
+int64_t fsh_rt_crypto_key(int64_t op, int64_t kind, int64_t private, const uint8_t *in, int64_t length, uint8_t *out, int64_t cap) {
+  return -2;
+}
+
+int64_t fsh_rt_crypto_key_sign(const uint8_t *pem, int64_t pem_length, const uint8_t *data, int64_t length, uint8_t *out) {
+  return -2;
+}
+
+int64_t fsh_rt_crypto_key_verify(const uint8_t *pem, int64_t pem_length, const uint8_t *data, int64_t length, const uint8_t *sig, int64_t sig_length) {
+  return -2;
+}
+
 const char *fsh_rt_crypto_missing(void) {
   return FSH_STUB_REASON;
 }
