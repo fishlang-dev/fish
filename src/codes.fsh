@@ -930,6 +930,32 @@ class Node {
 }`,
     },
   },
+  W0006: {
+    title: "a use of a deprecated declaration",
+    long: {
+      text: `A call, 'new', or accessor use reaches a function, method, constructor or accessor whose JSDoc
+comment has a '@deprecated' tag, or a class whose JSDoc does. The warning repeats the tag's note,
+which usually names what to use instead. It is a warning, so the program still builds.
+
+TypeScript's editors strike such uses through and report them as deprecated.
+
+To fix it, use what the note suggests.`,
+      example: `/** @deprecated use 'total' */
+function sum(a: i64, b: i64): i64 { return a + b; }
+function total(a: i64, b: i64): i64 { return a + b; }
+
+function main() {
+  console.log(sum(1, 2));
+}`,
+      fixed: `/** @deprecated use 'total' */
+function sum(a: i64, b: i64): i64 { return a + b; }
+function total(a: i64, b: i64): i64 { return a + b; }
+
+function main() {
+  console.log(total(1, 2));
+}`,
+    },
+  },
   W0004: {
     title: "a blocking call in an async function",
     long: {
