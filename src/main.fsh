@@ -30,7 +30,7 @@ import { BROTLI_NATIVE, brotliStub, NATIVE, SQLITE_NATIVE, TLS_NATIVE, tlsStub, 
 import { objectOf } from "./macho.fsh";
 import { cachedObjects, files, MATH_RUNTIME, NATIVE_UNIT, mathObjects, mathObjectsAsync, mathUnits, objectAsync, objectPath, sourceRoot, type BuildSession, type Unit } from "./mathlib.fsh";
 import { RUNTIME } from "./runtime.fsh";
-import { cacheDir, copyTarget, dockerfile, isBareMetal, dockerfilePath, findBrotli, findFuzzerClang, findOpenSsl, fuzzerTarget, hostTarget, hostTriple, forTarget, instrumented, isLambda, isWasm, isWindows, linkerFlags, PGO_INSTRUMENT, reproducibleFlags, pgoUse, resolveTarget, sanitizedTarget, sizeTarget, staticTarget, threading, withFlags, type Container, type Target } from "./target.fsh";
+import { ALLOCATORS, cacheDir, copyTarget, dockerfile, isBareMetal, dockerfilePath, findAllocator, findBrotli, findFuzzerClang, findOpenSsl, fuzzerTarget, hostTarget, hostTriple, forTarget, instrumented, isLambda, isWasm, isWindows, linkerFlags, PGO_INSTRUMENT, reproducibleFlags, pgoUse, resolveTarget, sanitizedTarget, sizeTarget, staticTarget, threading, withFlags, type Container, type Target } from "./target.fsh";
 import { browserFiles, loader } from "./wasi.fsh";
 import { zipped } from "./serverless.fsh";
 import { type Excluded, fishFiles, formatPaths, formatStdin, rewrite } from "./fmt.fsh";
@@ -2489,6 +2489,9 @@ export function runtimeLinks(ir: Ref<string[]>, target: Ref<Target>): string[] {
   const brotli = callsBrotli(ir) ? findBrotli(target) : undefined;
   if (brotli !== undefined && "link" in brotli) for (const flag of brotli.link) libraries.push(flag);
   if (callsSqlite(ir)) libraries.push("-lsqlite3");
+  // Where the allocator is missing, runtimeUnits refuses the build and says so.
+  const allocator = target.allocator === undefined ? undefined : findAllocator(target, target.allocator!);
+  if (allocator !== undefined && "link" in allocator) for (const flag of allocator.link) libraries.push(flag);
   if (!callsTls(ir)) return libraries;
   const openssl = findOpenSsl(target);
   const none: string[] = [];
@@ -2507,11 +2510,14 @@ export function runtimeUnits(ir: Ref<string[]>, release: boolean, pic = false, t
   if (js && isWasm(target.triple)) throw new IoError(`fishc build: npm packages run in the JS engine, which isn't built for ${target.triple}; build without --target, or without the package`);
   const flags = [...target.compile, "-funwind-tables", ...threading(target), ...optimization(release, target), ...(pic ? ["-fPIC"] : none), ...(js ? ["-I", engineDir()] : none)];
   const tls = openssl === undefined ? "" : "missing" in openssl ? "-tls-missing" : "-tls";
-  const name = `${js ? "runtime-js" : "runtime"}${tls}${leaks ? "-leaks" : ""}${profile === true ? "-profile" : profile === "heap" ? "-heap-profile" : ""}`;
+  const allocator = target.allocator === undefined ? undefined : findAllocator(target, target.allocator!);
+  if (allocator !== undefined && "missing" in allocator) throw new IoError(allocator.missing);
+  const allocatorFlags = allocator !== undefined && "compile" in allocator ? [...allocator.compile, `-DFSH_ALLOC_${target.allocator!.toUpperCase()}`] : [...none];
+  const name = `${js ? "runtime-js" : "runtime"}${tls}${leaks ? "-leaks" : ""}${profile === true ? "-profile" : profile === "heap" ? "-heap-profile" : ""}${target.allocator === undefined ? "" : `-${target.allocator!}`}`;
   // A debug build's runtime checks the order Locks are taken in.
   const source = [...(release ? none : ["#define FSH_LOCK_ORDER"]), NATIVE, ...(js ? [JS_NATIVE] : none), ...(openssl === undefined ? none : ["missing" in openssl ? tlsStub(openssl.missing) : TLS_NATIVE])].join("\n");
   const tlsFlags = openssl !== undefined && "compile" in openssl ? openssl.compile : [...none];
-  const runtime: Unit = { name, args: ["-x", "c", "-", ...flags, ...tlsFlags, ...(leaks ? ["-DFSH_LEAK_SITES"] : none), ...(profile === true ? ["-DFSH_PROFILE"] : profile === "heap" ? ["-DFSH_HEAP_PROFILE"] : none)], stdin: source, inputs: js ? files(engineDir()) : none };
+  const runtime: Unit = { name, args: ["-x", "c", "-", ...flags, ...tlsFlags, ...allocatorFlags, ...(leaks ? ["-DFSH_LEAK_SITES"] : none), ...(profile === true ? ["-DFSH_PROFILE"] : profile === "heap" ? ["-DFSH_HEAP_PROFILE"] : none)], stdin: source, inputs: js ? files(engineDir()) : none };
   const engine: Unit[] = js ? engineSources().map((source): Unit => ({ name: basename(source, ".c"), args: ["-x", "c", source, ...flags], inputs: files(engineDir()) })) : [];
   const vendoredZlib = callsZlib(ir) && isWasm(target.triple);
   const zlibFlags: string[] = vendoredZlib ? ["-I", zlibDir()] : [];
@@ -3759,6 +3765,7 @@ async function main(): Promise<void> {
           "comptime-steps": { type: "string" },
           "comptime-depth": { type: "string" },
           sanitize: { type: "string", multiple: true },
+          allocator: { type: "string" },
           rule: { type: "string", multiple: true },
           "pgo-instrument": { type: "boolean" },
           pgo: { type: "string", multiple: true },
@@ -4408,6 +4415,9 @@ async function main(): Promise<void> {
   if (debounce !== undefined && !/^[0-9]{1,9}$/.test(debounce)) fail(`fishc watch: '--debounce' takes the settle delay in milliseconds, a whole number, not '${debounce}'`);
   const extra: string[] = paths !== undefined ? paths.slice() : [];
   for (const p of extra) if (existsSync(p) && statSync(p).isDirectory()) fail(`fishc watch: '--watch ${p}' names a directory; name each file to watch`);
+  const allocator = values.allocator;
+  if (allocator !== undefined && command !== "build") fail(`fishc ${command ?? ""}: '--allocator' chooses the allocator a built binary links; build with 'fishc build --allocator=mimalloc|jemalloc', then run the binary it writes`);
+  if (allocator !== undefined && !ALLOCATORS.includes(allocator)) fail(`fishc build: '--allocator' takes mimalloc or jemalloc, not '${allocator}'; leave it out for the system allocator`);
   if (values.sanitize !== undefined && command !== "build") fail(`fishc ${command ?? ""}: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread|undefined', then run the binary it writes`);
   let target = file;
   let out = values.out;
@@ -4663,7 +4673,8 @@ async function main(): Promise<void> {
       const base = values.static === true ? staticTarget(resolved) : resolved;
       const sanitized = sanitize !== undefined;
       const sanitizing = sanitize !== undefined ? sanitizedTarget(base, sanitize) : size ? sizeTarget(base) : base;
-      const platform = linking(instrumenting ? withFlags(sanitizing, [...PGO_INSTRUMENT]) : profiles.length > 0 ? withFlags(sanitizing, pgoUse(profiles)) : sanitizing);
+      let platform = linking(instrumenting ? withFlags(sanitizing, [...PGO_INSTRUMENT]) : profiles.length > 0 ? withFlags(sanitizing, pgoUse(profiles)) : sanitizing);
+      platform.allocator = allocator;
       // A sanitizer's report names .fsh lines only when the program carries line tables.
       const debug = values.debug === true || sanitized;
       const lambda = isLambda(platform.triple);

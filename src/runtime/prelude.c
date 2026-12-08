@@ -816,20 +816,36 @@ static void fsh_budget_charge(fsh_budget *b, int64_t size) {
   if (__atomic_add_fetch(&b->bytes, size, __ATOMIC_RELAXED) > b->max_bytes && b->max_bytes > 0) fsh_budget_over(b, 1);
 }
 
+// What fsh_rt_alloc's blocks come from: the system's malloc, or the allocator --allocator names.
+// jemalloc's mallocx is taken over its malloc, which on macOS may not be the one a call binds to;
+// it refuses a size of 0, which malloc allows.
+#if defined(FSH_ALLOC_MIMALLOC)
+#include <mimalloc.h>
+#define fsh_malloc(n) mi_malloc(n)
+#define fsh_free(p) mi_free(p)
+#elif defined(FSH_ALLOC_JEMALLOC)
+#include <jemalloc/jemalloc.h>
+#define fsh_malloc(n) mallocx((n) ? (size_t)(n) : 1, 0)
+#define fsh_free(p) dallocx(p, 0)
+#else
+#define fsh_malloc(n) malloc(n)
+#define fsh_free(p) free(p)
+#endif
+
 void *fsh_rt_alloc(int64_t size) {
 #ifdef FSH_LEAK_SITES
   // A size the header would overflow fails as one malloc can't give.
-  fsh_block *b = size < 0 || size > INT64_MAX - (int64_t)sizeof(fsh_block) ? NULL : malloc(sizeof(fsh_block) + size);
+  fsh_block *b = size < 0 || size > INT64_MAX - (int64_t)sizeof(fsh_block) ? NULL : fsh_malloc(sizeof(fsh_block) + size);
   void *p = b ? b + 1 : NULL;
 #elif defined(FSH_HEAP_PROFILE)
-  fsh_hblock *h = size < 0 || size > INT64_MAX - (int64_t)sizeof(fsh_hblock) ? NULL : malloc(sizeof(fsh_hblock) + size);
+  fsh_hblock *h = size < 0 || size > INT64_MAX - (int64_t)sizeof(fsh_hblock) ? NULL : fsh_malloc(sizeof(fsh_hblock) + size);
   void *p = h ? h + 1 : NULL;
   if (h) {
     h->size = size;
     fsh_heap_alloc(h);
   }
 #else
-  void *p = malloc(size);
+  void *p = fsh_malloc(size);
 #endif
   if (!p) {
     fputs("out of memory\n", stderr);
@@ -865,7 +881,7 @@ void fsh_rt_free(void *p) {
   if (h->stack != 0) fsh_heap_free(h);
   p = h;
 #endif
-  free(p);
+  fsh_free(p);
 }
 
 // What drops the program's top-level consts at exit, which the leak check runs first, unless tasks
