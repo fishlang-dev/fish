@@ -72,6 +72,7 @@ import { formatLayouts, laidOutCheck, layoutsJson, layoutsOf, probedType, probin
 import { binaryFunctions, bloat, bloatDiff, bloatJson, formatBloat, irFunctions, readBloat, type Sized } from "./bloat.fsh";
 import { withDebugInfo } from "./debuginfo.fsh";
 import { coverageReport, withCoverage } from "./coverage.fsh";
+import { mutantsIn, mutated } from "./mutate.fsh";
 import { jsModule, type JsModule } from "./jsgen.fsh";
 import { listening, nextChanges, received, SETTLE_MS, snapshot, watchedFiles, watchProgram, type Rebuilt } from "./watch.fsh";
 import { develop, HANDLERS_C, HOST_C, hostSource, stateShapes, type Handlers } from "./dev.fsh";
@@ -1177,16 +1178,17 @@ export type BuiltTests = { tests: Test[]; ran: Map<usize, Outcome> };
 // harness, whose `main` runs one test by its index. With `interpret`, the tests whose name holds
 // `wanted`, or all of them, first run in the comptime interpreter, and the program is linked only
 // when one of them does what comptime code can't. With `coverage` the program is counted for
-// `fishc test --coverage`, built as one module, as the counters' mapping lives in one.
+// `fishc test --coverage`, built as one module, as the counters' mapping lives in one. `read` gives
+// a file's text before the disk does, as a mutant's is.
 /** @throws {CompileError | Error | IoError | JsonError} */
-export function buildTests(session: BuildSession, dir: string, files: Ref<string[]>, out: string, release = false, interpret = false, wanted: string | undefined = undefined, docs = false, coverage = false, debug = false): BuiltTests {
+export function buildTests(session: BuildSession, dir: string, files: Ref<string[]>, out: string, release = false, interpret = false, wanted: string | undefined = undefined, docs = false, coverage = false, debug = false, read?: (path: string) => string | undefined): BuiltTests {
   // The harness is read as the manifest's path, which every package has and no `.fsh` file is, so
   // the files' names are written from the package's directory.
   const entry = join(dir, MANIFEST);
   const src = harnessImports(dir, [...files]);
   let { core, caches } = apart(session);
   let compilation = newCompilation(core);
-  let loaded = load(compilation, entry, src);
+  let loaded = load(compilation, entry, src, read);
   let tests: Test[] = [];
   let program: Stmt[] = [];
   let functions: string[] = [];
@@ -1255,6 +1257,110 @@ function interpreted(host: Mut<ReplHost>, instances: Ref<InstanceId[]>, tests: R
     else if (run.kind === "failed") ran.set(t.index, { passed: false, output: `${formatError(sourced(run.error, copyNames(shown.names), shown.sources), shown.file, shown.src, run.label)}\n` });
   }
   return ran;
+}
+
+// `fishc test --mutate`: the tests of the package at `dir` that `arg` picks run once as written,
+// where they must pass, then once against each mutant of the code outside them, each a fresh build.
+// A mutant the tests still pass survived and is named; one that doesn't compile is only counted.
+// Gives 1 when any survived.
+/** @throws {Error | IoError | JsonError} */
+async function mutatePackage(fresh: () => BuildSession, dir: string, arg: string | undefined, release: boolean, options: Ref<RunOptions>): Promise<i64> {
+  let problems: string[] = [];
+  const picked = testFilesFor(fishFiles(dir, problems), arg);
+  for (const message of problems) console.error(message.replace(/^fishc fmt/, "fishc test"));
+  if (typeof picked === "string") {
+    console.error(picked);
+    return 1;
+  }
+  const files = picked.files;
+  const wanted = picked.filter;
+  let quiet = options.clone();
+  quiet.quiet = true;
+  const out = join(mkdtempSync(join(tmpdir(), "fishc-mutate-")), "tests");
+  try {
+    const code = await mutating(fresh, dir, out, files, wanted, release, quiet);
+    rmSync(dirname(out), { recursive: true, force: true });
+    return code;
+  } catch (e) {
+    rmSync(dirname(out), { recursive: true, force: true });
+    throw e;
+  }
+}
+
+/** @throws {Error | IoError | JsonError} */
+async function mutating(fresh: () => BuildSession, dir: string, out: string, files: Ref<string[]>, wanted: string | undefined, release: boolean, options: Ref<RunOptions>): Promise<i64> {
+  try {
+    const first = await mutantRun(fresh(), dir, out, files, wanted, release, options, undefined);
+    if (first < 0) {
+      if (wanted === undefined) console.log("no tests found");
+      else console.error(`fishc test: no test's name contains '${wanted!}'`);
+      return wanted === undefined ? 0 : 1;
+    }
+    if (first > 1) return first;
+    if (first !== 0) {
+      console.error("fishc test --mutate: the tests fail before anything is mutated; make 'fishc test' pass first");
+      return 1;
+    }
+  } catch (e) {
+    if (!(e instanceof CompileError)) throw e;
+    console.error(painted(e, relative(process.cwd(), join(dir, MANIFEST)), ""));
+    return 1;
+  }
+  let killed = 0;
+  let survived = 0;
+  let broken = 0;
+  for (const f of files) {
+    const real = realpathSync(f);
+    const src = readFileSync(f, "utf8");
+    const shown = relative(process.cwd(), f);
+    for (const m of mutantsIn(src)) {
+      const text = mutated(src, m);
+      let code: i64 = 0;
+      try {
+        code = await mutantRun(fresh(), dir, out, files, wanted, release, options, (path: string): string | undefined => (sameFile(path, real) ? text : undefined));
+      } catch (e) {
+        if (!(e instanceof CompileError)) throw e;
+        broken++;
+        continue;
+      }
+      if (code > 1) return code;
+      if (code !== 0) {
+        killed++;
+        continue;
+      }
+      survived++;
+      const at = locate(src, m.start);
+      console.log(`survived ${shown}:${at.line}:${at.col}: ${m.what}`);
+    }
+  }
+  const tried = killed + survived;
+  const score = tried === 0 ? "" : `; ${(killed * 100) / tried}% caught`;
+  console.log(`${killed} killed, ${survived} survived${broken > 0 ? `, ${broken} didn't compile` : ""}${score}`);
+  return survived > 0 ? 1 : 0;
+}
+
+// Builds the tests at `out`, `read` giving a mutant's text, and runs those `wanted` picks, or all of
+// them. Gives the run's exit code, 1 when a test failed, or -1 when no test was picked.
+/** @throws {CompileError | Error | IoError | JsonError} */
+async function mutantRun(session: BuildSession, dir: string, out: string, files: Ref<string[]>, wanted: string | undefined, release: boolean, options: Ref<RunOptions>, read: ((path: string) => string | undefined) | undefined): Promise<i64> {
+  const built = buildTests(session, dir, files, out, release, false, wanted, options.docs, false, false, read);
+  const chosen = wanted === undefined ? built.tests.clone() : built.tests.filter((t) => t.name.includes(wanted));
+  if (chosen.length === 0) return -1;
+  stageSnapshots(snapshotsOf(out), chosen);
+  let running = new Set<i32>();
+  let times = new Map<string, f64>();
+  let failing = new Set<usize>();
+  const code = await Promise.race([runTests(running, out, chosen, dir, options, built.ran, times, failing), signalled("SIGINT", 130), signalled("SIGTERM", 143)]);
+  stopTests(running);
+  return code;
+}
+
+function sameFile(path: string, real: string): boolean {
+  try {
+    return realpathSync(path) === real;
+  } catch (_e) {
+    return false;
+  }
 }
 
 // Runs the tests of the package at `dir` whose name holds `filter`, or every test of the file
@@ -3800,6 +3906,7 @@ async function main(): Promise<void> {
           seeds: { type: "string" },
           "no-doc": { type: "boolean" },
           coverage: { type: "boolean" },
+          mutate: { type: "boolean" },
           "coverage-reporter": { type: "string" },
           "show-output": { type: "boolean" },
           flag: { type: "string", multiple: true },
@@ -4158,7 +4265,7 @@ async function main(): Promise<void> {
   if (command === "test") {
     // Tests are built to unwind, so `--panic=abort` is refused rather than ignored.
     const usage = usageOf("test");
-    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "coverage" && k !== "coverage-reporter" && k !== "debug" && k !== "out" && k !== "show-output" && k !== "offline" && k !== "shard" && k !== "repeat" && k !== "failed" && k !== "fail-on-skip" && k !== "update" && k !== "comptime-steps" && k !== "comptime-depth") || values.panic !== "unwind" || (values.watch === true && (values.interpret === true || values.shard !== undefined))) fail(usage);
+    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "coverage" && k !== "coverage-reporter" && k !== "mutate" && k !== "debug" && k !== "out" && k !== "show-output" && k !== "offline" && k !== "shard" && k !== "repeat" && k !== "failed" && k !== "fail-on-skip" && k !== "update" && k !== "comptime-steps" && k !== "comptime-depth") || values.panic !== "unwind" || (values.watch === true && (values.interpret === true || values.shard !== undefined))) fail(usage);
     // A debug build is made for a debugger to run, so it takes only where it goes and the release flag.
     const debugging = values.debug === true || values.out !== undefined;
     if (debugging && (values.debug !== true || values.out === undefined || flags.some((k) => k !== "panic" && k !== "release" && k !== "debug" && k !== "out" && k !== "flag" && k !== "offline"))) fail(usage);
@@ -4168,6 +4275,10 @@ async function main(): Promise<void> {
     if (reporter !== undefined && reporter !== "text" && reporter !== "lcov") fail(`fishc test: --coverage-reporter is 'text' or 'lcov', not '${reporter}'`);
     if (values.coverage === true && (values.watch === true || values.interpret === true)) fail("fishc test: --coverage counts a native build's run; it can't be given with --watch or --interpret");
     if (values.coverage === true) options.coverage = reporter === "lcov" ? "lcov" : "text";
+    // Each mutant is a fresh native build of the same tests, so modes that change which tests run or
+    // how are refused rather than half applied.
+    const alone = ["watch", "interpret", "coverage", "sim", "repeat", "failed", "shard", "update", "debug", "out"];
+    if (values.mutate === true && flags.some((k) => alone.includes(k))) fail("fishc test: --mutate runs the tests against each mutant of the code; it can't be given with --watch, --interpret, --coverage, --sim, --repeat, --failed, --shard, --update or -g");
     if (values["no-doc"] === true) options.docs = false;
     if (values.timeout !== undefined) options.timeout = wholeNumber(values.timeout) ?? fail(`fishc test: --timeout takes a whole number of milliseconds above 0, not '${values.timeout}'`);
     if (values.jobs !== undefined) options.jobs = wholeNumber(values.jobs) ?? fail(`fishc test: --jobs takes a whole number of tests above 0, not '${values.jobs}'`);
@@ -4197,6 +4308,10 @@ async function main(): Promise<void> {
     if (values.watch === true) {
       const watched = await watchTests(sessionFor, dirname(found!), file, values.release === true, options);
       process.exit(watched);
+    }
+    if (values.mutate === true) {
+      const mutants = await mutatePackage(sessionFor, dirname(found!), file, values.release === true, options);
+      process.exit(mutants);
     }
     const code = await testPackage(sessionFor(), dirname(found!), file, values.release === true, options);
     process.exit(code);
