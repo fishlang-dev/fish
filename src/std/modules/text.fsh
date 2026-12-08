@@ -126,3 +126,95 @@ export function closest(word: string, candidates: Ref<string[]>): string | null 
   }
   return best;
 }
+
+// Text split into lines at "\r\n", "\n" or "\r", without the breaks; a break at the very end
+// starts no further line, and empty text has none.
+export function splitLines(text: string): string[] {
+  if (text.length === 0) return [];
+  let lines = text.split(/\r\n|\r|\n/);
+  if (lines.length > 1 && lines[lines.length - 1].length === 0) lines.pop();
+  return lines;
+}
+
+// The columns a code point takes in a terminal: 2 for East Asian wide and fullwidth characters
+// and emoji, 0 for combining marks, joiners and variation selectors, 1 otherwise, as wcwidth and
+// npm's string-width count them.
+function columns(c: i64): i64 {
+  if (c === 0x200B || c === 0x200C || c === 0x200D || c === 0x2060 || c === 0xFEFF || (c >= 0xFE00 && c <= 0xFE0F) || (c >= 0x0300 && c <= 0x036F) || (c >= 0x1AB0 && c <= 0x1AFF) || (c >= 0x1DC0 && c <= 0x1DFF) || (c >= 0x20D0 && c <= 0x20FF) || (c >= 0xFE20 && c <= 0xFE2F) || (c >= 0xE0100 && c <= 0xE01EF)) return 0;
+  if ((c >= 0x1100 && c <= 0x115F) || (c >= 0x2E80 && c <= 0x303E) || (c >= 0x3041 && c <= 0x33FF) || (c >= 0x3400 && c <= 0x4DBF) || (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0xA000 && c <= 0xA4CF) || (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0xFF00 && c <= 0xFF60) || (c >= 0xFFE0 && c <= 0xFFE6) || (c >= 0x1F300 && c <= 0x1F64F) || (c >= 0x1F900 && c <= 0x1F9FF) || (c >= 0x1FA70 && c <= 0x1FAFF) || (c >= 0x20000 && c <= 0x3FFFD)) return 2;
+  return 1;
+}
+
+// The columns text takes in a terminal, each character counted as `columns` counts it.
+export function displayWidth(text: string): i64 {
+  let width: i64 = 0;
+  for (const c of text) width += columns(c.codePointAt(0)! as i64);
+  return width;
+}
+
+// Text wrapped to lines of at most `width` columns, breaking at spaces and counting columns as
+// displayWidth does. Line breaks already there are kept, and so is each line's leading
+// indentation. A word wider than the width stands on a line of its own, or is cut at the width
+// when `hard` is set.
+export function wrap(text: string, width: i64, options?: { hard?: boolean }): string {
+  const hard = options?.hard ?? false;
+  let out: string[] = [];
+  for (const line of splitLines(text)) {
+    const trimmed = line.trimStart();
+    const indent = line.slice(0, (line.length - trimmed.length) as i64);
+    let current = indent.clone();
+    let used = displayWidth(indent);
+    let empty = true;
+    for (const word of trimmed.split(" ")) {
+      if (word.length === 0) continue;
+      let rest = word.clone();
+      let size = displayWidth(rest);
+      if (!empty && used + 1 + size > width) {
+        out.push(current);
+        current = indent.clone();
+        used = displayWidth(indent);
+        empty = true;
+      }
+      while (hard && used + size > width && size > 0) {
+        // Cut the word at the columns left, keeping at least one character on the line.
+        let head = "";
+        let headSize: i64 = 0;
+        for (const c of rest) {
+          const w = columns(c.codePointAt(0)! as i64);
+          if (headSize > 0 && used + headSize + w > width) break;
+          head += c;
+          headSize += w;
+        }
+        out.push(current + head);
+        rest = rest.slice(head.length as i64);
+        size -= headSize;
+        current = indent.clone();
+        used = displayWidth(indent);
+      }
+      if (rest.length === 0) continue;
+      current += empty ? rest : " " + rest;
+      used += empty ? size : 1 + size;
+      empty = false;
+    }
+    out.push(current);
+  }
+  return out.join("\n");
+}
+
+// Text with the indentation every non-blank line shares removed, as npm's dedent and ts-dedent
+// remove it: a first line that is only a line break and a last line of only whitespace are
+// dropped, and blank lines are left empty.
+export function dedent(text: string): string {
+  let lines = splitLines(text);
+  if (lines.length > 1 && lines[0].trim().length === 0) lines.shift();
+  if (lines.length > 1 && lines[lines.length - 1].trim().length === 0) lines.pop();
+  let shared = -1;
+  for (const line of lines) {
+    if (line.trim().length === 0) continue;
+    const indent = (line.length - line.trimStart().length) as i64;
+    if (shared < 0 || indent < shared) shared = indent;
+  }
+  let out: string[] = [];
+  for (const line of lines) out.push(line.trim().length === 0 ? "" : line.slice(shared < 0 ? 0 : shared));
+  return out.join("\n");
+}
