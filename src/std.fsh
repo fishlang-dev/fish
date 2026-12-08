@@ -36,6 +36,13 @@ const METRICS = readText("src/std/metrics.fsh");
 // The hooks serve calls from METRICS, as stubs, in a program that serves without std:metrics.
 const METRICS_NONE = readText("src/std/metrics-none.fsh");
 
+// Error reports to a Sentry-compatible endpoint, in a program that imports std:sentry, whose
+// module wraps them; serve reports its handlers' panics and uncaught errors through them.
+const ERRORS = readText("src/std/errors.fsh");
+
+// The hooks serve calls from ERRORS, as stubs, in a program that serves without std:sentry.
+const ERRORS_NONE = readText("src/std/errors-none.fsh");
+
 // fetch, whose URLs the URL library's parser reads.
 const FETCH = readText("src/std/fetch.fsh");
 
@@ -357,6 +364,9 @@ export const STD_MODULES: Record<string, string> = {
   // Prometheus counters, gauges and histograms, imported as std:metrics, over METRICS's state.
   metrics: readText("src/std/modules/metrics.fsh"),
   trace: readText("src/std/modules/trace.fsh"),
+  // Error reports to a Sentry-compatible endpoint, as @sentry/node's init, captureException and
+  // captureMessage, imported as std:sentry.
+  sentry: readText("src/std/modules/sentry.fsh"),
   // CPU and heap profiles served in pprof's format by a --profile or --heap-profile build, behind
   // FISH_PPROF_TOKEN, imported as std:pprof.
   pprof: readText("src/std/modules/pprof.fsh"),
@@ -403,7 +413,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "secret", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "pprof", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "async", "encoding", "text", "kafka", "nats", "mqtt", "mongodb", "amqp", "mysql", "db"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "secret", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "pprof", "sentry", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "async", "encoding", "text", "kafka", "nats", "mqtt", "mongodb", "amqp", "mysql", "db"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
@@ -481,7 +491,7 @@ const PLATFORM_DEV = readText("src/std/platform-dev.fsh");
 // the handlers loaded last. The fishdev_host_* functions are the host's C glue.
 const DEV_HOST = readText("src/std/dev-host.fsh");
 
-export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + METRICS + METRICS_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + DATE_ZONES + DATE_ZONES_NONE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP + BLACK_BOX;
+export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + METRICS + METRICS_NONE + ERRORS + ERRORS_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + DATE_ZONES + DATE_ZONES_NONE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP + BLACK_BOX;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -496,7 +506,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // Each of std's sections, in the order STD_SOURCE joins them, parsed only when needed.
   let sections: Part[] = [];
   let from: usize = 0;
-  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, METRICS, METRICS_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, DATE_ZONES, DATE_ZONES_NONE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP, BLACK_BOX]) {
+  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, METRICS, METRICS_NONE, ERRORS, ERRORS_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, DATE_ZONES, DATE_ZONES_NONE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP, BLACK_BOX]) {
     sections.push({ index: sections.length, start: from, end: from + text.length, loaded: false, statements: [] });
     from += text.length;
   }
@@ -507,6 +517,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   let noSpans = sections.shift()!;
   let metering = sections.shift()!;
   let noMetering = sections.shift()!;
+  let reporting = sections.shift()!;
+  let noReporting = sections.shift()!;
   let fetching = sections.shift()!;
   let served = sections.shift()!;
   let core = sections.shift()!;
@@ -569,10 +581,12 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // path rules.
   // The std:trace module's code names __traceOn, and what it wraps is sent through Http1.
   const devHostUsed = uses(compilation, seen, devHost, ["__devHost"]);
-  const httpUsed = devHostUsed || uses(compilation, seen, http, [...HTTP_NAMES, "__traceOn", "__logOn"]);
+  const httpUsed = devHostUsed || uses(compilation, seen, http, [...HTTP_NAMES, "__traceOn", "__logOn", "__errorsCapture"]);
   // std:metrics' module names __metricsRender, and its handler a Response.
   const metered = uses(compilation, seen, metering, ["__metricsRender"]);
-  const fetchUsed = httpUsed && (lambdaBuild || uses(compilation, seen, fetching, ["fetch"]));
+  // std:sentry's module names __errorsCapture, whose reports go out through fetch.
+  const reported = uses(compilation, seen, reporting, ["__errorsCapture"]);
+  const fetchUsed = httpUsed && (lambdaBuild || reported || uses(compilation, seen, fetching, ["fetch"]));
   // Only a program that serves or imports std:trace can have a span open, so only it gets the
   // hooks that record spans; every other one gets their stubs.
   const traced = httpUsed && (devHostUsed || uses(compilation, seen, http, ["serve", "__traceOn"]));
@@ -614,6 +628,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   }
   if (metered) take(compilation, chosen, metering);
   else if (httpUsed) take(compilation, chosen, noMetering);
+  if (reported) take(compilation, chosen, reporting);
+  else if (httpUsed) take(compilation, chosen, noReporting);
   if (devHostUsed) take(compilation, chosen, devHost);
   if (fetchUsed) take(compilation, chosen, fetching);
   // std:postgres, std:mysql and std:sqlite's code calls __traceQuery.
