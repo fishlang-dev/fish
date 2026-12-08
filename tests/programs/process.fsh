@@ -300,3 +300,29 @@ function main(): void throws IoError {
   const { soft, hard } = getResourceLimit("cpu");
   console.log(soft === 3600 && hard >= 3600);
 }
+// case: process_set_user_not_root
+// The suite never runs as root, so initgroups refuses before anything changes.
+// expect: EPERM initgroups
+// expect: ERR_UNKNOWN_CREDENTIAL User identifier does not exist: no-such-fish-user
+function main(): void {
+  try {
+    process.setUser("nobody");
+    console.log("changed");
+  } catch (e) {
+    console.log(e.code, e.syscall);
+  }
+  try {
+    process.setUser("no-such-fish-user");
+  } catch (e) {
+    console.log(e.code, e.message);
+  }
+}
+// case: process_set_user_after_spawn
+// A task besides main would run under a half-changed identity.
+// panic: process.setUser must run before any other task is spawned
+import { setUser } from "node:process";
+async function main(): Promise<void> throws IoError {
+  const h = spawn(async () => 1);
+  setUser("nobody");
+  console.log(await h);
+}
