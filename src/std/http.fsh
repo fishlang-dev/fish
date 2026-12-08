@@ -1269,13 +1269,15 @@ type ServeInfo = { hostname: string; port: i64 };
 // the server in a Server header on every response a handler makes that doesn't set its own.
 // limits caps what one HTTP/1 request's handler and the tasks it spawns may allocate, spawn
 // besides the handler and spend polling: going over aborts req.signal and answers 503, or 429
-// for tasks, in place of the handler's response.
-type ServeOptions = { port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; headerTimeout?: i64; idleTimeout?: i64; trace?: boolean; restart?: boolean; trustProxy?: string[]; server?: string; limits?: { maxRequestBytes?: i64; maxRequestTasks?: i64; maxRequestCpuMs?: i64 } };
+// for tasks, in place of the handler's response. maxConnections caps the connections served at
+// once: one accepted past it is answered 503 with Retry-After and closed, so a server under load
+// sheds new clients quickly rather than queueing them.
+type ServeOptions = { port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; headerTimeout?: i64; idleTimeout?: i64; trace?: boolean; restart?: boolean; trustProxy?: string[]; server?: string; limits?: { maxRequestBytes?: i64; maxRequestTasks?: i64; maxRequestCpuMs?: i64 }; maxConnections?: i64 };
 type ServeHandler = (req: Request) => Promise<Response>;
 // What serve's options settle for each connection, under a name no program can write.
 // peer is the connection's peer address, set as each connection starts. A request budget's
-// limits are 0 for none.
-type __serveLimits = { maxBodySize: i64; headerTimeout: i64; idleTimeout: i64; secure: boolean; trace: boolean; trustProxy: __ipRange[]; peer: string; server: string; requestBytes: i64; requestTasks: i64; requestCpuMs: i64 };
+// limits, and maxConnections, are 0 for none.
+type __serveLimits = { maxBodySize: i64; headerTimeout: i64; idleTimeout: i64; secure: boolean; trace: boolean; trustProxy: __ipRange[]; peer: string; server: string; requestBytes: i64; requestTasks: i64; requestCpuMs: i64; maxConnections: i64 };
 // A router's internal names take forms no program can write, so a program's own never hides
 // the HTTP library.
 type __routerNext = (req: Request) => Promise<Response>;
@@ -1354,6 +1356,8 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
     requestTasks = Http1.limit(asked.maxRequestTasks, "maxRequestTasks", "tasks");
     requestCpuMs = Http1.limit(asked.maxRequestCpuMs, "maxRequestCpuMs", "milliseconds");
   }
+  const most = options.maxConnections;
+  if (most !== null && most <= 0) throw new IoError("serve's maxConnections is " + String(most) + ", but it must be positive; give it in connections");
   // A 128 MiB body limit, a 10 second idle timeout, and a minute for a request's head.
   const limits: __serveLimits = {
     maxBodySize: Http1.option(options.maxBodySize, 134217728, "maxBodySize", "bytes"),
@@ -1367,6 +1371,7 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
     requestBytes: requestBytes,
     requestTasks: requestTasks,
     requestCpuMs: requestCpuMs,
+    maxConnections: most ?? 0,
   };
   if (Http1.hasBreak(limits.server)) throw new IoError("serve's server option holds a line break, which can't go in a header");
   const restart = options.restart === true;
@@ -1416,6 +1421,10 @@ async function __serveAccept(listener: TlsListener, boxed: ServeHandler, host: s
     while (true) {
       try {
         const conn = await open.accept(stop.clone());
+        if (limits.maxConnections > 0 && live.count.load() >= limits.maxConnections) {
+          spawn(Http1.shed(conn));
+          continue;
+        }
         live.count.add(1);
         spawn(Http1.tracked(conn, boxed.clone(), host, stop.clone(), live.clone(), limits.clone()));
       } catch (e) {
@@ -3141,6 +3150,20 @@ class Http1 {
     res.status = 206;
     res.headers.set("content-range", "bytes " + String(start) + "-" + String(end) + "/" + String(length));
     res.__setBody(bytes);
+  }
+
+  // Answers a connection past serve's maxConnections with a 503, once its request has arrived or a
+  // second has passed: closing on a request not yet read would reset the connection, and the
+  // client could lose the answer.
+  static async shed(conn: TcpStream): Promise<void> {
+    try {
+      await conn.read(16384, AbortSignal.timeout(1000));
+    } catch (e) {}
+    try {
+      let res = new Response("Service Unavailable\n", { status: 503 });
+      res.headers.set("retry-after", "1");
+      await Http1.send(conn, res, false, true, "HTTP/1.1");
+    } catch (e) {}
   }
 
   // Answers a request the server won't serve, and ends the connection.
