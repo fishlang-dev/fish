@@ -815,6 +815,14 @@ test("kysely is replaced by std:query", () => {
   done(dir);
 });
 
+test("kysely-codegen is replaced by fishc db pull", () => {
+  const dir = project([["package.json", '{"dependencies":{"kysely-codegen":"0.17"}}'], ["a.ts", "const x = 1;\n"]]);
+  const d = depsOf(dir);
+  same(countsOf(d), "std 1, planned 0, native 0, pure 0, unknown 0", "the counts");
+  list(equivalents(d), ["fishc db pull, writing a DB type from a live Postgres or SQLite schema false"], "the equivalents");
+  done(dir);
+});
+
 test("the OpenTelemetry packages are replaced by std's std:trace module", () => {
   const dir = project([["package.json", '{"dependencies":{"@opentelemetry/api":"1","@opentelemetry/sdk-node":"0.57","@opentelemetry/exporter-trace-otlp-http":"0.57","@opentelemetry/instrumentation-http":"0.57","@opentelemetry/instrumentation-pg":"0.50"}}'], ["a.ts", "const x = 1;\n"]]);
   const d = depsOf(dir);

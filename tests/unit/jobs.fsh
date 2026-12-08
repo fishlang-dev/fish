@@ -2,8 +2,7 @@
 // retries and dead letters, a lease running out, and four pools racing for 200 jobs, each claimed
 // once through FOR UPDATE SKIP LOCKED. tests/programs/jobs.fsh covers SQLite's SqliteQueue.
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { built, freePort, removed, same, scratch, text } from "./support.fsh";
+import { built, freePort, pgBin, removed, same, scratch, text } from "./support.fsh";
 
 function againstPostgres(): string {
   return `import { Pool, PostgresError, PostgresQueue, RowError } from "std:postgres";
@@ -92,13 +91,6 @@ async function main(): Promise<void> throws PostgresError | RowError | IoError |
   if (left !== null) console.log("left", left.n);
 }
 `;
-}
-
-// Where Postgres's binaries are: Homebrew's postgresql@17, else the directory of initdb on PATH.
-function pgBin(): string {
-  if (existsSync("/opt/homebrew/opt/postgresql@17/bin/initdb")) return "/opt/homebrew/opt/postgresql@17/bin";
-  const found = text(spawnSync("sh", ["-c", "command -v initdb"]).stdout).trim();
-  return found === "" ? "" : found.slice(0, found.lastIndexOf("/") as i64);
 }
 
 test("a real Postgres: claimed in order, retried, dead-lettered, and each job claimed once by racing pools", () => {

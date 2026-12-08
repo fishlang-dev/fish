@@ -30,7 +30,7 @@ import { BROTLI_NATIVE, brotliStub, NATIVE, SQLITE_NATIVE, TLS_NATIVE, tlsStub, 
 import { objectOf } from "./macho.fsh";
 import { cachedObjects, files, MATH_RUNTIME, NATIVE_UNIT, mathObjects, mathObjectsAsync, mathUnits, objectAsync, objectPath, sourceRoot, type BuildSession, type Unit } from "./mathlib.fsh";
 import { RUNTIME } from "./runtime.fsh";
-import { copyTarget, dockerfile, isBareMetal, dockerfilePath, findBrotli, findFuzzerClang, findOpenSsl, fuzzerTarget, hostTarget, hostTriple, forTarget, instrumented, isLambda, isWasm, isWindows, linkerFlags, PGO_INSTRUMENT, reproducibleFlags, pgoUse, resolveTarget, sanitizedTarget, sizeTarget, staticTarget, threading, withFlags, type Container, type Target } from "./target.fsh";
+import { cacheDir, copyTarget, dockerfile, isBareMetal, dockerfilePath, findBrotli, findFuzzerClang, findOpenSsl, fuzzerTarget, hostTarget, hostTriple, forTarget, instrumented, isLambda, isWasm, isWindows, linkerFlags, PGO_INSTRUMENT, reproducibleFlags, pgoUse, resolveTarget, sanitizedTarget, sizeTarget, staticTarget, threading, withFlags, type Container, type Target } from "./target.fsh";
 import { browserFiles, loader } from "./wasi.fsh";
 import { zipped } from "./serverless.fsh";
 import { type Excluded, fishFiles, formatPaths, formatStdin, rewrite } from "./fmt.fsh";
@@ -76,6 +76,7 @@ import { jsModule, type JsModule } from "./jsgen.fsh";
 import { listening, nextChanges, received, SETTLE_MS, snapshot, watchedFiles, watchProgram, type Rebuilt } from "./watch.fsh";
 import { develop, HANDLERS_C, HOST_C, hostSource, stateShapes, type Handlers } from "./dev.fsh";
 import { cachedScript, keepScript, scriptBuildPath } from "./scripts.fsh";
+import { dialectOf, PULL_PROGRAM, tableTypes, type DbColumn } from "./dbpull.fsh";
 import { type Kept } from "./incremental.fsh";
 import { checkedProgram, checkedSource, Queries, type Prepared } from "./queries.fsh";
 import { astDump, typesDump } from "./dumps.fsh";
@@ -3589,27 +3590,62 @@ function ranProgram(binary: string, args: Ref<string[]>): i64 {
   return ran.exitCode ?? 128 + (found === undefined ? 0 : found[1]);
 }
 
-// `fishc script.fsh args...`: the cached binary when the script, what it imports and fishc are all
-// as they were when it was built, else a fresh build kept for the next run.
+// The cached binary for `script` when the script, what it imports and fishc are all as they were
+// when it was built, else a fresh build kept for the next run; undefined, with why printed, when it
+// doesn't build.
+/** @throws {IoError} */
+function scriptBinary(script: string): string | undefined {
+  const cached = cachedScript(script);
+  if (cached !== undefined) return cached;
+  let temp = "";
+  try {
+    temp = scriptBuildPath(script);
+    let looked: string[] = [];
+    const made = built(sessionWith(false, false, false), script, temp, false, "unwind", [], hostTarget(), false, false, looked);
+    for (const w of made.warnings) console.error(painted(w, script, readFileSync(script, "utf8"), "warning"));
+    return keepScript(script, temp, looked);
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, script, readFileSync(script, "utf8")));
+    else console.error((e as { message: string }).message);
+    if (temp !== "") rmSync(temp, { force: true });
+    return undefined;
+  }
+}
+
+// `fishc script.fsh args...`, from the cached binary when it is current.
 /** @throws {IoError} */
 function runScript(script: string, args: Ref<string[]>): i64 {
-  let binary = cachedScript(script);
-  if (binary === undefined) {
-    let temp = "";
-    try {
-      temp = scriptBuildPath(script);
-      let looked: string[] = [];
-      const made = built(sessionWith(false, false, false), script, temp, false, "unwind", [], hostTarget(), false, false, looked);
-      for (const w of made.warnings) console.error(painted(w, script, readFileSync(script, "utf8"), "warning"));
-      binary = keepScript(script, temp, looked);
-    } catch (e) {
-      if (e instanceof CompileError) console.error(painted(e, script, readFileSync(script, "utf8")));
-      else console.error((e as { message: string }).message);
-      if (temp !== "") rmSync(temp, { force: true });
-      return 1;
-    }
+  const binary = scriptBinary(script);
+  return binary === undefined ? 1 : ranProgram(binary!, args);
+}
+
+// `fishc db pull`: the tables of the database `url` names as Fish types, printed or written to
+// `out`. The program reading them is kept under the cache, so only the first pull builds it.
+/** @throws {IoError} */
+function dbPull(url: string, out: string | undefined): never {
+  const dialect = dialectOf(url);
+  if (dialect === "sqlite" && !existsSync(url)) fail(`fishc db pull: there's no SQLite database at '${url}'; give the path of one, or a postgres:// URL`);
+  const script = join(cacheDir(), "db", "pull.fsh");
+  try {
+    mkdirSync(dirname(script), { recursive: true });
+    if (!existsSync(script) || readFileSync(script, "utf8") !== PULL_PROGRAM) writeFileSync(script, PULL_PROGRAM);
+  } catch (e) {
+    fail(`fishc db pull: can't write the program that reads the database: ${(e as { message: string }).message}`);
   }
-  return ranProgram(binary!, args);
+  const binary = scriptBinary(script);
+  if (binary === undefined) fail("fishc db pull: the program that reads the database didn't build");
+  const ran = Bun.spawnSync([binary!, url], { stdout: "pipe", stderr: "pipe" });
+  const decoder = new TextDecoder();
+  if (ran.exitCode !== 0) fail(`fishc db pull: ${decoder.decode(ran.stderr).trim()}`);
+  let source = "";
+  try {
+    source = tableTypes(dialect, JSON.parse<DbColumn[]>(decoder.decode(ran.stdout)));
+    if (out === undefined) process.stdout.write(source);
+    else writeFileSync(out!, source);
+  } catch (e) {
+    fail(`fishc db pull: ${(e as { message: string }).message}`);
+  }
+  return process.exit(0);
 }
 
 /** @throws {Error | IoError | JsonError} */
@@ -3942,6 +3978,10 @@ async function main(): Promise<void> {
       fail(`fishc heap diff: ${e.message}`);
     }
     process.exit(0);
+  }
+  if (command === "db") {
+    if (positionals.length !== 3 || positionals[1] !== "pull" || flags.some((k) => k !== "panic" && k !== "out")) fail(usageOf("db"));
+    dbPull(positionals[2]!, values.out);
   }
   if (command === "bind") {
     if (positionals.length < 3 || positionals[1] !== "c" || flags.some((k) => k !== "panic" && k !== "out")) fail(usageOf("bind"));
