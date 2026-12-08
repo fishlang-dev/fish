@@ -213,9 +213,9 @@ export function writtenFields(t: Ref<TypeNode>, decls: Ref<Declarations>, who: s
 }
 
 // A command of `parseArgs<T>()` over a union: its name, the field naming it, its other fields,
-// the member as written and where its help's doc comment ends. T that isn't a union is one
+// the member as written, and where the doc comments of its tag field and its alias end. T that isn't a union is one
 // command with no name or field.
-export type Command = { name: string; tag: string; members: TypeMember[]; type: TypeNode; docAt: usize };
+export type Command = { name: string; tag: string; members: TypeMember[]; type: TypeNode; docAt: usize; aliasAt: usize };
 
 function commandRefused(what: string, start: usize, end: usize): CompileError {
   return new CompileError("E0504", `'parseArgs<T>()' over a union reads ${what}`, start, end);
@@ -239,7 +239,7 @@ export function writtenCommands(t: Ref<TypeNode>, decls: Ref<Declarations>): Com
   }
   let out: Command[] = [];
   if (union.kind !== "union") {
-    out.push({ name: "", tag: "", members: writtenFields(t, decls), type: cloneTypeNode(t), docAt: 0 });
+    out.push({ name: "", tag: "", members: writtenFields(t, decls), type: cloneTypeNode(t), docAt: 0, aliasAt: 0 });
     return out;
   }
   for (const m of union.types) {
@@ -261,7 +261,12 @@ export function writtenCommands(t: Ref<TypeNode>, decls: Ref<Declarations>): Com
     if (out.length > 0 && out[0]!.tag !== tag) throw commandRefused(`commands all named by the same field; this one uses '${tag}', not '${out[0]!.tag}'`, m.start, m.end);
     if (!/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(name)) throw commandRefused(`commands named in lowercase kebab-case, like "add-file"; '${name}' isn't`, m.start, m.end);
     if (out.some((c) => c.name === name)) throw commandRefused(`each command once; '${name}' is given twice`, m.start, m.end);
-    out.push({ name, tag, members: rest, type: cloneTypeNode(m), docAt });
+    let aliasAt: usize = 0;
+    if (m.kind === "ref") {
+      const alias = decls.aliases.get(m.name);
+      if (alias !== undefined) aliasAt = alias.start;
+    }
+    out.push({ name, tag, members: rest, type: cloneTypeNode(m), docAt, aliasAt });
   }
   return out;
 }
@@ -341,6 +346,12 @@ function typedRead(ids: Mut<Ids>, e: Ref<Call>, members: Ref<TypeMember[]>, file
   return { call, inner: inner! };
 }
 
+// A command's line of help: its tag field's doc comment, or its alias's.
+function commandDoc(files: Ref<Compilation["files"]>, c: Ref<Command>): string {
+  const own = docBefore(files, c.docAt);
+  return own !== "" || c.aliasAt === 0 ? own : docBefore(files, c.aliasAt);
+}
+
 // Help lines as two aligned columns.
 function columns(lines: Ref<[string, string][]>): string {
   const width = lines.reduce((w, l) => Math.max(w, l[0].length as i64), 0 as i64);
@@ -372,7 +383,7 @@ export function typedParseArgs(ids: Mut<Ids>, e: Ref<Call>, commands: Ref<Comman
     const cond: Expr = respanExpr(parseExpression(`i === ${reads.length - 1}`, ids), e);
     chain = { id: nextId(ids), kind: "conditional", cond, then: reads.pop()!, else: chain, start: e.start, end: e.end };
   }
-  let lines: [string, string][] = commands.map((c): [string, string] => [c.name, docBefore(files, c.docAt)]);
+  let lines: [string, string][] = commands.map((c): [string, string] => [c.name, commandDoc(files, c)]);
   const usage = ` <command> [options]\n\nCommands:\n${columns(lines)}\n\nOptions:\n${columns([["-h, --help", "Show this help"]])}`;
   const names = commands.map((c) => JSON.stringify(c.name)).join(", ");
   let call: Expr = respanExpr(parseExpression(`commands(${JSON.stringify(usage)}, [${names}], (i: i64, rest: string[]): Placeholder => 0)`, ids), e);

@@ -84,12 +84,12 @@ function main() {
 }
 // case: parse_args_commands_help
 // args: "--help"
-// expect: Usage: parse_args_commands_help <command> [options]
-// expect:
+// expect: Usage: parse_args_typed.fsh_parse_args_commands_help <command> [options]
+// expect: 
 // expect: Commands:
 // expect:   add          Add a file.
 // expect:   remove-many  Remove files.
-// expect:
+// expect: 
 // expect: Options:
 // expect:   -h, --help  Show this help
 import { parseArgs } from "node:util";
@@ -102,8 +102,8 @@ function main() {
 // case: parse_args_commands_command_help
 // args: "add"
 // args: "--help"
-// expect: Usage: parse_args_commands_command_help add [options]
-// expect:
+// expect: Usage: parse_args_typed.fsh_parse_args_commands_command_help add [options]
+// expect: 
 // expect: Options:
 // expect:   --name <text>  The file's name.
 // expect:   -h, --help     Show this help
@@ -119,8 +119,8 @@ function main() {
 // case: parse_args_commands_missing
 // exit: 2
 // stderr: error: missing command
-// stderr:
-// stderr: Usage: parse_args_commands_missing <command> [options]
+// stderr: 
+// stderr: Usage: parse_args_typed.fsh_parse_args_commands_missing <command> [options]
 import { parseArgs } from "node:util";
 function main() {
   const c = parseArgs<{ command: "add" } | { command: "remove" }>();
@@ -139,8 +139,8 @@ function main() {
 // args: "x"
 // exit: 2
 // stderr: error: --port takes an integer from 0 to 65535, not 'x'
-// stderr:
-// stderr: Usage: parse_args_commands_bad_option add [options]
+// stderr: 
+// stderr: Usage: parse_args_typed.fsh_parse_args_commands_bad_option add [options]
 import { parseArgs } from "node:util";
 function main() {
   const c = parseArgs<{ command: "add"; port: u16 } | { command: "remove" }>();
