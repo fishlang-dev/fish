@@ -362,10 +362,98 @@ async function main(): Promise<void> throws IoError | AbortError {
   const back = await mine.text();
   for (const line of back.split("\n")) if (line.startsWith("accept")) console.log("own " + line);
 }
+// case: fetch_redirect
+// expect: get: 200 true http://127.0.0.1:PORT/b GET http://127.0.0.1:PORT/b body= type=- auth=-
+// expect: 301 post: 200 true http://127.0.0.1:PORT/b GET http://127.0.0.1:PORT/b body= type=- auth=-
+// expect: 302 post: 200 true http://127.0.0.1:PORT/b GET http://127.0.0.1:PORT/b body= type=- auth=-
+// expect: 303 post: 200 true http://127.0.0.1:PORT/b GET http://127.0.0.1:PORT/b body= type=- auth=-
+// expect: 307 post: 200 true http://127.0.0.1:PORT/b POST http://127.0.0.1:PORT/b body=q type=text/plain auth=-
+// expect: 308 post: 200 true http://127.0.0.1:PORT/b POST http://127.0.0.1:PORT/b body=q type=text/plain auth=-
+// expect: 301 put: 200 true http://127.0.0.1:PORT/b PUT http://127.0.0.1:PORT/b body=q type=text/plain auth=-
+// expect: same origin: 200 true http://127.0.0.1:PORT/b GET http://127.0.0.1:PORT/b body= type=- auth=secret
+// expect: other origin: 200 true http://localhost:PORT/b GET http://localhost:PORT/b body= type=- auth=-
+// expect: relative: 200 true http://127.0.0.1:PORT/b?q=1 GET http://127.0.0.1:PORT/b?q=1 body= type=- auth=-
+// expect: manual: 302 false http://127.0.0.1:PORT/a moved
+// expect: error: can't fetch 'http://127.0.0.1:PORT/a': it redirected with a 302, and redirect is "error"
+// expect: no location: 302 false http://127.0.0.1:PORT/nowhere none
+// expect: loop: can't fetch 'http://127.0.0.1:PORT/loop': it redirected more than 20 times
+// expect: ftp: can't fetch 'ftp://example.test/': only http: and https: URLs are supported
+// expect: request: 302 false
+// Redirects followed to the end, res.redirected and res.url saying so: a 301 or 302 to a POST and
+// a 303 turn into a GET without the body, 307 and 308 keep both, Authorization goes only to the
+// same origin, and a Location resolves against the URL it came from. redirect: "manual" returns
+// the redirect, as does one with no Location, and "error", a loop and a scheme fetch can't speak
+// fail.
+async function show(what: string, url: string, init: RequestInit, port: string): Promise<void> {
+  try {
+    const res = await fetch(url, init);
+    const text = await res.text();
+    console.log(what + ": " + String(res.status) + " " + String(res.redirected) + " " + res.url.replace(port, "PORT") + " " + text);
+  } catch (e) {
+    if (e instanceof IoError) console.log(what + ": " + e.message.replaceAll(port, "PORT"));
+    else console.log(what + ": aborted");
+  }
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  const known = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+    const port = String(known.port.load());
+    let to = "";
+    let status = 302;
+    if (req.path === "/a") to = "/b";
+    else if (req.path === "/rel/x") to = "../b?q=1";
+    else if (req.path === "/loop") to = "/loop";
+    else if (req.path === "/far") to = "http://localhost:" + port + "/b";
+    else if (req.path === "/ftp") to = "ftp://example.test/";
+    else if (req.path === "/301" || req.path === "/302" || req.path === "/303" || req.path === "/307" || req.path === "/308") {
+      to = "/b";
+      status = parseInt(req.path.slice(1))!;
+    }
+    if (req.path === "/nowhere") return new Response("none", { status: 302 });
+    if (to.length > 0) {
+      let h = new Headers();
+      h.set("location", to);
+      return new Response("moved", { status: status, headers: h });
+    }
+    const body = await req.text();
+    return new Response(req.method + " " + req.url.replace(port, "PORT") + " body=" + body + " type=" + (req.headers.get("content-type") ?? "-") + " auth=" + (req.headers.get("authorization") ?? "-"));
+  }));
+  while (found.port.load() === 0) await sleep(1);
+  const port = String(found.port.load());
+  const base = "http://127.0.0.1:" + port;
+  await show("get", base + "/a", {}, port);
+  for (const code of ["301", "302", "303", "307", "308"]) {
+    let h = new Headers();
+    h.set("content-type", "text/plain");
+    await show(code + " post", base + "/" + code, { method: "POST", headers: h, body: "q" }, port);
+  }
+  let typed = new Headers();
+  typed.set("content-type", "text/plain");
+  await show("301 put", base + "/301", { method: "PUT", headers: typed, body: "q" }, port);
+  let same = new Headers();
+  same.set("authorization", "secret");
+  await show("same origin", base + "/a", { headers: same }, port);
+  let other = new Headers();
+  other.set("authorization", "secret");
+  await show("other origin", base + "/far", { headers: other }, port);
+  await show("relative", base + "/rel/x", {}, port);
+  await show("manual", base + "/a", { redirect: "manual" }, port);
+  await show("error", base + "/a", { redirect: "error" }, port);
+  await show("no location", base + "/nowhere", {}, port);
+  await show("loop", base + "/loop", {}, port);
+  await show("ftp", base + "/ftp", {}, port);
+  const req = new Request(base + "/a", { redirect: "manual" });
+  const kept = await fetch(req);
+  console.log("request: " + String(kept.status) + " " + String(kept.redirected));
+}
 // case: fetch_status
 // expect: 404 false Not Found
 // expect: 302 false /elsewhere
-// A 404 resolves as a response, and a redirect is returned with its Location, not followed.
+// A 404 resolves as a response, and with redirect: "manual" a redirect is returned with its
+// Location, not followed.
 async function main(): Promise<void> throws IoError | AbortError {
   const found = shared({ port: new Atomic(0) });
   const seen = found.clone();
@@ -382,7 +470,7 @@ async function main(): Promise<void> throws IoError | AbortError {
   const missing = await fetch(base + "/nothing");
   const text = await missing.text();
   console.log(missing.status, missing.ok, text);
-  const moved = await fetch(base + "/moved");
+  const moved = await fetch(base + "/moved", { redirect: "manual" });
   console.log(moved.status, moved.ok, moved.headers.get("location"));
 }
 // case: fetch_unix
