@@ -41,7 +41,8 @@ import { displayFixPath, fixProgram } from "./fix.fsh";
 import { benchHarnessMain, liftBenches, type Bench } from "./benches.fsh";
 import { formatReproducer, fuzzHarnessImports, fuzzHarnessMain, liftFuzz, shellQuote, type FuzzTarget } from "./fuzz.fsh";
 import { explainChecked, serveLsp, typeAt } from "./lsp.fsh";
-import { directive, fix, migrations, REJECTS, RULES, type Imported } from "./migrate.fsh";
+import { directive, fix, migrations, REJECTS, RULES, type Hit, type Imported } from "./migrate.fsh";
+import { needless, withEdits } from "./needless.fsh";
 import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, type TestKey } from "./testcache.fsh";
 import { dependencies, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, snapshotsOf, stopTests, testFunctions, testNamesIn, type Outcome, type RunOptions, type Test } from "./tests.fsh";
 import { savedLine, saveSnapshots, stageSnapshots } from "./snapshots.fsh";
@@ -2020,9 +2021,10 @@ function runBenches(session: BuildSession, dir: string, files: Ref<string[]>, fi
   }
 }
 
-// Lints the TS-compat files among `paths`, a directory standing for its `.fsh` files as for
-// `fishc fmt`, and a `.ts` file named itself being TS-compat: each rule's hit is printed as an
-// error is, then the count. A file named itself that is native is said to have nothing to lint.
+// Lints the files among `paths`, a directory standing for its `.fsh` files as for `fishc fmt`, and
+// a `.ts` file named itself being TS-compat: the migration rules over TS-compat files and the
+// ownership rules over native ones, which must check. Each rule's hit is printed as an error is,
+// then the count. A file named itself that is rc is said to have nothing to lint.
 // With `fixing`, each file's auto fixes are written first, a `.ts` file moving to its `.fsh` name,
 // and what is left is reported. Gives the exit code: 1 when anything is to change or couldn't be
 // read or written, else 0. `rules`, when given, are the only rules reported and fixed, and a `.ts`
@@ -2099,45 +2101,59 @@ function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined
         if (inPackage !== undefined) edition = inPackage;
       }
       if (edition === "broken") continue;
-      if (edition === "native" || edition === "rc") {
-        if (named) say(`fishc lint: '${shown}' is in the ${edition} edition, so there's nothing to lint`);
+      if (edition === "rc") {
+        if (named) say(`fishc lint: '${shown}' is in the rc edition, so there's nothing to lint`);
         continue;
       }
-      let parsing: Ids = { last: 0 };
-      parse(src, parsing);
-      if (fixing) {
-        const to = typescript && renaming ? `${path.slice(0, -3)}.fsh` : undefined;
-        if (to !== undefined && existsSync(to)) {
-          problem(`fishc lint: '${shown}' isn't fixed, since '${fromHere(to)}', its Fish name, already exists`);
-          continue;
-        }
-        const { text, fixed } = fixedText(src, shown, importsOf(path, settled), rules);
-        if (text === undefined) {
-          unfixable = true;
-          continue;
-        }
-        if (text !== src || to !== undefined) {
-          const failed = rewrite(path, text, Buffer.from(src), to);
+      let found: Hit[] = [];
+      if (edition === "native") {
+        found = needless(path, findManifest(dirname(path)), src, rules);
+        if (fixing && found.length > 0) {
+          const failed = rewrite(path, withEdits(src, found), Buffer.from(src));
           if (failed !== undefined) {
-            const target = resolve(path);
-            settled.delete(target);
-            const pointing = importers.get(target) ?? [...noFiles];
-            const stranded = pointing.length > 0 ? `; ${pointing.map((p) => `'${p}'`).join(", ")} already import${pointing.length === 1 ? "s" : ""} its '.fsh' name, which isn't there` : "";
-            problem(`fishc lint: can't write '${shown}': ${failed}${stranded}`);
+            problem(`fishc lint: can't write '${shown}': ${failed}`);
             continue;
           }
+          say(`fixed ${found.length} in ${shown}`);
+          found = [];
         }
-        for (const target of settledImports(path, src, settled)) importers.set(target, [...(importers.get(target) ?? [...noFiles]), to !== undefined ? fromHere(to) : shown]);
-        if (fixed > 0) say(`fixed ${fixed} in ${shown}`);
-        if (to !== undefined) {
-          at = to;
-          shown = fromHere(to);
-          say(`renamed ${fromHere(path)} to ${shown}`);
+      } else {
+        let parsing: Ids = { last: 0 };
+        parse(src, parsing);
+        if (fixing) {
+          const to = typescript && renaming ? `${path.slice(0, -3)}.fsh` : undefined;
+          if (to !== undefined && existsSync(to)) {
+            problem(`fishc lint: '${shown}' isn't fixed, since '${fromHere(to)}', its Fish name, already exists`);
+            continue;
+          }
+          const { text, fixed } = fixedText(src, shown, importsOf(path, settled), rules);
+          if (text === undefined) {
+            unfixable = true;
+            continue;
+          }
+          if (text !== src || to !== undefined) {
+            const failed = rewrite(path, text, Buffer.from(src), to);
+            if (failed !== undefined) {
+              const target = resolve(path);
+              settled.delete(target);
+              const pointing = importers.get(target) ?? [...noFiles];
+              const stranded = pointing.length > 0 ? `; ${pointing.map((p) => `'${p}'`).join(", ")} already import${pointing.length === 1 ? "s" : ""} its '.fsh' name, which isn't there` : "";
+              problem(`fishc lint: can't write '${shown}': ${failed}${stranded}`);
+              continue;
+            }
+          }
+          for (const target of settledImports(path, src, settled)) importers.set(target, [...(importers.get(target) ?? [...noFiles]), to !== undefined ? fromHere(to) : shown]);
+          if (fixed > 0) say(`fixed ${fixed} in ${shown}`);
+          if (to !== undefined) {
+            at = to;
+            shown = fromHere(to);
+            say(`renamed ${fromHere(path)} to ${shown}`);
+          }
+          src = text;
         }
-        src = text;
+        let numbering: Ids = { last: 0 };
+        found = migrations(parseWithComments(src, numbering), src, importsOf(path, settled)).filter((h) => rules === undefined || rules.includes(h.rule));
       }
-      let numbering: Ids = { last: 0 };
-      let found = migrations(parseWithComments(src, numbering), src, importsOf(path, settled)).filter((h) => rules === undefined || rules.includes(h.rule));
       found.sort((a, b) => (a.start !== b.start ? (a.start as i64) - (b.start as i64) : (a.end as i64) - (b.end as i64)));
       if (at.endsWith(".ts") && renaming) found.unshift({ rule: "A10", action: "auto", start: 0, end: 0, message: `the file becomes '${basename(at, ".ts")}.fsh', its Fish name; 'fishc lint --fix' renames it` });
       for (const hit of found) {
