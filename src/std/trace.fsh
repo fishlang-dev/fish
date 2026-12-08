@@ -13,7 +13,11 @@ type __traceEvent = { name: string; time: i64; attributes: __traceAttribute[] };
 // root, and flags whose low bit says the trace is sampled. Times are Unix nanoseconds. status is
 // OTLP's code, 0 unset, 1 ok and 2 error, and message goes with an error.
 type __traceRecord = { name: string; hi: i64; lo: i64; id: i64; parent: i64; flags: i64; kind: i64; start: i64; end: i64; attributes: __traceAttribute[]; events: __traceEvent[]; status: i64; message: string };
-type __traceSettings = { endpoint: string; service: string; delay: i64; armed: boolean; timer: i64; spans: __traceRecord[] };
+// logs are std:log's entries as OTLP log records, sent with the spans to the same collector unless
+// OTEL_LOGS_EXPORTER is "none", as std:metrics' families are every metricsEvery milliseconds,
+// OTEL_METRIC_EXPORT_INTERVAL's, unless OTEL_METRICS_EXPORTER is. started is when the settings were
+// first read, the start of every cumulative metric.
+type __traceSettings = { endpoint: string; service: string; delay: i64; armed: boolean; timer: i64; spans: __traceRecord[]; logs: string[]; logsOn: boolean; metricsOn: boolean; metricsEvery: i64; started: i64 };
 // Where an endpoint's spans are posted.
 type __traceTarget = { host: string; port: i64; authority: string; path: string };
 
@@ -21,7 +25,7 @@ type __traceTarget = { host: string; port: i64; authority: string; path: string 
 // and 3 while they are printed, so a span site in a program that doesn't trace costs one load.
 const __traceMode = new Atomic(0);
 // The delay is the OpenTelemetry batch processor's default, five seconds.
-const __traceHeld = new Lock<__traceSettings>({ endpoint: "", service: "", delay: 5000, armed: false, timer: 0, spans: [] });
+const __traceHeld = new Lock<__traceSettings>({ endpoint: "", service: "", delay: 5000, armed: false, timer: 0, spans: [], logs: [], logsOn: true, metricsOn: true, metricsEvery: 60000, started: 0 });
 
 declare function fsh_rt_log_get(): i64;
 declare function fsh_rt_log_set(request: i64): void;
@@ -127,6 +131,7 @@ function __logWrite(level: i64, module: string, message: string, fields: string)
   line += ',"msg":' + JSON.stringify(message);
   const id = __logRequest();
   if (id.length > 0) line += ',"requestId":' + JSON.stringify(id);
+  __traceLog(level, module, message, id, fields);
   if (fields.startsWith("{")) {
     if (fields.length > 2) line += "," + fields.slice(1, (fields.length as i64) - 1);
   } else if (fields.length > 0) line += ',"fields":' + fields;
@@ -200,7 +205,7 @@ function __traceParent(header: string): i64[] | null {
   return [words[0], words[1], words[2], words[3] & 1];
 }
 
-// Where an endpoint's spans go: "<endpoint>/v1/traces" over plain HTTP, or null for an
+// Where an endpoint's batches go: "<endpoint>/v1/<signal>" over plain HTTP, or null for an
 // endpoint that isn't an http:// URL of a host, an optional port and an optional path.
 function __traceTargetOf(endpoint: string): __traceTarget | null {
   if (!endpoint.startsWith("http://")) return null;
@@ -224,7 +229,7 @@ function __traceTargetOf(endpoint: string): __traceTarget | null {
   }
   // An IPv6 host connects without the brackets it has in a URL.
   if (host.startsWith("[")) host = host.slice(1, (host.length as i64) - 1);
-  return { host: host, port: port, authority: authority, path: base + "/v1/traces" };
+  return { host: host, port: port, authority: authority, path: base };
 }
 
 // Takes the settings, tracing on when they name an endpoint spans can be posted to, or the console
@@ -235,8 +240,15 @@ function __traceApply(endpoint: string, service: string, delay: i64, exporter: s
   const otlp = exporter !== "console" && exporter !== "none";
   const usable = !otlp || endpoint.length === 0 || __traceTargetOf(endpoint) !== null;
   if (!usable) console.error("tracing is off: its endpoint '" + endpoint + "' isn't an http:// URL of a collector; give one like 'http://localhost:4318' in OTEL_EXPORTER_OTLP_ENDPOINT or configureTracing's 'endpoint'");
+  const logs = __traceEnv("OTEL_LOGS_EXPORTER") !== "none";
+  const metrics = __traceEnv("OTEL_METRICS_EXPORTER") !== "none";
+  const every = Http1.digits(__traceEnv("OTEL_METRIC_EXPORT_INTERVAL"));
   __traceHeld.update((s) => {
     if (first && __traceMode.load() !== 0) return;
+    if (s.started === 0) s.started = __traceNow();
+    s.logsOn = logs;
+    s.metricsOn = metrics;
+    if (every > 0) s.metricsEvery = every;
     s.endpoint = usable && otlp ? endpoint : "";
     s.service = service;
     if (delay >= 0) s.delay = delay;
@@ -284,13 +296,63 @@ function __traceFinish(record: __traceRecord): void {
     // send early when it fills if a busy server loses spans between timers.
     if (s.spans.length >= 2048) return -1;
     s.spans.push(done);
-    if (s.armed) return -1;
-    s.armed = true;
-    return s.delay;
+    return __traceArmed(s);
   });
+  __traceArm(delay);
+}
+
+// The batch's delay, once, when nothing has set a timer to send it yet; -1 otherwise.
+function __traceArmed(s: Mut<__traceSettings>): i64 {
+  if (s.armed) return -1;
+  s.armed = true;
+  return s.delay;
+}
+
+function __traceArm(delay: i64): void {
   if (delay < 0) return;
   const timer = setTimeout(async () => { await __traceSend(); }, delay);
   __traceHeld.update((s) => { s.timer = timer; });
+}
+
+// A std:log entry as an OTLP log record, joining the batch while spans go to a collector: its level
+// as OTLP's severity, its message as the body, its module, request ID and fields (as their JSON
+// text) as attributes, and the current span's ids.
+// ponytail: fields go as one JSON string attribute; map them to OTLP's key-value list if a
+// collector's queries need them apart.
+function __traceLog(level: i64, module: string, message: string, request: string, fields: string): void {
+  if (!__traceOn() || __traceMode.load() !== 2) return;
+  const words = __traceWords();
+  const now = String(__traceNow());
+  let record = '{"timeUnixNano":"' + now + '","observedTimeUnixNano":"' + now + '","severityNumber":' + String(level * 4 + 5) + ',"severityText":"' + __logLevels[level as usize].toUpperCase() + '","body":{"stringValue":' + JSON.stringify(message) + '},"attributes":[';
+  let attributes: string[] = [];
+  if (module.length > 0) attributes.push('{"key":"module","value":{"stringValue":' + JSON.stringify(module) + "}}");
+  if (request.length > 0) attributes.push('{"key":"request.id","value":{"stringValue":' + JSON.stringify(request) + "}}");
+  if (fields.length > 0) attributes.push('{"key":"fields","value":{"stringValue":' + JSON.stringify(fields) + "}}");
+  record += attributes.join(",") + "]";
+  if (words[2] !== 0) record += ',"traceId":"' + __traceHex([words[0], words[1]]) + '","spanId":"' + __traceHex([words[2]]) + '"';
+  record += "}";
+  const delay = __traceHeld.update((s) => {
+    if (!s.logsOn || s.logs.length >= 2048) return -1;
+    s.logs.push(record);
+    return __traceArmed(s);
+  });
+  __traceArm(delay);
+}
+
+// Sends std:metrics' families every metricsEvery milliseconds while a server runs, until it stops,
+// when its drain sends them a last time.
+async function __traceMetricsEvery(stop: AbortSignal): Promise<void> {
+  if (!__traceOn() || __traceMode.load() !== 2) return;
+  const every = __traceHeld.update((s): i64 => s.metricsOn ? s.metricsEvery : 0);
+  if (every <= 0) return;
+  while (true) {
+    try {
+      await sleep(every, stop.clone());
+    } catch (_e) {
+      return;
+    }
+    await __traceSend();
+  }
 }
 
 // Ends a span opened by the std:trace module, whose parent becomes current again unless
@@ -383,29 +445,38 @@ function __traceJson(spans: Ref<__traceRecord[]>, service: string): string {
   return out.join("");
 }
 
-// Posts a batch to the collector over HTTP/1.1, giving up after ten seconds.
-async function __tracePost(to: __traceTarget, body: string): Promise<void> throws IoError | AbortError {
+// Posts a batch to the collector's /v1/<signal> over HTTP/1.1, giving up after ten seconds.
+async function __tracePost(to: __traceTarget, signal: string, body: string): Promise<void> throws IoError | AbortError {
   const bytes = new TextEncoder().encode(body);
-  let sent = new TextEncoder().encode("POST " + to.path + " HTTP/1.1\r\nhost: " + to.authority + "\r\ncontent-type: application/json\r\ncontent-length: " + String(bytes.length) + "\r\nconnection: close\r\n\r\n");
+  let sent = new TextEncoder().encode("POST " + to.path + "/v1/" + signal + " HTTP/1.1\r\nhost: " + to.authority + "\r\ncontent-type: application/json\r\ncontent-length: " + String(bytes.length) + "\r\nconnection: close\r\n\r\n");
   for (const b of bytes) sent.push(b);
-  const signal = AbortSignal.timeout(10000);
-  const conn = await TcpStream.connect(to.host, to.port, signal.clone());
-  await conn.write(sent, signal.clone());
-  await Http1.receive(conn, false, signal);
+  const limit = AbortSignal.timeout(10000);
+  const conn = await TcpStream.connect(to.host, to.port, limit.clone());
+  await conn.write(sent, limit.clone());
+  await Http1.receive(conn, false, limit);
 }
 
-// Sends what is buffered now, as the batch timer does when it fires. A batch that can't be
-// delivered is dropped: a collector that is down mustn't make the program hold its spans.
+// Sends what is buffered now, as the batch timer does when it fires: spans, log records, and
+// std:metrics' families as they stand. A batch that can't be delivered is dropped: a collector
+// that is down mustn't make the program hold what it sends.
 async function __traceSend(): Promise<void> {
   const batch = __traceHeld.update((s) => {
     s.armed = false;
-    return { spans: s.spans.splice(0), endpoint: s.endpoint, service: s.service, timer: s.timer };
+    return { spans: s.spans.splice(0), logs: s.logs.splice(0), endpoint: s.endpoint, service: s.service, timer: s.timer, metricsOn: s.metricsOn, started: s.started };
   });
   // A timer still waiting has nothing left to send, and would keep the program running.
   clearTimeout(batch.timer);
   const to = __traceTargetOf(batch.endpoint);
-  if (batch.spans.length === 0 || to === null) return;
+  if (to === null) return;
+  const resource = '{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":' + JSON.stringify(batch.service.length > 0 ? batch.service : "unknown_service") + '}}]},';
+  const metrics = batch.metricsOn ? __metricsOtlp(batch.started, __traceNow()) : "";
   try {
-    await __tracePost(to, __traceJson(batch.spans, batch.service));
+    if (batch.spans.length > 0) await __tracePost(to.clone(), "traces", __traceJson(batch.spans, batch.service));
+  } catch (_e) {}
+  try {
+    if (batch.logs.length > 0) await __tracePost(to.clone(), "logs", '{"resourceLogs":[' + resource + '"scopeLogs":[{"scope":{"name":"fish"},"logRecords":[' + batch.logs.join(",") + "]}]}]}");
+  } catch (_e) {}
+  try {
+    if (metrics.length > 0) await __tracePost(to, "metrics", '{"resourceMetrics":[' + resource + '"scopeMetrics":[{"scope":{"name":"fish"},"metrics":[' + metrics + "]}]}]}");
   } catch (_e) {}
 }
