@@ -251,11 +251,37 @@ function __cookieAttribute(name: string, attribute: string, value: string): stri
 
 // unix is a socket path to send the request over in place of the URL's host and port; tls.ca is
 // PEM certificates an https: server's is verified against in place of the system's.
-type RequestInit = { method?: string; headers?: Headers; body?: string | u8[] | ReadableStream<u8[]>; signal?: AbortSignal; unix?: string; tls?: { ca?: string } };
+type RequestInit = { method?: string; headers?: Headers; body?: string | u8[] | ReadableStream<u8[]> | FormData | URLSearchParams; signal?: AbortSignal; unix?: string; tls?: { ca?: string } };
 
 // A body given as text or bytes, as the bytes sent.
 function __httpBody(body: string | u8[]): u8[] {
   return typeof body === "string" ? new TextEncoder().encode(body) : body;
+}
+
+declare function fsh_rt_random_fill(at: MutPtr<u8>, count: usize): void;
+
+// A request's body as the bytes sent. Form data and URL-encoded pairs set the Content-Type the
+// Fetch standard gives them when the headers have none.
+function __httpRequestBody(body: string | u8[] | FormData | URLSearchParams, headers: Mut<Headers>): u8[] {
+  if (body instanceof URLSearchParams) {
+    if (!headers.has("content-type")) headers.set("content-type", "application/x-www-form-urlencoded;charset=UTF-8");
+    return new TextEncoder().encode(body.toString());
+  }
+  if (body instanceof FormData) {
+    // A random boundary, as browsers choose one, so no field's bytes can hold it by chance.
+    let random: u8[] = new Array(12).fill(0 as u8);
+    unsafe { fsh_rt_random_fill(mutPtrOf(random[0]), 12) };
+    let boundary = "----FishFormBoundary";
+    const hex = "0123456789abcdef";
+    for (const b of random) {
+      const high = (b >> 4) as i64;
+      const low = (b & 15) as i64;
+      boundary = boundary + hex.slice(high, high + 1) + hex.slice(low, low + 1);
+    }
+    if (!headers.has("content-type")) headers.set("content-type", "multipart/form-data; boundary=" + boundary);
+    return body.__multipart(boundary);
+  }
+  return __httpBody(body);
 }
 
 // A file, as the File API's: its name, its media type in lower case, and its bytes.
@@ -287,6 +313,10 @@ class File {
 
   async bytes(): Promise<u8[]> {
     return this.#bytes.clone();
+  }
+
+  __bytes(this: Ref<this>): Ref<u8[]> {
+    return this.#bytes;
   }
 
   // The bytes as UTF-8 text, each malformed sequence as U+FFFD.
@@ -341,6 +371,37 @@ class FormData {
   *[Symbol.iterator](): Generator<[string, FormDataEntryValue]> {
     for (const entry of this.entries()) yield entry;
   }
+
+  // The fields as a multipart/form-data body between the boundary's delimiters.
+  __multipart(this: Ref<this>, boundary: string): u8[] {
+    let out: u8[] = [];
+    for (let i: usize = 0; i < this.#names.length; i++) __formPart(out, boundary, this.#names[i], this.#values[i]);
+    __formPush(out, "--" + boundary + "--\r\n");
+    return out;
+  }
+}
+
+// One field of a multipart/form-data body, as the HTML standard encodes it and undici writes it:
+// the name and a filename with line breaks and quotes escaped, a string's line breaks as CR LF,
+// and a file's type, application/octet-stream when it has none.
+function __formPart(out: Mut<u8[]>, boundary: string, name: string, value: Ref<FormDataEntryValue>) {
+  const head = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + __formEscape(name) + "\"";
+  if (typeof value === "string") {
+    __formPush(out, head + "\r\n\r\n" + value.replaceAll("\r\n", "\n").replaceAll("\r", "\n").replaceAll("\n", "\r\n") + "\r\n");
+    return;
+  }
+  const type = value.type.length > 0 ? value.type : "application/octet-stream";
+  __formPush(out, head + "; filename=\"" + __formEscape(value.name) + "\"\r\nContent-Type: " + type + "\r\n\r\n");
+  for (const b of value.__bytes()) out.push(b);
+  __formPush(out, "\r\n");
+}
+
+function __formEscape(name: string): string {
+  return name.replaceAll("\n", "%0A").replaceAll("\r", "%0D").replaceAll("\"", "%22");
+}
+
+function __formPush(out: Mut<u8[]>, text: string) {
+  for (const b of new TextEncoder().encode(text)) out.push(b);
 }
 
 function __formValue(value: Ref<FormDataEntryValue>): FormDataEntryValue {
@@ -485,7 +546,7 @@ class Request {
       if (h !== null) headers = h;
       const b = init.body;
       if (b instanceof ReadableStream) streams.push(b.__values());
-      else if (b !== null) bytes = __httpBody(b);
+      else if (b !== null) bytes = __httpRequestBody(b, headers);
       const s = init.signal;
       if (s !== null) signal = s;
     }
@@ -524,7 +585,7 @@ class Request {
     this.#bytes.read.update((r) => { r.push(held); });
   }
 
-  __setBody(this: Mut<this>, body: string | u8[] | ReadableStream<u8[]>) {
+  __setBody(this: Mut<this>, body: string | u8[] | ReadableStream<u8[]> | FormData | URLSearchParams) {
     if (body instanceof ReadableStream) {
       this.#body = [];
       const chunks = body.__values();
@@ -532,7 +593,7 @@ class Request {
         while (s.length > 0) s.pop();
         s.push(chunks);
       });
-    } else this.#body = __httpBody(body);
+    } else this.#body = __httpRequestBody(body, this.headers);
   }
 
   __bytes(this: Ref<this>): Ref<u8[]> {
