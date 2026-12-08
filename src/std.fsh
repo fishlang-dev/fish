@@ -253,6 +253,9 @@ export const STD_MODULES: Record<string, string> = {
   random: readText("src/std/modules/random.fsh"),
   // base32 (RFC 4648 and Crockford) and base58 text of bytes and back, imported as std:encoding.
   encoding: readText("src/std/modules/encoding.fsh"),
+  // Text utilities, imported as std:text: international domain names, slugs, HTML escaping,
+  // string distance, wrapping and case conversion.
+  text: readText("src/std/modules/text.fsh"),
   // ULIDs, imported as std:ulid: Crockford base32 IDs that sort by when they were made.
   ulid: readText("src/std/modules/ulid.fsh"),
   // Dates written by a pattern, imported as std:date: date-fns's format and its Unicode tokens.
@@ -371,7 +374,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "encoding"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "encoding", "text"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.

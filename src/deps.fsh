@@ -100,6 +100,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["bitset", "fastbitset", "typedfastbitset", "bitset.js"], IN_STD("std:collections's BitSet"));
   add(m, ["hi-base32", "base32-encode", "base32-decode", "rfc4648", "base32.js"], IN_STD("std:encoding's toBase32 and fromBase32"));
   add(m, ["bs58", "base-x", "base58-js"], IN_STD("std:encoding's toBase58 and fromBase58"));
+  add(m, ["punycode", "tr46", "idna-uts46-hx"], IN_STD("std:text's domainToASCII and domainToUnicode, and URL hosts"));
   add(m, ["bcryptjs", "bcrypt"], IN_STD("std:auth's hashPassword, which hashes with argon2id rather than bcrypt"));
   m.set("@noble/ciphers", IN_STD("crypto.encrypt and decrypt, with AES-256-GCM or ChaCha20-Poly1305"));
   add(m, ["pbkdf2", "futoin-hkdf", "@panva/hkdf"], IN_STD("crypto.pbkdf2Sync and hkdfSync, and their awaited pbkdf2 and hkdf"));
