@@ -348,7 +348,7 @@ export function unquoteObjectProp(ids: Mut<Ids>, v: Ref<Value>): ObjectProp {
 
 /** @throws {Error} */
 export function unquoteClassNode(ids: Mut<Ids>, v: Ref<Value>): ClassNode {
-  return { start: count(field(v, "start")), end: count(field(v, "end")), name: absent(field(v, "name")) ? undefined : text(field(v, "name")), abstract: flag(field(v, "abstract")), decorators: itemsOf(field(v, "decorators")).map((x92): Expr => unquoteExpr(ids, x92)), typeParams: itemsOf(field(v, "typeParams")).map((x93): TypeParam => unquoteTypeParam(ids, x93)), extends: absent(field(v, "extends")) ? undefined : unquoteExpr(ids, field(v, "extends")), implements: itemsOf(field(v, "implements")).map((x94): TypeNode => unquoteTypeNode(ids, x94)), members: itemsOf(field(v, "members")).map((x95): ClassMember => unquoteClassMember(ids, x95)), derives: absent(field(v, "derives")) ? undefined : itemsOf(field(v, "derives")).map((x96): string => text(x96)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), id: nextId(ids) };
+  return { start: count(field(v, "start")), end: count(field(v, "end")), name: absent(field(v, "name")) ? undefined : text(field(v, "name")), abstract: flag(field(v, "abstract")), decorators: itemsOf(field(v, "decorators")).map((x95): Expr => unquoteExpr(ids, x95)), typeParams: itemsOf(field(v, "typeParams")).map((x96): TypeParam => unquoteTypeParam(ids, x96)), extends: absent(field(v, "extends")) ? undefined : unquoteExpr(ids, field(v, "extends")), implements: itemsOf(field(v, "implements")).map((x97): TypeNode => unquoteTypeNode(ids, x97)), members: itemsOf(field(v, "members")).map((x98): ClassMember => unquoteClassMember(ids, x98)), derives: absent(field(v, "derives")) ? undefined : itemsOf(field(v, "derives")).map((x99): string => text(x99)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), marks: absent(field(v, "marks")) ? undefined : itemsOf(field(v, "marks")).map((x100): Expr => unquoteExpr(ids, x100)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
@@ -375,7 +375,7 @@ export function unquoteClassMember(ids: Mut<Ids>, v: Ref<Value>): ClassMember {
 
 /** @throws {Error} */
 export function unquoteParam(ids: Mut<Ids>, v: Ref<Value>): Param {
-  return { start: count(field(v, "start")), end: count(field(v, "end")), pattern: unquotePattern(ids, field(v, "pattern")), type: absent(field(v, "type")) ? undefined : unquoteTypeNode(ids, field(v, "type")), optional: flag(field(v, "optional")), rest: flag(field(v, "rest")), default: absent(field(v, "default")) ? undefined : unquoteExpr(ids, field(v, "default")), modifiers: itemsOf(field(v, "modifiers")).map((x123): Modifier => word8(x123)), decorators: itemsOf(field(v, "decorators")).map((x124): Expr => unquoteExpr(ids, x124)), comptime: flag(field(v, "comptime")), id: nextId(ids) };
+  return { start: count(field(v, "start")), end: count(field(v, "end")), pattern: unquotePattern(ids, field(v, "pattern")), type: absent(field(v, "type")) ? undefined : unquoteTypeNode(ids, field(v, "type")), optional: flag(field(v, "optional")), rest: flag(field(v, "rest")), default: absent(field(v, "default")) ? undefined : unquoteExpr(ids, field(v, "default")), modifiers: itemsOf(field(v, "modifiers")).map((x134): Modifier => word8(x134)), decorators: itemsOf(field(v, "decorators")).map((x135): Expr => unquoteExpr(ids, x135)), comptime: flag(field(v, "comptime")), id: nextId(ids) };
 }
 
 /** @throws {Error} */
@@ -429,12 +429,12 @@ export function unquoteSpecifier(ids: Mut<Ids>, v: Ref<Value>): Specifier {
 
 /** @throws {Error} */
 export function unquoteEnumMember(ids: Mut<Ids>, v: Ref<Value>): EnumMember {
-  return { start: count(field(v, "start")), end: count(field(v, "end")), name: text(field(v, "name")), init: absent(field(v, "init")) ? undefined : unquoteExpr(ids, field(v, "init")), payload: absent(field(v, "payload")) ? undefined : itemsOf(field(v, "payload")).map((x131): TypeNode => unquoteTypeNode(ids, x131)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), id: nextId(ids) };
+  return { start: count(field(v, "start")), end: count(field(v, "end")), name: text(field(v, "name")), init: absent(field(v, "init")) ? undefined : unquoteExpr(ids, field(v, "init")), payload: absent(field(v, "payload")) ? undefined : itemsOf(field(v, "payload")).map((x142): TypeNode => unquoteTypeNode(ids, x142)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 export function unquoteSwitchCase(ids: Mut<Ids>, v: Ref<Value>): SwitchCase {
-  return { start: count(field(v, "start")), end: count(field(v, "end")), test: absent(field(v, "test")) ? undefined : unquoteExpr(ids, field(v, "test")), body: itemsOf(field(v, "body")).map((x132): Stmt => unquoteStmt(ids, x132)), id: nextId(ids) };
+  return { start: count(field(v, "start")), end: count(field(v, "end")), test: absent(field(v, "test")) ? undefined : unquoteExpr(ids, field(v, "test")), body: itemsOf(field(v, "body")).map((x143): Stmt => unquoteStmt(ids, x143)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
@@ -444,7 +444,7 @@ export function unquoteDeclarator(ids: Mut<Ids>, v: Ref<Value>): Declarator {
 
 /** @throws {Error} */
 export function unquoteTypeParam(ids: Mut<Ids>, v: Ref<Value>): TypeParam {
-  return { start: count(field(v, "start")), end: count(field(v, "end")), name: text(field(v, "name")), constraint: absent(field(v, "constraint")) ? undefined : unquoteTypeNode(ids, field(v, "constraint")), default: absent(field(v, "default")) ? undefined : unquoteTypeNode(ids, field(v, "default")), modifiers: itemsOf(field(v, "modifiers")).map((x133): "const" | "in" | "out" => word9(x133)), id: nextId(ids) };
+  return { start: count(field(v, "start")), end: count(field(v, "end")), name: text(field(v, "name")), constraint: absent(field(v, "constraint")) ? undefined : unquoteTypeNode(ids, field(v, "constraint")), default: absent(field(v, "default")) ? undefined : unquoteTypeNode(ids, field(v, "default")), modifiers: itemsOf(field(v, "modifiers")).map((x144): "const" | "in" | "out" => word9(x144)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
@@ -469,7 +469,7 @@ export function unquoteInterface(ids: Mut<Ids>, v: Ref<Value>): Interface {
 
 /** @throws {Error} */
 export function unquoteJsName(ids: Mut<Ids>, v: Ref<Value>): JsName {
-  return { module: text(field(v, "module")), package: count(field(v, "package")), name: text(field(v, "name")), const: absent(field(v, "const")) ? undefined : true as const, overloads: absent(field(v, "overloads")) ? undefined : itemsOf(field(v, "overloads")).map((x134): Func => unquoteFunc(ids, x134)) };
+  return { module: text(field(v, "module")), package: count(field(v, "package")), name: text(field(v, "name")), const: absent(field(v, "const")) ? undefined : true as const, overloads: absent(field(v, "overloads")) ? undefined : itemsOf(field(v, "overloads")).map((x145): Func => unquoteFunc(ids, x145)) };
 }
 
 /** @throws {Error} */
@@ -484,7 +484,7 @@ export function unquoteFunc(ids: Mut<Ids>, v: Ref<Value>): Func {
 
 /** @throws {Error} */
 function unquoteUnion0(ids: Mut<Ids>, v: Ref<Value>): Expr | Stmt[] {
-  if (isItems(v)) return itemsOf(v).map((x135): Stmt => unquoteStmt(ids, x135));
+  if (isItems(v)) return itemsOf(v).map((x146): Stmt => unquoteStmt(ids, x146));
   return unquoteExpr(ids, v);
 }
 
@@ -915,7 +915,7 @@ function unquoteExpr_throw(ids: Mut<Ids>, v: Ref<Value>): Extract<Expr, { kind: 
 
 /** @throws {Error} */
 function unquoteExpr_class(ids: Mut<Ids>, v: Ref<Value>): Extract<Expr, { kind: "class" }> {
-  return { kind: "class", start: count(field(v, "start")), end: count(field(v, "end")), name: absent(field(v, "name")) ? undefined : text(field(v, "name")), abstract: flag(field(v, "abstract")), decorators: itemsOf(field(v, "decorators")).map((x28): Expr => unquoteExpr(ids, x28)), typeParams: itemsOf(field(v, "typeParams")).map((x29): TypeParam => unquoteTypeParam(ids, x29)), extends: absent(field(v, "extends")) ? undefined : unquoteExpr(ids, field(v, "extends")), implements: itemsOf(field(v, "implements")).map((x30): TypeNode => unquoteTypeNode(ids, x30)), members: itemsOf(field(v, "members")).map((x31): ClassMember => unquoteClassMember(ids, x31)), derives: absent(field(v, "derives")) ? undefined : itemsOf(field(v, "derives")).map((x32): string => text(x32)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), id: nextId(ids) };
+  return { kind: "class", start: count(field(v, "start")), end: count(field(v, "end")), name: absent(field(v, "name")) ? undefined : text(field(v, "name")), abstract: flag(field(v, "abstract")), decorators: itemsOf(field(v, "decorators")).map((x28): Expr => unquoteExpr(ids, x28)), typeParams: itemsOf(field(v, "typeParams")).map((x29): TypeParam => unquoteTypeParam(ids, x29)), extends: absent(field(v, "extends")) ? undefined : unquoteExpr(ids, field(v, "extends")), implements: itemsOf(field(v, "implements")).map((x30): TypeNode => unquoteTypeNode(ids, x30)), members: itemsOf(field(v, "members")).map((x31): ClassMember => unquoteClassMember(ids, x31)), derives: absent(field(v, "derives")) ? undefined : itemsOf(field(v, "derives")).map((x32): string => text(x32)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), marks: absent(field(v, "marks")) ? undefined : itemsOf(field(v, "marks")).map((x33): Expr => unquoteExpr(ids, x33)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
@@ -960,7 +960,7 @@ function unquoteExpr_topic(ids: Mut<Ids>, v: Ref<Value>): Extract<Expr, { kind: 
 
 /** @throws {Error} */
 function unquoteExpr_match(ids: Mut<Ids>, v: Ref<Value>): Extract<Expr, { kind: "match" }> {
-  return { kind: "match", start: count(field(v, "start")), end: count(field(v, "end")), subject: unquoteExpr(ids, field(v, "subject")), arms: itemsOf(field(v, "arms")).map((x33): MatchArm => unquoteMatchArm(ids, x33)), id: nextId(ids) };
+  return { kind: "match", start: count(field(v, "start")), end: count(field(v, "end")), subject: unquoteExpr(ids, field(v, "subject")), arms: itemsOf(field(v, "arms")).map((x34): MatchArm => unquoteMatchArm(ids, x34)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
@@ -980,7 +980,7 @@ function unquoteExpr_destructure(ids: Mut<Ids>, v: Ref<Value>): Extract<Expr, { 
 
 /** @throws {Error} */
 function unquoteExpr_sequence(ids: Mut<Ids>, v: Ref<Value>): Extract<Expr, { kind: "sequence" }> {
-  return { kind: "sequence", start: count(field(v, "start")), end: count(field(v, "end")), exprs: itemsOf(field(v, "exprs")).map((x34): Expr => unquoteExpr(ids, x34)), id: nextId(ids) };
+  return { kind: "sequence", start: count(field(v, "start")), end: count(field(v, "end")), exprs: itemsOf(field(v, "exprs")).map((x35): Expr => unquoteExpr(ids, x35)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
@@ -1020,7 +1020,7 @@ function unquoteStmt_expr(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: "
 
 /** @throws {Error} */
 function unquoteStmt_let(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: "let" }> {
-  return { kind: "let", start: count(field(v, "start")), end: count(field(v, "end")), keyword: word7(field(v, "keyword")), declarations: itemsOf(field(v, "declarations")).map((x35): Declarator => unquoteDeclarator(ids, x35)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), id: nextId(ids) };
+  return { kind: "let", start: count(field(v, "start")), end: count(field(v, "end")), keyword: word7(field(v, "keyword")), declarations: itemsOf(field(v, "declarations")).map((x36): Declarator => unquoteDeclarator(ids, x36)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), id: nextId(ids) };
 }
 
 /** @throws {Error} */
@@ -1030,22 +1030,22 @@ function unquoteStmt_return(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind:
 
 /** @throws {Error} */
 function unquoteStmt_if(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: "if" }> {
-  return { kind: "if", start: count(field(v, "start")), end: count(field(v, "end")), cond: unquoteExpr(ids, field(v, "cond")), then: itemsOf(field(v, "then")).map((x36): Stmt => unquoteStmt(ids, x36)), else: absent(field(v, "else")) ? undefined : itemsOf(field(v, "else")).map((x37): Stmt => unquoteStmt(ids, x37)), id: nextId(ids) };
+  return { kind: "if", start: count(field(v, "start")), end: count(field(v, "end")), cond: unquoteExpr(ids, field(v, "cond")), then: itemsOf(field(v, "then")).map((x37): Stmt => unquoteStmt(ids, x37)), else: absent(field(v, "else")) ? undefined : itemsOf(field(v, "else")).map((x38): Stmt => unquoteStmt(ids, x38)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteStmt_while(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: "while" }> {
-  return { kind: "while", start: count(field(v, "start")), end: count(field(v, "end")), cond: unquoteExpr(ids, field(v, "cond")), body: itemsOf(field(v, "body")).map((x38): Stmt => unquoteStmt(ids, x38)), id: nextId(ids) };
+  return { kind: "while", start: count(field(v, "start")), end: count(field(v, "end")), cond: unquoteExpr(ids, field(v, "cond")), body: itemsOf(field(v, "body")).map((x39): Stmt => unquoteStmt(ids, x39)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteStmt_doWhile(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: "doWhile" }> {
-  return { kind: "doWhile", start: count(field(v, "start")), end: count(field(v, "end")), body: itemsOf(field(v, "body")).map((x39): Stmt => unquoteStmt(ids, x39)), cond: unquoteExpr(ids, field(v, "cond")), id: nextId(ids) };
+  return { kind: "doWhile", start: count(field(v, "start")), end: count(field(v, "end")), body: itemsOf(field(v, "body")).map((x40): Stmt => unquoteStmt(ids, x40)), cond: unquoteExpr(ids, field(v, "cond")), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteStmt_switch(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: "switch" }> {
-  return { kind: "switch", start: count(field(v, "start")), end: count(field(v, "end")), discriminant: unquoteExpr(ids, field(v, "discriminant")), cases: itemsOf(field(v, "cases")).map((x40): SwitchCase => unquoteSwitchCase(ids, x40)), id: nextId(ids) };
+  return { kind: "switch", start: count(field(v, "start")), end: count(field(v, "end")), discriminant: unquoteExpr(ids, field(v, "discriminant")), cases: itemsOf(field(v, "cases")).map((x41): SwitchCase => unquoteSwitchCase(ids, x41)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
@@ -1070,27 +1070,27 @@ function unquoteStmt_throw(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: 
 
 /** @throws {Error} */
 function unquoteStmt_try(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: "try" }> {
-  return { kind: "try", start: count(field(v, "start")), end: count(field(v, "end")), block: itemsOf(field(v, "block")).map((x41): Stmt => unquoteStmt(ids, x41)), param: absent(field(v, "param")) ? undefined : unquotePattern(ids, field(v, "param")), paramType: absent(field(v, "paramType")) ? undefined : unquoteTypeNode(ids, field(v, "paramType")), handler: absent(field(v, "handler")) ? undefined : itemsOf(field(v, "handler")).map((x42): Stmt => unquoteStmt(ids, x42)), finalizer: absent(field(v, "finalizer")) ? undefined : itemsOf(field(v, "finalizer")).map((x43): Stmt => unquoteStmt(ids, x43)), id: nextId(ids) };
+  return { kind: "try", start: count(field(v, "start")), end: count(field(v, "end")), block: itemsOf(field(v, "block")).map((x42): Stmt => unquoteStmt(ids, x42)), param: absent(field(v, "param")) ? undefined : unquotePattern(ids, field(v, "param")), paramType: absent(field(v, "paramType")) ? undefined : unquoteTypeNode(ids, field(v, "paramType")), handler: absent(field(v, "handler")) ? undefined : itemsOf(field(v, "handler")).map((x43): Stmt => unquoteStmt(ids, x43)), finalizer: absent(field(v, "finalizer")) ? undefined : itemsOf(field(v, "finalizer")).map((x44): Stmt => unquoteStmt(ids, x44)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteStmt_for(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: "for" }> {
-  return { kind: "for", start: count(field(v, "start")), end: count(field(v, "end")), init: absent(field(v, "init")) ? undefined : unquoteStmt(ids, field(v, "init")), test: absent(field(v, "test")) ? undefined : unquoteExpr(ids, field(v, "test")), update: absent(field(v, "update")) ? undefined : unquoteExpr(ids, field(v, "update")), body: itemsOf(field(v, "body")).map((x44): Stmt => unquoteStmt(ids, x44)), id: nextId(ids) };
+  return { kind: "for", start: count(field(v, "start")), end: count(field(v, "end")), init: absent(field(v, "init")) ? undefined : unquoteStmt(ids, field(v, "init")), test: absent(field(v, "test")) ? undefined : unquoteExpr(ids, field(v, "test")), update: absent(field(v, "update")) ? undefined : unquoteExpr(ids, field(v, "update")), body: itemsOf(field(v, "body")).map((x45): Stmt => unquoteStmt(ids, x45)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteStmt_forIn(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: "forIn" | "forOf" }> {
-  return { kind: "forIn", start: count(field(v, "start")), end: count(field(v, "end")), await: flag(field(v, "await")), mutable: absent(field(v, "mutable")) ? undefined : true as const, left: unquoteUnion1(ids, field(v, "left")), right: unquoteExpr(ids, field(v, "right")), body: itemsOf(field(v, "body")).map((x45): Stmt => unquoteStmt(ids, x45)), id: nextId(ids) };
+  return { kind: "forIn", start: count(field(v, "start")), end: count(field(v, "end")), await: flag(field(v, "await")), mutable: absent(field(v, "mutable")) ? undefined : true as const, left: unquoteUnion1(ids, field(v, "left")), right: unquoteExpr(ids, field(v, "right")), body: itemsOf(field(v, "body")).map((x46): Stmt => unquoteStmt(ids, x46)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteStmt_forOf(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: "forIn" | "forOf" }> {
-  return { kind: "forOf", start: count(field(v, "start")), end: count(field(v, "end")), await: flag(field(v, "await")), mutable: absent(field(v, "mutable")) ? undefined : true as const, left: unquoteUnion1(ids, field(v, "left")), right: unquoteExpr(ids, field(v, "right")), body: itemsOf(field(v, "body")).map((x46): Stmt => unquoteStmt(ids, x46)), id: nextId(ids) };
+  return { kind: "forOf", start: count(field(v, "start")), end: count(field(v, "end")), await: flag(field(v, "await")), mutable: absent(field(v, "mutable")) ? undefined : true as const, left: unquoteUnion1(ids, field(v, "left")), right: unquoteExpr(ids, field(v, "right")), body: itemsOf(field(v, "body")).map((x47): Stmt => unquoteStmt(ids, x47)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteStmt_block(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: "block" }> {
-  return { kind: "block", start: count(field(v, "start")), end: count(field(v, "end")), body: itemsOf(field(v, "body")).map((x47): Stmt => unquoteStmt(ids, x47)), id: nextId(ids) };
+  return { kind: "block", start: count(field(v, "start")), end: count(field(v, "end")), body: itemsOf(field(v, "body")).map((x48): Stmt => unquoteStmt(ids, x48)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
@@ -1105,12 +1105,12 @@ function unquoteStmt_debugger(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kin
 
 /** @throws {Error} */
 function unquoteStmt_enum(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: "enum" }> {
-  return { kind: "enum", start: count(field(v, "start")), end: count(field(v, "end")), name: text(field(v, "name")), const: flag(field(v, "const")), typeParams: itemsOf(field(v, "typeParams")).map((x48): TypeParam => unquoteTypeParam(ids, x48)), members: itemsOf(field(v, "members")).map((x49): EnumMember => unquoteEnumMember(ids, x49)), decorators: absent(field(v, "decorators")) ? undefined : itemsOf(field(v, "decorators")).map((x50): Expr => unquoteExpr(ids, x50)), derives: absent(field(v, "derives")) ? undefined : itemsOf(field(v, "derives")).map((x51): string => text(x51)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), id: nextId(ids) };
+  return { kind: "enum", start: count(field(v, "start")), end: count(field(v, "end")), name: text(field(v, "name")), const: flag(field(v, "const")), typeParams: itemsOf(field(v, "typeParams")).map((x49): TypeParam => unquoteTypeParam(ids, x49)), members: itemsOf(field(v, "members")).map((x50): EnumMember => unquoteEnumMember(ids, x50)), decorators: absent(field(v, "decorators")) ? undefined : itemsOf(field(v, "decorators")).map((x51): Expr => unquoteExpr(ids, x51)), derives: absent(field(v, "derives")) ? undefined : itemsOf(field(v, "derives")).map((x52): string => text(x52)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteStmt_namespace(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: "namespace" }> {
-  return { kind: "namespace", start: count(field(v, "start")), end: count(field(v, "end")), name: text(field(v, "name")), quoted: flag(field(v, "quoted")), global: flag(field(v, "global")), body: absent(field(v, "body")) ? undefined : itemsOf(field(v, "body")).map((x52): Stmt => unquoteStmt(ids, x52)), id: nextId(ids) };
+  return { kind: "namespace", start: count(field(v, "start")), end: count(field(v, "end")), name: text(field(v, "name")), quoted: flag(field(v, "quoted")), global: flag(field(v, "global")), body: absent(field(v, "body")) ? undefined : itemsOf(field(v, "body")).map((x53): Stmt => unquoteStmt(ids, x53)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
@@ -1120,17 +1120,17 @@ function unquoteStmt_declare(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind
 
 /** @throws {Error} */
 function unquoteStmt_comptime(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: "comptime" }> {
-  return { kind: "comptime", start: count(field(v, "start")), end: count(field(v, "end")), body: itemsOf(field(v, "body")).map((x53): Stmt => unquoteStmt(ids, x53)), id: nextId(ids) };
+  return { kind: "comptime", start: count(field(v, "start")), end: count(field(v, "end")), body: itemsOf(field(v, "body")).map((x54): Stmt => unquoteStmt(ids, x54)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteStmt_unsafe(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: "unsafe" }> {
-  return { kind: "unsafe", start: count(field(v, "start")), end: count(field(v, "end")), body: itemsOf(field(v, "body")).map((x54): Stmt => unquoteStmt(ids, x54)), id: nextId(ids) };
+  return { kind: "unsafe", start: count(field(v, "start")), end: count(field(v, "end")), body: itemsOf(field(v, "body")).map((x55): Stmt => unquoteStmt(ids, x55)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteStmt_import(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: "import" }> {
-  return { kind: "import", start: count(field(v, "start")), end: count(field(v, "end")), typeOnly: flag(field(v, "typeOnly")), defer: flag(field(v, "defer")), default: absent(field(v, "default")) ? undefined : text(field(v, "default")), namespace: absent(field(v, "namespace")) ? undefined : text(field(v, "namespace")), named: absent(field(v, "named")) ? undefined : itemsOf(field(v, "named")).map((x55): Specifier => unquoteSpecifier(ids, x55)), module: text(field(v, "module")), attributes: absent(field(v, "attributes")) ? undefined : unquoteExpr(ids, field(v, "attributes")), id: nextId(ids) };
+  return { kind: "import", start: count(field(v, "start")), end: count(field(v, "end")), typeOnly: flag(field(v, "typeOnly")), defer: flag(field(v, "defer")), default: absent(field(v, "default")) ? undefined : text(field(v, "default")), namespace: absent(field(v, "namespace")) ? undefined : text(field(v, "namespace")), named: absent(field(v, "named")) ? undefined : itemsOf(field(v, "named")).map((x56): Specifier => unquoteSpecifier(ids, x56)), module: text(field(v, "module")), attributes: absent(field(v, "attributes")) ? undefined : unquoteExpr(ids, field(v, "attributes")), id: nextId(ids) };
 }
 
 /** @throws {Error} */
@@ -1150,7 +1150,7 @@ function unquoteStmt_exportDefault(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, 
 
 /** @throws {Error} */
 function unquoteStmt_exportNamed(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: "exportNamed" }> {
-  return { kind: "exportNamed", start: count(field(v, "start")), end: count(field(v, "end")), typeOnly: flag(field(v, "typeOnly")), specifiers: itemsOf(field(v, "specifiers")).map((x56): Specifier => unquoteSpecifier(ids, x56)), module: absent(field(v, "module")) ? undefined : text(field(v, "module")), id: nextId(ids) };
+  return { kind: "exportNamed", start: count(field(v, "start")), end: count(field(v, "end")), typeOnly: flag(field(v, "typeOnly")), specifiers: itemsOf(field(v, "specifiers")).map((x57): Specifier => unquoteSpecifier(ids, x57)), module: absent(field(v, "module")) ? undefined : text(field(v, "module")), id: nextId(ids) };
 }
 
 /** @throws {Error} */
@@ -1170,22 +1170,22 @@ function unquoteStmt_exportAsNamespace(ids: Mut<Ids>, v: Ref<Value>): Extract<St
 
 /** @throws {Error} */
 function unquoteTypeAlias_typeAlias(ids: Mut<Ids>, v: Ref<Value>): Extract<TypeAlias, { kind: "typeAlias" }> {
-  return { kind: "typeAlias", start: count(field(v, "start")), end: count(field(v, "end")), name: text(field(v, "name")), typeParams: itemsOf(field(v, "typeParams")).map((x57): TypeParam => unquoteTypeParam(ids, x57)), type: unquoteTypeNode(ids, field(v, "type")), decorators: absent(field(v, "decorators")) ? undefined : itemsOf(field(v, "decorators")).map((x58): Expr => unquoteExpr(ids, x58)), js: absent(field(v, "js")) ? undefined : unquoteJsName(ids, field(v, "js")), shown: absent(field(v, "shown")) ? undefined : text(field(v, "shown")), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), id: nextId(ids) };
+  return { kind: "typeAlias", start: count(field(v, "start")), end: count(field(v, "end")), name: text(field(v, "name")), typeParams: itemsOf(field(v, "typeParams")).map((x58): TypeParam => unquoteTypeParam(ids, x58)), type: unquoteTypeNode(ids, field(v, "type")), decorators: absent(field(v, "decorators")) ? undefined : itemsOf(field(v, "decorators")).map((x59): Expr => unquoteExpr(ids, x59)), js: absent(field(v, "js")) ? undefined : unquoteJsName(ids, field(v, "js")), shown: absent(field(v, "shown")) ? undefined : text(field(v, "shown")), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteInterface_interface(ids: Mut<Ids>, v: Ref<Value>): Extract<Interface, { kind: "interface" }> {
-  return { kind: "interface", start: count(field(v, "start")), end: count(field(v, "end")), name: text(field(v, "name")), typeParams: itemsOf(field(v, "typeParams")).map((x59): TypeParam => unquoteTypeParam(ids, x59)), extends: itemsOf(field(v, "extends")).map((x60): TypeNode => unquoteTypeNode(ids, x60)), members: itemsOf(field(v, "members")).map((x61): TypeMember => unquoteTypeMember(ids, x61)), decorators: absent(field(v, "decorators")) ? undefined : itemsOf(field(v, "decorators")).map((x62): Expr => unquoteExpr(ids, x62)), js: absent(field(v, "js")) ? undefined : unquoteJsName(ids, field(v, "js")), jsClass: absent(field(v, "jsClass")) ? undefined : { constructors: itemsOf(field(field(v, "jsClass"), "constructors")).map((x63): Param[] => itemsOf(x63).map((x64): Param => unquoteParam(ids, x64))), statics: itemsOf(field(field(v, "jsClass"), "statics")).map((x65): TypeMember => unquoteTypeMember(ids, x65)) }, jsSource: absent(field(v, "jsSource")) ? undefined : unquoteStmt(ids, field(v, "jsSource")), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), id: nextId(ids) };
+  return { kind: "interface", start: count(field(v, "start")), end: count(field(v, "end")), name: text(field(v, "name")), typeParams: itemsOf(field(v, "typeParams")).map((x60): TypeParam => unquoteTypeParam(ids, x60)), extends: itemsOf(field(v, "extends")).map((x61): TypeNode => unquoteTypeNode(ids, x61)), members: itemsOf(field(v, "members")).map((x62): TypeMember => unquoteTypeMember(ids, x62)), decorators: absent(field(v, "decorators")) ? undefined : itemsOf(field(v, "decorators")).map((x63): Expr => unquoteExpr(ids, x63)), js: absent(field(v, "js")) ? undefined : unquoteJsName(ids, field(v, "js")), jsClass: absent(field(v, "jsClass")) ? undefined : { constructors: itemsOf(field(field(v, "jsClass"), "constructors")).map((x64): Param[] => itemsOf(x64).map((x65): Param => unquoteParam(ids, x65))), statics: itemsOf(field(field(v, "jsClass"), "statics")).map((x66): TypeMember => unquoteTypeMember(ids, x66)) }, jsSource: absent(field(v, "jsSource")) ? undefined : unquoteStmt(ids, field(v, "jsSource")), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteFunc_function(ids: Mut<Ids>, v: Ref<Value>): Extract<Func, { kind: "function" }> {
-  return { kind: "function", start: count(field(v, "start")), end: count(field(v, "end")), name: text(field(v, "name")), async: flag(field(v, "async")), generator: flag(field(v, "generator")), macro: flag(field(v, "macro")), typeParams: itemsOf(field(v, "typeParams")).map((x66): TypeParam => unquoteTypeParam(ids, x66)), params: itemsOf(field(v, "params")).map((x67): Param => unquoteParam(ids, x67)), returnType: absent(field(v, "returnType")) ? undefined : unquoteTypeNode(ids, field(v, "returnType")), throws: absent(field(v, "throws")) ? undefined : unquoteTypeNode(ids, field(v, "throws")), body: absent(field(v, "body")) ? undefined : itemsOf(field(v, "body")).map((x68): Stmt => unquoteStmt(ids, x68)), decorators: absent(field(v, "decorators")) ? undefined : itemsOf(field(v, "decorators")).map((x69): Expr => unquoteExpr(ids, x69)), js: absent(field(v, "js")) ? undefined : unquoteJsName(ids, field(v, "js")), overloadNames: absent(field(v, "overloadNames")) ? undefined : itemsOf(field(v, "overloadNames")).map((x70): string => text(x70)), signature: absent(field(v, "signature")) ? undefined : true as const, blocking: absent(field(v, "blocking")) ? undefined : true as const, doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), id: nextId(ids) };
+  return { kind: "function", start: count(field(v, "start")), end: count(field(v, "end")), name: text(field(v, "name")), async: flag(field(v, "async")), generator: flag(field(v, "generator")), macro: flag(field(v, "macro")), typeParams: itemsOf(field(v, "typeParams")).map((x67): TypeParam => unquoteTypeParam(ids, x67)), params: itemsOf(field(v, "params")).map((x68): Param => unquoteParam(ids, x68)), returnType: absent(field(v, "returnType")) ? undefined : unquoteTypeNode(ids, field(v, "returnType")), throws: absent(field(v, "throws")) ? undefined : unquoteTypeNode(ids, field(v, "throws")), body: absent(field(v, "body")) ? undefined : itemsOf(field(v, "body")).map((x69): Stmt => unquoteStmt(ids, x69)), decorators: absent(field(v, "decorators")) ? undefined : itemsOf(field(v, "decorators")).map((x70): Expr => unquoteExpr(ids, x70)), js: absent(field(v, "js")) ? undefined : unquoteJsName(ids, field(v, "js")), overloadNames: absent(field(v, "overloadNames")) ? undefined : itemsOf(field(v, "overloadNames")).map((x71): string => text(x71)), signature: absent(field(v, "signature")) ? undefined : true as const, blocking: absent(field(v, "blocking")) ? undefined : true as const, doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), marks: absent(field(v, "marks")) ? undefined : itemsOf(field(v, "marks")).map((x72): Expr => unquoteExpr(ids, x72)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteStmt_class(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: "class" }> {
-  return { kind: "class", start: count(field(v, "start")), end: count(field(v, "end")), name: absent(field(v, "name")) ? undefined : text(field(v, "name")), abstract: flag(field(v, "abstract")), decorators: itemsOf(field(v, "decorators")).map((x71): Expr => unquoteExpr(ids, x71)), typeParams: itemsOf(field(v, "typeParams")).map((x72): TypeParam => unquoteTypeParam(ids, x72)), extends: absent(field(v, "extends")) ? undefined : unquoteExpr(ids, field(v, "extends")), implements: itemsOf(field(v, "implements")).map((x73): TypeNode => unquoteTypeNode(ids, x73)), members: itemsOf(field(v, "members")).map((x74): ClassMember => unquoteClassMember(ids, x74)), derives: absent(field(v, "derives")) ? undefined : itemsOf(field(v, "derives")).map((x75): string => text(x75)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), id: nextId(ids) };
+  return { kind: "class", start: count(field(v, "start")), end: count(field(v, "end")), name: absent(field(v, "name")) ? undefined : text(field(v, "name")), abstract: flag(field(v, "abstract")), decorators: itemsOf(field(v, "decorators")).map((x73): Expr => unquoteExpr(ids, x73)), typeParams: itemsOf(field(v, "typeParams")).map((x74): TypeParam => unquoteTypeParam(ids, x74)), extends: absent(field(v, "extends")) ? undefined : unquoteExpr(ids, field(v, "extends")), implements: itemsOf(field(v, "implements")).map((x75): TypeNode => unquoteTypeNode(ids, x75)), members: itemsOf(field(v, "members")).map((x76): ClassMember => unquoteClassMember(ids, x76)), derives: absent(field(v, "derives")) ? undefined : itemsOf(field(v, "derives")).map((x77): string => text(x77)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), marks: absent(field(v, "marks")) ? undefined : itemsOf(field(v, "marks")).map((x78): Expr => unquoteExpr(ids, x78)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
@@ -1195,32 +1195,32 @@ function unquoteTypeMember_property(ids: Mut<Ids>, v: Ref<Value>): Extract<TypeM
 
 /** @throws {Error} */
 function unquoteTypeMember_method(ids: Mut<Ids>, v: Ref<Value>): Extract<TypeMember, { kind: "method" }> {
-  return { kind: "method", start: count(field(v, "start")), end: count(field(v, "end")), name: unquoteUnion2(ids, field(v, "name")), optional: flag(field(v, "optional")), typeParams: itemsOf(field(v, "typeParams")).map((x76): TypeParam => unquoteTypeParam(ids, x76)), params: itemsOf(field(v, "params")).map((x77): Param => unquoteParam(ids, x77)), returns: absent(field(v, "returns")) ? undefined : unquoteTypeNode(ids, field(v, "returns")), throws: absent(field(v, "throws")) ? undefined : unquoteTypeNode(ids, field(v, "throws")), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), id: nextId(ids) };
+  return { kind: "method", start: count(field(v, "start")), end: count(field(v, "end")), name: unquoteUnion2(ids, field(v, "name")), optional: flag(field(v, "optional")), typeParams: itemsOf(field(v, "typeParams")).map((x79): TypeParam => unquoteTypeParam(ids, x79)), params: itemsOf(field(v, "params")).map((x80): Param => unquoteParam(ids, x80)), returns: absent(field(v, "returns")) ? undefined : unquoteTypeNode(ids, field(v, "returns")), throws: absent(field(v, "throws")) ? undefined : unquoteTypeNode(ids, field(v, "throws")), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteTypeMember_call(ids: Mut<Ids>, v: Ref<Value>): Extract<TypeMember, { kind: "call" | "construct" }> {
-  return { kind: "call", start: count(field(v, "start")), end: count(field(v, "end")), typeParams: itemsOf(field(v, "typeParams")).map((x78): TypeParam => unquoteTypeParam(ids, x78)), params: itemsOf(field(v, "params")).map((x79): Param => unquoteParam(ids, x79)), returns: absent(field(v, "returns")) ? undefined : unquoteTypeNode(ids, field(v, "returns")), id: nextId(ids) };
+  return { kind: "call", start: count(field(v, "start")), end: count(field(v, "end")), typeParams: itemsOf(field(v, "typeParams")).map((x81): TypeParam => unquoteTypeParam(ids, x81)), params: itemsOf(field(v, "params")).map((x82): Param => unquoteParam(ids, x82)), returns: absent(field(v, "returns")) ? undefined : unquoteTypeNode(ids, field(v, "returns")), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteTypeMember_construct(ids: Mut<Ids>, v: Ref<Value>): Extract<TypeMember, { kind: "call" | "construct" }> {
-  return { kind: "construct", start: count(field(v, "start")), end: count(field(v, "end")), typeParams: itemsOf(field(v, "typeParams")).map((x80): TypeParam => unquoteTypeParam(ids, x80)), params: itemsOf(field(v, "params")).map((x81): Param => unquoteParam(ids, x81)), returns: absent(field(v, "returns")) ? undefined : unquoteTypeNode(ids, field(v, "returns")), id: nextId(ids) };
+  return { kind: "construct", start: count(field(v, "start")), end: count(field(v, "end")), typeParams: itemsOf(field(v, "typeParams")).map((x83): TypeParam => unquoteTypeParam(ids, x83)), params: itemsOf(field(v, "params")).map((x84): Param => unquoteParam(ids, x84)), returns: absent(field(v, "returns")) ? undefined : unquoteTypeNode(ids, field(v, "returns")), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteTypeMember_index(ids: Mut<Ids>, v: Ref<Value>): Extract<TypeMember, { kind: "index" }> {
-  return { kind: "index", start: count(field(v, "start")), end: count(field(v, "end")), readonly: flag(field(v, "readonly")), params: itemsOf(field(v, "params")).map((x82): Param => unquoteParam(ids, x82)), type: unquoteTypeNode(ids, field(v, "type")), id: nextId(ids) };
+  return { kind: "index", start: count(field(v, "start")), end: count(field(v, "end")), readonly: flag(field(v, "readonly")), params: itemsOf(field(v, "params")).map((x85): Param => unquoteParam(ids, x85)), type: unquoteTypeNode(ids, field(v, "type")), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteTypeMember_get(ids: Mut<Ids>, v: Ref<Value>): Extract<TypeMember, { kind: "get" | "set" }> {
-  return { kind: "get", start: count(field(v, "start")), end: count(field(v, "end")), name: unquoteUnion2(ids, field(v, "name")), params: itemsOf(field(v, "params")).map((x83): Param => unquoteParam(ids, x83)), returns: absent(field(v, "returns")) ? undefined : unquoteTypeNode(ids, field(v, "returns")), id: nextId(ids) };
+  return { kind: "get", start: count(field(v, "start")), end: count(field(v, "end")), name: unquoteUnion2(ids, field(v, "name")), params: itemsOf(field(v, "params")).map((x86): Param => unquoteParam(ids, x86)), returns: absent(field(v, "returns")) ? undefined : unquoteTypeNode(ids, field(v, "returns")), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteTypeMember_set(ids: Mut<Ids>, v: Ref<Value>): Extract<TypeMember, { kind: "get" | "set" }> {
-  return { kind: "set", start: count(field(v, "start")), end: count(field(v, "end")), name: unquoteUnion2(ids, field(v, "name")), params: itemsOf(field(v, "params")).map((x84): Param => unquoteParam(ids, x84)), returns: absent(field(v, "returns")) ? undefined : unquoteTypeNode(ids, field(v, "returns")), id: nextId(ids) };
+  return { kind: "set", start: count(field(v, "start")), end: count(field(v, "end")), name: unquoteUnion2(ids, field(v, "name")), params: itemsOf(field(v, "params")).map((x87): Param => unquoteParam(ids, x87)), returns: absent(field(v, "returns")) ? undefined : unquoteTypeNode(ids, field(v, "returns")), id: nextId(ids) };
 }
 
 /** @throws {Error} */
@@ -1240,52 +1240,52 @@ function unquoteObjectProp_spread(ids: Mut<Ids>, v: Ref<Value>): Extract<ObjectP
 
 /** @throws {Error} */
 function unquoteObjectProp_method(ids: Mut<Ids>, v: Ref<Value>): Extract<ObjectProp, { kind: "method" }> {
-  return { kind: "method", start: count(field(v, "start")), end: count(field(v, "end")), key: unquoteUnion2(ids, field(v, "key")), async: flag(field(v, "async")), generator: flag(field(v, "generator")), typeParams: itemsOf(field(v, "typeParams")).map((x85): TypeParam => unquoteTypeParam(ids, x85)), params: itemsOf(field(v, "params")).map((x86): Param => unquoteParam(ids, x86)), returnType: absent(field(v, "returnType")) ? undefined : unquoteTypeNode(ids, field(v, "returnType")), body: itemsOf(field(v, "body")).map((x87): Stmt => unquoteStmt(ids, x87)), id: nextId(ids) };
+  return { kind: "method", start: count(field(v, "start")), end: count(field(v, "end")), key: unquoteUnion2(ids, field(v, "key")), async: flag(field(v, "async")), generator: flag(field(v, "generator")), typeParams: itemsOf(field(v, "typeParams")).map((x88): TypeParam => unquoteTypeParam(ids, x88)), params: itemsOf(field(v, "params")).map((x89): Param => unquoteParam(ids, x89)), returnType: absent(field(v, "returnType")) ? undefined : unquoteTypeNode(ids, field(v, "returnType")), body: itemsOf(field(v, "body")).map((x90): Stmt => unquoteStmt(ids, x90)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteObjectProp_get(ids: Mut<Ids>, v: Ref<Value>): Extract<ObjectProp, { kind: "get" | "set" }> {
-  return { kind: "get", start: count(field(v, "start")), end: count(field(v, "end")), key: unquoteUnion2(ids, field(v, "key")), params: itemsOf(field(v, "params")).map((x88): Param => unquoteParam(ids, x88)), returnType: absent(field(v, "returnType")) ? undefined : unquoteTypeNode(ids, field(v, "returnType")), body: itemsOf(field(v, "body")).map((x89): Stmt => unquoteStmt(ids, x89)), id: nextId(ids) };
+  return { kind: "get", start: count(field(v, "start")), end: count(field(v, "end")), key: unquoteUnion2(ids, field(v, "key")), params: itemsOf(field(v, "params")).map((x91): Param => unquoteParam(ids, x91)), returnType: absent(field(v, "returnType")) ? undefined : unquoteTypeNode(ids, field(v, "returnType")), body: itemsOf(field(v, "body")).map((x92): Stmt => unquoteStmt(ids, x92)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteObjectProp_set(ids: Mut<Ids>, v: Ref<Value>): Extract<ObjectProp, { kind: "get" | "set" }> {
-  return { kind: "set", start: count(field(v, "start")), end: count(field(v, "end")), key: unquoteUnion2(ids, field(v, "key")), params: itemsOf(field(v, "params")).map((x90): Param => unquoteParam(ids, x90)), returnType: absent(field(v, "returnType")) ? undefined : unquoteTypeNode(ids, field(v, "returnType")), body: itemsOf(field(v, "body")).map((x91): Stmt => unquoteStmt(ids, x91)), id: nextId(ids) };
+  return { kind: "set", start: count(field(v, "start")), end: count(field(v, "end")), key: unquoteUnion2(ids, field(v, "key")), params: itemsOf(field(v, "params")).map((x93): Param => unquoteParam(ids, x93)), returnType: absent(field(v, "returnType")) ? undefined : unquoteTypeNode(ids, field(v, "returnType")), body: itemsOf(field(v, "body")).map((x94): Stmt => unquoteStmt(ids, x94)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteClassMember_field(ids: Mut<Ids>, v: Ref<Value>): Extract<ClassMember, { kind: "field" }> {
-  return { kind: "field", start: count(field(v, "start")), end: count(field(v, "end")), modifiers: itemsOf(field(v, "modifiers")).map((x97): Modifier => word8(x97)), decorators: itemsOf(field(v, "decorators")).map((x98): Expr => unquoteExpr(ids, x98)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), name: unquoteUnion2(ids, field(v, "name")), optional: flag(field(v, "optional")), definite: flag(field(v, "definite")), type: absent(field(v, "type")) ? undefined : unquoteTypeNode(ids, field(v, "type")), init: absent(field(v, "init")) ? undefined : unquoteExpr(ids, field(v, "init")), id: nextId(ids) };
+  return { kind: "field", start: count(field(v, "start")), end: count(field(v, "end")), modifiers: itemsOf(field(v, "modifiers")).map((x101): Modifier => word8(x101)), decorators: itemsOf(field(v, "decorators")).map((x102): Expr => unquoteExpr(ids, x102)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), marks: absent(field(v, "marks")) ? undefined : itemsOf(field(v, "marks")).map((x103): Expr => unquoteExpr(ids, x103)), name: unquoteUnion2(ids, field(v, "name")), optional: flag(field(v, "optional")), definite: flag(field(v, "definite")), type: absent(field(v, "type")) ? undefined : unquoteTypeNode(ids, field(v, "type")), init: absent(field(v, "init")) ? undefined : unquoteExpr(ids, field(v, "init")), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteClassMember_method(ids: Mut<Ids>, v: Ref<Value>): Extract<ClassMember, { kind: "method" }> {
-  return { kind: "method", start: count(field(v, "start")), end: count(field(v, "end")), modifiers: itemsOf(field(v, "modifiers")).map((x99): Modifier => word8(x99)), decorators: itemsOf(field(v, "decorators")).map((x100): Expr => unquoteExpr(ids, x100)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), name: unquoteUnion2(ids, field(v, "name")), optional: flag(field(v, "optional")), generator: flag(field(v, "generator")), typeParams: itemsOf(field(v, "typeParams")).map((x101): TypeParam => unquoteTypeParam(ids, x101)), params: itemsOf(field(v, "params")).map((x102): Param => unquoteParam(ids, x102)), returnType: absent(field(v, "returnType")) ? undefined : unquoteTypeNode(ids, field(v, "returnType")), throws: absent(field(v, "throws")) ? undefined : unquoteTypeNode(ids, field(v, "throws")), body: absent(field(v, "body")) ? undefined : itemsOf(field(v, "body")).map((x103): Stmt => unquoteStmt(ids, x103)), overloadNames: absent(field(v, "overloadNames")) ? undefined : itemsOf(field(v, "overloadNames")).map((x104): string => text(x104)), signature: absent(field(v, "signature")) ? undefined : true as const, id: nextId(ids) };
+  return { kind: "method", start: count(field(v, "start")), end: count(field(v, "end")), modifiers: itemsOf(field(v, "modifiers")).map((x104): Modifier => word8(x104)), decorators: itemsOf(field(v, "decorators")).map((x105): Expr => unquoteExpr(ids, x105)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), marks: absent(field(v, "marks")) ? undefined : itemsOf(field(v, "marks")).map((x106): Expr => unquoteExpr(ids, x106)), name: unquoteUnion2(ids, field(v, "name")), optional: flag(field(v, "optional")), generator: flag(field(v, "generator")), typeParams: itemsOf(field(v, "typeParams")).map((x107): TypeParam => unquoteTypeParam(ids, x107)), params: itemsOf(field(v, "params")).map((x108): Param => unquoteParam(ids, x108)), returnType: absent(field(v, "returnType")) ? undefined : unquoteTypeNode(ids, field(v, "returnType")), throws: absent(field(v, "throws")) ? undefined : unquoteTypeNode(ids, field(v, "throws")), body: absent(field(v, "body")) ? undefined : itemsOf(field(v, "body")).map((x109): Stmt => unquoteStmt(ids, x109)), overloadNames: absent(field(v, "overloadNames")) ? undefined : itemsOf(field(v, "overloadNames")).map((x110): string => text(x110)), signature: absent(field(v, "signature")) ? undefined : true as const, id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteClassMember_constructor(ids: Mut<Ids>, v: Ref<Value>): Extract<ClassMember, { kind: "constructor" }> {
-  return { kind: "constructor", start: count(field(v, "start")), end: count(field(v, "end")), modifiers: itemsOf(field(v, "modifiers")).map((x105): Modifier => word8(x105)), decorators: itemsOf(field(v, "decorators")).map((x106): Expr => unquoteExpr(ids, x106)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), params: itemsOf(field(v, "params")).map((x107): Param => unquoteParam(ids, x107)), throws: absent(field(v, "throws")) ? undefined : unquoteTypeNode(ids, field(v, "throws")), body: absent(field(v, "body")) ? undefined : itemsOf(field(v, "body")).map((x108): Stmt => unquoteStmt(ids, x108)), id: nextId(ids) };
+  return { kind: "constructor", start: count(field(v, "start")), end: count(field(v, "end")), modifiers: itemsOf(field(v, "modifiers")).map((x111): Modifier => word8(x111)), decorators: itemsOf(field(v, "decorators")).map((x112): Expr => unquoteExpr(ids, x112)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), marks: absent(field(v, "marks")) ? undefined : itemsOf(field(v, "marks")).map((x113): Expr => unquoteExpr(ids, x113)), params: itemsOf(field(v, "params")).map((x114): Param => unquoteParam(ids, x114)), throws: absent(field(v, "throws")) ? undefined : unquoteTypeNode(ids, field(v, "throws")), body: absent(field(v, "body")) ? undefined : itemsOf(field(v, "body")).map((x115): Stmt => unquoteStmt(ids, x115)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteClassMember_get(ids: Mut<Ids>, v: Ref<Value>): Extract<ClassMember, { kind: "get" | "set" }> {
-  return { kind: "get", start: count(field(v, "start")), end: count(field(v, "end")), modifiers: itemsOf(field(v, "modifiers")).map((x109): Modifier => word8(x109)), decorators: itemsOf(field(v, "decorators")).map((x110): Expr => unquoteExpr(ids, x110)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), name: unquoteUnion2(ids, field(v, "name")), params: itemsOf(field(v, "params")).map((x111): Param => unquoteParam(ids, x111)), returnType: absent(field(v, "returnType")) ? undefined : unquoteTypeNode(ids, field(v, "returnType")), throws: absent(field(v, "throws")) ? undefined : unquoteTypeNode(ids, field(v, "throws")), body: absent(field(v, "body")) ? undefined : itemsOf(field(v, "body")).map((x112): Stmt => unquoteStmt(ids, x112)), id: nextId(ids) };
+  return { kind: "get", start: count(field(v, "start")), end: count(field(v, "end")), modifiers: itemsOf(field(v, "modifiers")).map((x116): Modifier => word8(x116)), decorators: itemsOf(field(v, "decorators")).map((x117): Expr => unquoteExpr(ids, x117)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), marks: absent(field(v, "marks")) ? undefined : itemsOf(field(v, "marks")).map((x118): Expr => unquoteExpr(ids, x118)), name: unquoteUnion2(ids, field(v, "name")), params: itemsOf(field(v, "params")).map((x119): Param => unquoteParam(ids, x119)), returnType: absent(field(v, "returnType")) ? undefined : unquoteTypeNode(ids, field(v, "returnType")), throws: absent(field(v, "throws")) ? undefined : unquoteTypeNode(ids, field(v, "throws")), body: absent(field(v, "body")) ? undefined : itemsOf(field(v, "body")).map((x120): Stmt => unquoteStmt(ids, x120)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteClassMember_set(ids: Mut<Ids>, v: Ref<Value>): Extract<ClassMember, { kind: "get" | "set" }> {
-  return { kind: "set", start: count(field(v, "start")), end: count(field(v, "end")), modifiers: itemsOf(field(v, "modifiers")).map((x113): Modifier => word8(x113)), decorators: itemsOf(field(v, "decorators")).map((x114): Expr => unquoteExpr(ids, x114)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), name: unquoteUnion2(ids, field(v, "name")), params: itemsOf(field(v, "params")).map((x115): Param => unquoteParam(ids, x115)), returnType: absent(field(v, "returnType")) ? undefined : unquoteTypeNode(ids, field(v, "returnType")), throws: absent(field(v, "throws")) ? undefined : unquoteTypeNode(ids, field(v, "throws")), body: absent(field(v, "body")) ? undefined : itemsOf(field(v, "body")).map((x116): Stmt => unquoteStmt(ids, x116)), id: nextId(ids) };
+  return { kind: "set", start: count(field(v, "start")), end: count(field(v, "end")), modifiers: itemsOf(field(v, "modifiers")).map((x121): Modifier => word8(x121)), decorators: itemsOf(field(v, "decorators")).map((x122): Expr => unquoteExpr(ids, x122)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), marks: absent(field(v, "marks")) ? undefined : itemsOf(field(v, "marks")).map((x123): Expr => unquoteExpr(ids, x123)), name: unquoteUnion2(ids, field(v, "name")), params: itemsOf(field(v, "params")).map((x124): Param => unquoteParam(ids, x124)), returnType: absent(field(v, "returnType")) ? undefined : unquoteTypeNode(ids, field(v, "returnType")), throws: absent(field(v, "throws")) ? undefined : unquoteTypeNode(ids, field(v, "throws")), body: absent(field(v, "body")) ? undefined : itemsOf(field(v, "body")).map((x125): Stmt => unquoteStmt(ids, x125)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteClassMember_index(ids: Mut<Ids>, v: Ref<Value>): Extract<ClassMember, { kind: "index" }> {
-  return { kind: "index", start: count(field(v, "start")), end: count(field(v, "end")), modifiers: itemsOf(field(v, "modifiers")).map((x117): Modifier => word8(x117)), decorators: itemsOf(field(v, "decorators")).map((x118): Expr => unquoteExpr(ids, x118)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), params: itemsOf(field(v, "params")).map((x119): Param => unquoteParam(ids, x119)), type: unquoteTypeNode(ids, field(v, "type")), id: nextId(ids) };
+  return { kind: "index", start: count(field(v, "start")), end: count(field(v, "end")), modifiers: itemsOf(field(v, "modifiers")).map((x126): Modifier => word8(x126)), decorators: itemsOf(field(v, "decorators")).map((x127): Expr => unquoteExpr(ids, x127)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), marks: absent(field(v, "marks")) ? undefined : itemsOf(field(v, "marks")).map((x128): Expr => unquoteExpr(ids, x128)), params: itemsOf(field(v, "params")).map((x129): Param => unquoteParam(ids, x129)), type: unquoteTypeNode(ids, field(v, "type")), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteClassMember_staticBlock(ids: Mut<Ids>, v: Ref<Value>): Extract<ClassMember, { kind: "staticBlock" }> {
-  return { kind: "staticBlock", start: count(field(v, "start")), end: count(field(v, "end")), modifiers: itemsOf(field(v, "modifiers")).map((x120): Modifier => word8(x120)), decorators: itemsOf(field(v, "decorators")).map((x121): Expr => unquoteExpr(ids, x121)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), body: itemsOf(field(v, "body")).map((x122): Stmt => unquoteStmt(ids, x122)), id: nextId(ids) };
+  return { kind: "staticBlock", start: count(field(v, "start")), end: count(field(v, "end")), modifiers: itemsOf(field(v, "modifiers")).map((x130): Modifier => word8(x130)), decorators: itemsOf(field(v, "decorators")).map((x131): Expr => unquoteExpr(ids, x131)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), marks: absent(field(v, "marks")) ? undefined : itemsOf(field(v, "marks")).map((x132): Expr => unquoteExpr(ids, x132)), body: itemsOf(field(v, "body")).map((x133): Stmt => unquoteStmt(ids, x133)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
@@ -1295,12 +1295,12 @@ function unquotePattern_ident(ids: Mut<Ids>, v: Ref<Value>): Extract<Pattern, { 
 
 /** @throws {Error} */
 function unquotePattern_object(ids: Mut<Ids>, v: Ref<Value>): Extract<Pattern, { kind: "object" }> {
-  return { kind: "object", start: count(field(v, "start")), end: count(field(v, "end")), props: itemsOf(field(v, "props")).map((x125): PatternProp => unquotePatternProp(ids, x125)), rest: absent(field(v, "rest")) ? undefined : unquotePattern(ids, field(v, "rest")), id: nextId(ids) };
+  return { kind: "object", start: count(field(v, "start")), end: count(field(v, "end")), props: itemsOf(field(v, "props")).map((x136): PatternProp => unquotePatternProp(ids, x136)), rest: absent(field(v, "rest")) ? undefined : unquotePattern(ids, field(v, "rest")), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquotePattern_array(ids: Mut<Ids>, v: Ref<Value>): Extract<Pattern, { kind: "array" }> {
-  return { kind: "array", start: count(field(v, "start")), end: count(field(v, "end")), elements: itemsOf(field(v, "elements")).map((x126): Extract<Pattern, { kind: "array" }>["elements"][usize] => absent(x126) ? undefined : unquotePattern(ids, x126)), rest: absent(field(v, "rest")) ? undefined : unquotePattern(ids, field(v, "rest")), id: nextId(ids) };
+  return { kind: "array", start: count(field(v, "start")), end: count(field(v, "end")), elements: itemsOf(field(v, "elements")).map((x137): Extract<Pattern, { kind: "array" }>["elements"][usize] => absent(x137) ? undefined : unquotePattern(ids, x137)), rest: absent(field(v, "rest")) ? undefined : unquotePattern(ids, field(v, "rest")), id: nextId(ids) };
 }
 
 /** @throws {Error} */
@@ -1330,7 +1330,7 @@ function unquotePattern_range(ids: Mut<Ids>, v: Ref<Value>): Extract<Pattern, { 
 
 /** @throws {Error} */
 function unquotePattern_template(ids: Mut<Ids>, v: Ref<Value>): Extract<Pattern, { kind: "template" }> {
-  return { kind: "template", start: count(field(v, "start")), end: count(field(v, "end")), quasis: itemsOf(field(v, "quasis")).map((x127): string => text(x127)), holes: itemsOf(field(v, "holes")).map((x128): Pattern => unquotePattern(ids, x128)), id: nextId(ids) };
+  return { kind: "template", start: count(field(v, "start")), end: count(field(v, "end")), quasis: itemsOf(field(v, "quasis")).map((x138): string => text(x138)), holes: itemsOf(field(v, "holes")).map((x139): Pattern => unquotePattern(ids, x139)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
@@ -1345,12 +1345,12 @@ function unquotePattern_at(ids: Mut<Ids>, v: Ref<Value>): Extract<Pattern, { kin
 
 /** @throws {Error} */
 function unquotePattern_variant(ids: Mut<Ids>, v: Ref<Value>): Extract<Pattern, { kind: "variant" }> {
-  return { kind: "variant", start: count(field(v, "start")), end: count(field(v, "end")), name: text(field(v, "name")), args: absent(field(v, "args")) ? undefined : itemsOf(field(v, "args")).map((x129): Pattern => unquotePattern(ids, x129)), id: nextId(ids) };
+  return { kind: "variant", start: count(field(v, "start")), end: count(field(v, "end")), name: text(field(v, "name")), args: absent(field(v, "args")) ? undefined : itemsOf(field(v, "args")).map((x140): Pattern => unquotePattern(ids, x140)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquotePattern_or(ids: Mut<Ids>, v: Ref<Value>): Extract<Pattern, { kind: "or" }> {
-  return { kind: "or", start: count(field(v, "start")), end: count(field(v, "end")), patterns: itemsOf(field(v, "patterns")).map((x130): Pattern => unquotePattern(ids, x130)), id: nextId(ids) };
+  return { kind: "or", start: count(field(v, "start")), end: count(field(v, "end")), patterns: itemsOf(field(v, "patterns")).map((x141): Pattern => unquotePattern(ids, x141)), id: nextId(ids) };
 }
 
 /** @throws {Error} */

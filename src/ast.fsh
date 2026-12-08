@@ -45,7 +45,7 @@ type AstExpr =
   | { start: i64; end: i64; kind: "import"; args: AstExpr[] }
   | { start: i64; end: i64; kind: "nonNull"; expr: AstExpr; reason?: string; redundant?: boolean }
   | { start: i64; end: i64; kind: "throw"; value: AstExpr }
-  | { start: i64; end: i64; name: string | null; abstract: boolean; decorators: AstExpr[]; typeParams: AstTypeParam[]; extends: AstExpr | null; implements: AstType[]; members: AstClassMember[]; derives?: string[]; doc?: string; kind: "class" }
+  | { start: i64; end: i64; name: string | null; abstract: boolean; decorators: AstExpr[]; typeParams: AstTypeParam[]; extends: AstExpr | null; implements: AstType[]; members: AstClassMember[]; derives?: string[]; doc?: string; marks?: AstExpr[]; kind: "class" }
   | { start: i64; end: i64; kind: "privateName"; name: string }
   | { start: i64; end: i64; kind: "unary"; op: AstUnaryOp; operand: AstExpr }
   | { start: i64; end: i64; kind: "update"; op: "++" | "--"; prefix: boolean; operand: AstExpr }
@@ -99,8 +99,8 @@ type AstStmt =
   | { start: i64; end: i64; kind: "exportAsNamespace"; name: string }
   | { start: i64; end: i64; kind: "typeAlias"; name: string; typeParams: AstTypeParam[]; type: AstType; decorators?: AstExpr[]; js?: AstJsName; shown?: string; doc?: string }
   | { start: i64; end: i64; kind: "interface"; name: string; typeParams: AstTypeParam[]; extends: AstType[]; members: AstTypeMember[]; decorators?: AstExpr[]; js?: AstJsName; jsClass?: { constructors: AstParam[][]; statics: AstTypeMember[] }; jsSource?: AstStmt; doc?: string }
-  | { start: i64; end: i64; kind: "function"; name: string; async: boolean; generator: boolean; macro: boolean; typeParams: AstTypeParam[]; params: AstParam[]; returnType: AstType | null; throws?: AstType; body: AstStmt[] | null; decorators?: AstExpr[]; js?: AstJsName; overloadNames?: string[]; signature?: true; blocking?: true; doc?: string }
-  | { start: i64; end: i64; name: string | null; abstract: boolean; decorators: AstExpr[]; typeParams: AstTypeParam[]; extends: AstExpr | null; implements: AstType[]; members: AstClassMember[]; derives?: string[]; doc?: string; kind: "class" };
+  | { start: i64; end: i64; kind: "function"; name: string; async: boolean; generator: boolean; macro: boolean; typeParams: AstTypeParam[]; params: AstParam[]; returnType: AstType | null; throws?: AstType; body: AstStmt[] | null; decorators?: AstExpr[]; js?: AstJsName; overloadNames?: string[]; signature?: true; blocking?: true; doc?: string; marks?: AstExpr[] }
+  | { start: i64; end: i64; name: string | null; abstract: boolean; decorators: AstExpr[]; typeParams: AstTypeParam[]; extends: AstExpr | null; implements: AstType[]; members: AstClassMember[]; derives?: string[]; doc?: string; marks?: AstExpr[]; kind: "class" };
 type AstTupleElement =
   | { start: i64; end: i64; name: string | null; optional: boolean; rest: boolean; type: AstType };
 type AstPropertyName =
@@ -123,15 +123,15 @@ type AstObjectProp =
 type AstModifier =
   "public" | "private" | "protected" | "static" | "readonly" | "abstract" | "override" | "declare" | "accessor" | "async";
 type AstClassNode =
-  | { start: i64; end: i64; name: string | null; abstract: boolean; decorators: AstExpr[]; typeParams: AstTypeParam[]; extends: AstExpr | null; implements: AstType[]; members: AstClassMember[]; derives?: string[]; doc?: string };
+  | { start: i64; end: i64; name: string | null; abstract: boolean; decorators: AstExpr[]; typeParams: AstTypeParam[]; extends: AstExpr | null; implements: AstType[]; members: AstClassMember[]; derives?: string[]; doc?: string; marks?: AstExpr[] };
 type AstClassMember =
-  | { start: i64; end: i64; modifiers: AstModifier[]; decorators: AstExpr[]; doc?: string; kind: "field"; name: AstPropertyName; optional: boolean; definite: boolean; type: AstType | null; init: AstExpr | null }
-  | { start: i64; end: i64; modifiers: AstModifier[]; decorators: AstExpr[]; doc?: string; kind: "method"; name: AstPropertyName; optional: boolean; generator: boolean; typeParams: AstTypeParam[]; params: AstParam[]; returnType: AstType | null; throws?: AstType; body: AstStmt[] | null; overloadNames?: string[]; signature?: true }
-  | { start: i64; end: i64; modifiers: AstModifier[]; decorators: AstExpr[]; doc?: string; kind: "constructor"; params: AstParam[]; throws?: AstType; body: AstStmt[] | null }
-  | { start: i64; end: i64; modifiers: AstModifier[]; decorators: AstExpr[]; doc?: string; kind: "get"; name: AstPropertyName; params: AstParam[]; returnType: AstType | null; throws?: AstType; body: AstStmt[] | null }
-  | { start: i64; end: i64; modifiers: AstModifier[]; decorators: AstExpr[]; doc?: string; kind: "set"; name: AstPropertyName; params: AstParam[]; returnType: AstType | null; throws?: AstType; body: AstStmt[] | null }
-  | { start: i64; end: i64; modifiers: AstModifier[]; decorators: AstExpr[]; doc?: string; kind: "index"; params: AstParam[]; type: AstType }
-  | { start: i64; end: i64; modifiers: AstModifier[]; decorators: AstExpr[]; doc?: string; kind: "staticBlock"; body: AstStmt[] };
+  | { start: i64; end: i64; modifiers: AstModifier[]; decorators: AstExpr[]; doc?: string; marks?: AstExpr[]; kind: "field"; name: AstPropertyName; optional: boolean; definite: boolean; type: AstType | null; init: AstExpr | null }
+  | { start: i64; end: i64; modifiers: AstModifier[]; decorators: AstExpr[]; doc?: string; marks?: AstExpr[]; kind: "method"; name: AstPropertyName; optional: boolean; generator: boolean; typeParams: AstTypeParam[]; params: AstParam[]; returnType: AstType | null; throws?: AstType; body: AstStmt[] | null; overloadNames?: string[]; signature?: true }
+  | { start: i64; end: i64; modifiers: AstModifier[]; decorators: AstExpr[]; doc?: string; marks?: AstExpr[]; kind: "constructor"; params: AstParam[]; throws?: AstType; body: AstStmt[] | null }
+  | { start: i64; end: i64; modifiers: AstModifier[]; decorators: AstExpr[]; doc?: string; marks?: AstExpr[]; kind: "get"; name: AstPropertyName; params: AstParam[]; returnType: AstType | null; throws?: AstType; body: AstStmt[] | null }
+  | { start: i64; end: i64; modifiers: AstModifier[]; decorators: AstExpr[]; doc?: string; marks?: AstExpr[]; kind: "set"; name: AstPropertyName; params: AstParam[]; returnType: AstType | null; throws?: AstType; body: AstStmt[] | null }
+  | { start: i64; end: i64; modifiers: AstModifier[]; decorators: AstExpr[]; doc?: string; marks?: AstExpr[]; kind: "index"; params: AstParam[]; type: AstType }
+  | { start: i64; end: i64; modifiers: AstModifier[]; decorators: AstExpr[]; doc?: string; marks?: AstExpr[]; kind: "staticBlock"; body: AstStmt[] };
 type AstParam =
   | { start: i64; end: i64; pattern: AstPattern; type: AstType | null; optional: boolean; rest: boolean; default: AstExpr | null; modifiers: AstModifier[]; decorators: AstExpr[]; comptime: boolean };
 type AstPattern =
@@ -169,7 +169,7 @@ type AstInterface =
 type AstJsName =
   | { module: string; package: i64; name: string; const?: true; overloads?: AstFunc[] };
 type AstFunc =
-  | { start: i64; end: i64; kind: "function"; name: string; async: boolean; generator: boolean; macro: boolean; typeParams: AstTypeParam[]; params: AstParam[]; returnType: AstType | null; throws?: AstType; body: AstStmt[] | null; decorators?: AstExpr[]; js?: AstJsName; overloadNames?: string[]; signature?: true; blocking?: true; doc?: string };
+  | { start: i64; end: i64; kind: "function"; name: string; async: boolean; generator: boolean; macro: boolean; typeParams: AstTypeParam[]; params: AstParam[]; returnType: AstType | null; throws?: AstType; body: AstStmt[] | null; decorators?: AstExpr[]; js?: AstJsName; overloadNames?: string[]; signature?: true; blocking?: true; doc?: string; marks?: AstExpr[] };
 type AstBinaryOp =
   "??" | "||" | "&&" | "|" | "^" | "&" | "===" | "!==" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "instanceof" | "in" | "<<" | ">>" | ">>>" | "+" | "-" | "*" | "/" | "%" | "**";
 type AstUnaryOp =
