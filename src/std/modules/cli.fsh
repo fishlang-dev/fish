@@ -1,9 +1,11 @@
-// Building blocks for command-line programs, imported as std:cli: prompts, and raw mode with key events.
+// Building blocks for command-line programs, imported as std:cli: prompts, raw mode with key events,
+// and progress bars and spinners.
 
 declare function isatty(fd: i32): i32;
 declare function fsh_rt_stream_write(stream: i32, bytes: Ptr<u8>, length: i64): void;
 declare function fsh_rt_tty_set(mode: i64): i64;
 declare function fsh_rt_tty_restore(): void;
+declare function fsh_rt_status_set(bytes: Ptr<u8>, length: i64): void;
 
 // Why a prompt got no answer: standard input isn't a terminal, or it ended.
 export class PromptError {
@@ -182,4 +184,140 @@ export function parseKeys(text: string): Key[] {
     i += width;
   }
   return out;
+}
+
+
+// The line drawn last on stderr, when it is a terminal: console.log and the rest take it away
+// while they print and draw it again after, so their lines scroll above it. "" takes it away.
+function statusLine(text: string): void {
+  const bytes = text === "" ? [0 as u8] : new TextEncoder().encode(text);
+  unsafe { fsh_rt_status_set(ptrOf(bytes[0]), text === "" ? 0 : bytes.length as i64) };
+}
+
+function stderrIsTerminal(): boolean {
+  let tty: i32 = 0;
+  unsafe {
+    tty = isatty(2);
+  }
+  return tty === 1;
+}
+
+const BAR_WIDTH: i64 = 30;
+
+// A bar for work of a known size, on stderr. On a terminal it is redrawn in place as it moves;
+// otherwise it prints a plain line each tenth of the way, so a log still shows progress.
+export class ProgressBar {
+  total: i64;
+  done: i64 = 0;
+  label: string;
+  tty: boolean;
+  tenth: i64 = -1;
+  finished: boolean = false;
+
+  constructor(total: i64, label: string = "") {
+    this.total = total < 0 ? 0 : total;
+    this.label = label;
+    this.tty = stderrIsTerminal();
+    this.draw();
+  }
+
+  inc(this: Mut<this>, n: i64 = 1): void {
+    this.set(this.done + n);
+  }
+
+  set(this: Mut<this>, n: i64): void {
+    if (this.finished) return;
+    this.done = n < 0 ? 0 : n > this.total ? this.total : n;
+    this.draw();
+  }
+
+  // Draws it full and leaves it as a line of its own.
+  finish(this: Mut<this>): void {
+    if (this.finished) return;
+    this.done = this.total;
+    this.end();
+  }
+
+  // The bar's text: the label, the bar, the count and the percentage.
+  line(): string {
+    const whole = this.total < 1 ? 1 : this.total;
+    const filled = this.done * BAR_WIDTH / whole;
+    const bar = filled >= BAR_WIDTH ? "=".repeat(BAR_WIDTH as usize) : `${"=".repeat(filled as usize)}>${" ".repeat((BAR_WIDTH - filled - 1) as usize)}`;
+    return `${this.label === "" ? "" : `${this.label} `}[${bar}] ${this.done}/${this.total} ${this.done * 100 / whole}%`;
+  }
+
+  draw(this: Mut<this>): void {
+    if (this.tty) {
+      statusLine(this.line());
+      return;
+    }
+    const tenth = this.done * 10 / (this.total < 1 ? 1 : this.total);
+    if (tenth === this.tenth) return;
+    this.tenth = tenth;
+    shown(`${this.line()}\n`);
+  }
+
+  end(this: Mut<this>): void {
+    this.finished = true;
+    if (this.tty) {
+      statusLine("");
+      shown(`${this.line()}\n`);
+    } else this.draw();
+  }
+
+  // A bar dropped before it finished stays as it was, as a line of its own.
+  [Symbol.dispose](this: Mut<this>): void {
+    if (!this.finished) this.end();
+  }
+}
+
+const FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+// A spinner for work of unknown size, on stderr, moved a frame by each tick(). On a terminal it is
+// redrawn in place; otherwise its message prints as a line when it is set.
+export class Spinner {
+  message: string;
+  frame: usize = 0;
+  tty: boolean;
+  finished: boolean = false;
+
+  constructor(message: string) {
+    this.message = message;
+    this.tty = stderrIsTerminal();
+    if (this.tty) this.draw();
+    else shown(`${message}\n`);
+  }
+
+  tick(this: Mut<this>): void {
+    if (this.finished) return;
+    this.frame = (this.frame + 1) % FRAMES.length;
+    if (this.tty) this.draw();
+  }
+
+  setMessage(this: Mut<this>, message: string): void {
+    if (this.finished) return;
+    this.message = message;
+    if (this.tty) this.draw();
+    else shown(`${message}\n`);
+  }
+
+  // Takes the spinner away and prints `message`, or its own message, as a line.
+  finish(this: Mut<this>, message?: string): void {
+    if (this.finished) return;
+    this.finished = true;
+    if (this.tty) statusLine("");
+    const last = message ?? this.message;
+    if (this.tty || message !== undefined) shown(`${last}\n`);
+  }
+
+  draw(this: Mut<this>): void {
+    statusLine(`${FRAMES[this.frame]} ${this.message}`);
+  }
+
+  [Symbol.dispose](this: Mut<this>): void {
+    if (!this.finished && this.tty) {
+      this.finished = true;
+      statusLine("");
+    }
+  }
 }
