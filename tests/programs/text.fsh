@@ -25,3 +25,16 @@ function main() {
   console.log(slugify("Hello, World!"), slugify("  Ünïcödé -- ß & Æsir  "), slugify("Crème Brûlée à la carte"));
   console.log(slugify("Foo Bar", { separator: "_", lowercase: false }), JSON.stringify(slugify("!!!")), slugify("2024 Release Notes"), slugify("Привет, мир"));
 }
+// case: text_escape_html
+// expect: &lt;a href=&quot;x&quot; title=&#39;y&#39;&gt;&amp;amp;&lt;/a&gt; plain
+// expect: <p> &amp; "q" ' 🐟 🐟 é &notanentity; � j
+// expect: true
+// Escaping for elements and attributes quoted either way, and every named and numeric reference
+// read back; text survives the round trip.
+import { escapeHtml, unescapeHtml } from "std:text";
+function main() {
+  console.log(escapeHtml(`<a href="x" title='y'>&amp;</a>`), escapeHtml("plain"));
+  console.log(unescapeHtml("&lt;p&gt; &amp;amp; &quot;q&quot; &#39; &#x1F41F; &#128031; &eacute; &notanentity; &#0; &#106"));
+  const text = `Tom & "Jerry" <it's> 🐟`;
+  console.log(unescapeHtml(escapeHtml(text)) === text);
+}
