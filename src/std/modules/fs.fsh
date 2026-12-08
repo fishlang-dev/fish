@@ -161,6 +161,51 @@ export function writeFileAtomicSync(path: string, data: string | u8[], options: 
   }
 }
 
+// An advisory flock held on path, from lockFileSync, released when dropped, as at the end of a
+// `using` scope. A drop can't throw, so a failure to release it then is ignored; release() throws it.
+export class FileLock {
+  readonly path: string;
+  #fd: i64;
+  constructor(path: string, fd: i64) {
+    this.path = path;
+    this.#fd = fd;
+  }
+
+  // Unlocked before the close, so a copy of the descriptor can't keep it held.
+  release(this: Mut<this>): void throws IoError {
+    if (this.#fd < 0) return;
+    const fd = this.#fd;
+    this.#fd = -1;
+    const r = unsafe { fsh_rt_fd_call(5, fd, 3) };
+    closeSync(fd);
+    if (r < 0) throw failed(r, "flock", this.path);
+  }
+
+  [Symbol.dispose](this: Mut<this>): void {
+    try {
+      this.release();
+    } catch (_e) {}
+  }
+}
+
+export type LockFileOptions = { shared?: boolean; wait?: boolean };
+
+// path, made when missing, locked exclusively or with shared: true shared. The call waits for a
+// lock another holder has, or with wait: false throws EAGAIN. Locks taken through separate calls
+// conflict even within one process.
+@blocking
+export function lockFileSync(path: string, options: LockFileOptions = {}): FileLock throws IoError {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_CREAT, 0o666);
+  const r = unsafe { fsh_rt_fd_call(5, fd, ((options.shared ?? false) ? 1 : 2) + ((options.wait ?? true) ? 0 : 4)) };
+  if (r < 0) {
+    try {
+      closeSync(fd);
+    } catch (_e) {}
+    throw failed(r, "flock", path);
+  }
+  return new FileLock(path, fd);
+}
+
 export type RmOptions = { recursive?: boolean; force?: boolean };
 
 @blocking
