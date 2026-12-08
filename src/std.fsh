@@ -215,6 +215,8 @@ export const STD_MODULES: Record<string, string> = {
   // Idempotency keys for a Router, imported as std:idempotency: first responses stored in process
   // memory and replayed.
   idempotency: readText("src/std/modules/idempotency.fsh"),
+  // Request deadlines for a Router, imported as std:timeout: the request's signal aborted and 503 answered.
+  timeout: readText("src/std/modules/timeout.fsh"),
   // Webhook signatures checked, imported as std:webhook: HMACs compared in constant time, per provider.
   webhook: readText("src/std/modules/webhook.fsh"),
   // Email sent over SMTP, imported as std:smtp: Nodemailer's createTransport and sendMail, with
@@ -285,6 +287,9 @@ export const STD_MODULES: Record<string, string> = {
   // expect(value).toMatchSnapshot(), comparing with the snapshots fishc test keeps, imported as
   // std:test.
   test: readText("src/std/modules/test.fsh"),
+  // testClient(router), sending requests to a Router in process through its handle, imported as
+  // std:testclient; a module of its own so std:test's users don't get the HTTP server.
+  testclient: readText("src/std/modules/testclient.fsh"),
   // Live snapshot of active async tasks, imported as std:inspect.
   inspect: readText("src/std/modules/inspect.fsh"),
   // Deterministic simulation controls, imported as std:sim. Active when FISH_SIM_SEED is set.
@@ -316,7 +321,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "idempotency", "webhook", "smtp", "session", "csrf", "security", "decimal", "csv", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "test", "migrations", "jobs"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "idempotency", "timeout", "webhook", "smtp", "session", "csrf", "security", "decimal", "csv", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "test", "migrations", "testclient", "jobs"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.

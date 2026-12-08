@@ -59,6 +59,7 @@ function equivalents(): Map<string, Equivalent> {
   m.set("compression", IN_STD("std:compress's compress"));
   m.set("express-idempotency", IN_STD("std:idempotency's idempotency"));
   add(m, ["express-rate-limit", "hono-rate-limiter"], IN_STD("std:ratelimit's rateLimit"));
+  m.set("connect-timeout", IN_STD("std:timeout's timeout"));
   add(m, ["@octokit/webhooks-methods", "svix", "standardwebhooks"], IN_STD("std:webhook's verifyWebhook and webhook"));
   add(m, ["express-session", "connect-redis", "hono-sessions"], IN_STD("std:session's session and req.session"));
   add(m, ["csurf", "csrf-csrf", "@fastify/csrf-protection"], IN_STD("std:csrf's csrf and csrfToken"));
@@ -71,6 +72,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["sanitize-html", "dompurify"], PLANNED("HTML sanitization"));
   add(m, ["decimal.js", "big.js", "bignumber.js"], IN_STD("std:decimal's Decimal"));
   add(m, ["csv-parse", "csv-stringify", "papaparse"], IN_STD("std:csv's parseCsv<Row>, toCsv and CsvReader"));
+  add(m, ["supertest", "light-my-request"], IN_STD("std:testclient's testClient, sending requests to a Router in process"));
   m.set("nodemailer", IN_STD("std:smtp's createTransport and sendMail"));
   m.set("eventemitter3", PLANNED("EventTarget and EventEmitter"));
   add(m, ["inquirer", "prompts"], PLANNED("Interactive prompts"));
