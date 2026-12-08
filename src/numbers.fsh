@@ -493,6 +493,47 @@ export class Numbers<H extends CodegenHost> {
     return result;
   }
 
+  // std:math's bit operations, each LLVM's intrinsic on x's own width: a zero input counts the
+  // whole width, a rotation's amount is taken modulo the width by the funnel shift, and an 8-bit
+  // byte swap is x itself.
+  bitCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, name: string): string {
+    const type = this.host.tables.typing.lower(this.host.valueType(e.args[0]!)) as Integer;
+    const { bits } = integerInfo(type);
+    const ty = `i${bits}`;
+    const x = this.host.value(e.args[0]!, false);
+    const result = this.host.temp();
+    if (name === "rotateLeft" || name === "rotateRight") {
+      const n = this.host.value(e.args[1]!, false);
+      let amount = n;
+      if (bits !== 32) {
+        amount = this.host.temp();
+        this.host.emit(`${amount} = ${bits < 32 ? "trunc" : "zext"} i32 ${n} to ${ty}`);
+      }
+      const fn = name === "rotateLeft" ? "fshl" : "fshr";
+      this.host.intrinsics.add(`declare ${ty} @llvm.${fn}.${ty}(${ty}, ${ty}, ${ty})`);
+      this.host.emit(`${result} = call ${ty} @llvm.${fn}.${ty}(${ty} ${x}, ${ty} ${x}, ${ty} ${amount})`);
+      return result;
+    }
+    if (name === "swapBytes") {
+      if (bits === 8) return x;
+      this.host.intrinsics.add(`declare ${ty} @llvm.bswap.${ty}(${ty})`);
+      this.host.emit(`${result} = call ${ty} @llvm.bswap.${ty}(${ty} ${x})`);
+      return result;
+    }
+    const count = this.host.temp();
+    if (name === "countOnes") {
+      this.host.intrinsics.add(`declare ${ty} @llvm.ctpop.${ty}(${ty})`);
+      this.host.emit(`${count} = call ${ty} @llvm.ctpop.${ty}(${ty} ${x})`);
+    } else {
+      const fn = name === "leadingZeros" ? "ctlz" : "cttz";
+      this.host.intrinsics.add(`declare ${ty} @llvm.${fn}.${ty}(${ty}, i1)`);
+      this.host.emit(`${count} = call ${ty} @llvm.${fn}.${ty}(${ty} ${x}, i1 false)`);
+    }
+    if (bits === 32) return count;
+    this.host.emit(`${result} = ${bits < 32 ? "zext" : "trunc"} ${ty} ${count} to i32`);
+    return result;
+  }
+
   // `u8.from(x)` and `u8.saturate(x)`: x fits when converting it there and back gives x again
   // and, between signednesses, neither side is negative; a value that doesn't fit is null, or the
   // bound on its side.
