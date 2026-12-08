@@ -47,6 +47,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["prom-client", "express-prom-bundle"], IN_STD("std:metrics, with request metrics recorded by serve"));
   add(m, ["@opentelemetry/api", "@opentelemetry/sdk-node", "@opentelemetry/sdk-trace-node", "@opentelemetry/sdk-trace-base", "@opentelemetry/exporter-trace-otlp-http", "@opentelemetry/instrumentation-http", "@opentelemetry/instrumentation-undici", "@opentelemetry/instrumentation-pg"], IN_STD("the std:trace module"));
   add(m, ["pg", "postgres"], IN_STD("the postgres module's Pool"));
+  add(m, ["mysql", "mysql2"], IN_STD("std:mysql's Pool"));
   add(m, ["better-sqlite3", "sqlite3"], IN_STD("std:sqlite's Database"));
   add(m, ["node-pg-migrate", "umzug", "postgres-migrations", "db-migrate"], IN_STD("std:migrations, applied by Pool.migrate and Database.migrate"));
   add(m, ["pg-boss", "graphile-worker"], IN_STD("std:postgres's PostgresQueue and std:sqlite's SqliteQueue, from std:jobs"));
@@ -55,6 +56,11 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["adm-zip", "jszip", "yauzl", "yazl", "unzipper", "extract-zip"], IN_STD("the std:zip module"));
   m.set("archiver", IN_STD("the std:zip and std:tar modules"));
   add(m, ["ioredis", "redis"], IN_STD("std:redis's createClient"));
+  m.set("kafkajs", IN_STD("std:kafka's Kafka, with consumers read through for await rather than run({ eachMessage })"));
+  add(m, ["nats", "@nats-io/transport-node"], IN_STD("std:nats's connect, with subscriptions read through for await over messages()"));
+  add(m, ["mqtt", "async-mqtt"], IN_STD("std:mqtt's connectAsync, with messages read through for await over messages()"));
+  m.set("mongodb", IN_STD("std:mongodb's MongoClient"));
+  m.set("amqplib", IN_STD("std:amqp's connect"));
   add(m, ["glob", "fast-glob", "globby"], PLANNED("Glob"));
   m.set("fs-extra", PLANNED("Directory operations"));
   m.set("chokidar", PLANNED("File watching"));
@@ -101,6 +107,14 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["heap-js", "tinyqueue", "js-priority-queue", "fastpriorityqueue", "@datastructures-js/priority-queue"], IN_STD("std:collections's PriorityQueue"));
   add(m, ["sorted-btree", "bintrees", "functional-red-black-tree", "@js-sdsl/ordered-map", "@js-sdsl/ordered-set"], IN_STD("std:collections's SortedMap and SortedSet"));
   add(m, ["bitset", "fastbitset", "typedfastbitset", "bitset.js"], IN_STD("std:collections's BitSet"));
+  add(m, ["hi-base32", "base32-encode", "base32-decode", "rfc4648", "base32.js"], IN_STD("std:encoding's toBase32 and fromBase32"));
+  add(m, ["bs58", "base-x", "base58-js"], IN_STD("std:encoding's toBase58 and fromBase58"));
+  add(m, ["punycode", "tr46", "idna-uts46-hx"], IN_STD("std:text's domainToASCII and domainToUnicode, and URL hosts"));
+  add(m, ["slugify", "@sindresorhus/slugify", "slug", "url-slug"], IN_STD("std:text's slugify"));
+  add(m, ["escape-html", "he", "html-entities", "entities", "html-escaper", "lodash.escape", "lodash.unescape"], IN_STD("std:text's escapeHtml and unescapeHtml"));
+  add(m, ["leven", "fastest-levenshtein", "fast-levenshtein", "js-levenshtein", "damerau-levenshtein", "didyoumean", "closest-match"], IN_STD("std:text's levenshtein, damerauLevenshtein and closest"));
+  add(m, ["word-wrap", "wordwrap", "dedent", "ts-dedent", "split-lines"], IN_STD("std:text's wrap, dedent, displayWidth and splitLines"));
+  add(m, ["change-case", "camelcase", "decamelize", "snake-case", "param-case", "pascal-case", "constant-case", "lodash.camelcase", "lodash.snakecase", "lodash.kebabcase"], IN_STD("std:text's toCamelCase, toSnakeCase, toKebabCase, toPascalCase and toConstantCase, also while compiling"));
   add(m, ["bcryptjs", "bcrypt"], IN_STD("std:auth's hashPassword, which hashes with argon2id rather than bcrypt"));
   m.set("@noble/ciphers", IN_STD("crypto.encrypt and decrypt, with AES-256-GCM or ChaCha20-Poly1305"));
   add(m, ["pbkdf2", "futoin-hkdf", "@panva/hkdf"], IN_STD("crypto.pbkdf2Sync and hkdfSync, and their awaited pbkdf2 and hkdf"));
