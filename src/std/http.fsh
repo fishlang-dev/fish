@@ -969,6 +969,95 @@ class Request {
     }
     return found;
   }
+
+  // Which of the offered media types the Accept header prefers, as given, each a full type such
+  // as "application/json" or a short name such as "json" or "html"; null when it accepts none.
+  accepts(offered: string[]): string | null {
+    return __negotiate(this.headers.get("accept"), offered, false);
+  }
+
+  // Which of the offered language tags the Accept-Language header prefers, as given; null when it
+  // accepts none.
+  acceptsLanguages(offered: string[]): string | null {
+    return __negotiate(this.headers.get("accept-language"), offered, true);
+  }
+}
+
+// Content negotiation, as Express's req.accepts and req.acceptsLanguages through the negotiator
+// package: each offer takes the q of the most specific range naming it, and the offer with the
+// highest q wins, ties going to the more specific range, then the range listed first, then the
+// offer given first. A q of 0 refuses. With no header every offer is acceptable, so the first wins.
+function __negotiate(header: string | null, offered: Ref<string[]>, language: boolean): string | null {
+  if (offered.length === 0) return null;
+  if (header === null || header.trim().length === 0) return offered[0].clone();
+  let ranges: string[] = [];
+  let qs: f64[] = [];
+  for (const part of header.split(",")) {
+    const fields = part.split(";");
+    const range = fields[0].trim().toLowerCase();
+    if (range.length === 0) continue;
+    let q: f64 = 1.0;
+    for (let i: usize = 1; i < fields.length; i++) {
+      const field = fields[i].trim().toLowerCase();
+      if (field.startsWith("q=")) q = parseFloat(field.slice(2)) ?? 0.0;
+    }
+    ranges.push(range);
+    qs.push(q);
+  }
+  let best: string | null = null;
+  let topQ: f64 = 0.0;
+  let topSpecific: i64 = -1;
+  let topAt: usize = 0;
+  for (const offer of offered) {
+    const name = language ? offer.trim().toLowerCase() : __negotiateType(offer);
+    if (name.length === 0) continue;
+    let q: f64 = 0.0;
+    let specific: i64 = -1;
+    let at: usize = 0;
+    for (let i: usize = 0; i < ranges.length; i++) {
+      const s = language ? __negotiateLanguage(ranges[i], name) : __negotiateMedia(ranges[i], name);
+      if (s > specific) {
+        specific = s;
+        q = qs[i];
+        at = i;
+      }
+    }
+    if (specific < 0 || q <= 0.0) continue;
+    if (q > topQ || (q === topQ && (specific > topSpecific || (specific === topSpecific && at < topAt)))) {
+      best = offer.clone();
+      topQ = q;
+      topSpecific = specific;
+      topAt = at;
+    }
+  }
+  return best;
+}
+
+// An offer as a media type: one with a '/' as written, a short name such as "json" or "html" by
+// its extension's type, or "" for a name with no known type.
+function __negotiateType(offer: string): string {
+  const name = offer.trim().toLowerCase();
+  if (name.includes("/")) return name.split(";")[0].trim();
+  const t = __staticType("x." + name).split(";")[0];
+  return t === "application/octet-stream" ? "" : t;
+}
+
+// How specifically a media range names a type: 2 exactly, 1 as type/*, 0 as */*, -1 not at all.
+function __negotiateMedia(range: string, type: string): i64 {
+  if (range === type) return 2;
+  if (range === "*/*" || range === "*") return 0;
+  if (range.endsWith("/*") && type.startsWith(range.slice(0, -1))) return 1;
+  return -1;
+}
+
+// How specifically a language range names a tag: 3 exactly, 2 when the tag is below the range
+// (en for en-US), 1 when the range is below the tag (en-US for en), 0 as *, -1 not at all.
+function __negotiateLanguage(range: string, tag: string): i64 {
+  if (range === tag) return 3;
+  if (range === "*") return 0;
+  if (tag.startsWith(range + "-")) return 2;
+  if (range.startsWith(tag + "-")) return 1;
+  return -1;
 }
 
 type ResponseInit = { status?: i64; statusText?: string; headers?: Headers };
