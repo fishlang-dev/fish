@@ -54,6 +54,16 @@ test("the expression checker's counted messages keep one and many as keys of the
   same(message("expr.fixedHolds", ["FixedArray<i64, 3>", "3", "2"]), "type 'FixedArray<i64, 3>' holds 3 elements, but this literal has 2", "elements held");
 });
 
+test("expectation, receiver and call messages choose between whole messages", () => {
+  same(message("expr.expectedOneTypeArg", ["1", "2"]), "expected 1 type argument, but got 2", "one type argument");
+  same(message("expr.expectedTypeArgs", ["1-2", "0"]), "expected 1-2 type arguments, but got 0", "a range of type arguments");
+  same(message("expr.enumOneTypeArg", ["Box", "1"]), "enum 'Box' takes 1 type argument", "an enum's one type argument");
+  same(message("expr.variantPatternValues", ["E.A", "2"]), "'E.A' holds 2 values, so its pattern takes 2", "a variant's values");
+  same(message("expr.protectedMember", ["x", "A"]), "property 'x' is protected and only accessible within class 'A' and its subclasses", "a protected member");
+  same(message("expr.privateMember", ["x", "A"]), "property 'x' is private and only accessible within class 'A'", "a private member");
+  same(message("expr.rcAwaitRead", ["read"]), "an Rc's 'read' callback can't 'await': the value stays marked as read until the callback returns, and code running meanwhile would find it so; finish the read, then await", "an Rc's read");
+});
+
 test("every catalog's messages are English's, with the same arguments", () => {
   for (const [lang, catalog] of Object.entries(CATALOGS)) {
     for (const [key, text] of Object.entries(catalog)) {
