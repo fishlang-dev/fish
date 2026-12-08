@@ -1396,11 +1396,11 @@ export class Coercion<C extends Context> {
       const name = refParamName(ctor.params[i]!);
       const held = name === undefined ? undefined : ctor.scope !== undefined ? ctor.scope.get(name) : this.ctx.view().arenas.classOf(classId).scope.get(name);
       if (i >= list.length || list[i]!.kind !== "arrow") continue;
-      const type = ctor.params[i]!.type;
+      const type = ctor.params[i]!.type !== undefined ? cloneTypeNode(ctor.params[i]!.type!) : undefined;
       if (held !== undefined) wanted.push([i, held]);
-      else if (type !== undefined && type.kind === "function") written.push([i, cloneTypeNode(type)]);
+      else if (type !== undefined && type.kind === "function") written.push([i, type]);
     }
-    const scope = joinedScope(ctor.scope !== undefined ? ctor.scope : this.ctx.view().arenas.classOf(classId).scope, new Map<string, Type>());
+    const scope = ctor.scope !== undefined ? joinedScope(ctor.scope, new Map<string, Type>()) : joinedScope(this.ctx.view().arenas.classOf(classId).scope, new Map<string, Type>());
     for (const [i, type] of written) wanted.push([i, this.ctx.resolveWith(type, joinedScope(scope, new Map<string, Type>()))]);
     for (const [i, held] of wanted) this.ctx.expect(list[i]!, held);
   }
