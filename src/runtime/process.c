@@ -980,7 +980,7 @@ static volatile sig_atomic_t fsh_tty_changed = 0;
 
 void fsh_rt_tty_restore(void) {
   if (!fsh_tty_changed) return;
-  tcsetattr(0, TCSAFLUSH, &fsh_tty_saved);
+  tcsetattr(0, TCSANOW, &fsh_tty_saved);
   fsh_tty_changed = 0;
 }
 
@@ -1006,7 +1006,7 @@ static void fsh_tty_hook(void) {
 
 // Mode 0 is raw: bytes as typed, no echo, no line editing, and keys like ^C read rather than
 // signalling; output still turns "\n" into "\r\n", so printed lines stay whole. Mode 1 only stops
-// the echo. -1 when standard input isn't a terminal.
+// the echo. -1 when standard input isn't a terminal. Changes take effect at once, keeping what was typed ahead.
 int64_t fsh_rt_tty_set(int64_t mode) {
   struct termios t;
   if (!isatty(0) || tcgetattr(0, &t) != 0) return -1;
@@ -1024,6 +1024,6 @@ int64_t fsh_rt_tty_set(int64_t mode) {
   } else {
     t.c_lflag &= ~(tcflag_t)ECHO;
   }
-  return tcsetattr(0, TCSAFLUSH, &t) == 0 ? 0 : -1;
+  return tcsetattr(0, TCSANOW, &t) == 0 ? 0 : -1;
 }
 #endif
