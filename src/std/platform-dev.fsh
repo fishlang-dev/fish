@@ -23,11 +23,16 @@ async function __devReply(res: Response): Promise<string> {
   }
   return out + '],"body":' + JSON.stringify(bytes.toBase64()) + "}";
 }
+async function __devHandled(handler: ServeHandler, req: Request): Promise<Response> {
+  return await handler(req);
+}
 async function __devAnswer(job: i64, handler: ServeHandler): Promise<void> {
   let reply = '{"status":500,"headers":[],"body":""}';
   try {
     const req = __devRequest(unsafe { fromCString(fishdev_request(job)) });
-    const res = await handler(req);
+    // The handler runs as a task of its own, as under serve, so a panic in it ends only that task
+    // and its request is answered with the 500.
+    const res = await spawn(__devHandled(handler, req)).join();
     reply = await __devReply(res);
   } catch (e) {
     console.error("fishc dev: a request couldn't be answered: " + e.message);

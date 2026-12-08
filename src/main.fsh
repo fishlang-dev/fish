@@ -51,7 +51,7 @@ import { compare, formatComparison, formatComparisonMarkdown, formatReport, form
 import { explain } from "./codes.fsh";
 import { functionsIn, lineRange } from "./explain.fsh";
 import { breakingChanges } from "./breaking.fsh";
-import { infoOf, jsonSchemaOf, openapiOf, type LeftOut } from "./openapi.fsh";
+import { infoOf, jsonSchemaOf, openapiOf, operationsOf, type LeftOut } from "./openapi.fsh";
 import { mockDocument, mockServer, unservable } from "./mock.fsh";
 import { clientOf, typesOf } from "./client.fsh";
 import { bindHeader } from "./bindc.fsh";
@@ -403,9 +403,10 @@ export function buildLibrary(session: BuildSession, file: string, out: string, k
 
 // `fishc dev`'s builds: with `handlers`, the program as a shared library its host loads, its serve
 // answering through the host; else the host, an executable. `glue` is the C half it links. Gives
-// the warnings and the shapes of the state the handlers keep; `looked` is given the files read.
+// the warnings, and the shapes of the state the handlers keep and their routes, as "GET /path";
+// `looked` is given the files read.
 /** @throws {CompileError | Error | IoError | JsonError} */
-export function buildDev(session: BuildSession, file: string, out: string, glue: string, handlers: boolean, looked: Mut<string[]>): { warnings: CompileError[]; shapes: string } {
+export function buildDev(session: BuildSession, file: string, out: string, glue: string, handlers: boolean, looked: Mut<string[]>): { warnings: CompileError[]; shapes: string; routes: string[] } {
   const src = readFileSync(file, "utf8");
   let { core, caches } = apart(session);
   core.build = buildFor(core.build, undefined, false, handlers);
@@ -433,7 +434,12 @@ export function buildDev(session: BuildSession, file: string, out: string, glue:
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-  return { warnings: made.checked.warnings, shapes: handlers ? stateShapes(ir) : "" };
+  let routes: string[] = [];
+  if (handlers) {
+    const found = operationsOf(checked.tables);
+    for (const o of found.operations) routes.push(`${o.method.toUpperCase()} ${o.path}`);
+  }
+  return { warnings: made.checked.warnings, shapes: handlers ? stateShapes(ir) : "", routes };
 }
 
 // What one of `fishc dev`'s builds takes: the source, where the build goes, and --locked.
@@ -457,11 +463,11 @@ function devHandlers(b: Ref<DevBuild>, out: string): Handlers {
   try {
     const made = buildDev(sessionWith(b.locked, false), b.file, out, HANDLERS_C, true, loaded);
     for (const w of made.warnings) console.error(painted(w, b.file, textOf(b.file), "warning"));
-    return { built: true, loaded, shapes: made.shapes };
+    return { built: true, loaded, shapes: made.shapes, routes: made.routes };
   } catch (e) {
     if (e instanceof CompileError) console.error(painted(e, b.file, textOf(b.file)));
     else console.error(`fishc: ${(e as { message: string }).message}`);
-    return { built: false, loaded, shapes: "" };
+    return { built: false, loaded, shapes: "", routes: [] };
   }
 }
 
