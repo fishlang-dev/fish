@@ -63,6 +63,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["swagger-ui-express", "swagger-ui-dist", "@fastify/swagger-ui", "@hono/swagger-ui", "redoc", "@scalar/api-reference"], IN_STD("Router.docs, an HTML page of the routes rendered from their OpenAPI document"));
   add(m, ["marked", "markdown-it"], PLANNED("Markdown to HTML"));
   add(m, ["sanitize-html", "dompurify"], PLANNED("HTML sanitization"));
+  add(m, ["decimal.js", "big.js", "bignumber.js"], IN_STD("std:decimal's Decimal"));
   add(m, ["csv-parse", "papaparse"], PLANNED("CSV reading and writing"));
   m.set("nodemailer", PLANNED("SMTP email client"));
   m.set("eventemitter3", PLANNED("EventTarget and EventEmitter"));
