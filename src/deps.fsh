@@ -102,6 +102,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["bs58", "base-x", "base58-js"], IN_STD("std:encoding's toBase58 and fromBase58"));
   add(m, ["punycode", "tr46", "idna-uts46-hx"], IN_STD("std:text's domainToASCII and domainToUnicode, and URL hosts"));
   add(m, ["slugify", "@sindresorhus/slugify", "slug", "url-slug"], IN_STD("std:text's slugify"));
+  add(m, ["escape-html", "he", "html-entities", "entities", "html-escaper", "lodash.escape", "lodash.unescape"], IN_STD("std:text's escapeHtml and unescapeHtml"));
   add(m, ["bcryptjs", "bcrypt"], IN_STD("std:auth's hashPassword, which hashes with argon2id rather than bcrypt"));
   m.set("@noble/ciphers", IN_STD("crypto.encrypt and decrypt, with AES-256-GCM or ChaCha20-Poly1305"));
   add(m, ["pbkdf2", "futoin-hkdf", "@panva/hkdf"], IN_STD("crypto.pbkdf2Sync and hkdfSync, and their awaited pbkdf2 and hkdf"));

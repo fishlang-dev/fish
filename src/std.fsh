@@ -255,7 +255,7 @@ export const STD_MODULES: Record<string, string> = {
   encoding: readText("src/std/modules/encoding.fsh"),
   // Text utilities, imported as std:text: international domain names, slugs, HTML escaping,
   // string distance, wrapping and case conversion.
-  text: readText("src/std/modules/text.fsh"),
+  text: readText("src/std/modules/text.fsh") + readText("src/std/entities.fsh"),
   // ULIDs, imported as std:ulid: Crockford base32 IDs that sort by when they were made.
   ulid: readText("src/std/modules/ulid.fsh"),
   // Dates written by a pattern, imported as std:date: date-fns's format and its Unicode tokens.

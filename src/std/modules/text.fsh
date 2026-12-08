@@ -28,3 +28,16 @@ export function slugify(text: string, options?: { separator?: string; lowercase?
   const slug = parts.join(separator);
   return options?.lowercase === false ? slug : slug.toLowerCase();
 }
+
+// Text escaped for HTML, in elements and in attribute values quoted either way: & < > " and '
+// as entities, as Bun.escapeHTML and npm's escape-html write them.
+export function escapeHtml(text: string): string {
+  const escaped = escapeMarkup(text);
+  return escaped.includes("'") ? escaped.replaceAll("'", "&#39;") : escaped;
+}
+
+// HTML's character references read back as text: every named reference ending in ';' and every
+// numeric one, as a browser reads them in text, which an unknown name leaves as written.
+export function unescapeHtml(html: string): string {
+  return decodeText(html);
+}
