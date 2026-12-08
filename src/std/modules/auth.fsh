@@ -367,3 +367,85 @@ function __basicPair(encoded: string): string | null {
     return null;
   }
 }
+
+// The role names on the user an auth middleware put on the request, read from its roles field
+// as plain strings, so a role a type doesn't list is refused rather than failing the read; null
+// when there is no user.
+function __rolesOf(req: Ref<Request>): string[] | null {
+  const user = req.user<{ roles?: string[] }>();
+  if (user === null) return null;
+  return user.roles ?? [];
+}
+
+function __roleNames<R extends string>(values: Ref<R[]>): string[] {
+  let out: string[] = [];
+  for (const v of values) {
+    const name: string = v;
+    out.push(name);
+  }
+  return out;
+}
+
+function __forbidden(): Response {
+  return new Response("Forbidden\n", { status: 403 });
+}
+
+// A Router middleware letting through only a request whose user, as an auth middleware such as
+// bearerAuth put it on the request, holds one of the roles: R is the program's union of role
+// literals, so a misspelt role is a compile error. No user is a 401, and a user without the role a
+// 403. The user's type carries its roles as `roles: R[]`.
+export function requireRole<R extends string>(allowed: R[]): __AuthMiddleware {
+  const want = __roleNames(allowed);
+  return async (req, next) => {
+    const held = __rolesOf(req);
+    if (held === null) return __authRefused("");
+    let ok = false;
+    for (const r of held) if (want.includes(r)) ok = true;
+    if (!ok) return __forbidden();
+    const res = await next(req);
+    return res;
+  };
+}
+
+// Which actions each role may take, both unions of literals: a role missing from the grants, or a
+// misspelt action, is a compile error.
+export class Permissions<R extends string, A extends string> {
+  private roles: string[] = [];
+  private actions: string[][] = [];
+
+  constructor(grants: Record<R, A[]>) {
+    for (const [role, granted] of Object.entries(grants)) {
+      this.roles.push(role);
+      this.actions.push(__roleNames(granted));
+    }
+  }
+
+  // Whether any of the user's roles may take the action.
+  can(user: { roles: R[] }, action: A): boolean {
+    const wanted: string = action;
+    return Permissions.grants(this.roles, this.actions, __roleNames(user.roles), wanted);
+  }
+
+  // A Router middleware letting through only a request whose user may take the action: no user is
+  // a 401, and one whose roles don't grant it a 403.
+  require(action: A): __AuthMiddleware {
+    const roles = this.roles.clone();
+    const actions = this.actions.clone();
+    const wanted: string = action;
+    return async (req, next) => {
+      const held = __rolesOf(req);
+      if (held === null) return __authRefused("");
+      if (!Permissions.grants(roles, actions, held, wanted.clone())) return __forbidden();
+      const res = await next(req);
+      return res;
+    };
+  }
+
+  private static grants(roles: Ref<string[]>, actions: Ref<string[][]>, held: Ref<string[]>, action: string): boolean {
+    for (const r of held) {
+      const at = roles.indexOf(r.clone());
+      if (at >= 0 && actions[at as usize].includes(action)) return true;
+    }
+    return false;
+  }
+}
