@@ -73,3 +73,67 @@ async function main(): Promise<void> {
     console.log(e.message);
   }
 }
+// case: net_ip_addresses
+// expect: 127.0.0.1 -> 127.0.0.1 4 true false
+// expect: 10.1.2.3 -> 10.1.2.3 4 false true
+// expect: 192.168.0.1 -> 192.168.0.1 4 false true
+// expect: 172.20.0.1 -> 172.20.0.1 4 false true
+// expect: 8.8.8.8 -> 8.8.8.8 4 false false
+// expect: ::1 -> ::1 6 true false
+// expect: 2001:DB8:0:0:1:0:0:1 -> 2001:db8::1:0:0:1 6 false false
+// expect: 2001:db8::0:1 -> 2001:db8::1 6 false false
+// expect: ::ffff:1.2.3.4 -> ::ffff:1.2.3.4 6 false false
+// expect: fe80::1 -> fe80::1 6 false false
+// expect: :: -> :: 6 false false
+// expect: '1.2.3' isn't an IP address
+// expect: '01.2.3.4' isn't an IP address
+// expect: '1::2::3' isn't an IP address
+// expect: fd12::1 -> fd12::1 6 false true
+// expect: 4 6 0 false true
+// expect: [::1]:8080 8080 ::1
+// expect: 1.2.3.4:80
+// expect: '::1:80' isn't a socket address: '::1' isn't an IPv4 address; write an IPv6 one in brackets
+// expect: 10.0.0.0/8 true false true
+// expect: true false
+// expect: '10.0.0.1/8' isn't a CIDR range: bits past its /8 are set
+// expect: true [ 1, 2, 3, 4 ]
+// IpAddr parses IPv4 and IPv6 as Node's isIP reads them and prints IPv6 as RFC 5952 writes it;
+// SocketAddr takes IPv6 in brackets; CidrRange refuses host bits and matches IPv4-mapped addresses.
+import { IpAddr, SocketAddr, CidrRange, isIP, isIPv4, isIPv6, AddrParseError } from "std:net";
+function show(text: string) {
+  try {
+    const ip = IpAddr.parse(text);
+    console.log(text, "->", ip.toString(), ip.version, ip.isLoopback(), ip.isPrivate());
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+function main(): void throws AddrParseError {
+  for (const t of ["127.0.0.1", "10.1.2.3", "192.168.0.1", "172.20.0.1", "8.8.8.8", "::1", "2001:DB8:0:0:1:0:0:1", "2001:db8::0:1", "::ffff:1.2.3.4", "fe80::1", "::", "1.2.3", "01.2.3.4", "1::2::3", "fd12::1"]) show(t);
+  console.log(isIP("1.2.3.4"), isIP("fe80::1%eth0"), isIP("x"), isIPv4("::1"), isIPv6("::1"));
+  try {
+    const s = SocketAddr.parse("[::1]:8080");
+    console.log(s.toString(), s.port, s.ip.toString());
+    console.log(SocketAddr.parse("1.2.3.4:80").toString());
+    SocketAddr.parse("::1:80");
+  } catch (e) {
+    console.log(e.message);
+  }
+  try {
+    const r = CidrRange.parse("10.0.0.0/8");
+    console.log(r.toString(), r.contains(IpAddr.parse("10.9.9.9")), r.contains(IpAddr.parse("11.0.0.1")), r.contains(IpAddr.parse("::ffff:10.1.1.1")));
+    const s = CidrRange.parse("2001:db8::/32");
+    console.log(s.contains(IpAddr.parse("2001:db8:ffff::1")), s.contains(IpAddr.parse("2001:db9::1")));
+    CidrRange.parse("10.0.0.1/8");
+  } catch (e) {
+    console.log(e.message);
+  }
+  console.log(IpAddr.parse("1.2.3.4").equals(IpAddr.parse("1.2.3.4")), IpAddr.parse("1.2.3.4").octets());
+}
+// case: net_node_isip
+// expect: 4 6 0
+// node:net gives Node's isIP, isIPv4 and isIPv6.
+import { isIP } from "node:net";
+function main() {
+  console.log(isIP("192.0.2.1"), isIP("2001:db8::1"), isIP("192.0.2.256"));
+}
