@@ -744,10 +744,17 @@ export function ownThis(body: Ref<Stmt[]>): Span | undefined {
 
 // Comma expressions written as statements, a `for` loop's initializer included, lowered before
 // checking into a block of one statement per part, run in order. One in a `for` loop's update is
-// run part by part where the update is; one used as a value is refused while checking.
+// run part by part where the update is; one used as a value is refused while checking. The same
+// walk turns each `<T>x` into the `x as T` it means, under its id, so nothing after meets the
+// older form.
 export function lowerSequenceStatements(tables: Mut<Tables>, program: Mut<Stmt[]>) {
   let rewrites = new Rewrites();
   walk({ of: "stmts", node: program }, (n) => {
+    if (n.of === "expr" && n.node.kind === "assertion") {
+      const e = n.node;
+      rewrites.replace(e, { id: e.id, kind: "as", expr: cloneExpr(e.expr), type: cloneTypeNode(e.type), start: e.start, end: e.end });
+      return;
+    }
     if (n.of !== "stmt" || n.node.kind !== "expr" || n.node.expr.kind !== "sequence") return;
     const s = n.node;
     let parts: Expr[] = [];
