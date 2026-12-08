@@ -2,7 +2,7 @@ import { readsFor, type SqlSchemaFile, type Category } from "./compilation.fsh";
 import { checkQuery, parseSchema, type SqlType } from "./sql.fsh";
 import { stdModuleAt, textAt } from "./program.fsh";
 import { rustClassOf } from "./rust.fsh";
-import { cloneSignature } from "./classes.fsh";
+import { cloneSignature, inheritedId } from "./classes.fsh";
 import { CompileError } from "./diag.fsh";
 import { didYouMean, suggestion } from "./suggest.fsh";
 import type { Expr, Param, Span, TypeNode } from "./parser.fsh";
@@ -1081,9 +1081,34 @@ export class Calls<C extends Context> {
     return this.calleeFound(made, foundId);
   }
 
-  // The value `take` leaves in a place: its type's empty one, as Rust's `Default` gives.
+  // The value `take` leaves in a place: its type's default.
   /** @throws {CompileError} */
   private emptyFor(this: Mut<this>, t: Type, place: Ref<Expr>): Expr {
+    const found = this.defaultOf(t, { start: place.start, end: place.end });
+    if (found !== undefined) return found;
+    throw new CompileError("E0504", `'take' leaves the empty value of its type in the place, and '${this.typing().show(t)}' has no empty value; use 'replace(place, value)' to put another value there`, place.start, place.end);
+  }
+
+  // `T.default()`, and `default of<T>()` that `@derive(Default)` writes: T's default value, made
+  // in each instance, since a type parameter's is known only there.
+  /** @throws {CompileError} */
+  typeDefault(this: Mut<this>, e: Ref<Call>, t: Type): { type: Type; what: string } {
+    const what = "'default()'";
+    if (e.args.length > 0 || e.optional) throw new CompileError("E0504", "'default()' takes no arguments and is always there", e.start, e.end);
+    if (recOf(this.typing(), t)?.kind === "param") return { type: t, what };
+    const found = this.defaultOf(t, { start: e.start, end: e.end });
+    if (found === undefined) throw new CompileError("E0504", `'${this.typing().show(t)}' has no default value; derive one with '@derive(Default)' on its class, or give the class a 'static default()'`, e.start, e.end);
+    const at = { start: e.start, end: e.end };
+    // A literal takes the type asked for, as `0 as u8` and `null as string | null` do.
+    const typed: Expr = found.kind === "call" ? found : { id: nextId(this.ctx.tables().ids), kind: "as", expr: found, type: this.interop().presetNode(t, at), ...at };
+    const made = this.ctx.tables().rewrites.replace(e, typed);
+    return { type: this.ctx.value(made), what };
+  }
+
+  // A type's default value, as Rust's `Default` gives it: zero, false, the empty string, array,
+  // Map or Set, null for a type holding it, and `C.default()` for a class that has one.
+  /** @throws {CompileError} */
+  private defaultOf(this: Mut<this>, t: Type, place: Ref<Span>): Expr | undefined {
     const lowered = this.ctx.tables().typing.lower(t);
     const r = recOf(this.typing(), lowered);
     const at = { start: place.start, end: place.end };
@@ -1100,7 +1125,22 @@ export class Calls<C extends Context> {
       const typeArgs: TypeNode[] = r.set ? [this.interop().presetNode(r.key, at)] : [this.interop().presetNode(r.key, at), this.interop().presetNode(r.value, at)];
       return { id, kind: "new", callee, typeArgs, args: [], ...at };
     }
-    throw new CompileError("E0504", `'take' leaves the empty value of its type in the place, and '${this.typing().show(t)}' has no empty value; use 'replace(place, value)' to put another value there`, place.start, place.end);
+    const named = r !== undefined && r.kind === "class" ? this.defaulting(lowered as ClassType) : undefined;
+    if (named === undefined) return undefined;
+    const object: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: named!, ...at };
+    const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object, name: "default", optional: false, ...at };
+    return { id, kind: "call", callee, typeArgs: [], args: [], optional: false, ...at };
+  }
+
+  // The name a class with a static `default` is declared under, for a call of it.
+  // A generic class's instance and a class local to a function aren't found by name yet.
+  /** @throws {CompileError} */
+  private defaulting(this: Mut<this>, t: ClassType): string | undefined {
+    const c = this.ctx.classOf(t);
+    const tb = this.ctx.tables();
+    if (inheritedId(tb.arenas, tb.arenas.classOf(c), "statics", "default") === undefined) return undefined;
+    for (const [name, id] of this.ctx.classes()) if (id === c) return name;
+    return undefined;
   }
 
   // `assert(cond, message?)`, checked here so its panic can name the call's place.
