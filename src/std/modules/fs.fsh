@@ -1,5 +1,5 @@
 
-import { dirname, isAbsolute, join, resolve } from "std:path";
+import { basename, dirname, isAbsolute, join, resolve } from "std:path";
 import { tmpdir } from "std:os";
 
 // A descriptor is read to its end from where it is. Standard input goes through readLine's
@@ -102,24 +102,62 @@ export function mkdtempDisposableSync(prefix: string): TempPath throws IoError {
 
 export type TempFileOptions = { dir?: string; prefix?: string; suffix?: string };
 
-// An empty file only this user can read or write, made in dir or os.tmpdir() and named prefix, six
-// random letters or digits, then suffix; a name already taken is drawn again.
-@blocking
-export function tempFile(options: TempFileOptions = {}): TempPath throws IoError {
+// A new file in dir named prefix, six random letters or digits, then suffix, open for writing; a
+// name already taken is drawn again.
+function openTemp(dir: string, prefix: string, suffix: string, mode: i64): { path: string; fd: i64 } throws IoError {
   const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-  const dir = options.dir ?? tmpdir();
   let tries = 0;
   while (true) {
-    let name = options.prefix ?? "tmp-";
+    let name = prefix;
     for (let i = 0; i < 6; i++) name += letters.charAt(Math.floor(Math.random() * 62) as i64);
-    const path = join(dir, name + (options.suffix ?? ""));
+    const path = join(dir, name + suffix);
     try {
-      closeSync(openSync(path, "wx", 0o600));
-      return new TempPath(path);
+      return { path, fd: openSync(path, "wx", mode) };
     } catch (e) {
       tries++;
       if (e.code !== "EEXIST" || tries >= 100) throw e;
     }
+  }
+}
+
+// An empty file only this user can read or write, made in dir or os.tmpdir() and named prefix, six
+// random letters or digits, then suffix.
+@blocking
+export function tempFile(options: TempFileOptions = {}): TempPath throws IoError {
+  const made = openTemp(options.dir ?? tmpdir(), options.prefix ?? "tmp-", options.suffix ?? "", 0o600);
+  closeSync(made.fd);
+  return new TempPath(made.path);
+}
+
+export type WriteFileAtomicOptions = { mode?: i64 };
+
+// data, a string as UTF-8, written to a new file beside path, synced and renamed over path, so a
+// reader or a crash sees the old contents or the new, never part. A symlink at path is followed. The
+// file gets mode under the umask, as with writeFileSync, or with no mode an existing file's bits.
+@blocking
+export function writeFileAtomicSync(path: string, data: string | u8[], options: WriteFileAtomicOptions = {}): void throws IoError {
+  const existing = statSync(path, { throwIfNoEntry: false });
+  const target = existing === undefined ? path : realpathSync(path);
+  const made = openTemp(dirname(target), "." + basename(target) + ".", ".tmp", options.mode ?? 0o666);
+  let open = true;
+  try {
+    const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+    const total = bytes.length as i64;
+    let done: i64 = 0;
+    while (done < total) done += writeSync(made.fd, bytes, done, total - done, null);
+    if (existing !== undefined && options.mode === undefined) fchmodSync(made.fd, existing.mode & 0o7777);
+    fsyncSync(made.fd);
+    open = false;
+    closeSync(made.fd);
+    pathRename(made.path, target);
+  } catch (e) {
+    try {
+      if (open) closeSync(made.fd);
+    } catch (_e) {}
+    try {
+      pathUnlink(made.path);
+    } catch (_e) {}
+    throw e;
   }
 }
 
