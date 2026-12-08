@@ -26,14 +26,17 @@
 // expect: committed: 42
 // expect: fake: BEGIN
 // expect: fake: ROLLBACK
+// expect: std:db: mysql 2
 // expect: closed: quit
 // expect: IoError: the pool is closed; connect a new one with Pool.connect
 // std:mysql against a small MySQL server in fake.fsh: caching_sha2_password and a switch to
 // mysql_native_password, prepared statements whose values travel in binary apart from the SQL,
 // binary rows read by column name into a type, the server's errors as MysqlError, a transaction a
 // statement left open rolled back, Pool.begin's transactions with a savepoint, one rolled back at
-// the end of an 'await using' scope, a script of statements, and COM_QUIT when the pool closes.
+// the end of an 'await using' scope, the pool as std:db's Database, a script of statements, and
+// COM_QUIT when the pool closes.
 import { Pool, MysqlError, RowError, SqlValue } from "std:mysql";
+import { query, DatabaseError, RowError as DbRowError } from "std:db";
 import { fakeMysql } from "./fake.fsh";
 
 type Item = { id: i64; name: string; note: string | null; ok: boolean; score: f64; raw: u8[]; born: string; price: string };
@@ -51,7 +54,7 @@ async function attempt(url: string) {
   }
 }
 
-async function main(): Promise<void> throws IoError | AbortError | TypeError | MysqlError | RowError {
+async function main(): Promise<void> throws IoError | AbortError | TypeError | MysqlError | RowError | DatabaseError | DbRowError {
   const quits = new Channel<string>(4);
   const port = await fakeMysql(quits.clone());
   const base = "127.0.0.1:" + String(port);
@@ -107,6 +110,8 @@ async function main(): Promise<void> throws IoError | AbortError | TypeError | M
     await using tx = await pool.begin();
     await tx.execute(INSERT_NAME, ["box"]);
   }
+  const portable = await query<Item>(pool, SELECT, [0]);
+  console.log("std:db:", pool.dialect(), portable.length);
   await pool.close();
   const quit = await quits.receive();
   console.log("closed:", quit);

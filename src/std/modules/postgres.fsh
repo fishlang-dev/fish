@@ -1,4 +1,5 @@
 import type { CompiledQuery } from "std:query";
+import { DatabaseError, __numbered, type DbValue, type Dialect } from "std:db";
 import { __migrationOrder, __migrationScript, type Migration, type MigrationError } from "std:migrations";
 import { __jobSettings, __queueSettings, __retryDelay, __LEASE_LAPSED, type DeadJob, type EnqueueOptions, type Job, type QueueOptions, type QueueSettings } from "std:jobs";
 declare function fsh_rt_crypto_digest(which: i64, key: Ptr<u8>, keyLength: i64, data: Ptr<u8>, length: i64, rounds: i64, out: MutPtr<u8>): i64;
@@ -506,12 +507,7 @@ function columnJson(type: i64, value: Ref<u8[] | null>): string {
 function rowsAs<T>(outcome: Ref<Outcome>): T[] throws RowError {
   let rows: T[] = [];
   for (const row of outcome.rows) {
-    let json = "{";
-    for (let i: usize = 0; i < outcome.names.length; i++) {
-      if (i > 0) json += ",";
-      json += JSON.stringify(outcome.names[i]) + ":" + columnJson(outcome.types[i], row[i]);
-    }
-    json += "}";
+    const json = rowJson(outcome, row);
     try {
       rows.push(JSON.parse<T>(json));
     } catch (e) {
@@ -519,6 +515,33 @@ function rowsAs<T>(outcome: Ref<Outcome>): T[] throws RowError {
     }
   }
   return rows;
+}
+
+// A row as the JSON object it is read through, its columns by name.
+function rowJson(outcome: Ref<Outcome>, row: Ref<(u8[] | null)[]>): string {
+  let json = "{";
+  for (let i: usize = 0; i < outcome.names.length; i++) {
+    if (i > 0) json += ",";
+    json += JSON.stringify(outcome.names[i]) + ":" + columnJson(outcome.types[i], row[i]);
+  }
+  return json + "}";
+}
+
+// std:db's values as this module's, which also take a Date.
+function widened(params: Ref<DbValue[]>): SqlValue[] {
+  let out: SqlValue[] = [];
+  for (const p of params) out.push(p.clone());
+  return out;
+}
+
+// A failure as std:db's Database gives it: the server's error as a DatabaseError, an abort as an
+// IoError coded ABORT_ERR.
+function asDatabaseError(e: PostgresError | IoError | AbortError): DatabaseError | IoError {
+  if (e instanceof PostgresError) return new DatabaseError(e.message, e.code);
+  if (e instanceof IoError) return e;
+  let aborted = new IoError(e.message);
+  aborted.code = "ABORT_ERR";
+  return aborted;
 }
 
 // A JSON reading error put in terms of columns: "missing field 'x' at $" is column x missing,
@@ -686,6 +709,43 @@ export class Pool {
       }
     }
     return applied;
+  }
+
+  // std:db's Database, whose query, queryOne, execute and exec call these, the error as a value.
+  // Its ? placeholders are numbered $1, $2 and on.
+  dialect(): Dialect {
+    return "postgres";
+  }
+
+  async rowsJson(this: Ref<this>, sql: string, params: DbValue[]): Promise<string[] | DatabaseError | IoError> {
+    const values = widened(params);
+    try {
+      const outcome = await this.run(__numbered(sql), values);
+      let rows: string[] = [];
+      for (const row of outcome.rows) rows.push(rowJson(outcome, row));
+      return rows;
+    } catch (e) {
+      return asDatabaseError(e);
+    }
+  }
+
+  async changes(this: Ref<this>, sql: string, params: DbValue[]): Promise<i64 | DatabaseError | IoError> {
+    const values = widened(params);
+    try {
+      const outcome = await this.run(__numbered(sql), values);
+      return affected(outcome.tag);
+    } catch (e) {
+      return asDatabaseError(e);
+    }
+  }
+
+  async script(this: Ref<this>, sql: string): Promise<DatabaseError | IoError | null> {
+    try {
+      await this.exec(sql);
+      return null;
+    } catch (e) {
+      return asDatabaseError(e);
+    }
   }
 
   private async run(this: Ref<this>, sql: string, params: Ref<SqlValue[]>, simple: boolean = false): Promise<Outcome> throws PostgresError | IoError | AbortError {

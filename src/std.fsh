@@ -300,6 +300,9 @@ export const STD_MODULES: Record<string, string> = {
   // statements with parameters bound apart from their text, and rows read by column name into a
   // type, as the postgres module reads them.
   sqlite: readText("src/std/modules/sqlite.fsh"),
+  // A database whichever of std's drivers it is, imported as std:db: an interface std:postgres's
+  // and std:mysql's Pool and std:sqlite's Database implement, and query, execute and exec over it.
+  db: readText("src/std/modules/db.fsh"),
   // Numbered SQL files applied once in order, imported as std:migrations: read from a directory
   // at run time, or embedded with std:comptime's readText; Pool.migrate and Database.migrate
   // apply them.
@@ -372,7 +375,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "mysql"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "mysql", "db"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.

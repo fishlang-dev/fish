@@ -1,4 +1,5 @@
 import type { CompiledQuery } from "std:query";
+import { DatabaseError, type DbValue, type Dialect } from "std:db";
 import { __migrationOrder, __migrationScript, type Migration, type MigrationError } from "std:migrations";
 import { __jobSettings, __queueSettings, __retryDelay, __LEASE_LAPSED, __claimToken, type DeadJob, type EnqueueOptions, type Job, type QueueOptions, type QueueSettings } from "std:jobs";
 declare function fsh_rt_sqlite_database(): i64;
@@ -416,6 +417,38 @@ export class Database {
       }
     }
     return applied;
+  }
+
+  // std:db's Database, whose query, queryOne, execute and exec call these, the error as a value.
+  dialect(): Dialect {
+    return "sqlite";
+  }
+
+  async rowsJson(this: Ref<this>, sql: string, params: DbValue[]): Promise<string[] | DatabaseError | IoError> {
+    try {
+      const out = await once(this.handle, sql, params, -1);
+      return out.rows;
+    } catch (e) {
+      return new DatabaseError(e.message, String(e.code));
+    }
+  }
+
+  async changes(this: Ref<this>, sql: string, params: DbValue[]): Promise<i64 | DatabaseError | IoError> {
+    try {
+      const out = await once(this.handle, sql, params, 0);
+      return out.changes;
+    } catch (e) {
+      return new DatabaseError(e.message, String(e.code));
+    }
+  }
+
+  async script(this: Ref<this>, sql: string): Promise<DatabaseError | IoError | null> {
+    try {
+      await this.exec(sql);
+      return null;
+    } catch (e) {
+      return new DatabaseError(e.message, String(e.code));
+    }
   }
 
   // A transaction on this connection, begun now as a deferred one, so its first write takes the

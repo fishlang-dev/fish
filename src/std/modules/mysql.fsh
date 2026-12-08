@@ -1,4 +1,5 @@
 import { sha1, sha256 } from "crypto";
+import { DatabaseError, type DbValue, type Dialect } from "std:db";
 
 // A value a statement's ? placeholders can take, sent in MySQL's binary form: a boolean as a
 // TINYINT, a Date as its UTC time in DATETIME's form.
@@ -792,6 +793,40 @@ export class Pool {
     await this.exchange(sql, none, true);
   }
 
+  // std:db's Database, whose query, queryOne, execute and exec call these, the error as a value.
+  dialect(): Dialect {
+    return "mysql";
+  }
+
+  async rowsJson(this: Ref<this>, sql: string, params: DbValue[]): Promise<string[] | DatabaseError | IoError> {
+    const values = widened(params);
+    try {
+      const outcome = await this.exchange(sql, values, false);
+      return outcome.rows;
+    } catch (e) {
+      return asDatabaseError(e);
+    }
+  }
+
+  async changes(this: Ref<this>, sql: string, params: DbValue[]): Promise<i64 | DatabaseError | IoError> {
+    const values = widened(params);
+    try {
+      const outcome = await this.exchange(sql, values, false);
+      return outcome.affected;
+    } catch (e) {
+      return asDatabaseError(e);
+    }
+  }
+
+  async script(this: Ref<this>, sql: string): Promise<DatabaseError | IoError | null> {
+    try {
+      await this.exec(sql);
+      return null;
+    } catch (e) {
+      return asDatabaseError(e);
+    }
+  }
+
   private async exchange(this: Ref<this>, sql: string, params: Ref<SqlValue[]>, simple: boolean): Promise<Outcome> throws MysqlError | IoError | AbortError {
     let traced = __traceQuery("mysql", sql.clone());
     try {
@@ -834,6 +869,23 @@ export class Pool {
 }
 
 const CLOSED = "the pool is closed; connect a new one with Pool.connect";
+
+// std:db's values as this module's, which also take a Date.
+function widened(params: Ref<DbValue[]>): SqlValue[] {
+  let out: SqlValue[] = [];
+  for (const p of params) out.push(p.clone());
+  return out;
+}
+
+// A failure as std:db's Database gives it: the server's error as a DatabaseError coded by its
+// SQLSTATE, an abort as an IoError coded ABORT_ERR.
+function asDatabaseError(e: MysqlError | IoError | AbortError): DatabaseError | IoError {
+  if (e instanceof MysqlError) return new DatabaseError(e.message, e.sqlState);
+  if (e instanceof IoError) return e;
+  let aborted = new IoError(e.message);
+  aborted.code = "ABORT_ERR";
+  return aborted;
+}
 
 // An idle connection of the pool's, or a new one.
 async function taken(state: Ref<shared<Shared>>, config: Ref<Config>): Promise<Conn> throws MysqlError | IoError | AbortError {
