@@ -35,13 +35,13 @@ import { buildFacts, buildModule } from "./target.fsh";
 // `owner`: on a Fish package's lib, the package, whose other files' exports are private to it.
 // `pkg`: the directory of the Fish package a file belongs to, when the program has a fish.toml.
 // `rc`: the file is in the reference-counted edition, and was lowered as it loaded.
-// `json`: a JSON file, its one statement the default export of its value.
+// `embedded`: a file imported as JSON, text or bytes, its statements the default export of its value.
 // `spaces`: the namespaces the file exports, by path; `spaced`: the file declares or imports
 // namespaces, which loading lowered.
 // The module each import and re-export names, by the statement; named apart so the type can hold
 // the module type it is part of.
 export type Targets = NodeMap<Stmt, Module>;
-export type Module = { path: string; file: string; base: usize; src: string; statements: Stmt[]; targets: Targets; globals: Map<string, Module>; whole?: boolean; owner?: { name: string; dir: string; lib: string }; pkg?: string; rc?: true; spaces?: Namespaces; spaced?: true; json?: true };
+export type Module = { path: string; file: string; base: usize; src: string; statements: Stmt[]; targets: Targets; globals: Map<string, Module>; whole?: boolean; owner?: { name: string; dir: string; lib: string }; pkg?: string; rc?: true; spaces?: Namespaces; spaced?: true; embedded?: true };
 // `packages`: each package specifier the program imports, by the directory its import resolves
 // from, its index naming it in the bundle.
 export type Package = { specifier: string; dir: string; at: Span };
@@ -303,8 +303,8 @@ class Loader {
     const ownerName = owner !== undefined ? owner.manifest.name : "";
     if (outside(ownerDir, join(dirname(realpathSync(path)), specifier))) throw escaped(specifier, ownerName, s);
     const attributed = attributeType(s);
-    if (attributed !== undefined && attributed !== "json") throw new CompileError("E0911", `an import's type '${attributed}' isn't supported; the one Fish takes is 'json'`, s.start, s.end);
-    if (attributed === "json" || specifier.endsWith(".json")) return this.json(cx, read, path, specifier, s, ownerDir, ownerName);
+    if (attributed !== undefined && attributed !== "json" && attributed !== "text" && attributed !== "bytes") throw new CompileError("E0911", `an import's type '${attributed}' isn't supported; Fish takes 'json', 'text' and 'bytes'`, s.start, s.end);
+    if (attributed !== undefined || specifier.endsWith(".json")) return this.embedded(cx, read, path, specifier, s, ownerDir, ownerName, attributed ?? "json");
     const target = resolveSpecifier(path, specifier, { start: s.start, end: s.end }, cx.looked);
     if (outside(ownerDir, realpathSync(target))) throw escaped(specifier, ownerName, s);
     // Another package's files are reached through its lib, by name, even from a directory
@@ -318,42 +318,72 @@ class Loader {
     return this.visit(cx, read, target, text, shown !== "" ? shown : target);
   }
 
-  // A JSON file an import names, as a module whose default export is its value written as a Fish
-  // literal, so it is typed and embedded as that literal is. The text is checked as JSON first,
-  // since a literal takes more. As in an ES module, the value is the module's only export.
+  // A file an import embeds as data, as a module whose one statement exports its value: JSON
+  // written as a Fish literal, so it is typed and embedded as that literal is; text as a string;
+  // bytes as a `u8[]` constant. As in an ES module, the value is the module's only export.
   /** @throws {CompileError | IoError} */
-  json(this: Mut<this>, cx: Mut<Compilation>, read: Ref<Reader>, path: string, specifier: string, s: Ref<Stmt>, ownerDir: string | undefined, ownerName: string): Module {
+  embedded(this: Mut<this>, cx: Mut<Compilation>, read: Ref<Reader>, path: string, specifier: string, s: Ref<Stmt>, ownerDir: string | undefined, ownerName: string, type: string): Module {
     const target = join(dirname(path), specifier);
     cx.looked.push(resolve(target));
     if (!existsSync(target) || !statSync(target).isFile()) throw new CompileError("E0901", `can't find the file '${specifier}' imports from`, s.start, s.end);
     if (outside(ownerDir, realpathSync(target))) throw escaped(specifier, ownerName, s);
-    if (s.kind === "import" && s.named !== undefined && s.named!.length > 0) throw new CompileError("E0911", `a JSON file's value is its only export; import it whole, as 'import data from "${specifier}"', and read its fields from that`, s.start, s.end);
-    const key = realpathSync(target);
+    if (s.kind === "import" && s.named !== undefined && s.named!.length > 0) {
+      if (type === "json") throw new CompileError("E0911", `a JSON file's value is its only export; import it whole, as 'import data from "${specifier}"', and read its fields from that`, s.start, s.end);
+      throw new CompileError("E0911", `a file imported as ${type} has its ${type === "text" ? "text" : "bytes"} as its only export; import it whole, as 'import data from "${specifier}" with { type: "${type}" }'`, s.start, s.end);
+    }
+    const real = realpathSync(target);
+    // One file may be imported as more than one type, each its own module.
+    const key = type === "json" ? real : `${real}#${type}`;
     const known = this.byPath.get(key);
     if (known !== undefined) return known;
-    const text = readWith(read, target);
     const shown = relative(dirname(this.entry), target);
     const file = shown !== "" ? shown : target;
-    if (text.length > JSON_LIMIT) throw new CompileError("E0909", `'${file}' is larger than the 1 MiB a JSON import may be; read it while running instead, with 'readFileSync'`, s.start, s.end);
-    try {
-      JSON.parse(text);
-    } catch (e) {
-      throw new CompileError("E0911", `'${file}' isn't valid JSON: ${e.message}`, s.start, s.end);
-    }
+    const tooLarge = (size: usize) => size > JSON_LIMIT;
+    const limit = new CompileError("E0909", `'${file}' is larger than the 1 MiB an imported file may be; read it while running instead, with 'readFileSync'`, s.start, s.end);
     const base = this.modules.length * (FILE_SPAN as usize);
-    this.sources.push({ base, src: text, file });
-    let value: Expr | undefined = undefined;
-    try {
-      value = parseExpression(text, cx.ids);
-    } catch (e) {
-      if (e instanceof CompileError) shiftError(e, base);
-      throw e;
+    let text = "";
+    let statements: Stmt[] = [];
+    if (type === "bytes") {
+      const bytes = readFileSync(target);
+      if (tooLarge(bytes.length)) throw limit;
+      text = `const bytes: u8[] = [${bytes.join(", ")}];\nexport default bytes;\n`;
+      statements = parse(text, cx.ids);
+      shiftSpansStmts(statements, base);
+    } else {
+      const given = read !== undefined ? read(target) : undefined;
+      if (given !== undefined) text = given!;
+      else if (type === "text") {
+        const raw = readFileSync(target);
+        if (tooLarge(raw.length)) throw limit;
+        try {
+          text = new TextDecoder("utf-8", { fatal: true }).decode(raw);
+        } catch (_e) {
+          throw new CompileError("E0911", `'${file}' isn't valid UTF-8 text; import its bytes instead, with { type: "bytes" }`, s.start, s.end);
+        }
+      } else text = readFileSync(target, "utf8");
+      if (tooLarge(text.length)) throw limit;
+      let value: Expr | undefined = undefined;
+      if (type === "text") value = { id: nextId(cx.ids), kind: "string", value: text, start: 0, end: text.length };
+      else {
+        try {
+          JSON.parse(text);
+        } catch (e) {
+          throw new CompileError("E0911", `'${file}' isn't valid JSON: ${e.message}`, s.start, s.end);
+        }
+        try {
+          value = parseExpression(text, cx.ids);
+        } catch (e) {
+          if (e instanceof CompileError) shiftError(e, base);
+          throw e;
+        }
+      }
+      const at = value!.start;
+      const end = value!.end;
+      statements = [shiftSpansStmt({ id: nextId(cx.ids), kind: "exportDefault", declaration: undefined, value: value!, start: at, end }, base)];
     }
-    const at = value!.start;
-    const end = value!.end;
-    const exported = shiftSpansStmt({ id: nextId(cx.ids), kind: "exportDefault", declaration: undefined, value: value!, start: at, end }, base);
-    const pkg = this.fish !== undefined ? packageOf(this.fish, key)?.dir : undefined;
-    const made: Module = { path: key, file, base, src: text, statements: [exported], targets: noTargets(), globals: new Map<string, Module>(), pkg, json: true };
+    this.sources.push({ base, src: text, file });
+    const pkg = this.fish !== undefined ? packageOf(this.fish, real)?.dir : undefined;
+    const made: Module = { path: real, file, base, src: text, statements, targets: noTargets(), globals: new Map<string, Module>(), pkg, embedded: true };
     const handle = handleOf(made);
     this.byPath.set(key, handleOf(made));
     this.modules.push(made);
@@ -896,7 +926,7 @@ function bareNames(): Set<string> {
 
 const STD_NAMES = bareNames();
 
-// The largest JSON file an import embeds: past this, a file is data to read while running.
+// The largest file an import embeds as JSON, text or bytes: past this, it is data to read while running.
 const JSON_LIMIT: usize = 1024 * 1024;
 
 // The `type` an import's attributes give, as `with { type: "json" }` does.
@@ -1049,7 +1079,7 @@ function publishedNames(all: Ref<Linked[]>, modules: Ref<Module[]>): Set<string>
 /** @throws {CompileError} */
 export function reparsedFile(ids: Mut<Ids>, loaded: Ref<Loaded>, index: usize, text: string): { statements: Stmt[]; fallback: string | undefined } {
   const m: Ref<Module> = loaded.modules[index]!;
-  if (m.json === true) return { statements: [], fallback: "the file is JSON" };
+  if (m.embedded === true) return { statements: [], fallback: "the file is imported as data" };
   let parsed = parse(text, ids);
   if (m.base > 0) shiftSpansStmts(parsed, m.base);
   lowerImportMeta(ids, parsed, m.path, index === 0);
