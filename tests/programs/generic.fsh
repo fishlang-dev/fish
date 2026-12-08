@@ -1668,3 +1668,20 @@ function main() {
 // error: 'const' type parameters of classes, interfaces and type aliases aren't supported
 class Box<const T> { constructor(readonly v: T) {} }
 function main() { const b = new Box(1); }
+// case: generic_promise_callback
+// expect: 6 6
+// expect: n3
+// A function type giving a Promise of a type parameter takes its type argument, given or inferred.
+async function apply<T, R>(x: T, fn: (item: T) => Promise<R>): Promise<R> {
+  const v = await fn(x);
+  return v;
+}
+async function double(x: i64): Promise<i64> { return x * 2; }
+async function named(x: i64): Promise<string> { return "n" + String(x); }
+async function main() {
+  const a = await apply<i64, i64>(3, double);
+  const b = await apply(3, double);
+  console.log(a, b);
+  const c = await apply(3, named);
+  console.log(c);
+}

@@ -18,6 +18,10 @@ const BY_MODULE = new Map<string, Capability>([
   ["fs", "fs"], ["fs/promises", "fs"], ["sqlite", "fs"], ["tar", "fs"], ["zip", "fs"], ["sim", "fs"],
   ["child_process", "spawn"],
   ["tls", "net"], ["postgres", "net"], ["redis", "net"], ["grpc", "net"], ["s3", "net"],
+  ["kafka", "net"], ["nats", "net"], ["mqtt", "net"],
+  ["kafka", "net"], ["nats", "net"],
+  ["kafka", "net"],
+  ["tls", "net"], ["postgres", "net"], ["redis", "net"], ["mongodb", "net"], ["amqp", "net"], ["grpc", "net"], ["s3", "net"], ["mysql", "net"],
 ]);
 
 // Std's prelude names that open connections or listen, reached without an import.
