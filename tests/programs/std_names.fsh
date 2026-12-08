@@ -35,7 +35,7 @@ function main() {}
 import { x } from "fish:nope";
 function main() {}
 // case: std_names_unknown
-// error: std has no module named 'nope'; it has 'assert', 'async_hooks', 'auth', 'buffer', 'build', 'cache', 'child_process', 'collections', 'compress', 'comptime', 'cors', 'crypto', 'csrf', 'csv', 'date', 'decimal', 'durable', 'env', 'etag', 'fs', 'fs/promises', 'grpc', 'idempotency', 'inspect', 'io', 'jobs', 'log', 'markdown', 'mcu', 'mem', 'metrics', 'migrations', 'mmap', 'os', 'path', 'pool', 'postgres', 'process', 'query', 'random', 'ratelimit', 'redis', 's3', 'sanitize', 'security', 'session', 'sim', 'smtp', 'sqlite', 'stdin', 'systemd', 'tar', 'test', 'testclient', 'timeout', 'tls', 'toml', 'trace', 'ulid', 'url', 'util', 'webhook', 'xml', 'zip', 'zlib'
+// error: std has no module named 'nope'; it has 'assert', 'async_hooks', 'auth', 'buffer', 'build', 'cache', 'child_process', 'cli', 'collections', 'compress', 'comptime', 'cors', 'crypto', 'csrf', 'csv', 'date', 'decimal', 'durable', 'env', 'etag', 'fs', 'fs/promises', 'grpc', 'idempotency', 'inspect', 'io', 'jobs', 'jsonrpc', 'log', 'markdown', 'mcu', 'mem', 'metrics', 'migrations', 'mmap', 'net', 'oauth', 'os', 'path', 'pool', 'postgres', 'problem', 'process', 'query', 'random', 'ratelimit', 'redis', 's3', 'sanitize', 'security', 'session', 'sim', 'smtp', 'sqlite', 'stdin', 'systemd', 'tar', 'test', 'testclient', 'timeout', 'tls', 'toml', 'trace', 'ulid', 'url', 'util', 'webhook', 'xml', 'zip', 'zlib'
 import { x } from "std:nope";
 function main() {}
 // case: std_names_bun_has_no_std_name
