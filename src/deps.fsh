@@ -73,7 +73,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["swagger-jsdoc", "@fastify/swagger", "@hono/zod-openapi", "hono-openapi", "@asteasolutions/zod-to-openapi", "tsoa"], IN_STD("fishc openapi and Router.openapi, from Router handlers that say their types"));
   add(m, ["swagger-ui-express", "swagger-ui-dist", "@fastify/swagger-ui", "@hono/swagger-ui", "redoc", "@scalar/api-reference"], IN_STD("Router.docs, an HTML page of the routes rendered from their OpenAPI document"));
   add(m, ["marked", "markdown-it", "commonmark"], IN_STD("std:markdown's markdownToHtml"));
-  add(m, ["sanitize-html", "dompurify"], PLANNED("HTML sanitization"));
+  add(m, ["sanitize-html", "dompurify"], IN_STD("std:sanitize's sanitizeHtml"));
   add(m, ["decimal.js", "big.js", "bignumber.js"], IN_STD("std:decimal's Decimal"));
   add(m, ["seedrandom", "random-seed", "pure-rand"], IN_STD("std:random's Random, seeded and repeatable"));
   add(m, ["csv-parse", "csv-stringify", "papaparse"], IN_STD("std:csv's parseCsv<Row>, toCsv and CsvReader"));
