@@ -198,6 +198,8 @@ export const STD_MODULES: Record<string, string> = {
   // Node's assert and assert.ok, whose calls the checker gives the global assert's meaning, so
   // they panic where they are made.
   assert: readText("src/std/modules/assert.fsh"),
+  // Rust's std::mem: take, replace and swap, which move values through the places they lend.
+  mem: readText("src/std/modules/mem.fsh"),
   // Buffer is a global the checker knows, which an import of it from here names.
   buffer: readText("src/std/modules/buffer.fsh"),
   os: readText("src/std/modules/os.fsh"),
@@ -277,6 +279,8 @@ export const STD_MODULES: Record<string, string> = {
   // Referrer-Policy and frame options, and an opt-in Content-Security-Policy.
   security: readText("src/std/modules/security.fsh"),
   child_process: readText("src/std/modules/child_process.fsh"),
+  // Node's AsyncLocalStorage, over the runtime's per-task contexts.
+  async_hooks: readText("src/std/modules/async_hooks.fsh"),
   // TLS client streams as a global module: tls.connect gives a TcpStream whose bytes are
   // encrypted, once the handshake has verified the server's certificate.
   tls: readText("src/std/modules/tls.fsh"),
@@ -365,7 +369,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "systemd", "test", "migrations", "testclient", "jobs", "collections"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.

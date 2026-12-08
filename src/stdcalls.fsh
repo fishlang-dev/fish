@@ -6,7 +6,7 @@ import { made } from "./match.fsh";
 import { STD_BASE } from "./std.fsh";
 import { docsPage } from "./apidocs.fsh";
 import { infoOf, openapiOf } from "./openapi.fsh";
-import { integerInfo, SLEEP, type ArrayType, type FutureType, type GeneratorType, type SharedType, type ClassType, type Integer, type ObjectType, type UnionType, type VariantType, isNumeric, type Type } from "./typing.fsh";
+import { integerInfo, SLEEP, type ArrayType, type FutureType, type GeneratorType, type SharedType, type ClassType, type Integer, type ObjectType, type UnionType, type VariantType, isNumeric, type RefType, type Type } from "./typing.fsh";
 import { isArray, isDyn, printStream } from "./context.fsh";
 import { type CodegenHost, Emitted, FARG, UNWINDS, Hooks, PAIR, Placed, brief, crossed, crossing, exprKey, onPath, placeName, pointerSymbol, quoted, shortened } from "./emit.fsh";
 import { sizeOf } from "./sizes.fsh";
@@ -318,9 +318,34 @@ export class StdCalls<H extends CodegenHost> {
     return result;
   }
 
+  // std:mem's `take` and `replace`, which put their second argument in the place the first lends
+  // and give what was there, and `swap`, which exchanges what two places hold. Nothing is copied
+  // or dropped: each value only moves.
+  memCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, swapping: boolean): string | undefined {
+    const lent: Ref<Expr> = e.args[0]!;
+    const lentType = this.host.cur().coercions.get(lent) ?? this.host.cur().types.get(lent)!;
+    const held = this.host.llvm(this.host.tables.typing.rec(lentType as RefType).to);
+    const mark = this.host.pending.length;
+    const place = this.host.value(lent, false);
+    const given = swapping ? this.host.value(e.args[1]!, false) : this.transfers().owned(e.args[1]!);
+    this.transfers().settle(mark);
+    const old = this.host.temp();
+    this.host.emit(`${old} = load ${held}, ptr ${place}`);
+    if (!swapping) {
+      this.host.emit(`store ${held} ${given}, ptr ${place}`);
+      return old;
+    }
+    const other = this.host.temp();
+    this.host.emit(`${other} = load ${held}, ptr ${given}`);
+    this.host.emit(`store ${held} ${other}, ptr ${place}`);
+    this.host.emit(`store ${held} ${old}, ptr ${given}`);
+    return undefined;
+  }
+
   run(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string | undefined {
     // std's __devKeep is a function the checker resolves like any other, so this comes first.
     if (e.callee.kind === "ident" && e.callee.name === "__devKeep" && this.host.tables.session.build?.dev === true) return this.futures().devKept(e);
+    if (this.host.tables.memCalls.has(e)) return this.memCall(e, this.host.tables.memCalls.get(e)! === "swap");
     if (e.callee.kind === "ident" && e.callee.name === "__openapiText" && e.start >= STD_BASE) {
       const info = infoOf(this.host.file);
       return this.host.text(openapiOf(this.host.tables, info.title, info.version).document);
@@ -799,7 +824,10 @@ export class StdCalls<H extends CodegenHost> {
       if (e.callee.kind === "member" && generator?.kind === "generator") {
         const sent = (e.args.length > 0 ? this.transfers().owned(e.args[0]!) : undefined);
         const receiver2 = this.host.receiver(e.callee.object, false);
-        const result = e.callee.name === "return" ? this.statements().closeGenerator(this.host.valueType(e.callee.object) as GeneratorType, receiver2, e) : this.statements().resume(this.host.valueType(e.callee.object) as GeneratorType, receiver2, e, sent);
+        const resumed = this.host.valueType(e.callee.object) as GeneratorType;
+        const result = e.callee.name === "return" ? this.statements().closeGenerator(resumed, receiver2, e, sent)
+          : e.callee.name === "throw" ? this.statements().throwGenerator(resumed, receiver2, e, sent!)
+          : this.statements().resume(resumed, receiver2, e, sent);
         const type = this.host.tables.typing.nextResult(generator.yields, generator.returns);
         if (!this.host.cur().types.has(e) && this.host.needsDrop(type)) this.host.pending.push({ v: result, type });
         return result;

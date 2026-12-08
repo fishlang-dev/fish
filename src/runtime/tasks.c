@@ -74,6 +74,46 @@ static void fsh_budget_polled(fsh_budget *b, int64_t ns) {
   if (__atomic_load_n(&b->over, __ATOMIC_ACQUIRE) && __atomic_compare_exchange_n(&b->aborted, &none, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) fsh_rt_signal_abort(b->signal);
 }
 
+// AsyncLocalStorage's contexts. Each run makes one whose parent is the context it ran in, and a
+// task holds the one it runs in, which a task it spawns inherits. std keeps each storage's values by
+// context id and drops those of contexts nothing holds any more, which `fsh_rt_context_live` says.
+// An id is its slot's index plus one in the low half and the slot's generation in the high, so an
+// id of a context since freed never names the one reusing its slot.
+typedef struct { int64_t refs; int64_t parent; uint32_t generation; } fsh_context_slot;
+static pthread_mutex_t fsh_contexts_lock = PTHREAD_MUTEX_INITIALIZER;
+static fsh_context_slot *fsh_contexts = NULL;
+static int64_t fsh_context_count = 0, fsh_context_capacity = 0, fsh_context_free = -1;
+
+static fsh_context_slot *fsh_context_of(int64_t id) {
+  int64_t slot = (id & 0xffffffff) - 1;
+  if (id == 0 || slot >= fsh_context_count) return NULL;
+  fsh_context_slot *c = &fsh_contexts[slot];
+  return c->refs > 0 && c->generation == (uint32_t)((uint64_t)id >> 32) ? c : NULL;
+}
+
+static void fsh_context_retain(int64_t id) {
+  if (id == 0) return;
+  pthread_mutex_lock(&fsh_contexts_lock);
+  fsh_context_slot *c = fsh_context_of(id);
+  if (c) c->refs++;
+  pthread_mutex_unlock(&fsh_contexts_lock);
+}
+
+// A context whose count reaches zero frees its slot and lets go of its parent.
+static void fsh_context_release(int64_t id) {
+  if (id == 0) return;
+  pthread_mutex_lock(&fsh_contexts_lock);
+  fsh_context_slot *c;
+  while ((c = fsh_context_of(id)) && --c->refs == 0) {
+    int64_t slot = (id & 0xffffffff) - 1;
+    id = c->parent;
+    c->generation++;
+    c->parent = fsh_context_free;
+    fsh_context_free = slot;
+  }
+  pthread_mutex_unlock(&fsh_contexts_lock);
+}
+
 struct fsh_group;
 static void fsh_group_done(struct fsh_group *g, fsh_task *t, int32_t result);
 void fsh_rt_group_release(struct fsh_group *g);
@@ -89,6 +129,7 @@ void fsh_task_release(fsh_task *t) {
   fsh_rt_str_release(t->panic);
   fsh_rt_group_release(t->group);
   fsh_budget_release(t->budget);
+  fsh_context_release(t->context);
   fsh_rt_free(t);
 }
 
@@ -313,6 +354,8 @@ static fsh_task *fsh_task_new(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn dr
   if (fsh_timeouts_starting) memset(t->trace, 0, sizeof t->trace);
   else memcpy(t->trace, fsh_current ? fsh_current->trace : fsh_trace_root, sizeof t->trace);
   t->log = fsh_timeouts_starting ? 0 : fsh_current ? fsh_current->log : fsh_log_root;
+  t->context = fsh_timeouts_starting ? 0 : fsh_current ? fsh_current->context : fsh_context_root;
+  fsh_context_retain(t->context);
   t->budget = fsh_timeouts_starting ? NULL : fsh_budget_now;
   if (t->budget) fsh_budget_spawned(t->budget);
   fsh_timeouts_starting = 0;
@@ -370,6 +413,61 @@ int64_t fsh_rt_log_get(void) {
 void fsh_rt_log_set(int64_t request) {
   if (fsh_current) fsh_current->log = request;
   else fsh_log_root = request;
+}
+
+int64_t fsh_rt_context_get(void) {
+  return fsh_current ? fsh_current->context : fsh_context_root;
+}
+
+// Makes a context under the current one and runs in it, giving its id. The current one's count
+// stays, held for the `fsh_rt_context_leave` that returns to it.
+int64_t fsh_rt_context_enter(void) {
+  int64_t *now = fsh_current ? &fsh_current->context : &fsh_context_root;
+  pthread_mutex_lock(&fsh_contexts_lock);
+  int64_t slot = fsh_context_free;
+  if (slot >= 0) fsh_context_free = fsh_contexts[slot].parent;
+  else {
+    if (fsh_context_count == fsh_context_capacity) {
+      fsh_context_capacity = fsh_context_capacity ? fsh_context_capacity * 2 : 64;
+      fsh_contexts = realloc(fsh_contexts, (size_t)fsh_context_capacity * sizeof(fsh_context_slot));
+      if (!fsh_contexts) abort();
+    }
+    slot = fsh_context_count++;
+    fsh_contexts[slot].generation = 0;
+  }
+  fsh_context_slot *c = &fsh_contexts[slot];
+  c->refs = 1;
+  c->parent = *now;
+  fsh_context_slot *parent = fsh_context_of(*now);
+  if (parent) parent->refs++;
+  int64_t id = ((int64_t)c->generation << 32) | (slot + 1);
+  pthread_mutex_unlock(&fsh_contexts_lock);
+  *now = id;
+  return id;
+}
+
+// Returns to the context `saved` that the matching enter left, letting go of the one entered.
+void fsh_rt_context_leave(int64_t saved) {
+  int64_t *now = fsh_current ? &fsh_current->context : &fsh_context_root;
+  int64_t left = *now;
+  *now = saved;
+  fsh_context_release(left);
+}
+
+// The context a live one was made under, 0 for none or for an id no longer live.
+int64_t fsh_rt_context_parent(int64_t id) {
+  pthread_mutex_lock(&fsh_contexts_lock);
+  fsh_context_slot *c = fsh_context_of(id);
+  int64_t parent = c ? c->parent : 0;
+  pthread_mutex_unlock(&fsh_contexts_lock);
+  return parent;
+}
+
+int32_t fsh_rt_context_live(int64_t id) {
+  pthread_mutex_lock(&fsh_contexts_lock);
+  int32_t live = fsh_context_of(id) != NULL;
+  pthread_mutex_unlock(&fsh_contexts_lock);
+  return live;
 }
 
 // The environment and the random source under names only std's tracing declares: a std module

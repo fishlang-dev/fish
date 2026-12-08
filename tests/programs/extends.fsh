@@ -179,6 +179,75 @@ class Derived extends Base {
 
 function main() {}
 // error: 'super(...)' can only be the first statement of a derived class's constructor
+// case: extends_super_field
+// `super.n` reads a field of the base, or of the base's own base, as `this.n` does.
+class Shape {
+  sides: i64
+  label: string = "shape"
+  constructor(sides: i64) {
+    this.sides = sides
+  }
+}
+class Named extends Shape {
+  name: string
+  constructor(name: string, sides: i64) {
+    super(sides)
+    this.name = name
+    print(`made ${this.name} with ${super.sides}`)
+  }
+  show(): string {
+    return `${this.name}/${super.sides}/${super.label}`
+  }
+}
+class Square extends Named {
+  size: i64 = 2
+  constructor() {
+    super("square", 4)
+  }
+  show(): string {
+    return `${super.show()} ${super.name.toUpperCase()} ${super.sides * this.size} ${super.label.length}`
+  }
+}
+function main() {
+  const s = new Square()
+  print(s.show())
+}
+// expect: made square with 4
+// expect: square/4/shape SQUARE 8 5
+// case: extends_super_field_missing
+// A name the base has no field, method or accessor for.
+class Base {
+  count: i64 = 1
+}
+class Derived extends Base {
+  n(): i64 {
+    return super.cont
+  }
+}
+function main() {}
+// error: extends_super_field_missing.fsh:7:12: error[E0502]: 'Base' has no field 'cont'; did you mean 'count'?
+// case: extends_super_field_no_base
+class Lone {
+  n: i64 = 1
+  get(): i64 {
+    return super.n
+  }
+}
+function main() {}
+// error: extends_super_field_no_base.fsh:4:12: error[E0708]: 'super' can only be used in a class that extends another
+// case: extends_super_field_before_fields
+class Base {
+  n: i64 = 1
+}
+class Derived extends Base {
+  m: i64
+  constructor() {
+    super()
+    this.m = super.n
+  }
+}
+function main() {}
+// error: 'super' can't be used until every field is assigned
 // case: extends_unknown
 class Dog extends Animal {}
 

@@ -8,7 +8,7 @@ import { didYouMean, suggestion } from "./suggest.fsh";
 import type { Expr, Param, Span, TypeNode } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { fields } from "./resolve.fsh";
-import { ASYNC_DISPOSE, DISPOSE, ITERATOR, isNumeric, type DynType, type InterfaceType, type Typing } from "./typing.fsh";
+import { ASYNC_DISPOSE, DISPOSE, ITERATOR, isNumeric, type DynType, type FutureType, type InterfaceType, type Typing } from "./typing.fsh";
 import type { DynRecord, ArrayType, Bound, ClassType, ClosureType, Field, FunctionType, ObjectType, RefType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { isIteratorKey } from "./keys.fsh";
@@ -188,6 +188,10 @@ export class Calls<C extends Context> {
       throw new CompileError(callable ? "E1005" : "E0503", callable ? `'${target.js.name}' from '${target.js.module}' holds a function, and functions crossing between Fish and JS aren't supported yet` : `this expression is not callable: type '${this.typing().show(viewed)}' has no call signatures`, e.start, e.end);
     }
     if (target !== undefined && target.name.replace(/-fsh\d+$/, "") === "ok" && stdModuleAt(this.ctx.tables().files, target.start) === "std:assert") return this.assertion(e);
+    const memName = target !== undefined && stdModuleAt(this.ctx.tables().files, target.start) === "std:mem" ? target.name.replace(/-fsh\d+$/, "") : undefined;
+    const mem = memName === "take" ? "take" : memName === "replace" ? "replace" : memName === "swap" ? "swap" : undefined;
+    if (mem === "take" && e.args.length === 1 && e.typeArgs.length === 0) return this.take(e, foundId);
+    if (mem !== undefined) this.ctx.tables().memCalls.setId(e.id, mem);
     // std:util's functions that take any values, as Node's do, given their meaning here.
     const util = target !== undefined && callee.kind === "ident" && stdModuleAt(this.ctx.tables().files, target.start) === "std:util" ? target.name.replace(/-fsh\d+$/, "") : undefined;
     if (util === "format") {
@@ -359,6 +363,21 @@ export class Calls<C extends Context> {
       const called = this.cCall(e, target.bodyId);
       if (called !== undefined) return called;
     }
+    // An async callback's Promise is awaited inside the run by std's own async method, since
+    // awaiting it only after 'run' returned would leave the store behind.
+    const storageRun = target.name.endsWith(".run") && callee.kind === "member" && stdModuleAt(this.ctx.tables().files, target.start) === "std:async_hooks";
+    const job: Ref<Expr> | undefined = storageRun && e.args.length === 2 ? e.args[1]! : undefined;
+    if (storageRun && callee.kind === "member" && job !== undefined && job.kind === "arrow" && job.async && job.params.length === 0) {
+      const awaited: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee: cloneExpr(job), typeArgs: [], args: [], optional: false, start: job.start, end: job.end };
+      const promised = this.ctx.value(awaited);
+      this.ctx.exprsState.once.add(awaited.id);
+      // A Promise giving nothing has no value to hold while the run ends, so it has a method of its own.
+      const gives = kindOf(this.typing(), promised) === "future" ? this.typing().rec(promised as FutureType).gives : undefined;
+      const method: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(callee.object), name: gives === "void" ? "__runAsyncVoid" : "__runAsync", optional: callee.optional, start: callee.start, end: callee.end };
+      const tb = this.ctx.tables();
+      const made = tb.rewrites.replace(e, { ...callNode(e), callee: method, args: [cloneExpr(e.args[0]!), awaited] });
+      return this.receivers().callMade(made);
+    }
     if (target.variadic === true) return this.variadicCall(e, target.bodyId);
     if (target.params.length > 0 && target.params[target.params.length - 1]!.rest && !this.ctx.view().tagCalls.has(e)) {
       const packed = this.builtins().packRest(e, e.args, target.params);
@@ -366,6 +385,9 @@ export class Calls<C extends Context> {
     } else this.builtins().refuseSpread(e.args);
     const made = this.calleeArgs(e, target.bodyId);
     if (query) this.sqlChecked(cloneExpr(e));
+    if (storageRun && kindOf(this.typing(), made.type) === "future") {
+      throw new CompileError("E0305", "this callback gives a Promise, which runs only once awaited, after 'run' has ended; write it as an async arrow, as in 'als.run(store, async () => await work())', so the store is kept across its awaits", e.args[1]!.start, e.args[1]!.end);
+    }
     return made;
   }
 
@@ -1027,6 +1049,44 @@ export class Calls<C extends Context> {
     const tables = this.ctx.tables();
     tables.rewrites.replace(e, { id: 0, kind: "member", object: parts.object, name, optional: false, start: e.start, end: e.end });
     return true;
+  }
+
+  // `take(place)` as `take<T>(place, empty)`: T is read from the place alone and passed, so the
+  // empty value put in takes no part in inferring it, and is checked against it as any argument is.
+  /** @throws {CompileError} */
+  private take(this: Mut<this>, e: Ref<Call>, foundId: BodyId | undefined): { type: Type; what: string } {
+    const place: Ref<Expr> = e.args[0]!;
+    const given = this.ctx.value(place);
+    this.ctx.exprsState.once.add(place.id);
+    const lent = recOf(this.typing(), given);
+    const t = lent !== undefined && lent.kind === "ref" ? lent.to : given;
+    const typeArg = this.interop().presetNode(t, { start: e.start, end: e.end });
+    const empty = this.emptyFor(t, place);
+    const made = this.ctx.tables().rewrites.replace(e, { ...callNode(e), args: [cloneExpr(place), empty], typeArgs: [typeArg] });
+    if (made.kind !== "call") throw new CompileError("E0504", "'take' takes the place to empty", e.start, e.end);
+    return this.calleeFound(made, foundId);
+  }
+
+  // The value `take` leaves in a place: its type's empty one, as Rust's `Default` gives.
+  /** @throws {CompileError} */
+  private emptyFor(this: Mut<this>, t: Type, place: Ref<Expr>): Expr {
+    const lowered = this.ctx.tables().typing.lower(t);
+    const r = recOf(this.typing(), lowered);
+    const at = { start: place.start, end: place.end };
+    const id = nextId(this.ctx.tables().ids);
+    if (lowered === "string") return { id, kind: "string", value: "", ...at };
+    if (lowered === "boolean") return { id, kind: "bool", value: false, ...at };
+    if (lowered === "f64" || lowered === "f32") return { id, kind: "float", value: 0, ...at };
+    if (lowered === "bigint") return { id, kind: "bigint", value: 0n, ...at };
+    if (isNumeric(lowered)) return { id, kind: "int", value: 0n, ...at };
+    if (r !== undefined && r.kind === "union" && r.members.includes("null")) return { id, kind: "null", ...at };
+    if (r !== undefined && r.kind === "array") return { id, kind: "array", elements: [], ...at };
+    if (r !== undefined && r.kind === "map" && r.dict !== true) {
+      const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: r.set ? "Set" : "Map", ...at };
+      const typeArgs: TypeNode[] = r.set ? [this.interop().presetNode(r.key, at)] : [this.interop().presetNode(r.key, at), this.interop().presetNode(r.value, at)];
+      return { id, kind: "new", callee, typeArgs, args: [], ...at };
+    }
+    throw new CompileError("E0504", `'take' leaves the empty value of its type in the place, and '${this.typing().show(t)}' has no empty value; use 'replace(place, value)' to put another value there`, place.start, place.end);
   }
 
   // `assert(cond, message?)`, checked here so its panic can name the call's place.

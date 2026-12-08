@@ -557,7 +557,7 @@ export class Interop<C extends Context> {
   }
 
   // A type argument for a rewritten call, standing for a type already known.
-  private presetNode(this: Mut<this>, t: Type, at: Ref<Span>): TypeNode {
+  presetNode(this: Mut<this>, t: Type, at: Ref<Span>): TypeNode {
     const made: TypeNode = { id: nextId(this.ctx.tables().ids), kind: "ref", name: this.typing().show(t), args: [], start: at.start, end: at.end };
     this.ctx.tables().presetTypes.set(cloneTypeNode(made), t);
     return made;
@@ -2070,7 +2070,8 @@ export class Interop<C extends Context> {
     const helpers = Object.keys(GENERATOR_HELPERS);
     if (!async && helpers.includes(callee.name)) return this.helperCall(e, callee, yields);
     if (!async && callee.name === "return") return this.generatorReturn(e, callee, generator, yields);
-    if (callee.name !== "next") throw new CompileError("E0502", `generators have no method '${callee.name}' yet${didYouMean(callee.name, async ? ["next"] : ["next", "return", ...helpers])}`, callee.start, callee.end);
+    if (!async && callee.name === "throw") return this.generatorThrow(e, callee, generator, yields);
+    if (callee.name !== "next") throw new CompileError("E0502", `generators have no method '${callee.name}' yet${didYouMean(callee.name, async ? ["next"] : ["next", "return", "throw", ...helpers])}`, callee.start, callee.end);
     if (async && !this.ctx.view().awaitedNow.has(e)) throw new CompileError("E0305", "an async generator's 'next()' is awaited where it is called, as in 'await g.next()'", e.start, e.end);
     if (this.receivers().linked(callee)) throw unsupported("optional chains calling generator methods", callee);
     const sends = this.typing().generatorSends(generator);
@@ -2099,19 +2100,53 @@ export class Interop<C extends Context> {
   }
 
   // `g.return()` ends a generator where it stopped, running its `finally` blocks, and gives
-  // `{ done: true }`. One returning a value would need that value passed back in.
+  // `{ done: true }`; one that returns a value is given it, as `return(v)`, and gives it back.
   /** @throws {CompileError} */
   private generatorReturn(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, generator: Type, yields: Type): { type: Type; what: string } {
     if (this.receivers().linked(callee)) throw unsupported("optional chains calling generator methods", callee);
-    if (this.ctx.typing().generatorReturns(generator) !== undefined) throw unsupported("'return()' on a generator that returns a value", e);
-    if (e.args.length > 0) throw new CompileError("E0606", "'return' here takes no argument: this generator returns no value", e.args[0]!.start, e.args[0]!.end);
-    const held = this.ctx.held().types.get(callee.object)!;
-    if (isRefType(this.ctx.typing(), held)) this.ctx.coercions().set(callee.object, generator);
-    if (!this.ctx.place(callee.object)) throw new CompileError("E0212", "'return' ends its generator, so call it on a variable or a field", callee.start, callee.end);
-    this.ctx.changeable(callee.object, "end", false);
+    const returns = this.ctx.typing().generatorReturns(generator);
+    if (returns === undefined && e.args.length > 0) throw new CompileError("E0606", "'return' here takes no argument: this generator returns no value", e.args[0]!.start, e.args[0]!.end);
+    if (returns !== undefined) this.generatorArgument(e, returns, "return", "the value the generator returns");
+    this.generatorChanged(callee, generator, "'return' ends its generator", "end");
     const error = this.ctx.typing().generatorThrows(generator);
     if (error !== undefined) this.ctx.raise(e, error, "'return'");
-    return { type: this.ctx.tables().typing.nextResult(yields, undefined), what: "'return'" };
+    return { type: this.ctx.tables().typing.nextResult(yields, returns), what: "'return'" };
+  }
+
+  // `g.throw(e)` raises `e` at the `yield` the generator stopped at, so `e` is what its `throws`
+  // clause declares; what the generator doesn't catch comes back out of `throw()`.
+  /** @throws {CompileError} */
+  private generatorThrow(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, generator: Type, yields: Type): { type: Type; what: string } {
+    if (this.receivers().linked(callee)) throw unsupported("optional chains calling generator methods", callee);
+    const error = this.ctx.typing().generatorThrows(generator);
+    if (error === undefined) throw new CompileError("E0606", "'throw' raises an error inside the generator, and this one declares none; declare what it throws, as in 'function* g(): Generator<i64> throws string'", callee.start, callee.end);
+    this.generatorArgument(e, error, "throw", "the error the generator throws");
+    this.generatorChanged(callee, generator, "'throw' resumes its generator", "advance");
+    this.ctx.raise(e, error, "'throw'");
+    return { type: this.ctx.tables().typing.nextResult(yields, this.ctx.typing().generatorReturns(generator)), what: "'throw'" };
+  }
+
+  // The one argument `return(v)` or `throw(e)` hands the generator, which must fit `type`.
+  /** @throws {CompileError} */
+  private generatorArgument(this: Mut<this>, e: Ref<Call>, type: Type, name: string, what: string): void {
+    if (e.args.length !== 1) {
+      const start = e.args.length > 1 ? e.args[1]!.start : e.start;
+      const end = e.args.length > 1 ? e.args[1]!.end : e.end;
+      throw new CompileError("E0606", `'${name}' takes 1 argument, ${what}, a '${this.typing().show(type)}'`, start, end);
+    }
+    this.ctx.expect(e.args[0]!, type);
+    const t = this.ctx.value(e.args[0]!);
+    if (this.typing().holdsRef(t)) throw unsupported("references passed into generators", e.args[0]!);
+    this.ctx.coerceAs(e.args[0]!, t, type, "argument of type ", " is not assignable to parameter of type ", "");
+  }
+
+  // `return()` and `throw()` run the generator, so it is a place this code may change.
+  /** @throws {CompileError} */
+  private generatorChanged(this: Mut<this>, callee: Ref<Extract<Expr, { kind: "member" }>>, generator: Type, does: string, how: string): void {
+    const held = this.ctx.held().types.get(callee.object)!;
+    if (isRefType(this.ctx.typing(), held)) this.ctx.coercions().set(callee.object, generator);
+    if (!this.ctx.place(callee.object)) throw new CompileError("E0212", `${does}, so call it on a variable or a field`, callee.start, callee.end);
+    this.ctx.changeable(callee.object, how, false);
   }
 
   // The iterator helpers call std's generators and functions over the generator, which they take

@@ -22,7 +22,7 @@ import { Registry, RegistryState, type RegistryHost } from "./registry.fsh";
 import { addAlias, traitAlias, paramName, Resolver, ResolverState, tagStrings, typeName, type ResolverHost } from "./resolve.fsh";
 import { openParam, perInstance, PER_INSTANCE } from "./typefns.fsh";
 import { lowerDefaults, writtenName } from "./defaults.fsh";
-import { ASYNC_DISPOSE, cEnumMembers, DISPOSE, idOf, TypeSet, TypeMap, type InterfaceType, type ObjectType, type FutureType, type Field, type GeneratorType, isInteger, isNumeric, type ClassType, type ClosureType, type FunctionType, type Integer, type RefType, type Type, type Typing, type VariantType, type Bound, type LiteralType } from "./typing.fsh";
+import { ASYNC_DISPOSE, cEnumMembers, DISPOSE, GIVEN_ERROR, GIVEN_RETURN, idOf, TypeSet, TypeMap, type InterfaceType, type ObjectType, type FutureType, type Field, type GeneratorType, isInteger, isNumeric, type ClassType, type ClosureType, type FunctionType, type Integer, type RefType, type Type, type Typing, type VariantType, type Bound, type LiteralType } from "./typing.fsh";
 import { unsupported, unsupportedDeclaration } from "./unsupported.fsh";
 import { hoistLocals, OBJECT_CLASS } from "./locals.fsh";
 import { localKeys, lowerKeysWith } from "./keys.fsh";
@@ -253,6 +253,13 @@ function frameOf(tables: Mut<Tables>, id: InstanceId, generator: GeneratorType |
       }
     }
     loops.set(s, at);
+  }
+  // What `return(v)` and `throw(e)` hand a synchronous generator, held only until the resume
+  // point that takes it.
+  const made = tables.typing.rec(generator);
+  if (made.kind === "generator" && made.async !== true) {
+    if (made.returns !== undefined) fields.push({ name: GIVEN_RETURN, type: made.returns });
+    if (made.throws !== undefined) fields.push({ name: GIVEN_ERROR, type: made.throws });
   }
   tables.typing.setFrame(generator, fields);
   tables.arenas.instanceMut(id).frame = { locals, loops, awaits };

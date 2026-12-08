@@ -262,7 +262,7 @@ const BUILTINS = new Map<string, Equivalent>([
   // `crypto` is more than std's random functions and one-shot hashes: an import of only those is portable.
   ["readline", STD("the readLine global and std:stdin, for lines, text and bytes")], ["dgram", STD("UdpSocket")],
   ["process", STD("std:process, for argv, env, exit, platform, arch, execPath, cwd, chdir, pid, on, once, kill, signals, stdout.write, stderr.write and their isTTY")], ["perf_hooks", STD("the global performance, for now()")],
-  ["async_hooks", PLANNED("Task-local context")], ["tty", PLANNED("Terminal detection and styled text")],
+  ["async_hooks", STD("std:async_hooks, for AsyncLocalStorage's run and getStore")], ["tty", PLANNED("Terminal detection and styled text")],
 ]);
 const FEATURES = features();
 
@@ -945,7 +945,7 @@ function nameModules(name: string): Map<string, string> {
   return m;
 }
 
-// What a std module exports that ports as written: its functions and its consts, less those
+// What a std module exports that ports as written: its functions, classes and consts, less those
 // filed elsewhere. Each module's are found once per file.
 function stdExports(s: Mut<Scan>, name: string): Set<string> {
   const known = s.exports.get(name);
@@ -964,6 +964,7 @@ function stdExports(s: Mut<Scan>, name: string): Set<string> {
     let names: string[] = [];
     if (st.kind === "exportNamed") for (const sp of st.specifiers) names.push(sp.alias !== undefined ? sp.alias : sp.name);
     if (st.kind === "export" && st.body.kind === "function") names.push(st.body.name);
+    if (st.kind === "export" && st.body.kind === "class" && st.body.name !== undefined) names.push(st.body.name);
     if (st.kind === "export" && st.body.kind === "let") for (const d of st.body.declarations) if (d.target.kind === "ident") names.push(d.target.name);
     for (const n of names) if (!filed.has(n)) has.add(n);
   }

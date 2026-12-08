@@ -1307,6 +1307,120 @@ function main() {
   console.log("after");
 }
 // case: generator_return_valued
-// error: 'return()' on a generator that returns a value
+// error: 'return' takes 1 argument, the value the generator returns, a 'string'
 function* g(): Generator<i64, string> { yield 1; return "x"; }
 function main() { let it = g(); it.return(); }
+// case: generator_return_given
+// expect: cleanup
+// expect: early
+// `return(v)` ends a generator that returns a value through its `finally` blocks, giving `v`.
+function* steps(): Generator<i64, string> {
+  try {
+    yield 1;
+    yield 2;
+    return "end";
+  } finally {
+    console.log("cleanup");
+  }
+}
+function main() {
+  let g = steps();
+  g.next();
+  const r = g.return("early");
+  if (r.done === true) console.log(r.value);
+}
+// case: generator_return_given_unstarted
+// expect: never ran
+// expect: ran
+// expect: again
+function* one(): Generator<i64, string> {
+  console.log("ran");
+  yield 1;
+  return "end";
+}
+function main() {
+  let a = one();
+  const r = a.return("never ran");
+  if (r.done === true) console.log(r.value);
+  let b = one();
+  b.next();
+  b.next();
+  const s = b.return("again");
+  if (s.done === true) console.log(s.value);
+}
+// case: generator_throw_caught
+// expect: working
+// expect: caught oops
+// expect: recovered
+// expect: working
+// `throw(e)` raises `e` at the `yield` the generator stopped at, where its catch takes it.
+function* worker(): Generator<string> throws string {
+  while (true) {
+    try {
+      yield "working";
+    } catch (e) {
+      console.log("caught " + e);
+      yield "recovered";
+    }
+  }
+}
+function main(): void throws string {
+  let g = worker();
+  const a = g.next();
+  if (a.done === false) console.log(a.value);
+  const b = g.throw("oops");
+  if (b.done === false) console.log(b.value);
+  const c = g.next();
+  if (c.done === false) console.log(c.value);
+}
+// case: generator_throw_uncaught
+// expect: 1
+// expect: cleanup
+// expect: caught stop
+// expect: true
+// An error the generator doesn't catch runs its `finally` blocks and comes out of `throw()`.
+function* steps(): Generator<i64> throws string {
+  try {
+    yield 1;
+    yield 2;
+  } finally {
+    console.log("cleanup");
+  }
+}
+function main(): void throws string {
+  let g = steps();
+  const a = g.next();
+  if (a.done === false) console.log(a.value);
+  try {
+    g.throw("stop");
+    console.log("not here");
+  } catch (e) {
+    console.log("caught " + e);
+  }
+  console.log(g.next().done);
+}
+// case: generator_throw_unstarted
+// expect: caught early
+// expect: true
+// A generator not started is finished without running, and the error comes straight back.
+function* g(): Generator<i64> throws string {
+  console.log("ran");
+  yield 1;
+}
+function main(): void throws string {
+  let it = g();
+  try {
+    it.throw("early");
+  } catch (e) {
+    console.log("caught " + e);
+  }
+  console.log(it.next().done);
+}
+// case: generator_throw_undeclared
+// error: 'throw' raises an error inside the generator, and this one declares none
+function* g(): Generator<i64> { yield 1; }
+function main() { let it = g(); it.throw("x"); }
+// case: generator_throw_wrong_type
+// error: is not assignable to parameter of type 'string'
+function* g(): Generator<i64> throws string { yield 1; }
+function main(): void throws string { let it = g(); it.throw(true); }

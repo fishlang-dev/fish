@@ -984,6 +984,17 @@ function unaryParens(e: Ref<Expr>, key: string, p: Ref<Expr>): boolean {
   }
 }
 
+// Whether a call's leftmost operand is a `<T>x` assertion: such a call, as `(<T>x).f()`, starts
+// at the `<` as a JSX element does, but is written out.
+function assertedFirst(e: Ref<Expr>): boolean {
+  switch (e.kind) {
+    case "call": return assertedFirst(e.callee);
+    case "member": case "index": return assertedFirst(e.object);
+    case "nonNull": case "instantiation": return assertedFirst(e.expr);
+    default: return e.kind === "assertion";
+  }
+}
+
 function binaryishParens(e: Ref<Expr>, key: string, p: Ref<Expr>): boolean {
   const pf = form(p);
   switch (pf) {
@@ -2687,7 +2698,7 @@ class Printer {
     const e = path.node;
     // A JSX element is kept as written: the parser read it as the calls that build it, and no
     // call written out begins with `<`.
-    if (e.kind === "call" && charAt(src, e.start) === "<") return join(newLiteralline(), textLines(src.slice(e.start as i64, e.end as i64)));
+    if (e.kind === "call" && charAt(src, e.start) === "<" && !assertedFirst(e)) return join(newLiteralline(), textLines(src.slice(e.start as i64, e.end as i64)));
     switch (e.kind) {
       case "arrow":
         return this.arrow(e, path, src, opts);

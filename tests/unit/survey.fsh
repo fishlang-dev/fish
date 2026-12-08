@@ -1027,6 +1027,15 @@ test("randomUUIDv7, from crypto or Bun, and the ulid package port to std", () =>
   done(dir);
 });
 
+test("AsyncLocalStorage makes async_hooks imports of it portable, and only of it", () => {
+  const dir = project([
+    ["a.ts", 'import { AsyncLocalStorage } from "node:async_hooks";\nexport const als = new AsyncLocalStorage<string>();\n'],
+    ["b.ts", 'import { AsyncResource } from "async_hooks";\n'],
+  ]);
+  same(JSON.stringify(scanFiles(dir).filter((f) => f.file.endsWith(".ts")).map((f) => featuresOf(f))), '[[],["Node built-ins"]]', "the features");
+  done(dir);
+});
+
 test("cookie and cookie-parser are replaced by std's cookies", () => {
   const dir = project([["package.json", '{"dependencies":{"cookie":"1","cookie-parser":"1"}}']]);
   list(described(depsOf(dir)), sorted(["cookie: std req.cookies and res.cookies false", "cookie-parser: std req.cookies and res.cookies false"]), "the dependencies");
