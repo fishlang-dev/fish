@@ -188,6 +188,195 @@ class CookieMap {
   }
 }
 
+// A cookie a CookieJar holds, as RFC 6265's storage model keeps one: expires in milliseconds since
+// the epoch, or 0 for one kept as long as the jar; order counts the cookies stored, so older ones
+// are sent first.
+type __jarCookie = { name: string; value: string; domain: string; hostOnly: boolean; path: string; secure: boolean; expires: i64; order: i64 };
+
+// Cookies kept from the Set-Cookie headers of the responses fetch gets with it as cookieJar, and
+// sent back in the Cookie header of each request to a URL they match, as RFC 6265 has a user
+// agent do. Its clones share its cookies, so give fetch one: fetch(url, { cookieJar: jar.clone() }).
+class CookieJar {
+  #held: shared<{ cookies: Lock<__jarCookie[]>; count: Atomic<i64> }>;
+
+  constructor() {
+    const none: __jarCookie[] = [];
+    this.#held = shared({ cookies: new Lock(none), count: new Atomic(0) });
+  }
+
+  clone(): CookieJar {
+    let copy = new CookieJar();
+    copy.#held = this.#held.clone();
+    return copy;
+  }
+
+  // Stores the cookie a Set-Cookie header from a response to url sets, replacing one of the same
+  // name, domain and path; one already expired removes that cookie. A line RFC 6265 has ignored,
+  // or a URL that isn't http: or https:, changes nothing.
+  setCookie(line: string, url: string): void {
+    const at = __jarUrl(url);
+    if (at === null) return;
+    const now = Date.now();
+    const cookie = __jarParse(line, at.host.clone(), at.path.clone(), now, this.#held.count.add(1));
+    if (cookie === null) return;
+    this.#held.cookies.update((all) => {
+      let order = cookie.order;
+      for (let i = (all.length as i64) - 1; i >= 0; i--) {
+        const same = all[i as usize].name === cookie.name && all[i as usize].domain === cookie.domain && all[i as usize].path === cookie.path;
+        if (same) {
+          order = all[i as usize].order;
+          all.splice(i, 1);
+        }
+      }
+      if (cookie.expires === 0 || cookie.expires > now) all.push({ name: cookie.name.clone(), value: cookie.value.clone(), domain: cookie.domain.clone(), hostOnly: cookie.hostOnly, path: cookie.path.clone(), secure: cookie.secure, expires: cookie.expires, order: order });
+    });
+  }
+
+  // The Cookie header a request to url sends: the cookies matching its host and path that haven't
+  // expired, a Secure one only over https:, longer paths first and then older ones, as RFC 6265
+  // orders them; "" when none match.
+  getCookieString(url: string): string {
+    const at = __jarUrl(url);
+    if (at === null) return "";
+    const host = at.host.clone();
+    const path = at.path.clone();
+    const secure = at.secure;
+    const now = Date.now();
+    let matched = this.#held.cookies.update((all): { length: i64; order: i64; pair: string }[] => {
+      for (let i = (all.length as i64) - 1; i >= 0; i--) {
+        if (all[i as usize].expires !== 0 && all[i as usize].expires <= now) all.splice(i, 1);
+      }
+      let out: { length: i64; order: i64; pair: string }[] = [];
+      for (const c of all) {
+        const there = c.hostOnly ? host === c.domain : __jarDomainMatch(host, c.domain);
+        if (there && __jarPathMatch(path, c.path) && (secure || !c.secure)) out.push({ length: c.path.length as i64, order: c.order, pair: c.name + "=" + c.value });
+      }
+      return out;
+    });
+    matched.sort((a, b) => a.length !== b.length ? b.length - a.length : a.order - b.order);
+    return matched.map((c) => c.pair.clone()).join("; ");
+  }
+}
+
+// The cookie a Set-Cookie line sets for a response from host at path, or null when RFC 6265 has it
+// ignored: no name, or a Domain the host isn't within. With no public suffix list, a Domain
+// without a dot other than the host itself is refused in its place, so a response can't set a
+// cookie for a whole top-level domain.
+function __jarParse(line: string, host: string, path: string, now: i64, order: i64): __jarCookie | null {
+  const parts = line.split(";");
+  const eq = parts[0].indexOf("=");
+  if (eq < 0) return null;
+  const name = parts[0].slice(0, eq).trim();
+  if (name.length === 0) return null;
+  let domain = "";
+  let cookiePath = "";
+  let secure = false;
+  let age: i64 | null = null;
+  let dated: i64 | null = null;
+  for (let i = 1; i < parts.length; i++) {
+    const at = parts[i].indexOf("=");
+    const key = (at < 0 ? parts[i] : parts[i].slice(0, at)).trim().toLowerCase();
+    const value = at < 0 ? "" : parts[i].slice(at + 1).trim();
+    if (key === "expires") dated = __jarDate(value);
+    else if (key === "max-age") {
+      const n = Http1.digits(value.startsWith("-") ? value.slice(1) : value);
+      if (n >= 0) age = value.startsWith("-") ? 0 : n;
+    } else if (key === "domain" && value.length > 0) domain = (value.startsWith(".") ? value.slice(1) : value).toLowerCase();
+    else if (key === "path") cookiePath = value.startsWith("/") ? value : "";
+    else if (key === "secure") secure = true;
+  }
+  // Max-Age wins over Expires, and a time at or before the epoch has passed already.
+  let expires: i64 = 0;
+  if (age !== null) expires = age <= 0 ? 1 : now + age * 1000;
+  else if (dated !== null) expires = dated <= 0 ? 1 : dated;
+  const hostOnly = domain.length === 0;
+  if (hostOnly) domain = host;
+  else if (!__jarDomainMatch(host, domain) || (!domain.includes(".") && domain !== host)) return null;
+  if (cookiePath.length === 0) {
+    const slash = path.lastIndexOf("/");
+    cookiePath = slash <= 0 ? "/" : path.slice(0, slash);
+  }
+  return { name: name, value: parts[0].slice(eq + 1).trim(), domain: domain, hostOnly: hostOnly, path: cookiePath, secure: secure, expires: expires, order: order };
+}
+
+// Whether host is domain or a name under it; an IP address is only itself.
+function __jarDomainMatch(host: string, domain: string): boolean {
+  if (host === domain) return true;
+  if (!host.endsWith("." + domain) || host.startsWith("[")) return false;
+  const last = host.slice(host.lastIndexOf(".") + 1);
+  return Http1.digits(last) < 0;
+}
+
+// Whether a request's path is within a cookie's: the same, or below it at a "/".
+function __jarPathMatch(path: string, cookie: string): boolean {
+  if (path === cookie) return true;
+  if (!path.startsWith(cookie)) return false;
+  return cookie.endsWith("/") || path.slice(cookie.length as i64).startsWith("/");
+}
+
+// The time an Expires attribute names, read as RFC 6265 reads a cookie date: from its tokens, the
+// first time of day, day of the month, month name and year found, a two-digit year 70 to 99 in the
+// 1900s and below 70 in the 2000s; null when one is missing or out of range.
+function __jarDate(text: string): i64 | null {
+  let clock: i64[] = [];
+  let day: i64 = -1;
+  let month: i64 = -1;
+  let year: i64 = -1;
+  const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+  for (const token of __jarTokens(text)) {
+    const pieces = token.split(":");
+    if (clock.length === 0 && pieces.length === 3) {
+      const h = Http1.digits(pieces[0]);
+      const m = Http1.digits(pieces[1]);
+      const s = Http1.digits(__jarLeadingDigits(pieces[2]));
+      if (h >= 0 && m >= 0 && s >= 0 && pieces[0].length <= 2 && pieces[1].length <= 2) {
+        clock = [h, m, s];
+        continue;
+      }
+    }
+    const digits = __jarLeadingDigits(token);
+    if (day < 0 && digits.length >= 1 && digits.length <= 2) {
+      day = Http1.digits(digits);
+      continue;
+    }
+    if (month < 0 && token.length >= 3) {
+      const found = months.indexOf(token.slice(0, 3).toLowerCase());
+      if (found >= 0) {
+        month = found as i64;
+        continue;
+      }
+    }
+    if (year < 0 && digits.length >= 2 && digits.length <= 4) year = Http1.digits(digits);
+  }
+  if (year >= 70 && year <= 99) year += 1900;
+  else if (year >= 0 && year <= 69) year += 2000;
+  if (clock.length === 0 || day < 1 || day > 31 || month < 0 || year < 1601 || clock[0] > 23 || clock[1] > 59 || clock[2] > 59) return null;
+  return Date.UTC(year, month, day, clock[0], clock[1], clock[2]);
+}
+
+// A cookie date's tokens: the runs of letters, digits and colons between its delimiters.
+function __jarTokens(text: string): string[] {
+  let out: string[] = [];
+  let current = "";
+  for (let i: usize = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i) as i64;
+    if ((c >= 48 && c <= 58) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)) current = current + text.charAt(i as i64);
+    else if (current.length > 0) {
+      out.push(current);
+      current = "";
+    }
+  }
+  if (current.length > 0) out.push(current);
+  return out;
+}
+
+// The digits a token starts with.
+function __jarLeadingDigits(token: string): string {
+  let n: usize = 0;
+  while (n < token.length && (token.charCodeAt(n) as i64) >= 48 && (token.charCodeAt(n) as i64) <= 57) n++;
+  return token.slice(0, n as i64);
+}
+
 // A request's cookies, which can be read but not changed: a change goes on the response, through
 // res.cookies.
 class RequestCookies {
@@ -253,7 +442,7 @@ function __cookieAttribute(name: string, attribute: string, value: string): stri
 // PEM certificates an https: server's is verified against in place of the system's; tls.cert and
 // tls.key are the client's PEM certificate chain and unencrypted key, for mutual TLS; and
 // tls.insecure skips verifying the server at all, saying so on stderr.
-type RequestInit = { method?: string; headers?: Headers; body?: string | u8[] | ReadableStream<u8[]> | FormData | URLSearchParams; signal?: AbortSignal; unix?: string; tls?: { ca?: string; cert?: string; key?: string; insecure?: boolean }; keepalive?: boolean; redirect?: "follow" | "manual" | "error" };
+type RequestInit = { method?: string; headers?: Headers; body?: string | u8[] | ReadableStream<u8[]> | FormData | URLSearchParams; signal?: AbortSignal; unix?: string; tls?: { ca?: string; cert?: string; key?: string; insecure?: boolean }; keepalive?: boolean; redirect?: "follow" | "manual" | "error"; cookieJar?: CookieJar };
 
 // A body given as text or bytes, as the bytes sent.
 function __httpBody(body: string | u8[]): u8[] {

@@ -51,7 +51,7 @@ const HIDDEN_NAMES = [...URL_NAMES, "TypeError", "Date", "RangeError", "Html", "
 // std's top-level names for its own code: a program can't use them as std means them, so no
 // suggestion offers them.
 export const STD_INTERNAL = new Set(["Http1", "HttpHead", "serveConnection", "Http2", "Http2Hpack", "Http2Stream"]);
-const HTTP_NAMES = ["fetch", "serve", "HttpServer", "Router", "StateRouter", "RouteParams", "IntoResponse", "ServerWebSocket", "WebSocketSender", "WebSocketOptions", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit", "FormData", "File", "FormDataEntryValue"];
+const HTTP_NAMES = ["fetch", "serve", "HttpServer", "Router", "StateRouter", "RouteParams", "IntoResponse", "ServerWebSocket", "WebSocketSender", "WebSocketOptions", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit", "FormData", "File", "FormDataEntryValue", "CookieJar"];
 
 // The std functions whose bodies differ per program: they go with the program's own code.
 export function programMade(name: string): boolean {
@@ -428,8 +428,9 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // program can write.
   const seen = seenIn(written);
   const own = new Set(HIDDEN_NAMES.filter((n) => seen.declared.has(n)));
-  // fetch, URL and a Request the program builds read any URL, so they need the whole parser. The
-  // server's requests, from a Host it checked and a target, need only its host and path rules.
+  // fetch, URL, a Request the program builds and a CookieJar read any URL, so they need the whole
+  // parser. The server's requests, from a Host it checked and a target, need only its host and
+  // path rules.
   // The std:trace module's code names __traceOn, and what it wraps is sent through Http1.
   const devHostUsed = uses(compilation, seen, devHost, ["__devHost"]);
   const httpUsed = devHostUsed || uses(compilation, seen, http, [...HTTP_NAMES, "__traceOn", "__logRequest"]);
@@ -437,7 +438,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // Only a program that serves or imports std:trace can have a span open, so only it gets the
   // hooks that record spans; every other one gets their stubs.
   const traced = httpUsed && (devHostUsed || uses(compilation, seen, http, ["serve", "__traceOn"]));
-  const urlWanted = fetchUsed || wants(seen, URL_NAMES) || (httpUsed && seen.names.has("Request"));
+  const urlWanted = fetchUsed || wants(seen, URL_NAMES) || (httpUsed && (seen.names.has("Request") || seen.names.has("CookieJar")));
   // The libraries a program gets by naming them; JsError also comes with any package.
   const jsonUsed = uses(compilation, seen, json, ["Json", "JSON"]);
   const jsonNameUsed = uses(compilation, seen, jsonName, ["Json"]);

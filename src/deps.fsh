@@ -30,6 +30,9 @@ function equivalents(): Map<string, Equivalent> {
   m.set("abort-controller", IN_STD("AbortController"));
   add(m, ["url-parse", "whatwg-url", "query-string", "querystringify"], IN_STD("URL and URLSearchParams"));
   add(m, ["node-fetch", "axios", "undici", "got", "cross-fetch", "superagent", "ky"], IN_STD("fetch"));
+  add(m, ["tough-cookie", "fetch-cookie"], IN_STD("CookieJar, given to fetch as cookieJar"));
+  add(m, ["https-proxy-agent", "http-proxy-agent", "proxy-agent", "global-agent"], IN_STD("fetch, which reads HTTP_PROXY, HTTPS_PROXY and NO_PROXY"));
+  add(m, ["agentkeepalive", "follow-redirects"], IN_STD("fetch, which keeps connections alive and follows redirects"));
   add(m, ["commander", "yargs", "minimist", "meow", "cac"], PLANNED("Typed CLI arguments"));
   add(m, ["dotenv", "env-var"], PLANNED("Typed configuration from the environment"));
   // ws is mostly a server's; a program using its client waits on the WebSocket client.

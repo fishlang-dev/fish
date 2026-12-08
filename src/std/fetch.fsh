@@ -7,6 +7,7 @@ async function fetch(input: string | Request | URL, init?: RequestInit): Promise
   const unix = init !== null ? init.unix : null;
   const ca = init !== null ? __fetchTls(init) : "";
   const keep = init !== null ? init.keepalive !== false : true;
+  const jar = init !== null && init.cookieJar !== null ? init.cookieJar!.clone() : null;
   let req = __urlFetchRequest(input, init);
   if (!req.__streaming()) await req.__drain();
   const to = __urlFetchAddress(req.url);
@@ -15,7 +16,7 @@ async function fetch(input: string | Request | URL, init?: RequestInit): Promise
   if (parent.length > 0) req.headers.set("traceparent", parent);
   if (!req.headers.has("accept-encoding")) req.headers.set("accept-encoding", __fetchCodings());
   try {
-    let res = await __fetchFollow(req, unix, ca, keep);
+    let res = await __fetchFollow(req, unix, ca, keep, jar);
     __fetchDecode(res);
     __traceFetched(traced, res.status);
     return res;
@@ -29,8 +30,9 @@ async function fetch(input: string | Request | URL, init?: RequestInit): Promise
 // followed, at most 20 as the Fetch standard allows. As it says, a 301 or 302 to a POST and a 303
 // to anything but GET or HEAD turn into a GET without the body or the headers describing it, and
 // a redirect to another origin drops the credentials, Authorization, Cookie and
-// Proxy-Authorization, as undici does.
-async function __fetchFollow(first: Request, unix: string | null, ca: string, keep: boolean): Promise<Response> throws IoError | AbortError {
+// Proxy-Authorization, as undici does. A cookie jar adds the cookies matching each URL to the
+// request, after any it has, and keeps those each response sets.
+async function __fetchFollow(first: Request, unix: string | null, ca: string, keep: boolean, jar: CookieJar | null): Promise<Response> throws IoError | AbortError {
   let req = first;
   const url = req.url.clone();
   // A streamed body is read as it is sent, so only a 303, which drops it, can be followed.
@@ -42,7 +44,13 @@ async function __fetchFollow(first: Request, unix: string | null, ca: string, ke
     const proxy = unix === null ? __fetchProxy(to.secure, to.host.clone(), to.port) : null;
     let one = req.clone();
     if (proxy !== null && !to.secure && proxy.auth.length > 0) one.headers.set("proxy-authorization", proxy.auth.clone());
+    if (jar !== null) {
+      const kept = jar.getCookieString(to.url.clone());
+      const own = one.headers.get("cookie");
+      if (kept.length > 0) one.headers.set("cookie", own === null ? kept : own + "; " + kept);
+    }
     let res = await __fetchOver(one, to, unix, ca, keep, proxy);
+    if (jar !== null) for (const line of res.headers.getSetCookie()) jar.setCookie(line, res.url.clone());
     res.redirected = hops > 0;
     const location = res.headers.get("location");
     if (location === null) return res;
