@@ -169,6 +169,22 @@ Its functions are correctly rounded, so a program prints the same numbers on eve
 used only if it matches the SHA-256 stored beside it (`<name>.sha256`); an object built here is
 written back.
 
+## Docker
+
+`docker/builder.Dockerfile` is a builder image: a released Linux `fishc` installed by
+`install.sh`, clang, lld, and a musl sysroot in `FISH_SYSROOT` for static binaries, on
+linux/arm64 or linux/amd64. `docker/example` builds an HTTP service in it with `--release --static`
+and ships the binary alone in `FROM scratch`:
+
+```sh
+docker build -f docker/builder.Dockerfile -t fishc-builder .
+docker build -t fish-server docker/example
+docker run --rm -p 8080:8080 fish-server
+curl localhost:8080/hello/ada    # hello, ada
+```
+
+`--build-arg FISHC_VERSION=<version>` picks the release the builder installs.
+
 ## Tests
 
 ```sh
