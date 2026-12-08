@@ -184,7 +184,7 @@ test("forms that look alike are told apart", () => {
   countsAre('async function f() {\n  const t = await Bun.file("a").text();\n  Bun.spawnSync(["ls"], { cwd: Bun.env.HOME });\n  await Bun.sleep(1);\n  return Bun.which("sh") + Bun.version;\n}\n', []);
   countsAre("function f() {\n  const c = Bun.gc(true);\n  return Bun.build({ entrypoints: [] });\n}\n", ["bunGlobals: 2"]);
   countsAre("const Bun = { spawn() {} };\nfunction f() {\n  Bun.spawn();\n}\n", []);
-  countsAre('import { which, sleep, serve } from "bun";\nimport { password } from "bun";\n', ["bunModules: 1"]);
+  countsAre('import { which, sleep, serve, $ } from "bun";\nimport { password } from "bun";\n', ["bunModules: 1"]);
   countsAre("type F = (x: number) => void;\nconst g = function () { return 1; };\n", ["A9: 1"]);
   countsAre("const g = function* () { yield 1; };\n", ["generatorExpressions: 1"]);
   countsAre("declare const DEV: boolean;\nlet a = 1;\nexport let b = 2;\nfor (const x of [1]) {}\n", ["A4: 2"]);
