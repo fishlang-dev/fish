@@ -229,3 +229,54 @@ function main() {
   const cases = ["\u001B[4mvalue\u001B[0m", "\u001B[31;1mred\u001B[39m!", "\u001B]8;;https://a.b\u0007link\u001B]8;;\u0007", "a\u001B]0;title\u001B\\b", "\u009B32mx", "\u001BMup", "\u001B[2Jclear\u001B[H", "plain", "\u001Bc reset", "é\u001B[1mü"];
   for (const c of cases) console.log(JSON.stringify(stripVTControlCharacters(c)));
 }
+// case: util_style_text_piped
+// expect: "a" "b" "c"
+import { styleText } from "node:util";
+function main() {
+  console.log(JSON.stringify(styleText("red", "a")), JSON.stringify(styleText(["bold", "underline"], "b", { stream: process.stderr })), JSON.stringify(styleText("green", "c", { validateStream: true })));
+}
+// case: util_style_text_forced
+// env: FORCE_COLOR=1
+// expect: "\u001b[31ma\u001b[39m"
+// expect: "\u001b[1m\u001b[4m\u001b[44mb\u001b[49m\u001b[24m\u001b[22m"
+// expect: "\u001b[90m\u001b[2mc\u001b[22m\u001b[39m"
+// expect: "d"
+// expect: "\u001b[1me\u001b[22m"
+// expect: "\u001b[2mx\u001b[1my\u001b[22m\u001b[2mz\u001b[22m"
+// expect: "\u001b[31m\u001b[4m1\u001b[34m2\u001b[31m\u001b[4m3\u001b[24m\u001b[24m\u001b[39m"
+// expect: "\u001b[0mr\u001b[0m\u001b[0ms\u001b[0m"
+import { styleText } from "node:util";
+function show(s: string) {
+  console.log(JSON.stringify(s));
+}
+function main() {
+  show(styleText("red", "a"));
+  show(styleText(["bold", "underline", "bgBlue"], "b"));
+  show(styleText(["grey", "faint", "none"], "c"));
+  show(styleText("none", "d"));
+  show(styleText("bold", "e", { stream: process.stderr }));
+  show(styleText("dim", "x" + styleText("bold", "y") + "z"));
+  show(styleText(["red", "underline"], "1" + styleText("blue", "2") + styleText("underline", "3")));
+  show(styleText("reset", "r\u001b[0m\u001b[0ms"));
+}
+// case: util_style_text_force_off
+// env: FORCE_COLOR=0
+// expect: "a" "\u001b[31mb\u001b[39m" "c"
+import { styleText } from "node:util";
+function main() {
+  console.log(JSON.stringify(styleText("red", "a")), JSON.stringify(styleText("red", "b", { validateStream: false })), JSON.stringify(styleText("red", "c", { stream: process.stderr })));
+}
+// case: util_style_text_force_over_no_color
+// env: NO_COLOR=1
+// env: FORCE_COLOR=3
+// expect: "\u001b[31ma\u001b[39m"
+import util from "node:util";
+function main() {
+  console.log(JSON.stringify(util.styleText("red", "a")));
+}
+// case: util_style_text_unknown_style
+// error: argument of type '"purple"' is not assignable to parameter of type
+import { styleText } from "node:util";
+function main() {
+  console.log(styleText("purple", "x"));
+}
