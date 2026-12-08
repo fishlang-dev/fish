@@ -5,6 +5,7 @@ import { dirname, join, relative } from "node:path";
 import type { Reporter } from "./coverage.fsh";
 import type { Compilation } from "./compilation.fsh";
 import { CompileError } from "./diag.fsh";
+import { aliasedSpecifier, type PathAlias } from "./manifest.fsh";
 import { examplesIn, exampleTest, type Example } from "./docs.fsh";
 import { resolveSpecifier, shiftError, specifierOf, type Loaded, type Module } from "./modules.fsh";
 import { renameIn } from "./scoping.fsh";
@@ -364,9 +365,10 @@ export function testNamesIn(path: string): string[] | undefined {
   return names;
 }
 
-// The files `path` imports or re-exports from by a relative path, as real paths: none when it can't
-// be read or doesn't parse, and none for an import that names no file.
-export function importsIn(path: string): string[] {
+// The files `path` imports or re-exports from by a relative path, or through `aliases`, the
+// `[paths]` of the package at `dir`, as real paths: none when it can't be read or doesn't parse, and
+// none for an import that names no file.
+export function importsIn(path: string, dir: string = "", aliases: PathAlias[] = []): string[] {
   let ids: Ids = { last: 0 };
   let statements: Stmt[] = [];
   try {
@@ -376,12 +378,17 @@ export function importsIn(path: string): string[] {
   }
   let found: string[] = [];
   for (const s of statements) {
-    const specifier = specifierOf(s);
-    if (specifier === undefined || !/^\.\.?(\/|$)/.test(specifier)) continue;
+    const written = specifierOf(s);
+    if (written === undefined) continue;
+    let specifier: string | undefined = written;
+    try {
+      if (!/^\.\.?(\/|$)/.test(written)) specifier = aliasedSpecifier(dir, aliases, path, written);
+    } catch (_e) {}
+    if (specifier === undefined) continue;
     let looked: string[] = [];
     let file: string | undefined = undefined;
     try {
-      file = realpathSync(resolveSpecifier(path, specifier, { start: s.start, end: s.end }, looked));
+      file = realpathSync(resolveSpecifier(path, specifier!, { start: s.start, end: s.end }, looked));
     } catch (_e) {}
     if (file !== undefined) found.push(file);
   }
@@ -389,9 +396,9 @@ export function importsIn(path: string): string[] {
 }
 
 // Each of `roots` with the files it depends on: itself and every file it imports, directly or
-// through others, as real paths.
+// through others, as real paths, `aliases` being the `[paths]` of the package at `dir`.
 /** @throws {IoError} */
-export function dependencies(roots: Ref<string[]>): Map<string, Set<string>> {
+export function dependencies(roots: Ref<string[]>, dir: string = "", aliases: PathAlias[] = []): Map<string, Set<string>> {
   let imports = new Map<string, string[]>();
   let closures = new Map<string, Set<string>>();
   for (const root of roots) {
@@ -401,7 +408,7 @@ export function dependencies(roots: Ref<string[]>): Map<string, Set<string>> {
       const f = pending.pop()!;
       if (seen.has(f)) continue;
       seen.add(f);
-      if (!imports.has(f)) imports.set(f, importsIn(f));
+      if (!imports.has(f)) imports.set(f, importsIn(f, dir, aliases.clone()));
       const next = imports.get(f)!;
       for (const g of next) if (!seen.has(g)) pending.push(g);
     }

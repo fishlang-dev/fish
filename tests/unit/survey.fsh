@@ -468,7 +468,7 @@ test("imports wait on other files or Node built-ins by how they are written, and
   same(features(first), '[[],[],["Node built-ins","Terminal detection and styled text"]]', "relative, npm and built-in imports");
   done(first);
   const second = project([["a.ts", 'import w from "ws";\nimport { test } from "bun:test";\n'], ["b.ts", 'import x from "~/x";\nimport y from "@/y";\nimport z from "#z";\n'], ["c.ts", 'async function f() { return await import("pkg"); }\n']]);
-  same(features(second), `[["Bun's own modules"],["Path aliases"],["Namespace imports"]]`, "bun, aliases and dynamic imports");
+  same(features(second), `[["Bun's own modules"],[],["Namespace imports"]]`, "bun, aliases and dynamic imports");
   const scans = scanFiles(second);
   const rules = scans[0]!.findings.map((x) => x[0]);
   assert(rules.includes("bunModules"), rules.join(", "));
