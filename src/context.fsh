@@ -1161,8 +1161,6 @@ export function expressionForm(kind: string): string {
       return EXPRESSION_FORMS.comptime;
     case "sequence":
       return EXPRESSION_FORMS.sequence;
-    case "assertion":
-      return EXPRESSION_FORMS.assertion;
     case "tagged":
       return EXPRESSION_FORMS.tagged;
   }
