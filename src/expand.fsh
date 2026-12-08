@@ -93,7 +93,7 @@ function writtenAs(text: string, e: Ref<Expr>): boolean {
 }
 
 // A derive the compiler implements itself has no source to show, so it stays as its decorator:
-// `@derive(Json)`, and `@c` for a C struct's layout. `Eq` and `Binary` show as the members they add.
+// `@derive(Json)`, and `@c` for a C struct's layout. `Eq`, `Binary`, `MessagePack` and `Cbor` show as the members they add.
 /** @throws {CompileError} */
 function marked(compilation: Mut<Compilation>, statements: Mut<Stmt[]>) {
   let rewrites = new Rewrites();
