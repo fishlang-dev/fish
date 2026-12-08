@@ -1410,6 +1410,12 @@ class HttpServer {
     this.#stopper.abort();
   }
 
+  // Sends a message to every WebSocket connection subscribed to the room, giving how many it went
+  // to.
+  publish(room: string, data: string | u8[]): i64 {
+    return __wsPublish(room, data, 0);
+  }
+
   // Settles once the server has stopped and its last connection has ended; each read is a promise
   // of its own, so any number of tasks can await it.
   get finished(): Promise<void> {
@@ -2653,7 +2659,47 @@ type __wsOut = { bytes: u8[]; closing: boolean; bell: AbortController; heard: i6
 // What every handle on one connection shares. The stream is held in an array of at most one, so
 // the session can take it out as it ends, and no sender kept elsewhere holds the socket open.
 // The writer and the reader end once ending aborts; returned aborts as the handler returns.
-type __wsState = { conn: Lock<TcpStream[]>; out: Lock<__wsOut>; writing: Semaphore; ending: AbortController; returned: AbortController; maxBuffered: i64 };
+// id names the connection in the rooms it subscribes to.
+type __wsState = { conn: Lock<TcpStream[]>; out: Lock<__wsOut>; writing: Semaphore; ending: AbortController; returned: AbortController; maxBuffered: i64; id: i64 };
+
+// Rooms, as Bun's topics: each room's subscribers by connection, a message published to a room
+// going to each of them as a send would. Lazy, since a top-level const is otherwise computed while
+// compiling, and a Lock of senders can't be. One table for the process under one lock, so a
+// publish waits on every other; a lock per room would lift that if it ever contends.
+type __wsRoom = { name: string; members: WebSocketSender[] };
+const __wsRooms = lazy(() => new Lock<__wsRoom[]>([]));
+const __wsIds = new Atomic(0);
+
+// Sends a message to every connection subscribed to the room but the one with id skip, giving
+// how many it went to.
+function __wsPublish(room: string, data: string | u8[], skip: i64): i64 {
+  const opcode = typeof data === "string" ? 1 : 2;
+  const payload = __httpBody(data);
+  let sent: i64 = 0;
+  __wsRooms.update((rooms) => {
+    for (const r of rooms) {
+      if (r.name !== room) continue;
+      for (const m of r.members) {
+        if (m.__wsId() === skip) continue;
+        __wsQueue(m.__wsState(), opcode, payload.clone());
+        sent++;
+      }
+    }
+  });
+  return sent;
+}
+
+// Drops a connection from one room, or from every room for null, and rooms left empty.
+function __wsLeave(id: i64, room: string | null) {
+  __wsRooms.update((rooms) => {
+    for (let i = (rooms.length as i64) - 1; i >= 0; i--) {
+      const at = i as usize;
+      if (room !== null && rooms[at].name !== room) continue;
+      for (let k = (rooms[at].members.length as i64) - 1; k >= 0; k--) if (rooms[at].members[k as usize].__wsId() === id) rooms[at].members.splice(k, 1);
+      if (rooms[at].members.length === 0) rooms.splice(i, 1);
+    }
+  });
+}
 
 function __wsLimitsOf(options: WebSocketOptions | null): __wsLimits {
   let limits: __wsLimits = { maxMessageSize: 16777216, maxBuffered: 16777216, idleTimeout: 120000 };
@@ -2719,6 +2765,26 @@ class ServerWebSocket {
     return this.#socket.clone();
   }
 
+  // Joins a room, so what is published to it is sent here too, until unsubscribe or the
+  // connection closes. Joining twice is joining once.
+  subscribe(room: string) {
+    this.#socket.subscribe(room);
+  }
+
+  unsubscribe(room: string) {
+    this.#socket.unsubscribe(room);
+  }
+
+  isSubscribed(room: string): boolean {
+    return this.#socket.isSubscribed(room);
+  }
+
+  // Sends a message to every other connection in the room, as Bun's ws.publish does, giving how
+  // many it went to. This connection needn't be in the room.
+  publish(room: string, data: string | u8[]): i64 {
+    return __wsPublish(room, data, this.#socket.__wsId());
+  }
+
   // What 'for await' over the socket reads: the messages, until the connection closes.
   __wsMessages(): Channel<string | u8[]> {
     return this.#incoming.clone();
@@ -2759,6 +2825,37 @@ class WebSocketSender {
     if (payload !== null) bytes = __httpBody(payload);
     assert(bytes.length <= 125, "a WebSocket ping carries at most 125 bytes");
     __wsQueue(this.#state.clone(), 9, bytes);
+  }
+
+  subscribe(room: string) {
+    if (this.closed || this.isSubscribed(room.clone())) return;
+    const me = this.clone();
+    __wsRooms.update((rooms) => {
+      for (let i: usize = 0; i < rooms.length; i++) {
+        if (rooms[i].name === room) {
+          rooms[i].members.push(me.clone());
+          return;
+        }
+      }
+      rooms.push({ name: room.clone(), members: [me.clone()] });
+    });
+  }
+
+  unsubscribe(room: string) {
+    __wsLeave(this.#state.id, room);
+  }
+
+  isSubscribed(room: string): boolean {
+    const id = this.#state.id;
+    return __wsRooms.update((rooms) => rooms.some((r) => r.name === room && r.members.some((m) => m.__wsId() === id)));
+  }
+
+  publish(room: string, data: string | u8[]): i64 {
+    return __wsPublish(room, data, this.#state.id);
+  }
+
+  __wsId(): i64 {
+    return this.#state.id;
   }
 
   // A close the client or the server's own rules call for, with a code a program can't send.
@@ -2956,7 +3053,7 @@ async function __wsSession(conn: TcpStream, start: u8[], stop: AbortSignal, limi
   const incoming = new Channel<string | u8[]>(16);
   const ending = new AbortController();
   const streams: TcpStream[] = [conn.clone()];
-  const socket = new WebSocketSender(shared<__wsState>({ conn: new Lock(streams), out: new Lock<__wsOut>({ bytes: [], closing: false, bell: new AbortController(), heard: 0 }), writing: new Semaphore(1), ending: ending.clone(), returned: new AbortController(), maxBuffered: limits.maxBuffered }));
+  const socket = new WebSocketSender(shared<__wsState>({ conn: new Lock(streams), out: new Lock<__wsOut>({ bytes: [], closing: false, bell: new AbortController(), heard: 0 }), writing: new Semaphore(1), ending: ending.clone(), returned: new AbortController(), maxBuffered: limits.maxBuffered, id: __wsIds.add(1) + 1 }));
   spawn(__wsWriter(socket.__wsState()));
   const reader = spawn(__wsRead(conn, start, socket.clone(), incoming.clone(), stop.clone(), ending.signal, limits));
   const ws = new ServerWebSocket(socket.clone(), incoming);
@@ -2965,6 +3062,7 @@ async function __wsSession(conn: TcpStream, start: u8[], stop: AbortSignal, limi
   await socket.flush();
   await Promise.race([__wsJoined(reader), Http1.late(5000)]);
   ending.abort();
+  __wsLeave(socket.__wsId(), null);
   socket.__wsRelease();
 }
 

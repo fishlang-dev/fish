@@ -197,3 +197,73 @@ async function main(): Promise<void> {
   const n: i64 = 3;
   ws.send(n);
 }
+// case: websocket_rooms
+// expect: a joined
+// expect: b joined
+// expect: b got a: hi
+// expect: server sent to 2
+// expect: a got news
+// expect: b got news
+// expect: b got left false
+// expect: server sent to 1
+// expect: a got only a
+// A connection subscribed to a room gets what is published to it: by another connection, which
+// doesn't get its own message back, or by the server; one that unsubscribes stops getting them.
+async function main(): Promise<void> throws IoError {
+  let app = new Router();
+  app.ws("/room", async (ws, req) => {
+    const name = req.headers.get("x-name") ?? "?";
+    ws.subscribe("lobby");
+    ws.subscribe("lobby");
+    ws.send(name + " joined");
+    for await (const m of ws) {
+      if (m === "leave") {
+        ws.unsubscribe("lobby");
+        ws.send("left " + String(ws.isSubscribed("lobby")));
+      } else if (typeof m === "string") ws.publish("lobby", name + ": " + m);
+    }
+  });
+  const server = await serve({ port: 0, hostname: "127.0.0.1" }, app.handler());
+  const url = "ws://127.0.0.1:" + String(server.port) + "/room";
+  let ha = new Headers();
+  ha.set("x-name", "a");
+  let a = new WebSocket(url.clone(), { headers: ha });
+  for await (const m of a) {
+    console.log(m);
+    break;
+  }
+  let hb = new Headers();
+  hb.set("x-name", "b");
+  let b = new WebSocket(url.clone(), { headers: hb });
+  for await (const m of b) {
+    console.log(m);
+    break;
+  }
+  a.send("hi");
+  for await (const m of b) {
+    console.log("b got", m);
+    break;
+  }
+  console.log("server sent to", server.publish("lobby", "news"));
+  for await (const m of a) {
+    console.log("a got", m);
+    break;
+  }
+  for await (const m of b) {
+    console.log("b got", m);
+    break;
+  }
+  b.send("leave");
+  for await (const m of b) {
+    console.log("b got", m);
+    break;
+  }
+  console.log("server sent to", server.publish("lobby", "only a"));
+  for await (const m of a) {
+    console.log("a got", m);
+    break;
+  }
+  a.close();
+  b.close();
+  server.stop();
+}
