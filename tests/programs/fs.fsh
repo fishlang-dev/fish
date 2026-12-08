@@ -473,3 +473,97 @@ async function main(): Promise<void> throws IoError {
   const plain = await mkdtemp(join(tmpdir(), "fish-temp-"));
   console.log(existsSync(plain));
 }
+// case: fs_glob
+// expect: ["src/a/b/o.fsh","src/a/n.fsh","src/m.fsh"]
+// expect: ["src","src/a","src/a/b","src/a/b/o.fsh","src/a/n.fsh","src/m.fsh","src/x.ts"]
+// expect: ["src/a/b/o.fsh","src/a/n.fsh","src/m.fsh","top.fsh"]
+// expect: ["src/m.fsh","top.fsh"]
+// expect: ["src/a","src/m.fsh","src/x.ts"]
+// expect: ["src/.hid/p.fsh"]
+// expect: ["src/.hid/p.fsh","src/a/n.fsh"]
+// expect: []
+// expect: ["m.fsh"]
+// expect: ["src/m.fsh"]
+// expect: true
+import { mkdirSync, writeFileSync } from "node:fs";
+import { glob, mkdtempDisposable } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+async function found(pattern: string | string[], options: { cwd?: string; exclude?: string[] }): Promise<string[]> {
+  let paths: string[] = [];
+  for await (const p of glob(pattern, options)) paths.push(p);
+  paths.sort();
+  return paths;
+}
+async function main(): Promise<void> throws IoError {
+  await using dir = await mkdtempDisposable(join(tmpdir(), "fish-glob-"));
+  const cwd = dir.path.clone();
+  for (const d of ["src/a/b", "src/.hid", "node_modules/x"]) mkdirSync(join(cwd, d), { recursive: true });
+  for (const f of ["src/m.fsh", "src/a/n.fsh", "src/a/b/o.fsh", "src/.hid/p.fsh", "src/x.ts", "node_modules/x/q.fsh", "top.fsh"]) writeFileSync(join(cwd, f), "");
+  console.log(JSON.stringify(await found("src/**/*.fsh", { cwd })));
+  console.log(JSON.stringify(await found("src/**", { cwd })));
+  console.log(JSON.stringify(await found("**/*.fsh", { cwd, exclude: ["node_modules"] })));
+  console.log(JSON.stringify(await found(["*.fsh", "src/*.fsh", "top.fsh"], { cwd })));
+  console.log(JSON.stringify(await found("src/*", { cwd })));
+  console.log(JSON.stringify(await found("src/.hid/*", { cwd })));
+  console.log(JSON.stringify(await found("src/{a,.hid}/*.fsh", { cwd })));
+  console.log(JSON.stringify(await found("nope/*", { cwd })));
+  console.log(JSON.stringify(await found("*.fsh", { cwd: join(cwd, "src") })));
+  console.log(JSON.stringify(await found("./src/*.fsh", { cwd })));
+  const absolute = await found(join(cwd, "src/*.fsh"), {});
+  console.log(absolute.length === 1 && absolute[0] === join(cwd, "src/m.fsh"));
+}
+// case: fs_write_file_atomic_sync
+// expect: one 644
+// expect: hi 640
+// expect: 600
+// expect: true through
+// expect: ENOENT
+// expect: EISDIR
+// expect: a.txt,d,link
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileAtomicSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+function main(): void throws IoError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-atomic-"));
+  const file = join(dir, "a.txt");
+  writeFileAtomicSync(file, "one", { mode: 0o644 });
+  console.log(new TextDecoder().decode(readFileSync(file)), (statSync(file).mode & 0o777).toString(8));
+  chmodSync(file, 0o640);
+  writeFileAtomicSync(file, [104 as u8, 105 as u8]);
+  console.log(new TextDecoder().decode(readFileSync(file)), (statSync(file).mode & 0o777).toString(8));
+  writeFileAtomicSync(file, "m", { mode: 0o600 });
+  console.log((statSync(file).mode & 0o777).toString(8));
+  const link = join(dir, "link");
+  symlinkSync(file, link);
+  writeFileAtomicSync(link, "through");
+  console.log(lstatSync(link).isSymbolicLink(), new TextDecoder().decode(readFileSync(file)));
+  try {
+    writeFileAtomicSync(join(dir, "nope", "x"), "x");
+  } catch (e) {
+    console.log(e.code);
+  }
+  mkdirSync(join(dir, "d"));
+  try {
+    writeFileAtomicSync(join(dir, "d"), "x");
+  } catch (e) {
+    console.log(e.code);
+  }
+  let names = readdirSync(dir);
+  names.sort();
+  console.log(names.join(","));
+  rmSync(dir, { recursive: true, force: true });
+}
+// case: fs_write_file_atomic_async
+// expect: async
+import { mkdtempDisposable, readFileText, writeFileAtomic } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+async function main(): Promise<void> throws IoError {
+  await using dir = await mkdtempDisposable(join(tmpdir(), "fish-atomic-"));
+  const file = join(dir.path, "a.txt");
+  await writeFileAtomic(file, "first");
+  await writeFileAtomic(file, "async");
+  const text = await readFileText(file);
+  console.log(text);
+}

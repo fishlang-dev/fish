@@ -36,7 +36,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["ws", "express-ws", "@hono/node-ws"], IN_STD("Router.ws, for a server"));
   m.set("uuid", IN_STD("crypto.randomUUID, for v4 only"));
   m.set("nanoid", IN_STD("crypto.getRandomValues, to build IDs from"));
-  add(m, ["dayjs", "date-fns", "moment", "luxon"], PLANNED("Date parsing and formatting"));
+  add(m, ["dayjs", "date-fns", "moment", "luxon"], IN_STD("Date.parse for ISO 8601 and HTTP dates, and std:date's format(date, pattern)"));
   add(m, ["pino", "winston", "bunyan"], IN_STD("std:log"));
   add(m, ["prom-client", "express-prom-bundle"], IN_STD("std:metrics, with request metrics recorded by serve"));
   add(m, ["@opentelemetry/api", "@opentelemetry/sdk-node", "@opentelemetry/sdk-trace-node", "@opentelemetry/sdk-trace-base", "@opentelemetry/exporter-trace-otlp-http", "@opentelemetry/instrumentation-http", "@opentelemetry/instrumentation-undici", "@opentelemetry/instrumentation-pg"], IN_STD("the std:trace module"));
