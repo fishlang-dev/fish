@@ -1343,6 +1343,8 @@ class Interpreter<H extends ComptimeHost> {
     if (r?.kind === "variant" && callee.kind === "member" && enumName(callee.object)) {
       return { kind: "variant", type: type as VariantType, args: e.args.map((a) => this.expr(f, a)) };
     }
+    const dbgText = this.host.tables.dbgTexts.get(e);
+    if (dbgText !== undefined) return `${dbgText} =`;
     if (this.host.tables.asserts.has(e)) {
       if (this.expr(f, e.args[0]!) === true) return undefined;
       const said = e.args.length > 1 ? display(this.valueOf(f, e.args[1]!), undefined) : `assertion failed: ${this.host.tables.asserts.get(e) ?? ""}`;

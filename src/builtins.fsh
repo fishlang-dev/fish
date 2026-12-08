@@ -8,6 +8,7 @@ import { EMBEDDED, MAP_METHODS, SET_METHODS, SET_OPERATIONS, type InteriorRecord
 import type { ArrayType, MapType, PointerType, ClassType, ClosureType, Field, ObjectType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { STD_BASE } from "./std.fsh";
+import { textAt } from "./program.fsh";
 import { comparable, objectsMeet } from "./unions.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneTypeNode, idOfExpr, withIdExpr } from "./rebuild.fsh";
@@ -769,6 +770,26 @@ export class Builtins<C extends Context> {
       this.ctx.coerceAs(a, given, of, "argument of type ", " is not assignable to parameter of type ", "");
     }
     return { type: callee.name === "set" ? "void" : of, what: `'${callee.name}'` };
+  }
+
+  // `dbg(x)`: x given back once its place, its text and its value are written to stderr, as Rust's
+  // `dbg!` writes them. A release build gives x alone, writing nothing.
+  /** @throws {CompileError} */
+  dbg(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw new CompileError("E0504", "'dbg' takes the one value to show, as in 'dbg(x + 1)'", e.start, e.end);
+    if (e.optional) throw new CompileError("E0505", "'dbg' is always there, so it is called without '?.'", e.start, e.end);
+    const value = cloneExpr(e.args[0]!);
+    if (this.ctx.tables().session.build?.release === true) {
+      const given = this.expecting().become(e, value);
+      return this.receivers().callMade(given);
+    }
+    const at = { start: e.start, end: e.end };
+    const header = this.typedCall("dbg at", [], at);
+    const text = textAt(this.ctx.tables().files, { start: e.args[0]!.start, end: e.args[0]!.end });
+    this.ctx.tables().dbgTexts.setId(idOfExpr(header), text);
+    const shown = this.typedCall("dbg show", [value, header], at);
+    const made = this.expecting().become(e, shown);
+    return this.receivers().callMade(made);
   }
 
   // `cell.update(f)`, for a Cell of a Copy type: written as `cell.set(__cellUpdate(cell.get(), f))`,

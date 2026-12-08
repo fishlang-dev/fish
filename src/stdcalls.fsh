@@ -553,6 +553,12 @@ export class StdCalls<H extends CodegenHost> {
         this.host.startBlock(ok);
         return n;
       }
+      // A debug build's `dbg(x)` header: its place, then x as written.
+      if (e.callee.kind === "ident" && e.callee.name === "dbg at") {
+        const place = this.host.where({ start: e.start, end: e.end });
+        const header = `[${place}] ${this.host.tables.dbgTexts.get(e) ?? ""} =`;
+        return this.host.text(header);
+      }
       // The group a `taskGroup` call hands its closure.
       if (e.callee.kind === "ident" && e.callee.name === "task group") {
         const made = this.host.temp();

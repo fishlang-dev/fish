@@ -362,6 +362,9 @@ export type Tables = {
   parses: NodeMap<Expr, "parseInt" | "parseFloat" | "Number">;
   // Calls of the global `assert`, which panics where it is called, each with its condition as written.
   asserts: NodeMap<Expr, string>;
+  // In a debug build, each `dbg(x)`'s place: a call giving the header written before x's value,
+  // keyed to x as written. Codegen puts the place in front, as it does a panic's.
+  dbgTexts: NodeMap<Expr, string>;
   // Calls of the global `panic`, `todo` and `unreachable`, each with what its panic says before
   // any message: nothing for `panic`.
   panics: NodeMap<Expr, string>;
@@ -606,6 +609,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     jsonCalls: new NodeMap<Expr, "stringify" | "parse">(),
     parses: new NodeMap<Expr, "parseInt" | "parseFloat" | "Number">(),
     asserts: new NodeMap<Expr, string>(),
+    dbgTexts: new NodeMap<Expr, string>(),
     panics: new NodeMap<Expr, string>(),
     memCalls: new NodeMap<Expr, "take" | "replace" | "swap">(),
     regexStringCalls: new NodeMap<Expr, string>(),

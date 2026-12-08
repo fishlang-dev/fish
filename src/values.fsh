@@ -177,6 +177,9 @@ export class Expressions<C extends Context> implements Union<C> {
       unformattable(e.args, asserting ? 1 : 0);
       return { type: "void", what: "printing" };
     }
+    if (callee.kind === "ident" && callee.name === "dbg" && this.ctx.lookup("dbg", undefined) === undefined && !this.ctx.classes().has("dbg") && !this.ctx.byName().has("dbg") && !this.ctx.byName().has("const dbg") && !this.ctx.enums().has("dbg")) return this.builtins().dbg(e);
+    // The header a debug build's `dbg(x)` writes, which codegen makes.
+    if (callee.kind === "ident" && callee.name === "dbg at") return { type: "string", what: "'dbg'" };
     if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "console" && CONSOLE_LABELS.has(callee.name) && this.ctx.lookup("console", undefined) === undefined && !this.ctx.classes().has("console") && !this.ctx.byName().has("console") && !this.ctx.byName().has("const console")) {
       return this.consoleCall(e, callee.name);
     }
