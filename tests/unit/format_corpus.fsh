@@ -61,6 +61,7 @@ const SOURCES: string[] = [
   "src/ast.fsh",
   "src/astgen.fsh",
   "src/awaits.fsh",
+  "src/benches.fsh",
   "src/binary.fsh",
   "src/bindc.fsh",
   "src/bloat.fsh",
@@ -422,6 +423,7 @@ test("src/arrays.fsh formats keeping its comments, parses back to the same tree 
 test("src/ast.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/ast.fsh"));
 test("src/astgen.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/astgen.fsh"));
 test("src/awaits.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/awaits.fsh"));
+test("src/benches.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/benches.fsh"));
 test("src/binary.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/binary.fsh"));
 test("src/bindc.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/bindc.fsh"));
 test("src/bloat.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/bloat.fsh"));

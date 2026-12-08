@@ -53,11 +53,11 @@ const BYTE_STATICS = ["fromBase64", "fromHex"];
 const URL_NAMES = ["URL", "URLSearchParams"];
 const STREAM_NAMES = ["ReadableStream", "WritableStream", "ReadableStreamDefaultReader", "WritableStreamDefaultWriter", "ReadableStreamDefaultController", "ReadableStreamReadResult", "UnderlyingSource", "UnderlyingSink"];
 // std's names a program may declare its own of, which std's own code then reaches under another.
-const HIDDEN_NAMES = [...URL_NAMES, "TypeError", "Date", "RangeError", "Html", "File", "FormData", "lastError"];
+const HIDDEN_NAMES = [...URL_NAMES, "TypeError", "Date", "RangeError", "Html", "File", "FormData", "lastError", "Session"];
 // std's top-level names for its own code: a program can't use them as std means them, so no
 // suggestion offers them.
 export const STD_INTERNAL = new Set(["Http1", "HttpHead", "serveConnection", "Http2", "Http2Hpack", "Http2Stream"]);
-const HTTP_NAMES = ["fetch", "serve", "HttpServer", "Router", "StateRouter", "RouteParams", "IntoResponse", "ServerWebSocket", "WebSocketSender", "WebSocketOptions", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit", "FormData", "File", "FormDataEntryValue"];
+const HTTP_NAMES = ["fetch", "serve", "HttpServer", "Router", "StateRouter", "RouteParams", "IntoResponse", "ServerWebSocket", "WebSocketSender", "WebSocketOptions", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit", "FormData", "File", "FormDataEntryValue", "Session"];
 
 // The std functions whose bodies differ per program: they go with the program's own code.
 export function programMade(name: string): boolean {
@@ -214,6 +214,11 @@ export const STD_MODULES: Record<string, string> = {
   ratelimit: readText("src/std/modules/ratelimit.fsh"),
   // Webhook signatures checked, imported as std:webhook: HMACs compared in constant time, per provider.
   webhook: readText("src/std/modules/webhook.fsh"),
+  // Fixed-point decimals for money, imported as std:decimal: an i128 mantissa and a scale of 0 to 28.
+  decimal: readText("src/std/modules/decimal.fsh"),
+  // Sessions for a Router, imported as std:session: req.session over a signed cookie, kept in
+  // process memory or Redis.
+  session: readText("src/std/modules/session.fsh"),
   child_process: readText("src/std/modules/child_process.fsh"),
   // TLS client streams as a global module: tls.connect gives a TcpStream whose bytes are
   // encrypted, once the handshake has verified the server's certificate.
@@ -248,11 +253,16 @@ export const STD_MODULES: Record<string, string> = {
   // __ methods of Durable.
   durable: readText("src/std/modules/durable.fsh"),
   log: readText("src/std/modules/log.fsh"),
+  // Typed configuration from the environment and a .env file, imported as std:env.
+  env: readText("src/std/modules/env.fsh"),
   // Prometheus counters, gauges and histograms, imported as std:metrics, over METRICS's state.
   metrics: readText("src/std/modules/metrics.fsh"),
   trace: readText("src/std/modules/trace.fsh"),
   // Files mapped into memory read-only, imported as std:mmap.
   mmap: readText("src/std/modules/mmap.fsh"),
+  // expect(value).toMatchSnapshot(), comparing with the snapshots fishc test keeps, imported as
+  // std:test.
+  test: readText("src/std/modules/test.fsh"),
   // Live snapshot of active async tasks, imported as std:inspect.
   inspect: readText("src/std/modules/inspect.fsh"),
   // Deterministic simulation controls, imported as std:sim. Active when FISH_SIM_SEED is set.
@@ -284,7 +294,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "webhook", "query", "s3", "log", "metrics", "durable", "mcu", "comptime", "mmap"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "webhook", "session", "decimal", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "test"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
@@ -333,6 +343,8 @@ const NOTIFY = readText("src/std/notify.fsh");
 const WAIT_GROUP = readText("src/std/wait-group.fsh");
 // skip, in a program that names it and doesn't declare it.
 const SKIP = readText("src/std/skip.fsh");
+// blackBox, in a program that names it and doesn't declare it.
+const BLACK_BOX = readText("src/std/black-box.fsh");
 const SUPERVISE = readText("src/std/supervise.fsh");
 const SCHEDULE = readText("src/std/schedule.fsh");
 // How serve runs for a build target with a server of its own, one of three: a socket's, as here,
@@ -360,7 +372,7 @@ const PLATFORM_DEV = readText("src/std/platform-dev.fsh");
 // the handlers loaded last. The fishdev_host_* functions are the host's C glue.
 const DEV_HOST = readText("src/std/dev-host.fsh");
 
-export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + METRICS + METRICS_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP;
+export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + METRICS + METRICS_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP + BLACK_BOX;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -375,7 +387,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // Each of std's sections, in the order STD_SOURCE joins them, parsed only when needed.
   let sections: Part[] = [];
   let from: usize = 0;
-  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, METRICS, METRICS_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP]) {
+  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, METRICS, METRICS_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP, BLACK_BOX]) {
     sections.push({ index: sections.length, start: from, end: from + text.length, loaded: false, statements: [] });
     from += text.length;
   }
@@ -421,6 +433,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   let dev = sections.shift()!;
   let devHost = sections.shift()!;
   let skipping = sections.shift()!;
+  let blackBoxes = sections.shift()!;
   // A serverless or edge target's serve answers through its platform, which reads its requests
   // with fetch or from standard input.
   const target = compilation.session.build?.triple ?? "";
@@ -524,6 +537,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   if (uses(compilation, seen, waitGroups, ["WaitGroup"])) take(compilation, chosen, waitGroups);
   if (uses(compilation, seen, supervising, ["supervise"])) take(compilation, chosen, supervising);
   if (uses(compilation, seen, skipping, ["skip"])) take(compilation, chosen, skipping);
+  if (uses(compilation, seen, blackBoxes, ["blackBox"])) take(compilation, chosen, blackBoxes);
   if (scheduled) take(compilation, chosen, scheduling);
   // A C function the program declares already, as a std module it imports may, is declared once.
   if (seen.foreign.size > 0) chosen = chosen.filter((s) => !declaredNames(s).some((n) => sameForeign(seen.foreign, s, n)));

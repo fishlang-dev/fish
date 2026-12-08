@@ -7,6 +7,7 @@ import { expandMacros } from "./macros.fsh";
 import { sqlSchemaOf, stylesheetOf } from "./manifest.fsh";
 import { flatten, load, type Loaded } from "./modules.fsh";
 import type { Stmt } from "./parser.fsh";
+import { liftBenches, stripBenches } from "./benches.fsh";
 import { liftFuzz, stripFuzz } from "./fuzz.fsh";
 import { liftTests, stripTests } from "./tests.fsh";
 
@@ -26,6 +27,7 @@ export function analyze(session: Session, src: string, file: string, read?: (pat
     for (const m of loaded.modules) if (m.pkg === first && !m.path.startsWith("std:")) own.push(m.path);
     liftTests(compilation, loaded.modules, own);
     liftFuzz(compilation, loaded.modules, own);
+    liftBenches(compilation, loaded.modules, own);
     program = expanded(compilation, loaded, false);
   } catch (e) {
     if (e instanceof CompileError) throw sourced(e, copyNames(compilation.names), loaded.sources);
@@ -46,6 +48,7 @@ export function expanded(compilation: Mut<Compilation>, loaded: Mut<Loaded>, lib
   let started = stageStart(compilation.session);
   stripTests(loaded);
   stripFuzz(loaded);
+  stripBenches(loaded);
   expandMacros(compilation, loaded, library, (round, macros) => check(round, macros, false, true));
   // After macros, so what a dependency's own macros write is held to its capabilities too.
   checkCapabilities(loaded);

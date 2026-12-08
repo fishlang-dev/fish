@@ -31,7 +31,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["url-parse", "whatwg-url", "query-string", "querystringify"], IN_STD("URL and URLSearchParams"));
   add(m, ["node-fetch", "axios", "undici", "got", "cross-fetch", "superagent", "ky"], IN_STD("fetch"));
   add(m, ["commander", "yargs", "minimist", "meow", "cac"], PLANNED("Typed CLI arguments"));
-  add(m, ["dotenv", "env-var"], PLANNED("Typed configuration from the environment"));
+  add(m, ["dotenv", "env-var", "envalid", "@t3-oss/env-core"], IN_STD("std:env's loadEnv<T>(), reading process.env and .env into a type"));
   // ws is mostly a server's; a program using its client waits on the WebSocket client.
   add(m, ["ws", "express-ws", "@hono/node-ws"], IN_STD("Router.ws, for a server"));
   m.set("uuid", IN_STD("crypto.randomUUID, for v4 only"));
@@ -57,12 +57,14 @@ function equivalents(): Map<string, Equivalent> {
   m.set("compression", IN_STD("std:compress's compress"));
   add(m, ["express-rate-limit", "hono-rate-limiter"], IN_STD("std:ratelimit's rateLimit"));
   add(m, ["@octokit/webhooks-methods", "svix", "standardwebhooks"], IN_STD("std:webhook's verifyWebhook and webhook"));
+  add(m, ["express-session", "connect-redis", "hono-sessions"], IN_STD("std:session's session and req.session"));
   add(m, ["cookie", "cookie-parser"], IN_STD("req.cookies and res.cookies"));
   add(m, ["serve-static", "@fastify/static", "koa-static", "sirv"], IN_STD("Router.static"));
   add(m, ["swagger-jsdoc", "@fastify/swagger", "@hono/zod-openapi", "hono-openapi", "@asteasolutions/zod-to-openapi", "tsoa"], IN_STD("fishc openapi and Router.openapi, from Router handlers that say their types"));
   add(m, ["swagger-ui-express", "swagger-ui-dist", "@fastify/swagger-ui", "@hono/swagger-ui", "redoc", "@scalar/api-reference"], IN_STD("Router.docs, an HTML page of the routes rendered from their OpenAPI document"));
   add(m, ["marked", "markdown-it"], PLANNED("Markdown to HTML"));
   add(m, ["sanitize-html", "dompurify"], PLANNED("HTML sanitization"));
+  add(m, ["decimal.js", "big.js", "bignumber.js"], IN_STD("std:decimal's Decimal"));
   add(m, ["csv-parse", "papaparse"], PLANNED("CSV reading and writing"));
   m.set("nodemailer", PLANNED("SMTP email client"));
   m.set("eventemitter3", PLANNED("EventTarget and EventEmitter"));

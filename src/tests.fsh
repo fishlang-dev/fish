@@ -248,7 +248,7 @@ function exampleStatement(ids: Mut<Ids>, e: Ref<Example>, base: usize): Stmt {
 
 // The function a test's statement becomes, `testOf` having found it to be one.
 /** @throws {CompileError | Error} */
-function liftedTest(ids: Mut<Ids>, name: string, s: Stmt): Func {
+export function liftedTest(ids: Mut<Ids>, name: string, s: Stmt): Func {
   const at: Span = { start: s.start, end: s.end };
   let call = s;
   if (call.kind === "expr" && call.expr.kind === "call") {
@@ -528,11 +528,16 @@ export const LIMIT: usize = 10_000;
 // failing in some runs and passing in others reported as flaky. `failed`, from `--failed`, runs only
 // the tests that failed when they last ran, as the package's test cache keeps them. With
 // `failOnSkip`, from `--fail-on-skip`, a test that skipped itself fails the run, so a CI job missing
-// a tool its tests need can't pass.
-export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean; showOutput: boolean; coverage?: Reporter; repeat: usize; failed: boolean; failOnSkip: boolean; shard?: { index: usize; count: usize } };
+// a tool its tests need can't pass. With `update`, from `--update`, each snapshot a test matches is
+// stored as it received it rather than compared.
+export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean; showOutput: boolean; coverage?: Reporter; repeat: usize; failed: boolean; failOnSkip: boolean; update: boolean; shard?: { index: usize; count: usize } };
 
 // Where the tests of a coverage build at `binary` leave their counts, one file per process.
 export const profilesOf = (binary: string): string => join(dirname(binary), "profiles");
+
+// Where each test of the build at `binary` finds its stored snapshots and leaves those it received,
+// in a directory named by its index.
+export const snapshotsOf = (binary: string): string => join(dirname(binary), "snapshots");
 
 // `skip` is why a test that called `skip` skipped itself; it counts as neither passed nor failed.
 export type Outcome = { passed: boolean; output: string; skip?: string };
@@ -563,17 +568,17 @@ type Event = { kind: "exit"; at: usize; code: i64 } | { kind: "timeout"; at: usi
 
 // Starts `test` in a process group of its own, noted in `running`, its output read as it runs.
 /** @throws {IoError} */
-function started(running: Mut<Set<i32>>, binary: string, test: Ref<Test>, cwd: string, at: usize, timeout: usize, seed: u64 | undefined, propSeed: u64 | undefined, counted: boolean): Running {
-  const child = (() => {
-    if (seed === undefined && propSeed === undefined && !counted) return Bun.spawn([binary, String(test.index)], { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
-    let env: { [name: string]: string } = {};
-    for (const [k, v] of Object.entries(process.env)) env[k] = v;
-    if (seed !== undefined) env["FISH_SIM_SEED"] = String(seed!);
-    if (propSeed !== undefined) env["FISH_PROP_SEED"] = String(propSeed!);
-    // Clang's profile runtime writes the counts where this says, `%p` its process id.
-    if (counted) env["LLVM_PROFILE_FILE"] = join(profilesOf(binary), "%p.profraw");
-    return Bun.spawn([binary, String(test.index)], { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
-  })();
+function started(running: Mut<Set<i32>>, binary: string, test: Ref<Test>, cwd: string, at: usize, timeout: usize, seed: u64 | undefined, propSeed: u64 | undefined, counted: boolean, update: boolean): Running {
+  let env: { [name: string]: string } = {};
+  // A run inside a test run doesn't update its snapshots unless told to itself.
+  for (const [k, v] of Object.entries(process.env)) if (k !== "FISH_SNAPSHOT_UPDATE") env[k] = v;
+  env["FISH_SNAPSHOT_DIR"] = join(snapshotsOf(binary), String(test.index));
+  if (update) env["FISH_SNAPSHOT_UPDATE"] = "1";
+  if (seed !== undefined) env["FISH_SIM_SEED"] = String(seed!);
+  if (propSeed !== undefined) env["FISH_PROP_SEED"] = String(propSeed!);
+  // Clang's profile runtime writes the counts where this says, `%p` its process id.
+  if (counted) env["LLVM_PROFILE_FILE"] = join(profilesOf(binary), "%p.profraw");
+  const child = Bun.spawn([binary, String(test.index)], { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
   const group = child.pid as i32;
   running.add(group);
   const output: Promise<[string, string]> = outputOf(new Response(child.stdout), new Response(child.stderr));
@@ -632,7 +637,7 @@ function shownLimit(ms: usize): string {
 
 // The run's defaults: the standard limit, and a test per core.
 export function runDefaults(): RunOptions {
-  return { timeout: LIMIT, jobs: availableParallelism() as usize, sim: false, seed: 1 as u64, seeds: 1, docs: true, interpret: false, showOutput: false, repeat: 1, failed: false, failOnSkip: false };
+  return { timeout: LIMIT, jobs: availableParallelism() as usize, sim: false, seed: 1 as u64, seeds: 1, docs: true, interpret: false, showOutput: false, repeat: 1, failed: false, failOnSkip: false, update: false };
 }
 
 // The exit status of a test that called `skip(reason)`, as Automake's test drivers read it.
@@ -702,7 +707,7 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
       if (done[at] !== undefined) continue;
       try {
         // Started before the push, so `flight` is lent to it only once nothing can throw.
-        const r = started(running, binary, tests[c.testAt]!, cwd, at, options.timeout, c.seed, options.propSeed, options.coverage !== undefined);
+        const r = started(running, binary, tests[c.testAt]!, cwd, at, options.timeout, c.seed, options.propSeed, options.coverage !== undefined, options.update);
         flight.push(r);
       } catch (e) {
         done[at] = { passed: false, output: `the test couldn't be run: ${e instanceof Error ? e.message : (e as IoError).message}\n` };
