@@ -346,6 +346,7 @@ export class StdCalls<H extends CodegenHost> {
     // std's __devKeep is a function the checker resolves like any other, so this comes first.
     if (e.callee.kind === "ident" && e.callee.name === "__devKeep" && this.host.tables.session.build?.dev === true) return this.futures().devKept(e);
     if (this.host.tables.memCalls.has(e)) return this.memCall(e, this.host.tables.memCalls.get(e)! === "swap");
+    if (this.host.tables.bitCalls.has(e)) return this.numbers().bitCall(e, this.host.tables.bitCalls.get(e)!);
     if (e.callee.kind === "ident" && e.callee.name === "__openapiText" && e.start >= STD_BASE) {
       const info = infoOf(this.host.file);
       return this.host.text(openapiOf(this.host.tables, info.title, info.version).document);
