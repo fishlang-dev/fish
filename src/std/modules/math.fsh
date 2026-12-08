@@ -198,3 +198,29 @@ export class Float {
 export function approxEqual(a: f64, b: f64, epsilon: f64): boolean {
   return a === b || Math.abs(a - b) <= epsilon;
 }
+
+// How formatNumber writes a number: `group` between each three integer digits, "," unless given
+// ("" for none); `decimals` digits after the point, rounded as toFixed rounds, or as many as
+// String(n) writes when not given; and `point` between the integer digits and the fraction, "."
+// unless given.
+export type FormatNumberOptions = { group?: string; decimals?: i64; point?: string };
+
+// n written for people to read, as 1,234,567.89, with no locale data: Intl.NumberFormat's grouping
+// for the separators given. NaN, the infinities and numbers String or toFixed write with an
+// exponent are written as they write them.
+export function formatNumber(n: f64, options: FormatNumberOptions = {}): string {
+  const text = options.decimals !== undefined ? n.toFixed(options.decimals!) : String(n);
+  if (!Number.isFinite(n) || text.includes("e")) return text;
+  const negative = text.startsWith("-");
+  const digits = negative ? text.slice(1) : text;
+  const dot = digits.indexOf(".");
+  const whole = dot < 0 ? digits : digits.slice(0, dot);
+  const group = options.group ?? ",";
+  let out = "";
+  for (let i: usize = 0; i < whole.length; i++) {
+    if (i > 0 && (whole.length - i) % 3 === 0) out += group;
+    out += whole[i]!;
+  }
+  if (dot >= 0) out += (options.point ?? ".") + digits.slice(dot + 1);
+  return negative ? "-" + out : out;
+}
