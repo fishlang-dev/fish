@@ -103,3 +103,60 @@ function main() throws TypeError {
   }
   console.log(f.decode([0xEF, 0xBB, 0xBF, 0x78]).length, new TextDecoder("utf-8", { fatal: true }).decode([0xEF, 0xBB, 0xBF, 0x78]));
 }
+// case: text_decoder_utf16le
+// expect: "hé🐟" utf-16le BOM+"hé🐟"
+// expect: "�A�" "A" ""
+// expect: "A" "" "🐟B" ""
+// expect: BOM+"A"
+// UTF-16LE, by either label: a leading BOM dropped unless ignoreBOM, a lone surrogate and an odd
+// last byte as U+FFFD, and a surrogate pair split across streamed chunks.
+function show(s: string): string {
+  return s.startsWith("﻿") ? "BOM+" + JSON.stringify(s.slice(1)) : JSON.stringify(s);
+}
+function main() {
+  const le: u8[] = [0xFF, 0xFE, 0x68, 0x00, 0xE9, 0x00, 0x3D, 0xD8, 0x1F, 0xDC];
+  console.log(show(new TextDecoder("utf-16le").decode(le)), new TextDecoder("utf-16").encoding, show(new TextDecoder("utf-16le", { ignoreBOM: true }).decode(le)));
+  const lone: u8[] = [0x00, 0xD8, 0x41, 0x00, 0x41];
+  const empty: u8[] = [];
+  console.log(show(new TextDecoder("utf-16le").decode(lone)), show(new TextDecoder("utf-16le").decode([0x41, 0x00])), show(new TextDecoder("utf-16le").decode(empty)));
+  const d = new TextDecoder("utf-16le");
+  const a: u8[] = [0x41, 0x00, 0x3D];
+  const b: u8[] = [0xD8, 0x1F];
+  const c: u8[] = [0xDC, 0x42, 0x00];
+  console.log(show(d.decode(a, { stream: true })), show(d.decode(b, { stream: true })), show(d.decode(c, { stream: true })), show(d.decode(empty)));
+  const twice: u8[] = [0xFF, 0xFE, 0xFF, 0xFE, 0x41, 0x00];
+  console.log(show(new TextDecoder("utf-16le").decode(twice)));
+}
+// case: text_decoder_latin1
+// expect: café €™Ÿÿ windows-1252 windows-1252 windows-1252 utf-8
+// latin1, iso-8859-1 and ascii name windows-1252, as the Encoding Standard has them, whose bytes
+// 0x80 to 0x9F are its own characters rather than C1 controls.
+function main() {
+  const w: u8[] = [0x63, 0x61, 0x66, 0xE9, 0x20, 0x80, 0x99, 0x9F, 0xFF];
+  console.log(new TextDecoder("latin1").decode(w), new TextDecoder("latin1").encoding, new TextDecoder("iso-8859-1").encoding, new TextDecoder("ascii").encoding, new TextDecoder().encoding);
+}
+// case: text_decoder_fatal_utf16le
+// expect: "hi" utf-16le true
+// expect: TypeError: The encoded data was not valid for encoding utf-16le
+// expect: TypeError: The encoded data was not valid for encoding utf-16le
+// expect: "café €" windows-1252
+// fatal refuses UTF-16LE's lone surrogates and odd last byte; windows-1252 maps every byte.
+function decoded(label: "utf-16le" | "latin1", bytes: u8[]): string {
+  try {
+    return JSON.stringify(new TextDecoder(label, { fatal: true }).decode(bytes));
+  } catch (e) {
+    return `${e.name}: ${e.message}`;
+  }
+}
+function main() {
+  const d = new TextDecoder("utf-16le", { fatal: true });
+  console.log(decoded("utf-16le", [0x68, 0x00, 0x69, 0x00]), d.encoding, d.fatal);
+  console.log(decoded("utf-16le", [0x00, 0xD8, 0x41, 0x00]));
+  console.log(decoded("utf-16le", [0x41, 0x00, 0x42]));
+  console.log(decoded("latin1", [0x63, 0x61, 0x66, 0xE9, 0x20, 0x80]), new TextDecoder("latin1", { fatal: true }).encoding);
+}
+// case: text_decoder_unknown_label
+// error: argument of type '"shift_jis"' is not assignable
+function main() {
+  console.log(new TextDecoder("shift_jis").decode([104]));
+}
