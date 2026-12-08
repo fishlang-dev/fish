@@ -10,6 +10,7 @@ static fsh_str *fsh_str_new(int64_t length) {
   s->base = NULL;
   s->units = -1;
   s->crumbs = NULL;
+  s->capacity = length;
   return s;
 }
 
@@ -87,6 +88,55 @@ fsh_str *fsh_rt_str_join(fsh_str **parts, int64_t n) {
 fsh_str *fsh_rt_str_concat(fsh_str *a, fsh_str *b) {
   fsh_str *parts[2] = { a, b };
   return fsh_rt_str_join(parts, 2);
+}
+
+// `+=` on a string: appends b to the string *slot holds. When the slot holds the only count on a
+// block, the bytes go on its end, into room it has or a block twice as big, so a loop of appends
+// takes time linear in the result; no other holder can see the change. read is the target as
+// read before the right side ran, with a count of its own, when that side might have changed it;
+// NULL when it could not.
+void fsh_rt_str_append(fsh_str **slot, fsh_str *read, fsh_str *b) {
+  fsh_str *a = *slot;
+  if (read) {
+    // The right side gave the target a new value: JavaScript appends to the one read first.
+    if (read != a) {
+      *slot = fsh_rt_str_concat(read, b);
+      fsh_rt_str_release(read);
+      fsh_rt_str_release(a);
+      return;
+    }
+    fsh_rt_str_release(read);
+  }
+  int64_t units = fsh_known_units(b);
+  FSH_OPEN(b);
+  int64_t length = 0, size = b->length, need = 0;
+  int unique = !fsh_small(a) && a->base == NULL && __atomic_load_n(&a->count, __ATOMIC_RELAXED) == 1;
+  if (unique) length = a->length;
+  // A lone high surrogate meeting a lone low one is left to the join, which makes them one character.
+  int pair = unique && size >= 3 && length >= 3 && fsh_high_at((unsigned char *)a->own + length - 3) && fsh_low_at((const unsigned char *)b->bytes);
+  if (!unique || pair || __builtin_add_overflow(length, size, &need)) {
+    *slot = fsh_rt_str_concat(a, b);
+    fsh_rt_str_release(a);
+    return;
+  }
+  units = a->units < 0 || units < 0 ? -1 : a->units + units;
+  if (need > a->capacity) {
+    fsh_str *grown = fsh_str_new(length > need / 2 ? length * 2 : need);
+    memcpy(grown->own, a->own, length);
+    memcpy(grown->own + length, b->bytes, size);
+    grown->length = need;
+    grown->units = units;
+    fsh_rt_str_release(a);
+    *slot = grown;
+    return;
+  }
+  // b may be a itself, whose first length bytes the copy leaves as they were.
+  memcpy(a->own + length, b->bytes, size);
+  a->length = need;
+  a->units = units;
+  // Breadcrumbs are sized for the units the string had.
+  fsh_rt_free(a->crumbs);
+  a->crumbs = NULL;
 }
 
 // The pieces of an array's join, gathered so they are joined once, in time linear in the result.
@@ -398,6 +448,7 @@ static fsh_str *fsh_share(fsh_str *s, int64_t a, int64_t b) {
   fsh_rt_str_retain(slice->base);
   slice->units = -1;
   slice->crumbs = NULL;
+  slice->capacity = 0;
   return slice;
 }
 

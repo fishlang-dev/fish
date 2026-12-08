@@ -767,6 +767,8 @@ export const COPYING_METHODS = new Set(["toReversed", "toSorted", "toSpliced", "
 export const CHANGING_METHODS = new Set(["shift", "unshift", "splice", "reverse", "fill", "copyWithin", "reserve", "shrinkToFit"]);
 // The methods giving an iterator over an array, as generators in the prelude.
 export const ITERATORS: Record<string, string> = { entries: "array entries", keys: "array keys", values: "array values" };
+// Searches of a sorted array, and the prelude helper each is a call of.
+export const SEARCHES: Record<string, string> = { binarySearch: "array binary search", partitionPoint: "array partition point" };
 // `u8`'s statics decoding text into bytes, and the prelude function each calls.
 export const BYTE_DECODERS: Record<string, string> = { fromBase64: "array from base64", fromHex: "array from hex" };
 // The methods encoding a `u8[]` as text, and the prelude function each calls.
@@ -791,7 +793,7 @@ export const TYPED_MEMBERS = new Set(["byteLength", "byteOffset", "buffer", "BYT
 // borrow nothing.
 export const REF_ARRAY_REFUSED = new Set(["entries", "values"]);
 export const MUT_ARRAY_ALLOWED = new Set(["push", "pop", "shift", "unshift"]);
-export const ARRAY_METHODS = new Set(["push", "pop", "sort", "at", ...Object.keys(ITERATORS), ...Object.keys(BYTE_METHODS), ...CALLBACK_METHODS, ...READING_METHODS, ...COPYING_METHODS, ...CHANGING_METHODS]);
+export const ARRAY_METHODS = new Set(["push", "pop", "sort", "at", ...Object.keys(ITERATORS), ...Object.keys(SEARCHES), ...Object.keys(BYTE_METHODS), ...CALLBACK_METHODS, ...READING_METHODS, ...COPYING_METHODS, ...CHANGING_METHODS]);
 
 // The properties and methods a string, an array, or a Map or Set has, read from the sets the
 // checks above accept, so the language server's member completion can't offer what doesn't

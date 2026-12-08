@@ -30,6 +30,17 @@ export function docText(comment: string): string {
     .trim();
 }
 
+// What a doc comment's `@deprecated` tag says of `name`: its note, the tag's text up to the next
+// tag with its lines joined, empty for a bare tag. Undefined without the tag.
+export function deprecation(name: string, doc: string | undefined): Deprecation | undefined {
+  if (doc === undefined) return undefined;
+  const tag = /(?:^|\n)[ \t]*@deprecated\b([\s\S]*?)(?=\n[ \t]*@|$)/.exec(doc!);
+  if (tag === null) return undefined;
+  return { name, note: tag[1]!.trim().split(/\s*\n\s*/).join(" ") };
+}
+
+export type Deprecation = { name: string; note: string };
+
 // The doc comment written just before `at`, with only whitespace between, or undefined.
 export function docBefore(
   src: string,

@@ -5,17 +5,19 @@
 // 4xx or 5xx is a response, not an error, and a redirect is followed unless redirect says otherwise.
 async function fetch(input: string | Request | URL, init?: RequestInit): Promise<Response> throws IoError | AbortError {
   const unix = init !== null ? init.unix : null;
-  const ca = init !== null ? init.tls?.ca ?? "" : "";
+  const ca = init !== null ? __fetchTls(init) : "";
   const keep = init !== null ? init.keepalive !== false : true;
   const jar = init !== null && init.cookieJar !== null ? init.cookieJar!.clone() : null;
   let req = __urlFetchRequest(input, init);
-  await req.__drain();
+  if (!req.__streaming()) await req.__drain();
   const to = __urlFetchAddress(req.url);
   let traced = __traceFetch(req.method.clone(), to.url.clone(), to.host.clone(), to.port);
   const parent = __traceHeader(traced);
   if (parent.length > 0) req.headers.set("traceparent", parent);
+  if (!req.headers.has("accept-encoding")) req.headers.set("accept-encoding", __fetchCodings());
   try {
-    const res = await __fetchFollow(req, unix, ca, keep, jar);
+    let res = await __fetchFollow(req, unix, ca, keep, jar);
+    __fetchDecode(res);
     __traceFetched(traced, res.status);
     return res;
   } catch (e) {
@@ -33,6 +35,8 @@ async function fetch(input: string | Request | URL, init?: RequestInit): Promise
 async function __fetchFollow(first: Request, unix: string | null, ca: string, keep: boolean, jar: CookieJar | null): Promise<Response> throws IoError | AbortError {
   let req = first;
   const url = req.url.clone();
+  // A streamed body is read as it is sent, so only a 303, which drops it, can be followed.
+  const streamed = req.__streaming();
   let hops = 0;
   while (true) {
     const to = __urlFetchAddress(req.url.clone());
@@ -54,6 +58,7 @@ async function __fetchFollow(first: Request, unix: string | null, ca: string, ke
     if (req.redirect === "manual" || (status !== 301 && status !== 302 && status !== 303 && status !== 307 && status !== 308)) return res;
     if (req.redirect === "error") throw new IoError("can't fetch '" + url + "': it redirected with a " + String(status) + ", and redirect is \"error\"");
     if (hops >= 20) throw new IoError("can't fetch '" + url + "': it redirected more than 20 times");
+    if (streamed && status !== 303) throw new IoError("can't fetch '" + url + "': it redirected with a " + String(status) + ", and its streamed body can't be sent again");
     hops++;
     let next = "";
     try {
@@ -65,7 +70,7 @@ async function __fetchFollow(first: Request, unix: string | null, ca: string, ke
     if (origin !== (there.secure ? "https " : "http ") + there.host + " " + String(there.port)) {
       for (const name of ["authorization", "cookie", "proxy-authorization"]) req.headers.delete(name);
     }
-    if (((status === 301 || status === 302) && req.method === "POST") || (status === 303 && req.method !== "GET" && req.method !== "HEAD")) {
+    if (((status === 301 || status === 302) && req.method === "POST") || (status === 303 && (streamed || (req.method !== "GET" && req.method !== "HEAD")))) {
       req.method = "GET";
       req.__setBody("");
       for (const name of ["content-encoding", "content-language", "content-location", "content-type"]) req.headers.delete(name);
@@ -77,11 +82,14 @@ async function __fetchFollow(first: Request, unix: string | null, ca: string, ke
 // fetch's exchange, once its request is whole and its URL read.
 async function __fetchOver(req: Request, to: { host: string; port: i64; secure: boolean; authority: string; path: string; url: string }, unix: string | null, ca: string, keep: boolean, proxy: __fetchProxied | null): Promise<Response> throws IoError | AbortError {
   const signal = req.signal.clone();
+  const streaming = req.__streaming();
   // A request through a proxy names the whole URL, unless it goes through a CONNECT tunnel.
-  const sent = Http1.requestBytes(req, to.authority, proxy !== null && !to.secure ? to.url.clone() : to.path.clone(), keep);
+  const sent = Http1.requestBytes(req, to.authority, proxy !== null && !to.secure ? to.url.clone() : to.path.clone(), keep, streaming);
   const via = proxy !== null ? proxy.host + " " + String(proxy.port) : "";
   const key = (to.secure ? "https " : "http ") + to.authority + " " + (unix ?? "") + " " + ca + " " + via;
-  if (keep) {
+  // A streamed body is read as it is sent, so it can't be sent again: it never goes over a kept
+  // connection, whose failure would have it retried, and takes a new one.
+  if (keep && !streaming) {
     const reused = await __fetchReused(key.clone(), sent.clone(), req.method === "HEAD", signal.clone(), to.url.clone());
     if (reused !== null) return reused;
   }
@@ -92,6 +100,9 @@ async function __fetchOver(req: Request, to: { host: string; port: i64; secure: 
   if (to.secure) {
     const chosen = await __tlsClientOffering(conn, to.host, ca, "h2,http/1.1", signal.clone());
     if (chosen === "h2") {
+      // ponytail: HTTP/2 sends a streamed body once it has all of it; DATA frames as the stream
+      // gives chunks would need Http2.exchange to take a stream.
+      if (streaming) await req.__drain();
       const reply = await Http2.exchange(conn, "https", req.method, to.authority, to.path, req.headers, req.__bytes(), signal.clone());
       let body = reply.body;
       if (req.method === "HEAD") body = [];
@@ -101,6 +112,10 @@ async function __fetchOver(req: Request, to: { host: string; port: i64; secure: 
     }
   }
   await conn.write(sent, signal.clone());
+  if (streaming) {
+    const body = req.body;
+    if (body !== null) await __fetchChunked(conn, body, signal);
+  }
   let res = await Http1.receive(conn.clone(), req.method === "HEAD", signal);
   if (keep) __fetchKeep(key, conn, res, req.method === "HEAD");
   res.url = to.url;
@@ -310,4 +325,107 @@ async function __fetchThrough(proxy: Ref<__fetchProxied>, secure: boolean, host:
   const status = parts.length >= 2 ? Http1.digits(parts[1]) : -1;
   if (status < 200 || status > 299) throw new IoError("the proxy refused a tunnel to " + target + ": " + line);
   return conn;
+
+declare function fsh_rt_zlib_run(inflating: i64, bits: i64, level: i64, memLevel: i64, strategy: i64, dictionary: Ptr<u8>, words: i64, data: Ptr<u8>, length: i64, limit: i64, result: MutPtr<i64>): Ptr<u8>;
+declare function fsh_rt_zlib_take(run: Ptr<u8>, out: MutPtr<u8>): void;
+declare function fsh_rt_brotli_run(decoding: i64, params: Ptr<i64>, count: i64, data: Ptr<u8>, length: i64, limit: i64, result: MutPtr<i64>): Ptr<u8>;
+declare function fsh_rt_brotli_take(run: Ptr<u8>, out: MutPtr<u8>): void;
+declare function fsh_rt_brotli_ready(): i64;
+
+// The codings fetch asks for when a request names none, as undici does: br only where libbrotli
+// was linked, since a program built without it can't decode br.
+function __fetchCodings(): string {
+  return unsafe { fsh_rt_brotli_ready() } === 1 ? "gzip, deflate, br" : "gzip, deflate";
+}
+
+// A response's body decoded from the codings its Content-Encoding names, the last applied first.
+// Content-Encoding and Content-Length then go, unlike the Fetch standard's, since they describe
+// bytes the body no longer holds: a server sending the response on would mislabel it. A coding
+// fetch doesn't know leaves the response as it came.
+function __fetchDecode(res: Mut<Response>): void throws IoError {
+  const named = res.headers.get("content-encoding");
+  if (named === null || res.__streamed() || res.__bytes().length === 0) return;
+  const codings = named.split(",");
+  let body = res.__bytes().clone();
+  for (let i = (codings.length as i64) - 1; i >= 0; i--) {
+    const coding = codings[i as usize].trim().toLowerCase();
+    if (coding === "" || coding === "identity") continue;
+    if (coding !== "gzip" && coding !== "x-gzip" && coding !== "deflate" && coding !== "br") return;
+    if (body.length > 0) body = __fetchDecoded(coding, body);
+  }
+  res.__setBody(body);
+  res.headers.delete("content-encoding");
+  res.headers.delete("content-length");
+}
+
+// One coding's bytes decoded whole. deflate is zlib's format, but some servers send it raw, which
+// browsers accept too.
+function __fetchDecoded(coding: string, body: Ref<u8[]>): u8[] throws IoError {
+  if (coding === "br") {
+    if (unsafe { fsh_rt_brotli_ready() } !== 1) throw new IoError("can't decode the response's br body: this program was built without libbrotli");
+    return __fetchRun(coding, -1, body);
+  }
+  if (coding !== "deflate") return __fetchRun(coding, 47, body);
+  const zlib = __fetchTry(15, body);
+  return zlib !== null ? zlib : __fetchRun(coding, -15, body);
+}
+
+// zlib's inflate with windowBits bits, or brotli's decoder for -1, over the whole body.
+function __fetchRun(coding: string, bits: i64, body: Ref<u8[]>): u8[] throws IoError {
+  const { failed, bytes } = __fetchInflate(bits, body);
+  if (failed) throw new IoError("can't decode the response's " + coding + " body: " + new TextDecoder().decode(bytes));
+  return bytes;
+}
+
+function __fetchTry(bits: i64, body: Ref<u8[]>): u8[] | null {
+  const { failed, bytes } = __fetchInflate(bits, body);
+  if (failed) return null;
+  return bytes;
+}
+
+// The decoded bytes, or the decoder's message when failed. The body is never empty here, so its
+// first element can be pointed to.
+function __fetchInflate(bits: i64, body: Ref<u8[]>): { failed: boolean; bytes: u8[] } {
+  const none: u8[] = [0 as u8];
+  const params: i64[] = [-1];
+  let result: i64[] = [0, 0, 0];
+  const done = bits === -1
+    ? unsafe { fsh_rt_brotli_run(1, ptrOf(params[0]), 0, ptrOf(body[0]), body.length as i64, 9007199254740991, mutPtrOf(result[0])) }
+    : unsafe { fsh_rt_zlib_run(1, bits, -1, 8, 0, ptrOf(none[0]), 0, ptrOf(body[0]), body.length as i64, 9007199254740991, mutPtrOf(result[0])) };
+  let out: u8[] = new Array(result[2] === 0 ? 1 : result[2]).fill(0 as u8);
+  if (bits === -1) {
+    unsafe { fsh_rt_brotli_take(done, mutPtrOf(out[0])) };
+  } else {
+    unsafe { fsh_rt_zlib_take(done, mutPtrOf(out[0])) };
+  }
+  if (result[2] === 0) out = [];
+  if (result[0] === 3) out = new TextEncoder().encode("it ends early");
+  return { failed: result[0] !== 0, bytes: out };
+}
+
+// A streamed request body sent a chunk at a time as the stream gives them, then the last, empty
+// chunk, which ends it.
+async function __fetchChunked(conn: Ref<TcpStream>, body: ReadableStream<u8[]>, signal: Ref<AbortSignal>): Promise<void> throws IoError | AbortError {
+  let chunks = body;
+  for await (const chunk of chunks) {
+    if (chunk.length === 0) continue;
+    let framed = new TextEncoder().encode(Http1.hexOf(chunk.length as i64) + "\r\n");
+    for (const b of chunk) framed.push(b);
+    framed.push(13);
+    framed.push(10);
+    await conn.write(framed, signal.clone());
+  }
+  await conn.write(new TextEncoder().encode("0\r\n\r\n"), signal.clone());
+}
+
+// fetch's TLS options as the runtime takes them: the CA certificates, then, when there is more,
+// the client's certificate, its key and "1" for insecure, each after a 0x01 byte.
+function __fetchTls(init: Ref<RequestInit>): string throws IoError {
+  const ca = init.tls?.ca ?? "";
+  const cert = init.tls?.cert ?? "";
+  const key = init.tls?.key ?? "";
+  const insecure = init.tls?.insecure ?? false;
+  if ((cert.length > 0) !== (key.length > 0)) throw new IoError("fetch's tls.cert and tls.key go together: give both for a client certificate");
+  if (cert.length === 0 && !insecure) return ca;
+  return ca + "\x01" + cert + "\x01" + key + "\x01" + (insecure ? "1" : "");
 }

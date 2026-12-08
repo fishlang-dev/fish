@@ -72,6 +72,10 @@ function equivalents(): Map<string, Equivalent> {
   m.set("@grpc/grpc-js", IN_STD("std:grpc, with messages and services as @message classes and @service interfaces"));
   add(m, ["@aws-sdk/client-s3", "@aws-sdk/s3-request-presigner"], IN_STD("std:s3's S3Client, as Bun's"));
   add(m, ["argon2", "jsonwebtoken", "jose"], IN_STD("std:auth's signJwt, verifyJwt, hashPassword and verifyPassword (and their Sync forms)"));
+  add(m, ["denque", "double-ended-queue"], IN_STD("std:collections's Deque"));
+  add(m, ["heap-js", "tinyqueue", "js-priority-queue", "fastpriorityqueue", "@datastructures-js/priority-queue"], IN_STD("std:collections's PriorityQueue"));
+  add(m, ["sorted-btree", "bintrees", "functional-red-black-tree", "@js-sdsl/ordered-map", "@js-sdsl/ordered-set"], IN_STD("std:collections's SortedMap and SortedSet"));
+  add(m, ["bitset", "fastbitset", "typedfastbitset", "bitset.js"], IN_STD("std:collections's BitSet"));
   add(m, ["bcryptjs", "bcrypt"], IN_STD("std:auth's hashPassword, which hashes with argon2id rather than bcrypt"));
   return m;
 }
