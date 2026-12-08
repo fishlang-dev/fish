@@ -545,3 +545,54 @@ async function main(): Promise<void> throws IoError | AbortError {
   const req = new Request(base, { method: "POST", body: other });
   console.log("request:", (req.headers.get("content-type") ?? "").startsWith("multipart/form-data; boundary="));
 }
+// case: fetch_stream_upload
+// expect: chunked true, length false
+// expect: first chunk before the second was made true
+// expect: body 5 hello 6  world true
+// expect: 201 done
+// A ReadableStream body goes out chunked as the stream gives it: the server sees the first chunk
+// before the stream makes the second, which it only does once the server has the first.
+async function* produce(gate: shared<{ go: Atomic<i64> }>): AsyncGenerator<u8[]> {
+  yield new TextEncoder().encode("hello");
+  while (gate.go.load() === 0) await sleep(1);
+  yield new TextEncoder().encode(" world");
+}
+
+async function readUntil(conn: Ref<TcpStream>, got: string, wanted: string): Promise<string> throws IoError | AbortError {
+  let text = got;
+  while (!text.includes(wanted)) {
+    const more = await conn.read(4096, AbortSignal.timeout(5000));
+    if (more.length === 0) break;
+    text = text + new TextDecoder().decode(more);
+  }
+  return text;
+}
+
+async function answer(listener: TcpListener, gate: shared<{ go: Atomic<i64> }>): Promise<void> {
+  try {
+    const conn = await listener.accept();
+    const first = await readUntil(conn, "", "5\r\nhello\r\n");
+    const early = gate.go.load() === 0;
+    gate.go.store(1);
+    const all = await readUntil(conn, first, "0\r\n\r\n");
+    const at = all.indexOf("\r\n\r\n");
+    const head = all.slice(0, at).toLowerCase();
+    console.log("chunked " + String(head.includes("transfer-encoding: chunked")) + ", length " + String(head.includes("content-length")));
+    console.log("first chunk before the second was made " + String(early));
+    const body = all.slice(at + 4).split("\r\n");
+    console.log("body " + body[0] + " " + body[1] + " " + body[2] + " " + body[3] + " " + String(body[4] === "0"));
+    await conn.write(new TextEncoder().encode("HTTP/1.1 201 Created\r\ncontent-length: 4\r\nconnection: close\r\n\r\ndone"), AbortSignal.timeout(5000));
+  } catch (e) {
+    console.log("server: " + e.message);
+  }
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const port = listener.port;
+  const gate = shared({ go: new Atomic(0) });
+  spawn(answer(listener, gate.clone()));
+  const res = await fetch("http://127.0.0.1:" + String(port) + "/up", { method: "POST", body: ReadableStream.from(produce(gate)), signal: AbortSignal.timeout(5000) });
+  const text = await res.text();
+  console.log(res.status, text);
+}

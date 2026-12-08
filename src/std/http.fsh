@@ -600,6 +600,11 @@ class Request {
     return this.#body;
   }
 
+  // Whether the body is a stream nothing has read, which fetch sends chunked as it comes.
+  __streaming(this: Ref<this>): boolean {
+    return this.#bytes.s.update((s) => s.length > 0);
+  }
+
   // A body given as a stream, read to its end into the bytes, as fetch sends it with a length.
   async __drain(this: Mut<this>) {
     const given = this.#bytes.s.update((s) => s.pop());
@@ -2941,7 +2946,7 @@ class Http1 {
 
   // A request's line, headers and body, as fetch sends it: the caller's headers in their order,
   // the framing and Host its own.
-  static requestBytes(req: Ref<Request>, authority: string, path: string): u8[] throws IoError {
+  static requestBytes(req: Ref<Request>, authority: string, path: string, chunked: boolean = false): u8[] throws IoError {
     if (!Http1.isToken(req.method)) throw new IoError("can't fetch '" + req.url + "': '" + req.method + "' isn't a method name");
     let text = req.method + " " + path + " HTTP/1.1\r\nhost: " + authority + "\r\n";
     let bad = "";
@@ -2953,7 +2958,8 @@ class Http1 {
     if (!req.headers.has("accept")) text = text + "accept: */*\r\n";
     if (!req.headers.has("user-agent")) text = text + "user-agent: fish\r\n";
     const size = req.__bytes().length as i64;
-    if (size > 0 || req.method === "POST" || req.method === "PUT" || req.method === "PATCH") text = text + "content-length: " + String(size) + "\r\n";
+    if (chunked) text = text + "transfer-encoding: chunked\r\n";
+    else if (size > 0 || req.method === "POST" || req.method === "PUT" || req.method === "PATCH") text = text + "content-length: " + String(size) + "\r\n";
     let out = new TextEncoder().encode(text + "connection: close\r\n\r\n");
     for (const b of req.__bytes()) out.push(b);
     return out;

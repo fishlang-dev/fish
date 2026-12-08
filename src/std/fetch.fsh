@@ -6,7 +6,7 @@ async function fetch(input: string | Request | URL, init?: RequestInit): Promise
   const unix = init !== null ? init.unix : null;
   const ca = init !== null ? init.tls?.ca ?? "" : "";
   let req = __urlFetchRequest(input, init);
-  await req.__drain();
+  if (!req.__streaming()) await req.__drain();
   const to = __urlFetchAddress(req.url);
   let traced = __traceFetch(req.method.clone(), to.url.clone(), to.host.clone(), to.port);
   const parent = __traceHeader(traced);
@@ -26,13 +26,17 @@ async function fetch(input: string | Request | URL, init?: RequestInit): Promise
 // fetch's exchange, once its request is whole and its URL read.
 async function __fetchOver(req: Request, to: { host: string; port: i64; secure: boolean; authority: string; path: string; url: string }, unix: string | null, ca: string): Promise<Response> throws IoError | AbortError {
   const signal = req.signal.clone();
-  const sent = Http1.requestBytes(req, to.authority, to.path);
+  const streaming = req.__streaming();
+  const sent = Http1.requestBytes(req, to.authority, to.path, streaming);
   let conn: TcpStream;
   if (unix !== null) conn = await TcpStream.unix(unix, signal.clone());
   else conn = await TcpStream.connect(to.host, to.port, signal.clone());
   if (to.secure) {
     const chosen = await __tlsClientOffering(conn, to.host, ca, "h2,http/1.1", signal.clone());
     if (chosen === "h2") {
+      // ponytail: HTTP/2 sends a streamed body once it has all of it; DATA frames as the stream
+      // gives chunks would need Http2.exchange to take a stream.
+      if (streaming) await req.__drain();
       const reply = await Http2.exchange(conn, "https", req.method, to.authority, to.path, req.headers, req.__bytes(), signal.clone());
       let body = reply.body;
       if (req.method === "HEAD") body = [];
@@ -42,6 +46,10 @@ async function __fetchOver(req: Request, to: { host: string; port: i64; secure: 
     }
   }
   await conn.write(sent, signal.clone());
+  if (streaming) {
+    const body = req.body;
+    if (body !== null) await __fetchChunked(conn, body, signal);
+  }
   let res = await Http1.receive(conn, req.method === "HEAD", signal);
   res.url = to.url;
   return res;
@@ -153,4 +161,19 @@ function __fetchInflate(bits: i64, body: Ref<u8[]>): { failed: boolean; bytes: u
   if (result[2] === 0) out = [];
   if (result[0] === 3) out = new TextEncoder().encode("it ends early");
   return { failed: result[0] !== 0, bytes: out };
+}
+
+// A streamed request body sent a chunk at a time as the stream gives them, then the last, empty
+// chunk, which ends it.
+async function __fetchChunked(conn: Ref<TcpStream>, body: ReadableStream<u8[]>, signal: Ref<AbortSignal>): Promise<void> throws IoError | AbortError {
+  let chunks = body;
+  for await (const chunk of chunks) {
+    if (chunk.length === 0) continue;
+    let framed = new TextEncoder().encode(Http1.hexOf(chunk.length as i64) + "\r\n");
+    for (const b of chunk) framed.push(b);
+    framed.push(13);
+    framed.push(10);
+    await conn.write(framed, signal.clone());
+  }
+  await conn.write(new TextEncoder().encode("0\r\n\r\n"), signal.clone());
 }
