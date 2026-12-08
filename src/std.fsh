@@ -262,7 +262,7 @@ export const STD_MODULES: Record<string, string> = {
   // sequence for a seed everywhere.
   random: readText("src/std/modules/random.fsh"),
   // Integer and float math beyond Math, imported as std:math: bit operations through LLVM's
-  // intrinsics.
+  // intrinsics, and gcd, lcm, isqrt, powMod and checkedPow.
   math: readText("src/std/modules/math.fsh"),
   // base32 (RFC 4648 and Crockford) and base58 text of bytes and back, imported as std:encoding.
   encoding: readText("src/std/modules/encoding.fsh"),
