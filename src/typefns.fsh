@@ -1,6 +1,6 @@
 import { CompileError } from "./diag.fsh";
 import type { Span } from "./parser.fsh";
-import { TypeSet, isNumeric, type ClassType, type Field, type Hole, type ObjectType, type ParamType, type Type, type Typing, isFloat, isInteger, type MapType } from "./typing.fsh";
+import { TypeSet, isNumeric, type ClassType, type Field, type Hole, type ObjectType, type ParamType, type Type, type Typing, type VariantType, isFloat, isInteger, type MapType } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 
 // The type parameter `t` is, or with `deep` the first anywhere in it, standing for no type yet.
@@ -603,8 +603,14 @@ function joined(a: Ref<Spelled>, b: Ref<Spelled>): Spelled {
 }
 
 // A key a Map or a Set hashes: a string or a sized integer, or a union of literals of one of
-// them, such as an enum's members. A type parameter is checked again in each instance.
+// them, such as an enum's members, or else a composite key. A type parameter is checked again in
+// each instance.
 function keyable(typing: Mut<Typing>, t: Type): boolean {
+  return simpleKey(typing, t) || compositeKey(typing, t);
+}
+
+// A key the runtime hashes from its bits alone: a string, a number, or a union of literals of one.
+export function simpleKey(typing: Mut<Typing>, t: Type): boolean {
   const lowered = typing.lower(t);
   // A key is hashed as 64 bits, which a 128-bit integer doesn't fit.
   if (lowered === "string" || isFloat(lowered) || (isInteger(lowered) && lowered !== "i128" && lowered !== "u128")) return true;
@@ -625,6 +631,58 @@ function keyable(typing: Mut<Typing>, t: Type): boolean {
   return bases.size === 1 && !bases.has("") && !bases.has("boolean");
 }
 
+// A key hashed and compared part by part: a tuple, a class or a data enum deriving Hash, or a
+// union holding one, with every part hashable.
+export function compositeKey(typing: Mut<Typing>, t: Type): boolean {
+  const lowered = typing.lower(t);
+  if (typeof lowered === "string") return false;
+  let found = composite(typing, lowered);
+  const r = typing.rec(lowered);
+  if (r.kind === "union") for (const m of r.members) found = found || composite(typing, m);
+  let seen = new TypeSet<Type>();
+  return found && hashable(typing, lowered, seen);
+}
+
+// Whether `t` is a tuple, a class or an enum's member.
+function composite(typing: Mut<Typing>, t: Type): boolean {
+  const lowered = typing.lower(t);
+  if (typeof lowered === "string") return false;
+  const k = typing.rec(lowered);
+  return k.kind === "class" || k.kind === "variant" || (k.kind === "object" && k.tuple === true);
+}
+
+// Whether every part of a value of `t` hashes: no float, which Rust doesn't hash either, since
+// NaN isn't equal to itself, and nothing JavaScript compares by identity.
+function hashable(typing: Mut<Typing>, t: Type, seen: Mut<TypeSet<Type>>): boolean {
+  const lowered = typing.lower(t);
+  if (typeof lowered === "string") return lowered === "string" || lowered === "boolean" || lowered === "null" || isInteger(lowered);
+  if (seen.has(lowered)) return true;
+  seen.add(lowered);
+  const r = typing.rec(lowered);
+  let parts: Type[] = [];
+  if (r.kind === "literal") return true;
+  else if (r.kind === "param") {
+    if (r.concrete === undefined) return true;
+    parts.push(r.concrete);
+  } else if (r.kind === "recursive") parts.push(r.of);
+  else if (r.kind === "union") {
+    if (r.unknown === true) return false;
+    for (const m of r.members) parts.push(m);
+  } else if (r.kind === "object") {
+    if (r.tuple !== true) return false;
+    for (const f of r.fields) parts.push(f.type);
+  } else if (r.kind === "class") {
+    if (r.hash !== true || r.rust !== undefined) return false;
+    if (r.base !== undefined) parts.push(r.base);
+    for (const f of r.fields) parts.push(f.type);
+  } else if (r.kind === "variant") {
+    if (!typing.hashed(lowered as VariantType)) return false;
+    for (const f of r.fields) parts.push(f.type);
+  } else return false;
+  for (const p of parts) if (!hashable(typing, p, seen)) return false;
+  return true;
+}
+
 // A closure inferred for a type parameter is compiled as its own type, so where the body holds
 // that parameter in a type argument it would need boxing the caller never did; refused there.
 /** @throws {CompileError} */
@@ -643,7 +701,11 @@ export function unboxedClosure(typing: Mut<Typing>, t: Type, at: Ref<Span>) {
 /** @throws {CompileError} */
 export function collection(typing: Mut<Typing>, key: Type, value: Type, set: boolean, at: Ref<Span>, dict?: true): MapType {
   const what = set ? "a 'Set'" : "a 'Map'";
-  if (!keyable(typing, key)) throw new CompileError("E0116", `${what} ${set ? "holds" : "is keyed by"} strings or numbers, or unions of their literals, not '${typing.show(key)}'; objects as keys aren't supported yet`, at.start, at.end);
+  if (!keyable(typing, key)) {
+    const lowered = typing.lower(key);
+    const hint = typeof lowered === "string" ? "" : "; a tuple, or a class or an enum with '@derive(Hash, Eq)', is a key when everything in it is, and a float never is";
+    throw new CompileError("E0116", `${what} ${set ? "holds" : "is keyed by"} strings or numbers, or unions of their literals, not '${typing.show(key)}'${hint}`, at.start, at.end);
+  }
   if (typing.holdsRef(value)) throw unsupported("maps of references", at);
   const lowered = typing.lower(value);
   const v = typeof lowered === "string" ? undefined : typing.rec(lowered);
