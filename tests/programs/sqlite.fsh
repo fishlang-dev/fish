@@ -599,3 +599,58 @@ async function main(): Promise<void> throws SqliteError | RowError {
   const left = await db.query<{ c: i64 }>("select count(*) as c from items");
   console.log(left[0].c);
 }
+// case: sqlite_transactions
+// expect: rolled back after: stopped
+// expect: TypeError: a savepoint's name is letters, digits and underscores, not starting with a digit, so 'a; DROP TABLE t' can't be one
+// expect: after commit: the transaction has ended; begin another with Database.begin
+// expect: inside: 1
+// expect: [ 1, 3, 5 ]
+// Database.begin's transactions: commit makes them last, a throw out of an 'await using' scope
+// rolls one back, a savepoint undoes part of one, and one dropped unfinished is rolled back as it
+// drops, so the next statement runs outside it.
+import { Database, SqliteError, RowError } from "std:sqlite";
+
+async function main(): Promise<void> throws SqliteError | RowError | TypeError {
+  const db = await Database.open(":memory:");
+  await db.exec("CREATE TABLE t (n INTEGER)");
+  {
+    await using tx = await db.begin();
+    await tx.run("INSERT INTO t VALUES (?)", [1]);
+    await tx.commit();
+  }
+  try {
+    await using tx = await db.begin();
+    await tx.run("INSERT INTO t VALUES (?)", [2]);
+    throw new TypeError("stopped");
+  } catch (e) {
+    console.log("rolled back after:", e.message);
+  }
+  {
+    await using tx = await db.begin();
+    await tx.run("INSERT INTO t VALUES (?)", [3]);
+    await tx.savepoint("a");
+    await tx.run("INSERT INTO t VALUES (?)", [4]);
+    await tx.rollbackTo("a");
+    await tx.release("a");
+    try {
+      await tx.savepoint("a; DROP TABLE t");
+    } catch (e) {
+      if (e instanceof TypeError) console.log("TypeError:", e.message);
+    }
+    await tx.commit();
+    try {
+      await tx.run("INSERT INTO t VALUES (?)", [9]);
+    } catch (e) {
+      console.log("after commit:", e.message);
+    }
+  }
+  {
+    const tx = await db.begin();
+    await tx.run("INSERT INTO t VALUES (?)", [6]);
+    const inside = await tx.query<{ n: i64 }>("SELECT n FROM t WHERE n = 6");
+    console.log("inside:", inside.length);
+  }
+  await db.run("INSERT INTO t VALUES (?)", [5]);
+  const rows = await db.query<{ n: i64 }>("SELECT n FROM t ORDER BY n");
+  console.log(rows.map((r) => r.n));
+}

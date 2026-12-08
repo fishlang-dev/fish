@@ -41,6 +41,9 @@ import { displayFixPath, fixProgram } from "./fix.fsh";
 import { benchHarnessMain, liftBenches, type Bench } from "./benches.fsh";
 import { formatReproducer, fuzzHarnessImports, fuzzHarnessMain, liftFuzz, shellQuote, type FuzzTarget } from "./fuzz.fsh";
 import { explainChecked, serveLsp, typeAt } from "./lsp.fsh";
+import { serveMcp } from "./mcp.fsh";
+import { git } from "./git.fsh";
+import { createHash } from "node:crypto";
 import { directive, fix, migrations, REJECTS, RULES, type Hit, type Imported } from "./migrate.fsh";
 import { needless, withEdits } from "./needless.fsh";
 import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, type TestKey } from "./testcache.fsh";
@@ -351,7 +354,7 @@ export function buildLibrary(session: BuildSession, file: string, out: string, k
   const name = basename(out).replace(/^lib/, "").replace(/\.(a|so|dylib)$/, "");
   const dir = mkdtempSync(join(tmpdir(), "fishc-"));
   const fish = join(dir, "fish.o");
-  const optimize = release ? "-O2" : "-O0";
+  const optimize = target.opt !== undefined ? `-O${target.opt!}` : release ? "-O2" : "-O0";
   const none: string[] = [];
   const g = debug ? ["-g"] : [...none];
   // A library is never timed, so its objects are built within a session holding only the caches.
@@ -1054,10 +1057,28 @@ function linked(session: Mut<BuildSession>, natives: Ref<Natives>, halves: Ref<{
     const prefix: string[] = debug && darwin ? [`-Wl,-oso_prefix,${dir}/`] : [];
     clang([...clangArgs(out, release, links, objects, shim, copyTarget(target), [object], cc), ...tls, ...g, ...prefix]);
     if (debug && darwin) clang(["dsymutil", `--oso-prepend-path=${dir}`, out]);
+    else if (debug && release && elf(target)) splitDebug(out);
     stageEnd(session, "link", linking);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+// Whether `target` links ELF executables: Linux's, not macOS's, Windows' or WebAssembly's.
+function elf(target: Ref<Target>): boolean {
+  const triple = target.triple !== "" ? target.triple : hostTriple() ?? "";
+  return triple !== "" && !triple.includes("-apple-") && !isWasm(triple) && !isWindows(triple);
+}
+
+// A release `-g` build's DWARF moved out of the ELF executable `out` into `out.debug`, which the
+// executable names in its .gnu_debuglink, so gdb and addr2line find it beside it, as a .dSYM is
+// found on macOS; the binary shipped carries none of it.
+/** @throws {Error | IoError} */
+function splitDebug(out: string) {
+  const tool = Bun.which("llvm-objcopy") ?? Bun.which("objcopy");
+  if (tool === null) throw new Error("fishc build: a release -g build moves its debug info into a .debug file with objcopy, which isn't on PATH; install binutils or LLVM, or build without -g");
+  clang([tool!, "--only-keep-debug", out, `${out}.debug`]);
+  clang([tool!, "--strip-debug", `--add-gnu-debuglink=${out}.debug`, out]);
 }
 
 // The backend a dev build's IR goes to when nothing chooses: `--backend` and FISH_BACKEND choose.
@@ -2502,7 +2523,8 @@ export function runtimeUnits(ir: Ref<string[]>, release: boolean, pic = false, t
   const tls = openssl === undefined ? "" : "missing" in openssl ? "-tls-missing" : "-tls";
   const name = `${js ? "runtime-js" : "runtime"}${tls}${leaks ? "-leaks" : ""}${profile === true ? "-profile" : profile === "heap" ? "-heap-profile" : ""}`;
   // A debug build's runtime checks the order Locks are taken in.
-  const source = [...(release ? none : ["#define FSH_LOCK_ORDER"]), NATIVE, ...(js ? [JS_NATIVE] : none), ...(openssl === undefined ? none : ["missing" in openssl ? tlsStub(openssl.missing) : TLS_NATIVE])].join("\n");
+  // A release build's runtime writes a crash report on a panic, naming the fishc that built it.
+  const source = [...(release ? ["#define FSH_RELEASE", `#define FSH_FISHC ${JSON.stringify(VERSION)}`] : ["#define FSH_LOCK_ORDER"]), NATIVE, ...(js ? [JS_NATIVE] : none), ...(openssl === undefined ? none : ["missing" in openssl ? tlsStub(openssl.missing) : TLS_NATIVE])].join("\n");
   const tlsFlags = openssl !== undefined && "compile" in openssl ? openssl.compile : [...none];
   const runtime: Unit = { name, args: ["-x", "c", "-", ...flags, ...tlsFlags, ...(leaks ? ["-DFSH_LEAK_SITES"] : none), ...(profile === true ? ["-DFSH_PROFILE"] : profile === "heap" ? ["-DFSH_HEAP_PROFILE"] : none)], stdin: source, inputs: js ? files(engineDir()) : none };
   const engine: Unit[] = js ? engineSources().map((source): Unit => ({ name: basename(source, ".c"), args: ["-x", "c", source, ...flags], inputs: files(engineDir()) })) : [];
@@ -2517,8 +2539,42 @@ export function runtimeUnits(ir: Ref<string[]>, release: boolean, pic = false, t
   const unicode: Unit[] = callsUnicode(ir) ? [{ name: "unicode", args: ["-x", "c", "-", ...flags], stdin: UNICODE_NATIVE, inputs: [] }] : [];
   const zones: Unit[] = callsZones(ir) ? [{ name: "zones", args: ["-x", "c", "-", ...flags], stdin: ZONES_NATIVE, inputs: [] }] : [];
   const shim = cShimLines(ir);
+  const identity: Unit[] = callsIdentity(ir) ? [{ name: "identity", args: ["-x", "c", "-", ...flags], stdin: identitySource(ir, target.package), inputs: [] }] : [];
   const c: Unit[] = shim.length > 0 ? [{ name: "cshim", args: ["-x", "c", "-", ...flags, "-w", "-fno-builtin"], stdin: ["#include <stddef.h>", "#include <stdint.h>", ...shim, ""].join("\n"), inputs: [] }] : [];
-  return [runtime, ...engine, ...zlib, ...brotli, ...sqlite, ...unicode, ...zones, ...c];
+  return [runtime, ...engine, ...zlib, ...brotli, ...sqlite, ...unicode, ...zones, ...c, ...identity];
+}
+
+// Whether the program reads process.build, whose values a unit of their own gives at link time, so
+// what changes with every commit or edit never reaches the checked program or its cached IR.
+function callsIdentity(ir: Ref<string[]>): boolean {
+  return ir.some((part) => part.includes('@"fsh_build_'));
+}
+
+// process.build's values: the version in the fish.toml at or above `dir`, the git commit `dir` is
+// checked out at, a SHA-256 of the program's IR, and the time SOURCE_DATE_EPOCH gives, only when
+// it is set, so a build stays reproducible; each empty when there is none.
+/** @throws {IoError} */
+function identitySource(ir: Ref<string[]>, dir: string | undefined): string {
+  let hash = createHash("sha256");
+  for (const part of ir) hash.update(part);
+  let version = "";
+  let commit = "";
+  if (dir !== undefined) {
+    const manifest = findManifest(dir!);
+    if (manifest !== undefined) {
+      try {
+        version = readManifest(readFileSync(manifest!, "utf8"), dirname(manifest!)).version;
+      } catch (_e) {
+        // A manifest that doesn't read gives no version; the build reports it elsewhere.
+      }
+    }
+    const head = git(dir!, "rev-parse", "HEAD");
+    if (head.exitCode === 0) commit = new TextDecoder().decode(head.stdout).trim();
+  }
+  const epoch = process.env.SOURCE_DATE_EPOCH ?? "";
+  const time = /^\d+$/.test(epoch) ? new Date((parseInt(epoch) ?? 0) * 1000).toISOString() : "";
+  const field = (name: string, value: string): string => `const char *fsh_build_${name}(void) { return ${JSON.stringify(value)}; }`;
+  return [field("version", version), field("commit", commit), field("hash", hash.digest("hex")), field("time", time), ""].join("\n");
 }
 
 // The C the module carries for its C functions taking or giving `@c` structs, which clang
@@ -2533,6 +2589,8 @@ function cShimLines(ir: Ref<string[]>): string[] {
 // its sanitizers: at -O0, clang for AArch64 misreads large aggregates passed by value to an
 // address-sanitized function, so the program would quietly do something else.
 function optimization(release: boolean, target: Ref<Target>): string[] {
+  const level = target.opt;
+  if (level !== undefined) return level === "0" && withoutGlobalIsel(false, target) ? ["-O0", "-fno-global-isel"] : [`-O${level!}`];
   if (release) return target.size === true ? ["-Oz"] : ["-O2"];
   if (target.sanitize !== undefined) return ["-O1"];
   return withoutGlobalIsel(release, target) ? ["-O0", "-fno-global-isel"] : ["-O0"];
@@ -2546,13 +2604,19 @@ function withoutGlobalIsel(release: boolean, target: Ref<Target>): boolean {
   return target.triple === "" ? process.platform === "linux" && process.arch === "arm64" : target.triple.startsWith("aarch64-unknown-linux");
 }
 
+// An ELF executable gets a GNU build ID, which a crash report names, as Mach-O gets its UUID
+// whatever the linker; not every Linux clang asks for one by default.
+function buildIdFlags(target: Ref<Target>): string[] {
+  return elf(target) ? ["-Wl,--build-id"] : [];
+}
+
 // Clang's command line for a program, its IR read from stdin unless `program` names it compiled
 // already, linked with `objects`.
 /** @throws {Error} */
 function clangArgs(out: string, release: boolean, links: string[], objects: string[], shim?: Shim, target: Target = hostTarget(), program: string[] = ["-x", "ir", "-"], cc = "clang"): string[] {
   const none: string[] = [];
   const chosen = linkerFlags(target);
-  return [cc, ...target.compile, ...target.link, ...chosen, ...reproducibleFlags(target, chosen), ...program, "-x", "none", ...objects, "-funwind-tables", ...threading(target), "-o", out, ...optimization(release, target), "-lm", ...links.map((l) => `-l${l}`), ...(shim !== undefined ? [shim.lib, ...shim.links] : none)];
+  return [cc, ...target.compile, ...target.link, ...chosen, ...reproducibleFlags(target, chosen), ...buildIdFlags(target), ...program, "-x", "none", ...objects, "-funwind-tables", ...threading(target), "-o", out, ...optimization(release, target), "-lm", ...links.map((l) => `-l${l}`), ...(shim !== undefined ? [shim.lib, ...shim.links] : none)];
 }
 
 // What runs comptime code over a checked program, every function of which is checked: the repl's
@@ -3622,6 +3686,10 @@ async function main(): Promise<void> {
     await serveLsp(Bun.argv[4]);
     return;
   }
+  if (Bun.argv.length === 3 && Bun.argv[2] === "mcp") {
+    await serveMcp();
+    return;
+  }
   // `fishc script.fsh args...`, as a `#!/usr/bin/env fishc` line runs it: every argument after the
   // file is the script's, so none of them is read as fishc's own flag.
   if (Bun.argv.length > 2 && Bun.argv[2]!.endsWith(".fsh") && existsSync(Bun.argv[2]!)) process.exit(runScript(Bun.argv[2]!, Bun.argv.slice(3)));
@@ -3666,6 +3734,7 @@ async function main(): Promise<void> {
           sbom: { type: "boolean" },
           release: { type: "boolean" },
           "release-size": { type: "boolean" },
+          opt: { type: "string" },
           "overflow-checks": { type: "boolean" },
           panic: { type: "string", default: "unwind" },
           link: { type: "string", multiple: true },
@@ -4349,6 +4418,9 @@ async function main(): Promise<void> {
   const release = values.release === true;
   const size = values["release-size"] === true;
   const leaks = values.leaks === true;
+  const opt = values.opt;
+  if (opt !== undefined && command !== "build") fail(`fishc ${command ?? ""}: '--opt' sets a build's optimization level; build with 'fishc build --opt=<level>'`);
+  if (opt !== undefined && !["0", "1", "2", "3", "s", "z"].includes(opt!)) fail(`fishc build: '--opt' takes 0, 1, 2, 3, s or z, not '${opt!}'`);
   if (size && command !== "build") fail(`fishc ${command ?? ""}: '--release=size' tunes a build's binary for size; build with 'fishc build --release=size'`);
   if (values.profile === true && values["heap-profile"] === true) fail(`fishc ${command ?? ""}: '--profile' and '--heap-profile' each instrument the program on their own; build with one of them`);
   if (values.leaks === true && values["heap-profile"] === true) fail(`fishc ${command ?? ""}: '--leaks' and '--heap-profile' each keep a header on every block; build with one of them`);
@@ -4451,7 +4523,7 @@ async function main(): Promise<void> {
     try {
       const start = performance.now();
       let looked: string[] = [];
-      const made = built(sessionFor(), target, binary, release, panic, [...links], linking(hostTarget()), leaks, values.debug === true, looked, profile);
+      const made = built(sessionFor(), target, binary, release, panic, [...links], linking({ ...hostTarget(), package: dirname(resolve(target)) }), leaks, values.debug === true, looked, profile);
       reportTimings(made.session, [...FRONT_END, "codegen", "instrument", "split", ...NATIVE_STAGES], start);
       for (const w of made.warnings) console.error(painted(w, target, readFileSync(target, "utf8"), "warning"));
       code = ranProgram(binary, programArgs);
@@ -4616,7 +4688,8 @@ async function main(): Promise<void> {
       const base = values.static === true ? staticTarget(resolved) : resolved;
       const sanitized = sanitize !== undefined;
       const sanitizing = sanitize !== undefined ? sanitizedTarget(base, sanitize) : size ? sizeTarget(base) : base;
-      const platform = linking(instrumenting ? withFlags(sanitizing, [...PGO_INSTRUMENT]) : profiles.length > 0 ? withFlags(sanitizing, pgoUse(profiles)) : sanitizing);
+      const placed: Target = { ...sanitizing, package: dirname(resolve(target!)), opt };
+      const platform = linking(instrumenting ? withFlags(placed, [...PGO_INSTRUMENT]) : profiles.length > 0 ? withFlags(placed, pgoUse(profiles)) : placed);
       // A sanitizer's report names .fsh lines only when the program carries line tables.
       const debug = values.debug === true || sanitized;
       const lambda = isLambda(platform.triple);
