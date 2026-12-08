@@ -312,3 +312,47 @@ function main() {
     console.log("unreached");
   }
 }
+// case: warn_must_use
+// expect: 5
+// expect: kept
+// warning: warn_must_use.fsh:25:3: warning[W0008]: the result of 'checked' is dropped, but '@mustUse' says to use it: a failed check is only in the result
+// warning: warn_must_use.fsh:26:3: warning[W0008]: the result of 'Counter.next' is dropped, but '@mustUse' says to use it
+// warning: warn_must_use.fsh:27:3: warning[W0008]: the 'Token' 'issue' gives is dropped, but '@mustUse' says to use it: a token unused is a leak
+// warning: warn_must_use.fsh:28:3: warning[W0008]: this new 'Token' is dropped, but '@mustUse' says to use it: a token unused is a leak
+// A used result, and one 'void' drops on purpose, warn of nothing.
+@mustUse("a failed check is only in the result")
+function checked(n: i64): boolean {
+  return n > 0;
+}
+class Counter {
+  n: i64 = 2;
+  @mustUse
+  next(this: Mut<this>): i64 {
+    this.n++;
+    return this.n;
+  }
+}
+@mustUse("a token unused is a leak")
+class Token {}
+function issue(): Token { return new Token(); }
+function main() {
+  let c = new Counter();
+  checked(1);
+  c.next();
+  issue();
+  new Token();
+  void checked(2);
+  void c.next();
+  console.log(c.next());
+  if (checked(c.next())) console.log("kept");
+}
+// case: must_use_marks_functions_and_classes
+// error: '@mustUse' marks a function, a method or a class
+@mustUse
+type Id = i64;
+function main() {}
+// case: must_use_takes_a_note
+// error: '@mustUse' takes at most a note, as in '@mustUse("why")'
+@mustUse(1)
+function f(): i64 { return 1; }
+function main() { console.log(f()); }
