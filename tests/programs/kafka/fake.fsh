@@ -1,7 +1,8 @@
 // A small Kafka broker for the test, node 0 of a one-node cluster: topics and their partitions,
 // record batches stored as produced with their offsets set, and consumer groups of one member
 // with committed offsets. "events" has three partitions, "forbidden" refuses everyone, and any
-// other topic is made with one partition when first named.
+// other topic is made with one partition when first named. Asking for "hangup"'s metadata closes
+// the connection after the answer, as a broker closes one left idle.
 type Log = { topic: string; partition: i64; batches: u8[][]; next: i64 };
 type Group = { id: string; generation: i64; offsets: Map<string, i64>; assignment: u8[] };
 type Broker = { logs: Log[]; groups: Group[]; members: i64 };
@@ -92,11 +93,13 @@ async function serving(conn: TcpStream, server: shared<Server>): Promise<void> {
       const reply = server.broker.update((b) => answer(b, key, r, server.port, body));
       if (key === 1 && reply === 0) await sleep(20);
       if (reply < 0) continue;
+      const hangup = key === 3 && reply === 1;
       let out: u8[] = [];
       put(out, 4, (body.length as i64) + 4);
       put(out, 4, id);
       for (const x of body) out.push(x);
       await conn.write(out);
+      if (hangup) return;
     }
   } catch (e) {
     return;
@@ -126,6 +129,7 @@ function answer(b: Mut<Broker>, key: i64, r: Mut<In>, port: i64, out: Mut<u8[]>)
     let topics: string[] = [];
     const n = r.int(4);
     for (let i = 0; i < n; i++) topics.push(r.string() ?? "");
+    const hangup = topics.includes("hangup");
     put(out, 4, 0);
     put(out, 4, 1);
     put(out, 4, 0);
@@ -152,7 +156,7 @@ function answer(b: Mut<Broker>, key: i64, r: Mut<In>, port: i64, out: Mut<u8[]>)
         put(out, 4, 0);
       }
     }
-    return 0;
+    return hangup ? 1 : 0;
   }
   if (key === 0) {
     r.string();
