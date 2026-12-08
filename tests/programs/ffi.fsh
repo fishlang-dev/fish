@@ -179,6 +179,36 @@ declare function* abs(n: i32): i32;
 
 function main() {}
 // error: a C function can't be a generator
+// case: ffi_last_error
+import { readFileSync } from "node:fs";
+
+declare function access(path: Ptr<u8>, mode: i32): i32;
+
+function main() {
+  console.log(lastError().code);
+  const failed = unsafe { access(cString("/no/such/fish/file"), 0) };
+  console.log(failed);
+  try {
+    readFileSync("/", "utf8");
+  } catch (e) {
+    console.log(e.code);
+  }
+  const e = lastError();
+  console.log(e.code, e.message);
+}
+// expect: E0
+// expect: -1
+// expect: EISDIR
+// expect: ENOENT No such file or directory
+// case: ffi_last_error_shadowed
+function lastError(): string {
+  return "mine";
+}
+
+function main() {
+  console.log(lastError());
+}
+// expect: mine
 // case: ffi_main
 declare function main(): void;
 // error: 'main' can't be a C function

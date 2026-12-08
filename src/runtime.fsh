@@ -59,6 +59,11 @@ export const RUNTIME = [
   "declare i32 @fsh_rt_str_ends_with(ptr, ptr, i64)",
   "declare void @fsh_rt_str_split(ptr, ptr, ptr, i64)",
   "declare ptr @fsh_rt_str_trim(ptr, i32)",
+  "declare i32 @fsh_rt_str_form(ptr, ptr)",
+  "declare ptr @fsh_uni_normalize(ptr, i32)",
+  "declare void @fsh_uni_graphemes(ptr, ptr)",
+  "declare i32 @fsh_rt_str_well_formed(ptr)",
+  "declare ptr @fsh_rt_str_to_well_formed(ptr)",
   "declare ptr @fsh_rt_str_case(ptr, i32)",
   "declare ptr @fsh_rt_str_replace(ptr, ptr, ptr)",
   "declare ptr @fsh_rt_str_pad(ptr, i64, ptr, i32, ptr)",
@@ -66,6 +71,7 @@ export const RUNTIME = [
   "declare ptr @fsh_rt_str_slice(ptr, i64, i64, i32)",
   "declare ptr @fsh_rt_str_substring(ptr, i64, i64, i32)",
   "declare void @fsh_rt_panic(ptr) noreturn cold",
+  "declare void @fsh_rt_errno_keep()",
   "declare ptr @fsh_rt_array_alloc(i64)",
   "declare ptr @fsh_rt_map_new(i64, i64, i64, i32, ptr, ptr)",
   "declare i64 @fsh_rt_map_find(ptr, i64)",
@@ -93,6 +99,11 @@ export const RUNTIME = [
   "declare ptr @fishdev_state(ptr)",
   "declare void @fishdev_keep(ptr, ptr)",
   "declare void @fsh_rt_print_begin(i32)",
+  "declare i32 @fsh_rt_print_f(i32, ptr, ...)",
+  "declare void @fsh_rt_console_group(i32)",
+  "declare void @fsh_rt_console_time(ptr)",
+  "declare void @fsh_rt_console_time_end(ptr)",
+  "declare void @fsh_rt_console_count(ptr)",
   "declare void @fsh_rt_print_end(i32)",
   "declare void @fsh_rt_free(ptr)",
   "declare void @fsh_rt_panic_bounds(ptr, i64, i64) noreturn cold",
@@ -157,6 +168,10 @@ export const RUNTIME = [
   "declare void @fsh_rt_signal_release(ptr)",
   "declare i32 @fsh_rt_signal_aborted(ptr)",
   "declare void @fsh_rt_signal_abort(ptr)",
+  "declare void @fsh_rt_signal_abort_with(ptr, ptr)",
+  "declare void @fsh_rt_abort_listen(ptr, ptr, ptr, i32)",
+  "declare ptr @fsh_rt_signal_reason(ptr)",
+  "declare ptr @fsh_rt_signal_aborted_new(ptr)",
   "declare ptr @fsh_rt_signal_timeout(i64)",
   "declare ptr @fsh_rt_signal_any(ptr, i64)",
   "declare ptr @fsh_rt_signal_shutdown()",
@@ -390,19 +405,24 @@ export interface PrintHost extends Slots {
 }
 
 // Writes text and values, joined by spaces and ending in a newline, to stdout (1) or stderr (2).
-// A value of a type with no printed form, like an object, prints as its type's name.
+// A value of a type with no printed form, like an object, prints as its type's name. In a program
+// that groups its output with `console.group`, the runtime holds each line until it ends, to
+// indent it.
 export class Printer<H extends PrintHost> {
   host: Mut<H>;
   stream: 1 | 2;
+  held: boolean;
   format: string = "";
   values: string[] = [];
 
-  constructor(host: Mut<H>, stream: 1 | 2) {
+  constructor(host: Mut<H>, stream: 1 | 2, held = false) {
     this.host = host;
     this.stream = stream;
+    this.held = held;
   }
 
-  write(this: Mut<this>, parts: (string | [string, Type])[]): void {
+  // `suffix` is text after the last part, before the newline.
+  write(this: Mut<this>, parts: (string | [string, Type])[], suffix = ""): void {
     this.host.emit(`call void @fsh_rt_print_begin(i32 ${this.stream})`);
     for (let i: usize = 0; i < parts.length; i++) {
       const part: Ref<string | [string, Type]> = parts[i]!;
@@ -410,6 +430,7 @@ export class Printer<H extends PrintHost> {
       if (typeof part === "string") this.literal(part);
       else this.piece(part[0], part[1]);
     }
+    if (suffix !== "") this.literal(suffix);
     this.format += "\n";
     this.flush();
     this.host.emit(`call void @fsh_rt_print_end(i32 ${this.stream})`);
@@ -512,7 +533,8 @@ export class Printer<H extends PrintHost> {
   flush(this: Mut<this>): void {
     if (this.format === "") return;
     const format = this.host.cString(this.format);
-    this.host.emit(this.stream === 1 ? `call i32 (ptr, ...) @printf(ptr ${format}${this.values.join("")})` : `call i32 (i32, ptr, ...) @dprintf(i32 2, ptr ${format}${this.values.join("")})`);
+    if (this.held) this.host.emit(`call i32 (i32, ptr, ...) @fsh_rt_print_f(i32 ${this.stream}, ptr ${format}${this.values.join("")})`);
+    else this.host.emit(this.stream === 1 ? `call i32 (ptr, ...) @printf(ptr ${format}${this.values.join("")})` : `call i32 (i32, ptr, ...) @dprintf(i32 2, ptr ${format}${this.values.join("")})`);
     this.format = "";
     this.values = [];
   }

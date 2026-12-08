@@ -2,6 +2,7 @@ import { CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
 import type { Declarator, Expr, ObjectProp, Pattern, PatternProp, Span, Stmt, TypeNode } from "./parser.fsh";
 import { nextId, renumberExpr } from "./nodes.fsh";
+import { awaitsBefore } from "./awaits.fsh";
 import { cloneDeclarator, cloneExpr, clonePattern, clonePatternProp, cloneStmt, cloneTypeNode, withIdExpr } from "./rebuild.fsh";
 import { assignsOwn } from "./flow.fsh";
 import { bindingKey, covers, isPath, type Facts } from "./narrow.fsh";
@@ -254,6 +255,29 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     }
   }
 
+  // In an async function, an await inside a statement's expression that can run first is awaited
+  // as a statement of its own just before it, into a constant the expression then reads, which the
+  // coroutine's frame keeps across the pause as it keeps any variable.
+  awaitsApart(this: Mut<this>, list: Mut<Stmt[]>): void {
+    if (this.host.f().async !== true) return;
+    for (let k = list.length; k > 0; k--) {
+      const i = k - 1;
+      const peeked = this.host.cx.tables.rewrites.getStmt(list[i]!.id);
+      const s: Ref<Stmt> = peeked !== undefined ? peeked : list[i]!;
+      let parts: Stmt[] = [];
+      for (const a of awaitsBefore(s)) {
+        if (this.host.cx.tables.rewrites.rewritten(a) !== undefined) continue;
+        const at = { start: a.start, end: a.end };
+        const name = `awaited ${a.id}`;
+        const init = withIdExpr(cloneExpr(a), nextId(this.host.cx.tables.ids), 0);
+        const target: Pattern = { id: nextId(this.host.cx.tables.ids), kind: "ident", name, ...at };
+        parts.push({ id: nextId(this.host.cx.tables.ids), kind: "let", keyword: "const", declarations: [{ id: nextId(this.host.cx.tables.ids), target, type: undefined, init, ...at }], ...at });
+        this.host.cx.tables.rewrites.replaceAt(a.id, { id: a.id, kind: "ident", name, ...at });
+      }
+      let at = i;
+      while (parts.length > 0) list.splice(at++ as i64, 0, parts.shift()!);
+    }
+  }
   // `let a = 1, b = a` is a declaration per name, in order, each seeing those before it. A
   // `for` head's go in a block around the loop, which scopes them as the head does.
   /** @throws {CompileError} */

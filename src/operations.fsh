@@ -572,6 +572,7 @@ export class Operations<C extends Context> {
   /** @throws {CompileError} */
   assignValue(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>): Type {
     if (this.expecting().staticWrite(e)) throw new CompileError("E0705", "a static setter gives no value, so an assignment to it can only be a statement of its own", e.start, e.end);
+    if (this.expecting().abortHandler(e)) throw new CompileError("E0801", "setting 'onabort' gives no value to use, so write it as a statement of its own", e.start, e.end);
     const op = assignedWith(e.op);
     if (e.op === "??=") throw new CompileError("E0801", "a '??=' assignment gives no value to use yet, so write it as a statement of its own", e.start, e.end);
     if (op === undefined) throw new CompileError("E0801", `operator '${e.op}' is not supported yet`, e.start, e.end);

@@ -2,6 +2,7 @@ import { inherited, isLifetime, selfTyped } from "./classes.fsh";
 import { CompileError, named } from "./diag.fsh";
 import { STD_BASE } from "./std.fsh";
 import type { Declarator, Expr, Param, Pattern, Span, Stmt } from "./parser.fsh";
+import { bindings } from "./match.fsh";
 import { nextId, renumberExpr } from "./nodes.fsh";
 import { cloneExpr, cloneParam, clonePattern, cloneStmt, cloneTypeNode } from "./rebuild.fsh";
 import { caseKey, covered, either, isPath, meet, type Facts } from "./narrow.fsh";
@@ -40,6 +41,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     const edited = this.host.cx.tables.rewrites.listIn(bodyId, owner, field);
     let list: Stmt[] = edited !== undefined ? edited.slice() : given.slice();
     this.host.separate(list);
+    this.host.awaitsApart(list);
     this.host.hoist(list);
     const before = this.host.state.facts.length;
     const writes = this.host.state.written.length;
@@ -210,10 +212,17 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
 
   /** @throws {CompileError} */
   ifStatement(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "if" }>>): Facts | undefined {
+    // A `matches` test's names live in a scope around the consequent alone.
+    const binds = s.cond.kind === "matchesPattern" && bindings(s.cond.pattern).length > 0;
+    if (binds) {
+      this.host.exprsState.bindingTest = s.cond.id;
+      this.host.pushScope(new Map<string, LocalId>());
+    }
     this.exprs().condition(s.cond);
     const proven = this.host.proves(s.cond);
     const entry = [...this.host.state.facts];
     const thenEnds = this.host.scopedAssuming(proven.yes, s.id, "then", s.then);
+    if (binds) this.host.popScope();
     const elseEnds = s.else !== undefined ? this.host.scopedAssuming(proven.no, s.id, "else", s.else!) : new Map<string, Type>();
     // A branch that never reaches its end leaves the other's facts for what follows.
     const [thenLeaves, elseLeaves] = [this.host.leaves(s.then), s.else !== undefined ? this.host.leaves(s.else) : false];
@@ -274,7 +283,8 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           }
           this.host.st.yieldable.add(cloneExpr(s.expr.value));
         }
-        if (s.expr.kind === "assign" && s.expr.value.kind === "unary" && s.expr.value.op === "await") {
+        // An await awaited first, as its own statement, is read here as the constant it went into.
+        if (s.expr.kind === "assign" && s.expr.value.kind === "unary" && s.expr.value.op === "await" && this.host.cx.tables.rewrites.rewritten(s.expr.value) === undefined) {
           // The target is found after the await resumes, so it must be one that can be.
           let root: Ref<Expr> = s.expr.target;
           while (root.kind === "member") root = objectOf(root);
@@ -284,6 +294,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           this.awaiting(s.expr.value);
         }
         this.exprs().effect(s.expr);
+        if (this.host.types().get(s.expr) === "never") this.host.cx.exhaustive.add(standIn(s));
         // A promise runs only when awaited, so one made and dropped would silently do nothing.
         const pausing = s.expr.kind === "call" && s.expr.callee.kind === "ident" && ["yieldNow", "sleep"].includes(s.expr.callee.name) && !this.host.cx.byName.has(s.expr.callee.name);
         const callee = this.host.calls().get(s.expr);
@@ -483,6 +494,10 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         // Each pass would hold a second copy of a mutable reference the array keeps.
         const looped = typeof referred === "string" ? undefined : this.host.cx.tables.typing.rec(referred);
         if (looped !== undefined && (looped.kind === "array" || looped.kind === "fixed") && this.host.cx.tables.typing.holdsMut(looped.element)) throw unsupported("'for...of' loops over arrays of mutable references", s.right);
+        if (s.mutable === true) {
+          if (looped?.kind !== "array" || s.await) throw new CompileError("E0119", `'for...of mut' lends the elements of an array, not of '${this.host.cx.tables.typing.show(referred)}'`, s.right.start, s.right.end);
+          this.exprs().lendsElements(s.right);
+        }
         const element = this.host.cx.tables.typing.iterableElement(referred);
         const object = element === undefined ? referred : this.host.cx.tables.typing.lower(referred);
         const call = element === undefined ? undefined : this.exprs().iteratorCall(s.right, object);
@@ -605,7 +620,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         if (object !== through) this.host.coercions().set(s.right, object);
         this.host.pushScope(new Map<string, LocalId>());
         const elementType = o.element;
-        const lentElement = this.host.lentElement(elementType);
+        const lentElement = s.mutable === true ? this.host.cx.tables.typing.refType(elementType, true) : this.host.lentElement(elementType);
         this.host.declare(d.target.name, lentElement, left.keyword === "let", false, { ...left }, undefined);
         this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
         this.host.scoped(s.id, "body", s.body);

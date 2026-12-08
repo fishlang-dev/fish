@@ -1728,6 +1728,7 @@ export class Interop<C extends Context> {
     if (this.typing().rec(t).which === "JsValue") return this.jsProperty(e, t);
     if (this.typing().rec(t).which === "AbortController" && e.name === "signal") return this.ctx.tables().typing.blockType("AbortSignal");
     if (this.typing().rec(t).which === "AbortSignal" && e.name === "aborted") return "boolean";
+    if (this.typing().rec(t).which === "AbortSignal" && e.name === "reason") return this.ctx.tables().typing.unionType(["string", "null"]);
     if (this.typing().rec(t).which === "TaskGroup" && e.name === "signal") return this.ctx.tables().typing.blockType("AbortSignal");
     if ((this.typing().rec(t).which === "TcpListener" || this.typing().rec(t).which === "UdpSocket") && e.name === "port") return "i64";
     throw new CompileError("E0502", `property '${shownName(e.name)}' does not exist on type '${this.typing().show(t)}'`, e.start, e.end);

@@ -5,14 +5,14 @@ import type { BinaryOp, Expr, MatchArm, ObjectProp, Param, PropertyName, Pattern
 import { bindings, literalOf, made, missing, objectFields, uncovered, type PatternTest, type Shape } from "./match.fsh";
 import { fields, interior, tagStrings } from "./resolve.fsh";
 import { EMBEDDED, LIVE, type FutureType, integerInfo, isFloat, isInteger, isNumeric, bare as bareOf, range, type DynType, type InterfaceType, type Typing } from "./typing.fsh";
-import type { Access, ArrayType, FixedType, MapType, LiteralType, Numeric, ClassType, FunctionType, ObjectType, Type } from "./typing.fsh";
+import type { Integer, Access, ArrayType, FixedType, MapType, LiteralType, Numeric, ClassType, FunctionType, ObjectType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import type { ClassId, LocalId, Local, Body, ClassInfo } from "./arenas.fsh";
 import type { Facts } from "./narrow.fsh";
 import { comparable } from "./unions.fsh";
 import { nextId, someNode } from "./nodes.fsh";
 import { cloneExpr, clonePattern, idOfExpr, rebuiltExpr, withIdExpr } from "./rebuild.fsh";
-import { BITWISE_OPERATORS, type Call, type Context, type Elements, LITERAL_OPERATORS, type PlaceRoot, type PlaceStep, type Static, assignedWith, cloneTypeNodes, computesKeys, contradicts, genericIn, hidesIn, identName, infoOf, isArray, isFixed, isMapType, isRefType, keyText, kindOf, literalKey, makesPromise, placeRoot, propName, rawTemplate, recOf, renumbered, spanned, topicEvents, variantNamed, TRIES } from "./context.fsh";
+import { BITWISE_OPERATORS, ONABORT, type Call, type Context, type Elements, LITERAL_OPERATORS, type PlaceRoot, type PlaceStep, type Static, assignedWith, cloneTypeNodes, computesKeys, contradicts, genericIn, hidesIn, identName, infoOf, isArray, isFixed, isMapType, isRefType, keyText, kindOf, literalKey, makesPromise, placeRoot, propName, rawTemplate, recOf, renumbered, spanned, topicEvents, variantNamed, TRIES } from "./context.fsh";
 
 // What an expression is expected to be where it is written, and what it gives back there: number
 // literals adapted to the type they meet, closures and enum members typed from where they go, calls'
@@ -570,7 +570,7 @@ export class Expecting<C extends Context> {
 
   /** @throws {CompileError} */
   private effectUntagged(this: Mut<this>, e: Ref<Expr>): void {
-    if ((e.kind === "assign" || e.kind === "update") && this.staticWrite(e)) {
+    if ((e.kind === "assign" || e.kind === "update") && (this.staticWrite(e) || (e.kind === "assign" && this.abortHandler(e)))) {
       const written = this.ctx.tables().rewrites.rewritten(e);
       if (written !== undefined) {
         this.effectWritten(written);
@@ -586,6 +586,8 @@ export class Expecting<C extends Context> {
       const { type } = this.ctx.call(e);
       // A parse read only to check the text still makes its value, which is then dropped.
       if (this.ctx.view().jsonCalls.get(e) === "parse") this.ctx.types().set(e, type);
+      // A call that never returns ends the statements it is in.
+      if (type === "never") this.ctx.types().set(e, type);
       // A try's lowering reads the Option it gives, and a trySend's value handed back is dropped.
       if (type !== "void" && e.callee.kind === "member" && TRIES.includes(e.callee.name)) this.ctx.types().set(e, type);
       const r = recOf(this.typing(), type);
@@ -858,7 +860,7 @@ export class Expecting<C extends Context> {
   // `None`, before it is a binding. A borrowing binding of a part that isn't Copy is a shared
   // reference to it.
   /** @throws {CompileError} */
-  private pattern(this: Mut<this>, p: Ref<Pattern>, type: Type, borrowing: boolean, noMove: boolean): void {
+  pattern(this: Mut<this>, p: Ref<Pattern>, type: Type, borrowing: boolean, noMove: boolean): void {
     const whole = recOf(this.typing(), type);
     const members: Type[] = whole?.kind === "union" ? whole.members.slice() : [type];
     const optional = members.includes("null");
@@ -912,6 +914,58 @@ export class Expecting<C extends Context> {
         if (!comparable(this.ctx.tables().typing, type, t)) throw this.neverMatches(p, type);
         { this.recordPattern(p, type, { kind: "literal", value: literalOf(p.value) }); return; }
       }
+      // `low..=high` tests an integer, or a string of one character, between its two ends.
+      case "range": {
+        const text = p.low.kind === "string";
+        if (!text && members.filter(isInteger).length > 1) {
+          throw new CompileError("E0607", `a range can't be matched against '${this.ctx.typing().show(type)}', which holds several number types; convert the value with 'as' first`, p.start, p.end);
+        }
+        const member = text ? members.find((m) => m === "string") : members.find(isInteger);
+        if (member === undefined) throw this.neverMatches(p, type);
+        const low = this.rangeEnd(p.low, text);
+        const high = this.rangeEnd(p.high, text);
+        if (low > high) throw new CompileError("E0607", "this range matches nothing, since its start is above its end", p.start, p.end);
+        if (!text) {
+          const [least, most] = range(member as Integer);
+          if (low < least || high > most) throw new CompileError("E0607", `this range reaches past what a '${this.ctx.typing().show(member)}' holds, ${least}..=${most}`, p.start, p.end);
+        }
+        { this.recordPattern(p, type, { kind: "range", member, low, high }); return; }
+      }
+      // A template tests a string's pieces, and each hole binds the text between them as a
+      // string of its own.
+      case "template": {
+        if (!members.includes("string")) throw this.neverMatches(p, type);
+        for (let k: usize = 1; k + 1 < p.quasis.length; k++) {
+          if (p.quasis[k] === "") throw new CompileError("E0607", "two holes in a template pattern need text between them, to know where one ends", p.start, p.end);
+        }
+        let holes: Pattern[] = [];
+        for (const hole of p.holes) {
+          this.pattern(hole, "string", false, false);
+          holes.push(clonePattern(hole));
+        }
+        { this.recordPattern(p, type, { kind: "template", quasis: p.quasis.slice(), holes }); return; }
+      }
+      // `n: i64` tests for the members of the matched union that are the written type, and binds
+      // the value as the union of them.
+      case "typed": {
+        const wanted = this.ctx.resolveType(p.type);
+        let held: Type[] = [];
+        for (const m of members) if (this.ctx.tables().typing.fits(m, wanted)) held.push(m);
+        if (held.length === 0) throw this.neverMatches(p, type);
+        const inner = this.ctx.tables().typing.unionType(held.slice());
+        this.pattern(p.target, inner, borrowing, noMove);
+        { this.recordPattern(p, type, { kind: "typed", held, inner, arg: clonePattern(p.target) }); return; }
+      }
+      // `code @ 400..=499` binds the whole value the pattern after `@` tests. Both binding a value
+      // that isn't Copy would move it twice, so only a borrowing match may.
+      case "at": {
+        this.pattern(p.pattern, type, borrowing, noMove);
+        if (bindings(p.pattern).length > 0 && !borrowing && !this.ctx.typing().isCopy(type)) {
+          throw new CompileError("E0607", `'${this.ctx.typing().show(type)}' isn't Copy, so it can't be bound by '@' and by names inside the pattern both; match a reference to it, or bind only one`, p.start, p.end);
+        }
+        this.pattern(p.target, type, borrowing, noMove);
+        { this.recordPattern(p, type, { kind: "at", target: clonePattern(p.target), pattern: clonePattern(p.pattern) }); return; }
+      }
       case "variant": {
         if (p.name === "Some" && optional && p.args?.length === 1) {
           const inner = this.ctx.tables().typing.unionType(members.filter((m) => m !== "null"));
@@ -924,6 +978,18 @@ export class Expecting<C extends Context> {
           { this.recordPattern(p, type, { kind: "literal", value: this.typing().rec(member).value, member }); return; }
         }
         const v = variantNamed(this.typing(), members, p.name);
+        const named = v === undefined ? this.classAmong(members, p.name) : undefined;
+        if (named !== undefined) {
+          // `Circle({ radius })` is an object pattern that tests for one class of the union.
+          const count: usize = p.args !== undefined ? p.args.length : 0;
+          if (count === 0 || (count === 1 && p.args![0]!.kind === "wildcard")) { this.recordPattern(p, type, { kind: "object", shapes: [named], fields: [] }); return; }
+          const shape = `a class pattern takes the fields it tests as one object pattern, as in '${p.name}({ x })'`;
+          if (count > 1) throw new CompileError("E0607", shape, p.start, p.end);
+          const inner: Ref<Pattern> = p.args![0]!;
+          if (inner.kind !== "object") throw new CompileError("E0607", shape, p.start, p.end);
+          const test = this.objectTest(inner, [named], type, borrowing, noMove);
+          { this.recordPattern(p, type, test); return; }
+        }
         if (v === undefined) throw this.neverMatches(p, type);
         const count: usize = p.args !== undefined ? p.args.length : 0;
         if (count !== this.typing().rec(v).fields.length) {
@@ -941,32 +1007,8 @@ export class Expecting<C extends Context> {
       // An object pattern tests the members that hold every field it names; each field's pattern
       // meets that field's type across them.
       case "object": {
-        if (p.rest !== undefined) throw unsupported("rest patterns", p.rest);
-        let keys: string[] = [];
-        for (const prop of p.props) {
-          if (typeof prop.key !== "string") throw unsupported("computed keys in patterns", prop);
-          keys.push(prop.key);
-        }
-        // A member is ruled out by a field it lacks, or by a literal field the pattern's literal
-        // contradicts, as a discriminant does.
-        let shapes: Type[] = [];
-        for (const m of members) if (this.shapeMatches(m, p, keys)) shapes.push(m);
-        if (shapes.length === 0) throw this.neverMatches(p, type);
-        let cantMove = noMove || shapes.length > 1;
-        if (!cantMove && shapes.length === 1) {
-          const lowShape = this.ctx.tables().typing.lower(shapes[0]!);
-          const lowKind = kindOf(this.typing(), lowShape);
-          if ((lowKind !== "object" && lowKind !== "class") || this.typing().disposable(lowShape)) cantMove = true;
-        }
-        let fields: [string, Pattern, Type][] = [];
-        for (let i: usize = 0; i < p.props.length; i++) {
-          let held: Type[] = [];
-          for (const m of shapes) held.push(objectFields(this.ctx.tables().typing, m as Shape).find((f) => f.name === keys[i])!.type);
-          const ft = this.ctx.tables().typing.unionType(held);
-          this.pattern(p.props[i]!.value, ft, borrowing, cantMove);
-          fields.push([keys[i]!, clonePattern(p.props[i]!.value), ft]);
-        }
-        { this.recordPattern(p, type, { kind: "object", shapes, fields }); return; }
+        const test = this.objectTest(p, members, type, borrowing, noMove);
+        { this.recordPattern(p, type, test); return; }
       }
       case "array": {
         if (p.rest !== undefined) throw unsupported("rest patterns", p.rest);
@@ -994,6 +1036,57 @@ export class Expecting<C extends Context> {
       default:
         throw unsupported(`${p.kind} patterns`, p);
     }
+  }
+
+  // A range's end: an integer, or a one-character string's code point.
+  /** @throws {CompileError} */
+  private rangeEnd(e: Ref<Expr>, text: boolean): bigint {
+    if (text && e.kind === "string" && [...e.value].length === 1) return BigInt(e.value.codePointAt(0)!);
+    if (!text && e.kind === "int") return e.value;
+    if (!text && e.kind === "unary" && e.op === "-" && e.operand.kind === "int") return -e.operand.value;
+    const wanted = text ? "a string of one character, as in 'a'..='z'" : "an integer, as in 0..=9";
+    throw new CompileError("E0607", `each end of this range must be ${wanted}`, e.start, e.end);
+  }
+
+  // What an object pattern tests among the members it may meet: those that hold every field it
+  // names, each field's pattern meeting that field's type across them.
+  /** @throws {CompileError} */
+  private objectTest(this: Mut<this>, p: Ref<Extract<Pattern, { kind: "object" }>>, members: Ref<Type[]>, type: Type, borrowing: boolean, noMove: boolean): PatternTest {
+    if (p.rest !== undefined) throw unsupported("rest patterns", p.rest);
+    let keys: string[] = [];
+    for (const prop of p.props) {
+      if (typeof prop.key !== "string") throw unsupported("computed keys in patterns", prop);
+      keys.push(prop.key);
+    }
+    // A member is ruled out by a field it lacks, or by a literal field the pattern's literal
+    // contradicts, as a discriminant does.
+    let shapes: Type[] = [];
+    for (const m of members) if (this.shapeMatches(m, p, keys)) shapes.push(m);
+    if (shapes.length === 0) throw this.neverMatches(p, type);
+    let cantMove = noMove || shapes.length > 1;
+    if (!cantMove && shapes.length === 1) {
+      const lowShape = this.ctx.tables().typing.lower(shapes[0]!);
+      const lowKind = kindOf(this.typing(), lowShape);
+      if ((lowKind !== "object" && lowKind !== "class") || this.typing().disposable(lowShape)) cantMove = true;
+    }
+    let fields: [string, Pattern, Type][] = [];
+    for (let i: usize = 0; i < p.props.length; i++) {
+      let held: Type[] = [];
+      for (const m of shapes) held.push(objectFields(this.ctx.tables().typing, m as Shape).find((f) => f.name === keys[i])!.type);
+      const ft = this.ctx.tables().typing.unionType(held);
+      this.pattern(p.props[i]!.value, ft, borrowing, cantMove);
+      fields.push([keys[i]!, clonePattern(p.props[i]!.value), ft]);
+    }
+    return { kind: "object", shapes, fields };
+  }
+
+  // The class among a type's members that a pattern names.
+  private classAmong(members: Ref<Type[]>, name: string): ClassType | undefined {
+    for (const m of members) {
+      const r = recOf(this.typing(), m);
+      if (r?.kind === "class" && (r.name === name || r.generic?.name === name)) return m as ClassType;
+    }
+    return undefined;
   }
 
   // Whether a member of a matched union can meet an object pattern: it holds every field the
@@ -1205,7 +1298,7 @@ export class Expecting<C extends Context> {
     if (locked !== undefined && this.ctx.st.counting) throw new CompileError("E0304", `an Rc's '${locked}' callback can't 'await': the value stays marked as ${locked === "read" ? "read" : "changed"} until the callback returns, and code running meanwhile would find it so; finish the ${locked}, then await`, e.start, e.end);
     if (locked !== undefined && locked !== "") throw new CompileError("E0304", `'${locked}' holds its lock while the callback runs, so the callback can't 'await': every task needing the lock would wait too; finish the ${locked}, then await`, e.start, e.end);
     if (!this.ctx.st.async || this.ctx.st.syncMain) throw new CompileError("E0301", "'await' can only be used inside an 'async' function", e.start, e.end);
-    if (!this.ctx.st.awaitable.has(e)) throw new CompileError("E0801", "'await' inside an expression isn't supported yet; give its value a name first, as in 'const x = await ...;'", e.start, e.end);
+    if (!this.ctx.st.awaitable.has(e)) throw new CompileError("E0801", "'await' isn't supported here yet: past a '&&', '||', '??', '?:' or '?.', in a loop's condition or a match, or after a call or an assignment in the same statement; give its value a name first, as in 'const x = await ...;'", e.start, e.end);
     this.ctx.tables().awaitedNow.addId(e.operand.id);
     let t = this.ctx.value(e.operand);
     // Through a bound: in an instance, the concrete method's own future; in the definition, what
@@ -1335,6 +1428,25 @@ export class Expecting<C extends Context> {
     const id = nextId(this.ctx.tables().ids);
     const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(e.object), name: `${kind} ${e.name}`, optional: false, start: e.start, end: e.end };
     return { id, kind: "call", callee, typeArgs: [], args, optional: false, start: e.start, end: e.end };
+  }
+
+  // `signal.onabort = f`, rewritten as the call that sets the handler, which the statement then
+  // checks as it does a static setter's.
+  /** @throws {CompileError} */
+  abortHandler(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>): boolean {
+    const place = this.bare(e.target);
+    if (place.kind !== "member" || place.name !== "onabort" || place.optional) return false;
+    const name = identName(place.object);
+    if (name !== undefined && (this.ctx.lookup(name, undefined) === undefined)) return false;
+    const t = this.ctx.value(place.object);
+    this.ctx.exprsState.once.add(place.object.id);
+    const r = recOf(this.typing(), t);
+    if (r?.kind !== "block" || r.which !== "AbortSignal") return false;
+    if (e.op !== "=") throw new CompileError("E0801", "'onabort' can only be set, as in 'signal.onabort = () => cleanup()'", e.start, e.end);
+    const at = { start: e.start, end: e.end };
+    const call: Call = { id: nextId(this.ctx.tables().ids), kind: "call", callee: { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(place.object), name: ONABORT, optional: false, start: at.start, end: at.end }, args: [cloneExpr(e.value)], typeArgs: [], optional: false, start: at.start, end: at.end };
+    this.become(e, call);
+    return true;
   }
 
   // `C.x = v`, `C.x += v` and `C.x++` on a static setter call it with the value to store. Whether

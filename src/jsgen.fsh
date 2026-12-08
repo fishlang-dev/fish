@@ -841,13 +841,17 @@ class JsEmitter {
         const t = this.integer(this.typeOf(a));
         parts.push(t !== undefined && t !== "bigint" && heldAs(t!) === "big" ? `$fsh.text(${text})` : text);
       }
-      const stream = callee.kind === "member" ? callee.name : "log";
-      return `console.${printStream(callee) === 1 ? "log" : stream}(${parts.join(", ")})`;
+      return `console.${callee.kind === "member" ? callee.name : "log"}(${parts.join(", ")})`;
     }
     const asserted = this.checked.tables.asserts.get(e);
     if (asserted !== undefined) {
       const message = e.args.length > 1 ? `() => ${this.value(e.args[1]!)}` : "undefined";
       return `$fsh.check(${this.expr(e.args[0]!)}, ${message}, ${JSON.stringify(asserted)}, ${this.place(e)})`;
+    }
+    const said = this.checked.tables.panics.get(e);
+    if (said !== undefined) {
+      const message = e.args.length === 0 ? JSON.stringify(said === "" ? "explicit panic" : said) : said === "" ? this.value(e.args[0]!) : `${JSON.stringify(`${said}: `)} + ${this.value(e.args[0]!)}`;
+      return `$fsh.panic(${message}, ${this.place(e)})`;
     }
     const parsed = this.checked.tables.parses.get(e);
     if (parsed !== undefined) return `$fsh.parse(${JSON.stringify(parsed)}, ${this.args(e.args)})`;

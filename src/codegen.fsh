@@ -1208,7 +1208,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   }
 
   printer(this: Mut<this>, stream: 1 | 2): Printer<Codegen> {
-    return new Printer(this, stream);
+    const held = this.tables.consoleGroups.size > 0;
+    return new Printer(this, stream, held);
   }
 
   convert(this: Mut<this>, v: string, from: Type, to: Type): string {
@@ -1900,7 +1901,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       return this.driver(part);
     }
     // The runtime keeps the program's arguments for `process.argv`.
-    if (this.inst(this.main).throws === undefined) return [this.mainHead(), "  call void @fsh_rt_args(i32 %argc, ptr %argv)", '  call void @"fsh.main"()', "  ret i32 0", "}"];
+    // A `main` giving an i32 gives the process's exit code.
+    const coded = this.inst(this.main).returns === "i32";
+    if (this.inst(this.main).throws === undefined) {
+      const call = coded ? ['  %code = call i32 @"fsh.main"()', "  ret i32 %code"] : ['  call void @"fsh.main"()', "  ret i32 0"];
+      return [this.mainHead(), "  call void @fsh_rt_args(i32 %argc, ptr %argv)", ...call, "}"];
+    }
     this.current = this.main;
     [this.allocas, this.body, this.temps, this.labels, this.block] = [[], [], 0, 0, "entry"];
     const type = this.futures().resultType(this.main);
@@ -1911,7 +1917,11 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.emit(`${failed} = extractvalue ${type} ${result}, 0`);
     this.emit(`br i1 ${failed}, label %${bad}, label %${ok}`);
     this.startBlock(ok);
-    this.emit("ret i32 0");
+    if (coded) {
+      const code = this.temp();
+      this.emit(`${code} = extractvalue ${type} ${result}, 1`);
+      this.emit(`ret i32 ${code}`);
+    } else this.emit("ret i32 0");
     this.startBlock(bad);
     this.emit(`${error} = extractvalue ${type} ${result}, 2`);
     // Output printed before the error stays ahead of it, as a panic's does.
@@ -1942,7 +1952,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.emit(`${failed} = icmp eq i32 ${outcome}, 2`);
     this.emit(`br i1 ${failed}, label %${bad}, label %${ok}`);
     this.startBlock(ok);
-    this.emit("ret i32 0");
+    if (this.tables.typing.rec(future).gives === "i32") {
+      const [given, code] = [this.temp(), this.temp()];
+      this.emit(`${given} = load ${type}, ptr ${out}`);
+      this.emit(`${code} = extractvalue ${type} ${given}, 1`);
+      this.emit(`ret i32 ${code}`);
+    } else this.emit("ret i32 0");
     this.startBlock(bad);
     this.emit(`${result} = load ${type}, ptr ${out}`);
     if (this.tables.typing.rec(future).throws !== undefined) {

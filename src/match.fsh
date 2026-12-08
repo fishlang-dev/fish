@@ -4,7 +4,7 @@ import { nextId, type Ids, type NodeMap, type NodeSet, type Rewrites, type SiteT
 import type { Expr, JsName, Pattern } from "./parser.fsh";
 import { cloneExpr, clonePattern } from "./rebuild.fsh";
 import { unsupported } from "./unsupported.fsh";
-import { isNumeric, redundantBang, type ClassType, type Field, type LiteralType, type ObjectType, type ParamType, type RecursiveType, type RefType, type Type, type VariantType, type Typing } from "./typing.fsh";
+import { isInteger, isNumeric, range, redundantBang, type Integer, type ClassType, type Field, type LiteralType, type ObjectType, type ParamType, type RecursiveType, type RefType, type Type, type VariantType, type Typing } from "./typing.fsh";
 
 // What `match` knows about patterns apart from checking expressions: what each pattern tests,
 // the names they bind, and which values of the matched type no arm covers.
@@ -27,7 +27,18 @@ export type PatternTest =
   // and for each field its name, its pattern and the field's type across those members.
   | { kind: "object"; shapes: Type[]; fields: [string, Pattern, Type][] }
   // An array of exactly this many elements, each tested by its pattern.
-  | { kind: "array"; element: Type; items: Pattern[] };
+  | { kind: "array"; element: Type; items: Pattern[] }
+  // A `member`, an integer type or `string`, from `low` to `high`, both included: the integer, or
+  // the code point of a string of one character.
+  | { kind: "range"; member: Type; low: bigint; high: bigint }
+  // A string with these pieces around its holes: each hole but the last ends where the next
+  // piece is first found, and the last ends where the final piece starts the string's end.
+  | { kind: "template"; quasis: string[]; holes: Pattern[] }
+  // The members of a union that are a written type, `held`, as one value of type `inner`, which
+  // `arg`, a name or `_`, binds.
+  | { kind: "typed"; held: Type[]; inner: Type; arg: Pattern }
+  // What `pattern` tests, with `target` binding the whole value.
+  | { kind: "at"; target: Pattern; pattern: Pattern };
 export type PatternInfo = { type: Type } & PatternTest;
 
 export type LiteralValue = string | bigint | boolean | f64 | null;
@@ -60,6 +71,10 @@ export function lowerPattern(typing: Mut<Typing>, info: PatternInfo): PatternInf
   if (info.kind === "array") return { ...info, type, element: typing.lower(info.element) };
   if (info.kind === "literal") return { ...info, type };
   if (info.kind === "or") return { ...info, type };
+  if (info.kind === "range") return { ...info, type };
+  if (info.kind === "at") return { ...info, type, target: clonePattern(info.target), pattern: clonePattern(info.pattern) };
+  if (info.kind === "typed") return { ...info, type, held: info.held.map((t) => typing.lower(t)), inner: typing.lower(info.inner), arg: clonePattern(info.arg) };
+  if (info.kind === "template") return { ...info, type, holes: info.holes.map((h) => clonePattern(h)) };
   if (info.kind === "none") return { kind: "none", type };
   return { kind: "any", type };
 }
@@ -188,9 +203,40 @@ export function bindings(p: Ref<Pattern>): Extract<Pattern, { kind: "ident" }>[]
       return p.props.flatMap((prop) => bindings(prop.value));
     case "array":
       return p.elements.flatMap((e): Extract<Pattern, { kind: "ident" }>[] => (e !== undefined ? bindings(e) : []));
+    case "template":
+      return p.holes.flatMap((h) => bindings(h));
+    case "typed":
+      return bindings(p.target);
+    case "at":
+      return [...bindings(p.target), ...bindings(p.pattern)];
     default:
       return [];
   }
+}
+
+// Where each hole of a template pattern starts and ends in `s`, in UTF-16 units, or undefined
+// when `s` doesn't match. Codegen emits the same steps.
+export function templateBounds(s: string, quasis: Ref<string[]>): [i64, i64][] | undefined {
+  const first = quasis[0]!;
+  if (!s.startsWith(first)) return undefined;
+  const holes = quasis.length - 1;
+  if (holes === 0) return s.length === first.length ? [] : undefined;
+  let out: [i64, i64][] = [];
+  let at: i64 = first.length as i64;
+  for (let k: usize = 0; k < holes; k++) {
+    const next = quasis[k + 1]!;
+    if (k + 1 === holes) {
+      const end: i64 = (s.length as i64) - (next.length as i64);
+      if (!s.endsWith(next) || end < at) return undefined;
+      out.push([at, end]);
+    } else {
+      const found = s.indexOf(next, at);
+      if (found < 0) return undefined;
+      out.push([at, found]);
+      at = found + (next.length as i64);
+    }
+  }
+  return out;
 }
 
 // The kinds of value a type has, for coverage: each literal, the empty value, each variant, or
@@ -202,6 +248,9 @@ type Case =
   | { kind: "some"; inner: Type }
   | { kind: "variant"; variant: VariantType }
   | { kind: "object"; type: Shape }
+  // The integers from `low` to `high`, between the ends of the ranges and literals a column
+  // tests, so each is wholly inside or outside every one of them.
+  | { kind: "range"; low: bigint; high: bigint }
   | { kind: "open"; type: Type };
 
 function cases(typing: Mut<Typing>, t: Type): Case[] {
@@ -264,7 +313,8 @@ export function uncovered(typing: Mut<Typing>, ids: Mut<Ids>, rows: Row[], types
     const tail = row.slice(1);
     for (const p of alternatives(row[0]!, recorded)) expanded.push([clonePattern(p), ...tail]);
   }
-  const all = cases(typing, type);
+  const ranged = isInteger(type) && expanded.some((row) => info(recorded, row[0]!).kind === "range");
+  const all = ranged ? intervals(type as Integer, expanded, recorded) : cases(typing, type);
   // A member holding the union again splits into fields of the union, without end; where no row
   // takes the column apart, every value of it is covered alike, so it needs no split.
   if (expanded.every((row) => info(recorded, row[0]!).kind === "any") && all.some((c) => c.kind === "object" && typing.kindOf(c.type) === "recursive")) {
@@ -286,6 +336,32 @@ export function uncovered(typing: Mut<Typing>, ids: Mut<Ids>, rows: Row[], types
   return undefined;
 }
 
+// An integer type's values cut at each end of the ranges and literals the first column tests.
+function intervals(t: Integer, rows: Ref<Row[]>, recorded: Ref<NodeMap<Pattern, PatternInfo>>): Case[] {
+  const [least, most] = range(t);
+  let cuts: bigint[] = [least, most + 1n];
+  const cut = (n: bigint) => {
+    if (n > least && n <= most) cuts.push(n);
+  };
+  for (const row of rows) {
+    const found = info(recorded, row[0]!);
+    if (found.kind === "range") {
+      cut(found.low);
+      cut(found.high + 1n);
+    }
+    if (found.kind === "literal" && typeof found.value === "bigint") {
+      cut(found.value);
+      cut(found.value + 1n);
+    }
+  }
+  cuts.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  let out: Case[] = [];
+  for (let i: usize = 0; i + 1 < cuts.length; i++) {
+    if (cuts[i]! < cuts[i + 1]!) out.push({ kind: "range", low: cuts[i]!, high: cuts[i + 1]! - 1n });
+  }
+  return out;
+}
+
 // What checking recorded for `p`; the wildcards made while splitting columns were never checked,
 // and match anything.
 function info(recorded: Ref<NodeMap<Pattern, PatternInfo>>, p: Ref<Pattern>): PatternInfo {
@@ -295,6 +371,7 @@ function info(recorded: Ref<NodeMap<Pattern, PatternInfo>>, p: Ref<Pattern>): Pa
 
 function alternatives(p: Ref<Pattern>, recorded: Ref<NodeMap<Pattern, PatternInfo>>): Pattern[] {
   const found = info(recorded, p);
+  if (found.kind === "at") return alternatives(found.pattern, recorded);
   if (found.kind !== "or") return [clonePattern(p)];
   let out: Pattern[] = [];
   for (const a of found.alternatives) for (const alt of alternatives(a, recorded)) out.push(clonePattern(alt));
@@ -320,7 +397,12 @@ function specialize(typing: Ref<Typing>, ids: Mut<Ids>, p: Pattern, c: Ref<Case>
     case "any":
       return wild;
     case "literal":
+      if (c.kind === "range") return c.low === c.high && c.low === found.value ? [] : undefined;
       return c.kind === "literal" && ((found.member !== undefined && c.type === found.member) || typing.rec(c.type).value === found.value) ? [] : undefined;
+    case "range":
+      return c.kind === "range" && found.low <= c.low && c.high <= found.high ? [] : undefined;
+    case "typed":
+      return typedCovers(typing, found.held, c) ? wild : undefined;
     case "none":
       return c.kind === "none" ? [] : undefined;
     case "some":
@@ -340,6 +422,29 @@ function specialize(typing: Ref<Typing>, ids: Mut<Ids>, p: Pattern, c: Ref<Case>
   }
 }
 
+// Whether a type pattern's members take in every value of a case.
+function typedCovers(typing: Ref<Typing>, held: Ref<Type[]>, c: Ref<Case>): boolean {
+  switch (c.kind) {
+    case "literal": {
+      const r = typing.rec(c.type);
+      if (held.includes(c.type) || (r.owner?.of !== undefined && held.includes(r.owner!.of!))) return true;
+      return (typeof r.value === "boolean" && held.includes("boolean")) || (typeof r.value === "string" && held.includes("string"));
+    }
+    case "none":
+      return held.includes("null");
+    case "variant":
+      return held.includes(c.variant);
+    case "object":
+      return held.includes(c.type);
+    case "open":
+      return held.includes(c.type);
+    case "range":
+      return held.some((h) => isInteger(h));
+    default:
+      return false;
+  }
+}
+
 // The fields an object pattern can test: an object's, or an instance's public ones, its bases'
 // included.
 export function objectFields(typing: Ref<Typing>, t: Shape): Field[] {
@@ -356,6 +461,8 @@ function render(typing: Mut<Typing>, c: Ref<Case>, fields: string[]): string {
       return typing.show(c.type);
     case "none":
       return "null";
+    case "range":
+      return c.low === c.high ? `${c.low}` : `${c.low}..=${c.high}`;
     case "some":
       return fields[0]!;
     case "variant":
@@ -363,6 +470,9 @@ function render(typing: Mut<Typing>, c: Ref<Case>, fields: string[]): string {
     case "object": {
       // A field left out of an object pattern matches anything, so only the telling ones show.
       const shown = objectFields(typing, c.type).flatMap((f, i): string[] => (fields[i as usize] === "_" ? [] : [`${f.name}: ${fields[i as usize]}`]));
+      // An instance is named by its class, as a class pattern names it.
+      const r = typing.rec(c.type);
+      if (r.kind === "class") return shown.length > 0 ? `${r.name}({ ${shown.join(", ")} })` : `${r.name}()`;
       return shown.length > 0 ? `{ ${shown.join(", ")} }` : "_";
     }
     default:

@@ -6,7 +6,7 @@ import type { Expr, Span } from "./parser.fsh";
 import { DYN, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
 import { copyField, copyMethod, type FutureType, type GeneratorType, type InteriorType, type SharedType, type BlockType, type DynType, type Method, type Field, type ClassType, type ObjectType, type UnionType, type Type } from "./typing.fsh";
-import { isDyn, TCP_OPTIONS, UDP_OPTIONS } from "./context.fsh";
+import { isDyn, ONABORT, TCP_OPTIONS, UDP_OPTIONS } from "./context.fsh";
 import { type CodegenHost, Hooks, declared, exprKey, isPlace, quoted, typeOwner } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
 import { Futures } from "./futures.fsh";
@@ -94,7 +94,16 @@ export class Dynamic<H extends CodegenHost> {
       return undefined;
     }
     if (callee.name === "abort") {
-      this.host.emit(`call void @fsh_rt_signal_abort(ptr ${handle})`);
+      const reason = e.args.length > 0 ? this.host.value(e.args[0]!, false) : "null";
+      this.host.emit(`call void @fsh_rt_signal_abort_with(ptr ${handle}, ptr ${reason})`);
+      return undefined;
+    }
+    if (callee.name === "addEventListener" || callee.name === ONABORT) {
+      const listener = this.transfers().owned(e.args[e.args.length - 1]!);
+      const [data, table] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${data} = extractvalue ${DYN} ${listener}, 0`);
+      this.host.emit(`${table} = extractvalue ${DYN} ${listener}, 1`);
+      this.host.emit(`call void @fsh_rt_abort_listen(ptr ${handle}, ptr ${data}, ptr ${table}, i32 ${callee.name === ONABORT ? 1 : 0})`);
       return undefined;
     }
     if (callee.name === "throwIfAborted") {
@@ -104,7 +113,10 @@ export class Dynamic<H extends CodegenHost> {
       this.host.emit(`br i1 ${yes}, label %${stop}, label %${fine}`);
       this.host.startBlock(stop);
       const part = this.host.cur().raises.get(e)!.from;
-      const abortError2 = this.host.abortError(part);
+      // Its message is the signal's reason.
+      const [why, abortError2] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${why} = call ptr @fsh_rt_signal_reason(ptr ${handle})`);
+      this.host.emit(`${abortError2} = insertvalue ${this.host.llvm(part)} zeroinitializer, ptr ${why}, 0`);
       this.host.raised(e, abortError2);
       this.host.startBlock(fine);
       return undefined;

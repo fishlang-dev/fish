@@ -297,7 +297,7 @@ test("no module that calls back into its host keeps state of its own", () => {
 // choice: it is checked with the checker from then on.
 function checkerReaches(): string[] {
   return [
-    "arenas", "ast", "bodies", "builtins", "callbacks", "calls", "check", "classes", "coercion", "compilation", "comptime", "context", "control", "css", "declarations",
+    "arenas", "ast", "awaits", "bodies", "builtins", "callbacks", "calls", "check", "classes", "coercion", "compilation", "comptime", "context", "control", "css", "declarations",
     "defaults", "destructuring", "diag", "edits", "enums", "expecting", "expressions", "flow", "generics", "ids", "interfaces", "interop", "jsx", "keys", "lexer",
     "library", "locals", "match", "moves", "narrow", "nodes", "operations", "operators", "overloads", "ownership", "parseargs", "parser", "patterns", "places", "program",
     "quote", "reads", "rebuild", "receivers", "regex", "registry", "resolve", "rust", "sizes", "sql", "std", "suggest", "typefns", "types", "typing", "unions",

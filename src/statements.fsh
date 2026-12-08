@@ -4,9 +4,9 @@ import { dropSymbol, rustClassOf } from "./rust.fsh";
 import { CompileError } from "./diag.fsh";
 import type { Expr, MatchArm, Pattern, Stmt, SwitchCase } from "./parser.fsh";
 import { ARRAY, DYN, Conversions } from "./layout.fsh";
-import { made, type PatternInfo } from "./match.fsh";
+import { bindings, made, type PatternInfo } from "./match.fsh";
 import { dispatchOf, HASHED_ARMS, i32Text, type Dispatch } from "./perfect.fsh";
-import { isLock, type FixedType, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type BlockType, type DynType, type ClassType, type ObjectType, type UnionType, type Type } from "./typing.fsh";
+import { isLock, integerInfo, type Integer, type FixedType, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type BlockType, type DynType, type ClassType, type ObjectType, type UnionType, type Type } from "./typing.fsh";
 import { CLOSING, type CodegenHost, Hooks, debugType, keyAt, literalTexts, quoted, stmtKey } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
 import { Futures } from "./futures.fsh";
@@ -545,6 +545,10 @@ export class Statements<H extends CodegenHost> {
         }
         return;
       case "if": {
+        if (s.cond.kind === "matchesPattern" && bindings(s.cond.pattern).length > 0) {
+          this.ifMatches(s);
+          return;
+        }
         const cond = this.host.value(s.cond, false);
         this.transfers().settle();
         const then = this.host.label();
@@ -1054,6 +1058,59 @@ export class Statements<H extends CodegenHost> {
     return v;
   }
 
+  // `x matches P` as a value: whether the pattern matches. A value just made is owned while it
+  // is tested, and dropped after.
+  lowerMatches(this: Mut<this>, e: Ref<Extract<Expr, { kind: "matchesPattern" }>>): string {
+    this.host.scopes.push({ transient: true, held: [] });
+    const type = this.host.valueType(e.expr);
+    let subject: string;
+    if (this.host.fresh(e.expr)) {
+      subject = this.host.value(e.expr, true);
+      const at = this.host.alloca(this.host.llvm(type));
+      this.transfers().own(at, type);
+      this.host.emit(`store ${this.host.llvm(type)} ${subject}, ptr ${at}`);
+    } else subject = this.host.value(e.expr, false);
+    const [slot, done, result] = [this.host.alloca("i1"), this.host.label(), this.host.temp()];
+    this.host.emit(`store i1 false, ptr ${slot}`);
+    this.tested(e.pattern, subject, done);
+    this.host.emit(`store i1 true, ptr ${slot}`);
+    this.host.emit(`br label %${done}`);
+    this.host.startBlock(done);
+    this.host.emit(`${result} = load i1, ptr ${slot}`);
+    this.transfers().drop(this.host.scopes.length - 1);
+    this.host.scopes.pop();
+    return result;
+  }
+
+
+  // `if (x matches P) A else B` with names in P: the place is tested where it lives, and the
+  // names point into it while A runs, as a match arm's do.
+  ifMatches(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "if" }>>): void {
+    const e: Ref<Expr> = s.cond;
+    if (e.kind !== "matchesPattern") return;
+    const subject = this.host.value(e.expr, false);
+    const type = this.host.valueType(e.expr);
+    const at = this.host.lendable(e.expr, false) && !this.host.cur().coercions.has(e.expr) && this.host.stored(e.expr) === type ? this.host.address(e.expr) : undefined;
+    const [then, end] = [this.host.label(), this.host.label()];
+    const otherwise = s.else !== undefined ? this.host.label() : end;
+    this.tested(e.pattern, subject, otherwise);
+    this.host.emit(`br label %${then}`);
+    this.host.startBlock(then);
+    this.host.scopes.push({ transient: true, held: [] });
+    this.bindAll(e.pattern, subject, at, false);
+    this.transfers().scoped(s.then);
+    this.transfers().drop(this.host.scopes.length - 1);
+    this.host.scopes.pop();
+    this.host.emit(`br label %${end}`);
+    if (s.else !== undefined) {
+      this.host.startBlock(otherwise);
+      this.transfers().scoped(s.else);
+      this.host.emit(`br label %${end}`);
+    }
+    this.host.startBlock(end);
+  }
+
+
   // A pipe over a value: the value lives in the topic's slot while the right side runs, and is
   // dropped after it unless the right side moved it out.
   lowerPipe(this: Mut<this>, e: Ref<Extract<Expr, { kind: "pipe" }>>, wanted: boolean): string | undefined {
@@ -1161,6 +1218,56 @@ export class Statements<H extends CodegenHost> {
         }
         return;
       }
+      case "range": {
+        if (union !== undefined) {
+          const member: Type[] = [info.member];
+          const holds4 = new Conversions(this.host).holds(v, union, member);
+          pass(this.host, holds4);
+        }
+        const x = union !== undefined ? this.host.convert(v, info.type, info.member) : v;
+        let width = "i64";
+        let signed = true;
+        let point = x;
+        if (info.member === "string") {
+          // One character: a code point, in as many UTF-16 units as it takes.
+          const [units, wide, want, one] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+          point = this.host.temp();
+          this.host.emit(`${point} = call i64 @fsh_rt_str_code_point_at(ptr ${x}, i64 0)`);
+          this.host.emit(`${units} = call i64 @fsh_rt_str_units(ptr ${x})`);
+          this.host.emit(`${wide} = icmp sgt i64 ${point}, 65535`);
+          this.host.emit(`${want} = select i1 ${wide}, i64 2, i64 1`);
+          this.host.emit(`${one} = icmp eq i64 ${units}, ${want}`);
+          pass(this.host, one);
+        } else {
+          width = this.host.llvm(info.member);
+          signed = integerInfo(info.member as Integer).signed;
+        }
+        const [above, below, within] = [this.host.temp(), this.host.temp(), this.host.temp()];
+        this.host.emit(`${above} = icmp ${signed ? "sge" : "uge"} ${width} ${point}, ${info.low}`);
+        this.host.emit(`${below} = icmp ${signed ? "sle" : "ule"} ${width} ${point}, ${info.high}`);
+        this.host.emit(`${within} = and i1 ${above}, ${below}`);
+        pass(this.host, within);
+        return;
+      }
+      case "at":
+        this.tested(info.pattern, v, no);
+        return;
+      case "typed": {
+        if (info.inner === info.type) return;
+        const holds6 = new Conversions(this.host).holds(v, union!, info.held);
+        pass(this.host, holds6);
+        return;
+      }
+      case "template": {
+        if (union !== undefined) {
+          const strings: Type[] = ["string"];
+          const holds5 = new Conversions(this.host).holds(v, union, strings);
+          pass(this.host, holds5);
+        }
+        const text = union !== undefined ? this.host.convert(v, info.type, "string") : v;
+        this.templateScan(text, info.quasis, no);
+        return;
+      }
       case "array": {
         const [length, data, same] = [this.host.temp(), this.host.temp(), this.host.temp()];
         this.host.emit(`${length} = extractvalue ${ARRAY} ${v}, 1`);
@@ -1258,6 +1365,47 @@ export class Statements<H extends CodegenHost> {
       }
       return;
     }
+    if (info.kind === "at") {
+      this.bindAll(info.pattern, v, at, move);
+      this.bindAll(info.target, v, at, move);
+      return;
+    }
+    if (info.kind === "typed") {
+      if (info.inner === info.type) {
+        this.bindAll(info.arg, v, at, move);
+        return;
+      }
+      const converted = this.host.convert(v, info.type, info.inner);
+      // One member keeps its place as the union's payload; several are moved into a slot of
+      // their own, as a multi-member Option's are.
+      if (info.held.length === 1) {
+        const innerAt = (at !== undefined && at !== "") ? this.partAt(this.host.llvm(info.type), at, 1) : undefined;
+        this.bindAll(info.arg, converted, innerAt, move && innerAt !== undefined);
+      } else if (move && (at !== undefined && at !== "") && this.host.needsDrop(info.inner)) {
+        const innerAt = this.host.alloca(this.host.llvm(info.inner));
+        this.transfers().own(innerAt, info.inner);
+        this.host.emit(`store ${this.host.llvm(info.inner)} ${converted}, ptr ${innerAt}`);
+        this.host.emit(`store ${this.host.llvm(info.type)} zeroinitializer, ptr ${at}`);
+        this.bindAll(info.arg, converted, innerAt, true);
+      } else {
+        this.bindAll(info.arg, converted, undefined, false);
+      }
+      return;
+    }
+    if (info.kind === "template") {
+      const text = info.type !== "string" ? this.host.convert(v, info.type, "string") : v;
+      const bounds = this.templateScan(text, info.quasis, undefined);
+      for (let k: usize = 0; k < info.holes.length; k++) {
+        const hole: Ref<Pattern> = info.holes[k]!;
+        if (hole.kind !== "ident") continue;
+        // The text is a string of its own, which the binding takes.
+        const [part, slot] = [this.host.temp(), this.host.alloca("ptr")];
+        this.host.emit(`${part} = call ptr @fsh_rt_str_slice(ptr ${text}, i64 ${bounds[k]![0]}, i64 ${bounds[k]![1]}, i32 1)`);
+        this.host.emit(`store ptr ${part}, ptr ${slot}`);
+        this.bindAll(hole, part, slot, true);
+      }
+      return;
+    }
     if (info.kind === "array") {
       const data = this.host.temp();
       this.host.emit(`${data} = extractvalue ${ARRAY} ${v}, 0`);
@@ -1290,6 +1438,63 @@ export class Statements<H extends CodegenHost> {
     }
   }
 
+  // Where each hole of a template pattern starts and ends in `text`, as `templateBounds` finds
+  // them; with `no`, each test that fails goes there.
+  templateScan(this: Mut<this>, text: string, quasis: Ref<string[]>, no: string | undefined): [string, string][] {
+    const check = (cg: Mut<H>, condition: string) => {
+      if (no === undefined) return;
+      const ok = cg.label();
+      cg.emit(`br i1 ${condition}, label %${ok}, label %${no}`);
+      cg.startBlock(ok);
+    };
+    const flag = (cg: Mut<H>, call: string) => {
+      const [raw, set] = [cg.temp(), cg.temp()];
+      cg.emit(`${raw} = call i32 ${call}`);
+      cg.emit(`${set} = icmp ne i32 ${raw}, 0`);
+      return set;
+    };
+    const length = this.host.units(text);
+    const first = quasis[0]!;
+    if (first !== "") {
+      const call = `@fsh_rt_str_starts_with(ptr ${text}, ptr ${this.host.text(first)}, i64 0)`;
+      const starts = flag(this.host, call);
+      check(this.host, starts);
+    }
+    const holes = quasis.length - 1;
+    let out: [string, string][] = [];
+    if (holes === 0) {
+      const same = this.host.temp();
+      this.host.emit(`${same} = icmp eq i64 ${length}, ${first.length}`);
+      check(this.host, same);
+      return out;
+    }
+    let at = `${first.length}`;
+    for (let k: usize = 0; k < holes; k++) {
+      const next = quasis[k + 1]!;
+      if (k + 1 === holes) {
+        const [end, after] = [this.host.temp(), this.host.temp()];
+        this.host.emit(`${end} = sub i64 ${length}, ${next.length}`);
+        this.host.emit(`${after} = icmp sge i64 ${end}, ${at}`);
+        check(this.host, after);
+        if (next !== "") {
+          const call = `@fsh_rt_str_ends_with(ptr ${text}, ptr ${this.host.text(next)}, i64 ${length})`;
+          const ends = flag(this.host, call);
+          check(this.host, ends);
+        }
+        out.push([at, end]);
+      } else {
+        const [found, seen, past] = [this.host.temp(), this.host.temp(), this.host.temp()];
+        const piece = this.host.text(next);
+        this.host.emit(`${found} = call i64 @fsh_rt_str_index_of(ptr ${text}, ptr ${piece}, i64 ${at})`);
+        this.host.emit(`${seen} = icmp sge i64 ${found}, 0`);
+        check(this.host, seen);
+        this.host.emit(`${past} = add i64 ${found}, ${next.length}`);
+        out.push([at, found]);
+        at = past;
+      }
+    }
+    return out;
+  }
   // What an object pattern meets once its member is known: its one shape, or the union of them.
   shapeOf(this: Mut<this>, info: Ref<Extract<PatternInfo, { kind: "object" }>>): Type {
     return info.shapes.length === 1 ? info.shapes[0]! : this.host.tables.typing.unionType([...info.shapes]);

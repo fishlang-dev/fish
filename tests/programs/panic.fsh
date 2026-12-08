@@ -242,3 +242,92 @@ function boom(n: i64): i64 { const big: i64 = 9223372036854775807; return big + 
 function take(p: string | i64, n: i64): i64 { return n }
 function main() { const s = "s" + 1; take(s + "u", boom(1)) }
 // panic: attempt to add with overflow
+// case: panic_explicit
+function main() {
+  const n = 3;
+  console.log("before");
+  panic("boom " + n);
+}
+// expect: before
+// stderr: panicked at panic_explicit.fsh:4:3:
+// stderr: boom 3
+// panic: boom 3
+// case: panic_todo
+function later(n: i64): i64 {
+  if (n > 0) return n;
+  todo();
+}
+function main() {
+  console.log(later(2));
+  console.log(later(0));
+}
+// expect: 2
+// stderr: panicked at panic_todo.fsh:3:3:
+// stderr: not yet implemented
+// panic: not yet implemented
+// case: panic_todo_message
+function main() {
+  todo("negative numbers");
+}
+// stderr: not yet implemented: negative numbers
+// panic: not yet implemented: negative numbers
+// case: panic_unreachable
+type Shape = { kind: "circle"; r: i64 } | { kind: "square"; side: i64 };
+function area(s: Shape): i64 {
+  if (s.kind === "circle") return s.r * s.r * 3;
+  if (s.kind === "square") return s.side * s.side;
+  unreachable();
+}
+function main() {
+  console.log(area({ kind: "square", side: 2 }));
+  const k: i64 = 7;
+  if (k > 5) unreachable("k is " + k);
+}
+// expect: 4
+// stderr: internal error: entered unreachable code: k is 7
+// panic: internal error: entered unreachable code: k is 7
+// case: panic_unreachable_bare
+function main() {
+  unreachable();
+}
+// stderr: panicked at panic_unreachable_bare.fsh:2:3:
+// stderr: internal error: entered unreachable code
+// panic: internal error: entered unreachable code
+// case: panic_as_value
+function half(n: i64): i64 {
+  const h: i64 = n % 2 === 0 ? n / 2 : panic("odd: " + n);
+  return h;
+}
+function main() {
+  console.log(half(8));
+  console.log(half(3));
+}
+// expect: 4
+// panic: odd: 3
+// case: panic_shadowed
+function panic(why: string): void {
+  console.log("not really: " + why);
+}
+function todo(): i64 {
+  return 1;
+}
+function main() {
+  panic("fine");
+  console.log(todo());
+}
+// expect: not really: fine
+// expect: 1
+// case: panic_message_string
+function main() {
+  panic(5);  // error: a panic's message is a string
+}
+// case: panic_ends_paths
+function pick(n: i64): string {
+  if (n === 1) return "one";
+  process.exit(0);
+}
+function main() {
+  console.log(pick(1));
+  console.log(pick(2));
+}
+// expect: one

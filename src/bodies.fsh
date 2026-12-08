@@ -81,6 +81,7 @@ export interface BodyHost<X extends CheckerHost> extends Context {
   // `for` head's go in a block around the loop, which scopes them as the head does.
   /** @throws {CompileError} */
   separate(this: Mut<this>, list: Mut<Stmt[]>): void;
+  awaitsApart(this: Mut<this>, list: Mut<Stmt[]>): void;
   // Checks a list of statements in order. What an `if` that leaves early proves holds for
   // the statements after it, and so does what an assignment sets. Gives the type each binding
   // the list writes has at its end.
@@ -587,11 +588,9 @@ export function timersRunAsync(ids: Mut<Ids>, written: Mut<Stmt[]>, timerMains: 
   let returnType: TypeNode | undefined = undefined;
   if (main.returnType !== undefined) {
     const returns = cloneTypeNode(main.returnType!);
-    if (returns.kind === "ref" && returns.name === "void") {
-      const start = returns.start;
-      const end = returns.end;
-      returnType = { id: nextId(ids), kind: "ref", name: "Promise", args: [returns], start, end };
-    } else returnType = returns;
+    const start = returns.start;
+    const end = returns.end;
+    returnType = { id: nextId(ids), kind: "ref", name: "Promise", args: [returns], start, end };
   }
   let rewrites = new Rewrites();
   timerMains.add(rewrites.replaceFunc(main, { ...main, async: true, returnType }));

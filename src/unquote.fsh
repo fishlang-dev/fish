@@ -213,6 +213,8 @@ export function unquoteExpr(ids: Mut<Ids>, v: Ref<Value>): Expr {
       return unquoteExpr_satisfies(ids, v);
     case "matches":
       return unquoteExpr_matches(ids, v);
+    case "matchesPattern":
+      return unquoteExpr_matchesPattern(ids, v);
     case "assertion":
       return unquoteExpr_assertion(ids, v);
   }
@@ -394,6 +396,14 @@ export function unquotePattern(ids: Mut<Ids>, v: Ref<Value>): Pattern {
       return unquotePattern_wildcard(ids, v);
     case "literal":
       return unquotePattern_literal(ids, v);
+    case "range":
+      return unquotePattern_range(ids, v);
+    case "template":
+      return unquotePattern_template(ids, v);
+    case "typed":
+      return unquotePattern_typed(ids, v);
+    case "at":
+      return unquotePattern_at(ids, v);
     case "variant":
       return unquotePattern_variant(ids, v);
     case "or":
@@ -419,12 +429,12 @@ export function unquoteSpecifier(ids: Mut<Ids>, v: Ref<Value>): Specifier {
 
 /** @throws {Error} */
 export function unquoteEnumMember(ids: Mut<Ids>, v: Ref<Value>): EnumMember {
-  return { start: count(field(v, "start")), end: count(field(v, "end")), name: text(field(v, "name")), init: absent(field(v, "init")) ? undefined : unquoteExpr(ids, field(v, "init")), payload: absent(field(v, "payload")) ? undefined : itemsOf(field(v, "payload")).map((x129): TypeNode => unquoteTypeNode(ids, x129)), id: nextId(ids) };
+  return { start: count(field(v, "start")), end: count(field(v, "end")), name: text(field(v, "name")), init: absent(field(v, "init")) ? undefined : unquoteExpr(ids, field(v, "init")), payload: absent(field(v, "payload")) ? undefined : itemsOf(field(v, "payload")).map((x131): TypeNode => unquoteTypeNode(ids, x131)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 export function unquoteSwitchCase(ids: Mut<Ids>, v: Ref<Value>): SwitchCase {
-  return { start: count(field(v, "start")), end: count(field(v, "end")), test: absent(field(v, "test")) ? undefined : unquoteExpr(ids, field(v, "test")), body: itemsOf(field(v, "body")).map((x130): Stmt => unquoteStmt(ids, x130)), id: nextId(ids) };
+  return { start: count(field(v, "start")), end: count(field(v, "end")), test: absent(field(v, "test")) ? undefined : unquoteExpr(ids, field(v, "test")), body: itemsOf(field(v, "body")).map((x132): Stmt => unquoteStmt(ids, x132)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
@@ -434,7 +444,7 @@ export function unquoteDeclarator(ids: Mut<Ids>, v: Ref<Value>): Declarator {
 
 /** @throws {Error} */
 export function unquoteTypeParam(ids: Mut<Ids>, v: Ref<Value>): TypeParam {
-  return { start: count(field(v, "start")), end: count(field(v, "end")), name: text(field(v, "name")), constraint: absent(field(v, "constraint")) ? undefined : unquoteTypeNode(ids, field(v, "constraint")), default: absent(field(v, "default")) ? undefined : unquoteTypeNode(ids, field(v, "default")), modifiers: itemsOf(field(v, "modifiers")).map((x131): "const" | "in" | "out" => word9(x131)), id: nextId(ids) };
+  return { start: count(field(v, "start")), end: count(field(v, "end")), name: text(field(v, "name")), constraint: absent(field(v, "constraint")) ? undefined : unquoteTypeNode(ids, field(v, "constraint")), default: absent(field(v, "default")) ? undefined : unquoteTypeNode(ids, field(v, "default")), modifiers: itemsOf(field(v, "modifiers")).map((x133): "const" | "in" | "out" => word9(x133)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
@@ -459,7 +469,7 @@ export function unquoteInterface(ids: Mut<Ids>, v: Ref<Value>): Interface {
 
 /** @throws {Error} */
 export function unquoteJsName(ids: Mut<Ids>, v: Ref<Value>): JsName {
-  return { module: text(field(v, "module")), package: count(field(v, "package")), name: text(field(v, "name")), const: absent(field(v, "const")) ? undefined : true as const, overloads: absent(field(v, "overloads")) ? undefined : itemsOf(field(v, "overloads")).map((x132): Func => unquoteFunc(ids, x132)) };
+  return { module: text(field(v, "module")), package: count(field(v, "package")), name: text(field(v, "name")), const: absent(field(v, "const")) ? undefined : true as const, overloads: absent(field(v, "overloads")) ? undefined : itemsOf(field(v, "overloads")).map((x134): Func => unquoteFunc(ids, x134)) };
 }
 
 /** @throws {Error} */
@@ -474,7 +484,7 @@ export function unquoteFunc(ids: Mut<Ids>, v: Ref<Value>): Func {
 
 /** @throws {Error} */
 function unquoteUnion0(ids: Mut<Ids>, v: Ref<Value>): Expr | Stmt[] {
-  if (isItems(v)) return itemsOf(v).map((x133): Stmt => unquoteStmt(ids, x133));
+  if (isItems(v)) return itemsOf(v).map((x135): Stmt => unquoteStmt(ids, x135));
   return unquoteExpr(ids, v);
 }
 
@@ -564,6 +574,14 @@ function unquoteUnion1(ids: Mut<Ids>, v: Ref<Value>): Stmt | Pattern {
       return unquotePattern_wildcard(ids, v);
     case "literal":
       return unquotePattern_literal(ids, v);
+    case "range":
+      return unquotePattern_range(ids, v);
+    case "template":
+      return unquotePattern_template(ids, v);
+    case "typed":
+      return unquotePattern_typed(ids, v);
+    case "at":
+      return unquotePattern_at(ids, v);
     case "variant":
       return unquotePattern_variant(ids, v);
     case "or":
@@ -670,6 +688,8 @@ function unquoteUnion3(ids: Mut<Ids>, v: Ref<Value>): Expr | Extract<Stmt, { kin
       return unquoteExpr_satisfies(ids, v);
     case "matches":
       return unquoteExpr_matches(ids, v);
+    case "matchesPattern":
+      return unquoteExpr_matchesPattern(ids, v);
     case "assertion":
       return unquoteExpr_assertion(ids, v);
     case "block":
@@ -984,6 +1004,11 @@ function unquoteExpr_matches(ids: Mut<Ids>, v: Ref<Value>): Extract<Expr, { kind
 }
 
 /** @throws {Error} */
+function unquoteExpr_matchesPattern(ids: Mut<Ids>, v: Ref<Value>): Extract<Expr, { kind: "matchesPattern" }> {
+  return { kind: "matchesPattern", start: count(field(v, "start")), end: count(field(v, "end")), expr: unquoteExpr(ids, field(v, "expr")), pattern: unquotePattern(ids, field(v, "pattern")), id: nextId(ids) };
+}
+
+/** @throws {Error} */
 function unquoteExpr_assertion(ids: Mut<Ids>, v: Ref<Value>): Extract<Expr, { kind: "assertion" }> {
   return { kind: "assertion", start: count(field(v, "start")), end: count(field(v, "end")), type: unquoteTypeNode(ids, field(v, "type")), expr: unquoteExpr(ids, field(v, "expr")), id: nextId(ids) };
 }
@@ -1055,12 +1080,12 @@ function unquoteStmt_for(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: "f
 
 /** @throws {Error} */
 function unquoteStmt_forIn(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: "forIn" | "forOf" }> {
-  return { kind: "forIn", start: count(field(v, "start")), end: count(field(v, "end")), await: flag(field(v, "await")), left: unquoteUnion1(ids, field(v, "left")), right: unquoteExpr(ids, field(v, "right")), body: itemsOf(field(v, "body")).map((x45): Stmt => unquoteStmt(ids, x45)), id: nextId(ids) };
+  return { kind: "forIn", start: count(field(v, "start")), end: count(field(v, "end")), await: flag(field(v, "await")), mutable: absent(field(v, "mutable")) ? undefined : true as const, left: unquoteUnion1(ids, field(v, "left")), right: unquoteExpr(ids, field(v, "right")), body: itemsOf(field(v, "body")).map((x45): Stmt => unquoteStmt(ids, x45)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquoteStmt_forOf(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: "forIn" | "forOf" }> {
-  return { kind: "forOf", start: count(field(v, "start")), end: count(field(v, "end")), await: flag(field(v, "await")), left: unquoteUnion1(ids, field(v, "left")), right: unquoteExpr(ids, field(v, "right")), body: itemsOf(field(v, "body")).map((x46): Stmt => unquoteStmt(ids, x46)), id: nextId(ids) };
+  return { kind: "forOf", start: count(field(v, "start")), end: count(field(v, "end")), await: flag(field(v, "await")), mutable: absent(field(v, "mutable")) ? undefined : true as const, left: unquoteUnion1(ids, field(v, "left")), right: unquoteExpr(ids, field(v, "right")), body: itemsOf(field(v, "body")).map((x46): Stmt => unquoteStmt(ids, x46)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
@@ -1299,13 +1324,33 @@ function unquotePattern_literal(ids: Mut<Ids>, v: Ref<Value>): Extract<Pattern, 
 }
 
 /** @throws {Error} */
+function unquotePattern_range(ids: Mut<Ids>, v: Ref<Value>): Extract<Pattern, { kind: "range" }> {
+  return { kind: "range", start: count(field(v, "start")), end: count(field(v, "end")), low: unquoteExpr(ids, field(v, "low")), high: unquoteExpr(ids, field(v, "high")), id: nextId(ids) };
+}
+
+/** @throws {Error} */
+function unquotePattern_template(ids: Mut<Ids>, v: Ref<Value>): Extract<Pattern, { kind: "template" }> {
+  return { kind: "template", start: count(field(v, "start")), end: count(field(v, "end")), quasis: itemsOf(field(v, "quasis")).map((x127): string => text(x127)), holes: itemsOf(field(v, "holes")).map((x128): Pattern => unquotePattern(ids, x128)), id: nextId(ids) };
+}
+
+/** @throws {Error} */
+function unquotePattern_typed(ids: Mut<Ids>, v: Ref<Value>): Extract<Pattern, { kind: "typed" }> {
+  return { kind: "typed", start: count(field(v, "start")), end: count(field(v, "end")), target: unquotePattern(ids, field(v, "target")), type: unquoteTypeNode(ids, field(v, "type")), id: nextId(ids) };
+}
+
+/** @throws {Error} */
+function unquotePattern_at(ids: Mut<Ids>, v: Ref<Value>): Extract<Pattern, { kind: "at" }> {
+  return { kind: "at", start: count(field(v, "start")), end: count(field(v, "end")), target: unquotePattern(ids, field(v, "target")), pattern: unquotePattern(ids, field(v, "pattern")), id: nextId(ids) };
+}
+
+/** @throws {Error} */
 function unquotePattern_variant(ids: Mut<Ids>, v: Ref<Value>): Extract<Pattern, { kind: "variant" }> {
-  return { kind: "variant", start: count(field(v, "start")), end: count(field(v, "end")), name: text(field(v, "name")), args: absent(field(v, "args")) ? undefined : itemsOf(field(v, "args")).map((x127): Pattern => unquotePattern(ids, x127)), id: nextId(ids) };
+  return { kind: "variant", start: count(field(v, "start")), end: count(field(v, "end")), name: text(field(v, "name")), args: absent(field(v, "args")) ? undefined : itemsOf(field(v, "args")).map((x129): Pattern => unquotePattern(ids, x129)), id: nextId(ids) };
 }
 
 /** @throws {Error} */
 function unquotePattern_or(ids: Mut<Ids>, v: Ref<Value>): Extract<Pattern, { kind: "or" }> {
-  return { kind: "or", start: count(field(v, "start")), end: count(field(v, "end")), patterns: itemsOf(field(v, "patterns")).map((x128): Pattern => unquotePattern(ids, x128)), id: nextId(ids) };
+  return { kind: "or", start: count(field(v, "start")), end: count(field(v, "end")), patterns: itemsOf(field(v, "patterns")).map((x130): Pattern => unquotePattern(ids, x130)), id: nextId(ids) };
 }
 
 /** @throws {Error} */

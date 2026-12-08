@@ -63,6 +63,7 @@ type AstExpr =
   | { start: i64; end: i64; kind: "as"; expr: AstExpr; type: AstType }
   | { start: i64; end: i64; kind: "satisfies"; expr: AstExpr; type: AstType }
   | { start: i64; end: i64; kind: "matches"; expr: AstExpr; type: AstType }
+  | { start: i64; end: i64; kind: "matchesPattern"; expr: AstExpr; pattern: AstPattern }
   | { start: i64; end: i64; kind: "assertion"; type: AstType; expr: AstExpr };
 type AstStmt =
   | { start: i64; end: i64; kind: "expr"; expr: AstExpr }
@@ -78,8 +79,8 @@ type AstStmt =
   | { start: i64; end: i64; kind: "throw"; value: AstExpr }
   | { start: i64; end: i64; kind: "try"; block: AstStmt[]; param: AstPattern | null; paramType: AstType | null; handler: AstStmt[] | null; finalizer: AstStmt[] | null }
   | { start: i64; end: i64; kind: "for"; init: AstStmt | null; test: AstExpr | null; update: AstExpr | null; body: AstStmt[] }
-  | { start: i64; end: i64; kind: "forIn"; await: boolean; left: AstStmt | AstPattern; right: AstExpr; body: AstStmt[] }
-  | { start: i64; end: i64; kind: "forOf"; await: boolean; left: AstStmt | AstPattern; right: AstExpr; body: AstStmt[] }
+  | { start: i64; end: i64; kind: "forIn"; await: boolean; mutable?: true; left: AstStmt | AstPattern; right: AstExpr; body: AstStmt[] }
+  | { start: i64; end: i64; kind: "forOf"; await: boolean; mutable?: true; left: AstStmt | AstPattern; right: AstExpr; body: AstStmt[] }
   | { start: i64; end: i64; kind: "block"; body: AstStmt[] }
   | { start: i64; end: i64; kind: "empty" }
   | { start: i64; end: i64; kind: "debugger" }
@@ -141,6 +142,10 @@ type AstPattern =
   | { start: i64; end: i64; kind: "expr"; expr: AstExpr }
   | { start: i64; end: i64; kind: "wildcard" }
   | { start: i64; end: i64; kind: "literal"; value: AstExpr }
+  | { start: i64; end: i64; kind: "range"; low: AstExpr; high: AstExpr }
+  | { start: i64; end: i64; kind: "template"; quasis: string[]; holes: AstPattern[] }
+  | { start: i64; end: i64; kind: "typed"; target: AstPattern; type: AstType }
+  | { start: i64; end: i64; kind: "at"; target: AstPattern; pattern: AstPattern }
   | { start: i64; end: i64; kind: "variant"; name: string; args: AstPattern[] | null }
   | { start: i64; end: i64; kind: "or"; patterns: AstPattern[] };
 type AstMatchArm =

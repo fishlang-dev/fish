@@ -519,6 +519,8 @@ export class Evaluation<H extends CodegenHost> {
         return this.statements().yielded(e, true);
       case "match":
         return this.statements().lowerMatch(e, true)!;
+      case "matchesPattern":
+        return this.statements().lowerMatches(e);
       case "unsafe":
         return this.host.value(e.expr, true);
       case "pipe":

@@ -335,3 +335,71 @@ function main() {
   let a = 0;
   const x = (a++, a);
 }
+// case: for_of_mut
+type Counter = { name: string; count: i64 };
+function main() {
+  let items: Counter[] = [{ name: "a", count: 1 }, { name: "b", count: 2 }];
+  for (const x of mut items) x.count++;
+  for (const x of mut items) x.name += "!";
+  console.log(items[0]!.name, items[0]!.count, items[1]!.name, items[1]!.count);
+  let nums = [1, 2, 3];
+  for (const n of mut nums) n *= 10;
+  console.log(nums.join(","));
+}
+// expect: a! 2 b! 3
+// expect: 10,20,30
+// case: for_of_mut_field
+class Team {
+  scores: i64[] = [1, 2];
+  bump(this: Mut<this>) {
+    for (const s of mut this.scores) s += 1;
+  }
+}
+function main() {
+  let t = new Team();
+  t.bump();
+  console.log(t.scores.join(","));
+}
+// expect: 2,3
+// case: for_of_mut_through_param
+function zero(xs: Mut<i64[]>) {
+  for (const x of mut xs) x = 0;
+}
+function main() {
+  let xs = [4, 5];
+  zero(xs);
+  console.log(xs.join(","));
+}
+// expect: 0,0
+// case: for_of_mut_name
+function main() {
+  const mut = [1, 2];
+  for (const x of mut) console.log(x);
+}
+// expect: 1
+// expect: 2
+// case: for_of_mut_const
+function main() {
+  const xs = [1, 2];
+  for (const x of mut xs) x += 1;  // error: cannot mutably borrow the elements of
+}
+// case: for_of_mut_shared_ref
+function bump(xs: Ref<i64[]>) {
+  for (const x of mut xs) x += 1;  // error: shared reference
+}
+function main() {
+  bump([1]);
+}
+// case: for_of_mut_borrowed
+function main() {
+  let xs = [1, 2];
+  for (const x of mut xs) {
+    console.log(xs.length);  // error: a 'for...of' loop is changing 'xs'
+    x += 1;
+  }
+}
+// case: for_of_mut_string
+function main() {
+  let s = "ab";
+  for (const c of mut s) console.log(c);  // error: 'for...of mut' lends the elements of an array
+}

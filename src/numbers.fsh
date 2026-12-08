@@ -557,6 +557,33 @@ export class Numbers<H extends CodegenHost> {
     return undefined;
   }
 
+  // `panic`, `todo` or `unreachable`: a panic at the call, saying `said` and then the message,
+  // which is made only now. Nothing runs after it, so it stands for any value.
+  explicitPanic(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, said: string): string {
+    if (e.args.length > 0) {
+      const mark = this.host.pending.length;
+      let message = this.transfers().owned(e.args[0]!);
+      this.transfers().settle(mark);
+      if (said !== "") {
+        const prefix = this.host.text(`${said}: `);
+        const joined = this.host.concat(prefix, message);
+        this.host.emit(`call void @fsh_rt_str_release(ptr ${message})`);
+        message = joined;
+      }
+      const line = `call void @fsh_rt_panic_assert(ptr ${this.host.panicAt({ start: e.start, end: e.end })}, ptr ${message})`;
+      this.transfers().unwinding(line);
+    } else {
+      const panicPlace = this.host.where({ start: e.start, end: e.end });
+      const line2 = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${panicPlace}:\n${said === "" ? "explicit panic" : said}\n`)})`;
+      this.transfers().unwinding(line2);
+    }
+    this.host.emit("unreachable");
+    const after = this.host.label();
+    this.host.startBlock(after);
+    return "undef";
+  }
+
+
   // A number parsed by the runtime, or null where JavaScript would give NaN.
   parseCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, name: "parseInt" | "parseFloat" | "Number"): string {
     const number: Type = name === "parseInt" ? "i64" : "f64";

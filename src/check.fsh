@@ -896,7 +896,8 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
   // The targets some `break` leaves, and the loops some `continue` repeats.
   broken: NodeSet<Stmt>;
   continued: NodeSet<Stmt>;
-  // The switches whose cases cover every value of what they test.
+  // The switches whose cases cover every value of what they test, and the expression statements
+  // giving `never`: those control never passes.
   exhaustive: NodeSet<Stmt>;
   inProgress: Set<InstanceId>;
   nextLocal: usize;
@@ -1952,7 +1953,8 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
       const mainInstance = this.instanceOf(mainId);
       const started = this.tables.arenas.instanceOf(mainInstance).returns;
       const future = this.recOf(started);
-      if ((future !== undefined && future.kind === "future" ? future.gives : started) !== "void") throw new CompileError("E0405", "main() can't return a value yet", main.start, main.end);
+      const gives = future !== undefined && future.kind === "future" ? future.gives : started;
+      if (gives !== "void" && gives !== "i32") throw new CompileError("E0405", "main() returns nothing or an i32 exit code; annotate it `main(): i32`", main.start, main.end);
     }
     if (this.library) {
       let exported: BodyId[] = [];
@@ -5787,6 +5789,11 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   separate(this: Mut<this>, list: Mut<Stmt[]>): void {
     this.destructuring().separate(list);
   }
+
+  awaitsApart(this: Mut<this>, list: Mut<Stmt[]>): void {
+    this.destructuring().awaitsApart(list);
+  }
+
 
   /** @throws {CompileError} */
   statements(this: Mut<this>, owner: usize, field: string, given: Ref<Stmt[]>, top: boolean): Facts {

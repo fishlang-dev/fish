@@ -259,6 +259,15 @@ export class Cells<H extends CodegenHost> {
       this.host.emit(`${port} = call i64 @fsh_rt_tcp_port(ptr ${handle})`);
       return port;
     }
+    if (e.name === "reason") {
+      const [raw, none, made] = [this.host.temp(), this.host.temp(), this.host.temp()];
+      this.host.emit(`${raw} = call ptr @fsh_rt_signal_reason(ptr ${handle})`);
+      this.host.emit(`${none} = icmp eq ptr ${raw}, null`);
+      const option = this.host.tables.typing.unionType(["string", "null"]);
+      const line = `${made} = select i1 ${none}, ${this.host.llvm(option)} ${this.host.convert("zeroinitializer", "null", option)}, ${this.host.llvm(option)} ${this.host.convert(raw, "string", option)}`;
+      this.host.emit(line);
+      return made;
+    }
     const [aborted, yes] = [this.host.temp(), this.host.temp()];
     this.host.emit(`${aborted} = call i32 @fsh_rt_signal_aborted(ptr ${handle})`);
     this.host.emit(`${yes} = icmp ne i32 ${aborted}, 0`);

@@ -318,6 +318,17 @@ class IoError {
   path: string | null = null;
   constructor(message: string) { this.message = message; }
 }
+declare function fsh_rt_last_error(code: MutPtr<u8>, codeSize: i64, text: MutPtr<u8>, textSize: i64): i64;
+// The errno the program's last C call left on this thread, kept as that call returned: strerror's
+// words, and its name as Node gives it.
+function lastError(): IoError {
+  let code: u8[] = new Array(32).fill(0 as u8);
+  let text: u8[] = new Array(200).fill(0 as u8);
+  unsafe { fsh_rt_last_error(mutPtrOf(code[0]), 32, mutPtrOf(text[0]), 200) };
+  let e = new IoError(unsafe { fromCString(ptrOf(text[0])) });
+  e.code = unsafe { fromCString(ptrOf(code[0])) };
+  return e;
+}
 class JsonError { message: string; constructor(message: string) { this.message = message; } }
 interface ErrorLike { name: string; message: string; }
 type ErrorOptions = { cause?: Dyn<ErrorLike> };

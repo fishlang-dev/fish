@@ -99,6 +99,9 @@ export type Expr = Span & Id & (
   | { kind: "as" | "satisfies"; expr: Expr; type: TypeNode }
   // `s matches T`: whether the string is one of a template literal type's, narrowing it to T.
   | { kind: "matches"; expr: Expr; type: TypeNode }
+  // `s matches { tag: "a", x }`: whether a match pattern matches, its names bound in the
+  // consequent of the `if` it is the condition of.
+  | { kind: "matchesPattern"; expr: Expr; pattern: Pattern }
   // `<T>x`
   | { kind: "assertion"; type: TypeNode; expr: Expr }
 );
@@ -120,7 +123,8 @@ export type Stmt = Span & Id & (
   // `init` is a declaration or an expression.
   | { kind: "for"; init: Stmt | undefined; test: Expr | undefined; update: Expr | undefined; body: Stmt[] }
   // `left` is a declaration without an initializer, or an assignment target.
-  | { kind: "forIn" | "forOf"; await: boolean; left: Stmt | Pattern; right: Expr; body: Stmt[] }
+  // `mutable`: `for (const x of mut xs)`, each element lent as a `Mut`.
+  | { kind: "forIn" | "forOf"; await: boolean; mutable?: true; left: Stmt | Pattern; right: Expr; body: Stmt[] }
   | { kind: "block"; body: Stmt[] }
   | { kind: "empty" }
   | { kind: "debugger" }
@@ -251,6 +255,16 @@ export type Pattern = Span & Id & (
   | { kind: "wildcard" }
   // A string, number, bigint, boolean or null literal, or a negated number.
   | { kind: "literal"; value: Expr }
+  // `low..=high`: an integer, or a one-character string, between two literals, both included.
+  | { kind: "range"; low: Expr; high: Expr }
+  // `` `get ${path}` ``: a string with these pieces around its holes, each hole a name binding
+  // the text there, or `_`.
+  | { kind: "template"; quasis: string[]; holes: Pattern[] }
+  // `n: i64` or `_: string`: the members of a union that are the written type, `target` binding
+  // the value as that type.
+  | { kind: "typed"; target: Pattern; type: TypeNode }
+  // `code @ 400..=499`: `target`, a name, binds the whole value `pattern` tests.
+  | { kind: "at"; target: Pattern; pattern: Pattern }
   // `Some(v)`, or a dotted name such as `ApiError.NotFound`; `args` is undefined without
   // parentheses. A bare name such as `None` stays an `ident`: binding or variant is the
   // checker's call.
@@ -1047,6 +1061,12 @@ function whileStatement(c: Mut<Cursor>): Stmt {
   return { id: nextId(c.ids), kind: "while", cond, body: loop, start, end: c.end() };
 }
 
+// Whether the token after `mut` in a `for...of` head starts the array it lends: a name, not an
+// operator or a keyword that would make `mut` itself the name.
+function lendsEach(after: Ref<Token>): boolean {
+  return after.kind === "ident" && !["in", "instanceof", "as", "satisfies"].includes(after.text) && !after.newlineBefore;
+}
+
 // `for (init; test; update)`, `for (left in right)`, `for (left of right)` and `for await`.
 /** @throws {CompileError} */
 function forStatement(c: Mut<Cursor>): Stmt {
@@ -1060,9 +1080,13 @@ function forStatement(c: Mut<Cursor>): Stmt {
     let left: Stmt | Pattern;
     if (declared !== undefined) left = declared!;
     else left = toPattern(c, expr!);
+    // `of mut xs` lends each element mutably; `mut` alone, or before an operator, is a name.
+    const mutable = kind === "forOf" && c.at("mut") && lendsEach(c.peek(1));
+    if (mutable) c.next();
     // `for...in` takes any expression; `for...of` one without a top-level comma.
     const right = kind === "forIn" ? sequence(c) : expression(c);
     c.expect(")");
+    if (mutable) return { id: nextId(c.ids), kind, await: isAwait, mutable: true, left, right, body: body(c), start, end: c.end() };
     return { id: nextId(c.ids), kind, await: isAwait, left, right, body: body(c), start, end: c.end() };
   }
   c.expect(";");

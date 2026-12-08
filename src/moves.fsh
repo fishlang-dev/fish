@@ -426,6 +426,26 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     this.dropped(cx, gone, list[list.length - 1]!.end);
   }
 
+  // The names a `matches` test binds, each new as a match arm's are, and each borrowing one
+  // holding a loan of the place tested.
+  /** @throws {CompileError} */
+  testBound(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Extract<Expr, { kind: "matchesPattern" }>>): LocalId[] {
+    const place = this.key(cx, e.expr);
+    let bound: LocalId[] = [];
+    for (const b of bindings(e.pattern)) {
+      const local = cx.instance.locals.getById(b.id);
+      if (local !== undefined) bound.push(local);
+    }
+    for (const local of bound) this.revive(cx, String(cx.tables.arenas.localOf(local).id));
+    for (const holder of bound) {
+      if (!this.isRef(cx, cx.tables.arenas.localOf(holder).type)) continue;
+      const key = -(cx.tables.arenas.localOf(holder).id as f64) - 1_000_000;
+      if (place !== undefined && this.state !== null) this.state.loans.set(key, { place, mutable: false, start: e.expr.start, end: e.expr.end, holders: new Set([holder]) });
+      this.inherit(cx, holder, e.expr);
+    }
+    return bound;
+  }
+
   // Checks that no borrow of a variable that has gone out of scope by `end` is still held by a
   // variable from outside, and used after. A variable that is itself a reference only copies a
   // pointer to what it borrows, whose own loans are checked where that ends.
@@ -502,7 +522,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       case "if": {
         this.expr(cx, s.cond);
         const before = join(this.state, null);
+        // A `matches` test's names borrow from the place it tests while the consequent runs.
+        const bound: LocalId[] = s.cond.kind === "matchesPattern" ? this.testBound(cx, s.cond) : [];
         this.statements(cx, s.then);
+        this.dropped(cx, bound, s.end);
+        for (const holder of bound) this.release(cx, holder);
         const then = join(this.state, null);
         this.state = before;
         if (s.else !== undefined) this.statements(cx, s.else);
@@ -587,13 +611,14 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         const owning = text || s.await || (cx.instance.iterators !== undefined && cx.instance.iterators.has(s)) || (taken !== undefined && cx.tables.typing.iterableElement(taken) !== undefined && cx.tables.typing.lower(taken) === taken);
         if (place !== undefined && this.state !== null && !text) {
           const at2 = this.spot(cx, s.right);
-          this.free(cx, place, at2, "lend");
-          if (this.state !== null) this.state.loans.set(s.right.start as f64, { place, mutable: false, start: s.right.start, end: s.right.end, holders: new Set(), call: "the loop", loop: true });
+          const mutable = s.mutable === true;
+          this.free(cx, place, at2, mutable ? "lend mutably" : "lend");
+          if (this.state !== null) this.state.loans.set(s.right.start as f64, { place, mutable, start: s.right.start, end: s.right.end, holders: new Set(), call: "the loop", loop: true });
           if (cx.tables.session.borrows !== undefined) {
             const text = `'${this.pathOf(cx, place)}' is lent to the 'for...of' loop`;
             this.log(cx, { kind: "lend", start: s.right.start, end: s.right.end, text });
           }
-          if (eachRef && this.state !== null) this.state.loans.set(-(s.start as f64) - 1, { place: `${place}.[]`, mutable: false, start: s.right.start, end: s.right.end, holders: new Set([each]) });
+          if (eachRef && this.state !== null) this.state.loans.set(-(s.start as f64) - 1, { place: `${place}.[]`, mutable, start: s.right.start, end: s.right.end, holders: new Set([each]) });
           // An array reached through a reference keeps what that reference borrows lent until
           // the loop ends, and an element that is a reference holds it too.
           // One holder per loop, so passes over it reach the same state and the check settles.
@@ -1112,6 +1137,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       case "unsafe":
         this.expr(cx, e.expr, consume, discarded);
         return;
+      // A `matches` test reads its subject in place, as a match does; names it binds are taken by
+      // the `if` it conditions.
+      case "matchesPattern":
+        this.expr(cx, e.expr);
+        return;
       // Comptime code runs while compiling, so it moves and borrows nothing at run time.
       case "comptime":
         return;
@@ -1477,9 +1507,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   /** @throws {CompileError} */
   call(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): void {
     if (e.kind !== "call") return;
-    // Printing, `format`, `inspect`, `JSON.stringify`, `Array.isArray` and `assert` read their
-    // arguments.
-    if (cx.tables.asserts.has(e) || cx.tables.printCalls.has(e) || cx.tables.formatCalls.has(e) || cx.tables.inspectCalls.has(e) || cx.tables.jsonCalls.get(e) === "stringify" || cx.tables.kindTests.has(e)) {
+    // Printing, `format`, `inspect`, `JSON.stringify`, `Array.isArray`, `assert` and the explicit
+    // panics read their arguments.
+    if (cx.tables.asserts.has(e) || cx.tables.panics.has(e) || cx.tables.printCalls.has(e) || cx.tables.formatCalls.has(e) || cx.tables.inspectCalls.has(e) || cx.tables.jsonCalls.get(e) === "stringify" || cx.tables.kindTests.has(e)) {
       for (const a of e.args) this.expr(cx, a);
       return;
     }
@@ -2066,7 +2096,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     for (const h of loan.holders) if ((this.last.get(h) ?? -1) > (at as f64)) holders.push(h);
     const names = this.named(cx, holders);
     const building = loan.call === NEW_OBJECT ? NEW_OBJECT : loan.call === NEW_ARRAY ? NEW_ARRAY : undefined;
-    const holder = loan.loop === true ? `a 'for...of' loop is reading '${lent}'`
+    const holder = loan.loop === true ? `a 'for...of' loop is ${loan.mutable ? "changing" : "reading"} '${lent}'`
       : loan.guard === true ? `a match guard is reading '${lent}', and later arms still test it`
       : loan.call === COMPARING ? `a comparison is reading '${lent}'`
       : loan.call === SWITCHING ? `the 'switch' is reading '${lent}'`
@@ -3939,6 +3969,7 @@ function exprUses(tables: Ref<Tables>, instance: Ref<Instance>, st: Mut<LastUseS
     case "as":
     case "satisfies":
     case "unsafe":
+    case "matchesPattern":
       exprUses(tables, instance, st, e.expr, call);
       return;
     case "binary":

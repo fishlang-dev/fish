@@ -1,6 +1,5 @@
 import assert from "node:assert";
 import { type InstanceId } from "./arenas.fsh";
-import { Printer } from "./runtime.fsh";
 import type { Expr, Span } from "./parser.fsh";
 import { ARRAY, DYN, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
@@ -362,27 +361,13 @@ export class StdCalls<H extends CodegenHost> {
         if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: "string" });
         return result;
       }
-      // A print whose first argument may be a format prints what format gives.
-      if (this.host.tables.printCalls.has(e) && this.glueCode().formats(e.args)) {
-        const line = this.glueCode().formatted(e);
-        // The statement releases the line, as it does a format call's value it drops.
-        const piece: [string, Type] = [line, "string"];
-        new Printer(this.host, printStream(e.callee)).write([piece]);
+      if (this.host.tables.printCalls.has(e)) {
+        this.glueCode().printing(e);
         return undefined;
       }
-      if (this.host.tables.printCalls.has(e)) {
-        // Every argument runs before anything prints, as in JavaScript.
-        const evaluated = e.args.map((a, i) => (a.kind === "string" ? "" : this.transfers().operand(a, e.args, (i as usize) + 1)));
-        let pieces: (string | [string, Type])[] = [];
-        for (let i: usize = 0; i < e.args.length; i++) {
-          const a: Ref<Expr> = e.args[i]!;
-          if (a.kind === "string") pieces.push(a.value);
-          else {
-            const piece: [string, Type] = [evaluated[i]!, this.host.cur().spelled?.get(a) ?? this.host.valueType(a)];
-            pieces.push(piece);
-          }
-        }
-        new Printer(this.host, printStream(e.callee)).write(pieces);
+      const consoleCall = this.host.tables.consoleCalls.get(e);
+      if (consoleCall !== undefined) {
+        this.glueCode().consoleCall(e, consoleCall);
         return undefined;
       }
       // `Shape.Circle(1.5)`: a variant built from its payload, each value handed to it. Used as a
@@ -514,6 +499,7 @@ export class StdCalls<H extends CodegenHost> {
       if (this.host.tables.jsonCalls.get(e) === "parse") return this.rendering().parseJsonCall(e);
       if (this.host.tables.parses.has(e)) return this.numbers().parseCall(e, this.host.tables.parses.get(e)!);
       if (this.host.tables.asserts.has(e)) return this.numbers().assertCall(e);
+      if (this.host.tables.panics.has(e)) return this.numbers().explicitPanic(e, this.host.tables.panics.get(e)!);
       if (this.host.tables.fixedPrints.has(e)) return this.numbers().toFixed(e);
       if (this.host.tables.integerCalls.has(e)) return this.numbers().integerMethodCall(e);
       if (this.host.tables.integerConversions.has(e)) return this.numbers().integerConversion(e);
@@ -632,8 +618,10 @@ export class StdCalls<H extends CodegenHost> {
         if (e.callee.name === "any") {
           const line11 = `${made} = call ptr @fsh_rt_signal_any(${this.cells().signalList(e.args[0]!)})`;
           this.host.emit(line11);
-        }
-        else {
+        } else if (e.callee.name === "abort") {
+          const reason = e.args.length > 0 ? this.host.value(e.args[0]!, false) : "null";
+          this.host.emit(`${made} = call ptr @fsh_rt_signal_aborted_new(ptr ${reason})`);
+        } else {
           const line12 = `${made} = call ptr @fsh_rt_signal_timeout(i64 ${this.host.value(e.args[0]!, false)})`;
           this.host.emit(line12);
         }
@@ -1178,6 +1166,31 @@ export class StdCalls<H extends CodegenHost> {
       case "toUpperCase":
       case "toLowerCase":
         this.host.emit(`${result} = call ptr @fsh_rt_str_case(ptr ${s}, i32 ${callee.name === "toUpperCase" ? 1 : 0})`);
+        return given(this.host, result, "string");
+      // The form is read first, so a wrong one panics before anything is made.
+      case "normalize": {
+        const form = this.host.temp();
+        const line = `call i32 @fsh_rt_str_form(ptr ${(args.length > 0 ? args[0]! : undefined) ?? "null"}, ptr ${this.host.panicAt({ start: e.start, end: e.end })})`;
+        this.transfers().unwinding(line, form);
+        this.host.emit(`${result} = call ptr @fsh_uni_normalize(ptr ${s}, i32 ${form})`);
+        return given(this.host, result, "string");
+      }
+      case "isWellFormed": {
+        const yes = this.host.temp();
+        this.host.emit(`${yes} = call i32 @fsh_rt_str_well_formed(ptr ${s})`);
+        this.host.emit(`${result} = icmp ne i32 ${yes}, 0`);
+        return given(this.host, result, "boolean");
+      }
+      // Its clusters as UAX #29 extends them, so an emoji with its modifiers is one.
+      case "graphemes": {
+        const out = this.host.alloca(ARRAY);
+        this.host.emit(`call void @fsh_uni_graphemes(ptr ${out}, ptr ${s})`);
+        this.host.emit(`${result} = load ${ARRAY}, ptr ${out}`);
+        const clusters = this.host.tables.typing.arrayType("string");
+        return given(this.host, result, clusters);
+      }
+      case "toWellFormed":
+        this.host.emit(`${result} = call ptr @fsh_rt_str_to_well_formed(ptr ${s})`);
         return given(this.host, result, "string");
       case "trim":
       case "trimStart":

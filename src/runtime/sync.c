@@ -899,9 +899,15 @@ void fsh_rt_channel_close(fsh_channel *c) {
 // under that source's lock, so leaving it is a swap with the last.
 struct fsh_signal;
 typedef struct { struct fsh_signal *signal; int64_t source; } fsh_dep;
+typedef struct { void *block; void **vtable; int32_t handler; } fsh_listener;
 typedef struct fsh_signal {
   int64_t count; pthread_mutex_t lock; int32_t aborted; fsh_waiters waiting;
   fsh_dep *deps; int64_t ndeps, capdeps; struct fsh_signal **sources; int64_t *places; int64_t nsources;
+  // Why it aborted, as abort(reason) gave it or a source passed it on: NULL for the default.
+  fsh_str *reason;
+  // The callables addEventListener and onabort gave it, each run once as it aborts; at most one is
+  // the onabort handler.
+  fsh_listener *listeners; int64_t nlisteners, caplisteners;
 } fsh_signal;
 
 fsh_signal *fsh_rt_signal_new(void) {
@@ -914,6 +920,9 @@ fsh_signal *fsh_rt_signal_new(void) {
   s->sources = NULL;
   s->places = NULL;
   s->ndeps = s->capdeps = s->nsources = 0;
+  s->reason = NULL;
+  s->listeners = NULL;
+  s->nlisteners = s->caplisteners = 0;
   return s;
 }
 

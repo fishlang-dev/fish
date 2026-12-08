@@ -1,8 +1,8 @@
 import { CompileError } from "./diag.fsh";
-import { expression, primary, unary } from "./expressions.fsh";
+import { expression, primary } from "./expressions.fsh";
 import { isToken } from "./lexer.fsh";
 import { isReserved, NEST_OTHER, type Cursor, type Expr, type Pattern, type PatternProp } from "./parser.fsh";
-import { propertyName } from "./types.fsh";
+import { propertyName, type } from "./types.fsh";
 import { nextId } from "./ids.fsh";
 
 // Destructuring patterns: binding patterns in declarations and parameters, and assignment
@@ -179,19 +179,23 @@ function singlePattern(c: Mut<Cursor>): Pattern {
     return inner;
   }
   if (c.at("{")) return matchObject(c);
+  if (t.kind === "template" || t.kind === "templateHead") return templatePattern(c);
   if (c.at("[")) return matchArray(c);
-  const numeric = (kind: string) => ["int", "float", "bigint"].includes(kind);
-  if (t.kind === "string" || numeric(t.kind) || c.at("true") || c.at("false") || c.at("null")) {
-    return { id: nextId(c.ids), kind: "literal", value: primary(c), start: t.start, end: t.end };
-  }
-  if (c.at("-") && numeric(c.peek(1).kind)) {
-    const value = unary(c);
+  const literal = literalValue(c);
+  if (literal !== undefined) {
+    const value = literal!;
     const valueStart: usize = value.start;
     const valueEnd: usize = value.end;
-    return { id: nextId(c.ids), kind: "literal", value, start: valueStart, end: valueEnd };
+    if (!atRange(c)) return { id: nextId(c.ids), kind: "literal", value, start: valueStart, end: valueEnd };
+    c.pos += 3;
+    const high = literalValue(c);
+    if (high === undefined) throw c.error("expected a literal after '..='");
+    const top: Expr = high!;
+    return { id: nextId(c.ids), kind: "range", low: value, high: top, start: valueStart, end: c.end() };
   }
   if (c.at("_") && !isToken(c.peek(1), ".") && !isToken(c.peek(1), "(")) {
-    return { id: nextId(c.ids), kind: "wildcard", start: t.start, end: c.next().end };
+    const wild: Pattern = { id: nextId(c.ids), kind: "wildcard", start: t.start, end: c.next().end };
+    return typed(c, wild);
   }
   let name = c.ident().text;
   let dotted = false;
@@ -203,8 +207,61 @@ function singlePattern(c: Mut<Cursor>): Pattern {
     dotted = true;
   }
   const args = c.eat("(") ? c.list((c) => matchPattern(c), ")") : undefined;
-  if (args === undefined && !dotted) return { id: nextId(c.ids), kind: "ident", name, start: t.start, end: c.end() };
+  if (args === undefined && !dotted) {
+    const named: Pattern = { id: nextId(c.ids), kind: "ident", name, start: t.start, end: c.end() };
+    if (!c.eat("@")) return typed(c, named);
+    const tested = singlePattern(c);
+    const testedEnd: usize = tested.end;
+    return { id: nextId(c.ids), kind: "at", target: named, pattern: tested, start: t.start, end: testedEnd };
+  }
   return { id: nextId(c.ids), kind: "variant", name, args, start: t.start, end: c.end() };
+}
+
+// A name or `_` followed by `: T` tests for that type.
+/** @throws {CompileError} */
+function typed(c: Mut<Cursor>, target: Pattern): Pattern {
+  if (!c.eat(":")) return target;
+  const start: usize = target.start;
+  const written = type(c);
+  return { id: nextId(c.ids), kind: "typed", target, type: written, start, end: c.end() };
+}
+
+// A template's holes are names or `_`, which are read here as the patterns they are.
+/** @throws {CompileError} */
+function templatePattern(c: Mut<Cursor>): Pattern {
+  const e = primary(c);
+  if (e.kind !== "template") throw c.error("expected a template");
+  let holes: Pattern[] = [];
+  for (const x of e.exprs) {
+    if (x.kind !== "ident") throw new CompileError("E0003", "a template pattern's holes are names or '_', as in `get ${path}`", x.start, x.end);
+    if (x.name === "_") holes.push({ id: nextId(c.ids), kind: "wildcard", start: x.start, end: x.end });
+    else holes.push({ id: nextId(c.ids), kind: "ident", name: x.name, start: x.start, end: x.end });
+  }
+  return { id: nextId(c.ids), kind: "template", quasis: e.quasis.slice(), holes, start: e.start, end: e.end };
+}
+
+// A literal a pattern can test against: a string, number, bigint, boolean or null, or a negated
+// number.
+/** @throws {CompileError} */
+function literalValue(c: Mut<Cursor>): Expr | undefined {
+  const t = c.token();
+  const numeric = (kind: string) => ["int", "float", "bigint"].includes(kind);
+  if (t.kind === "string" || numeric(t.kind) || c.at("true") || c.at("false") || c.at("null")) return primary(c);
+  if (!c.at("-") || !numeric(c.peek(1).kind)) return undefined;
+  // Read as a prefix and an atom, never a postfix chain, so a range's `..=` stays its own.
+  const minus = c.next();
+  const operand = primary(c);
+  const operandEnd: usize = operand.end;
+  return { id: nextId(c.ids), kind: "unary", op: "-", operand, start: minus.start, end: operandEnd };
+}
+
+// `..=`, which the lexer gives as `.`, `.` and `=` with nothing between them.
+/** @throws {CompileError} */
+function atRange(c: Mut<Cursor>): boolean {
+  const a = c.token();
+  const b = c.token(1);
+  const e = c.token(2);
+  return isToken(a, ".") && isToken(b, ".") && isToken(e, "=") && a.end === b.start && b.end === e.start;
 }
 
 /** @throws {CompileError} */

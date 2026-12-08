@@ -188,6 +188,57 @@ static uint32_t fsh_insp_cp(const unsigned char **p, const unsigned char *end) {
   return c;
 }
 
+// A string's code points, a lone surrogate's its own, in a block the caller frees: what the
+// Unicode unit reads a string as.
+uint32_t *fsh_rt_str_points(fsh_str *s, int64_t *n) {
+  FSH_OPEN(s);
+  uint32_t *points = fsh_rt_alloc((s->length + 1) * (int64_t)sizeof(uint32_t));
+  const unsigned char *p = (const unsigned char *)s->bytes, *end = p + s->length;
+  int64_t k = 0;
+  while (p < end) points[k++] = fsh_insp_cp(&p, end);
+  *n = k;
+  return points;
+}
+
+// normalize's form, NULL for NFC: 0 NFC, 1 NFD, 2 NFKC, 3 NFKD. Any other panics, as JavaScript
+// throws a RangeError for it.
+int32_t fsh_rt_str_form(fsh_str *form, const char *at) {
+  if (!form) return 0;
+  FSH_OPEN(form);
+  static const char *forms[] = { "NFC", "NFD", "NFKC", "NFKD" };
+  for (int32_t i = 0; i < 4; i++) if ((int64_t)strlen(forms[i]) == form->length && memcmp(forms[i], form->bytes, form->length) == 0) return i;
+  fsh_panic_at(at);
+  fsh_rt_panic("The normalization form should be one of NFC, NFD, NFKC, NFKD.\n");
+  return 0;
+}
+
+// isWellFormed: whether no lone surrogate is held.
+int32_t fsh_rt_str_well_formed(fsh_str *s) {
+  return !fsh_has_lone(s);
+}
+
+// toWellFormed: each lone surrogate replaced by U+FFFD.
+fsh_str *fsh_rt_str_to_well_formed(fsh_str *s) {
+  if (!fsh_has_lone(s)) {
+    fsh_rt_str_retain(s);
+    return s;
+  }
+  FSH_OPEN(s);
+  char *out = fsh_rt_alloc(s->length + 1);
+  const unsigned char *p = (const unsigned char *)s->bytes;
+  int64_t n = 0;
+  for (int64_t i = 0; i < s->length; i++) {
+    if (p[i] == 0xED && i + 2 < s->length && p[i + 1] >= 0xA0) {
+      memcpy(out + n, "\xEF\xBF\xBD", 3);
+      n += 3;
+      i += 2;
+    } else out[n++] = (char)p[i];
+  }
+  fsh_str *made = fsh_str_of(out, n);
+  fsh_rt_free(out);
+  return made;
+}
+
 // Columns a text takes, by Node's tables for builds without ICU.
 // ponytail: East Asian width from Node's fallback table, not ICU's; switch to ICU data if grouped
 // arrays of wide text must line up as Node's ICU build lines them

@@ -5,7 +5,7 @@ import { unsatisfied } from "./interfaces.fsh";
 import { CompileError, withFixes } from "./diag.fsh";
 import { binaryType, SUPPORTED_OPERATORS } from "./operators.fsh";
 import type { Expr, ObjectProp, Span } from "./parser.fsh";
-import { made } from "./match.fsh";
+import { bindings, made } from "./match.fsh";
 import { fields, interior } from "./resolve.fsh";
 import { EMBEDDED, ITERATOR, type ParamType, SLEEP, YIELD_NOW, integerInfo, isFloat, isInteger, isNumeric, type DynType, type HandleType, type BlockType, type SharedType, type InteriorType, type InterfaceType, type Typing } from "./typing.fsh";
 import type { ArrayType, MapType, PointerType, Integer, UnionType, ClassType, Field, ObjectType, RefType, Type } from "./typing.fsh";
@@ -20,14 +20,14 @@ import { bothSides, objectsMeet, instanceofCheck, intoUnion, keyCheck, applyShap
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneObjectProp, cloneParam, idOfExpr, idOfObjectProp, cloneTypeMember } from "./rebuild.fsh";
 import { SIMD_MASKS, SIMD_TYPES, typedNamed } from "./typing.fsh";
-import { BYTE_DECODERS, COMBINERS, type Call, type Context, I64_MAX, MISMATCH, NUMBER_PREDICATES, TIMER_CALLS, arity, binaryWith, cloneTypeNodes, combinerNamed, computesKeys, constAssertion, enumText, expressionForm, holdsRefArray, integerMethod, isArray, isClassType, isDyn, isFixed, isInterface, isJsValueType, isObjectType, isPrint, isRefType, isUnionType, kindOf, paramBound, recOf, ruledOut, shownPath, socketNamed, stringLike, syncFileSignatures, templateWith, unformattable, unionHolds, withArgs, withKey, integerNamed } from "./context.fsh";
+import { BYTE_DECODERS, COMBINERS, type Call, type Context, CONSOLE_LABELS, I64_MAX, MISMATCH, NUMBER_PREDICATES, TIMER_CALLS, arity, binaryWith, cloneTypeNodes, combinerNamed, computesKeys, constAssertion, enumText, expressionForm, holdsRefArray, integerMethod, isArray, isClassType, isDyn, isFixed, isInterface, isJsValueType, isObjectType, isPrint, isRefType, isUnionType, kindOf, paramBound, recOf, ruledOut, shownPath, socketNamed, stringLike, syncFileSignatures, templateWith, unformattable, unionHolds, withArgs, withKey, integerNamed } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
 import { Builtins } from "./builtins.fsh";
 import { Calls } from "./calls.fsh";
 import { Coercion } from "./coercion.fsh";
-import { Library } from "./library.fsh";
+import { Library, PANICS } from "./library.fsh";
 import { Operations } from "./operations.fsh";
 
 // Expression checking inside one function body: every value gets a type, every name its
@@ -165,10 +165,20 @@ export class Expressions<C extends Context> implements Union<C> {
     const printer = callee.kind === "ident" ? callee.name : callee.kind === "member" && callee.object.kind === "ident" ? callee.object.name : "";
     if (isPrint(callee) && (this.ctx.lookup(printer, undefined) === undefined) && !this.ctx.classes().has(printer) && !this.ctx.byName().has(printer) && !this.ctx.byName().has(`const ${printer}`) && !this.ctx.enums().has(printer)) {
       if (e.optional || (callee.kind === "member" && callee.optional)) throw new CompileError("E0505", `'${printer}' is always there, so it is called without '?.'`, e.start, e.end);
+      // `console.assert(condition, ...message)` prints its message only when the condition fails.
+      const asserting = callee.kind === "member" && callee.name === "assert";
+      if (asserting) {
+        if (e.args.length === 0 || e.args[0]!.kind === "spread") throw new CompileError("E0504", "'console.assert' takes a condition, then what to print when it fails", e.start, e.end);
+        this.condition(e.args[0]!);
+      }
       this.ctx.tables().printCalls.addId(e.id);
-      this.calls().shown(e.args);
-      unformattable(e.args);
+      if (callee.kind === "member" && callee.name === "group") this.ctx.tables().consoleGroups.addId(e.id);
+      this.calls().shown(e.args, asserting ? 1 : 0);
+      unformattable(e.args, asserting ? 1 : 0);
       return { type: "void", what: "printing" };
+    }
+    if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "console" && CONSOLE_LABELS.has(callee.name) && this.ctx.lookup("console", undefined) === undefined && !this.ctx.classes().has("console") && !this.ctx.byName().has("console") && !this.ctx.byName().has("const console")) {
+      return this.consoleCall(e, callee.name);
     }
     if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "Promise" && COMBINERS.includes(callee.name) && (this.ctx.lookup("Promise", undefined) === undefined) && !this.ctx.classes().has("Promise")) {
       const combiner = combinerNamed(callee.name);
@@ -267,6 +277,7 @@ export class Expressions<C extends Context> implements Union<C> {
     const parser = this.library().parserOf(callee);
     if (parser !== undefined && (e.optional || (callee.kind === "member" && callee.optional))) throw new CompileError("E0505", `'${parser}' is always there, so it is called without '?.'`, e.start, e.end);
     if (parser !== undefined) return this.library().parse(e, parser);
+    if (callee.kind === "ident" && PANICS[callee.name] !== undefined && this.library().unhidden(callee.name)) return this.library().explicitPanic(e, callee.name);
     if (callee.kind === "ident" && callee.name === "assert" && (e.start >= STD_BASE || ((this.ctx.lookup("assert", undefined) === undefined) && !this.ctx.classes().has("assert") && !this.ctx.byName().has("assert") && !this.ctx.byName().has("const assert")))) return this.calls().assertion(e);
     // `new Array(n).fill(x)`: n copies of x, the only form `new Array(n)` takes.
     if (callee.kind === "member" && callee.name === "fill" && callee.object.kind === "new" && callee.object.callee.kind === "ident" && callee.object.callee.name === "Array" && (this.ctx.lookup("Array", undefined) === undefined) && !this.ctx.classes().has("Array")) {
@@ -915,6 +926,17 @@ export class Expressions<C extends Context> implements Union<C> {
         const made = this.library().patternCall(e, e.expr, e.type, wanted, "__patternMatches");
         this.ctx.tables().patternTests.setId(e.id, wanted);
         this.value(made);
+        return "boolean";
+      }
+      // `s matches { kind: "a", x }` tests the pattern as a match arm would. Its names are bound
+      // only as an `if`'s whole condition, for its consequent, and borrow from a place there.
+      case "matchesPattern": {
+        const subject = this.read(e.expr);
+        if (bindings(e.pattern).length > 0) {
+          if (this.ctx.exprsState.bindingTest !== e.id) throw new CompileError("E0607", "a 'matches' pattern can bind names only as the whole condition of an 'if', whose consequent has them; write '_' for the parts here", e.pattern.start, e.pattern.end);
+          if (!this.place(e.expr)) throw new CompileError("E0607", "a 'matches' pattern binding names tests a variable or a field of one; put this value in a 'const' first", e.expr.start, e.expr.end);
+        }
+        this.expecting().pattern(e.pattern, subject, true, false);
         return "boolean";
       }
       case "destructure":
@@ -1601,6 +1623,30 @@ export class Expressions<C extends Context> implements Union<C> {
   place(this: Mut<this>, given: Ref<Expr>): boolean {
     const now = this.ctx.tables().rewrites.rewritten(given);
     return now !== undefined ? this.coercion().placeNow(now) : this.coercion().placeNow(given);
+  }
+
+  // `console.time`, `timeEnd` and `count`, each taking a label, "default" when none is given, and
+  // `console.groupEnd`, taking nothing.
+  /** @throws {CompileError} */
+  private consoleCall(this: Mut<this>, e: Ref<Call>, name: string): { type: Type; what: string } {
+    if (e.optional || e.typeArgs.length > 0) throw new CompileError("E0504", `'console.${name}' is called plainly, as in 'console.${name}(${name === "groupEnd" ? "" : '"label"'})'`, e.start, e.end);
+    const most: usize = name === "groupEnd" ? 0 : 1;
+    if (e.args.length > most || e.args.some((a) => a.kind === "spread")) throw new CompileError("E0504", name === "groupEnd" ? "'console.groupEnd' takes no arguments" : `'console.${name}' takes at most a label`, e.start, e.end);
+    if (e.args.length > 0) {
+      this.expect(e.args[0]!, "string");
+      const given = this.value(e.args[0]!);
+      this.coerce(e.args[0]!, given, "string", `'console.${name}' takes its label as a 'string', not '${this.ctx.typing().show(given)}'`);
+    }
+    this.ctx.tables().consoleCalls.setId(e.id, name);
+    return { type: "void", what: `'console.${name}'` };
+  }
+
+  // Checks that a `for...of mut` loop may lend its array's elements mutably: the array is a place,
+  // and one that may change.
+  /** @throws {CompileError} */
+  lendsElements(this: Mut<this>, e: Ref<Expr>): void {
+    if (!this.place(e)) throw new CompileError("E0101", "'for...of mut' changes the array where it lives, so loop over a variable or a field; give the value a name first, as in 'let xs = ...;'", e.start, e.end);
+    this.changeable(e, "mutably borrow the elements of");
   }
 
   // Checks that a place, already typed, may change. `const` is deeply immutable, so no field

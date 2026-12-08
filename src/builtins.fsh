@@ -11,7 +11,7 @@ import { STD_BASE } from "./std.fsh";
 import { comparable, objectsMeet } from "./unions.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneTypeNode, idOfExpr, withIdExpr } from "./rebuild.fsh";
-import { type Call, type Context, type Elements, MAP_ARGUMENTS, MAP_CHANGES, UDP_OPTIONS, blockArity, callNode, isArray, isRefType, joinable, kindOf, lentType, namedPlace, newNode, notIterable, recOf, renumbered, spanned, stringLike, withArgs, TCP_OPTIONS, ATOMIC_UPDATES } from "./context.fsh";
+import { type Call, type Context, type Elements, MAP_ARGUMENTS, ONABORT, MAP_CHANGES, UDP_OPTIONS, blockArity, callNode, isArray, isRefType, joinable, kindOf, lentType, namedPlace, newNode, notIterable, recOf, renumbered, spanned, stringLike, withArgs, TCP_OPTIONS, ATOMIC_UPDATES } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -976,18 +976,25 @@ export class Builtins<C extends Context> {
     if (which === "UdpSocket") return this.udpCall(e, callee);
     if (which === "TcpStream" && TCP_OPTIONS.includes(callee.name)) return this.tcpOption(e, callee);
     if (which === "TaskGroup" && callee.name === "spawn") return this.interop().groupSpawn(e, callee);
+    if (which === "AbortSignal" && (callee.name === "addEventListener" || callee.name === ONABORT)) return this.abortListener(e, callee);
     // A wait may also take an AbortSignal, as its last argument.
     const sockets = callee.name === "accept" || callee.name === "read" || callee.name === "write";
     const waits = callee.name === "acquire" || callee.name === "acquireMany" || callee.name === "send" || callee.name === "receive" || sockets;
     const count = blockArity(which, callee.name, e.start >= STD_BASE);
     if (count === undefined) {
       const has = which === "Semaphore" ? "it has 'acquire', 'acquireMany', 'tryAcquire', 'addPermits' and 'available'" : which === "Channel" ? "it has 'send', 'receive', 'trySend', 'tryReceive', 'close' and 'clone'"
-        : which === "AbortController" ? "it has 'abort' and 'signal'" : which === "AbortSignal" ? "it has 'throwIfAborted' and 'aborted'" : which === "TaskGroup" ? "it has 'spawn' and 'signal'"
+        : which === "AbortController" ? "it has 'abort' and 'signal'" : which === "AbortSignal" ? "it has 'throwIfAborted', 'addEventListener', 'aborted', 'reason' and 'onabort'" : which === "TaskGroup" ? "it has 'spawn' and 'signal'"
         : which === "TcpListener" ? "it has 'accept', 'localAddr' and 'port'" : which === "UnixListener" ? "it has 'accept', and dropping it stops listening but leaves its socket file" : which === "TcpStream" || which === "UnixStream" ? "it has 'read', 'write', 'shutdown', 'clone'" + (which === "TcpStream" ? ", 'localAddr', 'peerAddr', 'setNoDelay', 'setKeepAlive', 'setReadTimeout' and 'setWriteTimeout'" : "") + ", and dropping it closes it" : "dropping it gives its slot back";
       throw new CompileError("E0502", `'${this.typing().show(t)}' has no method '${callee.name}'; ${has}`, callee.start, callee.end);
     }
     if (this.receivers().linked(callee)) throw unsupported(`optional chains calling '${which}' methods`, callee);
     const signalled = waits && e.args.length === count + 1;
+    // `abort(reason?)`: the reason is a string, and may be left out.
+    if (which === "AbortController" && callee.name === "abort" && e.args.length > 0) {
+      if (e.args.length > 1) throw new CompileError("E0504", "'abort' takes at most a reason, as in 'controller.abort(\"timed out\")'", e.start, e.end);
+      this.reasonArgument(e.args[0]!, "'abort'");
+      return { type: "void", what: "'abort'" };
+    }
     if (e.args.length !== count && !signalled) throw new CompileError("E0504", `'${callee.name}' takes ${count === 1 ? "1 argument" : "no arguments"}${waits ? ", and may take an AbortSignal" : ""}`, e.start, e.end);
     if (signalled) this.interop().signalArgument(e.args[e.args.length - 1]!, `'${callee.name}'`);
     // The std's own non-waiting send, which a promise's resolve and reject make.
@@ -1186,7 +1193,13 @@ export class Builtins<C extends Context> {
   /** @throws {CompileError} */
   signalStatic(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
     if (callee.name === "any") return this.signalAny(e);
-    if (callee.name !== "timeout") throw new CompileError("E0502", `'AbortSignal' has no static method '${callee.name}'; it has 'timeout' and 'any'`, callee.start, callee.end);
+    // `AbortSignal.abort(reason?)`: a signal aborted already.
+    if (callee.name === "abort") {
+      if (e.args.length > 1) throw new CompileError("E0504", "'AbortSignal.abort' takes at most a reason, as in 'AbortSignal.abort(\"cancelled\")'", e.start, e.end);
+      if (e.args.length > 0) this.reasonArgument(e.args[0]!, "'AbortSignal.abort'");
+      return { type: this.ctx.tables().typing.blockType("AbortSignal"), what: "'AbortSignal.abort'" };
+    }
+    if (callee.name !== "timeout") throw new CompileError("E0502", `'AbortSignal' has no static method '${callee.name}'; it has 'timeout', 'any' and 'abort'`, callee.start, callee.end);
     // The std library's own code is compiled whatever main is; a sync main never reaches it.
     if (!this.ctx.st.runtime && e.start < STD_BASE) throw new CompileError("E0301", "'AbortSignal.timeout' needs the async runtime's timer, which runs when 'main' is an async function", e.start, e.end);
     if (e.args.length !== 1) throw new CompileError("E0504", "'AbortSignal.timeout' takes how many milliseconds until it aborts, like 'AbortSignal.timeout(5000)'", e.start, e.end);
@@ -1195,6 +1208,41 @@ export class Builtins<C extends Context> {
     const arg4962_1 = `'AbortSignal.timeout' takes milliseconds as an 'i64', not '${this.typing().show(t)}'`;
     this.ctx.coerce(e.args[0]!, t, "i64", arg4962_1);
     return { type: this.ctx.tables().typing.blockType("AbortSignal"), what: "'AbortSignal.timeout'" };
+  }
+
+  // `signal.addEventListener("abort", f)` and `signal.onabort = f`: f runs once as the signal
+  // aborts, on whichever thread aborts it, so it owns everything it uses.
+  /** @throws {CompileError} */
+  private abortListener(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
+    const handler = callee.name === ONABORT;
+    const what = handler ? "'onabort'" : "'addEventListener'";
+    if (this.receivers().linked(callee)) throw unsupported("optional chains calling 'AbortSignal' methods", callee);
+    if (!handler) {
+      const usage = "'addEventListener' takes \"abort\" and the function to run, as in 'signal.addEventListener(\"abort\", () => cleanup())'";
+      if (e.args.length !== 2) throw new CompileError("E0504", usage, e.start, e.end);
+      const event: Ref<Expr> = e.args[0]!;
+      if (event.kind !== "string" || event.value !== "abort") throw new CompileError("E0504", `an AbortSignal only sends "abort"; ${usage}`, event.start, event.end);
+      this.ctx.value(event);
+    }
+    const listener: Ref<Expr> = e.args[e.args.length - 1]!;
+    const signature = this.ctx.tables().typing.functionType([], [], "void");
+    const fn = this.ctx.tables().typing.callableType(signature);
+    this.ctx.expect(listener, fn);
+    const given = this.ctx.value(listener);
+    const blocker = this.interop().unsent(given);
+    if (blocker !== undefined) throw new CompileError("E0303", `${what} runs its function on whichever thread aborts the signal, so it must own everything it uses; it holds a '${this.ctx.typing().show(blocker)}', which may not cross to another thread; pass an owned value, or a clone`, listener.start, listener.end);
+    const message = `${what} takes a function of no arguments that gives nothing, not '${this.ctx.typing().show(given)}'`;
+    this.ctx.coerce(listener, given, fn, message);
+    return { type: "void", what };
+  }
+
+  // An abort's reason: a string.
+  /** @throws {CompileError} */
+  private reasonArgument(this: Mut<this>, x: Ref<Expr>, what: string): void {
+    this.ctx.expect(x, "string");
+    const given = this.ctx.value(x);
+    const message = `${what} takes its reason as a 'string', not '${this.ctx.typing().show(given)}'`;
+    this.ctx.coerce(x, given, "string", message);
   }
 
   // A literal list lends each signal, as a wait's is, so 'req.signal' stays the request's.

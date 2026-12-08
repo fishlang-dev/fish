@@ -11,6 +11,7 @@ import { built, quoted, type Builder } from "./quote.fsh";
 import type { Expr, Param, Pattern, Span, Stmt } from "./parser.fsh";
 import { timingEnd, timingStart, type ReadsAt, type Started, type Tables, type Free, type Record, type Items, type Variant, type Table, type Member, type Place, type Value, type Step } from "./compilation.fsh";
 import { integerInfo, range, redundantBang, type LiteralType, isFloat, isInteger, type ClassType, type Integer, type MapType, type ObjectType, type Type, type UnionType, type VariantType, type Typing } from "./typing.fsh";
+import { bindings, templateBounds } from "./match.fsh";
 import { integerMethod } from "./context.fsh";
 
 // Comptime: Fish code run while compiling, by interpreting the checked program. What it computes
@@ -851,6 +852,14 @@ class Interpreter<H extends ComptimeHost> {
       case "return":
         throw new Return(s.value !== undefined ? this.expr(f, s.value) : undefined);
       case "if":
+        if (s.cond.kind === "matchesPattern" && bindings(s.cond.pattern).length > 0) {
+          const subject = this.expr(f, s.cond.expr);
+          if (this.tests(f, s.cond.pattern, copyValue(subject))) {
+            this.bind(f, s.cond.pattern, subject);
+            this.statements(f, s.then);
+          } else if (s.else !== undefined) this.statements(f, s.else);
+          return;
+        }
         if (this.valueOf(f, s.cond) === true) this.statements(f, s.then);
         else if (s.else !== undefined) this.statements(f, s.else);
         return;
@@ -1201,6 +1210,9 @@ class Interpreter<H extends ComptimeHost> {
         return this.callExpr(f, e, type);
       case "match":
         return this.match(f, e);
+      case "matchesPattern":
+        const tested = this.expr(f, e.expr);
+        return this.tests(f, e.pattern, tested);
       case "throw":
         throw new Thrown(this.expr(f, e.value), span(e));
       // A `yield` adds to what the generator's call gives; nothing is sent back in.
@@ -1347,6 +1359,11 @@ class Interpreter<H extends ComptimeHost> {
       if (this.expr(f, e.args[0]!) === true) return undefined;
       const said = e.args.length > 1 ? display(this.valueOf(f, e.args[1]!), undefined) : `assertion failed: ${this.host.tables.asserts.get(e) ?? ""}`;
       throw new Stop(said, span(e), true, true);
+    }
+    const said = this.host.tables.panics.get(e);
+    if (said !== undefined) {
+      const message = e.args.length > 0 ? display(this.valueOf(f, e.args[0]!), undefined) : said === "" ? "explicit panic" : said;
+      throw new Stop(e.args.length > 0 && said !== "" ? `${said}: ${message}` : message, span(e), true, true);
     }
     // `FixedArray.filled<T, N>(v)`: N copies of `v`.
     if (this.host.tables.fixedFills.has(e) && r?.kind === "fixed") {
@@ -1886,6 +1903,8 @@ class Interpreter<H extends ComptimeHost> {
   private tests(this: Mut<this>, f: usize, p: Ref<Pattern>, value: Value): boolean {
     const kind = this.inst(f).patterns.get(p)!.kind;
     if (kind === "any") return true;
+    const marked = this.inst(f).patterns.get(p)!;
+    if (marked.kind === "at") return this.tests(f, clonePattern(marked.pattern), value);
     if (kind === "or") {
       const alternatives = this.subPatterns(f, p);
       for (const alt of alternatives) if (this.tests(f, alt, copyValue(value))) return true;
@@ -1931,6 +1950,16 @@ class Interpreter<H extends ComptimeHost> {
         for (let i: usize = 0; i < keys.length; i++) if (!this.tests(f, subs[i]!, copyValue(v.fields.get(keys[i]!)))) return false;
         return true;
       }
+      case "range": {
+        if (typeof v === "bigint") return info.low <= v && v <= info.high;
+        if (typeof v !== "string" || [...v].length !== 1) return false;
+        const point = BigInt(v.codePointAt(0)!);
+        return info.low <= point && point <= info.high;
+      }
+      case "template":
+        return typeof v === "string" && templateBounds(v, info.quasis) !== undefined;
+      case "typed":
+        return !union || tag === undefined || info.held.includes(tag);
       case "array": {
         const items = this.subPatterns(f, p);
         if (!isItems(v) || v.items.length !== items.length) return false;
@@ -1950,6 +1979,8 @@ class Interpreter<H extends ComptimeHost> {
     if (info.kind === "object") for (const field of info.fields) out.push(clonePattern(field[1]));
     if (info.kind === "array") for (const a of info.items) out.push(clonePattern(a));
     if (info.kind === "or") for (const a of info.alternatives) out.push(clonePattern(a));
+    if (info.kind === "template") for (const h of info.holes) out.push(clonePattern(h));
+    if (info.kind === "typed") out.push(clonePattern(info.arg));
     if (info.kind === "some") out.push(clonePattern(info.arg));
     return out;
   }
@@ -1966,14 +1997,23 @@ class Interpreter<H extends ComptimeHost> {
       this.frames[f]!.locals.set(local, value);
       return;
     }
+    if (info.kind === "at") {
+      this.bind(f, clonePattern(info.pattern), copyValue(value));
+      this.bind(f, clonePattern(info.target), value);
+      return;
+    }
     const subs = this.subPatterns(f, p);
     const v = this.unwrap(value);
-    if (kind === "some") {
+    if (kind === "some" || kind === "typed") {
       this.bind(f, subs[0]!, v);
       return;
     }
     if (kind === "variant" && isVariant(v)) for (let i: usize = 0; i < subs.length; i++) this.bind(f, subs[i]!, i < v.args.length ? copyValue(v.args[i]) : undefined);
     if (kind === "object" && isRecord(v)) for (let i: usize = 0; i < subs.length; i++) this.bind(f, subs[i]!, copyValue(v.fields.get(keys[i]!)));
+    if (info.kind === "template" && typeof v === "string") {
+      const bounds = templateBounds(v, info.quasis)!;
+      for (let i: usize = 0; i < subs.length; i++) this.bind(f, subs[i]!, v.slice(bounds[i]![0], bounds[i]![1]));
+    }
     if (kind === "array" && isItems(v)) for (let i: usize = 0; i < subs.length; i++) this.bind(f, subs[i]!, i < v.items.length ? copyValue(v.items[i]) : undefined);
   }
 

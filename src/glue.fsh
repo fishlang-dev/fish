@@ -3,7 +3,8 @@ import type { Expr } from "./parser.fsh";
 import { ARRAY, DYN, compound, Conversions, textOf } from "./layout.fsh";
 import { made } from "./match.fsh";
 import { EMBEDDED, literalText, type FixedType, integerInfo, type ArrayType, type MapType, type SharedType, isFloat, isInteger, bare, type ClassType, type Integer, type ObjectType, type UnionType, type RecursiveType, type Type } from "./typing.fsh";
-import { formatPlan } from "./context.fsh";
+import { formatPlan, printStream } from "./context.fsh";
+import { Printer } from "./runtime.fsh";
 import { type CodegenHost, FARG, FLOAT_COMPARISON, JsonField, RELEASES, sharedPrefix, typeOwner } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
 import { Numbers } from "./numbers.fsh";
@@ -683,18 +684,16 @@ export class Glue<H extends CodegenHost> {
   }
 
   // util.format's call: each argument described for the runtime's routine, which formats them.
-  formatted(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
-    const n = e.args.length;
+  formatted(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, from: usize = 0): string {
+    const n = e.args.length - from;
     const slots = this.host.alloca(`[${n} x ${FARG}]`);
-    const needs = this.formatNeeds(e.args);
-    let iAt: usize = 0;
-    for (const a of e.args) {
-      const i = iAt;
-      iAt++;
-      const v = a.kind === "string" ? this.host.text(a.value) : this.transfers().operand(a, e.args, (i + 1) as usize);
+    const needs = this.formatNeeds(e.args, from);
+    for (let i: usize = 0; i < n; i++) {
+      const a: Ref<Expr> = e.args[from + i]!;
+      const v = a.kind === "string" ? this.host.text(a.value) : this.transfers().operand(a, e.args, from + i + 1);
       const at = this.host.temp();
       this.host.emit(`${at} = getelementptr [${n} x ${FARG}], ptr ${slots}, i32 0, i32 ${i}`);
-      this.host.describe(at, v, this.host.printedType(a), needs[i as usize]!);
+      this.host.describe(at, v, this.host.printedType(a), needs[i]!);
     }
     const result = this.host.temp();
     const line = `call ptr @fsh_rt_format(ptr ${slots}, i64 ${n}, ptr ${this.host.panicAt({ start: e.start, end: e.end })})`;
@@ -705,9 +704,9 @@ export class Glue<H extends CodegenHost> {
 
   // Whether a first argument may be a format, a string with more arguments after it, as Node
   // formats one: a literal holding a percent sign, or a string known only at run time.
-  formats(this: Mut<this>, args: Ref<Expr[]>): boolean {
-    if (args.length < 2) return false;
-    const first: Ref<Expr> = args[0]!;
+  formats(this: Mut<this>, args: Ref<Expr[]>, from: usize = 0): boolean {
+    if (args.length < from + 2) return false;
+    const first: Ref<Expr> = args[from]!;
     if (first.kind === "string") return first.value.includes("%");
     const t = this.host.tables.typing.lower(this.host.printedType(first));
     const text = (cg: Mut<H>, m: Type) => {
@@ -720,18 +719,85 @@ export class Glue<H extends CodegenHost> {
 
   // What each argument's description needs: a literal format says which specifier takes each,
   // so only that is built; one read at run time may ask anything of any.
-  formatNeeds(this: Mut<this>, args: Ref<Expr[]>): { text: boolean; depth: i64 }[] {
-    const format = args.length >= 2 && args[0]!.kind === "string" ? textOf(args[0]!) : undefined;
+  formatNeeds(this: Mut<this>, args: Ref<Expr[]>, from: usize = 0): { text: boolean; depth: i64 }[] {
+    const n = args.length - from;
+    const format = n >= 2 && args[from]!.kind === "string" ? textOf(args[from]!) : undefined;
+    let needs: { text: boolean; depth: i64 }[] = [];
     if (format === undefined) {
-      const inspected = !this.formats(args);
-      return args.map(() => (inspected ? { text: false, depth: 2 } : { text: true, depth: 4 }));
+      const inspected = !this.formats(args, from);
+      for (let i: usize = 0; i < n; i++) needs.push(inspected ? { text: false, depth: 2 } : { text: true, depth: 4 });
+      return needs;
     }
-    const { specs, rest } = formatPlan(format, args.length);
+    const { specs, rest } = formatPlan(format, n);
     const DEPTHS: Record<string, i64> = { s: 0, O: 2, o: 4 };
-    return args.map((_, i) => {
-      if (i === 0 || (i as usize) >= rest) return { text: false, depth: 2 };
-      const spec = specs[(i - 1) as usize]!;
-      return { text: "dif".includes(spec), depth: DEPTHS[spec] ?? -1 };
-    });
+    for (let i: usize = 0; i < n; i++) {
+      if (i === 0 || i >= rest) needs.push({ text: false, depth: 2 });
+      else {
+        const spec = specs[i - 1]!;
+        needs.push({ text: "dif".includes(spec), depth: DEPTHS[spec] ?? -1 });
+      }
+    }
+    return needs;
+  }
+
+  // A print: `console.log` and its kin, and `print`. Every argument runs before anything prints,
+  // as in JavaScript, and a first argument that may be a format prints what format gives.
+  // `console.assert` prints, as Node's does, only when its condition fails, and `console.trace`
+  // ends with the call's place.
+  printing(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): void {
+    const name = e.callee.kind === "member" ? e.callee.name : "log";
+    const from: usize = name === "assert" ? 1 : 0;
+    const condition = from > 0 ? this.host.value(e.args[0]!, false) : "";
+    let pieces: (string | [string, Type])[] = [];
+    if (this.formats(e.args, from)) {
+      // The statement releases the line, as it does a format call's value it drops.
+      const piece: [string, Type] = [this.formatted(e, from), "string"];
+      pieces.push(piece);
+    } else {
+      const evaluated = e.args.map((a, i) => ((i as usize) < from || a.kind === "string" ? "" : this.transfers().operand(a, e.args, (i as usize) + 1)));
+      for (let i = from; i < e.args.length; i++) {
+        const a: Ref<Expr> = e.args[i]!;
+        if (a.kind === "string") pieces.push(a.value);
+        else {
+          const piece: [string, Type] = [evaluated[i]!, this.host.cur().spelled?.get(a) ?? this.host.valueType(a)];
+          pieces.push(piece);
+        }
+      }
+    }
+    const said = e.args.length > from;
+    // Node joins its prefix to a message that is a string, and puts it before any other.
+    const text = (cg: Mut<H>, a: Ref<Expr>) => {
+      const t = cg.tables.typing.lower(cg.printedType(a));
+      const r = cg.recOf(t);
+      return t === "string" || (r?.kind === "literal" && typeof r.value === "string");
+    };
+    if (name === "assert") pieces.unshift(said && text(this.host, e.args[from]!) ? "Assertion failed:" : "Assertion failed");
+    if (name === "trace") pieces.unshift(said ? "Trace:" : "Trace");
+    let done = "";
+    if (name === "assert") {
+      const fail = this.host.label();
+      done = this.host.label();
+      this.host.emit(`br i1 ${condition}, label %${done}, label %${fail}`);
+      this.host.startBlock(fail);
+    }
+    const suffix = name === "trace" ? `\n    at ${this.host.where({ start: e.start, end: e.end })}` : "";
+    // Node's group prints a line only when given something to print.
+    const grouped = this.host.tables.consoleGroups.size > 0;
+    if (name !== "group" || said) new Printer(this.host, printStream(e.callee), grouped).write(pieces, suffix);
+    if (done !== "") {
+      this.host.emit(`br label %${done}`);
+      this.host.startBlock(done);
+    }
+    if (name === "group") this.host.emit("call void @fsh_rt_console_group(i32 1)");
+  }
+
+  // `console.time`, `timeEnd`, `count` and `groupEnd`, which the runtime keeps and prints.
+  consoleCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, name: string): void {
+    if (name === "groupEnd") {
+      this.host.emit("call void @fsh_rt_console_group(i32 -1)");
+      return;
+    }
+    const label = e.args.length > 0 ? this.transfers().operand(e.args[0]!, e.args, 1) : this.host.text("default");
+    this.host.emit(`call void @fsh_rt_console_${name === "timeEnd" ? "time_end" : name}(ptr ${label})`);
   }
 }

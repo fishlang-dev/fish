@@ -73,14 +73,19 @@ export const isConstAssertion = (e: Expr) => e.kind === "as" && e.type.kind === 
 export const LITERAL_OPERATORS = new Set<string>(["+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>", ">>>"]);
 export const BITWISE_OPERATORS = new Set<string>(["&", "|", "^", "<<", ">>", ">>>"]);
 
+// The console methods that print their arguments as `console.log` does, and those writing to stdout.
+const CONSOLE_PRINTS = new Set(["log", "error", "warn", "debug", "info", "group", "assert", "trace"]);
+const CONSOLE_STDOUT = new Set(["log", "debug", "info", "group"]);
+// The console methods taking a label, or nothing: what they print the runtime writes.
+export const CONSOLE_LABELS = new Set(["time", "timeEnd", "count", "groupEnd"]);
+
 export function isPrint(callee: Ref<Expr>): boolean {
   if (callee.kind === "ident") return callee.name === "print";
-  return callee.kind === "member" && (callee.name === "log" || callee.name === "error" || callee.name === "warn") &&
-    callee.object.kind === "ident" && callee.object.name === "console";
+  return callee.kind === "member" && CONSOLE_PRINTS.has(callee.name) && callee.object.kind === "ident" && callee.object.name === "console";
 }
 
-// Where a print writes: stdout, or stderr for `console.error` and `console.warn`.
-export const printStream = (callee: Ref<Expr>): 1 | 2 => (callee.kind === "member" && callee.name !== "log" ? 2 : 1);
+// Where a print writes: stdout, or stderr for `console.error`, `warn`, `assert` and `trace`.
+export const printStream = (callee: Ref<Expr>): 1 | 2 => (callee.kind === "member" && !CONSOLE_STDOUT.has(callee.name) ? 2 : 1);
 
 // The name a place is read through: `a` for `a`, `a.b` and `a[i]`, and `this` for `this.x`.
 export function placeRoot(x: Ref<Expr>): string | undefined {
@@ -103,6 +108,9 @@ export function namedPlace(x: Ref<Expr>): boolean {
   if (x.kind === "member" && !x.optional) return namedPlace(x.object);
   return x.kind === "this" || x.kind === "ident";
 }
+
+// The method `signal.onabort = f` is checked and compiled as, a name no program can write.
+export const ONABORT = "set onabort";
 
 // How many arguments a std block's method takes, before any AbortSignal, when it has the method;
 // some are the std's own, which only its code calls.
@@ -610,6 +618,8 @@ export class ExpressionsState {
   updating: usize | undefined = undefined;
   // The assignment an expression statement is, whose value nothing uses.
   statementAssign: usize | undefined = undefined;
+  // The `matches` test an `if` is checking as its condition, whose names its consequent binds.
+  bindingTest: usize | undefined = undefined;
   // Objects of index expressions already checked, which their next read takes as checked.
   once = new Set<usize>();
   // A typed array's `subarray` calls, each by the place it copies, which a write can't reach.
@@ -729,6 +739,10 @@ export function stringMethods(typing: Mut<Typing>): Record<string, [Type[], Type
     repeat: [["usize"], "string", 1],
     slice: [["i64", "i64"], "string", 1],
     substring: [["i64", "i64"], "string", 1],
+    normalize: [["string"], "string", 0],
+    isWellFormed: [[], "boolean", 0],
+    toWellFormed: [[], "string", 0],
+    graphemes: [[], strings, 0],
   };
 }
 
@@ -882,6 +896,14 @@ export function infoOf(type: Type, test: PatternTest): PatternInfo {
       return { type, kind: "object", shapes: test.shapes, fields: test.fields };
     case "array":
       return { type, kind: "array", element: test.element, items: test.items };
+    case "range":
+      return { type, kind: "range", member: test.member, low: test.low, high: test.high };
+    case "template":
+      return { type, kind: "template", quasis: test.quasis, holes: test.holes };
+    case "typed":
+      return { type, kind: "typed", held: test.held, inner: test.inner, arg: test.arg };
+    case "at":
+      return { type, kind: "at", target: test.target, pattern: test.pattern };
   }
   return { type, kind: "any" };
 }
@@ -1469,9 +1491,9 @@ export function membersOf(typing: Ref<Typing>, t: Type): Type[] {
 
 // `%j`, JSON, in a literal format, where it would take an argument.
 /** @throws {CompileError} */
-export function unformattable(args: Ref<Expr[]>): void {
-  if (args.length < 2) return;
-  unformattableFormat(args[0]!, args.length);
+export function unformattable(args: Ref<Expr[]>, from: usize = 0): void {
+  if (args.length < from + 2) return;
+  unformattableFormat(args[from]!, args.length - from);
 }
 
 // Whether a union holds `t` as one of its members.

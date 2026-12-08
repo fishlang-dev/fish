@@ -287,8 +287,12 @@ export type Tables = {
   fileCalls: NodeSet<Expr>;
   // The blocking calls the std's sync file module is written over, by their name.
   syncFileCalls: NodeMap<Expr, string>;
-  // The calls that print: `console.log`, `console.error`, `console.warn` and `print`.
+  // The calls that print: `console.log` and the console methods printing as it does, and `print`.
   printCalls: NodeSet<Expr>;
+  // The `console.group` calls, whose program indents what it prints while a group is open.
+  consoleGroups: NodeSet<Expr>;
+  // `console.time`, `timeEnd`, `count` and `groupEnd` calls, by name.
+  consoleCalls: NodeMap<Expr, string>;
   // `handle.join()` calls, which take the handle over and give it back awaitable as a TaskPanic.
   joinCalls: NodeSet<Expr>;
   // `handle.abort()` calls and `handle.isFinished` reads.
@@ -335,6 +339,9 @@ export type Tables = {
   parses: NodeMap<Expr, "parseInt" | "parseFloat" | "Number">;
   // Calls of the global `assert`, which panics where it is called, each with its condition as written.
   asserts: NodeMap<Expr, string>;
+  // Calls of the global `panic`, `todo` and `unreachable`, each with what its panic says before
+  // any message: nothing for `panic`.
+  panics: NodeMap<Expr, string>;
   regexStringCalls: NodeMap<Expr, string>;
   // The regex method calls, by method.
   regexCalls: NodeMap<Expr, "test" | "exec" | "testAt" | "execAt">;
@@ -551,6 +558,8 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     fileCalls: new NodeSet<Expr>(),
     syncFileCalls: new NodeMap<Expr, string>(),
     printCalls: new NodeSet<Expr>(),
+    consoleGroups: new NodeSet<Expr>(),
+    consoleCalls: new NodeMap<Expr, string>(),
     joinCalls: new NodeSet<Expr>(),
     abortCalls: new NodeSet<Expr>(),
     finishedReads: new NodeSet<Expr>(),
@@ -572,6 +581,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     jsonCalls: new NodeMap<Expr, "stringify" | "parse">(),
     parses: new NodeMap<Expr, "parseInt" | "parseFloat" | "Number">(),
     asserts: new NodeMap<Expr, string>(),
+    panics: new NodeMap<Expr, string>(),
     regexStringCalls: new NodeMap<Expr, string>(),
     regexCalls: new NodeMap<Expr, "test" | "exec" | "testAt" | "execAt">(),
     regexNews: new NodeSet<Expr>(),

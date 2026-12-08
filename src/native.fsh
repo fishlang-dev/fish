@@ -1,5 +1,6 @@
 import { readText } from "std:comptime";
 import { CASEMAP } from "./casemap.fsh";
+import { UNICODE_TABLES } from "./unicode.fsh";
 
 // The C half of the runtime, compiled by the same clang call as a program's IR. Its entry
 // points are named `fsh_rt_*`.
@@ -76,3 +77,7 @@ export const BROTLI_NATIVE = readText("src/runtime/brotli.c");
 // linked, only when its IR calls it. Std's sqlite module runs every call here on the blocking
 // pool, a statement at a time for each connection.
 export const SQLITE_NATIVE = readText("src/runtime/sqlite.c");
+
+// Unicode normalization, compiled apart and linked only into a program that normalizes: its
+// tables are most of its size.
+export const UNICODE_NATIVE = "#include <stdint.h>\n#include <string.h>\n" + UNICODE_TABLES + readText("src/runtime/unicode.c");

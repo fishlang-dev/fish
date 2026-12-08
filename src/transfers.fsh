@@ -1,5 +1,7 @@
 import assert from "node:assert";
 import { type InstanceId } from "./arenas.fsh";
+import { STD_BASE } from "./std.fsh";
+import { stdModuleAt } from "./program.fsh";
 import { crossed as rustCrossing, rustClassOf } from "./rust.fsh";
 import { CompileError } from "./diag.fsh";
 import type { Expr, Span, Stmt } from "./parser.fsh";
@@ -564,10 +566,12 @@ export class Transfers<H extends CodegenHost> {
     if (out === undefined && type !== "void") {
       const result = this.host.temp();
       this.unwindingWith(call, result, hooks);
+      this.errnoKept(target);
       hooks.after?.(this.host);
       return result;
     }
     this.unwindingWith(call, undefined, hooks);
+    this.errnoKept(target);
     hooks.after?.(this.host);
     if (out === undefined) return undefined;
     const result = this.host.temp();
@@ -1343,6 +1347,7 @@ export class Transfers<H extends CodegenHost> {
     const call = pointed !== undefined ? pointed.call : `call ${this.host.bodyAt(target).foreign === true ? crossed(this.host.tables.typing, type) : this.host.resultType(target)}${variadic} ${via ?? this.host.valueSymbol(target)}(${passed.join(", ")})`;
     if (type === "void" && this.host.inst(target).throws === undefined) {
       this.unwindingWith(call, undefined, hooks);
+      this.errnoKept(target);
       hooks.after?.(this.host);
       return undefined;
     }
@@ -1350,9 +1355,13 @@ export class Transfers<H extends CodegenHost> {
     const sret = pointed === undefined ? undefined : pointed.sret;
     if (sret !== undefined) {
       this.unwindingWith(call, undefined, hooks);
+      this.errnoKept(target);
       const shape = this.host.resultType(target);
       this.host.emit(`${result} = load ${shape}, ptr ${sret}`);
-    } else this.unwindingWith(call, result, hooks);
+    } else {
+      this.unwindingWith(call, result, hooks);
+      this.errnoKept(target);
+    }
     if (this.host.inst(target).throws === undefined) {
       hooks.after?.(this.host);
       return result;
@@ -1360,6 +1369,14 @@ export class Transfers<H extends CodegenHost> {
     const resultType2 = this.host.resultType(target);
     const part = this.host.bodyAt(target).self?.constructor !== true;
     return this.unpacked(resultType2, result, type, at!, hooks, part);
+  }
+
+  // After a C function the program declared returns, its errno is kept for lastError(); std's
+  // own C calls leave it alone.
+  errnoKept(this: Mut<this>, target: InstanceId): void {
+    const foreign = this.host.bodyAt(target).foreign === true;
+    const start = this.host.bodyAt(target).start;
+    if (foreign && start < STD_BASE && stdModuleAt(this.host.tables.files, start) === undefined) this.host.emit("call void @fsh_rt_errno_keep()");
   }
 
   // A throwing call's result: a call that failed raises its error where this function sends

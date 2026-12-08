@@ -1,3 +1,43 @@
+static void fsh_listeners_drop(fsh_listener *ls, int64_t n) {
+  for (int64_t i = 0; i < n; i++) ((void (*)(void *))ls[i].vtable[0])(ls[i].block);
+  fsh_rt_free(ls);
+}
+
+// Runs each listener taken from an aborted signal, in the order given, then drops it.
+static void fsh_listeners_run(fsh_listener *ls, int64_t n) {
+  for (int64_t i = 0; i < n; i++) ((void (*)(void *))ls[i].vtable[3])(ls[i].block);
+  fsh_listeners_drop(ls, n);
+}
+
+// signal.addEventListener("abort", f), or with handler set signal.onabort = f, which replaces the
+// handler it had where it stood. On a signal aborted already, f never runs, as in JavaScript.
+void fsh_rt_abort_listen(fsh_signal *s, void *block, void **vtable, int32_t handler) {
+  pthread_mutex_lock(&s->lock);
+  if (s->aborted) {
+    pthread_mutex_unlock(&s->lock);
+    ((void (*)(void *))vtable[0])(block);
+    return;
+  }
+  fsh_listener mine = { block, vtable, handler };
+  for (int64_t i = 0; handler && i < s->nlisteners; i++) {
+    if (!s->listeners[i].handler) continue;
+    fsh_listener old = s->listeners[i];
+    s->listeners[i] = mine;
+    pthread_mutex_unlock(&s->lock);
+    ((void (*)(void *))old.vtable[0])(old.block);
+    return;
+  }
+  if (s->nlisteners == s->caplisteners) {
+    s->caplisteners = s->caplisteners ? s->caplisteners * 2 : 2;
+    fsh_listener *grown = fsh_rt_alloc(s->caplisteners * (int64_t)sizeof(fsh_listener));
+    if (s->nlisteners) memcpy(grown, s->listeners, s->nlisteners * sizeof(fsh_listener));
+    fsh_rt_free(s->listeners);
+    s->listeners = grown;
+  }
+  s->listeners[s->nlisteners++] = mine;
+  pthread_mutex_unlock(&s->lock);
+}
+
 // A growable stack of signals, so a long chain of 'AbortSignal.any' signals is released or
 // aborted in a loop rather than one C frame per link.
 typedef struct { fsh_signal **at; int64_t n, cap; } fsh_signal_stack;
@@ -37,6 +77,8 @@ void fsh_rt_signal_release(fsh_signal *s) {
     }
     fsh_rt_free(s->sources);
     fsh_rt_free(s->places);
+    if (s->reason) fsh_rt_str_release(s->reason);
+    if (s->listeners) fsh_listeners_drop(s->listeners, s->nlisteners);
     fsh_waiters_free(&s->waiting);
     pthread_mutex_destroy(&s->lock);
     fsh_rt_free(s);
@@ -98,7 +140,13 @@ fsh_signal *fsh_rt_signal_any(fsh_signal **from, int64_t n) {
     s->places[i] = -1;
     s->sources[s->nsources++] = f;
     pthread_mutex_lock(&f->lock);
-    if (__atomic_load_n(&f->aborted, __ATOMIC_ACQUIRE)) __atomic_store_n(&s->aborted, 1, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&f->aborted, __ATOMIC_ACQUIRE)) {
+      if (!__atomic_load_n(&s->aborted, __ATOMIC_ACQUIRE) && f->reason) {
+        fsh_rt_str_retain(f->reason);
+        s->reason = f->reason;
+      }
+      __atomic_store_n(&s->aborted, 1, __ATOMIC_RELEASE);
+    }
     else if (!__atomic_load_n(&s->aborted, __ATOMIC_ACQUIRE)) {
       if (f->ndeps == f->capdeps) {
         f->capdeps = f->capdeps ? f->capdeps * 2 : 4;
@@ -118,29 +166,75 @@ fsh_signal *fsh_rt_signal_any(fsh_signal **from, int64_t n) {
 // Aborts once, waking every task waiting on the signal to see it, then its dependents the same
 // way. Each signal on the stack holds a count of the loop's own; a dependent whose count already
 // reached zero is being freed, so it is passed over, not revived.
-void fsh_rt_signal_abort(fsh_signal *s) {
+// abort(reason): the first abort's reason is kept, NULL giving the default; a dependent takes its
+// source's.
+void fsh_rt_signal_abort_with(fsh_signal *s, fsh_str *reason) {
   __atomic_fetch_add(&s->count, 1, __ATOMIC_RELAXED);
+  pthread_mutex_lock(&s->lock);
+  if (!s->aborted && !s->reason && reason) {
+    fsh_rt_str_retain(reason);
+    s->reason = reason;
+  }
+  pthread_mutex_unlock(&s->lock);
   fsh_signal_stack todo = { NULL, 0, 0 };
   fsh_signal_push(&todo, s);
   while (todo.n > 0) {
     s = todo.at[--todo.n];
     pthread_mutex_lock(&s->lock);
+    int32_t first = !s->aborted;
     __atomic_store_n(&s->aborted, 1, __ATOMIC_RELEASE);
     fsh_waiter *waiting = fsh_waiters_take(&s->waiting);
+    fsh_listener *listeners = first ? s->listeners : NULL;
+    int64_t nlisteners = first ? s->nlisteners : 0;
+    if (first) {
+      s->listeners = NULL;
+      s->nlisteners = s->caplisteners = 0;
+    }
     for (int64_t i = 0; i < s->ndeps; i++) {
       fsh_signal *d = s->deps[i].signal;
       int64_t c = __atomic_load_n(&d->count, __ATOMIC_ACQUIRE);
       while (c > 0 && !__atomic_compare_exchange_n(&d->count, &c, c + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {}
-      if (c > 0) fsh_signal_push(&todo, d);
+      if (c <= 0) continue;
+      pthread_mutex_lock(&d->lock);
+      if (!d->aborted && !d->reason && s->reason) {
+        fsh_rt_str_retain(s->reason);
+        d->reason = s->reason;
+      }
+      pthread_mutex_unlock(&d->lock);
+      fsh_signal_push(&todo, d);
     }
     fsh_rt_free(s->deps);
     s->deps = NULL;
     s->ndeps = s->capdeps = 0;
     pthread_mutex_unlock(&s->lock);
     fsh_waiters_wake(waiting, 1);
+    // Run with no lock held, so a listener may read the signal or abort another.
+    if (listeners) fsh_listeners_run(listeners, nlisteners);
     fsh_rt_signal_release(s);
   }
   fsh_rt_free(todo.at);
+}
+
+void fsh_rt_signal_abort(fsh_signal *s) {
+  fsh_rt_signal_abort_with(s, NULL);
+}
+
+// signal.reason: NULL until it aborts, then its reason, or JavaScript's default wording.
+fsh_str *fsh_rt_signal_reason(fsh_signal *s) {
+  pthread_mutex_lock(&s->lock);
+  fsh_str *reason = s->aborted ? s->reason : NULL;
+  int aborted = s->aborted;
+  if (reason) fsh_rt_str_retain(reason);
+  pthread_mutex_unlock(&s->lock);
+  if (!aborted || reason) return reason;
+  return fsh_rt_str_from_cstring("This operation was aborted");
+}
+
+// AbortSignal.abort(reason): a signal aborted already.
+fsh_signal *fsh_rt_signal_aborted_new(fsh_str *reason) {
+  fsh_signal *s = fsh_rt_signal_new();
+  fsh_rt_signal_abort_with(s, reason);
+  return s;
 }
 
 // A task group's block, shared by the 'taskGroup' call awaiting it, the handle its closure spawns

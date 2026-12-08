@@ -978,8 +978,9 @@ export class Calls<C extends Context> {
   // Values printed, or formatted as util.format does: what isn't a scalar is shown as Node's
   // util.inspect shows it.
   /** @throws {CompileError} */
-  shown(this: Mut<this>, args: Ref<Expr[]>) {
-    for (const a of args) {
+  shown(this: Mut<this>, args: Ref<Expr[]>, from: usize = 0) {
+    for (let i = from; i < args.length; i++) {
+      const a: Ref<Expr> = args[i]!;
       const type = a.kind === "string" ? "void" : this.ctx.read(a);
       if (this.typing().holdsPart(type, (u) => rustClassOf(this.typing(), u) !== undefined, true)) throw new CompileError("E1004", `printing a '${this.typing().show(type)}' isn't supported, since it holds a Rust value; print what its methods give`, a.start, a.end);
       if (printable(this.typing(), type)) continue;

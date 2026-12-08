@@ -322,6 +322,8 @@ uint32_t fsh_rt_str_hash(fsh_str *s, uint32_t seed) {
   return h;
 }
 
+static void fsh_print_bytes(FILE *out, const char *bytes, size_t n);
+
 // A lone surrogate prints as U+FFFD, as a terminal shows one JavaScript prints.
 void fsh_rt_str_print(int32_t stream, fsh_str *s) {
   FILE *out = stream == 2 ? stderr : stdout;
@@ -329,12 +331,12 @@ void fsh_rt_str_print(int32_t stream, fsh_str *s) {
   const unsigned char *p = (const unsigned char *)s->bytes, *end = p + s->length, *from = p;
   for (; p + 2 < end; p++) {
     if (!fsh_high_at(p) && !fsh_low_at(p)) continue;
-    fwrite(from, 1, p - from, out);
-    fwrite("\xEF\xBF\xBD", 1, 3, out);
+    fsh_print_bytes(out, (const char *)from, p - from);
+    fsh_print_bytes(out, "\xEF\xBF\xBD", 3);
     from = p + 3;
     p += 2;
   }
-  fwrite(from, 1, end - from, out);
+  fsh_print_bytes(out, (const char *)from, end - from);
 }
 
 // A NUL-terminated copy of a string's bytes for C, freed with fsh_rt_free; NULL when the string

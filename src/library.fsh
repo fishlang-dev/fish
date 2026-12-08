@@ -20,6 +20,9 @@ import { Builtins } from "./builtins.fsh";
 import { Calls } from "./calls.fsh";
 import { Coercion } from "./coercion.fsh";
 
+// What each explicit panic says before its message.
+export const PANICS: Record<string, string> = { panic: "", todo: "not yet implemented", unreachable: "internal error: entered unreachable code" };
+
 // Methods of std's values: strings and regexes, arrays and their callbacks, tuples, numbers,
 // JSON, `Math`, dates, typed arrays and buffers.
 export class Library<C extends Context> {
@@ -968,6 +971,20 @@ export class Library<C extends Context> {
       if (callee.name === "parseFloat") return "parseFloat";
     }
     return undefined;
+  }
+
+  // `panic(message?)`, `todo(message?)` and `unreachable(message?)`, Rust's: a panic at the call,
+  // typed `never`.
+  /** @throws {CompileError} */
+  explicitPanic(this: Mut<this>, e: Ref<Call>, name: string): { type: Type; what: string } {
+    if (e.typeArgs.length > 0 || e.args.length > 1) throw new CompileError("E0504", `'${name}' takes an optional message, as in '${name}("why")'`, e.start, e.end);
+    if (e.args.length > 0) {
+      const t = this.ctx.read(e.args[0]!);
+      if (t !== "never" && !stringLike(this.ctx.tables().typing, t)) throw new CompileError("E0504", `a panic's message is a string, not '${this.ctx.typing().show(t)}'`, e.args[0]!.start, e.args[0]!.end);
+      if (t !== "string" && t !== "never") this.ctx.coerce(e.args[0]!, t, "string", "");
+    }
+    this.ctx.tables().panics.setId(e.id, PANICS[name]!);
+    return { type: "never", what: `'${name}'` };
   }
 
   // Whether a global's name is the global's: no name of the program's hides it.
