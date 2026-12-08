@@ -8,7 +8,7 @@ import { CompileError, type Source } from "./diag.fsh";
 import { NODE_MODULES } from "./survey.fsh";
 import { jsDeclaration, jsOverloads, referenced } from "./js.fsh";
 import { DeclarationReader, findTypings, type Declared, type Exports } from "./typings.fsh";
-import { parse, type ClassMember, type ClassNode, type Declarator, type EnumMember, type Expr, type Func, type Interface, type MatchArm, type ObjectProp, type Param, type Pattern, type PatternProp, type Span, type Specifier, type Stmt, type SwitchCase, type TupleElement, type TypeAlias, type TypeMember, type TypeNode, type TypeParam } from "./parser.fsh";
+import { parse, parseExpression, type ClassMember, type ClassNode, type Declarator, type EnumMember, type Expr, type Func, type Interface, type MatchArm, type ObjectProp, type Param, type Pattern, type PatternProp, type Span, type Specifier, type Stmt, type SwitchCase, type TupleElement, type TypeAlias, type TypeMember, type TypeNode, type TypeParam } from "./parser.fsh";
 import { fishFiles } from "./fmt.fsh";
 import { MANIFEST, readsFor, type Edition, type RustDependency } from "./manifest.fsh";
 import type { Reads } from "./reads.fsh";
@@ -35,12 +35,13 @@ import { buildFacts, buildModule } from "./target.fsh";
 // `owner`: on a Fish package's lib, the package, whose other files' exports are private to it.
 // `pkg`: the directory of the Fish package a file belongs to, when the program has a fish.toml.
 // `rc`: the file is in the reference-counted edition, and was lowered as it loaded.
+// `json`: a JSON file, its one statement the default export of its value.
 // `spaces`: the namespaces the file exports, by path; `spaced`: the file declares or imports
 // namespaces, which loading lowered.
 // The module each import and re-export names, by the statement; named apart so the type can hold
 // the module type it is part of.
 export type Targets = NodeMap<Stmt, Module>;
-export type Module = { path: string; file: string; base: usize; src: string; statements: Stmt[]; targets: Targets; globals: Map<string, Module>; whole?: boolean; owner?: { name: string; dir: string; lib: string }; pkg?: string; rc?: true; spaces?: Namespaces; spaced?: true };
+export type Module = { path: string; file: string; base: usize; src: string; statements: Stmt[]; targets: Targets; globals: Map<string, Module>; whole?: boolean; owner?: { name: string; dir: string; lib: string }; pkg?: string; rc?: true; spaces?: Namespaces; spaced?: true; json?: true };
 // `packages`: each package specifier the program imports, by the directory its import resolves
 // from, its index naming it in the bundle.
 export type Package = { specifier: string; dir: string; at: Span };
@@ -301,6 +302,9 @@ class Loader {
     const ownerDir = owner !== undefined ? owner.dir : undefined;
     const ownerName = owner !== undefined ? owner.manifest.name : "";
     if (outside(ownerDir, join(dirname(realpathSync(path)), specifier))) throw escaped(specifier, ownerName, s);
+    const attributed = attributeType(s);
+    if (attributed !== undefined && attributed !== "json") throw new CompileError("E0911", `an import's type '${attributed}' isn't supported; the one Fish takes is 'json'`, s.start, s.end);
+    if (attributed === "json" || specifier.endsWith(".json")) return this.json(cx, read, path, specifier, s, ownerDir, ownerName);
     const target = resolveSpecifier(path, specifier, { start: s.start, end: s.end }, cx.looked);
     if (outside(ownerDir, realpathSync(target))) throw escaped(specifier, ownerName, s);
     // Another package's files are reached through its lib, by name, even from a directory
@@ -312,6 +316,48 @@ class Loader {
     const text = readWith(read, target);
     const shown = relative(dirname(this.entry), target);
     return this.visit(cx, read, target, text, shown !== "" ? shown : target);
+  }
+
+  // A JSON file an import names, as a module whose default export is its value written as a Fish
+  // literal, so it is typed and embedded as that literal is. The text is checked as JSON first,
+  // since a literal takes more. As in an ES module, the value is the module's only export.
+  /** @throws {CompileError | IoError} */
+  json(this: Mut<this>, cx: Mut<Compilation>, read: Ref<Reader>, path: string, specifier: string, s: Ref<Stmt>, ownerDir: string | undefined, ownerName: string): Module {
+    const target = join(dirname(path), specifier);
+    cx.looked.push(resolve(target));
+    if (!existsSync(target) || !statSync(target).isFile()) throw new CompileError("E0901", `can't find the file '${specifier}' imports from`, s.start, s.end);
+    if (outside(ownerDir, realpathSync(target))) throw escaped(specifier, ownerName, s);
+    if (s.kind === "import" && s.named !== undefined && s.named!.length > 0) throw new CompileError("E0911", `a JSON file's value is its only export; import it whole, as 'import data from "${specifier}"', and read its fields from that`, s.start, s.end);
+    const key = realpathSync(target);
+    const known = this.byPath.get(key);
+    if (known !== undefined) return known;
+    const text = readWith(read, target);
+    const shown = relative(dirname(this.entry), target);
+    const file = shown !== "" ? shown : target;
+    if (text.length > JSON_LIMIT) throw new CompileError("E0909", `'${file}' is larger than the 1 MiB a JSON import may be; read it while running instead, with 'readFileSync'`, s.start, s.end);
+    try {
+      JSON.parse(text);
+    } catch (e) {
+      throw new CompileError("E0911", `'${file}' isn't valid JSON: ${e.message}`, s.start, s.end);
+    }
+    const base = this.modules.length * (FILE_SPAN as usize);
+    this.sources.push({ base, src: text, file });
+    let value: Expr | undefined = undefined;
+    try {
+      value = parseExpression(text, cx.ids);
+    } catch (e) {
+      if (e instanceof CompileError) shiftError(e, base);
+      throw e;
+    }
+    const at = value!.start;
+    const end = value!.end;
+    const exported = shiftSpansStmt({ id: nextId(cx.ids), kind: "exportDefault", declaration: undefined, value: value!, start: at, end }, base);
+    const pkg = this.fish !== undefined ? packageOf(this.fish, key)?.dir : undefined;
+    const made: Module = { path: key, file, base, src: text, statements: [exported], targets: noTargets(), globals: new Map<string, Module>(), pkg, json: true };
+    const handle = handleOf(made);
+    this.byPath.set(key, handleOf(made));
+    this.modules.push(made);
+    return handle;
   }
 
   // The edition a file is in, by its directive or its package's.
@@ -850,6 +896,20 @@ function bareNames(): Set<string> {
 
 const STD_NAMES = bareNames();
 
+// The largest JSON file an import embeds: past this, a file is data to read while running.
+const JSON_LIMIT: usize = 1024 * 1024;
+
+// The `type` an import's attributes give, as `with { type: "json" }` does.
+function attributeType(s: Ref<Stmt>): string | undefined {
+  if (s.kind !== "import" || s.attributes === undefined) return undefined;
+  const a: Ref<Expr> = s.attributes!;
+  if (a.kind !== "object") return undefined;
+  for (const p of a.props) {
+    if (p.kind === "property" && typeof p.key === "string" && p.key === "type" && p.value.kind === "string") return p.value.value;
+  }
+  return undefined;
+}
+
 // The file a statement imports from, or re-exports from.
 export function specifierOf(s: Ref<Stmt>): string | undefined {
   if (s.kind === "import" || s.kind === "exportAll") return s.module;
@@ -989,6 +1049,7 @@ function publishedNames(all: Ref<Linked[]>, modules: Ref<Module[]>): Set<string>
 /** @throws {CompileError} */
 export function reparsedFile(ids: Mut<Ids>, loaded: Ref<Loaded>, index: usize, text: string): { statements: Stmt[]; fallback: string | undefined } {
   const m: Ref<Module> = loaded.modules[index]!;
+  if (m.json === true) return { statements: [], fallback: "the file is JSON" };
   let parsed = parse(text, ids);
   if (m.base > 0) shiftSpansStmts(parsed, m.base);
   lowerImportMeta(ids, parsed, m.path, index === 0);
