@@ -10,6 +10,7 @@ import { dispatchOf, HASHED_ARMS, i32Text, type Dispatch } from "./perfect.fsh";
 import { GIVEN_ERROR, GIVEN_RETURN, isLock, integerInfo, type Integer, type FixedType, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type BlockType, type DynType, type ClassType, type ObjectType, type UnionType, type Type } from "./typing.fsh";
 import { CLOSING, THROWING, type CodegenHost, Hooks, debugType, keyAt, literalTexts, quoted, stmtKey } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
+import { captured, counting, proven } from "./bounds.fsh";
 import { Futures } from "./futures.fsh";
 import { Dynamic } from "./dynamic.fsh";
 import { Numbers } from "./numbers.fsh";
@@ -665,6 +666,7 @@ export class Statements<H extends CodegenHost> {
         else this.host.emit(`br label %${loop}`);
         this.host.startBlock(loop);
         this.host.exits.set(stmtKey(s), { exit: end, next, depth: this.host.scopes.length });
+        this.proveIndexes(s);
         this.transfers().scoped(s.body);
         this.host.emit(`br label %${next}`);
         this.host.startBlock(next);
@@ -1003,6 +1005,22 @@ export class Statements<H extends CodegenHost> {
         return;
       }
     }
+  }
+
+  // Notes the indexes a counting loop's condition proves in bounds. Its counter can't be negative:
+  // a usize, or an i64 counted up from a literal 0 or more, which reaches the length long before it
+  // could overflow.
+  proveIndexes(this: Mut<this>, s: Ref<Stmt>): void {
+    const loop = counting(s, this.host.cur().locals);
+    if (loop === undefined) return;
+    const type = this.host.loc(loop.i).type;
+    const natural = type === "usize" || (type === "i64" && loop.from !== undefined && loop.from! >= 0n);
+    const array = this.host.loc(loop.xs).type;
+    const held = this.host.referent(array);
+    if (!natural || this.host.recOf(held)?.kind !== "array") return;
+    if (captured(this.host.bodyAt(this.host.current).body, loop.name)) return;
+    const found = proven(s, this.host.cur().locals, loop);
+    for (const id of found) this.host.proven.add(id);
   }
 
   // The hash dispatch of a switch whose every case tests a string literal.
