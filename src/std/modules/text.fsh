@@ -218,3 +218,88 @@ export function dedent(text: string): string {
   for (const line of lines) out.push(line.trim().length === 0 ? "" : line.slice(shared < 0 ? 0 : shared));
   return out.join("\n");
 }
+
+// The words of an identifier or phrase, as change-case splits them: at every character that isn't
+// a letter or digit, where a lowercase letter or digit meets an uppercase one, and before the last
+// capital of a run followed by a lowercase letter, so "XMLHttpRequest" is XML, Http, Request.
+// Letters outside ASCII count as letters; only ASCII punctuation and whitespace separate.
+export function words(text: string): string[] {
+  let out: string[] = [];
+  let word = "";
+  let chars: string[] = [];
+  for (const c of text) chars.push(c);
+  for (let i: usize = 0; i < chars.length; i++) {
+    const c = chars[i];
+    if (isSeparator(c)) {
+      if (word.length > 0) out.push(word);
+      word = "";
+      continue;
+    }
+    if (word.length > 0 && isUpper(c)) {
+      const before = chars[i - 1];
+      const after = i + 1 < chars.length ? chars[i + 1] : "";
+      if (!isUpper(before) || (after !== "" && isLower(after))) {
+        out.push(word);
+        word = "";
+      }
+    }
+    word += c;
+  }
+  if (word.length > 0) out.push(word);
+  return out;
+}
+
+function isSeparator(c: string): boolean {
+  const code = c.charCodeAt(0) as i64;
+  if (code >= 128) return c.trim().length === 0;
+  return !((code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122));
+}
+
+function isUpper(c: string): boolean {
+  return c !== c.toLowerCase();
+}
+
+function isLower(c: string): boolean {
+  return c !== c.toUpperCase();
+}
+
+function capitalized(word: string): string {
+  return word.slice(0, 1).toUpperCase() + word.slice(1).toLowerCase();
+}
+
+// "fooBarBaz": the first word lowercased, each later one capitalized.
+export function toCamelCase(text: string): string {
+  let out = "";
+  for (const w of words(text)) out += out.length === 0 ? w.toLowerCase() : capitalized(w);
+  return out;
+}
+
+// "FooBarBaz": every word capitalized.
+export function toPascalCase(text: string): string {
+  let out = "";
+  for (const w of words(text)) out += capitalized(w);
+  return out;
+}
+
+// The words joined by a separator, all lowercase or all uppercase. A loop rather than map, which
+// comptime doesn't run.
+function joined(text: string, separator: string, upper: boolean): string {
+  let out = "";
+  for (const w of words(text)) out += (out.length === 0 ? "" : separator) + (upper ? w.toUpperCase() : w.toLowerCase());
+  return out;
+}
+
+// "foo_bar_baz".
+export function toSnakeCase(text: string): string {
+  return joined(text, "_", false);
+}
+
+// "foo-bar-baz".
+export function toKebabCase(text: string): string {
+  return joined(text, "-", false);
+}
+
+// "FOO_BAR_BAZ".
+export function toConstantCase(text: string): string {
+  return joined(text, "_", true);
+}
