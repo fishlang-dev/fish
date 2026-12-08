@@ -41,6 +41,7 @@ import { displayFixPath, fixProgram } from "./fix.fsh";
 import { benchHarnessMain, liftBenches, type Bench } from "./benches.fsh";
 import { formatReproducer, fuzzHarnessImports, fuzzHarnessMain, liftFuzz, shellQuote, type FuzzTarget } from "./fuzz.fsh";
 import { explainChecked, serveLsp, typeAt } from "./lsp.fsh";
+import { serveMcp } from "./mcp.fsh";
 import { directive, fix, migrations, REJECTS, RULES, type Hit, type Imported } from "./migrate.fsh";
 import { needless, withEdits } from "./needless.fsh";
 import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, type TestKey } from "./testcache.fsh";
@@ -3620,6 +3621,10 @@ async function main(): Promise<void> {
   }
   if (Bun.argv.length === 5 && Bun.argv[2] === "lsp" && Bun.argv[3] === "--log") {
     await serveLsp(Bun.argv[4]);
+    return;
+  }
+  if (Bun.argv.length === 3 && Bun.argv[2] === "mcp") {
+    await serveMcp();
     return;
   }
   // `fishc script.fsh args...`, as a `#!/usr/bin/env fishc` line runs it: every argument after the
