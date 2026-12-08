@@ -1,4 +1,5 @@
 import type { CompiledQuery } from "std:query";
+import { __migrationOrder, __migrationScript, type Migration, type MigrationError } from "std:migrations";
 declare function fsh_rt_crypto_digest(which: i64, key: Ptr<u8>, keyLength: i64, data: Ptr<u8>, length: i64, rounds: i64, out: MutPtr<u8>): i64;
 declare function fsh_rt_crypto_missing(): Ptr<u8>;
 declare function fsh_rt_random_fill(at: MutPtr<u8>, count: usize): void;
@@ -431,19 +432,35 @@ class Conn {
     }
   }
 
-  // Ends a transaction left open, or failed, by a statement run on the pool.
-  async rollback(this: Mut<this>): Promise<void> throws IoError | AbortError {
+  // Runs sql, which may hold many statements, as one simple Query, reading every reply up to
+  // ReadyForQuery. Postgres runs them in one transaction unless they begin their own, and stops
+  // at the first that fails.
+  async simple(this: Mut<this>, sql: string): Promise<Outcome | PostgresError> throws IoError | AbortError {
     let body: u8[] = [];
-    putCString(body, "ROLLBACK");
+    putCString(body, sql);
     await this.send(framed(81, body));
+    let failed: PostgresError | null = null;
     while (true) {
       const m = await this.next();
       if (m.kind === 90) {
         wellFormed(m.body.length === 1);
         this.status = m.body[0];
-        return;
+        const refused = failed;
+        if (refused !== null) return refused;
+        return { names: [], types: [], rows: [], tag: "" };
+      }
+      if (m.kind === 69) failed = serverError(m.body);
+      else if (m.kind === 71) {
+        let refusal: u8[] = [];
+        putCString(refusal, "COPY FROM STDIN isn't supported by Fish's postgres module");
+        await this.send(framed(102, refusal));
       }
     }
+  }
+
+  // Ends a transaction left open, or failed, by a statement run on the pool.
+  async rollback(this: Mut<this>): Promise<void> throws IoError | AbortError {
+    await this.simple("ROLLBACK");
   }
 }
 
@@ -634,10 +651,42 @@ export class Pool {
     return affected(outcome.tag);
   }
 
-  private async run(this: Ref<this>, sql: string, params: Ref<SqlValue[]>): Promise<Outcome> throws PostgresError | IoError | AbortError {
+  // Runs every statement in sql in order on one connection, as one simple Query with no
+  // parameters, stopping at the first that fails. Unless sql begins a transaction of its own,
+  // Postgres runs them all in one, so a failure undoes those before it.
+  async exec(this: Ref<this>, sql: string): Promise<void> throws PostgresError | IoError | AbortError {
+    const none: SqlValue[] = [];
+    await this.run(sql, none, true);
+  }
+
+  // Applies each migration the table fish_migrations doesn't record, made when it is missing, in
+  // version order, each in a transaction of its own that records it, and gives the names
+  // applied. A migration that fails is rolled back, with its record, and thrown, its message
+  // naming it; one another process applied first is passed over.
+  async migrate(this: Ref<this>, migrations: Ref<Migration[]>): Promise<string[]> throws PostgresError | RowError | IoError | AbortError | MigrationError {
+    const order = __migrationOrder(migrations);
+    await this.exec("CREATE TABLE IF NOT EXISTS fish_migrations (version BIGINT PRIMARY KEY, name TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())");
+    const recorded = await this.query<{ version: i64 }>("SELECT version FROM fish_migrations");
+    let applied: string[] = [];
+    for (const m of order) {
+      if (recorded.some((r) => r.version === m.version)) continue;
+      try {
+        await this.exec(__migrationScript("BEGIN", m));
+        applied.push(m.name.clone());
+      } catch (e) {
+        if (!(e instanceof PostgresError)) throw e;
+        const raced = await this.query<{ version: i64 }>("SELECT version FROM fish_migrations WHERE version = " + String(m.version));
+        if (raced.length > 0) continue;
+        throw new PostgresError("the migration '" + m.name + "' failed: " + e.message, e.code.clone(), e.detail === null ? null : e.detail!.clone(), e.severity.clone());
+      }
+    }
+    return applied;
+  }
+
+  private async run(this: Ref<this>, sql: string, params: Ref<SqlValue[]>, simple: boolean = false): Promise<Outcome> throws PostgresError | IoError | AbortError {
     let traced = __traceQuery("postgresql", sql.clone());
     try {
-      const out = await this.exchange(sql, params);
+      const out = await this.exchange(sql, params, simple);
       __traceDone(traced, null);
       return out;
     } catch (e) {
@@ -646,7 +695,7 @@ export class Pool {
     }
   }
 
-  private async exchange(this: Ref<this>, sql: string, params: Ref<SqlValue[]>): Promise<Outcome> throws PostgresError | IoError | AbortError {
+  private async exchange(this: Ref<this>, sql: string, params: Ref<SqlValue[]>, simple: boolean): Promise<Outcome> throws PostgresError | IoError | AbortError {
     const state = this.state.clone();
     const _permit = await state.gate.acquire();
     if (state.closed.load()) throw new IoError("the pool is closed; connect a new one with Pool.connect");
@@ -660,7 +709,9 @@ export class Pool {
     let conn: Conn;
     if (found === null) conn = await Conn.open(this.config);
     else conn = found;
-    const result = await conn.run(sql, params);
+    let result: Outcome | PostgresError;
+    if (simple) result = await conn.simple(sql);
+    else result = await conn.run(sql, params);
     // The server answered, so the connection is whole: it goes back once it is idle again. A
     // transaction the statement began, or one it failed, is rolled back, since the pool's next
     // statement may run on another connection.
