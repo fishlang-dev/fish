@@ -1,0 +1,160 @@
+
+// One series of a family: its label values in the family's label order, "" for one not given, a
+// counter's or gauge's value, and a histogram's count per bucket, the last past every bound, with
+// the sum of what it observed.
+type __metricsSeries = { labels: string[]; value: f64; counts: i64[]; sum: f64 };
+// kind is "counter", "gauge" or "histogram"; index finds a series by its label values joined.
+type __metricsFamily = { name: string; help: string; kind: string; labelNames: string[]; buckets: f64[]; index: Map<string, i64>; series: __metricsSeries[] };
+
+// Every family registered, in the order they were, which is the order they are rendered in.
+const __metricsHeld = new Lock<__metricsFamily[]>([]);
+// The places of serve's own two families, once its first request registers them.
+const __metricsServing = new Lock<i64[]>([]);
+
+// Prometheus's own default buckets, in seconds.
+const __metricsBuckets: f64[] = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10];
+
+// A metric name matches [a-zA-Z_:][a-zA-Z0-9_:]*, and a label name the same without colons.
+function __metricsValid(name: string, label: boolean): boolean {
+  if (name.length === 0) return false;
+  for (let i: usize = 0; i < name.length; i++) {
+    const c = name.charCodeAt(i) as i64;
+    const letter = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || (!label && c === 58);
+    if (!letter && (i === 0 || c < 48 || c > 57)) return false;
+  }
+  return true;
+}
+
+// Registers a family and gives its place; bounds are a histogram's buckets, null for the default
+// ones or any other kind. A bad name or bucket list, or a name registered already, panics, as
+// prom-client throws for each.
+function __metricsRegister(name: string, help: string, kind: string, named: string[] | null, bounds: f64[] | null): i64 {
+  let labelNames: string[] = [];
+  if (named !== null) labelNames = named;
+  // A histogram not given buckets gets Prometheus's defaults.
+  let buckets: f64[] = [];
+  if (bounds !== null) buckets = bounds;
+  else if (kind === "histogram") buckets = __metricsBuckets.clone();
+  assert(__metricsValid(name, false), "invalid metric name: " + JSON.stringify(name));
+  for (const l of labelNames) {
+    assert(__metricsValid(l, true) && !l.startsWith("__"), "invalid label name: " + JSON.stringify(l));
+    assert(kind !== "histogram" || l !== "le", "a histogram can't have a label named le");
+  }
+  for (let i: usize = 1; i < buckets.length; i++) assert(buckets[i - 1] < buckets[i], "histogram buckets must be in increasing order");
+  const taken = name.clone();
+  const place = __metricsHeld.update((fs): i64 => {
+    for (const f of fs) if (f.name === taken) return -1;
+    fs.push({ name: name, help: help, kind: kind, labelNames: labelNames, buckets: buckets, index: new Map<string, i64>(), series: [] });
+    return (fs.length as i64) - 1;
+  });
+  assert(place >= 0, "a metric with the name " + taken + " has already been registered");
+  return place;
+}
+
+// Records value in the series labels names in family: how is "inc" adding it, "set" setting it, or
+// "observe" counting it in its bucket. A label the family wasn't registered with panics.
+function __metricsRecord(family: i64, labels: Ref<Record<string, string>>, how: string, value: f64): void {
+  let given: string[][] = [];
+  for (const [k, v] of Object.entries(labels)) given.push([k, v]);
+  const bad = __metricsHeld.update((fs): string => {
+    const f = family as usize;
+    let values: string[] = [];
+    for (const _ of fs[f].labelNames) values.push("");
+    for (const pair of given) {
+      const at = fs[f].labelNames.indexOf(pair[0]);
+      if (at < 0) return pair[0].clone();
+      values[at as usize] = pair[1].clone();
+    }
+    const key = values.join("\u0000");
+    let s = fs[f].index.get(key) ?? -1;
+    if (s < 0) {
+      s = fs[f].series.length as i64;
+      fs[f].index.set(key, s);
+      let counts: i64[] = [];
+      if (fs[f].kind === "histogram") for (let i: usize = 0; i <= fs[f].buckets.length; i++) counts.push(0);
+      fs[f].series.push({ labels: values, value: 0, counts: counts, sum: 0 });
+    }
+    const at = s as usize;
+    if (how === "set") fs[f].series[at].value = value;
+    else if (how === "inc") fs[f].series[at].value += value;
+    else {
+      let b: usize = 0;
+      while (b < fs[f].buckets.length && value > fs[f].buckets[b]) b++;
+      fs[f].series[at].counts[b] += 1;
+      fs[f].series[at].sum += value;
+    }
+    return "";
+  });
+  assert(bad === "", "label " + JSON.stringify(bad) + " wasn't registered with this metric");
+}
+
+// A sample value as Prometheus writes one.
+function __metricsNumber(x: f64): string {
+  if (x !== x) return "NaN";
+  if (x > 1.7976931348623157e308) return "+Inf";
+  if (x < -1.7976931348623157e308) return "-Inf";
+  return String(x);
+}
+
+function __metricsEscape(s: string, quoted: boolean): string {
+  let out = s.replaceAll("\\", "\\\\").replaceAll("\n", "\\n");
+  return quoted ? out.replaceAll("\"", "\\\"") : out;
+}
+
+// {name="value",...} for the labels given a value, with le last when there is one; "" for none.
+function __metricsLabels(names: Ref<string[]>, values: Ref<string[]>, le: string): string {
+  let parts: string[] = [];
+  for (let i: usize = 0; i < names.length; i++) {
+    if (values[i].length > 0) parts.push(names[i] + "=\"" + __metricsEscape(values[i], true) + "\"");
+  }
+  if (le.length > 0) parts.push("le=\"" + le + "\"");
+  return parts.length === 0 ? "" : "{" + parts.join(",") + "}";
+}
+
+// Every family in the text exposition format, version 0.0.4.
+function __metricsRender(): string {
+  return __metricsHeld.update((fs): string => {
+    let out = "";
+    for (const f of fs) {
+      out += "# HELP " + f.name + " " + __metricsEscape(f.help, false) + "\n# TYPE " + f.name + " " + f.kind + "\n";
+      for (const s of f.series) {
+        if (f.kind !== "histogram") {
+          out += f.name + __metricsLabels(f.labelNames, s.labels, "") + " " + __metricsNumber(s.value) + "\n";
+          continue;
+        }
+        let total: i64 = 0;
+        for (let b: usize = 0; b <= f.buckets.length; b++) {
+          total += s.counts[b];
+          const le = b < f.buckets.length ? __metricsNumber(f.buckets[b]) : "+Inf";
+          out += f.name + "_bucket" + __metricsLabels(f.labelNames, s.labels, le) + " " + String(total) + "\n";
+        }
+        out += f.name + "_sum" + __metricsLabels(f.labelNames, s.labels, "") + " " + __metricsNumber(s.sum) + "\n";
+        out += f.name + "_count" + __metricsLabels(f.labelNames, s.labels, "") + " " + String(total) + "\n";
+      }
+    }
+    return out;
+  });
+}
+
+// When serve began a request, in milliseconds.
+function __metricsStart(): f64 {
+  return performance.now();
+}
+
+// Counts a request serve answered and observes how long it took, labelled by method and status
+// alone: a path label would let a scan of random paths grow the series without bound.
+function __metricsServed(method: string, status: i64, began: f64): void {
+  const seconds = (performance.now() - began) / 1000;
+  const places = __metricsServing.update((p): i64[] => {
+    if (p.length === 0) {
+      p.push(__metricsRegister("http_requests_total", "Requests served, by method and status.", "counter", ["method", "status"], []));
+      p.push(__metricsRegister("http_request_duration_seconds", "Time from a request's head to its handler's response, by method and status.", "histogram", ["method", "status"], null));
+    }
+    return p.clone();
+  });
+  let labels: Record<string, string> = {};
+  labels["method"] = method;
+  labels["status"] = String(status);
+  __metricsRecord(places[0], labels, "inc", 1);
+  __metricsRecord(places[1], labels, "observe", seconds);
+}
