@@ -343,6 +343,13 @@ function __urlFetchTarget(url: string): __urlRecord | string {
   return parsed;
 }
 
+// The host, path and whether it is secure of an http: or https: URL a CookieJar reads, or null.
+function __jarUrl(url: string): { host: string; path: string; secure: boolean } | null {
+  const parsed = __urlFetchTarget(url);
+  if (typeof parsed === "string") return null;
+  return { host: parsed.host.toLowerCase(), path: __urlPathText(parsed), secure: parsed.scheme === "https" };
+}
+
 // A URL written out, with the query its params hold now.
 function __urlHref(url: Ref<__urlRecord>, query: string | null, fragment: boolean): string {
   let out = url.scheme + ":";

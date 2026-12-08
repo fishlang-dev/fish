@@ -88,6 +88,72 @@ async function main(): Promise<void> throws IoError | AbortError {
   for (let i: usize = 0; i < all.length; i++) if (all[i] !== ((i % 256) as u8)) same = false;
   console.log("big " + String(all.length) + " " + String(same));
 }
+// case: fetch_cookie_jar
+// expect: login: (none)
+// expect: echo: session=abc; dated=1
+// expect: deeper path: theme=dark; session=abc; dated=1
+// expect: through a redirect: session=abc; dated=1; step=1
+// expect: with its own: mine=1; session=abc; dated=1; step=1
+// expect: other host: (none)
+// expect: no jar: (none)
+// expect: https: session=abc; secure=1; dated=1; step=1
+// expect: replaced: session=new; dated=1; step=1
+// expect: removed: dated=1; step=1
+// expect: subdomain: wide=1
+// expect: default path: narrow=1; wide=1
+// expect: elsewhere: []
+// A CookieJar given to fetch: the cookies a response sets kept, an expired, already-past or
+// foreign-domain one dropped, and sent back to the same host by path, longer paths first, a Secure
+// one only over https:, after a request's own Cookie and across a redirect that sets one. Read and
+// set directly: replacing keeps a cookie's place, Max-Age below zero removes it, and a Domain
+// covers the names under it but can't be a bare top-level one.
+async function show(what: string, url: string, init: RequestInit, port: string): Promise<void> throws IoError | AbortError {
+  const res = await fetch(url, init);
+  const text = await res.text();
+  console.log(what + ": " + (text.length > 0 ? text.replaceAll(port, "PORT") : "(none)"));
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+    let h = new Headers();
+    if (req.path === "/login") {
+      for (const line of ["session=abc; Path=/", "theme=dark; Path=/app", "secure=1; Secure", "gone=x; Max-Age=0", "dated=1; Expires=Wed, 21 Oct 2099 07:28:00 GMT", "old=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT", "evil=1; Domain=example.test"]) h.append("set-cookie", line);
+      return new Response("", { headers: h });
+    }
+    if (req.path === "/redirect") {
+      h.set("location", "/echo");
+      h.append("set-cookie", "step=1; Path=/");
+      return new Response("moved", { status: 302, headers: h });
+    }
+    return new Response(req.headers.get("cookie") ?? "");
+  }));
+  while (found.port.load() === 0) await sleep(1);
+  const port = String(found.port.load());
+  const base = "http://127.0.0.1:" + port;
+  const jar = new CookieJar();
+  await show("login", base + "/login", { cookieJar: jar.clone() }, port);
+  await show("echo", base + "/echo", { cookieJar: jar.clone() }, port);
+  await show("deeper path", base + "/app/x", { cookieJar: jar.clone() }, port);
+  await show("through a redirect", base + "/redirect", { cookieJar: jar.clone() }, port);
+  let own = new Headers();
+  own.set("cookie", "mine=1");
+  await show("with its own", base + "/echo", { headers: own, cookieJar: jar.clone() }, port);
+  await show("other host", "http://localhost:" + port + "/echo", { cookieJar: jar.clone() }, port);
+  await show("no jar", base + "/echo", {}, port);
+  console.log("https: " + jar.getCookieString("https://127.0.0.1/"));
+  jar.setCookie("session=new; Path=/", base + "/");
+  console.log("replaced: " + jar.getCookieString(base + "/"));
+  jar.setCookie("session=; Max-Age=-1", base + "/");
+  console.log("removed: " + jar.getCookieString(base + "/"));
+  jar.setCookie("wide=1; Domain=.example.test", "http://www.example.test/");
+  jar.setCookie("tld=1; Domain=test", "http://www.example.test/");
+  jar.setCookie("narrow=1", "http://www.example.test/a/b");
+  console.log("subdomain: " + jar.getCookieString("http://a.example.test/x"));
+  console.log("default path: " + jar.getCookieString("http://www.example.test/a/c"));
+  console.log("elsewhere: [" + jar.getCookieString("http://other.test/") + "]");
+}
 // case: fetch_errors
 // expect: refused: can't connect: Connection refused ECONNREFUSED
 // expect: malformed: the response's status line 'garbage' isn't HTTP/1.x
