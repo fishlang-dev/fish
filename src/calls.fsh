@@ -8,7 +8,7 @@ import { didYouMean, suggestion } from "./suggest.fsh";
 import type { Expr, Param, Span, TypeNode } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { fields } from "./resolve.fsh";
-import { ASYNC_DISPOSE, DISPOSE, ITERATOR, isNumeric, type DynType, type FutureType, type InterfaceType, type Typing } from "./typing.fsh";
+import { ASYNC_DISPOSE, DISPOSE, ITERATOR, isInteger, isNumeric, type DynType, type FutureType, type InterfaceType, type Typing } from "./typing.fsh";
 import type { DynRecord, ArrayType, Bound, ClassType, ClosureType, Field, FunctionType, ObjectType, RefType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { isIteratorKey } from "./keys.fsh";
@@ -31,6 +31,9 @@ import { definedClasses, readStylesheet } from "./css.fsh";
 
 // Calls: what a callee is and what it returns, arrows given where a function is wanted, generic
 // functions as values, nested functions and closures.
+// std:math's bit operations, which take any integer type.
+const BIT_FUNCTIONS = ["countOnes", "leadingZeros", "trailingZeros", "rotateLeft", "rotateRight", "swapBytes"];
+
 export class Calls<C extends Context> {
   ctx: Mut<C>;
 
@@ -172,6 +175,27 @@ export class Calls<C extends Context> {
     return this.ctx.calleeNow(e);
   }
 
+  // std:math's `countOnes(x)` and its kin on x's own integer type: the counts give a u32, and a
+  // rotation takes its amount as a u32, as the overflow-named shifts do.
+  /** @throws {CompileError} */
+  bitCall(this: Mut<this>, args: Ref<Expr[]>, name: string, at: Span): Type {
+    const what = `'${name}'`;
+    const rotate = name === "rotateLeft" || name === "rotateRight";
+    if (args.length !== (rotate ? 2 : 1) || args[0]!.kind === "spread" || args.at(-1)!.kind === "spread") throw new CompileError("E0504", rotate ? `${what} takes an integer and the bits to rotate it by, a 'u32'` : `${what} takes one integer`, at.start, at.end);
+    const x: Ref<Expr> = args[0]!;
+    // The type is taken from the body's table, since the one `read` gives lives only as long as
+    // the call being checked, and this one is returned.
+    this.ctx.read(x);
+    const t = this.ctx.tables().typing.lower(this.ctx.held().types.get(x)!);
+    if (!isInteger(t)) throw new CompileError("E0111", `${what} takes an integer, not '${this.typing().show(t)}'`, x.start, x.end);
+    if (rotate) {
+      const by: Ref<Expr> = args[1]!;
+      const n = this.ctx.read(by);
+      if (n !== "u32" && !this.ctx.adapt(by, "u32")) throw new CompileError("E0111", `${what} takes the bits to rotate by as a 'u32', not '${this.typing().show(n)}'; convert it with 'as', as in 'n as u32'`, by.start, by.end);
+    }
+    return rotate || name === "swapBytes" ? t : "u32";
+  }
+
   /** @throws {CompileError} */
   calleeFound(this: Mut<this>, e: Ref<Call>, foundId: BodyId | undefined): { type: Type; what: string } {
     const callee: Ref<Expr> = e.callee;
@@ -192,6 +216,14 @@ export class Calls<C extends Context> {
     const mem = memName === "take" ? "take" : memName === "replace" ? "replace" : memName === "swap" ? "swap" : undefined;
     if (mem === "take" && e.args.length === 1 && e.typeArgs.length === 0) return this.take(e, foundId);
     if (mem !== undefined) this.ctx.tables().memCalls.setId(e.id, mem);
+    const bits = target !== undefined && stdModuleAt(this.ctx.tables().files, target.start) === "std:math" ? target.name.replace(/-fsh\d+$/, "") : undefined;
+    if (bits !== undefined && BIT_FUNCTIONS.includes(bits)) {
+      if (e.optional) throw new CompileError("E0505", `'${bits}' is always there, so it is called without '?.'`, e.start, e.end);
+      if (e.typeArgs.length > 0) throw new CompileError("E0106", `'${bits}' takes no type argument`, e.start, e.end);
+      const type = this.bitCall(e.args, bits, { start: e.start, end: e.end });
+      this.ctx.tables().bitCalls.setId(e.id, bits);
+      return { type, what: `'${bits}'` };
+    }
     // std:util's functions that take any values, as Node's do, given their meaning here.
     const util = target !== undefined && callee.kind === "ident" && stdModuleAt(this.ctx.tables().files, target.start) === "std:util" ? target.name.replace(/-fsh\d+$/, "") : undefined;
     if (util === "format") {
