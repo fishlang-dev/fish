@@ -456,6 +456,66 @@ test("test.each runs its body once per case, each case a test named from its val
   }
 });
 
+function hooked(): string {
+  return `function main() {}
+const SEEN = new Lock<string[]>([]);
+function note(what: string) {
+  SEEN.update((l) => { l.push(what); });
+}
+function seen(): string {
+  return SEEN.update((l) => l.join(","));
+}
+afterAll(() => {
+  console.log("after all saw " + seen());
+});
+beforeEach(async () => {
+  note("each");
+});
+beforeAll(() => {
+  note("all");
+});
+afterEach(() => {
+  note("after each");
+});
+test("sees what its hooks set up", () => {
+  assert(seen() === "all,each");
+});
+test("fails with every after hook run", () => {
+  note("test");
+  throw new Error("boom");
+});
+`;
+}
+
+function brokenSetup(): string {
+  return `beforeEach(() => {
+  throw new Error("setup failed");
+});
+afterEach(() => {
+  console.log("cleaned up");
+});
+test("never runs its body", () => {
+  console.log("body ran");
+});
+`;
+}
+
+test("hooks run around each test of their file, the after hooks even when a test or a before hook throws", () => {
+  const root = scratch("fish-hooks-");
+  try {
+    const dir = pkg(root, "hooks", [["src/main.fsh", hooked()], ["src/broken.fsh", brokenSetup()]]);
+    const got = fishcTest(dir, []);
+    assert(got.code === 1, `the run's exit code: ${shown(got)}`);
+    assert(got.out.includes("ok src/main.fsh > sees what its hooks set up\n"), `the hooks ran before the test:\n${shown(got)}`);
+    assert(got.out.includes("FAIL src/main.fsh > fails with every after hook run\nafter all saw all,each,test,after each\nError: [Error: boom]\n"), `the after hooks ran after a throw, in order:\n${shown(got)}`);
+    assert(got.out.includes("FAIL src/broken.fsh > never runs its body\ncleaned up\nError: [Error: setup failed]\n"), `a throwing before hook skips the test but not the after hooks:\n${shown(got)}`);
+    assert(!got.out.includes("body ran"), `the test's body didn't run:\n${shown(got)}`);
+    assert(got.out.includes("1 passed, 2 failed\n"), `the counts:\n${shown(got)}`);
+  } finally {
+    removed(root);
+  }
+}, { timeout: 60_000 });
+
 function documentedLib(): string {
   return `/** Adds two numbers.
  *
