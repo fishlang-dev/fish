@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { newestTag, releaseTarget } from "../../src/upgrade.fsh";
+import { homebrewed, newestTag, releaseTarget } from "../../src/upgrade.fsh";
 import { fishcPath, removed, same, scratch } from "./support.fsh";
 
 test("a machine's release name is install.sh's", () => {
@@ -18,6 +18,12 @@ test("a machine's release name is install.sh's", () => {
 test("the latest release is the newest version, not the last listed", () => {
   same(newestTag(["v0.1.9", "v0.1.10", "notes", "v0.1.2"]) ?? "none", "v0.1.10", "by version");
   same(newestTag(["notes"]) ?? "none", "none", "no versions");
+});
+
+test("a fishc under Homebrew's Cellar is left to brew upgrade", () => {
+  assert(homebrewed("/opt/homebrew/Cellar/fishc/0.1.4/bin/fishc"), "Apple silicon prefix");
+  assert(homebrewed("/home/linuxbrew/.linuxbrew/Cellar/fishc/0.1.4/bin/fishc"), "Linux prefix");
+  assert(!homebrewed("/Users/me/.fishc/fishc-0.1.4-arm64-darwin/bin/fishc"), "install.sh's");
 });
 
 type Run = { code: i64; out: string; err: string };
