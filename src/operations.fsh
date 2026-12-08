@@ -255,6 +255,13 @@ export class Operations<C extends Context> {
       const made = this.expecting().become(e, through);
       return this.ctx.typeOf(made);
     }
+    if (e.object.kind === "super") {
+      const field = this.receivers().superField(e);
+      if (field !== undefined) {
+        const made = this.expecting().become(e, field);
+        return this.ctx.typeOf(made);
+      }
+    }
     // A static property of a package's class.
     const jsClass = e.object.kind === "ident" && (this.ctx.lookup(e.object.name, undefined) === undefined) ? this.ctx.view().jsClasses.get(e.object.name) : undefined;
     if ((jsClass !== undefined)) {
