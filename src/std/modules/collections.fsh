@@ -89,3 +89,64 @@ export class Deque<T> {
     this.#head = 0;
   }
 }
+
+// A binary heap: pop and peek give the element compare puts first, which is the one sort would
+// put first, so `(a, b) => a - b` gives the smallest. push and pop are O(log n). A moving element
+// is taken out of its slot once and the others shift into the hole it leaves.
+export class PriorityQueue<T> {
+  #slots: (T | undefined)[] = [];
+  #compare: (a: Ref<T>, b: Ref<T>) => i64;
+
+  constructor(compare: (a: Ref<T>, b: Ref<T>) => i64) {
+    this.#compare = compare;
+  }
+
+  get length(): usize {
+    return this.#slots.length;
+  }
+
+  push(this: Mut<this>, value: T): void {
+    this.#slots.push(undefined);
+    let i = this.#slots.length - 1;
+    while (i > 0) {
+      const parent = (i - 1) / 2;
+      if (this.#compare(value, this.#slots[parent]!) >= 0) break;
+      this.#slots[i] = this.#take(parent);
+      i = parent;
+    }
+    this.#slots[i] = value;
+  }
+
+  pop(this: Mut<this>): T | undefined {
+    if (this.#slots.length <= 1) return this.#slots.pop();
+    const top = this.#take(0);
+    const last = this.#slots.pop()!;
+    const n = this.#slots.length;
+    let i: usize = 0;
+    while (true) {
+      const left = 2 * i + 1;
+      if (left >= n) break;
+      const right = left + 1;
+      const child = right < n && this.#compare(this.#slots[right]!, this.#slots[left]!) < 0 ? right : left;
+      if (this.#compare(this.#slots[child]!, last) >= 0) break;
+      this.#slots[i] = this.#take(child);
+      i = child;
+    }
+    this.#slots[i] = last;
+    return top;
+  }
+
+  // The element pop would give, left in place.
+  peek(): Ref<T> | undefined {
+    if (this.#slots.length === 0) return undefined;
+    return this.#slots[0]!;
+  }
+
+  clear(this: Mut<this>): void {
+    this.#slots = [];
+  }
+
+  #take(this: Mut<this>, at: usize): T | undefined {
+    return exchange<T | undefined>(this.#slots, at, undefined);
+  }
+}
