@@ -61,6 +61,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["node-cron", "cron"], IN_STD("schedule, with five-field cron expressions"));
   add(m, ["accepts", "negotiator"], IN_STD("req.accepts and req.acceptsLanguages"));
   m.set("vhost", IN_STD("Router.host"));
+  add(m, ["express-sslify", "express-force-https"], IN_STD("httpsRedirect, served on port 80 beside the HTTPS server"));
   m.set("cors", IN_STD("std:cors's cors"));
   m.set("compression", IN_STD("std:compress's compress"));
   m.set("express-idempotency", IN_STD("std:idempotency's idempotency"));
