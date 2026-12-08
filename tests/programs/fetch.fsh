@@ -365,6 +365,140 @@ async function main(): Promise<void> throws IoError | AbortError {
   const back = await mine.text();
   for (const line of back.split("\n")) if (line.startsWith("accept")) console.log("own " + line);
 }
+// case: fetch_proxy
+// expect: none: 200 direct GET http://127.0.0.1:PORT/a
+// expect: proxy: GET http://127.0.0.1:PORT/a?b=1 HTTP/1.1 host=127.0.0.1:PORT auth=Basic dXNlcjpwYSBzcw==
+// expect: http: 200 via proxy
+// expect: proxy: GET http://example.test/c HTTP/1.1 host=example.test auth=-
+// expect: lowercase first: 200 via proxy
+// expect: proxy: CONNECT localhost:PORT HTTP/1.1 host=localhost:PORT auth=-
+// expect: https: 200 tls GET https://localhost:PORT/d auth=-
+// expect: proxy: CONNECT example.test:443 HTTP/1.1 host=example.test:443 auth=-
+// expect: refused: the proxy refused a tunnel to example.test:443: HTTP/1.1 403 Forbidden
+// expect: no_proxy: 200 tls GET https://localhost:PORT/g auth=-
+// expect: proxy: GET http://localhost:PORT/f HTTP/1.1 host=localhost:PORT auth=-
+// expect: port differs: 200 via proxy
+// expect: proxy: GET http://127.0.0.1:PORT/h HTTP/1.1 host=127.0.0.1:PORT auth=-
+// expect: other port: 200 via proxy
+// expect: star: 200 direct GET http://127.0.0.1:PORT/i
+// expect: https proxy: can't use the proxy 'https://127.0.0.1:PORT': only http: proxies are supported
+// The environment's proxies: http_proxy, or HTTP_PROXY when it isn't set, sent each http: request
+// with the whole URL and the Proxy-Authorization its user name and password make; HTTPS_PROXY
+// tunnelling https: requests with CONNECT, and a refused tunnel failing; NO_PROXY's names, with a
+// port when one is given, and "*" going direct; and an https: proxy refused.
+import { readFileSync } from "node:fs";
+
+declare function setenv(name: Ptr<u8>, value: Ptr<u8>, overwrite: i32): i32;
+declare function unsetenv(name: Ptr<u8>): i32;
+
+function env(name: string, value: string) {
+  unsafe {
+    if (value.length === 0) unsetenv(cString(name));
+    else setenv(cString(name), cString(value), 1);
+  }
+}
+
+async function pump(from: TcpStream, to: TcpStream): Promise<void> {
+  try {
+    while (true) {
+      const got = await from.read(16384);
+      if (got.length === 0) return;
+      await to.write(got);
+    }
+  } catch (e) {
+    return;
+  }
+}
+
+// A proxy that answers a plain request itself, naming what it was asked, and opens a CONNECT
+// tunnel to the TLS server at the port it was given, refusing one to any other host.
+async function proxying(listener: TcpListener, tls: i64, ports: string[]): Promise<void> {
+  while (true) {
+    try {
+      const conn = await listener.accept();
+      let got = "";
+      while (!got.includes("\r\n\r\n")) {
+        const more = await conn.read(4096);
+        if (more.length === 0) break;
+        got = got + new TextDecoder().decode(more);
+      }
+      const lines = got.split("\r\n");
+      let auth = "-";
+      let host = "-";
+      for (const line of lines) {
+        if (line.startsWith("proxy-authorization: ")) auth = line.slice(21);
+        if (line.startsWith("host: ")) host = line.slice(6);
+      }
+      let said = lines[0] + " host=" + host + " auth=" + auth;
+      for (const p of ports) said = said.replaceAll(p, "PORT");
+      console.log("proxy: " + said);
+      if (!lines[0].startsWith("CONNECT ")) {
+        const text = "via proxy";
+        await conn.write(new TextEncoder().encode("HTTP/1.1 200 OK\r\ncontent-length: " + String(text.length) + "\r\n\r\n" + text));
+        continue;
+      }
+      if (!lines[0].startsWith("CONNECT localhost:")) {
+        await conn.write(new TextEncoder().encode("HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n"));
+        continue;
+      }
+      const server = await TcpStream.connect("127.0.0.1", tls);
+      await conn.write(new TextEncoder().encode("HTTP/1.1 200 Connection Established\r\n\r\n"));
+      spawn(pump(conn.clone(), server.clone()));
+      spawn(pump(server, conn));
+    } catch (e) {
+      continue;
+    }
+  }
+}
+
+async function show(what: string, url: string, init: RequestInit, ports: Ref<string[]>): Promise<void> {
+  try {
+    const res = await fetch(url, init);
+    let text = await res.text();
+    for (const p of ports) text = text.replaceAll(p, "PORT");
+    console.log(what + ": " + String(res.status) + " " + text);
+  } catch (e) {
+    let said = e.message;
+    for (const p of ports) said = said.replaceAll(p, "PORT");
+    console.log(what + ": " + said);
+  }
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  for (const name of ["http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY"]) env(name, "");
+  const dir = "tests/fixtures/tls/";
+  const ca = readFileSync(dir + "ca.pem", "utf8");
+  const found = shared({ plain: new Atomic(0), secure: new Atomic(0) });
+  const seen = found.clone();
+  const also = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.plain.store(info.port); } }, async (req: Request) => new Response("direct " + req.method + " " + req.url)));
+  const keys = { cert: readFileSync(dir + "server.pem", "utf8"), key: readFileSync(dir + "server-key.pem", "utf8") };
+  spawn(serve({ port: 0, hostname: "127.0.0.1", tls: keys, onListen: (info: ServeInfo) => { also.secure.store(info.port); } }, async (req: Request) => new Response("tls " + req.method + " " + req.url + " auth=" + (req.headers.get("proxy-authorization") ?? "-"))));
+  while (found.plain.load() === 0 || found.secure.load() === 0) await sleep(1);
+  const plain = String(found.plain.load());
+  const secure = String(found.secure.load());
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const proxy = "127.0.0.1:" + String(listener.port);
+  const ports = [plain, secure, String(listener.port)];
+  spawn(proxying(listener, found.secure.load(), ports.clone()));
+  await show("none", "http://127.0.0.1:" + plain + "/a", {}, ports);
+  env("HTTP_PROXY", "http://user:pa%20ss@" + proxy);
+  await show("http", "http://127.0.0.1:" + plain + "/a?b=1#frag", {}, ports);
+  env("http_proxy", proxy);
+  await show("lowercase first", "http://example.test/c", {}, ports);
+  env("HTTPS_PROXY", proxy);
+  await show("https", "https://localhost:" + secure + "/d", { tls: { ca: ca } }, ports);
+  await show("refused", "https://example.test/e", {}, ports);
+  env("NO_PROXY", "example.test, .localhost:" + secure + ", 127.0.0.1:1");
+  await show("no_proxy", "https://localhost:" + secure + "/g", { tls: { ca: ca } }, ports);
+  await show("port differs", "http://localhost:" + plain + "/f", {}, ports);
+  await show("other port", "http://127.0.0.1:" + plain + "/h", {}, ports);
+  env("NO_PROXY", "*");
+  await show("star", "http://127.0.0.1:" + plain + "/i", {}, ports);
+  env("NO_PROXY", "");
+  env("http_proxy", "https://" + proxy);
+  await show("https proxy", "http://127.0.0.1:" + plain + "/j", {}, ports);
+}
 // case: fetch_redirect
 // expect: get: 200 true http://127.0.0.1:PORT/b GET http://127.0.0.1:PORT/b body= type=- auth=-
 // expect: 301 post: 200 true http://127.0.0.1:PORT/b GET http://127.0.0.1:PORT/b body= type=- auth=-
