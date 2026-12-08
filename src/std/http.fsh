@@ -1405,6 +1405,10 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
   return new HttpServer(bound, stopper, ended);
 }
 
+// How many servers are draining: they have stopped accepting and wait for their last requests.
+// std:health's /readyz fails while any is.
+const __serveDraining = new Atomic(0);
+
 // serve's accept loop, until its stop signal, then the drain: ended closes once the last
 // connection has ended and the last requests' spans are sent.
 async function __serveAccept(listener: TlsListener, boxed: ServeHandler, host: string, stop: AbortSignal, limits: __serveLimits, unix: string | null, ended: Channel<boolean>): Promise<void> {
@@ -1427,8 +1431,10 @@ async function __serveAccept(listener: TlsListener, boxed: ServeHandler, host: s
     }
   }
   if (unix !== null) unixUnlink(unix);
+  __serveDraining.add(1);
   // ponytail: polls until the last connection ends; a wait group would wake at once.
   while (live.count.load() > 0) await sleep(10);
+  __serveDraining.sub(1);
   // The last requests' spans go out before finished settles, since the program may end right after.
   if (limits.trace && __traceOn()) await __traceSend();
   ended.close();
