@@ -245,7 +245,7 @@ type Equivalent = { name: string; planned: boolean };
 const STD = (name: string): Equivalent => ({ name, planned: false });
 const PLANNED = (title: string): Equivalent => ({ name: title, planned: true });
 const BUILTINS = new Map<string, Equivalent>([
-  ["net", STD("TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream")], ["worker_threads", STD("spawn and spawnBlocking")], ["string_decoder", STD("TextDecoder, with fatal, ignoreBOM and stream")],
+  ["net", STD("TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream")], ["worker_threads", STD("spawn and spawnBlocking")], ["string_decoder", STD("TextDecoder for utf-8, utf-16le and latin1 (windows-1252), with fatal, ignoreBOM and stream")],
   ["timers/promises", STD("sleep")],
   // `fetch` and `serve` are the client and the server, but importing `http` itself needs its shim.
   ["http", PLANNED("node:http server shim")], ["console", PLANNED("The rest of console")],
@@ -254,7 +254,7 @@ const BUILTINS = new Map<string, Equivalent>([
   // fetch and serve speak HTTPS and HTTP/2, but importing `https` or `http2` needs the same shim
   // as `http`, and `tls` Node's own connect and its sockets with events.
   ["https", PLANNED("node:http server shim")], ["tls", PLANNED("node:tls")], ["http2", PLANNED("node:http server shim")], ["child_process", STD("std:child_process, for spawnSync, execFileSync and execSync")],
-  ["events", PLANNED("EventTarget and EventEmitter")], ["url", STD("std:url, for fileURLToPath and pathToFileURL")], ["querystring", PLANNED("node:querystring")],
+  ["events", PLANNED("EventTarget and EventEmitter")], ["url", STD("std:url, for fileURLToPath, pathToFileURL, domainToASCII and domainToUnicode")], ["punycode", STD("std:text's domainToASCII and domainToUnicode")], ["querystring", PLANNED("node:querystring")],
   ["os", STD("std:os, for hostname, tmpdir, homedir, platform, availableParallelism, constants, devNull, endianness and loadavg")], ["zlib", STD("std:zlib, for gzipSync, gunzipSync, deflateSync, inflateSync, deflateRawSync, inflateRawSync, unzipSync, brotliCompressSync and brotliDecompressSync, and those nine as promises, and crc32")], ["stream", STD("ReadableStream and WritableStream, as globals")],
   ["buffer", STD("Buffer, for from, alloc, allocUnsafe, concat, byteLength, compare, equals, toString, indexOf and includes of text, write, copy, swap16, swap32 and swap64, and the fixed-width read and write methods")], ["assert", STD("std:assert, for the default export and ok")], ["timers", STD("the setTimeout and setInterval globals")],
   // `dns` isn't here: connect and fetch look host names up, but no plan item gives `dns.lookup`.
