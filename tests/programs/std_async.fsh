@@ -169,3 +169,43 @@ async function main() {
   await sleep(150);
   console.log("end");
 }
+// case: singleflight_shares_a_call
+// expect: user1 user1 user2 2
+// expect: user1 3
+// Callers asking for one key together share one call; once it ends, the next caller runs its own.
+import { Singleflight } from "std:async";
+const loads = new Atomic<i64>(0);
+async function load(id: i64): Promise<string> {
+  loads.add(1);
+  await sleep(30);
+  return "user" + String(id);
+}
+async function main() {
+  const group = new Singleflight<i64, string>();
+  const [a, b, c] = await Promise.all([group.run(1, load(1)), group.run(1, load(1)), group.run(2, load(2))]);
+  console.log(a, b, c, loads.load());
+  const d = await group.run(1, load(1));
+  console.log(d, loads.load());
+}
+// case: singleflight_dropped_call
+// expect: timed out
+// expect: user7 2
+// A call dropped before it ends hands the key to the caller waiting on it, whose own call runs.
+import { Singleflight } from "std:async";
+const loads = new Atomic<i64>(0);
+async function load(id: i64): Promise<string> {
+  loads.add(1);
+  await sleep(40);
+  return "user" + String(id);
+}
+async function first(group: Ref<Singleflight<i64, string>>): Promise<string> {
+  const r = await Promise.race([group.run(7, load(7)), sleep(10)]);
+  if (r === null) return "timed out";
+  return r;
+}
+async function main() {
+  const group = new Singleflight<i64, string>();
+  const [a, b] = await Promise.all([first(group), group.run(7, load(7))]);
+  console.log(a);
+  console.log(b, loads.load());
+}

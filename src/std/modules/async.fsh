@@ -191,3 +191,62 @@ async function throttleTrail<A>(window: Window<A>, ms: i64, run: (arg: A) => Pro
 async function runAsync<A>(run: (arg: A) => Promise<void>, arg: A): Promise<void> {
   await run(arg);
 }
+
+// Closes a call's channel when the call ends, finished or dropped, so the callers waiting on it wake.
+class CallDone {
+  private done: Channel<boolean>;
+  constructor(done: Channel<boolean>) {
+    this.done = done;
+  }
+  [Symbol.dispose](): void {
+    this.done.close();
+  }
+}
+
+// Shares one in-flight call per key among the callers asking for it together, as Go's
+// singleflight.Group does: the first caller's pending runs, and callers arriving while it runs get a
+// clone of its value instead of running theirs. Nothing is kept once it ends; std:cache's
+// getOrSetAsync keeps values too. Share one between tasks with shared().
+export class Singleflight<K, V> {
+  // The call in flight per key: gen tells a waiter whether the call it waited on is still the one
+  // recorded, done closes when it ends, and value holds what it gave, if it finished. Written out
+  // in place, since a type argument inside an alias isn't carried into a class's instances.
+  private calls: Lock<{ gen: i64; running: Map<K, shared<{ gen: i64; done: Channel<boolean>; value: Lock<V[]> }>> }> = new Lock<{ gen: i64; running: Map<K, shared<{ gen: i64; done: Channel<boolean>; value: Lock<V[]> }>> }>({ gen: 0, running: new Map<K, shared<{ gen: i64; done: Channel<boolean>; value: Lock<V[]> }>>() });
+
+  // What pending gives, or what the call already running for key gives. A promise runs only once
+  // awaited, so pass the call unstarted, as in 'group.run(id, loadUser(id))'. A call dropped before
+  // it ends hands the key to a waiter's own pending.
+  async run(key: K, pending: Promise<V>): Promise<V> {
+    while (true) {
+      const found = this.calls.update((c): { flight: shared<{ gen: i64; done: Channel<boolean>; value: Lock<V[]> }>; leads: boolean } => {
+        const running = c.running.get(key.clone());
+        if (running !== undefined) return { flight: running.clone(), leads: false };
+        c.gen += 1;
+        const flight = shared<{ gen: i64; done: Channel<boolean>; value: Lock<V[]> }>({ gen: c.gen, done: new Channel<boolean>(1), value: new Lock<V[]>([]) });
+        c.running.set(key.clone(), flight.clone());
+        return { flight, leads: true };
+      });
+      const flight = found.flight;
+      if (found.leads) {
+        using _done = new CallDone(flight.done.clone());
+        const value = await pending;
+        const kept = value.clone();
+        flight.value.update((v) => { v.push(kept); });
+        this.forget(key.clone(), flight.gen);
+        return value;
+      }
+      await flight.done.receive();
+      const got = flight.value.update((v) => v.slice());
+      if (got.length > 0) return got[0].clone();
+      // The call waited on was dropped before it ended: the first waiter back runs its own.
+      this.forget(key.clone(), flight.gen);
+    }
+  }
+
+  private forget(key: K, gen: i64): void {
+    this.calls.update((c) => {
+      const running = c.running.get(key.clone());
+      if (running !== undefined && running.gen === gen) c.running.delete(key);
+    });
+  }
+}
