@@ -184,3 +184,9 @@ function main() {
 function main() {
   skip(5);
 }
+// case: snapshot_outside_a_test_run
+// panic: toMatchSnapshot compares with the snapshots 'fishc test' keeps, so it runs in a test that 'fishc test' runs
+import { expect } from "std:test";
+function main() {
+  expect({ a: 1 }).toMatchSnapshot();
+}
