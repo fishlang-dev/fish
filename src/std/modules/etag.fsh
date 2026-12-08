@@ -57,3 +57,44 @@ export function etag(options: EtagOptions = {}): (req: Request, next: (req: Requ
     return new Response(null, { status: 304, headers });
   };
 }
+
+// A resource as it is now, for precondition: its current ETag and when it last changed, in
+// milliseconds or as a Date; an etag of null, or none given, for a resource that doesn't exist.
+export type CurrentResource = { etag?: string; lastModified?: i64 | Date };
+
+// The 412 Precondition Failed a write gets when its preconditions don't hold for the resource as
+// it is now, as RFC 9110 evaluates them, or null when the write may go ahead: If-Match must name
+// the current ETag, compared strongly, or be * for a resource that exists; with no If-Match,
+// If-Unmodified-Since must not be before the last change, compared in whole seconds. A date that
+// doesn't parse is ignored, as the RFC says.
+export function precondition(req: Ref<Request>, current: CurrentResource): Response | null {
+  const tag = current.etag;
+  const match = req.headers.get("if-match");
+  if (match !== null) {
+    if (tag !== null && strongMatch(match, tag.clone())) return null;
+    return failed(tag);
+  }
+  const since = req.headers.get("if-unmodified-since");
+  const changed = current.lastModified;
+  if (since === null || changed === null) return null;
+  const at = Date.parse(since);
+  if (at === undefined) return null;
+  const ms = changed instanceof Date ? changed.getTime() : changed;
+  // Last-Modified is written in whole seconds, so the change is compared at that precision.
+  const whole = ms - ((ms % 1000) + 1000) % 1000;
+  return whole > at ? failed(tag) : null;
+}
+
+// Whether an If-Match list is *, or names a strong tag equal to the current one.
+function strongMatch(list: string, tag: string): boolean {
+  if (list.trim() === "*") return true;
+  if (tag.startsWith("W/")) return false;
+  for (const each of list.split(",")) if (each.trim() === tag) return true;
+  return false;
+}
+
+function failed(tag: string | null): Response {
+  let res = new Response("Precondition Failed\n", { status: 412 });
+  if (tag !== null) res.headers.set("etag", tag);
+  return res;
+}
