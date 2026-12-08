@@ -180,6 +180,12 @@ const TLS = readText("src/std/tls.fsh");
 // node:fs's Stats and descriptor calls, which fs exports and fs/promises' FileHandle runs on.
 const FILES = readText("src/std/files.fsh");
 
+// std:crypto's hashing, HMAC, random and UUID functions; the ciphers, signing keys and key
+// derivation after them call OpenSSL, and the loader keeps them out of a program naming none of
+// CRYPTO_OPENSSL_NAMES, as a build links OpenSSL whenever its IR calls them.
+export const CRYPTO = readText("src/std/modules/crypto.fsh");
+export const CRYPTO_OPENSSL_NAMES = new Set<string>(["AeadAlgorithm", "DecryptError", "encrypt", "decrypt", "KeyType", "JsonWebKey", "KeyError", "KeyObject", "generateKeyPairSync", "createPrivateKey", "createPublicKey", "sign", "verify", "KdfDigest", "pbkdf2", "pbkdf2Sync", "hkdf", "hkdfSync"]);
+
 export const STD_MODULES: Record<string, string> = {
   // A microcontroller's peripherals, imported as std:mcu.
   mcu: readText("src/std/modules/mcu.fsh"),
@@ -196,7 +202,7 @@ export const STD_MODULES: Record<string, string> = {
   os: readText("src/std/modules/os.fsh"),
   // Web Crypto's random functions, and Node's randomBytes, from the OS's secure random source. A
   // u8[] stands in for Uint8Array.
-  crypto: readText("src/std/modules/crypto.fsh"),
+  crypto: CRYPTO + readText("src/std/modules/crypto-openssl.fsh"),
   // The checker gives these their meaning, as each takes values of any type; a rest parameter
   // keeps them from being used as values.
   util: readText("src/std/modules/util.fsh"),

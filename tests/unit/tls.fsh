@@ -197,6 +197,7 @@ test("a program that only encrypts or only decrypts links OpenSSL", () => {
   assert(linksOpenSsl('function main() { console.log(crypto.encrypt("aes-256-gcm", crypto.randomBytes(32), "x").length); }\n'), "encrypt links nothing");
   assert(linksOpenSsl('import { decrypt, DecryptError } from "node:crypto";\nfunction main(): void throws DecryptError { console.log(decrypt("chacha20-poly1305", crypto.randomBytes(32), crypto.randomBytes(28)).length); }\n'), "decrypt links nothing");
   assert(!linksOpenSsl('function main() { console.log(crypto.randomUUID().length); }\n'), "randomUUID links OpenSSL");
+  assert(!linksOpenSsl('import { createHash, createHmac } from "node:crypto";\nfunction main() { let h = createHash("sha256"); h.update("x"); let m = createHmac("sha256", "k"); m.update("x"); console.log(h.digest("hex"), m.digest("hex")); }\n'), "createHash links OpenSSL");
 }, { timeout: 60_000 });
 
 test("a program that signs or verifies with a key links OpenSSL", () => {

@@ -13,7 +13,7 @@ import { fishFiles } from "./fmt.fsh";
 import { MANIFEST, readsFor, type Edition, type RustDependency } from "./manifest.fsh";
 import type { Reads } from "./reads.fsh";
 import { HANDLE, RUST_NAME, rustSymbol, type RustTables } from "./rust.fsh";
-import { ENGINE_HOOK, STD, STD_MODULES, STD_ONLY, STD_VALUES, stdModule, stdModuleNames } from "./std.fsh";
+import { CRYPTO, CRYPTO_OPENSSL_NAMES, ENGINE_HOOK, STD, STD_MODULES, STD_ONLY, STD_VALUES, stdModule, stdModuleNames } from "./std.fsh";
 import { editionOf, refuseCompat } from "./migrate.fsh";
 import { lowerRcEdition } from "./refcounted.fsh";
 import { copied, importNamespaces, lowerNamespaces, memberPath, shownPath, type Spaces as Namespaces } from "./namespaces.fsh";
@@ -80,6 +80,7 @@ export function load(compilation: Mut<Compilation>, entry: string, src: string =
     if (e instanceof CompileError) e.sources = withStd(loader.sources);
     throw e;
   }
+  withoutUnusedOpenSsl(loader.modules);
   for (const m of loader.modules) compilation.files.push({ base: m.base, file: m.base === 0 ? basename(entry) : m.file, src: m.src, std: m.path.startsWith("std:") });
   const reads = readsFor(loader.modules.map((m) => m.path));
   let at: ReadsAt = [];
@@ -94,6 +95,36 @@ export function load(compilation: Mut<Compilation>, entry: string, src: string =
   // std's text sits past every file's, so it goes last, where an offset past them finds it.
   const sources = withStd(loader.sources);
   return { modules: loader.modules, sources, packages: loader.packages, rust: loader.rust, fish: loader.fish };
+}
+
+// std:crypto's OpenSSL half, past CRYPTO in its text, is dropped unless a file using the module
+// names one of its declarations or re-exports the module whole, so its calls don't link OpenSSL.
+function withoutUnusedOpenSsl(modules: Mut<Module[]>): void {
+  let at: usize | undefined = undefined;
+  for (let i: usize = 0; i < modules.length; i++) if (modules[i]!.path === "std:crypto") at = i;
+  if (at === undefined) return;
+  let wanted = false;
+  for (const m of modules) {
+    if (wanted) break;
+    if (m.path.startsWith("std:")) continue;
+    let using = m.globals.has("crypto");
+    for (const s of m.statements) {
+      const specifier = specifierOf(s);
+      if (specifier === undefined || stdModule(specifier) !== "crypto") continue;
+      using = true;
+      if (s.kind === "exportAll") wanted = true;
+      if (s.kind === "import" && s.named !== undefined) for (const sp of s.named) if (CRYPTO_OPENSSL_NAMES.has(sp.name)) wanted = true;
+      if (s.kind === "exportNamed") for (const sp of s.specifiers) if (CRYPTO_OPENSSL_NAMES.has(sp.name)) wanted = true;
+    }
+    if (!using || wanted) continue;
+    walk({ of: "stmts", node: m.statements }, (n) => {
+      const name = n.of === "expr" && n.node.kind === "ident" ? n.node.name : n.of === "expr" && n.node.kind === "member" ? n.node.name : n.of === "typeNode" && n.node.kind === "ref" ? n.node.name : undefined;
+      if (name !== undefined && CRYPTO_OPENSSL_NAMES.has(name)) wanted = true;
+    });
+  }
+  if (wanted) return;
+  const cut = modules[at!]!.base + CRYPTO.length;
+  modules[at!]!.statements = modules[at!]!.statements.filter((s) => s.start < cut);
 }
 
 function withStd(sources: Ref<Source[]>): Source[] {
