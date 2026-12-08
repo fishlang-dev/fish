@@ -6,6 +6,7 @@ import { memberKey, type Replaced } from "./edits.fsh";
 import type { CompileError } from "./diag.fsh";
 import type { InstanceId } from "./arenas.fsh";
 import type { NodeSet } from "./nodes.fsh";
+import { benchOf } from "./benches.fsh";
 import { fuzzOf } from "./fuzz.fsh";
 import { testOf } from "./tests.fsh";
 import type { Emitted } from "./emit.fsh";
@@ -67,7 +68,7 @@ export function reloaded(kept: Mut<Kept>, index: usize, text: string): { stateme
   parsed.statements.reverse();
   while (parsed.statements.length > 0) {
     const s = parsed.statements.pop()!;
-    if (testOf(s) === undefined && fuzzOf(s) === undefined) statements.push(s);
+    if (testOf(s) === undefined && fuzzOf(s) === undefined && benchOf(s) === undefined) statements.push(s);
   }
   let linked = relinkedFile(kept.checked.tables.ids, kept.loaded, index, text, statements, false);
   if (linked.fallback !== undefined) return linked;

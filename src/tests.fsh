@@ -248,7 +248,7 @@ function exampleStatement(ids: Mut<Ids>, e: Ref<Example>, base: usize): Stmt {
 
 // The function a test's statement becomes, `testOf` having found it to be one.
 /** @throws {CompileError | Error} */
-function liftedTest(ids: Mut<Ids>, name: string, s: Stmt): Func {
+export function liftedTest(ids: Mut<Ids>, name: string, s: Stmt): Func {
   const at: Span = { start: s.start, end: s.end };
   let call = s;
   if (call.kind === "expr" && call.expr.kind === "call") {
