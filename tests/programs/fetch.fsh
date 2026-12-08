@@ -328,13 +328,14 @@ async function main(): Promise<void> throws IoError | AbortError | TypeError {
 // expect: accept: */*
 // expect: user-agent: fish
 // expect: content-length: 13
-// expect: connection: close
+// expect: connection: keep-alive
 // expect: body: {"name":"ok"}
 // expect: empty post content-length: 0
 // expect: own accept: text/plain
 // expect: own accept-encoding: gzip, deflate, br
 // A POST's body and headers as the server sees them: the caller's, then Host, Accept,
-// User-Agent, Content-Length and Connection as fetch sets them, and the codings it decodes.
+// User-Agent, Content-Length and Connection as fetch sets them, the codings it decodes, and the
+// connection kept alive.
 async function main(): Promise<void> throws IoError | AbortError {
   const found = shared({ port: new Atomic(0) });
   const seen = found.clone();
@@ -672,4 +673,88 @@ async function main(): Promise<void> throws IoError | AbortError {
   }
   console.log("no client certificate refused:", without);
   await server;
+}
+// case: fetch_pool
+// expect: /: conn 1 request 1
+// expect: /: conn 1 request 2
+// expect: /chunked: conn 1 request 3
+// expect: /: conn 1 request 4
+// expect: /close: conn 1 request 5
+// expect: /: conn 2 request 1
+// expect: /bye: conn 2 request 2
+// expect: /: conn 3 request 1
+// expect: /: conn 4 request 1 close
+// expect: /: conn 3 request 2
+// expect: /: conn 5 request 1
+// Kept-alive connections: one reused across requests, a chunked body's trailers included, until
+// a response says Connection: close; one the server closed while idle dropped for a new one;
+// keepalive: false using a connection of its own and leaving the kept one; and a connection idle
+// over 4 seconds not reused.
+// A server that numbers its connections and each connection's requests, keeping a connection
+// open until the client ends it, a request asks to close, or the path says to.
+async function session(conn: TcpStream, n: i64): Promise<void> {
+  let asked = 0;
+  let buffer = "";
+  try {
+    while (true) {
+      while (!buffer.includes("\r\n\r\n")) {
+        const more = await conn.read(4096);
+        if (more.length === 0) return;
+        buffer = buffer + new TextDecoder().decode(more);
+      }
+      const end = buffer.indexOf("\r\n\r\n");
+      const head = buffer.slice(0, end);
+      buffer = buffer.slice(end + 4);
+      asked++;
+      const path = head.split(" ")[1];
+      const closing = head.includes("connection: close");
+      const text = "conn " + String(n) + " request " + String(asked) + (closing ? " close" : "");
+      let reply = "";
+      if (path === "/chunked") reply = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n" + text.length.toString(16) + "\r\n" + text + "\r\n0\r\nx-trailer: 1\r\n\r\n";
+      else if (path === "/close") reply = "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: " + String(text.length) + "\r\n\r\n" + text;
+      else reply = "HTTP/1.1 200 OK\r\ncontent-length: " + String(text.length) + "\r\n\r\n" + text;
+      await conn.write(new TextEncoder().encode(reply));
+      if (path === "/close" || path === "/bye" || closing) return;
+    }
+  } catch (e) {
+    return;
+  }
+}
+
+async function accepting(listener: TcpListener): Promise<void> {
+  let n = 0;
+  while (true) {
+    try {
+      const conn = await listener.accept();
+      n++;
+      spawn(session(conn, n));
+    } catch (e) {
+      return;
+    }
+  }
+}
+
+async function get(base: string, path: string, keep: boolean): Promise<void> throws IoError | AbortError {
+  const res = await fetch(base + path, { keepalive: keep });
+  const text = await res.text();
+  console.log(path + ": " + text);
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const base = "http://127.0.0.1:" + String(listener.port);
+  spawn(accepting(listener));
+  await get(base, "/", true);
+  await get(base, "/", true);
+  await get(base, "/chunked", true);
+  await get(base, "/", true);
+  await get(base, "/close", true);
+  await get(base, "/", true);
+  await get(base, "/bye", true);
+  await sleep(20);
+  await get(base, "/", true);
+  await get(base, "/", false);
+  await get(base, "/", true);
+  await sleep(4100);
+  await get(base, "/", true);
 }

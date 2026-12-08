@@ -253,7 +253,7 @@ function __cookieAttribute(name: string, attribute: string, value: string): stri
 // PEM certificates an https: server's is verified against in place of the system's; tls.cert and
 // tls.key are the client's PEM certificate chain and unencrypted key, for mutual TLS; and
 // tls.insecure skips verifying the server at all, saying so on stderr.
-type RequestInit = { method?: string; headers?: Headers; body?: string | u8[] | ReadableStream<u8[]> | FormData | URLSearchParams; signal?: AbortSignal; unix?: string; tls?: { ca?: string; cert?: string; key?: string; insecure?: boolean } };
+type RequestInit = { method?: string; headers?: Headers; body?: string | u8[] | ReadableStream<u8[]> | FormData | URLSearchParams; signal?: AbortSignal; unix?: string; tls?: { ca?: string; cert?: string; key?: string; insecure?: boolean }; keepalive?: boolean };
 
 // A body given as text or bytes, as the bytes sent.
 function __httpBody(body: string | u8[]): u8[] {
@@ -2947,8 +2947,9 @@ class Http1 {
   }
 
   // A request's line, headers and body, as fetch sends it: the caller's headers in their order,
-  // the framing and Host its own.
-  static requestBytes(req: Ref<Request>, authority: string, path: string, chunked: boolean = false): u8[] throws IoError {
+  // the framing, Host and Connection its own, keeping the connection alive when keep is set, and
+  // chunked framing for a body sent as it streams.
+  static requestBytes(req: Ref<Request>, authority: string, path: string, keep: boolean, chunked: boolean = false): u8[] throws IoError {
     if (!Http1.isToken(req.method)) throw new IoError("can't fetch '" + req.url + "': '" + req.method + "' isn't a method name");
     let text = req.method + " " + path + " HTTP/1.1\r\nhost: " + authority + "\r\n";
     let bad = "";
@@ -2962,7 +2963,7 @@ class Http1 {
     const size = req.__bytes().length as i64;
     if (chunked) text = text + "transfer-encoding: chunked\r\n";
     else if (size > 0 || req.method === "POST" || req.method === "PUT" || req.method === "PATCH") text = text + "content-length: " + String(size) + "\r\n";
-    let out = new TextEncoder().encode(text + "connection: close\r\n\r\n");
+    let out = new TextEncoder().encode(text + (keep ? "connection: keep-alive\r\n\r\n" : "connection: close\r\n\r\n"));
     for (const b of req.__bytes()) out.push(b);
     return out;
   }
@@ -3026,7 +3027,7 @@ class Http1 {
     }
   }
 
-  // A chunked body, decoded; trailers after the last chunk are left unread.
+  // A chunked body, decoded; trailers after the last chunk are read and dropped.
   static async chunked(conn: Ref<TcpStream>, start: u8[], signal: Ref<AbortSignal>): Promise<u8[]> throws IoError | AbortError {
     let buffer = start;
     let body: u8[] = [];
@@ -3048,7 +3049,10 @@ class Http1 {
       const size = Http1.hex(sizeText.trim());
       if (size < 0) throw new IoError("the response's chunk size '" + sizeText + "' isn't a hexadecimal number");
       at = line + 2;
-      if (size === 0) return body;
+      if (size === 0) {
+        await Http1.trailers(conn, buffer, at, signal);
+        return body;
+      }
       while ((buffer.length as i64) < at + size + 2) {
         const got = await Http1.more(conn, signal, "the response's chunked body ended");
         for (const b of got) buffer.push(b);
@@ -3056,6 +3060,26 @@ class Http1 {
       if (buffer[(at + size) as usize] !== 13 || buffer[(at + size + 1) as usize] !== 10) throw new IoError("the response's chunk of " + String(size) + " bytes isn't followed by CR LF");
       for (let i = at as usize; i < ((at + size) as usize); i++) body.push(buffer[i]);
       at = at + size + 2;
+    }
+  }
+
+  // Reads a chunked body's trailer lines and the blank line ending it, from at in buffer on, so a
+  // connection kept alive starts its next response clean. A connection ending first, or over 64 KiB
+  // of trailers, ends the body there: the fetch pool's probe drops such a connection.
+  static async trailers(conn: Ref<TcpStream>, buffer: Mut<u8[]>, from: i64, signal: Ref<AbortSignal>): Promise<void> throws IoError | AbortError {
+    let at = from;
+    while (true) {
+      let line = Http1.lineEnd(buffer, at);
+      while (line < 0) {
+        if ((buffer.length as i64) - from > 65536) return;
+        const got = await conn.read(16384, signal.clone());
+        if (got.length === 0) return;
+        const searched = buffer.length as i64 - 1;
+        for (const b of got) buffer.push(b);
+        line = Http1.lineEnd(buffer, searched < at ? at : searched);
+      }
+      if (line === at) return;
+      at = line + 2;
     }
   }
 
