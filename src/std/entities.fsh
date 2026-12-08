@@ -1,5 +1,5 @@
-// What std:markdown and std:sanitize share, appended to each module's source: HTML's character
-// references, escaping, and the scheme a URL attribute or destination names.
+// What std:markdown, std:sanitize and std:text share, appended to each module's source: HTML's
+// character references, escaping, and the scheme a URL attribute or destination names.
 
 function charCode(s: string, i: i64): i64 {
   return s.charCodeAt(i as usize) as i64;
@@ -24,7 +24,7 @@ function isAsciiAlnum(c: string): boolean {
 }
 
 
-function escapeHtml(s: string): string {
+function escapeMarkup(s: string): string {
   if (!s.includes("&") && !s.includes("<") && !s.includes(">") && !s.includes("\"")) return s;
   return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("\"", "&quot;");
 }
@@ -85,6 +85,40 @@ function decodeEntity(ref: string): string {
     return String.fromCodePoint(cp as u32);
   }
   return ENTITIES.get(ref.slice(1, -1)) ?? ref;
+}
+
+// Text with its character references read as a browser reads them in text: named ones ending in
+// ';', and numeric ones with or without it.
+function decodeText(s: string): string {
+  let out = "";
+  let i: i64 = 0;
+  while (true) {
+    const amp = s.indexOf("&", i);
+    if (amp < 0) return out + s.slice(i);
+    out += s.slice(i, amp);
+    const end = entityEnd(s, amp);
+    const bare = end < 0 ? numericEnd(s, amp) : -1;
+    if (end >= 0) {
+      out += decodeEntity(s.slice(amp, end));
+      i = end;
+    } else if (bare >= 0) {
+      out += decodeEntity(s.slice(amp, bare) + ";");
+      i = bare;
+    } else {
+      out += "&";
+      i = amp + 1;
+    }
+  }
+}
+
+// Where a numeric reference with no `;` ends, as `&#106` that browsers still decode, or -1.
+function numericEnd(s: string, amp: i64): i64 {
+  if (s.charAt(amp + 1) !== "#") return -1;
+  const hex = s.charAt(amp + 2) === "x" || s.charAt(amp + 2) === "X";
+  let j = amp + (hex ? 3 : 2);
+  const start = j;
+  while (j - start < 7 && (hex ? isHex(s.charAt(j)) : isDigit(s.charAt(j)))) j += 1;
+  return j > start && j - start <= (hex ? 6 : 7) ? j : -1;
 }
 
 const ENTITIES: Map<string, string> = entityTable();

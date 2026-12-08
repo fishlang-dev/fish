@@ -9,31 +9,31 @@ import { built, fishc, removed, root, same, scratch, text } from "./support.fsh"
 type Case = { input: string; base: string | null; failure?: boolean; href?: string; origin?: string; protocol?: string; username?: string; password?: string; host?: string; hostname?: string; port?: string; pathname?: string; search?: string; hash?: string };
 type Input = { input: string; base: string | null };
 
-// The WPT cases left out of the slice: their hosts need international domain name processing,
-// which Fish refuses for now.
-function idna(): [string, string | null][] {
+// The WPT cases left out of the slice, whose hosts need international domain name processing, with
+// each one's href or "failure", as urltestdata.json gives them.
+function idna(): [string, string | null, string][] {
   return [
-  ["http://é@é", null],
-  ["http://GOO​⁠﻿goo.com", "http://other.com/"],
-  ["http://www.foo。bar.com", "http://other.com/"],
-  ["http://a.b.c.xn--pokxncvks", null],
-  ["http://10.0.0.xn--pokxncvks", null],
-  ["http://a.b.c.XN--pokxncvks", null],
-  ["http://a.b.c.Xn--pokxncvks", null],
-  ["http://10.0.0.XN--pokxncvks", null],
-  ["http://10.0.0.xN--pokxncvks", null],
-  ["http://Ｇｏ.com", "http://other.com/"],
-  ["http://你好你好", "http://other.com/"],
-  ["https://faß.ExAmPlE/", null],
-  ["http://０Ｘｃ０．０２５０．０１", "http://other.com/"],
-  ["ftp://%e2%98%83", null],
-  ["https://%e2%98%83", null],
-  ["file://a­b/p", null],
-  ["file://a%C2%ADb/p", null],
-  ["file://loC\u{1d400}\u{1d40b}\u{1d407}\u{1d428}\u{1d42c}\u{1d42d}/usr/bin", null],
-  ["file://xn--/p", null],
-  ["https://a%C2%ADb/", null],
-  ["https://xn--/", null],
+  ["http://é@é", null, "http://%C3%A9@xn--9ca/"],
+  ["http://GOO​⁠﻿goo.com", "http://other.com/", "http://googoo.com/"],
+  ["http://www.foo。bar.com", "http://other.com/", "http://www.foo.bar.com/"],
+  ["http://a.b.c.xn--pokxncvks", null, "failure"],
+  ["http://10.0.0.xn--pokxncvks", null, "failure"],
+  ["http://a.b.c.XN--pokxncvks", null, "failure"],
+  ["http://a.b.c.Xn--pokxncvks", null, "failure"],
+  ["http://10.0.0.XN--pokxncvks", null, "failure"],
+  ["http://10.0.0.xN--pokxncvks", null, "failure"],
+  ["http://Ｇｏ.com", "http://other.com/", "http://go.com/"],
+  ["http://你好你好", "http://other.com/", "http://xn--6qqa088eba/"],
+  ["https://faß.ExAmPlE/", null, "https://xn--fa-hia.example/"],
+  ["http://０Ｘｃ０．０２５０．０１", "http://other.com/", "http://192.168.0.1/"],
+  ["ftp://%e2%98%83", null, "ftp://xn--n3h/"],
+  ["https://%e2%98%83", null, "https://xn--n3h/"],
+  ["file://a­b/p", null, "file://ab/p"],
+  ["file://a%C2%ADb/p", null, "file://ab/p"],
+  ["file://loC\u{1d400}\u{1d40b}\u{1d407}\u{1d428}\u{1d42c}\u{1d42d}/usr/bin", null, "file:///usr/bin"],
+  ["file://xn--/p", null, "failure"],
+  ["https://a%C2%ADb/", null, "https://ab/"],
+  ["https://xn--/", null, "failure"],
   ];
 }
 
@@ -129,16 +129,26 @@ test("new URL parses the WPT slice as the URL Standard says", () => {
   removed(tmp);
 });
 
-test("a host needing international domain names is a TypeError saying so", () => {
+test("hosts needing international domain names are mapped and written as Punycode", () => {
   const tmp = scratch("fish-url-");
-  const inputs: Input[] = idna().map(([input, base]) => ({ input, base }));
+  const cases = idna();
+  const inputs: Input[] = cases.map((c) => ({ input: c[0], base: c[1] }));
   const lines = parsed(tmp, inputs);
   let wrong: string[] = [];
-  for (let i: usize = 0; i < inputs.length; i++) {
+  for (let i: usize = 0; i < cases.length; i++) {
     const line = i < lines.length ? lines[i] : "";
-    if (line !== `failure "Invalid URL: international domain names aren't supported yet"`) wrong.push(`${JSON.stringify(inputs[i].input)}: ${line}`);
+    const want = cases[i][2];
+    let got = "failure";
+    if (!line.startsWith("failure ")) {
+      try {
+        got = JSON.parse<string[]>(line)[0];
+      } catch (e) {
+        got = `unreadable: ${line}`;
+      }
+    }
+    if (got !== want) wrong.push(`${JSON.stringify(cases[i][0])}: expected ${want}, got ${line}`);
   }
-  assert(wrong.length === 0, `cases not refused as needing international domain names:\n${wrong.join("\n")}`);
+  assert(wrong.length === 0, `${wrong.length} cases differ:\n${wrong.join("\n")}`);
   removed(tmp);
 });
 
