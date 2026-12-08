@@ -16,7 +16,7 @@ async function main(): Promise<void> {
     res.headers.set("x-seen", method);
     return res;
   });
-  app.get("/hello/:name", async (req) => new Response("hello " + req.params[1]));
+  app.get("/hello/:name", async (req) => new Response("hello " + req.params.name));
   app.post("/echo", async (req) => new Response(await req.text(), { status: 201 }));
   app.delete("/item", async (_req) => new Response(null, { status: 204 }));
   const client = testClient(app);
