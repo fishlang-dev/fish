@@ -26,6 +26,43 @@ async function fetch(input: string | Request | URL, init?: RequestInit): Promise
   }
 }
 
+// What a typed router client's method throws: the status a request was answered with and the text
+// it came with, or status 0 and why when no answer came or it wasn't the JSON its type reads.
+class ClientError extends Error {
+  status: i64;
+  body: string;
+  constructor(status: i64, body: string) {
+    super(status === 0 ? body : "request failed with " + String(status) + ": " + body);
+    this.name = "ClientError";
+    this.status = status;
+    this.body = body;
+  }
+}
+
+// A typed router client's request: `path` below `base`, with a JSON body when there is one,
+// answered ok or thrown as a ClientError.
+async function __routerClientSend(base: string, method: string, path: string, body: string | null): Promise<Response> throws ClientError {
+  let headers = new Headers();
+  if (body !== null) headers.set("content-type", "application/json");
+  const init: RequestInit = body === null ? { method, headers } : { method, headers, body };
+  let res: Response;
+  try {
+    res = await fetch((base.endsWith("/") ? base.slice(0, -1) : base) + path, init);
+  } catch (e) {
+    throw new ClientError(0, e.message);
+  }
+  if (!res.ok) {
+    const text = await res.text();
+    throw new ClientError(res.status, text);
+  }
+  return res;
+}
+
+// A path parameter as one segment, as encodeURIComponent writes it.
+function __routerClientSegment(value: string): string {
+  return __urlEncoded(value, "component");
+}
+
 // fetch's exchanges for a request whose body is whole: one, and one more for each redirect
 // followed, at most 20 as the Fetch standard allows. As it says, a 301 or 302 to a POST and a 303
 // to anything but GET or HEAD turn into a GET without the body or the headers describing it, and

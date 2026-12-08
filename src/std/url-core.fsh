@@ -75,6 +75,8 @@ function __urlInSet(c: i64, set: string): boolean {
   if (set === "specialQuery") return c === 39;
   if (c === 63 || c === 94 || c === 96 || c === 123 || c === 125) return true;
   if (set === "path") return false;
+  // The component set, encodeURIComponent's, adds $ % & + , to the userinfo set.
+  if (set === "component" && (c === 36 || c === 37 || c === 38 || c === 43 || c === 44)) return true;
   return c === 47 || c === 58 || c === 59 || c === 61 || c === 64 || (c >= 91 && c <= 93) || c === 124;
 }
 
