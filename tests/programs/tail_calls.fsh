@@ -63,7 +63,7 @@ function main() {
 // ir-not: musttail
 function count(n: i64, s: string): i64 {
   const t = s + "!";
-  if (n === 0) return t.length;
+  if (n === 0) return t.length as i64;
   return count(n - 1, t);
 }
 function main() {
