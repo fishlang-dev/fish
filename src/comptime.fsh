@@ -33,7 +33,7 @@ function short(): Short {
 }
 
 // std's crypto functions that take random bytes, which comptime refuses as it refuses Math.random.
-const RANDOM = new Set(["getRandomValues", "randomBytes", "randomUUID", "encrypt"]);
+const RANDOM = new Set(["getRandomValues", "randomBytes", "randomUUID", "encrypt", "generateKeyPairSync"]);
 
 // A panic, or a refusal, while compiling: where it happened, and what it says; `assertion`
 // marks a false `assert`, which fails the build at the assert itself.
