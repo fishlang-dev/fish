@@ -77,6 +77,7 @@ import { develop, HANDLERS_C, HOST_C, hostSource, stateShapes, type Handlers } f
 import { cachedScript, keepScript, scriptBuildPath } from "./scripts.fsh";
 import { type Kept } from "./incremental.fsh";
 import { checkedProgram, checkedSource, Queries, type Prepared } from "./queries.fsh";
+import { astDump, typesDump } from "./dumps.fsh";
 import { fileAt } from "./program.fsh";
 import { programMade, STD_BASE } from "./std.fsh";
 import { serveDaemon, viaDaemon, type DaemonRequest, type Served } from "./daemon.fsh";
@@ -3640,6 +3641,8 @@ async function main(): Promise<void> {
           "emit-llvm": { type: "boolean" },
           "emit-asm": { type: "boolean" },
           "emit-obj": { type: "boolean" },
+          "emit-ast": { type: "boolean" },
+          "emit-types": { type: "boolean" },
           sbom: { type: "boolean" },
           release: { type: "boolean" },
           "release-size": { type: "boolean" },
@@ -4375,6 +4378,23 @@ async function main(): Promise<void> {
     const fromEnv = process.env.FISH_SYSROOT ?? "";
     const sysroot = values.sysroot ?? (triple !== undefined && triple !== hostTriple() && fromEnv !== "" ? fromEnv : undefined);
     process.exit(emitFile(sessionFor, target!, written, asm, release, values.debug === true, panic, triple, sysroot));
+  }
+  if (command === "build" && (values["emit-ast"] === true || values["emit-types"] === true)) {
+    if (target === undefined || file === undefined || (values["emit-ast"] === true && values["emit-types"] === true) || !flags.every((k) => k === "emit-ast" || k === "emit-types" || k === "panic")) fail("fishc build: '--emit-ast' prints a file's parsed tree and '--emit-types' each of its expressions' types; give one of them and a file, with no other flags");
+    const src = readFileSync(target!, "utf8");
+    try {
+      if (values["emit-ast"] === true) console.log(astDump(src));
+      else {
+        let looked: string[] = [];
+        const made = new Queries(target!, undefined, new Map<string, string>()).checked(plain(sessionFor()), looked, undefined);
+        console.log(typesDump(made.checked, made.loaded.modules, made.loaded.sources));
+      }
+    } catch (e) {
+      if (e instanceof CompileError) console.error(painted(e, target!, src));
+      else console.error((e as { message: string }).message);
+      process.exit(1);
+    }
+    process.exit(0);
   }
   const fuzzFlag = values.runs !== undefined || values["max-time"] !== undefined || values.corpus !== undefined || values.artifacts !== undefined || values.replay !== undefined || values["no-asan"] === true || values.list === true || values.sim === true || values.seed !== undefined || values.seeds !== undefined;
   // A plain build or check goes to a running `fishc daemon`, which builds from what it kept.

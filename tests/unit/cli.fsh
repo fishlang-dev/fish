@@ -332,6 +332,26 @@ test("fishc build --emit-asm and --emit-obj write the assembly or object beside 
   removed(root);
 }, { timeout: 60_000 });
 
+test("fishc build --emit-ast and --emit-types print the parsed tree and each expression's type", () => {
+  const root = scratch("fish-cli-");
+  const p = dir(root, "dump", [
+    ["tree.fsh", "const x = 1 + 2;\n"],
+    ["main.fsh", "function main() {\n  const x = 1 + 2;\n  console.log(x);\n}\n"],
+    ["bad.fsh", "function main() {\n  const x: string = 1;\n}\n"],
+  ]);
+  const ast = fishcIn(p, ["build", "tree.fsh", "--emit-ast"]);
+  assert(ast.code === 0 && ast.out.startsWith(`let 1:1\n  keyword: "const"\n`), `--emit-ast: ${ast.out}${ast.err}`);
+  assert(ast.out.includes("binary 1:11\n") && ast.out.includes(`op: "+"`), `--emit-ast: ${ast.out}`);
+  const types = fishcIn(p, ["build", "main.fsh", "--emit-types"]);
+  assert(types.code === 0 && types.out.includes("2:13  1 + 2: i64\n") && types.out.includes("3:15  x: i64\n"), `--emit-types: ${types.out}${types.err}`);
+  assert(!existsSync(join(p, "main")), "a binary was linked");
+  const bad = fishcIn(p, ["build", "bad.fsh", "--emit-types"]);
+  assert(bad.code === 1 && bad.err.includes("bad.fsh:2:"), `a type error: ${bad.err}`);
+  const both = fishcIn(p, ["build", "main.fsh", "--emit-ast", "--emit-types"]);
+  assert(both.code === 2 && both.err.includes("give one of them and a file"), `both: ${both.err}`);
+  removed(root);
+}, { timeout: 60_000 });
+
 type Stage = { stage: string; ms: f64; note: string | null };
 
 // Each `--timings` line as its stage, milliseconds and note, up to the table of files; the numbers
