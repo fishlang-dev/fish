@@ -331,3 +331,11 @@ function main() {
   console.log(pick(2));
 }
 // expect: one
+// case: panic_release_crash_report
+// A release build's panic also writes a crash report, saying where.
+// mode: release
+// panic: crash report written to
+function main() {
+  const xs = [1, 2, 3];
+  console.log(xs[process.argv.length + 5]!);
+}
