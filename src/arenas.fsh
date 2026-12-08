@@ -3,6 +3,7 @@ import type { PatternInfo } from "./match.fsh";
 import { NodeMap, NodeSet, SiteTable } from "./nodes.fsh";
 import type { ClassNode, Expr, Id, JsName, ObjectProp, Param, Pattern, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
 import type { RustName } from "./rust.fsh";
+import type { Deprecation } from "./docs.fsh";
 import type { Access, ClassType, ClosureType, FunctionType, FutureType, GeneratorType, Type } from "./typing.fsh";
 
 export type { BodyId, ClassId, InstanceId, LocalId } from "./ids.fsh";
@@ -310,6 +311,9 @@ export type Body = Span & Id & {
   variadic?: true;
   // Whether `@blocking` marks it, so an async function calling it warns.
   blocking?: true;
+  // The JSDoc `@deprecated` tag on its declaration, or its class's for a constructor, so a call of
+  // it warns.
+  deprecated?: Deprecation;
   // A package's function, or a const read as one, typed from its declaration.
   js?: JsName;
   // A Rust function, a foreign one called through the shim generated for its crate.

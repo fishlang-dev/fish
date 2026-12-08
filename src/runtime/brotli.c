@@ -17,6 +17,9 @@ static void *fsh_brotli_grow(void *p, size_t n) {
   return q;
 }
 
+// Whether libbrotli is linked; the stub built where it is missing gives 0.
+int64_t fsh_rt_brotli_ready(void) { return 1; }
+
 BrotliEncoderState *fsh_rt_brotli_open(int64_t quality) {
   BrotliEncoderState *s = BrotliEncoderCreateInstance(NULL, NULL, NULL);
   if (!s) {

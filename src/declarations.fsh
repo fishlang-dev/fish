@@ -50,11 +50,12 @@ function enumDeclaration(c: Mut<Cursor>): Stmt {
   c.expect("{");
   // A member may hold values, `Circle(f64)`, rather than be one.
   const members = c.list((c): EnumMember => {
+    const jsdoc = c.doc();
     const t = c.next();
     if (t.kind !== "ident" && t.kind !== "string") throw c.error("expected a member name", t);
     const payload = c.eat("(") ? c.list((c) => type(c), ")") : undefined;
     const init = c.eat("=") ? expression(c) : undefined;
-    return { id: nextId(c.ids), name: t.text, init, payload, start: t.start, end: c.end() };
+    return { id: nextId(c.ids), name: t.text, init, payload, start: t.start, end: c.end(), doc: jsdoc };
   }, "}");
   return { id: nextId(c.ids), kind: "enum", name, const: isConst, typeParams, members, start, end: c.end() };
 }
@@ -124,6 +125,7 @@ function baseClass(c: Mut<Cursor>): Expr {
 /** @throws {CompileError} */
 function classMember(c: Mut<Cursor>): ClassMember {
   const start = c.peek().start;
+  const jsdoc = c.doc();
   const decorators = decoratorList(c);
   const startsName = (t: Ref<Token>) => ["ident", "string", "int", "float", "bigint", "private"].includes(t.kind) || isToken(t, "[") || isToken(t, "*");
   // A modifier is one only when a member follows it on the same line: `static() {}` is a
@@ -136,7 +138,7 @@ function classMember(c: Mut<Cursor>): ClassMember {
   if (modifiers.length === 1 && modifiers[0] === "static" && c.at("{")) {
     return { id: nextId(c.ids), modifiers: [], decorators, start, kind: "staticBlock", body: block(c), end: c.end() };
   }
-  const member = { modifiers, decorators, start };
+  const member = { modifiers, decorators, start, doc: jsdoc };
   if (c.at("[") && c.peek(1).kind === "ident" && isToken(c.peek(2), ":")) {
     c.next();
     const params = parameters(c, "]");

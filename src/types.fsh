@@ -361,6 +361,7 @@ export function typeMembers(c: Mut<Cursor>): TypeMember[] {
 /** @throws {CompileError} */
 function typeMember(c: Mut<Cursor>): TypeMember {
   const start = c.peek().start;
+  const jsdoc = c.doc();
   const startsName = (t: Ref<Token>) => isPropertyName(t) || isToken(t, "[");
   if (c.at("(") || c.at("<")) return { id: nextId(c.ids), kind: "call", ...signature(c), start, end: c.end() };
   const after = c.token(1);
@@ -390,11 +391,14 @@ function typeMember(c: Mut<Cursor>): TypeMember {
     const doc = documentedThrows(c, start, written);
     const throws = written ?? doc;
     let method: Extract<TypeMember, { kind: "method" }> = { id: nextId(c.ids), kind: "method", name, optional, ...sig, start, end: c.end() };
+    if (jsdoc !== undefined) method.doc = jsdoc;
     if (throws !== undefined) method.throws = throws;
     return method;
   }
   const type = c.at(":") ? annotation(c) : undefined;
-  return { id: nextId(c.ids), kind: "property", name, optional, readonly, type, start, end: c.end() };
+  let property: Extract<TypeMember, { kind: "property" }> = { id: nextId(c.ids), kind: "property", name, optional, readonly, type, start, end: c.end() };
+  if (jsdoc !== undefined) property.doc = jsdoc;
+  return property;
 }
 
 // Property names may be reserved words, so any identifier is accepted.

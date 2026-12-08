@@ -88,6 +88,7 @@ export class Invocation<H extends CodegenHost> {
     // The target is read before the right-hand side runs, as in JavaScript.
     const type = this.host.cur().types.get(e)!;
     if (op === "+" && type === "string") {
+      if (this.appendable(target)) return this.append(target, e.value);
       const operand4 = this.transfers().operandBefore(target, e.value);
       const operand5 = this.host.value(e.value, false);
       const written2 = this.host.written(operand5, this.host.valueType(e.value));
@@ -103,6 +104,38 @@ export class Invocation<H extends CodegenHost> {
       chosen = this.numbers().numeric(op, operand6, operand7, { start: e.start, end: e.end }, type);
     }
     return this.host.store(target, chosen);
+  }
+
+  // Whether `+=` can append to a string where it is stored: a variable, field or element that
+  // holds a string as such, written with no setter.
+  appendable(this: Mut<this>, target: Ref<Expr>): boolean {
+    if (this.host.cur().types.get(target) !== "string") return false;
+    if (target.kind === "ident") {
+      return !this.host.tables.cGlobalUses.has(target) && this.host.loc(this.host.resolved(target)).type === "string";
+    }
+    if (target.kind === "index") return this.host.indexes(this.host.valueType(target.object)) && this.transfers().placeType(target) === "string";
+    if (target.kind !== "member" || this.host.setterOf(target) !== undefined || this.transfers().placeType(target) !== "string") return false;
+    return !isDyn(this.host.tables.typing, this.host.referent(this.host.valueType(target.object)));
+  }
+
+  // `s += x` appending in place when the string is the target's alone. The target is read before
+  // the right side runs, as in JavaScript, only when that side might change it: the runtime then
+  // appends to the value read.
+  append(this: Mut<this>, target: Ref<Expr>, value: Ref<Expr>): string {
+    let read = "null";
+    if (this.host.writes(value)) {
+      const current = this.host.value(target, false);
+      read = this.host.copied(current, "string");
+      this.host.pending.push({ v: read, type: "string" });
+    }
+    const operand = this.host.value(value, false);
+    const text = this.host.written(operand, this.host.valueType(value));
+    const address = this.host.address(target);
+    if (read !== "null") this.host.letGo(read, true);
+    this.host.emit(`call void @fsh_rt_str_append(ptr ${address}, ptr ${read}, ptr ${text})`);
+    const result = this.host.temp();
+    this.host.emit(`${result} = load ptr, ptr ${address}`);
+    return result;
   }
 
   // Runs an assignment to a target, having first run the indexes into arrays along its path,

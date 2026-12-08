@@ -35,10 +35,11 @@ const FETCH = readText("src/std/fetch.fsh");
 // A request's path in a program without the URL library, whose requests all come from the server.
 const SERVED = readText("src/std/served.fsh");
 
-// The URL Standard's pieces the HTTP server reads requests with: hosts, paths and decoding.
+// The URL Standard's pieces the HTTP server reads requests with: hosts, paths and decoding; and
+// URLSearchParams, which a request's body may be.
 const URL_CORE = readText("src/std/url-core.fsh");
 
-// The URL Standard's parser, URL and URLSearchParams.
+// The URL Standard's parser and URL.
 const URL_LIB = readText("src/std/url-lib.fsh");
 
 const BYTE_METHODS = ["toBase64", "toHex", "setFromBase64", "setFromHex"];
@@ -238,6 +239,8 @@ export const STD_MODULES: Record<string, string> = {
   durable: readText("src/std/modules/durable.fsh"),
   log: readText("src/std/modules/log.fsh"),
   trace: readText("src/std/modules/trace.fsh"),
+  // Data structures beyond Array, Map and Set, imported as std:collections.
+  collections: readText("src/std/modules/collections.fsh"),
   // Files mapped into memory read-only, imported as std:mmap.
   mmap: readText("src/std/modules/mmap.fsh"),
   // Live snapshot of active async tasks, imported as std:inspect.
@@ -271,7 +274,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "query", "s3", "log", "durable", "mcu", "comptime", "mmap"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "query", "s3", "log", "durable", "mcu", "comptime", "mmap", "collections"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
@@ -526,7 +529,7 @@ function renameOf(renaming: Ref<Renaming>, kind: string, name: string): string |
   if (renaming.kind === "json") return (kind === "ref" || kind === "typeAlias") && name === "JsonValue" ? JSON_VALUE_NAME : undefined;
   if (renaming.kind === "own") return (kind === "class" || kind === "function" || kind === "ident" || kind === "ref") && renaming.names.has(name) ? `std ${name}` : undefined;
   const helper = kind === "function" || kind === "ident" || kind === "typeAlias" || kind === "ref" || kind === "field" || kind === "method" || kind === "member";
-  if (!helper || !/^__(array|iter|promise|timer|timeout|router|url|date|number|cell)/.test(name)) return undefined;
+  if (!helper || !/^__(array|iter|promise|timer|timeout|router|url|date|number|cell|collection)/.test(name)) return undefined;
   let out = "";
   for (const c of name.slice(2)) out += c >= "A" && c <= "Z" ? ` ${c.toLowerCase()}` : c;
   return out;
