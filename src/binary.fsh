@@ -9,7 +9,7 @@ import type { ClassMember, Expr, PropertyName, TypeNode } from "./parser.fsh";
 // A field's byte order and the width in bytes of its length prefixes, from its `@binary`.
 export type BinaryOptions = { little: boolean; prefix: i64 };
 
-const INTEGER_SIZES = new Map<string, i64>([
+export const INTEGER_SIZES = new Map<string, i64>([
   ["u8", 1], ["i8", 1], ["u16", 2], ["i16", 2], ["u32", 4], ["i32", 4],
   ["u64", 8], ["i64", 8], ["usize", 8], ["isize", 8],
 ]);
@@ -110,7 +110,7 @@ ${decode}    return v;
 }
 
 // Fresh local names, so nested arrays' loops don't shadow one another.
-class Counter {
+export class Counter {
   count: i64 = 0;
   next(this: Mut<this>, base: string): string {
     this.count++;
@@ -127,7 +127,7 @@ function fixedElement(t: Ref<TypeNode>): Ref<TypeNode> | undefined {
 }
 
 // Whether `t` is `u8[]`, written as a length then its bytes.
-function isBytes(t: Ref<TypeNode>): boolean {
+export function isBytes(t: Ref<TypeNode>): boolean {
   return t.kind === "array" && t.element.kind === "ref" && t.element.name === "u8" && t.element.args.length === 0;
 }
 
@@ -176,10 +176,10 @@ function decoded(t: Ref<TypeNode>, o: Ref<BinaryOptions>, names: Mut<Counter>): 
 }
 
 // Types with a name of their own that have no wire form here.
-const BUILTIN = new Set(["number", "bigint", "i128", "u128", "Map", "Set", "Option", "Array", "FixedArray", "Record", "Date", "unknown", "any", "object", "null", "undefined", "void", "never"]);
+export const BUILTIN = new Set(["number", "bigint", "i128", "u128", "Map", "Set", "Option", "Array", "FixedArray", "Record", "Date", "unknown", "any", "object", "null", "undefined", "void", "never"]);
 
 // The types a decoded array is written with: names and arrays of them, the only ones it reaches.
-function typeText(t: Ref<TypeNode>): string {
+export function typeText(t: Ref<TypeNode>): string {
   if (t.kind === "array") return `${typeText(t.element)}[]`;
   return t.kind === "ref" ? t.name : "";
 }
