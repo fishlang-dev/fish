@@ -217,3 +217,85 @@ async function main(): Promise<void> {
   const o = testClient(open);
   await ask(o, "/me", "", "");
 }
+// case: auth_roles
+// expect: true false true false
+// expect: 200 stats
+// expect: 403 Forbidden
+// expect: 401 Unauthorized
+// expect: 200 deleted
+// expect: 403 Forbidden
+// expect: 200 read
+// expect: 401 Unauthorized
+// requireRole lets through a user holding one of the roles and Permissions.require a user whose
+// roles grant the action: no user is a 401 and one without the role or grant a 403. Roles and
+// actions are literal unions, so the grants and checks are typed.
+import { bearerAuth, requireRole, Permissions } from "std:auth";
+import { testClient, type TestClient } from "std:testclient";
+
+type Role = "admin" | "editor" | "viewer";
+type Action = "read" | "write" | "delete";
+type User = { name: string; roles: Role[] };
+
+class Tokens {
+  async verifyToken(token: string): Promise<User | null> {
+    if (token === "a") return { name: "ann", roles: ["admin"] };
+    if (token === "e") return { name: "eve", roles: ["viewer", "editor"] };
+    return null;
+  }
+}
+
+async function ask(client: Ref<TestClient>, method: string, path: string, token: string): Promise<void> {
+  let req = new Request("http://localhost" + path, { method });
+  if (token !== "") req.headers.set("authorization", "Bearer " + token);
+  const res = await client.fetch(req);
+  const status = res.status;
+  const body = await res.text();
+  console.log(status, body.trim());
+}
+
+async function main(): Promise<void> {
+  const policy = new Permissions<Role, Action>({ admin: ["read", "write", "delete"], editor: ["read", "write"], viewer: ["read"] });
+  const eve: User = { name: "eve", roles: ["viewer", "editor"] };
+  const vic: User = { name: "vic", roles: ["viewer"] };
+  console.log(policy.can(eve.clone(), "write"), policy.can(eve.clone(), "delete"), policy.can(vic.clone(), "read"), policy.can(vic.clone(), "write"));
+  let admin = new Router();
+  admin.use(requireRole<Role>(["admin"]));
+  admin.get("/stats", async (_req) => new Response("stats"));
+  let posts = new Router();
+  posts.use(policy.require("delete"));
+  posts.delete("/1", async (_req) => new Response("deleted"));
+  let app = new Router();
+  app.use(bearerAuth<User>(new Tokens()));
+  app.route("/admin", admin);
+  app.route("/posts", posts);
+  const client = testClient(app);
+  await ask(client, "GET", "/admin/stats", "a");
+  await ask(client, "GET", "/admin/stats", "e");
+  await ask(client, "GET", "/admin/stats", "");
+  await ask(client, "DELETE", "/posts/1", "a");
+  await ask(client, "DELETE", "/posts/1", "e");
+  let open = new Router();
+  let reads = new Router();
+  reads.use(policy.require("read"));
+  reads.get("/", async (_req) => new Response("read"));
+  let guarded = new Router();
+  guarded.use(bearerAuth<User>(new Tokens()));
+  guarded.route("/", reads);
+  const g = testClient(guarded);
+  await ask(g, "GET", "/", "e");
+  let bare = new Router();
+  bare.use(requireRole<Role>(["viewer"]));
+  bare.get("/", async (_req) => new Response("bare"));
+  open.route("/", bare);
+  const o = testClient(open);
+  await ask(o, "GET", "/", "");
+}
+// case: auth_roles_typo
+// error: adnim
+// A role outside the union is a compile error.
+import { requireRole } from "std:auth";
+type Role = "admin" | "viewer";
+function main() {
+  let app = new Router();
+  app.use(requireRole<Role>(["adnim"]));
+}
