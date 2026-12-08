@@ -3394,7 +3394,9 @@ export class Typing {
     const promised = r.kind === "interface" ? this.promised.get(t as InterfaceType) : undefined;
     if (promised !== undefined) {
       const gives = this.replaced(promised, swap);
-      return gives === promised ? t : this.promiseInterface(this.heldArgument(gives));
+      if (gives === promised) return t;
+      const held = this.heldArgument(gives);
+      return this.promiseInterface(held);
     }
     if (r.kind === "interface" && r.generic !== undefined) {
       const args = r.generic.args.map((a) => {
