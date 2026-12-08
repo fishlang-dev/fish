@@ -265,6 +265,44 @@ export async function open(path: string, flags: string | i64 = "r", mode: i64 = 
   });
 }
 
+export async function mkdtemp(prefix: string): Promise<string> throws IoError {
+  return await spawnBlocking(() => dirTemp(prefix));
+}
+
+// A temporary directory from mkdtempDisposable, removed with all it holds at the end of an
+// `await using` scope. Dropped otherwise, as by a panic, it is removed there and then, a failure
+// to remove it ignored, since a drop can't throw.
+export class AsyncTempPath {
+  readonly path: string;
+  #removed: boolean = false;
+  constructor(path: string) {
+    this.path = path;
+  }
+
+  async remove(this: Mut<this>): Promise<void> throws IoError {
+    if (this.#removed) return;
+    const path = this.path;
+    await spawnBlocking(() => pathRemove(path, true, true));
+    this.#removed = true;
+  }
+
+  async [Symbol.asyncDispose](this: Mut<this>): Promise<void> throws IoError {
+    await this.remove();
+  }
+
+  [Symbol.dispose](this: Mut<this>): void {
+    if (this.#removed) return;
+    try {
+      pathRemove(this.path, true, true);
+    } catch (_e) {}
+  }
+}
+
+export async function mkdtempDisposable(prefix: string): Promise<AsyncTempPath> throws IoError {
+  const path = await mkdtemp(prefix);
+  return new AsyncTempPath(path);
+}
+
 export const constants = new FsConstants();
 
 export async function access(path: string, mode: i64 = 0): Promise<void> throws IoError {
