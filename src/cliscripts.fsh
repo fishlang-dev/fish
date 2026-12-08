@@ -127,24 +127,27 @@ function roff(s: string): string {
   return t.startsWith(".") || t.startsWith("'") ? `\\&${t}` : t;
 }
 
-function manOptions(c: Ref<CliCommand>): string {
+// The options every program answers at its top level, as man page entries.
+const OWN = ".TP\n\\fB\\-\\-completions\\fR \\fIshell\\fR\nPrint a bash, zsh or fish completion script\n.TP\n\\fB\\-\\-man\\fR\nPrint a man page\n";
+
+function manOptions(c: Ref<CliCommand>, top: boolean): string {
   let out = "";
   for (const o of c.options) out += `.TP\n\\fB\\-\\-${roff(o.long)}\\fR${o.value === "" ? "" : ` \\fI${roff(o.value)}\\fR`}\n${o.doc === "" ? "" : `${roff(o.doc)}\n`}`;
-  return `${out}.TP\n\\fB\\-h\\fR, \\fB\\-\\-help\\fR\nShow this help\n`;
+  return `${out}${top ? OWN : ""}.TP\n\\fB\\-h\\fR, \\fB\\-\\-help\\fR\nShow this help\n`;
 }
 
 function man(commands: Ref<CliCommand[]>, about: string): string {
   const top = commands.length === 1 && commands[0]!.name === "";
   let out = `.TH @PROG@ 1\n.SH NAME\n@PROG@${about === "" ? "" : ` \\- ${roff(about)}`}\n.SH SYNOPSIS\n\\fB@PROG@\\fR `;
   if (top) {
-    out += `[\\fIoptions\\fR]${commands[0]!.positionals ? " [\\fIargs\\fR...]" : ""}\n.SH OPTIONS\n${manOptions(commands[0]!)}`;
+    out += `[\\fIoptions\\fR]${commands[0]!.positionals ? " [\\fIargs\\fR...]" : ""}\n.SH OPTIONS\n${manOptions(commands[0]!, true)}`;
   } else {
     out += "\\fIcommand\\fR [\\fIoptions\\fR]\n.SH COMMANDS\n";
     for (const c of commands) {
       out += `.SS ${c.name}\n\\fB@PROG@ ${c.name}\\fR [\\fIoptions\\fR]${c.positionals ? " [\\fIargs\\fR...]" : ""}\n.PP\n${c.doc === "" ? "" : `${roff(c.doc)}\n`}`;
-      if (c.options.length > 0) out += `.RS\n${manOptions(c)}.RE\n`;
+      out += `.RS\n${manOptions(c, false)}.RE\n`;
     }
-    out += ".SH OPTIONS\n.TP\n\\fB\\-h\\fR, \\fB\\-\\-help\\fR\nShow this help\n";
+    out += `.SH OPTIONS\n${OWN}.TP\n\\fB\\-h\\fR, \\fB\\-\\-help\\fR\nShow this help\n`;
   }
   return out;
 }
