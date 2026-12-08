@@ -1073,7 +1073,7 @@ function elf(target: Ref<Target>): boolean {
 // A release `-g` build's DWARF moved out of the ELF executable `out` into `out.debug`, which the
 // executable names in its .gnu_debuglink, so gdb and addr2line find it beside it, as a .dSYM is
 // found on macOS; the binary shipped carries none of it.
-/** @throws {Error} */
+/** @throws {Error | IoError} */
 function splitDebug(out: string) {
   const tool = Bun.which("llvm-objcopy") ?? Bun.which("objcopy");
   if (tool === null) throw new Error("fishc build: a release -g build moves its debug info into a .debug file with objcopy, which isn't on PATH; install binutils or LLVM, or build without -g");
