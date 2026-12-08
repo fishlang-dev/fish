@@ -127,6 +127,10 @@ static int64_t fsh_worker_count(void) {
   }
   return (int64_t)n;
 }
+// The worker threads tasks run on, at least one, for std's parallel map to split its work by.
+int64_t fsh_rt_worker_count(void) {
+  return fsh_workers > 0 ? fsh_workers : 1;
+}
 static void fsh_background_start(void) {
   fsh_workers = fsh_worker_count();
   fsh_queue *queues = calloc(fsh_workers, sizeof(fsh_queue));
