@@ -401,3 +401,79 @@ async function watchAborted(signal: AbortSignal): Promise<string | null> {
   }
   return null;
 }
+
+// Node's fsPromises.glob: the paths matching any of the patterns, each once, as path.matchesGlob
+// reads a pattern. They are relative to cwd unless the pattern is absolute, and a match is yielded
+// as its directory is read, so the order is the walk's. A directory matching an exclude pattern is
+// neither yielded nor read. A directory that can't be read is passed over, as Node passes it, and
+// links to directories aren't followed.
+export function glob(pattern: string | string[], options: { cwd?: string; exclude?: string[] } = {}): AsyncGenerator<string> {
+  const patterns = typeof pattern === "string" ? [pattern] : pattern;
+  const none: string[] = [];
+  return globbed(patterns, options.cwd ?? ".", options.exclude ?? none);
+}
+
+async function* globbed(patterns: string[], cwd: string, exclude: string[]): AsyncGenerator<string> {
+  let seen = new Set<string>();
+  for (const written of patterns) {
+    let pattern = written;
+    while (pattern.startsWith("./")) pattern = pattern.slice(2);
+    const segments = pattern.split("/");
+    // The walk starts below the segments with no wildcard, and goes no deeper than the pattern
+    // unless it has a '**'.
+    let fixed: i64 = 0;
+    while (fixed + 1 < (segments.length as i64) && !hasMagic(segments[fixed as usize])) fixed++;
+    const root = fixed === 1 && segments[0] === "" ? "/" : segments.slice(0, fixed).join("/");
+    const rest = segments.slice(fixed);
+    const depth = rest.includes("**") ? -1 : rest.length as i64;
+    // A wildcard never matches a name starting with '.', so only a pattern writing one reads such a directory.
+    let dotted = false;
+    for (const s of rest) if (s.startsWith(".") || s.includes("{.") || s.includes(",.")) dotted = true;
+    let dirs: string[] = [root];
+    let levels: i64[] = [1];
+    let next: usize = 0;
+    while (next < dirs.length) {
+      const dir = dirs[next].clone();
+      const level = levels[next];
+      next++;
+      const onDisk = dir === "" ? cwd : isAbsolute(dir) ? dir : under(cwd, dir);
+      let entries: Dirent[] = [];
+      try {
+        entries = await spawnBlocking(() => direntsIn(onDisk, false));
+      } catch {
+        continue;
+      }
+      // 'src/**' matches src itself, as Node's glob gives it.
+      if (level === 1 && dir !== "" && rest.every((s) => s === "**") && !seen.has(dir)) {
+        seen.add(dir.clone());
+        yield dir;
+      }
+      for (const e of entries) {
+        const path = under(dir, e.name);
+        if (globExcluded(path, exclude)) continue;
+        if (!seen.has(path) && matchesGlob(path, pattern)) {
+          seen.add(path.clone());
+          yield path.clone();
+        }
+        if (e.isDirectory() && (depth < 0 || level < depth) && (dotted || !e.name.startsWith("."))) {
+          dirs.push(path);
+          levels.push(level + 1);
+        }
+      }
+    }
+  }
+}
+
+function hasMagic(segment: string): boolean {
+  return segment.includes("*") || segment.includes("?") || segment.includes("[") || segment.includes("{");
+}
+
+function under(dir: string, name: string): string {
+  if (dir === "") return name;
+  return dir.endsWith("/") ? dir + name : dir + "/" + name;
+}
+
+function globExcluded(path: string, exclude: Ref<string[]>): boolean {
+  for (const x of exclude) if (matchesGlob(path, x)) return true;
+  return false;
+}

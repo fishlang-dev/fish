@@ -1,5 +1,6 @@
 
 import { chmodSync, cpSync } from "std:fs";
+import { isAbsolute, matchesGlob } from "std:path";
 
 export async function readFile(path: string): Promise<u8[]> throws IoError {
   return await fileRead(path);
