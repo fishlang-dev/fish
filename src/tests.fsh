@@ -11,7 +11,7 @@ import { resolveSpecifier, shiftError, specifierOf, type Loaded, type Module } f
 import { renameIn } from "./scoping.fsh";
 import { nextId, renumberExpr, respanFunc, shiftSpansStmts, type Ids } from "./nodes.fsh";
 import { cloneExpr, clonePattern, cloneTypeNode } from "./rebuild.fsh";
-import { parse, parseWithComments, type Expr, type Func, type ObjectProp, type Param, type PropertyName, type Span, type Stmt, type TypeNode } from "./parser.fsh";
+import { parse, parseWithComments, type Expr, type Func, type Param, type PropertyName, type Span, type Stmt, type TypeNode } from "./parser.fsh";
 
 // Top-level `test("name", () => { ... })` blocks, `test.each(cases)("name", (a, b) => { ... })`
 // ones run once per case, and `property("name", (x: T, ...) => { ... })` ones run over inputs
@@ -24,15 +24,17 @@ type Body = Extract<Expr, { kind: "arrow" | "function" }>;
 // `index` is the test's place in the harness's numbering; `module` is the file declaring it, by
 // its name and its path.
 // A test's `timeout` is the limit its options gave it, in milliseconds, or undefined for the run's.
+// `leaks` is whether its end is checked for live allocations, running tasks and open files, which
+// its options turn off with `leaks: false`.
 // A doc example's `expect` holds the stdout lines it must print, when it names any.
-export type Test = { name: string; module: { file: string; path: string }; index: usize; async: boolean; timeout: usize | undefined; expect?: string[] };
+export type Test = { name: string; module: { file: string; path: string }; index: usize; async: boolean; timeout: usize | undefined; leaks: boolean; expect?: string[] };
 
 const SHAPE = `a test is written as 'test("name", () => { ... })' at the top level of a file, its name a string literal, with '{ timeout: <ms> }' after the body for a limit of its own`;
 
 // A top-level statement's test: its name, where the name is, whether its body is async, and the
 // limit its options give it.
 // `names` holds every test the statement declares: one, or one per case of a `test.each`.
-type Found = { name: string; names: string[]; start: usize; end: usize; async: boolean; timeout: usize | undefined; property: boolean; each: boolean };
+type Found = { name: string; names: string[]; start: usize; end: usize; async: boolean; timeout: usize | undefined; leaks: boolean; property: boolean; each: boolean };
 
 const EACH_SHAPE = `a parameterized test is written as 'test.each([...cases])("name", (a, b) => { ... })' at the top level of a file, its cases an array literal and its name a string literal, with '{ timeout: <ms> }' after the body for a limit of its own`;
 
@@ -67,8 +69,8 @@ export function testOf(s: Ref<Stmt>): Found | undefined {
   const args: Ref<Expr[]> = s.expr.args;
   const shaped = (args.length === 2 || args.length === 3) && s.expr.typeArgs.length === 0 && !s.expr.optional && args[0]!.kind === "string" && (property ? typedParams(args[1]!) : bare(args[1]!));
   if (!shaped) throw new CompileError("E1106", property ? PROPERTY_SHAPE : SHAPE, s.expr.start, s.expr.end);
-  let timeout: usize | undefined = undefined;
-  if (args.length === 3) timeout = timeoutOf(args[2]!);
+  let options: Options = { timeout: undefined, leaks: true };
+  if (args.length === 3) options = optionsOf(args[2]!);
   const name: Ref<Expr> = args[0]!;
   const body: Ref<Expr> = args[1]!;
   if (name.kind !== "string") return undefined;
@@ -76,7 +78,7 @@ export function testOf(s: Ref<Stmt>): Found | undefined {
   if (/[\n\r]/.test(name.value)) throw new CompileError("E1106", "a test's name is one line, so it can't hold a line break", name.start, name.end);
   // A property's harness awaits each run, which goes as a task of its own.
   const async = property || (body.kind === "arrow" ? body.async : body.kind === "function" ? body.async : false);
-  return { name: name.value, names: [name.value], start: name.start, end: name.end, async, timeout, property, each: false };
+  return { name: name.value, names: [name.value], start: name.start, end: name.end, async, timeout: options.timeout, leaks: options.leaks, property, each: false };
 }
 
 // A `test.each(cases)(name, body)` statement's tests, one per case, each named by formatting the
@@ -98,8 +100,8 @@ function eachOf(s: Ref<Stmt>): Found | undefined {
   if (body.kind === "function" && body.generator) throw refused;
   if (body.typeParams.length > 0) throw refused;
   for (const p of body.params) if (p.rest) throw new CompileError("E1106", "a parameterized test's parameter can't be a rest parameter; name each value its cases give", p.start, p.end);
-  let timeout: usize | undefined = undefined;
-  if (args.length === 3) timeout = timeoutOf(args[2]!);
+  let options: Options = { timeout: undefined, leaks: true };
+  if (args.length === 3) options = optionsOf(args[2]!);
   if (/[\n\r]/.test(name.value)) throw new CompileError("E1106", "a test's name is one line, so it can't hold a line break", name.start, name.end);
   let names: string[] = [];
   for (let k: usize = 0; k < table.elements.length; k++) {
@@ -119,7 +121,7 @@ function eachOf(s: Ref<Stmt>): Found | undefined {
     if (names.includes(named!)) throw new CompileError("E1106", `two cases of this test are both named '${named!}'; put a placeholder such as '%s' or '%#' in the name so each case has a name of its own`, name.start, name.end);
     names.push(named!);
   }
-  return { name: names[0]!, names, start: name.start, end: name.end, async: body.async, timeout, property: false, each: true };
+  return { name: names[0]!, names, start: name.start, end: name.end, async: body.async, timeout: options.timeout, leaks: options.leaks, property: false, each: true };
 }
 
 // A case's test name: `%s %d %i %f %j %o %O %p` show the case's values in order, `%#` its index,
@@ -236,17 +238,32 @@ function typedParams(e: Ref<Expr>): boolean {
   return true;
 }
 
-// The limit a test's options give it: `{ timeout: <ms> }`, an integer literal, read while
-// compiling so the harness knows every test's limit before running any.
+type Options = { timeout: usize | undefined; leaks: boolean };
+
+// What a test's options give it, read while compiling so the harness knows every test's limit and
+// checks before running any: `timeout: <ms>`, an integer literal, and `leaks: false`, marking a test
+// whose end may leave allocations live, tasks running or files open.
 /** @throws {CompileError} */
-function timeoutOf(options: Ref<Expr>): usize {
-  const refused = new CompileError("E1106", "a test's options are '{ timeout: <ms> }', its limit in milliseconds as a whole number above 0", options.start, options.end);
-  if (options.kind !== "object" || options.props.length !== 1) throw refused;
-  const p: Ref<ObjectProp> = options.props[0]!;
-  if (p.kind !== "property" || p.key !== "timeout") throw refused;
-  const value: Ref<Expr> = p.value;
-  if (value.kind !== "int" || value.value <= 0n || value.value > 86_400_000n) throw refused;
-  return (Number(String(value.value)) ?? 0) as usize;
+function optionsOf(options: Ref<Expr>): Options {
+  const refused = new CompileError("E1106", "a test's options are '{ timeout: <ms>, leaks: false }', either or both: its limit in milliseconds as a whole number above 0, and whether its end is checked for leaks", options.start, options.end);
+  if (options.kind !== "object" || options.props.length === 0) throw refused;
+  let made: Options = { timeout: undefined, leaks: true };
+  let seen: string[] = [];
+  for (const p of options.props) {
+    if (p.kind !== "property") throw refused;
+    const key = p.key === "timeout" ? "timeout" : p.key === "leaks" ? "leaks" : "";
+    if (key === "" || seen.includes(key)) throw refused;
+    seen.push(key);
+    const value: Ref<Expr> = p.value;
+    if (key === "timeout") {
+      if (value.kind !== "int" || value.value <= 0n || value.value > 86_400_000n) throw refused;
+      made.timeout = (Number(String(value.value)) ?? 0) as usize;
+    } else {
+      if (value.kind !== "bool") throw refused;
+      made.leaks = value.value;
+    }
+  }
+  return made;
 }
 
 // Whether `e` is an arrow or a function that isn't a generator, taking no parameters.
@@ -488,7 +505,7 @@ export function liftTests(compilation: Mut<Compilation>, modules: Mut<Module[]>,
         for (const name of found.names) {
           const twin = tests.find((t) => t.name === name);
           if (twin !== undefined) throw new CompileError("E1106", `there is already a test named '${name}' in '${twin.module.file}'; give each test a name of its own`, found.start, found.end);
-          tests.push({ name, module: { file: module.file, path: module.path }, index: tests.length, async: found.async, timeout: found.timeout });
+          tests.push({ name, module: { file: module.file, path: module.path }, index: tests.length, async: found.async, timeout: found.timeout, leaks: found.leaks });
           testGroups.push(group);
           const symbol = testSymbol(name);
           compilation.names.madeUp.set(symbol, `the test '${name}'`);
@@ -536,7 +553,7 @@ export function liftTests(compilation: Mut<Compilation>, modules: Mut<Module[]>,
       const comments = parseWithComments(module.src, compilation.ids).comments;
       for (const e of examplesIn(module.src, comments)) {
         const name = `doc example at ${module.file}:${e.line}`;
-        tests.push({ name, module: { file: module.file, path: module.path }, index: tests.length, async: e.async, timeout: undefined, expect: e.expect.length > 0 ? e.expect.clone() : undefined });
+        tests.push({ name, module: { file: module.file, path: module.path }, index: tests.length, async: e.async, timeout: undefined, leaks: true, expect: e.expect.length > 0 ? e.expect.clone() : undefined });
         const symbol = testSymbol(name);
         compilation.names.madeUp.set(symbol, `the ${name}`);
         const example = exampleStatement(compilation.ids, e, module.base);
@@ -995,6 +1012,9 @@ function started(running: Mut<Set<i32>>, binary: string, test: Ref<Test>, cwd: s
   if (propSeed !== undefined) env["FISH_PROP_SEED"] = String(propSeed!);
   // Clang's profile runtime writes the counts where this says, `%p` its process id.
   if (counted) env["LLVM_PROFILE_FILE"] = join(profilesOf(binary), "%p.profraw");
+  // The runtime reports what the test left behind at its end, and takes this out of its own
+  // environment so a program the test runs isn't checked as the test is.
+  if (test.leaks) env["FISH_LEAK_CHECK"] = "1";
   const child = Bun.spawn([binary, String(test.index)], { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
   const group = child.pid as i32;
   running.add(group);
@@ -1066,6 +1086,17 @@ function skippedWith(stdout: string, text: string): Outcome {
   let why = "";
   for (const line of lines) if (line.startsWith("skip: ")) why = line.slice(6);
   return { passed: true, output: text, skip: why };
+}
+
+// Whether a test's stderr holds the runtime's report of what it left behind at its end: live
+// allocations, tasks still running, or files still open.
+function leftBehind(stderr: string): boolean {
+  return stderr.split("\n").some((l) => l.startsWith("fish: leaked ") || l.startsWith("fish: left "));
+}
+
+// A test that passed but left something behind fails, saying how to mark one that may.
+function leaked(o: Outcome): Outcome {
+  return { passed: false, output: `${o.output}this test left the above behind at its end; free it, or give the test '{ leaks: false }' when that is expected\n` };
 }
 
 // A test fails when it exits with anything but 0 or runs past the limit.
@@ -1197,8 +1228,9 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
     times.set(path, (times.get(path) ?? 0) + spent);
     const both = await exited.output;
     const signal = exited.child.signalCode;
-    const o = event.code === SKIPPED && !exited.late ? skippedWith(both[0], both[0] + both[1]) : outcome(both[0] + both[1], event.code, exited.late, signal === null ? null : `${signal}`, exited.limit);
     const ran: Ref<Test> = tests[cases[event.at]!.testAt]!;
+    let o = event.code === SKIPPED && !exited.late ? skippedWith(both[0], both[0] + both[1]) : outcome(both[0] + both[1], event.code, exited.late, signal === null ? null : `${signal}`, exited.limit);
+    if (o.passed && o.skip === undefined && ran.leaks && leftBehind(both[1])) o = leaked(o);
     done[event.at] = o.passed && o.skip === undefined && ran.expect !== undefined ? printed(both[0], ran.expect!) : o;
   }
   const total = options.showOutput ? ` in ${Math.round(performance.now() - begun) as i64} ms` : "";

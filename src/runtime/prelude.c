@@ -757,17 +757,62 @@ static int32_t fsh_counting = 1;
 static int32_t fsh_counting = -1;
 #endif
 
+// FISH_LEAK_CHECK=1, which `fishc test` gives each test it checks, counts blocks as FISH_LEAKS=1
+// does, and also reports tasks still running when main ended and files left open.
+static int32_t fsh_leak_check_asked(void) {
+  const char *check = getenv("FISH_LEAK_CHECK");
+  return check && check[0] == '1';
+}
+
 static int32_t fsh_counts(void) {
   int32_t counting = __atomic_load_n(&fsh_counting, __ATOMIC_RELAXED);
   if (counting < 0) {
     const char *check = getenv("FISH_LEAKS");
-    counting = check && check[0] == '1';
+    counting = (check && check[0] == '1') || fsh_leak_check_asked();
     __atomic_store_n(&fsh_counting, counting, __ATOMIC_RELAXED);
   }
   return counting;
 }
 // Set when the program ends with tasks still running, whose memory is never freed.
 static int32_t fsh_abandoned = 0;
+// Whether this run is a test's that FISH_LEAK_CHECK asked to check, and how many tasks were still
+// running when main ended, dropped where they stopped.
+static int32_t fsh_test_checks = 0;
+static int64_t fsh_tasks_left = 0;
+
+#if !defined(_WIN32) && !defined(__wasi__)
+// Only descriptors below FSH_FDS are checked: one a test leaves open above it goes unseen.
+#define FSH_FDS 1024
+// The descriptors open as the program started, which it was handed rather than opened.
+static uint8_t fsh_fds_before[FSH_FDS];
+#endif
+
+// Read before main and before any thread, so the variable can be taken out of the environment:
+// a program the test runs is not checked as the test is. Blocks are counted from the first, which
+// may come before this from a top-level const, as fsh_counts reads the same variable.
+__attribute__((constructor)) static void fsh_leak_check_start(void) {
+  if (!fsh_leak_check_asked()) return;
+  unsetenv("FISH_LEAK_CHECK");
+  fsh_test_checks = 1;
+  __atomic_store_n(&fsh_counting, 1, __ATOMIC_RELAXED);
+#if !defined(_WIN32) && !defined(__wasi__)
+  for (int fd = 0; fd < FSH_FDS; fd++) fsh_fds_before[fd] = fcntl(fd, F_GETFD) != -1;
+#endif
+}
+
+// What a checked test left behind besides blocks, on stderr: tasks still running when main ended,
+// and descriptors it opened and never closed, by number.
+static void fsh_left_report(void) {
+  if (fsh_tasks_left > 0) fprintf(stderr, "fish: left %lld task%s running when main ended\n", (long long)fsh_tasks_left, fsh_tasks_left == 1 ? "" : "s");
+#if !defined(_WIN32) && !defined(__wasi__)
+  int64_t open = 0;
+  for (int fd = 0; fd < FSH_FDS; fd++) open += !fsh_fds_before[fd] && fcntl(fd, F_GETFD) != -1;
+  if (open == 0) return;
+  fprintf(stderr, "fish: left %lld file%s open:", (long long)open, open == 1 ? "" : "s");
+  for (int fd = 0; fd < FSH_FDS; fd++) if (!fsh_fds_before[fd] && fcntl(fd, F_GETFD) != -1) fprintf(stderr, " fd %d", fd);
+  fputc('\n', stderr);
+#endif
+}
 // File jobs the blocking pool holds, whose memory is still live when a program ends mid-read.
 static int64_t fsh_pool_busy = 0;
 // Set once runtime teardown begins; checked before injecting tasks or aborting process.shutdown.
@@ -942,6 +987,7 @@ __attribute__((destructor)) static void fsh_leaks(void) {
 #else
   if (check && live != 0 && !fsh_abandoned && !held) fprintf(stderr, "fish: leaked %lld allocations\n", (long long)live);
 #endif
+  if (fsh_test_checks && !fsh_abandoned && !fsh_panic_began) fsh_left_report();
 }
 
 typedef struct fsh_str {
