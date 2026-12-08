@@ -32,9 +32,15 @@ function main() {
   Bun.build(["true"]);
 }
 // case: bun_env_write
-// error: setting 'Bun.env' isn't supported yet; it is read-only here
-function main() {
-  Bun.env.X = "y";
+// expect: set child
+// expect: unset
+function main(): void throws IoError {
+  Bun.env.FISH_BUN_SET = "set";
+  Bun.env.FISH_BUN_GONE = "x";
+  delete Bun.env.FISH_BUN_GONE;
+  const r = Bun.spawnSync(["sh", "-c", "printf \"$FISH_BUN_SET $FISH_BUN_CHILD$FISH_BUN_GONE\""], { env: { ...Bun.env, FISH_BUN_CHILD: "child" } });
+  console.log(new TextDecoder().decode(r.stdout));
+  console.log(Bun.env.FISH_BUN_CHILD ?? "unset");
 }
 // case: bun_spawn_exited_after_a_lost_race
 // expect: first 0
