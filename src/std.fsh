@@ -222,6 +222,9 @@ export const STD_MODULES: Record<string, string> = {
   // CSRF protection for a Router, imported as std:csrf: a token in the session, checked on unsafe
   // methods, bearer-token requests exempt.
   csrf: readText("src/std/modules/csrf.fsh"),
+  // Security headers for a Router, imported as std:security: helmet's HSTS, nosniff,
+  // Referrer-Policy and frame options, and an opt-in Content-Security-Policy.
+  security: readText("src/std/modules/security.fsh"),
   child_process: readText("src/std/modules/child_process.fsh"),
   // TLS client streams as a global module: tls.connect gives a TcpStream whose bytes are
   // encrypted, once the handshake has verified the server's certificate.
@@ -297,7 +300,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "webhook", "session", "csrf", "decimal", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "test"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "webhook", "session", "csrf", "security", "decimal", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "test"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
