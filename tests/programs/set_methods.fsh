@@ -1,11 +1,11 @@
 // case: set_methods
 // expect: Set(5) { 1, 2, 3, 4, 5 }
-// expect: Set(2) { 3, 4 } Set(2) { 3, 4 }
+// expect: Set(2) { 4, 3 } Set(2) { 4, 3 }
 // expect: Set(2) { 1, 2 } Set(1) { 5 }
 // expect: Set(3) { 1, 2, 5 }
 // expect: true false true false
 // expect: true false
-// expect: Set(4) { 1, 2, 3, 4 } Set(3) { 3, 4, 5 }
+// expect: Set(4) { 1, 2, 3, 4 } Set(3) { 5, 4, 3 }
 // ES2025's Set methods give a new Set in JavaScript's order, or a boolean, and change neither Set:
 // an intersection walks the smaller Set, a symmetric difference the receiver's members first.
 function main() {

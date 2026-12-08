@@ -264,7 +264,8 @@ import { copyFile, mkdir, readdir, rename, rm } from "node:fs/promises";
 async function main(): Promise<void> throws IoError {
   const dir = mkdtempSync("/tmp/fish-dirops-");
   const made = await mkdir(dir + "/a/b/c", { recursive: true });
-  console.log(made?.replaceAll(dir, "<dir>"), (await mkdir(dir + "/a/b", { recursive: true })) === undefined);
+  const again = await mkdir(dir + "/a/b", { recursive: true });
+  console.log(made?.replaceAll(dir, "<dir>"), again === undefined);
   writeFileSync(dir + "/x.txt", "x");
   writeFileSync(dir + "/y.txt", "y");
   await copyFile(dir + "/x.txt", dir + "/y.txt");
@@ -277,7 +278,8 @@ async function main(): Promise<void> throws IoError {
   await rename(dir + "/y.txt", dir + "/z.txt");
   await rename(dir + "/x.txt", dir + "/a/b/c/x.txt");
   await rename(dir + "/a/b/c", dir + "/c");
-  console.log(existsSync(dir + "/y.txt"), (await readdir(dir + "/c")).join(","));
+  const listed = await readdir(dir + "/c");
+  console.log(existsSync(dir + "/y.txt"), listed.join(","));
   try {
     await rm(dir + "/a");
   } catch (e) {

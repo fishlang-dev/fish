@@ -2,6 +2,7 @@
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { lexer, type Comment } from "../../src/lexer.fsh";
+import { isDoc } from "../../src/docs.fsh";
 import { parseWithComments } from "../../src/parser.fsh";
 import { read, root, same } from "./support.fsh";
 
@@ -88,12 +89,13 @@ function programs(file: string): string[] {
   return src.split(/^\/\/ case: .*$/m).slice(1);
 }
 
-// The source with each comment's characters made spaces, its newlines kept.
+// The source with each comment's characters made spaces, its newlines kept. Doc comments stay, since
+// the parse keeps their text on the declaration they document.
 function blanked(src: string): string {
   let out = src;
   try {
     const parsed = parseWithComments(src, { last: 0 });
-    for (const c of parsed.comments) out = out.slice(0, c.start as i64) + c.text.replace(/[^\n]/g, " ") + out.slice(c.end as i64);
+    for (const c of parsed.comments) if (!isDoc(c)) out = out.slice(0, c.start as i64) + c.text.replace(/[^\n]/g, " ") + out.slice(c.end as i64);
   } catch (e) {
     assert(false, e.message);
   }
@@ -118,7 +120,7 @@ test("blanking every test program's comments leaves the same parse, so recording
       try {
         const tree = parseWithComments(src, { last: 0 }).program;
         const blank = parseWithComments(plain, { last: 0 });
-        assert(blank.comments.length === 0, `${f}: comments are left after blanking`);
+        assert(blank.comments.every((c) => isDoc(c)), `${f}: comments are left after blanking`);
         assert(blank.program === tree, `${f}: blanking its comments changes the parse`);
       } catch (e) {
         assert(false, `${f}: ${e.message}`);
