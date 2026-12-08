@@ -569,3 +569,25 @@ test("fishc test --failed reruns only the tests that failed last time and names 
   assert(refused.code === 2 && refused.err.includes("--failed runs every test"), shown(refused));
   removed(root);
 }, { timeout: 60_000 });
+
+test("expect().toMatchSnapshot() writes a snapshot the first run, fails on a change and is rewritten by --update", () => {
+  const root = scratch("fish-test-");
+  const source = (value: string, more: string) => `import { expect } from "std:test";\nfunction main() {}\ntest("shows", () => {\n  expect(${value}).toMatchSnapshot();\n${more}});\ntest("other", () => {\n  expect([1, 2]).toMatchSnapshot();\n});\n`;
+  const dir = pkg(root, "snaps", [["src/main.fsh", source("{ a: 1 }", '  expect("two").toMatchSnapshot();\n')]]);
+  const snap = join(dir, "src/__snapshots__/main.fsh.snap");
+  const stored = (shows: string) => `// Fish Snapshot v1\n\nexports[\`other 1\`] = \`[ 1, 2 ]\`;\n${shows}`;
+  const both = stored("\nexports[`shows 1`] = `{ a: 1 }`;\n\nexports[`shows 2`] = `'two'`;\n");
+  equal(fishcTest(dir, []), { code: 0, out: "ok src/main.fsh > shows\nok src/main.fsh > other\n2 passed, 0 failed\nsnapshots: 3 written\n", err: "" }, "the first run");
+  same(read(snap), both, "the snapshot file");
+  equal(fishcTest(dir, []), { code: 0, out: "ok src/main.fsh > shows\nok src/main.fsh > other\n2 passed, 0 failed\n", err: "" }, "a run that matches");
+  write(join(dir, "src/main.fsh"), source("{ a: 2 }", '  expect("two").toMatchSnapshot();\n'));
+  const changed = fishcTest(dir, []);
+  assert(changed.code === 1 && changed.out.startsWith("FAIL src/main.fsh > shows\n") && changed.out.includes("snapshot 1 doesn't match the one stored; run 'fishc test --update' to store the new one\n- { a: 1 }\n+ { a: 2 }\n"), shown(changed));
+  same(read(snap), both, "a failed match leaves the file");
+  equal(fishcTest(dir, ["--update", "shows"]), { code: 0, out: "ok src/main.fsh > shows\n1 passed, 0 failed\nsnapshots: 1 updated\n", err: "" }, "--update");
+  same(read(snap), stored("\nexports[`shows 1`] = `{ a: 2 }`;\n\nexports[`shows 2`] = `'two'`;\n"), "the updated file, the test not run kept");
+  write(join(dir, "src/main.fsh"), source("{ a: 2 }", ""));
+  equal(fishcTest(dir, ["-u"]), { code: 0, out: "ok src/main.fsh > shows\nok src/main.fsh > other\n2 passed, 0 failed\nsnapshots: 1 removed\n", err: "" }, "-u dropping a snapshot no longer made");
+  same(read(snap), stored("\nexports[`shows 1`] = `{ a: 2 }`;\n"), "the file after the drop");
+  removed(root);
+}, { timeout: 90_000 });
