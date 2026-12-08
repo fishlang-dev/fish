@@ -176,6 +176,54 @@ function __arrayFilled<T>(n: i64, x: T): T[] {
   out.push(x);
   return out;
 }
+// ES2025's Set methods, which the checker writes 'a.union(b)' and so on as calls of. Each borrows
+// both Sets and walks them in the order the spec's algorithms do, so members come out in
+// JavaScript's order.
+function __collectionUnion<T>(a: Ref<Set<T>>, b: Ref<Set<T>>): Set<T> {
+  let out = new Set<T>();
+  for (const x of a) out.add(x.clone());
+  for (const x of b) out.add(x.clone());
+  return out;
+}
+function __collectionIntersection<T>(a: Ref<Set<T>>, b: Ref<Set<T>>): Set<T> {
+  let out = new Set<T>();
+  if (a.size <= b.size) {
+    for (const x of a) if (b.has(x.clone())) out.add(x.clone());
+  } else {
+    for (const x of b) if (a.has(x.clone())) out.add(x.clone());
+  }
+  return out;
+}
+function __collectionDifference<T>(a: Ref<Set<T>>, b: Ref<Set<T>>): Set<T> {
+  let out = new Set<T>();
+  for (const x of a) if (!b.has(x.clone())) out.add(x.clone());
+  return out;
+}
+function __collectionSymmetricDifference<T>(a: Ref<Set<T>>, b: Ref<Set<T>>): Set<T> {
+  let out = new Set<T>();
+  for (const x of a) out.add(x.clone());
+  for (const x of b) {
+    if (a.has(x.clone())) out.delete(x.clone());
+    else out.add(x.clone());
+  }
+  return out;
+}
+function __collectionIsSubsetOf<T>(a: Ref<Set<T>>, b: Ref<Set<T>>): boolean {
+  if (a.size > b.size) return false;
+  for (const x of a) if (!b.has(x.clone())) return false;
+  return true;
+}
+function __collectionIsSupersetOf<T>(a: Ref<Set<T>>, b: Ref<Set<T>>): boolean {
+  return __collectionIsSubsetOf(b, a);
+}
+function __collectionIsDisjointFrom<T>(a: Ref<Set<T>>, b: Ref<Set<T>>): boolean {
+  if (a.size <= b.size) {
+    for (const x of a) if (b.has(x.clone())) return false;
+  } else {
+    for (const x of b) if (a.has(x.clone())) return false;
+  }
+  return true;
+}
 class AbortError { message: string = "This operation was aborted"; }
 // What awaiting 'handle.join()' throws when the task panicked: its panic's reason.
 class TaskPanic { message: string; constructor(message: string) { this.message = message; } }
