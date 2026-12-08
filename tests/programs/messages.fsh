@@ -13,3 +13,60 @@ function main() {
 function main() {
   /* never closed
 }
+// case: messages_parser_found_token
+// error: error[E0001]: expected an expression, found ';'
+function main() {
+  let x = ;
+}
+// case: messages_parser_found_string
+// error: error[E0001]: expected ';', found a string literal
+function main() {
+  const x = 1 "a";
+}
+// case: messages_parser_found_end
+// error: error[E0001]: expected '}', found end of file
+function main() {
+// case: messages_parser_pipe_topic
+// error: error[E0004]: the right side of '|>' must use the topic '%'
+function f(n: i64): i64 {
+  return n;
+}
+function main() {
+  console.log(1 |> f(1));
+}
+// case: messages_expr_arguments
+// error: error[E0501]: expected 2 arguments, but got 1
+function add(a: i64, b: i64): i64 {
+  return a + b;
+}
+function main() {
+  console.log(add(1));
+}
+// case: messages_expr_holds_values
+// error: error[E0501]: 'E.A' holds 2 values, but 1 was given
+enum E {
+  A(i64, i64),
+}
+function main() {
+  const x = E.A(1);
+}
+// case: messages_expr_condition
+// error: error[E0102]: condition must be a boolean, not 'i64'; compare explicitly, e.g. 'n !== 0'
+function main() {
+  const n = 1;
+  if (n) {
+    console.log(n);
+  }
+}
+// case: messages_expr_loose_equality
+// error: error[E0802]: '==' is not supported; use '==='
+function main() {
+  const x = 1;
+  console.log(x == 2);
+}
+// case: messages_expr_no_property
+// error: error[E0502]: property 'size' does not exist on type 'string'
+function main() {
+  const s: string = "a";
+  console.log(s.size);
+}

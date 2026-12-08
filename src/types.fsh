@@ -323,13 +323,13 @@ function modifier(c: Mut<Cursor>, text: string): "+" | "-" | undefined {
 function importType(c: Mut<Cursor>): TypeNode {
   const start = c.expect("import").start;
   c.expect("(");
-  if (c.peek().kind !== "string") throw c.error("expected a module name");
+  if (c.peek().kind !== "string") throw c.error("parser.moduleName", []);
   const module = c.next().text;
   c.expect(")");
   // The dotted name after the module, or "" before any.
   let dotted = "";
   while (c.eat(".")) {
-    if (c.peek().kind !== "ident") throw c.error("expected an identifier");
+    if (c.peek().kind !== "ident") throw c.error("parser.identifier", []);
     dotted = dotted === "" ? c.next().text : `${dotted}.${c.next().text}`;
   }
   const name = dotted === "" ? undefined : dotted;
@@ -349,9 +349,9 @@ function objectType(c: Mut<Cursor>): TypeNode {
 export function typeMembers(c: Mut<Cursor>): TypeMember[] {
   let members: TypeMember[] = [];
   while (!c.eat("}")) {
-    if (c.peek().kind === "eof") throw c.error("expected '}'");
+    if (c.peek().kind === "eof") throw c.error("parser.expected", ["}"]);
     members.push(typeMember(c));
-    if (!c.eat(";") && !c.eat(",") && !c.at("}") && !c.peek().newlineBefore) throw c.error("expected ';'");
+    if (!c.eat(";") && !c.eat(",") && !c.at("}") && !c.peek().newlineBefore) throw c.error("parser.expected", [";"]);
   }
   return members;
 }
@@ -398,7 +398,7 @@ function typeMember(c: Mut<Cursor>): TypeMember {
     if (isStatic) method.static = true;
     return method;
   }
-  if (isStatic) throw c.error("an interface's static member is a method, as in 'static parse(s: string): this'");
+  if (isStatic) throw c.error("parser.interfaceStatic", []);
   const type = c.at(":") ? annotation(c) : undefined;
   let property: Extract<TypeMember, { kind: "property" }> = { id: nextId(c.ids), kind: "property", name, optional, readonly, type, start, end: c.end() };
   if (jsdoc !== undefined) property.doc = jsdoc;
@@ -414,7 +414,7 @@ export function propertyName(c: Mut<Cursor>): PropertyName {
     c.expect("]");
     return key;
   }
-  if (!isPropertyName(t)) throw c.error("expected a property name");
+  if (!isPropertyName(t)) throw c.error("parser.propertyName", []);
   return c.next().text;
 }
 
@@ -434,11 +434,11 @@ function signature(c: Mut<Cursor>) {
 // Type names may be reserved words, as in `void`, so any identifier is accepted.
 /** @throws {CompileError} */
 export function typeReference(c: Mut<Cursor>): TypeNode {
-  if (c.peek().kind !== "ident") throw c.error("expected a type");
+  if (c.peek().kind !== "ident") throw c.error("parser.type", []);
   const first = c.next();
   let name = first.text;
   while (c.eat(".")) {
-    if (c.peek().kind !== "ident") throw c.error("expected an identifier");
+    if (c.peek().kind !== "ident") throw c.error("parser.identifier", []);
     name += "." + c.next().text;
   }
   const args: TypeNode[] = c.eat("<") ? c.list((c) => type(c), ">") : [];

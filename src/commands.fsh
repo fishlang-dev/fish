@@ -41,6 +41,7 @@ export const COMMANDS: Command[] = [
   { name: "schema", summary: "write the JSON Schema of a type", usage: ["fishc schema <file.fsh> <TypeName> [--pretty] [-o <out>]"] },
   { name: "mock", summary: "serve made-up answers for a program's routes or an OpenAPI document", usage: ["fishc mock <file.fsh|spec.json> [--port <n>] [--seed <n>]"] },
   { name: "client", summary: "write a TypeScript client for a program's routes", usage: ["fishc client <file.fsh> [-o <out.ts>]", "fishc client --types <file.fsh> [-o <out.d.ts>]"] },
+  { name: "site", summary: "render a site's Markdown pages through its JSX layout, or serve it reloading as it changes", usage: ["fishc site build [<dir>] [-o <out>]", "fishc site serve [<dir>] [-o <out>] [--port <n>]"] },
   { name: "db", summary: "write Fish types for a database's tables", usage: ["fishc db pull <postgres-url | sqlite-file> [-o <out.fsh>]"] },
   { name: "bind", summary: "write Fish declarations for a C header", usage: ["fishc bind c <header.h> [-o <out.fsh>] [-- <clang flags>...]"] },
   { name: "bloat", summary: "list a program's functions and generic instances by code size", usage: ["fishc bloat <file.fsh> [--release] [--top <n>] [--json]", "fishc bloat <binary> [--top <n>] [--json]", "fishc bloat --diff <before.json> <after.json> [--top <n>]"] },

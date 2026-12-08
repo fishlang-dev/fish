@@ -1,4 +1,4 @@
-import { CompileError } from "./diag.fsh";
+import { catalogued, type CompileError } from "./diag.fsh";
 import { isToken } from "./lexer.fsh";
 import {
   accessorOf, allowingIn, block, isReserved, NEST_ARM, NEST_BINARY, NEST_BODY, NEST_EXPRESSION, NEST_UNARY, type AssignOp, type BinaryOp, type Cursor, type Parse, type Expr, type ObjectProp, type Stmt, type Param, type TypeNode,
@@ -136,7 +136,7 @@ function arrowHead(c: Mut<Cursor>): ArrowHead {
     throws = throwsClause(c);
   }
   // No line break may come before `=>`, as in JavaScript.
-  if (c.peek().newlineBefore) throw c.error("expected '=>'");
+  if (c.peek().newlineBefore) throw c.error("parser.expected", ["=>"]);
   c.expect("=>");
   let head: ArrowHead = { move, async, typeParams, params, returnType };
   if (throws !== undefined) head.throws = throws;
@@ -163,7 +163,7 @@ function pipeTail(c: Mut<Cursor>, first: Expr): Expr {
     const used = c.topicUsed;
     c.inPipe = inPipe;
     c.topicUsed = topicUsed;
-    if (!used) throw new CompileError("E0004", "the right side of '|>' must use the topic '%'", body.start, body.end);
+    if (!used) throw catalogued("E0004", "parser.pipeTopic", [], body.start, body.end);
     const valueStart: usize = value.start;
     const bodyEnd: usize = body.end;
     value = { id: nextId(c.ids), kind: "pipe", value, body, start: valueStart, end: bodyEnd };
@@ -286,7 +286,7 @@ function binaryAbove(c: Mut<Cursor>, minPrecedence: usize): Expr {
     const [op, width] = found!;
     if (precedence(op) <= minPrecedence) return left;
     // TypeScript rejects `-a ** b` rather than pick a meaning for it.
-    if (op === "**" && startsUnary && left.kind === "unary") throw c.error("parenthesise the left side of '**'");
+    if (op === "**" && startsUnary && left.kind === "unary") throw c.error("parser.parenthesisePower", []);
     c.pos += width;
     // Right-associative: `a ** b ** c` is `a ** (b ** c)`.
     const right = binary(c, op === "**" ? precedence(op) - 1 : precedence(op));
@@ -512,7 +512,7 @@ function chain(c: Mut<Cursor>, head: Expr, calls: boolean): Expr {
 // Property names after `.` may be reserved words, as in `a.default`.
 /** @throws {CompileError} */
 function propertyKey(c: Mut<Cursor>): string {
-  if (c.peek().kind !== "ident" && c.peek().kind !== "private") throw c.error("expected a property name");
+  if (c.peek().kind !== "ident" && c.peek().kind !== "private") throw c.error("parser.propertyName", []);
   return c.next().text;
 }
 
@@ -530,7 +530,7 @@ function typeArguments(c: Mut<Cursor>, certain: boolean): TypeNode[] {
   const t = c.token();
   const follows = c.at("(") || atTemplate(c) || certain || t.newlineBefore || t.kind === "eof" ||
     c.atAny([")", "]", "}", ";", ",", ".", "?."]);
-  if (!follows) throw c.error("expected '('");
+  if (!follows) throw c.error("parser.expected", ["("]);
   return args;
 }
 
@@ -538,7 +538,7 @@ function typeArguments(c: Mut<Cursor>, certain: boolean): TypeNode[] {
 function newExpression(c: Mut<Cursor>): Expr {
   const start = c.expect("new").start;
   if (c.eat(".")) {
-    if (!c.at("target")) throw c.error("expected 'target'");
+    if (!c.at("target")) throw c.error("parser.expected", ["target"]);
     return { id: nextId(c.ids), kind: "meta", name: "new.target", start, end: c.next().end };
   }
   const head = c.at("new") ? newExpression(c) : primary(c);
@@ -566,7 +566,7 @@ export function templateParts<T>(c: Mut<Cursor>, part: Parse<T>, rawOnly = false
   while (piece.kind !== "template" && piece.kind !== "templateTail") {
     parts.push(part(c));
     piece = c.token();
-    if (piece.kind !== "templateMiddle" && piece.kind !== "templateTail") throw c.error("expected '}'");
+    if (piece.kind !== "templateMiddle" && piece.kind !== "templateTail") throw c.error("parser.expected", ["}"]);
     const next = c.next();
     if (next.invalid !== undefined && !rawOnly) throw next.invalid;
     quasis.push(next.text);
@@ -586,7 +586,7 @@ export function primary(c: Mut<Cursor>): Expr {
   if (c.peek().kind === "template" || c.peek().kind === "templateHead") return template(c);
   if (c.at("%")) {
     const t = c.next();
-    if (!c.inPipe) throw new CompileError("E0004", "'%' is only valid on the right of '|>'", t.start, t.end);
+    if (!c.inPipe) throw catalogued("E0004", "parser.topicOutside", [], t.start, t.end);
     c.topicUsed = true;
     return { id: nextId(c.ids), kind: "topic", start: t.start, end: t.end };
   }
@@ -639,7 +639,7 @@ export function primary(c: Mut<Cursor>): Expr {
     c.expect(")");
     return e;
   }
-  throw c.error("expected an expression", t);
+  throw c.error("parser.expression", [], t);
 }
 
 // The value of an integer literal in any base, its `_` separators left out, as `BigInt` reads it.
@@ -659,7 +659,7 @@ function integerValue(text: string): bigint {
 function importExpression(c: Mut<Cursor>): Expr {
   const start = c.expect("import").start;
   if (c.eat(".")) {
-    if (!c.at("meta")) throw c.error("expected 'meta'");
+    if (!c.at("meta")) throw c.error("parser.expected", ["meta"]);
     return { id: nextId(c.ids), kind: "meta", name: "import.meta", start, end: c.next().end };
   }
   c.expect("(");
@@ -675,7 +675,7 @@ function matchHead(c: Mut<Cursor>): Expr {
   c.expect("(");
   const subject = allowingIn(c, true, (c) => sequence(c));
   c.expect(")");
-  if (!c.at("{") || c.peek().newlineBefore) throw c.error("expected '{'");
+  if (!c.at("{") || c.peek().newlineBefore) throw c.error("parser.expected", ["{"]);
   return subject;
 }
 
@@ -762,7 +762,7 @@ function objectProp(c: Mut<Cursor>): ObjectProp {
     const valueEnd: usize = value.end;
     return { id: nextId(c.ids), kind: "property", key, value, start, end: valueEnd };
   }
-  if (keyToken.kind !== "ident" || isReserved(keyToken.text)) throw c.error("expected ':'");
+  if (keyToken.kind !== "ident" || isReserved(keyToken.text)) throw c.error("parser.expected", [":"]);
   const fallback = c.eat("=") ? expression(c) : undefined;
   return { id: nextId(c.ids), kind: "shorthand", name: keyToken.text, default: fallback, start, end: c.end() };
 }

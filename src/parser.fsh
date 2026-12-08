@@ -1,4 +1,4 @@
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError, foundInstead } from "./diag.fsh";
 import { expression, sequence } from "./expressions.fsh";
 import { docText, isToken, lexer, type Comment, type Lexer, type Token } from "./lexer.fsh";
 import { atClass, atDeclarationKeyword, classDeclaration, decoratorList, exportDeclaration } from "./declarations.fsh";
@@ -359,10 +359,11 @@ export function isReserved(name: string): boolean {
 export type Parse<T> = (c: Mut<Cursor>) => T;
 
 // How a token is named in an error.
-function describe(t: Ref<Token>): string {
-  if (t.kind === "eof") return "end of file";
-  if (t.kind === "string") return "a string literal";
-  return t.kind.startsWith("template") ? "a template literal" : `'${t.text}'`;
+// The catalog's message for `t`, as a parse error says it was found.
+function described(t: Ref<Token>): string {
+  if (t.kind === "eof") return "parser.endOfFile";
+  if (t.kind === "string") return "parser.stringLiteral";
+  return t.kind.startsWith("template") ? "parser.templateLiteral" : "parser.token";
 }
 
 // The parser's position in the token stream, shared by the grammar modules.
@@ -409,7 +410,7 @@ export class Cursor {
   enter(this: Mut<this>, cost: usize): void {
     if (this.depth + cost > NESTING) {
       const t = this.peek();
-      throw new CompileError("E0001", "this is nested too deeply to compile; split it into smaller parts", t.start, t.end);
+      throw catalogued("E0001", "parser.nested", [], t.start, t.end);
     }
     this.depth += cost;
   }
@@ -470,24 +471,25 @@ export class Cursor {
 
   /** @throws {CompileError} */
   expect(this: Mut<this>, text: string): Token {
-    if (!this.at(text)) throw this.error(`expected '${text}'`);
+    if (!this.at(text)) throw this.error("parser.expected", [text]);
     return this.next();
   }
 
   // A name that isn't a reserved word.
   /** @throws {CompileError} */
   ident(this: Mut<this>): Token {
-    if (this.peek().kind !== "ident") throw this.error("expected an identifier");
-    if (isReserved(this.peek().text)) throw this.error("expected a name");
+    if (this.peek().kind !== "ident") throw this.error("parser.identifier", []);
+    if (isReserved(this.peek().text)) throw this.error("parser.name", []);
     return this.next();
   }
 
   /** @throws {CompileError} */
-  error(this: Mut<this>, message: string, t: Token | undefined = undefined): CompileError {
+  error(this: Mut<this>, key: string, args: string[], t: Token | undefined = undefined): CompileError {
     const at = t === undefined ? this.token() : t!;
     // A template with an invalid escape is wrong first for that, wherever it was written.
     if (at.invalid !== undefined) return at.invalid;
-    return new CompileError("E0001", `${message}, found ${describe(at)}`, at.start, at.end);
+    const found = described(at);
+    return foundInstead(key, args, found, found === "parser.token" ? [at.text] : [], at.start, at.end);
   }
 
   // Items up to and including `close`, separated by commas, with an optional trailing comma.
@@ -626,7 +628,7 @@ export function parseExpression(src: string, ids: Mut<Ids>): Expr {
   let c = cursor(src, ids);
   try {
     const e = expression(c);
-    if (c.peek().kind !== "eof") throw c.error("expected the end of the expression");
+    if (c.peek().kind !== "eof") throw c.error("parser.expressionEnd", []);
     return e;
   } finally {
     ids.last = c.ids.last;
@@ -639,7 +641,7 @@ export function parseType(src: string, ids: Mut<Ids>): TypeNode {
   let c = cursor(src, ids);
   try {
     const t = type(c);
-    if (c.peek().kind !== "eof") throw c.error("expected the end of the type");
+    if (c.peek().kind !== "eof") throw c.error("parser.typeEnd", []);
     return t;
   } finally {
     ids.last = c.ids.last;
@@ -703,7 +705,7 @@ export function documentedThrows(c: Mut<Cursor>, at: usize, written: Ref<TypeNod
   }
   if (written === undefined) return doc;
   if (shape(src, doc) !== shape(src, written!)) {
-    throw new CompileError("E0602", `the JSDoc says '@throws {${shown}}' but the function says 'throws ${src.slice(written!.start as i64, written!.end as i64)}'; make them the same type, or keep one`, doc.start, doc.end);
+    throw catalogued("E0602", "parser.throwsDoc", [shown, src.slice(written!.start as i64, written!.end as i64)], doc.start, doc.end);
   }
   return undefined;
 }
@@ -885,7 +887,7 @@ function typeAt(src: string, ids: Mut<Ids>, start: usize, end: usize): TypeNode 
   let c = cursor(src.slice(0, end as i64), ids, start);
   const t = c.attempt((c) => {
     const t = type(c);
-    if (c.peek().kind !== "eof") throw c.error("expected the end of the type");
+    if (c.peek().kind !== "eof") throw c.error("parser.typeEnd", []);
     return t;
   });
   ids.last = c.ids.last;
@@ -907,14 +909,14 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
   const foreign = blocking && decorators.length === 0 && c.at("declare") && isToken(next, "function");
   const at = c.at("function") || (c.at("async") && isToken(next, "function") && !next.newlineBefore) || (c.at("type") && next.kind === "ident")
     || c.at("interface") || c.at("enum") || (c.at("const") && isToken(next, "enum")) || foreign;
-  if (!at) throw c.error("expected a class, function, type, interface or enum after decorators");
+  if (!at) throw c.error("parser.afterDecorators", []);
   let s = statement(c);
   if (s.kind === "declare" && s.body.kind === "function") {
     s.start = start;
     s.body.blocking = true;
     return s;
   }
-  if (blocking && s.kind !== "function") throw new CompileError("E1104", "'@blocking' marks a function", start, s.end);
+  if (blocking && s.kind !== "function") throw catalogued("E1104", "parser.blocking", [], start, s.end);
   const id = nextId(c.ids);
   // Each kind is written to on its own, which Fish needs to write a field of a union.
   if (s.kind === "function") {
@@ -970,7 +972,7 @@ export function block(c: Mut<Cursor>): Stmt[] {
   return allowingIn(c, true, (c) => {
     let stmts: Stmt[] = [];
     while (!c.eat("}")) {
-      if (c.peek().kind === "eof") throw c.error("expected '}'");
+      if (c.peek().kind === "eof") throw c.error("parser.expected", ["}"]);
       stmts.push(statement(c));
     }
     return stmts;
@@ -1149,11 +1151,11 @@ function switchStatement(c: Mut<Cursor>): Stmt {
     const caseStart = c.peek().start;
     let test: Expr | undefined = undefined;
     if (c.eat("case")) test = sequence(c);
-    else if (!c.eat("default")) throw c.error("expected 'case' or 'default'");
+    else if (!c.eat("default")) throw c.error("parser.caseOrDefault", []);
     c.expect(":");
     let body: Stmt[] = [];
     while (!c.at("case") && !c.at("default") && !c.at("}")) {
-      if (c.peek().kind === "eof") throw c.error("expected '}'");
+      if (c.peek().kind === "eof") throw c.error("parser.expected", ["}"]);
       body.push(statement(c));
     }
     cases.push({ id: nextId(c.ids), test, body, start: caseStart, end: c.end() });
@@ -1178,7 +1180,7 @@ function tryStatement(c: Mut<Cursor>): Stmt {
     handler = block(c);
   }
   const finalizer = c.eat("finally") ? block(c) : undefined;
-  if (handler === undefined && finalizer === undefined) throw c.error("expected 'catch' or 'finally'");
+  if (handler === undefined && finalizer === undefined) throw c.error("parser.catchOrFinally", []);
   return { id: nextId(c.ids), kind: "try", block: tried, param, paramType, handler, finalizer, start, end: c.end() };
 }
 
@@ -1240,7 +1242,7 @@ function simpleStatement(c: Mut<Cursor>): Stmt {
   }
   if (c.at("throw")) {
     c.next();
-    if (c.peek().newlineBefore) throw new CompileError("E0004", "a line break is not allowed after 'throw'", start, c.peek().start);
+    if (c.peek().newlineBefore) throw catalogued("E0004", "parser.throwLineBreak", [], start, c.peek().start);
     const value = sequence(c);
     const valueEnd: usize = value.end;
     return { id: nextId(c.ids), kind: "throw", value, start, end: valueEnd };
@@ -1310,5 +1312,5 @@ function interfaceDeclaration(c: Mut<Cursor>): Interface {
 /** @throws {CompileError} */
 export function endStatement(c: Mut<Cursor>) {
   if (c.eat(";")) return;
-  if (!c.at("}") && !c.peek().newlineBefore && c.peek().kind !== "eof") throw c.error("expected ';'");
+  if (!c.at("}") && !c.peek().newlineBefore && c.peek().kind !== "eof") throw c.error("parser.expected", [";"]);
 }
