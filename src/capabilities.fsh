@@ -17,7 +17,7 @@ type Uses = Map<Capability, Use>;
 const BY_MODULE = new Map<string, Capability>([
   ["fs", "fs"], ["fs/promises", "fs"], ["sqlite", "fs"], ["tar", "fs"], ["zip", "fs"], ["sim", "fs"],
   ["child_process", "spawn"],
-  ["tls", "net"], ["net", "net"], ["postgres", "net"], ["redis", "net"], ["grpc", "net"], ["s3", "net"],
+  ["tls", "net"], ["net", "net"], ["jsonrpc", "net"], ["postgres", "net"], ["redis", "net"], ["grpc", "net"], ["s3", "net"],
 ]);
 
 // Std's prelude names that open connections or listen, reached without an import.

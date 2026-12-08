@@ -3389,6 +3389,15 @@ export class Typing {
       const to = this.replaced(r.to, swap);
       return this.refType(to, r.mutable, r.life);
     }
+    // `Promise<T>` is interned by what it gives rather than generic, so a type parameter in it is
+    // swapped by remaking it.
+    const promised = r.kind === "interface" ? this.promised.get(t as InterfaceType) : undefined;
+    if (promised !== undefined) {
+      const gives = this.replaced(promised, swap);
+      if (gives === promised) return t;
+      const held = this.heldArgument(gives);
+      return this.promiseInterface(held);
+    }
     if (r.kind === "interface" && r.generic !== undefined) {
       const args = r.generic.args.map((a) => {
         const rep = this.replaced(a, swap);
