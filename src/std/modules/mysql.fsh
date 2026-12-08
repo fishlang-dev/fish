@@ -807,24 +807,179 @@ export class Pool {
   private async onConnection(this: Ref<this>, sql: string, params: Ref<SqlValue[]>, simple: boolean): Promise<Outcome> throws MysqlError | IoError | AbortError {
     const state = this.state.clone();
     const _permit = await state.gate.acquire();
-    if (state.closed.load()) throw new IoError("the pool is closed; connect a new one with Pool.connect");
-    let found: Conn | null = state.idle.update((cs) => cs.pop());
-    let conn: Conn;
-    if (found === null) conn = await Conn.open(this.config);
-    else conn = found;
+    if (state.closed.load()) throw new IoError(CLOSED);
+    let conn = await taken(state, this.config);
     let result: Outcome | MysqlError;
     if (simple) result = await conn.simple(sql);
     else result = await conn.run(sql, params);
-    // The server answered, so the connection is whole: it goes back once it is idle again. A
-    // transaction the statement began is rolled back, since the pool's next statement may run on
-    // another connection.
-    if ((conn.status & IN_TRANSACTION) !== 0) await conn.simple("ROLLBACK");
-    if ((conn.status & IN_TRANSACTION) === 0) {
-      state.idle.update((cs) => cs.push(conn));
-      // A pool closed while this ran may have drained before the connection came back.
-      if (state.closed.load()) await drain(state);
-    }
+    await returned(state, conn);
     if (result instanceof MysqlError) throw result;
     return result;
   }
+
+  // A transaction on a connection of its own, begun now. It holds one of the pool's max
+  // connections until it commits or rolls back.
+  async begin(this: Ref<this>): Promise<Transaction> throws MysqlError | IoError | AbortError {
+    const state = this.state.clone();
+    const permit = await state.gate.acquire();
+    if (state.closed.load()) throw new IoError(CLOSED);
+    let conn = await taken(state, this.config);
+    const begun = await conn.simple("BEGIN");
+    if (begun instanceof MysqlError) {
+      await returned(state, conn);
+      throw begun;
+    }
+    return new Transaction(conn, permit, state);
+  }
 }
+
+const CLOSED = "the pool is closed; connect a new one with Pool.connect";
+
+// An idle connection of the pool's, or a new one.
+async function taken(state: Ref<shared<Shared>>, config: Ref<Config>): Promise<Conn> throws MysqlError | IoError | AbortError {
+  const idle = state.idle.update((cs) => cs.pop());
+  if (idle === null) return await Conn.open(config);
+  return idle;
+}
+
+// A connection whose server answered goes back among the idle ones: a transaction left open is
+// rolled back first, since the pool's next statement may run on another connection.
+async function returned(state: Ref<shared<Shared>>, conn: Conn): Promise<void> throws IoError | AbortError {
+  let c = conn;
+  if ((c.status & IN_TRANSACTION) !== 0) await c.simple("ROLLBACK");
+  if ((c.status & IN_TRANSACTION) !== 0) return;
+  state.idle.update((cs) => cs.push(c));
+  // A pool closed while this ran may have drained before the connection came back.
+  if (state.closed.load()) await drain(state);
+}
+
+// A savepoint's name, which goes into the SQL as it is, so only an identifier's letters are taken.
+function savepointName(name: string): string throws TypeError {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new TypeError("a savepoint's name is letters, digits and underscores, not starting with a digit, so '" + name + "' can't be one");
+  return name;
+}
+
+// Statements on one connection inside a transaction Pool.begin began, until commit or rollback,
+// after which a call throws. 'await using' one rolls it back at the end of its scope unless it
+// was committed; one dropped unfinished closes its connection, which ends the transaction on the
+// server without committing it. MySQL commits a transaction itself before a statement that
+// changes a table's definition, as CREATE TABLE or ALTER TABLE.
+export class Transaction {
+  private conn: Conn[];
+  private permit: Permit[];
+  private state: shared<Shared>;
+
+  constructor(conn: Conn, permit: Permit, state: shared<Shared>) {
+    this.conn = [conn];
+    this.permit = [permit];
+    this.state = state;
+  }
+
+  // The rows sql gives, each read by column name into a T.
+  async query<T>(this: Mut<this>, sql: string, params: SqlValue[] = []): Promise<T[]> throws MysqlError | RowError | IoError | AbortError {
+    const outcome = await this.exchange(sql, params, false);
+    return rowsAs<T>(outcome.rows);
+  }
+
+  // The first row sql gives as a T, or null when it gives none.
+  async queryOne<T>(this: Mut<this>, sql: string, params: SqlValue[] = []): Promise<T | null> throws MysqlError | RowError | IoError | AbortError {
+    let rows = await this.query<T>(sql, params);
+    let first = rows.splice(0, 1);
+    return first.pop();
+  }
+
+  // How many rows sql inserted, deleted, or for an UPDATE matched.
+  async execute(this: Mut<this>, sql: string, params: SqlValue[] = []): Promise<i64> throws MysqlError | IoError | AbortError {
+    const outcome = await this.exchange(sql, params, false);
+    return outcome.affected;
+  }
+
+  // What sql changed, with the AUTO_INCREMENT id it inserted.
+  async run(this: Mut<this>, sql: string, params: SqlValue[] = []): Promise<RunResult> throws MysqlError | IoError | AbortError {
+    const outcome = await this.exchange(sql, params, false);
+    return { affectedRows: outcome.affected, insertId: outcome.insertId };
+  }
+
+  // Runs every statement in sql in order, stopping at the first that fails.
+  async exec(this: Mut<this>, sql: string): Promise<void> throws MysqlError | IoError | AbortError {
+    const none: SqlValue[] = [];
+    await this.exchange(sql, none, true);
+  }
+
+  // Marks a point rollbackTo can undo the transaction back to, keeping what came before it.
+  async savepoint(this: Mut<this>, name: string): Promise<void> throws MysqlError | IoError | AbortError | TypeError {
+    await this.exec("SAVEPOINT " + savepointName(name));
+  }
+
+  // Undoes what ran since the savepoint, which stays.
+  async rollbackTo(this: Mut<this>, name: string): Promise<void> throws MysqlError | IoError | AbortError | TypeError {
+    await this.exec("ROLLBACK TO SAVEPOINT " + savepointName(name));
+  }
+
+  // Forgets a savepoint and those after it, keeping what ran since.
+  async release(this: Mut<this>, name: string): Promise<void> throws MysqlError | IoError | AbortError | TypeError {
+    await this.exec("RELEASE SAVEPOINT " + savepointName(name));
+  }
+
+  // Makes what the transaction did last.
+  async commit(this: Mut<this>): Promise<void> throws MysqlError | IoError | AbortError {
+    await this.finish("COMMIT");
+  }
+
+  // Undoes everything the transaction did.
+  async rollback(this: Mut<this>): Promise<void> throws MysqlError | IoError | AbortError {
+    await this.finish("ROLLBACK");
+  }
+
+  // What 'await using' a transaction awaits at the end of its scope: a rollback, unless it ended.
+  async [Symbol.asyncDispose](this: Mut<this>): Promise<void> {
+    if (this.conn.length === 0) return;
+    try {
+      await this.rollback();
+    } catch (_e) {}
+  }
+
+  private async exchange(this: Mut<this>, sql: string, params: Ref<SqlValue[]>, simple: boolean): Promise<Outcome> throws MysqlError | IoError | AbortError {
+    let conn = this.conn.pop();
+    if (conn === null) throw new IoError(ENDED);
+    let traced = __traceQuery("mysql", sql.clone());
+    let result: Outcome | MysqlError;
+    try {
+      if (simple) result = await conn.simple(sql);
+      else result = await conn.run(sql, params);
+    } catch (e) {
+      __traceDone(traced, e.message);
+      throw e;
+    }
+    this.conn.push(conn);
+    if (result instanceof MysqlError) {
+      __traceDone(traced, result.message);
+      throw result;
+    }
+    __traceDone(traced, null);
+    return result;
+  }
+
+  // Ends the transaction with sql, giving the connection back to the pool, then the pool's place.
+  private async finish(this: Mut<this>, sql: string): Promise<void> throws MysqlError | IoError | AbortError {
+    let conn = this.conn.pop();
+    if (conn === null) throw new IoError(ENDED);
+    let traced = __traceQuery("mysql", sql.clone());
+    let result: Outcome | MysqlError;
+    try {
+      result = await conn.simple(sql);
+      await returned(this.state, conn);
+    } catch (e) {
+      __traceDone(traced, e.message);
+      throw e;
+    }
+    this.permit.pop();
+    if (result instanceof MysqlError) {
+      __traceDone(traced, result.message);
+      throw result;
+    }
+    __traceDone(traced, null);
+  }
+}
+
+const ENDED = "the transaction has ended; begin another with Pool.begin";

@@ -18,12 +18,21 @@
 // expect: fake: ROLLBACK
 // expect: fake: a script of 3 statements
 // expect: again: 2
+// expect: fake: BEGIN
+// expect: fake: SAVEPOINT one
+// expect: fake: ROLLBACK TO SAVEPOINT one
+// expect: fake: RELEASE SAVEPOINT one
+// expect: fake: COMMIT
+// expect: committed: 42
+// expect: fake: BEGIN
+// expect: fake: ROLLBACK
 // expect: closed: quit
 // expect: IoError: the pool is closed; connect a new one with Pool.connect
 // std:mysql against a small MySQL server in fake.fsh: caching_sha2_password and a switch to
 // mysql_native_password, prepared statements whose values travel in binary apart from the SQL,
 // binary rows read by column name into a type, the server's errors as MysqlError, a transaction a
-// statement left open rolled back, a script of statements, and COM_QUIT when the pool closes.
+// statement left open rolled back, Pool.begin's transactions with a savepoint, one rolled back at
+// the end of an 'await using' scope, a script of statements, and COM_QUIT when the pool closes.
 import { Pool, MysqlError, RowError, SqlValue } from "std:mysql";
 import { fakeMysql } from "./fake.fsh";
 
@@ -84,6 +93,20 @@ async function main(): Promise<void> throws IoError | AbortError | TypeError | M
   await pool.exec("CREATE TABLE t (id INT); INSERT INTO t VALUES (1); DROP TABLE t");
   const again = await pool.query<Item>(SELECT, [0]);
   console.log("again:", again.length);
+  {
+    let tx = await pool.begin();
+    const added = await tx.run(INSERT_NAME, ["tray"]);
+    await tx.savepoint("one");
+    await tx.execute(INSERT_NAME, ["lid"]);
+    await tx.rollbackTo("one");
+    await tx.release("one");
+    await tx.commit();
+    console.log("committed:", added.insertId);
+  }
+  {
+    await using tx = await pool.begin();
+    await tx.execute(INSERT_NAME, ["box"]);
+  }
   await pool.close();
   const quit = await quits.receive();
   console.log("closed:", quit);

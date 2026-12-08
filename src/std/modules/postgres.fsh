@@ -441,6 +441,7 @@ class Conn {
     putCString(body, sql);
     await this.send(framed(81, body));
     let failed: PostgresError | null = null;
+    let tag = "";
     while (true) {
       const m = await this.next();
       if (m.kind === 90) {
@@ -448,10 +449,13 @@ class Conn {
         this.status = m.body[0];
         const refused = failed;
         if (refused !== null) return refused;
-        return { names: [], types: [], rows: [], tag: "" };
+        return { names: [], types: [], rows: [], tag: tag };
       }
       if (m.kind === 69) failed = serverError(m.body);
-      else if (m.kind === 71) {
+      else if (m.kind === 67) {
+        const [last, _] = getCString(m.body, 0);
+        tag = last;
+      } else if (m.kind === 71) {
         let refusal: u8[] = [];
         putCString(refusal, "COPY FROM STDIN isn't supported by Fish's postgres module");
         await this.send(framed(102, refusal));
@@ -699,34 +703,185 @@ export class Pool {
   private async exchange(this: Ref<this>, sql: string, params: Ref<SqlValue[]>, simple: boolean): Promise<Outcome> throws PostgresError | IoError | AbortError {
     const state = this.state.clone();
     const _permit = await state.gate.acquire();
-    if (state.closed.load()) throw new IoError("the pool is closed; connect a new one with Pool.connect");
-    let found: Conn | null = null;
-    while (found === null) {
-      const idle = state.idle.update((cs) => cs.pop());
-      if (idle === null) break;
-      if (this.config.idleTimeout > 0 && Date.now() - idle.idleSince > this.config.idleTimeout * 1000) await idle.terminate();
-      else found = idle;
-    }
-    let conn: Conn;
-    if (found === null) conn = await Conn.open(this.config);
-    else conn = found;
+    if (state.closed.load()) throw new IoError(CLOSED);
+    let conn = await taken(state, this.config);
     let result: Outcome | PostgresError;
     if (simple) result = await conn.simple(sql);
     else result = await conn.run(sql, params);
-    // The server answered, so the connection is whole: it goes back once it is idle again. A
-    // transaction the statement began, or one it failed, is rolled back, since the pool's next
-    // statement may run on another connection.
-    if (conn.status !== 73) await conn.rollback();
-    if (conn.status === 73) {
-      conn.idleSince = Date.now();
-      state.idle.update((cs) => cs.push(conn));
-      // A pool closed while this ran may have drained before the connection came back.
-      if (state.closed.load()) await drain(state);
-    }
+    await returned(state, conn);
     if (result instanceof PostgresError) throw result;
     return result;
   }
+
+  // A transaction on a connection of its own, begun now. It holds one of the pool's max
+  // connections until it commits or rolls back.
+  async begin(this: Ref<this>): Promise<Transaction> throws PostgresError | IoError | AbortError {
+    const state = this.state.clone();
+    const permit = await state.gate.acquire();
+    if (state.closed.load()) throw new IoError(CLOSED);
+    let conn = await taken(state, this.config);
+    const begun = await conn.simple("BEGIN");
+    if (begun instanceof PostgresError) {
+      await returned(state, conn);
+      throw begun;
+    }
+    return new Transaction(conn, permit, state);
+  }
 }
+
+const CLOSED = "the pool is closed; connect a new one with Pool.connect";
+
+// An idle connection of the pool's, or a new one; one idle longer than idle_timeout is ended
+// rather than used.
+async function taken(state: Ref<shared<Shared>>, config: Ref<Config>): Promise<Conn> throws PostgresError | IoError | AbortError {
+  while (true) {
+    const idle = state.idle.update((cs) => cs.pop());
+    if (idle === null) return await Conn.open(config);
+    if (config.idleTimeout > 0 && Date.now() - idle.idleSince > config.idleTimeout * 1000) await idle.terminate();
+    else return idle;
+  }
+}
+
+// A connection whose server answered goes back among the idle ones once it is idle again: a
+// transaction left open, or failed, is rolled back, since the pool's next statement may run on
+// another connection.
+async function returned(state: Ref<shared<Shared>>, conn: Conn): Promise<void> throws IoError | AbortError {
+  let c = conn;
+  if (c.status !== 73) await c.rollback();
+  if (c.status !== 73) return;
+  c.idleSince = Date.now();
+  state.idle.update((cs) => cs.push(c));
+  // A pool closed while this ran may have drained before the connection came back.
+  if (state.closed.load()) await drain(state);
+}
+
+// A savepoint's name, which goes into the SQL as it is, so only an identifier's letters are taken.
+function savepointName(name: string): string throws TypeError {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new TypeError("a savepoint's name is letters, digits and underscores, not starting with a digit, so '" + name + "' can't be one");
+  return name;
+}
+
+// Statements on one connection inside a transaction Pool.begin began, until commit or rollback,
+// after which a call throws. 'await using' one rolls it back at the end of its scope unless it
+// was committed; one dropped unfinished closes its connection, which ends the transaction on the
+// server without committing it.
+export class Transaction {
+  private conn: Conn[];
+  private permit: Permit[];
+  private state: shared<Shared>;
+
+  constructor(conn: Conn, permit: Permit, state: shared<Shared>) {
+    this.conn = [conn];
+    this.permit = [permit];
+    this.state = state;
+  }
+
+  // The rows sql gives, each read by column name into a T.
+  async query<T>(this: Mut<this>, sql: string, params: SqlValue[] = []): Promise<T[]> throws PostgresError | RowError | IoError | AbortError {
+    const outcome = await this.exchange(sql, params, false);
+    return rowsAs<T>(outcome);
+  }
+
+  // The first row sql gives as a T, or null when it gives none.
+  async queryOne<T>(this: Mut<this>, sql: string, params: SqlValue[] = []): Promise<T | null> throws PostgresError | RowError | IoError | AbortError {
+    let rows = await this.query<T>(sql, params);
+    let first = rows.splice(0, 1);
+    return first.pop();
+  }
+
+  // How many rows sql inserted, updated, deleted or gave.
+  async execute(this: Mut<this>, sql: string, params: SqlValue[] = []): Promise<i64> throws PostgresError | IoError | AbortError {
+    const outcome = await this.exchange(sql, params, false);
+    return affected(outcome.tag);
+  }
+
+  // Runs every statement in sql in order, stopping at the first that fails.
+  async exec(this: Mut<this>, sql: string): Promise<void> throws PostgresError | IoError | AbortError {
+    const none: SqlValue[] = [];
+    await this.exchange(sql, none, true);
+  }
+
+  // Marks a point rollbackTo can undo the transaction back to, keeping what came before it.
+  async savepoint(this: Mut<this>, name: string): Promise<void> throws PostgresError | IoError | AbortError | TypeError {
+    await this.exec("SAVEPOINT " + savepointName(name));
+  }
+
+  // Undoes what ran since the savepoint, which stays, and ends a failure since then, so the
+  // transaction can go on.
+  async rollbackTo(this: Mut<this>, name: string): Promise<void> throws PostgresError | IoError | AbortError | TypeError {
+    await this.exec("ROLLBACK TO SAVEPOINT " + savepointName(name));
+  }
+
+  // Forgets a savepoint and those after it, keeping what ran since.
+  async release(this: Mut<this>, name: string): Promise<void> throws PostgresError | IoError | AbortError | TypeError {
+    await this.exec("RELEASE SAVEPOINT " + savepointName(name));
+  }
+
+  // Makes what the transaction did last. A transaction a failed statement left failed can't
+  // commit: the server rolls it back instead, and this throws.
+  async commit(this: Mut<this>): Promise<void> throws PostgresError | IoError | AbortError {
+    const outcome = await this.finish("COMMIT");
+    if (outcome.tag === "ROLLBACK") throw new PostgresError("the transaction was rolled back rather than committed, as a statement in it failed", "25P02", null, "ERROR");
+  }
+
+  // Undoes everything the transaction did.
+  async rollback(this: Mut<this>): Promise<void> throws PostgresError | IoError | AbortError {
+    await this.finish("ROLLBACK");
+  }
+
+  // What 'await using' a transaction awaits at the end of its scope: a rollback, unless it ended.
+  async [Symbol.asyncDispose](this: Mut<this>): Promise<void> {
+    if (this.conn.length === 0) return;
+    try {
+      await this.rollback();
+    } catch (_e) {}
+  }
+
+  private async exchange(this: Mut<this>, sql: string, params: Ref<SqlValue[]>, simple: boolean): Promise<Outcome> throws PostgresError | IoError | AbortError {
+    let conn = this.conn.pop();
+    if (conn === null) throw new IoError(ENDED);
+    let traced = __traceQuery("postgresql", sql.clone());
+    let result: Outcome | PostgresError;
+    try {
+      if (simple) result = await conn.simple(sql);
+      else result = await conn.run(sql, params);
+    } catch (e) {
+      __traceDone(traced, e.message);
+      throw e;
+    }
+    this.conn.push(conn);
+    if (result instanceof PostgresError) {
+      __traceDone(traced, result.message);
+      throw result;
+    }
+    __traceDone(traced, null);
+    return result;
+  }
+
+  // Ends the transaction with sql, giving the connection back to the pool, then the pool's place.
+  private async finish(this: Mut<this>, sql: string): Promise<Outcome> throws PostgresError | IoError | AbortError {
+    let conn = this.conn.pop();
+    if (conn === null) throw new IoError(ENDED);
+    let traced = __traceQuery("postgresql", sql.clone());
+    let result: Outcome | PostgresError;
+    try {
+      result = await conn.simple(sql);
+      await returned(this.state, conn);
+    } catch (e) {
+      __traceDone(traced, e.message);
+      throw e;
+    }
+    this.permit.pop();
+    if (result instanceof PostgresError) {
+      __traceDone(traced, result.message);
+      throw result;
+    }
+    __traceDone(traced, null);
+    return result;
+  }
+}
+
+const ENDED = "the transaction has ended; begin another with Pool.begin";
 
 const PG_SCHEMA = "CREATE TABLE IF NOT EXISTS fish_jobs (id BIGSERIAL PRIMARY KEY, queue TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'ready', attempts BIGINT NOT NULL DEFAULT 0, max_attempts BIGINT NOT NULL, run_at TIMESTAMPTZ NOT NULL, last_error TEXT);\nCREATE INDEX IF NOT EXISTS fish_jobs_due ON fish_jobs (queue, run_at) WHERE state = 'ready'";
 
