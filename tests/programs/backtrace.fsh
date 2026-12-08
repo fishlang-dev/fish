@@ -1,5 +1,6 @@
 // A panic in a debug build prints the program's own call stack after its reason, innermost first:
 // the panicking function at the panic, then each caller at its call.
+// A tail call leaves no frame behind, so the recursive cases below add `+ 0` to keep their calls out of tail position.
 
 // case: three_deep
 function add(a: i64, b: i64): i64 {
@@ -26,7 +27,7 @@ function main() {
 // case: recursion
 function down(n: i64): i64 {
   if (n === 0) return 10 / n;
-  return down(n - 1);
+  return down(n - 1) + 0;
 }
 
 function main() {
@@ -273,7 +274,7 @@ async function main() {
 // case: depth_limit
 function deep(n: i64): i64 {
   if (n === 0) return 1 / n;
-  return deep(n - 1);
+  return deep(n - 1) + 0;
 }
 
 function main() {
@@ -370,7 +371,7 @@ class B extends A {
   #f(n: i64): i64 { return this.a(n) + 2; }
   b(n: i64): i64 { return this.#f(n); }
   static #check(n: i64): i64 { return new B().b(n); }
-  static run(n: i64): i64 { return B.#check(n); }
+  static run(n: i64): i64 { return B.#check(n) + 0; }
 }
 
 class Box<T> {
