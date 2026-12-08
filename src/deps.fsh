@@ -45,6 +45,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["prom-client", "express-prom-bundle"], IN_STD("std:metrics, with request metrics recorded by serve"));
   add(m, ["@opentelemetry/api", "@opentelemetry/sdk-node", "@opentelemetry/sdk-trace-node", "@opentelemetry/sdk-trace-base", "@opentelemetry/exporter-trace-otlp-http", "@opentelemetry/instrumentation-http", "@opentelemetry/instrumentation-undici", "@opentelemetry/instrumentation-pg"], IN_STD("the std:trace module"));
   add(m, ["pg", "postgres"], IN_STD("the postgres module's Pool"));
+  add(m, ["mysql", "mysql2"], IN_STD("std:mysql's Pool"));
   add(m, ["better-sqlite3", "sqlite3"], IN_STD("std:sqlite's Database"));
   add(m, ["node-pg-migrate", "umzug", "postgres-migrations", "db-migrate"], IN_STD("std:migrations, applied by Pool.migrate and Database.migrate"));
   add(m, ["pg-boss", "graphile-worker"], IN_STD("std:postgres's PostgresQueue and std:sqlite's SqliteQueue, from std:jobs"));

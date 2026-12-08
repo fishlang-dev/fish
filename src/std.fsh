@@ -21,7 +21,7 @@ const HTTP = HTTP2 + readText("src/std/http.fsh");
 // are sent to their collector over HTTP.
 const TRACE = readText("src/std/trace.fsh");
 
-// The spans fetch and std:postgres and std:sqlite's queries open, in a program that traces: one that serves or imports std:trace. Each
+// The spans fetch and std:postgres, std:mysql and std:sqlite's queries open, in a program that traces: one that serves or imports std:trace. Each
 // hook has a stub of the same name in TRACE_NONE, which every other program gets instead.
 const TRACE_SPANS = readText("src/std/trace-spans.fsh");
 
@@ -287,6 +287,9 @@ export const STD_MODULES: Record<string, string> = {
   // Postgres over its wire protocol: a pool of connections, statements with parameters sent apart from
   // their text, and rows read by column name into a type.
   postgres: readText("src/std/modules/postgres.fsh"),
+  // MySQL over its wire protocol, imported as std:mysql: a pool of connections, prepared statements
+  // whose values travel in binary apart from their text, and rows read by column name into a type.
+  mysql: readText("src/std/modules/mysql.fsh"),
   // Redis over RESP2, as node-redis's createClient shapes it: commands on a pool of connections,
   // and publish and subscribe.
   // JSON Web Tokens and password hashes over OpenSSL, whose calls live in the TLS half of the
@@ -300,6 +303,9 @@ export const STD_MODULES: Record<string, string> = {
   // statements with parameters bound apart from their text, and rows read by column name into a
   // type, as the postgres module reads them.
   sqlite: readText("src/std/modules/sqlite.fsh"),
+  // A database whichever of std's drivers it is, imported as std:db: an interface std:postgres's
+  // and std:mysql's Pool and std:sqlite's Database implement, and query, execute and exec over it.
+  db: readText("src/std/modules/db.fsh"),
   // Numbered SQL files applied once in order, imported as std:migrations: read from a directory
   // at run time, or embedded with std:comptime's readText; Pool.migrate and Database.migrate
   // apply them.
@@ -372,7 +378,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "mongodb"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "mongodb", "mysql", "db"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
@@ -585,7 +591,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   else if (httpUsed) take(compilation, chosen, noMetering);
   if (devHostUsed) take(compilation, chosen, devHost);
   if (fetchUsed) take(compilation, chosen, fetching);
-  // std:postgres and std:sqlite's code calls __traceQuery.
+  // std:postgres, std:mysql and std:sqlite's code calls __traceQuery.
   if (fetchUsed || seen.names.has("__traceQuery")) {
     if (traced) take(compilation, chosen, spans);
     else take(compilation, chosen, noSpans);
