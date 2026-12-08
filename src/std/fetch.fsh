@@ -11,8 +11,10 @@ async function fetch(input: string | Request | URL, init?: RequestInit): Promise
   let traced = __traceFetch(req.method.clone(), to.url.clone(), to.host.clone(), to.port);
   const parent = __traceHeader(traced);
   if (parent.length > 0) req.headers.set("traceparent", parent);
+  if (!req.headers.has("accept-encoding")) req.headers.set("accept-encoding", __fetchCodings());
   try {
-    const res = await __fetchOver(req, to, unix, ca);
+    let res = await __fetchOver(req, to, unix, ca);
+    __fetchDecode(res);
     __traceFetched(traced, res.status);
     return res;
   } catch (e) {
@@ -74,4 +76,81 @@ function __urlFetchAddress(url: string): { host: string; port: i64; secure: bool
   const host = parsed.host.startsWith("[") ? parsed.host.slice(1, (parsed.host.length as i64) - 1) : parsed.host.clone();
   const secure = parsed.scheme === "https";
   return { host: host, port: parsed.port >= 0 ? parsed.port : secure ? 443 : 80, secure: secure, authority: authority, path: __urlPathText(parsed) + query, url: __urlHref(parsed, parsed.hasQuery ? parsed.query.clone() : null, false) };
+}
+
+declare function fsh_rt_zlib_run(inflating: i64, bits: i64, level: i64, memLevel: i64, strategy: i64, dictionary: Ptr<u8>, words: i64, data: Ptr<u8>, length: i64, limit: i64, result: MutPtr<i64>): Ptr<u8>;
+declare function fsh_rt_zlib_take(run: Ptr<u8>, out: MutPtr<u8>): void;
+declare function fsh_rt_brotli_run(decoding: i64, params: Ptr<i64>, count: i64, data: Ptr<u8>, length: i64, limit: i64, result: MutPtr<i64>): Ptr<u8>;
+declare function fsh_rt_brotli_take(run: Ptr<u8>, out: MutPtr<u8>): void;
+declare function fsh_rt_brotli_ready(): i64;
+
+// The codings fetch asks for when a request names none, as undici does: br only where libbrotli
+// was linked, since a program built without it can't decode br.
+function __fetchCodings(): string {
+  return unsafe { fsh_rt_brotli_ready() } === 1 ? "gzip, deflate, br" : "gzip, deflate";
+}
+
+// A response's body decoded from the codings its Content-Encoding names, the last applied first.
+// Content-Encoding and Content-Length then go, unlike the Fetch standard's, since they describe
+// bytes the body no longer holds: a server sending the response on would mislabel it. A coding
+// fetch doesn't know leaves the response as it came.
+function __fetchDecode(res: Mut<Response>): void throws IoError {
+  const named = res.headers.get("content-encoding");
+  if (named === null || res.__streamed() || res.__bytes().length === 0) return;
+  const codings = named.split(",");
+  let body = res.__bytes().clone();
+  for (let i = (codings.length as i64) - 1; i >= 0; i--) {
+    const coding = codings[i as usize].trim().toLowerCase();
+    if (coding === "" || coding === "identity") continue;
+    if (coding !== "gzip" && coding !== "x-gzip" && coding !== "deflate" && coding !== "br") return;
+    if (body.length > 0) body = __fetchDecoded(coding, body);
+  }
+  res.__setBody(body);
+  res.headers.delete("content-encoding");
+  res.headers.delete("content-length");
+}
+
+// One coding's bytes decoded whole. deflate is zlib's format, but some servers send it raw, which
+// browsers accept too.
+function __fetchDecoded(coding: string, body: Ref<u8[]>): u8[] throws IoError {
+  if (coding === "br") {
+    if (unsafe { fsh_rt_brotli_ready() } !== 1) throw new IoError("can't decode the response's br body: this program was built without libbrotli");
+    return __fetchRun(coding, -1, body);
+  }
+  if (coding !== "deflate") return __fetchRun(coding, 47, body);
+  const zlib = __fetchTry(15, body);
+  return zlib !== null ? zlib : __fetchRun(coding, -15, body);
+}
+
+// zlib's inflate with windowBits bits, or brotli's decoder for -1, over the whole body.
+function __fetchRun(coding: string, bits: i64, body: Ref<u8[]>): u8[] throws IoError {
+  const { failed, bytes } = __fetchInflate(bits, body);
+  if (failed) throw new IoError("can't decode the response's " + coding + " body: " + new TextDecoder().decode(bytes));
+  return bytes;
+}
+
+function __fetchTry(bits: i64, body: Ref<u8[]>): u8[] | null {
+  const { failed, bytes } = __fetchInflate(bits, body);
+  if (failed) return null;
+  return bytes;
+}
+
+// The decoded bytes, or the decoder's message when failed. The body is never empty here, so its
+// first element can be pointed to.
+function __fetchInflate(bits: i64, body: Ref<u8[]>): { failed: boolean; bytes: u8[] } {
+  const none: u8[] = [0 as u8];
+  const params: i64[] = [-1];
+  let result: i64[] = [0, 0, 0];
+  const done = bits === -1
+    ? unsafe { fsh_rt_brotli_run(1, ptrOf(params[0]), 0, ptrOf(body[0]), body.length as i64, 9007199254740991, mutPtrOf(result[0])) }
+    : unsafe { fsh_rt_zlib_run(1, bits, -1, 8, 0, ptrOf(none[0]), 0, ptrOf(body[0]), body.length as i64, 9007199254740991, mutPtrOf(result[0])) };
+  let out: u8[] = new Array(result[2] === 0 ? 1 : result[2]).fill(0 as u8);
+  if (bits === -1) {
+    unsafe { fsh_rt_brotli_take(done, mutPtrOf(out[0])) };
+  } else {
+    unsafe { fsh_rt_zlib_take(done, mutPtrOf(out[0])) };
+  }
+  if (result[2] === 0) out = [];
+  if (result[0] === 3) out = new TextEncoder().encode("it ends early");
+  return { failed: result[0] !== 0, bytes: out };
 }
