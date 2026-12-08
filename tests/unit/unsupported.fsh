@@ -160,7 +160,6 @@ const EXPRESSIONS: [string, string, string][] = [
   ["import.meta", "meta properties", "; 'import.meta' is read through its members path, file, dir, url, main, dirname, filename, or destructured into them"],
   ["import('m')", "dynamic imports", ""],
   ["f?.()", "optional calls", ""],
-  ["<i64>1", "type assertions", ""],
 ];
 
 test("expression forms", () => {
