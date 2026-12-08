@@ -1,4 +1,4 @@
-// Building blocks for command-line programs, imported as std:cli: prompts on the terminal.
+// Building blocks for command-line programs, imported as std:cli: prompts, and raw mode with key events.
 
 declare function isatty(fd: i32): i32;
 declare function fsh_rt_stream_write(stream: i32, bytes: Ptr<u8>, length: i64): void;
@@ -24,7 +24,7 @@ function terminal(what: string): void throws PromptError {
   unsafe {
     tty = isatty(0);
   }
-  if (tty !== 1) throw new PromptError(`${what} needs a terminal to answer it, and standard input isn't one`);
+  if (tty !== 1) throw new PromptError(`${what} needs standard input to be a terminal, and it isn't one`);
 }
 
 // The next line typed, without its line ending.
@@ -90,4 +90,96 @@ export function select(message: string, choices: string[]): string throws Prompt
     if (n !== null && n! >= 1 && n! <= (choices.length as i64)) return choices[(n! - 1) as usize];
     shown(`Please answer with a number from 1 to ${choices.length}.\n`);
   }
+}
+
+// A key pressed, as Node's readline gives a keypress: the text it sent, its name, and the
+// modifiers held. A printable key's name is itself, lowercased.
+export type Key = { sequence: string; name: string; ctrl: boolean; meta: boolean; shift: boolean };
+
+// The terminal in raw mode until this is dropped, as `using raw = rawMode()` scopes it. A panic or
+// a signal that ends the program puts the terminal back too.
+export class RawMode {
+  [Symbol.dispose](this: Mut<this>): void {
+    unsafe { fsh_rt_tty_restore() };
+  }
+}
+
+// Raw mode on standard input's terminal: keys arrive as they are pressed, nothing is echoed, and
+// ^C is a key rather than a signal.
+export function rawMode(): RawMode throws PromptError {
+  terminal("rawMode");
+  unsafe { fsh_rt_tty_set(0) };
+  return new RawMode();
+}
+
+// The keys pressed, read as standard input gives them; it ends with input. Meant for raw mode,
+// where each key arrives as it is pressed.
+export async function* keys(): AsyncGenerator<Key> {
+  while (true) {
+    const chunk = await spawnBlocking(() => __stdinTake(2));
+    if (chunk === null) return;
+    for (const k of parseKeys(new TextDecoder().decode(chunk))) yield k.clone();
+  }
+}
+
+function keyOf(sequence: string, name: string, ctrl: boolean, meta: boolean, shift: boolean): Key {
+  return { sequence, name, ctrl, meta, shift };
+}
+
+// A key that is one character.
+function plain(c: string): Key {
+  if (c === "\r") return keyOf(c, "return", false, false, false);
+  if (c === "\n") return keyOf(c, "enter", false, false, false);
+  if (c === "\t") return keyOf(c, "tab", false, false, false);
+  if (c === "\x7f" || c === "\b") return keyOf(c, "backspace", false, false, false);
+  if (c === "\x1b") return keyOf(c, "escape", false, false, false);
+  if (c === " ") return keyOf(c, "space", false, false, false);
+  const code = c.charCodeAt(0);
+  if (code < 32) return keyOf(c, String.fromCharCode(code + 96), true, false, false);
+  if (c >= "A" && c <= "Z") return keyOf(c, c.toLowerCase(), false, false, true);
+  return keyOf(c, c, false, false, false);
+}
+
+const TILDE: [string, string][] = [["1", "home"], ["2", "insert"], ["3", "delete"], ["4", "end"], ["5", "pageup"], ["6", "pagedown"], ["7", "home"], ["8", "end"], ["15", "f5"], ["17", "f6"], ["18", "f7"], ["19", "f8"], ["20", "f9"], ["21", "f10"], ["23", "f11"], ["24", "f12"]];
+const FINAL: [string, string][] = [["A", "up"], ["B", "down"], ["C", "right"], ["D", "left"], ["H", "home"], ["F", "end"], ["P", "f1"], ["Q", "f2"], ["R", "f3"], ["S", "f4"], ["Z", "tab"]];
+
+// An escape sequence, ESC [ or ESC O then parameters and a final character, as xterm sends them:
+// a modifier parameter of 1 + shift 1, alt 2, ctrl 4.
+function escaped(seq: string): Key {
+  const last = seq.charAt((seq.length as i64) - 1);
+  const params = seq.slice(2, -1).split(";");
+  let name = "";
+  for (const t of last === "~" ? TILDE : FINAL) if (t[0] === (last === "~" ? params[0] : last)) name = t[1];
+  const mods = params.length > 1 ? (parseInt(params[1]) ?? 1) - 1 : 0;
+  return keyOf(seq, name === "" ? "undefined" : name, (mods & 4) !== 0, (mods & 2) !== 0, (mods & 1) !== 0 || last === "Z");
+}
+
+// The keys in what a terminal sent: escape sequences, Alt held as ESC before a key, and
+// characters, a character outside the BMP as one key.
+export function parseKeys(text: string): Key[] {
+  let out: Key[] = [];
+  const n = text.length as i64;
+  let i: i64 = 0;
+  while (i < n) {
+    const c = text.charAt(i);
+    if (c === "\x1b" && i + 1 < n) {
+      const next = text.charAt(i + 1);
+      if (next === "[" || next === "O") {
+        let j = i + 2;
+        while (j < n && !/[A-Za-z~]/.test(text.charAt(j))) j++;
+        const end = j < n ? j + 1 : n;
+        out.push(escaped(text.slice(i, end)));
+        i = end;
+        continue;
+      }
+      let k = plain(next);
+      out.push(keyOf(text.slice(i, i + 2), k.name, k.ctrl, true, k.shift));
+      i += 2;
+      continue;
+    }
+    const width: i64 = (text.codePointAt(i as usize) ?? 0) > 0xffff ? 2 : 1;
+    out.push(width === 2 ? keyOf(text.slice(i, i + 2), text.slice(i, i + 2), false, false, false) : plain(c));
+    i += width;
+  }
+  return out;
 }
