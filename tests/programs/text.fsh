@@ -15,3 +15,13 @@ import { domainToASCII, domainToUnicode } from "node:url";
 function main() {
   console.log(domainToASCII("español.com"), domainToUnicode("xn--espaol-zwa.com"));
 }
+// case: text_slugify
+// expect: hello-world unicode-ss-aesir creme-brulee-a-la-carte
+// expect: Foo_Bar "" 2024-release-notes привет-мир
+// Diacritics stripped through NFKD, letters NFKD leaves whole spelled in ASCII, letters of other
+// scripts kept, every other run of characters one separator.
+import { slugify } from "std:text";
+function main() {
+  console.log(slugify("Hello, World!"), slugify("  Ünïcödé -- ß & Æsir  "), slugify("Crème Brûlée à la carte"));
+  console.log(slugify("Foo Bar", { separator: "_", lowercase: false }), JSON.stringify(slugify("!!!")), slugify("2024 Release Notes"), slugify("Привет, мир"));
+}
