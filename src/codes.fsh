@@ -956,6 +956,28 @@ function main() {
 }`,
     },
   },
+  W0009: {
+    title: "a suppression that turns nothing off",
+    long: {
+      text: `A '// fish-ignore-next-line <name>' comment, which turns a warning off on the line after it, or an
+'@allow("<name>")' on a function, a method or a class, which turns it off in the whole declaration,
+names a warning that isn't given there, or a name that is no warning or 'fishc lint' rule. A
+warning is named as 'unused', 'unreachable', 'blocking', 'rc-cycle', 'deprecated',
+'unused-throws' or 'must-use', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
+warning, so the program still builds.
+
+ESLint reports the same with '--report-unused-disable-directives'.
+
+To fix it, remove the suppression, or the name it no longer needs.`,
+      example: `function main() {
+  // fish-ignore-next-line unused
+  console.log(1);
+}`,
+      fixed: `function main() {
+  console.log(1);
+}`,
+    },
+  },
   W0008: {
     title: "a dropped value '@mustUse' marks",
     long: {

@@ -904,8 +904,8 @@ function isBlockingMark(d: Ref<Expr>): boolean {
   return d.kind === "ident" && d.name === "blocking";
 }
 
-// The decorators the checker reads: `@mustUse`, or `@mustUse("note")`.
-const MARKS = new Set(["mustUse"]);
+// The decorators the checker reads: `@mustUse`, or `@mustUse("note")`, and `@allow("name", ...)`.
+const MARKS = new Set(["mustUse", "allow"]);
 
 function markName(d: Ref<Expr>): string | undefined {
   const callee: Ref<Expr> = d.kind === "call" ? d.callee : d;
@@ -927,7 +927,10 @@ export function splitMarks(c: Ref<Cursor>, decorators: Expr[]): { macros: Expr[]
       macros.push(d);
       continue;
     }
-    if (d.kind === "call" && (d.args.length > 1 || d.args.some((a) => a.kind !== "string"))) throw new CompileError("E1104", `'@${markName(d)!}' takes at most a note, as in '@${markName(d)!}("why")'`, d.start, d.end);
+    const name = markName(d)!;
+    const strings = d.kind !== "call" || d.args.every((a) => a.kind === "string");
+    if (name === "mustUse" && (!strings || (d.kind === "call" && d.args.length > 1))) throw new CompileError("E1104", `'@mustUse' takes at most a note, as in '@mustUse("why")'`, d.start, d.end);
+    if (name !== "mustUse" && (!strings || d.kind !== "call" || d.args.length === 0)) throw new CompileError("E1104", `'@${name}' takes the names of warnings as strings, as in '@${name}("unused")'`, d.start, d.end);
     marks.push(d);
   }
   return { macros, marks };
