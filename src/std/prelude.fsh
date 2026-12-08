@@ -224,6 +224,25 @@ function __collectionIsDisjointFrom<T>(a: Ref<Set<T>>, b: Ref<Set<T>>): boolean 
   }
   return true;
 }
+// 'Map.groupBy(xs, f)' and 'Object.groupBy(xs, f)': the array is borrowed, as JavaScript's caller
+// keeps it, so the groups hold clones.
+function __collectionGroupBy<T, K>(xs: Ref<T[]>, f: (value: Ref<T>, index: i64) => K): Map<K, T[]> {
+  let out = new Map<K, T[]>();
+  let i = 0;
+  for (const x of xs) {
+    const k = f(x, i);
+    i++;
+    if (!out.update(k.clone(), (group) => { group.push(x.clone()); })) out.set(k, [x.clone()]);
+  }
+  return out;
+}
+// A dictionary's element can't be pushed to where it is, so the groups are made in a Map first.
+function __collectionGroupByObject<T>(xs: Ref<T[]>, f: (value: Ref<T>, index: i64) => string): Record<string, T[]> {
+  const groups = __collectionGroupBy<T, string>(xs, f);
+  let out: Record<string, T[]> = {};
+  for (const [k, v] of groups) out[k] = v.clone();
+  return out;
+}
 class AbortError { message: string = "This operation was aborted"; }
 // What awaiting 'handle.join()' throws when the task panicked: its panic's reason.
 class TaskPanic { message: string; constructor(message: string) { this.message = message; } }
