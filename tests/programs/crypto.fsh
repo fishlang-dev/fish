@@ -418,3 +418,67 @@ const PAIR = comptime crypto.generateKeyPairSync("ed25519");
 function main() {
   console.log(PAIR.publicKey.type);
 }
+// case: crypto_pbkdf2_rfc6070
+// expect: 0c60c80f961f0e71f3a9b524af6012062fe037a6
+// expect: ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957
+// expect: 4b007901b765489abead49d926f721d065a429c1
+// expect: 3d2eec4fe41c849b80c8d83662c0e44a8b291a964cf2f07038
+// expect: 56fa6aa75548099dcc37d7f03425e0c3
+// expect: 0
+import { pbkdf2Sync } from "node:crypto";
+function main() {
+  console.log(pbkdf2Sync("password", "salt", 1, 20, "sha1").toHex());
+  console.log(pbkdf2Sync("password", "salt", 2, 20, "sha1").toHex());
+  console.log(pbkdf2Sync("password", "salt", 4096, 20, "sha1").toHex());
+  console.log(pbkdf2Sync("passwordPASSWORDpassword", "saltSALTsaltSALTsaltSALTsaltSALTsalt", 4096, 25, "sha1").toHex());
+  console.log(pbkdf2Sync("pass\0word", "sa\0lt", 4096, 16, "sha1").toHex());
+  console.log(pbkdf2Sync("", "", 1, 0, "sha512").length);
+}
+// case: crypto_pbkdf2_rfc7914
+// expect: 55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783
+// expect: 4ddcd8f60b98be21830cee5ef22701f9641a4418d04c0414aeff08876b34ab56a1d425a1225833549adb841b51c9b3176a272bdebba1d078478f62b397f33c8d
+async function main() {
+  console.log(crypto.pbkdf2Sync(new TextEncoder().encode("passwd"), "salt", 1, 64, "sha256").toHex());
+  const key = await crypto.pbkdf2("Password", "NaCl", 80000, 64, "sha256");
+  console.log(key.toHex());
+}
+// case: crypto_hkdf_rfc5869
+// expect: 3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865
+// expect: b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c59045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71cc30c58179ec3e87c14c01d5c1f3434f1d87
+// expect: 8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8
+// expect: 085a01ea1b10f36933068b56efa5ad81a4f14b822f5b091568a9cdd4f155fda2c22e422478d305f3f896
+// expect: 2c91117204d745f3500d636a62f64f0ab3bae548aa53d423b0d1f27ebba6f5e5673a081d70cce7acfc48
+// expect: 12240
+import { hkdf, hkdfSync } from "node:crypto";
+function range(from: i64, to: i64): u8[] {
+  let out: u8[] = [];
+  for (let i = from; i <= to; i++) out.push(i as u8);
+  return out;
+}
+function fill(b: i64, n: i64): u8[] {
+  return new Array(n).fill(b as u8);
+}
+async function main() {
+  console.log(hkdfSync("sha256", fill(0x0b, 22), range(0, 12), range(0xf0, 0xf9), 42).toHex());
+  console.log(hkdfSync("sha256", range(0, 0x4f), range(0x60, 0xaf), range(0xb0, 0xff), 82).toHex());
+  console.log(hkdfSync("sha256", fill(0x0b, 22), "", "", 42).toHex());
+  console.log(hkdfSync("sha1", fill(0x0b, 11), range(0, 12), range(0xf0, 0xf9), 42).toHex());
+  const key = await hkdf("sha1", fill(0x0c, 22), "", "", 42);
+  console.log(key.toHex());
+  console.log(hkdfSync("sha384", "k", "s", "i", 255 * 48).length);
+}
+// case: crypto_pbkdf2_iterations
+// panic: RangeError: pbkdf2 takes iterations from 1 to 2147483647, not 0
+function main() {
+  console.log(crypto.pbkdf2Sync("p", "s", 0, 16, "sha256").length);
+}
+// case: crypto_hkdf_keylen
+// panic: RangeError: hkdf with sha256 derives at most 8160 bytes, 255 times the digest's size, not 8161
+function main() {
+  console.log(crypto.hkdfSync("sha256", "k", "s", "i", 8161).length);
+}
+// case: crypto_hkdf_info
+// panic: RangeError: hkdf takes info of at most 1024 bytes, not 1025
+function main() {
+  console.log(crypto.hkdfSync("sha256", "k", "s", "x".repeat(1025), 16).length);
+}

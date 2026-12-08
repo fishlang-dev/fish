@@ -419,3 +419,64 @@ export function verify(algorithm: "sha256" | null, data: string | u8[], key: Ref
   if (ok === -2) keyMissing("verify");
   return ok === 1;
 }
+
+declare function fsh_rt_crypto_derive(kind: i64, digest: i64, key: Ptr<u8>, keyLength: i64, salt: Ptr<u8>, saltLength: i64, info: Ptr<u8>, infoLength: i64, rounds: i64, out: MutPtr<u8>, outLength: i64): i64;
+
+export type KdfDigest = "sha1" | "sha256" | "sha384" | "sha512";
+
+const KDF_DIGESTS: KdfDigest[] = ["sha1", "sha256", "sha384", "sha512"];
+const KDF_SIZES: i64[] = [20, 32, 48, 64];
+const INT_MAX: i64 = 2147483647;
+
+// PBKDF2 (kind 0) or HKDF (1) through the runtime, the checks each makes done first.
+function derive(name: string, kind: i64, digest: KdfDigest, key: Ref<u8[]>, salt: Ref<u8[]>, info: Ref<u8[]>, rounds: i64, keylen: i64): u8[] {
+  assert(keylen >= 0 && keylen <= INT_MAX, "RangeError: " + name + " takes a keylen from 0 to 2147483647, not " + String(keylen));
+  if (keylen === 0) return [];
+  const k = oneOrMore(key.clone());
+  const s = oneOrMore(salt.clone());
+  const i = oneOrMore(info.clone());
+  let out: u8[] = new Array(keylen).fill(0 as u8);
+  const ok = unsafe { fsh_rt_crypto_derive(kind, KDF_DIGESTS.indexOf(digest), ptrOf(k[0]), key.length as i64, ptrOf(s[0]), salt.length as i64, ptrOf(i[0]), info.length as i64, rounds, mutPtrOf(out[0]), keylen) };
+  if (ok === -2) keyMissing(name);
+  assert(ok === 1, "OpenSSL failed to derive a key with " + name);
+  return out;
+}
+
+function pbkdf2Of(password: string | u8[], salt: string | u8[], iterations: i64, keylen: i64, digest: KdfDigest): Buffer {
+  assert(iterations >= 1 && iterations <= INT_MAX, "RangeError: pbkdf2 takes iterations from 1 to 2147483647, not " + String(iterations));
+  const none: u8[] = [];
+  return derive("pbkdf2", 0, digest, bytesOf(password), bytesOf(salt), none, iterations, keylen);
+}
+
+function hkdfOf(digest: KdfDigest, ikm: string | u8[], salt: string | u8[], info: string | u8[], keylen: i64): Buffer {
+  const most = 255 * KDF_SIZES[KDF_DIGESTS.indexOf(digest) as usize];
+  assert(keylen <= most, "RangeError: hkdf with " + digest + " derives at most " + String(most) + " bytes, 255 times the digest's size, not " + String(keylen));
+  const extra = bytesOf(info);
+  assert(extra.length <= 1024, "RangeError: hkdf takes info of at most 1024 bytes, not " + String(extra.length));
+  return derive("hkdf", 1, digest, bytesOf(ikm), bytesOf(salt), extra, 0, keylen);
+}
+
+// Node's pbkdf2Sync: RFC 8018's PBKDF2 over HMAC with the digest, keylen bytes from the password
+// and salt after the given iterations. A string is taken as its UTF-8 bytes.
+@blocking
+export function pbkdf2Sync(password: string | u8[], salt: string | u8[], iterations: i64, keylen: i64, digest: KdfDigest): Buffer {
+  return pbkdf2Of(password, salt, iterations, keylen, digest);
+}
+
+// The same key derived on the blocking pool and awaited, where Node's pbkdf2 takes a callback.
+export async function pbkdf2(password: string | u8[], salt: string | u8[], iterations: i64, keylen: i64, digest: KdfDigest): Promise<Buffer> {
+  const key = await spawnBlocking(() => pbkdf2Of(password, salt, iterations, keylen, digest));
+  return key;
+}
+
+// Node's hkdfSync: RFC 5869's HKDF, keylen bytes extracted from the input key material with the
+// salt and expanded with info. Node gives an ArrayBuffer; here the bytes are a Buffer.
+export function hkdfSync(digest: KdfDigest, ikm: string | u8[], salt: string | u8[], info: string | u8[], keylen: i64): Buffer {
+  return hkdfOf(digest, ikm, salt, info, keylen);
+}
+
+// The same key derived on the blocking pool and awaited, where Node's hkdf takes a callback.
+export async function hkdf(digest: KdfDigest, ikm: string | u8[], salt: string | u8[], info: string | u8[], keylen: i64): Promise<Buffer> {
+  const key = await spawnBlocking(() => hkdfOf(digest, ikm, salt, info, keylen));
+  return key;
+}
