@@ -70,3 +70,26 @@ function main() {
   const s: string = "a";
   console.log(s.size);
 }
+// case: messages_expr_protected_member
+// error: error[E0709]: property 'x' is protected and only accessible within class 'A' and its subclasses
+class A {
+  protected x: i64;
+  constructor() {
+    this.x = 1;
+  }
+}
+function main() {
+  const a = new A();
+  console.log(a.x);
+}
+// case: messages_expr_literal_range
+// error: error[E0110]: '300' doesn't fit in 'u8', which holds 0 to 255
+function main() {
+  const x: u8 = 300;
+  console.log(x);
+}
+// case: messages_expr_unknown_function
+// error: error[E0401]: unknown function 'zzqx'
+function main() {
+  zzqx();
+}
