@@ -175,3 +175,13 @@ export function createHmac(algorithm: "sha1" | "sha256", key: string | u8[]): Ha
   const state = hmacStart(which, padded);
   return new Hash(which, padded, state);
 }
+
+// Node's timingSafeEqual: whether two byte arrays of the same length are equal, taking the same
+// time wherever they differ, so comparing a secret leaks nothing of it. Different lengths panic,
+// as Node throws a RangeError.
+export function timingSafeEqual(a: Ref<u8[]>, b: Ref<u8[]>): boolean {
+  assert(a.length === b.length, "RangeError: timingSafeEqual takes arrays of the same length, not " + String(a.length) + " and " + String(b.length));
+  let diff: u8 = 0;
+  for (let i: usize = 0; i < a.length; i++) diff = diff | (a[i] ^ b[i]);
+  return diff === 0;
+}
