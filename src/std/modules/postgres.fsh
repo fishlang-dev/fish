@@ -1,5 +1,6 @@
 import type { CompiledQuery } from "std:query";
 import { __migrationOrder, __migrationScript, type Migration, type MigrationError } from "std:migrations";
+import { __jobSettings, __queueSettings, __retryDelay, __LEASE_LAPSED, type DeadJob, type EnqueueOptions, type Job, type QueueOptions, type QueueSettings } from "std:jobs";
 declare function fsh_rt_crypto_digest(which: i64, key: Ptr<u8>, keyLength: i64, data: Ptr<u8>, length: i64, rounds: i64, out: MutPtr<u8>): i64;
 declare function fsh_rt_crypto_missing(): Ptr<u8>;
 declare function fsh_rt_random_fill(at: MutPtr<u8>, count: usize): void;
@@ -724,5 +725,75 @@ export class Pool {
     }
     if (result instanceof PostgresError) throw result;
     return result;
+  }
+}
+
+const PG_SCHEMA = "CREATE TABLE IF NOT EXISTS fish_jobs (id BIGSERIAL PRIMARY KEY, queue TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'ready', attempts BIGINT NOT NULL DEFAULT 0, max_attempts BIGINT NOT NULL, run_at TIMESTAMPTZ NOT NULL, last_error TEXT);\nCREATE INDEX IF NOT EXISTS fish_jobs_due ON fish_jobs (queue, run_at) WHERE state = 'ready'";
+
+const PG_LAPSED = "UPDATE fish_jobs SET state = 'dead', last_error = '" + __LEASE_LAPSED + "' WHERE queue = $1 AND state = 'ready' AND attempts >= max_attempts AND run_at <= now()";
+
+// The claim: one statement, so it commits alone, and SKIP LOCKED lets workers racing for the
+// oldest job each take a different one rather than wait on each other.
+const PG_CLAIM = "UPDATE fish_jobs SET attempts = attempts + 1, run_at = now() + make_interval(secs => $2::bigint / 1000.0) WHERE id = (SELECT id FROM fish_jobs WHERE queue = $1 AND state = 'ready' AND attempts < max_attempts AND run_at <= now() ORDER BY run_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, queue, payload, attempts, max_attempts AS \"maxAttempts\"";
+
+// A queue of jobs in the Postgres table fish_jobs. Workers on any number of pools and machines
+// may claim from it at once; each due job goes to one of them.
+export class PostgresQueue {
+  private pool: Pool;
+  private options: QueueSettings;
+
+  private constructor(pool: Pool, options: QueueSettings) {
+    this.pool = pool;
+    this.options = options;
+  }
+
+  // The queue in pool's database, making fish_jobs when it is missing.
+  static async open(pool: Pool, options: QueueOptions = {}): Promise<PostgresQueue> throws PostgresError | IoError | AbortError | TypeError {
+    const s = __queueSettings(options);
+    await pool.exec(PG_SCHEMA);
+    return new PostgresQueue(pool, s);
+  }
+
+  // Adds a job to queue and gives its id.
+  async enqueue(this: Ref<this>, queue: string, payload: string, options: EnqueueOptions = {}): Promise<i64> throws PostgresError | RowError | IoError | AbortError | TypeError {
+    const o = __jobSettings(options);
+    const row = await this.pool.queryOne<{ id: i64 }>("INSERT INTO fish_jobs (queue, payload, max_attempts, run_at) VALUES ($1, $2, $3, now() + make_interval(secs => $4::bigint / 1000.0)) RETURNING id", [queue, payload, o.maxAttempts, o.delay]);
+    return row!.id;
+  }
+
+  // The oldest due job of queue, claimed for the queue's lease, or null when none is due.
+  async claim(this: Ref<this>, queue: string): Promise<Job | null> throws PostgresError | RowError | IoError | AbortError {
+    await this.pool.execute(PG_LAPSED, [queue.clone()]);
+    return await this.pool.queryOne<Job>(PG_CLAIM, [queue, this.options.lease]);
+  }
+
+  // Ends a job that ran. False when its lease ran out and another worker claimed it again.
+  async complete(this: Ref<this>, job: Ref<Job>): Promise<boolean> throws PostgresError | IoError | AbortError {
+    const deleted = await this.pool.execute("DELETE FROM fish_jobs WHERE id = $1 AND attempts = $2 AND state = 'ready'", [job.id, job.attempts]);
+    return deleted > 0;
+  }
+
+  // Retries a job that failed after the backoff, or once it has used its attempts moves it to the
+  // dead letters, keeping error. False when its lease ran out and another worker claimed it again.
+  async fail(this: Ref<this>, job: Ref<Job>, error: string): Promise<boolean> throws PostgresError | IoError | AbortError {
+    if (job.attempts >= job.maxAttempts) {
+      const buried = await this.pool.execute("UPDATE fish_jobs SET state = 'dead', last_error = $3 WHERE id = $1 AND attempts = $2 AND state = 'ready'", [job.id, job.attempts, error]);
+      return buried > 0;
+    }
+    const delay = __retryDelay(this.options.backoff, job.attempts);
+    const rescheduled = await this.pool.execute("UPDATE fish_jobs SET run_at = now() + make_interval(secs => $3::bigint / 1000.0), last_error = $4 WHERE id = $1 AND attempts = $2 AND state = 'ready'", [job.id, job.attempts, delay, error]);
+    return rescheduled > 0;
+  }
+
+  // queue's dead letters, oldest first.
+  async dead(this: Ref<this>, queue: string): Promise<DeadJob[]> throws PostgresError | RowError | IoError | AbortError {
+    return await this.pool.query<DeadJob>("SELECT id, queue, payload, attempts, coalesce(last_error, '') AS error FROM fish_jobs WHERE queue = $1 AND state = 'dead' ORDER BY id", [queue]);
+  }
+
+  // Puts a dead letter back in its queue, due now with its attempts reset. False when id names
+  // no dead job.
+  async retry(this: Ref<this>, id: i64): Promise<boolean> throws PostgresError | IoError | AbortError {
+    const revived = await this.pool.execute("UPDATE fish_jobs SET state = 'ready', attempts = 0, run_at = now(), last_error = NULL WHERE id = $1 AND state = 'dead'", [id]);
+    return revived > 0;
   }
 }

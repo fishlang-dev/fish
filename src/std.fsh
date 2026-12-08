@@ -255,6 +255,9 @@ export const STD_MODULES: Record<string, string> = {
   // at run time, or embedded with std:comptime's readText; Pool.migrate and Database.migrate
   // apply them.
   migrations: readText("src/std/modules/migrations.fsh"),
+  // A job queue's shared types, imported as std:jobs: PostgresQueue (std:postgres) and SqliteQueue
+  // (std:sqlite) keep its jobs in the table fish_jobs, with retries and dead letters.
+  jobs: readText("src/std/modules/jobs.fsh"),
   // Tar archives, read an entry at a time and written from files, imported as std:tar.
   tar: readText("src/std/modules/tar.fsh"),
   // Zip archives, read through their central directory and written deflated, as std:zip.
@@ -313,7 +316,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "idempotency", "webhook", "smtp", "session", "csrf", "security", "decimal", "csv", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "test", "migrations"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "idempotency", "webhook", "smtp", "session", "csrf", "security", "decimal", "csv", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "test", "migrations", "jobs"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
