@@ -538,7 +538,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // path rules.
   // The std:trace module's code names __traceOn, and what it wraps is sent through Http1.
   const devHostUsed = uses(compilation, seen, devHost, ["__devHost"]);
-  const httpUsed = devHostUsed || uses(compilation, seen, http, [...HTTP_NAMES, "__traceOn", "__logRequest"]);
+  const httpUsed = devHostUsed || uses(compilation, seen, http, [...HTTP_NAMES, "__traceOn", "__logRequest", "router client send"]);
   // std:metrics' module names __metricsRender, and its handler a Response.
   const metered = uses(compilation, seen, metering, ["__metricsRender"]);
   // A typed router client's methods call std's through its send helper.
