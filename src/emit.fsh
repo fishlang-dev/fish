@@ -110,6 +110,12 @@ export interface CodegenHost extends PrintHost {
   settlers: Map<string, [string, string]>;
   jsSite: Span | undefined;
   vtables: Map<string, string>;
+  // Each vtable's slots by its name, so a call through a Dyn whose vtable is known calls its slot.
+  vtableSlots: Map<string, string[]>;
+  // The value and vtable of the Dyn last boxed, and the vtable each `const` Dyn was declared with
+  // a value boxed in place, in the function being compiled.
+  boxed: { dyn: string; vtable: string } | undefined;
+  knownTables: Map<LocalId, string>;
   orders: Map<string, string>;
   sorts: Set<string>;
   foreign: Set<string>;
