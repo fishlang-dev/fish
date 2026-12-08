@@ -74,7 +74,7 @@ function walkUses(n: AnyNode, top: Ref<Set<string>>, globals: Ref<Map<string, Mo
 }
 
 // What one file of a dependency uses: the modules it imports, then what its code does.
-function usesOf(m: Ref<Module>): Uses {
+export function usesOf(m: Ref<Module>): Uses {
   let found: Uses = new Map();
   for (const s of m.statements) {
     const specifier = specifierOf(s);
