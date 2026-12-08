@@ -527,6 +527,7 @@ export class StdCalls<H extends CodegenHost> {
       if (this.host.tables.asserts.has(e)) return this.numbers().assertCall(e);
       if (this.host.tables.panics.has(e)) return this.numbers().explicitPanic(e, this.host.tables.panics.get(e)!);
       if (this.host.tables.fixedPrints.has(e)) return this.numbers().toFixed(e);
+      if (this.host.tables.precisionPrints.has(e)) return this.numbers().precisionText(e, this.host.tables.precisionPrints.get(e)!);
       if (this.host.tables.integerCalls.has(e)) return this.numbers().integerMethodCall(e);
       if (this.host.tables.integerConversions.has(e)) return this.numbers().integerConversion(e);
       if (this.host.tables.regexCalls.get(e) === "exec" || this.host.tables.regexCalls.get(e) === "execAt") return this.constants().regexExec(e);

@@ -927,6 +927,20 @@ export class Library<C extends Context> {
     return { type: "string", what: "'toFixed'" };
   }
 
+  // `x.toPrecision(digits)` and `x.toExponential(digits)` print a number as JavaScript does: that
+  // many significant digits, or digits after an exponent's point.
+  /** @throws {CompileError} */
+  toPrecision(this: Mut<this>, e: Ref<Call>, name: "toPrecision" | "toExponential"): { type: Type; what: string } {
+    const what = `'${name}'`;
+    if (e.args.length > 1) throw new CompileError("E0504", name === "toPrecision" ? "'toPrecision' takes how many significant digits to print, or none to print as String(x) does" : "'toExponential' takes how many digits to print after the point, or none for as many as the number needs", e.start, e.end);
+    if (e.callee.kind === "member") this.coercion().loaded(e.callee.object, this.ctx.held().types.get(e.callee.object)!);
+    this.ctx.tables().precisionPrints.setId(e.id, name);
+    if (e.args.length === 0) return { type: "string", what };
+    const t = this.ctx.value(e.args[0]!);
+    if (t !== "i64" && !this.ctx.adapt(e.args[0]!, "i64")) throw new CompileError("E0504", `${what} takes its digits as an 'i64', not '${this.typing().show(t)}'`, e.args[0]!.start, e.args[0]!.end);
+    return { type: "string", what };
+  }
+
   // `x.toString(radix?)`: String(x), or its digits in the radix given, as JavaScript prints them.
   /** @throws {CompileError} */
   numberText(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {

@@ -376,6 +376,8 @@ export type Tables = {
   regexNews: NodeSet<Expr>;
   // The `toFixed` calls.
   fixedPrints: NodeSet<Expr>;
+  // The `toPrecision` and `toExponential` calls, by which each is.
+  precisionPrints: NodeMap<Expr, "toPrecision" | "toExponential">;
   // The `Math` calls and constants, which codegen lowers itself.
   maths: NodeSet<Expr>;
   // The calls of the integer methods named for how they overflow, as `checkedAdd`.
@@ -615,6 +617,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     regexCalls: new NodeMap<Expr, "test" | "exec" | "testAt" | "execAt">(),
     regexNews: new NodeSet<Expr>(),
     fixedPrints: new NodeSet<Expr>(),
+    precisionPrints: new NodeMap<Expr, "toPrecision" | "toExponential">(),
     maths: new NodeSet<Expr>(),
     integerCalls: new NodeSet<Expr>(),
     integerConversions: new NodeSet<Expr>(),
