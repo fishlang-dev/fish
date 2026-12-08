@@ -132,6 +132,174 @@ function main(): void throws PasswordError {
     console.log(e.message);
   }
 }
+// case: auth_middleware
+// expect: 401 Bearer realm="api"
+// expect: 401 Bearer realm="api", error="invalid_token"
+// expect: 200 ada admin
+// expect: 401 Basic realm="admin area", charset="UTF-8"
+// expect: 200 bob member
+// expect: 401 Basic realm="admin area", charset="UTF-8"
+// expect: 401 null
+// expect: 200 svc member
+// expect: 200 svc member
+// expect: 200 nobody
+// bearerAuth, basicAuth and apiKeyAuth put the user their verifier gives on the request, read back typed
+// as req.user<User>(), and answer 401 with their challenge when there is none or it is refused.
+import { apiKeyAuth, basicAuth, bearerAuth } from "std:auth";
+import { testClient, type TestClient } from "std:testclient";
+
+type Role = "admin" | "member";
+type User = { name: string; roles: Role[] };
+
+// A verifier holding what it checks against, as a class.
+class Keys {
+  known: string;
+  constructor(known: string) { this.known = known; }
+  async verifyKey(key: string): Promise<User | null> {
+    if (key !== this.known) return null;
+    return { name: "svc", roles: ["member"] };
+  }
+}
+
+async function me(req: Request): Promise<Response> {
+  const user = req.user<User>();
+  if (user === null) return new Response("nobody");
+  return new Response(user.name + " " + user.roles[0]);
+}
+
+async function ask(client: Ref<TestClient>, path: string, name: string, value: string): Promise<void> {
+  let req = new Request("http://localhost" + path);
+  if (name !== "") req.headers.set(name, value);
+  const res = await client.fetch(req);
+  const status = res.status;
+  if (status === 401) {
+    console.log(status, res.headers.get("www-authenticate"));
+    return;
+  }
+  const body = await res.text();
+  console.log(status, body);
+}
+
+async function main(): Promise<void> {
+  let bearer = new Router();
+  bearer.use(bearerAuth<User>({
+    async verifyToken(token: string): Promise<User | null> {
+      if (token !== "t0k3n") return null;
+      return { name: "ada", roles: ["admin"] };
+    },
+  }));
+  bearer.get("/me", me);
+  const b = testClient(bearer);
+  await ask(b, "/me", "", "");
+  await ask(b, "/me", "authorization", "Bearer wrong");
+  await ask(b, "/me", "authorization", "Bearer t0k3n");
+  let basic = new Router();
+  basic.use(basicAuth<User>({
+    async verifyLogin(username: string, password: string): Promise<User | null> {
+      if (username !== "bob" || password !== "secret") return null;
+      return { name: "bob", roles: ["member"] };
+    },
+  }, { realm: "admin area" }));
+  basic.get("/me", me);
+  const c = testClient(basic);
+  await ask(c, "/me", "", "");
+  await ask(c, "/me", "authorization", "Basic Ym9iOnNlY3JldA==");
+  await ask(c, "/me", "authorization", "Basic Ym9iOndyb25n");
+  let keyed = new Router();
+  keyed.use(apiKeyAuth<User>(new Keys("k1"), { query: "key" }));
+  keyed.get("/me", me);
+  const k = testClient(keyed);
+  await ask(k, "/me", "", "");
+  await ask(k, "/me", "x-api-key", "k1");
+  await ask(k, "/me?key=k1", "", "");
+  let open = new Router();
+  open.get("/me", me);
+  const o = testClient(open);
+  await ask(o, "/me", "", "");
+}
+// case: auth_roles
+// expect: true false true false
+// expect: 200 stats
+// expect: 403 Forbidden
+// expect: 401 Unauthorized
+// expect: 200 deleted
+// expect: 403 Forbidden
+// expect: 200 read
+// expect: 401 Unauthorized
+// requireRole lets through a user holding one of the roles and Permissions.require a user whose
+// roles grant the action: no user is a 401 and one without the role or grant a 403. Roles and
+// actions are literal unions, so the grants and checks are typed.
+import { bearerAuth, requireRole, Permissions } from "std:auth";
+import { testClient, type TestClient } from "std:testclient";
+
+type Role = "admin" | "editor" | "viewer";
+type Action = "read" | "write" | "delete";
+type User = { name: string; roles: Role[] };
+
+class Tokens {
+  async verifyToken(token: string): Promise<User | null> {
+    if (token === "a") return { name: "ann", roles: ["admin"] };
+    if (token === "e") return { name: "eve", roles: ["viewer", "editor"] };
+    return null;
+  }
+}
+
+async function ask(client: Ref<TestClient>, method: string, path: string, token: string): Promise<void> {
+  let req = new Request("http://localhost" + path, { method });
+  if (token !== "") req.headers.set("authorization", "Bearer " + token);
+  const res = await client.fetch(req);
+  const status = res.status;
+  const body = await res.text();
+  console.log(status, body.trim());
+}
+
+async function main(): Promise<void> {
+  const policy = new Permissions<Role, Action>({ admin: ["read", "write", "delete"], editor: ["read", "write"], viewer: ["read"] });
+  const eve: User = { name: "eve", roles: ["viewer", "editor"] };
+  const vic: User = { name: "vic", roles: ["viewer"] };
+  console.log(policy.can(eve.clone(), "write"), policy.can(eve.clone(), "delete"), policy.can(vic.clone(), "read"), policy.can(vic.clone(), "write"));
+  let admin = new Router();
+  admin.use(requireRole<Role>(["admin"]));
+  admin.get("/stats", async (_req) => new Response("stats"));
+  let posts = new Router();
+  posts.use(policy.require("delete"));
+  posts.delete("/1", async (_req) => new Response("deleted"));
+  let app = new Router();
+  app.use(bearerAuth<User>(new Tokens()));
+  app.route("/admin", admin);
+  app.route("/posts", posts);
+  const client = testClient(app);
+  await ask(client, "GET", "/admin/stats", "a");
+  await ask(client, "GET", "/admin/stats", "e");
+  await ask(client, "GET", "/admin/stats", "");
+  await ask(client, "DELETE", "/posts/1", "a");
+  await ask(client, "DELETE", "/posts/1", "e");
+  let open = new Router();
+  let reads = new Router();
+  reads.use(policy.require("read"));
+  reads.get("/", async (_req) => new Response("read"));
+  let guarded = new Router();
+  guarded.use(bearerAuth<User>(new Tokens()));
+  guarded.route("/", reads);
+  const g = testClient(guarded);
+  await ask(g, "GET", "/", "e");
+  let bare = new Router();
+  bare.use(requireRole<Role>(["viewer"]));
+  bare.get("/", async (_req) => new Response("bare"));
+  open.route("/", bare);
+  const o = testClient(open);
+  await ask(o, "GET", "/", "");
+}
+// case: auth_roles_typo
+// error: adnim
+// A role outside the union is a compile error.
+import { requireRole } from "std:auth";
+type Role = "admin" | "viewer";
+function main() {
+  let app = new Router();
+  app.use(requireRole<Role>(["adnim"]));
+}
+
 // case: auth_jwk_to_pem
 // expect: -----BEGIN PUBLIC KEY-----
 // expect: MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuDBRhn9uUclVYvy0Lygq

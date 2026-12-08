@@ -817,6 +817,9 @@ class Request {
   redirect: "follow" | "manual" | "error" = "follow";
   // The session std:session's session middleware opened for the request.
   session: Session = new Session();
+  // The user an auth middleware put on the request, as JSON, so it reads back as whatever type
+  // the middleware's verifier gave; "" for none.
+  #user: string = "";
 
   constructor(url: string, init?: RequestInit) {
     this.url = url;
@@ -861,6 +864,7 @@ class Request {
     copy.remoteAddr = this.remoteAddr;
     copy.redirect = this.redirect;
     copy.session = this.session.clone();
+    copy.#user = this.#user.clone();
     copy.#body = this.#body.clone();
     copy.#bytes = this.#bytes.clone();
     return copy;
@@ -968,6 +972,23 @@ class Request {
       if (this.params[i] === name) found = this.params[i + 1];
     }
     return found;
+  }
+
+  // The user an auth middleware such as std:auth's bearerAuth put on the request, read as U, or
+  // null when none did. Reading it as a type its JSON doesn't fit panics, since the program's
+  // verifier and its handler disagree on the user's type.
+  user<U>(): U | null {
+    if (this.#user.length === 0) return null;
+    try {
+      return JSON.parse<U>(this.#user);
+    } catch (e) {
+      panic("req.user can't be read as the type asked for: " + e.message);
+    }
+  }
+
+  // Puts a user on the request, as an auth middleware does once it has verified one.
+  setUser<U>(this: Mut<this>, user: Ref<U>) {
+    this.#user = JSON.stringify(user);
   }
 
   // Which of the offered media types the Accept header prefers, as given, each a full type such

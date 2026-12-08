@@ -264,6 +264,192 @@ function __verifyPassword(password: string, hash: string): boolean throws Passwo
   return diff === 0;
 }
 
+// What a Router middleware is, for the auth middleware below.
+type __AuthMiddleware = (req: Request, next: (req: Request) => Promise<Response>) => Promise<Response>;
+
+// What gives the user for a credential, or null to refuse it: an object with the method, as in
+// `bearerAuth<User>({ async verifyToken(token: string): Promise<User | null> { ... } })`, or a
+// class's instance holding what it checks against, such as a pool.
+export interface TokenVerifier<U> {
+  verifyToken(token: string): Promise<U | null>;
+}
+export interface LoginVerifier<U> {
+  verifyLogin(username: string, password: string): Promise<U | null>;
+}
+export interface KeyVerifier<U> {
+  verifyKey(key: string): Promise<U | null>;
+}
+
+// realm names the protected space in the WWW-Authenticate challenge a refused request gets.
+export type AuthOptions = { realm?: string };
+// header is the request header holding the key, X-API-Key by default; query a query parameter
+// read when the header is missing, none by default, since a key in a URL ends up in logs.
+export type ApiKeyOptions = { header?: string; query?: string };
+
+// A Router middleware taking an RFC 6750 bearer token from the Authorization header: verifyToken
+// gives the token's user, which goes on the request as req.user<U>(), or null to refuse it. A
+// request with no token, or one refused, is answered 401 with a Bearer challenge.
+export function bearerAuth<U>(verifier: TokenVerifier<U>, options: AuthOptions = {}): __AuthMiddleware {
+  const realm = options.realm ?? "api";
+  return async (req, next) => {
+    const challenge = "Bearer realm=\"" + realm.clone() + "\"";
+    const header = req.headers.get("authorization");
+    if (header === null || !header.toLowerCase().startsWith("bearer ")) return __authRefused(challenge);
+    const token = header.slice(7).trim();
+    if (token.length === 0) return __authRefused(challenge + ", error=\"invalid_request\"");
+    const user = await verifier.verifyToken(token);
+    if (user === null) return __authRefused(challenge + ", error=\"invalid_token\"");
+    let authed = req;
+    authed.setUser(user);
+    const res = await next(authed);
+    return res;
+  };
+}
+
+// A Router middleware taking RFC 7617 Basic credentials from the Authorization header:
+// verifyLogin gives the user for a username and password, which goes on the request as
+// req.user<U>(), or null to refuse them. A request without credentials, or with ones refused, is
+// answered 401 with a Basic challenge, so a browser asks for them.
+export function basicAuth<U>(verifier: LoginVerifier<U>, options: AuthOptions = {}): __AuthMiddleware {
+  const realm = options.realm ?? "api";
+  return async (req, next) => {
+    const challenge = "Basic realm=\"" + realm.clone() + "\", charset=\"UTF-8\"";
+    const header = req.headers.get("authorization");
+    if (header === null || !header.toLowerCase().startsWith("basic ")) return __authRefused(challenge);
+    const pair = __basicPair(header.slice(6).trim());
+    if (pair === null) return __authRefused(challenge);
+    const colon = pair.indexOf(":");
+    const user = await verifier.verifyLogin(pair.slice(0, colon), pair.slice(colon + 1));
+    if (user === null) return __authRefused(challenge);
+    let authed = req;
+    authed.setUser(user);
+    const res = await next(authed);
+    return res;
+  };
+}
+
+// A Router middleware taking an API key from a header, or a query parameter when options name one:
+// verifyKey gives the key's user, which goes on the request as req.user<U>(), or null to refuse
+// it. A request without a key, or with one refused, is answered 401.
+export function apiKeyAuth<U>(verifier: KeyVerifier<U>, options: ApiKeyOptions = {}): __AuthMiddleware {
+  const header = (options.header ?? "x-api-key").toLowerCase();
+  const query = options.query ?? "";
+  return async (req, next) => {
+    let key = req.headers.get(header.clone()) ?? "";
+    if (key.length === 0 && query.length > 0) {
+      const at = req.url.indexOf("?");
+      if (at >= 0) key = new URLSearchParams(req.url.slice(at + 1).split("#")[0]).get(query.clone()) ?? "";
+    }
+    if (key.length === 0) return __authRefused("");
+    const user = await verifier.verifyKey(key);
+    if (user === null) return __authRefused("");
+    let authed = req;
+    authed.setUser(user);
+    const res = await next(authed);
+    return res;
+  };
+}
+
+// The 401 a refused request gets, with the challenge as WWW-Authenticate when there is one.
+function __authRefused(challenge: string): Response {
+  let res = new Response("Unauthorized\n", { status: 401 });
+  if (challenge.length > 0) res.headers.set("www-authenticate", challenge);
+  return res;
+}
+
+// Basic credentials' "username:password", or null when they aren't base64 or hold no colon.
+function __basicPair(encoded: string): string | null {
+  if (!/^[A-Za-z0-9+/]+=*$/.test(encoded)) return null;
+  try {
+    const pair = new TextDecoder().decode(u8.fromBase64(encoded));
+    return pair.includes(":") ? pair : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+// The role names on the user an auth middleware put on the request, read from its roles field
+// as plain strings, so a role a type doesn't list is refused rather than failing the read; null
+// when there is no user.
+function __rolesOf(req: Ref<Request>): string[] | null {
+  const user = req.user<{ roles?: string[] }>();
+  if (user === null) return null;
+  return user.roles ?? [];
+}
+
+function __roleNames<R extends string>(values: Ref<R[]>): string[] {
+  let out: string[] = [];
+  for (const v of values) {
+    const name: string = v;
+    out.push(name);
+  }
+  return out;
+}
+
+function __forbidden(): Response {
+  return new Response("Forbidden\n", { status: 403 });
+}
+
+// A Router middleware letting through only a request whose user, as an auth middleware such as
+// bearerAuth put it on the request, holds one of the roles: R is the program's union of role
+// literals, so a misspelt role is a compile error. No user is a 401, and a user without the role a
+// 403. The user's type carries its roles as `roles: R[]`.
+export function requireRole<R extends string>(allowed: R[]): __AuthMiddleware {
+  const want = __roleNames(allowed);
+  return async (req, next) => {
+    const held = __rolesOf(req);
+    if (held === null) return __authRefused("");
+    let ok = false;
+    for (const r of held) if (want.includes(r)) ok = true;
+    if (!ok) return __forbidden();
+    const res = await next(req);
+    return res;
+  };
+}
+
+// Which actions each role may take, both unions of literals: a role missing from the grants, or a
+// misspelt action, is a compile error.
+export class Permissions<R extends string, A extends string> {
+  private roles: string[] = [];
+  private actions: string[][] = [];
+
+  constructor(grants: Record<R, A[]>) {
+    for (const [role, granted] of Object.entries(grants)) {
+      this.roles.push(role);
+      this.actions.push(__roleNames(granted));
+    }
+  }
+
+  // Whether any of the user's roles may take the action.
+  can(user: { roles: R[] }, action: A): boolean {
+    const wanted: string = action;
+    return Permissions.grants(this.roles, this.actions, __roleNames(user.roles), wanted);
+  }
+
+  // A Router middleware letting through only a request whose user may take the action: no user is
+  // a 401, and one whose roles don't grant it a 403.
+  require(action: A): __AuthMiddleware {
+    const roles = this.roles.clone();
+    const actions = this.actions.clone();
+    const wanted: string = action;
+    return async (req, next) => {
+      const held = __rolesOf(req);
+      if (held === null) return __authRefused("");
+      if (!Permissions.grants(roles, actions, held, wanted.clone())) return __forbidden();
+      const res = await next(req);
+      return res;
+    };
+  }
+
+  private static grants(roles: Ref<string[]>, actions: Ref<string[][]>, held: Ref<string[]>, action: string): boolean {
+    for (const r of held) {
+      const at = roles.indexOf(r.clone());
+      if (at >= 0 && actions[at as usize].includes(action)) return true;
+    }
+    return false;
+  }
+}
+
 // RSA, P-256 and Ed25519 JWKs as PEM public keys, SPKI in DER as RFC 5280 lays it out.
 export type Jwk = { kty: string; crv?: string; x?: string; y?: string; n?: string; e?: string; kid?: string; alg?: string; use?: string };
 
