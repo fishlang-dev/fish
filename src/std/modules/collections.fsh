@@ -518,3 +518,67 @@ export class SortedSet<T> {
     while (all.length > 0) yield all.pop()!;
   }
 }
+
+// A set of small non-negative integers, one bit each in 64-bit words, growing to hold the largest
+// set. union and intersection combine whole words at a time.
+export class BitSet {
+  #words: u64[] = [];
+
+  // The number of bits set.
+  get size(): usize {
+    let n: usize = 0;
+    for (const w of this.#words) {
+      let rest = w;
+      while (rest !== 0) {
+        rest &= rest - 1;
+        n += 1;
+      }
+    }
+    return n;
+  }
+
+  set(this: Mut<this>, bit: usize): void {
+    const at = bit / 64;
+    while (this.#words.length <= at) this.#words.push(0);
+    this.#words[at] |= (1 as u64) << ((bit % 64) as u64);
+  }
+
+  clear(this: Mut<this>, bit: usize): void {
+    const at = bit / 64;
+    if (at < this.#words.length) this.#words[at] &= ~((1 as u64) << ((bit % 64) as u64));
+  }
+
+  has(bit: usize): boolean {
+    const at = bit / 64;
+    return at < this.#words.length && (this.#words[at] & ((1 as u64) << ((bit % 64) as u64))) !== 0;
+  }
+
+  // The bits set in this or other, as a new set.
+  union(other: Ref<BitSet>): BitSet {
+    let out = new BitSet();
+    const n = this.#words.length > other.#words.length ? this.#words.length : other.#words.length;
+    for (let i: usize = 0; i < n; i++) {
+      const a = i < this.#words.length ? this.#words[i] : 0;
+      const b = i < other.#words.length ? other.#words[i] : 0;
+      out.#words.push(a | b);
+    }
+    return out;
+  }
+
+  // The bits set in both this and other, as a new set.
+  intersection(other: Ref<BitSet>): BitSet {
+    let out = new BitSet();
+    const n = this.#words.length < other.#words.length ? this.#words.length : other.#words.length;
+    for (let i: usize = 0; i < n; i++) out.#words.push(this.#words[i] & other.#words[i]);
+    return out;
+  }
+
+  // The bits set, lowest first.
+  *[Symbol.iterator](): Generator<usize> {
+    for (let i: usize = 0; i < this.#words.length; i++) {
+      for (let b: usize = 0; b < 64; b++) {
+        if ((this.#words[i] & ((1 as u64) << (b as u64))) !== 0) yield i * 64 + b;
+      }
+    }
+  }
+}
