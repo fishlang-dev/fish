@@ -59,6 +59,7 @@ function equivalents(): Map<string, Equivalent> {
   m.set("compression", IN_STD("std:compress's compress"));
   m.set("express-idempotency", IN_STD("std:idempotency's idempotency"));
   add(m, ["express-rate-limit", "hono-rate-limiter"], IN_STD("std:ratelimit's rateLimit"));
+  add(m, ["lru-cache", "quick-lru", "node-cache"], IN_STD("std:cache's Cache"));
   m.set("connect-timeout", IN_STD("std:timeout's timeout"));
   add(m, ["@octokit/webhooks-methods", "svix", "standardwebhooks"], IN_STD("std:webhook's verifyWebhook and webhook"));
   add(m, ["express-session", "connect-redis", "hono-sessions"], IN_STD("std:session's session and req.session"));
