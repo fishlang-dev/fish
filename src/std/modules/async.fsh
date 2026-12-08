@@ -250,3 +250,54 @@ export class Singleflight<K, V> {
     });
   }
 }
+
+// Collects the keys loaded together into one call of a batch function, as the dataloader package
+// does: loads made before the first of them resumes from one yield share a batch, and each gets
+// the value at its key's place in what the batch gives. Keys aren't deduplicated or cached; put a
+// std:cache Cache in front for that. Share one between tasks with shared().
+export class DataLoader<K, V> {
+  private fetch: (keys: K[]) => Promise<V[]>;
+  // The batch still taking keys, if one is: done closes when its fetch ends, and values holds what
+  // the fetch gave once it finished. Written out in place, since a type argument inside an alias
+  // isn't carried into a class's instances.
+  private open: Lock<shared<{ keys: Lock<K[]>; done: Channel<boolean>; values: Lock<V[][]> }>[]> = new Lock<shared<{ keys: Lock<K[]>; done: Channel<boolean>; values: Lock<V[][]> }>[]>([]);
+
+  // fetch gets the batch's keys and must give one value per key, in the keys' order.
+  constructor(fetch: (keys: K[]) => Promise<V[]>) {
+    this.fetch = fetch;
+  }
+
+  // The value for key, from the batch it joins. A batch whose first load is dropped before its
+  // fetch ends hands its waiting loads a batch of their own.
+  async load(key: K): Promise<V> {
+    while (true) {
+      const joined = this.open.update((o): { batch: shared<{ keys: Lock<K[]>; done: Channel<boolean>; values: Lock<V[][]> }>; index: i64; leads: boolean } => {
+        const leads = o.length === 0;
+        if (leads) o.push(shared<{ keys: Lock<K[]>; done: Channel<boolean>; values: Lock<V[][]> }>({ keys: new Lock<K[]>([]), done: new Channel<boolean>(1), values: new Lock<V[][]>([]) }));
+        const batch = o[0].clone();
+        const index = batch.keys.update((ks): i64 => {
+          ks.push(key.clone());
+          return ks.length as i64 - 1;
+        });
+        return { batch, index, leads };
+      });
+      const batch = joined.batch;
+      const index = joined.index;
+      if (joined.leads) {
+        using _done = new CallDone(batch.done.clone());
+        await yieldNow();
+        this.open.update((o) => { o.pop(); });
+        const keys = batch.keys.update((ks) => ks.slice());
+        const count = keys.length;
+        const values = await this.fetch(keys);
+        assert(values.length === count, "a DataLoader's batch function must give one value per key, in the keys' order");
+        const kept = values.slice();
+        batch.values.update((vs) => { vs.push(kept); });
+        return values[index as usize].clone();
+      }
+      await batch.done.receive();
+      const got = batch.values.update((vs): V[] => vs.length === 0 ? [] : [vs[0][index as usize].clone()]);
+      if (got.length > 0) return got[0].clone();
+    }
+  }
+}

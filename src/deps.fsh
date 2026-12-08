@@ -29,6 +29,7 @@ function equivalents(): Map<string, Equivalent> {
   m.set("p-map", IN_STD("std:async's mapConcurrent"));
   add(m, ["lodash.debounce", "debounce", "just-debounce-it"], IN_STD("std:async's debounce"));
   add(m, ["lodash.throttle", "throttle-debounce"], IN_STD("std:async's throttle and debounce"));
+  m.set("dataloader", IN_STD("std:async's DataLoader"));
   m.set("abort-controller", IN_STD("AbortController"));
   add(m, ["url-parse", "whatwg-url", "query-string", "querystringify"], IN_STD("URL and URLSearchParams"));
   add(m, ["node-fetch", "axios", "undici", "got", "cross-fetch", "superagent", "ky"], IN_STD("fetch"));
