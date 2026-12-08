@@ -68,6 +68,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["generic-pool", "tarn"], IN_STD("std:pool's Pool"));
   add(m, ["n-readlines", "line-reader"], IN_STD("std:io's BufReader"));
   m.set("connect-timeout", IN_STD("std:timeout's timeout"));
+  m.set("p-timeout", IN_STD("std:async's withTimeout"));
   add(m, ["@octokit/webhooks-methods", "svix", "standardwebhooks"], IN_STD("std:webhook's verifyWebhook and webhook"));
   add(m, ["express-session", "connect-redis", "hono-sessions"], IN_STD("std:session's session and req.session"));
   add(m, ["csurf", "csrf-csrf", "@fastify/csrf-protection"], IN_STD("std:csrf's csrf and csrfToken"));
