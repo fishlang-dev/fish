@@ -38,3 +38,17 @@ function main() {
   const text = `Tom & "Jerry" <it's> 🐟`;
   console.log(unescapeHtml(escapeHtml(text)) === text);
 }
+// case: text_distance
+// expect: 3 3 2 1 0
+// expect: 2 1 2 3 2
+// expect: test check true
+// Edits counted in code points; Damerau-Levenshtein also swaps adjacent characters, and closest
+// picks the nearest candidate, the first of any tied.
+import { closest, damerauLevenshtein, levenshtein } from "std:text";
+function main() {
+  console.log(levenshtein("kitten", "sitting"), levenshtein("", "abc"), levenshtein("flaw", "lawn"), levenshtein("🐟a", "🐠a"), levenshtein("same", "same"));
+  console.log(damerauLevenshtein("ca", "abc"), damerauLevenshtein("ab", "ba"), levenshtein("ab", "ba"), damerauLevenshtein("kitten", "sitting"), damerauLevenshtein("", "ab"));
+  const candidates = ["build", "test", "check", "bench"];
+  const none: string[] = [];
+  console.log(closest("tset", candidates), closest("chek", candidates), closest("x", none) === null);
+}
