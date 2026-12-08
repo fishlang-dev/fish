@@ -35,7 +35,10 @@ async function __fetchFollow(first: Request, unix: string | null, ca: string, ke
   while (true) {
     const to = __urlFetchAddress(req.url.clone());
     const origin = (to.secure ? "https " : "http ") + to.host + " " + String(to.port);
-    let res = await __fetchOver(req.clone(), to, unix, ca, keep);
+    const proxy = unix === null ? __fetchProxy(to.secure, to.host.clone(), to.port) : null;
+    let one = req.clone();
+    if (proxy !== null && !to.secure && proxy.auth.length > 0) one.headers.set("proxy-authorization", proxy.auth.clone());
+    let res = await __fetchOver(one, to, unix, ca, keep, proxy);
     res.redirected = hops > 0;
     const location = res.headers.get("location");
     if (location === null) return res;
@@ -64,16 +67,19 @@ async function __fetchFollow(first: Request, unix: string | null, ca: string, ke
 }
 
 // fetch's exchange, once its request is whole and its URL read.
-async function __fetchOver(req: Request, to: { host: string; port: i64; secure: boolean; authority: string; path: string; url: string }, unix: string | null, ca: string, keep: boolean): Promise<Response> throws IoError | AbortError {
+async function __fetchOver(req: Request, to: { host: string; port: i64; secure: boolean; authority: string; path: string; url: string }, unix: string | null, ca: string, keep: boolean, proxy: __fetchProxied | null): Promise<Response> throws IoError | AbortError {
   const signal = req.signal.clone();
-  const sent = Http1.requestBytes(req, to.authority, to.path, keep);
-  const key = (to.secure ? "https " : "http ") + to.authority + " " + (unix ?? "") + " " + ca;
+  // A request through a proxy names the whole URL, unless it goes through a CONNECT tunnel.
+  const sent = Http1.requestBytes(req, to.authority, proxy !== null && !to.secure ? to.url.clone() : to.path.clone(), keep);
+  const via = proxy !== null ? proxy.host + " " + String(proxy.port) : "";
+  const key = (to.secure ? "https " : "http ") + to.authority + " " + (unix ?? "") + " " + ca + " " + via;
   if (keep) {
     const reused = await __fetchReused(key.clone(), sent.clone(), req.method === "HEAD", signal.clone(), to.url.clone());
     if (reused !== null) return reused;
   }
   let conn: TcpStream;
   if (unix !== null) conn = await TcpStream.unix(unix, signal.clone());
+  else if (proxy !== null) conn = await __fetchThrough(proxy, to.secure, to.host.clone(), to.port, signal.clone());
   else conn = await TcpStream.connect(to.host, to.port, signal.clone());
   if (to.secure) {
     const chosen = await __tlsClientOffering(conn, to.host, ca, "h2,http/1.1", signal.clone());
@@ -216,4 +222,84 @@ function __urlFetchAddress(url: string): { host: string; port: i64; secure: bool
   const host = parsed.host.startsWith("[") ? parsed.host.slice(1, (parsed.host.length as i64) - 1) : parsed.host.clone();
   const secure = parsed.scheme === "https";
   return { host: host, port: parsed.port >= 0 ? parsed.port : secure ? 443 : 80, secure: secure, authority: authority, path: __urlPathText(parsed) + query, url: __urlHref(parsed, parsed.hasQuery ? parsed.query.clone() : null, false) };
+}
+
+// An HTTP proxy: its address, and the Proxy-Authorization its URL's user name and password make,
+// or "".
+type __fetchProxied = { host: string; port: i64; auth: string };
+
+// The proxy the environment names for a URL's scheme, http_proxy or HTTP_PROXY for http: and
+// https_proxy or HTTPS_PROXY for https:, the lowercase name first as curl and undici read them, or
+// null when none is named or no_proxy or NO_PROXY covers the host. A proxy written without a
+// scheme is an http: one.
+function __fetchProxy(secure: boolean, host: string, port: i64): __fetchProxied | null throws IoError {
+  let given = __traceEnv(secure ? "https_proxy" : "http_proxy");
+  if (given.length === 0) given = __traceEnv(secure ? "HTTPS_PROXY" : "HTTP_PROXY");
+  if (given.length === 0) return null;
+  let skip = __traceEnv("no_proxy");
+  if (skip.length === 0) skip = __traceEnv("NO_PROXY");
+  if (__fetchBypass(skip, host, port)) return null;
+  const parsed = __urlParse(given.includes("://") ? given.clone() : "http://" + given, null);
+  if (typeof parsed === "string" || !parsed.hasHost || parsed.host.length === 0) throw new IoError("can't use the proxy '" + given + "': it isn't a valid URL");
+  if (parsed.scheme !== "http") throw new IoError("can't use the proxy '" + given + "': only http: proxies are supported");
+  let auth = "";
+  if (parsed.username.length > 0 || parsed.password.length > 0) {
+    let pair = __urlPercentDecode(new TextEncoder().encode(parsed.username));
+    pair.push(58);
+    for (const b of __urlPercentDecode(new TextEncoder().encode(parsed.password))) pair.push(b);
+    auth = "Basic " + __arrayBase64Text(pair, false, true);
+  }
+  const name = parsed.host.startsWith("[") ? parsed.host.slice(1, (parsed.host.length as i64) - 1) : parsed.host.clone();
+  return { host: name, port: parsed.port >= 0 ? parsed.port : 80, auth: auth };
+}
+
+// Whether a no_proxy list covers a host, as curl reads one: "*" covers every host, and each entry
+// separated by commas, a name or address with an optional port, covers that host and the names
+// under it, a leading "." or "*." aside.
+function __fetchBypass(list: string, host: string, port: i64): boolean {
+  const name = host.toLowerCase();
+  for (const raw of list.split(",")) {
+    let entry = raw.trim().toLowerCase();
+    if (entry === "*") return true;
+    let wanted: i64 = -1;
+    if (entry.startsWith("[")) {
+      const close = entry.indexOf("]");
+      if (close < 0) continue;
+      if (entry.slice(close + 1).startsWith(":")) wanted = Http1.digits(entry.slice(close + 2));
+      entry = entry.slice(1, close);
+    } else if (entry.split(":").length === 2) {
+      const colon = entry.indexOf(":");
+      wanted = Http1.digits(entry.slice(colon + 1));
+      entry = entry.slice(0, colon);
+    }
+    if (entry.startsWith("*.")) entry = entry.slice(2);
+    else if (entry.startsWith(".")) entry = entry.slice(1);
+    if (entry.length === 0 || (wanted >= 0 && wanted !== port)) continue;
+    if (name === entry || name.endsWith("." + entry)) return true;
+  }
+  return false;
+}
+
+// A connection to a proxy, and for an https: URL a CONNECT tunnel through it to host and port, for
+// the TLS that follows to run in.
+async function __fetchThrough(proxy: Ref<__fetchProxied>, secure: boolean, host: string, port: i64, signal: AbortSignal): Promise<TcpStream> throws IoError | AbortError {
+  const conn = await TcpStream.connect(proxy.host.clone(), proxy.port, signal.clone());
+  if (!secure) return conn;
+  const target = (host.includes(":") ? "[" + host + "]" : host) + ":" + String(port);
+  let text = "CONNECT " + target + " HTTP/1.1\r\nhost: " + target + "\r\n";
+  if (proxy.auth.length > 0) text = text + "proxy-authorization: " + proxy.auth + "\r\n";
+  await conn.write(new TextEncoder().encode(text + "\r\n"), signal.clone());
+  let got: u8[] = [];
+  let end: i64 = -1;
+  while (end < 0) {
+    if ((got.length as i64) > 65536) throw new IoError("the proxy's answer to CONNECT is over 64 KiB");
+    const more = await Http1.more(conn, signal, "the proxy answered CONNECT");
+    for (const b of more) got.push(b);
+    end = Http1.headEnd(got, 0);
+  }
+  const line = new TextDecoder().decode(Http1.take(got, 0, end)).split("\r\n")[0];
+  const parts = line.split(" ");
+  const status = parts.length >= 2 ? Http1.digits(parts[1]) : -1;
+  if (status < 200 || status > 299) throw new IoError("the proxy refused a tunnel to " + target + ": " + line);
+  return conn;
 }
