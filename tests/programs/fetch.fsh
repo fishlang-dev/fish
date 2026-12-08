@@ -485,3 +485,63 @@ async function main(): Promise<void> throws IoError | AbortError {
     console.log("broken: " + e.message.split(":")[0]);
   }
 }
+// case: fetch_form
+// expect: application/x-www-form-urlencoded;charset=UTF-8
+// expect: a=1&b=x+y%26z
+// expect: multipart true
+// expect: name="Ada Lovelace"
+// expect: note="one\r\ntwo"
+// expect: say %22hi%22="q"
+// expect: doc=notes.txt text/plain 5 hello
+// expect: blob=b.bin application/octet-stream 3
+// expect: own: text/plain
+// expect: request: true
+// URLSearchParams and FormData as bodies: each with its Content-Type, files and all, read back by
+// the server's formData(); a caller's own Content-Type stands.
+async function main(): Promise<void> throws IoError | AbortError {
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+    const type = req.headers.get("content-type") ?? "none";
+    if (!type.startsWith("multipart/form-data")) {
+      const text = await req.text();
+      return new Response(type + "\n" + text);
+    }
+    try {
+      const form = await req.formData();
+      let out = "multipart " + (type.includes("boundary=----FishFormBoundary") ? "true" : "false");
+      for (const [name, value] of form.entries()) {
+        if (typeof value === "string") out = out + "\n" + name + "=" + JSON.stringify(value);
+        else {
+          const text = await value.text();
+          out = out + "\n" + name + "=" + value.name + " " + value.type + " " + String(value.size) + (value.type === "text/plain" ? " " + text : "");
+        }
+      }
+      return new Response(out);
+    } catch (e) {
+      return new Response("bad: " + e.message);
+    }
+  }));
+  while (found.port.load() === 0) await sleep(1);
+  const base = "http://127.0.0.1:" + String(found.port.load()) + "/";
+  const pairs = await fetch(base, { method: "POST", body: new URLSearchParams([["a", "1"], ["b", "x y&z"]]) });
+  console.log(await pairs.text());
+  let form = new FormData();
+  form.append("name", "Ada Lovelace");
+  form.append("note", "one\ntwo");
+  form.append("say \"hi\"", "q");
+  form.append("doc", new File(["hello"], "notes.txt", { type: "text/plain" }));
+  const raw: u8[] = [0, 1, 2];
+  form.append("blob", new File([raw], "b.bin"));
+  const sent = await fetch(base, { method: "POST", body: form });
+  console.log(await sent.text());
+  let own = new Headers();
+  own.set("content-type", "text/plain");
+  const typed = await fetch(base, { method: "POST", headers: own, body: new URLSearchParams("q=1") });
+  const said = await typed.text();
+  console.log("own: " + said.split("\n")[0]);
+  let other = new FormData();
+  other.append("k", "v");
+  const req = new Request(base, { method: "POST", body: other });
+  console.log("request:", (req.headers.get("content-type") ?? "").startsWith("multipart/form-data; boundary="));
+}

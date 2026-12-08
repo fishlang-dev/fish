@@ -35,10 +35,11 @@ const FETCH = readText("src/std/fetch.fsh");
 // A request's path in a program without the URL library, whose requests all come from the server.
 const SERVED = readText("src/std/served.fsh");
 
-// The URL Standard's pieces the HTTP server reads requests with: hosts, paths and decoding.
+// The URL Standard's pieces the HTTP server reads requests with: hosts, paths and decoding; and
+// URLSearchParams, which a request's body may be.
 const URL_CORE = readText("src/std/url-core.fsh");
 
-// The URL Standard's parser, URL and URLSearchParams.
+// The URL Standard's parser and URL.
 const URL_LIB = readText("src/std/url-lib.fsh");
 
 const BYTE_METHODS = ["toBase64", "toHex", "setFromBase64", "setFromHex"];
