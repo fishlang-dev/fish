@@ -209,3 +209,33 @@ async function main() {
   console.log(a);
   console.log(b, loads.load());
 }
+// case: dataloader_batches
+// expect: batch 1,2,3
+// expect: user1 user2 user3
+// expect: batch 4
+// expect: user4
+// Loads made together go to one fetch; a load on its own is a batch of one.
+import { DataLoader } from "std:async";
+async function users(ids: i64[]): Promise<string[]> {
+  console.log("batch", ids.join(","));
+  await sleep(10);
+  return ids.map((id) => "user" + String(id));
+}
+async function main() {
+  const loader = new DataLoader<i64, string>(users);
+  const [a, b, c] = await Promise.all([loader.load(1), loader.load(2), loader.load(3)]);
+  console.log(a, b, c);
+  const d = await loader.load(4);
+  console.log(d);
+}
+// case: dataloader_wrong_length
+// panic: a DataLoader's batch function must give one value per key, in the keys' order
+import { DataLoader } from "std:async";
+async function short(ids: i64[]): Promise<string[]> {
+  return [];
+}
+async function main() {
+  const loader = new DataLoader<i64, string>(short);
+  const a = await loader.load(1);
+  console.log(a);
+}
