@@ -8,10 +8,11 @@ export type Command = { name: string; summary: string; usage: string[] };
 export const COMMANDS: Command[] = [
   {
     name: "build",
-    summary: "compile a program, a library, a Node addon or a mobile module",
+    summary: "compile a program, a library, a Node addon, a Python module or a mobile module",
     usage: [
       "fishc build [<file.fsh>] [-p <member>] [-o <out>] [--release[=size]] [--overflow-checks] [-g] [--locked] [--offline] [--panic=unwind|abort] [--link <library>]... [--lib[=static|shared]] [--target <triple>] [--sysroot <dir>] [--arena <bytes>] [--static [--dockerfile [--expose <port>]... [--ca-certs]]] [--leaks] [--timings] [--error-format human|github] [--emit-llvm | --emit-asm | --emit-obj] [--sbom] [--json] [--profile] [--heap-profile] [--trace-runtime] [--sanitize address|thread|undefined] [--allocator mimalloc|jemalloc] [--pgo-instrument | --pgo <profile>...] [--linker system|lld|mold] [--backend native|llvm] [--timings-json <path>] [--comptime-steps <n>] [--comptime-depth <n>] [--flag <name>[=<value>]]...",
       "fishc build --addon <file.fsh> [-o <out.node>] [--release] [-g]",
+      "fishc build --python <file.fsh> [-o <name.abi3.so>] [--release] [-g]",
       "fishc build --emit-ast|--emit-types <file.fsh>",
       "fishc build --mobile ios|android|react-native <file.fsh> [-o <dir>] [--release] [-g] [--sysroot <ndk>]",
     ],

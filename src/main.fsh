@@ -23,6 +23,7 @@ import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_R
 import { parse, parseWithComments, type Span, type Stmt } from "./parser.fsh";
 import type { Ids } from "./nodes.fsh";
 import { addonOf } from "./addon.fsh";
+import { pythonOf } from "./python.fsh";
 import { mobileOf, typeName, type Mobile } from "./mobile.fsh";
 import { bareMetalRefusal, boardSource, linkerScript } from "./mcu.fsh";
 import { bundle } from "./bundle.fsh";
@@ -341,10 +342,10 @@ export function runtimeNames(): Set<string> {
 // Builds `file` into a library at `out`'s directory, `lib<name>.a` or a shared one, with
 // `<name>.h` declaring its exports beside it. Gives the warnings.
 /** @throws {CompileError | Error | IoError | JsonError} */
-// `glue` is C compiled into the library, a Node addon's or a mobile module's, whose caller writes
-// any header itself. A shared library with glue is built at `out` itself, finding what the glue
+// `glue` is C compiled into the library, a Node addon's, a Python module's or a mobile module's,
+// with `glueFlags` such as its include paths, whose caller writes any header itself. A shared library with glue is built at `out` itself, finding what the glue
 // leaves undefined, such as N-API's functions, in the process that loads it.
-export function buildLibrary(session: BuildSession, file: string, out: string, kind: Library, release = false, panic: Panic = "unwind", links: string[] = [], target: Target = hostTarget(), debug = false, glue?: string): CompileError[] {
+export function buildLibrary(session: BuildSession, file: string, out: string, kind: Library, release = false, panic: Panic = "unwind", links: string[] = [], target: Target = hostTarget(), debug = false, glue?: string, glueFlags: string[] = []): CompileError[] {
   const src = readFileSync(file, "utf8");
   let { core, caches } = apart(session);
   core.build = buildFor(core.build, target.triple, release);
@@ -371,7 +372,7 @@ export function buildLibrary(session: BuildSession, file: string, out: string, k
     if (kind === "shared") {
       const darwin = target.triple === "" ? process.platform === "darwin" : target.triple.includes("-apple-");
       const extension = darwin ? "dylib" : "so";
-      const glued = glue === undefined ? [...none] : ["-x", "c", glue!, "-x", "none", ...(darwin ? ["-undefined", "dynamic_lookup"] : none)];
+      const glued = glue === undefined ? [...none] : [...glueFlags, "-x", "c", glue!, "-x", "none", ...(darwin ? ["-undefined", "dynamic_lookup"] : none)];
       const written = glue === undefined ? join(dirname(out), `lib${name}.${extension}`) : out;
       const chosen = linkerFlags(target);
       run([target.cc ?? "clang", ...target.compile, ...target.link, ...chosen, ...reproducibleFlags(target, chosen), "-shared", "-fPIC", "-pthread", "-x", "ir", "-", "-x", "none", ...objects, ...glued, "-funwind-tables", "-o", written, optimize, ...g, "-lm", ...links.map((l) => `-l${l}`), ...runtimeLinks(pieces, target), ...(shim !== undefined ? [shim.lib, ...shim.links] : none)], ir);
@@ -379,7 +380,7 @@ export function buildLibrary(session: BuildSession, file: string, out: string, k
       run([target.cc ?? "clang", ...target.compile, "-c", "-fPIC", "-x", "ir", "-", "-o", fish, optimize, ...g], ir);
       if (glue !== undefined) {
         const glueObject = join(dir, "glue.o");
-        run([target.cc ?? "clang", ...target.compile, "-c", "-fPIC", "-x", "c", glue!, "-o", glueObject, optimize, ...g]);
+        run([target.cc ?? "clang", ...target.compile, ...glueFlags, "-c", "-fPIC", "-x", "c", glue!, "-o", glueObject, optimize, ...g]);
         objects.push(glueObject);
       }
       const archive = shim !== undefined ? join(dir, "fish.a") : join(dirname(out), `lib${name}.a`);
@@ -3586,6 +3587,50 @@ function buildAddon(session: BuildSession, file: string, out: string | undefined
   }
 }
 
+// `fishc build --python`: the file's exports as a CPython extension module on the stable ABI,
+// `<name>.abi3.so` beside it unless `out` says where, with the `<name>.pyi` stub beside that. The
+// module is named by the output's file name up to its first dot. Gives the exit code.
+/** @throws {IoError} */
+function buildPython(session: BuildSession, file: string, out: string | undefined, release: boolean, debug: boolean): i64 {
+  const src = readFileSync(file, "utf8");
+  const output = out ?? join(dirname(file), `${basename(file, ".fsh")}.abi3.so`);
+  const module = basename(output).split(".")[0]!;
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(module)) {
+    console.error(`fishc build: a Python module's name is an identifier, which '${module}' isn't; rename the file or name the module with -o <name>.abi3.so`);
+    return 1;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "fishc-python-"));
+  const entry = join(dir, "python.fsh");
+  try {
+    const includes = pythonIncludes();
+    const from = relative(dir, resolve(file));
+    const made = pythonOf(src, from.startsWith(".") ? from : `./${from}`, module);
+    writeFileSync(entry, made.fish);
+    writeFileSync(join(dir, "glue.c"), made.glue);
+    const warnings = buildLibrary(session, entry, resolve(output), "shared", release, "unwind", [], hostTarget(), debug, join(dir, "glue.c"), [...includes, "-DPy_LIMITED_API=0x030A0000"]);
+    for (const w of warnings) console.error(painted(w, file, src, "warning"));
+    writeFileSync(join(dirname(output), `${module}.pyi`), made.pyi);
+    return 0;
+  } catch (e) {
+    if (e instanceof CompileError) console.error(existsSync(entry) ? painted(e, entry, readFileSync(entry, "utf8")) : painted(e, file, src));
+    else console.error((e as { message: string }).message);
+    return 1;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// The include flags `python3-config` gives for Python's headers.
+/** @throws {Error | IoError} */
+function pythonIncludes(): string[] {
+  const missing = "fishc build: a Python module is built against Python's headers, found with python3-config, which isn't on PATH; install Python 3 with its development files (python3-dev on Debian and Ubuntu, python3-devel on Fedora, or python from Homebrew)";
+  if (Bun.which("python3-config") === null) throw new Error(missing);
+  const found = Bun.spawnSync(["python3-config", "--includes"]);
+  const flags = new TextDecoder().decode(found.stdout).trim();
+  if (found.exitCode !== 0 || flags === "") throw new Error(missing);
+  return flags.split(/\s+/);
+}
+
 // `fishc build --mobile ios|android|react-native`: the file's exports as a module an app calls, in
 // `<name>-<platform>` beside it unless `out` says where. A panic aborts, since unwinding into Swift
 // or JNI frames is undefined. Gives the exit code.
@@ -3853,6 +3898,7 @@ async function main(): Promise<void> {
           expose: { type: "string", multiple: true },
           "ca-certs": { type: "boolean" },
           addon: { type: "boolean" },
+          python: { type: "boolean" },
           mobile: { type: "string" },
           arena: { type: "string" },
           types: { type: "boolean" },
@@ -4630,8 +4676,8 @@ async function main(): Promise<void> {
   }
   const llvm = values["emit-llvm"] === true;
   const asJson = values.json === true;
-  if (asJson && command === "build" && (llvm || values.mobile !== undefined || values.addon === true || values.target === "js")) fail("fishc build: '--json' prints a build's errors and warnings as JSON on stdout, which '--emit-llvm' prints IR to and js, mobile and addon builds don't report through yet; leave it out");
-  if (values.sbom === true && (command !== "build" || llvm || values.mobile !== undefined || values.addon === true || values.target === "js")) fail("fishc build: '--sbom' writes a bill of materials beside the binary or library a build links; leave it out of other builds and commands");
+  if (asJson && command === "build" && (llvm || values.mobile !== undefined || values.addon === true || values.python === true || values.target === "js")) fail("fishc build: '--json' prints a build's errors and warnings as JSON on stdout, which '--emit-llvm' prints IR to and js, mobile, addon and Python module builds don't report through yet; leave it out");
+  if (values.sbom === true && (command !== "build" || llvm || values.mobile !== undefined || values.addon === true || values.python === true || values.target === "js")) fail("fishc build: '--sbom' writes a bill of materials beside the binary or library a build links; leave it out of other builds and commands");
   const asm = values["emit-asm"] === true;
   if (command === "build" && (asm || values["emit-obj"] === true)) {
     const triple = values.target;
@@ -4766,8 +4812,12 @@ async function main(): Promise<void> {
   }
   if (command === "build" && values.mobile !== undefined) {
     const platform = values.mobile!;
-    if (file === undefined || (platform !== "ios" && platform !== "android" && platform !== "react-native") || values.addon === true || lib !== undefined || llvm || values.static === true || values.target !== undefined || values.sanitize !== undefined || values["pgo-instrument"] === true || values.pgo !== undefined || leaks || profile !== false || links.length > 0 || (values.sysroot !== undefined && platform !== "android")) fail(usageOf("build"));
+    if (file === undefined || (platform !== "ios" && platform !== "android" && platform !== "react-native") || values.addon === true || values.python === true || lib !== undefined || llvm || values.static === true || values.target !== undefined || values.sanitize !== undefined || values["pgo-instrument"] === true || values.pgo !== undefined || leaks || profile !== false || links.length > 0 || (values.sysroot !== undefined && platform !== "android")) fail(usageOf("build"));
     process.exit(buildMobile(sessionFor, file!, platform, values.out, release, values.debug === true, values.sysroot));
+  }
+  if (command === "build" && values.python === true) {
+    if (file === undefined || values.addon === true || lib !== undefined || llvm || values.static === true || values.target !== undefined || values.sanitize !== undefined || values["pgo-instrument"] === true || values.pgo !== undefined || leaks || profile !== false || links.length > 0) fail(usageOf("build"));
+    process.exit(buildPython(sessionFor(), file!, values.out, release, values.debug === true));
   }
   if (command === "build" && values.addon === true) {
     if (file === undefined || lib !== undefined || llvm || values.static === true || values.target !== undefined || values.sanitize !== undefined || values["pgo-instrument"] === true || values.pgo !== undefined || leaks || profile !== false || links.length > 0) fail(usageOf("build"));
