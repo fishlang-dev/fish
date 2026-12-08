@@ -10,7 +10,7 @@ type Call = Extract<Expr, { kind: "call" }>;
 // The call std's helper is made from, the stub's name in the program naming it too, with the
 // call's own first argument put back in place of the `0` it was parsed with.
 /** @throws {CompileError} */
-function helperCall(ids: Mut<Ids>, e: Ref<Call>, source: string, stub: string, helper: string, at: usize): Expr {
+export function helperCall(ids: Mut<Ids>, e: Ref<Call>, source: string, stub: string, helper: string, at: usize): Expr {
   let call: Expr = respanExpr(parseExpression(source, ids), e);
   if (call.kind === "call" && call.callee.kind === "ident") {
     call.callee.name = stub.replace(stub.replace(/-fsh\d+$/, ""), helper);

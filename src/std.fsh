@@ -225,6 +225,8 @@ export const STD_MODULES: Record<string, string> = {
   // CSV as RFC 4180 writes it, imported as std:csv: typed rows by the header's names, writing, and
   // a reader fed line by line.
   csv: readText("src/std/modules/csv.fsh"),
+  // TOML 1.0 read into a typed object, imported as std:toml: fishc's own parser, then the reader.
+  toml: readText("src/toml.fsh") + readText("src/std/modules/toml.fsh"),
   // Sessions for a Router, imported as std:session: req.session over a signed cookie, kept in
   // process memory or Redis.
   session: readText("src/std/modules/session.fsh"),
@@ -313,7 +315,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "idempotency", "webhook", "smtp", "session", "csrf", "security", "decimal", "csv", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "test", "migrations"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "idempotency", "webhook", "smtp", "session", "csrf", "security", "decimal", "csv", "toml", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "test", "migrations"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
