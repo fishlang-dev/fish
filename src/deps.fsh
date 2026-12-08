@@ -43,6 +43,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["pg", "postgres"], IN_STD("the postgres module's Pool"));
   add(m, ["better-sqlite3", "sqlite3"], IN_STD("std:sqlite's Database"));
   add(m, ["node-pg-migrate", "umzug", "postgres-migrations", "db-migrate"], IN_STD("std:migrations, applied by Pool.migrate and Database.migrate"));
+  add(m, ["pg-boss", "graphile-worker"], IN_STD("std:postgres's PostgresQueue and std:sqlite's SqliteQueue, from std:jobs"));
   m.set("kysely", IN_STD("std:query's Kysely, compiling to SQL for std:postgres and std:sqlite"));
   add(m, ["tar", "tar-stream", "tar-fs"], IN_STD("the std:tar module"));
   add(m, ["adm-zip", "jszip", "yauzl", "yazl", "unzipper", "extract-zip"], IN_STD("the std:zip module"));
@@ -57,7 +58,9 @@ function equivalents(): Map<string, Equivalent> {
   m.set("cors", IN_STD("std:cors's cors"));
   m.set("compression", IN_STD("std:compress's compress"));
   m.set("express-idempotency", IN_STD("std:idempotency's idempotency"));
+  m.set("etag", IN_STD("std:etag's etagOf"));
   add(m, ["express-rate-limit", "hono-rate-limiter"], IN_STD("std:ratelimit's rateLimit"));
+  m.set("connect-timeout", IN_STD("std:timeout's timeout"));
   add(m, ["@octokit/webhooks-methods", "svix", "standardwebhooks"], IN_STD("std:webhook's verifyWebhook and webhook"));
   add(m, ["express-session", "connect-redis", "hono-sessions"], IN_STD("std:session's session and req.session"));
   add(m, ["csurf", "csrf-csrf", "@fastify/csrf-protection"], IN_STD("std:csrf's csrf and csrfToken"));
@@ -71,6 +74,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["decimal.js", "big.js", "bignumber.js"], IN_STD("std:decimal's Decimal"));
   add(m, ["csv-parse", "csv-stringify", "papaparse"], IN_STD("std:csv's parseCsv<Row>, toCsv and CsvReader"));
   add(m, ["smol-toml", "@iarna/toml", "toml", "@ltd/j-toml"], IN_STD("std:toml's parseToml<T>"));
+  add(m, ["supertest", "light-my-request"], IN_STD("std:testclient's testClient, sending requests to a Router in process"));
   m.set("nodemailer", IN_STD("std:smtp's createTransport and sendMail"));
   m.set("eventemitter3", PLANNED("EventTarget and EventEmitter"));
   add(m, ["inquirer", "prompts"], PLANNED("Interactive prompts"));
