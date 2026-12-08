@@ -297,10 +297,10 @@ test("no module that calls back into its host keeps state of its own", () => {
 // choice: it is checked with the checker from then on.
 function checkerReaches(): string[] {
   return [
-    "arenas", "ast", "awaits", "bodies", "builtins", "callbacks", "calls", "check", "classes", "coercion", "compilation", "comptime", "context", "control", "css", "declarations",
+    "arenas", "ast", "awaits", "bodies", "builtins", "callbacks", "calls", "check", "classes", "coercion", "compilation", "comptime", "context", "control", "css", "csv", "declarations",
     "defaults", "destructuring", "diag", "docs", "edits", "enums", "expecting", "expressions", "flow", "generics", "ids", "interfaces", "interop", "jsx", "keys", "lexer",
-    "library", "locals", "match", "moves", "narrow", "nodes", "operations", "operators", "overloads", "ownership", "parseargs", "parser", "patterns", "places", "program",
-    "quote", "reads", "rebuild", "receivers", "regex", "registry", "resolve", "rust", "sizes", "sql", "std", "suggest", "typefns", "types", "typing", "unions",
+    "library", "loadenv", "locals", "match", "moves", "narrow", "nodes", "operations", "operators", "overloads", "ownership", "parseargs", "parser", "patterns", "places", "program",
+    "quote", "reads", "rebuild", "receivers", "regex", "registry", "resolve", "rust", "sizes", "sql", "std", "suggest", "toml", "tomlread", "typefns", "types", "typing", "unions",
     "uniprops", "unsupported", "values", "walk", "warnings",
   ];
 }
@@ -508,9 +508,11 @@ function receiverOf(cx: Ref<Throws>, e: Ref<Expr>, cur: Ref<Item>): string | und
 function classifyThrow(v: Ref<Expr>, cur: Ref<Item>): string[] {
   if (v.kind === "new" && v.callee.kind === "ident") {
     const name = v.callee.name;
-    if (name === "Open" || name === "Stop" || name === "Return" || name === "Jump" || name === "Thrown" || name === "RegexSyntaxError") return [name];
+    if (name === "Open" || name === "Stop" || name === "Return" || name === "Jump" || name === "Thrown" || name === "RegexSyntaxError" || name === "TomlError") return [name];
     return ["CompileError"];
   }
+  // toml.fsh's `mismatch` makes the TomlError a TOML value of the wrong kind throws.
+  if (v.kind === "call" && v.callee.kind === "ident" && v.callee.name === "mismatch") return ["TomlError"];
   if (cur.file === "comptime" && v.kind === "ident") {
     if (v.name === "left") return ["Return", "Thrown"];
     if (v.name === "r") return ["Return"];

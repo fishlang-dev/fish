@@ -451,11 +451,13 @@ const char *fsh_rt_os_hostname(void) {
   return fsh_os_text;
 }
 
+const char *fsh_rt_getenv(const char *name);
+
 // TMPDIR, TMP or TEMP, else /tmp, without a trailing slash.
 const char *fsh_rt_os_tmpdir(void) {
   const char *names[] = {"TMPDIR", "TMP", "TEMP"};
   const char *dir = NULL;
-  for (int i = 0; i < 3 && (!dir || !*dir); i++) dir = getenv(names[i]);
+  for (int i = 0; i < 3 && (!dir || !*dir); i++) dir = fsh_rt_getenv(names[i]);
   if (!dir || !*dir) dir = "/tmp";
   snprintf(fsh_os_text, sizeof fsh_os_text, "%s", dir);
   size_t n = strlen(fsh_os_text);
@@ -465,7 +467,7 @@ const char *fsh_rt_os_tmpdir(void) {
 
 // HOME, else the user's entry in the password database.
 const char *fsh_rt_os_homedir(void) {
-  const char *home = getenv("HOME");
+  const char *home = fsh_rt_getenv("HOME");
   if (home && *home) {
     snprintf(fsh_os_text, sizeof fsh_os_text, "%s", home);
     return fsh_os_text;

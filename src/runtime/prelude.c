@@ -610,6 +610,7 @@ int getentropy(void *buffer, size_t size);
 #include <ftw.h>
 #ifndef __wasi__
 #include <spawn.h>
+#include <sys/file.h>
 #include <sys/wait.h>
 #endif
 #include <poll.h>
@@ -887,6 +888,12 @@ _Bool fsh_rt_once_begin(int32_t *state) {
 
 void fsh_rt_once_end(int32_t *state) {
   __atomic_store_n(state, 2, __ATOMIC_RELEASE);
+}
+
+// blackBox's barrier: as far as the optimizer knows, the value at `at` is read and may be changed
+// here. The empty asm keeps that true even where link-time optimization inlines the call.
+void fsh_rt_black_box(void *at) {
+  __asm__ volatile("" : : "r"(at) : "memory");
 }
 
 // What tears the JS engine down, when the program has one, so what JS still holds, like Fish

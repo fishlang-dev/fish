@@ -27,14 +27,20 @@ function main(): void throws IoError {
   console.log(new TextDecoder().decode(r.stdout), r.exitCode, r.success);
 }
 // case: bun_unknown_member
-// error: 'Bun.build' isn't in Fish's subset of Bun yet; it has 'file', 'stdin', 'write', 'env', 'argv', 'sleepSync', 'version', 'which', 'spawnSync', 'sleep', 'serve', 'spawn'
+// error: 'Bun.build' isn't in Fish's subset of Bun yet; it has 'file', 'stdin', 'write', 'env', 'argv', 'sleepSync', 'randomUUIDv7', 'version', 'which', 'spawnSync', '$', 'sleep', 'serve', 'spawn', 'hash'
 function main() {
   Bun.build(["true"]);
 }
 // case: bun_env_write
-// error: setting 'Bun.env' isn't supported yet; it is read-only here
-function main() {
-  Bun.env.X = "y";
+// expect: set child
+// expect: unset
+function main(): void throws IoError {
+  Bun.env.FISH_BUN_SET = "set";
+  Bun.env.FISH_BUN_GONE = "x";
+  delete Bun.env.FISH_BUN_GONE;
+  const r = Bun.spawnSync(["sh", "-c", "printf \"$FISH_BUN_SET $FISH_BUN_CHILD$FISH_BUN_GONE\""], { env: { ...Bun.env, FISH_BUN_CHILD: "child" } });
+  console.log(new TextDecoder().decode(r.stdout));
+  console.log(Bun.env.FISH_BUN_CHILD ?? "unset");
 }
 // case: bun_spawn_exited_after_a_lost_race
 // expect: first 0
@@ -66,4 +72,69 @@ async function main(): Promise<void> throws IoError {
   const o = new Response(child.stdout);
   const out = await o.text();
   console.log(code, took < 3000 ? "promptly" : "late", JSON.stringify(out));
+}
+// case: bun_shell_values_one_argument_each
+// expect: [a b; rm -rf /] [3] [x-y] [m] [n] [it's] [say 'hi']
+// Each value is one argument, however it is spelled; an array gives one each.
+import { $, ShellError } from "bun";
+async function main(): Promise<void> throws ShellError {
+  const name = "a b; rm -rf /";
+  const count = 3;
+  const words = ["m", "n"];
+  const out = await $`printf "[%s] " ${name} ${count} x-${"y"} ${words} "it's" 'say '"'hi'"`.text();
+  console.log(out.trimEnd());
+}
+// case: bun_shell_await_output
+// expect: hello
+// expect: 0 6
+// The output goes on to this process's unless quiet.
+import { $, ShellError } from "bun";
+async function main(): Promise<void> throws ShellError {
+  const out = await $`echo hello`;
+  const quiet = await $`echo hello`.quiet();
+  console.log(out.exitCode, quiet.stdout.length);
+}
+// case: bun_shell_error
+// expect: caught 3 Failed with exit code 3 boom
+// expect: nothrow 1
+// expect: 1 bun: command not found: fish-no-such-command
+import { $, ShellError } from "bun";
+async function main(): Promise<void> throws ShellError {
+  try {
+    await $`sh -c ${"echo boom >&2; exit 3"}`.quiet();
+  } catch (e) {
+    console.log("caught", e.exitCode, e.message, new TextDecoder().decode(e.stderr).trim());
+  }
+  const r = await $`false`.nothrow();
+  console.log("nothrow", r.exitCode);
+  const missing = await $`fish-no-such-command`.nothrow().quiet();
+  console.log(missing.exitCode, new TextDecoder().decode(missing.stderr).trim());
+}
+// case: bun_shell_cwd_env_json
+// expect: / bar 2
+import { $, ShellError } from "bun";
+async function main(): Promise<void> throws ShellError | JsonError {
+  const dir = await $`pwd`.cwd("/").text();
+  const foo = await $`sh -c ${"printf \"$FOO\""}`.env({ FOO: "bar" }).text();
+  const list = await $`echo ${"[1,2]"}`.json<i64[]>();
+  console.log(dir.trim(), foo, list.length);
+}
+// case: bun_shell_pipe_refused
+// error: '$' runs one command with its arguments, and an unquoted '|' isn't supported yet
+import { $, ShellError } from "bun";
+async function main(): Promise<void> throws ShellError {
+  await $`ls | wc -l`;
+}
+// case: bun_hash
+// expect: 3421780262 3310005809 5
+// expect: 46947589 852579327 3443684653 2734421017
+// expect: 17241709254077376921n 103598618232108297n 6972758980737027682n 6972758980737027682n 5717453280058220844n
+// expect: true
+import * as B from "bun";
+function main() {
+  const big = "a".repeat(1000);
+  console.log(Bun.hash.crc32("123456789"), Bun.hash.crc32("a", -1), Bun.hash.crc32("", 5));
+  console.log(Bun.hash.xxHash32(""), Bun.hash.xxHash32("abc"), Bun.hash.xxHash32("a", -1), Bun.hash.xxHash32(new TextEncoder().encode(big), 7));
+  console.log(Bun.hash.xxHash64(""), Bun.hash.xxHash64("abc", 12345), Bun.hash.xxHash64("a", -1), Bun.hash.xxHash64("a", -1n), Bun.hash.xxHash64(big, 7n));
+  console.log(B.hash.xxHash64("abc") === Bun.hash.xxHash64("abc"));
 }

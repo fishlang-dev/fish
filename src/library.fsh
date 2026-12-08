@@ -1103,9 +1103,8 @@ export class Library<C extends Context> {
     const declared = this.ctx.classes().get(owner);
     const hidden = declared !== undefined && !(owner === "Date" && this.ctx.view().arenas.classOf(declared).node.start >= STD_BASE);
     if ((owner !== "Date" && owner !== "performance") || (!std && ((this.ctx.lookup(owner, undefined) !== undefined) || hidden || this.ctx.byName().has(owner) || this.ctx.byName().has(`const ${owner}`) || this.ctx.enums().has(owner)))) return undefined;
-    // std's Date has UTC as a static method of its own.
-    if (owner === "Date" && callee.name === "UTC") return undefined;
-    if (owner === "Date" && callee.name === "parse") throw new CompileError("E0801", "'Date.parse' isn't supported yet, as reading dates from strings isn't; give 'new Date(ms)' milliseconds since the epoch", callee.start, callee.end);
+    // std's Date has UTC and parse as static methods of its own.
+    if (owner === "Date" && (callee.name === "UTC" || callee.name === "parse")) return undefined;
     if (callee.name !== "now") throw new CompileError("E0801", `'${owner}.${callee.name}' isn't supported yet; '${owner}.now()' is`, callee.start, callee.end);
     return owner === "Date" ? "Date.now" : "performance.now";
   }

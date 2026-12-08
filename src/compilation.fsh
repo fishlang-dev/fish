@@ -67,6 +67,8 @@ export type Counts = { enums: usize; expansions: usize; constants: usize; checks
 // `checkCache`: false where a run must check rather than read a check from the cache directory.
 // `borrows`: when present, the move checker adds each move and loan it makes here, for a run
 // that shows them; no check reads it.
+// `ownership`: when present, the checker records here where `fishc lint`'s ownership rules may
+// apply; no check reads it.
 // `comptimeSteps`, `comptimeDepth`: the limits `--comptime-steps` and `--comptime-depth` give comptime
 // code in place of the interpreter's own.
 
@@ -81,12 +83,21 @@ export type Session = {
   // the tables of instances that are never compiled as each one's check ends.
   plain?: boolean;
   borrows?: BorrowEvent[];
+  ownership?: OwnershipLint;
   comptimeSteps?: i64;
   comptimeDepth?: i64;
   // What `std:build` tells a program: the target, whether the build is a release one, and each
   // `--flag`; undefined is a dev build for the host with no flags.
   build?: BuildInfo;
 };
+
+// Where ownership may cost without buying anything, by where each site starts: `clones`, a
+// `.clone()` of a whole variable whose copy is moved or lent shared, and `loops`, one a `for...of`
+// loops over, each with where its `.clone()` begins; `params`, a parameter's `Mut` type, by its end;
+// `needed`, the sites some instance of their body needs as written; `changed`, the variables a
+// body changes, or changes through.
+export type CloneSite = { end: usize; cut: usize; name: string };
+export type OwnershipLint = { clones: Map<usize, CloneSite>; loops: Map<usize, CloneSite>; params: Map<usize, usize>; needed: Set<usize>; changed: Set<LocalId> };
 
 // A `--flag name` or `--flag name=value` given to a build.
 export type BuildFlag = { name: string; value: string | null };
@@ -161,6 +172,18 @@ export type Route = { mount: boolean; method?: string; path?: string; router?: L
 // The tables one check of a program fills in, by node and by type, for the rest of that check
 // and for the passes after it: moves, comptime and codegen. `check` makes a fresh set, and every
 // instance it makes holds it, so nothing one program records reaches another.
+// The reads of the package holding the file at `offset`; the entry's package's for code the
+// program's files don't hold, such as a macro's expansion.
+export function readsFor(tables: Ref<Tables>, offset: usize): Reads | undefined {
+  const all: Ref<ReadsAt | undefined> = tables.readsAt;
+  if (all !== undefined) {
+    const found = all!.findLast((r) => offset >= r.base);
+    if (found !== undefined && offset - found!.base < (FILE_SPAN as usize)) return found!.reads === undefined ? undefined : found!.reads!.clone();
+  }
+  const entry: Ref<Reads | undefined> = tables.reads;
+  return entry === undefined ? undefined : entry!.clone();
+}
+
 export type Tables = {
   // What every check of the program shares: its types, its instances, bodies, locals and classes,
   // the upcasts its macros wrote, the counter for the nodes checking makes, its counts, its regex

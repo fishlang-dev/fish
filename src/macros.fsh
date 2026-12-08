@@ -6,6 +6,7 @@ import { macroCompilation, type Compilation, type Tables, type Value, type Categ
 import { CompileError } from "./diag.fsh";
 import { binaryClass, binaryOptions, type BinaryOptions } from "./binary.fsh";
 import { durableBody } from "./durable.fsh";
+import { CBOR, MESSAGE_PACK, packedClass } from "./packing.fsh";
 import { flatten, type Loaded, type Module } from "./modules.fsh";
 import { parse, type ClassMember, type Expr, type Func, type Param, type Pattern, type PropertyName, type Span, type Specifier, type Stmt, type TypeMember, type TypeNode, type TypeParam } from "./parser.fsh";
 import { built, declaredBy, freshName, quoted } from "./quote.fsh";
@@ -245,13 +246,15 @@ function derived(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
   if (at.kind !== "call" || at.args.length === 0) throw new CompileError("E1104", "'derive' names what to derive, as in '@derive(Eq)'", at.start, at.end);
   let names: string[] = [];
   for (const t of at.args) {
-    if (t.kind !== "ident" || (t.name !== "Eq" && t.name !== "Json" && t.name !== "Binary")) throw new CompileError("E1104", `'derive' knows 'Eq', 'Json' and 'Binary' so far; '${t.kind === "ident" ? t.name : "this"}' isn't one it can derive yet`, t.start, t.end);
+    if (t.kind !== "ident" || !DERIVABLE.includes(t.name)) throw new CompileError("E1104", `'derive' knows 'Eq', 'Json', 'Binary', 'MessagePack' and 'Cbor' so far; '${t.kind === "ident" ? t.name : "this"}' isn't one it can derive yet`, t.start, t.end);
     names.push(t.name);
   }
   const eq = names.includes("Eq");
   const id = nextId(compilation.ids);
   let decl: Stmt;
-  if (d.kind === "enum" && names.includes("Binary")) throw new CompileError("E1104", "'derive(Binary)' applies to a class; an enum has no wire form yet", at.start, at.end);
+  for (const codec of ["Binary", "MessagePack", "Cbor"]) {
+    if (d.kind === "enum" && names.includes(codec)) throw new CompileError("E1104", `'derive(${codec})' applies to a class; an enum has no wire form yet`, at.start, at.end);
+  }
   if (d.kind === "enum") decl = { ...d, id, decorators: withoutLast(d.decorators), derives: derivesWith(d.derives, names) };
   else if (d.kind !== "class") throw new CompileError("E1104", "'derive' applies to a class or an enum", at.start, at.end);
   else {
@@ -260,7 +263,12 @@ function derived(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
     if (names.includes("Binary")) {
       const options = binaryMarks(derives);
       derives = derives.filter((m) => !m.startsWith("binary "));
-      let added = binaryMembers(compilation, d, options, at);
+      let added = codecMembers(compilation, d, "Binary", binaryClass(d.name ?? "", d.members, options), at);
+      while (added.length > 0) members.push(added.shift()!);
+    }
+    for (const f of [MESSAGE_PACK, CBOR]) {
+      if (!names.includes(f.derive)) continue;
+      let added = codecMembers(compilation, d, f.derive, packedClass(d.name ?? "", d.members, f), at);
       while (added.length > 0) members.push(added.shift()!);
     }
     if (eq && !hasEquals(d.members)) {
@@ -356,14 +364,17 @@ function binaryMarks(derives: Ref<string[]>): Map<string, BinaryOptions> {
   return out;
 }
 
-// The codec members `@derive(Binary)` adds to class d, spanned at the decorator.
+const DERIVABLE = ["Eq", "Json", "Binary", "MessagePack", "Cbor"];
+
+// The codec members a derive adds to class d from `source`, the class its generator wrote, spanned
+// at the decorator.
 /** @throws {CompileError | Error} */
-function binaryMembers(compilation: Mut<Compilation>, d: Ref<Extract<Stmt, { kind: "class" }>>, options: Ref<Map<string, BinaryOptions>>, at: Ref<Expr>): ClassMember[] {
-  if (d.name === undefined) throw new CompileError("E1104", "'derive(Binary)' needs a named class, which its decoders make", at.start, at.end);
-  if (d.typeParams.length > 0) throw new CompileError("E1104", "'derive(Binary)' can't write a generic class's codec yet; derive it on a class for each type", at.start, at.end);
-  let made = parse(binaryClass(d.name, d.members, options), compilation.ids);
+function codecMembers(compilation: Mut<Compilation>, d: Ref<Extract<Stmt, { kind: "class" }>>, what: string, source: string, at: Ref<Expr>): ClassMember[] {
+  if (d.name === undefined) throw new CompileError("E1104", `'derive(${what})' needs a named class, which its decoders make`, at.start, at.end);
+  if (d.typeParams.length > 0) throw new CompileError("E1104", `'derive(${what})' can't write a generic class's codec yet; derive it on a class for each type`, at.start, at.end);
+  let made = parse(source, compilation.ids);
   let made0 = made.shift();
-  if (made0 === undefined || made0.kind !== "class") throw new Error("internal error: the derived Binary codec didn't parse as a class");
+  if (made0 === undefined || made0.kind !== "class") throw new Error(`internal error: the derived ${what} codec didn't parse as a class`);
   let out: ClassMember[] = [];
   while (made0.members.length > 0) {
     const method = respanClassMember(made0.members.shift()!, { start: at.start, end: at.end });

@@ -8,13 +8,16 @@ import { CompileError } from "./diag.fsh";
 import { examplesIn, exampleTest, type Example } from "./docs.fsh";
 import { resolveSpecifier, shiftError, specifierOf, type Loaded, type Module } from "./modules.fsh";
 import { renameIn } from "./scoping.fsh";
-import { nextId, respanFunc, shiftSpansStmts, type Ids } from "./nodes.fsh";
-import { parse, parseWithComments, type Expr, type Func, type ObjectProp, type Param, type Span, type Stmt, type TypeNode } from "./parser.fsh";
+import { nextId, renumberExpr, respanFunc, shiftSpansStmts, type Ids } from "./nodes.fsh";
+import { cloneExpr, clonePattern, cloneTypeNode } from "./rebuild.fsh";
+import { parse, parseWithComments, type Expr, type Func, type ObjectProp, type Param, type PropertyName, type Span, type Stmt, type TypeNode } from "./parser.fsh";
 
-// Top-level `test("name", () => { ... })` blocks, and `property("name", (x: T, ...) => { ... })`
-// ones run over inputs generated from their parameters' types: left out of a build, lifted into
+// Top-level `test("name", () => { ... })` blocks, `test.each(cases)("name", (a, b) => { ... })`
+// ones run once per case, and `property("name", (x: T, ...) => { ... })` ones run over inputs
+// generated from their parameters' types: left out of a build, lifted into
 // functions of their own file for `fishc test` and the language server, and run by a generated
-// harness.
+// harness. `beforeAll`, `beforeEach`, `afterEach` and `afterAll` hooks are lifted the same way, and
+// run around each test of their file.
 
 type Body = Extract<Expr, { kind: "arrow" | "function" }>;
 // `index` is the test's place in the harness's numbering; `module` is the file declaring it, by
@@ -27,13 +30,35 @@ const SHAPE = `a test is written as 'test("name", () => { ... })' at the top lev
 
 // A top-level statement's test: its name, where the name is, whether its body is async, and the
 // limit its options give it.
-type Found = { name: string; start: usize; end: usize; async: boolean; timeout: usize | undefined; property: boolean };
+// `names` holds every test the statement declares: one, or one per case of a `test.each`.
+type Found = { name: string; names: string[]; start: usize; end: usize; async: boolean; timeout: usize | undefined; property: boolean; each: boolean };
+
+const EACH_SHAPE = `a parameterized test is written as 'test.each([...cases])("name", (a, b) => { ... })' at the top level of a file, its cases an array literal and its name a string literal, with '{ timeout: <ms> }' after the body for a limit of its own`;
 
 const PROPERTY_SHAPE = `a property is written as 'property("name", (x: T, ...) => { ... })' at the top level of a file, its name a string literal and each parameter a name with its type written, with '{ timeout: <ms> }' after the body for a limit of its own`;
+
+const HOOKS = ["beforeAll", "beforeEach", "afterEach", "afterAll"];
+
+const HOOK_SHAPE = `a hook is written as 'beforeEach(() => { ... })' at the top level of a test file, its one argument an arrow or a function taking nothing; 'beforeAll', 'afterEach' and 'afterAll' are written the same way`;
+
+// A file's hook: which of `HOOKS` it is, the function it is lifted into, and whether it is async.
+type Hook = { kind: string; symbol: string; async: boolean };
+
+// Which hook a top-level statement is, and whether its body is async, or undefined when it isn't a
+// call of one.
+/** @throws {CompileError} */
+export function hookOf(s: Ref<Stmt>): { kind: string; async: boolean } | undefined {
+  if (s.kind !== "expr" || s.expr.kind !== "call" || s.expr.callee.kind !== "ident" || !HOOKS.includes(s.expr.callee.name)) return undefined;
+  const args: Ref<Expr[]> = s.expr.args;
+  if (args.length !== 1 || s.expr.typeArgs.length > 0 || s.expr.optional || !bare(args[0]!)) throw new CompileError("E1106", HOOK_SHAPE, s.expr.start, s.expr.end);
+  const body: Ref<Expr> = args[0]!;
+  return { kind: s.expr.callee.name, async: body.kind === "arrow" ? body.async : body.kind === "function" ? body.async : false };
+}
 
 // The test a top-level statement is, or undefined when it isn't a `test(...)` call.
 /** @throws {CompileError} */
 export function testOf(s: Ref<Stmt>): Found | undefined {
+  if (s.kind === "expr" && s.expr.kind === "call" && s.expr.callee.kind === "call" && s.expr.callee.callee.kind === "member" && s.expr.callee.callee.name === "each" && s.expr.callee.callee.object.kind === "ident" && s.expr.callee.callee.object.name === "test") return eachOf(s);
   if (s.kind !== "expr" || s.expr.kind !== "call" || s.expr.callee.kind !== "ident" || (s.expr.callee.name !== "test" && s.expr.callee.name !== "property")) return undefined;
   const property = s.expr.callee.name === "property";
   const args: Ref<Expr[]> = s.expr.args;
@@ -48,7 +73,154 @@ export function testOf(s: Ref<Stmt>): Found | undefined {
   if (/[\n\r]/.test(name.value)) throw new CompileError("E1106", "a test's name is one line, so it can't hold a line break", name.start, name.end);
   // A property's harness awaits each run, which goes as a task of its own.
   const async = property || (body.kind === "arrow" ? body.async : body.kind === "function" ? body.async : false);
-  return { name: name.value, start: name.start, end: name.end, async, timeout, property };
+  return { name: name.value, names: [name.value], start: name.start, end: name.end, async, timeout, property, each: false };
+}
+
+// A `test.each(cases)(name, body)` statement's tests, one per case, each named by formatting the
+// name with the case's values as Jest does. The names are known while compiling, so `--list` and a
+// filter see every case, and so the values a name shows must be literals.
+/** @throws {CompileError} */
+function eachOf(s: Ref<Stmt>): Found | undefined {
+  if (s.kind !== "expr" || s.expr.kind !== "call" || s.expr.callee.kind !== "call") return undefined;
+  const refused = new CompileError("E1106", EACH_SHAPE, s.expr.start, s.expr.end);
+  const inner: Ref<Expr> = s.expr.callee;
+  if (inner.kind !== "call" || inner.args.length !== 1 || inner.typeArgs.length > 0 || inner.optional || s.expr.typeArgs.length > 0 || s.expr.optional) throw refused;
+  const args: Ref<Expr[]> = s.expr.args;
+  if (args.length !== 2 && args.length !== 3) throw refused;
+  const table: Ref<Expr> = inner.args[0]!;
+  const name: Ref<Expr> = args[0]!;
+  const body: Ref<Expr> = args[1]!;
+  if (table.kind !== "array" || table.elements.length === 0 || name.kind !== "string") throw refused;
+  if (body.kind !== "arrow" && body.kind !== "function") throw refused;
+  if (body.kind === "function" && body.generator) throw refused;
+  if (body.typeParams.length > 0) throw refused;
+  for (const p of body.params) if (p.rest) throw new CompileError("E1106", "a parameterized test's parameter can't be a rest parameter; name each value its cases give", p.start, p.end);
+  let timeout: usize | undefined = undefined;
+  if (args.length === 3) timeout = timeoutOf(args[2]!);
+  if (/[\n\r]/.test(name.value)) throw new CompileError("E1106", "a test's name is one line, so it can't hold a line break", name.start, name.end);
+  let names: string[] = [];
+  for (let k: usize = 0; k < table.elements.length; k++) {
+    const row: Ref<Expr | undefined> = table.elements[k];
+    if (row === undefined) throw new CompileError("E1106", "each case of a parameterized test is written out in its table, with no holes", table.start, table.end);
+    if (row.kind === "spread") throw new CompileError("E1106", "each case of a parameterized test is written out in its table, not spread into it", row.start, row.end);
+    let given: usize = 1;
+    if (row.kind === "array") {
+      for (const e of row.elements) if (e === undefined || e.kind === "spread") throw new CompileError("E1106", "a case's values are written out, with no holes or spreads", row.start, row.end);
+      given = row.elements.length;
+    }
+    for (let i: usize = given; i < body.params.length; i++) {
+      if (body.params[i]!.default === undefined) throw new CompileError("E1106", `this case gives ${given} value${given === 1 ? "" : "s"} but the test takes ${body.params.length}; give each parameter a value, or a default`, row.start, row.end);
+    }
+    const named = caseName(name.value, row, k);
+    if (named === undefined) throw new CompileError("E1106", "a parameterized test's name can show only literal values, such as numbers, strings, and arrays and objects of them; '%#' shows the case's index", row.start, row.end);
+    if (names.includes(named!)) throw new CompileError("E1106", `two cases of this test are both named '${named!}'; put a placeholder such as '%s' or '%#' in the name so each case has a name of its own`, name.start, name.end);
+    names.push(named!);
+  }
+  return { name: names[0]!, names, start: name.start, end: name.end, async: body.async, timeout, property: false, each: true };
+}
+
+// A case's test name: `%s %d %i %f %j %o %O %p` show the case's values in order, `%#` its index,
+// `%$` its index from 1 and `%%` a percent, as Jest's `test.each` formats them; for an object case,
+// `$key` shows that property. Undefined when a value a name shows isn't a literal.
+function caseName(template: string, row: Ref<Expr>, k: usize): string | undefined {
+  let out = "";
+  let next: usize = 0;
+  let i: i64 = 0;
+  const n = template.length as i64;
+  while (i < n) {
+    const c = template.charAt(i);
+    if (c === "$" && row.kind === "object") {
+      let j = i + 1;
+      while (j < n && /[A-Za-z0-9_]/.test(template.charAt(j))) j++;
+      const key = template.slice(i + 1, j);
+      const value = key === "" ? undefined : propertyShown(row, key);
+      if (value === undefined && key !== "" && hasProperty(row, key)) return undefined;
+      out += value ?? template.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (c !== "%" || i + 1 >= n || row.kind === "object") {
+      out += c;
+      i++;
+      continue;
+    }
+    const d = template.charAt(i + 1);
+    i += 2;
+    if (d === "%") out += "%";
+    else if (d === "#") out += String(k);
+    else if (d === "$") out += String(k + 1);
+    else if ("sdifjoOp".includes(d)) {
+      const given: usize = row.kind === "array" ? row.elements.length : 1;
+      if (next >= given) {
+        out += `%${d}`;
+        continue;
+      }
+      const value = valueShown(row, next, d !== "s" && d !== "d" && d !== "i" && d !== "f");
+      if (value === undefined) return undefined;
+      out += value!;
+      next++;
+    } else out += `%${d}`;
+  }
+  return out;
+}
+
+// The case's value at `at` as a name shows it: an array case's element, or the case itself.
+function valueShown(row: Ref<Expr>, at: usize, quoted: boolean): string | undefined {
+  if (row.kind !== "array") return shown(row, quoted);
+  const e: Ref<Expr | undefined> = row.elements[at];
+  if (e === undefined) return undefined;
+  return shown(e, quoted);
+}
+
+function hasProperty(row: Ref<Expr>, key: string): boolean {
+  if (row.kind !== "object") return false;
+  for (const p of row.props) if (p.kind === "property" && p.key === key) return true;
+  return false;
+}
+
+// An object case's property, quoted as Jest's pretty-format shows it.
+function propertyShown(row: Ref<Expr>, key: string): string | undefined {
+  if (row.kind !== "object") return undefined;
+  for (const p of row.props) if (p.kind === "property" && p.key === key) return shown(p.value, true);
+  return undefined;
+}
+
+// A literal as a test name shows it, a string quoted when `quoted`; undefined for anything else.
+function shown(e: Ref<Expr>, quoted: boolean): string | undefined {
+  if (e.kind === "string") return quoted ? JSON.stringify(e.value) : e.value;
+  if (e.kind === "template" && e.exprs.length === 0) return quoted ? JSON.stringify(e.quasis[0]!) : e.quasis[0]!;
+  if (e.kind === "int") return String(e.value);
+  if (e.kind === "bigint") return `${String(e.value)}n`;
+  if (e.kind === "float") return String(e.value);
+  if (e.kind === "bool") return e.value ? "true" : "false";
+  if (e.kind === "null") return "null";
+  if (e.kind === "unary" && e.op === "-" && (e.operand.kind === "int" || e.operand.kind === "float" || e.operand.kind === "bigint")) {
+    const v = shown(e.operand, quoted);
+    return v === undefined ? undefined : `-${v!}`;
+  }
+  if (e.kind === "array") {
+    let parts: string[] = [];
+    for (const x of e.elements) {
+      if (x === undefined) return undefined;
+      const v = shown(x, true);
+      if (v === undefined) return undefined;
+      parts.push(v!);
+    }
+    return `[${parts.join(", ")}]`;
+  }
+  if (e.kind === "object") {
+    let parts: string[] = [];
+    for (const p of e.props) {
+      if (p.kind !== "property") return undefined;
+      const v = shown(p.value, true);
+      if (v === undefined) return undefined;
+      const key: Ref<PropertyName> = p.key;
+      if (typeof key !== "string") return undefined;
+      parts.push(`${JSON.stringify(key)}: ${v!}`);
+    }
+    return `{${parts.join(", ")}}`;
+  }
+  return undefined;
 }
 
 // Whether `e` is an arrow or a function that isn't a generator, each of whose parameters is a
@@ -90,7 +262,7 @@ export function testNamesIn(path: string): string[] | undefined {
   try {
     for (const s of parse(readFileSync(path, "utf8"), ids)) {
       const found = testOf(s);
-      if (found !== undefined) names.push(found.name);
+      if (found !== undefined) for (const name of found.names) names.push(name);
     }
   } catch (e) {
     return undefined;
@@ -151,7 +323,7 @@ export function stripTests(loaded: Mut<Loaded>) {
     const m: Mut<Module> = loaded.modules[at]!;
     // Every statement is looked at before any moves, so a refusal leaves the file as it was.
     let tests: boolean[] = [];
-    for (const s of m.statements) tests.push(testOf(s) !== undefined);
+    for (const s of m.statements) tests.push(testOf(s) !== undefined || hookOf(s) !== undefined);
     if (!tests.includes(true)) continue;
     let kept: Stmt[] = [];
     m.statements.reverse();
@@ -172,6 +344,8 @@ function testSymbol(name: string): string {
 // Turns each test of the files at `paths`, in that order, into a function of its own file,
 // `test "name"`, which no program can write. A test's function throws Error, so a body may throw,
 // and is async when the body is. Names are unique across the files; a second use of one is refused.
+// In a file with hooks, each test is lifted as `test "name" body` and `test "name"` runs it between
+// the hooks, async when it or any hook is.
 /** @throws {CompileError | Error} */
 // With `docs`, each ```fsh example in a file's doc comments is a test too, run in that file.
 export function liftTests(compilation: Mut<Compilation>, modules: Mut<Module[]>, paths: Ref<string[]>, docs = false): Test[] {
@@ -181,38 +355,67 @@ export function liftTests(compilation: Mut<Compilation>, modules: Mut<Module[]>,
     if (at < 0) continue;
     const module: Mut<Module> = modules[at as usize]!;
     // Each file's tests are named before any statement moves, so a refusal leaves the file as it was.
-    let symbols: (string | undefined)[] = [];
+    // A statement that isn't a test has no symbols; a `test.each` has one per case.
+    let symbols: string[][] = [];
     let properties: boolean[] = [];
+    let eaches: boolean[] = [];
+    let asyncs: boolean[] = [];
+    // A statement's hook function, or "" when it isn't a hook.
+    let hookSymbols: string[] = [];
+    let hooks: Hook[] = [];
+    const first = tests.length;
     for (const s of module.statements) {
       const found = testOf(s);
-      if (found === undefined) {
-        symbols.push(undefined);
-        properties.push(false);
-        continue;
+      const hook = found === undefined ? hookOf(s) : undefined;
+      let made: string[] = [];
+      properties.push(found !== undefined && found.property);
+      eaches.push(found !== undefined && found.each);
+      asyncs.push(found !== undefined && found.async);
+      if (hook !== undefined) {
+        const symbol = `hook ${hook.kind} ${hooks.length}`;
+        compilation.names.madeUp.set(symbol, `the '${hook.kind}' hook`);
+        hooks.push({ kind: hook.kind, symbol, async: hook.async });
+        hookSymbols.push(symbol);
+      } else hookSymbols.push("");
+      if (found !== undefined) {
+        for (const name of found.names) {
+          const twin = tests.find((t) => t.name === name);
+          if (twin !== undefined) throw new CompileError("E1106", `there is already a test named '${name}' in '${twin.module.file}'; give each test a name of its own`, found.start, found.end);
+          tests.push({ name, module: { file: module.file, path: module.path }, index: tests.length, async: found.async, timeout: found.timeout });
+          const symbol = testSymbol(name);
+          compilation.names.madeUp.set(symbol, `the test '${name}'`);
+          compilation.names.madeUp.set(`${symbol} body`, `the test '${name}'`);
+          made.push(symbol);
+        }
       }
-      properties.push(found.property);
-      const name = found.name;
-      const twin = tests.find((t) => t.name === name);
-      if (twin !== undefined) throw new CompileError("E1106", `there is already a test named '${name}' in '${twin.module.file}'; give each test a name of its own`, found.start, found.end);
-      tests.push({ name, module: { file: module.file, path: module.path }, index: tests.length, async: found.async, timeout: found.timeout });
-      const symbol = testSymbol(name);
-      compilation.names.madeUp.set(symbol, `the test '${name}'`);
-      symbols.push(symbol);
+      symbols.push(made);
     }
+    if (hooks.some((h) => h.async)) for (let k = first; k < tests.length; k++) tests[k]!.async = true;
     const aliases = aliasesOf(module.statements);
     let statements: Stmt[] = [];
     let i: usize = 0;
     while (module.statements.length > 0) {
       const s = module.statements.shift()!;
-      const symbol = symbols[i];
+      const made: Ref<string[]> = symbols[i]!;
       const property = properties[i]!;
+      const each = eaches[i]!;
+      const hookSymbol = hookSymbols[i]!;
+      const innerAsync = asyncs[i]!;
       i++;
-      if (symbol === undefined) statements.push(s);
-      else if (property) {
+      const span: Span = { start: s.start, end: s.end };
+      const inner: string[] = hooks.length === 0 ? made.clone() : made.map((m) => `${m} body`);
+      if (hookSymbol !== "") statements.push(liftedTest(compilation.ids, hookSymbol, s));
+      else if (made.length === 0) statements.push(s);
+      else if (each) {
+        let cases = liftedCases(compilation.ids, inner, s);
+        while (cases.length > 0) statements.push(cases.shift()!);
+      } else if (property) {
+        const symbol = made[0]!;
         const at = tests.findIndex((t) => testSymbol(t.name) === symbol);
-        let lifted = liftedProperty(compilation.ids, symbol, s, { k: at as usize, n: 0, src: module.src, base: module.base, aliases: aliases.clone(), out: [], seen: new Set<string>() });
+        let lifted = liftedProperty(compilation.ids, inner[0]!, s, { k: at as usize, n: 0, src: module.src, base: module.base, aliases: aliases.clone(), out: [], seen: new Set<string>() });
         while (lifted.length > 0) statements.push(lifted.shift()!);
-      } else statements.push(liftedTest(compilation.ids, symbol, s));
+      } else statements.push(liftedTest(compilation.ids, inner[0]!, s));
+      if (hooks.length > 0) for (let k: usize = 0; k < made.length; k++) statements.push(hookedTest(compilation.ids, made[k]!, inner[k]!, innerAsync, hooks, span));
     }
     if (docs) {
       const comments = parseWithComments(module.src, compilation.ids).comments;
@@ -228,6 +431,46 @@ export function liftTests(compilation: Mut<Compilation>, modules: Mut<Module[]>,
     module.statements = statements;
   }
   return tests;
+}
+
+// The function `symbol` running the test lifted as `inner` between its file's hooks: each `beforeAll`
+// then each `beforeEach`, in declaration order, then the test, then each `afterEach` and each
+// `afterAll`. As jest-circus runs them, a before hook that throws skips the rest and the test, every
+// after hook runs whatever threw before it, and the first error is thrown again. `await` can't sit
+// in a `try` with a `finally`, so each step catches into `failed` instead.
+/** @throws {CompileError | Error} */
+function hookedTest(ids: Mut<Ids>, symbol: string, inner: string, innerAsync: boolean, hooks: Ref<Hook[]>, at: Ref<Span>): Func {
+  const async = innerAsync || hooks.some((h) => h.async);
+  let names = new Map<string, string>();
+  names.set("__body", inner);
+  const call = (name: string, awaited: boolean): string => `${awaited ? "await " : ""}${name}();`;
+  let before: string[] = [];
+  let after: string[] = [];
+  for (const kind of HOOKS) {
+    for (let k: usize = 0; k < hooks.length; k++) {
+      const h: Ref<Hook> = hooks[k]!;
+      if (h.kind !== kind) continue;
+      names.set(`__hook${k}`, h.symbol);
+      const line = call(`__hook${k}`, h.async);
+      if (kind.startsWith("before")) before.push(`    ${line}\n`);
+      else after.push(`  try {\n    ${line}\n  } catch (e) {\n    if (failed === undefined) failed = e;\n  }\n`);
+    }
+  }
+  const text = `${async ? "async " : ""}function __test(): ${async ? "Promise<void>" : "void"} throws Error {
+  let failed: Error | undefined = undefined;
+  try {
+${before.join("")}    ${call("__body", innerAsync)}
+  } catch (e) {
+    failed = e;
+  }
+${after.join("")}  if (failed !== undefined) throw failed!;
+}
+`;
+  let parsed = parse(text, ids);
+  renameIn(ids, parsed, (name) => names.get(name));
+  const made = parsed.shift();
+  if (made === undefined || made.kind !== "function") throw new Error("internal error: a hooked test's function didn't parse as one");
+  return { ...respanFunc(made, at), name: symbol };
 }
 
 // A doc example's `test(...)` statement, its code at its offsets in the file at `base`.
@@ -248,7 +491,7 @@ function exampleStatement(ids: Mut<Ids>, e: Ref<Example>, base: usize): Stmt {
 
 // The function a test's statement becomes, `testOf` having found it to be one.
 /** @throws {CompileError | Error} */
-function liftedTest(ids: Mut<Ids>, name: string, s: Stmt): Func {
+export function liftedTest(ids: Mut<Ids>, name: string, s: Stmt): Func {
   const at: Span = { start: s.start, end: s.end };
   let call = s;
   if (call.kind === "expr" && call.expr.kind === "call") {
@@ -262,19 +505,66 @@ function liftedTest(ids: Mut<Ids>, name: string, s: Stmt): Func {
 
 /** @throws {CompileError | Error} */
 function lifted(ids: Mut<Ids>, name: string, body: Body, at: Ref<Span>): Func {
-  let parsed = parse(`${body.async ? "async " : ""}function f(): ${body.async ? "Promise<void>" : "void"} throws Error {}`, ids);
+  const async = body.async;
+  const statements = bodyStatements(ids, body);
+  return liftedBody(ids, name, async, statements, at);
+}
+
+/** @throws {CompileError | Error} */
+function liftedBody(ids: Mut<Ids>, name: string, async: boolean, statements: Stmt[], at: Ref<Span>): Func {
+  let parsed = parse(`${async ? "async " : ""}function f(): ${async ? "Promise<void>" : "void"} throws Error {}`, ids);
   const made = parsed.shift();
   if (made === undefined || made.kind !== "function") throw new Error("internal error: a test's function didn't parse as one");
   const placed = respanFunc(made, at);
-  let statements: Stmt[] = [];
-  if (body.kind === "function") statements = body.body;
-  else if (Array.isArray(body.body)) statements = body.body;
-  else {
-    const start = body.body.start;
-    const end = body.body.end;
-    statements = [{ id: nextId(ids), kind: "expr", expr: body.body, start, end }];
-  }
   return { ...placed, id: nextId(ids), name, body: statements };
+}
+
+// The functions a `test.each` statement becomes, `testOf` having found it to be one: one per case,
+// named by `symbols` in order, each a fresh copy of the body, since node ids key the checker's
+// tables, after a `const` binding each parameter to the case's value or its default.
+/** @throws {CompileError | Error} */
+function liftedCases(ids: Mut<Ids>, symbols: Ref<string[]>, s: Stmt): Func[] {
+  const at: Span = { start: s.start, end: s.end };
+  if (s.kind !== "expr" || s.expr.kind !== "call" || s.expr.callee.kind !== "call") throw new Error("internal error: a parameterized test is no longer a call of 'test.each'");
+  let call = s.expr;
+  if (call.args.length === 3) call.args.pop();
+  const body = call.args.pop();
+  const table = call.callee.kind === "call" ? call.callee.args.pop() : undefined;
+  if (body === undefined || (body.kind !== "arrow" && body.kind !== "function") || table === undefined || table.kind !== "array") throw new Error("internal error: a parameterized test has no body or no cases");
+  let rows = table.elements;
+  rows.reverse();
+  let out: Func[] = [];
+  let k: usize = 0;
+  while (rows.length > 0) {
+    const row = rows.pop()!;
+    const fresh = renumberExpr(cloneExpr(body), () => nextId(ids));
+    out.push(liftedCase(ids, symbols[k]!, fresh, row, at));
+    k++;
+  }
+  return out;
+}
+
+/** @throws {CompileError | Error} */
+function liftedCase(ids: Mut<Ids>, name: string, body: Expr, row: Expr, at: Ref<Span>): Func {
+  if (body.kind !== "arrow" && body.kind !== "function") throw new Error("internal error: a parameterized test has no body");
+  let values: Expr[] = [];
+  if (row.kind === "array") {
+    let elements = row.elements;
+    elements.reverse();
+    while (elements.length > 0) values.push(elements.pop()!);
+  } else values.push(row);
+  values.reverse();
+  let statements: Stmt[] = [];
+  for (const p of body.params) {
+    let init: Expr | undefined = values.pop();
+    if (init === undefined && p.default !== undefined) init = cloneExpr(p.default!);
+    const type = p.type === undefined ? undefined : cloneTypeNode(p.type!);
+    statements.push({ id: nextId(ids), kind: "let", keyword: "const", declarations: [{ id: nextId(ids), target: clonePattern(p.pattern), type, init, start: p.start, end: p.end }], start: p.start, end: p.end });
+  }
+  const async = body.async;
+  let own = bodyStatements(ids, body);
+  while (own.length > 0) statements.push(own.shift()!);
+  return liftedBody(ids, name, async, statements, at);
 }
 
 // A file's top-level type aliases without type parameters, which a property's parameter may name.
@@ -528,11 +818,16 @@ export const LIMIT: usize = 10_000;
 // failing in some runs and passing in others reported as flaky. `failed`, from `--failed`, runs only
 // the tests that failed when they last ran, as the package's test cache keeps them. With
 // `failOnSkip`, from `--fail-on-skip`, a test that skipped itself fails the run, so a CI job missing
-// a tool its tests need can't pass.
-export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean; showOutput: boolean; coverage?: Reporter; repeat: usize; failed: boolean; failOnSkip: boolean; shard?: { index: usize; count: usize } };
+// a tool its tests need can't pass. With `update`, from `--update`, each snapshot a test matches is
+// stored as it received it rather than compared.
+export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean; showOutput: boolean; coverage?: Reporter; repeat: usize; failed: boolean; failOnSkip: boolean; update: boolean; shard?: { index: usize; count: usize } };
 
 // Where the tests of a coverage build at `binary` leave their counts, one file per process.
 export const profilesOf = (binary: string): string => join(dirname(binary), "profiles");
+
+// Where each test of the build at `binary` finds its stored snapshots and leaves those it received,
+// in a directory named by its index.
+export const snapshotsOf = (binary: string): string => join(dirname(binary), "snapshots");
 
 // `skip` is why a test that called `skip` skipped itself; it counts as neither passed nor failed.
 export type Outcome = { passed: boolean; output: string; skip?: string };
@@ -563,17 +858,17 @@ type Event = { kind: "exit"; at: usize; code: i64 } | { kind: "timeout"; at: usi
 
 // Starts `test` in a process group of its own, noted in `running`, its output read as it runs.
 /** @throws {IoError} */
-function started(running: Mut<Set<i32>>, binary: string, test: Ref<Test>, cwd: string, at: usize, timeout: usize, seed: u64 | undefined, propSeed: u64 | undefined, counted: boolean): Running {
-  const child = (() => {
-    if (seed === undefined && propSeed === undefined && !counted) return Bun.spawn([binary, String(test.index)], { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
-    let env: { [name: string]: string } = {};
-    for (const [k, v] of Object.entries(process.env)) env[k] = v;
-    if (seed !== undefined) env["FISH_SIM_SEED"] = String(seed!);
-    if (propSeed !== undefined) env["FISH_PROP_SEED"] = String(propSeed!);
-    // Clang's profile runtime writes the counts where this says, `%p` its process id.
-    if (counted) env["LLVM_PROFILE_FILE"] = join(profilesOf(binary), "%p.profraw");
-    return Bun.spawn([binary, String(test.index)], { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
-  })();
+function started(running: Mut<Set<i32>>, binary: string, test: Ref<Test>, cwd: string, at: usize, timeout: usize, seed: u64 | undefined, propSeed: u64 | undefined, counted: boolean, update: boolean): Running {
+  let env: { [name: string]: string } = {};
+  // A run inside a test run doesn't update its snapshots unless told to itself.
+  for (const [k, v] of Object.entries(process.env)) if (k !== "FISH_SNAPSHOT_UPDATE") env[k] = v;
+  env["FISH_SNAPSHOT_DIR"] = join(snapshotsOf(binary), String(test.index));
+  if (update) env["FISH_SNAPSHOT_UPDATE"] = "1";
+  if (seed !== undefined) env["FISH_SIM_SEED"] = String(seed!);
+  if (propSeed !== undefined) env["FISH_PROP_SEED"] = String(propSeed!);
+  // Clang's profile runtime writes the counts where this says, `%p` its process id.
+  if (counted) env["LLVM_PROFILE_FILE"] = join(profilesOf(binary), "%p.profraw");
+  const child = Bun.spawn([binary, String(test.index)], { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
   const group = child.pid as i32;
   running.add(group);
   const output: Promise<[string, string]> = outputOf(new Response(child.stdout), new Response(child.stderr));
@@ -632,7 +927,7 @@ function shownLimit(ms: usize): string {
 
 // The run's defaults: the standard limit, and a test per core.
 export function runDefaults(): RunOptions {
-  return { timeout: LIMIT, jobs: availableParallelism() as usize, sim: false, seed: 1 as u64, seeds: 1, docs: true, interpret: false, showOutput: false, repeat: 1, failed: false, failOnSkip: false };
+  return { timeout: LIMIT, jobs: availableParallelism() as usize, sim: false, seed: 1 as u64, seeds: 1, docs: true, interpret: false, showOutput: false, repeat: 1, failed: false, failOnSkip: false, update: false };
 }
 
 // The exit status of a test that called `skip(reason)`, as Automake's test drivers read it.
@@ -702,7 +997,7 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
       if (done[at] !== undefined) continue;
       try {
         // Started before the push, so `flight` is lent to it only once nothing can throw.
-        const r = started(running, binary, tests[c.testAt]!, cwd, at, options.timeout, c.seed, options.propSeed, options.coverage !== undefined);
+        const r = started(running, binary, tests[c.testAt]!, cwd, at, options.timeout, c.seed, options.propSeed, options.coverage !== undefined, options.update);
         flight.push(r);
       } catch (e) {
         done[at] = { passed: false, output: `the test couldn't be run: ${e instanceof Error ? e.message : (e as IoError).message}\n` };

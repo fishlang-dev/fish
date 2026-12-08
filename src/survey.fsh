@@ -84,7 +84,7 @@ const RULES: Rule[] = [
   { id: "genericFunctionsHeld", action: "unsupported", title: "generic function types held in class fields, arrays or unions, which would box a family of functions" },
   { id: "classForms", action: "unsupported", title: "abstract fields, and '#x in obj' checks" },
   { id: "tagged", action: "guided", title: "tagged templates: a Fish tag takes its strings as 'comptime strings: TemplateStringsArray', so its code over them runs while compiling" },
-  { id: "process", action: "unsupported", title: "process members besides argv, env, exit, platform, arch, execPath, cwd, chdir, on, once, kill, pid, stdout.write and stderr.write, and writes to process.env" },
+  { id: "process", action: "unsupported", title: "process members besides argv, env, exit, platform, arch, execPath, cwd, chdir, on, once, kill, pid, stdout.write, stderr.write and their isTTY, and process.env changed other than by = or delete" },
   { id: "bunGlobals", action: "unsupported", title: "Bun members besides file, stdin, write, env, argv, sleep, sleepSync, which, spawn, spawnSync, serve and version" },
   { id: "importMeta", action: "unsupported", title: "import.meta besides its path, file, dir, url, main, dirname and filename members" },
   { id: "timerForms", action: "unsupported", title: "setImmediate, unref on a timer, and more than two arguments passed on to a timer's function" },
@@ -250,18 +250,18 @@ const BUILTINS = new Map<string, Equivalent>([
   // `fetch` and `serve` are the client and the server, but importing `http` itself needs its shim.
   ["http", PLANNED("node:http server shim")], ["console", PLANNED("The rest of console")],
   ["test", PLANNED("Jest-style test API")], ["sqlite", STD("std:sqlite's Database, each call awaited")],
-  ["fs/promises", STD("std:fs/promises, for readFile, writeFile, readdir with withFileTypes and recursive, mkdir, rm, rename, copyFile, cp, open, access, utimes, lutimes, chmod, symlink, link, readlink, realpath and watch")], ["fs", STD("std:fs, for readFileSync, writeFileSync, existsSync, statSync and lstatSync with throwIfNoEntry, readdirSync with withFileTypes and recursive, realpathSync, mkdtempSync, rmSync, mkdirSync, renameSync, copyFileSync, cpSync with recursive, force, errorOnExist and preserveTimestamps, unlinkSync, accessSync, utimesSync, lutimesSync, chmodSync, symlinkSync, linkSync, readlinkSync, openSync, readSync, writeSync, closeSync, fstatSync, ftruncateSync, fchmodSync, fsyncSync, fdatasyncSync and constants with the open flags")], ["util", STD("util, for format, inspect, isDeepStrictEqual, parseArgs and stripVTControlCharacters")], ["path", STD("path, for join, dirname, basename, extname, resolve, relative, normalize, isAbsolute, parse, format and matchesGlob")], ["crypto", STD("crypto, for createHash, createHmac, randomBytes, randomUUID, getRandomValues and hash")],
+  ["fs/promises", STD("std:fs/promises, for readFile, writeFile, writeFileAtomic, readdir with withFileTypes and recursive, mkdir, rm, rename, copyFile, cp, open, mkdtemp, mkdtempDisposable, access, utimes, lutimes, chmod, symlink, link, readlink, realpath, watch and glob with cwd and exclude patterns")], ["fs", STD("std:fs, for readFileSync, writeFileSync, writeFileAtomicSync, existsSync, statSync and lstatSync with throwIfNoEntry, readdirSync with withFileTypes and recursive, realpathSync, mkdtempSync, mkdtempDisposableSync, tempFile, rmSync, mkdirSync, renameSync, copyFileSync, cpSync with recursive, force, errorOnExist and preserveTimestamps, unlinkSync, accessSync, utimesSync, lutimesSync, chmodSync, symlinkSync, linkSync, readlinkSync, openSync, readSync, writeSync, closeSync, fstatSync, ftruncateSync, fchmodSync, fsyncSync, fdatasyncSync and constants with the open flags")], ["util", STD("util, for format, inspect, isDeepStrictEqual, parseArgs, stripVTControlCharacters and styleText")], ["path", STD("path, for join, dirname, basename, extname, resolve, relative, normalize, isAbsolute, parse, format and matchesGlob")], ["crypto", STD("crypto, for createHash, createHmac, randomBytes, randomUUID, randomUUIDv7, getRandomValues, hash, timingSafeEqual, encrypt, decrypt, generateKeyPairSync, createPrivateKey, createPublicKey, sign, verify, pbkdf2, pbkdf2Sync, hkdf and hkdfSync")],
   // fetch and serve speak HTTPS and HTTP/2, but importing `https` or `http2` needs the same shim
   // as `http`, and `tls` Node's own connect and its sockets with events.
   ["https", PLANNED("node:http server shim")], ["tls", PLANNED("node:tls")], ["http2", PLANNED("node:http server shim")], ["child_process", STD("std:child_process, for spawnSync, execFileSync and execSync")],
   ["events", PLANNED("EventTarget and EventEmitter")], ["url", STD("std:url, for fileURLToPath and pathToFileURL")], ["querystring", PLANNED("node:querystring")],
-  ["os", STD("std:os, for hostname, tmpdir, homedir, platform, availableParallelism, constants, devNull, endianness and loadavg")], ["zlib", STD("std:zlib, for gzipSync, gunzipSync, deflateSync, inflateSync, deflateRawSync, inflateRawSync, unzipSync, brotliCompressSync and brotliDecompressSync, and those nine as promises")], ["stream", STD("ReadableStream and WritableStream, as globals")],
+  ["os", STD("std:os, for hostname, tmpdir, homedir, platform, availableParallelism, constants, devNull, endianness and loadavg")], ["zlib", STD("std:zlib, for gzipSync, gunzipSync, deflateSync, inflateSync, deflateRawSync, inflateRawSync, unzipSync, brotliCompressSync and brotliDecompressSync, and those nine as promises, and crc32")], ["stream", STD("ReadableStream and WritableStream, as globals")],
   ["buffer", STD("Buffer, for from, alloc, allocUnsafe, concat, byteLength, compare, equals, toString, indexOf and includes of text, write, copy, swap16, swap32 and swap64, and the fixed-width read and write methods")], ["assert", STD("std:assert, for the default export and ok")], ["timers", STD("the setTimeout and setInterval globals")],
   // `dns` isn't here: connect and fetch look host names up, but no plan item gives `dns.lookup`.
   // `buffer` is the Buffer global; its methods std lacks, such as `readUIntBE`, are found by name.
   // `crypto` is more than std's random functions and one-shot hashes: an import of only those is portable.
   ["readline", STD("the readLine global and std:stdin, for lines, text and bytes")], ["dgram", STD("UdpSocket")],
-  ["process", STD("std:process, for argv, env, exit, platform, arch, execPath, cwd, chdir, pid, on, once, kill, signals, stdout.write and stderr.write")], ["perf_hooks", STD("the global performance, for now()")],
+  ["process", STD("std:process, for argv, env, exit, platform, arch, execPath, cwd, chdir, pid, on, once, kill, signals, stdout.write, stderr.write and their isTTY")], ["perf_hooks", STD("the global performance, for now()")],
   ["async_hooks", PLANNED("Task-local context")], ["tty", PLANNED("Terminal detection and styled text")],
 ]);
 const FEATURES = features();
@@ -410,7 +410,7 @@ type Loop = { at: usize; array: boolean; name: string | undefined };
 // Object.keys, which Fish takes (any other use of it, it doesn't), `statements` the destructuring
 // and `??=` assignments written as statements of their own, `metaRead` the `import.meta` nodes whose
 // member is read, `heads` the declarations heading a loop, and `writes` the `process.stdout` and
-// `process.stderr` nodes whose `write` is read.
+// `process.stderr` nodes whose `write` or `isTTY` is read.
 type Scan = {
   path: string; hits: Hit[]; ownBun: boolean; wholes: Map<string, Whole>; exports: Map<string, Set<string>>;
   envKeys: Set<usize>; statements: Set<usize>; metaRead: Set<usize>; heads: Set<usize>; writes: Set<usize>;
@@ -517,7 +517,7 @@ function identName(e: Ref<Expr>): string | undefined {
   return e.kind === "ident" ? e.name : undefined;
 }
 
-// `process.env.X` or `process.env[k]`, which Fish reads but doesn't yet write.
+// `process.env.X` or `process.env[k]`, which Fish reads, sets with `=` and deletes.
 function envEntry(e: Ref<Expr>): boolean {
   if (e.kind !== "member" && e.kind !== "index") return false;
   const o: Ref<Expr> = e.object;
@@ -530,9 +530,9 @@ function processEnv(e: Ref<Expr>): boolean {
 
 const literalString = (e: Ref<Expr>): boolean => e.kind === "string" || (e.kind === "template" && e.exprs.length === 0);
 // The members of Bun's global that std's Bun module has.
-const BUN_MEMBERS = ["file", "stdin", "write", "env", "argv", "sleep", "sleepSync", "which", "spawn", "spawnSync", "serve", "version"];
-const PROCESS_MEMBERS = ["argv", "env", "exit", "platform", "arch", "execPath", "cwd", "chdir", "on", "once", "kill", "pid"];
-// The process members Fish takes only for their write, as in `process.stdout.write(text)`.
+const BUN_MEMBERS = ["file", "stdin", "write", "env", "argv", "sleep", "sleepSync", "which", "spawn", "spawnSync", "serve", "version", "hash", "randomUUIDv7"];
+const PROCESS_MEMBERS = ["argv", "env", "exit", "platform", "arch", "execPath", "cwd", "chdir", "on", "once", "kill", "pid", "ppid", "uptime", "memoryUsage", "resourceUsage", "getResourceLimit", "setResourceLimit", "setUser"];
+// The process members Fish takes only for their write and isTTY, as in `process.stdout.write(text)`.
 const STREAMS = ["stdout", "stderr"];
 // The array methods that give a new array, as in `for await (const r of urls.map(fetch))`.
 const ARRAY_MAKERS = new Set(["map", "filter", "slice", "concat", "flat", "flatMap", "toSorted", "toReversed", "toSpliced", "with"]);
@@ -560,10 +560,11 @@ function exprRules(e: Ref<Expr>, s: Mut<Scan>) {
   } else if (e.kind === "member") memberRules(e, s);
   else if (e.kind === "meta") {
     if (e.name === "import.meta" && !s.metaRead.has(e.id)) note(s, "importMeta", e.start);
-  } else if (e.kind === "unary") {
-    if (e.op === "delete" && envEntry(e.operand)) note(s, "process", e.start);
+  } else if (e.kind === "object") {
+    // `{ ...process.env, NAME: value }` copies the environment.
+    for (const p of e.props) if (p.kind === "spread" && processEnv(p.value)) s.envKeys.add(p.value.id);
   } else if (e.kind === "assign") {
-    if (envEntry(e.target)) note(s, "process", e.start);
+    if (envEntry(e.target) && e.op !== "=") note(s, "process", e.start);
     if (e.op === "??=" && !s.statements.has(e.id)) note(s, "nullishAssignment", e.start);
   } else if (e.kind === "update") {
     if (envEntry(e.operand)) note(s, "process", e.start);
@@ -620,7 +621,7 @@ function callRules(e: Ref<Extract<Expr, { kind: "call" }>>, s: Mut<Scan>) {
 
 function memberRules(e: Ref<Extract<Expr, { kind: "member" }>>, s: Mut<Scan>) {
   const object: Ref<Expr> = e.object;
-  if (e.name === "write" && object.kind === "member" && named(object.object, "process") && STREAMS.includes(object.name)) s.writes.add(object.id);
+  if ((e.name === "write" || e.name === "isTTY") && object.kind === "member" && named(object.object, "process") && STREAMS.includes(object.name)) s.writes.add(object.id);
   if (named(object, "process") && !PROCESS_MEMBERS.includes(e.name) && !(STREAMS.includes(e.name) && s.writes.has(e.id))) note(s, "process", e.start);
   if (named(object, "process") && e.name === "env" && !s.envKeys.has(e.id)) note(s, "process", e.start);
   if (!s.ownBun && named(object, "Bun") && !BUN_MEMBERS.includes(e.name)) note(s, "bunGlobals", e.start);

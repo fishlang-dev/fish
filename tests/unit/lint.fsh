@@ -77,20 +77,25 @@ test("a TS-compat package's hits are reported in file and position order, then c
   done(top);
 });
 
-test("a clean TS-compat file exits 0, and a native one named is said to have nothing to lint", () => {
+test("a clean TS-compat file exits 0, as does a native one owning nothing needlessly, and an rc one named is said to have nothing to lint", () => {
   const top = fresh();
-  const files = dir(top, "clean", [["done.fsh", "// @fish-edition ts-compat\nconst n = 1;\n"], ["native.fsh", "const s = Symbol();\n"]]);
+  const files = dir(top, "clean", [
+    ["done.fsh", "// @fish-edition ts-compat\nconst n = 1;\n"],
+    ["native.fsh", "function main() {\n  console.log(1);\n}\n"],
+    ["counted.fsh", "// @fish-edition rc\nconst s = Symbol();\n"],
+  ]);
   ran(lint(files, ["done.fsh"]), 0, "0 to change in 0 files\n", "", "lint done.fsh");
-  ran(lint(files, ["native.fsh"]), 0, "fishc lint: 'native.fsh' is in the native edition, so there's nothing to lint\n0 to change in 0 files\n", "", "lint native.fsh");
+  ran(lint(files, ["native.fsh"]), 0, "0 to change in 0 files\n", "", "lint native.fsh");
+  ran(lint(files, ["counted.fsh"]), 0, "fishc lint: 'counted.fsh' is in the rc edition, so there's nothing to lint\n0 to change in 0 files\n", "", "lint counted.fsh");
   done(top);
 });
 
-test("directories and the package are searched as fishc fmt searches them, skipping native files found there", () => {
+test("directories and the package are searched as fishc fmt searches them, native files found there linted for ownership", () => {
   const top = fresh();
   const pkg = dir(top, "searched", [
     ["fish.toml", compat()],
     ["src/deep/one.fsh", 'eval("1");\n'],
-    ["src/native.fsh", "// @fish-edition native\nconst s = Symbol();\n"],
+    ["src/native.fsh", "// @fish-edition native\nexport function n(): i64 {\n  return 1;\n}\n"],
     ["target/out.fsh", 'eval("2");\n'],
     ["node_modules/dep/x.fsh", 'eval("3");\n'],
     [".hidden/x.fsh", 'eval("4");\n'],
@@ -401,5 +406,103 @@ test("--json prints the hits as one JSON object, and every other line on stderr"
   assert(fixed.code === 0, `--json --fix: exit code ${fixed.code}`);
   same(fixed.err, "fixed 1 in src/main.fsh\n", "--json --fix's stderr");
   assert(fixed.out.includes('"hits": []') && fixed.out.includes('"files": 0'), `--json --fix's stdout: ${fixed.out}`);
+  done(top);
+});
+
+// A native program with one clone moved where its original isn't used again, one moved where it
+// is, one only read, a 'Mut' parameter nothing changes through beside one something does, and a
+// loop over a clone of an array it only reads.
+function owning(): string {
+  return [
+    "function take(s: i64[]): usize {",
+    "  return s.length;",
+    "}",
+    "",
+    "function count(s: Ref<i64[]>): usize {",
+    "  return s.length;",
+    "}",
+    "",
+    "function total(xs: Mut<i64[]>): usize {",
+    "  return xs.length;",
+    "}",
+    "",
+    "function grow(xs: Mut<i64[]>): void {",
+    "  xs.push(1);",
+    "}",
+    "",
+    "function main() {",
+    "  const a = [1, 2];",
+    "  console.log(take(a.clone()));",
+    "  const b = [3];",
+    "  console.log(take(b.clone()));",
+    "  console.log(b.length);",
+    "  const c = [4];",
+    "  console.log(count(c.clone()));",
+    "  console.log(c.length);",
+    "  let d = [5];",
+    "  grow(d);",
+    "  console.log(total(d));",
+    "  const names = [6, 7];",
+    "  for (const n of names.clone()) console.log(n);",
+    "  console.log(names.length);",
+    "}",
+    "",
+  ].join("\n");
+}
+
+test("native files are linted for needless clones and mutable borrows, each checked to still compile without them", () => {
+  const top = fresh();
+  const at = dir(top, "owning", [["main.fsh", owning()]]);
+  const run = lint(at, ["main.fsh"]);
+  assert(run.code === 1, `exit code ${run.code}: ${run.err}`);
+  same(run.err, "", "stderr");
+  same(
+    linesOf(run.out, (l) => l.startsWith("main.fsh:")),
+    [
+      "main.fsh:9:20: auto O2: nothing changes through this parameter, so it needn't be a mutable borrow; take it as a 'Ref', as 'fishc lint --fix' does",
+      "main.fsh:19:20: auto O1: 'a' isn't needed after this, or the copy is only read, so the clone is needless; use 'a' itself, as 'fishc lint --fix' does",
+      "main.fsh:21:20: auto O1: 'b' isn't needed after this, or the copy is only read, so the clone is needless; use 'b' itself, as 'fishc lint --fix' does",
+      "main.fsh:24:21: auto O1: 'c' isn't needed after this, or the copy is only read, so the clone is needless; use 'c' itself, as 'fishc lint --fix' does",
+      "main.fsh:30:19: auto O3: the loop only reads 'names', so it needn't loop over a clone; loop over 'names' itself, as 'fishc lint --fix' does",
+    ].join("\n"),
+    "the hits",
+  );
+  assert(run.out.includes(" 19 |   console.log(take(a.clone()));\n    |                    ^^^^^^^^^\n"), `the O1 underline: ${run.out}`);
+  assert(run.out.endsWith("5 to change in 1 file\n"), `stdout: ${run.out}`);
+  ran(lint(at, ["main.fsh", "--fix"]), 0, "fixed 5 in main.fsh\n0 to change in 0 files\n", "", "lint main.fsh --fix");
+  const fixed = owning().replace("total(xs: Mut", "total(xs: Ref").replace("take(a.clone())", "take(a)").replace("take(b.clone())", "take(b)").replace("count(c.clone())", "count(c)").replace("of names.clone()", "of names");
+  same(read(join(at, "main.fsh")), fixed, "main.fsh, fixed");
+  ran(lint(at, ["main.fsh"]), 0, "0 to change in 0 files\n", "", "lint main.fsh after --fix");
+  done(top);
+});
+
+test("--rule picks among the ownership rules, and --json carries their hits", () => {
+  const top = fresh();
+  const at = dir(top, "owning-rules", [["main.fsh", owning()]]);
+  const run = lint(at, ["main.fsh", "--rule", "O2"]);
+  assert(run.code === 1, `exit code ${run.code}: ${run.err}`);
+  same(linesOf(run.out, (l) => l.startsWith("main.fsh:")), "main.fsh:9:20: auto O2: nothing changes through this parameter, so it needn't be a mutable borrow; take it as a 'Ref', as 'fishc lint --fix' does", "--rule O2's hits");
+  ran(lint(at, ["main.fsh", "--rule", "A1"]), 0, "0 to change in 0 files\n", "", "lint --rule A1 on a native file");
+  const json = lint(at, ["main.fsh", "--json", "--rule", "O3"]);
+  assert(json.code === 1, `--json: exit code ${json.code}`);
+  try {
+    const got = JSON.parse<{ hits: JsonHit[]; files: usize }>(json.out);
+    assert(got.files === 1 && got.hits.length === 1, `stdout: ${json.out}`);
+    const h = got.hits[0]!.clone();
+    same(`${h.file} ${h.rule} ${h.action} ${h.line}:${h.column}-${h.endLine}:${h.endColumn}`, "main.fsh O3 auto 30:19-30:32", "the hit");
+  } catch (e) {
+    assert(false, `stdout isn't the JSON expected: ${e.message}: ${json.out}`);
+  }
+  done(top);
+});
+
+test("a native file that doesn't check is reported as a build reports it, and nothing is fixed", () => {
+  const top = fresh();
+  const text = "function main() {\n  const a = [1];\n  const b = a;\n  console.log(a.length);\n}\n";
+  const at = dir(top, "owning-broken", [["main.fsh", text]]);
+  const run = lint(at, ["main.fsh", "--fix"]);
+  assert(run.code === 1, `exit code ${run.code}`);
+  assert(run.err.includes("main.fsh:4:15: error[E0201]"), `stderr: ${run.err}`);
+  same(read(join(at, "main.fsh")), text, "main.fsh");
   done(top);
 });

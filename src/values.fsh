@@ -491,6 +491,18 @@ export class Expressions<C extends Context> implements Union<C> {
       this.coerce(a, t, lent, "");
       return { type: this.ctx.tables().typing.pointerType(t, mutable), what: `'${callee.name}'` };
     }
+    // std's `blackBox` lends its parameter at its address, as `ptrOf` would, for the opaque call
+    // that hides it from the optimizer. Its type may be a type parameter: each instance lends a
+    // reference as itself and a value from its slot.
+    if (callee.kind === "ident" && callee.name === "__blackBoxAddress" && e.start >= STD_BASE && e.args.length === 1) {
+      const a: Ref<Expr> = e.args[0]!;
+      const t = this.value(a);
+      if (!isRefType(this.typing(), t)) {
+        const lent = this.ctx.tables().typing.refType(t, false);
+        this.coerce(a, t, lent, "");
+      }
+      return { type: this.ctx.tables().typing.pointerType("u8", false), what: "'blackBox'" };
+    }
     // The literal classes a program's JSX writes, checked against the stylesheet fish.toml names.
     if (callee.kind === "ident" && (callee.name === "__htmlOf" || callee.name === "__htmlClass") && e.start < STD_BASE && this.ctx.tables().css !== undefined && stdModuleAt(this.ctx.tables().files, e.start) === undefined) this.calls().cssChecked(cloneExpr(e));
     // `Html.stylesheet()`'s text, shaken to those classes while compiling.
@@ -1682,6 +1694,8 @@ export class Expressions<C extends Context> implements Union<C> {
       throw new CompileError("E0215", `cannot assign to '${this.ctx.view().arenas.localOf(id).name}': it is declared with 'using', which keeps its value until its scope ends; declare another 'using' for another value`, target.start, target.end);
     }
     this.ctx.changesPath(id, path, action, target);
+    const tables = this.ctx.tables();
+    if (tables.session.ownership !== undefined) tables.session.ownership.changed.add(id);
     if (this.ctx.captured(id)) {
       this.ctx.changesCapture(id, path, action, target, throughMut);
       return;

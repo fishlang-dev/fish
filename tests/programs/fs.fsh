@@ -491,3 +491,248 @@ async function main() {
   await yieldNow();
   console.log("exiting");
 }
+// case: fs_mkdtemp_disposable_sync
+// expect: true
+// expect: false
+// expect: false
+// expect: ENOENT: no such file or directory, mkdtemp '/nonexistent-fish-dir/x-XXXXXX'
+import { existsSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+function main(): void throws IoError {
+  let kept = "";
+  {
+    using dir = mkdtempDisposableSync(join(tmpdir(), "fish-temp-"));
+    writeFileSync(join(dir.path, "a.txt"), "hi");
+    kept = dir.path;
+    console.log(existsSync(join(kept, "a.txt")));
+  }
+  console.log(existsSync(kept));
+  let again = mkdtempDisposableSync(join(tmpdir(), "fish-temp-"));
+  again.remove();
+  again.remove();
+  console.log(existsSync(again.path));
+  try {
+    mkdtempDisposableSync("/nonexistent-fish-dir/x-");
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: fs_temp_file
+// expect: true true true
+// expect: false
+// expect: 0o600
+// expect: ENOENT
+import { existsSync, statSync, tempFile } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname } from "node:path";
+function main(): void throws IoError {
+  let kept = "";
+  {
+    using f = tempFile({ prefix: "fish-", suffix: ".fsh" });
+    kept = f.path;
+    console.log(f.path.endsWith(".fsh"), dirname(f.path) === tmpdir(), statSync(f.path).size === 0);
+  }
+  console.log(existsSync(kept));
+  using g = tempFile();
+  console.log(`0o${(statSync(g.path).mode & 0o777).toString(8)}`);
+  try {
+    tempFile({ dir: "/nonexistent-fish-dir" });
+  } catch (e) {
+    console.log(e.code);
+  }
+}
+// case: fs_mkdtemp_disposable_async
+// expect: true
+// expect: false
+// expect: false
+// expect: true
+import { existsSync } from "node:fs";
+import { mkdtemp, mkdtempDisposable } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+async function main(): Promise<void> throws IoError {
+  let kept = "";
+  {
+    await using dir = await mkdtempDisposable(join(tmpdir(), "fish-temp-"));
+    kept = dir.path;
+    console.log(existsSync(kept));
+  }
+  console.log(existsSync(kept));
+  {
+    const dropped = await mkdtempDisposable(join(tmpdir(), "fish-temp-"));
+    kept = dropped.path;
+  }
+  console.log(existsSync(kept));
+  const plain = await mkdtemp(join(tmpdir(), "fish-temp-"));
+  console.log(existsSync(plain));
+}
+// case: fs_glob
+// expect: ["src/a/b/o.fsh","src/a/n.fsh","src/m.fsh"]
+// expect: ["src","src/a","src/a/b","src/a/b/o.fsh","src/a/n.fsh","src/m.fsh","src/x.ts"]
+// expect: ["src/a/b/o.fsh","src/a/n.fsh","src/m.fsh","top.fsh"]
+// expect: ["src/m.fsh","top.fsh"]
+// expect: ["src/a","src/m.fsh","src/x.ts"]
+// expect: ["src/.hid/p.fsh"]
+// expect: ["src/.hid/p.fsh","src/a/n.fsh"]
+// expect: []
+// expect: ["m.fsh"]
+// expect: ["src/m.fsh"]
+// expect: true
+import { mkdirSync, writeFileSync } from "node:fs";
+import { glob, mkdtempDisposable } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+async function found(pattern: string | string[], options: { cwd?: string; exclude?: string[] }): Promise<string[]> {
+  let paths: string[] = [];
+  for await (const p of glob(pattern, options)) paths.push(p);
+  paths.sort();
+  return paths;
+}
+async function main(): Promise<void> throws IoError {
+  await using dir = await mkdtempDisposable(join(tmpdir(), "fish-glob-"));
+  const cwd = dir.path.clone();
+  for (const d of ["src/a/b", "src/.hid", "node_modules/x"]) mkdirSync(join(cwd, d), { recursive: true });
+  for (const f of ["src/m.fsh", "src/a/n.fsh", "src/a/b/o.fsh", "src/.hid/p.fsh", "src/x.ts", "node_modules/x/q.fsh", "top.fsh"]) writeFileSync(join(cwd, f), "");
+  console.log(JSON.stringify(await found("src/**/*.fsh", { cwd })));
+  console.log(JSON.stringify(await found("src/**", { cwd })));
+  console.log(JSON.stringify(await found("**/*.fsh", { cwd, exclude: ["node_modules"] })));
+  console.log(JSON.stringify(await found(["*.fsh", "src/*.fsh", "top.fsh"], { cwd })));
+  console.log(JSON.stringify(await found("src/*", { cwd })));
+  console.log(JSON.stringify(await found("src/.hid/*", { cwd })));
+  console.log(JSON.stringify(await found("src/{a,.hid}/*.fsh", { cwd })));
+  console.log(JSON.stringify(await found("nope/*", { cwd })));
+  console.log(JSON.stringify(await found("*.fsh", { cwd: join(cwd, "src") })));
+  console.log(JSON.stringify(await found("./src/*.fsh", { cwd })));
+  const absolute = await found(join(cwd, "src/*.fsh"), {});
+  console.log(absolute.length === 1 && absolute[0] === join(cwd, "src/m.fsh"));
+}
+// case: fs_write_file_atomic_sync
+// expect: one 644
+// expect: hi 640
+// expect: 600
+// expect: true through
+// expect: ENOENT
+// expect: EISDIR
+// expect: a.txt,d,link
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileAtomicSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+function main(): void throws IoError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-atomic-"));
+  const file = join(dir, "a.txt");
+  writeFileAtomicSync(file, "one", { mode: 0o644 });
+  console.log(new TextDecoder().decode(readFileSync(file)), (statSync(file).mode & 0o777).toString(8));
+  chmodSync(file, 0o640);
+  writeFileAtomicSync(file, [104 as u8, 105 as u8]);
+  console.log(new TextDecoder().decode(readFileSync(file)), (statSync(file).mode & 0o777).toString(8));
+  writeFileAtomicSync(file, "m", { mode: 0o600 });
+  console.log((statSync(file).mode & 0o777).toString(8));
+  const link = join(dir, "link");
+  symlinkSync(file, link);
+  writeFileAtomicSync(link, "through");
+  console.log(lstatSync(link).isSymbolicLink(), new TextDecoder().decode(readFileSync(file)));
+  try {
+    writeFileAtomicSync(join(dir, "nope", "x"), "x");
+  } catch (e) {
+    console.log(e.code);
+  }
+  mkdirSync(join(dir, "d"));
+  try {
+    writeFileAtomicSync(join(dir, "d"), "x");
+  } catch (e) {
+    console.log(e.code);
+  }
+  let names = readdirSync(dir);
+  names.sort();
+  console.log(names.join(","));
+  rmSync(dir, { recursive: true, force: true });
+}
+// case: fs_write_file_atomic_async
+// expect: async
+import { mkdtempDisposable, readFileText, writeFileAtomic } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+async function main(): Promise<void> throws IoError {
+  await using dir = await mkdtempDisposable(join(tmpdir(), "fish-atomic-"));
+  const file = join(dir.path, "a.txt");
+  await writeFileAtomic(file, "first");
+  await writeFileAtomic(file, "async");
+  const text = await readFileText(file);
+  console.log(text);
+}
+// case: fs_lock_file_sync
+// expect: true true
+// expect: EAGAIN EAGAIN
+// expect: free
+// expect: shared free EAGAIN
+// expect: released free
+// expect: ENOENT
+import { existsSync, lockFileSync, mkdtempDisposableSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { join } from "std:path";
+function tryLock(path: string, shared: boolean): string {
+  try {
+    let lock = lockFileSync(path, { shared, wait: false });
+    lock.release();
+    return "free";
+  } catch (e) {
+    return e.code;
+  }
+}
+function main(): void throws IoError {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "fish-lock-"));
+  const path = join(dir.path, "app.lock");
+  {
+    using held = lockFileSync(path);
+    console.log(existsSync(path), held.path === path);
+    console.log(tryLock(path, false), tryLock(path, true));
+  }
+  console.log(tryLock(path, false));
+  {
+    using a = lockFileSync(path, { shared: true });
+    using b = lockFileSync(path, { shared: true });
+    console.log("shared", tryLock(path, true), tryLock(path, false));
+  }
+  let lock = lockFileSync(path);
+  lock.release();
+  lock.release();
+  console.log("released", tryLock(path, false));
+  try {
+    lockFileSync(join(dir.path, "missing", "x.lock"));
+  } catch (e) {
+    console.log(e.code);
+  }
+}
+// case: fs_lock_file_async
+// expect: held EAGAIN
+// expect: waited EAGAIN
+// expect: free
+import { lockFileSync } from "std:fs";
+import { lockFile, mkdtempDisposable } from "std:fs/promises";
+import { tmpdir } from "std:os";
+import { join } from "std:path";
+function delay(ms: i64): Promise<void> { return new Promise((resolve) => { setTimeout(resolve, ms); }); }
+function tryLock(path: string): string {
+  try {
+    let lock = lockFileSync(path, { wait: false });
+    lock.release();
+    return "free";
+  } catch (e) {
+    return e.code;
+  }
+}
+async function main(): Promise<void> throws IoError {
+  await using dir = await mkdtempDisposable(join(tmpdir(), "fish-lock-"));
+  const path = join(dir.path, "app.lock");
+  let first = await lockFile(path);
+  const waiting = lockFile(path);
+  await delay(50);
+  console.log("held", tryLock(path));
+  first.release();
+  {
+    using second = await waiting;
+    console.log("waited", tryLock(path));
+  }
+  console.log(tryLock(path));
+}

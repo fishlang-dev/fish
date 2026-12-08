@@ -260,8 +260,9 @@ function reparse(out: string, ids: Mut<Ids>): { program: Stmt[]; comments: Comme
   }
 }
 
+// One printing of `program`, with no check that it parses or keeps its meaning.
 /** @throws {Error | CompileError} */
-function printOnce(program: Ref<Stmt[]>, src: string, comments: Ref<Comment[]>, ids: Mut<Ids>): string {
+export function printOnce(program: Ref<Stmt[]>, src: string, comments: Ref<Comment[]>, ids: Mut<Ids>): string {
   let attached = attach(program, comments, src, ids);
   for (let attempt = 0; ; attempt++) {
     let printer = new Printer(attached, ids.last);

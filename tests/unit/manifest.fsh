@@ -1,8 +1,9 @@
-// Fish.toml and the TOML subset it is written in, in process through the compiler's manifest
+// Fish.toml and the TOML it is written in, in process through the compiler's manifest
 // module, since the tests read what `parseToml` and `readManifest` give, which no command prints.
 // A parsed value is compared through `shown`, which writes it out with its keys in order, and a
 // dependency is compared without its span, its `start` and `end` stripped.
 import { CompileError, formatError } from "../../src/diag.fsh";
+import { TomlDatetime, TomlFloat } from "../../src/toml.fsh";
 import { parseToml, readManifest, type Dependency, type Manifest, type RustDependency, type SpannedValue, type Table, type TomlValue } from "../../src/manifest.fsh";
 
 // The first line of the error a manifest gives, as the CLI prints it.
@@ -75,6 +76,8 @@ function shown(v: Ref<TomlValue>): string {
     for (const e of v) parts.push(shown(e.value));
     return `[${parts.join(", ")}]`;
   }
+  if (v instanceof TomlFloat) return `${v.value}`;
+  if (v instanceof TomlDatetime) return v.text;
   return `${v}`;
 }
 
@@ -160,10 +163,11 @@ test("a version npm can't read is refused where it is written, so it is never pu
 
 test("TOML a manifest doesn't use is refused where it starts", () => {
   is(refused(`[package]\nname = ["a"]\n`), `fish.toml:2:8: error[E0905]: 'name' is a string, as in name = "..."`, "an array name");
-  is(refused(`[package]\nname = 1.5\n`), "fish.toml:2:8: error[E0904]: this value is TOML Fish doesn't read in a manifest yet", "a float");
-  is(refused(`[package]\nname = """a"""\n`), "fish.toml:2:8: error[E0904]: a multi-line string is TOML Fish doesn't read in a manifest yet", "a multi-line string");
+  is(refused(`[package]\nname = 1.5\n`), `fish.toml:2:8: error[E0905]: 'name' is a string, as in name = "..."`, "a float");
+  is(manifest(`[package]\nname = """a"""\nversion = '1.0.0'\n`).name, "a", "a multi-line string");
   has(refused(`[package]\na.b = 1\n`), "fish.toml:2:1: error[E0905]: a manifest has no table [package.a]", "a dotted key making a table a manifest hasn't");
-  is(refused(`[package]\nname = { a.b = 1 }\n`), "fish.toml:2:11: error[E0904]: a dotted key is TOML Fish doesn't read in a manifest yet", "a dotted key in an inline table");
+  is(refused(`[package]\nname = { a.b = 1 }\n`), `fish.toml:2:8: error[E0905]: 'name' is a string, as in name = "..."`, "an inline table with a dotted key");
+  is(refused(`[package]\nname = 01\n`), "fish.toml:2:8: error[E0904]: '01' isn't a TOML value; a string goes in quotes", "a leading zero");
   has(refused(`[package.x]\n`), "fish.toml:1:1: error[E0905]: a manifest has no table [package.x]", "a dotted table other than a dependency's");
   is(refused(`[[package]]\n`), "fish.toml:1:1: error[E0905]: a manifest has no table [package]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [workspace] and [workspace.dependencies]", "an array of packages");
   is(refused(`[package]\nname = "a\n`), "fish.toml:2:8: error[E0904]: this string isn't closed on its line", "an open string");
@@ -229,7 +233,7 @@ test("dotted keys and [a.b] headers name tables as TOML has them, and a table gi
   has(tomlError(`a.b = 1\na.b.c = 2\n`), "'b' has a value already, so it can't hold keys", "a value then a table");
   has(tomlError(`a.b = 1\na.b = 2\n`), "'b' is given twice", "a dotted key twice");
   has(tomlError(`a = { x = 1 }\na.y = 2\n`), "'a' has a value already, so it can't hold keys", "an inline table extended");
-  has(tomlError(`[[p]]\nq.r = 1\n`), "a dotted key in an array of tables is TOML Fish doesn't read", "a dotted key in an array of tables");
+  is(key(table(toml(`[[p]]\nq.r = 1\n`), "p.q"), "r"), "1", "a dotted key in an array of tables");
 });
 
 test("a dependency is given by dotted keys or a [dependencies.x] header, in one place", () => {
