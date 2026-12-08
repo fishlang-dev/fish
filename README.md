@@ -87,6 +87,18 @@ needs clang 15 or newer (`xcode-select --install` on macOS). `FISHC_VERSION=0.1.
 and `FISHC_NO_MODIFY_PATH=1` leaves your startup file alone. To uninstall, `rm -rf ~/.fishc
 ~/.local/bin/fishc`.
 
+In GitHub Actions, the `setup-fish` action in this repository installs a release and a clang 15 or
+newer and puts both on `PATH`, caching the download:
+
+```yaml
+- uses: fishlang-dev/fish/setup-fish@main
+  with:
+    version: latest # or a release, as in 0.1.4
+    clang: true     # find clang 15 or newer, installing it with apt on Linux if there is none
+    cache: true
+- run: fishc build main.fsh -o main && ./main
+```
+
 ## Quickstart
 
 Check that the machine is ready, then make a package and run it:
