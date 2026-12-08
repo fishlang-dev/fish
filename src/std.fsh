@@ -272,6 +272,9 @@ export const STD_MODULES: Record<string, string> = {
   // expect(value).toMatchSnapshot(), comparing with the snapshots fishc test keeps, imported as
   // std:test.
   test: readText("src/std/modules/test.fsh"),
+  // testClient(router), sending requests to a Router in process through its handle, imported as
+  // std:testclient; a module of its own so std:test's users don't get the HTTP server.
+  testclient: readText("src/std/modules/testclient.fsh"),
   // Live snapshot of active async tasks, imported as std:inspect.
   inspect: readText("src/std/modules/inspect.fsh"),
   // Deterministic simulation controls, imported as std:sim. Active when FISH_SIM_SEED is set.
@@ -303,7 +306,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "webhook", "smtp", "session", "csrf", "security", "decimal", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "test"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "webhook", "smtp", "session", "csrf", "security", "decimal", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "test", "testclient"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
