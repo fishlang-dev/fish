@@ -641,6 +641,33 @@ export class Receivers<C extends Context> {
     return !declaresMember(this.ctx.tables().arenas, base, name);
   }
 
+  // `super.name` reading a field of the base, or of a base it embeds, as `this.name`: a class
+  // can't declare a field its base has, so that is the same field. Undefined for a method or an
+  // accessor of the base.
+  /** @throws {CompileError} */
+  superField(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>): Expr | undefined {
+    const base = this.superBase(e);
+    if (this.typing().field(base, e.name) === undefined) {
+      const member = this.expecting().inheritedOf(base, "methods", e.name) ?? this.expecting().inheritedOf(base, "getters", e.name) ?? this.expecting().inheritedOf(base, "setters", e.name);
+      if (member !== undefined) return undefined;
+      throw new CompileError("E0502", `'${this.typing().rec(base).name}' has no field '${e.name}'${didYouMean(e.name, this.memberNames(base))}`, e.start, e.end);
+    }
+    if (!this.ctx.thisReady(e.object)) throw new CompileError("E0703", "'super' can't be used until every field is assigned", e.object.start, e.object.end);
+    const self: Expr = { id: nextId(this.ctx.tables().ids), kind: "this", start: e.object.start, end: e.object.end };
+    return { id: nextId(this.ctx.tables().ids), kind: "member", object: self, name: e.name, optional: e.optional, start: e.start, end: e.end };
+  }
+
+  // The base `super` names: in a copy of a base's member, the base of the class it was written in.
+  /** @throws {CompileError} */
+  private superBase(this: Mut<this>, callee: Ref<Extract<Expr, { kind: "member" }>>): ClassType {
+    const owner = this.ctx.st.owner;
+    const self = this.ctx.st.self?.type;
+    const from = owner !== undefined && self !== undefined && this.typing().derives(self, owner) ? owner : self;
+    const base = from === undefined ? undefined : this.typing().rec(from).base;
+    if (base === undefined) throw new CompileError("E0708", "'super' can only be used in a class that extends another", callee.start, callee.end);
+    return base!;
+  }
+
   // `x.name` as `x`'s embedded collection's `name`; `super.name` as `this`'s.
   throughEmbedded(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>): Extract<Expr, { kind: "member" }> {
     const at = { start: e.object.start, end: e.object.end };
@@ -804,12 +831,7 @@ export class Receivers<C extends Context> {
   // `super.m()` runs the base's `m` on the embedded base.
   /** @throws {CompileError} */
   private superMethod(this: Mut<this>, callee: Ref<Extract<Expr, { kind: "member" }>>): Ref<Body> {
-    // In a copy of a base's member, `super` is the base of the class it was written in.
-    const owner = this.ctx.st.owner;
-    const self = this.ctx.st.self?.type;
-    const from = owner !== undefined && self !== undefined && this.typing().derives(self, owner) ? owner : self;
-    const base = from === undefined ? undefined : this.typing().rec(from).base;
-    if (base === undefined) throw new CompileError("E0708", "'super' can only be used in a class that extends another", callee.start, callee.end);
+    const base = this.superBase(callee);
     if (!this.ctx.thisReady(callee.object)) throw new CompileError("E0703", "'super' can't be used until every field is assigned", callee.object.start, callee.object.end);
     const target = this.expecting().inheritedOf(base, "methods", callee.name);
     const targetId = target !== undefined ? target.bodyId : undefined;

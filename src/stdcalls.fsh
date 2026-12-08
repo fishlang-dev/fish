@@ -799,7 +799,10 @@ export class StdCalls<H extends CodegenHost> {
       if (e.callee.kind === "member" && generator?.kind === "generator") {
         const sent = (e.args.length > 0 ? this.transfers().owned(e.args[0]!) : undefined);
         const receiver2 = this.host.receiver(e.callee.object, false);
-        const result = e.callee.name === "return" ? this.statements().closeGenerator(this.host.valueType(e.callee.object) as GeneratorType, receiver2, e) : this.statements().resume(this.host.valueType(e.callee.object) as GeneratorType, receiver2, e, sent);
+        const resumed = this.host.valueType(e.callee.object) as GeneratorType;
+        const result = e.callee.name === "return" ? this.statements().closeGenerator(resumed, receiver2, e, sent)
+          : e.callee.name === "throw" ? this.statements().throwGenerator(resumed, receiver2, e, sent!)
+          : this.statements().resume(resumed, receiver2, e, sent);
         const type = this.host.tables.typing.nextResult(generator.yields, generator.returns);
         if (!this.host.cur().types.has(e) && this.host.needsDrop(type)) this.host.pending.push({ v: result, type });
         return result;
