@@ -83,3 +83,27 @@ import { dedent } from "std:text";
 function main() {
   console.log(JSON.stringify(dedent("\n    first\n      second\n\n    third\n  ")), JSON.stringify(dedent("no indent")));
 }
+// case: text_case_conversion
+// expect: ["foo","Bar","Baz"] fooBarBaz FooBarBaz foo_bar_baz foo-bar-baz FOO_BAR_BAZ
+// expect: ["XML","Http","Request"] xmlHttpRequest XmlHttpRequest xml_http_request xml-http-request XML_HTTP_REQUEST
+// expect: ["foo","bar","baz","qux"] fooBarBazQux FooBarBazQux foo_bar_baz_qux foo-bar-baz-qux FOO_BAR_BAZ_QUX
+// expect: ["HTML5","Parser"] html5Parser Html5Parser html5_parser html5-parser HTML5_PARSER
+// expect: ["CONSTANT","CASE"] constantCase ConstantCase constant_case constant-case CONSTANT_CASE
+// expect: ["École","Normale"] écoleNormale ÉcoleNormale école_normale école-normale ÉCOLE_NORMALE
+// Words split at punctuation, spaces and case changes, acronyms kept whole, then joined in each case.
+import { toCamelCase, toConstantCase, toKebabCase, toPascalCase, toSnakeCase, words } from "std:text";
+function main() {
+  for (const s of ["fooBarBaz", "XMLHttpRequest", "foo_bar-baz qux", "HTML5Parser", "CONSTANT_CASE", "ÉcoleNormale"]) {
+    console.log(JSON.stringify(words(s)), toCamelCase(s), toPascalCase(s), toSnakeCase(s), toKebabCase(s), toConstantCase(s));
+  }
+}
+// case: text_case_while_compiling
+// expect: get-user-profile xml_http_request fooBar FooBar FOO_BAR helloWorld
+// Top-level consts and comptime run the same functions while compiling.
+import { toCamelCase, toConstantCase, toKebabCase, toPascalCase, toSnakeCase } from "std:text";
+const ROUTE = toKebabCase("getUserProfile");
+const TABLE = toSnakeCase("XMLHttpRequest");
+const NAMES = [toCamelCase("foo_bar"), toPascalCase("foo bar"), toConstantCase("fooBar")];
+function main() {
+  console.log(ROUTE, TABLE, NAMES.join(" "), comptime toCamelCase("Hello World"));
+}
