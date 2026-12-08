@@ -212,6 +212,8 @@ export const STD_MODULES: Record<string, string> = {
   cors: readText("src/std/modules/cors.fsh"),
   // Rate limiting for a Router, imported as std:ratelimit: token buckets per key in process memory.
   ratelimit: readText("src/std/modules/ratelimit.fsh"),
+  // Webhook signatures checked, imported as std:webhook: HMACs compared in constant time, per provider.
+  webhook: readText("src/std/modules/webhook.fsh"),
   child_process: readText("src/std/modules/child_process.fsh"),
   // TLS client streams as a global module: tls.connect gives a TcpStream whose bytes are
   // encrypted, once the handshake has verified the server's certificate.
@@ -282,7 +284,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "query", "s3", "log", "metrics", "durable", "mcu", "comptime", "mmap"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "webhook", "query", "s3", "log", "metrics", "durable", "mcu", "comptime", "mmap"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
