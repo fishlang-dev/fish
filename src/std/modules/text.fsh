@@ -12,3 +12,19 @@ export function domainToASCII(domain: string): string {
 export function domainToUnicode(domain: string): string {
   return __urlDomainUnicode(domain);
 }
+
+// Letters NFKD leaves whole that a slug spells in ASCII, as npm's slugify and @sindresorhus/slugify
+// write them.
+const SLUG_LETTERS: Map<string, string> = new Map<string, string>([["ß", "ss"], ["æ", "ae"], ["Æ", "AE"], ["ø", "o"], ["Ø", "O"], ["œ", "oe"], ["Œ", "OE"], ["đ", "d"], ["Đ", "D"], ["ð", "d"], ["Ð", "D"], ["ł", "l"], ["Ł", "L"], ["þ", "th"], ["Þ", "TH"], ["ı", "i"]]);
+
+// Text as a URL slug: diacritics stripped through NFKD, letters and digits of any script kept,
+// every other run of characters one separator, none at either end, lowercased unless told not to.
+export function slugify(text: string, options?: { separator?: string; lowercase?: boolean }): string {
+  const separator = options?.separator ?? "-";
+  let spelled = "";
+  for (const c of text.normalize("NFKD").replace(/\p{M}+/gu, "")) spelled += SLUG_LETTERS.get(c) ?? c;
+  let parts: string[] = [];
+  for (const word of spelled.split(/[^\p{L}\p{N}]+/u)) if (word.length > 0) parts.push(word);
+  const slug = parts.join(separator);
+  return options?.lowercase === false ? slug : slug.toLowerCase();
+}
