@@ -324,6 +324,7 @@ async function main(): Promise<void> throws IoError | AbortError | TypeError {
 // expect: host: 127.0.0.1:PORT
 // expect: content-type: application/json
 // expect: x-trace: abc
+// expect: accept-encoding: gzip, deflate, br
 // expect: accept: */*
 // expect: user-agent: fish
 // expect: content-length: 13
@@ -331,8 +332,9 @@ async function main(): Promise<void> throws IoError | AbortError | TypeError {
 // expect: body: {"name":"ok"}
 // expect: empty post content-length: 0
 // expect: own accept: text/plain
+// expect: own accept-encoding: gzip, deflate, br
 // A POST's body and headers as the server sees them: the caller's, then Host, Accept,
-// User-Agent, Content-Length and Connection as fetch sets them.
+// User-Agent, Content-Length and Connection as fetch sets them, and the codings it decodes.
 async function main(): Promise<void> throws IoError | AbortError {
   const found = shared({ port: new Atomic(0) });
   const seen = found.clone();
@@ -415,4 +417,71 @@ async function main(): Promise<void> throws IoError | AbortError {
   const running = await server;
   await running.finished;
   rmSync(dir, { recursive: true });
+}
+// case: fetch_compressed
+// expect: gzip: hello hello hello null null
+// expect: x-gzip: hello hello hello null null
+// expect: deflate: hello hello hello null null
+// expect: raw: hello hello hello null null
+// expect: br: hello hello hello null null
+// expect: stacked: hello hello hello null null
+// expect: unknown: zstd abc
+// expect: own: identity
+// expect: empty head: 200 gzip 0
+// expect: broken: can't decode the response's gzip body
+// A coded body is decoded whatever coding the server chose, stacked codings last first, and its
+// Content-Encoding and Content-Length go; an unknown coding is left as it came, and a caller's
+// own Accept-Encoding is sent as given.
+import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync } from "std:zlib";
+
+function coded(path: string): Response {
+  const text = "hello hello hello";
+  let h = new Headers();
+  try {
+    let bytes = new TextEncoder().encode("abc");
+    if (path === "/gzip" || path === "/x-gzip") bytes = gzipSync(text);
+    else if (path === "/deflate") bytes = deflateSync(text);
+    else if (path === "/raw") bytes = deflateRawSync(text);
+    else if (path === "/br") bytes = brotliCompressSync(text);
+    else if (path === "/stacked") bytes = gzipSync(brotliCompressSync(text));
+    else if (path === "/broken") bytes = new TextEncoder().encode("not gzip");
+    const named = path === "/raw" ? "deflate" : path === "/stacked" ? "br, gzip" : path === "/zstd" ? "zstd" : path === "/broken" ? "gzip" : path.slice(1);
+    h.set("content-encoding", named);
+    return new Response(bytes, { headers: h });
+  } catch (e) {
+    return new Response(e.message, { status: 500 });
+  }
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+    if (req.path === "/echo") return new Response(req.headers.get("accept-encoding") ?? "none");
+    if (req.method === "HEAD") return coded("/gzip");
+    return coded(req.path);
+  }));
+  while (found.port.load() === 0) await sleep(1);
+  const base = "http://127.0.0.1:" + String(found.port.load());
+  for (const path of ["gzip", "x-gzip", "deflate", "raw", "br", "stacked"]) {
+    const res = await fetch(base + "/" + path);
+    const text = await res.text();
+    console.log(path + ": " + text, res.headers.get("content-encoding"), res.headers.get("content-length"));
+  }
+  const zstd = await fetch(base + "/zstd");
+  const raw = await zstd.text();
+  console.log("unknown:", zstd.headers.get("content-encoding"), raw);
+  let own = new Headers();
+  own.set("accept-encoding", "identity");
+  const echo = await fetch(base + "/echo", { headers: own });
+  const asked = await echo.text();
+  console.log("own: " + asked);
+  const head = await fetch(base + "/gzip", { method: "HEAD" });
+  const none = await head.bytes();
+  console.log("empty head:", head.status, head.headers.get("content-encoding"), none.length);
+  try {
+    await fetch(base + "/broken");
+  } catch (e) {
+    console.log("broken: " + e.message.split(":")[0]);
+  }
 }
