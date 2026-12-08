@@ -124,3 +124,50 @@ async function main(): Promise<void> throws IoError | AbortError {
   const got = await ask(found.port.load(), "GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n");
   console.log(got.split("\r\n")[0] + "|" + got.split("\r\n\r\n")[1].trim());
 }
+// case: serve_limits_connections
+// expect: first|HTTP/1.1 200 OK
+// expect: second|HTTP/1.1 503 Service Unavailable|true|Service Unavailable
+// expect: third|HTTP/1.1 200 OK
+// expect: serve's maxConnections is 0, but it must be positive; give it in connections
+// Past maxConnections a new connection is answered 503 with Retry-After and closed; once a held
+// connection ends, new ones are served again.
+async function ask(port: i64, raw: string): Promise<string> throws IoError | AbortError {
+  const conn = await TcpStream.connect("127.0.0.1", port);
+  await conn.write(new TextEncoder().encode(raw));
+  let all: u8[] = [];
+  while (true) {
+    const got = await conn.read(4096, AbortSignal.timeout(5000));
+    if (got.length === 0) break;
+    for (const b of got) all.push(b);
+  }
+  return new TextDecoder().decode(all);
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", maxConnections: 1, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => new Response("hi")));
+  while (found.port.load() === 0) await sleep(1);
+  const port = found.port.load();
+  {
+    const held = await TcpStream.connect("127.0.0.1", port);
+    await held.write(new TextEncoder().encode("GET / HTTP/1.1\r\nHost: h\r\n\r\n"));
+    const got = await held.read(4096, AbortSignal.timeout(5000));
+    const first = new TextDecoder().decode(got);
+    console.log("first|" + first.split("\r\n")[0]);
+    const second = await ask(port, "GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n");
+    console.log("second|" + second.split("\r\n")[0] + "|" + String(second.includes("retry-after: 1")) + "|" + second.split("\r\n\r\n")[1].trim());
+  }
+  let third = "";
+  for (let i = 0; i < 200; i++) {
+    third = await ask(port, "GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n");
+    if (third.startsWith("HTTP/1.1 200")) break;
+    await sleep(10);
+  }
+  console.log("third|" + third.split("\r\n")[0]);
+  try {
+    await serve({ maxConnections: 0 }, async (req: Request) => new Response("hi"));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
