@@ -161,6 +161,18 @@ export type Route = { mount: boolean; method?: string; path?: string; router?: L
 // The tables one check of a program fills in, by node and by type, for the rest of that check
 // and for the passes after it: moves, comptime and codegen. `check` makes a fresh set, and every
 // instance it makes holds it, so nothing one program records reaches another.
+// The reads of the package holding the file at `offset`; the entry's package's for code the
+// program's files don't hold, such as a macro's expansion.
+export function readsFor(tables: Ref<Tables>, offset: usize): Reads | undefined {
+  const all: Ref<ReadsAt | undefined> = tables.readsAt;
+  if (all !== undefined) {
+    const found = all!.findLast((r) => offset >= r.base);
+    if (found !== undefined && offset - found!.base < (FILE_SPAN as usize)) return found!.reads === undefined ? undefined : found!.reads!.clone();
+  }
+  const entry: Ref<Reads | undefined> = tables.reads;
+  return entry === undefined ? undefined : entry!.clone();
+}
+
 export type Tables = {
   // What every check of the program shares: its types, its instances, bodies, locals and classes,
   // the upcasts its macros wrote, the counter for the nodes checking makes, its counts, its regex

@@ -1,4 +1,4 @@
-import type { SqlSchemaFile, Category } from "./compilation.fsh";
+import { readsFor, type SqlSchemaFile, type Category } from "./compilation.fsh";
 import { checkQuery, parseSchema, type SqlType } from "./sql.fsh";
 import { stdModuleAt, textAt } from "./program.fsh";
 import { rustClassOf } from "./rust.fsh";
@@ -16,6 +16,7 @@ import { STD_BASE } from "./std.fsh";
 import { parseArgsArgs, typedParseArgs, writtenFields } from "./parseargs.fsh";
 import { loadEnvCall } from "./loadenv.fsh";
 import { objectsCall, parseCsvCall, recordsCall } from "./csv.fsh";
+import { parseTomlCall, readTextNow, tomlConstant, tomlShape } from "./tomlread.fsh";
 import { holesOf, quoted } from "./quote.fsh";
 import { holdsNull } from "./defaults.fsh";
 import type { BodyId, LocalId, Body } from "./arenas.fsh";
@@ -225,6 +226,8 @@ export class Calls<C extends Context> {
     // std:csv's `parseCsv<Row>(text)` and `toCsv(rows)` read and write by the fields of the rows' type.
     const csv = target !== undefined && stdModuleAt(this.ctx.tables().files, target.start) === "std:csv" ? target.name.replace(/-fsh\d+$/, "") : undefined;
     if (csv === "parseCsv" || csv === "toCsv") return this.csvCall(e, csv!, target!.name);
+    // std:toml's `parseToml<T>(text)` reads by the fields of T, while compiling when it can.
+    if (target !== undefined && target.name.replace(/-fsh\d+$/, "") === "parseToml" && stdModuleAt(this.ctx.tables().files, target.start) === "std:toml") return this.tomlCall(e, target.name);
     // `parseArgs(config)` calls std's port with the arguments its literal says, once.
     if (util === "parseArgs" && !this.ctx.view().parsedArgs.has(e)) {
       if (e.optional) throw new CompileError("E0505", "'parseArgs' is always there, so it is called without '?.'", e.start, e.end);
@@ -236,6 +239,32 @@ export class Calls<C extends Context> {
     }
     return this.calleeUtil(e, target?.bodyId, util);
   }
+  // `parseToml<T>(text)` as a constant of T when the text is a literal or std:comptime's readText of
+  // a file, read while compiling, and otherwise as std's reader of T's fields.
+  /** @throws {CompileError} */
+  private tomlCall(this: Mut<this>, e: Ref<Call>, stub: string): { type: Type; what: string } {
+    if (e.optional) throw new CompileError("E0505", "'parseToml' is always there, so it is called without '?.'", e.start, e.end);
+    if (e.typeArgs.length !== 1) throw new CompileError("E0504", "'parseToml' takes the type to read as its type argument, as in parseToml<Config>(text)", e.start, e.end);
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw new CompileError("E0504", "'parseToml<T>(text)' takes the TOML text to read", e.start, e.end);
+    const shape = tomlShape(e.typeArgs[0]!, this.ctx.decls());
+    const arg: Ref<Expr> = e.args[0]!;
+    let text: string | undefined = undefined;
+    let where = "this TOML";
+    if (arg.kind === "string") text = arg.value;
+    else if (arg.kind === "template" && arg.exprs.length === 0) text = arg.quasis[0]!;
+    else if (arg.kind === "call" && arg.callee.kind === "ident" && arg.args.length === 1 && arg.args[0]!.kind === "string") {
+      const named = this.ctx.view().arenas.bodyOf(this.ctx.byName().get(arg.callee.name));
+      const path: Ref<Expr> = arg.args[0]!;
+      if (named !== undefined && named.name.replace(/-fsh\d+$/, "") === "readText" && stdModuleAt(this.ctx.tables().files, named.start) === "std:comptime" && path.kind === "string") {
+        text = readTextNow(readsFor(this.ctx.view(), arg.start), path.value, arg);
+        where = `'${path.value}'`;
+      }
+    }
+    const tb = this.ctx.tables();
+    const made = tb.rewrites.replace(e, text === undefined ? parseTomlCall(tb.ids, e, shape, stub) : tomlConstant(tb.ids, e, shape, text!, where));
+    return { type: this.ctx.value(made), what: "'parseToml'" };
+  }
+
   // `parseCsv<Row>(text)` as std's reader of the rows' fields, and `toCsv(rows)` as std's writer of
   // string-array records or of the fields of objects or instances: an object type's in its sorted
   // order, as `Object.keys` gives them, an instance's public ones in declaration order.
