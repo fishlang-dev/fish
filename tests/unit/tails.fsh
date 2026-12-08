@@ -18,19 +18,22 @@ test("tail calls: a returned call of the caller's own prototype becomes musttail
 test("tail calls: any other call stays ordinary", () => {
   const params = ['i64 %"n.arg"'];
   const cases: [string[], string[], string, string][] = [
-    [['  %t1 = call i64 @"fsh.f"(i64 %t0, i64 1)', "  ret i64 %t1"], params, "i64", "another parameter list"],
-    [['  %t1 = call i32 @"fsh.f"(i64 %t0)', "  ret i32 %t1"], params, "i64", "another result"],
-    [['  %t1 = call i64 @"fsh.f"(i64 %t0)', "  call void @fsh_rt_str_release(ptr %t2)", "  ret i64 %t1"], params, "i64", "a drop after it"],
-    [['  %t1 = call i64 @"fsh.f"(i64 %t0)', "  ret i64 %t0"], params, "i64", "another value returned"],
-    [['  %t1 = call i64 @fsh_rt_f(i64 %t0)', "  ret i64 %t1"], params, "i64", "a runtime function"],
+    [['  %t1 = call i64 @"fsh.f"(i64 %t0, i64 1)', "  ret i64 %t1"], params.clone(), "i64", "another parameter list"],
+    [['  %t1 = call i32 @"fsh.f"(i64 %t0)', "  ret i32 %t1"], params.clone(), "i64", "another result"],
+    [['  %t1 = call i64 @"fsh.f"(i64 %t0)', "  call void @fsh_rt_str_release(ptr %t2)", "  ret i64 %t1"], params.clone(), "i64", "a drop after it"],
+    [['  %t1 = call i64 @"fsh.f"(i64 %t0)', "  ret i64 %t0"], params.clone(), "i64", "another value returned"],
+    [['  %t1 = call i64 @fsh_rt_f(i64 %t0)', "  ret i64 %t1"], params.clone(), "i64", "a runtime function"],
     [['  %t1 = call ptr @"fsh.f"(ptr %t0)', "  ret ptr %t1"], ['ptr %"s.arg"'], "ptr", "a pointer"],
   ];
   for (const [lines, own, result, what] of cases) same(tailCalls([...lines], own, result), lines, what);
 });
 
 test("tail calls: scalarTypes reads a typed list and refuses pointers and aggregates", () => {
-  assert(scalarTypes("i64 %a, double 2.0, i1 true")?.join(",") === "i64,double,i1", "scalars");
-  assert(scalarTypes("")?.length === 0, "empty");
+  const none: string[] = [];
+  const read = scalarTypes("i64 %a, double 2.0, i1 true") ?? none;
+  assert(read.join(",") === "i64,double,i1", "scalars");
+  const empty = scalarTypes("");
+  assert(empty !== undefined && empty.length === 0, "empty");
   assert(scalarTypes("ptr %s") === undefined, "pointer");
   assert(scalarTypes("{ ptr, i64, i64 } %a") === undefined, "aggregate");
 });

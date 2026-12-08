@@ -1,7 +1,7 @@
 // Guaranteed tail calls: a Fish call whose result a function returns at once, made `musttail`, so
 // it runs in the caller's frame and a recursion through it never grows the stack.
 
-const CALL = /^  (?:(%[\w.]+) = )?call ([\w.]+) (@"fsh\.[^"]*")\(([^()]*)\)(, !dbg !\d+)?$/;
+const CALL = /^  (?:%[\w.]+ = )?call ([\w.]+) @"fsh\.[^"]*"\(([^()]*)\)(?:, !dbg !\d+)?$/;
 const SCALAR = /^(i\d+|float|double)$/;
 // The three lines that unlink the function's frame from the runtime's list before it returns.
 const UNLINK = [/^  %fsh\.link\d* = getelementptr \{ ptr, ptr, ptr \}, ptr %fsh\.site, i32 0, i32 2$/, /^  %fsh\.prev\d* = load ptr, ptr %fsh\.link\d*$/, /^  store ptr %fsh\.prev\d*, ptr @fsh_rt_frames$/];
@@ -45,10 +45,10 @@ export function tailCalls(lines: string[], params: Ref<string[]>, result: string
     const popped = unlinks(lines, i + 1);
     const at = popped ? i + 4 : i + 1;
     const returned = at < lines.length ? lines[at]!.replace(/, !dbg !\d+$/, "") : "";
-    const value = m[1] ?? "";
-    const gives = m[2] ?? "";
+    const value = line.startsWith("  call ") ? "" : line.slice(2, line.indexOf(" = "));
+    const gives = m[1]!;
     const returns = value === "" ? gives === "void" && returned === "  ret void" : returned === `  ret ${gives} ${value}`;
-    const taken = scalarTypes(m[4] ?? "");
+    const taken = scalarTypes(m[2]!);
     if (!returns || gives !== result || taken === undefined || taken.join(",") !== own.join(",")) {
       out.push(line);
       i++;
