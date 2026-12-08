@@ -31,7 +31,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["url-parse", "whatwg-url", "query-string", "querystringify"], IN_STD("URL and URLSearchParams"));
   add(m, ["node-fetch", "axios", "undici", "got", "cross-fetch", "superagent", "ky"], IN_STD("fetch"));
   add(m, ["commander", "yargs", "minimist", "meow", "cac"], PLANNED("Typed CLI arguments"));
-  add(m, ["dotenv", "env-var"], PLANNED("Typed configuration from the environment"));
+  add(m, ["dotenv", "env-var", "envalid", "@t3-oss/env-core"], IN_STD("std:env's loadEnv<T>(), reading process.env and .env into a type"));
   // ws is mostly a server's; a program using its client waits on the WebSocket client.
   add(m, ["ws", "express-ws", "@hono/node-ws"], IN_STD("Router.ws, for a server"));
   m.set("uuid", IN_STD("crypto.randomUUID, for v4 only"));
