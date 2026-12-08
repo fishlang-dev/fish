@@ -450,6 +450,98 @@ function __formParam(header: string, wanted: string): string | null {
   return null;
 }
 
+type __SessionState = { id: string; values: Map<string, string>; open: boolean; changed: boolean; destroyed: boolean; spare: string };
+
+// A request's session: string values by name, which std:session's session middleware loads before
+// the route runs and saves after. Copies share one session, so the middleware sees what the route
+// changed on the request it was handed.
+class Session {
+  #state: shared<{ s: Lock<__SessionState> }> = shared({ s: new Lock<__SessionState>({ id: "", values: new Map<string, string>(), open: false, changed: false, destroyed: false, spare: "" }) });
+
+  // An open session under id, and the ID regenerate() moves it to.
+  static __open(id: string, values: Map<string, string>, spare: string): Session {
+    let s = new Session();
+    s.#state.s.update((st) => {
+      st.id = id;
+      st.values = values;
+      st.open = true;
+      st.spare = spare;
+    });
+    return s;
+  }
+
+  // What the route left: the ID, the values, and whether it changed or destroyed them.
+  __close(this: Ref<this>): { id: string; values: Map<string, string>; changed: boolean; destroyed: boolean } {
+    return this.#state.s.update((st) => ({ id: st.id.clone(), values: st.values.clone(), changed: st.changed, destroyed: st.destroyed }));
+  }
+
+  clone(): Session {
+    let s = new Session();
+    s.#state = this.#state.clone();
+    return s;
+  }
+
+  private static opened(st: Ref<__SessionState>) {
+    assert(st.open, "req.session needs std:session's session() middleware on the Router");
+  }
+
+  get id(): string {
+    return this.#state.s.update((st) => {
+      Session.opened(st);
+      return st.id.clone();
+    });
+  }
+
+  get(name: string): string | null {
+    return this.#state.s.update((st) => {
+      Session.opened(st);
+      return st.values.get(name);
+    });
+  }
+
+  has(name: string): boolean {
+    return this.#state.s.update((st) => {
+      Session.opened(st);
+      return st.values.has(name);
+    });
+  }
+
+  set(name: string, value: string) {
+    this.#state.s.update((st) => {
+      Session.opened(st);
+      st.values.set(name, value);
+      st.changed = true;
+    });
+  }
+
+  delete(name: string) {
+    this.#state.s.update((st) => {
+      Session.opened(st);
+      if (st.values.delete(name)) st.changed = true;
+    });
+  }
+
+  // Moves the session to a new ID with no values, as after signing in, so an ID an attacker
+  // planted before it is worth nothing after.
+  regenerate() {
+    this.#state.s.update((st) => {
+      Session.opened(st);
+      st.id = st.spare.clone();
+      st.values = new Map<string, string>();
+      st.changed = true;
+    });
+  }
+
+  // Removes the session from the store and its cookie from the client.
+  destroy() {
+    this.#state.s.update((st) => {
+      Session.opened(st);
+      st.values = new Map<string, string>();
+      st.destroyed = true;
+    });
+  }
+}
+
 class Request {
   method: string;
   url: string;
@@ -469,6 +561,8 @@ class Request {
   // The client's address as serve saw it: the peer's, or with trustProxy the one X-Forwarded-For
   // names past the trusted proxies; "" for a request made in the program or over a unix socket.
   remoteAddr: string = "";
+  // The session std:session's session middleware opened for the request.
+  session: Session = new Session();
 
   constructor(url: string, init?: RequestInit) {
     this.url = url;
@@ -507,6 +601,7 @@ class Request {
     copy.path = this.path;
     copy.params = this.params.clone();
     copy.remoteAddr = this.remoteAddr;
+    copy.session = this.session.clone();
     copy.#body = this.#body.clone();
     copy.#bytes = this.#bytes.clone();
     return copy;
@@ -1998,30 +2093,10 @@ function __staticParts(path: string, skip: usize): string[] | null {
   return parts;
 }
 
-// The time an IMF-fixdate, as HTTP writes dates, names in milliseconds, or null for other text.
-// ponytail: RFC 850 and asctime dates, which RFC 9110 asks recipients to read too, count as no
-// date, so a client sending one gets the whole file; parse them here if one turns up.
+// The time an HTTP date names in milliseconds, or null for other text.
 function __staticDate(text: string): i64 | null {
-  const p = text.trim().split(" ");
-  if (p.length !== 6 || p[5] !== "GMT") return null;
-  const month = "Jan,Feb,Mar,Apr,May,Jun,Jul,Aug,Sep,Oct,Nov,Dec".split(",").indexOf(p[2]) as i64;
-  const clock = p[4].split(":");
-  if (month < 0 || clock.length !== 3 || p[1].length !== 2 || p[3].length !== 4) return null;
-  const day = Http1.digits(p[1]);
-  const year = Http1.digits(p[3]);
-  const hour = Http1.digits(clock[0]);
-  const minute = Http1.digits(clock[1]);
-  const second = Http1.digits(clock[2]);
-  if (day < 1 || day > 31 || year < 1 || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 60) return null;
-  // Howard Hinnant's days_from_civil, with March as the year's first month.
-  const y = month < 2 ? year - 1 : year;
-  const era = y / 400;
-  const yoe = y - era * 400;
-  const mp = month < 2 ? month + 10 : month - 2;
-  const doy = (153 * mp + 2) / 5 + day - 1;
-  const doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-  const days = era * 146097 + doe - 719468;
-  return (((days * 24 + hour) * 60 + minute) * 60 + second) * 1000;
+  const t = __dateHttp(text.trim());
+  return t === undefined ? null : t;
 }
 
 function __staticMissing(): Response {
@@ -2691,12 +2766,16 @@ class Http1 {
   }
 
   // The handler's task is the request's, so the request ID it sets here is what std:log's entries
-  // carry in it and every task it spawns, across awaits; the response echoes it.
+  // carry in it and every task it spawns, across awaits; the response echoes it. std:metrics counts
+  // the request here, whether HTTP/1 or HTTP/2 carried it.
   static async handle(handler: ServeHandler, req: Request): Promise<Response> {
     const given = req.headers.get("x-request-id");
     const id = given !== null && __logUsable(given) ? given : __traceHex([__traceFresh()[0]]);
     const slot = __logBegin(id.clone());
+    const method = req.method.clone();
+    const began = __metricsStart();
     let res = await handler(req);
+    __metricsServed(method, res.status, began);
     __logEnd(slot);
     res.headers.set("x-request-id", id);
     return res;

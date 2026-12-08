@@ -81,3 +81,8 @@ export const SQLITE_NATIVE = readText("src/runtime/sqlite.c");
 // Unicode normalization, compiled apart and linked only into a program that normalizes: its
 // tables are most of its size.
 export const UNICODE_NATIVE = "#include <stdint.h>\n#include <string.h>\n" + UNICODE_TABLES + readText("src/runtime/unicode.c");
+
+// The time zone half of the runtime, a unit of its own compiled into a program only when its IR
+// calls it, as std's Date does for a program naming timeZone: the system's TZif files read, and
+// the IANA table generated into tzdata.c for a zone the system lacks.
+export const ZONES_NATIVE = "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n" + readText("src/runtime/tzdata.c") + readText("src/runtime/zones.c");

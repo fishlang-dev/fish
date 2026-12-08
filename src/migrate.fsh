@@ -53,8 +53,9 @@ export type Action = "auto" | "guided" | "reject";
 export type Edit = { start: usize; end: usize; text: string };
 export type Hit = { rule: string; action: Action; start: usize; end: usize; edits?: Edit[]; message?: string };
 
-// Every rule's id, as `fishc lint --rule` takes it.
-export const RULES = ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10", "G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11", "G12", "R1", "R2", "R3", "R5", "R6", "R7"];
+// Every rule's id, as `fishc lint --rule` takes it: the migration rules, then the ownership rules
+// `src/needless.fsh` applies to native files.
+export const RULES = ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10", "G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11", "G12", "R1", "R2", "R3", "R5", "R6", "R7", "O1", "O2", "O3"];
 
 // The comment the lint leaves after each ownership type it inserts, for a person to confirm.
 export const MARKER = "/* fish: review */";
@@ -1983,6 +1984,8 @@ class Dictionaries {
     if (o === undefined) return false;
     const x: Ref<Item> = f.items[o]!;
     if (x.kind === "member") {
+      // `delete process.env.NAME` removes a variable, as from a dictionary.
+      if (x.name === "env" && named(f, x.object, "process")) return true;
       if (kindAt(f, x.object) !== "this") return false;
       const cls = classOf(f, o);
       const names = cls === undefined ? undefined : this.fields.get(cls);

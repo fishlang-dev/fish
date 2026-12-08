@@ -13,6 +13,8 @@ declare function fsh_rt_kill(pid: i64, signal: i64): i64;
 declare function getpid(): i32;
 declare function fsh_rt_env_count(): i64;
 declare function fsh_rt_env_at(i: i64): Ptr<u8>;
+declare function fsh_rt_setenv(name: Ptr<u8>, value: Ptr<u8>): i64;
+declare function fsh_rt_unsetenv(name: Ptr<u8>): i64;
 
 export function argv(): string[] {
   let all: string[] = [];
@@ -84,6 +86,26 @@ export function __envKeys(): string[] {
   let keys: string[] = [];
   for (const [k, _v] of __envEntries()) keys.push(k);
   return keys;
+}
+
+// `process.env.NAME = value` and `delete process.env.NAME`, which the loader turns into calls of
+// these, for every thread at once under the runtime's lock. As in Node, a name the system refuses,
+// empty or holding '=', changes nothing, and a NUL ends a name or value; delete gives true.
+export function __envSet(name: string, value: string): void {
+  unsafe { fsh_rt_setenv(cString(name), cString(value)) };
+}
+
+export function __envDelete(name: string): boolean {
+  unsafe { fsh_rt_unsetenv(cString(name)) };
+  return true;
+}
+
+// `...process.env` in an object literal: the environment as it is now, a dictionary, so a child's
+// is written `{ ...process.env, NAME: value }`.
+export function __envObject(): { [name: string]: string } {
+  let all: { [name: string]: string } = {};
+  for (const [k, v] of __envEntries()) all[k] = v;
+  return all;
 }
 
 // A signal's number from its name, as "SIGHUP", or a number given as it is.
@@ -169,6 +191,127 @@ async function* deliveries(names: string[], numbers: i64[], seen: i64[]): AsyncG
 
 export function pid(): i64 {
   return unsafe { getpid() } as i64;
+}
+
+declare function fsh_rt_ppid(): i64;
+declare function fsh_rt_performance_now(): f64;
+declare function fsh_rt_memory_usage(out: MutPtr<i64>): void;
+declare function fsh_rt_resource_usage(out: MutPtr<i64>): void;
+
+export function ppid(): i64 {
+  return unsafe { fsh_rt_ppid() };
+}
+
+// Seconds, with fractions, since the program started.
+export function uptime(): f64 {
+  return unsafe { fsh_rt_performance_now() } / 1000;
+}
+
+// Node's process.memoryUsage(), in bytes. heapTotal and heapUsed are malloc's, Fish's only heap,
+// and there are no external or ArrayBuffer bytes apart from it.
+export function memoryUsage(): { rss: i64; heapTotal: i64; heapUsed: i64; external: i64; arrayBuffers: i64 } {
+  let out: i64[] = [0, 0, 0];
+  unsafe { fsh_rt_memory_usage(mutPtrOf(out[0])) };
+  return { rss: out[0], heapTotal: out[1], heapUsed: out[2], external: 0, arrayBuffers: 0 };
+}
+
+// Node's process.resourceUsage(): CPU times in microseconds, maxRSS in kilobytes.
+export function resourceUsage(): {
+  userCPUTime: i64;
+  systemCPUTime: i64;
+  maxRSS: i64;
+  sharedMemorySize: i64;
+  unsharedDataSize: i64;
+  unsharedStackSize: i64;
+  minorPageFault: i64;
+  majorPageFault: i64;
+  swappedOut: i64;
+  fsRead: i64;
+  fsWrite: i64;
+  ipcSent: i64;
+  ipcReceived: i64;
+  signalsCount: i64;
+  voluntaryContextSwitches: i64;
+  involuntaryContextSwitches: i64;
+} {
+  let r: i64[] = new Array(16).fill(0);
+  unsafe { fsh_rt_resource_usage(mutPtrOf(r[0])) };
+  return {
+    userCPUTime: r[0],
+    systemCPUTime: r[1],
+    maxRSS: r[2],
+    sharedMemorySize: r[3],
+    unsharedDataSize: r[4],
+    unsharedStackSize: r[5],
+    minorPageFault: r[6],
+    majorPageFault: r[7],
+    swappedOut: r[8],
+    fsRead: r[9],
+    fsWrite: r[10],
+    ipcSent: r[11],
+    ipcReceived: r[12],
+    signalsCount: r[13],
+    voluntaryContextSwitches: r[14],
+    involuntaryContextSwitches: r[15],
+  };
+}
+
+declare function fsh_rt_get_rlimit(resource: i64, out: MutPtr<i64>): i64;
+declare function fsh_rt_set_rlimit(resource: i64, soft: i64, hard: i64): i64;
+
+// setrlimit's resources, as RLIMIT_ names them without the prefix.
+export type ResourceName = "core" | "cpu" | "data" | "fsize" | "nofile" | "stack" | "as" | "nproc" | "memlock";
+
+const RESOURCE_NAMES: string[] = ["core", "cpu", "data", "fsize", "nofile", "stack", "as", "nproc", "memlock"];
+
+function rlimitError(errno: i64, syscall: string, resource: string): IoError {
+  let code: u8[] = new Array(32).fill(0 as u8);
+  let text: u8[] = new Array(200).fill(0 as u8);
+  unsafe { fsh_rt_errno_words(errno, mutPtrOf(code[0]), 32, mutPtrOf(text[0]), 200) };
+  const name = unsafe { fromCString(ptrOf(code[0])) };
+  let e = new IoError(name + ": " + unsafe { fromCString(ptrOf(text[0])) } + ", " + syscall + " '" + resource + "'");
+  e.code = name;
+  e.syscall = syscall;
+  return e;
+}
+
+// A resource's soft and hard limits; unlimited is i64's largest value.
+export function getResourceLimit(resource: ResourceName): { soft: i64; hard: i64 } throws IoError {
+  let out: i64[] = [0, 0];
+  const failed = unsafe { fsh_rt_get_rlimit(RESOURCE_NAMES.indexOf(resource), mutPtrOf(out[0])) };
+  if (failed !== 0) throw rlimitError(failed, "getrlimit", resource);
+  return { soft: out[0], hard: out[1] };
+}
+
+// Sets a resource's soft limit, and its hard limit when given; only a privileged process may
+// raise a hard limit, and the soft one can't exceed it. Unlimited is i64's largest value.
+export function setResourceLimit(resource: ResourceName, soft: i64, hard?: i64): void throws IoError {
+  const limit = hard ?? getResourceLimit(resource).hard;
+  const failed = unsafe { fsh_rt_set_rlimit(RESOURCE_NAMES.indexOf(resource), soft, limit) };
+  if (failed !== 0) throw rlimitError(failed, "setrlimit", resource);
+}
+
+declare function fsh_rt_set_user(name: Ptr<u8>, call: MutPtr<i64>): i64;
+
+const SET_USER_CALLS: string[] = ["getpwnam_r", "initgroups", "setgid", "setuid"];
+
+// Becomes user for good: its groups, its group id, then its user id, as a server started as root
+// does once it has bound its port. Call it before anything else runs: once a task besides the
+// caller has been spawned, or while a blocking job runs, it panics, since that code would run
+// under a half-changed identity, and it panics too if root can still be regained afterwards. An
+// unknown user throws, and so does a refused call: a process that isn't root gets EPERM from
+// initgroups, before anything has changed.
+export function setUser(user: string): void throws IoError {
+  let call: i64[] = [0];
+  const failed = user.includes("\0") ? -1 : unsafe { fsh_rt_set_user(cString(user), mutPtrOf(call[0])) };
+  if (failed === -1) {
+    let e = new IoError("User identifier does not exist: " + user);
+    e.code = "ERR_UNKNOWN_CREDENTIAL";
+    throw e;
+  }
+  if (failed === -2) panic("process.setUser must run before any other task is spawned or blocking work starts, so nothing runs under a half-changed identity");
+  if (failed === -3) panic("process.setUser('" + user + "') left a way back to root; refusing to go on with privileges meant to be dropped");
+  if (failed !== 0) throw rlimitError(failed, SET_USER_CALLS[(call[0] + 1) as usize], user);
 }
 
 declare function fsh_rt_stream_write(stream: i32, bytes: Ptr<u8>, length: i64): void;

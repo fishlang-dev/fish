@@ -23,9 +23,55 @@ function main() {
   console.log(process.argv.length >= 2, env("FISH_NOT_SET_ANYWHERE") === null);
 }
 // case: process_env_write
-// error: setting 'process.env' isn't supported yet; it is read-only here
+// Setting and deleting variables, by name and by key; a deleted one reads as absent and the whole
+// environment lists the new one.
+// expect: 1 two unset true true
 function main() {
-  process.env.X = "y";
+  process.env.FISH_SET_ONE = "1";
+  const name = "FISH_SET_TWO";
+  process.env[name] = "two";
+  process.env.FISH_SET_GONE = "x";
+  const gone = delete process.env.FISH_SET_GONE;
+  console.log(process.env.FISH_SET_ONE, process.env[name], process.env.FISH_SET_GONE ?? "unset", gone, Object.keys(process.env).includes("FISH_SET_TWO"));
+}
+// case: process_env_child
+// A child inherits what was set, and `{ ...process.env, NAME: value }` changes a variable for one
+// child alone.
+// expect: yes
+// expect: yes child
+// expect: unset
+import { spawnSync } from "node:child_process";
+function main() {
+  process.env.FISH_INHERITED = "yes";
+  const text = new TextDecoder();
+  const plain = spawnSync("/bin/sh", ["-c", "echo $FISH_INHERITED"]);
+  console.log(text.decode(plain.stdout).trim());
+  const own = spawnSync("/bin/sh", ["-c", "echo $FISH_INHERITED $FISH_CHILD_ONLY"], { env: { ...process.env, FISH_CHILD_ONLY: "child" } });
+  console.log(text.decode(own.stdout).trim());
+  console.log(process.env.FISH_CHILD_ONLY ?? "unset");
+}
+// case: process_env_threads
+// Writes on the blocking pool and reads here, at once, under the runtime's lock.
+// expect: 2000 v1999
+async function main(): Promise<void> {
+  const writer = spawnBlocking(() => {
+    for (let i = 0; i < 2000; i++) process.env.FISH_RACE = "v" + i;
+  });
+  let seen = 0;
+  for (let i = 0; i < 2000; i++) if ((process.env.FISH_RACE ?? "v").startsWith("v")) seen++;
+  await writer;
+  console.log(seen, process.env.FISH_RACE ?? "unset");
+}
+// case: process_env_compound
+// error: '+=' on 'process.env' isn't supported yet; set it with '='
+function main() {
+  process.env.X += "y";
+}
+// case: process_env_named_write
+// error: setting 'env' isn't supported yet; set it through the module, as in 'process.env.NAME = value'
+import { env } from "node:process";
+function main() {
+  env.X = "y";
 }
 // case: process_env_whole
 // error: 'process.env' is read by key, as in 'process.env.HOME' or 'process.env[name]'
@@ -38,10 +84,10 @@ function main() {
   process.exit("1");
 }
 // case: process_unknown_member
-// error: 'std:process' has no export named 'ppid'
+// error: 'std:process' has no export named 'title'
 import process from "node:process";
 function main() {
-  console.log(process.ppid);
+  console.log(process.title);
 }
 // case: process_named_values
 // expect: true true true
@@ -193,4 +239,90 @@ function main() {
 function main() {
   console.log(process.stdout.isTTY);
   console.log(process.stderr.isTTY);
+}
+// case: process_info
+// expect: true true
+// expect: true true
+// expect: true true true 0 0
+// expect: true true true true
+// expect: true
+function main() {
+  console.log(process.ppid > 0, process.ppid !== process.pid);
+  const up = process.uptime();
+  console.log(up >= 0, up < 60);
+  const m = process.memoryUsage();
+  console.log(m.rss > 0, m.heapTotal >= m.heapUsed, m.heapUsed >= 0, m.external, m.arrayBuffers);
+  const r = process.resourceUsage();
+  console.log(r.maxRSS > 0, r.userCPUTime >= 0, r.systemCPUTime >= 0, r.minorPageFault > 0);
+  let total: i64 = 0;
+  for (let i = 0; i < 1000000; i++) total = total + i;
+  console.log(process.uptime() >= up && total > 0);
+}
+// case: process_info_named
+// expect: true true true
+import { memoryUsage, ppid, resourceUsage, uptime } from "node:process";
+function main() {
+  const { rss } = memoryUsage();
+  const { voluntaryContextSwitches } = resourceUsage();
+  console.log(ppid > 0, rss > 0 && uptime() >= 0, voluntaryContextSwitches >= 0);
+}
+// case: process_resource_limits
+// expect: true true
+// expect: 64 true
+// expect: 100 200
+// expect: EPERM setrlimit
+// expect: EINVAL
+function main(): void throws IoError {
+  const start = process.getResourceLimit("nofile");
+  console.log(start.soft === start.hard || start.soft > 1024, start.soft <= start.hard);
+  process.setResourceLimit("nofile", 64);
+  const low = process.getResourceLimit("nofile");
+  console.log(low.soft, low.hard === start.hard);
+  process.setResourceLimit("nofile", 100, 200);
+  const capped = process.getResourceLimit("nofile");
+  console.log(capped.soft, capped.hard);
+  try {
+    process.setResourceLimit("nofile", 100, 300);
+  } catch (e) {
+    console.log(e.code, e.syscall);
+  }
+  try {
+    process.setResourceLimit("cpu", 7200, 3600);
+  } catch (e) {
+    console.log(e.code);
+  }
+}
+// case: process_resource_limits_named
+// expect: true
+import { getResourceLimit, setResourceLimit } from "node:process";
+function main(): void throws IoError {
+  setResourceLimit("cpu", 3600);
+  const { soft, hard } = getResourceLimit("cpu");
+  console.log(soft === 3600 && hard >= 3600);
+}
+// case: process_set_user_not_root
+// The suite never runs as root, so initgroups refuses before anything changes.
+// expect: EPERM initgroups
+// expect: ERR_UNKNOWN_CREDENTIAL User identifier does not exist: no-such-fish-user
+function main(): void {
+  try {
+    process.setUser("nobody");
+    console.log("changed");
+  } catch (e) {
+    console.log(e.code, e.syscall);
+  }
+  try {
+    process.setUser("no-such-fish-user");
+  } catch (e) {
+    console.log(e.code, e.message);
+  }
+}
+// case: process_set_user_after_spawn
+// A task besides main would run under a half-changed identity.
+// panic: process.setUser must run before any other task is spawned
+import { setUser } from "node:process";
+async function main(): Promise<void> throws IoError {
+  const h = spawn(async () => 1);
+  setUser("nobody");
+  console.log(await h);
 }

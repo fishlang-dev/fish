@@ -1,4 +1,6 @@
 import type { CompiledQuery } from "std:query";
+import { __migrationOrder, __migrationScript, type Migration, type MigrationError } from "std:migrations";
+import { __jobSettings, __queueSettings, __retryDelay, __LEASE_LAPSED, __claimToken, type DeadJob, type EnqueueOptions, type Job, type QueueOptions, type QueueSettings } from "std:jobs";
 declare function fsh_rt_sqlite_database(): i64;
 declare function fsh_rt_sqlite_open(db: i64, path: Ptr<u8>, readonly: i64, timeout: i64, wal: i64): i64;
 declare function fsh_rt_sqlite_exec(statement: i64, sql: Ptr<u8>): i64;
@@ -388,6 +390,34 @@ export class Database {
     return { changes: out.changes, lastInsertRowid: out.lastInsertRowid };
   }
 
+  // Applies each migration the table fish_migrations doesn't record, made when it is missing, in
+  // version order, each in a BEGIN IMMEDIATE transaction of its own that records it, and gives
+  // the names applied. A migration that fails is rolled back, with its record, and thrown, its
+  // message naming it; one another connection applied first is passed over.
+  async migrate(this: Ref<this>, migrations: Ref<Migration[]>): Promise<string[]> throws SqliteError | RowError | MigrationError {
+    const order = __migrationOrder(migrations);
+    await this.exec("CREATE TABLE IF NOT EXISTS fish_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)");
+    const recorded = await this.query<{ version: i64 }>("SELECT version FROM fish_migrations");
+    let applied: string[] = [];
+    for (const m of order) {
+      if (recorded.some((r) => r.version === m.version)) continue;
+      try {
+        await this.exec(__migrationScript("BEGIN IMMEDIATE", m));
+        applied.push(m.name.clone());
+      } catch (e) {
+        // exec stops at the statement that failed, leaving the transaction open, unless BEGIN
+        // itself failed.
+        try {
+          await this.exec("ROLLBACK");
+        } catch (_none) {}
+        const raced = await this.query<{ version: i64 }>("SELECT version FROM fish_migrations WHERE version = ?", [m.version]);
+        if (raced.length > 0) continue;
+        throw new SqliteError("the migration '" + m.name + "' failed: " + e.message, e.code);
+      }
+    }
+    return applied;
+  }
+
   // sql compiled once, to run many times with new parameters.
   async prepare(this: Ref<this>, sql: string): Promise<Statement> throws SqliteError {
     const db = this.handle;
@@ -480,5 +510,91 @@ export class Statement {
 
   [Symbol.dispose](this: Mut<this>): void {
     unsafe { fsh_rt_sqlite_statement_release(this.handle) };
+  }
+}
+
+const SQLITE_SCHEMA = "CREATE TABLE IF NOT EXISTS fish_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'ready', attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL, run_at INTEGER NOT NULL, claim TEXT, last_error TEXT);\nCREATE INDEX IF NOT EXISTS fish_jobs_due ON fish_jobs (queue, run_at) WHERE state = 'ready';\nCREATE INDEX IF NOT EXISTS fish_jobs_claim ON fish_jobs (claim)";
+
+function quoted(text: Ref<string>): string {
+  return "'" + text.replaceAll("'", "''") + "'";
+}
+
+// The claim as one script: SQLite has no SKIP LOCKED, so the job is chosen and marked inside one
+// BEGIN IMMEDIATE transaction, which holds the write lock from its start, and run as one exec, so
+// no other task on the connection runs a statement inside it.
+function claimScript(queue: Ref<string>, now: i64, lease: i64, claim: Ref<string>): string {
+  const q = quoted(queue);
+  return "BEGIN IMMEDIATE;\nUPDATE fish_jobs SET state = 'dead', last_error = '" + __LEASE_LAPSED + "' WHERE queue = " + q + " AND state = 'ready' AND attempts >= max_attempts AND run_at <= " + String(now) + ";\nUPDATE fish_jobs SET attempts = attempts + 1, run_at = " + String(now + lease) + ", claim = " + quoted(claim) + " WHERE id = (SELECT id FROM fish_jobs WHERE queue = " + q + " AND state = 'ready' AND attempts < max_attempts AND run_at <= " + String(now) + " ORDER BY run_at, id LIMIT 1);\nCOMMIT";
+}
+
+// A queue of jobs in the SQLite table fish_jobs. Connections in many processes may claim from it
+// at once, taking turns at SQLite's write lock; each due job goes to one of them.
+export class SqliteQueue {
+  private db: Database;
+  private options: QueueSettings;
+
+  private constructor(db: Database, options: QueueSettings) {
+    this.db = db;
+    this.options = options;
+  }
+
+  // The queue in db, making fish_jobs when it is missing.
+  static async open(db: Database, options: QueueOptions = {}): Promise<SqliteQueue> throws SqliteError | TypeError {
+    const s = __queueSettings(options);
+    await db.exec(SQLITE_SCHEMA);
+    return new SqliteQueue(db, s);
+  }
+
+  // Adds a job to queue and gives its id.
+  async enqueue(this: Ref<this>, queue: string, payload: string, options: EnqueueOptions = {}): Promise<i64> throws SqliteError | TypeError {
+    const o = __jobSettings(options);
+    const out = await this.db.run("INSERT INTO fish_jobs (queue, payload, max_attempts, run_at) VALUES (?, ?, ?, ?)", [queue, payload, o.maxAttempts, Date.now() + o.delay]);
+    return out.lastInsertRowid;
+  }
+
+  // The oldest due job of queue, claimed for the queue's lease, or null when none is due.
+  async claim(this: Ref<this>, queue: string): Promise<Job | null> throws SqliteError | RowError {
+    const claim = __claimToken();
+    try {
+      await this.db.exec(claimScript(queue, Date.now(), this.options.lease, claim));
+    } catch (e) {
+      // exec stops at the statement that failed, leaving the transaction open, unless BEGIN
+      // itself failed.
+      try {
+        await this.db.exec("ROLLBACK");
+      } catch (_none) {}
+      throw e;
+    }
+    return await this.db.queryOne<Job>("SELECT id, queue, payload, attempts, max_attempts AS maxAttempts FROM fish_jobs WHERE claim = ?", [claim]);
+  }
+
+  // Ends a job that ran. False when its lease ran out and another worker claimed it again.
+  async complete(this: Ref<this>, job: Ref<Job>): Promise<boolean> throws SqliteError {
+    const out = await this.db.run("DELETE FROM fish_jobs WHERE id = ? AND attempts = ? AND state = 'ready'", [job.id, job.attempts]);
+    return out.changes > 0;
+  }
+
+  // Retries a job that failed after the backoff, or once it has used its attempts moves it to the
+  // dead letters, keeping error. False when its lease ran out and another worker claimed it again.
+  async fail(this: Ref<this>, job: Ref<Job>, error: string): Promise<boolean> throws SqliteError {
+    if (job.attempts >= job.maxAttempts) {
+      const out = await this.db.run("UPDATE fish_jobs SET state = 'dead', last_error = ? WHERE id = ? AND attempts = ? AND state = 'ready'", [error, job.id, job.attempts]);
+      return out.changes > 0;
+    }
+    const due = Date.now() + __retryDelay(this.options.backoff, job.attempts);
+    const out = await this.db.run("UPDATE fish_jobs SET run_at = ?, last_error = ? WHERE id = ? AND attempts = ? AND state = 'ready'", [due, error, job.id, job.attempts]);
+    return out.changes > 0;
+  }
+
+  // queue's dead letters, oldest first.
+  async dead(this: Ref<this>, queue: string): Promise<DeadJob[]> throws SqliteError | RowError {
+    return await this.db.query<DeadJob>("SELECT id, queue, payload, attempts, coalesce(last_error, '') AS error FROM fish_jobs WHERE queue = ? AND state = 'dead' ORDER BY id", [queue]);
+  }
+
+  // Puts a dead letter back in its queue, due now with its attempts reset. False when id names
+  // no dead job.
+  async retry(this: Ref<this>, id: i64): Promise<boolean> throws SqliteError {
+    const out = await this.db.run("UPDATE fish_jobs SET state = 'ready', attempts = 0, run_at = ?, last_error = NULL WHERE id = ? AND state = 'dead'", [Date.now(), id]);
+    return out.changes > 0;
   }
 }

@@ -222,7 +222,7 @@ int32_t fsh_rt_spawn_sync(fsh_str *command, const fsh_array *args, fsh_str *cwd,
   }
   argv[args->length + skip] = NULL;
   extern char **environ;
-  char **envp = environ;
+  char **envp = NULL;
   if (flags & 64) {
     envp = fsh_rt_alloc((env->length + 1) * sizeof(char *));
     for (int64_t i = 0; i < env->length; i++) {
@@ -277,11 +277,15 @@ int32_t fsh_rt_spawn_sync(fsh_str *command, const fsh_array *args, fsh_str *cwd,
       int n = dir[0] == '/' ? snprintf(whole, sizeof whole, "%s/%s", dir, file) : getcwd(here, sizeof here) ? snprintf(whole, sizeof whole, "%s/%s/%s", here, dir, file) : -1;
       if (n > 0 && (size_t)n < sizeof whole) path = whole;
     }
+    // This process's environment, and the PATH the command is looked for on, can't change while
+    // the child is given them.
+    fsh_env_hold();
 #ifdef FSH_SPAWN_FORKS_FOR_DIR
-    failure = dir ? fsh_spawn_in(&pid, path, dir, pipes, flags, argv, envp) : posix_spawnp(&pid, path, &actions, &attributes, argv, envp);
+    failure = dir ? fsh_spawn_in(&pid, path, dir, pipes, flags, argv, envp ? envp : environ) : posix_spawnp(&pid, path, &actions, &attributes, argv, envp ? envp : environ);
 #else
-    failure = posix_spawnp(&pid, path, &actions, &attributes, argv, envp);
+    failure = posix_spawnp(&pid, path, &actions, &attributes, argv, envp ? envp : environ);
 #endif
+    fsh_env_release();
     posix_spawnattr_destroy(&attributes);
     posix_spawn_file_actions_destroy(&actions);
   }
@@ -333,7 +337,7 @@ int32_t fsh_rt_spawn_sync(fsh_str *command, const fsh_array *args, fsh_str *cwd,
   for (int64_t i = 0; i < args->length + skip; i++) fsh_rt_free(argv[i]);
   if (!skip) fsh_rt_free(file);
   fsh_rt_free(argv);
-  if (envp != environ) {
+  if (envp) {
     for (int64_t i = 0; i < env->length; i++) fsh_rt_free(envp[i]);
     fsh_rt_free(envp);
   }

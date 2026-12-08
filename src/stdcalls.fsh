@@ -419,7 +419,7 @@ export class StdCalls<H extends CodegenHost> {
         return result;
       }
       // `ptrOf(r)` and `mutPtrOf(m)`: the address its argument is lent at.
-      if (e.callee.kind === "ident" && (e.callee.name === "ptrOf" || e.callee.name === "mutPtrOf")) return this.host.value(e.args[0]!, false);
+      if (e.callee.kind === "ident" && (e.callee.name === "ptrOf" || e.callee.name === "mutPtrOf" || (e.callee.name === "__blackBoxAddress" && e.start >= STD_BASE))) return this.host.value(e.args[0]!, false);
       if (e.callee.kind === "ident" && e.callee.name === "nullPtr") return "null";
       if (e.callee.kind === "ident" && (e.callee.name === "sizeOf" || e.callee.name === "alignOf") && this.host.callOf(e) === undefined && this.host.cur().types.has(e.callee)) {
         const measured = this.host.tables.typing.lower(this.host.cur().types.get(e.callee)!);

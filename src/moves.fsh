@@ -42,6 +42,10 @@ type State = { moves: Map<string, Move>; loans: Map<f64, Loan> } | null;
 // as it reads.
 type Consumer = string;
 const PLACE = "\u0001";
+// Begins and splits the key of a clone's shadow move: `fishc lint` asks whether the clone could
+// have moved its variable instead, so a shadow stands where that move would, and a later use of
+// the variable marks the clone as needed rather than failing.
+const SHADOW = "\u0002";
 
 // What names a place: a variable, `this`, a field, or a shorthand property naming a variable.
 type Named = Expr | Extract<ObjectProp, { kind: "shorthand" }>;
@@ -252,6 +256,20 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       this.state.loans.set(-1 - (i as f64), { place: `param ${i}`, mutable, start: p.start, end: p.end, holders: new Set([id]) });
     }
     this.statements(cx, f.body);
+    this.mutParams(cx);
+  }
+
+  // Each parameter written `Mut<T>`, for `fishc lint`, needed when the body changes through it.
+  mutParams(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>): void {
+    if (cx.tables.session.ownership === undefined) return;
+    const f = cx.f;
+    for (const p of f.params) {
+      const written: Ref<TypeNode | undefined> = p.type;
+      if (written === undefined || written.kind !== "ref" || written.name !== "Mut" || p.start >= STD_BASE || p.pattern.kind !== "ident") continue;
+      const id = this.localAt(cx, p);
+      cx.tables.session.ownership.params.set(written.start, written.end);
+      if (id === undefined || cx.tables.session.ownership.changed.has(id)) cx.tables.session.ownership.needed.add(written.start);
+    }
   }
 
   // The variable at the root of a place.
@@ -600,6 +618,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           this.loop(cx, s, each);
           return;
         }
+        this.cloneSite(cx, s.right, true);
         this.expr(cx, s.right);
         const place = this.key(cx, s.right);
         const each = cx.instance.locals.getById(s.left.id)!;
@@ -946,7 +965,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         const owns = base !== undefined && !this.bases.has(base);
         if (owns) this.bases.add(base!);
         const before = base !== undefined ? join(this.state, null) : null;
+        const shared = lentAs !== undefined && this.isRef(cx, lentAs) && !cx.tables.typing.rec(lentAs).mutable;
+        const cloned = consume !== undefined || shared ? this.cloneSite(cx, e, false) : undefined;
         this.call(cx, e);
+        if (cloned !== undefined && consume !== undefined && this.state !== null) this.state.moves.set(`${SHADOW}${e.start}${SHADOW}${cloned}`, { start: e.start, end: e.end, note: "", passes: copyPasses(this.passes) });
         if (base !== undefined) this.chainEnd(base!, before, owns);
         return;
       }
@@ -2036,14 +2058,51 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     return cx.tables.typing.holdsHandle(type, true) || counted ? message.replace(/;[^;]*\.clone\(\)'[^;]*$/, "") : message;
   }
 
+  // A `.clone()` of a whole variable, or the loop head `inLoop` says it is, recorded for `fishc
+  // lint`; gives the variable's place, for the shadow of the move that could have been made.
+  cloneSite(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, inLoop: boolean): string | undefined {
+    if (cx.tables.session.ownership === undefined || e.start >= STD_BASE) return undefined;
+    if (e.kind !== "call" || e.args.length > 0 || e.optional || e.callee.kind !== "member" || e.callee.name !== "clone" || e.callee.optional) return undefined;
+    const object: Ref<Expr> = e.callee.object;
+    if (object.kind !== "ident") return undefined;
+    const id = cx.instance.locals.get(object);
+    if (id === undefined) return undefined;
+    const type = cx.tables.arenas.localOf(id).type;
+    const whole = String(cx.tables.arenas.localOf(id).id);
+    if (this.isRef(cx, type) || cx.tables.typing.optionRef(type) !== undefined || cx.tables.arenas.localOf(id).using === true) return undefined;
+    // A closure moving out what it captures could run only once.
+    if (cx.instance.captures !== undefined && cx.instance.captures.has(id)) return undefined;
+    const place = this.key(cx, object);
+    if (place !== whole) return undefined;
+    const site = { end: e.end, cut: object.end, name: object.name };
+    if (cx.tables.session.ownership === undefined) return undefined;
+    if (inLoop) cx.tables.session.ownership.loops.set(e.start, site);
+    else cx.tables.session.ownership.clones.set(e.start, site);
+    return place;
+  }
+
+  // Each clone whose shadow `place` overlaps, or with `inside`, lies strictly inside, is needed:
+  // its variable is used after the move that would have replaced it.
+  clonesNeeded(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, place: string, inside: boolean): void {
+    if (this.state === null || cx.tables.session.ownership === undefined) return;
+    for (const moved of this.state.moves.keys()) {
+      if (!moved.startsWith(SHADOW)) continue;
+      const split = moved.indexOf(SHADOW, 1);
+      const shadowed = moved.slice(split + 1);
+      if (inside ? !place.startsWith(`${shadowed}.`) : !overlaps(shadowed, place)) continue;
+      cx.tables.session.ownership.needed.add((parseInt(moved.slice(1, split)) ?? 0) as usize);
+    }
+  }
+
   // A place can't be used once it, something it is inside, or something inside it moved.
   /** @throws {CompileError} */
   usable(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, use: Ref<Spot>, place: string): void {
+    this.clonesNeeded(cx, place, false);
     if (this.state === null) return;
     // The first move of this place or a part of it, found before its message is built.
     let found: { moved: string; move: Move } | undefined = undefined;
     for (const [moved, move] of this.state.moves) {
-      if (!overlaps(moved, place)) continue;
+      if (moved.startsWith(SHADOW) || !overlaps(moved, place)) continue;
       found = { moved, move: copyMove(move) };
       break;
     }
@@ -3256,6 +3315,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       return;
     }
     this.change(cx, target, at);
+    this.clonesNeeded(cx, place, true);
     if (this.state === null) return;
     // The first move of something this place is inside, found before its message is built.
     let found: { moved: string; move: Move } | undefined = undefined;
@@ -3422,7 +3482,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   revive(this: Mut<this>, cx: Ref<MoveCx<T, B, I>>, place: string): void {
     if (this.state === null) return;
-    for (const moved of [...this.state.moves.keys()]) if (moved === place || moved.startsWith(`${place}.`)) this.state.moves.delete(moved);
+    for (const moved of [...this.state.moves.keys()]) {
+      const shadowed = moved.startsWith(SHADOW) ? moved.slice(moved.indexOf(SHADOW, 1) + 1) : moved;
+      if (shadowed === place || shadowed.startsWith(`${place}.`)) this.state.moves.delete(moved);
+    }
   }
 
   // An assignment that a place is read through runs before the read: `key` names the place

@@ -4,12 +4,12 @@ import { CompileError, NOTE } from "./diag.fsh";
 import { nextId } from "./ids.fsh";
 import { clonePattern, cloneStmts } from "./rebuild.fsh";
 import { readFileSync } from "node:fs";
-import { FILE_SPAN, fileAt, stdModuleAt } from "./program.fsh";
-import { readable, type Reads } from "./reads.fsh";
+import { fileAt, stdModuleAt } from "./program.fsh";
+import { readable } from "./reads.fsh";
 import { sizeOf } from "./sizes.fsh";
 import { built, quoted, type Builder } from "./quote.fsh";
 import type { Expr, Param, Pattern, Span, Stmt } from "./parser.fsh";
-import { timingEnd, timingStart, type ReadsAt, type Started, type Tables, type Free, type Record, type Items, type Variant, type Table, type Member, type Place, type Value, type Step } from "./compilation.fsh";
+import { readsFor, timingEnd, timingStart, type Started, type Tables, type Free, type Record, type Items, type Variant, type Table, type Member, type Place, type Value, type Step } from "./compilation.fsh";
 import { integerInfo, range, redundantBang, type LiteralType, isFloat, isInteger, type ClassType, type Integer, type MapType, type ObjectType, type Type, type UnionType, type VariantType, type Typing } from "./typing.fsh";
 import { bindings, templateBounds } from "./match.fsh";
 import { integerMethod } from "./context.fsh";
@@ -32,8 +32,8 @@ function short(): Short {
   return { kind: "short" };
 }
 
-// std's crypto functions, which comptime refuses as it refuses Math.random.
-const RANDOM = new Set(["getRandomValues", "randomBytes", "randomUUID"]);
+// std's crypto functions that take random bytes, which comptime refuses as it refuses Math.random.
+const RANDOM = new Set(["getRandomValues", "randomBytes", "randomUUID", "randomUUIDv7", "encrypt", "generateKeyPairSync"]);
 
 // A panic, or a refusal, while compiling: where it happened, and what it says; `assertion`
 // marks a false `assert`, which fails the build at the assert itself.
@@ -538,7 +538,7 @@ class Interpreter<H extends ComptimeHost> {
     let given = args;
     const written = given.length > 0 ? given.shift()! : undefined;
     if (typeof written !== "string") throw new Stop(`'${name}' takes the file's path as a string`, span(at), false);
-    const reads = this.readsAt(at.start);
+    const reads = readsFor(this.host.tables, at.start);
     if (reads === undefined) throw new Stop(`'${name}' reads only files fish.toml lists, and this package lists none; add them under [comptime], as in reads = ["${written}"]`, span(at), false);
     const found = readable(reads!, written);
     if ("why" in found) throw new Stop(found.why, span(at), false);
@@ -550,18 +550,6 @@ class Interpreter<H extends ComptimeHost> {
     } catch (_e) {
       throw new Stop(`'${written}' can't be read`, span(at), false);
     }
-  }
-
-  // The reads of the package holding the file at `offset`; the entry's package's for code the
-  // program's files don't hold, such as a macro's expansion.
-  private readsAt(offset: usize): Reads | undefined {
-    const all: Ref<ReadsAt | undefined> = this.host.tables.readsAt;
-    if (all !== undefined) {
-      const found = all!.findLast((r) => offset >= r.base);
-      if (found !== undefined && offset - found!.base < (FILE_SPAN as usize)) return found!.reads === undefined ? undefined : found!.reads!.clone();
-    }
-    const entry: Ref<Reads | undefined> = this.host.tables.reads;
-    return entry === undefined ? undefined : entry!.clone();
   }
 
   // `typeName`, `fieldsOf` and `variantsOf` from std:comptime: what the instance's type argument
