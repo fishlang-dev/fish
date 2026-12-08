@@ -74,6 +74,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["sanitize-html", "dompurify"], PLANNED("HTML sanitization"));
   add(m, ["decimal.js", "big.js", "bignumber.js"], IN_STD("std:decimal's Decimal"));
   add(m, ["csv-parse", "csv-stringify", "papaparse"], IN_STD("std:csv's parseCsv<Row>, toCsv and CsvReader"));
+  add(m, ["fast-xml-parser", "sax", "saxes", "xml2js", "xmlbuilder", "xmlbuilder2"], IN_STD("std:xml's XmlParser, parseXml and XmlBuilder"));
   add(m, ["smol-toml", "@iarna/toml", "toml", "@ltd/j-toml"], IN_STD("std:toml's parseToml<T>"));
   add(m, ["@msgpack/msgpack", "msgpackr", "msgpack-lite", "msgpack5"], IN_STD("@derive(MessagePack), with toMessagePack and fromMessagePack"));
   add(m, ["cbor", "cbor-x", "cborg", "cbor-js"], IN_STD("@derive(Cbor), with toCbor and fromCbor"));
