@@ -41,6 +41,10 @@ int64_t fsh_rt_crypto_aead(int64_t which, int64_t seal, const uint8_t *key, cons
   return -2;
 }
 
+int64_t fsh_rt_crypto_derive(int64_t kind, int64_t digest, const uint8_t *key, int64_t key_length, const uint8_t *salt, int64_t salt_length, const uint8_t *info, int64_t info_length, int64_t rounds, uint8_t *out, int64_t out_length) {
+  return -2;
+}
+
 int64_t fsh_rt_crypto_key(int64_t op, int64_t kind, int64_t private, const uint8_t *in, int64_t length, uint8_t *out, int64_t cap) {
   return -2;
 }

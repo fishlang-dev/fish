@@ -614,6 +614,38 @@ int64_t fsh_rt_crypto_kdf(int64_t kind, const uint8_t *password, int64_t passwor
   return ok;
 }
 
+// Key derivation over HMAC with SHA-1, SHA-256, SHA-384 or SHA-512 (digest 0 to 3): PBKDF2 (kind 0)
+// of the password key salted with salt over rounds, or HKDF (1) of the key material with salt and
+// info, extracted then expanded. 1 when out holds out_length bytes, 0 when OpenSSL refused. An
+// empty salt or info is left unset, which HKDF reads as the same thing.
+int64_t fsh_rt_crypto_derive(int64_t kind, int64_t digest, const uint8_t *key, int64_t key_length, const uint8_t *salt, int64_t salt_length, const uint8_t *info, int64_t info_length, int64_t rounds, uint8_t *out, int64_t out_length) {
+  static const char *names[] = { "SHA1", "SHA256", "SHA384", "SHA512" };
+  if (digest < 0 || digest > 3 || out_length <= 0 || out_length > INT_MAX) return 0;
+  int64_t ok = 0;
+  if (kind == 0) {
+    const EVP_MD *md = digest == 0 ? EVP_sha1() : digest == 1 ? EVP_sha256() : digest == 2 ? EVP_sha384() : EVP_sha512();
+    ok = rounds > 0 && rounds <= INT_MAX && key_length <= INT_MAX && salt_length <= INT_MAX
+      && PKCS5_PBKDF2_HMAC((const char *)key, (int)key_length, salt, (int)salt_length, (int)rounds, md, (int)out_length, out) == 1;
+  } else {
+    EVP_KDF *kdf = EVP_KDF_fetch(NULL, "HKDF", NULL);
+    EVP_KDF_CTX *ctx = kdf != NULL ? EVP_KDF_CTX_new(kdf) : NULL;
+    if (ctx != NULL) {
+      OSSL_PARAM params[5];
+      int n = 0;
+      params[n++] = OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST, (char *)names[digest], 0);
+      params[n++] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_KEY, (void *)key, (size_t)key_length);
+      if (salt_length > 0) params[n++] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_SALT, (void *)salt, (size_t)salt_length);
+      if (info_length > 0) params[n++] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_INFO, (void *)info, (size_t)info_length);
+      params[n] = OSSL_PARAM_construct_end();
+      ok = EVP_KDF_derive(ctx, out, (size_t)out_length, params) == 1;
+    }
+    EVP_KDF_CTX_free(ctx);
+    EVP_KDF_free(kdf);
+  }
+  ERR_clear_error();
+  return ok;
+}
+
 // Authenticated encryption with a 32-byte key and a 12-byte nonce: AES-256-GCM (0) or
 // ChaCha20-Poly1305 (1). Sealing writes length bytes of ciphertext then the 16-byte tag into out;
 // opening takes the tag from the 16 bytes after data's length bytes and writes the plaintext. 1 when
