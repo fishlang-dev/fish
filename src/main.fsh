@@ -40,7 +40,7 @@ import { documented, indexPage, modulePage, pageName, type Documented } from "./
 import { displayFixPath, fixProgram } from "./fix.fsh";
 import { benchHarnessMain, liftBenches, type Bench } from "./benches.fsh";
 import { formatReproducer, fuzzHarnessImports, fuzzHarnessMain, liftFuzz, shellQuote, type FuzzTarget } from "./fuzz.fsh";
-import { explainChecked, serveLsp } from "./lsp.fsh";
+import { explainChecked, serveLsp, typeAt } from "./lsp.fsh";
 import { directive, fix, migrations, REJECTS, RULES, type Imported } from "./migrate.fsh";
 import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, type TestKey } from "./testcache.fsh";
 import { dependencies, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, snapshotsOf, stopTests, testFunctions, testNamesIn, type Outcome, type RunOptions, type Test } from "./tests.fsh";
@@ -3235,6 +3235,33 @@ function expandReport(file: string): never {
   return process.exit(0);
 }
 
+// `fishc type`: the type and declaration at `where`, a `<file.fsh>:<line>:<col>` position.
+function typeReport(where: string): never {
+  const m = /^(.+\.fsh):(\d+):(\d+)$/.exec(where);
+  if (m === null) fail(usageOf("type"));
+  const file = m![1]!;
+  const line = parseInt(m![2]!)! as usize;
+  const col = parseInt(m![3]!)! as usize;
+  if (line === 0 || col === 0) fail(`fishc type: lines and columns count from 1`);
+  if (!existsSync(file)) fail(`fishc type: '${file}' doesn't exist`);
+  let src = "";
+  let out = "";
+  try {
+    src = readFileSync(file, "utf8");
+    out = typeAt(cachedSession(), resolve(file), src, line, col, process.cwd());
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, file, src));
+    else console.error(`fishc type: ${(e as { message: string }).message}`);
+    process.exit(1);
+  }
+  if (out === "") {
+    console.error(`fishc type: nothing at ${where} has a type`);
+    process.exit(1);
+  }
+  process.stdout.write(out);
+  return process.exit(0);
+}
+
 // `fishc schema`: the JSON Schema of the type `named` stands for in `file`, resolved as an
 // annotation at the file's end would resolve it, printed or written to `out`.
 function schemaFile(file: string, named: string, pretty: boolean, out: string | undefined): never {
@@ -3875,6 +3902,10 @@ async function main(): Promise<void> {
   if (command === "expand") {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic")) fail(usageOf("expand"));
     expandReport(named!);
+  }
+  if (command === "type") {
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic")) fail(usageOf("type"));
+    typeReport(named!);
   }
   if (command === "layout") {
     if (positionals.length !== 3 || flags.some((k) => k !== "panic" && k !== "json")) fail("usage: fishc layout <file.fsh> <type> [--json]");

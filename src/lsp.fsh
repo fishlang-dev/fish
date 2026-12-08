@@ -245,6 +245,28 @@ export function references(index: Ref<Index>, path: string, text: string, offset
   return out;
 }
 
+// `fishc type`: the type of the expression at 1-based `line` and `col` of `path`, whose text is
+// `text`, as hover shows it, then where the name there is declared, relative to `cwd`; empty when
+// nothing there has a type or a declaration. The file is checked as an editor checks it.
+/** @throws {CompileError | Error | IoError | TypeError} */
+export function typeAt(session: Session, path: string, text: string, line: usize, col: usize, cwd: string): string {
+  let looked: string[] = [];
+  const made = new Queries(path, undefined, new Map<string, string>(), true).checked(session, looked, undefined);
+  const index = new Index(made.checked, made.loaded.modules, made.loaded.sources);
+  const offset = offsetOf(text, { line: line - 1, character: col - 1 });
+  let out = "";
+  const typed = index.typedAt(offset);
+  if (typed !== undefined) {
+    const t = named(made.checked, typed!.type);
+    out += `${typed!.name === undefined ? t : `${typed!.name!}: ${t}`}\n`;
+  }
+  const decl = index.declAt(offset);
+  let lines = new Lines();
+  const at = decl === undefined ? undefined : located(lines, path, text, index.files, decl!.start, decl!.end);
+  if (at !== undefined) out += `defined at ${relative(cwd, fileURLToPath(at!.uri))}:${at!.range.start.line + 1}:${at!.range.start.character + 1}\n`;
+  return out;
+}
+
 // The start of the expression a `.` at `end` follows: names, `.`, `?.` and bracketed calls and
 // indexes, read backwards.
 function chainStart(src: string, end: usize): usize {

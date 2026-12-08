@@ -461,6 +461,21 @@ test("fishc expand prints a file with its macros, decorators and derives expande
   removed(root);
 }, { timeout: 60_000 });
 
+test("fishc type prints the type and declaration site at a position", () => {
+  const root = scratch("fish-cli-");
+  const program = ["function twice(n: i64): i64 { return n * 2; }", "", "function main() {", "  let total = twice(4);", "  console.log(total);", "}", ""].join("\n");
+  const at = dir(root, "type", [["main.fsh", program], ["bad.fsh", "function main() { let x: i64 = \"no\"; }\n"]]);
+  ran(fishcIn(at, ["type", "main.fsh:5:15"]), 0, "total: i64\ndefined at main.fsh:4:7\n", "", "a local's use");
+  const call = fishcIn(at, ["type", "main.fsh:4:15"]);
+  assert(call.code === 0 && call.out.includes("defined at main.fsh:1:10\n"), `a call: ${call.code} ${call.out} ${call.err}`);
+  const blank = fishcIn(at, ["type", "main.fsh:2:1"]);
+  assert(blank.code === 1 && blank.err.includes("nothing at main.fsh:2:1 has a type"), `a blank line: ${blank.code} ${blank.err}`);
+  const bad = fishcIn(at, ["type", "bad.fsh:1:23"]);
+  assert(bad.code === 1 && bad.err.includes("bad.fsh:1:"), `a file that doesn't check: ${bad.code} ${bad.err}`);
+  ran(fishcIn(at, ["type", "main.fsh"]), 2, "", `${usageOf("type")}\n`, "no position");
+  removed(root);
+}, { timeout: 60_000 });
+
 test("fishc --version prints the version fish.toml gives", () => {
   const root = scratch("fish-cli-");
   const toml = read(join(import.meta.dir, "..", "..", "fish.toml"));
