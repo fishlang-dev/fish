@@ -802,6 +802,10 @@ export class Calls<C extends Context> {
     if (!isKnown && a.kind === "arrow") {
       const params = this.ctx.view().arenas.bodyOf(target).params;
       if (i < params.length && optionalFunction(params[i]!)) this.ctx.exprsState.owning.add(a.id);
+      // std's async functions keep a callback in their future and may run it on other threads,
+      // as a parallel map does, so it owns what it captures, as `spawnBlocking`'s does.
+      const body = this.ctx.view().arenas.bodyOf(target);
+      if (i < params.length && body.async === true && body.start >= STD_BASE && params[i]!.type?.kind === "function") this.ctx.exprsState.owning.add(a.id);
     }
     // A literal for a tuple parameter is a tuple of its parts, in the parameter's shape.
     if (!isKnown && (a.kind === "array" || this.ctx.view().tupleLiterals.has(a))) {
