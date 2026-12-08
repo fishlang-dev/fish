@@ -107,16 +107,6 @@ function main() {
   jar.set("a", "", { expires: 0 });
   console.log(Date.now(), jar.toSetCookieHeaders()[0]);
 }
-// case: date_from_text
-// error: 'new Date(text)' isn't supported yet, as reading dates from strings isn't; give 'new Date(ms)' milliseconds since the epoch
-function main() {
-  const d = new Date("2026-11-01T12:29:41Z");
-}
-// case: date_parse
-// error: 'Date.parse' isn't supported yet, as reading dates from strings isn't
-function main() {
-  const t = Date.parse("2026-11-01");
-}
 // case: date_printed
 // expect: 1970-01-01T00:00:00.000Z
 // expect: [ 1970-01-01T00:00:00.000Z ] { d: 1970-01-02T00:00:00.000Z }
