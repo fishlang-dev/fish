@@ -238,3 +238,70 @@ function main() {
   const b: u8[] = [1, 2, 3];
   console.log(timingSafeEqual(a, b));
 }
+// case: crypto_decrypt_vectors
+// expect: Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.
+// expect: d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39
+// RFC 8439's ChaCha20-Poly1305 example and the AES-256-GCM case of the GCM specification, each
+// as a nonce, the ciphertext and the tag, open with their keys and associated data.
+import { DecryptError } from "node:crypto";
+function main(): void throws DecryptError | TypeError {
+  let key: u8[] = [];
+  for (let i = 0x80; i < 0xa0; i++) key.push(i as u8);
+  const rfc = u8.fromHex("070000004041424344454647d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b61161ae10b594f09e26a7e902ecbd0600691");
+  console.log(new TextDecoder().decode(crypto.decrypt("chacha20-poly1305", key, rfc, u8.fromHex("50515253c0c1c2c3c4c5c6c7"))));
+  const gcmKey = u8.fromHex("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308");
+  const gcm = u8.fromHex("cafebabefacedbaddecaf888522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f66276fc6ece0f4e1768cddf8853bb2d551b");
+  console.log(crypto.decrypt("aes-256-gcm", gcmKey, gcm, u8.fromHex("feedfacedeadbeeffeedfacedeadbeefabaddad2")).toHex());
+}
+// case: crypto_encrypt_round_trip
+// expect: aes-256-gcm 33 true hello 28 0 true
+// expect: chacha20-poly1305 33 true hello 28 0 true
+// Each seal has a fresh nonce, so the same message twice differs; empty data and a megabyte both open.
+import { decrypt, encrypt, DecryptError, type AeadAlgorithm } from "node:crypto";
+function main(): void throws DecryptError {
+  const algorithms: AeadAlgorithm[] = ["aes-256-gcm", "chacha20-poly1305"];
+  for (const algorithm of algorithms) {
+    const key = crypto.randomBytes(32);
+    const a = encrypt(algorithm, key, "hello", "user 7");
+    const b = encrypt(algorithm, key, "hello", "user 7");
+    const empty = encrypt(algorithm, key, "");
+    const big: u8[] = new Array(1000000).fill(7 as u8);
+    const opened = decrypt(algorithm, key, encrypt(algorithm, key, big));
+    console.log(algorithm, a.length, a.toHex() !== b.toHex(), new TextDecoder().decode(decrypt(algorithm, key, a, "user 7")), empty.length, decrypt(algorithm, key, empty).length, opened.length === 1000000 && opened.every((x) => x === 7));
+  }
+}
+// case: crypto_decrypt_refuses
+// expect: other aad: DecryptError
+// expect: changed byte: DecryptError
+// expect: other key: DecryptError
+// expect: other algorithm: DecryptError
+// expect: too short: the sealed data is 27 bytes, shorter than a nonce and a tag; it wasn't made by encrypt
+function attempt(what: string, sealed: Ref<u8[]>, key: Ref<u8[]>, algorithm: "aes-256-gcm" | "chacha20-poly1305", aad: string) {
+  try {
+    const _ = crypto.decrypt(algorithm, key, sealed, aad);
+    console.log(what + ": opened");
+  } catch (e) {
+    console.log(what + ": " + (what === "too short" ? e.message : e.name));
+  }
+}
+function main() {
+  const key = crypto.randomBytes(32);
+  const sealed = crypto.encrypt("aes-256-gcm", key, "secret", "a");
+  attempt("other aad", sealed, key, "aes-256-gcm", "b");
+  let changed = sealed.clone();
+  changed[14] = changed[14] ^ 1;
+  attempt("changed byte", changed, key, "aes-256-gcm", "a");
+  attempt("other key", sealed, crypto.randomBytes(32), "aes-256-gcm", "a");
+  attempt("other algorithm", sealed, key, "chacha20-poly1305", "a");
+  attempt("too short", sealed.slice(0, 27), key, "aes-256-gcm", "a");
+}
+// case: crypto_encrypt_key_length
+// panic: encrypt takes a 32-byte key for chacha20-poly1305, not 16 bytes; make one with crypto.randomBytes(32)
+function main() {
+  console.log(crypto.encrypt("chacha20-poly1305", crypto.randomBytes(16), "x").length);
+}
+// case: crypto_encrypt_comptime
+// error: 'crypto.encrypt' can't run while compiling; its value would be fixed into the program
+function sealed(): u8[] { return crypto.encrypt("aes-256-gcm", new Array(32).fill(0 as u8), "x"); }
+const SEALED = comptime sealed();
+function main() { console.log(SEALED.length); }

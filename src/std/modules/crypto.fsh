@@ -185,3 +185,70 @@ export function timingSafeEqual(a: Ref<u8[]>, b: Ref<u8[]>): boolean {
   for (let i: usize = 0; i < a.length; i++) diff = diff | (a[i] ^ b[i]);
   return diff === 0;
 }
+
+declare function fsh_rt_crypto_aead(which: i64, seal: i64, key: Ptr<u8>, nonce: Ptr<u8>, aad: Ptr<u8>, aadLength: i64, data: Ptr<u8>, length: i64, out: MutPtr<u8>): i64;
+declare function fsh_rt_crypto_missing(): Ptr<u8>;
+
+export type AeadAlgorithm = "aes-256-gcm" | "chacha20-poly1305";
+
+// What decrypt throws when the sealed bytes weren't made by encrypt with this key, algorithm and
+// associated data, or were changed since.
+export class DecryptError {
+  name: string = "DecryptError";
+  message: string;
+  constructor(message: string) {
+    this.message = message;
+  }
+}
+
+// A pointer is taken to an element, so an empty input is one byte of length 0.
+function oneOrMore(b: u8[]): u8[] {
+  return b.length === 0 ? [0 as u8] : b;
+}
+
+function aeadKey(name: string, algorithm: AeadAlgorithm, key: Ref<u8[]>): void {
+  assert(key.length === 32, name + " takes a 32-byte key for " + algorithm + ", not " + String(key.length) + " bytes; make one with crypto.randomBytes(32)");
+}
+
+function aeadMissing(name: string): void {
+  const why = unsafe { fromCString(fsh_rt_crypto_missing()) };
+  assert(false, name + " needs OpenSSL: " + why);
+}
+
+// Seals data with AES-256-GCM or ChaCha20-Poly1305 under a 32-byte key, and binds the associated
+// data to it without hiding it. The result is a random 12-byte nonce, the ciphertext and a 16-byte
+// tag, which is what decrypt takes; a fresh nonce for each call keeps one key safe to reuse. A
+// string is sealed as its UTF-8 bytes.
+export function encrypt(algorithm: AeadAlgorithm, key: Ref<u8[]>, data: string | u8[], aad: string | u8[] = ""): u8[] {
+  aeadKey("encrypt", algorithm, key);
+  const plain = bytesOf(data);
+  const extra = bytesOf(aad);
+  const length = plain.length as i64;
+  const aadLength = extra.length as i64;
+  let out = randomBytes(12);
+  out.reserve(length + 28);
+  let sealed: u8[] = new Array(length + 16).fill(0 as u8);
+  const p = oneOrMore(plain);
+  const a = oneOrMore(extra);
+  const ok = unsafe { fsh_rt_crypto_aead(algorithm === "aes-256-gcm" ? 0 : 1, 1, ptrOf(key[0]), ptrOf(out[0]), ptrOf(a[0]), aadLength, ptrOf(p[0]), length, mutPtrOf(sealed[0])) };
+  if (ok === -2) aeadMissing("encrypt");
+  assert(ok === 1, "OpenSSL failed to encrypt with " + algorithm);
+  for (const b of sealed) out.push(b);
+  return out;
+}
+
+// The data encrypt sealed, given the same algorithm, key and associated data. Anything else,
+// including sealed bytes changed in any way, throws a DecryptError and gives nothing back.
+export function decrypt(algorithm: AeadAlgorithm, key: Ref<u8[]>, sealed: Ref<u8[]>, aad: string | u8[] = ""): u8[] throws DecryptError {
+  aeadKey("decrypt", algorithm, key);
+  if (sealed.length < 28) throw new DecryptError("the sealed data is " + String(sealed.length) + " bytes, shorter than a nonce and a tag; it wasn't made by encrypt");
+  const extra = bytesOf(aad);
+  const aadLength = extra.length as i64;
+  const a = oneOrMore(extra);
+  const length = sealed.length as i64 - 28;
+  let out: u8[] = new Array(length === 0 ? 1 : length).fill(0 as u8);
+  const ok = unsafe { fsh_rt_crypto_aead(algorithm === "aes-256-gcm" ? 0 : 1, 0, ptrOf(key[0]), ptrOf(sealed[0]), ptrOf(a[0]), aadLength, ptrOf(sealed[12]), length, mutPtrOf(out[0])) };
+  if (ok === -2) aeadMissing("decrypt");
+  if (ok !== 1) throw new DecryptError("the data doesn't authenticate: the key, algorithm or associated data differ from encrypt's, or the data was changed");
+  return length === 0 ? [] : out;
+}
