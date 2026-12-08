@@ -293,6 +293,9 @@ export const STD_MODULES: Record<string, string> = {
   // runtime: signJwt, verifyJwt, hashPassword and verifyPassword, with sync forms of the last two.
   auth: readText("src/std/modules/auth.fsh"),
   redis: readText("src/std/modules/redis.fsh"),
+  // Kafka over its binary protocol, as kafkajs shapes it: producers batching per partition, and
+  // consumer groups committing offsets, read with for await.
+  kafka: readText("src/std/modules/kafka.fsh"),
   // SQLite through the system's library, which links into a program only when it imports this:
   // statements with parameters bound apart from their text, and rows read by column name into a
   // type, as the postgres module reads them.
@@ -369,7 +372,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "kafka"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.

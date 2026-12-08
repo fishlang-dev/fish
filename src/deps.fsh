@@ -53,6 +53,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["adm-zip", "jszip", "yauzl", "yazl", "unzipper", "extract-zip"], IN_STD("the std:zip module"));
   m.set("archiver", IN_STD("the std:zip and std:tar modules"));
   add(m, ["ioredis", "redis"], IN_STD("std:redis's createClient"));
+  m.set("kafkajs", IN_STD("std:kafka's Kafka, with consumers read through for await rather than run({ eachMessage })"));
   add(m, ["glob", "fast-glob", "globby"], PLANNED("Glob"));
   m.set("fs-extra", PLANNED("Directory operations"));
   m.set("chokidar", PLANNED("File watching"));
