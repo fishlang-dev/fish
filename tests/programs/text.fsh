@@ -52,3 +52,34 @@ function main() {
   const none: string[] = [];
   console.log(closest("tset", candidates), closest("chek", candidates), closest("x", none) === null);
 }
+// case: text_split_lines
+// expect: ["a","b","c","d"] [] ["x",""]
+// expect: 3 6 1 2
+import { displayWidth, splitLines } from "std:text";
+function main() {
+  console.log(JSON.stringify(splitLines("a\r\nb\rc\nd\n")), JSON.stringify(splitLines("")), JSON.stringify(splitLines("x\n\n")));
+  console.log(displayWidth("abc"), displayWidth("日本語"), displayWidth("é"), displayWidth("🐟"));
+}
+// case: text_wrap
+// expect: The quick|brown fox|jumps over|the lazy|dog
+// expect:   indented|  text that|  wraps|  around||next|paragraph|here
+// expect: abcde|fghij|klmno|p qr
+// expect: abcdefghijklmnop|qr
+// expect: 日本語|のテキ|ストで|す
+// Lines broken at spaces within the width in columns, indentation and existing breaks kept, and
+// a long word cut only with hard.
+import { wrap } from "std:text";
+function main() {
+  const show = (s: string): string => s.replaceAll("\n", "|");
+  console.log(show(wrap("The quick brown fox jumps over the lazy dog", 10)));
+  console.log(show(wrap("  indented text that wraps around\n\nnext paragraph here", 12)));
+  console.log(show(wrap("abcdefghijklmnop qr", 5, { hard: true })));
+  console.log(show(wrap("abcdefghijklmnop qr", 5)));
+  console.log(show(wrap("日本語のテキストです", 6, { hard: true })));
+}
+// case: text_dedent
+// expect: "first\n  second\n\nthird" "no indent"
+import { dedent } from "std:text";
+function main() {
+  console.log(JSON.stringify(dedent("\n    first\n      second\n\n    third\n  ")), JSON.stringify(dedent("no indent")));
+}
