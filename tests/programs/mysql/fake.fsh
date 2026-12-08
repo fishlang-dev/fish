@@ -1,6 +1,7 @@
 // A small MySQL server for the test, speaking protocol 4.1 with EOF packets: caching_sha2_password
 // logins, a switch to mysql_native_password for the user "native", prepared statements for a few
-// known SQL texts with binary rows, scripts of statements, and COM_QUIT, which it reports on quits.
+// known SQL texts with binary rows, transactions, scripts of statements, and COM_QUIT, which it
+// reports on quits.
 import { sha1, sha256 } from "std:crypto";
 
 const PASSWORD = "secret";
@@ -191,8 +192,14 @@ class Session {
   conn: TcpStream;
   buffer: u8[] = [];
   seq: i64 = 0;
+  inTransaction: boolean = false;
   constructor(conn: TcpStream) {
     this.conn = conn;
+  }
+
+  // The status flags an OK carries: autocommit, and a transaction when one is open.
+  status(this: Ref<this>): i64 {
+    return this.inTransaction ? 3 : 2;
   }
 
   // The next packet's payload, or null once the client has gone.
@@ -315,9 +322,11 @@ async function serving(session: Session, quits: Channel<string>): Promise<void> 
       }
       if (command === 0x03) {
         const sql = new TextDecoder().decode(p.slice(1));
-        if (sql === "ROLLBACK") {
-          console.log("fake: ROLLBACK");
-          await s.send([ok(0, 0, 2)]);
+        if (!sql.includes(";")) {
+          console.log("fake:", sql);
+          if (sql === "COMMIT" || sql === "ROLLBACK") s.inTransaction = false;
+          else if (sql === "BEGIN") s.inTransaction = true;
+          await s.send([ok(0, 0, s.status())]);
           continue;
         }
         const count = sql.split(";").length as i64;
@@ -366,9 +375,12 @@ async function serving(session: Session, quits: Channel<string>): Promise<void> 
         } else if (sql === KINDS) {
           console.log("fake params:", described(p, 7).join(" | "));
           await s.send([ok(0, 0, 2)]);
-        } else if (sql === INSERT) await s.send([ok(1, 42, 2)]);
+        } else if (sql === INSERT) await s.send([ok(1, 42, s.status())]);
         else if (sql === DUPLICATE) await s.send([err(1062, "23000", "Duplicate entry '1' for key 'items.PRIMARY'")]);
-        else await s.send([ok(0, 0, 3)]);
+        else {
+          s.inTransaction = true;
+          await s.send([ok(0, 0, 3)]);
+        }
       }
     }
   } catch (e) {
