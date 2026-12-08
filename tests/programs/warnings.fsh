@@ -356,3 +356,27 @@ function main() {}
 @mustUse(1)
 function f(): i64 { return 1; }
 function main() { console.log(f()); }
+// case: warn_suppressed
+// expect: 0
+// warning: warn_suppressed.fsh:10:3: warning[W0009]: nothing here gives 'must-use', so this doesn't need to turn it off; remove it
+// warning: warn_suppressed.fsh:12:3: warning[W0009]: nothing here gives 'unreachable', so this doesn't need to turn it off; remove it
+// warning: warn_suppressed.fsh:20:1: warning[W0009]: 'nosuch' names no warning or lint rule
+// A comment turns a warning off on the line after it and '@allow' in a whole declaration, by name or
+// by code; one turning nothing off is reported.
+function main() {
+  // fish-ignore-next-line unused
+  const a = 1;
+  // fish-ignore-next-line W0001, must-use
+  const b = keep();
+  // fish-ignore-next-line unreachable
+  console.log(quiet(1));
+}
+@allow("unused")
+function quiet(x: i64): i64 {
+  const c = 3;
+  return 0;
+}
+// fish-ignore-next-line nosuch
+function other() {}
+@mustUse
+function keep(): i64 { return 1; }
