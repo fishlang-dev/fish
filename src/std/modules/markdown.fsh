@@ -1169,7 +1169,7 @@ class Markdown {
   private enter(this: Mut<this>, n: usize): void {
     const kind = this.kindOf(n);
     if (kind === "text") {
-      this.lit(escapeHtml(this.nodes[n]!.literal));
+      this.lit(escapeMarkup(this.nodes[n]!.literal));
     } else if (kind === "softbreak") {
       this.lit("\n");
     } else if (kind === "linebreak") {
@@ -1181,19 +1181,19 @@ class Markdown {
       this.tag("strong");
     } else if (kind === "code") {
       this.tag("code");
-      this.lit(escapeHtml(this.nodes[n]!.literal));
+      this.lit(escapeMarkup(this.nodes[n]!.literal));
       this.tag("/code");
     } else if (kind === "html_inline") {
       this.lit(this.nodes[n]!.literal);
     } else if (kind === "link") {
       const dest = this.nodes[n]!.dest;
-      let attrs = this.html || !unsafeUrl(dest) ? ` href="${escapeHtml(dest)}"` : "";
-      if (this.nodes[n]!.title !== "") attrs += ` title="${escapeHtml(this.nodes[n]!.title)}"`;
+      let attrs = this.html || !unsafeUrl(dest) ? ` href="${escapeMarkup(dest)}"` : "";
+      if (this.nodes[n]!.title !== "") attrs += ` title="${escapeMarkup(this.nodes[n]!.title)}"`;
       this.tag("a" + attrs);
     } else if (kind === "image") {
       if (this.disableTags === 0) {
         const dest = this.nodes[n]!.dest;
-        this.lit(`<img src="${this.html || !unsafeUrl(dest) ? escapeHtml(dest) : ""}" alt="`);
+        this.lit(`<img src="${this.html || !unsafeUrl(dest) ? escapeMarkup(dest) : ""}" alt="`);
       }
       this.disableTags += 1;
     } else if (kind === "paragraph") {
@@ -1208,8 +1208,8 @@ class Markdown {
       const word = firstWord(this.nodes[n]!.info);
       this.cr();
       this.tag("pre");
-      this.tag(word === "" ? "code" : `code class="language-${escapeHtml(word)}"`);
-      this.lit(escapeHtml(this.nodes[n]!.literal));
+      this.tag(word === "" ? "code" : `code class="language-${escapeMarkup(word)}"`);
+      this.lit(escapeMarkup(this.nodes[n]!.literal));
       this.tag("/code");
       this.tag("/pre");
       this.cr();
@@ -1247,7 +1247,7 @@ class Markdown {
       this.disableTags -= 1;
       if (this.disableTags === 0) {
         const title = this.nodes[n]!.title;
-        if (title !== "") this.lit(`" title="${escapeHtml(title)}`);
+        if (title !== "") this.lit(`" title="${escapeMarkup(title)}`);
         this.lit("\" />");
       }
     } else if (kind === "paragraph") {

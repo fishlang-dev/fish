@@ -900,7 +900,7 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
     ["b.ts", 'import { URL } from "node:url";\nimport qs from "querystring";\n'],
   ]);
   same(features(url), '[[],["Node built-ins","node:querystring"]]', "url");
-  list(builtinsOf(survey(url)), ["querystring 1 node:querystring true", "url 1 std:url, for fileURLToPath and pathToFileURL false"], "the built-ins");
+  list(builtinsOf(survey(url)), ["querystring 1 node:querystring true", "url 1 std:url, for fileURLToPath, pathToFileURL, domainToASCII and domainToUnicode false"], "the built-ins");
   done(url);
 });
 
