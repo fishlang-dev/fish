@@ -2204,8 +2204,8 @@ export class Interop<C extends Context> {
   }
 
   // The iterator helpers call std's generators and functions over the generator, which they take
-  // over. `map`, `filter`, `take`, `drop` and `flatMap` give a generator that pulls from it only
-  // when pulled; the rest run it at once. Callbacks get each value and its index, the predicates
+  // over. `map`, `filter`, `take`, `drop`, `flatMap`, `zip`, `chunk` and `withIndex` give a
+  // generator that pulls from it only when pulled; the rest run it at once. Callbacks get each value and its index, the predicates
   // a borrow of the value.
   /** @throws {CompileError} */
   private helperCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, yields: Type): { type: Type; what: string } {
@@ -2214,19 +2214,23 @@ export class Interop<C extends Context> {
     if (e.typeArgs.length > 0) throw new CompileError("E0106", `'${name}' takes no type arguments`, e.start, e.end);
     if (isRefType(this.typing(), this.ctx.held().types.get(callee.object)!)) throw new CompileError("E0202", `'${name}' takes its generator over, and this one is borrowed; call it on a generator this code owns`, callee.object.start, callee.object.end);
     this.ctx.exprsState.once.add(callee.object.id);
-    const counted = name === "take" || name === "drop";
-    if (name === "toArray" ? e.args.length !== 0 : name === "reduce" ? e.args.length < 1 || e.args.length > 2 : e.args.length !== 1) {
-      const takes = name === "toArray" ? "no arguments" : counted ? "1 argument, a count" : name === "reduce" ? "a callback and an optional initial value" : "1 argument, a callback like 'x => ...'";
+    const counted = name === "take" || name === "drop" || name === "chunk";
+    const bare = name === "toArray" || name === "withIndex";
+    if (bare ? e.args.length !== 0 : name === "reduce" ? e.args.length < 1 || e.args.length > 2 : e.args.length !== 1) {
+      const takes = bare ? "no arguments" : name === "chunk" ? "1 argument, a size" : counted ? "1 argument, a count" : name === "zip" ? "1 argument, the generator to pair with" : name === "reduce" ? "a callback and an optional initial value" : "1 argument, a callback like 'x => ...'";
       throw new CompileError("E0504", `'${name}' takes ${takes}`, e.start, e.end);
     }
-    if (name === "toArray") {
-      const collect = this.stdHelper(name, "array collect", [cloneExpr(callee.object)], e);
-      const made = this.ctx.tables().rewrites.replace(e, collect);
+    // `zip` takes the other generator over too, as an argument of std's call.
+    if (bare || name === "zip") {
+      const args = name === "zip" ? [cloneExpr(callee.object), cloneExpr(e.args[0]!)] : [cloneExpr(callee.object)];
+      const helper = this.stdHelper(name, GENERATOR_HELPERS[name]!, args, e);
+      const made = this.ctx.tables().rewrites.replace(e, helper);
       return this.receivers().callMade(made);
     }
     if (counted) {
-      const counting = this.stdHelper(name, "iter count", [cloneExpr(e.args[0]!)], e);
-      const count = this.panicking(counting, `'${name}''s count can't be negative`, e);
+      const sized = name === "chunk";
+      const counting = this.stdHelper(name, sized ? "iter size" : "iter count", [cloneExpr(e.args[0]!)], e);
+      const count = this.panicking(counting, sized ? "'chunk''s size has to be at least 1" : `'${name}''s count can't be negative`, e);
       const helper = this.stdHelper(name, GENERATOR_HELPERS[name]!, [cloneExpr(callee.object), count], e);
       const made = this.ctx.tables().rewrites.replace(e, helper);
       return this.receivers().callMade(made);
