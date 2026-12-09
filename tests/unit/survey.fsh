@@ -1086,15 +1086,13 @@ test("node:assert ports for its default export, ok and its comparisons, and its 
 
 test("crypto names std lacks still wait when randomBytes beside them ports", () => {
   const a = project([["a.ts", 'import { randomBytes, createCipheriv } from "node:crypto";\nconsole.log(randomBytes(4), createCipheriv);\n']]);
-  const b = project([["b.ts", 'import { randomBytes, randomInt } from "crypto";\nconsole.log(randomBytes(4), randomInt(3));\n']]);
+  const b = project([["b.ts", 'import { randomBytes, randomInt, timingSafeEqual } from "crypto";\nconsole.log(randomBytes(4), randomInt(3), timingSafeEqual);\n']]);
   const c = project([["c.ts", 'import crypto from "crypto";\nconsole.log(crypto.randomBytes(4), crypto.createCipheriv, crypto.randomUUID());\n']]);
-  for (const dir of [a, b, c]) {
+  for (const dir of [a, c]) {
     same(features(dir), '[["Node built-ins"]]', `${dir}'s features`);
     list(ranked([dir]).curve.steps.map((s) => `${s.gained.files} ${s.portable.share}`), ["1 100"], `${dir}'s steps`);
   }
-  const listed = survey(b).builtins;
-  const all = listed !== undefined ? listed.filter((x) => x.files > 0) : undefined;
-  same(all !== undefined ? all.map((x) => `${x.module} ${x.equivalent !== undefined ? x.equivalent.name : "undefined"}`).join(", ") : "none", "crypto.randomInt undefined", "b's built-ins");
+  same(features(b), "[[]]", "randomInt and timingSafeEqual port");
   done(a);
   done(b);
   done(c);
