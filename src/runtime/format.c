@@ -771,8 +771,9 @@ fsh_str *fsh_rt_text_done(fsh_sb *b) {
 
 // util.format's arguments as codegen describes them: a scalar's value, a string, or for a value
 // with parts its String(x), as JavaScript writes it, and its inspect tree, each built only when a
-// specifier may ask for it. A float's whole is 1 when it is an f32, written as one. A string is
-// lent; the text and tree of a value with parts are the routine's to free.
+// specifier may ask for it, and its JSON text when JSON can write it and %j may ask. A float's
+// whole is 1 when it is an f32, written as one. A string is lent; the text, tree and JSON of a
+// value with parts are the routine's to free.
 // An integer too wide for 'whole', a 128-bit one or a bigint, is its exact digits in 'text'.
 enum { FSH_FARG_STRING, FSH_FARG_INT, FSH_FARG_UINT, FSH_FARG_FLOAT, FSH_FARG_BOOL, FSH_FARG_NULL, FSH_FARG_PARTS, FSH_FARG_DIGITS, FSH_FARG_BIGINT };
 
@@ -782,6 +783,7 @@ typedef struct {
   double number;
   fsh_str *text;
   fsh_insp *tree;
+  fsh_str *json;
 } fsh_farg;
 
 static void fsh_farg_number(fsh_sb *b, double x) {
@@ -886,12 +888,32 @@ static void fsh_farg_numeric(fsh_sb *b, fsh_farg *a, char spec) {
   fsh_farg_number(b, x);
 }
 
+// What %j writes: JSON.stringify's text, a scalar's written here. A bigint, which JavaScript
+// throws for, and a value JSON can't write, which only a format read at run time can give %j,
+// give 0.
+static int fsh_farg_json(fsh_sb *b, fsh_farg *a) {
+  if (a->kind == FSH_FARG_BIGINT || (a->kind == FSH_FARG_PARTS && !a->json)) return 0;
+  fsh_str *text = a->kind == FSH_FARG_PARTS ? a->json : NULL;
+  FSH_OPEN(text);
+  if (text) fsh_sb_put(b, text->bytes, text->length);
+  else if (a->kind == FSH_FARG_STRING || (a->kind == FSH_FARG_FLOAT && !isfinite(a->number))) {
+    fsh_json_out *w = fsh_rt_json_new();
+    if (a->kind == FSH_FARG_STRING) fsh_rt_json_string(w, a->text);
+    else fsh_rt_json_raw(w, "null", 4);
+    fsh_sb_put(b, w->bytes, w->length);
+    fsh_rt_free(w->bytes);
+    fsh_rt_free(w);
+  } else fsh_farg_plain(b, a);
+  return 1;
+}
+
 // The texts and trees described arguments hold.
 static void fsh_fargs_free(fsh_farg *args, int64_t n) {
   for (int64_t i = 0; i < n; i++) {
     if (args[i].kind != FSH_FARG_PARTS && args[i].kind != FSH_FARG_DIGITS && args[i].kind != FSH_FARG_BIGINT) continue;
     if (args[i].text) fsh_rt_str_release(args[i].text);
     if (args[i].tree) fsh_insp_free(args[i].tree);
+    if (args[i].kind == FSH_FARG_PARTS && args[i].json) fsh_rt_str_release(args[i].json);
   }
 }
 
@@ -917,8 +939,7 @@ fsh_str *fsh_rt_inspect_with(fsh_farg *a, int64_t start, double compact, int32_t
 // A port of Node's formatWithOptionsInternal: with a string first and more after it, each
 // specifier takes the next argument while one is left, %% is a percent sign, and any other letter stays as written; the
 // arguments left are appended after spaces, strings as they are and anything else inspected.
-// %j, JSON, isn't written yet, so it panics where the format was called rather than leave the
-// arguments after it out of line.
+// %j writes JSON.stringify's text, and panics where the format was called for a value it has none for.
 fsh_str *fsh_rt_format(fsh_farg *args, int64_t n, const char *where) {
   fsh_sb b = {0};
   int64_t a = 0;
@@ -937,15 +958,17 @@ fsh_str *fsh_rt_format(fsh_farg *args, int64_t n, const char *where) {
         continue;
       }
       if (a + 1 == n || next == 0 || !strchr("sdifoOcj", next)) continue;
-      if (next == 'j') {
-        fsh_rt_free(b.p);
-        fsh_fargs_free(args, n);
-        fsh_panic_at(where);
-        fsh_rt_panic("'%j' in a format isn't supported yet; pass 'JSON.stringify(x)' to '%s' instead\n");
-      }
       fsh_farg *x = &args[++a];
       if (last != i - 1) fsh_sb_put(&b, f + last, i - 1 - last);
-      if (next == 's') {
+      if (next == 'j') {
+        if (!fsh_farg_json(&b, x)) {
+          int big = x->kind == FSH_FARG_BIGINT;
+          fsh_rt_free(b.p);
+          fsh_fargs_free(args, n);
+          fsh_panic_at(where);
+          fsh_rt_panic(big ? "'%j' was given a bigint, which JSON has no number for\n" : "'%j' was given a value JSON can't write; give it '@derive(Json)' or format it with '%o'\n");
+        }
+      } else if (next == 's') {
         if (x->kind == FSH_FARG_PARTS) fsh_farg_inspect(&b, x, 0, 0);
         else fsh_farg_plain(&b, x);
       } else if (next == 'o') fsh_farg_inspect(&b, x, 4, 1);

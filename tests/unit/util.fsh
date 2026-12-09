@@ -62,6 +62,19 @@ test("format with a literal format gives what node's gives", () => {
   compare("literal", imports(), p(), cases().replaceAll("format(fmt, ", `format("%s|%d|%i|%f|%o|%O|%c|%%|%x|%", `), []);
 }, { timeout: 30_000 });
 
+test("%j writes JSON and %O inspects as node's format does, the format literal or read at run time", () => {
+  compare("json", imports(), "", `
+  const fmt: string = "%j|%O|%j";
+  const values = [{ a: [1, 2], b: "x" }, { a: [3], b: "q\\"" }];
+  for (const v of values) {
+    console.log(format("%j|%O|%j", v, v, v.b));
+    console.log(format(fmt, v, v, v.b));
+  }
+  console.log(format(fmt, 1.5, -0.5, null));
+  console.log(format("%j %j %j", 0.1 + 0.2, true, "tab\\there"), "rest");
+  console.log("%j %O", [[1], [2, [3, [4, [5]]]]], [[1], [2, [3, [4, [5]]]]]);`, []);
+}, { timeout: 30_000 });
+
 test("console.log, console.error and print format their first argument as node's console does", () => {
   compare("console", "", p(), `
   const fmt: string = "%s-%d";

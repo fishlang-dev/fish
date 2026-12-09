@@ -1249,13 +1249,6 @@ export function constAssertion(e: Ref<Expr>): boolean {
   return e.kind === "as" && e.type.kind === "ref" && e.type.name === "const" && e.type.args.length === 0;
 }
 
-// Refuses `%j` in a literal format, where it would take an argument.
-/** @throws {CompileError} */
-export function unformattableFormat(first: Ref<Expr>, count: usize): void {
-  if (first.kind !== "string" || !formatPlan(first.value, count).specs.includes("j")) return;
-  throw new CompileError("E0801", "'%j' in a format isn't supported yet; pass 'JSON.stringify(x)' to '%s' instead", first.start, first.end);
-}
-
 export function combinerNamed(name: string): Combiner | undefined {
   if (name === "all") return "all";
   if (name === "race") return "race";
@@ -1522,13 +1515,6 @@ export function brandBase(typing: Ref<Typing>, t: Type): Type {
 export function membersOf(typing: Ref<Typing>, t: Type): Type[] {
   const r = recOf(typing, t);
   return r !== undefined && r.kind === "union" ? r.members.slice() : [t];
-}
-
-// `%j`, JSON, in a literal format, where it would take an argument.
-/** @throws {CompileError} */
-export function unformattable(args: Ref<Expr[]>, from: usize = 0): void {
-  if (args.length < from + 2) return;
-  unformattableFormat(args[from]!, args.length - from);
 }
 
 // Whether a union holds `t` as one of its members.

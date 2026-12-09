@@ -375,6 +375,8 @@ export type Tables = {
   // The values printed as Node's util.inspect prints them, whose types as written say how their
   // fields were spelled.
   printed: NodeSet<Expr>;
+  // The arguments after a format read at run time that JSON can write, whose JSON `%j` may ask for.
+  jsonArgs: NodeSet<Expr>;
   // The `Date.now()`, `performance.now()` and `Math.random()` calls, by which each is: each reads
   // the world outside the program, so none has a value while compiling.
   clocks: NodeMap<Expr, "Date.now" | "performance.now" | "Math.random">;
@@ -635,6 +637,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     parsedArgs: new NodeSet<Expr>(),
     routes: new NodeMap<Expr, Route>(),
     printed: new NodeSet<Expr>(),
+    jsonArgs: new NodeSet<Expr>(),
     clocks: new NodeMap<Expr, "Date.now" | "performance.now" | "Math.random">(),
     jsonCalls: new NodeMap<Expr, "stringify" | "parse">(),
     parses: new NodeMap<Expr, "parseInt" | "parseFloat" | "Number">(),

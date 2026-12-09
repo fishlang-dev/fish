@@ -20,7 +20,7 @@ import { bothSides, objectsMeet, instanceofCheck, intoUnion, keyCheck, applyShap
 import { nextId, renumberExpr } from "./nodes.fsh";
 import { cloneExpr, cloneObjectProp, cloneParam, idOfExpr, idOfObjectProp, cloneTypeMember } from "./rebuild.fsh";
 import { SIMD_MASKS, SIMD_TYPES, typedNamed } from "./typing.fsh";
-import { FIXED_METHODS, BYTE_DECODERS, COMBINERS, type Call, type Context, CONSOLE_LABELS, I64_MAX, MISMATCH, NUMBER_PREDICATES, TIMER_CALLS, arity, binaryWith, cloneTypeNodes, combinerNamed, computesKeys, constAssertion, enumText, expressionForm, holdsRefArray, integerMethod, isArray, isClassType, isDyn, isFixed, isInterface, isJsValueType, isObjectType, isPrint, isRefType, missingMember, isUnionType, joinedScope, kindOf, paramBound, recOf, ruledOut, shownPath, socketNamed, stringLike, syncFileSignatures, templateWith, unformattable, unionHolds, withArgs, withKey, integerNamed } from "./context.fsh";
+import { FIXED_METHODS, BYTE_DECODERS, COMBINERS, type Call, type Context, CONSOLE_LABELS, I64_MAX, MISMATCH, NUMBER_PREDICATES, TIMER_CALLS, arity, binaryWith, cloneTypeNodes, combinerNamed, computesKeys, constAssertion, enumText, expressionForm, holdsRefArray, integerMethod, isArray, isClassType, isDyn, isFixed, isInterface, isJsValueType, isObjectType, isPrint, isRefType, missingMember, isUnionType, joinedScope, kindOf, paramBound, recOf, ruledOut, shownPath, socketNamed, stringLike, syncFileSignatures, templateWith, unionHolds, withArgs, withKey, integerNamed } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -179,7 +179,7 @@ export class Expressions<C extends Context> implements Union<C> {
       this.ctx.tables().printCalls.addId(e.id);
       if (callee.kind === "member" && callee.name === "group") this.ctx.tables().consoleGroups.addId(e.id);
       this.calls().shown(e.args, asserting ? 1 : 0);
-      unformattable(e.args, asserting ? 1 : 0);
+      this.calls().jsonFormatted(e.args, asserting ? 1 : 0);
       return { type: "void", what: "printing" };
     }
     if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "console" && (CONSOLE_LABELS.has(callee.name) || callee.name === "dir") && this.ctx.lookup("console", undefined) === undefined && !this.ctx.classes().has("console") && !this.ctx.byName().has("console") && !this.ctx.byName().has("const console")) {

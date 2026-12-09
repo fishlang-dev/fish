@@ -390,6 +390,15 @@ export class Glue<H extends CodegenHost> {
     return result;
   }
 
+  // A value's JSON text, a new string, as `JSON.stringify(v)` gives it.
+  jsonText(this: Mut<this>, v: string, type: Type): string {
+    const [w, s] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${w} = call ptr @fsh_rt_json_new()`);
+    this.jsonWrite(w, v, type);
+    this.host.emit(`${s} = call ptr @fsh_rt_json_done(ptr ${w})`);
+    return s;
+  }
+
   // `JSON.stringify`'s list of keys and indent: the runtime function shaping the text w holds,
   // with its arguments. A literal indent has no value at run time, so its gap is written here.
   jsonShape(this: Mut<this>, list: Ref<Expr>, indent: Ref<Expr> | undefined, w: string): string {
@@ -767,22 +776,22 @@ export class Glue<H extends CodegenHost> {
 
   // What each argument's description needs: a literal format says which specifier takes each,
   // so only that is built; one read at run time may ask anything of any.
-  formatNeeds(this: Mut<this>, args: Ref<Expr[]>, from: usize = 0): { text: boolean; depth: i64 }[] {
+  formatNeeds(this: Mut<this>, args: Ref<Expr[]>, from: usize = 0): { text: boolean; depth: i64; json: boolean }[] {
     const n = args.length - from;
     const format = n >= 2 && args[from]!.kind === "string" ? textOf(args[from]!) : undefined;
-    let needs: { text: boolean; depth: i64 }[] = [];
+    let needs: { text: boolean; depth: i64; json: boolean }[] = [];
     if (format === undefined) {
       const inspected = !this.formats(args, from);
-      for (let i: usize = 0; i < n; i++) needs.push(inspected ? { text: false, depth: 2 } : { text: true, depth: 4 });
+      for (let i: usize = 0; i < n; i++) needs.push(inspected ? { text: false, depth: 2, json: false } : { text: true, depth: 4, json: this.host.tables.jsonArgs.has(args[from + i]!) });
       return needs;
     }
     const { specs, rest } = formatPlan(format, n);
     const DEPTHS: Record<string, i64> = { s: 0, O: 2, o: 4 };
     for (let i: usize = 0; i < n; i++) {
-      if (i === 0 || i >= rest) needs.push({ text: false, depth: 2 });
+      if (i === 0 || i >= rest) needs.push({ text: false, depth: 2, json: false });
       else {
         const spec = specs[i - 1]!;
-        needs.push({ text: "dif".includes(spec), depth: DEPTHS[spec] ?? -1 });
+        needs.push({ text: "dif".includes(spec), depth: DEPTHS[spec] ?? -1, json: spec === "j" });
       }
     }
     return needs;
@@ -870,7 +879,7 @@ export class Glue<H extends CodegenHost> {
         else width = x;
       }
     }
-    this.host.describe(slot, chosen, this.host.printedType(a), { text: false, depth: 2 }, start);
+    this.host.describe(slot, chosen, this.host.printedType(a), { text: false, depth: 2, json: false }, start);
     this.host.emit(`${result} = call ptr @fsh_rt_inspect_with(ptr ${slot}, i64 ${start}, double ${compact}, i32 ${whole}, double ${width})`);
     if (e.callee.kind !== "member" || e.callee.name !== "dir") {
       if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: "string" });

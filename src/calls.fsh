@@ -22,7 +22,7 @@ import { holdsNull } from "./defaults.fsh";
 import type { BodyId, LocalId, Body } from "./arenas.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneParam, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
-import { ARGUMENT_MISMATCH, type Call, type Context, arity, renumbered, spanned, genericIn, boundFunction, callNode, cloneElements, cloneTypeNodes, disposedByHand, isArray, isRefType, keyText, kindOf, notByHand, optionalFunction, printable, recOf, stringLike, unformattable, withArgs, constParams } from "./context.fsh";
+import { ARGUMENT_MISMATCH, type Call, type Context, arity, renumbered, spanned, genericIn, boundFunction, callNode, cloneElements, cloneTypeNodes, disposedByHand, isArray, isRefType, keyText, kindOf, notByHand, optionalFunction, printable, recOf, formatPlan, stringLike, withArgs, constParams } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -232,7 +232,7 @@ export class Calls<C extends Context> {
       if (e.optional) throw new CompileError("E0505", "'format' is always there, so it is called without '?.'", e.start, e.end);
       this.builtins().refuseSpread(e.args);
       this.shown(e.args);
-      unformattable(e.args);
+      this.jsonFormatted(e.args);
       this.ctx.tables().formatCalls.addId(e.id);
       return { type: "string", what: "'format'" };
     }
@@ -1287,6 +1287,30 @@ export class Calls<C extends Context> {
         const fits = isNumeric(t) || (key === "depth" && t === "null") || (key === "compact" && t === "boolean");
         if (!fits) throw new CompileError("E0101", `the inspect option '${key}' takes ${key === "depth" ? "a number, or null for no limit" : key === "compact" ? "a boolean or a number" : "a number"}, not '${this.typing().show(t)}'`, p.value.start, p.value.end);
       }
+    }
+  }
+
+  // `%j` writes its argument as `JSON.stringify` does: a literal format's must have a JSON form,
+  // and after a format read at run time each argument with one has its JSON built.
+  /** @throws {CompileError} */
+  jsonFormatted(this: Mut<this>, args: Ref<Expr[]>, from: usize = 0) {
+    if (args.length < from + 2) return;
+    const first: Ref<Expr> = args[from]!;
+    if (first.kind === "string") {
+      const specs = formatPlan(first.value, args.length - from).specs;
+      for (let i: usize = 0; i < specs.length; i++) {
+        const a: Ref<Expr> = args[from + 1 + i]!;
+        if (specs[i] !== "j" || a.kind === "string") continue;
+        const t = this.ctx.read(a);
+        this.interop().jsonable(t, { start: a.start, end: a.end }, "written as");
+      }
+      return;
+    }
+    for (let i = from + 1; i < args.length; i++) {
+      const a: Ref<Expr> = args[i]!;
+      if (a.kind === "string") continue;
+      const t = this.ctx.read(a);
+      if (this.interop().writable(t)) this.ctx.tables().jsonArgs.addId(a.id);
     }
   }
 

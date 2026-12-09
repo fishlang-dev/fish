@@ -41,10 +41,11 @@ export class Rendering<H extends CodegenHost> {
   }
 
   // An argument's description: its kind and value, and for a value with parts its String(x) when
-  // `need.text` and its inspect tree, cut at `need.depth`, when that isn't -1. A union is
+  // `need.text`, its inspect tree, cut at `need.depth`, when that isn't -1, and its JSON when
+  // `need.json`. A union is
   // described by its member. `start`, when given, is the depth the tree starts at, worked out
   // while running.
-  describe(this: Mut<this>, at: string, v: string, type: Type, need: Ref<{ text: boolean; depth: i64 }>, start: string): void {
+  describe(this: Mut<this>, at: string, v: string, type: Type, need: Ref<{ text: boolean; depth: i64; json: boolean }>, start: string): void {
     const t = this.host.tables.typing.lower(type);
     const r = this.host.recOf(t);
     const put = (cg: Mut<H>, index: usize, of: string, x: string) => {
@@ -124,6 +125,8 @@ export class Rendering<H extends CodegenHost> {
       put(this.host, 3, "ptr", chosen);
       const chosen2 = need.depth >= 0 ? this.inspectTree(v, type, start !== "" ? start : String(2 - need.depth)) : "null";
       put(this.host, 4, "ptr", chosen2);
+      const json = need.json ? this.glueCode().jsonText(v, type) : "null";
+      put(this.host, 5, "ptr", json);
     }
   }
 
