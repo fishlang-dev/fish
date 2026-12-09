@@ -47,6 +47,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["pg", "postgres"], IN_STD("the postgres module's Pool"));
   add(m, ["better-sqlite3", "sqlite3"], IN_STD("std:sqlite's Database"));
   add(m, ["lmdb", "node-lmdb", "level", "classic-level", "leveldown"], IN_STD("std:kv's KvStore"));
+  add(m, ["minisearch", "lunr", "flexsearch", "elasticlunr"], IN_STD("std:search's SearchIndex"));
   add(m, ["node-pg-migrate", "umzug", "postgres-migrations", "db-migrate"], IN_STD("std:migrations, applied by Pool.migrate and Database.migrate"));
   add(m, ["pg-boss", "graphile-worker"], IN_STD("std:postgres's PostgresQueue and std:sqlite's SqliteQueue, from std:jobs"));
   m.set("kysely", IN_STD("std:query's Kysely, compiling to SQL for std:postgres and std:sqlite"));
