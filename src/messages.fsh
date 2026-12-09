@@ -2748,8 +2748,6 @@ export const ENGLISH: Record<string, string> = {
   "unsupported.optionalStaticFields": "optional static fields are not supported yet",
   "unsupported.optionalStaticMembersInInterfaces": "optional static members in interfaces are not supported yet",
   "unsupported.optionsHoldingReferences": "Options holding references are not supported yet",
-  "unsupported.overloadsAsyncFunctionsAndGenerators": "overloads of async functions and generators are not supported yet",
-  "unsupported.overloadsAsyncMethodsAndGeneratorMethods": "overloads of async methods and generator methods are not supported yet",
   "unsupported.parameterProperties": "parameter properties are not supported yet",
   "unsupported.patternsOfKind": "{0} patterns are not supported yet",
   "unsupported.pipesOverFieldGetterProvides": "pipes over a field a getter provides are not supported yet",
