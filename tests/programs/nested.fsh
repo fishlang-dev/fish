@@ -366,3 +366,109 @@ async function main() {
   console.log(a);
 }
 // expect: 5
+// case: nested_generic_captures
+// expect: n 1
+// expect: n 2
+// expect: 1 a
+// expect: 2 20
+// A generic nested function borrows what it uses for each call, mutably what it changes.
+class Box { n: i64 = 0; }
+function main() {
+  const label = "n";
+  let count = 0;
+  let box = new Box();
+  function tag<T>(x: T): T {
+    count += 1;
+    box.n += 10;
+    console.log(label, count);
+    return x;
+  }
+  console.log(tag(1), tag("a"));
+  console.log(count, box.n);
+}
+// case: nested_generic_captures_recursive
+// expect: 5
+// expect: 3
+// expect: 1
+// expect: done
+function main() {
+  const step = 2;
+  function countdown<T>(x: T, n: i64): T {
+    if (n <= 0) return x;
+    console.log(n);
+    return countdown(x, n - step);
+  }
+  console.log(countdown("done", 5));
+}
+// case: nested_generic_captures_as_value
+// expect: 1 1
+function apply(f: (x: i64) => i64): i64 { return f(1); }
+function main() {
+  let calls = 0;
+  function counted<T>(x: T): T { calls += 1; return x; }
+  const r = apply(counted);
+  console.log(r, calls);
+}
+// case: nested_generic_calls_generic
+// expect: 1 1 2
+// A generic nested function calls one lifted before it, passing on what that one borrows.
+function main() {
+  let made = 0;
+  function one<T>(x: T): T[] { made += 1; return [x]; }
+  function count<T>(x: T): i64 { return one(x).length as i64; }
+  console.log(count(1), count("x"), made);
+}
+// case: nested_generic_outer_type_parameter
+// error: 'show' is generic, so it is made apart from the function around it and can't use 'x' from there
+function outer<T>(x: T): void {
+  function show<U>(u: U): void { console.log(x); }
+  show(1);
+}
+function main() { outer(2); }
+// case: nested_generic_loop_variable
+// expect: 3
+// A loop's variable is the function's own, not a name it takes from around it.
+function main() {
+  function count<T>(xs: T[]): i64 {
+    let n = 0;
+    for (const _ of xs) n += 1;
+    return n;
+  }
+  console.log(count(["a", "b", "c"]));
+}
+// case: nested_generator
+// expect: 0
+// expect: 1
+// expect: 2
+// expect: 3
+// expect: p
+// expect: p
+// A nested generator holds what it borrows for as long as it runs.
+function main() {
+  const limit = 3;
+  let seen = 0;
+  function* upTo(start: i64): Generator<i64> {
+    for (let i = start; i < limit; i++) {
+      seen += 1;
+      yield i;
+    }
+  }
+  for (const v of upTo(0)) console.log(v);
+  console.log(seen);
+  function* twice<T>(x: T): Generator<T> {
+    yield x.clone();
+    yield x.clone();
+  }
+  for (const p of twice("p")) console.log(p);
+}
+// case: nested_generator_conflict
+// error: cannot change 'seen' while a 'for...of' loop borrows 'seen' mutably and is used later
+// A generator borrowing a variable mutably holds it while it runs.
+function main() {
+  let seen = 0;
+  function* counting(): Generator<i64> {
+    seen += 1;
+    yield seen;
+  }
+  for (const v of counting()) seen = v + 10;
+}

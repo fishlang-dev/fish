@@ -331,7 +331,11 @@ export type Body = Span & Id & {
   // An accessor's parameter is the property's type, so it is never generic.
   accessor?: boolean;
   // For a member of a generic class's instance: what the class's type parameters stand for.
+  // For a function lifted out of a body, the type of each local it takes from there.
   scope?: Map<string, Type>;
+  // The locals of the body a function was lifted out of that it takes, by name, as parameters
+  // after its own: each call passes them on, lent for the call.
+  env?: string[];
   // `owned`: a method declared `this: Own<this>` takes its object over. `interior`: one of std's
   // declared `this: Cell<this>` changes its object while a caller lends it read-only.
   self?: { type: ClassType; constructor: boolean; mutable: boolean; owned?: boolean; interior?: boolean; explicit?: boolean; refAt?: usize };
