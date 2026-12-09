@@ -1736,6 +1736,26 @@ class Printer {
     return id >= 0 ? this.commented(id as usize, doc, src) : doc;
   }
 
+  // The node with id `id` as written from `start` to `end`, when a `prettier-ignore` comment leads
+  // it, as Prettier's printIgnored; the comments inside it print with it. Else undefined.
+  /** @throws {Error | CompileError} */
+  kept(this: Mut<this>, id: usize, start: usize, end: usize, src: string): Doc | undefined {
+    const list = this.attached.byNode.get(id);
+    if (list === undefined) return undefined;
+    let ignored = false;
+    for (const i of list) {
+      const c: Ref<Comment> = this.attached.all[i]!.comment;
+      const value = c.kind === "block" ? c.text.slice(2, -2) : c.text.slice(2);
+      if (this.attached.all[i]!.placement === "leading" && value.trim() === "prettier-ignore") ignored = true;
+    }
+    if (!ignored) return undefined;
+    for (let i: usize = 0; i < this.attached.all.length; i++) {
+      const c: Ref<Comment> = this.attached.all[i]!.comment;
+      if (c.start >= start && c.end <= end) this.attached.all[i]!.printed = true;
+    }
+    return join(newLiteralline(), textLines(src.slice(start as i64, end as i64)));
+  }
+
   // A braced list of members: `{}` when empty, else each on its own line, with the comments
   // dangling inside it.
   /** @throws {Error | CompileError} */
@@ -1846,8 +1866,9 @@ class Printer {
 
   /** @throws {Error | CompileError} */
   statement(this: Mut<this>, path: Ref<At<"stmt">>, src: string): Doc {
-    const doc = this.statementDoc(path, src);
-    return this.commented(path.node.id, doc, src);
+    const s = path.node;
+    const doc = this.kept(s.id, s.start, s.end, src) ?? this.statementDoc(path, src);
+    return this.commented(s.id, doc, src);
   }
 
   /** @throws {Error | CompileError} */
@@ -2356,7 +2377,7 @@ class Printer {
   /** @throws {Error | CompileError} */
   bareType(this: Mut<this>, t: Ref<TypeNode>, key: string, parent: Ref<Path>, src: string, opts: Opts = {}): Doc {
     const path: At<"type"> = { sort: "type", node: t, key, parent: upOf(parent) };
-    const doc = this.typeDoc(path, src, opts);
+    const doc = this.kept(t.id, t.start, t.end, src) ?? this.typeDoc(path, src, opts);
     return typeNeedsParens(path) ? ["(", doc, ")"] : doc;
   }
 
@@ -2704,7 +2725,8 @@ class Printer {
 
   /** @throws {Error | CompileError} */
   withParens(this: Mut<this>, path: Ref<At<"expr">>, src: string, opts: Ref<Opts>): Doc {
-    const doc = this.expression(path, src, opts);
+    const e = path.node;
+    const doc = this.kept(e.id, e.start, e.end, src) ?? this.expression(path, src, opts);
     if (!this.needsParens(path)) return doc;
     if (typeof doc === "object" && !Array.isArray(doc) && doc.kind === "label") return label(doc.label, ["(", doc.contents, ")"]);
     return ["(", doc, ")"];
@@ -3639,8 +3661,9 @@ class Printer {
 
   /** @throws {Error | CompileError} */
   objectProp(this: Mut<this>, path: Ref<At<"prop">>, src: string): Doc {
-    const doc = this.objectPropDoc(path, src);
-    return this.commented(path.node.id, doc, src);
+    const p = path.node;
+    const doc = this.kept(p.id, p.start, p.end, src) ?? this.objectPropDoc(path, src);
+    return this.commented(p.id, doc, src);
   }
 
   /** @throws {Error | CompileError} */
@@ -3882,8 +3905,9 @@ class Printer {
 
   /** @throws {Error | CompileError} */
   classMember(this: Mut<this>, path: Ref<At<"member">>, src: string): Doc {
-    const doc = this.classMemberDoc(path, src);
-    return this.commented(path.node.id, doc, src);
+    const m = path.node;
+    const doc = this.kept(m.id, m.start, m.end, src) ?? this.classMemberDoc(path, src);
+    return this.commented(m.id, doc, src);
   }
 
   /** @throws {Error | CompileError} */
