@@ -51,6 +51,7 @@ import { allowsOf, commentSuppressions, RULES, suppressed } from "./suppress.fsh
 import { needless, withEdits } from "./needless.fsh";
 import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, type TestKey } from "./testcache.fsh";
 import { dependencies, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, snapshotsOf, stopTests, testFunctions, testNamesIn, type Outcome, type RunOptions, type Test } from "./tests.fsh";
+import { testReport } from "./testreport.fsh";
 import { savedLine, saveSnapshots, stageSnapshots } from "./snapshots.fsh";
 import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
 import { formatUnused, unused } from "./unused.fsh";
@@ -1365,7 +1366,7 @@ async function testsIn(session: BuildSession, dir: string, out: string, filter: 
   if (options.failed) {
     const last = readFailed(dir);
     if (last.length === 0) {
-      console.log("no test failed in the last run");
+      nothingRan(options, "no test failed in the last run");
       return 0;
     }
     let named = new Set<string>();
@@ -1374,13 +1375,14 @@ async function testsIn(session: BuildSession, dir: string, out: string, filter: 
     for (const f of picked.files) if (named.has(packageKey(dir, f))) files.push(f);
     if (files.length > 0) return await testFiles(session, dir, out, files, undefined, release, options);
     goneFrom(dir, last);
+    nothingRan(options, undefined);
     return 0;
   }
   if (options.shard === undefined) return await testFiles(session, dir, out, picked.files, picked.filter, release, options);
   const shard = options.shard!.clone();
   const sliced = shardFiles(dir, picked.files, shard.index, shard.count);
   if (sliced.length === 0) {
-    console.log(`shard ${shard.index}/${shard.count} has no test files`);
+    nothingRan(options, `shard ${shard.index}/${shard.count} has no test files`);
     return 0;
   }
   return await testFiles(session, dir, out, sliced, picked.filter, release, options);
@@ -1409,7 +1411,7 @@ async function testFiles(session: BuildSession, dir: string, out: string, files:
     const built = buildTests(session, dir, files, out, release, options.interpret, wanted, options.docs, options.coverage !== undefined, false, options.target === undefined ? hostTarget() : copyTarget(options.target!));
     const tests = built.tests;
     if (tests.length === 0) {
-      console.log("no tests found");
+      nothingRan(options, "no tests found");
       return 0;
     }
     let chosen = wanted === undefined ? tests.clone() : tests.filter((t) => t.name.includes(wanted));
@@ -1430,6 +1432,7 @@ async function testFiles(session: BuildSession, dir: string, out: string, files:
       if (chosen.length === 0) {
         let none: TestKey[] = [];
         keepFailed(dir, none);
+        nothingRan(options, undefined);
         return 0;
       }
     }
@@ -1442,7 +1445,7 @@ async function testFiles(session: BuildSession, dir: string, out: string, files:
       stopTests(running);
       if (code < 2) {
         const saved = savedLine(saveSnapshots(snapshotsOf(out), chosen, failing, options.update));
-        if (saved !== undefined) console.log(saved);
+        if (saved !== undefined) testNote(options, saved!);
       }
       if (code < 2) keepFailed(dir, failedAfter(dir, chosen, failing, options.failed));
       // Only a whole native run of each file says how long the file takes. A shard's run keeps none,
@@ -1465,6 +1468,18 @@ async function testFiles(session: BuildSession, dir: string, out: string, files:
     console.error(painted(e, relative(process.cwd(), join(dir, MANIFEST)), ""));
     return 1;
   }
+}
+
+// A note on the test run: on stdout, or on stderr when stdout carries a `--reporter` report.
+function testNote(options: Ref<RunOptions>, text: string) {
+  if (options.reporter === undefined) console.log(text);
+  else console.error(text);
+}
+
+// A run that ran no test, with `note` saying why: a reporter's stdout still gets its empty report.
+function nothingRan(options: Ref<RunOptions>, note: string | undefined) {
+  if (note !== undefined) testNote(options, note!);
+  if (options.reporter !== undefined) process.stdout.write(testReport(options.reporter!, [], 0));
 }
 
 // `times` keyed by each file's path relative to the package at `dir`.
@@ -4014,6 +4029,7 @@ async function main(): Promise<void> {
           "no-doc": { type: "boolean" },
           coverage: { type: "boolean" },
           "coverage-reporter": { type: "string" },
+          reporter: { type: "string" },
           "show-output": { type: "boolean" },
           flag: { type: "string", multiple: true },
           package: { type: "string", short: "p" },
@@ -4403,7 +4419,7 @@ async function main(): Promise<void> {
   if (command === "test") {
     // Tests are built to unwind, so `--panic=abort` is refused rather than ignored.
     const usage = usageOf("test");
-    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "coverage" && k !== "coverage-reporter" && k !== "debug" && k !== "out" && k !== "show-output" && k !== "offline" && k !== "shard" && k !== "repeat" && k !== "failed" && k !== "fail-on-skip" && k !== "update" && k !== "comptime-steps" && k !== "comptime-depth" && k !== "target" && k !== "sysroot") || values.panic !== "unwind" || (values.watch === true && (values.interpret === true || values.shard !== undefined))) fail(usage);
+    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "coverage" && k !== "coverage-reporter" && k !== "reporter" && k !== "debug" && k !== "out" && k !== "show-output" && k !== "offline" && k !== "shard" && k !== "repeat" && k !== "failed" && k !== "fail-on-skip" && k !== "update" && k !== "comptime-steps" && k !== "comptime-depth" && k !== "target" && k !== "sysroot") || values.panic !== "unwind" || (values.watch === true && (values.interpret === true || values.shard !== undefined))) fail(usage);
     // A debug build is made for a debugger to run, so it takes only where it goes and the release flag.
     const debugging = values.debug === true || values.out !== undefined;
     if (debugging && (values.debug !== true || values.out === undefined || flags.some((k) => k !== "panic" && k !== "release" && k !== "debug" && k !== "out" && k !== "flag" && k !== "offline"))) fail(usage);
@@ -4413,6 +4429,10 @@ async function main(): Promise<void> {
     if (reporter !== undefined && reporter !== "text" && reporter !== "lcov") fail(`fishc test: --coverage-reporter is 'text' or 'lcov', not '${reporter}'`);
     if (values.coverage === true && (values.watch === true || values.interpret === true)) fail("fishc test: --coverage counts a native build's run; it can't be given with --watch or --interpret");
     if (values.coverage === true) options.coverage = reporter === "lcov" ? "lcov" : "text";
+    const format = values.reporter;
+    if (format !== undefined && format !== "junit" && format !== "json") fail(`fishc test: --reporter is 'junit' or 'json', not '${format}'`);
+    if (format !== undefined && (values.watch === true || values.coverage === true)) fail("fishc test: --reporter writes one report on stdout; it can't be given with --watch or --coverage");
+    if (format !== undefined) options.reporter = format === "junit" ? "junit" : "json";
     if (values["no-doc"] === true) options.docs = false;
     if (values.timeout !== undefined) options.timeout = wholeNumber(values.timeout) ?? fail(`fishc test: --timeout takes a whole number of milliseconds above 0, not '${values.timeout}'`);
     if (values.jobs !== undefined) options.jobs = wholeNumber(values.jobs) ?? fail(`fishc test: --jobs takes a whole number of tests above 0, not '${values.jobs}'`);

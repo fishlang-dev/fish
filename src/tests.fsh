@@ -3,6 +3,7 @@ import { availableParallelism } from "node:os";
 import type { Subprocess } from "bun";
 import { dirname, join, relative } from "node:path";
 import type { Reporter } from "./coverage.fsh";
+import { testReport, type ReportFormat, type TestRecord, type TestStatus } from "./testreport.fsh";
 import type { Compilation } from "./compilation.fsh";
 import { CompileError } from "./diag.fsh";
 import type { Target, TestImage } from "./target.fsh";
@@ -857,8 +858,9 @@ export const LIMIT: usize = 10_000;
 // `failOnSkip`, from `--fail-on-skip`, a test that skipped itself fails the run, so a CI job missing
 // a tool its tests need can't pass. With `update`, from `--update`, each snapshot a test matches is
 // stored as it received it rather than compared. `target`, from `--target`, is what the tests are built for, and
-// `image` the Docker image they run in when this machine can't run them itself.
-export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean; showOutput: boolean; coverage?: Reporter; repeat: usize; failed: boolean; failOnSkip: boolean; update: boolean; shard?: { index: usize; count: usize }; target?: Target; image?: TestImage };
+// `image` the Docker image they run in when this machine can't run them itself. `reporter`, from
+// `--reporter`, writes the run as one JUnit or JSON document on stdout in place of its lines and counts.
+export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean; showOutput: boolean; coverage?: Reporter; repeat: usize; failed: boolean; failOnSkip: boolean; update: boolean; shard?: { index: usize; count: usize }; target?: Target; image?: TestImage; reporter?: ReportFormat };
 
 // Where the tests of a coverage build at `binary` leave their counts, one file per process.
 export const profilesOf = (binary: string): string => join(dirname(binary), "profiles");
@@ -1054,6 +1056,8 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
   let skipped = 0;
   // Skips a test chose for itself, which `--fail-on-skip` counts, apart from those written in source.
   let ownSkips = 0;
+  const reporting = options.reporter !== undefined;
+  let records: TestRecord[] = [];
   let todo = 0;
   let flaky = 0;
   // With `--repeat`, a test's runs sit together in `cases` and are reported as one line, a marked
@@ -1078,7 +1082,9 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
       if (marked.mark === undefined) break;
       if (marked.mark === "todo") todo++;
       else skipped++;
-      process.stdout.write(`${marked.mark!} ${marked.module.file} > ${marked.name}\n`);
+      const status: TestStatus = marked.mark === "todo" ? "todo" : "skipped";
+      if (reporting) records.push({ file: marked.module.file, name: marked.name, status });
+      else process.stdout.write(`${marked.mark!} ${marked.module.file} > ${marked.name}\n`);
       shown++;
     }
     while (shown < cases.length && per > 1) {
@@ -1102,7 +1108,12 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
       else if (fails > 0) flaky++;
       const verdict = why !== undefined ? `skip` : fails === 0 ? "ok" : fails === per ? "FAIL" : "flaky";
       const counted = why !== undefined ? (why === "" ? "" : `: ${why}`) : fails > 0 && fails < per ? `: failed ${fails} of ${per} runs` : ` (${per} runs)`;
-      process.stdout.write(`${verdict} ${test.module.file} > ${test.name}${counted}\n${first}`);
+      if (reporting) {
+        let ms: f64 = 0;
+        for (let k = shown; k < shown + per; k++) ms += took[k] ?? 0;
+        const status: TestStatus = why !== undefined ? "skipped" : fails === 0 ? "passed" : fails === per ? "failed" : "flaky";
+        records.push({ file: test.module.file, name: test.name, status, ms, output: fails > 0 ? first : undefined, reason: why ?? (status === "flaky" ? `failed ${fails} of ${per} runs` : undefined) });
+      } else process.stdout.write(`${verdict} ${test.module.file} > ${test.name}${counted}\n${first}`);
       shown += per;
     }
     while (shown < cases.length && per === 1) {
@@ -1126,7 +1137,9 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
       const ms = took[shown];
       const timing = !options.showOutput || ms === undefined ? "" : ` (${Math.round(ms) as i64} ms)`;
       const output = !o.passed ? o.output : !options.showOutput || o.output === "" ? "" : o.output.endsWith("\n") ? o.output : `${o.output}\n`;
-      process.stdout.write(`${verdict} ${test.module.file} > ${test.name}${seedTag}${way}${timing}${why !== undefined && why !== "" ? `: ${why}` : ""}\n${output}`);
+      const status: TestStatus = why !== undefined ? "skipped" : o.passed ? "passed" : "failed";
+      if (reporting) records.push({ file: test.module.file, name: test.name, status, ms, seed: c.seed, output: o.passed ? undefined : o.output, reason: why });
+      else process.stdout.write(`${verdict} ${test.module.file} > ${test.name}${seedTag}${way}${timing}${why !== undefined && why !== "" ? `: ${why}` : ""}\n${output}`);
       shown++;
     }
     if (shown === cases.length) break;
@@ -1165,6 +1178,7 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
   let marks: usize = 0;
   for (const c of cases) if (tests[c.testAt]!.mark !== undefined) marks++;
   const reported = (cases.length - marks) / per + marks;
-  console.log(`${reported - failed - skipped - flaky - todo} passed, ${failed} failed${flaky > 0 ? `, ${flaky} flaky` : ""}${skipped > 0 ? `, ${skipped} skipped` : ""}${todo > 0 ? `, ${todo} todo` : ""}${total}`);
+  if (reporting) process.stdout.write(testReport(options.reporter!, records, performance.now() - begun));
+  else console.log(`${reported - failed - skipped - flaky - todo} passed, ${failed} failed${flaky > 0 ? `, ${flaky} flaky` : ""}${skipped > 0 ? `, ${skipped} skipped` : ""}${todo > 0 ? `, ${todo} todo` : ""}${total}`);
   return failed > 0 || flaky > 0 || (options.failOnSkip && ownSkips > 0) ? 1 : 0;
 }

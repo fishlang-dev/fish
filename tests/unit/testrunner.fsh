@@ -755,3 +755,24 @@ test("--target runs aarch64 Linux tests in Docker", () => {
 test("--target runs x86_64 Linux tests in Docker", () => {
   linuxTests("amd64", "x86_64");
 }, { timeout: 300_000 });
+
+test("--reporter junit and json write one report on stdout in place of the lines and counts", () => {
+  const root = scratch("fish-test-");
+  const dir = pkg(root, "reports", [["src/main.fsh", 'function main() {}\ntest("passes", () => {});\ntest("fails", () => {\n  console.log("oops & <more>");\n  process.exit(2);\n});\ntest("needs a tool", () => {\n  skip("no tool");\n});\ntest.todo("to write");\n']]);
+  const junit = fishcTest(dir, ["--reporter", "junit"]);
+  assert(junit.code === 1, `the failing test fails the run: ${shown(junit)}`);
+  assert(junit.out.startsWith('<?xml version="1.0" encoding="UTF-8"?>\n<testsuites name="fishc test" tests="4" failures="1" errors="0" skipped="2" '), `the totals:\n${shown(junit)}`);
+  for (const part of ['<testsuite name="src/main.fsh" tests="4" failures="1" errors="0" skipped="2" ', '<testcase name="passes" classname="src/main.fsh" ', '<failure message="failed">oops &amp; &lt;more&gt;\n', '<skipped message="no tool"/>', '<skipped message="todo"/>']) assert(junit.out.includes(part), `'${part}':\n${shown(junit)}`);
+  assert(junit.out.endsWith("</testsuites>\n") && !junit.out.includes("0 passed"), `only the report:\n${shown(junit)}`);
+  const json = fishcTest(dir, ["--reporter", "json"]);
+  assert(json.code === 1, `the failing test fails the run: ${shown(json)}`);
+  assert(json.out.startsWith('{"version":1,"passed":1,"failed":1,"flaky":0,"skipped":1,"todo":1,"durationMs":'), `the counts:\n${shown(json)}`);
+  assert(json.out.includes('"name":"needs a tool","status":"skipped",') && json.out.includes('"reason":"no tool"') && json.out.includes('"output":"oops & <more>\\n"'), `each test:\n${shown(json)}`);
+  const empty = pkg(root, "empty", [["src/main.fsh", "function main() {}\n"]]);
+  equal(fishcTest(empty, ["--reporter", "json"]), { code: 0, out: '{"version":1,"passed":0,"failed":0,"flaky":0,"skipped":0,"todo":0,"durationMs":0,"tests":[]}\n', err: "no tests found\n" }, "a run with no tests");
+  const wrong = fishcTest(dir, ["--reporter", "tap"]);
+  assert(wrong.code !== 0 && wrong.err.includes("--reporter is 'junit' or 'json', not 'tap'"), `an unknown reporter:\n${shown(wrong)}`);
+  const covered = fishcTest(dir, ["--reporter", "json", "--coverage"]);
+  assert(covered.code !== 0 && covered.err.includes("can't be given with --watch or --coverage"), `--coverage with a reporter:\n${shown(covered)}`);
+  removed(root);
+}, { timeout: 60_000 });
