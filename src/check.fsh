@@ -5186,7 +5186,6 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     // A name the body declares itself is that, not the function.
     if (this.f().closure?.self !== name || this.scopeList().some((scope) => scope.has(name))) return undefined;
     if ((this.f().returnType === undefined)) throw new CompileError("E0104", `'${name}' calls itself, so its return type has to be written, as TypeScript requires, as in 'function ${name}(...): T'`, e.start, e.end);
-    if (this.f().async === true) throw unsupported("async nested functions that call themselves", e);
     const required = this.f().params.filter((p) => !p.optional && !p.rest).length;
     if (e.args.length < required || e.args.length > this.f().params.length) throw new CompileError("E0501", `expected ${required === this.f().params.length ? `${required}` : `${required}-${this.f().params.length}`} arguments, but got ${e.args.length}`, e.start, e.end);
     e.args.forEach((a, i) => {
@@ -5200,10 +5199,33 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.cx.tables.selfCalls.add(cloneExpr(e));
     const id = this.instance().id;
     this.calls().set(e, id);
+    const written = cloneTypeNode(this.f().returnType!);
+    const declared = this.cx.resolver().resolveType(written);
+    if (this.f().async === true) return { type: this.boxedSelf(e, name, declared), what: `'${name}'` };
     const errorType = this.state.errorType;
     if (errorType !== undefined) this.raise(e, errorType, `'${name}'`);
-    const written = cloneTypeNode(this.f().returnType!);
-    return { type: this.cx.resolver().resolveType(written), what: `'${name}'` };
+    return { type: declared, what: `'${name}'` };
+  }
+
+  // An async nested function's future can't hold another of itself, so calling itself gives that
+  // future boxed, as a stored `Promise<T>`: throwing nothing and owning what it holds.
+  /** @throws {CompileError} */
+  private boxedSelf(this: Mut<this>, e: Ref<Call>, name: string, declared: Type): Type {
+    const boxed = this.cx.tables.typing.stored(declared);
+    if (this.state.errorType !== undefined) throw new CompileError("E0602", `'${name}' calls itself, so that call's future is boxed as a stored '${this.cx.tables.typing.show(declared)}', which can't throw yet; catch inside '${name}' instead`, e.start, e.end);
+    const ids = this.f().params.map((p) => p.id);
+    let params: Type[] = [];
+    for (const id of ids) {
+      const bound = this.locals().getById(id)!;
+      params.push(this.cx.localOf(bound).type);
+    }
+    for (const t of params) {
+      const blocker = this.exprs().interop().unsent(t);
+      if (blocker !== undefined) throw new CompileError("E0303", `'${name}' calls itself, so that call's future is boxed as a stored '${this.cx.tables.typing.show(declared)}', which may be awaited on any thread, so it can't take a '${this.cx.tables.typing.show(blocker)}'`, e.start, e.end);
+    }
+    const future = this.instance().future!;
+    for (const at of [boxed, this.cx.tables.typing.lower(boxed)]) this.cx.tables.dynMembers.set(`${this.cx.tables.typing.keyId(future)} ${this.cx.tables.typing.keyId(at)}`, { methods: [], fields: [], clone: undefined });
+    return boxed;
   }
 
   // A `using` declaration's own rules, checked before its value is: it binds one plain name, to a

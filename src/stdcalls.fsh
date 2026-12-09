@@ -6,7 +6,7 @@ import { made } from "./match.fsh";
 import { STD_BASE } from "./std.fsh";
 import { docsPage } from "./apidocs.fsh";
 import { infoOf, openapiOf } from "./openapi.fsh";
-import { integerInfo, SLEEP, type ArrayType, type FutureType, type GeneratorType, type SharedType, type ClassType, type Integer, type ObjectType, type UnionType, type VariantType, isNumeric, type RefType, type Type } from "./typing.fsh";
+import { integerInfo, SLEEP, type ArrayType, type DynType, type FutureType, type GeneratorType, type SharedType, type ClassType, type Integer, type ObjectType, type UnionType, type VariantType, isNumeric, type RefType, type Type } from "./typing.fsh";
 import { isArray, isDyn, printStream } from "./context.fsh";
 import { type CodegenHost, Emitted, FARG, UNWINDS, Hooks, PAIR, Placed, brief, crossed, crossing, exprKey, onPath, placeName, pointerSymbol, quoted, shortened } from "./emit.fsh";
 import { sizeOf } from "./sizes.fsh";
@@ -922,6 +922,8 @@ export class StdCalls<H extends CodegenHost> {
         this.host.emit(`${next} = insertvalue ${this.host.llvm(machine)} ${frame}, ${v}, ${i + (first as usize)}`);
         frame = next;
       }
+      // An async nested function calling itself gives its new frame boxed, as the checker typed it.
+      if (this.host.tables.selfCalls.has(e) && generator === undefined) return this.dynamic().box(frame, machine, this.host.cur().types.get(e)! as DynType);
       if (!this.host.cur().types.has(e)) this.host.pending.push({ v: frame, type: machine });
       return frame;
     }
