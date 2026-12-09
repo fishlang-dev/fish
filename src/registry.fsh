@@ -608,7 +608,9 @@ function swapped(typing: Mut<Typing>, t: Type, from: ClassType, to: Type): Type 
     let elements: Type[] = [];
     for (const e of typing.elementsOf(t as ObjectType)) elements.push(swapped(typing, e, from, to));
     const kept = rest !== undefined ? swapped(typing, rest, from, to) : undefined;
-    return typing.retuple(t as ObjectType, elements, kept);
+    let tail: Type[] = [];
+    for (const e of typing.tailOf(t as ObjectType)) tail.push(swapped(typing, e, from, to));
+    return typing.retuple(t as ObjectType, elements, kept, tail);
   }
   let fields: Field[] = [];
   for (const f of r.fields) fields.push(copyField(f));

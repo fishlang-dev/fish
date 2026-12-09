@@ -20,7 +20,7 @@ import type {
 } from "./parser.fsh";
 import {
   literalText,
-  tupleElements,
+  tupleElements, tupleTail,
   type ClassType,
   type Field,
   type Type,
@@ -185,6 +185,7 @@ function shapeTs(
       }
       if (rest !== undefined)
         items.push(`...${element(tsOf(typing, rest, named))}`);
+      for (const u of tupleTail(typing.rec(t).fields)) items.push(tsOf(typing, u, named));
       return `[${items.join(", ")}]`;
     }
     case "variant": {

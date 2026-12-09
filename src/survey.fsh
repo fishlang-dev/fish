@@ -72,7 +72,7 @@ const RULES: Rule[] = [
   { id: "nullishAssignment", action: "guided", title: "a '??=' assignment used as a value: write it as a statement of its own" },
   { id: "defaults", action: "guided", title: "a default Fish can't take as written: before a required parameter, on a parameter that may be null, or neither typed nor a literal; move it last, use '?' and default in the body, or write the type" },
   { id: "declarators", action: "guided", title: "a let with neither a type nor a value: write its type, as in 'let x: string', since Fish doesn't work it out from later assignments" },
-  { id: "tuples", action: "unsupported", title: "a rest element before the end of a tuple type, or one beside optional elements" },
+  { id: "tuples", action: "unsupported", title: "a rest element beside optional elements in a tuple type" },
   { id: "spread", action: "guided", title: "rest parameters on arrow functions, and spread arguments: Fish takes rest parameters on declared functions and methods, and spreads an array argument only into a rest parameter, or a tuple held in a variable into any parameters" },
   { id: "collections", action: "unsupported", title: "WeakMap and WeakSet", feature: "WeakMap and WeakSet over Rc" },
   { id: "forAwaitArrays", action: "guided", title: "for await over an array of promises: Fish loops with for await over an async generator or a Channel, so await Promise.all(...) and loop over its result with for...of" },
@@ -764,8 +764,7 @@ function classMemberRules(m: Ref<ClassMember>, s: Mut<Scan>) {
 
 // Whether a tuple's first rest element is before its end, or beside optional elements.
 function restMidway(elements: Ref<TupleElement[]>): boolean {
-  for (let i: usize = 0; i < elements.length; i++) if (elements[i]!.rest) return i < elements.length - 1 || elements.some((e) => e.optional);
-  return false;
+  return elements.some((e) => e.rest) && elements.some((e) => e.optional);
 }
 
 // An array type, or a tuple one, which is an array too.

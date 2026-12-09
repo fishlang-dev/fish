@@ -268,6 +268,14 @@ export class Rendering<H extends CodegenHost> {
       const many = this.host.temp();
       this.host.emit(`${many} = extractvalue ${this.host.llvm(t)} ${v}, ${rest.i}`);
       this.jsElements(b, many, rest.f.type as ArrayType, order.length > 0);
+      const tail = this.host.tupleTailOrder(t as ObjectType);
+      for (let k: usize = 0; k < tail.length; k++) {
+        if (k === 0) this.invocation().afterRest(many, order.length, comma);
+        else comma(this.host);
+        const x = this.host.temp();
+        this.host.emit(`${x} = extractvalue ${this.host.llvm(t)} ${v}, ${tail[k]!.i}`);
+        this.jsTextInto(b, x, tail[k]!.f.type);
+      }
       return;
     }
     if (r.kind === "array" || r.kind === "fixed") {
@@ -531,6 +539,12 @@ export class Rendering<H extends CodegenHost> {
         this.host.emit(`${x} = extractvalue ${this.host.llvm(t)} ${v}, ${rest.i}`);
         const line9 = `call void @fsh_rt_insp_append(ptr ${node}, ptr ${this.inspectElements(x, rest.f.type as ArrayType, this.host.tables.typing.rec(as[rest.i]!.type as ArrayType).element, next)})`;
         this.host.emit(line9);
+      }
+      for (const { i } of this.host.tupleTailOrder(object)) {
+        const x = this.host.temp();
+        this.host.emit(`${x} = extractvalue ${this.host.llvm(t)} ${v}, ${i}`);
+        const pushed = `call void @fsh_rt_insp_push(ptr ${node}, ptr ${this.inspectTree(x, as[i]!.type, next)})`;
+        this.host.emit(pushed);
       }
       return node;
     }

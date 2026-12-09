@@ -424,6 +424,9 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     } else if (this.host.cx.tables.typing.isTuple(whole)) {
       const elements = this.host.cx.tables.typing.elementsOf(whole as ObjectType);
       const many = this.host.cx.tables.typing.rec(whole as ObjectType).rest;
+      // Elements after the rest sit at no fixed index from the start, so only those before it are named.
+      const tailed = this.host.cx.tables.typing.tailOf(whole as ObjectType).length > 0;
+      if (tailed && (pattern.elements.length > elements.length || pattern.rest !== undefined)) throw unsupported("patterns reaching past the elements before a tuple's rest when more follow it; read the last with '.at(-1)'", pattern);
       if (pattern.elements.length > elements.length && many === undefined) throw new CompileError("E0117", `tuple type '${this.host.cx.tables.typing.show(whole)}' of length ${elements.length} has no element at index ${elements.length}`, pattern.start, pattern.end);
       // A rest tuple's `...rest` takes its array where its fixed elements end, or a copy of the
       // part after the names taken from it, as an array pattern's rest is, when they copy.
@@ -574,6 +577,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     const fixed = this.host.cx.tables.typing.elementsOf(tuple);
     let parts: Type[] = [...fixed];
     if (rest !== undefined) parts.push(rest);
+    if (this.host.cx.tables.typing.tailOf(tuple).length > 0) throw unsupported("'for...of' loops over a tuple with elements after its rest", s.right);
     if (parts.length === 0) throw new CompileError("E0119", "this tuple is empty, so a 'for...of' over it would never run its body", s.right.start, s.right.end);
     const element = parts.every((p) => this.host.cx.tables.typing.isCopy(p)) ? this.host.cx.tables.typing.unionType(parts) : parts.every((p) => p === parts[0]) ? this.host.cx.tables.typing.refType(parts[0]!, false) : undefined;
     if (element === undefined) throw unsupported("'for...of' loops over a tuple whose elements differ in type and don't all copy", s.right);

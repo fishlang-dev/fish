@@ -511,6 +511,8 @@ export class Builtins<C extends Context> {
       const id = nextId(this.ctx.tables().ids);
       parts.push({ id, kind: "spread", value: this.expecting().tupleElement(source, "...", at), start: at.start, end: at.end });
     }
+    const tail = this.typing().tailOf(t).length;
+    for (let k: usize = tail; k > 0; k--) parts.push(this.expecting().tupleElement(source, `-${k}`, at));
   }
 
   // The tuple a spread argument's variable holds, if it holds one.

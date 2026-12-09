@@ -954,13 +954,13 @@ test("the report lists each Node built-in with its files and what replaces it", 
   done(plain);
 });
 
-test("optional and trailing rest tuple elements are portable; a leading rest, or one beside optional elements, waits", () => {
+test("optional and rest tuple elements are portable, wherever the rest is; one beside optional elements waits", () => {
   const dir = project([
     ["a.ts", 'const t: [number, string?] = [1];\nconst u: [string, ...number[]] = ["a", 1];\n'],
     ["b.ts", 'const v: [...number[], string] = ["a"];\n'],
     ["c.ts", "const w: [number, string?, ...number[]] = [1];\n"],
   ]);
-  same(JSON.stringify(scanFiles(dir).map((f) => f.findings.map((x) => x[0]))), '[[],["tuples"],["tuples"]]', "the findings");
+  same(JSON.stringify(scanFiles(dir).map((f) => f.findings.map((x) => x[0]))), '[[],[],["tuples"]]', "the findings");
   done(dir);
 });
 

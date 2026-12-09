@@ -678,6 +678,13 @@ export class Library<C extends Context> {
       const x = given.shift();
       if (x !== undefined && x !== null) parts.push(x);
     }
+    // The elements after a rest are the literal's last ones, in either form.
+    const tail = this.typing().tailOf(tuple);
+    const least0 = (this.typing().rec(tuple).required ?? elements.length) + tail.length;
+    if (parts.length < least0 && tail.length > 0) throw new CompileError("E0117", `type '${this.typing().show(tuple)}' has at least ${least0} elements, but this literal has ${parts.length}`, e.start, e.end);
+    let ending: Expr[] = [];
+    for (let k: usize = 0; k < tail.length; k++) ending.unshift(parts.pop()!);
+    for (const x of ending) if (x.kind === "spread") throw unsupported("spread elements in tuple literals", x);
     const restLast = this.typing().rec(tuple).rest !== undefined && e.kind === "object";
     let last: Expr[] = [];
     if (restLast && parts.length > 0) last.push(parts.pop()!);
@@ -711,6 +718,10 @@ export class Library<C extends Context> {
       this.ctx.coerceAs(extra, t, rest, "type ", " is not assignable to type ", "");
       fixed.push(extra);
     }
+    for (let k: usize = 0; k < ending.length; k++) {
+      const t = this.ctx.value(ending[k]!);
+      this.ctx.coerceAs(ending[k]!, t, tail[k]!, "type ", " is not assignable to type ", "");
+    }
     if (e.kind === "array") {
       let props: ObjectProp[] = [];
       let i: usize = 0;
@@ -719,6 +730,11 @@ export class Library<C extends Context> {
         const id = nextId(this.ctx.tables().ids);
         props.push({ id, kind: "property", key: i < elements.length ? `${i}` : "...", start: value.start, end: value.end, value });
         i++;
+      }
+      while (ending.length > 0) {
+        const key = `-${ending.length}`;
+        const value = ending.shift()!;
+        props.push({ id: nextId(this.ctx.tables().ids), kind: "property", key, start: value.start, end: value.end, value });
       }
       const tables = this.ctx.tables();
       const made = tables.rewrites.replace(e, { id: 0, kind: "object", props, start: e.start, end: e.end });
@@ -1171,6 +1187,7 @@ export class Library<C extends Context> {
     if (this.typing().holdsRef(t)) throw new CompileError("E0509", `'JSON.parse' makes owned values, so '${this.typing().show(t)}' can't hold references`, written.start, written.end);
     if (this.ctx.tables().typing.holdsPattern(t)) throw unsupported("template literal pattern types in 'JSON.parse'", written);
     if (this.typing().holdsPart(t, (u) => typeof u !== "string" && this.typing().kindOf(u) === "fixed")) throw unsupported("fixed-size arrays in 'JSON.parse'", written);
+    if (this.typing().holdsPart(t, (u) => this.typing().isTuple(u) && this.typing().tailOf(u as ObjectType).length > 0)) throw unsupported("tuples with elements after a rest element in 'JSON.parse'", written);
     // Reading builds an instance without its constructor, so nothing would say it is one to dispose.
     if (this.typing().holdsPart(t, (u) => this.typing().disposable(u))) throw new CompileError("E0509", "a class with a '[Symbol.dispose]' method can't be read from JSON, which would make one without running its constructor; read its fields and make it with 'new'", written.start, written.end);
     const hidden = this.typing().holdsPart(t, (u) => typeof u !== "string" && this.typing().kindOf(u) === "class" && this.typing().rec(u).fields.some((f) => f.name.startsWith("#")));
