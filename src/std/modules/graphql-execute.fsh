@@ -438,6 +438,20 @@ async function gqlExecute(state: shared<GqlState>, root: shared<GqlHeld>, rootTy
   return gqlResponse(run.errors, data.value, true);
 }
 
+// Runs a subscription's operation for one event: its one root field's value is the event, completed
+// and resolved below as a query's field would be.
+async function gqlExecuteEvent(state: shared<GqlState>, root: shared<GqlHeld>, rootType: string, op: GqlOperation, doc: GqlDocument, types: GqlTypes, vars: Map<string, Json>, event: GqlOut): Promise<Json> {
+  let run = new GqlRun(state, doc, types, vars);
+  const works: GqlWork[] = [new GqlWork(root, rootType, [op.set], 0, [])];
+  const tasks = run.tasksOf(works);
+  if (tasks.length > 0) run.finish(works[0], tasks[0], event);
+  await run.drain();
+  let top = new GqlSlot();
+  top.kind = GQL_NODE;
+  const data = gqlEmit(run.nodes, top);
+  return gqlResponse(run.errors, data.value, true);
+}
+
 // The response: errors first when there are any, then data unless the request never ran.
 function gqlResponse(errors: Json[], data: Json, ran: boolean): Json {
   let m = new Map<string, Json>();

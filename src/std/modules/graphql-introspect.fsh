@@ -155,6 +155,10 @@ class GqlMeta {
   async __gqlResolve(this: Ref<this>, f: Ref<GqlField>): Promise<GqlOut> {
     return gqlMetaResolve(this, this.state.types, f.name);
   }
+
+  async __gqlSubscribe(this: Ref<this>, f: Ref<GqlField>, events: Mut<GqlEvents>): Promise<void> {
+    events.fail("no subscription field " + f.name);
+  }
 }
 
 // What __schema or __type gives.
@@ -210,6 +214,7 @@ function gqlMetaSchema(m: Ref<GqlMeta>, types: Ref<GqlTypes>, field: string): Gq
   }
   if (field === "queryType") return gqlOne(gqlMetaOf(m, "__Type", m.state.queryType, -1, -1));
   if (field === "mutationType" && m.state.mutationType.length > 0) return gqlOne(gqlMetaOf(m, "__Type", m.state.mutationType, -1, -1));
+  if (field === "subscriptionType" && m.state.subscriptionType.length > 0) return gqlOne(gqlMetaOf(m, "__Type", m.state.subscriptionType, -1, -1));
   if (field === "directives") {
     let out: GqlMeta[] = [];
     for (const d of gqlDirectives()) out.push(gqlMetaOf(m, "__Directive", d.name, -1, -1));
