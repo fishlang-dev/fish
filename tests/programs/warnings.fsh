@@ -71,7 +71,7 @@ function main() {
   console.log(twice(5, 0), o.v, add(0), shapes[0].area(9), new Big().size(2));
 }
 export function twice(n: i64, unusedButExported: i64): i64 { return n * 2; }
-function ignored(_n: i64): i64 { return 0; }
+function _ignored(_n: i64): i64 { return 0; }
 interface Shape { area(scale: i64): i64; }
 class Sq implements Shape {
   side: i64;
@@ -116,11 +116,11 @@ function f(n: i64): i64 {
   }
   return 0;
 }
-function fail(): void throws string {
+function _fail(): void throws string {
   throw "no";
   console.log("thrown");
 }
-function stop(): void {
+function _stop(): void {
   process.exit(0);
   console.log("exited");
 }
@@ -198,7 +198,7 @@ function name(n: i64): string {
   }
   console.log("after switch");
 }
-function spin(): void {
+function _spin(): void {
   while (true) {
     process.exit(0);
   }
@@ -377,7 +377,7 @@ function quiet(x: i64): i64 {
   return 0;
 }
 // fish-ignore-next-line nosuch
-function other() {}
+function _other() {}
 @mustUse
 function keep(): i64 { return 1; }
 
@@ -468,4 +468,80 @@ function main() {
   // fish-ignore-next-line prefer-const
   let kept = 7;
   console.log(total, reassigned, word, xs.length, c.n, p.x, kept);
+}
+
+// case: warn_dead_code
+// expect: 3
+// warning: warn_dead_code.fsh:13:10: warning[W0015]: function 'helper' is never used; remove it, export it, or name it '_helper'
+// warning: function 'countdown' is never used
+// warning: class 'Spare' is never used
+// warning: type 'Unused' is never used
+// warning: interface 'Shape' is never used
+// warning: private field '#hidden' is never read; remove it
+// warning: private field 'stale' is never read
+// warning: private method 'secret' is never used; remove it
+// A file-local function, class or type nothing names outside itself warns, and so does a private
+// field nothing reads and a private method nothing calls; what is exported, used or named with a
+// leading '_' doesn't.
+function helper(): i64 {
+  return 1;
+}
+function countdown(n: i64): i64 {
+  return n <= 0 ? 0 : countdown(n - 1);
+}
+class Spare {}
+type Unused = { x: i64 };
+interface Shape {
+  area(): f64;
+}
+type Point = { x: i64; y: i64 };
+class Box {
+  #hidden: i64 = 1;
+  #shown: i64 = 2;
+  private stale: i64;
+  constructor(private kept: i64) {
+    this.stale = 0;
+  }
+  private secret(): i64 {
+    return 0;
+  }
+  private used(): i64 {
+    return this.#shown + this.kept;
+  }
+  total(): i64 {
+    return this.used();
+  }
+}
+function _meant(): void {}
+export function shared(): i64 {
+  return 0;
+}
+function main() {
+  const p: Point = { x: 1, y: 2 };
+  const b = new Box(0);
+  console.log(b.total() + p.x);
+}
+
+// case: warn_dead_code_quiet
+// expect: true 1
+// warning: function 'loud' is never used
+// What a test names, what a derive reads and a suppressed declaration don't warn.
+@derive(Eq)
+class Pair {
+  private left: i64;
+  constructor(left: i64) {
+    this.left = left;
+  }
+}
+function tested(): i64 {
+  return 1;
+}
+test("uses the helper", () => {
+  assert(tested() === 1);
+});
+// fish-ignore-next-line dead-code
+function kept(): void {}
+function loud(): void {}
+function main() {
+  console.log(new Pair(1) === new Pair(1), 1);
 }
