@@ -184,7 +184,7 @@ test("forms that look alike are told apart", () => {
   countsAre('function f() {\n  process.env.X = "y";\n  delete process.env.Y;\n  const p = process.ppid;\n  const c = { ...process.env, Z: "1" };\n  process.env.W += "x";\n}\n', ["process: 1"]);
   countsAre('function f() {\n  process.stdout.write("a");\n  process.stderr.write("b");\n  const t = process.stdout.isTTY;\n  const o = process.stdout;\n}\n', ["process: 1"]);
   countsAre("function f() {\n  const { HOME } = process.env;\n  const k = Object.keys(process.env);\n  const e = process.env;\n  const h = process.env?.HOME;\n  process.env.N++;\n}\n", ["process: 4"]);
-  countsAre('async function f() {\n  const t = await Bun.file("a").text();\n  Bun.spawnSync(["ls"], { cwd: Bun.env.HOME });\n  await Bun.sleep(1);\n  return Bun.which("sh") + Bun.version;\n}\n', []);
+  countsAre('async function f() {\n  const t = await Bun.file("a").text();\n  Bun.spawnSync(["ls"], { cwd: Bun.env.HOME });\n  await Bun.sleep(1);\n  return Bun.which("sh") + Bun.version + new Bun.CryptoHasher("sha256").digest("hex");\n}\n', []);
   countsAre("function f() {\n  const c = Bun.gc(true);\n  return Bun.build({ entrypoints: [] });\n}\n", ["bunGlobals: 2"]);
   countsAre("const Bun = { spawn() {} };\nfunction f() {\n  Bun.spawn();\n}\n", []);
   countsAre('import { which, sleep, serve, $ } from "bun";\nimport { password } from "bun";\n', ["bunModules: 1"]);
