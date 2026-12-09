@@ -318,7 +318,7 @@ async function main() {
     console.log("done");
   }
 }
-// error: 'await' statements in a 'try' with a 'finally' are not supported yet
+// expect: done
 // case: async_await_indexed_field
 type P = { s: string, inner: { t: string } };
 async function two(): Promise<string> { await yieldNow(); return "two" + 2; }

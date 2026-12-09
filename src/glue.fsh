@@ -2,7 +2,7 @@ import assert from "node:assert";
 import type { Expr } from "./parser.fsh";
 import { ARRAY, DYN, compound, Conversions, textOf } from "./layout.fsh";
 import { made } from "./match.fsh";
-import { EMBEDDED, literalText, type FixedType, integerInfo, type ArrayType, type MapType, type SharedType, isFloat, isInteger, bare, type ClassType, type Integer, type ObjectType, type UnionType, type RecursiveType, type Type } from "./typing.fsh";
+import { EMBEDDED, literalText, type FixedType, type GeneratorType, integerInfo, type ArrayType, type MapType, type SharedType, isFloat, isInteger, bare, type ClassType, type Integer, type ObjectType, type UnionType, type RecursiveType, type Type } from "./typing.fsh";
 import { formatPlan, printStream } from "./context.fsh";
 import { Printer } from "./runtime.fsh";
 import { type CodegenHost, FARG, FLOAT_COMPARISON, JsonField, RELEASES, sharedPrefix, typeOwner } from "./emit.fsh";
@@ -58,7 +58,10 @@ export class Glue<H extends CodegenHost> {
     // Types described alike and laid out alike are dropped and copied alike, so they share one
     // helper, named by what they are rather than by which of them came first. A drop that runs
     // disposers is told apart by which it runs.
-    const shape = `${kind} ${described2} ${t}${kind === "drop" && r.kind === "class" ? this.statements().disposerNames(type as ClassType) : ""}`;
+    // A drop that closes a generator first is told apart by the generator it resumes.
+    const closes = kind === "drop" && r.kind === "generator" && r.async !== true && r.finalizes === true;
+    const resumed = closes ? ` ${this.host.symbol(this.host.generatorOf.get(type as GeneratorType)!)}` : "";
+    const shape = `${kind} ${described2} ${t}${kind === "drop" && r.kind === "class" ? this.statements().disposerNames(type as ClassType) : ""}${resumed}`;
     const shared = this.host.glueByShape.get(shape);
     if (shared !== undefined) {
       if (kind === "copy") this.host.glue.copy.set(type, shared);
@@ -177,7 +180,7 @@ export class Glue<H extends CodegenHost> {
         this.host.emit(`${result} = load ${t}, ptr ${copy}`);
       }
     } else {
-      const whole = kind === "drop" && r.kind === "class" ? this.statements().disposed(type as ClassType) : "%v";
+      const whole = kind === "drop" && r.kind === "class" ? this.statements().disposed(type as ClassType) : closes ? this.statements().closeDropped(type as GeneratorType) : "%v";
       for (const [part, i] of this.host.parts(type)) {
         if (!this.host.needsDrop(part)) continue;
         const v = this.host.temp();

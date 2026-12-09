@@ -9,7 +9,7 @@ import { caseKey, covered, either, isPath, meet, type Facts } from "./narrow.fsh
 import { comparable, numberMembers, objectsMeet } from "./unions.fsh";
 import { unsatisfied } from "./interfaces.fsh";
 import { Registry } from "./registry.fsh";
-import { ASYNC_DISPOSE, LIVE, ANY_REGEX, type UnionType, type ObjectType, YIELD_NOW, type FutureType, isInteger, type ClassType, type ClosureType, type Type } from "./typing.fsh";
+import { ASYNC_DISPOSE, LIVE, ANY_REGEX, type UnionType, type ObjectType, YIELD_NOW, type FutureType, type GeneratorType, isInteger, type ClassType, type ClosureType, type Type } from "./typing.fsh";
 import { unsupported, unsupportedDeclaration } from "./unsupported.fsh";
 import { numberKey } from "./keys.fsh";
 import { Expressions } from "./values.fsh";
@@ -959,6 +959,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     const gives = now !== undefined ? now : this.host.cx.tables.typing.widenLet(t);
     this.host.state.yielded = gives;
     if (this.host.cx.tables.typing.holdsRef(gives)) throw unsupported("generators yielding references", e.value);
+    if (this.host.state.finalizing > 0) this.finalizes(this.host.state.generatorType!);
     this.exprs().coerce(e.value, t, gives, `type '${this.host.cx.tables.typing.show(t)}' is not assignable to the generator's '${this.host.state.generatorName}<${this.host.cx.tables.typing.show(gives)}>'`);
     // `throw(e)` raises its error here, where the generator stopped.
     const error = this.host.state.errorType;
@@ -973,8 +974,22 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
   awaiting(this: Mut<this>, e: Ref<Expr>) {
     if ((this.host.f().async !== true)) return;
     if (this.host.st.matching.some((ok) => !ok)) throw new CompileError("E0801", PAUSING_MATCH.replace("%", "await"), e.start, e.end);
-    if (this.host.state.finalizing > 0) throw unsupported("'await' statements in a 'try' with a 'finally'", e);
+    if (this.host.state.finalizers > 0) throw unsupported("'await' statements in a 'finally'", e);
+    if (this.host.state.finalizing > 0) {
+      const future = this.host.state.future;
+      const generator = this.host.state.generatorType;
+      if (future !== undefined) this.finalizes(future);
+      else if (generator !== undefined) this.finalizes(generator);
+    }
     this.host.st.awaitable.add(cloneExpr(e));
+  }
+
+  // Marks the generator or future being checked as one that can stop inside a `try` with a
+  // `finally`, which then runs when it is dropped or cancelled there.
+  finalizes(this: Mut<this>, t: GeneratorType | FutureType) {
+    const r = this.host.cx.tables.typing.rec(t);
+    if (r.kind === "generator" && r.finalizes !== true) this.host.cx.tables.typing.setRec(t as GeneratorType, { ...r, finalizes: true as const });
+    if (r.kind === "future" && r.finalizes !== true) this.host.cx.tables.typing.setRec(t as FutureType, { ...r, finalizes: true as const });
   }
 
   /** @throws {CompileError} */

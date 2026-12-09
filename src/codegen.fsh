@@ -814,6 +814,11 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
             this.allocas.push("  %throwing = icmp ne i32 %throwing.bit, 0");
           }
           this.allocas.push(`  %resumed = and i32 %resumed.raw, ${THROWING - 1}`);
+        } else if (this.futures().closesAtAwaits()) {
+          // A cancel at an `await` inside a `try` with a `finally` resumes it with CLOSING, to leave.
+          this.allocas.push("  %resumed.raw = load i32, ptr %state");
+          this.allocas.push(`  %closing = icmp sge i32 %resumed.raw, ${CLOSING}`);
+          this.allocas.push(`  %resumed = and i32 %resumed.raw, ${CLOSING - 1}`);
         } else this.allocas.push("  %resumed = load i32, ptr %state");
         this.allocas.push(`  switch i32 %resumed, label %${finished} [ ${resumes} ]`);
         // A generator taking values through `next(x)` is given one, and whether it was.
@@ -2182,27 +2187,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   // Drops the value or the error in a finished future's poll result.
   outputDrop(this: Mut<this>, future: FutureType): string[] {
-    return this.helperBody((cg, v) => {
-      const type = cg.pollType(future);
-      const [tag, ready, failed, end] = [cg.temp(), cg.label(), cg.label(), cg.label()];
-      cg.emit(`${tag} = extractvalue ${type} ${v}, 0`);
-      cg.emit(`switch i8 ${tag}, label %${end} [ i8 1, label %${ready} i8 2, label %${failed} ]`);
-      cg.startBlock(ready);
-      if (cg.needsDrop(cg.tables.typing.rec(future).gives)) {
-        const value = cg.temp();
-        cg.emit(`${value} = extractvalue ${type} ${v}, 1`);
-        cg.statements().dispose(value, cg.tables.typing.rec(future).gives);
-      }
-      cg.emit(`br label %${end}`);
-      cg.startBlock(failed);
-      if (cg.tables.typing.rec(future).throws !== undefined && cg.needsDrop(cg.tables.typing.rec(future).throws)) {
-        const error = cg.temp();
-        cg.emit(`${error} = extractvalue ${type} ${v}, 2`);
-        cg.statements().dispose(error, cg.tables.typing.rec(future).throws!);
-      }
-      cg.emit(`br label %${end}`);
-      cg.startBlock(end);
-    });
+    return this.helperBody((cg, v) => cg.futures().dropPolled(v, future));
   }
 
   // A pointer to the base embedded in an instance of `from`, through as many bases as it

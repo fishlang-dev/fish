@@ -203,3 +203,143 @@ export function g(): i64 {
 }
 function main() {}
 // error: 'o.n' can't be used here because 'o' was moved
+// case: finally_await_in_try
+// expect: work 1
+// expect: release
+// expect: got 1
+// expect: release
+// expect: caught boom
+async function work(n: i64): Promise<i64> throws string {
+  await sleep(1);
+  if (n < 0) throw "boom";
+  return n;
+}
+async function run(n: i64): Promise<i64> throws string {
+  try {
+    const v = await work(n);
+    console.log("work", v);
+    return v;
+  } finally {
+    console.log("release");
+  }
+}
+async function main() {
+  const a = await run(1);
+  console.log("got", a);
+  try {
+    const b = await run(-1);
+    console.log("not here", b);
+  } catch (e) {
+    console.log("caught " + e);
+  }
+}
+// case: finally_cancelled_await
+// expect: slow cleanup
+// expect: fast
+async function slow(): Promise<string> {
+  try {
+    await sleep(10000);
+    return "slow";
+  } finally {
+    console.log("slow cleanup");
+  }
+}
+async function fast(): Promise<string> {
+  await sleep(10);
+  return "fast";
+}
+async function main() {
+  const w = await Promise.race([slow(), fast()]);
+  console.log(w);
+}
+// case: finally_cancelled_nested
+// expect: inner
+// expect: outer
+// expect: done
+async function inner(): Promise<void> {
+  try {
+    await sleep(10000);
+  } finally {
+    console.log("inner");
+  }
+}
+async function outer(): Promise<void> {
+  try {
+    await inner();
+  } finally {
+    console.log("outer");
+  }
+}
+async function tick(): Promise<void> {
+  await sleep(10);
+}
+async function main() {
+  await Promise.race([outer(), tick()]);
+  console.log("done");
+}
+// case: finally_await_in_finally
+async function one(): Promise<i64> {
+  return 1;
+}
+async function main() {
+  try {
+    console.log("a");
+  } finally {
+    await one();
+  }
+}
+// error: 'await' statements in a 'finally' are not supported yet
+// case: finally_generator_dropped
+// expect: 1
+// expect: cleanup
+// expect: after
+function* count(): Generator<i64> {
+  try {
+    yield 1;
+    yield 2;
+  } finally {
+    console.log("cleanup");
+  }
+}
+function first() {
+  let g = count();
+  const a = g.next();
+  if (a.done === false) console.log(a.value);
+}
+function main() {
+  first();
+  console.log("after");
+}
+// case: finally_generator_dropped_unstarted
+// expect: after
+// A generator dropped before it started never entered its `try`.
+function* count(): Generator<i64> {
+  try {
+    yield 1;
+  } finally {
+    console.log("cleanup");
+  }
+}
+function make() {
+  const g = count();
+}
+function main() {
+  make();
+  console.log("after");
+}
+// case: finally_generator_dropped_finished
+// expect: 1
+// expect: cleanup
+// expect: after
+// A generator that ran to its end already ran its `finally`, and its drop doesn't run it again.
+function* count(): Generator<i64> {
+  try {
+    yield 1;
+  } finally {
+    console.log("cleanup");
+  }
+}
+function main() {
+  for (const n of count()) console.log(n);
+  console.log("after");
+}
