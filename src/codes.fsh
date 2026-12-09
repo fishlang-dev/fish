@@ -955,6 +955,7 @@ To fix it, write it the way the message says: 'let' or 'const' for 'var', a new 
   E1108: { title: "invalid @durable function" },
   E1109: { title: "a sql template that doesn't fit the schema fish.toml names" },
   E1110: { title: "a JSX class the stylesheet fish.toml names doesn't define" },
+  E1120: { title: "a message catalog std:i18n can't read, or a translation that doesn't fit the source's messages" },
 
   W0001: {
     title: "unused binding",
@@ -1060,6 +1061,7 @@ async function main() throws IoError {
 }`,
     },
   },
+  W0021: { title: "a message one locale's catalog has and another lacks" },
   W0020: {
     title: "a database query inside a loop over query results",
     long: {
