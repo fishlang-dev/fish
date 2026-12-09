@@ -2057,9 +2057,14 @@ class Router {
     return res;
   }
 
-  // The answer for a request no route takes: a 405 naming the methods its path is routed for, a
-  // 204 for OPTIONS there, else notFound's handler or a 404.
+  // The answer for a request no route takes: under `fishc proxy`, the replaced service's; else a
+  // 405 naming the methods its path is routed for, a 204 for OPTIONS there, else notFound's handler
+  // or a 404.
   private static async missed(table: shared<__routerTable>, req: Request): Promise<Response> {
+    if (__routerForwarding()) {
+      const forwarded = await __routerForward(req);
+      return forwarded;
+    }
     const have = req.path.split("/");
     let allowed = table.routes.read((t) => Router.allowed(t, have));
     if (allowed.length > 0) {

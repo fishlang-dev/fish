@@ -104,8 +104,9 @@ export type BuildFlag = { name: string; value: string | null };
 // `triple` is the one `--target` gave, or empty for the host. `dev` is `fishc dev`'s build of a
 // program's handlers, whose serve answers through the host that loads them. `overflowChecks` keeps
 // a release build's arithmetic overflow panics, as `--overflow-checks` asks. `fuzzRoutes` is
-// `fishc fuzz routes`'s build, whose serve fuzzes its handler in place of listening.
-export type BuildInfo = { triple: string; release: boolean; flags: BuildFlag[]; dev?: boolean; overflowChecks?: boolean; fuzzRoutes?: boolean };
+// `fishc fuzz routes`'s build, whose serve fuzzes its handler in place of listening, and `proxy`
+// `fishc proxy`'s, whose routers forward what no route takes.
+export type BuildInfo = { triple: string; release: boolean; flags: BuildFlag[]; dev?: boolean; overflowChecks?: boolean; fuzzRoutes?: boolean; proxy?: boolean };
 
 // The build `given` describes, made a release one or not, and for `triple` when one is given.
 export function buildFor(given: Ref<BuildInfo | undefined>, triple: string | undefined, release: boolean, dev?: boolean): BuildInfo {
@@ -114,7 +115,8 @@ export function buildFor(given: Ref<BuildInfo | undefined>, triple: string | und
   const handlers = dev ?? (given !== undefined && given.dev === true);
   const checks = given !== undefined && given.overflowChecks === true;
   const fuzzing = given !== undefined && given.fuzzRoutes === true;
-  return { triple: triple ?? (given !== undefined ? given.triple : ""), release, flags, dev: handlers, overflowChecks: checks, fuzzRoutes: fuzzing };
+  const proxying = given !== undefined && given.proxy === true;
+  return { triple: triple ?? (given !== undefined ? given.triple : ""), release, flags, dev: handlers, overflowChecks: checks, fuzzRoutes: fuzzing, proxy: proxying };
 }
 
 export function newSession(): Session {
