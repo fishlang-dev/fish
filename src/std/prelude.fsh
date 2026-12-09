@@ -428,24 +428,52 @@ function lastError(): IoError {
 class JsonError { message: string; constructor(message: string) { this.message = message; } }
 interface ErrorLike { name: string; message: string; }
 type ErrorOptions = { cause?: Dyn<ErrorLike> };
+declare function fsh_rt_stack_depth(): i64;
+declare function fsh_rt_stack_fill(out: MutPtr<u64>, count: i64): void;
+declare function fsh_rt_stack_text(frames: Ptr<u64>, count: i64, out: MutPtr<u8>, room: i64): i64;
+// Where an Error is made: the program's innermost frames, at most 10 as V8 keeps, each a pair of
+// the runtime's static site and name, so nothing is formatted until stack is read. A release build
+// keeps no frames, and comptime and a js build, which can't call C, are given none.
+function __stackCapture(): u64[] {
+  const count = unsafe { fsh_rt_stack_depth() };
+  if (count === 0) return [];
+  let out: u64[] = new Array(count * 2).fill(0 as u64);
+  unsafe { fsh_rt_stack_fill(mutPtrOf(out[0]), count) };
+  return out;
+}
+// An Error's stack as V8 writes one: its name and message, then a line per frame.
+function __stackText(name: Ref<string>, message: Ref<string>, frames: Ref<u64[]>): string {
+  const head = message.length === 0 ? name.clone() : name + ": " + message;
+  const count = (frames.length / 2) as i64;
+  if (count === 0) return head;
+  let text: u8[] = [0 as u8];
+  const size = unsafe { fsh_rt_stack_text(ptrOf(frames[0]), count, mutPtrOf(text[0]), 0) };
+  text = new Array(size + 1).fill(0 as u8);
+  unsafe { fsh_rt_stack_text(ptrOf(frames[0]), count, mutPtrOf(text[0]), size + 1) };
+  return head + unsafe { fromCString(ptrOf(text[0])) };
+}
 class Error {
   name: string = "Error";
   message: string;
   cause: Dyn<ErrorLike> | null = null;
+  #frames: u64[] = __stackCapture();
   constructor(message?: string, options?: ErrorOptions) {
     this.message = message ?? "";
     this.cause = options?.cause ?? null;
   }
+  get stack(): string { return __stackText(this.name, this.message, this.#frames); }
 }
 // What JavaScript throws for a value of the wrong kind, as 'new URL' does for one that isn't a URL.
 class TypeError {
   name: string = "TypeError";
   message: string;
   cause: Dyn<ErrorLike> | null = null;
+  #frames: u64[] = __stackCapture();
   constructor(message?: string, options?: ErrorOptions) {
     this.message = message ?? "";
     this.cause = options?.cause ?? null;
   }
+  get stack(): string { return __stackText(this.name, this.message, this.#frames); }
 }
 // Error's fields of its own, printing as an Error does, until a generic class can extend one.
 class AggregateError<E> {
@@ -453,7 +481,9 @@ class AggregateError<E> {
   message: string = "All promises were rejected";
   cause: Dyn<ErrorLike> | null = null;
   errors: E[];
+  #frames: u64[] = __stackCapture();
   constructor(errors: E[]) { this.errors = errors; }
+  get stack(): string { return __stackText(this.name, this.message, this.#frames); }
 }
 // new Promise(executor): the executor runs now, given callables that settle a one-value cell,
 // which the promise awaits. The first settle closes the cell, so a later one is dropped. A cell
