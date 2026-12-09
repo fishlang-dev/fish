@@ -58,6 +58,7 @@ import { formatSketch, sketch } from "./sketch.fsh";
 import { formatTrial, trial } from "./trial.fsh";
 import { formatUnused, unused } from "./unused.fsh";
 import { formatNodeCoverage, nodeCoverage } from "./nodestd.fsh";
+import { dependencyApis, formatDependencyApis } from "./depapi.fsh";
 import { compare, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, readiness, readReport, sources, survey, worse, type Report as SurveyReport } from "./survey.fsh";
 import { explain } from "./codes.fsh";
 import { functionsIn, lineRange } from "./explain.fsh";
@@ -3965,6 +3966,7 @@ async function main(): Promise<void> {
           ownership: { type: "boolean" },
           skeleton: { type: "boolean" },
           "node-std": { type: "boolean" },
+          deps: { type: "boolean" },
           module: { type: "string", multiple: true },
           all: { type: "boolean" },
           files: { type: "boolean" },
@@ -4251,6 +4253,13 @@ async function main(): Promise<void> {
   if (command === "unused") {
     if (positionals.length > 2 || flags.some((k) => k !== "json" && k !== "panic")) fail(usageOf("unused"));
     process.exit(unusedIn(positionals.length > 1 ? positionals[1]! : ".", values.json === true));
+  }
+  if (command === "survey" && values.deps === true) {
+    if (positionals.length > 2 || flags.some((k) => k !== "deps" && k !== "all" && k !== "json" && k !== "panic")) fail(usageOf("survey"));
+    const apis = dependencyApis(positionals.length > 1 ? positionals[1]! : ".");
+    if (typeof apis === "string") fail(`fishc survey: ${apis}`);
+    else console.log(values.json === true ? indented(JSON.stringify(apis)) : formatDependencyApis(apis, values.all === true));
+    process.exit(0);
   }
   if (command === "survey" && values["node-std"] === true) {
     if (positionals.length > 2 || flags.some((k) => k !== "node-std" && k !== "module" && k !== "all" && k !== "json" && k !== "panic")) fail(usageOf("survey"));
