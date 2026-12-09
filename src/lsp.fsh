@@ -1,6 +1,6 @@
 // `fishc lsp`: the Language Server Protocol's JSON-RPC over stdin and stdout.
-import { closeSync, openSync, writeSync } from "node:fs";
-import { basename, dirname, relative, resolve } from "node:path";
+import { closeSync, lstatSync, openSync, readdirSync, readFileSync, writeSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Checked } from "./check.fsh";
 import { newCompilation, type Session } from "./compilation.fsh";
@@ -28,7 +28,8 @@ import { compiledOf } from "./emit.fsh";
 // The parameters of the methods served, each of which names a document; the methods that take
 // none name nothing.
 type Params = {
-  textDocument?: { uri: string; text?: string }; contentChanges?: { text: string }[]; range?: Range; position?: Position; context?: { includeDeclaration?: boolean }; name?: string; newName?: string;
+  textDocument?: { uri: string; text?: string }; contentChanges?: { text: string }[]; range?: Range; position?: Position; context?: { includeDeclaration?: boolean }; name?: string; newName?: string; query?: string;
+  rootUri?: string | null; workspaceFolders?: { uri: string }[] | null;
   initializationOptions?: Options; settings?: { fsh?: Settings }; capabilities?: { workspace?: { inlayHint?: { refreshSupport?: boolean }; codeLens?: { refreshSupport?: boolean } } };
 };
 // What the client turns on and off: in `initialize`'s options, and as the editor's `fsh` settings
@@ -889,24 +890,107 @@ const PROPERTY = 7;
 const FIELD = 8;
 const CONSTRUCTOR = 9;
 const ENUM = 10;
+const INTERFACE = 11;
 const FUNCTION = 12;
 const ENUM_MEMBER = 22;
 
 // The outline of `text` from its parse alone: its functions, classes with their members, statics
-// included, and enums with theirs. Overload signatures fold into one entry with the implementation
-// after them, as TypeScript's outline shows them. A document that doesn't parse has none.
+// included, enums with theirs, interfaces and type aliases. Overload signatures fold into one entry
+// with the implementation after them, as TypeScript's outline shows them. A document that doesn't
+// parse has none.
 export function outline(text: string): string {
+  return JSON.stringify(outlined(text));
+}
+
+function outlined(text: string): Outlined[] {
   let program: Stmt[] = [];
   try {
     program = parse(text, { last: 0 });
   } catch (e) {
-    return "[]";
+    return [];
   }
   let lines = new Lines();
   let out: Outlined[] = [];
   let overloads = new Overloads();
   for (const s of program) outlineOf(text, lines, s, out, overloads);
+  return out;
+}
+
+// LSP's `SymbolInformation`: a declaration found by `workspace/symbol`.
+type Found = { name: string; kind: i64; location: Location; containerName?: string };
+
+// The `workspace/symbol` answer: every declaration of the outlines of `files`, text by path, whose
+// name matches `query`, files in path order, a class's and an enum's members named in them.
+// ponytail: every file is parsed again on each request; keep outlines by text if large workspaces lag.
+export function workspaceSymbols(files: Ref<Map<string, string>>, query: string): string {
+  let paths: string[] = [];
+  for (const [path, _text] of files) paths.push(path);
+  paths.sort();
+  const wanted = query.toLowerCase();
+  let out: Found[] = [];
+  for (const path of paths) {
+    const uri = pathToFileURL(path).href;
+    for (const e of outlined(files.get(path)!)) {
+      if (matches(e.name, wanted)) out.push({ name: e.name, kind: e.kind, location: { uri, range: e.range.clone() } });
+      if (e.children === undefined) continue;
+      for (const c of e.children!) if (matches(c.name, wanted)) out.push({ name: c.name, kind: c.kind, location: { uri, range: c.range.clone() }, containerName: e.name });
+    }
+  }
   return JSON.stringify(out);
+}
+
+// Whether `query`'s characters, lowercase, appear in `name` in order, as editors filter symbols.
+function matches(name: string, query: string): boolean {
+  const lower = name.toLowerCase();
+  let at: i64 = 0;
+  for (const ch of query) {
+    at = lower.indexOf(ch, at);
+    if (at < 0) return false;
+    at += ch.length as i64;
+  }
+  return true;
+}
+
+// The path a `file:` URI names, or undefined for any other URI.
+function pathOf(uri: string): string | undefined {
+  if (!uri.startsWith("file:")) return undefined;
+  try {
+    return fileURLToPath(uri);
+  } catch (_e) {
+    return undefined;
+  }
+}
+
+// The text of the file at `path`, or undefined when it can't be read.
+function textOf(path: string): string | undefined {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (_e) {
+    return undefined;
+  }
+}
+
+// The `.fsh` files under `dir` and the directories below it, by path, but for hidden directories
+// and `node_modules`.
+function fshFilesUnder(dir: string, out: Mut<string[]>): void {
+  let names: string[] = [];
+  try {
+    names = readdirSync(dir);
+  } catch (_e) {
+    return;
+  }
+  for (const name of names) {
+    const path = join(dir, name);
+    let directory = false;
+    try {
+      const st = lstatSync(path);
+      if (st.isFile() && name.endsWith(".fsh")) out.push(path);
+      directory = st.isDirectory();
+    } catch (_e) {
+      continue;
+    }
+    if (directory && !name.startsWith(".") && name !== "node_modules") fshFilesUnder(path, out);
+  }
 }
 
 function outlineOf(text: string, lines: Mut<Lines>, s: Ref<Stmt>, out: Mut<Outlined[]>, overloads: Mut<Overloads>): void {
@@ -937,6 +1021,11 @@ function outlineOf(text: string, lines: Mut<Lines>, s: Ref<Stmt>, out: Mut<Outli
     for (const m of s.members) children.push(entry(text, lines, m.name, "", ENUM_MEMBER, m));
     made.children = children;
     out.push(made);
+  } else if (s.kind === "interface") {
+    out.push(entry(text, lines, s.name, "", INTERFACE, s));
+  } else if (s.kind === "typeAlias") {
+    // typescript-language-server gives a type alias the class kind; LSP has none of its own.
+    out.push(entry(text, lines, s.name, "", CLASS, s));
   }
 }
 
@@ -1111,7 +1200,7 @@ type Reply = { result: string } | { code: i64; message: string };
 const CAPABILITIES = {
   textDocumentSync: 1, inlayHintProvider: true, hoverProvider: true, definitionProvider: true, referencesProvider: true, renameProvider: true,
   completionProvider: { triggerCharacters: ["."] }, documentFormattingProvider: true, codeLensProvider: { resolveProvider: false },
-  codeActionProvider: { codeActionKinds: ["quickfix"] }, signatureHelpProvider: { triggerCharacters: ["(", ","] }, documentSymbolProvider: true,
+  codeActionProvider: { codeActionKinds: ["quickfix"] }, signatureHelpProvider: { triggerCharacters: ["(", ","] }, documentSymbolProvider: true, workspaceSymbolProvider: true,
 };
 
 // What a document's last clean check read: its own text and every file's, by path, so a pass over
@@ -1149,8 +1238,11 @@ class Server {
   refreshHints: boolean;
   refreshLenses: boolean;
   refreshes: i64;
+  // The folders of the workspace, whose `.fsh` files `workspace/symbol` searches.
+  roots: string[];
 
   constructor() {
+    this.roots = [];
     this.shutdown = false;
     this.documents = new Map<string, string>();
     this.held = [];
@@ -1417,6 +1509,29 @@ class Server {
     return "[" + out.join(",") + "]";
   }
 
+  // Searches the folder `uri` names for symbols, when it names one on disk.
+  root(this: Mut<this>, uri: string): void {
+    const path = pathOf(uri);
+    if (path !== undefined) this.roots.push(path!);
+  }
+
+  // The workspace's declarations matching `query`: its folders' files as disk holds them, with the
+  // open documents, wherever they are, as they read now.
+  symbols(this: Ref<this>, query: string): string {
+    let found: string[] = [];
+    for (const root of this.roots) fshFilesUnder(root, found);
+    let files = new Map<string, string>();
+    for (const path of found) {
+      const text = textOf(path);
+      if (text !== undefined) files.set(resolve(path), text!);
+    }
+    for (const [u, t] of this.documents) {
+      const path = pathOf(u);
+      if (path !== undefined && path!.endsWith(".fsh")) files.set(resolve(path!), t.clone());
+    }
+    return workspaceSymbols(files, query);
+  }
+
   request(this: Mut<this>, method: string, params: Ref<Params>): Reply {
     if (method === "textDocument/inlayHint") {
       const uri = params.textDocument?.uri ?? "";
@@ -1430,6 +1545,7 @@ class Server {
     if (method === "textDocument/codeAction") return { result: this.actions(params) };
     if (method === "textDocument/rename") return this.renaming(params);
     if (method === "fish/explainBorrows") return this.explained(params);
+    if (method === "workspace/symbol") return { result: this.symbols(params.query ?? "") };
     if (method === "initialize") {
       // Configured before refreshing is known, since nothing may be asked of the client before
       // this reply.
@@ -1437,6 +1553,10 @@ class Server {
       if (options !== undefined) this.configure(options!);
       this.refreshHints = params.capabilities?.workspace?.inlayHint?.refreshSupport === true;
       this.refreshLenses = params.capabilities?.workspace?.codeLens?.refreshSupport === true;
+      const folders: Ref<{ uri: string }[] | null | undefined> = params.workspaceFolders;
+      if (Array.isArray(folders)) for (const f of folders) this.root(f.uri);
+      const root = params.rootUri;
+      if (this.roots.length === 0 && root !== undefined && root !== null) this.root(root!);
       return { result: JSON.stringify({ capabilities: CAPABILITIES, serverInfo: { name: "fishc" } }) };
     }
     if (method === "shutdown") {

@@ -11,7 +11,7 @@ import { newCompilation } from "../../src/compilation.fsh";
 import { compiledOf } from "../../src/emit.fsh";
 import { CompileError } from "../../src/diag.fsh";
 import { type Kept } from "../../src/incremental.fsh";
-import { diagnose, frames, outline } from "../../src/lsp.fsh";
+import { diagnose, frames, outline, workspaceSymbols } from "../../src/lsp.fsh";
 import { analyze } from "../../src/main.fsh";
 import { load } from "../../src/modules.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
@@ -420,7 +420,7 @@ await s.notify("exit");
 await s.toServer.close();
 const code = await s.child.exited;
 facts.set("exit", String(code));`);
-  same(fact(r, "init"), `{"capabilities":{"codeActionProvider":{"codeActionKinds":["quickfix"]},"codeLensProvider":{"resolveProvider":false},"completionProvider":{"triggerCharacters":["."]},"definitionProvider":true,"documentFormattingProvider":true,"documentSymbolProvider":true,"hoverProvider":true,"inlayHintProvider":true,"referencesProvider":true,"renameProvider":true,"signatureHelpProvider":{"triggerCharacters":["(",","]},"textDocumentSync":1},"serverInfo":{"name":"fishc"}}`, "initialize's result");
+  same(fact(r, "init"), `{"capabilities":{"codeActionProvider":{"codeActionKinds":["quickfix"]},"codeLensProvider":{"resolveProvider":false},"completionProvider":{"triggerCharacters":["."]},"definitionProvider":true,"documentFormattingProvider":true,"documentSymbolProvider":true,"hoverProvider":true,"inlayHintProvider":true,"referencesProvider":true,"renameProvider":true,"signatureHelpProvider":{"triggerCharacters":["(",","]},"textDocumentSync":1,"workspaceSymbolProvider":true},"serverInfo":{"name":"fishc"}}`, "initialize's result");
   same(fact(r, "unknown"), "-32601", "an unknown request's error code");
   same(fact(r, "log"), "1", "the logged message's type");
   same(fact(r, "parse"), "-32700", "unreadable JSON's error code");
@@ -1159,6 +1159,46 @@ test("the outline lists functions, classes with their members and statics, and e
     "  Green 22 [] 23-23 23:2",
   ].join("\n"), "the outline");
   same(outline("function ("), "[]", "the outline of text that doesn't parse");
+});
+
+test("the outline lists interfaces and type aliases", () => {
+  let lines: string[] = [];
+  try {
+    outlined(JSON.parse<Outlined[]>(outline("interface Shape {\n  area(): i64;\n}\ntype Id = i64;\n")), "", lines);
+  } catch (e) {
+    assert(false, e.message);
+  }
+  same(lines.join("\n"), ["Shape 11 [] 0-2 0:10", "Id 5 [] 3-3 3:5"].join("\n"), "the outline");
+});
+
+type Found = { name: string; kind: i64; location: { uri: string; range: { start: At; end: At } }; containerName?: string };
+
+// Each symbol as `name kind file:line container`.
+function found(json: string): string {
+  let out: string[] = [];
+  try {
+    for (const f of JSON.parse<Found[]>(json)) out.push(`${f.name} ${f.kind} ${f.location.uri.slice(f.location.uri.lastIndexOf("/") + 1)}:${f.location.range.start.line} ${f.containerName ?? "-"}`);
+  } catch (e) {
+    assert(false, e.message);
+  }
+  return out.join("\n");
+}
+
+test("workspace symbols are every file's declarations whose names hold the query's letters in order, in path order", () => {
+  let files = new Map<string, string>();
+  files.set("/p/b.fsh", "export class UserStore {\n  findUser(): i64 {\n    return 0;\n  }\n}\nenum Role {\n  Admin,\n}\n");
+  files.set("/p/a.fsh", "function parseUser(): i64 {\n  return 0;\n}\ninterface User {\n  name(): string;\n}\ntype UserId = i64;\nfunction other(): void {}\n");
+  files.set("/p/broken.fsh", "function (");
+  same(found(workspaceSymbols(files, "user")), [
+    "parseUser 12 a.fsh:0 -",
+    "User 11 a.fsh:3 -",
+    "UserId 5 a.fsh:6 -",
+    "UserStore 5 b.fsh:0 -",
+    "findUser 6 b.fsh:1 UserStore",
+  ].join("\n"), "symbols matching 'user'");
+  same(found(workspaceSymbols(files, "pu")), "parseUser 12 a.fsh:0 -", "letters in order, not together");
+  same(found(workspaceSymbols(files, "ADM")), "Admin 22 b.fsh:6 Role", "case is ignored");
+  same(String(found(workspaceSymbols(files, "")).split("\n").length), "8", "an empty query finds everything");
 });
 
 test("formatting replaces the whole document with its formatted text, and gives no edit once formatted", () => {
