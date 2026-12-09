@@ -193,6 +193,7 @@ export function comptimeFold<H extends ComptimeHost>(host: Mut<H>, instance: Ins
   const frame = seeded(host.tables, instance);
   let run = new Interpreter(host);
   run.limit = steps;
+  run.folding = true;
   try {
     const f = run.enter(frame);
     return run.expr(f, call);
@@ -427,6 +428,9 @@ class Interpreter<H extends ComptimeHost> {
   // refused: how the playground runs `main()`.
   printing = false;
   printed: [Value, Type][][] = [];
+  // When set, `console.*` calls are refused: a release build folding a call must leave one that
+  // prints to run at run time.
+  folding = false;
   // When the run started, for the compilation's timings.
   private started: Started;
 
@@ -1341,6 +1345,7 @@ class Interpreter<H extends ComptimeHost> {
   private callExpr(this: Mut<this>, f: usize, e: Ref<Extract<Expr, { kind: "call" }>>, type: Type): Value | Short {
     const callee: Ref<Expr> = e.callee;
     if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "console") {
+      if (this.folding) this.refuse(`'console.${callee.name}'`, e);
       // Printed while compiling, a line is a note at the call, as the build reports a warning.
       if (!this.printing) {
         let parts: string[] = [];
