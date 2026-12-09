@@ -4,6 +4,7 @@ import { cloneBody, cloneSignature, declareClass, inherited, instanceCopy, isLif
 import { crossingOf, rustClassOf } from "./rust.fsh";
 import { fileEnd, fileStart, newDeclarations, newTables, timingEnd, tookNotes, timingStart, type Compilation, type Declarations, type Tables, type Value } from "./compilation.fsh";
 import { catalogued, copyNames, CompileError, compileErrors, named, withFixes, type Fix } from "./diag.fsh";
+import { taint } from "./taint.fsh";
 import { warnings } from "./warnings.fsh";
 import { STD_BASE, STD_INTERNAL } from "./std.fsh";
 import { FILE_SPAN, stdModuleAt } from "./program.fsh";
@@ -2057,6 +2058,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     this.tables.typing.closeUnknown();
     this.unknownJson();
     this.tables.typing.layOutForCodegen();
+    taint(this.tables, compiledIds);
     let found = warnings(this.tables, compiledIds, (b) => required.has(b.bodyId), this.broken, this.continued, this.exhaustive);
     if (this.tables.editionWarnings !== undefined) for (const w of this.tables.editionWarnings!) found.push(w.clone());
     tookNotes(this.tables, found);
