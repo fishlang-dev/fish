@@ -344,3 +344,15 @@ import data from "./data.yaml" with { type: "yaml" };
 function main() {
   console.log(data);
 }
+// case: messages_parseargs_default_array
+// error: error[E0504]: the option 'tag' gives a string array, so its default is a string[] too
+import { parseArgs } from "node:util";
+function main(): void throws ParseArgsError {
+  parseArgs({ options: { tag: { type: "string", multiple: true, default: "x" } } });
+}
+// case: messages_parseargs_option_keys
+// error: error[E0504]: 'parseArgs' takes the option 'v' with its keys written as names
+import { parseArgs } from "node:util";
+function main(): void throws ParseArgsError {
+  parseArgs({ options: { v: { [`type`]: "boolean" } } });
+}

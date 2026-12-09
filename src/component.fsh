@@ -9,7 +9,7 @@
 // glue moves the flat core values a call passes into and out of that layout. It holds each flat
 // value as the zero-extended bits of its own type in a 64-bit slot, which reads back right whatever
 // type the slot was joined to, so only the call's edges care about the joined types.
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import { C_TYPES } from "./emit.fsh";
 import type { Ids } from "./nodes.fsh";
 import { parse, type Expr, type Span, type Stmt, type TypeMember, type TypeNode } from "./parser.fsh";
@@ -77,7 +77,7 @@ export function importPackage(d: Ref<Expr>): string {
     const a: Ref<Expr> = d.args[0]!;
     if (a.kind === "string" && PACKAGE.test(a.value)) return a.value;
   }
-  throw new CompileError("E1104", "'@component.import' takes the WIT package its interface belongs to, as in '@component.import(\"wasi:http\")', or nothing for this file's own", d.start, d.end);
+  throw catalogued("E1104", "component.importPackage", [], d.start, d.end);
 }
 
 // A Fish name as WIT spells one: lowercase words joined by `-`, split where a lowercase letter or
@@ -104,7 +104,7 @@ const spelled = (name: string) => (KEYWORDS.has(name) ? `%${name}` : name);
 /** @throws {CompileError} */
 function named(name: string, at: Ref<Span>): string {
   const wit = witName(name);
-  if (wit === undefined) throw new CompileError("E1003", `'${name}' has no WIT spelling: WIT names are words of letters and digits, each starting with a letter; rename it`, at.start, at.end);
+  if (wit === undefined) throw catalogued("E1003", "component.noWitName", [name], at.start, at.end);
   return wit!;
 }
 
@@ -128,8 +128,8 @@ function witOf(t: Ref<TypeNode>, decls: Ref<Decls>, path: Ref<string[]>): Wit {
     for (const u of t.types) if (!isRef(u, "undefined") && !isRef(u, "null")) rest.push(u.clone());
     if (rest.length === 1 && t.types.length > rest.length) return { kind: "option", of: witOf(rest[0]!, decls, path) };
   }
-  const what = t.kind === "ref" ? `'${t.name}'` : "this type";
-  throw new CompileError("E1003", `a component can't pass ${what}; its functions take and give sized numbers, boolean, string, arrays, options, and the records, enums and variants their file declares`, t.start, t.end);
+  if (t.kind === "ref") throw catalogued("E1003", "component.cantPass", [t.name], t.start, t.end);
+  throw catalogued("E1003", "component.cantPassType", [], t.start, t.end);
 }
 
 // A declaration a component's type names: an object type alias or an interface of fields is a
@@ -137,9 +137,9 @@ function witOf(t: Ref<TypeNode>, decls: Ref<Decls>, path: Ref<string[]>): Wit {
 // a value is a variant, and any other alias is what it stands for.
 /** @throws {CompileError} */
 function namedOf(d: Ref<Stmt>, decls: Ref<Decls>, path: Ref<string[]>): Wit {
-  if (d.kind !== "typeAlias" && d.kind !== "interface" && d.kind !== "enum") throw new CompileError("E1003", "a component passes records, enums and variants this file declares", d.start, d.end);
+  if (d.kind !== "typeAlias" && d.kind !== "interface" && d.kind !== "enum") throw catalogued("E1003", "component.declaredTypes", [], d.start, d.end);
   const name = d.name;
-  if (path.includes(name)) throw new CompileError("E1003", `'${name}' holds itself, which a WIT type can't`, d.start, d.end);
+  if (path.includes(name)) throw catalogued("E1003", "component.holdsItself", [name], d.start, d.end);
   let inner: string[] = [...path];
   inner.push(name);
   if (d.kind === "enum") {
@@ -148,19 +148,19 @@ function namedOf(d: Ref<Stmt>, decls: Ref<Decls>, path: Ref<string[]>): Wit {
     for (const m of d.members) {
       let payload: Wit[] = [];
       if (m.payload !== undefined) {
-        if (m.payload!.length !== 1) throw new CompileError("E1003", `a component's variant case holds one value; hold '${m.name}''s in a record`, m.start, m.end);
+        if (m.payload!.length !== 1) throw catalogued("E1003", "component.caseHoldsOne", [m.name], m.start, m.end);
         payload.push(witOf(m.payload![0]!, decls, inner));
         holds = true;
       }
       cases.push({ name: m.name, wit: named(m.name, m), payload });
     }
-    if (cases.length === 0) throw new CompileError("E1003", `'${name}' has no cases, and a WIT enum needs one`, d.start, d.end);
+    if (cases.length === 0) throw catalogued("E1003", "component.noCases", [name], d.start, d.end);
     const wit = named(name, d);
     return holds ? { kind: "variant", name, wit, cases } : { kind: "enum", name, wit, cases, literal: false };
   }
-  if (d.typeParams.length > 0) throw new CompileError("E1003", `'${name}' is generic, which a WIT type can't be; declare it for the types it holds`, d.start, d.end);
+  if (d.typeParams.length > 0) throw catalogued("E1003", "component.generic", [name], d.start, d.end);
   if (d.kind === "interface") {
-    if (d.extends.length > 0) throw new CompileError("E1003", `a component's record can't extend another; write '${name}''s fields out`, d.start, d.end);
+    if (d.extends.length > 0) throw catalogued("E1003", "component.recordExtends", [name], d.start, d.end);
     return recordOf(name, d.members, decls, inner, d);
   }
   const t: Ref<TypeNode> = d.type;
@@ -177,20 +177,19 @@ function namedOf(d: Ref<Stmt>, decls: Ref<Decls>, path: Ref<string[]>): Wit {
 function recordOf(name: string, members: Ref<TypeMember[]>, decls: Ref<Decls>, path: Ref<string[]>, at: Ref<Span>): Wit {
   let fields: Field[] = [];
   for (const m of members) {
-    if (m.kind !== "property" || typeof m.name !== "string" || m.optional || m.type === undefined) throw new CompileError("E1003", `a component's record has fields with their types written, like 'x: i32', and an optional one is written 'x: T | undefined'; '${name}' can't cross as one`, m.start, m.end);
+    if (m.kind !== "property" || typeof m.name !== "string" || m.optional || m.type === undefined) throw catalogued("E1003", "component.recordFields", [name], m.start, m.end);
     fields.push({ name: m.name, wit: named(m.name, m), type: witOf(m.type!, decls, path) });
   }
-  if (fields.length === 0) throw new CompileError("E1003", `'${name}' has no fields, and a WIT record needs one`, at.start, at.end);
+  if (fields.length === 0) throw catalogued("E1003", "component.noFields", [name], at.start, at.end);
   return { kind: "record", name, wit: named(name, at), fields };
 }
 
 /** @throws {CompileError} */
 function functionOf(m: Ref<TypeMember>, decls: Ref<Decls>): Fn {
-  const plain = "a component interface's members are methods with their types written, like 'add(a: i32, b: i32): i32'";
-  if (m.kind !== "method" || typeof m.name !== "string" || m.optional || m.typeParams.length > 0 || m.static === true || m.returns === undefined) throw new CompileError("E1003", plain, m.start, m.end);
+  if (m.kind !== "method" || typeof m.name !== "string" || m.optional || m.typeParams.length > 0 || m.static === true || m.returns === undefined) throw catalogued("E1003", "component.methodForm", [], m.start, m.end);
   let params: Field[] = [];
   for (const p of m.params) {
-    if (p.pattern.kind !== "ident" || p.type === undefined || p.rest || p.optional || p.default !== undefined) throw new CompileError("E1003", plain, p.start, p.end);
+    if (p.pattern.kind !== "ident" || p.type === undefined || p.rest || p.optional || p.default !== undefined) throw catalogued("E1003", "component.methodForm", [], p.start, p.end);
     params.push({ name: p.pattern.name, wit: named(p.pattern.name, p), type: witOf(p.type!, decls, []) });
   }
   const returns: Wit[] = isRef(m.returns!, "void") ? [] : [witOf(m.returns!, decls, [])];
@@ -201,8 +200,8 @@ function functionOf(m: Ref<TypeMember>, decls: Ref<Decls>): Fn {
 // An interface's functions as a component passes them, in the package `pkg`.
 /** @throws {CompileError} */
 function interfaceOf(d: Ref<Stmt>, decls: Ref<Decls>, pkg: string): Iface {
-  if (d.kind !== "interface") throw new CompileError("E1104", "'@component.import' marks an interface, as in '@component.import declare interface Host { ... }'", d.start, d.end);
-  if (d.typeParams.length > 0 || d.extends.length > 0) throw new CompileError("E1003", `a component's interface can't be generic or extend another; write '${d.name}''s functions out`, d.start, d.end);
+  if (d.kind !== "interface") throw catalogued("E1104", "component.importInterface", [], d.start, d.end);
+  if (d.typeParams.length > 0 || d.extends.length > 0) throw catalogued("E1003", "component.interfaceGeneric", [d.name], d.start, d.end);
   let fns: Fn[] = [];
   for (const m of d.members) fns.push(functionOf(m, decls));
   return { name: d.name, wit: named(d.name, d), pkg, fns };
@@ -653,7 +652,7 @@ function surfaceOf(program: Ref<Stmt[]>): { exports: Exported[]; imports: Iface[
   let imports: Iface[] = [];
   for (const s of program) {
     const d = declOf(s);
-    if (d.kind === "function" && d.name === "main") throw new CompileError("E1104", "a component's host calls its exports, and nothing runs main; leave main out of a wasm32-wasip2 build, or build for wasm32-wasip1 to run it", d.start, d.end);
+    if (d.kind === "function" && d.name === "main") throw catalogued("E1104", "component.noMain", [], d.start, d.end);
     if (d.kind === "interface") {
       const mark = marked(d.decorators, "import");
       if (mark !== undefined) imports.push(interfaceOf(d, decls, importPackage(mark!)));
@@ -662,26 +661,26 @@ function surfaceOf(program: Ref<Stmt[]>): { exports: Exported[]; imports: Iface[
     const at = marked(d.decorators, "export");
     if (at === undefined) continue;
     const cls = d.name ?? "";
-    if (d.typeParams.length > 0 || d.abstract) throw new CompileError("E1104", `'@component.export' makes '${cls}' for each call, so it can't be generic or abstract`, d.start, d.end);
+    if (d.typeParams.length > 0 || d.abstract) throw catalogued("E1104", "component.exportGeneric", [cls], d.start, d.end);
     for (const m of d.members) {
-      if (m.kind === "constructor" && m.params.length > 0) throw new CompileError("E1104", `'@component.export' makes '${cls}' with 'new ${cls}()' for each call, so its constructor takes no parameters`, m.start, m.end);
+      if (m.kind === "constructor" && m.params.length > 0) throw catalogued("E1104", "component.exportConstructor", [cls], m.start, m.end);
     }
     let any = false;
     for (const t of d.implements) {
       if (t.kind !== "ref" || t.args.length > 0) continue;
       const i = decls.get(t.name);
       if (i === undefined || i.kind !== "interface") continue;
-      if (exports.some((e) => e.iface.name === t.name)) throw new CompileError("E1104", `'${t.name}' is exported by another class already; a component exports an interface once`, t.start, t.end);
+      if (exports.some((e) => e.iface.name === t.name)) throw catalogued("E1104", "component.exportedTwice", [t.name], t.start, t.end);
       const iface = interfaceOf(i, decls, "");
       for (const n of namedOfIface(iface)) {
         const name = nameOf(n);
         const decl = decls.get(name);
-        if (!shared.has(name) && decl !== undefined) throw new CompileError("E1104", `'${name}' crosses the component's boundary, and the code exporting '${t.name}' imports it from this file; export it`, decl.start, decl.end);
+        if (!shared.has(name) && decl !== undefined) throw catalogued("E1104", "component.exportShared", [name, t.name], decl.start, decl.end);
       }
       exports.push({ cls, iface });
       any = true;
     }
-    if (!any) throw new CompileError("E1104", `'@component.export' exports the interfaces '${cls}' implements, and it implements none this file declares; declare one here, as in 'class ${cls} implements Calc'`, at!.start, at!.end);
+    if (!any) throw catalogued("E1104", "component.implementsNone", [cls], at!.start, at!.end);
   }
   return { exports, imports };
 }
@@ -976,13 +975,13 @@ export function componentOf(src: string, specifier: string, pkg: string, world: 
   const program = parse(src, ids);
   const { exports, imports } = surfaceOf(program);
   const nowhere: Span = { start: 0, end: 0 };
-  if (exports.length === 0) throw new CompileError("E1104", "a wasm32-wasip2 build is a component exporting the interfaces its '@component.export' classes implement, and this file has none; mark one, as in '@component.export class CalcImpl implements Calc', or build for wasm32-wasip1 to run main", 0, 0);
+  if (exports.length === 0) throw catalogued("E1104", "component.noExports", [], 0, 0);
   const pkgName = named(pkg, nowhere);
   const worldName = named(world, nowhere);
   let names: string[] = [`/${worldName}`];
   for (const i of [...imports, ...exports.map((e) => e.iface.clone())]) {
     const key = `${i.pkg}/${i.wit}`;
-    if (names.includes(key)) throw new CompileError("E1104", `the interface '${i.name}' is '${i.wit}' in WIT, as is ${key === names[0]! ? `the world, named after the file '${world}'` : "another interface"}; rename one`, 0, 0);
+    if (names.includes(key)) throw key === names[0]! ? catalogued("E1104", "component.sameWitWorld", [i.name, i.wit, world], 0, 0) : catalogued("E1104", "component.sameWitInterface", [i.name, i.wit], 0, 0);
     names.push(key);
   }
   let glue: string[] = [GLUE];

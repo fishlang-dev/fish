@@ -6,7 +6,7 @@
 // (`src/jsruntime.fsh`). A form that needs the native runtime is refused at its span.
 import { bodyOf, type InstanceId, type LocalId, type Instance, type Body } from "./arenas.fsh";
 import type { Checked } from "./check.fsh";
-import { CompileError, locate, sourceOf, type Source } from "./diag.fsh";
+import { catalogued, CompileError, locate, sourceOf, type Source } from "./diag.fsh";
 import type { Declarator, Expr, ObjectProp, Param, Pattern, PropertyName, Span, Stmt } from "./parser.fsh";
 import { STD_BASE } from "./std.fsh";
 import type { Tables } from "./compilation.fsh";
@@ -174,8 +174,8 @@ class JsEmitter {
     return JSON.stringify(`${where.file}:${line}:${col}`);
   }
 
-  refused(what: string, at: Ref<Span>): CompileError {
-    return new CompileError("E0803", `${what} are not supported on the js target yet`, at.start, at.end);
+  refused(name: string, at: Ref<Span>, args: string[] = []): CompileError {
+    return catalogued("E0803", `jsgen.${name}`, args, at.start, at.end);
   }
 
   fresh(this: Mut<this>, wanted: string): string {
@@ -230,8 +230,8 @@ class JsEmitter {
   /** @throws {CompileError} */
   reach(this: Mut<this>, id: InstanceId, at: Ref<Span>): void {
     if (this.reached.has(id)) return;
-    if (this.bodyAt(id).foreign === true) throw this.refused(this.bodyAt(id).rust !== undefined ? "Rust functions" : "C functions", at);
-    if (this.bodyAt(id).js !== undefined) throw this.refused("npm packages", at);
+    if (this.bodyAt(id).foreign === true) throw this.refused(this.bodyAt(id).rust !== undefined ? "rustFunctions" : "cFunctions", at);
+    if (this.bodyAt(id).js !== undefined) throw this.refused("npmPackages", at);
     const owner = this.bodyAt(id).self?.type;
     const ofStd = this.bodyAt(id).start >= STD_BASE;
     this.reached.add(id);
@@ -257,8 +257,8 @@ class JsEmitter {
     const key = idOf(c);
     const known = this.classNames.get(key);
     if (known !== undefined) return known;
-    if (this.checked.tables.typing.rec(c).rust !== undefined) throw this.refused("Rust types", at);
-    if (this.checked.tables.typing.rec(c).fields.some((f) => f.name === "#embedded base")) throw this.refused("classes extending Map or Set", at);
+    if (this.checked.tables.typing.rec(c).rust !== undefined) throw this.refused("rustTypes", at);
+    if (this.checked.tables.typing.rec(c).fields.some((f) => f.name === "#embedded base")) throw this.refused("mapSetClasses", at);
     const base = this.checked.tables.typing.rec(c).base;
     const wanted = this.checked.tables.typing.rec(c).generic?.name ?? this.checked.tables.typing.rec(c).name;
     if (base !== undefined) this.reachClass(base!, at);
@@ -354,7 +354,7 @@ class JsEmitter {
         const at = this.calledAt.get(id);
         if (at !== undefined && e.start >= STD_BASE) {
           const name = this.bodyAt(id).name.replace(/^__/, "");
-          throw new CompileError(e.code, `${e.message}: std's '${name}', which this reaches, uses them`, at!.start, at!.end);
+          throw catalogued(e.code, "jsgen.inStd", [e.message, name], at!.start, at!.end);
         }
         throw e;
       }
@@ -444,13 +444,13 @@ class JsEmitter {
     const count = this.bodyAt(id).params.length;
     for (let i: usize = 0; i < count; i++) {
       const p: Ref<Param> = this.bodyAt(id).params[i]!;
-      if (p.comptime) throw this.refused("comptime parameters", p);
+      if (p.comptime) throw this.refused("comptimeParams", p);
       const local = this.hir(id).localOf(p.id);
-      if (local === undefined) throw this.refused("parameters of this form", p);
+      if (local === undefined) throw this.refused("paramForm", p);
       const t = this.checked.tables.arenas.localOf(local!)!.type;
       if (typeof t !== "string" && this.checked.tables.typing.kindOf(t) === "ref") {
         const r = this.checked.tables.typing.rec(t);
-        if (r.kind === "ref" && r.mutable && this.byValue(r.to)) throw this.refused("mutable borrows of numbers, strings and booleans", p);
+        if (r.kind === "ref" && r.mutable && this.byValue(r.to)) throw this.refused("mutableScalarBorrows", p);
       }
       out.push(`${p.rest ? "..." : ""}${this.localName(local!)}`);
     }
@@ -480,7 +480,7 @@ class JsEmitter {
       case "expr":
         return `${pad}${this.expr(s.expr)};\n`;
       case "let": {
-        if (s.keyword === "using" || s.keyword === "await using") throw this.refused("'using' declarations", s);
+        if (s.keyword === "using" || s.keyword === "await using") throw this.refused("using", s);
         const keyword = s.keyword === "const" ? "const" : "let";
         let parts: string[] = [];
         for (const d of s.declarations) parts.push(this.declarator(s, d));
@@ -509,7 +509,7 @@ class JsEmitter {
         let head = "";
         if (left.kind === "let") head = `const ${this.declarator(left, left.declarations[0]!)}`;
         else if (left.kind === "ident") head = jsName(left.name, "$_");
-        else throw this.refused("loops assigning to a pattern", { start: s.start, end: s.end });
+        else throw this.refused("patternLoops", { start: s.start, end: s.end });
         return `${pad}for ${s.await ? "await " : ""}(${head} ${s.kind === "forOf" ? "of" : "in"} ${this.expr(s.right)}) {\n${this.block(s.body, inner)}${pad}}\n`;
       }
       case "switch": {
@@ -551,9 +551,9 @@ class JsEmitter {
       case "debugger":
         return `${pad}debugger;\n`;
       case "unsafe":
-        throw this.refused("'unsafe' blocks", s);
+        throw this.refused("unsafeBlocks", s);
       default:
-        throw this.refused(`'${s.kind}' statements here`, { start: s.start, end: s.end });
+        throw this.refused("statementKind", { start: s.start, end: s.end }, [s.kind]);
     }
   }
 
@@ -586,7 +586,7 @@ class JsEmitter {
       case "expr":
         return this.expr(p.expr);
       default:
-        throw this.refused("match patterns", { start: p.start, end: p.end });
+        throw this.refused("matchPatterns", { start: p.start, end: p.end });
     }
   }
 
@@ -619,7 +619,7 @@ class JsEmitter {
         const t = this.integer(this.typeOf(e));
         if (t !== undefined && heldAs(t!) === "big") return `${e.value}n`;
         if (isFloat(this.plain(this.typeOf(e)) ?? "i64")) return `${e.value}`;
-        if (e.value > 9007199254740991n) throw this.refused("integers beyond 2^53 - 1 held as numbers", e);
+        if (e.value > 9007199254740991n) throw this.refused("wideIntegers", e);
         return `${e.value}`;
       }
       case "float":
@@ -717,17 +717,17 @@ class JsEmitter {
       case "assertion":
         return this.converted(e.expr, this.typeOf(e), { start: e.start, end: e.end });
       case "match":
-        throw this.refused("'match' expressions", e);
+        throw this.refused("match", e);
       case "comptime":
-        throw this.refused("comptime expressions", e);
+        throw this.refused("comptime", e);
       case "unsafe":
-        throw this.refused("'unsafe' expressions", e);
+        throw this.refused("unsafeExpressions", e);
       case "class":
-        throw this.refused("class expressions", e);
+        throw this.refused("classExpressions", e);
       case "tagged":
-        throw this.refused("tagged templates", e);
+        throw this.refused("taggedTemplates", e);
       default:
-        throw this.refused(`'${e.kind}' expressions`, { start: e.start, end: e.end });
+        throw this.refused("expressionKind", { start: e.start, end: e.end }, [e.kind]);
     }
   }
 
@@ -750,7 +750,7 @@ class JsEmitter {
   ident(this: Mut<this>, e: Ref<Extract<Expr, { kind: "ident" }>>): string {
     const read = this.hir(this.current).callOf(e.id);
     if (read !== undefined && this.bodyAt(read!).comptime === "const") return `${this.functionName(read!, e)}()`;
-    if (this.checked.tables.jsExports.has(e)) throw this.refused("npm packages", e);
+    if (this.checked.tables.jsExports.has(e)) throw this.refused("npmPackages", e);
     const local = this.hir(this.current).localOf(e.id);
     if (local !== undefined) return this.localName(local!);
     const literal = this.literal(this.typeOf(e));
@@ -801,7 +801,7 @@ class JsEmitter {
       case "spread":
         return `...${this.expr(p.value)}`;
       default:
-        throw this.refused("object literal methods and accessors", { start: p.start, end: p.end });
+        throw this.refused("objectMethods", { start: p.start, end: p.end });
     }
   }
 
@@ -809,12 +809,12 @@ class JsEmitter {
   /** @throws {CompileError} */
   closure(this: Mut<this>, e: Ref<Expr>): string {
     const id = this.hir(this.current).callOf(e.id);
-    if (id === undefined) throw this.refused("functions of this form", { start: e.start, end: e.end });
+    if (id === undefined) throw this.refused("functionForm", { start: e.start, end: e.end });
     const outer = this.current;
     this.enter(id!);
     this.current = id!;
     try {
-      if (this.bodyAt(id!).generator === true) throw this.refused("generator function expressions", { start: e.start, end: e.end });
+      if (this.bodyAt(id!).generator === true) throw this.refused("generatorExpressions", { start: e.start, end: e.end });
       const prefix = this.bodyAt(id!).async === true ? "async " : "";
       const params = this.params(id!);
       const statements = this.takeBody(id!);
@@ -862,7 +862,7 @@ class JsEmitter {
     const open = e.optional ? "?.(" : "(";
     if (target === undefined) {
       if (callee.kind === "member" && callee.name === "clone" && e.args.length === 0) return `$fsh.clone(${this.expr(callee.object)})`;
-      if (this.kind(this.typeOf(callee)) === "variant") throw this.refused("data-carrying enum variants", e);
+      if (this.kind(this.typeOf(callee)) === "variant") throw this.refused("dataVariants", e);
       return `${this.expr(callee)}${open}${args})`;
     }
     if (this.bodyAt(target!).closure !== undefined || this.inst(this.current).envs?.has(callee) === true || this.inst(this.current).envs?.has(e) === true) return `${this.expr(callee)}${open}${args})`;
@@ -876,7 +876,7 @@ class JsEmitter {
       if (m !== undefined && m.static) return `${owner}${name}${open}${args})`;
       if (callee.kind === "member") return `${this.expr(callee.object)}${callee.optional ? "?" : ""}${name}${open}${args})`;
       if (callee.kind === "index") return `${this.expr(callee.object)}${name}${open}${args})`;
-      throw this.refused("methods called this way", e);
+      throw this.refused("methodCalls", e);
     }
     if (callee.kind === "ident" && this.hir(this.current).localOf(callee.id) !== undefined) return `${this.expr(callee)}${open}${args})`;
     // A method of a built-in type that std writes as a function takes its receiver first.
@@ -890,20 +890,20 @@ class JsEmitter {
   refuseNative(e: Ref<Expr>): void {
     const t: Ref<Tables> = this.checked.tables;
     const at: Span = { start: e.start, end: e.end };
-    if (t.jsCalls.has(e) || t.jsStatics.has(e)) throw this.refused("npm packages", at);
-    if (t.integerCalls.has(e)) throw this.refused("the integer methods named for how they overflow", at);
-    if (t.integerConversions.has(e)) throw this.refused("the integer conversions by range, as 'u8.from(x)'", at);
-    if (t.simdCalls.has(e)) throw this.refused("SIMD lanes", at);
-    if (t.fileCalls.has(e) || t.syncFileCalls.has(e)) throw this.refused("file reads and writes", at);
-    if (t.joinCalls.has(e) || t.abortCalls.has(e) || t.groupCalls.has(e) || t.blockingRuns.has(e)) throw this.refused("threads and task groups", at);
-    if (t.inspectCalls.has(e)) throw this.refused("'inspect' calls", at);
-    if (t.dbgTexts.has(e)) throw this.refused("'dbg' calls", at);
-    if (t.sameValues.has(e)) throw this.refused("'isDeepStrictEqual' and 'Object.is'", at);
+    if (t.jsCalls.has(e) || t.jsStatics.has(e)) throw this.refused("npmPackages", at);
+    if (t.integerCalls.has(e)) throw this.refused("integerMethods", at);
+    if (t.integerConversions.has(e)) throw this.refused("integerConversions", at);
+    if (t.simdCalls.has(e)) throw this.refused("simd", at);
+    if (t.fileCalls.has(e) || t.syncFileCalls.has(e)) throw this.refused("files", at);
+    if (t.joinCalls.has(e) || t.abortCalls.has(e) || t.groupCalls.has(e) || t.blockingRuns.has(e)) throw this.refused("threads", at);
+    if (t.inspectCalls.has(e)) throw this.refused("inspect", at);
+    if (t.dbgTexts.has(e)) throw this.refused("dbg", at);
+    if (t.sameValues.has(e)) throw this.refused("sameValue", at);
   }
 
   /** @throws {CompileError} */
   made(this: Mut<this>, e: Ref<Extract<Expr, { kind: "new" }>>): string {
-    if (this.checked.tables.jsNews.has(e)) throw this.refused("npm packages", e);
+    if (this.checked.tables.jsNews.has(e)) throw this.refused("npmPackages", e);
     const args = e.args !== undefined ? this.args(e.args!) : "";
     const target = this.hir(this.current).callOf(e.id);
     if (target !== undefined) {
@@ -915,7 +915,7 @@ class JsEmitter {
       }
     }
     const kind = this.kind(this.typeOf(e));
-    if (kind === "interior" || kind === "shared" || kind === "handle" || kind === "block") throw this.refused("cells, shared values and runtime handles", e);
+    if (kind === "interior" || kind === "shared" || kind === "handle" || kind === "block") throw this.refused("cells", e);
     return `new ${this.expr(e.callee)}(${args})`;
   }
 
@@ -998,7 +998,7 @@ class JsEmitter {
     const negated = e.op === "!==" || e.op === "!=";
     const empty = (x: Ref<Expr>) => x.kind === "null" || (x.kind === "ident" && x.name === "undefined" && this.hir(this.current).localOf(x.id) === undefined) || this.typeOf(x) === "null";
     if (empty(e.left) || empty(e.right)) return `(${this.expr(e.left)} ${negated ? "!=" : "=="} ${this.expr(e.right)})`;
-    if (this.compound(this.typeOf(e.left)) || this.compound(this.typeOf(e.right))) throw this.refused("comparisons of objects, arrays and instances", e);
+    if (this.compound(this.typeOf(e.left)) || this.compound(this.typeOf(e.right))) throw this.refused("compoundComparisons", e);
     return `(${this.expr(e.left)} ${negated ? "!==" : "==="} ${this.expr(e.right)})`;
   }
 
@@ -1014,7 +1014,7 @@ class JsEmitter {
     const target: Ref<Expr> = e.target;
     if (target.kind === "ident") {
       const local = this.hir(this.current).localOf(target.id);
-      if (local !== undefined && this.kind(this.checked.tables.arenas.localOf(local!)!.type) === "ref") throw this.refused("assignments through a borrow", e);
+      if (local !== undefined && this.kind(this.checked.tables.arenas.localOf(local!)!.type) === "ref") throw this.refused("borrowAssignments", e);
     }
     const op = e.op;
     const t = this.integer(this.typeOf(target));
