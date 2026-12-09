@@ -7,7 +7,7 @@ import { cloneExpr } from "./rebuild.fsh";
 import { ARRAY, DYN, Conversions } from "./layout.fsh";
 import { bindings, made, type PatternInfo } from "./match.fsh";
 import { dispatchOf, HASHED_ARMS, i32Text, type Dispatch } from "./perfect.fsh";
-import { GIVEN_ERROR, GIVEN_RETURN, isLock, integerInfo, type Integer, type FixedType, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type BlockType, type DynType, type ClassType, type ObjectType, type UnionType, type Type } from "./typing.fsh";
+import { GIVEN_ERROR, GIVEN_RETURN, isLock, integerInfo, type Integer, type FixedType, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type BlockType, type DynType, type ClassType, type ObjectType, type RegexType, type UnionType, type Type } from "./typing.fsh";
 import { CLOSING, THROWING, type CodegenHost, Hooks, debugType, keyAt, literalTexts, quoted, stmtKey } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
 import { captured, counting, proven } from "./bounds.fsh";
@@ -1389,6 +1389,18 @@ export class Statements<H extends CodegenHost> {
         this.templateScan(text, info.quasis, no);
         return;
       }
+      case "regex": {
+        if (union !== undefined) {
+          const strings: Type[] = ["string"];
+          const holds7 = new Conversions(this.host).holds(v, union, strings);
+          pass(this.host, holds7);
+        }
+        const text = union !== undefined ? this.host.convert(v, info.type, "string") : v;
+        if (p.kind !== "regex") return;
+        const slots = this.regexSlots(info.regex);
+        pass(this.host, this.regexFound(this.host.value(p.value, false), text, slots));
+        return;
+      }
       case "array": {
         const [length, data, same] = [this.host.temp(), this.host.temp(), this.host.temp()];
         this.host.emit(`${length} = extractvalue ${ARRAY} ${v}, 1`);
@@ -1548,6 +1560,25 @@ export class Statements<H extends CodegenHost> {
       }
       return;
     }
+    // The regex is run again, its match known, for the groups' starts and ends; each group's
+    // text is a string of its own, which the binding takes.
+    if (info.kind === "regex" && p.kind === "regex") {
+      const text = info.type !== "string" ? this.host.convert(v, info.type, "string") : v;
+      const slots = this.regexSlots(info.regex);
+      this.regexFound(this.host.value(p.value, false), text, slots);
+      const captures = this.host.tables.typing.rec(info.regex).captures.map((c) => c.name);
+      for (const hole of info.holes) {
+        if (hole.kind !== "ident") continue;
+        let indexes: usize[] = [];
+        for (let k: usize = 0; k < captures.length; k++) if (captures[k] === hole.name) indexes.push(k + 1);
+        const type = this.host.cur().patterns.get(hole)!.type;
+        const part = this.groupPart(text, slots, indexes, type);
+        const slot = this.host.alloca(this.host.llvm(type));
+        this.host.emit(`store ${this.host.llvm(type)} ${part}, ptr ${slot}`);
+        this.bindAll(hole, part, slot, true, again);
+      }
+      return;
+    }
     if (info.kind === "array") {
       const data = this.host.temp();
       this.host.emit(`${data} = extractvalue ${ARRAY} ${v}, 0`);
@@ -1608,6 +1639,57 @@ export class Statements<H extends CodegenHost> {
     const restAt = this.host.alloca(t);
     this.host.emit(`store ${t} ${value}, ptr ${restAt}`);
     this.bindAll(named, value, restAt, true, again);
+  }
+
+  // A named group's text from the starts and ends at `slots`: a string, or, where it may take no
+  // part, `string | null` from whichever of its `indexes` took part. Mirrors how a match's
+  // `groups` is built in `constants.fsh`, which this module can't import without disturbing the
+  // order stage 0 checks the back end's modules in.
+  groupPart(this: Mut<this>, text: string, slots: string, indexes: Ref<usize[]>, type: Type): string {
+    const at = (cg: Mut<H>, k: usize) => {
+      const [p, v] = [cg.temp(), cg.temp()];
+      cg.emit(`${p} = getelementptr i64, ptr ${slots}, i64 ${k}`);
+      cg.emit(`${v} = load i64, ptr ${p}`);
+      return v;
+    };
+    const piece = (cg: Mut<H>, i: usize, start: string) => {
+      const [end, v] = [at(cg, i * 2 + 1), cg.temp()];
+      cg.emit(`${v} = call ptr @fsh_rt_str_slice(ptr ${text}, i64 ${start}, i64 ${end}, i32 1)`);
+      return v;
+    };
+    if (type === "string") {
+      const first = at(this.host, indexes[0]! * 2);
+      return piece(this.host, indexes[0]!, first);
+    }
+    let result = this.host.convert("zeroinitializer", "null", type);
+    for (const i of indexes) {
+      const start = at(this.host, i * 2);
+      const [took, yes, next, from] = [this.host.temp(), this.host.label(), this.host.label(), this.host.block];
+      this.host.emit(`${took} = icmp sge i64 ${start}, 0`);
+      this.host.emit(`br i1 ${took}, label %${yes}, label %${next}`);
+      this.host.startBlock(yes);
+      const some = this.host.convert(piece(this.host, i, start), "string", type);
+      const filled = this.host.block;
+      this.host.emit(`br label %${next}`);
+      this.host.startBlock(next);
+      const merged = this.host.temp();
+      this.host.emit(`${merged} = phi ${this.host.llvm(type)} [ ${result}, %${from} ], [ ${some}, %${filled} ]`);
+      result = merged;
+    }
+    return result;
+  }
+
+  // Where the runtime writes each group's start and end when a regex runs.
+  regexSlots(this: Mut<this>, regex: RegexType): string {
+    return this.host.alloca(`[${(this.host.tables.typing.rec(regex).captures.length + 1) * 2} x i64]`);
+  }
+
+  // Runs the regex `re` on `text`, writing the groups to `slots`: whether it found a match.
+  regexFound(this: Mut<this>, re: string, text: string, slots: string): string {
+    const [found, yes] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${found} = call i32 @fsh_rt_regex_match(ptr ${re}, ptr ${text}, ptr ${slots})`);
+    this.host.emit(`${yes} = icmp ne i32 ${found}, 0`);
+    return yes;
   }
 
   // Where each hole of a template pattern starts and ends in `text`, as `templateBounds` finds

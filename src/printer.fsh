@@ -2058,6 +2058,7 @@ class Printer {
       case "literal": return this.pattern(left, "left", path, src);
       case "range": return this.pattern(left, "left", path, src);
       case "template": return this.pattern(left, "left", path, src);
+      case "regex": return this.pattern(left, "left", path, src);
       case "typed": return this.pattern(left, "left", path, src);
       case "at": return this.pattern(left, "left", path, src);
       case "variant": return this.pattern(left, "left", path, src);
@@ -2269,6 +2270,7 @@ class Printer {
       case "range":
         return [this.expr(p.low, "low", path, src), "..=", this.expr(p.high, "high", path, src)];
       case "template":
+      case "regex":
         return src.slice(p.start as i64, p.end as i64);
       case "typed":
         return [this.pattern(p.target, "target", path, src), ": ", this.type(p.type, "type", path, src)];
