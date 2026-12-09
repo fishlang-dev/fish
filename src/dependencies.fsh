@@ -7,7 +7,7 @@ import { gunzipSync } from "node:zlib";
 import { CompileError } from "./diag.fsh";
 import { firstLine, git as run } from "./git.fsh";
 import { openIndex, registryUrl, resolveVersions, Unresolved, type Index, type IndexEntry, type Request } from "./registry_index.fsh";
-import { parseRange, parseVersion, satisfies } from "./semver.fsh";
+import { compare, formatVersion, maxSatisfying, parseRange, parseVersion, satisfies, type Version } from "./semver.fsh";
 import { untar, type TarFile } from "./tar.fsh";
 import type { Locking } from "./program.fsh";
 import { fieldError, findManifest, inManifest, MANIFEST, parseToml, type Dependency, type Manifest, type Table, type TomlValue } from "./manifest.fsh";
@@ -429,6 +429,42 @@ function shownVersions(file: string, src: string | undefined): Map<string, strin
   if (src === undefined || src === "") return shown;
   for (const [name, t] of locked(file, src)) shown.set(name, stringAt(t, "version") ?? stringAt(t, "source") ?? "");
   return shown;
+}
+
+// A registry dependency with a version newer than the lock pins: the pinned one, the newest its
+// range allows and the newest released, a missing one shown as `-`.
+export type Outdated = { name: string; current: string; wanted: string; latest: string };
+
+// Each registry dependency in `deps` that the index at `url` has a newer version of than fish.lock
+// in `rootDir` pins, within its range or beyond it, by name. The index is refreshed only when some
+// dependency comes from it.
+/** @throws {CompileError | Error | IoError} */
+export function outdatedDependencies(deps: Ref<Dependency[]>, rootDir: string, url: string): Outdated[] {
+  let ranges = new Map<string, string>();
+  for (const dep of deps) if ("version" in dep && !ranges.has(dep.name)) ranges.set(dep.name, dep.version);
+  if (ranges.size === 0) return [];
+  const index = openIndex(url, true);
+  const pinned = lockedVersions(rootDir, url);
+  let out: Outdated[] = [];
+  for (const [name, range] of ranges) {
+    let versions: Version[] = [];
+    for (const e of index.listed(name)) if (!e.yanked) versions.push({ major: e.version.major, minor: e.version.minor, patch: e.version.patch, pre: [...e.version.pre] });
+    const latest = maxSatisfying(versions, parseRange("*")!);
+    if (latest === undefined) continue;
+    const fits = parseRange(range);
+    const wanted = fits !== undefined ? maxSatisfying(versions, fits) : undefined;
+    const held = pinned.get(name);
+    const current = held !== undefined ? parseVersion(held.version) : undefined;
+    if (!newer(wanted, current) && !newer(latest, current)) continue;
+    out.push({ name, current: held !== undefined ? held.version : "-", wanted: wanted !== undefined ? formatVersion(wanted) : "-", latest: formatVersion(latest) });
+  }
+  out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return out;
+}
+
+// Whether `v` is a version above `than`, any version being above none.
+function newer(v: Ref<Version | undefined>, than: Ref<Version | undefined>): boolean {
+  return v !== undefined && (than === undefined || compare(v, than) > 0);
 }
 
 // An error at the program's own request for the package it is about, or its first one.

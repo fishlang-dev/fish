@@ -453,6 +453,27 @@ test("fishc remove drops a dependency from fish.toml and fish.lock, inline or as
   removed(root);
 }, { timeout: 30_000 });
 
+test("fishc outdated lists dependencies with newer versions, within their range and beyond it", () => {
+  const root = scratch("fish-registry-");
+  publish(root, "reg-o", "aa", "1.0.0", `export function a(): i64 { return 1; }\n`);
+  publish(root, "reg-o", "bb", "1.0.0", `export function b(): i64 { return 2; }\n`);
+  const url = publish(root, "reg-o", "cc", "1.0.0", `export function c(): i64 { return 3; }\n`);
+  const cache = join(root, "cache-o");
+  const dir = app(root, "o", [["aa", "^1.0.0"], ["bb", "^1.0.0"], ["cc", "^1.0.0"]], `import { a } from "aa";`, "a()");
+  built(build(dir, url, cache), "the first build");
+  same(fishc(dir, url, cache, ["outdated"]).out, "every dependency from the registry is up to date\n", "nothing newer");
+  publish(root, "reg-o", "aa", "1.1.0", `export function a(): i64 { return 11; }\n`);
+  publish(root, "reg-o", "aa", "2.0.0", `export function a(): i64 { return 20; }\n`);
+  publish(root, "reg-o", "bb", "2.0.0", `export function b(): i64 { return 20; }\n`);
+  publish(root, "reg-o", "cc", "1.0.1-beta.1", `export function c(): i64 { return 4; }\n`);
+  const lock = read(join(dir, "fish.lock"));
+  const listed = fishc(dir, url, cache, ["outdated"]);
+  assert(listed.code === 0 && listed.out === "name  current  wanted  latest\naa    1.0.0    1.1.0   2.0.0\nbb    1.0.0    1.0.0   2.0.0\n" && listed.err === "", `fishc outdated: ${listed.code} ${listed.out} ${listed.err}`);
+  same(read(join(dir, "fish.lock")), lock, "the lock after fishc outdated");
+  same(fishc(dir, url, cache, ["outdated", "aa"]).err, "usage: fishc outdated", "an extra argument");
+  removed(root);
+}, { timeout: 30_000 });
+
 test("lock changes are listed by name: updated, added and removed, a path package by its source", () => {
   const head = "version = 1\n";
   const entry = (name: string, rest: string): string => `\n[[package]]\nname = "${name}"\n${rest}\n`;

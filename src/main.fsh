@@ -13,12 +13,12 @@ import { expandFile } from "./expand.fsh";
 import { cachedSession } from "./mathlib.fsh";
 import { CompileError, copyNames, diagnosticsJson, formatError, githubAnnotations, locate, movedOffset, type Names, type Source } from "./diag.fsh";
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
-import { localDependency, updateLock } from "./dependencies.fsh";
+import { localDependency, outdatedDependencies, updateLock } from "./dependencies.fsh";
 import { workspaceAbove, workspaceOf, type Member, type Workspace, loadManifest } from "./workspace.fsh";
 import { pack, prepare, submit, unsafeDependencies, upload } from "./publish.fsh";
 import { openIndex, registryUrl, sparseBase, useRegistry } from "./registry_index.fsh";
 import { formatVersion, parseRange, maxSatisfying, type Version } from "./semver.fsh";
-import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, readManifest, vacant, validName, withDependency, withoutDependency } from "./manifest.fsh";
+import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, readManifest, vacant, validName, withDependency, withoutDependency, type Dependency, type Manifest } from "./manifest.fsh";
 import { parse, parseWithComments, type Span, type Stmt } from "./parser.fsh";
 import type { Ids } from "./nodes.fsh";
 import { addonOf } from "./addon.fsh";
@@ -4677,6 +4677,38 @@ async function main(): Promise<void> {
         process.exit(1);
       }
       fail(`fishc remove: ${(e as { message: string }).message}`);
+    }
+    process.exit(0);
+  }
+  if (command === "outdated") {
+    if (positionals.length !== 1 || flags.some((k) => k !== "panic")) fail(usageOf(command!));
+    const found = findManifest(process.cwd()) ?? fail(`fishc outdated: no ${MANIFEST} here or in any directory above`);
+    try {
+      // A workspace's root with no package of its own lists every member's dependencies.
+      const around = workspaceAbove(dirname(found!));
+      const bare = around !== undefined && around!.file === realpathSync(found!) && !around!.members.some((m) => m.dir === around!.dir);
+      let manifests: Manifest[] = [];
+      if (bare) for (const m of around!.members) manifests.push(loadManifest(join(m.dir, MANIFEST)));
+      else manifests.push(loadManifest(found));
+      if (manifests.length === 0) fail(`fishc outdated: the workspace has no members`);
+      let deps: Dependency[] = [];
+      for (const m of manifests) for (const d of m.dependencies) deps.push(d.clone());
+      const shared = workspaceOf(manifests[0]!.dir);
+      const rows = outdatedDependencies(deps, shared !== undefined ? shared!.dir : manifests[0]!.dir, registryUrl(manifests[0]!));
+      if (rows.length === 0) console.log("every dependency from the registry is up to date");
+      else {
+        let table = [["name", "current", "wanted", "latest"]];
+        for (const r of rows) table.push([r.name, r.current, r.wanted, r.latest]);
+        let widths: usize[] = [0, 0, 0];
+        for (const row of table) for (let i: usize = 0; i < 3; i++) widths[i] = Math.max(widths[i]!, row[i]!.length);
+        for (const row of table) console.log(`${row[0]!.padEnd(widths[0]! + 2)}${row[1]!.padEnd(widths[1]! + 2)}${row[2]!.padEnd(widths[2]! + 2)}${row[3]!}`);
+      }
+    } catch (e) {
+      if (e instanceof CompileError) {
+        console.error(painted(e, relative(process.cwd(), found), readFileSync(found, "utf8")));
+        process.exit(1);
+      }
+      fail(`fishc outdated: ${(e as { message: string }).message}`);
     }
     process.exit(0);
   }

@@ -28,6 +28,7 @@ export const COMMANDS: Command[] = [
   { name: "add", summary: "add a dependency from the registry, a path or git", usage: ["fishc add <name>[@<range>] [-p <member>]", "fishc add [<name>] --path <dir> [-p <member>]", "fishc add [<name>] --git <url> [--rev <commit>] [-p <member>]"] },
   { name: "remove", summary: "remove a dependency from the manifest and the lockfile", usage: ["fishc remove <name> [-p <member>]"] },
   { name: "update", summary: "move dependencies to the newest versions their ranges allow, saying what changed", usage: ["fishc update [<name>] [--dry-run]"] },
+  { name: "outdated", summary: "list dependencies with newer versions, within their range and beyond it", usage: ["fishc outdated"] },
   { name: "publish", summary: "pack a package and submit it to the registry", usage: ["fishc publish [-p <member>] [--dry-run] [--allow-dirty] [--submit [--fork <url>] [--yes]]"] },
   { name: "fmt", summary: "format Fish source", usage: ["fishc fmt [<path>...] [-p <member>] [--check] [--exclude <glob>]...", "fishc fmt - [--check]"] },
   { name: "lint", summary: "report TypeScript habits that mean something else in Fish, and needless clones and borrows", usage: ["fishc lint [<path>...] [--fix] [--rule <id>]... [--json]"] },
