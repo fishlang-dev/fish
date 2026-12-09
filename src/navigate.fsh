@@ -374,7 +374,7 @@ function heritage(e: Ref<Expr>): { name: string; start: usize; end: usize } | un
 
 // What `name` names in module `m`: its own top-level declaration, or the declaration of the name it
 // imports as `name`.
-function declaredFor(modules: Ref<Module[]>, sources: Ref<Source[]>, m: Ref<Module>, name: string, depth: usize = 0): Declared | undefined {
+export function declaredFor(modules: Ref<Module[]>, sources: Ref<Source[]>, m: Ref<Module>, name: string, depth: usize = 0): Declared | undefined {
   const own = topLevel(modules, sources, m, name);
   if (own !== undefined) return own;
   for (const s of m.statements) {
