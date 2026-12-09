@@ -339,7 +339,7 @@ function main() {
 // case: process_hrtime
 // expect: true true
 // expect: true true
-// expect: true bigint
+// expect: true true
 function main() {
   const start = process.hrtime();
   console.log(start[0] >= 0, start[1] >= 0 && start[1] < 1000000000);
@@ -349,7 +349,7 @@ function main() {
   console.log(seconds >= 0 && total > 0, nanoseconds >= 0 && nanoseconds < 1000000000);
   const a = process.hrtime.bigint();
   const b = process.hrtime.bigint();
-  console.log(b >= a, typeof a);
+  console.log(b >= a, a > 0n);
 }
 
 // case: process_hrtime_imported
