@@ -1001,6 +1001,30 @@ To fix it, declare the variable with 'const'.`,
 }`,
     },
   },
+  W0015: {
+    title: "a private member or file-local declaration nothing uses",
+    long: {
+      text: `A function, class, type, interface or enum that its file neither exports nor names anywhere
+outside its own declaration can't be reached, and neither can a '#x' or 'private' field its class
+never reads, or a private method it never calls. What a macro writes, a test names and a derive
+reads counts as a use. It is a warning, so the program still builds.
+
+A name that starts with '_' is meant to go unused and isn't warned about, and neither is 'main'.
+
+TypeScript's 'noUnusedLocals' and Rust's 'dead_code' are the same lint; turn it off as 'dead-code'.
+
+To fix it, remove the declaration, or export it when another file is meant to use it.`,
+      example: `function helper(): i64 {
+  return 1;
+}
+function main() {
+  console.log(2);
+}`,
+      fixed: `function main() {
+  console.log(2);
+}`,
+    },
+  },
   W0003: { title: "a route left out of the OpenAPI document" },
   W0005: {
     title: "a reference-counted type that can hold itself",
@@ -1106,7 +1130,7 @@ function main() {
 '@allow("<name>")' on a function, a method or a class, which turns it off in the whole declaration,
 names a warning that isn't given there, or a name that is no warning or 'fishc lint' rule. A
 warning is named as 'unused', 'unreachable', 'blocking', 'rc-cycle', 'deprecated',
-'unused-throws', 'must-use' or 'prefer-const', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
+'unused-throws', 'must-use', 'prefer-const' or 'dead-code', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
 warning, so the program still builds.
 
 ESLint reports the same with '--report-unused-disable-directives'.
