@@ -10,6 +10,8 @@ import { FILE_SPAN, stdModuleAt } from "./program.fsh";
 import { comptimeArgument, comptimeBody, stringsType, untagged } from "./comptime.fsh";
 import type { ClassMember, ClassNode, Declarator, Expr, Func as Declared, Id, ObjectProp, Param, Pattern, PropertyName, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
 import { markNote } from "./parser.fsh";
+import { allowsOf, commentSuppressions, suppressed } from "./suppress.fsh";
+import { RULES } from "./migrate.fsh";
 import { lowerPattern } from "./match.fsh";
 import { inferable, inferModes, lendable, modesText, plainParam, slotKey, type Candidate, type Mode, type Slot } from "./ownership.fsh";
 import { nextId, NodeMap, NodeSet, walk, walkWhile, type AnyNode, type Site, holdsNode } from "./nodes.fsh";
@@ -2073,6 +2075,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     }
     let found = warnings(this.tables, compiledIds, (b) => required.has(b.bodyId), (b) => required.has(b.bodyId) || overridden.has(b.bodyId) || (b.copyOf !== undefined && overridden.has(b.copyOf!)), (t) => mustUse.get(t), this.broken, this.continued, this.exhaustive);
     if (this.tables.editionWarnings !== undefined) for (const w of this.tables.editionWarnings!) found.push(w.clone());
+    found = this.unsuppressed(found);
     tookNotes(this.tables, found);
     return { instances: compiledIds, warnings: found };
   }
@@ -2211,6 +2214,20 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
 
   // A body whose parameters are kept even when unused: an export, an accessor, a signature, or a
   // method an interface or a base class names.
+  // The warnings no `// fish-ignore-next-line` comment or `@allow` turns off, then one for each name
+  // a suppression gives that turned nothing off. A `fishc lint` rule's id is the lint's to judge.
+  private unsuppressed(this: Ref<this>, found: CompileError[]): CompileError[] {
+    let sups = allowsOf(this.program);
+    for (const f of this.tables.files) {
+      if (f.std) continue;
+      let found = commentSuppressions(f.src, f.base);
+      while (found.length > 0) sups.push(found.pop()!);
+    }
+    if (sups.length === 0) return found;
+    const { kept, unused } = suppressed(found, (w) => w.code, sups, (n) => !RULES.includes(n));
+    return [...kept, ...unused];
+  }
+
   /** @throws {CompileError} */
   private requiredBody(this: Mut<this>, b: Ref<Body>, signed: Ref<Set<string>>): boolean {
     if (b.exported === true || b.accessor === true || b.signature === true) return true;

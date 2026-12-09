@@ -1,0 +1,116 @@
+import { CompileError } from "./diag.fsh";
+import type { Expr, Span, Stmt } from "./parser.fsh";
+import { RULES } from "./migrate.fsh";
+
+// Turning warnings and lints off where they would point: `// fish-ignore-next-line <name>...` for
+// the line after the comment, and `@allow("<name>", ...)` for a whole declaration. A name is a
+// warning's, as `LINTS` gives it, its code, or a `fishc lint` rule's id. A name that turns nothing
+// off is reported, as ESLint's `--report-unused-disable-directives` does, so stale ones don't pile up.
+
+// Each warning's name, by its code.
+export const LINTS = new Map<string, string>([
+  ["unused", "W0001"], ["unreachable", "W0002"], ["blocking", "W0004"], ["rc-cycle", "W0005"],
+  ["deprecated", "W0006"], ["unused-throws", "W0007"], ["must-use", "W0008"],
+]);
+
+// A suppression: where it is written, the names it gives, and the source it covers.
+export type Suppression = Span & { names: string[]; within: Span };
+
+const COMMENT = /\/\/[ \t]*fish-ignore-next-line\b([^\n]*)/g;
+
+// The `// fish-ignore-next-line` comments of a file's text, whose offsets start at `base`.
+export function commentSuppressions(src: string, base: usize): Suppression[] {
+  let out: Suppression[] = [];
+  for (const m of src.matchAll(COMMENT)) {
+    const at = m.index! as i64;
+    const lineEnd = src.indexOf("\n", at);
+    if (lineEnd < 0) continue;
+    const nextEnd = src.indexOf("\n", lineEnd + 1);
+    const end: usize = nextEnd < 0 ? src.length : (nextEnd as usize);
+    out.push({ names: namesIn(m[1]!), start: base + (at as usize), end: base + (at as usize) + m[0]!.length, within: { start: base + (lineEnd as usize) + 1, end: base + end } });
+  }
+  return out;
+}
+
+// The names a comment lists, split by spaces or commas.
+export function namesIn(text: string): string[] {
+  return text.split(/[\s,]+/).filter((n) => n !== "");
+}
+
+// Whether `name` turns off a warning or a lint hit `code` names: a warning by its name or code, a
+// lint rule by its id.
+function covers(name: string, code: string): boolean {
+  return name === code || LINTS.get(name) === code;
+}
+
+// `found` without what a suppression turns off, then a W0009 warning for each name of a suppression
+// that turned nothing off. `ours` says which names this pass decides on: a warning's in a build, a
+// rule's in `fishc lint`; any other is the other pass's, or unknown to both.
+export function suppressed<T extends Span>(found: T[], codeOf: (x: Ref<T>) => string, sups: Ref<Suppression[]>, ours: (name: string) => boolean): { kept: T[]; unused: CompileError[] } {
+  let used = new Set<string>();
+  let kept: T[] = [];
+  let rest = found;
+  rest.reverse();
+  while (rest.length > 0) {
+    const x = rest.pop()!;
+    let off = false;
+    for (const s of sups) {
+      if (x.start < s.within.start || x.start >= s.within.end) continue;
+      for (const n of s.names) {
+        if (!covers(n, codeOf(x))) continue;
+        off = true;
+        used.add(`${s.start} ${n}`);
+      }
+    }
+    if (!off) kept.push(x);
+  }
+  let unused: CompileError[] = [];
+  for (const s of sups) {
+    if (s.names.length === 0) unused.push(new CompileError("W0009", "this suppression names nothing to turn off; name a warning, as in 'unused'", s.start, s.end));
+    for (const n of s.names) {
+      if (!ours(n) || used.has(`${s.start} ${n}`)) continue;
+      const known = isWarning(n) || RULES.includes(n);
+      const message = known ? `nothing here gives '${n}', so this doesn't need to turn it off; remove it` : `'${n}' names no warning or lint rule; the warnings are ${[...LINTS.keys()].map((k) => `'${k}'`).join(", ")}`;
+      unused.push(new CompileError("W0009", message, s.start, s.end));
+    }
+  }
+  return { kept, unused };
+}
+
+// Whether a name is a warning's, by name or code.
+export function isWarning(name: string): boolean {
+  return LINTS.has(name) || [...LINTS.values()].includes(name);
+}
+
+// The `@allow(...)` suppressions on the top-level functions and classes of `program`, and on the
+// classes' members, each covering its declaration. Compiling keeps them among a declaration's
+// marks, linting among its decorators.
+export function allowsOf(program: Ref<Stmt[]>): Suppression[] {
+  let out: Suppression[] = [];
+  for (const s of program) {
+    const d: Ref<Stmt> = s.kind === "export" ? s.body : s;
+    if (d.kind === "function") {
+      allowsIn(d.marks, d, out);
+      allowsIn(d.decorators, d, out);
+    } else if (d.kind === "class") {
+      allowsIn(d.marks, d, out);
+      allowsIn(d.decorators, d, out);
+      for (const m of d.members) {
+        const at = { start: m.start, end: m.end };
+        allowsIn(m.marks, at, out);
+        allowsIn(m.decorators, at, out);
+      }
+    }
+  }
+  return out;
+}
+
+function allowsIn(decorators: Ref<Expr[] | undefined>, within: Ref<Span>, out: Mut<Suppression[]>): void {
+  if (decorators === undefined) return;
+  for (const d of decorators) {
+    if (d.kind !== "call" || d.callee.kind !== "ident" || d.callee.name !== "allow") continue;
+    let names: string[] = [];
+    for (const a of d.args) if (a.kind === "string") names.push(a.value);
+    out.push({ names, start: d.start, end: d.end, within: { start: within.start, end: within.end } });
+  }
+}
