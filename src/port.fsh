@@ -29,7 +29,9 @@ type Holder = { name: string; start: usize; end: usize; block: boolean };
 type Failure = { file: string; offset: usize; message: string };
 
 // The rules the lint's fixes apply here: A5 and A6 are the sketch's to decide.
-const FIXED = RULES.filter((r) => r !== "A5" && r !== "A6");
+function fixedRules(): string[] {
+  return RULES.filter((r) => r !== "A5" && r !== "A6");
+}
 
 // Writes the skeleton of every TypeScript file under `dir`, beside it or at the same place under
 // `out`. Throws before writing anything when a file it would write is already there.
@@ -83,7 +85,7 @@ function skeletonText(path: string, written: string): { text: string; fixed: usi
   edits.sort((a, b) => (a.start > b.start ? -1 : a.start < b.start ? 1 : 0));
   let text = src;
   for (const e of edits) text = text.slice(0, e.start as i64) + e.text + text.slice(e.end as i64);
-  const linted = fix(text, undefined, [...FIXED]);
+  const linted = fix(text, undefined, fixedRules());
   return { text: linted.text, fixed: fixed + linted.fixed };
 }
 
