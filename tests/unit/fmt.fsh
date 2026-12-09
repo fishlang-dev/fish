@@ -351,3 +351,27 @@ test("a reader that goes away ends - quietly, and a file with a very long name s
   same(at(long, name), tidy(), "the file");
   done(top);
 });
+
+test("[fmt] width lays lines out to that column, in files and on stdin", () => {
+  const top = fresh();
+  const long = "call(alpha, bravo, charlie, delta, echo, foxtrot, golf, hotel, india, juliet, kilo);\n";
+  const broken = "call(\n  alpha,\n  bravo,\n  charlie,\n  delta,\n  echo,\n  foxtrot,\n  golf,\n  hotel,\n  india,\n  juliet,\n  kilo,\n);\n";
+  const pkg = files(top, "pkg", [
+    ["fish.toml", '[package]\nname = "app"\nversion = "0.1.0"\n[fmt]\nwidth = 100\n'],
+    ["src/main.fsh", broken],
+  ]);
+  ran(fmt(pkg, []), 0, "", "", "fmt at width 100");
+  same(at(pkg, "src/main.fsh"), long, "a call under 100 columns joined onto one line");
+  ran(fmt(pkg, ["-"], broken), 0, long, "", "- at width 100");
+  files(top, "pkg", [["fish.toml", '[package]\nname = "app"\nversion = "0.1.0"\n[fmt]\nwidth = 40\n']]);
+  ran(fmt(pkg, ["--check"]), 1, "src/main.fsh\n", "", "--check at width 40");
+  ran(fmt(pkg, []), 0, "", "", "fmt at width 40");
+  same(at(pkg, "src/main.fsh"), broken, "the call broken at 40 columns");
+  const plain = files(top, "plain", [["fish.toml", '[package]\nname = "app"\nversion = "0.1.0"\n'], ["src/main.fsh", long]]);
+  ran(fmt(plain, []), 0, "", "", "fmt with no width");
+  same(at(plain, "src/main.fsh"), broken, "the call broken at the default 80 columns");
+  files(top, "pkg", [["fish.toml", '[package]\nname = "app"\nversion = "0.1.0"\n[fmt]\nwidth = "wide"\n']]);
+  const wrong = fmt(pkg, ["-"], long);
+  assert(wrong.code === 1 && wrong.err.includes("[fmt] width is a whole number of columns"), `width = "wide": exit code ${wrong.code}, stderr: ${wrong.err}`);
+  done(top);
+});

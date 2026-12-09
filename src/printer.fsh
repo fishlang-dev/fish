@@ -1,5 +1,5 @@
 // Fish source printed in the one official style, Prettier's defaults: the program is turned into
-// a document (src/doc.fsh) and laid out at 80 columns.
+// a document (src/doc.fsh) and laid out at 80 columns, or the width `[fmt] width` sets.
 
 import { CompileError } from "./diag.fsh";
 import { dup, nextId, type Ids } from "./nodes.fsh";
@@ -16,34 +16,34 @@ import {
   type TypeNode, type TypeParam, type Func,
 } from "./parser.fsh";
 
-// `src` formatted, ending in one newline, with line endings as `\n`; a parse error is a
-// CompileError at its place in `src`.
+// `src` formatted at `width` columns, ending in one newline, with line endings as `\n`; a parse
+// error is a CompileError at its place in `src`.
 /** @throws {CompileError | Error} */
-export function format(src: string): string {
+export function format(src: string, width: i64 = 80): string {
   let ids: Ids = { last: 0 };
   const parsed = parseWithComments(src, ids);
   // Prettier prints `\n` line endings whatever the source used; the source is read the same way.
-  if (!src.includes("\r")) return printProgram(parsed.program, src, parsed.comments, ids);
+  if (!src.includes("\r")) return printProgram(parsed.program, src, parsed.comments, ids, width);
   const lf = src.replace(/\r\n?/g, "\n");
   const again = parseWithComments(lf, ids);
-  return printProgram(again.program, lf, again.comments, ids);
+  return printProgram(again.program, lf, again.comments, ids, width);
 }
 
 // The printer underneath `format`: `src` gives what the tree doesn't keep, such as a literal's
 // text as written, and `comments` are placed as Prettier places them. `ids` is the counter the
 // program's nodes were numbered from, which the nodes printing makes are numbered from too.
 /** @throws {Error | CompileError} */
-export function printProgram(program: Ref<Stmt[]>, src: string, comments: Ref<Comment[]>, ids: Mut<Ids>): string {
+export function printProgram(program: Ref<Stmt[]>, src: string, comments: Ref<Comment[]>, ids: Mut<Ids>, width: i64 = 80): string {
   // Prettier's output isn't always stable: an object it breaks gains a newline after its `{`,
   // which the keep-expanded rule then honors, so a second run can lay a chain out differently.
   // Printing the output again until it stops changing makes formatting idempotent.
   // Each round's output must still mean what the source did.
   const meaning = programShape(program);
-  let out = printOnce(program, src, comments, ids);
+  let out = printOnce(program, src, comments, ids, width);
   for (let round = 0; round < 3; round++) {
     const again = reparse(out, ids);
     assertSameProgram(meaning, again.program);
-    const reprinted = printOnce(again.program, out, again.comments, ids);
+    const reprinted = printOnce(again.program, out, again.comments, ids, width);
     if (reprinted === out) return out;
     out = reprinted;
   }
@@ -270,10 +270,10 @@ function reparse(out: string, ids: Mut<Ids>): { program: Stmt[]; comments: Comme
 
 // One printing of `program`, with no check that it parses or keeps its meaning.
 /** @throws {Error | CompileError} */
-export function printOnce(program: Ref<Stmt[]>, src: string, comments: Ref<Comment[]>, ids: Mut<Ids>): string {
+export function printOnce(program: Ref<Stmt[]>, src: string, comments: Ref<Comment[]>, ids: Mut<Ids>, width: i64 = 80): string {
   let attached = attach(program, comments, src, ids);
   for (let attempt = 0; ; attempt++) {
-    let printer = new Printer(attached, ids.last);
+    let printer = new Printer(attached, ids.last, width);
     for (let i: usize = 0; i < printer.attached.all.length; i++) printer.attached.all[i]!.printed = false;
     const out = printer.render(program, src);
     ids.last = printer.ids.last;
@@ -1620,12 +1620,15 @@ class Printer {
   // argument a second time, and without the cache nested callbacks would cost 2^depth.
   printedCache: Map<usize, { parent: i64; key: string; doc: Doc }>;
   groupCount: usize;
-  constructor(attached: Attachment, last: usize) {
+  // The column lines are laid out to.
+  width: i64;
+  constructor(attached: Attachment, last: usize, width: i64) {
     this.attached = attached;
     this.ids = { last };
     this.visited = new Set<usize>();
     this.printedCache = new Map<usize, { parent: i64; key: string; doc: Doc }>();
     this.groupCount = 0;
+    this.width = width;
   }
 
   // A name for a group, so an `ifBreak` elsewhere can ask how it was printed.
@@ -1657,7 +1660,7 @@ class Printer {
     const some = body.length > 0 || dangling.length > 0;
     const both = body.length > 0 && dangling.length > 0;
     const contents = this.commented(root, [body, both ? newHardline() : "", dangling], src);
-    return print(some || this.commentsOf(root).length > 0 ? [contents, newHardline()] : "");
+    return print(some || this.commentsOf(root).length > 0 ? [contents, newHardline()] : "", this.width as f64);
   }
 
   // The comments of the node with id `id`, in source order.
@@ -3518,7 +3521,7 @@ class Printer {
   // An argument short enough, a quarter of the line, that a call of it doesn't need to break.
   /** @throws {Error | CompileError} */
   loneShortArgument(this: Mut<this>, e: Ref<Expr>, src: string): boolean {
-    const limit: usize = 80 / 4;
+    const limit = (this.width / 4) as usize;
     switch (e.kind) {
       case "this":
         return true;
@@ -3533,7 +3536,7 @@ class Printer {
       case "template":
         return e.exprs.length === 0 && e.raw[0]!.length <= limit && !e.raw[0]!.includes("\n");
       case "call":
-        return e.args.length === 0 && e.callee.kind === "ident" && e.callee.name.length <= limit - 2;
+        return e.args.length === 0 && e.callee.kind === "ident" && e.callee.name.length + 2 <= limit;
       default:
         return ["int", "float", "bigint", "bool", "null"].includes(e.kind);
     }
