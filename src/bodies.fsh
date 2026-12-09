@@ -82,7 +82,7 @@ export interface BodyHost<X extends CheckerHost> extends Context {
   // `for` head's go in a block around the loop, which scopes them as the head does.
   /** @throws {CompileError} */
   separate(this: Mut<this>, list: Mut<Stmt[]>): void;
-  awaitsApart(this: Mut<this>, list: Mut<Stmt[]>): void;
+  pausesApart(this: Mut<this>, list: Mut<Stmt[]>): void;
   // Checks a list of statements in order. What an `if` that leaves early proves holds for
   // the statements after it, and so does what an assignment sets. Gives the type each binding
   // the list writes has at its end.

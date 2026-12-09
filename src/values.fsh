@@ -1193,7 +1193,7 @@ export class Expressions<C extends Context> implements Union<C> {
         }
       case "yield":
         if (this.ctx.st.generator && this.ctx.st.yieldable.has(e)) return this.ctx.yielding(e);
-        if (this.ctx.st.generator) throw unsupported("unsupported.yieldInsideExpressions", e);
+        if (this.ctx.st.generator) throw catalogued("E0801", "expr.yieldHere", [], e.start, e.end);
         throw catalogued("E0606", "expr.yieldOutsideGenerator", [], e.start, e.end);
       case "unary": {
         if (e.op === "await") {

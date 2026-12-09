@@ -41,7 +41,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     const edited = this.host.cx.tables.rewrites.listIn(bodyId, owner, field);
     let list: Stmt[] = edited !== undefined ? edited.slice() : given.slice();
     this.host.separate(list);
-    this.host.awaitsApart(list);
+    this.host.pausesApart(list);
     this.host.hoist(list);
     const before = this.host.state.facts.length;
     const writes = this.host.state.written.length;

@@ -498,9 +498,13 @@ function main() {
 }
 // error: not all code paths return a value
 // case: generator_send_compound
+function at(): i64 {
+  return 0;
+}
+
 function* g(): Generator<i64, void, i64> {
-  let n = 0;
-  n += yield 1;
+  let xs = [0];
+  xs[at()] = yield 1;
 }
 
 function main() {
@@ -945,7 +949,101 @@ function* g(): Generator<i64> {
 function main() {
   const it = g();
 }
-// error: 'yield' inside expressions are not supported yet
+// error: this 'yield' gives what 'next(x)' sends, so declare what that is
+// case: generator_yield_in_expressions
+function* g(): Generator<i64, string, i64> {
+  console.log("got", yield 1);
+  const x = 10 + (yield 2);
+  console.log(x);
+  let n = 0;
+  n += yield 3;
+  console.log(n);
+  if ((yield 4) > 5) console.log("big");
+  return String(yield 5);
+}
+
+function main() {
+  let it = g();
+  const a = it.next(0);
+  if (a.done === false) console.log(a.value);
+  const b = it.next(7);
+  if (b.done === false) console.log(b.value);
+  const c = it.next(5);
+  if (c.done === false) console.log(c.value);
+  const d = it.next(4);
+  if (d.done === false) console.log(d.value);
+  const e = it.next(6);
+  if (e.done === false) console.log(e.value);
+  const f = it.next(9);
+  if (f.done === true) console.log(f.value);
+}
+// expect: 1
+// expect: got 7
+// expect: 2
+// expect: 15
+// expect: 3
+// expect: 4
+// expect: 4
+// expect: big
+// expect: 5
+// expect: 9
+// case: generator_yield_operands_in_order
+function noted(n: i64): i64 {
+  console.log("ran", n);
+  return n;
+}
+
+function* g(): Generator<i64, void, i64> {
+  const sum = (yield noted(1)) + (yield noted(2)) * 10;
+  console.log(sum);
+  const xs = [yield 3, yield 4];
+  console.log(xs[0], xs[1]);
+  console.log(yield (yield 5) + 100);
+}
+
+function main() {
+  let it = g();
+  for (const v of [0, 1, 2, 30, 40, 6, 7]) {
+    const r = it.next(v);
+    if (r.done === false) console.log("yielded", r.value);
+    else console.log("done");
+  }
+}
+// expect: ran 1
+// expect: yielded 1
+// expect: ran 2
+// expect: yielded 2
+// expect: 21
+// expect: yielded 3
+// expect: yielded 4
+// expect: 30 40
+// expect: yielded 5
+// expect: yielded 106
+// expect: 7
+// expect: done
+// case: generator_yield_after_call
+function two(): i64 {
+  return 2;
+}
+
+function* g(): Generator<i64, void, i64> {
+  console.log(two() + (yield 1));
+}
+
+function main() {
+  let it = g();
+}
+// error: 'yield' isn't supported here yet
+// case: generator_yield_short_circuit
+function* g(): Generator<i64, void, i64> {
+  const x = false;
+  if (x && (yield 1) > 0) console.log("no");
+}
+
+function main() {
+  let it = g();
+}
+// error: 'yield' isn't supported here yet
 // case: generator_yield_in_arm
 type Item = { kind: "one"; v: i64; name: string } | { kind: "two"; a: i64; b: i64 } | { kind: "none" };
 

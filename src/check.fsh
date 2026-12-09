@@ -6189,8 +6189,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.destructuring().separate(list);
   }
 
-  awaitsApart(this: Mut<this>, list: Mut<Stmt[]>): void {
-    this.destructuring().awaitsApart(list);
+  pausesApart(this: Mut<this>, list: Mut<Stmt[]>): void {
+    this.destructuring().pausesApart(list);
   }
 
 
