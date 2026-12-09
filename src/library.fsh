@@ -118,13 +118,21 @@ export class Library<C extends Context> {
     const linked = this.receivers().linked(callee);
     this.receivers().text(callee.object, receiver, linked);
     // A method that may take a regex looks at its first argument to see which it was given.
-    const first = REGEX_METHODS.has(callee.name) && e.args.length > 0 ? this.ctx.value(e.args[0]!) : undefined;
+    let first: Type | undefined = undefined;
+    if (REGEX_METHODS.has(callee.name) && e.args.length > 0) {
+      const source = this.stringPattern(callee.name, e.args[0]!);
+      if (source === undefined) first = this.ctx.value(e.args[0]!);
+      else {
+        const regex = this.ctx.tables().rewrites.replaceAt(idOfExpr(e.args[0]!), { id: idOfExpr(e.args[0]!), kind: "regex", pattern: source, flags: callee.name === "matchAll" ? "g" : "", start: e.args[0]!.start, end: e.args[0]!.end });
+        first = this.ctx.value(regex);
+      }
+    }
     const rx = first === undefined ? undefined : this.asRegex(first);
     if (rx !== undefined) {
       const other = this.ctx.tables().typing.lower(first!) !== rx;
       return this.regexStringCall(e, callee, rx, other);
     }
-    if (first !== undefined && stringMethods(this.ctx.tables().typing)[callee.name] === undefined) throw new CompileError("E0508", `'${callee.name}' takes a regex, like '${callee.name}(/x/${callee.name === "matchAll" ? "g" : ""})'; Fish doesn't turn a string into one`, e.args[0]!.start, e.args[0]!.end);
+    if (first !== undefined && stringMethods(this.ctx.tables().typing)[callee.name] === undefined) throw new CompileError("E0508", `'${callee.name}' takes a regex, like '${callee.name}(/x/${callee.name === "matchAll" ? "g" : ""})', or a string literal read as one; a regex is compiled while compiling, so Fish doesn't turn a string known only at run time into one`, e.args[0]!.start, e.args[0]!.end);
     // `concat` takes any number of strings, as `+` joins them.
     if (callee.name === "concat") {
       for (const a of e.args) {
@@ -148,6 +156,13 @@ export class Library<C extends Context> {
       this.ctx.coerceAs(e.args[i]!, t, params[i]!, "argument of type ", " is not assignable to parameter of type ", "");
     }
     return { type: returns, what: `'${callee.name}'` };
+  }
+
+  // `match`, `matchAll` and `search` read a string literal as a regex's source, as JavaScript's
+  // `new RegExp(s)` would, with `g` for `matchAll`; the caller replaces the literal by that regex.
+  private stringPattern(this: Ref<this>, name: string, arg: Ref<Expr>): string | undefined {
+    if (name !== "match" && name !== "matchAll" && name !== "search") return undefined;
+    return arg.kind === "string" ? arg.value : arg.kind === "template" && arg.exprs.length === 0 ? arg.quasis[0]! : undefined;
   }
 
   // A string method taking a regex: `g` decides whether \`replace\`, \`match\` and \`split\` use
