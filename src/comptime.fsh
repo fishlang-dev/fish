@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { fileAt, stdModuleAt } from "./program.fsh";
 import { readable } from "./reads.fsh";
 import { sizeOf } from "./sizes.fsh";
+import { STD_BASE } from "./std.fsh";
 import { built, quoted, type Builder } from "./quote.fsh";
 import type { Expr, Param, Pattern, Span, Stmt } from "./parser.fsh";
 import { readsFor, timingEnd, timingStart, type Categories, type Quote, type Started, type Tables, type Free, type Record, type Items, type Variant, type Table, type Member, type Place, type Value, type Step } from "./compilation.fsh";
@@ -802,6 +803,8 @@ class Interpreter<H extends ComptimeHost> {
       if (reading) return named === "readText" || named === "readBytes" ? this.readFile(named, args, at) : this.reflect(callee, named, at);
       const body = this.body(callee);
       const name = body.name;
+      // An Error made while compiling has no frames of the program to record.
+      if (name === "__stackCapture" && body.start >= STD_BASE) return { kind: "array", items: [] };
       const crypto = RANDOM.has(name) && stdModuleAt(this.host.tables.files, body.start) === "std:crypto";
       const isAsync = body.async === true;
       const generator = body.generator === true;

@@ -1535,7 +1535,7 @@ export class Transfers<H extends CodegenHost> {
   }
 
   // A Rust `Err` the shim handed back, raised at the call: the Rust value itself, or Fish's
-  // `Error` with the Rust error's text as its message.
+  // `Error` with the Rust error's text as its message and no frames.
   rustErr(this: Mut<this>, err: string, thrown: Type, at: Ref<Expr>, hooks: Ref<Hooks<H>>) {
     const [error, failed, bad, ok] = [this.host.temp(), this.host.temp(), this.host.label(), this.host.label()];
     this.host.emit(`${error} = load ptr, ptr ${err}`);
@@ -1549,7 +1549,7 @@ export class Transfers<H extends CodegenHost> {
       let made = "undef";
       for (let i: usize = 0; i < fields.length; i++) {
         const f: Ref<Field> = fields[i]!;
-        const v = f.name === "name" ? this.host.text("Error") : f.name === "message" ? error : f.name === "cause" ? this.host.convert("zeroinitializer", "null", f.type) : undefined;
+        const v = f.name === "name" ? this.host.text("Error") : f.name === "message" ? error : f.name === "cause" ? this.host.convert("zeroinitializer", "null", f.type) : f.name === "#frames" ? "zeroinitializer" : undefined;
         assert(v !== undefined, `internal error: Error has a field '${f.name}' a Rust error doesn't fill`);
         const next = this.host.temp();
         this.host.emit(`${next} = insertvalue ${this.host.llvm(thrown)} ${made}, ${this.host.llvm(f.type)} ${v!}, ${i}`);

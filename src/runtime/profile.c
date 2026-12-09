@@ -450,6 +450,36 @@ static void fsh_backtrace(void) {
   }
   if (fsh_spawned_at) fprintf(stderr, "spawned at %s\n", fsh_spawned_at);
 }
+// An Error's frames: how many of the program's own are running, at most 10 as V8 keeps, then
+// each one's site and name, both static strings, so formatting can wait until stack is read.
+int64_t fsh_rt_stack_depth(void) {
+  int64_t n = 0;
+  for (fsh_frame *f = fsh_rt_frames; f && n < 10; f = f->prev) n++;
+  return n;
+}
+
+void fsh_rt_stack_fill(uint64_t *out, int64_t count) {
+  fsh_frame *f = fsh_rt_frames;
+  for (int64_t i = 0; i < count && f; i++, f = f->prev) {
+    out[2 * i] = (uint64_t)(uintptr_t)f->site;
+    out[2 * i + 1] = (uint64_t)(uintptr_t)f->name;
+  }
+}
+
+// The frames as V8 writes them, a line each after the header, into out as snprintf does: the
+// length it needs is returned whatever room it had.
+int64_t fsh_rt_stack_text(const uint64_t *frames, int64_t count, char *out, int64_t room) {
+  int64_t length = 0;
+  for (int64_t i = 0; i < count; i++) {
+    const char *site = (const char *)(uintptr_t)frames[2 * i];
+    const char *name = (const char *)(uintptr_t)frames[2 * i + 1];
+    char *at = length < room ? out + length : NULL;
+    size_t left = length < room ? (size_t)(room - length) : 0;
+    length += site ? snprintf(at, left, "\n    at %s (%s)", name, site) : snprintf(at, left, "\n    at %s", name);
+  }
+  return length;
+}
+
 // A panic's reason, without its "panicked at" line, kept for the task it ends: a TaskPanic's
 // message, or what its awaiter's own panic names. A long one is cut short.
 static _Thread_local char fsh_reason[1024];
