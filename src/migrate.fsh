@@ -858,15 +858,15 @@ function disposals(f: Ref<File>): Map<usize, boolean> {
 function rejectsIn(f: Ref<File>, dictionary: Ref<Dictionaries> | undefined): Hit[] {
   // A class with its own member named `prototype` reads it as a field, not the JS prototype.
   let ownPrototype = new Set<string>();
-  // `Symbol.iterator` as a method's key, or read as `x[Symbol.iterator]`, names an iterable's method:
-  // the `Symbol` there is no reflection.
+  // `Symbol.iterator` or `Symbol.asyncIterator` as a method's key, or read as `x[Symbol.iterator]`,
+  // names an iterable's method: the `Symbol` there is no reflection.
   let iterating = new Set<usize>();
   for (const n of f.order) {
     const x: Ref<Item> = f.items[n]!;
     const name = x.name;
     if (x.kind === "class" && name !== undefined && x.members.some((m) => OWN_MEMBERS.has(f.items[m]!.kind) && f.items[m]!.name === "prototype")) ownPrototype.add(name);
     const key = x.kind === "method" ? x.nameExpr : x.kind === "index" ? x.index : undefined;
-    if (key !== undefined && f.items[key]!.kind === "member" && f.items[key]!.name === "iterator" && named(f, f.items[key]!.object, "Symbol")) iterating.add(f.items[key]!.object!);
+    if (key !== undefined && f.items[key]!.kind === "member" && (f.items[key]!.name === "iterator" || f.items[key]!.name === "asyncIterator") && named(f, f.items[key]!.object, "Symbol")) iterating.add(f.items[key]!.object!);
   }
   // `Symbol.dispose` and `Symbol.asyncDispose` are a disposer's key, or a guided rewrite's to report.
   for (const key of disposals(f).keys()) iterating.add(f.items[key]!.object!);
