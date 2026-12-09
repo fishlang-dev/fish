@@ -4,7 +4,7 @@ import type { Subprocess } from "bun";
 import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { answered, dataDir, executeOf, failure, framed, greeting, kernelSpec, ready, received, sent, signature, Wire, type Message } from "../../src/jupyter.fsh";
+import { answered, completion, cursorOf, dataDir, displayed, executeOf, failure, framed, greeting, imageType, inspection, kernelSpec, pointsAt, ready, received, sent, signature, tableOf, unitsAt, Wire, type Message } from "../../src/jupyter.fsh";
 import { fishcPath, removed, same, scratch } from "./support.fsh";
 
 const KEY = "a0436f6c-1916-498b-8eb9-e81ab9368e84";
@@ -59,7 +59,7 @@ test("requests that need nothing of the session are answered from their content 
     const open = answered("is_complete_request", `{"code":"f("}`, "9.9.9", false);
     same(open!.content, `{"status":"incomplete","indent":""}`, "an open cell");
     same(answered("shutdown_request", `{"restart":true}`, "9.9.9", true)!.content, `{"status":"ok","restart":true}`, "a restart");
-    same(answered("complete_request", `{"code":"ab","cursor_pos":2}`, "9.9.9", true)!.content, `{"status":"ok","matches":[],"cursor_start":2,"cursor_end":2,"metadata":{}}`, "no completions yet");
+    assert(answered("complete_request", `{"code":"ab","cursor_pos":2}`, "9.9.9", true) === undefined, "completion is the session's");
     assert(answered("made_up_request", "{}", "9.9.9", true) === undefined, "an unknown request is left unanswered");
     const run = executeOf(`{"code":"1","silent":true,"store_history":true,"user_expressions":{}}`);
     assert(run.silent && run.storeHistory, "silent and store_history read");
@@ -76,6 +76,31 @@ test("the kernelspec starts this fishc, and goes where Jupyter looks for it", ()
   same(dataDir("", "", "darwin", "/h"), "/h/Library/Jupyter", "macOS");
   same(dataDir("", "/x", "linux", "/h"), "/x/jupyter", "XDG_DATA_HOME");
   same(dataDir("", "", "linux", "/h"), "/h/.local/share/jupyter", "Linux");
+});
+
+test("a value's display data adds HTML, a table or an image to the text console.log prints", () => {
+  same(displayed("42", ""), `{"text/plain":"42"}`, "a number has text only");
+  same(displayed("Html { text: '<b>x</b>' }", "html\n<b>x</b>"), `{"text/plain":"Html { text: '<b>x</b>' }","text/html":"<b>x</b>"}`, "Html as markup");
+  same(displayed("[...]", `table\n["a","b"]\n["1","x<y"]`), `{"text/plain":"[...]","text/html":"<table>\\n<thead><tr><th>a</th><th>b</th></tr></thead>\\n<tbody>\\n<tr><td>1</td><td>x&lt;y</td></tr>\\n</tbody>\\n</table>"}`, "rows as a table, escaped");
+  same(displayed("[ 137, 80 ]", "image\niVBORw0KGgo="), `{"text/plain":"[ 137, 80 ]","image/png":"iVBORw0KGgo="}`, "PNG bytes as an image");
+  same(displayed("[ 1, 2 ]", "image\nAQI="), `{"text/plain":"[ 1, 2 ]"}`, "bytes that aren't an image stay text");
+  same(imageType("/9j/4AAQ") ?? "", "image/jpeg", "JPEG");
+  same(imageType("R0lGODlhAQ") ?? "", "image/gif", "GIF");
+  assert(tableOf("not json") === undefined, "a table that doesn't read is left out");
+});
+
+test("completion and inspection count the cursor in code points, and say where the match goes", () => {
+  try {
+    const c = cursorOf(`{"code":"\u{1F41F}.le","cursor_pos":4}`);
+    same(`${c.at}`, "5", "an astral character is two UTF-16 units");
+    same(`${unitsAt("ab", 9)}`, "2", "past the end is the end");
+    same(`${pointsAt("\u{1F41F}x", 3)}`, "2", "back to code points");
+    same(completion("\u{1F41F}.le", ["length"], 3, 5), `{"status":"ok","matches":["length"],"cursor_start":2,"cursor_end":4,"metadata":{}}`, "completion's range");
+  } catch (e) {
+    assert(false, e.message);
+  }
+  same(inspection(undefined), `{"status":"ok","found":false,"data":{},"metadata":{}}`, "nothing there");
+  same(inspection("a: i64"), `{"status":"ok","found":true,"data":{"text/plain":"a: i64","text/markdown":"\`\`\`typescript\\na: i64\\n\`\`\`"},"metadata":{}}`, "a name's type");
 });
 
 // A request sent on a connection and the reply read back, by its type and content.
@@ -109,7 +134,8 @@ async function connected(port: i64): Promise<TcpStream> throws IoError {
 }
 
 // A session: kernel_info, a binding kept from one cell to the next, a value computed while
-// compiling, one a built program prints after its own output, and a compile error.
+// compiling, one a built program prints after its own output, a compile error, an array of
+// objects shown as a table, completion of a kept name and a member, and inspection of a name.
 async function session(base: i64): Promise<string> throws IoError | AbortError {
   const shellStream = await connected(base);
   let shell = new Wire(shellStream);
@@ -132,6 +158,7 @@ async function session(base: i64): Promise<string> throws IoError | AbortError {
     ["a * 2", "ok", `execute_result {"execution_count":2,"data":{"text/plain":"42"},"metadata":{}}`],
     [`function f(): i64 {\n  console.log("working");\n  return a;\n}\nf()`, "ok", `stream {"name":"stdout","text":"working\\n"}|execute_result {"execution_count":3,"data":{"text/plain":"21"},"metadata":{}}`],
     ["a + true", "error", "error "],
+    ["[{ n: a, s: \"<x>\" }]", "ok", `execute_result {"execution_count":5,"data":{"text/plain":"[ { n: 21, s: '<x>' } ]","text/html":"<table>\\n<thead><tr><th>n</th><th>s</th></tr></thead>\\n<tbody>\\n<tr><td>21</td><td>&lt;x&gt;</td></tr>\\n</tbody>\\n</table>"},"metadata":{}}`],
   ];
   for (const [code, status, wanted] of cells) {
     const reply = await asked(shell, "execute_request", `{"code":${JSON.stringify(code)},"silent":false}`);
@@ -143,6 +170,12 @@ async function session(base: i64): Promise<string> throws IoError | AbortError {
       if (!got.startsWith("error ")) return `'${code}' published ${got}`;
     } else if (got !== wanted) return `'${code}' published ${got}, not ${wanted}`;
   }
+  const names = await asked(shell, "complete_request", `{"code":"1 + a","cursor_pos":5}`);
+  if (names === null || !names.content.includes(`"matches":["a"],"cursor_start":4,"cursor_end":5`)) return `completing a kept name: ${names === null ? "no reply" : names.content}`;
+  const members = await asked(shell, "complete_request", `{"code":"\\"hi\\".len","cursor_pos":8}`);
+  if (members === null || !members.content.includes(`"matches":["length"],"cursor_start":5,"cursor_end":8`)) return `completing a member: ${members === null ? "no reply" : members.content}`;
+  const inspected = await asked(shell, "inspect_request", `{"code":"a + 1","cursor_pos":1,"detail_level":0}`);
+  if (inspected === null || !inspected.content.includes(`"text/plain":"a: i64"`)) return `inspecting a name: ${inspected === null ? "no reply" : inspected.content}`;
   const bye = await asked(shell, "shutdown_request", `{"restart":false}`);
   if (bye === null || bye.type !== "shutdown_reply") return "no shutdown_reply";
   return "";
