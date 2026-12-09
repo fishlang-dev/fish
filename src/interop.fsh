@@ -1017,6 +1017,35 @@ export class Interop<C extends Context> {
     return made;
   }
 
+  // `Promise.try(f)`, rewritten as the prelude's function running f now and settling a promise
+  // with its outcome, typed by what f gives and throws; one that can't throw gives a plain Promise.
+  /** @throws {CompileError} */
+  promiseTry(this: Mut<this>, e: Ref<Call>): Call {
+    if (e.typeArgs.length > 0) throw new CompileError("E0305", "'Promise.try' takes no type arguments; it gives what its function gives", e.start, e.end);
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw new CompileError("E0305", "'Promise.try' takes the function it runs, as in 'Promise.try(() => parse(text))', with any arguments given inside it", e.start, e.end);
+    const f: Ref<Expr> = e.args[0]!;
+    const t = this.ctx.value(f);
+    const held = this.expecting().heldBy(t);
+    const r = recOf(this.typing(), held);
+    const fn = r?.kind === "dyn" && this.typing().callableOf.has(r.of) ? this.typing().rec(this.typing().callableOf.get(r.of)!) : r;
+    if (fn?.kind !== "closure" && fn?.kind !== "function") throw new CompileError("E0305", `'Promise.try' needs a function taking no arguments, like 'Promise.try(() => work())', not '${this.typing().show(t)}'`, f.start, f.end);
+    if (fn.params.length > 0) throw new CompileError("E0305", `'Promise.try' calls its function with no arguments, but this one takes ${fn.params.length}; wrap it, as in 'Promise.try(() => f(x))'`, f.start, f.end);
+    const given = recOf(this.typing(), fn.returns);
+    if (given !== undefined && (given.kind === "future" || given.kind === "handle" || (given.kind === "dyn" && this.typing().promiseElement(given.of) !== undefined))) {
+      throw new CompileError("E0305", "'Promise.try' of a function giving a Promise would hold one Promise inside another, which Fish doesn't flatten; call the function instead, as its Promise is already one", f.start, f.end);
+    }
+    const gives = fn.returns === "void" ? "void" : this.typing().widenLet(fn.returns);
+    const name = fn.throws === undefined ? "promise try safe" : "promise try";
+    const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: gives === "void" ? `${name} void` : name, start: e.start, end: e.end };
+    let typeArgs: TypeNode[] = [];
+    if (gives !== "void") typeArgs.push(this.presetNode(gives, e));
+    if (fn.throws !== undefined) typeArgs.push(this.presetNode(fn.throws!, e));
+    const made = this.replacedCall(e, { ...callNode(e), callee, typeArgs });
+    const tables = this.ctx.tables();
+    if (gives !== "void") tables.promiseVariants.setId(made.id, { name, typeArgs: cloneTypeNodes(made.typeArgs) });
+    return made;
+  }
+
   // The std `AbortError` class, which aborted work throws.
   abortError(this: Mut<this>): Type {
     return this.ctx.view().arenas.classOf(this.ctx.classes().get("AbortError")!).type;

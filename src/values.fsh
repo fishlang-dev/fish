@@ -223,6 +223,10 @@ export class Expressions<C extends Context> implements Union<C> {
       const settled = callee.name === "resolve" ? this.interop().promiseSettled(e, "resolve") : this.interop().promiseSettled(e, "reject");
       return this.call(settled);
     }
+    if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "Promise" && callee.name === "try" && (this.ctx.lookup("Promise", undefined) === undefined) && !this.ctx.classes().has("Promise")) {
+      const ran = this.interop().promiseTry(e);
+      return this.call(ran);
+    }
     if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "AbortSignal" && (this.ctx.lookup("AbortSignal", undefined) === undefined) && !this.ctx.classes().has("AbortSignal")) {
       return this.builtins().signalStatic(e, callee);
     }

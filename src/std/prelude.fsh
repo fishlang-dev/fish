@@ -607,6 +607,38 @@ async function __promiseResolve<T>(value: T): Promise<T> { return value; }
 async function __promiseResolveVoid(): Promise<void> {}
 async function __promiseReject<T, E>(reason: E): Promise<T> throws E { throw reason; }
 async function __promiseRejectVoid<E>(reason: E): Promise<void> throws E { throw reason; }
+// Promise.try(f): f runs now, and its promise gives what it gave or throws what it threw.
+function __promiseTry<T, E>(f: () => T throws E) {
+  let outcome: { ok: true; value: T } | { ok: false; reason: E };
+  try {
+    outcome = { ok: true, value: f() };
+  } catch (reason) {
+    outcome = { ok: false, reason };
+  }
+  return __promiseOutcome<T, E>(outcome);
+}
+async function __promiseOutcome<T, E>(outcome: { ok: true; value: T } | { ok: false; reason: E }): Promise<T> throws E {
+  if (outcome.ok === true) return outcome.value;
+  throw outcome.reason;
+}
+function __promiseTryVoid<E>(f: () => void throws E) {
+  let outcome: { ok: true } | { ok: false; reason: E };
+  try {
+    f();
+    outcome = { ok: true };
+  } catch (reason) {
+    outcome = { ok: false, reason };
+  }
+  return __promiseOutcomeVoid<E>(outcome);
+}
+async function __promiseOutcomeVoid<E>(outcome: { ok: true } | { ok: false; reason: E }): Promise<void> throws E {
+  if (outcome.ok === false) throw outcome.reason;
+}
+function __promiseTrySafe<T>(f: () => T) { return __promiseResolve<T>(f()); }
+function __promiseTrySafeVoid(f: () => void) {
+  f();
+  return __promiseResolveVoid();
+}
 class ParseArgsError {
   message: string;
   code: string;
