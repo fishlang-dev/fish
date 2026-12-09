@@ -110,7 +110,7 @@ function __fetchRecord(method: string, url: string, res: Ref<Response>): void {
   let headers: string[][] = [];
   for (const [name, value] of res.headers.entries()) headers.push([name, scrub.headers.includes(name) ? "[scrubbed]" : __fetchScrubbed(scrub, value)]);
   const bytes = res.__bytes();
-  const text = utf8Decode(bytes);
+  const text = new TextDecoder().decode(bytes);
   const back = new TextEncoder().encode(text);
   let utf8 = back.length === bytes.length;
   for (let i: usize = 0; utf8 && i < back.length; i++) utf8 = back[i] === bytes[i];

@@ -3,15 +3,15 @@
 // expect: 200 {"name":"ada","token":"sk-live-123"}
 // expect: 0,255,7
 // expect: {"version":1,"exchanges":[
-// expect: {"base64":false,"body":"{\"name\":\"ada\",\"token\":\"[scrubbed]\"}","final":"http://HOST/user?api_key=[scrubbed]&page=2","headers":[["content-length","36"],["content-type","application/json"],["date","DATE"],["set-cookie","[scrubbed]"]],"method":"GET","status":200,"statusText":"OK","url":"http://HOST/user?api_key=[scrubbed]&page=2"},
-// expect: {"base64":true,"body":"AP8H","final":"http://HOST/bin","headers":[["content-length","3"],["date","DATE"]],"method":"GET","status":200,"statusText":"OK","url":"http://HOST/bin"}
+// expect: {"base64":false,"body":"{\"name\":\"ada\",\"token\":\"[scrubbed]\"}","final":"http://HOST/user?api_key=[scrubbed]&page=2","headers":[["content-length","36"],["content-type","application/json"],["date","DATE"],["set-cookie","[scrubbed]"],["x-request-id","ID"]],"method":"GET","status":200,"statusText":"OK","url":"http://HOST/user?api_key=[scrubbed]&page=2"},
+// expect: {"base64":true,"body":"AP8H","final":"http://HOST/bin","headers":[["content-length","3"],["date","DATE"],["x-request-id","ID"]],"method":"GET","status":200,"statusText":"OK","url":"http://HOST/bin"}
 // expect: ]}
 // expect: recording false
 // expect: 200 [scrubbed] {"name":"ada","token":"[scrubbed]"}
 // expect: 0,255,7
 // expect: hits 2
 // The first cassette records both exchanges, scrubbing the secret, the api_key parameter and
-// Set-Cookie, and keeps the binary body as base64 (the server's Date shown as DATE); the second replays them with the server never
+// Set-Cookie, and keeps the binary body as base64 (the server's Date and request ID shown as DATE and ID); the second replays them with the server never
 // asked again.
 import { cassette } from "std:cassette";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -47,7 +47,7 @@ async function main(): Promise<void> throws IoError | AbortError {
     const bytes = await b.bytes();
     console.log(bytes.join(","));
   }
-  console.log(new TextDecoder().decode(readFileSync(path)).replaceAll(host, "HOST").replace(/\["date","[^"]*"\]/g, "[\"date\",\"DATE\"]").trimEnd());
+  console.log(new TextDecoder().decode(readFileSync(path)).replaceAll(host, "HOST").replace(/\["date","[^"]*"\]/g, "[\"date\",\"DATE\"]").replace(/\["x-request-id","[^"]*"\]/g, "[\"x-request-id\",\"ID\"]").trimEnd());
   {
     using tape = cassette(path, { secrets: ["sk-live-123"] });
     console.log("recording", tape.recording);
