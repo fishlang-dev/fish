@@ -423,7 +423,7 @@ function main(): void {
   const pet: Fish | Bird = new Bird(3);
   if (pet.isFish()) console.log(pet.fins);
 }
-// panic: the type predicate 'isFish' said 'pet' is 'Fish', but it holds a 'Bird'
+// panic: the type predicate 'Bird.isFish' said 'pet' is 'Fish', but it holds a 'Bird'
 // case: predicates_this_lying_false
 class Fish {
   fins: i64;
@@ -439,7 +439,7 @@ function main(): void {
   const pet: Fish | Bird = new Fish(3);
   if (!pet.isFish()) console.log(pet.wings);
 }
-// panic: the type predicate 'isFish' said 'pet' is not 'Fish', but it holds a 'Fish'
+// panic: the type predicate 'Fish.isFish' said 'pet' is not 'Fish', but it holds a 'Fish'
 // case: predicates_this_disagreeing
 // Members that don't all say `this is T` give a plain boolean.
 class Fish {
