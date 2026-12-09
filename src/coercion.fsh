@@ -797,7 +797,7 @@ export class Coercion<C extends Context> {
       const name = target.name;
       const capacity = name === "capacity";
       if (TYPED_MEMBERS.has(name)) throw new CompileError("E0208", `a typed array's '${name}' can't be set`, target.start, target.end);
-      throw new CompileError("E0208", capacity ? "an array's 'capacity' can't be set; use 'reserve(n)' to make room, or 'shrinkToFit()' to give it back" : "an array's 'length' can't be set; use 'pop()' to remove elements, or 'push' to add them", target.start, target.end);
+      throw new CompileError("E0208", capacity ? "an array's 'capacity' can't be set; use 'reserve(n)' to make room, or 'shrinkToFit()' to give it back" : "an array's 'length' is only set with '=', as in 'xs.length = n', which drops the elements past n; use 'push' to add them", target.start, target.end);
     }
     const table = holder !== undefined ? (isRefType(this.typing(), holder) ? this.typing().rec(holder).to : holder) : undefined;
     if (table !== undefined && typeof table !== "string" && this.typing().kindOf(table) === "map") {
