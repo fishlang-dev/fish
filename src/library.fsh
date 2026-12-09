@@ -12,7 +12,7 @@ import { BUFFER_ENCODINGS, BUFFER_REFUSED, BUFFER_STATICS, JSON_VALUE_NAME, STD_
 import { nextId, respanExpr } from "./nodes.fsh";
 import { cloneExpr, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
 import { simdTypeNamed } from "./typing.fsh";
-import { ARRAY_METHODS, BUFFER_METHODS, BUFFER_WIDTHS, BUFFER_WRITE_WIDTHS, BYTE_DECODERS, BYTE_METHODS, CALLBACK_METHODS, CHANGING_METHODS, COPYING_METHODS, type Call, type Context, type Elements, I64_MAX, ITERATORS, MATH_FLOAT, MUT_ARRAY_ALLOWED, NUMBER_PREDICATES, PREDICATES, READING_METHODS, REF_ARRAY_REFUSED, REGEX_FLAGS, REGEX_METHODS, SEARCHES, SUBARRAY_WRITES, arity, brandBase, bufferArity, callNode, cloneTypeNodes, constAssertion, holeText, integerMethod, isArray, isFixed, isRefType, keyText, kindOf, placeRoot, rawStrings, rawTemplate, recOf, regexStringType, stringLike, stringMethods, tuplePartsNow, typedElement, untypedMatches } from "./context.fsh";
+import { ARRAY_METHODS, BUFFER_METHODS, BUFFER_WIDTHS, BUFFER_WRITE_WIDTHS, BYTE_DECODERS, BYTE_METHODS, CALLBACK_METHODS, CHANGING_METHODS, COPYING_METHODS, type Call, type Context, type Elements, I64_MAX, ITERATORS, MATH_FLOAT, MUT_ARRAY_ALLOWED, NUMBER_PREDICATES, PREDICATES, READING_METHODS, REF_ARRAY_REFUSED, REGEX_FLAGS, REGEX_METHODS, SEARCHES, SUBARRAY_WRITES, arity, brandBase, writtenEmpty, bufferArity, callNode, cloneTypeNodes, constAssertion, holeText, integerMethod, isArray, isFixed, isRefType, keyText, kindOf, placeRoot, rawStrings, rawTemplate, recOf, regexStringType, stringLike, stringMethods, tuplePartsNow, typedElement, untypedMatches } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -1130,14 +1130,30 @@ export class Library<C extends Context> {
     return callee.name === "stringify" ? "stringify" : callee.name === "parse" ? "parse" : undefined;
   }
 
-  // `JSON.stringify(x)`: x written as JSON text, which its type decides.
+  // `JSON.stringify(x, keys?, indent?)`: x written as JSON text, which its type decides, keeping
+  // only the keys a list names, in its order, and indented by a number of spaces or a string.
   /** @throws {CompileError} */
   stringify(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
     if (e.typeArgs.length > 0) throw new CompileError("E0106", "'JSON.stringify' takes no type argument; the value's type decides how it is written", e.start, e.end);
-    if (e.args.length > 1) throw unsupported("'JSON.stringify' replacer and indent arguments", e.args[1]!);
     if (e.args.length === 0) throw new CompileError("E0509", "'JSON.stringify' takes the value to write", e.start, e.end);
+    if (e.args.length > 3) throw new CompileError("E0504", "'JSON.stringify' takes the value, a list of keys and an indent", e.args[3]!.start, e.args[3]!.end);
     const read = this.ctx.read(e.args[0]!);
     this.interop().jsonable(read, { start: e.args[0]!.start, end: e.args[0]!.end }, "written as");
+    if (e.args.length > 1) {
+      const list: Ref<Expr> = e.args[1]!;
+      if (list.kind === "arrow" || list.kind === "function") throw unsupported("'JSON.stringify' replacer functions", list);
+      const keys = this.ctx.tables().typing.arrayType("string");
+      if (!writtenEmpty(list, this.ctx.locals())) this.ctx.expect(list, keys);
+      const t = this.ctx.read(list);
+      if (t !== "null") this.ctx.coerceAs(list, t, keys, "'JSON.stringify' takes a list of keys, so ", " is not assignable to ", "");
+    }
+    if (e.args.length > 2) {
+      const indent: Ref<Expr> = e.args[2]!;
+      const t = this.ctx.read(indent);
+      const r = typeof t === "string" ? undefined : this.typing().rec(t);
+      const literal = r !== undefined && r.kind === "literal" && r.owner === undefined && typeof r.value !== "boolean";
+      if (t !== "null" && t !== "string" && !isNumeric(t) && !literal) throw new CompileError("E0509", `'JSON.stringify' indents by a number of spaces or a string, not '${this.typing().show(t)}'`, indent.start, indent.end);
+    }
     this.ctx.tables().jsonCalls.set(cloneExpr(e), "stringify");
     return { type: "string", what: "'JSON.stringify'" };
   }
