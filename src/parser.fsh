@@ -315,8 +315,9 @@ export type JsName = { module: string; package: usize; name: string; const?: tru
   overloads?: Func[] };
 
 export type Func = Span & Id & {
-  // `macro` marks `macro function`, a comptime function over syntax trees.
-  kind: "function"; name: string; async: boolean; generator: boolean; macro: boolean;
+  // `macro` marks `macro function`, a comptime function over syntax trees, and `lint function`
+  // too, which `lint` marks as a rule run over every declaration rather than applied as a decorator.
+  kind: "function"; name: string; async: boolean; generator: boolean; macro: boolean; lint?: true;
   // Undefined for an overload signature or a `declare function`. `throws` is the error type.
   typeParams: TypeParam[]; params: Param[]; returnType: TypeNode | undefined; throws?: TypeNode; body: Stmt[] | undefined;
   decorators?: Expr[];
@@ -657,7 +658,7 @@ export function parseType(src: string, ids: Mut<Ids>): TypeNode {
 }
 
 // Words a declaration may start with before its keyword, all of which its JSDoc comes before.
-const LEADING = ["export", "default", "declare", "macro"];
+const LEADING = ["export", "default", "declare", "macro", "lint"];
 
 // Whether the token at `i` is a word starting the declaration after it, rather than a property
 // name as in `a.default`.
@@ -1104,7 +1105,7 @@ function statementAt(c: Mut<Cursor>): Stmt {
   const start = c.peek().start;
   if (c.at("function") || (c.at("async") && isToken(c.peek(1), "function") && !c.peek(1).newlineBefore)) return func(c);
   if (c.at("{")) return { id: nextId(c.ids), kind: "block", body: block(c), start, end: c.end() };
-  // Both are contextual: in TypeScript `comptime {` and `macro function` are syntax errors.
+  // All are contextual: in TypeScript `comptime {`, `macro function` and `lint function` are syntax errors.
   if (c.at("comptime") && isToken(c.peek(1), "{") && !c.peek(1).newlineBefore) {
     c.next();
     return { id: nextId(c.ids), kind: "comptime", body: block(c), start, end: c.end() };
@@ -1116,6 +1117,10 @@ function statementAt(c: Mut<Cursor>): Stmt {
   if (c.at("macro") && isToken(c.peek(1), "function") && !c.peek(1).newlineBefore) {
     c.next();
     return { ...func(c), id: nextId(c.ids), macro: true, start };
+  }
+  if (c.at("lint") && isToken(c.peek(1), "function") && !c.peek(1).newlineBefore) {
+    c.next();
+    return { ...func(c), id: nextId(c.ids), macro: true, lint: true as const, start };
   }
   const decorators = decoratorList(c);
   if (atClass(c)) return classDeclaration(c, start, decorators);

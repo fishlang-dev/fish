@@ -34,7 +34,8 @@ import { TypeMap, Typing, type ClassType, type DynType, type LiteralType, type T
 // `looked`: every source file loading read or looked for, as an absolute path, missing ones included.
 // `published`: the program-wide names of the functions a Fish package's lib exports to other
 // packages, whose signatures stay as written.
-// `editionWarnings`: what lowering files in the reference-counted edition warned about.
+// `editionWarnings`: what was found before checking, to report with the check's warnings: what
+// lowering files in the reference-counted edition warned about, and what the project's lints found.
 // `reads`: the files the entry's package lets comptime read.
 // `readsAt`: the reads of the package holding each of the program's files, by the file's base, in
 // order, which comptime reads by.
