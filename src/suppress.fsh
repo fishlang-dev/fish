@@ -1,15 +1,15 @@
 import { CompileError } from "./diag.fsh";
 import type { Expr, Span, Stmt } from "./parser.fsh";
-import { LINT_RULES } from "./lintrules.fsh";
 
 // Turning warnings and lints off where they would point: `// fish-ignore-next-line <name>...` for
 // the line after the comment, and `@allow("<name>", ...)` for a whole declaration. A name is a
 // warning's, as `LINTS` gives it, its code, or a `fishc lint` rule's id. A name that turns nothing
 // off is reported, as ESLint's `--report-unused-disable-directives` does, so stale ones don't pile up.
 
-// Every `fishc lint` rule's id, as `fishc lint --rule` takes it, from the rules' catalog, which
-// imports nothing, so the checker can tell a rule from a warning without reaching the migration lint.
-export const RULES = LINT_RULES.map((r) => r.id);
+// Every `fishc lint` rule's id, as `fishc lint --rule` takes it, in the order of the rules' catalog
+// in `src/lintrules.fsh`; a unit test keeps the two the same. Written out because a constant is
+// computed while compiling, where `map` isn't available.
+export const RULES = ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10", "G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11", "G12", "R1", "R2", "R3", "R5", "R6", "R7", "O1", "O2", "O3"];
 
 // Each warning's name, by its code.
 export const LINTS = new Map<string, string>([
