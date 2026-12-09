@@ -575,17 +575,27 @@ export function inManifest(e: CompileError, file: string, given?: string): Compi
   return e;
 }
 
-// A new package named `name` in `dir`: its manifest, and a greeting entry and a `.gitignore`
-// where there are none, so a directory already holding code keeps it.
+// A new package named `name` in `dir`: its manifest, and a greeting entry, or for a library a
+// `lib` with an example test, and a `.gitignore` where there are none, so a directory already
+// holding code keeps it.
 /** @throws {IoError} */
-export function createPackage(dir: string, name: string): void {
+export function createPackage(dir: string, name: string, lib = false): void {
   mkdirSync(join(dir, "src"), { recursive: true });
-  writeFileSync(join(dir, MANIFEST), `[package]\nname = "${name}"\nversion = "0.1.0"\n\n[dependencies]\n`);
-  const entry = join(dir, "src", "main.fsh");
-  if (!existsSync(entry)) writeFileSync(entry, `function main() {\n  console.log("Hello from ${name}!");\n}\n`);
+  writeFileSync(join(dir, MANIFEST), `[package]\nname = "${name}"\nversion = "0.1.0"\n${lib ? `lib = "src/lib.fsh"\n` : ""}\n[dependencies]\n`);
+  const entry = join(dir, "src", lib ? "lib.fsh" : "main.fsh");
+  if (!existsSync(entry)) writeFileSync(entry, lib ? LIB_TEMPLATE : `function main() {\n  console.log("Hello from ${name}!");\n}\n`);
   const ignore = join(dir, ".gitignore");
   if (!existsSync(ignore)) writeFileSync(ignore, "/target\n");
 }
+
+const LIB_TEMPLATE = `export function add(a: i64, b: i64): i64 {
+  return a + b;
+}
+
+test("add sums two numbers", () => {
+  assert(add(2, 3) === 5);
+});
+`;
 
 // Whether `dir` is missing or holds nothing, so a new package can be made there.
 /** @throws {IoError} */

@@ -4799,8 +4799,10 @@ async function main(): Promise<void> {
   }
   if (command === "new" || command === "init") {
     const usage = usageOf(command!);
-    const extra = flags.some((k) => k !== "panic");
-    if (positionals.length > 2 || extra || (command === "new" && file === undefined)) fail(usage);
+    // `--lib` arrives as `--lib=static`; only the bare flag asks for a library package.
+    const lib = given.includes("--lib");
+    const extra = flags.some((k) => k !== "panic" && !(lib && k === "lib"));
+    if (positionals.length > 2 || extra || given.some((a) => a.startsWith("--lib=")) || (command === "new" && file === undefined)) fail(usage);
     const dir = command === "new" ? join(process.cwd(), file!) : process.cwd();
     const name = file ?? basename(dir);
     if (!validName(name)) {
@@ -4808,8 +4810,8 @@ async function main(): Promise<void> {
     }
     if (command === "new" && !vacant(dir)) fail(`fishc new: '${file ?? ""}' already exists and isn't empty; choose another name, or run 'fishc init' inside it`);
     if (command === "init" && existsSync(join(dir, MANIFEST))) fail(`fishc init: there is already a ${MANIFEST} here`);
-    createPackage(dir, name);
-    console.log(`created the package '${name}'${command === "new" ? ` in ${file ?? ""}/` : ""}`);
+    createPackage(dir, name, lib);
+    console.log(`created the ${lib ? "library " : ""}package '${name}'${command === "new" ? ` in ${file ?? ""}/` : ""}`);
     process.exit(0);
   }
   const panicName = values.panic;
