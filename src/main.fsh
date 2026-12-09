@@ -113,14 +113,28 @@ export type Panic = "unwind" | "abort";
 const HINTED = new Atomic(false);
 // Whether errors and warnings print as GitHub Actions annotations, as `--error-format github` asks.
 const GITHUB = new Atomic(false);
+// Whether each error is followed by its code's explanation, as `fishc build --explain` asks.
+const EXPLAIN = new Atomic(false);
 
 // `formatError` for stderr, painted on a terminal unless NO_COLOR is set, or whenever FORCE_COLOR is.
 // The first error a run shows ends with a line naming `fishc explain` for its code, apart from the
 // message so nothing matching messages sees it.
 function painted(e: Ref<CompileError>, path: string, program: string, kind = "error"): string {
   if (GITHUB.load()) return githubAnnotations(e, path, program, kind);
+  if (kind === "error" && EXPLAIN.load()) return formatError(e, path, program, kind, colourOn(), explanationsOf(e));
   const shown = formatError(e, path, program, kind, colourOn());
   return kind !== "error" || HINTED.exchange(true) ? shown : `${shown}${explainHint(e)}`;
+}
+
+// What `fishc explain` says of each code among `e`'s errors, by code.
+function explanationsOf(e: Ref<CompileError>): Map<string, string> {
+  let out = new Map<string, string>();
+  const codes = e.errors.length > 0 ? e.errors.map((x) => x.code) : [e.code];
+  for (const code of codes) {
+    const text = explain(code);
+    if (text !== undefined) out.set(code, text);
+  }
+  return out;
 }
 
 // The line naming `fishc explain` for an error's first code, or "" for a code it doesn't know.
@@ -4649,6 +4663,7 @@ async function main(): Promise<void> {
           timings: { type: "boolean" },
           "timings-json": { type: "string" },
           "error-format": { type: "string" },
+          explain: { type: "boolean" },
           "no-check-cache": { type: "boolean" },
           "comptime-steps": { type: "string" },
           "comptime-depth": { type: "string" },
@@ -4764,6 +4779,10 @@ async function main(): Promise<void> {
     if (command !== "build") fail(`fishc: '--error-format' chooses how a build prints its errors; 'fishc ${command ?? ""}' takes no '--error-format'`);
     if (errorFormat !== "human" && errorFormat !== "github") fail(`fishc build: '--error-format' takes human or github, not '${errorFormat!}'`);
     GITHUB.store(errorFormat === "github");
+  }
+  if (values.explain === true) {
+    if (command !== "build") fail(`fishc: '--explain' follows each of a build's errors with its explanation; 'fishc ${command ?? ""}' takes no '--explain', and 'fishc explain <code>' explains one code`);
+    EXPLAIN.store(true);
   }
   if (command === "native-object") {
     if (values.out === undefined || positionals.length !== 1) fail("usage: fishc native-object -o <out.o> < <unit.ll>");

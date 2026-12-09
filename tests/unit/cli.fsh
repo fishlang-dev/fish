@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { indented } from "../../src/main.fsh";
+import { explain } from "../../src/codes.fsh";
 import { COMMANDS, completionScript, flagsOf, helpOf, overview, usageOf, VERSION } from "../../src/commands.fsh";
 import { fishcPath, ran, ranFor, read, reference, removed, same, scratch, text, type Ran } from "./support.fsh";
 
@@ -317,6 +318,21 @@ test("a failed build ends with one line naming fishc explain for its first error
   const hint = "help: run 'fishc explain E0101' to learn more about E0101";
   assert(built.err.endsWith(`previous errors\n\n${hint}\n`), `stderr: ${built.err}`);
   same(`${built.err.split(hint).length - 1}`, "1", "the hint's count");
+  removed(root);
+}, { timeout: 30_000 });
+
+test("fishc build --explain follows each error with its code's explanation, once per code", () => {
+  const root = scratch("fish-cli-");
+  const p = dir(root, "explained", [["main.fsh", `function a(): i64 {\n  return "x";\n}\nfunction main() {\n  const s: string = 1;\n  console.log(a());\n}\n`]]);
+  const built = fishcIn(p, ["build", "main.fsh", "--explain"]);
+  assert(built.code === 1, `exited with ${built.code}`);
+  const text = explain("E0101")!;
+  same(`${built.err.split(text).length - 1}`, "1", "the explanation's count");
+  const [first, second] = built.err.split(`\n\n${text}\n\n`);
+  assert(first!.startsWith("main.fsh:2:10: error[E0101]") && !first!.includes("main.fsh:5:"), `before the explanation: ${built.err}`);
+  assert(second!.startsWith("main.fsh:5:21: error[E0101]") && second!.endsWith("previous errors\n"), `after the explanation: ${built.err}`);
+  assert(!built.err.includes("help: run 'fishc explain"), `stderr: ${built.err}`);
+  ran(fishcIn(p, ["check", "main.fsh", "--explain"]), 2, "", "fishc: '--explain' follows each of a build's errors with its explanation; 'fishc check' takes no '--explain', and 'fishc explain <code>' explains one code\n", "a check");
   removed(root);
 }, { timeout: 30_000 });
 
