@@ -506,6 +506,8 @@ const SKIP = readText("src/std/skip.fsh");
 const BLACK_BOX = readText("src/std/black-box.fsh");
 // range, in a program that names it and doesn't declare its own.
 const RANGE = readText("src/std/range.fsh");
+// performance's marks and measures, in a program that names performance other than to call now().
+const PERFORMANCE = readText("src/std/performance.fsh");
 const SUPERVISE = readText("src/std/supervise.fsh");
 const SCHEDULE = readText("src/std/schedule.fsh");
 // How serve runs for a build target with a server of its own, one of three: a socket's, as here,
@@ -547,7 +549,7 @@ const PROXY_FORWARD = readText("src/std/proxy-forward.fsh");
 const PROXY = readText("src/std/proxy.fsh");
 const PROXY_NONE = readText("src/std/proxy-none.fsh");
 
-export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + METRICS + METRICS_NONE + ERRORS + ERRORS_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + DATE_ZONES + DATE_ZONES_NONE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP + BLACK_BOX + FUZZ_ROUTES + PLATFORM_FUZZ + PROXY_FORWARD + PROXY + PROXY_NONE + RANGE;
+export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + METRICS + METRICS_NONE + ERRORS + ERRORS_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + DATE_ZONES + DATE_ZONES_NONE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP + BLACK_BOX + FUZZ_ROUTES + PLATFORM_FUZZ + PROXY_FORWARD + PROXY + PROXY_NONE + RANGE + PERFORMANCE;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -562,7 +564,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // Each of std's sections, in the order STD_SOURCE joins them, parsed only when needed.
   let sections: Part[] = [];
   let from: usize = 0;
-  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, METRICS, METRICS_NONE, ERRORS, ERRORS_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, DATE_ZONES, DATE_ZONES_NONE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP, BLACK_BOX, FUZZ_ROUTES, PLATFORM_FUZZ, PROXY_FORWARD, PROXY, PROXY_NONE, RANGE]) {
+  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, METRICS, METRICS_NONE, ERRORS, ERRORS_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, DATE_ZONES, DATE_ZONES_NONE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP, BLACK_BOX, FUZZ_ROUTES, PLATFORM_FUZZ, PROXY_FORWARD, PROXY, PROXY_NONE, RANGE, PERFORMANCE]) {
     sections.push({ index: sections.length, start: from, end: from + text.length, loaded: false, statements: [] });
     from += text.length;
   }
@@ -619,6 +621,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   let proxying = sections.shift()!;
   let noProxying = sections.shift()!;
   let ranges = sections.shift()!;
+  let performances = sections.shift()!;
   // A serverless or edge target's serve answers through its platform, which reads its requests
   // with fetch or from standard input.
   const target = compilation.session.build?.triple ?? "";
@@ -749,6 +752,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   if (uses(compilation, seen, skipping, ["skip"])) take(compilation, chosen, skipping);
   if (uses(compilation, seen, blackBoxes, ["blackBox"])) take(compilation, chosen, blackBoxes);
   if (uses(compilation, seen, ranges, ["range"])) take(compilation, chosen, ranges);
+  if (seen.timing && uses(compilation, seen, performances, ["performance"])) take(compilation, chosen, performances);
   if (scheduled) take(compilation, chosen, scheduling);
   if (fuzzed) take(compilation, chosen, fuzzing);
   if (forwarded) take(compilation, chosen, forwarding);
@@ -837,20 +841,25 @@ function renamed(statements: Mut<Stmt[]>, renaming: Ref<Renaming>): void {
 // identifiers and type references write, whether it calls a byte encoder or decoder ('x.toBase64',
 // 'x.toHex', 'u8.fromBase64' or 'u8.fromHex') or names a typed array, whether it writes timeZone as
 // a property, its top-level names, and the C functions it declares.
-type Seen = { names: Set<string>; encoder: boolean; pattern: boolean; typedArray: boolean; zoned: boolean; declared: Set<string>; foreign: Map<string, string> };
+type Seen = { names: Set<string>; encoder: boolean; pattern: boolean; typedArray: boolean; zoned: boolean; timing: boolean; declared: Set<string>; foreign: Map<string, string> };
 
 function seenIn(written: Ref<Stmt[]>): Seen {
   let names = new Set<string>();
   let encoder = false;
   let pattern = false;
   let zoned = false;
+  // performance's names against its now() calls, which the checker reads as the clock without std.
+  let performances = 0;
+  let clocks = 0;
   walk({ of: "stmts", node: written }, (n) => {
     const name = nameOf(n);
     if (name !== undefined) names.add(name);
+    if (name === "performance") performances++;
     if (propertyOf(n) === "timeZone") zoned = true;
     if (n.of === "expr" && n.node.kind === "matches") pattern = true;
     if (n.of === "expr" && n.node.kind === "member") {
       const m = n.node;
+      if (m.name === "now" && m.object.kind === "ident" && m.object.name === "performance") clocks++;
       if (BYTE_METHODS.includes(m.name) || (BYTE_STATICS.includes(m.name) && m.object.kind === "ident" && (m.object.name === "u8" || m.object.name === "Uint8Array"))) encoder = true;
     }
   });
@@ -858,7 +867,7 @@ function seenIn(written: Ref<Stmt[]>): Seen {
   for (const t of TYPED_ARRAY_NAMES) if (names.has(t)) typedArray = true;
   let declared = new Set<string>();
   for (const s of written) for (const n of declaredNames(s)) declared.add(n);
-  return { names, encoder, pattern, typedArray, zoned, declared, foreign: foreignShapes(written) };
+  return { names, encoder, pattern, typedArray, zoned, timing: performances > clocks, declared, foreign: foreignShapes(written) };
 }
 
 // The property name a member access, an object literal's key or an object type's member writes.

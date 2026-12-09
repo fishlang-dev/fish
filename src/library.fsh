@@ -1182,8 +1182,8 @@ export class Library<C extends Context> {
   }
 
   // `Date.now()` and `performance.now()`, unless a name of the program's hides `Date` or
-  // `performance`; their other members, but `Date.UTC`, aren't there yet. std's Date class, under its own name or
-  // the one it takes beside a program's own Date, is the clock's owner rather than a hiding name.
+  // `performance`; Date's other members, but `Date.UTC`, aren't there yet. std's Date class, under its own name or
+  // the one it takes beside a program's own Date, and std's performance, are the clock's owners rather than hiding names.
   /** @throws {CompileError} */
   clockOf(this: Mut<this>, callee: Ref<Expr>): "Date.now" | "performance.now" | undefined {
     if (callee.kind !== "member" || callee.object.kind !== "ident") return undefined;
@@ -1191,9 +1191,11 @@ export class Library<C extends Context> {
     const owner = std ? "Date" : callee.object.name;
     const declared = this.ctx.classes().get(owner);
     const hidden = declared !== undefined && !(owner === "Date" && this.ctx.view().arenas.classOf(declared).node.start >= STD_BASE);
-    if ((owner !== "Date" && owner !== "performance") || (!std && ((this.ctx.lookup(owner, undefined) !== undefined) || hidden || this.ctx.byName().has(owner) || this.ctx.byName().has(`const ${owner}`) || this.ctx.enums().has(owner)))) return undefined;
-    // std's Date has UTC and parse as static methods of its own.
-    if (owner === "Date" && (callee.name === "UTC" || callee.name === "parse")) return undefined;
+    const constant = this.ctx.byName().get(`const ${owner}`);
+    const ownConstant = constant !== undefined && !(owner === "performance" && this.ctx.view().arenas.bodyOf(constant).start >= STD_BASE);
+    if ((owner !== "Date" && owner !== "performance") || (!std && ((this.ctx.lookup(owner, undefined) !== undefined) || hidden || this.ctx.byName().has(owner) || ownConstant || this.ctx.enums().has(owner)))) return undefined;
+    // std's Date has UTC and parse as static methods of its own, and std's performance its marks and measures.
+    if ((owner === "Date" && (callee.name === "UTC" || callee.name === "parse")) || (owner === "performance" && callee.name !== "now")) return undefined;
     if (callee.name !== "now") throw new CompileError("E0801", `'${owner}.${callee.name}' isn't supported yet; '${owner}.now()' is`, callee.start, callee.end);
     return owner === "Date" ? "Date.now" : "performance.now";
   }
