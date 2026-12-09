@@ -640,6 +640,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           for (const j of [i, i + 1, ...more]) field(this, `%loop${j}`, j);
         }
         for (const i of this.inst(instance).frame!.awaits.values()) field(this, `%await${i}`, i);
+        for (const [e, i] of this.inst(instance).frame!.matches) {
+          field(this, `%match${i}`, i);
+          const gives = this.inst(instance).types.get(e);
+          if (gives !== undefined && gives !== "void" && gives !== "never") field(this, `%match${i + 1}`, i + 1);
+        }
+        for (const i of this.inst(instance).frame!.copies.values()) field(this, `%copy${i}`, i);
         const frameFields = this.tables.typing.rec(machine!).frame;
         for (let i: usize = 0; i < frameFields.length; i++) {
           if (frameFields[i]!.name === GIVEN_RETURN) field(this, "%given.return", i);

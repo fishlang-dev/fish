@@ -1048,17 +1048,21 @@ export class Statements<H extends CodegenHost> {
     let subject: string;
     let at: string | undefined;
     const owning = this.host.fresh(e.subject);
+    // A match whose arms pause keeps what lives across the pause in the frame.
+    const kept = this.host.resuming !== undefined ? this.host.cur().frame!.matches.get(e) : undefined;
     if (owning) {
       subject = this.host.value(e.subject, true);
-      at = this.host.alloca(this.host.llvm(type));
+      at = kept !== undefined ? `%match${kept}` : this.host.alloca(this.host.llvm(type));
       this.transfers().own(at, type);
       this.host.emit(`store ${this.host.llvm(type)} ${subject}, ptr ${at}`);
+      if (kept !== undefined) this.transfers().settle();
     } else {
       subject = this.host.value(e.subject, false);
       at = this.host.lendable(e.subject, false) && !this.host.cur().coercions.has(e.subject) && this.host.stored(e.subject) === type ? this.host.address(e.subject) : undefined;
     }
     const result = wanted ? this.host.cur().types.get(e) : undefined;
-    const slot = (result !== undefined ? this.host.alloca(this.host.llvm(result)) : undefined);
+    const keptSlot = kept !== undefined && result !== undefined && result !== "void" && result !== "never" ? `%match${kept + 1}` : undefined;
+    const slot = (result !== undefined ? (keptSlot ?? this.host.alloca(this.host.llvm(result))) : undefined);
     const end = this.host.label();
     // Many arms of string literals before any other are entered by the subject's hash, at the
     // first arm testing its string; any other hash goes to the first arm that isn't one.
@@ -1122,6 +1126,8 @@ export class Statements<H extends CodegenHost> {
     if (result === undefined || (slot === undefined || slot === "")) return undefined;
     const v = this.host.temp();
     this.host.emit(`${v} = load ${this.host.llvm(result)}, ptr ${slot}`);
+    // Taken out, so a drop of the frame doesn't drop it again.
+    if (slot === keptSlot) this.host.emit(`store ${this.host.llvm(result)} zeroinitializer, ptr ${slot}`);
     return v;
   }
 
@@ -1382,7 +1388,9 @@ export class Statements<H extends CodegenHost> {
       if (this.host.isRef(part2) && this.host.loc(local).type !== info.type) {
         let pointer = at;
         if ((pointer === undefined || pointer === "")) {
-          pointer = this.host.alloca(this.host.llvm(info.type));
+          // Across a pause in a coroutine, the copy lives in its frame.
+          const copy = this.host.resuming !== undefined ? this.host.cur().frame!.copies.get(local) : undefined;
+          pointer = copy !== undefined ? `%copy${copy}` : this.host.alloca(this.host.llvm(info.type));
           this.host.emit(`store ${this.host.llvm(info.type)} ${v}, ptr ${pointer}`);
         }
         const line = `store ptr ${pointer}, ptr ${this.slot(local)}`;

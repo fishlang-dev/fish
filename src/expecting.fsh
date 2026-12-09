@@ -17,6 +17,13 @@ import { BITWISE_OPERATORS, ONABORT, type Call, type Context, type Elements, LIT
 // What an expression is expected to be where it is written, and what it gives back there: number
 // literals adapted to the type they meet, closures and enum members typed from where they go, calls'
 // results and effects, `match`, `|>` and patterns.
+// Whether a value is a variable, `this`, or a field or an element reached from one.
+function rootedAtVariable(e: Ref<Expr>): boolean {
+  if (e.kind === "member") return rootedAtVariable(e.object);
+  if (e.kind === "index") return rootedAtVariable(e.object);
+  return e.kind === "ident" || e.kind === "this";
+}
+
 export class Expecting<C extends Context> {
   ctx: Mut<C>;
   // Above 0 while a pattern's later alternative is checked, whose names are the first's.
@@ -620,21 +627,32 @@ export class Expecting<C extends Context> {
     const instNow = tbNow.arenas.instanceOf(checkingNow);
     const owning = made(tbNow.typing, instNow.types, instNow.coercions, instNow.calls, instNow.copiesOut, tbNow.computed, tbNow.jsMembers, tbNow.jsStatics, tbNow.jsExports, tbNow.rewrites, cloneExpr(e.subject));
     let given: [Expr, Type][] = [];
-    for (const arm of e.arms) {
-      this.ctx.enterArm();
-      try {
-        this.pattern(arm.pattern, subject, !owning, arm.guard !== undefined);
-        if (arm.guard !== undefined) this.ctx.condition(arm.guard);
-        if (arm.body.kind === "block") {
-          let gives = this.ctx.block(arm.body, wanted);
-          while (gives.length > 0) given.push(gives.shift()!);
-        } else {
-          const body = cloneExpr(arm.body);
-          given.push([body, wanted ? this.ctx.value(arm.body) : this.ctx.result(arm.body)]);
+    // Its arms may stop where nothing else is pending, and its subject stays where it was read
+    // across the pause: a value it owns, or a place rooted at a variable.
+    const pausing = this.ctx.st.pausable.has(e) && (owning || rootedAtVariable(e.subject));
+    this.ctx.st.matching.push(pausing);
+    try {
+      for (const arm of e.arms) {
+        this.ctx.enterArm();
+        try {
+          this.pattern(arm.pattern, subject, !owning, arm.guard !== undefined);
+          if (arm.guard !== undefined) this.ctx.condition(arm.guard);
+          if (arm.body.kind === "block") {
+            let gives = this.ctx.block(arm.body, wanted);
+            while (gives.length > 0) given.push(gives.shift()!);
+          } else {
+            // An arm that is all an await or a match stops as such a statement would.
+            if (pausing && arm.body.kind === "unary" && arm.body.op === "await") this.ctx.awaiting(arm.body);
+            if (pausing && arm.body.kind === "match") this.ctx.st.pausable.addId(arm.body.id);
+            const body = cloneExpr(arm.body);
+            given.push([body, wanted ? this.ctx.value(arm.body) : this.ctx.result(arm.body)]);
+          }
+        } finally {
+          this.ctx.leaveArm();
         }
-      } finally {
-        this.ctx.leaveArm();
       }
+    } finally {
+      this.ctx.st.matching.pop();
     }
     let rows: Pattern[][] = [];
     for (const a of e.arms) if (a.guard === undefined) rows.push([clonePattern(a.pattern)]);

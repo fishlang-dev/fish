@@ -282,7 +282,7 @@ export type Instance = {
   // A generator's own type, which calling it gives, and where each variable and each
   // `for...of` loop's state lives in its frame.
   generator?: GeneratorType;
-  frame?: { locals: Map<LocalId, usize>; loops: NodeMap<Stmt, usize>; awaits: NodeMap<Expr, usize> };
+  frame?: { locals: Map<LocalId, usize>; loops: NodeMap<Stmt, usize>; awaits: NodeMap<Expr, usize>; matches: NodeMap<Expr, usize>; copies: Map<LocalId, usize> };
   // Each `for...of` over an `Iterable<T>` parameter standing for a class here, and the
   // `[Symbol.iterator]()` call it loops over instead. It isn't written into the body, which every
   // instance shares.
