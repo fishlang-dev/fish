@@ -93,3 +93,39 @@ function main() {
 function main() {
   zzqx();
 }
+// case: messages_interop_race_empty
+// error: error[E0305]: 'Promise.race' needs a Promise to wait for; an empty race never settles
+async function main() {
+  const r = await Promise.race([]);
+}
+// case: messages_interop_timer_args
+// error: error[E0504]: 'setTimeout' takes the function to run, then the milliseconds to wait
+async function main(): Promise<void> {
+  setTimeout();
+}
+// case: messages_interop_helper_count
+// error: error[E0504]: 'take' takes 1 argument, a count
+function* count(n: i64): Generator<i64> {
+  for (let i = 0; i < n; i++) yield i;
+}
+
+function main() {
+  console.log(count(3).take().toArray());
+}
+// case: messages_builtin_set_keys
+// error: error[E0504]: 'Object.keys' reads an object's fields, and a Set has none; use the Set's own 'keys()'
+function main() {
+  const s = new Set<string>();
+  console.log(Object.keys(s));
+}
+// case: messages_builtin_set_method
+// error: error[E0502]: 'Set' has no method 'frob' yet
+function main() {
+  const s = new Set<string>();
+  s.frob();
+}
+// case: messages_builtin_buffer_compare
+// error: error[E0504]: 'Buffer.compare' takes the two Buffers to compare
+function main() {
+  console.log(Buffer.compare(Buffer.from("a")));
+}

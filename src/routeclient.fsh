@@ -4,6 +4,7 @@
 // router, so hoisting makes it program-wide and the types its handlers name are in sight. A
 // route's types are those its handler writes, as the router reads them.
 import { ident, methodName } from "./client.fsh";
+import type { RouteRow } from "./compilation.fsh";
 import { CompileError } from "./diag.fsh";
 import { bodyOwner, ObjectClasses } from "./locals.fsh";
 import { nextId, nodeIdOf, renumberTypeNode, respanClassMember, Rewrites, someNode, walk, type AnyNode, type Ids } from "./nodes.fsh";
@@ -112,15 +113,7 @@ class RouterClients {
 
   // The clients of the routers `body` declares, made at its start.
   owner(this: Mut<this>, n: Ref<AnyNode>, body: Ref<Stmt[]>): void {
-    let routers: Declared[] = [];
-    for (const s of body) {
-      if (s.kind !== "let") continue;
-      for (const d of s.declarations) {
-        if (d.target.kind !== "ident" || d.init === undefined) continue;
-        const skip = routerMade(d.init!);
-        if (skip !== undefined) routers.push({ name: d.target.name, start: s.start, skip });
-      }
-    }
+    const routers = routersOf(body);
     if (routers.length === 0) return;
     let calls: Expr[] = [];
     walk({ of: "stmts", node: body }, (m) => {
@@ -141,7 +134,7 @@ class RouterClients {
         continue;
       }
       let routes: ClientRoute[] = [];
-      this.routesOf(router!, call.start, "", calls, routers, 0, routes);
+      this.routesOf(router!, call.start, calls, routers, routes);
       try {
         const made = this.clientClass(call, routes);
         if (made !== undefined) classes.push(made);
@@ -152,31 +145,18 @@ class RouterClients {
     if (classes.length > 0) this.c.startWith(n, classes);
   }
 
-  // The routes added to `router` before `before`, below `prefix`, each method and path once, the
-  // first standing for it as the first is the one that runs.
-  routesOf(this: Mut<this>, router: Ref<Declared>, before: usize, prefix: string, calls: Ref<Expr[]>, routers: Ref<Declared[]>, depth: usize, out: Mut<ClientRoute[]>): void {
-    for (const call of calls) {
-      if (call.start < router.start || call.start >= before || receiverOf(call) !== router.name) continue;
-      if (call.kind !== "call" || call.callee.kind !== "member") continue;
-      const verb = call.callee.name;
-      const n = call.args.length;
-      if (verb === "route" && n === 2) {
-        const child: Ref<Expr> = call.args[1]!;
-        const at = stringArg(call, 0);
-        if (at === undefined || child.kind !== "ident" || depth > 16) continue;
-        const mounted = declaredBefore(routers, child.name, call.start);
-        if (mounted !== undefined) this.routesOf(mounted!, call.start, `${prefix}/${at}`, calls, routers, depth + 1, out);
-        continue;
-      }
-      const added = (VERBS.includes(verb) || verb === "all") && n === 2;
-      if (!added && !(verb === "route" && n === 3)) continue;
-      const method = added ? verb : stringArg(call, 0)?.toLowerCase();
-      const path = stringArg(call, n - 2);
-      if (method === undefined || path === undefined || (method !== "all" && !VERBS.includes(method))) continue;
-      const route = this.typesOf(call.args[n - 1]!, router.skip);
+  // The routes added to `router` before `before`, each method and path once, the first standing
+  // for it as the first is the one that runs.
+  routesOf(this: Mut<this>, router: Ref<Declared>, before: usize, calls: Ref<Expr[]>, routers: Ref<Declared[]>, out: Mut<ClientRoute[]>): void {
+    let table: Added[] = [];
+    tableOf(router, before, calls, routers, 0, table);
+    for (const a of table) {
+      const call: Ref<Expr> = calls[a.call]!;
+      if (call.kind !== "call" || (a.method !== "all" && !VERBS.includes(a.method))) continue;
+      const route = this.typesOf(call.args[call.args.length - 1]!, router.skip);
       if (route === undefined) continue;
-      const at = templated(`${prefix}/${path}`);
-      for (const m of method === "all" ? VERBS : [method]) {
+      const at = templated(a.segments.join("/"));
+      for (const m of a.method === "all" ? VERBS : [a.method]) {
         if (out.some((r) => r.method === m && r.path === at.path)) continue;
         out.push({ method: m, path: at.path, params: at.params.clone(), body: route.body === undefined ? undefined : cloneTypeNode(route.body!), answer: route.answer === undefined ? undefined : cloneTypeNode(route.answer!), gives: route.gives });
       }
@@ -278,6 +258,187 @@ function declaredBefore(routers: Ref<Declared[]>, name: string, at: usize): Decl
   return found;
 }
 
+// The routers `body` declares, as `new Router()` or a StateRouter.
+function routersOf(body: Ref<Stmt[]>): Declared[] {
+  let routers: Declared[] = [];
+  for (const s of body) {
+    if (s.kind !== "let") continue;
+    for (const d of s.declarations) {
+      if (d.target.kind !== "ident" || d.init === undefined) continue;
+      const skip = routerMade(d.init!);
+      if (skip !== undefined) routers.push({ name: d.target.name, start: s.start, skip });
+    }
+  }
+  return routers;
+}
+
+// Each function body of the program, with the node it belongs to.
+function eachBody(program: Ref<Stmt[]>, each: (n: Ref<AnyNode>, body: Ref<Stmt[]>) => void): void {
+  walk({ of: "stmts", node: program }, (n) => {
+    if (!bodyOwner(n)) return;
+    if (n.of === "stmt" && n.node.kind === "function" && n.node.body !== undefined) each(n, n.node.body!);
+    else if (n.of === "func" && n.node.body !== undefined) each(n, n.node.body!);
+    else if (n.of === "expr" && n.node.kind === "arrow" && Array.isArray(n.node.body)) each(n, n.node.body);
+    else if (n.of === "expr" && n.node.kind === "function") each(n, n.node.body);
+    else if (n.of === "classMember" && (n.node.kind === "method" || n.node.kind === "constructor" || n.node.kind === "get" || n.node.kind === "set") && n.node.body !== undefined) each(n, n.node.body!);
+  });
+}
+
+// A route a router's table holds: its method as written, in lower case and `all` for every method,
+// its path's segments as std's Router splits them, and the index of the call adding it.
+type Added = { method: string; segments: string[]; call: usize };
+
+function segmentsOf(path: string): string[] {
+  return (path.startsWith("/") ? path : `/${path}`).split("/");
+}
+
+// The routes `router`'s table holds once the calls before `before` have run, in the order they
+// are tried, added and mounted as std's Router does: a mounted router's routes are those it held
+// when it was mounted, under the prefix. Only a route whose method and path are strings is held.
+function tableOf(router: Ref<Declared>, before: usize, calls: Ref<Expr[]>, routers: Ref<Declared[]>, depth: usize, out: Mut<Added[]>): void {
+  for (let i: usize = 0; i < calls.length; i++) {
+    const call: Ref<Expr> = calls[i]!;
+    if (call.start < router.start || call.start >= before || receiverOf(call) !== router.name) continue;
+    if (call.kind !== "call" || call.callee.kind !== "member") continue;
+    const verb = call.callee.name;
+    const n = call.args.length;
+    if (verb === "route" && n === 2) {
+      const child: Ref<Expr> = call.args[1]!;
+      const at = stringArg(call, 0);
+      if (at === undefined || child.kind !== "ident" || depth > 16) continue;
+      const mounted = declaredBefore(routers, child.name, call.start);
+      if (mounted === undefined) continue;
+      let inner: Added[] = [];
+      tableOf(mounted!, call.start, calls, routers, depth + 1, inner);
+      let base = segmentsOf(at!);
+      if (base.length > 1 && base[base.length - 1]! === "") base.pop();
+      for (const r of inner) out.push({ method: r.method, segments: r.segments.length === 2 && r.segments[1]! === "" && base.length > 1 ? base.clone() : base.concat(r.segments.slice(1)), call: r.call });
+      continue;
+    }
+    const added = (VERBS.includes(verb) || verb === "all") && n === 2;
+    if (!added && !(verb === "route" && n === 3)) continue;
+    const method = added ? verb : stringArg(call, 0)?.toLowerCase();
+    const path = stringArg(call, n - 2);
+    if (method !== undefined && path !== undefined) out.push({ method: method!, segments: segmentsOf(path!), call: i });
+  }
+}
+
+// Whether every request a route for method `b` takes, one for `a` takes: GET's take HEAD's too.
+function methodCovers(a: string, b: string): boolean {
+  return a === "all" || a === b || (a === "get" && b === "head");
+}
+
+// Whether a path's last segment is a '*' taking the rest of the path.
+function restOf(s: Ref<string[]>): boolean {
+  return s.length > 1 && s[s.length - 1]! === "*";
+}
+
+// Whether every segment `b` matches, `a` matches: a ':param' matches any segment but an empty one.
+function segmentCovers(a: string, b: string): boolean {
+  if (a.startsWith(":")) return b.startsWith(":") || b !== "";
+  return !b.startsWith(":") && a === b;
+}
+
+function segmentsMeet(a: string, b: string): boolean {
+  if (a.startsWith(":")) return b.startsWith(":") || b !== "";
+  if (b.startsWith(":")) return a !== "";
+  return a === b;
+}
+
+// Whether every path `b` matches, `a` matches.
+function pathCovers(a: Ref<string[]>, b: Ref<string[]>): boolean {
+  const ar = restOf(a);
+  const fa = ar ? a.length - 1 : a.length;
+  const fb = restOf(b) ? b.length - 1 : b.length;
+  if (ar ? fb < fa : restOf(b) || fa !== fb) return false;
+  for (let i: usize = 0; i < fa; i++) if (!segmentCovers(a[i]!, b[i]!)) return false;
+  return true;
+}
+
+// Whether some path matches both `a` and `b`.
+function pathsMeet(a: Ref<string[]>, b: Ref<string[]>): boolean {
+  const ar = restOf(a);
+  const br = restOf(b);
+  const fa = ar ? a.length - 1 : a.length;
+  const fb = br ? b.length - 1 : b.length;
+  if (ar ? !br && fb < fa : br ? fa < fb : fa !== fb) return false;
+  const n = fa < fb ? fa : fb;
+  for (let i: usize = 0; i < n; i++) if (!segmentsMeet(a[i]!, b[i]!)) return false;
+  return true;
+}
+
+function routeText(a: Ref<Added>): string {
+  const path = a.segments.join("/");
+  return `${a.method === "all" ? "ALL" : a.method.toUpperCase()} ${path === "" ? "/" : path}`;
+}
+
+// The first route of `table` meeting one tried before it where only order decides which runs: one
+// whose every request the earlier takes, so it never runs, or one where neither takes every
+// request of the other. An earlier route taking only some of a later's requests is how a
+// specific route comes before a general one.
+function conflictIn(table: Ref<Added[]>, calls: Ref<Expr[]>): CompileError | undefined {
+  for (let j: usize = 1; j < table.length; j++) {
+    const b: Ref<Added> = table[j]!;
+    for (let i: usize = 0; i < j; i++) {
+      const a: Ref<Added> = table[i]!;
+      if (!methodCovers(a.method, b.method) && !methodCovers(b.method, a.method)) continue;
+      if (!pathsMeet(a.segments, b.segments)) continue;
+      const earlier: Ref<Expr> = calls[a.call]!;
+      const later: Ref<Expr> = calls[b.call]!;
+      if (methodCovers(a.method, b.method) && pathCovers(a.segments, b.segments)) return new CompileError("E0513", `this route never runs: the route for '${routeText(a)}' is tried first and takes every request it would; add the more specific route first`, later.start, later.end, { message: "the route taking its requests", start: earlier.start, end: earlier.end });
+      if (methodCovers(b.method, a.method) && pathCovers(b.segments, a.segments)) continue;
+      return new CompileError("E0513", `this route and the route for '${routeText(a)}' tried before it both take some requests, and neither takes every request of the other, so only their order decides which runs; change a path so one takes all of the other's requests and add that one last, or so they share none`, later.start, later.end, { message: "the route tried first", start: earlier.start, end: earlier.end });
+    }
+  }
+  return undefined;
+}
+
+// Whether a call mounts `router` in another router.
+function mountedIn(calls: Ref<Expr[]>, router: Ref<Declared>): boolean {
+  for (const c of calls) {
+    if (c.kind !== "call" || c.callee.kind !== "member" || c.callee.name !== "route" || c.args.length !== 2 || c.start < router.start) continue;
+    const child: Ref<Expr> = c.args[1]!;
+    if (child.kind === "ident" && child.name === router.name) return true;
+  }
+  return false;
+}
+
+// The routes of each router a body declares and mounts in no other, in the order they are tried.
+// A route that never runs, or that meets another with neither the more specific, is refused.
+// ponytail: only calls written as statements straight in the declaring body are read, so a route
+// added in a branch, a loop or a helper is neither listed nor compared; follow control flow if
+// programs build their tables that way.
+/** @throws {CompileError} */
+export function routeTables(program: Ref<Stmt[]>): RouteRow[] {
+  let rows: RouteRow[] = [];
+  let found: CompileError[] = [];
+  eachBody(program, (_n, body) => {
+    if (found.length > 0) return;
+    const routers = routersOf(body);
+    if (routers.length === 0) return;
+    let calls: Expr[] = [];
+    for (const s of body) if (s.kind === "expr" && receiverOf(s.expr) !== undefined) calls.push(cloneExpr(s.expr));
+    const end = body[body.length - 1]!.end;
+    for (const r of routers) {
+      let table: Added[] = [];
+      tableOf(r, end, calls, routers, 0, table);
+      const clash = conflictIn(table, calls);
+      if (clash !== undefined) {
+        found.push(clash!);
+        return;
+      }
+      if (mountedIn(calls, r)) continue;
+      for (const a of table) {
+        const call: Ref<Expr> = calls[a.call]!;
+        const path = a.segments.join("/");
+        rows.push({ router: r.name, method: a.method === "all" ? "ALL" : a.method.toUpperCase(), path: path === "" ? "/" : path, start: call.start, end: call.end });
+      }
+    }
+  });
+  if (found.length > 0) throw found.shift()!;
+  return rows;
+}
+
 // Each `client<typeof router>(baseUrl)` made an instance of its router's client class. A program
 // declaring its own `client` keeps it.
 /** @throws {CompileError} */
@@ -286,14 +447,7 @@ export function lowerRouterClients(ids: Mut<Ids>, program: Stmt[]): Stmt[] {
   if (!any || program.some((s) => declaresClient(s))) return program;
   let l = new RouterClients(ids.last);
   l.declarations(program);
-  walk({ of: "stmts", node: program }, (n) => {
-    if (!bodyOwner(n)) return;
-    if (n.of === "stmt" && n.node.kind === "function" && n.node.body !== undefined) l.owner(n, n.node.body!);
-    else if (n.of === "func" && n.node.body !== undefined) l.owner(n, n.node.body!);
-    else if (n.of === "expr" && n.node.kind === "arrow" && Array.isArray(n.node.body)) l.owner(n, n.node.body);
-    else if (n.of === "expr" && n.node.kind === "function") l.owner(n, n.node.body);
-    else if (n.of === "classMember" && (n.node.kind === "method" || n.node.kind === "constructor" || n.node.kind === "get" || n.node.kind === "set") && n.node.body !== undefined) l.owner(n, n.node.body!);
-  });
+  eachBody(program, (n, body) => l.owner(n, body));
   if (l.errors.length > 0) throw l.errors.shift()!;
   walk({ of: "stmts", node: program }, (n) => {
     if (n.of !== "expr" || l.errors.length > 0) return;

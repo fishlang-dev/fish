@@ -860,8 +860,8 @@ async function main(): Promise<void> {
   let app = new Router();
   app.get("/users", async (_req) => new Response("list"));
   app.post("/users", async (_req) => new Response("made", { status: 201 }));
+  app.patch("/items/3", async (_req) => new Response("patched three"));
   app.patch("/items/:id", async (_req) => new Response("patched"));
-  app.patch("/items/:n", async (_req) => new Response("patched again"));
   app.route("OPTIONS", "/custom", async (_req) => new Response("own options"));
   app.get("/custom", async (_req) => new Response("custom"));
   app.all("/any", async (_req) => new Response("any"));
@@ -1137,4 +1137,84 @@ async function main(): Promise<void> {
   state.put("/x", async (_req, _n) => new Response("x"));
   const listed = state.routes();
   console.log(listed.length, listed[0].method, listed[0].path);
+}
+// case: router_route_shadowed
+// error: this route never runs: the route for 'GET /users/:id' is tried first and takes every request it would
+// The first route matching a request runs, so one after a route taking all its requests never does.
+function main() {
+  let app = new Router();
+  app.get("/users/:id", async (_req) => new Response("user"));
+  app.get("/users/me", async (_req) => new Response("me"));
+}
+// case: router_route_repeated
+// error: this route never runs: the route for 'POST /items' is tried first
+function main() {
+  let app = new Router();
+  app.post("/items", async (_req) => new Response("made"));
+  app.route("post", "/items", async (_req) => new Response("made again"));
+}
+// case: router_route_head_after_get
+// error: this route never runs: the route for 'GET /a' is tried first
+// A GET route answers HEAD requests too.
+function main() {
+  let app = new Router();
+  app.get("/a", async (_req) => new Response("a"));
+  app.route("HEAD", "/a", async (_req) => new Response(null));
+}
+// case: router_route_shadowed_all
+// error: this route never runs: the route for 'ALL /files/*' is tried first
+function main() {
+  let app = new Router();
+  app.all("/files/*", async (_req) => new Response("any file"));
+  app.delete("/files/a/b", async (_req) => new Response("gone"));
+}
+// case: router_route_shadowed_mounted
+// error: this route never runs: the route for 'GET /api/x' is tried first
+// A mounted router's routes join the table at the mount, under its prefix.
+function main() {
+  let api = new Router();
+  api.get("/x", async (_req) => new Response("x"));
+  let app = new Router();
+  app.route("/api", api);
+  app.get("/api/x", async (_req) => new Response("parent x"));
+}
+// case: router_route_ambiguous
+// error: this route and the route for 'GET /users/:id' tried before it both take some requests, and neither takes every request of the other
+// '/users/me' matches both, and neither path is the more specific.
+function main() {
+  let app = new Router();
+  app.get("/users/:id", async (_req) => new Response("user"));
+  app.get("/:kind/me", async (_req) => new Response("me"));
+}
+// case: router_route_ambiguous_methods
+// error: this route and the route for 'GET /users/:id' tried before it both take some requests
+// The first is the more specific in method and the second in path.
+function main() {
+  let app = new Router();
+  app.get("/users/:id", async (_req) => new Response("user"));
+  app.all("/users/me", async (_req) => new Response("me"));
+}
+// case: router_route_specific_first
+// expect: GET /users/me me
+// expect: GET /users/7 user 7
+// expect: GET /users/ any
+// expect: PUT /users/7 put 7
+// expect: GET /other/x any
+// A route taking only some of a later route's requests comes first, as specific before general.
+async function show(app: Ref<Router>, method: string, path: string): Promise<void> {
+  const res = await app.handle(new Request("http://h" + path, { method: method }));
+  console.log(method, path, (await res.text()).trim());
+}
+
+async function main(): Promise<void> {
+  let app = new Router();
+  app.get("/users/me", async (_req) => new Response("me"));
+  app.get("/users/:id", async (req) => new Response("user " + req.param("id")));
+  app.put("/users/:id", async (req) => new Response("put " + req.param("id")));
+  app.all("/*", async (_req) => new Response("any"));
+  await show(app, "GET", "/users/me");
+  await show(app, "GET", "/users/7");
+  await show(app, "GET", "/users/");
+  await show(app, "PUT", "/users/7");
+  await show(app, "GET", "/other/x");
 }

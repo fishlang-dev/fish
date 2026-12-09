@@ -1390,8 +1390,8 @@ export function typedElement(typing: Ref<Typing>, element: Type): string {
 }
 
 /** @throws {CompileError} */
-export function bufferArity(e: Ref<Call>, least: usize, most: usize, usage: string): void {
-  if (e.args.length < least || e.args.length > most) throw new CompileError("E0504", usage, e.start, e.end);
+export function bufferArity(e: Ref<Call>, least: usize, most: usize, key: string, args: string[] = []): void {
+  if (e.args.length < least || e.args.length > most) throw catalogued("E0504", key, args, e.start, e.end);
 }
 
 // Literals, and unions of them, are written as their values.

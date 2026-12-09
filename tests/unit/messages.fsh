@@ -64,6 +64,29 @@ test("expectation, receiver and call messages choose between whole messages", ()
   same(message("expr.rcAwaitRead", ["read"]), "an Rc's 'read' callback can't 'await': the value stays marked as read until the callback returns, and code running meanwhile would find it so; finish the read, then await", "an Rc's read");
 });
 
+test("JS interop messages choose between whole messages", () => {
+  same(message("expr.handlerStateParams", ["3"]), "a route's handler takes the request, the router's state and, to have its body read as JSON, a parameter of the body's type, not 3 parameters", "a handler with the router's state");
+  same(message("expr.socketHostConnectArgs", ["TcpStream.connect", "TcpStream", "connect"]), "'TcpStream.connect' takes a host address and a port, like 'TcpStream.connect(\"127.0.0.1\", 8080)', and may take an AbortSignal", "a connect taking a signal");
+  same(message("expr.spawnFunctionShared", ["spawnBlocking", "Rc<i64>"]), "'spawnBlocking' runs this function on another thread, so it must own everything it uses; it holds a 'Rc<i64>', which counts its owners without atomics, so only one thread may use it; use a 'shared' value instead", "a function holding an Rc");
+  same(message("expr.jsReadPromise", ["done", "Job"]), "reading property 'done' of 'Job' isn't supported yet: it holds a Promise, which Fish can give JS but not read back", "a Promise property");
+  same(message("expr.jsTakes", ["send", "Socket", "Rc<i64>", "why"]), "'send' of 'Socket' takes a 'Rc<i64>', which can't cross between Fish and JS yet: why", "a parameter that can't cross");
+  same(message("expr.raceEmpty", ["race"]), "'Promise.race' needs a Promise to wait for; an empty race never settles", "an empty race");
+  same(message("expr.helperPassesAcc", ["reduce"]), "'reduce' passes its callback the accumulator, the value and its index", "a reduce's callback");
+  same(message("expr.jsonClass", ["User", "read from", "User"]), "values of type 'User' can't be read from JSON: a class is read from JSON when it has '@derive(Json)', which 'User' doesn't", "a class without Json");
+});
+
+test("builtin messages choose between whole messages", () => {
+  same(message("expr.staticAlwaysThere", ["Map", "groupBy"]), "'Map' is always there, so 'Map.groupBy' is called without '?.'", "a static called with '?.'");
+  same(message("expr.bigWrapInteger", ["asIntN", "i64"]), "'BigInt.asIntN' wraps a bigint, not 'i64'; make one with 'BigInt(x)'", "an integer to wrap");
+  same(message("expr.objectReadSet", ["keys"]), "'Object.keys' reads an object's fields, and a Set has none; use the Set's own 'keys()'", "a Set's keys");
+  same(message("expr.inPlaceOption", ["add", "Atomic"]), "'add' works on the 'Atomic' where it lives, so call it on a variable or a field; narrow the Option with a check like 'if (x !== null)' instead of '!'", "an Atomic through '!'");
+  same(message("expr.mapForEachPasses", ["forEach"]), "'forEach' passes its callback each value and its key; JavaScript's last argument, the collection, isn't passed, since it is already borrowed", "a Map's forEach");
+  same(message("expr.tcpStreamNoMethod", ["TcpStream", "close"]), "'TcpStream' has no method 'close'; it has 'read', 'write', 'shutdown', 'clone', 'localAddr', 'peerAddr', 'setNoDelay', 'setKeepAlive', 'setReadTimeout' and 'setWriteTimeout', and dropping it closes it", "a TcpStream's methods");
+  same(message("expr.noArgsOrSignal", ["receive"]), "'receive' takes no arguments, and may take an AbortSignal", "a wait without arguments");
+  same(message("expr.newMapFrom", ["i64"]), "'new Map' takes an array of key and value pairs, as in 'new Map([[\"a\", 1]])', not 'i64'", "a Map from a number");
+  same(message("expr.bufferAllocArgs", ["allocUnsafe"]), "'Buffer.allocUnsafe' takes a size and an optional number to fill it with", "a Buffer's alloc");
+});
+
 test("every catalog's messages are English's, with the same arguments", () => {
   for (const [lang, catalog] of Object.entries(CATALOGS)) {
     for (const [key, text] of Object.entries(catalog)) {

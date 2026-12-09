@@ -1311,7 +1311,7 @@ export class Library<C extends Context> {
     if (e.typeArgs.length > 0) throw new CompileError("E0106", `${what} takes no type arguments`, e.start, e.end);
     this.builtins().refuseSpread(args);
     if (callee.name === "from") {
-      bufferArity(e, 1, 2, "'Buffer.from' takes a string and an optional encoding, or the bytes to copy");
+      bufferArity(e, 1, 2, "expr.bufferFromArgs");
       const source: Ref<Expr> = args[0]!;
       const t = this.ctx.value(source);
       this.ctx.exprsState.once.add(source.id);
@@ -1326,21 +1326,21 @@ export class Library<C extends Context> {
       return { type: this.coercion().typedAs(e, made, typed), what };
     }
     if (callee.name === "alloc" || callee.name === "allocUnsafe") {
-      bufferArity(e, 1, 2, `${what} takes a size and an optional number to fill it with`);
+      bufferArity(e, 1, 2, "expr.bufferAllocArgs", [callee.name]);
       const fill = args.length > 1 ? this.builtins().arrayLength(args[1]!, false) : this.coercion().intAt(0n, at);
       const size = this.builtins().arrayLength(args[0]!, true);
       const call = this.builtins().typedCall("array buffer alloc", [size, fill], at);
       return { type: this.coercion().typedAs(e, call, typed), what };
     }
     if (callee.name === "concat") {
-      bufferArity(e, 1, 2, "'Buffer.concat' takes an array of Buffers and an optional total length");
+      bufferArity(e, 1, 2, "expr.bufferConcatArgs");
       const total = args.length > 1 ? this.builtins().arrayLength(args[1]!, false) : this.coercion().intAt(-1n, at);
       const call = this.builtins().typedCall("array buffer concat", [cloneExpr(args[0]!), total], at);
       return { type: this.coercion().typedAs(e, call, typed), what };
     }
     let call: Expr;
     if (callee.name === "byteLength") {
-      bufferArity(e, 1, 2, "'Buffer.byteLength' takes a string, and an optional encoding");
+      bufferArity(e, 1, 2, "expr.bufferByteLengthArgs");
       const source: Ref<Expr> = args[0]!;
       const t = this.ctx.value(source);
       this.ctx.exprsState.once.add(source.id);
@@ -1349,7 +1349,7 @@ export class Library<C extends Context> {
       if (encoding !== undefined && !(encoding.kind === "string" && (encoding.value === "utf8" || encoding.value === "utf-8"))) throw new CompileError("E0504", "'Buffer.byteLength' counts UTF-8 here; leave the encoding out, or take the length of 'Buffer.from(s, encoding)'", encoding.start, encoding.end);
       call = isArray(this.typing(), held) ? { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(source), name: "length", optional: false, ...at } : this.builtins().typedCall("array buffer byte length", [cloneExpr(source)], at);
     } else if (callee.name === "compare") {
-      bufferArity(e, 2, 2, "'Buffer.compare' takes the two Buffers to compare");
+      bufferArity(e, 2, 2, "expr.bufferCompareArgs");
       call = this.builtins().typedCall("array buffer compare", [cloneExpr(args[0]!), cloneExpr(args[1]!)], at);
     } else throw new CompileError("E0801", `${what} isn't supported yet; Buffer has ${BUFFER_STATICS.join(", ")}`, callee.start, callee.end);
     const made = this.expecting().become(e, call);
