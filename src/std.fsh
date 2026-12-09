@@ -356,6 +356,10 @@ export const STD_MODULES: Record<string, string> = {
   // Load tests as k6 runs them, imported as std:load and driven by `fishc load`: virtual users,
   // ramping stages, checks and iteration latency by percentile.
   load: readText("src/std/modules/load.fsh"),
+  // Images, imported as std:image: JPEG, PNG and WebP decoded to RGBA and encoded from it over the
+  // system's libjpeg-turbo, libpng and libwebp, which link in only when a program calls these, with
+  // resizing and cropping.
+  image: readText("src/std/modules/image.fsh"),
   // Live snapshot of active async tasks, imported as std:inspect.
   inspect: readText("src/std/modules/inspect.fsh"),
   // Deterministic simulation controls, imported as std:sim. Active when FISH_SIM_SEED is set.
@@ -387,7 +391,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "graphql", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "faults", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "site", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "cassette", "jobs", "collections", "crdt", "load"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "graphql", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "faults", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "site", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "cassette", "jobs", "collections", "crdt", "load", "image"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
