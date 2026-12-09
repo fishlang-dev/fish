@@ -2650,7 +2650,7 @@ function main() {
 // error: spreads of owned values into arrays of references are not supported
 // case: ref_arrays_spread_bad_push_many
 class B { s: string; constructor(s: string) { this.s = s; } }
-function eat(_b: B) {}
+export function eat(_b: B) {}
 function main() {
   let b1 = new B("a");
   let rs: Ref<B>[] = [b1];
@@ -2659,7 +2659,7 @@ function main() {
   eat(b1);
   console.log(out[0].s);
 }
-// error: cannot move 'b1'
+// error: cannot move 'b1' while 'out' borrows 'b1' and is used later
 // case: ref_arrays_spread_bad_push_spread
 class B { s: string; constructor(s: string) { this.s = s; } }
 export function eat(_b: B) {}

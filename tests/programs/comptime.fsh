@@ -527,7 +527,7 @@ function main() {
   console.log(table(3), table(4));
 }
 // case: comptime_param_closure_value
-// error: generic functions with comptime parameters used as values are not supported yet
+// error: functions with comptime parameters used as values are not supported yet
 // A closure with a comptime parameter has an instance per value, so no one function to pass.
 function apply(f: (n: i64) => i64): i64 { return f(1); }
 function main() { console.log(apply((comptime n: i64) => n)); }

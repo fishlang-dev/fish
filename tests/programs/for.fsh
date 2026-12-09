@@ -63,7 +63,7 @@ function main() {
 }
 // error: 'for...of' needs an array, a Map, a Set, a string, a generator or an iterable class, not 'i64'
 // case: for_of_pattern_array
-// error: only tuples, like '[i64, string]', can be destructured so far, not 'i64[]'
+// expect: 1 2
 function main() { const grid: i64[][] = [[1, 2]]; for (const [a, b] of grid) console.log(a, b); }
 // case: for_of_pattern_default
 // expect: 1

@@ -292,7 +292,7 @@ function main() {
 // expect: a,bc,d,e bc
 // expect: 1,2,3
 // case: array_concat_wrong_value
-// error: 'concat' takes arrays and single values of the element type, 'i64'
+// error: type '"a"' is not assignable to type 'i64'
 function main() { const xs = [1]; console.log(xs.concat("a").length); }
 // case: array_const
 function main() {
