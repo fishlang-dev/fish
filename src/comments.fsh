@@ -86,7 +86,7 @@ const bodyFields = new Set(["body", "then", "else", "block", "handler", "finaliz
 // empty member list, which the walk doesn't give, goes.
 const beforeMembers = new Set(["decorators", "typeParams", "extends", "implements"]);
 
-function spanOf(n: Ref<AnyNode>): [usize, usize] {
+export function spanOf(n: Ref<AnyNode>): [usize, usize] {
   switch (n.of) {
     case "typeNode": return [n.node.start, n.node.end];
     case "expr": return [n.node.start, n.node.end];
