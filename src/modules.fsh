@@ -17,7 +17,7 @@ import { CRYPTO, CRYPTO_OPENSSL_NAMES, ENGINE_HOOK, STD, STD_MODULES, STD_ONLY, 
 import { editionOf, refuseCompat } from "./migrate.fsh";
 import { lowerRcEdition } from "./refcounted.fsh";
 import { lowerZod } from "./zod.fsh";
-import { copied, importNamespaces, lowerNamespaces, memberPath, shownPath, type Spaces as Namespaces } from "./namespaces.fsh";
+import { copied, importNamespaces, lowerNamespaces, memberPath, reexportSpaces, shownPath, type Reexported, type Spaces as Namespaces } from "./namespaces.fsh";
 import { Edits, isEncoding, namesOf, renameIn, scopedWalk, type Scoping } from "./scoping.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { dup, forEachChild, nextId, someNode, nodeIdOf, NodeMap, Rewrites, shiftSpansStmt, shiftSpansStmts, walk, walkWhile, type AnyNode, type Ids } from "./nodes.fsh";
@@ -232,6 +232,19 @@ class Loader {
       // The map holds a copy of the statement it is keyed by, as only its id is read.
       targets.set(cloneStmt(s), target);
     }
+    if (!std) {
+      let spaces: Namespaces = this.modules[index]!.spaces !== undefined ? copied(this.modules[index]!.spaces!) : new Map<string, { members: Set<string>; exported: Set<string> }>();
+      const taken = exportedHere(statements, spaces);
+      const reexported = reexportSpaces(cx.ids, statements, taken, (s) => this.reexportsOf(targets, s));
+      if (reexported !== undefined) {
+        for (const [path, space] of reexported) {
+          for (const m of space.members) cx.names.madeUp.set(memberPath(path, m), `'${shownPath(memberPath(path, m))}'`);
+          spaces.set(path, { members: new Set<string>([...space.members]), exported: new Set<string>([...space.exported]) });
+        }
+        this.modules[index]!.spaces = spaces;
+        this.modules[index]!.spaced = true;
+      }
+    }
     if (!std && importNamespaces(cx.ids, statements, (s) => this.spacesOf(targets, s))) this.modules[index]!.spaced = true;
     let globals = new Map<string, Module>();
     for (const name of globalsIn(statements)) {
@@ -253,6 +266,35 @@ class Loader {
     this.modules[index]!.targets = targets;
     this.modules[index]!.globals = globals;
     return handleOf(this.modules[index]!);
+  }
+
+  // What the Fish file an `export * as ns` names exports, through its own `export *`s; undefined
+  // for a std module, package or crate, which a re-export can't name this way yet.
+  reexportsOf(this: Ref<this>, targets: Ref<Targets>, s: Ref<Stmt>): Reexported | undefined {
+    const target = targets.get(s);
+    if (target === undefined || /^[a-z]+:/.test(target.path)) return undefined;
+    let names = new Set<string>();
+    let out: Reexported = { names: [], spaces: new Map<string, { members: Set<string>; exported: Set<string> }>() };
+    this.gather(target.path, true, names, out, new Set<string>());
+    for (const name of names) out.names.push(name);
+    return out;
+  }
+
+  // The names and namespaces the module at `path` exports into `out`; an `export *` leaves out
+  // the default, as TypeScript's does.
+  gather(this: Ref<this>, path: string, top: boolean, names: Mut<Set<string>>, out: Mut<Reexported>, seen: Mut<Set<string>>): void {
+    if (seen.has(path)) return;
+    seen.add(path);
+    const m = this.modules.find((m) => m.path === path);
+    if (m === undefined) return;
+    for (const name of exportNames(m)) if (top || name !== "default") names.add(name);
+    if (top && m.statements.some((s) => s.kind === "exportDefault")) names.add("default");
+    if (m.spaces !== undefined) for (const [p, space] of m.spaces!) out.spaces.set(p, { members: new Set<string>([...space.members]), exported: new Set<string>([...space.exported]) });
+    for (const s of m.statements) {
+      if (s.kind !== "exportAll" || s.alias !== undefined) continue;
+      const t = m.targets.get(s);
+      if (t !== undefined) this.gather(t.path, false, names, out, seen);
+    }
   }
 
   // The namespaces the file an import names exports.
@@ -1302,6 +1344,17 @@ function declareIn(l: Mut<Linked>, s: Stmt, entry: boolean, library: boolean): v
   for (const name of names) {
     if (!l.own.has(name)) l.own.set(name, { name, unique: name, fixed, file: l.index });
   }
+}
+
+// The names a file's own statements export, its exported namespaces included.
+function exportedHere(statements: Ref<Stmt[]>, spaces: Ref<Namespaces>): Set<string> {
+  let out = new Set<string>();
+  for (const s of statements) {
+    if (s.kind === "export") for (const n of exportedNames(s)) out.add(n.split("::")[0]!);
+    else if (s.kind === "exportNamed") for (const sp of s.specifiers) out.add(sp.alias !== undefined ? sp.alias : sp.name);
+  }
+  for (const path of spaces.keys()) out.add(path.split("::")[0]!);
+  return out;
 }
 
 // A declaration with an `export` or `declare` before it taken off.
