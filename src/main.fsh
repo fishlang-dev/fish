@@ -35,6 +35,7 @@ import { browserFiles, loader } from "./wasi.fsh";
 import { zipped } from "./serverless.fsh";
 import { type Excluded, fishFiles, formatPaths, formatStdin, rewrite } from "./fmt.fsh";
 import { EXERCISES, exerciseText, FOLDER } from "./learn.fsh";
+import { derivedOf, describe, hostOs, learnRun, profileFor, type Allowed, type SandboxOs } from "./sandbox.fsh";
 import { commandNamed, completionScript, helpOf, overview, usageOf, VERSION } from "./commands.fsh";
 import { documented, indexPage, modulePage, pageName, type Documented } from "./docs.fsh";
 import { displayFixPath, fixProgram } from "./fix.fsh";
@@ -3321,6 +3322,44 @@ function expandReport(file: string): never {
   return process.exit(0);
 }
 
+// `fishc sandbox`: the profile allowing what the program at `args[0]` uses, from its source or with
+// `learn` from a run of the built program with the rest of `args`, written to `out` or printed.
+function sandboxReport(args: string[], learn: boolean, osName: string | undefined, out: string | undefined): never {
+  if (osName !== undefined && osName !== "macos" && osName !== "linux") fail(`fishc sandbox: --os takes macos or linux, not '${osName!}'`);
+  const os: SandboxOs = osName === "macos" ? "macos" : osName === "linux" ? "linux" : hostOs();
+  const file = args[0]!;
+  let allowed: Allowed = { capabilities: new Map(), reads: [], writes: [], learned: false, program: "" };
+  let status: i64 = 0;
+  let src = "";
+  try {
+    if (learn) {
+      const ran = learnRun(args, os);
+      allowed = ran.allowed;
+      status = ran.status;
+    } else {
+      if (!file.endsWith(".fsh")) fail(`fishc sandbox: '${file}' isn't a .fsh file; to learn from a built program, give --learn -- <program>`);
+      if (!existsSync(file)) fail(`fishc sandbox: '${file}' doesn't exist`);
+      src = readFileSync(file, "utf8");
+      allowed = derivedOf(cachedSession(), file, src);
+    }
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, file, src));
+    else console.error(`fishc sandbox: ${(e as { message: string }).message}`);
+    process.exit(1);
+  }
+  const profile = profileFor(allowed, os);
+  if (out === undefined) process.stdout.write(profile);
+  else {
+    try {
+      writeFileSync(out!, profile);
+    } catch (e) {
+      fail(`fishc sandbox: can't write '${out!}': ${e.message}`);
+    }
+  }
+  console.error(`fishc sandbox: ${learn ? `the run exited ${status}; ` : ""}allowed ${describe(allowed)}`);
+  return process.exit(0);
+}
+
 // `fishc type`: the type and declaration at `where`, a `<file.fsh>:<line>:<col>` position.
 function typeReport(where: string): never {
   const m = /^(.+\.fsh):(\d+):(\d+)$/.exec(where);
@@ -3825,6 +3864,8 @@ async function main(): Promise<void> {
           "show-output": { type: "boolean" },
           flag: { type: "string", multiple: true },
           package: { type: "string", short: "p" },
+          learn: { type: "boolean" },
+          os: { type: "string" },
         },
       });
     } catch (e) {
@@ -3983,6 +4024,10 @@ async function main(): Promise<void> {
   if (command === "allocs") {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "top" && k !== "json")) fail(usageOf("allocs"));
     allocsReport(named!, values.release === true, values.top, values.json === true);
+  }
+  if (command === "sandbox") {
+    if (flags.some((k) => k !== "panic" && k !== "out" && k !== "learn" && k !== "os") || positionals.length < 2 || (values.learn !== true && positionals.length !== 2)) fail(usageOf("sandbox"));
+    sandboxReport(positionals.slice(1), values.learn === true, values.os, values.out);
   }
   if (command === "demangle") {
     if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "names")) fail("usage: fishc demangle [<binary>] [--names <file.fshnames>]");
