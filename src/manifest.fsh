@@ -26,7 +26,7 @@ export type Dependency = { name: string; start: usize; end: usize; capabilities?
 // classes are checked against and `Html.stylesheet()` shakes. `i18nSource`: the source locale's
 // messages `[i18n] source` names, relative to the package, which std:i18n's catalog is made from.
 // `paths`: the import aliases `[paths]` lists, as tsconfig's `paths`.
-export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; sqlSchema?: string; stylesheet?: string; i18nSource?: string; paths?: PathAlias[]; unstable?: string[]; dir: string };
+export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; fmtSortImports?: boolean; sqlSchema?: string; stylesheet?: string; i18nSource?: string; paths?: PathAlias[]; unstable?: string[]; dir: string };
 // An import alias, as one of tsconfig's `paths`: `pattern` is a specifier as written, its one `*`
 // if it has one standing for any text, and `targets` the paths inside the package it stands for,
 // tried in order, each taking that text in place of its own `*`.
@@ -67,7 +67,7 @@ export function parseToml(src: string): Map<string, Table | Table[]> {
 /** @throws {CompileError} */
 export function readManifest(src: string, dir: string): Manifest {
   const tables = parseToml(src);
-  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude", "unstable"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude"]], ["jsx", ["stylesheet"]], ["i18n", ["source"]], ["paths", []], ["workspace", ["members"]]]);
+  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude", "unstable"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude", "sortImports"]], ["jsx", ["stylesheet"]], ["i18n", ["source"]], ["paths", []], ["workspace", ["members"]]]);
   for (const [name, found] of tables) {
     // A workspace's dependencies are read with the workspace, which a package needn't be.
     if (name === "workspace.dependencies" || name.startsWith("workspace.dependencies.")) continue;
@@ -132,6 +132,7 @@ export function readManifest(src: string, dir: string): Manifest {
   const exclude = globList(pkg.keys, "exclude");
   const fmt = tables.get("fmt");
   const fmtExclude = fmt === undefined || Array.isArray(fmt) ? undefined : globList(fmt.keys, "exclude");
+  const sortImports = fmt === undefined || Array.isArray(fmt) ? undefined : flagIn(fmt.keys, "sortImports");
   let made: Manifest = { name: name.value, version: version.value, entry, lib, edition: chosen, capabilities, dependencies, rustDependencies, registry, dir };
   if (reads !== undefined) made.reads = reads;
   const schema = packagePath(tables.get("sql"), "schema");
@@ -145,6 +146,7 @@ export function readManifest(src: string, dir: string): Manifest {
   if (include !== undefined) made.include = include;
   if (exclude !== undefined) made.exclude = exclude;
   if (fmtExclude !== undefined) made.fmtExclude = fmtExclude;
+  if (sortImports !== undefined) made.fmtSortImports = sortImports;
   const unstable = featureList(pkg.keys);
   if (unstable !== undefined) made.unstable = unstable;
   return made;
@@ -308,6 +310,16 @@ function textIn(keys: Ref<Entries>, field: string, example: boolean): Spanned<st
   const written = found.value.value;
   if (typeof written !== "string") throw catalogued("E0905", example ? "manifest.stringExample" : "manifest.string", [field], found.value.start, found.value.end);
   return { value: written, start: found.value.start, end: found.value.end };
+}
+
+// The boolean at `field` in `keys`, if it is there; anything else there is refused.
+/** @throws {CompileError} */
+function flagIn(keys: Ref<Entries>, field: string): boolean | undefined {
+  const found = keys.get(field);
+  if (found === undefined) return undefined;
+  const written = found.value.value;
+  if (typeof written !== "boolean") throw catalogued("E0905", "manifest.boolean", [field], found.value.start, found.value.end);
+  return written;
 }
 
 /** @throws {CompileError} */

@@ -1826,6 +1826,7 @@ export const ENGLISH: Record<string, string> = {
   "manifest.aliasPathStars": "a path has at most one '*', taking the text the alias's '*' stands for",
   "manifest.aliasReserved": "'{0}' can't be an alias: relative paths and 'node:', 'std:' and 'rust:' names always mean what they say",
   "manifest.aliasStars": "an alias has at most one '*', standing for the rest of the specifier, as in \"@/*\" = \"src/*\"",
+  "manifest.boolean": "'{0}' is true or false, as in {0} = true",
   "manifest.capabilityForm": "'capabilities' is a list of {0}, as in capabilities = [\"net\"]",
   "manifest.crateName": "'{0}' isn't a crate name; a crate's name is letters, digits, '_' and '-', starting with a letter or '_'",
   "manifest.defaultFeatures": "'default-features' is true or false",
