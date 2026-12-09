@@ -343,6 +343,8 @@ export const STD_MODULES: Record<string, string> = {
   jsonrpc: readText("src/std/modules/jsonrpc.fsh"),
   // An OAuth 2.0 authorization code client with PKCE, and OpenID Connect, imported as std:oauth.
   oauth: readText("src/std/modules/oauth.fsh"),
+  // WebAuthn passkeys verified on the server, with 'none' attestation, imported as std:webauthn.
+  webauthn: readText("src/std/modules/webauthn.fsh"),
   // Files mapped into memory read-only, imported as std:mmap.
   mmap: readText("src/std/modules/mmap.fsh"),
   // expect(value).toMatchSnapshot(), comparing with the snapshots fishc test keeps, imported as
@@ -382,7 +384,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "problem", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "jsonrpc", "oauth", "cli"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "problem", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "jsonrpc", "oauth", "cli", "webauthn"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.

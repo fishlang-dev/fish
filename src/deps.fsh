@@ -42,6 +42,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["json-rpc-2.0", "jayson"], IN_STD("std:jsonrpc's RpcServer and RpcClient"));
   add(m, ["simple-oauth2", "arctic"], IN_STD("std:oauth's OAuthClient, with PKCE and GitHub and Google presets"));
   m.set("openid-client", IN_STD("std:oauth's discover and verifyIdToken, over its OAuthClient"));
+  add(m, ["@simplewebauthn/server", "fido2-lib"], IN_STD("std:webauthn's registrationOptions, verifyRegistration and verifyAuthentication, with 'none' attestation"));
   m.set("uuid", IN_STD("crypto.randomUUID and crypto.randomUUIDv7, for v4 and v7"));
   m.set("ulid", IN_STD("std:ulid's ulid and decodeTime"));
   m.set("nanoid", IN_STD("crypto.getRandomValues, to build IDs from"));
