@@ -65,6 +65,7 @@ export function stripFuzz(loaded: Mut<Loaded>) {
       if (!targets[i]!) kept.push(s);
     }
     m.statements = kept;
+    m.stripped = true;
   }
 }
 

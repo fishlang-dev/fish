@@ -357,6 +357,7 @@ export function stripTests(loaded: Mut<Loaded>) {
       if (!tests[i]!) kept.push(s);
     }
     m.statements = kept;
+    m.stripped = true;
   }
 }
 
