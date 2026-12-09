@@ -1,4 +1,4 @@
-import { rustClassOf } from "./rust.fsh";
+import { KEPT_LOCAL, rustClassOf } from "./rust.fsh";
 import { inheritedId, shownName, isLifetime } from "./classes.fsh";
 import { unsatisfied } from "./interfaces.fsh";
 import { CompileError, withFixes, type Fix } from "./diag.fsh";
@@ -1079,7 +1079,7 @@ export class Coercion<C extends Context> {
     if (reason !== undefined) throw new CompileError("E0101", `${message}: ${reason}`, e.start, e.end);
     const blocker = this.interop().unsent(held);
     if (blocker !== undefined) {
-      const why = typeof blocker !== "string" && this.typing().kindOf(blocker) === "interior" ? "changes without a lock" : typeof blocker !== "string" && this.typing().kindOf(blocker) === "pointer" ? "is a raw pointer no thread can vouch for" : typeof blocker !== "string" && this.typing().kindOf(blocker) === "shared" ? COUNTED_UNLOCKED : "borrows from where it was made";
+      const why = rustClassOf(this.ctx.tables().typing, blocker)?.local === true ? KEPT_LOCAL : typeof blocker !== "string" && this.typing().kindOf(blocker) === "interior" ? "changes without a lock" : typeof blocker !== "string" && this.typing().kindOf(blocker) === "pointer" ? "is a raw pointer no thread can vouch for" : typeof blocker !== "string" && this.typing().kindOf(blocker) === "shared" ? COUNTED_UNLOCKED : "borrows from where it was made";
       throw new CompileError("E0303", `a '${this.typing().show(to)}' may cross to another thread, so it can't hold a '${this.typing().show(blocker)}', which ${why}`, e.start, e.end);
     }
     // A Dyn of a generic interface made in a generic body is keyed as codegen finds it, lowered.

@@ -4111,8 +4111,9 @@ function copyRecord(r: Ref<TypeRecord>): TypeRecord {
 }
 
 // A Rust type a class names: its crate and its path from the crate's root. Fish moves its values
-// between threads, so it must be Send, which the shim asserts.
-export type RustClass = { crate: string; path: string; name: string };
+// between threads, so it must be Send, which the shim asserts, unless it is `local`: declared
+// `@rust.local`, it stays in the task that made it, which the runtime keeps on one thread.
+export type RustClass = { crate: string; path: string; name: string; local: boolean };
 
 // The members of a C-like enum whose values all fit C's `int`, as its union holds them, so a
 // member's index there is its tag; undefined for any other type. A library's exports take and give

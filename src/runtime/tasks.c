@@ -46,6 +46,18 @@ static void fsh_schedule(fsh_task *t) {
     return;
   }
   if (t->blocking) return fsh_pool_task(t);
+  // A kept task goes to its own worker, which every parked worker is woken to find, since the
+  // park has one condition for all of them.
+  // ponytail: a broadcast per wake of a kept task from another thread; give each worker its own
+  // condition if many kept tasks are woken from off their workers.
+  int64_t home = __atomic_load_n(&t->home, __ATOMIC_ACQUIRE);
+  if (home >= 0) {
+    if (!fsh_push_checked(&fsh_homes[home], t, 1) || fsh_worker == home) return;
+    pthread_mutex_lock(&fsh_park);
+    pthread_mutex_unlock(&fsh_park);
+    pthread_cond_broadcast(&fsh_parked);
+    return;
+  }
   if (fsh_worker >= 0) fsh_push(&fsh_queues[fsh_worker], t);
   else if (!fsh_push_checked(&fsh_injected, t, 1)) return;
   __atomic_fetch_add(&fsh_queued, 1, __ATOMIC_SEQ_CST);
@@ -240,9 +252,23 @@ static void fsh_run(fsh_task *t) {
   if (blocking) __atomic_sub_fetch(&fsh_blocking_ending, 1, __ATOMIC_RELEASE);
 }
 
-// The next task for a worker: its own queue's first, else the shared queue's, else one taken
-// from another worker's queue holding at least least tasks.
+// Keeps the task being polled on this worker from now on, as Rust's LocalSet keeps a future
+// that isn't Send: the shim calls it before a Rust call gives a value of a '@rust.local' type.
+// Code outside any task, a blocking-pool task (polled once) and a simulated run need nothing;
+// a task polled off the workers can't be kept, which gives 0.
+int32_t fsh_rt_task_pin(void) {
+  fsh_task *t = fsh_current;
+  if (!t || t->blocking || fsh_sim_active || __atomic_load_n(&t->home, __ATOMIC_RELAXED) >= 0) return 1;
+  if (fsh_worker < 0) return 0;
+  __atomic_store_n(&t->home, fsh_worker, __ATOMIC_RELEASE);
+  return 1;
+}
+
+// The next task for a worker: one kept on it, else its own queue's first, else the shared
+// queue's, else one taken from another worker's queue holding at least least tasks.
 static fsh_task *fsh_next_task(int64_t me, int64_t least) {
+  fsh_task *kept = fsh_pop(&fsh_homes[me], 1);
+  if (kept) return kept;
   fsh_task *t = fsh_pop(&fsh_queues[me], 1);
   if (!t) t = fsh_pop(&fsh_injected, 1);
   for (int64_t i = 1; !t && i < fsh_workers; i++) t = fsh_pop(&fsh_queues[(me + i) % fsh_workers], least);
@@ -303,7 +329,7 @@ static void *fsh_work(void *arg) {
     }
     pthread_mutex_lock(&fsh_park);
     __atomic_fetch_add(&fsh_idle, 1, __ATOMIC_SEQ_CST);
-    while (__atomic_load_n(&fsh_queued, __ATOMIC_SEQ_CST) <= 0 && !__atomic_load_n(&fsh_stopping, __ATOMIC_ACQUIRE)) pthread_cond_wait(&fsh_parked, &fsh_park);
+    while (__atomic_load_n(&fsh_queued, __ATOMIC_SEQ_CST) <= 0 && __atomic_load_n(&fsh_homes[fsh_worker].count, __ATOMIC_SEQ_CST) == 0 && !__atomic_load_n(&fsh_stopping, __ATOMIC_ACQUIRE)) pthread_cond_wait(&fsh_parked, &fsh_park);
     __atomic_fetch_sub(&fsh_idle, 1, __ATOMIC_SEQ_CST);
     pthread_mutex_unlock(&fsh_park);
     // Woken, it looks for the task it was woken for.
@@ -334,6 +360,7 @@ static fsh_task *fsh_task_new(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn dr
   t->drop_output = drop_output;
   t->outcome = 0;
   t->blocking = blocking;
+  t->home = -1;
   t->aborted = 0;
   t->refs = 2;
   t->joiner = NULL;

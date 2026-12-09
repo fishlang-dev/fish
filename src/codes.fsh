@@ -464,7 +464,7 @@ async function main() {
   E0303: {
     title: "a value that can't cross to another thread",
     long: {
-      text: `A value that can't safely cross to another thread is given to something that may run there: a 'spawn'ed task, a 'shared' value, a 'Channel'. A borrow of a local or a 'Cell' would let two threads reach the same memory without a lock.
+      text: `A value that can't safely cross to another thread is given to something that may run there: a 'spawn'ed task, a 'shared' value, a 'Channel'. A borrow of a local or a 'Cell' would let two threads reach the same memory without a lock, and a '@rust.local' Rust value stays on the thread that made it.
 
 TypeScript runs on one thread, so it has no such rule; Fish's runtime runs tasks on every core.
 

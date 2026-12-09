@@ -1,5 +1,5 @@
 import { stdModuleAt } from "./program.fsh";
-import { rustClassOf } from "./rust.fsh";
+import { KEPT_LOCAL, localRustIn, rustClassOf } from "./rust.fsh";
 import { cloneSignature, shownName, isLifetime } from "./classes.fsh";
 import { unsatisfied } from "./interfaces.fsh";
 import { CompileError } from "./diag.fsh";
@@ -321,8 +321,10 @@ export class Interop<C extends Context> {
     if (r?.kind !== "future" || t === YIELD_NOW || t === SLEEP || this.ctx.tables().typing.leafOf.has(t as FutureType)) throw new CompileError("E0305", `'spawn' needs a Promise from an async function's call, not '${this.typing().show(t)}'`, e.args[0]!.start, e.args[0]!.end);
     const blocker = this.unsent(t);
     if (blocker !== undefined) {
-      throw new CompileError("E0303", `'${spawning}' runs this ${spawning === "spawn" ? "Promise" : "function"} on another thread, so it must own everything it uses; it holds a '${this.typing().show(blocker)}', which ${typeof blocker !== "string" && this.typing().kindOf(blocker) === "pointer" ? "is a raw pointer no thread can vouch for; pass an owned value, or a clone" : typeof blocker !== "string" && this.typing().kindOf(blocker) === "interior" ? "changes without a lock, so only one thread may use it; use an 'Atomic' or a 'Lock' instead" : typeof blocker !== "string" && this.typing().kindOf(blocker) === "shared" ? COUNTED_UNLOCKED : "borrows from this function; pass an owned value, or a clone"}`, e.args[0]!.start, e.args[0]!.end);
+      throw new CompileError("E0303", `'${spawning}' runs this ${spawning === "spawn" ? "Promise" : "function"} on another thread, so it must own everything it uses; it holds a '${this.typing().show(blocker)}', which ${rustClassOf(this.ctx.tables().typing, blocker)?.local === true ? KEPT_LOCAL : typeof blocker !== "string" && this.typing().kindOf(blocker) === "pointer" ? "is a raw pointer no thread can vouch for; pass an owned value, or a clone" : typeof blocker !== "string" && this.typing().kindOf(blocker) === "interior" ? "changes without a lock, so only one thread may use it; use an 'Atomic' or a 'Lock' instead" : typeof blocker !== "string" && this.typing().kindOf(blocker) === "shared" ? COUNTED_UNLOCKED : "borrows from this function; pass an owned value, or a clone"}`, e.args[0]!.start, e.args[0]!.end);
     }
+    const given = localRustIn(this.ctx.tables().typing, r.gives);
+    if (given !== undefined) throw new CompileError("E0303", `'${spawning}' gives its result to whoever awaits it, on any thread, so it can't give a '${this.typing().show(given)}', which ${KEPT_LOCAL}`, e.args[0]!.start, e.args[0]!.end);
     return { type: this.ctx.tables().typing.handleType(r.gives, r.throws), what: "'spawn'" };
   }
 
@@ -2096,8 +2098,9 @@ export class Interop<C extends Context> {
     seen.add(t);
     const r = this.typing().rec(t);
     if (r.kind === "ref" || r.kind === "pointer" || (r.kind === "interior" && r.which === "Cell") || (r.kind === "shared" && r.which !== "shared") || (r.kind === "dyn" && this.ctx.tables().typing.borrowing.has(r.of))) return t;
-    // A Rust type is Send, which the shim asserts.
-    if ((rustClassOf(this.ctx.tables().typing, t) !== undefined)) return undefined;
+    // A Rust type is Send, which the shim asserts, unless it is `@rust.local`.
+    const rust = rustClassOf(this.ctx.tables().typing, t);
+    if (rust !== undefined) return rust.local ? t : undefined;
     let parts: Type[] = [];
     if (r.kind === "interior") parts.push(r.of);
     else if (r.kind === "future" || r.kind === "generator") for (const f of r.params) parts.push(f.type);

@@ -131,6 +131,7 @@ static void fsh_background_start(void) {
   fsh_workers = fsh_worker_count();
   fsh_queue *queues = calloc(fsh_workers, sizeof(fsh_queue));
   fsh_threads = calloc(fsh_workers, sizeof(pthread_t));
+  fsh_homes = calloc(fsh_workers, sizeof(fsh_queue));
   fsh_queues = queues;
   fsh_io_start();
   fsh_task_dump_start();
@@ -157,6 +158,7 @@ int32_t fsh_rt_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, 
   if (fsh_sim_active) return fsh_sim_run(poll, drop, drop_output, frame, frame_size, output_size, out, name, site);
   fsh_workers = fsh_worker_count();
   fsh_queues = calloc(fsh_workers, sizeof(fsh_queue));
+  fsh_homes = calloc(fsh_workers, sizeof(fsh_queue));
   fsh_threads = calloc(fsh_workers, sizeof(pthread_t));
   fsh_main_task = fsh_rt_spawn(poll, drop, drop_output, frame, frame_size, output_size, name, site);
   // The reactor is ready before any task can wait on a socket.
@@ -244,7 +246,9 @@ int32_t fsh_rt_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, 
       pthread_mutex_unlock(&fsh_alive[sh].lock);
     }
     if (!t) break;
-    t->drop(t->memory);
+    // A kept task's frame may hold a value only its own worker, now gone, may touch, so it is
+    // left to the process's end rather than dropped on this thread.
+    if (t->home < 0) t->drop(t->memory);
     if (t->joiner) fsh_task_release(t->joiner);
     t->joiner = NULL;
     fsh_task_release(t);
@@ -261,7 +265,16 @@ int32_t fsh_rt_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, 
   if (fsh_timeouts_waiter) fsh_task_release(fsh_timeouts_waiter);
   if (fsh_timeouts_task) fsh_task_release(fsh_timeouts_task);
   fsh_timeouts_waiter = fsh_timeouts_task = NULL;
-  for (int64_t i = 0; i < fsh_workers; i++) free(fsh_queues[i].ring);
+  for (int64_t i = 0; i < fsh_workers; i++) {
+    free(fsh_queues[i].ring);
+    fsh_queue_lock(&fsh_homes[i]);
+    free(fsh_homes[i].ring);
+    fsh_homes[i].ring = NULL;
+    fsh_homes[i].head = fsh_homes[i].count = fsh_homes[i].capacity = 0;
+    fsh_queue_unlock(&fsh_homes[i]);
+  }
+  // fsh_homes itself is kept: a waker still running locks a home queue before its stopping
+  // check refuses the push.
   fsh_queue_lock(&fsh_injected);
   free(fsh_injected.ring);
   fsh_injected.ring = NULL;
@@ -269,6 +282,7 @@ int32_t fsh_rt_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, 
   fsh_queue_unlock(&fsh_injected);
   free(fsh_queues);
   free(fsh_threads);
+
   if (fsh_panicked) {
     fsh_task_release(fsh_main_task);
     exit(101);

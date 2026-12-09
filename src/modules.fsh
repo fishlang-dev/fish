@@ -743,7 +743,9 @@ function rustClass(ids: Mut<Ids>, rust: Mut<RustTables>, crate: string, c: Ref<E
   if (c.name === undefined || !RUST_NAME.test(c.name)) throw new CompileError("E1004", "a Rust type is a named class, its name letters, digits and '_'", c.start, c.end);
   if (c.typeParams.length > 0) throw new CompileError("E1004", "generic Rust types can't cross to Fish yet", c.typeParams[0]!.start, c.typeParams[0]!.end);
   if (c.extends !== undefined) throw new CompileError("E1004", "a Rust type's class can't extend another", c.extends.start, c.extends.end);
-  const path = rustPath(c.decorators, c.name, "type");
+  // `@rust.local` marks a type that isn't Send: kept on the thread that made it.
+  const local = c.decorators.some(isLocal);
+  const path = rustPath(c.decorators.filter((d) => !isLocal(d)), c.name, "type");
   let members: ClassMember[] = [];
   for (const m of c.members) members.push(rustMember(ids, rust, crate, path, m));
   // The one field, the address of the boxed value, which nothing in Fish reads; the IR holds it
@@ -754,7 +756,7 @@ function rustClass(ids: Mut<Ids>, rust: Mut<RustTables>, crate: string, c: Ref<E
   members.reverse();
   while (members.length > 0) all.push(members.pop()!);
   const [declared, keyed] = dup<Extract<Stmt, { kind: "class" }>>({ ...c, id: nextId(ids), decorators: [], members: all });
-  rust.classNodes.set(keyed, { crate, path, name: c.name });
+  rust.classNodes.set(keyed, { crate, path, name: c.name, local });
   return declared;
 }
 
@@ -786,17 +788,17 @@ function rustMember(ids: Mut<Ids>, rust: Mut<RustTables>, crate: string, path: s
   return declared;
 }
 
+function isLocal(d: Ref<Expr>): boolean {
+  return d.kind === "member" && d.object.kind === "ident" && d.object.name === "rust" && d.name === "local";
+}
+
 // The Rust path of a declaration from its decorators: `@rust("path")` from the crate's root, or
 // for a member from its type.
 /** @throws {CompileError} */
 function rustPath(decorators: Ref<Expr[]>, name: string, what: "function" | "type" | "member"): string {
   let path = name;
   for (const d of decorators) {
-    // Fish moves values between threads, so a Rust type that isn't Send has no place yet.
-    if (what === "type" && d.kind === "member" && d.object.kind === "ident" && d.object.name === "rust" && d.name === "local") {
-      throw new CompileError("E1004", "Rust types that aren't Send aren't supported yet: Fish moves values between threads, so a Rust type must be Send", d.start, d.end);
-    }
-    const only = what === "type" ? "'@rust(\"path::to::Type\")'" : what === "member" ? "'@rust(\"name\")'" : "'@rust(\"path::to::item\")'";
+    const only = what === "type" ? "'@rust(\"path::to::Type\")' and '@rust.local'" : what === "member" ? "'@rust(\"name\")'" : "'@rust(\"path::to::item\")'";
     if (d.kind !== "call" || d.callee.kind !== "ident" || d.callee.name !== "rust") throw new CompileError("E1004", `a Rust ${what} takes only ${only}`, d.start, d.end);
     if (d.args.length !== 1) throw new CompileError("E1004", `@rust takes the item's path in the crate as a string literal, as in @rust("util::mul")`, d.start, d.end);
     const arg: Ref<Expr> = d.args[0]!;
