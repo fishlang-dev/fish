@@ -1178,8 +1178,8 @@ export class Expecting<C extends Context> {
     return e.tag.kind === "ident" && (e.tag.name === "quote" || e.tag.name === "quoteType") && (this.ctx.lookup(e.tag.name, undefined) === undefined) && !this.ctx.byName().has(e.tag.name);
   }
 
-  // `` tag`a ${x} b` `` calls the tag with the template's text, known while compiling, then an
-  // array of its values for the tag's rest parameter.
+  // `` tag`a ${x} b` `` calls the tag with the template's text, an array of strings known while
+  // compiling, then an array of its values for the tag's rest parameter.
   /** @throws {CompileError} */
   untag(this: Mut<this>, e: Ref<Extract<Expr, { kind: "tagged" }>>): Expr {
     if (e.tag.kind === "member" && e.tag.name === "raw" && this.isString(e.tag.object)) {
@@ -1193,9 +1193,9 @@ export class Expecting<C extends Context> {
     const target = named === undefined ? undefined : cloneSignature(named);
     if (unbound && e.tag.kind === "ident" && target === undefined) throw new CompileError("E0401", `unknown function '${e.tag.name}'${didYouMean(e.tag.name, this.ctx.names(e.tag.start))}`, e.tag.start, e.tag.end);
     if (target === undefined || e.tag.kind !== "ident") throw new CompileError("E1107", "a tag has to be the name of a top-level function; methods, closures and other values as tags aren't supported yet", e.tag.start, e.tag.end);
-    const shape = `'comptime strings: TemplateStringsArray, ...values: T[]'`;
+    const shape = `'strings: TemplateStringsArray, ...values: T[]'`;
     if (!tagStrings(target.params[0])) {
-      throw new CompileError("E1107", `'${e.tag.name}' can't be a tag: its first parameter has to be 'comptime strings: TemplateStringsArray', so the template's text is known while compiling; tags that run on the text at run time aren't supported yet`, e.tag.start, e.tag.end);
+      throw new CompileError("E1107", `'${e.tag.name}' can't be a tag: its first parameter has to be the template's strings, 'strings: TemplateStringsArray', or 'comptime strings: TemplateStringsArray' to read them while compiling`, e.tag.start, e.tag.end);
     }
     if (target.params.length !== 2 || !target.params[1]!.rest) throw new CompileError("E1107", `'${e.tag.name}' can't be a tag: a tag takes ${shape}`, e.tag.start, e.tag.end);
     if (e.template.kind !== "template") throw new CompileError("E1107", "a tag is followed by a template literal", e.template.start, e.template.end);

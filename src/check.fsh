@@ -1503,9 +1503,9 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
       try {
         // A tag takes its strings, then its values as a rest parameter.
         const tag = f.params.length === 2 && tagStrings(f.params[0]) && f.params[1]!.rest;
-        if (!tag && f.params.length === 2 && f.params[1]!.rest && (f.params[0]!.comptime || refNamed(f.params[0]!.type, "TemplateStringsArray"))) {
+        if (!tag && f.params.length === 2 && f.params[1]!.rest && f.params[0]!.comptime) {
           const strings: Ref<Param> = f.params[0]!;
-          throw new CompileError("E1107", `'${f.name}' can't be a tag: its first parameter has to be 'comptime strings: TemplateStringsArray', so the template's text is known while compiling; tags that run on the text at run time aren't supported yet`, strings.start, strings.end);
+          throw new CompileError("E1107", `'${f.name}' can't be a tag: its first parameter has to be 'comptime strings: TemplateStringsArray', so the template's text is known while compiling`, strings.start, strings.end);
         } else if (!tag && f.params.length > 0 && f.params[0]!.comptime && f.params[f.params.length - 1]!.rest) {
           const rest: Ref<Param> = f.params[f.params.length - 1]!;
           throw new CompileError("E1102", "a function with comptime parameters can't take a rest parameter yet, unless it is a tag, whose values follow its strings, as in 'comptime strings: TemplateStringsArray, ...values: T[]'", rest.start, rest.end);
@@ -6326,11 +6326,6 @@ function reachAt(at: Ref<Expr>, target: InstanceId, through: string): Reach {
   let named: string | undefined = undefined;
   if (at.kind === "call" || at.kind === "new") named = calledName(at.callee);
   return { start: at.start, end: at.end, named, target, through };
-}
-
-// Whether a written type names `name` with no type arguments' say: `T` or `T<...>`.
-function refNamed(t: Ref<TypeNode | undefined>, name: string): boolean {
-  return t !== undefined && t.kind === "ref" && t.name === name;
 }
 
 function cloneParams(ps: Ref<Param[]>): Param[] {

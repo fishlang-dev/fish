@@ -89,7 +89,7 @@ const RULES: Rule[] = [
   { id: "namespaces", action: "unsupported", title: "module declarations and global augmentations", feature: "Namespaces" },
   { id: "genericFunctionsHeld", action: "unsupported", title: "generic function types held in class fields, arrays or unions, which would box a family of functions" },
   { id: "classForms", action: "unsupported", title: "abstract fields, and '#x in obj' checks" },
-  { id: "tagged", action: "guided", title: "tagged templates: a Fish tag takes its strings as 'comptime strings: TemplateStringsArray', so its code over them runs while compiling" },
+  { id: "tagged", action: "guided", title: "tagged templates whose tag is a method or another value: a Fish tag is the name of a top-level function, so tag with one that does what the method does" },
   { id: "process", action: "unsupported", title: "process members besides argv, env, exit, platform, arch, execPath, cwd, chdir, on, once, kill, pid, stdout.write, stderr.write and their isTTY, and process.env changed other than by = or delete" },
   { id: "bunGlobals", action: "unsupported", title: "Bun members besides file, stdin, write, env, argv, sleep, sleepSync, which, spawn, spawnSync, serve and version" },
   { id: "importMeta", action: "unsupported", title: "import.meta besides its path, file, dir, url, main, dirname and filename members" },
@@ -701,9 +701,9 @@ function exprRules(e: Ref<Expr>, s: Mut<Scan>) {
   else if (e.kind === "destructure") {
     if (!s.statements.has(e.id)) note(s, "destructuringAssignment", e.start);
   } else if (e.kind === "tagged") {
-    // `String.raw` is a tag Fish has.
+    // A top-level function's name, and `String.raw`, are tags Fish has.
     const tag: Ref<Expr> = e.tag;
-    if (!(tag.kind === "member" && tag.name === "raw" && named(tag.object, "String"))) note(s, "tagged", e.start);
+    if (tag.kind !== "ident" && !(tag.kind === "member" && tag.name === "raw" && named(tag.object, "String"))) note(s, "tagged", e.start);
   } else if (e.kind === "privateName") note(s, "classForms", e.start);
   else if (e.kind === "import") {
     // A dynamic `import("x")` names its module as its first argument.

@@ -36,9 +36,10 @@ export function traitAlias(ids: Mut<Ids>, a: Ref<TypeAlias>): Interface | undefi
   return { id: nextId(ids), kind: "interface", name: a.name, typeParams, extends: [], members, start: a.start, end: a.end };
 }
 
-// Whether a parameter is written as a tag's strings: `comptime` and a string array.
+// Whether a parameter is written as a tag's strings, a string array: `comptime` for a tag whose
+// code over them runs while compiling, or not for one that runs on them at run time.
 export function tagStrings(p: Ref<Param> | undefined): boolean {
-  if (p === undefined || !p.comptime || p.type === undefined) return false;
+  if (p === undefined || p.type === undefined) return false;
   if (p.type.kind === "ref") return p.type.name === "TemplateStringsArray";
   return p.type.kind === "array" && p.type.element.kind === "ref" && p.type.element.name === "string";
 }
