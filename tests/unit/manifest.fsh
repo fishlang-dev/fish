@@ -140,7 +140,7 @@ test("a manifest missing what it needs, or holding what it doesn't have, is refu
   is(refused(`[package]\nnmae = "a"\n`), "fish.toml:2:1: error[E0905]: [package] has no key 'nmae'; it has name, version, entry, lib, edition, capabilities, include, exclude, unstable", "a misspelled key");
   is(refused(`[package]\nname = "a"\nversion = "1.0.0"\nedition = "ts"\n`), `fish.toml:4:11: error[E0905]: 'ts' isn't an edition; it is "native", the default, "rc" for reference-counted objects, or "ts-compat" for TypeScript not yet migrated`, "an unknown edition");
   is(refused(`name = "a"\n`), "fish.toml:1:1: error[E0905]: 'name' belongs in a table, such as [package]", "a key outside a table");
-  is(refused(`[package]\nname = "a"\nversion = "1.0.0"\n[dev]\n`), "fish.toml:4:1: error[E0905]: a manifest has no table [dev]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [i18n], [paths], [workspace], [workspace.dependencies] and [dist]", "an unknown table");
+  is(refused(`[package]\nname = "a"\nversion = "1.0.0"\n[dev]\n`), "fish.toml:4:1: error[E0905]: a manifest has no table [dev]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [i18n], [paths], [workspace], [workspace.dependencies], [dist] and [scripts]", "an unknown table");
   is(refused(`[package]\nname = "a"\nname = "b"\n`), "fish.toml:3:1: error[E0904]: 'name' is given twice", "a key twice");
   is(refused(`[package]\nname = "a"\n[package]\n`), "fish.toml:3:1: error[E0904]: the table [package] is given twice", "a table twice");
 });
@@ -169,7 +169,7 @@ test("TOML a manifest doesn't use is refused where it starts", () => {
   is(refused(`[package]\nname = { a.b = 1 }\n`), `fish.toml:2:8: error[E0905]: 'name' is a string, as in name = "..."`, "an inline table with a dotted key");
   is(refused(`[package]\nname = 01\n`), "fish.toml:2:8: error[E0904]: '01' isn't a TOML value; a string goes in quotes", "a leading zero");
   has(refused(`[package.x]\n`), "fish.toml:1:1: error[E0905]: a manifest has no table [package.x]", "a dotted table other than a dependency's");
-  is(refused(`[[package]]\n`), "fish.toml:1:1: error[E0905]: a manifest has no table [package]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [i18n], [paths], [workspace], [workspace.dependencies] and [dist]", "an array of packages");
+  is(refused(`[[package]]\n`), "fish.toml:1:1: error[E0905]: a manifest has no table [package]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [i18n], [paths], [workspace], [workspace.dependencies], [dist] and [scripts]", "an array of packages");
   is(refused(`[package]\nname = "a\n`), "fish.toml:2:8: error[E0904]: this string isn't closed on its line", "an open string");
   is(refused(`[package]\nname = "a" b\n`), "fish.toml:2:12: error[E0904]: expected the end of the line here", "trailing text");
   is(refused(`[package]\nname "a"\n`), "fish.toml:2:6: error[E0904]: expected '=' after the key", "no '='");
@@ -363,4 +363,14 @@ test("[dist] targets lists the static targets fishc dist builds, and refuses oth
   is(refused(`${head}targets = ["x86_64-apple-darwin", "x86_64-apple-darwin"]\n`), "fish.toml:5:35: error[E0905]: 'x86_64-apple-darwin' is listed twice", "a target twice");
   has(refused(`${head}targets = "x86_64-apple-darwin"\n`), "'targets' is a list of the targets fishc dist builds", "a string");
   has(refused(`${head}target = []\n`), "[dist] has no key 'target'; it has targets", "a misspelled key");
+});
+
+test("[scripts] maps names to shell commands, and refuses a script that isn't one where it is", () => {
+  const head = `[package]\nname = "a"\nversion = "1.0.0"\n[scripts]\n`;
+  const scripts = manifest(`${head}test = "fishc test"\n"db:reset" = 'sh scripts/reset.sh --yes'\n`).scripts!;
+  is(scripts.map((s) => `${s.name}=${s.command}`).join("|"), "test=fishc test|db:reset=sh scripts/reset.sh --yes", "two scripts, in order");
+  is(`${manifest(`[package]\nname = "a"\nversion = "1.0.0"\n`).scripts === undefined}`, "true", "no [scripts]");
+  is(refused(`${head}test = 1\n`), "fish.toml:5:8: error[E0905]: a script is the shell command 'fishc run <name>' runs, as in test = \"fishc test\"", "a number");
+  has(refused(`${head}test = "  "\n`), "a script is the shell command", "a blank command");
+  has(refused(`${head}test = ["fishc", "test"]\n`), "a script is the shell command", "a list");
 });
