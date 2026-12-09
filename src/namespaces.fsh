@@ -3,7 +3,7 @@
 // path, `Util::slug`, which no program can write; `Util.slug` and the type `Util.Point` are
 // rewritten to that name, and a member a namespace doesn't export is reached only from inside it.
 // Two blocks of one name merge, each seeing all of its own members and the ones the others export.
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import type { Expr, Specifier, Stmt } from "./parser.fsh";
 import { nextId, Rewrites, type AnyNode, type Ids } from "./nodes.fsh";
 import { clonePattern, cloneTypeNode, rebuiltStmts } from "./rebuild.fsh";
@@ -66,7 +66,7 @@ function declaredIn(s: Ref<Stmt>): string[] {
     case "empty":
       return [];
     default:
-      throw new CompileError("E0801", "a namespace holds only declarations here: functions, classes, enums, types, interfaces, constants and namespaces; move this into a function", s.start, s.end);
+      throw catalogued("E0801", "namespaces.onlyDeclarations", [], s.start, s.end);
   }
 }
 
@@ -192,7 +192,7 @@ export function lowerNamespaces(ids: Mut<Ids>, statements: Mut<Stmt[]>): Lowered
     const name = groups[k]!.name;
     if (names.has(name)) {
       const at: Ref<Stmt> = kept[groups[k]!.at[0]!]!;
-      throw new CompileError("E0801", `namespace '${name}' can't share its name with another declaration yet; give one of them another name`, at.start, at.end);
+      throw catalogued("E0801", "namespaces.sharedName", [name], at.start, at.end);
     }
     if (groups[k]!.exported) fileExported.push(name);
     let blocks = flattened(ids, spaces, name, groups[k]!.bodies.splice(0), groups[k]!.exported);
@@ -316,13 +316,13 @@ class Qualify implements Scoping {
     for (let i: usize = 1; i < parts.length; i++) {
       const space = this.spaces.get(path)!;
       const part = parts[i]!;
-      if (!space.members.has(part)) return this.failed(new CompileError("E0902", `namespace '${shownPath(path)}' has no member '${part}'`, start, end));
-      if (!space.exported.has(part)) return this.failed(new CompileError("E0902", `'${part}' isn't exported from namespace '${shownPath(path)}'; write 'export' before its declaration to reach it from outside`, start, end));
+      if (!space.members.has(part)) return this.failed(catalogued("E0902", "namespaces.noMember", [shownPath(path), part], start, end));
+      if (!space.exported.has(part)) return this.failed(catalogued("E0902", "namespaces.notExported", [part, shownPath(path)], start, end));
       const next = memberPath(path, part);
       if (!this.spaces.has(next)) return { name: next, used: i + 1 };
       path = next;
     }
-    return this.failed(new CompileError("E0801", `namespace '${shownPath(path)}' isn't a value or a type; reach one of its members, as in '${shownPath(path)}.name'`, start, end));
+    return this.failed(catalogued("E0801", "namespaces.notValueOrType", [shownPath(path)], start, end));
   }
 
   failed(this: Mut<this>, e: CompileError): undefined {
@@ -360,7 +360,7 @@ class Qualify implements Scoping {
     const n = x.node;
     if (n.kind === "ident") {
       if (!this.spaces.has(n.name) || hidden.has(n.name)) return false;
-      return this.fail(new CompileError("E0801", `namespace '${shownPath(n.name)}' isn't a value, so it can't be passed, stored or returned; reach one of its members, as in '${shownPath(n.name)}.name'`, n.start, n.end));
+      return this.fail(catalogued("E0801", "namespaces.notValue", [shownPath(n.name)], n.start, n.end));
     }
     if (n.kind !== "member") return false;
     const name = dotted(n);
