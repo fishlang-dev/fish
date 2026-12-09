@@ -497,6 +497,42 @@ facts.set("exit", code);`);
   removed(dir);
 }, { timeout: 20_000 });
 
+test("an open fish.toml's error is published at its span, cleared when fixed, and Fish's requests answer nothing for it", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = '[package]\nname = "app"\nversion = "1.0"\n';
+  file(dir, "fish.toml", src);
+  const r = run(dir, `const src = ${JSON.stringify(src)};
+const uri = uriOf(join(dir, "fish.toml"));
+let s = await started(fishc, dir, 0);
+await opened(s, uri, src);
+const first = await s.next(published(uri));
+const found = diagnostics(first);
+const d = item(at(at(first, "params"), "diagnostics"), 0);
+facts.set("count", String(found.length));
+facts.set("line", shown(at(at(at(d, "range"), "start"), "line")));
+facts.set("code", shown(at(d, "code")));
+const id = await s.request("textDocument/formatting", "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "},\\"options\\":{\\"tabSize\\":2,\\"insertSpaces\\":true}}");
+const formatted = await s.next(answering(id));
+facts.set("formatted", canon(at(formatted, "result")));
+await changed(s, uri, 2, src.replace("1.0", "1.0.0"));
+const fixed = await s.next(published(uri));
+facts.set("fixed", canon(at(at(fixed, "params"), "diagnostics")));
+await changed(s, uri, 3, src.replace("[package]", "[package]\\nnmae = \\"x\\"").replace("1.0", "1.0.0"));
+const typo = await s.next(published(uri));
+const t = item(at(at(typo, "params"), "diagnostics"), 0);
+facts.set("typo", shown(at(at(at(t, "range"), "start"), "line")) + " " + shown(at(t, "code")));
+const code = await finish(s);
+facts.set("exit", code);`);
+  same(fact(r, "count"), "1", "the diagnostics published");
+  same(fact(r, "line"), "2", "the version's line");
+  same(fact(r, "code"), "E0905", "the code");
+  same(fact(r, "formatted"), "null", "formatting the manifest");
+  same(fact(r, "fixed"), "[]", "the diagnostics once fixed");
+  same(fact(r, "typo"), "1 E0905", "a misspelled key at its line");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 20_000 });
+
 test("each function's error in a document is published, in source order", () => {
   const dir = scratch("fishc-lsp-");
   const src = 'function a(): i64 {\n  return "x";\n}\nfunction main() {\n  const _n: i64 = true;\n  console.log(a());\n}\n';
