@@ -1184,6 +1184,36 @@ export class Library<C extends Context> {
     return { type: t, what: "'JSON.parse'" };
   }
 
+  // `structuredClone(x)`: a deep copy, which is `x.clone()`. JavaScript's can't copy a function,
+  // so this refuses one too, though a closure can be cloned.
+  /** @throws {CompileError} */
+  structuredClone(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    if (e.optional) throw new CompileError("E0505", "'structuredClone' is always there, so it is called without '?.'", e.start, e.end);
+    if (e.typeArgs.length > 0) throw new CompileError("E0106", "'structuredClone' takes no type argument; the copy has the value's type", e.start, e.end);
+    if (e.args.length === 0) throw new CompileError("E0504", "'structuredClone' takes the value to copy", e.start, e.end);
+    if (e.args.length > 1) throw unsupported("'structuredClone' options", e.args[1]!);
+    const x: Ref<Expr> = e.args[0]!;
+    if (x.kind === "spread") throw new CompileError("E0504", "'structuredClone' takes one value, not a spread", x.start, x.end);
+    const at = { start: e.start, end: e.end };
+    const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(x), name: "clone", optional: false, ...at };
+    const made = this.ctx.tables().rewrites.replace(e, { id: 0, kind: "call", callee, args: [], typeArgs: [], optional: false, ...at });
+    let result: { type: Type; what: string } | undefined = undefined;
+    try {
+      result = this.receivers().callMade(made);
+    } catch (err) {
+      if (err instanceof CompileError && err.code === "E0213") throw new CompileError("E0213", `'structuredClone' copies as 'clone()' does: ${err.message}`, x.start, x.end);
+      throw err;
+    }
+    const stored = this.ctx.tables().typing.lower(result!.type);
+    for (const u of this.typing().partsOf(stored)) {
+      const kind = typeof u === "string" ? undefined : this.typing().kindOf(u);
+      if (kind !== "closure" && kind !== "function") continue;
+      const holder = u === stored ? "it is one" : `it holds one, '${this.typing().show(u)}'`;
+      throw new CompileError("E0213", `'structuredClone' can't copy a function, as JavaScript's can't, and ${holder}; copy the data beside it instead`, x.start, x.end);
+    }
+    return { type: result!.type, what: "'structuredClone'" };
+  }
+
   // The global `Number`, unless a name of the program's hides it.
   isNumberGlobal(this: Mut<this>, e: Ref<Expr>): boolean {
     return e.kind === "ident" && e.name === "Number" && this.unhidden("Number");

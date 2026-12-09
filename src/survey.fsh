@@ -57,6 +57,7 @@ const RULES: Rule[] = [
   { id: "A4", action: "auto", title: "a top-level let: a const holding an Atomic" },
   { id: "A8", action: "auto", title: "JSON.parse(s) as T: JSON.parse<T>(s)" },
   { id: "A9", action: "auto", title: "function expressions: arrow functions" },
+  { id: "structuredClone", action: "auto", title: "structuredClone(x): a deep x.clone()" },
   { id: "parse", action: "unsupported", title: "files Fish's parser can't read", feature: "parser gaps" },
   { id: "unreadable", action: "unsupported", title: "files that couldn't be opened" },
   { id: "jsx", action: "guided", title: "JSX: an element compiles as written and gives an Html; a component React renders becomes a function that gives one" },
@@ -602,6 +603,7 @@ function callRules(e: Ref<Extract<Expr, { kind: "call" }>>, s: Mut<Scan>) {
   if (named(callee, "__htmlAttrs")) return;
   for (const a of e.args) if (a.kind === "spread") s.spreads.push({ at: a.start, name: identName(a.value) });
   const at = callee.kind === "member" ? callee.end - (callee.name.length as usize) : e.start;
+  if (named(callee, "structuredClone")) note(s, "structuredClone", at);
   if (named(callee, "setImmediate") || named(callee, "clearImmediate")) note(s, "timerForms", at);
   if ((named(callee, "setTimeout") || named(callee, "setInterval")) && e.args.length > 4) note(s, "timerForms", at);
   if (callee.kind !== "member") return;
