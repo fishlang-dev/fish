@@ -11,7 +11,7 @@ export type { JsName };
 const LOWERED = new Map<string, string>([["number", "f64"], ["any", "JsValue"], ["unknown", "JsValue"], ["object", "JsValue"]]);
 
 function kindShown(kind: string): string {
-  return kind === "namespace" ? "a namespace" : "a declaration";
+  return kind === "namespace" || kind === "exportAll" ? "a namespace" : "a declaration";
 }
 
 // The declaration a name stands for, as a statement of the program: a copy of it under that name,
