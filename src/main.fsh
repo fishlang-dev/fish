@@ -53,6 +53,7 @@ import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, type
 import { dependencies, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, snapshotsOf, stopTests, testFunctions, testNamesIn, type Outcome, type RunOptions, type Test } from "./tests.fsh";
 import { savedLine, saveSnapshots, stageSnapshots } from "./snapshots.fsh";
 import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
+import { formatPort, skeleton } from "./port.fsh";
 import { formatSketch, sketch } from "./sketch.fsh";
 import { formatTrial, trial } from "./trial.fsh";
 import { formatUnused, unused } from "./unused.fsh";
@@ -3518,17 +3519,17 @@ function savedSurvey(path: string, role: string): SurveyReport {
   }
 }
 
-// A directory `fishc survey` can read, holding TypeScript.
+// A directory `fishc <command>` can read, holding TypeScript.
 /** @throws {IoError} */
-function checkProject(dir: string, fish: boolean = false) {
-  if (!existsSync(dir)) fail(`fishc survey: '${dir}' doesn't exist`);
-  if (!statSync(dir).isDirectory()) fail(`fishc survey: '${dir}' is a file; give the directory of a TypeScript project`);
+function checkProject(dir: string, fish: boolean = false, command: string = "survey") {
+  if (!existsSync(dir)) fail(`fishc ${command}: '${dir}' doesn't exist`);
+  if (!statSync(dir).isDirectory()) fail(`fishc ${command}: '${dir}' is a file; give the directory of a TypeScript project`);
   try {
     readdirSync(dir);
   } catch (e) {
-    fail(`fishc survey: '${dir}' can't be read: ${(e as { message: string }).message}`);
+    fail(`fishc ${command}: '${dir}' can't be read: ${(e as { message: string }).message}`);
   }
-  if (sources(dir, fish).length === 0) fail(`fishc survey: '${dir}' holds no TypeScript ${fish ? "or Fish " : ""}files (.ts, .tsx or .mts${fish ? ", or .fsh" : ""}, outside node_modules)`);
+  if (sources(dir, fish).length === 0) fail(`fishc ${command}: '${dir}' holds no TypeScript ${fish ? "or Fish " : ""}files (.ts, .tsx or .mts${fish ? ", or .fsh" : ""}, outside node_modules)`);
 }
 
 // The first exercise in `dir`, from `from` on, that doesn't compile, and its error as fishc check
@@ -3962,6 +3963,7 @@ async function main(): Promise<void> {
           rank: { type: "boolean" },
           "try": { type: "boolean" },
           ownership: { type: "boolean" },
+          skeleton: { type: "boolean" },
           "node-std": { type: "boolean" },
           module: { type: "string", multiple: true },
           all: { type: "boolean" },
@@ -4312,6 +4314,17 @@ async function main(): Promise<void> {
     } else {
       const report = survey(file!);
       console.log(format === "json" ? indented(JSON.stringify(report)) : format === "md" ? formatReportMarkdown(report) : formatReport(report));
+    }
+    process.exit(0);
+  }
+  if (command === "port") {
+    if (positionals.length !== 2 || values.skeleton !== true || flags.some((k) => k !== "skeleton" && k !== "out" && k !== "panic")) fail(usageOf("port"));
+    const dir = positionals[1]!;
+    checkProject(dir, false, "port");
+    try {
+      console.log(formatPort(skeleton(dir, values.out)));
+    } catch (e) {
+      fail(`fishc port: ${(e as { message: string }).message}`);
     }
     process.exit(0);
   }
