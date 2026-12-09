@@ -83,7 +83,7 @@ function member(m: Ref<ClassMember>, shape: Mut<Shape>): void {
     const mode = selfMode(m.params);
     shape.methods.set(m.name, { returns: m.returnType !== undefined ? cloneTypeNode(m.returnType!) : undefined, mutating: mode === "mut", written: mode !== "none" });
   }
-  if (m.kind === "constructor") {
+  if (m.kind === "constructor" && m.body !== undefined) {
     for (const p of m.params) {
       shape.ctor.push(cloneParam(p));
       if (p.modifiers.length > 0 && p.pattern.kind === "ident" && p.type !== undefined) shape.fields.set(p.pattern.name, { type: cloneTypeNode(p.type!), start: p.start, end: p.end });

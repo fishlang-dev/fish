@@ -1669,7 +1669,7 @@ export class GenericClasses<H extends GenericClassesHost> {
     let bindings = new Map<string, Type>();
     let hasConstructor = false;
     for (const m of template.members) {
-      if (m.kind !== "constructor" || hasConstructor) continue;
+      if (m.kind !== "constructor" || m.body === undefined || hasConstructor) continue;
       hasConstructor = true;
       for (let i: usize = 0; i < m.params.length; i++) {
         if (m.params[i]!.type !== undefined && i < argTypes.length) infer(this.host.tables, this.host.decls, m.params[i]!.type!, argTypes[i]!, names, bindings, { start: at.start, end: at.end });

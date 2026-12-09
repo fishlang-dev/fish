@@ -2633,7 +2633,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
   templateParams(this: Mut<this>, name: string, seen: Set<string> = new Set<string>()): Param[] | undefined {
     const t = this.templates.get(name);
     if (t === undefined || seen.has(name)) return undefined;
-    for (const m of t.members) if (m.kind === "constructor") return cloneParams(m.params);
+    for (const m of t.members) if (m.kind === "constructor" && m.body !== undefined) return cloneParams(m.params);
     const named = t.extends !== undefined ? extendedName(t.extends) : undefined;
     if (named === undefined) return undefined;
     seen.add(name);
