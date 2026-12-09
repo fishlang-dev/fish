@@ -80,7 +80,7 @@ const RULES: Rule[] = [
   { id: "defaults", action: "guided", title: "a default Fish can't take as written: before a required parameter, on a parameter that may be null, or neither typed nor a literal; move it last, use '?' and default in the body, or write the type" },
   { id: "declarators", action: "guided", title: "a let with neither a type nor a value: write its type, as in 'let x: string', since Fish doesn't work it out from later assignments" },
   { id: "tuples", action: "unsupported", title: "a rest element beside optional elements in a tuple type" },
-  { id: "spread", action: "guided", title: "spread arguments: Fish spreads an array argument only into a rest parameter, or a tuple held in a variable into any parameters" },
+  { id: "spread", action: "guided", title: "spread arguments: Fish spreads an array argument only into a rest parameter, push, unshift, Math.max, Math.min and console's prints, or a tuple held in a variable into any parameters" },
   { id: "collections", action: "unsupported", title: "WeakMap and WeakSet", feature: "WeakMap and WeakSet over Rc" },
   { id: "forAwaitArrays", action: "guided", title: "for await over an array of promises: Fish loops with for await over an async generator or a Channel, so await Promise.all(...) and loop over its result with for...of" },
   { id: "dynamicRegex", action: "reject", title: "regexes built while the program runs: Fish compiles every regex while compiling" },
@@ -764,11 +764,20 @@ function changed(s: Mut<Scan>, target: Ref<Expr>) {
   if (name !== undefined) s.mutated.add(name);
 }
 
+// The built-in calls a spread argument ports into as written: `push`, `unshift`, `Math.max`,
+// `Math.min` and console's prints.
+function spreadsBuiltin(callee: Ref<Expr>): boolean {
+  if (callee.kind !== "member") return false;
+  if (callee.name === "push" || callee.name === "unshift") return true;
+  if (named(callee.object, "Math")) return callee.name === "max" || callee.name === "min";
+  return named(callee.object, "console") && ["log", "info", "debug", "error", "warn", "trace"].includes(callee.name);
+}
+
 function callRules(e: Ref<Extract<Expr, { kind: "call" }>>, s: Mut<Scan>) {
   const callee: Ref<Expr> = e.callee;
   // An HTML element's attributes with a spread among them, which ports as written.
   if (named(callee, "__htmlAttrs")) return;
-  for (const a of e.args) if (a.kind === "spread") s.spreads.push({ at: a.start, name: identName(a.value) });
+  if (!spreadsBuiltin(callee)) for (const a of e.args) if (a.kind === "spread") s.spreads.push({ at: a.start, name: identName(a.value) });
   const at = callee.kind === "member" ? callee.end - (callee.name.length as usize) : e.start;
   if (named(callee, "structuredClone")) note(s, "structuredClone", at);
   if (named(callee, "setImmediate") || named(callee, "clearImmediate")) note(s, "timerForms", at);

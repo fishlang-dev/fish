@@ -174,8 +174,24 @@ export class Expressions<C extends Context> implements Union<C> {
       const asserting = callee.kind === "member" && callee.name === "assert";
       if (asserting) {
         if (e.args.length === 0 || e.args[0]!.kind === "spread") throw new CompileError("E0504", "'console.assert' takes a condition, then what to print when it fails", e.start, e.end);
-        this.condition(e.args[0]!);
       }
+      // A spread prints its elements in turn, as arguments of their own, from the array literal
+      // it is made into.
+      if (e.args.some((a) => a.kind === "spread")) {
+        let args: Expr[] = [];
+        for (const a of e.args) {
+          if (a.kind !== "spread") {
+            args.push(cloneExpr(a));
+            continue;
+          }
+          const id = nextId(this.ctx.tables().ids);
+          this.ctx.tables().spreadArgs.addId(id);
+          args.push({ id, kind: "array", elements: [cloneExpr(a)], start: a.start, end: a.end });
+        }
+        const made = this.ctx.tables().rewrites.replace(e, { ...e, args });
+        if (made.kind === "call") return this.calleeNow(made);
+      }
+      if (asserting) this.condition(e.args[0]!);
       this.ctx.tables().printCalls.addId(e.id);
       if (callee.kind === "member" && callee.name === "group") this.ctx.tables().consoleGroups.addId(e.id);
       this.calls().shown(e.args, asserting ? 1 : 0);

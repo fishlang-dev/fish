@@ -304,6 +304,10 @@ export type Tables = {
   // `String.fromCharCode(...)` and `String.fromCodePoint(...)`, by their call, their arguments
   // gathered into one array.
   stringBuilds: NodeMap<Expr, "units" | "points">;
+  // The array literals a spread into a built-in became: `push`'s, `unshift`'s, `Math.max`'s and
+  // `Math.min`'s arguments gathered into one, and each spread a print is given. Their elements
+  // are passed one by one.
+  spreadArgs: NodeSet<Expr>;
   // The parameters of the closures declared functions named as values became: the function as
   // written, its parameters' names, and which of them take values a caller would have to clone.
   namedParams: NodeMap<Param, { fn: string; names: string[]; clones: boolean[] }>;
@@ -600,6 +604,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     fixedFroms: new NodeSet<Expr>(),
     simdCalls: new NodeMap<Expr, string>(),
     stringBuilds: new NodeMap<Expr, "units" | "points">(),
+    spreadArgs: new NodeSet<Expr>(),
     namedParams: new NodeMap<Param, { fn: string; names: string[]; clones: boolean[] }>(),
     presetParams: new NodeMap<Param, Type>(),
     madeArrows: new NodeSet<Expr>(),

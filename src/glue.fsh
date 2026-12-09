@@ -800,7 +800,10 @@ export class Glue<H extends CodegenHost> {
     const from: usize = name === "assert" ? 1 : 0;
     const condition = from > 0 ? this.host.value(e.args[0]!, false) : "";
     let pieces: (string | [string, Type])[] = [];
-    if (this.formats(e.args, from)) {
+    let spreads = new Set<string>();
+    // With a spread among them, the arguments print one by one and no format is read.
+    const spreading = e.args.some((a) => this.host.tables.spreadArgs.has(a));
+    if (!spreading && this.formats(e.args, from)) {
       // The statement releases the line, as it does a format call's value it drops.
       const piece: [string, Type] = [this.formatted(e, from), "string"];
       pieces.push(piece);
@@ -809,7 +812,11 @@ export class Glue<H extends CodegenHost> {
       for (let i = from; i < e.args.length; i++) {
         const a: Ref<Expr> = e.args[i]!;
         if (a.kind === "string") pieces.push(a.value);
-        else {
+        else if (this.host.tables.spreadArgs.has(a)) {
+          spreads.add(evaluated[i]!);
+          const piece: [string, Type] = [evaluated[i]!, this.host.valueType(a)];
+          pieces.push(piece);
+        } else {
           const piece: [string, Type] = [evaluated[i]!, this.host.cur().spelled?.get(a) ?? this.host.valueType(a)];
           pieces.push(piece);
         }
@@ -834,7 +841,7 @@ export class Glue<H extends CodegenHost> {
     const suffix = name === "trace" ? `\n    at ${this.host.where({ start: e.start, end: e.end })}` : "";
     // Node's group prints a line only when given something to print.
     const grouped = this.host.tables.consoleGroups.size > 0;
-    if (name !== "group" || said) new Printer(this.host, printStream(e.callee), grouped).write(pieces, suffix);
+    if (name !== "group" || said) new Printer(this.host, printStream(e.callee), grouped).write(pieces, suffix, spreads);
     if (done !== "") {
       this.host.emit(`br label %${done}`);
       this.host.startBlock(done);
