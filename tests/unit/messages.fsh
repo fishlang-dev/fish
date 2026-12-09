@@ -111,6 +111,18 @@ test("std method messages choose between whole messages", () => {
   same(message("expr.typedNoStaticMake", ["Uint8Array", "frob"]), "'Uint8Array' has no static 'frob'; make one with 'new Uint8Array(...)', 'Uint8Array.from(xs)' or 'Uint8Array.of(...)'", "a typed array's statics");
 });
 
+test("declaration and body messages choose between whole messages", () => {
+  same(message("check.constArrowExtraNamedOne", ["1", "b"]), "the const's type passes 1 argument, so this arrow can't take 'b'", "one argument and a named parameter");
+  same(message("check.constArrowExtra", ["2", ""]), "the const's type passes 2 arguments, so this arrow can't take this parameter", "many arguments and a pattern");
+  same(message("check.lifetimeUndeclared", ["a", ""]), "cannot find lifetime 'a'; declare it as '<a extends Lifetime>'", "an undeclared lifetime");
+  same(message("check.awaitUsingSyncDisposer", ["r", "Res"]), "'r' can't be declared with 'await using': its type 'Res' has no async disposer to await at the end of the scope; declare 'async [Symbol.asyncDispose]()' in its class, or declare it with 'using', which runs its '[Symbol.dispose]()'", "a sync disposer only");
+  same(message("check.mustDeclareThrows", ["'f'", "Error", "'g()'"]), "'f' must declare 'throws Error' after its return type since 'g()' can throw 'Error', or catch it with try/catch", "a call that throws");
+  same(message("check.throwWrongFrom", ["string", "AppError", "'f'", "", "AppError"]), "this 'throw' throws 'string', which isn't the 'AppError' that 'f' throws; convert it, or have 'AppError' implement 'From<string>'", "a throw a class could wrap");
+  same(message("check.abstractMustTake", ["area", "Shape", "i64"]), "'area' must take (i64), as 'Shape' declares it abstract", "an abstract method's parameters");
+  same(message("check.abstractReachDyn", ["Shape", "area", "main"]), "a value of the abstract class 'Shape' can't reach 'area' through a 'Dyn' here yet; pass a subclass's value instead, or give 'main' to each subclass", "an abstract reach through a Dyn");
+  same(message("check.genericOuterName", ["the nested function 'f'", "x"]), "the nested function 'f' is generic, so it is made apart from the function around it and can't use 'x' from there; pass it as a parameter, or declare it at the top level", "a generic nested function");
+});
+
 test("every catalog's messages are English's, with the same arguments", () => {
   for (const [lang, catalog] of Object.entries(CATALOGS)) {
     for (const [key, text] of Object.entries(catalog)) {
