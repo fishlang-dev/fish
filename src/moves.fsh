@@ -866,6 +866,85 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     this.afterBase.delete(base);
   }
 
+  // A `match` expression, apart from `exprIn` so the stack each nested expression takes stays small.
+  /** @throws {CompileError} */
+  matchIn(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, consume: Consumer | undefined, discarded: boolean): void {
+    if (e.kind !== "match") return;
+    this.expr(cx, e.subject);
+    const place = this.key(cx, e.subject);
+    const subjectType = cx.instance.types.get(e.subject);
+    const freshSubject = place === undefined && (subjectType === undefined || !this.isRef(cx, subjectType));
+    const subjectPlace = `${MATCH_TEMP}${e.id}`;
+    let entry = join(this.state, null);
+    let after: State = null;
+    if (freshSubject) this.matchTemps.push({ place: subjectPlace, start: e.start, end: e.end });
+    try {
+      for (const arm of e.arms) {
+        this.state = join(entry, null);
+        let bound: LocalId[] = [];
+        let boundPatType = new Map<LocalId, Type>();
+        for (const b of bindings(arm.pattern)) {
+          const local = cx.instance.locals.getById(b.id);
+          if (local !== undefined) {
+            bound.push(local);
+            const pinfo = cx.instance.patterns.getById(b.id);
+            if (pinfo !== undefined) boundPatType.set(local, pinfo.type);
+          }
+        }
+        // Each time an arm is entered, its bindings are new, as a loop's `let` is.
+        for (const local of bound) this.revive(cx, String(cx.tables.arenas.localOf(local).id));
+        let borrowing: LocalId[] = [];
+        for (const l of bound) if (this.isRef(cx, cx.tables.arenas.localOf(l).type)) borrowing.push(l);
+        for (const holderId of borrowing) {
+          const key = -(cx.tables.arenas.localOf(holderId).id as f64) - 1_000_000;
+          if (place !== undefined && this.state !== null) this.state.loans.set(key, { place, mutable: false, start: e.subject.start, end: e.subject.end, holders: new Set([holderId]) });
+          // Through a reference, the binding holds what that reference borrows, a reference a
+          // call gave included.
+          this.inherit(cx, holderId, e.subject);
+          if (place === undefined && this.fromCallProjected(cx, e.subject)) this.holdProjected(cx, holderId, e.subject);
+          const localType = cx.tables.arenas.localOf(holderId).type;
+          const patType = boundPatType.get(holderId);
+          const borrowsSubject = patType === undefined || patType !== localType;
+          if (freshSubject && borrowsSubject && this.state !== null) {
+            this.state.loans.set(key - 0.5, { place: subjectPlace, mutable: false, start: e.subject.start, end: e.subject.end, holders: new Set([holderId]) });
+          }
+        }
+        if (arm.guard !== undefined) {
+          const at = -(arm.guard.start as f64) - 1;
+          if (place !== undefined && this.state !== null) this.state.loans.set(at, { place, mutable: false, start: arm.guard.start, end: arm.guard.end, holders: new Set(), guard: true });
+          this.guarding.add(arm.guard.start);
+          this.expr(cx, arm.guard);
+          this.guarding.delete(arm.guard.start);
+          if (this.state !== null) this.state.loans.delete(at);
+          const passed = join(this.state, null);
+          this.state = join(passed, null);
+          for (const holder of borrowing) this.release(cx, holder);
+          entry = join(entry, this.state);
+          this.state = passed;
+        }
+        if (arm.body.kind === "block") {
+          this.arms.set(arm.body.id, [consume, discarded]);
+          this.exits.set(arm.body.id, null);
+          this.statement(cx, arm.body);
+          this.state = join(this.state, (this.exits.get(arm.body.id) ?? null));
+          const gone9 = [...this.scoped(cx, arm.body), ...bound];
+          this.dropped(cx, gone9, arm.body.end);
+        } else {
+          const given = this.moveOnlyConsume(cx, e, arm.body, consume, "this match", discarded);
+          this.expr(cx, arm.body, given, discarded);
+          if (freshSubject && !discarded) this.rejectMatchTempValue(cx, arm.body, subjectPlace, e.end);
+          this.dropped(cx, bound, arm.body.end);
+        }
+        for (const holder of borrowing) this.release(cx, holder);
+        after = join(after, this.state);
+      }
+    } finally {
+      if (freshSubject) this.matchTemps.pop();
+    }
+    this.state = after;
+    if (freshSubject) this.checkMatchTemp(cx, subjectPlace, e.end, true);
+  }
+
   /** @throws {CompileError} */
   exprIn(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, consume?: Consumer, discarded = false): void {
     // A value lent to a reference stays where it is.
@@ -1039,82 +1118,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       // and the match ends in any of theirs. A binding borrowing from the matched place holds a
       // loan of it until its arm ends; a guard holds one while it runs, since later arms still
       // test the place.
-      case "match": {
-        this.expr(cx, e.subject);
-        const place = this.key(cx, e.subject);
-        const subjectType = cx.instance.types.get(e.subject);
-        const freshSubject = place === undefined && (subjectType === undefined || !this.isRef(cx, subjectType));
-        const subjectPlace = `${MATCH_TEMP}${e.id}`;
-        let entry = join(this.state, null);
-        let after: State = null;
-        if (freshSubject) this.matchTemps.push({ place: subjectPlace, start: e.start, end: e.end });
-        try {
-          for (const arm of e.arms) {
-            this.state = join(entry, null);
-            let bound: LocalId[] = [];
-            let boundPatType = new Map<LocalId, Type>();
-            for (const b of bindings(arm.pattern)) {
-              const local = cx.instance.locals.getById(b.id);
-              if (local !== undefined) {
-                bound.push(local);
-                const pinfo = cx.instance.patterns.getById(b.id);
-                if (pinfo !== undefined) boundPatType.set(local, pinfo.type);
-              }
-            }
-            // Each time an arm is entered, its bindings are new, as a loop's `let` is.
-            for (const local of bound) this.revive(cx, String(cx.tables.arenas.localOf(local).id));
-            let borrowing: LocalId[] = [];
-            for (const l of bound) if (this.isRef(cx, cx.tables.arenas.localOf(l).type)) borrowing.push(l);
-            for (const holderId of borrowing) {
-              const key = -(cx.tables.arenas.localOf(holderId).id as f64) - 1_000_000;
-              if (place !== undefined && this.state !== null) this.state.loans.set(key, { place, mutable: false, start: e.subject.start, end: e.subject.end, holders: new Set([holderId]) });
-              // Through a reference, the binding holds what that reference borrows, a reference a
-              // call gave included.
-              this.inherit(cx, holderId, e.subject);
-              if (place === undefined && this.fromCallProjected(cx, e.subject)) this.holdProjected(cx, holderId, e.subject);
-              const localType = cx.tables.arenas.localOf(holderId).type;
-              const patType = boundPatType.get(holderId);
-              const borrowsSubject = patType === undefined || patType !== localType;
-              if (freshSubject && borrowsSubject && this.state !== null) {
-                this.state.loans.set(key - 0.5, { place: subjectPlace, mutable: false, start: e.subject.start, end: e.subject.end, holders: new Set([holderId]) });
-              }
-            }
-            if (arm.guard !== undefined) {
-              const at = -(arm.guard.start as f64) - 1;
-              if (place !== undefined && this.state !== null) this.state.loans.set(at, { place, mutable: false, start: arm.guard.start, end: arm.guard.end, holders: new Set(), guard: true });
-              this.guarding.add(arm.guard.start);
-              this.expr(cx, arm.guard);
-              this.guarding.delete(arm.guard.start);
-              if (this.state !== null) this.state.loans.delete(at);
-              const passed = join(this.state, null);
-              this.state = join(passed, null);
-              for (const holder of borrowing) this.release(cx, holder);
-              entry = join(entry, this.state);
-              this.state = passed;
-            }
-            if (arm.body.kind === "block") {
-              this.arms.set(arm.body.id, [consume, discarded]);
-              this.exits.set(arm.body.id, null);
-              this.statement(cx, arm.body);
-              this.state = join(this.state, (this.exits.get(arm.body.id) ?? null));
-              const gone9 = [...this.scoped(cx, arm.body), ...bound];
-              this.dropped(cx, gone9, arm.body.end);
-            } else {
-              const given = this.moveOnlyConsume(cx, e, arm.body, consume, "this match", discarded);
-              this.expr(cx, arm.body, given, discarded);
-              if (freshSubject && !discarded) this.rejectMatchTempValue(cx, arm.body, subjectPlace, e.end);
-              this.dropped(cx, bound, arm.body.end);
-            }
-            for (const holder of borrowing) this.release(cx, holder);
-            after = join(after, this.state);
-          }
-        } finally {
-          if (freshSubject) this.matchTemps.pop();
-        }
-        this.state = after;
-        if (freshSubject) this.checkMatchTemp(cx, subjectPlace, e.end, true);
+      case "match":
+        this.matchIn(cx, e, consume, discarded);
         return;
-      }
       case "conditional": {
         this.expr(cx, e.cond);
         if (!cx.instance.types.has(e.then)) {

@@ -2293,7 +2293,8 @@ class Router {
   // A client offering subprotocols is answered with the first of them the route's protocols
   // option lists; the handler reads what was offered from the request.
   ws(this: Mut<this>, path: string, handler: (ws: ServerWebSocket, req: Request) => Promise<void>, options?: WebSocketOptions) {
-    this.add("GET", path, Router.upgrading(handler, __wsLimitsOf(options), __wsProtocolsOf(options), ""));
+    const protocols = __wsProtocolsOf(options);
+    this.add("GET", path, Router.upgrading(handler, __wsLimitsOf(options), protocols, ""));
   }
 
   // A WebSocket route speaking a typed protocol: the client's messages are JSON of In and the

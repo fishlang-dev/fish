@@ -1540,7 +1540,10 @@ async function main(): Promise<void> {
   app.get("/users/me", async (_req) => new Response("me"));
   app.get("/users/:id", async (req) => new Response("user " + req.params.id));
   app.get("/posts/:id", async (req) => new Response("post " + req.params.id));
-  app.get("/posts/new", async (_req) => new Response("never"));
+  // A literal path here is refused while compiling as a route that never runs; a computed one
+  // reaches the router, which still lets the earlier param route win.
+  const shadowed = "/posts/" + "new";
+  app.get(shadowed, async (_req) => new Response("never"));
   app.get("/static/*", async (_req) => new Response("404 static", { status: 404 }));
   app.get("/files/*", async (req) => new Response("files " + req.param("*")));
   app.get("/", async (_req) => new Response("root"));

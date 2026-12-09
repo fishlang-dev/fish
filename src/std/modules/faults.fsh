@@ -41,7 +41,7 @@ function __faultHit(rules: Ref<FaultRule[]>, paths: Ref<string[][]>, rng: Mut<Ra
   for (let i: usize = 0; i < rules.length; i++) {
     const want = rules[i].method;
     if (want !== null && want.toUpperCase() !== method) continue;
-    if (rules[i].path !== null && Router.match(paths[i], have, false) === null) continue;
+    if (rules[i].path !== null && Router.match(paths[i], have, false, true) === null) continue;
     if (rng.random() * 100.0 >= (rules[i].percent ?? 100.0)) continue;
     wait += rules[i].latencyMs ?? 0;
     if (rules[i].drop ?? false) return { wait, drop: true, status: 0, body: "" };

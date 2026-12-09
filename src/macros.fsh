@@ -550,12 +550,17 @@ function memberName(m: Ref<ClassMember>): string {
   return typeof name === "string" ? name : "";
 }
 
-// A top-level statement's declaration: an export's or an ambient declaration's body, or the
-// statement itself.
+// A top-level statement's declaration: an export's body, an ambient interface or other ambient
+// declaration's body, or the statement itself. A declared C function stays whole, since its
+// macros take the `declare` statement.
 function declOf(s: Ref<Stmt>): Ref<Stmt> {
   if (s.kind === "export") return s.body;
-  if (s.kind === "declare") return s.body;
+  if (s.kind === "declare" && !declaresFunction(s)) return s.body;
   return s;
+}
+
+function declaresFunction(s: Ref<Stmt>): boolean {
+  return s.kind === "declare" && s.body.kind === "function";
 }
 
 // A declaration's own decorators, none for a kind that can't have any.
