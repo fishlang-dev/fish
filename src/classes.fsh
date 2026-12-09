@@ -322,8 +322,6 @@ function accessor(tables: Mut<Tables>, node: Ref<ClassNode>, d: Mut<Declaring>, 
   const access = modifiers(m.modifiers.filter((x) => x !== "static"), { start: m.start, end: m.end }, name);
   if (name === "constructor") throw new CompileError("E0705", "'constructor' can't be the name of an accessor", m.start, m.end);
   if (m.body === undefined) throw unsupported("accessors without a body", at);
-  // Only a JSDoc `@throws` gives an accessor an error type: reading a property can't fail yet.
-  if (m.throws !== undefined) throw unsupported("accessors that throw", { start: m.throws.start, end: m.throws.end });
   const key = isStatic ? `${m.kind} ${name}` : name;
   const taken = isStatic ? d.statics.has(key) : m.kind === "get" ? d.getters.has(key) : d.setters.has(key);
   if (taken) throw new CompileError("E0705", `duplicate ${m.kind === "get" ? "getter" : "setter"} '${name}'`, m.start, m.end);
@@ -346,6 +344,7 @@ function accessor(tables: Mut<Tables>, node: Ref<ClassNode>, d: Mut<Declaring>, 
   }).bodyId;
   let added = tables.arenas.bodyMut(made);
   if (!isStatic) added.self = { type: d.type, constructor: false, mutable: m.kind === "set" };
+  if (m.throws !== undefined) added.throws = cloneTypeNode(m.throws);
   const deprecated = deprecation(`${node.name ?? d.name}.${name}`, m.doc);
   if (deprecated !== undefined) added.deprecated = deprecated;
   const unstable = unstability(`${node.name ?? d.name}.${name}`, m.doc);

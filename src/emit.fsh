@@ -420,7 +420,7 @@ export interface CodegenHost extends PrintHost {
   raised(this: Mut<this>, at: Ref<Expr | Stmt>, error: string): void;
   // Writes a value to a place, giving the assignment's value: what was written, or, for a setter,
   // which keeps what it is given, a copy of its own released when the statement ends.
-  store(this: Mut<this>, targetGiven: Ref<Expr>, result: string): string;
+  store(this: Mut<this>, targetGiven: Ref<Expr>, result: string, at?: Expr): string;
   // Keeps a value being assigned pending while its target's path runs, which may panic. Gives
   // whether it waits, for `letGo`.
   holding(this: Mut<this>, v: string, type: Type): boolean;

@@ -2736,8 +2736,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.futures().raised(at, error);
   }
 
-  store(this: Mut<this>, targetGiven: Ref<Expr>, result: string): string {
-    return this.evaluation().store(targetGiven, result);
+  store(this: Mut<this>, targetGiven: Ref<Expr>, result: string, at?: Expr): string {
+    return this.evaluation().store(targetGiven, result, at);
   }
 
   holding(this: Mut<this>, v: string, type: Type): boolean {

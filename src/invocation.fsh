@@ -83,7 +83,7 @@ export class Invocation<H extends CodegenHost> {
       const operand2 = this.host.value(target, false);
       return this.logical(op, operand2, (cg) => {
         const operand3 = cg.value(e.value, false);
-        return cg.store(target, operand3);
+        return cg.store(target, operand3, exprKey(e));
       });
     }
     // The target is read before the right-hand side runs, as in JavaScript.
@@ -94,7 +94,7 @@ export class Invocation<H extends CodegenHost> {
       const operand5 = this.host.value(e.value, false);
       const written2 = this.host.written(operand5, this.host.valueType(e.value));
       const concat2 = this.host.concat(operand4, written2);
-      return this.host.store(target, concat2);
+      return this.host.store(target, concat2, exprKey(e));
     }
     let chosen: string;
     if (op === "=") {
@@ -104,7 +104,7 @@ export class Invocation<H extends CodegenHost> {
       const operand7 = this.host.value(e.value, false);
       chosen = this.numbers().numeric(op, operand6, operand7, { start: e.start, end: e.end }, type);
     }
-    return this.host.store(target, chosen);
+    return this.host.store(target, chosen, exprKey(e));
   }
 
   // `+=` and the other compound forms on a handle's property, as JavaScript runs them: the
@@ -219,7 +219,7 @@ export class Invocation<H extends CodegenHost> {
     const getter = this.host.callOf(e);
     if (getter !== undefined) {
       const thisPointer2 = this.thisPointer(getter, e.object);
-      const invoke2 = this.transfers().invoke(getter, thisPointer2, [])!;
+      const invoke2 = this.transfers().invoke(getter, thisPointer2, [], exprKey(e))!;
       const part = this.host.inst(getter).returns;
       const get3 = this.host.cur().types.get(e)!;
       return this.host.convert(invoke2, part, get3);

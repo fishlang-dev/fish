@@ -543,15 +543,15 @@ export class Evaluation<H extends CodegenHost> {
           if (type === "bigint") {
             const bigConstant2 = new Constants(cg).bigConstant(1n);
             const result = new Numbers(cg).bigOperate(e.op === "++" ? "+" : "-", old, bigConstant2, { start: e.start, end: e.end });
-            if (e.prefix) return cg.store(e.operand, result);
+            if (e.prefix) return cg.store(e.operand, result, exprKey(e));
             // The old value outlives the store that releases the place's hold on it.
             const kept = cg.copied(old, type);
             cg.pending.push({ v: kept, type });
-            cg.store(e.operand, result);
+            cg.store(e.operand, result, exprKey(e));
             return kept;
           }
           const result = new Numbers(cg).numeric(e.op === "++" ? "+" : "-", old, isFloat(type) ? floatConstant(1, type) : "1", { start: e.start, end: e.end }, type);
-          cg.store(e.operand, result);
+          cg.store(e.operand, result, exprKey(e));
           return e.prefix ? result : old;
         });
       }
@@ -793,8 +793,9 @@ export class Evaluation<H extends CodegenHost> {
   }
 
   // Writes a value to a place, giving the assignment's value: what was written, or, for a setter,
-  // which keeps what it is given, a copy of its own released when the statement ends.
-  store(this: Mut<this>, targetGiven: Ref<Expr>, result: string): string {
+  // which keeps what it is given, a copy of its own released when the statement ends. `at` is the
+  // assignment or update, where a setter that throws raises its error.
+  store(this: Mut<this>, targetGiven: Ref<Expr>, result: string, at?: Expr): string {
     const target = bare(targetGiven);
     if (target.kind === "member" && isDyn(this.host.tables.typing, this.host.referent(this.host.valueType(target.object)))) {
       this.dynamic().dynSet(target, result);
@@ -815,7 +816,7 @@ export class Evaluation<H extends CodegenHost> {
         const held = this.holding(result, type);
         const thisPointer2 = this.invocation().thisPointer(setter, target.object);
         this.letGo(result, held);
-        this.transfers().invoke(setter, thisPointer2, [`${this.host.llvm(type)} ${result}`]);
+        this.transfers().invoke(setter, thisPointer2, [`${this.host.llvm(type)} ${result}`], at);
         return result;
       }
       const held2 = this.holding(result, type);
@@ -823,7 +824,7 @@ export class Evaluation<H extends CodegenHost> {
       if (this.host.needsDrop(type)) this.host.pending.push({ v: kept, type });
       const thisPointer3 = this.invocation().thisPointer(setter, target.object);
       this.letGo(result, held2);
-      this.transfers().invoke(setter, thisPointer3, [`${this.host.llvm(type)} ${result}`]);
+      this.transfers().invoke(setter, thisPointer3, [`${this.host.llvm(type)} ${result}`], at);
       return kept;
     }
     // A whole value written through a mutable reference goes where it points.

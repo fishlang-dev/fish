@@ -196,7 +196,9 @@ function check(type: Type, trait: InterfaceType, members: Mut<Members>, at: Span
     const own = typeof type === "string" ? undefined : members.typingView().field(type, f.name);
     const arenas = members.arenas();
     const getter = own === undefined && c !== undefined ? inheritedId(arenas, arenas.classOf(c), "getters", f.name) : undefined;
+    const setter = getter !== undefined && f.readonly !== true ? inheritedId(arenas, arenas.classOf(c!), "setters", f.name) : undefined;
     if (getter !== undefined && members.arenas().bodyOf(getter).access === "public") {
+      if (members.arenas().bodyOf(getter).throws !== undefined || (setter !== undefined && members.arenas().bodyOf(setter).throws !== undefined)) return `property '${f.name}' has an accessor that can throw, and a property of '${members.typingView().show(trait)}' can't declare errors`;
       const gets = members.returnOf(getter, { start: at.start, end: at.end });
       if (!members.typing().fits(gets, f.type)) return `types of property '${f.name}' are incompatible`;
       continue;

@@ -1204,6 +1204,7 @@ export class Expressions<C extends Context> implements Union<C> {
         const entry = this.receivers().dictEntry(e.operand);
         if (entry !== undefined) throw this.receivers().dictWrite(entry.place);
         const target = this.coercion().assignable(e.operand, true);
+        this.coercion().setterRaises(e, e.operand);
         // A loose brand takes back the base `++` gives; a strict one or a unit only through `as`.
         const brand = recOf(this.typing(), target);
         if (brand?.kind === "brand" && isNumeric(brand.base)) {
