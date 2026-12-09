@@ -793,13 +793,13 @@ class Http2 {
     req.__setBody(streams[at as usize].body.splice(0));
     req.remoteAddr = __clientAddr(limits.peer, req.headers, limits.trustProxy);
     state.active.add(1);
-    spawn(Http2.respond(handler, req, id, out.clone(), state.clone(), gone.clone(), limits.trace, limits.server, limits.serverTiming));
+    spawn(Http2.respond(handler, req, id, out.clone(), state.clone(), gone.clone(), limits.trace, limits.server, limits.serverTiming, limits.error.clone()));
   }
 
-  // Runs a stream's handler on a task of its own, so a panic answers only its stream with a 500,
-  // then sends the response within the windows. A streamed body stops when the client resets the
-  // stream or the connection goes.
-  static async respond(handler: ServeHandler, req: Request, id: i64, out: Channel<u8[]>, state: shared<__h2State>, gone: AbortSignal, trace: boolean, server: string, timing: boolean): Promise<void> {
+  // Runs a stream's handler on a task of its own, so a panic answers only its stream, with serve's
+  // error response or a 500, then sends the response within the windows. A streamed body stops
+  // when the client resets the stream or the connection goes.
+  static async respond(handler: ServeHandler, req: Request, id: i64, out: Channel<u8[]>, state: shared<__h2State>, gone: AbortSignal, trace: boolean, server: string, timing: boolean, error: __serveError): Promise<void> {
     const head = req.method === "HEAD";
     const range = req.method === "GET" ? req.headers.get("range") : null;
     const ifRange = req.headers.get("if-range");
@@ -823,7 +823,7 @@ class Http2 {
       res = await running.join();
     } catch (e) {
       __errorsPanicked(e.message.clone(), method, path);
-      res = new Response("", { status: 500 });
+      res = await Http1.panicked(error, e);
     }
     unsafe { fsh_rt_budget_release(budget) };
     Http1.identify(res, server, timing);
