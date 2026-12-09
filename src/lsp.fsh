@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Checked } from "./check.fsh";
 import { type Session } from "./compilation.fsh";
 import { explainBorrows, explainHtml, explainJson, functionsIn } from "./explain.fsh";
+import { extractable, extractFunction } from "./extract.fsh";
 import { unchanged, type Kept } from "./incremental.fsh";
 import { here, Index, membersOf, staticsOf, type Declared, type Member, type Typed } from "./navigate.fsh";
 import type { Ids } from "./ids.fsh";
@@ -23,7 +24,10 @@ import { compiledOf } from "./emit.fsh";
 // none name nothing.
 type Params = {
   textDocument?: { uri: string; text?: string }; contentChanges?: { text: string }[]; range?: Range; position?: Position; context?: { includeDeclaration?: boolean }; name?: string;
-  initializationOptions?: Options; settings?: { fsh?: Settings }; capabilities?: { workspace?: { inlayHint?: { refreshSupport?: boolean }; codeLens?: { refreshSupport?: boolean } } };
+  initializationOptions?: Options; settings?: { fsh?: Settings };
+  capabilities?: { workspace?: { inlayHint?: { refreshSupport?: boolean }; codeLens?: { refreshSupport?: boolean } }; textDocument?: { codeAction?: { resolveSupport?: { properties: string[] } } } };
+  // A code action being resolved, as `textDocument/codeAction` gave it.
+  data?: { uri: string; range: Range };
 };
 // What the client turns on and off: in `initialize`'s options, and as the editor's `fsh` settings
 // in `workspace/didChangeConfiguration`. An empty logPath records nothing.
@@ -533,7 +537,11 @@ type Reply = { result: string } | { code: i64; message: string };
 const CAPABILITIES = {
   textDocumentSync: 1, inlayHintProvider: true, hoverProvider: true, definitionProvider: true, referencesProvider: true,
   completionProvider: { triggerCharacters: ["."] }, documentFormattingProvider: true, codeLensProvider: { resolveProvider: false },
+  codeActionProvider: { codeActionKinds: ["refactor.extract"], resolveProvider: true },
 };
+
+const EXTRACT = "Extract function";
+const EXTRACT_KIND = "refactor.extract.function";
 
 // What a document's last clean check read: its own text and every file's, by path, so a pass over
 // the open documents leaves one alone while they read the same, whether or not its check is held.
@@ -565,6 +573,8 @@ class Server {
   refreshHints: boolean;
   refreshLenses: boolean;
   refreshes: i64;
+  // Whether the client resolves a code action's edit once it is picked.
+  resolvesEdits: boolean;
 
   constructor() {
     this.shutdown = false;
@@ -578,6 +588,7 @@ class Server {
     this.refreshHints = false;
     this.refreshLenses = false;
     this.refreshes = 0;
+    this.resolvesEdits = false;
   }
 
   // Applies what the client turned on or off, asking it to fetch hints and lenses again when they
@@ -791,6 +802,54 @@ class Server {
     }
   }
 
+  // "Extract function" for a selection of statements. Making its edit checks the program twice, so
+  // a client that resolves actions is given the action alone, and the edit once it is picked.
+  actions(params: Ref<Params>): Reply {
+    const uri = params.textDocument?.uri ?? "";
+    const text = this.documents.get(uri);
+    const range: Ref<Range | undefined> = params.range;
+    if (text === undefined || range === undefined || !uri.startsWith("file:")) return { result: "[]" };
+    const start = offsetOf(text!, range!.start);
+    const end = offsetOf(text!, range!.end);
+    if (end <= start || !extractable(text!, start, end)) return { result: "[]" };
+    if (this.resolvesEdits) return { result: JSON.stringify([{ title: EXTRACT, kind: EXTRACT_KIND, data: { uri, range: range!.clone() } }]) };
+    const made = this.extracted(uri, start, end);
+    if ("reason" in made) return { result: JSON.stringify([{ title: EXTRACT, kind: EXTRACT_KIND, disabled: { reason: made.reason } }]) };
+    return { result: `[{"title":${JSON.stringify(EXTRACT)},"kind":${JSON.stringify(EXTRACT_KIND)},"edit":${made.edit}}]` };
+  }
+
+  // `codeAction/resolve`: the picked action with its edit, or why it can't be made.
+  resolved(params: Ref<Params>): Reply {
+    const data: Ref<{ uri: string; range: Range } | undefined> = params.data;
+    if (data === undefined) return { code: -32602, message: "the code action has no data to resolve" };
+    const text = this.documents.get(data!.uri);
+    if (text === undefined) return { code: -32602, message: `'${data!.uri}' isn't an open document` };
+    const made = this.extracted(data!.uri, offsetOf(text!, data!.range.start), offsetOf(text!, data!.range.end));
+    if ("reason" in made) return { code: -32803, message: made.reason };
+    return { result: `{"title":${JSON.stringify(EXTRACT)},"kind":${JSON.stringify(EXTRACT_KIND)},"edit":${made.edit}}` };
+  }
+
+  // The workspace edit extracting the statements from `start` to `end` of the open document at
+  // `uri`, as JSON, or why it can't be made.
+  extracted(uri: string, start: usize, end: usize): { edit: string } | { reason: string } {
+    const text = this.documents.get(uri) ?? "";
+    try {
+      const path = resolve(fileURLToPath(uri));
+      let open = new Map<string, string>();
+      for (const [u, t] of this.documents) if (u.startsWith("file:")) open.set(resolve(fileURLToPath(u)), t);
+      const made = extractFunction(path, text, open, start, end);
+      if (typeof made === "string") return { reason: made };
+      let lines = new Lines();
+      const edits = [
+        { range: { start: position(lines, path, text, made.start), end: position(lines, path, text, made.end) }, newText: made.call },
+        { range: { start: position(lines, path, text, made.at), end: position(lines, path, text, made.at) }, newText: made.added },
+      ];
+      return { edit: `{"changes":{${JSON.stringify(uri)}:${JSON.stringify(edits)}}}` };
+    } catch (e) {
+      return { reason: `fishc couldn't extract a function: ${(e as { message: string }).message}` };
+    }
+  }
+
   request(this: Mut<this>, method: string, params: Ref<Params>): Reply {
     if (method === "textDocument/inlayHint") {
       const uri = params.textDocument?.uri ?? "";
@@ -802,6 +861,8 @@ class Server {
     if (method === "textDocument/hover" || method === "textDocument/definition" || method === "textDocument/references") return { result: this.navigate(method, params) };
     if (method === "textDocument/completion" || method === "textDocument/formatting" || method === "textDocument/codeLens") return { result: this.edited(method, params) };
     if (method === "fish/explainBorrows") return this.explained(params);
+    if (method === "textDocument/codeAction") return this.actions(params);
+    if (method === "codeAction/resolve") return this.resolved(params);
     if (method === "initialize") {
       // Configured before refreshing is known, since nothing may be asked of the client before
       // this reply.
@@ -809,6 +870,8 @@ class Server {
       if (options !== undefined) this.configure(options!);
       this.refreshHints = params.capabilities?.workspace?.inlayHint?.refreshSupport === true;
       this.refreshLenses = params.capabilities?.workspace?.codeLens?.refreshSupport === true;
+      const resolving: Ref<{ properties: string[] } | undefined> = params.capabilities?.textDocument?.codeAction?.resolveSupport;
+      this.resolvesEdits = resolving !== undefined && resolving!.properties.includes("edit");
       return { result: JSON.stringify({ capabilities: CAPABILITIES, serverInfo: { name: "fishc" } }) };
     }
     if (method === "shutdown") {

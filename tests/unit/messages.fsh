@@ -1,8 +1,9 @@
 import { catalogued, noted, noteSaid, said } from "../../src/diag.fsh";
 import { CATALOGS, ENGLISH, filled, languages, message, translated, translatedFound } from "../../src/messages.fsh";
-import { parse } from "../../src/parser.fsh";
+import { parse, type Span } from "../../src/parser.fsh";
 import { NAME_RULE, readManifest } from "../../src/manifest.fsh";
 import { componentOf } from "../../src/component.fsh";
+import { checkQuery, parseSchema } from "../../src/sql.fsh";
 import { testOf } from "../../src/tests.fsh";
 import { same } from "./support.fsh";
 
@@ -236,6 +237,32 @@ test("a component's errors are raised by key", () => {
     raised = `${e.key} | ${e.message}`;
   }
   same(raised, `component.noMain | ${message("component.noMain", [])}`, "main in a component");
+});
+
+test("sql template messages name columns and values by whole messages", () => {
+  same(message("sql.cantCompare", [message("sql.columnText", ["u.name"]), message("sql.typeInteger", [])]), "u.name, text, can't be compared with an integer", "a column compared with a number");
+  same(message("sql.cantBeGiven", [message("sql.columnBlob", ["users.avatar"]), message("sql.typeCondition", [])]), "users.avatar, a blob column, can't be given a condition", "a condition given to a column");
+  same(message("sql.coalesceOneType", [message("sql.typeReal", []), message("sql.typeNull", [])]), "coalesce() takes values of one type, not a real and NULL", "coalesce of two types");
+  same(message("sql.expectedTableNameToken", ["("]), "expected a table's name before '('", "a name expected before a token");
+  same(message("sql.unexpectedValue", []), "unexpected a value; a sql template is one statement", "a value after the statement");
+  same(message("sql.columnTypeSchema", ["schema.sql", "3", "on_off", "BOOLEAN"]), "schema.sql:3: the column 'on_off' is BOOLEAN, which Postgres and SQLite don't give back the same way; a sql template checks INTEGER, REAL, TEXT and BLOB columns and their other names", "a schema's line first");
+});
+
+test("sql template errors are raised by key, a schema's with its file and line", () => {
+  const at: Span = { start: 0, end: 1 };
+  let raised = "";
+  try {
+    parseSchema("create table t (a text);\ncreate table t (b text)", "schema.sql", at);
+  } catch (e) {
+    raised = `${[e.key, ...e.args].join(" ")} | ${e.message}`;
+  }
+  same(raised, "sql.tableTwiceSchema schema.sql 2 t | schema.sql:2: the table 't' is created twice", "a table created twice");
+  try {
+    checkQuery([], ["delete users"], at, []);
+  } catch (e) {
+    raised = `${[e.key, ...e.args].join(" ")} | ${e.message}`;
+  }
+  same(raised, "sql.expectedWordToken FROM users | expected FROM before 'users'", "a word expected before a token");
 });
 
 test("macro, quote and test messages choose between whole messages", () => {
