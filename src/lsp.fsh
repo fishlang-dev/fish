@@ -797,6 +797,145 @@ export function lenses(path: string, text: string): string {
   return JSON.stringify(out);
 }
 
+// An entry of a document's outline, LSP's `DocumentSymbol`; a class's and an enum's have their
+// members as `children`.
+type Outlined = { name: string; detail: string; kind: i64; range: Range; selectionRange: Range; children?: Outlined[] };
+
+// LSP's symbol kinds.
+const CLASS = 5;
+const METHOD = 6;
+const PROPERTY = 7;
+const FIELD = 8;
+const CONSTRUCTOR = 9;
+const ENUM = 10;
+const FUNCTION = 12;
+const ENUM_MEMBER = 22;
+
+// The outline of `text` from its parse alone: its functions, classes with their members, statics
+// included, and enums with theirs. Overload signatures fold into one entry with the implementation
+// after them, as TypeScript's outline shows them. A document that doesn't parse has none.
+export function outline(text: string): string {
+  let program: Stmt[] = [];
+  try {
+    program = parse(text, { last: 0 });
+  } catch (e) {
+    return "[]";
+  }
+  let lines = new Lines();
+  let out: Outlined[] = [];
+  let overloads = new Overloads();
+  for (const s of program) outlineOf(text, lines, s, out, overloads);
+  return JSON.stringify(out);
+}
+
+function outlineOf(text: string, lines: Mut<Lines>, s: Ref<Stmt>, out: Mut<Outlined[]>, overloads: Mut<Overloads>): void {
+  if (s.kind === "export" || s.kind === "declare") {
+    outlineOf(text, lines, s.body, out, overloads);
+    return;
+  }
+  if (s.kind === "exportDefault") {
+    if (s.declaration !== undefined) outlineOf(text, lines, s.declaration!, out, overloads);
+    return;
+  }
+  if (s.kind === "function") {
+    const name = s.name === "" ? "default" : s.name;
+    overloads.add(out, entry(text, lines, name, signatureOf(text, "", s.typeParams, s.params, s.returnType, undefined).label, FUNCTION, s), s.body !== undefined);
+    return;
+  }
+  overloads.close();
+  if (s.kind === "class") {
+    let made = entry(text, lines, s.name ?? "default", "", CLASS, s);
+    let children: Outlined[] = [];
+    let inner = new Overloads();
+    for (const m of s.members) memberOf(text, lines, m, children, inner);
+    made.children = children;
+    out.push(made);
+  } else if (s.kind === "enum") {
+    let made = entry(text, lines, s.name, "", ENUM, s);
+    let children: Outlined[] = [];
+    for (const m of s.members) children.push(entry(text, lines, m.name, "", ENUM_MEMBER, m));
+    made.children = children;
+    out.push(made);
+  }
+}
+
+// A class member's entry: its constructor, methods, fields and accessors, static or not. A member
+// with a computed name, an index signature and a static block have none.
+function memberOf(text: string, lines: Mut<Lines>, m: Ref<ClassMember>, out: Mut<Outlined[]>, overloads: Mut<Overloads>): void {
+  const statics = m.modifiers.includes("static") ? "static " : "";
+  if (m.kind === "constructor") {
+    overloads.add(out, entry(text, lines, "constructor", signatureOf(text, "", [], m.params, undefined, undefined).label, CONSTRUCTOR, m), m.body !== undefined);
+    return;
+  }
+  if (m.kind === "method" && typeof m.name === "string") {
+    overloads.add(out, entry(text, lines, m.name, statics + signatureOf(text, "", m.typeParams, m.params, m.returnType, undefined).label, METHOD, m), m.body !== undefined);
+    return;
+  }
+  overloads.close();
+  if (m.kind === "field" && typeof m.name === "string") {
+    out.push(entry(text, lines, m.name, statics + (m.type === undefined ? "" : text.slice(m.type!.start as i64, m.type!.end as i64)), FIELD, m));
+  } else if ((m.kind === "get" || m.kind === "set") && typeof m.name === "string") {
+    out.push(entry(text, lines, m.name, statics + m.kind, PROPERTY, m));
+  }
+}
+
+// An entry spanning the declaration `at`, with its name selected where it is first written in it.
+function entry(text: string, lines: Mut<Lines>, name: string, detail: string, kind: i64, at: Ref<Span>): Outlined {
+  const named = nameStart(text, name, at.start, at.end);
+  const range = { start: position(lines, "", text, at.start), end: position(lines, "", text, at.end) };
+  const selectionRange = { start: position(lines, "", text, named), end: position(lines, "", text, Math.min(named + name.length, at.end)) };
+  return { name, detail, kind, range, selectionRange };
+}
+
+// Where `name` is first written as a whole word in `text` between `from` and `to`, or `from`.
+function nameStart(text: string, name: string, from: usize, to: usize): usize {
+  let at = text.indexOf(name, from as i64);
+  while (at >= 0 && (at as usize) + name.length <= to) {
+    if (!/[\w$#]/.test(text.charAt(at - 1)) && !/[\w$]/.test(text.charAt(at + (name.length as i64)))) return at as usize;
+    at = text.indexOf(name, at + 1);
+  }
+  return from;
+}
+
+// A run of overload signatures, which have no body, and the implementation after them, folded
+// into the entry of the first: its range grown over each, its detail the first's signature and
+// how many more signatures there are.
+class Overloads {
+  open: boolean;
+  signatures: usize;
+  first: string;
+
+  constructor() {
+    this.open = false;
+    this.signatures = 0;
+    this.first = "";
+  }
+
+  // Adds `made` to `entries`, or folds it into the last of them.
+  add(this: Mut<this>, entries: Mut<Outlined[]>, made: Outlined, bodied: boolean): void {
+    const n = entries.length;
+    if (this.open && n > 0 && entries[n - 1]!.name === made.name && entries[n - 1]!.kind === made.kind) {
+      entries[n - 1]!.range.end = made.range.end;
+      if (!bodied) {
+        this.signatures += 1;
+        const more = this.signatures - 1;
+        entries[n - 1]!.detail = `${this.first} (+${more} overload${more === 1 ? "" : "s"})`;
+      }
+      this.open = !bodied;
+      return;
+    }
+    this.open = !bodied;
+    this.signatures = 1;
+    this.first = made.detail;
+    entries.push(made);
+  }
+
+  // Ends a run, since a declaration of another kind came between.
+  close(this: Mut<this>): void {
+    this.open = false;
+  }
+}
+
 // The errors that are what an explanation shows rather than what stops it.
 const OWNERSHIP = new Set(["E0201", "E0202", "E0203", "E0204", "E0205"]);
 
@@ -891,7 +1030,7 @@ type Reply = { result: string } | { code: i64; message: string };
 const CAPABILITIES = {
   textDocumentSync: 1, inlayHintProvider: true, hoverProvider: true, definitionProvider: true, referencesProvider: true, renameProvider: true,
   completionProvider: { triggerCharacters: ["."] }, documentFormattingProvider: true, codeLensProvider: { resolveProvider: false },
-  codeActionProvider: { codeActionKinds: ["quickfix"] }, signatureHelpProvider: { triggerCharacters: ["(", ","] },
+  codeActionProvider: { codeActionKinds: ["quickfix"] }, signatureHelpProvider: { triggerCharacters: ["(", ","] }, documentSymbolProvider: true,
 };
 
 // What a document's last clean check read: its own text and every file's, by path, so a pass over
@@ -1123,7 +1262,7 @@ class Server {
     }
   }
 
-  // Completion, signature help, formatting and code lenses, which read the document's text as it is now.
+  // Completion, signature help, formatting, code lenses and the outline, which read the document's text as it is now.
   edited(this: Mut<this>, method: string, params: Ref<Params>): string {
     const uri = params.textDocument?.uri ?? "";
     const text = this.documents.get(uri);
@@ -1132,6 +1271,7 @@ class Server {
       const path = resolve(fileURLToPath(uri));
       if (method === "textDocument/formatting") return formatting(text!);
       if (method === "textDocument/codeLens") return this.codeLens ? lenses(path, text!) : "[]";
+      if (method === "textDocument/documentSymbol") return outline(text!);
       const at: Ref<Position | undefined> = params.position;
       if (at === undefined) return "null";
       let open = new Map<string, string>();
@@ -1205,7 +1345,7 @@ class Server {
       return { result: JSON.stringify(hints(h.kept.checked, h.kept.loaded.sources, h.text, range)) };
     }
     if (method === "textDocument/hover" || method === "textDocument/definition" || method === "textDocument/references") return { result: this.navigate(method, params) };
-    if (method === "textDocument/completion" || method === "textDocument/signatureHelp" || method === "textDocument/formatting" || method === "textDocument/codeLens") return { result: this.edited(method, params) };
+    if (method === "textDocument/completion" || method === "textDocument/signatureHelp" || method === "textDocument/formatting" || method === "textDocument/codeLens" || method === "textDocument/documentSymbol") return { result: this.edited(method, params) };
     if (method === "textDocument/codeAction") return { result: this.actions(params) };
     if (method === "textDocument/rename") return this.renaming(params);
     if (method === "fish/explainBorrows") return this.explained(params);

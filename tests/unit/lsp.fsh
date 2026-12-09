@@ -11,7 +11,7 @@ import { newCompilation } from "../../src/compilation.fsh";
 import { compiledOf } from "../../src/emit.fsh";
 import { CompileError } from "../../src/diag.fsh";
 import { type Kept } from "../../src/incremental.fsh";
-import { diagnose, frames } from "../../src/lsp.fsh";
+import { diagnose, frames, outline } from "../../src/lsp.fsh";
 import { analyze } from "../../src/main.fsh";
 import { load } from "../../src/modules.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
@@ -420,7 +420,7 @@ await s.notify("exit");
 await s.toServer.close();
 const code = await s.child.exited;
 facts.set("exit", String(code));`);
-  same(fact(r, "init"), `{"capabilities":{"codeActionProvider":{"codeActionKinds":["quickfix"]},"codeLensProvider":{"resolveProvider":false},"completionProvider":{"triggerCharacters":["."]},"definitionProvider":true,"documentFormattingProvider":true,"hoverProvider":true,"inlayHintProvider":true,"referencesProvider":true,"renameProvider":true,"signatureHelpProvider":{"triggerCharacters":["(",","]},"textDocumentSync":1},"serverInfo":{"name":"fishc"}}`, "initialize's result");
+  same(fact(r, "init"), `{"capabilities":{"codeActionProvider":{"codeActionKinds":["quickfix"]},"codeLensProvider":{"resolveProvider":false},"completionProvider":{"triggerCharacters":["."]},"definitionProvider":true,"documentFormattingProvider":true,"documentSymbolProvider":true,"hoverProvider":true,"inlayHintProvider":true,"referencesProvider":true,"renameProvider":true,"signatureHelpProvider":{"triggerCharacters":["(",","]},"textDocumentSync":1},"serverInfo":{"name":"fishc"}}`, "initialize's result");
   same(fact(r, "unknown"), "-32601", "an unknown request's error code");
   same(fact(r, "log"), "1", "the logged message's type");
   same(fact(r, "parse"), "-32700", "unreadable JSON's error code");
@@ -1038,6 +1038,68 @@ facts.set("exit", code);`);
   exited(r, 0);
   removed(dir);
 }, { timeout: 60_000 });
+
+type At = { line: i64; character: i64 };
+type Outlined = { name: string; detail: string; kind: i64; range: { start: At; end: At }; selectionRange: { start: At; end: At }; children?: Outlined[] };
+
+// Each entry as `name kind [detail] firstLine-lastLine nameLine:nameColumn`, its children indented under it.
+function outlined(entries: Ref<Outlined[]>, indent: string, out: Mut<string[]>): void {
+  for (const e of entries) {
+    out.push(`${indent}${e.name} ${e.kind} [${e.detail}] ${e.range.start.line}-${e.range.end.line} ${e.selectionRange.start.line}:${e.selectionRange.start.character}`);
+    if (e.children !== undefined) outlined(e.children!, indent + "  ", out);
+  }
+}
+
+test("the outline lists functions, classes with their members and statics, and enums, with overloads folded", () => {
+  const src = [
+    "export function add(a: i64, b: i64): i64 {",
+    "  return a + b;",
+    "}",
+    "function pick(n: i64): i64;",
+    "function pick(s: string): i64;",
+    "function pick(x: i64 | string): i64 {",
+    "  return 0;",
+    "}",
+    "class Point {",
+    "  x: i64;",
+    "  static origin: i64 = 0;",
+    "  constructor(x: i64) {",
+    "    this.x = x;",
+    "  }",
+    "  get size(): i64 {",
+    "    return this.x;",
+    "  }",
+    "  static make(): Point {",
+    "    return new Point(0);",
+    "  }",
+    "}",
+    "enum Color {",
+    "  Red,",
+    "  Green,",
+    "}",
+    "",
+  ].join("\n");
+  let lines: string[] = [];
+  try {
+    outlined(JSON.parse<Outlined[]>(outline(src)), "", lines);
+  } catch (e) {
+    assert(false, e.message);
+  }
+  same(lines.join("\n"), [
+    "add 12 [(a: i64, b: i64): i64] 0-2 0:16",
+    "pick 12 [(n: i64): i64 (+1 overload)] 3-7 3:9",
+    "Point 5 [] 8-20 8:6",
+    "  x 8 [i64] 9-9 9:2",
+    "  origin 8 [static i64] 10-10 10:9",
+    "  constructor 9 [(x: i64)] 11-13 11:2",
+    "  size 7 [get] 14-16 14:6",
+    "  make 6 [static (): Point] 17-19 17:9",
+    "Color 10 [] 21-24 21:5",
+    "  Red 22 [] 22-22 22:2",
+    "  Green 22 [] 23-23 23:2",
+  ].join("\n"), "the outline");
+  same(outline("function ("), "[]", "the outline of text that doesn't parse");
+});
 
 test("formatting replaces the whole document with its formatted text, and gives no edit once formatted", () => {
   const dir = scratch("fishc-lsp-");
