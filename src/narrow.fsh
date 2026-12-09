@@ -84,9 +84,10 @@ export interface GuardHost {
   narrowable(this: Mut<this>, l: Ref<Local>): boolean;
   /** @throws {CompileError} */
   pathKey(this: Mut<this>, e: Ref<Expr>): string | undefined;
-  // What a call of a function with a type predicate proves: which argument is narrowed, and to what.
+  // What a call of a function with a type predicate proves: which argument is narrowed, and to
+  // what, or for `asserts c`, which argument holds; and whether it is an assertion.
   /** @throws {CompileError} */
-  predicate(this: Mut<this>, call: Ref<Extract<Expr, { kind: "call" }>>): { index: usize; type: Type } | undefined;
+  predicate(this: Mut<this>, call: Ref<Extract<Expr, { kind: "call" }>>): { index: usize; type: Type | undefined; asserts: boolean } | undefined;
   // Notes whether a type predicate's true and false answers narrow, which codegen then checks.
   predicateNarrows(this: Mut<this>, call: Ref<Extract<Expr, { kind: "call" }>>, index: usize, type: Type, yes: boolean, no: boolean): void;
 }
@@ -99,9 +100,11 @@ export function guard<H extends GuardHost>(host: Mut<H>, written: Ref<Expr>): Gu
   // `isFish(x)` with `x is Fish` leaves x's members that are a Fish, and when false the rest.
   const proved = e.kind === "call" ? host.predicate(e) : undefined;
   if (proved !== undefined && e.kind === "call" && proved.index < e.args.length) {
-    const facts = split(host, e.args[proved.index]!, { kind: "fits", type: proved.type }, true, proved.type);
-    host.predicateNarrows(e, proved.index, proved.type, facts.yes.size > 0, facts.no.size > 0);
-    return facts;
+    // An assertion's call returns only when it holds, so it proves nothing for "no".
+    if (proved.type === undefined) return { yes: guard(host, e.args[proved.index]!).yes, no: new Map() };
+    const facts = split(host, e.args[proved.index]!, { kind: "fits", type: proved.type! }, true, proved.type!);
+    host.predicateNarrows(e, proved.index, proved.type!, facts.yes.size > 0, !proved.asserts && facts.no.size > 0);
+    return proved.asserts ? { yes: facts.yes, no: new Map() } : facts;
   }
   // `s matches T` leaves s's members that are a T, a plain string becoming one, and when false the
   // members that aren't.

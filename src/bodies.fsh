@@ -42,6 +42,9 @@ export interface BodyHost<X extends CheckerHost> extends Context {
   outerNarrowed(this: Mut<this>, lId: LocalId): Type | undefined;
   // The body being checked.
   f(): Ref<Body>;
+  // What a call of a function with a type predicate or an assertion proves, as narrowing reads it.
+  /** @throws {CompileError} */
+  predicate(this: Mut<this>, call: Ref<Extract<Expr, { kind: "call" }>>): { index: usize; type: Type | undefined; asserts: boolean } | undefined;
   jumps(this: Mut<this>): Mut<Instance["jumps"]>;
   markUnreached(this: Mut<this>, s: Ref<Stmt>): void;
   recordIterator(this: Mut<this>, s: Ref<Stmt>, call: Expr): void;

@@ -14,6 +14,7 @@ import { captured, counting, proven } from "./bounds.fsh";
 import { Futures } from "./futures.fsh";
 import { Dynamic } from "./dynamic.fsh";
 import { Numbers } from "./numbers.fsh";
+import { StdCalls } from "./stdcalls.fsh";
 
 // Statements: loops over every kind of source, generators' resumes, unwinding and cleanup,
 // `match` and its bindings, and what goes out of scope.
@@ -1709,6 +1710,9 @@ export class Statements<H extends CodegenHost> {
       return;
     }
     const result = this.transfers().call(e);
+    // An assertion of `x is T` narrows what follows, so x is checked to be a T, as a type
+    // predicate's answer "true" is.
+    if (this.host.cur().predicates?.has(e) === true) new StdCalls(this.host).predicateCheck(e, "true");
     // A call whose value goes unused has no type of its own recorded.
     const called = this.host.callOf(e);
     const type = this.host.cur().types.get(e) ?? (called !== undefined ? this.host.inst(called).returns : undefined);
