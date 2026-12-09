@@ -280,6 +280,9 @@ export const STD_MODULES: Record<string, string> = {
   csv: readText("src/std/modules/csv.fsh"),
   // TOML 1.0 read into a typed object, imported as std:toml: fishc's own parser, then the reader.
   toml: readText("src/toml.fsh") + readText("src/std/modules/toml.fsh"),
+  // Ownership annotations on C declarations, imported as std:ffi: @frees(fn) on a C type, @owns and
+  // @borrows on declared functions and their parameters, giving safe wrappers that free on drop.
+  ffi: readText("src/std/modules/ffi.fsh"),
   // PEG grammars compiled while compiling into typed parsers, imported as std:peg: @grammar(text).
   peg: readText("src/std/modules/peg.fsh"),
   // XML 1.0, imported as std:xml: a streaming parser giving events, DTDs refused unless allowed
@@ -421,7 +424,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "peg", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "math", "secret", "pprof", "sentry", "health", "async", "encoding", "text", "kafka", "nats", "mqtt", "mongodb", "amqp", "mysql", "db"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "peg", "ffi", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "math", "secret", "pprof", "sentry", "health", "async", "encoding", "text", "kafka", "nats", "mqtt", "mongodb", "amqp", "mysql", "db"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
