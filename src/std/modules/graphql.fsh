@@ -821,13 +821,19 @@ export macro function objectType(input: AstStmt): AstStmt {
     const value = ident("gqlV");
     const got = awaited ? quote`const ${value.clone()} = await ${call};` : quote`const ${value.clone()} = ${call};`;
     const give = gqlGive(shape, value.clone(), false);
-    resolves.push(quote`if (${f.clone()}.name === ${key}) {
-      try {
-        ${got}
-        ${give}
-      } catch (e) {
-        return gqlFail(e.message);
-      }
+    // As for subscriptions, only parsed arguments and a declared throws can throw.
+    if (m.params.length > 0 || m.throws !== undefined) {
+      resolves.push(quote`if (${f.clone()}.name === ${key}) {
+        try {
+          ${got}
+          ${give}
+        } catch (e) {
+          return gqlFail(e.message);
+        }
+      }`);
+    } else resolves.push(quote`if (${f.clone()}.name === ${key}) {
+      ${got}
+      ${give}
     }`);
   }
   const typeName = gqlString(className);
@@ -1196,7 +1202,7 @@ async function gqlAnswer(state: shared<GqlState>, source: string, variables: Jso
   const mutating = op.kind === "mutation";
   const root = mutating ? state.mutation[0].clone() : state.query.clone();
   const rootType = mutating ? state.mutationType.clone() : state.queryType.clone();
-  a.body = await gqlLoading(gqlExecute(state.clone(), root, rootType, op, doc, state.types.clone(), vars));
+  a.body = await gqlLoading(state.clone(), root, rootType, op, doc, state.types.clone(), vars, null);
   return a;
 }
 

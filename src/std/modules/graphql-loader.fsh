@@ -177,13 +177,17 @@ function gqlLoaded<V>(got: (V | Error)[]): V[] throws Error {
   return out;
 }
 
-// Runs a request's execution under an id of its own, which its loads are kept under.
-async function gqlLoading(job: Promise<Json>): Promise<Json> {
+// Runs a request's execution, or a subscription event's when one is given, under an id of its
+// own, which its loads are kept under.
+async function gqlLoading(state: shared<GqlState>, root: shared<GqlHeld>, rootType: string, op: GqlOperation, doc: GqlDocument, types: GqlTypes, vars: Map<string, Json>, event: GqlOut | null): Promise<Json> {
   const id = gqlRequests.add(1) + 1;
   gqlLive.update((s) => {
     s.add(id);
   });
-  const out = await gqlRequest.__runAsync(id, job);
+  const out = await gqlRequest.run(id, async () => {
+    if (event === null) return await gqlExecute(state, root, rootType, op, doc, types, vars);
+    return await gqlExecuteEvent(state, root, rootType, op, doc, types, vars, event);
+  });
   gqlLive.update((s) => {
     s.delete(id);
   });

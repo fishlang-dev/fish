@@ -396,6 +396,7 @@ function main() {}
 // expect: {"errors":[{"message":"Cannot query field \"__schema\" on type \"User\".","locations":[{"line":1,"column":30}]}]}
 // expect: {"errors":[{"message":"Cannot query field \"__schema\" on type \"Mutation\".","locations":[{"line":1,"column":12}]}]}
 // expect: {"data":{"__type":{"name":"ID","kind":"SCALAR","description":"The `ID` scalar type represents a unique identifier, often used to refetch an object or as key for a cache. The ID type appears in a JSON response as a String; when serialized, the ID type is a String. Should not be presented as a human-readable string. When expected as an input type, any string (such as `\"4\"`) or integer (such as `4`) input value will be accepted as an ID.","specifiedByURL":null,"fields":null,"ofType":null}}}
+// expect: true false
 // GraphiQL's and codegen tools' introspection: __schema and __type answered from the schema's
 // own types, with the introspection types, graphql-js's directives and the standard query.
 import { objectType, inputType, interfaceType, Schema, type ID } from "std:graphql";
