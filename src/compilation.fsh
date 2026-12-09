@@ -244,6 +244,11 @@ export type Tables = {
   nestedFunctions: NodeMap<Expr, string>;
   // The bindings nested function declarations make, and closures' captures of them.
   nestedBindings: Set<LocalId>;
+  // Every local a check assigned to, wrote a field of, lent mutably or called a mutating method on,
+  // and the `let`s `const` could declare as they are: one name, a value, and the type `const` gives.
+  // A `let` in the second and not the first warns that it could be a `const`.
+  changed: Set<LocalId>;
+  constable: Set<LocalId>;
   // The generic functions written inside bodies, each lifted to a function of its own, by the
   // statement that declared it, or the generic arrow written as a value.
   liftedFunctions: NodeMap<Stmt | Expr, { name: string; symbol: string }>;
@@ -580,6 +585,8 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     numberKeys: new Map<LocalId, string>(),
     nestedFunctions: new NodeMap<Expr, string>(),
     nestedBindings: new Set<LocalId>(),
+    changed: new Set<LocalId>(),
+    constable: new Set<LocalId>(),
     liftedFunctions: new NodeMap<Stmt | Expr, { name: string; symbol: string }>(),
     getterNames: new Set<string>(),
     destructuredParts: new NodeMap<Stmt, Expr>(),

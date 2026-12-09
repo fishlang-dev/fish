@@ -977,6 +977,30 @@ To fix it, remove it, or name it with a leading '_' when it is unused on purpose
     },
   },
   W0002: { title: "unreachable code" },
+  W0014: {
+    title: "a 'let' that could be a 'const'",
+    long: {
+      text: `A 'let' is never assigned again, no field of it is written, and nothing borrows it mutably or
+calls a method on it that changes it, so 'const' could declare it. A 'const' says at the
+declaration that the value never changes, which a reader of a 'let' has to check by reading every
+use. It is a warning, so the program still builds.
+
+It doesn't warn where 'const' would give the variable another type, as a 'let' of a string literal
+holds any string and a 'const' of one only that string.
+
+ESLint's 'prefer-const' and Rust's 'unused_mut' are the same lint; turn it off as 'prefer-const'.
+
+To fix it, declare the variable with 'const'.`,
+      example: `function main() {
+  let total = 1 + 2;
+  console.log(total);
+}`,
+      fixed: `function main() {
+  const total = 1 + 2;
+  console.log(total);
+}`,
+    },
+  },
   W0003: { title: "a route left out of the OpenAPI document" },
   W0005: {
     title: "a reference-counted type that can hold itself",
@@ -1082,7 +1106,7 @@ function main() {
 '@allow("<name>")' on a function, a method or a class, which turns it off in the whole declaration,
 names a warning that isn't given there, or a name that is no warning or 'fishc lint' rule. A
 warning is named as 'unused', 'unreachable', 'blocking', 'rc-cycle', 'deprecated',
-'unused-throws' or 'must-use', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
+'unused-throws', 'must-use' or 'prefer-const', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
 warning, so the program still builds.
 
 ESLint reports the same with '--report-unused-disable-directives'.

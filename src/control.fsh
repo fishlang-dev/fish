@@ -370,6 +370,9 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         this.host.declare(d.target.name, annotated !== undefined && !describes ? annotated : widened, s.keyword === "let" || isUsing(s.keyword), false, { ...s }, s.keyword === "const" && s.declarations.length === 1 ? s.start : undefined, undefined);
         if (isUsing(s.keyword)) this.host.usingBound(s, d.target.name, d.init);
         const candidate = this.host.locals().get(s);
+        // `const` would keep a literal's or a regex's own type, and an integer a later use demands a
+        // narrower type of is retyped only in a `let`.
+        if (s.keyword === "let" && s.declarations.length === 1 && widened === type && annotated !== ANY_REGEX && !this.host.cx.demands.has(d)) this.host.cx.tables.constable.add(candidate!);
         if (s.keyword === "let" && annotated === undefined && type === "i64" && this.exprs().literalOnly(d.init, false)) this.host.cx.candidates.set(candidate!, cloneDeclarator(d));
         const number = s.keyword === "const" ? numberKey(d.init) : undefined;
         const numbered = this.host.locals().get(s);

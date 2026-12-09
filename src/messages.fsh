@@ -2373,6 +2373,7 @@ export const ENGLISH: Record<string, string> = {
   "warnings.unreachableAfterTry": "unreachable code after a 'try' every path of which leaves",
   "warnings.unusedParameter": "unused parameter '{0}'; if it's intentional, name it '_{0}'",
   "warnings.unusedVariable": "unused variable '{0}'; if it's intentional, name it '_{0}'",
+  "warnings.couldBeConst": "'{0}' is never reassigned or changed; declare it with 'const'",
   "warnings.cancelHazard": "cancelling at this await leaves '{0}' with what was written to it before and not what is written after; make both changes on one side of the await, or undo the first with a 'using' guard",
   "warnings.shadows": "'{0}' shadows a binding of the same name from an outer scope; rename one of them",
   "warnings.shadowedHere": "the outer '{0}' is declared here",

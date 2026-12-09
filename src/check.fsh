@@ -5885,6 +5885,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     // What a `move` closure holds is its own to change, unless the change goes through a
     // mutable reference it holds a copy of; as in Rust, only a copy of a `let` may change.
     if (this.f().closure!.move && !(this.cx.isRef(type) && (path !== "" || throughMut))) {
+      this.outerChecker().changedOutside(held);
       if (this.outerChecker().constant(held)) {
         const at = this.cx.localOf(held).constAt;
         const fixes: Fix[] = at !== undefined ? [{ kind: "mut", message: `change 'const' to 'let' on '${name}'`, edits: [{ start: at, end: at + 5, text: "let" }] }] : [];
@@ -5894,6 +5895,14 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     }
     if (path === "" && action === "assign to" && this.cx.isRef(type) && !this.cx.tables.typing.rec(type).mutable) throw unsupported("unsupported.closuresPointCapturedReferencesElsewhere", target);
     this.outerChecker().changesLocal(held, path, action, target, throughMut);
+  }
+
+  // A `move` closure's change to its copy of a variable, which only a `let` may make, so the
+  // variable it copies, wherever that is declared, can't be a `const`.
+  changedOutside(this: Mut<this>, lId: LocalId): void {
+    this.cx.tables.changed.add(lId);
+    const from = this.outsideOf(lId);
+    if (from !== undefined && from !== "this" && this.state.outer !== undefined) this.outerChecker().changedOutside(from);
   }
 
   constant(this: Mut<this>, lId: LocalId): boolean {
