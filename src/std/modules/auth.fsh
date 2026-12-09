@@ -1,4 +1,4 @@
-import { randomBytes } from "crypto";
+import { hmac, randomBytes, timingSafeEqual } from "crypto";
 
 declare function fsh_rt_crypto_sign(which: i64, key: Ptr<u8>, keyLength: i64, data: Ptr<u8>, length: i64, out: MutPtr<u8>): i64;
 declare function fsh_rt_crypto_verify(which: i64, key: Ptr<u8>, keyLength: i64, data: Ptr<u8>, length: i64, sig: Ptr<u8>, sigLength: i64): i64;
@@ -448,6 +448,147 @@ export class Permissions<R extends string, A extends string> {
     }
     return false;
   }
+}
+
+// A TOTP secret that isn't base32, or a code length, period or window out of range.
+export class TotpError {
+  name: string = "TotpError";
+  message: string;
+  constructor(message: string) {
+    this.message = message;
+  }
+}
+
+export type TotpAlgorithm = "sha1" | "sha256" | "sha512";
+// digits is 6 by default, period 30 seconds and algorithm sha1, what authenticator apps assume; at
+// is the time in milliseconds, now by default.
+export type TotpOptions = { digits?: i64; period?: i64; algorithm?: TotpAlgorithm; at?: i64 };
+// window is how many periods either side of now a code may come from, 1 by default for clock
+// drift; after is the step a code was last accepted at, so no code from it or before is accepted
+// again.
+export type VerifyTotpOptions = { digits?: i64; period?: i64; algorithm?: TotpAlgorithm; at?: i64; window?: i64; after?: i64 };
+export type TotpUriOptions = { issuer: string; account: string; digits?: i64; period?: i64; algorithm?: TotpAlgorithm };
+
+const __BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+function __base32(bytes: Ref<u8[]>): string {
+  let out = "";
+  let buffer: i64 = 0;
+  let bits: i64 = 0;
+  for (const b of bytes) {
+    buffer = ((buffer << 8) | (b as i64)) & 0xffff;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      out += __BASE32[((buffer >> bits) & 31) as usize];
+    }
+  }
+  if (bits > 0) out += __BASE32[((buffer << (5 - bits)) & 31) as usize];
+  return out;
+}
+
+// Spaces, dashes and padding are skipped, as apps show secrets grouped.
+function __unbase32(text: string): u8[] throws TotpError {
+  let out: u8[] = [];
+  let buffer: i64 = 0;
+  let bits: i64 = 0;
+  for (const c of text.toUpperCase()) {
+    if (c === "=" || c === " " || c === "-") continue;
+    const v = __BASE32.indexOf(c);
+    if (v < 0) throw new TotpError("the TOTP secret isn't base32: '" + c + "' isn't one of A-Z and 2-7");
+    buffer = ((buffer << 5) | v) & 0xffff;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push(((buffer >> bits) & 255) as u8);
+    }
+  }
+  if (out.length < 10) throw new TotpError("the TOTP secret is shorter than the 80 bits RFC 4226 requires");
+  return out;
+}
+
+function __totpShape(digits: i64, period: i64): void throws TotpError {
+  if (digits < 6 || digits > 10) throw new TotpError("a TOTP code has 6 to 10 digits, not " + String(digits));
+  if (period < 1) throw new TotpError("a TOTP period is a positive number of seconds, not " + String(period));
+}
+
+// RFC 4226's HOTP: the HMAC of the counter as 8 big-endian bytes, dynamically truncated.
+function __hotp(key: Ref<u8[]>, counter: i64, digits: i64, algorithm: TotpAlgorithm): string {
+  let msg: u8[] = new Array(8).fill(0 as u8);
+  let c = counter;
+  for (let i: i64 = 7; i >= 0; i--) {
+    msg[i as usize] = (c & 255) as u8;
+    c = c >> 8;
+  }
+  const mac = hmac(algorithm, key.clone(), msg);
+  const off = (mac[mac.length - 1] & 15) as usize;
+  const bin = (((mac[off] & 127) as i64) << 24) | ((mac[off + 1] as i64) << 16) | ((mac[off + 2] as i64) << 8) | (mac[off + 3] as i64);
+  let mod: i64 = 1;
+  for (let i: i64 = 0; i < digits; i++) mod *= 10;
+  return String(bin % mod).padStart(digits as usize, "0");
+}
+
+// A new random TOTP secret of 20 bytes, the size RFC 4226 recommends, as base32.
+export function totpSecret(): string {
+  return __base32(randomBytes(20));
+}
+
+// The RFC 6238 code for the secret at the time options give, now by default.
+export function totp(secret: string, options: TotpOptions = {}): string throws TotpError {
+  const digits = options.digits ?? 6;
+  const period = options.period ?? 30;
+  __totpShape(digits, period);
+  const key = __unbase32(secret);
+  return __hotp(key, (options.at ?? Date.now()) / 1000 / period, digits, options.algorithm ?? "sha1");
+}
+
+// The time step the code belongs to when it is the secret's code within the window and after the
+// step last accepted, or null. Store the step and pass it back as after, so a code can't be used
+// twice.
+export function verifyTotp(secret: string, code: string, options: VerifyTotpOptions = {}): i64 | null throws TotpError {
+  const digits = options.digits ?? 6;
+  const period = options.period ?? 30;
+  __totpShape(digits, period);
+  const window = options.window ?? 1;
+  if (window < 0 || window > 10) throw new TotpError("a TOTP window is 0 to 10 periods, not " + String(window));
+  const key = __unbase32(secret);
+  const given = code.trim().replaceAll(" ", "");
+  if (given.length as i64 !== digits || !/^[0-9]+$/.test(given)) return null;
+  const now = (options.at ?? Date.now()) / 1000 / period;
+  const after = options.after ?? -1;
+  const enc = new TextEncoder();
+  const a = enc.encode(given);
+  let found: i64 | null = null;
+  // Every step in the window is computed and compared, so the time taken says nothing of which matched.
+  for (let step = now - window; step <= now + window; step++) {
+    if (step <= after || step < 0) continue;
+    const b = enc.encode(__hotp(key, step, digits, options.algorithm ?? "sha1"));
+    if (timingSafeEqual(a, b) && found === null) found = step;
+  }
+  return found;
+}
+
+// Percent-encoding of everything but RFC 3986's unreserved characters, so a space is %20, as
+// authenticator apps read it, not +.
+function __uriEncode(text: string): string {
+  let out = "";
+  for (const b of new TextEncoder().encode(text)) {
+    const c = String.fromCharCode(b as u16);
+    if (/^[A-Za-z0-9._~-]$/.test(c)) out += c;
+    else out += "%" + (b as i64).toString(16).toUpperCase().padStart(2, "0");
+  }
+  return out;
+}
+
+// The otpauth:// URI an authenticator app enrolls from, usually shown as a QR code.
+export function totpUri(secret: string, options: TotpUriOptions): string throws TotpError {
+  const digits = options.digits ?? 6;
+  const period = options.period ?? 30;
+  __totpShape(digits, period);
+  if (options.issuer.includes(":") || options.account.includes(":")) throw new TotpError("a TOTP issuer or account can't hold ':', which separates them in the URI's label");
+  const key = __unbase32(secret);
+  const issuer = __uriEncode(options.issuer);
+  return "otpauth://totp/" + issuer + ":" + __uriEncode(options.account) + "?secret=" + __base32(key) + "&issuer=" + issuer + "&algorithm=" + (options.algorithm ?? "sha1").toUpperCase() + "&digits=" + String(digits) + "&period=" + String(period);
 }
 
 // RSA, P-256 and Ed25519 JWKs as PEM public keys, SPKI in DER as RFC 5280 lays it out.

@@ -299,6 +299,39 @@ function main() {
   let app = new Router();
   app.use(requireRole<Role>(["adnim"]));
 }
+// case: auth_totp
+// expect: 94287082 07081804 89005924 65353130
+// expect: 46119246 90693936
+// expect: 287082
+// expect: 33 33 null
+// expect: null null
+// expect: otpauth://totp/Acme%20Co:ada%40example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Acme%20Co&algorithm=SHA1&digits=6&period=30
+// expect: 32 true
+// expect: the TOTP secret isn't base32: '!' isn't one of A-Z and 2-7
+// expect: the TOTP secret is shorter than the 80 bits RFC 4226 requires
+// expect: a TOTP code has 6 to 10 digits, not 4
+// totp gives RFC 6238's codes, verifyTotp accepts one within the window once, and totpUri gives
+// the URI an authenticator app enrolls from.
+import { totp, totpSecret, totpUri, verifyTotp, TotpError } from "std:auth";
+
+const SHA1 = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+const SHA256 = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA";
+const SHA512 = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNA";
+
+function main(): void throws TotpError {
+  console.log(totp(SHA1, { at: 59000, digits: 8 }), totp(SHA1, { at: 1111111109000, digits: 8 }), totp(SHA1, { at: 1234567890000, digits: 8 }), totp(SHA1, { at: 20000000000000, digits: 8 }));
+  console.log(totp(SHA256, { at: 59000, digits: 8, algorithm: "sha256" }), totp(SHA512, { at: 59000, digits: 8, algorithm: "sha512" }));
+  console.log(totp("gezd gnbv gy3t qojq gezd gnbv gy3t qojq", { at: 59000 }));
+  const code = totp(SHA1, { at: 1000000 });
+  console.log(verifyTotp(SHA1, code, { at: 1000000 }), verifyTotp(SHA1, code, { at: 1030000 }), verifyTotp(SHA1, code, { at: 1060000 }));
+  console.log(verifyTotp(SHA1, code, { at: 1000000, after: 33 }), verifyTotp(SHA1, "12345", { at: 1000000 }));
+  console.log(totpUri(SHA1, { issuer: "Acme Co", account: "ada@example.com" }));
+  const fresh = totpSecret();
+  console.log(fresh.length, verifyTotp(fresh, totp(fresh)) !== null);
+  try { totp("not base32!"); } catch (e) { console.log(e.message); }
+  try { totp("GEZDGNBV"); } catch (e) { console.log(e.message); }
+  try { totp(SHA1, { digits: 4 }); } catch (e) { console.log(e.message); }
+}
 
 // case: auth_jwk_to_pem
 // expect: -----BEGIN PUBLIC KEY-----
