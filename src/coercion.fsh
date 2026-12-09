@@ -1271,6 +1271,19 @@ export class Coercion<C extends Context> {
   newValue(this: Mut<this>, e: Ref<Extract<Expr, { kind: "new" }>>): Type {
     const spread = this.builtins().spreadTuples(e);
     if (spread !== undefined) return this.ctx.typeOf(spread);
+    // `new ctor(...)` on a variable holding a class named as a value calls the closure
+    // constructing it.
+    const local = e.callee.kind === "ident" ? this.ctx.lookup(e.callee.name, undefined) : undefined;
+    const held = local !== undefined ? this.ctx.view().arenas.localOf(local).type : undefined;
+    if (held !== undefined && this.typing().constructs(held)) {
+      if (e.typeArgs.length > 0) throw new CompileError("E0106", `'${e.callee.kind === "ident" ? e.callee.name : ""}' constructs one class, so it takes no type arguments`, e.start, e.end);
+      let args: Expr[] = [];
+      if (e.args !== undefined) for (const a of e.args) args.push(cloneExpr(a));
+      const tables = this.ctx.tables();
+      const call = tables.rewrites.replace(e, { id: e.id, kind: "call", callee: cloneExpr(e.callee), typeArgs: [], args, optional: false, start: e.start, end: e.end });
+      this.ctx.tables().constructCalls.addId(call.id);
+      return this.ctx.typeOf(call);
+    }
     return this.newList(e);
   }
 

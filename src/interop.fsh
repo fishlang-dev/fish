@@ -13,7 +13,7 @@ import type { ArrayType, VariantType, ClassType, ClosureType, Field, FunctionTyp
 import { unsupported } from "./unsupported.fsh";
 import { STD_BASE } from "./std.fsh";
 import { parseExpression } from "./parser.fsh";
-import type { BodyId, Body } from "./arenas.fsh";
+import type { BodyId, Body, ClassId } from "./arenas.fsh";
 import { nextId, respanExpr, Rewrites, walk, walkWhile } from "./nodes.fsh";
 import { cloneExpr, cloneJsName, cloneParam, clonePattern, cloneStmt, cloneTypeMember, cloneTypeNode, cloneTypeParam, idOfExpr, rebuiltExpr } from "./rebuild.fsh";
 import { COMBINERS, type Call, type Combiner, type Context, GENERATOR_HELPERS, PREDICATES, ROUTE_METHODS, type RouteHandler, argCount, article, boundFunction, callNode, cloneTypeNodes, genericIn, isArray, isClassType, isDyn, isFutureOrHandle, isInterface, isRefType, kindOf, memberName, numberLiteral, patternName, placeholder, plainArg, recOf, refName, routerState, writtenAs } from "./context.fsh";
@@ -129,6 +129,18 @@ export class Interop<C extends Context> {
     return this.callingArrow(e.id, { start: e.start, end: e.end }, written, [written], fId, callee);
   }
 
+  // A class named as a value, `Dog`, becomes `(name) => new Dog(name)`, its parameters and their
+  // types its constructor's, capturing nothing: a closure of its own type, so a function taking
+  // a constructor type is instantiated per class passed.
+  /** @throws {CompileError} */
+  classValue(this: Mut<this>, e: Ref<Extract<Expr, { kind: "ident" }>>, classId: ClassId): Expr | undefined {
+    const abstract = this.ctx.view().arenas.classOf(classId).node.abstract === true;
+    const ctor = this.ctx.view().arenas.classOf(classId).constructor;
+    if (abstract) throw new CompileError("E0701", `'${e.name}' is an abstract class, which can't be constructed, so it can't be used as a value`, e.start, e.end);
+    const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: e.name, start: e.start, end: e.end };
+    return this.callingArrow(e.id, { start: e.start, end: e.end }, e.name, [e.name], ctor, callee, true);
+  }
+
   // A method named as a value, `c.get` or `this.handle`, is the closure calling it on that
   // receiver, which it borrows as any closure does. The receiver is `this` or a variable, so the
   // closure reads the same one each time.
@@ -167,7 +179,7 @@ export class Interop<C extends Context> {
   // `id` at `e`; `written` is how the function is named in messages, and `avoid` the names its
   // parameters can't take.
   /** @throws {CompileError} */
-  private callingArrow(this: Mut<this>, id: usize, e: Span, written: string, avoid: Ref<string[]>, fId: BodyId, callee: Expr): Expr | undefined {
+  private callingArrow(this: Mut<this>, id: usize, e: Span, written: string, avoid: Ref<string[]>, fId: BodyId, callee: Expr, construct = false): Expr | undefined {
     const f = this.ctx.view().arenas.bodyOf(fId);
     if (f.foreign === true) throw unsupported(`${f.rust !== undefined ? "Rust" : "C"} functions used as values`, e);
     // A package's function Fish couldn't type is refused where it is used as a value too.
@@ -176,9 +188,10 @@ export class Interop<C extends Context> {
       if (refused.note === undefined) refused.note = { message: `'${f.js!.name}' is used here`, start: e.start, end: e.end };
       throw refused;
     }
-    if (f.throws !== undefined) throw unsupported("functions that throw used as values", e);
+    const noun = construct ? "classes with constructors" : "functions";
+    if (f.throws !== undefined) throw unsupported(`${noun} that throw used as values`, e);
     for (const p of f.params) {
-      if (this.ctx.view().defaulted.has(p) || p.comptime || p.rest) throw unsupported(p.comptime ? "functions with comptime parameters used as values" : p.rest ? "functions with rest parameters used as values" : "functions with defaulted parameters used as values", e);
+      if (this.ctx.view().defaulted.has(p) || p.comptime || p.rest) throw unsupported(`${noun} ${p.comptime ? "with comptime parameters" : p.rest ? "with rest parameters" : "with defaulted parameters"} used as values`, e);
     }
     // Typed where it is declared, so a type name means what it means there.
     // A function it takes is a stored callable, as a function type's parameters are.
@@ -189,7 +202,7 @@ export class Interop<C extends Context> {
       const fn = bound !== undefined ? bound : t;
       const r = recOf(this.typing(), fn);
       const stored = r?.kind === "function" && r.generic === undefined ? this.ctx.tables().typing.stored(fn as FunctionType) : t;
-      if (kindOf(this.typing(), stored) === "function" || kindOf(this.typing(), stored) === "closure" || boundFunction(this.typing(), stored) !== undefined) throw unsupported("functions taking functions used as values", e);
+      if (kindOf(this.typing(), stored) === "function" || kindOf(this.typing(), stored) === "closure" || boundFunction(this.typing(), stored) !== undefined) throw unsupported(`${noun} taking functions used as values`, e);
       types.push(stored);
     }
     const at = { start: e.start, end: e.end };
@@ -217,10 +230,11 @@ export class Interop<C extends Context> {
     let args: Expr[] = [];
     for (const n of names) args.push({ id: nextId(this.ctx.tables().ids), kind: "ident", name: n, start: at.start, end: at.end });
     const callId = nextId(this.ctx.tables().ids);
-    const call: Expr = { id: callId, kind: "call", callee, typeArgs: [], args, optional: false, start: at.start, end: at.end };
+    const call: Expr = construct ? { id: callId, kind: "new", callee, typeArgs: [], args, start: at.start, end: at.end } : { id: callId, kind: "call", callee, typeArgs: [], args, optional: false, start: at.start, end: at.end };
     const tables = this.ctx.tables();
     const arrow = tables.rewrites.replaceAt(id, { id: 0, kind: "arrow", move: false, async: false, typeParams: [], params, returnType: undefined, body: call, start: at.start, end: at.end });
     this.ctx.tables().madeArrows.addId(arrow.id);
+    if (construct) this.ctx.tables().constructArrows.addId(arrow.id);
     return arrow;
   }
 

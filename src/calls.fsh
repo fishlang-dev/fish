@@ -966,6 +966,7 @@ export class Calls<C extends Context> {
   closureCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Expr>, known?: Type): { type: Type; what: string } {
     const held = known ?? this.ctx.value(callee);
     const name = callee.kind === "ident" ? `'${callee.name}'` : "this function";
+    if (this.typing().constructs(held) && !this.ctx.view().constructCalls.has(e)) throw new CompileError("E0503", `${name} constructs a class, which takes 'new', as in 'new ${callee.kind === "ident" ? callee.name : "C"}(...)'`, callee.start, callee.end);
     const through = this.expecting().heldBy(held)!;
     // A generic function value reached here isn't a name or a field, which `callee` calls.
     const r = recOf(this.typing(), through);

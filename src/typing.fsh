@@ -218,7 +218,8 @@ export type MapType = Brand<usize, "map">;
 // A generic function used as a value, `generic` naming it, is a closure capturing nothing whose
 // calls each instantiate that function, as calls of it by name do.
 // `throws` is what a call of it may throw; an async arrow's error is its future's instead.
-export type ClosureRecord = { kind: "closure"; name: string; params: Type[]; returns: Type; throws?: Type; fields: Field[]; once?: string; concrete: boolean; generic?: string; rest?: boolean };
+// `construct` marks a class named as a value, the closure constructing it, which `new` calls.
+export type ClosureRecord = { kind: "closure"; name: string; params: Type[]; returns: Type; throws?: Type; fields: Field[]; once?: string; concrete: boolean; generic?: string; rest?: boolean; construct?: true };
 export type ClosureType = Brand<usize, "closure">;
 
 // A function type: the signature a closure must have to be passed where it is declared. Like an
@@ -230,7 +231,9 @@ export type ClosureType = Brand<usize, "closure">;
 export type FamilyNode = { typeParams: TypeParam[]; params: Param[]; returns: TypeNode; throws?: TypeNode };
 export type Family = { names: string[]; node: FamilyNode; scope: Map<string, Type>; own: Type[] };
 // `rest` marks a last parameter a call fills with the arguments after the others, as one array.
-export type FunctionRecord = { kind: "function"; name: string; names: string[]; params: Type[]; returns: Type; throws?: Type; fields: Field[]; generic?: Family; rest?: boolean };
+// `construct` marks a constructor type, `new (x: A) => T` or `typeof C`, which only a class
+// named as a value fits, called with `new`.
+export type FunctionRecord = { kind: "function"; name: string; names: string[]; params: Type[]; returns: Type; throws?: Type; fields: Field[]; generic?: Family; rest?: boolean; construct?: true };
 export type FunctionType = Brand<usize, "function">;
 
 // What a type parameter may be bounded by.
@@ -1738,6 +1741,22 @@ export class Typing {
     return this.sameLowered(a, b) && this.sameLowered(b, a);
   }
 
+  // Whether a value of t is a class named as a value, or of a constructor type, which `new` calls.
+  constructs(t: Type): boolean {
+    const r = this.recOf(t);
+    if (r === undefined) return false;
+    if (r.kind === "ref") return this.constructs(r.to);
+    if (r.kind === "param") {
+      const stands = r.concrete ?? r.bound;
+      return stands !== undefined && this.constructs(stands);
+    }
+    if (r.kind === "dyn") {
+      const fn = this.callableOf.get(r.of);
+      return fn !== undefined && this.constructs(fn);
+    }
+    return (r.kind === "function" || r.kind === "closure") && r.construct === true;
+  }
+
   // Whether two stored callables take and give the same types, so either holds the other's value.
   sameCallable(this: Mut<this>, a: Type, b: Type): boolean {
     const fnOf = (t: Type): FunctionRecord | undefined => {
@@ -1747,7 +1766,7 @@ export class Typing {
     };
     const f = fnOf(a);
     const g = fnOf(b);
-    return f !== undefined && g !== undefined && f.params.length === g.params.length && (f.rest === true) === (g.rest === true) && f.params.every((p, i) => this.sameKept(p, g.params[i as usize]!)) && this.sameKept(f.returns, g.returns)
+    return f !== undefined && g !== undefined && f.params.length === g.params.length && (f.rest === true) === (g.rest === true) && (f.construct === true) === (g.construct === true) && f.params.every((p, i) => this.sameKept(p, g.params[i as usize]!)) && this.sameKept(f.returns, g.returns)
       && (f.throws !== undefined ? this.lower(f.throws) : undefined) === (g.throws !== undefined ? this.lower(g.throws) : undefined);
   }
 
@@ -1790,7 +1809,7 @@ export class Typing {
     if (future?.throws !== undefined) return t;
     // What it gives widens as a `let` would, so `() => "a"` and `() => "b"` meet as `() => string`.
     const returns = future !== undefined ? this.promiseInterface(future.gives) : this.widenLet(r.returns);
-    const fn = this.functionType(r.params.map((_, i) => `p${i}`), r.params, returns, r.throws, r.rest === true);
+    const fn = this.functionType(r.params.map((_, i) => `p${i}`), r.params, returns, r.throws, r.rest === true, r.construct === true);
     // Shown as the closure was written, with its own parameter names, when that is still its type.
     return returns === r.returns ? this.callableFrom({ ...this.rec(fn), name: r.name }) : this.callableType(fn);
   }
@@ -2653,12 +2672,13 @@ export class Typing {
     return this.kindOf(t) === "interface" ? (async ? this.asyncElements : this.elements).get(t as InterfaceType) : undefined;
   }
 
-  functionType(this: Mut<this>, names: string[], params: Type[], returns: Type, throws?: Type, rest = false): FunctionType {
-    const name = this.signatureName(names, params, returns, throws, rest);
+  functionType(this: Mut<this>, names: string[], params: Type[], returns: Type, throws?: Type, rest = false, construct = false): FunctionType {
+    const name = `${construct ? "new " : ""}${this.signatureName(names, params, returns, throws, rest)}`;
     const from = `${this.written(name)} ${this.signatureKey(params, returns, throws)}`;
     const key = this.declaredKey("function", from, "", true);
     let rec: FunctionRecord = throws !== undefined ? { kind: "function", name, names, params, returns, throws, fields: [] } : { kind: "function", name, names, params, returns, fields: [] };
     if (rest) rec.rest = true;
+    if (construct) rec.construct = true;
     const t = this.made<FunctionType>(rec, key);
     return t;
   }
@@ -2672,14 +2692,15 @@ export class Typing {
     return `(${params.map((p, i) => `${rest && (i as usize) + 1 === params.length ? "..." : ""}${names[i as usize]}: ${this.show(p)}`).join(", ")}) => ${this.show(returns)}${throws !== undefined ? ` throws ${this.show(throws)}` : ""}`;
   }
 
-  closureType(this: Mut<this>, names: string[], params: Type[], returns: Type, fields: Field[], once: string | undefined, concrete: boolean, throws?: Type, rest = false): ClosureType {
-    const name = this.signatureName(names, params, returns, throws, rest);
+  closureType(this: Mut<this>, names: string[], params: Type[], returns: Type, fields: Field[], once: string | undefined, concrete: boolean, throws?: Type, rest = false, construct = false): ClosureType {
+    const name = `${construct ? "new " : ""}${this.signatureName(names, params, returns, throws, rest)}`;
     let captured: string[] = [];
     for (const f of fields) captured.push(`${this.written(f.name)}:${this.part(f.type)}`);
     const from = `${this.written(name)} ${this.signatureKey(params, returns, throws)} {${captured.join(",")}} ${this.written(once ?? "")} ${concrete}`;
     const key = this.declaredKey("closure", from, "", true);
     let rec: ClosureRecord = throws !== undefined ? { kind: "closure", name, params, returns, throws, fields, once, concrete } : { kind: "closure", name, params, returns, fields, once, concrete };
     if (rest) rec.rest = true;
+    if (construct) rec.construct = true;
     const t = this.made<ClosureType>(rec, key);
     return t;
   }
@@ -3461,7 +3482,7 @@ export class Typing {
       const returns = this.replaced(r.returns, swap);
       const throws = r.throws !== undefined ? this.replaced(r.throws, swap) : undefined;
       if (!params.some((p, i) => p !== r.params[i as usize]) && returns === r.returns && throws === r.throws) return t;
-      const made = this.functionType(r.names, params, returns, throws, r.rest === true);
+      const made = this.functionType(r.names, params, returns, throws, r.rest === true, r.construct === true);
       // A generic one stays generic, the types around it it was written among replaced too.
       if (r.generic !== undefined) {
         const scope = new Map<string, Type>([...r.generic.scope].map(([n, x]): [string, Type] => [n, this.replaced(x, swap)]));
@@ -3949,6 +3970,8 @@ export class Typing {
       // A rest parameter is filled by the call, so one fits only another where both take every parameter.
       const gathers = (sig?.kind === "closure" || sig?.kind === "function") && sig.rest === true;
       if (sig !== undefined && (sig.kind === "closure" || sig.kind === "function") && (gathers || (sig.params.length === tr.params.length && tr.params.length > 0)) && gathers !== (tr.rest === true)) return false;
+      // Only a class named as a value fits a constructor type, and it fits nothing else.
+      if ((sig?.kind === "closure" || sig?.kind === "function") && (sig.construct === true) !== (tr.construct === true)) return false;
       return (sig?.kind === "closure" || sig?.kind === "function") && sig.params.length <= tr.params.length
         && sig.params.every((p, i) => this.sameKept(p, tr.params[i as usize]!) || this.sameCallable(p, tr.params[i as usize]!)) && (tr.returns === "void" || this.fits(sig.returns, tr.returns)) && caught;
     }

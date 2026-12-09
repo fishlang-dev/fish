@@ -884,7 +884,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     }
     if (t.kind === "infer") throw new CompileError("E0114", `'infer ${t.name}' declares a type only inside a conditional type's 'extends' clause, like 'T extends (infer U)[] ? U : never'`, t.start, t.end);
     if (t.kind === "function") {
-      if (t.construct) throw unsupported("constructor types", t);
+      if (t.construct && (t.abstract || t.typeParams.length > 0)) throw unsupported(t.abstract ? "abstract constructor types" : "generic constructor types", t);
       const rest = restLast(t.params);
       if (rest && t.typeParams.length > 0) throw unsupported("rest parameters in generic function types", t.params[t.params.length - 1]!);
       // A generic one is shown and compared with its own parameters standing for themselves.
@@ -925,7 +925,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       let params: Type[] = [];
       for (const p of t.params) params.push(this.callbackParam(p));
       const thrown = this.thrownBy(t, returns);
-      const fn = this.host.tables.typing.functionType(names, params, returns, thrown, rest);
+      const fn = this.host.tables.typing.functionType(names, params, returns, thrown, rest, t.construct);
       return fn;
     }
     if (t.kind === "object") {

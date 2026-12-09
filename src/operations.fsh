@@ -241,8 +241,14 @@ export class Operations<C extends Context> {
       const made = this.interop().functionValue(e, bodyId);
       return made !== undefined ? this.ctx.typeOf(made) : this.ctx.typeOf(e);
     }
+    // A class named as a value is the closure constructing it.
+    const classId = this.ctx.classes().get(e.name);
+    if (classId !== undefined) {
+      const made = this.interop().classValue(e, classId);
+      return made !== undefined ? this.ctx.typeOf(made) : this.ctx.typeOf(e);
+    }
     const message = this.ctx.byName().has(e.name) ? "functions can't be used as values yet"
-      : this.ctx.classes().has(e.name) ? "classes can't be used as values yet; construct one with 'new'"
+      : this.ctx.classNames(e.start).includes(e.name) ? "generic classes can't be used as values yet; construct one with 'new'"
       : this.ctx.enums().has(e.name) ? "an enum can't be used as a value; name one of its members"
       : `cannot find name '${e.name}'${didYouMean(e.name, this.ctx.names(e.start))}`;
     throw new CompileError("E0401", message, e.start, e.end);
