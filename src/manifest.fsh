@@ -525,3 +525,16 @@ export function withDependency(src: string, line: string): string {
   lines.splice((at + 1) as i64, 0, line);
   return lines.join("\n");
 }
+
+// `fish.toml`'s text without the dependency `dep`: the lines its entry is written over, or a
+// `[dependencies.<name>]` table from its header through its last entry, every other byte as it was.
+export function withoutDependency(src: string, dep: Ref<Dependency>): string {
+  let lines = src.split("\n");
+  const first = src.slice(0, dep.start as i64).split("\n").length - 1;
+  let last = src.slice(0, (dep.end - 1) as i64).split("\n").length - 1;
+  if (src.slice(dep.start as i64, (dep.start + 1) as i64) === "[") {
+    for (let i = first + 1; i < lines.length && !/^\s*\[/.test(lines[i]!); i++) if (/^\s*[^\s#]/.test(lines[i]!)) last = i;
+  }
+  lines.splice(first as i64, (last - first + 1) as i64);
+  return lines.join("\n");
+}

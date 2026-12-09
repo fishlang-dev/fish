@@ -468,7 +468,7 @@ test("a workspace's members share one fish.lock at its root, depend on each othe
   same(whole(ws, cache, ["build", "-p", "nope"]).err, "fishc build: the workspace has no member 'nope'; it has app, util\n", "-p naming no member");
   same(whole(ws, cache, ["build", "-p", "app", "app/src/main.fsh"]).err, "fishc build: '-p' chooses the member to run in; give a file or path, or '-p', not both\n", "-p with a file");
   same(whole(ws, cache, ["build", "-o", "out"]).err, "fishc build: '-o' names one output, and a workspace's root runs every member; choose one with -p <name>\n", "-o at the root");
-  same(whole(ws, cache, ["run", "-p", "app"]).err, "fishc run: '-p' chooses a workspace member for build, check, test, fmt, add and publish\n", "-p on run");
+  same(whole(ws, cache, ["run", "-p", "app"]).err, "fishc run: '-p' chooses a workspace member for build, check, test, fmt, add, remove and publish\n", "-p on run");
   write(join(app, "src", "main.fsh"), `function main() { const x: i64 = "no"; }\n`);
   const failing = whole(ws, cache, ["check"]);
   assert(failing.code === 1 && failing.err.startsWith("==> app\n") && failing.err.includes("error[E0101]") && failing.err.endsWith("==> util: a library with no entry, checked by the members that import it\nfishc check: 1 of 2 members failed: app\n"), `a failing member: ${failing.code}\n${failing.err}`);

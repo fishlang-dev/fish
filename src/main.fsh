@@ -18,7 +18,7 @@ import { workspaceAbove, workspaceOf, type Member, type Workspace, loadManifest 
 import { pack, prepare, submit, unsafeDependencies, upload } from "./publish.fsh";
 import { openIndex, registryUrl, sparseBase, useRegistry } from "./registry_index.fsh";
 import { formatVersion, parseRange, maxSatisfying, type Version } from "./semver.fsh";
-import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, readManifest, vacant, validName, withDependency } from "./manifest.fsh";
+import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, readManifest, vacant, validName, withDependency, withoutDependency } from "./manifest.fsh";
 import { parse, parseWithComments, type Span, type Stmt } from "./parser.fsh";
 import type { Ids } from "./nodes.fsh";
 import { addonOf } from "./addon.fsh";
@@ -2903,7 +2903,7 @@ function fail(message: string): never {
 
 // The commands that run in every member at a workspace's root, and those `-p` can aim.
 const ACROSS = new Set(["build", "check", "test", "fmt"]);
-const AIMED = new Set(["build", "check", "test", "fmt", "add", "publish"]);
+const AIMED = new Set(["build", "check", "test", "fmt", "add", "remove", "publish"]);
 
 // fishc's own arguments without the `-p <name>` they were given in any of its spellings, and with
 // `-p <member>` first, for fishc run again in that member's directory.
@@ -2950,7 +2950,7 @@ function throughWorkspace(command: string | undefined, chosen: string | undefine
   const across = command !== undefined && ACROSS.has(command!);
   if (chosen === undefined && !across) return;
   const shown = command ?? "";
-  if (chosen !== undefined && !(command !== undefined && AIMED.has(command!))) fail(`fishc ${shown}: '-p' chooses a workspace member for build, check, test, fmt, add and publish`);
+  if (chosen !== undefined && !(command !== undefined && AIMED.has(command!))) fail(`fishc ${shown}: '-p' chooses a workspace member for build, check, test, fmt, add, remove and publish`);
   if (chosen !== undefined && given) fail(`fishc ${shown}: '-p' chooses the member to run in; give a file or path, or '-p', not both`);
   const here = realpathSync(process.cwd());
   let ws: Workspace | undefined = undefined;
@@ -4646,6 +4646,36 @@ async function main(): Promise<void> {
         process.exit(1);
       }
       fail(`fishc ${command ?? ""}: ${(e as { message: string }).message}`);
+    }
+    process.exit(0);
+  }
+  if (command === "remove") {
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic")) fail(usageOf(command!));
+    const found = findManifest(process.cwd()) ?? fail(`fishc remove: no ${MANIFEST} here or in any directory above`);
+    try {
+      const around = workspaceAbove(dirname(found!));
+      if (around !== undefined && around!.file === realpathSync(found!) && !around!.members.some((m) => m.dir === around!.dir)) fail(`fishc remove: the workspace's root holds no package; remove from a member with -p <name>`);
+      const manifest = loadManifest(found);
+      const dep = manifest.dependencies.find((d) => d.name === file) ?? fail(`fishc remove: '${file ?? ""}' isn't a dependency in ${MANIFEST}`);
+      const edited = withoutDependency(readFileSync(found, "utf8"), dep);
+      // Written only once the result reads as the manifest with just that dependency gone.
+      const left = readManifest(edited, manifest.dir).dependencies;
+      if (left.length + 1 !== manifest.dependencies.length || left.some((d) => d.name === file)) fail(`fishc remove: couldn't remove '${file ?? ""}' from ${MANIFEST}; remove it by hand`);
+      writeFileSync(found, edited);
+      console.log(`removed ${file ?? ""} from ${MANIFEST}`);
+      // The lock keeps every other package where it was pinned, from the lock and the cache as a
+      // build would, and drops what nothing reaches any more.
+      const shared = workspaceOf(manifest.dir);
+      if (existsSync(join(shared !== undefined ? shared!.dir : manifest.dir, "fish.lock"))) {
+        let relocking = cachedSession();
+        for (const c of updateLock(join(manifest.dir, manifest.entry), relocking.locking)) console.log(c);
+      }
+    } catch (e) {
+      if (e instanceof CompileError) {
+        console.error(painted(e, relative(process.cwd(), found), readFileSync(found, "utf8")));
+        process.exit(1);
+      }
+      fail(`fishc remove: ${(e as { message: string }).message}`);
     }
     process.exit(0);
   }
