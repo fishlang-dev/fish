@@ -22,7 +22,10 @@ const KEEPERS = new Set(["push", "unshift", "splice", "set", "add"]);
 const PRIMITIVES = new Set(["number", "string", "boolean", "bigint", "symbol", "null", "undefined", "void", "never"]);
 const CONSTANTS = new Set(["undefined", "NaN", "Infinity"]);
 
-type Found = { src: string; file: string; out: Sketched[]; functions: usize };
+// A parameter's suggested borrow, by the span of its written type.
+export type Typed = { start: usize; end: usize; mode: string };
+
+type Found = { src: string; file: string; out: Sketched[]; functions: usize; typed: Typed[] };
 // One body's walk: the parameters followed, where each is first changed and stored, how often each
 // name is stored, and the names holding copies.
 type Body = { names: Set<string>; changed: Map<string, [usize, string]>; stored: Map<string, [usize, string]>; stores: Map<string, usize>; twice: [string, usize][]; copies: Set<string> };
@@ -30,7 +33,7 @@ type Body = { names: Set<string>; changed: Map<string, [usize, string]>; stored:
 export function sketch(dir: string): Sketch {
   let paths = sources(dir);
   paths.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  let found: Found = { src: "", file: "", out: [], functions: 0 };
+  let found: Found = { src: "", file: "", out: [], functions: 0, typed: [] };
   let unparsed: usize = 0;
   for (const path of paths) {
     let program: Stmt[] = [];
@@ -58,6 +61,14 @@ export function sketch(dir: string): Sketch {
   }
   s.sketched = found.out;
   return s;
+}
+
+// The `Ref` and `Mut` modes the sketch gives the parameters of `program`'s functions written with an
+// array, tuple, object or named non-primitive type, and with no `?`, rest or default.
+export function typedModes(src: string, program: Ref<Stmt[]>): Typed[] {
+  let found: Found = { src, file: "", out: [], functions: 0, typed: [] };
+  find({ of: "stmts", node: program }, "", found);
+  return found.typed;
 }
 
 // Finds the named functions under `n`; `owner` is the class whose members these are.
@@ -128,9 +139,21 @@ function sketchBody(f: Mut<Found>, name: string, start: usize, params: Ref<Param
     else if (changed !== undefined) modes.push({ name: pname, mode: "Mut", line: locate(f.src, changed[0]).line, by: changed[1] });
     else if (pname !== "this") modes.push({ name: pname, mode: "Ref" });
   }
+  for (const p of params) {
+    const type: Ref<TypeNode | undefined> = p.type;
+    if (p.pattern.kind !== "ident" || p.optional || p.rest || p.default !== undefined || type === undefined || !borrowable(type)) continue;
+    const pname = p.pattern.name;
+    const mode = modes.find((m) => m.name === pname)?.mode;
+    if (mode === "Ref" || mode === "Mut") f.typed.push({ start: type.start, end: type.end, mode: mode === "Ref" ? "Ref" : "Mut" });
+  }
   let twice: Twice[] = [];
   for (const [tname, at] of b.twice) twice.push({ name: tname, line: locate(f.src, at).line });
   if (modes.length > 0 || twice.length > 0) f.out.push({ file: f.file, name, line: locate(f.src, start).line, params: modes, twice });
+}
+
+function borrowable(t: Ref<TypeNode>): boolean {
+  if (t.kind === "ref") return !PRIMITIVES.has(t.name) && t.name !== "Ref" && t.name !== "Mut";
+  return t.kind === "array" || t.kind === "tuple" || t.kind === "object";
 }
 
 // A type, or a default, a value copies by: a primitive, a literal, or a union of them.
