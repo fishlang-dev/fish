@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, wr
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { dependencies, type Dependencies } from "../../src/deps.fsh";
-import { formatRanking, rank, readPlan, stepsOf, type Curve, type Plan, type Ranking, type Step, type Unit } from "../../src/rank.fsh";
+import { formatRanking, needsOf, rank, readPlan, stepsOf, type Curve, type Plan, type PlanItem, type Ranking, type Step, type Unit } from "../../src/rank.fsh";
 import { compare, featureOf, featuresOf, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, grade, readiness, readReport, scanFiles, survey, worse, type Builtin, type Comparison, type Report, type RuleCount } from "../../src/survey.fsh";
 import { fishc, read, root, same, type Ran } from "./support.fsh";
 
@@ -104,7 +104,7 @@ function planOf(path: string): Plan {
     return readPlan(path);
   } catch (e) {
     assert(false, `readPlan throws ${e.message}`);
-    return new Map<string, { item: string; done: boolean }>();
+    return new Map<string, PlanItem>();
   }
 }
 
@@ -540,6 +540,32 @@ test("a plan names each feature's item and whether it is done", () => {
   }
   assert(thrown.includes("no '- [ ] N. **Title**' items"), `readPlan gives: ${thrown === "" ? "a plan" : thrown}`);
   done(readme);
+});
+
+test("a plan line's needs are read as item numbers, ranges spelled out", () => {
+  same(needsOf("- [ ] 9. **X** - y; needs 24, 29, 653 and a `CompileError`; also needs 754").join(" "), "24 29 653 754", "a list then another needs");
+  same(needsOf("- [ ] 9. **X** - needs 178a to 178c, 183 and 873 to 875").join(" "), "178a 178b 178c 183 873 874 875", "ranges");
+  same(needsOf("- [ ] 9. **X** - needs 161, since codegen; needs its own plan").join(" "), "161", "words after the numbers");
+});
+
+function waitShown(s: Ref<Step>): string {
+  const w: Ref<string[] | undefined> = s.waits;
+  return w === undefined ? s.feature : `${s.feature} waits ${w.join(",")}`;
+}
+
+test("a feature whose plan item needs an open item is ranked after what it needs", () => {
+  let units: Unit[] = [{ lines: 10, waits: new Set<string>(["Big"]), rules: [] }, { lines: 1, waits: new Set<string>(["Small"]), rules: [] }, { lines: 5, waits: new Set<string>(["Lone"]), rules: [] }];
+  let plan: Plan = new Map<string, PlanItem>();
+  plan.set("big", { item: "2", done: false, needs: ["1"] });
+  plan.set("small", { item: "1", done: false, needs: [] });
+  plan.set("lone", { item: "3", done: false, needs: ["4"] });
+  plan.set("elsewhere", { item: "4", done: false, needs: [] });
+  const made = stepsOf(units, 16, plan);
+  same(made.steps.map((s) => waitShown(s)).join(", "), "Small, Big, Lone waits 4", "the order");
+  plan.set("elsewhere", { item: "4", done: true, needs: [] });
+  same(stepsOf(units, 16, plan).steps.map((s) => s.feature).join(", "), "Lone, Small, Big", "a done prerequisite holds nothing back");
+  const r: Ranking = { repos: [], curve: { start: made.start, steps: made.steps, unread: [] } };
+  assert(formatRanking(r, true).includes("Lone  (plan item 3, needs 4 first)"), formatRanking(r, true));
 });
 
 test("fishc survey --rank prints and gives JSON, and refuses what it can't read", () => {
