@@ -40,6 +40,12 @@ export function ofKind(typing: Ref<Typing>, t: Type, kind: Kind): boolean {
   if (typeof held === "string") return false;
   const r = typing.rec(held);
   if (kind === "Error") return r.kind === "ref" ? isError(typing, r.to) : isError(typing, held);
+  if (kind === "RawJSON") {
+    const c = r.kind === "ref" ? typing.unfold(r.to) : held;
+    if (typeof c === "string") return false;
+    const rc = typing.rec(c);
+    return rc.kind === "class" && rc.raw === true;
+  }
   return kind === "Array" ? r.kind === "array" : r.kind === "map" && r.set === (kind === "Set");
 }
 
