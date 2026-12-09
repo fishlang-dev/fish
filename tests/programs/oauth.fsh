@@ -42,3 +42,95 @@ async function main(): Promise<void> throws OAuthError {
   }
   console.log(github.tokenEndpoint, google.authorizationEndpoint);
 }
+// case: oidc_id_tokens
+// expect: true true
+// expect: u1 a@b.c n1
+// expect: gold
+// expect: u2 1
+// expect: u3 1
+// expect: idToken the ID token was refused: the token isn't for the audience 'other'
+// expect: idToken the ID token's nonce isn't the one sent with the request
+// expect: idToken the ID token was refused: the token wasn't issued by '<issuer>'
+// A provider found by discovery, and ID tokens signed with RS256, ES256 and EdDSA verified
+// against its JWKS, fetched once, as the standard claims or a program's own type; a token for
+// another audience, with another nonce or from another issuer is refused.
+import { OAuthClient, OAuthError, discover, verifyIdToken, type IdTokenClaims } from "std:oauth";
+import { signJwt, JwtError } from "std:auth";
+import { generateKeyPairSync } from "std:crypto";
+const RSA_PRIVATE = `-----BEGIN PRIVATE KEY-----
+MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQC4MFGGf25RyVVi
+/LQvKCoBO+VtWFYpVjJt0rhQCBPeLEHUkQypDrk8dotJc8NNEaWUceWGK0IIZDPr
+gzPYoUMlDTQHNZ6r82+usznGap6EtuCSvsIhBBBgmT0W1LDuRLpa3nCoZ4+VwYwN
+/RCMxIt8IKjucRA3hStcVvYkJEQNFVd7q++owiCrt8DXLh/w3Q+rAbGVAj5k1DHt
+Nq7b+j2yLdnkEkaFa9tNFeJ6cd4h9G5l44NJ9kARIhYBbr7uguNTI2BomoJ0ybgs
+qtiyUb55M9r4hB+ehmdtPvNvzYWqovcwexdzG/uaOb9nTaxLM1xfwhpBiI3hoSxS
+ROpW7cqFAgMBAAECggEAFqmtUkr6KDqJVM9qnTXIK1QzF8frfBUUyeIIVyKTTT4t
+UGoTgHalEJ02aLCDeodeE/yKpP5MFuu7XrJLTg+TiyrLeMqebiJbHsgDJxiFzicR
+TUUG7liJalVYiKddaMfQlS8y9emeJ2tD4BG/+E4Tqo97MbF8MRSj3+38RbinneNJ
+K2CaG4MV0nlWtppjZPLHO/wEid4W7tJIManhP6aKsxRGBauoF/cYi1dysGON7JtX
+HYPxERxrorMdbryG9ZICcajbqP6o7c92EtjlH40M43Yty/u3hPWo1tMDTZkNxUnU
+B6ig+tOrX7FT5b5PzFXqTHveHOHQyINaY/onWkvToQKBgQD48jtZm8X3rhPMMOZE
+hKzM9VrU5JNTwlM7gDMd2gGNE5v98bISpNC9Hq5JuD7mVthpLJhR4agLw66xzO5H
+Okch4a02ttkKx1b3zzIMk5AmtzVu7ThRwsDxVZ1nHvIlsuEJkKbgpskfrMRbO+Kj
+JbOPUQRG2COSw39EKtUdOliLpQKBgQC9aFvU/lXoALT1S1SIPiBFKWCnHqejkGCY
+lVieliY8W6XdUE01pLWMByZU8bd2TNXSGY2GmVC6chxQJ1P94zxh1vJ7YlSV6Nmz
+5w52LsRfYfT8J5D/JeciqWLkLh1HJYqhdKnyShvJmyHUjUF6QaTkpBD101IWEYRB
+FTRgTuuNYQKBgQChjYEae86TFzLd1fX5DSiesbLKabN6LaeZ+24wtyM+jDU1LT5k
+fvS/ZkOwr5KSJFW4myoWKRzG1axu0hDnxFgZEr03vp1HM2mq05klNDXeChLw850S
+4hIYC3lkTF7UPCtx65+ANnxaw+GBW3GOco7+OJNP7j/XpGrYr/sxRoXjyQKBgHUN
+56LsQ78LoMnvciB49IyJk9f0U/n7ohbqRUhM1vh6UzlBBVZfomsViBT7BTyxI3ui
+mxpR6dgv6VuH0pqXMpvssRKbpFa4/sH1y7QyFt4ztamX8j4c+IktUZZfAW0UwGYj
+qVu5fQ7NNs0bNxoNM5Cx7GFf5d0Jmkh2iFX0sBJBAoGBAJInvYB3c1cWtBtrgyaW
+gXV5szYFUicEhUn+wI/1F60IOdbZw7JMf5CLjhi7c4zcRVeRL/uIU5XQVLFWI+L9
+PuLrgGIA6w4GDvL2Tr9bc9bEgXpnn0IGQ2flNm5ml5KxLvqiM5sB1erQ/sdo3A2s
+tQT+KN3Od8nSPVYb5bQePz1l
+-----END PRIVATE KEY-----
+`;
+type Mine = { sub: string; email: string; tier: string };
+async function main(): Promise<void> throws OAuthError | JwtError {
+  const found = shared({ port: new Atomic(0), jwks: new Atomic(0) });
+  const seen = found.clone();
+  const counted = found.clone();
+  const told = found.clone();
+  const ec = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const ecJwk = ec.publicKey.export({ format: "jwk" });
+  const ecPem = ec.privateKey.export({ format: "pem" });
+  const ed = generateKeyPairSync("ed25519");
+  const edJwk = ed.publicKey.export({ format: "jwk" });
+  const edPem = ed.privateKey.export({ format: "pem" });
+  const ex = edJwk.x.clone();
+  const x = ecJwk.x.clone();
+  const y = ecJwk.y!.clone();
+  let app = new Router();
+  app.get("/.well-known/openid-configuration", async (req) => {
+    const base = "http://127.0.0.1:" + String(told.port.load());
+    return Response.json({ issuer: base, authorization_endpoint: base + "/authorize", token_endpoint: base + "/token", jwks_uri: base + "/jwks" });
+  });
+  app.get("/jwks", async (req) => {
+    counted.jwks.add(1);
+    return Response.json({ keys: [{ kty: "RSA", kid: "r1", use: "sig", n: "uDBRhn9uUclVYvy0LygqATvlbVhWKVYybdK4UAgT3ixB1JEMqQ65PHaLSXPDTRGllHHlhitCCGQz64Mz2KFDJQ00BzWeq_NvrrM5xmqehLbgkr7CIQQQYJk9FtSw7kS6Wt5wqGePlcGMDf0QjMSLfCCo7nEQN4UrXFb2JCREDRVXe6vvqMIgq7fA1y4f8N0PqwGxlQI-ZNQx7Tau2_o9si3Z5BJGhWvbTRXienHeIfRuZeODSfZAESIWAW6-7oLjUyNgaJqCdMm4LKrYslG-eTPa-IQfnoZnbT7zb82FqqL3MHsXcxv7mjm_Z02sSzNcX8IaQYiN4aEsUkTqVu3KhQ", e: "AQAB" }, { kty: "EC", kid: "e1", crv: "P-256", x: x.clone(), y: y.clone() }, { kty: "OKP", kid: "d1", crv: "Ed25519", x: ex.clone() }] });
+  });
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, app.handler()));
+  while (found.port.load() === 0) await sleep(1);
+  const base = "http://127.0.0.1:" + String(found.port.load());
+  const provider = await discover(base);
+  console.log(provider.issuer === base, provider.jwksUri === base + "/jwks");
+  const token = signJwt({ iss: base, sub: "u1", aud: "client1", email: "a@b.c", tier: "gold", nonce: "n1" }, RSA_PRIVATE, { alg: "RS256", expiresIn: 60 });
+  const claims = await verifyIdToken<IdTokenClaims>(token, provider, { audience: "client1", nonce: "n1" });
+  console.log(claims.sub, claims.email, claims.nonce);
+  const mine = await verifyIdToken<Mine>(token, provider, { audience: "client1" });
+  console.log(mine.tier);
+  const esToken = signJwt({ iss: base, sub: "u2", aud: "client1" }, ecPem, { alg: "ES256", expiresIn: 60 });
+  console.log((await verifyIdToken<IdTokenClaims>(esToken, provider, { audience: "client1" })).sub, found.jwks.load());
+  const edToken = signJwt({ iss: base, sub: "u3", aud: "client1" }, edPem, { alg: "EdDSA", expiresIn: 60 });
+  console.log((await verifyIdToken<IdTokenClaims>(edToken, provider, { audience: "client1" })).sub, found.jwks.load());
+  const cases: [string, string, string][] = [[token.clone(), "other", ""], [token.clone(), "client1", "n2"], [signJwt({ iss: "http://evil", sub: "u1", aud: "client1" }, RSA_PRIVATE, { alg: "RS256" }), "client1", ""]];
+  for (const [t, aud, nonce] of cases) {
+    try {
+      if (nonce.length > 0) await verifyIdToken<IdTokenClaims>(t, provider, { audience: aud, nonce: nonce });
+      else await verifyIdToken<IdTokenClaims>(t, provider, { audience: aud });
+    } catch (e) {
+      console.log(e.code, e.message.replace(base, "<issuer>"));
+    }
+  }
+}

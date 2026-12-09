@@ -1,7 +1,9 @@
 import { randomBytes, sha256 } from "std:crypto";
+import { verifyJwt, jwkToPem, type Jwk, type JwtAlgorithm } from "std:auth";
 
 // An OAuth 2.0 client for the authorization code flow, as RFC 6749 has it with RFC 7636's PKCE
-// (S256) and a state value checked on the way back, plus refreshing an access token.
+// (S256) and a state value checked on the way back, plus refreshing an access token; and OpenID
+// Connect's discovery and ID tokens over it.
 
 // An authorization server's endpoints, and the scopes asked for when none are given.
 export type OAuthProvider = { authorizationEndpoint: string; tokenEndpoint: string; scopes?: string[] };
@@ -25,8 +27,9 @@ export type OAuthTokens = { accessToken: string; tokenType: string; expiresAt: i
 
 // Why a step of the flow failed, with a code: "state" for a callback whose state doesn't match,
 // "denied" for an error the server sent back in the callback, "callback" for one with no code,
-// "token" for a token request the server refused, with its error, or "network" for one that
-// couldn't be made.
+// "token" for a token request the server refused, with its error, "network" for one that
+// couldn't be made, "discovery" for a discovery document or JWKS that isn't usable, or "idToken"
+// for an ID token that doesn't verify.
 export class OAuthError {
   name: string = "OAuthError";
   message: string;
@@ -158,4 +161,132 @@ function __oauthSame(a: string, b: string): boolean {
   let differ: i64 = 0;
   for (let i = 0; i < a.length; i++) differ = differ | ((a.charCodeAt(i) as i64) ^ (b.charCodeAt(i) as i64));
   return differ === 0;
+}
+
+
+// OpenID Connect over the OAuth client: a provider found by discovery, and ID tokens verified
+// against its JWKS keys, fetched once and kept until a token names a key they don't hold.
+
+// An OpenID provider as its discovery document describes it; it is an OAuthProvider too.
+export type OidcProvider = { issuer: string; authorizationEndpoint: string; tokenEndpoint: string; jwksUri: string; userinfoEndpoint: string | null; scopes?: string[] };
+// The claims every ID token carries, and the profile ones commonly given; a program wanting
+// others gives verifyIdToken a type of its own.
+export type IdTokenClaims = { iss: string; sub: string; exp: i64; iat: i64; nonce?: string; email?: string; email_verified?: boolean; name?: string; picture?: string };
+// audience is the client ID the token must be for; nonce the one sent with the request, when one
+// was; clockTolerance the seconds of clock difference allowed, 0 by default.
+export type VerifyIdTokenOptions = { audience: string; nonce?: string; clockTolerance?: i64 };
+
+type __oidcDocument = { issuer: string; authorization_endpoint: string; token_endpoint: string; jwks_uri: string; userinfo_endpoint?: string };
+
+// The provider at an issuer URL, from its /.well-known/openid-configuration, whose issuer must be
+// the one asked for, as OpenID Connect Discovery requires.
+export async function discover(issuer: string): Promise<OidcProvider> throws OAuthError {
+  const base = issuer.endsWith("/") ? issuer.slice(0, (issuer.length as i64) - 1) : issuer.clone();
+  const text = await __oidcGet(base + "/.well-known/openid-configuration");
+  let doc: __oidcDocument | null = null;
+  try {
+    doc = JSON.parse<__oidcDocument>(text);
+  } catch (e) {
+    throw new OAuthError("discovery", "the discovery document at '" + base + "' isn't one: " + e.message);
+  }
+  const d = doc!;
+  if (d.issuer !== issuer && d.issuer !== base) throw new OAuthError("discovery", "the discovery document names the issuer '" + d.issuer + "', not '" + issuer + "'");
+  return { issuer: d.issuer, authorizationEndpoint: d.authorization_endpoint, tokenEndpoint: d.token_endpoint, jwksUri: d.jwks_uri, userinfoEndpoint: d.userinfo_endpoint, scopes: ["openid", "email", "profile"] };
+}
+
+// The ID token's claims as T, once it is signed with RS256, ES256 or EdDSA by a key in the
+// provider's JWKS, comes from its issuer for the audience, hasn't expired, and carries the nonce,
+// when one is given.
+export async function verifyIdToken<T>(token: string, provider: Ref<OidcProvider>, options: VerifyIdTokenOptions): Promise<T> throws OAuthError {
+  const parts = token.split(".");
+  if (parts.length !== 3) throw new OAuthError("idToken", "an ID token is a JWT of three parts");
+  const header = __oidcHeader(parts[0]);
+  const alg = header.alg ?? "";
+  if (alg !== "RS256" && alg !== "ES256" && alg !== "EdDSA") throw new OAuthError("idToken", "the ID token is signed with '" + alg + "'; RS256, ES256 and EdDSA are taken");
+  const kid = header.kid ?? "";
+  let pem = await __oidcKey(provider.jwksUri.clone(), kid.clone(), alg.clone(), false);
+  if (pem === null) pem = await __oidcKey(provider.jwksUri.clone(), kid.clone(), alg.clone(), true);
+  if (pem === null) throw new OAuthError("idToken", "the provider's JWKS has no " + alg + " key" + (kid.length > 0 ? " with kid '" + kid + "'" : ""));
+  const algorithms: JwtAlgorithm[] = alg === "RS256" ? ["RS256"] : alg === "ES256" ? ["ES256"] : ["EdDSA"];
+  let claims: T | null = null;
+  try {
+    claims = verifyJwt<T>(token, pem!, { algorithms: algorithms, audience: options.audience.clone(), issuer: provider.issuer.clone(), clockTolerance: options.clockTolerance ?? 0 });
+  } catch (e) {
+    throw new OAuthError("idToken", "the ID token was refused: " + e.message);
+  }
+  const wanted = options.nonce;
+  if (wanted !== null) {
+    const said = __oidcNonce(parts[1]);
+    if (said === null || said !== wanted) throw new OAuthError("idToken", "the ID token's nonce isn't the one sent with the request");
+  }
+  return claims!;
+}
+
+type __oidcJose = { alg?: string; kid?: string };
+type __oidcNonced = { nonce?: string };
+
+function __oidcHeader(part: string): __oidcJose throws OAuthError {
+  try {
+    return JSON.parse<__oidcJose>(new TextDecoder().decode(u8.fromBase64(part, { alphabet: "base64url" })));
+  } catch (e) {
+    throw new OAuthError("idToken", "the ID token's header isn't base64url JSON");
+  }
+}
+
+function __oidcNonce(part: string): string | null {
+  try {
+    return JSON.parse<__oidcNonced>(new TextDecoder().decode(u8.fromBase64(part, { alphabet: "base64url" }))).nonce;
+  } catch (e) {
+    return null;
+  }
+}
+
+type __oidcKeys = { keys: Jwk[] };
+type __oidcCached = { uri: string; keys: Jwk[] };
+// Each JWKS fetched, by its URI. Lazy, since a top-level const is otherwise computed while
+// compiling, and a Lock can't be.
+const __oidcCache = lazy(() => new Lock<__oidcCached[]>([]));
+
+// The PEM of the key the token names, by kid when it names one, else the only key for the
+// algorithm; null when there is none. The JWKS is fetched when it isn't kept yet, or when fresh is
+// set, as for a key the kept set doesn't hold, which a provider rotating its keys brings about.
+async function __oidcKey(uri: string, kid: string, alg: string, fresh: boolean): Promise<string | null> throws OAuthError {
+  const kept = __oidcCache.update((c) => c.some((k) => k.uri === uri));
+  if (fresh || !kept) {
+    const text = await __oidcGet(uri.clone());
+    let set: __oidcKeys | null = null;
+    try {
+      set = JSON.parse<__oidcKeys>(text);
+    } catch (e) {
+      throw new OAuthError("discovery", "the JWKS at '" + uri + "' isn't one: " + e.message);
+    }
+    const keys = set!.keys;
+    __oidcCache.update((c) => {
+      for (let i = (c.length as i64) - 1; i >= 0; i--) if (c[i as usize].uri === uri) c.splice(i, 1);
+      c.push({ uri: uri.clone(), keys: keys.clone() });
+    });
+  }
+  const kty = alg === "RS256" ? "RSA" : alg === "ES256" ? "EC" : "OKP";
+  const found = __oidcCache.update((c): Jwk[] => {
+    let out: Jwk[] = [];
+    for (const k of c) if (k.uri === uri) for (const j of k.keys) if (j.kty === kty && (kid.length === 0 || j.kid === kid) && (j.use === null || j.use === "sig")) out.push(j.clone());
+    return out;
+  });
+  if (found.length !== 1) return null;
+  try {
+    return jwkToPem(found[0].clone());
+  } catch (e) {
+    throw new OAuthError("idToken", "the JWKS key isn't usable: " + e.message);
+  }
+}
+
+async function __oidcGet(url: string): Promise<string> throws OAuthError {
+  try {
+    const res = await fetch(url.clone());
+    if (res.status !== 200) throw new OAuthError("discovery", "'" + url + "' answered " + String(res.status));
+    return await res.text();
+  } catch (e) {
+    if (e instanceof OAuthError) throw e;
+    throw new OAuthError("network", "can't fetch '" + url + "': " + e.message);
+  }
 }
