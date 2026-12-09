@@ -1,0 +1,102 @@
+{
+ "source": "Node v24.10.0, test/parallel/test-util-inspect.js, its assert.strictEqual checks of util.inspect called with one literal",
+ "cases": [
+  {
+   "call": "inspect(1)",
+   "expected": "1"
+  },
+  {
+   "call": "inspect(false)",
+   "expected": "false"
+  },
+  {
+   "call": "inspect('')",
+   "expected": "''"
+  },
+  {
+   "call": "inspect('hello')",
+   "expected": "'hello'"
+  },
+  {
+   "call": "inspect(null)",
+   "expected": "null"
+  },
+  {
+   "call": "inspect('\\n\\x01')",
+   "expected": "'\\n\\x01'"
+  },
+  {
+   "call": "inspect([1, 2])",
+   "expected": "[ 1, 2 ]"
+  },
+  {
+   "call": "inspect([1, [2, 3]])",
+   "expected": "[ 1, [ 2, 3 ] ]"
+  },
+  {
+   "call": "inspect({})",
+   "expected": "{}"
+  },
+  {
+   "call": "inspect({ a: 1 })",
+   "expected": "{ a: 1 }"
+  },
+  {
+   "call": "inspect({ a: 1, b: 2 })",
+   "expected": "{ a: 1, b: 2 }"
+  },
+  {
+   "call": "inspect({ 'a': {} })",
+   "expected": "{ a: {} }"
+  },
+  {
+   "call": "inspect({ 'a': { 'b': 2 } })",
+   "expected": "{ a: { b: 2 } }"
+  },
+  {
+   "call": "inspect({ 'a': { 'b': { 'c': { 'd': 2 } } } })",
+   "expected": "{ a: { b: { c: [Object] } } }"
+  },
+  {
+   "call": "inspect(0)",
+   "expected": "0"
+  },
+  {
+   "call": "inspect(-0.0)",
+   "expected": "-0"
+  },
+  {
+   "call": "inspect(-5e-324)",
+   "expected": "-5e-324"
+  },
+  {
+   "call": "inspect(new Set([1, 2, 3]))",
+   "expected": "Set(3) { 1, 2, 3 }"
+  },
+  {
+   "call": "inspect(new Map([[1, 'a'], [2, 'b'], [3, 'c']]))",
+   "expected": "Map(3) { 1 => 'a', 2 => 'b', 3 => 'c' }"
+  },
+  {
+   "call": "inspect(\"'\")",
+   "expected": "\"'\""
+  },
+  {
+   "call": "inspect('\"\\'')",
+   "expected": "`\"'`"
+  },
+  {
+   "call": "inspect('\"\\'${a}')",
+   "expected": "'\"\\'${a}'"
+  },
+  {
+   "call": "inspect(1234567891234567891234.0)",
+   "expected": "1.234567891234568e+21"
+  },
+  {
+   "call": "inspect(999)",
+   "expected": "999"
+  }
+ ],
+ "left": []
+}

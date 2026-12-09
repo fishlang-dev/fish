@@ -1,0 +1,436 @@
+{
+ "source": "Node v24.10.0, test/parallel/test-util-format.js, its assert.strictEqual checks of util.format called with literals",
+ "cases": [
+  {
+   "call": "format('')",
+   "expected": ""
+  },
+  {
+   "call": "format([0])",
+   "expected": "[ 0 ]"
+  },
+  {
+   "call": "format({})",
+   "expected": "{}"
+  },
+  {
+   "call": "format({ foo: 42 })",
+   "expected": "{ foo: 42 }"
+  },
+  {
+   "call": "format(null)",
+   "expected": "null"
+  },
+  {
+   "call": "format(true)",
+   "expected": "true"
+  },
+  {
+   "call": "format(false)",
+   "expected": "false"
+  },
+  {
+   "call": "format('test')",
+   "expected": "test"
+  },
+  {
+   "call": "format('foo', 'bar', 'baz')",
+   "expected": "foo bar baz"
+  },
+  {
+   "call": "format('%d')",
+   "expected": "%d"
+  },
+  {
+   "call": "format('%d', 42.0)",
+   "expected": "42"
+  },
+  {
+   "call": "format('%d', 42)",
+   "expected": "42"
+  },
+  {
+   "call": "format('%d', '42')",
+   "expected": "42"
+  },
+  {
+   "call": "format('%d', '42.0')",
+   "expected": "42"
+  },
+  {
+   "call": "format('%d', 1.5)",
+   "expected": "1.5"
+  },
+  {
+   "call": "format('%d', -0.5)",
+   "expected": "-0.5"
+  },
+  {
+   "call": "format('%d', -0.0)",
+   "expected": "-0"
+  },
+  {
+   "call": "format('%d', '')",
+   "expected": "0"
+  },
+  {
+   "call": "format('%d', ' -0.000')",
+   "expected": "-0"
+  },
+  {
+   "call": "format('%d %d', 42, 43)",
+   "expected": "42 43"
+  },
+  {
+   "call": "format('%d %d', 42)",
+   "expected": "42 %d"
+  },
+  {
+   "call": "format('%d', 1180591620717411303424.0)",
+   "expected": "1.1805916207174113e+21"
+  },
+  {
+   "call": "format('%i')",
+   "expected": "%i"
+  },
+  {
+   "call": "format('%i', 42.0)",
+   "expected": "42"
+  },
+  {
+   "call": "format('%i', 42)",
+   "expected": "42"
+  },
+  {
+   "call": "format('%i', '42')",
+   "expected": "42"
+  },
+  {
+   "call": "format('%i', '42.0')",
+   "expected": "42"
+  },
+  {
+   "call": "format('%i', 1.5)",
+   "expected": "1"
+  },
+  {
+   "call": "format('%i', -0.5)",
+   "expected": "-0"
+  },
+  {
+   "call": "format('%i', '')",
+   "expected": "NaN"
+  },
+  {
+   "call": "format('%i %i', 42, 43)",
+   "expected": "42 43"
+  },
+  {
+   "call": "format('%i %i', 42)",
+   "expected": "42 %i"
+  },
+  {
+   "call": "format('%i', 1180591620717411303424.0)",
+   "expected": "1"
+  },
+  {
+   "call": "format('%f')",
+   "expected": "%f"
+  },
+  {
+   "call": "format('%f', 42.0)",
+   "expected": "42"
+  },
+  {
+   "call": "format('%f', 42)",
+   "expected": "42"
+  },
+  {
+   "call": "format('%f', '42')",
+   "expected": "42"
+  },
+  {
+   "call": "format('%f', '-0.0')",
+   "expected": "-0"
+  },
+  {
+   "call": "format('%f', '42.0')",
+   "expected": "42"
+  },
+  {
+   "call": "format('%f', 1.5)",
+   "expected": "1.5"
+  },
+  {
+   "call": "format('%f', -0.5)",
+   "expected": "-0.5"
+  },
+  {
+   "call": "format('%f', '')",
+   "expected": "NaN"
+  },
+  {
+   "call": "format('%f %f', 42, 43)",
+   "expected": "42 43"
+  },
+  {
+   "call": "format('%f %f', 42)",
+   "expected": "42 %f"
+  },
+  {
+   "call": "format('%s')",
+   "expected": "%s"
+  },
+  {
+   "call": "format('%s', null)",
+   "expected": "null"
+  },
+  {
+   "call": "format('%s', 'foo')",
+   "expected": "foo"
+  },
+  {
+   "call": "format('%s', 42)",
+   "expected": "42"
+  },
+  {
+   "call": "format('%s', '42')",
+   "expected": "42"
+  },
+  {
+   "call": "format('%s', -0.0)",
+   "expected": "-0"
+  },
+  {
+   "call": "format('%s', '-0.0')",
+   "expected": "-0.0"
+  },
+  {
+   "call": "format('%s %s', 42, 43)",
+   "expected": "42 43"
+  },
+  {
+   "call": "format('%s %s', 42)",
+   "expected": "42 %s"
+  },
+  {
+   "call": "format('%s', true)",
+   "expected": "true"
+  },
+  {
+   "call": "format('%s', { a: [1, 2, 3] })",
+   "expected": "{ a: [Array] }"
+  },
+  {
+   "call": "format('%s', { toString: 5 })",
+   "expected": "{ toString: 5 }"
+  },
+  {
+   "call": "format('%j')",
+   "expected": "%j"
+  },
+  {
+   "call": "format('%o')",
+   "expected": "%o"
+  },
+  {
+   "call": "format('%o', 42)",
+   "expected": "42"
+  },
+  {
+   "call": "format('%o', 'foo')",
+   "expected": "'foo'"
+  },
+  {
+   "call": "format('%O')",
+   "expected": "%O"
+  },
+  {
+   "call": "format('%O', 42)",
+   "expected": "42"
+  },
+  {
+   "call": "format('%O', 'foo')",
+   "expected": "'foo'"
+  },
+  {
+   "call": "format('%%s%s', 'foo')",
+   "expected": "%sfoo"
+  },
+  {
+   "call": "format('%s:%s')",
+   "expected": "%s:%s"
+  },
+  {
+   "call": "format('%s:%s', 'foo')",
+   "expected": "foo:%s"
+  },
+  {
+   "call": "format('%s:%i', 'foo')",
+   "expected": "foo:%i"
+  },
+  {
+   "call": "format('%s:%f', 'foo')",
+   "expected": "foo:%f"
+  },
+  {
+   "call": "format('%s:%s', 'foo', 'bar')",
+   "expected": "foo:bar"
+  },
+  {
+   "call": "format('%s:%s', 'foo', 'bar', 'baz')",
+   "expected": "foo:bar baz"
+  },
+  {
+   "call": "format('%%%s%%', 'hi')",
+   "expected": "%hi%"
+  },
+  {
+   "call": "format('%%%s%%%%', 'hi')",
+   "expected": "%hi%%"
+  },
+  {
+   "call": "format('%sbc%%def', 'a')",
+   "expected": "abc%def"
+  },
+  {
+   "call": "format('%d:%d', 12, 30)",
+   "expected": "12:30"
+  },
+  {
+   "call": "format('%d:%d', 12)",
+   "expected": "12:%d"
+  },
+  {
+   "call": "format('%d:%d')",
+   "expected": "%d:%d"
+  },
+  {
+   "call": "format('%i:%i', 12, 30)",
+   "expected": "12:30"
+  },
+  {
+   "call": "format('%i:%i', 12)",
+   "expected": "12:%i"
+  },
+  {
+   "call": "format('%i:%i')",
+   "expected": "%i:%i"
+  },
+  {
+   "call": "format('%f:%f', 12, 30)",
+   "expected": "12:30"
+  },
+  {
+   "call": "format('%f:%f', 12)",
+   "expected": "12:%f"
+  },
+  {
+   "call": "format('%f:%f')",
+   "expected": "%f:%f"
+  },
+  {
+   "call": "format('o: %j, a: %j')",
+   "expected": "o: %j, a: %j"
+  },
+  {
+   "call": "format('o: %o, a: %o', {})",
+   "expected": "o: {}, a: %o"
+  },
+  {
+   "call": "format('o: %O, a: %O')",
+   "expected": "o: %O, a: %O"
+  },
+  {
+   "call": "format('a% b', 'x')",
+   "expected": "a% b x"
+  },
+  {
+   "call": "format('percent: %d%, fraction: %d', 10, 0.1)",
+   "expected": "percent: 10%, fraction: 0.1"
+  },
+  {
+   "call": "format('abc%', 1)",
+   "expected": "abc% 1"
+  },
+  {
+   "call": "format('%i', 1, 'number')",
+   "expected": "1 number"
+  },
+  {
+   "call": "format('%c')",
+   "expected": "%c"
+  },
+  {
+   "call": "format('%cab')",
+   "expected": "%cab"
+  },
+  {
+   "call": "format('%cab', 'color: blue')",
+   "expected": "ab"
+  },
+  {
+   "call": "format('%cab', 'color: blue', 'c')",
+   "expected": "ab c"
+  },
+  {
+   "call": "format('1', '1')",
+   "expected": "1 1"
+  },
+  {
+   "call": "format(1, '1')",
+   "expected": "1 1"
+  },
+  {
+   "call": "format('1', 1)",
+   "expected": "1 1"
+  },
+  {
+   "call": "format(1, -0.0)",
+   "expected": "1 -0"
+  },
+  {
+   "call": "format('1', \"'\")",
+   "expected": "1 '"
+  },
+  {
+   "call": "format(1, \"'\")",
+   "expected": "1 '"
+  },
+  {
+   "call": "format('1', 'number')",
+   "expected": "1 number"
+  },
+  {
+   "call": "format(1, 'number')",
+   "expected": "1 number"
+  }
+ ],
+ "left": [
+  {
+   "call": "format('%j', 42)",
+   "expected": "42",
+   "why": "'%j' in a format isn't supported"
+  },
+  {
+   "call": "format('%j', '42')",
+   "expected": "\"42\"",
+   "why": "'%j' in a format isn't supported"
+  },
+  {
+   "call": "format('%j %j', 42, 43)",
+   "expected": "42 43",
+   "why": "'%j' in a format isn't supported"
+  },
+  {
+   "call": "format('%j %j', 42)",
+   "expected": "42 %j",
+   "why": "'%j' in a format isn't supported"
+  },
+  {
+   "call": "format('o: %j, a: %j', {})",
+   "expected": "o: {}, a: %j",
+   "why": "'%j' in a format isn't supported"
+  }
+ ]
+}

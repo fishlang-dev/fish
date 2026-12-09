@@ -1,0 +1,1582 @@
+{
+ "source": "Node v24.10.0, test/parallel/test-path*.js, the calls made to path.posix with strings and what each gave; relative paths resolve against /usr",
+ "cases": [
+  {
+   "call": "String(isAbsolute(\"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T//node634/test/parallel/test-path-basename.js\"))",
+   "expected": "true"
+  },
+  {
+   "call": "resolve(\"\", \"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T//node634/test/parallel/test-path-basename.js\")",
+   "expected": "/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-basename.js"
+  },
+  {
+   "call": "resolve(\"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-basename.js\")",
+   "expected": "/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-basename.js"
+  },
+  {
+   "call": "resolve(\"/\", \"private/var\")",
+   "expected": "/private/var"
+  },
+  {
+   "call": "resolve(\"/private/var\", \"folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-basename.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-basename.js"
+  },
+  {
+   "call": "dirname(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-basename.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel"
+  },
+  {
+   "call": "resolve(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel"
+  },
+  {
+   "call": "basename(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-basename.js\")",
+   "expected": "test-path-basename.js"
+  },
+  {
+   "call": "String(isAbsolute(\"../common\"))",
+   "expected": "false"
+  },
+  {
+   "call": "normalize(\"../common\")",
+   "expected": "../common"
+  },
+  {
+   "call": "resolve(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel\", \"../common\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/common"
+  },
+  {
+   "call": "resolve(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/common\", \"package.json\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/common/package.json"
+  },
+  {
+   "call": "resolve(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/common\", \"index\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/common/index"
+  },
+  {
+   "call": "resolve(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/common/index.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/common/index.js"
+  },
+  {
+   "call": "dirname(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/common/index.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/common"
+  },
+  {
+   "call": "resolve(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/common\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/common"
+  },
+  {
+   "call": "basename(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/common/index.js\")",
+   "expected": "index.js"
+  },
+  {
+   "call": "basename(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-basename.js\", \".js\")",
+   "expected": "test-path-basename"
+  },
+  {
+   "call": "basename(\".js\", \".js\")",
+   "expected": ""
+  },
+  {
+   "call": "basename(\"js\", \".js\")",
+   "expected": "js"
+  },
+  {
+   "call": "basename(\"file.js\", \".ts\")",
+   "expected": "file.js"
+  },
+  {
+   "call": "basename(\"file\", \".js\")",
+   "expected": "file"
+  },
+  {
+   "call": "basename(\"file.js.old\", \".js.old\")",
+   "expected": "file"
+  },
+  {
+   "call": "basename(\"\")",
+   "expected": ""
+  },
+  {
+   "call": "basename(\"/dir/basename.ext\")",
+   "expected": "basename.ext"
+  },
+  {
+   "call": "basename(\"/basename.ext\")",
+   "expected": "basename.ext"
+  },
+  {
+   "call": "basename(\"basename.ext\")",
+   "expected": "basename.ext"
+  },
+  {
+   "call": "basename(\"basename.ext/\")",
+   "expected": "basename.ext"
+  },
+  {
+   "call": "basename(\"basename.ext//\")",
+   "expected": "basename.ext"
+  },
+  {
+   "call": "basename(\"aaa/bbb\", \"/bbb\")",
+   "expected": "bbb"
+  },
+  {
+   "call": "basename(\"aaa/bbb\", \"a/bbb\")",
+   "expected": "bbb"
+  },
+  {
+   "call": "basename(\"aaa/bbb\", \"bbb\")",
+   "expected": "bbb"
+  },
+  {
+   "call": "basename(\"aaa/bbb//\", \"bbb\")",
+   "expected": "bbb"
+  },
+  {
+   "call": "basename(\"aaa/bbb\", \"bb\")",
+   "expected": "b"
+  },
+  {
+   "call": "basename(\"aaa/bbb\", \"b\")",
+   "expected": "bb"
+  },
+  {
+   "call": "basename(\"/aaa/bbb\", \"/bbb\")",
+   "expected": "bbb"
+  },
+  {
+   "call": "basename(\"/aaa/bbb\", \"a/bbb\")",
+   "expected": "bbb"
+  },
+  {
+   "call": "basename(\"/aaa/bbb\", \"bbb\")",
+   "expected": "bbb"
+  },
+  {
+   "call": "basename(\"/aaa/bbb//\", \"bbb\")",
+   "expected": "bbb"
+  },
+  {
+   "call": "basename(\"/aaa/bbb\", \"bb\")",
+   "expected": "b"
+  },
+  {
+   "call": "basename(\"/aaa/bbb\", \"b\")",
+   "expected": "bb"
+  },
+  {
+   "call": "basename(\"/aaa/bbb\")",
+   "expected": "bbb"
+  },
+  {
+   "call": "basename(\"/aaa/\")",
+   "expected": "aaa"
+  },
+  {
+   "call": "basename(\"/aaa/b\")",
+   "expected": "b"
+  },
+  {
+   "call": "basename(\"/a/b\")",
+   "expected": "b"
+  },
+  {
+   "call": "basename(\"//a\")",
+   "expected": "a"
+  },
+  {
+   "call": "basename(\"a\", \"a\")",
+   "expected": ""
+  },
+  {
+   "call": "basename(\"\\\\dir\\\\basename.ext\")",
+   "expected": "\\dir\\basename.ext"
+  },
+  {
+   "call": "basename(\"\\\\basename.ext\")",
+   "expected": "\\basename.ext"
+  },
+  {
+   "call": "basename(\"basename.ext\\\\\")",
+   "expected": "basename.ext\\"
+  },
+  {
+   "call": "basename(\"basename.ext\\\\\\\\\")",
+   "expected": "basename.ext\\\\"
+  },
+  {
+   "call": "basename(\"foo\")",
+   "expected": "foo"
+  },
+  {
+   "call": "basename(\"/a/b/Icon\\r\")",
+   "expected": "Icon\r"
+  },
+  {
+   "call": "String(isAbsolute(\"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T//node634/test/parallel/test-path-dirname.js\"))",
+   "expected": "true"
+  },
+  {
+   "call": "resolve(\"\", \"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T//node634/test/parallel/test-path-dirname.js\")",
+   "expected": "/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-dirname.js"
+  },
+  {
+   "call": "resolve(\"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-dirname.js\")",
+   "expected": "/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-dirname.js"
+  },
+  {
+   "call": "resolve(\"/private/var\", \"folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-dirname.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-dirname.js"
+  },
+  {
+   "call": "dirname(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-dirname.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel"
+  },
+  {
+   "call": "basename(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-dirname.js\")",
+   "expected": "test-path-dirname.js"
+  },
+  {
+   "call": "dirname(\"/a/b/\")",
+   "expected": "/a"
+  },
+  {
+   "call": "dirname(\"/a/b\")",
+   "expected": "/a"
+  },
+  {
+   "call": "dirname(\"/a\")",
+   "expected": "/"
+  },
+  {
+   "call": "dirname(\"\")",
+   "expected": "."
+  },
+  {
+   "call": "dirname(\"/\")",
+   "expected": "/"
+  },
+  {
+   "call": "dirname(\"////\")",
+   "expected": "/"
+  },
+  {
+   "call": "dirname(\"//a\")",
+   "expected": "//"
+  },
+  {
+   "call": "dirname(\"foo\")",
+   "expected": "."
+  },
+  {
+   "call": "String(isAbsolute(\"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T//node634/test/parallel/test-path-extname.js\"))",
+   "expected": "true"
+  },
+  {
+   "call": "resolve(\"\", \"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T//node634/test/parallel/test-path-extname.js\")",
+   "expected": "/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-extname.js"
+  },
+  {
+   "call": "resolve(\"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-extname.js\")",
+   "expected": "/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-extname.js"
+  },
+  {
+   "call": "resolve(\"/private/var\", \"folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-extname.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-extname.js"
+  },
+  {
+   "call": "dirname(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-extname.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel"
+  },
+  {
+   "call": "basename(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-extname.js\")",
+   "expected": "test-path-extname.js"
+  },
+  {
+   "call": "extname(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-extname.js\")",
+   "expected": ".js"
+  },
+  {
+   "call": "extname(\"\")",
+   "expected": ""
+  },
+  {
+   "call": "extname(\"/path/to/file\")",
+   "expected": ""
+  },
+  {
+   "call": "extname(\"/path/to/file.ext\")",
+   "expected": ".ext"
+  },
+  {
+   "call": "extname(\"/path.to/file.ext\")",
+   "expected": ".ext"
+  },
+  {
+   "call": "extname(\"/path.to/file\")",
+   "expected": ""
+  },
+  {
+   "call": "extname(\"/path.to/.file\")",
+   "expected": ""
+  },
+  {
+   "call": "extname(\"/path.to/.file.ext\")",
+   "expected": ".ext"
+  },
+  {
+   "call": "extname(\"/path/to/f.ext\")",
+   "expected": ".ext"
+  },
+  {
+   "call": "extname(\"/path/to/..ext\")",
+   "expected": ".ext"
+  },
+  {
+   "call": "extname(\"/path/to/..\")",
+   "expected": ""
+  },
+  {
+   "call": "extname(\"file\")",
+   "expected": ""
+  },
+  {
+   "call": "extname(\"file.ext\")",
+   "expected": ".ext"
+  },
+  {
+   "call": "extname(\".file\")",
+   "expected": ""
+  },
+  {
+   "call": "extname(\".file.ext\")",
+   "expected": ".ext"
+  },
+  {
+   "call": "extname(\"/file\")",
+   "expected": ""
+  },
+  {
+   "call": "extname(\"/file.ext\")",
+   "expected": ".ext"
+  },
+  {
+   "call": "extname(\"/.file\")",
+   "expected": ""
+  },
+  {
+   "call": "extname(\"/.file.ext\")",
+   "expected": ".ext"
+  },
+  {
+   "call": "extname(\".path/file.ext\")",
+   "expected": ".ext"
+  },
+  {
+   "call": "extname(\"file.ext.ext\")",
+   "expected": ".ext"
+  },
+  {
+   "call": "extname(\"file.\")",
+   "expected": "."
+  },
+  {
+   "call": "extname(\".\")",
+   "expected": ""
+  },
+  {
+   "call": "extname(\"./\")",
+   "expected": ""
+  },
+  {
+   "call": "extname(\".file.\")",
+   "expected": "."
+  },
+  {
+   "call": "extname(\".file..\")",
+   "expected": "."
+  },
+  {
+   "call": "extname(\"..\")",
+   "expected": ""
+  },
+  {
+   "call": "extname(\"../\")",
+   "expected": ""
+  },
+  {
+   "call": "extname(\"..file.ext\")",
+   "expected": ".ext"
+  },
+  {
+   "call": "extname(\"..file\")",
+   "expected": ".file"
+  },
+  {
+   "call": "extname(\"..file.\")",
+   "expected": "."
+  },
+  {
+   "call": "extname(\"..file..\")",
+   "expected": "."
+  },
+  {
+   "call": "extname(\"...\")",
+   "expected": "."
+  },
+  {
+   "call": "extname(\"...ext\")",
+   "expected": ".ext"
+  },
+  {
+   "call": "extname(\"....\")",
+   "expected": "."
+  },
+  {
+   "call": "extname(\"file.ext/\")",
+   "expected": ".ext"
+  },
+  {
+   "call": "extname(\"file.ext//\")",
+   "expected": ".ext"
+  },
+  {
+   "call": "extname(\"file/\")",
+   "expected": ""
+  },
+  {
+   "call": "extname(\"file//\")",
+   "expected": ""
+  },
+  {
+   "call": "extname(\"file./\")",
+   "expected": "."
+  },
+  {
+   "call": "extname(\"file.//\")",
+   "expected": "."
+  },
+  {
+   "call": "extname(\".\\\\\")",
+   "expected": ""
+  },
+  {
+   "call": "extname(\"..\\\\\")",
+   "expected": ".\\"
+  },
+  {
+   "call": "extname(\"file.ext\\\\\")",
+   "expected": ".ext\\"
+  },
+  {
+   "call": "extname(\"file.ext\\\\\\\\\")",
+   "expected": ".ext\\\\"
+  },
+  {
+   "call": "extname(\"file\\\\\")",
+   "expected": ""
+  },
+  {
+   "call": "extname(\"file\\\\\\\\\")",
+   "expected": ""
+  },
+  {
+   "call": "extname(\"file.\\\\\")",
+   "expected": ".\\"
+  },
+  {
+   "call": "extname(\"file.\\\\\\\\\")",
+   "expected": ".\\\\"
+  },
+  {
+   "call": "String(isAbsolute(\"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T//node634/test/parallel/test-path-glob.js\"))",
+   "expected": "true"
+  },
+  {
+   "call": "resolve(\"\", \"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T//node634/test/parallel/test-path-glob.js\")",
+   "expected": "/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-glob.js"
+  },
+  {
+   "call": "resolve(\"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-glob.js\")",
+   "expected": "/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-glob.js"
+  },
+  {
+   "call": "resolve(\"/private/var\", \"folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-glob.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-glob.js"
+  },
+  {
+   "call": "dirname(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-glob.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel"
+  },
+  {
+   "call": "basename(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-glob.js\")",
+   "expected": "test-path-glob.js"
+  },
+  {
+   "call": "String(matchesGlob(\"foo/bar/baz\", \"foo/[bcr]ar/baz\"))",
+   "expected": "true"
+  },
+  {
+   "call": "String(matchesGlob(\"foo/bar/baz\", \"foo/[!bcr]ar/baz\"))",
+   "expected": "false"
+  },
+  {
+   "call": "String(matchesGlob(\"foo/bar/baz\", \"foo/[bc-r]ar/baz\"))",
+   "expected": "true"
+  },
+  {
+   "call": "String(matchesGlob(\"foo/bar/baz\", \"foo/*/!bar/*/baz\"))",
+   "expected": "false"
+  },
+  {
+   "call": "String(matchesGlob(\"foo/bar1/baz\", \"foo/bar[0-9]/baz\"))",
+   "expected": "true"
+  },
+  {
+   "call": "String(matchesGlob(\"foo/bar5/baz\", \"foo/bar[0-9]/baz\"))",
+   "expected": "true"
+  },
+  {
+   "call": "String(matchesGlob(\"foo/barx/baz\", \"foo/bar[a-z]/baz\"))",
+   "expected": "true"
+  },
+  {
+   "call": "String(matchesGlob(\"foo/bar/baz/boo\", \"foo/[bc-r]ar/baz/*\"))",
+   "expected": "true"
+  },
+  {
+   "call": "String(matchesGlob(\"foo/bar/baz\", \"foo/**\"))",
+   "expected": "true"
+  },
+  {
+   "call": "String(matchesGlob(\"foo/bar/baz\", \"*\"))",
+   "expected": "false"
+  },
+  {
+   "call": "String(isAbsolute(\"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T//node634/test/parallel/test-path-isabsolute.js\"))",
+   "expected": "true"
+  },
+  {
+   "call": "resolve(\"\", \"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T//node634/test/parallel/test-path-isabsolute.js\")",
+   "expected": "/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-isabsolute.js"
+  },
+  {
+   "call": "resolve(\"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-isabsolute.js\")",
+   "expected": "/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-isabsolute.js"
+  },
+  {
+   "call": "resolve(\"/private/var\", \"folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-isabsolute.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-isabsolute.js"
+  },
+  {
+   "call": "dirname(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-isabsolute.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel"
+  },
+  {
+   "call": "basename(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-isabsolute.js\")",
+   "expected": "test-path-isabsolute.js"
+  },
+  {
+   "call": "String(isAbsolute(\"/home/foo\"))",
+   "expected": "true"
+  },
+  {
+   "call": "String(isAbsolute(\"/home/foo/..\"))",
+   "expected": "true"
+  },
+  {
+   "call": "String(isAbsolute(\"bar/\"))",
+   "expected": "false"
+  },
+  {
+   "call": "String(isAbsolute(\"./baz\"))",
+   "expected": "false"
+  },
+  {
+   "call": "String(isAbsolute(\"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T//node634/test/parallel/test-path-join.js\"))",
+   "expected": "true"
+  },
+  {
+   "call": "resolve(\"\", \"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T//node634/test/parallel/test-path-join.js\")",
+   "expected": "/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-join.js"
+  },
+  {
+   "call": "resolve(\"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-join.js\")",
+   "expected": "/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-join.js"
+  },
+  {
+   "call": "resolve(\"/private/var\", \"folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-join.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-join.js"
+  },
+  {
+   "call": "dirname(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-join.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel"
+  },
+  {
+   "call": "basename(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-join.js\")",
+   "expected": "test-path-join.js"
+  },
+  {
+   "call": "join(\".\", \"x/b\", \"..\", \"/b/c.js\")",
+   "expected": "x/b/c.js"
+  },
+  {
+   "call": "join()",
+   "expected": "."
+  },
+  {
+   "call": "join(\"/.\", \"x/b\", \"..\", \"/b/c.js\")",
+   "expected": "/x/b/c.js"
+  },
+  {
+   "call": "join(\"/foo\", \"../../../bar\")",
+   "expected": "/bar"
+  },
+  {
+   "call": "join(\"foo\", \"../../../bar\")",
+   "expected": "../../bar"
+  },
+  {
+   "call": "join(\"foo/\", \"../../../bar\")",
+   "expected": "../../bar"
+  },
+  {
+   "call": "join(\"foo/x\", \"../../../bar\")",
+   "expected": "../bar"
+  },
+  {
+   "call": "join(\"foo/x\", \"./bar\")",
+   "expected": "foo/x/bar"
+  },
+  {
+   "call": "join(\"foo/x/\", \"./bar\")",
+   "expected": "foo/x/bar"
+  },
+  {
+   "call": "join(\"foo/x/\", \".\", \"bar\")",
+   "expected": "foo/x/bar"
+  },
+  {
+   "call": "join(\"./\")",
+   "expected": "./"
+  },
+  {
+   "call": "join(\".\", \"./\")",
+   "expected": "./"
+  },
+  {
+   "call": "join(\".\", \".\", \".\")",
+   "expected": "."
+  },
+  {
+   "call": "join(\".\", \"./\", \".\")",
+   "expected": "."
+  },
+  {
+   "call": "join(\".\", \"/./\", \".\")",
+   "expected": "."
+  },
+  {
+   "call": "join(\".\", \"/////./\", \".\")",
+   "expected": "."
+  },
+  {
+   "call": "join(\".\")",
+   "expected": "."
+  },
+  {
+   "call": "join(\"\", \".\")",
+   "expected": "."
+  },
+  {
+   "call": "join(\"\", \"foo\")",
+   "expected": "foo"
+  },
+  {
+   "call": "join(\"foo\", \"/bar\")",
+   "expected": "foo/bar"
+  },
+  {
+   "call": "join(\"\", \"/foo\")",
+   "expected": "/foo"
+  },
+  {
+   "call": "join(\"\", \"\", \"/foo\")",
+   "expected": "/foo"
+  },
+  {
+   "call": "join(\"\", \"\", \"foo\")",
+   "expected": "foo"
+  },
+  {
+   "call": "join(\"foo\", \"\")",
+   "expected": "foo"
+  },
+  {
+   "call": "join(\"foo/\", \"\")",
+   "expected": "foo/"
+  },
+  {
+   "call": "join(\"foo\", \"\", \"/bar\")",
+   "expected": "foo/bar"
+  },
+  {
+   "call": "join(\"./\", \"..\", \"/foo\")",
+   "expected": "../foo"
+  },
+  {
+   "call": "join(\"./\", \"..\", \"..\", \"/foo\")",
+   "expected": "../../foo"
+  },
+  {
+   "call": "join(\".\", \"..\", \"..\", \"/foo\")",
+   "expected": "../../foo"
+  },
+  {
+   "call": "join(\"\", \"..\", \"..\", \"/foo\")",
+   "expected": "../../foo"
+  },
+  {
+   "call": "join(\"/\")",
+   "expected": "/"
+  },
+  {
+   "call": "join(\"/\", \".\")",
+   "expected": "/"
+  },
+  {
+   "call": "join(\"/\", \"..\")",
+   "expected": "/"
+  },
+  {
+   "call": "join(\"/\", \"..\", \"..\")",
+   "expected": "/"
+  },
+  {
+   "call": "join(\"\")",
+   "expected": "."
+  },
+  {
+   "call": "join(\"\", \"\")",
+   "expected": "."
+  },
+  {
+   "call": "join(\" /foo\")",
+   "expected": " /foo"
+  },
+  {
+   "call": "join(\" \", \"foo\")",
+   "expected": " /foo"
+  },
+  {
+   "call": "join(\" \", \".\")",
+   "expected": " "
+  },
+  {
+   "call": "join(\" \", \"/\")",
+   "expected": " /"
+  },
+  {
+   "call": "join(\" \", \"\")",
+   "expected": " "
+  },
+  {
+   "call": "join(\"/\", \"foo\")",
+   "expected": "/foo"
+  },
+  {
+   "call": "join(\"/\", \"/foo\")",
+   "expected": "/foo"
+  },
+  {
+   "call": "join(\"/\", \"//foo\")",
+   "expected": "/foo"
+  },
+  {
+   "call": "join(\"/\", \"\", \"/foo\")",
+   "expected": "/foo"
+  },
+  {
+   "call": "join(\"\", \"/\", \"foo\")",
+   "expected": "/foo"
+  },
+  {
+   "call": "join(\"\", \"/\", \"/foo\")",
+   "expected": "/foo"
+  },
+  {
+   "call": "String(isAbsolute(\"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T//node634/test/parallel/test-path-normalize.js\"))",
+   "expected": "true"
+  },
+  {
+   "call": "resolve(\"\", \"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T//node634/test/parallel/test-path-normalize.js\")",
+   "expected": "/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-normalize.js"
+  },
+  {
+   "call": "resolve(\"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-normalize.js\")",
+   "expected": "/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-normalize.js"
+  },
+  {
+   "call": "resolve(\"/private/var\", \"folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-normalize.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-normalize.js"
+  },
+  {
+   "call": "dirname(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-normalize.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel"
+  },
+  {
+   "call": "basename(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-normalize.js\")",
+   "expected": "test-path-normalize.js"
+  },
+  {
+   "call": "normalize(\"./fixtures///b/../b/c.js\")",
+   "expected": "fixtures/b/c.js"
+  },
+  {
+   "call": "normalize(\"/foo/../../../bar\")",
+   "expected": "/bar"
+  },
+  {
+   "call": "normalize(\"a//b//../b\")",
+   "expected": "a/b"
+  },
+  {
+   "call": "normalize(\"a//b//./c\")",
+   "expected": "a/b/c"
+  },
+  {
+   "call": "normalize(\"a//b//.\")",
+   "expected": "a/b"
+  },
+  {
+   "call": "normalize(\"/a/b/c/../../../x/y/z\")",
+   "expected": "/x/y/z"
+  },
+  {
+   "call": "normalize(\"///..//./foo/.//bar\")",
+   "expected": "/foo/bar"
+  },
+  {
+   "call": "normalize(\"bar/foo../../\")",
+   "expected": "bar/"
+  },
+  {
+   "call": "normalize(\"bar/foo../..\")",
+   "expected": "bar"
+  },
+  {
+   "call": "normalize(\"bar/foo../../baz\")",
+   "expected": "bar/baz"
+  },
+  {
+   "call": "normalize(\"bar/foo../\")",
+   "expected": "bar/foo../"
+  },
+  {
+   "call": "normalize(\"bar/foo..\")",
+   "expected": "bar/foo.."
+  },
+  {
+   "call": "normalize(\"../foo../../../bar\")",
+   "expected": "../../bar"
+  },
+  {
+   "call": "normalize(\"../.../.././.../../../bar\")",
+   "expected": "../../bar"
+  },
+  {
+   "call": "normalize(\"../../../foo/../../../bar\")",
+   "expected": "../../../../../bar"
+  },
+  {
+   "call": "normalize(\"../../../foo/../../../bar/../../\")",
+   "expected": "../../../../../../"
+  },
+  {
+   "call": "normalize(\"../foobar/barfoo/foo/../../../bar/../../\")",
+   "expected": "../../"
+  },
+  {
+   "call": "normalize(\"../.../../foobar/../../../bar/../../baz\")",
+   "expected": "../../../../baz"
+  },
+  {
+   "call": "normalize(\"foo/bar\\\\baz\")",
+   "expected": "foo/bar\\baz"
+  },
+  {
+   "call": "String(isAbsolute(\"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T//node634/test/parallel/test-path-parse-format.js\"))",
+   "expected": "true"
+  },
+  {
+   "call": "resolve(\"\", \"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T//node634/test/parallel/test-path-parse-format.js\")",
+   "expected": "/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-parse-format.js"
+  },
+  {
+   "call": "resolve(\"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-parse-format.js\")",
+   "expected": "/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-parse-format.js"
+  },
+  {
+   "call": "resolve(\"/private/var\", \"folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-parse-format.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-parse-format.js"
+  },
+  {
+   "call": "dirname(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-parse-format.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel"
+  },
+  {
+   "call": "basename(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-parse-format.js\")",
+   "expected": "test-path-parse-format.js"
+  },
+  {
+   "call": "parts(parse(\"/home/user/dir/file.txt\"))",
+   "expected": "[\"/\",\"/home/user/dir\",\"file.txt\",\".txt\",\"file\"]"
+  },
+  {
+   "call": "format({ root: \"/\", dir: \"/home/user/dir\", base: \"file.txt\", ext: \".txt\", name: \"file\" })",
+   "expected": "/home/user/dir/file.txt"
+  },
+  {
+   "call": "dirname(\"/home/user/dir/file.txt\")",
+   "expected": "/home/user/dir"
+  },
+  {
+   "call": "basename(\"/home/user/dir/file.txt\")",
+   "expected": "file.txt"
+  },
+  {
+   "call": "extname(\"/home/user/dir/file.txt\")",
+   "expected": ".txt"
+  },
+  {
+   "call": "parts(parse(\"/home/user/a dir/another File.zip\"))",
+   "expected": "[\"/\",\"/home/user/a dir\",\"another File.zip\",\".zip\",\"another File\"]"
+  },
+  {
+   "call": "format({ root: \"/\", dir: \"/home/user/a dir\", base: \"another File.zip\", ext: \".zip\", name: \"another File\" })",
+   "expected": "/home/user/a dir/another File.zip"
+  },
+  {
+   "call": "dirname(\"/home/user/a dir/another File.zip\")",
+   "expected": "/home/user/a dir"
+  },
+  {
+   "call": "basename(\"/home/user/a dir/another File.zip\")",
+   "expected": "another File.zip"
+  },
+  {
+   "call": "extname(\"/home/user/a dir/another File.zip\")",
+   "expected": ".zip"
+  },
+  {
+   "call": "parts(parse(\"/home/user/a dir//another&File.\"))",
+   "expected": "[\"/\",\"/home/user/a dir/\",\"another&File.\",\".\",\"another&File\"]"
+  },
+  {
+   "call": "format({ root: \"/\", dir: \"/home/user/a dir/\", base: \"another&File.\", ext: \".\", name: \"another&File\" })",
+   "expected": "/home/user/a dir//another&File."
+  },
+  {
+   "call": "dirname(\"/home/user/a dir//another&File.\")",
+   "expected": "/home/user/a dir/"
+  },
+  {
+   "call": "basename(\"/home/user/a dir//another&File.\")",
+   "expected": "another&File."
+  },
+  {
+   "call": "extname(\"/home/user/a dir//another&File.\")",
+   "expected": "."
+  },
+  {
+   "call": "parts(parse(\"/home/user/a$$$dir//another File.zip\"))",
+   "expected": "[\"/\",\"/home/user/a$$$dir/\",\"another File.zip\",\".zip\",\"another File\"]"
+  },
+  {
+   "call": "format({ root: \"/\", dir: \"/home/user/a$$$dir/\", base: \"another File.zip\", ext: \".zip\", name: \"another File\" })",
+   "expected": "/home/user/a$$$dir//another File.zip"
+  },
+  {
+   "call": "dirname(\"/home/user/a$$$dir//another File.zip\")",
+   "expected": "/home/user/a$$$dir/"
+  },
+  {
+   "call": "basename(\"/home/user/a$$$dir//another File.zip\")",
+   "expected": "another File.zip"
+  },
+  {
+   "call": "extname(\"/home/user/a$$$dir//another File.zip\")",
+   "expected": ".zip"
+  },
+  {
+   "call": "parts(parse(\"user/dir/another File.zip\"))",
+   "expected": "[\"\",\"user/dir\",\"another File.zip\",\".zip\",\"another File\"]"
+  },
+  {
+   "call": "format({ root: \"\", dir: \"user/dir\", base: \"another File.zip\", ext: \".zip\", name: \"another File\" })",
+   "expected": "user/dir/another File.zip"
+  },
+  {
+   "call": "dirname(\"user/dir/another File.zip\")",
+   "expected": "user/dir"
+  },
+  {
+   "call": "basename(\"user/dir/another File.zip\")",
+   "expected": "another File.zip"
+  },
+  {
+   "call": "extname(\"user/dir/another File.zip\")",
+   "expected": ".zip"
+  },
+  {
+   "call": "parts(parse(\"file\"))",
+   "expected": "[\"\",\"\",\"file\",\"\",\"file\"]"
+  },
+  {
+   "call": "format({ root: \"\", dir: \"\", base: \"file\", ext: \"\", name: \"file\" })",
+   "expected": "file"
+  },
+  {
+   "call": "basename(\"file\")",
+   "expected": "file"
+  },
+  {
+   "call": "parts(parse(\".\\\\file\"))",
+   "expected": "[\"\",\"\",\".\\\\file\",\"\",\".\\\\file\"]"
+  },
+  {
+   "call": "format({ root: \"\", dir: \"\", base: \".\\\\file\", ext: \"\", name: \".\\\\file\" })",
+   "expected": ".\\file"
+  },
+  {
+   "call": "basename(\".\\\\file\")",
+   "expected": ".\\file"
+  },
+  {
+   "call": "extname(\".\\\\file\")",
+   "expected": ""
+  },
+  {
+   "call": "parts(parse(\"./file\"))",
+   "expected": "[\"\",\".\",\"file\",\"\",\"file\"]"
+  },
+  {
+   "call": "format({ root: \"\", dir: \".\", base: \"file\", ext: \"\", name: \"file\" })",
+   "expected": "./file"
+  },
+  {
+   "call": "dirname(\"./file\")",
+   "expected": "."
+  },
+  {
+   "call": "basename(\"./file\")",
+   "expected": "file"
+  },
+  {
+   "call": "extname(\"./file\")",
+   "expected": ""
+  },
+  {
+   "call": "parts(parse(\"C:\\\\foo\"))",
+   "expected": "[\"\",\"\",\"C:\\\\foo\",\"\",\"C:\\\\foo\"]"
+  },
+  {
+   "call": "format({ root: \"\", dir: \"\", base: \"C:\\\\foo\", ext: \"\", name: \"C:\\\\foo\" })",
+   "expected": "C:\\foo"
+  },
+  {
+   "call": "basename(\"C:\\\\foo\")",
+   "expected": "C:\\foo"
+  },
+  {
+   "call": "extname(\"C:\\\\foo\")",
+   "expected": ""
+  },
+  {
+   "call": "parts(parse(\"/\"))",
+   "expected": "[\"/\",\"/\",\"\",\"\",\"\"]"
+  },
+  {
+   "call": "format({ root: \"/\", dir: \"/\", base: \"\", ext: \"\", name: \"\" })",
+   "expected": "/"
+  },
+  {
+   "call": "basename(\"/\")",
+   "expected": ""
+  },
+  {
+   "call": "extname(\"/\")",
+   "expected": ""
+  },
+  {
+   "call": "parts(parse(\"\"))",
+   "expected": "[\"\",\"\",\"\",\"\",\"\"]"
+  },
+  {
+   "call": "format({ root: \"\", dir: \"\", base: \"\", ext: \"\", name: \"\" })",
+   "expected": ""
+  },
+  {
+   "call": "parts(parse(\".\"))",
+   "expected": "[\"\",\"\",\".\",\"\",\".\"]"
+  },
+  {
+   "call": "format({ root: \"\", dir: \"\", base: \".\", ext: \"\", name: \".\" })",
+   "expected": "."
+  },
+  {
+   "call": "basename(\".\")",
+   "expected": "."
+  },
+  {
+   "call": "parts(parse(\"..\"))",
+   "expected": "[\"\",\"\",\"..\",\"\",\"..\"]"
+  },
+  {
+   "call": "format({ root: \"\", dir: \"\", base: \"..\", ext: \"\", name: \"..\" })",
+   "expected": ".."
+  },
+  {
+   "call": "basename(\"..\")",
+   "expected": ".."
+  },
+  {
+   "call": "parts(parse(\"/foo\"))",
+   "expected": "[\"/\",\"/\",\"foo\",\"\",\"foo\"]"
+  },
+  {
+   "call": "format({ root: \"/\", dir: \"/\", base: \"foo\", ext: \"\", name: \"foo\" })",
+   "expected": "/foo"
+  },
+  {
+   "call": "dirname(\"/foo\")",
+   "expected": "/"
+  },
+  {
+   "call": "basename(\"/foo\")",
+   "expected": "foo"
+  },
+  {
+   "call": "extname(\"/foo\")",
+   "expected": ""
+  },
+  {
+   "call": "parts(parse(\"/foo.\"))",
+   "expected": "[\"/\",\"/\",\"foo.\",\".\",\"foo\"]"
+  },
+  {
+   "call": "format({ root: \"/\", dir: \"/\", base: \"foo.\", ext: \".\", name: \"foo\" })",
+   "expected": "/foo."
+  },
+  {
+   "call": "dirname(\"/foo.\")",
+   "expected": "/"
+  },
+  {
+   "call": "basename(\"/foo.\")",
+   "expected": "foo."
+  },
+  {
+   "call": "extname(\"/foo.\")",
+   "expected": "."
+  },
+  {
+   "call": "parts(parse(\"/foo.bar\"))",
+   "expected": "[\"/\",\"/\",\"foo.bar\",\".bar\",\"foo\"]"
+  },
+  {
+   "call": "format({ root: \"/\", dir: \"/\", base: \"foo.bar\", ext: \".bar\", name: \"foo\" })",
+   "expected": "/foo.bar"
+  },
+  {
+   "call": "dirname(\"/foo.bar\")",
+   "expected": "/"
+  },
+  {
+   "call": "basename(\"/foo.bar\")",
+   "expected": "foo.bar"
+  },
+  {
+   "call": "extname(\"/foo.bar\")",
+   "expected": ".bar"
+  },
+  {
+   "call": "parts(parse(\"/.\"))",
+   "expected": "[\"/\",\"/\",\".\",\"\",\".\"]"
+  },
+  {
+   "call": "format({ root: \"/\", dir: \"/\", base: \".\", ext: \"\", name: \".\" })",
+   "expected": "/."
+  },
+  {
+   "call": "dirname(\"/.\")",
+   "expected": "/"
+  },
+  {
+   "call": "basename(\"/.\")",
+   "expected": "."
+  },
+  {
+   "call": "extname(\"/.\")",
+   "expected": ""
+  },
+  {
+   "call": "parts(parse(\"/.foo\"))",
+   "expected": "[\"/\",\"/\",\".foo\",\"\",\".foo\"]"
+  },
+  {
+   "call": "format({ root: \"/\", dir: \"/\", base: \".foo\", ext: \"\", name: \".foo\" })",
+   "expected": "/.foo"
+  },
+  {
+   "call": "dirname(\"/.foo\")",
+   "expected": "/"
+  },
+  {
+   "call": "basename(\"/.foo\")",
+   "expected": ".foo"
+  },
+  {
+   "call": "extname(\"/.foo\")",
+   "expected": ""
+  },
+  {
+   "call": "parts(parse(\"/.foo.bar\"))",
+   "expected": "[\"/\",\"/\",\".foo.bar\",\".bar\",\".foo\"]"
+  },
+  {
+   "call": "format({ root: \"/\", dir: \"/\", base: \".foo.bar\", ext: \".bar\", name: \".foo\" })",
+   "expected": "/.foo.bar"
+  },
+  {
+   "call": "dirname(\"/.foo.bar\")",
+   "expected": "/"
+  },
+  {
+   "call": "basename(\"/.foo.bar\")",
+   "expected": ".foo.bar"
+  },
+  {
+   "call": "extname(\"/.foo.bar\")",
+   "expected": ".bar"
+  },
+  {
+   "call": "parts(parse(\"/foo/bar.baz\"))",
+   "expected": "[\"/\",\"/foo\",\"bar.baz\",\".baz\",\"bar\"]"
+  },
+  {
+   "call": "format({ root: \"/\", dir: \"/foo\", base: \"bar.baz\", ext: \".baz\", name: \"bar\" })",
+   "expected": "/foo/bar.baz"
+  },
+  {
+   "call": "dirname(\"/foo/bar.baz\")",
+   "expected": "/foo"
+  },
+  {
+   "call": "basename(\"/foo/bar.baz\")",
+   "expected": "bar.baz"
+  },
+  {
+   "call": "extname(\"/foo/bar.baz\")",
+   "expected": ".baz"
+  },
+  {
+   "call": "format({ dir: \"some/dir\" })",
+   "expected": "some/dir/"
+  },
+  {
+   "call": "format({ base: \"index.html\" })",
+   "expected": "index.html"
+  },
+  {
+   "call": "format({ root: \"/\" })",
+   "expected": "/"
+  },
+  {
+   "call": "format({ name: \"index\", ext: \".html\" })",
+   "expected": "index.html"
+  },
+  {
+   "call": "format({ dir: \"some/dir\", name: \"index\", ext: \".html\" })",
+   "expected": "some/dir/index.html"
+  },
+  {
+   "call": "format({ root: \"/\", name: \"index\", ext: \".html\" })",
+   "expected": "/index.html"
+  },
+  {
+   "call": "format({  })",
+   "expected": ""
+  },
+  {
+   "call": "parts(parse(\"./\"))",
+   "expected": "[\"\",\"\",\".\",\"\",\".\"]"
+  },
+  {
+   "call": "parts(parse(\"//\"))",
+   "expected": "[\"/\",\"/\",\"\",\"\",\"\"]"
+  },
+  {
+   "call": "parts(parse(\"///\"))",
+   "expected": "[\"/\",\"/\",\"\",\"\",\"\"]"
+  },
+  {
+   "call": "parts(parse(\"/foo///\"))",
+   "expected": "[\"/\",\"/\",\"foo\",\"\",\"foo\"]"
+  },
+  {
+   "call": "parts(parse(\"/foo///bar.baz\"))",
+   "expected": "[\"/\",\"/foo//\",\"bar.baz\",\".baz\",\"bar\"]"
+  },
+  {
+   "call": "format({ name: \"x\", ext: \"png\" })",
+   "expected": "x.png"
+  },
+  {
+   "call": "format({ name: \"x\", ext: \".png\" })",
+   "expected": "x.png"
+  },
+  {
+   "call": "String(isAbsolute(\"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T//node634/test/parallel/test-path-relative.js\"))",
+   "expected": "true"
+  },
+  {
+   "call": "resolve(\"\", \"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T//node634/test/parallel/test-path-relative.js\")",
+   "expected": "/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-relative.js"
+  },
+  {
+   "call": "resolve(\"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-relative.js\")",
+   "expected": "/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-relative.js"
+  },
+  {
+   "call": "resolve(\"/private/var\", \"folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-relative.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-relative.js"
+  },
+  {
+   "call": "dirname(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-relative.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel"
+  },
+  {
+   "call": "basename(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-relative.js\")",
+   "expected": "test-path-relative.js"
+  },
+  {
+   "call": "relative(\"/var/lib\", \"/var\")",
+   "expected": ".."
+  },
+  {
+   "call": "relative(\"/var/lib\", \"/bin\")",
+   "expected": "../../bin"
+  },
+  {
+   "call": "relative(\"/var/lib\", \"/var/lib\")",
+   "expected": ""
+  },
+  {
+   "call": "relative(\"/var/lib\", \"/var/apache\")",
+   "expected": "../apache"
+  },
+  {
+   "call": "relative(\"/var/\", \"/var/lib\")",
+   "expected": "lib"
+  },
+  {
+   "call": "relative(\"/\", \"/var/lib\")",
+   "expected": "var/lib"
+  },
+  {
+   "call": "relative(\"/foo/test\", \"/foo/test/bar/package.json\")",
+   "expected": "bar/package.json"
+  },
+  {
+   "call": "relative(\"/Users/a/web/b/test/mails\", \"/Users/a/web/b\")",
+   "expected": "../.."
+  },
+  {
+   "call": "relative(\"/foo/bar/baz-quux\", \"/foo/bar/baz\")",
+   "expected": "../baz"
+  },
+  {
+   "call": "relative(\"/foo/bar/baz\", \"/foo/bar/baz-quux\")",
+   "expected": "../baz-quux"
+  },
+  {
+   "call": "relative(\"/baz-quux\", \"/baz\")",
+   "expected": "../baz"
+  },
+  {
+   "call": "relative(\"/baz\", \"/baz-quux\")",
+   "expected": "../baz-quux"
+  },
+  {
+   "call": "relative(\"/page1/page2/foo\", \"/\")",
+   "expected": "../../.."
+  },
+  {
+   "call": "String(isAbsolute(\"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T//node634/test/parallel/test-path-resolve.js\"))",
+   "expected": "true"
+  },
+  {
+   "call": "resolve(\"\", \"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T//node634/test/parallel/test-path-resolve.js\")",
+   "expected": "/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-resolve.js"
+  },
+  {
+   "call": "resolve(\"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-resolve.js\")",
+   "expected": "/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-resolve.js"
+  },
+  {
+   "call": "resolve(\"/private/var\", \"folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-resolve.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-resolve.js"
+  },
+  {
+   "call": "dirname(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-resolve.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel"
+  },
+  {
+   "call": "basename(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-resolve.js\")",
+   "expected": "test-path-resolve.js"
+  },
+  {
+   "call": "String(isAbsolute(\"../common/fixtures\"))",
+   "expected": "false"
+  },
+  {
+   "call": "normalize(\"../common/fixtures\")",
+   "expected": "../common/fixtures"
+  },
+  {
+   "call": "resolve(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel\", \"../common/fixtures\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/common/fixtures"
+  },
+  {
+   "call": "resolve(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/common/fixtures.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/common/fixtures.js"
+  },
+  {
+   "call": "dirname(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/common/fixtures.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/common"
+  },
+  {
+   "call": "basename(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/common/fixtures.js\")",
+   "expected": "fixtures.js"
+  },
+  {
+   "call": "resolve(\"/var/lib\", \"../\", \"file/\")",
+   "expected": "/var/file"
+  },
+  {
+   "call": "resolve(\"/var/lib\", \"/../\", \"file/\")",
+   "expected": "/file"
+  },
+  {
+   "call": "resolve(\"a/b/c/\", \"../../..\")",
+   "expected": "/usr"
+  },
+  {
+   "call": "resolve()",
+   "expected": "/usr"
+  },
+  {
+   "call": "resolve(\"\")",
+   "expected": "/usr"
+  },
+  {
+   "call": "resolve(\".\")",
+   "expected": "/usr"
+  },
+  {
+   "call": "resolve(\"/some/dir\", \".\", \"/absolute/\")",
+   "expected": "/absolute"
+  },
+  {
+   "call": "resolve(\"/foo/tmp.3/\", \"../tmp.3/cycles/root.js\")",
+   "expected": "/foo/tmp.3/cycles/root.js"
+  },
+  {
+   "call": "String(isAbsolute(\"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T//node634/test/parallel/test-path-zero-length-strings.js\"))",
+   "expected": "true"
+  },
+  {
+   "call": "resolve(\"\", \"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T//node634/test/parallel/test-path-zero-length-strings.js\")",
+   "expected": "/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-zero-length-strings.js"
+  },
+  {
+   "call": "resolve(\"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-zero-length-strings.js\")",
+   "expected": "/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-zero-length-strings.js"
+  },
+  {
+   "call": "resolve(\"/private/var\", \"folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-zero-length-strings.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-zero-length-strings.js"
+  },
+  {
+   "call": "dirname(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-zero-length-strings.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel"
+  },
+  {
+   "call": "basename(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path-zero-length-strings.js\")",
+   "expected": "test-path-zero-length-strings.js"
+  },
+  {
+   "call": "join(\"/usr\")",
+   "expected": "/usr"
+  },
+  {
+   "call": "join(\"/usr\", \"\")",
+   "expected": "/usr"
+  },
+  {
+   "call": "normalize(\"\")",
+   "expected": "."
+  },
+  {
+   "call": "normalize(\"/usr\")",
+   "expected": "/usr"
+  },
+  {
+   "call": "String(isAbsolute(\"\"))",
+   "expected": "false"
+  },
+  {
+   "call": "resolve(\"\", \"\")",
+   "expected": "/usr"
+  },
+  {
+   "call": "relative(\"\", \"/usr\")",
+   "expected": ""
+  },
+  {
+   "call": "relative(\"/usr\", \"\")",
+   "expected": ""
+  },
+  {
+   "call": "relative(\"/usr\", \"/usr\")",
+   "expected": ""
+  },
+  {
+   "call": "String(isAbsolute(\"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T//node634/test/parallel/test-path.js\"))",
+   "expected": "true"
+  },
+  {
+   "call": "resolve(\"\", \"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T//node634/test/parallel/test-path.js\")",
+   "expected": "/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path.js"
+  },
+  {
+   "call": "resolve(\"/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path.js\")",
+   "expected": "/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path.js"
+  },
+  {
+   "call": "resolve(\"/private/var\", \"folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path.js"
+  },
+  {
+   "call": "dirname(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path.js\")",
+   "expected": "/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel"
+  },
+  {
+   "call": "basename(\"/private/var/folders/jb/6m8qvq4d1_14m7rg9g6b2xxr0000gn/T/node634/test/parallel/test-path.js\")",
+   "expected": "test-path.js"
+  }
+ ],
+ "left": []
+}
