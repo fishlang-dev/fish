@@ -168,6 +168,10 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
 // the request's body as and answers with. What a call doesn't write as a string, or holds in
 // something other than a local, is left out.
 export type Route = { mount: boolean; method?: string; path?: string; router?: LocalId; child?: LocalId; body?: Type; response?: Type };
+// A route a router declared in a body serves, in the order it is tried: its method in upper case,
+// `ALL` for every method, its path as std's Router splits it, a mounted router's under its prefix,
+// the call adding it and the router's name.
+export type RouteRow = { router: string; method: string; path: string; start: usize; end: usize };
 
 // The tables one check of a program fills in, by node and by type, for the rest of that check
 // and for the passes after it: moves, comptime and codegen. `check` makes a fresh set, and every
@@ -350,6 +354,9 @@ export type Tables = {
   // The calls that add a route to one of std's routers or mount one router in another, which
   // nothing in codegen reads.
   routes: NodeMap<Expr, Route>;
+  // The routes added with a string method and path straight in the body declaring their router,
+  // of each router mounted in no other, as `fishc routes` lists them.
+  routeTable: RouteRow[];
   // The values printed as Node's util.inspect prints them, whose types as written say how their
   // fields were spelled.
   printed: NodeSet<Expr>;
@@ -604,6 +611,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     blockingTasks: new Set<usize>(),
     parsedArgs: new NodeSet<Expr>(),
     routes: new NodeMap<Expr, Route>(),
+    routeTable: [],
     printed: new NodeSet<Expr>(),
     clocks: new NodeMap<Expr, "Date.now" | "performance.now" | "Math.random">(),
     jsonCalls: new NodeMap<Expr, "stringify" | "parse">(),
