@@ -69,10 +69,15 @@ async function __errorsCapture(level: string, type: string, value: string, metho
 
 // A handler's panic, reported while serve answers 500.
 function __errorsPanicked(message: string, method: string, path: string): void {
-  spawn(__errorsCapture("fatal", "TaskPanic", message, method, path));
+  // A timer's callback, since serve's and the router's hooks that call this aren't async.
+  setTimeout(async () => {
+    await __errorsCapture("fatal", "TaskPanic", message.clone(), method.clone(), path.clone());
+  }, 0);
 }
 
 // An error a route's handler threw and no handler caught, answered with a 500.
 function __errorsThrown(message: string): void {
-  spawn(__errorsCapture("error", "Error", message, "", ""));
+  setTimeout(async () => {
+    await __errorsCapture("error", "Error", message.clone(), "", "");
+  }, 0);
 }

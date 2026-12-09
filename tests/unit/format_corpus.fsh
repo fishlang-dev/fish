@@ -154,6 +154,7 @@ const SOURCES: string[] = [
   "src/manifest.fsh",
   "src/match.fsh",
   "src/mathlib.fsh",
+  "src/mcp.fsh",
   "src/mcu.fsh",
   "src/migrate.fsh",
   "src/mobile.fsh",
@@ -524,6 +525,7 @@ test("src/main.fsh formats keeping its comments, parses back to the same tree an
 test("src/manifest.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/manifest.fsh"));
 test("src/match.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/match.fsh"));
 test("src/mathlib.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/mathlib.fsh"));
+test("src/mcp.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/mcp.fsh"));
 test("src/mcu.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/mcu.fsh"));
 test("src/migrate.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/migrate.fsh"));
 test("src/mobile.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/mobile.fsh"));

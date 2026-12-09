@@ -198,7 +198,9 @@ function __urlDomainToAscii(domain: string): string | null {
   for (const c of __urlPoints(domain)) if (c > 127) ascii = false;
   const lower = domain.toLowerCase();
   if (ascii && !lower.startsWith("xn--") && !lower.includes(".xn--")) return lower;
+  for (const c of __urlPoints(domain)) if (__urlIdnaDisallowed(c)) return null;
   const mapped = __urlIdnaMap(domain);
+  for (const c of __urlPoints(mapped)) if (__urlIdnaDisallowed(c) || __urlForbiddenHost(c)) return null;
   let out: string[] = [];
   for (const label of mapped.split(".")) {
     let plain = true;
@@ -221,6 +223,12 @@ function __urlDomainToAscii(domain: string): string | null {
     out.push(label);
   }
   return out.join(".");
+}
+
+// Code points UTS #46 disallows: controls, the no-break space it maps to a space, U+FFFD and
+// noncharacters.
+function __urlIdnaDisallowed(c: i64): boolean {
+  return c < 0x20 || (c >= 0x7F && c <= 0xA0) || c === 0xFFFD || (c >= 0xFDD0 && c <= 0xFDEF) || (c & 0xFFFE) === 0xFFFE;
 }
 
 function __urlIdnaMap(domain: string): string {
@@ -342,14 +350,14 @@ function __urlUnpunycode(input: string): i64[] | null {
 }
 
 // node:url's domainToASCII: a domain as a URL's host would hold it, or "" when it can't be one.
-function __urlDomainAscii(domain: string): string {
+function __idnToAscii(domain: string): string {
   const host = __urlHostOf(__urlPoints(domain), true);
   return host.error.length > 0 || host.host.startsWith("[") ? "" : host.host;
 }
 
 // node:url's domainToUnicode: the same domain with each "xn--" label decoded.
-function __urlDomainUnicode(domain: string): string {
-  const ascii = __urlDomainAscii(domain);
+function __idnToUnicode(domain: string): string {
+  const ascii = __idnToAscii(domain);
   let out: string[] = [];
   for (const label of ascii.split(".")) {
     const decoded = label.startsWith("xn--") ? __urlUnpunycode(label.slice(4)) : null;

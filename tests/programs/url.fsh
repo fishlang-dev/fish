@@ -83,7 +83,7 @@ function main(): void throws TypeError {
 // expect: /caf%C3%A9
 // A host outside ASCII is mapped and written as Punycode, as UTS #46 and the URL Standard have it;
 // an "xn--" label that isn't valid Punycode fails.
-function main() {
+function main(): void throws TypeError {
   const u = new URL("https://Bücher.example:8080/straße?q=ü");
   console.log(u.href, u.hostname, u.host, u.origin);
   console.log(new URL("http://xn--bcher-kva.example/").hostname, new URL("http://ДОМЕН.рф").hostname);

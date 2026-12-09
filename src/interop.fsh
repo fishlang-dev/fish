@@ -30,6 +30,11 @@ export class Interop<C extends Context> {
     this.ctx = ctx;
   }
 
+  // Whether an offset is in std: its prelude, or one of its modules a program imported.
+  fromStd(this: Mut<this>, offset: usize): boolean {
+    return offset >= STD_BASE || stdModuleAt(this.ctx.tables().files, offset) !== undefined;
+  }
+
   typing(): Ref<Typing> {
     return this.ctx.typing();
   }
@@ -231,7 +236,8 @@ export class Interop<C extends Context> {
     // implicit type parameter is 'never' in a call leaving it out.
     if (part === undefined || (part === "never" && verb === "written as")) return;
     const r = recOf(this.typing(), part);
-    const secret = r !== undefined && r.kind === "class" && this.expecting().cls(part as ClassType).node.start >= STD_BASE && this.ctx.declares(part as ClassType, "expose");
+    const declared = r !== undefined && r.kind === "class" ? this.expecting().cls(part as ClassType).node.start : 0;
+    const secret = r !== undefined && r.kind === "class" && this.fromStd(declared) && this.ctx.declares(part as ClassType, "expose");
     const why = r === undefined ? "it has no JSON form"
       : secret ? "a Secret never is; write its '.expose()' value where it is meant to go"
       : r.kind === "class" ? `a class is ${verb} JSON when it has '@derive(Json)', which '${r.name}' doesn't`
