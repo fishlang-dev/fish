@@ -75,6 +75,18 @@ test("JS interop messages choose between whole messages", () => {
   same(message("expr.jsonClass", ["User", "read from", "User"]), "values of type 'User' can't be read from JSON: a class is read from JSON when it has '@derive(Json)', which 'User' doesn't", "a class without Json");
 });
 
+test("builtin messages choose between whole messages", () => {
+  same(message("expr.staticAlwaysThere", ["Map", "groupBy"]), "'Map' is always there, so 'Map.groupBy' is called without '?.'", "a static called with '?.'");
+  same(message("expr.bigWrapInteger", ["asIntN", "i64"]), "'BigInt.asIntN' wraps a bigint, not 'i64'; make one with 'BigInt(x)'", "an integer to wrap");
+  same(message("expr.objectReadSet", ["keys"]), "'Object.keys' reads an object's fields, and a Set has none; use the Set's own 'keys()'", "a Set's keys");
+  same(message("expr.inPlaceOption", ["add", "Atomic"]), "'add' works on the 'Atomic' where it lives, so call it on a variable or a field; narrow the Option with a check like 'if (x !== null)' instead of '!'", "an Atomic through '!'");
+  same(message("expr.mapForEachPasses", ["forEach"]), "'forEach' passes its callback each value and its key; JavaScript's last argument, the collection, isn't passed, since it is already borrowed", "a Map's forEach");
+  same(message("expr.tcpStreamNoMethod", ["TcpStream", "close"]), "'TcpStream' has no method 'close'; it has 'read', 'write', 'shutdown', 'clone', 'localAddr', 'peerAddr', 'setNoDelay', 'setKeepAlive', 'setReadTimeout' and 'setWriteTimeout', and dropping it closes it", "a TcpStream's methods");
+  same(message("expr.noArgsOrSignal", ["receive"]), "'receive' takes no arguments, and may take an AbortSignal", "a wait without arguments");
+  same(message("expr.newMapFrom", ["i64"]), "'new Map' takes an array of key and value pairs, as in 'new Map([[\"a\", 1]])', not 'i64'", "a Map from a number");
+  same(message("expr.bufferAllocArgs", ["allocUnsafe"]), "'Buffer.allocUnsafe' takes a size and an optional number to fill it with", "a Buffer's alloc");
+});
+
 test("every catalog's messages are English's, with the same arguments", () => {
   for (const [lang, catalog] of Object.entries(CATALOGS)) {
     for (const [key, text] of Object.entries(catalog)) {
