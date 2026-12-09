@@ -2620,7 +2620,6 @@ export const ENGLISH: Record<string, string> = {
   "unsupported.functionsStoredInFields": "functions stored in fields are not supported yet",
   "unsupported.functionsStoredInObjects": "functions stored in objects are not supported yet",
   "unsupported.functionsTakingFunctionsUsedValues": "functions taking functions used as values are not supported yet",
-  "unsupported.functionsThrowUsedValues": "functions that throw used as values are not supported yet",
   "unsupported.functionsWithComptimeParametersAsValues": "functions with comptime parameters used as values are not supported yet",
   "unsupported.functionsWithDefaultsAsValues": "functions with defaulted parameters used as values are not supported yet",
   "unsupported.functionsWithRestParametersAsValues": "functions with rest parameters used as values are not supported yet",

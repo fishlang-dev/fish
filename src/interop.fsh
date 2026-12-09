@@ -178,7 +178,6 @@ export class Interop<C extends Context> {
       if (refused.note === undefined) refused.note = noted("expr.usedHere", [f.js!.name], e.start, e.end);
       throw refused;
     }
-    if (f.throws !== undefined) throw unsupported("unsupported.functionsThrowUsedValues", e);
     for (const p of f.params) {
       if (this.ctx.view().defaulted.has(p) || p.comptime || p.rest) throw unsupported(p.comptime ? "unsupported.functionsWithComptimeParametersAsValues" : p.rest ? "unsupported.functionsWithRestParametersAsValues" : "unsupported.functionsWithDefaultsAsValues", e);
     }
