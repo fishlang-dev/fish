@@ -1503,21 +1503,48 @@ type __routerMiddleware = (req: Request, next: __routerNext) => Promise<Response
 // The routes' segments also form a tree, node 0 its root, that a request's path walks to the routes
 // it can match: `edges` keys a node and a literal segment, or `\0:` for a :param, to the next node,
 // `ends` lists the routes ending at each node, and `dynamic` the prefix and '*' routes it can't hold.
-type __routerRoutes = { methods: string[]; paths: string[][]; handlers: ServeHandler[]; prefixes: boolean[]; groups: __routerMiddleware[][]; hosts: string[]; strictSlash: boolean; caseSensitive: boolean; edges: Map<string, usize>; ends: usize[][]; dynamic: usize[] };
+// `patterns` keys each ':name{pattern}' segment to its compiled regex.
+type __routerRoutes = { methods: string[]; paths: string[][]; handlers: ServeHandler[]; prefixes: boolean[]; groups: __routerMiddleware[][]; hosts: string[]; strictSlash: boolean; caseSensitive: boolean; edges: Map<string, usize>; ends: usize[][]; dynamic: usize[]; patterns: Map<string, RegExp> };
 // strictSlash: true has a path that misses a route only by a trailing slash redirected to the
 // route's form, keeping the query, as gorilla/mux's StrictSlash does: 301 for GET and HEAD, 308 for
 // other methods so the method and body are kept. caseSensitive: false matches a route's fixed
 // segments in any case; :params keep the case they were sent in.
 type RouterOptions = { strictSlash?: boolean; caseSensitive?: boolean };
 // A router's routes as a list, without its index or options: what mounting copies.
-type __routerList = { methods: string[]; paths: string[][]; handlers: ServeHandler[]; prefixes: boolean[]; groups: __routerMiddleware[][]; hosts: string[] };
+type __routerList = { methods: string[]; paths: string[][]; handlers: ServeHandler[]; prefixes: boolean[]; groups: __routerMiddleware[][]; hosts: string[]; patterns: Map<string, RegExp> };
 type __routerVersion = { name: string; routes: __routerList };
 // A route of an API version whose response changed: the older version's prefix runs the newer
 // handler, and convert makes its response the older one's.
 type __routerConverted = { method: string; path: string; convert: (res: Response) => Promise<Response> };
 
 function __routerCopy(t: Ref<__routerList>): __routerList {
-  return { methods: t.methods.clone(), paths: t.paths.clone(), handlers: t.handlers.map((h) => h.clone()), prefixes: t.prefixes.clone(), groups: t.groups.map((g) => g.map((m) => m.clone())), hosts: t.hosts.clone() };
+  return { methods: t.methods.clone(), paths: t.paths.clone(), handlers: t.handlers.map((h) => h.clone()), prefixes: t.prefixes.clone(), groups: t.groups.map((g) => g.map((m) => m.clone())), hosts: t.hosts.clone(), patterns: t.patterns.clone() };
+}
+
+// Whether a route's path segment is a ':name{pattern}'.
+function __routerPatterned(seg: Ref<string>): boolean {
+  return seg.startsWith(":") && seg.endsWith("}") && seg.includes("{");
+}
+
+// A ':name' or ':name{pattern}' segment's name.
+function __routerParamName(seg: Ref<string>): string {
+  const brace = seg.indexOf("{");
+  return brace < 0 ? seg.slice(1) : seg.slice(1, brace);
+}
+
+// Each ':name{pattern}' segment of a split path keyed to its regex, given in the order the segments
+// are written. The checker compiles them from a literal path; a path made while the program runs
+// has none to give.
+function __routerPatternsOf(split: Ref<string[]>, given: Ref<RegExp[]>): Map<string, RegExp> {
+  let out = new Map<string, RegExp>();
+  let next: usize = 0;
+  for (const seg of split) {
+    if (!__routerPatterned(seg)) continue;
+    assert(next < given.length, "the pattern of '" + seg + "' is compiled while compiling, so a route with one takes its path as a string literal");
+    out.set(seg.clone(), given[next].clone());
+    next++;
+  }
+  return out;
 }
 // A router's routes and middleware, shared so each middleware's next can hold them, and the
 // handler notFound set, when one was. Each is behind a read-write lock, so requests look them up
@@ -2107,7 +2134,7 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
 // The :name segments of a route's path, each a string, as a handler at that path reads them
 // through req.params.
 type RouteParams<P> = { [K in __RouteParamNames<P>]: string };
-type __RouteParamNames<S> = S extends `${infer A}/${infer B}` ? __RouteParamNames<A> | __RouteParamNames<B> : S extends `:${infer N}` ? N : never;
+type __RouteParamNames<S> = S extends `${infer A}/${infer B}` ? __RouteParamNames<A> | __RouteParamNames<B> : S extends `:${infer N}{${infer _Pattern}}` ? N : S extends `:${infer N}` ? N : never;
 
 class Router {
   private table: shared<__routerTable>;
@@ -2125,7 +2152,7 @@ class Router {
     const caseSensitive = options === null || options.caseSensitive !== false;
     const ends: usize[][] = [[]];
     const dynamic: usize[] = [];
-    const routes: __routerRoutes = { methods: [], paths: [], handlers: handlers, prefixes: [], groups: groups, hosts: [], strictSlash: strictSlash, caseSensitive: caseSensitive, edges: new Map<string, usize>(), ends, dynamic };
+    const routes: __routerRoutes = { methods: [], paths: [], handlers: handlers, prefixes: [], groups: groups, hosts: [], strictSlash: strictSlash, caseSensitive: caseSensitive, edges: new Map<string, usize>(), ends, dynamic, patterns: new Map<string, RegExp>() };
     const middleware: __routerMiddleware[] = [];
     const missing: ServeHandler[] = [];
     const table = shared<__routerTable>({ routes: new RwLock<__routerRoutes>(routes), middleware: new RwLock<__routerMiddleware[]>(middleware), notFound: new RwLock<ServeHandler[]>(missing) });
@@ -2156,13 +2183,15 @@ class Router {
     });
   }
 
-  get(this: Mut<this>, path: string, handler: ServeHandler) { this.add("GET", path, handler); }
-  post(this: Mut<this>, path: string, handler: ServeHandler) { this.add("POST", path, handler); }
-  put(this: Mut<this>, path: string, handler: ServeHandler) { this.add("PUT", path, handler); }
-  patch(this: Mut<this>, path: string, handler: ServeHandler) { this.add("PATCH", path, handler); }
-  delete(this: Mut<this>, path: string, handler: ServeHandler) { this.add("DELETE", path, handler); }
+  // A ':name{pattern}' segment matches only a value the whole pattern matches, as Hono's do; the
+  // checker writes `patterns`, compiled from the path, in the order they are written.
+  get(this: Mut<this>, path: string, handler: ServeHandler, patterns?: RegExp[]) { this.add("GET", path, handler, patterns); }
+  post(this: Mut<this>, path: string, handler: ServeHandler, patterns?: RegExp[]) { this.add("POST", path, handler, patterns); }
+  put(this: Mut<this>, path: string, handler: ServeHandler, patterns?: RegExp[]) { this.add("PUT", path, handler, patterns); }
+  patch(this: Mut<this>, path: string, handler: ServeHandler, patterns?: RegExp[]) { this.add("PATCH", path, handler, patterns); }
+  delete(this: Mut<this>, path: string, handler: ServeHandler, patterns?: RegExp[]) { this.add("DELETE", path, handler, patterns); }
   // A route for every method.
-  all(this: Mut<this>, path: string, handler: ServeHandler) { this.add("", path, handler); }
+  all(this: Mut<this>, path: string, handler: ServeHandler, patterns?: RegExp[]) { this.add("", path, handler, patterns); }
 
   // A route for a method, in any case, or a router mounted under a path prefix, as Hono's
   // app.route does: its routes join this one's in place, under the prefix, its middleware
@@ -2192,11 +2221,15 @@ class Router {
   }
 
   // A path without a leading '/' gets one.
-  private add(this: Mut<this>, method: string, path: string, handler: ServeHandler) {
+  private add(this: Mut<this>, method: string, path: string, handler: ServeHandler, patterns?: RegExp[]) {
     const upper = method.toUpperCase();
     const split = (path.startsWith("/") ? path : "/" + path).split("/");
     const none: __routerMiddleware[] = [];
+    let given: RegExp[] = [];
+    if (patterns !== undefined) given = patterns!;
+    const compiled = __routerPatternsOf(split, given);
     this.table.routes.update((t) => {
+      for (const [seg, re] of compiled) t.patterns.set(seg.clone(), re.clone());
       t.methods.push(upper);
       t.paths.push(split);
       t.handlers.push(handler);
@@ -2222,7 +2255,7 @@ class Router {
   // A copy of a router's routes, its middleware joined to each route's group, outermost first.
   private static unmounted(child: Ref<Router>): __routerList {
     const outer = child.table.middleware.read((all) => all.map((m) => m.clone()));
-    let t = child.table.routes.read((t) => ({ methods: t.methods.clone(), paths: t.paths.clone(), handlers: t.handlers.map((h) => h.clone()), prefixes: t.prefixes.clone(), groups: t.groups.map((g) => g.map((m) => m.clone())), hosts: t.hosts.clone() }));
+    let t = child.table.routes.read((t) => ({ methods: t.methods.clone(), paths: t.paths.clone(), handlers: t.handlers.map((h) => h.clone()), prefixes: t.prefixes.clone(), groups: t.groups.map((g) => g.map((m) => m.clone())), hosts: t.hosts.clone(), patterns: t.patterns.clone() }));
     for (let i = 0; i < t.groups.length; i++) {
       let group = outer.map((m) => m.clone());
       for (const m of t.groups[i]) group.push(m.clone());
@@ -2235,6 +2268,10 @@ class Router {
   private place(this: Mut<this>, prefix: string, t: __routerList, host: string) {
     const base = Router.prefixPath(prefix);
     const drop = base.length as i64;
+    const patterns = t.patterns.clone();
+    this.table.routes.update((mine) => {
+      for (const [seg, re] of patterns) mine.patterns.set(seg.clone(), re.clone());
+    });
     for (let i = 0; i < t.paths.length; i++) {
       const path = Router.below(base, t.paths[i]);
       let handler = t.handlers[i].clone();
@@ -2298,6 +2335,7 @@ class Router {
         own.groups.push(before.groups[i].map((m) => m.clone()));
         own.hosts.push(before.hosts[i].clone());
       }
+      for (const [seg, re] of before.patterns) own.patterns.set(seg.clone(), re.clone());
     }
     this.place(name, __routerCopy(own), "");
     this.versions.push({ name: name, routes: own });
@@ -2557,7 +2595,7 @@ class Router {
   private static allowed(t: Ref<__routerRoutes>, have: Ref<string[]>, host: string): string[] {
     let out: string[] = [];
     for (let i = 0; i < t.paths.length; i++) {
-      if (t.prefixes[i] || !__routerHostMatches(t.hosts[i], host) || Router.match(t.paths[i], have, false, t.caseSensitive) === null) continue;
+      if (t.prefixes[i] || !__routerHostMatches(t.hosts[i], host) || Router.matchIn(t, i, have, false) === null) continue;
       const m = t.methods[i].clone();
       if (!out.includes(m)) out.push(m.clone());
       if (m === "GET" && !out.includes("HEAD")) out.push("HEAD");
@@ -2587,7 +2625,7 @@ class Router {
       const want = t.methods[i];
       if (want !== "" && want !== method && !(head && want === "GET")) continue;
       if (!__routerHostMatches(t.hosts[i], host)) continue;
-      const found = Router.match(t.paths[i], have, t.prefixes[i], t.caseSensitive);
+      const found = Router.matchIn(t, i, have, t.prefixes[i]);
       if (found !== null) return { handler: t.handlers[i].clone(), params: found, prefix: t.prefixes[i], next: i + 1, group: t.groups[i].map((m) => m.clone()) };
     }
     return null;
@@ -2665,6 +2703,21 @@ class Router {
     return out;
   }
 
+  // The :params route i takes from a path, or null when they don't match or a ':name{pattern}'
+  // segment's percent-decoded value doesn't match its whole pattern.
+  private static matchIn(t: Ref<__routerRoutes>, i: usize, have: Ref<string[]>, prefix: boolean): string[] | null {
+    const found = Router.match(t.paths[i], have, prefix, t.caseSensitive);
+    if (found === null || t.patterns.size === 0) return found;
+    const want: Ref<string[]> = t.paths[i];
+    for (let k: usize = 0; k < want.length; k++) {
+      const re = t.patterns.get(want[k]);
+      if (re === undefined) continue;
+      const value = __urlDecodeStrict(have[k]);
+      if (value === null || !re.test(value)) return null;
+    }
+    return found;
+  }
+
   // The :params a route's segments take from a path's, or null when they don't match. A prefix
   // route matches a path with more segments than its own, and a last '*' segment takes the rest
   // of the path, none included, as the param '*'. Fixed segments compare in any case unless
@@ -2677,7 +2730,7 @@ class Router {
     for (let i = 0; i < fixed; i++) {
       if (want[i].startsWith(":")) {
         if (have[i].length === 0) return null;
-        params.push(want[i].slice(1));
+        params.push(__routerParamName(want[i]));
         params.push(have[i]);
       } else if (want[i] !== have[i] && (sensitive || want[i].toLowerCase() !== have[i].toLowerCase())) return null;
     }
@@ -2747,12 +2800,12 @@ class StateRouter<S> {
     });
   }
 
-  get(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>) { this.router.get(path, this.bound(handler)); }
-  post(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>) { this.router.post(path, this.bound(handler)); }
-  put(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>) { this.router.put(path, this.bound(handler)); }
-  patch(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>) { this.router.patch(path, this.bound(handler)); }
-  delete(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>) { this.router.delete(path, this.bound(handler)); }
-  all(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>) { this.router.all(path, this.bound(handler)); }
+  get(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>, patterns?: RegExp[]) { this.router.get(path, this.bound(handler), patterns); }
+  post(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>, patterns?: RegExp[]) { this.router.post(path, this.bound(handler), patterns); }
+  put(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>, patterns?: RegExp[]) { this.router.put(path, this.bound(handler), patterns); }
+  patch(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>, patterns?: RegExp[]) { this.router.patch(path, this.bound(handler), patterns); }
+  delete(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>, patterns?: RegExp[]) { this.router.delete(path, this.bound(handler), patterns); }
+  all(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>, patterns?: RegExp[]) { this.router.all(path, this.bound(handler), patterns); }
   route(this: Mut<this>, method: string, path: string, handler: (req: Request, state: S) => Promise<Response>) { this.router.route(method, path, this.bound(handler)); }
 
   notFound(this: Mut<this>, handler: (req: Request, state: S) => Promise<Response>) { this.router.notFound(this.bound(handler)); }
