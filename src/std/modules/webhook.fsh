@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from "crypto";
+import { createHmac, randomUUID, timingSafeEqual } from "crypto";
 
 // How a provider signs its webhooks: github's X-Hub-Signature-256, stripe's Stripe-Signature,
 // slack's X-Slack-Signature, shopify's X-Shopify-Hmac-Sha256, and standard for Standard Webhooks
@@ -115,4 +115,162 @@ export function webhook(options: WebhookOptions): (req: Request, next: (req: Req
     if (verifyWebhook(options.clone(), r.headers, body)) return await next(r);
     return new Response("Invalid signature", { status: 401 });
   };
+}
+
+// An endpoint webhooks go to, and its Standard Webhooks secret: whsec_ and base64, as
+// verifyWebhook's "standard" provider reads it.
+export type WebhookEndpoint = { url: string; secret: string };
+
+// retryDelaysMs is how long to wait before each retry, Standard Webhooks' schedule by default (5s,
+// 5m, 30m, 2h, 5h, 10h, 10h); disableAfter is how many messages in a row may fail every attempt
+// before their endpoint is disabled, 5 by default; timeoutMs bounds each attempt, 15000 by default.
+export type WebhookSenderOptions = { retryDelaysMs?: i64[]; disableAfter?: i64; timeoutMs?: i64 };
+
+// One delivery attempt: when it started in milliseconds since the epoch, the response's status, 0
+// when there was none, and the error that stopped it, "" for none.
+export type WebhookAttempt = { at: i64; status: i64; error: string; durationMs: f64 };
+
+// A message and what became of it: pending while attempts remain, delivered on a 2xx, failed once
+// every attempt failed, skipped when its endpoint was disabled.
+export type WebhookMessage = { id: string; endpoint: string; eventType: string; state: string; attempts: WebhookAttempt[] };
+
+// An endpoint's state: whether it is disabled, and how many messages in a row failed.
+export type WebhookEndpointState = { url: string; disabled: boolean; failures: i64 };
+
+type Endpoint = { url: string; key: u8[]; disabled: boolean; failures: i64 };
+type Sending = { endpoints: Lock<Map<string, Endpoint>>; messages: Lock<Map<string, WebhookMessage>>; pending: Atomic<i64>; delays: i64[]; disableAfter: i64; timeoutMs: i64 };
+
+// Outbound webhooks: each message is signed as Standard Webhooks signs them and delivered by a task
+// of its own, retried on a non-2xx or a failure, with every attempt recorded. Clones share it.
+// ponytail: messages and attempts are kept in memory for the life of the program, and a task waits
+// out each message's retries; keep them in std:jobs' tables if deliveries must survive a restart.
+export class WebhookSender {
+  #state: shared<Sending>;
+
+  constructor(options: WebhookSenderOptions = {}) {
+    this.#state = shared<Sending>({
+      endpoints: new Lock(new Map<string, Endpoint>()),
+      messages: new Lock(new Map<string, WebhookMessage>()),
+      pending: new Atomic(0),
+      delays: options.retryDelaysMs ?? [5000, 300000, 1800000, 7200000, 18000000, 36000000, 36000000],
+      disableAfter: options.disableAfter ?? 5,
+      timeoutMs: options.timeoutMs ?? 15000,
+    });
+  }
+
+  clone(): WebhookSender {
+    let s = new WebhookSender();
+    s.#state = this.#state.clone();
+    return s;
+  }
+
+  // Adds the endpoint under name, or replaces it, enabled. A secret that isn't base64 throws.
+  addEndpoint(name: string, endpoint: WebhookEndpoint): void throws TypeError {
+    const encoded = endpoint.secret.startsWith("whsec_") ? endpoint.secret.slice(6) : endpoint.secret;
+    const key = u8.fromBase64(encoded);
+    this.#state.endpoints.update((m) => {
+      m.set(name, { url: endpoint.url, key, disabled: false, failures: 0 });
+    });
+  }
+
+  endpoint(name: string): WebhookEndpointState | null {
+    return this.#state.endpoints.update((m): WebhookEndpointState | null => {
+      const e = m.get(name);
+      return e === undefined ? null : { url: e.url.clone(), disabled: e.disabled, failures: e.failures };
+    });
+  }
+
+  // Enables a disabled endpoint again, its count of failures cleared.
+  enable(name: string): void {
+    this.#state.endpoints.update((m) => {
+      const e = m.get(name);
+      if (e !== undefined) m.set(name, { url: e.url.clone(), key: e.key.clone(), disabled: false, failures: 0 });
+    });
+  }
+
+  // Queues payload, a JSON text, for the endpoint named, giving the message's id. A message for a
+  // disabled endpoint is recorded as skipped and not sent; an endpoint never added throws.
+  async send(name: string, eventType: string, payload: string): Promise<string> throws TypeError {
+    const found = this.endpoint(name);
+    if (found === null) throw new TypeError("no webhook endpoint named " + JSON.stringify(name));
+    const id = "msg_" + randomUUID().replaceAll("-", "");
+    const state = found.disabled ? "skipped" : "pending";
+    this.#state.messages.update((m) => {
+      m.set(id.clone(), { id: id.clone(), endpoint: name.clone(), eventType: eventType.clone(), state: state.clone(), attempts: [] });
+    });
+    if (state === "pending") {
+      this.#state.pending.add(1);
+      spawn(deliver(this.#state.clone(), id.clone(), name, payload));
+    }
+    return id;
+  }
+
+  // The message with id, as it stands, or null for none.
+  message(id: string): WebhookMessage | null {
+    return this.#state.messages.update((m): WebhookMessage | null => {
+      const found = m.get(id);
+      return found === undefined ? null : found.clone();
+    });
+  }
+
+  // Resolves once no message is pending.
+  async idle(): Promise<void> {
+    while (this.#state.pending.load() > 0) await sleep(5);
+  }
+}
+
+async function deliver(state: shared<Sending>, id: string, name: string, payload: string): Promise<void> {
+  let delivered = false;
+  for (let n: i64 = 0; n <= (state.delays.length as i64) && !delivered; n++) {
+    if (n > 0) await sleep(state.delays[(n - 1) as usize]);
+    const target = state.endpoints.update((m): Endpoint | null => {
+      const e = m.get(name);
+      return e === undefined || e.disabled ? null : e.clone();
+    });
+    if (target === null) break;
+    const attempt = await attemptOnce(target!, id, payload, state.timeoutMs);
+    delivered = attempt.status >= 200 && attempt.status < 300;
+    state.messages.update((m) => {
+      const msg = m.get(id);
+      if (msg === undefined) return;
+      let next = msg.clone();
+      next.attempts.push(attempt.clone());
+      m.set(id.clone(), next);
+    });
+  }
+  const disableAfter = state.disableAfter;
+  state.endpoints.update((m) => {
+    const e = m.get(name);
+    if (e === undefined) return;
+    let next = e.clone();
+    next.failures = delivered ? 0 : next.failures + 1;
+    if (next.failures >= disableAfter) next.disabled = true;
+    m.set(name.clone(), next);
+  });
+  state.messages.update((m) => {
+    const msg = m.get(id);
+    if (msg === undefined) return;
+    let next = msg.clone();
+    next.state = delivered ? "delivered" : "failed";
+    m.set(id.clone(), next);
+  });
+  state.pending.sub(1);
+}
+
+async function attemptOnce(target: Endpoint, id: string, payload: string, timeoutMs: i64): Promise<WebhookAttempt> {
+  const at = Date.now();
+  const began = performance.now();
+  const timestamp = String(at / 1000);
+  let headers = new Headers();
+  headers.set("content-type", "application/json");
+  headers.set("webhook-id", id.clone());
+  headers.set("webhook-timestamp", timestamp.clone());
+  headers.set("webhook-signature", "v1," + signed("sha256", target.key.clone(), [id + "." + timestamp + "." + payload], "base64"));
+  try {
+    const res = await fetch(target.url, { method: "POST", headers, body: payload, signal: AbortSignal.timeout(timeoutMs) });
+    await res.text();
+    return { at, status: res.status, error: "", durationMs: performance.now() - began };
+  } catch (e) {
+    return { at, status: 0, error: e.message.clone(), durationMs: performance.now() - began };
+  }
 }
