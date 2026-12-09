@@ -11,6 +11,7 @@ import { unchanged, type Kept } from "./incremental.fsh";
 import { here, Index, membersOf, staticsOf, type Declared, type Member, type Typed } from "./navigate.fsh";
 import type { Ids } from "./ids.fsh";
 import { parse, type Stmt } from "./parser.fsh";
+import { folds, selection } from "./ranges.fsh";
 import { format } from "./printer.fsh";
 import { testOf } from "./tests.fsh";
 import { Queries } from "./queries.fsh";
@@ -24,7 +25,7 @@ import { compiledOf } from "./emit.fsh";
 // The parameters of the methods served, each of which names a document; the methods that take
 // none name nothing.
 type Params = {
-  textDocument?: { uri: string; text?: string }; contentChanges?: { text: string }[]; range?: Range; position?: Position; context?: { includeDeclaration?: boolean }; name?: string;
+  textDocument?: { uri: string; text?: string }; contentChanges?: { text: string }[]; range?: Range; position?: Position; positions?: Position[]; context?: { includeDeclaration?: boolean }; name?: string;
   initializationOptions?: Options; settings?: { fsh?: Settings };
   capabilities?: { workspace?: { inlayHint?: { refreshSupport?: boolean }; codeLens?: { refreshSupport?: boolean } }; textDocument?: { codeAction?: { resolveSupport?: { properties: string[] } } } };
   // A code action being resolved, as `textDocument/codeAction` gave it.
@@ -472,6 +473,64 @@ export function formatting(text: string): string {
   return JSON.stringify([{ range: { start: { line: 0, character: 0 }, end: position(lines, "", text, text.length) }, newText: formatted }]);
 }
 
+// The folding ranges of `text` from its parse, each over more than one line, or none when it
+// doesn't parse. A range whose last line holds only its closing bracket ends the line before, so
+// the bracket stays in sight, as TypeScript's server folds.
+export function foldingRanges(text: string): string {
+  let ids: Ids = { last: 0 };
+  let program: Stmt[] = [];
+  try {
+    program = parse(text, ids);
+  } catch (e) {
+    return "null";
+  }
+  let lines = new Lines();
+  let out: string[] = [];
+  let seen = new Set<string>();
+  for (const f of folds(program)) {
+    const first = position(lines, "", text, f.start).line;
+    let last = position(lines, "", text, f.end).line;
+    if (!f.imports && last > first && closesLine(text, f.end)) last--;
+    if (last <= first || seen.has(`${first}:${last}`)) continue;
+    seen.add(`${first}:${last}`);
+    out.push(`{"startLine":${first},"endLine":${last}${f.imports ? ',"kind":"imports"' : ""}}`);
+  }
+  return `[${out.join(",")}]`;
+}
+
+// Whether the text ending at `end` ends with a closing bracket alone on its line.
+function closesLine(text: string, end: usize): boolean {
+  if (end === 0 || !["}", "]", ")"].includes(text.slice((end as i64) - 1, end as i64))) return false;
+  const lineStart = text.lastIndexOf("\n", (end as i64) - 1) + 1;
+  return text.slice(lineStart, (end as i64) - 1).trim() === "";
+}
+
+// The selection ranges of `text` at each of `at`, from its parse: the nodes holding the position,
+// innermost first, each the parent of the one before, out to the whole document; none when it
+// doesn't parse.
+export function selectionRanges(text: string, at: Ref<Position[]>): string {
+  let ids: Ids = { last: 0 };
+  let program: Stmt[] = [];
+  try {
+    program = parse(text, ids);
+  } catch (e) {
+    return "null";
+  }
+  let lines = new Lines();
+  let out: string[] = [];
+  for (const p of at) {
+    let chain = selection(program, offsetOf(text, p), text.length);
+    if (chain.length === 0 || chain[chain.length - 1]!.start !== 0 || chain[chain.length - 1]!.end !== text.length) chain.push({ start: 0, end: text.length });
+    let json = "";
+    for (let i = chain.length; i > 0; i--) {
+      const range = { start: position(lines, "", text, chain[i - 1]!.start), end: position(lines, "", text, chain[i - 1]!.end) };
+      json = json === "" ? `{"range":${JSON.stringify(range)}}` : `{"range":${JSON.stringify(range)},"parent":${json}}`;
+    }
+    out.push(json);
+  }
+  return `[${out.join(",")}]`;
+}
+
 // "Run" and "Debug" lenses above `main` and "Run test" and "Debug test" above each test, whose
 // commands the editor runs as `fishc run` and `fishc test <name>`, or builds with `-g` and starts
 // a debugger on; a document that doesn't parse has none.
@@ -608,6 +667,7 @@ type Reply = { result: string } | { code: i64; message: string };
 const CAPABILITIES = {
   textDocumentSync: 1, inlayHintProvider: true, hoverProvider: true, definitionProvider: true, referencesProvider: true,
   completionProvider: { triggerCharacters: ["."] }, documentFormattingProvider: true, codeLensProvider: { resolveProvider: false },
+  foldingRangeProvider: true, selectionRangeProvider: true,
   codeActionProvider: { codeActionKinds: ["refactor.extract"], resolveProvider: true },
   semanticTokensProvider: { legend: { tokenTypes: ["variable", "parameter"], tokenModifiers: ["declaration", "readonly", "mutable", "mutableBorrow"] }, full: true },
 };
@@ -822,7 +882,8 @@ class Server {
     return JSON.stringify(references(index, path, held.text, offset, params.context?.includeDeclaration ?? true));
   }
 
-  // Completion, formatting and code lenses, which read the document's text as it is now.
+  // Completion, formatting, code lenses, folding and selection ranges, which read the document's
+  // text as it is now.
   edited(this: Mut<this>, method: string, params: Ref<Params>): string {
     const uri = params.textDocument?.uri ?? "";
     const text = this.documents.get(uri);
@@ -831,6 +892,9 @@ class Server {
       const path = resolve(fileURLToPath(uri));
       if (method === "textDocument/formatting") return formatting(text!);
       if (method === "textDocument/codeLens") return this.codeLens ? lenses(path, text!) : "[]";
+      if (method === "textDocument/foldingRange") return foldingRanges(text!);
+      const positions: Ref<Position[] | undefined> = params.positions;
+      if (method === "textDocument/selectionRange") return positions === undefined ? "null" : selectionRanges(text!, positions!);
       const at: Ref<Position | undefined> = params.position;
       if (at === undefined) return "null";
       let open = new Map<string, string>();
@@ -938,6 +1002,7 @@ class Server {
     }
     if (method === "textDocument/hover" || method === "textDocument/definition" || method === "textDocument/references") return { result: this.navigate(method, params) };
     if (method === "textDocument/completion" || method === "textDocument/formatting" || method === "textDocument/codeLens") return { result: this.edited(method, params) };
+    if (method === "textDocument/foldingRange" || method === "textDocument/selectionRange") return { result: this.edited(method, params) };
     if (method === "fish/explainBorrows") return this.explained(params);
     if (method === "textDocument/codeAction") return this.actions(params);
     if (method === "codeAction/resolve") return this.resolved(params);

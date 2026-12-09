@@ -11,7 +11,7 @@ import { newCompilation } from "../../src/compilation.fsh";
 import { compiledOf } from "../../src/emit.fsh";
 import { CompileError } from "../../src/diag.fsh";
 import { type Kept } from "../../src/incremental.fsh";
-import { diagnose, frames } from "../../src/lsp.fsh";
+import { diagnose, foldingRanges, frames, selectionRanges } from "../../src/lsp.fsh";
 import { analyze } from "../../src/main.fsh";
 import { load } from "../../src/modules.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
@@ -142,6 +142,25 @@ test("frames are split by their byte lengths, and a partial one waits", () => {
   assert(bodies === ['{"a":"é"}', '{"b":2}'], `the bodies: ${JSON.stringify(bodies)}`);
   const next = frames(Buffer.concat([rest, Buffer.from(":3}")])).bodies;
   assert(next === ['{"c":3}'], `the bodies after the rest: ${JSON.stringify(next)}`);
+});
+
+test("functions, classes, match arms and an import group fold, each keeping its closing bracket in sight", () => {
+  const src = 'import { a } from "./a.fsh";\nimport {\n  b,\n} from "./b.fsh";\n\nclass Box {\n  n: i64;\n  constructor() {\n    this.n = 1;\n  }\n}\n\nfunction sign(n: i64): i64 {\n  return match (n) {\n    case 0 => {\n      return 0;\n    },\n    case _ => 1,\n  };\n}\n';
+  same(foldingRanges(src), '[{"startLine":0,"endLine":3,"kind":"imports"},{"startLine":5,"endLine":9},{"startLine":7,"endLine":8},{"startLine":12,"endLine":18},{"startLine":14,"endLine":15}]', "the folding ranges");
+  same(foldingRanges("function main() {\n  print(1);\n"), "null", "the folding ranges of a document that doesn't parse");
+});
+
+test("a selection grows from the node at the cursor through each node holding it to the whole document", () => {
+  const src = "function f() {\n  return 1 + 2;\n}\n";
+  const range = (a: string, b: string): string => `{"start":${a},"end":${b}}`;
+  const pos = (line: i64, character: i64): string => `{"line":${line},"character":${character}}`;
+  const document = `{"range":${range(pos(0, 0), pos(3, 0))}}`;
+  const fn = `{"range":${range(pos(0, 0), pos(2, 1))},"parent":${document}}`;
+  const ret = `{"range":${range(pos(1, 2), pos(1, 14))},"parent":${fn}}`;
+  const sum = `{"range":${range(pos(1, 9), pos(1, 14))},"parent":${ret}}`;
+  const one = `{"range":${range(pos(1, 9), pos(1, 10))},"parent":${sum}}`;
+  same(selectionRanges(src, [{ line: 1, character: 9 }, { line: 3, character: 0 }]), `[${one},${document}]`, "the selection ranges");
+  same(selectionRanges("function f( {", [{ line: 0, character: 0 }]), "null", "the selection ranges of a document that doesn't parse");
 });
 
 // What every driver starts with: a running `fishc lsp` and the messages it has sent, the JSON it
@@ -420,7 +439,7 @@ await s.notify("exit");
 await s.toServer.close();
 const code = await s.child.exited;
 facts.set("exit", String(code));`);
-  same(fact(r, "init"), `{"capabilities":{"codeActionProvider":{"codeActionKinds":["refactor.extract"],"resolveProvider":true},"codeLensProvider":{"resolveProvider":false},"completionProvider":{"triggerCharacters":["."]},"definitionProvider":true,"documentFormattingProvider":true,"hoverProvider":true,"inlayHintProvider":true,"referencesProvider":true,"semanticTokensProvider":{"full":true,"legend":{"tokenModifiers":["declaration","readonly","mutable","mutableBorrow"],"tokenTypes":["variable","parameter"]}},"textDocumentSync":1},"serverInfo":{"name":"fishc"}}`, "initialize's result");
+  same(fact(r, "init"), `{"capabilities":{"codeActionProvider":{"codeActionKinds":["refactor.extract"],"resolveProvider":true},"codeLensProvider":{"resolveProvider":false},"completionProvider":{"triggerCharacters":["."]},"definitionProvider":true,"documentFormattingProvider":true,"foldingRangeProvider":true,"hoverProvider":true,"inlayHintProvider":true,"referencesProvider":true,"selectionRangeProvider":true,"semanticTokensProvider":{"full":true,"legend":{"tokenModifiers":["declaration","readonly","mutable","mutableBorrow"],"tokenTypes":["variable","parameter"]}},"textDocumentSync":1},"serverInfo":{"name":"fishc"}}`, "initialize's result");
   same(fact(r, "unknown"), "-32601", "an unknown request's error code");
   same(fact(r, "log"), "1", "the logged message's type");
   same(fact(r, "parse"), "-32700", "unreadable JSON's error code");
