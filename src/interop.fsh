@@ -72,8 +72,26 @@ export class Interop<C extends Context> {
       }
       return undefined;
     }
+    const converted = this.conversionArrow(callback);
+    if (converted !== undefined) return converted;
     const declared = this.ctx.view().arenas.bodyOf(this.ctx.byName().get(callback.name));
     return declared !== undefined && declared.comptime === undefined ? this.functionValue(callback, declared.bodyId) : undefined;
+  }
+
+  // The global `String`, `Number` or `parseFloat` given as a callback is the arrow calling it with
+  // the element alone, as `xs.map(String)` converts each element in JavaScript. `parseInt` would
+  // take the index as its radix there, and `Boolean` tests truthiness, so both are refused.
+  /** @throws {CompileError} */
+  private conversionArrow(this: Mut<this>, callback: Ref<Extract<Expr, { kind: "ident" }>>): Expr | undefined {
+    const name = callback.name;
+    if (name !== "String" && name !== "Number" && name !== "parseFloat" && name !== "parseInt" && name !== "Boolean") return undefined;
+    if (this.ctx.classes().has(name) || this.ctx.byName().has(name) || this.ctx.byName().has(`const ${name}`) || this.ctx.enums().has(name)) return undefined;
+    if (name === "Boolean") throw new CompileError("E0506", "'Boolean' as a callback tests truthiness, which Fish doesn't have; write the test, as in 'x => x !== null' or 's => s !== \"\"'", callback.start, callback.end);
+    if (name === "parseInt") throw new CompileError("E0506", "'parseInt' as a callback is passed the index as its radix, as in JavaScript; write '(s) => parseInt(s)'", callback.start, callback.end);
+    const made = respanExpr(parseExpression(`(x) => ${name}(x)`, this.ctx.tables().ids), callback);
+    const arrow = this.ctx.tables().rewrites.replace(callback, made);
+    this.ctx.tables().madeArrows.addId(arrow.id);
+    return arrow;
   }
 
   // `f<T>` as a value: an arrow taking f's parameters with its type arguments put in, calling
