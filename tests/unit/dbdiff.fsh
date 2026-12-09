@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Database } from "std:sqlite";
 import { databaseTables, diffSql, typeTables, type Table } from "../../src/dbdiff.fsh";
 import type { DbColumn } from "../../src/dbpull.fsh";
-import { fishc, ran, removed, same, scratch } from "./support.fsh";
+import { fishc, ran, removed, same, scratch, write } from "./support.fsh";
 
 const OLD = `export type Users = { id: i64; name: string; email: string | null };
 export type Posts = { id: i64; body: string };
@@ -116,30 +116,34 @@ test("table types that can't be read say where", () => {
 
 test("fishc db diff against a SQLite file asks on renames, and its SQL brings the database level", async () => {
   const dir = scratch("fish-dbdiff-");
-  const file = join(dir, "app.db");
-  const db = await Database.open(file);
-  await db.exec(`create table users (id integer primary key, name text not null, email text);
+  try {
+    const file = join(dir, "app.db");
+    const db = await Database.open(file);
+    await db.exec(`create table users (id integer primary key, name text not null, email text);
 create table posts (id integer primary key, body text not null);
 create table fish_migrations (version integer primary key, name text not null);
 create view bodies as select body from posts;
 insert into users (name, email) values ('Ann', 'ann@example.com');`);
-  await db.close();
-  writeFileSync(join(dir, "new.fsh"), NEW);
-  const asked = 'fishc db diff: is the table "posts" renamed to "articles"? [y/n] fishc db diff: is "users"."name" renamed to "full_name"? [y/n] ';
-  const got = fishc(dir, ["db", "diff", "app.db", "new.fsh", "-o", "001_next.sql"], "y\nyes\n");
-  ran(got, 0, "", asked, "the diff");
-  const migration = await Database.open(file);
-  await migration.exec(readFileSync(join(dir, "001_next.sql"), "utf8"));
-  await migration.close();
-  ran(fishc(dir, ["db", "diff", "app.db", "new.fsh"], ""), 0, "", "fishc db diff: no changes\n", "after the migration");
-  ran(fishc(dir, ["db", "diff", "app.db", "new.fsh"], "maybe\n"), 0, "", "fishc db diff: no changes\n", "no question once level");
+    await db.close();
+    writeFileSync(join(dir, "new.fsh"), NEW);
+    const asked = 'fishc db diff: is the table "posts" renamed to "articles"? [y/n] fishc db diff: is "users"."name" renamed to "full_name"? [y/n] ';
+    const got = fishc(dir, ["db", "diff", "app.db", "new.fsh", "-o", "001_next.sql"], "y\nyes\n");
+    ran(got, 0, "", asked, "the diff");
+    const migration = await Database.open(file);
+    await migration.exec(readFileSync(join(dir, "001_next.sql"), "utf8"));
+    await migration.close();
+    ran(fishc(dir, ["db", "diff", "app.db", "new.fsh"], ""), 0, "", "fishc db diff: no changes\n", "after the migration");
+    ran(fishc(dir, ["db", "diff", "app.db", "new.fsh"], "maybe\n"), 0, "", "fishc db diff: no changes\n", "no question once level");
+  } catch (e) {
+    assert(false, e.message);
+  }
   removed(dir);
 }, { timeout: 300_000 });
 
 test("fishc db diff between two type files stops when no answer comes", () => {
   const dir = scratch("fish-dbdiff-");
-  writeFileSync(join(dir, "old.fsh"), OLD);
-  writeFileSync(join(dir, "new.fsh"), NEW);
+  write(join(dir, "old.fsh"), OLD);
+  write(join(dir, "new.fsh"), NEW);
   const question = 'is the table "posts" renamed to "articles"?';
   ran(fishc(dir, ["db", "diff", "old.fsh", "new.fsh"], ""), 2, "", `fishc db diff: ${question} [y/n] \nfishc db diff: ${question} answer y or n on standard input\n`, "no answer");
   ran(fishc(dir, ["db", "diff", "old.fsh", "new.fsh", "--dialect", "mysql"], ""), 2, "", "fishc db diff: 'mysql' isn't a dialect; give postgres or sqlite\n", "a dialect");

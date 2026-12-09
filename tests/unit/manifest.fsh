@@ -4,7 +4,7 @@
 // dependency is compared without its span, its `start` and `end` stripped.
 import { CompileError, formatError } from "../../src/diag.fsh";
 import { TomlDatetime, TomlFloat } from "../../src/toml.fsh";
-import { aliasTargets, parseToml, readManifest, type Dependency, type Manifest, type RustDependency, type SpannedValue, type Table, type TomlValue } from "../../src/manifest.fsh";
+import { aliasTargets, parseToml, readManifest, type Dependency, type Manifest, type PathAlias, type RustDependency, type SpannedValue, type Table, type TomlValue } from "../../src/manifest.fsh";
 
 // The first line of the error a manifest gives, as the CLI prints it.
 function refused(src: string): string {
@@ -324,7 +324,7 @@ test("a dependency can come from the workspace, alone or with capabilities, and 
 
 test("[paths] lists import aliases as tsconfig's paths, and a specifier takes the one matching it most closely", () => {
   const m = manifest(`[package]\nname = "a"\nversion = "1.0.0"\n[paths]\n"@/*" = "src/*"\n"@/lib/*" = ["gen/*", "src/lib/*"]\n"@/lib/db" = "src/db.fsh"\n"~/*.css" = "styles/*.css"\n`);
-  const aliases = m.paths ?? [];
+  const aliases: PathAlias[] = m.paths ?? [];
   is(`${aliases.length}`, "4", "every alias");
   is((aliasTargets(aliases, "@/util/x") ?? []).join(" "), "src/util/x", "a star alias");
   is((aliasTargets(aliases, "@/lib/pg") ?? []).join(" "), "gen/pg src/lib/pg", "the longest prefix, its paths in order");

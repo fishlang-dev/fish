@@ -1,9 +1,8 @@
 // Extract function: each parameter's mode, the throws clause, a value used afterwards, an awaited
 // selection, and the selections refused.
-import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { extractable, extractFunction } from "../../src/extract.fsh";
-import { removed, scratch } from "./support.fsh";
+import { removed, scratch, write } from "./support.fsh";
 
 const CART = `class Cart {
   items: string[];
@@ -30,10 +29,10 @@ function keep(c: Cart): i64 {
 function extracted(src: string, from: string, to: string): string {
   const dir = scratch("fish-extract-");
   const file = join(dir, "main.fsh");
-  writeFileSync(file, src);
+  write(file, src);
   const start = src.indexOf(from);
   assert(start >= 0, `'${from}' isn't in the source`);
-  const end = src.indexOf(to, start) + to.length;
+  const end = src.indexOf(to, start) + (to.length as i64);
   let made = "";
   try {
     const got = extractFunction(file, src, new Map<string, string>(), start as usize, end as usize);

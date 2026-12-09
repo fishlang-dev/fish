@@ -201,12 +201,7 @@ test("fishc dev serves a dashboard of the app's routes, logs, spans, tasks and l
   const err = join(root, "dev.err");
   write(err, "");
   const child = spawned(["sh", "-c", `exec env -u OTEL_TRACES_EXPORTER -u OTEL_EXPORTER_OTLP_ENDPOINT "$0" dev main.fsh > /dev/null 2> ${JSON.stringify(err)}`, fishcPath()], root)!;
-  let failure = "";
-  try {
-    failure = await dashboard(err, port);
-  } catch (e) {
-    failure = `a client failed: ${e.message}\n${readOr(err)}`;
-  }
+  const failure = await dashboard(err, port);
   child.kill("SIGTERM");
   await child.exited;
   spawnSync("pkill", ["-9", "-f", root]);

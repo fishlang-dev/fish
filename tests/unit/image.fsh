@@ -39,7 +39,11 @@ test("only a program calling std:image's runtime gets its unit", () => {
   const ir = `  %r = call ptr @"fsh_rt_image_decode"(ptr %p, i64 3, i64 10, ptr %q)`;
   assert(callsImage([ir]), "a call of the decoder");
   assert(!callsImage([`declare ptr @"fsh_rt_image_decode"(ptr, i64, i64, ptr)`]), "a declaration alone");
-  const names = runtimeUnits([ir], false).map((u) => u.name);
-  assert(names.includes("image") || names.includes("image-missing"), `units: ${names.join(", ")}`);
-  assert(!runtimeUnits([""], false).some((u) => u.name.startsWith("image")), "a program not calling it");
+  try {
+    const names = runtimeUnits([ir], false).map((u) => u.name);
+    assert(names.includes("image") || names.includes("image-missing"), `units: ${names.join(", ")}`);
+    assert(!runtimeUnits([""], false).some((u) => u.name.startsWith("image")), "a program not calling it");
+  } catch (e) {
+    assert(false, e.message);
+  }
 });
