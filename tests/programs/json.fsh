@@ -965,3 +965,61 @@ function main() {
     console.log(e.message);
   }
 }
+
+// case: json_raw
+// expect: {"big":1e1000,"exact":12345678901234567890,"label":"x"}
+// expect: [1e1000,2]
+// expect: "\u00e9"
+// expect: true false
+// expect: true false
+// expect: 1e1000
+// expect: Invalid value for JSON.rawJSON
+// expect: Invalid value for JSON.rawJSON
+// expect: Invalid value for JSON.rawJSON
+// expect: Invalid value for JSON.rawJSON
+// expect: bad
+type Row = { label: string; big: RawJSON; exact: RawJSON };
+function tryRaw(text: string) {
+  try {
+    console.log(JSON.rawJSON(text).rawJSON);
+  } catch (e) {
+    console.log(e.message.startsWith("Invalid") ? e.message : "bad");
+  }
+}
+function main() {
+  const row: Row = { label: "x", big: JSON.rawJSON("1e1000"), exact: JSON.rawJSON("12345678901234567890") };
+  console.log(JSON.stringify(row));
+  const many: (RawJSON | i64)[] = [JSON.rawJSON("1e1000"), 2];
+  console.log(JSON.stringify(many));
+  console.log(JSON.stringify(JSON.rawJSON("\"\\u00e9\"")));
+  const r = JSON.rawJSON("null");
+  console.log(JSON.isRawJSON(r), JSON.isRawJSON(5));
+  const first: RawJSON | i64 = JSON.rawJSON("1e1000");
+  const second: RawJSON | i64 = 2;
+  console.log(JSON.isRawJSON(first), JSON.isRawJSON(second));
+  if (JSON.isRawJSON(first)) console.log(first.rawJSON);
+  tryRaw("");
+  tryRaw("{}");
+  tryRaw("[1]");
+  tryRaw(" 1");
+  tryRaw("nope");
+}
+
+// case: json_raw_own_class
+// expect: {"rawJSON":"1"} 1
+class RawJSON { constructor(public rawJSON: string) {} }
+function main() {
+  const own = new RawJSON("1");
+  console.log(JSON.stringify({ rawJSON: own.rawJSON }), JSON.stringify(JSON.rawJSON("1")));
+}
+
+// case: json_raw_parse_refused
+// error: a 'RawJSON' can't be read from JSON
+function main() {
+  try {
+    const r = JSON.parse<RawJSON>("{\"rawJSON\":\"1\"}");
+    console.log(r.rawJSON);
+  } catch (e) {
+    console.log(e.message);
+  }
+}
