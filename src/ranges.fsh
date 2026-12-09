@@ -32,7 +32,7 @@ export function folds(program: Ref<Stmt[]>): Fold[] {
   return out;
 }
 
-function folding(n: AnyNode, out: Mut<Fold[]>) {
+function folding(n: AnyNode, out: Mut<Fold[]>): void {
   if (folded(n)) {
     const [start, end] = spanOf(n);
     out.push({ start, end, imports: false });
