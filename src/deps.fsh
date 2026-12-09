@@ -39,8 +39,14 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["agentkeepalive", "follow-redirects"], IN_STD("fetch, which keeps connections alive and follows redirects"));
   add(m, ["commander", "yargs", "minimist", "meow", "cac"], PLANNED("Typed CLI arguments"));
   add(m, ["dotenv", "env-var", "envalid", "@t3-oss/env-core"], IN_STD("std:env's loadEnv<T>(), reading process.env and .env into a type"));
-  // ws is mostly a server's; a program using its client waits on the WebSocket client.
-  add(m, ["ws", "express-ws", "@hono/node-ws"], IN_STD("Router.ws, for a server"));
+  add(m, ["ws", "express-ws", "@hono/node-ws"], IN_STD("Router.ws for a server, and the WebSocket global for a client"));
+  m.set("reconnecting-websocket", IN_STD("the WebSocket global, with its reconnect option"));
+  add(m, ["eventsource", "@microsoft/fetch-event-source"], IN_STD("the EventSource global"));
+  add(m, ["ipaddr.js", "ip-address", "ip-cidr", "is-ip", "cidr-tools"], IN_STD("std:net's IpAddr, SocketAddr, CidrRange and isIP"));
+  add(m, ["json-rpc-2.0", "jayson"], IN_STD("std:jsonrpc's RpcServer and RpcClient"));
+  add(m, ["simple-oauth2", "arctic"], IN_STD("std:oauth's OAuthClient, with PKCE and GitHub and Google presets"));
+  m.set("openid-client", IN_STD("std:oauth's discover and verifyIdToken, over its OAuthClient"));
+  add(m, ["@simplewebauthn/server", "fido2-lib"], IN_STD("std:webauthn's registrationOptions, verifyRegistration and verifyAuthentication, with 'none' attestation"));
   m.set("uuid", IN_STD("crypto.randomUUID and crypto.randomUUIDv7, for v4 and v7"));
   m.set("ulid", IN_STD("std:ulid's ulid and decodeTime"));
   m.set("nanoid", IN_STD("crypto.getRandomValues, to build IDs from"));
@@ -72,7 +78,12 @@ function equivalents(): Map<string, Equivalent> {
   m.set("tmp", PLANNED("Temporary files and directories"));
   add(m, ["execa", "cross-spawn"], PLANNED("Streaming child processes"));
   add(m, ["node-cron", "cron"], IN_STD("schedule, with five-field cron expressions"));
+  add(m, ["accepts", "negotiator"], IN_STD("req.accepts and req.acceptsLanguages"));
+  m.set("vhost", IN_STD("Router.host"));
+  add(m, ["http-problem-details", "problem-json"], IN_STD("std:problem's Problem"));
+  add(m, ["express-sslify", "express-force-https"], IN_STD("httpsRedirect, served on port 80 beside the HTTPS server"));
   m.set("cors", IN_STD("std:cors's cors"));
+  m.set("server-timing", IN_STD("res.timing, which serve sends unless NODE_ENV is production"));
   m.set("compression", IN_STD("std:compress's compress"));
   m.set("express-idempotency", IN_STD("std:idempotency's idempotency"));
   m.set("etag", IN_STD("std:etag's etagOf"));
@@ -107,10 +118,15 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["@react-email/components", "@react-email/render", "react-email", "html-to-text"], IN_STD("std:email's components, renderEmail and plainText"));
   add(m, ["sd-notify", "systemd-socket", "socket-activation"], IN_STD("std:systemd's ready and watchdog, and listeners taken from LISTEN_FDS by bind"));
   m.set("eventemitter3", PLANNED("EventTarget and EventEmitter"));
-  add(m, ["inquirer", "prompts"], PLANNED("Interactive prompts"));
+  add(m, ["open", "opn", "open-cli"], IN_STD("std:cli's openExternal"));
+  add(m, ["inquirer", "prompts", "@inquirer/prompts", "enquirer"], IN_STD("std:cli's confirm, input, password and select"));
+  add(m, ["string-width", "text-table", "cli-table3", "columnify"], IN_STD("std:cli's displayWidth, formatTable and printTable"));
+  add(m, ["env-paths", "xdg-basedir", "appdirsjs", "platform-folders"], IN_STD("std:cli's appDirs"));
   add(m, ["jest", "vitest", "mocha"], PLANNED("Jest-style test API"));
   m.set("@grpc/grpc-js", IN_STD("std:grpc, with messages and services as @message classes and @service interfaces"));
   add(m, ["@aws-sdk/client-s3", "@aws-sdk/s3-request-presigner"], IN_STD("std:s3's S3Client, as Bun's"));
+  add(m, ["passport-http-bearer", "passport-http", "passport-headerapikey", "express-basic-auth"], IN_STD("std:auth's bearerAuth, basicAuth and apiKeyAuth, with req.user<User>()"));
+  add(m, ["accesscontrol", "@casl/ability", "express-jwt-permissions"], IN_STD("std:auth's requireRole and Permissions, over typed role and action unions"));
   add(m, ["argon2", "jsonwebtoken", "jose"], IN_STD("std:auth's signJwt, verifyJwt, hashPassword and verifyPassword (and their Sync forms)"));
   add(m, ["numeral", "format-number", "number-format.js"], IN_STD("std:math's formatNumber"));
   add(m, ["simple-statistics", "stats-lite"], IN_STD("std:math's mean, median, percentile and stddev"));
@@ -118,6 +134,8 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["heap-js", "tinyqueue", "js-priority-queue", "fastpriorityqueue", "@datastructures-js/priority-queue"], IN_STD("std:collections's PriorityQueue"));
   add(m, ["sorted-btree", "bintrees", "functional-red-black-tree", "@js-sdsl/ordered-map", "@js-sdsl/ordered-set"], IN_STD("std:collections's SortedMap and SortedSet"));
   add(m, ["bitset", "fastbitset", "typedfastbitset", "bitset.js"], IN_STD("std:collections's BitSet"));
+  m.set("cookie-signature", IN_STD("std:auth's signToken and verifyToken, which also expire and carry a purpose"));
+  add(m, ["otplib", "speakeasy", "otpauth", "node-2fa"], IN_STD("std:auth's totp, verifyTotp, totpSecret and totpUri"));
   add(m, ["hi-base32", "base32-encode", "base32-decode", "rfc4648", "base32.js"], IN_STD("std:encoding's toBase32 and fromBase32"));
   add(m, ["bs58", "base-x", "base58-js"], IN_STD("std:encoding's toBase58 and fromBase58"));
   add(m, ["punycode", "tr46", "idna-uts46-hx"], IN_STD("std:text's domainToASCII and domainToUnicode, and URL hosts"));

@@ -6,7 +6,7 @@
 // parsed-tree cache to test. The slower tests take two-minute limits.
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { argv } from "node:process";
 import { CompileError, formatError, shown } from "../../src/diag.fsh";
 import { build, buildAsync, compile, engineDir, runtimeLinks, runtimeUnits } from "../../src/main.fsh";
@@ -549,12 +549,14 @@ test("a long-lived process reuses std's object when it builds a program again", 
 type Outcome = { stdout: string; stderr: string; code: i64 };
 
 // Runs `out` under the leak check. Tasks that panic together write their reports in whatever
-// order they finish, so stderr is compared as a set of lines.
+// order they finish, so stderr is compared as a set of lines. The two builds have different names,
+// so a program printing its own, as parseArgs' usage does, has it read as `<program>`.
 function outcome(out: string): Outcome {
   const done = spawnSync("env", ["FISH_LEAKS=1", out]);
-  let lines = text(done.stderr).split("\n");
+  const named = (s: string) => s.replaceAll(out, "<program>").replaceAll(basename(out), "<program>");
+  let lines = named(text(done.stderr)).split("\n");
   lines.sort();
-  return { stdout: text(done.stdout), stderr: lines.join("\n"), code: done.status ?? -1 };
+  return { stdout: named(text(done.stdout)), stderr: lines.join("\n"), code: done.status ?? -1 };
 }
 
 // Builds `p` both ways, split and as one module, runs each under the leak check, and gives what

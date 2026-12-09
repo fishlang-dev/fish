@@ -156,7 +156,7 @@ export class Arenas {
 // numbers it in its check, naming its slot in the IR; `localId` names it in the compilation's arena.
 // `using` marks one a `using` declaration made: it keeps its value to the end of its scope, so it
 // is never assigned to, moved, or held by a closure.
-export type Local = { name: string; type: Type; mutable: boolean; param: boolean; id: usize; localId: LocalId; generic?: BodyId; using?: boolean; constAt?: usize };
+export type Local = { name: string; type: Type; mutable: boolean; param: boolean; id: usize; localId: LocalId; generic?: BodyId; using?: boolean; constAt?: usize; at?: usize };
 
 // The loop, `switch`, labeled statement or match arm a jump leaves, by its id and span: a copy of
 // the statement would hold its whole body once for every `break` in it.
@@ -311,11 +311,15 @@ export type Body = Span & Id & {
   variadic?: true;
   // Whether `@blocking` marks it, so an async function calling it warns.
   blocking?: true;
+  // The LLVM attributes its `@inline` and `@cold` marks ask for.
+  hints?: string[];
   // Whether `@probe` marks it: a C-less declaration whose calls fire a USDT tracepoint.
   probe?: true;
   // The JSDoc `@deprecated` tag on its declaration, or its class's for a constructor, so a call of
   // it warns.
   deprecated?: Deprecation;
+  // `@mustUse`'s note, "" for none: a call whose result goes unused warns.
+  mustUse?: string;
   // The JSDoc `@unstable` tag on it, the same way, so a use from another package that hasn't
   // enabled its feature is refused.
   unstable?: Unstable;

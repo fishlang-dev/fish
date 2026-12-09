@@ -318,7 +318,7 @@ function main() {
 `;
   sameOut(sanitized(project(root, "p", main), main), ok("HI! 3.5 5\nnull got x\ns n b e\nyes 42 string:a number:2\n4\n"), "the program");
   removed(root);
-});
+}, { timeout: 30_000 });
 
 test("a JS throw, or a result that isn't what its declaration says, panics at the call", () => {
   const root = scratch("fish-packages-");

@@ -3407,7 +3407,10 @@ export class Typing {
     if (gives !== undefined) {
       const rep = this.replaced(gives, swap);
       if (rep === gives) return t;
-      if (!this.borrowing.has(t as InterfaceType)) return this.promiseInterface(rep);
+      if (!this.borrowing.has(t as InterfaceType)) {
+        const held = this.heldArgument(rep);
+        return this.promiseInterface(held);
+      }
       this.lentPromise(rep);
       return this.lent.get(this.part(rep))!;
     }

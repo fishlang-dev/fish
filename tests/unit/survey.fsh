@@ -838,11 +838,19 @@ test("node:sqlite is answered by std:sqlite, bun:sqlite still waits", () => {
   done(dir);
 });
 
-test("ws and the frameworks' WebSocket helpers are replaced by Router.ws", () => {
+test("ws and the frameworks' WebSocket helpers are replaced by Router.ws and the WebSocket client", () => {
   const dir = project([["package.json", '{"dependencies":{"ws":"8","express-ws":"5","@hono/node-ws":"1"}}'], ["a.ts", "const x = 1;\n"]]);
   const d = depsOf(dir);
   same(countsOf(d), "std 3, planned 0, native 0, pure 0, unknown 0", "the counts");
-  list(equivalents(d), ["Router.ws, for a server false", "Router.ws, for a server false", "Router.ws, for a server false"], "the equivalents");
+  list(equivalents(d), ["Router.ws for a server, and the WebSocket global for a client false", "Router.ws for a server, and the WebSocket global for a client false", "Router.ws for a server, and the WebSocket global for a client false"], "the equivalents");
+  done(dir);
+});
+
+test("event stream, IP address, JSON-RPC, OAuth, OpenID Connect and WebAuthn packages are replaced by std", () => {
+  const dir = project([["package.json", '{"dependencies":{"eventsource":"2","ipaddr.js":"2","jayson":"4","arctic":"1","openid-client":"5","@simplewebauthn/server":"13"}}'], ["a.ts", "const x = 1;\n"]]);
+  const d = depsOf(dir);
+  same(countsOf(d), "std 6, planned 0, native 0, pure 0, unknown 0", "the counts");
+  list(equivalents(d), ["the EventSource global false", "std:net's IpAddr, SocketAddr, CidrRange and isIP false", "std:jsonrpc's RpcServer and RpcClient false", "std:oauth's OAuthClient, with PKCE and GitHub and Google presets false", "std:oauth's discover and verifyIdToken, over its OAuthClient false", "std:webauthn's registrationOptions, verifyRegistration and verifyAuthentication, with 'none' attestation false"], "the equivalents");
   done(dir);
 });
 
@@ -920,7 +928,7 @@ test("the report lists each Node built-in with its files and what replaces it", 
   const dir = project([
     ["a.ts", 'import { isatty } from "node:tty";\nimport { EventEmitter } from "node:events";\n'],
     ["b.ts", 'import tty from "node:tty";\nimport http from "node:http";\n'],
-    ["c.ts", 'import vm from "vm";\nimport net from "node:net";\nimport { createSocket } from "node:dgram";\n'],
+    ["c.ts", 'import vm from "vm";\nimport { createServer } from "node:net";\nimport { createSocket } from "node:dgram";\n'],
   ]);
   const r = survey(dir);
   list(builtinsOf(r), [
@@ -928,7 +936,7 @@ test("the report lists each Node built-in with its files and what replaces it", 
     "dgram 1 UdpSocket false",
     "events 1 EventTarget and EventEmitter true",
     "http 1 node:http server shim true",
-    "net 1 TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream false",
+    "net 1 std:net, for isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream false",
     "vm 1",
   ], "the built-ins");
   const text = formatReport(r);
@@ -937,7 +945,7 @@ test("the report lists each Node built-in with its files and what replaces it", 
     "  dgram               1 file   in std: UdpSocket",
     "  http                1 file   planned: node:http server shim",
     "  vm                  1 file   nothing planned",
-    "  net                 1 file   in std: TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream",
+    "  net                 1 file   in std: std:net, for isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream",
   ]) assert(text.includes(line), `missing ${line} in:\n${text}`);
   const out = cli(["survey", dir, "--json"]).out;
   try {
@@ -1102,6 +1110,12 @@ test("a spread argument is a guided rewrite unless it spreads a name the file ty
     "}",
     "",
   ].join("\n"), ["spread: 1"]);
+});
+
+test("the app-directory packages port to std:cli's appDirs", () => {
+  const dir = project([["package.json", '{"dependencies":{"env-paths":"3","xdg-basedir":"5"}}']]);
+  list(described(depsOf(dir)), sorted(["env-paths: std std:cli's appDirs false", "xdg-basedir: std std:cli's appDirs false"]), "the dependencies");
+  done(dir);
 });
 
 test("--files lists the files waiting on nothing first, then by fewest blockers", () => {

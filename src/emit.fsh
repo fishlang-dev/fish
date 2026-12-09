@@ -78,6 +78,9 @@ export interface CodegenHost extends PrintHost {
   pads: Map<string, Pad>;
   handing: { v: string; type: Type }[];
   fixed: NodeMap<Expr, string>;
+  // The index expressions, by id, a counting loop's condition proves in bounds in the function
+  // being compiled, which are read with no check.
+  proven: Set<usize>;
   texts: Map<string, string>;
   bigConstants: Map<string, string>;
   cStrings: Map<string, string>;
@@ -110,6 +113,12 @@ export interface CodegenHost extends PrintHost {
   settlers: Map<string, [string, string]>;
   jsSite: Span | undefined;
   vtables: Map<string, string>;
+  // Each vtable's slots by its name, so a call through a Dyn whose vtable is known calls its slot.
+  vtableSlots: Map<string, string[]>;
+  // The value and vtable of the Dyn last boxed, and the vtable each `const` Dyn was declared with
+  // a value boxed in place, in the function being compiled.
+  boxed: { dyn: string; vtable: string } | undefined;
+  knownTables: Map<LocalId, string>;
   orders: Map<string, string>;
   sorts: Set<string>;
   foreign: Set<string>;

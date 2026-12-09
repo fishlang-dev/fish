@@ -355,6 +355,11 @@ export type Tables = {
   // Where each function `spawnBlocking` runs starts, which the closures made of it share: they
   // run on the blocking pool, where blocking is what they are for.
   blockingTasks: Set<usize>;
+  // The expression statements `void` discards the value of, which no `@mustUse` warns about.
+  discarded: NodeSet<Stmt>;
+  // Each binding declared where one of the same name from an outer scope is in reach, by where
+  // each is declared; only regions that opt in warn about them.
+  shadows: { name: string; at: usize; outer: usize }[];
   // The `parseArgs` calls whose config has been turned into the arguments std's port takes.
   parsedArgs: NodeSet<Expr>;
   // The calls that add a route to one of std's routers or mount one router in another, which
@@ -615,6 +620,8 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     sameValues: new NodeSet<Expr>(),
     blockingRuns: new NodeSet<Expr>(),
     blockingTasks: new Set<usize>(),
+    discarded: new NodeSet<Stmt>(),
+    shadows: [],
     parsedArgs: new NodeSet<Expr>(),
     routes: new NodeMap<Expr, Route>(),
     printed: new NodeSet<Expr>(),

@@ -225,10 +225,12 @@ export type ClassNode = Span & Id & {
   // What `@derive` gave it, which `JSON` reads, and `C` from `@c`, which lays it out as a C struct.
   derives?: string[];
   doc?: string;
+  // The marks the checker reads, as `marks` on a function says.
+  marks?: Expr[];
 };
 
 // A private name is a string starting with "#". A missing body is an overload signature.
-export type ClassMember = Span & Id & { modifiers: Modifier[]; decorators: Expr[]; doc?: string } & (
+export type ClassMember = Span & Id & { modifiers: Modifier[]; decorators: Expr[]; doc?: string; marks?: Expr[] } & (
   | { kind: "field"; name: PropertyName; optional: boolean; definite: boolean; type: TypeNode | undefined; init: Expr | undefined }
   | { kind: "method"; name: PropertyName; optional: boolean; generator: boolean; typeParams: TypeParam[];
       params: Param[]; returnType: TypeNode | undefined; throws?: TypeNode; body: Stmt[] | undefined; overloadNames?: string[]; signature?: true }
@@ -324,9 +326,15 @@ export type Func = Span & Id & {
   signature?: true;
   // `@blocking`: a call holds its thread until it returns, which an async function shouldn't do.
   blocking?: true;
+  // The LLVM attributes `@inline`, `@inline("always")`, `@inline("never")` and `@cold` ask for:
+  // `inlinehint`, `alwaysinline`, `noinline` and `cold`.
+  hints?: string[];
   // `@probe` on a `declare function`: a call fires the USDT tracepoint of its name.
   probe?: true;
   doc?: string;
+  // Decorators the checker reads rather than run as macros, as `@mustUse`, taken off `decorators`
+  // when compiling; formatting keeps them where they are written.
+  marks?: Expr[];
 };
 
 export type BinaryOp =
@@ -898,6 +906,69 @@ function isMark(d: Ref<Expr>, name: string): boolean {
   return d.kind === "ident" && d.name === name;
 }
 
+// The decorators the checker reads: `@mustUse`, or `@mustUse("note")`, `@allow("name", ...)` and
+// `@warn("name", ...)`.
+const MARKS = new Set(["mustUse", "allow", "warn"]);
+
+function markName(d: Ref<Expr>): string | undefined {
+  const callee: Ref<Expr> = d.kind === "call" ? d.callee : d;
+  return callee.kind === "ident" && MARKS.has(callee.name) ? callee.name : undefined;
+}
+
+// `decorators` split into the macros to run and the marks the checker reads, which are kept as
+// decorators when not compiling, so formatting prints them as written.
+/** @throws {CompileError} */
+export function splitMarks(c: Ref<Cursor>, decorators: Expr[]): { macros: Expr[]; marks: Expr[] | undefined } {
+  if (!c.docs || !decorators.some((d) => markName(d) !== undefined)) return { macros: decorators, marks: undefined };
+  let macros: Expr[] = [];
+  let marks: Expr[] = [];
+  let rest = decorators;
+  rest.reverse();
+  while (rest.length > 0) {
+    const d = rest.pop()!;
+    if (markName(d) === undefined) {
+      macros.push(d);
+      continue;
+    }
+    const name = markName(d)!;
+    const strings = d.kind !== "call" || d.args.every((a) => a.kind === "string");
+    if (name === "mustUse" && (!strings || (d.kind === "call" && d.args.length > 1))) throw new CompileError("E1104", `'@mustUse' takes at most a note, as in '@mustUse("why")'`, d.start, d.end);
+    if (name !== "mustUse" && (!strings || d.kind !== "call" || d.args.length === 0)) throw new CompileError("E1104", `'@${name}' takes the names of warnings as strings, as in '@${name}("unused")'`, d.start, d.end);
+    marks.push(d);
+  }
+  return { macros, marks };
+}
+
+// The note a mark gives, "" for none, or undefined when no mark of that name is among `marks`.
+export function markNote(marks: Ref<Expr[] | undefined>, name: string): string | undefined {
+  if (marks === undefined) return undefined;
+  for (const d of marks) {
+    if (markName(d) !== name) continue;
+    if (d.kind !== "call" || d.args.length !== 1) return "";
+    const note: Ref<Expr> = d.args[0]!;
+    return note.kind === "string" ? note.value : "";
+  }
+  return undefined;
+}
+
+function isHintMark(d: Ref<Expr>): boolean {
+  if (d.kind === "ident") return d.name === "inline" || d.name === "cold";
+  return d.kind === "call" && d.callee.kind === "ident" && d.callee.name === "inline";
+}
+
+// The LLVM attribute a decorator asks for when it is `@inline`, `@inline("always")`,
+// `@inline("never")` or `@cold`, which the compiler reads as `@blocking` is read, not as macros.
+/** @throws {CompileError} */
+function hintOf(d: Ref<Expr>): string | undefined {
+  if (d.kind === "ident") return d.name === "inline" ? "inlinehint" : d.name === "cold" ? "cold" : undefined;
+  if (d.kind !== "call" || d.callee.kind !== "ident" || d.callee.name !== "inline") return undefined;
+  const arg: Ref<Expr> | undefined = d.args.length === 1 ? d.args[0] : undefined;
+  const how = arg !== undefined && arg.kind === "string" ? arg.value : "";
+  if (how === "always") return "alwaysinline";
+  if (how === "never") return "noinline";
+  throw new CompileError("E1104", "'@inline' takes \"always\" or \"never\", or nothing for a hint the optimizer may pass over", d.start, d.end);
+}
+
 // A function, type alias, interface or enum after decorators, which Fish applies as macros
 // where TypeScript allows only classes.
 /** @throws {CompileError} */
@@ -906,7 +977,14 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
   // `@blocking` and `@probe` are no macros: the checker reads them, so they cost no macro round.
   const blocking = given.some((d) => isMark(d, "blocking"));
   const probe = given.some((d) => isMark(d, "probe"));
-  const decorators = given.filter((d) => !isMark(d, "blocking") && !isMark(d, "probe"));
+  let hints: string[] = [];
+  for (const d of given) {
+    const hint = hintOf(d);
+    if (hint === undefined) continue;
+    if (hints.includes(hint) || (hint !== "cold" && hints.some((h) => h !== "cold"))) throw new CompileError("E1104", "a function takes one '@inline' and one '@cold'", d.start, d.end);
+    hints.push(hint);
+  }
+  const { macros: decorators, marks } = splitMarks(c, given.filter((d) => !isMark(d, "blocking") && !isMark(d, "probe") && !isHintMark(d)));
   const foreign = c.at("declare") && isToken(next, "function");
   const at = c.at("function") || (c.at("async") && isToken(next, "function") && !next.newlineBefore) || (c.at("type") && next.kind === "ident")
     || c.at("interface") || c.at("enum") || (c.at("const") && isToken(next, "enum")) || foreign;
@@ -922,13 +1000,17 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
   }
   if (probe) throw new CompileError("E1104", "'@probe' marks a 'declare function', the tracepoint its calls fire, as in '@probe declare function requestDone(path: string, status: i64): void;'", start, s.end);
   if (blocking && s.kind !== "function") throw new CompileError("E1104", "'@blocking' marks a function", start, s.end);
+  if (marks !== undefined && s.kind !== "function") throw new CompileError("E1104", `'@${markName(marks[0]!)!}' marks a function, a method or a class`, marks[0]!.start, marks[0]!.end);
+  if (hints.length > 0 && (s.kind !== "function" || s.body === undefined)) throw new CompileError("E1104", "'@inline' and '@cold' mark a function with a body", start, s.end);
   const id = nextId(c.ids);
   // Each kind is written to on its own, which Fish needs to write a field of a union.
   if (s.kind === "function") {
     s.id = id;
     s.start = start;
     if (blocking) s.blocking = true;
+    if (hints.length > 0) s.hints = hints;
     s.decorators = decorators.length > 0 ? decorators : undefined;
+    if (marks !== undefined) s.marks = marks;
   } else if (s.kind === "typeAlias") {
     s.id = id;
     s.start = start;

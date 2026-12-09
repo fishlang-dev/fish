@@ -1,5 +1,6 @@
 import { bodyOf, type Arenas, type InstanceId, type LocalId, type Instance, type Body } from "./arenas.fsh";
 import type { Tables } from "./compilation.fsh";
+import type { Type } from "./typing.fsh";
 import { cancelHazards } from "./cancels.fsh";
 import { CompileError } from "./diag.fsh";
 import { isTrue } from "./flow.fsh";
@@ -28,7 +29,7 @@ export function markGenerated(generated: Mut<Tables["generated"]>, root: AnyNode
 // them; every other node an instance's `locals` holds is a use of one. `broken`, `continued` and
 // `exhaustive` are the checker's: the targets a `break` leaves, the loops a `continue` repeats and
 // the switches whose cases cover what they test.
-export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, required: (b: Ref<Body>) => boolean, broken: Ref<NodeSet<Stmt>>, continued: Ref<NodeSet<Stmt>>, exhaustive: Ref<NodeSet<Stmt>>): CompileError[] {
+export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, required: (b: Ref<Body>) => boolean, signed: (b: Ref<Body>) => boolean, mustUse: (t: Type) => string | undefined, broken: Ref<NodeSet<Stmt>>, continued: Ref<NodeSet<Stmt>>, exhaustive: Ref<NodeSet<Stmt>>): CompileError[] {
   let used = new Set<LocalId>();
   for (const id of compiled) {
     const i = tables.arenas.instanceOf(id);
@@ -75,6 +76,8 @@ export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, requi
   all = all.concat([...unreachable.values()]);
   all = all.concat(blockingCalls(tables, compiled));
   all = all.concat(deprecatedCalls(tables, compiled));
+  all = all.concat(unusedThrows(tables, compiled, signed));
+  all = all.concat(unusedResults(tables, compiled, mustUse));
   all = all.concat(rustBorrows(tables, compiled));
   all = all.concat(cancelHazards(tables, compiled));
   all.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
@@ -352,6 +355,62 @@ function deprecatedUse(tables: Ref<Tables>, callee: InstanceId, at: Span, out: M
   const { name, note } = b.deprecated;
   const message = `'${name}' is deprecated${note !== "" ? `: ${note}` : ""}`;
   out.set(at.start, new CompileError("W0006", message, at.start, at.end, { message: `'${name}' is marked deprecated here`, start: b.start, end: b.end }));
+}
+
+// Each `throws` clause, or JSDoc `@throws` tag, of a function no instance of which raises an error
+// to its caller. One `signed` says others must match keeps its clause: an export's, an interface
+// method's, an override's and an overridden method's, as Java's IDEs leave those alone.
+function unusedThrows(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, signed: (b: Ref<Body>) => boolean): CompileError[] {
+  // By where the clause is written, since a generic body's instances and a class's copies share it.
+  let found = new Map<usize, { name: string; at: Span; doc: boolean; raises: boolean }>();
+  for (const id of compiled) {
+    const i = tables.arenas.instanceOf(id);
+    const b = bodyOf(tables.arenas, i);
+    if (b.throws === undefined || inStd(tables, b.start) || tables.generated.has(b)) continue;
+    if (b.foreign === true || b.js !== undefined || b.rust !== undefined || b.comptime !== undefined || b.abstract === true || b.signature === true) continue;
+    if ((b.closure !== undefined && b.closure!.made === true) || signed(b)) continue;
+    const [start, end] = [b.throws!.start, b.throws!.end];
+    const seen = found.get(start);
+    const name = b.closure !== undefined && b.closure!.self === undefined ? "this closure" : `'${b.name}'`;
+    let entry = seen !== undefined ? seen : { name, at: { start, end }, doc: start < b.start, raises: false };
+    entry.raises = entry.raises || i.raises.size > 0;
+    found.set(start, entry);
+  }
+  let out: CompileError[] = [];
+  for (const e of found.values()) {
+    if (e.raises) continue;
+    const fix = e.doc ? "remove the '@throws' tag" : "remove the 'throws' clause";
+    out.push(new CompileError("W0007", `${e.name} declares that it throws, but nothing in it can throw; ${fix}`, e.at.start, e.at.end));
+  }
+  return out;
+}
+
+// Each expression statement whose call, `new` or awaited call gives what `@mustUse` marks, as a
+// function, method or class, and drops it. `void` before it drops it on purpose, as in TypeScript.
+function unusedResults(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, mustUse: (t: Type) => string | undefined): CompileError[] {
+  let out = new Map<usize, CompileError>();
+  for (const id of compiled) {
+    const i = tables.arenas.instanceOf(id);
+    const b = bodyOf(tables.arenas, i);
+    if (inStd(tables, b.start) || tables.generated.has(b)) continue;
+    walk({ of: "stmts", node: b.body }, (n) => {
+      if (n.of !== "stmt" || n.node.kind !== "expr" || tables.discarded.has(n.node) || tables.generated.has(n.node)) return;
+      const awaited = n.node.expr.kind === "unary" && n.node.expr.op === "await";
+      const e: Ref<Expr> = n.node.expr.kind === "unary" && n.node.expr.op === "await" ? n.node.expr.operand : n.node.expr;
+      if (e.kind !== "call" && e.kind !== "new") return;
+      // A closure's calls are its own instance's, looked into on their own.
+      const callee = tables.arenas.instanceOf(i.calls.get(e));
+      if (callee === undefined) return;
+      const called = bodyOf(tables.arenas, callee);
+      const gives = awaited ? callee.returns : i.types.get(e) ?? callee.returns;
+      const typeNote = mustUse(gives);
+      const note = called.mustUse ?? typeNote;
+      if (note === undefined) return;
+      const what = called.mustUse !== undefined ? `the result of '${called.name}'` : e.kind === "new" ? `this new '${tables.typing.show(gives)}'` : `the '${tables.typing.show(gives)}' '${called.name}' gives`;
+      out.set(e.start, new CompileError("W0008", `${what} is dropped, but '@mustUse' says to use it${note !== "" ? `: ${note}` : ""}; use it, or write 'void' before the call to drop it on purpose`, e.start, e.end));
+    });
+  }
+  return [...out.values()];
 }
 
 // A parameter typed like Rust's `&T`: TypeScript reads the leading '&' as an intersection of one

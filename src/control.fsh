@@ -256,6 +256,12 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           const lowered = this.nullishAssign(s, s.expr);
           return this.host.statement(lowered);
         }
+        // `void f();` runs f and drops what it gives, as a statement of f's call would, on purpose.
+        if (s.expr.kind === "unary" && s.expr.op === "void") {
+          const run = this.host.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "expr", expr: cloneExpr(s.expr.operand), start: s.start, end: s.end });
+          this.host.cx.tables.discarded.addId(run.id);
+          return this.host.statement(run);
+        }
         this.host.state.whole = s.expr.id;
         // `yield* g` gives each value `g` gives, as `for (const % of g) yield %;` does.
         if (s.expr.kind === "yield" && s.expr.delegate && this.host.state.generatorType !== undefined && s.expr.value !== undefined) {
@@ -365,7 +371,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         // So does a regex given as a 'RegExp', which keeps its pattern's captures.
         const describes = annotated !== undefined && ((kindOf(this.host.cx.tables.typing, annotated) === "interface") || (annotated === ANY_REGEX && s.keyword === "const"));
         // A `using` binding is lent as a `Mut` and changed through its methods, as a `let` is.
-        this.host.declare(d.target.name, annotated !== undefined && !describes ? annotated : widened, s.keyword === "let" || isUsing(s.keyword), false, { ...s }, s.keyword === "const" && s.declarations.length === 1 ? s.start : undefined);
+        this.host.declare(d.target.name, annotated !== undefined && !describes ? annotated : widened, s.keyword === "let" || isUsing(s.keyword), false, { ...s }, s.keyword === "const" && s.declarations.length === 1 ? s.start : undefined, undefined);
         if (isUsing(s.keyword)) this.host.usingBound(s, d.target.name, d.init);
         const candidate = this.host.locals().get(s);
         if (s.keyword === "let" && annotated === undefined && type === "i64" && this.exprs().literalOnly(d.init, false)) this.host.cx.candidates.set(candidate!, cloneDeclarator(d));
@@ -443,7 +449,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         // A generic function lifted from here in an earlier check of this body.
         const lifted = this.host.cx.tables.liftedFunctions.get(s);
         if (lifted !== undefined) {
-          this.host.declare(lifted.name, "void", false, false, { ...s }, undefined);
+          this.host.declare(lifted.name, "void", false, false, { ...s }, undefined, undefined);
           const declared = this.host.locals().get(s)!;
           this.host.cx.tables.arenas.localMut(declared).generic = this.host.cx.byName.get(lifted.symbol)!;
         }
@@ -518,7 +524,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           this.host.pushScope(new Map<string, LocalId>());
           const callType = call !== undefined ? this.host.types().get(call) : undefined;
           const yields = callType !== undefined ? this.host.cx.tables.typing.yieldsOf(callType)! : element;
-          this.host.declare(d.target.name, yields, left.keyword === "let", false, { ...left }, undefined);
+          this.host.declare(d.target.name, yields, left.keyword === "let", false, { ...left }, undefined, undefined);
           this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
           this.host.scoped(s.id, "body", s.body);
           this.host.leaveTarget();
@@ -526,10 +532,11 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           return undefined;
         }
         const o = recOf(this.host.cx.tables.typing, object);
-        // std's ServerWebSocket gives the messages its client sends.
-        if (s.await && o?.kind === "class" && o.name === "ServerWebSocket" && new Registry<X>(this.host.cx).classOf(object as ClassType).node.start >= STD_BASE) {
+        // std's ServerWebSocket gives the messages its client sends, its WebSocket those the
+        // server sends, and its EventSource the events a server streams.
+        if (s.await && o?.kind === "class" && (o.name === "ServerWebSocket" || o.name === "WebSocket" || o.name === "EventSource") && new Registry<X>(this.host.cx).classOf(object as ClassType).node.start >= STD_BASE) {
           const at = { start: s.right.start, end: s.right.end };
-          const callee: Expr = { id: nextId(this.host.cx.tables.ids), kind: "member", object: cloneExpr(s.right), name: "__wsMessages", optional: false, ...at };
+          const callee: Expr = { id: nextId(this.host.cx.tables.ids), kind: "member", object: cloneExpr(s.right), name: o.name === "EventSource" ? "__sseEvents" : "__wsMessages", optional: false, ...at };
           const callId = nextId(this.host.cx.tables.ids);
           const messages = this.host.cx.tables.rewrites.replaceStmt(s, { ...s, right: { id: callId, kind: "call", callee, typeArgs: [], args: [], optional: false, ...at } });
           return this.host.statement(messages);
@@ -565,7 +572,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         if (stringLike(this.host.cx.tables.typing, object)) {
           if (through !== "string") this.host.coercions().set(s.right, "string");
           this.host.pushScope(new Map<string, LocalId>());
-          this.host.declare(d.target.name, "string", left.keyword === "let", false, { ...left }, undefined);
+          this.host.declare(d.target.name, "string", left.keyword === "let", false, { ...left }, undefined, undefined);
           this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
           this.host.scoped(s.id, "body", s.body);
           this.host.leaveTarget();
@@ -580,7 +587,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           const error = this.host.cx.tables.typing.generatorThrows(object);
           if (error !== undefined) this.host.raise(s.right, error, "this generator");
           this.host.pushScope(new Map<string, LocalId>());
-          this.host.declare(d.target.name, yields, left.keyword === "let", false, { ...left }, undefined);
+          this.host.declare(d.target.name, yields, left.keyword === "let", false, { ...left }, undefined, undefined);
           this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
           this.host.scoped(s.id, "body", s.body);
           this.host.leaveTarget();
@@ -592,7 +599,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           this.host.pushScope(new Map<string, LocalId>());
           const elementType = o.element;
           const lentElement = this.host.lentElement(elementType);
-          this.host.declare(d.target.name, lentElement, left.keyword === "let", false, { ...left }, undefined);
+          this.host.declare(d.target.name, lentElement, left.keyword === "let", false, { ...left }, undefined, undefined);
           this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
           this.host.scoped(s.id, "body", s.body);
           this.host.leaveTarget();
@@ -611,7 +618,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           const lentKey = this.host.lentElement(keyType);
           const lentValue = isSet ? lentKey : this.host.lentElement(valueType);
           const entry = isSet ? lentKey : this.host.cx.tables.typing.tupleType([lentKey, lentValue]);
-          this.host.declare(d.target.name, entry, left.keyword === "let", false, { ...left }, undefined);
+          this.host.declare(d.target.name, entry, left.keyword === "let", false, { ...left }, undefined, undefined);
           this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
           this.host.scoped(s.id, "body", s.body);
           this.host.leaveTarget();
@@ -628,7 +635,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         this.host.pushScope(new Map<string, LocalId>());
         const elementType = o.element;
         const lentElement = s.mutable === true ? this.host.cx.tables.typing.refType(elementType, true) : this.host.lentElement(elementType);
-        this.host.declare(d.target.name, lentElement, left.keyword === "let", false, { ...left }, undefined);
+        this.host.declare(d.target.name, lentElement, left.keyword === "let", false, { ...left }, undefined, undefined);
         this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
         this.host.scoped(s.id, "body", s.body);
         this.host.leaveTarget();
@@ -801,7 +808,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         this.host.pushScope(new Map<string, LocalId>());
         if (s.param !== undefined) {
           if (s.param.kind !== "ident") throw unsupported("destructuring patterns", s.param);
-          this.host.declare(s.param.name, caught, true, false, { ...s }, undefined);
+          this.host.declare(s.param.name, caught, true, false, { ...s }, undefined, s.param.start);
         }
         this.host.statements(s.id, "handler", s.handler!, false);
         this.host.popScope();
@@ -814,6 +821,17 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         return undefined;
       }
       case "return": {
+        // `return void f();` runs f, drops what it gives on purpose, and returns nothing.
+        if (s.value !== undefined && s.value.kind === "unary" && s.value.op === "void") {
+          const { start, end } = s.value;
+          const run: Stmt = { id: nextId(this.host.cx.tables.ids), kind: "expr", expr: cloneExpr(s.value.operand), start, end };
+          this.host.cx.tables.discarded.addId(run.id);
+          const declared = this.host.state.declared;
+          const nothing: Expr | undefined = declared === undefined || declared === "void" ? undefined : { id: nextId(this.host.cx.tables.ids), kind: "ident", name: "undefined", start, end };
+          const back: Stmt = { id: nextId(this.host.cx.tables.ids), kind: "return", value: nothing, start: s.start, end: s.end };
+          const block = this.host.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "block", body: [run, back], start: s.start, end: s.end });
+          return this.host.statement(block);
+        }
         // A `return` in a match arm gives the arm its value, and never leaves the function.
         const armAt = this.host.state.targets.findLastIndex((t) => t.kind === "arm");
         if (this.host.state.floors.length > 0 && (armAt < 0 || armAt < (this.host.state.floors.at(-1)! as i64))) {
@@ -910,7 +928,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     const error = this.host.cx.tables.typing.generatorThrows(object);
     if ((error !== undefined)) this.host.raise(s.right, error, "this generator");
     this.host.pushScope(new Map<string, LocalId>());
-    this.host.declare(name, yields ?? channel!, mutable, false, cloneStmt(s.left as Stmt), undefined);
+    this.host.declare(name, yields ?? channel!, mutable, false, cloneStmt(s.left as Stmt), undefined, undefined);
     this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
     this.host.scoped(s.id, "body", s.body);
     this.host.leaveTarget();

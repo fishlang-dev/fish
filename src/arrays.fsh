@@ -1308,7 +1308,7 @@ export class Arrays<H extends CodegenHost> {
     }
     const [data, length, at] = [this.host.temp(), this.host.temp(), this.host.temp()];
     this.host.emit(`${length} = extractvalue ${ARRAY} ${array}, 1`);
-    this.host.bounds(length, index, { start: e.start, end: e.end }, (this.host.tables.restStarts.get(e.object) ?? 0) as i64);
+    if (!this.host.proven.has(e.id)) this.host.bounds(length, index, { start: e.start, end: e.end }, (this.host.tables.restStarts.get(e.object) ?? 0) as i64);
     this.host.emit(`${data} = extractvalue ${ARRAY} ${array}, 0`);
     this.host.emit(`${at} = getelementptr ${this.host.llvm(this.host.tables.typing.rec(type).element)}, ptr ${data}, i64 ${index}`);
     return at;

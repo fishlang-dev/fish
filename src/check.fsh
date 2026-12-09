@@ -1,6 +1,6 @@
 import { memberKey, type Replaced } from "./edits.fsh";
 import { didYouMean } from "./suggest.fsh";
-import { cloneBody, cloneSignature, declareClass, inherited, instanceCopy, isLifetime, shownName } from "./classes.fsh";
+import { cloneBody, cloneSignature, declareClass, inherited, inheritedId, instanceCopy, isLifetime, shownName, staticBlockConst, staticBlocks } from "./classes.fsh";
 import { crossingOf, rustClassOf } from "./rust.fsh";
 import { fileEnd, fileStart, newDeclarations, newTables, timingEnd, tookNotes, timingStart, type Compilation, type Declarations, type Tables, type Value } from "./compilation.fsh";
 import { copyNames, CompileError, compileErrors, named, withFixes, type Fix } from "./diag.fsh";
@@ -9,6 +9,8 @@ import { STD_BASE, STD_INTERNAL } from "./std.fsh";
 import { FILE_SPAN, stdModuleAt } from "./program.fsh";
 import { comptimeArgument, comptimeBody, stringsType, untagged } from "./comptime.fsh";
 import type { ClassMember, ClassNode, Declarator, Expr, Func as Declared, Id, ObjectProp, Param, Pattern, PropertyName, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
+import { markNote } from "./parser.fsh";
+import { allowsOf, commentOptIns, commentSuppressions, optedIn, RULES, suppressed } from "./suppress.fsh";
 import { lowerPattern } from "./match.fsh";
 import { inferable, inferModes, lendable, modesText, plainParam, slotKey, type Candidate, type Mode, type Slot } from "./ownership.fsh";
 import { nextId, NodeMap, NodeSet, walk, walkWhile, type AnyNode, type Site, holdsNode } from "./nodes.fsh";
@@ -24,7 +26,7 @@ import { openParam, perInstance, PER_INSTANCE } from "./typefns.fsh";
 import { lowerDefaults, writtenName } from "./defaults.fsh";
 import { ASYNC_DISPOSE, cEnumMembers, DISPOSE, GIVEN_ERROR, GIVEN_RETURN, idOf, TypeSet, TypeMap, type InterfaceType, type ObjectType, type FutureType, type Field, type GeneratorType, isInteger, isNumeric, type ClassType, type ClosureType, type FunctionType, type Integer, type RefType, type Type, type Typing, type VariantType, type Bound, type LiteralType } from "./typing.fsh";
 import { unsupported, unsupportedDeclaration } from "./unsupported.fsh";
-import { hoistLocals, OBJECT_CLASS } from "./locals.fsh";
+import { hoistLocals, lowerClassExpressions, OBJECT_CLASS } from "./locals.fsh";
 import { localKeys, lowerKeysWith } from "./keys.fsh";
 import { lowerOverloads } from "./overloads.fsh";
 import { checkMoves, type Origin } from "./moves.fsh";
@@ -393,6 +395,9 @@ function typedBy(arrow: Extract<Expr, { kind: "arrow" }>, fn: Signature | undefi
   return { ...arrow, params, returnType: arrow.returnType ?? fn.returns, throws: arrow.throws ?? fn.throws };
 }
 
+// A name a program could have written, which is not one starting `_` to say it is meant to be.
+const SHADOWABLE = /^[A-Za-z$][\w$]*$/;
+
 const MEMBERS = new Set(["field", "method", "constructor", "get", "set", "index", "staticBlock"]);
 
 // A macro takes the declaration it is applied to, and no type parameters.
@@ -545,7 +550,9 @@ function privateMember(m: Ref<ClassMember>): boolean {
 // which can make `main` async.
 /** @throws {CompileError} */
 export function loweredFile(tables: Mut<Tables>, given: Stmt[], library: boolean): { statements: Stmt[]; fallback: string | undefined } {
-  let written = lowerOverloads(tables.ids, given);
+  let written = given;
+  lowerClassExpressions(written);
+  written = lowerOverloads(tables.ids, written);
   if (holdsNode({ of: "stmts", node: written }, (n) => (n.of === "expr" && n.node.kind === "ident" && TIMER_GLOBALS.has(n.node.name)) || (n.of === "classMember" && privateMember(n.node)) || (n.of === "expr" && n.node.kind === "member" && typeof n.node.name === "string" && n.node.name.startsWith("#")))) return { statements: [], fallback: "the file uses a timer or a private name" };
   if (tables.timerMains.size > 0 && !library) return { statements: [], fallback: "the program's main runs timers" };
   localKeys(written);
@@ -635,6 +642,20 @@ function declareTop(tables: Mut<Tables>, program: Ref<Stmt[]>, decls: Mut<Declar
           const giving: Stmt = { id: nextId(tables.ids), kind: "return", value: f.init, start, end };
           const made: Func & { comptime: "const"; owner: ClassType } = { id: nextId(tables.ids), kind: "function", async: false, generator: false, macro: false, typeParams: [], params: [], name: `const ${s.name}.${f.name}`, returnType: f.type, body: [giving], start: f.start, end: f.end, comptime: "const", owner: type };
           top.funcs.push(addBodyTo(tables, made));
+        }
+        // The static blocks run once while compiling, as a `comptime { }` block does, giving the
+        // fields they assign as one const the fields read.
+        const blocks = staticBlocks(tables.ids, s, s.name);
+        if (blocks !== undefined) {
+          const gives = blocks.gives;
+          const name = gives ? `const ${staticBlockConst(s.name)}` : `comptime ${s.start}`;
+          if (gives) {
+            const made: Func & { comptime: "const"; owner: ClassType } = { id: nextId(tables.ids), kind: "function", async: false, generator: false, macro: false, typeParams: [], params: [], name, returnType: undefined, body: blocks.body, start: s.start, end: s.end, comptime: "const", owner: type };
+            top.funcs.push(addBodyTo(tables, made));
+          } else {
+            const made: Func & { comptime: "block"; owner: ClassType } = { id: nextId(tables.ids), kind: "function", async: false, generator: false, macro: false, typeParams: [], params: [], name, returnType: undefined, body: blocks.body, start: s.start, end: s.end, comptime: "block", owner: type };
+            top.funcs.push(addBodyTo(tables, made));
+          }
         }
         continue;
       }
@@ -810,9 +831,11 @@ function clearRequired(tables: Mut<Tables>, id: ClassId): void {
 
 function addBodyTo(tables: Mut<Tables>, f: Func): BodyId {
   const deprecated = deprecation(f.name, f.doc);
+  const mustUse = markNote(f.marks, "mustUse");
   const unstable = unstability(f.name, f.doc);
   let body = tables.arenas.addBody(f);
   if (deprecated !== undefined) body.deprecated = deprecated;
+  if (mustUse !== undefined) body.mustUse = mustUse;
   if (unstable !== undefined) body.unstable = unstable;
   return body.bodyId;
 }
@@ -2150,17 +2173,33 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     let signed = new Set<string>();
     for (const x of this.decls.interfaces.values()) for (const m of x.members) if (m.kind === "method" && typeof m.name === "string") signed.add(m.name);
     let required = new Set<BodyId>();
+    // What a method an override replaces throws is the override's to match too.
+    let overridden = new Set<BodyId>();
     for (const id of compiledIds) {
       const b = cloneSignature(bodyOf(this.tables.arenas, this.tables.arenas.instanceOf(id)));
       if (this.requiredBody(b, signed)) required.add(b.bodyId);
+      const baseId = b.owner !== undefined ? this.registry().classOf(b.owner!).base : undefined;
+      const base = baseId !== undefined ? this.tables.arenas.classOf(baseId) : undefined;
+      const over = base !== undefined ? inheritedId(this.tables.arenas, base, "methods", b.name.slice(b.name.lastIndexOf(".") + 1)) : undefined;
+      if (over !== undefined) overridden.add(over);
     }
     this.settleGenerators(compiledIds);
     this.tables.typing.closeUnknown();
     this.unknownJson();
     this.tables.typing.layOutForCodegen();
     refuseUnstable(this.tables, compiledIds);
-    let found = warnings(this.tables, compiledIds, (b) => required.has(b.bodyId), this.broken, this.continued, this.exhaustive);
+    // The classes `@mustUse` marks, a dropped value of which warns.
+    let mustUse = new TypeMap<Type, string>();
+    for (let k: usize = 1; k <= this.tables.arenas.classCount(); k++) {
+      const info = this.tables.arenas.classOf(k as ClassId);
+      const note = markNote(info.node.marks, "mustUse");
+      if (note !== undefined) mustUse.set(info.type, note);
+    }
+    let found = warnings(this.tables, compiledIds, (b) => required.has(b.bodyId), (b) => required.has(b.bodyId) || overridden.has(b.bodyId) || (b.copyOf !== undefined && overridden.has(b.copyOf!)), (t) => mustUse.get(t), this.broken, this.continued, this.exhaustive);
     if (this.tables.editionWarnings !== undefined) for (const w of this.tables.editionWarnings!) found.push(w.clone());
+    let shadows = this.shadowWarnings();
+    while (shadows.length > 0) found.push(shadows.pop()!);
+    found = this.unsuppressed(found);
     tookNotes(this.tables, found);
     return { instances: compiledIds, warnings: found };
   }
@@ -2299,6 +2338,53 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
 
   // A body whose parameters are kept even when unused: an export, an accessor, a signature, or a
   // method an interface or a base class names.
+  // The warnings no `// fish-ignore-next-line` comment or `@allow` turns off, then one for each name
+  // a suppression gives that turned nothing off. A `fishc lint` rule's id is the lint's to judge.
+  private unsuppressed(this: Ref<this>, found: CompileError[]): CompileError[] {
+    let sups = allowsOf(this.program, "allow");
+    for (const f of this.tables.files) {
+      if (f.std) continue;
+      let found = commentSuppressions(f.src, f.base);
+      while (found.length > 0) sups.push(found.pop()!);
+    }
+    if (sups.length === 0) return found;
+    const { kept, unused } = suppressed(found, (w) => w.code, sups, (n) => !RULES.includes(n));
+    return [...kept, ...unused];
+  }
+
+  // W0010 for each binding shadowing an outer one of the same name, where the program turned it on.
+  private shadowWarnings(this: Ref<this>): CompileError[] {
+    let regions = allowsOf(this.program, "warn");
+    for (const f of this.tables.files) {
+      if (f.std) continue;
+      let found = commentOptIns(f.src, f.base);
+      while (found.length > 0) regions.push(found.pop()!);
+    }
+    let out: CompileError[] = [];
+    if (regions.length === 0) return out;
+    // A generic body is checked once per instance, so the same binding can be met more than once.
+    let seen = new Set<usize>();
+    for (const s of this.tables.shadows) {
+      if (seen.has(s.at) || !optedIn(regions, "W0010", s.at)) continue;
+      seen.add(s.at);
+      const at = this.nameAt(s.name, s.at);
+      const outer = this.nameAt(s.name, s.outer);
+      out.push(new CompileError("W0010", `'${s.name}' shadows a binding of the same name from an outer scope; rename one of them`, at, at + s.name.length, { message: `the outer '${s.name}' is declared here`, start: outer, end: outer + s.name.length }));
+    }
+    return out;
+  }
+
+  // Where `name` is first written as a word from `from`, the start of the declaration naming it.
+  private nameAt(this: Ref<this>, name: string, from: usize): usize {
+    for (const f of this.tables.files) {
+      if (from < f.base || from >= f.base + f.src.length) continue;
+      let i = f.src.indexOf(name, (from - f.base) as i64);
+      while (i >= 0 && (isWordChar(f.src, i - 1) || isWordChar(f.src, i + (name.length as i64)))) i = f.src.indexOf(name, i + 1);
+      return i < 0 ? from : f.base + (i as usize);
+    }
+    return from;
+  }
+
   /** @throws {CompileError} */
   private requiredBody(this: Mut<this>, b: Ref<Body>, signed: Ref<Set<string>>): boolean {
     if (b.exported === true || b.accessor === true || b.signature === true) return true;
@@ -4158,7 +4244,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       const type = this.state.params[i]!;
       // A group closure's group stays the one it was called with: its tasks' errors are laid
       // out as that group's await throws them.
-      this.declare(paramName(p), type, !this.cx.tables.typing.holdsRef(type) && !this.st.grouping, true, { ...p });
+      this.declare(paramName(p), type, !this.cx.tables.typing.holdsRef(type) && !this.st.grouping, true, { ...p }, undefined, undefined);
       if (assignsOwn(this.f().body, paramName(p))) {
         const id = this.locals().get(p)!;
         this.state.assignedParams.add(id);
@@ -4471,7 +4557,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
 
   /** @throws {CompileError} */
   bind(this: Mut<this>, name: string, type: Type, node: Ref<Expr>): LocalId {
-    this.declare(name, type, false, false, cloneExpr(node));
+    this.declare(name, type, false, false, cloneExpr(node), undefined, undefined);
     return this.locals().get(node)!;
   }
 
@@ -5170,7 +5256,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     if (this.cx.isInterface(type)) throw new CompileError("E0406", `'${name}' needs its value where it is declared, since an interface describes a value of some concrete type`, d.start, d.end);
     const r = this.cx.recOf(type);
     if (r?.kind === "function" && r.generic !== undefined) throw new CompileError("E0406", `'${name}' needs its value where it is declared, since a generic function type describes the generic function it holds`, d.start, d.end);
-    this.declare(name, type, true, false, cloneStmt(s));
+    this.declare(name, type, true, false, cloneStmt(s), undefined, undefined);
     return undefined;
   }
 
@@ -5498,10 +5584,18 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   }
 
   /** @throws {CompileError} */
-  declare(this: Mut<this>, name: string, type: Type, mutable: boolean, param: boolean, node: Stmt | Param | Expr, constAt?: usize): void {
+  declare(this: Mut<this>, name: string, type: Type, mutable: boolean, param: boolean, node: Stmt | Param | Expr, constAt: usize | undefined, at: usize | undefined): void {
     // A destructuring's own variable, named for its pattern, may repeat; nothing names it.
     if (this.innerScope().has(name) && !name.startsWith("[") && !name.startsWith("{")) throw new CompileError("E0402", `cannot redeclare '${name}' in the same scope`, node.start, node.end);
-    const localId = this.cx.tables.arenas.addLocal({ name, type, mutable, param, id: this.cx.nextLocal++, constAt }).localId;
+    const where = at ?? node.start;
+    const outer = this.peek(name);
+    // A lowering's copy of a binding is declared where the binding is, and names a compiler made up
+    // aren't identifiers.
+    if (outer !== undefined && SHADOWABLE.test(name)) {
+      const outerAt = this.cx.localOf(outer).at;
+      if (outerAt !== undefined && outerAt !== where) this.cx.tables.shadows.push({ name, at: where, outer: outerAt });
+    }
+    const localId = this.cx.tables.arenas.addLocal({ name, type, mutable, param, id: this.cx.nextLocal++, constAt, at: where }).localId;
     const depth = this.scopeList().length;
     this.state.depths.set(localId, depth);
     this.innerScope().set(name, localId);
@@ -6354,4 +6448,9 @@ function closureRoot(arenas: Ref<Arenas>, i: InstanceId): InstanceId {
 // and what an instance spells to that set. The first two hold no `;`, so no two keys collide.
 function lenderKey(body: BodyId, spelled: string, key: string): string {
   return `${body};${spelled};${key}`;
+}
+
+function isWordChar(src: string, i: i64): boolean {
+  if (i < 0 || i >= (src.length as i64)) return false;
+  return /[\w$]/.test(src[i as usize]!);
 }

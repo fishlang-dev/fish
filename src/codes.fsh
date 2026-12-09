@@ -976,6 +976,123 @@ function main() {
 }`,
     },
   },
+  W0010: {
+    title: "a binding shadowing an outer one",
+    long: {
+      text: `A binding is declared with the name of one from an outer scope that is still in reach, so the
+inner one hides it until its scope ends. It warns only where the program turns it on: a
+'// fish-warn shadow' comment turns it on for the rest of the file, and '@warn("shadow")' on a
+function, a method or a class for the whole declaration. A name starting with '_' never warns.
+It is a warning, so the program still builds.
+
+ESLint's 'no-shadow' and Clippy's 'shadow_unrelated' are the same lint.
+
+To fix it, rename one of the two.`,
+      example: `// fish-warn shadow
+function main() {
+  const total = 3;
+  for (let i = 0; i < 2; i++) {
+    const total = i * 2;
+    console.log(total);
+  }
+  console.log(total);
+}`,
+      fixed: `// fish-warn shadow
+function main() {
+  const total = 3;
+  for (let i = 0; i < 2; i++) {
+    const doubled = i * 2;
+    console.log(doubled);
+  }
+  console.log(total);
+}`,
+    },
+  },
+  W0009: {
+    title: "a suppression that turns nothing off",
+    long: {
+      text: `A '// fish-ignore-next-line <name>' comment, which turns a warning off on the line after it, or an
+'@allow("<name>")' on a function, a method or a class, which turns it off in the whole declaration,
+names a warning that isn't given there, or a name that is no warning or 'fishc lint' rule. A
+warning is named as 'unused', 'unreachable', 'blocking', 'rc-cycle', 'deprecated',
+'unused-throws' or 'must-use', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
+warning, so the program still builds.
+
+ESLint reports the same with '--report-unused-disable-directives'.
+
+To fix it, remove the suppression, or the name it no longer needs.`,
+      example: `function main() {
+  // fish-ignore-next-line unused
+  console.log(1);
+}`,
+      fixed: `function main() {
+  console.log(1);
+}`,
+    },
+  },
+  W0008: {
+    title: "a dropped value '@mustUse' marks",
+    long: {
+      text: `A call's result is dropped, as a statement of its own, when '@mustUse' marks the function or
+method called, or the class of what it gives. The mark's note, as in '@mustUse("check the
+status")', says why it matters. It is a warning, so the program still builds.
+
+Rust's '#[must_use]' is the same mark.
+
+To fix it, use the result, or write 'void' before the call to drop it on purpose.`,
+      example: `@mustUse("it doesn't change n")
+function doubled(n: i64): i64 {
+  return n * 2;
+}
+
+function main() {
+  let n = 3;
+  doubled(n);
+  console.log(n);
+}`,
+      fixed: `@mustUse("it doesn't change n")
+function doubled(n: i64): i64 {
+  return n * 2;
+}
+
+function main() {
+  let n = 3;
+  n = doubled(n);
+  console.log(n);
+}`,
+    },
+  },
+  W0007: {
+    title: "a throws clause nothing in the function can throw",
+    long: {
+      text: `A function or method declares what it throws, with a 'throws' clause or a JSDoc '@throws' tag,
+but no 'throw' in it and no call it makes can raise an error to its caller. Every caller still has to
+catch or pass on an error that never comes. It is a warning, so the program still builds.
+
+A clause others must match is left alone: an exported function's, an interface method's, an
+override's and that of a method an override replaces.
+
+To fix it, remove the clause.`,
+      example: `function half(n: i64): i64 throws string {
+  return n / 2;
+}
+
+function main() {
+  try {
+    console.log(half(4));
+  } catch {
+    console.log("unreached");
+  }
+}`,
+      fixed: `function half(n: i64): i64 {
+  return n / 2;
+}
+
+function main() {
+  console.log(half(4));
+}`,
+    },
+  },
   W0004: {
     title: "a blocking call in an async function",
     long: {

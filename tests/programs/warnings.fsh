@@ -233,3 +233,209 @@ function main() {
   console.log(kept(2));
 }
 
+// case: warn_unused_throws
+// expect: 2 3 4 5 6
+// expect: caught bad
+// warning: warn_unused_throws.fsh:7:35: warning[W0007]: 'half' declares that it throws, but nothing in it can throw; remove the 'throws' clause
+// warning: warn_unused_throws.fsh:10:14: warning[W0007]: 'twice' declares that it throws, but nothing in it can throw; remove the '@throws' tag
+// warning: warn_unused_throws.fsh:20:21: warning[W0007]: 'Box.get' declares that it throws, but nothing in it can throw; remove the 'throws' clause
+// A function that throws, calls what throws, or rethrows from a catch keeps its clause.
+function half(n: i64): i64 throws string {
+  return n / 2;
+}
+/** @throws {string} */
+function twice(n: i64): i64 {
+  return n * 2;
+}
+class Box {
+  constructor(public v: i64) {}
+  get2(): i64 throws string {
+    if (this.v < 0) throw "negative";
+    return this.v;
+  }
+  get(): i64 throws string {
+    return this.v;
+  }
+}
+function check(n: i64): i64 throws string {
+  if (n > 9) throw "bad";
+  return n;
+}
+function viaCall(n: i64): i64 throws string {
+  return check(n) + 1;
+}
+function rethrows(n: i64): i64 throws string {
+  try {
+    return check(n);
+  } catch (e) {
+    throw e;
+  }
+}
+function main() {
+  try {
+    console.log(half(4), new Box(3).get(), viaCall(3), new Box(5).get2(), rethrows(6) + twice(0));
+    console.log(rethrows(10));
+  } catch (e) {
+    console.log("caught", e);
+  }
+}
+// case: warn_unused_throws_signatures_exempt
+// expect: 1 2 3
+// An exported function's, an interface method's, an override's and an overridden method's clause
+// is a signature others match, so none warns.
+interface Source {
+  read(): i64 throws string;
+}
+class Fixed implements Source {
+  read(): i64 throws string {
+    return 1;
+  }
+}
+class Base {
+  next(): i64 throws string {
+    return 2;
+  }
+}
+class Derived extends Base {
+  override next(): i64 throws string {
+    return 3;
+  }
+}
+export function api(): i64 throws string {
+  return 0;
+}
+function main() {
+  try {
+    const s: Source = new Fixed();
+    console.log(s.read(), new Base().next(), new Derived().next() + api());
+  } catch {
+    console.log("unreached");
+  }
+}
+// case: warn_must_use
+// expect: 5
+// expect: kept
+// warning: warn_must_use.fsh:25:3: warning[W0008]: the result of 'checked' is dropped, but '@mustUse' says to use it: a failed check is only in the result
+// warning: warn_must_use.fsh:26:3: warning[W0008]: the result of 'Counter.next' is dropped, but '@mustUse' says to use it
+// warning: warn_must_use.fsh:27:3: warning[W0008]: the 'Token' 'issue' gives is dropped, but '@mustUse' says to use it: a token unused is a leak
+// warning: warn_must_use.fsh:28:3: warning[W0008]: this new 'Token' is dropped, but '@mustUse' says to use it: a token unused is a leak
+// A used result, and one 'void' drops on purpose, warn of nothing.
+@mustUse("a failed check is only in the result")
+function checked(n: i64): boolean {
+  return n > 0;
+}
+class Counter {
+  n: i64 = 2;
+  @mustUse
+  next(this: Mut<this>): i64 {
+    this.n++;
+    return this.n;
+  }
+}
+@mustUse("a token unused is a leak")
+class Token {}
+function issue(): Token { return new Token(); }
+function main() {
+  let c = new Counter();
+  checked(1);
+  c.next();
+  issue();
+  new Token();
+  void checked(2);
+  void c.next();
+  console.log(c.next());
+  if (checked(c.next())) console.log("kept");
+}
+// case: must_use_marks_functions_and_classes
+// error: '@mustUse' marks a function, a method or a class
+@mustUse
+type Id = i64;
+function main() {}
+// case: must_use_takes_a_note
+// error: '@mustUse' takes at most a note, as in '@mustUse("why")'
+@mustUse(1)
+function f(): i64 { return 1; }
+function main() { console.log(f()); }
+// case: warn_suppressed
+// expect: 0
+// warning: warn_suppressed.fsh:10:3: warning[W0009]: nothing here gives 'must-use', so this doesn't need to turn it off; remove it
+// warning: warn_suppressed.fsh:12:3: warning[W0009]: nothing here gives 'unreachable', so this doesn't need to turn it off; remove it
+// warning: warn_suppressed.fsh:20:1: warning[W0009]: 'nosuch' names no warning or lint rule
+// A comment turns a warning off on the line after it and '@allow' in a whole declaration, by name or
+// by code; one turning nothing off is reported.
+function main() {
+  // fish-ignore-next-line unused
+  const a = 1;
+  // fish-ignore-next-line W0001, must-use
+  const b = keep();
+  // fish-ignore-next-line unreachable
+  console.log(quiet(1));
+}
+@allow("unused")
+function quiet(x: i64): i64 {
+  const c = 3;
+  return 0;
+}
+// fish-ignore-next-line nosuch
+function other() {}
+@mustUse
+function keep(): i64 { return 1; }
+
+// case: warn_shadow
+// expect: 5
+// expect: 6
+// expect: 0
+// expect: 3
+// expect: 3
+// warning: warn_shadow.fsh:14:11: warning[W0010]: 'n' shadows a binding of the same name from an outer scope; rename one of them
+// warning: warn_shadow.fsh:17:18: warning[W0010]: 'n' shadows a binding of the same name from an outer scope; rename one of them
+// warning: warn_shadow.fsh:20:14: warning[W0010]: 'i' shadows a binding of the same name from an outer scope; rename one of them
+// fish-warn shadow
+// A binding shadowing an outer one warns where the file turns it on; a name starting with '_' doesn't.
+function main() {
+  const n = 1;
+  if (n > 0) {
+    const n = 5;
+    console.log(n);
+  }
+  const twice = (n: i64): i64 => n * 2;
+  console.log(twice(3));
+  for (let i = 0; i < 1; i++) {
+    for (let i = 0; i < 1; i++) console.log(i);
+  }
+  const _n = 2;
+  {
+    const _n = 3;
+    console.log(_n);
+  }
+  console.log(n + _n);
+}
+
+// case: warn_shadow_by_mark
+// expect: 2
+// expect: 1
+// expect: 2
+// expect: 1
+// warning: warn_shadow_by_mark.fsh:11:11: warning[W0010]: 'x' shadows a binding of the same name from an outer scope
+// Shadowing warns only in a declaration '@warn' turns it on in.
+@warn("shadow")
+function marked(): i64 {
+  const x = 1;
+  {
+    const x = 2;
+    console.log(x);
+  }
+  return x;
+}
+function unmarked(): i64 {
+  const x = 1;
+  {
+    const x = 2;
+    console.log(x);
+  }
+  return x;
+}
+function main() {
+  console.log(marked());
+  console.log(unmarked());
+}

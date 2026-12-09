@@ -151,7 +151,33 @@ export class Builtins<C extends Context> {
     if (name === "is") return this.objectIs(e);
     if (name === "hasOwn") return this.objectHasOwn(e);
     if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw new CompileError("E0504", `'Object.${name}' takes the object to read`, e.start, e.end);
+    const listed = this.enumListed(e, name, e.args[0]!);
+    if (listed !== undefined) return listed;
     return this.objectStaticOf(e, name, e.args[0]!);
+  }
+
+  // `Object.keys(E)` and `Object.values(E)` over a C-like enum: its members' names, or its
+  // members, in the order declared, known while compiling. Each member is listed once: the
+  // entries TypeScript adds for a numeric enum's reverse mapping, its values as keys, are left out.
+  /** @throws {CompileError} */
+  private enumListed(this: Mut<this>, e: Ref<Call>, name: string, o: Ref<Expr>): { type: Type; what: string } | undefined {
+    if (o.kind !== "ident" || this.ctx.lookup(o.name, undefined) !== undefined) return undefined;
+    const info = this.ctx.enums().get(o.name);
+    if (info === undefined || info.data !== undefined) return undefined;
+    if (name !== "keys" && name !== "values") throw new CompileError("E0502", `'Object.${name}' doesn't read an enum; 'Object.keys' gives its members' names and 'Object.values' its members`, e.start, e.end);
+    // An enum with computed members is settled first, so its members are all known.
+    const members = this.ctx.enumMemberNames(o.name);
+    const enumType = this.ctx.enums().get(o.name)!.type;
+    const at = { start: e.start, end: e.end };
+    let elements: Elements = [];
+    for (const member of members) {
+      if (name === "keys") elements.push({ id: nextId(this.ctx.tables().ids), kind: "string", value: member, ...at });
+      else elements.push({ id: nextId(this.ctx.tables().ids), kind: "member", object: { id: nextId(this.ctx.tables().ids), kind: "ident", name: o.name, start: o.start, end: o.end }, name: member, optional: false, ...at });
+    }
+    const array = this.ctx.tables().rewrites.replace(e, { id: 0, kind: "array", elements, ...at });
+    const listing = this.ctx.tables().typing.arrayType(name === "keys" ? "string" : enumType);
+    this.ctx.expect(array, listing);
+    return { type: this.ctx.value(array), what: `'Object.${name}'` };
   }
 
   // `Map.groupBy(xs, f)` and `Object.groupBy(xs, f)`: a call of the prelude's helper, which

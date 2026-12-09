@@ -1,4 +1,5 @@
 import { elided } from "./elide.fsh";
+import { tailCalls } from "./tails.fsh";
 import assert from "node:assert";
 import { bodyOf, type InstanceId, type LocalId, emptyTables, type Instance, type Local, type Body } from "./arenas.fsh";
 import { selfOf, type Checked } from "./check.fsh";
@@ -120,6 +121,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   pads: Map<string, Pad>;
   handing: { v: string; type: Type }[];
   fixed: NodeMap<Expr, string>;
+  proven: Set<usize>;
   texts: Map<string, string>;
   bigConstants: Map<string, string>;
   cStrings: Map<string, string>;
@@ -162,6 +164,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   settlers: Map<string, [string, string]>;
   jsSite: Span | undefined;
   vtables: Map<string, string>;
+  vtableSlots: Map<string, string[]>;
+  boxed: { dyn: string; vtable: string } | undefined;
+  knownTables: Map<LocalId, string>;
   orders: Map<string, string>;
   sorts: Set<string>;
   intrinsics: Set<string>;
@@ -334,6 +339,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
     // The index values an assignment ran ahead of its value, by index expression.
     this.fixed = new NodeMap<Expr, string>();
+    this.proven = new Set<usize>();
 
     // Each literal's string block, made once.
     this.texts = new Map<string, string>();
@@ -405,6 +411,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   
 
     this.vtables = new Map<string, string>();
+    this.vtableSlots = new Map<string, string[]>();
+    this.boxed = undefined;
+    this.knownTables = new Map<LocalId, string>();
 
     // The functions `sort` compares through: one per comparator, and one per element type for the
     // default order.
@@ -658,6 +667,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       // Parameters are copied into slots like any other binding. One taken as a closure's address
       // and code is the caller's to drop.
       this.pairs = new Map();
+      this.proven = new Set();
+      this.boxed = undefined;
+      this.knownTables = new Map();
       const shared = this.shares.get(instance);
       // What each parameter is, read before anything is emitted, which changes the generator.
       if (this.bodyAt(instance).params.some((p) => p.comptime)) this.ranComptime.add(instance);
@@ -807,7 +819,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         // A generator taking values through `next(x)` is given one, and whether it was.
         const sends = resumed.kind === "generator" ? resumed.sends : undefined;
         const takes = resumed.kind === "future" || resumed.async === true ? "ptr %frame, ptr %cx" : sends !== undefined ? `ptr %frame, ${this.llvm(sends)} %sent, i1 %sent.has` : "ptr %frame";
-        const line6 = `define internal ${this.futures().resultType(instance)} ${this.symbol(instance)}(${takes}) ${this.unwinds} {`;
+        const line6 = `define internal ${this.futures().resultType(instance)} ${this.symbol(instance)}(${takes}) ${this.hinted(instance)}${this.unwinds} {`;
         this.out.push(line6);
         this.out.push("entry:");
         for (const pushed of this.allocas) this.out.push(pushed);
@@ -819,11 +831,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       }
       // Fish's own functions stay inside this module, so two libraries never clash over them.
       const named = pointers.any ? pointerSymbol(this.symbol(instance)) : this.symbol(instance);
-      const line7 = `define internal ${pointers.result !== undefined ? "void" : this.futures().resultType(instance)} ${named}(${params.join(", ")}) ${this.unwinds} {`;
+      const gives = pointers.result !== undefined ? "void" : this.futures().resultType(instance);
+      const line7 = `define internal ${gives} ${named}(${params.join(", ")}) ${this.hinted(instance)}${this.unwinds} {`;
       const frame = this.pushFrame(instance);
       this.out.push(line7);
       this.out.push("entry:");
-      const more2 = this.popFrame(this.body);
+      const more2 = tailCalls(this.popFrame(this.body), params, gives);
       // Only a body with a retain has pairs to leave out, so the others aren't copied for it.
       if (more2.some((l) => l.includes("_retain(ptr %"))) {
         for (const pushed of elided([...this.allocas, ...frame, ...more2])) this.out.push(pushed);
@@ -960,6 +973,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return llvmOf(this.tables.typing, t);
   }
 
+  // The attributes an instance's `@inline` and `@cold` marks ask for, each followed by a space.
+  hinted(this: Mut<this>, i: InstanceId): string {
+    const hints = this.bodyAt(i).hints;
+    return hints === undefined ? "" : hints.map((h) => `${h} `).join("");
+  }
+
   // Instances made while compiling, as comptime makes, are named once they are met.
   symbol(this: Mut<this>, i: InstanceId): string {
     if (!this.names.has(i)) this.names = symbolNames(this.tables.arenas, this.tables.typing);
@@ -1004,7 +1023,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     }
     const call = `${pointerSymbol(this.symbol(i))}(${given.join(", ")})`;
     const symbol = this.symbol(i);
-    this.out.push(`define internal ${result} ${symbol}(${taken.join(", ")}) ${this.unwinds} {`);
+    const hinted = this.hinted(i);
+    this.out.push(`define internal ${result} ${symbol}(${taken.join(", ")}) ${hinted}${this.unwinds} {`);
     this.out.push("entry:");
     for (const line of lines) this.out.push(line);
     if (lent.length > 0) {

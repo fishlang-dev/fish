@@ -817,6 +817,9 @@ class Request {
   redirect: "follow" | "manual" | "error" = "follow";
   // The session std:session's session middleware opened for the request.
   session: Session = new Session();
+  // The user an auth middleware put on the request, as JSON, so it reads back as whatever type
+  // the middleware's verifier gave; "" for none.
+  #user: string = "";
 
   constructor(url: string, init?: RequestInit) {
     this.url = url;
@@ -861,6 +864,7 @@ class Request {
     copy.remoteAddr = this.remoteAddr;
     copy.redirect = this.redirect;
     copy.session = this.session.clone();
+    copy.#user = this.#user.clone();
     copy.#body = this.#body.clone();
     copy.#bytes = this.#bytes.clone();
     return copy;
@@ -969,6 +973,112 @@ class Request {
     }
     return found;
   }
+
+  // The user an auth middleware such as std:auth's bearerAuth put on the request, read as U, or
+  // null when none did. Reading it as a type its JSON doesn't fit panics, since the program's
+  // verifier and its handler disagree on the user's type.
+  user<U>(): U | null {
+    if (this.#user.length === 0) return null;
+    try {
+      return JSON.parse<U>(this.#user);
+    } catch (e) {
+      panic("req.user can't be read as the type asked for: " + e.message);
+    }
+  }
+
+  // Puts a user on the request, as an auth middleware does once it has verified one.
+  setUser<U>(this: Mut<this>, user: Ref<U>) {
+    this.#user = JSON.stringify(user);
+  }
+
+  // Which of the offered media types the Accept header prefers, as given, each a full type such
+  // as "application/json" or a short name such as "json" or "html"; null when it accepts none.
+  accepts(offered: string[]): string | null {
+    return __negotiate(this.headers.get("accept"), offered, false);
+  }
+
+  // Which of the offered language tags the Accept-Language header prefers, as given; null when it
+  // accepts none.
+  acceptsLanguages(offered: string[]): string | null {
+    return __negotiate(this.headers.get("accept-language"), offered, true);
+  }
+}
+
+// Content negotiation, as Express's req.accepts and req.acceptsLanguages through the negotiator
+// package: each offer takes the q of the most specific range naming it, and the offer with the
+// highest q wins, ties going to the more specific range, then the range listed first, then the
+// offer given first. A q of 0 refuses. With no header every offer is acceptable, so the first wins.
+function __negotiate(header: string | null, offered: Ref<string[]>, language: boolean): string | null {
+  if (offered.length === 0) return null;
+  if (header === null || header.trim().length === 0) return offered[0].clone();
+  let ranges: string[] = [];
+  let qs: f64[] = [];
+  for (const part of header.split(",")) {
+    const fields = part.split(";");
+    const range = fields[0].trim().toLowerCase();
+    if (range.length === 0) continue;
+    let q: f64 = 1.0;
+    for (let i: usize = 1; i < fields.length; i++) {
+      const field = fields[i].trim().toLowerCase();
+      if (field.startsWith("q=")) q = parseFloat(field.slice(2)) ?? 0.0;
+    }
+    ranges.push(range);
+    qs.push(q);
+  }
+  let best: string | null = null;
+  let topQ: f64 = 0.0;
+  let topSpecific: i64 = -1;
+  let topAt: usize = 0;
+  for (const offer of offered) {
+    const name = language ? offer.trim().toLowerCase() : __negotiateType(offer);
+    if (name.length === 0) continue;
+    let q: f64 = 0.0;
+    let specific: i64 = -1;
+    let at: usize = 0;
+    for (let i: usize = 0; i < ranges.length; i++) {
+      const s = language ? __negotiateLanguage(ranges[i], name) : __negotiateMedia(ranges[i], name);
+      if (s > specific) {
+        specific = s;
+        q = qs[i];
+        at = i;
+      }
+    }
+    if (specific < 0 || q <= 0.0) continue;
+    if (q > topQ || (q === topQ && (specific > topSpecific || (specific === topSpecific && at < topAt)))) {
+      best = offer.clone();
+      topQ = q;
+      topSpecific = specific;
+      topAt = at;
+    }
+  }
+  return best;
+}
+
+// An offer as a media type: one with a '/' as written, a short name such as "json" or "html" by
+// its extension's type, or "" for a name with no known type.
+function __negotiateType(offer: string): string {
+  const name = offer.trim().toLowerCase();
+  if (name.includes("/")) return name.split(";")[0].trim();
+  const t = __staticType("x." + name).split(";")[0];
+  return t === "application/octet-stream" ? "" : t;
+}
+
+// How specifically a media range names a type: 2 exactly, 1 as type/*, 0 as */*, -1 not at all.
+function __negotiateMedia(range: string, type: string): i64 {
+  if (range === type) return 2;
+  if (range === "*/*" || range === "*") return 0;
+  if (range.endsWith("/*") && type.startsWith(range.slice(0, -1))) return 1;
+  return -1;
+}
+
+// How specifically a language range names a tag: 3 exactly, 2 when the tag is below the range
+// (en for en-US), 1 when the range is below the tag (en-US for en), 0 as *, -1 not at all.
+function __negotiateLanguage(range: string, tag: string): i64 {
+  if (range === tag) return 3;
+  if (range === "*") return 0;
+  if (tag.startsWith(range + "-")) return 2;
+  if (range.startsWith(tag + "-")) return 1;
+  return -1;
 }
 
 type ResponseInit = { status?: i64; statusText?: string; headers?: Headers };
@@ -1132,6 +1242,18 @@ class Response {
     return this.#stream.update((s) => s.length > 0) || this.#bytes.update((s) => s.length > 0);
   }
 
+  // Adds a Server-Timing entry, name;desc="description";dur=ms, as the W3C spec writes one, for a
+  // browser's developer tools. serve leaves the header off with its serverTiming option false, as
+  // it is by default when NODE_ENV is production, so a handler can time freely.
+  timing(this: Mut<this>, name: string, ms: f64, description?: string) {
+    assert(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name), "a Server-Timing name is a token, which '" + name + "' isn't; use letters, digits and - _ . only");
+    let entry = name;
+    if (description !== null) entry = entry + ";desc=\"" + description.replaceAll("\\", "\\\\").replaceAll("\"", "\\\"").replaceAll("\r", "").replaceAll("\n", "") + "\"";
+    entry = entry + ";dur=" + String(ms);
+    const had = this.headers.get("server-timing");
+    this.headers.set("server-timing", had === null ? entry : had + ", " + entry);
+  }
+
   // Replaces the body, as std:compress does with the body coded.
   __setBody(this: Mut<this>, body: u8[] | ReadableStream<u8[]>) {
     this.#stream.update((s) => { while (s.length > 0) s.pop(); });
@@ -1269,23 +1391,35 @@ type ServeInfo = { hostname: string; port: i64 };
 // the server in a Server header on every response a handler makes that doesn't set its own.
 // limits caps what one HTTP/1 request's handler and the tasks it spawns may allocate, spawn
 // besides the handler and spend polling: going over aborts req.signal and answers 503, or 429
-// for tasks, in place of the handler's response.
-type ServeOptions = { port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; headerTimeout?: i64; idleTimeout?: i64; trace?: boolean; restart?: boolean; trustProxy?: string[]; server?: string; limits?: { maxRequestBytes?: i64; maxRequestTasks?: i64; maxRequestCpuMs?: i64 } };
+// for tasks, in place of the handler's response. maxConnections caps the connections served at
+// once: one accepted past it is answered 503 with Retry-After and closed, so a server under load
+// sheds new clients quickly rather than queueing them. listen serves on each address it lists in
+// place of port and hostname, all with the one handler, options and tls, as one server: onListen
+// runs once per address, and stopping stops them all. serverTiming: false leaves out the
+// Server-Timing header res.timing adds, which tells clients how the server spends its time; it
+// is on unless NODE_ENV is production, as Express treats that variable.
+type ServeOptions = { listen?: { hostname?: string; port?: i64 }[]; port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; headerTimeout?: i64; idleTimeout?: i64; trace?: boolean; restart?: boolean; trustProxy?: string[]; server?: string; limits?: { maxRequestBytes?: i64; maxRequestTasks?: i64; maxRequestCpuMs?: i64 }; maxConnections?: i64; serverTiming?: boolean };
 type ServeHandler = (req: Request) => Promise<Response>;
 // What serve's options settle for each connection, under a name no program can write.
 // peer is the connection's peer address, set as each connection starts. A request budget's
-// limits are 0 for none.
-type __serveLimits = { maxBodySize: i64; headerTimeout: i64; idleTimeout: i64; secure: boolean; trace: boolean; trustProxy: __ipRange[]; peer: string; server: string; requestBytes: i64; requestTasks: i64; requestCpuMs: i64 };
+// limits, and maxConnections, are 0 for none.
+type __serveLimits = { maxBodySize: i64; headerTimeout: i64; idleTimeout: i64; secure: boolean; trace: boolean; trustProxy: __ipRange[]; peer: string; server: string; requestBytes: i64; requestTasks: i64; requestCpuMs: i64; maxConnections: i64; serverTiming: boolean };
 // A router's internal names take forms no program can write, so a program's own never hides
 // the HTTP library.
 type __routerNext = (req: Request) => Promise<Response>;
 type __routerMiddleware = (req: Request, next: __routerNext) => Promise<Response>;
-// Each route's method, split path, handler, whether it takes every path below its own, and the
-// middleware of the routers mounted around it, outermost first, added together under one lock.
+// Each route's method, split path, handler, whether it takes every path below its own, the
+// middleware of the routers mounted around it, outermost first, and the host pattern it answers
+// for, "" for any, added together under one lock; and the router's path options.
 // The routes' segments also form a tree, node 0 its root, that a request's path walks to the routes
 // it can match: `edges` keys a node and a literal segment, or `\0:` for a :param, to the next node,
 // `ends` lists the routes ending at each node, and `dynamic` the prefix and '*' routes it can't hold.
-type __routerRoutes = { methods: string[]; paths: string[][]; handlers: ServeHandler[]; prefixes: boolean[]; groups: __routerMiddleware[][]; edges: Map<string, usize>; ends: usize[][]; dynamic: usize[] };
+type __routerRoutes = { methods: string[]; paths: string[][]; handlers: ServeHandler[]; prefixes: boolean[]; groups: __routerMiddleware[][]; hosts: string[]; strictSlash: boolean; caseSensitive: boolean; edges: Map<string, usize>; ends: usize[][]; dynamic: usize[] };
+// strictSlash: true has a path that misses a route only by a trailing slash redirected to the
+// route's form, keeping the query, as gorilla/mux's StrictSlash does: 301 for GET and HEAD, 308 for
+// other methods so the method and body are kept. caseSensitive: false matches a route's fixed
+// segments in any case; :params keep the case they were sent in.
+type RouterOptions = { strictSlash?: boolean; caseSensitive?: boolean };
 // A router's routes and middleware, shared so each middleware's next can hold them, and the
 // handler notFound set, when one was. Each is behind a read-write lock, so requests look them up
 // at once and only adding a route or middleware waits for them.
@@ -1316,6 +1450,12 @@ class HttpServer {
     this.#stopper.abort();
   }
 
+  // Sends a message to every WebSocket connection subscribed to the room, giving how many it went
+  // to.
+  publish(room: string, data: string | u8[]): i64 {
+    return __wsPublish(room, data, 0);
+  }
+
   // Settles once the server has stopped and its last connection has ended; each read is a promise
   // of its own, so any number of tasks can await it.
   get finished(): Promise<void> {
@@ -1342,6 +1482,9 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
   if (unix !== null && (options.port !== null || options.hostname !== null)) throw new IoError("serve takes either a 'unix' socket path or a 'port' and 'hostname', not both");
   const ready = options.listener;
   if (ready !== null && (unix !== null || options.port !== null || options.hostname !== null || options.tls !== null)) throw new IoError("serve takes a 'listener' in place of 'port', 'hostname', 'unix' and 'tls', not beside them");
+  const addresses = options.listen;
+  if (addresses !== null && (unix !== null || ready !== null || options.port !== null || options.hostname !== null)) throw new IoError("serve takes 'listen' in place of 'port', 'hostname', 'unix' and 'listener', not beside them");
+  if (addresses !== null && addresses.length === 0) throw new IoError("serve's 'listen' lists no addresses; give at least one");
   let hostname = "0.0.0.0";
   const h = options.hostname;
   if (h !== null) hostname = h;
@@ -1357,6 +1500,8 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
     requestTasks = Http1.limit(asked.maxRequestTasks, "maxRequestTasks", "tasks");
     requestCpuMs = Http1.limit(asked.maxRequestCpuMs, "maxRequestCpuMs", "milliseconds");
   }
+  const most = options.maxConnections;
+  if (most !== null && most <= 0) throw new IoError("serve's maxConnections is " + String(most) + ", but it must be positive; give it in connections");
   // A 128 MiB body limit, a 10 second idle timeout, and a minute for a request's head.
   const limits: __serveLimits = {
     maxBodySize: Http1.option(options.maxBodySize, 134217728, "maxBodySize", "bytes"),
@@ -1370,10 +1515,13 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
     requestBytes: requestBytes,
     requestTasks: requestTasks,
     requestCpuMs: requestCpuMs,
+    maxConnections: most ?? 0,
+    serverTiming: options.serverTiming ?? !__serveProduction(),
   };
   if (Http1.hasBreak(limits.server)) throw new IoError("serve's server option holds a line break, which can't go in a header");
   const restart = options.restart === true;
   if (restart && unix !== null) throw new IoError("serve's restart option hands over a TCP listener; a unix socket can't be restarted yet");
+  if (restart && addresses !== null && addresses.length > 1) throw new IoError("serve's restart option hands over one TCP listener; serving on several addresses can't be restarted yet");
   // With no signal of its own, the server stops at the first SIGINT or SIGTERM, or once a restart
   // has a new process listening.
   const given = options.signal;
@@ -1381,31 +1529,98 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
   const stopper = new AbortController();
   const stop = AbortSignal.any([given ?? shutdownSignal(), restarted.signal, stopper.signal]);
   // Each connection's handshake runs in its first read, in its own task and within the limits.
-  let listener: TlsListener;
-  if (ready !== null) listener = ready;
-  else {
+  let listeners: TlsListener[] = [];
+  let names: string[] = [];
+  let cert = "";
+  let key = "";
+  const tls = options.tls;
+  if (tls !== null) {
+    cert = tls.cert;
+    key = tls.key;
+  }
+  if (ready !== null) {
+    listeners.push(ready);
+    names.push(hostname);
+  } else if (addresses !== null) {
+    for (const a of addresses) {
+      const name = a.hostname ?? "0.0.0.0";
+      const made = await TcpListener.bind(name, a.port ?? 8000);
+      listeners.push(__serveTls(made, cert.clone(), key.clone()));
+      names.push(name);
+    }
+  } else {
     let made: TcpListener;
     if (unix !== null) made = await TcpListener.unix(unix);
     else made = await TcpListener.bind(hostname, port);
-    const tls = options.tls;
-    if (tls !== null) {
-      const why = made.listenTls(tls.cert, tls.key);
-      if (why.length > 0) throw new IoError("serve can't use its tls option: " + why);
-    }
-    listener = new TlsListener(shared({ listener: made }));
+    listeners.push(__serveTls(made, cert.clone(), key.clone()));
+    names.push(hostname);
   }
-  const bound = listener.port;
+  let ports: i64[] = [];
   const listen = options.onListen;
-  if (listen !== null) listen({ hostname: unix ?? hostname, port: bound });
+  for (let i: usize = 0; i < listeners.length; i++) {
+    ports.push(listeners[i].port);
+    if (listen !== null) listen({ hostname: unix !== null ? unix.clone() : names[i].clone(), port: ports[i] });
+  }
+  const bound = ports[0];
   unsafe { fsh_rt_restart_ready() };
   if (restart) spawn(__serveRestarts(bound, restarted, stop.clone()));
   const boxed: ServeHandler = __proxyServed(handler);
-  // A request with no Host header gets the server's address, an IPv6 one bracketed as in a URL,
-  // or localhost, as curl sends over a socket.
-  const host = unix !== null ? "localhost" : (hostname.includes(":") ? "[" + hostname + "]" : hostname) + ":" + String(bound);
+  if (limits.trace) spawn(__traceMetricsEvery(stop.clone()));
   const ended = new Channel<boolean>(1);
-  spawn(__serveAccept(listener, boxed, host, stop, limits, unix, ended.clone()));
+  const live = shared({ count: new Atomic(0) });
+  const loops = shared({ open: new Atomic(listeners.length as i64) });
+  // A unix socket is the only listener, so its loop alone removes the path.
+  let socket = unix;
+  while (listeners.length > 0) {
+    const listener = listeners.pop()!;
+    const name = names.pop()!;
+    const at = ports.pop()!;
+    // A request with no Host header gets the server's address, an IPv6 one bracketed as in a URL,
+    // or localhost, as curl sends over a socket.
+    const host = socket !== null ? "localhost" : (name.includes(":") ? "[" + name + "]" : name) + ":" + String(at);
+    spawn(__serveAccept(listener, boxed.clone(), host, stop.clone(), limits.clone(), socket, ended.clone(), live.clone(), loops.clone()));
+    socket = null;
+  }
   return new HttpServer(bound, stopper, ended);
+}
+
+// Whether NODE_ENV says the program runs in production.
+function __serveProduction(): boolean {
+  let env = "";
+  unsafe {
+    const p = fsh_rt_getenv(cString("NODE_ENV"));
+    if (!p.isNull()) env = fromCString(p);
+  }
+  return env === "production";
+}
+
+// A listener serving TLS with serve's tls option's PEM certificate chain and key, when cert isn't
+// "", failing when they can't be used.
+function __serveTls(made: TcpListener, cert: string, key: string): TlsListener throws IoError {
+  let listener = made;
+  if (cert.length > 0) {
+    const why = listener.listenTls(cert, key);
+    if (why.length > 0) throw new IoError("serve can't use its tls option: " + why);
+  }
+  return new TlsListener(shared({ listener: listener }));
+}
+
+// A handler answering every request with a 308 to the same path and query over HTTPS on port, 443
+// by default, for a server on port 80 beside the HTTPS one. A request with no usable Host gets a
+// 400, since there is nowhere to send it.
+function httpsRedirect(port?: i64): ServeHandler {
+  const to = port ?? 443;
+  return async (req: Request) => {
+    const host = __routerHostOf(req);
+    if (!/^[a-z0-9.:\[\]-]+$/.test(host)) return new Response("Bad Request\n", { status: 400 });
+    const at = req.url.indexOf("://");
+    const rest = at < 0 ? req.url.clone() : req.url.slice(at + 3);
+    const slash = rest.indexOf("/");
+    const target = slash < 0 ? "/" : rest.slice(slash);
+    let res = new Response(null, { status: 308 });
+    res.headers.set("location", "https://" + host + (to === 443 ? "" : ":" + String(to)) + target);
+    return res;
+  };
 }
 
 // How many servers are draining: they have stopped accepting and wait for their last requests.
@@ -1414,9 +1629,8 @@ const __serveDraining = new Atomic(0);
 
 // serve's accept loop, until its stop signal, then the drain: ended closes once the last
 // connection has ended and the last requests' spans are sent.
-async function __serveAccept(listener: TlsListener, boxed: ServeHandler, host: string, stop: AbortSignal, limits: __serveLimits, unix: string | null, ended: Channel<boolean>): Promise<void> {
-  const live = shared({ count: new Atomic(0) });
-  if (limits.trace) spawn(__traceMetricsEvery(stop.clone()));
+// With several listeners, each has a loop of its own, and the last to stop drains for them all.
+async function __serveAccept(listener: TlsListener, boxed: ServeHandler, host: string, stop: AbortSignal, limits: __serveLimits, unix: string | null, ended: Channel<boolean>, live: shared<{ count: Atomic<i64> }>, loops: shared<{ open: Atomic<i64> }>): Promise<void> {
   {
     // The listener closes as this block ends, so no one new waits while connections drain, unless
     // the program holds a clone of the one it gave.
@@ -1424,6 +1638,10 @@ async function __serveAccept(listener: TlsListener, boxed: ServeHandler, host: s
     while (true) {
       try {
         const conn = await open.accept(stop.clone());
+        if (limits.maxConnections > 0 && live.count.load() >= limits.maxConnections) {
+          spawn(Http1.shed(conn));
+          continue;
+        }
         live.count.add(1);
         spawn(Http1.tracked(conn, boxed.clone(), host, stop.clone(), live.clone(), limits.clone()));
       } catch (e) {
@@ -1434,6 +1652,7 @@ async function __serveAccept(listener: TlsListener, boxed: ServeHandler, host: s
     }
   }
   if (unix !== null) unixUnlink(unix);
+  if (loops.open.sub(1) > 1) return;
   __serveDraining.add(1);
   // ponytail: polls until the last connection ends; a wait group would wake at once.
   while (live.count.load() > 0) await sleep(10);
@@ -1705,7 +1924,7 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       }
       const spent = Http1.budgetSpent(budget);
       if (spent > 0) res = Http1.overBudget(spent);
-      Http1.identify(res, limits.server);
+      Http1.identify(res, limits.server, limits.serverTiming);
       Http1.ranged(res, range, ifRange);
       // The span ends here, before the response is written, so one place ends it however the
       // response goes out: its status is the handler's, or the 500 an unsendable one becomes.
@@ -1784,13 +2003,15 @@ class Router {
   // cloned, since clones would share one table.
   private inner: __routerNext;
 
-  constructor() {
+  constructor(options?: RouterOptions) {
     // Named first: an empty array literal for a field of callables is typed 'never[]'.
     const handlers: ServeHandler[] = [];
     const groups: __routerMiddleware[][] = [];
+    const strictSlash = options !== null && options.strictSlash === true;
+    const caseSensitive = options === null || options.caseSensitive !== false;
     const ends: usize[][] = [[]];
     const dynamic: usize[] = [];
-    const routes: __routerRoutes = { methods: [], paths: [], handlers: handlers, prefixes: [], groups: groups, edges: new Map<string, usize>(), ends, dynamic };
+    const routes: __routerRoutes = { methods: [], paths: [], handlers: handlers, prefixes: [], groups: groups, hosts: [], strictSlash: strictSlash, caseSensitive: caseSensitive, edges: new Map<string, usize>(), ends, dynamic };
     const middleware: __routerMiddleware[] = [];
     const missing: ServeHandler[] = [];
     const table = shared<__routerTable>({ routes: new RwLock<__routerRoutes>(routes), middleware: new RwLock<__routerMiddleware[]>(middleware), notFound: new RwLock<ServeHandler[]>(missing) });
@@ -1834,7 +2055,7 @@ class Router {
   route(this: Mut<this>, prefix: string, router: Router): void;
   route(this: Mut<this>, a: string, b: string | Router, ...handler: ServeHandler[]): void {
     if (typeof b !== "string") {
-      this.mount(a, b);
+      this.mount(a, b, "");
       return;
     }
     for (const h of handler) this.add(a, b, h.clone());
@@ -1865,18 +2086,27 @@ class Router {
       t.handlers.push(handler);
       t.prefixes.push(false);
       t.groups.push(none);
+      t.hosts.push("");
       Router.index(t);
     });
   }
 
+  // A router answering only requests whose Host is the pattern's, as Express's vhost does: a '*'
+  // label matches any one label, so "*.example.com" takes "api.example.com". Its routes join this
+  // one's in place, before the routes added after it.
+  host(this: Mut<this>, pattern: string, router: Router) {
+    this.mount("/", router, pattern.toLowerCase());
+  }
+
   // Adds each of a child's routes at its path below the prefix, the child's '/' being the prefix
-  // itself. A static route's handler sees the path with the prefix taken off, as it would unmounted.
-  private mount(this: Mut<this>, prefix: string, child: Router) {
+  // itself, for the host pattern given, or else the child's own. A static route's handler sees the
+  // path with the prefix taken off, as it would unmounted.
+  private mount(this: Mut<this>, prefix: string, child: Router, host: string) {
     let base = (prefix.startsWith("/") ? prefix : "/" + prefix).split("/");
     if (base.length > 1 && base[base.length - 1] === "") base.pop();
     const drop = base.length as i64;
     const outer = child.table.middleware.read((all) => all.map((m) => m.clone()));
-    const t = child.table.routes.read((t) => ({ methods: t.methods.clone(), paths: t.paths.clone(), handlers: t.handlers.map((h) => h.clone()), prefixes: t.prefixes.clone(), groups: t.groups.map((g) => g.map((m) => m.clone())) }));
+    const t = child.table.routes.read((t) => ({ methods: t.methods.clone(), paths: t.paths.clone(), handlers: t.handlers.map((h) => h.clone()), prefixes: t.prefixes.clone(), groups: t.groups.map((g) => g.map((m) => m.clone())), hosts: t.hosts.clone() }));
     for (let i = 0; i < t.paths.length; i++) {
       const own = t.paths[i].clone();
       const path = own.length === 2 && own[1] === "" && drop > 1 ? base.clone() : base.concat(own.slice(1));
@@ -1894,12 +2124,14 @@ class Router {
       }
       const method = t.methods[i].clone();
       const prefixed = t.prefixes[i];
+      const answers = host.length > 0 ? host.clone() : t.hosts[i].clone();
       this.table.routes.update((mine) => {
         mine.methods.push(method);
         mine.paths.push(path);
         mine.handlers.push(handler);
         mine.prefixes.push(prefixed);
         mine.groups.push(group);
+        mine.hosts.push(answers);
         Router.index(mine);
       });
     }
@@ -1931,6 +2163,7 @@ class Router {
       t.handlers.push(handler);
       t.prefixes.push(true);
       t.groups.push(none);
+      t.hosts.push("");
       Router.index(t);
     });
   }
@@ -1980,7 +2213,8 @@ class Router {
     const path = req.path.clone();
     const method = req.method.clone();
     const have = path.split("/");
-    const found = this.table.routes.read((t) => Router.find(t, method, have, 0));
+    const host = __routerHostOf(req);
+    const found = this.table.routes.read((t) => Router.find(t, method, have, 0, host));
     const missed = this.table.clone();
     let handler: ServeHandler = async (r: Request) => {
       const res = await Router.missed(missed.clone(), r);
@@ -2038,10 +2272,11 @@ class Router {
     if (depth > 10) return new Response("Internal Server Error\n", { status: 500 });
     const have = req.path.split("/");
     const method = req.method.clone();
+    const host = __routerHostOf(req);
     let from = start;
     while (true) {
       const at = from;
-      const found = table.routes.read((t) => Router.find(t, method, have, at));
+      const found = table.routes.read((t) => Router.find(t, method, have, at, host));
       if (found === null) {
         const res = await Router.missed(table.clone(), req);
         return res;
@@ -2087,16 +2322,26 @@ class Router {
     return res;
   }
 
-  // The answer for a request no route takes: under `fishc proxy`, the replaced service's; else a
-  // 405 naming the methods its path is routed for, a 204 for OPTIONS there, else notFound's handler
-  // or a 404.
+  // The answer for a request no route takes: under `fishc proxy`, the replaced service's; else with
+  // strictSlash, a redirect to the path a route takes with or without a trailing slash; a 405
+  // naming the methods its path is routed for, a 204 for OPTIONS there, else notFound's handler or
+  // a 404.
   private static async missed(table: shared<__routerTable>, req: Request): Promise<Response> {
     if (__routerForwarding()) {
       const forwarded = await __routerForward(req);
       return forwarded;
     }
     const have = req.path.split("/");
-    let allowed = table.routes.read((t) => Router.allowed(t, have));
+    const host = __routerHostOf(req);
+    const method = req.method.clone();
+    const slashed = table.routes.read((t) => Router.slashed(t, method, have, host));
+    if (slashed !== null) {
+      const query = req.url.indexOf("?");
+      let res = new Response(null, { status: method === "GET" || method === "HEAD" ? 301 : 308 });
+      res.headers.set("location", query < 0 ? slashed : slashed + req.url.slice(query));
+      return res;
+    }
+    let allowed = table.routes.read((t) => Router.allowed(t, have, host));
     if (allowed.length > 0) {
       allowed.push("OPTIONS");
       let res = req.method === "OPTIONS" ? new Response(null, { status: 204 }) : new Response("Method Not Allowed\n", { status: 405 });
@@ -2112,10 +2357,10 @@ class Router {
 
   // The methods of the routes taking a path, in the order they were added, HEAD after GET. A
   // static route's path is a prefix it may pass on, so it names none.
-  private static allowed(t: Ref<__routerRoutes>, have: Ref<string[]>): string[] {
+  private static allowed(t: Ref<__routerRoutes>, have: Ref<string[]>, host: string): string[] {
     let out: string[] = [];
     for (let i = 0; i < t.paths.length; i++) {
-      if (t.prefixes[i] || Router.match(t.paths[i], have, false) === null) continue;
+      if (t.prefixes[i] || !__routerHostMatches(t.hosts[i], host) || Router.match(t.paths[i], have, false, t.caseSensitive) === null) continue;
       const m = t.methods[i].clone();
       if (!out.includes(m)) out.push(m.clone());
       if (m === "GET" && !out.includes("HEAD")) out.push("HEAD");
@@ -2123,21 +2368,36 @@ class Router {
     return out;
   }
 
+  // With strictSlash, the path a request's misses a route by only a trailing slash, with the
+  // slash added or taken off as the route has it, or null.
+  private static slashed(t: Ref<__routerRoutes>, method: string, have: Ref<string[]>, host: string): string | null {
+    if (!t.strictSlash || have.length < 2) return null;
+    let other = have.clone();
+    if (other[other.length - 1] === "") {
+      if (other.length === 2) return null;
+      other.pop();
+    } else other.push("");
+    if (Router.find(t, method, other, 0, host) === null) return null;
+    return other.join("/");
+  }
+
   // The first route from index start taking a method and path, its handler cloned, with the
   // :params it reads, whether it is a prefix route, and the index after it.
-  private static find(t: Ref<__routerRoutes>, method: string, have: Ref<string[]>, start: usize): { handler: ServeHandler; params: string[]; prefix: boolean; next: usize; group: __routerMiddleware[] } | null {
+  private static find(t: Ref<__routerRoutes>, method: string, have: Ref<string[]>, start: usize, host: string): { handler: ServeHandler; params: string[]; prefix: boolean; next: usize; group: __routerMiddleware[] } | null {
     const head = method === "HEAD";
     for (const i of Router.candidates(t, have)) {
       if (i < start) continue;
       const want = t.methods[i];
       if (want !== "" && want !== method && !(head && want === "GET")) continue;
-      const found = Router.match(t.paths[i], have, t.prefixes[i]);
+      if (!__routerHostMatches(t.hosts[i], host)) continue;
+      const found = Router.match(t.paths[i], have, t.prefixes[i], t.caseSensitive);
       if (found !== null) return { handler: t.handlers[i].clone(), params: found, prefix: t.prefixes[i], next: i + 1, group: t.groups[i].map((m) => m.clone()) };
     }
     return null;
   }
 
   // Puts the route added last in the tree, or in the dynamic list when it is a prefix or ends in '*'.
+  // Without caseSensitive, its fixed segments are keyed in lower case, as a path's are looked up.
   private static index(t: Mut<__routerRoutes>) {
     const i = t.paths.length - 1;
     const path = t.paths[i].clone();
@@ -2147,7 +2407,7 @@ class Router {
     }
     let node: usize = 0;
     for (const seg of path) {
-      const key = String(node) + (seg.startsWith(":") ? "\0:" : "/" + seg);
+      const key = String(node) + (seg.startsWith(":") ? "\0:" : "/" + (t.caseSensitive ? seg.clone() : seg.toLowerCase()));
       const next = t.edges.get(key);
       if (next !== undefined) node = next;
       else {
@@ -2168,7 +2428,7 @@ class Router {
     for (const seg of have) {
       let next: usize[] = [];
       for (const n of nodes) {
-        const literal = t.edges.get(String(n) + "/" + seg);
+        const literal = t.edges.get(String(n) + "/" + (t.caseSensitive ? seg.clone() : seg.toLowerCase()));
         if (literal !== undefined) next.push(literal);
         const param = seg.length > 0 ? t.edges.get(String(n) + "\0:") : undefined;
         if (param !== undefined) next.push(param);
@@ -2210,8 +2470,9 @@ class Router {
 
   // The :params a route's segments take from a path's, or null when they don't match. A prefix
   // route matches a path with more segments than its own, and a last '*' segment takes the rest
-  // of the path, none included, as the param '*'.
-  static match(want: Ref<string[]>, have: Ref<string[]>, prefix: boolean): string[] | null {
+  // of the path, none included, as the param '*'. Fixed segments compare in any case unless
+  // sensitive.
+  static match(want: Ref<string[]>, have: Ref<string[]>, prefix: boolean, sensitive: boolean): string[] | null {
     const rest = want.length > 1 && want[want.length - 1] === "*";
     const fixed = rest ? want.length - 1 : want.length;
     if (prefix || rest ? have.length < fixed : want.length !== have.length) return null;
@@ -2221,7 +2482,7 @@ class Router {
         if (have[i].length === 0) return null;
         params.push(want[i].slice(1));
         params.push(have[i]);
-      } else if (want[i] !== have[i]) return null;
+      } else if (want[i] !== have[i] && (sensitive || want[i].toLowerCase() !== have[i].toLowerCase())) return null;
     }
     if (rest) {
       params.push("*");
@@ -2229,6 +2490,40 @@ class Router {
     }
     return params;
   }
+}
+
+// The host a request was sent to, lowercased, without its port or a trailing dot: its Host header,
+// or the authority of its URL for a request made in the program.
+function __routerHostOf(req: Ref<Request>): string {
+  let host = req.headers.get("host");
+  if (host === null) {
+    const at = req.url.indexOf("://");
+    host = at < 0 ? "" : req.url.slice(at + 3).split("/")[0].split("?")[0].split("#")[0];
+  }
+  let name = host.trim().toLowerCase();
+  if (name.startsWith("[")) {
+    const close = name.indexOf("]");
+    if (close > 0) name = name.slice(0, close + 1);
+  } else {
+    const colon = name.indexOf(":");
+    if (colon >= 0) name = name.slice(0, colon);
+  }
+  if (name.endsWith(".")) name = name.slice(0, -1);
+  return name;
+}
+
+// Whether a host is one a route's pattern answers for: any, for "", else label by label, a '*'
+// label taking any one non-empty label.
+function __routerHostMatches(pattern: string, host: string): boolean {
+  if (pattern.length === 0 || pattern === host) return true;
+  if (!pattern.includes("*")) return false;
+  const want = pattern.split(".");
+  const have = host.split(".");
+  if (want.length !== have.length) return false;
+  for (let i: usize = 0; i < want.length; i++) {
+    if (want[i] === "*" ? have[i].length === 0 : want[i] !== have[i]) return false;
+  }
+  return true;
 }
 
 // The state a StateRouter is given. Under fishc dev, codegen makes this the state the host kept from
@@ -2573,7 +2868,47 @@ type __wsOut = { bytes: u8[]; closing: boolean; bell: AbortController; heard: i6
 // What every handle on one connection shares. The stream is held in an array of at most one, so
 // the session can take it out as it ends, and no sender kept elsewhere holds the socket open.
 // The writer and the reader end once ending aborts; returned aborts as the handler returns.
-type __wsState = { conn: Lock<TcpStream[]>; out: Lock<__wsOut>; writing: Semaphore; ending: AbortController; returned: AbortController; maxBuffered: i64 };
+// id names the connection in the rooms it subscribes to.
+type __wsState = { conn: Lock<TcpStream[]>; out: Lock<__wsOut>; writing: Semaphore; ending: AbortController; returned: AbortController; maxBuffered: i64; id: i64 };
+
+// Rooms, as Bun's topics: each room's subscribers by connection, a message published to a room
+// going to each of them as a send would. Lazy, since a top-level const is otherwise computed while
+// compiling, and a Lock of senders can't be. One table for the process under one lock, so a
+// publish waits on every other; a lock per room would lift that if it ever contends.
+type __wsRoom = { name: string; members: WebSocketSender[] };
+const __wsRooms = lazy(() => new Lock<__wsRoom[]>([]));
+const __wsIds = new Atomic(0);
+
+// Sends a message to every connection subscribed to the room but the one with id skip, giving
+// how many it went to.
+function __wsPublish(room: string, data: string | u8[], skip: i64): i64 {
+  const opcode = typeof data === "string" ? 1 : 2;
+  const payload = __httpBody(data);
+  let sent: i64 = 0;
+  __wsRooms.update((rooms) => {
+    for (const r of rooms) {
+      if (r.name !== room) continue;
+      for (const m of r.members) {
+        if (m.__wsId() === skip) continue;
+        __wsQueue(m.__wsState(), opcode, payload.clone());
+        sent++;
+      }
+    }
+  });
+  return sent;
+}
+
+// Drops a connection from one room, or from every room for null, and rooms left empty.
+function __wsLeave(id: i64, room: string | null) {
+  __wsRooms.update((rooms) => {
+    for (let i = (rooms.length as i64) - 1; i >= 0; i--) {
+      const at = i as usize;
+      if (room !== null && rooms[at].name !== room) continue;
+      for (let k = (rooms[at].members.length as i64) - 1; k >= 0; k--) if (rooms[at].members[k as usize].__wsId() === id) rooms[at].members.splice(k, 1);
+      if (rooms[at].members.length === 0) rooms.splice(i, 1);
+    }
+  });
+}
 
 function __wsLimitsOf(options: WebSocketOptions | null): __wsLimits {
   let limits: __wsLimits = { maxMessageSize: 16777216, maxBuffered: 16777216, idleTimeout: 120000 };
@@ -2637,6 +2972,26 @@ class ServerWebSocket {
   // connection closes, what they send is dropped.
   sender(): WebSocketSender {
     return this.#socket.clone();
+  }
+
+  // Joins a room, so what is published to it is sent here too, until unsubscribe or the
+  // connection closes. Joining twice is joining once.
+  subscribe(room: string) {
+    this.#socket.subscribe(room);
+  }
+
+  unsubscribe(room: string) {
+    this.#socket.unsubscribe(room);
+  }
+
+  isSubscribed(room: string): boolean {
+    return this.#socket.isSubscribed(room);
+  }
+
+  // Sends a message to every other connection in the room, as Bun's ws.publish does, giving how
+  // many it went to. This connection needn't be in the room.
+  publish(room: string, data: string | u8[]): i64 {
+    return __wsPublish(room, data, this.#socket.__wsId());
   }
 
   // What 'for await' over the socket reads: the messages, until the connection closes.
@@ -2722,6 +3077,37 @@ class WebSocketSender {
     if (payload !== null) bytes = __httpBody(payload);
     assert(bytes.length <= 125, "a WebSocket ping carries at most 125 bytes");
     __wsQueue(this.#state.clone(), 9, bytes);
+  }
+
+  subscribe(room: string) {
+    if (this.closed || this.isSubscribed(room.clone())) return;
+    const me = this.clone();
+    __wsRooms.update((rooms) => {
+      for (let i: usize = 0; i < rooms.length; i++) {
+        if (rooms[i].name === room) {
+          rooms[i].members.push(me.clone());
+          return;
+        }
+      }
+      rooms.push({ name: room.clone(), members: [me.clone()] });
+    });
+  }
+
+  unsubscribe(room: string) {
+    __wsLeave(this.#state.id, room);
+  }
+
+  isSubscribed(room: string): boolean {
+    const id = this.#state.id;
+    return __wsRooms.update((rooms) => rooms.some((r) => r.name === room && r.members.some((m) => m.__wsId() === id)));
+  }
+
+  publish(room: string, data: string | u8[]): i64 {
+    return __wsPublish(room, data, this.#state.id);
+  }
+
+  __wsId(): i64 {
+    return this.#state.id;
   }
 
   // A close the client or the server's own rules call for, with a code a program can't send.
@@ -2919,7 +3305,7 @@ async function __wsSession(conn: TcpStream, start: u8[], stop: AbortSignal, limi
   const incoming = new Channel<string | u8[]>(16);
   const ending = new AbortController();
   const streams: TcpStream[] = [conn.clone()];
-  const socket = new WebSocketSender(shared<__wsState>({ conn: new Lock(streams), out: new Lock<__wsOut>({ bytes: [], closing: false, bell: new AbortController(), heard: 0 }), writing: new Semaphore(1), ending: ending.clone(), returned: new AbortController(), maxBuffered: limits.maxBuffered }));
+  const socket = new WebSocketSender(shared<__wsState>({ conn: new Lock(streams), out: new Lock<__wsOut>({ bytes: [], closing: false, bell: new AbortController(), heard: 0 }), writing: new Semaphore(1), ending: ending.clone(), returned: new AbortController(), maxBuffered: limits.maxBuffered, id: __wsIds.add(1) + 1 }));
   spawn(__wsWriter(socket.__wsState()));
   const reader = spawn(__wsRead(conn, start, socket.clone(), incoming.clone(), stop.clone(), ending.signal, limits));
   const ws = new ServerWebSocket(socket.clone(), incoming);
@@ -2928,6 +3314,7 @@ async function __wsSession(conn: TcpStream, start: u8[], stop: AbortSignal, limi
   await socket.flush();
   await Promise.race([__wsJoined(reader), Http1.late(5000)]);
   ending.abort();
+  __wsLeave(socket.__wsId(), null);
   socket.__wsRelease();
 }
 
@@ -3234,9 +3621,11 @@ class Http1 {
     }
   }
 
-  // Names the server in a response whose handler didn't, when serve's server option is set.
-  static identify(res: Mut<Response>, server: string) {
+  // Names the server in a response whose handler didn't, when serve's server option is set, and
+  // drops its Server-Timing entries when serverTiming is off.
+  static identify(res: Mut<Response>, server: string, timing: boolean) {
     if (server.length > 0 && !res.headers.has("server")) res.headers.set("server", server);
+    if (!timing) res.headers.delete("server-timing");
   }
 
   // A GET's one bytes range of a whole 200 body, answered as RFC 9110 says: a 206 with those
@@ -3287,6 +3676,20 @@ class Http1 {
     res.status = 206;
     res.headers.set("content-range", "bytes " + String(start) + "-" + String(end) + "/" + String(length));
     res.__setBody(bytes);
+  }
+
+  // Answers a connection past serve's maxConnections with a 503, once its request has arrived or a
+  // second has passed: closing on a request not yet read would reset the connection, and the
+  // client could lose the answer.
+  static async shed(conn: TcpStream): Promise<void> {
+    try {
+      await conn.read(16384, AbortSignal.timeout(1000));
+    } catch (e) {}
+    try {
+      let res = new Response("Service Unavailable\n", { status: 503 });
+      res.headers.set("retry-after", "1");
+      await Http1.send(conn, res, false, true, "HTTP/1.1");
+    } catch (e) {}
   }
 
   // Answers a request the server won't serve, and ends the connection.
@@ -3844,20 +4247,29 @@ class Http1 {
       case 301 => "Moved Permanently",
       case 302 => "Found",
       case 304 => "Not Modified",
+      case 307 => "Temporary Redirect",
+      case 308 => "Permanent Redirect",
       case 400 => "Bad Request",
       case 401 => "Unauthorized",
       case 403 => "Forbidden",
       case 404 => "Not Found",
       case 405 => "Method Not Allowed",
       case 408 => "Request Timeout",
+      case 409 => "Conflict",
+      case 410 => "Gone",
+      case 412 => "Precondition Failed",
       case 413 => "Content Too Large",
+      case 415 => "Unsupported Media Type",
       case 416 => "Range Not Satisfiable",
+      case 422 => "Unprocessable Content",
       case 426 => "Upgrade Required",
       case 429 => "Too Many Requests",
       case 431 => "Request Header Fields Too Large",
       case 500 => "Internal Server Error",
       case 501 => "Not Implemented",
+      case 502 => "Bad Gateway",
       case 503 => "Service Unavailable",
+      case 504 => "Gateway Timeout",
       case _ => "",
     };
   }

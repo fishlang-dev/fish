@@ -43,7 +43,8 @@ const ERRORS = readText("src/std/errors.fsh");
 // The hooks serve calls from ERRORS, as stubs, in a program that serves without std:sentry.
 const ERRORS_NONE = readText("src/std/errors-none.fsh");
 
-// fetch, whose URLs the URL library's parser reads.
+// fetch, whose URLs the URL library's parser reads, and the WebSocket and EventSource clients,
+// which read their URLs as fetch does.
 const FETCH = readText("src/std/fetch.fsh");
 
 // A request's path in a program without the URL library, whose requests all come from the server.
@@ -61,11 +62,11 @@ const BYTE_STATICS = ["fromBase64", "fromHex"];
 const URL_NAMES = ["URL", "URLSearchParams"];
 const STREAM_NAMES = ["ReadableStream", "WritableStream", "ReadableStreamDefaultReader", "WritableStreamDefaultWriter", "ReadableStreamDefaultController", "ReadableStreamReadResult", "UnderlyingSource", "UnderlyingSink"];
 // std's names a program may declare its own of, which std's own code then reaches under another.
-const HIDDEN_NAMES = [...URL_NAMES, "TypeError", "Date", "RangeError", "Html", "File", "FormData", "lastError", "Session"];
+const HIDDEN_NAMES = [...URL_NAMES, "WebSocket", "EventSource", "MessageEvent", "TypeError", "Date", "RangeError", "Html", "File", "FormData", "lastError", "Session"];
 // std's top-level names for its own code: a program can't use them as std means them, so no
 // suggestion offers them.
 export const STD_INTERNAL = new Set(["Http1", "HttpHead", "serveConnection", "Http2", "Http2Hpack", "Http2Stream"]);
-const HTTP_NAMES = ["fetch", "serve", "HttpServer", "Router", "StateRouter", "RouteParams", "IntoResponse", "ServerWebSocket", "ChannelSocket", "WebSocketSender", "WebSocketOptions", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit", "FormData", "File", "FormDataEntryValue", "CookieJar", "Session"];
+const HTTP_NAMES = ["fetch", "serve", "HttpServer", "Router", "StateRouter", "RouteParams", "IntoResponse", "ServerWebSocket", "ChannelSocket", "WebSocketSender", "WebSocketOptions", "WebSocket", "WebSocketInit", "WebSocketReconnect", "EventSource", "EventSourceInit", "MessageEvent", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit", "FormData", "File", "FormDataEntryValue", "CookieJar", "Session"];
 
 // The std functions whose bodies differ per program: they go with the program's own code.
 export function programMade(name: string): boolean {
@@ -251,6 +252,8 @@ export const STD_MODULES: Record<string, string> = {
   async: readText("src/std/modules/async.fsh"),
   // ETags for a Router's dynamic responses, imported as std:etag: body hashes, and 304 for a match.
   etag: readText("src/std/modules/etag.fsh"),
+  // RFC 9457 problem details for a Router's errors, imported as std:problem.
+  problem: readText("src/std/modules/problem.fsh"),
   // Webhook signatures checked, imported as std:webhook: HMACs compared in constant time, per provider;
   // and webhooks sent, signed as Standard Webhooks signs them, retried and recorded.
   webhook: readText("src/std/modules/webhook.fsh"),
@@ -386,8 +389,20 @@ export const STD_MODULES: Record<string, string> = {
   health: readText("src/std/modules/health.fsh"),
   // Data structures beyond Array, Map and Set, imported as std:collections.
   collections: readText("src/std/modules/collections.fsh"),
+  // Prompts and the terminal for command-line programs, imported as std:cli.
+  cli: readText("src/std/modules/cli.fsh"),
   // systemd's notify protocol and watchdog, imported as std:systemd; socket activation is in bind.
   systemd: readText("src/std/modules/systemd.fsh"),
+  // Raw TCP servers with serve's connection limits and shutdown, and IP address types, imported as
+  // std:net or, for code ported from Node, node:net.
+  net: readText("src/std/modules/net.fsh"),
+  // JSON-RPC 2.0 servers with typed methods, over HTTP, WebSocket or standard input and output,
+  // and clients over HTTP or WebSocket, imported as std:jsonrpc.
+  jsonrpc: readText("src/std/modules/jsonrpc.fsh"),
+  // An OAuth 2.0 authorization code client with PKCE, and OpenID Connect, imported as std:oauth.
+  oauth: readText("src/std/modules/oauth.fsh"),
+  // WebAuthn passkeys verified on the server, with 'none' attestation, imported as std:webauthn.
+  webauthn: readText("src/std/modules/webauthn.fsh"),
   // Files mapped into memory read-only, imported as std:mmap.
   mmap: readText("src/std/modules/mmap.fsh"),
   // expect(value).toMatchSnapshot(), comparing with the snapshots fishc test keeps, imported as
@@ -432,7 +447,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "math", "secret", "pprof", "sentry", "health", "async", "encoding", "text", "kafka", "nats", "mqtt", "mongodb", "amqp", "mysql", "db", "services", "peg", "ffi", "email", "proxy"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "problem", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "jsonrpc", "oauth", "cli", "webauthn", "math", "secret", "pprof", "sentry", "health", "async", "encoding", "text", "kafka", "nats", "mqtt", "mongodb", "amqp", "mysql", "db", "services", "peg", "ffi", "email", "proxy"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
@@ -632,7 +647,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
     load(compilation, forwarding);
     renamed(forwarding.statements, { kind: "json" });
   }
-  const fetchUsed = httpUsed && (lambdaBuild || reported || forwarded || uses(compilation, seen, fetching, ["fetch"]));
+  const fetchUsed = httpUsed && (lambdaBuild || reported || forwarded || uses(compilation, seen, fetching, ["fetch", "WebSocket", "EventSource"]));
   // Only a program that serves or imports std:trace can have a span open, so only it gets the
   // hooks that record spans; every other one gets their stubs.
   const traced = httpUsed && (devHostUsed || uses(compilation, seen, http, ["serve", "__traceOn"]));

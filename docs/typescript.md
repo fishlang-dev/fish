@@ -1,0 +1,201 @@
+# Fish for TypeScript developers
+
+Fish reads like TypeScript and runs like Rust: the syntax, the type annotations and most of the
+standard library are the ones you know, but a program is compiled ahead of time to a native
+binary, and values follow Rust's ownership rules instead of being shared through a garbage
+collector. This guide covers the six places where code that looks right to a TypeScript developer
+behaves differently.
+
+Every example marked `ts run` below is compiled and run by `fishc test`, and its output must
+match the block after it; every example marked `ts error` must fail to compile with the message
+shown. They are kept true by `tests/unit/guides.fsh`.
+
+## Ownership: assigning a value moves it
+
+In TypeScript, `const b = a` makes two names for one array. In Fish, it moves the array: `b` owns
+it now, and `a` can't be used again. Nothing is copied, and nothing needs collecting later,
+because exactly one name owns each value and it is freed when that name goes out of scope.
+
+```ts error
+function main() {
+  const names = ["ada", "grace"];
+  const moved = names;
+  console.log(moved.length);
+  console.log(names.length);
+}
+```
+
+```text
+'names.length' can't be used here because 'names' was moved
+```
+
+To keep both, ask for a copy with `clone()`. To let a function use a value without taking it,
+borrow it: `Ref<T>` lends it read-only, `Mut<T>` lends it with permission to change it. The caller
+keeps ownership and goes on using the value after the call.
+
+```ts run
+function total(xs: Ref<i64[]>): i64 {
+  let sum = 0;
+  for (const x of xs) sum += x;
+  return sum;
+}
+
+function push(xs: Mut<i64[]>, x: i64): void {
+  xs.push(x);
+}
+
+function main() {
+  let xs = [1, 2];
+  push(xs, 3);
+  console.log(total(xs), xs.length);
+  const copy = xs.clone();
+  console.log(copy, xs);
+}
+```
+
+```text
+6 3
+[ 1, 2, 3 ] [ 1, 2, 3 ]
+```
+
+Numbers, booleans and other small values are copied rather than moved, so they behave exactly as
+in TypeScript.
+
+## No truthiness
+
+A condition must be a `boolean`. `if (count)`, `if (name)` and `while (node)` are compile errors,
+because each hides a choice: is `0` absent? is `""`? Say which you mean.
+
+```ts error
+function main() {
+  const n = 3;
+  if (n) console.log("yes");
+}
+```
+
+```text
+condition must be a boolean, not 'i64'; compare explicitly, e.g. 'n !== 0'
+```
+
+The same goes for the operands of `&&`, `||` and `!`. `??` still works on `null` and `undefined`,
+since it asks exactly one question.
+
+## `===` compares values
+
+TypeScript's `===` on objects and arrays asks whether two references point at the same thing.
+Fish has no shared references to ask about, so `===` compares what the values hold: two objects
+with equal fields are equal, as are two arrays with equal elements.
+
+```ts run
+type Point = { x: i64; y: i64 };
+
+function main() {
+  const a: Point = { x: 1, y: 2 };
+  const b: Point = { x: 1, y: 2 };
+  console.log(a === b);
+  console.log([1, 2] === [1, 2]);
+  console.log("ab" + "c" === "abc");
+}
+```
+
+```text
+true
+true
+true
+```
+
+## `Option` for absence
+
+A value that may be missing has the type `Option<T>`, written in TypeScript's own spelling too:
+`T | null` and an optional `x?: T` field mean the same thing. The checker makes you handle the
+missing case before using the value, through a comparison with `null`, `??`, or `?.`, so a
+`Cannot read properties of null` has nowhere to happen.
+
+```ts run
+function find(names: Ref<string[]>, prefix: string): Option<string> {
+  for (const n of names) if (n.startsWith(prefix)) return n;
+  return null;
+}
+
+function main() {
+  const hit = find(["ada", "grace"], "gr");
+  console.log(hit ?? "nobody");
+  const miss = find(["ada"], "z");
+  if (miss === null) console.log("no match");
+}
+```
+
+```text
+grace
+no match
+```
+
+## Promises are lazy
+
+Calling an `async` function in TypeScript starts it at once. In Fish, as in Rust, it gives back a
+promise that does nothing until it is awaited (or handed to `spawn`, to run alongside). Code that
+relied on a call starting work in the background needs a `spawn`.
+
+```ts run
+async function greet(name: string): Promise<string> {
+  console.log(`making a greeting for ${name}`);
+  return `hello, ${name}`;
+}
+
+async function main() {
+  const later = greet("ada");
+  console.log("nothing has run yet");
+  const greeting = await later;
+  console.log(greeting);
+}
+```
+
+```text
+nothing has run yet
+making a greeting for ada
+hello, ada
+```
+
+## Errors are values, declared with `throws`
+
+`throw`, `try` and `catch` look the same, but a function that can throw says what in its
+signature, with `throws`, and a caller must catch it or declare it in turn. What is thrown is an
+ordinary value of the type named, so `catch (e)` knows `e`'s type and its fields. A bug that
+should end the program, like an index out of bounds or an integer overflow, is a panic instead,
+which no `catch` sees.
+
+```ts run
+class ParseError {
+  message: string;
+  constructor(message: string) {
+    this.message = message;
+  }
+}
+
+function port(text: string): u16 throws ParseError {
+  const n = parseInt(text);
+  if (n === null || n < 0 || n > 65535) throw new ParseError(`'${text}' isn't a port`);
+  return n as u16;
+}
+
+function main() {
+  try {
+    console.log(port("8080"));
+    console.log(port("http"));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+```
+
+```text
+8080
+'http' isn't a port
+```
+
+## Where to go next
+
+- The [language reference](reference/README.md) shows each feature as a test program and the
+  output it is checked against.
+- `fishc survey <dir>` reads a TypeScript project and says how much of it ports as it is, and
+  what each remaining construct needs.

@@ -30,7 +30,8 @@ function bunPath(): string {
 // Runs `body` as a Fish program and under Bun, each in a directory of its own made ready by the
 // shell commands `setup`, with `stdin` fed in and `env` set; gives Fish's stdout once both runs'
 // stderr and stdout match.
-function compare(tmp: string, name: string, body: string, stdin: string, setup: string, env: string[]): string {
+// `clause` is main's throws clause, left off for a body that can't throw, which W0007 would warn of.
+function compare(tmp: string, name: string, body: string, stdin: string, setup: string, env: string[], clause: string = " throws IoError"): string {
   const dirs = [made(join(tmp, `${name}-fish`)), made(join(tmp, `${name}-bun`))];
   if (setup !== "") {
     for (const dir of dirs) {
@@ -38,7 +39,7 @@ function compare(tmp: string, name: string, body: string, stdin: string, setup: 
       same(text(done.stderr), "", `setting up ${dir}`);
     }
   }
-  const out = built(tmp, name, `async function main(): Promise<void> throws IoError {${body}\n}\n`);
+  const out = built(tmp, name, `async function main(): Promise<void>${clause} {${body}\n}\n`);
   const fish = spawnSync("env", [...env, "FISH_LEAKS=1", out], { cwd: dirs[0], input: stdin });
   const script = join(tmp, `${name}.ts`);
   write(script, `await (async () => {${body}\n})();\n`);
@@ -146,7 +147,7 @@ test("which finds executables on PATH, or by a path with a slash", () => {
   const tmp = scratch("fish-bun-");
   compare(tmp, "which", `
   console.log((Bun.which("sh") ?? "").endsWith("/sh"), Bun.which("no-such-x"), Bun.which("/bin/sh"), Bun.which(""), Bun.which("/tmp"));
-  console.log(Bun.which("./bin/tool"), Bun.which("bin/tool"), Bun.which("plain"), Bun.which("./plain"));`, "", `mkdir bin && printf '#!/bin/sh\\n' > bin/tool && chmod 755 bin/tool && : > plain`, []);
+  console.log(Bun.which("./bin/tool"), Bun.which("bin/tool"), Bun.which("plain"), Bun.which("./plain"));`, "", `mkdir bin && printf '#!/bin/sh\\n' > bin/tool && chmod 755 bin/tool && : > plain`, [], "");
   removed(tmp);
 }, { timeout: 30_000 });
 
