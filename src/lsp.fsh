@@ -3,12 +3,12 @@ import { closeSync, openSync, writeSync } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Checked } from "./check.fsh";
-import { type Session } from "./compilation.fsh";
+import { newCompilation, type Session } from "./compilation.fsh";
 import { explainBorrows, explainHtml, explainJson, functionsIn } from "./explain.fsh";
 import { unchanged, type Kept } from "./incremental.fsh";
-import { here, Index, membersOf, staticsOf, type Declared, type Member, type Typed } from "./navigate.fsh";
+import { declaredFor, here, Index, membersOf, staticsOf, type Declared, type Member, type Typed } from "./navigate.fsh";
 import type { Ids } from "./ids.fsh";
-import { isReserved, parse, type Stmt } from "./parser.fsh";
+import { isReserved, parse, type ClassMember, type Param, type Span, type Stmt, type TypeNode, type TypeParam } from "./parser.fsh";
 import { format } from "./printer.fsh";
 import { testOf } from "./tests.fsh";
 import { Queries } from "./queries.fsh";
@@ -17,7 +17,9 @@ import { CompileError, copyNames, formatError, Lines, NOTE, shown, sourceOf, wri
 import { STD_BASE } from "./std.fsh";
 import { suggestion } from "./suggest.fsh";
 import { formatLayouts, layoutsOf } from "./typelayout.fsh";
-import type { Type } from "./typing.fsh";
+import type { Type, Typing } from "./typing.fsh";
+import type { Arenas, ClassId, ClassInfo } from "./arenas.fsh";
+import { load, type Loaded, type Module } from "./modules.fsh";
 import { compiledOf } from "./emit.fsh";
 
 // The parameters of the methods served, each of which names a document; the methods that take
@@ -454,6 +456,291 @@ function sameFiles(a: Ref<Map<string, string>>, b: Ref<Map<string, string>>): bo
   return true;
 }
 
+// A signature as LSP shows it: parameter labels are offsets into its label.
+type Signature = { label: string; documentation?: string; parameters: { label: [usize, usize] }[] };
+
+// A callee the cursor's call names: where the whole callee starts, as in `a.b.c` or `new C`, and
+// where its last name is.
+type Callee = { from: usize; nameStart: usize; nameEnd: usize; isNew: boolean };
+
+// The call the cursor at `offset` is inside, and how many of its arguments come before the cursor.
+// The document is read from its start, so a bracket in a string or comment is no bracket. The
+// innermost open `(` whose callee is a name is the call; a block's `{` ends the search, since a
+// call around a block doesn't take what is typed in it.
+function callAt(text: string, offset: usize): { callee: Callee; active: usize } | undefined {
+  let opens: usize[] = [];
+  let commas: usize[] = [];
+  let i: usize = 0;
+  while (i < offset) {
+    const c = text.charAt(i as i64);
+    const next = text.charAt((i + 1) as i64);
+    if (c === "/" && next === "/") {
+      const end = text.indexOf("\n", i as i64);
+      if (end < 0 || (end as usize) >= offset) return undefined;
+      i = end as usize;
+      continue;
+    }
+    if (c === "/" && next === "*") {
+      const end = text.indexOf("*/", (i + 2) as i64);
+      if (end < 0 || (end as usize) + 2 > offset) return undefined;
+      i = (end as usize) + 2;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") {
+      i = stringEnd(text, i, offset);
+      continue;
+    }
+    if (c === "(" || c === "[" || c === "{") {
+      opens.push(i);
+      commas.push(0);
+    } else if ((c === ")" || c === "]" || c === "}") && opens.length > 0) {
+      const _open = opens.pop();
+      const _commas = commas.pop();
+    } else if (c === "," && commas.length > 0) commas[commas.length - 1] = commas[commas.length - 1]! + 1;
+    i++;
+  }
+  for (let k = opens.length; k > 0; k--) {
+    const open = opens[k - 1]!;
+    if (text.charAt(open as i64) === "{") {
+      const before = text.slice(0, open as i64).trimEnd();
+      if (before.endsWith(")") || before.endsWith("=>")) return undefined;
+      continue;
+    }
+    if (text.charAt(open as i64) !== "(") continue;
+    const callee = calleeBefore(text, open);
+    if (callee !== undefined) return { callee: callee!, active: commas[k - 1]! };
+  }
+  return undefined;
+}
+
+// Just past the string, template or character literal opening at `at`, or `limit` when it doesn't
+// close before it.
+function stringEnd(text: string, at: usize, limit: usize): usize {
+  const quote = text.charAt(at as i64);
+  let i = at + 1;
+  while (i < limit && text.charAt(i as i64) !== quote) i += text.charAt(i as i64) === "\\" ? 2 : 1;
+  return Math.min(i + 1, limit);
+}
+
+// The callee of the `(` at `open`, past any type arguments; undefined when it is a keyword, as in
+// `if (`, or a function's name in its declaration.
+function calleeBefore(text: string, open: usize): Callee | undefined {
+  let end = open;
+  while (end > 0 && /\s/.test(text.charAt((end - 1) as i64))) end--;
+  if (end > 0 && text.charAt((end - 1) as i64) === ">") {
+    let depth: usize = 0;
+    while (end > 0) {
+      const c = text.charAt((end - 1) as i64);
+      end--;
+      if (c === ">") depth++;
+      else if (c === "<") {
+        depth--;
+        if (depth === 0) break;
+      } else if (c === ";" || c === "{" || c === "}") return undefined;
+    }
+    while (end > 0 && /\s/.test(text.charAt((end - 1) as i64))) end--;
+  }
+  let start = end;
+  while (start > 0 && /[\w$#]/.test(text.charAt((start - 1) as i64))) start--;
+  if (start === end) return undefined;
+  const name = text.slice(start as i64, end as i64);
+  if (/^\d/.test(name) || isReserved(name)) return undefined;
+  const from = chainStart(text, end);
+  const before = text.slice(0, from as i64).trimEnd();
+  if (/\bfunction\s*\*?$/.test(before)) return undefined;
+  return { from, nameStart: start, nameEnd: end, isNew: /\bnew$/.test(before) };
+}
+
+// Just past the `)` closing the call the cursor at `offset` is in, or `offset` when nothing does.
+function callEnd(text: string, offset: usize): usize {
+  let depth: usize = 0;
+  let i = offset;
+  while (i < text.length) {
+    const c = text.charAt(i as i64);
+    if (c === '"' || c === "'" || c === "`") {
+      i = stringEnd(text, i, text.length);
+      continue;
+    }
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") {
+      if (depth === 0) return c === ")" ? i + 1 : offset;
+      depth--;
+    }
+    i++;
+  }
+  return offset;
+}
+
+// The signature help for the call the cursor at `offset` is in: a function's or a method's every
+// signature, or a class's constructors' after `new`. The document is read with the call cut down to
+// its callee, or to a method's receiver, whose type comes from checking it, as completion checks it
+// and sharing completion's kept check; a name, which a call being typed needs no check to find, is
+// looked up in the files the cut document loads. Each signature is read from its file's own parse,
+// where overload signatures are as written.
+/** @throws {Error | IoError} */
+export function signatureHelp(path: string, text: string, offset: usize, open: Map<string, string>, last: Mut<Completed[]>): string {
+  const call = callAt(text, offset);
+  if (call === undefined) return "null";
+  const c: Ref<Callee> = call!.callee;
+  const name = text.slice(c.nameStart as i64, c.nameEnd as i64);
+  let objectEnd = c.nameStart;
+  const member = objectEnd > c.from;
+  if (member) {
+    objectEnd--;
+    if (objectEnd > 0 && text.charAt((objectEnd - 1) as i64) === "?") objectEnd--;
+  }
+  if (c.isNew && member) return "null";
+  const cut = text.slice(0, (member ? objectEnd : c.nameEnd) as i64) + text.slice(callEnd(text, offset) as i64);
+  let found: Signature[] = [];
+  if (member) {
+    let files = open.clone();
+    files.set(path, cut);
+    if (checkedFor(cachedSession(), path, files, last)) {
+      const object = typeEnding(last[0]!.index, c.from, objectEnd);
+      if (object !== undefined) found = methodSignatures(last[0]!.kept.checked, last[0]!.kept.loaded, object!, name);
+    }
+  }
+  if (found.length === 0) {
+    const owner = member ? text.slice(c.from as i64, objectEnd as i64) : name;
+    if (!/^[A-Za-z_$][\w$]*$/.test(owner)) return "null";
+    let loaded: Loaded | undefined = undefined;
+    try {
+      let compilation = newCompilation(cachedSession());
+      loaded = load(compilation, path, cut, (p) => open.get(p));
+    } catch (e) {
+      if (e instanceof CompileError) return "null";
+      throw e;
+    }
+    const src = declaringText(loaded!, owner);
+    if (src === undefined) return "null";
+    found = member ? signaturesIn(src!, owner, name, true) : c.isNew ? signaturesIn(src!, name, "constructor", false) : signaturesIn(src!, name, undefined, false);
+  }
+  if (found.length === 0) return "null";
+  let active: usize = 0;
+  for (let i: usize = 0; i < found.length; i++) {
+    if (found[i]!.parameters.length > call!.active) {
+      active = i;
+      break;
+    }
+  }
+  return JSON.stringify({ signatures: found, activeSignature: active, activeParameter: call!.active });
+}
+
+// The text of the file declaring `name` for the program's entry file: its own top-level
+// declaration, or the one it imports, followed through re-exports.
+function declaringText(loaded: Ref<Loaded>, name: string): string | undefined {
+  if (loaded.modules.length === 0) return undefined;
+  const decl = declaredFor(loaded.modules, loaded.sources, loaded.modules[0]!, name);
+  return decl === undefined ? undefined : textAt(loaded, decl!.start);
+}
+
+// The text now of the file holding the program's offset `at`.
+function textAt(loaded: Ref<Loaded>, at: usize): string | undefined {
+  let found: i64 = -1;
+  for (let i: usize = 0; i < loaded.modules.length; i++) {
+    const base = loaded.modules[i]!.base;
+    if (base <= at && (found < 0 || base > loaded.modules[found as usize]!.base)) found = i as i64;
+  }
+  if (found < 0) return undefined;
+  const m: Ref<Module> = loaded.modules[found as usize]!;
+  for (const s of loaded.sources) if (s.base === m.base) return s.src;
+  return m.src;
+}
+
+// The signatures of the method `name` a value of type `t` has: its class's, or the nearest class
+// it extends that declares one.
+function methodSignatures(checked: Ref<Checked>, loaded: Ref<Loaded>, t: Type, name: string): Signature[] {
+  const typing: Ref<Typing> = checked.tables.typing;
+  let at: Type = t;
+  const r = typing.recOf(at);
+  if (r?.kind === "ref") at = r.to;
+  const d = typing.recOf(at);
+  if (d?.kind === "dyn") at = d.of;
+  if (typing.kindOf(at) !== "class") return [];
+  const arenas: Ref<Arenas> = checked.tables.arenas;
+  let id: ClassId | undefined = undefined;
+  for (let c: usize = 1; c <= arenas.classCount(); c++) if (arenas.classOf(c as ClassId).type === at) id = c as ClassId;
+  while (id !== undefined) {
+    const info: Ref<ClassInfo> = arenas.classOf(id!);
+    const src = textAt(loaded, info.node.start);
+    if (info.node.name !== undefined && src !== undefined) {
+      const found = signaturesIn(src!, info.node.name!, name, false);
+      if (found.length > 0) return found;
+    }
+    id = info.base;
+  }
+  return [];
+}
+
+// The signatures `src` declares at its top level for the function `name`; or, given `member`, for
+// the class `name`'s methods of that name, its static ones when `statics`, or its constructors for
+// "constructor". With overload signatures the implementation's is left out, as TypeScript leaves it.
+function signaturesIn(src: string, name: string, member: string | undefined, statics: boolean): Signature[] {
+  let program: Stmt[] = [];
+  try {
+    program = parse(src, { last: 0 });
+  } catch (e) {
+    return [];
+  }
+  let overloads: Signature[] = [];
+  let bodies: Signature[] = [];
+  for (const s of program) collectSignatures(src, s, name, member, statics, overloads, bodies);
+  return overloads.length > 0 ? overloads : bodies;
+}
+
+function collectSignatures(src: string, s: Ref<Stmt>, name: string, member: string | undefined, statics: boolean, overloads: Mut<Signature[]>, bodies: Mut<Signature[]>): void {
+  if (s.kind === "export") {
+    collectSignatures(src, s.body, name, member, statics, overloads, bodies);
+    return;
+  }
+  if (member === undefined) {
+    if (s.kind !== "function" || s.name !== name) return;
+    const made = signatureOf(src, name, s.typeParams, s.params, s.returnType, s.doc);
+    if (s.body === undefined) overloads.push(made);
+    else bodies.push(made);
+    return;
+  }
+  if (s.kind !== "class" || s.name !== name) return;
+  for (const m of s.members) {
+    const made = memberSignature(src, m, name, member!, statics);
+    if (made === undefined) continue;
+    if ((m.kind === "method" || m.kind === "constructor") && m.body === undefined) overloads.push(made!);
+    else bodies.push(made!);
+  }
+}
+
+// The signature of the class `owner`'s member `m` when it is the method `member`, static when
+// `statics`, or a constructor when `member` is "constructor".
+function memberSignature(src: string, m: Ref<ClassMember>, owner: string, member: string, statics: boolean): Signature | undefined {
+  if (m.kind === "constructor") return member === "constructor" ? signatureOf(src, `new ${owner}`, [], m.params, undefined, m.doc) : undefined;
+  if (m.kind !== "method" || typeof m.name !== "string" || m.name !== member || m.modifiers.includes("static") !== statics) return undefined;
+  return signatureOf(src, member, m.typeParams, m.params, m.returnType, m.doc);
+}
+
+// `name<T>(params): ret`, written as the declaration writes each part; a `this` parameter is left out.
+function signatureOf(src: string, name: string, typeParams: Ref<TypeParam[]>, params: Ref<Param[]>, returnType: Ref<TypeNode | undefined>, doc: string | undefined): Signature {
+  let label = name;
+  if (typeParams.length > 0) label += "<" + typeParams.map((t) => spanText(src, t)).join(", ") + ">";
+  label += "(";
+  let parameters: { label: [usize, usize] }[] = [];
+  for (const p of params) {
+    if (p.pattern.kind === "ident" && p.pattern.name === "this") continue;
+    if (parameters.length > 0) label += ", ";
+    const start = label.length;
+    label += spanText(src, p);
+    parameters.push({ label: [start, label.length] });
+  }
+  label += ")";
+  if (returnType !== undefined) label += ": " + src.slice(returnType!.start as i64, returnType!.end as i64);
+  let made: Signature = { label, parameters };
+  if (doc !== undefined) made.documentation = doc!;
+  return made;
+}
+
+function spanText(src: string, n: Ref<Span>): string {
+  return src.slice(n.start as i64, n.end as i64);
+}
+
 // The edit formatting `text` makes: the whole document replaced, or none when it is formatted
 // already or doesn't parse.
 export function formatting(text: string): string {
@@ -604,7 +891,7 @@ type Reply = { result: string } | { code: i64; message: string };
 const CAPABILITIES = {
   textDocumentSync: 1, inlayHintProvider: true, hoverProvider: true, definitionProvider: true, referencesProvider: true, renameProvider: true,
   completionProvider: { triggerCharacters: ["."] }, documentFormattingProvider: true, codeLensProvider: { resolveProvider: false },
-  codeActionProvider: { codeActionKinds: ["quickfix"] },
+  codeActionProvider: { codeActionKinds: ["quickfix"] }, signatureHelpProvider: { triggerCharacters: ["(", ","] },
 };
 
 // What a document's last clean check read: its own text and every file's, by path, so a pass over
@@ -836,7 +1123,7 @@ class Server {
     }
   }
 
-  // Completion, formatting and code lenses, which read the document's text as it is now.
+  // Completion, signature help, formatting and code lenses, which read the document's text as it is now.
   edited(this: Mut<this>, method: string, params: Ref<Params>): string {
     const uri = params.textDocument?.uri ?? "";
     const text = this.documents.get(uri);
@@ -849,6 +1136,7 @@ class Server {
       if (at === undefined) return "null";
       let open = new Map<string, string>();
       for (const [u, t] of this.documents) if (u.startsWith("file:")) open.set(resolve(fileURLToPath(u)), t);
+      if (method === "textDocument/signatureHelp") return signatureHelp(path, text!, offsetOf(text!, at!), open, this.completed);
       const i = this.heldAt(uri);
       let held: Held[] = i < 0 ? [] : this.held.splice(i, 1);
       const answer = complete(cachedSession(), path, text!, offsetOf(text!, at!), open, this.completed, held);
@@ -917,7 +1205,7 @@ class Server {
       return { result: JSON.stringify(hints(h.kept.checked, h.kept.loaded.sources, h.text, range)) };
     }
     if (method === "textDocument/hover" || method === "textDocument/definition" || method === "textDocument/references") return { result: this.navigate(method, params) };
-    if (method === "textDocument/completion" || method === "textDocument/formatting" || method === "textDocument/codeLens") return { result: this.edited(method, params) };
+    if (method === "textDocument/completion" || method === "textDocument/signatureHelp" || method === "textDocument/formatting" || method === "textDocument/codeLens") return { result: this.edited(method, params) };
     if (method === "textDocument/codeAction") return { result: this.actions(params) };
     if (method === "textDocument/rename") return this.renaming(params);
     if (method === "fish/explainBorrows") return this.explained(params);
