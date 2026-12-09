@@ -20,7 +20,7 @@ import { bothSides, objectsMeet, instanceofCheck, intoUnion, keyCheck, applyShap
 import { nextId, renumberExpr } from "./nodes.fsh";
 import { cloneExpr, cloneObjectProp, cloneParam, idOfExpr, idOfObjectProp, cloneTypeMember } from "./rebuild.fsh";
 import { SIMD_MASKS, SIMD_TYPES, typedNamed } from "./typing.fsh";
-import { FIXED_METHODS, BYTE_DECODERS, COMBINERS, type Call, type Context, CONSOLE_LABELS, I64_MAX, MISMATCH, NUMBER_PREDICATES, TIMER_CALLS, arity, binaryWith, cloneTypeNodes, combinerNamed, computesKeys, constAssertion, enumText, expressionForm, holdsRefArray, integerMethod, isArray, isClassType, isDyn, isFixed, isInterface, isJsValueType, isObjectType, isPrint, isRefType, missingMember, isUnionType, kindOf, paramBound, recOf, ruledOut, shownPath, socketNamed, stringLike, syncFileSignatures, templateWith, unformattable, unionHolds, withArgs, withKey, integerNamed } from "./context.fsh";
+import { FIXED_METHODS, BYTE_DECODERS, COMBINERS, type Call, type Context, CONSOLE_LABELS, I64_MAX, MISMATCH, NUMBER_PREDICATES, TIMER_CALLS, arity, binaryWith, cloneTypeNodes, combinerNamed, computesKeys, constAssertion, enumText, expressionForm, holdsRefArray, integerMethod, isArray, isClassType, isDyn, isFixed, isInterface, isJsValueType, isObjectType, isPrint, isRefType, missingMember, isUnionType, joinedScope, kindOf, paramBound, recOf, ruledOut, shownPath, socketNamed, stringLike, syncFileSignatures, templateWith, unformattable, unionHolds, withArgs, withKey, integerNamed } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -203,11 +203,12 @@ export class Expressions<C extends Context> implements Union<C> {
       const k = found.length > 1 ? this.interop().jsSignature(e, signatures, generic, `'${jsClass.name}.${callee.name}'`) : 0;
       const m = cloneTypeMember(found[k]!);
       if (m.kind !== "method") throw new CompileError("E0503", `'${callee.name}' is a property of '${jsClass.name}', not a method`, callee.start, callee.end);
-      if (m.typeParams.length > 0) throw unsupported("generic methods of a package's types", callee);
-      const params = this.interop().jsParams(m.params);
+      // A generic one is typed for the call's type arguments, written or inferred.
+      const scope = m.typeParams.length > 0 ? this.interop().jsTypeArgs(m.typeParams, m.params, e.typeArgs, e.args, new Map<string, Type>(), `${jsClass.name}.${callee.name}`, e) : undefined;
+      const params = this.interop().jsParams(m.params, scope !== undefined ? joinedScope(scope, new Map<string, Type>()) : undefined);
       params.forEach((p) => this.interop().crossing(p, `'${jsClass.name}.${callee.name}' takes a`, e));
       this.interop().jsArgs(e, params, m.params.map((p) => p.optional));
-      const returns = m.returns !== undefined ? this.ctx.resolveType(m.returns) : this.ctx.tables().typing.blockType("JsValue");
+      const returns = m.returns === undefined ? this.ctx.tables().typing.blockType("JsValue") : scope !== undefined ? this.ctx.resolveWith(m.returns, scope) : this.ctx.resolveType(m.returns);
       const viewed = returns === "void" ? "void" : this.ctx.tables().typing.jsView(returns);
       return { type: this.interop().crossing(viewed, `'${jsClass.name}.${callee.name}' gives a`, e), what: `'${callee.name}'` };
     }

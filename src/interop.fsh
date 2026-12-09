@@ -16,7 +16,7 @@ import { parseExpression } from "./parser.fsh";
 import type { BodyId, Body, LocalId } from "./arenas.fsh";
 import { nextId, respanExpr, Rewrites, walk, walkWhile } from "./nodes.fsh";
 import { cloneExpr, cloneJsName, cloneParam, clonePattern, cloneStmt, cloneTypeMember, cloneTypeNode, cloneTypeParam, idOfExpr, rebuiltExpr } from "./rebuild.fsh";
-import { COMBINERS, type Call, type Combiner, type Context, GENERATOR_HELPERS, PREDICATES, ROUTE_METHODS, type RouteHandler, TIMER_KINDS, argCount, article, boundFunction, callNode, cloneTypeNodes, genericIn, isArray, isClassType, isDyn, isFutureOrHandle, isInterface, isRefType, kindOf, memberName, numberLiteral, patternName, placeholder, plainArg, recOf, refName, routerState, writtenAs } from "./context.fsh";
+import { COMBINERS, type Call, type Combiner, type Context, GENERATOR_HELPERS, PREDICATES, ROUTE_METHODS, type RouteHandler, TIMER_KINDS, argCount, article, boundFunction, callNode, cloneTypeNodes, genericIn, isArray, isClassType, isDyn, isFutureOrHandle, isInterface, isRefType, joinedScope, kindOf, memberName, numberLiteral, patternName, placeholder, plainArg, recOf, refName, routerState, writtenAs } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 
@@ -1759,12 +1759,13 @@ export class Interop<C extends Context> {
     if (!open && !this.typing().jsConverts(given)) throw new CompileError("E1005", `a '${this.typing().show(given)}' has no JS form yet, so it can't be given to JS`, a.start, a.end);
   }
 
-  // A package's declared parameters as Fish types: an optional one is an Option.
+  // A package's declared parameters as Fish types: an optional one is an Option. A generic
+  // declaration's are typed under its type arguments, `scope`.
   /** @throws {CompileError} */
-  jsParams(this: Mut<this>, params: Ref<Param[]>): Type[] {
+  jsParams(this: Mut<this>, params: Ref<Param[]>, scope: Map<string, Type> | undefined = undefined): Type[] {
     let out: Type[] = [];
     for (const p of params) {
-      const written = p.type !== undefined ? this.ctx.resolveType(p.type) : this.ctx.tables().typing.blockType("JsValue");
+      const written = p.type === undefined ? this.ctx.tables().typing.blockType("JsValue") : scope !== undefined ? this.ctx.resolveWith(p.type, joinedScope(scope, new Map<string, Type>())) : this.ctx.resolveType(p.type);
       const declared = this.ctx.tables().typing.jsTakes(written);
       out.push(p.optional ? this.ctx.tables().typing.unionType([declared, "null"]) : declared);
     }
@@ -1774,7 +1775,6 @@ export class Interop<C extends Context> {
   // `new C(...)` of a package's class: its constructor's parameters, giving a handle.
   /** @throws {CompileError} */
   jsNew(this: Mut<this>, e: Ref<Extract<Expr, { kind: "new" }>>, c: Ref<Interface>): Type {
-    if (c.typeParams.length > 0) throw unsupported("generic classes of a package", e);
     // A class without its own constructor takes its base's, as in JS.
     let constructor: Param[] = [];
     let found = false;
@@ -1788,15 +1788,78 @@ export class Interop<C extends Context> {
       for (const p of k.jsClass.constructors[0]!) constructor.push(cloneParam(p));
       found = true;
     }
-    const params = this.jsParams(constructor);
+    // A generic class is made for type arguments written, wanted or inferred, as TypeScript's are.
+    let scope: Map<string, Type> | undefined = undefined;
+    if (c.typeParams.length > 0) {
+      let wanted = new Map<string, Type>();
+      const want = this.ctx.exprsState.wanted.get(e);
+      const shape = want !== undefined ? this.typing().jsShape(want) : undefined;
+      const r = shape !== undefined ? recOf(this.typing(), shape) : undefined;
+      if (r !== undefined && r.kind === "interface" && r.generic !== undefined && r.generic.name === c.name && r.generic.args.length === c.typeParams.length) {
+        for (let i: usize = 0; i < c.typeParams.length; i++) wanted.set(c.typeParams[i]!.name, r.generic.args[i]!);
+      }
+      const none: Expr[] = [];
+      scope = this.jsTypeArgs(c.typeParams, constructor, e.typeArgs, e.args !== undefined ? e.args : none, wanted, `new ${c.name}`, e);
+    } else if (e.typeArgs.length > 0) throw new CompileError("E0106", `'${c.name}' takes no type arguments`, e.start, e.end);
+    const params = this.jsParams(constructor, scope !== undefined ? joinedScope(scope, new Map<string, Type>()) : undefined);
     const takes = `'${c.name}''s constructor takes a`;
     for (const p of params) this.crossing(p, takes, e);
     let optional: boolean[] = [];
     for (const p of constructor) optional.push(p.optional);
     this.jsArgs(e, params, optional);
     this.ctx.tables().jsNews.setId(e.id, cloneJsName(c.js!));
+    let typeArgs: TypeNode[] = [];
+    for (const p of c.typeParams) typeArgs.push({ id: nextId(this.ctx.tables().ids), kind: "ref", name: p.name, args: [], start: e.start, end: e.end });
     const refId = nextId(this.ctx.tables().ids);
-    return this.ctx.resolveType({ id: refId, kind: "ref", name: c.name, args: [], start: e.start, end: e.end });
+    const made: TypeNode = { id: refId, kind: "ref", name: c.name, args: typeArgs, start: e.start, end: e.end };
+    return scope !== undefined ? this.ctx.resolveWith(made, scope) : this.ctx.resolveType(made);
+  }
+
+  // A package's generic declaration's type arguments for one `new` or call: as written, else as
+  // the type it is wanted as gives them, else inferred from its arguments; then defaults, and
+  // each checked against its constraint, as for a generic function.
+  /** @throws {CompileError} */
+  jsTypeArgs(this: Mut<this>, typeParams: Ref<TypeParam[]>, params: Ref<Param[]>, written: Ref<TypeNode[]>, args: Ref<Expr[]>, wanted: Map<string, Type>, named: string, at: Ref<Span>): Map<string, Type> {
+    let names: string[] = [];
+    for (const p of typeParams) names.push(p.name);
+    let bindings = new Map<string, Type>();
+    let least: usize = 0;
+    for (const p of typeParams) if (p.default === undefined) least++;
+    if (written.length > 0) {
+      if (written.length < least || written.length > names.length) {
+        const expected = least === names.length ? `${least}` : `${least}-${names.length}`;
+        throw new CompileError("E0106", `expected ${expected} type argument${expected === "1" ? "" : "s"}, but got ${written.length}`, at.start, at.end);
+      }
+      for (let i: usize = 0; i < written.length; i++) bindings.set(names[i]!, this.ctx.resolveType(written[i]!));
+    } else if (wanted.size > 0) bindings = wanted;
+    else {
+      // Only an argument whose parameter names a type parameter is read here, and once: the
+      // others meet their declared type first, as a literal given to a `number` must.
+      const open = new Set<string>(names.slice());
+      for (let i: usize = 0; i < args.length && i < params.length; i++) {
+        const a: Ref<Expr> = args[i]!;
+        const p: Ref<Param> = params[i]!;
+        if (p.type === undefined || a.kind === "arrow" || a.kind === "function" || a.kind === "spread" || !namesAny(p.type, open)) continue;
+        const t = this.ctx.value(a);
+        this.ctx.exprsState.once.add(a.id);
+        this.ctx.inferArgs(p.type, t, open, bindings, a);
+      }
+    }
+    for (let i: usize = 0; i < names.length; i++) {
+      const d: Ref<TypeNode | undefined> = typeParams[i]!.default;
+      if (!bindings.has(names[i]!) && d !== undefined) bindings.set(names[i]!, this.ctx.resolveWith(cloneTypeNode(d), joinedScope(bindings, new Map<string, Type>())));
+    }
+    for (let i: usize = 0; i < names.length; i++) {
+      const n = names[i]!;
+      const bound = bindings.get(n);
+      if (bound === undefined) throw new CompileError("E0104", `can't infer a type for '${n}' in '${named}(...)'; pass it, as in '${named}<i64>(...)'`, at.start, at.end);
+      const constraint: Ref<TypeNode | undefined> = typeParams[i]!.constraint;
+      if (constraint === undefined) continue;
+      const limit = this.ctx.resolveWith(cloneTypeNode(constraint), joinedScope(bindings, new Map<string, Type>()));
+      const reason = typeof limit !== "string" && this.typing().kindOf(limit) === "interface" ? unsatisfied(bound, limit as InterfaceType, this.ctx.members(), { start: at.start, end: at.end }) : this.ctx.tables().typing.fits(bound, limit) ? undefined : `'${this.typing().show(bound)}' is not a '${this.typing().show(limit)}'`;
+      if (reason !== undefined) throw new CompileError("E0107", `type '${this.typing().show(bound)}' does not satisfy the constraint '${this.typing().show(limit)}' of '${n}' in '${named}': ${reason}`, at.start, at.end);
+    }
+    return bindings;
   }
 
   // The names of the classes a package's class extends, nearest first: it inherits its bases'
@@ -2424,4 +2487,13 @@ export class Interop<C extends Context> {
     // One returning a Promise gives its future boxed, owning what it holds.
     return { type: this.ctx.tables().typing.stored(this.typing().rec(fn).returns), what: "this function" };
   }
+}
+
+// Whether a written type names any of these type parameters.
+function namesAny(t: Ref<TypeNode>, names: Ref<Set<string>>): boolean {
+  let hits = new Set<string>();
+  walk({ of: "typeNode", node: t }, (n) => {
+    if (n.of === "typeNode" && n.node.kind === "ref" && names.has(n.node.name)) hits.add(n.node.name);
+  });
+  return hits.size > 0;
 }
