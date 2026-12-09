@@ -957,6 +957,27 @@ void fsh_rt_timeout_unref(int64_t id) {
   fsh_timeouts_wake(waiter);
 }
 
+// Marks a timer unref'd before as one the program waits for again.
+void fsh_rt_timeout_ref(int64_t id) {
+  pthread_mutex_lock(&fsh_timeouts_lock);
+  int64_t at = fsh_timeout_find(id);
+  if (at >= 0 && fsh_timeouts[at].weak) {
+    fsh_timeouts[at].weak = 0;
+    fsh_timeout_strong++;
+  }
+  pthread_mutex_unlock(&fsh_timeouts_lock);
+}
+
+// Whether a timer is pending and keeps the program running, as Node's hasRef() answers; one run
+// or cleared answers 0.
+int32_t fsh_rt_timeout_has_ref(int64_t id) {
+  pthread_mutex_lock(&fsh_timeouts_lock);
+  int64_t at = fsh_timeout_find(id);
+  int32_t strong = at >= 0 && !fsh_timeouts[at].weak;
+  pthread_mutex_unlock(&fsh_timeouts_lock);
+  return strong;
+}
+
 // Whether any timer left keeps the program running.
 static int32_t fsh_timeouts_strong(void) {
   return fsh_timeout_strong > 0;

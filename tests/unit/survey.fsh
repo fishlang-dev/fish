@@ -161,7 +161,7 @@ test("import.meta is counted unless it reads a member Fish fixes while compiling
 
 test("the timer forms Fish doesn't take are counted, and the timers it does aren't", () => {
   countsAre("function main() {\n  setTimeout(f, 1);\n  const t = setInterval(f, 2, a, b);\n  clearTimeout(t);\n}\n", []);
-  countsAre("function main() {\n  setImmediate(f);\n  setTimeout(f, 1).unref();\n  setTimeout(f, 1, a, b, c);\n}\n", ["timerForms: 3"]);
+  countsAre("function main() {\n  setImmediate(f);\n  setTimeout(f, 1).unref();\n  setTimeout(f, 1, a, b, c);\n}\n", ["timerForms: 2"]);
   countsAre("function main() {\n  auth.refresh();\n  page.hasRef();\n}\n", []);
 });
 

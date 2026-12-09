@@ -496,6 +496,7 @@ export type Combiner = "all" | "race" | "allSettled" | "any";
 export const COMBINERS: string[] = ["all", "race", "allSettled", "any"];
 // The timer globals, Node's and the browser's.
 export const TIMER_CALLS = new Set(["setTimeout", "setInterval", "clearTimeout", "clearInterval"]);
+export const TIMER_METHODS = new Set(["unref", "ref", "hasRef"]);
 
 // What a literal format does with the arguments after it, as the runtime's routine reads it:
 // the specifier each one it takes is given to, and where those left, appended, start.
