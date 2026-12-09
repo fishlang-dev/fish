@@ -2,7 +2,7 @@ import { stdModuleAt } from "./program.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { cloneSignature, shownName, isLifetime } from "./classes.fsh";
 import { unsatisfied } from "./interfaces.fsh";
-import { catalogued, CompileError } from "./diag.fsh";
+import { catalogued, CompileError, noted } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
 import type { Expr, Interface, ObjectProp, Param, Pattern, Span, Stmt, TypeMember, TypeNode, TypeParam } from "./parser.fsh";
 import { made, missing } from "./match.fsh";
@@ -167,7 +167,7 @@ export class Interop<C extends Context> {
     // A package's function Fish couldn't type is refused where it is used as a value too.
     let refused = f.js !== undefined ? this.ctx.tables().typing.jsUncalled.get(f) : undefined;
     if (refused !== undefined) {
-      if (refused.note === undefined) refused.note = { message: `'${f.js!.name}' is used here`, start: e.start, end: e.end };
+      if (refused.note === undefined) refused.note = noted("expr.usedHere", [f.js!.name], e.start, e.end);
       throw refused;
     }
     if (f.throws !== undefined) throw unsupported("functions that throw used as values", e);
@@ -1190,7 +1190,7 @@ export class Interop<C extends Context> {
     let out = why.clone();
     if (out.note !== undefined) return out;
     // The first use found is the one noted, each time the refusal is given.
-    out.note = { message: `'${name}' is used here`, start: at.start, end: at.end };
+    out.note = noted("expr.usedHere", [name], at.start, at.end);
     let noted = new Map<string, CompileError>();
     for (const [k, v] of errors!) noted.set(k, k === name ? out.clone() : v.clone());
     this.ctx.tables().typing.jsUntyped.set(shape, noted);

@@ -3,7 +3,7 @@ import { checkQuery, parseSchema, type SqlType } from "./sql.fsh";
 import { stdModuleAt, textAt } from "./program.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { cloneSignature, inheritedId } from "./classes.fsh";
-import { catalogued, CompileError } from "./diag.fsh";
+import { catalogued, CompileError, noted } from "./diag.fsh";
 import { didYouMean, suggestion } from "./suggest.fsh";
 import type { Expr, Param, Span, TypeNode } from "./parser.fsh";
 import { made } from "./match.fsh";
@@ -653,7 +653,7 @@ export class Calls<C extends Context> {
     const tb = this.ctx.tables();
     let refused = target.js ? tb.typing.jsUncalled.get(tb.arenas.bodyOf(targetId)) : undefined;
     if (refused !== undefined) {
-      if (refused.note === undefined) refused.note = { message: `'${this.ctx.view().arenas.bodyOf(targetId).js!.name}' is called here`, start: e.start, end: e.end };
+      if (refused.note === undefined) refused.note = noted("expr.calledHere", [this.ctx.view().arenas.bodyOf(targetId).js!.name], e.start, e.end);
       throw refused;
     }
     const instance = this.ctx.instantiate(targetId, e.typeArgs, e.args, argTypes.slice(), e);

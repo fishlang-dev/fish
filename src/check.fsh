@@ -3,7 +3,7 @@ import { didYouMean } from "./suggest.fsh";
 import { cloneBody, cloneSignature, declareClass, inherited, instanceCopy, isLifetime, shownName } from "./classes.fsh";
 import { crossingOf, rustClassOf } from "./rust.fsh";
 import { fileEnd, fileStart, newDeclarations, newTables, timingEnd, tookNotes, timingStart, type Compilation, type Declarations, type Tables, type Value } from "./compilation.fsh";
-import { catalogued, copyNames, CompileError, compileErrors, named, withFixes, type Fix } from "./diag.fsh";
+import { catalogued, copyNames, copyNote, CompileError, compileErrors, named, noted, withFixes, type Fix } from "./diag.fsh";
 import { warnings } from "./warnings.fsh";
 import { STD_BASE, STD_INTERNAL } from "./std.fsh";
 import { FILE_SPAN, stdModuleAt } from "./program.fsh";
@@ -90,7 +90,7 @@ function copyOptionalScope(scope: Ref<Map<string, Type> | undefined>): Map<strin
 // A package's declaration Fish can't type, refused where it is declared, noting the call that reached it.
 function refusedJs(key: string, args: string[], where: Ref<Span>, name: string, at: Span | undefined): CompileError {
   let e = catalogued("E1005", key, args, where.start, where.end);
-  if (at !== undefined) e.note = { message: `'${name}' is called here`, start: at.start, end: at.end };
+  if (at !== undefined) e.note = noted("expr.calledHere", [name], at.start, at.end);
   return e;
 }
 
@@ -3065,7 +3065,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     const signature = this.tables.arenas.bodyOf(id);
     if (e.start < signature.start || e.end > signature.end || e.key === "check.overloadIncompatible") return e;
     let out = catalogued("E0410", "check.overloadIncompatible", [e.message], e.start, e.end);
-    if (e.note !== undefined) out.note = { start: e.note.start, end: e.note.end, message: e.note.message };
+    if (e.note !== undefined) out.note = copyNote(e.note);
     return out;
   }
 

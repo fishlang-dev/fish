@@ -1,6 +1,6 @@
 import assert from "node:assert";
 import { bodyOf, type Arenas, type InstanceId, type LocalId, type Instance, type Body } from "./arenas.fsh";
-import { catalogued, CompileError, NOTE } from "./diag.fsh";
+import { catalogued, CompileError, NOTE, noted } from "./diag.fsh";
 import { message as messageOf } from "./messages.fsh";
 import { nextId } from "./ids.fsh";
 import { clonePattern, cloneStmts } from "./rebuild.fsh";
@@ -444,9 +444,9 @@ class Interpreter<H extends ComptimeHost> {
     assert(!(e instanceof Return) && !(e instanceof Jump), "internal error: a return or a jump left comptime code");
     const stop = e instanceof Thrown ? stopped("comptime.threw", [described(this.host.tables.typing, e.value)], span(e.at)) : e;
     const inside = stop.at.start !== site.start || stop.at.end !== site.end;
-    if (stop.assertion) return new CompileError("E1101", stop.message, stop.at.start, stop.at.end, inside ? { message: "while running this comptime code", start: site.start, end: site.end } : undefined);
+    if (stop.assertion) return new CompileError("E1101", stop.message, stop.at.start, stop.at.end, inside ? noted("comptime.whileRunning", [], site.start, site.end) : undefined);
     let out = stop.panic ? catalogued("E1101", "comptime.panicked", [stop.message], site.start, site.end) : stop.key !== "" ? catalogued("E1101", stop.key, stop.args, site.start, site.end) : new CompileError("E1101", stop.message, site.start, site.end);
-    if (inside) out.note = { message: stop.panic ? "it panicked here" : "here", start: stop.at.start, end: stop.at.end };
+    if (inside) out.note = noted(stop.panic ? "comptime.panickedHere" : "comptime.here", [], stop.at.start, stop.at.end);
     return out;
   }
 

@@ -1,5 +1,5 @@
 import type { InstanceId } from "./ids.fsh";
-import type { CompileError } from "./diag.fsh";
+import { catalogued, type CompileError } from "./diag.fsh";
 import { nextId, type Ids, type NodeMap, type NodeSet, type Rewrites, type SiteTable } from "./nodes.fsh";
 import type { Expr, JsName, Pattern } from "./parser.fsh";
 import { cloneExpr, clonePattern } from "./rebuild.fsh";
@@ -480,8 +480,8 @@ function render(typing: Mut<Typing>, c: Ref<Case>, fields: string[]): string {
   }
 }
 
-// The message for a value no arm covers: the case to add, or the catch-all.
-export function missing(typing: Mut<Typing>, example: string, type: Type): string {
-  if (example === "_") return `this match doesn't cover every '${typing.show(type)}'; add 'case _ =>' for the rest`;
-  return `this match doesn't cover ${example}; add 'case ${example} =>', or 'case _ =>' for the rest`;
+// The error for a value no arm covers, naming the case to add, or the catch-all.
+export function missing(typing: Mut<Typing>, example: string, type: Type, start: usize, end: usize): CompileError {
+  if (example === "_") return catalogued("E0607", "match.uncoveredType", [typing.show(type)], start, end);
+  return catalogued("E0607", "match.uncovered", [example], start, end);
 }
