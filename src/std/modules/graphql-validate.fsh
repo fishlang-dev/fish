@@ -464,8 +464,8 @@ class GqlDefinitionUse {
 }
 
 // Every problem the spec's validation finds in doc, against types whose operation roots are
-// named by query and mutation ("" when the schema has none).
-export function validateGraphql(doc: Ref<GqlDocument>, types: Ref<GqlTypes>, query: string, mutation: string): GqlError[] {
+// named by query, mutation and subscription ("" when the schema has none).
+export function validateGraphql(doc: Ref<GqlDocument>, types: Ref<GqlTypes>, query: string, mutation: string, subscription: string): GqlError[] {
   let v = new GqlValidator();
   let names: string[] = [];
   for (const op of doc.operations) {
@@ -491,12 +491,13 @@ export function validateGraphql(doc: Ref<GqlDocument>, types: Ref<GqlTypes>, que
   }
   let used: string[] = [];
   for (const op of doc.operations) {
-    const root = op.kind === "query" ? query.clone() : op.kind === "mutation" ? mutation.clone() : "";
+    const root = op.kind === "query" ? query.clone() : op.kind === "mutation" ? mutation.clone() : subscription.clone();
     v.directives(op.directives, op.kind.toUpperCase(), types);
     if (root.length === 0) {
       v.fail("Schema is not configured to execute " + op.kind + " operation.", op.start);
       continue;
     }
+    if (op.kind === "subscription") gqlSingleField(v, doc, types, op, root);
     v.usages = [];
     v.spreads = [];
     v.set(doc, types, op.set, root);
@@ -536,6 +537,51 @@ export function validateGraphql(doc: Ref<GqlDocument>, types: Ref<GqlTypes>, que
     if (gqlCycles(f.name, fragmentNames, fragmentUses)) v.fail("Cannot spread fragment \"" + f.name + "\" within itself.", f.start);
   }
   return v.errors;
+}
+
+// The spec's single root field rule: a subscription selects one root field, and not an
+// introspection one, counted as CollectFields counts them with no variables given.
+function gqlSingleField(v: Mut<GqlValidator>, doc: Ref<GqlDocument>, types: Ref<GqlTypes>, op: Ref<GqlOperation>, root: string) {
+  const none = new Map<string, Json>();
+  let keys: string[] = [];
+  let names: string[] = [];
+  let starts: i64[] = [];
+  let visited: string[] = [];
+  // Each entry is a set and the next item of it to look at.
+  let stack: i64[] = [op.set, 0];
+  const which = op.name.length > 0 ? "Subscription \"" + op.name + "\"" : "Anonymous Subscription";
+  while (stack.length > 0) {
+    const item = stack.pop()!;
+    const set = stack.pop()!;
+    const list: Ref<GqlSelection[]> = doc.sets[set as usize];
+    if (item >= (list.length as i64)) continue;
+    stack.push(set);
+    stack.push(item + 1);
+    const s: Ref<GqlSelection> = list[item as usize];
+    if (!gqlIncluded(s.directives, none, types)) continue;
+    if (s.kind === "field") {
+      if (keys.includes(s.key)) continue;
+      keys.push(s.key.clone());
+      names.push(s.name.clone());
+      starts.push(s.start);
+    } else if (s.kind === "inline") {
+      if (s.on.length > 0 && !types.possible(s.on).includes(root)) continue;
+      stack.push(s.set);
+      stack.push(0);
+    } else {
+      if (visited.includes(s.name)) continue;
+      visited.push(s.name.clone());
+      for (const f of doc.fragments) {
+        if (f.name !== s.name || !types.possible(f.on).includes(root)) continue;
+        stack.push(f.set);
+        stack.push(0);
+      }
+    }
+  }
+  if (keys.length > 1) v.fail(which + " must select only one top level field.", starts[1]);
+  for (let i: usize = 0; i < names.length; i++) {
+    if (names[i].startsWith("__")) v.fail(which + " must not select an introspection top level field.", starts[i]);
+  }
 }
 
 // Whether fragment name reaches itself through its spreads.

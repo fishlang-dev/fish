@@ -2025,10 +2025,13 @@ class Router {
   // then has the connection's messages and sends on it until it returns, which closes it with
   // 1000 unless it was closed already. The route runs inside middleware as any route does, so
   // middleware can refuse a request with an ordinary response before anything is upgraded.
+  // A client offering subprotocols is answered with the first of them the route's protocols
+  // option lists; the handler reads what was offered from the request.
   ws(this: Mut<this>, path: string, handler: (ws: ServerWebSocket, req: Request) => Promise<void>, options?: WebSocketOptions) {
+    const protocols = __wsProtocolsOf(options);
     const limits = __wsLimitsOf(options);
     const route: ServeHandler = async (req: Request) => {
-      let res = __wsHandshake(req);
+      let res = __wsHandshake(req, protocols);
       if (res.status !== 101) return res;
       const run = handler.clone();
       const kept = limits.clone();
@@ -2570,14 +2573,16 @@ function __staticType(path: string): string {
 
 // WebSockets over HTTP/1.1, as RFC 6455 has a server speak them: text and binary messages, each
 // whole however the client fragmented it, pings answered with pongs, and the close handshake.
-// Extensions such as permessage-deflate and subprotocols are never agreed to.
+// Extensions such as permessage-deflate are never agreed to; a subprotocol is when the route
+// lists it.
 
 // A WebSocket route's limits. maxMessageSize is the most bytes one message may take, past which
 // the connection is closed with 1009; maxBuffered the most bytes sends and pongs may queue for a client
 // that reads slowly, past which it is closed with 1013; idleTimeout how long the client may send
 // nothing before it is pinged, and as long again before it is dropped, in milliseconds, 0 for
-// never. The defaults are 16 MiB, 16 MiB and two minutes.
-type WebSocketOptions = { maxMessageSize?: i64; maxBuffered?: i64; idleTimeout?: i64 };
+// never. The defaults are 16 MiB, 16 MiB and two minutes. protocols are the subprotocols the route
+// speaks, none by default.
+type WebSocketOptions = { maxMessageSize?: i64; maxBuffered?: i64; idleTimeout?: i64; protocols?: string[] };
 type __wsLimits = { maxMessageSize: i64; maxBuffered: i64; idleTimeout: i64 };
 type __wsWhy = { code: i64; reason: string; heard: boolean };
 type __wsUpgrade = (conn: TcpStream, start: u8[], stop: AbortSignal) => Promise<void>;
@@ -2590,6 +2595,24 @@ type __wsOut = { bytes: u8[]; closing: boolean; bell: AbortController; heard: i6
 // the session can take it out as it ends, and no sender kept elsewhere holds the socket open.
 // The writer and the reader end once ending aborts; returned aborts as the handler returns.
 type __wsState = { conn: Lock<TcpStream[]>; out: Lock<__wsOut>; writing: Semaphore; ending: AbortController; returned: AbortController; maxBuffered: i64 };
+
+function __wsProtocolsOf(options: Ref<WebSocketOptions | null>): string[] {
+  if (options === null) return [];
+  const listed = options.protocols.clone();
+  if (listed === null) return [];
+  return listed.clone();
+}
+
+// The first subprotocol a client offers that the route lists, or null for none; protocol names
+// are case-sensitive tokens.
+function __wsChosen(offered: string | null, protocols: Ref<string[]>): string | null {
+  if (offered === null) return null;
+  for (const part of offered.split(",")) {
+    const name = part.trim();
+    if (protocols.includes(name)) return name;
+  }
+  return null;
+}
 
 function __wsLimitsOf(options: WebSocketOptions | null): __wsLimits {
   let limits: __wsLimits = { maxMessageSize: 16777216, maxBuffered: 16777216, idleTimeout: 120000 };
@@ -2749,7 +2772,7 @@ class WebSocketSender {
 // The handshake's answer: a 101 accepting the key, a 405 to a HEAD request, which reaches GET
 // routes, a 426 to a request that isn't an upgrade to WebSocket version 13, or a 400 for a key
 // that isn't 16 bytes in base64.
-function __wsHandshake(req: Ref<Request>): Response {
+function __wsHandshake(req: Ref<Request>, protocols: Ref<string[]>): Response {
   if (req.method !== "GET") {
     let allow = new Headers();
     allow.set("allow", "GET");
@@ -2772,6 +2795,8 @@ function __wsHandshake(req: Ref<Request>): Response {
   if (accept === null) return new Response("Internal Server Error\n", { status: 500 });
   headers.set("upgrade", "websocket");
   headers.set("sec-websocket-accept", accept);
+  const chosen = __wsChosen(req.headers.get("sec-websocket-protocol"), protocols);
+  if (chosen !== null) headers.set("sec-websocket-protocol", chosen);
   return new Response(null, { status: 101, headers: headers });
 }
 
