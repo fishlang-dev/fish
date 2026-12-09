@@ -165,12 +165,13 @@ export class GqlTypes {
   }
 }
 
-// What @objectType gives a class: its type registered into a schema's types, and a field
-// resolved for a request.
+// What @objectType gives a class: its type registered into a schema's types, a field resolved
+// for a request, and a subscription field's events handed to a subscription as they come.
 export interface GqlObject {
   __gqlTypes(this: Ref<this>, reg: Mut<GqlTypes>): string;
   __gqlTypename(this: Ref<this>): string;
   __gqlResolve(this: Ref<this>, f: Ref<GqlField>): Promise<GqlOut>;
+  __gqlSubscribe(this: Ref<this>, f: Ref<GqlField>, events: Mut<GqlEvents>): Promise<void>;
 }
 
 // What @objectType and @inputType give a class: its type, and every type it reaches, registered
@@ -458,6 +459,12 @@ function gqlUnwrapPromise(t: Ref<AstType>): AstType {
   return t.clone();
 }
 
+// The events' type of a method giving an AsyncGenerator, a subscription field; null for any other.
+function gqlEventsOf(t: Ref<AstType>): AstType | null {
+  if (t.kind === "ref" && t.name === "AsyncGenerator" && t.args.length >= 1) return t.args[0].clone();
+  return null;
+}
+
 // A parameter's literal default as JSON text, for the schema to show and fill in.
 function gqlDefaultText(e: Ref<AstExpr>, where: string): string {
   if (e.kind === "int") return String(e.value);
@@ -713,7 +720,8 @@ function gqlAdded(made: Ref<AstStmt>, bodies: Ref<Map<string, AstStmt[]>>): AstC
 // @objectType: the class becomes a GraphQL object type named as it is. Its public instance fields
 // and getters are fields, and its public methods fields whose parameters are arguments; an async
 // method is awaited, and what a method throws is the field's error. Doc comments are descriptions.
-// The @interfaceType interfaces it implements are the interfaces the object type implements.
+// The @interfaceType interfaces it implements are the interfaces the object type implements. A
+// method giving an AsyncGenerator is a subscription field, each value it yields an event.
 export macro function objectType(input: AstStmt): AstStmt {
   let c = input;
   assert(c.kind === "class", "'@objectType' applies to a class, whose fields and methods are the type's");
@@ -725,9 +733,12 @@ export macro function objectType(input: AstStmt): AstStmt {
   let registers: AstStmt[] = [];
   let nested: AstStmt[] = [];
   let resolves: AstStmt[] = [];
+  let subscribes: AstStmt[] = [];
+  let events: AstClassMember[] = [];
   let seen: string[] = [];
   const reg = ident("gqlReg");
   const f = ident("gqlF");
+  const sink = ident("gqlS");
   for (const i of interfaces) {
     registers.push(quote`${reg.clone()}.implement(${gqlString(i)});`);
     let shape = new GqlShape();
@@ -744,12 +755,17 @@ export macro function objectType(input: AstStmt): AstStmt {
     const where = className + "." + name;
     let written: AstType | null = null;
     let nullable = false;
+    let stream = false;
     if (m.kind === "field") {
       written = m.type.clone();
       nullable = m.optional;
     } else {
       const r = m.returnType.clone();
-      if (r !== null) written = gqlUnwrapPromise(r);
+      if (r !== null) {
+        const each = gqlEventsOf(r);
+        stream = each !== null;
+        written = each !== null ? each : gqlUnwrapPromise(r);
+      }
     }
     assert(written !== null, "'" + where + "' needs a written type for '@objectType' to give it a GraphQL type");
     if (written === null) continue;
@@ -766,6 +782,40 @@ export macro function objectType(input: AstStmt): AstStmt {
     let args: AstExpr[] = [];
     gqlParams(m.params, where, true, registers, nested, args, className, seen);
     const call: AstExpr = { kind: "call", callee: quote`this.${ident(name)}`, typeArgs: [], args, optional: false, start: 0, end: 0 };
+    if (stream && m.kind === "method") {
+      resolves.push(quote`if (${f.clone()}.name === ${key.clone()}) return gqlFail(${gqlString("'" + where + "' gives a stream of events, which only a subscription operation reads")});`);
+      const event = "__gqlEvent_" + name;
+      const each = ident("gqlV");
+      const loop = quote`for await (const ${each.clone()} of ${call}) await ${sink.clone()}.emit(this.${ident(event)}(${each.clone()}));`;
+      // Arguments are parsed from JSON, which may throw, as may a generator declaring throws; a
+      // try around nothing that throws is refused.
+      if (m.params.length > 0 || m.throws !== undefined) {
+        subscribes.push(quote`if (${f.clone()}.name === ${key.clone()}) {
+          try {
+            ${loop}
+          } catch (e) {
+            ${sink.clone()}.fail(e.message);
+          }
+          return;
+        }`);
+      } else subscribes.push(quote`if (${f.clone()}.name === ${key.clone()}) {
+        ${loop}
+        return;
+      }`);
+      if (written !== null) {
+        const made = quote`class X {
+          __gqlEvent(this: Ref<this>, ${each.clone()}: ${written.clone()}): GqlOut {}
+        }`;
+        let bodies = new Map<string, AstStmt[]>();
+        bodies.set("__gqlEvent", [gqlGive(shape, each.clone(), false)]);
+        for (const e of gqlAdded(made, bodies)) {
+          let x = e.clone();
+          if (x.kind === "method") x.name = event;
+          events.push(x);
+        }
+      }
+      continue;
+    }
     const r = m.returnType.clone();
     const awaited = gqlModifier(m.modifiers, "async") || (r !== null && r.kind === "ref" && r.name === "Promise");
     const value = ident("gqlV");
@@ -789,9 +839,13 @@ export macro function objectType(input: AstStmt): AstStmt {
   let resolveBody: AstStmt[] = [];
   for (const s of resolves) resolveBody.push(s.clone());
   resolveBody.push(quote`return gqlFail("no field " + ${f.clone()}.name);`);
+  let subscribeBody: AstStmt[] = [];
+  for (const s of subscribes) subscribeBody.push(s.clone());
+  subscribeBody.push(quote`${sink.clone()}.fail("no subscription field " + ${f.clone()}.name);`);
   let bodies = new Map<string, AstStmt[]>();
   bodies.set("__gqlRegister", body);
   bodies.set("__gqlResolve", resolveBody);
+  bodies.set("__gqlSubscribe", subscribeBody);
   const k = quote`class X {
     static __gqlRegister(${reg.clone()}: Mut<GqlTypes>) {}
     __gqlTypes(this: Ref<this>, ${reg.clone()}: Mut<GqlTypes>): string {
@@ -802,10 +856,12 @@ export macro function objectType(input: AstStmt): AstStmt {
       return ${typeName.clone()};
     }
     async __gqlResolve(this: Ref<this>, ${f.clone()}: Ref<GqlField>): Promise<GqlOut> {}
+    async __gqlSubscribe(this: Ref<this>, ${f.clone()}: Ref<GqlField>, ${sink.clone()}: Mut<GqlEvents>): Promise<void> {}
   }`;
   let members: AstClassMember[] = [];
   for (const m of c.members) members.push(m.clone());
   for (const m of gqlAdded(k, bodies)) members.push(m.clone());
+  for (const m of events) members.push(m.clone());
   // An interface's values are held as Dyns of it, which give the object they hold through this.
   if (interfaces.length > 0) {
     const own = quote`class X {
@@ -931,9 +987,12 @@ class GqlState {
   query: shared<GqlHeld>;
   // The mutation root, when there is one.
   mutation: shared<GqlHeld>[];
+  // The subscription root, when there is one.
+  subscription: shared<GqlHeld>[] = [];
   types: GqlTypes;
   queryType: string;
   mutationType: string;
+  subscriptionType: string = "";
   constructor(query: shared<GqlHeld>, mutation: shared<GqlHeld>[], types: GqlTypes, queryType: string, mutationType: string) {
     this.query = query;
     this.mutation = mutation;
@@ -959,13 +1018,14 @@ function gqlDocumentErrors(source: string, errors: Ref<GqlError[]>): GqlAnswer {
   return a;
 }
 
-// A GraphQL schema: the query root's type and every type it reaches, and the mutation root's.
-// One schema serves many requests at once; resolvers read the roots, so shared state they change
-// is held in a Lock or an Atomic, as anywhere else.
+// A GraphQL schema: the query root's type and every type it reaches, and the mutation and
+// subscription roots'. One schema serves many requests at once; resolvers read the roots, so
+// shared state they change is held in a Lock or an Atomic, as anywhere else. A subscription root's
+// fields are methods giving an AsyncGenerator, served over WebSocket by ws().
 export class Schema {
   #state: shared<GqlState>;
 
-  constructor(query: Dyn<GqlObject>, mutation?: Dyn<GqlObject>) {
+  constructor(query: Dyn<GqlObject>, mutation?: Dyn<GqlObject>, subscription?: Dyn<GqlObject>) {
     let types = new GqlTypes();
     const queryType = query.__gqlTypes(types);
     let mutationType = "";
@@ -974,9 +1034,18 @@ export class Schema {
       mutationType = mutation.__gqlTypes(types);
       roots.push(shared(new GqlHeld(mutation)));
     }
+    let subscriptionType = "";
+    let streams: shared<GqlHeld>[] = [];
+    if (subscription !== undefined) {
+      subscriptionType = subscription.__gqlTypes(types);
+      streams.push(shared(new GqlHeld(subscription)));
+    }
     types.root = queryType.clone();
     gqlIntrospectionTypes(types);
-    this.#state = shared(new GqlState(shared(new GqlHeld(query)), roots, types, queryType, mutationType));
+    let st = new GqlState(shared(new GqlHeld(query)), roots, types, queryType, mutationType);
+    st.subscription = streams;
+    st.subscriptionType = subscriptionType;
+    this.#state = shared(st);
   }
 
   // Adds an object type the roots don't reach, as graphql-js's 'types' option does: a class that
@@ -987,16 +1056,22 @@ export class Schema {
     T.__gqlRegister(types);
     let roots: shared<GqlHeld>[] = [];
     for (const m of st.mutation) roots.push(m.clone());
-    this.#state = shared(new GqlState(st.query.clone(), roots, types, st.queryType.clone(), st.mutationType.clone()));
+    let streams: shared<GqlHeld>[] = [];
+    for (const s of st.subscription) streams.push(s.clone());
+    let next = new GqlState(st.query.clone(), roots, types, st.queryType.clone(), st.mutationType.clone());
+    next.subscription = streams;
+    next.subscriptionType = st.subscriptionType.clone();
+    this.#state = shared(next);
   }
 
   // The schema in GraphQL's schema definition language.
   sdl(this: Ref<this>): string {
     const st = this.#state.clone();
     let out: string[] = [];
-    if (st.queryType !== "Query" || (st.mutationType.length > 0 && st.mutationType !== "Mutation")) {
+    if (st.queryType !== "Query" || (st.mutationType.length > 0 && st.mutationType !== "Mutation") || (st.subscriptionType.length > 0 && st.subscriptionType !== "Subscription")) {
       let roots = "schema {\n  query: " + st.queryType + "\n";
       if (st.mutationType.length > 0) roots += "  mutation: " + st.mutationType + "\n";
+      if (st.subscriptionType.length > 0) roots += "  subscription: " + st.subscriptionType + "\n";
       out.push(roots + "}");
     }
     // Copied out of the shared state: a loop straight over st.types.types would walk a
@@ -1055,6 +1130,17 @@ export class Schema {
       return res;
     };
   }
+
+  // A handler for Router.ws serving the schema over the graphql-ws protocol, as the graphql-ws
+  // package names it graphql-transport-ws: subscriptions, and queries and mutations too. The
+  // route lists the protocol for the handshake to accept it:
+  // 'app.ws("/graphql", schema.ws(), { protocols: ["graphql-transport-ws"] })'.
+  ws(this: Ref<this>): (ws: ServerWebSocket, req: Request) => Promise<void> {
+    const state = this.#state.clone();
+    return async (ws: ServerWebSocket, req: Request) => {
+      await gqlWsSession(state.clone(), ws, req);
+    };
+  }
 }
 
 function gqlRequestError(message: string, status: i64): GqlAnswer {
@@ -1089,7 +1175,7 @@ async function gqlAnswer(state: shared<GqlState>, source: string, variables: Jso
     const errors: GqlError[] = [e];
     return gqlDocumentErrors(source, errors);
   }
-  const problems = validateGraphql(doc, state.types, state.queryType, state.mutationType);
+  const problems = validateGraphql(doc, state.types, state.queryType, state.mutationType, state.subscriptionType);
   if (problems.length > 0) return gqlDocumentErrors(source, problems);
   let chosen: i64 = -1;
   for (let i: usize = 0; i < doc.operations.length; i++) {
@@ -1098,6 +1184,11 @@ async function gqlAnswer(state: shared<GqlState>, source: string, variables: Jso
   if (chosen < 0) return gqlRequestError(operationName.length === 0 ? "Must provide operation name if query contains multiple operations." : "Unknown operation named \"" + operationName + "\".", 400);
   const op = doc.operations[chosen as usize].clone();
   if (getOnly && op.kind !== "query") return gqlRequestError("Can only perform a " + op.kind + " operation from a POST request.", 405);
+  if (op.kind === "subscription") {
+    let refused = gqlRequestError("Subscriptions are not supported over HTTP; serve them over WebSocket with Schema.ws().", 400);
+    refused.document = true;
+    return refused;
+  }
   let problems2: GqlError[] = [];
   const vars = gqlCoerceVariables(op, variables, problems2, state.types);
   if (problems2.length > 0) return gqlDocumentErrors(source, problems2);

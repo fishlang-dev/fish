@@ -192,8 +192,9 @@ export const STD_MODULES: Record<string, string> = {
   mcu: readText("src/std/modules/mcu.fsh"),
   grpc: readText("src/std/modules/grpc.fsh"),
   // GraphQL over @objectType classes, imported as std:graphql: the document parser, validation,
-  // DataLoader, execution, introspection, then the macro, Schema and its HTTP handler.
-  graphql: readText("src/std/modules/graphql-parse.fsh") + readText("src/std/modules/graphql-validate.fsh") + readText("src/std/modules/graphql-loader.fsh") + readText("src/std/modules/graphql-execute.fsh") + readText("src/std/modules/graphql-introspect.fsh") + readText("src/std/modules/graphql.fsh"),
+  // DataLoader, execution, introspection, the graphql-ws protocol, then the macro, Schema and its
+  // HTTP handler.
+  graphql: readText("src/std/modules/graphql-parse.fsh") + readText("src/std/modules/graphql-validate.fsh") + readText("src/std/modules/graphql-loader.fsh") + readText("src/std/modules/graphql-execute.fsh") + readText("src/std/modules/graphql-introspect.fsh") + readText("src/std/modules/graphql-ws.fsh") + readText("src/std/modules/graphql.fsh"),
   query: readText("src/std/modules/query.fsh"),
   s3: readText("src/std/modules/s3.fsh"),
   // What a build is for, made per build from its target, release mode and flags by the loader.

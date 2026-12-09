@@ -615,3 +615,225 @@ async function main() {
     console.log(e.message);
   }
 }
+// case: graphql_subscriptions
+// expect: {"errors":[{"message":"Subscriptions are not supported over HTTP; serve them over WebSocket with Schema.ws()."}]}
+// expect: {"data":{"__schema":{"subscriptionType":{"name":"Subscription"}}}}
+// expect: {"errors":[{"message":"Subscription \"S\" must not select an introspection top level field.","locations":[{"line":1,"column":54}]}]}
+// expect: "type Query {\n  hello: String!\n}\n\ntype Subscription {\n  ticks(to: Int!): Int!\n  messages(room: String!): Message!\n  boom: String!\n  forever: Int!\n}\n\ntype Message {\n  room: String!\n  text: String!\n}\n"
+// expect: HTTP/1.1 101 Switching Protocols
+// expect: close 4406 Subprotocol not acceptable
+// expect: HTTP/1.1 101 Switching Protocols graphql-transport-ws
+// expect: close 4401 Unauthorized
+// expect: HTTP/1.1 101 Switching Protocols graphql-transport-ws
+// expect: {"type":"connection_ack"}
+// expect: close 4429 Too many initialisation requests
+// expect: HTTP/1.1 101 Switching Protocols graphql-transport-ws
+// expect: close 4400 Invalid message received
+// expect: HTTP/1.1 101 Switching Protocols graphql-transport-ws
+// expect: close 4408 Connection initialisation timeout
+// expect: HTTP/1.1 101 Switching Protocols graphql-transport-ws
+// expect: {"type":"pong","payload":{"n":1}}
+// expect: {"type":"connection_ack"}
+// expect: {"id":"v","type":"next","payload":{"errors":[{"message":"Variable \"$n\" got invalid value \"x\"; Int cannot represent non-integer value: \"x\"","locations":[{"line":1,"column":15}]}]}}
+// expect: {"id":"v","type":"complete"}
+// expect: {"id":"u","type":"error","payload":[{"message":"Unable to identify operation"}]}
+// expect: {"id":"p","type":"error","payload":[{"message":"Syntax Error: Expected Name, found <EOF>.","locations":[{"line":1,"column":8}]}]}
+// expect: {"id":"1","type":"next","payload":{"data":{"ticks":0}}}
+// expect: {"id":"1","type":"next","payload":{"data":{"ticks":1}}}
+// expect: {"id":"1","type":"next","payload":{"data":{"ticks":2}}}
+// expect: {"id":"1","type":"complete"}
+// expect: {"id":"2","type":"next","payload":{"data":{"messages":{"room":"lobby","text":"hi"}}}}
+// expect: {"id":"2","type":"next","payload":{"data":{"messages":{"room":"lobby","text":"bye"}}}}
+// expect: {"id":"2","type":"complete"}
+// expect: {"id":"3","type":"next","payload":{"data":{"hello":"hello"}}}
+// expect: {"id":"3","type":"complete"}
+// expect: {"id":"4","type":"error","payload":[{"message":"Anonymous Subscription must select only one top level field.","locations":[{"line":1,"column":29}]}]}
+// expect: {"id":"5","type":"next","payload":{"data":{"boom":"one"}}}
+// expect: {"id":"5","type":"error","payload":[{"message":"the feed broke","locations":[{"line":1,"column":16}],"path":["boom"]}]}
+// expect: {"id":"6","type":"next","payload":{"data":{"forever":0}}}
+// expect: {"id":"6","type":"next","payload":{"data":{"hello":"hello"}}}
+// expect: {"id":"6","type":"complete"}
+// expect: {"id":"7","type":"next","payload":{"data":{"forever":0}}}
+// expect: close 4409 Subscriber for 7 already exists
+// A subscription root's fields are methods giving an AsyncGenerator, each value yielded an event
+// run against the operation's selection. Schema.ws() serves them over the graphql-ws protocol
+// through Router.ws, with queries and mutations too, closing the connection with the protocol's
+// codes when a client breaks its rules.
+import { objectType, Schema } from "std:graphql";
+
+class Boom extends Error {}
+
+@objectType class Message {
+  room: string;
+  text: string;
+  constructor(room: string, text: string) {
+    this.room = room;
+    this.text = text;
+  }
+}
+
+@objectType class Query {
+  hello(): string {
+    return "hello";
+  }
+}
+
+@objectType class Subscription {
+  async *ticks(to: i64): AsyncGenerator<i64> {
+    for (let i = 0; i < to; i++) {
+      await sleep(1);
+      yield i;
+    }
+  }
+  async *messages(room: string): AsyncGenerator<Message> {
+    yield new Message(room, "hi");
+    yield new Message(room, "bye");
+  }
+  async *boom(): AsyncGenerator<string> throws Boom {
+    yield "one";
+    throw new Boom("the feed broke");
+  }
+  async *forever(): AsyncGenerator<i64> {
+    let i = 0;
+    while (true) {
+      yield i;
+      i++;
+      await sleep(1000);
+    }
+  }
+}
+
+// A graphql-ws client written here from the protocol and RFC 6455: frames sent masked with a zero
+// key, and the server's read one at a time.
+class Client {
+  sock: TcpStream;
+  buf: u8[] = [];
+  constructor(sock: TcpStream) {
+    this.sock = sock;
+  }
+}
+
+async function more(c: Mut<Client>): Promise<boolean> throws IoError | AbortError {
+  const got = await c.sock.read(65536, AbortSignal.timeout(5000));
+  if (got.length === 0) return false;
+  for (const b of got) c.buf.push(b);
+  return true;
+}
+
+async function open(port: i64, protocol: string): Promise<Client> throws IoError | AbortError {
+  const sock = await TcpStream.connect("127.0.0.1", port);
+  let c = new Client(sock);
+  let head = "GET /graphql HTTP/1.1\r\nHost: h\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+  if (protocol.length > 0) head += "Sec-WebSocket-Protocol: " + protocol + "\r\n";
+  await c.sock.write(new TextEncoder().encode(head + "\r\n"));
+  while (true) {
+    const text = new TextDecoder().decode(c.buf);
+    const end = text.indexOf("\r\n\r\n");
+    if (end >= 0) {
+      const lines = text.slice(0, end).split("\r\n");
+      let shown = lines[0].clone();
+      for (const l of lines) if (l.toLowerCase().startsWith("sec-websocket-protocol:")) shown += " " + l.slice(23).trim();
+      console.log(shown);
+      c.buf = c.buf.slice(end + 4);
+      return c;
+    }
+    const got = await more(c);
+    if (!got) return c;
+  }
+}
+
+async function send(c: Mut<Client>, text: string): Promise<void> throws IoError | AbortError {
+  const payload = new TextEncoder().encode(text);
+  let frame: u8[] = [0x81];
+  if (payload.length < 126) frame.push((0x80 | payload.length) as u8);
+  else {
+    frame.push(0xfe);
+    frame.push((payload.length >> 8) as u8);
+    frame.push((payload.length & 0xff) as u8);
+  }
+  for (let i = 0; i < 4; i++) frame.push(0);
+  for (const b of payload) frame.push(b);
+  await c.sock.write(frame);
+}
+
+// The next text message, or the close the server sent as "close <code> <reason>".
+async function receive(c: Mut<Client>): Promise<string> throws IoError | AbortError {
+  while (true) {
+    if (c.buf.length >= 2) {
+      const opcode = (c.buf[0] & 0x0f) as i64;
+      let length = (c.buf[1] & 0x7f) as i64;
+      let at: i64 = 2;
+      if (length === 126 && c.buf.length >= 4) {
+        length = ((c.buf[2] as i64) << 8) | (c.buf[3] as i64);
+        at = 4;
+      }
+      if ((c.buf.length as i64) >= at + length) {
+        const payload = c.buf.slice(at, at + length);
+        c.buf = c.buf.slice(at + length);
+        if (opcode === 1) return new TextDecoder().decode(payload);
+        if (opcode === 8) {
+          const code = ((payload[0] as i64) << 8) | (payload[1] as i64);
+          return "close " + String(code) + " " + new TextDecoder().decode(payload.slice(2));
+        }
+        continue;
+      }
+    }
+    const got = await more(c);
+    if (!got) return "ended";
+  }
+}
+
+async function talk(c: Mut<Client>, text: string, replies: i64): Promise<void> throws IoError | AbortError {
+  await send(c, text);
+  for (let i = 0; i < replies; i++) {
+    const r = await receive(c);
+    console.log(r);
+  }
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const schema = new Schema(new Query(), undefined, new Subscription());
+  const r1 = await schema.execute("subscription { ticks(to: 1) }");
+  console.log(JSON.stringify(r1));
+  const r2 = await schema.execute("{ __schema { subscriptionType { name } } }");
+  console.log(JSON.stringify(r2));
+  const r3 = await schema.execute("subscription S { ...F } fragment F on Subscription { __typename }");
+  console.log(JSON.stringify(r3));
+  console.log(JSON.stringify(schema.sdl()));
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  let app = new Router();
+  app.ws("/graphql", schema.ws(), { protocols: ["graphql-transport-ws"] });
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, app.handler()));
+  while (found.port.load() === 0) await sleep(1);
+  const port = found.port.load();
+  let plain = await open(port, "");
+  const plainGot = await receive(plain);
+  console.log(plainGot);
+  let early = await open(port, "graphql-transport-ws");
+  await talk(early, "{\"id\":\"1\",\"type\":\"subscribe\",\"payload\":{\"query\":\"{ hello }\"}}", 1);
+  let twice = await open(port, "graphql-transport-ws");
+  await talk(twice, "{\"type\":\"connection_init\"}", 1);
+  await talk(twice, "{\"type\":\"connection_init\"}", 1);
+  let bad = await open(port, "graphql-transport-ws");
+  await talk(bad, "{\"type\":\"subscribe\"}", 1);
+  let late = await open(port, "graphql-transport-ws");
+  const lateGot = await receive(late);
+  console.log(lateGot);
+  let c = await open(port, "graphql-transport-ws");
+  await talk(c, "{\"type\":\"ping\",\"payload\":{\"n\":1}}", 1);
+  await talk(c, "{\"type\":\"connection_init\"}", 1);
+  await talk(c, "{\"id\":\"v\",\"type\":\"subscribe\",\"payload\":{\"query\":\"subscription ($n: Int!) { ticks(to: $n) }\",\"variables\":{\"n\":\"x\"}}}", 2);
+  await talk(c, "{\"id\":\"u\",\"type\":\"subscribe\",\"payload\":{\"query\":\"query A { hello } query B { hello }\"}}", 1);
+  await talk(c, "{\"id\":\"p\",\"type\":\"subscribe\",\"payload\":{\"query\":\"{ hello\"}}", 1);
+  await talk(c, "{\"id\":\"1\",\"type\":\"subscribe\",\"payload\":{\"query\":\"subscription ($n: Int!) { ticks(to: $n) }\",\"variables\":{\"n\":3}}}", 4);
+  await talk(c, "{\"id\":\"2\",\"type\":\"subscribe\",\"payload\":{\"query\":\"subscription { messages(room: \\\"lobby\\\") { room text } }\"}}", 3);
+  await talk(c, "{\"id\":\"3\",\"type\":\"subscribe\",\"payload\":{\"query\":\"{ hello }\"}}", 2);
+  await talk(c, "{\"id\":\"4\",\"type\":\"subscribe\",\"payload\":{\"query\":\"subscription { ticks(to: 1) hello: ticks(to: 2) }\"}}", 1);
+  await talk(c, "{\"id\":\"5\",\"type\":\"subscribe\",\"payload\":{\"query\":\"subscription { boom }\"}}", 2);
+  await talk(c, "{\"id\":\"6\",\"type\":\"subscribe\",\"payload\":{\"query\":\"subscription { forever }\"}}", 1);
+  await send(c, "{\"id\":\"6\",\"type\":\"complete\"}");
+  await talk(c, "{\"id\":\"6\",\"type\":\"subscribe\",\"payload\":{\"query\":\"{ hello }\"}}", 2);
+  await talk(c, "{\"id\":\"7\",\"type\":\"subscribe\",\"payload\":{\"query\":\"subscription { forever }\"}}", 1);
+  await talk(c, "{\"id\":\"7\",\"type\":\"subscribe\",\"payload\":{\"query\":\"subscription { forever }\"}}", 1);
+}
