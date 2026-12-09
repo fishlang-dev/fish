@@ -803,8 +803,8 @@ export const BYTE_DECODERS: Record<string, string> = { fromBase64: "array from b
 // The methods encoding a `u8[]` as text, and the prelude function each calls.
 export const BYTE_METHODS: Record<string, string> = { toBase64: "array to base64", toHex: "array to hex", setFromBase64: "array set from base64", setFromHex: "array set from hex" };
 // How many arguments each of a Map's and a Set's methods takes, and those changing it.
-export const MAP_ARGUMENTS: Record<string, usize> = { set: 2, add: 1, get: 1, has: 1, delete: 1, clear: 0, update: 2, keys: 0, values: 0, entries: 0, forEach: 1 };
-export const MAP_CHANGES = new Set(["set", "add", "delete", "clear", "update"]);
+export const MAP_ARGUMENTS: Record<string, usize> = { set: 2, add: 1, get: 1, has: 1, delete: 1, clear: 0, update: 2, getOrInsert: 2, getOrInsertComputed: 2, keys: 0, values: 0, entries: 0, forEach: 1 };
+export const MAP_CHANGES = new Set(["set", "add", "delete", "clear", "update", "getOrInsert", "getOrInsertComputed"]);
 // Converting floats to an integer element with 'as' saturates at its bounds, where a typed array
 // in JavaScript wraps modulo 2 to its bit count; said wherever 'as' is suggested for that.
 export function floatInto(from: Type, to: Type): string {

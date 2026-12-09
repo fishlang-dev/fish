@@ -472,7 +472,7 @@ export const LIVE = "#not disposed";
 export const EMBEDDED = "#embedded base";
 
 // A Map's and a Set's methods.
-export const MAP_METHODS = new Set(["set", "get", "has", "delete", "clear", "update", "keys", "values", "entries", "forEach"]);
+export const MAP_METHODS = new Set(["set", "get", "has", "delete", "clear", "update", "getOrInsert", "getOrInsertComputed", "keys", "values", "entries", "forEach"]);
 // ES2025's methods combining two Sets, and the prelude helper the checker calls for each.
 export const SET_OPERATIONS: Record<string, string> = { union: "collection union", intersection: "collection intersection", difference: "collection difference", symmetricDifference: "collection symmetric difference", isSubsetOf: "collection is subset of", isSupersetOf: "collection is superset of", isDisjointFrom: "collection is disjoint from" };
 export const SET_METHODS = new Set(["add", "has", "delete", "clear", "keys", "values", "entries", "forEach", ...Object.keys(SET_OPERATIONS)]);
