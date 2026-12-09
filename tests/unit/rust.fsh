@@ -551,8 +551,7 @@ test("what a Rust handle can't do is refused where it is written", () => {
     [`  export class A extends B {}`, "rust.fsh:2:26: error[E1004]: a Rust type's class can't extend another"],
     [`  export class A {\n    x: i64;\n  }`, "rust.fsh:3:5: error[E1004]: a Rust type's class declares a constructor, static functions and methods, without bodies; Rust fields aren't read from Fish"],
     [`  export class A {\n    get(): i64 {\n      return 1;\n    }\n  }`, "rust.fsh:3:5: error[E1004]: a Rust type's members are declared without bodies; the crate has them"],
-    [`  @rust.other export class A {}`, `rust.fsh:2:4: error[E1004]: a Rust type takes only '@rust("path::to::Type")'`],
-    [`  @rust.local export class A {}`, "rust.fsh:2:4: error[E1004]: Rust types that aren't Send aren't supported yet: Fish moves values between threads, so a Rust type must be Send"],
+    [`  @rust.other export class A {}`, `rust.fsh:2:4: error[E1004]: a Rust type takes only '@rust("path::to::Type")' and '@rust.local'`],
     [`  export class A {\n    @rust("a::b") get(): i64;\n  }`, `rust.fsh:3:11: error[E1004]: a member's Rust name is one name, as in "with_value"`],
   ];
   for (const [body, error] of declared) {
@@ -600,6 +599,85 @@ test("a Rust type that isn't Send is refused by the build, naming Send", () => {
   assert(run.code === 1, `the build exited with ${run.code}`);
   has(run.err, "cannot be sent between threads safely", "the build's stderr");
   has(run.err, "Send", "the build's stderr");
+  removed(root);
+}, { timeout: 120_000 });
+
+// The fixture's `Pinned`, which isn't Send, declared `@rust.local`, with `main` importing it.
+function pinned(root: string, main: string): string {
+  const decls = handlesD().replace("  export function total", "  @rust.local export class Pinned {\n    constructor();\n    same(): boolean;\n  }\n  export function total");
+  return pkg(root, [["src/rust.fsh", decls], ["src/main.fsh", `import { Pinned } from "rust:demo";\n${main}`]]);
+}
+
+test("a '@rust.local' Rust type stays on the thread that made it, beside tasks other workers steal", () => {
+  const root = scratch("fish-rust-");
+  const dir = pinned(root, `
+async function busy(n: i64): Promise<i64> {
+  let s = 0;
+  for (let i = 0; i < 300; i++) {
+    s += n;
+    await yieldNow();
+  }
+  return s;
+}
+
+async function holder(): Promise<boolean> {
+  const p = new Pinned();
+  let same = true;
+  for (let i = 0; i < 500; i++) {
+    await yieldNow();
+    if (!p.same()) same = false;
+  }
+  await sleep(1);
+  return same && p.same();
+}
+
+async function main() {
+  const p = new Pinned();
+  let busies: JoinHandle<i64>[] = [];
+  for (let i = 0; i < 32; i++) busies.push(spawn(busy(i)));
+  let holders: JoinHandle<boolean>[] = [];
+  for (let i = 0; i < 4; i++) holders.push(spawn(holder()));
+  let same = true;
+  for (let i = 0; i < 500; i++) {
+    await yieldNow();
+    if (!p.same()) same = false;
+  }
+  await sleep(1);
+  let kept = 0;
+  while (holders.length > 0) {
+    const h = await holders.pop()!;
+    if (h) kept++;
+  }
+  let total = 0;
+  while (busies.length > 0) {
+    const n = await busies.pop()!;
+    total += n;
+  }
+  console.log(same && p.same(), kept, total);
+}
+`);
+  clean(fishc(dir, ["build"]), "the build");
+  sameOut(program(dir, [], ["FISH_WORKERS=4"]), 0, "true 4 148800\n", "", "the program");
+  removed(root);
+}, { timeout: 120_000 });
+
+test("a '@rust.local' Rust value can't cross to another task", () => {
+  const root = scratch("fish-rust-");
+  const local = "which is a '@rust.local' Rust type, kept on the thread that made it; make it inside the task that uses it";
+  const cases: [string, string][] = [
+    [`async function use(p: Pinned): Promise<boolean> {\n  return p.same();\n}\nasync function main() {\n  const t = spawn(use(new Pinned()));\n  const same = await t;\n  console.log(same);\n}\n`, `error[E0303]: 'spawn' runs this Promise on another thread, so it must own everything it uses; it holds a 'Pinned', ${local}`],
+    [`async function make(): Promise<Pinned> {\n  return new Pinned();\n}\nasync function main() {\n  const t = spawn(make());\n  const p = await t;\n  console.log(p.same());\n}\n`, `error[E0303]: 'spawn' gives its result to whoever awaits it, on any thread, so it can't give a 'Pinned', ${local}`],
+    [`async function main() {\n  const p = await spawnBlocking(() => new Pinned());\n  console.log(p.same());\n}\n`, `error[E0303]: 'spawnBlocking' gives its result to whoever awaits it, on any thread, so it can't give a 'Pinned', ${local}`],
+    [`function main() {\n  const c = new Channel<Pinned>(1);\n}\n`, `error[E0303]: a 'Channel' carries values to other tasks, so it can't carry a 'Pinned', ${local}`],
+    [`function main() {\n  const s = shared({ p: new Pinned() });\n}\n`, `error[E0303]: a 'shared' value is used from many threads at once, so it can't hold a 'Pinned', ${local}`],
+    [`interface Named { name(): string }\nclass Tag {\n  p: Pinned;\n  constructor(p: Pinned) { this.p = p; }\n  name(): string { return "tag"; }\n}\nfunction main() {\n  const d: Dyn<Named> = new Tag(new Pinned());\n  console.log(d.name());\n}\n`, `may cross to another thread, so it can't hold a 'Pinned', ${local}`],
+  ];
+  let wrong: string[] = [];
+  for (const [program, error] of cases) {
+    const got = refused(pinned(root, program));
+    if (!got.includes(error)) wrong.push(`--- expected it to contain\n${error}\n--- got\n${got}`);
+  }
+  assert(wrong.length === 0, wrong.join("\n"));
   removed(root);
 }, { timeout: 120_000 });
 
