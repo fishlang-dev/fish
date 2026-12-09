@@ -9,7 +9,7 @@ import { readable } from "./reads.fsh";
 import { sizeOf } from "./sizes.fsh";
 import { built, quoted, type Builder } from "./quote.fsh";
 import type { Expr, Param, Pattern, Span, Stmt } from "./parser.fsh";
-import { readsFor, timingEnd, timingStart, type Started, type Tables, type Free, type Record, type Items, type Variant, type Table, type Member, type Place, type Value, type Step } from "./compilation.fsh";
+import { readsFor, timingEnd, timingStart, type Categories, type Quote, type Started, type Tables, type Free, type Record, type Items, type Variant, type Table, type Member, type Place, type Value, type Step } from "./compilation.fsh";
 import { integerInfo, range, redundantBang, type LiteralType, isFloat, isInteger, type ClassType, type Integer, type MapType, type ObjectType, type Type, type UnionType, type VariantType, type Typing } from "./typing.fsh";
 import { bindings, templateBounds } from "./match.fsh";
 import { integerMethod } from "./context.fsh";
@@ -552,6 +552,28 @@ class Interpreter<H extends ComptimeHost> {
     }
   }
 
+  // `declarationOf` from std:comptime: the declaration a name refers to in the file of the
+  // declaration a macro is applied to, as an `AstStmt`, or null for a name not declared or
+  // imported there.
+  /** @throws {CompileError | Stop} */
+  private declaration<S extends Span>(this: Mut<this>, callee: InstanceId, args: Value[], at: Ref<S>): Value {
+    let given = args;
+    const name = given.length > 0 ? given.shift()! : undefined;
+    if (typeof name !== "string") throw new Stop("'declarationOf' takes the name as a string", span(at), false);
+    const last = this.host.tables.hygienes.length;
+    if (last === 0) throw new Stop("'declarationOf' runs only in a macro, where it reads the file of the declaration the macro is applied to", span(at), false);
+    const found = this.host.tables.hygienes[last - 1]!.declarations.get(name);
+    if (found === undefined) return { kind: "member", type: "null", value: null };
+    // The type it returns, 'AstStmt | null', is each of AstStmt's members and null.
+    const t = this.host.tables.arenas.instanceOf(callee).returns;
+    const types: Categories = { AstExpr: t, AstStmt: t, AstType: t };
+    const quote: Quote = { tree: { of: "stmt", node: found }, category: "AstStmt", holes: [], asExpressions: new Set(), names: new Set(), listed: new Set(), lists: new Set() };
+    let values = new AstValues([], [], [], [], { start: 0, end: 0 });
+    let scope = new Map<string, string>();
+    let free: Free = new Map();
+    return built<Value, AstValues>(this.host.tables, quote, types, undefined, values, scope, free);
+  }
+
   // `typeName`, `fieldsOf` and `variantsOf` from std:comptime: what the instance's type argument
   // is, as data.
   /** @throws {Stop} */
@@ -763,6 +785,7 @@ class Interpreter<H extends ComptimeHost> {
     try {
       const reading = stdModuleAt(this.host.tables.files, this.body(callee).start) === "std:comptime";
       const named = this.body(callee).name;
+      if (reading && named === "declarationOf") return this.declaration(callee, args, at);
       if (reading) return named === "readText" || named === "readBytes" ? this.readFile(named, args, at) : this.reflect(callee, named, at);
       const body = this.body(callee);
       const name = body.name;

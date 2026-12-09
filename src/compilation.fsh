@@ -1008,8 +1008,10 @@ export type Quote = { tree: QuoteTree; category: Category; holes: Expr[]; asExpr
 // wherever its expansion lands; the spellings that pin them, `name-fsh<file>`, which the linker
 // gives the declaration the name means in that file; and the names of the program's enum
 // members, which a bare name in a quoted match means rather than binds. A fresh name is a name
-// with the expansion's `suffix`, noted in `made` for the compilation's made-up names.
-export type Hygiene = { declared: Map<string, string>; namesIn: Map<usize, Set<string>>; pins: Set<string>; members: Set<string>; suffix: string; made: Set<string> };
+// with the expansion's `suffix`, noted in `made` for the compilation's made-up names. Each name
+// the decorated declaration's file declares or imports has the declaration it refers to in
+// `declarations`, for std:comptime's `declarationOf`.
+export type Hygiene = { declared: Map<string, string>; namesIn: Map<usize, Set<string>>; pins: Set<string>; members: Set<string>; suffix: string; made: Set<string>; declarations: Map<string, Stmt> };
 
 // The names left free in a quote, each with the spelling it was given there, for a quote it is
 // spliced into to bind.

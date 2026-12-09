@@ -94,7 +94,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["inquirer", "prompts"], PLANNED("Interactive prompts"));
   add(m, ["jest", "vitest", "mocha"], IN_STD("describe, it and test blocks run by fishc test, with std:test's expect"));
   m.set("@grpc/grpc-js", IN_STD("std:grpc, with messages and services as @message classes and @service interfaces"));
-  add(m, ["graphql", "graphql-yoga", "@apollo/server", "apollo-server", "apollo-server-express", "type-graphql", "@graphql-tools/schema", "express-graphql", "graphql-http"], IN_STD("std:graphql, with @objectType classes as the schema and Schema.handler serving it"));
+  add(m, ["graphql", "graphql-yoga", "@apollo/server", "apollo-server", "apollo-server-express", "type-graphql", "@graphql-tools/schema", "express-graphql", "graphql-http"], IN_STD("std:graphql, with @objectType, @inputType and @interfaceType declarations, enums and unions as the schema and Schema.handler serving it"));
   add(m, ["@aws-sdk/client-s3", "@aws-sdk/s3-request-presigner"], IN_STD("std:s3's S3Client, as Bun's"));
   add(m, ["argon2", "jsonwebtoken", "jose"], IN_STD("std:auth's signJwt, verifyJwt, hashPassword and verifyPassword (and their Sync forms)"));
   add(m, ["denque", "double-ended-queue"], IN_STD("std:collections's Deque"));

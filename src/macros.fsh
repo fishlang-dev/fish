@@ -122,7 +122,7 @@ export function expandMacros(compilation: Mut<Compilation>, loaded: Mut<Loaded>,
         let out: Stmt[] = [];
         if (ready.builtin) out = derived(compilation, declOf(s), s.kind === "export", pending);
         else {
-          const ran = run(declOf(s), s.kind === "export", pending, ready, macros, host, code, compilation, loaded, pins, library);
+          const ran = run(declOf(s), site.module, s.kind === "export", pending, ready, macros, host, code, compilation, loaded, pins, library);
           pins = ran.pins;
           out = ran.out;
         }
@@ -655,6 +655,49 @@ function namesIn(module: Ref<Module>): Set<string> {
   return names;
 }
 
+// The declaration each name a file declares or imports refers to, as written so far: an import
+// is followed to the file declaring the name.
+// ponytail: each macro run copies every declaration its file names; a lookup made when
+// declarationOf asks, if files with many macros show up in profiles.
+function declarationsIn(loaded: Ref<Loaded>, module: usize): Map<string, Stmt> {
+  let out = new Map<string, Stmt>();
+  const m: Ref<Module> = loaded.modules[module]!;
+  for (const n of namesIn(m)) {
+    const d = declarationIn(loaded, m, n, 0);
+    if (d !== undefined) out.set(n, d);
+  }
+  return out;
+}
+
+// How many imports deep a name is followed, past which a ring of re-exports gives nothing.
+const IMPORTS_DEEP: usize = 32;
+
+function declarationIn(loaded: Ref<Loaded>, m: Ref<Module>, name: string, depth: usize): Stmt | undefined {
+  if (depth > IMPORTS_DEEP) return undefined;
+  for (const s of m.statements) if (namesOf(s).includes(name)) return cloneStmt(declOf(s));
+  for (const s of m.statements) {
+    let original: string | undefined = undefined;
+    if (s.kind === "import") original = importedAs(s.named, name);
+    else if (s.kind === "exportNamed" && s.module !== undefined) original = importedAs(s.specifiers, name);
+    if (original === undefined) continue;
+    const target = m.targets.get(s);
+    if (target === undefined) return undefined;
+    for (const t of loaded.modules) if (t.base === target.base) return declarationIn(loaded, t, original, depth + 1);
+    return undefined;
+  }
+  return undefined;
+}
+
+// The name a specifier list brings in as `name` has in the file it comes from.
+function importedAs(named: Ref<Specifier[] | undefined>, name: string): string | undefined {
+  if (named === undefined) return undefined;
+  for (const x of named) {
+    const alias = x.alias;
+    if ((alias !== undefined ? alias : x.name) === name) return x.name;
+  }
+  return undefined;
+}
+
 // The statements of the macro code a macro reaches, its own first, by their places in it.
 function reached(code: Ref<Stmt[]>, macro: string): usize[] {
   let byName = new Map<string, usize>();
@@ -1063,7 +1106,7 @@ type Ran = { out: Stmt[]; pins: Set<string> };
 // on the declaration of the same name, or the same kind, and on its members and parameters of
 // the same name, or at the same place.
 /** @throws {CompileError | Error} */
-function run(decl: Ref<Stmt>, exported: boolean, pending: Ref<Pending>, ready: Ref<Prepared>, macros: Ref<Map<string, Func>>, host: Mut<MacroHost>, code: Ref<Stmt[]>, compilation: Mut<Compilation>, loaded: Ref<Loaded>, pins: Set<string>, library: boolean): Ran {
+function run(decl: Ref<Stmt>, module: usize, exported: boolean, pending: Ref<Pending>, ready: Ref<Prepared>, macros: Ref<Map<string, Func>>, host: Mut<MacroHost>, code: Ref<Stmt[]>, compilation: Mut<Compilation>, loaded: Ref<Loaded>, pins: Set<string>, library: boolean): Ran {
   const nearest: Ref<Expr> = ready.linked;
   const macro = macroOf(nearest, macros);
   const before: usize = pending.where === "own" ? 1 : 2;
@@ -1091,7 +1134,7 @@ function run(decl: Ref<Stmt>, exported: boolean, pending: Ref<Pending>, ready: R
   }
   let files = new Map<usize, Set<string>>();
   for (let i: usize = 0; i < loaded.modules.length; i++) files.set(i, namesIn(loaded.modules[i]!));
-  let hygiene: Hygiene = { declared: new Map(), namesIn: files, pins, members, suffix, made: new Set() };
+  let hygiene: Hygiene = { declared: new Map(), namesIn: files, pins, members, suffix, made: new Set(), declarations: declarationsIn(loaded, module) };
   for (const n of declared) {
     const fresh = freshName(hygiene, n);
     hygiene.declared.set(n, fresh);
