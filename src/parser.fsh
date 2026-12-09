@@ -908,6 +908,10 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
   const probe = given.some((d) => isMark(d, "probe"));
   const decorators = given.filter((d) => !isMark(d, "blocking") && !isMark(d, "probe"));
   const foreign = (blocking || probe) && decorators.length === 0 && c.at("declare") && isToken(next, "function");
+  // `@blocking` is no macro: the checker reads it, so it costs no macro round.
+  const blocking = given.some((d) => isBlockingMark(d));
+  const decorators = given.filter((d) => !isBlockingMark(d));
+  const foreign = c.at("declare") && isToken(next, "function");
   const at = c.at("function") || (c.at("async") && isToken(next, "function") && !next.newlineBefore) || (c.at("type") && next.kind === "ident")
     || c.at("interface") || c.at("enum") || (c.at("const") && isToken(next, "enum")) || foreign;
   if (!at) throw c.error("expected a class, function, type, interface or enum after decorators");
@@ -916,6 +920,8 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     s.start = start;
     if (blocking) s.body.blocking = true;
     if (probe) s.body.probe = true;
+    // A C declaration's decorators are macros on it, as on a function: std:ffi's ownership ones.
+    if (decorators.length > 0) s.body.decorators = decorators;
     return s;
   }
   if (probe) throw new CompileError("E1104", "'@probe' marks a 'declare function', the tracepoint its calls fire, as in '@probe declare function requestDone(path: string, status: i64): void;'", start, s.end);

@@ -446,6 +446,14 @@ function ownDecorators(d: Ref<Stmt>): Ref<Expr[]> | undefined {
   if (d.kind === "enum") return present(d.decorators);
   if (d.kind === "typeAlias") return present(d.decorators);
   if (d.kind === "interface") return present(d.decorators);
+  if (d.kind === "declare" && d.body.kind === "function") return present(d.body.decorators);
+  return undefined;
+}
+
+// A function's parameters, or a declared C function's.
+function paramsOf(d: Ref<Stmt>): Ref<Param[]> | undefined {
+  if (d.kind === "function") return d.params;
+  if (d.kind === "declare" && d.body.kind === "function") return d.body.params;
   return undefined;
 }
 
@@ -480,7 +488,8 @@ function placed(d: Ref<Stmt>): Placed[] {
       if (params !== undefined) for (const p of params) for (const x of p.decorators) out.push({ decorator: cloneExpr(x), where: "param" });
     }
   }
-  if (d.kind === "function") for (const p of d.params) for (const x of p.decorators) out.push({ decorator: cloneExpr(x), where: "param" });
+  const params = paramsOf(d);
+  if (params !== undefined) for (const p of params) for (const x of p.decorators) out.push({ decorator: cloneExpr(x), where: "param" });
   return out;
 }
 
@@ -590,9 +599,10 @@ function pendingOf(d: Ref<Stmt>): Pending {
       if (decorators.length > 0) return { where: "member", index, decorator: cloneExpr(decorators[decorators.length - 1]!) };
     }
   }
-  if (d.kind === "function") {
-    for (let index: usize = 0; index < d.params.length; index++) {
-      const decorators: Ref<Expr[]> = d.params[index]!.decorators;
+  const params = paramsOf(d);
+  if (params !== undefined) {
+    for (let index: usize = 0; index < params.length; index++) {
+      const decorators: Ref<Expr[]> = params[index]!.decorators;
       if (decorators.length > 0) return { where: "param", index, decorator: cloneExpr(decorators[decorators.length - 1]!) };
     }
   }
@@ -1120,7 +1130,8 @@ function stripped(ids: Mut<Ids>, decl: Ref<Stmt>, pending: Ref<Pending>): [Stmt,
   let members: Expr[][] = [];
   let params: Expr[][] = [];
   if (decl.kind === "class") for (let i: usize = 0; i < decl.members.length; i++) members.push(later(decl.members[i]!.decorators, i, "member", pending));
-  if (decl.kind === "function") for (let i: usize = 0; i < decl.params.length; i++) params.push(later(decl.params[i]!.decorators, i, "param", pending));
+  const declParams = paramsOf(decl);
+  if (declParams !== undefined) for (let i: usize = 0; i < declParams.length; i++) params.push(later(declParams[i]!.decorators, i, "param", pending));
   let bare: Stmt;
   const none: Expr[] = [];
   if (decl.kind === "class") bare = { ...decl, id: nextId(ids), decorators: none, members: decl.members.map((m) => withDecorators(m, [])) };
@@ -1128,7 +1139,10 @@ function stripped(ids: Mut<Ids>, decl: Ref<Stmt>, pending: Ref<Pending>): [Stmt,
   else if (decl.kind === "enum") bare = { ...decl, id: nextId(ids), decorators: undefined };
   else if (decl.kind === "typeAlias") bare = { ...decl, id: nextId(ids), decorators: undefined };
   else if (decl.kind === "interface") bare = { ...decl, id: nextId(ids), decorators: undefined };
-  else bare = cloneStmt(decl);
+  else if (decl.kind === "declare" && decl.body.kind === "function") {
+    const fn: Stmt = { ...decl.body, id: nextId(ids), decorators: undefined, params: decl.body.params.map((p) => bareParam(p)) };
+    bare = { ...decl, id: nextId(ids), body: fn };
+  } else bare = cloneStmt(decl);
   return [bare, { own, members, params }];
 }
 
@@ -1183,11 +1197,14 @@ function restore(strip: Ref<Strip>, decl: Ref<Stmt>, pending: Ref<Pending>, give
     else if (same.kind === "enum") rewrites.replaceStmt(same, { ...same, decorators });
     else if (same.kind === "typeAlias") rewrites.replaceStmt(same, { ...same, decorators });
     else if (same.kind === "interface") rewrites.replaceStmt(same, { ...same, decorators });
+    else if (same.kind === "declare" && same.body.kind === "function") rewrites.replaceStmt(same.body, { ...same.body, decorators });
   }
   // Each goes back to the member of the same kind and name, or the same kind when it has none,
   // or else the same place, a member taking one member's decorators.
   if (same.kind === "class" && decl.kind === "class") restoreMembers(same.members, decl.members, strip.members, rewrites);
-  if (same.kind === "function" && decl.kind === "function") restoreParams(same.params, decl.params, strip.params, rewrites);
+  const sameParams = paramsOf(same);
+  const declParams = paramsOf(decl);
+  if (sameParams !== undefined && declParams !== undefined && same.kind === decl.kind) restoreParams(sameParams, declParams, strip.params, rewrites);
 }
 
 // All of a list of decorators, none when there is no list.
@@ -1241,7 +1258,7 @@ function restoreParams(list: Ref<Param[]>, before: Ref<Param[]>, saved: Ref<Expr
   }
 }
 
-const EXPORTABLE = new Set(["function", "class", "typeAlias", "interface", "enum"]);
+const EXPORTABLE = new Set(["function", "class", "typeAlias", "interface", "enum", "declare"]);
 
 // Refuses a value no `Ast` holds, which the checker's types keep a macro from giving.
 /** @throws {Error} */
