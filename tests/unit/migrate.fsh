@@ -1,7 +1,7 @@
 // Each hit is shown as one string, its action or rule and the text it
 // spans, so a list of them compares with `===` and prints in full when it differs.
 import { CompileError } from "../../src/diag.fsh";
-import { directive, fix, migrations, rejects, surveyHits, type Hit, type Parsed } from "../../src/migrate.fsh";
+import { directive, fix, migrations, rejects, surveyHits, type Hit, type Parsed, type TsOptions } from "../../src/migrate.fsh";
 import { parse, parseWithComments, type Stmt } from "../../src/parser.fsh";
 import { linear, same } from "./support.fsh";
 
@@ -578,3 +578,34 @@ test("G3 and G11 are linear in the uses of one name", () => {
     assert(g11 === n, `${g11} G11 hits`);
   });
 }, { timeout: 30_000 });
+
+// What a tsconfig.json decides, as `fishc lint` hands it on, with the aliases given.
+function tsOf(indexed: boolean, implicitAny: boolean, aliases: [string, string][]): TsOptions {
+  return { indexed, implicitAny, aliases: new Map(aliases), config: "tsconfig.json" };
+}
+
+// The hits of the rules tsconfig.json decides in `src`, as `found` gives them.
+function configuredHits(src: string, ts: TsOptions): string[] {
+  return inOrder(migrations(parsedOf(src), src, undefined, ts).filter((h) => h.rule === "A11" || h.rule === "A12" || h.rule === "G13")).map((h) => `${h.action} ${h.rule} ${spanned(src, h)}`);
+}
+
+test("A11 gives a dictionary read '!' with noUncheckedIndexedAccess off, but not one tested, defaulted or written", () => {
+  const src = 'type Scores = { [name: string]: number };\nfunction f(k: string): number {\n  let d: Scores = {};\n  let r: Record<string, number> = {};\n  d[k] = 1;\n  const a = d[k];\n  const b = d[k] ?? 0;\n  if (d[k] === undefined) return 0;\n  const c = r["x"]?.toFixed();\n  delete d[k];\n  return a + b + d["x"]! + r[k];\n}\n';
+  list(configuredHits(src, tsOf(false, false, [])), ["auto A11 d[k]", "auto A11 r[k]"], "off");
+  list(configuredHits(src, tsOf(true, false, [])), [], "on");
+  same(fix(src, undefined, ["A11"], tsOf(false, false, [])).text.split("\n").slice(5, 6).join("\n"), "  const a = d[k]!;", "fixed");
+  list(found(src).filter((h) => h.includes("A11")), [], "without a tsconfig");
+});
+
+test("A12 makes an import through a tsconfig alias the relative path it names", () => {
+  const src = 'import { db } from "@/lib/db";\nexport * from "~/util";\nimport { x } from "react";\nimport { y } from "./y.ts";\n';
+  const ts = tsOf(true, false, [["@/lib/db", "./lib/db"], ["~/util", "../shared/util.ts"]]);
+  list(configuredHits(src, ts), ['auto A12 "@/lib/db"', 'auto A12 "~/util"'], "hits");
+  same(fix(src, (_s: string): "rename" => "rename", undefined, ts).text, 'import { db } from "./lib/db";\nexport * from "../shared/util.fsh";\nimport { x } from "react";\nimport { y } from "./y.fsh";\n', "fixed, A10 renaming what A12 made");
+});
+
+test("G13 finds untyped parameters with noImplicitAny off, except where a callback's are typed from their use", () => {
+  const src = "function g(a, b: number, c = 1) {}\nclass C {\n  constructor(x) {}\n  m(y) {}\n}\nconst h = (z) => z;\nconst i: (n: number) => number = (n) => n;\nconst o = { p(q) {} };\nfunction run() {\n  [1].map((v) => v);\n}\n";
+  list(configuredHits(src, tsOf(true, true, [])), ["guided G13 a", "guided G13 x", "guided G13 y", "guided G13 z"], "non-strict");
+  list(configuredHits(src, tsOf(true, false, [])), [], "strict");
+});
