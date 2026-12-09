@@ -930,44 +930,44 @@ export function rebuiltStmt(n: Stmt, r: Ref<Replacements>): Stmt {
       break;
     case "class":
       if (m.decorators.length > 0) {
-        let i84 = m.decorators.splice(0);
-        i84.reverse();
-        while (i84.length > 0) {
-          let e84 = i84.pop()!;
-          e84 = rebuiltExpr(e84, r);
-          m.decorators.push(e84);
-        }
-      }
-      if (m.typeParams.length > 0) {
-        let i85 = m.typeParams.splice(0);
+        let i85 = m.decorators.splice(0);
         i85.reverse();
         while (i85.length > 0) {
           let e85 = i85.pop()!;
-          e85 = rebuiltTypeParam(e85, r);
-          m.typeParams.push(e85);
+          e85 = rebuiltExpr(e85, r);
+          m.decorators.push(e85);
+        }
+      }
+      if (m.typeParams.length > 0) {
+        let i86 = m.typeParams.splice(0);
+        i86.reverse();
+        while (i86.length > 0) {
+          let e86 = i86.pop()!;
+          e86 = rebuiltTypeParam(e86, r);
+          m.typeParams.push(e86);
         }
       }
       if (m.extends !== undefined) {
-        let o86 = m.extends!;
-        o86 = rebuiltExpr(o86, r);
-        m.extends = o86;
+        let o87 = m.extends!;
+        o87 = rebuiltExpr(o87, r);
+        m.extends = o87;
       }
       if (m.implements.length > 0) {
-        let i87 = m.implements.splice(0);
-        i87.reverse();
-        while (i87.length > 0) {
-          let e87 = i87.pop()!;
-          e87 = rebuiltTypeNode(e87, r);
-          m.implements.push(e87);
-        }
-      }
-      if (m.members.length > 0) {
-        let i88 = m.members.splice(0);
+        let i88 = m.implements.splice(0);
         i88.reverse();
         while (i88.length > 0) {
           let e88 = i88.pop()!;
-          e88 = rebuiltClassMember(e88, r);
-          m.members.push(e88);
+          e88 = rebuiltTypeNode(e88, r);
+          m.implements.push(e88);
+        }
+      }
+      if (m.members.length > 0) {
+        let i89 = m.members.splice(0);
+        i89.reverse();
+        while (i89.length > 0) {
+          let e89 = i89.pop()!;
+          e89 = rebuiltClassMember(e89, r);
+          m.members.push(e89);
         }
       }
       break;
@@ -4552,7 +4552,7 @@ export function cloneStmt(n: Ref<Stmt>): Stmt {
     case "interface":
       return { kind: "interface" as const, start: n.start, end: n.end, id: n.id, name: n.name, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), extends: n.extends.map((x1) => cloneTypeNode(x1)), members: n.members.map((x1) => cloneTypeMember(x1)), decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, js: n.js !== undefined ? cloneJsName(n.js!) : undefined, jsClass: n.jsClass !== undefined ? { constructors: n.jsClass!.constructors.map((x1) => x1.map((x2) => cloneParam(x2))), statics: n.jsClass!.statics.map((x1) => cloneTypeMember(x1)) } : undefined, jsSource: n.jsSource !== undefined ? cloneStmt(n.jsSource!) : undefined, doc: n.doc };
     case "function":
-      return { kind: "function" as const, start: n.start, end: n.end, id: n.id, name: n.name, async: n.async, generator: n.generator, macro: n.macro, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), params: n.params.map((x1) => cloneParam(x1)), returnType: n.returnType !== undefined ? cloneTypeNode(n.returnType!) : undefined, throws: n.throws !== undefined ? cloneTypeNode(n.throws!) : undefined, body: n.body !== undefined ? cloneStmts(n.body!) : undefined, decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, js: n.js !== undefined ? cloneJsName(n.js!) : undefined, overloadNames: n.overloadNames !== undefined ? [...n.overloadNames!] : undefined, signature: n.signature, blocking: n.blocking, doc: n.doc };
+      return { kind: "function" as const, start: n.start, end: n.end, id: n.id, name: n.name, async: n.async, generator: n.generator, macro: n.macro, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), params: n.params.map((x1) => cloneParam(x1)), returnType: n.returnType !== undefined ? cloneTypeNode(n.returnType!) : undefined, throws: n.throws !== undefined ? cloneTypeNode(n.throws!) : undefined, body: n.body !== undefined ? cloneStmts(n.body!) : undefined, decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, js: n.js !== undefined ? cloneJsName(n.js!) : undefined, overloadNames: n.overloadNames !== undefined ? [...n.overloadNames!] : undefined, signature: n.signature, blocking: n.blocking, probe: n.probe, doc: n.doc };
     case "class":
       return { kind: "class" as const, start: n.start, end: n.end, id: n.id, name: n.name, abstract: n.abstract, decorators: n.decorators.map((x1) => cloneExpr(x1)), typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), extends: n.extends !== undefined ? cloneExpr(n.extends!) : undefined, implements: n.implements.map((x1) => cloneTypeNode(x1)), members: n.members.map((x1) => cloneClassMember(x1)), derives: n.derives !== undefined ? [...n.derives!] : undefined, doc: n.doc };
     default:
@@ -4707,7 +4707,7 @@ export function cloneJsName(n: Ref<JsName>): JsName {
 }
 
 export function cloneFunc(n: Ref<Func>): Func {
-  return { kind: "function" as const, start: n.start, end: n.end, id: n.id, name: n.name, async: n.async, generator: n.generator, macro: n.macro, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), params: n.params.map((x1) => cloneParam(x1)), returnType: n.returnType !== undefined ? cloneTypeNode(n.returnType!) : undefined, throws: n.throws !== undefined ? cloneTypeNode(n.throws!) : undefined, body: n.body !== undefined ? cloneStmts(n.body!) : undefined, decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, js: n.js !== undefined ? cloneJsName(n.js!) : undefined, overloadNames: n.overloadNames !== undefined ? [...n.overloadNames!] : undefined, signature: n.signature, blocking: n.blocking, doc: n.doc };
+  return { kind: "function" as const, start: n.start, end: n.end, id: n.id, name: n.name, async: n.async, generator: n.generator, macro: n.macro, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), params: n.params.map((x1) => cloneParam(x1)), returnType: n.returnType !== undefined ? cloneTypeNode(n.returnType!) : undefined, throws: n.throws !== undefined ? cloneTypeNode(n.throws!) : undefined, body: n.body !== undefined ? cloneStmts(n.body!) : undefined, decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, js: n.js !== undefined ? cloneJsName(n.js!) : undefined, overloadNames: n.overloadNames !== undefined ? [...n.overloadNames!] : undefined, signature: n.signature, blocking: n.blocking, probe: n.probe, doc: n.doc };
 }
 
 export function cloneStmts(n: Ref<Stmt[]>): Stmt[] {
@@ -4790,7 +4790,7 @@ export function cloneOneOf1(n: Ref<Stmt | Pattern>): Stmt | Pattern {
     case "interface":
       return { kind: "interface" as const, start: n.start, end: n.end, id: n.id, name: n.name, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), extends: n.extends.map((x1) => cloneTypeNode(x1)), members: n.members.map((x1) => cloneTypeMember(x1)), decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, js: n.js !== undefined ? cloneJsName(n.js!) : undefined, jsClass: n.jsClass !== undefined ? { constructors: n.jsClass!.constructors.map((x1) => x1.map((x2) => cloneParam(x2))), statics: n.jsClass!.statics.map((x1) => cloneTypeMember(x1)) } : undefined, jsSource: n.jsSource !== undefined ? cloneStmt(n.jsSource!) : undefined, doc: n.doc };
     case "function":
-      return { kind: "function" as const, start: n.start, end: n.end, id: n.id, name: n.name, async: n.async, generator: n.generator, macro: n.macro, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), params: n.params.map((x1) => cloneParam(x1)), returnType: n.returnType !== undefined ? cloneTypeNode(n.returnType!) : undefined, throws: n.throws !== undefined ? cloneTypeNode(n.throws!) : undefined, body: n.body !== undefined ? cloneStmts(n.body!) : undefined, decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, js: n.js !== undefined ? cloneJsName(n.js!) : undefined, overloadNames: n.overloadNames !== undefined ? [...n.overloadNames!] : undefined, signature: n.signature, blocking: n.blocking, doc: n.doc };
+      return { kind: "function" as const, start: n.start, end: n.end, id: n.id, name: n.name, async: n.async, generator: n.generator, macro: n.macro, typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), params: n.params.map((x1) => cloneParam(x1)), returnType: n.returnType !== undefined ? cloneTypeNode(n.returnType!) : undefined, throws: n.throws !== undefined ? cloneTypeNode(n.throws!) : undefined, body: n.body !== undefined ? cloneStmts(n.body!) : undefined, decorators: n.decorators !== undefined ? n.decorators!.map((x1) => cloneExpr(x1)) : undefined, js: n.js !== undefined ? cloneJsName(n.js!) : undefined, overloadNames: n.overloadNames !== undefined ? [...n.overloadNames!] : undefined, signature: n.signature, blocking: n.blocking, probe: n.probe, doc: n.doc };
     case "class":
       return { kind: "class" as const, start: n.start, end: n.end, id: n.id, name: n.name, abstract: n.abstract, decorators: n.decorators.map((x1) => cloneExpr(x1)), typeParams: n.typeParams.map((x1) => cloneTypeParam(x1)), extends: n.extends !== undefined ? cloneExpr(n.extends!) : undefined, implements: n.implements.map((x1) => cloneTypeNode(x1)), members: n.members.map((x1) => cloneClassMember(x1)), derives: n.derives !== undefined ? [...n.derives!] : undefined, doc: n.doc };
     case "ident":

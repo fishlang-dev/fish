@@ -30,6 +30,7 @@ import { lowerOverloads } from "./overloads.fsh";
 import { checkMoves, type Origin } from "./moves.fsh";
 import { Expressions } from "./values.fsh";
 import { bodyOf, type Arenas, type BodyId, type ClassId, type InstanceId, type LocalId, type Body, type ClassInfo, type DynTable, type Instance, type Local, type Raise, emptyTables } from "./arenas.fsh";
+import { byteSize } from "./sizes.fsh";
 import { callbacksOnlyCalled } from "./callbacks.fsh";
 import { ContextState, ExpressionsState, type Call } from "./context.fsh";
 import { type BodyHost, BodyState, type CheckerHost, Func, Jump, SUPER, TIMER_GLOBALS, Target, arrowFunction, borrowed, declaredIn, declaredNames, endsAwaited, freeNames, isUsing, keyId, lazyInit, lowerFunctionExpressions, lowerSequenceStatements, lowered, standIn } from "./bodies.fsh";
@@ -305,6 +306,44 @@ function frameOf(tables: Mut<Tables>, id: InstanceId, generator: GeneratorType |
     }
     loops.set(s, at);
   }
+  // A match whose arms pause keeps the subject it owns in the frame, then any value it gives, and
+  // each binding borrowing a part that has no place of its own keeps the copy it points at there.
+  let matches = new NodeMap<Expr, usize>();
+  let copies = new Map<LocalId, usize>();
+  let matchesMet: Expr[] = [];
+  walkWhile({ of: "stmts", node: bodyOf(tables.arenas, tables.arenas.instanceOf(id)).body }, (n) => {
+    if (n.of === "expr" && (n.node.kind === "arrow" || n.node.kind === "function")) return false;
+    if (n.of === "expr" && n.node.kind === "match" && pausesIn(n.node)) matchesMet.push({ ...n.node });
+    return true;
+  });
+  const paused = matchesMet.length;
+  while (matchesMet.length > 0) {
+    const e = matchesMet.shift()!;
+    if (e.kind !== "match") continue;
+    const inst = tables.arenas.instanceOf(id);
+    const subject = fields.length;
+    fields.push({ name: "match", type: inst.coercions.get(e.subject) ?? inst.types.get(e.subject)! });
+    const gives = inst.types.get(e);
+    if (gives !== undefined && gives !== "void" && gives !== "never") fields.push({ name: "given", type: gives });
+    matches.set(e, subject);
+  }
+  let copied: [LocalId, usize][] = [];
+  if (paused > 0 && concrete === true) {
+    const inst = tables.arenas.instanceOf(id);
+    for (const at of inst.patterns.ids()) {
+      const local = inst.locals.getById(at);
+      const info = inst.patterns.getById(at);
+      if (local === undefined || info === undefined || info.kind !== "any") continue;
+      const type = tables.arenas.localOf(local).type;
+      if (tables.typing.kindOf(type) !== "ref" || type === info.type) continue;
+      copied.push([local, Math.max(1, Math.ceil((byteSize(tables.typing, info.type) as f64) / 8)) as usize]);
+    }
+  }
+  for (const [local, words] of copied) {
+    if (copies.has(local)) continue;
+    copies.set(local, fields.length);
+    fields.push({ name: "copy", type: tables.typing.fixedType("i64", words) });
+  }
   // What `return(v)` and `throw(e)` hand a synchronous generator, held only until the resume
   // point that takes it.
   const made = tables.typing.rec(generator);
@@ -313,7 +352,20 @@ function frameOf(tables: Mut<Tables>, id: InstanceId, generator: GeneratorType |
     if (made.throws !== undefined) fields.push({ name: GIVEN_ERROR, type: made.throws });
   }
   tables.typing.setFrame(generator, fields);
-  tables.arenas.instanceMut(id).frame = { locals, loops, awaits };
+  tables.arenas.instanceMut(id).frame = { locals, loops, awaits, matches, copies };
+}
+
+// Whether a match's arms await or yield, outside the functions written in them.
+function pausesIn(e: Ref<Expr>): boolean {
+  let found: boolean[] = [];
+  walkWhile({ of: "expr", node: e }, (n) => {
+    if (found.length > 0) return false;
+    if (n.of === "expr" && (n.node.kind === "arrow" || n.node.kind === "function")) return false;
+    if (n.of === "stmt" && n.node.kind === "function") return false;
+    if (n.of === "expr" && ((n.node.kind === "unary" && n.node.op === "await") || n.node.kind === "yield")) found.push(true);
+    return found.length === 0;
+  });
+  return found.length > 0;
 }
 
 // Resolves every name and gives every value expression a type. Codegen trusts the result.
@@ -2919,6 +2971,10 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
       this.rustSignature(id);
       return;
     }
+    if (f.probe === true) {
+      this.probeSignature(id);
+      return;
+    }
     if (f.typeParams !== undefined && f.typeParams.length > 0) throw unsupported("generic C functions", { start: f.start, end: f.end });
     if (f.generator === true) throw new CompileError("E1002", "a C function can't be a generator; drop the '*'", f.start, f.end);
     if (f.async === true) throw new CompileError("E1002", "a C function can't be async; C calls return when they finish", f.start, f.end);
@@ -2948,6 +3004,34 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     {
       let record = this.tables.arenas.instanceMut(id);
       record.returns = returns;
+    }
+    this.done.add(id);
+  }
+
+  // A probe's signature: what DTrace and stapsdt carry, integers and strings, at most the ten
+  // arguments DTrace names, and nothing given back.
+  /** @throws {CompileError} */
+  private probeSignature(this: Mut<this>, id: InstanceId): void {
+    const f = cloneSignature(bodyOf(this.tables.arenas, this.tables.arenas.instanceOf(id)));
+    const at = { start: f.start, end: f.end };
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(f.name)) throw new CompileError("E1104", `a probe's name is what tracers attach to, so it is letters, digits and '_', unlike '${f.name}'`, f.start, f.end);
+    if ((f.typeParams !== undefined && f.typeParams.length > 0) || f.generator === true || f.async === true || f.throws !== undefined) throw new CompileError("E1104", "a probe is a plain declaration: not generic, async, a generator or throwing", f.start, f.end);
+    if (f.params.length > 10) throw new CompileError("E1104", `a probe takes at most 10 arguments, as DTrace's arg0 to arg9, not ${f.params.length}`, f.start, f.end);
+    const scope = this.instancing().scopeOf(id);
+    const params = this.instancing().paramTypes(id, scope);
+    for (let i: usize = 0; i < f.params.length; i++) {
+      const p: Ref<Param> = f.params[i]!;
+      if (p.rest || p.optional || p.default !== undefined) throw new CompileError("E1104", "a probe's parameters are plain: no rest, optional or default ones", p.start, p.end);
+      const t = params[i]!;
+      const word = isInteger(t) && t !== "i128" && t !== "u128";
+      if (!word && t !== "boolean" && t !== "string") throw new CompileError("E1104", `a probe's argument is an integer of up to 64 bits, a boolean or a string, which tracers read, not a '${this.tables.typing.show(t)}'`, p.start, p.end);
+    }
+    const returns = f.returnType === undefined ? "void" : this.resolver().resolveType(f.returnType);
+    if (returns !== "void") throw new CompileError("E1104", "a probe gives nothing back, so its return type is 'void'", at.start, at.end);
+    {
+      let record = this.tables.arenas.instanceMut(id);
+      record.signature = [...params];
+      record.returns = "void";
     }
     this.done.add(id);
   }
@@ -4389,6 +4473,19 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   bind(this: Mut<this>, name: string, type: Type, node: Ref<Expr>): LocalId {
     this.declare(name, type, false, false, cloneExpr(node));
     return this.locals().get(node)!;
+  }
+
+  /** @throws {CompileError} */
+  alias(this: Mut<this>, name: string, type: Type, node: Ref<Expr>): void {
+    const local = this.innerScope().get(name);
+    if (local === undefined) throw new CompileError("E0607", `'${name}' isn't bound by the first alternative; every alternative of a pattern binds the same names`, node.start, node.end);
+    const first = this.cx.localOf(local).type;
+    if (first !== type) {
+      const show = (t: Type) => this.cx.tables.typing.show(t);
+      throw new CompileError("E0607", `'${name}' is a '${show(type)}' here but a '${show(first)}' in the first alternative; every alternative binds a name with one type`, node.start, node.end);
+    }
+    this.cx.tables.declarations.add(node.id);
+    this.locals().set(cloneExpr(node), local);
   }
 
   captured(lId: LocalId): boolean {
@@ -6036,6 +6133,11 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   /** @throws {CompileError} */
   yielding(this: Mut<this>, e: Ref<Extract<Expr, { kind: "yield" }>>): Type {
     return this.control().yielding(e);
+  }
+
+  /** @throws {CompileError} */
+  awaiting(this: Mut<this>, e: Ref<Expr>): void {
+    this.control().awaiting(e);
   }
 
   /** @throws {CompileError} */
