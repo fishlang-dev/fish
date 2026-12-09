@@ -267,3 +267,58 @@ async function main(): Promise<void> throws IoError {
   b.close();
   server.stop();
 }
+// case: websocket_channel_version
+// expect: 101 fish.v2 s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+// expect: 101 fish.v2
+// expect: 400 true
+// expect: 400 true
+// A typed channel speaks the subprotocol of its version: a client offering it is upgraded with it
+// named, one offering another version or none is refused before the upgrade.
+type ClientMessage = { kind: "join"; room: string } | { kind: "say"; text: string };
+type ServerMessage = { kind: "joined"; room: string; members: i64 } | { kind: "said"; from: string; text: string };
+function upgrade(protocols: string | null): Headers {
+  let h = new Headers();
+  h.set("upgrade", "websocket");
+  h.set("connection", "Upgrade");
+  h.set("sec-websocket-version", "13");
+  h.set("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==");
+  if (protocols !== null) h.set("sec-websocket-protocol", protocols);
+  return h;
+}
+async function main(): Promise<void> {
+  let app = new Router();
+  app.channel<ClientMessage, ServerMessage>("/rooms/:id", 2, async (socket, req) => {
+    let room = req.param("id");
+    while (true) {
+      try {
+        const m = await socket.receive();
+        if (m === null) break;
+        if (m.kind === "join") {
+          room = m.room;
+          socket.send({ kind: "joined", room: room.clone(), members: 1 });
+        } else socket.send({ kind: "said", from: room.clone(), text: m.text });
+      } catch (e) {
+        socket.close(4000, "not a message of this channel");
+        break;
+      }
+    }
+  });
+  const ok = await app.handle(new Request("http://h/rooms/a", { headers: upgrade("fish.v2") }));
+  console.log(ok.status, ok.headers.get("sec-websocket-protocol"), ok.headers.get("sec-websocket-accept"));
+  const among = await app.handle(new Request("http://h/rooms/a", { headers: upgrade("chat, fish.v2") }));
+  console.log(among.status, among.headers.get("sec-websocket-protocol"));
+  const old = await app.handle(new Request("http://h/rooms/a", { headers: upgrade("fish.v1") }));
+  console.log(old.status, (await old.text()).includes("fish.v2"));
+  const none = await app.handle(new Request("http://h/rooms/a", { headers: upgrade(null) }));
+  console.log(none.status, none.headers.get("upgrade") === null);
+}
+// case: websocket_channel_send_wrong_type
+// error: is not assignable
+type In = { kind: "ping" };
+type Out = { kind: "pong"; at: i64 };
+async function main(): Promise<void> {
+  let app = new Router();
+  app.channel<In, Out>("/", 1, async (socket, _req) => {
+    socket.send({ kind: "pang", at: 1 });
+  });
+}

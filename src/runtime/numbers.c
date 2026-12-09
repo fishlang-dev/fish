@@ -202,6 +202,104 @@ fsh_str *fsh_rt_int_to_fixed(__int128 v, int32_t is_signed, int64_t f) {
   }
   return fsh_str_done(s);
 }
+
+// The k significant digits of x > 0, finite, the nearest from its exact decimal value and the
+// larger of two equally near, as toPrecision and toExponential pick them, into digits; gives the
+// power of ten of the first. k of 0 gives the fewest digits that read back as x, as String(x)
+// writes them, and sets k.
+static int fsh_significant(double x, int *k, char *digits) {
+  char text[800];
+  if (*k == 0) {
+    for (*k = 1; *k < 17; (*k)++) {
+      snprintf(text, sizeof text, "%.*e", *k - 1, x);
+      if (strtod(text, NULL) == x) break;
+    }
+    snprintf(text, sizeof text, "%.*e", *k - 1, x);
+    digits[0] = text[0];
+    if (*k > 1) memcpy(digits + 1, text + 2, *k - 1);
+    return atoi(strchr(text, 'e') + 1);
+  }
+  // 780 places hold a double's whole exact expansion, so printf rounds nothing here.
+  snprintf(text, sizeof text, "%.780e", x);
+  int e = atoi(strchr(text, 'e') + 1);
+  char exact[790];
+  exact[0] = text[0];
+  memcpy(exact + 1, text + 2, 780);
+  memcpy(digits, exact, *k);
+  if (exact[*k] >= '5') {
+    int i = *k - 1;
+    for (; i >= 0 && digits[i] == '9'; i--) digits[i] = '0';
+    if (i < 0) {
+      digits[0] = '1';
+      e++;
+    } else digits[i]++;
+  }
+  return e;
+}
+
+// JavaScript's toExponential: f digits after the point, or as many as String(x) needs when f is
+// -1. NaN and the infinities print as String(x) does.
+fsh_str *fsh_rt_to_exponential(double x, int64_t f) {
+  if (!isfinite(x)) return fsh_rt_str_from_f64(x);
+  char out[128], digits[110];
+  int n = 0, k = (int)f + 1, e = 0;
+  if (x < 0) {
+    out[n++] = '-';
+    x = -x;
+  }
+  if (x == 0) {
+    if (k == 0) k = 1;
+    memset(digits, '0', k);
+  } else e = fsh_significant(x, &k, digits);
+  out[n++] = digits[0];
+  if (k > 1) {
+    out[n++] = '.';
+    memcpy(out + n, digits + 1, k - 1);
+    n += k - 1;
+  }
+  n += snprintf(out + n, sizeof out - n, "e%c%d", e < 0 ? '-' : '+', e < 0 ? -e : e);
+  return fsh_str_of(out, n);
+}
+
+// JavaScript's toPrecision: p significant digits, or String(x) when p is 0, written with an exponent when the first digit's
+// power of ten is below -6 or at least p. NaN and the infinities print as String(x) does.
+fsh_str *fsh_rt_to_precision(double x, int64_t p) {
+  if (p == 0 || !isfinite(x)) return fsh_rt_str_from_f64(x);
+  char out[256], digits[110];
+  int n = 0, k = (int)p, e = 0;
+  if (x < 0) {
+    out[n++] = '-';
+    x = -x;
+  }
+  if (x == 0) memset(digits, '0', k);
+  else e = fsh_significant(x, &k, digits);
+  if (e < -6 || e >= k) {
+    out[n++] = digits[0];
+    if (k > 1) {
+      out[n++] = '.';
+      memcpy(out + n, digits + 1, k - 1);
+      n += k - 1;
+    }
+    n += snprintf(out + n, sizeof out - n, "e%c%d", e < 0 ? '-' : '+', e < 0 ? -e : e);
+  } else if (e >= 0) {
+    memcpy(out + n, digits, e + 1);
+    n += e + 1;
+    if (e + 1 < k) {
+      out[n++] = '.';
+      memcpy(out + n, digits + e + 1, k - e - 1);
+      n += k - e - 1;
+    }
+  } else {
+    out[n++] = '0';
+    out[n++] = '.';
+    memset(out + n, '0', -(e + 1));
+    n += -(e + 1);
+    memcpy(out + n, digits, k);
+    n += k;
+  }
+  return fsh_str_of(out, n);
+}
+
 fsh_str *fsh_rt_str_from_f32(float x);
 
 // toString(radix) on an integer: its exact digits, as a bigint's.
@@ -833,6 +931,177 @@ fsh_str *fsh_rt_json_done(fsh_json_out *w) {
   fsh_rt_free(w->bytes);
   fsh_rt_free(w);
   return s;
+}
+
+// Where a value in compact JSON text ends: past a string's closing quote, an array's or
+// object's closing bracket, or a scalar's last byte.
+static int64_t fsh_json_end(const char *p, int64_t i) {
+  if (p[i] == '"') {
+    i++;
+    while (p[i] != '"') i += p[i] == '\\' ? 2 : 1;
+    return i + 1;
+  }
+  if (p[i] == '[' || p[i] == '{') {
+    int64_t depth = 0;
+    do {
+      if (p[i] == '"') {
+        i = fsh_json_end(p, i);
+        continue;
+      }
+      if (p[i] == '[' || p[i] == '{') depth++;
+      else if (p[i] == ']' || p[i] == '}') depth--;
+      i++;
+    } while (depth > 0);
+    return i;
+  }
+  while (p[i] != ',' && p[i] != ']' && p[i] != '}' && p[i] != 0) i++;
+  return i;
+}
+
+// JSON.stringify's key list and indent: the keys an object keeps, in the list's order, each
+// written as its quoted JSON text, and the gap each level is indented by.
+typedef struct fsh_json_shape {
+  const char *keys;
+  const int64_t *starts;
+  int64_t count, filter;
+  const char *gap;
+  int64_t gap_length;
+} fsh_json_shape;
+
+static void fsh_json_line(fsh_json_out *o, const fsh_json_shape *s, int64_t depth) {
+  if (s->gap_length == 0) return;
+  fsh_rt_json_raw(o, "\n", 1);
+  for (int64_t d = 0; d < depth; d++) fsh_rt_json_raw(o, s->gap, s->gap_length);
+}
+
+// Writes the compact value at p[*at] to o shaped as s says, leaving *at past it.
+static void fsh_json_shaped(fsh_json_out *o, const char *p, int64_t *at, const fsh_json_shape *s, int64_t depth) {
+  int64_t i = *at;
+  char open = p[i];
+  if (open != '[' && open != '{') {
+    *at = fsh_json_end(p, i);
+    fsh_rt_json_raw(o, p + i, *at - i);
+    return;
+  }
+  int object = open == '{';
+  char close = object ? '}' : ']';
+  // Each member as where its key starts, its key's length and where its value starts.
+  int64_t room = 8, n = 0;
+  int64_t *members = fsh_rt_alloc(room * 3 * sizeof(int64_t));
+  i++;
+  while (p[i] != close) {
+    if (n == room) {
+      int64_t *more = fsh_rt_alloc(room * 6 * sizeof(int64_t));
+      memcpy(more, members, room * 3 * sizeof(int64_t));
+      fsh_rt_free(members);
+      members = more;
+      room *= 2;
+    }
+    int64_t key = i, length = 0;
+    if (object) {
+      i = fsh_json_end(p, i);
+      length = i - key;
+      i++;
+    }
+    members[n * 3] = key;
+    members[n * 3 + 1] = length;
+    members[n * 3 + 2] = i;
+    n++;
+    i = fsh_json_end(p, i);
+    if (p[i] == ',') i++;
+  }
+  *at = i + 1;
+  // A list of keys orders an object's members as it does, leaving out the ones it doesn't name.
+  int64_t chosen = n;
+  int64_t *order = fsh_rt_alloc((n > s->count ? n : s->count) * sizeof(int64_t) + sizeof(int64_t));
+  if (object && s->filter) {
+    chosen = 0;
+    for (int64_t k = 0; k < s->count; k++) {
+      const char *name = s->keys + s->starts[k];
+      int64_t length = s->starts[k + 1] - s->starts[k];
+      for (int64_t m = 0; m < n; m++) {
+        if (members[m * 3 + 1] == length && memcmp(p + members[m * 3], name, length) == 0) {
+          order[chosen++] = m;
+          break;
+        }
+      }
+    }
+  } else {
+    for (int64_t m = 0; m < n; m++) order[m] = m;
+  }
+  fsh_rt_json_raw(o, &open, 1);
+  for (int64_t c = 0; c < chosen; c++) {
+    int64_t m = order[c];
+    if (c > 0) fsh_rt_json_raw(o, ",", 1);
+    fsh_json_line(o, s, depth + 1);
+    if (object) {
+      fsh_rt_json_raw(o, p + members[m * 3], members[m * 3 + 1]);
+      fsh_rt_json_raw(o, s->gap_length > 0 ? ": " : ":", s->gap_length > 0 ? 2 : 1);
+    }
+    int64_t value = members[m * 3 + 2];
+    fsh_json_shaped(o, p, &value, s, depth + 1);
+  }
+  if (chosen > 0) fsh_json_line(o, s, depth);
+  fsh_rt_json_raw(o, &close, 1);
+  fsh_rt_free(order);
+  fsh_rt_free(members);
+}
+
+// `JSON.stringify(x, keys, indent)`: the compact text w holds, shaped by a list of keys when
+// filter is set and indented by gap, as the string the call gives.
+fsh_str *fsh_rt_json_shape(fsh_json_out *w, fsh_str **keys, int64_t count, int64_t filter, const char *gap, int64_t gap_length) {
+  // Each key written as JSON writes it, so it compares byte for byte with a member's; a key the
+  // list names twice is kept once, as JavaScript's property list keeps it.
+  fsh_json_out *names = fsh_rt_json_new();
+  int64_t *starts = fsh_rt_alloc((count + 1) * sizeof(int64_t));
+  int64_t kept = 0;
+  for (int64_t k = 0; k < count; k++) {
+    int64_t from = names->length;
+    fsh_rt_json_string(names, keys[k]);
+    int64_t length = names->length - from;
+    int seen = 0;
+    for (int64_t j = 0; j < kept && !seen; j++) seen = starts[j + 1] - starts[j] == length && memcmp(names->bytes + starts[j], names->bytes + from, length) == 0;
+    if (seen) {
+      names->length = from;
+      continue;
+    }
+    starts[kept] = from;
+    starts[++kept] = names->length;
+  }
+  if (kept == 0) starts[0] = 0;
+  // JavaScript indents by at most ten characters of a string.
+  int64_t used = 0, units = 0;
+  while (used < gap_length) {
+    unsigned char c = (unsigned char)gap[used];
+    int64_t width = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+    int64_t more = width == 4 ? 2 : 1;
+    if (units + more > 10) break;
+    units += more;
+    used += width;
+  }
+  fsh_json_shape s = { names->bytes, starts, kept, filter, gap, used };
+  fsh_json_out *o = fsh_rt_json_new();
+  // The writer's text isn't terminated, which a scalar's scan needs.
+  fsh_rt_json_raw(w, "", 1);
+  int64_t at = 0;
+  fsh_json_shaped(o, w->bytes, &at, &s, 0);
+  fsh_rt_free(starts);
+  fsh_rt_free(names->bytes);
+  fsh_rt_free(names);
+  fsh_rt_free(w->bytes);
+  fsh_rt_free(w);
+  return fsh_rt_json_done(o);
+}
+
+fsh_str *fsh_rt_json_shape_gap(fsh_json_out *w, fsh_str **keys, int64_t count, int64_t filter, fsh_str *gap) {
+  FSH_OPEN(gap);
+  return fsh_rt_json_shape(w, keys, count, filter, gap->bytes, gap->length);
+}
+
+// A number indents by that many spaces, at most ten; less than one, or NaN, doesn't indent.
+fsh_str *fsh_rt_json_shape_spaces(fsh_json_out *w, fsh_str **keys, int64_t count, int64_t filter, double n) {
+  int64_t spaces = n >= 10 ? 10 : n >= 1 ? (int64_t)n : 0;
+  return fsh_rt_json_shape(w, keys, count, filter, "          ", spaces);
 }
 
 // JSON text being read: where it is, how deep in arrays and objects, the path to the value

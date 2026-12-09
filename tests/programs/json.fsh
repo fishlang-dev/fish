@@ -103,9 +103,52 @@ function main() {
   console.log(JSON.stringify(f));
 }
 // case: json_stringify_indent
-// error: 'JSON.stringify' replacer and indent arguments are not supported yet
+// expect: [
+// expect:   {
+// expect:     "a": "x",
+// expect:     "b": []
+// expect:   },
+// expect:   {
+// expect:     "a": "y",
+// expect:     "b": [
+// expect:       1
+// expect:     ]
+// expect:   }
+// expect: ]
+// expect: {
+// expect: --"b": [],
+// expect: --"a": "x"
+// expect: }
+// expect: {"a":"x"} [{"b":[]},{"b":[1]}]
+// expect: {"a":"x","b":[]}
+// expect: {
+// expect:           "a": "x",
+// expect:           "b": []
+// expect: }
+// expect: 1 "s"
+type O = { a: string; b: i64[] };
 function main() {
-  console.log(JSON.stringify([1], null, 2));
+  const o: O = { a: "x", b: [] };
+  const list: O[] = [{ a: "x", b: [] }, { a: "y", b: [1] }];
+  console.log(JSON.stringify(list, null, 2));
+  const keys = ["b", "a", "b"];
+  console.log(JSON.stringify(o, keys, "--"));
+  console.log(JSON.stringify(o, ["a"]), JSON.stringify(list, ["b"]));
+  const none: i64 = 0;
+  console.log(JSON.stringify(o, undefined, none));
+  const wide: f64 = 12.5;
+  console.log(JSON.stringify(o, null, wide));
+  console.log(JSON.stringify(1, null, 4), JSON.stringify("s", null, "\t"));
+}
+// case: json_stringify_replacer_function
+// error: 'JSON.stringify' replacer functions are not supported yet
+function main() {
+  console.log(JSON.stringify([1], (k: string, v: i64) => v));
+}
+// case: json_stringify_indent_type
+// error: 'JSON.stringify' indents by a number of spaces or a string, not 'boolean'
+function main() {
+  console.log(JSON.stringify([1], null, true));
 }
 // case: json_derive_with_macro
 // expect: {"x":1} true

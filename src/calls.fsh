@@ -8,7 +8,7 @@ import { didYouMean, suggestion } from "./suggest.fsh";
 import type { Expr, Param, Span, TypeNode } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { fields } from "./resolve.fsh";
-import { ASYNC_DISPOSE, DISPOSE, ITERATOR, isNumeric, type DynType, type FutureType, type InterfaceType, type Typing } from "./typing.fsh";
+import { ASYNC_DISPOSE, DISPOSE, ITERATOR, isInteger, isNumeric, type DynType, type FutureType, type InterfaceType, type Typing } from "./typing.fsh";
 import type { DynRecord, ArrayType, Bound, ClassType, ClosureType, Field, FunctionType, ObjectType, RefType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { isIteratorKey } from "./keys.fsh";
@@ -31,6 +31,9 @@ import { definedClasses, readStylesheet } from "./css.fsh";
 
 // Calls: what a callee is and what it returns, arrows given where a function is wanted, generic
 // functions as values, nested functions and closures.
+// std:math's bit operations, which take any integer type.
+const BIT_FUNCTIONS = ["countOnes", "leadingZeros", "trailingZeros", "rotateLeft", "rotateRight", "swapBytes"];
+
 export class Calls<C extends Context> {
   ctx: Mut<C>;
 
@@ -172,6 +175,27 @@ export class Calls<C extends Context> {
     return this.ctx.calleeNow(e);
   }
 
+  // std:math's `countOnes(x)` and its kin on x's own integer type: the counts give a u32, and a
+  // rotation takes its amount as a u32, as the overflow-named shifts do.
+  /** @throws {CompileError} */
+  bitCall(this: Mut<this>, args: Ref<Expr[]>, name: string, at: Span): Type {
+    const what = `'${name}'`;
+    const rotate = name === "rotateLeft" || name === "rotateRight";
+    if (args.length !== (rotate ? 2 : 1) || args[0]!.kind === "spread" || args.at(-1)!.kind === "spread") throw new CompileError("E0504", rotate ? `${what} takes an integer and the bits to rotate it by, a 'u32'` : `${what} takes one integer`, at.start, at.end);
+    const x: Ref<Expr> = args[0]!;
+    // The type is taken from the body's table, since the one `read` gives lives only as long as
+    // the call being checked, and this one is returned.
+    this.ctx.read(x);
+    const t = this.ctx.tables().typing.lower(this.ctx.held().types.get(x)!);
+    if (!isInteger(t)) throw new CompileError("E0111", `${what} takes an integer, not '${this.typing().show(t)}'`, x.start, x.end);
+    if (rotate) {
+      const by: Ref<Expr> = args[1]!;
+      const n = this.ctx.read(by);
+      if (n !== "u32" && !this.ctx.adapt(by, "u32")) throw new CompileError("E0111", `${what} takes the bits to rotate by as a 'u32', not '${this.typing().show(n)}'; convert it with 'as', as in 'n as u32'`, by.start, by.end);
+    }
+    return rotate || name === "swapBytes" ? t : "u32";
+  }
+
   /** @throws {CompileError} */
   calleeFound(this: Mut<this>, e: Ref<Call>, foundId: BodyId | undefined): { type: Type; what: string } {
     const callee: Ref<Expr> = e.callee;
@@ -192,6 +216,14 @@ export class Calls<C extends Context> {
     const mem = memName === "take" ? "take" : memName === "replace" ? "replace" : memName === "swap" ? "swap" : undefined;
     if (mem === "take" && e.args.length === 1 && e.typeArgs.length === 0) return this.take(e, foundId);
     if (mem !== undefined) this.ctx.tables().memCalls.setId(e.id, mem);
+    const bits = target !== undefined && stdModuleAt(this.ctx.tables().files, target.start) === "std:math" ? target.name.replace(/-fsh\d+$/, "") : undefined;
+    if (bits !== undefined && BIT_FUNCTIONS.includes(bits)) {
+      if (e.optional) throw new CompileError("E0505", `'${bits}' is always there, so it is called without '?.'`, e.start, e.end);
+      if (e.typeArgs.length > 0) throw new CompileError("E0106", `'${bits}' takes no type argument`, e.start, e.end);
+      const type = this.bitCall(e.args, bits, { start: e.start, end: e.end });
+      this.ctx.tables().bitCalls.setId(e.id, bits);
+      return { type, what: `'${bits}'` };
+    }
     // std:util's functions that take any values, as Node's do, given their meaning here.
     const util = target !== undefined && callee.kind === "ident" && stdModuleAt(this.ctx.tables().files, target.start) === "std:util" ? target.name.replace(/-fsh\d+$/, "") : undefined;
     if (util === "format") {
@@ -218,14 +250,15 @@ export class Calls<C extends Context> {
       const made = this.ctx.tables().rewrites.replace(e, typed.call);
       return { type: this.ctx.value(made), what: "'parseArgs'" };
     }
-    // std:env's `loadEnv<T>()` reads each field of T from the variable of its name.
-    if (target !== undefined && target.name.replace(/-fsh\d+$/, "") === "loadEnv" && stdModuleAt(this.ctx.tables().files, target.start) === "std:env") {
-      if (e.optional) throw new CompileError("E0505", "'loadEnv' is always there, so it is called without '?.'", e.start, e.end);
-      if (e.typeArgs.length !== 1) throw new CompileError("E0504", "'loadEnv' takes the type to read as its type argument, as in loadEnv<Config>()", e.start, e.end);
-      const members = writtenFields(e.typeArgs[0]!, this.ctx.decls(), "'loadEnv<T>()'");
+    // std:env's `loadEnv<T>()` and `liveEnv<T>()` read each field of T from the variable of its name.
+    const env: string = target !== undefined && stdModuleAt(this.ctx.tables().files, target.start) === "std:env" ? target.name.replace(/-fsh\d+$/, "") : "";
+    if (env === "loadEnv" || env === "liveEnv") {
+      if (e.optional) throw new CompileError("E0505", `'${env}' is always there, so it is called without '?.'`, e.start, e.end);
+      if (e.typeArgs.length !== 1) throw new CompileError("E0504", `'${env}' takes the type to read as its type argument, as in ${env}<Config>()`, e.start, e.end);
+      const members = writtenFields(e.typeArgs[0]!, this.ctx.decls(), `'${env}<T>()'`);
       const tb = this.ctx.tables();
-      const made = tb.rewrites.replace(e, loadEnvCall(tb.ids, e, members, target.name));
-      return { type: this.ctx.value(made), what: "'loadEnv'" };
+      const made = tb.rewrites.replace(e, loadEnvCall(tb.ids, e, members, target!.name, env));
+      return { type: this.ctx.value(made), what: `'${env}'` };
     }
     // std:csv's `parseCsv<Row>(text)` and `toCsv(rows)` read and write by the fields of the rows' type.
     const csv = target !== undefined && stdModuleAt(this.ctx.tables().files, target.start) === "std:csv" ? target.name.replace(/-fsh\d+$/, "") : undefined;
@@ -355,7 +388,7 @@ export class Calls<C extends Context> {
       if (callee.kind === "ident" && this.ctx.byName().has(`const ${callee.name}`)) throw new CompileError("E0801", `'${callee.name}' is a top-level const, and calling a function value one holds isn't supported yet; write its value as an arrow, as in 'const ${callee.name} = (x: i64) => ...', or declare it with 'function'`, callee.start, callee.end);
       throw new CompileError("E0401", `unknown function ${name}${callee.kind === "ident" ? didYouMean(callee.name, this.ctx.names(callee.start)) : ""}`, callee.start, callee.end);
     }
-    if (target.foreign === true && target.rust === undefined) this.expecting().needsUnsafe(`calling the C function '${target.name}'`, { start: callee.start, end: callee.end }, "the compiler can't check what C code does");
+    if (target.foreign === true && target.rust === undefined && target.probe !== true) this.expecting().needsUnsafe(`calling the C function '${target.name}'`, { start: callee.start, end: callee.end }, "the compiler can't check what C code does");
     if (target.js !== undefined) this.ctx.tables().jsCalls.set(cloneExpr(e), { ...target.js });
     const query = target.name.replace(/-fsh\d+$/, "") === "sql" && stdModuleAt(this.ctx.tables().files, target.start) === "std:query";
     if (query && !this.ctx.view().tagCalls.has(e)) throw new CompileError("E1109", "std:query's 'sql' is written as a tagged template, as in sql`select ...`, so its text is checked while compiling", e.start, e.end);
@@ -999,6 +1032,34 @@ export class Calls<C extends Context> {
     return now !== undefined ? this.untupleNow(now) : this.untupleNow(given);
   }
 
+  // `t.at(k)` on a tuple, k a number written in place: the element at k, counted from the end
+  // when negative, as JavaScript's `at` counts. Anything else is left to the method call.
+  /** @throws {CompileError} */
+  tupleAt(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } | undefined {
+    if (e.args.length !== 1 || e.typeArgs.length > 0 || callee.optional || e.optional) return undefined;
+    const a: Ref<Expr> = e.args[0]!;
+    const k = a.kind === "int" ? a.value : a.kind === "unary" && a.op === "-" && a.operand.kind === "int" ? -a.operand.value : undefined;
+    if (k === undefined) return undefined;
+    if (callee.object.kind === "ident") this.ctx.exprsState.objects.add(callee.object.id);
+    const through = this.ctx.value(callee.object);
+    this.ctx.exprsState.once.add(callee.object.id);
+    const held = isRefType(this.typing(), through) ? this.typing().rec(through).to : through;
+    if (!this.typing().isTuple(held) || this.typing().rec(held as ObjectType).match === true) return undefined;
+    const tuple = held as ObjectType;
+    const r = this.typing().rec(tuple);
+    const head = BigInt(this.typing().elementsOf(tuple).length);
+    const tail = BigInt(this.typing().tailOf(tuple).length);
+    let name: string | undefined = undefined;
+    const required = r.required !== undefined ? BigInt(r.required) : head;
+    if (k >= 0n && k < required) name = String(k);
+    else if (k < 0n && -k <= tail) name = String(k);
+    else if (k < 0n && r.rest === undefined && r.required === undefined && -k <= head) name = String(head + k);
+    if (name === undefined) throw new CompileError("E0117", `'${this.typing().show(tuple)}' has no element known to be at ${k}`, a.start, a.end);
+    const at = { start: e.start, end: e.end };
+    const made = this.ctx.tables().rewrites.replace(e, { id: 0, kind: "member", object: cloneExpr(callee.object), name, optional: false, ...at });
+    return this.receivers().callMade(made);
+  }
+
   /** @throws {CompileError} */
   private untupleNow(this: Mut<this>, e: Ref<Expr>): boolean {
     if (e.kind !== "index") return false;
@@ -1017,6 +1078,9 @@ export class Calls<C extends Context> {
     const count = this.typing().elementsOf(object as ObjectType).length;
     if (e.index.kind !== "int") throw new CompileError("E0117", `a tuple's element is named by a number written in place, like '[0]'; '${this.typing().show(object)}' has no element for a computed index`, e.index.start, e.index.end);
     const n = e.index.value;
+    // Past the elements before a rest that more elements follow, an index may land in either.
+    const tail = this.typing().tailOf(object as ObjectType).length;
+    if (n >= BigInt(count) && tail > 0) throw new CompileError("E0117", `an element of '${this.typing().show(object)}' past its first ${count} is read from the end, as '.at(-1)' reads the last`, e.index.start, e.index.end);
     // Past a rest tuple's fixed elements, an index reads its array, panicking past the end.
     if (n >= BigInt(count) && this.typing().rec(object as ObjectType).rest !== undefined) {
       const at = { start: e.index.start, end: e.index.end };

@@ -947,19 +947,53 @@ function main() {
 }
 // error: 'yield' inside expressions are not supported yet
 // case: generator_yield_in_arm
-function* g(n: i64): Generator<i64> {
-  match (n) {
-    case 0 => {
-      yield 1;
+type Item = { kind: "one"; v: i64; name: string } | { kind: "two"; a: i64; b: i64 } | { kind: "none" };
+
+function* g(items: Item[]): Generator<i64> {
+  for (const item of items) {
+    match (item) {
+      case { kind: "one", v, name } => {
+        yield v;
+        yield name.length as i64;
+      },
+      case { kind: "two", a, b } => {
+        yield a;
+        yield b;
+      },
+      case _ => {},
+    }
+  }
+}
+
+function* owned(n: i64): Generator<string> {
+  match (made(n)) {
+    case { kind: "one", name } => {
+      yield name;
+      yield name + "!";
     },
     case _ => {},
   }
 }
 
-function main() {
-  const it = g(0);
+function made(n: i64): Item {
+  return { kind: "one", v: n, name: "item" + n };
 }
-// error: 'yield' inside match arms are not supported yet
+
+function main() {
+  for (const x of g([{ kind: "one", v: 1, name: "abc" }, { kind: "none" }, { kind: "two", a: 5, b: 6 }])) console.log(x);
+  for (const s of owned(7)) console.log(s);
+  for (const s of owned(8)) {
+    console.log(s);
+    break;
+  }
+}
+// expect: 1
+// expect: 3
+// expect: 5
+// expect: 6
+// expect: item7
+// expect: item7!
+// expect: item8
 // case: generator_yield_in_finally
 function* g(): Generator<i64> {
   try {

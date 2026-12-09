@@ -20,7 +20,7 @@ import type {
 } from "./parser.fsh";
 import {
   literalText,
-  tupleElements,
+  tupleElements, tupleTail,
   type ClassType,
   type Field,
   type Type,
@@ -185,6 +185,7 @@ function shapeTs(
       }
       if (rest !== undefined)
         items.push(`...${element(tsOf(typing, rest, named))}`);
+      for (const u of tupleTail(typing.rec(t).fields)) items.push(tsOf(typing, u, named));
       return `[${items.join(", ")}]`;
     }
     case "variant": {
@@ -254,6 +255,51 @@ export class Client {
 
 `;
 
+// A typed WebSocket channel's client side: messages sent as JSON of Send, received as JSON of
+// Receive, the version the server speaks asked for as its subprotocol, so a server speaking
+// another refuses the handshake.
+const CHANNEL = `
+export class Channel<Send, Receive> {
+  private constructor(readonly socket: WebSocket) {}
+
+  static open<Send, Receive>(url: string, protocol: string): Promise<Channel<Send, Receive>> {
+    return new Promise((resolve, reject) => {
+      const socket = new WebSocket(url, protocol);
+      socket.addEventListener("open", () => resolve(new Channel<Send, Receive>(socket)), { once: true });
+      socket.addEventListener("error", () => reject(new Error(\`can't open \${url} speaking \${protocol}\`)), { once: true });
+    });
+  }
+
+  send(message: Send): void {
+    this.socket.send(JSON.stringify(message));
+  }
+
+  onMessage(listener: (message: Receive) => void): void {
+    this.socket.addEventListener("message", (e) => listener(JSON.parse(String(e.data)) as Receive));
+  }
+
+  close(): void {
+    this.socket.close();
+  }
+}
+`;
+
+// A channel's method: it opens the connection, its path's parameters filled in, at the base URL's
+// ws: or wss: twin.
+function channelText(typing: Ref<Typing>, o: Ref<Operation>, name: string, named: Mut<Map<string, string>>): string {
+  let params: string[] = [];
+  let path = o.path;
+  for (const p of o.params) {
+    params.push(`${ident(p)}: string`);
+    path = path.replace(`{${p}}`, `\${encodeURIComponent(${ident(p)})}`);
+  }
+  const route: Ref<Route> = o.route;
+  const sent = tsOf(typing, route.body!, named);
+  const received = tsOf(typing, route.response!, named);
+  const protocol = JSON.stringify(`fish.v${route.version!}`);
+  return `  ${name}(${params.join(", ")}): Promise<Channel<${sent}, ${received}>> {\n    return Channel.open<${sent}, ${received}>(this.baseUrl.replace(/^http/, "ws").replace(/\\/$/, "") + \`${path}\`, ${protocol});\n  }\n`;
+}
+
 // The client of the routes `tables` holds, as a TypeScript module, and the routes it leaves out.
 export function clientOf(
   tables: Ref<Tables>,
@@ -275,12 +321,21 @@ export function clientOf(
     used.add(name);
     methods += methodText(typing, o, name, named);
   }
+  const channels = operationsOf(tables, true);
+  for (const o of channels.operations) {
+    let name = `channel${methodName(o).slice(o.method.length as i64)}`;
+    while (used.has(name)) name += "_";
+    used.add(name);
+    methods += channelText(typing, o, name, named);
+  }
   let names = [...named.keys()];
   names.sort();
   let declared = "";
   for (const n of names) declared += `${named.get(n)!}\n`;
-  const code = `// Written by fishc client from ${from}; change the Fish service and write it again.\n\n${declared}${declared === "" ? "" : "\n"}${PRELUDE}${methods}}\n`;
-  return { code, left: found.left };
+  const code = `// Written by fishc client from ${from}; change the Fish service and write it again.\n\n${declared}${declared === "" ? "" : "\n"}${PRELUDE}${methods}}\n${channels.operations.length > 0 ? CHANNEL : ""}`;
+  let left = found.left;
+  for (const l of channels.left) left.push({ ...l });
+  return { code, left };
 }
 
 // A written type as TypeScript writes the JSON Fish writes for it: sized numbers as `number`,

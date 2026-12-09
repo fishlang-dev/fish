@@ -1,6 +1,7 @@
 import { bodyOf, type Arenas, type InstanceId, type LocalId, type Instance, type Body } from "./arenas.fsh";
 import type { Tables } from "./compilation.fsh";
 import type { Type } from "./typing.fsh";
+import { cancelHazards } from "./cancels.fsh";
 import { CompileError } from "./diag.fsh";
 import { isTrue } from "./flow.fsh";
 import { walk, type AnyNode, type NodeSet } from "./nodes.fsh";
@@ -10,7 +11,8 @@ import { stdModuleAt, textAt } from "./program.fsh";
 import { STD_BASE } from "./std.fsh";
 
 // What the compiler reports without failing the build: variables and parameters nothing reads,
-// statements control can never reach, and calls that block an async function's thread.
+// statements control can never reach, calls that block an async function's thread, and state an
+// await's cancellation could leave half-changed.
 
 // Marks every node of a tree a macro made as `generated`, which no warning points into: their
 // author can't change them.
@@ -76,6 +78,8 @@ export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, requi
   all = all.concat(deprecatedCalls(tables, compiled));
   all = all.concat(unusedThrows(tables, compiled, signed));
   all = all.concat(unusedResults(tables, compiled, mustUse));
+  all = all.concat(rustBorrows(tables, compiled));
+  all = all.concat(cancelHazards(tables, compiled));
   all.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
   return all;
 }
@@ -315,6 +319,36 @@ function deprecatedCalls(tables: Ref<Tables>, compiled: Ref<InstanceId[]>): Comp
   return [...out.values()];
 }
 
+// Refuses the first call, `new`, accessor read or setter write of an `@unstable` declaration from
+// a package other than the one declaring it, std's included, unless the using package enables the
+// feature in its fish.toml. std's own uses, and what macros made, are std's and the macro's.
+/** @throws {CompileError} */
+export function refuseUnstable(tables: Ref<Tables>, compiled: Ref<InstanceId[]>): void {
+  for (const id of compiled) {
+    const i = tables.arenas.instanceOf(id);
+    for (const at of i.calls.ids()) {
+      const span = i.calls.spanById(at);
+      if (span !== undefined && !tables.generated.hasId(at)) unstableUse(tables, i.calls.getById(at)!, span);
+    }
+    for (const [e, callee] of i.setters) {
+      const written: Ref<Expr> = e;
+      if (!tables.generated.has(written)) unstableUse(tables, callee, { start: written.start, end: written.end });
+    }
+  }
+}
+
+/** @throws {CompileError} */
+function unstableUse(tables: Ref<Tables>, callee: InstanceId, at: Span): void {
+  const b = bodyOf(tables.arenas, tables.arenas.instanceOf(callee));
+  if (b.unstable === undefined || inStd(tables, at.start)) return;
+  const user = tables.files.findLast((f) => at.start >= f.base);
+  const owner = inStd(tables, b.start) ? undefined : tables.files.findLast((f) => b.start >= f.base);
+  if (user === undefined || (owner !== undefined && owner!.pkg === user!.pkg)) return;
+  const { name, feature, note } = b.unstable;
+  if (user!.unstable !== undefined && user!.unstable!.includes(feature)) return;
+  throw new CompileError("E0912", `'${name}' is unstable${note !== "" ? `: ${note}` : ""}; to use it, enable its feature in fish.toml with unstable = ["${feature}"] under [package]`, at.start, at.end, { message: `'${name}' is marked unstable here`, start: b.start, end: b.end });
+}
+
 function deprecatedUse(tables: Ref<Tables>, callee: InstanceId, at: Span, out: Mut<Map<usize, CompileError>>): void {
   const b = bodyOf(tables.arenas, tables.arenas.instanceOf(callee));
   if (b.deprecated === undefined || inStd(tables, at.start)) return;
@@ -375,6 +409,25 @@ function unusedResults(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, mustUse
       const what = called.mustUse !== undefined ? `the result of '${called.name}'` : e.kind === "new" ? `this new '${tables.typing.show(gives)}'` : `the '${tables.typing.show(gives)}' '${called.name}' gives`;
       out.set(e.start, new CompileError("W0008", `${what} is dropped, but '@mustUse' says to use it${note !== "" ? `: ${note}` : ""}; use it, or write 'void' before the call to drop it on purpose`, e.start, e.end));
     });
+  }
+  return [...out.values()];
+}
+
+// A parameter typed like Rust's `&T`: TypeScript reads the leading '&' as an intersection of one
+// type, so the parameter takes its argument owned, which shows only at the caller's next use.
+function rustBorrows(tables: Ref<Tables>, compiled: Ref<InstanceId[]>): CompileError[] {
+  let out = new Map<usize, CompileError>();
+  for (const id of compiled) {
+    const b = bodyOf(tables.arenas, tables.arenas.instanceOf(id));
+    if (inStd(tables, b.start) || tables.generated.has(b)) continue;
+    for (const p of b.params) {
+      if (p.type === undefined || out.has(p.type.start)) continue;
+      const before = textAt(tables.files, { start: p.pattern.end, end: p.type.start });
+      if (!before.trimEnd().endsWith("&")) continue;
+      const amp = p.pattern.end + (before.lastIndexOf("&") as usize);
+      const written = textAt(tables.files, { start: p.type.start, end: p.type.end });
+      out.set(p.type.start, new CompileError("W0011", `'&${written}' is an intersection of one type, so this parameter takes '${written}' owned; to borrow it, write 'Ref<${written}>', or 'Mut<${written}>' for Rust's '&mut'`, amp, p.type.end));
+    }
   }
   return [...out.values()];
 }

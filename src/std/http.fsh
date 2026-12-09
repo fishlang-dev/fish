@@ -1411,7 +1411,10 @@ type __routerMiddleware = (req: Request, next: __routerNext) => Promise<Response
 // Each route's method, split path, handler, whether it takes every path below its own, the
 // middleware of the routers mounted around it, outermost first, and the host pattern it answers
 // for, "" for any, added together under one lock; and the router's path options.
-type __routerRoutes = { methods: string[]; paths: string[][]; handlers: ServeHandler[]; prefixes: boolean[]; groups: __routerMiddleware[][]; hosts: string[]; strictSlash: boolean; caseSensitive: boolean };
+// The routes' segments also form a tree, node 0 its root, that a request's path walks to the routes
+// it can match: `edges` keys a node and a literal segment, or `\0:` for a :param, to the next node,
+// `ends` lists the routes ending at each node, and `dynamic` the prefix and '*' routes it can't hold.
+type __routerRoutes = { methods: string[]; paths: string[][]; handlers: ServeHandler[]; prefixes: boolean[]; groups: __routerMiddleware[][]; hosts: string[]; strictSlash: boolean; caseSensitive: boolean; edges: Map<string, usize>; ends: usize[][]; dynamic: usize[] };
 // strictSlash: true has a path that misses a route only by a trailing slash redirected to the
 // route's form, keeping the query, as gorilla/mux's StrictSlash does: 301 for GET and HEAD, 308 for
 // other methods so the method and body are kept. caseSensitive: false matches a route's fixed
@@ -1561,7 +1564,8 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
   const bound = ports[0];
   unsafe { fsh_rt_restart_ready() };
   if (restart) spawn(__serveRestarts(bound, restarted, stop.clone()));
-  const boxed: ServeHandler = handler;
+  const boxed: ServeHandler = __proxyServed(handler);
+  if (limits.trace) spawn(__traceMetricsEvery(stop.clone()));
   const ended = new Channel<boolean>(1);
   const live = shared({ count: new Atomic(0) });
   const loops = shared({ open: new Atomic(listeners.length as i64) });
@@ -1619,6 +1623,10 @@ function httpsRedirect(port?: i64): ServeHandler {
   };
 }
 
+// How many servers are draining: they have stopped accepting and wait for their last requests.
+// std:health's /readyz fails while any is.
+const __serveDraining = new Atomic(0);
+
 // serve's accept loop, until its stop signal, then the drain: ended closes once the last
 // connection has ended and the last requests' spans are sent.
 // With several listeners, each has a loop of its own, and the last to stop drains for them all.
@@ -1645,8 +1653,10 @@ async function __serveAccept(listener: TlsListener, boxed: ServeHandler, host: s
   }
   if (unix !== null) unixUnlink(unix);
   if (loops.open.sub(1) > 1) return;
+  __serveDraining.add(1);
   // ponytail: polls until the last connection ends; a wait group would wake at once.
   while (live.count.load() > 0) await sleep(10);
+  __serveDraining.sub(1);
   // The last requests' spans go out before finished settles, since the program may end right after.
   if (limits.trace && __traceOn()) await __traceSend();
   ended.close();
@@ -1656,6 +1666,18 @@ declare function fsh_rt_budget_new(maxBytes: i64, maxTasks: i64, maxCpuMs: i64):
 declare function fsh_rt_budget_enter(budget: i64): void;
 declare function fsh_rt_budget_over(budget: i64): i64;
 declare function fsh_rt_budget_release(budget: i64): void;
+declare function fsh_rt_budget_current(): i64;
+declare function fsh_rt_budget_cost(budget: i64, out: MutPtr<i64>): void;
+
+// What the request or measured task running now has spent so far: bytes allocated, allocations,
+// tasks spawned besides its first, and CPU nanoseconds; empty outside one.
+function __costNow(): i64[] {
+  const budget = unsafe { fsh_rt_budget_current() };
+  if (budget === 0) return [];
+  let out: i64[] = [0, 0, 0, 0];
+  unsafe { fsh_rt_budget_cost(budget, mutPtrOf(out[0])) };
+  return out;
+}
 declare function fsh_rt_restart_ready(): void;
 declare function fsh_rt_restart_spawn(port: i64): i64;
 declare function fsh_rt_restart_wait(fd: i64, ms: i64): i64;
@@ -1860,11 +1882,12 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       const range = method === "GET" ? head.headers.get("range") : null;
       const ifRange = head.headers.get("if-range");
       // While the handler runs, a watcher aborts the request's signal if the client goes away, and
-      // under serve's limits, so does the request's budget going over.
+      // under serve's limits, so does the request's budget going over. Every request has a budget,
+      // which counts what it costs for std:log and std:metrics; its limits are 0 for none.
       const client = new AbortController();
-      const budgeted = limits.requestBytes > 0 || limits.requestTasks > 0 || limits.requestCpuMs > 0;
-      const budget: i64 = budgeted ? unsafe { fsh_rt_budget_new(limits.requestBytes, limits.requestTasks, limits.requestCpuMs) } : 0;
-      const signal = budgeted ? AbortSignal.any([client.signal, __budgetSignal(budget)]) : client.signal;
+      const limited = limits.requestBytes > 0 || limits.requestTasks > 0 || limits.requestCpuMs > 0;
+      const budget: i64 = unsafe { fsh_rt_budget_new(limits.requestBytes, limits.requestTasks, limits.requestCpuMs) };
+      const signal = limited ? AbortSignal.any([client.signal, __budgetSignal(budget)]) : client.signal;
       const done = new AbortController();
       const watching = spawn(Http1.watch(conn.clone(), client, done.signal));
       // The body is set after, not passed in init, which would copy it.
@@ -1885,13 +1908,14 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       // it to every task it spawns; the budget's own count is released once the handler answers.
       let res: Response;
       try {
-        if (budgeted) unsafe { fsh_rt_budget_enter(budget) };
+        unsafe { fsh_rt_budget_enter(budget) };
         const running = spawn(Http1.handle(handler.clone(), req));
-        if (budgeted) unsafe { fsh_rt_budget_enter(0) };
+        unsafe { fsh_rt_budget_enter(0) };
         if (traced.length > 0) __traceEnter(outer);
         res = await running.join();
       } catch (e) {
         const spent = Http1.budgetSpent(budget);
+        if (spent === 0) __errorsPanicked(e.message.clone(), method.clone(), head.target.split("?")[0]);
         __traceServed(traced, spent > 0 ? Http1.budgetStatus(spent) : 500);
         done.abort();
         await watching;
@@ -1985,7 +2009,9 @@ class Router {
     const groups: __routerMiddleware[][] = [];
     const strictSlash = options !== null && options.strictSlash === true;
     const caseSensitive = options === null || options.caseSensitive !== false;
-    const routes: __routerRoutes = { methods: [], paths: [], handlers: handlers, prefixes: [], groups: groups, hosts: [], strictSlash: strictSlash, caseSensitive: caseSensitive };
+    const ends: usize[][] = [[]];
+    const dynamic: usize[] = [];
+    const routes: __routerRoutes = { methods: [], paths: [], handlers: handlers, prefixes: [], groups: groups, hosts: [], strictSlash: strictSlash, caseSensitive: caseSensitive, edges: new Map<string, usize>(), ends, dynamic };
     const middleware: __routerMiddleware[] = [];
     const missing: ServeHandler[] = [];
     const table = shared<__routerTable>({ routes: new RwLock<__routerRoutes>(routes), middleware: new RwLock<__routerMiddleware[]>(middleware), notFound: new RwLock<ServeHandler[]>(missing) });
@@ -2061,6 +2087,7 @@ class Router {
       t.prefixes.push(false);
       t.groups.push(none);
       t.hosts.push("");
+      Router.index(t);
     });
   }
 
@@ -2105,6 +2132,7 @@ class Router {
         mine.prefixes.push(prefixed);
         mine.groups.push(group);
         mine.hosts.push(answers);
+        Router.index(mine);
       });
     }
   }
@@ -2136,6 +2164,7 @@ class Router {
       t.prefixes.push(true);
       t.groups.push(none);
       t.hosts.push("");
+      Router.index(t);
     });
   }
 
@@ -2144,10 +2173,28 @@ class Router {
   // 1000 unless it was closed already. The route runs inside middleware as any route does, so
   // middleware can refuse a request with an ordinary response before anything is upgraded.
   ws(this: Mut<this>, path: string, handler: (ws: ServerWebSocket, req: Request) => Promise<void>, options?: WebSocketOptions) {
-    const limits = __wsLimitsOf(options);
-    const route: ServeHandler = async (req: Request) => {
+    this.add("GET", path, Router.upgrading(handler, __wsLimitsOf(options), ""));
+  }
+
+  // A WebSocket route speaking a typed protocol: the client's messages are JSON of In and the
+  // server's of Out, under the subprotocol `fish.v<version>`, so a client written for another
+  // version is refused at the handshake with a 400 naming the one spoken here. `fishc client`
+  // writes the TypeScript side from the same types.
+  channel<In, Out>(this: Mut<this>, path: string, version: i64, handler: (socket: ChannelSocket<In, Out>, req: Request) => Promise<void>, options?: WebSocketOptions) {
+    const typed: __wsHandler = async (ws: ServerWebSocket, req: Request) => {
+      await handler(new ChannelSocket<In, Out>(ws), req);
+    };
+    this.add("GET", path, Router.upgrading(typed, __wsLimitsOf(options), "fish.v" + String(version)));
+  }
+
+  // The route answering a WebSocket upgrade, with `protocol` the subprotocol the client must offer
+  // when it isn't empty.
+  private static upgrading(handler: __wsHandler, limits: __wsLimits, protocol: string): ServeHandler {
+    return async (req: Request) => {
+      if (protocol !== "" && !__wsOffered(req, protocol)) return new Response("this channel speaks the WebSocket subprotocol '" + protocol + "', which the client didn't offer\n", { status: 400 });
       let res = __wsHandshake(req);
       if (res.status !== 101) return res;
+      if (protocol !== "") res.headers.set("sec-websocket-protocol", protocol.clone());
       const run = handler.clone();
       const kept = limits.clone();
       const session: __wsUpgrade = async (conn: TcpStream, start: u8[], stop: AbortSignal) => {
@@ -2156,7 +2203,6 @@ class Router {
       res.__upgradeWith(session);
       return res;
     };
-    this.add("GET", path, route);
   }
 
   // The response the middleware give around the routes. Each next is built from the one inside
@@ -2276,10 +2322,15 @@ class Router {
     return res;
   }
 
-  // The answer for a request no route takes: with strictSlash, a redirect to the path a route
-  // takes with or without a trailing slash; a 405 naming the methods its path is routed for, a
-  // 204 for OPTIONS there, else notFound's handler or a 404.
+  // The answer for a request no route takes: under `fishc proxy`, the replaced service's; else with
+  // strictSlash, a redirect to the path a route takes with or without a trailing slash; a 405
+  // naming the methods its path is routed for, a 204 for OPTIONS there, else notFound's handler or
+  // a 404.
   private static async missed(table: shared<__routerTable>, req: Request): Promise<Response> {
+    if (__routerForwarding()) {
+      const forwarded = await __routerForward(req);
+      return forwarded;
+    }
     const have = req.path.split("/");
     const host = __routerHostOf(req);
     const method = req.method.clone();
@@ -2334,7 +2385,8 @@ class Router {
   // :params it reads, whether it is a prefix route, and the index after it.
   private static find(t: Ref<__routerRoutes>, method: string, have: Ref<string[]>, start: usize, host: string): { handler: ServeHandler; params: string[]; prefix: boolean; next: usize; group: __routerMiddleware[] } | null {
     const head = method === "HEAD";
-    for (let i = start; i < t.paths.length; i++) {
+    for (const i of Router.candidates(t, have)) {
+      if (i < start) continue;
       const want = t.methods[i];
       if (want !== "" && want !== method && !(head && want === "GET")) continue;
       if (!__routerHostMatches(t.hosts[i], host)) continue;
@@ -2342,6 +2394,51 @@ class Router {
       if (found !== null) return { handler: t.handlers[i].clone(), params: found, prefix: t.prefixes[i], next: i + 1, group: t.groups[i].map((m) => m.clone()) };
     }
     return null;
+  }
+
+  // Puts the route added last in the tree, or in the dynamic list when it is a prefix or ends in '*'.
+  // Without caseSensitive, its fixed segments are keyed in lower case, as a path's are looked up.
+  private static index(t: Mut<__routerRoutes>) {
+    const i = t.paths.length - 1;
+    const path = t.paths[i].clone();
+    if (t.prefixes[i] || (path.length > 1 && path[path.length - 1] === "*")) {
+      t.dynamic.push(i);
+      return;
+    }
+    let node: usize = 0;
+    for (const seg of path) {
+      const key = String(node) + (seg.startsWith(":") ? "\0:" : "/" + (t.caseSensitive ? seg.clone() : seg.toLowerCase()));
+      const next = t.edges.get(key);
+      if (next !== undefined) node = next;
+      else {
+        const made = t.ends.length;
+        t.ends.push([]);
+        t.edges.set(key, made);
+        node = made;
+      }
+    }
+    t.ends[node].push(i);
+  }
+
+  // The routes a path can match, in the order they were added: those the tree reaches through its
+  // segments, a :param taking any but an empty one, and every dynamic route.
+  private static candidates(t: Ref<__routerRoutes>, have: Ref<string[]>): usize[] {
+    let out = t.dynamic.clone();
+    let nodes: usize[] = [0];
+    for (const seg of have) {
+      let next: usize[] = [];
+      for (const n of nodes) {
+        const literal = t.edges.get(String(n) + "/" + (t.caseSensitive ? seg.clone() : seg.toLowerCase()));
+        if (literal !== undefined) next.push(literal);
+        const param = seg.length > 0 ? t.edges.get(String(n) + "\0:") : undefined;
+        if (param !== undefined) next.push(param);
+      }
+      nodes = next;
+      if (nodes.length === 0) break;
+    }
+    for (const n of nodes) for (const i of t.ends[n]) out.push(i);
+    out.sort((a, b) => (a < b ? -1 : 1));
+    return out;
   }
 
   // The router with state its handlers and middleware are given, as axum's with_state: each
@@ -2557,11 +2654,14 @@ function __routerGiven(res: Response): Response {
 }
 
 function __routerText(message: string): Response {
+  __errorsThrown(message.clone());
   return new Response(message, { status: 500 });
 }
 
-// The error is dropped unread: its message may say what a client shouldn't see.
+// The error is dropped unread: its message may say what a client shouldn't see, and its type isn't
+// known here, so std:sentry's report says only that one was thrown.
 function __routerFailed<E>(_error: E): Response {
+  __errorsThrown("a route's handler threw an error it didn't catch");
   let res = new Response("{\"error\":\"Internal Server Error\"}", { status: 500 });
   res.headers.set("content-type", "application/json");
   return res;
@@ -2901,6 +3001,49 @@ class ServerWebSocket {
 }
 
 // Sends on a WebSocket from any task. A message sent after the connection closed is dropped.
+// Whether a WebSocket upgrade offers `protocol` among its Sec-WebSocket-Protocol values.
+function __wsOffered(req: Ref<Request>, protocol: string): boolean {
+  const offered = req.headers.get("sec-websocket-protocol");
+  if (offered === null) return false;
+  for (const p of offered.split(",")) if (p.trim() === protocol) return true;
+  return false;
+}
+
+// A Router channel's connection: the client's messages read as In, the server's written from Out,
+// each one JSON text.
+class ChannelSocket<In, Out> {
+  #ws: ServerWebSocket;
+  #incoming: Channel<string | u8[]>;
+
+  constructor(ws: ServerWebSocket) {
+    this.#incoming = ws.__wsMessages();
+    this.#ws = ws;
+  }
+
+  // The client's next message, or null once the connection has closed; a message that isn't
+  // JSON of In throws, and the handler decides whether to close.
+  async receive(): Promise<In | null> throws JsonError {
+    const m = await this.#incoming.receive();
+    if (m === null) return null;
+    const text = typeof m === "string" ? m : new TextDecoder().decode(m);
+    return JSON.parse<In>(text);
+  }
+
+  send(message: Ref<Out>) {
+    this.#ws.send(JSON.stringify(message));
+  }
+
+  close(code?: i64, reason?: string) {
+    this.#ws.close(code, reason);
+  }
+
+  get closed(): boolean { return this.#ws.closed; }
+
+  sender(): WebSocketSender {
+    return this.#ws.sender();
+  }
+}
+
 class WebSocketSender {
   #state: shared<__wsState>;
 
@@ -3420,15 +3563,19 @@ class Http1 {
 
   // The handler's task is the request's, so the request ID it sets here is what std:log's entries
   // carry in it and every task it spawns, across awaits; the response echoes it. std:metrics counts
-  // the request here, whether HTTP/1 or HTTP/2 carried it.
+  // the request here, whether HTTP/1 or HTTP/2 carried it, and std:log's FISH_LOG may log it.
   static async handle(handler: ServeHandler, req: Request): Promise<Response> {
     const given = req.headers.get("x-request-id");
     const id = given !== null && __logUsable(given) ? given : __traceHex([__traceFresh()[0]]);
     const slot = __logBegin(id.clone());
     const method = req.method.clone();
+    const path = req.path.clone();
     const began = __metricsStart();
+    const at = performance.now();
     let res = await handler(req);
-    __metricsServed(method, res.status, began);
+    const cost = __costNow();
+    __metricsServed(method.clone(), res.status, began, cost);
+    __logServed(method, path, res.status, at, cost);
     __logEnd(slot);
     res.headers.set("x-request-id", id);
     return res;

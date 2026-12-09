@@ -329,6 +329,8 @@ export type Func = Span & Id & {
   // The LLVM attributes `@inline`, `@inline("always")`, `@inline("never")` and `@cold` ask for:
   // `inlinehint`, `alwaysinline`, `noinline` and `cold`.
   hints?: string[];
+  // `@probe` on a `declare function`: a call fires the USDT tracepoint of its name.
+  probe?: true;
   doc?: string;
   // Decorators the checker reads rather than run as macros, as `@mustUse`, taken off `decorators`
   // when compiling; formatting keeps them where they are written.
@@ -900,8 +902,8 @@ function typeAt(src: string, ids: Mut<Ids>, start: usize, end: usize): TypeNode 
   return t;
 }
 
-function isBlockingMark(d: Ref<Expr>): boolean {
-  return d.kind === "ident" && d.name === "blocking";
+function isMark(d: Ref<Expr>, name: string): boolean {
+  return d.kind === "ident" && d.name === name;
 }
 
 // The decorators the checker reads: `@mustUse`, or `@mustUse("note")`, `@allow("name", ...)` and
@@ -972,8 +974,9 @@ function hintOf(d: Ref<Expr>): string | undefined {
 /** @throws {CompileError} */
 export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
   const next = c.token(1);
-  // `@blocking` is no macro: the checker reads it, so it costs no macro round.
-  const blocking = given.some((d) => isBlockingMark(d));
+  // `@blocking` and `@probe` are no macros: the checker reads them, so they cost no macro round.
+  const blocking = given.some((d) => isMark(d, "blocking"));
+  const probe = given.some((d) => isMark(d, "probe"));
   let hints: string[] = [];
   for (const d of given) {
     const hint = hintOf(d);
@@ -981,17 +984,21 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     if (hints.includes(hint) || (hint !== "cold" && hints.some((h) => h !== "cold"))) throw new CompileError("E1104", "a function takes one '@inline' and one '@cold'", d.start, d.end);
     hints.push(hint);
   }
-  const { macros: decorators, marks } = splitMarks(c, given.filter((d) => !isBlockingMark(d) && !isHintMark(d)));
-  const foreign = blocking && decorators.length === 0 && c.at("declare") && isToken(next, "function");
+  const { macros: decorators, marks } = splitMarks(c, given.filter((d) => !isMark(d, "blocking") && !isMark(d, "probe") && !isHintMark(d)));
+  const foreign = c.at("declare") && isToken(next, "function");
   const at = c.at("function") || (c.at("async") && isToken(next, "function") && !next.newlineBefore) || (c.at("type") && next.kind === "ident")
     || c.at("interface") || c.at("enum") || (c.at("const") && isToken(next, "enum")) || foreign;
   if (!at) throw c.error("expected a class, function, type, interface or enum after decorators");
   let s = statement(c);
   if (s.kind === "declare" && s.body.kind === "function") {
     s.start = start;
-    s.body.blocking = true;
+    if (blocking) s.body.blocking = true;
+    if (probe) s.body.probe = true;
+    // A C declaration's decorators are macros on it, as on a function: std:ffi's ownership ones.
+    if (decorators.length > 0) s.body.decorators = decorators;
     return s;
   }
+  if (probe) throw new CompileError("E1104", "'@probe' marks a 'declare function', the tracepoint its calls fire, as in '@probe declare function requestDone(path: string, status: i64): void;'", start, s.end);
   if (blocking && s.kind !== "function") throw new CompileError("E1104", "'@blocking' marks a function", start, s.end);
   if (marks !== undefined && s.kind !== "function") throw new CompileError("E1104", `'@${markName(marks[0]!)!}' marks a function, a method or a class`, marks[0]!.start, marks[0]!.end);
   if (hints.length > 0 && (s.kind !== "function" || s.body === undefined)) throw new CompileError("E1104", "'@inline' and '@cold' mark a function with a body", start, s.end);

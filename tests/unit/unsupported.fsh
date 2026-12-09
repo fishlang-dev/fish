@@ -234,7 +234,6 @@ test("(1, 2)", () => {
 
 // Statements that parse but have no meaning yet, inside main().
 const STATEMENTS: [string, string][] = [
-  ["function* inner() {}", "nested generator functions"],
   ["debugger", "'debugger' statements"],
   ["namespace N {}", "namespaces"],
   ["declare const x: i64", "ambient declarations"],

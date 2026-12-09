@@ -14,7 +14,7 @@ export const RULES = ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10
 // Each warning's name, by its code.
 export const LINTS = new Map<string, string>([
   ["unused", "W0001"], ["unreachable", "W0002"], ["blocking", "W0004"], ["rc-cycle", "W0005"],
-  ["deprecated", "W0006"], ["unused-throws", "W0007"], ["must-use", "W0008"], ["shadow", "W0010"],
+  ["deprecated", "W0006"], ["unused-throws", "W0007"], ["must-use", "W0008"], ["shadow", "W0010"], ["rust-borrow", "W0011"], ["cancel-hazard", "W0012"],
 ]);
 
 // The warnings a program has to turn on, with `// fish-warn <name>...` for the rest of its file or

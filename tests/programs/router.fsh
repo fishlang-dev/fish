@@ -1255,3 +1255,35 @@ async function main(): Promise<void> {
   const r9 = await c.get("/USERS/Ada");
   await show(r9);
 }
+// case: router_tree_order
+// expect: /users/me -> me
+// expect: /users/7 -> user 7
+// expect: /users/ -> 404
+// expect: /posts/new -> post new
+// expect: /static/x.css -> 404 static
+// expect: /files/a/b -> files a/b
+// expect: / -> root
+// expect: /a/1/b -> ab 1
+// expect: /a/1/c -> 404
+// expect: /x -> 405 GET, HEAD, OPTIONS
+// Routes are found through their segments' tree, and the first route added that matches still
+// wins: a literal before a param, a param before a literal, a prefix and a '*' route in their turn.
+async function main(): Promise<void> {
+  let app = new Router();
+  app.get("/users/me", async (_req) => new Response("me"));
+  app.get("/users/:id", async (req) => new Response("user " + req.params.id));
+  app.get("/posts/:id", async (req) => new Response("post " + req.params.id));
+  app.get("/posts/new", async (_req) => new Response("never"));
+  app.get("/static/*", async (_req) => new Response("404 static", { status: 404 }));
+  app.get("/files/*", async (req) => new Response("files " + req.param("*")));
+  app.get("/", async (_req) => new Response("root"));
+  app.get("/a/:x/b", async (req) => new Response("ab " + req.params.x));
+  app.get("/x", async (_req) => new Response("x"));
+  for (const path of ["/users/me", "/users/7", "/users/", "/posts/new", "/static/x.css", "/files/a/b", "/", "/a/1/b", "/a/1/c"]) {
+    const res = await app.handle(new Request("http://h" + path));
+    const text = await res.text();
+    console.log(path, "->", res.status === 404 && text === "Not Found\n" ? "404" : text);
+  }
+  const res = await app.handle(new Request("http://h/x", { method: "POST" }));
+  console.log("/x ->", res.status, res.headers.get("allow") ?? "");
+}

@@ -3,7 +3,7 @@ import type { PatternInfo } from "./match.fsh";
 import { NodeMap, NodeSet, SiteTable } from "./nodes.fsh";
 import type { ClassNode, Expr, Id, JsName, ObjectProp, Param, Pattern, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
 import type { RustName } from "./rust.fsh";
-import type { Deprecation } from "./docs.fsh";
+import type { Deprecation, Unstable } from "./docs.fsh";
 import type { Access, ClassType, ClosureType, FunctionType, FutureType, GeneratorType, Type } from "./typing.fsh";
 
 export type { BodyId, ClassId, InstanceId, LocalId } from "./ids.fsh";
@@ -282,7 +282,7 @@ export type Instance = {
   // A generator's own type, which calling it gives, and where each variable and each
   // `for...of` loop's state lives in its frame.
   generator?: GeneratorType;
-  frame?: { locals: Map<LocalId, usize>; loops: NodeMap<Stmt, usize>; awaits: NodeMap<Expr, usize> };
+  frame?: { locals: Map<LocalId, usize>; loops: NodeMap<Stmt, usize>; awaits: NodeMap<Expr, usize>; matches: NodeMap<Expr, usize>; copies: Map<LocalId, usize> };
   // Each `for...of` over an `Iterable<T>` parameter standing for a class here, and the
   // `[Symbol.iterator]()` call it loops over instead. It isn't written into the body, which every
   // instance shares.
@@ -313,11 +313,16 @@ export type Body = Span & Id & {
   blocking?: true;
   // The LLVM attributes its `@inline` and `@cold` marks ask for.
   hints?: string[];
+  // Whether `@probe` marks it: a C-less declaration whose calls fire a USDT tracepoint.
+  probe?: true;
   // The JSDoc `@deprecated` tag on its declaration, or its class's for a constructor, so a call of
   // it warns.
   deprecated?: Deprecation;
   // `@mustUse`'s note, "" for none: a call whose result goes unused warns.
   mustUse?: string;
+  // The JSDoc `@unstable` tag on it, the same way, so a use from another package that hasn't
+  // enabled its feature is refused.
+  unstable?: Unstable;
   // A package's function, or a const read as one, typed from its declaration.
   js?: JsName;
   // A Rust function, a foreign one called through the shim generated for its crate.
@@ -332,7 +337,11 @@ export type Body = Span & Id & {
   // An accessor's parameter is the property's type, so it is never generic.
   accessor?: boolean;
   // For a member of a generic class's instance: what the class's type parameters stand for.
+  // For a function lifted out of a body, the type of each local it takes from there.
   scope?: Map<string, Type>;
+  // The locals of the body a function was lifted out of that it takes, by name, as parameters
+  // after its own: each call passes them on, lent for the call.
+  env?: string[];
   // `owned`: a method declared `this: Own<this>` takes its object over. `interior`: one of std's
   // declared `this: Cell<this>` changes its object while a caller lends it read-only.
   self?: { type: ClassType; constructor: boolean; mutable: boolean; owned?: boolean; interior?: boolean; explicit?: boolean; refAt?: usize };

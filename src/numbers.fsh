@@ -285,6 +285,42 @@ export class Numbers<H extends CodegenHost> {
     return result;
   }
 
+  // `x.toPrecision(digits)` and `x.toExponential(digits)` on x as a double, as JavaScript holds
+  // every number: digits out of range panic, as JavaScript throws a RangeError, but only for a
+  // finite x, since NaN and the infinities print before the range is checked. No digits is 0 for
+  // toPrecision, which prints String(x), and -1 for toExponential, the fewest that read back as x.
+  precisionText(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, name: "toPrecision" | "toExponential"): string {
+    const object: Ref<Expr> = (e.callee as Extract<Expr, { kind: "member" }>).object;
+    const type = this.host.tables.typing.lower(this.host.valueType(object)) as Numeric;
+    const x = this.host.value(object, false);
+    let wide = x;
+    if (type !== "f64") {
+      wide = this.host.temp();
+      if (type === "f32") this.host.emit(`${wide} = fpext float ${x} to double`);
+      else this.host.emit(`${wide} = ${integerInfo(type as Integer).signed ? "sitofp" : "uitofp"} ${this.host.llvm(type)} ${x} to double`);
+    }
+    const precision = name === "toPrecision";
+    let digits = precision ? "0" : "-1";
+    if (e.args.length > 0) {
+      digits = this.host.value(e.args[0]!, false);
+      const low = precision ? 1 : 0;
+      const [below, above] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${below} = icmp slt i64 ${digits}, ${low}`);
+      this.host.emit(`${above} = icmp sgt i64 ${digits}, 100`);
+      const [outside, size, finite, bad] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+      this.host.emit(`${outside} = or i1 ${below}, ${above}`);
+      this.host.intrinsics.add("declare double @llvm.fabs.f64(double)");
+      this.host.emit(`${size} = call double @llvm.fabs.f64(double ${wide})`);
+      this.host.emit(`${finite} = fcmp olt double ${size}, 0x7FF0000000000000`);
+      this.host.emit(`${bad} = and i1 ${outside}, ${finite}`);
+      new Lowering(this.host).panicIf(bad, `${name}() argument must be between ${low} and 100`, { start: e.args[0]!.start, end: e.args[0]!.end });
+    }
+    const result = this.host.temp();
+    this.host.emit(`${result} = call ptr @fsh_rt_to_${precision ? "precision" : "exponential"}(double ${wide}, i64 ${digits})`);
+    if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: "string" });
+    return result;
+  }
+
   // `x.toString(radix?)`: String(x) with no radix, else the runtime's digits, an integer's
   // widened to 128 bits; a radix outside 2 to 36 panics, as JavaScript throws a RangeError.
   numberText(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
@@ -490,6 +526,47 @@ export class Numbers<H extends CodegenHost> {
     const tuple = this.host.llvm(this.host.valueType(e));
     this.host.emit(`${pair} = insertvalue ${tuple} undef, ${t} ${v}, 0`);
     this.host.emit(`${result} = insertvalue ${tuple} ${pair}, i1 ${over!}, 1`);
+    return result;
+  }
+
+  // std:math's bit operations, each LLVM's intrinsic on x's own width: a zero input counts the
+  // whole width, a rotation's amount is taken modulo the width by the funnel shift, and an 8-bit
+  // byte swap is x itself.
+  bitCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, name: string): string {
+    const type = this.host.tables.typing.lower(this.host.valueType(e.args[0]!)) as Integer;
+    const { bits } = integerInfo(type);
+    const ty = `i${bits}`;
+    const x = this.host.value(e.args[0]!, false);
+    const result = this.host.temp();
+    if (name === "rotateLeft" || name === "rotateRight") {
+      const n = this.host.value(e.args[1]!, false);
+      let amount = n;
+      if (bits !== 32) {
+        amount = this.host.temp();
+        this.host.emit(`${amount} = ${bits < 32 ? "trunc" : "zext"} i32 ${n} to ${ty}`);
+      }
+      const fn = name === "rotateLeft" ? "fshl" : "fshr";
+      this.host.intrinsics.add(`declare ${ty} @llvm.${fn}.${ty}(${ty}, ${ty}, ${ty})`);
+      this.host.emit(`${result} = call ${ty} @llvm.${fn}.${ty}(${ty} ${x}, ${ty} ${x}, ${ty} ${amount})`);
+      return result;
+    }
+    if (name === "swapBytes") {
+      if (bits === 8) return x;
+      this.host.intrinsics.add(`declare ${ty} @llvm.bswap.${ty}(${ty})`);
+      this.host.emit(`${result} = call ${ty} @llvm.bswap.${ty}(${ty} ${x})`);
+      return result;
+    }
+    const count = this.host.temp();
+    if (name === "countOnes") {
+      this.host.intrinsics.add(`declare ${ty} @llvm.ctpop.${ty}(${ty})`);
+      this.host.emit(`${count} = call ${ty} @llvm.ctpop.${ty}(${ty} ${x})`);
+    } else {
+      const fn = name === "leadingZeros" ? "ctlz" : "cttz";
+      this.host.intrinsics.add(`declare ${ty} @llvm.${fn}.${ty}(${ty}, i1)`);
+      this.host.emit(`${count} = call ${ty} @llvm.${fn}.${ty}(${ty} ${x}, i1 false)`);
+    }
+    if (bits === 32) return count;
+    this.host.emit(`${result} = ${bits < 32 ? "zext" : "trunc"} ${ty} ${count} to i32`);
     return result;
   }
 

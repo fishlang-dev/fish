@@ -809,14 +809,22 @@ class Http2 {
       outer = __traceWords();
       traced.push(__traceRequest(req));
     }
+    const method = req.method.clone();
+    const path = req.path.clone();
     let res: Response;
+    // A budget with no limits, so std:log and std:metrics see what the stream's handler costs.
+    const budget = unsafe { fsh_rt_budget_new(0, 0, 0) };
     try {
+      unsafe { fsh_rt_budget_enter(budget) };
       const running = spawn(Http1.handle(handler, req));
+      unsafe { fsh_rt_budget_enter(0) };
       if (traced.length > 0) __traceEnter(outer);
       res = await running.join();
     } catch (e) {
+      __errorsPanicked(e.message.clone(), method, path);
       res = new Response("", { status: 500 });
     }
+    unsafe { fsh_rt_budget_release(budget) };
     Http1.identify(res, server, timing);
     Http1.ranged(res, range, ifRange);
     // A response HTTP/2 can't carry, a 101 among them, goes out as a 500.

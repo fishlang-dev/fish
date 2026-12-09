@@ -1164,3 +1164,15 @@ function* range(from: i64, to: i64): Generator<i64> {
 function main() {
   for (const x of comptime range(0, 3)) console.log(x);
 }
+// case: comptime_regex_replace
+// error: 'replace' with a regex isn't supported in comptime code yet
+const AT_BUILD = "foo boo".replace(/o/g, "0");
+function main() {
+  console.log(AT_BUILD);
+}
+// case: comptime_string_replace
+// expect: f0o boo
+const AT_BUILD = "foo boo".replace("o", "0");
+function main() {
+  console.log(AT_BUILD);
+}

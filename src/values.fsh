@@ -20,7 +20,7 @@ import { bothSides, objectsMeet, instanceofCheck, intoUnion, keyCheck, applyShap
 import { nextId, renumberExpr } from "./nodes.fsh";
 import { cloneExpr, cloneObjectProp, cloneParam, idOfExpr, idOfObjectProp, cloneTypeMember } from "./rebuild.fsh";
 import { SIMD_MASKS, SIMD_TYPES, typedNamed } from "./typing.fsh";
-import { BYTE_DECODERS, COMBINERS, type Call, type Context, CONSOLE_LABELS, I64_MAX, MISMATCH, NUMBER_PREDICATES, TIMER_CALLS, arity, binaryWith, cloneTypeNodes, combinerNamed, computesKeys, constAssertion, enumText, expressionForm, holdsRefArray, integerMethod, isArray, isClassType, isDyn, isFixed, isInterface, isJsValueType, isObjectType, isPrint, isRefType, isUnionType, kindOf, paramBound, recOf, ruledOut, shownPath, socketNamed, stringLike, syncFileSignatures, templateWith, unformattable, unionHolds, withArgs, withKey, integerNamed } from "./context.fsh";
+import { FIXED_METHODS, BYTE_DECODERS, COMBINERS, type Call, type Context, CONSOLE_LABELS, I64_MAX, MISMATCH, NUMBER_PREDICATES, TIMER_CALLS, arity, binaryWith, cloneTypeNodes, combinerNamed, computesKeys, constAssertion, enumText, expressionForm, holdsRefArray, integerMethod, isArray, isClassType, isDyn, isFixed, isInterface, isJsValueType, isObjectType, isPrint, isRefType, missingMember, isUnionType, kindOf, paramBound, recOf, ruledOut, shownPath, socketNamed, stringLike, syncFileSignatures, templateWith, unformattable, unionHolds, withArgs, withKey, integerNamed } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -133,9 +133,14 @@ export class Expressions<C extends Context> implements Union<C> {
   // an optional chain gives an Option.
   /** @throws {CompileError} */
   call(this: Mut<this>, given: Ref<Call>): { type: Type; what: string } {
-    const spread = this.builtins().spreadTuples(given);
-    if (spread !== undefined && spread.kind === "call") return this.calls().callSpread(spread);
-    return this.calls().callSpread(given);
+    try {
+      const spread = this.builtins().spreadTuples(given);
+      if (spread !== undefined && spread.kind === "call") return this.calls().callSpread(spread);
+      return this.calls().callSpread(given);
+    } catch (err) {
+      if (!(err instanceof CompileError)) throw err;
+      throw missingMember(given.callee, err);
+    }
   }
 
   /** @throws {CompileError} */
@@ -267,6 +272,11 @@ export class Expressions<C extends Context> implements Union<C> {
       const type: Type = clock === "Date.now" ? "i64" : "f64";
       return { type, what: `'${clock}'` };
     }
+    if (callee.kind === "member" && callee.name === "at") {
+      const read = this.calls().tupleAt(e, callee);
+      if (read !== undefined) return read;
+    }
+    if (callee.kind === "ident" && callee.name === "structuredClone" && this.library().unhidden("structuredClone")) return this.library().structuredClone(e);
     const json = this.library().jsonOf(callee);
     if (json !== undefined && (e.optional || (callee.kind === "member" && callee.optional))) throw new CompileError("E0505", "'JSON' is always there, so its functions are called without '?.'", e.start, e.end);
     if (json === "stringify") return this.library().stringify(e);
@@ -380,6 +390,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (callee.kind === "ident" && callee.name === "shared" && (this.ctx.lookup(callee.name, undefined) === undefined) && !this.ctx.byName().has("shared")) return this.interop().sharedNew(e);
     if (callee.kind === "member" && callee.name === "toString" && receiver !== undefined && isNumeric(this.ctx.tables().typing.lower(receiver))) return this.library().numberText(e);
     if (callee.kind === "member" && callee.name === "toFixed" && receiver !== undefined && isNumeric(this.ctx.tables().typing.lower(receiver))) return this.library().toFixed(e);
+    if (callee.kind === "member" && (callee.name === "toPrecision" || callee.name === "toExponential") && receiver !== undefined && isNumeric(this.ctx.tables().typing.lower(receiver))) return this.library().toPrecision(e, callee.name === "toPrecision" ? "toPrecision" : "toExponential");
     if (callee.kind === "member" && receiver !== undefined) {
       const lowered = this.ctx.tables().typing.lower(receiver);
       if (isInteger(lowered) && integerMethod(callee.name) !== undefined) return this.library().integerCall(e, callee, lowered as Integer);
@@ -392,9 +403,8 @@ export class Expressions<C extends Context> implements Union<C> {
     const lowered = receiver !== undefined ? this.ctx.tables().typing.lower(receiver) : undefined;
     const vector = callee.kind === "member" && lowered !== undefined ? this.typing().simd(lowered) : undefined;
     if (callee.kind === "member" && vector !== undefined) return this.library().simdMethod(e, callee, lowered!, vector);
-    if (callee.kind === "member" && receiver !== undefined && isFixed(this.typing(), receiver)) {
-      throw new CompileError("E0502", `a FixedArray has no method '${callee.name}' yet; loop over it with 'for...of', or read 'length'`, callee.start, callee.end);
-    }
+    const fixedHeld = receiver !== undefined && isRefType(this.typing(), receiver) ? this.typing().rec(receiver).to : receiver;
+    if (callee.kind === "member" && fixedHeld !== undefined && isFixed(this.typing(), fixedHeld)) return this.library().fixedMethod(e, callee);
     // A field holding a stored callable, through an object-typed parameter's bound too.
     const bound = recv?.kind === "param" ? recOf(this.typing(), recv.bound) : undefined;
     if (callee.kind === "member" && bound?.kind === "object") {
@@ -419,7 +429,23 @@ export class Expressions<C extends Context> implements Union<C> {
     let lifted: BodyId | undefined = undefined;
     if (callee.kind === "ident") {
       const local = this.expecting().localGeneric(callee.name);
+      // One taking locals of the body around it is passed them after the call's own arguments,
+      // once: they are written at the callee, where no argument of the call's own can be.
+      const env: string[] = local !== undefined && local.env !== undefined ? local.env.slice() : [];
       if (local !== undefined) lifted = local.bodyId;
+      const enough = e.args.length >= env.length;
+      const from = enough ? e.args.length - env.length : 0;
+      const passed = enough && env.every((n, i) => {
+        const a: Ref<Expr> = e.args[from + (i as usize)]!;
+        return a.kind === "ident" && a.name === n && a.start === callee.start;
+      });
+      if (lifted !== undefined && env.length > 0 && !passed) {
+        let args: Expr[] = e.args.slice();
+        for (const n of env) args.push({ id: nextId(this.ctx.tables().ids), kind: "ident", name: n, start: callee.start, end: callee.end });
+        const tb = this.ctx.tables();
+        const made = tb.rewrites.replace(e, withArgs(e, args));
+        if (made.kind === "call") return this.calls().calleeFound(made, lifted);
+      }
     }
     if (lifted === undefined) {
       const target = this.calls().genericTarget(callee, receiver);
@@ -1026,7 +1052,12 @@ export class Expressions<C extends Context> implements Union<C> {
         }
         return "string";
       case "member":
-        return this.operations().memberValue(e);
+        try {
+          return this.operations().memberValue(e);
+        } catch (err) {
+          if (!(err instanceof CompileError)) throw err;
+          throw missingMember(e, err);
+        }
       case "object": {
         const tuple = this.ctx.exprsState.tuples.get(e);
         if (tuple !== undefined) return this.library().tupleLiteral(e, tuple);

@@ -1530,9 +1530,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   /** @throws {CompileError} */
   call(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): void {
     if (e.kind !== "call") return;
-    // Printing, `format`, `inspect`, `JSON.stringify`, `Array.isArray`, `assert` and the explicit
-    // panics read their arguments.
-    if (cx.tables.asserts.has(e) || cx.tables.panics.has(e) || cx.tables.printCalls.has(e) || cx.tables.formatCalls.has(e) || cx.tables.inspectCalls.has(e) || cx.tables.jsonCalls.get(e) === "stringify" || cx.tables.kindTests.has(e)) {
+    // Printing, `format`, `inspect`, `JSON.stringify`, `Array.isArray`, `assert`, std:math's bit
+    // operations, the explicit panics, and the copies between fixed arrays and arrays read their
+    // arguments.
+    if (cx.tables.asserts.has(e) || cx.tables.panics.has(e) || cx.tables.printCalls.has(e) || cx.tables.formatCalls.has(e) || cx.tables.inspectCalls.has(e) || cx.tables.bitCalls.has(e) || cx.tables.jsonCalls.get(e) === "stringify" || cx.tables.kindTests.has(e) || cx.tables.fixedArrays.has(e) || cx.tables.fixedFroms.has(e)) {
       for (const a of e.args) this.expr(cx, a);
       return;
     }
@@ -3763,7 +3764,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // A rest tuple's array is its elements from where its fixed ones end, as `t[1...]`.
     const lowered = local !== undefined ? cx.tables.typing.lower(cx.tables.arenas.localOf(local).type) : undefined;
     const held = this.record(cx, lowered);
-    const start = held?.kind === "object" && held.rest !== undefined ? held.fields.length - 1 : undefined;
+    const start = held?.kind === "object" && held.rest !== undefined ? held.fields.filter((f) => /^\d+$/.test(f.name)).length : undefined;
     // The collection a class extending Map or Set embeds reads as the object itself.
     const named = fields.filter((part) => part !== EMBEDDED).map((part, i) => (part === "..." ? (i === 0 && start !== undefined ? `[${start}...]` : "[...]") : part === "[]" ? "[...]" : part));
     return [name, ...named].join(".").replaceAll(".[", "[").replace(/\.(\d+)(?=\.|\[|$)/g, "[$1]");

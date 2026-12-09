@@ -10,7 +10,7 @@ import {
   copyField,
   isFloat,
   literalText,
-  tupleElements,
+  tupleElements, tupleTail,
   type ClassType,
   type Field,
   type Type,
@@ -207,8 +207,11 @@ function shapeOf(
             required !== undefined && i >= required,
           ),
         );
-      const least = required !== undefined ? required : items.length;
-      return `{"type":"array","prefixItems":[${items.join(",")}],"minItems":${least},"items":${rest !== undefined ? schemaOf(typing, rest, components) : "false"}}`;
+      // JSON Schema has no items after the rest's, so they are among what the rest may hold.
+      const tail = tupleTail(typing.rec(t).fields);
+      const least = (required !== undefined ? required : items.length) + tail.length;
+      const after = rest !== undefined && tail.length > 0 ? `{"anyOf":[${[rest, ...tail].map((u) => schemaOf(typing, u, components)).join(",")}]}` : rest !== undefined ? schemaOf(typing, rest, components) : "false";
+      return `{"type":"array","prefixItems":[${items.join(",")}],"minItems":${least},"items":${after}}`;
     }
     case "variant": {
       // A data enum's member is its name alone, or an object of its name and what it holds.
@@ -322,8 +325,9 @@ export type Operation = {
 
 // The operations of the routes `tables` holds, in the order their routes are written, a mounted
 // router's under its prefix, the first route for a method and path standing for it as the first is
-// the one that runs; and the routes left out.
-export function operationsOf(tables: Ref<Tables>): {
+// the one that runs; and the routes left out. With `channels`, the typed WebSocket channels instead,
+// which OpenAPI has no operation for.
+export function operationsOf(tables: Ref<Tables>, channels = false): {
   operations: Operation[];
   left: LeftOut[];
 } {
@@ -331,7 +335,7 @@ export function operationsOf(tables: Ref<Tables>): {
   let mounts: Route[] = [];
   for (const [node, route] of [...tables.routes]) {
     if (route.mount) mounts.push({ ...route });
-    else routes.push({ start: node.start, end: node.end, route: { ...route } });
+    else if ((route.channel === true) === channels) routes.push({ start: node.start, end: node.end, route: { ...route } });
   }
   routes.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
   let operations: Operation[] = [];

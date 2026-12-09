@@ -5,7 +5,7 @@ import type { BinaryOp, Expr, MatchArm, ObjectProp, Param, PropertyName, Pattern
 import { bindings, literalOf, made, missing, objectFields, uncovered, type PatternTest, type Shape } from "./match.fsh";
 import { fields, interior, tagStrings } from "./resolve.fsh";
 import { EMBEDDED, LIVE, type FutureType, integerInfo, isFloat, isInteger, isNumeric, bare as bareOf, range, type DynType, type InterfaceType, type Typing } from "./typing.fsh";
-import type { Integer, Access, ArrayType, FixedType, MapType, LiteralType, Numeric, ClassType, FunctionType, ObjectType, Type } from "./typing.fsh";
+import type { Integer, Access, ArrayType, Field, FixedType, MapType, LiteralType, Numeric, ClassType, FunctionType, ObjectType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import type { ClassId, LocalId, Local, Body, ClassInfo } from "./arenas.fsh";
 import type { Facts } from "./narrow.fsh";
@@ -17,8 +17,17 @@ import { BITWISE_OPERATORS, ONABORT, type Call, type Context, type Elements, LIT
 // What an expression is expected to be where it is written, and what it gives back there: number
 // literals adapted to the type they meet, closures and enum members typed from where they go, calls'
 // results and effects, `match`, `|>` and patterns.
+// Whether a value is a variable, `this`, or a field or an element reached from one.
+function rootedAtVariable(e: Ref<Expr>): boolean {
+  if (e.kind === "member") return rootedAtVariable(e.object);
+  if (e.kind === "index") return rootedAtVariable(e.object);
+  return e.kind === "ident" || e.kind === "this";
+}
+
 export class Expecting<C extends Context> {
   ctx: Mut<C>;
+  // Above 0 while a pattern's later alternative is checked, whose names are the first's.
+  aliasing: usize = 0;
 
   constructor(ctx: Mut<C>) {
     this.ctx = ctx;
@@ -618,21 +627,32 @@ export class Expecting<C extends Context> {
     const instNow = tbNow.arenas.instanceOf(checkingNow);
     const owning = made(tbNow.typing, instNow.types, instNow.coercions, instNow.calls, instNow.copiesOut, tbNow.computed, tbNow.jsMembers, tbNow.jsStatics, tbNow.jsExports, tbNow.rewrites, cloneExpr(e.subject));
     let given: [Expr, Type][] = [];
-    for (const arm of e.arms) {
-      this.ctx.enterArm();
-      try {
-        this.pattern(arm.pattern, subject, !owning, arm.guard !== undefined);
-        if (arm.guard !== undefined) this.ctx.condition(arm.guard);
-        if (arm.body.kind === "block") {
-          let gives = this.ctx.block(arm.body, wanted);
-          while (gives.length > 0) given.push(gives.shift()!);
-        } else {
-          const body = cloneExpr(arm.body);
-          given.push([body, wanted ? this.ctx.value(arm.body) : this.ctx.result(arm.body)]);
+    // Its arms may stop where nothing else is pending, and its subject stays where it was read
+    // across the pause: a value it owns, or a place rooted at a variable.
+    const pausing = this.ctx.st.pausable.has(e) && (owning || rootedAtVariable(e.subject));
+    this.ctx.st.matching.push(pausing);
+    try {
+      for (const arm of e.arms) {
+        this.ctx.enterArm();
+        try {
+          this.pattern(arm.pattern, subject, !owning, arm.guard !== undefined);
+          if (arm.guard !== undefined) this.ctx.condition(arm.guard);
+          if (arm.body.kind === "block") {
+            let gives = this.ctx.block(arm.body, wanted);
+            while (gives.length > 0) given.push(gives.shift()!);
+          } else {
+            // An arm that is all an await or a match stops as such a statement would.
+            if (pausing && arm.body.kind === "unary" && arm.body.op === "await") this.ctx.awaiting(arm.body);
+            if (pausing && arm.body.kind === "match") this.ctx.st.pausable.addId(arm.body.id);
+            const body = cloneExpr(arm.body);
+            given.push([body, wanted ? this.ctx.value(arm.body) : this.ctx.result(arm.body)]);
+          }
+        } finally {
+          this.ctx.leaveArm();
         }
-      } finally {
-        this.ctx.leaveArm();
       }
+    } finally {
+      this.ctx.st.matching.pop();
     }
     let rows: Pattern[][] = [];
     for (const a of e.arms) if (a.guard === undefined) rows.push([clonePattern(a.pattern)]);
@@ -892,7 +912,9 @@ export class Expecting<C extends Context> {
         }, false, true);
         const mustBorrow = borrowing || (noMove && nonCopyable);
         const bound = mustBorrow && !this.typing().isCopy(type) ? this.ctx.tables().typing.refType(type, false) : type;
-        this.ctx.bind(p.name, bound, { id: p.id, kind: "ident", name: p.name, start: p.start, end: p.end });
+        const node: Expr = { id: p.id, kind: "ident", name: p.name, start: p.start, end: p.end };
+        if (this.aliasing > 0) this.ctx.alias(p.name, bound, node);
+        else this.ctx.bind(p.name, bound, node);
         { this.recordPattern(p, type, { kind: "any" }); return; }
       }
       case "literal": {
@@ -1026,9 +1048,23 @@ export class Expecting<C extends Context> {
         }
         { this.recordPattern(p, type, { kind: "array", element, items }); return; }
       }
+      // Every alternative binds the names the first does, which are the same bindings.
       case "or": {
-        for (const alt of p.patterns) this.pattern(alt, type, borrowing, noMove);
-        for (const alt of p.patterns) for (const b of bindings(alt)) if (this.ctx.held().locals.getById(b.id) !== undefined) throw unsupported("alternatives binding names", p);
+        this.pattern(p.patterns[0]!, type, borrowing, noMove);
+        const names = this.boundNames(p.patterns[0]!);
+        this.aliasing++;
+        try {
+          for (let i: usize = 1; i < p.patterns.length; i++) {
+            const alt: Ref<Pattern> = p.patterns[i]!;
+            this.pattern(alt, type, borrowing, noMove);
+            const own = this.boundNames(alt);
+            const lacking = names.find((n) => !own.includes(n));
+            if (lacking !== undefined) throw new CompileError("E0607", `this alternative doesn't bind '${lacking}', which the first does; every alternative of a pattern binds the same names`, alt.start, alt.end);
+            if (own.length !== names.length) throw new CompileError("E0607", "this alternative binds a name more than once; every alternative of a pattern binds the same names, once each", alt.start, alt.end);
+          }
+        } finally {
+          this.aliasing--;
+        }
         let alternatives: Pattern[] = [];
         for (const alt of p.patterns) alternatives.push(clonePattern(alt));
         { this.recordPattern(p, type, { kind: "or", alternatives }); return; }
@@ -1036,6 +1072,13 @@ export class Expecting<C extends Context> {
       default:
         throw unsupported(`${p.kind} patterns`, p);
     }
+  }
+
+  // The names a checked pattern binds; a bare name may be an enum's member instead.
+  private boundNames(this: Mut<this>, p: Ref<Pattern>): string[] {
+    let names: string[] = [];
+    for (const b of bindings(p)) if (this.ctx.held().locals.getById(b.id) !== undefined) names.push(b.name);
+    return names;
   }
 
   // A range's end: an integer, or a one-character string's code point.
@@ -1052,7 +1095,6 @@ export class Expecting<C extends Context> {
   // names, each field's pattern meeting that field's type across them.
   /** @throws {CompileError} */
   private objectTest(this: Mut<this>, p: Ref<Extract<Pattern, { kind: "object" }>>, members: Ref<Type[]>, type: Type, borrowing: boolean, noMove: boolean): PatternTest {
-    if (p.rest !== undefined) throw unsupported("rest patterns", p.rest);
     let keys: string[] = [];
     for (const prop of p.props) {
       if (typeof prop.key !== "string") throw unsupported("computed keys in patterns", prop);
@@ -1077,7 +1119,25 @@ export class Expecting<C extends Context> {
       this.pattern(p.props[i]!.value, ft, borrowing, cantMove);
       fields.push([keys[i]!, clonePattern(p.props[i]!.value), ft]);
     }
-    return { kind: "object", shapes, fields };
+    if (p.rest === undefined) return { kind: "object", shapes, fields };
+    // `...name` binds an object of the fields the pattern doesn't name, which only one shape has.
+    const named: Ref<Pattern> = p.rest!;
+    if (named.kind !== "ident") throw unsupported("rest patterns other than a name", named);
+    if (shapes.length > 1) throw new CompileError("E0607", "'...' takes the other fields of one shape, and this pattern can match several; add a literal field that picks one, as in '{ kind: \"a\", ...rest }'", named.start, named.end);
+    const restType = this.restOf(shapes[0]!, keys, named);
+    this.pattern(named, restType, borrowing, cantMove);
+    return { kind: "object", shapes, fields, rest: [clonePattern(named), restType] };
+  }
+
+  // The object of a shape's public fields that an object pattern's `...rest` takes.
+  /** @throws {CompileError} */
+  private restOf(this: Mut<this>, shape: Type, keys: Ref<string[]>, at: Ref<Pattern>): Type {
+    const r = recOf(this.typing(), shape);
+    if (r?.kind !== "object" && r?.kind !== "class") throw unsupported("rest patterns over a type parameter's or a recursive type's fields", at);
+    const all = r.kind === "class" ? this.typing().allFields(shape as ClassType) : r.fields.slice();
+    let fields: Field[] = [];
+    for (const f of all) if (!keys.includes(f.name) && (f.access ?? "public") === "public") fields.push({ name: f.name, type: f.type });
+    return this.ctx.tables().typing.objectType(fields);
   }
 
   // The class among a type's members that a pattern names.
@@ -1181,7 +1241,9 @@ export class Expecting<C extends Context> {
     this.plainParams(f, e);
     // Its parameters keep the names it declares, unless one would hide it.
     const names = f.params.map((p, i) => (p.pattern.kind === "ident" && p.pattern.name !== name ? p.pattern.name : `arg${i}`));
-    const params: Param[] = names.map((n): Param => ({ ...at, id: nextId(this.ctx.tables().ids), pattern: { id: nextId(this.ctx.tables().ids), kind: "ident", name: n, ...at }, type: undefined, optional: false, rest: false, default: undefined, modifiers: [], decorators: [], comptime: false }));
+    // The locals of the body around it a lifted function takes are the arrow's to lend it.
+    const own = names.slice(0, (names.length - (f.env !== undefined ? f.env.length : 0)) as i64);
+    const params: Param[] = own.map((n): Param => ({ ...at, id: nextId(this.ctx.tables().ids), pattern: { id: nextId(this.ctx.tables().ids), kind: "ident", name: n, ...at }, type: undefined, optional: false, rest: false, default: undefined, modifiers: [], decorators: [], comptime: false }));
     const call: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee: { id: nextId(this.ctx.tables().ids), kind: "ident", name: name!, ...at }, typeArgs: [], args: names.map((n): Expr => ({ id: nextId(this.ctx.tables().ids), kind: "ident", name: n, ...at })), optional: false, ...at };
     const tables = this.ctx.tables();
     const arrow = tables.rewrites.replace(e, { id: 0, kind: "arrow", move: false, async: false, typeParams: [], params, returnType: undefined, body: call, ...at });
