@@ -472,10 +472,15 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         const restType = this.host.cx.tables.typing.arrayType(many!);
         this.addPart(parts, rest, taken, restType);
       }
+    } else if (w?.kind === "array" && !inPlace && !borrowed && !this.host.cx.tables.typing.isCopy(w.element)) {
+      let taken = this.takenParts(s.keyword, pattern, held);
+      while (taken.length > 0) hoisted.push(taken.shift()!);
     } else if (w?.kind === "array") {
       const element = w.element;
-      // An array's elements are read as `xs[i]`, which a value that moves would leave a hole in.
-      if (!this.host.cx.tables.typing.isCopy(element)) throw new CompileError("E0202", `an array pattern reads each element as 'xs[i]', and a '${this.host.cx.tables.typing.show(element)}' would be moved out of the array, leaving a hole; index it and clone, or loop over it`, pattern.start, pattern.end);
+      const copies = this.host.cx.tables.typing.isCopy(element);
+      // An array's elements are read as `xs[i]`, which a value that moves would leave a hole in;
+      // a borrowed array lends them instead.
+      if (!copies && !borrowed) throw new CompileError("E0202", `an array pattern reads each element as 'xs[i]', and a '${this.host.cx.tables.typing.show(element)}' would be moved out of the array, leaving a hole; index it and clone, or loop over it`, pattern.start, pattern.end);
       for (let i: usize = 0; i < pattern.elements.length; i++) {
         if (pattern.elements[i] === undefined) continue;
         const p: Ref<Pattern> = pattern.elements[i]!;
@@ -483,6 +488,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         const index: Expr = { id: nextId(this.host.cx.tables.ids), kind: "int", value: BigInt(i), ...at };
         const object = this.partFrom(source, indexes, held, at);
         // With a default, a missing element is the default rather than a panic.
+        if (p.kind === "default" && !copies) throw unsupported("defaults in array patterns over borrowed elements that don't copy", p);
         if (p.kind === "default") {
           const read: Expr = { id: nextId(this.host.cx.tables.ids), kind: "binary", op: "??", left: { id: nextId(this.host.cx.tables.ids), kind: "call", callee: { id: nextId(this.host.cx.tables.ids), kind: "member", object, name: "at", optional: false, ...at }, args: [index], typeArgs: [], optional: false, ...at }, right: cloneExpr(p.value), ...at };
           parts.push([clonePattern(p.target), read, element]);
@@ -501,7 +507,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       const at = { start: target.start, end: target.end };
       // A part of a borrowed value is borrowed too, as a loop's pattern's parts are; an array's
       // parts copy.
-      const lent = borrowed && target.kind === "ident" && (partInit.kind === "member" || (partInit.kind === "index" && this.host.cx.tables.typing.isTuple(whole)));
+      const lent = borrowed && target.kind === "ident" && (partInit.kind === "member" || (partInit.kind === "index" && (this.host.cx.tables.typing.isTuple(whole) || (w?.kind === "array" && !this.host.cx.tables.typing.isCopy(w.element)))));
       // Only a tuple's rest is made as an array literal, which its type keeps a tuple.
       const annotated = partInit.kind === "array" ? this.tuplePreset(partType, at) : undefined;
       const declarator: Declarator = { id: nextId(this.host.cx.tables.ids), target, type: annotated, init: partInit, ...at };
@@ -516,6 +522,40 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     this.host.cx.tables.insertedAfter.set({ ...s }, made.map((x) => cloneStmt(x)));
     while (made.length > 0) this.host.state.after.push(made.shift()!);
     return undefined;
+  }
+
+  // `const [a, , b = d, ...r] = [xs, ys]`: a temporary array whose elements don't copy has them
+  // taken out in turn, as `.shift()`, so each name owns its element and none is left behind in
+  // the array to drop twice. The rest is what is left.
+  private takenParts(this: Mut<this>, keyword: "let" | "const" | "var" | "using" | "await using", pattern: Ref<Extract<Pattern, { kind: "array" }>>, held: string): Stmt[] {
+    let out: Stmt[] = [];
+    const taken = `${held} taken`;
+    const whole = { start: pattern.start, end: pattern.end };
+    out.push(letOf(nextId(this.host.cx.tables.ids), "let", { id: nextId(this.host.cx.tables.ids), target: { id: nextId(this.host.cx.tables.ids), kind: "ident", name: taken, ...whole }, type: undefined, init: this.host.partIdent(held, whole), ...whole }, whole));
+    for (let i: usize = 0; i < pattern.elements.length; i++) {
+      if (pattern.elements[i] === undefined) {
+        out.push({ id: nextId(this.host.cx.tables.ids), kind: "expr", expr: this.shiftOf(taken, whole), ...whole });
+        continue;
+      }
+      const p: Ref<Pattern> = pattern.elements[i]!;
+      const at = { start: p.start, end: p.end };
+      const shift = this.shiftOf(taken, at);
+      const read: Expr = p.kind === "default"
+        ? { id: nextId(this.host.cx.tables.ids), kind: "binary", op: "??", left: shift, right: cloneExpr(p.value), ...at }
+        : { id: nextId(this.host.cx.tables.ids), kind: "nonNull", expr: shift, reason: `index out of bounds: the array has no element at index ${i}`, ...at };
+      const target = p.kind === "default" ? clonePattern(p.target) : clonePattern(p);
+      out.push(letOf(nextId(this.host.cx.tables.ids), keyword, { id: nextId(this.host.cx.tables.ids), target, type: undefined, init: read, ...at }, at));
+    }
+    if (pattern.rest !== undefined) {
+      const rest: Ref<Pattern> = pattern.rest!;
+      const at = { start: rest.start, end: rest.end };
+      out.push(letOf(nextId(this.host.cx.tables.ids), keyword, { id: nextId(this.host.cx.tables.ids), target: clonePattern(rest), type: undefined, init: this.host.partIdent(taken, at), ...at }, at));
+    }
+    return out;
+  }
+
+  private shiftOf(this: Mut<this>, taken: string, at: Ref<Span>): Expr {
+    return { id: nextId(this.host.cx.tables.ids), kind: "call", callee: { id: nextId(this.host.cx.tables.ids), kind: "member", object: this.host.partIdent(taken, at), name: "shift", optional: false, start: at.start, end: at.end }, args: [], typeArgs: [], optional: false, start: at.start, end: at.end };
   }
 
   // The indexes along a path that aren't numbers written in place, each run once into a variable
@@ -710,7 +750,11 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     const object: Ref<Expr> = init.kind === "index" || init.kind === "member" ? init.object : init;
     const whole = this.exprs().value(object);
     const element = isRefType(this.host.cx.tables.typing, whole) ? this.host.cx.tables.typing.rec(whole).to : whole;
-    if (init.kind === "index" && !this.host.cx.tables.typing.isTuple(element)) throw new CompileError("E0801", `only tuples, like '[i64, string]', can be destructured so far, not '${this.host.cx.tables.typing.show(element)}'`, d.start, d.end);
+    // An array's elements copy out of it, or are lent when it is borrowed; one it owns would be
+    // left with a hole.
+    const array = recOf(this.host.cx.tables.typing, element);
+    if (init.kind === "index" && array?.kind === "array" && !isRefType(this.host.cx.tables.typing, whole) && !this.host.cx.tables.typing.isCopy(array.element)) throw new CompileError("E0202", `a loop's array pattern reads each element as 'row[i]', and a '${this.host.cx.tables.typing.show(array.element)}' would be moved out of an array the loop owns, leaving a hole; loop over a variable holding the arrays, which lends each one`, d.start, d.end);
+    if (init.kind === "index" && !this.host.cx.tables.typing.isTuple(element) && array?.kind !== "array") throw new CompileError("E0801", `only tuples, like '[i64, string]', can be destructured so far, not '${this.host.cx.tables.typing.show(element)}'`, d.start, d.end);
     const type = this.exprs().value(init);
     const name = (d.target as Extract<Pattern, { kind: "ident" }>).name;
     // A `let` part may change, or be pointed elsewhere when it is borrowed, as a `let` loop
