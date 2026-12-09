@@ -10,6 +10,7 @@ import { type ObjectType, type ClassType, type Type, type Typing } from "./typin
 import { unsupported } from "./unsupported.fsh";
 import { Expressions } from "./values.fsh";
 import { type LocalId } from "./arenas.fsh";
+import { inheritedId } from "./classes.fsh";
 import { kindOf, recOf, isRefType } from "./context.fsh";
 import { type BodyHost, type CheckerHost, Destructured, arrayExprOf, arrayPatternOf, borrowed, defaultTarget, factIn, keyId, keyText, letOf, loopLet, lowered, namesOnly, objectPattern, pathRoot, patternText, readsPlace, severalInit, standIn, unlabeled, unwrapped, withoutInit } from "./bodies.fsh";
 
@@ -338,6 +339,17 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     return demanded !== undefined ? demanded : this.partType(s);
   }
 
+  // The result of the getter a class or a base it embeds gives as `key`, if any.
+  /** @throws {CompileError} */
+  private getterResult(this: Mut<this>, t: Type, key: string, at: Ref<Span>): Type | undefined {
+    if (kindOf(this.host.cx.tables.typing, t) !== "class") return undefined;
+    const classId = this.host.classOf(t as ClassType);
+    const getter = inheritedId(this.host.cx.tables.arenas, this.host.cx.tables.arenas.classOf(classId), "getters", key);
+    if (getter === undefined) return undefined;
+    const instance = this.host.instanceOf(getter, undefined);
+    return this.host.returnOf(instance, at);
+  }
+
   // Whether a path reads a getter on the way, which runs each time the path is read.
   private computedRead(this: Mut<this>, e: Ref<Expr>): boolean {
     if (e.kind === "member" && this.host.calls().has(e)) return true;
@@ -386,6 +398,8 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     const whole = bound !== undefined && ["object", "interface"].includes(this.host.cx.tables.typing.kindOf(bound)) ? bound : lowered;
     const w = recOf(this.host.cx.tables.typing, whole);
     let parts: [Pattern, Expr, Type][] = [];
+    // Parts a getter makes, which are values of their own rather than parts of the whole.
+    let computed = new Set<usize>();
     const source: Ref<Expr> | undefined = inPlace ? init : undefined;
     if (pattern.kind === "object") {
       // A union of objects, as `as const` rows give, is read field by field, each field the union
@@ -400,11 +414,13 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         const found = members.map((m) => this.host.cx.tables.typing.field(m as ClassType | ObjectType, key));
         const method = w?.kind === "interface" && w.methods.some((m) => m.name === key);
         if (method) throw new CompileError("E0003", `'{ ... }' can't take method '${key}' out of '${this.host.cx.tables.typing.show(whole)}'; call it on the value, as in 'x.${key}()'`, p.start, p.end);
-        if (found.some((f) => f === undefined)) throw new CompileError("E0502", `property '${key}' does not exist on type '${this.host.cx.tables.typing.show(whole)}'${didYouMean(key, sharedFields(this.host.cx.tables.typing, members))}`, p.start, p.end);
+        const gets = members.length === 1 && found[0] === undefined ? this.getterResult(whole, key, p) : undefined;
+        if (gets === undefined && found.some((f) => f === undefined)) throw new CompileError("E0502", `property '${key}' does not exist on type '${this.host.cx.tables.typing.show(whole)}'${didYouMean(key, sharedFields(this.host.cx.tables.typing, members))}`, p.start, p.end);
         taken.add(key);
         const object = this.partFrom(source, indexes, held, { start: p.start, end: p.end });
-        const fieldType = this.host.cx.tables.typing.unionType(found.map((f) => f!.type));
+        const fieldType = gets ?? this.host.cx.tables.typing.unionType(found.map((f) => f!.type));
         const partId = nextId(this.host.cx.tables.ids);
+        if (gets !== undefined) computed.add(partId);
         this.addPart(parts, p.value, { id: partId, kind: "member", object, name: key, optional: false, start: p.start, end: p.end }, fieldType);
       }
       if (pattern.rest !== undefined && w?.kind === "union") throw unsupported("rest patterns over a union of objects", pattern.rest!);
@@ -501,7 +517,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       const at = { start: target.start, end: target.end };
       // A part of a borrowed value is borrowed too, as a loop's pattern's parts are; an array's
       // parts copy.
-      const lent = borrowed && target.kind === "ident" && (partInit.kind === "member" || (partInit.kind === "index" && this.host.cx.tables.typing.isTuple(whole)));
+      const lent = borrowed && target.kind === "ident" && ((partInit.kind === "member" && !computed.has(partInit.id)) || (partInit.kind === "index" && this.host.cx.tables.typing.isTuple(whole)));
       // Only a tuple's rest is made as an array literal, which its type keeps a tuple.
       const annotated = partInit.kind === "array" ? this.tuplePreset(partType, at) : undefined;
       const declarator: Declarator = { id: nextId(this.host.cx.tables.ids), target, type: annotated, init: partInit, ...at };
