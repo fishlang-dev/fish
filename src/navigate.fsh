@@ -445,7 +445,9 @@ function enumIn(s: Ref<Stmt>, name: string): { name: string; start: usize; end: 
 // The members a value of type `t` offers after `.` at `offset`. A private or `#` member is offered
 // only inside its own class, where using it compiles, and std's `__` names never are. A string's,
 // an array's, a Map's or a Set's are the checker's own; reading them interns types, hence `Mut`.
-export function membersOf(checked: Mut<Checked>, t: Type, offset: usize): Member[] {
+export function membersOf(checked: Mut<Checked>, given: Type, offset: usize): Member[] {
+  // A string literal's type is the literal; its members are a string's.
+  const t = checked.tables.typing.widenLet(given);
   const builtin = builtinMembers(checked.tables.typing, t);
   if (builtin !== undefined) {
     let out: Member[] = [];

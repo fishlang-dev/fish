@@ -186,7 +186,8 @@ function createTable(name: string, columns: Ref<Column[]>): string {
 
 // The statements taking table `a` to `b`, named `name` by then. SQLite can't change a column's type
 // or nullability, nor add a NOT NULL column, in place, so such a table is made anew under its own
-// name and its rows copied across, as SQLite's documentation lays out.
+// name and its rows copied across, as SQLite's documentation lays out. That remake's rename runs in
+// legacy mode, so views naming the table aren't checked while it is briefly gone, and keep its name.
 function alterTable(dialect: Dialect, name: string, a: Ref<Table>, b: Ref<Table>, ask: (question: string) => boolean): string[] {
   const t = quoted(name);
   let out: string[] = [];
@@ -215,8 +216,10 @@ function alterTable(dialect: Dialect, name: string, a: Ref<Table>, b: Ref<Table>
     }
     out.push(createTable(`__new_${name}`, b.columns));
     if (into.length > 0) out.push(`INSERT INTO ${temporary} (${into.join(", ")}) SELECT ${picked.join(", ")} FROM ${t};`);
+    out.push("PRAGMA legacy_alter_table=ON;");
     out.push(`DROP TABLE ${t};`);
     out.push(`ALTER TABLE ${temporary} RENAME TO ${t};`);
+    out.push("PRAGMA legacy_alter_table=OFF;");
     return out;
   }
   for (const [old, now] of renamed) out.push(`ALTER TABLE ${t} RENAME COLUMN ${quoted(old)} TO ${quoted(now)};`);
@@ -262,5 +265,9 @@ export function diffSql(dialect: Dialect, from: Ref<Table[]>, to: Ref<Table[]>, 
     for (const [old, _] of renamed) if (old === a.name) kept = true;
     if (!kept) out.push(`DROP TABLE ${quoted(a.name)};`);
   }
-  return out.length === 0 ? "" : `${out.join("\n")}\n`;
+  if (out.length === 0) return "";
+  // A rename carries views and triggers along only with legacy_alter_table off, which Apple's
+  // system SQLite doesn't default to.
+  if (dialect === "sqlite" && out.some((s) => s.includes(" RENAME "))) out.unshift("PRAGMA legacy_alter_table=OFF;");
+  return `${out.join("\n")}\n`;
 }

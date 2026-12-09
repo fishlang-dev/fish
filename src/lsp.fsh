@@ -297,6 +297,14 @@ function chainStart(src: string, end: usize): usize {
       }
       continue;
     }
+    // A string literal starts a chain at its opening quote. One ending in an escaped backslash,
+    // as "a\\", isn't walked back over, and offers nothing.
+    if (c === '"' || c === "'" || c === "`") {
+      i--;
+      while (i > 0 && !(src.charAt((i - 1) as i64) === c && (i < 2 || src.charAt((i - 2) as i64) !== "\\"))) i--;
+      if (i > 0) i--;
+      break;
+    }
     if (!/[\w$#]/.test(c)) break;
     while (i > 0 && /[\w$#]/.test(src.charAt((i - 1) as i64))) i--;
     if (i > 0 && src.charAt((i - 1) as i64) === ".") {

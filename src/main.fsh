@@ -2752,11 +2752,14 @@ function replComputed(session: Session, file: string, names: Ref<string[]>, want
     if (richCode(checked, last, RICH_MARK) !== "") return undefined;
   }
   let host = new ReplHost(checked.tables);
+  const notes = host.tables.comptimeNotes.length;
   let text: string | undefined = undefined;
   for (const id of found) {
     const value = comptimeBody(host, id);
     text = shown(host.tables.typing, value, host.tables.arenas.instanceOf(id).returns, false);
   }
+  // Computing it printed, which only running it shows, so it is built and run instead.
+  if (host.tables.comptimeNotes.length > notes) return undefined;
   return found.length === names.length ? text : undefined;
 }
 
