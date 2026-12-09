@@ -904,8 +904,9 @@ function isBlockingMark(d: Ref<Expr>): boolean {
   return d.kind === "ident" && d.name === "blocking";
 }
 
-// The decorators the checker reads: `@mustUse`, or `@mustUse("note")`, and `@allow("name", ...)`.
-const MARKS = new Set(["mustUse", "allow"]);
+// The decorators the checker reads: `@mustUse`, or `@mustUse("note")`, `@allow("name", ...)` and
+// `@warn("name", ...)`.
+const MARKS = new Set(["mustUse", "allow", "warn"]);
 
 function markName(d: Ref<Expr>): string | undefined {
   const callee: Ref<Expr> = d.kind === "call" ? d.callee : d;

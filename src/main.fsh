@@ -2186,7 +2186,7 @@ function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined
 function unsuppressedHits(src: string, found: Hit[]): Hit[] {
   let sups = commentSuppressions(src, 0);
   if (!src.includes("allow") && sups.length === 0) return found;
-  let allows = allowsOf(parseWithComments(src, { last: 0 }).program);
+  let allows = allowsOf(parseWithComments(src, { last: 0 }).program, "allow");
   while (allows.length > 0) sups.push(allows.pop()!);
   const { kept, unused } = suppressed(found, (h) => h.rule, sups, (n) => RULES.includes(n));
   let out = kept;

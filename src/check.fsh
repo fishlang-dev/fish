@@ -10,7 +10,7 @@ import { FILE_SPAN, stdModuleAt } from "./program.fsh";
 import { comptimeArgument, comptimeBody, stringsType, untagged } from "./comptime.fsh";
 import type { ClassMember, ClassNode, Declarator, Expr, Func as Declared, Id, ObjectProp, Param, Pattern, PropertyName, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
 import { markNote } from "./parser.fsh";
-import { allowsOf, commentSuppressions, suppressed } from "./suppress.fsh";
+import { allowsOf, commentOptIns, commentSuppressions, optedIn, suppressed } from "./suppress.fsh";
 import { RULES } from "./migrate.fsh";
 import { lowerPattern } from "./match.fsh";
 import { inferable, inferModes, lendable, modesText, plainParam, slotKey, type Candidate, type Mode, type Slot } from "./ownership.fsh";
@@ -292,6 +292,9 @@ function typedBy(arrow: Extract<Expr, { kind: "arrow" }>, fn: Signature | undefi
   }
   return { ...arrow, params, returnType: arrow.returnType ?? fn.returns, throws: arrow.throws ?? fn.throws };
 }
+
+// A name a program could have written, which is not one starting `_` to say it is meant to be.
+const SHADOWABLE = /^[A-Za-z$][\w$]*$/;
 
 const MEMBERS = new Set(["field", "method", "constructor", "get", "set", "index", "staticBlock"]);
 
@@ -2075,6 +2078,8 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     }
     let found = warnings(this.tables, compiledIds, (b) => required.has(b.bodyId), (b) => required.has(b.bodyId) || overridden.has(b.bodyId) || (b.copyOf !== undefined && overridden.has(b.copyOf!)), (t) => mustUse.get(t), this.broken, this.continued, this.exhaustive);
     if (this.tables.editionWarnings !== undefined) for (const w of this.tables.editionWarnings!) found.push(w.clone());
+    let shadows = this.shadowWarnings();
+    while (shadows.length > 0) found.push(shadows.pop()!);
     found = this.unsuppressed(found);
     tookNotes(this.tables, found);
     return { instances: compiledIds, warnings: found };
@@ -2217,7 +2222,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
   // The warnings no `// fish-ignore-next-line` comment or `@allow` turns off, then one for each name
   // a suppression gives that turned nothing off. A `fishc lint` rule's id is the lint's to judge.
   private unsuppressed(this: Ref<this>, found: CompileError[]): CompileError[] {
-    let sups = allowsOf(this.program);
+    let sups = allowsOf(this.program, "allow");
     for (const f of this.tables.files) {
       if (f.std) continue;
       let found = commentSuppressions(f.src, f.base);
@@ -2226,6 +2231,39 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     if (sups.length === 0) return found;
     const { kept, unused } = suppressed(found, (w) => w.code, sups, (n) => !RULES.includes(n));
     return [...kept, ...unused];
+  }
+
+  // W0010 for each binding shadowing an outer one of the same name, where the program turned it on.
+  private shadowWarnings(this: Ref<this>): CompileError[] {
+    let regions = allowsOf(this.program, "warn");
+    for (const f of this.tables.files) {
+      if (f.std) continue;
+      let found = commentOptIns(f.src, f.base);
+      while (found.length > 0) regions.push(found.pop()!);
+    }
+    let out: CompileError[] = [];
+    if (regions.length === 0) return out;
+    // A generic body is checked once per instance, so the same binding can be met more than once.
+    let seen = new Set<usize>();
+    for (const s of this.tables.shadows) {
+      if (seen.has(s.at) || !optedIn(regions, "W0010", s.at)) continue;
+      seen.add(s.at);
+      const at = this.nameAt(s.name, s.at);
+      const outer = this.nameAt(s.name, s.outer);
+      out.push(new CompileError("W0010", `'${s.name}' shadows a binding of the same name from an outer scope; rename one of them`, at, at + s.name.length, { message: `the outer '${s.name}' is declared here`, start: outer, end: outer + s.name.length }));
+    }
+    return out;
+  }
+
+  // Where `name` is first written as a word from `from`, the start of the declaration naming it.
+  private nameAt(this: Ref<this>, name: string, from: usize): usize {
+    for (const f of this.tables.files) {
+      if (from < f.base || from >= f.base + f.src.length) continue;
+      let i = f.src.indexOf(name, (from - f.base) as i64);
+      while (i >= 0 && (isWordChar(f.src, i - 1) || isWordChar(f.src, i + (name.length as i64)))) i = f.src.indexOf(name, i + 1);
+      return i < 0 ? from : f.base + (i as usize);
+    }
+    return from;
   }
 
   /** @throws {CompileError} */
@@ -4055,7 +4093,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       const type = this.state.params[i]!;
       // A group closure's group stays the one it was called with: its tasks' errors are laid
       // out as that group's await throws them.
-      this.declare(paramName(p), type, !this.cx.tables.typing.holdsRef(type) && !this.st.grouping, true, { ...p });
+      this.declare(paramName(p), type, !this.cx.tables.typing.holdsRef(type) && !this.st.grouping, true, { ...p }, undefined, undefined);
       if (assignsOwn(this.f().body, paramName(p))) {
         const id = this.locals().get(p)!;
         this.state.assignedParams.add(id);
@@ -4368,7 +4406,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
 
   /** @throws {CompileError} */
   bind(this: Mut<this>, name: string, type: Type, node: Ref<Expr>): LocalId {
-    this.declare(name, type, false, false, cloneExpr(node));
+    this.declare(name, type, false, false, cloneExpr(node), undefined, undefined);
     return this.locals().get(node)!;
   }
 
@@ -5036,7 +5074,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     if (this.cx.isInterface(type)) throw new CompileError("E0406", `'${name}' needs its value where it is declared, since an interface describes a value of some concrete type`, d.start, d.end);
     const r = this.cx.recOf(type);
     if (r?.kind === "function" && r.generic !== undefined) throw new CompileError("E0406", `'${name}' needs its value where it is declared, since a generic function type describes the generic function it holds`, d.start, d.end);
-    this.declare(name, type, true, false, cloneStmt(s));
+    this.declare(name, type, true, false, cloneStmt(s), undefined, undefined);
     return undefined;
   }
 
@@ -5364,10 +5402,18 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   }
 
   /** @throws {CompileError} */
-  declare(this: Mut<this>, name: string, type: Type, mutable: boolean, param: boolean, node: Stmt | Param | Expr, constAt?: usize): void {
+  declare(this: Mut<this>, name: string, type: Type, mutable: boolean, param: boolean, node: Stmt | Param | Expr, constAt: usize | undefined, at: usize | undefined): void {
     // A destructuring's own variable, named for its pattern, may repeat; nothing names it.
     if (this.innerScope().has(name) && !name.startsWith("[") && !name.startsWith("{")) throw new CompileError("E0402", `cannot redeclare '${name}' in the same scope`, node.start, node.end);
-    const localId = this.cx.tables.arenas.addLocal({ name, type, mutable, param, id: this.cx.nextLocal++, constAt }).localId;
+    const where = at ?? node.start;
+    const outer = this.peek(name);
+    // A lowering's copy of a binding is declared where the binding is, and names a compiler made up
+    // aren't identifiers.
+    if (outer !== undefined && SHADOWABLE.test(name)) {
+      const outerAt = this.cx.localOf(outer).at;
+      if (outerAt !== undefined && outerAt !== where) this.cx.tables.shadows.push({ name, at: where, outer: outerAt });
+    }
+    const localId = this.cx.tables.arenas.addLocal({ name, type, mutable, param, id: this.cx.nextLocal++, constAt, at: where }).localId;
     const depth = this.scopeList().length;
     this.state.depths.set(localId, depth);
     this.innerScope().set(name, localId);
@@ -6117,4 +6163,9 @@ function closureRoot(arenas: Ref<Arenas>, i: InstanceId): InstanceId {
 // and what an instance spells to that set. The first two hold no `;`, so no two keys collide.
 function lenderKey(body: BodyId, spelled: string, key: string): string {
   return `${body};${spelled};${key}`;
+}
+
+function isWordChar(src: string, i: i64): boolean {
+  if (i < 0 || i >= (src.length as i64)) return false;
+  return /[\w$]/.test(src[i as usize]!);
 }
