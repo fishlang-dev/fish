@@ -827,6 +827,9 @@ export class Receivers<C extends Context> {
     let params: Type[] | undefined = undefined;
     let first = "";
     let gives: Type[] = [];
+    // The T every member's method says `this is T` of, when they agree.
+    let proves: Type | undefined = undefined;
+    let agreeing = true;
     for (const m of members) {
       const member = this.typing().show(m);
       const found = this.expecting().inheritedOf(m as ClassType, "methods", name);
@@ -836,6 +839,9 @@ export class Receivers<C extends Context> {
       if (changes) throw unsupported(`methods changing or taking over 'this' called on a union, as '${member}.${name}'`, callee);
       const bodyId = found.bodyId;
       const own = this.ctx.members().paramTypesOf(bodyId);
+      const said = this.ctx.members().thisPredicateOf(bodyId);
+      if (said === undefined || (proves !== undefined && said !== proves)) agreeing = false;
+      else proves = said;
       gives.push(this.ctx.members().returnOf(bodyId, { start: callee.start, end: callee.end }));
       if (params === undefined) {
         params = own;
@@ -867,6 +873,7 @@ export class Receivers<C extends Context> {
     }
     const read: Expr = { id: nextId(this.ctx.tables().ids), kind: "match", subject: cloneExpr(callee.object), arms, ...at };
     const made = this.expecting().become(e, read);
+    if (agreeing && proves !== undefined) this.ctx.tables().thisPredicates.set(made.id, proves);
     if (made.kind === "match" && gives.every((t) => t === "void")) {
       this.expecting().match(made, false);
       return { type: "void", what: `'${name}'` };
